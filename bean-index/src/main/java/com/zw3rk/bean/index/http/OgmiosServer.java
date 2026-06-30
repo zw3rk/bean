@@ -25,7 +25,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
-import java.util.concurrent.Executors;
+import java.util.concurrent.ExecutorService;
 
 /**
  * An Ogmios-compatible JSON-RPC 2.0 bridge (ADR-0011) over HTTP POST — Ogmios accepts the same
@@ -40,6 +40,7 @@ public final class OgmiosServer implements AutoCloseable {
 
   private final OgmiosRpc rpc;
   private HttpServer server;
+  private ExecutorService executor;
 
   public OgmiosServer(QueryIndex index) {
     this(index, null, null);
@@ -62,7 +63,8 @@ public final class OgmiosServer implements AutoCloseable {
 
   public int start(int port, String bindHost) throws IOException {
     server = HttpServer.create(address(port, bindHost), 0);
-    server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+    executor = HttpServerRuntime.newExecutor();
+    server.setExecutor(executor);
     server.createContext("/", this::handle);
     server.start();
     return server.getAddress().getPort();
@@ -76,9 +78,9 @@ public final class OgmiosServer implements AutoCloseable {
 
   @Override
   public void close() {
-    if (server != null) {
-      server.stop(0);
-    }
+    HttpServerRuntime.close(server, executor);
+    server = null;
+    executor = null;
   }
 
   private void handle(HttpExchange ex) throws IOException {

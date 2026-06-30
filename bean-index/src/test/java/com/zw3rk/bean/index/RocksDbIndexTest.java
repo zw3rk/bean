@@ -30,6 +30,7 @@ import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.ledger.conway.WitnessSet.Redeemer;
 import java.io.IOException;
+import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
@@ -78,6 +79,100 @@ final class RocksDbIndexTest {
 
     try (RocksDbIndex reopened = RocksDbIndex.open(dir)) {
       assertSameIndex(heap, reopened);
+    }
+  }
+
+  @Test
+  void sameBlockAssetDeltasAccumulateBeforeWriteBatchCommit(@TempDir Path dir) throws IOException {
+    IngestBlock block = sameBlockTwoMintsTwoHolders();
+    InMemoryIndex expected = new InMemoryIndex();
+    expected.apply(block);
+
+    try (RocksDbIndex rocks = RocksDbIndex.open(dir)) {
+      rocks.apply(block);
+      assertSameIndex(expected, rocks);
+      assertEquals(BigInteger.valueOf(12), rocks.assetSupply(BEAN), "same-block mints sum");
+      assertEquals(
+          2,
+          AssetAnalytics.leaderboard(rocks, AssetAnalytics.Ranking.MOST_HOLDERS, 1)
+              .get(0)
+              .holderCount(),
+          "same-block new holders are counted");
+    }
+
+    try (RocksDbIndex reopened = RocksDbIndex.open(dir)) {
+      assertSameIndex(expected, reopened);
+    }
+  }
+
+  @Test
+  void sameBlockCreateThenSpendSeesPendingOutput(@TempDir Path dir) throws IOException {
+    IngestBlock block = sameBlockCreateThenSpend();
+    InMemoryIndex expected = new InMemoryIndex();
+    expected.apply(block);
+
+    try (RocksDbIndex rocks = RocksDbIndex.open(dir)) {
+      rocks.apply(block);
+      assertSameIndex(expected, rocks);
+      assertFalse(rocks.getMatch(new OutputRef(Fixtures.txId(0x50), 0)).orElseThrow().isUnspent());
+      assertTrue(rocks.getMatch(new OutputRef(Fixtures.txId(0x51), 0)).orElseThrow().isUnspent());
+      assertEquals(
+          1,
+          AssetAnalytics.leaderboard(rocks, AssetAnalytics.Ranking.MOST_HOLDERS, 1)
+              .get(0)
+              .holderCount());
+    }
+  }
+
+  @Test
+  void missingSupplyProjectionMarkerRebuildsFromMintHistory(@TempDir Path dir) throws Exception {
+    IngestBlock block = sameBlockTwoMintsTwoHolders();
+    try (RocksDbIndex rocks = RocksDbIndex.open(dir)) {
+      rocks.apply(block);
+    }
+
+    mutateDb(
+        dir,
+        (db, cf) -> {
+          db.put(
+              cf.get("assetSupply"),
+              IndexCodecs.assetKey(BEAN),
+              BigInteger.valueOf(7).toByteArray());
+          db.delete(cf.get("meta"), utf8("supplyProjectionVersion"));
+        });
+
+    try (RocksDbIndex reopened = RocksDbIndex.open(dir)) {
+      assertEquals(BigInteger.valueOf(12), reopened.assetSupply(BEAN));
+      reopened.rollbackToOrigin();
+      assertEquals(BigInteger.ZERO, reopened.assetSupply(BEAN));
+      assertTrue(
+          AssetAnalytics.leaderboard(reopened, AssetAnalytics.Ranking.TOP_SUPPLY, 10).isEmpty());
+    }
+  }
+
+  @Test
+  void missingHolderProjectionMarkerRebuildsFromMatches(@TempDir Path dir) throws Exception {
+    IngestBlock block = sameBlockTwoMintsTwoHolders();
+    try (RocksDbIndex rocks = RocksDbIndex.open(dir)) {
+      rocks.apply(block);
+    }
+
+    mutateDb(
+        dir,
+        (db, cf) -> {
+          db.put(cf.get("assetHolderCount"), IndexCodecs.assetKey(BEAN), longBytes(99));
+          db.delete(cf.get("meta"), utf8("holderProjectionVersion"));
+        });
+
+    try (RocksDbIndex reopened = RocksDbIndex.open(dir)) {
+      assertEquals(
+          2,
+          AssetAnalytics.leaderboard(reopened, AssetAnalytics.Ranking.MOST_HOLDERS, 1)
+              .get(0)
+              .holderCount());
+      reopened.rollbackToOrigin();
+      assertTrue(
+          AssetAnalytics.leaderboard(reopened, AssetAnalytics.Ranking.MOST_HOLDERS, 10).isEmpty());
     }
   }
 
@@ -272,6 +367,39 @@ final class RocksDbIndexTest {
         B_PRIME,
         2,
         List.of(Fixtures.btx(create, Fixtures.emptyWits(), new byte[] {(byte) 0xA1, 0x21}, true)));
+  }
+
+  private static IngestBlock sameBlockTwoMintsTwoHolders() {
+    Transaction first =
+        Fixtures.txMint(
+            0x40,
+            List.of(),
+            List.of(Fixtures.assetOut(ADDR_A, 1_000_000L, Fixtures.oneAsset(BEAN, 5))),
+            Fixtures.oneAsset(BEAN, 5));
+    Transaction second =
+        Fixtures.txMint(
+            0x41,
+            List.of(),
+            List.of(Fixtures.assetOut(ADDR_B, 1_000_000L, Fixtures.oneAsset(BEAN, 7))),
+            Fixtures.oneAsset(BEAN, 7));
+    return new IngestBlock(
+        Fixtures.point(400, 0xD4), 4, List.of(Fixtures.btx(first), Fixtures.btx(second)));
+  }
+
+  private static IngestBlock sameBlockCreateThenSpend() {
+    Transaction create =
+        Fixtures.txMint(
+            0x50,
+            List.of(),
+            List.of(Fixtures.assetOut(ADDR_A, 1_000_000L, Fixtures.oneAsset(BEAN, 5))),
+            Fixtures.oneAsset(BEAN, 5));
+    Transaction spend =
+        Fixtures.tx(
+            0x51,
+            List.of(Fixtures.input(0x50, 0)),
+            List.of(Fixtures.assetOut(ADDR_B, 1_000_000L, Fixtures.oneAsset(BEAN, 5))));
+    return new IngestBlock(
+        Fixtures.point(500, 0xE5), 5, List.of(Fixtures.btx(create), Fixtures.btx(spend)));
   }
 
   private static IngestBlock emptyBlock(int n) {
@@ -478,6 +606,10 @@ final class RocksDbIndexTest {
 
   private static byte[] intBytes(int value) {
     return ByteBuffer.allocate(Integer.BYTES).putInt(value).array();
+  }
+
+  private static byte[] longBytes(long value) {
+    return ByteBuffer.allocate(Long.BYTES).putLong(value).array();
   }
 
   private static byte[] utf8(String value) {

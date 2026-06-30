@@ -190,6 +190,51 @@ final class AssetAnalyticsTest {
   }
 
   @Test
+  void newestLeaderboardExcludesFullyBurnedAssets() {
+    InMemoryIndex idx = new InMemoryIndex();
+    idx.apply(
+        new IngestBlock(
+            Fixtures.point(100, 0xA1),
+            1,
+            List.of(
+                Fixtures.btx(
+                    Fixtures.txMint(
+                        0x10,
+                        List.of(),
+                        List.of(Fixtures.assetOut(addrA, 1_000_000L, Fixtures.oneAsset(foo, 5))),
+                        Fixtures.oneAsset(foo, 5))))));
+    idx.apply(
+        new IngestBlock(
+            Fixtures.point(200, 0xB2),
+            2,
+            List.of(
+                Fixtures.btx(
+                    Fixtures.txMint(
+                        0x20,
+                        List.of(),
+                        List.of(Fixtures.assetOut(addrB, 1_000_000L, Fixtures.oneAsset(bar, 7))),
+                        Fixtures.oneAsset(bar, 7))))));
+    idx.apply(
+        new IngestBlock(
+            Fixtures.point(300, 0xC3),
+            3,
+            List.of(
+                Fixtures.btx(
+                    Fixtures.txMint(
+                        0x30,
+                        List.of(Fixtures.input(0x20, 0)),
+                        List.of(Fixtures.adaOut(addrB, 1_000_000L)),
+                        Fixtures.oneAsset(bar, -7))))));
+
+    assertEquals(BigInteger.ZERO, idx.assetSupply(bar), "BAR is fully burned");
+    assertEquals(
+        List.of(foo),
+        AssetAnalytics.leaderboard(idx, AssetAnalytics.Ranking.NEWEST, 10).stream()
+            .map(AssetAnalytics.RankedToken::asset)
+            .toList());
+  }
+
+  @Test
   void leaderboardEdgeCases() {
     assertTrue(
         AssetAnalytics.leaderboard(new InMemoryIndex(), AssetAnalytics.Ranking.TOP_SUPPLY, 10)

@@ -133,15 +133,20 @@ public final class AssetAnalytics {
       case TOP_SUPPLY ->
           index.mintedAssets().stream()
               .filter(a -> index.assetSupply(a).signum() > 0)
-              .sorted(Comparator.comparing(index::assetSupply).reversed())
+              .sorted(
+                  Comparator.comparing(index::assetSupply)
+                      .thenComparing(AssetAnalytics::compareAssetId)
+                      .reversed())
               .limit(limit)
               .map(a -> rank(index, a))
               .toList();
       case NEWEST ->
           index.mintedAssets().stream()
               .filter(a -> index.assetFirstMintSlot(a).isPresent())
+              .filter(a -> index.assetSupply(a).signum() > 0)
               .sorted(
                   Comparator.comparingLong((AssetId a) -> index.assetFirstMintSlot(a).getAsLong())
+                      .thenComparing(AssetAnalytics::compareAssetId)
                       .reversed())
               .limit(limit)
               .map(a -> rank(index, a))
@@ -165,6 +170,7 @@ public final class AssetAnalytics {
     return holders.entrySet().stream()
         .sorted(
             Comparator.comparingInt((Map.Entry<AssetId, Set<String>> e) -> e.getValue().size())
+                .thenComparing(Map.Entry::getKey, AssetAnalytics::compareAssetId)
                 .reversed())
         .limit(limit)
         .map(
@@ -185,5 +191,21 @@ public final class AssetAnalytics {
         index.assetSupply(asset),
         holderCount(index, asset),
         index.assetFirstMintSlot(asset));
+  }
+
+  private static int compareAssetId(AssetId a, AssetId b) {
+    int policy = compareUnsigned(a.policyId(), b.policyId());
+    return policy != 0 ? policy : compareUnsigned(a.assetName(), b.assetName());
+  }
+
+  private static int compareUnsigned(byte[] a, byte[] b) {
+    int n = Math.min(a.length, b.length);
+    for (int i = 0; i < n; i++) {
+      int cmp = Integer.compare(a[i] & 0xff, b[i] & 0xff);
+      if (cmp != 0) {
+        return cmp;
+      }
+    }
+    return Integer.compare(a.length, b.length);
   }
 }

@@ -33,7 +33,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.HexFormat;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.concurrent.Executors;
+import java.util.concurrent.ExecutorService;
 import java.util.function.Supplier;
 
 /**
@@ -56,6 +56,7 @@ public final class RichHttpServer implements AutoCloseable {
   private final DexApi dexApi;
   private final LedgerEntityApi ledgerApi; // nullable: Tier-2 pool/gov routes (LedgerProjection)
   private HttpServer server;
+  private ExecutorService executor;
 
   public RichHttpServer(QueryIndex index) {
     this(index, null, null, null);
@@ -102,7 +103,8 @@ public final class RichHttpServer implements AutoCloseable {
 
   public int start(int port, String bindHost) throws IOException {
     server = HttpServer.create(address(port, bindHost), 0);
-    server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+    executor = HttpServerRuntime.newExecutor();
+    server.setExecutor(executor);
     server.createContext("/", this::dispatch);
     server.start();
     return server.getAddress().getPort();
@@ -116,9 +118,9 @@ public final class RichHttpServer implements AutoCloseable {
 
   @Override
   public void close() {
-    if (server != null) {
-      server.stop(0);
-    }
+    HttpServerRuntime.close(server, executor);
+    server = null;
+    executor = null;
   }
 
   private void dispatch(HttpExchange ex) throws IOException {

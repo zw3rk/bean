@@ -34,7 +34,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.concurrent.Executors;
+import java.util.concurrent.ExecutorService;
 import java.util.function.Supplier;
 
 /**
@@ -56,6 +56,7 @@ public final class KupoHttpServer implements AutoCloseable {
   private final IndexQuery query;
   private volatile boolean connected = true;
   private HttpServer server;
+  private ExecutorService executor;
 
   public KupoHttpServer(QueryIndex index) {
     this.index = Objects.requireNonNull(index, "index");
@@ -70,7 +71,8 @@ public final class KupoHttpServer implements AutoCloseable {
   /** Start on {@code bindHost}:{@code port} (0 = ephemeral); returns the bound port. */
   public int start(int port, String bindHost) throws IOException {
     server = HttpServer.create(address(port, bindHost), 0);
-    server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+    executor = HttpServerRuntime.newExecutor();
+    server.setExecutor(executor);
     server.createContext("/", this::dispatch);
     server.start();
     return server.getAddress().getPort();
@@ -88,9 +90,9 @@ public final class KupoHttpServer implements AutoCloseable {
 
   @Override
   public void close() {
-    if (server != null) {
-      server.stop(0);
-    }
+    HttpServerRuntime.close(server, executor);
+    server = null;
+    executor = null;
   }
 
   private void dispatch(HttpExchange ex) throws IOException {

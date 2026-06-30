@@ -56,6 +56,7 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -98,6 +99,7 @@ public final class RocksDbIndex
   private static final byte[] META_TIP = utf8("tip");
   private static final byte[] META_MATCH_COUNT = utf8("matchCount");
   private static final byte[] META_HOLDER_PROJECTION_VERSION = utf8("holderProjectionVersion");
+  private static final byte[] META_SUPPLY_PROJECTION_VERSION = utf8("supplyProjectionVersion");
   private static final byte[] META_MAX_ROLLBACK_DEPTH = utf8("maxRollbackDepth");
   private static final byte[] META_ROLLBACK_ORDER_HEAD = utf8("rollbackOrderHead");
   private static final byte[] META_ROLLBACK_ORDER_NEXT = utf8("rollbackOrderNext");
@@ -107,7 +109,8 @@ public final class RocksDbIndex
   private static final int BLOOM_BITS_PER_KEY = 10;
   private static final int TABLE_BLOCK_SIZE = 16 << 10;
   private static final int DEFAULT_LEADERBOARD_CACHE_LIMIT = 100;
-  private static final int HOLDER_PROJECTION_VERSION = 1;
+  private static final int HOLDER_PROJECTION_VERSION = 2;
+  private static final int SUPPLY_PROJECTION_VERSION = 1;
   private static final int MIGRATION_BATCH_OPS = 10_000;
 
   private enum Cf {
@@ -162,6 +165,7 @@ public final class RocksDbIndex
   private volatile LeaderboardCache topSupplyCache;
   private volatile LeaderboardCache newestCache;
   private volatile LeaderboardCache mostHoldersCache;
+  private volatile boolean closed;
 
   public static RocksDbIndex open(Path dir) throws IOException {
     return open(dir, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
@@ -280,6 +284,8 @@ public final class RocksDbIndex
         batch.put(handle(Cf.META), META_MATCH_COUNT, longBytes(0L));
         batch.put(
             handle(Cf.META), META_HOLDER_PROJECTION_VERSION, intBytes(HOLDER_PROJECTION_VERSION));
+        batch.put(
+            handle(Cf.META), META_SUPPLY_PROJECTION_VERSION, intBytes(SUPPLY_PROJECTION_VERSION));
         batch.put(handle(Cf.META), META_MAX_ROLLBACK_DEPTH, intBytes(maxRollbackDepth));
         putRollbackOrderMetadata(batch, 0L, 0L, 0);
         db.write(writeOptions, batch);
@@ -311,6 +317,7 @@ public final class RocksDbIndex
     }
     initializeRollbackOrderMetadata();
     matchCount = initializeMatchCount();
+    initializeSupplyProjection();
     initializeHolderProjection();
     warmLeaderboardCaches();
   }
@@ -343,6 +350,21 @@ public final class RocksDbIndex
     }
   }
 
+  private void initializeSupplyProjection() throws RocksDBException {
+    byte[] projection = get(Cf.META, META_SUPPLY_PROJECTION_VERSION);
+    boolean needsProjection =
+        projection == null || ByteBuffer.wrap(projection).getInt() != SUPPLY_PROJECTION_VERSION;
+    if (!needsProjection) {
+      return;
+    }
+    rebuildSupplyProjection();
+    try (WriteBatch batch = new WriteBatch()) {
+      batch.put(
+          handle(Cf.META), META_SUPPLY_PROJECTION_VERSION, intBytes(SUPPLY_PROJECTION_VERSION));
+      db.write(writeOptions, batch);
+    }
+  }
+
   @Override
   public void apply(IngestBlock block) {
     Objects.requireNonNull(block, "block");
@@ -352,12 +374,15 @@ public final class RocksDbIndex
     }
     try {
       BlockUndo undo = new BlockUndo(tip);
+      BlockAssetDeltas deltas = new BlockAssetDeltas();
       RollbackOrderState newOrder;
       long newMatchCount = matchCount;
       try (WriteBatch batch = new WriteBatch()) {
+        BatchContext ctx = new BatchContext(batch, undo);
         for (IndexMutation mutation : BlockProjector.project(block)) {
-          newMatchCount += applyMutation(batch, undo, mutation);
+          newMatchCount += applyMutation(ctx, deltas, mutation);
         }
+        deltas.flush(ctx);
         byte[] journalKey = pointKey(block.point());
         batch.put(handle(Cf.ROLLBACK_JOURNAL), journalKey, encodeUndo(undo));
         batch.put(handle(Cf.META), META_TIP, encodeNullablePoint(block.point()));
@@ -374,92 +399,81 @@ public final class RocksDbIndex
     }
   }
 
-  private int applyMutation(WriteBatch batch, BlockUndo undo, IndexMutation mutation)
+  private int applyMutation(BatchContext ctx, BlockAssetDeltas deltas, IndexMutation mutation)
       throws RocksDBException {
     return switch (mutation) {
       case IndexMutation.PutTx m -> {
-        put(batch, undo, Cf.TX_BY_ID, m.txId(), encodeTxRecord(m.record()));
+        ctx.put(Cf.TX_BY_ID, m.txId(), encodeTxRecord(m.record()));
         yield 0;
       }
       case IndexMutation.PutMetadata m -> {
-        put(
-            batch,
-            undo,
-            Cf.METADATA_BY_SLOT,
-            metadataKey(m.slot(), m.entry()),
-            encodeMetadata(m.entry()));
+        ctx.put(Cf.METADATA_BY_SLOT, metadataKey(m.slot(), m.entry()), encodeMetadata(m.entry()));
         yield 0;
       }
       case IndexMutation.PutDatum m -> {
-        putIfAbsent(batch, undo, Cf.DATUM_BY_HASH, m.hash(), m.datum());
+        ctx.putIfAbsent(Cf.DATUM_BY_HASH, m.hash(), m.datum());
         yield 0;
       }
       case IndexMutation.PutScript m -> {
-        putIfAbsent(batch, undo, Cf.SCRIPT_BY_HASH, m.hash(), encodeScript(m.entry()));
+        ctx.putIfAbsent(Cf.SCRIPT_BY_HASH, m.hash(), encodeScript(m.entry()));
         yield 0;
       }
       case IndexMutation.CreateOutput m -> {
-        createOutput(batch, undo, m.match());
+        createOutput(ctx, deltas, m.match());
         yield 1;
       }
       case IndexMutation.SpendOutput m -> {
         spendOutput(
-            batch, undo, m.ref(), m.point(), m.spendingTxId(), m.inputIndex(), m.redeemer());
+            ctx, deltas, m.ref(), m.point(), m.spendingTxId(), m.inputIndex(), m.redeemer());
         yield 0;
       }
       case IndexMutation.ApplyMint m -> {
-        applyMint(batch, undo, m.asset(), m.quantity(), m.slot(), m.txId());
+        applyMint(ctx, deltas, m.asset(), m.quantity(), m.slot(), m.txId());
         yield 0;
       }
       case IndexMutation.PutAccountUpdate m -> {
-        put(
-            batch,
-            undo,
+        ctx.put(
             Cf.ACCOUNT_UPDATES,
             accountUpdateKey(m.stake(), m.slot(), m.txId(), m.type()),
             encodeAccountUpdate(new AccountUpdate(m.type(), m.slot(), m.txId(), m.target())));
         yield 0;
       }
       case IndexMutation.PutBlockProtocol m -> {
-        put(
-            batch,
-            undo,
-            Cf.BLOCK_PROTO,
-            slotKey(m.slot()),
-            IndexCodecs.protoValue(m.major(), m.minor()));
+        ctx.put(Cf.BLOCK_PROTO, slotKey(m.slot()), IndexCodecs.protoValue(m.major(), m.minor()));
         yield 0;
       }
     };
   }
 
-  private void createOutput(WriteBatch batch, BlockUndo undo, Match match) throws RocksDBException {
+  private void createOutput(BatchContext ctx, BlockAssetDeltas deltas, Match match)
+      throws RocksDBException {
     OutputRef ref = match.ref();
     byte[] rk = refKey(ref);
-    putAssumingAbsent(batch, undo, Cf.MATCHES, rk, MatchCodec.encode(match));
-    addSecondary(batch, undo, Cf.BY_SLOT, IndexCodecs.slotRefKey(match.createdAt().slot(), ref));
-    addSecondary(batch, undo, Cf.BY_CREATING_TX, fixedKey(ref.txId(), rk));
-    addSecondary(batch, undo, Cf.BY_ADDRESS, variableKey(match.address(), rk));
+    ctx.putAssumingAbsent(Cf.MATCHES, rk, MatchCodec.encode(match));
+    ctx.addSecondary(Cf.BY_SLOT, IndexCodecs.slotRefKey(match.createdAt().slot(), ref));
+    ctx.addSecondary(Cf.BY_CREATING_TX, fixedKey(ref.txId(), rk));
+    ctx.addSecondary(Cf.BY_ADDRESS, variableKey(match.address(), rk));
     Credential pay = Addresses.paymentCredentialOf(match.address());
     if (pay != null) {
-      addSecondary(batch, undo, Cf.BY_PAYMENT_CRED, variableKey(credKey(pay), rk));
+      ctx.addSecondary(Cf.BY_PAYMENT_CRED, variableKey(credKey(pay), rk));
     }
     Credential stake = Addresses.stakeCredentialOf(match.address());
     if (stake != null) {
-      addSecondary(batch, undo, Cf.BY_STAKE_CRED, variableKey(credKey(stake), rk));
+      ctx.addSecondary(Cf.BY_STAKE_CRED, variableKey(credKey(stake), rk));
     }
     for (Map.Entry<AssetId, BigInteger> entry : match.assets().quantities().entrySet()) {
       AssetId asset = entry.getKey();
-      addSecondary(batch, undo, Cf.BY_ASSET, variableKey(assetKey(asset), rk));
-      addSecondary(batch, undo, Cf.BY_POLICY, fixedKey(asset.policyId(), rk));
+      ctx.addSecondary(Cf.BY_ASSET, variableKey(assetKey(asset), rk));
+      ctx.addSecondary(Cf.BY_POLICY, fixedKey(asset.policyId(), rk));
       if (entry.getValue().signum() > 0) {
-        adjustAssetHolder(batch, undo, asset, match.address(), entry.getValue());
+        deltas.addHolder(asset, match.address(), entry.getValue());
       }
     }
   }
 
   private void spendOutput(
-      WriteBatch batch,
-      BlockUndo undo,
+      BatchContext ctx,
+      BlockAssetDeltas deltas,
       OutputRef ref,
       IndexPoint point,
       byte[] spendingTxId,
@@ -467,108 +481,40 @@ public final class RocksDbIndex
       byte[] redeemer)
       throws RocksDBException {
     byte[] rk = refKey(ref);
-    byte[] create = get(Cf.MATCHES, rk);
-    if (create == null || get(Cf.SPENT_AT, rk) != null) {
+    byte[] create = ctx.get(Cf.MATCHES, rk);
+    if (create == null || ctx.get(Cf.SPENT_AT, rk) != null) {
       return;
     }
     byte[] spend =
         MatchCodec.encodeSpend(new Match.Spend(point, spendingTxId, inputIndex, redeemer));
-    putAssumingAbsent(batch, undo, Cf.SPENT_AT, rk, spend);
-    addSecondary(batch, undo, Cf.BY_SPENDING_TX, fixedKey(spendingTxId, rk));
+    ctx.putAssumingAbsent(Cf.SPENT_AT, rk, spend);
+    ctx.addSecondary(Cf.BY_SPENDING_TX, fixedKey(spendingTxId, rk));
     Match match = MatchCodec.decode(create);
     for (Map.Entry<AssetId, BigInteger> entry : match.assets().quantities().entrySet()) {
       if (entry.getValue().signum() > 0) {
-        adjustAssetHolder(batch, undo, entry.getKey(), match.address(), entry.getValue().negate());
+        deltas.addHolder(entry.getKey(), match.address(), entry.getValue().negate());
       }
     }
   }
 
   private void applyMint(
-      WriteBatch batch, BlockUndo undo, AssetId asset, BigInteger qty, long slot, byte[] txId)
+      BatchContext ctx,
+      BlockAssetDeltas deltas,
+      AssetId asset,
+      BigInteger qty,
+      long slot,
+      byte[] txId)
       throws RocksDBException {
     byte[] key = assetKey(asset);
-    byte[] before = get(Cf.ASSET_SUPPLY, key);
-    BigInteger current = before == null ? BigInteger.ZERO : new BigInteger(before);
-    put(batch, undo, Cf.ASSET_SUPPLY, key, current.add(qty).toByteArray());
-    if (qty.signum() > 0 && get(Cf.ASSET_FIRST_MINT, key) == null) {
-      putAssumingAbsent(batch, undo, Cf.ASSET_FIRST_MINT, key, slotKey(slot));
+    deltas.addSupply(asset, qty);
+    if (qty.signum() > 0) {
+      ctx.putIfAbsent(Cf.ASSET_FIRST_MINT, key, slotKey(slot));
     }
     // Per-event mint history: keyed by length-prefixed assetKey ++ slot ++ txId (unique per event).
-    put(
-        batch,
-        undo,
+    ctx.put(
         Cf.MINT_HISTORY,
         mintHistoryKey(asset, slot, txId),
         encodeMintEvent(new MintEvent(slot, txId, qty)));
-  }
-
-  private void putIfAbsent(WriteBatch batch, BlockUndo undo, Cf c, byte[] key, byte[] value)
-      throws RocksDBException {
-    if (get(c, key) == null) {
-      putAssumingAbsent(batch, undo, c, key, value);
-    }
-  }
-
-  private void putAssumingAbsent(WriteBatch batch, BlockUndo undo, Cf c, byte[] key, byte[] value)
-      throws RocksDBException {
-    undo.add(new UndoOp(c, key, null));
-    batch.put(handle(c), key, value);
-  }
-
-  private void put(WriteBatch batch, BlockUndo undo, Cf c, byte[] key, byte[] value)
-      throws RocksDBException {
-    undo.add(new UndoOp(c, key, get(c, key)));
-    batch.put(handle(c), key, value);
-  }
-
-  private void delete(WriteBatch batch, BlockUndo undo, Cf c, byte[] key) throws RocksDBException {
-    undo.add(new UndoOp(c, key, get(c, key)));
-    batch.delete(handle(c), key);
-  }
-
-  private void addSecondary(WriteBatch batch, BlockUndo undo, Cf c, byte[] key)
-      throws RocksDBException {
-    putAssumingAbsent(batch, undo, c, key, EMPTY);
-  }
-
-  private void adjustAssetHolder(
-      WriteBatch batch, BlockUndo undo, AssetId asset, byte[] address, BigInteger delta)
-      throws RocksDBException {
-    if (delta.signum() == 0) {
-      return;
-    }
-    byte[] addressKey = assetAddressKey(asset, address);
-    byte[] beforeBytes = get(Cf.ASSET_ADDRESS_QTY, addressKey);
-    BigInteger before = beforeBytes == null ? BigInteger.ZERO : new BigInteger(beforeBytes);
-    BigInteger after = before.add(delta);
-    if (after.signum() < 0) {
-      throw new IllegalStateException("negative holder quantity for " + asset);
-    }
-    if (after.signum() == 0) {
-      delete(batch, undo, Cf.ASSET_ADDRESS_QTY, addressKey);
-    } else {
-      put(batch, undo, Cf.ASSET_ADDRESS_QTY, addressKey, after.toByteArray());
-    }
-    if (before.signum() <= 0 && after.signum() > 0) {
-      adjustAssetHolderCount(batch, undo, asset, 1);
-    } else if (before.signum() > 0 && after.signum() <= 0) {
-      adjustAssetHolderCount(batch, undo, asset, -1);
-    }
-  }
-
-  private void adjustAssetHolderCount(WriteBatch batch, BlockUndo undo, AssetId asset, long delta)
-      throws RocksDBException {
-    byte[] key = assetKey(asset);
-    long before = assetHolderCount(asset);
-    long after = before + delta;
-    if (after < 0) {
-      throw new IllegalStateException("negative holder count for " + asset);
-    }
-    if (after == 0) {
-      delete(batch, undo, Cf.ASSET_HOLDER_COUNT, key);
-    } else {
-      put(batch, undo, Cf.ASSET_HOLDER_COUNT, key, longBytes(after));
-    }
   }
 
   @Override
@@ -636,6 +582,8 @@ public final class RocksDbIndex
       putRollbackOrderMetadata(batch, newOrder);
       db.write(writeOptions, batch);
     }
+    rebuildSupplyProjection();
+    rebuildHolderProjection();
     tip = undo.previousTip();
     matchCount = newMatchCount;
     setRollbackOrder(newOrder);
@@ -1296,6 +1244,35 @@ public final class RocksDbIndex
     return count;
   }
 
+  private void rebuildSupplyProjection() throws RocksDBException {
+    clearColumnFamily(Cf.ASSET_SUPPLY);
+    Map<AssetId, BigInteger> totals = new HashMap<>();
+    try (ReadOptions options = new ReadOptions().setFillCache(false);
+        RocksIterator it = db.newIterator(handle(Cf.MINT_HISTORY), options)) {
+      for (it.seekToFirst(); it.isValid(); it.next()) {
+        AssetId asset = assetIdFromKey(originalFromVariableKey(it.key()));
+        MintEvent event = decodeMintEvent(it.value());
+        totals.merge(asset, event.quantity(), BigInteger::add);
+      }
+      it.status();
+    }
+    try (WriteBatch batch = new WriteBatch()) {
+      int ops = 0;
+      for (Map.Entry<AssetId, BigInteger> entry : totals.entrySet()) {
+        batch.put(
+            handle(Cf.ASSET_SUPPLY), assetKey(entry.getKey()), entry.getValue().toByteArray());
+        if (++ops >= MIGRATION_BATCH_OPS) {
+          db.write(writeOptions, batch);
+          batch.clear();
+          ops = 0;
+        }
+      }
+      if (ops > 0) {
+        db.write(writeOptions, batch);
+      }
+    }
+  }
+
   private void rebuildHolderProjection() throws RocksDBException {
     clearColumnFamily(Cf.ASSET_ADDRESS_QTY);
     clearColumnFamily(Cf.ASSET_HOLDER_COUNT);
@@ -1371,10 +1348,12 @@ public final class RocksDbIndex
   }
 
   private byte[] get(Cf c, byte[] key) throws RocksDBException {
+    ensureOpen();
     return db.get(handle(c), key);
   }
 
   private ColumnFamilyHandle handle(Cf c) {
+    ensureOpen();
     return cf.get(c);
   }
 
@@ -1595,10 +1574,20 @@ public final class RocksDbIndex
   }
 
   @Override
-  public void close() {
+  public synchronized void close() {
+    if (closed) {
+      return;
+    }
+    closed = true;
     closeOpenHandles();
     db.close();
     closeOptions();
+  }
+
+  private void ensureOpen() {
+    if (closed) {
+      throw new IllegalStateException("RocksDB index is closed");
+    }
   }
 
   private void closeOptions() {
@@ -1668,6 +1657,168 @@ public final class RocksDbIndex
   private record AssetMint(AssetId asset, long slot) {}
 
   private record AssetHolderCount(AssetId asset, long holders) {}
+
+  private final class BatchContext {
+    private final WriteBatch batch;
+    private final BlockUndo undo;
+    private final Map<Cf, Map<ByteKey, PendingValue>> pending = new EnumMap<>(Cf.class);
+
+    private BatchContext(WriteBatch batch, BlockUndo undo) {
+      this.batch = batch;
+      this.undo = undo;
+    }
+
+    private byte[] get(Cf c, byte[] key) throws RocksDBException {
+      PendingValue value = pending.getOrDefault(c, Map.of()).get(new ByteKey(key));
+      if (value != null) {
+        return value.value();
+      }
+      return RocksDbIndex.this.get(c, key);
+    }
+
+    private void putIfAbsent(Cf c, byte[] key, byte[] value) throws RocksDBException {
+      if (get(c, key) == null) {
+        putAssumingAbsent(c, key, value);
+      }
+    }
+
+    private void putAssumingAbsent(Cf c, byte[] key, byte[] value) throws RocksDBException {
+      undo.add(new UndoOp(c, key, get(c, key)));
+      batch.put(handle(c), key, value);
+      remember(c, key, PendingValue.of(value));
+    }
+
+    private void put(Cf c, byte[] key, byte[] value) throws RocksDBException {
+      undo.add(new UndoOp(c, key, get(c, key)));
+      batch.put(handle(c), key, value);
+      remember(c, key, PendingValue.of(value));
+    }
+
+    private void delete(Cf c, byte[] key) throws RocksDBException {
+      undo.add(new UndoOp(c, key, get(c, key)));
+      batch.delete(handle(c), key);
+      remember(c, key, PendingValue.deleted());
+    }
+
+    private void addSecondary(Cf c, byte[] key) throws RocksDBException {
+      putAssumingAbsent(c, key, EMPTY);
+    }
+
+    private void remember(Cf c, byte[] key, PendingValue value) {
+      pending.computeIfAbsent(c, ignored -> new HashMap<>()).put(new ByteKey(key), value);
+    }
+  }
+
+  private static final class PendingValue {
+    private final byte[] value;
+
+    private PendingValue(byte[] value) {
+      this.value = value;
+    }
+
+    private static PendingValue of(byte[] value) {
+      return new PendingValue(value.clone());
+    }
+
+    private static PendingValue deleted() {
+      return new PendingValue(null);
+    }
+
+    private byte[] value() {
+      return value == null ? null : value.clone();
+    }
+  }
+
+  private final class BlockAssetDeltas {
+    private final Map<AssetId, BigInteger> supply = new HashMap<>();
+    private final Map<ByteKey, HolderDelta> holders = new HashMap<>();
+
+    private void addSupply(AssetId asset, BigInteger delta) {
+      if (delta.signum() != 0) {
+        supply.merge(asset, delta, BigInteger::add);
+      }
+    }
+
+    private void addHolder(AssetId asset, byte[] address, BigInteger delta) {
+      if (delta.signum() == 0) {
+        return;
+      }
+      byte[] addressKey = assetAddressKey(asset, address);
+      ByteKey key = new ByteKey(addressKey);
+      holders.compute(
+          key,
+          (ignored, existing) -> {
+            BigInteger next = existing == null ? delta : existing.delta().add(delta);
+            return next.signum() == 0 ? null : new HolderDelta(asset, addressKey, next);
+          });
+    }
+
+    private void flush(BatchContext ctx) throws RocksDBException {
+      flushSupply(ctx);
+      flushHolders(ctx);
+    }
+
+    private void flushSupply(BatchContext ctx) throws RocksDBException {
+      for (Map.Entry<AssetId, BigInteger> entry : supply.entrySet()) {
+        byte[] key = assetKey(entry.getKey());
+        byte[] beforeBytes = ctx.get(Cf.ASSET_SUPPLY, key);
+        BigInteger before = beforeBytes == null ? BigInteger.ZERO : new BigInteger(beforeBytes);
+        ctx.put(Cf.ASSET_SUPPLY, key, before.add(entry.getValue()).toByteArray());
+      }
+    }
+
+    private void flushHolders(BatchContext ctx) throws RocksDBException {
+      Map<AssetId, Long> holderCounts = new HashMap<>();
+      for (HolderDelta delta : holders.values()) {
+        byte[] beforeBytes = ctx.get(Cf.ASSET_ADDRESS_QTY, delta.addressKey());
+        BigInteger before = beforeBytes == null ? BigInteger.ZERO : new BigInteger(beforeBytes);
+        BigInteger after = before.add(delta.delta());
+        if (after.signum() < 0) {
+          throw new IllegalStateException("negative holder quantity for " + delta.asset());
+        }
+        if (after.signum() == 0) {
+          ctx.delete(Cf.ASSET_ADDRESS_QTY, delta.addressKey());
+        } else {
+          ctx.put(Cf.ASSET_ADDRESS_QTY, delta.addressKey(), after.toByteArray());
+        }
+        if (before.signum() <= 0 && after.signum() > 0) {
+          holderCounts.merge(delta.asset(), 1L, Long::sum);
+        } else if (before.signum() > 0 && after.signum() <= 0) {
+          holderCounts.merge(delta.asset(), -1L, Long::sum);
+        }
+      }
+      for (Map.Entry<AssetId, Long> entry : holderCounts.entrySet()) {
+        applyHolderCount(ctx, entry.getKey(), entry.getValue());
+      }
+    }
+
+    private void applyHolderCount(BatchContext ctx, AssetId asset, long delta)
+        throws RocksDBException {
+      byte[] key = assetKey(asset);
+      byte[] beforeBytes = ctx.get(Cf.ASSET_HOLDER_COUNT, key);
+      long before = beforeBytes == null ? 0L : readLong(beforeBytes, 0);
+      long after = before + delta;
+      if (after < 0) {
+        throw new IllegalStateException("negative holder count for " + asset);
+      }
+      if (after == 0) {
+        ctx.delete(Cf.ASSET_HOLDER_COUNT, key);
+      } else {
+        ctx.put(Cf.ASSET_HOLDER_COUNT, key, longBytes(after));
+      }
+    }
+  }
+
+  private record HolderDelta(AssetId asset, byte[] addressKey, BigInteger delta) {
+    private HolderDelta {
+      addressKey = addressKey.clone();
+    }
+
+    @Override
+    public byte[] addressKey() {
+      return addressKey.clone();
+    }
+  }
 
   private record UndoOp(Cf cf, byte[] key, byte[] previousValue) {
     private UndoOp {

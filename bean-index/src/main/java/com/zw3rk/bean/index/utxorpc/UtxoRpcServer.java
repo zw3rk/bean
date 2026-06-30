@@ -22,6 +22,7 @@ import com.zw3rk.bean.index.BlockStore;
 import com.zw3rk.bean.index.Match;
 import com.zw3rk.bean.index.Pattern;
 import com.zw3rk.bean.index.QueryIndex;
+import com.zw3rk.bean.index.http.HttpServerRuntime;
 import com.zw3rk.bean.index.http.Json;
 import com.zw3rk.bean.index.http.JsonParser;
 import com.zw3rk.bean.ledger.conway.AssetId;
@@ -36,7 +37,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.concurrent.Executors;
+import java.util.concurrent.ExecutorService;
 
 /**
  * A UtxoRPC (U5C) surface over the <b>Connect protocol</b> on HTTP POST, with both transports
@@ -58,6 +59,7 @@ public final class UtxoRpcServer implements AutoCloseable {
 
   private final UtxoRpcService service;
   private HttpServer server;
+  private ExecutorService executor;
 
   public UtxoRpcServer(QueryIndex index) {
     this(index, null);
@@ -79,7 +81,8 @@ public final class UtxoRpcServer implements AutoCloseable {
 
   public int start(int port, String bindHost) throws IOException {
     server = HttpServer.create(address(port, bindHost), 0);
-    server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+    executor = HttpServerRuntime.newExecutor();
+    server.setExecutor(executor);
     server.createContext("/", this::handle);
     server.start();
     return server.getAddress().getPort();
@@ -93,9 +96,9 @@ public final class UtxoRpcServer implements AutoCloseable {
 
   @Override
   public void close() {
-    if (server != null) {
-      server.stop(0);
-    }
+    HttpServerRuntime.close(server, executor);
+    server = null;
+    executor = null;
   }
 
   private void handle(HttpExchange ex) throws IOException {

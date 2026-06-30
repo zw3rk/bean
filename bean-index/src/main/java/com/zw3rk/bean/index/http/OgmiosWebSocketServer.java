@@ -36,6 +36,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
 
 /**
  * An Ogmios-compatible WebSocket bridge (ADR-0011) — Ogmios' native transport. The JDK has no
@@ -58,7 +64,9 @@ public final class OgmiosWebSocketServer implements AutoCloseable {
 
   private final OgmiosRpc rpc;
   private final BlockStore blockStore; // nullable: the firehose needs whole blocks
+  private final Set<Socket> sockets = ConcurrentHashMap.newKeySet();
   private ServerSocket serverSocket;
+  private ExecutorService executor;
   private volatile boolean running;
 
   public OgmiosWebSocketServer(QueryIndex index) {
@@ -80,8 +88,9 @@ public final class OgmiosWebSocketServer implements AutoCloseable {
   public int start(int port, String bindHost) throws IOException {
     serverSocket = new ServerSocket();
     serverSocket.bind(new InetSocketAddress(bindHost, port));
+    executor = Executors.newVirtualThreadPerTaskExecutor();
     running = true;
-    Thread.ofVirtual().name("ogmios-ws-accept").start(this::acceptLoop);
+    executor.submit(this::acceptLoop);
     return serverSocket.getLocalPort();
   }
 
@@ -95,13 +104,49 @@ public final class OgmiosWebSocketServer implements AutoCloseable {
         // shutting down
       }
     }
+    for (Socket socket : sockets) {
+      try {
+        socket.close();
+      } catch (IOException ignored) {
+        // shutting down
+      }
+    }
+    if (executor != null) {
+      executor.shutdown();
+      try {
+        if (!executor.awaitTermination(10, TimeUnit.SECONDS)) {
+          executor.shutdownNow();
+        }
+      } catch (InterruptedException e) {
+        executor.shutdownNow();
+        Thread.currentThread().interrupt();
+      }
+    }
+    serverSocket = null;
+    executor = null;
   }
 
   private void acceptLoop() {
     while (running) {
       try {
         Socket socket = serverSocket.accept();
-        Thread.ofVirtual().name("ogmios-ws-conn").start(() -> handleConnection(socket));
+        sockets.add(socket);
+        try {
+          executor.submit(
+              () -> {
+                try {
+                  handleConnection(socket);
+                } finally {
+                  sockets.remove(socket);
+                }
+              });
+        } catch (RejectedExecutionException closing) {
+          sockets.remove(socket);
+          socket.close();
+          if (!running) {
+            return;
+          }
+        }
       } catch (IOException e) {
         if (!running) {
           return; // closed during shutdown
