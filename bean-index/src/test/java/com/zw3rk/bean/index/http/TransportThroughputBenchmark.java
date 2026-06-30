@@ -62,7 +62,7 @@ final class TransportThroughputBenchmark {
     HelidonHttpServer helidon = new HelidonHttpServer();
     int hPort =
         helidon.start(
-            0, "127.0.0.1", req -> new HelidonHttpServer.Reply(200, "application/json", BODY));
+            0, "127.0.0.1", req -> new HttpReply(200, "application/json", BODY));
 
     HttpServer jdk = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 1024);
     jdk.setExecutor(Executors.newVirtualThreadPerTaskExecutor());

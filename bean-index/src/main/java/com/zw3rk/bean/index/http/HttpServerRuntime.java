@@ -37,16 +37,22 @@ public final class HttpServerRuntime {
     if (server != null) {
       server.stop(STOP_DELAY_SECONDS);
     }
-    if (executor != null) {
-      executor.shutdown();
-      try {
-        if (!executor.awaitTermination(EXECUTOR_DRAIN_SECONDS, TimeUnit.SECONDS)) {
-          executor.shutdownNow();
-        }
-      } catch (InterruptedException e) {
+    shutdownExecutor(executor);
+  }
+
+  /** Graceful executor drain (up to {@link #EXECUTOR_DRAIN_SECONDS}), then force; null-safe. */
+  public static void shutdownExecutor(ExecutorService executor) {
+    if (executor == null) {
+      return;
+    }
+    executor.shutdown();
+    try {
+      if (!executor.awaitTermination(EXECUTOR_DRAIN_SECONDS, TimeUnit.SECONDS)) {
         executor.shutdownNow();
-        Thread.currentThread().interrupt();
       }
+    } catch (InterruptedException e) {
+      executor.shutdownNow();
+      Thread.currentThread().interrupt();
     }
   }
 }

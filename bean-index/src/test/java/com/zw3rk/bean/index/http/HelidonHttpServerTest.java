@@ -56,7 +56,7 @@ class HelidonHttpServerTest {
                       + "\",\"name\":\""
                       + req.q("name").orElse("")
                       + "\"}";
-              return new HelidonHttpServer.Reply(200, "application/json", body.getBytes(UTF_8));
+              return new HttpReply(200, "application/json", body.getBytes(UTF_8));
             });
     try {
       HttpClient client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_2).build();
@@ -99,7 +99,7 @@ class HelidonHttpServerTest {
             req -> {
               String ct = req.header("Content-Type").orElse("none");
               String echo = new String(req.body(), UTF_8);
-              return new HelidonHttpServer.Reply(
+              return new HttpReply(
                   200,
                   "application/json",
                   ("{\"ct\":\"" + ct + "\",\"body\":\"" + echo + "\"}").getBytes(UTF_8));
@@ -135,9 +135,9 @@ class HelidonHttpServerTest {
             },
             t ->
                 t instanceof IllegalArgumentException
-                    ? new HelidonHttpServer.Reply(
+                    ? new HttpReply(
                         400, "application/json", ("{\"error\":\"" + t.getMessage() + "\"}").getBytes(UTF_8))
-                    : new HelidonHttpServer.Reply(500, "application/json", "{}".getBytes(UTF_8)));
+                    : new HttpReply(500, "application/json", "{}".getBytes(UTF_8)));
     try {
       HttpResponse<String> r =
           HttpClient.newHttpClient()
@@ -191,7 +191,7 @@ class HelidonHttpServerTest {
         server.start(
             0,
             "127.0.0.1",
-            req -> new HelidonHttpServer.Reply(200, "application/json", "{\"ok\":true}".getBytes(UTF_8)));
+            req -> new HttpReply(200, "application/json", "{\"ok\":true}".getBytes(UTF_8)));
     try {
       HttpClient client = HttpClient.newHttpClient();
       byte[] huge = new byte[(int) (HelidonHttpServer.DEFAULT_MAX_PAYLOAD_BYTES + (1 << 20))]; // +1 MiB
@@ -231,7 +231,7 @@ class HelidonHttpServerTest {
             0,
             "127.0.0.1",
             req ->
-                new HelidonHttpServer.Reply(
+                new HttpReply(
                     200,
                     "application/json",
                     ("{\"name\":\""
@@ -279,7 +279,7 @@ class HelidonHttpServerTest {
               } catch (InterruptedException ignored) {
                 Thread.currentThread().interrupt();
               }
-              return new HelidonHttpServer.Reply(200, "application/json", "{\"ok\":true}".getBytes(UTF_8));
+              return new HttpReply(200, "application/json", "{\"ok\":true}".getBytes(UTF_8));
             });
     try {
       HttpClient c = HttpClient.newBuilder().version(HttpClient.Version.HTTP_2).build();
@@ -306,7 +306,7 @@ class HelidonHttpServerTest {
     HelidonHttpServer server = new HelidonHttpServer();
     int port =
         server.start(
-            0, "127.0.0.1", req -> new HelidonHttpServer.Reply(200, "application/json", "{\"v\":1}".getBytes(UTF_8)));
+            0, "127.0.0.1", req -> new HttpReply(200, "application/json", "{\"v\":1}".getBytes(UTF_8)));
     try {
       HttpClient c = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
       HttpResponse<String> r1 =
@@ -334,7 +334,7 @@ class HelidonHttpServerTest {
         server.start(
             0,
             "127.0.0.1",
-            req -> new HelidonHttpServer.Reply(200, "application/json", "{\"big\":\"body\"}".getBytes(UTF_8)));
+            req -> new HttpReply(200, "application/json", "{\"big\":\"body\"}".getBytes(UTF_8)));
     try {
       HttpResponse<String> r =
           HttpClient.newHttpClient()
@@ -373,7 +373,7 @@ class HelidonHttpServerTest {
               } catch (InterruptedException ignored) {
                 Thread.currentThread().interrupt();
               }
-              return new HelidonHttpServer.Reply(200, "application/json", "{\"done\":true}".getBytes(UTF_8));
+              return new HttpReply(200, "application/json", "{\"done\":true}".getBytes(UTF_8));
             });
     CompletableFuture<HttpResponse<String>> future =
         HttpClient.newBuilder()
