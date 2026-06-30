@@ -72,6 +72,35 @@ final class GenesisVrfReplayTest {
   }
 
   @Test
+  void advanceTrustedFoldsTheSameNonceStateAsVerify() throws IOException {
+    // The fold-only path (#119: driving the from-genesis nonce chain off the trusted local store)
+    // must evolve the nonce IDENTICALLY to the verify path — it is the same epoch-tick +
+    // contribution
+    // fold, only skipping the VRF crypto. Fold the same two real blocks both ways and compare the
+    // full maintained nonce state.
+    GenesisVrfReplay verified =
+        new GenesisVrfReplay(
+            eta0(), EpochBoundaries.uniform(EPOCH_LENGTH), SECURITY_PARAM, ACTIVE_SLOT_COEFF);
+    GenesisVrfReplay trusted =
+        new GenesisVrfReplay(
+            eta0(), EpochBoundaries.uniform(EPOCH_LENGTH), SECURITY_PARAM, ACTIVE_SLOT_COEFF);
+
+    for (String b :
+        new String[] {
+          "preview-alonzo-fullblock-slot0.cbor", "preview-alonzo-fullblock-slot20.cbor"
+        }) {
+      assertTrue(verified.verifyAndAdvance(block(b)), "the real block verifies");
+      trusted.advanceTrusted(block(b)); // never throws — fold only
+    }
+
+    assertEquals(verified.currentEpoch(), trusted.currentEpoch(), "same epoch after the fold");
+    assertEquals(
+        verified.epochNonce(), trusted.epochNonce(), "fold-only yields the same epoch nonce");
+    assertEquals(
+        verified.nonces(), trusted.nonces(), "the full nonce state matches (evolving/candidate/…)");
+  }
+
+  @Test
   void rejectsBlocksUnderAWrongInitialNonce() throws IOException {
     byte[] wrong = eta0();
     wrong[0] ^= 0x01; // perturb η₀

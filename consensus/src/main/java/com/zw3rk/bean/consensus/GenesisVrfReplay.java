@@ -88,6 +88,23 @@ public final class GenesisVrfReplay {
     return nonces.epoch();
   }
 
+  /**
+   * The projected η of the epoch <em>after</em> {@link #currentEpoch()} — {@code candidate ⭒
+   * lastEpochBlock} ({@link PraosNonces#nextEpochNonce()}). Final only once the chain has passed
+   * the next epoch's randomness-stabilisation window (the candidate freezes there); before that it
+   * still tracks the evolving candidate. A from-genesis producer's leadership-schedule emitter
+   * gates the next-epoch schedule on that freeze, so a not-yet-frozen value here is never
+   * published.
+   */
+  public Nonce nextEpochNonce() {
+    return nonces.nextEpochNonce();
+  }
+
+  /** The full maintained Praos nonce state (epoch/evolving/candidate/lab/lastEpochBlock). */
+  public PraosNonces nonces() {
+    return nonces;
+  }
+
   /** The epoch of the last applied block. */
   public long currentEpoch() {
     return currentEpoch;
@@ -132,12 +149,9 @@ public final class GenesisVrfReplay {
       contribution = Nonce.fromVrfOutput(pHeader.vrfResult().output());
     }
 
-    // Tick across any epoch boundaries this block crosses (Byron-prefix aware).
-    long epoch = epochs.epochOf(slot);
-    while (currentEpoch < epoch) {
-      nonces = nonces.tickEpoch();
-      currentEpoch++;
-    }
+    // Tick across any epoch boundaries this block crosses (Byron-prefix aware) — BEFORE verifying,
+    // since the VRF is checked against the block's own epoch nonce.
+    tickTo(slot);
 
     byte[] epochNonce = nonces.epoch().isNeutral() ? new byte[0] : nonces.epoch().value();
 
@@ -155,7 +169,70 @@ public final class GenesisVrfReplay {
     }
 
     // Advance: fold the contribution, freeze the candidate with the era's window (erratum 17.3).
-    // Shelley..Babbage use the 3k/f TPraos+Babbage window; Conway onward the 4k/f window.
+    foldContribution(era, slot, prevHash, contribution);
+    return true;
+  }
+
+  /**
+   * Fold a <b>trusted</b> settled block's nonce contribution into the chain state <em>without</em>
+   * re-verifying its VRF certificate. For driving the from-genesis nonce chain off the local
+   * durable store — the blocks bean already followed/validated and persisted ({@code ChainDb}), so
+   * the VRF crypto need not (and on bean's <em>own</em> forged tip cannot meaningfully) be
+   * re-checked: just the nonce evolution (epoch tick → contribution fold → candidate freeze),
+   * identical to the fold half of {@link #verifyAndAdvance}. Blocks must be supplied in chain
+   * (slot) order; idempotency / re-delivery is the caller's concern.
+   *
+   * @throws IllegalStateException if the block's arm is unrecognised (an unparsable era)
+   */
+  public void advanceTrusted(SegwitBlock block) {
+    Era era =
+        block
+            .era()
+            .orElseThrow(
+                () ->
+                    new IllegalStateException(
+                        "GenesisVrfReplay: unrecognised block arm " + block.blockArm()));
+    boolean tpraos = ConsensusProtocol.forEra(era) == ConsensusProtocol.TPRAOS;
+    long slot;
+    Optional<byte[]> prevHash;
+    Nonce contribution;
+    if (tpraos) {
+      TPraosHeader h = TPraosHeader.decode(block.header());
+      slot = h.slot();
+      prevHash = h.prevHash();
+      contribution = Nonce.fromTPraosNonceVrf(h.nonceVrf().output());
+    } else {
+      PraosHeader h = PraosHeader.decode(block.header());
+      slot = h.slot();
+      prevHash = h.prevHash();
+      contribution = Nonce.fromVrfOutput(h.vrfResult().output());
+    }
+    tickTo(slot);
+    foldContribution(era, slot, prevHash, contribution);
+  }
+
+  /**
+   * Advance the maintained nonce across any epoch boundaries before {@code slot} — the new epoch
+   * nonce is the previous epoch's frozen {@code candidate ⭒ lastEpochBlock} ({@link
+   * PraosNonces#tickEpoch}).
+   */
+  private void tickTo(long slot) {
+    long epoch = epochs.epochOf(slot);
+    while (currentEpoch < epoch) {
+      nonces = nonces.tickEpoch();
+      currentEpoch++;
+    }
+  }
+
+  /**
+   * Fold one block's contribution into the evolving/candidate nonce, freezing the candidate with
+   * the era's randomness-stabilisation window (erratum 17.3): Shelley..Babbage use the 3k/f TPraos
+   * + Babbage window, Conway onward the 4k/f window. The {@code lab} nonce is the block's prev-hash
+   * cast directly to a nonce (neutral at the genesis successor) — ouroboros-consensus {@code
+   * reupdateChainDepState}.
+   */
+  private void foldContribution(Era era, long slot, Optional<byte[]> prevHash, Nonce contribution) {
+    long epoch = epochs.epochOf(slot);
     long window =
         switch (era) {
           case BYRON, SHELLEY, ALLEGRA, MARY, ALONZO, BABBAGE -> tpraosBabbageWindow;
@@ -164,6 +241,5 @@ public final class GenesisVrfReplay {
     Nonce lab = prevHash.map(Nonce::new).orElse(Nonce.NEUTRAL);
     nonces =
         nonces.applyContribution(contribution, lab, slot, epochs.firstSlotOf(epoch + 1), window);
-    return true;
   }
 }
