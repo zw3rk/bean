@@ -26,15 +26,19 @@ import com.zw3rk.bean.index.anchor.AnchorMetadataParser;
 import com.zw3rk.bean.index.anchor.AnchorResolver;
 import com.zw3rk.bean.index.anchor.MetadataAnchorSink;
 import com.zw3rk.bean.index.anchor.MetadataArchive;
+import com.zw3rk.bean.index.backend.IndexBackend;
 import com.zw3rk.bean.index.backend.ProjectionBundleStore;
 import com.zw3rk.bean.index.backend.ProjectionSeed;
+import com.zw3rk.bean.index.backend.RocksDbBackendFactory;
 import com.zw3rk.bean.index.cnt.AdaHandle;
 import com.zw3rk.bean.index.dex.DexPoolTracker;
 import com.zw3rk.bean.index.dex.DexTradeTracker;
 import com.zw3rk.bean.index.ingest.ChainEvent;
 import com.zw3rk.bean.index.ingest.ChainEventBus;
+import com.zw3rk.bean.index.ingest.IndexIngestor;
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.GovState;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -43,6 +47,7 @@ import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 final class BeanIndexProjectionAssemblyTest {
 
@@ -66,6 +71,27 @@ final class BeanIndexProjectionAssemblyTest {
 
     bus.publish(new ChainEvent.RollBackward(base));
     assertTips(base, projections);
+  }
+
+  @Test
+  void rocksDbRuntimeProjectionBundlePersistsAndRestores(@TempDir Path dir) throws Exception {
+    Map<String, String> opts = Map.of("--backend", "rocksdb", "--rocksdb-dir", dir.toString());
+    IngestBlock block = new IngestBlock(Fixtures.point(100, 0xA1), 1, List.of());
+
+    try (IndexBackend backend = new RocksDbBackendFactory().open(opts)) {
+      ChainEventBus bus = new ChainEventBus();
+      BeanIndexMain.RuntimeProjections projections =
+          BeanIndexMain.assembleRuntimeProjections(
+              opts, bus, backend.liveIndex(), "preview", ProjectionSeed.EMPTY);
+
+      new IndexIngestor(backend.liveIndex(), bus).ingest(new ChainEvent.RollForward(block));
+      BeanIndexMain.persistRuntimeProjections(opts, backend.liveIndex(), "preview", projections);
+    }
+
+    try (IndexBackend reopened = new RocksDbBackendFactory().open(opts)) {
+      assertTrue(reopened.projections().complete());
+      assertEquals(Fixtures.point(100, 0xA1), reopened.projections().bundle().orElseThrow().tip());
+    }
   }
 
   @Test

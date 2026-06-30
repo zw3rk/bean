@@ -116,6 +116,7 @@ public final class BeanIndexMain {
         long applied = ImmutableDbBackfill.run(db, ingestor, decoder, index.tip().orElse(null));
         blockStore = new ImmutableDbBlockStore(db);
         System.out.println("[bean-index] backfilled " + applied + " blocks; tip=" + index.tip());
+        persistRuntimeProjections(opts, index, network, projections);
         if (opts.containsKey("--mem-report") && index instanceof InMemoryIndex memoryIndex) {
           System.out.print(memoryIndex.memoryReport().format());
         }
@@ -156,10 +157,15 @@ public final class BeanIndexMain {
           .addShutdownHook(
               new Thread(
                   () -> {
-                    if (follow != null) {
-                      follow.interrupt();
-                    }
+                    stopFollow(follow);
                     servers.close();
+                    try {
+                      persistRuntimeProjections(opts, index, network, projections);
+                    } catch (Exception e) {
+                      System.err.println(
+                          "[bean-index] WARNING: failed to persist projection bundle: "
+                              + e.getMessage());
+                    }
                     if (dbToClose != null) {
                       try {
                         dbToClose.close();
@@ -268,7 +274,15 @@ public final class BeanIndexMain {
       DexPoolTracker dexPools,
       DexTradeTracker dexTrades,
       LedgerProjection ledgerProjection,
-      DexApi dexApi) {}
+      DexApi dexApi) {
+    ProjectionBundleStore.Bundle snapshotBundle() {
+      return new ProjectionBundleStore.Bundle(
+          handleIndex.snapshot(),
+          dexPools.snapshot(),
+          dexTrades.snapshot(),
+          ledgerProjection.snapshot());
+    }
+  }
 
   static RuntimeProjections assembleRuntimeProjections(
       Map<String, String> opts,
@@ -406,6 +420,46 @@ public final class BeanIndexMain {
             lsmDir.resolve(LsmBackendFactory.PROJECTIONS_DIR), bundle);
     LsmBackendFactory.writeManifest(lsmDir, network, immutableDb, tip, snapshots);
     return new LsmBuildArtifacts(tip, snapshots);
+  }
+
+  static void persistRuntimeProjections(
+      Map<String, String> opts, LiveIndex index, String network, RuntimeProjections projections)
+      throws IOException {
+    if (!"rocksdb".equals(opts.get("--backend"))) {
+      return;
+    }
+    var tip = index.tip();
+    if (tip.isEmpty()) {
+      return;
+    }
+    String dir = opts.get("--rocksdb-dir");
+    if (dir == null) {
+      throw new IllegalArgumentException("--backend=rocksdb requires --rocksdb-dir=<dir>");
+    }
+    List<ProjectionSnapshot> snapshots =
+        RocksDbBackendFactory.writeProjectionBundle(
+            Path.of(dir),
+            network,
+            opts.get("--immutabledb"),
+            tip.orElseThrow(),
+            projections.snapshotBundle());
+    System.out.println(
+        "[bean-index] persisted RocksDB projection bundle; tip="
+            + tip.orElseThrow()
+            + "; snapshots="
+            + snapshots.size());
+  }
+
+  private static void stopFollow(Thread follow) {
+    if (follow == null) {
+      return;
+    }
+    follow.interrupt();
+    try {
+      follow.join(10_000);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+    }
   }
 
   private static void subscribeHandleIndex(ChainEventBus bus, HandleIndex handleIndex) {
