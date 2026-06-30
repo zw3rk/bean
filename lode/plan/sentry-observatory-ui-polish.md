@@ -1159,6 +1159,14 @@ schemas.
   `DexApiTest` now covers pinned `cfmm:v5` and `cfmm:v6` pools through local pools/single-pool/pairs
   responses with default-mainnet silence. Public Splash/Spectrum UI/status acceptance still requires
   registration, backfill/load, `/v1/dex/coverage`, label checks, `/v1/status`, and browser evidence.
+- [x] Minswap V2 package preflight and the latest parallel backlog audit are mirrored in the
+  analytics plan:
+  [Minswap V2 package preflight and backlog audit - 2026-06-30](../reports/2026-06-30-minswap-v2-package-preflight-and-backlog-audit.md)
+  records the local release packaging portability fix, a green `minswap-v2-package` preflight lane,
+  and read-only WingRiders, CNT/CIP-26, deterministic mempool/live proof, and Worker/static
+  deploy/linear-landing audits. This does not close any public UI/status acceptance gate; Minswap V2
+  runtime evidence, future protocol coverage, mempool proof, deploy evidence, and linear-only landing
+  remain unchecked.
 - [ ] UI/status acceptance for future protocol work remains gated on that analytics checklist: the
   observatory should not claim a new DEX protocol, order-book family, CNT reload, or mempool proof is
   live until the linked implementation, public routes, `public_row_dexes`, label checks, `/v1/status`,

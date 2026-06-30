@@ -342,7 +342,7 @@ sentry-dist: ## 📦 Build deployable distributions (installDist) for all sentry
 SENTRY_VERSION ?= $(shell git rev-parse --short HEAD)
 SENTRY_TARBALL ?= build/bean-sentry-dist-$(SENTRY_VERSION).tar.gz
 sentry-release: sentry-dist ## 🚀 Tar the sentry bundle for a GitHub release + print its FOD hash
-	@tar --numeric-owner --owner=0 --group=0 --sort=name --mtime='@0' \
+	@$(NIX) tar --numeric-owner --owner=0 --group=0 --sort=name --mtime='@0' \
 	     -C "$(SENTRY_DIST)" -czf "$(SENTRY_TARBALL)" .
 	@printf "$(C_B)✓ $(SENTRY_TARBALL)$(C_RST)\n  url:  releases/download/<tag>/$(notdir $(SENTRY_TARBALL))\n  hash: "
 	@$(NIX) nix hash file --sri --type sha256 "$(SENTRY_TARBALL)"

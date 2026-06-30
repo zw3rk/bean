@@ -1760,10 +1760,13 @@ new external evidence.
   com.zw3rk.bean.index.dex.MinswapV2PendingOrderContextTest --tests
   com.zw3rk.bean.index.dex.PendingOrderDetectorTest --tests
   com.zw3rk.bean.index.dex.DexRegistryTest --rerun-tasks`.
-- [ ] Minswap V2 deploy-package gate remains open if production consumes the flake's
-  `packages.bean-sentry`: build and publish a current `make sentry-release` bundle, then bump
-  `flake.nix` `packages.bean-sentry` `version` and `hash` from the released tarball before relying on
-  the NixOS module for resolver-equipped production ingest.
+- [ ] Minswap V2 production deploy-package gate remains open if production consumes the flake's
+  `packages.bean-sentry`: local `make sentry-release` packaging and `minswap-v2-package` preflight are
+  green as of
+  [Minswap V2 package preflight and backlog audit - 2026-06-30](../reports/2026-06-30-minswap-v2-package-preflight-and-backlog-audit.md),
+  but production still needs a published current bundle and a `flake.nix` `packages.bean-sentry`
+  `version`/`hash` bump from that released tarball before relying on the NixOS module for
+  resolver-equipped production ingest.
 - [ ] Minswap V2 runtime deploy/evidence remains open: configure the bean-index pool-pair snapshot
   endpoint in production sentry-ingest, verify the cache is fresh on mainnet, and archive live pending
   plus filled/reconciled evidence before closing production decoding.
@@ -2286,12 +2289,25 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
   DEX row set remains `MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3`, sampled CNT/CIP-26 and DEX label audits
   pass, mainnet mempool remains `rows=0`, and Splash/Spectrum plus VyFinance still lack source
   authority sufficient for public registration.
-- [x] Current local preflight refresh is archived:
+- [x] Baseline local preflight refresh is archived:
   [Local CNT/DEX preflight refresh - 2026-06-30](../reports/2026-06-30-local-preflight-refresh.md)
   records `cnt-dex-gate-preflight-20260630T010000Z.properties` after the latest rebase. All remaining
   lane readiness flags are still `false`; only `wrangler_or_npx_ready=true` is locally satisfied, so
   the operator, full-index, mempool, source-authority, Minswap V2 runtime/package, and landing gates
   remain unchecked.
+- [x] Local Minswap V2 package preflight is now green:
+  [Minswap V2 package preflight and backlog audit - 2026-06-30](../reports/2026-06-30-minswap-v2-package-preflight-and-backlog-audit.md)
+  records the `make sentry-release` portability fix, generated ignored tarball
+  `build/bean-sentry-dist-fbb64de1d.tar.gz`, SRI hash
+  `sha256-FWY9Lb2oKfsrZ1+8JsEcdlDblUHHH4GAZ4r4+rTlW6M=`, and
+  `cnt-dex-gate-preflight-20260630T012000Z.properties` with
+  `lane_minswap_v2_package_ready=true`. This closes only the local package-readiness probe; Minswap
+  V2 runtime deploy/freshness/live pending evidence and production publish/flake-bump work remain
+  unchecked.
+- [x] Fresh parallel backlog audit while Muesli waits is recorded in the same report: Sartre, Rawls,
+  Popper, and Volta rechecked WingRiders production coverage, recurring CNT/CIP-26 label health,
+  deterministic mainnet mempool/live proof, and Worker/static deploy plus linear landing. No new
+  bounded local implementation/test task remains in those lanes without their named external inputs.
 - [ ] WingRiders production coverage worker remains parked until Box B mainnet export input, Box A
   ClickHouse, any needed Worker/static deploy credentials, concrete `WORKER_VERSION`, and public
   `--require-dex=WINGRIDERS_V2` evidence are available. Acceptance still requires non-empty filtered

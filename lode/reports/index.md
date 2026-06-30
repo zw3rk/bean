@@ -69,6 +69,7 @@ title: "reports/ index"
 - [Local actionability fixes and public drift - 2026-06-30](2026-06-30-local-actionability-and-public-drift.md)
 - [Local CNT/DEX preflight refresh - 2026-06-30](2026-06-30-local-preflight-refresh.md)
 - [Minswap V2 pool-context hardening - 2026-06-30](2026-06-30-minswap-v2-context-hardening.md)
+- [Minswap V2 package preflight and backlog audit - 2026-06-30](2026-06-30-minswap-v2-package-preflight-and-backlog-audit.md)
 - [Next DEX worker batch - 2026-06-30](2026-06-30-next-dex-worker-batch.md)
 - [Next parallel DEX/CNT worker batch - 2026-06-30](2026-06-30-next-parallel-dex-cnt-batch.md)
 - [Parallel worker assignments - 2026-06-30](2026-06-30-parallel-worker-assignments.md)

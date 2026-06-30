@@ -6,6 +6,11 @@ NIX_BIN="${NIX_BIN:-nix}"
 TMP="$(mktemp -d "$ROOT/.bean-sentry-package-test.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 
+fail() {
+  printf '%s\n' "$*" >&2
+  exit 1
+}
+
 apps=(
   sentry-ingest
   sentry-enricher
@@ -13,6 +18,12 @@ apps=(
   sentry-agent
   sentry-validator
 )
+
+grep -E '^[[:space:]]*@\$\(NIX\)[[:space:]]+tar[[:space:]]+--numeric-owner' "$ROOT/Makefile" >/dev/null \
+  || fail "sentry-release must package with nix-provided GNU tar"
+if grep -E '^[[:space:]]*@tar[[:space:]]+--numeric-owner' "$ROOT/Makefile" >/dev/null; then
+  fail "sentry-release must not use host tar directly"
+fi
 
 src="$TMP/src"
 mkdir -p "$src"
