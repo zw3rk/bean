@@ -28,6 +28,9 @@ import com.zw3rk.bean.network.protocols.leios.LeiosAnnounce;
 import com.zw3rk.bean.network.protocols.leios.LeiosCertificate;
 import com.zw3rk.bean.network.protocols.leios.LeiosProducerStore;
 import com.zw3rk.bean.network.protocols.leios.LeiosVote;
+import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch;
+import com.zw3rk.bean.network.protocols.leios.demo.DemoPoint;
+import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.HexFormat;
@@ -84,13 +87,22 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public final class LeiosProducerService {
 
-  /** This bean's own pools (id + derived BLS voting secret key) — it votes as each. */
-  private final List<LocalPool> localPools;
+  /**
+   * The live committee state — the epoch committee, each member's public key (indexed by voter_id),
+   * this bean's own committee pools, and their per-pool voting loops — held behind one {@code
+   * volatile} reference so {@link #refreshCommittee} can swap in a freshly-selected committee as
+   * the tracker's stake distribution advances across epochs. This is the boot-epoch-0 freeze fix
+   * (#116): a from-genesis node boots at epoch 0 (committee = the bootstrap pool only); the live
+   * follow then refreshes it per epoch so the committee reflects the real tip stake. Readers
+   * ({@link #context}/{@link #voteFor}) snapshot the reference once, so a concurrent swap is
+   * consistent.
+   */
+  private volatile CommitteeState committeeState;
 
-  /** The epoch committee + the public key of each member (indexed by voter_id). */
-  private final LeiosCommittee committee;
-
-  private final List<byte[]> committeeKeys;
+  /**
+   * This bean's pool ids (cold-key hashes); retained so a refresh re-derives its committee pools.
+   */
+  private final List<byte[]> localPoolIds;
 
   private final LeiosParams params;
 
@@ -102,8 +114,14 @@ public final class LeiosProducerService {
    */
   private final LeiosProducerStore store;
 
-  /** A vote-eligibility loop per local pool (dedup + window gating are per (loop, EB)). */
-  private final List<LeiosVotingLoop> votingLoops;
+  /**
+   * Optional demo-wire store (magic-164 prototype). When {@link #enableDemoWire} is called, each
+   * forged EB is mirrored here as a {@link DemoLeiosFetch.Block} so the 2-protocol demo responders
+   * (DemoLeiosNotify mux 18 / DemoLeiosFetch mux 19) can diffuse it to a prototype peer (#116).
+   * Null ⇒ the demo wire is off (the CIP {@link #store} is the only diffusion path). Volatile: the
+   * forge thread reads it, the wiring thread sets it once at start-up.
+   */
+  private volatile LeiosRelayStore demoStore;
 
   /** Per-EB context: announce slot, election id, aggregator. Created at most once per EB hash. */
   private final ConcurrentHashMap<String, EbContext> byEbHash = new ConcurrentHashMap<>();
@@ -124,6 +142,19 @@ public final class LeiosProducerService {
 
   /** This bean's own pool: its id and its derived BLS voting secret key. */
   private record LocalPool(byte[] poolId, BigInteger votingSecretKey) {}
+
+  /**
+   * One epoch's committee snapshot: the selected {@link LeiosCommittee}, the public key of each
+   * member (indexed by voter_id, the order the cert verifier expects), this bean's own pools that
+   * are on the committee, and one {@link LeiosVotingLoop} per local pool. Immutable — a {@link
+   * #refreshCommittee} builds a whole new instance and swaps the {@code volatile} reference, so a
+   * reader either sees the entire old or entire new committee, never a torn mix.
+   */
+  private record CommitteeState(
+      LeiosCommittee committee,
+      List<byte[]> committeeKeys,
+      List<LocalPool> localPools,
+      List<LeiosVotingLoop> votingLoops) {}
 
   /**
    * One announced EB's voting context: the slot it was announced at, the derived election id, and
@@ -164,23 +195,27 @@ public final class LeiosProducerService {
   }
 
   private LeiosProducerService(
-      List<LocalPool> localPools,
-      LeiosCommittee committee,
-      List<byte[]> committeeKeys,
+      CommitteeState initialState,
+      List<byte[]> localPoolIds,
       LeiosParams params,
       Mempool mempool,
       LeiosProducerStore store) {
-    this.localPools = List.copyOf(localPools);
-    this.committee = committee;
-    this.committeeKeys = List.copyOf(committeeKeys);
+    this.committeeState = initialState;
+    this.localPoolIds = deepCopyIds(localPoolIds);
     this.params = params;
     this.store = store;
     this.notifier = new LeiosProducerNotifier(mempool, store, params.sizeEbTx());
-    List<LeiosVotingLoop> loops = new ArrayList<>(localPools.size());
-    for (int i = 0; i < localPools.size(); i++) {
-      loops.add(new LeiosVotingLoop(committee, params));
+  }
+
+  /**
+   * Defensive deep copy of a list of id byte arrays (so a caller cannot mutate our retained ids).
+   */
+  private static List<byte[]> deepCopyIds(List<byte[]> ids) {
+    List<byte[]> out = new ArrayList<>(ids.size());
+    for (byte[] id : ids) {
+      out.add(id.clone());
     }
-    this.votingLoops = List.copyOf(loops);
+    return List.copyOf(out);
   }
 
   /**
@@ -204,18 +239,37 @@ public final class LeiosProducerService {
     if (distribution.isEmpty() || localPoolIds.isEmpty()) {
       return Optional.empty();
     }
-    // T2.2: build the committee + the BLS key registry. The committee covers σ_c of stake; the
-    // registry build (LeiosStakeLoader) is the same Fait-Accompli construction the cert verifier
-    // expects, exercised here so a malformed key/stake is caught at boot rather than mid-vote. Each
-    // pool's voting key is derived deterministically from its pool id (the prototype scheme), so
-    // every bean computes every member's public key with no key exchange.
+    Optional<CommitteeState> initial = buildCommitteeState(distribution, localPoolIds, params);
+    if (initial.isEmpty()) {
+      return Optional.empty();
+    }
+    LeiosProducerService svc =
+        new LeiosProducerService(initial.get(), localPoolIds, params, mempool, store);
+    logCommittee("Leios producer", initial.get(), params);
+    return Optional.of(svc);
+  }
+
+  /**
+   * Build one epoch's {@link CommitteeState} from a stake distribution and this bean's pool ids.
+   * Factored out of {@link #build} so the same construction backs {@link #refreshCommittee}.
+   * Returns empty for an empty distribution (no committee). The committee covers σ_c of stake; the
+   * registry build ({@link LeiosStakeLoader}) is the same Fait-Accompli construction the cert
+   * verifier expects, exercised here so a malformed key/stake is caught early rather than mid-vote.
+   * Each pool's voting key is derived deterministically from its pool id (the prototype scheme), so
+   * every bean computes every member's public key with no key exchange.
+   */
+  private static Optional<CommitteeState> buildCommitteeState(
+      List<PoolStake> distribution, List<byte[]> localPoolIds, LeiosParams params) {
+    if (distribution.isEmpty()) {
+      return Optional.empty();
+    }
     List<LeiosStakeLoader.PoolEntry> loaderEntries = new ArrayList<>(distribution.size());
     for (PoolStake p : distribution) {
       BigInteger sk = BlsVote.secretKeyFromSeed(p.poolId());
       loaderEntries.add(
           new LeiosStakeLoader.PoolEntry(p.poolId(), p.stake(), BlsVote.publicKey(sk)));
     }
-    LeiosStakeLoader.load(loaderEntries, distribution.size()); // T2.2 registry build (fail-fast)
+    LeiosStakeLoader.load(loaderEntries, distribution.size()); // registry build (fail-fast)
     LeiosCommittee committee =
         LeiosCommittee.select(distribution, params.sigmaCNum(), params.sigmaCDen());
     // The committee's public keys, indexed by voter_id (the order EbCertifier/EbCertVerifier
@@ -231,19 +285,82 @@ public final class LeiosProducerService {
         locals.add(new LocalPool(poolId.clone(), BlsVote.secretKeyFromSeed(poolId)));
       }
     }
-    LeiosProducerService svc =
-        new LeiosProducerService(locals, committee, committeeKeys, params, mempool, store);
+    // One vote-eligibility loop per local committee pool (dedup + window gating are per (loop,
+    // EB)).
+    List<LeiosVotingLoop> loops = new ArrayList<>(locals.size());
+    for (int i = 0; i < locals.size(); i++) {
+      loops.add(new LeiosVotingLoop(committee, params));
+    }
+    return Optional.of(
+        new CommitteeState(
+            committee, List.copyOf(committeeKeys), List.copyOf(locals), List.copyOf(loops)));
+  }
+
+  /**
+   * Refresh the committee from a newly-observed stake distribution (the boot-epoch-0 freeze fix,
+   * #116). Re-selects the committee + re-derives this bean's committee pools, and atomically swaps
+   * the {@code volatile} committee state when the membership actually changed. Returns {@code true}
+   * iff the committee was replaced — a no-op (returning {@code false}) when the distribution yields
+   * the identical committee (so a per-epoch poll that re-observes the same stake does not churn).
+   * Synchronized so concurrent refreshes serialize; in-flight {@link EbContext}s keep the committee
+   * they were created under (an EB is voted under its announcing epoch's committee), and only EBs
+   * seen after the swap use the new one.
+   */
+  public synchronized boolean refreshCommittee(List<PoolStake> distribution) {
+    Optional<CommitteeState> next = buildCommitteeState(distribution, localPoolIds, params);
+    if (next.isEmpty()) {
+      return false; // no stake yet — keep the current committee
+    }
+    CommitteeState current = this.committeeState;
+    if (current.committee().members().equals(next.get().committee().members())) {
+      return false; // identical committee — nothing to swap
+    }
+    this.committeeState = next.get();
+    logCommittee("Leios committee refreshed", next.get(), params);
+    return true;
+  }
+
+  /**
+   * Enable demo-wire (magic-164 prototype) diffusion of this producer's forged EBs: returns the
+   * {@link LeiosRelayStore} the demo responders serve from, into which each subsequently-forged EB
+   * is mirrored ({@link #onForgeTick}). Call once at wiring time. The returned store is shared —
+   * the caller passes it to the {@code NodeFollower} demo responders (DemoLeiosNotify 18 /
+   * DemoLeiosFetch 19). Idempotent: a second call returns the same store.
+   */
+  public synchronized LeiosRelayStore enableDemoWire() {
+    if (demoStore == null) {
+      demoStore = new LeiosRelayStore();
+    }
+    return demoStore;
+  }
+
+  /** Current committee size (members covering σ_c of stake). Reflects the latest refresh. */
+  public int committeeSize() {
+    return committeeState.committee().size();
+  }
+
+  /** How many of this bean's own pools currently sit on the committee (and so can vote). */
+  public int localCommitteeCount() {
+    return committeeState.localPools().size();
+  }
+
+  /** Whether {@code poolId} is on the current committee. */
+  public boolean committeeContains(byte[] poolId) {
+    return committeeState.committee().voterId(poolId).isPresent();
+  }
+
+  /** One-line committee summary, shared by build + refresh logging. */
+  private static void logCommittee(String label, CommitteeState state, LeiosParams params) {
     System.out.printf(
-        "🌿 Leios producer: committee size %d (σ_c=%d/%d, τ=%d/%d), %d local committee pool(s),"
-            + " S_EB-tx=%d B%n",
-        committee.size(),
+        "🌿 %s: committee size %d (σ_c=%d/%d, τ=%d/%d), %d local committee pool(s), S_EB-tx=%d B%n",
+        label,
+        state.committee().size(),
         params.sigmaCNum(),
         params.sigmaCDen(),
         params.tauNum(),
         params.tauDen(),
-        locals.size(),
+        state.localPools().size(),
         params.sizeEbTx());
-    return Optional.of(svc);
   }
 
   /** The shared producer store — pass to the responder bundle so peers can pull our Leios layer. */
@@ -319,6 +436,9 @@ public final class LeiosProducerService {
           System.out.printf(
               "🌿 forged Leios EB %s at slot %d: %d tx ref(s), %d B%n",
               shortHex(eb.id()), slot, eb.referenceCount(), eb.totalTxBytes());
+          // #116: when the demo wire is on (magic-164), mirror the forged EB into the demo store so
+          // a prototype peer can pull it over DemoLeiosNotify(18)/DemoLeiosFetch(19).
+          mirrorForgedEbToDemo(eb, slot);
           // Vote for our own EB the moment its window opens too (no-op now — slot <
           // announce+window).
           voteFor(eb.id(), slot, slot);
@@ -376,6 +496,11 @@ public final class LeiosProducerService {
    */
   private void voteFor(byte[] ebHash, long announceSlot, long now) {
     EbContext ctx = context(ebHash, announceSlot);
+    // Snapshot the committee state once: the local pools + their voting loops move together across
+    // a refresh, so index i is always a consistent (pool, loop) pair within one snapshot.
+    CommitteeState state = committeeState;
+    List<LocalPool> localPools = state.localPools();
+    List<LeiosVotingLoop> votingLoops = state.votingLoops();
     for (int i = 0; i < localPools.size(); i++) {
       LocalPool pool = localPools.get(i);
       LeiosVotingLoop loop = votingLoops.get(i);
@@ -403,21 +528,67 @@ public final class LeiosProducerService {
 
   /** The {@link EbContext} for {@code ebHash}, created (with its aggregator) at most once. */
   private EbContext context(byte[] ebHash, long announceSlot) {
+    CommitteeState state = committeeState; // snapshot once — a concurrent refresh stays consistent
     return byEbHash.computeIfAbsent(
         hex(ebHash),
         k -> {
           byte[] electionId = electionId(announceSlot);
           LeiosCertificateAggregator agg =
               LeiosCertificateAggregator.forCommittee(
-                  committee, committeeKeys, electionId, ebHash, params.tauNum(), params.tauDen());
+                  state.committee(),
+                  state.committeeKeys(),
+                  electionId,
+                  ebHash,
+                  params.tauNum(),
+                  params.tauDen());
           return new EbContext(announceSlot, electionId, ebHash.clone(), agg);
         });
   }
 
   /**
-   * Derive the 8-byte election id from the announcing slot: the slot as a big-endian unsigned 64-bit
-   * value (right-aligned in the 8-byte buffer). Deterministic, so producer + every voter + the
-   * aggregator + the verifier agree on the same id for an EB. (The vote signature binds
+   * Mirror a just-forged EB into the demo-wire store (if enabled), keyed by the demo {@link
+   * DemoPoint} = {@code [slot, demoEbHash]}. The demo EB hash differs from the CIP {@link
+   * EndorserBlock#id()} — the prototype encodes tx sizes as a fixed 4-byte word32 (non-canonical),
+   * so the hash is taken over those exact bytes ({@link DemoLeiosFetch.Block#computeEbHash}). The
+   * referenced tx bodies (held in the CIP store, index-aligned with the references) are mirrored
+   * too, so a demo peer can pull the EB body AND its txs. No-op when the demo wire is off.
+   */
+  private void mirrorForgedEbToDemo(EndorserBlock eb, long slot) {
+    LeiosRelayStore ds = this.demoStore;
+    if (ds == null) {
+      return;
+    }
+    DemoLeiosFetch.Block demoBlock = toDemoBlock(eb);
+    DemoPoint point = new DemoPoint(slot, demoBlock.computeEbHash());
+    ds.putEb(point, demoBlock);
+    // The referenced bodies live in the CIP store (published by the notifier in reference order).
+    store
+        .block(eb.id())
+        .ifPresent(
+            held -> {
+              if (!held.txs().isEmpty()) {
+                ds.putTxs(point, held.txs());
+              }
+            });
+  }
+
+  /**
+   * Convert a CIP {@link EndorserBlock} to the demo-wire {@link DemoLeiosFetch.Block} (same ordered
+   * {@code tx_hash → tx_size} references; the demo block reconstructs the prototype's fixed-width
+   * eb-body bytes). Pure — exercised directly by the demo-wire tests.
+   */
+  static DemoLeiosFetch.Block toDemoBlock(EndorserBlock eb) {
+    List<DemoLeiosFetch.TxRef> refs = new ArrayList<>(eb.referenceCount());
+    for (EndorserBlock.TxRef r : eb.references()) {
+      refs.add(new DemoLeiosFetch.TxRef(r.txHash(), r.txSize()));
+    }
+    return new DemoLeiosFetch.Block(refs);
+  }
+
+  /**
+   * Derive the 8-byte election id from the announcing slot: the slot as a big-endian unsigned
+   * 64-bit value (right-aligned in the 8-byte buffer). Deterministic, so producer + every voter +
+   * the aggregator + the verifier agree on the same id for an EB. (The vote signature binds
    * election_id ‖ eb_hash, so this consistency is what lets votes aggregate into one certificate.)
    */
   static byte[] electionId(long slot) {
