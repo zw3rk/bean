@@ -183,8 +183,23 @@ sentry_release_tarball="${SENTRY_RELEASE_TARBALL:-}"
 sentry_release_tarball_ready=0
 exists_file "$sentry_release_tarball" && sentry_release_tarball_ready=1
 
+sentry_release_hash="${SENTRY_RELEASE_HASH:-}"
 sentry_release_hash_ready=0
-[ -n "${SENTRY_RELEASE_HASH:-}" ] && sentry_release_hash_ready=1
+[ -n "$sentry_release_hash" ] && sentry_release_hash_ready=1
+
+sentry_release_hash_tool_ready=0
+command_present nix && sentry_release_hash_tool_ready=1
+
+sentry_release_hash_actual=""
+sentry_release_hash_matches=0
+if [ "$sentry_release_tarball_ready" = "1" ] && [ "$sentry_release_hash_ready" = "1" ] \
+  && [ "$sentry_release_hash_tool_ready" = "1" ]; then
+  if sentry_release_hash_actual="$(nix hash file --sri --type sha256 "$sentry_release_tarball" 2>/dev/null)"; then
+    [ "$sentry_release_hash_actual" = "$sentry_release_hash" ] && sentry_release_hash_matches=1
+  else
+    sentry_release_hash_actual=""
+  fi
+fi
 
 minswap_v2_pool_pairs_url="${MINSWAP_V2_POOL_PAIRS_URL:-${DEX_MINSWAP_V2_POOL_PAIRS_URL:-}}"
 minswap_v2_pool_pairs_url_ready=0
@@ -219,7 +234,9 @@ fi
 full_index_ready="$index_ready"
 
 minswap_v2_package_ready=0
-if [ "$sentry_release_tarball_ready" = "1" ] && [ "$sentry_release_hash_ready" = "1" ]; then
+if [ "$sentry_release_tarball_ready" = "1" ] \
+  && [ "$sentry_release_hash_ready" = "1" ] \
+  && [ "$sentry_release_hash_matches" = "1" ]; then
   minswap_v2_package_ready=1
 fi
 
@@ -284,6 +301,11 @@ lane_blockers() {
     minswap-v2-package)
       [ "$sentry_release_tarball_ready" = "1" ] || printf ' sentry_release_tarball'
       [ "$sentry_release_hash_ready" = "1" ] || printf ' sentry_release_hash'
+      if [ "$sentry_release_tarball_ready" = "1" ] && [ "$sentry_release_hash_ready" = "1" ]; then
+        [ "$sentry_release_hash_tool_ready" = "1" ] || printf ' sentry_release_hash_tool'
+        [ "$sentry_release_hash_tool_ready" != "1" ] || [ "$sentry_release_hash_matches" = "1" ] \
+          || printf ' sentry_release_hash_mismatch'
+      fi
       ;;
     minswap-v2-runtime)
       [ "$minswap_v2_pool_pairs_url_ready" = "1" ] || printf ' minswap_v2_pool_pairs_url'
@@ -327,6 +349,9 @@ vyfinance_authority_ready=$(bool "$vyfinance_authority_ready")
 sentry_release_tarball=$sentry_release_tarball
 sentry_release_tarball_ready=$(bool "$sentry_release_tarball_ready")
 sentry_release_hash_ready=$(bool "$sentry_release_hash_ready")
+sentry_release_hash_tool_ready=$(bool "$sentry_release_hash_tool_ready")
+sentry_release_hash_actual=$sentry_release_hash_actual
+sentry_release_hash_matches=$(bool "$sentry_release_hash_matches")
 minswap_v2_pool_pairs_url=$minswap_v2_pool_pairs_url
 minswap_v2_pool_pairs_url_ready=$(bool "$minswap_v2_pool_pairs_url_ready")
 EOF

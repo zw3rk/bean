@@ -212,6 +212,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-06-30-post-hardening-parallel-backlog.md](reports/2026-06-30-post-hardening-parallel-backlog.md) — Post-hardening parallel backlog reconciliation - 2026-06-30
 - [reports/2026-06-30-post-mempool-parallel-batch.md](reports/2026-06-30-post-mempool-parallel-batch.md) — Post-mempool parallel backlog batch - 2026-06-30
 - [reports/2026-06-30-post-pending-worker-batch.md](reports/2026-06-30-post-pending-worker-batch.md) — Post-pending DEX worker batch - 2026-06-30
+- [reports/2026-06-30-preflight-hash-and-public-refresh.md](reports/2026-06-30-preflight-hash-and-public-refresh.md) — Preflight hash guard and public refresh - 2026-06-30
 - [reports/2026-06-30-public-dex-cnt-recheck.md](reports/2026-06-30-public-dex-cnt-recheck.md) — Public DEX/CNT route recheck
 - [reports/2026-06-30-public-drift-source-refresh.md](reports/2026-06-30-public-drift-source-refresh.md) — Public drift and source refresh - 2026-06-30
 - [reports/2026-06-30-public-evidence-refresh.md](reports/2026-06-30-public-evidence-refresh.md) — Public evidence refresh - 2026-06-30

@@ -879,9 +879,10 @@ schemas.
   stale mempool freshness handoff so `--max-age-seconds` is part of the deterministic proof command.
 - [x] Minswap V2 production pending-intent preflight is mirrored in the analytics ledger:
   [CNT/DEX gate preflight helper](../reports/2026-06-30-gate-preflight-helper.md) now tracks the
-  `minswap-v2-package` and `minswap-v2-runtime` lanes so the release-bundle, pool-pair URL,
+  `minswap-v2-package` and `minswap-v2-runtime` lanes so release-bundle, pool-pair URL,
   controlled-node, cardano-node socket, ClickHouse, and Worker-version blockers are visible before
-  future live pending/filled browser evidence can close.
+  future live pending/filled browser evidence can close. The later package preflight supersedes only
+  the local release-bundle blocker; runtime/live evidence remains unchecked.
 - [x] Post-hardening parallel backlog reconciliation is mirrored in the analytics ledger:
   [Post-hardening parallel backlog reconciliation](../reports/2026-06-30-post-hardening-parallel-backlog.md)
   records the current operator/deploy, full-index, deterministic mempool/live pending, and todo-ledger
@@ -895,8 +896,9 @@ schemas.
   and no source-authority closure to accept.
 - [x] Current local preflight refresh is mirrored in the analytics ledger:
   [Local CNT/DEX preflight refresh - 2026-06-30](../reports/2026-06-30-local-preflight-refresh.md)
-  records the latest local start-readiness probe after the rebase. Every remaining production/evidence
-  lane still reports `ready=false`, so no UI production gate is accepted from this local check.
+  records the local start-readiness probe after the rebase. In that baseline artifact every remaining
+  production/evidence lane reported `ready=false`; the later package preflight supersedes only
+  `minswap-v2-package`, so no UI production gate is accepted from this local check.
 - [x] Post-pending next-batch planning is mirrored in the analytics ledger:
   [Post-pending DEX worker batch - 2026-06-30](../reports/2026-06-30-post-pending-worker-batch.md)
   records the successor worker split from `965790ebb`. This UI plan only mirrors the request; live
@@ -1167,6 +1169,14 @@ schemas.
   deploy/linear-landing audits. This does not close any public UI/status acceptance gate; Minswap V2
   runtime evidence, future protocol coverage, mempool proof, deploy evidence, and linear-only landing
   remain unchecked.
+- [x] Latest preflight hash guard and public evidence refresh are mirrored in the analytics plan:
+  [Preflight hash guard and public refresh - 2026-06-30](../reports/2026-06-30-preflight-hash-and-public-refresh.md)
+  records the `SENTRY_RELEASE_HASH` recompute-and-compare guard, a hash-mismatch regression test,
+  fresh public DEX/CNT label evidence, empty public mempool evidence, refreshed Splash/Spectrum and
+  VyFinance source-authority artifacts, stale package-lane wording corrections, and the full-index
+  clarification for missing Sundae non-swap pool-spend audit tooling. Public UI/status acceptance
+  remains gated on production runtime, deploy, route, stream, browser, source-authority, and landing
+  evidence.
 - [ ] UI/status acceptance for future protocol work remains gated on that analytics checklist: the
   observatory should not claim a new DEX protocol, order-book family, CNT reload, or mempool proof is
   live until the linked implementation, public routes, `public_row_dexes`, label checks, `/v1/status`,

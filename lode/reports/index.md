@@ -77,6 +77,7 @@ title: "reports/ index"
 - [Post-hardening parallel backlog reconciliation - 2026-06-30](2026-06-30-post-hardening-parallel-backlog.md)
 - [Post-mempool parallel backlog batch - 2026-06-30](2026-06-30-post-mempool-parallel-batch.md)
 - [Post-pending DEX worker batch - 2026-06-30](2026-06-30-post-pending-worker-batch.md)
+- [Preflight hash guard and public refresh - 2026-06-30](2026-06-30-preflight-hash-and-public-refresh.md)
 - [Public DEX/CNT route recheck](2026-06-30-public-dex-cnt-recheck.md)
 - [Public drift and source refresh - 2026-06-30](2026-06-30-public-drift-source-refresh.md)
 - [Public evidence refresh - 2026-06-30](2026-06-30-public-evidence-refresh.md)

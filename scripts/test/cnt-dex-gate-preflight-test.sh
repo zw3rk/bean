@@ -84,6 +84,7 @@ vyfi="$TMP/vyfi-manifest.json"
 touch "$splash" "$vyfi"
 tarball="$TMP/bean-sentry-dist-test.tar.gz"
 touch "$tarball"
+tarball_hash="$(nix hash file --sri --type sha256 "$tarball")"
 socket_path="$TMP/cardano-node.socket"
 node - "$socket_path" <<'JS' &
 const fs = require("fs");
@@ -127,7 +128,7 @@ env -i \
   SPLASH_SOURCE_AUTHORITY_MANIFEST="$splash" \
   VYFINANCE_SOURCE_AUTHORITY_MANIFEST="$vyfi" \
   SENTRY_RELEASE_TARBALL="$tarball" \
-  SENTRY_RELEASE_HASH="sha256-test" \
+  SENTRY_RELEASE_HASH="$tarball_hash" \
   MINSWAP_V2_POOL_PAIRS_URL="http://bean-index:8080/dex/minswap-v2/pool-pairs" \
   bash "$SCRIPT" \
     --out="$positive" \
@@ -158,6 +159,9 @@ for expected in \
   'vyfinance_authority_ready=true' \
   'sentry_release_tarball_ready=true' \
   'sentry_release_hash_ready=true' \
+  'sentry_release_hash_tool_ready=true' \
+  "sentry_release_hash_actual=$tarball_hash" \
+  'sentry_release_hash_matches=true' \
   'minswap_v2_pool_pairs_url_ready=true' \
   'lane_wingriders_ready=true' \
   'lane_cnt_cip26_ready=true' \
@@ -172,6 +176,18 @@ do
   grep -F "$expected" "$positive" >/dev/null
 done
 grep -F 'lane_wingriders_blockers=none' "$positive" >/dev/null
+
+if env -i \
+  PATH="$PATH" \
+  HOME="$HOME" \
+  SENTRY_RELEASE_TARBALL="$tarball" \
+  SENTRY_RELEASE_HASH="sha256-mismatch" \
+  bash "$SCRIPT" --require-lane=minswap-v2-package >/dev/null 2>"$TMP/minswap-package-hash.err"; then
+  echo "expected mismatched minswap-v2-package hash to fail" >&2
+  exit 1
+fi
+grep -F 'lane minswap-v2-package is not ready: sentry_release_hash_mismatch' \
+  "$TMP/minswap-package-hash.err" >/dev/null
 
 partial="$TMP/partial.properties"
 env -i \

@@ -1,0 +1,9 @@
+# VyFinance DEX docs keyword scan
+
+Source: https://docs.vyfi.io/vy-finance-products/dex.md
+Patterns: validator|contract|hash|source|github|manifest|audit|script|policy
+Format: line:matched-term
+
+10:contract
+23:contract
+69:source

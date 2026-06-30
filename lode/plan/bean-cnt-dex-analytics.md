@@ -1921,6 +1921,9 @@ available.
   run `sundaeV3OrderAudit`, `muesliAmmOneSideDepositAudit`, `muesliOrderBookAudit`,
   `geniusYieldOrderBookAudit`, and `splashSpectrumConsumedOrderAudit` with their fail-closed
   `--require-*` gates; archive JSON artifacts and only then assign fixture/decoder follow-up workers.
+  The existing Sundae command covers `Record`/address-variant order discovery; remaining non-swap
+  pool-spend variants still need a dedicated audit CLI, db-sync/Kupo-equivalent query, or manually
+  supplied indexed-chain evidence.
 - [ ] Operator deploy/reload worker prompts remain parked until a concrete production window exists:
   WingRiders `--require-dex=WINGRIDERS_V2`, CNT/CIP-26 refresh, Worker/static status metadata, and
   observatory screenshot evidence should be run from the existing evidence scripts rather than closed by
@@ -2109,7 +2112,8 @@ handoff-ready worker prompts, not local completion claims. The full batch plan i
   fail-closed `--require-*` gates, archive JSON output, and only then assign fixture or decoder
   follow-up workers. Concrete first commands include `splashSpectrumConsumedOrderAudit` with
   `--require-spent-order --require-consumed-tx --require-before-pool-context
-  --require-after-pool-context`, and `sundaeV3OrderAudit` with `--require-record-order`.
+  --require-after-pool-context`, and `sundaeV3OrderAudit` with `--require-record-order`. Sundae
+  non-swap pool-spend variant discovery is not yet covered by a dedicated audit command.
 - [ ] WingRiders production coverage worker prompt remains blocked on Box B/Box A/Cloudflare access:
   guarded export/load, public `WINGRIDERS_V2` coverage, filtered route samples, label audits, and
   dashboard evidence must all pass before `WINGRIDERS_V2` is public coverage.
@@ -2273,10 +2277,11 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
   parked on missing inputs, and the stale `--max-age-seconds` handoff note is corrected.
 - [x] Minswap V2 production pending-intent gates are now included in local preflight:
   [CNT/DEX gate preflight helper](../reports/2026-06-30-gate-preflight-helper.md) now exposes
-  `minswap-v2-package` and `minswap-v2-runtime` lanes, with blockers for the release tarball/hash,
-  pool-pair snapshot URL, controlled-node indicators, cardano-node socket, ClickHouse access, and
-  concrete Worker version. This only improves readiness tracking; Minswap V2 deploy, freshness, and
-  live pending/filled proof remain unchecked below.
+  `minswap-v2-package` and `minswap-v2-runtime` lanes. The helper baseline recorded release
+  tarball/hash, pool-pair snapshot URL, controlled-node indicators, cardano-node socket, ClickHouse
+  access, and concrete Worker version blockers; the later package preflight supersedes only the local
+  release tarball/hash blocker. This only improves readiness tracking; Minswap V2 production publish,
+  deploy, freshness, and live pending/filled proof remain unchecked below.
 - [x] Post-hardening parallel backlog reconciliation is recorded:
   [Post-hardening parallel backlog reconciliation](../reports/2026-06-30-post-hardening-parallel-backlog.md)
   captures the post-Minswap V2 rebase state, closes the standalone-report tracking gap for the
@@ -2291,10 +2296,11 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
   authority sufficient for public registration.
 - [x] Baseline local preflight refresh is archived:
   [Local CNT/DEX preflight refresh - 2026-06-30](../reports/2026-06-30-local-preflight-refresh.md)
-  records `cnt-dex-gate-preflight-20260630T010000Z.properties` after the latest rebase. All remaining
-  lane readiness flags are still `false`; only `wrangler_or_npx_ready=true` is locally satisfied, so
-  the operator, full-index, mempool, source-authority, Minswap V2 runtime/package, and landing gates
-  remain unchecked.
+  records `cnt-dex-gate-preflight-20260630T010000Z.properties` after the latest rebase. In that
+  baseline artifact all remaining lane readiness flags were `false`; only `wrangler_or_npx_ready=true`
+  was locally satisfied. The later Minswap V2 package preflight below supersedes only the package lane,
+  while the operator, full-index, mempool, source-authority, Minswap V2 runtime, production publish,
+  and landing gates remain unchecked.
 - [x] Local Minswap V2 package preflight is now green:
   [Minswap V2 package preflight and backlog audit - 2026-06-30](../reports/2026-06-30-minswap-v2-package-preflight-and-backlog-audit.md)
   records the `make sentry-release` portability fix, generated ignored tarball
@@ -2304,10 +2310,28 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
   `lane_minswap_v2_package_ready=true`. This closes only the local package-readiness probe; Minswap
   V2 runtime deploy/freshness/live pending evidence and production publish/flake-bump work remain
   unchecked.
+- [x] Minswap V2 package preflight now verifies the supplied release hash:
+  [Preflight hash guard and public refresh - 2026-06-30](../reports/2026-06-30-preflight-hash-and-public-refresh.md)
+  records a recompute-and-compare guard for `SENTRY_RELEASE_TARBALL`/`SENTRY_RELEASE_HASH`, a
+  mismatched-hash negative regression in `scripts/test/cnt-dex-gate-preflight-test.sh`, and
+  `cnt-dex-gate-preflight-20260630T015500Z.properties` with
+  `sentry_release_hash_matches=true`. The package artifact is still local and ignored, so production
+  publish and any `flake.nix` version/hash bump remain unchecked.
+- [x] Fresh no-secret public evidence is archived after the hash guard:
+  [Preflight hash guard and public refresh - 2026-06-30](../reports/2026-06-30-preflight-hash-and-public-refresh.md)
+  records `public-dex-cnt-recheck-20260630T014642Z/`,
+  `public-mempool-recheck-20260630T014642Z/`, and
+  `source-authority-recheck-20260630T014642Z/`. Public DEX/CNT label evidence still passes for the
+  current row set, mainnet mempool remains empty, and Splash/Spectrum plus VyFinance still lack
+  source authority sufficient for public registration.
 - [x] Fresh parallel backlog audit while Muesli waits is recorded in the same report: Sartre, Rawls,
   Popper, and Volta rechecked WingRiders production coverage, recurring CNT/CIP-26 label health,
   deterministic mainnet mempool/live proof, and Worker/static deploy plus linear landing. No new
   bounded local implementation/test task remains in those lanes without their named external inputs.
+- [x] Latest parallel audit after the hash guard is reconciled: Socrates fixed stale package-lane
+  wording, Godel confirmed Splash/Spectrum and VyFinance remain source-authority gated, Zeno found the
+  package hash-compare gap fixed here, and Harvey confirmed full-index protocol lanes remain blocked
+  while clarifying that Sundae non-swap pool-spend variants lack a dedicated audit CLI.
 - [ ] WingRiders production coverage worker remains parked until Box B mainnet export input, Box A
   ClickHouse, any needed Worker/static deploy credentials, concrete `WORKER_VERSION`, and public
   `--require-dex=WINGRIDERS_V2` evidence are available. Acceptance still requires non-empty filtered
@@ -2328,7 +2352,9 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
   off-heap/LSM index: run `sundaeV3OrderAudit --require-record-order` and
   `splashSpectrumConsumedOrderAudit --require-spent-order --require-consumed-tx
   --require-before-pool-context --require-after-pool-context`, archive JSON under `lode/reports/`,
-  and only then assign fixture/decoder follow-ups.
+  and only then assign fixture/decoder follow-ups. Keep Sundae non-swap pool-spend variant discovery
+  as a separate fixture/tooling gap until a dedicated pool-spend audit CLI or equivalent indexed query
+  exists.
 - [ ] Muesli/GeniusYield real-vector worker is resume-only and blocked on the same full-index input:
   avoid duplicate Muesli AMM/order-book/GeniusYield workers until the existing owner can run
   `muesliAmmOneSideDepositAudit`, `muesliOrderBookAudit`, and `geniusYieldOrderBookAudit` with their
