@@ -117,4 +117,64 @@ final class CachingDnsResolverTest {
     cache.resolve(host("a.example")); // cached
     assertEquals(2, calls.get(), "two distinct hosts resolved; the repeat is cached");
   }
+
+  // --- TP-1: cache hit/miss counters --------------------------------------------------------
+
+  @Test
+  void freshCacheHasZeroHitsMissesAndHitRate() {
+    CachingDnsResolver cache =
+        new CachingDnsResolver(r -> oneAddr(3001), 10_000, 2_000, () -> 0L);
+    CachingDnsResolver.CacheStats stats = cache.cacheStats();
+
+    assertEquals(0, stats.hits());
+    assertEquals(0, stats.misses());
+    assertEquals(0.0, stats.hitRate(), "hit rate is 0 when nothing has been looked up");
+  }
+
+  @Test
+  void aMissThenAHitUpdateTheCountersAndHitRate() {
+    AtomicLong now = new AtomicLong(0);
+    CachingDnsResolver cache =
+        new CachingDnsResolver(r -> oneAddr(3001), 10_000, 2_000, now::get);
+
+    cache.resolve(host("a.example")); // cold → miss
+    now.set(5_000); // still within the positive TTL
+    cache.resolve(host("a.example")); // fresh → hit
+
+    CachingDnsResolver.CacheStats stats = cache.cacheStats();
+    assertEquals(1, stats.hits());
+    assertEquals(1, stats.misses());
+    assertEquals(0.5, stats.hitRate(), "1 hit of 2 lookups → 0.5");
+  }
+
+  @Test
+  void anExpiredEntryReResolvesAndCountsAsAMiss() {
+    AtomicLong now = new AtomicLong(0);
+    CachingDnsResolver cache =
+        new CachingDnsResolver(r -> oneAddr(3001), 10_000, 2_000, now::get);
+
+    cache.resolve(host("a.example")); // miss
+    now.set(11_000); // past the positive TTL → re-resolve, another miss
+    cache.resolve(host("a.example"));
+
+    CachingDnsResolver.CacheStats stats = cache.cacheStats();
+    assertEquals(0, stats.hits(), "an expired entry is not a hit");
+    assertEquals(2, stats.misses());
+    assertEquals(0.0, stats.hitRate());
+  }
+
+  @Test
+  void negativeCachedEntryServedWithinTtlCountsAsAHit() {
+    AtomicLong now = new AtomicLong(0);
+    CachingDnsResolver cache =
+        new CachingDnsResolver(r -> List.of(), 10_000, 2_000, now::get);
+
+    cache.resolve(host("dead.example")); // miss (empty result, negative TTL)
+    now.set(1_000); // within the 2s negative TTL → hit, even though the result is empty
+    cache.resolve(host("dead.example"));
+
+    CachingDnsResolver.CacheStats stats = cache.cacheStats();
+    assertEquals(1, stats.hits(), "a fresh negative entry is still a cache hit");
+    assertEquals(1, stats.misses());
+  }
 }
