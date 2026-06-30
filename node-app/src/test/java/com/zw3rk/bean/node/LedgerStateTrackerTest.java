@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
@@ -175,6 +176,53 @@ final class LedgerStateTrackerTest {
         Optional.of(HexFormat.of().formatHex(poolId)),
         t.ledgerState().delegatedPool(Credential.keyHash(staker)),
         "a Dijkstra block's delegation cert must fold into the live CertState, not be skipped");
+  }
+
+  /** transaction_body { 0: inputs, 4: certs [ (3, op, vrf, pledge, cost, margin, reward, owners, []) ] }. */
+  private static byte[] poolRegBody(byte[] poolId, byte[] vrf) {
+    return new CborWriter()
+        .writeMapHeader(2)
+        .writeUInt(0)
+        .writeArrayHeader(0) // inputs
+        .writeUInt(4)
+        .writeArrayHeader(1)
+        .writeArrayHeader(10)
+        .writeUInt(3) // pool_registration
+        .writeBytes(poolId) // operator (pool key hash)
+        .writeBytes(vrf) // vrf key hash
+        .writeUInt(0) // pledge
+        .writeUInt(170_000_000L) // cost
+        .writeArrayHeader(2)
+        .writeUInt(0)
+        .writeUInt(1) // margin = 0/1
+        .writeBytes(filled(29, 0xE0)) // reward_account
+        .writeArrayHeader(0) // pool_owners
+        .writeArrayHeader(0) // relays
+        .writeNull() // pool_metadata
+        .toByteArray();
+  }
+
+  @Test
+  void foldsPoolRegistrationFromDijkstraRankingBlock() {
+    // +/- with foldsCertsFromDijkstraRankingBlock: that covered a DELEGATION cert (type 2); this
+    // covers a POOL-REGISTRATION cert (type 3) in a Dijkstra (arm-8) block — the cert that makes a
+    // pool VRF-electable. Both must fold for a from-genesis Dijkstra producer to register its pool.
+    LedgerStateTracker t = new LedgerStateTracker();
+    byte[] poolId = filled(28, 0xAA);
+    byte[] vrf = filled(32, 0x01);
+    byte[] block = dijkstraBlock(100L, filled(32, 0xC0), poolRegBody(poolId, vrf));
+    t.applyBlock(new LedgerPoint(100L, filled(32, 0xD0)), block);
+    assertTrue(
+        t.isPoolRegistered(HexFormat.of().formatHex(poolId)),
+        "a Dijkstra block's pool-registration cert must register the pool (VRF-electable)");
+  }
+
+  @Test
+  void unregisteredPoolReadsFalse() {
+    // Negative: a pool whose registration never folded is not registered (the BEAN1/magic-164 case).
+    assertFalse(
+        new LedgerStateTracker().isPoolRegistered(HexFormat.of().formatHex(filled(28, 0xAA))),
+        "an unregistered pool reads registered=false");
   }
 
   @Test
