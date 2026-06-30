@@ -226,6 +226,44 @@ public final class GenesisVrfReplay {
   }
 
   /**
+   * Fold a trusted <b>Praos</b> (Babbage+) block's contribution from its <em>already-decoded</em>
+   * header fields — the certified VRF output, slot, and prev-hash — instead of re-parsing the raw
+   * header CBOR. For a caller that decoded the header with a <b>lenient</b> reader (the network
+   * layer's {@code BlockHeader.readPraosFields}, which reads {@code header_body} fields
+   * positionally and does <em>not</em> assert exactly 10) so it tolerates the variable Dijkstra
+   * header: a Leios <b>EB-announcing ranking block</b> appends announcement fields after the
+   * standard 10, and the strict {@link PraosHeader#decode} (which requires exactly 10, else calls
+   * it TPraos-15) rejects it — yet the VRF output stays at field 5, so the nonce fold is
+   * unaffected. The arm must be a Praos era (Babbage/Conway/Dijkstra); a TPraos arm is a
+   * programming error here (use {@link #advanceTrusted(SegwitBlock)} — TPraos carries a separate
+   * nonce VRF).
+   *
+   * @param blockArm the {@code cardanoBlock} union arm (Conway 7, Dijkstra 8)
+   * @param slot the header's slot
+   * @param prevHashOrEmpty the header's prev-hash, or an empty/null array at the genesis successor
+   * @param vrfOutput the certified VRF output (header_body field 5, element 0)
+   */
+  public void advanceTrustedPraos(
+      int blockArm, long slot, byte[] prevHashOrEmpty, byte[] vrfOutput) {
+    Era era =
+        Era.forBlockArm(blockArm)
+            .orElseThrow(
+                () ->
+                    new IllegalStateException(
+                        "GenesisVrfReplay: unrecognised block arm " + blockArm));
+    if (ConsensusProtocol.forEra(era) == ConsensusProtocol.TPRAOS) {
+      throw new IllegalStateException(
+          "advanceTrustedPraos: " + era + " is TPraos (separate nonce VRF) — use advanceTrusted");
+    }
+    Optional<byte[]> prevHash =
+        (prevHashOrEmpty == null || prevHashOrEmpty.length == 0)
+            ? Optional.empty()
+            : Optional.of(prevHashOrEmpty);
+    tickTo(slot);
+    foldContribution(era, slot, prevHash, Nonce.fromVrfOutput(vrfOutput));
+  }
+
+  /**
    * Advance the maintained nonce across any epoch boundaries before {@code slot} — the new epoch
    * nonce is the previous epoch's frozen {@code candidate ⭒ lastEpochBlock} ({@link
    * PraosNonces#tickEpoch}).
