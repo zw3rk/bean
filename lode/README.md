@@ -207,6 +207,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-06-30-bean-index-query-profile.md](reports/2026-06-30-bean-index-query-profile.md) — bean-index LSM vs RocksDB query profile
 - [reports/2026-06-30-bean-index-rocksdb-lsm-profile-20260630Trocksdb-promotion-033327ff5-backend-c120.md](reports/2026-06-30-bean-index-rocksdb-lsm-profile-20260630Trocksdb-promotion-033327ff5-backend-c120.md) — bean-index RocksDB vs LSM profile
 - [reports/2026-06-30-bean-index-rocksdb-lsm-profile-20260630Trocksdb-promotion-8a9743336-backend-skipcold-c120.md](reports/2026-06-30-bean-index-rocksdb-lsm-profile-20260630Trocksdb-promotion-8a9743336-backend-skipcold-c120.md) — bean-index RocksDB vs LSM profile
+- [reports/2026-06-30-cnt-dex-rebase-wave1-validation.md](reports/2026-06-30-cnt-dex-rebase-wave1-validation.md) — CNT/DEX rebase Wave 1 validation - 2026-06-30
 - [reports/2026-06-30-gate-preflight-helper.md](reports/2026-06-30-gate-preflight-helper.md) — CNT/DEX gate preflight helper - 2026-06-30
 - [reports/2026-06-30-gate-preflight-refresh-061114.md](reports/2026-06-30-gate-preflight-refresh-061114.md) — CNT/DEX gate preflight refresh - 2026-06-30 06:11 UTC
 - [reports/2026-06-30-local-actionability-and-public-drift.md](reports/2026-06-30-local-actionability-and-public-drift.md) — Local actionability fixes and public drift - 2026-06-30

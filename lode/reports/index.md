@@ -68,6 +68,7 @@ title: "reports/ index"
 - [bean-index LSM vs RocksDB query profile](2026-06-30-bean-index-query-profile.md)
 - [bean-index RocksDB vs LSM profile](2026-06-30-bean-index-rocksdb-lsm-profile-20260630Trocksdb-promotion-033327ff5-backend-c120.md)
 - [bean-index RocksDB vs LSM profile](2026-06-30-bean-index-rocksdb-lsm-profile-20260630Trocksdb-promotion-8a9743336-backend-skipcold-c120.md)
+- [CNT/DEX rebase Wave 1 validation - 2026-06-30](2026-06-30-cnt-dex-rebase-wave1-validation.md)
 - [CNT/DEX gate preflight helper - 2026-06-30](2026-06-30-gate-preflight-helper.md)
 - [CNT/DEX gate preflight refresh - 2026-06-30 06:11 UTC](2026-06-30-gate-preflight-refresh-061114.md)
 - [Local actionability fixes and public drift - 2026-06-30](2026-06-30-local-actionability-and-public-drift.md)

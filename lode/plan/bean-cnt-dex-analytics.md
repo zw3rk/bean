@@ -68,6 +68,12 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   four read-only agents rechecked operator/deploy, full-index/real-vector, source-authority, and
   lode-drift lanes from `965790ebb`. The successor task split is in the todo list, while public
   coverage, reload, mempool, deploy, source-authority, and linear-landing gates remain unchecked.
+- [x] 2026-06-30 post-rebase Wave 1 validation is archived in
+  [CNT/DEX rebase Wave 1 validation - 2026-06-30](../reports/2026-06-30-cnt-dex-rebase-wave1-validation.md):
+  public status and coverage still agree on
+  `public_row_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3`, all local/operator lanes remain blocked on
+  missing inputs, the `822d5e199..9d5ca4f9d` master impact is covered by focused tests, and no
+  Wave 2 docs/code patch is required.
 - [ ] Additional DEX rows beyond the current Minswap V1/V2 + SundaeSwap V3 set remain missing until
   each future protocol decoder is researched, golden-tested, registered, exported, loaded into
   ClickHouse, and shown in `/v1/dex/coverage`.
