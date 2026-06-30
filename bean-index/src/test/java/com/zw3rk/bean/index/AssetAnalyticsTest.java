@@ -22,10 +22,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.index.cnt.AssetFingerprint;
 import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.ledger.conway.Credential;
 import java.math.BigInteger;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 
@@ -235,6 +238,165 @@ final class AssetAnalyticsTest {
   }
 
   @Test
+  void holdersSumMultipleOutputsAtSameAddressInOneBlock() {
+    InMemoryIndex idx = new InMemoryIndex();
+    idx.apply(
+        new IngestBlock(
+            Fixtures.point(100, 0xA1),
+            1,
+            List.of(
+                Fixtures.btx(
+                    Fixtures.txMint(
+                        0x10,
+                        List.of(),
+                        List.of(
+                            Fixtures.assetOut(addrA, 1_000_000L, Fixtures.oneAsset(foo, 5)),
+                            Fixtures.assetOut(addrA, 1_000_000L, Fixtures.oneAsset(foo, 7))),
+                        Fixtures.oneAsset(foo, 12))))));
+
+    assertEquals(Map.of(hex(addrA), BigInteger.valueOf(12)), AssetAnalytics.holders(idx, foo));
+    assertEquals(1, AssetAnalytics.holderCount(idx, foo));
+    assertEquals(
+        1,
+        AssetAnalytics.leaderboard(idx, AssetAnalytics.Ranking.MOST_HOLDERS, 1)
+            .get(0)
+            .holderCount());
+  }
+
+  @Test
+  void leaderboardTieAtLimitUsesDeterministicAssetIdOrdering() {
+    InMemoryIndex idx = new InMemoryIndex();
+    AssetId low = Fixtures.asset(0x01, "TIE");
+    AssetId mid = Fixtures.asset(0x02, "TIE");
+    AssetId high = Fixtures.asset(0x03, "TIE");
+    idx.apply(
+        new IngestBlock(
+            Fixtures.point(100, 0xA1),
+            1,
+            List.of(
+                Fixtures.btx(
+                    Fixtures.txMint(
+                        0x10,
+                        List.of(),
+                        List.of(Fixtures.assetOut(addrA, 1_000_000L, Fixtures.oneAsset(low, 5))),
+                        Fixtures.oneAsset(low, 5))),
+                Fixtures.btx(
+                    Fixtures.txMint(
+                        0x11,
+                        List.of(),
+                        List.of(Fixtures.assetOut(addrB, 1_000_000L, Fixtures.oneAsset(mid, 5))),
+                        Fixtures.oneAsset(mid, 5))),
+                Fixtures.btx(
+                    Fixtures.txMint(
+                        0x12,
+                        List.of(),
+                        List.of(Fixtures.assetOut(addrC, 1_000_000L, Fixtures.oneAsset(high, 5))),
+                        Fixtures.oneAsset(high, 5))))));
+
+    assertEquals(
+        List.of(high, mid),
+        AssetAnalytics.leaderboard(idx, AssetAnalytics.Ranking.TOP_SUPPLY, 2).stream()
+            .map(AssetAnalytics.RankedToken::asset)
+            .toList());
+    assertEquals(
+        List.of(high, mid),
+        AssetAnalytics.leaderboard(idx, AssetAnalytics.Ranking.NEWEST, 2).stream()
+            .map(AssetAnalytics.RankedToken::asset)
+            .toList());
+    assertEquals(
+        List.of(high, mid),
+        AssetAnalytics.leaderboard(idx, AssetAnalytics.Ranking.MOST_HOLDERS, 2).stream()
+            .map(AssetAnalytics.RankedToken::asset)
+            .toList());
+  }
+
+  @Test
+  void genericLeaderboardMaterializesSortKeysOnce() {
+    AssetId burned = Fixtures.asset(0x0D, "BURNED");
+    InMemoryIndex idx = new InMemoryIndex();
+    idx.apply(
+        new IngestBlock(
+            Fixtures.point(100, 0xA1),
+            1,
+            List.of(
+                Fixtures.btx(
+                    Fixtures.txMint(
+                        0x10,
+                        List.of(),
+                        List.of(
+                            Fixtures.assetOut(addrA, 1_000_000L, Fixtures.oneAsset(foo, 70)),
+                            Fixtures.assetOut(addrB, 1_000_000L, Fixtures.oneAsset(foo, 30))),
+                        Fixtures.oneAsset(foo, 100))))));
+    idx.apply(
+        new IngestBlock(
+            Fixtures.point(200, 0xB2),
+            2,
+            List.of(
+                Fixtures.btx(
+                    Fixtures.txMint(
+                        0x20,
+                        List.of(),
+                        List.of(Fixtures.assetOut(addrA, 1_000_000L, Fixtures.oneAsset(bar, 60))),
+                        Fixtures.oneAsset(bar, 60))))));
+    idx.apply(
+        new IngestBlock(
+            Fixtures.point(300, 0xC3),
+            3,
+            List.of(
+                Fixtures.btx(
+                    Fixtures.txMint(
+                        0x30,
+                        List.of(),
+                        List.of(Fixtures.assetOut(addrA, 1_000_000L, Fixtures.oneAsset(baz, 10))),
+                        Fixtures.oneAsset(baz, 10))))));
+    idx.apply(
+        new IngestBlock(
+            Fixtures.point(400, 0xD4),
+            4,
+            List.of(
+                Fixtures.btx(
+                    Fixtures.txMint(
+                        0x40,
+                        List.of(),
+                        List.of(
+                            Fixtures.assetOut(
+                                addrC, 1_000_000L, Fixtures.oneAsset(burned, 5))),
+                        Fixtures.oneAsset(burned, 5))))));
+    idx.apply(
+        new IngestBlock(
+            Fixtures.point(500, 0xE5),
+            5,
+            List.of(
+                Fixtures.btx(
+                    Fixtures.txMint(
+                        0x50,
+                        List.of(Fixtures.input(0x40, 0)),
+                        List.of(Fixtures.adaOut(addrC, 1_000_000L)),
+                        Fixtures.oneAsset(burned, -5))))));
+
+    CountingQueryIndex counted = new CountingQueryIndex(idx);
+    int mintedAssets = idx.mintedAssets().size();
+
+    assertEquals(
+        List.of(foo, bar),
+        AssetAnalytics.leaderboard(counted, AssetAnalytics.Ranking.TOP_SUPPLY, 2).stream()
+            .map(AssetAnalytics.RankedToken::asset)
+            .toList());
+    assertEquals(mintedAssets, counted.assetSupplyReads());
+    assertEquals(2, counted.firstMintReads());
+
+    counted.reset();
+
+    assertEquals(
+        List.of(baz, bar),
+        AssetAnalytics.leaderboard(counted, AssetAnalytics.Ranking.NEWEST, 2).stream()
+            .map(AssetAnalytics.RankedToken::asset)
+            .toList());
+    assertEquals(mintedAssets, counted.assetSupplyReads());
+    assertEquals(mintedAssets, counted.firstMintReads());
+  }
+
+  @Test
   void leaderboardEdgeCases() {
     assertTrue(
         AssetAnalytics.leaderboard(new InMemoryIndex(), AssetAnalytics.Ranking.TOP_SUPPLY, 10)
@@ -255,5 +417,120 @@ final class AssetAnalyticsTest {
     assertTrue(
         AssetAnalytics.leaderboard(idx, AssetAnalytics.Ranking.TOP_SUPPLY, 0).isEmpty(),
         "limit 0 ⇒ empty");
+  }
+
+  private static final class CountingQueryIndex implements QueryIndex {
+    private final QueryIndex delegate;
+    private int assetSupplyReads;
+    private int firstMintReads;
+
+    CountingQueryIndex(QueryIndex delegate) {
+      this.delegate = delegate;
+    }
+
+    int assetSupplyReads() {
+      return assetSupplyReads;
+    }
+
+    int firstMintReads() {
+      return firstMintReads;
+    }
+
+    void reset() {
+      assetSupplyReads = 0;
+      firstMintReads = 0;
+    }
+
+    @Override
+    public Optional<IndexPoint> tip() {
+      return delegate.tip();
+    }
+
+    @Override
+    public int matchCount() {
+      return delegate.matchCount();
+    }
+
+    @Override
+    public Optional<Match> getMatch(OutputRef ref) {
+      return delegate.getMatch(ref);
+    }
+
+    @Override
+    public List<Match> matchesByAddress(byte[] address) {
+      return delegate.matchesByAddress(address);
+    }
+
+    @Override
+    public List<Match> matchesByPaymentCredential(Credential cred) {
+      return delegate.matchesByPaymentCredential(cred);
+    }
+
+    @Override
+    public List<Match> matchesByStakeCredential(Credential cred) {
+      return delegate.matchesByStakeCredential(cred);
+    }
+
+    @Override
+    public List<Match> matchesByAsset(AssetId asset) {
+      return delegate.matchesByAsset(asset);
+    }
+
+    @Override
+    public List<Match> matchesByPolicy(byte[] policyId) {
+      return delegate.matchesByPolicy(policyId);
+    }
+
+    @Override
+    public List<Match> createdBy(byte[] txId) {
+      return delegate.createdBy(txId);
+    }
+
+    @Override
+    public List<Match> spentBy(byte[] txId) {
+      return delegate.spentBy(txId);
+    }
+
+    @Override
+    public Optional<byte[]> datum(byte[] hash) {
+      return delegate.datum(hash);
+    }
+
+    @Override
+    public Optional<ScriptEntry> script(byte[] hash) {
+      return delegate.script(hash);
+    }
+
+    @Override
+    public List<InMemoryIndex.MetadataEntry> metadata(long slot) {
+      return delegate.metadata(slot);
+    }
+
+    @Override
+    public Optional<TxRecord> tx(byte[] txId) {
+      return delegate.tx(txId);
+    }
+
+    @Override
+    public BigInteger assetSupply(AssetId asset) {
+      assetSupplyReads++;
+      return delegate.assetSupply(asset);
+    }
+
+    @Override
+    public OptionalLong assetFirstMintSlot(AssetId asset) {
+      firstMintReads++;
+      return delegate.assetFirstMintSlot(asset);
+    }
+
+    @Override
+    public List<AssetId> mintedAssets() {
+      return delegate.mintedAssets();
+    }
+
+    @Override
+    public List<Match> allMatches() {
+      return delegate.allMatches();
+    }
   }
 }

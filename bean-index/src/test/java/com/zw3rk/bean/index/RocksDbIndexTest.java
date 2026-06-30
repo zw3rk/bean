@@ -36,11 +36,17 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.rocksdb.ColumnFamilyDescriptor;
@@ -66,6 +72,10 @@ final class RocksDbIndexTest {
   private static final IndexPoint B = Fixtures.point(200, 0xB2);
   private static final IndexPoint C = Fixtures.point(300, 0xC3);
   private static final IndexPoint B_PRIME = Fixtures.point(250, 0xBB);
+
+  private static String hex(byte[] bytes) {
+    return HexFormat.of().formatHex(bytes);
+  }
 
   @Test
   void matchesInMemoryAfterApplyAndRestart(@TempDir Path dir) throws IOException {
@@ -124,6 +134,36 @@ final class RocksDbIndexTest {
   }
 
   @Test
+  void sameBlockAssetDeltasAccumulateByAddressBeforeWriteBatchCommit(@TempDir Path dir)
+      throws IOException {
+    IngestBlock block = sameBlockTwoMintsSameHolder();
+    InMemoryIndex expected = new InMemoryIndex();
+    expected.apply(block);
+
+    try (RocksDbIndex rocks = RocksDbIndex.open(dir)) {
+      rocks.apply(block);
+      assertSameIndex(expected, rocks);
+      assertEquals(BigInteger.valueOf(12), rocks.assetSupply(BEAN), "same-block mints sum");
+      assertEquals(
+          Map.of(hex(ADDR_A), BigInteger.valueOf(12)),
+          AssetAnalytics.holders(rocks, BEAN),
+          "same-address quantities sum before holder-count projection update");
+      assertEquals(
+          1,
+          AssetAnalytics.leaderboard(rocks, AssetAnalytics.Ranking.MOST_HOLDERS, 1)
+              .get(0)
+              .holderCount(),
+          "same-address outputs are one holder");
+    }
+
+    try (RocksDbIndex reopened = RocksDbIndex.open(dir)) {
+      assertSameIndex(expected, reopened);
+      assertEquals(
+          Map.of(hex(ADDR_A), BigInteger.valueOf(12)), AssetAnalytics.holders(reopened, BEAN));
+    }
+  }
+
+  @Test
   void sameBlockCreateThenSpendSeesPendingOutput(@TempDir Path dir) throws IOException {
     IngestBlock block = sameBlockCreateThenSpend();
     InMemoryIndex expected = new InMemoryIndex();
@@ -139,6 +179,87 @@ final class RocksDbIndexTest {
           AssetAnalytics.leaderboard(rocks, AssetAnalytics.Ranking.MOST_HOLDERS, 1)
               .get(0)
               .holderCount());
+    }
+  }
+
+  @Test
+  void leaderboardTieAtLimitMatchesInMemoryAssetIdOrdering(@TempDir Path dir)
+      throws IOException {
+    AssetId low = Fixtures.asset(0x01, "TIE");
+    AssetId mid = Fixtures.asset(0x02, "TIE");
+    AssetId high = Fixtures.asset(0x03, "TIE");
+    IngestBlock block = equalRankAssets(low, mid, high);
+    InMemoryIndex expected = new InMemoryIndex();
+    expected.apply(block);
+
+    try (RocksDbIndex rocks = RocksDbIndex.open(dir)) {
+      rocks.apply(block);
+      assertSameIndex(expected, rocks);
+      assertTieAtLimitOrder(rocks, high, mid);
+    }
+
+    try (RocksDbIndex reopened = RocksDbIndex.open(dir)) {
+      assertSameIndex(expected, reopened);
+      assertTieAtLimitOrder(reopened, high, mid);
+    }
+  }
+
+  @Test
+  void newestLeaderboardExcludesBurnedAssetAcrossBackends(@TempDir Path dir) throws IOException {
+    AssetId burned = Fixtures.asset(0x0C, "BURN");
+    List<IngestBlock> blocks = burnedNewestFixture(burned);
+    InMemoryIndex expected = new InMemoryIndex();
+    blocks.forEach(expected::apply);
+
+    try (RocksDbIndex rocks = RocksDbIndex.open(dir)) {
+      blocks.forEach(rocks::apply);
+      assertSameIndex(expected, rocks);
+      assertEquals(List.of(BEAN), newestAssets(rocks));
+    }
+
+    try (RocksDbIndex reopened = RocksDbIndex.open(dir)) {
+      assertSameIndex(expected, reopened);
+      assertEquals(List.of(BEAN), newestAssets(reopened));
+    }
+  }
+
+  @Test
+  void concurrentCloseIsIdempotentAndReopenable(@TempDir Path dir) throws Exception {
+    IngestBlock block = sameBlockTwoMintsTwoHolders();
+    InMemoryIndex expected = new InMemoryIndex();
+    expected.apply(block);
+
+    try (RocksDbIndex rocks = RocksDbIndex.open(dir)) {
+      rocks.apply(block);
+      int workers = 8;
+      ExecutorService pool = Executors.newFixedThreadPool(workers);
+      CountDownLatch ready = new CountDownLatch(workers);
+      CountDownLatch start = new CountDownLatch(1);
+      List<Future<?>> closes = new ArrayList<>();
+      try {
+        for (int i = 0; i < workers; i++) {
+          closes.add(
+              pool.submit(
+                  () -> {
+                    ready.countDown();
+                    start.await();
+                    rocks.close();
+                    return null;
+                  }));
+        }
+        assertTrue(ready.await(5, TimeUnit.SECONDS), "close workers ready");
+        start.countDown();
+        for (Future<?> close : closes) {
+          close.get(5, TimeUnit.SECONDS);
+        }
+      } finally {
+        start.countDown();
+        pool.shutdownNow();
+      }
+    }
+
+    try (RocksDbIndex reopened = RocksDbIndex.open(dir)) {
+      assertSameIndex(expected, reopened);
     }
   }
 
@@ -404,6 +525,23 @@ final class RocksDbIndexTest {
         Fixtures.point(400, 0xD4), 4, List.of(Fixtures.btx(first), Fixtures.btx(second)));
   }
 
+  private static IngestBlock sameBlockTwoMintsSameHolder() {
+    Transaction first =
+        Fixtures.txMint(
+            0x44,
+            List.of(),
+            List.of(Fixtures.assetOut(ADDR_A, 1_000_000L, Fixtures.oneAsset(BEAN, 5))),
+            Fixtures.oneAsset(BEAN, 5));
+    Transaction second =
+        Fixtures.txMint(
+            0x45,
+            List.of(),
+            List.of(Fixtures.assetOut(ADDR_A, 1_000_000L, Fixtures.oneAsset(BEAN, 7))),
+            Fixtures.oneAsset(BEAN, 7));
+    return new IngestBlock(
+        Fixtures.point(410, 0xD5), 4, List.of(Fixtures.btx(first), Fixtures.btx(second)));
+  }
+
   private static IngestBlock sameBlockCreateThenSpend() {
     Transaction create =
         Fixtures.txMint(
@@ -420,8 +558,98 @@ final class RocksDbIndexTest {
         Fixtures.point(500, 0xE5), 5, List.of(Fixtures.btx(create), Fixtures.btx(spend)));
   }
 
+  private static IngestBlock equalRankAssets(AssetId low, AssetId mid, AssetId high) {
+    Transaction lowMint =
+        Fixtures.txMint(
+            0x70,
+            List.of(),
+            List.of(Fixtures.assetOut(ADDR_A, 1_000_000L, Fixtures.oneAsset(low, 5))),
+            Fixtures.oneAsset(low, 5));
+    Transaction midMint =
+        Fixtures.txMint(
+            0x71,
+            List.of(),
+            List.of(Fixtures.assetOut(ADDR_B, 1_000_000L, Fixtures.oneAsset(mid, 5))),
+            Fixtures.oneAsset(mid, 5));
+    Transaction highMint =
+        Fixtures.txMint(
+            0x72,
+            List.of(),
+            List.of(Fixtures.assetOut(ADDR_C, 1_000_000L, Fixtures.oneAsset(high, 5))),
+            Fixtures.oneAsset(high, 5));
+    return new IngestBlock(
+        Fixtures.point(600, 0xF6),
+        6,
+        List.of(Fixtures.btx(lowMint), Fixtures.btx(midMint), Fixtures.btx(highMint)));
+  }
+
+  private static List<IngestBlock> burnedNewestFixture(AssetId burned) {
+    IngestBlock oldLive =
+        new IngestBlock(
+            A,
+            1,
+            List.of(
+                Fixtures.btx(
+                    Fixtures.txMint(
+                        0x60,
+                        List.of(),
+                        List.of(Fixtures.assetOut(ADDR_A, 1_000_000L, Fixtures.oneAsset(BEAN, 5))),
+                        Fixtures.oneAsset(BEAN, 5)))));
+    IngestBlock newerBurned =
+        new IngestBlock(
+            B,
+            2,
+            List.of(
+                Fixtures.btx(
+                    Fixtures.txMint(
+                        0x61,
+                        List.of(),
+                        List.of(
+                            Fixtures.assetOut(ADDR_B, 1_000_000L, Fixtures.oneAsset(burned, 7))),
+                        Fixtures.oneAsset(burned, 7)))));
+    IngestBlock burn =
+        new IngestBlock(
+            C,
+            3,
+            List.of(
+                Fixtures.btx(
+                    Fixtures.txMint(
+                        0x62,
+                        List.of(Fixtures.input(0x61, 0)),
+                        List.of(Fixtures.adaOut(ADDR_B, 1_000_000L)),
+                        Fixtures.oneAsset(burned, -7)))));
+    return List.of(oldLive, newerBurned, burn);
+  }
+
   private static IngestBlock emptyBlock(int n) {
     return new IngestBlock(Fixtures.point(n * 100L, n), n, List.of());
+  }
+
+  private static void assertTieAtLimitOrder(QueryIndex index, AssetId high, AssetId mid) {
+    assertEquals(
+        List.of(high, mid),
+        AssetAnalytics.leaderboard(index, AssetAnalytics.Ranking.TOP_SUPPLY, 2).stream()
+            .map(AssetAnalytics.RankedToken::asset)
+            .toList(),
+        "top supply tie at limit");
+    assertEquals(
+        List.of(high, mid),
+        AssetAnalytics.leaderboard(index, AssetAnalytics.Ranking.NEWEST, 2).stream()
+            .map(AssetAnalytics.RankedToken::asset)
+            .toList(),
+        "newest tie at limit");
+    assertEquals(
+        List.of(high, mid),
+        AssetAnalytics.leaderboard(index, AssetAnalytics.Ranking.MOST_HOLDERS, 2).stream()
+            .map(AssetAnalytics.RankedToken::asset)
+            .toList(),
+        "holder-count tie at limit");
+  }
+
+  private static List<AssetId> newestAssets(QueryIndex index) {
+    return AssetAnalytics.leaderboard(index, AssetAnalytics.Ranking.NEWEST, 10).stream()
+        .map(AssetAnalytics.RankedToken::asset)
+        .toList();
   }
 
   private static void assertSameIndex(InMemoryIndex expected, QueryIndex actual) {

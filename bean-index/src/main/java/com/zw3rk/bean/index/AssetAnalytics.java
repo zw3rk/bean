@@ -19,6 +19,7 @@ package com.zw3rk.bean.index;
 import com.zw3rk.bean.index.cnt.AssetFingerprint;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import java.math.BigInteger;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -113,10 +114,10 @@ public final class AssetAnalytics {
 
   /**
    * The top {@code limit} tokens by {@code ranking}, over the index's minted-asset registry. {@code
-   * TOP_SUPPLY}/{@code NEWEST} read the supply/first-mint maps (O(assets·log)), then compute holder
-   * counts only for the surviving top-{@code limit}; {@code MOST_HOLDERS} needs a single pass over
-   * the UTxO set to tally distinct holders per asset, then ranks. Fully-burned (supply 0) assets
-   * are excluded.
+   * TOP_SUPPLY}/{@code NEWEST} materialize each asset's sort keys once, then compute holder counts
+   * only for the surviving top-{@code limit}; {@code MOST_HOLDERS} needs a single pass over the UTxO
+   * set to tally distinct holders per asset, then ranks. Fully-burned (supply 0) assets are
+   * excluded.
    */
   public static List<RankedToken> leaderboard(QueryIndex index, Ranking ranking, int limit) {
     if (limit <= 0) {
@@ -130,29 +131,44 @@ public final class AssetAnalytics {
 
   static List<RankedToken> computeLeaderboard(QueryIndex index, Ranking ranking, int limit) {
     return switch (ranking) {
-      case TOP_SUPPLY ->
-          index.mintedAssets().stream()
-              .filter(a -> index.assetSupply(a).signum() > 0)
-              .sorted(
-                  Comparator.comparing(index::assetSupply)
-                      .thenComparing(AssetAnalytics::compareAssetId)
-                      .reversed())
-              .limit(limit)
-              .map(a -> rank(index, a))
-              .toList();
-      case NEWEST ->
-          index.mintedAssets().stream()
-              .filter(a -> index.assetFirstMintSlot(a).isPresent())
-              .filter(a -> index.assetSupply(a).signum() > 0)
-              .sorted(
-                  Comparator.comparingLong((AssetId a) -> index.assetFirstMintSlot(a).getAsLong())
-                      .thenComparing(AssetAnalytics::compareAssetId)
-                      .reversed())
-              .limit(limit)
-              .map(a -> rank(index, a))
-              .toList();
+      case TOP_SUPPLY -> topSupply(index, limit);
+      case NEWEST -> newest(index, limit);
       case MOST_HOLDERS -> mostHolders(index, limit);
     };
+  }
+
+  private static List<RankedToken> topSupply(QueryIndex index, int limit) {
+    List<LeaderboardRow> rows = new ArrayList<>();
+    for (AssetId asset : index.mintedAssets()) {
+      BigInteger supply = index.assetSupply(asset);
+      if (supply.signum() > 0) {
+        rows.add(new LeaderboardRow(asset, supply, UNKNOWN_HOLDER_COUNT, OptionalLong.empty()));
+      }
+    }
+    rows.sort(
+        Comparator.comparing(LeaderboardRow::supply)
+            .thenComparing(LeaderboardRow::asset, AssetAnalytics::compareAssetId)
+            .reversed());
+    return rows.stream().limit(limit).map(row -> rank(index, row)).toList();
+  }
+
+  private static List<RankedToken> newest(QueryIndex index, int limit) {
+    List<LeaderboardRow> rows = new ArrayList<>();
+    for (AssetId asset : index.mintedAssets()) {
+      OptionalLong firstMintSlot = index.assetFirstMintSlot(asset);
+      if (firstMintSlot.isEmpty()) {
+        continue;
+      }
+      BigInteger supply = index.assetSupply(asset);
+      if (supply.signum() > 0) {
+        rows.add(new LeaderboardRow(asset, supply, UNKNOWN_HOLDER_COUNT, firstMintSlot));
+      }
+    }
+    rows.sort(
+        Comparator.comparingLong((LeaderboardRow row) -> row.firstMintSlot().getAsLong())
+            .thenComparing(LeaderboardRow::asset, AssetAnalytics::compareAssetId)
+            .reversed());
+    return rows.stream().limit(limit).map(row -> rank(index, row)).toList();
   }
 
   private static List<RankedToken> mostHolders(QueryIndex index, int limit) {
@@ -167,31 +183,50 @@ public final class AssetAnalytics {
         }
       }
     }
-    return holders.entrySet().stream()
-        .sorted(
-            Comparator.comparingInt((Map.Entry<AssetId, Set<String>> e) -> e.getValue().size())
-                .thenComparing(Map.Entry::getKey, AssetAnalytics::compareAssetId)
-                .reversed())
+    List<HolderRow> rows = new ArrayList<>();
+    for (Map.Entry<AssetId, Set<String>> e : holders.entrySet()) {
+      rows.add(new HolderRow(e.getKey(), e.getValue().size()));
+    }
+    rows.sort(
+        Comparator.comparingInt(HolderRow::holderCount)
+            .thenComparing(HolderRow::asset, AssetAnalytics::compareAssetId)
+            .reversed());
+    return rows.stream()
         .limit(limit)
         .map(
-            e ->
+            row ->
                 new RankedToken(
-                    e.getKey(),
-                    AssetFingerprint.of(e.getKey()),
-                    index.assetSupply(e.getKey()),
-                    e.getValue().size(),
-                    index.assetFirstMintSlot(e.getKey())))
+                    row.asset(),
+                    AssetFingerprint.of(row.asset()),
+                    index.assetSupply(row.asset()),
+                    row.holderCount(),
+                    index.assetFirstMintSlot(row.asset())))
         .toList();
   }
 
   static RankedToken rank(QueryIndex index, AssetId asset) {
+    return rank(
+        index,
+        new LeaderboardRow(
+            asset, index.assetSupply(asset), UNKNOWN_HOLDER_COUNT, OptionalLong.empty()));
+  }
+
+  private static RankedToken rank(QueryIndex index, LeaderboardRow row) {
+    AssetId asset = row.asset();
     return new RankedToken(
         asset,
         AssetFingerprint.of(asset),
-        index.assetSupply(asset),
-        holderCount(index, asset),
-        index.assetFirstMintSlot(asset));
+        row.supply(),
+        row.holderCount() == UNKNOWN_HOLDER_COUNT ? holderCount(index, asset) : row.holderCount(),
+        row.firstMintSlot().isPresent() ? row.firstMintSlot() : index.assetFirstMintSlot(asset));
   }
+
+  private static final int UNKNOWN_HOLDER_COUNT = -1;
+
+  private record LeaderboardRow(
+      AssetId asset, BigInteger supply, int holderCount, OptionalLong firstMintSlot) {}
+
+  private record HolderRow(AssetId asset, int holderCount) {}
 
   private static int compareAssetId(AssetId a, AssetId b) {
     int policy = compareUnsigned(a.policyId(), b.policyId());
