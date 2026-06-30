@@ -41,6 +41,7 @@ import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.network.protocols.leios.LeiosProducerStore;
+import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
 import com.zw3rk.bean.node.forge.PoolKeys;
 import com.zw3rk.bean.node.forge.ProducerService;
@@ -1607,6 +1608,25 @@ public final class FullNodeMain {
             "🌿 --leios-produce: live Leios EB/vote/cert production ENABLED — "
                 + leiosProducer.status());
       }
+      // #116 committee freeze fix: refresh the Leios committee from the LIVE tracker as the follow
+      // catches up across epochs. A from-genesis node boots at epoch 0 (committee = the bootstrap
+      // pool only); without this the committee never reflects the live tip stake ("size 1, 0 local
+      // committee pool(s)" forever). A virtual thread polls the tracker's epoch and re-selects the
+      // committee from poolDistributionForEpoch when it advances.
+      if (leiosProducer != null && ledgerStateTracker != null) {
+        startLeiosCommitteeRefresher(ledgerStateTracker, leiosProducer, running::get);
+      }
+      // #116 demo wire (--leios-wire demo): route the producer's forged EBs into a demo-servable
+      // store so the magic-164 prototype can pull them over DemoLeiosNotify(18)/DemoLeiosFetch(19).
+      // Null on the CIP/NONE wires (the CIP producer store stays the diffusion path there).
+      final LeiosRelayStore demoLeiosStore =
+          shouldOpenDemoLeios(cfg.leiosWire(), leiosProducer != null)
+              ? leiosProducer.enableDemoWire()
+              : null;
+      if (demoLeiosStore != null) {
+        System.out.println(
+            "🌿 --leios-wire demo: diffusing forged EBs over the demo wire (mux 18/19)");
+      }
 
       if (producerMode) {
         ProducerWiring.startBlockProducer(
@@ -1903,10 +1923,16 @@ public final class FullNodeMain {
             // M9 T2: when Leios production is on, consume peers' EBs + votes (the sink feeds our
             // voting loop + aggregator) and serve OUR EBs/votes to the peer over the same mux (the
             // producer store backs the Leios responder bundle). Both null ⇒ no Leios on this link.
-            shouldOpenCipLeios(cfg.leiosWire(), leiosProducer != null) ? leiosProducer.sink() : null,
+            shouldOpenCipLeios(cfg.leiosWire(), leiosProducer != null)
+                ? leiosProducer.sink()
+                : null,
             shouldOpenCipLeios(cfg.leiosWire(), leiosProducer != null)
                 ? leiosProducer.store()
-                : null);
+                : null,
+            // #116 demo wire: serve forged EBs over DemoLeiosNotify(18)/DemoLeiosFetch(19).
+            // Mutually
+            // exclusive with the CIP store above (gated by --leios-wire); null on CIP/NONE.
+            demoLeiosStore);
       }
     }
   }
@@ -2287,11 +2313,24 @@ public final class FullNodeMain {
    * when a Leios producer is active AND the wire is {@code CIP}. Opening the CIP ids against a
    * demo-wire peer — the magic-164 prototype implements only ids 18/19 (demo semantics) — makes its
    * mux tear down the whole bearer on the first unassigned-id SDU (bean sends on id 16 right after
-   * the handshake), which silently stops the follow so the staking ledger never advances and σ stays
-   * 0 (#115). {@code NONE} ⇒ forge plain Dijkstra RBs with no Leios mini-protocol opened.
+   * the handshake), which silently stops the follow so the staking ledger never advances and σ
+   * stays 0 (#115). {@code NONE} ⇒ forge plain Dijkstra RBs with no Leios mini-protocol opened.
    */
   public static boolean shouldOpenCipLeios(NodeConfig.LeiosWire wire, boolean leiosProducerActive) {
     return leiosProducerActive && wire == NodeConfig.LeiosWire.CIP;
+  }
+
+  /**
+   * Whether to open the magic-164 prototype's <b>demo</b> Leios wire (DemoLeiosNotify mux 18 /
+   * DemoLeiosFetch mux 19) on a follow link (#116): only when a Leios producer is active AND the
+   * wire is {@code DEMO}. On that wire bean diffuses its forged EBs to the prototype peer; the CIP
+   * ids stay closed (this is mutually exclusive with {@link #shouldOpenCipLeios} — the demo wire
+   * reuses ids 18/19 with different semantics). {@code NONE} ⇒ forge plain Dijkstra RBs with no
+   * Leios mini-protocol opened.
+   */
+  public static boolean shouldOpenDemoLeios(
+      NodeConfig.LeiosWire wire, boolean leiosProducerActive) {
+    return leiosProducerActive && wire == NodeConfig.LeiosWire.DEMO;
   }
 
   private static LeiosProducerService buildLeiosProducerService(
@@ -2314,10 +2353,7 @@ public final class FullNodeMain {
       // The whole devnet's active per-pool stake = the committee candidate set. PoolDistribution
       // keys pools by their cold-key hash (the same id the genesis + our PoolKeys derive), so it is
       // directly the (poolId, stake) set LeiosCommittee.select consumes.
-      List<PoolStake> distribution = new java.util.ArrayList<>();
-      for (PoolDistribution.PoolStake p : pd.get().pools()) {
-        distribution.add(new PoolStake(p.poolId(), p.totalStake()));
-      }
+      List<PoolStake> distribution = toPoolStakes(pd.get());
       // This bean's own pool ids — the cold-key Blake2b-224 hashes of each --pool-keys dir.
       List<Path> keyDirs =
           poolKeysDirs.isEmpty() ? List.of(Path.of("wallet", network)) : poolKeysDirs;
@@ -2336,6 +2372,63 @@ public final class FullNodeMain {
       System.err.println("🌿 --leios-produce: Leios production disabled (build failed): " + e);
       return null;
     }
+  }
+
+  /** The (poolId, active-stake) set the Leios committee selection consumes, from a distribution. */
+  private static List<PoolStake> toPoolStakes(PoolDistribution pd) {
+    List<PoolStake> distribution = new java.util.ArrayList<>(pd.pools().size());
+    for (PoolDistribution.PoolStake p : pd.pools()) {
+      distribution.add(new PoolStake(p.poolId(), p.totalStake()));
+    }
+    return distribution;
+  }
+
+  /**
+   * #116 committee freeze fix: a virtual thread that keeps the {@link LeiosProducerService}'s
+   * committee in step with the live tip stake. It polls the tracker's current epoch and, when the
+   * epoch advances and a non-empty per-epoch distribution is available, re-selects the committee
+   * from it ({@link LeiosProducerService#refreshCommittee}). On a from-genesis node the tracker
+   * boots at epoch 0 (committee = the bootstrap pool only); as the follow catches up to the tip the
+   * committee is refreshed so it reflects the real stake — without this it stays size 1 forever.
+   * Defensive: a refresh failure is logged and skipped, never propagated (Leios must not stop the
+   * node).
+   */
+  private static void startLeiosCommitteeRefresher(
+      LedgerStateTracker tracker,
+      LeiosProducerService producer,
+      java.util.function.BooleanSupplier running) {
+    Thread.ofVirtual()
+        .name("leios-committee-refresh")
+        .start(
+            () -> {
+              long lastRefreshedEpoch = Long.MIN_VALUE;
+              while (running.getAsBoolean()) {
+                try {
+                  long epoch = tracker.ledgerState().currentEpoch();
+                  if (epoch != lastRefreshedEpoch) {
+                    Optional<PoolDistribution> pd = tracker.poolDistributionForEpoch(epoch);
+                    if (pd.isPresent() && !pd.get().pools().isEmpty()) {
+                      if (producer.refreshCommittee(toPoolStakes(pd.get()))) {
+                        System.out.printf(
+                            "🌿 Leios committee refreshed at epoch %d — %s%n",
+                            epoch, producer.status());
+                      }
+                      // Mark this epoch handled even on a no-op (identical committee), so a stable
+                      // distribution does not re-poll every cycle.
+                      lastRefreshedEpoch = epoch;
+                    }
+                  }
+                } catch (RuntimeException e) {
+                  System.err.println("🌿 Leios committee refresh skipped: " + e);
+                }
+                try {
+                  Thread.sleep(15_000); // re-check ~ every 15s; epoch boundaries are far rarer
+                } catch (InterruptedException ie) {
+                  Thread.currentThread().interrupt();
+                  return;
+                }
+              }
+            });
   }
 
   static LedgerStateTracker buildLedgerStateTracker(

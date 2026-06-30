@@ -38,7 +38,8 @@ final class Regression_leios_cip_ids_not_opened_against_demo_peer {
 
   @Test
   void cipLeiosOpensOnlyForCipWireWithAnActiveProducer() {
-    // The ONLY combination that opens the CIP ids 16/17/18/19 is an active producer on the CIP wire.
+    // The ONLY combination that opens the CIP ids 16/17/18/19 is an active producer on the CIP
+    // wire.
     assertTrue(FullNodeMain.shouldOpenCipLeios(NodeConfig.LeiosWire.CIP, true), "CIP + producing");
 
     // THE BUG'S FIX: a producer on a demo-wire (NONE) peer must NOT open the CIP ids → no bearer
@@ -50,6 +51,38 @@ final class Regression_leios_cip_ids_not_opened_against_demo_peer {
     // No producer ⇒ never open Leios, regardless of wire.
     assertFalse(FullNodeMain.shouldOpenCipLeios(NodeConfig.LeiosWire.CIP, false), "no producer");
     assertFalse(FullNodeMain.shouldOpenCipLeios(NodeConfig.LeiosWire.NONE, false), "no producer");
+  }
+
+  /**
+   * #116: {@code --leios-wire demo} opens the 2-protocol demo wire (mux 18/19) and NOT the CIP ids
+   * — the two are mutually exclusive (they reuse ids 18/19 with different semantics). So an active
+   * producer on the DEMO wire must open demo (true) but keep CIP closed (false).
+   */
+  @Test
+  void demoWireOpensTheDemoWireAndNotTheCipIds() {
+    assertTrue(
+        FullNodeMain.shouldOpenDemoLeios(NodeConfig.LeiosWire.DEMO, true),
+        "DEMO + producing opens the demo wire");
+    assertFalse(
+        FullNodeMain.shouldOpenCipLeios(NodeConfig.LeiosWire.DEMO, true),
+        "DEMO must NOT open the CIP ids 16/17");
+
+    // And the CIP wire opens CIP, not demo — the two paths never both fire.
+    assertFalse(
+        FullNodeMain.shouldOpenDemoLeios(NodeConfig.LeiosWire.CIP, true),
+        "CIP must not open the demo wire");
+    assertFalse(
+        FullNodeMain.shouldOpenDemoLeios(NodeConfig.LeiosWire.NONE, true), "NONE = no Leios");
+    // No producer ⇒ never open the demo wire.
+    assertFalse(FullNodeMain.shouldOpenDemoLeios(NodeConfig.LeiosWire.DEMO, false), "no producer");
+  }
+
+  @Test
+  void leiosWireDemoParses() {
+    assertEquals(
+        NodeConfig.LeiosWire.DEMO,
+        NodeConfig.parse(new String[] {"--network", "leios", "--leios-wire", "demo"}).leiosWire(),
+        "--leios-wire demo parses to DEMO");
   }
 
   @Test
