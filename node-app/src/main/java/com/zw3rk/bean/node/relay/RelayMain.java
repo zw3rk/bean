@@ -17,6 +17,11 @@
 package com.zw3rk.bean.node.relay;
 
 import com.zw3rk.bean.node.NetworkTarget;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 
 /**
@@ -43,9 +48,65 @@ public final class RelayMain {
   }
 
   /**
-   * Parse args, build the {@link RelayService}, run until SIGTERM. Package-visible for delegation.
+   * Parse args and run until SIGTERM. If any {@code --net <network>:<spec>} is present this is
+   * multi-network mode (one process, N {@link RelayService} instances via {@link
+   * MultiNetworkRelay}); otherwise the legacy single-network path. Package-visible for delegation.
    */
   public static void run(String[] args) throws Exception {
+    List<String> specs = netSpecs(args);
+    if (!specs.isEmpty()) {
+      runMulti(args);
+    } else {
+      runSingle(args);
+    }
+  }
+
+  /**
+   * Multi-network mode: build a {@link MultiNetworkRelay} from the {@code --net} specs, start it,
+   * log one startup line per network, and run until SIGTERM.
+   */
+  private static void runMulti(String[] args) throws Exception {
+    List<RelayService.Config> configs = parseNetConfigs(args);
+    MultiNetworkRelay relay = new MultiNetworkRelay(configs);
+
+    CountDownLatch shutdown = new CountDownLatch(1);
+    Runtime.getRuntime()
+        .addShutdownHook(
+            new Thread(
+                () -> {
+                  relay.close();
+                  shutdown.countDown();
+                },
+                "relay-shutdown"));
+
+    relay.start();
+    // One startup line per network — services() are in config order, so pair each with its config.
+    List<RelayService> services = relay.services();
+    for (int i = 0; i < services.size(); i++) {
+      RelayService.Config cfg = configs.get(i);
+      RelayService service = services.get(i);
+      if (cfg.upstreamListenPort() > 0) {
+        System.out.printf(
+            "🛰  relay[magic %d]: awaiting the producer's dial-in on :%d; fanning out on :%d%s%n",
+            cfg.networkMagic(),
+            service.upstreamListenPort(),
+            service.listenPort(),
+            cfg.swarm() ? " (swarm)" : "");
+      } else {
+        System.out.printf(
+            "🛰  relay[magic %d]: following %s:%d; fanning out on :%d%s%n",
+            cfg.networkMagic(),
+            cfg.upstreamHost(),
+            cfg.upstreamPort(),
+            service.listenPort(),
+            cfg.swarm() ? " (swarm)" : "");
+      }
+    }
+    shutdown.await();
+  }
+
+  /** Single-network mode (the legacy {@code --network}/{@code --upstream} path), unchanged. */
+  private static void runSingle(String[] args) throws Exception {
     RelayService.Config config = parseConfig(args);
     RelayService service = new RelayService(config);
 
@@ -140,27 +201,13 @@ public final class RelayMain {
           "--upstream-listen requires --pool-cold-vkey <64 hex chars> (the 32-byte pool cold vkey"
               + " the relay authenticates the dialing producer against)");
     }
-    if (!bodyStore.equals("mem") && !bodyStore.equals("disk")) {
-      throw new IllegalArgumentException("--body-store must be 'mem' or 'disk', got: " + bodyStore);
-    }
-    if (bodyStore.equals("disk") && bodyDir == null) {
-      bodyDir = "db/relay-bodies"; // sensible default; on fly the entrypoint sets /data/bodies
-    }
-
-    // Reuse NetworkTarget for the magic (it imports only java.time — no crypto/ledger — so it does
-    // not compromise the relay's crypto-free isolation) rather than duplicate the magic table here.
-    long magic = NetworkTarget.resolve(network).magic();
-    int k = securityParam(magic);
-    int window = windowHeaders != null ? windowHeaders : k + WINDOW_MARGIN;
-    int bodyCache = bodyCacheBlocks != null ? bodyCacheBlocks : window;
-
     // Resolve the upstream source: listen (topology i), dial (topology ii), or none (pure swarm).
     String upstreamHost = "";
     int upstreamPort = 0;
     int upstreamListenPort = 0;
     String coldVKeyHex = null;
     if (upstreamListen != null) {
-      java.util.HexFormat.of().parseHex(poolColdVKeyHex); // fail fast on a malformed key
+      HexFormat.of().parseHex(poolColdVKeyHex); // fail fast on a malformed key
       upstreamListenPort = upstreamListen;
       coldVKeyHex = poolColdVKeyHex;
     } else if (upstream != null) {
@@ -168,6 +215,56 @@ public final class RelayMain {
       upstreamHost = upstreamAddr.host();
       upstreamPort = upstreamAddr.port();
     }
+    return deriveConfig(
+        network,
+        upstreamHost,
+        upstreamPort,
+        upstreamListenPort,
+        coldVKeyHex,
+        listenPort,
+        windowHeaders,
+        bodyCacheBlocks,
+        txBuffer,
+        reconnectBackoffMillis,
+        bodyStore,
+        bodyDir,
+        swarm);
+  }
+
+  /**
+   * Apply the standard per-network derivation to already-resolved raw values, producing a {@link
+   * RelayService.Config}: validate + default the body store; resolve the magic via {@link
+   * NetworkTarget} (it imports only {@code java.time} — no crypto/ledger — so it does not
+   * compromise the relay's crypto-free isolation); derive k via {@link #securityParam}; default the
+   * window to {@code k + }{@value #WINDOW_MARGIN} and the body cache to the full window. Shared by
+   * the single-network {@code --network} path and every {@code --net} spec so the defaults never
+   * drift between the two modes.
+   */
+  private static RelayService.Config deriveConfig(
+      String network,
+      String upstreamHost,
+      int upstreamPort,
+      int upstreamListenPort,
+      String coldVKeyHex,
+      int listenPort,
+      Integer windowHeaders,
+      Integer bodyCacheBlocks,
+      int txBuffer,
+      long reconnectBackoffMillis,
+      String bodyStore,
+      String bodyDir,
+      boolean swarm) {
+    if (!bodyStore.equals("mem") && !bodyStore.equals("disk")) {
+      throw new IllegalArgumentException("body-store must be 'mem' or 'disk', got: " + bodyStore);
+    }
+    String dir = bodyDir;
+    if (bodyStore.equals("disk") && dir == null) {
+      dir = "db/relay-bodies"; // sensible default; on fly the entrypoint sets /data/bodies
+    }
+    long magic = NetworkTarget.resolve(network).magic();
+    int k = securityParam(magic);
+    int window = windowHeaders != null ? windowHeaders : k + WINDOW_MARGIN;
+    int bodyCache = bodyCacheBlocks != null ? bodyCacheBlocks : window;
     return new RelayService.Config(
         magic,
         upstreamHost,
@@ -178,9 +275,181 @@ public final class RelayMain {
         txBuffer,
         reconnectBackoffMillis,
         bodyStore,
-        bodyDir,
+        dir,
         upstreamListenPort,
         coldVKeyHex,
+        swarm);
+  }
+
+  // ---- multi-network mode: --net <network>:<key=value,...> ------------------------------------
+
+  /**
+   * Collect the {@code --net <spec>} argument values. Returns an empty list when no {@code --net}
+   * is present (⇒ single-network mode). When at least one {@code --net} is present this is
+   * multi-network mode, in which the <b>only</b> permitted arguments are {@code --net <spec>}
+   * pairs: any legacy single-network flag (e.g. {@code --network}, {@code --upstream}) is rejected
+   * — it is one mode or the other, never both.
+   */
+  static List<String> netSpecs(String[] args) {
+    boolean hasNet = false;
+    for (String arg : args) {
+      if (arg.equals("--net")) {
+        hasNet = true;
+        break;
+      }
+    }
+    if (!hasNet) {
+      return List.of();
+    }
+    List<String> specs = new ArrayList<>();
+    for (int i = 0; i < args.length; i++) {
+      if (args[i].equals("--net")) {
+        if (i + 1 >= args.length) {
+          throw new IllegalArgumentException("--net requires a <network>:<key=value,...> spec");
+        }
+        specs.add(args[++i]);
+      } else {
+        throw new IllegalArgumentException(
+            "--net (multi-network mode) cannot be mixed with legacy single-network flags; got: "
+                + args[i]);
+      }
+    }
+    return specs;
+  }
+
+  /**
+   * Parse the {@code --net} specs into one {@link RelayService.Config} per network, enforcing that
+   * every fan-out ({@code listen}) and {@code upstream-listen} port is unique across the whole
+   * process (port {@code 0} = ephemeral is treated as non-conflicting, for tests). Package-visible
+   * + side-effect-free so it is unit-testable.
+   *
+   * @throws IllegalArgumentException if there are no specs, a port collides, or a spec is malformed
+   */
+  static List<RelayService.Config> parseNetConfigs(String[] args) {
+    List<String> specs = netSpecs(args);
+    if (specs.isEmpty()) {
+      throw new IllegalArgumentException("multi-network mode requires at least one --net spec");
+    }
+    List<RelayService.Config> configs = new ArrayList<>(specs.size());
+    Set<Integer> usedPorts = new HashSet<>();
+    for (String spec : specs) {
+      RelayService.Config cfg = parseNetSpec(spec);
+      for (int port : new int[] {cfg.listenPort(), cfg.upstreamListenPort()}) {
+        if (port != 0 && !usedPorts.add(port)) {
+          throw new IllegalArgumentException(
+              "--net port "
+                  + port
+                  + " is used by more than one network (every listen and upstream-listen port must"
+                  + " be unique across the process)");
+        }
+      }
+      configs.add(cfg);
+    }
+    return configs;
+  }
+
+  /**
+   * Parse one {@code --net} spec — {@code <network>:listen=<port>,upstream-listen=<port>,
+   * pool-cold-vkey=<hex>[,upstream=<host:port>][,swarm][,window-headers=<n>][,body-store=mem|disk]
+   * [,body-dir=<path>][,tx-buffer=<n>]} — into a {@link RelayService.Config}. {@code listen} is
+   * required; exactly one of {@code upstream-listen} / {@code upstream} is required; {@code
+   * pool-cold-vkey} (64 hex chars) is required iff {@code upstream-listen}; {@code swarm} is a
+   * valueless flag; the rest are optional and default to the single-network defaults.
+   */
+  static RelayService.Config parseNetSpec(String spec) {
+    int colon = spec.indexOf(':'); // network name has no colon (host:port lives in a value)
+    if (colon < 0) {
+      throw new IllegalArgumentException(
+          "--net spec must be <network>:<key=value,...>, got: " + spec);
+    }
+    String network = spec.substring(0, colon);
+    String rest = spec.substring(colon + 1);
+
+    Integer listen = null;
+    Integer upstreamListen = null;
+    String upstream = null;
+    String poolColdVKeyHex = null;
+    boolean swarm = false;
+    Integer windowHeaders = null;
+    int txBuffer = 1024; // matches the single-network default
+    String bodyStore = "mem";
+    String bodyDir = null;
+
+    for (String token : rest.split(",")) {
+      if (token.isEmpty()) {
+        continue;
+      }
+      if (token.equals("swarm")) { // the only valueless flag
+        swarm = true;
+        continue;
+      }
+      int eq = token.indexOf('=');
+      if (eq < 0) {
+        throw new IllegalArgumentException(
+            "--net " + network + ": expected key=value or 'swarm', got: " + token);
+      }
+      String key = token.substring(0, eq);
+      String value = token.substring(eq + 1);
+      switch (key) {
+        case "listen" -> listen = Integer.parseInt(value);
+        case "upstream-listen" -> upstreamListen = Integer.parseInt(value);
+        case "upstream" -> upstream = value;
+        case "pool-cold-vkey" -> poolColdVKeyHex = value;
+        case "window-headers" -> windowHeaders = Integer.parseInt(value);
+        case "tx-buffer" -> txBuffer = Integer.parseInt(value);
+        case "body-store" -> bodyStore = value;
+        case "body-dir" -> bodyDir = value;
+        default ->
+            throw new IllegalArgumentException("--net " + network + ": unknown key '" + key + "'");
+      }
+    }
+
+    if (listen == null) {
+      throw new IllegalArgumentException("--net " + network + ": 'listen=<port>' is required");
+    }
+    boolean hasUpstream = upstream != null;
+    boolean hasUpstreamListen = upstreamListen != null;
+    if (hasUpstream == hasUpstreamListen) {
+      throw new IllegalArgumentException(
+          "--net "
+              + network
+              + ": exactly one of 'upstream-listen=<port>' or 'upstream=<host:port>' is required");
+    }
+    if (hasUpstreamListen && (poolColdVKeyHex == null || poolColdVKeyHex.length() != 64)) {
+      throw new IllegalArgumentException(
+          "--net "
+              + network
+              + ": 'upstream-listen' requires 'pool-cold-vkey=<64 hex chars>' (the 32-byte pool"
+              + " cold vkey the relay authenticates the dialing producer against)");
+    }
+
+    // Resolve the upstream source for this network (mirrors the single-network path).
+    String upstreamHost = "";
+    int upstreamPort = 0;
+    int upstreamListenPort = 0;
+    String coldVKeyHex = null;
+    if (hasUpstreamListen) {
+      HexFormat.of().parseHex(poolColdVKeyHex); // fail fast on a malformed key
+      upstreamListenPort = upstreamListen;
+      coldVKeyHex = poolColdVKeyHex;
+    } else {
+      HostPort addr = parseHostPort(upstream);
+      upstreamHost = addr.host();
+      upstreamPort = addr.port();
+    }
+    return deriveConfig(
+        network,
+        upstreamHost,
+        upstreamPort,
+        upstreamListenPort,
+        coldVKeyHex,
+        listen,
+        windowHeaders,
+        null, // body cache defaults to the full window (not exposed in the --net grammar)
+        txBuffer,
+        5_000L, // reconnect backoff: the single-network default (not exposed in the --net grammar)
+        bodyStore,
+        bodyDir,
         swarm);
   }
 

@@ -17,8 +17,11 @@
 package com.zw3rk.bean.node.relay;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /** Unit tests for {@link RelayMain}'s CLI parsing + magic/k derivation (no process started). */
@@ -187,5 +190,124 @@ final class RelayMainTest {
                   "--pool-cold-vkey",
                   "ab".repeat(32)
                 }));
+  }
+
+  // ---- multi-network mode: --net <network>:<key=value,...> ------------------------------------
+
+  @Test
+  void twoNetSpecsParseToTwoConfigsWithTheRightMagicsPortsVKeysAndSwarm() {
+    String coldVKey = "ab".repeat(32); // 64 hex chars = 32 bytes
+    List<RelayService.Config> cfgs =
+        RelayMain.parseNetConfigs(
+            new String[] {
+              "--net",
+              "preview:listen=3001,upstream-listen=4001,pool-cold-vkey=" + coldVKey + ",swarm",
+              "--net",
+              "preprod:listen=3002,upstream=bean.lan:3002"
+            });
+    assertEquals(2, cfgs.size());
+
+    RelayService.Config preview = cfgs.get(0);
+    assertEquals(2L, preview.networkMagic(), "preview magic");
+    assertEquals(3001, preview.listenPort());
+    assertEquals(4001, preview.upstreamListenPort());
+    assertEquals(coldVKey, preview.poolColdVKeyHex());
+    assertTrue(preview.swarm());
+    assertEquals(432 + 600, preview.windowHeaders(), "window defaults to k(preview) + margin");
+
+    RelayService.Config preprod = cfgs.get(1);
+    assertEquals(1L, preprod.networkMagic(), "preprod magic");
+    assertEquals(3002, preprod.listenPort());
+    assertEquals(0, preprod.upstreamListenPort(), "preprod is dial mode");
+    assertEquals("bean.lan", preprod.upstreamHost());
+    assertEquals(3002, preprod.upstreamPort());
+    assertFalse(preprod.swarm());
+    assertEquals(2160 + 600, preprod.windowHeaders(), "window defaults to k(preprod) + margin");
+  }
+
+  @Test
+  void aDuplicatePortAcrossNetsIsRejected() {
+    String coldVKey = "ab".repeat(32);
+    // preprod's fan-out :4001 collides with preview's upstream-listen :4001.
+    IllegalArgumentException ex =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                RelayMain.parseNetConfigs(
+                    new String[] {
+                      "--net",
+                      "preview:listen=3001,upstream-listen=4001,pool-cold-vkey=" + coldVKey,
+                      "--net",
+                      "preprod:listen=4001,upstream=bean.lan:3002"
+                    }));
+    assertTrue(ex.getMessage().contains("4001"), ex.getMessage());
+  }
+
+  @Test
+  void netUpstreamListenWithoutAColdVKeyIsRejected() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            RelayMain.parseNetConfigs(
+                new String[] {"--net", "preview:listen=3001,upstream-listen=4001"}));
+  }
+
+  @Test
+  void netExactlyOneUpstreamSourceIsRequired() {
+    // Neither upstream nor upstream-listen.
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> RelayMain.parseNetConfigs(new String[] {"--net", "preview:listen=3001"}));
+    // Both upstream and upstream-listen.
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            RelayMain.parseNetConfigs(
+                new String[] {
+                  "--net",
+                  "preview:listen=3001,upstream-listen=4001,pool-cold-vkey="
+                      + "ab".repeat(32)
+                      + ",upstream=bean.lan:3001"
+                }));
+  }
+
+  @Test
+  void netListenIsRequired() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> RelayMain.parseNetConfigs(new String[] {"--net", "preview:upstream=bean.lan:3001"}));
+  }
+
+  @Test
+  void anUnknownNetKeyIsRejected() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            RelayMain.parseNetConfigs(
+                new String[] {"--net", "preview:listen=3001,upstream=bean.lan:3001,bogus=1"}));
+  }
+
+  @Test
+  void netMixedWithLegacySingleNetworkFlagsIsRejected() {
+    IllegalArgumentException ex =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                RelayMain.netSpecs(
+                    new String[] {
+                      "--net", "preview:listen=3001,upstream=bean.lan:3001", "--network", "preview"
+                    }));
+    assertTrue(ex.getMessage().contains("--network"), ex.getMessage());
+  }
+
+  @Test
+  void netBodyStoreDiskAndDirAndTxBufferOverrideTheirDefaults() {
+    RelayService.Config cfg =
+        RelayMain.parseNetSpec(
+            "preview:listen=3001,upstream=bean.lan:3001,body-store=disk,body-dir=/data/b,tx-buffer=0,window-headers=2000");
+    assertEquals("disk", cfg.bodyStore());
+    assertEquals("/data/b", cfg.bodyDir());
+    assertEquals(0, cfg.txBuffer());
+    assertEquals(2000, cfg.windowHeaders());
   }
 }
