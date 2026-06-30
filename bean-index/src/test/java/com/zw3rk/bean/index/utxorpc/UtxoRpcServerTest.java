@@ -43,6 +43,13 @@ final class UtxoRpcServerTest {
 
   @BeforeEach
   void setUp() throws Exception {
+    server = new UtxoRpcServer(sampleIndex());
+    base = "http://127.0.0.1:" + server.start(0);
+    client = HttpClient.newHttpClient();
+  }
+
+  /** The shared fixture index: one block with a single ada output to {@code addrA}. */
+  private InMemoryIndex sampleIndex() {
     InMemoryIndex index = new InMemoryIndex();
     index.apply(
         new IngestBlock(
@@ -51,9 +58,7 @@ final class UtxoRpcServerTest {
             List.of(
                 Fixtures.btx(
                     Fixtures.tx(0x10, List.of(), List.of(Fixtures.adaOut(addrA, 1_000_000L)))))));
-    server = new UtxoRpcServer(index);
-    base = "http://127.0.0.1:" + server.start(0);
-    client = HttpClient.newHttpClient();
+    return index;
   }
 
   @AfterEach
@@ -111,5 +116,54 @@ final class UtxoRpcServerTest {
   @Test
   void unknownRpcIs404() throws Exception {
     assertEquals(404, post("/utxorpc.v1alpha.query.QueryService/Nope", "{}").statusCode());
+  }
+
+  /**
+   * #32 crosscheck: the UtxoRPC JSON surface returns a byte-identical status + body whether served by
+   * the default Helidon transport or the legacy JDK transport ({@code --legacy-http}). (The binary
+   * application/proto path is cross-checked in {@code UtxoRpcBinaryTest}.)
+   */
+  @Test
+  void respondsIdenticallyOnBothTransports() throws Exception {
+    UtxoRpcServer helidon = new UtxoRpcServer(sampleIndex());
+    UtxoRpcServer legacy = new UtxoRpcServer(sampleIndex());
+    try {
+      String hBase = "http://127.0.0.1:" + helidon.start(0, null, false);
+      String jBase = "http://127.0.0.1:" + legacy.start(0, null, true);
+      HttpClient c = HttpClient.newHttpClient();
+      record Call(String path, String body) {}
+      List<Call> calls =
+          List.of(
+              new Call("/utxorpc.v1alpha.sync.SyncService/ReadTip", "{}"),
+              new Call(
+                  "/utxorpc.v1alpha.query.QueryService/ReadUtxos",
+                  "{\"keys\":[{\"hash\":\""
+                      + B64.encodeToString(Fixtures.txId(0x10))
+                      + "\",\"index\":0}]}"),
+              new Call(
+                  "/utxorpc.v1alpha.query.QueryService/SearchUtxos",
+                  "{\"predicate\":{\"address\":\"" + B64.encodeToString(addrA) + "\"}}"),
+              new Call("/utxorpc.v1alpha.query.QueryService/SearchUtxos", "{\"predicate\":{}}"), // 400
+              new Call("/utxorpc.v1alpha.query.QueryService/Nope", "{}")); // 404
+      for (Call call : calls) {
+        HttpResponse<String> h = postTo(c, hBase, call.path(), call.body());
+        HttpResponse<String> j = postTo(c, jBase, call.path(), call.body());
+        assertEquals(j.statusCode(), h.statusCode(), "status mismatch for " + call.path());
+        assertEquals(j.body(), h.body(), "body mismatch for " + call.path());
+      }
+    } finally {
+      helidon.close();
+      legacy.close();
+    }
+  }
+
+  private static HttpResponse<String> postTo(HttpClient c, String base, String path, String body)
+      throws Exception {
+    return c.send(
+        HttpRequest.newBuilder(URI.create(base + path))
+            .header("Content-Type", "application/json")
+            .POST(HttpRequest.BodyPublishers.ofString(body))
+            .build(),
+        HttpResponse.BodyHandlers.ofString());
   }
 }

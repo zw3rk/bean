@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.index.http;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.index.Fixtures;
@@ -41,6 +42,13 @@ final class OgmiosServerTest {
 
   @BeforeEach
   void setUp() throws Exception {
+    server = new OgmiosServer(sampleIndex());
+    base = "http://127.0.0.1:" + server.start(0);
+    client = HttpClient.newHttpClient();
+  }
+
+  /** The shared fixture index: one block with a single ada output to {@code addrA}. */
+  private InMemoryIndex sampleIndex() {
     InMemoryIndex index = new InMemoryIndex();
     index.apply(
         new IngestBlock(
@@ -49,9 +57,7 @@ final class OgmiosServerTest {
             List.of(
                 Fixtures.btx(
                     Fixtures.tx(0x10, List.of(), List.of(Fixtures.adaOut(addrA, 1_000_000L)))))));
-    server = new OgmiosServer(index);
-    base = "http://127.0.0.1:" + server.start(0);
-    client = HttpClient.newHttpClient();
+    return index;
   }
 
   @AfterEach
@@ -108,5 +114,51 @@ final class OgmiosServerTest {
             .body();
     assertTrue(r.contains("connectionStatus"), r);
     assertTrue(!r.contains("parse error"), "must not be a JSON-RPC parse error: " + r);
+  }
+
+  /**
+   * #32 crosscheck: the Ogmios surface returns a byte-identical body whether served by the default
+   * Helidon transport or the legacy JDK transport ({@code --legacy-http}).
+   */
+  @Test
+  void respondsIdenticallyOnBothTransports() throws Exception {
+    OgmiosServer helidon = new OgmiosServer(sampleIndex());
+    OgmiosServer legacy = new OgmiosServer(sampleIndex());
+    try {
+      String hBase = "http://127.0.0.1:" + helidon.start(0, null, false);
+      String jBase = "http://127.0.0.1:" + legacy.start(0, null, true);
+      HttpClient c = HttpClient.newHttpClient();
+      List<String> rpcBodies =
+          List.of(
+              "{\"jsonrpc\":\"2.0\",\"method\":\"queryNetwork/tip\",\"id\":1}",
+              "{\"jsonrpc\":\"2.0\",\"method\":\"queryLedgerState/utxo\",\"params\":{\"addresses\":[\""
+                  + CardanoAddress.toBech32(addrA)
+                  + "\"]},\"id\":2}",
+              "{\"jsonrpc\":\"2.0\",\"method\":\"nope/unknown\",\"id\":3}");
+      for (String body : rpcBodies) {
+        assertEquals(post(c, jBase, body), post(c, hBase, body), "RPC body mismatch: " + body);
+      }
+      assertEquals(getHealth(c, jBase), getHealth(c, hBase), "GET /health mismatch");
+    } finally {
+      helidon.close();
+      legacy.close();
+    }
+  }
+
+  private static String post(HttpClient c, String base, String body) throws Exception {
+    return c.send(
+            HttpRequest.newBuilder(URI.create(base))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(body))
+                .build(),
+            HttpResponse.BodyHandlers.ofString())
+        .body();
+  }
+
+  private static String getHealth(HttpClient c, String base) throws Exception {
+    return c.send(
+            HttpRequest.newBuilder(URI.create(base + "/health")).GET().build(),
+            HttpResponse.BodyHandlers.ofString())
+        .body();
   }
 }

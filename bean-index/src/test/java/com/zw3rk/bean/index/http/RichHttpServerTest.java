@@ -66,6 +66,13 @@ final class RichHttpServerTest {
 
   @BeforeEach
   void setUp() throws Exception {
+    server = new RichHttpServer(sampleIndex());
+    base = "http://127.0.0.1:" + server.start(0);
+    client = HttpClient.newHttpClient();
+  }
+
+  /** The shared fixture index: one minting block with an ada output and a BEAN asset output. */
+  private InMemoryIndex sampleIndex() {
     InMemoryIndex index = new InMemoryIndex();
     index.apply(
         new IngestBlock(
@@ -80,9 +87,7 @@ final class RichHttpServerTest {
                             Fixtures.adaOut(addrA, 1_000_000L),
                             Fixtures.assetOut(addrB, 2_000_000L, Fixtures.oneAsset(bean, 7))),
                         Fixtures.oneAsset(bean, 7))))));
-    server = new RichHttpServer(index);
-    base = "http://127.0.0.1:" + server.start(0);
-    client = HttpClient.newHttpClient();
+    return index;
   }
 
   @AfterEach
@@ -338,6 +343,41 @@ final class RichHttpServerTest {
           "current holder is B");
     } finally {
       s.close();
+    }
+  }
+
+  /**
+   * #32 crosscheck: the rich entity surface returns a byte-identical status + body whether served by
+   * the default Helidon transport or the legacy JDK transport ({@code --legacy-http}).
+   */
+  @Test
+  void respondsIdenticallyOnBothTransports() throws Exception {
+    RichHttpServer helidon = new RichHttpServer(sampleIndex());
+    RichHttpServer legacy = new RichHttpServer(sampleIndex());
+    try {
+      String hBase = "http://127.0.0.1:" + helidon.start(0, null, false);
+      String jBase = "http://127.0.0.1:" + legacy.start(0, null, true);
+      String beanAsset = HEX.formatHex(bean.policyId()) + "." + HEX.formatHex(bean.assetName());
+      List<String> paths =
+          List.of(
+              "/address/" + CardanoAddress.toBech32(addrA),
+              "/transaction/" + HEX.formatHex(Fixtures.txId(0x10)),
+              "/transaction/" + "00".repeat(32), // 404
+              "/asset/" + beanAsset,
+              "/policy/" + HEX.formatHex(bean.policyId()),
+              "/cnt/tokens?ranking=top_supply&limit=10",
+              "/cnt/tokens?limit=-1", // 400
+              "/dex/pools", // 400 dex not enabled
+              "/unknown"); // 404
+      for (String path : paths) {
+        HttpResponse<String> h = getAt(hBase, path);
+        HttpResponse<String> j = getAt(jBase, path);
+        assertEquals(j.statusCode(), h.statusCode(), "status mismatch for " + path);
+        assertEquals(j.body(), h.body(), "body mismatch for " + path);
+      }
+    } finally {
+      helidon.close();
+      legacy.close();
     }
   }
 

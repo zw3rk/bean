@@ -84,6 +84,32 @@ final class UtxoRpcBinaryTest {
     }
   }
 
+  /**
+   * #32 crosscheck: the binary application/proto responses are byte-identical whether served by the
+   * default Helidon transport or the legacy JDK transport ({@code --legacy-http}) — the raw protobuf
+   * wire must not vary by transport.
+   */
+  @Test
+  void respondsIdenticallyOnBothTransports() throws Exception {
+    try (UtxoRpcServer helidon = new UtxoRpcServer(index());
+        UtxoRpcServer legacy = new UtxoRpcServer(index())) {
+      String hBase = "http://127.0.0.1:" + helidon.start(0, null, false);
+      String jBase = "http://127.0.0.1:" + legacy.start(0, null, true);
+      byte[] readUtxosReq =
+          new Protobuf()
+              .message(1, new Protobuf().bytes(1, Fixtures.txId(0x10)).varint(2, 0).toByteArray())
+              .toByteArray();
+      assertArrayEquals(
+          postProto(jBase, "/utxorpc.v1alpha.sync.SyncService/ReadTip", new byte[0]),
+          postProto(hBase, "/utxorpc.v1alpha.sync.SyncService/ReadTip", new byte[0]),
+          "ReadTip proto bytes differ by transport");
+      assertArrayEquals(
+          postProto(jBase, "/utxorpc.v1alpha.query.QueryService/ReadUtxos", readUtxosReq),
+          postProto(hBase, "/utxorpc.v1alpha.query.QueryService/ReadUtxos", readUtxosReq),
+          "ReadUtxos proto bytes differ by transport");
+    }
+  }
+
   @Test
   void fetchBlockBinaryReturnsNativeBytes() throws Exception {
     InMemoryBlockStore store = new InMemoryBlockStore(8);
