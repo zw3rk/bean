@@ -1888,8 +1888,10 @@ public final class FullNodeMain {
             // M9 T2: when Leios production is on, consume peers' EBs + votes (the sink feeds our
             // voting loop + aggregator) and serve OUR EBs/votes to the peer over the same mux (the
             // producer store backs the Leios responder bundle). Both null ⇒ no Leios on this link.
-            leiosProducer != null ? leiosProducer.sink() : null,
-            leiosProducer != null ? leiosProducer.store() : null);
+            shouldOpenCipLeios(cfg.leiosWire(), leiosProducer != null) ? leiosProducer.sink() : null,
+            shouldOpenCipLeios(cfg.leiosWire(), leiosProducer != null)
+                ? leiosProducer.store()
+                : null);
       }
     }
   }
@@ -2265,6 +2267,18 @@ public final class FullNodeMain {
    * fails — Leios production then stays off and the node forges plain Dijkstra RBs. Never throws
    * out (a Leios bring-up failure must not stop the node).
    */
+  /**
+   * Whether to open the real CIP-0164 Leios mini-protocols (ids 16/17/18/19) on a follow link: only
+   * when a Leios producer is active AND the wire is {@code CIP}. Opening the CIP ids against a
+   * demo-wire peer — the magic-164 prototype implements only ids 18/19 (demo semantics) — makes its
+   * mux tear down the whole bearer on the first unassigned-id SDU (bean sends on id 16 right after
+   * the handshake), which silently stops the follow so the staking ledger never advances and σ stays
+   * 0 (#115). {@code NONE} ⇒ forge plain Dijkstra RBs with no Leios mini-protocol opened.
+   */
+  public static boolean shouldOpenCipLeios(NodeConfig.LeiosWire wire, boolean leiosProducerActive) {
+    return leiosProducerActive && wire == NodeConfig.LeiosWire.CIP;
+  }
+
   private static LeiosProducerService buildLeiosProducerService(
       LedgerStateTracker tracker, List<Path> poolKeysDirs, String network, Mempool mempool) {
     if (tracker == null) {
