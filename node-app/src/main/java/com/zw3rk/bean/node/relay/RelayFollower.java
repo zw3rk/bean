@@ -147,8 +147,14 @@ public final class RelayFollower {
         System.err.printf(
             "relay upstream %s:%d ended; reconnecting in %d ms: %s%n",
             host, port, reconnectBackoffMillis, disconnect);
-        sleep(reconnectBackoffMillis);
       }
+      // ALWAYS back off before reconnecting — including after a CLEAN syncInto return (the upstream
+      // said Done, or had no chain yet), not only after an exception. Reconnecting with no delay
+      // against an empty/Done peer busy-loops (CPU + log spam + connection churn).
+      if (!running.getAsBoolean()) {
+        return;
+      }
+      sleep(reconnectBackoffMillis);
     }
   }
 
@@ -311,7 +317,7 @@ public final class RelayFollower {
       ChainSyncMessage update = chainSync.receiveNext();
       if (update instanceof ChainSyncMessage.AwaitReply) {
         continue; // at the tip; nothing buffered (header-only). Load-bearing: NOT counted as a
-                  // reply.
+        // reply.
       }
       inFlight--;
       switch (update) {

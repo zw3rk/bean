@@ -123,11 +123,17 @@ final class RelaySwarm implements AutoCloseable {
                   RelayFollower.syncHeadersInto(
                       new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC)), window, running);
                 } catch (RuntimeException dropped) {
-                  if (!running.getAsBoolean()) {
-                    return;
-                  }
-                  sleep(RECONNECT_BACKOFF_MILLIS);
+                  // connection dropped / handshake refused — fall through to the backoff
                 }
+                // ALWAYS back off before reconnecting — not only after an exception. A peer with no
+                // chain yet (e.g. a freshly-deployed swarm before any producer connects) makes
+                // syncHeadersInto RETURN promptly (empty/Done), and reconnecting with no delay
+                // would
+                // busy-loop (CPU + log spam + connection churn). Rate-limit every reconnect.
+                if (!running.getAsBoolean()) {
+                  return;
+                }
+                sleep(RECONNECT_BACKOFF_MILLIS);
               }
             });
   }
