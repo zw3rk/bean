@@ -967,17 +967,33 @@ public final class FullNodeMain {
           };
       if (ledgerPeerTarget > 0 && ledgerStateTracker != null) {
         final List<String> roots = peers; // the --peers roots (may be empty)
-        // #129: cache DNS so the per-60s ledger-peer resample stops re-resolving the same ~hundreds
-        // of relays every reconcile — uninterruptible timed-out native lookups otherwise accumulate
-        // as orphaned threads / pinned carriers, adding memory pressure (a contributor to the
-        // whole-JVM forge stalls). Positive 10 min / negative 2 min (dead relays retried, not
-        // hammered).
-        final var dns =
+        // DNS resolver chain (TP-1/2/3/4), inside-out:
+        //  - base: NonBlockingDnsResolver (true cancellable UDP, -Dbean.dns.nonblocking) with the
+        //    SystemDnsResolver as its fallback, or the SystemDnsResolver directly (default);
+        //  - InstrumentedDnsResolver records each REAL lookup's latency + outcome (p50/p99),
+        // wrapped
+        //    INSIDE the cache so it measures round-trips, not cache hits;
+        //  - CachingDnsResolver (10 min positive / 2 min negative) so the per-60s resample stops
+        //    re-resolving the same ~hundreds of relays each reconcile.
+        // The dedicated platform-thread pool + tight per-lookup/round timeouts that keep dead-relay
+        // blocking off the shared carriers (the #104 contention) live in LedgerPeerDiscovery
+        // (TP-2/3).
+        final var dnsStats =
+            new com.zw3rk.bean.network.protocols.peerselection.DnsResolveStats();
+        final com.zw3rk.bean.network.protocols.peerselection.DnsResolver dnsBase =
+            Boolean.getBoolean("bean.dns.nonblocking")
+                ? new com.zw3rk.bean.network.protocols.peerselection.NonBlockingDnsResolver(
+                    (int) Math.max(1L, Long.getLong("bean.dns.lookup.timeout.ms", 1_000L)),
+                    new com.zw3rk.bean.network.protocols.peerselection.SystemDnsResolver())
+                : new com.zw3rk.bean.network.protocols.peerselection.SystemDnsResolver();
+        final var cachingDns =
             new com.zw3rk.bean.network.protocols.peerselection.CachingDnsResolver(
-                new com.zw3rk.bean.network.protocols.peerselection.SystemDnsResolver(),
+                new com.zw3rk.bean.network.protocols.peerselection.InstrumentedDnsResolver(
+                    dnsBase, dnsStats),
                 600_000L,
                 120_000L,
                 System::currentTimeMillis);
+        final var dns = cachingDns;
         final var rng = new java.util.Random();
         final var tracker = ledgerStateTracker;
         final int peerTarget = ledgerPeerTarget;
@@ -1010,6 +1026,26 @@ public final class FullNodeMain {
                       ownPoolIds,
                       rng);
               cachedGovernorPeers.set(gp); // expose this cycle's backbone to setBigLedgerView
+              // TP-1 observability: the cumulative DNS lookup distribution + cache hit-rate, once
+              // per
+              // reconcile (~60s). p50/p99 of REAL lookups is what sizes the tight timeout (TP-3).
+              var dnsSnap = dnsStats.snapshot();
+              var dnsCache = cachingDns.cacheStats();
+              long dnsUnb =
+                  com.zw3rk.bean.network.protocols.peerselection.DnsResolveStats
+                      .UNBOUNDED_MILLIS;
+              System.out.printf(
+                  "[dns] p50=%s p99=%s p999=%s | n=%d ok=%d empty=%d | cache=%.0f%% (%d hit/%d"
+                      + " miss)%n",
+                  dnsSnap.p50Millis() == dnsUnb ? ">10s" : dnsSnap.p50Millis() + "ms",
+                  dnsSnap.p99Millis() == dnsUnb ? ">10s" : dnsSnap.p99Millis() + "ms",
+                  dnsSnap.p999Millis() == dnsUnb ? ">10s" : dnsSnap.p999Millis() + "ms",
+                  dnsSnap.total(),
+                  dnsSnap.resolved(),
+                  dnsSnap.empty(),
+                  dnsCache.hitRate() * 100,
+                  dnsCache.hits(),
+                  dnsCache.misses());
               return gp.all();
             };
         peers = ledgerPeerSupplier.get(); // seed the initial follow set (also sizes the registry)
@@ -1703,9 +1739,9 @@ public final class FullNodeMain {
    *
    * <p>Preview is Shelley-from-genesis, so its anchor is the genuine genesis (2022-10-25 = slot 0).
    * Preprod, like mainnet, has a <b>Byron prefix</b> (4 Byron epochs = 86,400 slots at 20s) before
-   * Shelley, so its Shelley transition (2022-06-21) is absolute slot 86,400, not 0. This clock has no
-   * Byron segment, so we anchor it 86,400 seconds (= the 86,400 prefix slots × 1s = exactly one day)
-   * <em>earlier</em>, at 2022-06-20, making {@code slotAt(2022-06-21) == 86,400} and every
+   * Shelley, so its Shelley transition (2022-06-21) is absolute slot 86,400, not 0. This clock has
+   * no Byron segment, so we anchor it 86,400 seconds (= the 86,400 prefix slots × 1s = exactly one
+   * day) <em>earlier</em>, at 2022-06-20, making {@code slotAt(2022-06-21) == 86,400} and every
    * Shelley-era wall-clock slot the true absolute slot — matching {@link
    * com.zw3rk.bean.ledger.conway.SlotTime#forNetwork} (preprod shelleyFirstSlot=86,400) and
    * {@code EpochSchedule}. (A virtual pre-Shelley anchor, NOT preprod's real genesis 2022-06-01;

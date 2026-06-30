@@ -40,7 +40,12 @@ tasks.withType<Test>().configureEach {
 
 application {
     mainClass.set("com.zw3rk.bean.node.Main")
-    applicationDefaultJvmArgs = listOf("--enable-native-access=ALL-UNNAMED")
+    applicationDefaultJvmArgs =
+        listOf(
+            "--enable-native-access=ALL-UNNAMED",
+            // TP-4: NonBlockingDnsResolver reads the system nameservers via sun.net.dns reflection;
+            // without this export it transparently falls back to the system resolver (no fast path).
+            "--add-exports=java.base/sun.net.dns=ALL-UNNAMED")
 }
 
 // #61: embed the build's git short hash (the same identity the deploy bundle carries,

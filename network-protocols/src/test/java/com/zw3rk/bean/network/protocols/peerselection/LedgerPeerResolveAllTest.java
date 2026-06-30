@@ -66,7 +66,8 @@ final class LedgerPeerResolveAllTest {
     }
   }
 
-  // TP-2: resolution runs on the dedicated dns-resolver-* PLATFORM threads — never virtual / common.
+  // TP-2: resolution runs on the dedicated dns-resolver-* PLATFORM threads — never virtual /
+  // common.
   @Test
   @Timeout(10)
   void runsOnDedicatedPlatformThreads() {
@@ -86,7 +87,8 @@ final class LedgerPeerResolveAllTest {
             domains(4), capture, 5_000, 5_000, LedgerPeerDiscovery.RESOLVE_POOL);
 
     assertEquals(4, out.size(), "all resolved on the dedicated pool");
-    assertEquals(0, virtualSeen.get(), "resolution must NOT run on virtual threads (the carrier pin)");
+    assertEquals(
+        0, virtualSeen.get(), "resolution must NOT run on virtual threads (the carrier pin)");
     assertTrue(
         !threads.isEmpty() && threads.stream().allMatch(n -> n.startsWith("dns-resolver-")),
         "ran on dedicated dns-resolver-* threads, was " + threads);
@@ -113,7 +115,8 @@ final class LedgerPeerResolveAllTest {
 
       assertEquals(12, out.size(), "all twelve resolved");
       assertTrue(peak.get() <= 4, "concurrency capped at the pool size 4, peaked at " + peak.get());
-      assertTrue(ms < 1_400, "parallel ~ceil(12/4)*150=450ms, not serial 1800ms — was " + ms + "ms");
+      assertTrue(
+          ms < 1_400, "parallel ~ceil(12/4)*150=450ms, not serial 1800ms — was " + ms + "ms");
     } finally {
       pool.shutdownNow();
     }
@@ -159,7 +162,8 @@ final class LedgerPeerResolveAllTest {
       long ms = (System.nanoTime() - t0) / 1_000_000;
 
       assertTrue(out.isEmpty(), "nothing finished before the deadline");
-      assertTrue(ms < 1_200, "returned near the 300ms round deadline, not 5000ms — was " + ms + "ms");
+      assertTrue(
+          ms < 1_200, "returned near the 300ms round deadline, not 5000ms — was " + ms + "ms");
     } finally {
       pool.shutdownNow();
     }

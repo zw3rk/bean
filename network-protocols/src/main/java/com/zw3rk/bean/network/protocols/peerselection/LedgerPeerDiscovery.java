@@ -45,19 +45,19 @@ public final class LedgerPeerDiscovery {
   private LedgerPeerDiscovery() {}
 
   /**
-   * TP-2 (#104 follow-up): how many relays resolve concurrently — the size of the DEDICATED resolver
-   * pool below, so it doubles as the concurrency bound (no separate semaphore). Tunable via
-   * {@code -Dbean.dns.resolver.threads} (default 8).
+   * TP-2 (#104 follow-up): how many relays resolve concurrently — the size of the DEDICATED
+   * resolver pool below, so it doubles as the concurrency bound (no separate semaphore). Tunable
+   * via {@code -Dbean.dns.resolver.threads} (default 8).
    */
   static final int RESOLVER_THREADS =
       Math.max(1, Integer.getInteger("bean.dns.resolver.threads", 8));
 
   /**
    * TP-3: a TIGHT per-lookup wait — a relay that does not resolve this fast is uninteresting (we
-   * oversample a large pool), so we drop it and move on. Tunable via
-   * {@code -Dbean.dns.lookup.timeout.ms} (default 1000, down from the old 5000). The native
-   * {@code getAllByName} is uninterruptible, so this WAIT abandons the result fast but the pool
-   * thread still runs to the OS timeout (TP-4's non-blocking resolver removes that residue).
+   * oversample a large pool), so we drop it and move on. Tunable via {@code
+   * -Dbean.dns.lookup.timeout.ms} (default 1000, down from the old 5000). The native {@code
+   * getAllByName} is uninterruptible, so this WAIT abandons the result fast but the pool thread
+   * still runs to the OS timeout (TP-4's non-blocking resolver removes that residue).
    */
   static final long PER_LOOKUP_TIMEOUT_MILLIS =
       Math.max(1L, Long.getLong("bean.dns.lookup.timeout.ms", 1_000L));
@@ -110,13 +110,14 @@ public final class LedgerPeerDiscovery {
   }
 
   /**
-   * TP-2/TP-3: resolve {@code relays} to a deduplicated address set on the dedicated platform-thread
-   * {@code pool} (NOT the shared carriers), bounding each lookup by {@code perLookupMillis} (tight —
-   * a slow relay is dropped) and the whole round by {@code overallBudgetMillis}. The pool's fixed
-   * size is the concurrency bound (no semaphore). The native {@code getAllByName} is uninterruptible,
-   * so a timed-out lookup is ABANDONED (its result discarded) and its pool thread runs on to the OS
-   * timeout in the background. Order-preserving over {@code relays} for the addresses that beat the
-   * deadline. {@code pool} is a parameter so tests can inject a sized/observable executor.
+   * TP-2/TP-3: resolve {@code relays} to a deduplicated address set on the dedicated
+   * platform-thread {@code pool} (NOT the shared carriers), bounding each lookup by {@code
+   * perLookupMillis} (tight — a slow relay is dropped) and the whole round by {@code
+   * overallBudgetMillis}. The pool's fixed size is the concurrency bound (no semaphore). The native
+   * {@code getAllByName} is uninterruptible, so a timed-out lookup is ABANDONED (its result
+   * discarded) and its pool thread runs on to the OS timeout in the background. Order-preserving
+   * over {@code relays} for the addresses that beat the deadline. {@code pool} is a parameter so
+   * tests can inject a sized/observable executor.
    */
   static Set<PeerAddress> resolveAll(
       List<RelayAccessPoint> relays,

@@ -55,7 +55,8 @@ public record NodeConfig(
     boolean peerSharingDiscovery,
     boolean warmPool,
     boolean inboundForwarded,
-    // Topology (i) (#58): the NAT'd producer dials OUT to these relays and serves its chain over the
+    // Topology (i) (#58): the NAT'd producer dials OUT to these relays and serves its chain over
+    // the
     // authenticated connection (RelayUpstreamClient). relayAuthSkey/Cert are files holding the hex
     // relay-auth secret + cold-signed cert minted offline by RelayAuthKeygen.
     List<String> relays,
@@ -296,6 +297,14 @@ public record NodeConfig(
         case "--peer-sharing-discovery" -> peerSharingDiscovery = true;
         case "--warm-pool" -> warmPool = true;
         case "--inbound-forwarded" -> inboundForwarded = true;
+        // DNS resolver tuning (TP-2/3/4) — mapped to system properties read statically by
+        // LedgerPeerDiscovery / SystemDnsResolver / the FullNodeMain resolver chain. Set here,
+        // while
+        // parsing argv, so they take effect before those classes load (equivalent to -D on the
+        // JVM).
+        case "--dns-resolver-threads" -> System.setProperty("bean.dns.resolver.threads", args[++i]);
+        case "--dns-timeout-ms" -> System.setProperty("bean.dns.lookup.timeout.ms", args[++i]);
+        case "--dns-nonblocking" -> System.setProperty("bean.dns.nonblocking", "true");
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }

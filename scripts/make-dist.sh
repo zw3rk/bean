@@ -62,6 +62,7 @@ HERE="$(cd "$(dirname "$0")/.." && pwd)"
 EXT="$([ "$(uname -s)" = Darwin ] && echo dylib || echo so)"
 MAIN="${BEAN_MAIN:-com.zw3rk.bean.node.FullNodeMain}"
 exec "$HERE/jdk/bin/java" --enable-native-access=ALL-UNNAMED \
+  --add-exports=java.base/sun.net.dns=ALL-UNNAMED \
   ${BEAN_JAVA_OPTS:-} \
   -Dcardano.bean.libsodium.path="$HERE/lib-native/libsodium.23.$EXT" \
   -Dcardano.bean.libblst.path="$HERE/lib-native/libblst.$EXT" \

@@ -41,10 +41,10 @@ import javax.naming.directory.InitialDirContext;
 public final class SystemDnsResolver implements DnsResolver {
 
   /**
-   * TP-3: the SRV/JNDI inner timeout — tight (default 1000 ms, was 5000), tunable via
-   * {@code -Dbean.dns.lookup.timeout.ms} (shared with the ledger-peer per-lookup wait). The A/AAAA
-   * path no longer carries its own timeout — TP-2 collapsed the throwaway-virtual-thread wrapper, so
-   * {@code getAllByName} runs on the caller's dedicated resolver thread, bounded by {@code
+   * TP-3: the SRV/JNDI inner timeout — tight (default 1000 ms, was 5000), tunable via {@code
+   * -Dbean.dns.lookup.timeout.ms} (shared with the ledger-peer per-lookup wait). The A/AAAA path no
+   * longer carries its own timeout — TP-2 collapsed the throwaway-virtual-thread wrapper, so {@code
+   * getAllByName} runs on the caller's dedicated resolver thread, bounded by {@code
    * LedgerPeerDiscovery}'s {@code future.get}.
    */
   static final int DNS_TIMEOUT_MILLIS =
@@ -96,9 +96,9 @@ public final class SystemDnsResolver implements DnsResolver {
     try {
       Hashtable<String, String> env = new Hashtable<>();
       env.put("java.naming.factory.initial", "com.sun.jndi.dns.DnsContextFactory");
-      // PS-5: bound the SRV lookup itself so a slow DNS server cannot block (the withTimeout
-      // wrapper
-      // is the outer backstop; these keep the JNDI call from sitting on the OS default).
+      // PS-5/TP-3: bound the SRV lookup so a slow DNS server cannot block — the caller's per-lookup
+      // future.get (LedgerPeerDiscovery) is the outer backstop; these keep the JNDI call off the OS
+      // default.
       env.put("com.sun.jndi.dns.timeout.initial", String.valueOf(DNS_TIMEOUT_MILLIS));
       env.put("com.sun.jndi.dns.timeout.retries", "1"); // TP-3: keep the SRV residue tight
       InitialDirContext ctx = new InitialDirContext(env);

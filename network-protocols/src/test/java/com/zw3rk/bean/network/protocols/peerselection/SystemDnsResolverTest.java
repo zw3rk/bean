@@ -27,11 +27,11 @@ import org.junit.jupiter.api.Timeout;
 /**
  * TP-2: {@link SystemDnsResolver} now resolves DIRECTLY on the calling thread — the throwaway
  * virtual thread that used to bound each lookup is gone, because the per-lookup timeout moved up to
- * {@link LedgerPeerDiscovery}, which runs this on a dedicated platform thread under its own
- * {@code future.get} (the slow-relay-doesn't-stall property is pinned by
- * {@code LedgerPeerResolveAllTest#perLookupTimeoutDropsTheSlowRelay}). These tests pin this
- * resolver's own contract: a resolvable name yields its addresses; an unresolvable one yields empty
- * (best-effort, never throws).
+ * {@link LedgerPeerDiscovery}, which runs this on a dedicated platform thread under its own {@code
+ * future.get} (the slow-relay-doesn't-stall property is pinned by {@code
+ * LedgerPeerResolveAllTest#perLookupTimeoutDropsTheSlowRelay}). These tests pin this resolver's own
+ * contract: a resolvable name yields its addresses; an unresolvable one yields empty (best-effort,
+ * never throws).
  */
 final class SystemDnsResolverTest {
 

@@ -282,4 +282,55 @@ final class NodeConfigTest {
     org.junit.jupiter.api.Assertions.assertNull(c.relayAuthSkey());
     org.junit.jupiter.api.Assertions.assertNull(c.relayAuthCert());
   }
+
+  // --- DNS resolver tuning flags (TP-2/3/4): mapped to -Dbean.dns.* system properties ---
+
+  @Test
+  void dnsFlagsMapToSystemProperties() {
+    // The flags set the -Dbean.dns.* properties LedgerPeerDiscovery / SystemDnsResolver / the
+    // FullNodeMain resolver chain read statically. Save + restore the GLOBAL props so this test
+    // does not leak into others.
+    String threads = System.getProperty("bean.dns.resolver.threads");
+    String timeout = System.getProperty("bean.dns.lookup.timeout.ms");
+    String nonblock = System.getProperty("bean.dns.nonblocking");
+    try {
+      System.clearProperty("bean.dns.resolver.threads");
+      System.clearProperty("bean.dns.lookup.timeout.ms");
+      System.clearProperty("bean.dns.nonblocking");
+      NodeConfig.parse(
+          new String[] {
+            "--dns-resolver-threads", "4", "--dns-timeout-ms", "250", "--dns-nonblocking"
+          });
+      assertEquals("4", System.getProperty("bean.dns.resolver.threads"));
+      assertEquals("250", System.getProperty("bean.dns.lookup.timeout.ms"));
+      assertEquals("true", System.getProperty("bean.dns.nonblocking"));
+    } finally {
+      restoreProp("bean.dns.resolver.threads", threads);
+      restoreProp("bean.dns.lookup.timeout.ms", timeout);
+      restoreProp("bean.dns.nonblocking", nonblock);
+    }
+  }
+
+  @Test
+  void dnsNonBlockingIsOptIn() {
+    // Absent --dns-nonblocking, the property stays untouched ⇒ the resolver keeps the system path.
+    String nonblock = System.getProperty("bean.dns.nonblocking");
+    try {
+      System.clearProperty("bean.dns.nonblocking");
+      NodeConfig.parse(new String[] {"--network", "preview"});
+      org.junit.jupiter.api.Assertions.assertNull(
+          System.getProperty("bean.dns.nonblocking"),
+          "--dns-nonblocking is opt-in; absent ⇒ the property is untouched");
+    } finally {
+      restoreProp("bean.dns.nonblocking", nonblock);
+    }
+  }
+
+  private static void restoreProp(String key, String saved) {
+    if (saved == null) {
+      System.clearProperty(key);
+    } else {
+      System.setProperty(key, saved);
+    }
+  }
 }
