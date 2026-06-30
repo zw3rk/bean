@@ -35,9 +35,12 @@ import java.io.IOException;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.math.BigInteger;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -153,14 +156,9 @@ public final class ProjectionBundleStore {
     requireSameTip(headerTip, tip, DEX_TRADES);
     Map<String, PoolState> prevPool = new LinkedHashMap<>();
     readMap(
-        r,
-        "dex trade previous pools",
-        () -> prevPool.put(r.readTextString(), readPoolState(r)));
+        r, "dex trade previous pools", () -> prevPool.put(r.readTextString(), readPoolState(r)));
     Map<String, DexTradeTracker.PairVolume> byPair = new LinkedHashMap<>();
-    readMap(
-        r,
-        "dex trade volumes",
-        () -> byPair.put(r.readTextString(), readPairVolume(r)));
+    readMap(r, "dex trade volumes", () -> byPair.put(r.readTextString(), readPairVolume(r)));
     Map<String, List<DexTrade>> recent = new LinkedHashMap<>();
     readMap(
         r,
@@ -229,9 +227,33 @@ public final class ProjectionBundleStore {
     w.writeArrayHeader(5).writeText(MAGIC).writeUInt(FORMAT_VERSION).writeText(name);
     writePoint(w, tip);
     payload.write(w);
-    Files.write(tmp, w.toByteArray());
-    Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+    writeAtomically(file, tmp, w.toByteArray());
     return ProjectionSnapshot.forFile(name, FORMAT_VERSION, tip, file);
+  }
+
+  private static void writeAtomically(Path target, Path tmp, byte[] bytes) throws IOException {
+    try (FileChannel channel =
+        FileChannel.open(
+            tmp,
+            StandardOpenOption.CREATE,
+            StandardOpenOption.TRUNCATE_EXISTING,
+            StandardOpenOption.WRITE)) {
+      channel.write(ByteBuffer.wrap(bytes));
+      channel.force(true);
+    }
+    Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+    forceDirectory(target.getParent());
+  }
+
+  private static void forceDirectory(Path dir) throws IOException {
+    try (FileChannel channel = FileChannel.open(dir, StandardOpenOption.READ)) {
+      channel.force(true);
+    } catch (IOException e) {
+      if (System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win")) {
+        return;
+      }
+      throw e;
+    }
   }
 
   private static CborReader reader(Path file) throws IOException {
@@ -269,12 +291,14 @@ public final class ProjectionBundleStore {
     writeBytesList(w, snapshot.policies());
     writePoint(w, snapshot.tip());
     w.writeMapHeader(snapshot.history().size());
-    snapshot.history().forEach(
-        (handle, moves) -> {
-          w.writeText(handle).writeArrayHeader(moves.size());
-          moves.forEach(
-              move -> w.writeArrayHeader(2).writeBytes(move.address()).writeUInt(move.slot()));
-        });
+    snapshot
+        .history()
+        .forEach(
+            (handle, moves) -> {
+              w.writeText(handle).writeArrayHeader(moves.size());
+              moves.forEach(
+                  move -> w.writeArrayHeader(2).writeBytes(move.address()).writeUInt(move.slot()));
+            });
   }
 
   private static void writeDexPools(CborWriter w, DexPoolTracker.Snapshot snapshot) {
@@ -294,18 +318,23 @@ public final class ProjectionBundleStore {
         .prevPool()
         .forEach((poolId, state) -> w.writeText(poolId).writeEncoded(encodePoolState(state)));
     w.writeMapHeader(snapshot.byPair().size());
-    snapshot.byPair().forEach((pair, volume) -> {
-      w.writeText(pair)
-          .writeArrayHeader(2)
-          .writeInteger(volume.adaVolume())
-          .writeUInt(volume.tradeCount());
-    });
+    snapshot
+        .byPair()
+        .forEach(
+            (pair, volume) -> {
+              w.writeText(pair)
+                  .writeArrayHeader(2)
+                  .writeInteger(volume.adaVolume())
+                  .writeUInt(volume.tradeCount());
+            });
     w.writeMapHeader(snapshot.recent().size());
-    snapshot.recent().forEach(
-        (pair, trades) -> {
-          w.writeText(pair).writeArrayHeader(trades.size());
-          trades.forEach(trade -> w.writeEncoded(encodeDexTrade(trade)));
-        });
+    snapshot
+        .recent()
+        .forEach(
+            (pair, trades) -> {
+              w.writeText(pair).writeArrayHeader(trades.size());
+              trades.forEach(trade -> w.writeEncoded(encodeDexTrade(trade)));
+            });
   }
 
   private static void writeLedger(CborWriter w, LedgerProjection.Snapshot snapshot) {
@@ -322,17 +351,23 @@ public final class ProjectionBundleStore {
         .poolParams()
         .forEach((poolId, params) -> w.writeText(poolId).writeEncoded(encodePoolParams(params)));
     w.writeMapHeader(snapshot.delegations().size());
-    snapshot.delegations().forEach((stake, poolId) -> {
-      writeCredential(w, stake);
-      w.writeBytes(poolId);
-    });
+    snapshot
+        .delegations()
+        .forEach(
+            (stake, poolId) -> {
+              writeCredential(w, stake);
+              w.writeBytes(poolId);
+            });
     w.writeArrayHeader(snapshot.dreps().size());
     snapshot.dreps().forEach(drep -> writeCredential(w, drep));
     w.writeMapHeader(snapshot.drepAnchors().size());
-    snapshot.drepAnchors().forEach((drep, anchor) -> {
-      writeCredential(w, drep);
-      w.writeEncoded(encodeAnchor(anchor));
-    });
+    snapshot
+        .drepAnchors()
+        .forEach(
+            (drep, anchor) -> {
+              writeCredential(w, drep);
+              w.writeEncoded(encodeAnchor(anchor));
+            });
     writeStringAnchorMap(w, snapshot.proposalAnchors());
     writeStringAnchorMap(w, snapshot.constitutionAnchors());
     writeStringAnchorMap(w, snapshot.voteAnchors());
@@ -341,9 +376,7 @@ public final class ProjectionBundleStore {
 
   private static byte[] encodePoolState(PoolState state) {
     CborWriter w = new CborWriter();
-    w.writeArrayHeader(15)
-        .writeText(state.dex().name())
-        .writeText(state.poolId());
+    w.writeArrayHeader(15).writeText(state.dex().name()).writeText(state.poolId());
     writeAsset(w, state.assetA());
     w.writeInteger(state.reserveA());
     writeAsset(w, state.assetB());
@@ -403,9 +436,7 @@ public final class ProjectionBundleStore {
 
   private static byte[] encodeDexTrade(DexTrade trade) {
     CborWriter w = new CborWriter();
-    w.writeArrayHeader(10)
-        .writeText(trade.dex().name())
-        .writeText(trade.poolId());
+    w.writeArrayHeader(10).writeText(trade.dex().name()).writeText(trade.poolId());
     writeAsset(w, trade.assetIn());
     w.writeInteger(trade.amountIn());
     writeAsset(w, trade.assetOut());
@@ -431,19 +462,9 @@ public final class ProjectionBundleStore {
     long slot = r.readUInt();
     long blockNo = r.readUInt();
     String txId = r.readTextString();
-    Optional<DexTrade.OrderDetail> orderDetail =
-        n == 10 ? readOrderDetail(r) : Optional.empty();
+    Optional<DexTrade.OrderDetail> orderDetail = n == 10 ? readOrderDetail(r) : Optional.empty();
     return new DexTrade(
-        dex,
-        poolId,
-        assetIn,
-        amountIn,
-        assetOut,
-        amountOut,
-        slot,
-        blockNo,
-        txId,
-        orderDetail);
+        dex, poolId, assetIn, amountIn, assetOut, amountOut, slot, blockNo, txId, orderDetail);
   }
 
   private static DexTradeTracker.PairVolume readPairVolume(CborReader r) {
@@ -508,19 +529,24 @@ public final class ProjectionBundleStore {
   private static void writeGovState(CborWriter w, GovState gov) {
     w.writeArrayHeader(2);
     w.writeMapHeader(gov.tabledProposals().size());
-    gov.tabledProposals().forEach((id, proposal) -> {
-      writeGovActionId(w, id);
-      writeProposal(w, proposal);
-    });
+    gov.tabledProposals()
+        .forEach(
+            (id, proposal) -> {
+              writeGovActionId(w, id);
+              writeProposal(w, proposal);
+            });
     w.writeMapHeader(gov.votes().size());
-    gov.votes().forEach((id, byVoter) -> {
-      writeGovActionId(w, id);
-      w.writeMapHeader(byVoter.size());
-      byVoter.forEach((voter, vote) -> {
-        writeVoter(w, voter);
-        w.writeText(vote.name());
-      });
-    });
+    gov.votes()
+        .forEach(
+            (id, byVoter) -> {
+              writeGovActionId(w, id);
+              w.writeMapHeader(byVoter.size());
+              byVoter.forEach(
+                  (voter, vote) -> {
+                    writeVoter(w, voter);
+                    w.writeText(vote.name());
+                  });
+            });
   }
 
   private static GovState readGovState(CborReader r) {
@@ -587,11 +613,13 @@ public final class ProjectionBundleStore {
         w.writeArrayHeader(a.removed().size());
         a.removed().forEach(c -> writeCredential(w, c));
         w.writeArrayHeader(a.added().size());
-        a.added().forEach(m -> {
-          w.writeArrayHeader(2);
-          writeCredential(w, m.coldCredential());
-          w.writeUInt(m.epoch());
-        });
+        a.added()
+            .forEach(
+                m -> {
+                  w.writeArrayHeader(2);
+                  writeCredential(w, m.coldCredential());
+                  w.writeUInt(m.epoch());
+                });
         w.writeArrayHeader(2)
             .writeInteger(a.quorum().numerator())
             .writeInteger(a.quorum().denominator());
@@ -618,8 +646,7 @@ public final class ProjectionBundleStore {
       case 1 -> {
         requireCount(n, 4, "hard fork initiation");
         yield new Governance.GovAction.HardForkInitiation(
-            readOptionalGovActionId(r),
-            new Governance.ProtocolVersion(r.readUInt(), r.readUInt()));
+            readOptionalGovActionId(r), new Governance.ProtocolVersion(r.readUInt(), r.readUInt()));
       }
       case 2 -> {
         requireCount(n, 5, "treasury withdrawals");
@@ -704,8 +731,7 @@ public final class ProjectionBundleStore {
     return new Governance.Voter(Governance.Role.valueOf(r.readTextString()), readBytes(r));
   }
 
-  private static void writeOptionalGovActionId(
-      CborWriter w, Optional<Governance.GovActionId> id) {
+  private static void writeOptionalGovActionId(CborWriter w, Optional<Governance.GovActionId> id) {
     if (id.isEmpty()) {
       w.writeNull();
     } else {

@@ -66,6 +66,7 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.Executor;
@@ -103,6 +104,7 @@ public final class BeanIndexMain {
   private static final long MAX_LOVELACE_SUPPLY = 45_000_000_000_000_000L;
 
   public static void main(String[] args) throws Exception {
+    long startupStarted = System.nanoTime();
     Map<String, String> opts = parse(args);
     normalizeBackendOptions(opts);
 
@@ -114,13 +116,23 @@ public final class BeanIndexMain {
     String network = opts.getOrDefault("--network", "preview");
     BackendFactory backendFactory = backendFactory(opts.get("--backend"));
     ChainEventBus archiveBus = new ChainEventBus();
+    long backendOpenStarted = System.nanoTime();
     try (IndexBackend backend = backendFactory.open(opts)) {
+      System.out.printf(
+          Locale.ROOT,
+          "[bean-index] backend open complete in %.1fms%n",
+          elapsedMillis(backendOpenStarted));
       LiveIndex index = backend.liveIndex();
       ProjectionSeed projectionSeed = backend.projections();
       IndexIngestor ingestor = new IndexIngestor(index, archiveBus);
 
+      long projectionAssemblyStarted = System.nanoTime();
       RuntimeProjections projections =
           assembleRuntimeProjections(opts, archiveBus, index, network, projectionSeed);
+      System.out.printf(
+          Locale.ROOT,
+          "[bean-index] runtime projection assembly complete in %.1fms%n",
+          elapsedMillis(projectionAssemblyStarted));
 
       ImmutableDb db = null;
       BlockStore blockStore = backend.blockStore();
@@ -137,10 +149,16 @@ public final class BeanIndexMain {
             opts.containsKey("--from-genesis")
                 ? MultiEraBlockDecoder.allEras()
                 : ImmutableDbBackfill.conway();
+        long backfillStarted = System.nanoTime();
         long applied = ImmutableDbBackfill.run(db, ingestor, decoder, index.tip().orElse(null));
         ingestor.finishBackfill();
         blockStore = new ImmutableDbBlockStore(db);
-        System.out.println("[bean-index] backfilled " + applied + " blocks; tip=" + index.tip());
+        System.out.printf(
+            Locale.ROOT,
+            "[bean-index] backfilled %d blocks in %.1fms; tip=%s%n",
+            applied,
+            elapsedMillis(backfillStarted),
+            index.tip());
         persistRuntimeProjections(opts, index, network, projections);
         projections.enableAnchorArchive();
         if (opts.containsKey("--mem-report") && index instanceof InMemoryIndex memoryIndex) {
@@ -159,6 +177,7 @@ public final class BeanIndexMain {
       }
 
       TxSubmitter submitter = submitterFor(opts);
+      long serverStarted = System.nanoTime();
       Servers servers =
           Servers.start(
               index,
@@ -183,6 +202,11 @@ public final class BeanIndexMain {
               projections.accountingHistory(),
               projections.governanceTracker(),
               projections.withdrawalTracker());
+      System.out.printf(
+          Locale.ROOT,
+          "[bean-index] API serving ready in %.1fms; startup total %.1fms%n",
+          elapsedMillis(serverStarted),
+          elapsedMillis(startupStarted));
 
       Thread follow = liveFollow(opts, ingestor, tipBlocks);
       // Part B: while live-following on RocksDB, re-persist the projection bundle on a bounded
@@ -1092,6 +1116,7 @@ public final class BeanIndexMain {
     if (dir == null) {
       throw new IllegalArgumentException("--backend=rocksdb requires --rocksdb-dir=<dir>");
     }
+    long started = System.nanoTime();
     List<ProjectionSnapshot> snapshots =
         RocksDbBackendFactory.writeProjectionBundle(
             Path.of(dir),
@@ -1103,7 +1128,9 @@ public final class BeanIndexMain {
         "[bean-index] persisted RocksDB projection bundle; tip="
             + tip.orElseThrow()
             + "; snapshots="
-            + snapshots.size());
+            + snapshots.size()
+            + "; elapsedMs="
+            + String.format(Locale.ROOT, "%.1f", elapsedMillis(started)));
     persistAccountingCheckpoint(
         Path.of(dir).resolve(RocksDbBackendFactory.PROJECTIONS_DIR),
         tip.orElseThrow(),
@@ -1223,6 +1250,10 @@ public final class BeanIndexMain {
     if (follow.isAlive()) {
       System.err.println("[bean-index] WARNING: follow thread still stopping; ingest is drained");
     }
+  }
+
+  private static double elapsedMillis(long startNanos) {
+    return (System.nanoTime() - startNanos) / 1_000_000.0;
   }
 
   private static void subscribeHandleIndex(ChainEventBus bus, HandleIndex handleIndex) {

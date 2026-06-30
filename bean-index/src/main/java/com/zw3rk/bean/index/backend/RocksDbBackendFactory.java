@@ -16,22 +16,17 @@
  */
 package com.zw3rk.bean.index.backend;
 
-import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.IndexPoint;
-import com.zw3rk.bean.index.ProjectionBootstrapCatchup;
 import com.zw3rk.bean.index.RocksDbIndex;
-import com.zw3rk.bean.index.dex.DexRegistry;
-import com.zw3rk.bean.index.dex.DexTransactionContextTradeDecoder;
-import com.zw3rk.bean.index.dex.DexTransactionContextTradeDecoders;
-import com.zw3rk.bean.index.ingest.ImmutableDbBackfill;
-import com.zw3rk.bean.index.ingest.MultiEraBlockDecoder;
-import com.zw3rk.bean.storage.ImmutableDb;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
@@ -54,38 +49,24 @@ public final class RocksDbBackendFactory implements BackendFactory {
 
   @Override
   public IndexBackend open(Map<String, String> opts) throws Exception {
-    return open(opts, catchupDecoder(opts));
-  }
-
-  /**
-   * As {@link #open(Map)} but with an injectable projection-catch-up block decoder (an advanced /
-   * test seam, mirroring {@code BeanIndexMain.catchUpAccounting}'s decoder overloads). The plain
-   * {@link #open(Map)} selects the production era decoder from {@code --from-genesis}; tests drive
-   * a synthetic settled store with a hand-mapped decoder.
-   */
-  public IndexBackend open(
-      Map<String, String> opts, ImmutableDbBackfill.BlockDecoder catchupDecoder) throws Exception {
     Path dir = rocksDbDir(opts);
-    RocksDbIndex index = RocksDbIndex.open(dir, maxRollbackDepth(opts), tuning(opts));
+    RocksDbIndex index = RocksDbIndex.open(dir, tuning(opts));
+    System.out.println("[bean-index] RocksDB open: " + index.startupTimings().format());
     ProjectionSeed projections;
     try {
-      // Reconciles a lagging bundle by rolling the index back to it (may mutate the index), so it
-      // takes the live index — not just a captured tip. index.tip() below re-reads the tip after
-      // any such reconcile so the backend's settled tip stays consistent with the seed.
-      projections = loadProjectionBundle(dir, index, opts, catchupDecoder);
+      long projectionStarted = System.nanoTime();
+      projections = loadProjectionBundle(dir, index.tip(), opts);
+      System.out.printf(
+          java.util.Locale.ROOT,
+          "[bean-index] RocksDB projection load: %.1fms; state=%s%n",
+          (System.nanoTime() - projectionStarted) / 1_000_000.0,
+          projections.complete() ? "seeded" : "empty/degraded");
     } catch (Exception e) {
       index.close();
       throw e;
     }
     return new SimpleIndexBackend(
         index, null, BackendCapabilities.rocksdb(), index.tip(), projections, index);
-  }
-
-  /** The production projection-catch-up decoder: multi-era for from-genesis, else Conway-only. */
-  private static ImmutableDbBackfill.BlockDecoder catchupDecoder(Map<String, String> opts) {
-    return opts.containsKey("--from-genesis")
-        ? MultiEraBlockDecoder.allEras()
-        : ImmutableDbBackfill.conway();
   }
 
   public static List<ProjectionSnapshot> writeProjectionBundle(
@@ -124,21 +105,9 @@ public final class RocksDbBackendFactory implements BackendFactory {
         : RocksDbIndex.Tuning.blockCacheMb(Long.parseLong(blockCacheMb));
   }
 
-  private static int maxRollbackDepth(Map<String, String> opts) {
-    String depth = opts.get("--rocksdb-max-rollback-depth");
-    return depth == null || depth.isBlank()
-        ? InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH
-        : Integer.parseInt(depth.trim());
-  }
-
   private static ProjectionSeed loadProjectionBundle(
-      Path dir,
-      RocksDbIndex index,
-      Map<String, String> opts,
-      ImmutableDbBackfill.BlockDecoder catchupDecoder)
-      throws IOException {
+      Path dir, Optional<IndexPoint> indexTip, Map<String, String> opts) throws IOException {
     boolean allowMissing = opts.containsKey("--allow-missing-projections");
-    Optional<IndexPoint> indexTip = index.tip();
     Path projections = dir.resolve(PROJECTIONS_DIR);
     Path manifest = projections.resolve(PROJECTIONS_MANIFEST);
     if (!Files.isRegularFile(manifest) || !Files.isDirectory(projections)) {
@@ -175,6 +144,13 @@ public final class RocksDbBackendFactory implements BackendFactory {
           "projection manifest " + manifest + " is for backend " + backend);
     }
     IndexPoint manifestTip = manifestTip(p, manifest);
+    if (indexTip.isPresent() && !indexTip.get().equals(manifestTip)) {
+      throw new IllegalStateException(
+          "RocksDB projection manifest tip "
+              + manifestTip
+              + " does not match index tip "
+              + indexTip.get());
+    }
     List<ProjectionSnapshot> snapshots = readProjectionSnapshots(p);
     if (indexTip.isEmpty() && !snapshots.isEmpty()) {
       throw new IllegalStateException(
@@ -192,205 +168,20 @@ public final class RocksDbBackendFactory implements BackendFactory {
       }
       throw new IllegalStateException("RocksDB projection bundle is empty in " + manifest);
     }
-    // Reconcile a persisted index tip that has drifted from the bundle tip. The index tip is
-    // persisted continuously (META_TIP on each apply) while the bundle is only checkpointed at
-    // settled points, so an unclean shutdown (SIGKILL / a shutdown hook past TimeoutStopSec)
-    // routinely leaves the bundle lagging the index — that is the *normal* case, not a fault, and
-    // must NOT crash-loop the reopen. (Part A of the RocksDB projection-bundle crash-loop fix.)
-    String network = opts.getOrDefault("--network", "preview");
-    if (indexTip.isPresent() && !indexTip.get().equals(manifestTip)) {
-      IndexPoint idxTip = indexTip.get();
-      if (manifestTip.compareTo(idxTip) > 0) {
-        // The bundle is AHEAD of the index (a bundle can never be newer than the index that drives
-        // it); refuse to bind it rather than serve state the index has not reached.
-        throw new IllegalStateException(
-            "RocksDB projection bundle tip "
-                + manifestTip
-                + " is ahead of index tip "
-                + idxTip
-                + "; refusing to bind a bundle newer than the index");
-      }
-      if (index.canRollbackTo(manifestTip)) {
-        // The normal unclean-shutdown lag, still within the retained rollback window: roll the index
-        // back to the bundle tip (cheap) so both restart from one contiguous, settled point, then
-        // restore the bundle on top of it. (Fast path — unchanged.)
-        index.rollbackTo(manifestTip);
-        System.out.println(
-            "[bean-index] reconciled RocksDB index "
-                + idxTip
-                + " back to lagging projection bundle tip "
-                + manifestTip
-                + " (unclean-shutdown gap, in-window); restoring bundle");
-      } else {
-        // The bundle predates the retained rollback window (a long-uptime unclean shutdown). Rather
-        // than discard the whole persisted index (reset + re-fold from genesis), first try a
-        // projection-only catch-up: keep the index at its tip and re-fold ONLY the four projections
-        // over the settled store from the bundle tip to the index tip (plan Option A, Phase 1/3).
-        Optional<ProjectionSeed> caughtUp =
-            attemptProjectionCatchup(
-                dir, index, opts, network, snapshots, manifestTip, idxTip, catchupDecoder);
-        if (caughtUp.isPresent()) {
-          return caughtUp.get(); // index preserved at idxTip; a fresh bundle was folded + repaired
-        }
-        // No covering settled store (or the fold could not reach the index tip): fall back to the
-        // existing self-heal (reset to empty, or degrade with --allow-missing-projections).
-        if (reconcileTooStale(index, idxTip, manifestTip, allowMissing) == Reconcile.SEED_EMPTY) {
-          return ProjectionSeed.EMPTY;
-        }
-        // Reconcile.RESTORE (defensive; unreachable when canRollbackTo was false): the index is at
-        // manifestTip, so fall through and restore the bundle on top of it.
-      }
-    }
-    return new ProjectionSeed(
-        true, snapshots, Optional.of(readValidatedBundle(projections, snapshots, manifestTip)));
-  }
-
-  /** Validate each snapshot against {@code tip} (+ its content hash) and read the bundle back. */
-  private static ProjectionBundleStore.Bundle readValidatedBundle(
-      Path projections, List<ProjectionSnapshot> snapshots, IndexPoint tip) throws IOException {
     for (ProjectionSnapshot snapshot : snapshots) {
-      if (!tip.equals(snapshot.tip())) {
+      if (!manifestTip.equals(snapshot.tip())) {
         throw new IllegalStateException(
             "projection snapshot "
                 + snapshot.name()
                 + " tip "
                 + snapshot.tip()
                 + " does not match manifest tip "
-                + tip);
+                + manifestTip);
       }
       snapshot.validateFile(projections);
     }
-    return ProjectionBundleStore.readBundle(projections, snapshots);
-  }
-
-  /**
-   * The projection-only catch-up (plan Option A, Phase 1/3): when the persisted bundle has fallen
-   * below the retained rollback window, keep the index at its tip {@code T} and re-fold ONLY the
-   * four projections over a co-located settled store from the bundle tip {@code S} to {@code T},
-   * preserving the index (never {@code resetToEmpty}). Returns the fresh, complete seed at {@code
-   * T} — and repairs the on-disk bundle to {@code T} so the next reopen is a no-op reconcile — or
-   * {@link Optional#empty()} when there is no covering {@code --immutabledb} (so the caller falls
-   * back to the reset/degrade recovery). Analogous to {@link
-   * com.zw3rk.bean.index.AccountingBootstrapCatchup} for the accounting projection.
-   */
-  private static Optional<ProjectionSeed> attemptProjectionCatchup(
-      Path dir,
-      RocksDbIndex index,
-      Map<String, String> opts,
-      String network,
-      List<ProjectionSnapshot> oldSnapshots,
-      IndexPoint manifestTip,
-      IndexPoint indexTip,
-      ImmutableDbBackfill.BlockDecoder decoder)
-      throws IOException {
-    String dbPath = opts.get("--immutabledb");
-    if (dbPath == null) {
-      // No settled store to fold from; the caller falls back to reset/degrade.
-      return Optional.empty();
-    }
-    Path projections = dir.resolve(PROJECTIONS_DIR);
-    // Validate + read the (old) bundle at manifestTip — the seed the catch-up folds forward from.
-    ProjectionBundleStore.Bundle seed = readValidatedBundle(projections, oldSnapshots, manifestTip);
-    List<DexTransactionContextTradeDecoder> contextDecoders =
-        opts.containsKey("--experimental-sundae-v3-context-trades")
-            ? DexTransactionContextTradeDecoders.sundaeSwapV3()
-            : DexTransactionContextTradeDecoders.none();
-    ProjectionBootstrapCatchup.Result result;
-    try (ImmutableDb db = new ImmutableDb(Path.of(dbPath))) {
-      result =
-          ProjectionBootstrapCatchup.run(
-              db,
-              seed,
-              decoder,
-              indexTip,
-              manifestTip,
-              DexRegistry.forNetwork(network),
-              index,
-              InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH,
-              contextDecoders);
-    }
-    if (result.bundle().isEmpty()) {
-      System.out.println(
-          "[bean-index] projection bundle tip "
-              + manifestTip
-              + " predates the rollback window and the settled store "
-              + dbPath
-              + " does not cover ("
-              + manifestTip
-              + ", "
-              + indexTip
-              + "]; falling back to re-fold from genesis");
-      return Optional.empty();
-    }
-    ProjectionBundleStore.Bundle fresh = result.bundle().get();
-    // Repair the on-disk bundle at the index tip so the index and projections agree, and the next
-    // reopen is a no-op reconcile (the catch-up is paid once).
-    List<ProjectionSnapshot> snapshots =
-        writeProjectionBundle(dir, network, dbPath, indexTip, fresh);
-    System.out.println(
-        "[bean-index] projection-only catch-up folded "
-            + result.folded()
-            + " settled blocks from "
-            + manifestTip
-            + " to index tip "
-            + indexTip
-            + "; index preserved, bundle repaired at "
-            + indexTip);
-    return Optional.of(new ProjectionSeed(true, snapshots, Optional.of(fresh)));
-  }
-
-  /** Outcome of reconciling a drifted index tip against the persisted projection-bundle tip. */
-  private enum Reconcile {
-    /** The index now sits exactly at the bundle tip; restore the bundle on top of it. */
-    RESTORE,
-    /** The bundle is unusable; seed EMPTY so the projections re-fold from backfill/genesis. */
-    SEED_EMPTY
-  }
-
-  /**
-   * The deep-recovery fallback when the projection bundle predates the retained rollback window
-   * <em>and</em> the projection-only catch-up ({@link #attemptProjectionCatchup}) could not run (no
-   * covering settled store). Never crash-loops the reopen (Part A of the projection-bundle
-   * crash-loop fix).
-   *
-   * <p>Only reached when {@link RocksDbIndex#canRollbackTo} was false, so {@link
-   * RocksDbIndex#rollbackTo} is expected to throw after unwinding as far as the retained window: by
-   * default reset the index to empty and seed EMPTY so it re-folds from genesis (a self-healing
-   * fresh bootstrap; expensive — a full re-fold — but correct). With {@code
-   * --allow-missing-projections}, degrade instead: keep the (still valid, partially-unwound) index
-   * for Tier-1 serving and seed EMPTY.
-   */
-  private static Reconcile reconcileTooStale(
-      RocksDbIndex index, IndexPoint indexTip, IndexPoint manifestTip, boolean allowMissing) {
-    try {
-      index.rollbackTo(manifestTip);
-      // Defensive: unreachable because canRollbackTo was false. The index is at manifestTip; let
-      // the
-      // caller restore the bundle on top of it.
-      return Reconcile.RESTORE;
-    } catch (IllegalArgumentException tooFar) {
-      // The bundle predates the retained rollback window: the index cannot be rolled back to it.
-      if (allowMissing) {
-        System.out.println(
-            "[bean-index] WARNING: RocksDB projection bundle tip "
-                + manifestTip
-                + " is older than the retained rollback window (index tip "
-                + indexTip
-                + ") and no covering --immutabledb is set; --allow-missing-projections set, keeping"
-                + " the (partially-unwound) index and serving Tier-1 only");
-        return Reconcile.SEED_EMPTY;
-      }
-      index.resetToEmpty();
-      System.out.println(
-          "[bean-index] WARNING: RocksDB projection bundle tip "
-              + manifestTip
-              + " is older than the retained rollback window (index tip "
-              + indexTip
-              + ") and no covering --immutabledb is set; reset the index to empty and will re-fold"
-              + " from genesis (self-healing, but a full re-fold — set --immutabledb to catch up"
-              + " the projections cheaply instead)");
-      return Reconcile.SEED_EMPTY;
-    }
+    ProjectionBundleStore.Bundle bundle = ProjectionBundleStore.readBundle(projections, snapshots);
+    return new ProjectionSeed(true, snapshots, Optional.of(bundle));
   }
 
   private static void writeProjectionManifest(
@@ -430,10 +221,30 @@ public final class RocksDbBackendFactory implements BackendFactory {
   private static void writePropertiesAtomically(Path target, Properties properties, String comment)
       throws IOException {
     Path tmp = target.resolveSibling(target.getFileName() + ".tmp");
-    try (OutputStream out = Files.newOutputStream(tmp)) {
-      properties.store(out, comment);
+    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+    properties.store(bytes, comment);
+    try (FileChannel channel =
+        FileChannel.open(
+            tmp,
+            StandardOpenOption.CREATE,
+            StandardOpenOption.TRUNCATE_EXISTING,
+            StandardOpenOption.WRITE)) {
+      channel.write(ByteBuffer.wrap(bytes.toByteArray()));
+      channel.force(true);
     }
     Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+    forceDirectory(target.getParent());
+  }
+
+  private static void forceDirectory(Path dir) throws IOException {
+    try (FileChannel channel = FileChannel.open(dir, StandardOpenOption.READ)) {
+      channel.force(true);
+    } catch (IOException e) {
+      if (System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win")) {
+        return;
+      }
+      throw e;
+    }
   }
 
   private static IndexPoint manifestTip(Properties p, Path manifest) {
