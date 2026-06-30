@@ -26,6 +26,9 @@ Environment probes:
   CLICKHOUSE_HTTP_URL      ClickHouse HTTP endpoint; alternative to clickhouse-client
   WORKER_VERSION           Concrete deployed Worker version for evidence capture
   CLOUDFLARE_API_TOKEN     Wrangler credential indicator for deploy readiness
+  SENTRY_MEMPOOL_FLEET_EVIDENCE
+                           Redacted production sentry-fleet mempool evidence path
+                           (alias: SENTRY_FLEET_MEMPOOL_EVIDENCE)
   CONTROLLED_NODE_TOPOLOGY Sanitized controlled-node topology/proof path
   CARDANO_NODE_SOCKET_PATH Local cardano-node socket indicator
   SPLASH_SOURCE_AUTHORITY_MANIFEST
@@ -171,6 +174,24 @@ command_present cardano-node && cardano_node_ready=1
 cardano_socket_ready=0
 [ -n "${CARDANO_NODE_SOCKET_PATH:-}" ] && [ -S "${CARDANO_NODE_SOCKET_PATH:-}" ] && cardano_socket_ready=1
 
+sentry_mempool_fleet_evidence="${SENTRY_MEMPOOL_FLEET_EVIDENCE:-${SENTRY_FLEET_MEMPOOL_EVIDENCE:-}}"
+sentry_mempool_fleet_ready=0
+if exists_file "$sentry_mempool_fleet_evidence" || exists_dir "$sentry_mempool_fleet_evidence"; then
+  sentry_mempool_fleet_ready=1
+fi
+
+mempool_feed_ready=0
+mempool_feed_mode="none"
+if [ "$sentry_mempool_fleet_ready" = "1" ]; then
+  mempool_feed_ready=1
+  mempool_feed_mode="sentry_fleet"
+elif [ "$controlled_topology_ready" = "1" ] \
+  && [ "$cardano_node_ready" = "1" ] \
+  && [ "$cardano_socket_ready" = "1" ]; then
+  mempool_feed_ready=1
+  mempool_feed_mode="controlled_node"
+fi
+
 splash_manifest="${SPLASH_SOURCE_AUTHORITY_MANIFEST:-}"
 splash_authority_ready=0
 exists_file "$splash_manifest" && splash_authority_ready=1
@@ -223,9 +244,7 @@ if [ "$wrangler_ready" = "1" ] && [ "$cloudflare_token_ready" = "1" ] && [ "$wor
 fi
 
 mempool_ready=0
-if [ "$controlled_topology_ready" = "1" ] \
-  && [ "$cardano_node_ready" = "1" ] \
-  && [ "$cardano_socket_ready" = "1" ] \
+if [ "$mempool_feed_ready" = "1" ] \
   && [ "$clickhouse_ready" = "1" ] \
   && [ "$worker_version_ready" = "1" ]; then
   mempool_ready=1
@@ -242,9 +261,7 @@ fi
 
 minswap_v2_runtime_ready=0
 if [ "$minswap_v2_pool_pairs_url_ready" = "1" ] \
-  && [ "$controlled_topology_ready" = "1" ] \
-  && [ "$cardano_node_ready" = "1" ] \
-  && [ "$cardano_socket_ready" = "1" ] \
+  && [ "$mempool_feed_ready" = "1" ] \
   && [ "$clickhouse_ready" = "1" ] \
   && [ "$worker_version_ready" = "1" ]; then
   minswap_v2_runtime_ready=1
@@ -283,9 +300,7 @@ lane_blockers() {
       [ "$worker_version_ready" = "1" ] || printf ' worker_version'
       ;;
     mempool)
-      [ "$controlled_topology_ready" = "1" ] || printf ' controlled_topology'
-      [ "$cardano_node_ready" = "1" ] || printf ' cardano_node'
-      [ "$cardano_socket_ready" = "1" ] || printf ' cardano_socket'
+      [ "$mempool_feed_ready" = "1" ] || printf ' mempool_feed'
       [ "$clickhouse_ready" = "1" ] || printf ' clickhouse'
       [ "$worker_version_ready" = "1" ] || printf ' worker_version'
       ;;
@@ -309,9 +324,7 @@ lane_blockers() {
       ;;
     minswap-v2-runtime)
       [ "$minswap_v2_pool_pairs_url_ready" = "1" ] || printf ' minswap_v2_pool_pairs_url'
-      [ "$controlled_topology_ready" = "1" ] || printf ' controlled_topology'
-      [ "$cardano_node_ready" = "1" ] || printf ' cardano_node'
-      [ "$cardano_socket_ready" = "1" ] || printf ' cardano_socket'
+      [ "$mempool_feed_ready" = "1" ] || printf ' mempool_feed'
       [ "$clickhouse_ready" = "1" ] || printf ' clickhouse'
       [ "$worker_version_ready" = "1" ] || printf ' worker_version'
       ;;
@@ -342,6 +355,10 @@ controlled_topology=$controlled_topology
 controlled_topology_ready=$(bool "$controlled_topology_ready")
 cardano_node_ready=$(bool "$cardano_node_ready")
 cardano_socket_ready=$(bool "$cardano_socket_ready")
+sentry_mempool_fleet_evidence=$sentry_mempool_fleet_evidence
+sentry_mempool_fleet_ready=$(bool "$sentry_mempool_fleet_ready")
+mempool_feed_ready=$(bool "$mempool_feed_ready")
+mempool_feed_mode=$mempool_feed_mode
 splash_authority_manifest=$splash_manifest
 splash_authority_ready=$(bool "$splash_authority_ready")
 vyfinance_authority_manifest=$vyfinance_manifest

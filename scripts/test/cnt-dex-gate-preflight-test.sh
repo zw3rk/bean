@@ -28,8 +28,8 @@ grep -F 'lane_wingriders_ready=false' "$missing" >/dev/null
 grep -F 'lane_wingriders_blockers=immutabledb_or_raw_export clickhouse worker_version' "$missing" >/dev/null
 grep -F 'lane_full_index_blockers=mainnet_index' "$missing" >/dev/null
 grep -F 'lane_minswap_v2_package_blockers=sentry_release_tarball sentry_release_hash' "$missing" >/dev/null
-grep -F 'lane_mempool_blockers=controlled_topology cardano_node cardano_socket clickhouse worker_version' "$missing" >/dev/null
-grep -F 'lane_minswap_v2_runtime_blockers=minswap_v2_pool_pairs_url controlled_topology cardano_node cardano_socket clickhouse worker_version' "$missing" >/dev/null
+grep -F 'lane_mempool_blockers=mempool_feed clickhouse worker_version' "$missing" >/dev/null
+grep -F 'lane_minswap_v2_runtime_blockers=minswap_v2_pool_pairs_url mempool_feed clickhouse worker_version' "$missing" >/dev/null
 
 if run_clean --require-lane=full-index >/dev/null 2>"$TMP/full-index.err"; then
   echo "expected missing full-index lane to fail" >&2
@@ -155,6 +155,9 @@ for expected in \
   'controlled_topology_ready=true' \
   'cardano_node_ready=true' \
   'cardano_socket_ready=true' \
+  'sentry_mempool_fleet_ready=false' \
+  'mempool_feed_ready=true' \
+  'mempool_feed_mode=controlled_node' \
   'splash_authority_ready=true' \
   'vyfinance_authority_ready=true' \
   'sentry_release_tarball_ready=true' \
@@ -176,6 +179,27 @@ do
   grep -F "$expected" "$positive" >/dev/null
 done
 grep -F 'lane_wingriders_blockers=none' "$positive" >/dev/null
+
+fleet="$TMP/sentry-fleet-evidence"
+mkdir -p "$fleet"
+fleet_positive="$TMP/fleet-positive.properties"
+env -i \
+  PATH="$fake_bin:$PATH" \
+  HOME="$HOME" \
+  CLICKHOUSE_HTTP_URL="http://clickhouse.example:8123/" \
+  WORKER_VERSION="0.1.0+test" \
+  SENTRY_MEMPOOL_FLEET_EVIDENCE="$fleet" \
+  MINSWAP_V2_POOL_PAIRS_URL="http://bean-index:8080/dex/minswap-v2/pool-pairs" \
+  bash "$SCRIPT" \
+    --out="$fleet_positive" \
+    --require-lane=mempool \
+    --require-lane=minswap-v2-runtime
+grep -F "sentry_mempool_fleet_evidence=$fleet" "$fleet_positive" >/dev/null
+grep -F 'sentry_mempool_fleet_ready=true' "$fleet_positive" >/dev/null
+grep -F 'mempool_feed_ready=true' "$fleet_positive" >/dev/null
+grep -F 'mempool_feed_mode=sentry_fleet' "$fleet_positive" >/dev/null
+grep -F 'lane_mempool_ready=true' "$fleet_positive" >/dev/null
+grep -F 'lane_minswap_v2_runtime_ready=true' "$fleet_positive" >/dev/null
 
 if env -i \
   PATH="$PATH" \
@@ -212,12 +236,12 @@ env -i \
   bash "$SCRIPT" --out="$minswap_partial"
 grep -F 'minswap_v2_pool_pairs_url=http://bean-index:8080/dex/minswap-v2/pool-pairs' "$minswap_partial" >/dev/null
 grep -F 'minswap_v2_pool_pairs_url_ready=true' "$minswap_partial" >/dev/null
-grep -F 'lane_minswap_v2_runtime_blockers=controlled_topology cardano_node cardano_socket worker_version' "$minswap_partial" >/dev/null
+grep -F 'lane_minswap_v2_runtime_blockers=mempool_feed worker_version' "$minswap_partial" >/dev/null
 
 if run_clean --require-lane=minswap-v2-runtime >/dev/null 2>"$TMP/minswap-runtime.err"; then
   echo "expected missing minswap-v2-runtime lane to fail" >&2
   exit 1
 fi
-grep -F 'lane minswap-v2-runtime is not ready: minswap_v2_pool_pairs_url controlled_topology cardano_node cardano_socket clickhouse worker_version' "$TMP/minswap-runtime.err" >/dev/null
+grep -F 'lane minswap-v2-runtime is not ready: minswap_v2_pool_pairs_url mempool_feed clickhouse worker_version' "$TMP/minswap-runtime.err" >/dev/null
 
 echo "cnt-dex-gate-preflight-test: ok"

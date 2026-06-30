@@ -202,12 +202,13 @@ real-vector work resume-only until a complete mainnet index exists.
     or HTML evidence is archived.
 
 - [ ] Deterministic mainnet mempool and live pending/filled proof worker.
-  - Inputs needed: controlled, well-connected mainnet `cardano-node` dialing the sentry as a
-    `localRoots` peer; current mainnet sentry inbound endpoint such as `137.66.56.242:3000`;
-    production sentry/ingest logs; ClickHouse read access; matching Worker `STREAM_INGEST_TOKEN` and
-    ingest `chainhub.token`; coordinator URL/token; and, for Minswap V2 decoded intent proof, a
-    production bean-index `/dex/minswap-v2/pool-pairs` endpoint.
-  - Controlled-node topology shape:
+  - Inputs needed: either a dated redacted distributed-sentry mempool evidence bundle
+    (`SENTRY_MEMPOOL_FLEET_EVIDENCE`) or a controlled, well-connected mainnet `cardano-node` dialing
+    the sentry as a `localRoots` peer; current mainnet sentry inbound endpoint such as
+    `137.66.56.242:3000`; production sentry/ingest logs; ClickHouse read access; matching Worker
+    `STREAM_INGEST_TOKEN` and ingest `chainhub.token`; coordinator URL/token; and, for Minswap V2
+    decoded intent proof, a production bean-index `/dex/minswap-v2/pool-pairs` endpoint.
+  - Controlled-node topology shape when using the single-peer harness:
     ```json
     {
       "localRoots": [{
@@ -235,15 +236,16 @@ real-vector work resume-only until a complete mainnet index exists.
       'https://sentry-api.kalxas.com/v1/stream?network=mainnet' \
       > stream-frames.txt
     ```
-  - Evidence artifacts: `run.properties`, redacted controlled-node topology and logs, sentry logs
-    proving inbound `in=1+` plus rising `tx_id_seen`, `tx_body_seen`, and body upload counters,
-    redacted ingest config, ClickHouse before/after counts, `tx-body-seen.jsonl`,
+  - Evidence artifacts: `run.properties`, redacted sentry-fleet evidence or controlled-node topology
+    and logs, sentry logs proving inbound `in=1+` plus rising `tx_id_seen`, `tx_body_seen`, and body
+    upload counters, redacted ingest config, ClickHouse before/after counts, `tx-body-seen.jsonl`,
     `bodies/mainnet/<tx_id>.cbor`, `coordinator-fetches.tsv`, `stream-frames.txt`,
     `pending-order-events.jsonl`, `filled-reconciliation.json`, and browser/UI evidence.
-  - Acceptance for deterministic body capture: controlled node is documented as dialing sentry
-    inbound, sentry counters rise, ClickHouse has matching mainnet `tx_body_seen` rows with raw keys,
-    coordinator body GETs return `200`, archived CBOR byte counts and SHA-256 digests match, and
-    public `/v1/mempool?network=mainnet` shows fresh `last_seen` plus body availability.
+  - Acceptance for deterministic body capture: the sentry-fleet feed or controlled node feed is
+    documented as delivering inbound TxSubmission2 traffic, sentry counters rise, ClickHouse has
+    matching mainnet `tx_body_seen` rows with raw keys, coordinator body GETs return `200`, archived
+    CBOR byte counts and SHA-256 digests match, and public `/v1/mempool?network=mainnet` shows fresh
+    `last_seen` plus body availability.
   - Acceptance for live pending/filled proof: public mainnet SSE has one `pending_order` with
     `status:"pending"` and one with `status:"filled"`; both match on `network`, `dex`, `tx_id`,
     `output_index`, and `coin`; pending has non-empty decoded `intent`; filled is tied to a later

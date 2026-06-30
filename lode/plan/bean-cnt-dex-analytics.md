@@ -74,12 +74,17 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   `public_row_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3`, all local/operator lanes remain blocked on
   missing inputs, the `822d5e199..9d5ca4f9d` master impact is covered by focused tests, and no
   Wave 2 docs/code patch is required.
+- [x] 2026-06-30 mempool production model is reconciled: distributed sentries are the intended
+  production mempool collectors, while a controlled `cardano-node` is only a deterministic harness
+  fallback. `scripts/cnt-dex-gate-preflight.sh` accepts `SENTRY_MEMPOOL_FLEET_EVIDENCE` as the
+  mempool-feed input, and the controlled-node/socket path remains an alternative for single-peer
+  proof runs.
 - [ ] Additional DEX rows beyond the current Minswap V1/V2 + SundaeSwap V3 set remain missing until
   each future protocol decoder is researched, golden-tested, registered, exported, loaded into
   ClickHouse, and shown in `/v1/dex/coverage`.
-- [ ] Mainnet inbound mempool capture is not yet deterministic; keep the controlled-node feed and
-  dated evidence package todos open until captured bodies, decoded orders, and reconciliation proof
-  are present.
+- [ ] Mainnet inbound mempool capture is not yet deterministic; keep the sentry-fleet or
+  controlled-node feed and dated evidence package todos open until captured bodies, decoded orders,
+  and reconciliation proof are present.
 - [ ] Live pending/filled order proof remains open until real inbound mainnet traffic produces at
   least one decoded pending order and one consumed-output reconciliation event.
 - [ ] Minswap V2 pending-order production intent decode remains open even though V2 order outputs are
@@ -180,7 +185,7 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   `https://sentry-api.kalxas.com`, with `/v1/dex/pools`, `/v1/dex/pairs`, `/v1/dex/trades`,
   `/v1/dex/volume`, `/v1/dex/coverage`, `/v1/cnt/tokens`, `/v1/cnt/token`, and `/v1/mempool`.
 - [ ] Deterministic mainnet mempool body capture and live pending/filled DEX order proof remain open
-  until the controlled-node feed produces captured bodies, decoded orders, consumed-output
+  until the sentry-fleet or controlled-node feed produces captured bodies, decoded orders, consumed-output
   reconciliation, public stream evidence, and visible browser rendering.
 - [ ] Preserve linear history for this branch: rebase or fast-forward into `master`; do not create a
   merge commit.
@@ -1430,9 +1435,9 @@ unchecked until the named implementation, evidence, and deployment gates are act
   reload: `scripts/cnt-label-audit.sh` now fails closed when sampled `/v1/cnt/tokens` or
   `/v1/cnt/token` rows omit `holder_count` or `first_mint_slot`, in addition to the existing integer
   validation. Regression coverage rejects missing holder-count and missing first-mint-slot fixtures.
-- [ ] Deterministic mainnet mempool body capture remains open until the controlled-node feed archives
-  captured bodies, body timestamps, decoded DEX intents, consumed-output reconciliation, stream frames,
-  and browser evidence.
+- [ ] Deterministic mainnet mempool body capture remains open until the sentry-fleet or
+  controlled-node feed archives captured bodies, body timestamps, decoded DEX intents,
+  consumed-output reconciliation, stream frames, and browser evidence.
 - [x] Local pending-order evidence now proves fetched body bytes before it can support the
   deterministic mempool proof: `PendingOrderEvidenceMain` archives `bodies/<network>/<tx_id>.cbor`,
   records positive `body_bytes` plus 64-hex `body_sha256` for each coordinator
@@ -2417,9 +2422,9 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
   metadata, label audits, and observatory HTML or screenshot evidence. `public-dex-cnt-recheck.sh`
   stays drift-only evidence.
 - [ ] Deterministic mainnet mempool and live pending/filled proof worker remains parked until a
-  controlled mainnet node feeds sentry inbound and production evidence can archive body bytes/digests,
-  body timestamps, public body availability, stream frames, one decoded pending order, one
-  consumed-output filled event, and browser replacement evidence.
+  distributed sentry-fleet feed or controlled mainnet node feed has production evidence that archives
+  body bytes/digests, body timestamps, public body availability, stream frames, one decoded pending
+  order, one consumed-output filled event, and browser replacement evidence.
 - [ ] Sundae + Splash full-index residual audit worker is ready but blocked on a complete mainnet
   off-heap/LSM index: run `sundaeV3OrderAudit --require-record-order`,
   `sundaeV3PoolSpendAudit --require-non-swap-order --require-after-pool-context` with targeted
