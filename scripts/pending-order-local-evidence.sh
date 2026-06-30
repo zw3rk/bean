@@ -1103,7 +1103,7 @@ This bundle proves local evidence readiness only. It does not close the producti
 
 ## Production Mainnet Gates
 
-- [ ] Deterministic mainnet body-capture proof from a controlled mainnet cardano-node peered to the sentry inbound port.
+- [ ] Deterministic mainnet body-capture proof from the distributed sentry fleet plus Cloudflare collector/R2 artifacts, or from a controlled mainnet cardano-node peered to the sentry inbound port as a fallback harness.
 - [ ] Captured production body bytes, SHA-256 digests, and UTC timestamps archived for the pending and spending transactions.
 - [ ] Production body-route evidence archived for GET /v1/bodies/mainnet/tx/<tx_id> with status, byte count, digest, and fetched_at.
 - [ ] Live mainnet pending_order stream frames archived for the pending and filled events.
@@ -1131,7 +1131,7 @@ require_production_evidence_checklist() {
     || fail "production checklist lacks local consumed-output readiness"
   grep -Fx -- "- [x] Browser/UI replay validated through cloud/sentry-api-cf/test/pending-order-evidence-replay.test.ts; see browser-ui-replay.log." "$checklist" >/dev/null \
     || fail "production checklist lacks local browser/UI replay readiness"
-  grep -Fx -- "- [ ] Deterministic mainnet body-capture proof from a controlled mainnet cardano-node peered to the sentry inbound port." "$checklist" >/dev/null \
+  grep -Fx -- "- [ ] Deterministic mainnet body-capture proof from the distributed sentry fleet plus Cloudflare collector/R2 artifacts, or from a controlled mainnet cardano-node peered to the sentry inbound port as a fallback harness." "$checklist" >/dev/null \
     || fail "production checklist must leave deterministic mainnet body-capture proof unchecked"
   grep -Fx -- "- [ ] Live pending/filled proof for a real mainnet DEX order captured end-to-end." "$checklist" >/dev/null \
     || fail "production checklist must leave live pending/filled proof unchecked"

@@ -22,7 +22,7 @@ Options:
 
 The command archives /v1/status, /v1/mempool, and a validated summary. It is no-secret route evidence
 only. Deterministic mainnet body capture and live pending/filled order proof still require the
-controlled-node evidence bundle.
+collector/R2 sentry-fleet evidence bundle or, as a fallback, a controlled-node evidence bundle.
 EOF
 }
 

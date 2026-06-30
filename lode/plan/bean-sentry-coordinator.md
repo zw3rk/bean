@@ -26,15 +26,17 @@ sentry ── PUT  body bytes ────────────────�
 
 ## 1. The contract (backend-agnostic — sentries don't know which backend serves it)
 
-- **Keys** — R2 content-addressed, network-namespaced: `raw/<network>/<kind>/<sha256>`. The `sha256`
-  is over the original wrapped CBOR bytes (= the announced id for tx/block; never a re-encoding).
-  Cross-network collisions are impossible (different bytes), but namespacing keeps blooms small and
-  buckets tidy. Consistent with the [multi-network event model](bean-sentry-design.md) (`network`
-  tag + magic).
-- **`GET /v1/known.bloom?network=<tag>`** → binary Bloom snapshot + strong `ETag`; `Cache-Control`
+- **Keys** — R2 content-addressed, network-namespaced: `raw/<network>/<kind>/<idhex>`. For tx bodies,
+  `idhex` is the Cardano tx id computed from the fetched transaction; for block bodies, it is the
+  block hash. The shipped key contract is
+  [BodyKeys](../../sentry-event/src/main/java/com/zw3rk/bean/sentry/event/BodyKeys.java) plus the
+  Cloudflare mirror in [worker.ts](../../cloud/coordinator-cf/src/worker.ts). Cross-network
+  collisions are impossible in practice, but namespacing keeps blooms small and buckets tidy.
+  Consistent with the [multi-network event model](bean-sentry-design.md) (`network` tag + magic).
+- **`GET /v1/known.bloom?network=<tag>`** -> binary Bloom snapshot + strong `ETag`; `Cache-Control`
   for edge/CDN caching. Header carries `m`,`k`,`window`,`generation`. Rolling **recent window**
   (e.g. last 6–24 h) so it stays small — bodies age out of the bloom but stay in R2.
-- **`POST /v1/bodies/claim`** — `{network, items:[{id,kind}]}` (batched) →
+- **`POST /v1/bodies/claim`** — `{network, items:[{id,kind}]}` (batched) ->
   `{results:[{id, decision:"skip"|"upload", put_url?, expires?}]}`. The sentry knows the id from the
   *announcement* before fetching the body, so it claims by id and the key is by id — no
   fetch-before-claim. `upload` returns a presigned PUT to the exact content-addressed key (short

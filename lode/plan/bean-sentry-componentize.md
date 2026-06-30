@@ -133,8 +133,8 @@ as deferred-with-reasons (2b above); this plan reflects what landed. Recovery po
    `MultiPeerFollower` → framework migration.
 
 2. **Ops — feed the mempool deterministically.** Inbound capture works, but `in=` only moves when a
-   peer dials us; PeerSharing self-advertisement is slow/uncertain. Point a cardano-node you control
-   at the sentry's inbound port via `localRoots` — see
-   [`lode/runbooks/sentry-mempool-feed.md`](../runbooks/sentry-mempool-feed.md). The reliable
-   long-term path is registering the sentry's IP as a pool relay (stake-weighted ledger peers dial
-   it).
+   peer dials us; PeerSharing self-advertisement is slow/uncertain. The production path is the
+   distributed sentry fleet plus Cloudflare collector/R2 evidence; a controlled `cardano-node`
+   `localRoots` dialer is only the deterministic single-peer harness. See
+   [sentry-mempool-feed](../runbooks/sentry-mempool-feed.md). A durable long-term dialer source is
+   registering the sentry's IP as a pool relay so stake-weighted ledger peers dial it.

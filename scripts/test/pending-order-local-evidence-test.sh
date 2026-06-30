@@ -518,7 +518,7 @@ grep -F -- '- [x] Consumed-output filled reconciliation validated: spending tx c
   "$TMP/evidence/production-evidence-checklist.md" >/dev/null
 grep -F -- '- [x] Browser/UI replay validated through cloud/sentry-api-cf/test/pending-order-evidence-replay.test.ts; see browser-ui-replay.log.' \
   "$TMP/evidence/production-evidence-checklist.md" >/dev/null
-grep -F -- '- [ ] Deterministic mainnet body-capture proof from a controlled mainnet cardano-node peered to the sentry inbound port.' \
+grep -F -- '- [ ] Deterministic mainnet body-capture proof from the distributed sentry fleet plus Cloudflare collector/R2 artifacts, or from a controlled mainnet cardano-node peered to the sentry inbound port as a fallback harness.' \
   "$TMP/evidence/production-evidence-checklist.md" >/dev/null
 grep -F -- '- [ ] Live pending/filled proof for a real mainnet DEX order captured end-to-end.' \
   "$TMP/evidence/production-evidence-checklist.md" >/dev/null

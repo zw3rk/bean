@@ -233,6 +233,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-06-30-rocksdb-promotion-fix-review.md](reports/2026-06-30-rocksdb-promotion-fix-review.md) — Review — RocksDB backend promotion & correctness fixes
 - [reports/2026-06-30-source-authority-refresh.md](reports/2026-06-30-source-authority-refresh.md) — DEX source-authority refresh - 2026-06-30
 - [reports/2026-06-30-tech-debt-sweep-2610.md](reports/2026-06-30-tech-debt-sweep-2610.md) — 2026-06-30 Rule 7 tech-debt sweep
+- [reports/2026-07-01-cnt-dex-remaining-work-packages.md](reports/2026-07-01-cnt-dex-remaining-work-packages.md) — CNT/DEX remaining work packages - 2026-07-01
 - [reports/bean-index-query-profile/20260629T213932Z-query2/README.md](reports/bean-index-query-profile/20260629T213932Z-query2/README.md) — bean-index query profile 20260629T213932Z-query2
 - [reports/bean-index-query-profile/20260630Treadfix-final/README.md](reports/bean-index-query-profile/20260630Treadfix-final/README.md) — bean-index query profile 20260630Treadfix-final
 - [reports/bean-index-query-profile/20260630Trocksdb-promotion-8a9743336-query-s50-w10/README.md](reports/bean-index-query-profile/20260630Trocksdb-promotion-8a9743336-query-s50-w10/README.md) — bean-index query profile 20260630Trocksdb-promotion-8a9743336-query-s50-w10

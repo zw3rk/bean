@@ -56,10 +56,12 @@ corrects it — see §3). Relates to, does **not** conflict with,
      is `SentryInbound` the only advertisement surface (→ outbound could be initiatorOnly + simpler)?
    - §8.2/8.3 — the targets we chose (`active == established`, `known = max(64, active×8)`): confirm
      live that discovery isn't starved vs the old `PeerPool` (which held 1024+).
-3. **Ops enabler — deterministic mempool feed.** `in=` only moves when a peer dials us; point a
-   cardano-node you control at the inbound port via `localRoots`
-   ([sentry-mempool-feed](../runbooks/sentry-mempool-feed.md)) or register the sentry IP as a pool
-   relay, so capture parity (esp. the mempool) is measurable during the soak.
+3. **Ops enabler — deterministic mempool feed.** `in=` only moves when a peer dials us. Production
+   proof should come from the distributed sentry fleet plus Cloudflare collector/R2 evidence; point a
+   controlled `cardano-node` at the inbound port via `localRoots` only when a reproducible single-peer
+   harness is needed. See [sentry-mempool-feed](../runbooks/sentry-mempool-feed.md). Registering the
+   sentry IP as a pool relay is the durable way to make stake-weighted ledger peers dial it during
+   soaks.
 4. **Optional confidence — capture-over-threads harness.** The threaded full-capture is asserted via
    the deterministic lifecycle test + the verbatim `SentryBlockCaptureTest` logic; a harness that
    reliably asserts header+body capture *over the threaded `activate`* would close that gap.

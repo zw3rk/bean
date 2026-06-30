@@ -20,6 +20,23 @@ threads**.
 > the nix dev shell: `nix develop -c make <target>`. Never invoke `gradle`,
 > `java`, or `javac` directly outside `nix develop`.
 
+## Current sentry/CNT/DEX memory - collector/R2 is production
+
+Before planning any CNT/DEX mempool or pending-order work, read
+[lode/runbooks/sentry-mempool-feed.md](lode/runbooks/sentry-mempool-feed.md) and the active package
+list in
+[lode/reports/2026-07-01-cnt-dex-remaining-work-packages.md](lode/reports/2026-07-01-cnt-dex-remaining-work-packages.md).
+The production mempool body path already exists: distributed sentries accept inbound TxSubmission2,
+emit `tx_id_seen` / `tx_body_seen`, claim/upload bodies through the Cloudflare coordinator, store them
+in R2 under `raw/<network>/<kind>/<idhex>`, and public `/v1/mempool` reads ClickHouse rows with
+`have_body`.
+
+Source anchors: `SentryInbound`, `CapturingTxConsumer`, `BodyCaptureCoordinator`,
+`HttpCoordinatorClient`, `cloud/coordinator-cf/src/worker.ts`, `BodyKeys`, and
+`cloud/sentry-api-cf/src/panels.ts`. A controlled `cardano-node` is only a deterministic single-peer
+harness when fleet evidence is missing; it is not a production dependency. For production proof, ask
+for or produce `SENTRY_COLLECTOR_R2_EVIDENCE`, not a local node socket.
+
 ---
 
 ## The 16 Rules → enforceable working agreements

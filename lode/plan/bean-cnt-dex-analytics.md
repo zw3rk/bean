@@ -18,9 +18,9 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 >   + `/v1/cnt/*` (node-test green); observatory CNT/DEX panels. *Deploy (ClickHouse Box A / Cloudflare)
 >   is operator-run.*
 > - **P4** `PendingOrderDetector` + `PendingOrders` (stream-event + reconcile), tested. *The live mempool
->   feed (SSE push + consumed-output set) is gated on the sentry inbound fix
->   ([[sentry-mempool-capture-inbound]]); per-order V2 intent decode needs pool-pair context and
->   live-datum fixtures.*
+>   feed (SSE push + consumed-output set) is gated on production collector/R2 evidence from the
+>   distributed sentry fleet, or the controlled-node harness only as fallback; per-order V2 intent
+>   decode needs pool-pair context and live-datum fixtures.*
 
 ## Active todos after mainnet load (2026-06-26)
 
@@ -84,6 +84,12 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   topology is `master...HEAD = 0 152`, merge count `0`. The new master commits were relay/docs-only
   for this surface and did not touch CNT/DEX exports, Cloudflare API routes, or the sentry
   collector/R2 body path.
+- [x] 2026-07-01 source-grounded collector/R2 memory and remaining work packages are recorded:
+  [Runbook - feed the bean-sentry mempool](../runbooks/sentry-mempool-feed.md) now names the shipped
+  sentry -> Cloudflare coordinator -> R2 -> ClickHouse -> public API path with source anchors, and
+  [CNT/DEX remaining work packages - 2026-07-01](../reports/2026-07-01-cnt-dex-remaining-work-packages.md)
+  splits the remaining operator/index/source-authority/landing lanes into concrete start gates,
+  commands, artifacts, and acceptance gates.
 - [ ] Additional DEX rows beyond the current Minswap V1/V2 + SundaeSwap V3 set remain missing until
   each future protocol decoder is researched, golden-tested, registered, exported, loaded into
   ClickHouse, and shown in `/v1/dex/coverage`.

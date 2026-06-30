@@ -17,6 +17,83 @@ test. It is not a production dependency for distributed sentry collection.
 **One well-connected node ≈ most of the network mempool** (mempools converge). A few nodes in
 different places also catch the fleeting/conflicting txs that never reach a block.
 
+## Production topology - do not rediscover this
+
+The production mempool body path already exists. It is not "missing cardano-node access"; it is the
+distributed sentry fleet plus the Cloudflare collector/coordinator/R2 setup:
+
+```
+peer/cardano-node dials sentry inbound
+  -> SentryInbound accepts TxSubmission2
+  -> CapturingTxConsumer emits tx_id_seen and tx_body_seen
+  -> BodyCaptureCoordinator POSTs /v1/bodies/claim
+  -> Cloudflare coordinator checks R2 and returns SKIP or a PUT capability
+  -> sentry PUTs /v1/bodies/put?key=raw/<network>/tx/<tx_id>&exp=&sig=
+  -> coordinator writes R2, updates BloomDO/KV
+  -> ClickHouse/API expose /v1/mempool rows with have_body
+  -> body proof fetches GET /v1/bodies/<network>/tx/<tx_id>
+```
+
+Source anchors:
+
+- [SentryInbound](../../sentry-protocol/src/main/java/com/zw3rk/bean/sentry/protocol/SentryInbound.java)
+  documents the directional rule: the dialer pushes its mempool, the sentry acceptor receives it.
+- [SentryAgent](../../sentry-agent/src/main/java/com/zw3rk/bean/sentry/agent/SentryAgent.java) wires
+  `profile=global-dedup` plus `coordinator.url` into `KnownSet`, `HttpCoordinatorClient`, and
+  `BodyCaptureCoordinator`, and starts inbound listeners from per-network inbound ports.
+- [CapturingTxConsumer](../../sentry-protocol/src/main/java/com/zw3rk/bean/sentry/protocol/CapturingTxConsumer.java)
+  emits `tx_id_seen` for every announcement and, for fetched bodies, emits `tx_body_seen` with
+  `raw/<network>/tx/<tx_id>` while submitting the body to the coordinator.
+- [BodyCaptureCoordinator](../../sentry-protocol/src/main/java/com/zw3rk/bean/sentry/protocol/BodyCaptureCoordinator.java)
+  batches claims and uploads only `UPLOAD` decisions; `SKIP` means the body already exists in R2.
+- [HttpCoordinatorClient](../../sentry-protocol/src/main/java/com/zw3rk/bean/sentry/protocol/HttpCoordinatorClient.java)
+  speaks `GET /v1/known.bloom`, `POST /v1/bodies/claim`, and PUTs to the returned capability URL.
+- [cloud/coordinator-cf worker](../../cloud/coordinator-cf/src/worker.ts) is the Cloudflare implementation:
+  R2 `.head()` is authority, `PUT /v1/bodies/put` writes the bucket, and public
+  `GET /v1/bodies/<network>/<kind>/<idhex>` reads the bytes back.
+- [BodyKeys](../../sentry-event/src/main/java/com/zw3rk/bean/sentry/event/BodyKeys.java) is the JVM
+  key contract: `raw/<network>/<kind>/<idHex>` and public suffix `<network>/<kind>/<idHex>`.
+- [mempoolRows](../../cloud/sentry-api-cf/src/panels.ts) derives public `/v1/mempool` from ClickHouse
+  `tx_id_seen` / `tx_body_seen`; `have_body` is `max(event_kind = 'tx_body_seen')`.
+
+There is no `/v1/mempool/body` route. For tx-body evidence, fetch the coordinator body route:
+`GET /v1/bodies/mainnet/tx/<tx_id>`. The Worker block-detail routes fetch block bodies with
+`GET /v1/bodies/<network>/block/<hash>`.
+
+## What mempool evidence is for
+
+Do not use the mempool as a prerequisite for historical DEX/CNT totals. Confirmed pool/trade/CNT
+analytics come from captured chain history, exports, ClickHouse loads, and public `/v1/dex/*` /
+`/v1/cnt/*` evidence.
+
+The mempool feed is needed for the sentry-only real-time layer:
+
+- proving the distributed sentries receive live inbound TxSubmission2 traffic;
+- showing public `/v1/mempool` rows with fresh `last_seen`, `size_bytes`, `sensors`, and `have_body`;
+- decoding pending DEX orders from captured tx bodies before they are on-chain;
+- pushing `pending_order` stream events and later replacing them with `filled` events;
+- tying a filled event to the later transaction that spends `<pending_tx_id>#<output_index>`;
+- proving body availability through R2 with byte counts and SHA-256 digests;
+- measuring first-seen / multi-sensor timing for pending transactions.
+
+## Current expected production inputs
+
+Most durable chain/index inputs are expected on the existing boxes; verify before operating:
+
+- `idx.kalxas.com` should provide `/srv/bean-index/fg/mainnet-lsm-idx`,
+  `/srv/bean-index/fg/mainnet-fg.db`, `/srv/bean-index/cip26-registry/mappings`, and ClickHouse reach
+  to `http://10.0.40.1:8123`.
+- `ingest.kalxas.com` / `intel.kalxas.com` are the collector/ingest side for
+  `SENTRY_COLLECTOR_URL=https://intel.kalxas.com/`; obtain operator SSH/secret access to inspect
+  systemd logs and tokens.
+- Cloudflare owns `coordinator.kalxas.com`, the `bean-sentry` R2 bucket, and `sentry-api.kalxas.com`.
+  Obtain `wrangler` credentials and the relevant Worker/R2 tokens from the operator; do not invent
+  them or treat absence on a laptop as absence in production.
+- The sentry fleet config in [cloud/sentry-fly/fly.toml](../../cloud/sentry-fly/fly.toml) documents the
+  non-secret production shape: mainnet inbound `3000`, advertised Fly IPs, `SENTRY_PROFILE=global-dedup`,
+  `SENTRY_COORDINATOR_URL=https://coordinator.kalxas.com`, and
+  `SENTRY_COLLECTOR_URL=https://intel.kalxas.com/`. Secrets are Fly/Cloudflare/operator inputs.
+
 ## Procedure
 
 1. **Prefer collector/R2 fleet evidence when it exists.** For the production path, archive a dated,
