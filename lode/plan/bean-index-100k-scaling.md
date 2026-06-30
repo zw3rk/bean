@@ -241,6 +241,26 @@ value than Steps 2–4. Revisit only if profiling a real fleet shows the read lo
     then roll out Ogmios HTTP, Rich, UtxoRPC (Connect/HTTP-2). The Ogmios
     WebSocket firehose moves to Helidon's WebSocket support (or stays a raw
     socket). Keep a flag to fall back to the JDK server during rollout.
+  - **Gate (#37) — PASSED.** `TransportThroughputBenchmark` (8 cores, trivial blocking
+    route, connection reuse) — Helidon/HTTP-2 vs JDK/HTTP-1.1 sustained req/s:
+
+    | concurrency | JDK (p99) | Helidon (p99) | speedup |
+    |--:|--:|--:|--:|
+    | 64 | 2,132 (130 ms) | 6,442 (54 ms) | 3.0× |
+    | 256 | 5,883 (121 ms) | 10,980 (70 ms) | 1.9× |
+    | 1024 | 4,838 (595 ms) | 19,055 (127 ms) | 3.9× |
+
+    The JDK server saturates and *degrades* past 256 (and drops connections); Helidon
+    scales up with far lower tail latency. This is the transport ceiling (trivial
+    route); the real-handler gain is bounded by the per-request index-read cost, but
+    the transport win is established → the migration is justified.
+  - **Hard review (2026-07-01, 4 agents):** the adapter is correct on the happy path
+    and the build is clean (Apache-2.0, gates pass), but is NOT ready to front real
+    servers — 3 code blockers (error→status+JSON contract; `Req` lacks headers →
+    UtxoRPC proto negotiation; unbounded `maxPayloadSize`/limits), shutdown-grace +
+    #4-ordering, h2c-only (no TLS), multi-value-query parity, observability, the
+    unbuilt `--legacy-http` flag, the Helidon dep leaking to downstream modules, and a
+    thin test suite. Tracked as todos.
 - **Step 4 — scale-out.** RocksDB `OpenAsSecondary` + periodic
   `TryCatchUpWithPrimary` → N read-only replica processes over the same on-disk
   DB behind an LB; or replicate the read-only LSM base + ship the small volatile
