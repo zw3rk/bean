@@ -33,6 +33,10 @@ CURL_CONNECT_TIMEOUT="${CURL_CONNECT_TIMEOUT:-2}"
 CURL_TIMEOUT="${CURL_TIMEOUT:-10}"
 DISCOVERY_CURL_TIMEOUT="${DISCOVERY_CURL_TIMEOUT:-60}"
 SUMMARIZE_ONLY="${SUMMARIZE_ONLY:-0}"
+ROUTE_INCLUDE_REGEX="${ROUTE_INCLUDE_REGEX:-}"
+ROUTE_EXCLUDE_REGEX="${ROUTE_EXCLUDE_REGEX:-}"
+CATEGORY_INCLUDE_REGEX="${CATEGORY_INCLUDE_REGEX:-}"
+CATEGORY_EXCLUDE_REGEX="${CATEGORY_EXCLUDE_REGEX:-}"
 
 LSM_KUPO_PORT="${LSM_KUPO_PORT:-1642}"
 LSM_OGMIOS_PORT="${LSM_OGMIOS_PORT:-1637}"
@@ -353,8 +357,16 @@ route_url() {
 }
 
 route_stream() {
-  awk -F'\t' -v OFS='\t' '
+  awk -F'\t' -v OFS='\t' \
+    -v route_include="$ROUTE_INCLUDE_REGEX" \
+    -v route_exclude="$ROUTE_EXCLUDE_REGEX" \
+    -v category_include="$CATEGORY_INCLUDE_REGEX" \
+    -v category_exclude="$CATEGORY_EXCLUDE_REGEX" '
     NR == 1 {next}
+    route_include != "" && $1 !~ route_include {next}
+    route_exclude != "" && $1 ~ route_exclude {next}
+    category_include != "" && $2 !~ category_include {next}
+    category_exclude != "" && $2 ~ category_exclude {next}
     {
       priority = 50
       if ($2 == "fast") priority = 10
@@ -578,6 +590,10 @@ EOF
   printf 'slow_ms=%s\n' "$SLOW_MS"
   printf 'curl_timeout=%s\n' "$CURL_TIMEOUT"
   printf 'discovery_curl_timeout=%s\n' "$DISCOVERY_CURL_TIMEOUT"
+  printf 'route_include_regex=%s\n' "$ROUTE_INCLUDE_REGEX"
+  printf 'route_exclude_regex=%s\n' "$ROUTE_EXCLUDE_REGEX"
+  printf 'category_include_regex=%s\n' "$CATEGORY_INCLUDE_REGEX"
+  printf 'category_exclude_regex=%s\n' "$CATEGORY_EXCLUDE_REGEX"
   printf 'immutabledb=%s\n' "$IMMUTABLEDB"
   printf 'lsm_dir=%s\n' "$LSM_DIR"
   printf 'rocksdb_dir=%s\n' "$ROCKSDB_DIR"
