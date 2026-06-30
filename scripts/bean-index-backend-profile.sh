@@ -85,7 +85,7 @@ CURL_CONNECT_TIMEOUT="${CURL_CONNECT_TIMEOUT:-3}"
 CURL_TIMEOUT="${CURL_TIMEOUT:-30}"
 WARMUP_SECONDS="${WARMUP_SECONDS:-60}"
 LOAD_DURATION="${LOAD_DURATION:-120}"
-LOAD_CONCURRENCY_LEVELS="${LOAD_CONCURRENCY_LEVELS:-1 8 32}"
+LOAD_CONCURRENCY_LEVELS="${LOAD_CONCURRENCY_LEVELS:-1 4 8 16 32}"
 PROFILE_ORDER="${PROFILE_ORDER:-lsm rocksdb rocksdb lsm}"
 MATCHES_PATH="${MATCHES_PATH:-}"
 LOAD_MAX_REQUESTS_PER_WORKER="${LOAD_MAX_REQUESTS_PER_WORKER:-0}"
@@ -121,7 +121,7 @@ Important environment:
   MATCHES_PATH         Optional bounded /matches path. Empty by default; full /matches is not loaded.
   LOAD_DURATION        Seconds per concurrency profile. Default: 120.
   LOAD_CONCURRENCY_LEVELS
-                       Space-separated concurrency levels. Default: "1 8 32".
+                       Space-separated concurrency levels. Default: "1 4 8 16 32".
   PROFILE_ORDER        Reopen order. Default: "lsm rocksdb rocksdb lsm".
   SKIP_BUILD=1         Reuse an existing BEAN_INDEX_BIN.
   SKIP_COLD=1          Skip cold construction passes.
@@ -1220,16 +1220,69 @@ cpu_avg() {
   fi
 }
 
+log_ms_after() {
+  local file="$1" marker="$2"
+  [ -f "$file" ] || return 0
+  awk -v marker="$marker" '
+    index($0, marker) {
+      s = substr($0, index($0, marker) + length(marker))
+      if (match(s, /^[0-9.]+/)) value = substr(s, RSTART, RLENGTH)
+    }
+    END {print value}
+  ' "$file"
+}
+
+log_ms_key() {
+  local file="$1" key="$2"
+  [ -f "$file" ] || return 0
+  awk -v key="$key" '
+    index($0, key "=") {
+      s = $0
+      sub(".*" key "=", "", s)
+      if (match(s, /^[0-9.]+ms/)) value = substr(s, RSTART, RLENGTH - 2)
+    }
+    END {print value}
+  ' "$file"
+}
+
+log_rebuilt_key() {
+  local file="$1" key="$2"
+  [ -f "$file" ] || return 0
+  awk -v key="$key" '
+    index($0, key "=") {
+      s = $0
+      sub(".*" key "=[0-9.]+ms\\(rebuilt=", "", s)
+      sub("\\).*", "", s)
+      value = s
+    }
+    END {print value}
+  ' "$file"
+}
+
 append_startup_summary() {
-  local label="$1" backend="$2" props="$OUT_DIR/runtime/$1/$1.properties" out="$OUT_DIR/runtime/startup-summary.tsv"
+  local label="$1" backend="$2" props="$OUT_DIR/runtime/$1/$1.properties" log_file="$OUT_DIR/runtime/$1/$1.log" out="$OUT_DIR/runtime/startup-summary.tsv"
   if [ ! -f "$out" ]; then
-    printf 'label\tbackend\tphase\thealth_seconds\tbackfill_seconds\tdisk_bytes\tdisk_human\n' >"$out"
+    printf 'label\tbackend\tphase\thealth_seconds\tbackfill_seconds\tbackend_open_ms\tprojection_assembly_ms\tapi_ready_ms\tstartup_total_ms\trocksdb_open_ms\trocksdb_metadata_ms\trocksdb_match_count_ms\trocksdb_supply_projection_ms\trocksdb_supply_rebuilt\trocksdb_holder_projection_ms\trocksdb_holder_rebuilt\trocksdb_leaderboard_warm_ms\trocksdb_total_open_ms\trocksdb_projection_load_ms\tdisk_bytes\tdisk_human\n' >"$out"
   fi
   local disk_path
   [ "$backend" = "lsm" ] && disk_path="$LSM_DIR" || disk_path="$ROCKSDB_DIR"
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
     "$label" "$backend" "$(prop_value "$props" phase)" \
     "$(prop_value "$props" health_seconds)" "$(prop_value "$props" backfill_seconds)" \
+    "$(log_ms_after "$log_file" 'backend open complete in ')" \
+    "$(log_ms_after "$log_file" 'runtime projection assembly complete in ')" \
+    "$(log_ms_after "$log_file" 'API serving ready in ')" \
+    "$(log_ms_after "$log_file" 'startup total ')" \
+    "$(log_ms_key "$log_file" rocksdbOpen)" \
+    "$(log_ms_key "$log_file" metadata)" \
+    "$(log_ms_key "$log_file" matchCount)" \
+    "$(log_ms_key "$log_file" supplyProjection)" \
+    "$(log_rebuilt_key "$log_file" supplyProjection)" \
+    "$(log_ms_key "$log_file" holderProjection)" \
+    "$(log_rebuilt_key "$log_file" holderProjection)" \
+    "$(log_ms_key "$log_file" leaderboardWarm)" \
+    "$(log_ms_key "$log_file" total)" \
+    "$(log_ms_after "$log_file" 'RocksDB projection load: ')" \
     "$(du_bytes "$disk_path")" "$(du_human "$disk_path")" >>"$out"
 }
 
@@ -1365,7 +1418,7 @@ write_report() {
     printf '\n## Route Parity\n\n'
     tsv_to_md "$OUT_DIR/parity/parity-summary.tsv" 80
     printf '\n## Load Latency\n\n'
-    tsv_to_md "$OUT_DIR/load/load-summary.tsv" 120
+    tsv_to_md "$OUT_DIR/load/load-summary.tsv" 240
     printf '\n## Resources\n\n'
     tsv_to_md "$OUT_DIR/runtime/resource-summary.tsv" 40
     printf '\n## Disk Footprint\n\n'
