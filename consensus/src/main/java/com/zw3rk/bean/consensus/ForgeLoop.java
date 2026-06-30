@@ -27,6 +27,10 @@ import com.zw3rk.bean.ledger.conway.RawTx;
 import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
+import java.math.BigDecimal;
+import java.math.BigInteger;
+import java.math.RoundingMode;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
 
@@ -105,6 +109,18 @@ public final class ForgeLoop {
   // consensus takes no upward dependency on the node-app spinner. See event-driven-forge-veto.md.
   private volatile java.util.function.LongPredicate forgeableAtSlot = s -> true;
 
+  // Per-slot forge-decision logging (diagnostics) — gated, default off. With
+  // -Dbean.forge.log.decisions=true, forgeSlot logs the leadership verdict (σ + leader fraction +
+  // led?) on EVERY slot — verbose, for chasing a producer that never forges (σ ≤ 0 ⇒ isLeader
+  // short-circuits false, the preprod no-forge suspect) or whose live σ disagrees with the
+  // leadership schedule. The LED-but-skipped reasons (KES / forgeable-gate / tip-moved) and the
+  // tip-gap on a forged slot are logged unconditionally — they fire only on led slots (rare), and
+  // the tip-gap surfaces forge-on-stale-tip orphans (a large gap ⇒ we forged on a stale tip).
+  private static final boolean LOG_DECISIONS = Boolean.getBoolean("bean.forge.log.decisions");
+
+  /** Short pool-id label (Blake2b-224(issuerColdVkey) hex prefix) for the forge-decision logs. */
+  private final String poolLabel;
+
   /**
    * @param initialKesKey the hot KES key at its first period (internal period 0, i.e. absolute
    *     {@code opcert.kesPeriod()}), as freshly generated for {@code opcert}.
@@ -159,6 +175,12 @@ public final class ForgeLoop {
     this.protocolMinor = protocolMinor;
     this.kesKey = initialKesKey;
     this.kesKeyPeriod = 0;
+    this.poolLabel = poolLabel(issuerColdVkey);
+  }
+
+  /** The pool-id label used in forge-decision logs: the first 8 hex of Blake2b-224(issuerColdVkey). */
+  static String poolLabel(byte[] issuerColdVkey) {
+    return HexFormat.of().formatHex(Blake2b.hash224(issuerColdVkey)).substring(0, 8);
   }
 
   /** The ChainDB this loop forges onto. */
@@ -194,7 +216,16 @@ public final class ForgeLoop {
     long t0 = System.nanoTime(); // forge-stage telemetry: split slot→bytes into vrf/kes/enc/append
     // 1. Leadership: evaluate the slot VRF and test the leader value against the stake threshold.
     BlockForge.VrfCert cert = BlockForge.evaluateVrf(slot, epochNonce, vrf.secretKey());
-    if (!BlockForge.isLeader(cert, sigma, activeSlotCoeff)) {
+    boolean led = BlockForge.isLeader(cert, sigma, activeSlotCoeff);
+    if (LOG_DECISIONS) {
+      // Verbose, every slot (gated): the live σ + VRF draw + verdict. σ=0 ⇒ never leads (preprod
+      // no-forge suspect); a led=false at a scheduled leader slot ⇒ live σ/η disagrees with the
+      // schedule emitter.
+      System.out.printf(
+          "🎲 [forge] pool=%s slot=%d σ=%s leaderFrac=%.4f led=%b%n",
+          poolLabel, slot, sigmaStr(sigma), leaderFraction(cert.output()), led);
+    }
+    if (!led) {
       return Optional.empty();
     }
     long tVrf = System.nanoTime();
@@ -207,6 +238,9 @@ public final class ForgeLoop {
     long blockKesPeriod = Math.floorDiv(slot, slotsPerKesPeriod);
     long keyPeriod = blockKesPeriod - opcert.kesPeriod();
     if (keyPeriod < kesKeyPeriod || keyPeriod >= maxKesEvolutions) {
+      System.out.printf(
+          "⏭️  [forge] pool=%s slot=%d LED but skipped: KES keyPeriod=%d outside [%d,%d)%n",
+          poolLabel, slot, keyPeriod, kesKeyPeriod, maxKesEvolutions);
       return Optional.empty();
     }
     evolveTo((int) keyPeriod);
@@ -222,6 +256,9 @@ public final class ForgeLoop {
     // read
     //     below, so the (possibly fresher) tip is the one we build on. Default always-true.
     if (!forgeableAtSlot.test(slot)) {
+      System.out.printf(
+          "⏭️  [forge] pool=%s slot=%d LED but skipped: forgeable gate (stale tip / veto)%n",
+          poolLabel, slot);
       return Optional.empty();
     }
 
@@ -230,6 +267,11 @@ public final class ForgeLoop {
     Optional<StoredBlock> tip = chainDb.tip();
     long blockNo = tip.map(b -> b.blockNo() + 1).orElse(0L);
     byte[] parentHash = tip.map(StoredBlock::hash).orElse(null);
+    // Tip-gap: slots between our adopted tip and this (led) slot. A large gap ⇒ we are forging on a
+    // stale tip (our chainDb trails the canonical chain) ⇒ the block is born on a losing fork and is
+    // reorged away — the forge-on-stale-tip orphan. Logged on every forge below.
+    long tipSlot = tip.map(StoredBlock::slotNo).orElse(-1L);
+    long tipGap = tipSlot < 0 ? slot : slot - tipSlot;
 
     // 4. Body from the supplied transactions (empty list ⇒ empty block); BlockForge.body assembles
     //    the four parallel segments byte-exactly from each tx's preserved raw CBOR.
@@ -285,6 +327,8 @@ public final class ForgeLoop {
     byte[] chainDbPrev = parentHash != null ? parentHash : new byte[32];
     if (!chainDb.addBlock(
         new ChainDb.Block(blockNo, slot, hash, chainDbPrev, ns8Header, cardanoBlock))) {
+      System.out.printf(
+          "⏭️  [forge] pool=%s slot=%d LED+built but tip moved under us%n", poolLabel, slot);
       return Optional.empty(); // the tip moved under us
     }
     // Forge-stage telemetry (perf D9): attribute the slot→bytes time so a slow forge is
@@ -296,13 +340,37 @@ public final class ForgeLoop {
     lastStageTiming =
         new StageTiming(tVrf - t0, tSign - tVrf, tEnc - tSign, tAppend - tEnc); // side-channel
     System.out.printf(
-        "⚒️  forge slot %d stages: vrf=%.1f kes=%.1f enc=%.1f append=%.1f ms%n",
+        "⚒️  forge pool=%s slot=%d (tip slot %d, gap %d slots) stages: vrf=%.1f kes=%.1f enc=%.1f"
+            + " append=%.1f ms%n",
+        poolLabel,
         slot,
+        tipSlot,
+        tipGap,
         (tVrf - t0) / 1e6,
         (tSign - tVrf) / 1e6,
         (tEnc - tSign) / 1e6,
         (tAppend - tEnc) / 1e6);
     return Optional.of(new Forged(blockNo, slot, hash, header, block, cert.output(), parentHash));
+  }
+
+  /** σ formatted as a fixed-scale decimal for the forge-decision logs (0 if denominator is 0). */
+  private static String sigmaStr(Ratio sigma) {
+    if (sigma.denominator().signum() == 0) {
+      return "0";
+    }
+    return new BigDecimal(sigma.numerator())
+        .divide(new BigDecimal(sigma.denominator()), 8, RoundingMode.HALF_UP)
+        .toPlainString();
+  }
+
+  /**
+   * The VRF leader draw as a fraction {@code leaderValue / 2^256 ∈ [0,1)} — the value compared
+   * against the φ(σ) threshold. Lower ⇒ more likely to lead. For logs only (double is lossy; the
+   * real verdict is {@link LeaderElection#isLeader} in exact fixed-point).
+   */
+  private static double leaderFraction(byte[] vrfOutput) {
+    return LeaderElection.leaderValue(vrfOutput).doubleValue()
+        / LeaderElection.CERT_NAT_MAX.doubleValue();
   }
 
   /** Evolve the KES key forward to {@code targetPeriod} (no-op if already there). */

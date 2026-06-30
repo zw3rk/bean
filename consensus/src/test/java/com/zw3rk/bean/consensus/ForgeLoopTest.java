@@ -24,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.crypto.OperationalCert;
 import com.zw3rk.bean.crypto.Sum6Kes;
@@ -37,6 +38,7 @@ import java.io.IOException;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.nio.file.Path;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
@@ -50,6 +52,30 @@ import org.junit.jupiter.api.io.TempDir;
  * the pool does not lead; a slot outside the operational cert's KES window).
  */
 final class ForgeLoopTest {
+
+  /**
+   * The forge-decision log label must be the Blake2b-224 <em>pool id</em> prefix (what the
+   * leadership schedule and σ-watch print), not the raw 64-hex cold vkey that the metrics CSV uses —
+   * otherwise a diagnostic line cannot be matched back to a scheduled leader slot.
+   */
+  @Test
+  void poolLabelIsBlake2b224PoolIdPrefix() {
+    byte[] coldVkey = new byte[32];
+    for (int i = 0; i < coldVkey.length; i++) {
+      coldVkey[i] = (byte) (i * 7 + 1);
+    }
+    String label = ForgeLoop.poolLabel(coldVkey);
+    assertEquals(
+        HexFormat.of().formatHex(Blake2b.hash224(coldVkey)).substring(0, 8),
+        label,
+        "label is the 8-hex prefix of the Blake2b-224 pool id");
+    assertFalse(
+        HexFormat.of().formatHex(coldVkey).startsWith(label),
+        "label must NOT be the raw cold-vkey hex prefix");
+    byte[] other = coldVkey.clone();
+    other[0] ^= 0xFF;
+    assertFalse(label.equals(ForgeLoop.poolLabel(other)), "distinct cold vkeys ⇒ distinct labels");
+  }
 
   private static final long SLOTS_PER_KES_PERIOD = 129_600; // Preview
 
