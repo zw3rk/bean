@@ -292,7 +292,7 @@ caption_base <- sprintf(
 # Build a tidy verdict, computed from the data so it never drifts from the chart.
 verdict_lines <- c(
   if (nrow(realtime) > 0)
-    sprintf("VERDICT  -  On real-time reads the two backends are statistically tied; they diverge only on heavy aggregation routes, where LSM degrades more gracefully.")
+    sprintf("VERDICT  -  On real-time reads the two backends are statistically tied; they diverge only on heavy aggregation routes, where RocksDB is materially faster in this run.")
   else
     sprintf("VERDICT  -  This filtered run contains only heavy routes; use it as targeted evidence for timeout/leaderboard behavior, not broad read latency."),
   "",
@@ -354,7 +354,7 @@ text_panel <- function(title, lines, title_size = 17, text_size = 3.4, mono = FA
 
 # Headline: distribution of every real-time read sample, by category, both
 # backends, log-y so the ~1 ms cluster is fully resolved against the 10 ms target.
-headline_box <- function() {
+headline_box <- function(compact = FALSE) {
   df <- measured %>% filter(route_id %in% realtime_routes)
   if (nrow(df) == 0) {
     return(text_panel(
@@ -363,6 +363,18 @@ headline_box <- function() {
         "The remaining pages focus on heavy-route behavior."),
       text_size = 4
     ))
+  }
+  plot_title <- if (compact) {
+    "Real-time reads by category"
+  } else {
+    "Real-time reads: every route is ~1 ms on both backends"
+  }
+  plot_subtitle <- if (compact) {
+    sprintf("%d route(s), %d samples/backend. Dashed line = %.0f ms target.",
+            realtime_count, ifelse(is.na(sample_count), 10, sample_count), slow_ms)
+  } else {
+    sprintf("All %d real-time routes, %d samples each per backend; log scale. Medians sit ~10x and the slowest sample ~6x under the %.0f ms target.",
+            realtime_count, ifelse(is.na(sample_count), 10, sample_count), slow_ms)
   }
   ggplot(df, aes(x = category, y = elapsed_ms, fill = backend)) +
     geom_boxplot(width = 0.62, outlier.size = 0.5, outlier.alpha = 0.35,
@@ -375,12 +387,12 @@ headline_box <- function() {
                   breaks = c(0.5, 1, 2, 5, 10),
                   expand = expansion(mult = c(0.04, 0.12))) +
     labs(
-      title = "Real-time reads: every route is ~1 ms on both backends",
-      subtitle = sprintf("All %d real-time routes, %d samples each per backend; log scale. Medians sit ~10x and the slowest sample ~6x under the %.0f ms target.",
-                         realtime_count, ifelse(is.na(sample_count), 10, sample_count), slow_ms),
-      x = NULL, y = "latency (log scale)"
+      title = plot_title,
+      subtitle = plot_subtitle,
+      x = NULL, y = "latency (log scale)",
+      caption = if (compact) NULL else caption_base
     ) +
-    theme_report(12) +
+    theme_report(if (compact) 10 else 12) +
     theme(axis.text.x = element_text(angle = 12, hjust = 0.6))
 }
 
@@ -474,30 +486,45 @@ ecdf_plot <- function() {
 }
 
 # Page 5: the heavy routes - log scale, censoring made explicit.
-heavy_plot <- function() {
+heavy_plot <- function(compact = FALSE) {
   if (nrow(heavy) == 0) {
     return(text_panel("Heavy routes", "No route exceeded the latency target. Nothing to show here.", text_size = 4))
   }
-  ord <- heavy %>% arrange(worst_max)
+  ord <- heavy %>%
+    arrange(worst_max) %>%
+    mutate(plot_label = if (compact) clip_text(route_id, 46) else route_label)
   long <- stats %>%
     filter(route_id %in% heavy_routes) %>%
+    left_join(ord %>% select(route_id, plot_label), by = "route_id") %>%
     mutate(
-      route_label = factor(route_label, levels = ord$route_label),
+      plot_label = factor(plot_label, levels = ord$plot_label),
       # Censored backends are drawn at the timeout wall with a distinct marker.
       status_grp = ifelse(timeouts >= samples, "timed out (>= wall, censored)",
                    ifelse(timeouts > 0, "partial timeout", "completed")),
       x = pmin(p50_ms, curl_timeout_ms)
     )
-  seg <- ord %>% mutate(route_label = factor(route_label, levels = ord$route_label))
+  seg <- ord %>% mutate(plot_label = factor(plot_label, levels = ord$plot_label))
+  plot_title <- if (compact) {
+    "Heavy routes and backend divergence"
+  } else {
+    "Heavy routes: seconds-level, and where the backends diverge"
+  }
+  plot_subtitle <- if (compact) {
+    sprintf("Median latency; dashed = %.0f ms target, dotted = %.0f s timeout.",
+            slow_ms, curl_timeout_ms / 1000)
+  } else {
+    sprintf("Median per backend, log axis. Dashed = %.0f ms target, dotted = %.0f s timeout wall. x = censored at the wall (a lower bound). This is the only regime with a real difference.",
+            slow_ms, curl_timeout_ms / 1000)
+  }
   ggplot() +
     # Discrete-axis note: the route_label (factor) layers below must train the y
     # scale first, so we keep the wall label in the subtitle rather than annotate
     # with a numeric y (which would force a continuous y scale and clash).
     geom_segment(data = seg,
-                 aes(y = route_label, yend = route_label,
+                 aes(y = plot_label, yend = plot_label,
                      x = pmin(p50_ms_LSM, curl_timeout_ms), xend = pmin(p50_ms_RocksDB, curl_timeout_ms)),
                  colour = "grey70", linewidth = 0.8) +
-    geom_point(data = long, aes(y = route_label, x = x, colour = backend, shape = status_grp), size = 3) +
+    geom_point(data = long, aes(y = plot_label, x = x, colour = backend, shape = status_grp), size = if (compact) 2.6 else 3) +
     geom_vline(xintercept = slow_ms, linetype = "dashed", colour = "grey45") +
     geom_vline(xintercept = curl_timeout_ms, linetype = "dotted", colour = "grey25") +
     scale_colour_manual(values = backend_cols, name = NULL) +
@@ -507,14 +534,13 @@ heavy_plot <- function() {
                   labels = function(v) ifelse(v >= 1000, sprintf("%g s", v / 1000), sprintf("%g ms", v)),
                   expand = expansion(mult = c(0.05, 0.10))) +
     labs(
-      title = "Heavy routes: seconds-level, and where the backends diverge",
-      subtitle = sprintf("Median per backend, log axis. Dashed = %.0f ms target, dotted = %.0f s timeout wall. x = censored at the wall (a lower bound). This is the only regime with a real difference.",
-                         slow_ms, curl_timeout_ms / 1000),
+      title = plot_title,
+      subtitle = plot_subtitle,
       x = "median latency (log scale)", y = NULL,
-      caption = paste(caption_base, "route suffix _N = the requested limit=N", sep = "  -  ")
+      caption = if (compact) NULL else paste(caption_base, "route suffix _N = the requested limit=N", sep = "  -  ")
     ) +
-    theme_report(11) +
-    theme(axis.text.y = element_text(size = 7.4),
+    theme_report(if (compact) 10 else 11) +
+    theme(axis.text.y = element_text(size = if (compact) 7.0 else 7.4),
           panel.grid.major.y = element_blank())
 }
 
@@ -589,11 +615,34 @@ detail_page <- function() {
   text_panel("Methodology + heavy-route detail", lines, title_size = 16, text_size = 2.55, mono = TRUE)
 }
 
-# Page 1 composite: verdict over headline distribution.
+# Page 1 composite: graph-first overview. Keep the first page visual so PDF
+# previews and reviewer screenshots show the profile evidence immediately.
 page1 <- function() {
-  v <- text_panel("bean-index storage backend profile  -  LSM vs RocksDB", verdict_lines,
-                  title_size = 18, text_size = 3.05)
-  (v / headline_box()) + plot_layout(heights = c(0.85, 1))
+  subtitle <- sprintf(
+    "run %s - %d real-time route(s), %d heavy route(s) - %.0f ms target",
+    run_id, realtime_count, heavy_count, slow_ms
+  )
+  overview <- if (realtime_count == 0) {
+    heavy_plot(compact = TRUE)
+  } else {
+    (headline_box(compact = TRUE) / heavy_plot(compact = TRUE)) +
+      plot_layout(heights = c(0.95, 1.05))
+  }
+  overview +
+    plot_annotation(
+      title = "bean-index query profile - LSM vs RocksDB",
+      subtitle = subtitle
+    ) &
+    theme(
+      plot.title = element_text(face = "bold", size = 20),
+      plot.subtitle = element_text(colour = "grey25", size = 11),
+      plot.caption = element_text(colour = "grey45", size = 8, hjust = 0)
+    )
+}
+
+summary_page <- function() {
+  text_panel("Executive summary - LSM vs RocksDB", verdict_lines,
+             title_size = 18, text_size = 3.2)
 }
 
 # ---------------------------------------------------------------------------
@@ -606,6 +655,7 @@ cat(sprintf("bean-index query profile report\nrun: %s\ndir: %s\nrealtime routes:
 pages <- c(
   list(
     page1(),
+    summary_page(),
     dumbbell_realtime(),
     ratio_plot(),
     ecdf_plot(),
