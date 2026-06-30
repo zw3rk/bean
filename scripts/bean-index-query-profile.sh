@@ -119,7 +119,7 @@ start_backend() {
   if [ "$backend" = "lsm" ]; then
     args+=("--lsm-dir=$LSM_DIR")
   else
-    args+=("--experimental-rocksdb" "--rocksdb-dir=$ROCKSDB_DIR")
+    args+=("--rocksdb-dir=$ROCKSDB_DIR")
   fi
   {
     printf 'backend=%s\n' "$backend"

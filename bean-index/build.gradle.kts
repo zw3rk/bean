@@ -33,14 +33,13 @@ val beanIndexNativeAccessArg = "--enable-native-access=ALL-UNNAMED"
 
 // Deployable entrypoint (`make dist-index`): the `application` plugin's `installDist` produces a
 // self-contained `bin/bean-index` + `lib/` bundle (mirrors bean-wallet). The generated launcher
-// carries `--enable-native-access` for storage/ledger mmap and RocksDB JNI in the experimental
-// backend.
+// carries `--enable-native-access` for storage/ledger mmap and RocksDB JNI in the RocksDB backend.
 application {
     mainClass.set("com.zw3rk.bean.index.BeanIndexMain")
     applicationDefaultJvmArgs = listOf(beanIndexNativeAccessArg)
 }
 
-// bean-index backs indexes with storage mmap and the experimental RocksDB backend's JNI library.
+// bean-index backs indexes with storage mmap and the RocksDB backend's JNI library.
 // Grant native access on test/exec JVMs under ADR-0008's module allow-list; bean-index is registered
 // in scripts/check-native-access.sh.
 tasks.withType<Test>().configureEach {

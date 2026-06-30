@@ -53,6 +53,7 @@ read -r LSM_KUPO LSM_OGMIOS LSM_WS LSM_UTXORPC LSM_RICH \
   ROCKS_KUPO ROCKS_OGMIOS ROCKS_WS ROCKS_UTXORPC ROCKS_RICH < <(pick_ports)
 
 lsm="$TMP/lsm"
+rocksdb="$TMP/rocksdb"
 immutable="$TMP/immutable"
 mkdir -p "$lsm/projections" "$immutable"
 printf 'projection-state\n' >"$lsm/projections/handle.cbor"
@@ -90,20 +91,13 @@ mkdir -p "${FAKE_CAPTURE_DIR:-/tmp}"
 } >>"${FAKE_CAPTURE_DIR:-/tmp}/invocations.log"
 
 backend=""
-experimental=0
 build=0
 for arg in "$@"; do
   case "$arg" in
     --backend=*) backend="${arg#--backend=}" ;;
-    --experimental-rocksdb) experimental=1 ;;
     --build) build=1 ;;
   esac
 done
-
-if [ "$backend" = "rocksdb" ] && [ "$experimental" -ne 1 ]; then
-  echo "--backend=rocksdb requires --experimental-rocksdb until production soak is complete" >&2
-  exit 37
-fi
 
 if [ "$build" -eq 1 ]; then
   echo "[bean-index] LSM build complete; tip=Optional[IndexPoint[slot=42, hash=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]]"
@@ -227,7 +221,7 @@ common_env=(
   FAKE_CAPTURE_DIR="$capture"
   LSM_DIR="$lsm"
   IMMUTABLEDB="$immutable"
-  ROCKSDB_DIR="$TMP/rocksdb"
+  ROCKSDB_DIR="$rocksdb"
   SKIP_BUILD=1
   LOAD_DURATION=1
   WARMUP_SECONDS=0
@@ -256,7 +250,7 @@ env "${common_env[@]}" OUT_DIR="$plan_out" REPORT_FILE="$plan_out/report.md" \
 
 grep -F -- "--backend=lsm" "$plan_out/runtime/planned-lsm.command" >/dev/null
 grep -F -- "--backend=rocksdb" "$plan_out/runtime/planned-rocksdb.command" >/dev/null
-grep -F -- "--experimental-rocksdb" "$plan_out/runtime/planned-rocksdb.command" >/dev/null
+grep -F -- "--rocksdb-dir=$rocksdb" "$plan_out/runtime/planned-rocksdb.command" >/dev/null
 grep -F -- "--bind-host=127.0.0.1" "$plan_out/runtime/planned-lsm.command" >/dev/null
 grep -F -- "-XX:NativeMemoryTracking=summary" "$plan_out/runtime/planned-lsm.command" >/dev/null
 grep -F -- "-XX:StartFlightRecording=" "$plan_out/runtime/planned-rocksdb.command" >/dev/null
@@ -279,7 +273,7 @@ env "${common_env[@]}" OUT_DIR="$profile_out" REPORT_FILE="$profile_out/report.m
 [ -s "$profile_out/parity/parity-summary.tsv" ] || { echo "missing parity summary" >&2; exit 1; }
 [ -s "$profile_out/load/load-summary.tsv" ] || { echo "missing load summary" >&2; exit 1; }
 
-grep -F -- "--experimental-rocksdb" \
+grep -F -- "--rocksdb-dir=$rocksdb" \
   "$profile_out/runtime/serve-02-rocksdb/serve-02-rocksdb.command" >/dev/null
 grep -F -- "-XX:NativeMemoryTracking=summary" "$capture/invocations.log" >/dev/null
 grep -F 'kupo-health' "$profile_out/load/load-summary.tsv" >/dev/null

@@ -25,7 +25,7 @@ Completed since this remaining-work plan was created:
 
 - LSM projection snapshots and manifest validation are implemented.
 - Shared `BlockProjector` mutation extraction is implemented.
-- Experimental RocksDB backend is implemented behind `--experimental-rocksdb`.
+- RocksDB backend is implemented as a production-supported selectable backend.
 - The external deployment module in `/Users/angerman/Projects/zw3rk/infra` defaults services to LSM,
   retains snapshot rollback, adds generated-command checks, and adds operator-started LSM generation
   build services.
@@ -146,8 +146,8 @@ backend differences remain storage-only.
 
 **Goal:** Add RocksDB as a backend-only storage implementation without changing runtime assembly.
 
-**Status:** Complete as an experimental backend on this branch. It remains gated by
-`--experimental-rocksdb` until production soak and packaging validation are complete.
+**Status:** Complete as a production-supported selectable backend on this branch. It is not the
+global default; staged rollout and projection-persistence sign-off still live in deployment policy.
 
 **Prerequisites:**
 
@@ -183,7 +183,7 @@ backend differences remain storage-only.
    - Fail closed below retained rollback window.
 5. Add `RocksDbBackendFactory` CLI:
    - `--backend=rocksdb --rocksdb-dir=<dir>`
-   - require `--experimental-rocksdb` until production soak is complete.
+   - no experimental gate; missing `--rocksdb-dir` still fails closed.
 6. Add operational docs and distribution packaging updates.
 
 **Tests:**

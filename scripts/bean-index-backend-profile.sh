@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Compare bean-index LSM and experimental RocksDB backends on the same settled chain store.
+# Compare bean-index LSM and RocksDB backends on the same settled chain store.
 #
 # Safe defaults:
 # - report artifacts stay under lode/reports
@@ -525,7 +525,7 @@ build_index_args() {
     split_extra_args "$LSM_EXTRA_ARGS"
     INDEX_ARGS+=("${EXTRA_WORDS[@]}")
   else
-    INDEX_ARGS+=("--experimental-rocksdb" "--rocksdb-dir=$rocksdb_dir")
+    INDEX_ARGS+=("--rocksdb-dir=$rocksdb_dir")
     split_extra_args "$ROCKSDB_EXTRA_ARGS"
     INDEX_ARGS+=("${EXTRA_WORDS[@]}")
   fi
@@ -1240,21 +1240,6 @@ run_open_preflight() {
   label="preflight-rocksdb-empty-open"
   start_backend_runtime "$label" rocksdb preflight-open-empty 0 "$LSM_DIR" "$OUT_DIR/preflight/empty-rocksdb"
   stop_runtime "$label"
-  build_index_args rocksdb 0 "$LSM_DIR" "$OUT_DIR/preflight/rocksdb-without-flag"
-  local filtered=() arg
-  for arg in "${INDEX_ARGS[@]}"; do
-    [ "$arg" = "--experimental-rocksdb" ] && continue
-    filtered+=("$arg")
-  done
-  INDEX_ARGS=("${filtered[@]}")
-  build_runtime_command
-  set +e
-  "${RUNTIME_CMD[@]}" >"$OUT_DIR/preflight/rocksdb-without-experimental.log" 2>&1
-  local rc="$?"
-  set -e
-  if [ "$rc" -eq 0 ]; then
-    die "RocksDB opened without --experimental-rocksdb"
-  fi
 }
 
 run_profile() {
@@ -1347,7 +1332,7 @@ write_report() {
       printf 'RocksDB reopen evidence shows `projections=empty/degraded`; DEX, handle, and ledger projection route parity after reopen is a readiness gap, not a fair performance verdict.\n\n'
     fi
     printf '## Recommendation\n\n'
-    printf 'Keep RocksDB behind `--experimental-rocksdb` until this report has passing parity, acceptable reopen/load resource deltas, and projection persistence is implemented or explicitly scoped out for production.\n'
+    printf 'Use RocksDB as a production-supported backend when `--rocksdb-dir` points at the intended persistent store; keep staged rollout controls in deployment config until parity and projection-persistence gates are explicitly signed off.\n'
   } >"$REPORT_FILE"
   {
     printf 'report_file=%s\n' "$REPORT_FILE"

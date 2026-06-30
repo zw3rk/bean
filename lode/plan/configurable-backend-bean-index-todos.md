@@ -142,7 +142,7 @@ Backend shape and CLI gate:
 - [x] Add `RocksDbIndex implements LiveIndex`.
 - [x] Add `RocksDbBackendFactory implements BackendFactory`.
 - [x] Add CLI selection for `--backend=rocksdb --rocksdb-dir=<dir>`.
-- [x] Require `--experimental-rocksdb` until production soak is complete.
+- [x] Remove the `--experimental-rocksdb` gate; require `--rocksdb-dir=<dir>`.
 
 Physical schema:
 
@@ -176,7 +176,7 @@ Tests and docs:
 - [x] Add query surface parity tests against `InMemoryIndex`.
 - [x] Add rollback parity tests against `InMemoryIndex`.
 - [x] Add restart test proving RocksDB preserves tip and query state.
-- [x] Add negative test for missing `--experimental-rocksdb`.
+- [x] Add backend-selection test proving RocksDB opens without the experimental gate.
 - [x] Add negative test for rollback below RocksDB retained window.
 - [x] Update operational docs for RocksDB backend.
 - [x] Update distribution packaging if RocksDB native libraries are bundled.

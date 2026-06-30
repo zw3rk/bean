@@ -20,13 +20,7 @@ import com.zw3rk.bean.index.RocksDbIndex;
 import java.nio.file.Path;
 import java.util.Map;
 
-/**
- * Factory for the experimental RocksDB backend.
- *
- * <p>The storage SPI is now shared by snapshot/LSM, so the RocksDB backend can land behind the same
- * runtime path. Until the soak gates in {@code lode/plan/configurable-backend-rocksdb-follow-on.md}
- * are complete, selection remains behind {@code --experimental-rocksdb}.
- */
+/** Factory for the production-supported RocksDB backend. */
 public final class RocksDbBackendFactory implements BackendFactory {
 
   @Override
@@ -36,10 +30,6 @@ public final class RocksDbBackendFactory implements BackendFactory {
 
   @Override
   public IndexBackend open(Map<String, String> opts) throws Exception {
-    if (!opts.containsKey("--experimental-rocksdb")) {
-      throw new IllegalArgumentException(
-          "--backend=rocksdb requires --experimental-rocksdb until production soak is complete");
-    }
     RocksDbIndex index = RocksDbIndex.open(rocksDbDir(opts), tuning(opts));
     return new SimpleIndexBackend(
         index, null, BackendCapabilities.rocksdb(), index.tip(), ProjectionSeed.EMPTY, index);

@@ -43,44 +43,21 @@ final class BeanIndexBackendSelectionTest {
   }
 
   @Test
-  void rocksDbRequiresExperimentalFlag() {
+  void rocksDbRequiresDirectory() {
     RocksDbBackendFactory factory = new RocksDbBackendFactory();
 
     IllegalArgumentException err =
-        assertThrows(
-            IllegalArgumentException.class,
-            () -> factory.open(Map.of("--rocksdb-dir", "target/rocksdb-test")));
-
-    assertEquals(
-        "--backend=rocksdb requires --experimental-rocksdb until production soak is complete",
-        err.getMessage());
-  }
-
-  @Test
-  void rocksDbRequiresDirectoryAfterExperimentalFlag() {
-    RocksDbBackendFactory factory = new RocksDbBackendFactory();
-
-    IllegalArgumentException err =
-        assertThrows(
-            IllegalArgumentException.class,
-            () -> factory.open(Map.of("--experimental-rocksdb", "")));
+        assertThrows(IllegalArgumentException.class, () -> factory.open(Map.of()));
 
     assertEquals("--backend=rocksdb requires --rocksdb-dir=<dir>", err.getMessage());
   }
 
   @Test
-  void rocksDbOpensExperimentalBackend(@TempDir Path dir) throws Exception {
+  void rocksDbOpensBackend(@TempDir Path dir) throws Exception {
     RocksDbBackendFactory factory = new RocksDbBackendFactory();
 
     try (IndexBackend backend =
-        factory.open(
-            Map.of(
-                "--experimental-rocksdb",
-                "",
-                "--rocksdb-dir",
-                dir.toString(),
-                "--rocksdb-block-cache-mb",
-                "64"))) {
+        factory.open(Map.of("--rocksdb-dir", dir.toString(), "--rocksdb-block-cache-mb", "64"))) {
       assertEquals("rocksdb", backend.capabilities().name());
       assertEquals(true, backend.capabilities().completeHistory());
       assertEquals(0, backend.liveIndex().matchCount());
@@ -92,8 +69,7 @@ final class BeanIndexBackendSelectionTest {
   void rocksDbFactoryStartsRuntimeSurfacesOnEphemeralPorts(@TempDir Path dir) throws Exception {
     RocksDbBackendFactory factory = new RocksDbBackendFactory();
 
-    try (IndexBackend backend =
-            factory.open(Map.of("--experimental-rocksdb", "", "--rocksdb-dir", dir.toString()));
+    try (IndexBackend backend = factory.open(Map.of("--rocksdb-dir", dir.toString()));
         BeanIndexMain.Servers servers =
             BeanIndexMain.Servers.start(
                 backend.liveIndex(),

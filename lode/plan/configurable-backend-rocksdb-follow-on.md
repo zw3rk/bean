@@ -10,14 +10,16 @@ Date: 2026-06-26
 This note resolves the planning gates and records the implementation checkpoint for the RocksDB
 backend listed in
 [`configurable-backend-bean-index-todos.md`](configurable-backend-bean-index-todos.md).
-It does not change the LSM rollout scope: LSM remains the production backend, and RocksDB stays an
-experimental backend-only addition behind the storage SPI and `--experimental-rocksdb`.
+It does not change the LSM default rollout scope: LSM remains the default backend, while RocksDB is
+a production-supported selectable backend behind explicit `--backend=rocksdb --rocksdb-dir=<dir>`
+configuration.
 
 ## Decision
 
-RocksDB may be added only as an explicitly experimental `bean-index` backend:
+RocksDB may be added as an explicit `bean-index` backend:
 
-- `--backend=rocksdb --rocksdb-dir=<dir>` must also require `--experimental-rocksdb`.
+- `--backend=rocksdb --rocksdb-dir=<dir>` selects the RocksDB backend; missing `--rocksdb-dir`
+  fails closed.
 - The dependency should be module-local to `bean-index`, not a shared convention or transitive
   dependency for lower modules.
 - The first implementation should use the standard Maven artifact
@@ -30,17 +32,17 @@ RocksDB may be added only as an explicitly experimental `bean-index` backend:
 
 ## Implementation Checkpoint
 
-The first implementation landed behind the experimental gate:
+The implementation is selectable without an experimental gate:
 
 - [`RocksDbIndex`](../../bean-index/src/main/java/com/zw3rk/bean/index/RocksDbIndex.java)
   implements `LiveIndex`.
 - [`RocksDbBackendFactory`](../../bean-index/src/main/java/com/zw3rk/bean/index/backend/RocksDbBackendFactory.java)
-  opens it only when `--experimental-rocksdb` and `--rocksdb-dir=<dir>` are both present.
+  opens it when `--rocksdb-dir=<dir>` is present.
 - [`RocksDbIndexTest`](../../bean-index/src/test/java/com/zw3rk/bean/index/RocksDbIndexTest.java)
   covers query parity against `InMemoryIndex`, restart, rollback after restart, stale-row cleanup
   after reorg, corrupt metadata, tip/journal mismatch, and rollback below the retained window.
 - [`BeanIndexBackendSelectionTest`](../../bean-index/src/test/java/com/zw3rk/bean/index/BeanIndexBackendSelectionTest.java)
-  keeps the CLI selector and experimental gate covered.
+  keeps the CLI selector and required RocksDB directory covered.
 
 ## Dependency Policy
 
@@ -62,8 +64,8 @@ No GPL-only artifact should be copied or vendored into this Apache-2.0 repositor
 ## Native Access
 
 `bean-index` carries `--enable-native-access=ALL-UNNAMED` for the application launcher, test JVMs,
-and module-local `JavaExec` tasks because its LSM/off-heap path uses storage mmap and the
-experimental RocksDB backend loads `rocksdbjni`:
+and module-local `JavaExec` tasks because its LSM/off-heap path uses storage mmap and the RocksDB
+backend loads `rocksdbjni`:
 
 - [`bean-index/build.gradle.kts`](../../bean-index/build.gradle.kts)
 - [`scripts/check-native-access.sh`](../../scripts/check-native-access.sh)
@@ -175,13 +177,12 @@ if metadata and journal state disagree.
 
 ## Operational Use
 
-RocksDB is not the production rollout backend. Use it only for development, parity testing, and
-soak runs:
+RocksDB is production-supported but not the global default. Use it explicitly for staged rollout,
+parity testing, and soak runs:
 
 ```bash
 bean-index \
   --backend=rocksdb \
-  --experimental-rocksdb \
   --rocksdb-dir=/path/to/rocksdb-index \
   --immutabledb=/path/to/immutable \
   --network=preview
@@ -191,9 +192,9 @@ The database directory is persistent. Reopening the same `--rocksdb-dir` restore
 state from RocksDB metadata and column families. A rollback below the retained journal depth fails
 closed; rebuild or reopen from a newer generation if that happens.
 
-## Production-Readiness Gate
+## Default-Rollout Gate
 
-Remove `--experimental-rocksdb` only after all of these are true:
+Keep RocksDB behind explicit deployment selection until all of these are true:
 
 - Query parity against `InMemoryIndex` covers address, payment, stake, asset, policy, tx-created,
   tx-spent, metadata, datum, script, supply, first-mint, and minted-assets surfaces.
