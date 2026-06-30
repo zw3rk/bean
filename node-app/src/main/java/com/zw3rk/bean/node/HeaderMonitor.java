@@ -572,6 +572,18 @@ public final class HeaderMonitor {
     return nonces.epoch().value();
   }
 
+  /**
+   * The projected η of the epoch <em>after</em> {@link #currentEpoch()} — {@code candidate ⭒
+   * lastEpochBlock} ({@link PraosNonces#nextEpochNonce()}). Final only once the chain passes the
+   * next epoch's randomness-stabilisation window (the candidate freezes there); before that it
+   * still tracks the evolving candidate. The leadership-schedule emitter gates the next-epoch
+   * schedule on that freeze, so a not-yet-frozen value here is never published. Pairs {@link
+   * #liveEpochNonce()} for the {@link HeaderMonitorEpochNonceView}.
+   */
+  public byte[] nextEpochNonce() {
+    return nonces.nextEpochNonce().value();
+  }
+
   /** Headers whose operational-cert counter was checked against a known baseline (CONS-5). */
   public long ocertCheckedCount() {
     return ocertChecked;

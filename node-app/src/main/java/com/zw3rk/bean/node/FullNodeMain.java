@@ -1036,16 +1036,19 @@ public final class FullNodeMain {
               shelleyGenesis,
               shelleyGenesisJson);
 
-      // #117 from-genesis CertState rebuild. The from-genesis tracker (above) is seeded at GENESIS —
+      // #117 from-genesis CertState rebuild. The from-genesis tracker (above) is seeded at GENESIS
+      // —
       // epoch 0, bootstrap pool only — but the durable UTxO overlay makes the live follow RESUME
-      // FROM THE TIP, not genesis. The tracker is a follow BlockSink, so without this it would never
+      // FROM THE TIP, not genesis. The tracker is a follow BlockSink, so without this it would
+      // never
       // fold the historical pool-registration / stake-delegation certs (registered far behind the
       // tip) and every pool would read registered=false / σ=0 — a from-genesis producer could never
       // be VRF-elected. Replay the local durable chain (ChainDb, genesis→tip) through the tracker
       // now, BEFORE the follow starts, to rebuild the CertState. Fold-only (the blocks are settled/
       // trusted locally — no re-validation), CertState-only (the persisted UTxO overlay is already
       // correct and untouched), and idempotent per point (the follow's resume re-application skips
-      // what this folded). A no-op on a true cold from-genesis boot (an empty store). Guarded to the
+      // what this folded). A no-op on a true cold from-genesis boot (an empty store). Guarded to
+      // the
       // from-genesis path only — a snapshot-bootstrapped tracker is seeded near the tip already.
       if (snapshotStateBytes == null && shelleyGenesis.isPresent() && ledgerStateTracker != null) {
         FromGenesisCertStateReplay.rebuild(chainDb, ledgerStateTracker);
@@ -1704,29 +1707,66 @@ public final class FullNodeMain {
 
       // --leadership-ical: emit our pools' leadership schedule from the live state, one file per
       // epoch (leadership-<epoch>.ics beside the --ical path) — the current epoch and the next.
-      // Each epoch's η comes from liveEpochNonce (the next epoch's once past the
+      // Each epoch's η comes from the live follow (the next epoch's once past the
       // randomness-stabilisation window), and σ from the ledger tracker's self-frozen mark — so the
       // running node writes the schedules directly (no Mithril snapshot at the prior epoch needed).
-      // A virtual thread polls until both epochs' inputs are available and re-emits when the epoch
-      // advances. Needs the multi-peer η source (liveEpochNonce).
-      if (leadershipIcal != null && producerMode && liveEpochNonce != null) {
-        Optional<Instant> sysStart = networkSystemStart(target.magic());
+      // A virtual thread polls until the inputs are available and re-emits when the epoch advances.
+      //
+      // η source by follow topology (EpochNonceView) — the SAME η the producer forges with:
+      //   - multi-peer:            LiveEpochNonce (the network η published on each adoption);
+      //   - single-peer + snapshot: HeaderMonitorEpochNonceView (the monitor's per-header-folded
+      // η);
+      //   - single-peer genesis:    SeedEpochNonceView (the producer's self-maintained seed η — the
+      //                             neutral nonce — on a snapshot-less from-genesis devnet, e.g.
+      //                             magic-164: no snapshot ⇒ no HeaderMonitor, and multi-peer needs
+      //                             a snapshot too, so the genesis seed is the only η bean has).
+      final boolean fromGenesisSeed = snapshotStateBytes == null && shelleyGenesis.isPresent();
+      EpochNonceView nonceView = null;
+      if (liveEpochNonce != null) {
+        nonceView = liveEpochNonce;
+      } else if (headerMonitor != null) {
+        nonceView =
+            new HeaderMonitorEpochNonceView(headerMonitor, () -> reader.tip().point().slotNo());
+      } else if (fromGenesisSeed && producerMode) {
+        nonceView =
+            new SeedEpochNonceView(
+                com.zw3rk.bean.ledger.conway.Nonce.NEUTRAL.value(),
+                EpochSchedule.fromGenesis(shelleyGenesis.get().epochLength()),
+                () -> reader.tip().point().slotNo());
+      }
+      if (leadershipIcal != null && producerMode && nonceView != null) {
+        Optional<Instant> sysStart = networkSystemStart(target.magic(), shelleyGenesis);
         if (sysStart.isEmpty()) {
           System.err.println(
               "--leadership-ical disabled: no system start configured for " + network);
         } else {
           final Path icalOut = leadershipIcal;
-          final LiveEpochNonce nonces = liveEpochNonce;
+          final EpochNonceView nonces = nonceView;
           final LedgerStateTracker tracker = ledgerStateTracker;
           final java.util.List<Path> keyDirs =
               poolKeysDirs.isEmpty() ? List.of(Path.of("wallet", network)) : poolKeysDirs;
-          final EpochSchedule scheduleEpochs = EpochSchedule.forNetwork(network);
+          // From-genesis: derive the schedule / f / randomness window from the shelley-genesis —
+          // the
+          // SAME values ProducerWiring's from-genesis seed uses — so the emitter's leader test is
+          // bit-identical to the producer's forge; a named network uses the per-magic tables.
+          final EpochSchedule scheduleEpochs =
+              fromGenesisSeed
+                  ? EpochSchedule.fromGenesis(shelleyGenesis.get().epochLength())
+                  : EpochSchedule.forNetwork(network);
+          final Ratio asc =
+              fromGenesisSeed
+                  ? Ratio.fromDouble(shelleyGenesis.get().activeSlotsCoeff())
+                  : Ratio.of(1, SLOT_COEFF_INVERSE);
           final Instant start = sysStart.get();
           // The next epoch's η is not final until the chain passes the randomness-stabilisation
-          // window (4k/f = 80k slots before the boundary); gate the next-epoch emit on it (#110).
+          // window (⌈4k/f⌉ slots before the boundary); gate the next-epoch emit on it (#110).
           final long stabilityWindow =
-              HeaderMonitor.randomnessStabilisationWindow(
-                  HeaderMonitor.securityParam(target.magic()));
+              fromGenesisSeed
+                  ? 4
+                      * shelleyGenesis.get().securityParam()
+                      * shelleyGenesis.get().slotCoeffInverse()
+                  : HeaderMonitor.randomnessStabilisationWindow(
+                      HeaderMonitor.securityParam(target.magic()));
           Thread.ofVirtual()
               .name("leadership-ical")
               .start(
@@ -1742,7 +1782,6 @@ public final class FullNodeMain {
                       byte[] curEta = cur != Long.MIN_VALUE ? nonces.forEpoch(cur) : null;
                       byte[] nextEta = nonces.nextEpochNonce();
                       long liveSlot = nonces.networkTipSlot();
-                      Ratio asc = Ratio.of(1, SLOT_COEFF_INVERSE);
                       // emit() itself refuses to generate a schedule whose η is not yet frozen
                       // (#111), so we just hand it the live slot + window and react to the result —
                       // the current epoch always emits; the next one is withheld until it freezes.
@@ -1750,6 +1789,16 @@ public final class FullNodeMain {
                           && curEta != null
                           && cur != emittedCur
                           && tracker.poolDistributionForEpoch(cur).isPresent()) {
+                        // Report the exact inputs so the schedule can be diffed against an
+                        // independent computation (cross-check): η, f, the epoch's slot range, tip.
+                        System.out.printf(
+                            "📅 epoch %d leadership inputs: η=%s f=%s slots [%d,%d) liveSlot=%d%n",
+                            cur,
+                            curEta.length == 0 ? "neutral" : HexFormat.of().formatHex(curEta),
+                            asc,
+                            scheduleEpochs.firstSlotOf(cur),
+                            scheduleEpochs.firstSlotOf(cur + 1),
+                            liveSlot);
                         try {
                           LeadershipScheduleEmitter.emit(
                               icalOut.resolveSibling("leadership-" + cur + ".ics"),
