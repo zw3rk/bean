@@ -230,14 +230,25 @@ public final class RelayFollower {
     }
     ChainSyncMessage intersect = chainSync.findIntersect(checkpoints);
     if (intersect instanceof ChainSyncMessage.IntersectNotFound notFound) {
-      // A SWARM follower must not wipe a SHARED window the ingress already backfilled just because
-      // THIS peer (a sibling that has not filled yet, or one far behind) shares no point with us:
-      // skip it and let the manager back off + retry. The destructive re-anchor below is correct
-      // only for the ingress sole-upstream follow (or to bootstrap an EMPTY shared window — there
-      // is nothing to lose). Without this guard, one freshly-deployed empty sibling clears the
-      // whole served window every swarm-reconnect cycle (relayTipSlot=-1 churn).
+      // A SWARM follower writes into a window the ingress (and other peers) also fill, so a peer
+      // that shares no resume point with us is judged by ITS tip vs OURS — never a blind wipe:
+      //  • sibling EMPTY (tip at origin) or BEHIND/equal (tip <= our tip): nothing fresher to offer
+      // —
+      //    skip it (the manager backs off + retries). NEVER wipe a backfilled window for such a
+      // peer
+      //    (the empty-sibling wipe — relayTipSlot=-1 churn every swarm-reconnect cycle).
+      //  • sibling AHEAD (tip > our tip): WE slipped behind its moved-on window — our resume points
+      //    are too old for it — so fall through to re-anchor at its tip and CATCH UP (the clear is
+      //    justified: our chain is the stale one). Without this, a follower that falls behind
+      // stalls
+      //    at a stale tip forever.
+      // (sharedWindow=false is the ingress sole-upstream follow: always clear-and-re-anchor below.)
       if (sharedWindow && window.headerCount() > 0) {
-        return 0;
+        long siblingTipBlockNo = notFound.tip().point().isOrigin() ? -1L : notFound.tip().blockNo();
+        if (siblingTipBlockNo <= window.tip().blockNo()) {
+          return 0; // empty/behind sibling — skip, do not wipe our backfilled chain
+        }
+        // else: sibling is AHEAD — fall through to re-anchor at its tip (catch up)
       }
       window.rollbackTo(Point.ORIGIN); // drop a stale/orphaned window; re-anchor forward
       Point upstreamTip = notFound.tip().point();
