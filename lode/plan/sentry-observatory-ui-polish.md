@@ -95,6 +95,9 @@ schemas.
 - [x] 2026-06-29 linear-history refresh after the DEX guard batch is mirrored in the analytics plan:
   the branch was rebased onto local `master`, merge count stayed `0`, and branch relation was
   `master...HEAD = 0 87`; final landing remains an unchecked fast-forward-only gate.
+- [x] 2026-06-30 linear-history refresh after Minswap V2 pool-context hardening is mirrored in the
+  analytics plan: the branch was rebased onto local `master` at `ad614fdbc`, merge count stayed `0`,
+  and final landing remains an unchecked fast-forward-only gate.
 - [ ] Integrate this work back to `master` with linear history only by fast-forward; no merge commit.
 
 ## User-reported missing-item cross-check

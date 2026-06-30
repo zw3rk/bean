@@ -90,6 +90,11 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   rebased onto local `master`; `git rev-list --count --merges master..HEAD` returned `0`, and branch
   relation was `master...HEAD = 0 87`. Final landing remains open until accepted local/operator
   commits are fast-forwarded into `master`.
+- [x] 2026-06-30 linear-history refresh after Minswap V2 pool-context hardening:
+  `work/cnt-dex-followups` was rebased onto local `master` at `ad614fdbc`; immediately before this
+  tracking update, `git rev-list --left-right --count master...HEAD` returned `0 132` and
+  `git rev-list --count --merges master..HEAD` returned `0`. Final landing remains open until the
+  accepted branch is fast-forwarded into `master`.
 - [x] 2026-06-29 operator evidence checklist hardening: the canonical runbook now has an executable
   Box B export/backfill gate, Box A ClickHouse promotion/count gate, Cloudflare Worker/static
   metadata gate, public evidence capture gate, expected artifact list, and final ff-only landing gate.
