@@ -24,6 +24,7 @@ import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeServer;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
+import com.zw3rk.bean.network.protocols.keepalive.KeepAliveRunner;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Client;
 import java.io.IOException;
 import java.net.ServerSocket;
@@ -66,7 +67,6 @@ final class RelayUpstreamListener implements AutoCloseable {
 
   private static final int HANDSHAKE_AUTH_TIMEOUT_MILLIS = 10_000;
   private static final int KEEP_ALIVE_COOKIE = 0x1234;
-  private static final long KEEP_ALIVE_INTERVAL_MILLIS = 20_000;
 
   private final ServerSocket serverSocket;
   private final long networkMagic;
@@ -180,7 +180,15 @@ final class RelayUpstreamListener implements AutoCloseable {
       final Mux liveMux = mux; // effectively-final capture for the responder threads
       // Keep the connection alive while we park at the tip (the producer answers KeepAlive).
       KeepAliveClient keepAlive = new KeepAliveClient(liveMux.channel(MiniProtocolId.KEEP_ALIVE));
-      Thread.ofVirtual().name("relay-upstream-keepalive").start(() -> periodicKeepAlive(keepAlive));
+      Thread.ofVirtual()
+          .name("relay-upstream-keepalive")
+          .start(
+              () ->
+                  KeepAliveRunner.runPeriodic(
+                      keepAlive,
+                      KEEP_ALIVE_COOKIE,
+                      KeepAliveRunner.DEFAULT_INTERVAL_MILLIS,
+                      () -> running.getAsBoolean() && accepting));
       // Push inbound peer txs up to the producer over this same connection (initiator/provider).
       if (txForwarder != null) {
         Thread.ofVirtual()
@@ -217,19 +225,6 @@ final class RelayUpstreamListener implements AutoCloseable {
       } catch (IOException ignored) {
         // best-effort
       }
-    }
-  }
-
-  private void periodicKeepAlive(KeepAliveClient keepAlive) {
-    try {
-      while (running.getAsBoolean() && accepting) {
-        Thread.sleep(KEEP_ALIVE_INTERVAL_MILLIS);
-        keepAlive.probe(KEEP_ALIVE_COOKIE);
-      }
-    } catch (InterruptedException interrupted) {
-      Thread.currentThread().interrupt();
-    } catch (RuntimeException ended) {
-      // connection dropped — end the prober quietly
     }
   }
 }
