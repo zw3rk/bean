@@ -261,6 +261,29 @@ value than Steps 2–4. Revisit only if profiling a real fleet shows the read lo
     #4-ordering, h2c-only (no TLS), multi-value-query parity, observability, the
     unbuilt `--legacy-http` flag, the Helidon dep leaking to downstream modules, and a
     thin test suite. Tracked as todos.
+  - **Resolutions (2026-07-01).** Adapter now hardened and ready to front servers:
+    - **3 blockers fixed** — pluggable `errorMapper` (uncaught route exception →
+      the server's own status+JSON, default JSON 500); `Req` carries a header
+      lookup (UtxoRPC Connect proto/content-type negotiation); listener bounded
+      (`maxPayloadSize` 8 MiB, `maxTcpConnections`, `maxConcurrentRequests`,
+      `idleConnectionTimeout`, HTTP/2 `maxConcurrentStreams` 256). +/- tests each.
+    - **Shutdown grace (#38)** — `shutdownGracePeriod` 10s; an in-flight HTTP/1.1
+      request drains across `stop()` (proven by `stopDrainsInFlightHttp1Request`).
+      The #4 use-after-close *memory* safety is the IndexLock write-lock on
+      `close()`, not the HTTP drain — its index-backed regression rides on the
+      server rollout.
+    - **TLS decision (#39) — h2c-only, TLS terminates at the load balancer.**
+      bean-index deploys behind an LB/reverse-proxy (caddy) that terminates TLS
+      and speaks cleartext HTTP/2 (h2c) to the node — same posture as the sentry /
+      observatory boxes. No in-process ALPN/h2; revisit only if a direct-to-node
+      TLS client ever appears. Pinned by `servesBlockingRouteOverHttp2` (cleartext
+      h2c upgrade) + documented in the adapter Javadoc.
+    - **HEAD** — adapter suppresses the body (RFC 9110); query parity (percent-
+      decode, empty value, first-wins repeat) + HTTP/2 multiplexing + HTTP/1.1
+      fallback covered. Adapter suite: 10 tests; bean-index 906 green.
+    - **Remaining before rollout:** `--legacy-http` flag + wire the adapter into
+      `Servers` (#41); confine the Helidon dep from downstream modules (#42);
+      observability/quiet-banner (#43); then the per-server migration (#32).
 - **Step 4 — scale-out.** RocksDB `OpenAsSecondary` + periodic
   `TryCatchUpWithPrimary` → N read-only replica processes over the same on-disk
   DB behind an LB; or replicate the read-only LSM base + ship the small volatile
