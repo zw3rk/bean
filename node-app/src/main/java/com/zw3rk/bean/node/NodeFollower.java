@@ -38,6 +38,11 @@ import com.zw3rk.bean.network.protocols.leios.LeiosBlockNotifyServer;
 import com.zw3rk.bean.network.protocols.leios.LeiosFetchServer;
 import com.zw3rk.bean.network.protocols.leios.LeiosProducerStore;
 import com.zw3rk.bean.network.protocols.leios.LeiosVotesServer;
+import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch;
+import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetchServer;
+import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
+import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotifyServer;
+import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
 import com.zw3rk.bean.node.bench.StageTimer;
 import com.zw3rk.bean.node.leios.LeiosFollow;
 import com.zw3rk.bean.node.leios.LeiosFollowSink;
@@ -262,6 +267,47 @@ public final class NodeFollower {
       HeaderMonitor headerMonitor,
       LeiosFollowSink leiosSink,
       LeiosProducerStore leiosStore) {
+    follow(
+        host,
+        port,
+        networkMagic,
+        chainDb,
+        running,
+        reconnectBackoffMillis,
+        mempool,
+        fallbackStart,
+        ledger,
+        blockValidator,
+        headerMonitor,
+        leiosSink,
+        leiosStore,
+        null);
+  }
+
+  /**
+   * As above, plus an optional demo-wire {@link LeiosRelayStore} (#116, {@code --leios-wire demo}):
+   * when non-null, serve OUR forged EBs to the peer over the magic-164 prototype's 2-protocol demo
+   * wire — DemoLeiosNotify (mux 18) offers + DemoLeiosFetch (mux 19) bodies/txs — from the relay
+   * store the {@code LeiosProducerService} mirrors each forged EB into. <b>Mutually exclusive with
+   * {@code leiosStore}</b>: the demo wire reuses mux ids 18/19 with different semantics than the
+   * CIP servers, so at most one of the two is ever non-null (gated by {@code --leios-wire}
+   * upstream). Null ⇒ no demo Leios on this connection.
+   */
+  public static void follow(
+      String host,
+      int port,
+      long networkMagic,
+      ChainDb chainDb,
+      BooleanSupplier running,
+      long reconnectBackoffMillis,
+      Mempool mempool,
+      Point fallbackStart,
+      BlockSink ledger,
+      BlockValidator blockValidator,
+      HeaderMonitor headerMonitor,
+      LeiosFollowSink leiosSink,
+      LeiosProducerStore leiosStore,
+      LeiosRelayStore demoLeiosStore) {
     // Per-peer KeepAlive RTT, smoothed across reconnects (one upstream peer for this follower). The
     // upstream we dial is OUTBOUND from our point of view, though that dial may itself traverse the
     // operator's reverse SSH forward to reach a tunnelled relay (#49).
@@ -350,6 +396,29 @@ public final class NodeFollower {
                           mux.responderChannel(MiniProtocolId.LEIOS_VOTES),
                           leiosStore.votesSource())
                       ::run);
+        }
+        // #116 (--leios-wire demo): serve OUR forged EBs to the peer over the magic-164 prototype's
+        // 2-protocol demo wire — DemoLeiosNotify (mux 18) offers + DemoLeiosFetch (mux 19)
+        // bodies/txs — from the relay store the producer mirrors forged EBs into. Mutually
+        // exclusive
+        // with the CIP servers above (same ids 18/19, different semantics), so only one is
+        // non-null.
+        if (demoLeiosStore != null) {
+          Thread.ofVirtual()
+              .name("serve-demo-leios-notify")
+              .start(
+                  () ->
+                      new DemoLeiosNotifyServer(
+                              mux.responderChannel(DemoLeiosNotify.MINI_PROTOCOL_ID),
+                              demoLeiosStore.notificationSource())
+                          .serve(running));
+          Thread.ofVirtual()
+              .name("serve-demo-leios-fetch")
+              .start(
+                  () ->
+                      new DemoLeiosFetchServer(
+                              mux.responderChannel(DemoLeiosFetch.MINI_PROTOCOL_ID), demoLeiosStore)
+                          .serve(running));
         }
 
         ChainSyncClient chainSync = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
@@ -736,7 +805,8 @@ public final class NodeFollower {
           });
       emitValidated(header); // bean.block.Validated (CONS-2 ran)
     }
-    // Store the BARE cardanoBlock arm — view.raw() still carries BlockFetch's #6.24(...) wrapper, and
+    // Store the BARE cardanoBlock arm — view.raw() still carries BlockFetch's #6.24(...) wrapper,
+    // and
     // re-serving that verbatim double-wraps the block (the relay re-served-followed-block desync,
     // task #89). Unwrap once so the stored body matches the forge path; BlockFetch.block() adds the
     // single protocol wrapper back on re-serve.
