@@ -45,6 +45,9 @@ copy_native() { # leaf
 copy_native "libsodium.23.$LIBEXT"   # crypto-ffi-sodium classpath dep (lazy; indexer does no VRF)
 copy_native "libblst.$LIBEXT"        # BLS12-381 — lazy (Plutus phase-2 decode paths)
 copy_native "libsecp256k1.$LIBEXT"   # secp256k1 — lazy/optional
+if [ "$OS" = linux ]; then
+  copy_native "libstdc++.so.6"       # rocksdbjni native dependency
+fi
 
 echo "▶ [3/5] bundling the JDK runtime ($(basename "$JAVA_HOME"))…"
 # Canonical JDK home (…/Contents/Home on macOS); java uses @rpath + libSystem ⇒ relocatable.
@@ -63,6 +66,11 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 EXT="$([ "$(uname -s)" = Darwin ] && echo dylib || echo so)"
 MAIN="${BEAN_MAIN:-com.zw3rk.bean.index.BeanIndexMain}"
+if [ "$(uname -s)" = Darwin ]; then
+  export DYLD_FALLBACK_LIBRARY_PATH="$HERE/lib-native${DYLD_FALLBACK_LIBRARY_PATH:+:$DYLD_FALLBACK_LIBRARY_PATH}"
+else
+  export LD_LIBRARY_PATH="$HERE/lib-native${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
 exec "$HERE/jdk/bin/java" --enable-native-access=ALL-UNNAMED \
   ${BEAN_JAVA_OPTS:-} \
   -Dcardano.bean.libsodium.path="$HERE/lib-native/libsodium.23.$EXT" \
