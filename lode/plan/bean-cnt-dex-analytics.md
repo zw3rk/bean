@@ -90,6 +90,11 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   [CNT/DEX remaining work packages - 2026-07-01](../reports/2026-07-01-cnt-dex-remaining-work-packages.md)
   splits the remaining operator/index/source-authority/landing lanes into concrete start gates,
   commands, artifacts, and acceptance gates.
+- [x] 2026-07-01 linear-history refresh after the RocksDB/DNS/relay master updates:
+  `work/cnt-dex-followups` was rebased onto local `master`
+  `67615e152d12d520bfd8f60907ece69aaec00134`; immediately after rebase,
+  `git rev-list --left-right --count master...HEAD` returned `0 155` and
+  `git rev-list --count --merges master..HEAD` returned `0`.
 - [ ] Additional DEX rows beyond the current Minswap V1/V2 + SundaeSwap V3 set remain missing until
   each future protocol decoder is researched, golden-tested, registered, exported, loaded into
   ClickHouse, and shown in `/v1/dex/coverage`.

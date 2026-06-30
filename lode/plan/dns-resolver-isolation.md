@@ -1,3 +1,8 @@
+---
+type: Plan
+title: "DNS resolver isolation, tightening & instrumentation"
+---
+
 # DNS resolver isolation, tightening & instrumentation
 
 **Status:** proposed (2026-06-30) · **Origin:** the #104 forge-leap RCA traced a (secondary,

@@ -1,3 +1,8 @@
+---
+type: Report
+title: "Handoff - Relay serves an empty chain: swarm shared-window wipe (RCA + fix)"
+---
+
 # Handoff — Relay serves an empty chain: swarm shared‑window wipe (RCA + fix)
 
 **Date:** 2026‑06‑30 · **For:** the relay engineer · **Severity:** high (the relay fleet serves an

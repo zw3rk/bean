@@ -112,6 +112,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/configurable-backend-rocksdb-projection-persistence.md](plan/configurable-backend-rocksdb-projection-persistence.md) — RocksDB Projection Persistence — Scope & Plan
 - [plan/conway-governance-pparam-enactment.md](plan/conway-governance-pparam-enactment.md) — Plan — live protocol parameters via Conway governance enactment (the "(3)" fix)
 - [plan/dijkstra-hardfork.md](plan/dijkstra-hardfork.md) — Conway → Dijkstra hard-fork readiness — implementation plan
+- [plan/dns-resolver-isolation.md](plan/dns-resolver-isolation.md) — DNS resolver isolation, tightening & instrumentation
 - [plan/from-genesis-phase2-soak.md](plan/from-genesis-phase2-soak.md) — From-genesis phase-2 validation soak — increment plan
 - [plan/from-genesis-sync-future-work.md](plan/from-genesis-sync-future-work.md) — From-genesis sync — deferred optimizations & future work
 - [plan/hardening-implementation-plan.md](plan/hardening-implementation-plan.md) — Hardening implementation plan — for the engineers building it
@@ -139,6 +140,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/peer-stickiness-by-delivery.md](plan/peer-stickiness-by-delivery.md) — Peer stickiness by delivery speed — keep the fastest-serving peers across churn (#76)
 - [plan/phase-2-enforcement.md](plan/phase-2-enforcement.md) — M5 phase-2 Plutus enforcement — staged plan
 - [plan/relay-follow-dedup.md](plan/relay-follow-dedup.md) — Relay/sentry/node follow-path dedup — tech-debt backlog (#58)
+- [plan/rocksdb-operational-performance.md](plan/rocksdb-operational-performance.md) — RocksDB operational performance work plan
 - [plan/sentry-observatory-ui-polish.md](plan/sentry-observatory-ui-polish.md) — bean-sentry observatory UI polish
 - [plan/sentry-outbound-on-peerselection.md](plan/sentry-outbound-on-peerselection.md) — bean-sentry outbound on the peer-selection framework
 - [plan/staking-ledger-from-genesis.md](plan/staking-ledger-from-genesis.md) — Staking ledger from genesis — to certify recurring RATIFY
@@ -230,10 +232,12 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-06-30-public-evidence-refresh.md](reports/2026-06-30-public-evidence-refresh.md) — Public evidence refresh - 2026-06-30
 - [reports/2026-06-30-public-mempool-recheck.md](reports/2026-06-30-public-mempool-recheck.md) — Public mempool route recheck
 - [reports/2026-06-30-public-recheck-wrapper-fix.md](reports/2026-06-30-public-recheck-wrapper-fix.md) — Public DEX/CNT recheck wrapper fix
+- [reports/2026-06-30-relay-swarm-window-wipe-rca.md](reports/2026-06-30-relay-swarm-window-wipe-rca.md) — Handoff — Relay serves an empty chain: swarm shared‑window wipe (RCA + fix)
 - [reports/2026-06-30-rocksdb-promotion-fix-review.md](reports/2026-06-30-rocksdb-promotion-fix-review.md) — Review — RocksDB backend promotion & correctness fixes
 - [reports/2026-06-30-source-authority-refresh.md](reports/2026-06-30-source-authority-refresh.md) — DEX source-authority refresh - 2026-06-30
 - [reports/2026-06-30-tech-debt-sweep-2610.md](reports/2026-06-30-tech-debt-sweep-2610.md) — 2026-06-30 Rule 7 tech-debt sweep
 - [reports/2026-07-01-cnt-dex-remaining-work-packages.md](reports/2026-07-01-cnt-dex-remaining-work-packages.md) — CNT/DEX remaining work packages - 2026-07-01
+- [reports/2026-07-01-rocksdb-mainnet-bootstrap-timings.md](reports/2026-07-01-rocksdb-mainnet-bootstrap-timings.md) — RocksDB mainnet bootstrap timing evidence
 - [reports/bean-index-query-profile/20260629T213932Z-query2/README.md](reports/bean-index-query-profile/20260629T213932Z-query2/README.md) — bean-index query profile 20260629T213932Z-query2
 - [reports/bean-index-query-profile/20260630Treadfix-final/README.md](reports/bean-index-query-profile/20260630Treadfix-final/README.md) — bean-index query profile 20260630Treadfix-final
 - [reports/bean-index-query-profile/20260630Trocksdb-promotion-8a9743336-query-s50-w10/README.md](reports/bean-index-query-profile/20260630Trocksdb-promotion-8a9743336-query-s50-w10/README.md) — bean-index query profile 20260630Trocksdb-promotion-8a9743336-query-s50-w10
