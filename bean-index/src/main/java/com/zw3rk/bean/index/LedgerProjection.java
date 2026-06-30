@@ -99,6 +99,7 @@ public final class LedgerProjection {
 
   private final Deque<Undo> undoLog = new ArrayDeque<>();
   private final int maxRollbackDepth;
+  private int blocksSinceGovCompact;
   private IndexPoint tip;
 
   public LedgerProjection() {
@@ -204,6 +205,10 @@ public final class LedgerProjection {
     undoLog.addLast(undo);
     while (undoLog.size() > maxRollbackDepth) {
       undoLog.removeFirst();
+    }
+    if (++blocksSinceGovCompact >= maxRollbackDepth) {
+      gov = gov.compactVotes();
+      blocksSinceGovCompact = 0;
     }
     tip = block.point();
   }
@@ -338,6 +343,7 @@ public final class LedgerProjection {
       undo.undoAll();
       gov = undo.previousGov;
       tip = undo.previousTip;
+      blocksSinceGovCompact = 0;
     }
     if (!target.equals(tip)) {
       throw new IllegalArgumentException(
@@ -352,6 +358,7 @@ public final class LedgerProjection {
       gov = undo.previousGov;
     }
     tip = null;
+    blocksSinceGovCompact = 0;
   }
 
   // ================================ queries =====================================================
@@ -412,6 +419,7 @@ public final class LedgerProjection {
     snapshot.voteAnchors().forEach((id, anchor) -> voteAnchors.put(id, copyAnchor(anchor)));
     gov = copyGovState(snapshot.gov());
     undoLog.clear();
+    blocksSinceGovCompact = 0;
     tip = snapshot.tip();
   }
 

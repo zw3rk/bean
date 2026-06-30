@@ -169,6 +169,27 @@ final class GovStateTest {
   }
 
   @Test
+  void compactVotesPreservesLatestVotes() {
+    byte[] tx1 = filled(32, 0x01);
+    byte[] tx2 = filled(32, 0x02);
+    byte[] tx3 = filled(32, 0x03);
+    GovActionId id = new GovActionId(tx1, 0);
+    Voter d1 = new Voter(Role.DREP_KEY, filled(28, 0xA1));
+    Voter d2 = new Voter(Role.DREP_KEY, filled(28, 0xA2));
+
+    GovState gs =
+        GovState.EMPTY
+            .applyTx(tx1, new TxGovernance(List.of(info(1L)), Map.of(d1, Map.of(id, Vote.YES))))
+            .applyTx(tx2, new TxGovernance(List.of(), Map.of(d2, Map.of(id, Vote.NO))))
+            .applyTx(tx3, new TxGovernance(List.of(), Map.of(d1, Map.of(id, Vote.ABSTAIN))));
+    GovState compacted = gs.compactVotes();
+
+    assertEquals(gs.votesFor(id), compacted.votesFor(id));
+    assertEquals(Vote.ABSTAIN, compacted.votesFor(id).get(d1), "latest vote wins");
+    assertEquals(Vote.NO, compacted.votesFor(id).get(d2));
+  }
+
+  @Test
   void fromTxBodyExtractsGovernanceAndSkipsOtherKeys() {
     byte[] txId = filled(32, 0xCD);
     // transaction_body { 0: [], 2: fee, 19: voting_procedures, 20: proposal_procedures }

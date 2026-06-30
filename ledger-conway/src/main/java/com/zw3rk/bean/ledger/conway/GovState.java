@@ -41,7 +41,7 @@ import java.util.Optional;
 public final class GovState {
 
   private final Map<GovActionId, ProposalProcedure> tabled;
-  private final Map<GovActionId, Map<Voter, Vote>> votes;
+  private final Map<GovActionId, VoteTable> votes;
   private final Map<GovActionId, ProposalMeta> proposalMeta;
 
   /**
@@ -72,7 +72,7 @@ public final class GovState {
 
   private GovState(
       Map<GovActionId, ProposalProcedure> tabled,
-      Map<GovActionId, Map<Voter, Vote>> votes,
+      Map<GovActionId, VoteTable> votes,
       Map<GovActionId, ProposalMeta> proposalMeta) {
     this.tabled = tabled;
     this.votes = votes;
@@ -86,8 +86,8 @@ public final class GovState {
    */
   public static GovState seeded(
       Map<GovActionId, ProposalProcedure> tabled, Map<GovActionId, Map<Voter, Vote>> votes) {
-    Map<GovActionId, Map<Voter, Vote>> copied = new LinkedHashMap<>();
-    votes.forEach((id, perVoter) -> copied.put(id, new LinkedHashMap<>(perVoter)));
+    Map<GovActionId, VoteTable> copied = new LinkedHashMap<>();
+    votes.forEach((id, perVoter) -> copied.put(id, VoteTable.flat(perVoter)));
     // Snapshot-seeded proposals carry no per-proposal meta — they are served verbatim from the
     // snapshot's GovActionState bytes, not re-serialised from this state.
     return new GovState(new LinkedHashMap<>(tabled), copied, Map.of());
@@ -127,13 +127,12 @@ public final class GovState {
   }
 
   /**
-   * Fold a whole block's governance in a <b>single</b> copy of the outer maps, cloning each touched
-   * per-action vote map at most <b>once per block</b> (not once per transaction). Folding tx-by-tx
-   * copy-on-writes a hot action's vote map on every vote — O(votes) per vote, O(votes²) per epoch —
-   * which OOMs the from-genesis replay via floating garbage in a vote-surge epoch. Batching keeps
-   * the result identical (proposals tabled in tx/index order; a voter's later vote overwrites its
-   * earlier one) while cutting the allocation by the votes-per-block factor. Empty input returns
-   * {@code this} unchanged.
+   * Fold a whole block's governance in a <b>single</b> copy of the outer maps, adding one
+   * structurally-shared vote overlay for each touched action. Folding tx-by-tx copy-on-writes hot
+   * action vote maps repeatedly; cloning a hot action's full voter map per block is still too much
+   * for replay. Batching keeps the result identical (proposals tabled in tx/index order; a voter's
+   * later vote overwrites its earlier one) while retaining rollback-safe immutable states. Empty
+   * input returns {@code this} unchanged.
    */
   public GovState applyAll(java.util.List<TxGov> txs) {
     boolean any = false;
@@ -146,13 +145,13 @@ public final class GovState {
     if (!any) {
       return this;
     }
-    // Structural sharing: shallow-copy the outer maps (the per-action inner vote maps stay shared
-    // with the receiver, which never mutates them — GovState is immutable), then clone-on-write each
-    // touched inner map exactly once for the whole batch.
+    // Structural sharing: shallow-copy the outer maps, then attach one immutable vote overlay per
+    // touched action for the whole batch. This avoids cloning a hot action's full voter map on every
+    // block while keeping prior GovState values rollback-safe.
     Map<GovActionId, ProposalProcedure> newTabled = new LinkedHashMap<>(tabled);
-    Map<GovActionId, Map<Voter, Vote>> newVotes = new LinkedHashMap<>(votes);
+    Map<GovActionId, VoteTable> newVotes = new LinkedHashMap<>(votes);
     Map<GovActionId, ProposalMeta> newMeta = new LinkedHashMap<>(proposalMeta);
-    java.util.Set<GovActionId> clonedThisBatch = new java.util.HashSet<>();
+    Map<GovActionId, Map<Voter, Vote>> changedVotes = new LinkedHashMap<>();
     for (TxGov t : txs) {
       TxGovernance gov = t.gov();
       if (gov.isEmpty()) {
@@ -178,18 +177,16 @@ public final class GovState {
           .forEach(
               (voter, perAction) ->
                   perAction.forEach(
-                      (id, vote) -> {
-                        Map<Voter, Vote> perVoter = newVotes.get(id);
-                        if (clonedThisBatch.add(id)) { // first touch this block → copy-on-write
-                          perVoter =
-                              perVoter == null
-                                  ? new LinkedHashMap<>()
-                                  : new LinkedHashMap<>(perVoter);
-                          newVotes.put(id, perVoter);
-                        }
-                        perVoter.put(voter, vote);
-                      }));
+                      (id, vote) ->
+                          changedVotes
+                              .computeIfAbsent(id, ignored -> new LinkedHashMap<>())
+                              .put(voter, vote)));
     }
+    changedVotes.forEach(
+        (id, updates) -> {
+          VoteTable existing = newVotes.get(id);
+          newVotes.put(id, (existing == null ? VoteTable.empty() : existing).with(updates));
+        });
     return new GovState(newTabled, newVotes, newMeta);
   }
 
@@ -204,7 +201,7 @@ public final class GovState {
       return this;
     }
     Map<GovActionId, ProposalProcedure> newTabled = new LinkedHashMap<>(tabled);
-    Map<GovActionId, Map<Voter, Vote>> newVotes = new LinkedHashMap<>(votes);
+    Map<GovActionId, VoteTable> newVotes = new LinkedHashMap<>(votes);
     Map<GovActionId, ProposalMeta> newMeta = new LinkedHashMap<>(proposalMeta);
     for (GovActionId id : ids) {
       newTabled.remove(id);
@@ -226,7 +223,8 @@ public final class GovState {
 
   /** The votes cast on an action so far (voter → their latest vote). */
   public Map<Voter, Vote> votesFor(GovActionId id) {
-    return Collections.unmodifiableMap(votes.getOrDefault(id, Map.of()));
+    VoteTable table = votes.get(id);
+    return table == null ? Map.of() : Collections.unmodifiableMap(table.toMap());
   }
 
   /**
@@ -258,12 +256,133 @@ public final class GovState {
   /** All accumulated votes, keyed by gov-action id then voter. */
   public Map<GovActionId, Map<Voter, Vote>> votes() {
     Map<GovActionId, Map<Voter, Vote>> copy = new LinkedHashMap<>();
-    votes.forEach((id, perVoter) -> copy.put(id, Collections.unmodifiableMap(perVoter)));
+    votes.forEach((id, perVoter) -> copy.put(id, Collections.unmodifiableMap(perVoter.toMap())));
     return Collections.unmodifiableMap(copy);
+  }
+
+  /**
+   * Return an equivalent state with each accumulated vote table flattened. This is intentionally
+   * explicit instead of automatic: rollback-aware callers can compact only after their rollback
+   * window has advanced, avoiding repeated full copies of hot governance actions in retained
+   * checkpoints.
+   */
+  public GovState compactVotes() {
+    if (votes.isEmpty()) {
+      return this;
+    }
+    Map<GovActionId, VoteTable> compacted = new LinkedHashMap<>();
+    votes.forEach((id, perVoter) -> compacted.put(id, perVoter.compact()));
+    return new GovState(tabled, compacted, proposalMeta);
   }
 
   /** Number of tabled proposals. */
   public int tabledCount() {
     return tabled.size();
+  }
+
+  /**
+   * Immutable, structurally-shared voter table for one governance action. A hot action can receive
+   * votes across thousands of blocks; cloning its whole voter map on every block is both quadratic
+   * and breaks heap sizing during replay. Overlay tables append the current block's changes without
+   * copying the base. {@link #compactVotes()} flattens overlays at a caller-controlled cadence.
+   */
+  private interface VoteTable {
+    static VoteTable empty() {
+      return FlatVoteTable.EMPTY;
+    }
+
+    static VoteTable flat(Map<Voter, Vote> votes) {
+      return votes.isEmpty() ? empty() : new FlatVoteTable(new LinkedHashMap<>(votes));
+    }
+
+    Vote get(Voter voter);
+
+    int size();
+
+    Map<Voter, Vote> toMap();
+
+    VoteTable with(Map<Voter, Vote> updates);
+
+    VoteTable compact();
+  }
+
+  private static final class FlatVoteTable implements VoteTable {
+    private static final FlatVoteTable EMPTY = new FlatVoteTable(Map.of());
+
+    private final Map<Voter, Vote> votes;
+
+    private FlatVoteTable(Map<Voter, Vote> votes) {
+      this.votes = votes;
+    }
+
+    @Override
+    public Vote get(Voter voter) {
+      return votes.get(voter);
+    }
+
+    @Override
+    public int size() {
+      return votes.size();
+    }
+
+    @Override
+    public Map<Voter, Vote> toMap() {
+      return new LinkedHashMap<>(votes);
+    }
+
+    @Override
+    public VoteTable with(Map<Voter, Vote> updates) {
+      return updates.isEmpty() ? this : new OverlayVoteTable(this, updates);
+    }
+
+    @Override
+    public VoteTable compact() {
+      return this;
+    }
+  }
+
+  private static final class OverlayVoteTable implements VoteTable {
+    private final VoteTable base;
+    private final Map<Voter, Vote> latest;
+    private final int size;
+
+    private OverlayVoteTable(VoteTable base, Map<Voter, Vote> latest) {
+      this.base = base;
+      this.latest = new LinkedHashMap<>(latest);
+      int s = base.size();
+      for (Voter voter : latest.keySet()) {
+        if (base.get(voter) == null) {
+          s++;
+        }
+      }
+      this.size = s;
+    }
+
+    @Override
+    public Vote get(Voter voter) {
+      return latest.containsKey(voter) ? latest.get(voter) : base.get(voter);
+    }
+
+    @Override
+    public int size() {
+      return size;
+    }
+
+    @Override
+    public Map<Voter, Vote> toMap() {
+      Map<Voter, Vote> out = base.toMap();
+      out.putAll(latest);
+      return out;
+    }
+
+    @Override
+    public VoteTable with(Map<Voter, Vote> updates) {
+      return updates.isEmpty() ? this : new OverlayVoteTable(this, updates);
+    }
+
+    @Override
+    public VoteTable compact() {
+      return VoteTable.flat(toMap());
+    }
   }
 }
