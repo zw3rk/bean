@@ -146,3 +146,12 @@ is covered; a pre-Conway prefix would use the 3k/f TPraos+Babbage window. Cross-
 engine's emitted non-neutral η hex to `scratchpad/leader_sched.py --eta <hex>` — it yields a
 **different** schedule than `--eta <neutral>`, confirming the forge slots moved off the buggy seed.
 Tests: `FromGenesisEpochNonceTest` (synthetic ground truth) + `Regression_119_*`.
+
+**Live fix (decode gap, #119).** The first deploy folded only 968/122536 magic-164 blocks — every
+**fetched** Dijkstra (arm-8) block threw `malformed era block`, leaving η stuck at η₀. Cause: the
+fold decoded via `SegwitBlock.decode`, which does **not** strip the BlockFetch **tag-24** wrapper
+`#6.24(...)` that *fetched* blocks are stored with (bean's own *forged* blocks are stored bare — the
+968 that folded). Same Dijkstra-era full-block decode gap class as #110/#117; the **header** is fine.
+Fixed by decoding via `BlockView` (the proven #117 decoder — strips tag-24, parses the arm-8 ranking
+block) and folding from the Praos header (`GenesisVrfReplay.advanceTrusted(arm, headerCbor)`). All
+blocks now fold; regression `Regression_119_dijkstra_tag24_block_nonce_fold_decode`.
