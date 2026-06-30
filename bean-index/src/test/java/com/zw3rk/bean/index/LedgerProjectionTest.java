@@ -134,6 +134,42 @@ final class LedgerProjectionTest {
   }
 
   @Test
+  void batchesGovernanceFoldPerBlockAndRollsBack() {
+    LedgerProjection p = new LedgerProjection();
+    Governance.ProposalProcedure proposal =
+        new Governance.ProposalProcedure(
+            1_000_000L, Fixtures.bytes(29, 0xE0), new Governance.GovAction.InfoAction());
+    Governance.GovActionId actionId = new Governance.GovActionId(Fixtures.txId(0x30), 0);
+    Governance.Voter d1 = new Governance.Voter(Governance.Role.DREP_KEY, Fixtures.hash28(0x31));
+    Governance.Voter d2 = new Governance.Voter(Governance.Role.DREP_KEY, Fixtures.hash28(0x32));
+    Transaction proposeAndVote =
+        Fixtures.txGov(
+            0x30,
+            new Governance.TxGovernance(
+                List.of(proposal), Map.of(d1, Map.of(actionId, Governance.Vote.YES))));
+    Transaction vote =
+        Fixtures.txGov(
+            0x31,
+            new Governance.TxGovernance(
+                List.of(), Map.of(d2, Map.of(actionId, Governance.Vote.NO))));
+
+    p.apply(
+        new IngestBlock(
+            Fixtures.point(100, 0xA1),
+            1,
+            List.of(Fixtures.btx(proposeAndVote), Fixtures.btx(vote))));
+
+    assertEquals(1, p.tabledProposalCount());
+    assertEquals(2, p.governance().votesFor(actionId).size());
+    assertEquals(Governance.Vote.YES, p.governance().votesFor(actionId).get(d1));
+    assertEquals(Governance.Vote.NO, p.governance().votesFor(actionId).get(d2));
+
+    p.rollbackToOrigin();
+    assertEquals(GovState.EMPTY, p.governance());
+    assertEquals(0, p.tabledProposalCount());
+  }
+
+  @Test
   void retirementAndDeregistrationThenRollback() {
     LedgerProjection p = withRegistrations();
     p.apply(

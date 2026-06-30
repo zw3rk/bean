@@ -186,6 +186,7 @@ public final class LedgerProjection {
           "non-monotonic apply: " + block.point() + " <= tip " + tip);
     }
     Undo undo = new Undo(tip, gov);
+    List<GovState.TxGov> govs = new ArrayList<>();
     for (BlockTransaction btx : block.transactions()) {
       if (!btx.valid()) {
         continue; // phase-2-failed txs apply no certificates/governance (only collateral)
@@ -194,9 +195,12 @@ public final class LedgerProjection {
       for (Cert cert : tx.certificates().certs()) {
         foldCert(undo, cert);
       }
-      gov = gov.applyTx(tx.txId(), tx.governance());
+      if (!tx.governance().isEmpty()) {
+        govs.add(new GovState.TxGov(tx.txId(), tx.governance()));
+      }
       foldGovAnchors(undo, tx);
     }
+    gov = gov.applyAll(govs);
     undoLog.addLast(undo);
     while (undoLog.size() > maxRollbackDepth) {
       undoLog.removeFirst();
