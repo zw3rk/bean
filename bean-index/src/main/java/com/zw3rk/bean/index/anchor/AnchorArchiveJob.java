@@ -95,7 +95,16 @@ public final class AnchorArchiveJob {
    */
   public synchronized void reconcile(
       LedgerProjection projection, String network, long nowEpochSec) {
-    for (MetadataArchive.AnchorRecord rec : AnchorFeed.all(projection, network)) {
+    reconcile(AnchorFeed.all(projection, network), nowEpochSec);
+  }
+
+  /**
+   * Re-push EVERY anchor in {@code records}. Use this when the caller needs to snapshot records on
+   * the ingest thread, then do fetch/store/sink work elsewhere.
+   */
+  public synchronized void reconcile(
+      List<MetadataArchive.AnchorRecord> records, long nowEpochSec) {
+    for (MetadataArchive.AnchorRecord rec : records) {
       String k = key(rec);
       MetadataArchive.ArchiveRow row = rows.get(k);
       if (row == null) {

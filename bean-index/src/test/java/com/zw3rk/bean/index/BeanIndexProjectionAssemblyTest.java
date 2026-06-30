@@ -45,6 +45,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
@@ -166,6 +168,35 @@ final class BeanIndexProjectionAssemblyTest {
     assertEquals(1, calls[0]);
     assertEquals(1, batch.get().size(), "only the current block's anchor is passed to the job");
     assertEquals("pool", batch.get().get(0).kind());
+  }
+
+  @Test
+  void asyncBlockAnchorArchiveDoesNotBlockIngestCaller() throws Exception {
+    CountDownLatch archiveEntered = new CountDownLatch(1);
+    CountDownLatch releaseArchive = new CountDownLatch(1);
+    try (ExecutorService executor = Executors.newSingleThreadExecutor()) {
+      boolean submitted =
+          assertTimeoutPreemptively(
+              Duration.ofMillis(250),
+              () ->
+                  BeanIndexMain.archiveBlockAnchorsAsync(
+                      executor,
+                      (records, now) -> {
+                        archiveEntered.countDown();
+                        try {
+                          releaseArchive.await(5, TimeUnit.SECONDS);
+                        } catch (InterruptedException e) {
+                          Thread.currentThread().interrupt();
+                        }
+                      },
+                      blockWithPoolAnchor(),
+                      "preview",
+                      2L));
+
+      assertTrue(submitted, "anchor-bearing block submits archive work");
+      assertTrue(archiveEntered.await(1, TimeUnit.SECONDS), "archive work starts in background");
+      releaseArchive.countDown();
+    }
   }
 
   private static void assertTips(

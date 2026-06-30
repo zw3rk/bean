@@ -62,6 +62,9 @@ import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * The {@code bean-index} entrypoint (ADR-0011): build the index, optionally <b>bootstrap</b> it
@@ -570,22 +573,34 @@ public final class BeanIndexMain {
     }
 
     AnchorArchiveJob liveArchiveJob = archiveJob;
+    ExecutorService anchorArchiveExecutor =
+        liveArchiveJob == null
+            ? null
+            : Executors.newSingleThreadExecutor(
+                Thread.ofVirtual().name("anchor-archive-worker").factory());
     bus.subscribe(
         event -> {
           switch (event) {
             case ChainEvent.RollForward f -> {
               projection.apply(f.block());
               if (liveArchiveJob != null) {
-                try {
-                  long now = Instant.now().getEpochSecond();
-                  archiveBlockAnchors(liveArchiveJob::run, f.block(), network, now);
-                  if (reconcileDue.compareAndSet(true, false)) {
-                    liveArchiveJob.reconcile(projection, network, now);
-                  }
-                } catch (RuntimeException e) {
-                  System.err.println(
-                      "[bean-index] anchor archive push failed (retained, will retry): "
-                          + e.getMessage());
+                long now = Instant.now().getEpochSecond();
+                archiveBlockAnchorsAsync(
+                    anchorArchiveExecutor,
+                    (records, timestamp) ->
+                        runAnchorArchive(
+                            () -> liveArchiveJob.run(records, timestamp),
+                            "anchor archive push failed (retained, will retry)"),
+                    f.block(),
+                    network,
+                    now);
+                if (reconcileDue.compareAndSet(true, false)) {
+                  List<MetadataArchive.AnchorRecord> records = AnchorFeed.all(projection, network);
+                  anchorArchiveExecutor.execute(
+                      () ->
+                          runAnchorArchive(
+                              () -> liveArchiveJob.reconcile(records, now),
+                              "anchor archive reconcile failed (will retry)"));
                 }
               }
             }
@@ -602,12 +617,29 @@ public final class BeanIndexMain {
 
   static boolean archiveBlockAnchors(
       BlockAnchorArchiver archiver, IngestBlock block, String network, long nowEpochSec) {
+    return archiveBlockAnchorsAsync(Runnable::run, archiver, block, network, nowEpochSec);
+  }
+
+  static boolean archiveBlockAnchorsAsync(
+      Executor executor,
+      BlockAnchorArchiver archiver,
+      IngestBlock block,
+      String network,
+      long nowEpochSec) {
     List<MetadataArchive.AnchorRecord> records = AnchorFeed.blockAnchors(block, network);
     if (records.isEmpty()) {
       return false;
     }
-    archiver.archive(records, nowEpochSec);
+    executor.execute(() -> archiver.archive(records, nowEpochSec));
     return true;
+  }
+
+  private static void runAnchorArchive(Runnable task, String label) {
+    try {
+      task.run();
+    } catch (RuntimeException e) {
+      System.err.println("[bean-index] " + label + ": " + e.getMessage());
+    }
   }
 
   static Thread startInitialAnchorReconcile(
