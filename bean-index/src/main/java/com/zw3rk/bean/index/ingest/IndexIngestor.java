@@ -16,7 +16,9 @@
  */
 package com.zw3rk.bean.index.ingest;
 
+import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.LiveIndex;
+import com.zw3rk.bean.index.SettledBackfillIndex;
 import java.util.Objects;
 
 /**
@@ -58,6 +60,36 @@ public final class IndexIngestor {
       // Keep it inside the ingestor lifecycle lock so stopAndDrain observes projection subscribers.
       if (bus != null) {
         bus.publish(event);
+      }
+    }
+  }
+
+  /** Apply one settled immutable-db backfill block. */
+  public void ingestBackfill(IngestBlock block) {
+    synchronized (this) {
+      if (!accepting) {
+        return;
+      }
+      synchronized (index) {
+        if (index instanceof SettledBackfillIndex settled) {
+          settled.applySettled(block);
+        } else {
+          index.apply(block);
+        }
+      }
+      if (bus != null) {
+        bus.publish(new ChainEvent.RollForward(block));
+      }
+    }
+  }
+
+  /** Finish any backend-specific settled-backfill work before serving or live-following. */
+  public void finishBackfill() {
+    synchronized (this) {
+      synchronized (index) {
+        if (index instanceof SettledBackfillIndex settled) {
+          settled.finishSettledBackfill();
+        }
       }
     }
   }

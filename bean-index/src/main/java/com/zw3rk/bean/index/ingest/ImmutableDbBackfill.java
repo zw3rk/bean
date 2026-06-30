@@ -82,8 +82,7 @@ public final class ImmutableDbBackfill {
    */
   public static long run(
       ImmutableDb db, IndexIngestor ingestor, BlockDecoder decoder, IndexPoint resumeAfter) {
-    return run(
-        db, block -> ingestor.ingest(new ChainEvent.RollForward(block)), decoder, resumeAfter);
+    return run(db, ingestor::ingestBackfill, decoder, resumeAfter);
   }
 
   /**

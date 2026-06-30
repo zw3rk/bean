@@ -84,7 +84,7 @@ import org.rocksdb.WriteOptions;
  * {@link InMemoryIndex} and {@link OffHeapIndex}; only the storage representation differs.
  */
 public final class RocksDbIndex
-    implements LiveIndex, AssetAnalytics.LeaderboardSource, AutoCloseable {
+    implements LiveIndex, SettledBackfillIndex, AssetAnalytics.LeaderboardSource, AutoCloseable {
 
   // 2: + mintHistory CF (asset_history, WS-3); 3: + accountUpdates CF (account_updates, increment
   // C);
@@ -312,9 +312,6 @@ public final class RocksDbIndex
       throw new IllegalStateException("RocksDB rollback-depth mismatch at " + dir);
     }
     tip = decodeNullablePoint(get(Cf.META, META_TIP));
-    if (tip != null && get(Cf.ROLLBACK_JOURNAL, pointKey(tip)) == null) {
-      throw new IllegalStateException("RocksDB rollback journal missing current tip " + tip);
-    }
     initializeRollbackOrderMetadata();
     matchCount = initializeMatchCount();
     initializeSupplyProjection();
@@ -396,6 +393,47 @@ public final class RocksDbIndex
       invalidateLeaderboardCache();
     } catch (RocksDBException | IOException e) {
       throw new IllegalStateException("failed to apply block to RocksDB index", e);
+    }
+  }
+
+  @Override
+  public void applySettled(IngestBlock block) {
+    Objects.requireNonNull(block, "block");
+    if (tip != null && block.point().compareTo(tip) <= 0) {
+      throw new IllegalArgumentException(
+          "non-monotonic settled apply: block " + block.point() + " is not after tip " + tip);
+    }
+    try {
+      long newMatchCount = matchCount;
+      try (WriteBatch batch = new WriteBatch()) {
+        BatchContext ctx = new BatchContext(batch, null);
+        BlockAssetDeltas deltas = new BlockAssetDeltas(false);
+        for (IndexMutation mutation : BlockProjector.project(block)) {
+          newMatchCount += applyMutation(ctx, deltas, mutation);
+        }
+        deltas.flush(ctx);
+        batch.put(handle(Cf.META), META_TIP, encodeNullablePoint(block.point()));
+        batch.put(handle(Cf.META), META_MATCH_COUNT, longBytes(newMatchCount));
+        batch.delete(handle(Cf.META), META_HOLDER_PROJECTION_VERSION);
+        putRollbackOrderMetadata(batch, 0L, 0L, 0);
+        db.write(writeOptions, batch);
+      }
+      tip = block.point();
+      matchCount = newMatchCount;
+      setRollbackOrder(new RollbackOrderState(0L, 0L, 0));
+      invalidateLeaderboardCache();
+    } catch (RocksDBException e) {
+      throw new IllegalStateException("failed to apply settled block to RocksDB index", e);
+    }
+  }
+
+  @Override
+  public void finishSettledBackfill() {
+    try {
+      initializeHolderProjection();
+      warmLeaderboardCaches();
+    } catch (RocksDBException e) {
+      throw new IllegalStateException("failed to finish RocksDB settled backfill", e);
     }
   }
 
@@ -481,6 +519,13 @@ public final class RocksDbIndex
       byte[] redeemer)
       throws RocksDBException {
     byte[] rk = refKey(ref);
+    if (!ctx.journalsUndo() && !deltas.tracksHolders()) {
+      byte[] spend =
+          MatchCodec.encodeSpend(new Match.Spend(point, spendingTxId, inputIndex, redeemer));
+      ctx.putAssumingAbsent(Cf.SPENT_AT, rk, spend);
+      ctx.addSecondary(Cf.BY_SPENDING_TX, fixedKey(spendingTxId, rk));
+      return;
+    }
     byte[] create = ctx.get(Cf.MATCHES, rk);
     if (create == null || ctx.get(Cf.SPENT_AT, rk) != null) {
       return;
@@ -1681,25 +1726,35 @@ public final class RocksDbIndex
     }
 
     private void putAssumingAbsent(Cf c, byte[] key, byte[] value) throws RocksDBException {
-      undo.add(new UndoOp(c, key, get(c, key)));
+      if (undo != null) {
+        undo.add(new UndoOp(c, key, get(c, key)));
+      }
       batch.put(handle(c), key, value);
       remember(c, key, PendingValue.of(value));
     }
 
     private void put(Cf c, byte[] key, byte[] value) throws RocksDBException {
-      undo.add(new UndoOp(c, key, get(c, key)));
+      if (undo != null) {
+        undo.add(new UndoOp(c, key, get(c, key)));
+      }
       batch.put(handle(c), key, value);
       remember(c, key, PendingValue.of(value));
     }
 
     private void delete(Cf c, byte[] key) throws RocksDBException {
-      undo.add(new UndoOp(c, key, get(c, key)));
+      if (undo != null) {
+        undo.add(new UndoOp(c, key, get(c, key)));
+      }
       batch.delete(handle(c), key);
       remember(c, key, PendingValue.deleted());
     }
 
     private void addSecondary(Cf c, byte[] key) throws RocksDBException {
       putAssumingAbsent(c, key, EMPTY);
+    }
+
+    private boolean journalsUndo() {
+      return undo != null;
     }
 
     private void remember(Cf c, byte[] key, PendingValue value) {
@@ -1737,7 +1792,24 @@ public final class RocksDbIndex
       }
     }
 
+    private BlockAssetDeltas() {
+      this(true);
+    }
+
+    private BlockAssetDeltas(boolean trackHolders) {
+      this.trackHolders = trackHolders;
+    }
+
+    private final boolean trackHolders;
+
+    private boolean tracksHolders() {
+      return trackHolders;
+    }
+
     private void addHolder(AssetId asset, byte[] address, BigInteger delta) {
+      if (!trackHolders) {
+        return;
+      }
       if (delta.signum() == 0) {
         return;
       }

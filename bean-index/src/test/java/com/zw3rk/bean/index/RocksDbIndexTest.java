@@ -183,6 +183,69 @@ final class RocksDbIndexTest {
   }
 
   @Test
+  void settledBackfillReopensAndLiveRollbackStopsAtSettledTip(@TempDir Path dir)
+      throws Exception {
+    InMemoryIndex settled = new InMemoryIndex();
+    settled.apply(blockA());
+    settled.apply(blockB());
+
+    try (RocksDbIndex rocks = RocksDbIndex.open(dir)) {
+      rocks.applySettled(blockA());
+      rocks.applySettled(blockB());
+      rocks.finishSettledBackfill();
+      assertSameIndex(settled, rocks);
+    }
+
+    assertTrue(rollbackJournalSlots(dir).isEmpty(), "settled backfill skips rollback journals");
+    assertEquals(0, rollbackOrderCount(dir));
+
+    try (RocksDbIndex reopened = RocksDbIndex.open(dir)) {
+      assertSameIndex(settled, reopened);
+
+      InMemoryIndex withLive = new InMemoryIndex();
+      withLive.apply(blockA());
+      withLive.apply(blockB());
+      withLive.apply(blockC());
+      reopened.apply(blockC());
+      assertSameIndex(withLive, reopened);
+
+      reopened.rollbackTo(B);
+      assertSameIndex(settled, reopened);
+      assertThrows(IllegalArgumentException.class, () -> reopened.rollbackTo(A));
+    }
+  }
+
+  @Test
+  void settledBackfillRebuildsHolderProjectionOnFinish(@TempDir Path dir) throws IOException {
+    IngestBlock block = sameBlockCreateThenSpend();
+    InMemoryIndex expected = new InMemoryIndex();
+    expected.apply(block);
+
+    try (RocksDbIndex rocks = RocksDbIndex.open(dir)) {
+      rocks.applySettled(block);
+      rocks.finishSettledBackfill();
+
+      assertEquals(expected.allMatches(), rocks.allMatches());
+      assertFalse(rocks.getMatch(new OutputRef(Fixtures.txId(0x50), 0)).orElseThrow().isUnspent());
+      assertTrue(rocks.getMatch(new OutputRef(Fixtures.txId(0x51), 0)).orElseThrow().isUnspent());
+      assertEquals(
+          1,
+          AssetAnalytics.leaderboard(rocks, AssetAnalytics.Ranking.MOST_HOLDERS, 1)
+              .get(0)
+              .holderCount());
+    }
+
+    try (RocksDbIndex reopened = RocksDbIndex.open(dir)) {
+      assertEquals(expected.allMatches(), reopened.allMatches());
+      assertEquals(
+          1,
+          AssetAnalytics.leaderboard(reopened, AssetAnalytics.Ranking.MOST_HOLDERS, 1)
+              .get(0)
+              .holderCount());
+    }
+  }
+
+  @Test
   void leaderboardTieAtLimitMatchesInMemoryAssetIdOrdering(@TempDir Path dir)
       throws IOException {
     AssetId low = Fixtures.asset(0x01, "TIE");
@@ -430,14 +493,17 @@ final class RocksDbIndexTest {
   }
 
   @Test
-  void rejectsCurrentTipWithoutJournalEntry(@TempDir Path dir) throws Exception {
+  void settledTipWithoutJournalEntryReopensAsRollbackBoundary(@TempDir Path dir)
+      throws Exception {
     try (RocksDbIndex rocks = RocksDbIndex.open(dir)) {
-      rocks.apply(blockA());
+      rocks.applySettled(blockA());
+      rocks.finishSettledBackfill();
     }
 
-    mutateDb(dir, (db, cf) -> db.delete(cf.get("rollbackJournal"), pointKey(A)));
-
-    assertThrows(IllegalStateException.class, () -> RocksDbIndex.open(dir));
+    try (RocksDbIndex reopened = RocksDbIndex.open(dir)) {
+      assertEquals(Optional.of(A), reopened.tip());
+      assertThrows(IllegalArgumentException.class, reopened::rollbackToOrigin);
+    }
   }
 
   private static void applyCanonicalChain(LiveIndex index) {

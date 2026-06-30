@@ -116,6 +116,7 @@ public final class BeanIndexMain {
                 ? MultiEraBlockDecoder.allEras()
                 : ImmutableDbBackfill.conway();
         long applied = ImmutableDbBackfill.run(db, ingestor, decoder, index.tip().orElse(null));
+        ingestor.finishBackfill();
         blockStore = new ImmutableDbBlockStore(db);
         System.out.println("[bean-index] backfilled " + applied + " blocks; tip=" + index.tip());
         persistRuntimeProjections(opts, index, network, projections);

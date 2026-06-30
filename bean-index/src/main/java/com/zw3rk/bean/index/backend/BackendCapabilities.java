@@ -33,6 +33,6 @@ public record BackendCapabilities(
   }
 
   public static BackendCapabilities rocksdb() {
-    return new BackendCapabilities("rocksdb", true, true, false, false);
+    return new BackendCapabilities("rocksdb", true, false, false, false);
   }
 }
