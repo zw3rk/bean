@@ -29,22 +29,20 @@ dockerfile = "Dockerfile"
 # pool-cold-vkey=…,swarm,body-store=disk,body-dir=/data/<net>` arg. Bodies are OFF-HEAP on the ephemeral
 # /data (re-synced on restart, NO paid volume), so the 256 MB heap stays tiny.
 [env]
-# preview-only for the initial rollout (preview auth is ready). Flip to "preview,preprod" once the
-# preprod relay-auth credential (AK2) is minted and PREPROD_POOL_COLD_VKEY below is filled — the
-# entrypoint only reads env for the networks listed here, so the preprod placeholder stays dormant.
-RELAY_NETWORKS = "preview"
+# Multi-network: both producers (darwin-2 preview + preprod) dial in. The auth pool is BEAN1
+# (pool1f888) for BOTH networks — preprod reuses the same cold keys (keys/README.md), so the same
+# --pool-cold-vkey + the same relay-auth credential (keys/BEAN1/relay-auth.{skey,cert}) covers both.
+RELAY_NETWORKS = "preview,preprod"
 
-# preview — pool1f888 (wallet/preview/relay-auth.{skey,cert}); the darwin-2 preview producer dials :4001.
+# preview — BEAN1/pool1f888; the darwin-2 preview producer dials :4001.
 PREVIEW_LISTEN = "3001"            # public fan-out (peers fetch)
 PREVIEW_UPSTREAM_LISTEN = "4001"   # the preview producer dials in here
 PREVIEW_POOL_COLD_VKEY = "271e1e538b13987664e30c176fbcdc30e36986197f275085f095277cb3182f03"
 
-# preprod — the darwin-2 preprod producer dials :4002.
+# preprod — BEAN1/pool1f888 (same cold key as preview); the darwin-2 preprod producer dials :4002.
 PREPROD_LISTEN = "3002"            # public fan-out (peers fetch)
 PREPROD_UPSTREAM_LISTEN = "4002"   # the preprod producer dials in here
-# Placeholder: pending the preprod relay-auth keygen (AK2) — mint from a preprod pool's cold key and
-# paste its cold vkey here. See lode/runbooks/relay-auth-keygen.md + lode/plan/multi-network-relay.md.
-PREPROD_POOL_COLD_VKEY = "REPLACE-WITH-PREPROD-POOL-COLD-VKEY"
+PREPROD_POOL_COLD_VKEY = "271e1e538b13987664e30c176fbcdc30e36986197f275085f095277cb3182f03"
 
 # 256-box tuned heap (the bean-sentry's 256 JVM tuning lives in entrypoint.sh; this just sets -Xmx).
 JVM_XMX = "160m"
