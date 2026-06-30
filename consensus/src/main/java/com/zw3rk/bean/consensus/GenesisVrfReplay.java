@@ -185,24 +185,38 @@ public final class GenesisVrfReplay {
    * @throws IllegalStateException if the block's arm is unrecognised (an unparsable era)
    */
   public void advanceTrusted(SegwitBlock block) {
+    advanceTrusted(block.blockArm(), block.header());
+  }
+
+  /**
+   * As {@link #advanceTrusted(SegwitBlock)} but from the block's <b>arm + raw header bytes</b>
+   * directly — the nonce only needs the header (the VRF output + slot + prev-hash), not the body
+   * segments. Lets a caller that decodes the full block another way (e.g. the network layer's
+   * {@code BlockView}, which strips the BlockFetch tag-24 wrapper that {@link SegwitBlock#decode}
+   * does not, and parses the Dijkstra arm-8 ranking block) feed the fold without reconstructing a
+   * {@code SegwitBlock} or re-cloning the body segments. The arm picks the era (and so the
+   * TPraos/Praos header shape + the candidate-freeze window).
+   *
+   * @throws IllegalStateException if the arm is unrecognised (an unparsable era)
+   */
+  public void advanceTrusted(int blockArm, byte[] headerCbor) {
     Era era =
-        block
-            .era()
+        Era.forBlockArm(blockArm)
             .orElseThrow(
                 () ->
                     new IllegalStateException(
-                        "GenesisVrfReplay: unrecognised block arm " + block.blockArm()));
+                        "GenesisVrfReplay: unrecognised block arm " + blockArm));
     boolean tpraos = ConsensusProtocol.forEra(era) == ConsensusProtocol.TPRAOS;
     long slot;
     Optional<byte[]> prevHash;
     Nonce contribution;
     if (tpraos) {
-      TPraosHeader h = TPraosHeader.decode(block.header());
+      TPraosHeader h = TPraosHeader.decode(headerCbor);
       slot = h.slot();
       prevHash = h.prevHash();
       contribution = Nonce.fromTPraosNonceVrf(h.nonceVrf().output());
     } else {
-      PraosHeader h = PraosHeader.decode(block.header());
+      PraosHeader h = PraosHeader.decode(headerCbor);
       slot = h.slot();
       prevHash = h.prevHash();
       contribution = Nonce.fromVrfOutput(h.vrfResult().output());
