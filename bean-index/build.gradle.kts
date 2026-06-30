@@ -103,6 +103,17 @@ tasks.register<JavaExec>("sundaeV3OrderAudit") {
     }
 }
 
+tasks.register<JavaExec>("sundaeV3PoolSpendAudit") {
+    group = "application"
+    description = "Audit SundaeSwap V3 spent pool UTxOs for non-swap pool-spend variant candidates in an off-heap index."
+    mainClass.set("com.zw3rk.bean.index.dex.SundaeSwapV3PoolSpendAuditMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    workingDir = rootProject.projectDir
+    if (project.hasProperty("sundaeV3PoolSpendAuditArgs")) {
+        args((project.property("sundaeV3PoolSpendAuditArgs") as String).split(" "))
+    }
+}
+
 tasks.register<JavaExec>("muesliAmmOneSideDepositAudit") {
     group = "application"
     description = "Audit MuesliSwap AMM batch orders for OneSideDeposit candidates in an off-heap index."

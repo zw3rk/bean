@@ -64,9 +64,11 @@ post-hardening linear rebase is now represented in `lode/reports/`, not only in 
   body availability, `pending_order` stream frames, one decoded pending order, one filled event, and
   browser replacement from pending to filled.
 - [ ] Sundae + Splash full-index residual audit worker remains parked until a complete mainnet
-  off-heap/LSM index exists. It owns only `sundaeV3OrderAudit --require-record-order` and
-  `splashSpectrumConsumedOrderAudit --require-spent-order --require-consumed-tx
-  --require-before-pool-context --require-after-pool-context`, plus archived JSON artifacts.
+  off-heap/LSM index exists. It owns only `sundaeV3OrderAudit --require-record-order`,
+  `sundaeV3PoolSpendAudit --require-non-swap-order --require-after-pool-context` with targeted
+  `--require-order-kind=<kind>` probes, and `splashSpectrumConsumedOrderAudit --require-spent-order
+  --require-consumed-tx --require-before-pool-context --require-after-pool-context`, plus archived
+  JSON artifacts.
 - [ ] Muesli/GeniusYield real-vector worker remains resume-only until the same complete mainnet index
   exists. Do not spawn a duplicate worker.
 - [ ] Splash/Spectrum and VyFinance source-authority worker remains parked until new primary deployed

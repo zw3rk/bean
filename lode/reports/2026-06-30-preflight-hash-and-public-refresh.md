@@ -92,8 +92,9 @@ Results:
   preflight gap fixed in this batch. Runtime/deploy/publish gates remain blocked on production inputs.
 - Full-index protocols (`Harvey the 4th`, `019f1634-954e-7732-94b3-056ce0925e2e`): confirmed
   Muesli/GeniusYield/Splash full-index lanes remain blocked on a complete mainnet index. The plan now
-  clarifies that Sundae `Record` order discovery has an audit command, while remaining Sundae
-  non-swap pool-spend variant discovery still needs a dedicated audit CLI or equivalent indexed query.
+  clarifies that Sundae `Record` order discovery has an audit command. A later same-day follow-up
+  adds `sundaeV3PoolSpendAudit` for indexed non-swap pool-spend variant discovery, so the remaining
+  Sundae blocker is complete-index execution plus real fixture evidence.
 
 ## Todo Reconciliation
 

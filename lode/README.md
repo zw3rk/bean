@@ -109,6 +109,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/configurable-backend-bean-index-todos.md](plan/configurable-backend-bean-index-todos.md) — Configurable Backend Bean Index Todos
 - [plan/configurable-backend-bean-index.md](plan/configurable-backend-bean-index.md) — Configurable Backend Plan For One Fully Capable Bean Index
 - [plan/configurable-backend-rocksdb-follow-on.md](plan/configurable-backend-rocksdb-follow-on.md) — RocksDB Follow-On Backend Policy
+- [plan/configurable-backend-rocksdb-projection-persistence.md](plan/configurable-backend-rocksdb-projection-persistence.md) — RocksDB Projection Persistence — Scope & Plan
 - [plan/conway-governance-pparam-enactment.md](plan/conway-governance-pparam-enactment.md) — Plan — live protocol parameters via Conway governance enactment (the "(3)" fix)
 - [plan/dijkstra-hardfork.md](plan/dijkstra-hardfork.md) — Conway → Dijkstra hard-fork readiness — implementation plan
 - [plan/from-genesis-phase2-soak.md](plan/from-genesis-phase2-soak.md) — From-genesis phase-2 validation soak — increment plan
@@ -202,6 +203,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-06-29-wingriders-nonswap-state-oracle.md](reports/2026-06-29-wingriders-nonswap-state-oracle.md) — WingRiders non-swap oracle comparison
 - [reports/2026-06-29-wingriders-official-oracle.md](reports/2026-06-29-wingriders-official-oracle.md) — WingRiders official oracle comparison
 - [reports/2026-06-29-wingriders-treasury-reward-vectors.md](reports/2026-06-29-wingriders-treasury-reward-vectors.md) — WingRiders treasury and reward vectors
+- [reports/2026-06-30-active-dex-worker-batch.md](reports/2026-06-30-active-dex-worker-batch.md) — Active DEX worker batch - 2026-06-30
 - [reports/2026-06-30-bean-index-query-profile.md](reports/2026-06-30-bean-index-query-profile.md) — bean-index LSM vs RocksDB query profile
 - [reports/2026-06-30-gate-preflight-helper.md](reports/2026-06-30-gate-preflight-helper.md) — CNT/DEX gate preflight helper - 2026-06-30
 - [reports/2026-06-30-local-actionability-and-public-drift.md](reports/2026-06-30-local-actionability-and-public-drift.md) — Local actionability fixes and public drift - 2026-06-30

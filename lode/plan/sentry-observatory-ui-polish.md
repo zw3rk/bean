@@ -1174,9 +1174,9 @@ schemas.
   records the `SENTRY_RELEASE_HASH` recompute-and-compare guard, a hash-mismatch regression test,
   fresh public DEX/CNT label evidence, empty public mempool evidence, refreshed Splash/Spectrum and
   VyFinance source-authority artifacts, stale package-lane wording corrections, and the full-index
-  clarification for missing Sundae non-swap pool-spend audit tooling. Public UI/status acceptance
-  remains gated on production runtime, deploy, route, stream, browser, source-authority, and landing
-  evidence.
+  clarification that originally identified missing Sundae non-swap pool-spend audit tooling. The
+  follow-up analytics batch now adds that audit tooling; public UI/status acceptance remains gated on
+  production runtime, deploy, route, stream, browser, source-authority, and landing evidence.
 - [ ] UI/status acceptance for future protocol work remains gated on that analytics checklist: the
   observatory should not claim a new DEX protocol, order-book family, CNT reload, or mempool proof is
   live until the linked implementation, public routes, `public_row_dexes`, label checks, `/v1/status`,

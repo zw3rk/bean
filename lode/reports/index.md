@@ -64,6 +64,7 @@ title: "reports/ index"
 - [WingRiders non-swap oracle comparison](2026-06-29-wingriders-nonswap-state-oracle.md)
 - [WingRiders official oracle comparison](2026-06-29-wingriders-official-oracle.md)
 - [WingRiders treasury and reward vectors](2026-06-29-wingriders-treasury-reward-vectors.md)
+- [Active DEX worker batch - 2026-06-30](2026-06-30-active-dex-worker-batch.md)
 - [bean-index LSM vs RocksDB query profile](2026-06-30-bean-index-query-profile.md)
 - [CNT/DEX gate preflight helper - 2026-06-30](2026-06-30-gate-preflight-helper.md)
 - [Local actionability fixes and public drift - 2026-06-30](2026-06-30-local-actionability-and-public-drift.md)

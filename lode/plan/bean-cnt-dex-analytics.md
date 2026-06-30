@@ -1921,9 +1921,9 @@ available.
   run `sundaeV3OrderAudit`, `muesliAmmOneSideDepositAudit`, `muesliOrderBookAudit`,
   `geniusYieldOrderBookAudit`, and `splashSpectrumConsumedOrderAudit` with their fail-closed
   `--require-*` gates; archive JSON artifacts and only then assign fixture/decoder follow-up workers.
-  The existing Sundae command covers `Record`/address-variant order discovery; remaining non-swap
-  pool-spend variants still need a dedicated audit CLI, db-sync/Kupo-equivalent query, or manually
-  supplied indexed-chain evidence.
+  The existing Sundae order command covers `Record`/address-variant order discovery, and
+  `sundaeV3PoolSpendAudit` now covers indexed non-swap pool-spend variant discovery; the remaining
+  gap is a complete mainnet index plus real fixture evidence from the audit artifacts.
 - [ ] Operator deploy/reload worker prompts remain parked until a concrete production window exists:
   WingRiders `--require-dex=WINGRIDERS_V2`, CNT/CIP-26 refresh, Worker/static status metadata, and
   observatory screenshot evidence should be run from the existing evidence scripts rather than closed by
@@ -2330,8 +2330,30 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
   bounded local implementation/test task remains in those lanes without their named external inputs.
 - [x] Latest parallel audit after the hash guard is reconciled: Socrates fixed stale package-lane
   wording, Godel confirmed Splash/Spectrum and VyFinance remain source-authority gated, Zeno found the
-  package hash-compare gap fixed here, and Harvey confirmed full-index protocol lanes remain blocked
-  while clarifying that Sundae non-swap pool-spend variants lack a dedicated audit CLI.
+  package hash-compare gap fixed here, and Harvey confirmed full-index protocol lanes remain blocked.
+  The Sundae non-swap pool-spend audit CLI gap identified by that audit is closed by the active
+  batch below; real full-index/fixture evidence remains open.
+- [x] Active post-rebase DEX worker batch is recorded:
+  [Active DEX worker batch - 2026-06-30](../reports/2026-06-30-active-dex-worker-batch.md)
+  records the clean rebase state at `3c65f876e`, zero merge commits, and the current split across one
+  bounded Sundae pool-spend audit tooling worker plus read-only operator/deploy and protocol-discovery
+  auditors. This records assignment only; it does not close public/operator/full-index/mempool/
+  source-authority gates.
+- [x] Operator/deploy read-only batch audit is reconciled: Sagan the 4th confirmed there is no new
+  bounded local implementation lane beyond keeping helper tests and no-secret drift checks warm.
+  Minswap V2 runtime, WingRiders public coverage, CNT/CIP-26 recurring reload, Worker/static deploy
+  evidence, deterministic mempool/live proof, and final landing stay parked on their named production
+  inputs and evidence bundles.
+- [x] Protocol-discovery read-only batch audit is reconciled: Helmholtz the 5th confirmed existing
+  audit CLIs already cover the parked Sundae order, Splash/Spectrum consumed-order,
+  MuesliSwap AMM/order-book, and GeniusYield discovery paths, and that ImmutableDB alone is not
+  enough because the CLIs need a complete off-heap/LSM index with secondary stores. Full-index and
+  source-authority protocol lanes remain unchecked below.
+- [x] Integrated the active Sundae pool-spend audit tooling slice after the worker was stopped:
+  `SundaeSwapV3PoolSpendAuditMain`, the `:bean-index:sundaeV3PoolSpendAudit` Gradle task, and
+  `SundaeSwapV3PoolSpendAuditTest` now provide the dedicated indexed query for non-swap pool-spend
+  variant discovery. This closes the missing-tooling part only; real `Record`,
+  fee-withdraw/update/donation/record, oracle breakdown, and full-index evidence gaps remain open.
 - [ ] WingRiders production coverage worker remains parked until Box B mainnet export input, Box A
   ClickHouse, any needed Worker/static deploy credentials, concrete `WORKER_VERSION`, and public
   `--require-dex=WINGRIDERS_V2` evidence are available. Acceptance still requires non-empty filtered
@@ -2349,12 +2371,13 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
   body timestamps, public body availability, stream frames, one decoded pending order, one
   consumed-output filled event, and browser replacement evidence.
 - [ ] Sundae + Splash full-index residual audit worker is ready but blocked on a complete mainnet
-  off-heap/LSM index: run `sundaeV3OrderAudit --require-record-order` and
+  off-heap/LSM index: run `sundaeV3OrderAudit --require-record-order`,
+  `sundaeV3PoolSpendAudit --require-non-swap-order --require-after-pool-context` with targeted
+  `--require-order-kind=<kind>` probes for missing variants, and
   `splashSpectrumConsumedOrderAudit --require-spent-order --require-consumed-tx
   --require-before-pool-context --require-after-pool-context`, archive JSON under `lode/reports/`,
   and only then assign fixture/decoder follow-ups. Keep Sundae non-swap pool-spend variant discovery
-  as a separate fixture/tooling gap until a dedicated pool-spend audit CLI or equivalent indexed query
-  exists.
+  open as a real-fixture/full-index evidence gap, not as a missing-tooling gap.
 - [ ] Muesli/GeniusYield real-vector worker is resume-only and blocked on the same full-index input:
   avoid duplicate Muesli AMM/order-book/GeniusYield workers until the existing owner can run
   `muesliAmmOneSideDepositAudit`, `muesliOrderBookAudit`, and `geniusYieldOrderBookAudit` with their
@@ -2887,6 +2910,13 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
   carry old/new pool datums, consumed non-swap order datums, same-sign reserve deltas, and raw
   `tx_cbor`; `SundaeSwapV3PoolSpendFixtureTest` proves both the direct and context trade paths emit
   no swap rows.
+- [x] Add a repeatable SundaeSwap V3 pool-spend audit command for the remaining non-swap variant
+  search: `:bean-index:sundaeV3PoolSpendAudit` scans a complete off-heap/LSM index for spent decoded
+  pool UTxOs, connects them to consumed order inputs and replacement pool outputs through secondary
+  indexes, reports order kinds, reserve-delta classes, and pool-spend redeemer classes, and writes
+  evidence before fail-closed `--require-non-swap-order`, `--require-order-kind=<kind>`, or
+  `--require-after-pool-context` checks. This closes only the missing audit-tooling gap; real
+  fee-withdraw/update/donation/record pool-spend fixture evidence remains open above.
 - [x] Pin the first external decoded SundaeSwap V3 oracle comparison row from the official Sundae
   GraphQL historical data: the ADA/RobertKennedy fixture records order
   `8eeea4ec79d9a7c8386d42a06f2e4a21b33030d9a5d141d146df136e08084adf#0`, spent tx

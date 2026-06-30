@@ -31,6 +31,7 @@ title: "plan/ index"
 - [Configurable Backend Bean Index Todos](configurable-backend-bean-index-todos.md)
 - [Configurable Backend Plan For One Fully Capable Bean Index](configurable-backend-bean-index.md)
 - [RocksDB Follow-On Backend Policy](configurable-backend-rocksdb-follow-on.md)
+- [RocksDB Projection Persistence — Scope & Plan](configurable-backend-rocksdb-projection-persistence.md)
 - [Plan — live protocol parameters via Conway governance enactment (the "(3)" fix)](conway-governance-pparam-enactment.md)
 - [Conway → Dijkstra hard-fork readiness — implementation plan](dijkstra-hardfork.md)
 - [From-genesis phase-2 validation soak — increment plan](from-genesis-phase2-soak.md)
