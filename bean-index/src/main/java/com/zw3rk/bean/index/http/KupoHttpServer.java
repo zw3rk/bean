@@ -44,9 +44,10 @@ import java.util.function.Supplier;
  * /scripts/{hash}}, {@code GET /metadata/{slot}}, {@code GET /checkpoints}, {@code GET /patterns},
  * {@code GET /health}.
  *
- * <p>The index is single-writer; every handler reads under {@code synchronized(index)}, so a
- * co-running ingest driver must mutate under the same monitor. Backed by the JDK HTTP server with a
- * virtual-thread executor — no third-party web dependency (ADR-0011 dep policy).
+ * <p>The index is single-writer; every handler reads under the index read lock ({@code
+ * index.read(...)}), so reads run concurrently and are excluded only while the ingest driver applies
+ * a block. Backed by the JDK HTTP server with a virtual-thread executor — no third-party web
+ * dependency (ADR-0011 dep policy).
  */
 public final class KupoHttpServer implements AutoCloseable {
 

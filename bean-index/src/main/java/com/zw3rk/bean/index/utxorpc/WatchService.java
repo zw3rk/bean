@@ -53,6 +53,10 @@ public final class WatchService {
         event -> {
           if (event instanceof ChainEvent.RollForward rollForward) {
             for (ConwayBlockBody.BlockTransaction btx : rollForward.block().transactions()) {
+              // index.createdBy(...) reads the index WITHOUT index.read(): safe only because bus
+              // subscribers run synchronously on the single ingest/writer thread, after the write
+              // lock is released and before the next apply — so no writer races this read. Depends on
+              // the single-writer + synchronous-publish invariant, not the read lock.
               for (Match m : index.createdBy(btx.tx().txId())) {
                 if (predicate.matches(m)) {
                   onMatch.accept(m);

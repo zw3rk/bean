@@ -42,9 +42,9 @@ import java.util.function.Supplier;
  * /transaction/{txid}}, {@code /asset/{policy.name}}, {@code /policy/{policyId}}, {@code
  * /output/{index@txid}}, {@code /handle/{$name}} (ADA Handle → address). Addresses accept bech32
  * ({@code addr…}/{@code stake…}) or raw hex; assets are {@code policyHex.assetNameHex}; an {@code
- * /address} response also lists the {@code handles} held there. Reads run under {@code
- * synchronized(index)} (the single-writer contract shared with ingest). Backed by the JDK HTTP
- * server (no web dependency).
+ * /address} response also lists the {@code handles} held there. Reads run under the index read lock
+ * ({@code index.read(...)}, concurrent with other reads, excluded only by ingest/close). Backed by
+ * the JDK HTTP server (no web dependency).
  */
 public final class RichHttpServer implements AutoCloseable {
 

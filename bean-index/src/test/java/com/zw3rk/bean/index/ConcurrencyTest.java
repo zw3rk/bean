@@ -69,7 +69,7 @@ final class ConcurrencyTest {
                 () -> {
                   try {
                     while (!stop.get()) {
-                      InMemoryIndex view = idx.snapshot(); // atomic under the ingest monitor
+                      InMemoryIndex view = idx.snapshot(); // atomic under the index read lock
                       view.matchesByAddress(addrA); // queried lock-free on the frozen view
                       view.allMatches();
                     }

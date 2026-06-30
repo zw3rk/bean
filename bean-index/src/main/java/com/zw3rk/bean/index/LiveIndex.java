@@ -19,9 +19,10 @@ package com.zw3rk.bean.index;
 /**
  * Mutable, rollback-aware index contract for live chain following.
  *
- * <p>Readers use the inherited {@link QueryIndex} surface. Writers call these methods through
- * {@link com.zw3rk.bean.index.ingest.IndexIngestor}, which synchronizes on the concrete
- * {@code LiveIndex} object; HTTP/RPC readers synchronize on the same object.
+ * <p>Readers use the inherited {@link QueryIndex} surface through {@link QueryIndex#read}; writers
+ * call these methods through {@link com.zw3rk.bean.index.ingest.IndexIngestor} via
+ * {@link #write}. Both route through the index's {@link com.zw3rk.bean.index.IndexLock}:
+ * readers share, the single writer and {@code close()} are exclusive.
  */
 public interface LiveIndex extends QueryIndex {
 

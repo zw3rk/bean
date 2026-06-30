@@ -24,11 +24,12 @@ import java.util.Objects;
 /**
  * Applies a stream of {@link ChainEvent}s to the index (ADR-0011, Tier&nbsp;0). The single point
  * through which all block sources mutate the index — both the offline {@link ImmutableDbBackfill}
- * and a live chain-sync follower call {@link #ingest}. Every mutation runs under the index write
- * lock ({@code index.write(...)}, the IndexLock that excludes the concurrent read surfaces), so the
- * single-writer index stays consistent under concurrent reads. The ingestor's own monitor
- * ({@code synchronized(this)}) is a separate lifecycle lock guarding {@link #accepting} so {@link
- * #stopAndDrain} can fence the last accepted event.
+ * and a live chain-sync follower call {@link #ingest}. Every mutation runs under the index
+ * <em>write</em> lock ({@code index.write(...)}, see {@link com.zw3rk.bean.index.IndexLock});
+ * the HTTP/gRPC read surfaces take the <em>read</em> lock, so reads run concurrently and are blocked
+ * only for the duration of an apply/rollback. There is exactly one writer thread. The ingestor's own
+ * monitor ({@code synchronized(this)}) is a separate lifecycle lock guarding {@link #accepting} so
+ * {@link #stopAndDrain} can fence the last accepted event.
  */
 public final class IndexIngestor {
 
@@ -60,8 +61,10 @@ public final class IndexIngestor {
               case ChainEvent.RollBackwardToOrigin ignored -> index.rollbackToOrigin();
             }
           });
-      // Publish after the index write: a watcher may query the index, which takes the read lock.
-      // Keep it inside the ingestor lifecycle lock so stopAndDrain observes projection subscribers.
+      // Publish outside the write lock. Subscribers run synchronously on this single writer thread,
+      // so their index reads cannot race an apply (no read lock needed by construction); external
+      // readers take the read lock and are not blocked by this publish. Kept inside the ingestor
+      // lifecycle lock so stopAndDrain observes projection subscribers.
       if (bus != null) {
         bus.publish(event);
       }

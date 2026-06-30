@@ -204,3 +204,15 @@ a per-backend concern (each backend overrides `read`).
   exhaustive call-site map + adversarial review enforce this.
 - **Projection reads stay lock-free** — don't add index locking to `/pools`,
   `/gov/*`, `/dex/*` (they read the projections, not the index).
+- **Don't hold the read lock across a blocking call** — `OgmiosRpcSubmitTransaction`
+  forwards to a node over N2C, so it runs *outside* the read lock (only the
+  index-reading handlers `tip`/`utxo` take it). Holding the lock across the
+  round-trip would stall the writer. Regression: `OgmiosSubmitLockTest`.
+- **Writer fairness (follow-on).** `ReentrantReadWriteLock` is non-fair, so a
+  saturating read load can delay the ingest writer (the chain advancer). Today
+  apply is brief and periodic so this is a throughput note, not a hazard; if it
+  bites under real 100k load, prefer the Step-1b MVCC/optimistic path (reads take
+  no shared lock, so the writer never waits) over a fair lock (which would cap
+  read throughput). Bus-subscriber/startup reads that bypass `read()`
+  (`WatchService`, projection seeds) are safe only by the single-writer +
+  synchronous-publish invariant — documented at each site.

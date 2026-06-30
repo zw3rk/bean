@@ -84,8 +84,10 @@ final class OgmiosRpc {
     try {
       Map<String, Object> params =
           request.get("params") instanceof Map<?, ?> p ? (Map<String, Object>) p : Map.of();
-      // Shared read lock for the whole dispatch (tip / utxo / governanceProposals / submit-forward).
-      String result = index.read(() -> dispatch(method, params));
+      // Each index-reading handler takes the read lock itself (tip/utxo). governanceProposals reads
+      // the lock-free LedgerProjection and submitTransaction forwards to the node, so neither holds
+      // the index lock — a blocking N2C submit must not stall the ingest writer or other reads.
+      String result = dispatch(method, params);
       if (result == null) {
         // a generic JSON-RPC RpcError carries no `method` (H6 — the schema forbids it there).
         return error(null, idValue, -32601, "method not found: " + method);
@@ -156,6 +158,10 @@ final class OgmiosRpc {
   }
 
   private String utxo(Map<String, Object> params) {
+    return index.read(() -> utxoUnderLock(params));
+  }
+
+  private String utxoUnderLock(Map<String, Object> params) {
     Json.Arr arr = Json.arr();
     if (params.get("addresses") instanceof List<?> addresses) {
       for (Object a : addresses) {
