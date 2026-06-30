@@ -164,15 +164,43 @@ lock still CASes a shared counter — the motivation for the Step-1b StampedLock
 optimistic / RocksDB-MVCC refinement (§1.7), which removes that shared write
 entirely on the read path.
 
-## 1.7 Refinement (Step 1b, follow-on, not in the prototype)
+## 1.7 Step 1b (lock-free reads) — investigated, **recommend defer**
 
-For RocksDB only, replace the shared read lock on the read path with **MVCC
-snapshot reads** (`ReadOptions().setSnapshot(db.getSnapshot())`) or a `StampedLock`
-optimistic read, keeping the write lock only for `close()`. This removes the
-read-lock CAS/cache-line contention at high core counts. **Not** safe for the
-HashMap backends (optimistic reads can observe a torn map), so it stays
-backend-specific — which is why the production design keeps concurrency control as
-a per-backend concern (each backend overrides `read`).
+The idea was to drop the shared read lock on the read path (RocksDB MVCC snapshot
+or `StampedLock` optimistic read) to remove its CAS/cache-line contention at high
+core counts. We measured and analyzed it; the evidence says it is **not worth the
+risk**:
+
+- **Measurement** (`ConcurrentReadBenchmark`, in-memory backend, 8 cores) — read
+  throughput vs the no-lock theoretical ceiling:
+
+  | threads | old monitor | read lock | no lock (ceiling) |
+  |--:|--:|--:|--:|
+  | 8 | 503k op/s | 2.16M op/s | 2.87M op/s |
+
+  The read lock already delivers **75% of the no-lock ceiling** — i.e. its
+  overhead is ~25% even on the *fastest* path (a HashMap lookup, where lock cost
+  is the largest relative fraction).
+
+- **On RocksDB the upside is far smaller.** A native `db.get` (JNI + decode) is
+  micro­seconds; the read-lock acquire/release is tens of nanoseconds, so the
+  lock is a single-digit-% share of a RocksDB read — removing it buys almost
+  nothing for the production backend.
+
+- **And it is unsafe.** Optimistic/lock-free reads cannot be made correct here:
+  the HashMap backends (snapshot / LSM-overlay) tear under a concurrent writer
+  (the no-lock number above is only valid because the benchmark has no writer);
+  and RocksDB's freeing `close()` would use-after-free a lock-free reader mid-get
+  (a crash you cannot detect-and-retry, so optimism doesn't help). A correct
+  lock-free RocksDB read would need reader-registration (≈ the read lock) or
+  deferred native free, plus a fix for the leaderboard-cache coherence the
+  read/write exclusion currently provides.
+
+**Recommendation:** keep the read lock (it scales 4.3× over the old monitor and
+sits at 75% of the ceiling). The remaining ~25% needs either an unsafe change or a
+large copy-on-write/immutable-read-structure refactor for a modest gain — lower
+value than Steps 2–4. Revisit only if profiling a real fleet shows the read lock
+(not allocation/transport/the native get) as the binding constraint.
 
 ---
 

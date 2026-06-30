@@ -82,6 +82,15 @@ final class ConcurrentReadBenchmark {
                   }
                   return null;
                 });
+    // No lock at all — the theoretical ceiling. UNSAFE in production (a concurrent writer would tear
+    // a HashMap read), but valid here (read-only after populate) to measure how much the read lock
+    // itself costs. If newOp ~= rawOp, the read lock is not the scaling bottleneck (1b unwarranted).
+    Runnable rawOp =
+        () -> {
+          for (int k = 0; k < LOOKUPS_PER_OP; k++) {
+            index.matchesByAddress(addrs[idx(addrs.length)]);
+          }
+        };
 
     int[] threadCounts = {1, 2, 4, Math.min(8, cores)};
     System.out.println(
@@ -91,26 +100,35 @@ final class ConcurrentReadBenchmark {
             + ADDRESSES
             + ", lookups/op="
             + LOOKUPS_PER_OP);
-    System.out.printf("%8s | %18s | %18s | %8s%n", "threads", "old monitor op/s", "read lock op/s", "speedup");
-    System.out.println("---------+--------------------+--------------------+---------");
+    System.out.printf(
+        "%8s | %16s | %16s | %16s | %9s%n",
+        "threads", "old monitor", "read lock", "no lock", "vs monitor");
+    System.out.println("---------+------------------+------------------+------------------+----------");
 
     double newAt1 = 0;
     double newAtMax = 0;
     double oldAtMax = 0;
+    double rawAtMax = 0;
     int maxThreads = threadCounts[threadCounts.length - 1];
     for (int t : threadCounts) {
       double oldOps = throughput(t, oldOp);
       double newOps = throughput(t, newOp);
-      System.out.printf("%8d | %18.0f | %18.0f | %7.2fx%n", t, oldOps, newOps, newOps / oldOps);
+      double rawOps = throughput(t, rawOp);
+      System.out.printf(
+          "%8d | %16.0f | %16.0f | %16.0f | %8.2fx%n", t, oldOps, newOps, rawOps, newOps / oldOps);
       if (t == 1) {
         newAt1 = newOps;
       }
       if (t == maxThreads) {
         newAtMax = newOps;
         oldAtMax = oldOps;
+        rawAtMax = rawOps;
       }
     }
-    System.out.println();
+    System.out.printf(
+        "%n[read-lock overhead at %d threads] read-lock is %.0f%% of the no-lock ceiling"
+            + " (close to 100%% ⇒ the lock is NOT the scaling bottleneck)%n",
+        maxThreads, 100.0 * newAtMax / rawAtMax);
 
     assertTrue(
         newAtMax > oldAtMax * 1.5,
