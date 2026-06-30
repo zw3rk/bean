@@ -30,7 +30,6 @@ import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.ledger.conway.WitnessSet.Redeemer;
 import java.io.IOException;
-import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
@@ -49,6 +48,7 @@ import org.rocksdb.ColumnFamilyOptions;
 import org.rocksdb.DBOptions;
 import org.rocksdb.RocksDB;
 import org.rocksdb.RocksDBException;
+import org.rocksdb.RocksIterator;
 
 final class RocksDbIndexTest {
 
@@ -94,7 +94,8 @@ final class RocksDbIndexTest {
     try (RocksDbIndex reopened = RocksDbIndex.open(dir)) {
       reopened.rollbackTo(A);
       assertSameIndex(heap, reopened);
-      assertTrue(reopened.getMatch(new OutputRef(Fixtures.txId(0x10), 0)).orElseThrow().isUnspent());
+      assertTrue(
+          reopened.getMatch(new OutputRef(Fixtures.txId(0x10), 0)).orElseThrow().isUnspent());
       assertTrue(reopened.getMatch(new OutputRef(Fixtures.txId(0x20), 0)).isEmpty());
       assertTrue(reopened.tx(Fixtures.txId(0x20)).isEmpty());
       assertTrue(reopened.metadata(B.slot()).isEmpty());
@@ -128,10 +129,47 @@ final class RocksDbIndexTest {
   void rollbackBelowRetainedWindowFailsClosed(@TempDir Path dir) throws IOException {
     try (RocksDbIndex rocks = RocksDbIndex.open(dir, 2)) {
       for (int n = 1; n <= 4; n++) {
-        rocks.apply(new IngestBlock(Fixtures.point(n * 100L, n), n, List.of()));
+        rocks.apply(emptyBlock(n));
       }
       rocks.rollbackTo(Fixtures.point(200, 2));
       assertThrows(IllegalArgumentException.class, () -> rocks.rollbackTo(Fixtures.point(100, 1)));
+    }
+  }
+
+  @Test
+  void rollbackJournalRetentionStaysBoundedByPersistedOrder(@TempDir Path dir) throws Exception {
+    try (RocksDbIndex rocks = RocksDbIndex.open(dir, 2)) {
+      for (int n = 1; n <= 5; n++) {
+        rocks.apply(emptyBlock(n));
+      }
+    }
+
+    assertEquals(List.of(400L, 500L), rollbackJournalSlots(dir));
+    assertEquals(2, rollbackOrderCount(dir));
+
+    try (RocksDbIndex rocks = RocksDbIndex.open(dir, 2)) {
+      assertThrows(IllegalArgumentException.class, () -> rocks.rollbackTo(Fixtures.point(200, 2)));
+    }
+  }
+
+  @Test
+  void missingRollbackOrderMetadataIsRebuiltFromRetainedJournal(@TempDir Path dir)
+      throws Exception {
+    try (RocksDbIndex rocks = RocksDbIndex.open(dir, 2)) {
+      for (int n = 1; n <= 4; n++) {
+        rocks.apply(emptyBlock(n));
+      }
+    }
+    deleteRollbackOrderMetadata(dir);
+
+    try (RocksDbIndex reopened = RocksDbIndex.open(dir, 2)) {
+      assertEquals(Optional.of(Fixtures.point(400, 4)), reopened.tip());
+    }
+    assertEquals(2, rollbackOrderCount(dir));
+
+    try (RocksDbIndex reopened = RocksDbIndex.open(dir, 2)) {
+      reopened.rollbackTo(Fixtures.point(200, 2));
+      assertEquals(Optional.of(Fixtures.point(200, 2)), reopened.tip());
     }
   }
 
@@ -192,9 +230,7 @@ final class RocksDbIndexTest {
             List.of(),
             List.of(
                 Fixtures.datumOut(
-                    ADDR_A,
-                    1_000_000L,
-                    new Transaction.Output.OutputDatum(null, INLINE_DATUM)),
+                    ADDR_A, 1_000_000L, new Transaction.Output.OutputDatum(null, INLINE_DATUM)),
                 Fixtures.assetOut(ADDR_B, 2_000_000L, FIVE_BEAN)));
     return new IngestBlock(
         A, 1, List.of(Fixtures.btx(create, witnesses, new byte[] {(byte) 0xA1, 0x01}, true)));
@@ -221,22 +257,25 @@ final class RocksDbIndexTest {
   }
 
   private static IngestBlock blockC() {
-    Transaction create =
-        Fixtures.tx(0x30, List.of(), List.of(Fixtures.adaOut(ADDR_C, 4_000_000L)));
+    Transaction create = Fixtures.tx(0x30, List.of(), List.of(Fixtures.adaOut(ADDR_C, 4_000_000L)));
     return new IngestBlock(
-        C, 3, List.of(Fixtures.btx(create, Fixtures.emptyWits(), new byte[] {(byte) 0xA1, 0x03}, true)));
+        C,
+        3,
+        List.of(Fixtures.btx(create, Fixtures.emptyWits(), new byte[] {(byte) 0xA1, 0x03}, true)));
   }
 
   private static IngestBlock blockBPrime() {
     Transaction create =
         Fixtures.tx(
-            0x21,
-            List.of(Fixtures.input(0x10, 0)),
-            List.of(Fixtures.adaOut(ADDR_B, 7_000_000L)));
+            0x21, List.of(Fixtures.input(0x10, 0)), List.of(Fixtures.adaOut(ADDR_B, 7_000_000L)));
     return new IngestBlock(
         B_PRIME,
         2,
         List.of(Fixtures.btx(create, Fixtures.emptyWits(), new byte[] {(byte) 0xA1, 0x21}, true)));
+  }
+
+  private static IngestBlock emptyBlock(int n) {
+    return new IngestBlock(Fixtures.point(n * 100L, n), n, List.of());
   }
 
   private static void assertSameIndex(InMemoryIndex expected, QueryIndex actual) {
@@ -262,26 +301,29 @@ final class RocksDbIndexTest {
           asSet(actual.matchesByAddress(address)),
           "byAddress");
     }
-    for (var credential : List.of(
-        com.zw3rk.bean.ledger.conway.Credential.keyHash(Fixtures.hash28(0x01)),
-        com.zw3rk.bean.ledger.conway.Credential.keyHash(Fixtures.hash28(0x03)),
-        com.zw3rk.bean.ledger.conway.Credential.keyHash(Fixtures.hash28(0x05)))) {
+    for (var credential :
+        List.of(
+            com.zw3rk.bean.ledger.conway.Credential.keyHash(Fixtures.hash28(0x01)),
+            com.zw3rk.bean.ledger.conway.Credential.keyHash(Fixtures.hash28(0x03)),
+            com.zw3rk.bean.ledger.conway.Credential.keyHash(Fixtures.hash28(0x05)))) {
       assertEquals(
           asSet(expected.matchesByPaymentCredential(credential)),
           asSet(actual.matchesByPaymentCredential(credential)),
           "byPaymentCredential");
     }
-    for (var credential : List.of(
-        com.zw3rk.bean.ledger.conway.Credential.keyHash(Fixtures.hash28(0x02)),
-        com.zw3rk.bean.ledger.conway.Credential.keyHash(Fixtures.hash28(0x04)),
-        com.zw3rk.bean.ledger.conway.Credential.keyHash(Fixtures.hash28(0x06)))) {
+    for (var credential :
+        List.of(
+            com.zw3rk.bean.ledger.conway.Credential.keyHash(Fixtures.hash28(0x02)),
+            com.zw3rk.bean.ledger.conway.Credential.keyHash(Fixtures.hash28(0x04)),
+            com.zw3rk.bean.ledger.conway.Credential.keyHash(Fixtures.hash28(0x06)))) {
       assertEquals(
           asSet(expected.matchesByStakeCredential(credential)),
           asSet(actual.matchesByStakeCredential(credential)),
           "byStakeCredential");
     }
 
-    assertEquals(asSet(expected.matchesByAsset(BEAN)), asSet(actual.matchesByAsset(BEAN)), "byAsset");
+    assertEquals(
+        asSet(expected.matchesByAsset(BEAN)), asSet(actual.matchesByAsset(BEAN)), "byAsset");
     assertEquals(
         asSet(expected.matchesByPolicy(BEAN.policyId())),
         asSet(actual.matchesByPolicy(BEAN.policyId())),
@@ -297,17 +339,17 @@ final class RocksDbIndexTest {
     assertEquals(expected.metadata(A.slot()), actual.metadata(A.slot()), "metadata A");
     assertEquals(expected.metadata(B.slot()), actual.metadata(B.slot()), "metadata B");
     assertEquals(expected.metadata(C.slot()), actual.metadata(C.slot()), "metadata C");
-    assertEquals(
-        expected.metadata(B_PRIME.slot()), actual.metadata(B_PRIME.slot()), "metadata B'");
+    assertEquals(expected.metadata(B_PRIME.slot()), actual.metadata(B_PRIME.slot()), "metadata B'");
 
     assertDatumEquals(
-        expected.datum(Blake2b.hash256(INLINE_DATUM)),
-        actual.datum(Blake2b.hash256(INLINE_DATUM)));
+        expected.datum(Blake2b.hash256(INLINE_DATUM)), actual.datum(Blake2b.hash256(INLINE_DATUM)));
     assertDatumEquals(
-        expected.datum(Blake2b.hash256(WITNESS_DATUM)), actual.datum(Blake2b.hash256(WITNESS_DATUM)));
+        expected.datum(Blake2b.hash256(WITNESS_DATUM)),
+        actual.datum(Blake2b.hash256(WITNESS_DATUM)));
     WitnessSet.PlutusScript script =
         Fixtures.plutusScript(WitnessSet.PlutusScript.Language.V2, 0x55);
-    assertEquals(expected.script(script.scriptHash()), actual.script(script.scriptHash()), "script");
+    assertEquals(
+        expected.script(script.scriptHash()), actual.script(script.scriptHash()), "script");
 
     assertEquals(expected.assetSupply(BEAN), actual.assetSupply(BEAN), "assetSupply");
     assertEquals(
@@ -360,6 +402,66 @@ final class RocksDbIndexTest {
         .putLong(point.slot())
         .put(point.hash())
         .array();
+  }
+
+  private static List<Long> rollbackJournalSlots(Path dir) throws RocksDBException {
+    List<Long> slots = new ArrayList<>();
+    mutateDb(
+        dir,
+        (db, cf) -> {
+          try (RocksIterator it = db.newIterator(cf.get("rollbackJournal"))) {
+            for (it.seekToFirst(); it.isValid(); it.next()) {
+              slots.add(ByteBuffer.wrap(it.key()).getLong());
+            }
+            it.status();
+          }
+        });
+    return slots;
+  }
+
+  private static int rollbackOrderCount(Path dir) throws RocksDBException {
+    List<Integer> counts = new ArrayList<>();
+    mutateDb(
+        dir,
+        (db, cf) -> {
+          byte[] count = db.get(cf.get("meta"), utf8("rollbackOrderCount"));
+          counts.add(count == null ? -1 : ByteBuffer.wrap(count).getInt());
+        });
+    return counts.get(0);
+  }
+
+  private static void deleteRollbackOrderMetadata(Path dir) throws RocksDBException {
+    mutateDb(
+        dir,
+        (db, cf) -> {
+          ColumnFamilyHandle meta = cf.get("meta");
+          db.delete(meta, utf8("rollbackOrderHead"));
+          db.delete(meta, utf8("rollbackOrderNext"));
+          db.delete(meta, utf8("rollbackOrderCount"));
+          byte[] prefix = utf8("rollbackOrder:");
+          List<byte[]> keys = new ArrayList<>();
+          try (RocksIterator it = db.newIterator(meta)) {
+            for (it.seek(prefix); it.isValid() && startsWith(it.key(), prefix); it.next()) {
+              keys.add(it.key());
+            }
+            it.status();
+          }
+          for (byte[] key : keys) {
+            db.delete(meta, key);
+          }
+        });
+  }
+
+  private static boolean startsWith(byte[] bytes, byte[] prefix) {
+    if (bytes.length < prefix.length) {
+      return false;
+    }
+    for (int i = 0; i < prefix.length; i++) {
+      if (bytes[i] != prefix[i]) {
+        return false;
+      }
+    }
+    return true;
   }
 
   private static byte[] intBytes(int value) {

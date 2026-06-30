@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.index;
 
+import static com.zw3rk.bean.index.IndexCodecs.OUTPUT_REF_KEY_BYTES;
 import static com.zw3rk.bean.index.IndexCodecs.assetIdFromKey;
 import static com.zw3rk.bean.index.IndexCodecs.assetKey;
 import static com.zw3rk.bean.index.IndexCodecs.credKey;
@@ -27,7 +28,6 @@ import static com.zw3rk.bean.index.IndexCodecs.encodeMetadata;
 import static com.zw3rk.bean.index.IndexCodecs.encodeMintEvent;
 import static com.zw3rk.bean.index.IndexCodecs.encodeScript;
 import static com.zw3rk.bean.index.IndexCodecs.encodeTxRecord;
-import static com.zw3rk.bean.index.IndexCodecs.OUTPUT_REF_KEY_BYTES;
 import static com.zw3rk.bean.index.IndexCodecs.readLong;
 import static com.zw3rk.bean.index.IndexCodecs.refFromKey;
 import static com.zw3rk.bean.index.IndexCodecs.refKey;
@@ -50,8 +50,11 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
+import java.util.Deque;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
@@ -83,6 +86,10 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
   private static final byte[] META_BACKEND = utf8("backend");
   private static final byte[] META_TIP = utf8("tip");
   private static final byte[] META_MAX_ROLLBACK_DEPTH = utf8("maxRollbackDepth");
+  private static final byte[] META_ROLLBACK_ORDER_HEAD = utf8("rollbackOrderHead");
+  private static final byte[] META_ROLLBACK_ORDER_NEXT = utf8("rollbackOrderNext");
+  private static final byte[] META_ROLLBACK_ORDER_COUNT = utf8("rollbackOrderCount");
+  private static final byte[] META_ROLLBACK_ORDER_PREFIX = utf8("rollbackOrder:");
   private static final byte[] BACKEND_NAME = utf8("rocksdb");
 
   private enum Cf {
@@ -124,6 +131,9 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
   private final Map<Cf, ColumnFamilyHandle> cf = new EnumMap<>(Cf.class);
   private final RocksDB db;
   private IndexPoint tip;
+  private long rollbackOrderHead;
+  private long rollbackOrderNext;
+  private int rollbackOrderCount;
 
   public static RocksDbIndex open(Path dir) throws IOException {
     return open(dir, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
@@ -158,7 +168,7 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
         cf.put(Cf.values()[i], handles.get(i + 1));
       }
       initializeMetadata();
-    } catch (RocksDBException e) {
+    } catch (RocksDBException | IOException e) {
       if (opened != null) {
         opened.close();
       }
@@ -179,26 +189,30 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
     }
   }
 
-  private void initializeMetadata() throws RocksDBException {
+  private void initializeMetadata() throws RocksDBException, IOException {
     byte[] schema = get(Cf.META, META_SCHEMA);
     if (schema == null) {
       try (WriteBatch batch = new WriteBatch()) {
         batch.put(handle(Cf.META), META_SCHEMA, intBytes(SCHEMA_VERSION));
         batch.put(handle(Cf.META), META_BACKEND, BACKEND_NAME);
         batch.put(handle(Cf.META), META_MAX_ROLLBACK_DEPTH, intBytes(maxRollbackDepth));
+        putRollbackOrderMetadata(batch, 0L, 0L, 0);
         db.write(writeOptions, batch);
       }
       tip = null;
+      rollbackOrderHead = 0L;
+      rollbackOrderNext = 0L;
+      rollbackOrderCount = 0;
       return;
     }
     int version = ByteBuffer.wrap(schema).getInt();
     if (version != SCHEMA_VERSION) {
-      throw new IllegalStateException(
-          "unsupported RocksDB index schema " + version + " at " + dir);
+      throw new IllegalStateException("unsupported RocksDB index schema " + version + " at " + dir);
     }
     byte[] backend = get(Cf.META, META_BACKEND);
     if (backend == null || !java.util.Arrays.equals(backend, BACKEND_NAME)) {
-      throw new IllegalStateException("RocksDB index backend marker is missing or invalid at " + dir);
+      throw new IllegalStateException(
+          "RocksDB index backend marker is missing or invalid at " + dir);
     }
     byte[] configuredDepth = get(Cf.META, META_MAX_ROLLBACK_DEPTH);
     if (configuredDepth != null && ByteBuffer.wrap(configuredDepth).getInt() != maxRollbackDepth) {
@@ -208,6 +222,7 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
     if (tip != null && get(Cf.ROLLBACK_JOURNAL, pointKey(tip)) == null) {
       throw new IllegalStateException("RocksDB rollback journal missing current tip " + tip);
     }
+    initializeRollbackOrderMetadata();
   }
 
   @Override
@@ -219,16 +234,19 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
     }
     try {
       BlockUndo undo = new BlockUndo(tip);
+      RollbackOrderState newOrder;
       try (WriteBatch batch = new WriteBatch()) {
         for (IndexMutation mutation : BlockProjector.project(block)) {
           applyMutation(batch, undo, mutation);
         }
-        batch.put(handle(Cf.ROLLBACK_JOURNAL), pointKey(block.point()), encodeUndo(undo));
+        byte[] journalKey = pointKey(block.point());
+        batch.put(handle(Cf.ROLLBACK_JOURNAL), journalKey, encodeUndo(undo));
         batch.put(handle(Cf.META), META_TIP, encodeNullablePoint(block.point()));
+        newOrder = appendRollbackOrder(batch, journalKey);
         db.write(writeOptions, batch);
       }
       tip = block.point();
-      pruneRollbackJournal();
+      setRollbackOrder(newOrder);
     } catch (RocksDBException | IOException e) {
       throw new IllegalStateException("failed to apply block to RocksDB index", e);
     }
@@ -246,7 +264,8 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
               Cf.METADATA_BY_SLOT,
               metadataKey(m.slot(), m.entry()),
               encodeMetadata(m.entry()));
-      case IndexMutation.PutDatum m -> putIfAbsent(batch, undo, Cf.DATUM_BY_HASH, m.hash(), m.datum());
+      case IndexMutation.PutDatum m ->
+          putIfAbsent(batch, undo, Cf.DATUM_BY_HASH, m.hash(), m.datum());
       case IndexMutation.PutScript m ->
           putIfAbsent(batch, undo, Cf.SCRIPT_BY_HASH, m.hash(), encodeScript(m.entry()));
       case IndexMutation.CreateOutput m -> createOutput(batch, undo, m.match());
@@ -301,7 +320,8 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
     if (get(Cf.MATCHES, rk) == null || get(Cf.SPENT_AT, rk) != null) {
       return;
     }
-    byte[] spend = MatchCodec.encodeSpend(new Match.Spend(point, spendingTxId, inputIndex, redeemer));
+    byte[] spend =
+        MatchCodec.encodeSpend(new Match.Spend(point, spendingTxId, inputIndex, redeemer));
     putAssumingAbsent(batch, undo, Cf.SPENT_AT, rk, spend);
     addSecondary(batch, undo, Cf.BY_SPENDING_TX, fixedKey(spendingTxId, rk));
   }
@@ -381,12 +401,15 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
   }
 
   private void rollbackTipOnce() throws RocksDBException, IOException {
-    byte[] journal = get(Cf.ROLLBACK_JOURNAL, pointKey(tip));
+    byte[] tipKey = pointKey(tip);
+    byte[] orderKey = requireRollbackOrderTail(tipKey);
+    byte[] journal = get(Cf.ROLLBACK_JOURNAL, tipKey);
     if (journal == null) {
       throw new IllegalArgumentException(
           "cannot roll back below retained RocksDB history: missing journal for " + tip);
     }
     BlockUndo undo = decodeUndo(journal);
+    RollbackOrderState newOrder = removeRollbackOrderTail();
     try (WriteBatch batch = new WriteBatch()) {
       List<UndoOp> ops = undo.ops();
       for (int i = ops.size() - 1; i >= 0; i--) {
@@ -397,30 +420,154 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
           batch.put(handle(op.cf()), op.key(), op.previousValue());
         }
       }
-      batch.delete(handle(Cf.ROLLBACK_JOURNAL), pointKey(tip));
+      batch.delete(handle(Cf.ROLLBACK_JOURNAL), tipKey);
+      batch.delete(handle(Cf.META), orderKey);
       batch.put(handle(Cf.META), META_TIP, encodeNullablePoint(undo.previousTip()));
+      putRollbackOrderMetadata(batch, newOrder);
       db.write(writeOptions, batch);
     }
     tip = undo.previousTip();
+    setRollbackOrder(newOrder);
   }
 
-  private void pruneRollbackJournal() throws RocksDBException {
-    List<byte[]> keys = new ArrayList<>();
-    try (RocksIterator it = db.newIterator(handle(Cf.ROLLBACK_JOURNAL))) {
-      for (it.seekToFirst(); it.isValid(); it.next()) {
-        keys.add(it.key());
+  private void initializeRollbackOrderMetadata() throws RocksDBException, IOException {
+    byte[] headBytes = get(Cf.META, META_ROLLBACK_ORDER_HEAD);
+    byte[] nextBytes = get(Cf.META, META_ROLLBACK_ORDER_NEXT);
+    byte[] countBytes = get(Cf.META, META_ROLLBACK_ORDER_COUNT);
+    if (headBytes == null || nextBytes == null || countBytes == null) {
+      rebuildRollbackOrderMetadata();
+      return;
+    }
+
+    long head = decodeMetaLong(headBytes, "rollback order head");
+    long next = decodeMetaLong(nextBytes, "rollback order next");
+    int count = decodeMetaInt(countBytes, "rollback order count");
+    if (head < 0 || next < head || count < 0 || count > maxRollbackDepth || next - head != count) {
+      rebuildRollbackOrderMetadata();
+      return;
+    }
+    if (tip == null) {
+      if (count != 0) {
+        rebuildRollbackOrderMetadata();
+        return;
+      }
+    } else if (count == 0 || !rollbackOrderTailMatches(next, pointKey(tip))) {
+      rebuildRollbackOrderMetadata();
+      return;
+    }
+
+    rollbackOrderHead = head;
+    rollbackOrderNext = next;
+    rollbackOrderCount = count;
+  }
+
+  private void rebuildRollbackOrderMetadata() throws RocksDBException, IOException {
+    Deque<byte[]> orderedKeys = new ArrayDeque<>();
+    IndexPoint cursor = tip;
+    while (cursor != null && orderedKeys.size() < maxRollbackDepth) {
+      byte[] key = pointKey(cursor);
+      byte[] journal = get(Cf.ROLLBACK_JOURNAL, key);
+      if (journal == null) {
+        break;
+      }
+      orderedKeys.addFirst(key);
+      cursor = decodeUndo(journal).previousTip();
+    }
+
+    try (WriteBatch batch = new WriteBatch()) {
+      deleteRollbackOrderMetadata(batch);
+      long seq = 0L;
+      for (byte[] key : orderedKeys) {
+        batch.put(handle(Cf.META), rollbackOrderKey(seq++), key);
+      }
+      putRollbackOrderMetadata(batch, 0L, seq, orderedKeys.size());
+      db.write(writeOptions, batch);
+      rollbackOrderHead = 0L;
+      rollbackOrderNext = seq;
+      rollbackOrderCount = orderedKeys.size();
+    }
+  }
+
+  private void deleteRollbackOrderMetadata(WriteBatch batch) throws RocksDBException {
+    batch.delete(handle(Cf.META), META_ROLLBACK_ORDER_HEAD);
+    batch.delete(handle(Cf.META), META_ROLLBACK_ORDER_NEXT);
+    batch.delete(handle(Cf.META), META_ROLLBACK_ORDER_COUNT);
+    try (RocksIterator it = db.newIterator(handle(Cf.META))) {
+      for (it.seek(META_ROLLBACK_ORDER_PREFIX);
+          it.isValid() && startsWith(it.key(), META_ROLLBACK_ORDER_PREFIX);
+          it.next()) {
+        batch.delete(handle(Cf.META), it.key());
       }
       it.status();
     }
-    if (keys.size() <= maxRollbackDepth) {
-      return;
-    }
-    try (WriteBatch batch = new WriteBatch()) {
-      for (int i = 0; i < keys.size() - maxRollbackDepth; i++) {
-        batch.delete(handle(Cf.ROLLBACK_JOURNAL), keys.get(i));
+  }
+
+  private RollbackOrderState appendRollbackOrder(WriteBatch batch, byte[] journalKey)
+      throws RocksDBException {
+    long head = rollbackOrderHead;
+    long next = rollbackOrderNext + 1L;
+    int count = rollbackOrderCount + 1;
+    batch.put(handle(Cf.META), rollbackOrderKey(rollbackOrderNext), journalKey);
+
+    if (count > maxRollbackDepth) {
+      byte[] expiredOrderKey = rollbackOrderKey(head);
+      byte[] expiredJournalKey = get(Cf.META, expiredOrderKey);
+      if (expiredJournalKey != null) {
+        batch.delete(handle(Cf.ROLLBACK_JOURNAL), expiredJournalKey);
       }
-      db.write(writeOptions, batch);
+      batch.delete(handle(Cf.META), expiredOrderKey);
+      head++;
+      count--;
     }
+
+    RollbackOrderState state = new RollbackOrderState(head, next, count);
+    putRollbackOrderMetadata(batch, state);
+    return state;
+  }
+
+  private byte[] requireRollbackOrderTail(byte[] expectedTipKey) throws RocksDBException {
+    if (rollbackOrderCount <= 0) {
+      throw new IllegalArgumentException(
+          "cannot roll back below retained RocksDB history: no retained rollback order for " + tip);
+    }
+    long tail = rollbackOrderNext - 1L;
+    byte[] orderKey = rollbackOrderKey(tail);
+    byte[] actualTipKey = get(Cf.META, orderKey);
+    if (actualTipKey == null || !Arrays.equals(actualTipKey, expectedTipKey)) {
+      throw new IllegalStateException("RocksDB rollback order metadata is inconsistent for " + tip);
+    }
+    return orderKey;
+  }
+
+  private RollbackOrderState removeRollbackOrderTail() {
+    long next = rollbackOrderNext - 1L;
+    int count = rollbackOrderCount - 1;
+    long head = count == 0 ? next : rollbackOrderHead;
+    return new RollbackOrderState(head, next, count);
+  }
+
+  private boolean rollbackOrderTailMatches(long next, byte[] expectedTipKey)
+      throws RocksDBException {
+    byte[] actualTipKey = get(Cf.META, rollbackOrderKey(next - 1L));
+    return actualTipKey != null && Arrays.equals(actualTipKey, expectedTipKey);
+  }
+
+  private void putRollbackOrderMetadata(WriteBatch batch, RollbackOrderState state)
+      throws RocksDBException {
+    putRollbackOrderMetadata(batch, state.head(), state.next(), state.count());
+  }
+
+  private void putRollbackOrderMetadata(WriteBatch batch, long head, long next, int count)
+      throws RocksDBException {
+    batch.put(handle(Cf.META), META_ROLLBACK_ORDER_HEAD, longBytes(head));
+    batch.put(handle(Cf.META), META_ROLLBACK_ORDER_NEXT, longBytes(next));
+    batch.put(handle(Cf.META), META_ROLLBACK_ORDER_COUNT, intBytes(count));
+  }
+
+  private void setRollbackOrder(RollbackOrderState state) {
+    rollbackOrderHead = state.head();
+    rollbackOrderNext = state.next();
+    rollbackOrderCount = state.count();
   }
 
   @Override
@@ -708,8 +855,7 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
         byte[] key = it.key();
         refs.add(
             refFromKey(
-                java.util.Arrays.copyOfRange(
-                    key, key.length - OUTPUT_REF_KEY_BYTES, key.length)));
+                java.util.Arrays.copyOfRange(key, key.length - OUTPUT_REF_KEY_BYTES, key.length)));
       }
       it.status();
     } catch (RocksDBException e) {
@@ -801,6 +947,13 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
         .array();
   }
 
+  private static byte[] rollbackOrderKey(long sequence) {
+    return ByteBuffer.allocate(META_ROLLBACK_ORDER_PREFIX.length + Long.BYTES)
+        .put(META_ROLLBACK_ORDER_PREFIX)
+        .putLong(sequence)
+        .array();
+  }
+
   private static byte[] encodeNullablePoint(IndexPoint point) {
     if (point == null) {
       return new byte[] {0};
@@ -888,6 +1041,24 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
     return ByteBuffer.allocate(Integer.BYTES).putInt(value).array();
   }
 
+  private static byte[] longBytes(long value) {
+    return ByteBuffer.allocate(Long.BYTES).putLong(value).array();
+  }
+
+  private static int decodeMetaInt(byte[] bytes, String label) {
+    if (bytes.length != Integer.BYTES) {
+      throw new IllegalStateException(label + " has invalid length " + bytes.length);
+    }
+    return ByteBuffer.wrap(bytes).getInt();
+  }
+
+  private static long decodeMetaLong(byte[] bytes, String label) {
+    if (bytes.length != Long.BYTES) {
+      throw new IllegalStateException(label + " has invalid length " + bytes.length);
+    }
+    return ByteBuffer.wrap(bytes).getLong();
+  }
+
   private static byte[] utf8(String value) {
     return value.getBytes(StandardCharsets.UTF_8);
   }
@@ -936,4 +1107,6 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
       ops.add(op);
     }
   }
+
+  private record RollbackOrderState(long head, long next, int count) {}
 }
