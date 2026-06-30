@@ -110,3 +110,39 @@ snapshot decodes to three concrete 32-byte nonces (epoch `db1a6eb2…`, evolving
     snapshot (1324/1325 read their nonces from the snapshot, so were clean). Corrected to the
     prev-hash; verified live — the catch-up past 1326 dropped divergences 5879 → 0 over 7648 headers
     (the chain is the oracle). Regression: `HeaderMonitorTest.labNonceIsThePrevHashNotThisHeadersOwnHash`.
+
+## From-genesis producer η (no snapshot) — #119
+
+A from-genesis node has **no Mithril snapshot**, so it has **no `HeaderMonitor`** — and the
+snapshot path is the only place bean maintained the network-matching η. A from-genesis **producer**
+therefore forged with the genesis **neutral** nonce (and `SeedEpochNonceView` fed the same neutral η
+to the leadership schedule). But epoch-N η is the accumulated chain nonce η₀-evolved per epoch, which
+is **not** neutral past epoch 0, so a block forged over the wrong η is **rejected** by the network —
+the last blocker for ADOPTED production on the magic-164 Leios testnet.
+
+The from-genesis nonce chain **already existed** (`GenesisVrfReplay`, the genesis-sync M8.2 engine —
+seeds η₀ = `Blake2b256(shelley-genesis bytes)` (`TPraosVrf.initialNonce`), folds each block's VRF
+output via the exact rule above, era-aware 3k/f vs 4k/f window, verified vs the real Preview chain).
+The fix is **wiring**, not new math:
+
+- `GenesisVrfReplay.advanceTrusted(SegwitBlock)` — a fold-only entry point (same epoch tick +
+  contribution fold, skips the VRF crypto; the local store's blocks are already validated).
+- `FromGenesisEpochNonce` (`node-app`) wraps it as a follow `BlockSink` + `EpochNonceView` +
+  producer `FollowEpochNonce`. **Rebuilt on boot** from the local `ChainDb` (the nonce twin of
+  #117's `FromGenesisCertStateReplay`: the durable UTxO overlay makes the live follow resume from
+  the tip, so without the rebuild the engine would miss all historical contributions and stick at
+  η₀). `FullNodeMain` feeds its η to **both** the producer (override) and the leadership emitter, so
+  the forge and schedule share the **same** real Praos nonce.
+- **Forward-only fold** (like `HeaderMonitor`): no unwind on rollback. Sound for forging because the
+  η a producer uses — the current epoch's, and the next once frozen — was fixed a stabilisation
+  window (≥ 4k/f slots) before the boundary, deeper than any < k-block reorg; only the live,
+  unfrozen candidate could be perturbed, and that is never forged with.
+
+**Residuals.** (1) **η₀ provenance** — `Blake2b256(shelley-genesis bytes)` is the
+ouroboros-consensus rule, Preview-verified; it must be re-confirmed against a live **magic-164**
+node's `PraosState` epoch-0 nonce (a wrong η₀ skews every derived η). (2) The fold reuses
+`GenesisVrfReplay`'s era handling, so a magic-164 chain that began in Conway/Dijkstra (Praos, 4k/f)
+is covered; a pre-Conway prefix would use the 3k/f TPraos+Babbage window. Cross-check: feed the
+engine's emitted non-neutral η hex to `scratchpad/leader_sched.py --eta <hex>` — it yields a
+**different** schedule than `--eta <neutral>`, confirming the forge slots moved off the buggy seed.
+Tests: `FromGenesisEpochNonceTest` (synthetic ground truth) + `Regression_119_*`.
