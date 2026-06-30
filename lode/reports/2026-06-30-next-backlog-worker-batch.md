@@ -26,7 +26,8 @@ title: "Next backlog worker batch - 2026-06-30"
   lanes: Sundae/Splash, Muesli/GeniusYield, Splash/Spectrum authority, and VyFinance authority remain
   blocked on complete-index or primary-authority inputs.
 - `Noether the 5th` (`019f16a3-2f60-7001-b26b-4271b322349a`) audited observatory UI: the user-reported
-  UI items match local code and tests, with optional additional static regression hardening available.
+  UI items match local code and tests, with optional additional static regression hardening completed
+  locally.
 
 ## Assignable now
 
@@ -167,13 +168,16 @@ title: "Next backlog worker batch - 2026-06-30"
 
 ## Todo impact
 
-- Static UI/backend regression hardening is now complete locally; browser layout smoke remains blocked
-  on browser-runner/tooling approval if desired.
-- Correct stale WingRiders open bullets so treasury/reward vectors are treated as pinned local evidence;
-  the remaining gate is production backfill/load/public evidence plus any newly discovered variants.
-- Correct CNT/CIP-26 reload wording: `cip26-cnt-reload.sh` takes `--registry-mirror`; it passes
-  `--cip26-dir` internally to the exporter.
-- Add the missing post-reload `dex-cnt-operational-evidence.sh` gate to CNT/CIP-26 handoffs.
-- Add missing label/public evidence shell tests to the local verification-only set.
-- Keep `sundaeV3PoolSpendAudit` in every full-index residual handoff. Sundae residual work is now
+- [x] Static UI/backend regression hardening is complete locally with plain `node:test` coverage. No
+  browser-runner dependency exists in `cloud/sentry-api-cf/package.json`, so browser layout smoke remains
+  a separate optional tooling addition rather than an unrun approved check.
+- [x] WingRiders open bullets now treat treasury/reward vectors as pinned local evidence; the remaining
+  WingRiders gate is production backfill/load/public evidence plus any newly discovered variants.
+- [x] CNT/CIP-26 reload handoffs now use the correct operator shape: `cip26-cnt-reload.sh` takes
+  `--registry-mirror` and passes `--cip26-dir` internally to the exporter.
+- [x] CNT/CIP-26 and deploy handoffs include the post-reload
+  `scripts/dex-cnt-operational-evidence.sh` gate.
+- [x] Missing label/public evidence shell tests were added to the local verification-only set and passed
+  in run `20260630T044434Z`.
+- [x] Full-index residual handoffs keep `sundaeV3PoolSpendAudit`; Sundae residual work is now
   complete-index evidence, not missing audit tooling.
