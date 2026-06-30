@@ -701,8 +701,11 @@ public final class ChainDb implements AutoCloseable {
    * fragment is authoritative. A volatile miss above the frontier means the block settled since we
    * sampled the tip, in which case APPEND-THEN-REMOVE guarantees the immutable read below finds it
    * — no gap.
+   *
+   * <p>Public (#116): the contiguous-number counterpart of {@link #next}, for an in-order forward
+   * scan of the whole local chain (e.g. the from-genesis CertState rebuild) at one read per block.
    */
-  private Optional<StoredBlock> atNumber(long blockNo) {
+  public Optional<StoredBlock> atNumber(long blockNo) {
     long durableTip = immutable.tipNumber().orElse(Long.MIN_VALUE); // lock-free, monotone, no disk
     if (blockNo <= durableTip) {
       return immutable.atNumber(blockNo);
