@@ -882,6 +882,12 @@ schemas.
   `minswap-v2-package` and `minswap-v2-runtime` lanes so the release-bundle, pool-pair URL,
   controlled-node, cardano-node socket, ClickHouse, and Worker-version blockers are visible before
   future live pending/filled browser evidence can close.
+- [x] Post-hardening parallel backlog reconciliation is mirrored in the analytics ledger:
+  [Post-hardening parallel backlog reconciliation](../reports/2026-06-30-post-hardening-parallel-backlog.md)
+  records the current operator/deploy, full-index, deterministic mempool/live pending, and todo-ledger
+  audit results after Minswap V2 pool-context hardening. The UI still needs real public route, stream,
+  browser, screenshot, deploy/status, and source-authority evidence before any open production gate
+  can close.
 - [x] Post-pending next-batch planning is mirrored in the analytics ledger:
   [Post-pending DEX worker batch - 2026-06-30](../reports/2026-06-30-post-pending-worker-batch.md)
   records the successor worker split from `965790ebb`. This UI plan only mirrors the request; live

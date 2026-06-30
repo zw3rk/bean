@@ -2274,6 +2274,12 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
   pool-pair snapshot URL, controlled-node indicators, cardano-node socket, ClickHouse access, and
   concrete Worker version. This only improves readiness tracking; Minswap V2 deploy, freshness, and
   live pending/filled proof remain unchecked below.
+- [x] Post-hardening parallel backlog reconciliation is recorded:
+  [Post-hardening parallel backlog reconciliation](../reports/2026-06-30-post-hardening-parallel-backlog.md)
+  captures the post-Minswap V2 rebase state, closes the standalone-report tracking gap for the
+  linear-history refresh, and records read-only explorer results for operator/deploy, full-index,
+  deterministic mempool/live pending, and todo-ledger lanes. No public/operator/full-index/mempool/
+  source-authority/landing gate was closed by the audit.
 - [ ] WingRiders production coverage worker remains parked until Box B mainnet export input, Box A
   ClickHouse, any needed Worker/static deploy credentials, concrete `WORKER_VERSION`, and public
   `--require-dex=WINGRIDERS_V2` evidence are available. Acceptance still requires non-empty filtered
