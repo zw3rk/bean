@@ -38,6 +38,7 @@ import com.zw3rk.bean.index.ingest.ChainEventBus;
 import com.zw3rk.bean.index.ingest.IndexIngestor;
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.GovState;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
@@ -199,6 +200,51 @@ final class BeanIndexProjectionAssemblyTest {
     }
   }
 
+  @Test
+  void immutableBackfillDefersAnchorArchiveUntilEnabled(@TempDir Path dir) throws Exception {
+    Path jsonl = dir.resolve("metadata_anchor.jsonl");
+    Path blobs = dir.resolve("blobs");
+    ChainEventBus bus = new ChainEventBus();
+    InMemoryIndex index = new InMemoryIndex();
+    BeanIndexMain.RuntimeProjections projections =
+        BeanIndexMain.assembleRuntimeProjections(
+            Map.of(
+                "--backend",
+                "lsm",
+                "--immutabledb",
+                dir.resolve("immutable").toString(),
+                "--anchor-archive-jsonl",
+                jsonl.toString(),
+                "--anchor-blob-dir",
+                blobs.toString()),
+            bus,
+            index,
+            "preview",
+            ProjectionSeed.EMPTY);
+
+    assertFalse(Files.exists(jsonl), "backfill assembly does not open the archive sink");
+    assertFalse(Files.exists(blobs), "backfill assembly does not prepare the blob store");
+
+    IngestBlock historical = blockWithBlockedPoolAnchor(Fixtures.point(120, 0xAC), 0x22);
+    new IndexIngestor(index, bus).ingestBackfill(historical);
+
+    assertEquals(historical.point(), projections.ledgerProjection().tip().orElseThrow());
+    Thread.sleep(100);
+    assertFalse(Files.exists(jsonl), "backfill does not queue archive work");
+    assertFalse(Files.exists(blobs), "backfill does not touch the blob store");
+
+    projections.enableAnchorArchive();
+
+    assertTimeoutPreemptively(
+        Duration.ofSeconds(2),
+        () -> {
+          while (Files.size(jsonl) == 0) {
+            Thread.sleep(10);
+          }
+        });
+    assertTrue(Files.readString(jsonl).contains("\"hash_verified\":\"UNFETCHABLE\""));
+  }
+
   private static void assertTips(
       IndexPoint expected, BeanIndexMain.RuntimeProjections projections) {
     assertEquals(expected, projections.handleIndex().tip().orElseThrow());
@@ -233,16 +279,23 @@ final class BeanIndexProjectionAssemblyTest {
   }
 
   private static IngestBlock blockWithPoolAnchor() {
+    return blockWithPoolAnchor(Fixtures.point(100, 0xA1), 0x10, "https://pool.example/meta.json");
+  }
+
+  private static IngestBlock blockWithBlockedPoolAnchor(IndexPoint point, int txIdFill) {
+    return blockWithPoolAnchor(point, txIdFill, "ftp://pool.example/meta.json");
+  }
+
+  private static IngestBlock blockWithPoolAnchor(IndexPoint point, int txIdFill, String url) {
     byte[] poolId = Fixtures.hash28(0x0B);
     byte[] vrf = Fixtures.hash32(0x0C);
     Cert.PoolRegister.MetadataRef ref =
-        new Cert.PoolRegister.MetadataRef(
-            "https://pool.example/meta.json", Fixtures.hash32(0x0D));
+        new Cert.PoolRegister.MetadataRef(url, Fixtures.hash32(0x0D));
     return new IngestBlock(
-        Fixtures.point(100, 0xA1),
+        point,
         1,
         List.of(
             Fixtures.btx(
-                Fixtures.txCerts(0x10, List.of(new Cert.PoolRegister(poolId, vrf, ref))))));
+                Fixtures.txCerts(txIdFill, List.of(new Cert.PoolRegister(poolId, vrf, ref))))));
   }
 }

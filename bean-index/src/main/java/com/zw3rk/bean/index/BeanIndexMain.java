@@ -65,6 +65,8 @@ import java.util.Map;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * The {@code bean-index} entrypoint (ADR-0011): build the index, optionally <b>bootstrap</b> it
@@ -123,6 +125,7 @@ public final class BeanIndexMain {
         blockStore = new ImmutableDbBlockStore(db);
         System.out.println("[bean-index] backfilled " + applied + " blocks; tip=" + index.tip());
         persistRuntimeProjections(opts, index, network, projections);
+        projections.enableAnchorArchive();
         if (opts.containsKey("--mem-report") && index instanceof InMemoryIndex memoryIndex) {
           System.out.print(memoryIndex.memoryReport().format());
         }
@@ -280,13 +283,18 @@ public final class BeanIndexMain {
       DexPoolTracker dexPools,
       DexTradeTracker dexTrades,
       LedgerProjection ledgerProjection,
-      DexApi dexApi) {
+      DexApi dexApi,
+      AnchorArchiveRuntime anchorArchive) {
     ProjectionBundleStore.Bundle snapshotBundle() {
       return new ProjectionBundleStore.Bundle(
           handleIndex.snapshot(),
           dexPools.snapshot(),
           dexTrades.snapshot(),
           ledgerProjection.snapshot());
+    }
+
+    void enableAnchorArchive() {
+      anchorArchive.enable();
     }
   }
 
@@ -321,10 +329,16 @@ public final class BeanIndexMain {
 
     LedgerProjection ledgerProjection = new LedgerProjection();
     projectionSeed.bundle().ifPresent(bundle -> ledgerProjection.restore(bundle.ledger()));
-    wireLedgerAndAnchorProjection(opts, archiveBus, ledgerProjection, index, network);
+    AnchorArchiveRuntime anchorArchive =
+        wireLedgerAndAnchorProjection(opts, archiveBus, ledgerProjection, index, network);
 
     return new RuntimeProjections(
-        handleIndex, dexPools, dexTrades, ledgerProjection, new DexApi(dexPools, dexTrades));
+        handleIndex,
+        dexPools,
+        dexTrades,
+        ledgerProjection,
+        new DexApi(dexPools, dexTrades),
+        anchorArchive);
   }
 
   private static void runLsmBuild(Map<String, String> opts) throws Exception {
@@ -505,7 +519,7 @@ public final class BeanIndexMain {
             });
   }
 
-  private static void wireLedgerAndAnchorProjection(
+  private static AnchorArchiveRuntime wireLedgerAndAnchorProjection(
       Map<String, String> opts,
       ChainEventBus bus,
       LedgerProjection projection,
@@ -534,72 +548,53 @@ public final class BeanIndexMain {
               });
     }
 
-    MetadataAnchorSink anchorSink = anchorSink(opts);
-    AnchorArchiveJob archiveJob = null;
-    java.util.concurrent.atomic.AtomicBoolean reconcileDue =
-        new java.util.concurrent.atomic.AtomicBoolean(false);
-    if (anchorSink != null) {
-      Path blobDir = Path.of(opts.getOrDefault("--anchor-blob-dir", "anchor-blobs"));
-      archiveJob =
-          new AnchorArchiveJob(
-              new AnchorResolver(),
-              new FsBlobStore(blobDir),
-              anchorSink,
-              AnchorMetadataParser.standard());
-      startInitialAnchorReconcile(archiveJob, projection, network);
-      long reconcileSec =
-          Long.parseLong(opts.getOrDefault("--anchor-reconcile-interval-sec", "3600"));
-      if (reconcileSec > 0) {
-        Thread.ofVirtual()
-            .name("anchor-reconcile-timer")
-            .start(
-                () -> {
-                  while (true) {
-                    try {
-                      Thread.sleep(reconcileSec * 1000L);
-                    } catch (InterruptedException e) {
-                      Thread.currentThread().interrupt();
-                      return;
-                    }
-                    reconcileDue.set(true);
-                  }
-                });
-      }
-      System.out.println(
-          "[bean-index] anchor archive on ("
-              + network
-              + ") → "
-              + anchorSink.getClass().getSimpleName());
-    }
-
-    AnchorArchiveJob liveArchiveJob = archiveJob;
-    ExecutorService anchorArchiveExecutor =
-        liveArchiveJob == null
-            ? null
-            : Executors.newSingleThreadExecutor(
-                Thread.ofVirtual().name("anchor-archive-worker").factory());
+    AtomicBoolean reconcileDue = new AtomicBoolean(false);
+    AtomicBoolean anchorArchiveEnabled = new AtomicBoolean(false);
+    AtomicReference<AnchorArchiveState> anchorArchiveState = new AtomicReference<>();
+    boolean anchorArchiveConfigured = anchorArchiveConfigured(opts);
+    AnchorArchiveRuntime anchorArchive =
+        new AnchorArchiveRuntime(
+            () -> {
+              if (!anchorArchiveConfigured || !anchorArchiveEnabled.compareAndSet(false, true)) {
+                return;
+              }
+              try {
+                AnchorArchiveState state = openAnchorArchive(opts, network, reconcileDue);
+                anchorArchiveState.set(state);
+                startInitialAnchorReconcile(
+                    state.job(),
+                    AnchorFeed.all(projection, network),
+                    Instant.now().getEpochSecond());
+              } catch (RuntimeException e) {
+                anchorArchiveEnabled.set(false);
+                throw e;
+              }
+            });
     bus.subscribe(
         event -> {
           switch (event) {
             case ChainEvent.RollForward f -> {
               projection.apply(f.block());
-              if (liveArchiveJob != null) {
+              AnchorArchiveState archiveState = anchorArchiveState.get();
+              if (archiveState != null) {
                 long now = Instant.now().getEpochSecond();
                 archiveBlockAnchorsAsync(
-                    anchorArchiveExecutor,
+                    archiveState.executor(),
                     (records, timestamp) ->
                         runAnchorArchive(
-                            () -> liveArchiveJob.run(records, timestamp),
+                            () -> archiveState.job().run(records, timestamp),
                             "anchor archive push failed (retained, will retry)"),
                     f.block(),
                     network,
                     now);
                 if (reconcileDue.compareAndSet(true, false)) {
                   List<MetadataArchive.AnchorRecord> records = AnchorFeed.all(projection, network);
-                  anchorArchiveExecutor.execute(
+                  archiveState
+                      .executor()
+                      .execute(
                       () ->
                           runAnchorArchive(
-                              () -> liveArchiveJob.reconcile(records, now),
+                              () -> archiveState.job().reconcile(records, now),
                               "anchor archive reconcile failed (will retry)"));
                 }
               }
@@ -608,6 +603,65 @@ public final class BeanIndexMain {
             case ChainEvent.RollBackwardToOrigin ignored -> projection.rollbackToOrigin();
           }
         });
+    if (opts.get("--immutabledb") == null) {
+      anchorArchive.enable();
+    }
+    return anchorArchive;
+  }
+
+  private static boolean anchorArchiveConfigured(Map<String, String> opts) {
+    return opts.containsKey("--anchor-archive-clickhouse")
+        || opts.containsKey("--anchor-archive-jsonl");
+  }
+
+  private static AnchorArchiveState openAnchorArchive(
+      Map<String, String> opts, String network, AtomicBoolean reconcileDue) {
+    MetadataAnchorSink anchorSink = anchorSink(opts);
+    if (anchorSink == null) {
+      throw new IllegalStateException("anchor archive enabled without a configured sink");
+    }
+    Path blobDir = Path.of(opts.getOrDefault("--anchor-blob-dir", "anchor-blobs"));
+    AnchorArchiveJob archiveJob =
+        new AnchorArchiveJob(
+            new AnchorResolver(),
+            new FsBlobStore(blobDir),
+            anchorSink,
+            AnchorMetadataParser.standard());
+    long reconcileSec =
+        Long.parseLong(opts.getOrDefault("--anchor-reconcile-interval-sec", "3600"));
+    if (reconcileSec > 0) {
+      Thread.ofVirtual()
+          .name("anchor-reconcile-timer")
+          .start(
+              () -> {
+                while (true) {
+                  try {
+                    Thread.sleep(reconcileSec * 1000L);
+                  } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                  }
+                  reconcileDue.set(true);
+                }
+              });
+    }
+    System.out.println(
+        "[bean-index] anchor archive on ("
+            + network
+            + ") → "
+            + anchorSink.getClass().getSimpleName());
+    return new AnchorArchiveState(
+        archiveJob,
+        Executors.newSingleThreadExecutor(
+            Thread.ofVirtual().name("anchor-archive-worker").factory()));
+  }
+
+  record AnchorArchiveState(AnchorArchiveJob job, ExecutorService executor) {}
+
+  record AnchorArchiveRuntime(Runnable enabler) {
+    void enable() {
+      enabler.run();
+    }
   }
 
   @FunctionalInterface
@@ -644,13 +698,20 @@ public final class BeanIndexMain {
 
   static Thread startInitialAnchorReconcile(
       AnchorArchiveJob archiveJob, LedgerProjection projection, String network) {
+    return startInitialAnchorReconcile(
+        archiveJob, AnchorFeed.all(projection, network), Instant.now().getEpochSecond());
+  }
+
+  static Thread startInitialAnchorReconcile(
+      AnchorArchiveJob archiveJob,
+      List<MetadataArchive.AnchorRecord> records,
+      long nowEpochSec) {
     return Thread.ofVirtual()
         .name("anchor-initial-reconcile")
         .start(
             () -> {
-              long now = Instant.now().getEpochSecond();
               try {
-                archiveJob.reconcile(projection, network, now);
+                archiveJob.reconcile(records, nowEpochSec);
               } catch (RuntimeException e) {
                 System.err.println(
                     "[bean-index] initial anchor archive reconcile failed (will retry): "
