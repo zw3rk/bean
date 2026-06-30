@@ -79,6 +79,7 @@ TIME_BIN="${TIME_BIN:-}"
 WAIT_TIMEOUT="${WAIT_TIMEOUT:-180}"
 WAIT_INTERVAL="${WAIT_INTERVAL:-2}"
 SHUTDOWN_TIMEOUT="${SHUTDOWN_TIMEOUT:-30}"
+PORT_DRAIN_TIMEOUT="${PORT_DRAIN_TIMEOUT:-30}"
 RSS_INTERVAL="${RSS_INTERVAL:-5}"
 CURL_CONNECT_TIMEOUT="${CURL_CONNECT_TIMEOUT:-3}"
 CURL_TIMEOUT="${CURL_TIMEOUT:-30}"
@@ -124,6 +125,7 @@ Important environment:
   PROFILE_ORDER        Reopen order. Default: "lsm rocksdb rocksdb lsm".
   SKIP_BUILD=1         Reuse an existing BEAN_INDEX_BIN.
   SKIP_COLD=1          Skip cold construction passes.
+  PORT_DRAIN_TIMEOUT   Seconds to wait for backend ports to close between passes. Default: 30.
 EOF
 }
 
@@ -303,7 +305,7 @@ check_port_free() {
   if [ "$port" = "0" ]; then
     return 0
   fi
-  if has_cmd nc && nc -z "$TARGET_HOST" "$port" >/dev/null 2>&1; then
+  if port_is_open "$port"; then
     printf 'FAIL\tport\t%s\talready-listening\n' "$port" >>"$out"
     PREFLIGHT_FAIL=1
   else
@@ -408,6 +410,43 @@ all_profile_ports() {
   printf '%s\n' \
     "$LSM_KUPO_PORT" "$LSM_OGMIOS_PORT" "$LSM_OGMIOS_WS_PORT" "$LSM_UTXORPC_PORT" "$LSM_RICH_PORT" \
     "$ROCKSDB_KUPO_PORT" "$ROCKSDB_OGMIOS_PORT" "$ROCKSDB_OGMIOS_WS_PORT" "$ROCKSDB_UTXORPC_PORT" "$ROCKSDB_RICH_PORT"
+}
+
+port_is_open() {
+  local port="$1"
+  if [ "$port" = "0" ]; then
+    return 1
+  fi
+  if has_cmd nc; then
+    nc -z "$TARGET_HOST" "$port" >/dev/null 2>&1
+  else
+    ( : >"/dev/tcp/$TARGET_HOST/$port" ) >/dev/null 2>&1
+  fi
+}
+
+wait_for_backend_ports_free() {
+  local label="$1" backend="$2" props="$3" stage="$4"
+  local deadline open_ports port
+  backend_ports "$backend"
+  deadline=$((SECONDS + PORT_DRAIN_TIMEOUT))
+  while :; do
+    open_ports=""
+    for port in "$KUPO_PORT" "$OGMIOS_PORT" "$OGMIOS_WS_PORT" "$UTXORPC_PORT" "$RICH_PORT"; do
+      if port_is_open "$port"; then
+        open_ports="${open_ports}${open_ports:+,}$port"
+      fi
+    done
+    if [ -z "$open_ports" ]; then
+      printf '%s_ports_drained=true\n%s_ports_drained_epoch=%s\n' "$stage" "$stage" "$(date +%s)" >>"$props"
+      return 0
+    fi
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      printf '%s_ports_drained=false\n%s_ports_open=%s\n' "$stage" "$stage" "$open_ports" >>"$props"
+      warn "$label $stage ports still listening after ${PORT_DRAIN_TIMEOUT}s: $open_ports"
+      return 1
+    fi
+    sleep "$WAIT_INTERVAL"
+  done
 }
 
 preflight() {
@@ -704,6 +743,7 @@ start_backend_runtime() {
     printf 'kupo_port=%s\nogmios_port=%s\nogmios_ws_port=%s\nutxorpc_port=%s\nrich_port=%s\n' \
       "$KUPO_PORT" "$OGMIOS_PORT" "$OGMIOS_WS_PORT" "$UTXORPC_PORT" "$RICH_PORT"
   } >"$props"
+  wait_for_backend_ports_free "$label" "$backend" "$props" prestart
   local opts bean_opts java_opts
   opts="$(profile_java_opts "$label" "$runtime_dir")"
   bean_opts="${BEAN_JAVA_OPTS}${BEAN_JAVA_OPTS:+ }$opts"
@@ -721,9 +761,11 @@ start_backend_runtime() {
 }
 
 stop_runtime() {
-  local label="$1" runtime_dir="$OUT_DIR/runtime/$1" pid_file pid sampler deadline
+  local label="$1" runtime_dir="$OUT_DIR/runtime/$1" pid_file pid sampler deadline props backend
   pid_file="$runtime_dir/$label.pid"
   [ -f "$pid_file" ] || return 0
+  props="$runtime_dir/$label.properties"
+  backend="$(prop_value "$props" backend || true)"
   pid="$(cat "$pid_file")"
   if kill -0 "$pid" >/dev/null 2>&1; then
     capture_jcmd "$pid" "$label" "$runtime_dir" shutdown
@@ -743,6 +785,9 @@ stop_runtime() {
     wait "$sampler" 2>/dev/null || true
   fi
   extract_jfr "$label" "$runtime_dir"
+  if [ -n "$backend" ]; then
+    wait_for_backend_ports_free "$label" "$backend" "$props" poststop || true
+  fi
 }
 
 stop_started_runtimes() {
