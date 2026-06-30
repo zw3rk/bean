@@ -7,9 +7,12 @@ title: "Relay/sentry/node follow-path dedup — tech-debt backlog (#58)"
 
 A grounded reuse audit (during the light-relay build, #58) of the three+ "follow an upstream over
 N2N" code paths. **The serve side is genuinely well-shared; the follow side is where duplication
-concentrated.** This doc records the findings + ranked extraction candidates so nothing is lost —
-none of these block the relay, and the highest-payoff one touches consensus-critical code, so they
-are deliberate follow-ups, not drive-by edits.
+concentrated.** This doc records the findings + ranked extraction candidates so nothing is lost.
+
+> **Status (2026-06-30):** the **relay-side** of candidate #1 has LANDED (commits on `light-relay`:
+> `0c977…` engine seam, `659433…` shell dedup). The **node-side** unification (migrating the
+> consensus-critical `NodeFollower` onto the same engine) stays **OWNER-GATED** behind the
+> replay/soak gate. See *§Landed* below for the seam the rest of the dedup now builds on.
 
 ## What is already well-shared (do NOT re-do)
 
@@ -17,91 +20,107 @@ are deliberate follow-ups, not drive-by edits.
   loop (conn caps, per-IP cap, slow-loris timeouts, violation logging) is used by **both** the relay
   (`RelayService.java`) and the sentry (`SentryInbound.java`). It was consciously lifted into
   `network-protocols` and parameterized (`perPeerReader`, `onPeerConnected/Disconnected`, injected
-  `TxConsumer`, `servePeerSharing`) to be shared. Its own comment says so.
+  `TxConsumer`, `servePeerSharing`) to be shared.
 - Every per-protocol client/server (`Handshake`/`ChainSync`/`BlockFetch`/`KeepAlive`/`TxSubmission2`/
   `PeerSharing`), `Mux`, and the `ChainReader` / `TxConsumer` / `TxProvider` seams — single-sourced.
-- `LoggingChainReader` (decorator, reused across inbound + outbound serve), the `peerselection`
-  framework (`PeerSelectionLoop`/`ConnectionManager`/`MutablePeerMetrics`), `KeepAliveRtt`, and the
-  `ChainDb.Block` value type — all reused, not forked.
+- `LoggingChainReader`, the `peerselection` framework (`PeerSelectionLoop`/`ConnectionManager`/
+  `MutablePeerMetrics`), `KeepAliveRtt`, and the `ChainDb.Block` value type — reused, not forked.
 
-## Deferred extraction candidates (ranked by payoff)
+## Landed: the relay-side N2nFollowEngine extraction (#58 W2.3)
 
-### 1. Shared `N2nFollowClient` — connect + handshake + keepalive + pipelined ChainSync + batched BlockFetch + reconnect  *(highest; OWNER-GATED)*
+The forked follow loop was split into a shared **engine** + a shared **dial shell** + a shared
+**keepalive runner**, with the relay's three shells reduced to thin wrappers. The only variable
+parts are now a **sink** and a small **policy**:
 
-The pipelined ChainSync follow loop is **forked**, not shared, between the full node and the relay,
-including the correctness-critical AwaitReply accounting:
+| Component | Location | Role |
+|---|---|---|
+| `FollowSink` | `node-app/.../node/follow/FollowSink.java` | the write/resume surface the engine drives (`addBlock`/`addHeader`/`rollbackTo`/`tip`/`headerCount`/`recentCheckpoints`). `WindowedChainReader` implements it as-is. |
+| `FollowPolicy` | `node-app/.../node/follow/FollowPolicy.java` | the two varying knobs: `hotWindowBlocks` (#32 hot/cold body split) + `sharedWindow` (swarm no-intersection policy). `ingress()` / `swarm(n)` factories. |
+| `N2nFollowEngine` | `node-app/.../node/follow/N2nFollowEngine.java` | the pipelined-ChainSync → batched-BlockFetch → sink loop — the **load-bearing AwaitReply accounting**, the resume ladder, the hot/cold split, the shared-window skip/catch-up policy, `unwrap`, `flushBatch`. The constants (`PIPELINE_DEPTH=100`, `FETCH_BATCH_BLOCKS=32`, `BLOCK_FETCH_ATTEMPTS=3`, `CHECKPOINT_LADDER=16`) live here. |
+| `FollowSession.followOnce` + `FollowDial` | `node-app/.../node/follow/` | ONE initiator connection's worth of follow: dial → initiator handshake → keepalive vthread → optional tx-forward → `N2nFollowEngine.run`. `FollowDial` carries (magic, handshakeTimeout, keepAliveCookie, initialProbe). |
+| `KeepAliveRunner` | `network-protocols/.../keepalive/KeepAliveRunner.java` | the periodic prober the three shells hand-rolled; a safe superset (post-sleep re-check + the `&& accepting` guard supplied as the condition). |
 
-- `NodeFollower.follow` loop `NodeFollower.java:297-377`; `flushBatch` `:424-512`; constants `:656-675`.
-- `RelayFollower.syncInto` `RelayFollower.java:199-268`; `flushBatch` `:277-320`; constants `:59-65`.
+The three relay follow shells now are:
 
-They share the identical window-fill formula (`int target = (int) Math.max(1, Math.min(PIPELINE_DEPTH,
-tip - received))`) and the identical "do **not** count `AwaitReply` as a reply" invariant
-(`RelayFollower` even labels it *"the load-bearing accounting"*). The connect→handshake→spawn-keepalive
-prologue is reimplemented at **6 sites** with no shared helper: `NodeFollower.java:195-205`,
-`RelayFollower.java:113-123`, `SentryFollower.java:242-260`, `MultiPeerFollower.java:171-241`,
-`CaptureConnectionManager.java:162-177`, `FromGenesisSync.java:989-998`.
+- **`RelayFollower.follow`** (Path A, producer-follow ingress) — reconnect loop + backoff around
+  `FollowSession.followOnce(..., FollowPolicy.ingress(), txForward, ..)`. `syncInto` (both overloads)
+  + `unwrap` are retained as thin shims over the engine for its callers/tests.
+- **`RelaySwarm.startFollower`** (Path C, swarm peer-follow) — membership-guarded reconnect loop
+  around `FollowSession.followOnce(..., FollowPolicy.swarm(HOT_WINDOW_BLOCKS), null, ..)`.
+- **`RelayUpstreamListener.serve`** (Path D, accept + auth) — keeps its bespoke accept +
+  `HandshakeServer.respond` + `RelayAuth.challengeAndVerify` bring-up (a genuinely different
+  inversion) but drops its keepalive copy for `KeepAliveRunner` and follows via the `syncInto` shim.
 
-**Extraction:** an `N2nFollowClient` in `network-protocols` taking a per-block **sink callback** — the
-only variable part (NodeFollower validates+applies to the ledger + persists; RelayFollower does
-`window.addBlock`; FromGenesisSync collects points then bulk-fetches; the sentry captures). The
-dial/handshake/keepalive/pipeline/flush/reconnect skeleton is identical. `FromGenesisSync` already
-factored the reusable `collectUnit(source, n, pipeline, toPoint)` static (`FromGenesisSync.java:942-976`)
-— proof the pipeline math factors cleanly.
+Behavior-preserving by construction (the engine body moved verbatim; the shells pass the same
+cookies / hot-window / sharedWindow / auth). Pinned green by the full relay suite + `RelayFollowerTest`
+(6) + `RelaySwarmTest` + `NonArchivalBackfillSwarmIT` (4, incl. catch-up) + `RelayUpstreamListenerTest`
++ `RelayUpstreamClientTest` + `Regression_32/33/58/159`.
 
-**Why deferred:** it rewrites the battle-tested `NodeFollower` (a consensus-critical path), so it must
-land behind the replay/soak gate (the synthetic-soak discipline), not as a casual refactor. The real
-risk it removes is the AwaitReply invariant living in two hand-maintained copies. **Greenlight
-separately.** Folds in candidates #3 and #5.
+### Phasing (this slice = 0–3; the rest deferred/gated)
 
-### 2. The sentry's TWO capture loops are near-verbatim  *(sentry-scoped)*
+0. refresh this doc · 1. engine seam (`FollowSink`/`FollowPolicy`/`N2nFollowEngine`) · 2. shell dedup
+(`FollowSession`/`KeepAliveRunner`, migrate A/C/D) · 3. validate + deploy + deterministic probe.
+**4 (OWNER-GATED): `NodeFollower` → engine** · 5: `MultiPeerFollower` per-peer primitive · 6:
+`FromGenesisSync` pipeline-math align · 7: sentry retire. (4–7 below.)
 
-`SentryFollower.followChain` (`SentryFollower.java:408-440`) and `CapturePeerConnection.followChain`
-(`CapturePeerConnection.java:231-266`) are the same loop (so are `peerTip`/`emitHeaderSeen`/
-`emitRollback`/`fetchAndEmitBody`/`periodicKeepAlive`); `CapturePeerConnection` labels itself *"lifted
-from SentryFollower"*. Since `PeerSelectionOutbound` is the replacement for the hand-rolled
-`PeerPool`+`SentryFollower` path, `SentryFollower` is dead-code-in-waiting. **Cheap win:** retire
-`SentryFollower` once the framework path is proven, or factor a `CaptureFollow` helper. Sentry-only.
+## Remaining extraction candidates (ranked by payoff)
 
-### 3. Shared await-change `VersionGate`  *(low risk, folds with #1)*
+### 1. `NodeFollower` onto `N2nFollowEngine`  *(highest remaining; OWNER-GATED — Phase 4)*
+
+The relay-side is done. What remains is the headline win: the full node's follow loop
+(`NodeFollower.follow`, pipeline `:~297-377`, `flushBatch`, same `target = max(1, min(PIPELINE_DEPTH,
+tip - received))` + the same AwaitReply invariant) is still a **fork** of the engine. To collapse it,
+build a `ChainDbFollowSink` adapter (validate CONS-1/2/3 → `ChainDb.addBlock` → `BlockSink.applyBlock`
+→ mempool; `rollbackTo` rolls both stores) and a resume strategy for the ledger-aware `resumeStart`,
+then run `N2nFollowEngine.run` in place of the hand-maintained loop. **Why gated:** it rewrites a
+consensus-critical, battle-tested path, so it must land behind the replay/soak gate (the
+synthetic-soak discipline), not as a casual refactor. Likely the moment to promote `node.follow` from
+`node-app` down into `network-protocols` (needs a network-native block type or a storage dep edge —
+decide then). Folds in #5's node copy.
+
+### 2. The sentry's TWO capture loops are near-verbatim  *(sentry-scoped — Phase 7)*
+
+`SentryFollower.followChain` and `CapturePeerConnection.followChain` are the same loop (so are
+`peerTip`/`emitHeaderSeen`/`emitRollback`/`fetchAndEmitBody`/`periodicKeepAlive`);
+`CapturePeerConnection` labels itself *"lifted from SentryFollower"*. Since `PeerSelectionOutbound` is
+the replacement for the hand-rolled `PeerPool`+`SentryFollower` path, `SentryFollower` is
+dead-code-in-waiting. **Cheap win:** retire `SentryFollower` once the framework path is proven, or
+factor a `CaptureFollow` over the now-shared `KeepAliveRunner`. Separate module (sentry-protocol).
+
+### 3. Shared await-change `VersionGate`  *(low risk)*
 
 The monotone-version + `wait`/`notifyAll` "await change" idiom is hand-written 4×: `ChainDb.awaitTipChange`,
 `WindowedChainReader.awaitTipChange`, `RelayTxForwarder.awaitChange`, `Mempool.awaitChange`. A tiny
 `VersionGate` utility absorbs all four. Touches `storage` + `ledger-conway`, so a small cross-module
-change — bundle with #1 or do standalone.
+change — standalone.
 
 ### 4. `TxProvider.entriesFrom` snapshot-paging  *(trivial)*
 
-`RelayTxForwarder.entriesFrom` (`RelayTxForwarder.java:102-110`) duplicates `MempoolTxProvider.entriesFrom`
-(`MempoolTxProvider.java:42-52`) — same snapshot→iterate-from-index→cap loop (RelayTxForwarder cites the
-shared caveat). A shared default method on `TxProvider` would absorb both.
+`RelayTxForwarder.entriesFrom` duplicates `MempoolTxProvider.entriesFrom` — same
+snapshot→iterate-from-index→cap loop. A shared default method on `TxProvider` would absorb both.
 
-### 5. `periodicKeepAlive` copy-pasted 5×  *(free once #1 lands)*
+### 5. `periodicKeepAlive` copy-pasted  *(relay 3 copies DONE; node/sentry/from-genesis remain)*
 
-Identical sleep→rotate-cookie→probe→swallow-on-drop in `NodeFollower`, `RelayFollower`, `SentryFollower`,
-`CapturePeerConnection`, `FromGenesisSync` (+ inline in `MultiPeerFollower`). Folds into #1's helper.
+The relay's three copies now share `KeepAliveRunner` (Phase 2). `NodeFollower`, `SentryFollower`,
+`CapturePeerConnection`, `FromGenesisSync` (+ inline in `MultiPeerFollower`) still hand-roll it; they
+adopt `KeepAliveRunner` as their respective phases land (it lives in `network-protocols`, so they
+already can).
 
 ### 6. `WindowedChainReader` vs `ChainDb`'s volatile fragment  *(documented; mostly wontfix)*
 
 `WindowedChainReader` re-implements `ChainDb`'s recent fragment (deque + by-hash + by-number,
-link-checked append, FIFO eviction, `tipVersion`/`notifyAll`, `recentCheckpoints`). The relay's stated
-"relaxes ingest" difference is largely illusory (`ChainDb.addBlock` also only link-checks; validation
-is in `NodeFollower` before the call). **But** the relay's header/body **split** genuinely differs:
-the relay keeps *all* headers in RAM (k+margin) and bodies in a separate `BodyStore` (RAM **or** disk
-— ADR-aligned off-heap), whereas `ChainDb.recent` holds headers **and** bodies in RAM for the volatile
-k. So a full `ChainDb` reuse would *not* give the relay's off-heap-bodies / disk-free profile. The
-defensible shared move is to factor the volatile-ring (deque + two indices + eviction + `tipVersion` +
-`recentCheckpoints`) into `storage` and have both sit on it; the body store stays relay-specific.
-Lower priority than #1.
+link-checked append, FIFO eviction, `tipVersion`/`notifyAll`, `recentCheckpoints`). The relay's
+header/body **split** genuinely differs (all headers in RAM at k+margin, bodies in a separate
+`BodyStore` that can be off-heap/disk) from `ChainDb.recent` (headers+bodies in RAM for the volatile
+k). The defensible shared move is to factor the volatile-ring into `storage` and have both sit on it;
+the body store stays relay-specific. Lower priority than #1.
 
 ## Body-store follow-ups (from the #58 cleanup)
 
-- **Literal mmap.** `DiskBodyStore` uses positional `FileChannel` reads + the OS page cache (the proven
-  `ImmutableDb` shape) — off-heap with the hot tip page-cached. A literal `MemorySegment` mmap of the
-  sealed segments (as the LSM does, ADR-0022) is a possible read-path optimization (avoids the syscall
-  + copy); not yet warranted.
+- **Literal mmap.** `DiskBodyStore` uses positional `FileChannel` reads + the OS page cache. A literal
+  `MemorySegment` mmap of the sealed segments (as the LSM does, ADR-0022) is a possible read-path
+  optimization; not yet warranted.
 - **Upstream-refetch alternative.** The `WindowedChainReader.BodyFetcher` hook is the *no-disk* way to
-  bound body RAM (small cache + re-fetch cold bodies from the upstream). It needs a thread-safe upstream
-  fetch (a dedicated BlockFetch connection, or serialized access to the follow channel) — deferred; the
-  disk store covers the same goal without loading the upstream.
+  bound body RAM; it needs a thread-safe upstream fetch (a dedicated BlockFetch connection) — deferred.
 - **2-tier body cache.** A small RAM LRU in front of `DiskBodyStore` would save repeated page-cache
   reads of the hot tip under heavy fan-out. Optimization, not needed for correctness.
