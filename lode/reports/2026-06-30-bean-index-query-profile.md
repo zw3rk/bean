@@ -13,8 +13,8 @@ Raw report directory:
 
 ## Files for R/ggplot2
 
-- `bean-index-query-profile.pdf`: graph-first multi-page R report with mean-vs-p99 overview, latency distributions, mean +/- sd error bars, p50/p99 markers, RocksDB/LSM ratios, slow-route detail, and rich token leaderboard detail.
-- `bean-index-query-profile.png`: first-page overview image.
+- `bean-index-query-profile.pdf`: decision-grade 6-page R report. Page 1 is a data-derived verdict over the real-time read distribution; page 2 a paired median dumbbell (LSM vs RocksDB per route); page 3 the RocksDB/LSM ratio (effect size) with geometric mean; page 4 per-category ECDFs; page 5 the heavy routes on a log axis with timeouts drawn as right-censored; page 6 methodology + a heavy-route detail table. The two latency regimes (sub-target real-time reads vs seconds-level heavy routes) are never plotted on a shared axis, and p99 is omitted from charts because n=10 makes it noise (median + observed range is used instead).
+- `bean-index-query-profile.png`: page-1 verdict + headline distribution.
 - `query-results.tsv`: tidy sample table, one row per backend/route/sample/phase.
 - `query-statistics.tsv`: clean per backend/route statistics table with mean, sd, se, p50, p90, p95, p99, max, errors, slow count, status distribution, and full method/path.
 - `query-summary.tsv`: per backend/route percentiles, status counts, bytes.
