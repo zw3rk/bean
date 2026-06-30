@@ -19,6 +19,8 @@ package com.zw3rk.bean.node.relay;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
@@ -251,5 +253,55 @@ final class RelayServiceTest {
       }
     }
     upstreamDb.close();
+  }
+
+  // ---- MN3: an optional pre-built SwarmPeers shared across the co-resident networks
+  // --------------
+
+  /** A pure-swarm config (swarm on, no upstream/listener dialed) on an ephemeral fan-out port. */
+  private static RelayService.Config swarmConfig() {
+    return new RelayService.Config(
+        MAGIC, "", 0, 0, 1000, 1000, 0, 100, "mem", null, 0, null, true, null);
+  }
+
+  @Test
+  @Timeout(20)
+  void aProvidedSwarmPeersIsReusedRatherThanRebuilt() throws Exception {
+    // One pre-built discovery (injected resolver ⇒ no real DNS / fly env needed).
+    SwarmPeers shared =
+        new SwarmPeers("relay-app.internal", Set.of(), name -> List.of("fdaa:0:1::2"));
+    try (RelayService relay = new RelayService(swarmConfig(), shared)) {
+      assertSame(
+          shared, relay.swarmPeers().orElseThrow(), "the relay reuses the supplied discovery");
+    }
+  }
+
+  @Test
+  @Timeout(20)
+  void theSingleNetworkPathBuildsItsOwnSwarmDiscovery() throws Exception {
+    // No shared instance + not a fly env (FLY_APP_NAME unset under test) ⇒ forFlyApp() returns
+    // null:
+    // the single-network constructor built its OWN discovery (it did not borrow a shared/global
+    // one)
+    // — fully back-compat.
+    try (RelayService relay = new RelayService(swarmConfig())) {
+      assertTrue(
+          relay.swarmPeers().isEmpty(),
+          "off a fly env, the single-network path builds its own (null) discovery");
+    }
+  }
+
+  @Test
+  @Timeout(20)
+  void aNonSwarmRelayIgnoresEvenAProvidedDiscovery() throws Exception {
+    // swarm=false ⇒ the relay never joins the swarm, even when a shared discovery is supplied.
+    RelayService.Config noSwarm =
+        new RelayService.Config(
+            MAGIC, "", 0, 0, 1000, 1000, 0, 100, "mem", null, 0, null, false, null);
+    SwarmPeers shared = new SwarmPeers("relay-app.internal", Set.of(), name -> List.of());
+    try (RelayService relay = new RelayService(noSwarm, shared)) {
+      assertTrue(
+          relay.swarmPeers().isEmpty(), "a non-swarm relay ignores even a provided discovery");
+    }
   }
 }

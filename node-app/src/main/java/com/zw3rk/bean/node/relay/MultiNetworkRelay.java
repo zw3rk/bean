@@ -45,21 +45,39 @@ public final class MultiNetworkRelay implements AutoCloseable {
   private final List<RelayService> services;
 
   /**
-   * Build one {@link RelayService} per config, in order. If any service fails to construct (e.g. a
-   * port is already bound), the already-built services are rolled back (closed) so a partial
-   * construction never leaks listeners.
+   * Build one {@link RelayService} per config, in order. All the networks run on the SAME fly
+   * machines ({@code <app>.internal} is network-agnostic), so when any config opts into the swarm
+   * we build <b>one</b> {@link SwarmPeers#forFlyApp()} discovery and share it across every service
+   * — one AAAA poll for the whole process, not one per network (MN3). If any service fails to
+   * construct (e.g. a port is already bound), the already-built services are rolled back (closed)
+   * so a partial construction never leaks listeners.
    *
    * @param configs one resolved config per network — must be non-empty
    * @throws IOException if a {@link RelayService} fails to bind
    */
   public MultiNetworkRelay(List<RelayService.Config> configs) throws IOException {
+    this(configs, anySwarm(configs) ? SwarmPeers.forFlyApp() : null);
+  }
+
+  /**
+   * As {@link #MultiNetworkRelay(List)} but with the shared {@link SwarmPeers} supplied directly,
+   * so the discovery is injectable (no real DNS / fly environment) for tests. {@code
+   * sharedSwarmPeers} is threaded into every {@link RelayService}; a service whose config has
+   * {@code swarm=false} ignores it. Package-visible.
+   *
+   * @param configs one resolved config per network — must be non-empty
+   * @param sharedSwarmPeers the one discovery shared across the networks, or {@code null} for none
+   * @throws IOException if a {@link RelayService} fails to bind
+   */
+  MultiNetworkRelay(List<RelayService.Config> configs, SwarmPeers sharedSwarmPeers)
+      throws IOException {
     if (configs == null || configs.isEmpty()) {
       throw new IllegalArgumentException("a multi-network relay needs at least one network config");
     }
     List<RelayService> built = new ArrayList<>(configs.size());
     try {
       for (RelayService.Config cfg : configs) {
-        built.add(new RelayService(cfg));
+        built.add(new RelayService(cfg, sharedSwarmPeers));
       }
     } catch (IOException | RuntimeException e) {
       // Roll back: close every service we did manage to construct, best-effort, before propagating.
@@ -67,6 +85,11 @@ public final class MultiNetworkRelay implements AutoCloseable {
       throw e;
     }
     this.services = List.copyOf(built);
+  }
+
+  /** True if any config opted into the fly diffusion swarm — then one shared discovery is built. */
+  private static boolean anySwarm(List<RelayService.Config> configs) {
+    return configs != null && configs.stream().anyMatch(RelayService.Config::swarm);
   }
 
   /** Start every network's relay (follow/listen its upstream + fan out to public peers). */

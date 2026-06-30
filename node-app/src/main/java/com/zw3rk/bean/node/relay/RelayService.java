@@ -118,11 +118,25 @@ public final class RelayService implements AutoCloseable {
   private final RelayTxForwarder txForwarder; // nullable ⇒ chain fan-out only
   private final RelayServer relay;
   private final RelayUpstreamListener upstreamListener; // non-null ⇒ topology (i) listen mode
+  private final SwarmPeers swarmPeers; // non-null ⇒ swarm discovery in use (shareable — MN3)
   private final RelaySwarm swarm; // non-null ⇒ joined the fly diffusion swarm (#58 W8)
   private final AtomicBoolean running = new AtomicBoolean(true);
   private volatile Thread follower;
 
   public RelayService(Config config) throws IOException {
+    this(config, null);
+  }
+
+  /**
+   * As {@link #RelayService(Config)} but with an OPTIONAL pre-built {@link SwarmPeers} shared
+   * across the co-resident networks of a {@link MultiNetworkRelay} (MN3): when {@code
+   * sharedSwarmPeers} is non-null and this config opted into the swarm, this relay reuses it — so
+   * all the networks on the same fly machines share ONE {@code <app>.internal} AAAA discovery
+   * rather than each running its own. {@code null} (the single-network path) falls back to {@link
+   * SwarmPeers#forFlyApp()}, fully back-compat. A config with {@code swarm=false} never joins the
+   * swarm, even if one is supplied.
+   */
+  RelayService(Config config, SwarmPeers sharedSwarmPeers) throws IOException {
     this.config = config;
     // Bodies live in RAM by default (disk-free relay); "disk" spills them to segment files under
     // bodyDir so a mainnet / memory-constrained relay keeps only the header ring + offset index
@@ -135,7 +149,14 @@ public final class RelayService implements AutoCloseable {
     // body-cache-miss
     // refetch pull bodies on demand from a peer (traffic-min: headers gossip; bodies pulled
     // lazily).
-    SwarmPeers swarmPeers = config.swarm() ? SwarmPeers.forFlyApp() : null;
+    // When a MultiNetworkRelay supplies a SHARED SwarmPeers (one AAAA discovery for every
+    // co-resident network — MN3), reuse it; otherwise the single-network path builds its own via
+    // forFlyApp() (null off a fly env). swarm=false ⇒ no discovery regardless of what is supplied.
+    this.swarmPeers =
+        config.swarm()
+            ? (sharedSwarmPeers != null ? sharedSwarmPeers : SwarmPeers.forFlyApp())
+            : null;
+    SwarmPeers swarmPeers = this.swarmPeers; // local alias for the wiring below
     if (config.swarm() && swarmPeers == null) {
       System.err.println(
           "⚠️  --swarm requested but FLY_APP_NAME is unset (not a fly env) — running without a"
@@ -243,6 +264,15 @@ public final class RelayService implements AutoCloseable {
   /** The window the relay serves from (for observability/tests). */
   public WindowedChainReader window() {
     return window;
+  }
+
+  /**
+   * The swarm discovery this relay is using, if any (MN3) — a {@link MultiNetworkRelay} threads ONE
+   * shared instance into every co-resident network, so this returns that same instance for each.
+   * Empty when not in swarm mode (or off a fly env). Package-visible for tests/observability.
+   */
+  Optional<SwarmPeers> swarmPeers() {
+    return Optional.ofNullable(swarmPeers);
   }
 
   /** A parsed {@code host:port} advertise target. */
