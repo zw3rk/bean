@@ -17,8 +17,8 @@
 package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.consensus.GenesisVrfReplay;
-import com.zw3rk.bean.consensus.SegwitBlock;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.node.forge.BlockProducer;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
@@ -108,7 +108,24 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
       return;
     }
     try {
-      replay.advanceTrusted(SegwitBlock.decode(rawBlock));
+      // Decode via BlockView — the SAME decoder #117's CertState replay uses, proven on these exact
+      // ChainDb blocks. Crucially it (a) strips the BlockFetch tag-24 wrapper that FETCHED blocks
+      // are
+      // stored with (bean's own FORGED blocks are stored bare; SegwitBlock.decode handled only the
+      // bare form, so on magic-164 ~every fetched Dijkstra block threw "malformed era block" and
+      // the
+      // η stayed at the unevolved η₀ — the #119 live regression), and (b) parses the Dijkstra arm-8
+      // ranking block. The nonce only needs the Praos header (identical layout Conway↔Dijkstra), so
+      // we fold from the arm + raw header bytes (no body-segment cloning).
+      BlockView block = BlockView.decode(rawBlock);
+      if (!block.isParsed()) {
+        // A recognised-but-not-parsed era (Byron..Babbage). A Dijkstra/Conway-from-genesis chain
+        // (magic-164) never hits this; a multi-era from-genesis chain with a pre-Conway prefix
+        // would
+        // need the TPraos path (GenesisVrfReplay's genesis-sync domain). Skip without advancing.
+        return;
+      }
+      replay.advanceTrusted(block.eraIndex(), block.headerCbor());
       lastFoldedSlot = point.slot();
       foldedBlocks++;
     } catch (RuntimeException e) {
