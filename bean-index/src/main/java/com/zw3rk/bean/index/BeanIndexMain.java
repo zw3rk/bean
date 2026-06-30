@@ -850,10 +850,10 @@ public final class BeanIndexMain {
           utxorpc,
           rich,
           kupo.start(ports.kupo(), ports.bindHostOrNull(), ports.legacyHttp()),
-          ogmios.start(ports.ogmios(), ports.bindHostOrNull()),
+          ogmios.start(ports.ogmios(), ports.bindHostOrNull(), ports.legacyHttp()),
           ogmiosWs.start(ports.ogmiosWs(), ports.bindHostOrDefault()),
-          utxorpc.start(ports.utxorpc(), ports.bindHostOrNull()),
-          rich.start(ports.rich(), ports.bindHostOrNull()),
+          utxorpc.start(ports.utxorpc(), ports.bindHostOrNull(), ports.legacyHttp()),
+          rich.start(ports.rich(), ports.bindHostOrNull(), ports.legacyHttp()),
           ports.bindHostOrDefault());
     }
 
