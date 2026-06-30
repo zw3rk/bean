@@ -54,7 +54,12 @@ public final class HelidonHttpServer {
   private static final Function<Throwable, Reply> DEFAULT_ERROR_MAPPER =
       t -> new Reply(500, "application/json", "{\"error\":\"internal server error\"}".getBytes(UTF_8));
 
-  /** A request the route logic reads: method, path, query/header lookups, and the body. */
+  /**
+   * A request the route logic reads: method, path, query/header lookups, and the body. The
+   * {@code query}/{@code header} lookups read the live Helidon request, so a {@link Req} is valid
+   * only during the {@link Route}'s {@code handle()} call — do not retain it or call {@link #q}/
+   * {@link #header} after responding or off-thread. {@code body} is an eager snapshot.
+   */
   public record Req(
       String method,
       String path,
@@ -94,6 +99,9 @@ public final class HelidonHttpServer {
    * exception into a {@link Reply} so each server preserves its own error status + JSON shape.
    */
   public int start(int port, String bindHost, Route route, Function<Throwable, Reply> errorMapper) {
+    if (server != null) {
+      throw new IllegalStateException("server already started");
+    }
     var builder =
         WebServer.builder()
             .port(port)
@@ -129,7 +137,12 @@ public final class HelidonHttpServer {
                           if (out.contentType() != null) {
                             res.header(HeaderNames.CONTENT_TYPE, out.contentType());
                           }
-                          res.send(out.body());
+                          // HEAD: same status/headers as GET but no body (RFC 9110).
+                          if ("HEAD".equals(in.method())) {
+                            res.send();
+                          } else {
+                            res.send(out.body());
+                          }
                         }));
     if (bindHost != null && !bindHost.isBlank()) {
       builder.host(bindHost);

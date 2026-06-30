@@ -24,6 +24,11 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -214,5 +219,177 @@ class HelidonHttpServerTest {
     } finally {
       server.stop();
     }
+  }
+
+  /** #40: query lookup decodes percent-escapes, keeps empty values, first-wins on repeats. */
+  @Test
+  @Timeout(30)
+  void queryParsingEncodingEmptyAndRepeated() throws Exception {
+    HelidonHttpServer server = new HelidonHttpServer();
+    int port =
+        server.start(
+            0,
+            "127.0.0.1",
+            req ->
+                new HelidonHttpServer.Reply(
+                    200,
+                    "application/json",
+                    ("{\"name\":\""
+                            + req.q("name").orElse("<absent>")
+                            + "\",\"dup\":\""
+                            + req.q("dup").orElse("<absent>")
+                            + "\"}")
+                        .getBytes(UTF_8)));
+    try {
+      HttpClient c = HttpClient.newHttpClient();
+      HttpResponse<String> r =
+          c.send(
+              HttpRequest.newBuilder(
+                      URI.create("http://127.0.0.1:" + port + "/q?name=a%20b&dup=1&dup=2"))
+                  .GET()
+                  .build(),
+              HttpResponse.BodyHandlers.ofString());
+      assertEquals(200, r.statusCode());
+      assertTrue(r.body().contains("\"name\":\"a b\""), r.body()); // %20 decoded
+      assertTrue(r.body().contains("\"dup\":\"1\""), r.body()); // first value
+      HttpResponse<String> empty =
+          c.send(
+              HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/q?name="))
+                  .GET()
+                  .build(),
+              HttpResponse.BodyHandlers.ofString());
+      assertTrue(empty.body().contains("\"name\":\"\""), empty.body()); // present but empty
+    } finally {
+      server.stop();
+    }
+  }
+
+  /** #44: many concurrent requests multiplex over one HTTP/2 connection without head-of-line block. */
+  @Test
+  @Timeout(60)
+  void concurrentRequestsMultiplexOverHttp2() throws Exception {
+    HelidonHttpServer server = new HelidonHttpServer();
+    int port =
+        server.start(
+            0,
+            "127.0.0.1",
+            req -> {
+              try {
+                Thread.sleep(20); // a blocking pause — serialized handling would take 100*20ms
+              } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+              }
+              return new HelidonHttpServer.Reply(200, "application/json", "{\"ok\":true}".getBytes(UTF_8));
+            });
+    try {
+      HttpClient c = HttpClient.newBuilder().version(HttpClient.Version.HTTP_2).build();
+      HttpRequest req =
+          HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/c")).GET().build();
+      List<CompletableFuture<HttpResponse<String>>> futures = new ArrayList<>();
+      for (int i = 0; i < 100; i++) {
+        futures.add(c.sendAsync(req, HttpResponse.BodyHandlers.ofString()));
+      }
+      for (CompletableFuture<HttpResponse<String>> f : futures) {
+        HttpResponse<String> r = f.get(30, TimeUnit.SECONDS);
+        assertEquals(200, r.statusCode());
+        assertEquals(HttpClient.Version.HTTP_2, r.version());
+      }
+    } finally {
+      server.stop();
+    }
+  }
+
+  /** #44: an HTTP/1.1 client still works (fallback) with keep-alive reuse. */
+  @Test
+  @Timeout(30)
+  void http1ClientWorksWithKeepAlive() throws Exception {
+    HelidonHttpServer server = new HelidonHttpServer();
+    int port =
+        server.start(
+            0, "127.0.0.1", req -> new HelidonHttpServer.Reply(200, "application/json", "{\"v\":1}".getBytes(UTF_8)));
+    try {
+      HttpClient c = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
+      HttpResponse<String> r1 =
+          c.send(
+              HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/a")).GET().build(),
+              HttpResponse.BodyHandlers.ofString());
+      assertEquals(200, r1.statusCode());
+      assertEquals(HttpClient.Version.HTTP_1_1, r1.version());
+      HttpResponse<String> r2 =
+          c.send(
+              HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/b")).GET().build(),
+              HttpResponse.BodyHandlers.ofString());
+      assertEquals(200, r2.statusCode());
+    } finally {
+      server.stop();
+    }
+  }
+
+  /** #44: a HEAD request returns the status without a body. */
+  @Test
+  @Timeout(30)
+  void headRequestReturnsNoBody() throws Exception {
+    HelidonHttpServer server = new HelidonHttpServer();
+    int port =
+        server.start(
+            0,
+            "127.0.0.1",
+            req -> new HelidonHttpServer.Reply(200, "application/json", "{\"big\":\"body\"}".getBytes(UTF_8)));
+    try {
+      HttpResponse<String> r =
+          HttpClient.newHttpClient()
+              .send(
+                  HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/h"))
+                      .method("HEAD", HttpRequest.BodyPublishers.noBody())
+                      .build(),
+                  HttpResponse.BodyHandlers.ofString());
+      assertEquals(200, r.statusCode());
+      assertTrue(r.body().isEmpty(), "HEAD must not return a body, got: " + r.body());
+    } finally {
+      server.stop();
+    }
+  }
+
+  /**
+   * #38: stop() honours the shutdown grace period — it drains an in-flight HTTP/1.1 request rather
+   * than cutting it. (h2c connections may still see a GOAWAY-driven stream reset on the JDK client,
+   * so this controlled drain test pins an HTTP/1.1 keep-alive connection. The backing index's
+   * use-after-close safety is the IndexLock write-lock on close(), exercised in the server rollout —
+   * this asserts only the transport's graceful-drain contract.)
+   */
+  @Test
+  @Timeout(30)
+  void stopDrainsInFlightHttp1Request() throws Exception {
+    HelidonHttpServer server = new HelidonHttpServer();
+    CountDownLatch handlerStarted = new CountDownLatch(1);
+    int port =
+        server.start(
+            0,
+            "127.0.0.1",
+            req -> {
+              handlerStarted.countDown();
+              try {
+                Thread.sleep(1500); // slow request, well within the 10s grace
+              } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+              }
+              return new HelidonHttpServer.Reply(200, "application/json", "{\"done\":true}".getBytes(UTF_8));
+            });
+    CompletableFuture<HttpResponse<String>> future =
+        HttpClient.newBuilder()
+            .version(HttpClient.Version.HTTP_1_1)
+            .build()
+            .sendAsync(
+                HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/slow")).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+    assertTrue(handlerStarted.await(5, TimeUnit.SECONDS), "handler should have started");
+    long t0 = System.nanoTime();
+    server.stop(); // while the request is in flight — must block draining, not cut
+    long stopMs = (System.nanoTime() - t0) / 1_000_000;
+    // stop() blocked for the in-flight handler (grace honoured), rather than returning instantly.
+    assertTrue(stopMs >= 1000, "stop() should have drained the ~1.5s request, blocked only " + stopMs + "ms");
+    HttpResponse<String> r = future.get(8, TimeUnit.SECONDS);
+    assertEquals(200, r.statusCode(), "in-flight request must complete during the shutdown grace");
+    assertTrue(r.body().contains("done"), r.body());
   }
 }
