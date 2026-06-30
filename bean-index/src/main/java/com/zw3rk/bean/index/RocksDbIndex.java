@@ -58,6 +58,7 @@ import java.util.Deque;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -70,6 +71,7 @@ import org.rocksdb.ColumnFamilyDescriptor;
 import org.rocksdb.ColumnFamilyHandle;
 import org.rocksdb.ColumnFamilyOptions;
 import org.rocksdb.DBOptions;
+import org.rocksdb.FlushOptions;
 import org.rocksdb.LRUCache;
 import org.rocksdb.ReadOptions;
 import org.rocksdb.RocksDB;
@@ -99,6 +101,10 @@ public final class RocksDbIndex
   private static final byte[] META_TIP = utf8("tip");
   private static final byte[] META_MATCH_COUNT = utf8("matchCount");
   private static final byte[] META_HOLDER_PROJECTION_VERSION = utf8("holderProjectionVersion");
+  private static final byte[] META_HOLDER_PROJECTION_STATE = utf8("holderProjectionState");
+  private static final byte[] META_HOLDER_PROJECTION_TIP = utf8("holderProjectionTip");
+  private static final byte[] META_HOLDER_PROJECTION_MATCH_COUNT =
+      utf8("holderProjectionMatchCount");
   private static final byte[] META_SUPPLY_PROJECTION_VERSION = utf8("supplyProjectionVersion");
   private static final byte[] META_MAX_ROLLBACK_DEPTH = utf8("maxRollbackDepth");
   private static final byte[] META_ROLLBACK_ORDER_HEAD = utf8("rollbackOrderHead");
@@ -106,6 +112,8 @@ public final class RocksDbIndex
   private static final byte[] META_ROLLBACK_ORDER_COUNT = utf8("rollbackOrderCount");
   private static final byte[] META_ROLLBACK_ORDER_PREFIX = utf8("rollbackOrder:");
   private static final byte[] BACKEND_NAME = utf8("rocksdb");
+  private static final byte[] PROJECTION_CURRENT = utf8("current");
+  private static final byte[] PROJECTION_REBUILDING = utf8("rebuilding");
   private static final int BLOOM_BITS_PER_KEY = 10;
   private static final int TABLE_BLOCK_SIZE = 16 << 10;
   private static final int DEFAULT_LEADERBOARD_CACHE_LIMIT = 100;
@@ -169,6 +177,7 @@ public final class RocksDbIndex
   // assert that irrelevant blocks (Step 2 selective invalidation) do not trigger a rebuild.
   private final java.util.concurrent.atomic.AtomicLong leaderboardRebuilds =
       new java.util.concurrent.atomic.AtomicLong();
+  private StartupTimings startupTimings = StartupTimings.empty();
   private volatile boolean closed;
 
   // Concurrency gate (bean-index 100k-scaling step 1): readers share; the ingest writer and close()
@@ -205,6 +214,7 @@ public final class RocksDbIndex
   }
 
   private RocksDbIndex(Path dir, int maxRollbackDepth, Tuning tuning) throws IOException {
+    long constructorStarted = System.nanoTime();
     if (maxRollbackDepth < 1) {
       throw new IllegalArgumentException("maxRollbackDepth must be >= 1");
     }
@@ -252,12 +262,16 @@ public final class RocksDbIndex
       for (Cf c : Cf.values()) {
         descriptors.add(new ColumnFamilyDescriptor(c.name, cfOptions));
       }
+      long rocksDbOpenStarted = System.nanoTime();
       opened = RocksDB.open(dbOptions, dir.toString(), descriptors, handles);
+      long rocksDbOpenNanos = System.nanoTime() - rocksDbOpenStarted;
       this.db = opened;
       for (int i = 0; i < Cf.values().length; i++) {
         cf.put(Cf.values()[i], handles.get(i + 1));
       }
-      initializeMetadata();
+      MetadataTimings timings = initializeMetadata();
+      this.startupTimings =
+          timings.toStartupTimings(rocksDbOpenNanos, System.nanoTime() - constructorStarted);
     } catch (RocksDBException | IOException e) {
       if (opened != null) {
         opened.close();
@@ -272,6 +286,42 @@ public final class RocksDbIndex
       closeOpenHandles();
       closeOptions();
       throw e;
+    }
+  }
+
+  /** Timings captured while opening an existing or fresh RocksDB index. */
+  public record StartupTimings(
+      long rocksDbOpenNanos,
+      long metadataNanos,
+      long rollbackOrderNanos,
+      long matchCountNanos,
+      long supplyProjectionNanos,
+      long holderProjectionNanos,
+      long leaderboardWarmNanos,
+      long totalOpenNanos,
+      boolean supplyProjectionRebuilt,
+      boolean holderProjectionRebuilt) {
+
+    private static StartupTimings empty() {
+      return new StartupTimings(0, 0, 0, 0, 0, 0, 0, 0, false, false);
+    }
+
+    public String format() {
+      return String.format(
+          Locale.ROOT,
+          "rocksdbOpen=%.1fms metadata=%.1fms rollbackOrder=%.1fms matchCount=%.1fms"
+              + " supplyProjection=%.1fms(rebuilt=%s) holderProjection=%.1fms(rebuilt=%s)"
+              + " leaderboardWarm=%.1fms total=%.1fms",
+          millis(rocksDbOpenNanos),
+          millis(metadataNanos),
+          millis(rollbackOrderNanos),
+          millis(matchCountNanos),
+          millis(supplyProjectionNanos),
+          supplyProjectionRebuilt,
+          millis(holderProjectionNanos),
+          holderProjectionRebuilt,
+          millis(leaderboardWarmNanos),
+          millis(totalOpenNanos));
     }
   }
 
@@ -295,7 +345,12 @@ public final class RocksDbIndex
     }
   }
 
-  private void initializeMetadata() throws RocksDBException, IOException {
+  public StartupTimings startupTimings() {
+    return startupTimings;
+  }
+
+  private MetadataTimings initializeMetadata() throws RocksDBException, IOException {
+    long metadataStarted = System.nanoTime();
     byte[] schema = get(Cf.META, META_SCHEMA);
     if (schema == null) {
       try (WriteBatch batch = new WriteBatch()) {
@@ -304,6 +359,7 @@ public final class RocksDbIndex
         batch.put(handle(Cf.META), META_MATCH_COUNT, longBytes(0L));
         batch.put(
             handle(Cf.META), META_HOLDER_PROJECTION_VERSION, intBytes(HOLDER_PROJECTION_VERSION));
+        putHolderProjectionMetadata(batch, null, 0L);
         batch.put(
             handle(Cf.META), META_SUPPLY_PROJECTION_VERSION, intBytes(SUPPLY_PROJECTION_VERSION));
         batch.put(handle(Cf.META), META_MAX_ROLLBACK_DEPTH, intBytes(maxRollbackDepth));
@@ -315,8 +371,11 @@ public final class RocksDbIndex
       rollbackOrderHead = 0L;
       rollbackOrderNext = 0L;
       rollbackOrderCount = 0;
+      long metadataNanos = System.nanoTime() - metadataStarted;
+      long warmStarted = System.nanoTime();
       warmLeaderboardCaches();
-      return;
+      return new MetadataTimings(
+          metadataNanos, 0, 0, 0, 0, System.nanoTime() - warmStarted, false, false);
     }
     int version = ByteBuffer.wrap(schema).getInt();
     if (version != SCHEMA_VERSION) {
@@ -332,11 +391,33 @@ public final class RocksDbIndex
       throw new IllegalStateException("RocksDB rollback-depth mismatch at " + dir);
     }
     tip = decodeNullablePoint(get(Cf.META, META_TIP));
+    if (tip != null && get(Cf.ROLLBACK_JOURNAL, pointKey(tip)) == null) {
+      throw new IllegalStateException("RocksDB rollback journal missing current tip " + tip);
+    }
+    long metadataNanos = System.nanoTime() - metadataStarted;
+    long rollbackStarted = System.nanoTime();
     initializeRollbackOrderMetadata();
+    long rollbackNanos = System.nanoTime() - rollbackStarted;
+    long matchCountStarted = System.nanoTime();
     matchCount = initializeMatchCount();
-    initializeSupplyProjection();
-    initializeHolderProjection();
+    long matchCountNanos = System.nanoTime() - matchCountStarted;
+    long supplyStarted = System.nanoTime();
+    boolean supplyRebuilt = initializeSupplyProjection();
+    long supplyNanos = System.nanoTime() - supplyStarted;
+    long holderStarted = System.nanoTime();
+    boolean holderRebuilt = initializeHolderProjection();
+    long holderNanos = System.nanoTime() - holderStarted;
+    long warmStarted = System.nanoTime();
     warmLeaderboardCaches();
+    return new MetadataTimings(
+        metadataNanos,
+        rollbackNanos,
+        matchCountNanos,
+        supplyNanos,
+        holderNanos,
+        System.nanoTime() - warmStarted,
+        supplyRebuilt,
+        holderRebuilt);
   }
 
   private long initializeMatchCount() throws RocksDBException {
@@ -352,27 +433,58 @@ public final class RocksDbIndex
     return count;
   }
 
-  private void initializeHolderProjection() throws RocksDBException {
+  private boolean initializeHolderProjection() throws RocksDBException {
     byte[] projection = get(Cf.META, META_HOLDER_PROJECTION_VERSION);
-    boolean needsProjection =
-        projection == null || ByteBuffer.wrap(projection).getInt() != HOLDER_PROJECTION_VERSION;
-    if (!needsProjection) {
-      return;
+    if (isHolderProjectionCurrent(projection)) {
+      return false;
     }
+    markHolderProjectionRebuilding();
     rebuildHolderProjection();
     try (WriteBatch batch = new WriteBatch()) {
-      batch.put(
-          handle(Cf.META), META_HOLDER_PROJECTION_VERSION, intBytes(HOLDER_PROJECTION_VERSION));
+      putHolderProjectionMetadata(batch, tip, matchCount);
+      db.write(writeOptions, batch);
+    }
+    return true;
+  }
+
+  private boolean isHolderProjectionCurrent(byte[] projection) throws RocksDBException {
+    if (projection == null || ByteBuffer.wrap(projection).getInt() != HOLDER_PROJECTION_VERSION) {
+      return false;
+    }
+    byte[] state = get(Cf.META, META_HOLDER_PROJECTION_STATE);
+    if (state == null || !Arrays.equals(state, PROJECTION_CURRENT)) {
+      return false;
+    }
+    byte[] projectionTip = get(Cf.META, META_HOLDER_PROJECTION_TIP);
+    if (!Arrays.equals(projectionTip, encodeNullablePoint(tip))) {
+      return false;
+    }
+    byte[] projectionMatchCount = get(Cf.META, META_HOLDER_PROJECTION_MATCH_COUNT);
+    return projectionMatchCount != null
+        && decodeMetaLong(projectionMatchCount, "holder projection match count") == matchCount;
+  }
+
+  private void markHolderProjectionRebuilding() throws RocksDBException {
+    try (WriteBatch batch = new WriteBatch()) {
+      batch.put(handle(Cf.META), META_HOLDER_PROJECTION_STATE, PROJECTION_REBUILDING);
       db.write(writeOptions, batch);
     }
   }
 
-  private void initializeSupplyProjection() throws RocksDBException {
+  private void putHolderProjectionMetadata(WriteBatch batch, IndexPoint projectionTip, long count)
+      throws RocksDBException {
+    batch.put(handle(Cf.META), META_HOLDER_PROJECTION_VERSION, intBytes(HOLDER_PROJECTION_VERSION));
+    batch.put(handle(Cf.META), META_HOLDER_PROJECTION_STATE, PROJECTION_CURRENT);
+    batch.put(handle(Cf.META), META_HOLDER_PROJECTION_TIP, encodeNullablePoint(projectionTip));
+    batch.put(handle(Cf.META), META_HOLDER_PROJECTION_MATCH_COUNT, longBytes(count));
+  }
+
+  private boolean initializeSupplyProjection() throws RocksDBException {
     byte[] projection = get(Cf.META, META_SUPPLY_PROJECTION_VERSION);
     boolean needsProjection =
         projection == null || ByteBuffer.wrap(projection).getInt() != SUPPLY_PROJECTION_VERSION;
     if (!needsProjection) {
-      return;
+      return false;
     }
     rebuildSupplyProjection();
     try (WriteBatch batch = new WriteBatch()) {
@@ -380,6 +492,7 @@ public final class RocksDbIndex
           handle(Cf.META), META_SUPPLY_PROJECTION_VERSION, intBytes(SUPPLY_PROJECTION_VERSION));
       db.write(writeOptions, batch);
     }
+    return true;
   }
 
   @Override
@@ -404,6 +517,7 @@ public final class RocksDbIndex
         batch.put(handle(Cf.ROLLBACK_JOURNAL), journalKey, encodeUndo(undo));
         batch.put(handle(Cf.META), META_TIP, encodeNullablePoint(block.point()));
         batch.put(handle(Cf.META), META_MATCH_COUNT, longBytes(newMatchCount));
+        putHolderProjectionMetadata(batch, block.point(), newMatchCount);
         newOrder = appendRollbackOrder(batch, journalKey);
         db.write(writeOptions, batch);
       }
@@ -737,6 +851,7 @@ public final class RocksDbIndex
       batch.delete(handle(Cf.META), orderKey);
       batch.put(handle(Cf.META), META_TIP, encodeNullablePoint(undo.previousTip()));
       batch.put(handle(Cf.META), META_MATCH_COUNT, longBytes(newMatchCount));
+      putHolderProjectionMetadata(batch, undo.previousTip(), newMatchCount);
       putRollbackOrderMetadata(batch, newOrder);
       db.write(writeOptions, batch);
     }
@@ -1440,20 +1555,70 @@ public final class RocksDbIndex
   private void rebuildHolderProjection() throws RocksDBException {
     clearColumnFamily(Cf.ASSET_ADDRESS_QTY);
     clearColumnFamily(Cf.ASSET_HOLDER_COUNT);
+    Map<ByteKey, HolderTotal> holders = new HashMap<>();
     try (ReadOptions options = new ReadOptions().setFillCache(false);
-        RocksIterator it = db.newIterator(handle(Cf.MATCHES), options)) {
-      for (it.seekToFirst(); it.isValid(); it.next()) {
-        Match match = decodeMatch(it.key(), it.value());
-        if (!match.isUnspent()) {
+        RocksIterator matches = db.newIterator(handle(Cf.MATCHES), options);
+        RocksIterator spent = db.newIterator(handle(Cf.SPENT_AT), options)) {
+      spent.seekToFirst();
+      for (matches.seekToFirst(); matches.isValid(); matches.next()) {
+        byte[] matchKey = matches.key();
+        while (spent.isValid() && compareUnsigned(spent.key(), matchKey) < 0) {
+          spent.next();
+        }
+        if (spent.isValid() && Arrays.equals(spent.key(), matchKey)) {
           continue;
         }
+        Match match = MatchCodec.decode(matches.value());
         for (Map.Entry<AssetId, BigInteger> entry : match.assets().quantities().entrySet()) {
           if (entry.getValue().signum() > 0) {
-            adjustAssetHolderDirect(entry.getKey(), match.address(), entry.getValue());
+            addHolderTotal(holders, entry.getKey(), match.address(), entry.getValue());
           }
         }
       }
-      it.status();
+      matches.status();
+      spent.status();
+    }
+    writeHolderProjection(holders);
+  }
+
+  private void addHolderTotal(
+      Map<ByteKey, HolderTotal> holders, AssetId asset, byte[] address, BigInteger quantity) {
+    byte[] addressKey = assetAddressKey(asset, address);
+    ByteKey key = new ByteKey(addressKey);
+    holders.compute(
+        key,
+        (ignored, existing) -> {
+          BigInteger next = existing == null ? quantity : existing.quantity().add(quantity);
+          return next.signum() == 0 ? null : new HolderTotal(asset, addressKey, next);
+        });
+  }
+
+  private void writeHolderProjection(Map<ByteKey, HolderTotal> holders) throws RocksDBException {
+    Map<AssetId, Long> holderCounts = new HashMap<>();
+    try (WriteBatch batch = new WriteBatch()) {
+      int ops = 0;
+      for (HolderTotal holder : holders.values()) {
+        batch.put(
+            handle(Cf.ASSET_ADDRESS_QTY), holder.addressKey(), holder.quantity().toByteArray());
+        holderCounts.merge(holder.asset(), 1L, Long::sum);
+        if (++ops >= MIGRATION_BATCH_OPS) {
+          db.write(writeOptions, batch);
+          batch.clear();
+          ops = 0;
+        }
+      }
+      for (Map.Entry<AssetId, Long> entry : holderCounts.entrySet()) {
+        batch.put(
+            handle(Cf.ASSET_HOLDER_COUNT), assetKey(entry.getKey()), longBytes(entry.getValue()));
+        if (++ops >= MIGRATION_BATCH_OPS) {
+          db.write(writeOptions, batch);
+          batch.clear();
+          ops = 0;
+        }
+      }
+      if (ops > 0) {
+        db.write(writeOptions, batch);
+      }
     }
   }
 
@@ -1474,40 +1639,6 @@ public final class RocksDbIndex
       if (ops > 0) {
         db.write(writeOptions, batch);
       }
-    }
-  }
-
-  private void adjustAssetHolderDirect(AssetId asset, byte[] address, BigInteger delta)
-      throws RocksDBException {
-    byte[] addressKey = assetAddressKey(asset, address);
-    byte[] beforeBytes = get(Cf.ASSET_ADDRESS_QTY, addressKey);
-    BigInteger before = beforeBytes == null ? BigInteger.ZERO : new BigInteger(beforeBytes);
-    BigInteger after = before.add(delta);
-    if (after.signum() < 0) {
-      throw new IllegalStateException("negative holder quantity for " + asset);
-    }
-    if (after.signum() == 0) {
-      db.delete(handle(Cf.ASSET_ADDRESS_QTY), addressKey);
-    } else {
-      db.put(handle(Cf.ASSET_ADDRESS_QTY), addressKey, after.toByteArray());
-    }
-    if (before.signum() <= 0 && after.signum() > 0) {
-      adjustAssetHolderCountDirect(asset, 1);
-    } else if (before.signum() > 0 && after.signum() <= 0) {
-      adjustAssetHolderCountDirect(asset, -1);
-    }
-  }
-
-  private void adjustAssetHolderCountDirect(AssetId asset, long delta) throws RocksDBException {
-    byte[] key = assetKey(asset);
-    long after = assetHolderCount(asset) + delta;
-    if (after < 0) {
-      throw new IllegalStateException("negative holder count for " + asset);
-    }
-    if (after == 0) {
-      db.delete(handle(Cf.ASSET_HOLDER_COUNT), key);
-    } else {
-      db.put(handle(Cf.ASSET_HOLDER_COUNT), key, longBytes(after));
     }
   }
 
@@ -1596,6 +1727,10 @@ public final class RocksDbIndex
       return DEFAULT_BLOCK_CACHE_BYTES;
     }
     return Tuning.blockCacheMb(Long.parseLong(configured.trim())).blockCacheBytes();
+  }
+
+  private static double millis(long nanos) {
+    return nanos / 1_000_000.0;
   }
 
   private static int compareAssetId(AssetId a, AssetId b) {
@@ -1748,11 +1883,33 @@ public final class RocksDbIndex
         return;
       }
       closed = true;
-      closeOpenHandles();
-      db.close();
-      closeOptions();
+      // Crash-safe close: flush the WAL + column families before releasing handles so a persisted
+      // holder/supply projection is durable on the next open (origin's projection-persistence),
+      // all under the exclusive write lock so no read is in flight while handles are freed.
+      RuntimeException failure = null;
+      try {
+        finalizeRocksDb();
+      } catch (RocksDBException e) {
+        failure = new IllegalStateException("failed to finalize RocksDB index before close", e);
+      } finally {
+        closeOpenHandles();
+        db.close();
+        closeOptions();
+      }
+      if (failure != null) {
+        throw failure;
+      }
     } finally {
       indexLock.writeLock().unlock();
+    }
+  }
+
+  private void finalizeRocksDb() throws RocksDBException {
+    db.flushWal(true);
+    db.syncWal();
+    try (FlushOptions flushOptions = new FlushOptions().setWaitForFlush(true)) {
+      flushOptions.setAllowWriteStall(true);
+      db.flush(flushOptions, handles);
     }
   }
 
@@ -1829,6 +1986,42 @@ public final class RocksDbIndex
   private record AssetMint(AssetId asset, long slot) {}
 
   private record AssetHolderCount(AssetId asset, long holders) {}
+
+  private record HolderTotal(AssetId asset, byte[] addressKey, BigInteger quantity) {
+    private HolderTotal {
+      addressKey = addressKey.clone();
+    }
+
+    @Override
+    public byte[] addressKey() {
+      return addressKey.clone();
+    }
+  }
+
+  private record MetadataTimings(
+      long metadataNanos,
+      long rollbackOrderNanos,
+      long matchCountNanos,
+      long supplyProjectionNanos,
+      long holderProjectionNanos,
+      long leaderboardWarmNanos,
+      boolean supplyProjectionRebuilt,
+      boolean holderProjectionRebuilt) {
+
+    private StartupTimings toStartupTimings(long rocksDbOpenNanos, long totalOpenNanos) {
+      return new StartupTimings(
+          rocksDbOpenNanos,
+          metadataNanos,
+          rollbackOrderNanos,
+          matchCountNanos,
+          supplyProjectionNanos,
+          holderProjectionNanos,
+          leaderboardWarmNanos,
+          totalOpenNanos,
+          supplyProjectionRebuilt,
+          holderProjectionRebuilt);
+    }
+  }
 
   private final class BatchContext {
     private final WriteBatch batch;

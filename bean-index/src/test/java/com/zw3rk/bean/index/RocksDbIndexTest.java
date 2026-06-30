@@ -246,8 +246,7 @@ final class RocksDbIndexTest {
   }
 
   @Test
-  void leaderboardTieAtLimitMatchesInMemoryAssetIdOrdering(@TempDir Path dir)
-      throws IOException {
+  void leaderboardTieAtLimitMatchesInMemoryAssetIdOrdering(@TempDir Path dir) throws IOException {
     AssetId low = Fixtures.asset(0x01, "TIE");
     AssetId mid = Fixtures.asset(0x02, "TIE");
     AssetId high = Fixtures.asset(0x03, "TIE");
@@ -373,6 +372,93 @@ final class RocksDbIndexTest {
               .get(0)
               .holderCount());
       reopened.rollbackToOrigin();
+      assertTrue(
+          AssetAnalytics.leaderboard(reopened, AssetAnalytics.Ranking.MOST_HOLDERS, 10).isEmpty());
+    }
+  }
+
+  @Test
+  void seededReopenWithCurrentHolderProjectionDoesNotRebuild(@TempDir Path dir) throws IOException {
+    IngestBlock block = sameBlockTwoMintsTwoHolders();
+    InMemoryIndex expected = new InMemoryIndex();
+    expected.apply(block);
+
+    try (RocksDbIndex rocks = RocksDbIndex.open(dir)) {
+      rocks.apply(block);
+    }
+
+    try (RocksDbIndex reopened = RocksDbIndex.open(dir)) {
+      assertFalse(
+          reopened.startupTimings().holderProjectionRebuilt(),
+          "current holder projection state must avoid seeded-reopen rebuild");
+      assertSameIndex(expected, reopened);
+    }
+  }
+
+  @Test
+  void staleHolderProjectionTipTriggersRebuild(@TempDir Path dir) throws Exception {
+    IngestBlock block = sameBlockTwoMintsTwoHolders();
+    try (RocksDbIndex rocks = RocksDbIndex.open(dir)) {
+      rocks.apply(block);
+    }
+
+    mutateDb(
+        dir,
+        (db, cf) -> {
+          db.put(cf.get("assetHolderCount"), IndexCodecs.assetKey(BEAN), longBytes(99));
+          db.put(cf.get("meta"), utf8("holderProjectionTip"), new byte[] {0});
+        });
+
+    try (RocksDbIndex reopened = RocksDbIndex.open(dir)) {
+      assertTrue(
+          reopened.startupTimings().holderProjectionRebuilt(),
+          "stale holder projection tip must force rebuild");
+      assertEquals(
+          2,
+          AssetAnalytics.leaderboard(reopened, AssetAnalytics.Ranking.MOST_HOLDERS, 1)
+              .get(0)
+              .holderCount());
+    }
+  }
+
+  @Test
+  void staleHolderProjectionMatchCountTriggersRebuild(@TempDir Path dir) throws Exception {
+    IngestBlock block = sameBlockTwoMintsTwoHolders();
+    try (RocksDbIndex rocks = RocksDbIndex.open(dir)) {
+      rocks.apply(block);
+    }
+
+    mutateDb(
+        dir,
+        (db, cf) -> {
+          db.put(cf.get("assetHolderCount"), IndexCodecs.assetKey(BEAN), longBytes(99));
+          db.put(cf.get("meta"), utf8("holderProjectionMatchCount"), longBytes(0));
+        });
+
+    try (RocksDbIndex reopened = RocksDbIndex.open(dir)) {
+      assertTrue(
+          reopened.startupTimings().holderProjectionRebuilt(),
+          "stale holder projection match count must force rebuild");
+      assertEquals(
+          2,
+          AssetAnalytics.leaderboard(reopened, AssetAnalytics.Ranking.MOST_HOLDERS, 1)
+              .get(0)
+              .holderCount());
+    }
+  }
+
+  @Test
+  void rollbackPersistsCurrentHolderProjectionState(@TempDir Path dir) throws Exception {
+    IngestBlock block = sameBlockTwoMintsTwoHolders();
+    try (RocksDbIndex rocks = RocksDbIndex.open(dir)) {
+      rocks.apply(block);
+      rocks.rollbackToOrigin();
+    }
+
+    try (RocksDbIndex reopened = RocksDbIndex.open(dir)) {
+      assertFalse(
+          reopened.startupTimings().holderProjectionRebuilt(),
+          "rollback should update holder projection state for the new tip");
       assertTrue(
           AssetAnalytics.leaderboard(reopened, AssetAnalytics.Ranking.MOST_HOLDERS, 10).isEmpty());
     }
