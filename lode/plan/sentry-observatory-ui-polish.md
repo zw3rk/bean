@@ -870,6 +870,11 @@ schemas.
   [CNT/DEX gate preflight helper](../reports/2026-06-30-gate-preflight-helper.md) adds the repeatable
   `scripts/cnt-dex-gate-preflight.sh` command, records current missing local inputs, and fixes the
   stale mempool freshness handoff so `--max-age-seconds` is part of the deterministic proof command.
+- [x] Minswap V2 production pending-intent preflight is mirrored in the analytics ledger:
+  [CNT/DEX gate preflight helper](../reports/2026-06-30-gate-preflight-helper.md) now tracks the
+  `minswap-v2-package` and `minswap-v2-runtime` lanes so the release-bundle, pool-pair URL,
+  controlled-node, cardano-node socket, ClickHouse, and Worker-version blockers are visible before
+  future live pending/filled browser evidence can close.
 - [x] Post-pending next-batch planning is mirrored in the analytics ledger:
   [Post-pending DEX worker batch - 2026-06-30](../reports/2026-06-30-post-pending-worker-batch.md)
   records the successor worker split from `965790ebb`. This UI plan only mirrors the request; live

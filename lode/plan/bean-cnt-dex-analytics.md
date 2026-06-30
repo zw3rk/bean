@@ -2257,6 +2257,12 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
   `scripts/cnt-dex-gate-preflight.sh`, a fail-closed test, and a current machine-readable preflight
   artifact. The current artifact still shows all remaining operator/full-index/mempool/source lanes
   parked on missing inputs, and the stale `--max-age-seconds` handoff note is corrected.
+- [x] Minswap V2 production pending-intent gates are now included in local preflight:
+  [CNT/DEX gate preflight helper](../reports/2026-06-30-gate-preflight-helper.md) now exposes
+  `minswap-v2-package` and `minswap-v2-runtime` lanes, with blockers for the release tarball/hash,
+  pool-pair snapshot URL, controlled-node indicators, cardano-node socket, ClickHouse access, and
+  concrete Worker version. This only improves readiness tracking; Minswap V2 deploy, freshness, and
+  live pending/filled proof remain unchecked below.
 - [ ] WingRiders production coverage worker remains parked until Box B mainnet export input, Box A
   ClickHouse, any needed Worker/static deploy credentials, concrete `WORKER_VERSION`, and public
   `--require-dex=WINGRIDERS_V2` evidence are available. Acceptance still requires non-empty filtered

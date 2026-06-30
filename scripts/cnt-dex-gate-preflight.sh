@@ -12,7 +12,8 @@ Options:
   --out=<file>             Write properties to this file instead of stdout
   --require-lane=<lane>    Fail unless this lane can start; repeatable
                            lanes: wingriders,cnt-cip26,worker-deploy,mempool,full-index,
-                                  splash-authority,vyfinance-authority
+                                  splash-authority,vyfinance-authority,minswap-v2-package,
+                                  minswap-v2-runtime
   -h, --help               Show this help
 
 Environment probes:
@@ -31,6 +32,10 @@ Environment probes:
                            Primary Splash/Spectrum deployed-source/hash manifest path
   VYFINANCE_SOURCE_AUTHORITY_MANIFEST
                            Primary VyFinance deployed-source/hash manifest path
+  SENTRY_RELEASE_TARBALL   Built bean-sentry release tarball from `make sentry-release`
+  SENTRY_RELEASE_HASH      SRI sha256 printed by `make sentry-release`
+  MINSWAP_V2_POOL_PAIRS_URL
+                           Production sentry-ingest pool-pair snapshot URL for decoded V2 intents
 
 This command never contacts production services and never validates secrets. It only turns local
 paths, tools, and explicit environment markers into machine-readable start/blocked status.
@@ -174,6 +179,17 @@ vyfinance_manifest="${VYFINANCE_SOURCE_AUTHORITY_MANIFEST:-}"
 vyfinance_authority_ready=0
 exists_file "$vyfinance_manifest" && vyfinance_authority_ready=1
 
+sentry_release_tarball="${SENTRY_RELEASE_TARBALL:-}"
+sentry_release_tarball_ready=0
+exists_file "$sentry_release_tarball" && sentry_release_tarball_ready=1
+
+sentry_release_hash_ready=0
+[ -n "${SENTRY_RELEASE_HASH:-}" ] && sentry_release_hash_ready=1
+
+minswap_v2_pool_pairs_url="${MINSWAP_V2_POOL_PAIRS_URL:-${DEX_MINSWAP_V2_POOL_PAIRS_URL:-}}"
+minswap_v2_pool_pairs_url_ready=0
+[ -n "$minswap_v2_pool_pairs_url" ] && minswap_v2_pool_pairs_url_ready=1
+
 wingriders_ready=0
 if { [ "$immutabledb_ready" = "1" ] || [ "$wingriders_raw_ready" = "1" ]; } \
   && [ "$clickhouse_ready" = "1" ] \
@@ -194,12 +210,28 @@ fi
 mempool_ready=0
 if [ "$controlled_topology_ready" = "1" ] \
   && [ "$cardano_node_ready" = "1" ] \
+  && [ "$cardano_socket_ready" = "1" ] \
   && [ "$clickhouse_ready" = "1" ] \
   && [ "$worker_version_ready" = "1" ]; then
   mempool_ready=1
 fi
 
 full_index_ready="$index_ready"
+
+minswap_v2_package_ready=0
+if [ "$sentry_release_tarball_ready" = "1" ] && [ "$sentry_release_hash_ready" = "1" ]; then
+  minswap_v2_package_ready=1
+fi
+
+minswap_v2_runtime_ready=0
+if [ "$minswap_v2_pool_pairs_url_ready" = "1" ] \
+  && [ "$controlled_topology_ready" = "1" ] \
+  && [ "$cardano_node_ready" = "1" ] \
+  && [ "$cardano_socket_ready" = "1" ] \
+  && [ "$clickhouse_ready" = "1" ] \
+  && [ "$worker_version_ready" = "1" ]; then
+  minswap_v2_runtime_ready=1
+fi
 
 lane_value() {
   case "$1" in
@@ -210,6 +242,8 @@ lane_value() {
     full-index) printf '%s' "$full_index_ready" ;;
     splash-authority) printf '%s' "$splash_authority_ready" ;;
     vyfinance-authority) printf '%s' "$vyfinance_authority_ready" ;;
+    minswap-v2-package) printf '%s' "$minswap_v2_package_ready" ;;
+    minswap-v2-runtime) printf '%s' "$minswap_v2_runtime_ready" ;;
     *) fail "unknown lane: $1" ;;
   esac
 }
@@ -234,6 +268,7 @@ lane_blockers() {
     mempool)
       [ "$controlled_topology_ready" = "1" ] || printf ' controlled_topology'
       [ "$cardano_node_ready" = "1" ] || printf ' cardano_node'
+      [ "$cardano_socket_ready" = "1" ] || printf ' cardano_socket'
       [ "$clickhouse_ready" = "1" ] || printf ' clickhouse'
       [ "$worker_version_ready" = "1" ] || printf ' worker_version'
       ;;
@@ -245,6 +280,18 @@ lane_blockers() {
       ;;
     vyfinance-authority)
       [ "$vyfinance_authority_ready" = "1" ] || printf ' vyfinance_manifest'
+      ;;
+    minswap-v2-package)
+      [ "$sentry_release_tarball_ready" = "1" ] || printf ' sentry_release_tarball'
+      [ "$sentry_release_hash_ready" = "1" ] || printf ' sentry_release_hash'
+      ;;
+    minswap-v2-runtime)
+      [ "$minswap_v2_pool_pairs_url_ready" = "1" ] || printf ' minswap_v2_pool_pairs_url'
+      [ "$controlled_topology_ready" = "1" ] || printf ' controlled_topology'
+      [ "$cardano_node_ready" = "1" ] || printf ' cardano_node'
+      [ "$cardano_socket_ready" = "1" ] || printf ' cardano_socket'
+      [ "$clickhouse_ready" = "1" ] || printf ' clickhouse'
+      [ "$worker_version_ready" = "1" ] || printf ' worker_version'
       ;;
     *) fail "unknown lane: $1" ;;
   esac
@@ -277,8 +324,23 @@ splash_authority_manifest=$splash_manifest
 splash_authority_ready=$(bool "$splash_authority_ready")
 vyfinance_authority_manifest=$vyfinance_manifest
 vyfinance_authority_ready=$(bool "$vyfinance_authority_ready")
+sentry_release_tarball=$sentry_release_tarball
+sentry_release_tarball_ready=$(bool "$sentry_release_tarball_ready")
+sentry_release_hash_ready=$(bool "$sentry_release_hash_ready")
+minswap_v2_pool_pairs_url=$minswap_v2_pool_pairs_url
+minswap_v2_pool_pairs_url_ready=$(bool "$minswap_v2_pool_pairs_url_ready")
 EOF
-  for lane in wingriders cnt-cip26 worker-deploy mempool full-index splash-authority vyfinance-authority; do
+  for lane in \
+    wingriders \
+    cnt-cip26 \
+    worker-deploy \
+    mempool \
+    full-index \
+    splash-authority \
+    vyfinance-authority \
+    minswap-v2-package \
+    minswap-v2-runtime
+  do
     blockers="$(lane_blockers "$lane" | sed 's/^ //')"
     [ -n "$blockers" ] || blockers="none"
     printf 'lane_%s_ready=%s\n' "$(printf '%s' "$lane" | tr '-' '_')" "$(bool "$(lane_value "$lane")")"

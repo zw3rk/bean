@@ -3,7 +3,15 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT
+socket_pid=""
+
+cleanup() {
+  if [ -n "${socket_pid:-}" ]; then
+    kill "$socket_pid" >/dev/null 2>&1 || true
+  fi
+  rm -rf "$TMP"
+}
+trap cleanup EXIT
 
 SCRIPT="$ROOT/scripts/cnt-dex-gate-preflight.sh"
 
@@ -19,6 +27,9 @@ grep -F 'worker_version_ready=false' "$missing" >/dev/null
 grep -F 'lane_wingriders_ready=false' "$missing" >/dev/null
 grep -F 'lane_wingriders_blockers=immutabledb_or_raw_export clickhouse worker_version' "$missing" >/dev/null
 grep -F 'lane_full_index_blockers=mainnet_index' "$missing" >/dev/null
+grep -F 'lane_minswap_v2_package_blockers=sentry_release_tarball sentry_release_hash' "$missing" >/dev/null
+grep -F 'lane_mempool_blockers=controlled_topology cardano_node cardano_socket clickhouse worker_version' "$missing" >/dev/null
+grep -F 'lane_minswap_v2_runtime_blockers=minswap_v2_pool_pairs_url controlled_topology cardano_node cardano_socket clickhouse worker_version' "$missing" >/dev/null
 
 if run_clean --require-lane=full-index >/dev/null 2>"$TMP/full-index.err"; then
   echo "expected missing full-index lane to fail" >&2
@@ -71,6 +82,35 @@ touch "$topology"
 splash="$TMP/splash-manifest.json"
 vyfi="$TMP/vyfi-manifest.json"
 touch "$splash" "$vyfi"
+tarball="$TMP/bean-sentry-dist-test.tar.gz"
+touch "$tarball"
+socket_path="$TMP/cardano-node.socket"
+node - "$socket_path" <<'JS' &
+const fs = require("fs");
+const net = require("net");
+
+const path = process.argv[2];
+try {
+  fs.unlinkSync(path);
+} catch (error) {
+  if (error.code !== "ENOENT") {
+    throw error;
+  }
+}
+
+const server = net.createServer();
+server.listen(path);
+setInterval(() => {}, 60000);
+JS
+socket_pid="$!"
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  [ -S "$socket_path" ] && break
+  sleep 0.1
+done
+[ -S "$socket_path" ] || {
+  echo "test failed to create cardano-node unix socket" >&2
+  exit 1
+}
 
 positive="$TMP/positive.properties"
 env -i \
@@ -83,8 +123,12 @@ env -i \
   WORKER_VERSION="0.1.0+test" \
   CLOUDFLARE_API_TOKEN="redacted-test-token" \
   CONTROLLED_NODE_TOPOLOGY="$topology" \
+  CARDANO_NODE_SOCKET_PATH="$socket_path" \
   SPLASH_SOURCE_AUTHORITY_MANIFEST="$splash" \
   VYFINANCE_SOURCE_AUTHORITY_MANIFEST="$vyfi" \
+  SENTRY_RELEASE_TARBALL="$tarball" \
+  SENTRY_RELEASE_HASH="sha256-test" \
+  MINSWAP_V2_POOL_PAIRS_URL="http://bean-index:8080/dex/minswap-v2/pool-pairs" \
   bash "$SCRIPT" \
     --out="$positive" \
     --require-lane=wingriders \
@@ -93,7 +137,9 @@ env -i \
     --require-lane=mempool \
     --require-lane=full-index \
     --require-lane=splash-authority \
-    --require-lane=vyfinance-authority
+    --require-lane=vyfinance-authority \
+    --require-lane=minswap-v2-package \
+    --require-lane=minswap-v2-runtime
 
 for expected in \
   'index_ready=true' \
@@ -107,15 +153,21 @@ for expected in \
   'cloudflare_token_ready=true' \
   'controlled_topology_ready=true' \
   'cardano_node_ready=true' \
+  'cardano_socket_ready=true' \
   'splash_authority_ready=true' \
   'vyfinance_authority_ready=true' \
+  'sentry_release_tarball_ready=true' \
+  'sentry_release_hash_ready=true' \
+  'minswap_v2_pool_pairs_url_ready=true' \
   'lane_wingriders_ready=true' \
   'lane_cnt_cip26_ready=true' \
   'lane_worker_deploy_ready=true' \
   'lane_mempool_ready=true' \
   'lane_full_index_ready=true' \
   'lane_splash_authority_ready=true' \
-  'lane_vyfinance_authority_ready=true'
+  'lane_vyfinance_authority_ready=true' \
+  'lane_minswap_v2_package_ready=true' \
+  'lane_minswap_v2_runtime_ready=true'
 do
   grep -F "$expected" "$positive" >/dev/null
 done
@@ -134,5 +186,22 @@ grep -F 'clickhouse_ready=true' "$partial" >/dev/null
 grep -F 'lane_full_index_ready=true' "$partial" >/dev/null
 grep -F 'lane_cnt_cip26_blockers=registry_mirror' "$partial" >/dev/null
 grep -F 'lane_wingriders_blockers=immutabledb_or_raw_export worker_version' "$partial" >/dev/null
+
+minswap_partial="$TMP/minswap-partial.properties"
+env -i \
+  PATH="$PATH" \
+  HOME="$HOME" \
+  CLICKHOUSE_HTTP_URL="http://clickhouse.example:8123/" \
+  DEX_MINSWAP_V2_POOL_PAIRS_URL="http://bean-index:8080/dex/minswap-v2/pool-pairs" \
+  bash "$SCRIPT" --out="$minswap_partial"
+grep -F 'minswap_v2_pool_pairs_url=http://bean-index:8080/dex/minswap-v2/pool-pairs' "$minswap_partial" >/dev/null
+grep -F 'minswap_v2_pool_pairs_url_ready=true' "$minswap_partial" >/dev/null
+grep -F 'lane_minswap_v2_runtime_blockers=controlled_topology cardano_node cardano_socket worker_version' "$minswap_partial" >/dev/null
+
+if run_clean --require-lane=minswap-v2-runtime >/dev/null 2>"$TMP/minswap-runtime.err"; then
+  echo "expected missing minswap-v2-runtime lane to fail" >&2
+  exit 1
+fi
+grep -F 'lane minswap-v2-runtime is not ready: minswap_v2_pool_pairs_url controlled_topology cardano_node cardano_socket clickhouse worker_version' "$TMP/minswap-runtime.err" >/dev/null
 
 echo "cnt-dex-gate-preflight-test: ok"

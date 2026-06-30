@@ -62,6 +62,7 @@ title: "reports/ index"
 - [WingRiders non-swap oracle comparison](2026-06-29-wingriders-nonswap-state-oracle.md)
 - [WingRiders official oracle comparison](2026-06-29-wingriders-official-oracle.md)
 - [WingRiders treasury and reward vectors](2026-06-29-wingriders-treasury-reward-vectors.md)
+- [CNT/DEX gate preflight helper - 2026-06-30](2026-06-30-gate-preflight-helper.md)
 - [Local actionability fixes and public drift - 2026-06-30](2026-06-30-local-actionability-and-public-drift.md)
 - [Next DEX worker batch - 2026-06-30](2026-06-30-next-dex-worker-batch.md)
 - [Next parallel DEX/CNT worker batch - 2026-06-30](2026-06-30-next-parallel-dex-cnt-batch.md)
