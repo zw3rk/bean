@@ -29,7 +29,10 @@ dockerfile = "Dockerfile"
 # pool-cold-vkey=…,swarm,body-store=disk,body-dir=/data/<net>` arg. Bodies are OFF-HEAP on the ephemeral
 # /data (re-synced on restart, NO paid volume), so the 256 MB heap stays tiny.
 [env]
-RELAY_NETWORKS = "preview,preprod"
+# preview-only for the initial rollout (preview auth is ready). Flip to "preview,preprod" once the
+# preprod relay-auth credential (AK2) is minted and PREPROD_POOL_COLD_VKEY below is filled — the
+# entrypoint only reads env for the networks listed here, so the preprod placeholder stays dormant.
+RELAY_NETWORKS = "preview"
 
 # preview — pool1f888 (wallet/preview/relay-auth.{skey,cert}); the darwin-2 preview producer dials :4001.
 PREVIEW_LISTEN = "3001"            # public fan-out (peers fetch)
