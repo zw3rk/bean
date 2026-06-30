@@ -1024,6 +1024,21 @@ public final class FullNodeMain {
               shelleyGenesis,
               shelleyGenesisJson);
 
+      // #117 from-genesis CertState rebuild. The from-genesis tracker (above) is seeded at GENESIS —
+      // epoch 0, bootstrap pool only — but the durable UTxO overlay makes the live follow RESUME
+      // FROM THE TIP, not genesis. The tracker is a follow BlockSink, so without this it would never
+      // fold the historical pool-registration / stake-delegation certs (registered far behind the
+      // tip) and every pool would read registered=false / σ=0 — a from-genesis producer could never
+      // be VRF-elected. Replay the local durable chain (ChainDb, genesis→tip) through the tracker
+      // now, BEFORE the follow starts, to rebuild the CertState. Fold-only (the blocks are settled/
+      // trusted locally — no re-validation), CertState-only (the persisted UTxO overlay is already
+      // correct and untouched), and idempotent per point (the follow's resume re-application skips
+      // what this folded). A no-op on a true cold from-genesis boot (an empty store). Guarded to the
+      // from-genesis path only — a snapshot-bootstrapped tracker is seeded near the tip already.
+      if (snapshotStateBytes == null && shelleyGenesis.isPresent() && ledgerStateTracker != null) {
+        FromGenesisCertStateReplay.rebuild(chainDb, ledgerStateTracker);
+      }
+
       // Wire the live staking ledger into the N2C query state so GetStakePools /
       // Delegations+Rewards
       // / StakeDelegDeposits (`query stake-pools`, `query stake-address-info`, the `transaction
