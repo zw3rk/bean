@@ -114,6 +114,23 @@ summary_tbl <- read_tsv(file.path(profile_dir, "query-summary.tsv"))
 catalog <- read_tsv(file.path(profile_dir, "query-catalog.tsv"))
 env <- read_props(file.path(profile_dir, "environment.properties"))
 
+# Optional efficiency scorecard (CPU / RSS / disk / startup). This data comes
+# from the companion backend-profile run, not the query-latency run, so it lives
+# in its own TSV and only renders a page when present. Each row carries a
+# `lower_is_better` flag; we derive the RocksDB-vs-LSM advantage factor from it.
+eff_path <- file.path(profile_dir, "backend-efficiency.tsv")
+efficiency <- if (file.exists(eff_path)) read_tsv(eff_path) else data.frame()
+if (nrow(efficiency) > 0) {
+  efficiency <- efficiency %>%
+    mutate(
+      lsm = num(lsm), rocksdb = num(rocksdb),
+      lower_is_better = as.integer(num(lower_is_better)),
+      factor = ifelse(lower_is_better == 1, lsm / rocksdb, rocksdb / lsm),
+      verdict = ifelse(factor >= 1.2, "RocksDB cheaper",
+                ifelse(factor <= 0.83, "RocksDB costlier", "~ parity"))
+    )
+}
+
 slow_ms <- if (!is.null(env$slow_ms)) as.numeric(env$slow_ms) else 10
 curl_timeout_ms <- if (!is.null(env$curl_timeout)) as.numeric(env$curl_timeout) * 1000 else 10000
 run_id <- if (!is.null(env$run_id)) env$run_id else unique(results$run_id)[[1]]
@@ -454,7 +471,43 @@ heavy_plot <- function() {
           panel.grid.major.y = element_blank())
 }
 
-# Page 6: methodology + per heavy-route detail table (mono).
+# Page 6: efficiency scorecard - the cost of equal read latency. Sourced from
+# the companion backend-profile run; each metric is shown as the RocksDB-vs-LSM
+# advantage factor (log axis) so disparate units (GB, %, s) compare on one scale.
+efficiency_plot <- function() {
+  df <- efficiency %>%
+    arrange(factor) %>%
+    mutate(
+      metric = factor(metric, levels = metric),
+      hj = ifelse(factor >= 1, -0.07, 1.07),
+      fac_txt = ifelse(verdict == "~ parity", "~ parity",
+                ifelse(factor >= 1, sprintf("%.1fx cheaper", factor),
+                       sprintf("%.1fx costlier", 1 / factor))),
+      label = sprintf("%s\nLSM %g / RocksDB %g %s", fac_txt, lsm, rocksdb, unit)
+    )
+  verdict_cols <- c("RocksDB cheaper" = "#009E73", "~ parity" = "grey55", "RocksDB costlier" = "#D55E00")
+  ggplot(df, aes(y = metric, x = factor, colour = verdict)) +
+    geom_vline(xintercept = 1, colour = "grey30", linewidth = 0.5) +
+    geom_segment(aes(yend = metric, x = 1, xend = factor), linewidth = 1.0, alpha = 0.55) +
+    geom_point(size = 3.6) +
+    geom_text(aes(label = label), hjust = df$hj, size = 2.9, lineheight = 0.92, colour = "grey20") +
+    scale_colour_manual(values = verdict_cols, name = NULL) +
+    scale_x_log10(breaks = c(0.2, 0.5, 1, 2, 5, 10),
+                  labels = function(v) paste0(v, "x"),
+                  expand = expansion(mult = c(0.42, 0.42))) +
+    coord_cartesian(clip = "off") +
+    labs(
+      title = "Efficiency: the cost of equal read latency",
+      subtitle = "Same ~1 ms reads, very different resource cost. Right of 1x = RocksDB is cheaper; left = costlier. Source: backend-profile run 20260629T125424Z.",
+      x = "RocksDB advantage factor (log scale)", y = NULL,
+      caption = "Cold build is not apples-to-apples (RocksDB backfills during serving start). LSM peak RSS includes mmap'd pages (partly reclaimable). Latency-equivalence is from the query2 run; resource/startup figures from the companion concurrency run."
+    ) +
+    theme_report(12) +
+    theme(panel.grid.major.y = element_blank(),
+          plot.caption = element_text(colour = "grey45", size = 8, hjust = 0))
+}
+
+# Page 7: methodology + per heavy-route detail table (mono).
 detail_page <- function() {
   hdr <- c(
     sprintf("run id        : %s", run_id),
@@ -503,13 +556,16 @@ page1 <- function() {
 cat(sprintf("bean-index query profile report\nrun: %s\ndir: %s\nrealtime routes: %d, heavy routes: %d\n",
             run_id, profile_dir, realtime_count, heavy_count))
 
-pages <- list(
-  page1(),
-  dumbbell_realtime(),
-  ratio_plot(),
-  ecdf_plot(),
-  heavy_plot(),
-  detail_page()
+pages <- c(
+  list(
+    page1(),
+    dumbbell_realtime(),
+    ratio_plot(),
+    ecdf_plot(),
+    heavy_plot()
+  ),
+  if (nrow(efficiency) > 0) list(efficiency_plot()) else list(),
+  list(detail_page())
 )
 
 has_cairo <- isTRUE(capabilities("cairo"))
