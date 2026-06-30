@@ -1,3 +1,8 @@
+---
+type: Report
+title: "bean-index query profile 20260629T213932Z-query2"
+---
+
 # bean-index query profile 20260629T213932Z-query2
 
 Raw tidy samples:

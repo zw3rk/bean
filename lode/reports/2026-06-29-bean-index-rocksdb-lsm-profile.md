@@ -1,3 +1,8 @@
+---
+type: Report
+title: "bean-index RocksDB vs LSM profile"
+---
+
 # bean-index RocksDB vs LSM profile
 
 - Run ID: `20260629T125424Z`

@@ -177,6 +177,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-06-28-tech-debt-sweep.md](reports/2026-06-28-tech-debt-sweep.md) — Tech-debt sweep — baseline 2148
 - [reports/2026-06-28-vyfinance-official-source-pass.md](reports/2026-06-28-vyfinance-official-source-pass.md) — VyFinance official-source pass
 - [reports/2026-06-28-wingriders-live-identifier-audit.md](reports/2026-06-28-wingriders-live-identifier-audit.md) — WingRiders live identifier audit
+- [reports/2026-06-29-bean-index-rocksdb-lsm-profile.md](reports/2026-06-29-bean-index-rocksdb-lsm-profile.md) — bean-index RocksDB vs LSM profile
 - [reports/2026-06-29-cip26-registry-refresh-smoke.md](reports/2026-06-29-cip26-registry-refresh-smoke.md) — CIP-26 registry refresh smoke - 2026-06-29
 - [reports/2026-06-29-cnt-dex-continuation-audit-index-gate.md](reports/2026-06-29-cnt-dex-continuation-audit-index-gate.md) — CNT/DEX continuation audit and lode index gate - 2026-06-29
 - [reports/2026-06-29-cnt-dex-gate-preflight.md](reports/2026-06-29-cnt-dex-gate-preflight.md) — CNT/DEX gate preflight - 2026-06-29
@@ -198,6 +199,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-06-29-wingriders-nonswap-state-oracle.md](reports/2026-06-29-wingriders-nonswap-state-oracle.md) — WingRiders non-swap oracle comparison
 - [reports/2026-06-29-wingriders-official-oracle.md](reports/2026-06-29-wingriders-official-oracle.md) — WingRiders official oracle comparison
 - [reports/2026-06-29-wingriders-treasury-reward-vectors.md](reports/2026-06-29-wingriders-treasury-reward-vectors.md) — WingRiders treasury and reward vectors
+- [reports/2026-06-30-bean-index-query-profile.md](reports/2026-06-30-bean-index-query-profile.md) — bean-index LSM vs RocksDB query profile
 - [reports/2026-06-30-gate-preflight-helper.md](reports/2026-06-30-gate-preflight-helper.md) — CNT/DEX gate preflight helper - 2026-06-30
 - [reports/2026-06-30-local-actionability-and-public-drift.md](reports/2026-06-30-local-actionability-and-public-drift.md) — Local actionability fixes and public drift - 2026-06-30
 - [reports/2026-06-30-minswap-v2-context-hardening.md](reports/2026-06-30-minswap-v2-context-hardening.md) — Minswap V2 pool-context hardening - 2026-06-30
@@ -215,6 +217,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-06-30-public-recheck-wrapper-fix.md](reports/2026-06-30-public-recheck-wrapper-fix.md) — Public DEX/CNT recheck wrapper fix
 - [reports/2026-06-30-source-authority-refresh.md](reports/2026-06-30-source-authority-refresh.md) — DEX source-authority refresh - 2026-06-30
 - [reports/2026-06-30-tech-debt-sweep-2610.md](reports/2026-06-30-tech-debt-sweep-2610.md) — 2026-06-30 Rule 7 tech-debt sweep
+- [reports/bean-index-query-profile/20260629T213932Z-query2/README.md](reports/bean-index-query-profile/20260629T213932Z-query2/README.md) — bean-index query profile 20260629T213932Z-query2
 - [reports/pending-order-local-20260629T181421Z/production-evidence-checklist.md](reports/pending-order-local-20260629T181421Z/production-evidence-checklist.md) — Pending-Order Production Evidence Checklist
 - [reports/preview-lsm-smoke/20260625T202241Z/README.md](reports/preview-lsm-smoke/20260625T202241Z/README.md) — Preview LSM Smoke Report
 - [reports/preview-lsm-smoke/20260625T202241Z/lsm-after.remote-smoke.README.md](reports/preview-lsm-smoke/20260625T202241Z/lsm-after.remote-smoke.README.md) — Preview LSM Smoke Report
