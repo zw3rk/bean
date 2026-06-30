@@ -231,8 +231,8 @@ evidence tasks remain below; this section is the quick audit surface.
   complete.
 - [ ] WingRiders public coverage remains missing: identifiers, fixture seeds, WRT-to-ADA and
   ADA-to-WRT swap fixtures, add-liquidity and withdraw-liquidity non-swap fixtures, and the local
-  constant-product decoder are captured, but real treasury/reward extraction evidence, any still-missing
-  non-swap/request variants, external comparison rows, production backfill, ClickHouse load,
+  constant-product decoder are captured, and real treasury/reward extraction evidence is now pinned
+  locally. Any still-missing future non-swap/request variants, production backfill, ClickHouse load,
   Worker/static deploy, `/v1/dex/coverage`, and public evidence are not complete.
 - [ ] MuesliSwap, GeniusYield, Splash/Spectrum, and VyFinance public rows remain missing until each
   protocol has source-pinned identifiers, golden vectors, decoder/schema decisions, implementation,
@@ -266,11 +266,10 @@ This is the current short ledger for the latest user-facing gaps. Keep these unc
 linked implementation, production load, public API evidence, and UI evidence are all present.
 
 - [ ] WingRiders public coverage is still missing even though the local constant-product decoder
-  exists. Close only after remaining vectors cover treasury/reward extraction, any still-missing
-  non-swap/request variants beyond the checked local fixtures, negative cases, and external comparison
-  rows, then the
-  production backfill/load updates ClickHouse and public `/v1/dex/coverage`, `/v1/dex/pools`,
-  `/v1/dex/pairs`, and `/v1/dex/trades` prove WingRiders rows.
+  exists. Real treasury/reward vectors, request/non-swap fixtures, negative cases, and external oracle
+  rows are pinned locally; close public coverage only after any newly discovered variants are handled
+  and the production backfill/load updates ClickHouse and public `/v1/dex/coverage`,
+  `/v1/dex/pools`, `/v1/dex/pairs`, and `/v1/dex/trades` prove WingRiders rows.
 - [ ] Additional non-Minswap/non-Sundae protocols remain missing: MuesliSwap, GeniusYield,
   Splash/Spectrum, and VyFinance each need source-pinned identifiers, real golden vectors, decoder
   implementation, export/backfill, ClickHouse load, Worker/static deploy, coverage-route evidence,
@@ -355,10 +354,10 @@ applicable.
   labels, `/v1/dex/coverage`, Worker/static version, and dashboard evidence before answering that the
   new rows are deployed.
 - [ ] WingRiders is not public DEX coverage yet. The local constant-product decoder, exporter gate,
-  and local API read model exist, but close this only after the remaining treasury/reward/non-swap,
-  pending request/order, negative, and external-comparison vectors are complete and production
-  ClickHouse/public `/v1/dex/coverage`, `/v1/dex/pools`, `/v1/dex/pairs`, and `/v1/dex/trades`
-  evidence shows WingRiders rows.
+  local API read model, treasury/reward fixtures, request/non-swap fixtures, negative coverage, and
+  external oracle rows exist; close this only after any newly discovered variants are handled and
+  production ClickHouse/public `/v1/dex/coverage`, `/v1/dex/pools`, `/v1/dex/pairs`, and
+  `/v1/dex/trades` evidence shows WingRiders rows.
 - [ ] MuesliSwap and GeniusYield order-book coverage is still missing. MuesliSwap now has one pinned
   local V1 `FullMatch` fixture with resolved datums, redeemers, payout credentials, and
   `dex_orderbook_fill` rows; close public coverage only after cancel/V1.1 or broader matched-fill
@@ -604,10 +603,9 @@ applicable.
   reload must archive route counts, decoded labels, `/v1/dex/coverage`, top-CNT registry rows,
   `/v1/status`, and UI evidence before it is accepted as healthy.
 - [ ] WingRiders public DEX coverage remains missing. Local decoder/export/API readiness is present, but
-  real treasury/reward extraction vectors, any still-missing non-swap/request variants beyond the
-  checked local fixtures, external comparison rows, production backfill/load, `/v1/dex/coverage`,
-  `/v1/dex/pools`, `/v1/dex/pairs`, `/v1/dex/trades`, and dashboard evidence are still required. The
-  future production evidence run must include
+  public production backfill/load, `/v1/dex/coverage`, `/v1/dex/pools`, `/v1/dex/pairs`,
+  `/v1/dex/trades`, dashboard evidence, and any newly discovered non-swap/request variant follow-up
+  are still required. The future production evidence run must include
   `scripts/dex-cnt-operational-evidence.sh --require-dex=WINGRIDERS_V2`.
 - [x] WingRiders local request/no-trade hardening is covered without claiming public coverage:
   real add/withdraw request outputs stay visible with empty swap intent, malformed/unsupported
@@ -2121,9 +2119,9 @@ handoff-ready worker prompts, not local completion claims. The full batch plan i
   guarded export/load, public `WINGRIDERS_V2` coverage, filtered route samples, label audits, and
   dashboard evidence must all pass before `WINGRIDERS_V2` is public coverage.
 - [ ] CNT/CIP-26 recurring reload worker prompt remains blocked on a production refresh window:
-  refresh/use the Box B registry mirror, export with `--cip26-dir`, require non-zero registry rows,
-  promote through staging, and archive `/v1/cnt/tokens`, `/v1/cnt/token`, `cnt-label-audit`, HOSKY
-  label proof, and UI evidence.
+  refresh/use the Box B registry mirror, run `cip26-cnt-reload.sh` with `--registry-mirror` so the
+  exporter receives `--cip26-dir`, require non-zero registry rows, promote through staging, and
+  archive `/v1/cnt/tokens`, `/v1/cnt/token`, `cnt-label-audit`, HOSKY label proof, and UI evidence.
 - [ ] Worker/static deploy evidence worker prompt remains blocked until there is an actual deploy or
   reload target: archive `/v1/status`, `/v1/dex/coverage`, representative DEX/CNT routes,
   no-pair `/v1/dex/trades`, label audits, Worker version metadata, and observatory screenshot/HTML
@@ -2357,6 +2355,14 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
   `SundaeSwapV3PoolSpendAuditTest` now provide the dedicated indexed query for non-swap pool-spend
   variant discovery. This closes the missing-tooling part only; real `Record`,
   fee-withdraw/update/donation/record, oracle breakdown, and full-index evidence gaps remain open.
+- [x] Current next-backlog parallel split is recorded in
+  [Next backlog worker batch - 2026-06-30](../reports/2026-06-30-next-backlog-worker-batch.md):
+  production DEX/deploy, CNT/CIP-26 labels, full-index/source-authority, and observatory UI auditors
+  produced worker-ready prompts. The only immediately assignable work is optional local UI/backend
+  regression hardening plus no-secret drift evidence; WingRiders, Minswap V2 runtime, CNT/CIP-26
+  production reload, Worker/static deploy, full-index protocol audits, source-authority, deterministic
+  mempool/live proof, and final landing remain unchecked gates until their named inputs and evidence
+  exist.
 - [ ] WingRiders production coverage worker remains parked until Box B mainnet export input, Box A
   ClickHouse, any needed Worker/static deploy credentials, concrete `WORKER_VERSION`, and public
   `--require-dex=WINGRIDERS_V2` evidence are available. Acceptance still requires non-empty filtered
@@ -2721,9 +2727,9 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
   `CIP-26 ticker/name -> printable asset name -> shortened raw fallback`, records raw supply plus
   decimals-adjusted display evidence, and is archived by `scripts/dex-cnt-operational-evidence.sh`.
 - [ ] Keep the CIP-26 registry metadata path in the recurring production todo flow: refresh the Box B
-  mirror, run CNT-only export with `--cip26-dir`, validate non-zero registry rows before promotion,
-  staged-swap ClickHouse, and capture public `/v1/cnt/*` evidence so top-CNT labels do not regress to
-  fingerprints or raw asset IDs.
+  mirror, run the CNT-only reload helper with `--registry-mirror` so the exporter receives
+  `--cip26-dir`, validate non-zero registry rows before promotion, staged-swap ClickHouse, and capture
+  public `/v1/cnt/*` evidence so top-CNT labels do not regress to fingerprints or raw asset IDs.
 - [x] Harden CIP-26 mirror provenance before future recurring reloads:
   `cip26-registry-refresh.sh` now writes a deterministic `mappings_sha256` over sorted registry
   mapping paths and bytes, and `cip26-cnt-reload.sh` validates that digest before export/promotion

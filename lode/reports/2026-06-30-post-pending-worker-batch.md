@@ -127,8 +127,11 @@ cardano-cli: missing
   timestamps, public body availability, stream frames, one decoded pending order, one filled event,
   and browser replacement evidence.
 - [ ] Sundae + Splash full-index residual audit worker is ready but blocked on a complete mainnet
-  off-heap/LSM index. It owns only `sundaeV3OrderAudit` plus `splashSpectrumConsumedOrderAudit`, JSON
-  artifacts, and a handoff report.
+  off-heap/LSM index. It owns `sundaeV3OrderAudit`, `sundaeV3PoolSpendAudit`, and
+  `splashSpectrumConsumedOrderAudit` JSON artifacts plus a handoff report. It must include
+  `sundaeV3PoolSpendAudit
+  --require-non-swap-order --require-after-pool-context` plus targeted
+  `--require-order-kind=<kind>` probes before assigning fixture follow-ups.
 - [ ] Muesli/GeniusYield real-vector worker is resume-only and blocked on the same full-index input.
   Do not spawn a duplicate all-lane worker while the existing owner waits for index access.
 - [ ] Splash/Spectrum and VyFinance source-authority worker stays parked until primary deployed
@@ -149,6 +152,12 @@ RUN="$(date -u +%Y%m%dT%H%M%SZ)"
 
 nix develop --accept-flake-config -c gradle --no-daemon :bean-index:sundaeV3OrderAudit \
   -PsundaeV3OrderAuditArgs="--off-heap-index=${IDX} --out=lode/reports/${RUN}-sundae-v3-order-audit.json --require-record-order"
+
+nix develop --accept-flake-config -c gradle --no-daemon :bean-index:sundaeV3PoolSpendAudit \
+  -PsundaeV3PoolSpendAuditArgs="--off-heap-index=${IDX} --out=lode/reports/${RUN}-sundae-v3-pool-spend-audit.json --require-non-swap-order --require-after-pool-context"
+
+nix develop --accept-flake-config -c gradle --no-daemon :bean-index:sundaeV3PoolSpendAudit \
+  -PsundaeV3PoolSpendAuditArgs="--off-heap-index=${IDX} --out=lode/reports/${RUN}-sundae-v3-pool-spend-record-audit.json --require-order-kind=record --require-after-pool-context"
 
 nix develop --accept-flake-config -c gradle --no-daemon :bean-index:splashSpectrumConsumedOrderAudit \
   -PsplashSpectrumConsumedOrderAuditArgs="--off-heap-index=${IDX} --out=lode/reports/${RUN}-splash-spectrum-consumed-orders.json --require-spent-order --require-consumed-tx --require-before-pool-context --require-after-pool-context"

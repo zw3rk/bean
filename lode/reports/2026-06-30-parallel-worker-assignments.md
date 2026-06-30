@@ -126,8 +126,9 @@ proof, live pending/filled order proof, deploy/status evidence, or final branch 
     observatory evidence that the pending row is replaced by filled.
 
 - [ ] Sundae + Splash full-index residual audit worker.
-  - Owns: `SundaeSwapV3OrderAuditMain`, `SplashSpectrumConsumedOrderAuditMain`, JSON artifacts under
-    `lode/reports/`, and a handoff report if the fail-closed gates pass.
+  - Owns: `SundaeSwapV3OrderAuditMain`, `SundaeSwapV3PoolSpendAuditMain`,
+    `SplashSpectrumConsumedOrderAuditMain`, JSON artifacts under `lode/reports/`, and a handoff
+    report if the fail-closed gates pass.
   - Inputs: complete mainnet off-heap/LSM directory openable by `OffHeapIndex.openExisting`. ImmutableDB
     alone is not enough for these audit mains.
   - Command shape:
@@ -139,11 +140,19 @@ proof, live pending/filled order proof, deploy/status evidence, or final branch 
     nix develop --accept-flake-config -c gradle --no-daemon :bean-index:sundaeV3OrderAudit \
       -PsundaeV3OrderAuditArgs="--off-heap-index=${IDX} --out=lode/reports/${RUN}-sundae-v3-order-audit.json --require-record-order"
 
+    nix develop --accept-flake-config -c gradle --no-daemon :bean-index:sundaeV3PoolSpendAudit \
+      -PsundaeV3PoolSpendAuditArgs="--off-heap-index=${IDX} --out=lode/reports/${RUN}-sundae-v3-pool-spend-audit.json --require-non-swap-order --require-after-pool-context"
+
+    nix develop --accept-flake-config -c gradle --no-daemon :bean-index:sundaeV3PoolSpendAudit \
+      -PsundaeV3PoolSpendAuditArgs="--off-heap-index=${IDX} --out=lode/reports/${RUN}-sundae-v3-pool-spend-record-audit.json --require-order-kind=record --require-after-pool-context"
+
     nix develop --accept-flake-config -c gradle --no-daemon :bean-index:splashSpectrumConsumedOrderAudit \
       -PsplashSpectrumConsumedOrderAuditArgs="--off-heap-index=${IDX} --out=lode/reports/${RUN}-splash-spectrum-consumed-orders.json --require-spent-order --require-consumed-tx --require-before-pool-context --require-after-pool-context"
     ```
   - Acceptance: JSON artifacts are archived and the `--require-*` gates pass before any fixture or
-    decoder follow-up is assigned. Do not edit code or claim public coverage in the audit worker.
+    decoder follow-up is assigned. Sundae follow-up requires `order_kinds.record > 0`,
+    `order_inputs.non_swap > 0`, after-pool context, and positive targeted missing-kind probes when a
+    specific variant is claimed. Do not edit code or claim public coverage in the audit worker.
 
 - [ ] Muesli/GeniusYield real-vector worker, resume-only.
   - Owns: existing Muesli/GeniusYield full-index work only when the mainnet index exists; do not spawn

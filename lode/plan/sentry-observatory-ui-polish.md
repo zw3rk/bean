@@ -98,6 +98,11 @@ schemas.
 - [x] 2026-06-30 linear-history refresh after Minswap V2 pool-context hardening is mirrored in the
   analytics plan: the branch was rebased onto local `master` at `ad614fdbc`, merge count stayed `0`,
   and final landing remains an unchecked fast-forward-only gate.
+- [x] 2026-06-30 UI audit after the Sundae pool-spend handoff verified the reported observatory
+  polish items still match code and tests: block detail width, multi-line outputs, relative mempool
+  age/body availability, validator copy/alignment, deep-validator copy, and DEX/CNT availability
+  messaging. Optional additional static/browser regression hardening is recorded in
+  [Next backlog worker batch - 2026-06-30](../reports/2026-06-30-next-backlog-worker-batch.md).
 - [ ] Integrate this work back to `master` with linear history only by fast-forward; no merge commit.
 
 ## User-reported missing-item cross-check

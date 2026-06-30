@@ -165,14 +165,16 @@ Next handoff-ready worker prompts:
 - [ ] Full-index protocol-discovery worker.
   - Ownership: audit-output JSON under `lode/reports/` and follow-up fixture todo entries only.
   - Inputs needed: complete mainnet off-heap/LSM index or db-sync-equivalent source.
-  - Commands: run `:bean-index:sundaeV3OrderAudit`, `:bean-index:muesliAmmOneSideDepositAudit`,
-    `:bean-index:muesliOrderBookAudit`, `:bean-index:geniusYieldOrderBookAudit`, and
-    `:bean-index:splashSpectrumConsumedOrderAudit` with fail-closed `--require-*` gates and archive
-    JSON output before assigning decoder/fixture workers.
+  - Commands: run `:bean-index:sundaeV3OrderAudit`, `:bean-index:sundaeV3PoolSpendAudit`,
+    `:bean-index:muesliAmmOneSideDepositAudit`, `:bean-index:muesliOrderBookAudit`,
+    `:bean-index:geniusYieldOrderBookAudit`, and `:bean-index:splashSpectrumConsumedOrderAudit` with
+    fail-closed `--require-*` gates and archive JSON output before assigning decoder/fixture workers.
   - Splash/Spectrum command shape:
     `nix develop --accept-flake-config -c gradle --no-daemon :bean-index:splashSpectrumConsumedOrderAudit -PsplashSpectrumConsumedOrderAuditArgs="--off-heap-index=<MAINNET_OFF_HEAP_INDEX> --out=lode/reports/<run>-splash-spectrum-consumed-orders.json --require-spent-order --require-consumed-tx --require-before-pool-context --require-after-pool-context"`.
   - Sundae residual order-kind command shape:
     `nix develop --accept-flake-config -c gradle --no-daemon :bean-index:sundaeV3OrderAudit -PsundaeV3OrderAuditArgs="--off-heap-index=<MAINNET_OFF_HEAP_INDEX> --out=lode/reports/<run>-sundae-v3-order-audit.json --require-record-order"`.
+  - Sundae residual pool-spend command shape:
+    `nix develop --accept-flake-config -c gradle --no-daemon :bean-index:sundaeV3PoolSpendAudit -PsundaeV3PoolSpendAuditArgs="--off-heap-index=<MAINNET_OFF_HEAP_INDEX> --out=lode/reports/<run>-sundae-v3-pool-spend-audit.json --require-non-swap-order --require-after-pool-context"`.
 - [ ] WingRiders production coverage worker.
   - Ownership: `scripts/wingriders-v2-backfill-load.sh`, Box B export, Box A staged ClickHouse
     promotion, Worker/static coverage metadata, and archived evidence.

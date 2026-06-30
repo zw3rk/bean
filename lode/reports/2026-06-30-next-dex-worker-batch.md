@@ -265,6 +265,12 @@ real-vector work resume-only until a complete mainnet index exists.
     nix develop --accept-flake-config -c gradle --no-daemon :bean-index:sundaeV3OrderAudit \
       -PsundaeV3OrderAuditArgs="--off-heap-index=${IDX} --out=lode/reports/${RUN}-sundae-v3-order-audit.json --require-record-order"
 
+    nix develop --accept-flake-config -c gradle --no-daemon :bean-index:sundaeV3PoolSpendAudit \
+      -PsundaeV3PoolSpendAuditArgs="--off-heap-index=${IDX} --out=lode/reports/${RUN}-sundae-v3-pool-spend-audit.json --require-non-swap-order --require-after-pool-context"
+
+    nix develop --accept-flake-config -c gradle --no-daemon :bean-index:sundaeV3PoolSpendAudit \
+      -PsundaeV3PoolSpendAuditArgs="--off-heap-index=${IDX} --out=lode/reports/${RUN}-sundae-v3-pool-spend-record-audit.json --require-order-kind=record --require-after-pool-context"
+
     nix develop --accept-flake-config -c gradle --no-daemon :bean-index:muesliAmmOneSideDepositAudit \
       -PmuesliAmmOneSideDepositAuditArgs="--off-heap-index=${IDX} --out=lode/reports/${RUN}-muesli-oneside.json --require-one-side-deposit"
 

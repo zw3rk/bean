@@ -123,8 +123,9 @@ Worker prompt:
 
 ```text
 Own only the recurring CNT/CIP-26 production reload. Refresh or validate the Box B token-registry
-mirror, run CNT-only export with --cip26-dir, staged-swap sentry.cnt_asset in ClickHouse, and archive
-public CNT/CIP-26 evidence. Do not change DEX protocol coverage.
+mirror, run the CNT-only reload helper so it passes the mirror as `--cip26-dir` to the exporter,
+staged-swap sentry.cnt_asset in ClickHouse, and archive public CNT/CIP-26 evidence. Do not change DEX
+protocol coverage.
 ```
 
 Start blockers:
@@ -139,7 +140,7 @@ Start blockers:
 Steps:
 
 1. Refresh or validate the Box B registry mirror.
-2. Run `cip26-cnt-reload.sh` with `--cip26-dir` through the helper.
+2. Run `cip26-cnt-reload.sh` with `--registry-mirror`; the helper passes `--cip26-dir` internally.
 3. Promote through staging only if registry-enriched rows are non-zero.
 4. Archive public CNT route evidence, label audit output, top-CNT/HOSKY label proof, and dashboard
    evidence.
@@ -165,6 +166,16 @@ scripts/cip26-cnt-reload.sh \
   -- \
   --host "$BOX_A_CLICKHOUSE_HOST" \
   --user sentry_loader
+
+CLICKHOUSE_HTTP_URL=http://10.0.40.1:8123/ \
+scripts/dex-cnt-operational-evidence.sh \
+  --network=mainnet \
+  --api-base=https://sentry-api.kalxas.com \
+  --out-dir=lode/reports/dex-cnt-operational-mainnet-$RUN_ID \
+  --run-id="$RUN_ID" \
+  --worker-version="$WORKER_VERSION" \
+  --observatory-screenshot-cmd=<cmd> \
+  --require-observatory-screenshot
 ```
 
 Acceptance evidence:
@@ -175,6 +186,7 @@ Acceptance evidence:
 - `cnt-reload-evidence.properties`
 - `public-route-evidence.txt`
 - `cnt-label-audit.{json,txt}`
+- operational `evidence.{md,properties}`
 - public `/v1/cnt/tokens`, `/v1/cnt/token`, and `/v1/dex/coverage` evidence
 - non-zero `cip26_rows`
 - proof that CNT-only export did not write DEX side-effect JSONL files
@@ -411,6 +423,12 @@ nix develop --accept-flake-config -c gradle --no-daemon :bean-index:sundaeV3Pool
 nix develop --accept-flake-config -c gradle --no-daemon :bean-index:sundaeV3OrderAudit \
   -PsundaeV3OrderAuditArgs="--off-heap-index=${IDX} --out=lode/reports/${RUN}-sundae-v3-record-order-audit.json --require-record-order"
 
+nix develop --accept-flake-config -c gradle --no-daemon :bean-index:sundaeV3PoolSpendAudit \
+  -PsundaeV3PoolSpendAuditArgs="--off-heap-index=${IDX} --out=lode/reports/${RUN}-sundae-v3-pool-spend-audit.json --require-non-swap-order --require-after-pool-context"
+
+nix develop --accept-flake-config -c gradle --no-daemon :bean-index:sundaeV3PoolSpendAudit \
+  -PsundaeV3PoolSpendAuditArgs="--off-heap-index=${IDX} --out=lode/reports/${RUN}-sundae-v3-pool-spend-record-audit.json --require-order-kind=record --require-after-pool-context"
+
 nix develop --accept-flake-config -c gradle --no-daemon :bean-index:sundaeV3OrderAudit \
   -PsundaeV3OrderAuditArgs="--off-heap-index=${IDX} --out=lode/reports/${RUN}-sundae-v3-spent-stake-order-audit.json --require-spent-order --require-additional-stake-variant"
 
@@ -445,6 +463,7 @@ No-index readiness command:
 nix develop --accept-flake-config -c gradle --no-daemon :bean-index:test \
   --tests com.zw3rk.bean.index.dex.SundaeSwapV3PoolAuditTest \
   --tests com.zw3rk.bean.index.dex.SundaeSwapV3OrderAuditTest \
+  --tests com.zw3rk.bean.index.dex.SundaeSwapV3PoolSpendAuditTest \
   --tests com.zw3rk.bean.index.dex.SplashSpectrumConsumedOrderAuditTest \
   --tests com.zw3rk.bean.index.dex.MuesliSwapAmmOneSideDepositAuditTest \
   --tests com.zw3rk.bean.index.dex.MuesliSwapOrderBookAuditTest \
@@ -562,7 +581,11 @@ close the remaining gates:
 nix develop --accept-flake-config -c bash scripts/test/wingriders-v2-backfill-load-test.sh
 nix develop --accept-flake-config -c bash scripts/test/cip26-registry-refresh-test.sh
 nix develop --accept-flake-config -c bash scripts/test/cip26-cnt-reload-test.sh
+nix develop --accept-flake-config -c bash scripts/test/cnt-label-audit-test.sh
+nix develop --accept-flake-config -c bash scripts/test/dex-pair-label-audit-test.sh
+nix develop --accept-flake-config -c bash scripts/test/cip26-public-evidence-test.sh
 nix develop --accept-flake-config -c bash scripts/test/dex-cnt-operational-evidence-test.sh
+nix develop --accept-flake-config -c bash scripts/test/public-dex-cnt-recheck-test.sh
 nix develop --accept-flake-config -c bash scripts/test/sentry-api-cf-deploy-test.sh
 nix develop --accept-flake-config -c bash scripts/test/source-authority-recheck-test.sh
 nix develop --accept-flake-config -c bash scripts/test/public-mempool-recheck-test.sh

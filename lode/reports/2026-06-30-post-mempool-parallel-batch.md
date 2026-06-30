@@ -53,8 +53,9 @@ deploy/status evidence, or final branch landing.
 - [ ] CNT/CIP-26 recurring reload worker.
   Assign only when the Box B registry mirror, complete mainnet off-heap/LSM index, Box A native
   ClickHouse access, and a production reload window exist. The worker must refresh or verify the
-  mirror, run `scripts/cip26-cnt-reload.sh` with `--cip26-dir` provenance, promote through staging,
-  and archive `/v1/cnt/*`, HOSKY/top-CNT, `cnt-label-audit`, and operational dashboard evidence.
+  mirror, run `scripts/cip26-cnt-reload.sh` with `--registry-mirror` provenance so the exporter
+  receives `--cip26-dir`, promote through staging, and archive `/v1/cnt/*`, HOSKY/top-CNT,
+  `cnt-label-audit`, and operational dashboard evidence.
 
 - [ ] Worker/static deploy evidence worker.
   Assign only when there is an actual Worker/static deploy or reload target. The worker must archive
@@ -73,6 +74,8 @@ deploy/status evidence, or final branch landing.
   Assign as a fresh worker when `MAINNET_OFF_HEAP_INDEX` or `MAINNET_LSM_DIR` points to a complete
   mainnet index openable by `OffHeapIndex.openExisting`. It owns only
   `:bean-index:sundaeV3OrderAudit --require-record-order`,
+  `:bean-index:sundaeV3PoolSpendAudit --require-non-swap-order --require-after-pool-context`
+  with targeted `--require-order-kind=<kind>` probes,
   `:bean-index:splashSpectrumConsumedOrderAudit --require-spent-order --require-consumed-tx
   --require-before-pool-context --require-after-pool-context`, JSON artifacts under `lode/reports/`,
   and a handoff report if the gates pass.
