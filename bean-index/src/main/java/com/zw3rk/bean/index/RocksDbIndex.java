@@ -165,6 +165,10 @@ public final class RocksDbIndex
   private volatile LeaderboardCache topSupplyCache;
   private volatile LeaderboardCache newestCache;
   private volatile LeaderboardCache mostHoldersCache;
+  // Count of full leaderboard rebuilds (full-CF scans). A useful serving metric, and lets tests
+  // assert that irrelevant blocks (Step 2 selective invalidation) do not trigger a rebuild.
+  private final java.util.concurrent.atomic.AtomicLong leaderboardRebuilds =
+      new java.util.concurrent.atomic.AtomicLong();
   private volatile boolean closed;
 
   // Concurrency gate (bean-index 100k-scaling step 1): readers share; the ingest writer and close()
@@ -406,7 +410,19 @@ public final class RocksDbIndex
       tip = block.point();
       matchCount = newMatchCount;
       setRollbackOrder(newOrder);
-      invalidateLeaderboardCache();
+      // Step 2: invalidate only the leaderboard cache(s) whose source data this block actually
+      // changed, instead of all three on every block. Most blocks mint no brand-new asset, so the
+      // NEWEST full-CF rescan in particular is skipped, and an ADA-only block rebuilds nothing. Runs
+      // under the index write lock (one writer), so the unsynchronized volatile nulls are safe.
+      if (deltas.supplyChanged()) {
+        topSupplyCache = null;
+      }
+      if (deltas.newFirstMint()) {
+        newestCache = null;
+      }
+      if (deltas.holderCountChanged()) {
+        mostHoldersCache = null;
+      }
     } catch (RocksDBException | IOException e) {
       throw new IllegalStateException("failed to apply block to RocksDB index", e);
     }
@@ -1131,6 +1147,7 @@ public final class RocksDbIndex
   }
 
   private List<AssetAnalytics.RankedToken> buildTopSupplyLeaderboard(int limit) {
+    leaderboardRebuilds.incrementAndGet();
     PriorityQueue<AssetSupply> heap = new PriorityQueue<>(ASSET_SUPPLY_ASC);
     try (ReadOptions options = new ReadOptions().setFillCache(false);
         RocksIterator it = db.newIterator(handle(Cf.ASSET_SUPPLY), options)) {
@@ -1155,6 +1172,7 @@ public final class RocksDbIndex
   }
 
   private List<AssetAnalytics.RankedToken> buildNewestLeaderboard(int limit) {
+    leaderboardRebuilds.incrementAndGet();
     PriorityQueue<AssetMint> heap = new PriorityQueue<>(ASSET_MINT_ASC);
     try (ReadOptions options = new ReadOptions().setFillCache(false);
         RocksIterator it = db.newIterator(handle(Cf.ASSET_FIRST_MINT), options)) {
@@ -1179,6 +1197,7 @@ public final class RocksDbIndex
   }
 
   private List<AssetAnalytics.RankedToken> buildMostHoldersLeaderboard(int limit) {
+    leaderboardRebuilds.incrementAndGet();
     PriorityQueue<AssetHolderCount> heap = new PriorityQueue<>(ASSET_HOLDER_COUNT_ASC);
     try (ReadOptions options = new ReadOptions().setFillCache(false);
         RocksIterator it = db.newIterator(handle(Cf.ASSET_HOLDER_COUNT), options)) {
@@ -1220,6 +1239,11 @@ public final class RocksDbIndex
     topSupplyCache = null;
     newestCache = null;
     mostHoldersCache = null;
+  }
+
+  /** Total full leaderboard rebuilds (full-CF scans) since open. Visible for tests / metrics. */
+  long leaderboardRebuildCount() {
+    return leaderboardRebuilds.get();
   }
 
   private void warmLeaderboardCaches() {
@@ -1826,8 +1850,27 @@ public final class RocksDbIndex
 
     private final boolean trackHolders;
 
+    // Per-ranking "did this block change the leaderboard's underlying data?" signals (Step 2), used
+    // to invalidate only the affected cache(s) instead of all three on every block. Correct, not
+    // staleness-based: a cache is dropped exactly when its source data moved.
+    private boolean newFirstMint; // a brand-new asset was first-minted -> NEWEST changed
+    private boolean holderCountChanged; // some asset's holder count crossed 0<->positive
+
     private boolean tracksHolders() {
       return trackHolders;
+    }
+
+    /** Any supply mint/burn this block -> TOP_SUPPLY may have changed. */
+    private boolean supplyChanged() {
+      return !supply.isEmpty();
+    }
+
+    private boolean newFirstMint() {
+      return newFirstMint;
+    }
+
+    private boolean holderCountChanged() {
+      return holderCountChanged;
     }
 
     private void addHolder(AssetId asset, byte[] address, BigInteger delta) {
@@ -1857,7 +1900,14 @@ public final class RocksDbIndex
         byte[] key = assetKey(entry.getKey());
         byte[] beforeBytes = ctx.get(Cf.ASSET_SUPPLY, key);
         BigInteger before = beforeBytes == null ? BigInteger.ZERO : new BigInteger(beforeBytes);
-        ctx.put(Cf.ASSET_SUPPLY, key, before.add(entry.getValue()).toByteArray());
+        BigInteger after = before.add(entry.getValue());
+        // A never-seen asset (absent in ASSET_SUPPLY) reaching positive supply is a new first-mint,
+        // i.e. a new NEWEST leaderboard entry. (A re-mint of a fully-burned asset has beforeBytes
+        // != null.) Drives the NEWEST-only cache invalidation in apply() (Step 2).
+        if (beforeBytes == null && after.signum() > 0) {
+          newFirstMint = true;
+        }
+        ctx.put(Cf.ASSET_SUPPLY, key, after.toByteArray());
       }
     }
 
@@ -1880,6 +1930,9 @@ public final class RocksDbIndex
         } else if (before.signum() > 0 && after.signum() <= 0) {
           holderCounts.merge(delta.asset(), -1L, Long::sum);
         }
+      }
+      if (!holderCounts.isEmpty()) {
+        holderCountChanged = true; // some asset's holder count moved -> MOST_HOLDERS changed
       }
       for (Map.Entry<AssetId, Long> entry : holderCounts.entrySet()) {
         applyHolderCount(ctx, entry.getKey(), entry.getValue());
