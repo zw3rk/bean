@@ -2358,15 +2358,23 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
 - [x] Current next-backlog parallel split is recorded in
   [Next backlog worker batch - 2026-06-30](../reports/2026-06-30-next-backlog-worker-batch.md):
   production DEX/deploy, CNT/CIP-26 labels, full-index/source-authority, and observatory UI auditors
-  produced worker-ready prompts. The only immediately assignable work is optional local UI/backend
-  regression hardening plus no-secret drift evidence; WingRiders, Minswap V2 runtime, CNT/CIP-26
-  production reload, Worker/static deploy, full-index protocol audits, source-authority, deterministic
-  mempool/live proof, and final landing remain unchecked gates until their named inputs and evidence
-  exist.
+  produced worker-ready prompts. The initially assignable local slices are now complete or separately
+  evidenced below; WingRiders, Minswap V2 runtime, CNT/CIP-26 production reload, Worker/static deploy,
+  full-index protocol audits, source-authority, deterministic mempool/live proof, and final landing
+  remain unchecked gates until their named inputs and evidence exist.
 - [x] Complete the optional local UI/backend regression hardening slice from the next-backlog split:
   `panel-format.test.ts` pins the static observatory copy/layout/helper wiring for the user-reported
   UI panels, and `panels.test.ts` pins the deep-validator `reject_class` SQL contract. Focused
   Worker/static verification passed with `97` tests.
+- [x] Archive no-secret public drift evidence for the next-backlog split: run id `20260630T044213Z`
+  passed public DEX/CNT, public mempool, and source-authority rechecks, and recorded that current
+  public DEX rows remain `MINSWAP_V1`, `MINSWAP_V2`, and `SUNDAESWAP_V3`; public mempool is reachable
+  but empty; and Splash/Spectrum plus VyFinance source authority remains unresolved. This is drift
+  evidence only and closes no production coverage, reload, deploy, mempool, or source-authority gate.
+- [x] Archive the local verification-only set for the next-backlog split: run id `20260630T044434Z`
+  passed all 11 requested local helper/Worker checks, including `sentry-api-cf-test` with `tests 264`,
+  `pass 240`, `fail 0`, and `skipped 24`. This is local verification only and closes no public
+  production acceptance gate.
 - [ ] WingRiders production coverage worker remains parked until Box B mainnet export input, Box A
   ClickHouse, any needed Worker/static deploy credentials, concrete `WORKER_VERSION`, and public
   `--require-dex=WINGRIDERS_V2` evidence are available. Acceptance still requires non-empty filtered
