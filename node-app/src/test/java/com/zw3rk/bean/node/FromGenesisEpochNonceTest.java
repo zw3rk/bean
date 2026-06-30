@@ -126,6 +126,17 @@ final class FromGenesisEpochNonceTest {
     e.applyBlock(new LedgerPoint(slot, Blake2b.hash256(block)), block);
   }
 
+  /** A fetched block carries the BlockFetch tag-24 wrapper {@code #6.24(bstr .cbor block)}. */
+  private static byte[] wrapTag24(byte[] block) {
+    return new CborWriter().writeCborInCbor(block).toByteArray();
+  }
+
+  private static void foldWrapped(
+      FromGenesisEpochNonce e, long slot, byte[] prevHash, byte[] vrfOutput) {
+    byte[] wrapped = wrapTag24(dijkstraBlock(slot, prevHash, vrfOutput));
+    e.applyBlock(new LedgerPoint(slot, Blake2b.hash256(wrapped)), wrapped);
+  }
+
   // The documented Praos rule, by hand: combine ( ⭒ ) and the per-block contribution.
   private static Nonce combine(Nonce a, byte[] vrfOutput) {
     return a.combine(Nonce.fromVrfOutput(vrfOutput));
@@ -179,6 +190,40 @@ final class FromGenesisEpochNonceTest {
     assertFalse(
         Arrays.equals(ETA0, e.forEpoch(1)),
         "epoch-1 η has evolved away from η₀ across the boundary");
+  }
+
+  @Test
+  void tag24WrappedFetchedDijkstraBlocksFold() {
+    // LIVE REGRESSION (#119): magic-164's FETCHED blocks are stored with the BlockFetch tag-24
+    // wrapper #6.24(...). The first fold path used SegwitBlock.decode, which does NOT strip that
+    // wrapper, so ~every fetched Dijkstra block threw "malformed era block" and was skipped — the
+    // η stayed at the unevolved η₀. Folding the SAME chain as wrapped (fetched) blocks must now
+    // evolve the epoch nonce identically to the bare (forged) form.
+    FromGenesisEpochNonce bare = engine();
+    fold(bare, 10, null, outA);
+    fold(bare, 50, null, outB);
+    fold(bare, 90, null, outC);
+    fold(bare, 110, null, outD);
+
+    FromGenesisEpochNonce wrapped = engine();
+    foldWrapped(wrapped, 10, null, outA);
+    foldWrapped(wrapped, 50, null, outB);
+    foldWrapped(wrapped, 90, null, outC);
+    foldWrapped(wrapped, 110, null, outD);
+
+    assertEquals(
+        1, wrapped.currentEpoch(), "tag-24-wrapped blocks fold (not skipped as malformed)");
+    assertArrayEquals(
+        combine(combine(new Nonce(ETA0), outA), outB).value(),
+        wrapped.forEpoch(1),
+        "epoch-1 η from wrapped (fetched) blocks is the evolved network nonce");
+    assertArrayEquals(
+        bare.forEpoch(1),
+        wrapped.forEpoch(1),
+        "wrapped (fetched) and bare (forged) block forms fold to the identical η");
+    assertFalse(
+        Arrays.equals(ETA0, wrapped.forEpoch(1)),
+        "the wrapped fold evolved η away from η₀ (the bug left it stuck at η₀)");
   }
 
   @Test
