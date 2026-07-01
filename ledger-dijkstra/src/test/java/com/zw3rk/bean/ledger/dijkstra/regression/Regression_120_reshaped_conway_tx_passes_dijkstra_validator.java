@@ -42,8 +42,8 @@ import org.junit.jupiter.api.Test;
  * DijkstraLedgerValidator} — the same validator the root-cause tool used to prove a 4-element tx is
  * rejected outright and the 3-element form is accepted.
  *
- * <p>This ties the reshape end to end: (1) a Conway 4-element {@code [body, wits, is_valid, aux]} is
- * rejected by {@link DijkstraTx#decodeTransaction} (the validator's decode gate — an {@code
+ * <p>This ties the reshape end to end: (1) a Conway 4-element {@code [body, wits, is_valid, aux]}
+ * is rejected by {@link DijkstraTx#decodeTransaction} (the validator's decode gate — an {@code
  * is_valid} flag must never be read off a Dijkstra tx); (2) {@code
  * Mempool.Tx.standaloneCborDijkstra()} re-wraps it to the native 3-element shape; (3) that reshaped
  * tx both decodes AND passes full phase-1 {@link DijkstraLedgerValidator#validate} (UTXO + UTXOW +
