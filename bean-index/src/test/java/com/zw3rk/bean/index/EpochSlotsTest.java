@@ -43,4 +43,48 @@ final class EpochSlotsTest {
     assertEquals(86_400L, EpochSlots.forNetwork(null).applyAsLong(1));
     assertEquals(86_400L, EpochSlots.forNetwork("preprod").applyAsLong(1));
   }
+
+  @Test
+  void epochOfIsTheInverseOnMainnetAcrossTheByronShelleyBoundary() {
+    LongUnaryOperator epochOf = EpochSlots.epochOfNetwork("mainnet");
+    // Byron: 21600-slot epochs; the last Byron slot is still epoch 207.
+    assertEquals(0, epochOf.applyAsLong(0));
+    assertEquals(207, epochOf.applyAsLong(4_492_800L - 1), "last Byron slot → epoch 207");
+    assertEquals(208, epochOf.applyAsLong(4_492_800L), "first Shelley slot → epoch 208");
+    assertEquals(209, epochOf.applyAsLong(4_492_800L + 432_000L), "next Shelley epoch");
+    assertEquals(500, epochOf.applyAsLong(4_492_800L + (500 - 208) * 432_000L));
+  }
+
+  @Test
+  void epochOfIsTheInverseOnTestnet() {
+    LongUnaryOperator epochOf = EpochSlots.epochOfNetwork("preview");
+    assertEquals(0, epochOf.applyAsLong(0));
+    assertEquals(0, epochOf.applyAsLong(86_400L - 1));
+    assertEquals(1, epochOf.applyAsLong(86_400L));
+    assertEquals(10, epochOf.applyAsLong(10 * 86_400L));
+    // Unknown / null networks default to the testnet map (never throw).
+    assertEquals(1, EpochSlots.epochOfNetwork(null).applyAsLong(86_400L));
+    assertEquals(1, EpochSlots.epochOfNetwork("preprod").applyAsLong(86_400L));
+  }
+
+  /**
+   * Regression: {@code epochOf} and {@code forNetwork} are exact inverses on both networks — {@code
+   * epochOf(firstSlot(e)) == e} and {@code firstSlot(epochOf(s)) <= s < firstSlot(epochOf(s)+1)}.
+   * Guards the mainnet Byron→Shelley boundary (a slot arithmetic class of bug).
+   */
+  @Test
+  void epochOfAndFirstSlotRoundTrip() {
+    for (String net : new String[] {"mainnet", "preview"}) {
+      LongUnaryOperator firstSlot = EpochSlots.forNetwork(net);
+      LongUnaryOperator epochOf = EpochSlots.epochOfNetwork(net);
+      for (long e = 0; e < 600; e++) {
+        long first = firstSlot.applyAsLong(e);
+        assertEquals(e, epochOf.applyAsLong(first), net + " epochOf(firstSlot(" + e + "))");
+        // Every slot in [first, next) maps back to e.
+        long next = firstSlot.applyAsLong(e + 1);
+        assertEquals(e, epochOf.applyAsLong(first), net + " start of epoch " + e);
+        assertEquals(e, epochOf.applyAsLong(next - 1), net + " end of epoch " + e);
+      }
+    }
+  }
 }

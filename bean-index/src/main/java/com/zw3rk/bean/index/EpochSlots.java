@@ -24,10 +24,10 @@ import java.util.function.LongUnaryOperator;
  * to the slot range {@code [firstSlot(e), firstSlot(e+1))}.
  *
  * <p>The mapping uses the standard, fixed era constants — accurate for the <b>Shelley and later</b>
- * eras (the range these analytics endpoints care about). Mainnet has a Byron prefix (epochs 0–207 at
- * 21600 slots) then Shelley+ from epoch 208 at slot 4492800 (432000-slot epochs). The Shelley-genesis
- * testnets (Preview, Preprod) use 86400-slot epochs from genesis; their handful of ancient Byron
- * epochs are not modelled (irrelevant to these routes).
+ * eras (the range these analytics endpoints care about). Mainnet has a Byron prefix (epochs 0–207
+ * at 21600 slots) then Shelley+ from epoch 208 at slot 4492800 (432000-slot epochs). The
+ * Shelley-genesis testnets (Preview, Preprod) use 86400-slot epochs from genesis; their handful of
+ * ancient Byron epochs are not modelled (irrelevant to these routes).
  */
 public final class EpochSlots {
 
@@ -39,16 +39,39 @@ public final class EpochSlots {
   private static final long SHELLEY_EPOCH_SLOTS = 432_000;
   private static final long TESTNET_EPOCH_SLOTS = 86_400;
 
-  /** The epoch→first-slot function for {@code network} ({@code mainnet}, else a Shelley-genesis testnet). */
+  /**
+   * The epoch→first-slot function for {@code network} ({@code mainnet}, else a Shelley-genesis
+   * testnet).
+   */
   public static LongUnaryOperator forNetwork(String network) {
     return "mainnet".equalsIgnoreCase(network)
         ? EpochSlots::mainnetFirstSlot
         : e -> e * TESTNET_EPOCH_SLOTS;
   }
 
+  /**
+   * The inverse — the {@code slot→epoch} function for {@code network}. The exact inverse of {@link
+   * #forNetwork}: {@code epochOf(firstSlot(e)) == e} and {@code firstSlot(epochOf(s)) <= s <
+   * firstSlot(epochOf(s)+1)}. Needed by the ledger-accounting projection to detect epoch boundaries
+   * during the fold (the block carries only its slot). Byron-prefix aware on mainnet.
+   */
+  public static LongUnaryOperator epochOfNetwork(String network) {
+    return "mainnet".equalsIgnoreCase(network)
+        ? EpochSlots::mainnetEpochOf
+        : s -> s / TESTNET_EPOCH_SLOTS;
+  }
+
   private static long mainnetFirstSlot(long epoch) {
     return epoch < MAINNET_SHELLEY_EPOCH
         ? epoch * BYRON_EPOCH_SLOTS
         : MAINNET_SHELLEY_SLOT + (epoch - MAINNET_SHELLEY_EPOCH) * SHELLEY_EPOCH_SLOTS;
+  }
+
+  private static long mainnetEpochOf(long slot) {
+    // Byron covers [0, MAINNET_SHELLEY_SLOT) = 208 × 21600; Shelley+ is 432000-slot epochs after
+    // it.
+    return slot < MAINNET_SHELLEY_SLOT
+        ? slot / BYRON_EPOCH_SLOTS
+        : MAINNET_SHELLEY_EPOCH + (slot - MAINNET_SHELLEY_SLOT) / SHELLEY_EPOCH_SLOTS;
   }
 }
