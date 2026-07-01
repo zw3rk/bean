@@ -49,7 +49,10 @@ External spec state checked on 2026-07-01:
 
 - CIP-0164 is still Proposed and actively updated.
 - The Leios roadmap says the Dijkstra era definition includes Leios and that node implementation/conformance must mature before hard-fork readiness.
-- CIP-0164 had a live update PR opened on 2026-06-19, so every wire/schema port must be re-pinned before implementation.
+- The current CIP page includes Appendix B CDDL for ranking blocks, EBs, votes, and certificates,
+  but the CIPs repository still has active CIP-0164 update motion: `#1167` merged protocol
+  refinements on 2026-06-09, and `#1213` remains open/confirmed after opening on 2026-06-19.
+  Every production wire/schema port must therefore be re-pinned before enablement.
 
 See the WP0 gate note for exact source branch commits and spec links: [bean-index-leios-ready-wp0.md](bean-index-leios-ready-wp0.md).
 
@@ -527,7 +530,7 @@ Evidence:
   validation, then:
   `scripts/bean-index-query-profile-compare.sh <baseline-report-dir> <current-no-leios-report-dir> <comparison-report-dir>`.
   The default local `/srv/bean-index/...` profile inputs were not present on this workstation on
-  2026-07-01, so this comparison was not run here.
+  2026-07-01, and a final recheck found no `/srv` directory, so this comparison was not run here.
 
 ## Operational Gates
 
