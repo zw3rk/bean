@@ -38,10 +38,10 @@ export const COORDINATOR_URL = "https://coordinator.kalxas.com";
 
 export const DEX_COVERAGE = Object.freeze({
   implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3", "WINGRIDERS_V2"],
-  public_row_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3"],
+  public_row_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3", "WINGRIDERS_V2"],
   current_production_rows:
-    "Public DEX rows currently come from the public_row_dexes set after operator-run export and ClickHouse backfill evidence passes. WingRiders V2 is implemented locally but requires explicit per-DEX evidence before public rollout is accepted.",
-  next_decoders: ["MUESLISWAP", "GENIUSYIELD", "SPLASH_SPECTRUM", "VYFINANCE"],
+    "Public DEX rows currently come from the public_row_dexes set after operator-run export and ClickHouse backfill evidence passes. MuesliSwap, GeniusYield, Splash/Spectrum, and VyFinance require real-vector/source-inference evidence before public rollout is accepted.",
+  next_decoders: ["MUESLISWAP", "GENIUSYIELD", "SPLASH_SPECTRUM", "VYFINANCE", "DANOGO_BOND_DEX"],
 });
 
 const CNT_TOKEN_QUERY_TIMEOUT_MS = 28000;

@@ -240,10 +240,14 @@ export function dexVolumeSql(net?: string, dex?: string): string {
 export function dexPairsSql(net?: string, dex?: string): string {
   const dexSelect = dex ? `, '${validateDex(dex)}' AS dex` : "";
   return (
-    `SELECT network, asset_a, asset_b, count() AS pool_count,
-            toString(sum(reserve_a)) AS reserve_a, toString(sum(reserve_b)) AS reserve_b${dexSelect}
-     FROM sentry.dex_pool_state FINAL${dexWhereClause(net, dex)}
-     GROUP BY network, asset_a, asset_b ORDER BY pool_count DESC, reserve_a DESC LIMIT 200`
+    `SELECT network, asset_a, asset_b, pool_count,
+            toString(reserve_a_raw) AS reserve_a, toString(reserve_b_raw) AS reserve_b${dexSelect}
+     FROM (
+       SELECT network, asset_a, asset_b, count() AS pool_count,
+              sum(reserve_a) AS reserve_a_raw, sum(reserve_b) AS reserve_b_raw${dexSelect}
+       FROM sentry.dex_pool_state FINAL${dexWhereClause(net, dex)}
+       GROUP BY network, asset_a, asset_b
+     ) ORDER BY pool_count DESC, reserve_a_raw DESC LIMIT 200`
   );
 }
 

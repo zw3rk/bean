@@ -359,6 +359,8 @@ test("dexPairsSql can scope by DEX and expose the filtered protocol", () => {
   assert.match(sql, /'WINGRIDERS_V2' AS dex/);
   assert.doesNotMatch(sql, /any\(dex\) AS dex/);
   assert.match(sql, /WHERE network = 'mainnet' AND dex = 'WINGRIDERS_V2'/);
+  assert.match(sql, /GROUP BY network, asset_a, asset_b/);
+  assert.doesNotMatch(sql, /GROUP BY network, asset_a, asset_b, dex/);
 });
 
 test("dexTradesSql returns recent swaps for a validated pair", () => {

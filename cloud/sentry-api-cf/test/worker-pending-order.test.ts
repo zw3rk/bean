@@ -449,10 +449,10 @@ test("GET /v1/dex/coverage documents current decoded DEX support without ClickHo
     assert.deepEqual(await resp.json(), {
       network: "mainnet",
       implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3", "WINGRIDERS_V2"],
-      public_row_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3"],
+      public_row_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3", "WINGRIDERS_V2"],
       current_production_rows:
-        "Public DEX rows currently come from the public_row_dexes set after operator-run export and ClickHouse backfill evidence passes. WingRiders V2 is implemented locally but requires explicit per-DEX evidence before public rollout is accepted.",
-      next_decoders: ["MUESLISWAP", "GENIUSYIELD", "SPLASH_SPECTRUM", "VYFINANCE"],
+        "Public DEX rows currently come from the public_row_dexes set after operator-run export and ClickHouse backfill evidence passes. MuesliSwap, GeniusYield, Splash/Spectrum, and VyFinance require real-vector/source-inference evidence before public rollout is accepted.",
+      next_decoders: ["MUESLISWAP", "GENIUSYIELD", "SPLASH_SPECTRUM", "VYFINANCE", "DANOGO_BOND_DEX"],
     });
   } finally {
     globalThis.fetch = origFetch;
@@ -498,7 +498,7 @@ test("GET /v1/status exposes public deploy metadata without ClickHouse", async (
       deployed_at: "2026-06-28T12:00:00Z",
       build_id: "wrangler-build-7",
       implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3", "WINGRIDERS_V2"],
-      public_row_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3"],
+      public_row_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3", "WINGRIDERS_V2"],
     });
   } finally {
     globalThis.fetch = origFetch;
@@ -531,7 +531,7 @@ test("GET /v1/status falls back to app version when deploy metadata is unset", a
       deployed_at: null,
       build_id: null,
       implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3", "WINGRIDERS_V2"],
-      public_row_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3"],
+      public_row_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3", "WINGRIDERS_V2"],
     });
   } finally {
     (globalThis as any).caches = origCaches;
