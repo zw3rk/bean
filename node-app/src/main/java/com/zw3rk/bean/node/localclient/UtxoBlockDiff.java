@@ -61,10 +61,43 @@ public final class UtxoBlockDiff {
    * iteration in callers and tests.
    */
   public static Map<UtxoKey, UtxoLookup> of(ConwayBlockBody body) {
+    return of(body, List.of());
+  }
+
+  /**
+   * The net forward diff of a Leios <b>Ranking Block</b> ({@code rbBody}, its four Conway-shaped
+   * body segments) <b>together with the transactions of the Endorser Block it applies</b> ({@code
+   * endorserBlockTxBodies} — the raw Conway-shaped tx bodies the RB's announced/certified {@link
+   * com.zw3rk.bean.network.protocols.leios.EndorserBlock} references, fetched by hash over
+   * the Leios protocol; see {@link com.zw3rk.bean.consensus.leios.LeiosEbApplicator}).
+   *
+   * <p><b>Why this exists (the from-genesis UTxO Leios gap, #129).</b> On a Linear-Leios net
+   * (magic-164) most transactions are carried by <em>Endorser Blocks</em>, not by the ranking
+   * block's own {@code tx_bodies} segment — the RB header only <em>announces/certifies</em> the EB
+   * (its hash + size), whose bodies diffuse separately. Folding the ranking block alone therefore
+   * <b>misses every EB-only transaction</b>: their spends never tombstone their inputs, so bean's
+   * live UTxO keeps a coin the network has already consumed and will build (and diffuse) a
+   * double-spend. Verified on magic-164: input {@code 01c5d93d…#0} was spent by a tx in the EB
+   * announced by ranking block 100700 ({@code announced_eb ed1ce3a8…}, 28 407 B) — present in
+   * <em>no</em> ranking block's {@code tx_bodies} — yet bean served it as unspent and forged the
+   * BEAN2 double-spend the network rejected. This overload lets the follow path apply the EB's
+   * spends once it has fetched the bodies (the fetch wiring is the separate follow-on; {@code
+   * --leios-wire none} opens no Leios protocol, so it never fetches — see {@code
+   * lode/research/leios/from-genesis-utxo-eb-gap.md}).
+   *
+   * <p>The RB's own transactions are folded first (in tx order), then the EB's transactions (in
+   * reference order), all newest-wins into one net diff — so an output created by the RB and spent
+   * by an EB tx (or vice versa) nets to a {@code Tombstone}, exactly as the layered lookup resolves
+   * it. An EB carries no {@code is_valid} flag (its referenced transactions are all valid), so each
+   * spends its inputs and creates its outputs unconditionally.
+   */
+  public static Map<UtxoKey, UtxoLookup> of(
+      ConwayBlockBody rbBody, List<byte[]> endorserBlockTxBodies) {
     Map<UtxoKey, UtxoLookup> diff = new LinkedHashMap<>();
-    for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
+    for (ConwayBlockBody.BlockTransaction bt : rbBody.transactions()) {
       applyTx(bt, diff);
     }
+    // TODO(#129): fold the Endorser Block's transactions here — not yet implemented (failing test).
     return diff;
   }
 
