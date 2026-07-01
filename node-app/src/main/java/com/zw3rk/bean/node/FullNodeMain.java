@@ -1587,6 +1587,22 @@ public final class FullNodeMain {
   }
 
   /**
+   * Whether a persisted {@link PraosNonceCheckpoint} may seed this resume (#78) — extracted as a
+   * pure, unit-testable seam over {@link ChainDb} so the honour predicate can be regression-tested
+   * without a live node/db.
+   *
+   * <p>NOTE (behaviour-preserving v1): this reproduces the original {@code
+   * get(checkpoint.hash()).isPresent()} filter exactly; the too-strict predicate is corrected in
+   * the follow-up commit (a valid checkpoint at/just-behind the frontier is wrongly discarded when
+   * {@code get} cannot resolve its own block — the resume then falls back to the snapshot and
+   * re-derives a wrong η, the wedge #78 targets).
+   */
+  static Optional<PraosNonceCheckpoint> resumableCheckpoint(
+      ChainDb chainDb, PraosNonceCheckpoint checkpoint) {
+    return chainDb.get(checkpoint.hash()).isPresent() ? Optional.of(checkpoint) : Optional.empty();
+  }
+
+  /**
    * Experimental multi-peer follow ({@code --peers}): run bean's own Praos fork choice across N
    * peers' candidate chains via {@link MultiPeerFollower}, each peer's headers enforce-validated by
    * its own {@link PeerHeaderValidator} seeded from the snapshot. Requires a snapshot (the
@@ -1643,7 +1659,7 @@ public final class FullNodeMain {
     Path nonceCheckpointFile = Path.of("db", network).resolve("praos-nonce");
     Optional<PraosNonceCheckpoint> resumeCk =
         PraosNonceCheckpoint.readFrom(nonceCheckpointFile)
-            .filter(c -> chainDb.get(c.hash()).isPresent());
+            .flatMap(c -> resumableCheckpoint(chainDb, c));
     final PraosNonces seedNonces = resumeCk.map(PraosNonceCheckpoint::nonces).orElse(snapNonces);
     final long seedEpoch = resumeCk.map(PraosNonceCheckpoint::epoch).orElse(snapshotEpoch);
     final Map<String, Long> seedOcert =
