@@ -512,6 +512,24 @@ final class ProducerWiring {
                   followEpochNonce::forEpoch,
                   scheduleVrfSecretKeys,
                   scheduleSigmas);
+      // Reuse the schedule's already-proved leader VRF cert on the forge path: install, on each
+      // pool's ForgeLoop, a cache bound to that pool's index → the schedule proved the cert once
+      // when it decided leadership, so forgeSlot need not re-prove the identical VRF on the
+      // announce-
+      // critical path (the ~0.7 ms `vrf` stage). A miss (no schedule yet / η mismatch / wrong key)
+      // recomputes — byte-identical. Index i is aligned: poolProducers, scheduleVrfSecretKeys and
+      // the
+      // provider's key list are all appended in the same loop order above.
+      if (scheduleProvider != null) {
+        for (int i = 0; i < poolProducers.size(); i++) {
+          final int poolIndex = i;
+          poolProducers
+              .get(i)
+              .loop()
+              .setLeaderVrfCache(
+                  (slot, nonce, sk) -> scheduleProvider.certFor(poolIndex, slot, nonce, sk));
+        }
+      }
       // ONE shared platform thread for every pool (#104) — the consolidation that removes the
       // 40-thread contention. mayForge/schedule/spin/latency/forgeCsv are chain-level, passed once.
       ProducerService.runConsolidated(
