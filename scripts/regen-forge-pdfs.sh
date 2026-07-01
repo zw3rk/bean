@@ -27,8 +27,9 @@ SCP=(scp -q -o IdentityAgent=none -o ConnectTimeout=8)
 
 # Fetch the CSVs into staging: two scp calls (one per remote dir) to keep ssh handshakes down.
 # preview CSVs live in ~/bean; preprod CSVs live in the producer's home (cwd).
-"${SCP[@]}" "$HOST:bean/forge-metrics-preview.csv" "$HOST:bean/forge-diffusion-preview.csv" "$STG/" 2>/dev/null || true
-"${SCP[@]}" "$HOST:forge-metrics-preprod.csv"      "$HOST:forge-diffusion-preprod.csv"      "$STG/" 2>/dev/null || true
+# forge-restarts-<net>.csv rides along (forge-metrics.R annotates node restarts from it).
+"${SCP[@]}" "$HOST:bean/forge-metrics-preview.csv" "$HOST:bean/forge-diffusion-preview.csv" "$HOST:bean/forge-restarts-preview.csv" "$STG/" 2>/dev/null || true
+"${SCP[@]}" "$HOST:forge-metrics-preprod.csv"      "$HOST:forge-diffusion-preprod.csv"      "$HOST:forge-restarts-preprod.csv"      "$STG/" 2>/dev/null || true
 
 cd "$REPO"
 rc=0; did=""
@@ -43,7 +44,9 @@ for NET in preview preprod; do
   changed="$FORCE"; [ -f "$PDF" ] || changed=1
   cmp -s "$sM" "$M" || changed=1
   cmp -s "$sD" "$D" 2>/dev/null || changed=1
+  cmp -s "$STG/forge-restarts-$NET.csv" "$CSVD/forge-restarts-$NET.csv" 2>/dev/null || changed=1
   cp "$sM" "$M"; [ -s "$sD" ] && cp "$sD" "$D"
+  [ -s "$STG/forge-restarts-$NET.csv" ] && cp "$STG/forge-restarts-$NET.csv" "$CSVD/forge-restarts-$NET.csv"
   [ -n "$changed" ] || continue
   # On-chain fate via that network's Koios (block hash canonical? → landed; else who won the height →
   # lost VRF tiebreak / lost propagation race). INCREMENTAL: settled fates are cached, only new/"unknown"
