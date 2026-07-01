@@ -238,4 +238,65 @@ final class ImmutableDbBackfillTest {
       assertEquals(0, ImmutableDbBackfill.run(db, new IndexIngestor(new InMemoryIndex())));
     }
   }
+
+  @Test
+  void boundedRunFoldsOnlyUpToTheInclusiveUpperBound() {
+    // The accounting bootstrap catch-up (§W2c): fold the settled store only up to a persisted index
+    // tip T (here the slot-200 block), leaving the tail beyond T for the caller's continuation.
+    try (ImmutableDb db = new ImmutableDb(dir.resolve("imm-bounded.dat"))) {
+      db.append(10, 100, Fixtures.hash32(0xA), new byte[] {1}, new byte[] {2});
+      db.append(11, 200, Fixtures.hash32(0xB), new byte[] {1}, new byte[] {2});
+      db.append(12, 300, Fixtures.hash32(0xC), new byte[] {1}, new byte[] {2});
+
+      List<IngestBlock> folded = new ArrayList<>();
+      long applied =
+          ImmutableDbBackfill.run(
+              db,
+              folded::add,
+              STUB, /* resumeAfter */
+              null,
+              new IndexPoint(200, Fixtures.hash32(0xB)));
+
+      assertEquals(
+          2, applied, "folds through the slot-200 block (inclusive), stops before slot 300");
+      assertEquals(List.of(100L, 200L), folded.stream().map(b -> b.point().slot()).toList());
+    }
+  }
+
+  @Test
+  void boundedRunHonoursBothResumeAfterAndUpperBound() {
+    try (ImmutableDb db = new ImmutableDb(dir.resolve("imm-bounded2.dat"))) {
+      db.append(10, 100, Fixtures.hash32(0xA), new byte[] {1}, new byte[] {2});
+      db.append(11, 200, Fixtures.hash32(0xB), new byte[] {1}, new byte[] {2});
+      db.append(12, 300, Fixtures.hash32(0xC), new byte[] {1}, new byte[] {2});
+      db.append(13, 400, Fixtures.hash32(0xD), new byte[] {1}, new byte[] {2});
+
+      List<IngestBlock> folded = new ArrayList<>();
+      long applied =
+          ImmutableDbBackfill.run(
+              db,
+              folded::add,
+              STUB,
+              new IndexPoint(100, Fixtures.hash32(0xA)), // resumeAfter (exclusive)
+              new IndexPoint(300, Fixtures.hash32(0xC))); // upToInclusive
+
+      assertEquals(2, applied, "folds the (100, 300] window: slots 200 and 300 only");
+      assertEquals(List.of(200L, 300L), folded.stream().map(b -> b.point().slot()).toList());
+    }
+  }
+
+  @Test
+  void boundedRunWithNullUpperBoundFoldsTheWholeTail() {
+    // upToInclusive == null is the plain overload: fold through the settled tip.
+    try (ImmutableDb db = new ImmutableDb(dir.resolve("imm-bounded3.dat"))) {
+      db.append(10, 100, Fixtures.hash32(0xA), new byte[] {1}, new byte[] {2});
+      db.append(11, 200, Fixtures.hash32(0xB), new byte[] {1}, new byte[] {2});
+
+      List<IngestBlock> folded = new ArrayList<>();
+      long applied = ImmutableDbBackfill.run(db, folded::add, STUB, null, null);
+
+      assertEquals(2, applied);
+      assertEquals(List.of(100L, 200L), folded.stream().map(b -> b.point().slot()).toList());
+    }
+  }
 }

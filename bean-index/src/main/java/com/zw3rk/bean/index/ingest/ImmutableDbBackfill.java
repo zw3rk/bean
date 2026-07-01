@@ -98,6 +98,29 @@ public final class ImmutableDbBackfill {
       java.util.function.Consumer<IngestBlock> sink,
       BlockDecoder decoder,
       IndexPoint resumeAfter) {
+    return run(db, sink, decoder, resumeAfter, null);
+  }
+
+  /**
+   * As the {@code resumeAfter} overload but <b>bounded above</b>: fold only the blocks in the range
+   * {@code (resumeAfter, upToInclusive]} (both nullable — {@code resumeAfter == null} folds from
+   * the start, {@code upToInclusive == null} folds through the settled tip, i.e. the plain
+   * overload).
+   *
+   * <p>The bounded form backs the accounting bootstrap catch-up ({@code
+   * com.zw3rk.bean.index.AccountingBootstrapCatchup}): a persisted index already sits at a
+   * tip {@code T} ahead of a freshly seeded accounting projection, so the projection is folded over
+   * the settled store from its seed point <em>only up to {@code T}</em>. The index's live-follow
+   * tail then continues the projection monotonically past {@code T} through the ingest bus, with no
+   * double-apply. Since blocks are slot-ordered, scanning stops at the first block past {@code
+   * upToInclusive}.
+   */
+  public static long run(
+      ImmutableDb db,
+      java.util.function.Consumer<IngestBlock> sink,
+      BlockDecoder decoder,
+      IndexPoint resumeAfter,
+      IndexPoint upToInclusive) {
     Optional<StoredBlock> tip = db.tip();
     if (tip.isEmpty()) {
       return 0;
@@ -125,12 +148,16 @@ public final class ImmutableDbBackfill {
       }
       Optional<IngestBlock> block = decoder.decode(sb.get());
       if (block.isPresent()) {
-        if (resumeAfter != null && block.get().point().compareTo(resumeAfter) <= 0) {
+        IndexPoint point = block.get().point();
+        if (resumeAfter != null && point.compareTo(resumeAfter) <= 0) {
           continue; // already covered by the snapshot prefix the index was seeded with
+        }
+        if (upToInclusive != null && point.compareTo(upToInclusive) > 0) {
+          break; // reached the upper bound; the tail beyond it is the caller's to continue
         }
         sink.accept(block.get());
         applied++;
-        lastSlot = block.get().point().slot();
+        lastSlot = point.slot();
       }
     }
     return applied;
