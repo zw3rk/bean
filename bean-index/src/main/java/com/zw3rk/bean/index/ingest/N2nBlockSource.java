@@ -147,14 +147,21 @@ public final class N2nBlockSource implements ChainSyncFollower.BlockSource {
       tipBlocks.put(header.blockNo(), header.headerHash(), bodies.get(0));
     }
     ConwayBlockBody body = ConwayBlockBody.decode(view.bodySegments());
-    // Capture the header protocol version (Koios epoch_block_protocols) on this live-follow path.
+    // Capture the header protocol version (Koios epoch_block_protocols) AND the block issuer's pool
+    // id (Blake2b-224 of the cold vkey) on this live-follow path — the latter is the ledger-
+    // accounting reward-calc input (per-pool blocks produced). Without it a boundary crossed live
+    // or
+    // during the relay catch-up (AccountingRelayCatchup) would compute empty pool reward tallies.
+    // header.issuerVkeyHash() is the same pool id MultiEraBlockDecoder.issuerPoolId derives for a
+    // Conway block, so the settled-store fold and the relay fetch attribute blocks identically.
     IngestBlock block =
         new IngestBlock(
             new IndexPoint(header.slot(), header.headerHash()),
             header.blockNo(),
             body.transactions(),
             (int) header.protocolMajor(),
-            (int) header.protocolMinor());
+            (int) header.protocolMinor(),
+            header.issuerVkeyHash());
     sink.accept(new ChainEvent.RollForward(block));
     return true;
   }
