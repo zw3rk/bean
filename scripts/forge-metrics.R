@@ -229,8 +229,6 @@ stage_dur <- ord %>%
 # by + total_ms, so a row reads slot start → (stacked build) → forge end → announce → pulls.
 prop_pts <- NULL
 prop_line <- NULL
-orphan_lab <- NULL
-ready_lab <- NULL   # #48: per-row "ready=N" label (consumers parked at our tip when we forged)
 xmax_data <- max(stage_dur$end)
 if (file.exists(dcsv)) {
   # fill = TRUE so a file mixing the old 16-col rows with the new 17-col ones (e.g. spanning a
@@ -239,7 +237,10 @@ if (file.exists(dcsv)) {
     filter(as.character(block_no) %in% forge_order)
   if (nrow(d) > 0) {
     d$row <- rowmap[as.character(d$block_no)]
-    d$total_ms <- totalmap[as.character(d$block_no)]
+    # Floor the forge-end x at FLOOR so instant (0 ms) forges don't push their propagation line /
+    # markers / rdy label to log(0) = -Inf (the #102-race forges log announce_ms=0.000). FLOOR
+    # renders as the "0" tick, consistent with the floored build-stage bars.
+    d$total_ms <- pmax(FLOOR, totalmap[as.character(d$block_no)])
     pull_cols <- grep("^pull[0-9]+_ms$", names(d), value = TRUE)
     pulls <- d %>%
       select(row, total_ms, all_of(pull_cols)) %>%
@@ -255,20 +256,12 @@ if (file.exists(dcsv)) {
       group_by(row) %>%
       summarise(xmax = max(x), .groups = "drop") %>%
       left_join(distinct(d, row, total_ms), by = "row")
-    orphan_lab <- d %>% filter(n_pulls == 0) %>% transmute(row, x = total_ms)
     if (nrow(prop_pts) > 0) xmax_data <- max(xmax_data, max(prop_pts$x))
     # #48 consumer readiness: the trailing ready_consumers column (parked-at-tip count at the forge
-    # instant). TOLERANT — absent (old format) or blank (live producer pre-redeploy) ⇒ no label and
-    # the plot is exactly as before. Where present, annotate the forge point with "rdy=N": a row
-    # that orphaned with rdy=0 means no consumer was parked to pull it (the suspected bottleneck),
-    # whereas rdy>0 with 0 pulls points elsewhere.
+    # instant). The per-forge "rdy=N" plot marker was dropped (mostly rdy=0 — low signal); only the
+    # one-line console summary below is kept. TOLERANT — absent/blank column ⇒ nothing printed.
     if ("ready_consumers" %in% names(d)) {
       rc <- suppressWarnings(as.integer(d$ready_consumers))
-      ready_lab <- d %>%
-        mutate(rdy = rc) %>%
-        filter(!is.na(rdy)) %>%
-        transmute(row, x = total_ms, label = sprintf("rdy=%d", rdy))
-      if (nrow(ready_lab) == 0) ready_lab <- NULL
       ok_rdy <- !is.na(rc)
       if (any(ok_rdy)) {
         cat(sprintf(
@@ -352,21 +345,10 @@ if (!is.null(prop_pts)) {
       labels = c(announce = "announce (header out)", pull = "pull (peer fetched)")
     )
 }
-if (!is.null(orphan_lab) && nrow(orphan_lab) > 0) {
-  pA <- pA + geom_text(
-    data = orphan_lab, aes(x = x, y = row, label = "  0 pulls"),
-    inherit.aes = FALSE, hjust = 0, colour = "#D55E00", size = 2.7, fontface = "italic"
-  )
-}
-# #48: consumer-readiness label at the forge point (just below the row, grey, small) — how many
-# consumers were parked at our tip when we forged. Guarded: drawn only where the trailing
-# ready_consumers column was present and parseable, so absent/blank data renders exactly as before.
-if (!is.null(ready_lab)) {
-  pA <- pA + geom_text(
-    data = ready_lab, aes(x = x, y = row - 0.3, label = label),
-    inherit.aes = FALSE, hjust = 1.1, vjust = 1, colour = "grey45", size = 2.2
-  )
-}
+# (No "0 pulls" text label: a forge whose dotted "----*----*" propagation line doesn't extend past
+# the forge end already reads as "nothing pulled it" — the label was redundant.)
+# (rdy=N per-forge marker removed — it was mostly rdy=0, low signal; the dotted propagation line
+# and the console readiness summary already convey diffusion state.)
 # node-restart markers: a HORIZONTAL dashed line across Panel A at the row boundary, so a forge
 # right after a restart (e.g. born-orphan because peers had not re-parked yet) reads as a cutover
 # effect. Dark-violet + dashed — distinct from the grey grid and the dotted (grey) propagation
