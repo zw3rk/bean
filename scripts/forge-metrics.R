@@ -280,6 +280,11 @@ log_breaks <- log_breaks[log_breaks <= xmax_data * 1.4]
 x_breaks <- c(FLOOR, log_breaks)
 x_labels <- c("0", as.character(log_breaks))
 pA <- ggplot() +
+  # Propagation targets on the log-ms axis: peers should PULL our block within 100ms (orange = the
+  # goal, no later); 200 & 500ms (red) are "too late" — a block that diffuses that slowly is likely to
+  # lose the height race. Drawn first, so the bars/dots sit on top.
+  geom_vline(xintercept = 100, colour = "orange", linetype = "dashed", linewidth = 0.55) +
+  geom_vline(xintercept = c(200, 500), colour = "red", linetype = "dashed", linewidth = 0.55) +
   geom_rect(
     data = stage_dur,
     aes(xmin = start, xmax = end, ymin = row - 0.38, ymax = row + 0.38, fill = stage),
@@ -369,10 +374,10 @@ if (!is.null(restarts)) {
       data = rlab, aes(yintercept = y),
       inherit.aes = FALSE, colour = "#9400D3", linewidth = 0.5, linetype = "dashed"
     ) +
-    geom_label(
+    geom_text(
       data = rlab, aes(x = Inf, y = y, label = label),
       inherit.aes = FALSE, hjust = 1, vjust = 1, colour = "#9400D3", size = 2.2,
-      fontface = "bold", lineheight = 0.9, fill = "white", alpha = 0.72, label.size = 0.15
+      fontface = "bold", lineheight = 0.9
     )
 }
 
