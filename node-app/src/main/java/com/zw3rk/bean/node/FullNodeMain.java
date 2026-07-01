@@ -1692,6 +1692,13 @@ public final class FullNodeMain {
         peerGovernorMode,
         rttView,
         configuredRoots == null ? java.util.Set.of() : java.util.Set.copyOf(configuredRoots));
+    // #77 follow-path fail-open: tell the follower which peers are the configured --peers seeds, so
+    // a
+    // header-validation false-reject served by the seed (or a quorum of distinct peers) fails OPEN
+    // —
+    // alert + hold, never ban-all-and-wedge (the tonight-outage amplifier). See FailOpenDecision.
+    follower.setSeedPeers(
+        configuredRoots == null ? java.util.Set.of() : java.util.Set.copyOf(configuredRoots));
     // #64: enable the warm/hot follow-loop split when --warm-pool is set. OFF (default) is a no-op
     // —
     // every connected peer stays hot (consumes), byte-identical to the flat connect-all follow.

@@ -49,6 +49,7 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -392,6 +393,40 @@ public final class MultiPeerFollower {
   private static final long EVICT_COOLDOWN_MILLIS = 60_000;
 
   /**
+   * #77 follow-path fail-open — the durability fix for the tonight-outage. A single follow-path
+   * header-validation false-reject bans the peer serving that header; when the header is CANONICAL
+   * every peer (incl. the configured seed) serves it, so bean bans them ALL and wedges (no peer
+   * left ahead of its tip). ON by default: when a quorum of distinct peers — or a configured seed —
+   * all reject the SAME header, treat it as OUR bug, alert, and hold WITHOUT banning them. Set
+   * {@code -Dcardano.bean.follow.failopen.off=true} to revert to the old ban-every-rejector
+   * behaviour.
+   */
+  private static final boolean FAIL_OPEN_ENABLED =
+      !Boolean.getBoolean("cardano.bean.follow.failopen.off");
+
+  /**
+   * #77 distinct-peer quorum for the seedless fail-open path ({@code
+   * -Dcardano.bean.follow.failopen.quorum=N}, default {@link FailOpenDecision#DEFAULT_QUORUM}).
+   * Clamped to ≥ 2 so a misconfiguration can NEVER disable adversary banning — a lone (sub-quorum)
+   * bad peer is always still rejected + banned, preserving today's single-adversary safety.
+   */
+  private static final int FAIL_OPEN_QUORUM =
+      Math.max(
+          2,
+          Integer.getInteger(
+              "cardano.bean.follow.failopen.quorum", FailOpenDecision.DEFAULT_QUORUM));
+
+  /**
+   * #77 bound on the number of distinct rejected-header hashes tracked at once (LRU). Rejects are
+   * rare (a real bug or an adversary), so this generous cap is essentially never hit; it just keeps
+   * the evidence map from growing without bound over a long-lived process.
+   */
+  private static final int FAIL_OPEN_MAX_HASHES = 4_096;
+
+  /** For rendering a rejected header hash in the #77 fail-open alert. */
+  private static final HexFormat HEX = HexFormat.of();
+
+  /**
    * #64: how often a WARM-held peer re-checks whether it should become hot (or be retired). Warm
    * promotion is a slow scout decision driven by the reconcile cadence, not a latency-critical path
    * (a fresh top-up peer starts hot), so a coarse poll keeps a parked warm vthread near-idle. Only
@@ -445,6 +480,15 @@ public final class MultiPeerFollower {
    * none). An immutable copy.
    */
   private volatile Set<String> shadowLocalRoots = Set.of();
+
+  /**
+   * #77: the configured {@code --peers} seed/bootstrap peers — the operator's trust anchors. A
+   * follow-path header reject served by a seed (or by a quorum of distinct peers) is treated as a
+   * likely bean bug and fails OPEN rather than banning everyone and wedging. Default empty (no seed
+   * ⇒ only the distinct-peer quorum can trigger the fail-open). Wired by the node from {@code
+   * cfg.peers()}; an immutable copy. See {@link FailOpenDecision}.
+   */
+  private volatile Set<String> seedPeers = Set.of();
 
   /**
    * Bean-scaled SHADOW-stage governor targets (documented constants; no CLI knob this stage). The
@@ -517,6 +561,14 @@ public final class MultiPeerFollower {
   private final MultiPeerSelection selection;
   private final Supplier<PeerHeaderValidator> validatorFactory;
   private final CandidateRegistry registry;
+
+  /**
+   * #77: which distinct peers have rejected each header hash on the follow path — the evidence the
+   * {@link FailOpenDecision} fail-open classifier reads (bounded, thread-safe). Peers record
+   * concurrently on their own {@link #runPeer} threads.
+   */
+  private final FollowRejectTracker rejectTracker = new FollowRejectTracker(FAIL_OPEN_MAX_HASHES);
+
   private final PeerSessionFactory factory;
   private final Point fallbackStart;
   private final long reconnectBackoffMillis;
@@ -628,6 +680,18 @@ public final class MultiPeerFollower {
     this.peerGovernorMode = mode == null ? PeerGovernorMode.OFF : mode;
     this.rttView = rttView == null ? RttView.NONE : rttView;
     this.shadowLocalRoots = localRoots == null ? Set.of() : Set.copyOf(localRoots);
+  }
+
+  /**
+   * #77: wire the configured {@code --peers} seed/bootstrap peers (the operator's trust anchors),
+   * so a follow-path header-validation reject served by a seed — or by a quorum of distinct peers —
+   * is treated as a likely bean bug and fails OPEN (alert + hold, never ban-all-and-wedge) rather
+   * than banning the peer that served a canonical header. Empty (the default) leaves only the
+   * distinct-peer quorum path active. See {@link FailOpenDecision}. Call before {@code
+   * follow(...)}.
+   */
+  public void setSeedPeers(Set<String> seedPeers) {
+    this.seedPeers = seedPeers == null ? Set.of() : Set.copyOf(seedPeers);
   }
 
   /**
@@ -1860,10 +1924,19 @@ public final class MultiPeerFollower {
         // enforce-validated the header and evolved the validator's nonce/opcert state. Bodies are
         // NOT fetched here — we buffer a run of validated headers and fetch them in one batch.
         if (!state.fragment.extend(header)) {
-          registry.ban(peer); // invalid / non-linking header
-          System.err.printf(
-              "[multipeer] peer %s BANNED — invalid/non-linking header at slot %d%n",
-              peer, header.slot());
+          // #77 follow-path fail-open: a failed extend does NOT unconditionally ban the peer. A
+          // false-reject of a CANONICAL header (a bean σ/nonce bug — the tonight-outage class) is
+          // served by EVERY honest peer incl. the configured seed; banning them all leaves the node
+          // with no peer ahead of its tip and WEDGES it. So record the distinct rejectors of THIS
+          // header hash and, once a quorum — or a configured seed — agree, fail open: do NOT ban,
+          // do
+          // NOT adopt (validation is never weakened; we hold + keep re-trying), and alert loudly. A
+          // single / sub-quorum adversary's header is still rejected + banned, exactly as before.
+          failOpenOrBan(peer, header);
+          // Either way, end this peer's consume cycle: a banned peer's runPeer exits on the
+          // isBanned
+          // guard; a failed-open peer reconnects + re-intersects (holds, keeps trying) with
+          // backoff.
           return false;
         }
         // Flush a full run during bulk catch-up (one batched fetch); but when this header has
@@ -1896,6 +1969,49 @@ public final class MultiPeerFollower {
         return true;
       }
     }
+  }
+
+  /**
+   * #77: react to a follow-path header {@code extend} failure — either ban {@code peer} (a genuine
+   * single / sub-quorum adversary, unchanged behaviour) or FAIL OPEN (a likely bean bug: a quorum
+   * of distinct peers, and/or the configured seed, all reject the SAME header). The pure
+   * ban-vs-open choice is {@link FailOpenDecision}; the evidence is {@link #rejectTracker}.
+   *
+   * <p><b>Chosen fail-open action — hold, don't ban, keep trying.</b> Failing open does
+   * <em>not</em> adopt the rejected header (validation is never weakened — the ledger stays
+   * byte-correct); it only declines to ban and alerts. The caller then reconnects + re-intersects
+   * this peer, so bean holds at its current tip and keeps retrying while the operator fixes the
+   * underlying validation bug (or the σ/nonce settles at the next boundary). This is strictly safer
+   * than "adopt-and-alert to unstick" (which would build on an unvalidated header) and it is what
+   * un-wedges the node: the seed and every honest peer stay in service, so there is always a peer
+   * to recover from. When the fail-open is globally disabled ({@code
+   * -Dcardano.bean.follow.failopen.off}) this always bans.
+   */
+  private void failOpenOrBan(String peer, BlockHeader header) {
+    String hashHex = HEX.formatHex(header.headerHash());
+    FollowRejectTracker.Snapshot evidence = rejectTracker.record(hashHex, peer);
+    FailOpenDecision.Result decision =
+        FailOpenDecision.classify(evidence.rejectors(), seedPeers, FAIL_OPEN_QUORUM);
+    if (FAIL_OPEN_ENABLED && decision.failOpen()) {
+      // Alert only when a NEW distinct peer joins the rejector set — so the reconnect-poll re-offer
+      // of the same header from the same peer never spams the log, but a growing agreement does.
+      if (evidence.added()) {
+        System.err.printf(
+            "⚠ [follow-fail-open] %d peer(s)%s serve rejected header %s… at slot %d —"
+                + " likely a bean validation bug, not adversaries; NOT banning, holding + retrying"
+                + " (rejectors=%s)%n",
+            decision.distinctRejectors(),
+            decision.seedRejected() ? " incl. configured seed" : "",
+            hashHex.substring(0, Math.min(16, hashHex.length())),
+            header.slot(),
+            evidence.rejectors());
+      }
+      return; // failed open — the peer is NOT banned; the follow does not wedge
+    }
+    registry.ban(peer); // single / sub-quorum adversary → still banned, as today
+    System.err.printf(
+        "[multipeer] peer %s BANNED — invalid/non-linking header at slot %d%n",
+        peer, header.slot());
   }
 
   /** Adopt the buffered run (if any): run the cross-peer select, which fetches it in one batch. */

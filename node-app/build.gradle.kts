@@ -91,6 +91,12 @@ tasks.test {
     if (batchLib.exists()) {
         systemProperty("cardano.bean.libed25519batch.path", batchLib.absolutePath)
     }
+    // #77 follow-path fail-open toggles: a `-D` on the gradle CLI sets the property on the daemon,
+    // not this forked test JVM — forward the kill-switch + quorum override so a test/soak can pin the
+    // old ban-all behaviour or a custom quorum explicitly.
+    listOf("cardano.bean.follow.failopen.off", "cardano.bean.follow.failopen.quorum").forEach { p ->
+        System.getProperty(p)?.let { systemProperty(p, it) }
+    }
 }
 
 // M3.5 cross-check: forge a genesis-successor block as a real pool and serve it over N2N, so a
