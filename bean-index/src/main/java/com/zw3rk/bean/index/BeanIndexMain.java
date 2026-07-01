@@ -710,7 +710,7 @@ public final class BeanIndexMain {
    * As {@link #catchUpAccounting(Map, ImmutableDb, LiveIndex, RuntimeProjections)} but with an
    * injectable {@code decoder} — the production caller passes {@code
    * MultiEraBlockDecoder.allEras()}; tests inject a synthetic decoder to drive a hand-verifiable
-   * settled history.
+   * settled history. Uses the production relay source ({@link #relayGapSource}) for stage&nbsp;2.
    */
   public static void catchUpAccounting(
       Map<String, String> opts,
@@ -718,6 +718,30 @@ public final class BeanIndexMain {
       LiveIndex index,
       RuntimeProjections projections,
       ImmutableDbBackfill.BlockDecoder decoder)
+      throws IOException {
+    catchUpAccounting(opts, db, index, projections, decoder, relayGapSource(opts));
+  }
+
+  /**
+   * As the {@code decoder} overload but with an injectable relay {@code source} for stage&nbsp;2
+   * (task&nbsp;#28) — the production caller builds it from {@code --relay-host} ({@link
+   * #relayGapSource}); tests inject a scripted source to drive the gap fetch without a socket.
+   *
+   * <p><b>Stage&nbsp;1</b> folds the settled store ({@link AccountingBootstrapCatchup}) up to the
+   * index tip {@code T}, checkpointing iff it reaches it. On the production rocksdb units the
+   * settled store is periodically refreshed and lags the index tip, so stage&nbsp;1 lands short at
+   * {@code T_imm < T}. <b>Stage&nbsp;2</b> then closes the gap {@code (T_imm, T]} from the relay
+   * ({@link AccountingRelayCatchup}) and checkpoints at {@code T}. Gated so a unit without {@code
+   * --immutabledb} (no {@code db}) or {@code --relay-host} ({@code source == null}) behaves exactly
+   * as before: stage&nbsp;1 only, no gap fetch.
+   */
+  public static void catchUpAccounting(
+      Map<String, String> opts,
+      ImmutableDb db,
+      LiveIndex index,
+      RuntimeProjections projections,
+      ImmutableDbBackfill.BlockDecoder decoder,
+      ChainSyncFollower.BlockSource source)
       throws IOException {
     AccountingCatchupPlan plan = projections.accountingCatchup();
     if (!plan.needed()) {
@@ -729,6 +753,10 @@ public final class BeanIndexMain {
     }
     IndexPoint tip = indexTip.get();
     Path checkpointDir = accountingCheckpointDir(opts).orElse(null);
+    LedgerAccountingProjection accounting = projections.accounting();
+
+    // Stage 1: fold the settled store from the seed point up to T (unchanged) — checkpoints iff the
+    // fold reaches T (i.e. the settled store already holds T).
     System.out.println(
         "[bean-index] accounting bootstrap catch-up: folding settled store from "
             + (plan.resumeAfter() == null ? "genesis" : plan.resumeAfter())
@@ -737,17 +765,76 @@ public final class BeanIndexMain {
             + " (paid once, then checkpointed) …");
     AccountingBootstrapCatchup.Result result =
         AccountingBootstrapCatchup.run(
-            db, projections.accounting(), decoder, tip, plan.resumeAfter(), checkpointDir);
+            db, accounting, decoder, tip, plan.resumeAfter(), checkpointDir);
     System.out.println(
         "[bean-index] accounting catch-up folded "
             + result.folded()
-            + " blocks; epoch="
-            + projections.accounting().currentEpoch()
+            + " settled blocks; epoch="
+            + accounting.currentEpoch()
             + " tip="
-            + projections.accounting().tip().orElse(null)
+            + accounting.tip().orElse(null)
             + (result.checkpoint().isPresent()
                 ? "; checkpoint written at " + tip
-                : "; no checkpoint (projection did not reach the index tip)"));
+                : "; settled store lags the index tip"));
+
+    // Stage 2 (task #28): the settled store lagged the index tip (T_imm < T) — the gap (T_imm, T]
+    // is
+    // persisted nowhere, so re-fetch it from the relay and fold it, then checkpoint at T. Requires
+    // a
+    // real folded tip (accounting.tip() present ⇒ a non-empty settled store; an empty one is not a
+    // gap fetch but a from-genesis sync, which is not our job).
+    boolean lagsTip = accounting.tip().map(t -> t.compareTo(tip) < 0).orElse(false);
+    if (!lagsTip) {
+      return;
+    }
+    if (source == null) {
+      System.out.println(
+          "[bean-index] accounting settled store tip "
+              + accounting.tip().orElse(null)
+              + " lags index tip "
+              + tip
+              + " and no --relay-host is set; accounting serves as-of the settled tip"
+              + " (no checkpoint — set --relay-host to close the gap once)");
+      return;
+    }
+    System.out.println(
+        "[bean-index] accounting relay catch-up: settled store tip "
+            + accounting.tip().orElse(null)
+            + " lags index tip "
+            + tip
+            + "; fetching the gap from the relay (one-time, then checkpointed) …");
+    AccountingRelayCatchup.Result relay =
+        AccountingRelayCatchup.run(accounting, tip, source, checkpointDir);
+    System.out.println(
+        "[bean-index] accounting relay catch-up fetched "
+            + relay.folded()
+            + " gap blocks; outcome="
+            + relay.outcome()
+            + " tip="
+            + accounting.tip().orElse(null)
+            + (relay.checkpoint().isPresent()
+                ? "; checkpoint written at " + tip
+                : "; NO checkpoint (accounting serves as-of "
+                    + accounting.tip().orElse(null)
+                    + ", re-folded next start)"));
+  }
+
+  /**
+   * The relay block source for the accounting gap fetch (task&nbsp;#28), or {@code null} when no
+   * {@code --relay-host} is configured: the very {@link
+   * com.zw3rk.bean.index.ingest.N2nBlockSource} seam the live follow uses (so no duplicated
+   * relay machinery). Its {@code maxBlocks} is unbounded in practice — {@link
+   * AccountingRelayCatchup} stops the stream itself at the index tip — and it retains no tip block
+   * store (the gap fetch only folds accounting, it does not serve blocks).
+   */
+  private static ChainSyncFollower.BlockSource relayGapSource(Map<String, String> opts) {
+    String host = opts.get("--relay-host");
+    if (host == null) {
+      return null;
+    }
+    int relayPort = port(opts, "--relay-port", 3001);
+    long magic = (long) port(opts, "--relay-magic", 2);
+    return new N2nBlockSource(host, relayPort, magic, Integer.MAX_VALUE);
   }
 
   private static void runLsmBuild(Map<String, String> opts) throws Exception {
