@@ -283,8 +283,8 @@ pA <- ggplot() +
   # Propagation targets on the log-ms axis: peers should PULL our block within 100ms (orange = the
   # goal, no later); 200 & 500ms (red) are "too late" — a block that diffuses that slowly is likely to
   # lose the height race. Drawn first, so the bars/dots sit on top.
-  geom_vline(xintercept = 100, colour = "orange", linetype = "dashed", linewidth = 0.55) +
-  geom_vline(xintercept = c(200, 500), colour = "red", linetype = "dashed", linewidth = 0.55) +
+  geom_vline(xintercept = 100, colour = "orange", linetype = "dashed", linewidth = 0.25) +
+  geom_vline(xintercept = c(200, 500), colour = "red", linetype = "dashed", linewidth = 0.25) +
   geom_rect(
     data = stage_dur,
     aes(xmin = start, xmax = end, ymin = row - 0.38, ymax = row + 0.38, fill = stage),
@@ -372,12 +372,12 @@ if (!is.null(restarts)) {
   pA <- pA +
     geom_hline(
       data = rlab, aes(yintercept = y),
-      inherit.aes = FALSE, colour = "#9400D3", linewidth = 0.5, linetype = "dashed"
+      inherit.aes = FALSE, colour = "#9400D3", linewidth = 0.25, linetype = "dashed"
     ) +
     geom_text(
       data = rlab, aes(x = Inf, y = y, label = label),
-      inherit.aes = FALSE, hjust = 1, vjust = 1, colour = "#9400D3", size = 2.2,
-      fontface = "bold", lineheight = 0.9
+      inherit.aes = FALSE, hjust = 1, vjust = 1, nudge_y = -0.28, colour = "#9400D3",
+      size = 2.2, fontface = "bold", lineheight = 0.9
     )
 }
 
