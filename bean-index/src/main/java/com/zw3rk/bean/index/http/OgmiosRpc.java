@@ -22,6 +22,7 @@ import com.zw3rk.bean.index.OutputRef;
 import com.zw3rk.bean.index.QueryIndex;
 import com.zw3rk.bean.index.cnt.Bech32;
 import com.zw3rk.bean.index.cnt.CardanoAddress;
+import com.zw3rk.bean.index.leios.LeiosIndex;
 import com.zw3rk.bean.index.node.ConwayGenTx;
 import com.zw3rk.bean.index.node.TxSubmitter;
 import com.zw3rk.bean.ledger.conway.AssetId;
@@ -53,11 +54,18 @@ final class OgmiosRpc {
   private final QueryIndex index;
   private final LedgerProjection projection; // nullable: governance/pool queries need Tier-2
   private final TxSubmitter submitter; // nullable: submitTransaction proxies to a node when set
+  private final LeiosApi leiosApi; // nullable: Leios is an optional projection
 
   OgmiosRpc(QueryIndex index, LedgerProjection projection, TxSubmitter submitter) {
+    this(index, projection, submitter, null);
+  }
+
+  OgmiosRpc(
+      QueryIndex index, LedgerProjection projection, TxSubmitter submitter, LeiosIndex leiosIndex) {
     this.index = Objects.requireNonNull(index, "index");
     this.projection = projection;
     this.submitter = submitter;
+    this.leiosApi = leiosIndex == null ? null : new LeiosApi(leiosIndex);
   }
 
   QueryIndex index() {
@@ -112,6 +120,13 @@ final class OgmiosRpc {
       case "queryNetwork/tip",
           "queryLedgerState/utxo",
           "queryLedgerState/governanceProposals",
+          "queryLeios/endorserBlocks",
+          "queryLeios/endorserBlock",
+          "queryLeios/votes",
+          "queryLeios/voterParticipation",
+          "queryLeios/ebTxRefs",
+          "queryLeios/onchainCerts",
+          "queryLeios/status",
           "submitTransaction" ->
           true;
       default -> false;
@@ -140,6 +155,13 @@ final class OgmiosRpc {
       case "queryNetwork/tip" -> tip();
       case "queryLedgerState/utxo" -> utxo(params);
       case "queryLedgerState/governanceProposals" -> governanceProposals();
+      case "queryLeios/endorserBlocks" -> leiosEndorserBlocks(params);
+      case "queryLeios/endorserBlock" -> leiosEndorserBlock(params);
+      case "queryLeios/votes" -> leiosVotes(params);
+      case "queryLeios/voterParticipation" -> leiosVoterParticipation(params);
+      case "queryLeios/ebTxRefs" -> leiosEbTxRefs(params);
+      case "queryLeios/onchainCerts" -> leiosOnchainCerts(params);
+      case "queryLeios/status" -> leiosStatus();
       case "submitTransaction" -> submitTransaction(params);
       default -> null;
     };
@@ -238,6 +260,73 @@ final class OgmiosRpc {
         -32601,
         "queryLedgerState/governanceProposals: full proposal state is not tracked by bean-index"
             + " (only a count + rationale anchors)");
+  }
+
+  private String leiosEndorserBlocks(Map<String, Object> params) {
+    if (leiosApi == null) {
+      return null;
+    }
+    if (params.containsKey("slot")) {
+      return leiosApi.endorserBlocksAtSlot(longParam(params, "slot"));
+    }
+    long from = longParam(params, "from", 0);
+    long to = longParam(params, "to", leiosApi.highWaterSlot());
+    requireLeiosRange(from, to);
+    return leiosApi.endorserBlocksInRange(from, to);
+  }
+
+  private String leiosEndorserBlock(Map<String, Object> params) {
+    if (leiosApi == null) {
+      return null;
+    }
+    return leiosApi.endorserBlock(hashParam(params, "hash", "ebHash")).orElse("null");
+  }
+
+  private String leiosVotes(Map<String, Object> params) {
+    if (leiosApi == null) {
+      return null;
+    }
+    return leiosApi.votes(hashParam(params, "hash", "ebHash"));
+  }
+
+  private String leiosVoterParticipation(Map<String, Object> params) {
+    if (leiosApi == null) {
+      return null;
+    }
+    long from = longParam(params, "from", 0);
+    long to = longParam(params, "to", leiosApi.highWaterSlot());
+    requireLeiosRange(from, to);
+    return leiosApi.voterParticipation(from, to);
+  }
+
+  private String leiosEbTxRefs(Map<String, Object> params) {
+    if (leiosApi == null) {
+      return null;
+    }
+    return leiosApi.ebTxRefs(hashParam(params, "hash", "ebHash")).orElse("null");
+  }
+
+  private String leiosOnchainCerts(Map<String, Object> params) {
+    if (leiosApi == null) {
+      return null;
+    }
+    if (params.containsKey("blockHash")) {
+      return leiosApi.onchainCert(hashParam(params, "blockHash")).orElse("null");
+    }
+    long from = longParam(params, "from", 0);
+    long to = longParam(params, "to", leiosApi.highWaterSlot());
+    requireLeiosRange(from, to);
+    return leiosApi.onchainCerts(from, to);
+  }
+
+  private String leiosStatus() {
+    return leiosApi == null ? null : leiosApi.status();
+  }
+
+  private static void requireLeiosRange(long from, long to) {
+    if (from > to) {
+      throw new JsonRpcError(-32602, "params.from must be <= params.to");
+    }
   }
 
   /**
@@ -1018,6 +1107,44 @@ final class OgmiosRpc {
       return hex;
     }
     throw new JsonRpcError(-32602, "missing params.transaction.cbor");
+  }
+
+  private static long longParam(Map<String, Object> params, String name) {
+    Object value = params.get(name);
+    if (!(value instanceof Number n) || value instanceof Double || value instanceof Float) {
+      throw new JsonRpcError(-32602, "missing or non-integral params." + name);
+    }
+    long out = n.longValue();
+    if (out < 0) {
+      throw new JsonRpcError(-32602, "params." + name + " must be non-negative");
+    }
+    return out;
+  }
+
+  private static long longParam(Map<String, Object> params, String name, long defaultValue) {
+    return params.containsKey(name) ? longParam(params, name) : defaultValue;
+  }
+
+  private static byte[] hashParam(Map<String, Object> params, String... names) {
+    for (String name : names) {
+      Object value = params.get(name);
+      if (value == null) {
+        continue;
+      }
+      if (!(value instanceof String hex)) {
+        throw new JsonRpcError(-32602, "params." + name + " must be a hex string");
+      }
+      try {
+        byte[] hash = HEX.parseHex(hex);
+        if (hash.length != 32) {
+          throw new IllegalArgumentException("expected 32 bytes, got " + hash.length);
+        }
+        return hash;
+      } catch (RuntimeException bad) {
+        throw new JsonRpcError(-32602, "invalid params." + name + ": " + bad.getMessage());
+      }
+    }
+    throw new JsonRpcError(-32602, "missing hash parameter");
   }
 
   static String error(String method, Object id, int code, String message) {

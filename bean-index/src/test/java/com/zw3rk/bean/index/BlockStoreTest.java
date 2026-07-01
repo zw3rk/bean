@@ -20,6 +20,8 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.index.ingest.ChainEvent;
+import com.zw3rk.bean.index.ingest.ChainEventBus;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.nio.file.Path;
 import java.util.List;
@@ -62,5 +64,53 @@ final class BlockStoreTest {
     assertTrue(store.blockByHeight(12).isEmpty());
     assertArrayEquals(new byte[] {0x0B}, store.tipBlock().orElseThrow());
     assertEquals(1, store.size());
+  }
+
+  @Test
+  void inMemoryRollsBackToPointOrClearsWhenTargetIsNotRetained() {
+    InMemoryBlockStore store = new InMemoryBlockStore(10);
+    byte[] hashA = Fixtures.hash32(0xA);
+    byte[] hashB = Fixtures.hash32(0xB);
+    byte[] hashC = Fixtures.hash32(0xC);
+    store.put(10, hashA, new byte[] {0x0A});
+    store.put(11, hashB, new byte[] {0x0B});
+    store.put(12, hashC, new byte[] {0x0C});
+
+    store.rollbackToPoint(new IndexPoint(101, hashB));
+
+    assertArrayEquals(new byte[] {0x0A}, store.blockByHash(hashA).orElseThrow());
+    assertArrayEquals(new byte[] {0x0B}, store.tipBlock().orElseThrow());
+    assertTrue(store.blockByHash(hashC).isEmpty());
+
+    store.rollbackToPoint(new IndexPoint(99, Fixtures.hash32(0xFF)));
+
+    assertTrue(store.tipBlock().isEmpty(), "unknown rollback target clears volatile live blocks");
+    assertEquals(0, store.size());
+  }
+
+  @Test
+  void chainRollbackEventsPruneVolatileTipBlocks() throws Exception {
+    ChainEventBus bus = new ChainEventBus();
+    InMemoryBlockStore store = new InMemoryBlockStore(10);
+    byte[] hashA = Fixtures.hash32(0xD);
+    byte[] hashB = Fixtures.hash32(0xE);
+    byte[] hashC = Fixtures.hash32(0xF);
+
+    try (AutoCloseable ignored = BeanIndexMain.subscribeTipBlockRollback(bus, store)) {
+      store.put(20, hashA, new byte[] {0x0D});
+      store.put(21, hashB, new byte[] {0x0E});
+      store.put(22, hashC, new byte[] {0x0F});
+
+      bus.publish(new ChainEvent.RollBackward(new IndexPoint(201, hashB)));
+
+      assertArrayEquals(new byte[] {0x0E}, store.tipBlock().orElseThrow());
+      assertTrue(store.blockByHash(hashC).isEmpty());
+
+      store.put(22, hashC, new byte[] {0x0F});
+      bus.publish(new ChainEvent.RollBackwardToOrigin());
+
+      assertTrue(store.tipBlock().isEmpty());
+      assertEquals(0, store.size());
+    }
   }
 }

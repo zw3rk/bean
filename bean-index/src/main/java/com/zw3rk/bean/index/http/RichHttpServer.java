@@ -22,6 +22,7 @@ import com.zw3rk.bean.index.LedgerProjection;
 import com.zw3rk.bean.index.OutputRef;
 import com.zw3rk.bean.index.QueryIndex;
 import com.zw3rk.bean.index.cnt.Bech32;
+import com.zw3rk.bean.index.leios.LeiosIndex;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
@@ -51,6 +52,7 @@ public final class RichHttpServer implements AutoCloseable {
   private final MinswapV2PoolPairApi minswapV2PoolPairApi;
   private final DexApi dexApi;
   private final LedgerEntityApi ledgerApi; // nullable: Tier-2 pool/gov routes (LedgerProjection)
+  private final LeiosApi leiosApi; // nullable: optional Leios object store
   private QueryHttpTransport transport;
 
   public RichHttpServer(QueryIndex index) {
@@ -86,11 +88,23 @@ public final class RichHttpServer implements AutoCloseable {
       LedgerProjection ledger,
       int networkId,
       java.util.function.LongUnaryOperator epochToFirstSlot) {
+    this(index, handleIndex, dexApi, ledger, networkId, epochToFirstSlot, null);
+  }
+
+  public RichHttpServer(
+      QueryIndex index,
+      HandleIndex handleIndex,
+      DexApi dexApi,
+      LedgerProjection ledger,
+      int networkId,
+      java.util.function.LongUnaryOperator epochToFirstSlot,
+      LeiosIndex leiosIndex) {
     this.index = Objects.requireNonNull(index, "index");
     this.api = new EntityApi(index, handleIndex, null, networkId, epochToFirstSlot);
     this.minswapV2PoolPairApi = new MinswapV2PoolPairApi(index);
     this.dexApi = dexApi;
     this.ledgerApi = ledger == null ? null : new LedgerEntityApi(ledger);
+    this.leiosApi = leiosIndex == null ? null : new LeiosApi(leiosIndex);
   }
 
   /** Start on {@code port} (0 = ephemeral) on the default (Helidon) transport; returns the port. */
@@ -249,6 +263,10 @@ public final class RichHttpServer implements AutoCloseable {
     } else if (path.startsWith("/gov/pool-votes/")) {
       return respondOrNotFound(
           requireLedger().poolVotes(poolIdBytes(segment(path, "/gov/pool-votes/"))), "pool");
+    } else if ("/leios".equals(path)
+        || "/leios/status".equals(path)
+        || path.startsWith("/leios/")) {
+      return routeLeios(req, path);
     } else {
       return HttpReply.json(404, Json.obj().str("error", "not found").build());
     }
@@ -279,6 +297,53 @@ public final class RichHttpServer implements AutoCloseable {
       return respondOrNotFound(requireLedger().poolUpdates(id), "pool");
     } else {
       return respondOrNotFound(requireLedger().pool(poolIdBytes(rest)), "pool");
+    }
+  }
+
+  private HttpReply routeLeios(HttpReq req, String path) {
+    if (leiosApi == null) {
+      return HttpReply.json(404, Json.obj().str("error", "leios API is not enabled").build());
+    }
+    if ("/leios/status".equals(path)) {
+      return HttpReply.json(200, leiosApi.status());
+    } else if ("/leios/ebs".equals(path)) {
+      Optional<Long> slot = nonNegativeLongQuery(req, "slot");
+      if (slot.isPresent()) {
+        return HttpReply.json(200, leiosApi.endorserBlocksAtSlot(slot.get()));
+      }
+      SlotRange range = leiosRange(req);
+      return HttpReply.json(200, leiosApi.endorserBlocksInRange(range.from(), range.to()));
+    } else if (path.startsWith("/leios/eb/")) {
+      return routeLeiosEb(segment(path, "/leios/eb/"));
+    } else if ("/leios/voters".equals(path)) {
+      SlotRange range = leiosRange(req);
+      return HttpReply.json(200, leiosApi.voterParticipation(range.from(), range.to()));
+    } else if ("/leios/rb-certs".equals(path)) {
+      SlotRange range = leiosRange(req);
+      return HttpReply.json(200, leiosApi.onchainCerts(range.from(), range.to()));
+    } else {
+      return HttpReply.json(404, Json.obj().str("error", "leios route not found").build());
+    }
+  }
+
+  private SlotRange leiosRange(HttpReq req) {
+    long from = nonNegativeLongQuery(req, "from", 0);
+    long to = nonNegativeLongQuery(req, "to", leiosApi.highWaterSlot());
+    if (from > to) {
+      throw new IllegalArgumentException("from must be <= to");
+    }
+    return new SlotRange(from, to);
+  }
+
+  private HttpReply routeLeiosEb(String rest) {
+    if (rest.endsWith("/votes")) {
+      byte[] ebHash = HEX.parseHex(rest.substring(0, rest.length() - "/votes".length()));
+      return HttpReply.json(200, leiosApi.votes(ebHash));
+    } else if (rest.endsWith("/tx-refs")) {
+      byte[] ebHash = HEX.parseHex(rest.substring(0, rest.length() - "/tx-refs".length()));
+      return respondOrNotFound(leiosApi.ebTxRefs(ebHash), "endorser block tx refs");
+    } else {
+      return respondOrNotFound(leiosApi.endorserBlock(HEX.parseHex(rest)), "endorser block");
     }
   }
 
@@ -388,9 +453,23 @@ public final class RichHttpServer implements AutoCloseable {
     return req.q(name).filter(v -> !v.isEmpty());
   }
 
+  private static long nonNegativeLongQuery(HttpReq req, String name, long defaultValue) {
+    return nonNegativeLongQuery(req, name).orElse(defaultValue);
+  }
+
+  private static Optional<Long> nonNegativeLongQuery(HttpReq req, String name) {
+    Optional<Long> value = longQuery(req, name);
+    if (value.isPresent() && value.orElseThrow() < 0) {
+      throw new IllegalArgumentException(name + " must be >= 0");
+    }
+    return value;
+  }
+
   private static HttpReply respondOrNotFound(Optional<String> body, String kind) {
     return body.isPresent()
         ? HttpReply.json(200, body.get())
         : HttpReply.json(404, Json.obj().str("error", kind + " not found").build());
   }
+
+  private record SlotRange(long from, long to) {}
 }

@@ -32,6 +32,7 @@ import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.era.Era;
+import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
@@ -53,7 +54,9 @@ import java.util.Optional;
  *       segments feed {@link ConwayBlockBody#decode(List, boolean)} with {@code preConway=true}
  *       (the lenient value domain). Shelley/Allegra/Mary carry three segments, Alonzo/Babbage four.
  *   <li><b>Conway</b> — the existing strict path via {@link BlockView#bodySegments()}.
- *   <li><b>Dijkstra / unknown</b> — empty (skipped); Dijkstra codecs are pending the CDDL freeze.
+ *   <li><b>Dijkstra</b> — guarded staged path for Praos-shaped ranking blocks: first four body
+ *       segments decode like Conway, trailing cert segments remain opaque.
+ *   <li><b>Unknown</b> — empty (skipped).
  * </ul>
  *
  * <p>{@link BlockView} resolves the era from its wire tag for <em>every</em> era, but only yields
@@ -74,13 +77,12 @@ public final class MultiEraBlockDecoder {
    * header envelope by the caller, not from here.
    */
   public static Optional<List<BlockTransaction>> transactions(byte[] blockBytes) {
-    BlockView view = BlockView.decode(blockBytes);
     // Dispatch on the raw cardanoBlock arm, not the Era registry: Byron is arm 0 (EBB) AND arm 1
     // (main block) — the main-block arm 1 is not a registry blockArm — so `era()` returns empty for
     // it. Byron blocks pass through verbatim (ByronTx reads the whole [arm, block]);
     // Shelley→Babbage
     // are arms 2-6 (preConway), Conway is arm 7, Dijkstra arm 8 (skipped, codecs pending).
-    int arm = view.eraIndex();
+    int arm = blockArm(blockBytes);
     if (arm == 0) {
       // Byron EBB (epoch boundary block): carries no transactions and shares its slot with the
       // first
@@ -94,12 +96,20 @@ public final class MultiEraBlockDecoder {
       return Optional.of(byronTransactions(blockBytes));
     }
     if (arm == Era.CONWAY.blockArm()) { // 7
+      BlockView view = BlockView.decode(blockBytes);
       return Optional.of(ConwayBlockBody.decode(view.bodySegments()).transactions());
+    }
+    if (arm == Era.DIJKSTRA.blockArm()) { // 8
+      try {
+        return CardanoBlockDecode.dijkstraTransactions(BlockView.decode(blockBytes));
+      } catch (RuntimeException badDijkstra) {
+        return Optional.empty();
+      }
     }
     if (arm < Era.CONWAY.blockArm()) { // 2-6 — Shelley/Allegra/Mary/Alonzo/Babbage
       return Optional.of(ConwayBlockBody.decode(segwitSegments(blockBytes), true).transactions());
     }
-    return Optional.empty(); // Dijkstra (arm 8, codecs pending the CDDL freeze) or unknown
+    return Optional.empty(); // unknown future era
   }
 
   /**
@@ -110,17 +120,41 @@ public final class MultiEraBlockDecoder {
    * lode/plan/from-genesis-accounting-and-checkpoint.md).
    */
   public static ImmutableDbBackfill.BlockDecoder allEras() {
+    // Compose both features: origin's era routing (Conway/Dijkstra via CardanoBlockDecode, incl. the
+    // staged Leios ranking block) yields the transactions + rbLeios; then attach the block-producer
+    // pool id (the ledger-accounting reward-calc input) that the all-era backfill must still capture
+    // — the all-era path previously dropped the header, so from-genesis reward tallies were empty
+    // (W1b of lode/plan/from-genesis-accounting-and-checkpoint.md).
     return sb ->
-        transactions(sb.body())
+        block(sb)
             .map(
-                txs ->
+                b ->
                     new IngestBlock(
-                        new IndexPoint(sb.slotNo(), sb.hash()),
-                        sb.blockNo(),
-                        txs,
-                        IngestBlock.UNKNOWN_PROTO,
-                        IngestBlock.UNKNOWN_PROTO,
-                        issuerPoolId(sb.body())));
+                        b.point(),
+                        b.blockNo(),
+                        b.transactions(),
+                        b.protoMajor(),
+                        b.protoMinor(),
+                        issuerPoolId(sb.body()),
+                        b.rbLeios()));
+  }
+
+  public static Optional<IngestBlock> block(StoredBlock sb) {
+    int arm = blockArm(sb.body());
+    IndexPoint point = new IndexPoint(sb.slotNo(), sb.hash());
+    if (arm == Era.CONWAY.blockArm() || arm == Era.DIJKSTRA.blockArm()) {
+      return CardanoBlockDecode.decode(sb.body(), point, sb.blockNo());
+    }
+    return transactions(sb.body()).map(txs -> new IngestBlock(point, sb.blockNo(), txs));
+  }
+
+  static int blockArm(byte[] blockBytes) {
+    CborReader r = new CborReader(MemorySegment.ofArray(blockBytes));
+    if (r.peekMajorType() == 6) {
+      r = new CborReader(r.readCborInCbor());
+    }
+    r.readArrayHeader();
+    return (int) r.readUInt();
   }
 
   /**

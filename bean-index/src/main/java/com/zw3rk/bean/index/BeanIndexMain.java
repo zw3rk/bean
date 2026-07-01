@@ -33,7 +33,6 @@ import com.zw3rk.bean.index.backend.ProjectionBundleStore;
 import com.zw3rk.bean.index.backend.ProjectionSeed;
 import com.zw3rk.bean.index.backend.ProjectionSnapshot;
 import com.zw3rk.bean.index.backend.RocksDbBackendFactory;
-import com.zw3rk.bean.index.backend.RocksDbProjectionCheckpointer;
 import com.zw3rk.bean.index.backend.SnapshotBackendFactory;
 import com.zw3rk.bean.index.dex.DexPoolTracker;
 import com.zw3rk.bean.index.dex.DexRegistry;
@@ -53,6 +52,12 @@ import com.zw3rk.bean.index.ingest.ImmutableDbBackfill;
 import com.zw3rk.bean.index.ingest.IndexIngestor;
 import com.zw3rk.bean.index.ingest.MultiEraBlockDecoder;
 import com.zw3rk.bean.index.ingest.N2nBlockSource;
+import com.zw3rk.bean.index.leios.InMemoryLeiosIndex;
+import com.zw3rk.bean.index.leios.LeiosChainProjector;
+import com.zw3rk.bean.index.leios.LeiosEbFollower;
+import com.zw3rk.bean.index.leios.LeiosFollower;
+import com.zw3rk.bean.index.leios.LeiosIndex;
+import com.zw3rk.bean.index.leios.RocksDbLeiosIndex;
 import com.zw3rk.bean.index.node.N2cClient;
 import com.zw3rk.bean.index.node.TxSubmitter;
 import com.zw3rk.bean.index.utxorpc.UtxoRpcServer;
@@ -117,7 +122,8 @@ public final class BeanIndexMain {
     BackendFactory backendFactory = backendFactory(opts.get("--backend"));
     ChainEventBus archiveBus = new ChainEventBus();
     long backendOpenStarted = System.nanoTime();
-    try (IndexBackend backend = backendFactory.open(opts)) {
+    try (IndexBackend backend = backendFactory.open(opts);
+        RuntimeLeios leios = assembleRuntimeLeios(opts, archiveBus)) {
       System.out.printf(
           Locale.ROOT,
           "[bean-index] backend open complete in %.1fms%n",
@@ -133,6 +139,7 @@ public final class BeanIndexMain {
           Locale.ROOT,
           "[bean-index] runtime projection assembly complete in %.1fms%n",
           elapsedMillis(projectionAssemblyStarted));
+      System.out.println("[bean-index] " + leios.describe());
 
       ImmutableDb db = null;
       BlockStore blockStore = backend.blockStore();
@@ -170,8 +177,10 @@ public final class BeanIndexMain {
       }
 
       InMemoryBlockStore tipBlocks = null;
+      AutoCloseable tipBlockRollbackSubscription = null;
       if (opts.get("--relay-host") != null) {
         tipBlocks = new InMemoryBlockStore(10_000);
+        tipBlockRollbackSubscription = subscribeTipBlockRollback(archiveBus, tipBlocks);
         blockStore =
             blockStore == null ? tipBlocks : new CompositeBlockStore(blockStore, tipBlocks);
       }
@@ -201,28 +210,30 @@ public final class BeanIndexMain {
               projections.optimalPoolCount(),
               projections.accountingHistory(),
               projections.governanceTracker(),
-              projections.withdrawalTracker());
+              projections.withdrawalTracker(),
+              leios.index());
       System.out.printf(
           Locale.ROOT,
           "[bean-index] API serving ready in %.1fms; startup total %.1fms%n",
           elapsedMillis(serverStarted),
           elapsedMillis(startupStarted));
+      leios.startFollower();
 
       Thread follow = liveFollow(opts, ingestor, tipBlocks);
-      // Part B: while live-following on RocksDB, re-persist the projection bundle on a bounded
-      // cadence so its tip tracks the continuously-persisted index tip — keeping the reopen
-      // reconcile's cheap in-window roll-back the norm instead of a full re-fold.
-      RocksDbProjectionCheckpointer projectionCheckpointer =
-          startProjectionCheckpointer(opts, ingestor, index, network, projections, follow);
       ImmutableDb dbToClose = db;
+      AutoCloseable tipBlockRollbackSubscriptionToClose = tipBlockRollbackSubscription;
       Runtime.getRuntime()
           .addShutdownHook(
               new Thread(
                   () -> {
-                    if (projectionCheckpointer != null) {
-                      projectionCheckpointer.close();
-                    }
                     stopIngest(follow, ingestor);
+                    if (tipBlockRollbackSubscriptionToClose != null) {
+                      try {
+                        tipBlockRollbackSubscriptionToClose.close();
+                      } catch (Exception ignored) {
+                        // shutting down
+                      }
+                    }
                     servers.close();
                     try {
                       persistRuntimeProjections(opts, index, network, projections);
@@ -230,6 +241,11 @@ public final class BeanIndexMain {
                       System.err.println(
                           "[bean-index] WARNING: failed to persist projection bundle: "
                               + e.getMessage());
+                    }
+                    try {
+                      leios.close();
+                    } catch (Exception ignored) {
+                      // shutting down
                     }
                     if (dbToClose != null) {
                       try {
@@ -365,6 +381,183 @@ public final class BeanIndexMain {
     void enableAnchorArchive() {
       anchorArchive.enable();
     }
+  }
+
+  record RuntimeLeios(
+      LeiosIndex index,
+      String storeBackend,
+      Path storeDir,
+      long retentionSlots,
+      String relayHost,
+      int relayPort,
+      long relayMagic,
+      LeiosFollower follower,
+      AutoCloseable chainProjection,
+      AtomicBoolean closed)
+      implements AutoCloseable {
+
+    RuntimeLeios(
+        LeiosIndex index,
+        String storeBackend,
+        Path storeDir,
+        long retentionSlots,
+        String relayHost,
+        int relayPort,
+        long relayMagic,
+        LeiosFollower follower,
+        AutoCloseable chainProjection) {
+      this(
+          index,
+          storeBackend,
+          storeDir,
+          retentionSlots,
+          relayHost,
+          relayPort,
+          relayMagic,
+          follower,
+          chainProjection,
+          new AtomicBoolean());
+    }
+
+    static RuntimeLeios disabled() {
+      return new RuntimeLeios(null, "disabled", null, 0, null, 0, 0, null, null);
+    }
+
+    boolean enabled() {
+      return index != null;
+    }
+
+    boolean followerConfigured() {
+      return follower != null;
+    }
+
+    String describe() {
+      if (!enabled()) {
+        return "Leios disabled (set --leios to enable APIs/store)";
+      }
+      String store =
+          storeDir == null ? storeBackend : storeBackend + " dir=" + storeDir.toAbsolutePath();
+      String follower =
+          followerConfigured()
+              ? "configured "
+                  + relayHost
+                  + ":"
+                  + relayPort
+                  + " magic="
+                  + relayMagic
+              : "off";
+      return "Leios enabled; store="
+          + store
+          + "; retentionSlots="
+          + retentionSlots
+          + "; follower="
+          + follower
+          + "; APIs=on";
+    }
+
+    void startFollower() {
+      if (follower != null) {
+        follower.start();
+        System.out.println(
+            "[bean-index] Leios follower started "
+                + relayHost
+                + ":"
+                + relayPort
+                + " (magic "
+                + relayMagic
+                + ")");
+      }
+    }
+
+    @Override
+    public void close() throws Exception {
+      if (!closed.compareAndSet(false, true)) {
+        return;
+      }
+      if (follower != null) {
+        follower.close();
+      }
+      if (chainProjection != null) {
+        chainProjection.close();
+      }
+      if (index != null) {
+        index.close();
+      }
+    }
+  }
+
+  static RuntimeLeios assembleRuntimeLeios(Map<String, String> opts) throws IOException {
+    return assembleRuntimeLeios(opts, null);
+  }
+
+  static RuntimeLeios assembleRuntimeLeios(Map<String, String> opts, ChainEventBus archiveBus)
+      throws IOException {
+    if (!opts.containsKey("--leios")) {
+      return RuntimeLeios.disabled();
+    }
+    long retentionSlots = longOption(opts, "--leios-retention-slots", 0);
+    if (retentionSlots < 0) {
+      throw new IllegalArgumentException(
+          "--leios-retention-slots must be non-negative: " + retentionSlots);
+    }
+    String relayHost = opts.get("--leios-relay-host");
+    int relayPort = port(opts, "--leios-relay-port", 3001);
+    long relayMagic = longOption(opts, "--leios-relay-magic", 2);
+    String store = opts.getOrDefault("--leios-store", "rocksdb");
+    LeiosIndex index;
+    Path storeDir;
+    String storeBackend;
+    LeiosEbFollower follower;
+    return switch (store) {
+      case "memory" -> {
+        index = new InMemoryLeiosIndex();
+        storeDir = null;
+        storeBackend = "memory";
+        follower =
+            relayHost == null
+                ? null
+                : new LeiosEbFollower(index, relayHost, relayPort, relayMagic, retentionSlots);
+        yield new RuntimeLeios(
+            index,
+            storeBackend,
+            storeDir,
+            retentionSlots,
+            relayHost,
+            relayPort,
+            relayMagic,
+            follower,
+            subscribeLeiosProjection(archiveBus, index));
+      }
+      case "rocksdb" -> {
+        String dir = opts.get("--leios-dir");
+        if (dir == null || dir.isBlank()) {
+          throw new IllegalArgumentException("--leios-store=rocksdb requires --leios-dir=<dir>");
+        }
+        storeDir = Path.of(dir);
+        index = RocksDbLeiosIndex.open(storeDir);
+        storeBackend = "rocksdb(schema=" + RocksDbLeiosIndex.SCHEMA_VERSION + ")";
+        follower =
+            relayHost == null
+                ? null
+                : new LeiosEbFollower(index, relayHost, relayPort, relayMagic, retentionSlots);
+        yield new RuntimeLeios(
+            index,
+            storeBackend,
+            storeDir,
+            retentionSlots,
+            relayHost,
+            relayPort,
+            relayMagic,
+            follower,
+            subscribeLeiosProjection(archiveBus, index));
+      }
+      default -> throw new IllegalArgumentException("unsupported --leios-store=" + store);
+    };
+  }
+
+  private static AutoCloseable subscribeLeiosProjection(
+      ChainEventBus archiveBus, LeiosIndex index) {
+    return archiveBus == null ? null : LeiosChainProjector.subscribe(archiveBus, index);
   }
 
   public static RuntimeProjections assembleRuntimeProjections(
@@ -1170,71 +1363,6 @@ public final class BeanIndexMain {
             + checkpoint.tip());
   }
 
-  /** Default cadence (seconds) for the periodic RocksDB projection checkpoint (Part B). */
-  static final long DEFAULT_PROJECTION_PERSIST_SECONDS = 300L;
-
-  /**
-   * Cadence (seconds) for the periodic RocksDB projection checkpoint. Configurable via {@code
-   * --rocksdb-projection-persist-seconds}; {@code 0} (or negative) disables it. A coarse default
-   * (5&nbsp;min) keeps the checkpointed bundle within a handful of blocks of the index tip — far
-   * inside the ~2160-block rollback window — while adding negligible overhead.
-   */
-  static long projectionPersistSeconds(Map<String, String> opts) {
-    String raw = opts.get("--rocksdb-projection-persist-seconds");
-    if (raw == null || raw.isBlank()) {
-      return DEFAULT_PROJECTION_PERSIST_SECONDS;
-    }
-    return Long.parseLong(raw.trim());
-  }
-
-  /**
-   * Start the periodic projection checkpointer (Part B) when live-following on RocksDB, or return
-   * {@code null} otherwise. Each tick captures a consistent {@code (tip, bundle)} pair under the
-   * ingest monitor (so the tips agree by construction) and writes it off the hot path through the
-   * existing {@link RocksDbBackendFactory#writeProjectionBundle} path.
-   */
-  private static RocksDbProjectionCheckpointer startProjectionCheckpointer(
-      Map<String, String> opts,
-      IndexIngestor ingestor,
-      LiveIndex index,
-      String network,
-      RuntimeProjections projections,
-      Thread follow) {
-    // Only the RocksDB backend has this crash-loop failure mode, and the gap only grows while
-    // live-following (backfill-only runs persist at completion + shutdown).
-    if (!"rocksdb".equals(opts.get("--backend")) || follow == null) {
-      return null;
-    }
-    long seconds = projectionPersistSeconds(opts);
-    if (seconds <= 0) {
-      return null;
-    }
-    String dir = opts.get("--rocksdb-dir");
-    if (dir == null) {
-      return null;
-    }
-    String immutableDb = opts.get("--immutabledb");
-    RocksDbProjectionCheckpointer checkpointer =
-        new RocksDbProjectionCheckpointer(
-            seconds,
-            () ->
-                ingestor.computeExclusively(
-                    () ->
-                        index
-                            .tip()
-                            .map(
-                                tip ->
-                                    new RocksDbProjectionCheckpointer.Checkpoint(
-                                        tip, projections.snapshotBundle()))),
-            checkpoint ->
-                RocksDbBackendFactory.writeProjectionBundle(
-                    Path.of(dir), network, immutableDb, checkpoint.tip(), checkpoint.bundle()));
-    checkpointer.start();
-    System.out.println(
-        "[bean-index] periodic RocksDB projection checkpoint enabled (every " + seconds + "s)");
-    return checkpointer;
-  }
-
   private static void stopIngest(Thread follow, IndexIngestor ingestor) {
     if (follow == null) {
       ingestor.stopAndDrain();
@@ -1263,6 +1391,18 @@ public final class BeanIndexMain {
             case ChainEvent.RollForward f -> handleIndex.apply(f.block());
             case ChainEvent.RollBackward b -> handleIndex.rollbackTo(b.target());
             case ChainEvent.RollBackwardToOrigin ignored -> handleIndex.rollbackToOrigin();
+          }
+        });
+  }
+
+  static AutoCloseable subscribeTipBlockRollback(
+      ChainEventBus bus, InMemoryBlockStore tipBlocks) {
+    return bus.subscribe(
+        event -> {
+          switch (event) {
+            case ChainEvent.RollForward ignored -> {}
+            case ChainEvent.RollBackward b -> tipBlocks.rollbackToPoint(b.target());
+            case ChainEvent.RollBackwardToOrigin ignored -> tipBlocks.rollbackToOrigin();
           }
         });
   }
@@ -1692,8 +1832,8 @@ public final class BeanIndexMain {
     }
 
     /**
-     * Fullest form: also with the {@link WithdrawalTracker} that backs a reward account's
-     * cumulative {@code rewardsWithdrawn} on the cardanoscan surface.
+     * As above, with the {@link WithdrawalTracker} that backs a reward account's cumulative
+     * {@code rewardsWithdrawn} on the cardanoscan surface. Delegates with no Leios object store.
      */
     public static Servers start(
         QueryIndex index,
@@ -1711,14 +1851,59 @@ public final class BeanIndexMain {
         GovernanceStateTracker governanceTracker,
         WithdrawalTracker withdrawalTracker)
         throws IOException {
+      return start(
+          index,
+          blockStore,
+          submitter,
+          ports,
+          handleIndex,
+          ledgerProjection,
+          dexApi,
+          networkId,
+          epochToFirstSlot,
+          accounting,
+          optimalPoolCount,
+          accountingHistory,
+          governanceTracker,
+          withdrawalTracker,
+          null);
+    }
+
+    /**
+     * Fullest form: also with the optional Leios object-store APIs (staged Leios indexer
+     * readiness) that back the Rich/Ogmios {@code /leios/*} surface.
+     */
+    public static Servers start(
+        QueryIndex index,
+        BlockStore blockStore,
+        TxSubmitter submitter,
+        Ports ports,
+        HandleIndex handleIndex,
+        LedgerProjection ledgerProjection,
+        DexApi dexApi,
+        int networkId,
+        java.util.function.LongUnaryOperator epochToFirstSlot,
+        LedgerAccountingProjection accounting,
+        long optimalPoolCount,
+        LedgerAccountingHistory accountingHistory,
+        GovernanceStateTracker governanceTracker,
+        WithdrawalTracker withdrawalTracker,
+        LeiosIndex leiosIndex)
+        throws IOException {
       KupoHttpServer kupo = new KupoHttpServer(index);
-      OgmiosServer ogmios = new OgmiosServer(index, ledgerProjection, submitter);
+      OgmiosServer ogmios = new OgmiosServer(index, ledgerProjection, submitter, leiosIndex);
       OgmiosWebSocketServer ogmiosWs =
-          new OgmiosWebSocketServer(index, ledgerProjection, submitter, blockStore);
+          new OgmiosWebSocketServer(index, ledgerProjection, submitter, blockStore, leiosIndex);
       UtxoRpcServer utxorpc = new UtxoRpcServer(index, blockStore);
       RichHttpServer rich =
           new RichHttpServer(
-              index, handleIndex, dexApi, ledgerProjection, networkId, epochToFirstSlot);
+              index,
+              handleIndex,
+              dexApi,
+              ledgerProjection,
+              networkId,
+              epochToFirstSlot,
+              leiosIndex);
       // The cardanoscan.io-compatible surface (kalxas.com / kalxas.rest) — shares the same index /
       // block store / ledger + accounting projections; emits cardanoscan's JSON shapes. The
       // governance tracker backs the DRep voting-power field.
@@ -1848,6 +2033,11 @@ public final class BeanIndexMain {
   private static int port(Map<String, String> opts, String key, int dflt) {
     String v = opts.get(key);
     return v == null || v.isEmpty() ? dflt : Integer.parseInt(v);
+  }
+
+  private static long longOption(Map<String, String> opts, String key, long dflt) {
+    String v = opts.get(key);
+    return v == null || v.isEmpty() ? dflt : Long.parseLong(v);
   }
 
   /** Address network id for the compact ada-only snapshot addresses: 1 for mainnet, else 0. */

@@ -19,16 +19,21 @@ package com.zw3rk.bean.index;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.index.leios.InMemoryLeiosIndex;
+import com.zw3rk.bean.index.leios.LeiosEb;
+import com.zw3rk.bean.index.leios.RocksDbLeiosIndex;
 import com.zw3rk.bean.index.node.ConwayGenTx;
 import com.zw3rk.bean.index.node.TxSubmitter;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 /**
  * The runner glue wires all surfaces + the submitter (ADR-0011 — turn-key live runner) (rules 4/8).
@@ -109,6 +114,70 @@ final class BeanIndexRunnerTest {
       assertTrue(submit.contains(java.util.HexFormat.of().formatHex(ConwayGenTx.txId(tx))), submit);
       assertArrayEquals(
           ConwayGenTx.wrap(tx), submitted.get(), "the era-wrapped GenTx reached the submitter");
+    }
+  }
+
+  @Test
+  void wiresLeiosIntoOgmiosAndRichSurfaces() throws Exception {
+    byte[] ebHash = new byte[32];
+    java.util.Arrays.fill(ebHash, (byte) 0x44);
+    InMemoryLeiosIndex leios = new InMemoryLeiosIndex();
+    leios.putEb(new LeiosEb(ebHash, 10, 9, 0, 0, new byte[0]));
+
+    try (BeanIndexMain.Servers servers =
+        BeanIndexMain.Servers.start(
+            index(),
+            null,
+            null,
+            new BeanIndexMain.Ports(0, 0, 0, 0, 0),
+            null,
+            null,
+            null,
+            1,
+            null,
+            leios)) {
+      String ebHex = java.util.HexFormat.of().formatHex(ebHash);
+      String rich = get("http://127.0.0.1:" + servers.richPort() + "/leios/ebs?slot=10");
+      assertTrue(rich.contains("\"hash\":\"" + ebHex + "\""), rich);
+
+      String ogmios =
+          post(
+              "http://127.0.0.1:" + servers.ogmiosPort() + "/",
+              "{\"jsonrpc\":\"2.0\",\"method\":\"queryLeios/endorserBlocks\",\"params\":{\"slot\":10},\"id\":1}");
+      assertTrue(ogmios.contains("\"hash\":\"" + ebHex + "\""), ogmios);
+    }
+  }
+
+  @Test
+  void wiresRocksDbLeiosIntoOgmiosAndRichSurfaces(@TempDir Path dir) throws Exception {
+    byte[] ebHash = new byte[32];
+    java.util.Arrays.fill(ebHash, (byte) 0x45);
+
+    try (RocksDbLeiosIndex leios = RocksDbLeiosIndex.open(dir)) {
+      leios.putEb(new LeiosEb(ebHash, 20, 19, 0, 0, new byte[0]));
+
+      try (BeanIndexMain.Servers servers =
+          BeanIndexMain.Servers.start(
+              index(),
+              null,
+              null,
+              new BeanIndexMain.Ports(0, 0, 0, 0, 0),
+              null,
+              null,
+              null,
+              1,
+              null,
+              leios)) {
+        String ebHex = java.util.HexFormat.of().formatHex(ebHash);
+        String rich = get("http://127.0.0.1:" + servers.richPort() + "/leios/ebs?slot=20");
+        assertTrue(rich.contains("\"hash\":\"" + ebHex + "\""), rich);
+
+        String ogmios =
+            post(
+                "http://127.0.0.1:" + servers.ogmiosPort() + "/",
+                "{\"jsonrpc\":\"2.0\",\"method\":\"queryLeios/endorserBlocks\",\"params\":{\"slot\":20},\"id\":1}");
+        assertTrue(ogmios.contains("\"hash\":\"" + ebHex + "\""), ogmios);
+      }
     }
   }
 }

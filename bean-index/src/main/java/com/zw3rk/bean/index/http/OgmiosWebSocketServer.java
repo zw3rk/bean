@@ -19,6 +19,7 @@ package com.zw3rk.bean.index.http;
 import com.zw3rk.bean.index.BlockStore;
 import com.zw3rk.bean.index.LedgerProjection;
 import com.zw3rk.bean.index.QueryIndex;
+import com.zw3rk.bean.index.leios.LeiosIndex;
 import com.zw3rk.bean.index.node.TxSubmitter;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -75,7 +76,16 @@ public final class OgmiosWebSocketServer implements AutoCloseable {
 
   public OgmiosWebSocketServer(
       QueryIndex index, LedgerProjection projection, TxSubmitter submitter, BlockStore blockStore) {
-    this.rpc = new OgmiosRpc(index, projection, submitter);
+    this(index, projection, submitter, blockStore, null);
+  }
+
+  public OgmiosWebSocketServer(
+      QueryIndex index,
+      LedgerProjection projection,
+      TxSubmitter submitter,
+      BlockStore blockStore,
+      LeiosIndex leiosIndex) {
+    this.rpc = new OgmiosRpc(index, projection, submitter, leiosIndex);
     this.blockStore = blockStore;
   }
 

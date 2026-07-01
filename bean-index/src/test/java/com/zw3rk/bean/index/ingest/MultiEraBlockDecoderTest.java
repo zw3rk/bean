@@ -16,18 +16,23 @@
  */
 package com.zw3rk.bean.index.ingest;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.List;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -100,15 +105,51 @@ final class MultiEraBlockDecoderTest {
   }
 
   @Test
-  void skipsDijkstraBlockCleanly() {
-    // Dijkstra (cardanoBlock arm 8) codecs await the ledger CDDL freeze. Until then the indexer
-    // must SURVIVE the boundary by skipping such blocks (empty), never crash — the "follow tier"
-    // behaviour. BlockView resolves the era tag but yields no segments; transactions() returns
-    // empty.
+  void skipsMalformedMinimalDijkstraBlockCleanly() {
+    // A malformed/minimal Dijkstra arm must skip cleanly instead of crashing the from-genesis fold.
+    // Valid staged Dijkstra ranking blocks are covered by allErasAcceptsValidDijkstraRankingBlock.
     byte[] dijkstraBlock = new byte[] {(byte) 0x82, 0x08, (byte) 0x80}; // [8, []]
     assertTrue(
         MultiEraBlockDecoder.transactions(dijkstraBlock).isEmpty(),
-        "a Dijkstra (arm 8) block is skipped, not decoded, pre-freeze");
+        "a malformed Dijkstra (arm 8) block is skipped, not decoded");
+  }
+
+  @Test
+  void allErasAcceptsValidDijkstraRankingBlock() {
+    byte[] leiosCert = DijkstraIngestTest.cborUInt(5);
+    byte[] block =
+        DijkstraIngestTest.dijkstraBlock(
+            DijkstraIngestTest.canonicalSegments(
+                leiosCert, new CborWriter().writeNull().toByteArray()),
+            Optional.empty());
+    BlockView view = BlockView.decode(block);
+    StoredBlock stored =
+        new StoredBlock(
+            500, view.header().slot(), view.headerHash(), view.header().rawHeader(), block);
+
+    IngestBlock decoded = MultiEraBlockDecoder.allEras().decode(stored).orElseThrow();
+
+    assertEquals(view.header().slot(), decoded.point().slot());
+    assertArrayEquals(view.headerHash(), decoded.point().hash());
+    assertTrue(decoded.transactions().isEmpty());
+    assertArrayEquals(leiosCert, decoded.rbLeios().orElseThrow().leiosCertRaw().orElseThrow());
+  }
+
+  @Test
+  void allErasSkipsDijkstraBodyHashMismatch() {
+    byte[] wrongHash = new byte[32];
+    java.util.Arrays.fill(wrongHash, (byte) 0x7f);
+    byte[] block =
+        DijkstraIngestTest.dijkstraBlock(
+            DijkstraIngestTest.canonicalSegments(
+                DijkstraIngestTest.cborUInt(5), new CborWriter().writeNull().toByteArray()),
+            Optional.of(wrongHash));
+    BlockView view = BlockView.decode(block);
+    StoredBlock stored =
+        new StoredBlock(
+            501, view.header().slot(), view.headerHash(), view.header().rawHeader(), block);
+
+    assertTrue(MultiEraBlockDecoder.allEras().decode(stored).isEmpty());
   }
 
   @Test

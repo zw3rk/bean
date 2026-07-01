@@ -19,7 +19,6 @@ package com.zw3rk.bean.index.ingest;
 import com.zw3rk.bean.index.InMemoryBlockStore;
 import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.IngestBlock;
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.protocols.Point;
@@ -146,14 +145,14 @@ public final class N2nBlockSource implements ChainSyncFollower.BlockSource {
     }
   }
 
-  /** Block-fetch + decode a rolled-forward Conway block and emit it; false if not Conway. */
+  /** Block-fetch + decode a rolled-forward Conway/Dijkstra ranking block and emit it. */
   private boolean emitRollForward(
       ChainSyncMessage.RollForward rollForward,
       BlockFetchClient blockFetch,
       Consumer<ChainEvent> sink) {
     BlockHeader header = BlockHeader.decode(rollForward.header());
-    if (!header.isConway()) {
-      return false; // bean-index is Conway-only; skip pre-Conway/unknown eras
+    if (!header.isPraosRankingBlock()) {
+      return false; // skip pre-Conway/unknown eras
     }
     Point point = Point.at(header.slot(), header.headerHash());
     List<byte[]> bodies = blockFetch.fetchRange(point, point);
@@ -161,7 +160,10 @@ public final class N2nBlockSource implements ChainSyncFollower.BlockSource {
       return false;
     }
     BlockView view = BlockView.decode(bodies.get(0));
-    if (!view.isConway()) {
+    Optional<com.zw3rk.bean.index.IngestBlock> decoded =
+        CardanoBlockDecode.decode(
+            view, new IndexPoint(header.slot(), header.headerHash()), header.blockNo());
+    if (decoded.isEmpty()) {
       return false;
     }
     if (tipBlocks != null) {
@@ -169,22 +171,23 @@ public final class N2nBlockSource implements ChainSyncFollower.BlockSource {
       // blocks); a snapshot+follow deployment has no settled block store otherwise.
       tipBlocks.put(header.blockNo(), header.headerHash(), bodies.get(0));
     }
-    ConwayBlockBody body = ConwayBlockBody.decode(view.bodySegments());
-    // Capture the header protocol version (Koios epoch_block_protocols) AND the block issuer's pool
-    // id (Blake2b-224 of the cold vkey) on this live-follow path — the latter is the ledger-
-    // accounting reward-calc input (per-pool blocks produced). Without it a boundary crossed live
-    // or
-    // during the relay catch-up (AccountingRelayCatchup) would compute empty pool reward tallies.
-    // header.issuerVkeyHash() is the same pool id MultiEraBlockDecoder.issuerPoolId derives for a
-    // Conway block, so the settled-store fold and the relay fetch attribute blocks identically.
+    // origin's CardanoBlockDecode already decoded the body (Conway/Dijkstra) and captured the staged
+    // Leios ranking block; enrich it with the block issuer's pool id (Blake2b-224 of the cold vkey)
+    // from the header — the ledger-accounting reward-calc input (per-pool blocks produced). Without
+    // it a boundary crossed live or during the relay catch-up (AccountingRelayCatchup) would compute
+    // empty pool reward tallies. header.issuerVkeyHash() is the same pool id
+    // MultiEraBlockDecoder.issuerPoolId derives for a Conway block, so the settled-store fold and the
+    // relay fetch attribute blocks identically.
+    IngestBlock base = decoded.get();
     IngestBlock block =
         new IngestBlock(
-            new IndexPoint(header.slot(), header.headerHash()),
-            header.blockNo(),
-            body.transactions(),
-            (int) header.protocolMajor(),
-            (int) header.protocolMinor(),
-            header.issuerVkeyHash());
+            base.point(),
+            base.blockNo(),
+            base.transactions(),
+            base.protoMajor(),
+            base.protoMinor(),
+            header.issuerVkeyHash(),
+            base.rbLeios());
     sink.accept(new ChainEvent.RollForward(block));
     return true;
   }

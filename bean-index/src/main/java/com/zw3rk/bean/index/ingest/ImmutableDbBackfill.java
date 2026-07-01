@@ -18,8 +18,6 @@ package com.zw3rk.bean.index.ingest;
 
 import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.IngestBlock;
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
-import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.storage.ImmutableDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import java.util.Optional;
@@ -42,27 +40,34 @@ public final class ImmutableDbBackfill {
     Optional<IngestBlock> decode(StoredBlock block);
   }
 
-  /** The Conway decoder: era-tagged block bytes → header point + decoded body. */
+  /**
+   * The canonical Cardano decoder: Conway plus guarded Dijkstra ranking-block carriers; older eras
+   * remain the responsibility of {@link MultiEraBlockDecoder#allEras()}.
+   */
   public static BlockDecoder conway() {
-    return sb -> {
-      BlockView view = BlockView.decode(sb.body());
-      if (!view.isConway()) {
-        return Optional.empty(); // pre-Conway / unknown era: the index is Conway-only (CLAUDE.md)
-      }
-      ConwayBlockBody body = ConwayBlockBody.decode(view.bodySegments());
-      // Capture the header protocol version (Koios epoch_block_protocols) on the from-genesis path
-      // too
-      // — BlockView carries the decoded header, so historical blocks get a version like
-      // live-follow.
-      return Optional.of(
-          new IngestBlock(
-              new IndexPoint(sb.slotNo(), sb.hash()),
-              sb.blockNo(),
-              body.transactions(),
-              (int) view.header().protocolMajor(),
-              (int) view.header().protocolMinor(),
-              view.header().issuerVkeyHash())); // block producer's pool id — reward-calc input
-    };
+    return cardano();
+  }
+
+  /**
+   * The canonical Cardano decoder: Conway + guarded Dijkstra ranking-block carriers via {@link
+   * CardanoBlockDecode} (capturing the staged Leios ranking block), enriched with the block-producer
+   * pool id (the ledger-accounting reward-calc input) so the from-genesis backfill still tallies
+   * per-pool blocks-produced — the header carries it, so historical blocks get an issuer like the
+   * live-follow path.
+   */
+  public static BlockDecoder cardano() {
+    return sb ->
+        CardanoBlockDecode.decode(sb.body(), new IndexPoint(sb.slotNo(), sb.hash()), sb.blockNo())
+            .map(
+                b ->
+                    new IngestBlock(
+                        b.point(),
+                        b.blockNo(),
+                        b.transactions(),
+                        b.protoMajor(),
+                        b.protoMinor(),
+                        MultiEraBlockDecoder.issuerPoolId(sb.body()),
+                        b.rbLeios()));
   }
 
   /** Backfill every settled block with the default Conway decoder; returns the count applied. */

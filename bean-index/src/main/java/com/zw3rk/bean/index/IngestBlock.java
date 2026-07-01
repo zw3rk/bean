@@ -16,9 +16,11 @@
  */
 package com.zw3rk.bean.index;
 
+import com.zw3rk.bean.index.leios.RbLeios;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 
 /**
  * One block handed to the index for folding (ADR-0011, Tier&nbsp;0 ingest): its hash-bearing {@link
@@ -34,7 +36,8 @@ public record IngestBlock(
     List<ConwayBlockBody.BlockTransaction> transactions,
     int protoMajor,
     int protoMinor,
-    byte[] issuerPoolId) {
+    byte[] issuerPoolId,
+    Optional<RbLeios> rbLeios) {
 
   /**
    * Sentinel for "header protocol version not captured at this ingest site" (e.g. from-genesis).
@@ -47,18 +50,41 @@ public record IngestBlock(
     if (blockNo < 0) {
       throw new IllegalArgumentException("blockNo must be non-negative: " + blockNo);
     }
+    Objects.requireNonNull(rbLeios, "rbLeios");
     transactions = List.copyOf(transactions);
     issuerPoolId = issuerPoolId == null ? new byte[0] : issuerPoolId.clone();
   }
 
-  /** Convenience: with the header protocol version but no captured block issuer. */
+  /** Convenience: with the header protocol version but no captured block issuer or Leios RB. */
   public IngestBlock(
       IndexPoint point,
       long blockNo,
       List<ConwayBlockBody.BlockTransaction> transactions,
       int protoMajor,
       int protoMinor) {
-    this(point, blockNo, transactions, protoMajor, protoMinor, new byte[0]);
+    this(point, blockNo, transactions, protoMajor, protoMinor, new byte[0], Optional.empty());
+  }
+
+  /** Convenience: with a captured block issuer pool id (accounting reward-calc input). */
+  public IngestBlock(
+      IndexPoint point,
+      long blockNo,
+      List<ConwayBlockBody.BlockTransaction> transactions,
+      int protoMajor,
+      int protoMinor,
+      byte[] issuerPoolId) {
+    this(point, blockNo, transactions, protoMajor, protoMinor, issuerPoolId, Optional.empty());
+  }
+
+  /** Convenience: with a captured Leios ranking block (staged Leios indexer readiness). */
+  public IngestBlock(
+      IndexPoint point,
+      long blockNo,
+      List<ConwayBlockBody.BlockTransaction> transactions,
+      int protoMajor,
+      int protoMinor,
+      Optional<RbLeios> rbLeios) {
+    this(point, blockNo, transactions, protoMajor, protoMinor, new byte[0], rbLeios);
   }
 
   /** Convenience: transactions only, with no captured header protocol version (the common case). */

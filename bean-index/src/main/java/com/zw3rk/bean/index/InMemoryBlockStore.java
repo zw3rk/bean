@@ -21,6 +21,7 @@ import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.Map;
 import java.util.NavigableMap;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.TreeMap;
@@ -101,6 +102,18 @@ public final class InMemoryBlockStore implements BlockStore {
       byHash.remove(hex);
     }
     newer.clear();
+  }
+
+  /** Drop live-tip blocks newer than {@code target}, or clear all if the target is not retained. */
+  public synchronized void rollbackToPoint(IndexPoint target) {
+    Objects.requireNonNull(target, "target");
+    OptionalLong height = heightByHash(target.hash());
+    rollbackToHeight(height.orElse(-1));
+  }
+
+  /** Drop every retained live-tip block. */
+  public synchronized void rollbackToOrigin() {
+    rollbackToHeight(-1);
   }
 
   @Override

@@ -18,6 +18,7 @@ package com.zw3rk.bean.index.http;
 
 import com.zw3rk.bean.index.LedgerProjection;
 import com.zw3rk.bean.index.QueryIndex;
+import com.zw3rk.bean.index.leios.LeiosIndex;
 import com.zw3rk.bean.index.node.TxSubmitter;
 import java.nio.charset.StandardCharsets;
 
@@ -50,7 +51,12 @@ public final class OgmiosServer implements AutoCloseable {
    * With a {@link TxSubmitter} (e.g. an {@code N2cClient}) wired, {@code submitTransaction} works.
    */
   public OgmiosServer(QueryIndex index, LedgerProjection projection, TxSubmitter submitter) {
-    this.rpc = new OgmiosRpc(index, projection, submitter);
+    this(index, projection, submitter, null);
+  }
+
+  public OgmiosServer(
+      QueryIndex index, LedgerProjection projection, TxSubmitter submitter, LeiosIndex leiosIndex) {
+    this.rpc = new OgmiosRpc(index, projection, submitter, leiosIndex);
   }
 
   /** Start on {@code port} (0 = ephemeral) on the default (Helidon) transport; returns the port. */
