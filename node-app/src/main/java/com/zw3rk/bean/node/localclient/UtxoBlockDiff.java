@@ -97,8 +97,28 @@ public final class UtxoBlockDiff {
     for (ConwayBlockBody.BlockTransaction bt : rbBody.transactions()) {
       applyTx(bt, diff);
     }
-    // TODO(#129): fold the Endorser Block's transactions here — not yet implemented (failing test).
+    for (byte[] ebTxBody : endorserBlockTxBodies) {
+      applyEndorserTx(ebTxBody, diff);
+    }
     return diff;
+  }
+
+  /**
+   * Fold one Endorser-Block transaction (its raw Conway-shaped body) into {@code diff}: spend every
+   * input (a {@link UtxoLookup#TOMBSTONE}) and create every output (a {@link UtxoLookup.Present} of
+   * its verbatim raw bytes at index {@code 0..|outputs|-1}). An EB transaction is always valid —
+   * the EB carries no {@code is_valid} flag — so there is no collateral/invalid branch here (cf.
+   * {@link #applyTx}). Newest-wins, like the block fold. Package-visible for the diff test.
+   */
+  static void applyEndorserTx(byte[] txBody, Map<UtxoKey, UtxoLookup> diff) {
+    byte[] txId = ConwayTx.txId(txBody);
+    for (Transaction.Input in : ConwayTx.decodeBody(txBody).inputs()) {
+      diff.put(new UtxoKey(in.txId(), in.index()), UtxoLookup.TOMBSTONE);
+    }
+    List<byte[]> outs = ConwayTx.rawOutputs(txBody);
+    for (int i = 0; i < outs.size(); i++) {
+      diff.put(new UtxoKey(txId, i), new UtxoLookup.Present(outs.get(i)));
+    }
   }
 
   /**
