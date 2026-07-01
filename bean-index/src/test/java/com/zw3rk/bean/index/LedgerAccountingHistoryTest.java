@@ -120,12 +120,41 @@ final class LedgerAccountingHistoryTest {
   }
 
   @Test
+  void rewardDeltaWindowIsShallowerThanTheAggregateWindow() {
+    // Aggregates kept for 5 epochs, per-credential reward deltas only for the last 2.
+    LedgerAccountingHistory h = new LedgerAccountingHistory(5, 2);
+    for (long e = 300; e <= 304; e++) {
+      h.record(epoch(e, 1_000L, 1, e), Map.of(key(0x11), e));
+    }
+    // All 5 aggregate snapshots survive; the reward deltas only for 303, 304.
+    assertEquals(5, h.size());
+    assertTrue(h.contains(300));
+    assertEquals(1_000L, h.epoch(300).orElseThrow().totalActiveStake());
+    assertEquals(
+        0L, h.rewardAt(300, key(0x11)), "reward deltas for 300 fell out of the shallow window");
+    assertEquals(0L, h.rewardAt(302, key(0x11)));
+    assertEquals(303L, h.rewardAt(303, key(0x11)));
+    assertEquals(304L, h.rewardAt(304, key(0x11)));
+    // rewardHistoryOf spans only the reward-delta window (2 epochs), not all 5 aggregates.
+    assertEquals(2, h.rewardHistoryOf(key(0x11)).size());
+  }
+
+  @Test
+  void rewardEpochsBoundIsClampedToTheAggregateBound() {
+    LedgerAccountingHistory h = new LedgerAccountingHistory(3, 10);
+    assertEquals(3, h.maxEpochs());
+    assertEquals(3, h.maxRewardEpochs(), "reward window clamped to the aggregate window");
+  }
+
+  @Test
   void rejectsNonPositiveBoundAndUnknownReads() {
     assertThrows(IllegalArgumentException.class, () -> new LedgerAccountingHistory(0));
     assertThrows(IllegalArgumentException.class, () -> new LedgerAccountingHistory(-1));
+    assertThrows(IllegalArgumentException.class, () -> new LedgerAccountingHistory(5, 0));
 
     LedgerAccountingHistory empty = new LedgerAccountingHistory();
     assertEquals(LedgerAccountingHistory.DEFAULT_MAX_EPOCHS, empty.maxEpochs());
+    assertEquals(LedgerAccountingHistory.DEFAULT_MAX_REWARD_EPOCHS, empty.maxRewardEpochs());
     assertTrue(empty.isEmpty());
     assertTrue(empty.epoch(300).isEmpty());
     assertTrue(empty.earliestEpoch().isEmpty());

@@ -412,12 +412,20 @@ public final class BeanIndexMain {
             20L,
             epochLength);
     // Per-epoch history retention for the cardanoscan HISTORICAL pages: the projection snapshots
-    // each settled epoch at the boundary tick into this bounded store. --history-epochs bounds it.
+    // each settled epoch at the boundary tick into this bounded store. Two bounds: --history-epochs
+    // for the cheap aggregate snapshots (deep) and --history-reward-epochs for the heavy
+    // per-credential reward deltas (shallow — delegator-scale).
     int historyEpochs =
         Integer.parseInt(
             opts.getOrDefault(
                 "--history-epochs", Integer.toString(LedgerAccountingHistory.DEFAULT_MAX_EPOCHS)));
-    LedgerAccountingHistory history = new LedgerAccountingHistory(historyEpochs);
+    int historyRewardEpochs =
+        Integer.parseInt(
+            opts.getOrDefault(
+                "--history-reward-epochs",
+                Integer.toString(LedgerAccountingHistory.DEFAULT_MAX_REWARD_EPOCHS)));
+    LedgerAccountingHistory history =
+        new LedgerAccountingHistory(historyEpochs, historyRewardEpochs);
     accounting.retainHistoryIn(history);
     AtomicBoolean healthy = new AtomicBoolean(true);
     bus.subscribe(

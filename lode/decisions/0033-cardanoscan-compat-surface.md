@@ -57,7 +57,9 @@ LSQ"). A cardanoscan mirror needs the *history* the node's live LSQ cannot serve
   `BlockHeader` (not `consensus.PraosHeader`), so bean-index does not gain the crypto-ffi-sodium
   native dep just to decode a header — the deep VRF/opcert header fields stay stubbed.
 - **Per-epoch history retention — implemented (follow-up landed).** A bounded `LedgerAccountingHistory`
-  (`--history-epochs`, keyed by epoch, last-write-wins) is captured by `LedgerAccountingProjection` at
+  (keyed by epoch, last-write-wins; two bounds — `--history-epochs` for the cheap pool-scale
+  aggregates, `--history-reward-epochs` for the heavy delegator-scale reward deltas) is captured by
+  `LedgerAccountingProjection` at
   each boundary tick — the completed epoch's `set` active stake, per-pool `nesBcur` block counts, pots
   and reward deltas. It backs the cardanoscan HISTORICAL pages: `/epoch/:x` for a **past (settled)**
   epoch now serves real active stake / pool count / block count / fees / rewards (current & next stay
