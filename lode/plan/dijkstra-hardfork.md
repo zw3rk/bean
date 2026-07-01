@@ -103,6 +103,27 @@ state-carry-over) is a **soft** transition — nearly identical to Conway. The
 **block-body hash** preimage, a changed **tx body**, **map-only redeemers**, and
 the **sub-transaction** machinery (CIP-118 — the headline feature).
 
+> **Deployed transmission form on magic-164 (bean-index #120).** The `is_valid`
+> row above reads the *CDDL* as `transaction_mempool = transaction / [body, wits,
+> true, aux]` — i.e. a 4-element transmission form with an optional `is_valid`.
+> The **deployed leios-prototype** (magic-164), however, only lands the **native
+> 3-element `transaction`** (`[body, wits, aux]`); bean's own
+> `DijkstraTx.decodeTransaction` matches that reality — it **requires exactly 3
+> elements and rejects the 4-element array**. A Conway `cardano-cli build-raw`
+> still emits the 4-element `[body, wits, is_valid, aux]` envelope, so a tx
+> submitted over N2C on a Dijkstra chain must be **re-wrapped to the 3-element
+> shape** before it is diffused/forged. bean does this at the **single mempool
+> admission point** (`Mempool.admit` consults a live-tip-is-Dijkstra predicate →
+> `Tx.asDijkstraShape` / `standaloneCborDijkstra`): the body is untouched, so the
+> txid and every witness stay valid; only the envelope arity changes. Storing the
+> native shape makes N2N diffusion (`[7, #6.24(3-element)]`), the N2C tx-monitor
+> and the forge all consistent. This **supersedes the reverted #121**, which
+> re-tagged the era arm 6→7 *without* stripping `is_valid` and so diffused an
+> era-malformed `[7, 4-element]` (regressing value txs). Value transfers had
+> slipped through only because bean previously tagged them Conway era-6 and the
+> upstream forward-translated them; cert / pool-registration txs do not survive
+> that translation, so they needed the native era-7 3-element form to land.
+
 ## 3. Design decision — era as an explicit dimension
 
 (Full rationale: [ADR-0012](../decisions/0012-era-agnostic-architecture.md).)
