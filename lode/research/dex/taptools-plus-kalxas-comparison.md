@@ -179,9 +179,9 @@ bundle in
 | `/v1/mempool?network=mainnet` | Returned zero rows during this check. |
 
 This 2026-06-27 evidence distinguishes production/public capability from local code, but it predates
-the later SundaeSwap V3 production backfill/load/deploy. Current public rows include `MINSWAP_V1`,
-`MINSWAP_V2`, and `SUNDAESWAP_V3`; `WINGRIDERS_V2` is implemented-only until public-row evidence
-lands.
+the later SundaeSwap V3 and WingRiders V2 production backfill/load/deploy evidence. Current alpha
+public rows include `MINSWAP_V1`, `MINSWAP_V2`, `SUNDAESWAP_V3`, and WingRiders V2
+constant-product rows; WingRiders stableswap and unproven variants are not claimed.
 
 ## Capability matrix
 

@@ -292,7 +292,7 @@ export function formatOutputValueHtml(output, adaOf, esc = escapeHtml) {
 }
 
 export function dexCoverageMessage() {
-  return "Public DEX rows currently include Minswap V1/V2 and SundaeSwap V3. WingRiders is implemented locally but still needs per-DEX export/load/public evidence before rows appear; MuesliSwap, GeniusYield, Splash/Spectrum, and VyFinance remain future decoder/backfill work.";
+  return "Public DEX rows currently include Minswap V1/V2, SundaeSwap V3, and WingRiders V2 constant-product rows. WingRiders stableswap and unproven variants are not claimed; MuesliSwap, GeniusYield, Splash/Spectrum, VyFinance, and Danogo/Dano Finance remain future decoder/backfill work.";
 }
 
 export function dexEmptyMessage(network) {

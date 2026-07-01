@@ -86,7 +86,9 @@ public final class WingRidersV2ImmutableDbProbeMain {
     if (out.getParent() != null) {
       Files.createDirectories(out.getParent());
     }
-    Files.writeString(out, probe(Path.of(dbPath)));
+    String report = probe(Path.of(dbPath));
+    Files.writeString(out, report);
+    validateDiagnosticReport(report);
     System.out.println("wrote " + out);
   }
 
@@ -96,6 +98,9 @@ public final class WingRidersV2ImmutableDbProbeMain {
       Optional<StoredBlock> tip = db.tip();
       long firstNo = tip.map(t -> t.blockNo() - db.size() + 1).orElse(0L);
       report
+          .append("probe_mode=diagnostic_single_block\n")
+          .append("production_export_evidence=false\n")
+          .append("uses_off_heap_index=false\n")
           .append("immutable_db=")
           .append(dbPath)
           .append('\n')
@@ -114,6 +119,43 @@ public final class WingRidersV2ImmutableDbProbeMain {
       }
     }
     return report.toString();
+  }
+
+  static void validateDiagnosticReport(String report) {
+    int targetSections = 0;
+    int presentTargets = 0;
+    int positiveWingRows = 0;
+    for (String line : report.split("\\R")) {
+      if (line.startsWith("[target ")) {
+        targetSections++;
+      } else if (line.equals("target_tx_present=true")) {
+        presentTargets++;
+      } else if (line.equals("target_tx_present=false")) {
+        throw new IllegalStateException("WingRiders probe target transaction missing");
+      } else if (line.startsWith("with_replay_index_wingriders_pool_rows=")) {
+        long rows = Long.parseLong(line.substring(line.indexOf('=') + 1));
+        if (rows <= 0) {
+          throw new IllegalStateException("WingRiders probe replay index produced zero pool rows");
+        }
+        positiveWingRows++;
+      }
+    }
+    if (targetSections != TARGETS.size() || presentTargets != TARGETS.size()) {
+      throw new IllegalStateException(
+          "WingRiders probe did not confirm every known target transaction: targets="
+              + targetSections
+              + " present="
+              + presentTargets
+              + " expected="
+              + TARGETS.size());
+    }
+    if (positiveWingRows != TARGETS.size()) {
+      throw new IllegalStateException(
+          "WingRiders probe did not produce positive replay-index pool rows for every target: rows="
+              + positiveWingRows
+              + " expected="
+              + TARGETS.size());
+    }
   }
 
   private static void probeTarget(

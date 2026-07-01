@@ -172,6 +172,9 @@ final class SplashSpectrumConsumedOrderAuditTest {
     assertTrue(artifact.contains("\"tx_records\":1"), artifact);
     assertTrue(artifact.contains("\"before\":1"), artifact);
     assertTrue(artifact.contains("\"after\":1"), artifact);
+    assertTrue(artifact.contains("\"requirements_satisfied\":true"), artifact);
+    assertTrue(artifact.contains("\"consumed_txs_with_before_and_after_pool_context\":1"), artifact);
+    assertTrue(artifact.contains("\"requirements_satisfied_tx_id\":\""), artifact);
     assertTrue(artifact.contains("\"before_pool_contexts\":[{"), artifact);
     assertTrue(artifact.contains("\"after_pool_contexts\":[{"), artifact);
     assertTrue(artifact.contains("\"family\":\"cfmm:v5\""), artifact);
@@ -205,6 +208,39 @@ final class SplashSpectrumConsumedOrderAuditTest {
     assertTrue(artifact.contains("\"credential_matches\":1"), artifact);
     assertTrue(artifact.contains("\"before\":1"), artifact);
     assertTrue(artifact.contains("\"after\":1"), artifact);
+    assertTrue(artifact.contains("\"requirements_satisfied\":true"), artifact);
+    assertTrue(artifact.contains("\"consumed_txs_with_before_and_after_pool_context\":1"), artifact);
+  }
+
+  @Test
+  void cliRequiresBeforeAndAfterPoolContextOnSameConsumedTransaction(@TempDir Path dir)
+      throws Exception {
+    Path indexDir = dir.resolve("index");
+    writeDisjointPoolContextIndex(indexDir);
+    Path out = dir.resolve("reports").resolve("splash-spectrum-disjoint.json");
+
+    IllegalStateException ex =
+        assertThrows(
+            IllegalStateException.class,
+            () ->
+                captureOut(
+                    () ->
+                        SplashSpectrumConsumedOrderAuditMain.main(
+                            new String[] {
+                              "--off-heap-index=" + indexDir,
+                              "--out=" + out,
+                              "--require-spent-order",
+                              "--require-consumed-tx",
+                              "--require-before-pool-context",
+                              "--require-after-pool-context"
+                            })));
+
+    assertTrue(ex.getMessage().contains("both before and after pool context"), ex.getMessage());
+    String artifact = Files.readString(out, StandardCharsets.UTF_8);
+    assertTrue(artifact.contains("\"requirements_satisfied\":false"), artifact);
+    assertTrue(artifact.contains("\"before\":1"), artifact);
+    assertTrue(artifact.contains("\"after\":1"), artifact);
+    assertTrue(artifact.contains("\"consumed_txs_with_before_and_after_pool_context\":0"), artifact);
   }
 
   @Test
@@ -271,6 +307,45 @@ final class SplashSpectrumConsumedOrderAuditTest {
     }
   }
 
+  private static void writeDisjointPoolContextIndex(Path indexDir) throws Exception {
+    try (OffHeapIndex index = new OffHeapIndex(indexDir, 4096, 10)) {
+      Transaction tx1 =
+          Fixtures.tx(
+              0x40,
+              List.of(),
+              List.of(
+                  operationOutput(SplashSpectrumConsumedOrderAudit.SPOT_ORDER_CRED_HEX),
+                  operationOutput(SplashSpectrumConsumedOrderAudit.SPOT_ORDER_V2_CRED_HEX),
+                  poolOutput(1_000_000L, BigInteger.valueOf(100))));
+      index.apply(new IngestBlock(Fixtures.point(200, 0x40), 10, List.of(Fixtures.btx(tx1))));
+
+      Transaction beforeOnlyTx =
+          Fixtures.tx(
+              0x41,
+              List.of(new Transaction.Input(tx1.txId(), 0), new Transaction.Input(tx1.txId(), 2)),
+              List.of(nonPoolOutput()));
+      index.apply(
+          new IngestBlock(
+              Fixtures.point(201, 0x41),
+              11,
+              List.of(
+                  Fixtures.btx(beforeOnlyTx, withSpendRedeemer(0, constrRedeemer(1)), null, true))));
+
+      Transaction afterOnlyTx =
+          Fixtures.tx(
+              0x42,
+              List.of(new Transaction.Input(tx1.txId(), 1)),
+              List.of(poolOutput(900_000L, BigInteger.valueOf(120))));
+      index.apply(
+          new IngestBlock(
+              Fixtures.point(202, 0x42),
+              12,
+              List.of(
+                  Fixtures.btx(afterOnlyTx, withSpendRedeemer(0, constrRedeemer(1)), null, true))));
+      index.compact();
+    }
+  }
+
   private static WitnessSet withSpendRedeemer(int index, byte[] redeemer) {
     return new WitnessSet(
         List.of(),
@@ -303,6 +378,16 @@ final class SplashSpectrumConsumedOrderAuditTest {
         0,
         null,
         new Transaction.Output.OutputDatum(Fixtures.hash32(0x33), null));
+  }
+
+  private static Transaction.Output nonPoolOutput() {
+    return new Transaction.Output(
+        scriptAddress(Fixtures.hash28(0x55)),
+        Transaction.Value.ada(2_000_000L),
+        0,
+        0,
+        null,
+        null);
   }
 
   private static Match orderMatch(int n) {

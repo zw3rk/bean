@@ -253,8 +253,9 @@ schemas.
   recorded in the verification log.
 - [x] Current public DEX/CNT route recheck is mirrored in the analytics ledger:
   [Public DEX/CNT route recheck - 2026-06-29](../reports/2026-06-29-public-dex-cnt-recheck.md)
-  confirms the public row set remains `MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3`, while
-  `WINGRIDERS_V2` is still implemented-only; DEX pair-label, CNT label, and CIP-26/order-detail
+  confirms that, at the 2026-06-29 checkpoint, the public row set was
+  `MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3` and `WINGRIDERS_V2` was not public; DEX pair-label,
+  CNT label, and CIP-26/order-detail
   evidence pass for the current public load without closing future reload/deploy gates.
 - [x] Current 2026-06-30 public DEX/CNT drift recheck is mirrored in the analytics ledger:
   [Public DEX/CNT route recheck - 2026-06-30](../reports/2026-06-30-public-dex-cnt-recheck.md)
@@ -927,9 +928,9 @@ schemas.
   future deploy/status evidence, source-authority, and linear landing remain unchecked.
 - [x] Fresh no-secret public DEX/CNT drift evidence is mirrored in the analytics ledger:
   [Public DEX/CNT route recheck](../reports/2026-06-30-public-dex-cnt-recheck.md) now includes
-  `public-dex-cnt-recheck-20260629T191421Z/`; public row DEXes remain
-  `MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3`, CIP-26/CNT evidence and label audits still pass, and
-  `WINGRIDERS_V2` remains implemented-only. Future protocol coverage, production reload/deploy
+  `public-dex-cnt-recheck-20260629T191421Z/`; at that checkpoint, public row DEXes were
+  `MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3`, CIP-26/CNT evidence and label audits still passed, and
+  `WINGRIDERS_V2` was not public. Future protocol coverage, production reload/deploy
   evidence, deterministic mempool, live pending/filled browser proof, and linear landing remain
   unchecked.
 - [x] Local 2026-06-30 Worker/static test gate is mirrored in the analytics ledger:
@@ -945,9 +946,9 @@ schemas.
 - [x] Fresh no-secret public DEX/CNT drift evidence after that worker refresh is mirrored in the
   analytics ledger:
   [Public DEX/CNT route recheck](../reports/2026-06-30-public-dex-cnt-recheck.md) now includes
-  `public-dex-cnt-recheck-20260629T200735Z/`; public row DEXes remain
-  `MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3`, CIP-26/CNT evidence and label audits still pass, and
-  `WINGRIDERS_V2` remains implemented-only. Future protocol coverage, production reload/deploy
+  `public-dex-cnt-recheck-20260629T200735Z/`; at that checkpoint, public row DEXes were
+  `MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3`, CIP-26/CNT evidence and label audits still passed, and
+  `WINGRIDERS_V2` was not public. Future protocol coverage, production reload/deploy
   evidence, deterministic mempool, live pending/filled browser proof, source-authority, and landing
   gates remain unchecked.
 - [x] Latest "track all missing items in the todo list" follow-up is mirrored in the analytics plan:

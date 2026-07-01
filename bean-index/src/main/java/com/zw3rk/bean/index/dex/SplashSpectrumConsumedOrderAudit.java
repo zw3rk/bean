@@ -238,6 +238,8 @@ public final class SplashSpectrumConsumedOrderAudit {
     private long afterPoolContexts;
     private long consumedTxsWithBeforePoolContext;
     private long consumedTxsWithAfterPoolContext;
+    private long consumedTxsWithBeforeAndAfterPoolContext;
+    private String requirementsSatisfiedTxId;
     private boolean scanComplete;
     private String stopReason = "not_started";
     private final List<CandidateExample> operationExamples = new ArrayList<>();
@@ -372,14 +374,19 @@ public final class SplashSpectrumConsumedOrderAudit {
       if (foundAfter) {
         consumedTxsWithAfterPoolContext++;
       }
+      if (foundBefore && foundAfter) {
+        consumedTxsWithBeforeAndAfterPoolContext++;
+        if (requirementsSatisfiedTxId == null) {
+          requirementsSatisfiedTxId = consumedTxId;
+        }
+      }
     }
 
     private boolean shouldStop() {
       if (options.stopAfterRequirements()
           && spentOrderRefs > 0
           && consumedTxIds.size() > 0
-          && beforePoolContexts > 0
-          && afterPoolContexts > 0) {
+          && consumedTxsWithBeforeAndAfterPoolContext > 0) {
         stopReason = "requirements_satisfied";
         return true;
       }
@@ -420,6 +427,8 @@ public final class SplashSpectrumConsumedOrderAudit {
           afterPoolContexts,
           consumedTxsWithBeforePoolContext,
           consumedTxsWithAfterPoolContext,
+          consumedTxsWithBeforeAndAfterPoolContext,
+          requirementsSatisfiedTxId,
           scanComplete,
           stopReason,
           options.maxCredentialMatches(),
@@ -792,6 +801,8 @@ public final class SplashSpectrumConsumedOrderAudit {
       long afterPoolContexts,
       long consumedTxsWithBeforePoolContext,
       long consumedTxsWithAfterPoolContext,
+      long consumedTxsWithBeforeAndAfterPoolContext,
+      String requirementsSatisfiedTxId,
       boolean scanComplete,
       String stopReason,
       long maxCredentialMatches,
@@ -829,6 +840,9 @@ public final class SplashSpectrumConsumedOrderAudit {
           .str("dex_group", "SPLASH_SPECTRUM")
           .str("settings_source", SETTINGS_SOURCE)
           .bool("public_coverage_claim", false)
+          .bool(
+              "requirements_satisfied",
+              SplashSpectrumConsumedOrderAudit.requirementsSatisfied(this))
           .raw(
               "scan",
               Json.obj()
@@ -886,6 +900,10 @@ public final class SplashSpectrumConsumedOrderAudit {
                   .num("after", afterPoolContexts)
                   .num("consumed_txs_with_before", consumedTxsWithBeforePoolContext)
                   .num("consumed_txs_with_after", consumedTxsWithAfterPoolContext)
+                  .num(
+                      "consumed_txs_with_before_and_after_pool_context",
+                      consumedTxsWithBeforeAndAfterPoolContext)
+                  .str("requirements_satisfied_tx_id", requirementsSatisfiedTxId)
                   .build())
           .raw(
               "examples",
@@ -917,5 +935,15 @@ public final class SplashSpectrumConsumedOrderAudit {
 
   public static boolean hasAfterPoolContext(Summary summary) {
     return summary.afterPoolContexts() > 0;
+  }
+
+  public static boolean hasBeforeAndAfterPoolContext(Summary summary) {
+    return summary.consumedTxsWithBeforeAndAfterPoolContext() > 0;
+  }
+
+  public static boolean requirementsSatisfied(Summary summary) {
+    return hasSpentOrder(summary)
+        && hasConsumedTransaction(summary)
+        && hasBeforeAndAfterPoolContext(summary);
   }
 }

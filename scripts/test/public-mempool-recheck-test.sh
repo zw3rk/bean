@@ -14,6 +14,8 @@ import http from "node:http";
 
 const modeFile = process.env.MODE_FILE;
 const portFile = process.env.PORT_FILE;
+const txA = "a".repeat(64);
+const txB = "b".repeat(64);
 
 function mode() {
   return fs.readFileSync(modeFile, "utf8").trim();
@@ -28,20 +30,27 @@ const server = http.createServer((req, res) => {
       return;
     }
     if (current === "nobody") {
-      res.end(JSON.stringify([{ network: "mainnet", tx_id: "aa", have_body: false }]));
+      res.end(JSON.stringify([{ network: "mainnet", tx_id: txA, have_body: false }]));
+      return;
+    }
+    if (current === "shortids") {
+      res.end(JSON.stringify([
+        { network: "mainnet", tx_id: "aa", have_body: true },
+        { network: "mainnet", tx_id: "bb", have_body: 1 },
+      ]));
       return;
     }
     res.end(JSON.stringify([
-      { network: "mainnet", tx_id: "aa", have_body: true },
-      { network: "mainnet", tx_id: "bb", have_body: true },
+      { network: "mainnet", tx_id: txA, have_body: true },
+      { network: "mainnet", tx_id: txB, have_body: 1 },
     ]));
     return;
   }
-  if (req.url === "/v1/bodies/mainnet/tx/aa") {
+  if (req.url === `/v1/bodies/mainnet/tx/${txA}`) {
     res.end(Buffer.from("body-aa"));
     return;
   }
-  if (req.url === "/v1/bodies/mainnet/tx/bb") {
+  if (req.url === `/v1/bodies/mainnet/tx/${txB}`) {
     res.end(Buffer.from("body-bb"));
     return;
   }
@@ -74,8 +83,22 @@ base="http://127.0.0.1:$(cat "$port_file")"
   >"$TMP/good.out"
 grep -F 'verdict=pass' "$TMP/good/summary.properties" >/dev/null
 grep -F 'body_samples_ok=2' "$TMP/good/summary.properties" >/dev/null
-grep -F $'GET\t/v1/bodies/mainnet/tx/aa\t200' "$TMP/good/tx-body-samples.tsv" >/dev/null
-grep -F $'GET\t/v1/bodies/mainnet/tx/bb\t200' "$TMP/good/tx-body-samples.tsv" >/dev/null
+grep -F $'GET\t/v1/bodies/mainnet/tx/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\t200' "$TMP/good/tx-body-samples.tsv" >/dev/null
+grep -F $'GET\t/v1/bodies/mainnet/tx/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\t200' "$TMP/good/tx-body-samples.tsv" >/dev/null
+
+if "$ROOT/scripts/public-mempool-recheck.sh" \
+  --api-base="$base" \
+  --network=mainnet \
+  --out-dir="$TMP/zero-body-samples" \
+  --run-id=test_zero_body_samples \
+  --require-body \
+  --body-sample-count=0 \
+  >"$TMP/zero-body-samples.out" 2>"$TMP/zero-body-samples.err"; then
+  echo "expected --require-body --body-sample-count=0 to fail" >&2
+  exit 1
+fi
+grep -F 'body sample count must be positive when --require-body is set' \
+  "$TMP/zero-body-samples.err" >/dev/null
 
 printf 'empty\n' >"$mode_file"
 if "$ROOT/scripts/public-mempool-recheck.sh" \
@@ -103,5 +126,19 @@ if "$ROOT/scripts/public-mempool-recheck.sh" \
   exit 1
 fi
 grep -F 'body-backed mempool rows' "$TMP/nobody.err" >/dev/null
+
+printf 'shortids\n' >"$mode_file"
+if "$ROOT/scripts/public-mempool-recheck.sh" \
+  --api-base="$base" \
+  --network=mainnet \
+  --out-dir="$TMP/shortids" \
+  --run-id=test_shortids \
+  --require-rows \
+  --require-body \
+  >"$TMP/shortids.out" 2>"$TMP/shortids.err"; then
+  echo "expected short tx ids to fail with --require-body" >&2
+  exit 1
+fi
+grep -F 'body-backed mempool rows' "$TMP/shortids.err" >/dev/null
 
 echo "public-mempool-recheck test ok"

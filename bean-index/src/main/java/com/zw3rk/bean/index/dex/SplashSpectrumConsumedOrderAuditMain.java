@@ -71,6 +71,12 @@ public final class SplashSpectrumConsumedOrderAuditMain {
           && !SplashSpectrumConsumedOrderAudit.hasAfterPoolContext(summary)) {
         throw new IllegalStateException("no Splash/Spectrum after-pool context found");
       }
+      if (opts.containsKey("--require-before-pool-context")
+          && opts.containsKey("--require-after-pool-context")
+          && !SplashSpectrumConsumedOrderAudit.hasBeforeAndAfterPoolContext(summary)) {
+        throw new IllegalStateException(
+            "no Splash/Spectrum consumed transaction has both before and after pool context");
+      }
     }
   }
 

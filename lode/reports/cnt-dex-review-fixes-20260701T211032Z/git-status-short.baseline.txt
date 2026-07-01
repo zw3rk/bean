@@ -1,0 +1,15 @@
+?? .claude/
+?? leios.db
+?? leios.db-shm
+?? leios.db-wal
+?? lode/reports/cnt-dex-ops-20260630T223503Z/
+?? lode/reports/cnt-dex-ops-20260701T035914Z/
+?? lode/reports/cnt-dex-ops-20260701Tbest-effort-realtime/
+?? lode/reports/cnt-dex-ops-20260701Tdanogo-next/
+?? lode/reports/cnt-dex-ops-20260701Tfinal-check-2/
+?? lode/reports/cnt-dex-ops-20260701Tfinal-check/
+?? lode/reports/cnt-dex-ops-20260701Tpost-wingriders/
+?? lode/reports/cnt-dex-ops-20260701Tpreflight-bundle/
+?? lode/reports/cnt-dex-review-fixes-20260701T211032Z/
+?? node-app/db
+?? snapshots

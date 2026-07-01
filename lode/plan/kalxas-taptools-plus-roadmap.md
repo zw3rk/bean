@@ -147,9 +147,9 @@ Live checks on 2026-06-27:
 - Pair-scoped `/v1/dex/trades` and `/v1/dex/ohlc` returned rows for the current top pair.
 - `/v1/mempool?network=mainnet` returned zero rows during the check.
 
-This baseline predates the later SundaeSwap V3 backfill/load/deploy. Current public rows are
-`MINSWAP_V1`, `MINSWAP_V2`, and `SUNDAESWAP_V3`; `WINGRIDERS_V2` is implemented-only until its
-public-row evidence lands.
+This baseline predates the later SundaeSwap V3 and WingRiders V2 backfill/load/deploy evidence.
+Current alpha public rows are `MINSWAP_V1`, `MINSWAP_V2`, `SUNDAESWAP_V3`, and WingRiders V2
+constant-product rows; WingRiders stableswap and unproven variants are not claimed.
 
 Every milestone below must distinguish local code, backfilled data, public API, and public UI. A
 feature is not public unless the public route evidence and deployment evidence are attached.

@@ -250,10 +250,15 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/bean-index-query-profile/20260630Trocksdb-promotion-8a9743336-query-s50-w10/README.md](reports/bean-index-query-profile/20260630Trocksdb-promotion-8a9743336-query-s50-w10/README.md) — bean-index query profile 20260630Trocksdb-promotion-8a9743336-query-s50-w10
 - [reports/bean-index-query-profile/20260630Trocksdb-promotion-df3eb0d0e-query-most-holders-s5-t15/README.md](reports/bean-index-query-profile/20260630Trocksdb-promotion-df3eb0d0e-query-most-holders-s5-t15/README.md) — bean-index query profile 20260630Trocksdb-promotion-df3eb0d0e-query-most-holders-s5-t15
 - [reports/cnt-dex-ops-20260630T235808Z/README.md](reports/cnt-dex-ops-20260630T235808Z/README.md) — CNT/DEX ops preflight 20260630T235808Z
+- [reports/cnt-dex-ops-20260630T235808Z/operator-bundle/collector-r2/README.md](reports/cnt-dex-ops-20260630T235808Z/operator-bundle/collector-r2/README.md) — Collector/R2 mempool evidence state
 - [reports/cnt-dex-ops-20260630T235808Z/operator-bundle/full-index-audits/README.md](reports/cnt-dex-ops-20260630T235808Z/operator-bundle/full-index-audits/README.md) — Full-Index Audit Attempt
 - [reports/cnt-dex-ops-20260630T235808Z/operator-bundle/taptools/reconciliation.md](reports/cnt-dex-ops-20260630T235808Z/operator-bundle/taptools/reconciliation.md) — TapTools-Plus Reconciliation Draft
 - [reports/cnt-dex-ops-20260701T094025Z/README.md](reports/cnt-dex-ops-20260701T094025Z/README.md) — CNT/DEX ops - Splash/Spectrum bounded consumed-order audit
 - [reports/cnt-dex-ops-20260701Tfull-index-audits/README.md](reports/cnt-dex-ops-20260701Tfull-index-audits/README.md) — CNT/DEX ops preflight 20260701Tfull-index-audits
+- [reports/cnt-dex-review-fixes-20260701T211032Z/final-summary.md](reports/cnt-dex-review-fixes-20260701T211032Z/final-summary.md) — CNT/DEX review fixes final summary
+- [reports/cnt-dex-review-fixes-20260701T211032Z/operator-blockers.md](reports/cnt-dex-review-fixes-20260701T211032Z/operator-blockers.md) — CNT/DEX review-fix operator blockers
+- [reports/cnt-dex-review-fixes-20260701T211032Z/plan.md](reports/cnt-dex-review-fixes-20260701T211032Z/plan.md) — CNT/DEX review-fix execution plan - 2026-07-01T21:10:32Z
+- [reports/cnt-dex-review-fixes-20260701T211032Z/preflight-committed-bundle/README.md](reports/cnt-dex-review-fixes-20260701T211032Z/preflight-committed-bundle/README.md) — CNT/DEX ops preflight review_fix_bundle
 - [reports/pending-order-local-20260629T181421Z/production-evidence-checklist.md](reports/pending-order-local-20260629T181421Z/production-evidence-checklist.md) — Pending-Order Production Evidence Checklist
 - [reports/preview-lsm-smoke/20260625T202241Z/README.md](reports/preview-lsm-smoke/20260625T202241Z/README.md) — Preview LSM Smoke Report
 - [reports/preview-lsm-smoke/20260625T202241Z/lsm-after.remote-smoke.README.md](reports/preview-lsm-smoke/20260625T202241Z/lsm-after.remote-smoke.README.md) — Preview LSM Smoke Report

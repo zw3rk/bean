@@ -1,0 +1,5 @@
+Using saved setting for 'extra-substituters = https://cache.iog.io' from ~/.local/share/nix/trusted-settings.json.
+Using saved setting for 'extra-trusted-public-keys = hydra.iohk.io:f/Ea+s+dFdN+3Y/G+FDgSq+a5NEWhJGzdjvKNGv0/EQ=' from ~/.local/share/nix/trusted-settings.json.
+🫘 cardano-bean  ·  openjdk version "25.0.3" 2026-04-21 LTS  ·  Gradle 9.4.1
+✓ lode docs: links resolve, ADRs numbered, OKF-conformant
+exit=0

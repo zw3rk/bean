@@ -17,6 +17,7 @@
 package com.zw3rk.bean.index.dex;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.nio.file.Files;
@@ -48,7 +49,45 @@ final class WingRidersV2ImmutableDbProbeTest {
 
     assertTrue(report.contains("[target add_liquidity_61d6]"), report);
     assertTrue(report.contains("[target withdraw_liquidity_1e39]"), report);
+    assertTrue(report.contains("probe_mode=diagnostic_single_block"), report);
+    assertTrue(report.contains("production_export_evidence=false"), report);
     assertTrue(report.contains("with_replay_index_wingriders_pool_rows="), report);
+  }
+
+  @Test
+  void probeValidationRejectsMissingTargetTransaction() {
+    String report =
+        """
+        probe_mode=diagnostic_single_block
+        [target add_liquidity_61d6]
+        with_replay_index_wingriders_pool_rows=1
+        target_tx_present=false
+        """;
+
+    IllegalStateException ex =
+        assertThrows(
+            IllegalStateException.class,
+            () -> WingRidersV2ImmutableDbProbeMain.validateDiagnosticReport(report));
+
+    assertTrue(ex.getMessage().contains("target transaction missing"), ex.getMessage());
+  }
+
+  @Test
+  void probeValidationRejectsZeroWingRidersRows() {
+    String report =
+        """
+        probe_mode=diagnostic_single_block
+        [target add_liquidity_61d6]
+        target_tx_present=true
+        with_replay_index_wingriders_pool_rows=0
+        """;
+
+    IllegalStateException ex =
+        assertThrows(
+            IllegalStateException.class,
+            () -> WingRidersV2ImmutableDbProbeMain.validateDiagnosticReport(report));
+
+    assertTrue(ex.getMessage().contains("zero pool rows"), ex.getMessage());
   }
 
   private static String firstNonBlank(String... values) {

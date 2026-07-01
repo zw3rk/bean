@@ -55,6 +55,7 @@ import java.util.stream.Collectors;
 /** Settled-chain CNT/DEX exporter for the Kalxas ClickHouse cache. */
 public final class CntDexExportMain {
   static final String SUNDAE_FAST_BACKFILL_SUMMARY = "sundae-v3-fast-backfill.properties";
+  static final String RANGE_DIAGNOSTIC_SUMMARY = "range-diagnostic.properties";
 
   private CntDexExportMain() {}
 
@@ -67,8 +68,16 @@ public final class CntDexExportMain {
     boolean sundaeContextTrades = opts.containsKey("--experimental-sundae-v3-context-trades");
     boolean sundaeFastBackfill = opts.containsKey("--sundae-v3-fast-backfill");
     BlockRange blockRange = blockRange(opts);
+    boolean rangeDiagnostic = opts.containsKey("--range-diagnostic");
     validateMode(
-        network, cntOnly, dexOnly, dexFilter, sundaeContextTrades, sundaeFastBackfill, blockRange);
+        network,
+        cntOnly,
+        dexOnly,
+        dexFilter,
+        sundaeContextTrades,
+        sundaeFastBackfill,
+        blockRange,
+        rangeDiagnostic);
 
     Path immutableDb = optionalPath(opts.get("--immutabledb"));
     if (!cntOnly && immutableDb == null) {
@@ -171,6 +180,9 @@ public final class CntDexExportMain {
                       writeDexRows(network, dex, block, sink, dexFilter);
                     },
                     blockRange);
+            if (rangeDiagnostic) {
+              writeRangeDiagnosticSummary(opts, blockRange, dexFilter.orElseThrow(), applied);
+            }
           }
         }
       } else if (offHeapIndex == null) {
@@ -241,6 +253,42 @@ public final class CntDexExportMain {
             + result.swapRows()
             + "\n",
         StandardCharsets.UTF_8);
+  }
+
+  static void writeRangeDiagnosticSummary(
+      Map<String, String> opts, BlockRange blockRange, Dex dex, long applied) throws IOException {
+    String outDir = opts.get("--out-dir");
+    if (outDir == null) {
+      return;
+    }
+    Files.createDirectories(Path.of(outDir));
+    Path summary = Path.of(outDir).resolve(RANGE_DIAGNOSTIC_SUMMARY);
+    Files.writeString(
+        summary,
+        "range_complete=false\n"
+            + "range_mode=diagnostic_unseeded\n"
+            + "production_load_evidence=false\n"
+            + "cnt_rows_allowed=false\n"
+            + "dex="
+            + dex.name()
+            + "\n"
+            + "from_block_no="
+            + blockRange.from().stream().mapToObj(Long::toString).findFirst().orElse("")
+            + "\n"
+            + "to_block_no="
+            + blockRange.to().stream().mapToObj(Long::toString).findFirst().orElse("")
+            + "\n"
+            + "blocks_applied="
+            + applied
+            + "\n",
+        StandardCharsets.UTF_8);
+    System.out.println(
+        "[cnt-dex-export] range_complete=false range_mode=diagnostic_unseeded"
+            + " production_load_evidence=false"
+            + " dex="
+            + dex.name()
+            + " blocks="
+            + applied);
   }
 
   static long exportDexRows(
@@ -349,7 +397,8 @@ public final class CntDexExportMain {
       Optional<Dex> dexFilter,
       boolean sundaeContextTrades,
       boolean sundaeFastBackfill,
-      BlockRange blockRange) {
+      BlockRange blockRange,
+      boolean rangeDiagnostic) {
     if (cntOnly && dexOnly) {
       throw new IllegalArgumentException("--cnt-only and --dex-only are mutually exclusive");
     }
@@ -368,8 +417,13 @@ public final class CntDexExportMain {
       throw new IllegalArgumentException(
           "--sundae-v3-fast-backfill requires --dex-only --dex=SUNDAESWAP_V3");
     }
-    if (!blockRange.isEmpty() && cntOnly) {
-      throw new IllegalArgumentException("--from-block-no/--to-block-no require DEX backfill");
+    if (!blockRange.isEmpty() && !dexOnly) {
+      throw new IllegalArgumentException(
+          "--from-block-no/--to-block-no require --dex-only --dex=<DEX>; ranged CNT output is not supported");
+    }
+    if (!blockRange.isEmpty() && !rangeDiagnostic) {
+      throw new IllegalArgumentException(
+          "--from-block-no/--to-block-no require explicit --range-diagnostic for unseeded diagnostic ranges");
     }
     if (!blockRange.isEmpty() && sundaeFastBackfill) {
       throw new IllegalArgumentException(

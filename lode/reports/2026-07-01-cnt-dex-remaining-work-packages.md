@@ -34,9 +34,9 @@ Known or expected existing inputs:
   advertised Fly IPs, `SENTRY_PROFILE=global-dedup`,
   `SENTRY_COORDINATOR_URL=https://coordinator.kalxas.com`, and
   `SENTRY_COLLECTOR_URL=https://intel.kalxas.com/`.
-- Public API base is `https://sentry-api.kalxas.com`. Current public row DEXes remain
-  `MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3`; `WINGRIDERS_V2` is implemented-only until public evidence
-  proves otherwise.
+- Public API base is `https://sentry-api.kalxas.com`. Current alpha public row DEXes are
+  `MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3,WINGRIDERS_V2`; WingRiders coverage is the V2
+  constant-product row set only, with no stableswap or unproven-variant claim.
 
 Still missing as explicit operator inputs or evidence:
 
@@ -227,7 +227,8 @@ Acceptance:
 
 ## Package 4 - WingRiders V2 public coverage
 
-Goal: promote `WINGRIDERS_V2` from implemented-only to accepted public row coverage.
+Goal: preserve accepted `WINGRIDERS_V2` constant-product public row coverage and fail future reruns if
+the off-heap export/load/public evidence regresses.
 
 Start inputs:
 

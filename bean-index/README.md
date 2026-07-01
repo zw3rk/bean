@@ -160,9 +160,16 @@ production backfills, also use
 policy index for current pool rows and the order-script payment credential for sparse candidate
 scoop blocks instead of replaying from genesis.
 
-DEX export coverage currently means Minswap V1/V2 plus SundaeSwap V3. WingRiders, MuesliSwap,
-GeniusYield, Splash/Spectrum, and VyFinance rows will not appear until their protocol-specific
-`DexDef` decoders are researched, golden-tested, exported, and backfilled into ClickHouse.
+`--from-block-no=<n>` / `--to-block-no=<n>` are diagnostic only unless a future seeded-range mode is
+implemented. They require `--dex-only --dex=<DEX> --range-diagnostic`, never emit CNT rows, and write
+`range-diagnostic.properties` with `range_complete=false`,
+`range_mode=diagnostic_unseeded`, and `production_load_evidence=false`. Do not use ranged diagnostic
+output as public ClickHouse load evidence.
+
+DEX export coverage currently means Minswap V1/V2, SundaeSwap V3, and WingRiders V2
+constant-product rows. WingRiders stableswap/variants, MuesliSwap, GeniusYield, Splash/Spectrum,
+VyFinance, and Danogo/Dano Finance rows will not appear until their protocol-specific `DexDef`
+decoders are researched, golden-tested, exported, and backfilled into ClickHouse.
 
 ## Validation & references
 

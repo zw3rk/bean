@@ -1,0 +1,4 @@
+warning: Git tree '/Users/angerman/Projects/iohk/cardano-bean' is dirty
+Using saved setting for 'extra-substituters = https://cache.iog.io' from ~/.local/share/nix/trusted-settings.json.
+Using saved setting for 'extra-trusted-public-keys = hydra.iohk.io:f/Ea+s+dFdN+3Y/G+FDgSq+a5NEWhJGzdjvKNGv0/EQ=' from ~/.local/share/nix/trusted-settings.json.
+cnt-dex preflight verdict=blocked blockers=1 out_dir=lode/reports/cnt-dex-review-fixes-20260701T211032Z/preflight-committed-bundle

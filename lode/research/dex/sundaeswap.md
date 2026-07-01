@@ -12,6 +12,9 @@ As of 2026-06-29, public Kalxas DEX rows include `MINSWAP_V1`, `MINSWAP_V2`, and
 `SUNDAESWAP_V3`. `DexRegistry.mainnet()` also includes local `WINGRIDERS_V2` support, but
 WingRiders is not yet part of the public row set.
 
+Update 2026-07-01: the current alpha public row set additionally includes WingRiders V2
+constant-product rows. This does not claim WingRiders stableswap or unproven variants.
+
 Update 2026-06-29, status reconciliation: `bean-index` has an active
 `com.zw3rk.bean.index.dex.SundaeSwapV3` pool-state decoder, `Dex.SUNDAESWAP_V3`, and
 `DexRegistry.mainnet()` includes `new SundaeSwapV3()`. The production schema, filtered

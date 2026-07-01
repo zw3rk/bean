@@ -27,6 +27,8 @@ grep -F 'verdict=blocked' "$TMP/missing/preflight-summary.properties" >/dev/null
 
 bundle="$TMP/bundle"
 mkdir -p "$bundle/worker" "$bundle/collector-r2" "$bundle/source" "$bundle/wingriders"
+tx_a="$(printf 'a%.0s' {1..64})"
+tx_b="$(printf 'b%.0s' {1..64})"
 cat >"$bundle/global.properties" <<'EOF'
 worker_version=0.1.0+test
 public_api_base=https://sentry-api.kalxas.com
@@ -63,16 +65,16 @@ cat >"$bundle/collector-r2/coordinator-r2-proof.txt" <<'EOF'
 GET /v1/bodies/mainnet/tx/aaaaaaaa 200
 EOF
 cat >"$bundle/collector-r2/clickhouse-mempool-counts.tsv" <<'EOF'
-mempool_rows	2
+tx_id_seen	2
 tx_body_seen	2
 EOF
-cat >"$bundle/collector-r2/public-mempool-evidence.json" <<'EOF'
-[{"network":"mainnet","tx_id":"aaaaaaaa","have_body":true}]
+cat >"$bundle/collector-r2/public-mempool-evidence.json" <<EOF
+[{"network":"mainnet","tx_id":"$tx_a","have_body":true},{"network":"mainnet","tx_id":"$tx_b","have_body":1}]
 EOF
 cat >"$bundle/collector-r2/tx-body-samples.tsv" <<EOF
-method	path	status	body_bytes	body_sha256
-GET	/v1/bodies/mainnet/tx/aaaaaaaa	200	128	$(printf 'a%.0s' {1..64})
-GET	/v1/bodies/mainnet/tx/bbbbbbbb	200	256	$(printf 'b%.0s' {1..64})
+method	path	status	body_bytes	body_sha256	fetched_at	tx_id
+GET	/v1/bodies/mainnet/tx/$tx_a	200	128	$(printf 'a%.0s' {1..64})	2026-07-01T00:00:00Z	$tx_a
+GET	/v1/bodies/mainnet/tx/$tx_b	200	256	$(printf 'b%.0s' {1..64})	2026-07-01T00:00:01Z	$tx_b
 EOF
 cat >"$bundle/collector-r2/feed-mode.properties" <<'EOF'
 mempool_feed_mode=sentry_collector_r2
@@ -181,6 +183,76 @@ if run_clean_env \
 fi
 grep -F 'expected mempool_feed_mode=sentry_collector_r2' \
   "$TMP/bad-feed-out/missing-input-matrix.tsv" >/dev/null
+
+cp -R "$bundle" "$TMP/bad-mempool-metric"
+cat >"$TMP/bad-mempool-metric/collector-r2/clickhouse-mempool-counts.tsv" <<'EOF'
+some_other_metric	99
+EOF
+if run_clean_env \
+  CNT_DEX_OPERATOR_BUNDLE="$TMP/bad-mempool-metric" \
+  OUT_DIR="$TMP/bad-mempool-metric-out" \
+  RUN_ID=test_bad_mempool_metric \
+  "$ROOT/scripts/cnt-dex-gate-preflight.sh" \
+    --require-lane=mempool \
+    >"$TMP/bad-mempool-metric.out" 2>"$TMP/bad-mempool-metric.err"; then
+  echo "expected mempool preflight to fail without exact tx_id_seen/tx_body_seen metrics" >&2
+  exit 1
+fi
+grep -F $'mempool\tClickHouse tx_id_seen rows\tBLOCKED' \
+  "$TMP/bad-mempool-metric-out/missing-input-matrix.tsv" >/dev/null
+grep -F $'mempool\tClickHouse tx_body_seen rows\tBLOCKED' \
+  "$TMP/bad-mempool-metric-out/missing-input-matrix.tsv" >/dev/null
+
+cp -R "$bundle" "$TMP/empty-public-mempool"
+printf '[]\n' >"$TMP/empty-public-mempool/collector-r2/public-mempool-evidence.json"
+if run_clean_env \
+  CNT_DEX_OPERATOR_BUNDLE="$TMP/empty-public-mempool" \
+  OUT_DIR="$TMP/empty-public-mempool-out" \
+  RUN_ID=test_empty_public_mempool \
+  "$ROOT/scripts/cnt-dex-gate-preflight.sh" \
+    --require-lane=mempool \
+    >"$TMP/empty-public-mempool.out" 2>"$TMP/empty-public-mempool.err"; then
+  echo "expected mempool preflight to fail with empty public mempool JSON" >&2
+  exit 1
+fi
+grep -F $'mempool\tpublic mempool evidence\tBLOCKED' \
+  "$TMP/empty-public-mempool-out/missing-input-matrix.tsv" >/dev/null
+
+cp -R "$bundle" "$TMP/short-public-mempool"
+cat >"$TMP/short-public-mempool/collector-r2/public-mempool-evidence.json" <<'EOF'
+[{"network":"mainnet","tx_id":"aa","have_body":true},{"network":"mainnet","tx_id":"bb","have_body":1}]
+EOF
+if run_clean_env \
+  CNT_DEX_OPERATOR_BUNDLE="$TMP/short-public-mempool" \
+  OUT_DIR="$TMP/short-public-mempool-out" \
+  RUN_ID=test_short_public_mempool \
+  "$ROOT/scripts/cnt-dex-gate-preflight.sh" \
+    --require-lane=mempool \
+    >"$TMP/short-public-mempool.out" 2>"$TMP/short-public-mempool.err"; then
+  echo "expected mempool preflight to fail with short public mempool tx ids" >&2
+  exit 1
+fi
+grep -F $'mempool\tpublic mempool evidence\tBLOCKED' \
+  "$TMP/short-public-mempool-out/missing-input-matrix.tsv" >/dev/null
+
+cp -R "$bundle" "$TMP/bad-body-samples"
+cat >"$TMP/bad-body-samples/collector-r2/tx-body-samples.tsv" <<EOF
+method	path	status	body_bytes	body_sha256	fetched_at	tx_id
+GET	/v1/bodies/mainnet/tx/$tx_a	200	128		2026-07-01T00:00:00Z	$tx_a
+GET	/v1/bodies/mainnet/tx/$tx_b	200	256		2026-07-01T00:00:01Z	$tx_b
+EOF
+if run_clean_env \
+  CNT_DEX_OPERATOR_BUNDLE="$TMP/bad-body-samples" \
+  OUT_DIR="$TMP/bad-body-samples-out" \
+  RUN_ID=test_bad_body_samples \
+  "$ROOT/scripts/cnt-dex-gate-preflight.sh" \
+    --require-lane=mempool \
+    >"$TMP/bad-body-samples.out" 2>"$TMP/bad-body-samples.err"; then
+  echo "expected mempool preflight to fail with empty body_sha256 values" >&2
+  exit 1
+fi
+grep -F $'mempool\ttx body sample fetches\tBLOCKED' \
+  "$TMP/bad-body-samples-out/missing-input-matrix.tsv" >/dev/null
 
 run_clean_env \
   CNT_DEX_OPERATOR_BUNDLE="$bundle" \

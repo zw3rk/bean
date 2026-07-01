@@ -338,15 +338,6 @@ require_positive_any_metric() {
     "missing or zero metric: $(printf '%s,' "$@" | sed 's/,$//')"
 }
 
-any_positive_metric() {
-  local file="$1"
-  [ -f "$file" ] || return 1
-  awk -F '\t' '
-    $2 ~ /^[1-9][0-9]*$/ { found = 1 }
-    END { exit found ? 0 : 1 }
-  ' "$file"
-}
-
 candidate_clickhouse_counts() {
   first_existing_file \
     "${CLICKHOUSE_ROW_COUNTS_FILE:-}" \
@@ -403,20 +394,60 @@ sample_body_count() {
     return
   }
   awk -F '\t' '
-    NR == 1 && $0 ~ /(status|body_sha256|sha256)/ { next }
-    {
-      status = 0
-      bytes = 0
-      hash = 0
+    NR == 1 {
       for (i = 1; i <= NF; i++) {
-        if ($i == "200") status = 1
-        if ($i ~ /^[1-9][0-9]*$/) bytes = 1
-        if ($i ~ /^[0-9a-f]{64}$/) hash = 1
+        if ($i == "status") status_col = i
+        if ($i == "body_bytes") bytes_col = i
+        if ($i == "body_sha256") hash_col = i
+        if ($i == "tx_id") tx_col = i
       }
-      if (status && bytes && hash) count++
+      if (!status_col || !bytes_col || !hash_col || !tx_col) {
+        bad_header = 1
+      }
+      next
+    }
+    !bad_header {
+      if ($status_col == "200" && $bytes_col ~ /^[1-9][0-9]*$/ && $hash_col ~ /^[0-9a-f]{64}$/ && $tx_col ~ /^[0-9a-f]{64}$/) {
+        count++
+      }
     }
     END { print count + 0 }
   ' "$samples"
+}
+
+public_mempool_evidence_passes() {
+  local file="$1"
+  [ -n "$file" ] && [ -s "$file" ] || return 1
+
+  local verdict body_backed_rows body_samples_ok
+  verdict="$(prop_get "$file" verdict || true)"
+  body_backed_rows="$(prop_get "$file" body_backed_rows || true)"
+  body_samples_ok="$(prop_get "$file" body_samples_ok || true)"
+  if [ "$verdict" = "pass" ] \
+      && [[ "$body_backed_rows" =~ ^[1-9][0-9]*$ ]] \
+      && [[ "$body_samples_ok" =~ ^[0-9]+$ ]] \
+      && [ "$body_samples_ok" -ge 2 ]; then
+    return 0
+  fi
+
+  command -v node >/dev/null 2>&1 || return 1
+  node - "$file" <<'NODE'
+const fs = require("node:fs");
+const [file] = process.argv.slice(2);
+let value;
+try {
+  value = JSON.parse(fs.readFileSync(file, "utf8"));
+} catch {
+  process.exit(1);
+}
+const rows = Array.isArray(value) ? value : Array.isArray(value?.rows) ? value.rows : [];
+const ok = rows.some((row) => {
+  const tx = String(row?.tx_id ?? "").toLowerCase();
+  const haveBody = row?.have_body === true || row?.have_body === 1;
+  return haveBody && /^[0-9a-f]{64}$/.test(tx);
+});
+process.exit(ok ? 0 : 1);
+NODE
 }
 
 inferred_manifest_passes() {
@@ -581,7 +612,11 @@ check_mempool_lane() {
   logs="$(first_existing_file "$collector_dir/collector-logs.txt" "$collector_dir/collector.log" || true)"
   r2_proof="$(first_existing_file "$collector_dir/coordinator-r2-proof.txt" "$collector_dir/r2-proof.txt" || true)"
   counts="$(first_existing_file "$collector_dir/clickhouse-mempool-counts.tsv" "$collector_dir/mempool-row-counts.tsv" || true)"
-  public_evidence="$(first_existing_file "$collector_dir/public-mempool-evidence.json" "$collector_dir/public-mempool-evidence.txt" || true)"
+  public_evidence="$(first_existing_file \
+    "$collector_dir/public-mempool-evidence.json" \
+    "$collector_dir/public-mempool-evidence.txt" \
+    "$collector_dir/public-mempool/summary.properties" \
+    "$collector_dir/summary.properties" || true)"
   samples="$(first_existing_file "$collector_dir/tx-body-samples.tsv" "$collector_dir/body-samples.tsv" || true)"
   feed_file="$(first_existing_file "$collector_dir/feed-mode.properties" "$(bundle_file feed-mode.properties || true)" || true)"
   if [ -z "$MEMPOOL_FEED_MODE" ] && [ -n "$feed_file" ]; then
@@ -595,12 +630,15 @@ check_mempool_lane() {
   require_file "$lane" "sentry fleet config evidence" "$fleet" "redacted sentry/fly fleet config"
   require_file "$lane" "collector log evidence" "$logs" "collector logs showing tx body capture/upload"
   require_file "$lane" "coordinator/R2 proof" "$r2_proof" "coordinator route or R2 object proof"
-  if [ -n "$counts" ] && any_positive_metric "$counts"; then
-    pass_req "$lane" "ClickHouse mempool rows" "$counts" "positive mempool metric present"
+  require_positive_metric "$lane" "ClickHouse tx_id_seen rows" "$counts" tx_id_seen
+  require_positive_metric "$lane" "ClickHouse tx_body_seen rows" "$counts" tx_body_seen
+  if public_mempool_evidence_passes "$public_evidence"; then
+    pass_req "$lane" "public mempool evidence" "$public_evidence" \
+      "body-backed public /v1/mempool row or passing public recheck summary"
   else
-    block_req "$lane" "ClickHouse mempool rows" "${counts:-<missing>}" "need positive mempool row-count output"
+    block_req "$lane" "public mempool evidence" "${public_evidence:-<missing>}" \
+      "need at least one 64-hex tx_id with have_body true/1, or verdict=pass body_backed_rows>0 body_samples_ok>=2"
   fi
-  require_file "$lane" "public mempool evidence" "$public_evidence" "public /v1/mempool or recheck output"
   sample_count="$(sample_body_count "$samples")"
   if [ "$sample_count" -ge 2 ]; then
     pass_req "$lane" "tx body sample fetches" "$samples" "valid_samples=$sample_count"

@@ -92,6 +92,9 @@ esac
 case "$BODY_SAMPLE_COUNT" in
   ""|*[!0-9]*) fail "body sample count must be a non-negative integer" ;;
 esac
+if [ "$REQUIRE_BODY" = "1" ] && [ "$BODY_SAMPLE_COUNT" -eq 0 ]; then
+  fail "body sample count must be positive when --require-body is set"
+fi
 
 API_BASE="${API_BASE%/}"
 if [ -z "$OUT_DIR" ]; then
@@ -150,7 +153,8 @@ if (requireRows && rows.length === 0) {
 
 const withBody = rows.filter((row) => {
   const tx = String(row?.tx_id ?? "").toLowerCase();
-  return row?.have_body === true && /^[0-9a-f]+$/.test(tx) && tx.length > 0;
+  const haveBody = row?.have_body === true || row?.have_body === 1;
+  return haveBody && /^[0-9a-f]{64}$/.test(tx);
 });
 if (requireBody && withBody.length < sampleCount) {
   fail(`need ${sampleCount} body-backed mempool rows, found ${withBody.length}`);

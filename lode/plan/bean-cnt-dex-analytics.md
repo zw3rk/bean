@@ -60,9 +60,9 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   mainnet recheck passes. Public DEX breadth, CNT/CIP-26 reload, mempool, deploy, and linear gates
   remain unchecked.
 - [x] 2026-06-30 TapTools/Kalxas doc integration after the master rebase is recorded: the historical
-  2026-06-27 public baseline stays intact, current planning docs now name
-  `public_row_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3`, and `WINGRIDERS_V2` remains
-  implemented-only until its public-row evidence lands.
+  2026-06-27 public baseline stays intact. At that checkpoint the current planning docs named
+  `public_row_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3` and kept `WINGRIDERS_V2` out of the public
+  row set pending public-row evidence.
 - [x] 2026-06-30 post-pending next worker batch is recorded in
   [Post-pending DEX worker batch - 2026-06-30](../reports/2026-06-30-post-pending-worker-batch.md):
   four read-only agents rechecked operator/deploy, full-index/real-vector, source-authority, and
@@ -1156,18 +1156,16 @@ unchecked until the named implementation, evidence, and deployment gates are act
   `MINSWAP_V1`, `MINSWAP_V2`, `SUNDAESWAP_V3`, and `WINGRIDERS_V2`, so adding MuesliSwap,
   GeniusYield, Splash/Spectrum, or any future protocol to `DexRegistry.mainnet()` requires updating
   the test and the production/public evidence gates deliberately.
-- [x] Align Worker coverage/status metadata with the backend mainnet registry without claiming
-  WingRiders public backfill evidence: `/v1/dex/coverage` and `/v1/status` now include
-  `WINGRIDERS_V2`, `next_decoders` no longer lists stale `WINGRIDERS`, and the public copy states
-  that WingRiders V2 still requires explicit per-DEX evidence before rollout is accepted. The
-  WingRiders production gate below remains open until ClickHouse load, route evidence, label audits,
-  and dashboard evidence pass.
-- [x] Separate public DEX row coverage from implemented decoder readiness without claiming new public
-  protocol coverage: `/v1/dex/coverage` and `/v1/status` now expose `public_row_dexes` alongside
-  `implemented_dexes`; public evidence and operational evidence record both sets, require
-  `public_row_dexes` to match between status/coverage, reject public rows without implemented
-  decoders, and gate `--require-dex`/`--require-orderbook-dex` acceptance on `public_row_dexes`.
-  WingRiders remains implemented-only until its public evidence gate below passes.
+- [x] Align Worker coverage/status metadata with the backend mainnet registry without over-claiming
+  variants: `/v1/dex/coverage` and `/v1/status` include `WINGRIDERS_V2`, `next_decoders` no longer
+  lists stale `WINGRIDERS`, and current public copy limits the accepted claim to WingRiders V2
+  constant-product rows. WingRiders stableswap and unproven variants remain unclaimed.
+- [x] Separate public DEX row coverage from implemented decoder readiness: `/v1/dex/coverage` and
+  `/v1/status` expose `public_row_dexes` alongside `implemented_dexes`; public evidence and
+  operational evidence record both sets, require `public_row_dexes` to match between status/coverage,
+  reject public rows without implemented decoders, and gate `--require-dex`/`--require-orderbook-dex`
+  acceptance on `public_row_dexes`. The current alpha public row set includes WingRiders V2
+  constant-product rows only.
 - [x] Harden WingRiders native-offer companion-ADA accounting without claiming public coverage:
   native-token swap requests now fail closed unless the UTxO coin is exactly the pinned
   `REQUEST_OIL_ADA + REQUEST_BATCHER_FEE_ADA` companion amount. The real WRT-to-ADA fixture remains
@@ -2141,8 +2139,8 @@ handoff-ready worker prompts, not local completion claims. The full batch plan i
 - [x] Current no-secret public DEX/CNT drift check is refreshed in
   [Public DEX/CNT route recheck - 2026-06-30](../reports/2026-06-30-public-dex-cnt-recheck.md):
   `public-dex-cnt-recheck-20260629T150700Z/` archives the same status, coverage, CIP-26, DEX-label,
-  and CNT-label evidence for Worker `0.1.0+220462deb1f7`; public row DEXes remain
-  `MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3`, while `WINGRIDERS_V2` stays implemented-only. This refresh
+  and CNT-label evidence for Worker `0.1.0+220462deb1f7`; at that checkpoint, public row DEXes were
+  `MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3`, while `WINGRIDERS_V2` was not public. This refresh
   does not close future protocol, reload, deploy, mempool, or linear-landing gates.
 - [x] Public drift-check local hardening is closed after the 2026-06-30 recheck: the report command
   path now has `scripts/public-dex-cnt-recheck.sh`, which uses `set -euo pipefail`, redirects script
@@ -2235,8 +2233,8 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
 - [x] No-secret public DEX/CNT drift evidence was refreshed again in
   [Public DEX/CNT route recheck](../reports/2026-06-30-public-dex-cnt-recheck.md):
   `public-dex-cnt-recheck-20260629T174704Z/` archives current status, coverage, CIP-26,
-  DEX-label, and CNT-label artifacts. The public row set remains
-  `MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3`; `WINGRIDERS_V2` remains implemented-only, and this drift
+  DEX-label, and CNT-label artifacts. At that checkpoint, the public row set was
+  `MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3`; `WINGRIDERS_V2` was not public, and this drift
   check does not close future protocol, reload, deploy, mempool, or landing gates.
 - [x] No-secret source-authority evidence was refreshed again in
   [DEX source-authority refresh - 2026-06-30](../reports/2026-06-30-source-authority-refresh.md):

@@ -41,6 +41,7 @@ import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.storage.ImmutableDb;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.PrintStream;
@@ -366,7 +367,7 @@ final class CntDexExportMainTest {
   }
 
   @Test
-  void blockRangeRequiresDexBackfill(@TempDir Path dir) {
+  void blockRangeRequiresDexOnly(@TempDir Path dir) {
     IllegalArgumentException ex =
         assertThrows(
             IllegalArgumentException.class,
@@ -378,7 +379,78 @@ final class CntDexExportMainTest {
                         dir.resolve("work"),
                         "--from-block-no=10",
                         "--to-block-no=20")));
-    assertTrue(ex.getMessage().contains("require DEX backfill"), ex.getMessage());
+    assertTrue(ex.getMessage().contains("require --dex-only --dex=<DEX>"), ex.getMessage());
+  }
+
+  @Test
+  void blockRangeRejectsCntOutputPathEvenWithDiagnosticOptIn(@TempDir Path dir) {
+    IllegalArgumentException ex =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                CntDexExportMain.main(
+                    new String[] {
+                      "--network=mainnet",
+                      "--immutabledb=" + dir.resolve("immutable"),
+                      "--out-dir=" + dir.resolve("out"),
+                      "--from-block-no=10",
+                      "--to-block-no=20",
+                      "--range-diagnostic"
+                    }));
+    assertTrue(ex.getMessage().contains("ranged CNT output is not supported"), ex.getMessage());
+  }
+
+  @Test
+  void blockRangeRequiresDiagnosticOptIn(@TempDir Path dir) {
+    IllegalArgumentException ex =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                CntDexExportMain.main(
+                    new String[] {
+                      "--network=mainnet",
+                      "--dex-only",
+                      "--dex=MINSWAP_V1",
+                      "--immutabledb=" + dir.resolve("immutable"),
+                      "--out-dir=" + dir.resolve("out"),
+                      "--from-block-no=10",
+                      "--to-block-no=20"
+                    }));
+    assertTrue(ex.getMessage().contains("--range-diagnostic"), ex.getMessage());
+  }
+
+  @Test
+  void diagnosticBlockRangeReportsIncompleteAndDoesNotEmitCntRows(@TempDir Path dir)
+      throws Exception {
+    Path immutable = dir.resolve("immutable");
+    try (ImmutableDb ignored = new ImmutableDb(immutable)) {
+      // Empty test store; this exercises CLI/report semantics without pretending the range is complete.
+    }
+
+    Path out = dir.resolve("out");
+    CntDexExportMain.main(
+        new String[] {
+          "--network=mainnet",
+          "--dex-only",
+          "--dex=MINSWAP_V1",
+          "--immutabledb=" + immutable,
+          "--out-dir=" + out,
+          "--from-block-no=10",
+          "--to-block-no=20",
+          "--range-diagnostic"
+        });
+
+    String summary =
+        Files.readString(
+            out.resolve(CntDexExportMain.RANGE_DIAGNOSTIC_SUMMARY), StandardCharsets.UTF_8);
+    assertTrue(summary.contains("range_complete=false"), summary);
+    assertTrue(summary.contains("range_mode=diagnostic_unseeded"), summary);
+    assertTrue(summary.contains("production_load_evidence=false"), summary);
+    assertTrue(summary.contains("cnt_rows_allowed=false"), summary);
+    assertTrue(summary.contains("dex=MINSWAP_V1"), summary);
+    assertTrue(summary.contains("from_block_no=10"), summary);
+    assertTrue(summary.contains("to_block_no=20"), summary);
+    assertFalse(Files.exists(out.resolve("cnt_asset.jsonl")), "ranged diagnostic must not emit CNT");
   }
 
   @Test
