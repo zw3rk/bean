@@ -25,6 +25,7 @@ import com.zw3rk.bean.index.anchor.FsBlobStore;
 import com.zw3rk.bean.index.anchor.JsonlAnchorSink;
 import com.zw3rk.bean.index.anchor.MetadataAnchorSink;
 import com.zw3rk.bean.index.anchor.MetadataArchive;
+import com.zw3rk.bean.index.backend.AccountingCheckpointStore;
 import com.zw3rk.bean.index.backend.BackendFactory;
 import com.zw3rk.bean.index.backend.IndexBackend;
 import com.zw3rk.bean.index.backend.LsmBackendFactory;
@@ -65,6 +66,7 @@ import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -350,8 +352,9 @@ public final class BeanIndexMain {
 
     // The ledger-accounting projection (reward/σ/pots) backing the cardanoscan pool-stats / network
     // /
-    // epoch routes — snapshot-seeded, then folds the post-snapshot tail via the same bus.
-    AccountingWiring accounting = wireAccountingProjection(opts, archiveBus, network);
+    // epoch routes — snapshot-seeded (or checkpoint-restored on a persistent backend), then folds
+    // the post-seed tail via the same bus.
+    AccountingWiring accounting = wireAccountingProjection(opts, archiveBus, network, index);
 
     return new RuntimeProjections(
         handleIndex,
@@ -381,7 +384,7 @@ public final class BeanIndexMain {
    * disables the projection rather than crashing ingest.
    */
   private static AccountingWiring wireAccountingProjection(
-      Map<String, String> opts, ChainEventBus bus, String network) {
+      Map<String, String> opts, ChainEventBus bus, String network, LiveIndex index) {
     LedgerState ls = new LedgerState();
     long optimalPoolCount = 0;
     // Reward-evolution constants: default to the Cardano active-slot-coefficient inverse 1/f = 20 +
@@ -437,6 +440,41 @@ public final class BeanIndexMain {
                 + e);
       }
     }
+    // W2c restore: on a persistent backend (rocksdb / lsm) prefer a settled ledger-accounting
+    // checkpoint over a fresh/genesis seed — restore the σ / rewards / pots state (avoiding a
+    // re-fold from genesis) and re-derive the incremental UTxO stake from the persisted index
+    // (W2b).
+    // Guarded on the checkpoint tip matching the index tip so the re-derived stake (a function of
+    // the current UTxO) is consistent. A missing / corrupt checkpoint falls back cleanly to the
+    // seed
+    // path above.
+    Optional<Path> checkpointDir = accountingCheckpointDir(opts);
+    if (checkpointDir.isPresent()) {
+      Optional<AccountingCheckpointStore.Loaded> loaded =
+          AccountingCheckpointStore.loadOrEmpty(checkpointDir.get());
+      if (loaded.isPresent()) {
+        Optional<IndexPoint> indexTip = index.tip();
+        if (indexTip.isPresent() && indexTip.get().equals(loaded.get().tip())) {
+          ls.restore(loaded.get().snapshot());
+          int credCount = IncrementalStakeRebuild.rebuild(index, ls).size();
+          System.out.println(
+              "[bean-index] restored ledger-accounting checkpoint at epoch "
+                  + ls.currentEpoch()
+                  + " tip="
+                  + loaded.get().tip()
+                  + "; re-derived incremental stake for "
+                  + credCount
+                  + " credentials");
+        } else {
+          System.err.println(
+              "[bean-index] accounting checkpoint tip "
+                  + loaded.get().tip()
+                  + " does not match index tip "
+                  + indexTip.orElse(null)
+                  + "; ignoring (will re-fold the accounting tail)");
+        }
+      }
+    }
     LedgerAccountingProjection accounting =
         new LedgerAccountingProjection(
             ls,
@@ -482,6 +520,29 @@ public final class BeanIndexMain {
     return new AccountingWiring(accounting, history, optimalPoolCount);
   }
 
+  /**
+   * The projections directory holding the settled ledger-accounting checkpoint for a persistent
+   * backend (rocksdb / lsm), or empty for the snapshot / in-memory backend — which always
+   * re-bootstraps, so a checkpoint is moot (plan §W2c). This is the guard that confines the
+   * checkpoint read/write to the two persistent backends.
+   */
+  private static Optional<Path> accountingCheckpointDir(Map<String, String> opts) {
+    String backend = opts.get("--backend");
+    if ("rocksdb".equals(backend)) {
+      String dir = opts.get("--rocksdb-dir");
+      return dir == null
+          ? Optional.empty()
+          : Optional.of(Path.of(dir).resolve(RocksDbBackendFactory.PROJECTIONS_DIR));
+    }
+    if ("lsm".equals(backend)) {
+      String dir = opts.get("--lsm-dir");
+      return dir == null
+          ? Optional.empty()
+          : Optional.of(Path.of(dir).resolve(LsmBackendFactory.PROJECTIONS_DIR));
+    }
+    return Optional.empty();
+  }
+
   private static void runLsmBuild(Map<String, String> opts) throws Exception {
     String dbPath = opts.get("--immutabledb");
     if (dbPath == null) {
@@ -507,6 +568,10 @@ public final class BeanIndexMain {
           new DexTradeTracker(
               dexRegistry, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH, index, contextTradeDecoders);
       LedgerProjection ledgerProjection = new LedgerProjection();
+      // Fold the σ / rewards / pots alongside the index when a genesis config is given, so the LSM
+      // build can persist a settled accounting checkpoint at the base tip (plan §W2c) — null (no
+      // accounting fold, exactly as before) without --shelley-genesis.
+      LedgerAccountingProjection accounting = buildLsmAccounting(opts, network);
       System.out.println("[bean-index] LSM from-genesis fold → " + lsmDir);
       long applied =
           ImmutableDbBackfill.run(
@@ -517,6 +582,9 @@ public final class BeanIndexMain {
                 dexPools.apply(block);
                 dexTrades.apply(block);
                 ledgerProjection.apply(block);
+                if (accounting != null) {
+                  accounting.apply(block);
+                }
               },
               MultiEraBlockDecoder.allEras(),
               null);
@@ -529,6 +597,10 @@ public final class BeanIndexMain {
       LsmBuildArtifacts artifacts =
           writeLsmBuildArtifacts(
               lsmDir, network, dbPath, index, handleIndex, dexPools, dexTrades, ledgerProjection);
+      if (accounting != null) {
+        persistAccountingCheckpoint(
+            lsmDir.resolve(LsmBackendFactory.PROJECTIONS_DIR), artifacts.tip(), accounting);
+      }
       System.out.println(
           "[bean-index] folded "
               + applied
@@ -538,6 +610,46 @@ public final class BeanIndexMain {
               + artifacts.tip());
       System.out.print(index.memoryReport().format());
     }
+  }
+
+  /**
+   * A from-genesis-seeded accounting projection for the offline LSM build, or {@code null} when no
+   * genesis config ({@code --shelley-genesis}) is given — in which case the LSM build folds no
+   * accounting (exactly as before) and writes no checkpoint. Mirrors the from-genesis seed the
+   * runtime serve path uses ({@link #wireAccountingProjection}): reserves come from the Byron
+   * genesis funding ({@code --byron-genesis}, defaulting to max supply with a warning), the
+   * reward-calc constants from the Shelley genesis.
+   */
+  private static LedgerAccountingProjection buildLsmAccounting(
+      Map<String, String> opts, String network) throws IOException {
+    String shelleyGenesis = opts.get("--shelley-genesis");
+    if (shelleyGenesis == null) {
+      return null;
+    }
+    LedgerState ls = new LedgerState();
+    GenesisAccounting.ShelleyParams shelley =
+        GenesisAccounting.parseShelley(Files.readString(Path.of(shelleyGenesis)));
+    long byronTotal = 0L;
+    String byronGenesis = opts.get("--byron-genesis");
+    if (byronGenesis != null) {
+      byronTotal =
+          GenesisAccounting.parseByronTotalLovelace(Files.readString(Path.of(byronGenesis)));
+    } else {
+      System.err.println(
+          "[bean-index] LSM build: no --byron-genesis; reserves default to maxLovelaceSupply"
+              + " (mainnet reserves need the Byron genesis funding)");
+    }
+    GenesisAccounting.seed(ls, shelley, byronTotal);
+    System.out.println(
+        "[bean-index] LSM build folds ledger-accounting from genesis at epoch "
+            + ls.currentEpoch());
+    return new LedgerAccountingProjection(
+        ls,
+        EpochSlots.epochOfNetwork(network),
+        shelley.maxLovelaceSupply(),
+        InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH,
+        shelley.slotCoeffInverse(),
+        shelley.epochLength());
   }
 
   record LsmBuildArtifacts(IndexPoint tip, List<ProjectionSnapshot> projectionSnapshots) {}
@@ -609,6 +721,33 @@ public final class BeanIndexMain {
             + tip.orElseThrow()
             + "; snapshots="
             + snapshots.size());
+    persistAccountingCheckpoint(
+        Path.of(dir).resolve(RocksDbBackendFactory.PROJECTIONS_DIR),
+        tip.orElseThrow(),
+        projections.accounting());
+  }
+
+  /**
+   * Write the settled ledger-accounting checkpoint (σ / rewards / pots) beside the projection
+   * bundle (plan §W2c) so the next restart restores it rather than re-folding from genesis. Off the
+   * hot path (persist points only). Written only when the accounting ledger is <b>seeded</b>
+   * ({@code currentEpoch ≥ 0}) and its fold tip equals {@code tip} — so W2b's incremental-stake
+   * re-derivation from the persisted UTxO is consistent on restore; otherwise skipped (an unseeded
+   * or lagging accounting projection has nothing safe to checkpoint).
+   */
+  private static void persistAccountingCheckpoint(
+      Path projectionsDir, IndexPoint tip, LedgerAccountingProjection accounting)
+      throws IOException {
+    if (accounting.currentEpoch() < 0 || !accounting.tip().map(tip::equals).orElse(false)) {
+      return;
+    }
+    ProjectionSnapshot checkpoint =
+        AccountingCheckpointStore.write(projectionsDir, tip, accounting.ledger().snapshot());
+    System.out.println(
+        "[bean-index] persisted ledger-accounting checkpoint at epoch "
+            + accounting.currentEpoch()
+            + "; tip="
+            + checkpoint.tip());
   }
 
   private static void stopIngest(Thread follow, IndexIngestor ingestor) {
