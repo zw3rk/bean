@@ -21,6 +21,7 @@ import java.util.Collection;
 import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.OptionalDouble;
 import java.util.OptionalLong;
 import java.util.Set;
 
@@ -47,7 +48,15 @@ public final class PeerHealth {
     /** Sustainedly behind the best peer ⇒ a slow/stuck source dragging convergence. */
     EVICT_LAGGING,
     /** Connected but delivered no usable headers for too long ⇒ dead/unresponsive. */
-    EVICT_SILENT
+    EVICT_SILENT,
+    /**
+     * adoption-latency.md Part B / Increment 3: on the right chain (clears the coarse block gate)
+     * but chronically slow to <em>hand us</em> each new tip — its smoothed tip-delivery lag exceeds
+     * the threshold. Such a peer never trips {@link #EVICT_LAGGING} yet drags the producer's tip
+     * 1–2 blocks/seconds back, which is exactly enough to lose the forge propagation race. Enabled
+     * only when {@link Thresholds#slowTipLagMillis} is present ({@code --peer-rank tip-delivery}).
+     */
+    EVICT_SLOW_TIP
   }
 
   /**
@@ -57,20 +66,49 @@ public final class PeerHealth {
    *     it has delivered no headers yet
    * @param lastAdvanceMillis wall-clock millis when {@code height} last increased
    * @param firstSeenMillis wall-clock millis when the peer was first added to the followed set
+   * @param tipLagMillis the peer's smoothed tip-delivery lag (millis behind the fastest deliverer),
+   *     or {@link OptionalDouble#empty()} when no reading yet — the slow-tip signal (Increment 3)
    */
   public record Observation(
-      String peer, OptionalLong height, long lastAdvanceMillis, long firstSeenMillis) {}
+      String peer,
+      OptionalLong height,
+      long lastAdvanceMillis,
+      long firstSeenMillis,
+      OptionalDouble tipLagMillis) {
+
+    /** Legacy 4-arg form (no tip-delivery signal) — the slow-tip gate then never fires. */
+    public Observation(
+        String peer, OptionalLong height, long lastAdvanceMillis, long firstSeenMillis) {
+      this(peer, height, lastAdvanceMillis, firstSeenMillis, OptionalDouble.empty());
+    }
+  }
 
   /**
    * @param lagBlocks evict a peer this many blocks (or more) behind the best peer
    * @param lagGraceMillis …only once it has been behind that long with no advance (ride out jitter)
    * @param silentMillis evict a connected peer that delivered no headers for this long
    * @param minKeep never drop below this many peers in a single tick (floor + churn bound)
+   * @param slowTipLagMillis when present, also evict a peer whose smoothed tip-delivery lag exceeds
+   *     this (Increment 3); empty ⇒ the slow-tip gate is off (byte-identical to the legacy gates)
    */
-  public record Thresholds(int lagBlocks, long lagGraceMillis, long silentMillis, int minKeep) {}
+  public record Thresholds(
+      int lagBlocks,
+      long lagGraceMillis,
+      long silentMillis,
+      int minKeep,
+      OptionalLong slowTipLagMillis) {
+
+    /** Legacy 4-arg form — the slow-tip gate disabled. */
+    public Thresholds(int lagBlocks, long lagGraceMillis, long silentMillis, int minKeep) {
+      this(lagBlocks, lagGraceMillis, silentMillis, minKeep, OptionalLong.empty());
+    }
+  }
 
   /**
    * Classify a single peer. {@code bestHeight} is the max tip height across all peers (+ our tip).
+   * Priority: silent (no headers) ⇒ grossly-behind ⇒ chronically-slow-tip ⇒ healthy — so the
+   * coarser problems win the single verdict, and slow-tip only fires for a peer the block gate
+   * misses.
    */
   public static Verdict verdict(Observation o, long bestHeight, long now, Thresholds t) {
     if (o.height().isEmpty()) {
@@ -82,31 +120,41 @@ public final class PeerHealth {
     if (lag >= t.lagBlocks() && now - o.lastAdvanceMillis() >= t.lagGraceMillis()) {
       return Verdict.EVICT_LAGGING;
     }
+    if (t.slowTipLagMillis().isPresent()
+        && o.tipLagMillis().isPresent()
+        && o.tipLagMillis().getAsDouble() > t.slowTipLagMillis().getAsLong()) {
+      return Verdict.EVICT_SLOW_TIP;
+    }
     return Verdict.HEALTHY;
   }
 
   /**
    * The set of peers to evict this tick, worst-first and capped so at least {@code minKeep} peers
-   * remain. Dead/silent peers (which contribute nothing) are dropped ahead of merely-lagging ones;
-   * among lagging peers the most-behind go first.
+   * remain. Dead/silent peers (which contribute nothing) are dropped ahead of merely-lagging ones,
+   * and both ahead of chronically-slow-tip ones; within each class the larger magnitude goes first.
    */
   public static Set<String> evictions(
       Collection<Observation> peers, long bestHeight, long now, Thresholds t) {
-    record Scored(String peer, boolean silent, long magnitude) {}
+    // rank: 0 = silent, 1 = lagging, 2 = slow-tip (lower is worse ⇒ evicted first).
+    record Scored(String peer, int rank, long magnitude) {}
     List<Scored> candidates = new ArrayList<>();
     for (Observation o : peers) {
       Verdict v = verdict(o, bestHeight, now, t);
-      if (v == Verdict.HEALTHY) {
-        continue;
+      Scored scored =
+          switch (v) {
+            case HEALTHY -> null;
+            case EVICT_SILENT -> new Scored(o.peer(), 0, now - o.firstSeenMillis());
+            case EVICT_LAGGING -> new Scored(o.peer(), 1, bestHeight - o.height().getAsLong());
+            case EVICT_SLOW_TIP ->
+                new Scored(o.peer(), 2, Math.round(o.tipLagMillis().orElse(0.0)));
+          };
+      if (scored != null) {
+        candidates.add(scored);
       }
-      boolean silent = v == Verdict.EVICT_SILENT;
-      long magnitude = silent ? now - o.firstSeenMillis() : bestHeight - o.height().getAsLong();
-      candidates.add(new Scored(o.peer(), silent, magnitude));
     }
-    // Worst first: silent before lagging; within each, larger magnitude first.
+    // Worst first: by class (silent < lagging < slow-tip), then larger magnitude within a class.
     candidates.sort(
-        Comparator.comparing(Scored::silent)
-            .reversed()
+        Comparator.comparingInt(Scored::rank)
             .thenComparing(Comparator.comparingLong(Scored::magnitude).reversed()));
     int cap = Math.max(0, peers.size() - t.minKeep());
     Set<String> out = new LinkedHashSet<>();

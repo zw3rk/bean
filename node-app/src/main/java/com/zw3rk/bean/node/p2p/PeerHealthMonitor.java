@@ -22,6 +22,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalDouble;
 import java.util.OptionalLong;
 import java.util.Set;
 
@@ -66,6 +67,23 @@ public final class PeerHealthMonitor {
    */
   public synchronized Set<String> tick(
       Map<String, Long> peerTipHeights, Set<String> followed, long now) {
+    return tick(peerTipHeights, Map.of(), followed, now);
+  }
+
+  /**
+   * As {@link #tick(Map, Set, long)} but also fed each peer's smoothed <b>tip-delivery lag</b>
+   * (millis behind the fastest deliverer) so {@link PeerHealth} can apply the slow-tip gate
+   * (adoption-latency.md Part B / Increment 3). Absent from the map ⇒ no reading yet ⇒ the peer is
+   * never slow-tip-evicted (hysteresis). When the thresholds leave the slow-tip gate off (the
+   * default) the lag map is ignored entirely — byte-identical to the 3-arg tick.
+   *
+   * @param tipLagMillis per-peer smoothed tip-delivery lag (peers with no reading are absent)
+   */
+  public synchronized Set<String> tick(
+      Map<String, Long> peerTipHeights,
+      Map<String, Double> tipLagMillis,
+      Set<String> followed,
+      long now) {
     forget(followed);
     long best = Long.MIN_VALUE;
     for (String peer : followed) {
@@ -85,7 +103,9 @@ public final class PeerHealthMonitor {
       OptionalLong h =
           height.containsKey(peer) ? OptionalLong.of(height.get(peer)) : OptionalLong.empty();
       long lastAdvance = lastAdvanceMillis.getOrDefault(peer, firstSeenMillis.get(peer));
-      observations.add(new Observation(peer, h, lastAdvance, firstSeenMillis.get(peer)));
+      Double lag = tipLagMillis.get(peer);
+      OptionalDouble tl = lag == null ? OptionalDouble.empty() : OptionalDouble.of(lag);
+      observations.add(new Observation(peer, h, lastAdvance, firstSeenMillis.get(peer), tl));
     }
     Set<String> evict = PeerHealth.evictions(observations, best, now, thresholds);
     for (String peer : evict) {

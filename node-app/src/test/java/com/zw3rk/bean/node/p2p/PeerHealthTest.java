@@ -24,6 +24,7 @@ import com.zw3rk.bean.node.p2p.PeerHealth.Observation;
 import com.zw3rk.bean.node.p2p.PeerHealth.Thresholds;
 import com.zw3rk.bean.node.p2p.PeerHealth.Verdict;
 import java.util.List;
+import java.util.OptionalDouble;
 import java.util.OptionalLong;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
@@ -159,5 +160,72 @@ final class PeerHealthTest {
             peer("lag", 90, NOW - 12_000, 0),
             noHeader("dead", NOW - 40_000));
     assertEquals(Set.of("dead"), PeerHealth.evictions(peers, 100, NOW, T));
+  }
+
+  // ---- Increment 3 (adoption-latency.md Part B): slow-tip eviction by tip-delivery latency ----
+
+  // As T, but with the slow-tip lag threshold enabled at 4 s.
+  private static final Thresholds TIP = new Thresholds(3, 8_000, 30_000, 4, OptionalLong.of(4_000));
+
+  /** A peer AT the best height (0 blocks behind) but delivering that tip {@code tipLag} ms late. */
+  private static Observation onChainButSlow(String id, double tipLagMillis) {
+    return new Observation(
+        id, OptionalLong.of(100), NOW - 1_000, 0, OptionalDouble.of(tipLagMillis));
+  }
+
+  @Test
+  void aChronicallySlowTipPeerIsEvictedEvenThoughItIsNotBlocksBehind() {
+    // On the right chain (lag 0 blocks ⇒ clears the coarse 3-block gate), but 6 s behind the field
+    // in HANDING us each tip — exactly the chronic-slow-peer that drags the producer's tip.
+    assertEquals(
+        Verdict.EVICT_SLOW_TIP, PeerHealth.verdict(onChainButSlow("slow", 6_000), 100, NOW, TIP));
+  }
+
+  @Test
+  void slowTipEvictionIsOffUnderTheDefaultThresholds() {
+    // The legacy 4-arg thresholds leave the slow-tip gate disabled ⇒ byte-identical: the same
+    // on-chain-but-slow peer is HEALTHY (only the coarse gates apply).
+    assertEquals(Verdict.HEALTHY, PeerHealth.verdict(onChainButSlow("slow", 6_000), 100, NOW, T));
+  }
+
+  @Test
+  void aFastDelivererIsNeverSlowTipEvicted() {
+    // 500 ms behind the field is well within the tiebreak window — a fast, keep-worthy peer.
+    assertEquals(Verdict.HEALTHY, PeerHealth.verdict(onChainButSlow("fast", 500), 100, NOW, TIP));
+  }
+
+  @Test
+  void aPeerWithNoTipLagSampleYetIsNotSlowTipEvicted() {
+    // No EWMA sample (empty) ⇒ hysteresis: never slow-tip-evict on missing data.
+    assertEquals(
+        Verdict.HEALTHY, PeerHealth.verdict(peer("nosample", 100, NOW - 1_000, 0), 100, NOW, TIP));
+  }
+
+  @Test
+  void slowTipPeersAreEvictedBehindSilentAndLaggingButAheadOfHealthy() {
+    // count=6, minKeep=4 ⇒ at most 2 evictions; ranking silent > lagging > slow-tip. The dead peer
+    // and the grossly-lagging peer go first; the merely-slow-tip peer survives this tick.
+    var peers =
+        List.of(
+            peer("best", 100, NOW - 1_000, 0),
+            peer("ok", 100, NOW - 1_000, 0),
+            onChainButSlow("slowtip", 9_000),
+            peer("lag", 88, NOW - 12_000, 0),
+            noHeader("dead", NOW - 40_000),
+            peer("ok2", 100, NOW - 1_000, 0));
+    assertEquals(Set.of("dead", "lag"), PeerHealth.evictions(peers, 100, NOW, TIP));
+  }
+
+  @Test
+  void aSlowTipPeerIsEvictedWhenItIsTheWorstAndTheFloorAllows() {
+    // Only the slow-tip peer is unhealthy; minKeep=4, count=5 ⇒ it is dropped.
+    var peers =
+        List.of(
+            peer("best", 100, NOW - 1_000, 0),
+            peer("ok", 100, NOW - 1_000, 0),
+            peer("ok2", 100, NOW - 1_000, 0),
+            peer("ok3", 100, NOW - 1_000, 0),
+            onChainButSlow("slowtip", 9_000));
+    assertEquals(Set.of("slowtip"), PeerHealth.evictions(peers, 100, NOW, TIP));
   }
 }
