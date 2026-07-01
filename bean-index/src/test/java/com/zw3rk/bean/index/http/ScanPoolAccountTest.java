@@ -198,10 +198,29 @@ final class ScanPoolAccountTest {
     String r = api.account(rewardAccount(delegator));
     assertTrue(r.contains("\"rewardAddress\":\"stake"), r);
     assertTrue(r.contains("\"delegatedPool\":\"pool1"), r);
-    assertTrue(r.contains("\"status\":true"), r); // registered
-    assertTrue(r.contains("\"stake\":5001000"), r); // 5 ADA UTxO + 1000 reward
+    // status is honestly null-stubbed: the old `pool.isPresent() || rewards>0 || utxoStake>0`
+    // heuristic fabricated a registration boolean LedgerProjection cannot answer (it does not track
+    // RegStaking/UnRegStaking). Even with a real delegation + rewards here, we do NOT claim "true".
+    assertTrue(r.contains("\"status\":null"), r);
+    assertTrue(r.contains("\"stake\":5001000"), r); // 5 ADA UTxO + 1000 reward (genuinely derived)
     assertTrue(r.contains("\"rewardsAvailable\":1000"), r);
     assertTrue(r.contains("\"rewardsWithdrawn\":null"), r); // history stubbed
+  }
+
+  /**
+   * Negative side of the data-honesty fix: an account with no delegation, no rewards and no UTxO
+   * stake still reports {@code status:null} — never the fabricated {@code false} the old heuristic
+   * produced (a registered-but-idle stake key would have been mis-reported as unregistered).
+   */
+  @Test
+  void rewardAccountStatusIsNullEvenWithNoDelegationOrFunds() {
+    // Fresh registry (pools only) + no accounting: this credential has no delegation/rewards/UTxO.
+    ScanAccountApi api = new ScanAccountApi(registry(), null);
+    String r = api.account(rewardAccount(Fixtures.hash28(0x55)));
+    assertTrue(r.contains("\"delegatedPool\":null"), r); // genuinely not delegated
+    assertTrue(r.contains("\"status\":null"), r); // registration unknown → honest null, not false
+    assertTrue(r.contains("\"stake\":null"), r); // no accounting wired → stubbed
+    assertTrue(r.contains("\"rewardsAvailable\":null"), r);
   }
 
   @Test

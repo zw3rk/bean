@@ -171,6 +171,7 @@ final class CardanoscanParityTest {
             "transaction.scriptDataHash",
             "asset.metadata",
             "pool.lifetimeRewards", // lifetimeBlocks/currentEpochBlocks are now served (task #22)
+            "rewardAccount.status", // stake-key registration is not tracked → honest null
             "rewardAccount.rewardsWithdrawn",
             "network.reserves",
             "epoch.aggregates",

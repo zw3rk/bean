@@ -98,6 +98,10 @@ public final class ScanStubs {
         "pool.lifetimeRewards",
         "the reward Result is per-credential (delegators + operator), not attributable per pool");
     REASONS.put("pool.activeStake", "the ledger-accounting projection is not wired on this index");
+    REASONS.put(
+        "rewardAccount.status",
+        "stake-key registration is not tracked by LedgerProjection; only delegation/rewards/UTxO"
+            + " presence is known, which is not the same as registration");
     REASONS.put("rewardAccount.stake", "needs ledger epoch stake state");
     REASONS.put("rewardAccount.rewardsAvailable", "needs ledger reward state");
     // The per-epoch reward *earned* history is real (/api/v1/rewardAccount/history, backed by

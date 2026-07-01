@@ -31,8 +31,10 @@ import java.util.Optional;
 
 /**
  * Reshapes a reward account / stake key into cardanoscan.io's shape ({@code /stakeKey/:x} + {@code
- * /api/v1/rewardAccount}). The delegated-to pool + registration are on-chain-derivable from {@link
- * LedgerProjection}; the <b>stake amount</b> and <b>rewards available</b> come from the
+ * /api/v1/rewardAccount}). The delegated-to pool is on-chain-derivable from {@link
+ * LedgerProjection}; the stake key's <b>registration status</b> is <em>not</em> — the projection
+ * deliberately drops RegStaking/UnRegStaking — so {@code status} is honestly null-stubbed (see
+ * {@link ScanStubs}). The <b>stake amount</b> and <b>rewards available</b> come from the
  * ledger-accounting projection (when wired); the <b>per-epoch reward history</b> comes from the
  * retained {@link LedgerAccountingHistory} ({@link #rewardHistory}). The cumulative amount
  * <b>withdrawn</b> ({@code rewardsWithdrawn}) comes from the {@link WithdrawalTracker} (when
@@ -75,7 +77,8 @@ public final class ScanAccountApi {
   }
 
   /**
-   * {@code /stakeKey/:x} + {@code /api/v1/rewardAccount}: delegation, registration, stake, rewards.
+   * {@code /stakeKey/:x} + {@code /api/v1/rewardAccount}: delegation, stake, rewards ({@code
+   * status} / registration is null-stubbed — not tracked by {@link LedgerProjection}).
    *
    * @param rewardAccount the 29-byte reward account (header ‖ 28-byte stake credential hash)
    */
@@ -93,8 +96,14 @@ public final class ScanAccountApi {
 
     long rewards = accounting == null ? 0 : accounting.rewardBalanceOf(cred);
     long utxoStake = accounting == null ? 0 : accounting.utxoStakeOf(cred);
-    boolean registered = pool.isPresent() || rewards > 0 || utxoStake > 0;
-    o.bool("status", registered);
+    // status = whether the stake key is *registered*. LedgerProjection deliberately does not track
+    // RegStaking/UnRegStaking (see LedgerProjection: "no projected state here"), so registration is
+    // not known. Delegation / reward / UTxO presence is NOT the same as registration — it
+    // mis-answers
+    // both ways (funds at an unregistered base address ⇒ false "true"; a registered key with no
+    // delegation/rewards/UTxO ⇒ false "false"). Null-stub it honestly rather than fabricate a
+    // boolean.
+    ScanStubs.nul(o, "status");
 
     if (accounting != null) {
       o.num("stake", utxoStake + rewards).num("rewardsAvailable", rewards);
