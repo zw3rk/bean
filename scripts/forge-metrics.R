@@ -355,25 +355,25 @@ if (!is.null(prop_pts)) {
 # lines. The version+time label rides at the left, just inside the axis (same xlo as the chips). y
 # is a between-rows boundary, so it never collides with a forge row.
 if (!is.null(restarts)) {
+  # Group restarts by their ROW BOUNDARY (y): several restarts between the SAME two forges (a wedge
+  # day — no block lands between them) share ONE dashed line, and their labels stack (line-broken) in
+  # a single box aligned to THAT line, at the RHS. Restarts separated by a landed block sit at
+  # different y's, each with its own dashed line + its own box — so a label always rides its own line
+  # rather than all bunching at the top.
+  rlab <- restarts %>%
+    arrange(desc(ts)) %>%
+    group_by(y) %>%
+    summarise(label = paste(sprintf("%s · %s", short, ts), collapse = "\n"), .groups = "drop")
   pA <- pA +
     geom_hline(
-      data = restarts, aes(yintercept = y),
+      data = rlab, aes(yintercept = y),
       inherit.aes = FALSE, colour = "#9400D3", linewidth = 0.5, linetype = "dashed"
+    ) +
+    geom_label(
+      data = rlab, aes(x = Inf, y = y, label = label),
+      inherit.aes = FALSE, hjust = 1, vjust = 1, colour = "#9400D3", size = 2.2,
+      fontface = "bold", lineheight = 0.9, fill = "white", alpha = 0.72, label.size = 0.15
     )
-  # All restart labels consolidated into ONE right-aligned, line-broken box at the top-right of
-  # Panel A. Per-restart labels at the left axis piled up when restarts clustered (many restarts,
-  # few forges between — e.g. a wedge day); the dashed hlines still mark each restart's row, and this
-  # box lists them (newest first) with room to breathe.
-  ro <- restarts[order(-restarts$y), ]
-  restart_txt <- paste0(
-    "node restarts\n",
-    paste(sprintf("%s · %s", ro$short, ro$ts), collapse = "\n")
-  )
-  pA <- pA + annotate(
-    "label", x = Inf, y = Inf, label = restart_txt,
-    hjust = 1, vjust = 1, colour = "#9400D3", size = 2.2, fontface = "bold",
-    lineheight = 0.95, fill = "white", alpha = 0.7, label.size = 0.2
-  )
 }
 
 # ── panel B: recency-weighted mean time per stage, ranked ────────────────────
