@@ -32,6 +32,7 @@ SLOW_MS="${SLOW_MS:-10}"
 CURL_CONNECT_TIMEOUT="${CURL_CONNECT_TIMEOUT:-2}"
 CURL_TIMEOUT="${CURL_TIMEOUT:-10}"
 DISCOVERY_CURL_TIMEOUT="${DISCOVERY_CURL_TIMEOUT:-60}"
+HEALTH_TIMEOUT_SECONDS="${HEALTH_TIMEOUT_SECONDS:-300}"
 SUMMARIZE_ONLY="${SUMMARIZE_ONLY:-0}"
 ROUTE_INCLUDE_REGEX="${ROUTE_INCLUDE_REGEX:-}"
 ROUTE_EXCLUDE_REGEX="${ROUTE_EXCLUDE_REGEX:-}"
@@ -58,6 +59,12 @@ need_cmd() {
 
 need_cmd curl
 need_cmd awk
+
+case "$HEALTH_TIMEOUT_SECONDS" in
+  ''|*[!0-9]*) die "HEALTH_TIMEOUT_SECONDS must be a positive integer: $HEALTH_TIMEOUT_SECONDS" ;;
+  0) die "HEALTH_TIMEOUT_SECONDS must be a positive integer: $HEALTH_TIMEOUT_SECONDS" ;;
+esac
+
 if [ "$SUMMARIZE_ONLY" != "1" ]; then
   need_cmd jq
   need_cmd sed
@@ -162,7 +169,7 @@ trap cleanup EXIT
 wait_health() {
   local backend="$1" deadline status
   backend_ports "$backend"
-  deadline=$((SECONDS + 300))
+  deadline=$((SECONDS + HEALTH_TIMEOUT_SECONDS))
   while [ "$SECONDS" -lt "$deadline" ]; do
     status="$(curl -sS --connect-timeout "$CURL_CONNECT_TIMEOUT" --max-time 3 \
       -o /dev/null -w '%{http_code}' "http://$TARGET_HOST:$KUPO_PORT/health" 2>/dev/null || true)"
@@ -590,6 +597,7 @@ EOF
   printf 'slow_ms=%s\n' "$SLOW_MS"
   printf 'curl_timeout=%s\n' "$CURL_TIMEOUT"
   printf 'discovery_curl_timeout=%s\n' "$DISCOVERY_CURL_TIMEOUT"
+  printf 'health_timeout_seconds=%s\n' "$HEALTH_TIMEOUT_SECONDS"
   printf 'route_include_regex=%s\n' "$ROUTE_INCLUDE_REGEX"
   printf 'route_exclude_regex=%s\n' "$ROUTE_EXCLUDE_REGEX"
   printf 'category_include_regex=%s\n' "$CATEGORY_INCLUDE_REGEX"
