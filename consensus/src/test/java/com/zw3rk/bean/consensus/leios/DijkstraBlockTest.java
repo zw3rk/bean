@@ -91,7 +91,8 @@ final class DijkstraBlockTest {
             + leiosCert.length
             + perasCert.length;
 
-    // Praos header committing to the 6-segment body hash, KES-signed (the plain 10-field header_body
+    // Praos header committing to the 6-segment body hash, KES-signed (the plain 10-field
+    // header_body
     // — no EB announcement, which is freeze-gated and not needed for a null-cert RB).
     byte[] headerBody =
         BlockForge.headerBody(
@@ -121,7 +122,8 @@ final class DijkstraBlockTest {
 
   @Test
   void forgedDijkstraBlockDecodesTag24Wrapped() {
-    // The same forged block, in the #6.24(bstr) BlockFetch/disk wire form, still decodes + validates.
+    // The same forged block, in the #6.24(bstr) BlockFetch/disk wire form, still decodes +
+    // validates.
     Sum6Kes.SignKey kesKey = Sum6Kes.genKey(bytes(7, Sum6Kes.SEED_SIZE));
     byte[] kesVkey = Sum6Kes.verificationKey(kesKey);
     byte[] coldSecret = bytes(8, Ed25519.SECRET_KEY_SIZE);
@@ -155,10 +157,15 @@ final class DijkstraBlockTest {
     assertEquals(81117, rb.header().blockNo(), "block_no from the Praos header");
     assertEquals(1689116, rb.header().slot(), "slot from the Praos header");
     assertEquals(0, rb.transactionCount(), "block 81117 carries no transactions");
-    // seg4 (leios_cert) is present here as an empty array (0x80, placeholder); seg5 (peras_cert) is
-    // null. (The EB announcement is in the Praos header, not the body — see DijkstraBlock Javadoc.)
-    assertTrue(rb.leiosCert().isPresent(), "seg4 leios_cert is present (non-null 0x80) in 81117");
-    assertFalse(rb.perasCert().isPresent(), "seg5 peras_cert is null in 81117");
+    // seg4 (leios_cert) is the dijkstra.cddl `leios_cert = []` empty-array placeholder (0x80) and
+    // seg5 (peras_cert) is nil (0xf6): block 81117 carries NO Leios or Peras certificate. Both `[]`
+    // and nil mean "no cert" (the field is `leios_cert / nil`), so carriesLeiosCert() is false —
+    // the
+    // empty array is a placeholder, not a certificate. (The EB announcement is in the Praos header,
+    // not the body — see DijkstraBlock Javadoc.)
+    assertFalse(
+        rb.leiosCert().isPresent(), "seg4 leios_cert is the empty [] placeholder (no cert)");
+    assertFalse(rb.perasCert().isPresent(), "seg5 peras_cert is nil (no cert)");
     // The keystone: bean's recomputed body hash matches the header's declared block_body_hash.
     assertTrue(rb.bodyHashValid(), "recomputed body hash matches the header");
   }

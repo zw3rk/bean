@@ -49,8 +49,10 @@ import java.util.Optional;
  * SegwitBlock#computedBodyHash()} over all six recomputes that hash, so {@link #bodyHashValid}
  * proves the whole structure is understood correctly.
  *
- * <p>The two certificate segments are {@code StrictMaybe}: CBOR {@code null} ({@code 0xf6}) when
- * absent, else the field's raw bytes. Their <em>inner</em> shape is still a mocked, pre-freeze
+ * <p>The two certificate segments are cert-or-placeholder slots (dijkstra.cddl {@code leios_cert /
+ * nil}, {@code peras_cert / nil}): a no-cert block carries the {@code leios_cert = []} empty-array
+ * placeholder ({@code 0x80}) for {@code leios_cert} and {@code nil} ({@code 0xf6}) for {@code
+ * peras_cert}, else the field's raw bytes. Their <em>inner</em> shape is still a mocked, pre-freeze
  * prototype field (the testnet Leios certificate is {@code trustNoVerify}; see {@code
  * lode/research/leios/testnet-wire.md}), so they are preserved as raw CBOR rather than parsed —
  * what matters for following is presence and the verified body-hash binding.
@@ -71,8 +73,14 @@ public record DijkstraBlock(
    */
   private static final int LEIOS_SEGMENTS = 6;
 
-  /** CBOR {@code null} — a {@code StrictMaybe} that is {@code Nothing}. */
+  /** CBOR {@code null} ({@code 0xf6}) — the {@code / nil} arm of a cert slot; an absent cert. */
   private static final int CBOR_NULL = 0xF6;
+
+  /**
+   * CBOR empty array {@code []} ({@code 0x80}) — the dijkstra.cddl {@code leios_cert = []}
+   * placeholder for a ranking block that carries no Leios certificate.
+   */
+  private static final int CBOR_EMPTY_ARRAY = 0x80;
 
   public DijkstraBlock {
     transactionBodies = transactionBodies.stream().map(byte[]::clone).toList();
@@ -119,7 +127,8 @@ public record DijkstraBlock(
    * segments in order, the same construction {@link SegwitBlock#computedBodyHash} verifies. For a
    * Dijkstra ranking block the six segments are, in order: {@code tx_bodies}, {@code
    * tx_witness_sets}, {@code auxiliary_data_set}, {@code invalid_transactions}, {@code leios_cert},
-   * {@code peras_cert}. This is the value the forged header's {@code block_body_hash} must commit to.
+   * {@code peras_cert}. This is the value the forged header's {@code block_body_hash} must commit
+   * to.
    */
   public static byte[] bodyHash(List<byte[]> segments) {
     byte[] concat = new byte[segments.size() * 32];
@@ -136,9 +145,12 @@ public record DijkstraBlock(
    * tx_bodies, tx_witness_sets, auxiliary_data_set, invalid_transactions, leios_cert, peras_cert]]}
    * at block arm {@link #BLOCK_ARM}. The inverse of {@link #decode}: each segment is spliced in
    * verbatim (no re-encoding), so the caller's {@code praos_header} must already commit to {@link
-   * #bodyHash} over the six segments. {@code leiosCert}/{@code perasCert} are raw {@code StrictMaybe}
-   * bytes — a single {@code 0xf6} (CBOR {@code null}) when the block carries no Leios/Peras
-   * certificate (the common case). BlockFetch/disk wrap this in {@code #6.24(bstr)} separately.
+   * #bodyHash} over the six segments. {@code leiosCert}/{@code perasCert} are the raw cert-slot
+   * bytes — for a no-cert block, the {@code leios_cert} placeholder is the dijkstra.cddl {@code
+   * leios_cert = []} empty array ({@link #emptyLeiosCertSegment()}) and {@code peras_cert} is
+   * {@code nil} ({@link #absentPerasCertSegment()}); see those factories for why the leios slot
+   * must NOT be a bare {@code null} (#125). BlockFetch/disk wrap this in {@code #6.24(bstr)}
+   * separately.
    */
   public static byte[] encode(
       byte[] header,
@@ -162,9 +174,40 @@ public record DijkstraBlock(
         .toByteArray();
   }
 
-  /** A {@code StrictMaybe} body segment: CBOR {@code null} ⇒ absent; otherwise the raw segment. */
+  /**
+   * The no-certificate {@code leios_cert} body segment — the dijkstra.cddl placeholder {@code
+   * leios_cert = []}, i.e. an empty CBOR array ({@code 0x80}).
+   *
+   * <p>A stock leios-node decodes this field with {@code decodeListLen} (the CDDL {@code leios_cert
+   * = []} arm), so on the wire it MUST be a <b>definite CBOR array</b>. Emitting CBOR {@code null}
+   * ({@code 0xf6}) here makes that decoder fail with {@code DeserialiseFailure "expected list len"}
+   * inside {@code decodeBlock} and {@code ShutdownPeer} the connection — so a stock node cannot
+   * block-fetch (sync) from bean (#125). The value byte-matches the {@code leios_cert} segment of
+   * the real testnet golden {@code rb-81117} (and the {@code / nil}-aware decoders accept {@code
+   * []} too, so it is strictly more compatible than {@code null}).
+   */
+  public static byte[] emptyLeiosCertSegment() {
+    return new byte[] {(byte) CBOR_EMPTY_ARRAY};
+  }
+
+  /**
+   * The absent {@code peras_cert} body segment — CBOR {@code null} ({@code 0xf6}). Every observed
+   * magic-164 ranking block (including the golden {@code rb-81117}) carries {@code peras_cert} as
+   * {@code nil}, decoded as the {@code peras_cert / nil} arm; bean leaves it {@code nil}.
+   */
+  public static byte[] absentPerasCertSegment() {
+    return new byte[] {(byte) CBOR_NULL};
+  }
+
+  /**
+   * A body-segment certificate slot decoded to "absent vs present". Per dijkstra.cddl the field is
+   * {@code leios_cert / nil} (resp. {@code peras_cert / nil}) where the placeholder {@code
+   * leios_cert = []} is an empty CBOR array: both the empty-array placeholder ({@code 0x80}) and
+   * CBOR {@code null} ({@code 0xf6}) mean "no certificate". A real certificate is a populated
+   * (non-empty) structure, returned as its raw bytes.
+   */
   private static Optional<byte[]> strictMaybe(byte[] seg) {
-    if (seg.length == 1 && (seg[0] & 0xFF) == CBOR_NULL) {
+    if (seg.length == 1 && ((seg[0] & 0xFF) == CBOR_NULL || (seg[0] & 0xFF) == CBOR_EMPTY_ARRAY)) {
       return Optional.empty();
     }
     return Optional.of(seg);

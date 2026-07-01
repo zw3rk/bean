@@ -157,9 +157,22 @@ decoded from the live relay (`DijkstraBlock` + golden fixture `rb-81117`; `make`
   **The EB *announcement* (`[ebHash, ebSize]`) lives in the header, NOT the body** (see
   `LeiosRbFields` for the producer side).
 - The era block is a **6-segment segwit body** (Conway has 4). The two extra segments are
-  the **`leios_cert`** then the **`peras_cert`** (Dijkstra also carries Ouroboros **Peras**), each a
-  `StrictMaybe`: CBOR **`null` (`0xf6`)** when absent, else the field bytes (observed `leios_cert =
-  []` `0x80` placeholder on some RBs; `peras_cert` null in the sample).
+  the **`leios_cert`** then the **`peras_cert`** (Dijkstra also carries Ouroboros **Peras**). Per the
+  authoritative `dijkstra.cddl` (`cardano-ledger@leios-prototype`) each is `leios_cert / nil` (resp.
+  `peras_cert / nil`) where the **no-cert placeholder is `leios_cert = []` — an empty CBOR array
+  (`0x80`)**, NOT CBOR `null`. Both `[]` and `nil` denote "no cert"; a real cert is a populated
+  structure. On the live chain we observe both forms for `leios_cert` (`0x80` and `0xf6`); `peras_cert`
+  is `nil` (`0xf6`) on **every** sampled RB, including the golden `rb-81117`.
+  > **CORRECTION (#125, 2026-07-01).** bean's forge previously emitted **CBOR `null` (`0xf6`)** for
+  > the no-cert `leios_cert` slot. A stock leios-node decodes that field with cborg's `decodeListLen`
+  > (the CDDL `leios_cert = []` arm), so it failed on a bean-forged RB with `DeserialiseFailure
+  > "expected list len"` inside `decodeBlock` and `ShutdownPeer`'d — a stock node could NOT
+  > block-fetch from bean's relay. Fixed: `ForgeLoop` now emits the `leios_cert = []` empty-array
+  > placeholder (`DijkstraBlock.emptyLeiosCertSegment()`, `0x80`) and keeps `peras_cert = nil`
+  > (`absentPerasCertSegment()`), byte-matching `rb-81117`. `DijkstraBlock.strictMaybe` now treats
+  > **both** `[]` (`0x80`) and `nil` (`0xf6`) as "no cert", so `carriesLeiosCert()` is false for the
+  > placeholder (fixing a prior over-report where `0x80` read as present). (bean-index's independent
+  > `CardanoBlockDecode.strictMaybe` still treats only `nil` as absent — a separate analytics path.)
   > **CORRECTION (2026-06-22).** An earlier draft of this section labelled seg4/seg5
   > `announced_eb`/`certificate`. The authoritative `cardano-ledger@leios-prototype`
   > (`DijkstraBody/Internal.hs`) shows they are **`leios_cert` + `peras_cert`**, with the EB

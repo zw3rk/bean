@@ -265,9 +265,9 @@ public final class ForgeLoop {
   /**
    * M9 T2.6: install the Leios-certificate source consulted on each Dijkstra forge. Given the slot
    * being forged, it returns the encoded {@code leios_certificate} bytes to embed as body segment 4
-   * (when a quorum cert for an earlier EB is ready and still within its inclusion deadline), or empty
-   * for a CBOR-null segment (the pre-Leios behaviour). The body hash binds the chosen segment either
-   * way. Set once at wiring; default always-empty.
+   * (when a quorum cert for an earlier EB is ready and still within its inclusion deadline), or
+   * empty for a CBOR-null segment (the pre-Leios behaviour). The body hash binds the chosen segment
+   * either way. Set once at wiring; default always-empty.
    */
   public void setLeiosCertSource(java.util.function.LongFunction<Optional<byte[]>> source) {
     this.leiosCertForSlot = source;
@@ -370,16 +370,27 @@ public final class ForgeLoop {
     byte[] bodyHash;
     long bodySize;
     // M9 T2.6: the leios_cert body segment (4) — a quorum LeiosCertificate when one is ready for an
-    // earlier EB (and within its inclusion deadline), else CBOR null. Resolved once so the body-hash
+    // earlier EB (and within its inclusion deadline), else CBOR null. Resolved once so the
+    // body-hash
     // and the assembled block (below) commit to the identical segment bytes. peras_cert (5) stays
     // null (Peras is separate; not part of T2).
-    byte[] nullCert = new CborWriter().writeNull().toByteArray();
+    // The no-cert leios_cert placeholder is the dijkstra.cddl `leios_cert = []` empty array (0x80),
+    // NOT CBOR null: a stock leios-node decodes this field with decodeListLen and drops the peer
+    // with
+    // DeserialiseFailure "expected list len" on a null, so it cannot block-fetch from bean (#125).
+    // peras_cert stays nil (0xf6), as on every magic-164 RB (incl. golden rb-81117). Both
+    // placeholders
+    // come from DijkstraBlock so the forge and the decoder agree on the shape.
+    byte[] absentPerasCert = DijkstraBlock.absentPerasCertSegment();
     byte[] leiosCertSegment =
-        forgeDijkstra ? leiosCertForSlot.apply(slot).orElse(nullCert) : nullCert;
+        forgeDijkstra
+            ? leiosCertForSlot.apply(slot).orElse(DijkstraBlock.emptyLeiosCertSegment())
+            : DijkstraBlock.emptyLeiosCertSegment();
     if (forgeDijkstra) {
-      // Dijkstra arm-8 ranking block: the four Conway body segments + two StrictMaybe certificate
-      // segments (leios_cert, peras_cert). A no-cert block carries CBOR null (0xf6) for leios_cert;
-      // a CertRB carries the encoded LeiosCertificate. peras_cert is always null here. The
+      // Dijkstra arm-8 ranking block: the four Conway body segments + two certificate segments
+      // (leios_cert, peras_cert). A no-cert block carries the empty-array placeholder [] (0x80) for
+      // leios_cert; a CertRB carries the encoded LeiosCertificate. peras_cert is always nil here.
+      // The
       // block_body_hash binds over all six segments (DijkstraBlock.bodyHash).
       List<byte[]> segments =
           List.of(
@@ -388,7 +399,7 @@ public final class ForgeLoop {
               body.auxiliaryDataSet(),
               body.invalidTransactions(),
               leiosCertSegment,
-              nullCert);
+              absentPerasCert);
       bodyHash = DijkstraBlock.bodyHash(segments);
       bodySize = 0;
       for (byte[] seg : segments) {
@@ -439,7 +450,8 @@ public final class ForgeLoop {
     byte[] cardanoBlock;
     byte[] block;
     if (forgeDijkstra) {
-      // Splice the SAME leios_cert segment the body-hash committed to above (T2.6), so the assembled
+      // Splice the SAME leios_cert segment the body-hash committed to above (T2.6), so the
+      // assembled
       // block's recomputed body hash matches the forged header byte-for-byte.
       cardanoBlock =
           DijkstraBlock.encode(
@@ -449,7 +461,7 @@ public final class ForgeLoop {
               body.auxiliaryDataSet(),
               body.invalidTransactions(),
               leiosCertSegment,
-              nullCert);
+              absentPerasCert);
       block =
           cardanoBlock; // the arm-8 block is its own bare form (DijkstraBlock.decode accepts it)
     } else {
