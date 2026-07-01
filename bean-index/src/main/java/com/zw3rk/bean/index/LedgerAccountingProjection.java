@@ -72,6 +72,7 @@ public final class LedgerAccountingProjection {
   private LedgerAccountingHistory
       history; // nullable — per-epoch retention for the historical pages
   private EpochTime epochTime; // nullable — genesis-derived epoch wall-clock (task #21)
+  private DecentralisationSchedule decentralisation; // nullable — per-epoch d feed (task #20/#42)
   private IndexPoint tip;
 
   // ---- projection-local aggregates the ledger's own journal does not cover (tasks #21, #22) -----
@@ -185,6 +186,30 @@ public final class LedgerAccountingProjection {
   }
 
   /**
+   * Install the per-epoch <b>decentralisation parameter {@code d}</b> feed (tasks&nbsp;#20/#42) so
+   * the from-genesis reward calculation applies the correct {@code (1 − d)} factor for each
+   * pre-Conway epoch instead of the single frozen genesis {@code d}. At every reward-evolution
+   * boundary the projection sets {@code d} for the just-completed epoch (via {@link
+   * com.zw3rk.bean.ledger.conway.LedgerState#setDecentralisation}) <em>before</em> computing
+   * that boundary's reward update. Absent ⇒ the seeded genesis {@code d} is used unchanged (the
+   * prior behaviour). Only effective in reward-evolution mode ({@code slotCoeffInverse > 0}); a
+   * plain σ-rotation projection ignores it (there is no reward calc to feed). Set once at wiring
+   * time; returns {@code this} (mirrors {@link #withEpochTime}/{@link #retainHistoryIn}).
+   */
+  public LedgerAccountingProjection withDecentralisationSchedule(
+      DecentralisationSchedule schedule) {
+    this.decentralisation = Objects.requireNonNull(schedule, "schedule");
+    return this;
+  }
+
+  /**
+   * The per-epoch decentralisation {@code d} schedule, if one is installed (tasks&nbsp;#20/#42).
+   */
+  public Optional<DecentralisationSchedule> decentralisationSchedule() {
+    return Optional.ofNullable(decentralisation);
+  }
+
+  /**
    * Fold one block: cross any epoch boundary first (freezing σ into the new snapshot), then apply
    * the block's transactions to the ledger. Bracketed by {@code beginBlock}/{@code commitBlock} so
    * the whole block — tick included — is a single rollback unit.
@@ -207,6 +232,16 @@ public final class LedgerAccountingProjection {
     long targetEpoch = epochOf.applyAsLong(block.slot());
     while (ledger.currentEpoch() >= 0 && ledger.currentEpoch() < targetEpoch) {
       long completedEpoch = ledger.currentEpoch();
+      // Feed the decentralisation parameter d in force for the epoch being rewarded BEFORE
+      // computing
+      // this boundary's reward update, so the reward formula applies the correct (1 − d) factor for
+      // each pre-Conway epoch (tasks #20/#42). No-op without a schedule (the seeded genesis d
+      // stays)
+      // or outside reward-evolution mode. Journaled by setDecentralisation, and re-applied here
+      // deterministically on every re-crossing, so a rollback across this boundary stays exact.
+      if (decentralisation != null && rewardEvolution) {
+        ledger.setDecentralisation(decentralisation.decentralisationForEpoch(completedEpoch));
+      }
       // The just-completed epoch's per-pool block counts (nesBcur) — read once from the pre-tick
       // state, since tickEpoch rotates nesBcur → nesBprev and clears it.
       Map<String, Long> blocksOfEpoch = ledger.blocksThisEpoch();
