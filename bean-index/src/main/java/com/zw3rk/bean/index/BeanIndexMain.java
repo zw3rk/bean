@@ -126,6 +126,12 @@ public final class BeanIndexMain {
       String dbPath = opts.get("--immutabledb");
       if (dbPath != null) {
         db = new ImmutableDb(Path.of(dbPath));
+        // Bootstrap accounting catch-up (§W2c): a persisted index already at tip T is ahead of the
+        // freshly genesis/snapshot-seeded accounting projection. Fold the settled store into the
+        // accounting projection from its seed point up to T, then checkpoint at T — BEFORE the main
+        // backfill (which resumes after index.tip()==T and carries accounting past T via the bus).
+        // Paid once: the next restart restores the checkpoint instead of re-folding.
+        catchUpAccounting(opts, db, index, projections);
         ImmutableDbBackfill.BlockDecoder decoder =
             opts.containsKey("--from-genesis")
                 ? MultiEraBlockDecoder.allEras()
@@ -295,7 +301,7 @@ public final class BeanIndexMain {
     };
   }
 
-  record RuntimeProjections(
+  public record RuntimeProjections(
       HandleIndex handleIndex,
       DexPoolTracker dexPools,
       DexTradeTracker dexTrades,
@@ -310,7 +316,11 @@ public final class BeanIndexMain {
       GovernanceStateTracker governanceTracker,
       // Reward-account withdrawal ledger backing the cardanoscan rewardsWithdrawn field. Also not
       // persisted (re-folded from the tail on start), so it is not part of the snapshot bundle.
-      WithdrawalTracker withdrawalTracker) {
+      WithdrawalTracker withdrawalTracker,
+      // Bootstrap catch-up plan (§W2c): fold the accounting projection over the settled store up to
+      // the persisted index tip when it was seeded ahead-of-index. NONE for the non-persistent /
+      // checkpoint-restored / unseeded cases. Consumed once, before the main backfill, in main().
+      AccountingCatchupPlan accountingCatchup) {
     ProjectionBundleStore.Bundle snapshotBundle() {
       return new ProjectionBundleStore.Bundle(
           handleIndex.snapshot(),
@@ -324,7 +334,7 @@ public final class BeanIndexMain {
     }
   }
 
-  static RuntimeProjections assembleRuntimeProjections(
+  public static RuntimeProjections assembleRuntimeProjections(
       Map<String, String> opts,
       ChainEventBus archiveBus,
       LiveIndex index,
@@ -386,7 +396,8 @@ public final class BeanIndexMain {
         new DexApi(dexPools, dexTrades),
         anchorArchive,
         governanceTracker,
-        withdrawalTracker);
+        withdrawalTracker,
+        accounting.catchup());
   }
 
   /**
@@ -446,13 +457,26 @@ public final class BeanIndexMain {
   }
 
   /**
-   * The wired accounting projection, its per-epoch history-retention store, and the snapshot's
-   * optimal-pool-count (k) for saturation.
+   * The wired accounting projection, its per-epoch history-retention store, the snapshot's
+   * optimal-pool-count (k) for saturation, and the bootstrap catch-up plan (§W2c) — whether the
+   * freshly-seeded projection must be folded forward to a persisted index tip and, if so, from
+   * which seed point.
    */
   private record AccountingWiring(
       LedgerAccountingProjection projection,
       LedgerAccountingHistory history,
-      long optimalPoolCount) {}
+      long optimalPoolCount,
+      AccountingCatchupPlan catchup) {}
+
+  /**
+   * Whether a seeded accounting projection needs the bootstrap catch-up (plan §W2c) and, if so, the
+   * seed point to fold from ({@code resumeAfter == null} = origin, the genesis seed). {@link #NONE}
+   * = no catch-up (unseeded, an in-memory/snapshot backend that re-bootstraps, or a checkpoint
+   * restore that already sits at the index tip).
+   */
+  public record AccountingCatchupPlan(boolean needed, IndexPoint resumeAfter) {
+    static final AccountingCatchupPlan NONE = new AccountingCatchupPlan(false, null);
+  }
 
   /**
    * Build the ledger-accounting projection: seed a {@link LedgerState} from the bootstrap snapshot
@@ -473,21 +497,34 @@ public final class BeanIndexMain {
     long epochLength = "mainnet".equalsIgnoreCase(network) ? 432_000L : 86_400L;
     String snapshotDir = opts.get("--snapshot");
     String shelleyGenesis = opts.get("--shelley-genesis");
+    // Bootstrap catch-up provenance (§W2c): whether the ledger was seeded (genesis/snapshot) and,
+    // if so, the seed point to fold from — origin (null) for a genesis seed, the snapshot point for
+    // a snapshot seed. Overridden to "no catch-up" by a checkpoint restore that already sits at the
+    // index tip (below). Only consulted on a persistent backend (the fold's checkpoint lives
+    // there).
+    boolean seededFromGenesisOrSnapshot = false;
+    IndexPoint accountingSeedResumeAfter = null;
+    boolean restoredFromCheckpoint = false;
     if ("snapshot".equals(opts.get("--backend")) && snapshotDir != null) {
       try {
         byte[] state = Files.readAllBytes(Path.of(snapshotDir).resolve("state"));
         LedgerAccountingSeed.seedFromSnapshotState(ls, state);
         optimalPoolCount = LedgerAccountingSeed.optimalPoolCount(state);
+        seededFromGenesisOrSnapshot = true;
+        accountingSeedResumeAfter = index.tip().orElse(null); // the snapshot point
         System.out.println(
             "[bean-index] seeded ledger-accounting state at epoch " + ls.currentEpoch());
       } catch (IOException | RuntimeException e) {
         System.err.println(
             "[bean-index] ledger-accounting seed unavailable (accounting fields stubbed): " + e);
       }
-    } else if (opts.containsKey("--from-genesis") && shelleyGenesis != null) {
-      // From-genesis seed (W1a): no Conway snapshot, so seed the Byron→Shelley boundary state from
-      // the network genesis JSON, and source the reward-calc constants from it too. The tick loop
-      // then runs (currentEpoch 0) and σ/pots become real as the from-genesis fold folds blocks.
+    } else if (shelleyGenesis != null) {
+      // Genesis seed (W1a): no Conway snapshot, so seed the Byron→Shelley boundary state from the
+      // network genesis JSON, and source the reward-calc constants from it too. The tick loop then
+      // runs (currentEpoch 0) and σ/pots become real as the folded blocks cross boundaries. This no
+      // longer requires --from-genesis: --shelley-genesis alone seeds accounting on ANY backend,
+      // and
+      // the bootstrap catch-up (below/§W2c) brings it up to a persisted index tip.
       try {
         GenesisAccounting.ShelleyParams shelley =
             GenesisAccounting.parseShelley(Files.readString(Path.of(shelleyGenesis)));
@@ -505,6 +542,8 @@ public final class BeanIndexMain {
         maxLovelaceSupply = shelley.maxLovelaceSupply();
         slotCoeffInverse = shelley.slotCoeffInverse();
         epochLength = shelley.epochLength();
+        seededFromGenesisOrSnapshot = true;
+        accountingSeedResumeAfter = null; // genesis seed ⇒ fold the catch-up from origin
         System.out.println(
             "[bean-index] seeded ledger-accounting from genesis at epoch "
                 + ls.currentEpoch()
@@ -534,6 +573,9 @@ public final class BeanIndexMain {
         if (indexTip.isPresent() && indexTip.get().equals(loaded.get().tip())) {
           ls.restore(loaded.get().snapshot());
           int credCount = IncrementalStakeRebuild.rebuild(index, ls).size();
+          // The checkpoint tip == the index tip, so the restored state already sits at the index
+          // tip: no bootstrap catch-up (it would re-fold what the checkpoint already captured).
+          restoredFromCheckpoint = true;
           System.out.println(
               "[bean-index] restored ledger-accounting checkpoint at epoch "
                   + ls.currentEpoch()
@@ -611,7 +653,18 @@ public final class BeanIndexMain {
                 "[bean-index] ledger-accounting projection disabled after error: " + e);
           }
         });
-    return new AccountingWiring(accounting, history, optimalPoolCount);
+    // Bootstrap catch-up plan (§W2c): needed only on a persistent backend (where the fold's
+    // checkpoint lives) when the projection was freshly seeded (genesis/snapshot) and was NOT just
+    // restored from a checkpoint at the index tip. An in-memory / snapshot backend re-bootstraps
+    // and
+    // the main backfill folds the whole chain through the bus, so no separate catch-up is required.
+    boolean needsCatchup =
+        checkpointDir.isPresent() && seededFromGenesisOrSnapshot && !restoredFromCheckpoint;
+    AccountingCatchupPlan catchup =
+        needsCatchup
+            ? new AccountingCatchupPlan(true, accountingSeedResumeAfter)
+            : AccountingCatchupPlan.NONE;
+    return new AccountingWiring(accounting, history, optimalPoolCount, catchup);
   }
 
   /**
@@ -635,6 +688,66 @@ public final class BeanIndexMain {
           : Optional.of(Path.of(dir).resolve(LsmBackendFactory.PROJECTIONS_DIR));
     }
     return Optional.empty();
+  }
+
+  /**
+   * Run the accounting bootstrap catch-up (§W2c) when the wiring flagged it: fold {@code db} into
+   * the accounting projection from its seed point up to the persisted index tip {@code T}, then
+   * checkpoint the settled accounting state at {@code T}. Delegates to {@link
+   * AccountingBootstrapCatchup} with the all-era decoder (so the reward calc gets the block
+   * issuer); a no-op when there is no plan, no persisted tip, or the projection is already caught
+   * up. Logs the fold (it can be the whole history — {@link ImmutableDbBackfill} logs progress
+   * within it).
+   */
+  private static void catchUpAccounting(
+      Map<String, String> opts, ImmutableDb db, LiveIndex index, RuntimeProjections projections)
+      throws IOException {
+    // The all-era decoder carries the block issuer the reward calc needs (like the LSM build path).
+    catchUpAccounting(opts, db, index, projections, MultiEraBlockDecoder.allEras());
+  }
+
+  /**
+   * As {@link #catchUpAccounting(Map, ImmutableDb, LiveIndex, RuntimeProjections)} but with an
+   * injectable {@code decoder} — the production caller passes {@code
+   * MultiEraBlockDecoder.allEras()}; tests inject a synthetic decoder to drive a hand-verifiable
+   * settled history.
+   */
+  public static void catchUpAccounting(
+      Map<String, String> opts,
+      ImmutableDb db,
+      LiveIndex index,
+      RuntimeProjections projections,
+      ImmutableDbBackfill.BlockDecoder decoder)
+      throws IOException {
+    AccountingCatchupPlan plan = projections.accountingCatchup();
+    if (!plan.needed()) {
+      return;
+    }
+    Optional<IndexPoint> indexTip = index.tip();
+    if (indexTip.isEmpty()) {
+      return; // an empty persisted index is not ahead of the seed; the main backfill folds it all
+    }
+    IndexPoint tip = indexTip.get();
+    Path checkpointDir = accountingCheckpointDir(opts).orElse(null);
+    System.out.println(
+        "[bean-index] accounting bootstrap catch-up: folding settled store from "
+            + (plan.resumeAfter() == null ? "genesis" : plan.resumeAfter())
+            + " up to index tip "
+            + tip
+            + " (paid once, then checkpointed) …");
+    AccountingBootstrapCatchup.Result result =
+        AccountingBootstrapCatchup.run(
+            db, projections.accounting(), decoder, tip, plan.resumeAfter(), checkpointDir);
+    System.out.println(
+        "[bean-index] accounting catch-up folded "
+            + result.folded()
+            + " blocks; epoch="
+            + projections.accounting().currentEpoch()
+            + " tip="
+            + projections.accounting().tip().orElse(null)
+            + (result.checkpoint().isPresent()
+                ? "; checkpoint written at " + tip
+                : "; no checkpoint (projection did not reach the index tip)"));
   }
 
   private static void runLsmBuild(Map<String, String> opts) throws Exception {
