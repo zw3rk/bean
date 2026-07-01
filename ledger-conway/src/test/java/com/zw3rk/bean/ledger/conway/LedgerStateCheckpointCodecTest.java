@@ -76,15 +76,13 @@ final class LedgerStateCheckpointCodecTest {
     // mark/set/go with distinct per-epoch stake + delegations (the σ bulk).
     StakeSnapshot go =
         new StakeSnapshot(
-            new HashMap<>(Map.of(c1, 100L, c2, 200L)),
-            new HashMap<>(Map.of(c1, poolA, c2, poolB)));
+            new HashMap<>(Map.of(c1, 100L, c2, 200L)), new HashMap<>(Map.of(c1, poolA, c2, poolB)));
     StakeSnapshot set =
         new StakeSnapshot(
             new HashMap<>(Map.of(c1, 150L, c2, 250L, c3, 50L)),
             new HashMap<>(Map.of(c1, poolA, c2, poolB, c3, poolA)));
     StakeSnapshot mark =
-        new StakeSnapshot(
-            new HashMap<>(Map.of(c1, 160L)), new HashMap<>(Map.of(c1, poolA)));
+        new StakeSnapshot(new HashMap<>(Map.of(c1, 160L)), new HashMap<>(Map.of(c1, poolA)));
     s.seedSnapshots(mark, set, go, 42);
 
     // VRF keys of every registered pool (poolDistributionForEpoch filters by this map).
@@ -130,16 +128,14 @@ final class LedgerStateCheckpointCodecTest {
     // a pending pool retirement (populates pendingRetirements).
     s.applyStakeCerts(
         new TxStakeCerts(
-            List.of(),
-            List.of(),
-            List.of(),
-            List.of(),
-            List.of(new PoolRetirement(poolA, 50L))));
+            List.of(), List.of(), List.of(), List.of(), List.of(new PoolRetirement(poolA, 50L))));
 
     return s;
   }
 
-  /** poolId hex → total active stake, extracted from a distribution for order-independent compare. */
+  /**
+   * poolId hex → total active stake, extracted from a distribution for order-independent compare.
+   */
   private static Map<String, Long> byPool(PoolDistribution pd) {
     Map<String, Long> out = new HashMap<>();
     for (PoolDistribution.PoolStake p : pd.pools()) {
@@ -178,10 +174,8 @@ final class LedgerStateCheckpointCodecTest {
     assertEquals(orig.pots(), restored.pots(), "pots");
 
     // reward balances.
-    assertEquals(
-        orig.rewardBalanceOf(key(0x11)), restored.rewardBalanceOf(key(0x11)), "reward c1");
-    assertEquals(
-        orig.rewardBalanceOf(key(0x33)), restored.rewardBalanceOf(key(0x33)), "reward c3");
+    assertEquals(orig.rewardBalanceOf(key(0x11)), restored.rewardBalanceOf(key(0x11)), "reward c1");
+    assertEquals(orig.rewardBalanceOf(key(0x33)), restored.rewardBalanceOf(key(0x33)), "reward c3");
 
     // per-pool block counts.
     String poolA = hex(filled(28, 0xAA));
@@ -205,8 +199,7 @@ final class LedgerStateCheckpointCodecTest {
         orig.poolVrfKeyHash(poolA).orElseThrow(),
         restored.poolVrfKeyHash(poolA).orElseThrow(),
         "poolA VRF key");
-    assertEquals(
-        Map.of(poolA, 50L), restored.pendingRetirements(), "pending retirement preserved");
+    assertEquals(Map.of(poolA, 50L), restored.pendingRetirements(), "pending retirement preserved");
   }
 
   @Test
@@ -218,7 +211,8 @@ final class LedgerStateCheckpointCodecTest {
     restored.restore(LedgerStateCheckpointCodec.decode(first));
     byte[] second = LedgerStateCheckpointCodec.encode(restored.snapshot());
 
-    assertArrayEquals(first, second, "encode is byte-identical across a snapshot->restore round-trip");
+    assertArrayEquals(
+        first, second, "encode is byte-identical across a snapshot->restore round-trip");
   }
 
   @Test

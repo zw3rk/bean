@@ -18,6 +18,7 @@ package com.zw3rk.bean.ledger.conway;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -1466,6 +1467,145 @@ public final class LedgerState {
    */
   public Optional<Long> circulation(long maxLovelaceSupply) {
     return pots == null ? Optional.empty() : Optional.of(maxLovelaceSupply - pots.reserves());
+  }
+
+  // ---- checkpoint serializer (plan from-genesis-accounting-and-checkpoint.md §W2a) ------------
+
+  /**
+   * An immutable, self-contained capture of the ledger-accounting state that CANNOT be re-derived
+   * from the current UTxO — the settled checkpoint a persistent bean-index backend restores on
+   * restart instead of re-folding the σ / rewards / pots from genesis. Mirrors the {@code seedX}
+   * seeding seam in reverse: {@link #snapshot()} bulk-reads it, {@link #restore} bulk-seeds it.
+   *
+   * <p><b>What is captured</b> (and why): the frozen mark/set/go {@link Snapshots} + operating
+   * epoch (the σ <em>bulk</em> — irreducible, frozen at past boundaries), the per-credential {@code
+   * rewardBalances} (the reward half of σ), {@code pots}, {@code rewardParams}, the reward-relevant
+   * {@code poolParams}, the {@code registeredPools} VRF map, the live {@code delegations} + {@code
+   * registeredStake}, and the {@code blocksThisEpoch}/{@code blocksPrevEpoch}/{@code
+   * pendingRetirements} maps.
+   *
+   * <p><b>What is excluded:</b> the live <b>incremental (UTxO) stake</b> — a pure function of the
+   * current UTxO set, which the persisted index already holds, so bean-index rebuilds it on restore
+   * ({@link #seedIncrementalStakeByCredential}, plan §W2b) rather than carrying a redundant,
+   * ~UTxO-sized copy here.
+   *
+   * <p><b>byte[] map values are shared references.</b> {@code registeredPools()} / {@code
+   * delegations()} (and the {@link StakeSnapshot#delegations} inside {@link Snapshots}) hand out
+   * maps whose {@code byte[]} values are defensive copies made at construction — but the accessor
+   * returns those arrays directly; callers must not mutate them.
+   *
+   * <p>Serialize with {@link LedgerStateCheckpointCodec}.
+   */
+  public record Snapshot(
+      Optional<Snapshots> snapshots,
+      Map<Credential, Long> rewardBalances,
+      Optional<Pots> pots,
+      Optional<RewardParams> rewardParams,
+      Map<String, PoolParameters> poolParams,
+      Map<String, byte[]> registeredPools,
+      Map<Credential, byte[]> delegations,
+      Set<Credential> registeredStake,
+      Map<String, Long> blocksThisEpoch,
+      Map<String, Long> blocksPrevEpoch,
+      Map<String, Long> pendingRetirements) {
+
+    /** The immutable mark/set/go triple + operating epoch — a capture of {@link StakeSnapshots}. */
+    public record Snapshots(
+        StakeSnapshot mark, StakeSnapshot set, StakeSnapshot go, long currentEpoch) {
+      public Snapshots {
+        mark = copyStakeSnapshot(mark);
+        set = copyStakeSnapshot(set);
+        go = copyStakeSnapshot(go);
+      }
+    }
+
+    public Snapshot {
+      snapshots = snapshots == null ? Optional.empty() : snapshots;
+      rewardBalances = Map.copyOf(rewardBalances);
+      pots = pots == null ? Optional.empty() : pots;
+      rewardParams = rewardParams == null ? Optional.empty() : rewardParams;
+      poolParams = Map.copyOf(poolParams);
+      registeredPools = copyBytesMap(registeredPools);
+      delegations = copyBytesMap(delegations);
+      registeredStake = Set.copyOf(registeredStake);
+      blocksThisEpoch = Map.copyOf(blocksThisEpoch);
+      blocksPrevEpoch = Map.copyOf(blocksPrevEpoch);
+      pendingRetirements = Map.copyOf(pendingRetirements);
+    }
+  }
+
+  /**
+   * Bulk-read the settled ledger-accounting state into an immutable {@link Snapshot} (the reverse
+   * of the {@code seedX} seam). Defensive copies throughout, so the returned value is decoupled
+   * from subsequent live mutations. The live incremental UTxO stake is intentionally omitted
+   * (§W2b).
+   */
+  public Snapshot snapshot() {
+    Optional<Snapshot.Snapshots> snaps =
+        snapshots == null
+            ? Optional.empty()
+            : Optional.of(
+                new Snapshot.Snapshots(
+                    snapshots.mark(), snapshots.set(), snapshots.go(), snapshots.currentEpoch()));
+    return new Snapshot(
+        snaps,
+        rewardBalances,
+        Optional.ofNullable(pots),
+        Optional.ofNullable(rewardParams),
+        poolParams,
+        registeredPools,
+        delegations,
+        registeredStake,
+        blocksThisEpoch,
+        blocksPrevEpoch,
+        pendingRetirements);
+  }
+
+  /**
+   * Bulk-seed this state from a decoded {@link Snapshot} (the restart path): clears any existing
+   * accounting maps and installs the checkpointed σ / rewards / pots / pool / delegation / block
+   * state. Intended for a fresh {@link LedgerState}; the incremental UTxO stake is left empty for
+   * the caller to re-derive from the persisted UTxO ({@link #seedIncrementalStakeByCredential},
+   * §W2b). Does not enable journaling — the caller brackets subsequent live blocks itself.
+   */
+  public void restore(Snapshot snap) {
+    snapshots =
+        snap.snapshots()
+            .map(s -> new StakeSnapshots(s.mark(), s.set(), s.go(), s.currentEpoch()))
+            .orElse(null);
+    rewardBalances.clear();
+    rewardBalances.putAll(snap.rewardBalances());
+    pots = snap.pots().orElse(null);
+    rewardParams = snap.rewardParams().orElse(null);
+    poolParams.clear();
+    poolParams.putAll(snap.poolParams());
+    registeredPools.clear();
+    snap.registeredPools().forEach((k, v) -> registeredPools.put(k, v.clone()));
+    delegations.clear();
+    snap.delegations().forEach((k, v) -> delegations.put(k, v.clone()));
+    registeredStake.clear();
+    registeredStake.addAll(snap.registeredStake());
+    blocksThisEpoch.clear();
+    blocksThisEpoch.putAll(snap.blocksThisEpoch());
+    blocksPrevEpoch.clear();
+    blocksPrevEpoch.putAll(snap.blocksPrevEpoch());
+    pendingRetirements.clear();
+    pendingRetirements.putAll(snap.pendingRetirements());
+  }
+
+  /**
+   * Deep-copy a {@link StakeSnapshot} into unmodifiable maps (its {@code byte[]} delegations
+   * cloned).
+   */
+  private static StakeSnapshot copyStakeSnapshot(StakeSnapshot s) {
+    return new StakeSnapshot(Map.copyOf(s.stake()), copyBytesMap(s.delegations()));
+  }
+
+  /** An unmodifiable copy of a {@code byte[]}-valued map with each value cloned. */
+  private static <K> Map<K, byte[]> copyBytesMap(Map<K, byte[]> m) {
+    Map<K, byte[]> copy = new HashMap<>(Math.max(16, m.size() * 2));
+    m.forEach((k, v) -> copy.put(k, v.clone()));
+    return Collections.unmodifiableMap(copy);
   }
 
   // ---- bounded per-block undo log (plan item 4) -----------------------------------------------

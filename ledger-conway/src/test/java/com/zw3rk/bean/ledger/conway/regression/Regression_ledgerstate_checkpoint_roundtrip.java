@@ -76,7 +76,9 @@ final class Regression_ledgerstate_checkpoint_roundtrip {
     LedgerState orig = new LedgerState();
     orig.seedSnapshots(mark, set, go, 1337);
     orig.seedPoolVrfKeys(
-        new HashMap<>(Map.of(HEX.formatHex(poolX), filled(32, 0x11), HEX.formatHex(poolY), filled(32, 0x22))));
+        new HashMap<>(
+            Map.of(
+                HEX.formatHex(poolX), filled(32, 0x11), HEX.formatHex(poolY), filled(32, 0x22))));
 
     byte[] beforeCbor = LedgerStateCheckpointCodec.encode(orig.snapshot());
 
@@ -84,10 +86,12 @@ final class Regression_ledgerstate_checkpoint_roundtrip {
     restored.restore(LedgerStateCheckpointCodec.decode(beforeCbor));
     byte[] afterCbor = LedgerStateCheckpointCodec.encode(restored.snapshot());
 
-    assertArrayEquals(beforeCbor, afterCbor, "the whole checkpoint (incl. the frozen go) is byte-exact");
+    assertArrayEquals(
+        beforeCbor, afterCbor, "the whole checkpoint (incl. the frozen go) is byte-exact");
 
     // The go snapshot governs the reward calc; its per-pool σ (via the boundary rotation) must be
-    // identical. After one epoch tick, go rotates into the reward input; here we lock the aggregate.
+    // identical. After one epoch tick, go rotates into the reward input; here we lock the
+    // aggregate.
     Map<String, Long> beforeGo = go.stakeByPool();
     Map<String, Long> afterGo =
         LedgerStateCheckpointCodec.decode(afterCbor).snapshots().orElseThrow().go().stakeByPool();
