@@ -179,8 +179,9 @@ recover.
 ## As-built — Increment 2 (pipelined ChainSync in the multi-peer follow)
 
 **Status:** landed (2026-07-01), default OFF (byte-identical), operator-flipped. This is the
-Part-A / Increment-2 "bulk of the win"; Increments 1/3/4 (tip-lag instrument, delivery-ranked
-eviction, veto recalibration) remain.
+Part-A / Increment-2 "bulk of the win". Increments **1 + 3** (tip-lag instrument + delivery-ranked
+eviction/stickiness) are now landed too — see the next section. Increment 4 (veto recalibration)
+remains.
 
 **First, the investigation that re-scoped the veto.** The `--forge-veto` wall-clock gate cannot be
 made the fix by tuning `K`. Its staleness signal is `wall-clock − tipSlot`, which on Preview
@@ -219,6 +220,81 @@ churn rate (no increase). Depth 1 stays the safe rollback (env `BEAN_FOLLOW_PIPE
 Pipelining accelerates *recovery* drain; the residual steady-state chronic-slow-peer lag needs
 Increment 3 (tip-delivery-ranked stickiness), so expect a large step, not the full ceiling, from
 this alone.
+
+## As-built — Increments 1 + 3 (tip-delivery-ranked, sticky peer selection = Part B)
+
+**Status:** landed (2026-07-01). Increment 1 (the tip-lag instrument) is **always on**
+(measurement-only, no behaviour change); Increment 3 (ranking/eviction by it) is gated behind
+`--peer-rank <adoption|tip-delivery>` (`BEAN_PEER_RANK`), default **`adoption`** = byte-identical to
+the pre-change selection — the instant-revertible de-risk that mirrors `--follow-pipeline-depth 1`.
+
+**Root cause confirmed against the code (not the brief).** Peer *retention/preference* ranked by the
+wrong signal in three places, all keyed to **adoption-recency** (who won the cross-peer fork-choice),
+never to **who hands us each new tip first**:
+
+- `StickyPeers` retention read `MultiPeerFollower.servedAtMillis` = `lastServedAtMillis`, stamped
+  **only on a SWITCHED adoption** (`MultiPeerFollower.selectAndMaybeSwitch`, the `Outcome.SWITCHED`
+  arm — `lastServedAtMillis.put(peer, …)`). Only **one** peer per new tip (the `bestPeer` winner) is
+  stamped, so an on-chain-but-slightly-slow peer whose fragment never wins looks identical to a fast
+  one. (`FullNodeMain` builds the `peerServedAt` lookup for `StickyPeers.wrap`.)
+- The `#64` governor quality metric (`MutablePeerMetrics.markServed/markFetched`) is stamped in the
+  **same** SWITCHED arm — adoption-recency again, and only active in FLAG/ENFORCE (non-default).
+- `PeerHealth` (`HEALTH_THRESHOLDS = (3 blocks, 8 s grace, 30 s silent, keep 6)`) evicts only the
+  *grossly* behind; a chronically-1–2-block/second-slow peer clears every gate. **There was no
+  per-peer header-arrival-latency signal at all.**
+
+That is precisely the ~33 % forge-on-stale-fork residual pipelining (Part A) can't touch: the
+producer stays anchored to a peer that is on the right chain but chronically slow to deliver, so its
+tip trails and a leader slot forges on a stale parent.
+
+**What shipped.**
+
+- **Increment 1 — `TipDeliveryTracker`** (`node-app/.../p2p/`, mirrors `RttTracker`): a shared
+  "first-seen at height" map (earliest wall-clock any peer delivered each block height) + a per-peer
+  EWMA of `max(0, now − firstSeen(height))`. The fastest deliverer of a height scores 0; the rest
+  score how far behind the field they were. Withheld until `minSamples` deliveries (hysteresis vs a
+  one-off slow header); the first-seen map is pruned to a recent height window so a catch-up peer
+  replaying settled blocks re-seeds (lag 0) rather than reading an ancient reference. Recorded on
+  **every** successfully-extended header in `MultiPeerFollower.handle`'s `RollForward` case (always
+  on). Exposed read-only as `tipLagMillis(peer)`; a throttled `📊 [tip-delivery] … p50/p95` line is
+  emitted each reconcile loop.
+- **Increment 3 — ranking + eviction, flag-gated.** Under `--peer-rank tip-delivery`:
+  - `StickyPeers` retention swaps its `servedAtMillis` signal to `tipDeliveryServedAtMillis(peer)` =
+    `now − smoothedLagMillis(peer)` (a fast deliverer looks freshly served → protected; a slow one
+    looks stale → churned first), with a small 3 s hot-window that acts as the lag cutoff. This
+    reuses the existing `StickyPeers.wrap` machinery verbatim — no `StickyPeers` change.
+  - `PeerHealth` gains a `Verdict.EVICT_SLOW_TIP`: a new optional `Thresholds.slowTipLagMillis`
+    (4 s) evicts a peer whose smoothed tip-lag exceeds it **even when it clears the coarse gates**,
+    ranked *behind* silent/lagging and bounded by `minKeep`. `Observation`/`Thresholds` gained the
+    field via **backward-compatible constructors**, so every existing `PeerHealthTest` /
+    `PeerHealthMonitorTest` stays byte-identical (the gate is off unless the threshold is present).
+    `MultiPeerFollower` selects `HEALTH_THRESHOLDS_TIP` and feeds the tip-lag map only in
+    tip-delivery mode.
+- **Untouched by design:** `MultiPeerSelection.bestPeer` / `ChainOrder` — chain *adoption* still
+  folds only the Praos order, so the ranking change never alters **which chain we accept**; a peer
+  feeding a bad chain is still rejected/banned regardless of speed (`failOpenOrBan`, the >k ban).
+  Pinned by `Regression_chronic_slow_tip_peer_deprioritized` (a chronically-slow-but-on-chain peer
+  is `EVICT_SLOW_TIP` under tip-delivery yet `HEALTHY` under adoption; and `bestPeer` still adopts
+  the strictly-longer chain even when the *slow* peer serves it).
+
+**Tests (TDD, red→green):** `TipDeliveryTrackerTest` (8: first-deliverer-0, EWMA, hysteresis,
+out-of-order re-delivery, pruning, percentiles), `PeerHealthTest` +6 (EVICT_SLOW_TIP fires only when
+enabled, off by default, fast peer never evicted, ranking vs silent/lagging, minKeep),
+`NodeConfigTest` +4 (`--peer-rank` parse/default/reject), the regression above. `:consensus:test`
+`:node-app:test` green; google-java-format + Apache headers clean.
+
+**Deploy plan.** Increment 1 needs no flag — after deploying this build, watch the always-on
+`📊 [tip-delivery] N peer(s) … p50=… p95=…` line on the producers to confirm the recovery-vs-chronic
+split (Part A already cut recovery lag; a stubborn p95 with a low p50 ⇒ a chronic-slow tail Increment
+3 targets). Then flip **one** producer to `--peer-rank tip-delivery` (or `BEAN_PEER_RANK=tip-delivery`)
+— it now retains the fastest deliverers and slow-tip-evicts the chronic tail (subject to `minKeep 6`,
+so the follow is never stranded; the evict→re-dial cool-down still applies). **Measure** with
+`scripts/forge-outcomes.sh` over ≥1 epoch on top of `--follow-pipeline-depth 16`: the primary gate is
+propagation losses toward **< 5 %** and landed **→ ~85–90 %**; watch the churn rate (Increment 3
+should make eviction *smarter*, not churnier — drop slow-tip deliverers, keep fast ones) and the
+`📊 [tip-delivery]` p95 (should tighten). Rollback is instant: `--peer-rank adoption` (the default).
+Increment 4 (recalibrate `--forge-veto` onto `tipLagMillis` instead of wall-clock, then flip to
+enforce) can build on the now-available per-peer tip-freshness signal.
 
 ## References
 
