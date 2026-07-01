@@ -89,3 +89,43 @@ LSQ"). A cardanoscan mirror needs the *history* the node's live LSQ cannot serve
   balances + treasury/reserves evolve like the node — and, in the same boundary loop, retains the
   completed epoch's `EpochHistory` snapshot + per-credential reward deltas in `LedgerAccountingHistory`
   (the per-epoch retention above), backing the historical epoch/reward pages.
+
+### Deep Praos header-crypto stubs — recorded decision + revisit trigger (2026-07-01)
+
+The block-detail reshaper deliberately null-stubs a cluster of **deep Praos header** fields —
+`block.operationalCert.kesPeriod` and `block.operationalCert.sigma` (the opcert's KES period and KES
+signature), `block.vrfVKey` (the block-VRF verification key), and the cardanoscan
+`leaderVrf`/`nonceVrf` split (cardanoscan reports the leader value and the nonce contribution as two
+`{natural, cert}` objects, whereas Praos derives *both* from the single certified VRF output) — plus
+`transaction.scriptDataHash`, `transaction.metadata`, and `block.timestamp`. All are registered in
+`ScanStubs` and exposed at `/api/v1/_meta/stubs`; `make scan-diff` reads that registry live and
+therefore **never counts a stubbed field as a differential miss** against cardanoscan.io.
+
+- **Why they are stubbed — the dependency tradeoff.** The header fields above live on
+  `consensus.PraosHeader` (the KES signature, the opcert body, the VRF vkey, the certified VRF proof).
+  Decoding them into bean-index would require a **`bean-index → consensus` dependency**, and today
+  `consensus`/its VRF+KES verification pulls the **`crypto-ffi-sodium` native libs** (libsodium-vrf,
+  blst). ADR-0033 deliberately keeps the **read-only indexer native-free** by decoding block headers
+  through `network-protocols.BlockHeader` instead — which exposes the block producer's issuer-vkey
+  hash, the certified `vrfOutput`, the body size/protocol version, and the **opcert counter** (served
+  as `sequenceNumber`), but *not* the deeper KES/VRF-vkey material. `scriptDataHash` is not modelled
+  on the decoded `Transaction` (it would need a re-parse of the body CBOR); `block.timestamp` /
+  `transaction.timestamp` need the network genesis **system-start + slot-length**, which is not wired
+  into bean-index (cross-reference the genesis-parameters work, task **#21** — the same input unblocks
+  the epoch `startTime`/`endTime` and per-slot wall-clock fields).
+
+- **Decision: keep them stubbed by default.** Dragging the native crypto dep (or a body-CBOR re-parse,
+  or genesis wiring) into the indexer purely to surface these presentational header fields is not
+  worth the cost against the ADR-0033 native-free-read-layer goal. They stay **full-shape, null**, and
+  documented in `/api/v1/_meta/stubs`. This is a *recorded* decision, **not a code change**.
+
+- **Revisit trigger (cheap follow-on).** Workstream A (**#15 / W1b**) is independently adding a
+  `bean-index → consensus` edge to extract the **TPraos/Praos header issuer** (`TPraosHeader`). *If*
+  that edge lands, the `consensus.PraosHeader` header fields — opcert KES period/sigma, VRF vkey, and
+  the leader/nonce VRF values — become reachable **without any new native dependency beyond what that
+  consensus edge already pulls in**. At that point the header-crypto stubs (but **not** `scriptDataHash`
+  or the genesis-derived timestamps, which have separate blockers) can be revisited and filled as a
+  cheap incremental follow-on: swap the `network-protocols.BlockHeader` decode for the
+  `consensus.PraosHeader` one in `ScanBlockApi`, drop the corresponding `ScanStubs` entries, and let
+  `make scan-diff` confirm the newly-served fields against cardanoscan.io. Until #15/W1b lands, the
+  stubs stand.
