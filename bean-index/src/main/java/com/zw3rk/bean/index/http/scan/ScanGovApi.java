@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.index.http.scan;
 
+import com.zw3rk.bean.index.GovernanceStateTracker;
 import com.zw3rk.bean.index.LedgerProjection;
 import com.zw3rk.bean.index.http.Json;
 import com.zw3rk.bean.ledger.conway.Cert;
@@ -30,23 +31,45 @@ import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.ToLongFunction;
 
 /**
  * Reshapes on-chain governance into cardanoscan.io's shapes ({@code /drep/:x}, {@code
  * /govAction/:x}, {@code /votes/*}, DRep list). The tabled proposals, votes (raw NO/YES/ABSTAIN
  * tally), and the DRep registry + anchors are on-chain-derivable from {@link LedgerProjection}'s
- * {@link GovState}. Stake-weighted <b>voting power</b> needs the ledger stake distribution and is
- * null-stubbed (see {@link ScanStubs}); the committee membership/threshold state is likewise not
- * tracked.
+ * {@link GovState}.
+ *
+ * <p>A DRep's stake-weighted <b>voting power</b> ({@code /drep/:x}) is served when a {@link
+ * GovernanceStateTracker} (the vote-delegation graph) <em>and</em> a per-credential stake source
+ * are wired: it is the sum of the active stake of every credential vote-delegated to the DRep.
+ * Without either (e.g. an index whose accounting stake snapshot is not seeded), it falls back to
+ * the honest null stub (see {@link ScanStubs}). The per-<em>action</em> stake weighting (SPO +
+ * committee) and the current committee membership/threshold state stay stubbed — they need
+ * ratification state that is out of the accounting scope.
  */
 public final class ScanGovApi {
 
   private static final HexFormat HEX = HexFormat.of();
 
   private final LedgerProjection ledger;
+  private final GovernanceStateTracker gov; // nullable — vote-delegation graph for voting power
+  private final ToLongFunction<Credential> stakeOf; // nullable — per-credential active stake
 
   public ScanGovApi(LedgerProjection ledger) {
+    this(ledger, null, null);
+  }
+
+  /**
+   * With the vote-delegation graph ({@code gov}) and a per-credential active-stake source ({@code
+   * stakeOf}) so a DRep's {@code votingPower} is served as the stake-weighted sum over its
+   * vote-delegators. Both are nullable; when either is absent, {@code votingPower} stays
+   * null-stubbed.
+   */
+  public ScanGovApi(
+      LedgerProjection ledger, GovernanceStateTracker gov, ToLongFunction<Credential> stakeOf) {
     this.ledger = ledger;
+    this.gov = gov;
+    this.stakeOf = stakeOf;
   }
 
   /** {@code /governance/dRep/list}: every registered DRep credential + its anchor. */
@@ -74,7 +97,13 @@ public final class ScanGovApi {
     Cert.Anchor anchor = ledger.drepAnchors().get(drep);
     o = anchor == null ? o.nul("anchor") : o.raw("anchor", anchorJson(anchor));
     o.raw("votes", votesByVoter(drep));
-    ScanStubs.nul(o, "votingPower"); // stake-weighted power needs the ledger stake distribution
+    // Stake-weighted voting power = Σ active stake of the credentials that vote-delegate to this
+    // DRep — served when the vote-delegation graph + a stake source are wired, else honestly null.
+    if (gov != null && stakeOf != null) {
+      o.num("votingPower", gov.votingPowerOfCredential(drep, stakeOf));
+    } else {
+      ScanStubs.nul(o, "votingPower");
+    }
     return Optional.of(o.build());
   }
 

@@ -124,10 +124,25 @@ public final class ScanStubs {
     REASONS.put(
         "epoch.endTime",
         "served when the genesis system-start + slot-length is wired; null otherwise");
+    // A DRep's stake-weighted voting power on /drep/:x IS served (Σ set-snapshot active stake of
+    // the
+    // credentials vote-delegated to it, via GovernanceStateTracker + the accounting stake snapshot)
+    // when both are wired+seeded; it falls back to null otherwise. What stays stubbed: the
+    // per-action stake-weighted tally (SPO + committee weighting), which needs the pool stake +
+    // committee state below.
     REASONS.put(
         "governance.votingPower",
-        "raw vote counts are indexed; stake-weighted voting power needs ledger state");
-    REASONS.put("governance.committeeState", "committee membership/threshold needs ledger state");
+        "DRep voting power on /drep/:x is served from the vote-delegation graph weighted by the"
+            + " ledger set-snapshot stake when the accounting projection is seeded (else null); the"
+            + " per-action SPO/committee-weighted tally stays out of the accounting scope");
+    // The vote-delegation graph is tracked, but the current committee is enactment (ratification)
+    // state — only PROPOSED update_committee actions are indexed, not the enacted membership.
+    REASONS.put(
+        "governance.committeeState",
+        "current constitutional-committee members + term epochs + threshold need update-committee"
+            + " enactment (ratification) state; bean-index indexes proposed update-committee"
+            + " actions but not the enacted committee — ratification is out of the accounting scope"
+            + " (ADR-0033)");
   }
 
   /** The reason a given stub key is null, or a generic note when the key is not pre-registered. */
