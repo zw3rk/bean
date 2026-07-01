@@ -1621,21 +1621,50 @@ public final class FullNodeMain {
           "--peers requires --snapshot: the per-peer header validators are seeded from the"
               + " snapshot");
     }
-    PraosNonces seedNonces = SnapshotLoader.loadNonces(snapshotStateBytes);
+    PraosNonces snapNonces = SnapshotLoader.loadNonces(snapshotStateBytes);
     long snapshotEpoch = SnapshotLoader.loadEpoch(snapshotStateBytes);
-    Map<String, Long> seedOcert = SnapshotLoader.loadOcertCounters(snapshotStateBytes);
+    Map<String, Long> snapOcert = SnapshotLoader.loadOcertCounters(snapshotStateBytes);
     PoolDistribution poolDistr = SnapshotLoader.loadPoolDistr(snapshotStateBytes);
     EpochSchedule epochs = EpochSchedule.forNetwork(network);
     long stabilityWindow =
         HeaderMonitor.randomnessStabilisationWindow(HeaderMonitor.securityParam(target.magic()));
+    // #78: on a resume, prefer a persisted Praos nonce checkpoint at a SETTLED tip over the
+    // snapshot
+    // seed. Re-deriving η by fast-forwarding the on-disk chain from the snapshot is only correct
+    // when
+    // the store is contiguous with the snapshot; a stale db (its earliest block above the snapshot
+    // —
+    // a multi-epoch gap) makes the fast-forward SKIP the gap's blocks and evolve a wrong η that
+    // VRF-false-rejects the canonical tip and wedges the follow. Seeding from the checkpoint's
+    // actual
+    // η removes the re-derivation entirely. Only honour a checkpoint whose settled point is present
+    // in this store (a stale checkpoint for a wiped/rolled-back store must not seed a phantom
+    // point).
+    Path nonceCheckpointFile = Path.of("db", network).resolve("praos-nonce");
+    Optional<PraosNonceCheckpoint> resumeCk =
+        PraosNonceCheckpoint.readFrom(nonceCheckpointFile)
+            .filter(c -> chainDb.get(c.hash()).isPresent());
+    final PraosNonces seedNonces = resumeCk.map(PraosNonceCheckpoint::nonces).orElse(snapNonces);
+    final long seedEpoch = resumeCk.map(PraosNonceCheckpoint::epoch).orElse(snapshotEpoch);
+    final Map<String, Long> seedOcert =
+        resumeCk.map(PraosNonceCheckpoint::opcertCounters).orElse(snapOcert);
+    final Point seedPoint = resumeCk.map(c -> Point.at(c.slot(), c.hash())).orElse(snapshotPoint);
+    final long seedBlockNo =
+        resumeCk.flatMap(c -> chainDb.get(c.hash())).map(b -> b.blockNo()).orElse(Long.MIN_VALUE);
+    if (resumeCk.isPresent()) {
+      System.out.printf(
+          "↻ #78 resume: seeding per-peer Praos validators from the nonce checkpoint at slot %d"
+              + " (epoch %d) — no snapshot re-derivation%n",
+          resumeCk.get().slot(), resumeCk.get().epoch());
+    }
     java.util.function.Supplier<PeerHeaderValidator> validatorFactory =
         () -> {
           PeerHeaderValidator v =
               PeerHeaderValidator.forSnapshot(
                   seedNonces,
-                  snapshotEpoch,
+                  seedEpoch,
                   seedOcert,
-                  snapshotEpoch,
+                  snapshotEpoch, // static-stake leadership gate stays keyed to the snapshot epoch
                   poolDistr,
                   epochs,
                   HeaderMonitor.MAINNET_ACTIVE_SLOT_COEFF,
@@ -1646,6 +1675,33 @@ public final class FullNodeMain {
           v.setLiveDistribution(liveDistribution); // G1b: leadership σ past the snapshot epoch
           return v;
         };
+    // #78 write side: fold the settled chain forward and rewrite the checkpoint at the settled tip,
+    // so the NEXT resume can seed from it. Best-effort background task; a missing checkpoint only
+    // costs the fast-resume, never correctness (the resume falls back under the seed-gap guard).
+    SettledNonceCheckpointer nonceCheckpointer =
+        new SettledNonceCheckpointer(
+            seedNonces,
+            seedEpoch,
+            seedOcert,
+            seedPoint != null ? seedPoint.hash() : new byte[0],
+            seedBlockNo,
+            epochs,
+            stabilityWindow,
+            nonceCheckpointFile);
+    Thread.ofVirtual()
+        .name("nonce-checkpoint")
+        .start(
+            () -> {
+              while (running.getAsBoolean()) {
+                nonceCheckpointer.advance(chainDb);
+                try {
+                  Thread.sleep(15_000);
+                } catch (InterruptedException e) {
+                  break;
+                }
+              }
+              nonceCheckpointer.advance(chainDb); // final flush at shutdown
+            });
     // Live churn (--ledger-peers) re-selects the followed set periodically; old peer threads drain
     // while new ones start, so the concurrent count briefly exceeds the steady-state target. Give
     // the registry a churn-cycle of headroom so a freshly-selected peer is never refused at the
@@ -1674,7 +1730,8 @@ public final class FullNodeMain {
                 diffusion,
                 consumers,
                 rttTracker),
-            snapshotPoint,
+            seedPoint, // #78: the fold's seed point — the nonce checkpoint's settled tip, or the
+            // snapshot base — so a resume never re-derives η across a stale-db gap
             5_000);
     // Peer-selection-governor rollout (peer-governor-rollout.md): in SHADOW mode the follow loop
     // computes + logs the governor's would-be peer decision each reconcile cycle, reading the

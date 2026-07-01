@@ -404,4 +404,26 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
   long currentEpoch() {
     return currentEpoch;
   }
+
+  /**
+   * The full Praos nonce state this validator has evolved to — the whole {@link PraosNonces} tuple
+   * (epoch/evolving/candidate/lab/lastEpochBlock), not just the epoch nonce {@link #epochNonce()}
+   * exposes. Persisted (with {@link #currentEpoch()} + {@link #opcertCountersSnapshot()} + the tip
+   * point) as a {@link PraosNonceCheckpoint} so a resume seeds a fresh validator at the tip's
+   * ACTUAL state — the #78 fix — instead of re-deriving it from the snapshot over a multi-epoch
+   * gap. {@code PraosNonces} is an immutable record (its {@code Nonce}s defensively copy), so this
+   * shares no mutable state.
+   */
+  PraosNonces praosNonces() {
+    return nonces;
+  }
+
+  /**
+   * A snapshot copy of this validator's per-issuer operational-cert counters — the CONS-5 baseline,
+   * carried in a {@link PraosNonceCheckpoint} so a resumed validator enforces {@code m ≤ n ≤ m+1}
+   * against the counters in force at the checkpoint point rather than the (stale) snapshot's.
+   */
+  Map<String, Long> opcertCountersSnapshot() {
+    return new HashMap<>(opcertCounters);
+  }
 }

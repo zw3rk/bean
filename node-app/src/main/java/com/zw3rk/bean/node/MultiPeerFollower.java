@@ -1835,21 +1835,54 @@ public final class MultiPeerFollower {
   private boolean fastForwardToAnchor(PeerHeaderValidator validator, byte[] anchorHash) {
     if (anchorHash.length == 0
         || (fallbackStart != null && Arrays.equals(anchorHash, fallbackStart.hash()))) {
-      return true; // genuine bootstrap from the empty / offered fallback-start anchor: seed is
-      // right
+      return true; // bootstrap from the empty / seed-point anchor: the seed state is already right
     }
-    if (chainDb.get(anchorHash).isEmpty()) {
-      return false; // a non-empty, non-fallback anchor absent from our chain — fail loud, don't
-      // seed
+    Optional<StoredBlock> anchor = chainDb.get(anchorHash);
+    if (anchor.isEmpty()) {
+      return false; // a non-empty, non-seed anchor absent from our chain — fail loud, don't seed
     }
-    // Stream the settled headers (start → anchor) one at a time: fastForwardThrough folds each into
-    // the validator's nonce/opcert state and discards it, so memory stays O(1). The earlier eager
-    // List<BlockHeader> materialised the whole settled chain per connect; N concurrent connects in
-    // a
-    // far-behind catch-up then exhausted the heap (the catch-up OOM, #174 — a heap dump showed ~7
-    // ArrayList<BlockHeader> retaining 2.6M+ headers). Still one CPU walk per connect (tip-nonce
-    // cache is the future optimisation), but no longer unbounded in memory.
-    validator.fastForwardThrough(trustedHeaderStream(chainDb::next, anchorHash));
+    // Where the validator's seed state is valid: the fallback-start point — the bootstrap snapshot,
+    // or (the #78 fix) a persisted PraosNonceCheckpoint at a settled tip. The fast-forward folds
+    // the
+    // settled headers AFTER the seed point up to the anchor, one at a time; fastForwardThrough
+    // folds
+    // each into the validator's nonce/opcert state and discards it, so memory stays O(1) (#174 — an
+    // earlier eager List<BlockHeader> per connect exhausted the heap on an N-peer catch-up).
+    byte[] seedHash = fallbackStart != null ? fallbackStart.hash() : null;
+    Optional<StoredBlock> seedBlock =
+        seedHash != null && seedHash.length > 0 ? chainDb.get(seedHash) : Optional.empty();
+    if (seedBlock.isPresent()) {
+      // Checkpoint seed: the seed point is a STORED block C (a nonce checkpoint at a settled tip,
+      // or
+      // the snapshot point if it happens to be stored). Fold its successors [C+1 … anchor]; a peer
+      // BEHIND C (anchor below C) cannot be seeded from C's forward-only state — refuse it.
+      if (anchor.get().blockNo() < seedBlock.get().blockNo()) {
+        return false;
+      }
+      validator.fastForwardThrough(trustedHeaderStream(chainDb::next, seedHash, anchorHash));
+      return true;
+    }
+    // Snapshot seed: the seed point is the (unstored) snapshot base, so the fold starts at the
+    // store's EARLIEST retained block. #78 seed-contiguity guard: that earliest block MUST be the
+    // seed point's successor (its prev-hash == the seed point) — else the store's history sits
+    // ABOVE
+    // the seed (a stale db vs a swapped-in older snapshot, or a multi-epoch gap), and folding would
+    // SKIP the gap's blocks and evolve a wrong η that VRF-false-rejects the canonical tip, wedging
+    // the follow (the #78 outage: the store's first block was ~10 epochs above the seed). Refuse
+    // (fail loud) rather than seed a bogus η; a nonce checkpoint at the tip closes the gap.
+    Optional<StoredBlock> earliest = chainDb.next(null);
+    if (fallbackStart != null && earliest.isPresent()) {
+      byte[] earliestPrev = BlockHeader.decode(earliest.get().header()).prevHash();
+      if (!Arrays.equals(earliestPrev, fallbackStart.hash())) {
+        System.err.printf(
+            "[multipeer] #78 SEED GAP: chain store's earliest block (slot %d) does not descend from"
+                + " the seed point %s — refusing to fast-forward a wrong η (stale db vs snapshot)."
+                + " Wipe the chain store, or resume with a nonce checkpoint at the tip.%n",
+            earliest.get().slotNo(), fallbackStart);
+        return false;
+      }
+    }
+    validator.fastForwardThrough(trustedHeaderStream(chainDb::next, null, anchorHash));
     return true;
   }
 
@@ -1864,9 +1897,21 @@ public final class MultiPeerFollower {
    */
   static Iterable<BlockHeader> trustedHeaderStream(
       Function<byte[], Optional<StoredBlock>> next, byte[] anchorHash) {
+    return trustedHeaderStream(next, null, anchorHash);
+  }
+
+  /**
+   * As {@link #trustedHeaderStream(Function, byte[])} but starting from the block <em>after</em>
+   * {@code startAfterHash} (null ⇒ from the store's earliest retained block). The #78 fix folds a
+   * resumed validator from its seed point's successor — the snapshot base (earliest block) or a
+   * nonce checkpoint's settled tip (its stored successor) — so the fold range matches the seed and
+   * no gap is silently skipped.
+   */
+  static Iterable<BlockHeader> trustedHeaderStream(
+      Function<byte[], Optional<StoredBlock>> next, byte[] startAfterHash, byte[] anchorHash) {
     return () ->
         new Iterator<>() {
-          private Optional<StoredBlock> cur = next.apply(null);
+          private Optional<StoredBlock> cur = next.apply(startAfterHash);
           private boolean stopped = false;
 
           @Override
