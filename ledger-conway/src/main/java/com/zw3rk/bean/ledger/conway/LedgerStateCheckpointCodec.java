@@ -38,11 +38,20 @@ import java.util.Set;
  * <em>not</em> here (bean-index re-derives it from the persisted UTxO, §W2b).
  *
  * <p><b>Byte-exact contract.</b> Encoding is order-independent: every map is emitted with its keys
- * sorted (credentials by {@code (isScript, hash)}, pool ids by their hex string), so the same
- * logical state always produces the identical byte string regardless of the live {@link HashMap}
- * iteration order. {@code decode(encode(s))} restored and re-encoded is byte-identical to the
- * original encoding — the property {@link LedgerState#snapshot()} / {@link LedgerState#restore}
- * round-trips are verified against.
+ * sorted (credentials by {@code (isScript, hash)}, pool ids by their hex string, gov-action ids by
+ * {@code (txId, index)}), so the same logical state always produces the identical byte string
+ * regardless of the live {@link HashMap} iteration order. {@code decode(encode(s))} restored and
+ * re-encoded is byte-identical to the original encoding — the property {@link
+ * LedgerState#snapshot()} / {@link LedgerState#restore} round-trips are verified against.
+ *
+ * <p><b>Completeness.</b> The payload captures every non-UTxO-derivable {@link
+ * LedgerState.Snapshot} field, including the ones a v1 checkpoint silently omitted (a bug): the
+ * per-credential {@code stakeDeposits}/{@code bootstrapStakeDeposits}, the current {@code
+ * currentPoolParams}, the {@code poolDeposit} POOLREAP-refund amount, and the gov-action-deposit
+ * return accumulator ({@code proposalDeposits} + {@code govActionLifetime}) — the last two feed σ /
+ * pots / treasury at a later epoch boundary. Best-effort, non-reward-relevant {@code poolRelays} is
+ * deliberately excluded (see {@link LedgerState.Snapshot}); the reward-relevant relays inside
+ * {@code currentPoolParams} are captured.
  *
  * <p>Uses the in-repo {@code cbor} codec (the same {@code CborWriter}/{@code CborReader} the
  * bean-index {@code ProjectionBundleStore} uses). This is pure (de)serialization: it takes /
@@ -58,16 +67,25 @@ public final class LedgerStateCheckpointCodec {
   /** File/blob magic — guards against decoding an unrelated CBOR blob as a checkpoint. */
   private static final String MAGIC = "bean-ledger-checkpoint";
 
-  /** Bump when the wire layout changes incompatibly; decode rejects any other version. */
-  public static final int FORMAT_VERSION = 1;
+  /**
+   * Bump when the wire layout changes incompatibly; decode rejects any other version. v2 adds the
+   * six previously-omitted payload fields (stakeDeposits, bootstrapStakeDeposits,
+   * currentPoolParams, poolDeposit, govActionLifetime, proposalDeposits) — a completeness fix.
+   */
+  public static final int FORMAT_VERSION = 2;
 
-  /** Top-level array arity: {@code [magic, version, <11 payload fields>]}. */
-  private static final int TOP_ARITY = 13;
+  /** Top-level array arity: {@code [magic, version, <17 payload fields>]}. */
+  private static final int TOP_ARITY = 19;
 
   /** Total order over credentials: script flag first, then unsigned-lexicographic hash. */
   private static final Comparator<Credential> CRED_ORDER =
       Comparator.comparing(Credential::isScript)
           .thenComparing(Credential::hash, Arrays::compareUnsigned);
+
+  /** Total order over gov-action ids: unsigned-lexicographic txId first, then the action index. */
+  private static final Comparator<Governance.GovActionId> GOV_ACTION_ORDER =
+      Comparator.comparing(Governance.GovActionId::txId, Arrays::compareUnsigned)
+          .thenComparingInt(Governance.GovActionId::index);
 
   private LedgerStateCheckpointCodec() {}
 
@@ -88,6 +106,13 @@ public final class LedgerStateCheckpointCodec {
     writeStrLongMap(w, s.blocksThisEpoch());
     writeStrLongMap(w, s.blocksPrevEpoch());
     writeStrLongMap(w, s.pendingRetirements());
+    // v2 completeness fields.
+    writeCredLongMap(w, s.stakeDeposits());
+    writeCredLongMap(w, s.bootstrapStakeDeposits());
+    writePoolParamsMap(w, s.currentPoolParams());
+    w.writeInt(s.poolDeposit()); // signed: -1 = unseeded sentinel
+    w.writeInt(s.govActionLifetime()); // signed: -1 = unseeded sentinel
+    writeProposalDeposits(w, s.proposalDeposits());
     return w.toByteArray();
   }
 
@@ -174,6 +199,29 @@ public final class LedgerStateCheckpointCodec {
 
   private static void writeCredential(CborWriter w, Credential c) {
     w.writeArrayHeader(2).writeBool(c.isScript()).writeBytes(c.hash());
+  }
+
+  /**
+   * The gov-action-deposit return accumulator: a map keyed by {@code gov_action_id = [txId, index]}
+   * with each value the {@code [deposit, returnCredential, expiresAfter]} triple. Emitted sorted by
+   * {@link #GOV_ACTION_ORDER} for byte-determinism.
+   */
+  private static void writeProposalDeposits(
+      CborWriter w, Map<Governance.GovActionId, LedgerState.ProposalDeposit> m) {
+    List<Governance.GovActionId> keys = new ArrayList<>(m.keySet());
+    keys.sort(GOV_ACTION_ORDER);
+    w.writeMapHeader(keys.size());
+    for (Governance.GovActionId id : keys) {
+      writeGovActionId(w, id);
+      LedgerState.ProposalDeposit pd = m.get(id);
+      w.writeArrayHeader(3).writeUInt(pd.deposit());
+      writeCredential(w, pd.returnCredential());
+      w.writeUInt(pd.expiresAfter()); // an epoch — non-negative like every other epoch here
+    }
+  }
+
+  private static void writeGovActionId(CborWriter w, Governance.GovActionId id) {
+    w.writeArrayHeader(2).writeBytes(id.txId()).writeUInt(id.index());
   }
 
   private static void writeCredLongMap(CborWriter w, Map<Credential, Long> m) {
@@ -263,6 +311,14 @@ public final class LedgerStateCheckpointCodec {
     Map<String, Long> blocksThisEpoch = readStrLongMap(r);
     Map<String, Long> blocksPrevEpoch = readStrLongMap(r);
     Map<String, Long> pendingRetirements = readStrLongMap(r);
+    // v2 completeness fields, in the same order encode() wrote them.
+    Map<Credential, Long> stakeDeposits = readCredLongMap(r);
+    Map<Credential, Long> bootstrapStakeDeposits = readCredLongMap(r);
+    Map<String, PoolParameters> currentPoolParams = readPoolParamsMap(r);
+    long poolDeposit = r.readInt();
+    long govActionLifetime = r.readInt();
+    Map<Governance.GovActionId, LedgerState.ProposalDeposit> proposalDeposits =
+        readProposalDeposits(r);
     requireConsumed(r);
     return new LedgerState.Snapshot(
         snapshots,
@@ -275,7 +331,13 @@ public final class LedgerStateCheckpointCodec {
         registeredStake,
         blocksThisEpoch,
         blocksPrevEpoch,
-        pendingRetirements);
+        pendingRetirements,
+        stakeDeposits,
+        bootstrapStakeDeposits,
+        currentPoolParams,
+        poolDeposit,
+        govActionLifetime,
+        proposalDeposits);
   }
 
   private static Optional<LedgerState.Snapshot.Snapshots> readSnapshots(CborReader r) {
@@ -390,6 +452,29 @@ public final class LedgerStateCheckpointCodec {
     requireArray(r, 2, "credential");
     boolean isScript = r.readBool();
     return new Credential(isScript, readBytes(r));
+  }
+
+  private static Map<Governance.GovActionId, LedgerState.ProposalDeposit> readProposalDeposits(
+      CborReader r) {
+    long n = requireMap(r, "proposal deposits map");
+    Map<Governance.GovActionId, LedgerState.ProposalDeposit> out =
+        new HashMap<>(Math.max(16, (int) (n * 2)));
+    for (long i = 0; i < n; i++) {
+      Governance.GovActionId id = readGovActionId(r);
+      requireArray(r, 3, "proposal deposit");
+      long deposit = r.readUInt();
+      Credential returnCredential = readCredential(r);
+      long expiresAfter = r.readUInt();
+      out.put(id, new LedgerState.ProposalDeposit(deposit, returnCredential, expiresAfter));
+    }
+    return out;
+  }
+
+  private static Governance.GovActionId readGovActionId(CborReader r) {
+    requireArray(r, 2, "gov action id");
+    byte[] txId = readBytes(r);
+    int index = Math.toIntExact(r.readUInt());
+    return new Governance.GovActionId(txId, index);
   }
 
   private static Map<Credential, Long> readCredLongMap(CborReader r) {

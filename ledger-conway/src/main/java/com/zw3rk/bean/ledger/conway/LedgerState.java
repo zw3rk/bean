@@ -193,8 +193,13 @@ public final class LedgerState {
    * <b>expiry</b> removal is implemented — the dominant case on a low-governance chain; an
    * enacted/pruned action is currently returned at its expiry epoch (a few epochs late) until
    * recurring RATIFY enact is wired (see {@link #refundExpiredProposalDeposits}).
+   *
+   * <p>Public because it is part of the {@link Snapshot} checkpoint value ({@link
+   * #proposalDeposits()}) the {@link LedgerStateCheckpointCodec} serializes — this accumulator
+   * evolves between boundaries (proposals tabled / returned) so it cannot be re-seeded and must be
+   * captured verbatim.
    */
-  private record ProposalDeposit(long deposit, Credential returnCredential, long expiresAfter) {}
+  public record ProposalDeposit(long deposit, Credential returnCredential, long expiresAfter) {}
 
   private final Map<Governance.GovActionId, ProposalDeposit> proposalDeposits = new HashMap<>();
 
@@ -827,6 +832,63 @@ public final class LedgerState {
    */
   public java.util.Map<String, Long> pendingRetirements() {
     return new java.util.HashMap<>(pendingRetirements);
+  }
+
+  /**
+   * A defensive copy of every credential's <b>folded</b> registration deposit ({@link
+   * #stakeDeposits}), the post-snapshot {@code GetStakeDelegDeposits} source. Bulk read for the
+   * {@link Snapshot} checkpoint (it is not UTxO-derivable and a followed re-registration can change
+   * it, so it must be captured).
+   */
+  public java.util.Map<Credential, Long> stakeDeposits() {
+    return new java.util.HashMap<>(stakeDeposits);
+  }
+
+  /**
+   * A defensive copy of every pre-snapshot credential's registration deposit ({@link
+   * #bootstrapStakeDeposits}). Bulk read for the {@link Snapshot} checkpoint — de-registrations
+   * mutate it after the seed, so it cannot simply be re-seeded on restore.
+   */
+  public java.util.Map<Credential, Long> bootstrapStakeDeposits() {
+    return new java.util.HashMap<>(bootstrapStakeDeposits);
+  }
+
+  /**
+   * A defensive copy of the <b>current</b> registered pool parameters ({@link #currentPoolParams},
+   * the {@code GetStakePoolParams}/{@code GetPoolState} source and the POOLREAP refund's reward
+   * account). Bulk read for the {@link Snapshot} checkpoint. The map values ({@link
+   * PoolParameters}) are immutable, so the shallow copy is safe.
+   */
+  public java.util.Map<String, PoolParameters> currentPoolParams() {
+    return new java.util.HashMap<>(currentPoolParams);
+  }
+
+  /**
+   * The {@code poolDeposit} protocol parameter (the POOLREAP refund amount), or {@code -1} if
+   * unseeded. Captured in the {@link Snapshot} so a restored state crossing a retirement boundary
+   * refunds the correct deposit rather than nothing.
+   */
+  public long poolDeposit() {
+    return poolDeposit;
+  }
+
+  /**
+   * The {@code govActionLifetime} pparam, or {@code -1} if unseeded. Captured in the {@link
+   * Snapshot}.
+   */
+  public long govActionLifetime() {
+    return govActionLifetime;
+  }
+
+  /**
+   * A defensive copy of the tracked governance-action deposits awaiting return ({@link
+   * #proposalDeposits}). Captured in the {@link Snapshot} — the accumulator evolves as proposals
+   * are tabled/returned between boundaries, so it cannot be re-seeded and drives the σ reward half
+   * at a later boundary ({@link #refundExpiredProposalDeposits}). {@link Governance.GovActionId}
+   * keys and {@link ProposalDeposit} values are immutable, so the shallow copy is safe.
+   */
+  public java.util.Map<Governance.GovActionId, ProposalDeposit> proposalDeposits() {
+    return new java.util.HashMap<>(proposalDeposits);
   }
 
   /**
@@ -1568,12 +1630,31 @@ public final class LedgerState {
    * rewardBalances} (the reward half of σ), {@code pots}, {@code rewardParams}, the reward-relevant
    * {@code poolParams}, the {@code registeredPools} VRF map, the live {@code delegations} + {@code
    * registeredStake}, and the {@code blocksThisEpoch}/{@code blocksPrevEpoch}/{@code
-   * pendingRetirements} maps.
+   * pendingRetirements} maps. Also — every non-UTxO-derivable accounting field a later epoch
+   * boundary consumes or a query surface serves, previously omitted (a completeness bug): the
+   * {@code stakeDeposits} + {@code bootstrapStakeDeposits} per-credential deposits (the {@code
+   * GetStakeDelegDeposits} source), the current {@code currentPoolParams} (the {@code
+   * GetStakePoolParams}/{@code GetPoolState} source <em>and</em> the pool a POOLREAP refund reads
+   * its reward account from), the {@code poolDeposit} pparam (the POOLREAP refund amount — without
+   * it a restored state crossing a retirement boundary reaps but refunds nothing, undercounting σ +
+   * treasury), and the gov-action-deposit return accumulator {@code proposalDeposits} + its {@code
+   * govActionLifetime} (an <em>evolving</em> set — proposals tabled/returned between boundaries —
+   * so it cannot be reconstructed by re-seeding; a boundary's {@code refundExpiredProposalDeposits}
+   * credits an expired proposal's deposit back to the σ reward half).
    *
-   * <p><b>What is excluded:</b> the live <b>incremental (UTxO) stake</b> — a pure function of the
-   * current UTxO set, which the persisted index already holds, so bean-index rebuilds it on restore
-   * ({@link #seedIncrementalStakeByCredential}, plan §W2b) rather than carrying a redundant,
-   * ~UTxO-sized copy here.
+   * <p><b>What is excluded (deliberately):</b>
+   *
+   * <ul>
+   *   <li>the live <b>incremental (UTxO) stake</b> — a pure function of the current UTxO set, which
+   *       the persisted index already holds, so bean-index rebuilds it on restore ({@link
+   *       #seedIncrementalStakeByCredential}, plan §W2b) rather than carrying a redundant,
+   *       ~UTxO-sized copy here;
+   *   <li>the {@code poolRelays} map — best-effort P2P ledger-peer discovery hints, <em>not</em>
+   *       reward/σ/pots-relevant and explicitly not rolled back; a stale or dropped relay only
+   *       yields an unreachable peer that is discarded, so it is re-seeded from the snapshot rather
+   *       than checkpointed (the reward-relevant relays inside {@code currentPoolParams}
+   *       <em>are</em> captured).
+   * </ul>
    *
    * <p><b>byte[] map values are shared references.</b> {@code registeredPools()} / {@code
    * delegations()} (and the {@link StakeSnapshot#delegations} inside {@link Snapshots}) hand out
@@ -1593,7 +1674,15 @@ public final class LedgerState {
       Set<Credential> registeredStake,
       Map<String, Long> blocksThisEpoch,
       Map<String, Long> blocksPrevEpoch,
-      Map<String, Long> pendingRetirements) {
+      Map<String, Long> pendingRetirements,
+      // Added to close the completeness bug — non-UTxO-derivable accounting state the previous
+      // serializer silently omitted (some of it feeds σ / pots / treasury at a later boundary).
+      Map<Credential, Long> stakeDeposits,
+      Map<Credential, Long> bootstrapStakeDeposits,
+      Map<String, PoolParameters> currentPoolParams,
+      long poolDeposit,
+      long govActionLifetime,
+      Map<Governance.GovActionId, ProposalDeposit> proposalDeposits) {
 
     /** The immutable mark/set/go triple + operating epoch — a capture of {@link StakeSnapshots}. */
     public record Snapshots(
@@ -1617,6 +1706,10 @@ public final class LedgerState {
       blocksThisEpoch = Map.copyOf(blocksThisEpoch);
       blocksPrevEpoch = Map.copyOf(blocksPrevEpoch);
       pendingRetirements = Map.copyOf(pendingRetirements);
+      stakeDeposits = Map.copyOf(stakeDeposits);
+      bootstrapStakeDeposits = Map.copyOf(bootstrapStakeDeposits);
+      currentPoolParams = Map.copyOf(currentPoolParams);
+      proposalDeposits = Map.copyOf(proposalDeposits);
     }
   }
 
@@ -1644,7 +1737,13 @@ public final class LedgerState {
         registeredStake,
         blocksThisEpoch,
         blocksPrevEpoch,
-        pendingRetirements);
+        pendingRetirements,
+        stakeDeposits,
+        bootstrapStakeDeposits,
+        currentPoolParams,
+        poolDeposit,
+        govActionLifetime,
+        proposalDeposits);
   }
 
   /**
@@ -1677,6 +1776,18 @@ public final class LedgerState {
     blocksPrevEpoch.putAll(snap.blocksPrevEpoch());
     pendingRetirements.clear();
     pendingRetirements.putAll(snap.pendingRetirements());
+    // Completeness-bug fields: non-UTxO-derivable accounting state (some feeds a later boundary's σ
+    // / pots / treasury). Restored verbatim so restore() == snapshot() exactly.
+    stakeDeposits.clear();
+    stakeDeposits.putAll(snap.stakeDeposits());
+    bootstrapStakeDeposits.clear();
+    bootstrapStakeDeposits.putAll(snap.bootstrapStakeDeposits());
+    currentPoolParams.clear();
+    currentPoolParams.putAll(snap.currentPoolParams());
+    poolDeposit = snap.poolDeposit();
+    govActionLifetime = snap.govActionLifetime();
+    proposalDeposits.clear();
+    proposalDeposits.putAll(snap.proposalDeposits());
   }
 
   /**

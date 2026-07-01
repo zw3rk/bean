@@ -36,8 +36,19 @@ import org.junit.jupiter.api.Test;
  * LedgerState#snapshot()} / {@link LedgerState#restore} + {@link LedgerStateCheckpointCodec}). A
  * restart on a persistent bean-index backend restores the ledger-accounting state from this
  * checkpoint instead of re-folding from genesis, so the CBOR round-trip must reproduce every
- * accounting query surface (σ, pots, reward balances, block counts, delegations) and be
- * byte-identical.
+ * non-UTxO-derivable accounting field and be byte-identical.
+ *
+ * <p>The captured surface is the whole {@link LedgerState.Snapshot}: the σ query surfaces (frozen
+ * mark/set/go σ, pots, reward balances, block counts, delegations, registered stake/pools), plus
+ * the fields a v1 checkpoint silently omitted (the completeness bug this suite now guards) — the
+ * per-credential deposits ({@code stakeDeposits}/{@code bootstrapStakeDeposits}), the current pool
+ * params ({@code currentPoolParams}), the {@code poolDeposit} POOLREAP-refund amount, and the
+ * gov-action-deposit return accumulator ({@code proposalDeposits} + {@code govActionLifetime}). The
+ * key gap-closing test {@link #restoredStateTicksBoundaryRefundsIdenticallyToUncheckpointed} ticks
+ * an epoch boundary <em>after</em> restore, so a dropped {@code poolDeposit} or {@code
+ * proposalDeposits} surfaces as a σ / treasury divergence rather than staying invisible. Excluded
+ * by design: the UTxO-derivable incremental stake and the best-effort non-reward {@code
+ * poolRelays}.
  */
 final class LedgerStateCheckpointCodecTest {
 
@@ -59,6 +70,18 @@ final class LedgerStateCheckpointCodecTest {
 
   private static Credential script(int b) {
     return Credential.scriptHash(filled(28, b));
+  }
+
+  /**
+   * A 29-byte CIP-19 reward account (type nibble 14 = key credential, network 0) wrapping {@code
+   * keyCred}'s hash, so {@link Addresses#rewardAccountCredential} decodes it back to {@code
+   * keyCred} — the shape a tabled proposal's return account carries.
+   */
+  private static byte[] rewardAccount(Credential keyCred) {
+    byte[] acct = new byte[29];
+    acct[0] = (byte) 0xE0; // reward account header: type 14 (key), network 0
+    System.arraycopy(keyCred.hash(), 0, acct, 1, 28);
+    return acct;
   }
 
   /** A non-trivial ledger-accounting state built purely via the {@code seedX} seam. */
@@ -130,6 +153,30 @@ final class LedgerStateCheckpointCodecTest {
         new TxStakeCerts(
             List.of(), List.of(), List.of(), List.of(), List.of(new PoolRetirement(poolA, 50L))));
 
+    // --- v2 completeness fields (previously silently omitted) ---
+    // poolDeposit (the POOLREAP refund amount) + govActionLifetime.
+    s.seedPoolDeposit(500_000_000L);
+    s.seedGovActionLifetime(6L);
+    // current pool params — the GetStakePoolParams source, distinct from the frozen reward set.
+    s.seedCurrentPoolParams(new HashMap<>(Map.of(hex(poolA), ppA, hex(poolB), ppB)));
+    // a pre-snapshot (bootstrap) registration deposit for c3, and a folded one for c1.
+    s.seedStakeDeposits(new HashMap<>(Map.of(c3, 3_000_000L)));
+    s.applyStakeCerts(
+        new TxStakeCerts(
+            List.of(),
+            List.of(c1),
+            List.of(),
+            List.of(),
+            List.of(),
+            new HashMap<>(Map.of(c1, 2_000_000L))));
+    // a tabled gov-action deposit awaiting return (the σ reward-half accumulator), returning to c3.
+    s.seedProposalDeposits(
+        Map.of(
+            new Governance.GovActionId(filled(32, 0xDD), 0),
+            new Governance.ProposalProcedure(
+                1_000L, rewardAccount(c3), new Governance.GovAction.InfoAction())),
+        Map.of(new Governance.GovActionId(filled(32, 0xDD), 0), 40L));
+
     return s;
   }
 
@@ -200,6 +247,120 @@ final class LedgerStateCheckpointCodecTest {
         restored.poolVrfKeyHash(poolA).orElseThrow(),
         "poolA VRF key");
     assertEquals(Map.of(poolA, 50L), restored.pendingRetirements(), "pending retirement preserved");
+
+    // v2 completeness fields: previously silently omitted, now round-tripped.
+    assertEquals(500_000_000L, restored.poolDeposit(), "poolDeposit preserved");
+    assertEquals(6L, restored.govActionLifetime(), "govActionLifetime preserved");
+    assertEquals(
+        Optional.of(2_000_000L),
+        restored.stakeDepositOf(key(0x11)),
+        "folded stake deposit (c1) preserved");
+    assertEquals(
+        Optional.of(3_000_000L),
+        restored.stakeDepositOf(key(0x33)),
+        "bootstrap stake deposit (c3) preserved");
+    // currentPoolParams round-trips (value-compare its fields; PoolParameters keeps its raw-wire
+    // byte[]s by reference, so the byte-exact re-encode test covers those bytes, not equals()).
+    assertEquals(
+        2,
+        restored.currentPoolParams().size(),
+        "both current pool params (poolA, poolB) preserved");
+    PoolParameters curA = restored.currentPoolParametersOf(poolA).orElseThrow();
+    assertEquals(1_000L, curA.pledge(), "current poolA pledge");
+    assertEquals(key(0x99), curA.rewardAccount(), "current poolA reward account");
+    assertEquals(
+        orig.proposalDeposits(), restored.proposalDeposits(), "proposal deposits round-trip");
+  }
+
+  /**
+   * A focused state that does nothing on its own but, when an epoch boundary is crossed, must
+   * refund a retiring pool's deposit and return an expired gov-action's deposit — both to reward
+   * balances (the σ reward half). Operating epoch 42; a pool retiring at 43 with a 500 deposit and
+   * a proposal expiring after 42 with a 1000 deposit.
+   */
+  private static LedgerState buildBoundaryRefundState() {
+    Credential poolReward = key(0x55); // the retiring pool's reward account (a registered staker)
+    Credential govReturn = key(0x66); // the expired proposal's return account
+    byte[] poolA = filled(28, 0xAA);
+    byte[] vrfA = filled(32, 0xA0);
+
+    LedgerState s = new LedgerState();
+
+    // Operate at epoch 42 with empty frozen snapshots — the refunds don't depend on the σ bulk.
+    StakeSnapshot empty = new StakeSnapshot(new HashMap<>(), new HashMap<>());
+    s.seedSnapshots(empty, empty, empty, 42);
+
+    // Register the pool (reward account = poolReward) and schedule it to retire entering epoch 43.
+    s.seedPoolVrfKeys(new HashMap<>(Map.of(hex(poolA), vrfA)));
+    PoolParameters pp =
+        new PoolParameters(0L, 340L, Ratio.of(1, 100), poolReward, List.of(), List.of());
+    s.seedPoolParams(new HashMap<>(Map.of(hex(poolA), pp)));
+    s.seedDelegations(new HashMap<>(Map.of(poolReward, poolA))); // registers poolReward as a staker
+    s.seedPoolDeposit(500L);
+    s.applyStakeCerts(
+        new TxStakeCerts(
+            List.of(), List.of(), List.of(), List.of(), List.of(new PoolRetirement(poolA, 43L))));
+
+    // A tabled proposal returning 1000 to govReturn, expiring after epoch 42 (returned entering
+    // 43).
+    Governance.GovActionId ga = new Governance.GovActionId(filled(32, 0xDD), 0);
+    s.seedGovActionLifetime(6L);
+    s.seedProposalDeposits(
+        Map.of(
+            ga,
+            new Governance.ProposalProcedure(
+                1_000L, rewardAccount(govReturn), new Governance.GovAction.InfoAction())),
+        Map.of(ga, 42L));
+
+    s.seedPots(new Pots(10_000L, 45_000_000_000_000_000L, 0L));
+    return s;
+  }
+
+  /**
+   * The gap-closing regression: a checkpoint that omits {@code poolDeposit} / {@code
+   * proposalDeposits} looks correct until an epoch boundary is crossed after restore — the POOLREAP
+   * deposit refund and the gov-action-deposit return both credit the σ reward half, and a state
+   * restored without those fields reaps/expires but refunds <em>nothing</em>, silently
+   * undercounting σ (and, when a reward account is deregistered, the treasury). So we tick a
+   * boundary <b>after</b> restore and assert the refund/return land exactly as in the
+   * never-checkpointed state (hand-verifiable: +500 to the pool's reward account, +1000 to the
+   * proposal's return account). With the pre-fix serializer this test fails — the restored state's
+   * balances stay at zero.
+   */
+  @Test
+  void restoredStateTicksBoundaryRefundsIdenticallyToUncheckpointed() {
+    LedgerState orig = buildBoundaryRefundState();
+
+    // snapshot -> CBOR -> decode -> restore into a FRESH LedgerState.
+    LedgerState restored = new LedgerState();
+    restored.restore(
+        LedgerStateCheckpointCodec.decode(LedgerStateCheckpointCodec.encode(orig.snapshot())));
+
+    // Cross the same boundary (epoch 42 -> 43) on both: reap the pool retiring at 43 and return the
+    // proposal expiring after 42.
+    orig.tickEpoch();
+    restored.tickEpoch();
+
+    Credential poolReward = key(0x55);
+    Credential govReturn = key(0x66);
+
+    // Hand-verifiable exact landings on the restored, checkpointed state.
+    assertEquals(
+        500L, restored.rewardBalanceOf(poolReward), "POOLREAP deposit refunded to the reward acct");
+    assertEquals(
+        1_000L, restored.rewardBalanceOf(govReturn), "expired gov-action deposit returned");
+    assertEquals(43L, restored.currentEpoch(), "boundary crossed");
+
+    // ...and identical to the never-checkpointed state that crossed the same boundary.
+    assertEquals(
+        orig.rewardBalanceOf(poolReward),
+        restored.rewardBalanceOf(poolReward),
+        "refund matches the uncheckpointed state");
+    assertEquals(
+        orig.rewardBalanceOf(govReturn),
+        restored.rewardBalanceOf(govReturn),
+        "return matches the uncheckpointed state");
+    assertEquals(orig.pots(), restored.pots(), "pots identical after the boundary");
   }
 
   @Test
@@ -257,10 +418,12 @@ final class LedgerStateCheckpointCodecTest {
 
   @Test
   void wrongMagicIsRejected() {
-    // A well-formed CBOR array of 13 items whose first element is the wrong magic text.
+    // A well-formed top-level CBOR array (magic + version + 17 payload slots) whose first element
+    // is
+    // the wrong magic text; decode reads the arity then the magic, so the payload is never touched.
     com.zw3rk.bean.cbor.CborWriter w = new com.zw3rk.bean.cbor.CborWriter();
-    w.writeArrayHeader(13).writeText("not-a-bean-checkpoint").writeUInt(1);
-    for (int i = 0; i < 11; i++) {
+    w.writeArrayHeader(19).writeText("not-a-bean-checkpoint").writeUInt(2);
+    for (int i = 0; i < 17; i++) {
       w.writeNull();
     }
     assertThrows(
