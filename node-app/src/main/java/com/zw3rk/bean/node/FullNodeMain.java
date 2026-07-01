@@ -1591,15 +1591,41 @@ public final class FullNodeMain {
    * pure, unit-testable seam over {@link ChainDb} so the honour predicate can be regression-tested
    * without a live node/db.
    *
-   * <p>NOTE (behaviour-preserving v1): this reproduces the original {@code
-   * get(checkpoint.hash()).isPresent()} filter exactly; the too-strict predicate is corrected in
-   * the follow-up commit (a valid checkpoint at/just-behind the frontier is wrongly discarded when
-   * {@code get} cannot resolve its own block — the resume then falls back to the snapshot and
-   * re-derives a wrong η, the wedge #78 targets).
+   * <p>The checkpoint <em>carries</em> the settled η/epoch/op-cert state at its point by design
+   * ({@link PraosNonceCheckpoint}), decoupling the resume η from the snapshot. So it is honoured
+   * whenever it is on our chain and <b>not ahead of our tip</b> — <em>without</em> requiring {@link
+   * ChainDb#get} to resolve the checkpoint's own block. On a resume the volatile fragment is empty
+   * and {@code get} is an exact-hash lookup across the volatile+immutable stores; a checkpoint
+   * at/just-behind the settled frontier (or below a history-retention floor) is not always
+   * individually retrievable, yet its η is exactly the settled η the follow needs. The earlier
+   * {@code get}-only filter discarded it — the resume then fell back to the snapshot and re-derived
+   * a wrong η that VRF-false-rejects the canonical tip and wedges the follow (Bug B: #78's own
+   * fast-path defeated).
+   *
+   * <p>Rejected: an empty store, and a checkpoint ahead of our tip (a stale sidecar for a
+   * wiped/rolled-back store — never seed a phantom point). NB the network {@code findIntersect}
+   * cannot substitute for the not-ahead check here: it is itself an exact-hash {@code get}, so it
+   * would re-introduce the very discard we are removing.
    */
   static Optional<PraosNonceCheckpoint> resumableCheckpoint(
       ChainDb chainDb, PraosNonceCheckpoint checkpoint) {
-    return chainDb.get(checkpoint.hash()).isPresent() ? Optional.of(checkpoint) : Optional.empty();
+    Optional<ImmutableDb.StoredBlock> tip = chainDb.tip();
+    if (tip.isEmpty() || checkpoint.slot() > tip.get().slotNo()) {
+      return Optional.empty(); // empty store, or the checkpoint is ahead of our tip → not resumable
+    }
+    // Definitive on-chain confirmation when the block is individually retrievable (a warm restart,
+    // or the block still in range): its hash resolving proves it is on our chain.
+    if (chainDb.get(checkpoint.hash()).isPresent()) {
+      return Optional.of(checkpoint);
+    }
+    // Not individually retrievable — the resume case #78 targets. Honour it iff it lies within our
+    // durable, never-rolled-back settled history (slot ≤ the settled tip): a checkpoint we wrote at
+    // a settled point is trustworthy there, and its η is the settled η, so seed from it rather than
+    // re-derive from the snapshot over a multi-epoch gap.
+    return chainDb
+        .settledTip()
+        .filter(st -> checkpoint.slot() <= st.slotNo())
+        .map(st -> checkpoint);
   }
 
   /**
@@ -1653,13 +1679,28 @@ public final class FullNodeMain {
     // a multi-epoch gap) makes the fast-forward SKIP the gap's blocks and evolve a wrong η that
     // VRF-false-rejects the canonical tip and wedges the follow. Seeding from the checkpoint's
     // actual
-    // η removes the re-derivation entirely. Only honour a checkpoint whose settled point is present
-    // in this store (a stale checkpoint for a wiped/rolled-back store must not seed a phantom
-    // point).
+    // η removes the re-derivation entirely. Only honour a checkpoint on our chain and not ahead of
+    // our tip (a stale checkpoint for a wiped/rolled-back store must not seed a phantom point) —
+    // see
+    // resumableCheckpoint.
     Path nonceCheckpointFile = Path.of("db", network).resolve("praos-nonce");
+    Optional<PraosNonceCheckpoint> onDiskCk = PraosNonceCheckpoint.readFrom(nonceCheckpointFile);
     Optional<PraosNonceCheckpoint> resumeCk =
-        PraosNonceCheckpoint.readFrom(nonceCheckpointFile)
-            .flatMap(c -> resumableCheckpoint(chainDb, c));
+        onDiskCk.flatMap(c -> resumableCheckpoint(chainDb, c));
+    if (onDiskCk.isPresent() && resumeCk.isEmpty()) {
+      // A checkpoint FILE exists but was filtered out: log the miss reason so a future filter-miss
+      // (which re-arms the #78 re-derivation wedge) is diagnosable rather than silent.
+      PraosNonceCheckpoint c = onDiskCk.get();
+      System.err.printf(
+          "↻ #78 resume: nonce checkpoint at slot %d (epoch %d) NOT honoured — tip slot %s, settled"
+              + " slot %s, get()=%b. Falling back to the snapshot seed (a multi-epoch η"
+              + " re-derivation may follow).%n",
+          c.slot(),
+          c.epoch(),
+          chainDb.tip().map(t -> Long.toString(t.slotNo())).orElse("<empty>"),
+          chainDb.settledTip().map(t -> Long.toString(t.slotNo())).orElse("<empty>"),
+          chainDb.get(c.hash()).isPresent());
+    }
     final PraosNonces seedNonces = resumeCk.map(PraosNonceCheckpoint::nonces).orElse(snapNonces);
     final long seedEpoch = resumeCk.map(PraosNonceCheckpoint::epoch).orElse(snapshotEpoch);
     final Map<String, Long> seedOcert =
