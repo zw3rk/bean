@@ -68,6 +68,47 @@ final class NodeConfigTest {
   }
 
   @Test
+  void peerRankDefaultsToAdoption() {
+    // adoption-latency.md Part B: ADOPTION is byte-identical to the pre-change selection — the
+    // tip-delivery ranking is an explicit operator opt-in, so the default must never enable it.
+    NodeConfig c = NodeConfig.parse(new String[] {"--network", "preview"});
+    assertEquals(
+        NodeConfig.PeerRankMode.ADOPTION,
+        c.peerRank(),
+        "omitted ⇒ legacy adoption-recency ranking");
+  }
+
+  @Test
+  void parsesThePeerRankFlag() {
+    assertEquals(
+        NodeConfig.PeerRankMode.TIP_DELIVERY,
+        NodeConfig.parse(new String[] {"--peer-rank", "tip-delivery"}).peerRank());
+    assertEquals(
+        NodeConfig.PeerRankMode.ADOPTION,
+        NodeConfig.parse(new String[] {"--peer-rank", "adoption"}).peerRank());
+  }
+
+  @Test
+  void peerRankParseIsCaseAndBlankTolerant() {
+    assertEquals(NodeConfig.PeerRankMode.ADOPTION, NodeConfig.PeerRankMode.parse(null));
+    assertEquals(NodeConfig.PeerRankMode.ADOPTION, NodeConfig.PeerRankMode.parse(""));
+    assertEquals(NodeConfig.PeerRankMode.ADOPTION, NodeConfig.PeerRankMode.parse("  "));
+    assertEquals(
+        NodeConfig.PeerRankMode.TIP_DELIVERY, NodeConfig.PeerRankMode.parse("TIP-DELIVERY"));
+    assertEquals(
+        NodeConfig.PeerRankMode.TIP_DELIVERY, NodeConfig.PeerRankMode.parse("tip_delivery"));
+  }
+
+  @Test
+  void peerRankRejectsAnUnknownMode() {
+    org.junit.jupiter.api.Assertions.assertThrows(
+        IllegalArgumentException.class, () -> NodeConfig.PeerRankMode.parse("fastest"));
+    org.junit.jupiter.api.Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> NodeConfig.parse(new String[] {"--peer-rank", "fastest"}));
+  }
+
+  @Test
   void peerSharingDiscoveryDefaultsOff() {
     // #100: live PeerSharing client discovery is opt-in — the default follow path is unchanged.
     NodeConfig c = NodeConfig.parse(new String[] {"--network", "preview"});

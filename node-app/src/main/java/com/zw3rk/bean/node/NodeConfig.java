@@ -55,6 +55,7 @@ public record NodeConfig(
     PeerGovernorMode peerGovernorMode,
     boolean peerSharingDiscovery,
     boolean warmPool,
+    PeerRankMode peerRank,
     boolean inboundForwarded,
     // Topology (i) (#58): the NAT'd producer dials OUT to these relays and serves its chain over
     // the
@@ -123,6 +124,36 @@ public record NodeConfig(
         default ->
             throw new IllegalArgumentException(
                 "--peer-governor: off|shadow|flag|enforce, got: " + s);
+      };
+    }
+  }
+
+  /**
+   * Tip-delivery peer-ranking mode (lode/plan/adoption-latency.md Part B): ADOPTION = the legacy
+   * signals rank/evict peers — {@code StickyPeers} retains by adoption-recency ({@code
+   * lastServedAtMillis}) and {@code PeerHealth} evicts only on the coarse 3-block/30-s gates
+   * (default, no behaviour change); TIP_DELIVERY = the follow ranks retention AND adds a slow-tip
+   * eviction by the per-peer <em>tip-delivery latency</em> EWMA ({@code TipDeliveryTracker}), so
+   * the producer stays anchored to the fastest deliverers rather than a
+   * chronically-slow-but-on-chain peer that drags its tip and loses the propagation race. The
+   * tip-delivery latency is <b>always measured</b> (Increment 1); this flag only decides whether it
+   * <b>drives</b> selection (Increment 3). It never touches chain adoption — {@code
+   * MultiPeerSelection.bestPeer}/{@code ChainOrder} are unchanged; only which peers we keep/prefer
+   * changes.
+   */
+  public enum PeerRankMode {
+    ADOPTION,
+    TIP_DELIVERY;
+
+    static PeerRankMode parse(String s) {
+      if (s == null || s.isBlank()) {
+        return ADOPTION;
+      }
+      return switch (s.trim().toLowerCase(java.util.Locale.ROOT)) {
+        case "adoption" -> ADOPTION;
+        case "tip-delivery", "tip_delivery", "tipdelivery" -> TIP_DELIVERY;
+        default ->
+            throw new IllegalArgumentException("--peer-rank: adoption|tip-delivery, got: " + s);
       };
     }
   }
@@ -244,6 +275,13 @@ public record NodeConfig(
     // changes nothing about which peers are followed. flag/enforce are reserved (parse throws). See
     // lode/plan/peer-governor-rollout.md. Settable via BEAN_PEER_GOVERNOR.
     PeerGovernorMode peerGovernorMode = PeerGovernorMode.parse(System.getenv("BEAN_PEER_GOVERNOR"));
+    // --peer-rank <adoption|tip-delivery> (env BEAN_PEER_RANK): rank/evict followed peers by
+    // tip-delivery latency (Increment 3 of adoption-latency.md Part B). ADOPTION (default) ⇒
+    // byte-identical selection; TIP_DELIVERY ⇒ StickyPeers retains the fastest deliverers +
+    // PeerHealth
+    // adds a slow-tip eviction. Instant-revertible (the pipelining de-risk pattern). Never touches
+    // chain adoption (bestPeer/ChainOrder). Only meaningful with --ledger-peers (a curated follow).
+    PeerRankMode peerRank = PeerRankMode.parse(System.getenv("BEAN_PEER_RANK"));
     // #100: live PeerSharing client discovery — ask established peers for the peers they know and
     // blend the routable results into the follow set. Opt-in (default off) so the default follow
     // path is unchanged; only meaningful with --ledger-peers (it blends into that follow set).
@@ -304,6 +342,7 @@ public record NodeConfig(
         case "--peer-governor" -> peerGovernorMode = PeerGovernorMode.parse(args[++i]);
         case "--peer-sharing-discovery" -> peerSharingDiscovery = true;
         case "--warm-pool" -> warmPool = true;
+        case "--peer-rank" -> peerRank = PeerRankMode.parse(args[++i]);
         case "--inbound-forwarded" -> inboundForwarded = true;
         // DNS resolver tuning (TP-2/3/4) — mapped to system properties read statically by
         // LedgerPeerDiscovery / SystemDnsResolver / the FullNodeMain resolver chain. Set here,
@@ -344,6 +383,7 @@ public record NodeConfig(
         peerGovernorMode,
         peerSharingDiscovery,
         warmPool,
+        peerRank,
         inboundForwarded,
         relays,
         relayAuthSkey,
