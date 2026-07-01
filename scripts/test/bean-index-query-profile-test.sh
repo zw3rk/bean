@@ -17,11 +17,15 @@ SUMMARIZE_ONLY=1 \
   OUT_DIR="$report" \
   RUN_ID=script-test \
   HEALTH_TIMEOUT_SECONDS=17 \
+  LSM_CARDANOSCAN_PORT=1644 \
+  ROCKSDB_CARDANOSCAN_PORT=1844 \
   "$ROOT/scripts/bean-index-query-profile.sh" >/dev/null
 
 [ -s "$report/query-summary.tsv" ]
 [ -s "$report/query-comparison.tsv" ]
 grep -F 'health_timeout_seconds=17' "$report/environment.properties" >/dev/null
+grep -F 'lsm_cardanoscan_port=1644' "$report/environment.properties" >/dev/null
+grep -F 'rocksdb_cardanoscan_port=1844' "$report/environment.properties" >/dev/null
 grep -F $'rocksdb	kupo_health' "$report/query-summary.tsv" >/dev/null
 
 set +e

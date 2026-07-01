@@ -44,12 +44,14 @@ LSM_OGMIOS_PORT="${LSM_OGMIOS_PORT:-1637}"
 LSM_OGMIOS_WS_PORT="${LSM_OGMIOS_WS_PORT:-1638}"
 LSM_UTXORPC_PORT="${LSM_UTXORPC_PORT:-50161}"
 LSM_RICH_PORT="${LSM_RICH_PORT:-1643}"
+LSM_CARDANOSCAN_PORT="${LSM_CARDANOSCAN_PORT:-1644}"
 
 ROCKSDB_KUPO_PORT="${ROCKSDB_KUPO_PORT:-1842}"
 ROCKSDB_OGMIOS_PORT="${ROCKSDB_OGMIOS_PORT:-1837}"
 ROCKSDB_OGMIOS_WS_PORT="${ROCKSDB_OGMIOS_WS_PORT:-1838}"
 ROCKSDB_UTXORPC_PORT="${ROCKSDB_UTXORPC_PORT:-50181}"
 ROCKSDB_RICH_PORT="${ROCKSDB_RICH_PORT:-1843}"
+ROCKSDB_CARDANOSCAN_PORT="${ROCKSDB_CARDANOSCAN_PORT:-1844}"
 
 mkdir -p "$OUT_DIR/runtime" "$OUT_DIR/discovery"
 
@@ -97,6 +99,7 @@ backend_ports() {
       OGMIOS_WS_PORT="$LSM_OGMIOS_WS_PORT"
       UTXORPC_PORT="$LSM_UTXORPC_PORT"
       RICH_PORT="$LSM_RICH_PORT"
+      CARDANOSCAN_PORT="$LSM_CARDANOSCAN_PORT"
       ;;
     rocksdb)
       KUPO_PORT="$ROCKSDB_KUPO_PORT"
@@ -104,6 +107,7 @@ backend_ports() {
       OGMIOS_WS_PORT="$ROCKSDB_OGMIOS_WS_PORT"
       UTXORPC_PORT="$ROCKSDB_UTXORPC_PORT"
       RICH_PORT="$ROCKSDB_RICH_PORT"
+      CARDANOSCAN_PORT="$ROCKSDB_CARDANOSCAN_PORT"
       ;;
     *) die "unknown backend: $1" ;;
   esac
@@ -125,6 +129,7 @@ start_backend() {
     "--ogmios-ws-port=$OGMIOS_WS_PORT"
     "--utxorpc-port=$UTXORPC_PORT"
     "--rich-port=$RICH_PORT"
+    "--cardanoscan-port=$CARDANOSCAN_PORT"
     "--immutabledb=$IMMUTABLEDB"
   )
   if [ "$backend" = "lsm" ]; then
@@ -605,6 +610,8 @@ EOF
   printf 'immutabledb=%s\n' "$IMMUTABLEDB"
   printf 'lsm_dir=%s\n' "$LSM_DIR"
   printf 'rocksdb_dir=%s\n' "$ROCKSDB_DIR"
+  printf 'lsm_cardanoscan_port=%s\n' "$LSM_CARDANOSCAN_PORT"
+  printf 'rocksdb_cardanoscan_port=%s\n' "$ROCKSDB_CARDANOSCAN_PORT"
   printf 'leios_enabled=false\n'
   printf 'bean_index_bin=%s\n' "$BEAN_INDEX_BIN"
 } >"$OUT_DIR/environment.properties"
