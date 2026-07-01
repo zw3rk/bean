@@ -12,8 +12,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-OS="$(uname -s | tr '[:upper:]' '[:lower:]')"      # darwin | linux
-ARCH="$(uname -m)"                                  # arm64 | x86_64
+OS="${BEAN_DIST_OS_OVERRIDE:-$(uname -s | tr '[:upper:]' '[:lower:]')}" # darwin | linux
+ARCH="${BEAN_DIST_ARCH_OVERRIDE:-$(uname -m)}"      # arm64 | x86_64
 LIBEXT="$([ "$OS" = darwin ] && echo dylib || echo so)"
 VERSION="$(git describe --tags --always --dirty 2>/dev/null || echo dev)"
 NAME="cardano-bean-index-$VERSION-$OS-$ARCH"
@@ -35,18 +35,33 @@ echo "▶ [2/5] bundling native libs…"
 # bean-index transitively carries crypto-ffi-sodium (via plutus-uplc); bundle the native libs so the
 # classpath is satisfied even though the indexer does no VRF/KES (it only decodes + serves). Each
 # dylib resolves from the dev-shell library path; copy the REAL file (deref symlinks).
-copy_native() { # leaf
-  local leaf="$1" d
+copy_native() { # destination-leaf candidate-leaf...
+  local dest="$1" leaf d
+  shift
   for d in $(printf '%s:%s:%s' "${DYLD_FALLBACK_LIBRARY_PATH:-}" "${DYLD_LIBRARY_PATH:-}" "${LD_LIBRARY_PATH:-}" | tr ':' ' '); do
-    if [ -f "$d/$leaf" ]; then cp -L "$d/$leaf" "$OUT/lib-native/$leaf"; echo "    $leaf"; return 0; fi
+    for leaf in "$@"; do
+      if [ -f "$d/$leaf" ]; then
+        cp -L "$d/$leaf" "$OUT/lib-native/$dest"
+        if [ "$dest" = "$leaf" ]; then
+          echo "    $dest"
+        else
+          echo "    $dest ($leaf)"
+        fi
+        return 0
+      fi
+    done
   done
-  echo "    ⚠ $leaf NOT FOUND on the library path (skipped)"
+  echo "    ⚠ $dest NOT FOUND on the library path (skipped)"
 }
-copy_native "libsodium.23.$LIBEXT"   # crypto-ffi-sodium classpath dep (lazy; indexer does no VRF)
-copy_native "libblst.$LIBEXT"        # BLS12-381 — lazy (Plutus phase-2 decode paths)
-copy_native "libsecp256k1.$LIBEXT"   # secp256k1 — lazy/optional
 if [ "$OS" = linux ]; then
-  copy_native "libstdc++.so.6"       # rocksdbjni native dependency
+  copy_native "libsodium.23.so" "libsodium.23.so" "libsodium.so.23" "libsodium.so"
+else
+  copy_native "libsodium.23.dylib" "libsodium.23.dylib" "libsodium.dylib"
+fi
+copy_native "libblst.$LIBEXT" "libblst.$LIBEXT"        # BLS12-381 — lazy (Plutus phase-2 decode paths)
+copy_native "libsecp256k1.$LIBEXT" "libsecp256k1.$LIBEXT"   # secp256k1 — lazy/optional
+if [ "$OS" = linux ]; then
+  copy_native "libstdc++.so.6" "libstdc++.so.6"       # rocksdbjni native dependency
 fi
 
 echo "▶ [3/5] bundling the JDK runtime ($(basename "$JAVA_HOME"))…"
