@@ -56,10 +56,21 @@ LSQ"). A cardanoscan mirror needs the *history* the node's live LSQ cannot serve
 - **No new module dependency creep:** block-detail deliberately uses `network-protocols`'
   `BlockHeader` (not `consensus.PraosHeader`), so bean-index does not gain the crypto-ffi-sodium
   native dep just to decode a header — the deep VRF/opcert header fields stay stubbed.
-- **Remaining stubbed (documented in `ScanStubs`):** reward *evolution* + per-epoch *history*
-  (account reward history, pool lifetime blocks/rewards) need the reward-update pass (per-pool
-  blocks-produced tracking = the block issuer) + per-epoch snapshot retention; `scriptDataHash`, tx
-  metadata, block timestamp, DRep stake-weighted voting power, committee membership state.
+- **Per-epoch history retention — implemented (follow-up landed).** A bounded `LedgerAccountingHistory`
+  (`--history-epochs`, keyed by epoch, last-write-wins) is captured by `LedgerAccountingProjection` at
+  each boundary tick — the completed epoch's `set` active stake, per-pool `nesBcur` block counts, pots
+  and reward deltas. It backs the cardanoscan HISTORICAL pages: `/epoch/:x` for a **past (settled)**
+  epoch now serves real active stake / pool count / block count / fees / rewards (current & next stay
+  live), and `/api/v1/rewardAccount/history` + `/stakeKey/:x/rewards` serve an account's per-epoch
+  reward-earned history. Retained epochs need **no rollback awareness**: under Praos a rollback is
+  bounded by `k` < one epoch of blocks, so reverting a boundary drops the epoch back to *current*
+  (served live) and a re-crossing overwrites the entry — a served (epoch < current) snapshot is always
+  chain-consistent.
+- **Remaining stubbed (documented in `ScanStubs`):** pool *lifetime* blocks/rewards (pool-stats scope);
+  per-epoch `txCount` (needs per-epoch tx aggregation) + epoch start/end time (needs genesis
+  system-start + slot-length); reward-account *withdrawal* amounts (no withdrawal index — the reward
+  *earned* history is now served); `scriptDataHash`, tx metadata, block timestamp, DRep stake-weighted
+  voting power, committee membership state.
 - The accounting projection is seeded from the Conway snapshot (`SnapshotLoader` → `LedgerState.seedX`,
   the `FullNodeMain` recipe) and folds the post-snapshot tail via the `ChainEventBus`, exactly like
   `LedgerProjection`.
@@ -73,5 +84,6 @@ LSQ"). A cardanoscan mirror needs the *history* the node's live LSQ cannot serve
 - **Reward evolution:** the block issuer is captured by the conway decoder (`IngestBlock.issuerPoolId`,
   back-compat) → `LedgerState.recordBlock` per fold; at each epoch boundary the projection applies the
   computed reward update (`computeRewardUpdate`, 1/f = 20 + the Shelley epoch length) so reward
-  balances + treasury/reserves evolve like the node. Per-epoch snapshot **retention** for the
-  historical pages (account reward history, past-epoch aggregates) remains a follow-up.
+  balances + treasury/reserves evolve like the node — and, in the same boundary loop, retains the
+  completed epoch's `EpochHistory` snapshot + per-credential reward deltas in `LedgerAccountingHistory`
+  (the per-epoch retention above), backing the historical epoch/reward pages.

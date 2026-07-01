@@ -56,12 +56,14 @@ not written yet).
 | Asset holders | `/api/v1/asset/holders/byAssetId`; `/tokenHolders/:x` | `AssetAnalytics.holders` | ✅ |
 | Pool registry | `/api/v1/pool`, `/pool/list`; `/pool/:x` | `LedgerProjection.poolParams`/`poolVrf`/`poolMetadata`/`delegations` | ▫ planned (registry present) |
 | Pool stats | `/api/v1/pool/stats` | live/active stake, saturation, lifetime blocks/rewards | ⛔ |
-| Reward account / stake key | `/api/v1/rewardAccount`; `/stakeKey/:x` | delegation + registered status present; **stake/rewards** ⛔ | 🟡 planned |
+| Reward account / stake key | `/api/v1/rewardAccount`; `/stakeKey/:x` | delegation + registered status present; **stake/rewards** live | ✅ |
+| Reward account reward history | `/api/v1/rewardAccount/history`; `/stakeKey/:x/rewards` | per-epoch reward earned from `LedgerAccountingHistory` | ✅ (withdrawal amounts ⛔) |
 | DRep / gov action / votes | `/api/v1/governance/*`, `/votes/*`; `/drep/:x`, `/govAction/:x` | `LedgerProjection` proposals/votes/dreps/anchors | 🟡 planned (voting power ⛔) |
 | Committee | `/api/v1/governance/committee*`; `/CCHot`, `/CCMember` | anchors present; membership/threshold ⛔ | 🟡 planned |
 | Network protocol params | `/api/v1/network/protocolParams` | current pparams | ▫ planned |
-| Network state | `/api/v1/network/state` | reserves/treasury/circulating (ada-pots) | ⛔ |
-| Epoch | `/epoch/:x` | per-epoch aggregates | ⛔ |
+| Network state | `/api/v1/network/state` | reserves/treasury/circulating (ada-pots) | ✅ |
+| Epoch (current / next) | `/epoch/:x` | active stake + pool count (`set`/`mark`) | ✅ (txCount/time ⛔) |
+| Epoch (past / settled) | `/epoch/:x` | retained per-epoch active stake / blocks / fees / rewards | ✅ (txCount/start-end time ⛔) |
 | Tx submit | `POST /api/v1/transaction/submit` | existing Ogmios/N2C submit | ▫ planned |
 
 ## Implementation status
@@ -83,13 +85,20 @@ ada-pots, and per-epoch σ are **real**, not stubbed.
   epoch σ from the accounting projection.
 - **Ledger-accounting engine** (`LedgerAccountingProjection`): done — drives `LedgerState` across the
   fold (seed → apply → tickEpoch at boundaries via `EpochSlots.epochOf` → native rollback).
+- **Per-epoch history retention** (`EpochHistory` + `LedgerAccountingHistory`): done — the projection
+  captures one settled-epoch snapshot per boundary tick (active stake, `nesBcur` block counts, pots,
+  reward deltas) into a bounded store (`--history-epochs`); `/epoch/:x` (past) + the reward-account
+  reward-history routes serve it. Retained epochs are settled (`k` < one epoch ⇒ a served snapshot is
+  never rolled back; a re-crossing overwrites by epoch key — no journal), so the store is not
+  rollback-aware.
 - **Parity manifest test** (`CardanoscanParityTest`): done — asserts every route is wired + the stub
   registry is documented.
 
 Wiring the accounting projection into `BeanIndexMain` (snapshot seed via `SnapshotLoader` + bus
-subscription + persistence), the **reward-update + per-epoch history** increment (block-issuer
-tracking → real reward evolution + retained epoch snapshots), and a live differential vs
-`preview.cardanoscan.io` remain follow-ups. Deploy: [../../runbooks/cardanoscan-surface-deploy.md](../../runbooks/cardanoscan-surface-deploy.md).
+subscription + persistence), the reward-update pass, and **per-epoch history retention** for the
+historical epoch/reward pages are done. A live differential vs `preview.cardanoscan.io`, per-epoch
+`txCount` aggregation, epoch start/end timestamps, and reward *withdrawal* amounts remain follow-ups.
+Deploy: [../../runbooks/cardanoscan-surface-deploy.md](../../runbooks/cardanoscan-surface-deploy.md).
 Decision record: [ADR-0033](../../decisions/0033-cardanoscan-compat-surface.md).
 
 ## Provenance
