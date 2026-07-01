@@ -157,13 +157,14 @@ public final class LedgerState {
   private Pots pots;
 
   /**
-   * The {@code poolDeposit} protocol parameter (deployed pparams idx 6) — the registration deposit a
-   * stake pool locks, returned to its reward account at POOLREAP when the pool retires. {@code -1}
-   * until {@link #seedPoolDeposit} from bootstrap; a retirement then refunds nothing (the σ reward
-   * half is left unchanged rather than credited a wrong amount). cardano-ledger tracks the actual
-   * per-pool paid deposit in {@code psDeposits}; on every Cardano network {@code poolDeposit} is a
-   * constant 500 ADA that has never changed, so the flat parameter is byte-exact with {@code
-   * psDeposits} here (a per-pool refinement would only matter on a chain that changed it).
+   * The {@code poolDeposit} protocol parameter (deployed pparams idx 6) — the registration deposit
+   * a stake pool locks, returned to its reward account at POOLREAP when the pool retires. {@code
+   * -1} until {@link #seedPoolDeposit} from bootstrap; a retirement then refunds nothing (the σ
+   * reward half is left unchanged rather than credited a wrong amount). cardano-ledger tracks the
+   * actual per-pool paid deposit in {@code psDeposits}; on every Cardano network {@code
+   * poolDeposit} is a constant 500 ADA that has never changed, so the flat parameter is byte-exact
+   * with {@code psDeposits} here (a per-pool refinement would only matter on a chain that changed
+   * it).
    */
   private long poolDeposit = -1;
 
@@ -432,6 +433,24 @@ public final class LedgerState {
       }
     }
     for (String hex : due) {
+      // POOLREAP deposit refund (cardano-ledger PoolReap.hs:145-178): the retiring pool's
+      // registration deposit returns to its reward-account credential if that account is still
+      // registered, else it is unclaimed and goes to the treasury. Read the reward account BEFORE
+      // the pool params are dropped below. Runs after freezeLiveSnapshot in tickEpoch (EPOCH: SNAP
+      // before POOLREAP), so the credit lands in the NEXT mark, never the one just frozen.
+      if (poolDeposit > 0) {
+        PoolParameters params =
+            currentPoolParams.containsKey(hex) ? currentPoolParams.get(hex) : poolParams.get(hex);
+        if (params != null) {
+          Credential rewardCred = params.rewardAccount();
+          if (registeredStake.contains(rewardCred)) {
+            mergeReward(rewardCred, poolDeposit); // refunded → the credential's σ reward half
+          } else if (pots != null) {
+            setPots(
+                new Pots(pots.treasury() + poolDeposit, pots.reserves(), pots.fees())); // unclaimed
+          }
+        }
+      }
       byte[] priorVrf = registeredPools.remove(hex);
       PoolParameters priorParams = poolParams.remove(hex);
       PoolParameters priorCurrent = currentPoolParams.remove(hex);

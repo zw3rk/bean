@@ -36,11 +36,12 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 /**
- * Regression — a retiring stake pool's registration deposit is refunded to its reward account at the
- * epoch boundary (POOLREAP), raising that credential's σ in the <em>next</em> frozen mark. This is
- * the σ reward half — invisible to a UTxO-only check — and the same class as the #158 gov-deposit
- * return; bean's {@code reapRetiredPools} previously dropped a retiring pool but never refunded its
- * deposit, systematically under-counting the operator's reward credential's σ after a retirement.
+ * Regression — a retiring stake pool's registration deposit is refunded to its reward account at
+ * the epoch boundary (POOLREAP), raising that credential's σ in the <em>next</em> frozen mark. This
+ * is the σ reward half — invisible to a UTxO-only check — and the same class as the #158
+ * gov-deposit return; bean's {@code reapRetiredPools} previously dropped a retiring pool but never
+ * refunded its deposit, systematically under-counting the operator's reward credential's σ after a
+ * retirement.
  *
  * <p>Verified against cardano-ledger source:
  *
@@ -49,8 +50,8 @@ import org.junit.jupiter.api.Test;
  *       retired pool's deposit is refunded to its registered reward-account credential ({@code
  *       ppRewardAcnt}) if still registered, else it is unclaimed and goes to the treasury.
  *   <li>{@code eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Epoch.hs:257-269} — EPOCH runs SNAP
- *       (freeze mark) <em>before</em> POOLREAP, so the refund lands in the <em>next</em> mark, never
- *       the one frozen at the same boundary.
+ *       (freeze mark) <em>before</em> POOLREAP, so the refund lands in the <em>next</em> mark,
+ *       never the one frozen at the same boundary.
  * </ul>
  *
  * <p>Synthetic ground truth (no oracle): every credential's UTxO/reward/delegation and the pool
@@ -106,7 +107,8 @@ final class Regression_poolreap_deposit_refund_sigma {
 
   /**
    * Base scenario: RETIRING pool (reward account = key 0x96), KEEPER pool, and the reward-account
-   * credential 0x96 registered + delegating to KEEPER with a 100-lovelace UTxO. Seeded at epoch 300.
+   * credential 0x96 registered + delegating to KEEPER with a 100-lovelace UTxO. Seeded at epoch
+   * 300.
    */
   private static LedgerState scenario() {
     LedgerState s = new LedgerState();
@@ -122,7 +124,10 @@ final class Regression_poolreap_deposit_refund_sigma {
     // 0x96 delegates to KEEPER, so the refund credited to 0x96 shows up in KEEPER's σ.
     s.applyStakeCerts(
         new TxStakeCerts(
-            List.of(new PoolDelegation(key(0x96), KEEPER)), List.of(), List.of(), List.of(),
+            List.of(new PoolDelegation(key(0x96), KEEPER)),
+            List.of(),
+            List.of(),
+            List.of(),
             List.of()));
     s.applyTransaction(produce(0x11, 0x96, 100L));
     StakeSnapshot empty = new StakeSnapshot(Map.of(), Map.of());
@@ -142,7 +147,8 @@ final class Regression_poolreap_deposit_refund_sigma {
             List.of(),
             List.of(),
             List.of(new PoolRetirement(RETIRING, 301L)))); // retires entering epoch 301
-    s.tickEpoch(); // 300->301: SNAP freezes mark (0x96 = 100), then POOLREAP refunds 500 ADA to 0x96
+    // 300->301: SNAP freezes the mark (0x96 = 100), then POOLREAP refunds 500 ADA to 0x96.
+    s.tickEpoch();
     s.tickEpoch(); // 301->302: the next mark now carries the refunded deposit
     assertEquals(
         100L + POOL_DEPOSIT,
@@ -160,7 +166,10 @@ final class Regression_poolreap_deposit_refund_sigma {
     s.seedPoolDeposit(POOL_DEPOSIT);
     s.applyStakeCerts(
         new TxStakeCerts(
-            List.of(), List.of(), List.of(), List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
             List.of(new PoolRetirement(RETIRING, 301L))));
     s.tickEpoch(); // 300->301: mark frozen BEFORE the reap refund
     assertEquals(
@@ -170,8 +179,8 @@ final class Regression_poolreap_deposit_refund_sigma {
   }
 
   /**
-   * NEGATIVE: when the reward-account credential has DE-REGISTERED, the deposit is unclaimed and goes
-   * to the treasury, NOT to any pool's σ (cardano-ledger PoolReap.hs:145-152/173-174).
+   * NEGATIVE: when the reward-account credential has DE-REGISTERED, the deposit is unclaimed and
+   * goes to the treasury, NOT to any pool's σ (cardano-ledger PoolReap.hs:145-152/173-174).
    */
   @Test
   void deregisteredRewardAccountSendsDepositToTreasuryNotSigma() {
@@ -183,7 +192,10 @@ final class Regression_poolreap_deposit_refund_sigma {
         new TxStakeCerts(List.of(), List.of(), List.of(key(0x96)), List.of(), List.of()));
     s.applyStakeCerts(
         new TxStakeCerts(
-            List.of(), List.of(), List.of(), List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
             List.of(new PoolRetirement(RETIRING, 301L))));
     s.tickEpoch(); // 300->301: reap RETIRING; reward account gone → deposit to treasury
     s.tickEpoch(); // 301->302
@@ -203,7 +215,10 @@ final class Regression_poolreap_deposit_refund_sigma {
     LedgerState s = scenario(); // no seedPoolDeposit
     s.applyStakeCerts(
         new TxStakeCerts(
-            List.of(), List.of(), List.of(), List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
             List.of(new PoolRetirement(RETIRING, 301L))));
     s.tickEpoch();
     s.tickEpoch();

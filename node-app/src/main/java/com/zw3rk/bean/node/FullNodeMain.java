@@ -1963,6 +1963,10 @@ public final class FullNodeMain {
       }
       ls.seedPots(SnapshotLoader.loadPots(snapshotStateBytes));
       ls.seedRewardParams(SnapshotLoader.loadRewardParams(snapshotStateBytes));
+      // Seed the poolDeposit pparam so a followed pool retirement refunds the deposit to its reward
+      // account at POOLREAP (cardano-ledger PoolReap.hs), crediting the σ reward half — otherwise a
+      // retirement silently under-counts the operator's reward credential's σ.
+      ls.seedPoolDeposit(SnapshotLoader.loadProtocolParams(snapshotStateBytes).poolDeposit());
       ls.seedBlocksPrevEpoch(SnapshotLoader.loadBlocks(snapshotStateBytes, true));
       // Seed nesBcur too: the snapshot sits near the end of its epoch, so it already holds almost
       // the

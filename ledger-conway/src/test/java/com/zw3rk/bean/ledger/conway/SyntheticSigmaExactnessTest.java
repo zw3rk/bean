@@ -336,4 +336,66 @@ final class SyntheticSigmaExactnessTest {
     s.tickEpoch(); // mark → set; currentEpoch now 302
     assertEquals(500L, sigmaAtEpoch(s, 302L, pool), "after 2nd tick: stake rotated into set");
   }
+
+  // ---- boundary-activation timing (+/-): a delegation is captured by the mark for the epoch it
+  // was
+  // live in, and NOT one boundary earlier. cardano-ledger mark ← incrementalStakeDistr(live
+  // DState/PState) (Snap.hs:91-93) captures every within-epoch delegation; the mark→set rotation is
+  // the only delay. This pins that bean's freeze does NOT drop a boundary-activating delegation.
+
+  /** A pool registration with a known VRF key so the pool appears in the distribution. */
+  private static PoolRegistration poolReg(byte[] poolId, int vrfByte, int rewardAcctByte) {
+    return new PoolRegistration(poolId, filled(32, vrfByte), pp(rewardAcctByte));
+  }
+
+  private static final byte[] POOL_C = filled(28, 0xAF);
+
+  /**
+   * A delegation applied <em>after</em> the boundary tick (i.e. in the new epoch — the live path
+   * folds the first block of an epoch after {@code advanceEpochTo} has already ticked) must NOT be
+   * in the mark frozen at that boundary; it is captured only by the next boundary's mark.
+   */
+  @Test
+  void delegationAppliedAfterBoundaryIsNotInThatMark() {
+    LedgerState s = new LedgerState();
+    s.applyStakeCerts(
+        new TxStakeCerts(
+            List.of(), List.of(), List.of(), List.of(poolReg(POOL_C, 0xB0, 0x9A)), List.of()));
+    StakeSnapshot empty = new StakeSnapshot(Map.of(), Map.of());
+    s.seedSnapshots(empty, empty, empty, 300L);
+    s.tickEpoch(); // 300 -> 301: mark1 frozen with NO delegation
+    assertEquals(0L, sigmaAtEpoch(s, 302L, POOL_C), "mark1 (pd 302) has no delegation yet");
+    // In epoch 301, register + delegate + fund — the first-block-of-epoch order (post-tick).
+    s.applyStakeCerts(
+        certs(List.of(new PoolDelegation(key(0x67), POOL_C)), List.of(key(0x67)), List.of()));
+    s.applyTransaction(produce(0xB3, 0x67, 400L));
+    assertEquals(
+        0L, sigmaAtEpoch(s, 302L, POOL_C), "mark1 still excludes the post-boundary delegation");
+    s.tickEpoch(); // 301 -> 302: mark2 frozen WITH the delegation
+    assertEquals(400L, sigmaAtEpoch(s, 303L, POOL_C), "mark2 (pd 303) captures it — never dropped");
+  }
+
+  /**
+   * A de-registration in the new epoch drops the credential from the next mark (not the prior one).
+   */
+  @Test
+  void deregistrationAfterBoundaryDropsFromNextMark() {
+    LedgerState s = new LedgerState();
+    s.applyStakeCerts(
+        new TxStakeCerts(
+            List.of(new PoolDelegation(key(0x67), POOL_C)),
+            List.of(key(0x67)),
+            List.of(),
+            List.of(poolReg(POOL_C, 0xB0, 0x9A)),
+            List.of()));
+    s.applyTransaction(produce(0xB4, 0x67, 400L));
+    StakeSnapshot empty = new StakeSnapshot(Map.of(), Map.of());
+    s.seedSnapshots(empty, empty, empty, 300L);
+    s.tickEpoch(); // 300 -> 301: mark1 has the 400 delegation
+    assertEquals(400L, sigmaAtEpoch(s, 302L, POOL_C), "mark1 (pd 302) has the delegation");
+    s.applyStakeCerts(certs(List.of(), List.of(), List.of(key(0x67)))); // de-register in epoch 301
+    s.tickEpoch(); // 301 -> 302: mark2 without it
+    assertEquals(
+        0L, sigmaAtEpoch(s, 303L, POOL_C), "de-registered credential drops from mark2 (pd 303)");
+  }
 }
