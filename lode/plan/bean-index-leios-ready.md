@@ -458,6 +458,11 @@ Before remote validation:
 
 Latest local verification on 2026-07-01:
 
+- Semantic commit series:
+  - `dcaf8c473 feat(network): add staged Dijkstra and provisional Leios codecs`
+  - `0da3efdb2 feat(bean-index): add staged Leios indexer readiness`
+  - `df0c68950 perf(bean-index): add Leios readiness profile tooling`
+  - `a68404bb5 docs(bean-index): document staged Leios readiness`
 - `git diff --check`
 - `nix develop --accept-flake-config -c gradle :network-mux:test`
 - `nix develop --accept-flake-config -c gradle :network-mux:test :network-protocols:test :bean-index:test`
@@ -494,6 +499,7 @@ Latest local verification on 2026-07-01:
   summarized in [2026-07-01-bean-index-leios-profile.md](../reports/2026-07-01-bean-index-leios-profile.md).
 - Final combined local code/test gate after benchmark/profile additions:
   `nix develop --accept-flake-config -c gradle :network-mux:test :network-protocols:test :bean-index:test :benchmark:check`
+  passed after the semantic commit series on 2026-07-01.
 
 ## Performance Gates
 
@@ -533,6 +539,9 @@ Evidence:
 
 Evidence:
 
+- The implementation is now in semantic commits and the tracked worktree was clean after the final
+  combined local gate; only ignored Gradle/build/Jqwik artifacts and the existing ignored
+  `lode/reports/bean-index-query-profile/.DS_Store` remained.
 - `LeiosEbFollower` emits operational log lines for reconnect/backoff, EB/vote indexing,
   retention pruning, decode-rate counts, RB cert counts, and last error; `LeiosEbFollowerTest`
   asserts those fields through an injected log sink.
