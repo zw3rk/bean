@@ -55,6 +55,7 @@ import com.zw3rk.bean.index.node.N2cClient;
 import com.zw3rk.bean.index.node.TxSubmitter;
 import com.zw3rk.bean.index.utxorpc.UtxoRpcServer;
 import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.ledger.conway.Pots;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.io.IOException;
@@ -383,7 +384,15 @@ public final class BeanIndexMain {
       Map<String, String> opts, ChainEventBus bus, String network) {
     LedgerState ls = new LedgerState();
     long optimalPoolCount = 0;
+    // Reward-evolution constants: default to the Cardano active-slot-coefficient inverse 1/f = 20 +
+    // the network's Shelley epoch length, so reward balances + pots evolve across boundaries. When
+    // a
+    // genesis config is provided (from-genesis path) these are sourced from it instead.
+    long maxLovelaceSupply = MAX_LOVELACE_SUPPLY;
+    long slotCoeffInverse = 20L;
+    long epochLength = "mainnet".equalsIgnoreCase(network) ? 432_000L : 86_400L;
     String snapshotDir = opts.get("--snapshot");
+    String shelleyGenesis = opts.get("--shelley-genesis");
     if ("snapshot".equals(opts.get("--backend")) && snapshotDir != null) {
       try {
         byte[] state = Files.readAllBytes(Path.of(snapshotDir).resolve("state"));
@@ -395,21 +404,46 @@ public final class BeanIndexMain {
         System.err.println(
             "[bean-index] ledger-accounting seed unavailable (accounting fields stubbed): " + e);
       }
+    } else if (opts.containsKey("--from-genesis") && shelleyGenesis != null) {
+      // From-genesis seed (W1a): no Conway snapshot, so seed the Byron→Shelley boundary state from
+      // the network genesis JSON, and source the reward-calc constants from it too. The tick loop
+      // then runs (currentEpoch 0) and σ/pots become real as the from-genesis fold folds blocks.
+      try {
+        GenesisAccounting.ShelleyParams shelley =
+            GenesisAccounting.parseShelley(Files.readString(Path.of(shelleyGenesis)));
+        long byronTotal = 0L;
+        String byronGenesis = opts.get("--byron-genesis");
+        if (byronGenesis != null) {
+          byronTotal =
+              GenesisAccounting.parseByronTotalLovelace(Files.readString(Path.of(byronGenesis)));
+        } else {
+          System.err.println(
+              "[bean-index] no --byron-genesis: reserves default to maxLovelaceSupply"
+                  + " (mainnet reserves need the Byron genesis funding)");
+        }
+        GenesisAccounting.seed(ls, shelley, byronTotal);
+        maxLovelaceSupply = shelley.maxLovelaceSupply();
+        slotCoeffInverse = shelley.slotCoeffInverse();
+        epochLength = shelley.epochLength();
+        System.out.println(
+            "[bean-index] seeded ledger-accounting from genesis at epoch "
+                + ls.currentEpoch()
+                + " (reserves="
+                + ls.pots().map(Pots::reserves).orElse(-1L)
+                + ")");
+      } catch (IOException | RuntimeException e) {
+        System.err.println(
+            "[bean-index] from-genesis accounting seed unavailable (accounting fields stubbed): "
+                + e);
+      }
     }
-    // Reward-evolution mode: slot-coefficient inverse 1/f = 20 (Cardano) + the Shelley epoch
-    // length,
-    // so reward balances + pots evolve across boundaries (the block issuer is captured by the
-    // conway
-    // decoder → recordBlock). Unseeded (no snapshot) ⇒ the reward update is empty ⇒ σ-rotation
-    // only.
-    long epochLength = "mainnet".equalsIgnoreCase(network) ? 432_000L : 86_400L;
     LedgerAccountingProjection accounting =
         new LedgerAccountingProjection(
             ls,
             EpochSlots.epochOfNetwork(network),
-            MAX_LOVELACE_SUPPLY,
+            maxLovelaceSupply,
             InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH,
-            20L,
+            slotCoeffInverse,
             epochLength);
     // Per-epoch history retention for the cardanoscan HISTORICAL pages: the projection snapshots
     // each settled epoch at the boundary tick into this bounded store. Two bounds: --history-epochs
