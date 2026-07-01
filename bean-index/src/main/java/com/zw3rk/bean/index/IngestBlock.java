@@ -34,10 +34,11 @@ import java.util.Optional;
  * the existing projections (which read only {@link #transactions}) are unchanged for Conway and
  * Dijkstra alike. The two segments' on-chain identity is now <b>confirmed</b> (real rb-81117 golden
  * + authoritative {@code cardano-ledger@leios-prototype}): seg4 = {@link RbLeios#leiosCert}, seg5 =
- * {@link RbLeios#perasCert} — both {@code StrictMaybe} (CBOR {@code null} ⇒ absent, else raw
- * bytes). The EB <em>announcement</em> lives in the Praos header, <b>not</b> the body. They are
- * carried as raw {@code Optional<byte[]>} and deliberately <b>not parsed</b> here (the cert CDDL is
- * not yet frozen — bean-index Leios plan, Phase&nbsp;C).
+ * {@link RbLeios#perasCert} — both cert-or-placeholder slots (dijkstra.cddl {@code leios_cert /
+ * nil}, {@code peras_cert / nil}: the no-cert placeholders {@code []} and CBOR {@code null} both ⇒
+ * absent, else raw cert bytes). The EB <em>announcement</em> lives in the Praos header, <b>not</b>
+ * the body. They are carried as raw {@code Optional<byte[]>} and deliberately <b>not parsed</b>
+ * here (the cert CDDL is not yet frozen — bean-index Leios plan, Phase&nbsp;C).
  */
 public record IngestBlock(
     IndexPoint point,
@@ -54,14 +55,16 @@ public record IngestBlock(
   public static final int UNKNOWN_PROTO = -1;
 
   /**
-   * The two trailing Leios {@code StrictMaybe} body segments of a Dijkstra ranking block, kept
-   * verbatim (raw CBOR bytes) when present and {@link Optional#empty()} when the on-the-wire value
-   * is CBOR {@code null} ({@code 0xf6}). Segment identity is <b>confirmed</b> (rb-81117 golden +
-   * {@code cardano-ledger@leios-prototype}): {@link #leiosCert} = body seg4, {@link #perasCert} =
-   * body seg5. They are still carried <b>raw</b> and <b>not parsed</b> (the cert CDDL is not
-   * frozen; Phase&nbsp;C indexes presence + raw bytes only). The {@code byte[]} accessors return
-   * the array contained in the {@link Optional}; the compact constructor defensively copies on the
-   * way in, so callers must not mutate the returned array.
+   * The two trailing Leios cert-or-placeholder body segments of a Dijkstra ranking block, kept
+   * verbatim (raw CBOR bytes) when a real cert is present and {@link Optional#empty()} when the
+   * on-the-wire value is a no-cert placeholder — either the empty CBOR array {@code []} ({@code
+   * 0x80}, the dijkstra.cddl {@code leios_cert = []} arm) or CBOR {@code null} ({@code 0xf6}, the
+   * {@code / nil} arm). Segment identity is <b>confirmed</b> (rb-81117 golden + {@code
+   * cardano-ledger@leios-prototype}): {@link #leiosCert} = body seg4, {@link #perasCert} = body
+   * seg5. They are still carried <b>raw</b> and <b>not parsed</b> (the cert CDDL is not frozen;
+   * Phase&nbsp;C indexes presence + raw bytes only). The {@code byte[]} accessors return the array
+   * contained in the {@link Optional}; the compact constructor defensively copies on the way in, so
+   * callers must not mutate the returned array.
    */
   public record RbLeios(Optional<byte[]> leiosCert, Optional<byte[]> perasCert) {
     public RbLeios {

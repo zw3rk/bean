@@ -167,13 +167,14 @@ final class DijkstraIngestTest {
                 new IndexPoint(view.header().slot(), view.headerHash()),
                 view.header().blockNo())
             .orElseThrow();
-    // Block 81117 carries no transactions; seg4 (leios_cert) is an empty array (present, non-null),
-    // seg5 (peras_cert) is CBOR null. The carrier records that without parsing either cert.
+    // Block 81117 carries no transactions; seg4 (leios_cert) is the empty-array placeholder [] and
+    // seg5 (peras_cert) is CBOR null — per dijkstra.cddl BOTH are "no cert", so the carrier records
+    // neither as present (mirrors the #125 fix in consensus DijkstraBlock.strictMaybe).
     assertEquals(0, block.transactions().size(), "the golden RB carries no transactions");
     assertTrue(block.leios().isPresent());
     assertTrue(
-        block.leios().orElseThrow().leiosCert().isPresent(),
-        "leios_cert (seg4) is a non-null array");
+        block.leios().orElseThrow().leiosCert().isEmpty(),
+        "leios_cert (seg4) is the [] no-cert placeholder ⇒ absent, not a present cert");
     assertTrue(block.leios().orElseThrow().perasCert().isEmpty(), "peras_cert (seg5) is CBOR null");
 
     InMemoryIndex idx = new InMemoryIndex();
@@ -237,13 +238,17 @@ final class DijkstraIngestTest {
   // ---- the strictMaybe helper ------------------------------------------------------------------
 
   @Test
-  void strictMaybeMapsCborNullToEmptyAndBytesToPresent() {
+  void strictMaybeMapsNullAndEmptyArrayToEmptyAndRealCertToPresent() {
+    // Per dijkstra.cddl both the / nil arm (0xf6) and the [] no-cert placeholder (0x80) are absent.
     assertTrue(CardanoBlockDecode.strictMaybe(new byte[] {(byte) 0xf6}).isEmpty(), "0xf6 ⇒ empty");
     assertTrue(CardanoBlockDecode.strictMaybe(null).isEmpty(), "null ⇒ empty");
-    byte[] raw = {(byte) 0x80}; // an empty CBOR array — present, carried verbatim
-    Optional<byte[]> present = CardanoBlockDecode.strictMaybe(raw);
-    assertTrue(present.isPresent());
-    assertArrayEquals(raw, present.orElseThrow(), "non-null segment carried verbatim");
+    assertTrue(
+        CardanoBlockDecode.strictMaybe(new byte[] {(byte) 0x80}).isEmpty(),
+        "0x80 (leios_cert = [] placeholder) ⇒ empty (no cert), not present");
+    byte[] realCert = {(byte) 0x82, 0x01, 0x02}; // a populated structure — a real cert, carried raw
+    Optional<byte[]> present = CardanoBlockDecode.strictMaybe(realCert);
+    assertTrue(present.isPresent(), "a populated cert is present");
+    assertArrayEquals(realCert, present.orElseThrow(), "a real cert carried verbatim");
   }
 
   // ---- helpers ---------------------------------------------------------------------------------

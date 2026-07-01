@@ -30,10 +30,11 @@ import java.util.Optional;
  * Dijkstra</b> ranking blocks: both carry the four Conway segwit body segments ({@code
  * transaction_bodies}, {@code transaction_witness_sets}, {@code auxiliary_data_set}, {@code
  * invalid_transactions}), positionally identical, so the transactions decode the same way for both.
- * A Dijkstra (Leios) ranking block appends <b>two trailing Leios {@code StrictMaybe} segments</b>
- * (confirmed: seg4 = {@code leios_cert}, seg5 = {@code peras_cert}), carried opaquely (raw bytes /
- * empty for CBOR {@code null}) so the existing projections — which read only the transactions —
- * index a Dijkstra block exactly as they do a Conway one.
+ * A Dijkstra (Leios) ranking block appends <b>two trailing Leios cert-or-placeholder segments</b>
+ * (confirmed: seg4 = {@code leios_cert}, seg5 = {@code peras_cert}), carried opaquely (raw bytes,
+ * or absent for the no-cert placeholders {@code []} / CBOR {@code null}) so the existing
+ * projections — which read only the transactions — index a Dijkstra block exactly as they do a
+ * Conway one.
  *
  * <p>Skipping Dijkstra here would silently wedge the index at the Conway→Dijkstra hard fork (the
  * magic-164 Leios testnet forks at epoch&nbsp;4), so this decode accepts both eras and returns
@@ -44,8 +45,16 @@ final class CardanoBlockDecode {
 
   private CardanoBlockDecode() {}
 
-  /** A CBOR {@code null} body segment is the single byte {@code 0xf6}. */
+  /** A CBOR {@code null} body segment is the single byte {@code 0xf6} — the {@code / nil} arm. */
   private static final byte[] CBOR_NULL = {(byte) 0xf6};
+
+  /**
+   * The dijkstra.cddl {@code leios_cert = []} (resp. {@code peras_cert = []}) no-cert placeholder
+   * is the single byte {@code 0x80} — an empty CBOR array. On the live magic-164 chain a large
+   * fraction of ranking blocks carry {@code leios_cert = []} (the rest carry {@code nil}); {@code
+   * peras_cert} is always {@code nil}. Both {@code []} and {@code nil} mean "no certificate".
+   */
+  private static final byte[] CBOR_EMPTY_ARRAY = {(byte) 0x80};
 
   /**
    * Decode a parsed {@link BlockView} into an {@link IngestBlock}, or {@link Optional#empty()} to
@@ -70,10 +79,10 @@ final class CardanoBlockDecode {
    * Decode a Dijkstra ranking block: the transactions come from the first four (Conway) body
    * segments — the same call the live node follower uses ({@code NodeFollower}: {@code
    * ConwayBlockBody.decode(view.bodySegments().subList(0, 4))}); segments 4 ({@code leios_cert})
-   * and 5 ({@code peras_cert}) are the two Leios {@code StrictMaybe} segments, captured verbatim
-   * (or empty for CBOR {@code null}). Before emitting, the recomputed body hash (over <em>all
-   * six</em> segments) must equal the header's committed {@code block_body_hash}; on mismatch we
-   * log and skip rather than admit a corrupt block.
+   * and 5 ({@code peras_cert}) are the two Leios cert-or-placeholder segments, captured verbatim
+   * (or absent for the {@code []} / CBOR {@code null} placeholders). Before emitting, the
+   * recomputed body hash (over <em>all six</em> segments) must equal the header's committed {@code
+   * block_body_hash}; on mismatch we log and skip rather than admit a corrupt block.
    */
   private static Optional<IngestBlock> decodeDijkstra(
       BlockView view, IndexPoint point, long blockNo) {
@@ -127,14 +136,25 @@ final class CardanoBlockDecode {
   }
 
   /**
-   * A Leios {@code StrictMaybe} body segment: CBOR {@code null} ({@code 0xf6}) ⇒ absent, anything
-   * else ⇒ the raw segment bytes carried verbatim. The segment <em>identity</em> is confirmed (seg4
-   * = leios_cert, seg5 = peras_cert) but the cert is deliberately <b>not</b> parsed here — the cert
-   * CDDL is not yet frozen (bean-index Leios plan, Phase&nbsp;C); we only record presence/absence
-   * and the raw bytes.
+   * A Leios cert-or-placeholder body segment classified to "absent vs present". Per dijkstra.cddl
+   * (cardano-ledger @ {@code leios-prototype}) the field is {@code leios_cert / nil} (resp. {@code
+   * peras_cert / nil}) where the no-cert placeholder {@code leios_cert = []} is an empty CBOR
+   * array: <b>both</b> the empty-array placeholder ({@code 0x80}) and CBOR {@code null} ({@code
+   * 0xf6}) mean "no certificate" ⇒ {@link Optional#empty()}. A real certificate is a populated
+   * (non-empty) structure, carried verbatim as its raw bytes.
+   *
+   * <p>Mirrors the #125 fix in {@code consensus}'s {@code DijkstraBlock.strictMaybe} ({@code
+   * a987211c3}). Treating only {@code nil} as absent over-reported {@code leios_cert} presence for
+   * the {@code []} placeholder — inflating {@code OnChainLeiosIndex}'s certifying-RB counts (a
+   * large fraction of live magic-164 RBs carry {@code leios_cert = []}). The segment
+   * <em>identity</em> is confirmed (seg4 = leios_cert, seg5 = peras_cert) but the cert body is
+   * deliberately <b>not</b> parsed here — the cert CDDL is not yet frozen (bean-index Leios plan,
+   * Phase&nbsp;C); we only record presence/absence and the raw bytes.
    */
   static Optional<byte[]> strictMaybe(byte[] segment) {
-    if (segment == null || Arrays.equals(segment, CBOR_NULL)) {
+    if (segment == null
+        || Arrays.equals(segment, CBOR_NULL)
+        || Arrays.equals(segment, CBOR_EMPTY_ARRAY)) {
       return Optional.empty();
     }
     return Optional.of(segment);
