@@ -21,11 +21,11 @@ import java.util.List;
 import java.util.Objects;
 
 /**
- * One block handed to the index for folding (ADR-0011, Tier&nbsp;0 ingest): its hash-bearing
- * {@link IndexPoint} (slot + block hash — the resume checkpoint and rollback anchor), its block
- * number, and its already-decoded, validity-tagged transactions ({@link ConwayBlockBody}). The
- * ingest driver (chain-sync / ImmutableDb backfill) produces these; the fold is pure with respect
- * to the network, so it is exercised directly in tests from synthetic {@link
+ * One block handed to the index for folding (ADR-0011, Tier&nbsp;0 ingest): its hash-bearing {@link
+ * IndexPoint} (slot + block hash — the resume checkpoint and rollback anchor), its block number,
+ * and its already-decoded, validity-tagged transactions ({@link ConwayBlockBody}). The ingest
+ * driver (chain-sync / ImmutableDb backfill) produces these; the fold is pure with respect to the
+ * network, so it is exercised directly in tests from synthetic {@link
  * ConwayBlockBody.BlockTransaction}s.
  */
 public record IngestBlock(
@@ -33,9 +33,12 @@ public record IngestBlock(
     long blockNo,
     List<ConwayBlockBody.BlockTransaction> transactions,
     int protoMajor,
-    int protoMinor) {
+    int protoMinor,
+    byte[] issuerPoolId) {
 
-  /** Sentinel for "header protocol version not captured at this ingest site" (e.g. from-genesis). */
+  /**
+   * Sentinel for "header protocol version not captured at this ingest site" (e.g. from-genesis).
+   */
   public static final int UNKNOWN_PROTO = -1;
 
   public IngestBlock {
@@ -45,6 +48,17 @@ public record IngestBlock(
       throw new IllegalArgumentException("blockNo must be non-negative: " + blockNo);
     }
     transactions = List.copyOf(transactions);
+    issuerPoolId = issuerPoolId == null ? new byte[0] : issuerPoolId.clone();
+  }
+
+  /** Convenience: with the header protocol version but no captured block issuer. */
+  public IngestBlock(
+      IndexPoint point,
+      long blockNo,
+      List<ConwayBlockBody.BlockTransaction> transactions,
+      int protoMajor,
+      int protoMinor) {
+    this(point, blockNo, transactions, protoMajor, protoMinor, new byte[0]);
   }
 
   /** Convenience: transactions only, with no captured header protocol version (the common case). */
@@ -58,6 +72,17 @@ public record IngestBlock(
     this(point, blockNo, body.transactions());
   }
 
+  /**
+   * The block producer's pool id (Blake2b-224 of the issuer cold vkey), or an empty array when the
+   * ingest site did not capture it — needed by the ledger-accounting projection's per-pool
+   * blocks-produced count (the reward-calc input). <b>Returns the internal array; treat as
+   * read-only.</b>
+   */
+  @Override
+  public byte[] issuerPoolId() {
+    return issuerPoolId;
+  }
+
   public long slot() {
     return point.slot();
   }
@@ -65,5 +90,10 @@ public record IngestBlock(
   /** Whether the header protocol version was captured at ingest (live-follow path). */
   public boolean hasProtoVersion() {
     return protoMajor != UNKNOWN_PROTO;
+  }
+
+  /** Whether the block producer's pool id was captured at ingest (reward-calc input). */
+  public boolean hasIssuer() {
+    return issuerPoolId.length > 0;
   }
 }

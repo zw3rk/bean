@@ -63,3 +63,15 @@ LSQ"). A cardanoscan mirror needs the *history* the node's live LSQ cannot serve
 - The accounting projection is seeded from the Conway snapshot (`SnapshotLoader` → `LedgerState.seedX`,
   the `FullNodeMain` recipe) and folds the post-snapshot tail via the `ChainEventBus`, exactly like
   `LedgerProjection`.
+- **Persistence = re-seed, not serialize.** The snapshot IS the accounting projection's durable
+  source — on every start it re-seeds from the snapshot and re-folds the tail (`wireAccountingProjection`).
+  Persisting the live `LedgerState` into `ProjectionBundleStore` was **rejected**: `LedgerState` has no
+  CBOR serializer, and building one would duplicate the node's snapshot mechanism for zero correctness
+  gain. Exact for the in-memory snapshot backend; for a persisted (RocksDB) backend whose index tip is
+  ahead of the snapshot, a startup catch-up fold from the snapshot to the persisted tip is the
+  follow-up.
+- **Reward evolution:** the block issuer is captured by the conway decoder (`IngestBlock.issuerPoolId`,
+  back-compat) → `LedgerState.recordBlock` per fold; at each epoch boundary the projection applies the
+  computed reward update (`computeRewardUpdate`, 1/f = 20 + the Shelley epoch length) so reward
+  balances + treasury/reserves evolve like the node. Per-epoch snapshot **retention** for the
+  historical pages (account reward history, past-epoch aggregates) remains a follow-up.

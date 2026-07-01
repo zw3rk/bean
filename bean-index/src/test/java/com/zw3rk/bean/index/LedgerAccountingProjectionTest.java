@@ -33,6 +33,7 @@ import com.zw3rk.bean.ledger.conway.StakeSnapshot;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.function.LongUnaryOperator;
@@ -46,6 +47,7 @@ import org.junit.jupiter.api.Test;
  */
 final class LedgerAccountingProjectionTest {
 
+  private static final HexFormat HEX = HexFormat.of();
   private static final long EPOCH = 100; // small synthetic epoch length (slots)
   private static final long MAX_SUPPLY = 45_000_000_000_000_000L;
   private static final LongUnaryOperator EPOCH_OF = slot -> slot / EPOCH;
@@ -102,6 +104,14 @@ final class LedgerAccountingProjectionTest {
     List<ConwayBlockBody.BlockTransaction> bts =
         Arrays.stream(txs).map(LedgerAccountingProjectionTest::btx).toList();
     return new IngestBlock(new IndexPoint(slot, filled(32, hashByte)), blockNo, bts, 9, 0);
+  }
+
+  /** As {@link #block} but with a captured block-producer pool id (the reward-calc input). */
+  private static IngestBlock blockWithIssuer(
+      long slot, int hashByte, long blockNo, byte[] issuer, Transaction... txs) {
+    List<ConwayBlockBody.BlockTransaction> bts =
+        Arrays.stream(txs).map(LedgerAccountingProjectionTest::btx).toList();
+    return new IngestBlock(new IndexPoint(slot, filled(32, hashByte)), blockNo, bts, 9, 0, issuer);
   }
 
   /**
@@ -193,5 +203,34 @@ final class LedgerAccountingProjectionTest {
     assertEquals(
         MAX_SUPPLY - 2_000L, p.circulation().orElseThrow(), "circulation = maxSupply − reserves");
     assertEquals(5L, p.rewardBalanceOf(key(0x11)), "seeded reward balance");
+  }
+
+  @Test
+  void recordsTheBlockIssuerAndRotatesBlockCountsAtTheBoundary() {
+    // Reward-evolution mode (1/f = 20, epoch length = EPOCH): the block issuer is counted per pool
+    // and the counts rotate at the boundary (the reward-calc input). The exact reward math is
+    // pinned
+    // by ledger-conway's SyntheticSigmaExactnessTest / LedgerStateCrossCheckIT; here we prove the
+    // projection drives recordBlock + the reward tick.
+    LedgerState ls = seededLedger();
+    LedgerAccountingProjection p =
+        new LedgerAccountingProjection(ls, EPOCH_OF, MAX_SUPPLY, 8, 20L, EPOCH);
+    String poolAHex = HEX.formatHex(POOL_A);
+    String poolBHex = HEX.formatHex(POOL_B);
+
+    // Two epoch-300 blocks produced by pool A.
+    p.apply(blockWithIssuer(30_000, 0xA1, 1, POOL_A));
+    p.apply(blockWithIssuer(30_001, 0xA2, 2, POOL_A));
+    assertEquals(2L, ls.blocksThisEpochOf(poolAHex), "both blocks counted for pool A");
+
+    // A pool-B block in epoch 301 crosses the boundary: the epoch-300 counts rotate to "prev".
+    p.apply(blockWithIssuer(30_100, 0xB1, 3, POOL_B));
+    assertEquals(2L, ls.blocksPrevEpochOf(poolAHex), "epoch-300 pool-A blocks rotated to prev");
+    assertEquals(1L, ls.blocksThisEpochOf(poolBHex), "the epoch-301 block counted for pool B");
+    assertEquals(0L, ls.blocksThisEpochOf(poolAHex), "pool A's current-epoch count reset");
+
+    // A block whose issuer was not captured (empty) is not counted.
+    p.apply(block(30_101, 0xC1, 4));
+    assertEquals(1L, ls.blocksThisEpochOf(poolBHex), "a no-issuer block is not counted");
   }
 }

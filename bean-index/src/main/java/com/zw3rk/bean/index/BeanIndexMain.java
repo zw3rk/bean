@@ -387,12 +387,21 @@ public final class BeanIndexMain {
             "[bean-index] ledger-accounting seed unavailable (accounting fields stubbed): " + e);
       }
     }
+    // Reward-evolution mode: slot-coefficient inverse 1/f = 20 (Cardano) + the Shelley epoch
+    // length,
+    // so reward balances + pots evolve across boundaries (the block issuer is captured by the
+    // conway
+    // decoder → recordBlock). Unseeded (no snapshot) ⇒ the reward update is empty ⇒ σ-rotation
+    // only.
+    long epochLength = "mainnet".equalsIgnoreCase(network) ? 432_000L : 86_400L;
     LedgerAccountingProjection accounting =
         new LedgerAccountingProjection(
             ls,
             EpochSlots.epochOfNetwork(network),
             MAX_LOVELACE_SUPPLY,
-            InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
+            InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH,
+            20L,
+            epochLength);
     AtomicBoolean healthy = new AtomicBoolean(true);
     bus.subscribe(
         event -> {

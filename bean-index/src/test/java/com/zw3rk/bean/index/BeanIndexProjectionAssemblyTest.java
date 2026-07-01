@@ -58,15 +58,15 @@ final class BeanIndexProjectionAssemblyTest {
   @Test
   void restoredProjectionBundleSubscribesToLiveFollowAndRollback() throws Exception {
     IndexPoint base = Fixtures.point(100, 0xA1);
-    ProjectionSeed seed =
-        new ProjectionSeed(true, List.of(), Optional.of(emptyBundleAt(base)));
+    ProjectionSeed seed = new ProjectionSeed(true, List.of(), Optional.of(emptyBundleAt(base)));
     ChainEventBus bus = new ChainEventBus();
 
     BeanIndexMain.RuntimeProjections projections =
         BeanIndexMain.assembleRuntimeProjections(
             Map.of("--backend", "lsm"), bus, new InMemoryIndex(), "preview", seed);
 
-    assertEquals(4, bus.subscriberCount(), "handle, DEX pool, DEX trade, ledger subscribers");
+    assertEquals(
+        5, bus.subscriberCount(), "handle, DEX pool, DEX trade, ledger, accounting subscribers");
     assertTips(base, projections);
 
     IndexPoint live = Fixtures.point(200, 0xB2);
@@ -139,8 +139,7 @@ final class BeanIndexProjectionAssemblyTest {
   @Test
   void rollForwardArchiveUsesOnlyBlockLocalAnchors() {
     int[] calls = {0};
-    AtomicReference<List<MetadataArchive.AnchorRecord>> batch =
-        new AtomicReference<>(List.of());
+    AtomicReference<List<MetadataArchive.AnchorRecord>> batch = new AtomicReference<>(List.of());
 
     boolean emptyArchived =
         BeanIndexMain.archiveBlockAnchors(

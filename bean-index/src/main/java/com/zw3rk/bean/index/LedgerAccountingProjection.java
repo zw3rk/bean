@@ -56,23 +56,57 @@ import java.util.function.LongUnaryOperator;
  */
 public final class LedgerAccountingProjection {
 
+  private static final java.util.HexFormat HEX = java.util.HexFormat.of();
+
   private final LedgerState ledger;
   private final LongUnaryOperator epochOf; // absolute slot → epoch (boundary detection)
   private final long maxLovelaceSupply; // for circulation = maxLovelaceSupply − reserves
+  private final long slotCoeffInverse; // 1/f for the reward calc (0 ⇒ reward evolution disabled)
+  private final long epochLength; // slots per epoch, for the reward calc
+  private final boolean rewardEvolution; // tick with a computed reward update vs a plain σ rotation
   private IndexPoint tip;
 
   /**
-   * @param ledger a {@link LedgerState} already seeded from the bootstrap snapshot (or empty for a
-   *     from-genesis fold that seeds at the Shelley boundary); journaling is enabled here
+   * σ-rotation only: at the epoch boundary the stake snapshots rotate and retired pools are reaped,
+   * but reward balances + pots stay at their seeded values (no reward update). Use when the
+   * blocks-produced-per-pool input (the block issuer) or the reward-calc constants are not
+   * available.
+   *
+   * @param ledger a {@link LedgerState} already seeded from the bootstrap snapshot; journaling is
+   *     enabled here
    * @param epochOf maps an absolute slot to its epoch (Byron-prefix aware on mainnet)
    * @param maxLovelaceSupply the network's max lovelace supply (circulation denominator)
    * @param maxRollbackDepth how many blocks the rollback journal retains (≥ the security param k)
    */
   public LedgerAccountingProjection(
       LedgerState ledger, LongUnaryOperator epochOf, long maxLovelaceSupply, int maxRollbackDepth) {
+    this(ledger, epochOf, maxLovelaceSupply, maxRollbackDepth, 0, 0);
+  }
+
+  /**
+   * Reward-evolution mode: at each epoch boundary the reward update is computed (from the per-pool
+   * blocks produced — {@link LedgerState#recordBlock} per folded block via the block issuer — the
+   * go snapshot, the pots and the reward params) and applied, so reward balances +
+   * treasury/reserves evolve exactly like the node's boundary. Enabled when {@code slotCoeffInverse
+   * > 0}.
+   *
+   * @param slotCoeffInverse {@code 1/f} (the active-slot-coefficient inverse; {@code 20} on
+   *     Cardano)
+   * @param epochLength slots per epoch (86400 testnet / 432000 mainnet Shelley)
+   */
+  public LedgerAccountingProjection(
+      LedgerState ledger,
+      LongUnaryOperator epochOf,
+      long maxLovelaceSupply,
+      int maxRollbackDepth,
+      long slotCoeffInverse,
+      long epochLength) {
     this.ledger = Objects.requireNonNull(ledger, "ledger");
     this.epochOf = Objects.requireNonNull(epochOf, "epochOf");
     this.maxLovelaceSupply = maxLovelaceSupply;
+    this.slotCoeffInverse = slotCoeffInverse;
+    this.epochLength = epochLength;
+    this.rewardEvolution = slotCoeffInverse > 0 && epochLength > 0;
     if (maxRollbackDepth < 1) {
       throw new IllegalArgumentException("maxRollbackDepth must be >= 1");
     }
@@ -95,9 +129,13 @@ public final class LedgerAccountingProjection {
     //    (currentEpoch ≥ 0) — an unseeded ledger has no snapshots to rotate.
     long targetEpoch = epochOf.applyAsLong(block.slot());
     while (ledger.currentEpoch() >= 0 && ledger.currentEpoch() < targetEpoch) {
-      ledger.tickEpoch(null); // reward-update pass (needs blocks-per-pool) is a later increment
+      ledger.tickEpoch(rewardUpdate());
     }
-    // 2) Fold the transactions: valid → apply + fees + stake certs; invalid → collateral only.
+    // 2) Count this block for its producer pool (the reward-calc input), after any boundary tick.
+    if (block.hasIssuer()) {
+      ledger.recordBlock(HEX.formatHex(block.issuerPoolId()));
+    }
+    // 3) Fold the transactions: valid → apply + fees + stake certs; invalid → collateral only.
     for (BlockTransaction btx : block.transactions()) {
       if (btx.valid()) {
         ledger.applyTransaction(btx.tx());
@@ -115,6 +153,20 @@ public final class LedgerAccountingProjection {
     }
     ledger.commitBlock();
     tip = block.point();
+  }
+
+  /**
+   * The reward update to apply at an epoch boundary: computed from the current state in
+   * reward-evolution mode (so reward balances + pots evolve), or {@code null} for a plain σ
+   * rotation.
+   */
+  private com.zw3rk.bean.ledger.conway.RewardsCalculator.Result rewardUpdate() {
+    if (!rewardEvolution) {
+      return null;
+    }
+    return ledger
+        .computeRewardUpdate(slotCoeffInverse, epochLength, maxLovelaceSupply)
+        .orElse(null);
   }
 
   /** Roll the ledger back to {@code target} (undoing every block newer than it, tick included). */
