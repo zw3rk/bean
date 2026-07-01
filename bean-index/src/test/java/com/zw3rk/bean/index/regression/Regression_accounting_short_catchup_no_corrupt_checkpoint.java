@@ -30,6 +30,7 @@ import com.zw3rk.bean.index.backend.AccountingCheckpointStore;
 import com.zw3rk.bean.index.backend.IndexBackend;
 import com.zw3rk.bean.index.backend.RocksDbBackendFactory;
 import com.zw3rk.bean.index.ingest.ChainEventBus;
+import com.zw3rk.bean.index.ingest.ChainSyncFollower;
 import com.zw3rk.bean.index.ingest.ImmutableDbBackfill;
 import com.zw3rk.bean.index.ingest.IndexIngestor;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
@@ -46,11 +47,14 @@ import com.zw3rk.bean.storage.ImmutableDb;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
 import java.util.function.LongUnaryOperator;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
@@ -273,5 +277,54 @@ final class Regression_accounting_short_catchup_no_corrupt_checkpoint {
     assertTrue(
         AccountingCheckpointStore.read(projectionsDir).isEmpty(),
         "no checkpoint from a degraded projection");
+  }
+
+  // ---- BUG-2: a lagging relay times out through the wiring instead of wedging startup ---------
+
+  @Test
+  @Timeout(30)
+  void aStuckRelayTimesOutThroughTheWiringAndDegradesWithoutWedgingStartup() throws Exception {
+    Path shelley = Files.writeString(dir.resolve("shelley-genesis.json"), SHELLEY_JSON);
+    Path byron = Files.writeString(dir.resolve("byron-genesis.json"), BYRON_JSON);
+    Path rocksDir = dir.resolve("rocksdb");
+    Path projectionsDir = rocksDir.resolve(RocksDbBackendFactory.PROJECTIONS_DIR);
+    IndexPoint tImm = settled.point();
+    Map<String, String> opts = new HashMap<>(opts(rocksDir, shelley, byron));
+    opts.put("--relay-catchup-timeout-sec", "1"); // a lagging relay must not wedge startup
+
+    try (ImmutableDb db = new ImmutableDb(dir.resolve("imm.dat"));
+        IndexBackend backend = new RocksDbBackendFactory().open(opts)) {
+      db.append(
+          settled.blockNo(),
+          settled.point().slot(),
+          settled.point().hash(),
+          new byte[] {1},
+          new byte[] {2});
+      ImmutableDbBackfill.BlockDecoder decoder =
+          sb -> sb.blockNo() == 0 ? Optional.of(settled) : Optional.empty();
+
+      IndexIngestor seeder = new IndexIngestor(backend.liveIndex());
+      seeder.ingestBackfill(settled);
+      seeder.ingestBackfill(idxTip);
+      seeder.finishBackfill();
+
+      BeanIndexMain.RuntimeProjections projections =
+          BeanIndexMain.assembleRuntimeProjections(
+              opts, new ChainEventBus(), backend.liveIndex(), "preview", backend.projections());
+      LedgerAccountingProjection accounting = projections.accounting();
+
+      // A relay whose tip is at/behind T_idx: it blocks forever (as N2nBlockSource does awaiting
+      // the
+      // peer's next block). The bounded stage-2 fetch must abandon it and RETURN so the servers can
+      // start — the whole call is under a 30s test timeout to prove it does not wedge.
+      ChainSyncFollower.BlockSource stuck = (resumeFrom, sink) -> new CountDownLatch(1).await();
+      BeanIndexMain.catchUpAccounting(opts, db, backend.liveIndex(), projections, decoder, stuck);
+
+      assertTrue(accounting.isDegraded(), "the timed-out catch-up froze the projection");
+      assertEquals(tImm, accounting.tip().orElseThrow(), "accounting serves as-of T_imm");
+      assertTrue(
+          AccountingCheckpointStore.read(projectionsDir).isEmpty(),
+          "NO checkpoint on a timed-out catch-up");
+    }
   }
 }

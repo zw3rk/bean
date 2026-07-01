@@ -812,8 +812,13 @@ public final class BeanIndexMain {
             + " lags index tip "
             + tip
             + "; fetching the gap from the relay (one-time, then checkpointed) …");
+    // BUG-2: bound the (synchronous, pre-Servers.start) relay fetch so a lagging/stuck relay whose
+    // tip is at/behind T_idx cannot block startup forever. On timeout the fetch is abandoned and
+    // the
+    // catch-up is treated as landed-short (→ degraded below, no checkpoint), and the servers start.
     AccountingRelayCatchup.Result relay =
-        AccountingRelayCatchup.run(accounting, tip, source, checkpointDir);
+        AccountingRelayCatchup.run(
+            accounting, tip, source, checkpointDir, relayCatchupTimeout(opts));
     System.out.println(
         "[bean-index] accounting relay catch-up fetched "
             + relay.folded()
@@ -834,6 +839,18 @@ public final class BeanIndexMain {
       accounting.markDegraded(
           "relay catch-up did not reach index tip " + tip + " (outcome=" + relay.outcome() + ")");
     }
+  }
+
+  /**
+   * The wall-clock bound on the stage-2 relay gap fetch (BUG-2), from {@code
+   * --relay-catchup-timeout-sec} (default 120s). A value {@code ≤ 0} disables the watchdog (the
+   * fetch runs unbounded, e.g. for a deliberately long one-off gap close). The timeout is an
+   * <em>idle</em> deadline: it fires only when the relay delivers no event for this long (stuck at
+   * its own tip), never mid-progress, so a large-but-advancing gap fetch is not aborted.
+   */
+  private static java.time.Duration relayCatchupTimeout(Map<String, String> opts) {
+    long sec = Long.parseLong(opts.getOrDefault("--relay-catchup-timeout-sec", "120"));
+    return sec <= 0 ? java.time.Duration.ZERO : java.time.Duration.ofSeconds(sec);
   }
 
   /**

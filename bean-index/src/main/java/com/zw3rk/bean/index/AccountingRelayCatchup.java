@@ -22,8 +22,10 @@ import com.zw3rk.bean.index.ingest.ChainEvent;
 import com.zw3rk.bean.index.ingest.ChainSyncFollower;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 /**
@@ -51,9 +53,11 @@ import java.util.function.Consumer;
  * incremental UTxO stake from the index-tip UTxO ({@code IncrementalStakeRebuild}) and only
  * restores a checkpoint whose tip matches the index tip, so a checkpoint at any other tip would be
  * rejected and re-folded — pointless. If the fetch cannot complete (no relay configured, a
- * peer/transport error, an intersect-not-found, or the relay chain diverged from {@code T_idx}),
- * the projection is left where the fold got to and <b>no checkpoint is written</b>: exactly the
- * pre-task behaviour (accounting serves as-of {@code T_imm}, re-folded from genesis next start).
+ * peer/transport error, an intersect-not-found, the relay chain diverged from {@code T_idx}, or a
+ * lagging relay stalled past the idle timeout — BUG-2), the projection is left where the fold got to
+ * and <b>no checkpoint is written</b>: exactly the pre-task behaviour (accounting serves as-of
+ * {@code T_imm}, re-folded from genesis next start). The caller then marks the projection degraded
+ * so the live follow cannot silently fold across the remaining gap (BUG-1).
  *
  * <p><b>Cost.</b> The fetch is a one-time network cost, amortized by the checkpoint: once it
  * reaches {@code T_idx} and checkpoints, the next restart restores instantly and the fold never
@@ -80,6 +84,12 @@ public final class AccountingRelayCatchup {
     DIVERGED,
     /** A peer / transport error interrupted the fetch. */
     PEER_ERROR,
+    /**
+     * The fetch was idle at the relay's tip past the configured deadline (BUG-2): a lagging / stuck
+     * relay whose tip is at or behind {@code T_idx} cannot advance us, so the fetch is abandoned
+     * rather than wedge startup. Treated as landed-short — no checkpoint.
+     */
+    TIMED_OUT,
   }
 
   /** The outcome of a relay catch-up: blocks folded, why it stopped, and any checkpoint written. */
@@ -117,6 +127,26 @@ public final class AccountingRelayCatchup {
       ChainSyncFollower.BlockSource source,
       Path checkpointDir)
       throws IOException {
+    return run(accounting, indexTip, source, checkpointDir, null);
+  }
+
+  /**
+   * As {@link #run(LedgerAccountingProjection, IndexPoint, ChainSyncFollower.BlockSource, Path)}
+   * but bounded by an <b>idle {@code timeout}</b> (BUG-2): the fetch runs on a worker thread and,
+   * if the relay delivers no event for {@code timeout} (it is at or behind {@code T_idx} and stuck
+   * at its own tip), the fetch is abandoned and the outcome is {@link Outcome#TIMED_OUT} — landed
+   * short, no checkpoint — so a lagging relay cannot wedge the synchronous, pre-server startup. A
+   * {@code null} / zero / negative {@code timeout} disables the watchdog and runs the fetch inline
+   * (unchanged). The deadline is <em>idle-based</em>: any delivered event resets it, so a
+   * large-but-advancing gap fetch is never aborted mid-progress.
+   */
+  public static Result run(
+      LedgerAccountingProjection accounting,
+      IndexPoint indexTip,
+      ChainSyncFollower.BlockSource source,
+      Path checkpointDir,
+      Duration timeout)
+      throws IOException {
     Objects.requireNonNull(accounting, "accounting");
     Objects.requireNonNull(indexTip, "indexTip");
     Objects.requireNonNull(source, "source");
@@ -129,30 +159,17 @@ public final class AccountingRelayCatchup {
     IndexPoint resumeFloor = start.get();
 
     Fold fold = new Fold(accounting, indexTip, resumeFloor);
-    Outcome outcome;
-    try {
-      // A push source: it streams until it runs dry or we stop it. The fold throws StopFetch to
-      // break out of the stream the moment we reach the tip (or must abort) — the standard bounded
-      // consumption of a live block source.
-      source.stream(Optional.of(resumeFloor), fold);
-      // The stream ended on its own without us reaching the tip: it caught the relay's own tip or
-      // delivered a short batch. Not an error — just incomplete.
-      outcome = Outcome.INCOMPLETE;
-    } catch (StopFetch stop) {
-      outcome = stop.outcome;
-    } catch (Exception e) {
-      // A peer / transport error mid-fetch: fall back cleanly (no checkpoint) — the settled-store
-      // fold + this partial fetch are re-run next start (which re-folds from genesis anyway).
-      System.err.println(
-          "[bean-index] accounting relay catch-up error (serving as-of " + resumeFloor + "): " + e);
-      outcome = Outcome.PEER_ERROR;
-    }
+    Outcome outcome = driveWithTimeout(source, resumeFloor, fold, timeout);
 
     // Consistency gate: checkpoint ONLY when the projection sits exactly at the index tip, since
     // the
     // restart path re-derives incremental stake from the index-tip UTxO and only accepts a
-    // tip-matching checkpoint. Any other tip ⇒ no checkpoint (fall back to re-fold next start).
-    boolean reached = accounting.tip().map(indexTip::equals).orElse(false);
+    // tip-matching checkpoint. Any other tip ⇒ no checkpoint (fall back to re-fold next start). On
+    // a
+    // TIMED_OUT the abandoned worker may still be unwinding — do NOT read its tip to decide; a
+    // timed-out fetch landed short by definition, so it never checkpoints.
+    boolean reached =
+        outcome != Outcome.TIMED_OUT && accounting.tip().map(indexTip::equals).orElse(false);
     Optional<ProjectionSnapshot> checkpoint = Optional.empty();
     if (reached) {
       outcome = Outcome.REACHED_TIP;
@@ -163,7 +180,69 @@ public final class AccountingRelayCatchup {
                     checkpointDir, indexTip, accounting.ledger().snapshot()));
       }
     }
-    return new Result(fold.applied, outcome, checkpoint);
+    return new Result(fold.applied(), outcome, checkpoint);
+  }
+
+  /**
+   * Drive the push source into the fold, bounded by an idle {@code timeout}. Without a timeout (or
+   * a non-positive one) the stream runs inline on the caller's thread (the unchanged path). With
+   * one, the stream runs on a virtual worker thread and this method polls the fold's last-progress
+   * clock; when the relay has been idle past the deadline it signals the fold to stop, interrupts
+   * the (blocking) worker, and returns {@link Outcome#TIMED_OUT} without waiting for the worker to
+   * unwind — so a relay stuck in a blocking read cannot wedge startup.
+   */
+  private static Outcome driveWithTimeout(
+      ChainSyncFollower.BlockSource source, IndexPoint resumeFloor, Fold fold, Duration timeout) {
+    if (timeout == null || timeout.isZero() || timeout.isNegative()) {
+      return driveOnce(source, resumeFloor, fold);
+    }
+    AtomicReference<Outcome> outcome = new AtomicReference<>();
+    Thread worker =
+        Thread.ofVirtual()
+            .name("accounting-relay-catchup")
+            .start(() -> outcome.set(driveOnce(source, resumeFloor, fold)));
+    long idleNanos = timeout.toNanos();
+    long pollMillis = Math.max(1L, Math.min(250L, timeout.toMillis()));
+    try {
+      while (true) {
+        if (worker.join(Duration.ofMillis(pollMillis))) {
+          return outcome.get(); // the fetch finished on its own (join establishes happens-before)
+        }
+        if (System.nanoTime() - fold.lastProgressNanos() >= idleNanos) {
+          fold.abort(); // stop the fold if the stream ever wakes …
+          worker.interrupt(); // … and best-effort unblock a blocking read now
+          return Outcome.TIMED_OUT;
+        }
+      }
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      fold.abort();
+      worker.interrupt();
+      return Outcome.TIMED_OUT;
+    }
+  }
+
+  /**
+   * Run the push source into the fold once, mapping its termination to an {@link Outcome}. A push
+   * source streams until it runs dry or the fold throws {@link StopFetch} (the standard bounded
+   * consumption of a live block source).
+   */
+  private static Outcome driveOnce(
+      ChainSyncFollower.BlockSource source, IndexPoint resumeFloor, Fold fold) {
+    try {
+      source.stream(Optional.of(resumeFloor), fold);
+      // The stream ended on its own without us reaching the tip: it caught the relay's own tip or
+      // delivered a short batch. Not an error — just incomplete.
+      return Outcome.INCOMPLETE;
+    } catch (StopFetch stop) {
+      return stop.outcome;
+    } catch (Exception e) {
+      // A peer / transport error mid-fetch: fall back cleanly (no checkpoint) — the settled-store
+      // fold + this partial fetch are re-run next start (which re-folds from genesis anyway).
+      System.err.println(
+          "[bean-index] accounting relay catch-up error (serving as-of " + resumeFloor + "): " + e);
+      return Outcome.PEER_ERROR;
+    }
   }
 
   /**
@@ -175,8 +254,13 @@ public final class AccountingRelayCatchup {
     private final LedgerAccountingProjection accounting;
     private final IndexPoint indexTip;
     private final IndexPoint resumeFloor;
-    private long applied;
+    // volatile: on the timeout path the fold runs on a worker thread while the caller reads these.
+    private volatile long applied;
     private boolean rolledBack;
+    private volatile boolean aborted; // set by the watchdog to stop the stream (BUG-2)
+    // The last time the relay delivered an event — the idle clock the watchdog polls. Seeded at
+    // construction so a relay that delivers NOTHING (stuck at its tip ≤ T_idx) times out from now.
+    private volatile long lastProgressNanos = System.nanoTime();
 
     Fold(LedgerAccountingProjection accounting, IndexPoint indexTip, IndexPoint resumeFloor) {
       this.accounting = accounting;
@@ -184,8 +268,24 @@ public final class AccountingRelayCatchup {
       this.resumeFloor = resumeFloor;
     }
 
+    long applied() {
+      return applied;
+    }
+
+    long lastProgressNanos() {
+      return lastProgressNanos;
+    }
+
+    void abort() {
+      aborted = true;
+    }
+
     @Override
     public void accept(ChainEvent event) {
+      if (aborted) {
+        throw new StopFetch(Outcome.TIMED_OUT); // the watchdog asked us to stop
+      }
+      lastProgressNanos = System.nanoTime(); // a delivered event ⇒ the relay is not idle at its tip
       switch (event) {
         case ChainEvent.RollForward f -> {
           IndexPoint p = f.block().point();

@@ -36,11 +36,14 @@ import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
 import java.util.function.LongUnaryOperator;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
@@ -368,5 +371,58 @@ final class AccountingRelayCatchupTest {
     assertFalse(streamed[0], "the source is never streamed when already caught up");
     assertTrue(result.checkpoint().isEmpty(), "no checkpoint (no gap to close)");
     assertEquals(tImm, accounting.tip().orElseThrow(), "projection unchanged");
+  }
+
+  // ---- BUG-2: a lagging relay cannot wedge startup (idle timeout) -----------------------------
+
+  @Test
+  @Timeout(30)
+  void aRelayStuckAtItsTipTimesOutAndLandsShortWithNoCheckpoint() throws Exception {
+    LedgerAccountingProjection accounting = foldedToTimm();
+    IndexPoint tImm = settledBlock().point();
+    IndexPoint tIdx = gapBlock().point();
+    Path checkpointDir = dir.resolve("projections");
+
+    // A relay whose tip is at/behind T_idx: it delivers NOTHING and blocks (as N2nBlockSource does
+    // in AwaitReply at the peer's tip). The watchdog must abandon the fetch rather than block here.
+    ChainSyncFollower.BlockSource stuck =
+        (resumeFrom, sink) -> new CountDownLatch(1).await(); // blocks until interrupted
+
+    AccountingRelayCatchup.Result result =
+        AccountingRelayCatchup.run(accounting, tIdx, stuck, checkpointDir, Duration.ofMillis(150));
+
+    assertEquals(
+        AccountingRelayCatchup.Outcome.TIMED_OUT,
+        result.outcome(),
+        "idle at the relay tip → abort");
+    assertFalse(result.reachedTip(), "did not reach the index tip");
+    assertTrue(result.checkpoint().isEmpty(), "NO checkpoint on a timeout");
+    assertEquals(tImm, accounting.tip().orElseThrow(), "accounting stays as-of T_imm (unchanged)");
+    assertTrue(AccountingCheckpointStore.read(checkpointDir).isEmpty(), "no checkpoint file");
+  }
+
+  @Test
+  @Timeout(30)
+  void aProgressingFetchUnderAGenerousTimeoutStillReachesTheTipAndCheckpoints() throws Exception {
+    LedgerAccountingProjection accounting = foldedToTimm();
+    IndexPoint tIdx = gapBlock().point();
+    Path checkpointDir = dir.resolve("projections");
+
+    // The watchdog is idle-based, so a source that actually delivers the gap block reaches the tip
+    // well within a generous timeout — the bound never false-aborts a progressing fetch.
+    ChainSyncFollower.BlockSource delivering =
+        (resumeFrom, sink) -> sink.accept(new ChainEvent.RollForward(gapBlock()));
+
+    AccountingRelayCatchup.Result result =
+        AccountingRelayCatchup.run(
+            accounting, tIdx, delivering, checkpointDir, Duration.ofSeconds(20));
+
+    assertEquals(
+        AccountingRelayCatchup.Outcome.REACHED_TIP,
+        result.outcome(),
+        "reached T_idx under timeout");
+    assertEquals(1L, result.folded(), "the gap block was folded on the worker thread");
+    assertEquals(tIdx, accounting.tip().orElseThrow(), "caught up to the index tip");
+    assertTrue(result.checkpoint().isPresent(), "a checkpoint is written at the index tip");
   }
 }
