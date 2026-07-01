@@ -136,6 +136,26 @@ public final class BlockForge {
     return LeaderElection.isLeader(LeaderElection.leaderValue(cert.output()), sigma, f);
   }
 
+  /**
+   * Whether the pool holding {@code vrfSecretKey} leads {@code slot} under epoch nonce η, relative
+   * stake {@code sigma} and active-slot coefficient {@code f} — the <em>exact</em> leadership
+   * predicate {@link ForgeLoop#forgeSlot} decides with (it computes the same {@link #evaluateVrf}
+   * cert, then the same {@link #isLeader}). Composed as a single call so the decision can be
+   * evaluated <b>off the forge path</b> — precomputing a per-epoch leadership schedule ({@code
+   * LeadershipSchedule}) that the producer consults each slot instead of re-running every pool's
+   * VRF leader check on every slot (#75/#104). Because it reuses these two functions verbatim, the
+   * schedule's verdict is bit-identical to the live one for the same η/σ/slot; {@code
+   * LeadershipScheduleTest} pins that equivalence, and {@code BlockForgeTest} pins that this
+   * composition equals the raw {@code isLeader(evaluateVrf(...))} forgeSlot uses.
+   *
+   * <p>Deterministic (the slot VRF is): the same inputs always yield the same verdict, which is
+   * what makes an ahead-of-time schedule safe.
+   */
+  public static boolean leadsSlot(
+      long slot, byte[] epochNonce, byte[] vrfSecretKey, Ratio sigma, Ratio f) {
+    return isLeader(evaluateVrf(slot, epochNonce, vrfSecretKey), sigma, f);
+  }
+
   /** Encode the 10-field Conway {@code header_body} — the bytes the KES key signs. */
   public static byte[] headerBody(
       long blockNumber,

@@ -277,4 +277,37 @@ final class BlockForgeTest {
     assertTrue(BlockForge.isLeader(a, Ratio.of(1, 1), Ratio.ONE));
     assertTrue(!BlockForge.isLeader(a, Ratio.ZERO, Ratio.of(1, 20)));
   }
+
+  /**
+   * The precomputed-schedule leadership predicate ({@link BlockForge#leadsSlot}) must be the
+   * <em>exact</em> decision {@link ForgeLoop#forgeSlot} makes: {@code isLeader(evaluateVrf(...))}.
+   * This is what lets a per-epoch schedule replace the per-slot VRF batch without ever diverging
+   * from the live verdict (#75/#104). Swept across many slots, both f&lt;1 (sparse leadership) and
+   * f=1 (every slot leads), and σ=0 (never leads).
+   */
+  @Test
+  void leadsSlotIsExactlyTheForgeSlotLeadershipDecision() {
+    byte[] nonce = bytes(11, 32);
+    SodiumVrf.KeyPair vrf = SodiumVrf.keypairFromSeed(bytes(12, SodiumVrf.SEED_SIZE));
+    byte[] sk = vrf.secretKey();
+    Ratio f = Ratio.of(1, 20); // realistic active-slot coefficient (sparse leadership)
+    Ratio sigma = Ratio.of(1, 3); // moderate stake ⇒ a mix of led and non-led slots
+    int led = 0;
+    for (long slot = 0; slot < 400; slot++) {
+      boolean viaLeadsSlot = BlockForge.leadsSlot(slot, nonce, sk, sigma, f);
+      // The raw two-call decision forgeSlot performs, recomputed independently.
+      boolean viaForgePath = BlockForge.isLeader(BlockForge.evaluateVrf(slot, nonce, sk), sigma, f);
+      assertEquals(
+          viaForgePath,
+          viaLeadsSlot,
+          "leadsSlot must equal the raw isLeader(evaluateVrf(...)) decision at slot " + slot);
+      if (viaLeadsSlot) {
+        led++;
+      }
+      // σ=0 never leads; f=1 (positive stake) always leads — the boundary cases.
+      assertTrue(!BlockForge.leadsSlot(slot, nonce, sk, Ratio.ZERO, f), "σ=0 never leads");
+      assertTrue(BlockForge.leadsSlot(slot, nonce, sk, sigma, Ratio.ONE), "f=1 always leads");
+    }
+    assertTrue(led > 0 && led < 400, "the sweep must exercise BOTH led and non-led slots");
+  }
 }
