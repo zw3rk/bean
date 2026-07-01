@@ -30,6 +30,7 @@ import com.zw3rk.bean.index.ingest.ImmutableDbBackfill;
 import com.zw3rk.bean.index.ingest.MultiEraBlockDecoder;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.storage.ImmutableDb;
+import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import com.zw3rk.bean.storage.LsmSortedStore;
 import com.zw3rk.bean.storage.MergePolicy;
 import com.zw3rk.bean.storage.SortedRun;
@@ -65,7 +66,9 @@ public final class CntDexExportMain {
     Optional<Dex> dexFilter = dexFilter(opts);
     boolean sundaeContextTrades = opts.containsKey("--experimental-sundae-v3-context-trades");
     boolean sundaeFastBackfill = opts.containsKey("--sundae-v3-fast-backfill");
-    validateMode(network, cntOnly, dexOnly, dexFilter, sundaeContextTrades, sundaeFastBackfill);
+    BlockRange blockRange = blockRange(opts);
+    validateMode(
+        network, cntOnly, dexOnly, dexFilter, sundaeContextTrades, sundaeFastBackfill, blockRange);
 
     Path immutableDb = optionalPath(opts.get("--immutabledb"));
     if (!cntOnly && immutableDb == null) {
@@ -74,6 +77,12 @@ public final class CntDexExportMain {
     Path cip26Dir = optionalPath(opts.get("--cip26-dir"));
     Cip26Registry cip26 = dexOnly ? new Cip26Registry() : cip26(cip26Dir);
     Path offHeapIndex = optionalPath(opts.get("--off-heap-index"));
+    if (dexOnly
+        && dexFilter.filter(Dex.WINGRIDERS_V2::equals).isPresent()
+        && offHeapIndex == null) {
+      throw new IllegalArgumentException(
+          "--dex=WINGRIDERS_V2 requires --off-heap-index=<dir> to resolve datum-hash pool outputs");
+    }
     List<DexTransactionContextTradeDecoder> contextTradeDecoders =
         sundaeContextTrades
             ? DexTransactionContextTradeDecoders.sundaeSwapV3()
@@ -134,13 +143,14 @@ public final class CntDexExportMain {
         } else {
           try (ImmutableDb db = new ImmutableDb(immutableDb);
               OffHeapIndex contextOffHeap =
-                  sundaeContextTrades && offHeapIndex != null
+                  (offHeapIndex != null && (sundaeContextTrades || needsPoolDatumIndex(dexFilter)))
                       ? OffHeapIndex.openExisting(offHeapIndex)
                       : null) {
             boolean hasContextDecoders =
                 !contextTradeDecoders.isEmpty() || !contextOrderBookFillDecoders.isEmpty();
             InMemoryIndex replayMemoryIndex =
-                offHeapIndex == null && (!dexOnly || hasContextDecoders)
+                offHeapIndex == null
+                        && (!dexOnly || hasContextDecoders || needsPoolDatumIndex(dexFilter))
                     ? new InMemoryIndex()
                     : null;
             memoryIndex = replayMemoryIndex;
@@ -152,7 +162,7 @@ public final class CntDexExportMain {
                     contextTradeDecoders,
                     contextOrderBookFillDecoders);
             applied =
-                ImmutableDbBackfill.run(
+                runDexBackfill(
                     db,
                     block -> {
                       if (replayMemoryIndex != null) {
@@ -160,8 +170,7 @@ public final class CntDexExportMain {
                       }
                       writeDexRows(network, dex, block, sink, dexFilter);
                     },
-                    MultiEraBlockDecoder.allEras(),
-                    null);
+                    blockRange);
           }
         }
       } else if (offHeapIndex == null) {
@@ -329,13 +338,18 @@ public final class CntDexExportMain {
     return dexFilter.isEmpty() || dexFilter.get() == dex;
   }
 
+  private static boolean needsPoolDatumIndex(Optional<Dex> dexFilter) {
+    return dexFilter.filter(Dex.WINGRIDERS_V2::equals).isPresent();
+  }
+
   private static void validateMode(
       String network,
       boolean cntOnly,
       boolean dexOnly,
       Optional<Dex> dexFilter,
       boolean sundaeContextTrades,
-      boolean sundaeFastBackfill) {
+      boolean sundaeFastBackfill,
+      BlockRange blockRange) {
     if (cntOnly && dexOnly) {
       throw new IllegalArgumentException("--cnt-only and --dex-only are mutually exclusive");
     }
@@ -353,6 +367,13 @@ public final class CntDexExportMain {
     if (sundaeFastBackfill && (!dexOnly || dexFilter.filter(Dex.SUNDAESWAP_V3::equals).isEmpty())) {
       throw new IllegalArgumentException(
           "--sundae-v3-fast-backfill requires --dex-only --dex=SUNDAESWAP_V3");
+    }
+    if (!blockRange.isEmpty() && cntOnly) {
+      throw new IllegalArgumentException("--from-block-no/--to-block-no require DEX backfill");
+    }
+    if (!blockRange.isEmpty() && sundaeFastBackfill) {
+      throw new IllegalArgumentException(
+          "--from-block-no/--to-block-no are not supported with --sundae-v3-fast-backfill");
     }
   }
 
@@ -387,6 +408,79 @@ public final class CntDexExportMain {
       String expected = Arrays.stream(Dex.values()).map(Dex::name).toList().toString();
       throw new IllegalArgumentException(
           "unknown --dex=" + value + "; expected one of " + expected);
+    }
+  }
+
+  private static long runDexBackfill(
+      ImmutableDb db, java.util.function.Consumer<IngestBlock> sink, BlockRange blockRange) {
+    if (blockRange.isEmpty()) {
+      return ImmutableDbBackfill.run(db, sink, MultiEraBlockDecoder.allEras(), null);
+    }
+    Optional<StoredBlock> tip = db.tip();
+    if (tip.isEmpty()) {
+      return 0;
+    }
+    long tipNo = tip.get().blockNo();
+    long firstNo = tipNo - db.size() + 1;
+    long from = blockRange.from().orElse(firstNo);
+    long to = blockRange.to().orElse(tipNo);
+    if (from < firstNo || to > tipNo) {
+      throw new IllegalArgumentException(
+          "block range "
+              + from
+              + ".."
+              + to
+              + " is outside immutable DB range "
+              + firstNo
+              + ".."
+              + tipNo);
+    }
+    long applied = 0;
+    ImmutableDbBackfill.BlockDecoder decoder = MultiEraBlockDecoder.allEras();
+    for (long n = from; n <= to; n++) {
+      Optional<StoredBlock> sb = db.atNumber(n);
+      if (sb.isEmpty()) {
+        continue;
+      }
+      Optional<IngestBlock> block = decoder.decode(sb.get());
+      if (block.isPresent()) {
+        sink.accept(block.get());
+        applied++;
+      }
+    }
+    return applied;
+  }
+
+  private record BlockRange(OptionalLong from, OptionalLong to) {
+    private boolean isEmpty() {
+      return from.isEmpty() && to.isEmpty();
+    }
+  }
+
+  private static BlockRange blockRange(Map<String, String> opts) {
+    OptionalLong from = optionalLong(opts, "--from-block-no");
+    OptionalLong to = optionalLong(opts, "--to-block-no");
+    if (from.isPresent() && from.getAsLong() < 0) {
+      throw new IllegalArgumentException("--from-block-no must be non-negative");
+    }
+    if (to.isPresent() && to.getAsLong() < 0) {
+      throw new IllegalArgumentException("--to-block-no must be non-negative");
+    }
+    if (from.isPresent() && to.isPresent() && from.getAsLong() > to.getAsLong()) {
+      throw new IllegalArgumentException("--from-block-no must be <= --to-block-no");
+    }
+    return new BlockRange(from, to);
+  }
+
+  private static OptionalLong optionalLong(Map<String, String> opts, String key) {
+    String raw = opts.get(key);
+    if (raw == null || raw.isBlank()) {
+      return OptionalLong.empty();
+    }
+    try {
+      return OptionalLong.of(Long.parseLong(raw));
+    } catch (NumberFormatException e) {
+      throw new IllegalArgumentException(key + " must be an integer", e);
     }
   }
 

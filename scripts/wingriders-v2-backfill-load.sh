@@ -19,6 +19,7 @@ Options:
   --raw-out-dir=<dir>          Raw export dir when this script runs cntDexExport
   --filtered-dir=<dir>         Filtered WingRiders-only output dir (default: <export-dir>-wingriders-v2)
   --immutabledb=<dir>          ImmutableDB path for running cntDexExport when --export-dir is absent
+  --off-heap-index=<dir>       Off-heap index path for datum-hash pool outputs when running export
   --run-id=<id>                SQL-safe run id (default: UTC timestamp)
   --filter-only                Stop after writing and validating the filtered files
   --apply-schema               Apply config/sentry-clickhouse/schema.sql before staging
@@ -31,6 +32,7 @@ Options:
 
 Environment:
   BEAN_INDEX_BIN               Optional installed bean-index launcher. When unset, uses Gradle.
+  OFF_HEAP_INDEX               Optional default for --off-heap-index.
   CLICKHOUSE_CLIENT_BIN        Optional clickhouse-client path (default: clickhouse-client).
   CLICKHOUSE_HTTP_URL          Optional ClickHouse HTTP endpoint. When set, curl is used instead of
                                clickhouse-client and clickhouse-client args after -- are rejected.
@@ -38,7 +40,8 @@ Environment:
   CURL_BIN                     Optional curl path for CLICKHOUSE_HTTP_URL mode (default: curl).
   PUBLIC_ROUTE_EVIDENCE_FILE   Optional default for --public-route-evidence.
 
-When this script runs cntDexExport, it uses --dex-only --dex=WINGRIDERS_V2. The filtered export must
+When this script runs cntDexExport, it uses --dex-only --dex=WINGRIDERS_V2 and requires
+--off-heap-index because live WingRiders pool outputs carry datum hashes. The filtered export must
 contain at least one pool-state row and one swap row. Public coverage is only marked ready when the
 guarded ClickHouse load succeeds, Worker/static deployment evidence exists, and
 --public-route-evidence proves WINGRIDERS_V2 in public_row_dexes plus filtered WingRiders route rows,
@@ -57,6 +60,7 @@ EXPORT_DIR="${EXPORT_DIR:-}"
 RAW_OUT_DIR="${RAW_OUT_DIR:-}"
 FILTERED_DIR="${FILTERED_DIR:-}"
 IMMUTABLEDB="${IMMUTABLEDB:-}"
+OFF_HEAP_INDEX="${OFF_HEAP_INDEX:-}"
 PUBLIC_ROUTE_EVIDENCE_FILE="${PUBLIC_ROUTE_EVIDENCE_FILE:-}"
 FILTER_ONLY=0
 APPLY_SCHEMA=0
@@ -71,6 +75,7 @@ while [ "$#" -gt 0 ]; do
     --raw-out-dir=*) RAW_OUT_DIR="${1#--raw-out-dir=}" ;;
     --filtered-dir=*) FILTERED_DIR="${1#--filtered-dir=}" ;;
     --immutabledb=*) IMMUTABLEDB="${1#--immutabledb=}" ;;
+    --off-heap-index=*) OFF_HEAP_INDEX="${1#--off-heap-index=}" ;;
     --run-id=*) RUN_ID="${1#--run-id=}" ;;
     --filter-only) FILTER_ONLY=1 ;;
     --apply-schema) APPLY_SCHEMA=1 ;;
@@ -128,6 +133,7 @@ dex=$DEX
 export_dir=$EXPORT_DIR
 filtered_dir=$FILTERED_DIR
 immutabledb=$IMMUTABLEDB
+off_heap_index=$OFF_HEAP_INDEX
 filter_only=$FILTER_ONLY
 apply_schema=$APPLY_SCHEMA
 public_route_evidence_file=$PUBLIC_ROUTE_EVIDENCE_FILE
@@ -154,12 +160,15 @@ run_export_if_needed() {
   fi
   [ -n "$IMMUTABLEDB" ] || fail "missing --immutabledb for raw export"
   [ -d "$IMMUTABLEDB" ] || fail "missing ImmutableDB dir: $IMMUTABLEDB"
+  [ -n "$OFF_HEAP_INDEX" ] || fail "missing --off-heap-index for WingRiders datum-hash export"
+  [ -d "$OFF_HEAP_INDEX" ] || fail "missing off-heap index dir: $OFF_HEAP_INDEX"
 
   export_args=(
     "--network=$NETWORK"
     "--dex-only"
     "--dex=$DEX"
     "--immutabledb=$IMMUTABLEDB"
+    "--off-heap-index=$OFF_HEAP_INDEX"
     "--out-dir=$EXPORT_DIR"
   )
 
@@ -374,15 +383,22 @@ SELECT s.network, s.dex, s.pool_id, s.asset_a, s.reserve_a, s.asset_b, s.reserve
        s.bid_fee_numerator, s.bid_fee_denominator, s.ask_fee_numerator, s.ask_fee_denominator,
        s.slot_no, s.block_no, s.tx_id
 FROM ${pool_stage} AS s
+INNER JOIN
+(
+  SELECT network, dex, pool_id, max(slot_no) AS slot_no
+  FROM ${pool_stage}
+  GROUP BY network, dex, pool_id
+) AS latest
+ON s.network = latest.network AND s.dex = latest.dex AND s.pool_id = latest.pool_id
+   AND s.slot_no = latest.slot_no
 LEFT JOIN
 (
-  SELECT network, dex, pool_id, slot_no, tx_id
-  FROM sentry.dex_pool_state
+  SELECT network, dex, pool_id, slot_no
+  FROM sentry.dex_pool_state FINAL
   WHERE network = '${NETWORK}' AND dex = '${DEX}'
 ) AS c
 ON s.network = c.network AND s.dex = c.dex AND s.pool_id = c.pool_id
-   AND s.slot_no = c.slot_no AND s.tx_id = c.tx_id
-WHERE c.tx_id = '' OR c.tx_id IS NULL
+WHERE c.pool_id = '' OR c.pool_id IS NULL OR c.slot_no < s.slot_no
 "
 
   ch_query "
@@ -409,11 +425,21 @@ WHERE c.tx_id = '' OR c.tx_id IS NULL
     ch_query "
 SELECT
   (SELECT count()
-   FROM ${pool_stage} AS s
-   LEFT JOIN sentry.dex_pool_state AS c
-   ON s.network = c.network AND s.dex = c.dex AND s.pool_id = c.pool_id
-      AND s.slot_no = c.slot_no AND s.tx_id = c.tx_id
-   WHERE c.tx_id = '' OR c.tx_id IS NULL),
+   FROM
+   (
+     SELECT s.network, s.dex, s.pool_id, max(s.slot_no) AS slot_no
+     FROM ${pool_stage} AS s
+     GROUP BY s.network, s.dex, s.pool_id
+   ) AS latest
+   LEFT JOIN
+   (
+     SELECT network, dex, pool_id, slot_no
+     FROM sentry.dex_pool_state FINAL
+     WHERE network = '${NETWORK}' AND dex = '${DEX}'
+   ) AS c
+   ON latest.network = c.network AND latest.dex = c.dex AND latest.pool_id = c.pool_id
+      AND latest.slot_no = c.slot_no
+   WHERE c.pool_id = ''),
   (SELECT count()
    FROM ${swap_stage} AS s
    LEFT JOIN sentry.dex_swap AS c
@@ -423,12 +449,10 @@ SELECT
   (SELECT count()
    FROM
    (
-     SELECT s.network, s.dex, s.pool_id, s.slot_no, s.tx_id
-     FROM ${pool_stage} AS s
-     INNER JOIN sentry.dex_pool_state AS c
-     ON s.network = c.network AND s.dex = c.dex AND s.pool_id = c.pool_id
-        AND s.slot_no = c.slot_no AND s.tx_id = c.tx_id
-     GROUP BY s.network, s.dex, s.pool_id, s.slot_no, s.tx_id
+     SELECT network, dex, pool_id
+     FROM sentry.dex_pool_state FINAL
+     WHERE network = '${NETWORK}' AND dex = '${DEX}'
+     GROUP BY network, dex, pool_id
      HAVING count() > 1
    )),
   (SELECT count()
@@ -446,11 +470,11 @@ FORMAT TSV"
   )
 
   [ "$target_missing_pools" = "0" ] \
-    || fail "canonical dex_pool_state missing staged WingRiders keys: $target_missing_pools"
+    || fail "canonical dex_pool_state FINAL missing latest staged WingRiders pools: $target_missing_pools"
   [ "$target_missing_swaps" = "0" ] \
     || fail "canonical dex_swap missing staged WingRiders keys: $target_missing_swaps"
   [ "$target_duplicate_pools" = "0" ] \
-    || fail "canonical dex_pool_state has duplicate staged WingRiders keys: $target_duplicate_pools"
+    || fail "canonical dex_pool_state FINAL has duplicate WingRiders pools: $target_duplicate_pools"
   [ "$target_duplicate_swaps" = "0" ] \
     || fail "canonical dex_swap has duplicate staged WingRiders keys: $target_duplicate_swaps"
 
@@ -614,6 +638,7 @@ ch_insert_json_each_row() {
   fi
 }
 
+command -v jq >/dev/null 2>&1 || fail "missing jq"
 run_export_if_needed
 filter_export
 

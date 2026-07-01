@@ -250,6 +250,25 @@ final class CntDexExportMainTest {
   }
 
   @Test
+  void wingRidersDexOnlyRequiresOffHeapIndexForDatumHashPools(@TempDir Path dir) {
+    IllegalArgumentException ex =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                CntDexExportMain.main(
+                    new String[] {
+                      "--network=mainnet",
+                      "--dex-only",
+                      "--dex=WINGRIDERS_V2",
+                      "--immutabledb=" + dir.resolve("immutable"),
+                      "--out-dir=" + dir.resolve("out")
+                    }));
+    assertTrue(ex.getMessage().contains("--dex=WINGRIDERS_V2 requires --off-heap-index"), ex.getMessage());
+    assertFalse(
+        ex.getMessage().contains("--experimental-sundae-v3-context-trades"), ex.getMessage());
+  }
+
+  @Test
   void dexOnlyRejectsUnwiredEnumFilters(@TempDir Path dir) {
     IllegalArgumentException ex =
         assertThrows(
@@ -283,7 +302,8 @@ final class CntDexExportMainTest {
                       "--out-dir=" + dir.resolve("out")
                     }));
     assertTrue(
-        ex.getMessage().contains("--dex=MINSWAP_V1 is not wired for cntDexExport on network preview"),
+        ex.getMessage()
+            .contains("--dex=MINSWAP_V1 is not wired for cntDexExport on network preview"),
         ex.getMessage());
   }
 
@@ -343,6 +363,59 @@ final class CntDexExportMainTest {
                       "--out-dir=" + dir.resolve("out")
                     }));
     assertTrue(ex.getMessage().contains("unknown --dex=NOT_A_DEX"), ex.getMessage());
+  }
+
+  @Test
+  void blockRangeRequiresDexBackfill(@TempDir Path dir) {
+    IllegalArgumentException ex =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                CntDexExportMain.main(
+                    args(
+                        dir.resolve("index"),
+                        dir.resolve("out"),
+                        dir.resolve("work"),
+                        "--from-block-no=10",
+                        "--to-block-no=20")));
+    assertTrue(ex.getMessage().contains("require DEX backfill"), ex.getMessage());
+  }
+
+  @Test
+  void blockRangeRejectsInvertedBounds(@TempDir Path dir) {
+    IllegalArgumentException ex =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                CntDexExportMain.main(
+                    new String[] {
+                      "--network=mainnet",
+                      "--dex-only",
+                      "--dex=MINSWAP_V1",
+                      "--immutabledb=" + dir.resolve("immutable"),
+                      "--out-dir=" + dir.resolve("out"),
+                      "--from-block-no=20",
+                      "--to-block-no=10"
+                    }));
+    assertTrue(ex.getMessage().contains("must be <= --to-block-no"), ex.getMessage());
+  }
+
+  @Test
+  void blockRangeRejectsNonNumericBounds(@TempDir Path dir) {
+    IllegalArgumentException ex =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                CntDexExportMain.main(
+                    new String[] {
+                      "--network=mainnet",
+                      "--dex-only",
+                      "--dex=MINSWAP_V1",
+                      "--immutabledb=" + dir.resolve("immutable"),
+                      "--out-dir=" + dir.resolve("out"),
+                      "--from-block-no=not-a-number"
+                    }));
+    assertTrue(ex.getMessage().contains("--from-block-no must be an integer"), ex.getMessage());
   }
 
   @Test

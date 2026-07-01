@@ -136,6 +136,7 @@ JSON
 EOF
 chmod +x "$fake_bin"
 mkdir -p "$TMP/immutable"
+mkdir -p "$TMP/offheap-index"
 fake_raw="$TMP/raw-dex-only"
 fake_filtered="$TMP/filtered-dex-only"
 FAKE_ARGS_FILE="$TMP/fake.args" BEAN_INDEX_BIN="$fake_bin" "$ROOT/scripts/wingriders-v2-backfill-load.sh" \
@@ -143,13 +144,29 @@ FAKE_ARGS_FILE="$TMP/fake.args" BEAN_INDEX_BIN="$fake_bin" "$ROOT/scripts/wingri
   --raw-out-dir="$fake_raw" \
   --filtered-dir="$fake_filtered" \
   --immutabledb="$TMP/immutable" \
+  --off-heap-index="$TMP/offheap-index" \
   --run-id=test_dex_only \
   --filter-only >"$TMP/fake-filter.out"
 grep -Fx -- '--dex-only' "$TMP/fake.args" >/dev/null
 grep -Fx -- '--dex=WINGRIDERS_V2' "$TMP/fake.args" >/dev/null
+grep -Fx -- "--off-heap-index=$TMP/offheap-index" "$TMP/fake.args" >/dev/null
 grep -F 'OK filtered WingRiders rows: pools=1 swaps=1' "$TMP/fake-filter.out" >/dev/null
 grep -F 'raw_pool_other_dex_rows=0' "$fake_filtered/wingriders-v2-backfill.properties" >/dev/null
 grep -F 'raw_swap_other_dex_rows=0' "$fake_filtered/wingriders-v2-backfill.properties" >/dev/null
+
+if FAKE_ARGS_FILE="$TMP/missing-offheap.args" BEAN_INDEX_BIN="$fake_bin" \
+  "$ROOT/scripts/wingriders-v2-backfill-load.sh" \
+  --network=mainnet \
+  --raw-out-dir="$TMP/raw-missing-offheap" \
+  --filtered-dir="$TMP/filtered-missing-offheap" \
+  --immutabledb="$TMP/immutable" \
+  --run-id=test_missing_offheap \
+  --filter-only >"$TMP/missing-offheap.out" 2>"$TMP/missing-offheap.err"; then
+  echo "expected WingRiders export without off-heap index to fail" >&2
+  exit 1
+fi
+grep -F 'missing --off-heap-index for WingRiders datum-hash export' \
+  "$TMP/missing-offheap.err" >/dev/null
 
 fake_curl_dir="$TMP/fake-curl"
 mkdir -p "$fake_curl_dir"
@@ -190,7 +207,8 @@ else
   printf '%s' "$data_arg" >"$body"
 fi
 if grep -Fq "SELECT" "$body" \
-  && grep -Fq "LEFT JOIN sentry.dex_pool_state AS c" "$body"; then
+  && grep -Fq "FORMAT TSV" "$body" \
+  && grep -Fq "FROM sentry.dex_pool_state FINAL" "$body"; then
   case "${FAKE_CURL_RECONCILE:-ok}" in
     missing_swap) printf '0\t1\t0\t0\n' ;;
     duplicate_pool) printf '0\t0\t1\t0\n' ;;
@@ -224,7 +242,7 @@ grep -R -F 'CREATE TABLE sentry.dex_pool_state_wingriders_v2_test_http' "$fake_c
 grep -R -F 'INSERT INTO sentry.dex_pool_state' "$fake_curl_dir"/body-* >/dev/null
 grep -R -F 'INSERT INTO sentry.dex_swap' "$fake_curl_dir"/body-* >/dev/null
 grep -R -F "WHERE c.tx_id = '' OR c.tx_id IS NULL" "$fake_curl_dir"/body-* >/dev/null
-grep -R -F 'LEFT JOIN sentry.dex_pool_state AS c' "$fake_curl_dir"/body-* >/dev/null
+grep -R -F 'FROM sentry.dex_pool_state FINAL' "$fake_curl_dir"/body-* >/dev/null
 grep -R -F 'INNER JOIN sentry.dex_swap AS c' "$fake_curl_dir"/body-* >/dev/null
 grep -F 'public_coverage_ready=false' "$http_filtered/wingriders-v2-backfill.properties" >/dev/null
 grep -F 'public_coverage_blocker=missing_public_route_evidence' \
@@ -322,7 +340,7 @@ if FAKE_CURL_DIR="$fake_curl_dir" \
   echo "expected duplicate canonical WingRiders pool key to fail" >&2
   exit 1
 fi
-grep -F 'canonical dex_pool_state has duplicate staged WingRiders keys: 1' \
+grep -F 'canonical dex_pool_state FINAL has duplicate WingRiders pools: 1' \
   "$TMP/http-duplicate-pool.err" >/dev/null
 
 raw_no_wing="$TMP/raw-no-wing"
