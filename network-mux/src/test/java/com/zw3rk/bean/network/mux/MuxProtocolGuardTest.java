@@ -16,8 +16,11 @@
  */
 package com.zw3rk.bean.network.mux;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import com.zw3rk.bean.cbor.CborWriter;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -69,6 +72,14 @@ final class MuxProtocolGuardTest {
     return new Mux(new OneFrameBearer(header), 0, Mux.N2N_PROTOCOLS);
   }
 
+  private static Mux n2nMuxServing(int protocolId, byte[] payload) {
+    byte[] header = new SduHeader(0, protocolId, false, payload.length).encode();
+    byte[] frame = new byte[header.length + payload.length];
+    System.arraycopy(header, 0, frame, 0, header.length);
+    System.arraycopy(payload, 0, frame, header.length, payload.length);
+    return new Mux(new OneFrameBearer(frame), 0, Mux.N2N_PROTOCOLS);
+  }
+
   @Test
   @Timeout(10)
   void n2cProtocolOnAnN2nBearerIsRejected() {
@@ -93,9 +104,42 @@ final class MuxProtocolGuardTest {
   @Test
   @Timeout(10)
   void unassignedProtocolStillRejected() {
-    // The existing MUX-1 guard: an unassigned id (> 10) on any bearer is rejected.
+    // The existing MUX-1 guard: an unassigned id outside 0..10 and 16..19 is rejected.
     byte[] header = new SduHeader(0, 99, false, 4).encode();
-    Mux mux = new Mux(new OneFrameBearer(header)); // null allow-set: the ≤10 known check applies
+    Mux mux = new Mux(new OneFrameBearer(header)); // null allow-set: known + Leios range applies
+    MuxChannel ch = mux.channel(MiniProtocolId.CHAIN_SYNC);
+    mux.start();
+    assertThrows(MuxException.class, () -> ch.receive(r -> r.readUInt()));
+  }
+
+  @Test
+  @Timeout(10)
+  void provisionalLeiosProtocolsAreAcceptedOnN2nBearer() {
+    for (MiniProtocolId protocol :
+        List.of(
+            MiniProtocolId.LEIOS_ANNOUNCE,
+            MiniProtocolId.LEIOS_BLOCK_NOTIFY,
+            MiniProtocolId.LEIOS_FETCH,
+            MiniProtocolId.LEIOS_VOTES)) {
+      Mux mux =
+          n2nMuxServing(
+              protocol.number(), new CborWriter().writeUInt(protocol.number()).toByteArray());
+      try {
+        MuxChannel ch = mux.responderChannel(protocol);
+        mux.start();
+        long received = ch.receive(r -> r.readUInt());
+        assertEquals(protocol.number(), received, protocol.name());
+      } finally {
+        mux.close();
+      }
+    }
+  }
+
+  @Test
+  @Timeout(10)
+  void gapBeforeLeiosRangeStillRejected() {
+    byte[] header = new SduHeader(0, 15, false, 4).encode();
+    Mux mux = new Mux(new OneFrameBearer(header));
     MuxChannel ch = mux.channel(MiniProtocolId.CHAIN_SYNC);
     mux.start();
     assertThrows(MuxException.class, () -> ch.receive(r -> r.readUInt()));

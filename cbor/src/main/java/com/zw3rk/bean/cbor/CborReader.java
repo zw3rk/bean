@@ -62,6 +62,19 @@ public final class CborReader {
     return pos;
   }
 
+  /**
+   * Copy the original encoded bytes in {@code [start, end)}. Callers use this after decoding a data
+   * item when hashes must be computed over the exact inbound representation rather than a canonical
+   * re-encoding.
+   */
+  public byte[] copyBytes(long start, long end) {
+    if (start < 0 || end < start || end > limit) {
+      throw new CborException("invalid CBOR byte slice [" + start + ", " + end + ")");
+    }
+    int len = Math.toIntExact(end - start);
+    return src.asSlice(start, len).toArray(ValueLayout.JAVA_BYTE);
+  }
+
   /** Whether any bytes remain to be read. */
   public boolean hasRemaining() {
     return pos < limit;

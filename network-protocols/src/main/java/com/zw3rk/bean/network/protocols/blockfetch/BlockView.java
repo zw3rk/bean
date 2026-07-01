@@ -48,8 +48,18 @@ public record BlockView(
   /** Conway's arm in the cardanoBlock union (block-fetch/block.cddl); from the era registry. */
   public static final int CONWAY_BLOCK = Era.CONWAY.blockArm();
 
+  public static final int DIJKSTRA_BLOCK = Era.DIJKSTRA.blockArm();
+
   public boolean isConway() {
     return eraIndex == CONWAY_BLOCK;
+  }
+
+  public boolean isDijkstra() {
+    return eraIndex == DIJKSTRA_BLOCK;
+  }
+
+  public boolean isPraosRankingBlock() {
+    return isConway() || isDijkstra();
   }
 
   /** The era of this block, if it is one the registry recognises (Conway, Dijkstra, …). */
@@ -82,10 +92,9 @@ public record BlockView(
     }
     r.readArrayHeader(); // cardanoBlock = [eraIdx, eraBlock]
     int era = (int) r.readUInt();
-    if (Era.forBlockArm(era).filter(Era::codecsImplemented).isEmpty()) {
-      // A recognised-but-not-yet-decodable era (e.g. Dijkstra, arm 8 — codecs pending the CDDL
-      // freeze) or an unknown one: header is null, empty headerCbor, no body segments — a follower
-      // can identify and skip this era. Conway is currently the only era we fully parse.
+    if (era != CONWAY_BLOCK && era != DIJKSTRA_BLOCK) {
+      // A recognised-but-not-yet-decodable non-Praos-ranking era or an unknown one: header is null,
+      // empty headerCbor, no body segments — a follower can identify and skip this era.
       return new BlockView(era, null, new byte[0], List.of(), blockBytes);
     }
     long elements = r.readArrayHeader(); // conway.block = [header, ...4 body segments]
@@ -94,8 +103,9 @@ public record BlockView(
     for (long i = 1; i < elements; i++) {
       segments.add(r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
     }
+    Era blockEra = Era.forBlockArm(era).orElseThrow();
     return new BlockView(
-        era, BlockHeader.decodeConway(headerCbor), headerCbor, segments, blockBytes);
+        era, BlockHeader.decodePraos(blockEra, headerCbor), headerCbor, segments, blockBytes);
   }
 
   /**
@@ -103,7 +113,7 @@ public record BlockView(
    * the relay uses to name this block.
    */
   public byte[] headerHash() {
-    requireConway(); // a non-Conway view has empty headerCbor — refuse to hash nothing
+    requireParsedPraos();
     return Blake2b.hash256(headerCbor);
   }
 
@@ -113,7 +123,7 @@ public record BlockView(
    * invalid_transactions), in order. Must equal the header's declared body hash.
    */
   public byte[] computedBodyHash() {
-    requireConway(); // a non-Conway view has no body segments — refuse to fabricate a body hash
+    requireParsedPraos();
     byte[] concat = new byte[bodySegments.size() * 32];
     int offset = 0;
     for (byte[] segment : bodySegments) {
@@ -122,5 +132,16 @@ public record BlockView(
       offset += 32;
     }
     return Blake2b.hash256(concat);
+  }
+
+  private void requireParsedPraos() {
+    if (!isPraosRankingBlock() || header == null || headerCbor.length == 0) {
+      throw new IllegalStateException(
+          "expected a parsed Praos ranking block but got "
+              + era().map(Era::displayName).orElse("an unknown era")
+              + " (cardanoBlock arm "
+              + eraIndex
+              + ")");
+    }
   }
 }

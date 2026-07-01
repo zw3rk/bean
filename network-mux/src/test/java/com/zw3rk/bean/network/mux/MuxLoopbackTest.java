@@ -28,6 +28,7 @@ import java.io.PipedOutputStream;
 import java.lang.foreign.ValueLayout;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -122,48 +123,93 @@ final class MuxLoopbackTest {
     MuxChannel outSync = muxA.channel(MiniProtocolId.CHAIN_SYNC);
     MuxChannel outFetch = muxA.channel(MiniProtocolId.BLOCK_FETCH);
     MuxChannel outTxSub = muxA.channel(MiniProtocolId.TX_SUBMISSION2);
+    MuxChannel inSync = muxB.responderChannel(MiniProtocolId.CHAIN_SYNC);
+    MuxChannel inFetch = muxB.responderChannel(MiniProtocolId.BLOCK_FETCH);
+    MuxChannel inTxSub = muxB.responderChannel(MiniProtocolId.TX_SUBMISSION2);
 
     CountDownLatch ready = new CountDownLatch(3);
     CountDownLatch start = new CountDownLatch(1);
     var executor = Executors.newVirtualThreadPerTaskExecutor();
 
-    executor.submit(() -> {
-      ready.countDown();
-      try { start.await(); } catch (InterruptedException e) { return; }
-      for (int i = 0; i < count; i++)
-        outSync.send(new CborWriter().writeUInt(1000 + i).toByteArray());
-    });
-    executor.submit(() -> {
-      ready.countDown();
-      try { start.await(); } catch (InterruptedException e) { return; }
-      for (int i = 0; i < count; i++)
-        outFetch.send(new CborWriter().writeUInt(2000 + i).toByteArray());
-    });
-    executor.submit(() -> {
-      ready.countDown();
-      try { start.await(); } catch (InterruptedException e) { return; }
-      for (int i = 0; i < count; i++)
-        outTxSub.send(new CborWriter().writeUInt(3000 + i).toByteArray());
-    });
+    try {
+      Future<?> syncReader =
+          executor.submit(
+              () -> {
+                for (int i = 0; i < count; i++) {
+                  assertEquals(
+                      1000L + i,
+                      inSync.receive(CborReader::readUInt),
+                      "ChainSync message " + i + " mangled");
+                }
+              });
+      Future<?> fetchReader =
+          executor.submit(
+              () -> {
+                for (int i = 0; i < count; i++) {
+                  assertEquals(
+                      2000L + i,
+                      inFetch.receive(CborReader::readUInt),
+                      "BlockFetch message " + i + " mangled");
+                }
+              });
+      Future<?> txReader =
+          executor.submit(
+              () -> {
+                for (int i = 0; i < count; i++) {
+                  assertEquals(
+                      3000L + i,
+                      inTxSub.receive(CborReader::readUInt),
+                      "TxSubmission2 message " + i + " mangled");
+                }
+              });
 
-    ready.await();
-    start.countDown();
-    executor.shutdown();
-    executor.awaitTermination(15, TimeUnit.SECONDS);
+      Future<?> syncWriter =
+          executor.submit(
+              () -> {
+                ready.countDown();
+                await(start);
+                for (int i = 0; i < count; i++) {
+                  outSync.send(new CborWriter().writeUInt(1000 + i).toByteArray());
+                }
+              });
+      Future<?> fetchWriter =
+          executor.submit(
+              () -> {
+                ready.countDown();
+                await(start);
+                for (int i = 0; i < count; i++) {
+                  outFetch.send(new CborWriter().writeUInt(2000 + i).toByteArray());
+                }
+              });
+      Future<?> txWriter =
+          executor.submit(
+              () -> {
+                ready.countDown();
+                await(start);
+                for (int i = 0; i < count; i++) {
+                  outTxSub.send(new CborWriter().writeUInt(3000 + i).toByteArray());
+                }
+              });
 
-    // Receive messages per-channel and verify they arrived intact, in order,
-    // with no cross-protocol contamination.
-    MuxChannel inSync = muxB.responderChannel(MiniProtocolId.CHAIN_SYNC);
-    MuxChannel inFetch = muxB.responderChannel(MiniProtocolId.BLOCK_FETCH);
-    MuxChannel inTxSub = muxB.responderChannel(MiniProtocolId.TX_SUBMISSION2);
+      ready.await();
+      start.countDown();
+      syncWriter.get(15, TimeUnit.SECONDS);
+      fetchWriter.get(15, TimeUnit.SECONDS);
+      txWriter.get(15, TimeUnit.SECONDS);
+      syncReader.get(15, TimeUnit.SECONDS);
+      fetchReader.get(15, TimeUnit.SECONDS);
+      txReader.get(15, TimeUnit.SECONDS);
+    } finally {
+      executor.shutdownNow();
+    }
+  }
 
-    for (int i = 0; i < count; i++) {
-      assertEquals(1000L + i, inSync.receive(CborReader::readUInt),
-          "ChainSync message " + i + " mangled");
-      assertEquals(2000L + i, inFetch.receive(CborReader::readUInt),
-          "BlockFetch message " + i + " mangled");
-      assertEquals(3000L + i, inTxSub.receive(CborReader::readUInt),
-          "TxSubmission2 message " + i + " mangled");
+  private static void await(CountDownLatch latch) {
+    try {
+      latch.await();
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new AssertionError(e);
     }
   }
 }

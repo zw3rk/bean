@@ -33,6 +33,14 @@ public enum MiniProtocolId {
   // 9 = LocalTxMonitor (Node-to-Client)
   PEER_SHARING(10),
 
+  // Ouroboros Leios (CIP-0164) N2N mini-protocols.
+  // PIN-AT-BUILD: upstream has not assigned final numbers yet. These provisional ids match the
+  // local Leios prototype branches and must be re-pinned before enabling the live wire follower.
+  LEIOS_ANNOUNCE(16),
+  LEIOS_BLOCK_NOTIFY(17),
+  LEIOS_FETCH(18),
+  LEIOS_VOTES(19),
+
   // bean-custom (NOT a standard N2N id): the light relay's upstream-auth challenge-response (#58),
   // run ONLY on the authenticated producer↔relay duplex link (both ends are bean). 0x5241 = "RA"
   // (Relay Auth), a high id well clear of the standard N2N range (and within the 15-bit SDU limit).

@@ -144,19 +144,27 @@ final class BlockHeaderTest {
   }
 
   @Test
-  void recognisesDijkstraEraAndNamesIt() {
-    // Dijkstra (ns8 index 7): recognised AND named, but not parsed — its codecs are deferred until
-    // the ledger CDDL freezes (M7.0/plan §7). The follower can identify it rather than seeing a
-    // bare
-    // index; Conway-only operations still fail loudly with the era name.
-    byte[] header = ns8(Era.DIJKSTRA.telescopeIndex(), new CborWriter().writeUInt(0).toByteArray());
+  void decodesDijkstraPraosHeaderAndStillRejectsConwayOnlyUse() {
+    // Staged Leios readiness: Dijkstra ranking blocks currently use the Praos-shaped header, so
+    // the follower can fetch by slot/hash and carry raw RB certs. This is structural parsing only,
+    // not a full Dijkstra ledger validator.
+    byte[] bodyHash = filled(32, 0xEE);
+    byte[] header =
+        ns8(Era.DIJKSTRA.telescopeIndex(), conwayHeader(123L, 456L, 789L, bodyHash, 12));
     BlockHeader decoded = BlockHeader.decode(header);
     assertFalse(decoded.isConway());
+    assertTrue(decoded.isDijkstra());
+    assertTrue(decoded.isPraosRankingBlock());
     assertEquals(7, decoded.eraIndex());
-    assertEquals(-1, decoded.blockNo()); // body fields left unparsed
+    assertEquals(123L, decoded.blockNo());
+    assertEquals(456L, decoded.slot());
+    assertEquals(789L, decoded.bodySize());
+    assertArrayEquals(bodyHash, decoded.bodyHash());
+    assertEquals(12L, decoded.protocolMajor());
     assertEquals(Optional.of(Era.DIJKSTRA), decoded.era());
     IllegalStateException ex = assertThrows(IllegalStateException.class, decoded::requireConway);
     assertTrue(ex.getMessage().contains("Dijkstra"), ex.getMessage());
+    assertEquals(32, decoded.headerHash().length);
   }
 
   @Test

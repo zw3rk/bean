@@ -59,8 +59,9 @@ public final class MuxChannel {
    * {@code 300·1400·1.1}; BlockFetch = {@code max(10·2097154, 100·90112)·1.1}; TxSubmission2 =
    * {@code 10·(44+65540)·1.1}; KeepAlive = {@code 1280·1.1}; Handshake = {@code 4·1440} (its
    * per-message {@code ProtocolSizeLimits}, as it runs before the mux). The Node-to-Client
-   * protocols (5/6/7/9) keep the generous {@link #MAX_MESSAGE_BYTES} — a {@code LocalStateQuery}
-   * whole-UTxO result is legitimately large — as do unknown ids.
+   * protocols (5/6/7/9) and provisional Leios ids (16..19) keep the generous {@link
+   * #MAX_MESSAGE_BYTES} — a {@code LocalStateQuery} whole-UTxO result and Leios EB fetch payloads
+   * are legitimately large — as do unknown ids.
    */
   static int ingressCapFor(int protocolId) {
     return switch (protocolId) {

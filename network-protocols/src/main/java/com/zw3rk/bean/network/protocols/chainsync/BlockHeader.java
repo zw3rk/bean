@@ -62,11 +62,21 @@ public record BlockHeader(
   /** Conway's index in the ns8 era union (see base.cddl); from the era registry. */
   public static final int CONWAY_ERA = Era.CONWAY.telescopeIndex();
 
+  public static final int DIJKSTRA_ERA = Era.DIJKSTRA.telescopeIndex();
+
   /** An empty hash, used for the genesis successor's null prev_hash. */
   private static final byte[] EMPTY_HASH = new byte[0];
 
   public boolean isConway() {
     return eraIndex == CONWAY_ERA;
+  }
+
+  public boolean isDijkstra() {
+    return eraIndex == DIJKSTRA_ERA;
+  }
+
+  public boolean isPraosRankingBlock() {
+    return isConway() || isDijkstra();
   }
 
   /** The era of this header, if it is one the registry recognises (Conway, Dijkstra, …). */
@@ -103,11 +113,9 @@ public record BlockHeader(
     }
     r.readArrayHeader(); // [eraIndex, eraHeader]
     int era = (int) r.readUInt();
-    if (Era.forTelescopeIndex(era).filter(Era::codecsImplemented).isEmpty()) {
-      // A recognised-but-not-yet-decodable era (e.g. Dijkstra, codecs pending the CDDL freeze) or
-      // an unknown one: keep the era index only, so the follower can identify and skip it. Conway
-      // is
-      // currently the only era we fully parse.
+    if (era != CONWAY_ERA && era != DIJKSTRA_ERA) {
+      // A recognised-but-not-yet-decodable non-Praos-ranking era or an unknown one: keep the era
+      // index only, so the follower can identify and skip it.
       return new BlockHeader(
           era,
           -1,
@@ -126,7 +134,7 @@ public record BlockHeader(
     // ChainSync sends the era header as a bare array; the "Serialised" form used
     // on disk and in BlockFetch wraps it in tag-24. Handle both (verified live).
     CborReader h = (r.peekMajorType() == 6) ? new CborReader(r.readCborInCbor()) : r;
-    return readConwayFields(h);
+    return readPraosFields(era, h);
   }
 
   /**
@@ -134,7 +142,15 @@ public record BlockHeader(
    * fetched block (already era-resolved, not era-tagged).
    */
   public static BlockHeader decodeConway(byte[] conwayHeaderBytes) {
-    return readConwayFields(new CborReader(MemorySegment.ofArray(conwayHeaderBytes)));
+    return decodePraos(Era.CONWAY, conwayHeaderBytes);
+  }
+
+  public static BlockHeader decodePraos(Era era, byte[] headerBytes) {
+    if (era != Era.CONWAY && era != Era.DIJKSTRA) {
+      throw new IllegalArgumentException("not a Praos ranking-block era: " + era);
+    }
+    return readPraosFields(
+        era.telescopeIndex(), new CborReader(MemorySegment.ofArray(headerBytes)));
   }
 
   /**
@@ -143,7 +159,7 @@ public record BlockHeader(
    * Point needed to BlockFetch this block.
    */
   public byte[] headerHash() {
-    requireConway(); // a non-Conway rawHeader is the era-tagged outer bytes, not a header to hash
+    requireParsedPraos();
     return Blake2b.hash256(rawHeader);
   }
 
@@ -164,7 +180,18 @@ public record BlockHeader(
     return Blake2b.hash224(issuerVkey);
   }
 
-  private static BlockHeader readConwayFields(CborReader source) {
+  private void requireParsedPraos() {
+    if (!isPraosRankingBlock() || blockNo < 0 || rawHeader.length == 0) {
+      throw new IllegalStateException(
+          "expected a parsed Praos ranking-block header but got "
+              + era().map(Era::displayName).orElse("an unknown era")
+              + " (ns8 era index "
+              + eraIndex
+              + ")");
+    }
+  }
+
+  private static BlockHeader readPraosFields(int era, CborReader source) {
     // Capture the [header_body, body_signature] bytes verbatim so we can hash
     // them for the block identity, then decode the fields we need from a copy.
     byte[] headerBytes = source.readRawItem().toArray(ValueLayout.JAVA_BYTE);
@@ -193,7 +220,7 @@ public record BlockHeader(
     long protocolMajor = h.readUInt();
     long protocolMinor = h.readUInt();
     return new BlockHeader(
-        CONWAY_ERA,
+        era,
         blockNo,
         slot,
         prevHash,
