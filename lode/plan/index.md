@@ -10,6 +10,7 @@ title: "plan/ index"
 
 - [Producer adoption latency — keep the forge tip fresh](adoption-latency.md)
 - [bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mempool](bean-cnt-dex-analytics.md)
+- [bean-index — scaling to 100k req/s](bean-index-100k-scaling.md)
 - [bean-index — full-era indexing](bean-index-from-genesis.md)
 - [bean-index — remaining-work roadmap](bean-index-roadmap.md)
 - [bean-sentry — componentize onto master](bean-sentry-componentize.md)

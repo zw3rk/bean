@@ -11,7 +11,7 @@ title: "reports/preview-lsm-smoke/20260625T202241Z/ index"
 - 📁 [public-cutover-preflight/](public-cutover-preflight/index.md)
 - 📁 [remote-generation/](remote-generation/index.md)
 - 📁 [remote-lsm-generation/](remote-lsm-generation/index.md)
-- [Preview LSM Smoke Report](README.md)
 - [Preview LSM Smoke Report](lsm-after.remote-smoke.README.md)
+- [Preview LSM Smoke Report](README.md)
 - [Preview LSM Todo Evidence](todo-evidence.md)
 - [Preview LSM Todo Finalization](todo-finalization.md)

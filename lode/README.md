@@ -88,6 +88,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [glossary.md](glossary.md) — Glossary
 - [plan/adoption-latency.md](plan/adoption-latency.md) — Producer adoption latency — keep the forge tip fresh
 - [plan/bean-cnt-dex-analytics.md](plan/bean-cnt-dex-analytics.md) — bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mempool
+- [plan/bean-index-100k-scaling.md](plan/bean-index-100k-scaling.md) — bean-index — scaling to 100k req/s
 - [plan/bean-index-from-genesis.md](plan/bean-index-from-genesis.md) — bean-index — full-era indexing
 - [plan/bean-index-roadmap.md](plan/bean-index-roadmap.md) — bean-index — remaining-work roadmap
 - [plan/bean-sentry-componentize.md](plan/bean-sentry-componentize.md) — bean-sentry — componentize onto master
@@ -243,9 +244,9 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/bean-index-query-profile/20260630Trocksdb-promotion-8a9743336-query-s50-w10/README.md](reports/bean-index-query-profile/20260630Trocksdb-promotion-8a9743336-query-s50-w10/README.md) — bean-index query profile 20260630Trocksdb-promotion-8a9743336-query-s50-w10
 - [reports/bean-index-query-profile/20260630Trocksdb-promotion-df3eb0d0e-query-most-holders-s5-t15/README.md](reports/bean-index-query-profile/20260630Trocksdb-promotion-df3eb0d0e-query-most-holders-s5-t15/README.md) — bean-index query profile 20260630Trocksdb-promotion-df3eb0d0e-query-most-holders-s5-t15
 - [reports/pending-order-local-20260629T181421Z/production-evidence-checklist.md](reports/pending-order-local-20260629T181421Z/production-evidence-checklist.md) — Pending-Order Production Evidence Checklist
-- [reports/preview-lsm-smoke/20260625T202241Z/README.md](reports/preview-lsm-smoke/20260625T202241Z/README.md) — Preview LSM Smoke Report
 - [reports/preview-lsm-smoke/20260625T202241Z/lsm-after.remote-smoke.README.md](reports/preview-lsm-smoke/20260625T202241Z/lsm-after.remote-smoke.README.md) — Preview LSM Smoke Report
 - [reports/preview-lsm-smoke/20260625T202241Z/public-cutover-preflight/README.md](reports/preview-lsm-smoke/20260625T202241Z/public-cutover-preflight/README.md) — Preview Public Cutover Preflight
+- [reports/preview-lsm-smoke/20260625T202241Z/README.md](reports/preview-lsm-smoke/20260625T202241Z/README.md) — Preview LSM Smoke Report
 - [reports/preview-lsm-smoke/20260625T202241Z/remote-generation/README.md](reports/preview-lsm-smoke/20260625T202241Z/remote-generation/README.md) — Preview Remote ImmutableDB Generation
 - [reports/preview-lsm-smoke/20260625T202241Z/remote-lsm-generation/README.md](reports/preview-lsm-smoke/20260625T202241Z/remote-lsm-generation/README.md) — Preview Remote LSM Generation
 - [reports/preview-lsm-smoke/20260625T202241Z/todo-evidence.md](reports/preview-lsm-smoke/20260625T202241Z/todo-evidence.md) — Preview LSM Todo Evidence
@@ -261,7 +262,6 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/cbor-cddl/cbor-notes.md](research/cbor-cddl/cbor-notes.md) — CBOR — the subset we implement
 - [research/cbor-cddl/cddl-sources.md](research/cbor-cddl/cddl-sources.md) — Where the CDDL lives (our conformance oracle)
 - [research/cbor/non-canonical-integer-leniency.md](research/cbor/non-canonical-integer-leniency.md) — CBOR integer decode leniency — bean accepts non-canonical integers (the chain does)
-- [research/consensus/REVIEW.md](research/consensus/REVIEW.md) — REVIEW — Praos chain selection (rule 11 reconciliation)
 - [research/consensus/block-producer-identity.md](research/consensus/block-producer-identity.md) — Block-producer identity — how a forged block reveals (or hides) its implementation
 - [research/consensus/chain-order-tiebreak.md](research/consensus/chain-order-tiebreak.md) — Praos chain-order tiebreak — slot vs height battle
 - [research/consensus/chain-selection.md](research/consensus/chain-selection.md) — Praos chain selection — the exact, source-grounded order
@@ -275,6 +275,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/consensus/header-and-forge.md](research/consensus/header-and-forge.md) — Praos header: forge & validation (M3.5)
 - [research/consensus/leadership-settled-frontier.md](research/consensus/leadership-settled-frontier.md) — Multi-peer follow wedge: leadership false-reject + the σ-settled frontier (#149)
 - [research/consensus/restart-refold-fork.md](research/consensus/restart-refold-fork.md) — Restart "stuck on a fork": TWO distinct hazards (stale ChainDb vs #37 nonce-resumption)
+- [research/consensus/REVIEW.md](research/consensus/REVIEW.md) — REVIEW — Praos chain selection (rule 11 reconciliation)
 - [research/consensus/sigma-drift-saga.md](research/consensus/sigma-drift-saga.md) — The leadership-drift saga — one symptom, several distinct root causes
 - [research/crypto/ecdsa-verify-zero-sig-rca.md](research/crypto/ecdsa-verify-zero-sig-rca.md) — RCA — `verifyEcdsaSecp256k1Signature` false-rejects an in-range non-verifying signature
 - [research/crypto/hashing-signing.md](research/crypto/hashing-signing.md) — Hashing & signing (pure-JVM via BouncyCastle)
@@ -294,12 +295,12 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/dex/vyfinance.md](research/dex/vyfinance.md) — VyFinance - decoder research checklist
 - [research/dex/wingriders.md](research/dex/wingriders.md) — WingRiders - decoder research checklist
 - [research/dijkstra/block-body-formats.md](research/dijkstra/block-body-formats.md) — Dijkstra block-body — two wire formats, two body hashes
-- [research/fuzzing/README.md](research/fuzzing/README.md) — Transaction fuzzing — hardening N2C/N2N tx admission
 - [research/fuzzing/conway-tx-surface.md](research/fuzzing/conway-tx-surface.md) — Conway transaction construction surface — the fuzzer mutation catalog
+- [research/fuzzing/README.md](research/fuzzing/README.md) — Transaction fuzzing — hardening N2C/N2N tx admission
 - [research/fuzzing/uplc-attack-surface.md](research/fuzzing/uplc-attack-surface.md) — UPLC engine attack surface — DoS / robustness hardening + fuzzer
-- [research/genesis-sync/README.md](research/genesis-sync/README.md) — Genesis sync — what it would take, and what it buys
 - [research/genesis-sync/disconnect-rca.md](research/genesis-sync/disconnect-rca.md) — RCA — from-genesis disconnect churn
 - [research/genesis-sync/index-build-performance.md](research/genesis-sync/index-build-performance.md) — From-genesis off-heap index — build performance & time estimates
+- [research/genesis-sync/README.md](research/genesis-sync/README.md) — Genesis sync — what it would take, and what it buys
 - [research/genesis-sync/sync-and-fold-paths.md](research/genesis-sync/sync-and-fold-paths.md) — From-genesis: sync paths and fold paths
 - [research/indexer/adapter-dsl.md](research/indexer/adapter-dsl.md) — DEX/NFT adapters — can they be data-driven?
 - [research/indexer/bean-index.md](research/indexer/bean-index.md) — bean-index — research grounding
@@ -315,7 +316,6 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/mithril/stm-verification.md](research/mithril/stm-verification.md) — Mithril STM certificate verification — spec for Tier 2
 - [research/networking/diffusion-reach-and-peer-selection.md](research/networking/diffusion-reach-and-peer-selection.md) — Diffusion reach — what peer-selection favours, and where bean stands
 - [research/networking/light-relay-design.md](research/networking/light-relay-design.md) — Light fan-out relay for a NAT'd producer — design spec
-- [research/ouroboros-network/REVIEW.md](research/ouroboros-network/REVIEW.md) — Review — Ouroboros network research (rule 11)
 - [research/ouroboros-network/block-diffusion-and-pull-trigger.md](research/ouroboros-network/block-diffusion-and-pull-trigger.md) — Block diffusion: how a forged block reaches the network, and what *exactly* triggers a pull
 - [research/ouroboros-network/handshake.md](research/ouroboros-network/handshake.md) — Handshake (N2N, mini-protocol 0)
 - [research/ouroboros-network/localtxsubmission-reject-reason.md](research/ouroboros-network/localtxsubmission-reject-reason.md) — LocalTxSubmission: reject-reason encoding + a UTxO-view mismatch (#42)
@@ -325,6 +325,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/ouroboros-network/node-to-client.md](research/ouroboros-network/node-to-client.md) — Node-to-client (N2C)
 - [research/ouroboros-network/peer-selection-governor.md](research/ouroboros-network/peer-selection-governor.md) — Peer-selection governor + ledger peers (P2P slices 2–3)
 - [research/ouroboros-network/peer-sharing.md](research/ouroboros-network/peer-sharing.md) — PeerSharing mini-protocol (N2N id 10)
+- [research/ouroboros-network/REVIEW.md](research/ouroboros-network/REVIEW.md) — Review — Ouroboros network research (rule 11)
 - [research/ouroboros-network/spec-digest.md](research/ouroboros-network/spec-digest.md) — Ouroboros network — spec digest
 - [research/ouroboros-network/tx-submission2.md](research/ouroboros-network/tx-submission2.md) — TxSubmission2 (N2N mini-protocol 4) — implementation digest
 - [research/performance/baselines/README.md](research/performance/baselines/README.md) — Replay-benchmark baselines
@@ -362,15 +363,15 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/reference-nodes/client-diversity-and-ai-engineering.md](research/reference-nodes/client-diversity-and-ai-engineering.md) — Cardano client diversity & AI-assisted node engineering
 - [research/reference-nodes/comparison.md](research/reference-nodes/comparison.md) — Reference node comparison
 - [research/reference-nodes/dingo-gouroboros-go.md](research/reference-nodes/dingo-gouroboros-go.md) — Dingo / gouroboros (Go, Blink Labs)
-- [research/specs/REVIEW.md](research/specs/REVIEW.md) — Review — external specs research (rule 11)
 - [research/specs/cardano-blueprint.md](research/specs/cardano-blueprint.md) — Cardano Blueprint — spec digest
+- [research/specs/REVIEW.md](research/specs/REVIEW.md) — Review — external specs research (rule 11)
 - [research/storage/chaindb-and-relay.md](research/storage/chaindb-and-relay.md) — ChainDB + relay (M2.7)
 - [research/storage/lsm-utxo-live-verification.md](research/storage/lsm-utxo-live-verification.md) — Off-heap LSM UTxO — live verification (2026-06-23)
 - [research/storage/utxo-offloading.md](research/storage/utxo-offloading.md) — UTxO offloading across Cardano nodes — why LSM, and what it means for bean
-- [research/test-fixtures/SOURCES.md](research/test-fixtures/SOURCES.md) — SOURCES.md — Test Fixture Provenance
 - [research/test-fixtures/adversarial-contracts.md](research/test-fixtures/adversarial-contracts.md) — Adversarial smart-contract corpus (phase-2)
 - [research/test-fixtures/cross-client-test-inventory.md](research/test-fixtures/cross-client-test-inventory.md) — Cross-client test/golden/conformance inventory — what bean can port
 - [research/test-fixtures/fixture-sources.md](research/test-fixtures/fixture-sources.md) — Reusable test fixtures — port, don't reinvent
+- [research/test-fixtures/SOURCES.md](research/test-fixtures/SOURCES.md) — SOURCES.md — Test Fixture Provenance
 - [research/tooling/java-hardening-toolchain.md](research/tooling/java-hardening-toolchain.md) — Java code-hardening toolchain — the ASan/UBSan analogues, and what to deploy
 - [research/wallet/bean-wallet.md](research/wallet/bean-wallet.md) — Native bean-wallet — Java HD wallet for cardano-bean
 - [review/2026-06-08_1_full-codebase-review.md](review/2026-06-08_1_full-codebase-review.md) — Full codebase review — cardano-bean (M3.5 state)
