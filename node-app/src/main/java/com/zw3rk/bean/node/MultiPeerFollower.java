@@ -42,6 +42,7 @@ import com.zw3rk.bean.node.NodeConfig.PeerGovernorMode;
 import com.zw3rk.bean.node.p2p.PeerHealth;
 import com.zw3rk.bean.node.p2p.PeerHealthMonitor;
 import com.zw3rk.bean.node.p2p.ShadowGovernor;
+import com.zw3rk.bean.node.p2p.TipDeliveryTracker;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import java.util.ArrayList;
@@ -56,6 +57,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalDouble;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -426,6 +428,31 @@ public final class MultiPeerFollower {
   private static final long EVICT_COOLDOWN_MILLIS = 60_000;
 
   /**
+   * adoption-latency.md Part B / Increment 1: emit the per-field tip-delivery p50/p95 summary at
+   * most this often (measurement is always on; the log is throttled so it does not spam).
+   */
+  private static final long TIP_LAG_LOG_MILLIS = 60_000;
+
+  /**
+   * adoption-latency.md Part B / Increment 3: under {@code --peer-rank tip-delivery}, evict a peer
+   * whose smoothed tip-delivery lag exceeds this (millis) even if it clears the coarse 3-block/30-s
+   * gates — a chronically-slow-but-on-chain source that drags the producer's tip. The {@code
+   * TipDeliveryTracker}'s min-sample floor + EWMA provide the hysteresis (no single slow header
+   * trips it); {@code minKeep} still bounds how many a tick may drop. Tuned to the &lt; Δ=5&nbsp;s
+   * VRF-tiebreak window: a peer &gt; 4&nbsp;s behind the field is a real propagation-race
+   * liability.
+   */
+  private static final long SLOW_TIP_LAG_MILLIS = 4_000;
+
+  /**
+   * adoption-latency.md Part B / Increment 3: the tip-delivery-mode health thresholds — the coarse
+   * gates unchanged, plus the slow-tip eviction. Selected over {@link #HEALTH_THRESHOLDS} only when
+   * {@code --peer-rank tip-delivery}.
+   */
+  private static final PeerHealth.Thresholds HEALTH_THRESHOLDS_TIP =
+      new PeerHealth.Thresholds(3, 8_000, 30_000, 6, OptionalLong.of(SLOW_TIP_LAG_MILLIS));
+
+  /**
    * #77 follow-path fail-open — the durability fix for the tonight-outage. A single follow-path
    * header-validation false-reject bans the peer serving that header; when the header is CANONICAL
    * every peer (incl. the configured seed) serves it, so bean bans them ALL and wedges (no peer
@@ -639,6 +666,25 @@ public final class MultiPeerFollower {
   // on peer teardown. Multi-writer across peer threads ⇒ ConcurrentHashMap.
   private final Map<String, Long> lastServedAtMillis = new ConcurrentHashMap<>();
 
+  // adoption-latency.md Part B / Increment 1: per-peer tip-delivery latency (how far behind the
+  // first peer to deliver each new height a peer hands it to us). ALWAYS-ON measurement — recorded
+  // on every extended header regardless of --peer-rank; it only *drives* selection when --peer-rank
+  // is tip-delivery (Increment 3). This is the signal the follow lacked: lastServedAtMillis /
+  // peerMetrics rank by adoption-recency (who won fork-choice), so a chronically-1-2-block-slow but
+  // on-chain peer looked identical to a fast one — the residual steady-state tip-lag pipelining
+  // (Part A) cannot fix. Fed from every runPeer thread ⇒ the tracker is internally concurrent.
+  private final TipDeliveryTracker tipDelivery = new TipDeliveryTracker();
+
+  // adoption-latency.md Part B / Increment 3: which per-peer signal drives retention/eviction.
+  // ADOPTION (default) is byte-identical to before (StickyPeers by lastServedAtMillis, PeerHealth
+  // by
+  // the coarse 3-block/30-s gates only); TIP_DELIVERY ranks + evicts by the tipDelivery EWMA so the
+  // producer stays anchored to the fastest deliverers. Set once at wiring, before follow().
+  private volatile NodeConfig.PeerRankMode peerRank = NodeConfig.PeerRankMode.ADOPTION;
+  // The last wall-clock at which the periodic tip-delivery p50/p95 summary was logged (single
+  // reconcile-loop thread only, like lastQuiescentShadowLogMillis — no cross-thread sharing).
+  private long lastTipLagLogMillis;
+
   // #64: the canonical per-peer quality metric the FLAG/ENFORCE governor ranks by — bean's REAL
   // signal, replacing the freshness/RTT/recency proxy. Fed from the live follow events: an ADOPT
   // marks the winning peer served (upstreamyness) + fetched (its run's block count,
@@ -848,6 +894,42 @@ public final class MultiPeerFollower {
   }
 
   /**
+   * adoption-latency.md Part B / Increment 1: {@code peer}'s smoothed tip-delivery lag in millis
+   * (how far behind the fastest deliverer it hands us each new tip), empty until it has enough
+   * samples. Read-only, exactly like {@link RttTracker#smoothed}. Always populated (measurement).
+   */
+  public OptionalDouble tipLagMillis(String peer) {
+    return tipDelivery.smoothedMillis(peer);
+  }
+
+  /**
+   * adoption-latency.md Part B / Increment 3: a {@code servedAtMillis}-shaped stickiness signal
+   * derived from tip-delivery lag, for {@link com.zw3rk.bean.node.p2p.StickyPeers} under
+   * {@code --peer-rank tip-delivery}. A peer with a reported EWMA looks "served" {@code lag} millis
+   * ago — so the fastest deliverer (lag≈0) looks freshly served (protected from churn) and a slow
+   * one looks stale (churned first) once its lag exceeds the wrapper's hot-window. No sample yet ⇒
+   * {@link Long#MIN_VALUE} (cold — falls back to the wrapper's FIFO grace for a fresh peer).
+   * Encodes only the lag, not staleness, so a sparse-but-fast network (blocks 20&nbsp;s apart)
+   * still reads every prompt deliverer as hot; true silence is the {@code EVICT_SILENT} gate's job.
+   */
+  public long tipDeliveryServedAtMillis(String peer) {
+    OptionalDouble lag = tipDelivery.smoothedMillis(peer);
+    if (lag.isEmpty()) {
+      return Long.MIN_VALUE;
+    }
+    return System.currentTimeMillis() - Math.round(Math.max(0.0, lag.getAsDouble()));
+  }
+
+  /**
+   * adoption-latency.md Part B / Increment 3: set the peer-ranking mode. ADOPTION (default) keeps
+   * the legacy retention/eviction signals (byte-identical); TIP_DELIVERY ranks + evicts by the
+   * tip-delivery EWMA. Must be called before {@code follow(...)}.
+   */
+  public void setPeerRank(NodeConfig.PeerRankMode mode) {
+    this.peerRank = mode == null ? NodeConfig.PeerRankMode.ADOPTION : mode;
+  }
+
+  /**
    * #88: each connected peer's current candidate-tip block number, for {@link PeerHealthMonitor}
    * (peers that have delivered no headers yet are absent — the monitor treats them as
    * not-yet-seen).
@@ -856,6 +938,23 @@ public final class MultiPeerFollower {
     Map<String, Long> heights = new HashMap<>();
     registry.candidateTips().forEach((peer, view) -> heights.put(peer, view.blockNo()));
     return heights;
+  }
+
+  /**
+   * adoption-latency.md Part B / Increment 3: each connected peer's smoothed tip-delivery lag
+   * (millis) for the slow-tip eviction gate — only under {@code --peer-rank tip-delivery} (empty
+   * otherwise, so the coarse-gate behaviour is byte-identical). Peers with no reading yet are
+   * absent (⇒ never slow-tip-evicted — hysteresis).
+   */
+  private Map<String, Double> peerTipLags() {
+    if (peerRank != NodeConfig.PeerRankMode.TIP_DELIVERY) {
+      return Map.of();
+    }
+    Map<String, Double> lags = new HashMap<>();
+    for (String peer : sessions.keySet()) {
+      tipDelivery.smoothedMillis(peer).ifPresent(l -> lags.put(peer, l));
+    }
+    return lags;
   }
 
   /**
@@ -869,6 +968,20 @@ public final class MultiPeerFollower {
       Map<String, Long> peerHeights,
       Map<String, AtomicBoolean> wanted,
       long now) {
+    return healthTick(health, peerHeights, Map.of(), wanted, now);
+  }
+
+  /**
+   * As the 4-arg {@code healthTick} but also fed each peer's smoothed tip-delivery lag for the
+   * slow-tip eviction gate (adoption-latency.md Part B / Increment 3). Empty {@code peerTipLags} ⇒
+   * the coarse-gate-only behaviour, byte-identical to the 4-arg form.
+   */
+  Set<String> healthTick(
+      PeerHealthMonitor health,
+      Map<String, Long> peerHeights,
+      Map<String, Double> peerTipLags,
+      Map<String, AtomicBoolean> wanted,
+      long now) {
     Set<String> active = new LinkedHashSet<>();
     wanted.forEach(
         (peer, w) -> {
@@ -876,7 +989,7 @@ public final class MultiPeerFollower {
             active.add(peer);
           }
         });
-    Set<String> evict = health.tick(peerHeights, active, now);
+    Set<String> evict = health.tick(peerHeights, peerTipLags, active, now);
     for (String peer : evict) {
       AtomicBoolean w = wanted.get(peer);
       if (w != null) {
@@ -960,7 +1073,15 @@ public final class MultiPeerFollower {
     // #88: tick on the fast HEALTH cadence (seconds), not the slow reconcile cadence. Each tick
     // evicts peers that fell behind the field / went silent and tops up at once; the full
     // re-select still runs every reconcileMillis; the 150 s watchdog is now only a global backstop.
-    PeerHealthMonitor health = new PeerHealthMonitor(HEALTH_THRESHOLDS, EVICT_COOLDOWN_MILLIS);
+    // adoption-latency.md Part B / Increment 3: under --peer-rank tip-delivery the health monitor
+    // also evicts chronically-slow-tip peers (HEALTH_THRESHOLDS_TIP adds the slow-tip gate);
+    // ADOPTION
+    // (default) keeps the coarse-gate-only HEALTH_THRESHOLDS — byte-identical eviction.
+    PeerHealth.Thresholds healthThresholds =
+        peerRank == NodeConfig.PeerRankMode.TIP_DELIVERY
+            ? HEALTH_THRESHOLDS_TIP
+            : HEALTH_THRESHOLDS;
+    PeerHealthMonitor health = new PeerHealthMonitor(healthThresholds, EVICT_COOLDOWN_MILLIS);
     // #104: keep the adopted tip continuously fresh OFF the forge thread (replaces the #101
     // adopt-before-forge stall). Started alongside the reconcile loop; stopped at shutdown below.
     Thread selectTicker = startSelectionTicker(running);
@@ -973,7 +1094,20 @@ public final class MultiPeerFollower {
     int consecutiveQuietStalls = 0;
     while (running.getAsBoolean()) {
       long now = System.currentTimeMillis();
-      Set<String> evict = healthTick(health, peerTipHeights(), wanted, now);
+      // adoption-latency.md Part B / Increment 1: emit the field's tip-delivery p50/p95 at most
+      // once
+      // per TIP_LAG_LOG_MILLIS — always on (measurement), so operators can watch whether the lag is
+      // recovery-bound (Part A dominates) or chronic-slow-peer (Increment 3 dominates).
+      if (now - lastTipLagLogMillis >= TIP_LAG_LOG_MILLIS) {
+        lastTipLagLogMillis = now;
+        TipDeliveryTracker.Percentiles p = tipDelivery.percentiles();
+        if (p.peers() > 0) {
+          System.out.printf(
+              "📊 [tip-delivery] %d peer(s) behind the field: p50=%.0f ms p95=%.0f ms (rank=%s)%n",
+              p.peers(), p.p50Millis(), p.p95Millis(), peerRank);
+        }
+      }
+      Set<String> evict = healthTick(health, peerTipHeights(), peerTipLags(), wanted, now);
       for (String peer : evict) {
         // #64: a fast-evicted peer fell behind the field / went silent — record it as a failure in
         // the canonical quality metric the FLAG/ENFORCE governor ranks by, so a repeatedly-evicted
@@ -1179,6 +1313,7 @@ public final class MultiPeerFollower {
               wanted.remove(e.getKey());
               hotFlags.remove(e.getKey()); // #64: drop the hot flag on teardown
               lastServedAtMillis.remove(e.getKey()); // #76: drop the delivery stamp on teardown
+              tipDelivery.forget(e.getKey()); // Incr 1: drop the tip-delivery reading on teardown
               return true;
             });
     // Observability: surface each rotation so the churn is visible in the node log (operators need
@@ -2112,6 +2247,14 @@ public final class MultiPeerFollower {
           // backoff.
           return false;
         }
+        // Increment 1 (adoption-latency.md Part B): the header validated + extended THIS peer's
+        // fragment — record how far behind the first peer to deliver this height it handed it to
+        // us.
+        // Always-on measurement (no behaviour change); it only *drives* selection under --peer-rank
+        // tip-delivery (Increment 3). Keyed by block number so the shared first-seen dedupes across
+        // peers; a chronically-slow-but-on-chain peer accrues a positive EWMA the coarse health
+        // gates never catch.
+        tipDelivery.record(peer, header.blockNo(), System.currentTimeMillis());
         // Flush a full run during bulk catch-up (one batched fetch); but when this header has
         // reached the peer's reported tip, flush NOW so we track the live edge block-by-block.
         // (requestNext absorbs AwaitReply internally, so the peer's tip in RollForward is the only

@@ -1065,11 +1065,21 @@ public final class FullNodeMain {
       // follower doesn't exist yet here, so read its metric through a holder set once it's created.
       final java.util.concurrent.atomic.AtomicReference<MultiPeerFollower> followerRef =
           new java.util.concurrent.atomic.AtomicReference<>();
-      final long stickyHotWindowMillis = 180_000L; // ~3 reconcile cycles (reconcile is 60 s)
+      // adoption-latency.md Part B / Increment 3: which per-peer signal StickyPeers protects by.
+      // ADOPTION (default): last adopted-run delivery (#76) with a 180 s hot window —
+      // byte-identical.
+      // TIP_DELIVERY: a tip-delivery-lag-derived "served at" (fast deliverers look freshly served),
+      // with a small hot window that acts as the lag cutoff so a peer within it of the fastest
+      // deliverer is protected and the slower ones churn first.
+      final boolean rankByTipDelivery = cfg.peerRank() == NodeConfig.PeerRankMode.TIP_DELIVERY;
+      final long stickyHotWindowMillis = rankByTipDelivery ? 3_000L : 180_000L;
       final java.util.function.ToLongFunction<String> peerServedAt =
           p -> {
             MultiPeerFollower f = followerRef.get();
-            return f == null ? Long.MIN_VALUE : f.servedAtMillis(p);
+            if (f == null) {
+              return Long.MIN_VALUE;
+            }
+            return rankByTipDelivery ? f.tipDeliveryServedAtMillis(p) : f.servedAtMillis(p);
           };
       final java.util.function.Supplier<List<String>> ledgerStickyPeers =
           ledgerPeerSupplier == null
@@ -1567,7 +1577,8 @@ public final class FullNodeMain {
             bigLedgerView, // #59: the big-ledger backbone the FLAG/ENFORCE trim must never shed
             warmPool, // #64: the warm/hot split (--warm-pool); OFF ⇒ every connected peer consumes
             hotTarget, // #64: the hot ceiling (the configured ledger-peer count)
-            cfg.followPipelineDepth()); // adoption-latency.md: pipelined-ChainSync window depth
+            cfg.followPipelineDepth(), // adoption-latency.md: pipelined-ChainSync window depth
+            cfg.peerRank()); // adoption-latency.md Part B: tip-delivery ranking (default ADOPTION)
       } else {
         NodeFollower.follow(
             target.host(),
@@ -1659,7 +1670,8 @@ public final class FullNodeMain {
       java.util.function.Supplier<java.util.Set<String>> bigLedgerView,
       boolean warmPool,
       int hotTarget,
-      int followPipelineDepth) {
+      int followPipelineDepth,
+      NodeConfig.PeerRankMode peerRank) {
     if (snapshotStateBytes == null) {
       throw new IllegalStateException(
           "--peers requires --snapshot: the per-peer header validators are seeded from the"
@@ -1824,6 +1836,10 @@ public final class FullNodeMain {
     // a header backlog drains in ~one RTT per window — cutting the recovery lag that makes the
     // producer forge on a stale, orphaned tip (its dominant on-chain loss). Set before follow().
     follower.setPipelineDepth(followPipelineDepth);
+    // adoption-latency.md Part B / Increment 3: tip-delivery-ranked retention + slow-tip eviction.
+    // ADOPTION (default) is byte-identical; TIP_DELIVERY anchors the follow to the fastest tip
+    // deliverers (matches the StickyPeers signal swap in the caller). Never touches chain adoption.
+    follower.setPeerRank(peerRank);
     // #59: wire the live big-ledger backbone so the FLAG/ENFORCE trim never sheds it (no-op default
     // Set::of when there is no governor peer set). Set before follow() so the first reconcile sees
     // it.
