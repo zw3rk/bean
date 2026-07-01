@@ -54,6 +54,20 @@ final class NodeConfigTest {
   }
 
   @Test
+  void followPipelineDepthDefaultsToOne() {
+    // adoption-latency.md: depth 1 is the legacy synchronous follow (byte-identical) — a deploy is
+    // an explicit operator opt-in, so the default must never pipeline on its own.
+    NodeConfig c = NodeConfig.parse(new String[] {"--network", "preview"});
+    assertEquals(1, c.followPipelineDepth(), "omitted ⇒ synchronous follow (depth 1)");
+  }
+
+  @Test
+  void parsesTheFollowPipelineDepthFlag() {
+    NodeConfig c = NodeConfig.parse(new String[] {"--follow-pipeline-depth", "16"});
+    assertEquals(16, c.followPipelineDepth(), "--follow-pipeline-depth sets the window depth");
+  }
+
+  @Test
   void peerSharingDiscoveryDefaultsOff() {
     // #100: live PeerSharing client discovery is opt-in — the default follow path is unchanged.
     NodeConfig c = NodeConfig.parse(new String[] {"--network", "preview"});

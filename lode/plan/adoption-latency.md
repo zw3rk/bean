@@ -176,6 +176,50 @@ recover.
   (drop slow-tip deliverers, keep fast ones), reducing churn-induced lag — watch the churn rate.
 - **Inherent ceiling ~89 %** — the 15 vrf + 3 slot-battle losses are luck; do not chase them.
 
+## As-built — Increment 2 (pipelined ChainSync in the multi-peer follow)
+
+**Status:** landed (2026-07-01), default OFF (byte-identical), operator-flipped. This is the
+Part-A / Increment-2 "bulk of the win"; Increments 1/3/4 (tip-lag instrument, delivery-ranked
+eviction, veto recalibration) remain.
+
+**First, the investigation that re-scoped the veto.** The `--forge-veto` wall-clock gate cannot be
+made the fix by tuning `K`. Its staleness signal is `wall-clock − tipSlot`, which on Preview
+(`f=0.05`, 1 s slots ⇒ mean inter-block gap 20 s, exponential) is **dominated by normal block
+sparseness**, not by real adoption lag: `P(gap>K)=e^(−0.05K)` ⇒ a caught-up producer's tip is >25
+slots behind wall-clock ~29 % of the time, >45 slots ~10 %. That is why **91 of the 159 forges the
+monitor flagged "behind" still LANDED** (§Corollary). The freeze-orphans (parent 62–87 slots stale)
+and normal-sparseness gaps therefore **overlap** on the wall-clock axis — no `K` separates doomed
+from winnable forges, so tightening `K` (e.g. 45→20–25) only skips *more* winnable forges, and the
+enforce-flip gate (`{would-SKIP} ⊇ {orphans}` ∧ `{would-SKIP} ∩ {landings} ≈ ∅`) fails. And the
+event-driven late-spin (`W=2 s`) cannot rescue a skip: the live stall it targets is the
+silent-connection freeze (`PeerHealth.silentMillis=30 s` / `OUTBOUND_READ_TIMEOUT_MILLIS=60 s` /
+`STALL_RECOVERY_MILLIS=150 s`), so the follow cannot deliver a fresh tip inside 2 s — ENFORCE would
+mostly convert orphans into *skips*, cutting the forge count without raising landed forges.
+**Conclusion: leave the veto OFF; cut the adoption lag instead.**
+
+**What shipped.** `ChainSyncPipeline` (a pure, exhaustively-tested window state machine) +
+`MultiPeerFollower.pipelinedReceive` (the seam) + `serveWhileConnected` wiring, gated by
+`--follow-pipeline-depth <N>` (`BEAN_FOLLOW_PIPELINE_DEPTH`, default **1**). At depth 1 the consume
+loop is the exact legacy synchronous `session.requestNext()` path (byte-identical — every existing
+`MultiPeerFollowerTest` stays green); at depth `N>1` it keeps up to `N` `MsgRequestNext` in flight
+per peer (bounded by the peer-tip distance), so a header backlog drains in ~one RTT per window
+instead of one RTT per header. The `AwaitReply` accounting — a tip-reaching request stays in flight,
+only a *final* reply frees a slot — is the #1 correctness risk and is pinned in
+`ChainSyncPipelineTest` + `Regression_forge_on_fork_pipelined_chainsync`. The pipelined mux methods
+were added to `PeerSession` as **default** methods (fallback to synchronous `requestNext`), so no
+test double changed; the live `tcpFactory` session overrides them with `ChainSyncClient`'s real
+pipelined calls.
+
+**Deploy plan.** On each producer set `--follow-pipeline-depth 16` (per peer; ~16 peers × 16 =
+256 in-flight requests, and a header ~1–2 kB ⇒ ~16–32 kB per peer, well under the 462 kB ChainSync
+channel cap). Roll one producer first. **Measure** with `scripts/forge-outcomes.sh` over ≥1 epoch:
+the primary gate is propagation losses **53/159 (33 %) → <5 %** and landed rate **57 % → ~85–90 %**;
+watch the `📊 lat[30s]` tip-lag line (tip should sit ≤1 block behind the network's best) and the
+churn rate (no increase). Depth 1 stays the safe rollback (env `BEAN_FOLLOW_PIPELINE_DEPTH=1`).
+Pipelining accelerates *recovery* drain; the residual steady-state chronic-slow-peer lag needs
+Increment 3 (tip-delivery-ranked stickiness), so expect a large step, not the full ceiling, from
+this alone.
+
 ## References
 
 - The proven pattern to port: `NodeFollower` pipelined ChainSync —

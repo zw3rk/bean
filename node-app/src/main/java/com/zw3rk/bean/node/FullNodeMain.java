@@ -1566,7 +1566,8 @@ public final class FullNodeMain {
             configuredRoots, // the --peers roots the SHADOW governor treats as local roots
             bigLedgerView, // #59: the big-ledger backbone the FLAG/ENFORCE trim must never shed
             warmPool, // #64: the warm/hot split (--warm-pool); OFF ⇒ every connected peer consumes
-            hotTarget); // #64: the hot ceiling (the configured ledger-peer count)
+            hotTarget, // #64: the hot ceiling (the configured ledger-peer count)
+            cfg.followPipelineDepth()); // adoption-latency.md: pipelined-ChainSync window depth
       } else {
         NodeFollower.follow(
             target.host(),
@@ -1657,7 +1658,8 @@ public final class FullNodeMain {
       List<String> configuredRoots,
       java.util.function.Supplier<java.util.Set<String>> bigLedgerView,
       boolean warmPool,
-      int hotTarget) {
+      int hotTarget,
+      int followPipelineDepth) {
     if (snapshotStateBytes == null) {
       throw new IllegalStateException(
           "--peers requires --snapshot: the per-peer header validators are seeded from the"
@@ -1817,6 +1819,11 @@ public final class FullNodeMain {
     // —
     // every connected peer stays hot (consumes), byte-identical to the flat connect-all follow.
     follower.setWarmPool(warmPool, hotTarget);
+    // adoption-latency.md: pipelined ChainSync in the follow loop. depth 1 (default) is the legacy
+    // synchronous consume (byte-identical); >1 keeps that many MsgRequestNext in flight per peer so
+    // a header backlog drains in ~one RTT per window — cutting the recovery lag that makes the
+    // producer forge on a stale, orphaned tip (its dominant on-chain loss). Set before follow().
+    follower.setPipelineDepth(followPipelineDepth);
     // #59: wire the live big-ledger backbone so the FLAG/ENFORCE trim never sheds it (no-op default
     // Set::of when there is no governor peer set). Set before follow() so the first reconcile sees
     // it.

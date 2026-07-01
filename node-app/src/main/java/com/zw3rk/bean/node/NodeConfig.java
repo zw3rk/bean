@@ -51,6 +51,7 @@ public record NodeConfig(
     ForgeVetoMode forgeVetoMode,
     long forgeMaxSlotsBehind,
     long forgeLateSpinMillis,
+    int followPipelineDepth,
     PeerGovernorMode peerGovernorMode,
     boolean peerSharingDiscovery,
     boolean warmPool,
@@ -231,6 +232,12 @@ public record NodeConfig(
     ForgeVetoMode forgeVetoMode = ForgeVetoMode.parse(System.getenv("BEAN_FORGE_VETO"));
     long forgeMaxSlotsBehind = parseIntEnv(System.getenv("BEAN_FORGE_MAX_SLOTS_BEHIND"), 45);
     long forgeLateSpinMillis = parseIntEnv(System.getenv("BEAN_FORGE_LATE_SPIN_MS"), 2_000);
+    // --follow-pipeline-depth <N> (env BEAN_FOLLOW_PIPELINE_DEPTH): the multi-peer follow's
+    // pipelined-ChainSync window depth per peer (adoption-latency.md). 1 (default) ⇒ the legacy
+    // synchronous consume loop — byte-identical, no behaviour change; >1 ⇒ keep up to N
+    // MsgRequestNext in flight per peer so a header backlog drains in ~one RTT per window, cutting
+    // the recovery lag that makes the producer forge on a stale (orphaned) tip. Deploy value ~16.
+    int followPipelineDepth = parseIntEnv(System.getenv("BEAN_FOLLOW_PIPELINE_DEPTH"), 1);
     // --peer-governor <off|shadow> (peer-selection-governor rollout, SHADOW stage): OFF (default,
     // no behaviour change) ⇒ the live curation path is the sole peer-selection authority; SHADOW ⇒
     // the PeerSelectionGovernor's would-be decision is computed + LOGGED each reconcile cycle but
@@ -293,6 +300,7 @@ public record NodeConfig(
         case "--forge-veto" -> forgeVetoMode = ForgeVetoMode.parse(args[++i]);
         case "--forge-max-slots-behind" -> forgeMaxSlotsBehind = Long.parseLong(args[++i]);
         case "--forge-late-spin-ms" -> forgeLateSpinMillis = Long.parseLong(args[++i]);
+        case "--follow-pipeline-depth" -> followPipelineDepth = Integer.parseInt(args[++i]);
         case "--peer-governor" -> peerGovernorMode = PeerGovernorMode.parse(args[++i]);
         case "--peer-sharing-discovery" -> peerSharingDiscovery = true;
         case "--warm-pool" -> warmPool = true;
@@ -332,6 +340,7 @@ public record NodeConfig(
         forgeVetoMode,
         forgeMaxSlotsBehind,
         forgeLateSpinMillis,
+        followPipelineDepth,
         peerGovernorMode,
         peerSharingDiscovery,
         warmPool,

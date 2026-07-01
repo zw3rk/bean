@@ -92,6 +92,29 @@ public final class MultiPeerFollower {
     ChainSyncMessage requestNext();
 
     /**
+     * Send one {@code MsgRequestNext} without waiting — the pipelined ChainSync primitive; pair
+     * with {@link #receiveNext()}. The follow keeps several requests in flight so a header backlog
+     * drains in ~one RTT per window instead of one RTT per header (the producer's
+     * forge-on-stale-tip root; see {@link ChainSyncPipeline}). The default is a no-op so a
+     * synchronous test double keeps working unchanged (its {@link #receiveNext()} default does the
+     * real request); the live mux session overrides both with the true pipelined client calls.
+     */
+    default void sendRequestNext() {
+      // no-op: paired with a synchronous receiveNext() for doubles / the non-pipelined default.
+    }
+
+    /**
+     * Receive the next ChainSync reply verbatim — a RollForward / RollBackward / Done, or an
+     * intermediate {@code AwaitReply} (a pipelined request that reached the tip). Unlike {@link
+     * #requestNext()} this does <em>not</em> transparently wait through {@code AwaitReply}; the
+     * pipelined caller ({@link #pipelinedReceive}) decides. The default falls back to the
+     * synchronous {@link #requestNext()}, so a non-overriding double behaves exactly as before.
+     */
+    default ChainSyncMessage receiveNext() {
+      return requestNext();
+    }
+
+    /**
      * Fetch the blocks in the inclusive point range {@code [from, to]} in ONE BlockFetch
      * round-trip, in chain order (empty / short on failure). Batching the whole adopted run into
      * one request is what makes catch-up fast — a request per block cannot outrun a live relay's
@@ -254,6 +277,16 @@ public final class MultiPeerFollower {
         @Override
         public ChainSyncMessage requestNext() {
           return chainSync.requestNext();
+        }
+
+        @Override
+        public void sendRequestNext() {
+          chainSync.sendRequestNext();
+        }
+
+        @Override
+        public ChainSyncMessage receiveNext() {
+          return chainSync.receiveNext();
         }
 
         @Override
@@ -590,6 +623,12 @@ public final class MultiPeerFollower {
   // #137: the event-driven forge seam — publish each adopted tip so the producer's late-spin is
   // woken the instant a fresh tip lands (event-driven-forge-veto.md). Nullable ⇒ no consumer.
   private volatile TipEvents tipEvents;
+  // Pipelined-ChainSync window depth per peer (adoption-latency.md). 1 ⇒ the legacy synchronous
+  // consume loop (one request per RTT), byte-identical to before this change and the DEFAULT so a
+  // deploy is an explicit operator opt-in (the #136-wedge de-risk pattern). >1 ⇒ keep up to this
+  // many MsgRequestNext in flight so a header backlog drains in ~one RTT per window — cutting the
+  // recovery lag that makes the producer forge on a stale tip. Read once per fragment open.
+  private volatile int pipelineDepth = 1;
   private final Map<String, EpochNonceSnapshot> nonceByPeer = new ConcurrentHashMap<>();
 
   // #76 delivery-recency: wall-clock millis of the last adopted run fetched via each peer — the
@@ -666,6 +705,50 @@ public final class MultiPeerFollower {
    */
   void setTipEvents(TipEvents bus) {
     this.tipEvents = bus;
+  }
+
+  /**
+   * Set the pipelined-ChainSync window depth (adoption-latency.md). {@code depth ≤ 1} keeps the
+   * legacy synchronous consume loop (one request per RTT — byte-identical to before); {@code depth
+   * > 1} keeps up to that many {@code MsgRequestNext} in flight per peer, so a header backlog
+   * drains in ~one RTT per window instead of one RTT per header. That cut in recovery lag is what
+   * stops the producer forging on a stale tip (its dominant on-chain loss). Set once at wiring,
+   * before {@code follow()}.
+   */
+  public void setPipelineDepth(int depth) {
+    this.pipelineDepth = Math.max(1, depth);
+  }
+
+  /**
+   * One step of the pipelined ChainSync consume: top the in-flight window up to the pipeline depth
+   * (bounded by the peer's announced tip distance), issue exactly those extra {@code
+   * sendRequestNext} calls, then block for one reply. An {@code AwaitReply} is intermediate — its
+   * request stays in flight (the tip await); any final reply frees one slot and, if a RollForward,
+   * refreshes the peer tip. Returns the reply for {@code handle()}.
+   *
+   * <p>Package-private + pure w.r.t. the injected {@code session} and {@code pipe}, so the window
+   * behaviour is unit-testable without a network ({@code
+   * Regression_forge_on_fork_pipelined_chainsync}).
+   *
+   * @param received the caller's highest adopted header block number, or {@code Long.MIN_VALUE}
+   *     when no header has been adopted yet (⇒ assume a backlog and fill the window)
+   */
+  public static ChainSyncMessage pipelinedReceive(
+      PeerSession session, ChainSyncPipeline pipe, long received) {
+    int toSend = pipe.topUp(received);
+    for (int i = 0; i < toSend; i++) {
+      session.sendRequestNext();
+    }
+    ChainSyncMessage reply = session.receiveNext();
+    switch (reply) {
+      case ChainSyncMessage.AwaitReply ignored -> pipe.onAwaitReply();
+      case ChainSyncMessage.RollForward rollForward -> {
+        pipe.onFinalReply();
+        pipe.observePeerTip(rollForward.tip().blockNo());
+      }
+      default -> pipe.onFinalReply();
+    }
+    return reply;
   }
 
   /**
@@ -1712,8 +1795,25 @@ public final class MultiPeerFollower {
           return false; // could not register (banned or at the bound)
         }
         boolean cursorPositioned = false;
+        // Pipelined ChainSync (adoption-latency.md): with depth > 1 keep a bounded window of
+        // MsgRequestNext in flight so a header backlog drains in ~one RTT per window instead of one
+        // RTT per header — cutting the recovery lag that makes the producer forge on a stale tip.
+        // depth ≤ 1 ⇒ pipe is null ⇒ the exact legacy synchronous requestNext() loop
+        // (byte-identical
+        // default). One pipeline per fragment session, reset on reconnect/re-open.
+        int depth = pipelineDepth;
+        ChainSyncPipeline pipe = depth > 1 ? new ChainSyncPipeline(depth) : null;
         while (running.getAsBoolean() && !registry.isBanned(peer) && hot.getAsBoolean()) {
-          if (!handle(peer, session, state, session.requestNext(), cursorPositioned)) {
+          ChainSyncMessage reply;
+          if (pipe == null) {
+            reply = session.requestNext(); // legacy synchronous path — byte-identical
+          } else {
+            // Ground-truth `received` from the live fragment tip (reorg-safe; no drift), so the
+            // window never over-requests past the peer tip. Empty ⇒ MIN_VALUE ⇒ fill the window.
+            long received = state.fragment.tip().map(SelectView::blockNo).orElse(Long.MIN_VALUE);
+            reply = pipelinedReceive(session, pipe, received);
+          }
+          if (!handle(peer, session, state, reply, cursorPositioned)) {
             return true; // Done / re-intersect / banned → reconnect (or stop)
           }
           cursorPositioned = true;
