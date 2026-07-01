@@ -127,6 +127,39 @@ public final class Fixtures {
         mint);
   }
 
+  /**
+   * A 29-byte reward account (header {@code 0xE0} stake key-hash, testnet) over the stake
+   * credential {@code hash28(stakeFill)} — the shape a {@code withdrawal} entry carries.
+   */
+  public static byte[] rewardAccount(int stakeFill) {
+    byte[] a = new byte[29];
+    a[0] = (byte) 0xE0; // reward account, stake key-hash, testnet
+    System.arraycopy(hash28(stakeFill), 0, a, 1, 28);
+    return a;
+  }
+
+  /** A transaction that withdraws {@code entries} from reward accounts (tx_body key 5). */
+  public static Transaction txWithdraw(int txidFill, List<Transaction.Withdrawal> entries) {
+    long total = entries.stream().mapToLong(Transaction.Withdrawal::coin).sum();
+    return new Transaction(
+        txId(txidFill),
+        List.of(), // inputs
+        List.of(), // outputs
+        0L, // fee
+        total, // withdrawals sum (tx_body key 5)
+        0L, // donation
+        Certificates.NONE,
+        Transaction.Collateral.NONE,
+        List.of(), // requiredSigners
+        Transaction.ValidityInterval.ALWAYS,
+        MultiAsset.EMPTY,
+        List.of(), // referenceInputs
+        -1, // networkId (absent)
+        -1L, // currentTreasuryValue (absent)
+        List.of(), // requiredKeyWitnesses
+        entries); // withdrawalEntries
+  }
+
   /** A transaction carrying certificates (the count fields are irrelevant to the projection). */
   public static Transaction txCerts(int txidFill, List<Cert> certs) {
     return new Transaction(

@@ -100,11 +100,15 @@ public final class ScanStubs {
     REASONS.put("pool.activeStake", "the ledger-accounting projection is not wired on this index");
     REASONS.put("rewardAccount.stake", "needs ledger epoch stake state");
     REASONS.put("rewardAccount.rewardsAvailable", "needs ledger reward state");
-    // The per-epoch reward *earned* history is now real (/api/v1/rewardAccount/history, backed by
-    // LedgerAccountingHistory); only the amounts *withdrawn* stay stubbed (no withdrawal index).
+    // The per-epoch reward *earned* history is real (/api/v1/rewardAccount/history, backed by
+    // LedgerAccountingHistory); the cumulative amount *withdrawn* is served from the
+    // WithdrawalTracker (a rollback-aware fold of tx_body withdrawals) when wired, else null. The
+    // tracker folds the post-bootstrap tail, so on a snapshot-bootstrapped index it counts only
+    // post-snapshot withdrawals; a from-genesis fold counts them all.
     REASONS.put(
         "rewardAccount.rewardsWithdrawn",
-        "amounts withdrawn are not tracked (no withdrawal index); reward-earned history is served"
+        "the cumulative lovelace withdrawn is served from the WithdrawalTracker (a rollback-aware"
+            + " fold of tx_body withdrawals) when wired, else null; reward-earned history is served"
             + " at /api/v1/rewardAccount/history");
     REASONS.put("network.circulatingSupply", "needs ada-pots / epoch-boundary ledger state");
     REASONS.put("network.reserves", "needs ada-pots");

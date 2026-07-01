@@ -66,9 +66,10 @@ final class BeanIndexProjectionAssemblyTest {
             Map.of("--backend", "lsm"), bus, new InMemoryIndex(), "preview", seed);
 
     assertEquals(
-        6,
+        7,
         bus.subscriberCount(),
-        "handle, DEX pool, DEX trade, ledger, accounting, governance-tracker subscribers");
+        "handle, DEX pool, DEX trade, ledger, accounting, governance-tracker, withdrawal-tracker"
+            + " subscribers");
     assertTips(base, projections);
 
     IndexPoint live = Fixtures.point(200, 0xB2);

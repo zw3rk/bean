@@ -25,6 +25,7 @@ import com.zw3rk.bean.index.LedgerProjection;
 import com.zw3rk.bean.index.OutputRef;
 import com.zw3rk.bean.index.QueryIndex;
 import com.zw3rk.bean.index.TxRecord;
+import com.zw3rk.bean.index.WithdrawalTracker;
 import com.zw3rk.bean.index.cnt.Bech32;
 import com.zw3rk.bean.index.http.scan.ScanAccountApi;
 import com.zw3rk.bean.index.http.scan.ScanAddressApi;
@@ -155,9 +156,9 @@ public final class CardanoscanHttpServer implements AutoCloseable {
   }
 
   /**
-   * Fullest form: also with the governance vote-delegation graph ({@code govTracker}) so a DRep's
-   * {@code votingPower} is served (weighted by the accounting stake snapshot). {@code govTracker}
-   * is nullable — absent, the DRep voting-power field stays null-stubbed.
+   * With the governance vote-delegation graph ({@code govTracker}) so a DRep's {@code votingPower}
+   * is served (weighted by the accounting stake snapshot). {@code govTracker} is nullable — absent,
+   * the DRep voting-power field stays null-stubbed. Delegates with no withdrawal tracker.
    */
   public CardanoscanHttpServer(
       QueryIndex index,
@@ -170,6 +171,36 @@ public final class CardanoscanHttpServer implements AutoCloseable {
       LongUnaryOperator epochToFirstSlot,
       long optimalPoolCount,
       GovernanceStateTracker govTracker) {
+    this(
+        index,
+        blockStore,
+        ledger,
+        accounting,
+        history,
+        handleIndex,
+        networkId,
+        epochToFirstSlot,
+        optimalPoolCount,
+        govTracker,
+        null);
+  }
+
+  /**
+   * Fullest form: also with the {@link WithdrawalTracker} ({@code withdrawalTracker}) backing a
+   * reward account's {@code rewardsWithdrawn}. Nullable — absent, that field stays null-stubbed.
+   */
+  public CardanoscanHttpServer(
+      QueryIndex index,
+      BlockStore blockStore,
+      LedgerProjection ledger,
+      LedgerAccountingProjection accounting,
+      LedgerAccountingHistory history,
+      HandleIndex handleIndex,
+      int networkId,
+      LongUnaryOperator epochToFirstSlot,
+      long optimalPoolCount,
+      GovernanceStateTracker govTracker,
+      WithdrawalTracker withdrawalTracker) {
     this.index = Objects.requireNonNull(index, "index");
     this.blockStore = blockStore;
     this.ledger = ledger;
@@ -180,7 +211,8 @@ public final class CardanoscanHttpServer implements AutoCloseable {
     this.addressApi = new ScanAddressApi(index);
     this.assetApi = new ScanAssetApi(index);
     this.poolApi = ledger == null ? null : new ScanPoolApi(ledger, accounting, optimalPoolCount);
-    this.accountApi = ledger == null ? null : new ScanAccountApi(ledger, accounting, history);
+    this.accountApi =
+        ledger == null ? null : new ScanAccountApi(ledger, accounting, history, withdrawalTracker);
     // A DRep's voting power weights each vote-delegator's stake by the ledger set-snapshot stake
     // (the per-epoch distribution ratification uses); served only when both the graph + accounting
     // stake source are present, else the field stays null-stubbed.

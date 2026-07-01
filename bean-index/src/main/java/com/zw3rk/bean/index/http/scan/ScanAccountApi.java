@@ -19,6 +19,7 @@ package com.zw3rk.bean.index.http.scan;
 import com.zw3rk.bean.index.LedgerAccountingHistory;
 import com.zw3rk.bean.index.LedgerAccountingProjection;
 import com.zw3rk.bean.index.LedgerProjection;
+import com.zw3rk.bean.index.WithdrawalTracker;
 import com.zw3rk.bean.index.cnt.Bech32;
 import com.zw3rk.bean.index.cnt.CardanoAddress;
 import com.zw3rk.bean.index.http.Json;
@@ -33,8 +34,9 @@ import java.util.Optional;
  * /api/v1/rewardAccount}). The delegated-to pool + registration are on-chain-derivable from {@link
  * LedgerProjection}; the <b>stake amount</b> and <b>rewards available</b> come from the
  * ledger-accounting projection (when wired); the <b>per-epoch reward history</b> comes from the
- * retained {@link LedgerAccountingHistory} ({@link #rewardHistory}). Withdrawal history (amounts
- * withdrawn) is not tracked and stays null-stubbed (see {@link ScanStubs}).
+ * retained {@link LedgerAccountingHistory} ({@link #rewardHistory}). The cumulative amount
+ * <b>withdrawn</b> ({@code rewardsWithdrawn}) comes from the {@link WithdrawalTracker} (when
+ * wired); absent it stays null-stubbed (see {@link ScanStubs}).
  */
 public final class ScanAccountApi {
 
@@ -44,6 +46,7 @@ public final class ScanAccountApi {
   private final LedgerAccountingProjection
       accounting; // nullable — stake/rewards stubbed when absent
   private final LedgerAccountingHistory history; // nullable — reward history empty when absent
+  private final WithdrawalTracker withdrawals; // nullable — rewardsWithdrawn stubbed when absent
 
   public ScanAccountApi(LedgerProjection ledger, LedgerAccountingProjection accounting) {
     this(ledger, accounting, null);
@@ -53,9 +56,22 @@ public final class ScanAccountApi {
       LedgerProjection ledger,
       LedgerAccountingProjection accounting,
       LedgerAccountingHistory history) {
+    this(ledger, accounting, history, null);
+  }
+
+  /**
+   * With the {@link WithdrawalTracker} backing {@code rewardsWithdrawn} (the cumulative lovelace
+   * the account has withdrawn). Nullable — absent, {@code rewardsWithdrawn} stays null-stubbed.
+   */
+  public ScanAccountApi(
+      LedgerProjection ledger,
+      LedgerAccountingProjection accounting,
+      LedgerAccountingHistory history,
+      WithdrawalTracker withdrawals) {
     this.ledger = ledger;
     this.accounting = accounting;
     this.history = history;
+    this.withdrawals = withdrawals;
   }
 
   /**
@@ -86,7 +102,7 @@ public final class ScanAccountApi {
       ScanStubs.nul(o, "stake");
       ScanStubs.nul(o, "rewardsAvailable");
     }
-    ScanStubs.nul(o, "rewardsWithdrawn"); // amounts withdrawn are not tracked (no withdrawal index)
+    emitRewardsWithdrawn(o, cred);
     return o.build();
   }
 
@@ -98,8 +114,8 @@ public final class ScanAccountApi {
    *
    * <p>{@code cumulativeReward} is the sum over the retained window only — not the account's
    * lifetime balance (retention is bounded); the live balance is {@code rewardsAvailable} (and
-   * {@link #account}). Amounts withdrawn are not tracked, so {@code rewardsWithdrawn} stays
-   * stubbed.
+   * {@link #account}). The cumulative amount withdrawn ({@code rewardsWithdrawn}) is served from
+   * the {@link WithdrawalTracker} when wired, else stubbed (see {@link #emitRewardsWithdrawn}).
    *
    * @param rewardAccount the 29-byte reward account (header ‖ 28-byte stake credential hash)
    */
@@ -130,8 +146,23 @@ public final class ScanAccountApi {
     }
     o.raw("history", items.build());
     o.num("rewardsAvailable", accounting == null ? 0 : accounting.rewardBalanceOf(cred));
-    ScanStubs.nul(o, "rewardsWithdrawn"); // amounts withdrawn are not tracked (no withdrawal index)
+    emitRewardsWithdrawn(o, cred);
     return o.build();
+  }
+
+  /**
+   * Emit {@code rewardsWithdrawn} — the cumulative lovelace {@code cred} has withdrawn, from the
+   * {@link WithdrawalTracker} when wired (0 for an account that never withdrew), else the honest
+   * null stub (see {@link ScanStubs}). The tracker folds the post-bootstrap tail, so on a
+   * snapshot-bootstrapped index this counts only post-snapshot withdrawals; a from-genesis fold
+   * counts them all.
+   */
+  private void emitRewardsWithdrawn(Json.Obj o, Credential cred) {
+    if (withdrawals == null) {
+      ScanStubs.nul(o, "rewardsWithdrawn"); // no withdrawal tracker wired on this index
+    } else {
+      o.num("rewardsWithdrawn", withdrawals.withdrawnBy(cred));
+    }
   }
 
   /**

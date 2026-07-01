@@ -174,7 +174,8 @@ public final class BeanIndexMain {
               projections.accounting(),
               projections.optimalPoolCount(),
               projections.accountingHistory(),
-              projections.governanceTracker());
+              projections.governanceTracker(),
+              projections.withdrawalTracker());
 
       Thread follow = liveFollow(opts, ingestor, tipBlocks);
       ImmutableDb dbToClose = db;
@@ -306,7 +307,10 @@ public final class BeanIndexMain {
       AnchorArchiveRuntime anchorArchive,
       // Governance vote-delegation graph backing the cardanoscan DRep voting-power field. Not
       // persisted (re-folded from the tail on start), so it is not part of the snapshot bundle.
-      GovernanceStateTracker governanceTracker) {
+      GovernanceStateTracker governanceTracker,
+      // Reward-account withdrawal ledger backing the cardanoscan rewardsWithdrawn field. Also not
+      // persisted (re-folded from the tail on start), so it is not part of the snapshot bundle.
+      WithdrawalTracker withdrawalTracker) {
     ProjectionBundleStore.Bundle snapshotBundle() {
       return new ProjectionBundleStore.Bundle(
           handleIndex.snapshot(),
@@ -366,6 +370,11 @@ public final class BeanIndexMain {
     // it off the same bus (rollback-aware). Not persisted — it re-folds the tail on start.
     GovernanceStateTracker governanceTracker = wireGovernanceTracker(archiveBus);
 
+    // The reward-account withdrawal ledger backing the cardanoscan rewardsWithdrawn field. Neither
+    // LedgerProjection nor the retained accounting history keeps a per-account withdrawn total, so
+    // this folds the tx_body withdrawals off the same bus (rollback-aware). Not persisted.
+    WithdrawalTracker withdrawalTracker = wireWithdrawalTracker(archiveBus);
+
     return new RuntimeProjections(
         handleIndex,
         dexPools,
@@ -376,7 +385,8 @@ public final class BeanIndexMain {
         accounting.optimalPoolCount(),
         new DexApi(dexPools, dexTrades),
         anchorArchive,
-        governanceTracker);
+        governanceTracker,
+        withdrawalTracker);
   }
 
   /**
@@ -402,6 +412,34 @@ public final class BeanIndexMain {
           } catch (RuntimeException e) {
             healthy.set(false);
             System.err.println("[bean-index] governance vote-delegation tracker disabled: " + e);
+          }
+        });
+    return tracker;
+  }
+
+  /**
+   * Build the reward-account withdrawal tracker and subscribe it to the ingest bus (both the
+   * live-follow and backfill paths publish there), mirroring the ledger projection's rollback
+   * handling. A fold/rollback error disables it rather than crashing ingest (the {@code
+   * rewardsWithdrawn} field then falls back to its null stub).
+   */
+  private static WithdrawalTracker wireWithdrawalTracker(ChainEventBus bus) {
+    WithdrawalTracker tracker = new WithdrawalTracker();
+    AtomicBoolean healthy = new AtomicBoolean(true);
+    bus.subscribe(
+        event -> {
+          if (!healthy.get()) {
+            return;
+          }
+          try {
+            switch (event) {
+              case ChainEvent.RollForward f -> tracker.apply(f.block());
+              case ChainEvent.RollBackward b -> tracker.rollbackTo(b.target());
+              case ChainEvent.RollBackwardToOrigin ignored -> tracker.rollbackToOrigin();
+            }
+          } catch (RuntimeException e) {
+            healthy.set(false);
+            System.err.println("[bean-index] reward-account withdrawal tracker disabled: " + e);
           }
         });
     return tracker;
@@ -1223,7 +1261,8 @@ public final class BeanIndexMain {
     /**
      * As above, with the per-epoch {@link LedgerAccountingHistory} retention store that backs the
      * cardanoscan HISTORICAL pages (past-epoch aggregates + reward-account reward history) and the
-     * governance vote-delegation tracker that backs the DRep voting-power field.
+     * governance vote-delegation tracker that backs the DRep voting-power field. Delegates with no
+     * withdrawal tracker.
      */
     public static Servers start(
         QueryIndex index,
@@ -1239,6 +1278,43 @@ public final class BeanIndexMain {
         long optimalPoolCount,
         LedgerAccountingHistory accountingHistory,
         GovernanceStateTracker governanceTracker)
+        throws IOException {
+      return start(
+          index,
+          blockStore,
+          submitter,
+          ports,
+          handleIndex,
+          ledgerProjection,
+          dexApi,
+          networkId,
+          epochToFirstSlot,
+          accounting,
+          optimalPoolCount,
+          accountingHistory,
+          governanceTracker,
+          null);
+    }
+
+    /**
+     * Fullest form: also with the {@link WithdrawalTracker} that backs a reward account's
+     * cumulative {@code rewardsWithdrawn} on the cardanoscan surface.
+     */
+    public static Servers start(
+        QueryIndex index,
+        BlockStore blockStore,
+        TxSubmitter submitter,
+        Ports ports,
+        HandleIndex handleIndex,
+        LedgerProjection ledgerProjection,
+        DexApi dexApi,
+        int networkId,
+        java.util.function.LongUnaryOperator epochToFirstSlot,
+        LedgerAccountingProjection accounting,
+        long optimalPoolCount,
+        LedgerAccountingHistory accountingHistory,
+        GovernanceStateTracker governanceTracker,
+        WithdrawalTracker withdrawalTracker)
         throws IOException {
       KupoHttpServer kupo = new KupoHttpServer(index);
       OgmiosServer ogmios = new OgmiosServer(index, ledgerProjection, submitter);
@@ -1262,7 +1338,8 @@ public final class BeanIndexMain {
               networkId,
               epochToFirstSlot,
               optimalPoolCount,
-              governanceTracker);
+              governanceTracker,
+              withdrawalTracker);
       return new Servers(
           kupo,
           ogmios,
