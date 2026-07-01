@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.network.protocols.leios.EndorserBlock;
 import java.util.ArrayList;
@@ -192,6 +193,41 @@ public final class Mempool {
     public Optional<byte[]> standaloneCbor() {
       return Optional.ofNullable(standalone());
     }
+
+    /**
+     * The standalone tx in the native <b>Dijkstra</b> 3-element shape {@code [transaction_body,
+     * transaction_witness_set, auxiliary_data/null]}, for diffusing past the Conway→Dijkstra hard
+     * fork. A Conway 4-element submission ({@code [body, witness_set, is_valid,
+     * auxiliary_data/null]} — what the vendored Conway cli's {@code build-raw} produces) is
+     * <em>re-wrapped</em>: the top-level {@code is_valid} bool, which Dijkstra moved to the
+     * block-level {@code invalid_transactions}, is dropped. A tx already submitted in the 3-element
+     * form rebuilds byte-identically (the parts are the verbatim slices). Empty for a
+     * validation-only tx (no raw bytes).
+     *
+     * <p><b>Why bean re-wraps rather than diffusing verbatim.</b> The body is the first element and
+     * is left untouched, so the txid ({@code Blake2b256(body)}) and every witness (which signs the
+     * body) stay valid — only the envelope arity changes. Diffusing a Conway-tagged 4-element tx to
+     * a Dijkstra upstream gets value-transfers forward-translated and forged, but leaves cert /
+     * pool-registration txs unforged; presenting the native Dijkstra shape, tagged with the
+     * Dijkstra era arm, is what lets a cert tx land ({@code bean-index} #120). A 4-element array is
+     * rejected outright by bean's own {@code DijkstraTx.decodeTransaction} (it requires exactly 3
+     * elements). (Re-wrapping is sound for a diffused standalone tx because a tx submitted for
+     * diffusion is always {@code is_valid = true}: phase-2 invalidity is a block-forge outcome,
+     * never carried by a standalone wire tx.)
+     */
+    public Optional<byte[]> standaloneCborDijkstra() {
+      if (rawBody == null) {
+        return Optional.empty(); // validation-only tx — nothing to serve
+      }
+      CborWriter w =
+          new CborWriter().writeArrayHeader(3).writeEncoded(rawBody).writeEncoded(rawWitnessSet);
+      if (rawAuxiliaryData == null) {
+        w.writeNull();
+      } else {
+        w.writeEncoded(rawAuxiliaryData);
+      }
+      return Optional.of(w.toByteArray());
+    }
   }
 
   /** The outcome of {@link #admit}. */
@@ -268,6 +304,22 @@ public final class Mempool {
    * wall-clock-to-slot mapping (e.g. mainnet's Byron slot offset), which fall back to the tip slot.
    */
   private java.util.function.LongSupplier wallClockSlot;
+
+  /**
+   * Whether the live chain tip is in the <b>Dijkstra</b> era — a predicate the admit path consults
+   * to normalize a submitted Conway 4-element transaction ({@code [body, wits, is_valid, aux]},
+   * what the vendored Conway {@code cardano-cli build-raw} emits) to the native Dijkstra 3-element
+   * shape ({@code [body, wits, aux]}, the top-level {@code is_valid} dropped) before it is stored.
+   * Storing the native shape is what makes every downstream path consistent — N2N diffusion
+   * ({@code MempoolTxProvider}), the N2C tx-monitor, and the forge all serve/embed the one stored
+   * form the network (and bean's own {@code DijkstraTx.decodeTransaction}, which rejects a
+   * 4-element array) accepts. Wired once from the follow loop / chain store as a supplier so it
+   * tracks the tip across the Conway→Dijkstra fork, exactly as the N2N diffusion era arm does
+   * ({@code () -> currentEraIndex(chainDb)}). Defaults to a constant {@code false}: with no wiring
+   * (relaxed tests, a Conway-only chain pre-fork) the admit path stores the submitted bytes
+   * verbatim — the unchanged, byte-preserving behaviour.
+   */
+  private java.util.function.BooleanSupplier dijkstraTip = () -> false;
 
   /** A full-validation mempool over the current tip UTxO. */
   public Mempool(
@@ -527,6 +579,19 @@ public final class Mempool {
    */
   public synchronized void setWallClockSlot(java.util.function.LongSupplier slotSource) {
     this.wallClockSlot = slotSource;
+  }
+
+  /**
+   * Wire the live-tip-is-Dijkstra predicate the admit path consults to normalize a submitted Conway
+   * 4-element transaction to the native Dijkstra 3-element shape before storing it (see the {@link
+   * #dijkstraTip} field). Pass a supplier that tracks the chain tip's era (e.g. {@code () ->
+   * currentEraIndex(chainDb) == DIJKSTRA_ERA}), mirroring the N2N diffusion era arm so a tx
+   * submitted over N2C on a chain past the Conway→Dijkstra fork is stored (and thus diffused,
+   * monitored and forged) in the shape the network accepts. Pass {@code null} to clear (back to the
+   * constant-{@code false}, byte-preserving default).
+   */
+  public synchronized void setDijkstraTip(java.util.function.BooleanSupplier tipIsDijkstra) {
+    this.dijkstraTip = tipIsDijkstra == null ? () -> false : tipIsDijkstra;
   }
 
   /**
