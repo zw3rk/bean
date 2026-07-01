@@ -170,8 +170,10 @@ public final class LeadershipScheduleEmitter {
       }
       List<Long> slots = new ArrayList<>();
       for (long slot = from; slot < to; slot++) {
-        BlockForge.VrfCert cert = BlockForge.evaluateVrf(slot, epochNonce, keys.vrfSecretKey());
-        if (BlockForge.isLeader(cert, sigma, activeSlotCoeff)) {
+        // The exact leadership predicate the producer decides with (BlockForge.leadsSlot =
+        // isLeader(evaluateVrf(...))) — shared with the producer's precomputed LeadershipSchedule
+        // (#75), so this .ics and the live forge never disagree on a leader slot.
+        if (BlockForge.leadsSlot(slot, epochNonce, keys.vrfSecretKey(), sigma, activeSlotCoeff)) {
           slots.add(slot);
         }
       }
