@@ -107,6 +107,8 @@ final class SplashSpectrumConsumedOrderAuditTest {
     assertTrue(SplashSpectrumConsumedOrderAudit.hasConsumedTransaction(summary));
 
     String json = summary.toJson();
+    assertTrue(json.contains("\"status\":\"complete\""), json);
+    assertTrue(summary.toJson("running").contains("\"status\":\"running\""), json);
     assertTrue(json.contains("\"dex_group\":\"SPLASH_SPECTRUM\""), json);
     assertTrue(json.contains("\"public_coverage_claim\":false"), json);
     assertTrue(json.contains("\"candidate_order_refs\":2"), json);
@@ -163,6 +165,7 @@ final class SplashSpectrumConsumedOrderAuditTest {
 
     String artifact = Files.readString(out, StandardCharsets.UTF_8);
     assertEquals(stdout, artifact, "the archive file is the exact emitted JSON line");
+    assertTrue(artifact.contains("\"status\":\"complete\""), artifact);
     assertTrue(artifact.contains("\"credential_matches\":2"), artifact);
     assertTrue(artifact.contains("\"candidate_order_refs\":1"), artifact);
     assertTrue(artifact.contains("\"spent_order_refs\":1"), artifact);

@@ -176,6 +176,8 @@ final class GeniusYieldOrderBookAuditTest {
     assertTrue(GeniusYieldOrderBookAudit.hasCancelRedeemer(summary));
 
     String json = summary.toJson();
+    assertTrue(json.contains("\"status\":\"complete\""), json);
+    assertTrue(summary.toJson("running").contains("\"status\":\"running\""), json);
     assertTrue(json.contains("\"dex\":\"GENIUSYIELD\""), json);
     assertTrue(json.contains("\"v1_v1_1_order_credentials_verified\":false"), json);
     assertTrue(json.contains("\"decoded\":1"), json);

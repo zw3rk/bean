@@ -127,6 +127,8 @@ final class MuesliSwapOrderBookAuditTest {
     assertTrue(MuesliSwapOrderBookAudit.hasFullMatchRedeemer(summary));
 
     String json = summary.toJson();
+    assertTrue(json.contains("\"status\":\"complete\""), json);
+    assertTrue(summary.toJson("running").contains("\"status\":\"running\""), json);
     assertTrue(json.contains("\"dex\":\"MUESLISWAP_ORDERBOOK\""), json);
     assertTrue(json.contains("\"v1_1\":5"), json);
     assertTrue(json.contains("\"spent_with_redeemer\":4"), json);

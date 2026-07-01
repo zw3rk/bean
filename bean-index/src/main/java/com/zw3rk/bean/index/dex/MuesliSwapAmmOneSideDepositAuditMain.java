@@ -39,7 +39,7 @@ public final class MuesliSwapAmmOneSideDepositAuditMain {
     long progressEvery = DexAuditOutput.progressEvery(opts.get("--progress-every"), 10_000);
     DexAuditOutput.writeRunning(out, "muesli-amm-one-side-deposit");
     Consumer<MuesliSwapAmmOneSideDepositAudit.Summary> progress =
-        DexAuditOutput.summaryWriter(out, MuesliSwapAmmOneSideDepositAudit.Summary::toJson);
+        DexAuditOutput.summaryWriter(out, summary -> summary.toJson("running"));
     try (OffHeapIndex index = OffHeapIndex.openExisting(indexDir)) {
       MuesliSwapAmmOneSideDepositAudit.Summary summary =
           MuesliSwapAmmOneSideDepositAudit.scan(index, progress, progressEvery);

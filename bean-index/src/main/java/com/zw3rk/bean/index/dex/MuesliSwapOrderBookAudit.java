@@ -349,7 +349,12 @@ public final class MuesliSwapOrderBookAudit {
     }
 
     public String toJson() {
+      return toJson("complete");
+    }
+
+    String toJson(String status) {
       return Json.obj()
+          .str("status", status)
           .str("dex", Dex.MUESLISWAP_ORDERBOOK.name())
           .str("order_v1_credential", MuesliSwapOrderBook.ORDER_V1_CRED_HEX)
           .str("order_v1_1_credential", MuesliSwapOrderBook.ORDER_V1_1_CRED_HEX)

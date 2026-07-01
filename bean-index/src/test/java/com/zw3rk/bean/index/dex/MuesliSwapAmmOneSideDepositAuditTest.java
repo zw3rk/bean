@@ -81,6 +81,8 @@ final class MuesliSwapAmmOneSideDepositAuditTest {
     assertEquals(0, summary.spentOneSideDeposits());
 
     String json = summary.toJson();
+    assertTrue(json.contains("\"status\":\"complete\""), json);
+    assertTrue(summary.toJson("running").contains("\"status\":\"running\""), json);
     assertTrue(json.contains("\"dex\":\"MUESLISWAP_AMM\""), json);
     assertTrue(json.contains("\"one_side_deposit\":1"), json);
     assertTrue(json.contains("\"malformed_batch_orders\":1"), json);

@@ -40,7 +40,7 @@ public final class GeniusYieldOrderBookAuditMain {
     long progressEvery = DexAuditOutput.progressEvery(opts.get("--progress-every"), 10_000);
     DexAuditOutput.writeRunning(out, "geniusyield-orderbook");
     Consumer<GeniusYieldOrderBookAudit.Summary> progress =
-        DexAuditOutput.summaryWriter(out, GeniusYieldOrderBookAudit.Summary::toJson);
+        DexAuditOutput.summaryWriter(out, summary -> summary.toJson("running"));
     try (OffHeapIndex index = OffHeapIndex.openExisting(indexDir)) {
       GeniusYieldOrderBookAudit.Summary summary =
           GeniusYieldOrderBookAudit.scan(index, progress, progressEvery);

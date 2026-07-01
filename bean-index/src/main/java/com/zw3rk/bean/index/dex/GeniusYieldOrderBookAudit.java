@@ -512,7 +512,12 @@ public final class GeniusYieldOrderBookAudit {
     }
 
     public String toJson() {
+      return toJson("complete");
+    }
+
+    String toJson(String status) {
       return Json.obj()
+          .str("status", status)
           .str("dex", Dex.GENIUSYIELD.name())
           .str("config_v1_credential", CONFIG_V1_CRED_HEX)
           .str("config_v1_1_credential", CONFIG_V1_1_CRED_HEX)

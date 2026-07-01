@@ -324,7 +324,12 @@ public final class MuesliSwapAmmOneSideDepositAudit {
     }
 
     public String toJson() {
+      return toJson("complete");
+    }
+
+    String toJson(String status) {
       return Json.obj()
+          .str("status", status)
           .str("dex", Dex.MUESLISWAP_AMM.name())
           .str("batch_order_credential", MuesliSwapAmm.BATCH_ORDER_CRED_HEX)
           .num("credential_matches", credentialMatches)

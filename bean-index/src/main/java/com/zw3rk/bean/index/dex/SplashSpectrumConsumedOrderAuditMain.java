@@ -46,7 +46,7 @@ public final class SplashSpectrumConsumedOrderAuditMain {
             maxCredentialMatches, opts.containsKey("--stop-after-requirements"));
     DexAuditOutput.writeRunning(out, "splash-spectrum-consumed-order");
     Consumer<SplashSpectrumConsumedOrderAudit.Summary> progress =
-        DexAuditOutput.summaryWriter(out, SplashSpectrumConsumedOrderAudit.Summary::toJson);
+        DexAuditOutput.summaryWriter(out, summary -> summary.toJson("running"));
     try (OffHeapIndex index = OffHeapIndex.openExisting(indexDir)) {
       SplashSpectrumConsumedOrderAudit.Summary summary =
           SplashSpectrumConsumedOrderAudit.scan(index, progress, progressEvery, scanOptions);

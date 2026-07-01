@@ -836,7 +836,12 @@ public final class SplashSpectrumConsumedOrderAudit {
     }
 
     public String toJson() {
+      return toJson("complete");
+    }
+
+    String toJson(String status) {
       return Json.obj()
+          .str("status", status)
           .str("dex_group", "SPLASH_SPECTRUM")
           .str("settings_source", SETTINGS_SOURCE)
           .bool("public_coverage_claim", false)

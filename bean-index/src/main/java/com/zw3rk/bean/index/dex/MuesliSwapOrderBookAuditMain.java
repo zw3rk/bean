@@ -40,7 +40,7 @@ public final class MuesliSwapOrderBookAuditMain {
     long progressEvery = DexAuditOutput.progressEvery(opts.get("--progress-every"), 10_000);
     DexAuditOutput.writeRunning(out, "muesli-orderbook");
     Consumer<MuesliSwapOrderBookAudit.Summary> progress =
-        DexAuditOutput.summaryWriter(out, MuesliSwapOrderBookAudit.Summary::toJson);
+        DexAuditOutput.summaryWriter(out, summary -> summary.toJson("running"));
     try (OffHeapIndex index = OffHeapIndex.openExisting(indexDir)) {
       MuesliSwapOrderBookAudit.Summary summary =
           MuesliSwapOrderBookAudit.scan(index, progress, progressEvery);
