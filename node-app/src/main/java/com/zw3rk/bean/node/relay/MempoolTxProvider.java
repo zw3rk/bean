@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.relay;
 
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxProvider;
+import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.LinkedHashSet;
@@ -72,7 +73,13 @@ public final class MempoolTxProvider implements TxProvider {
       var cbor = tx.standaloneCbor();
       if (cbor.isPresent()) {
         announced.add(key);
-        out.add(new Entry(txId, cbor.get().length, cbor.get()));
+        // Advertise the size the tx occupies ON THE WIRE, not the bare inner CBOR length: it is
+        // served under the tag-24 CBOR-in-CBOR wrapper `#6.24(bstr .cbor tx)` in ReplyTxs, so a
+        // peer
+        // re-derives the same `txWireSize` (inner length + 2 + {1|2|3|5} wrapper bytes) from the tx
+        // it decodes and compares it against this announced size. Announcing `cbor.length` under-
+        // counts by 3–7 bytes (#127) — within the peer's 32-byte tolerance, but still wrong.
+        out.add(new Entry(txId, TxSubmission2.txWireSize(cbor.get().length), cbor.get()));
       }
     }
     return out;

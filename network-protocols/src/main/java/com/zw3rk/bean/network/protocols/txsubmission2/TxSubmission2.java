@@ -110,6 +110,40 @@ public final class TxSubmission2 {
     w.writeArrayHeader(2).writeUInt(eraIndex).writeCborInCbor(tx);
   }
 
+  // ----- wire size -----
+
+  /**
+   * The on-wire size a provider must advertise for a transaction in {@code ReplyTxIds}: the inner
+   * standalone-tx CBOR length plus the CBOR-in-CBOR (tag&nbsp;24) wrapper overhead. This is the
+   * number of bytes the tx occupies inside a {@code ReplyTxs} arm as {@code #6.24(bstr .cbor tx)},
+   * and exactly what a stock cardano-node re-derives from the tx it decodes and compares against
+   * the announced size — cardano-ledger's {@code txWireSize = innerLen + wrapCBORinCBOROverhead
+   * innerLen} (Shelley {@code API/Mempool.hs}). Advertising the bare inner length under-counts by
+   * {@link #wrapCBORinCBOROverhead} (~3–7 bytes); the node tolerates a 32-byte discrepancy so it is
+   * not a hard reject, but it is still the wrong value (#127).
+   *
+   * <p>The HardFork era arm {@code [eraIndex, …]} bean wraps around the tx (see {@link #writeTx})
+   * is a separate NS-telescope layer that the peer's {@code txSize} does <em>not</em> count, so it
+   * is intentionally excluded here.
+   */
+  public static long txWireSize(long innerLen) {
+    return innerLen + wrapCBORinCBOROverhead(innerLen);
+  }
+
+  /**
+   * Bytes added by wrapping a tx of {@code innerLen} bytes as tag-24 CBOR-in-CBOR {@code #6.24(bstr
+   * .cbor tx)}: the tag {@code 0xd818} (always 2 bytes) plus the byte-string length header, which
+   * is canonical-CBOR shortest-form — 1/2/3/5 bytes for {@code innerLen} ≤ 23 / ≤ 0xff / ≤ 0xffff /
+   * else. Byte-for-byte with cardano-ledger's {@code wrapCBORinCBOROverhead}; a transaction never
+   * approaches the 4&nbsp;GiB the next (9-byte) form would need, so the ledger stops at 5 and so do
+   * we.
+   */
+  public static long wrapCBORinCBOROverhead(long innerLen) {
+    long lengthHeader =
+        innerLen <= 0x17L ? 1L : innerLen <= 0xFFL ? 2L : innerLen <= 0xFFFFL ? 3L : 5L;
+    return 2L + lengthHeader;
+  }
+
   // ----- decode -----
 
   public static TxSubmission2Message decode(CborReader r) {
