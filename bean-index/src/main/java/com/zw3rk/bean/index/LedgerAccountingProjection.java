@@ -75,6 +75,33 @@ public final class LedgerAccountingProjection {
   private DecentralisationSchedule decentralisation; // nullable — per-epoch d feed (task #20/#42)
   private IndexPoint tip;
 
+  // ---- contiguity + degraded (BUG-1 guard) ---------------------------------------------------
+  //
+  // This projection is BOTH the bootstrap catch-up fold target AND the live-bus subscriber. If a
+  // catch-up lands SHORT of the persisted index tip (the settled store lags, or the relay stage
+  // returns a non-REACHED_TIP outcome) the projection sits at some T' < T_idx, yet the live follow
+  // then resumes from index.tip() == T_idx and delivers T_idx+1. The monotonicity check below only
+  // rejects a block AT-OR-BEFORE the tip, NOT a forward GAP — so folding T_idx+1 at T' would
+  // silently skip the (T', T_idx] blocks' per-pool counts / fees / σ, and advance the tip in
+  // lockstep with the index so the tip-equality checkpoint gate PASSES and persists a CORRUPT
+  // checkpoint (restored permanently next start). We guard against that by tracking the last-folded
+  // block number and refusing a non-contiguous forward block, freezing the projection instead.
+  //
+  // lastBlockNo: block number of the last folded block (-1 before any block). Thread-confined to
+  // the
+  // single index-writer thread; restored on rollback via the aggregate journal (like txThisEpoch).
+  private long lastBlockNo = -1;
+
+  // degraded: once a gap is detected (or the wiring marks a short catch-up) the projection FREEZES
+  // at its last consistent tip T' — it folds no further block, applies no rollback, and is NEVER
+  // checkpointed. Its accounting fields keep serving AS-OF T' (correct there, merely stale — we do
+  // NOT null-stub, since the frozen state is internally consistent and more useful than nulls; the
+  // flag lets the checkpoint gate + the serving surface detect the stall via isDegraded()). This is
+  // the sole cross-thread field — written on the writer/catch-up thread, read by the shutdown-hook
+  // checkpoint gate and the server surface — so it is volatile for visibility.
+  private volatile boolean degraded;
+  private String degradedReason; // set once, alongside `degraded` (writer-thread only)
+
   // ---- projection-local aggregates the ledger's own journal does not cover (tasks #21, #22) -----
   //
   // The reused LedgerState journals its own state (UTxO, σ snapshots, per-pool block counts, pots),
@@ -215,9 +242,37 @@ public final class LedgerAccountingProjection {
    * the whole block — tick included — is a single rollback unit.
    */
   public void apply(IngestBlock block) {
+    // A degraded projection is FROZEN at its last consistent tip T': drop every subsequent bus
+    // event
+    // (fold and rollback alike) so it stays consistent and is never advanced past the detected gap.
+    if (degraded) {
+      return;
+    }
     if (tip != null && block.point().compareTo(tip) <= 0) {
       throw new IllegalArgumentException(
           "non-monotonic block " + block.point() + " at or before tip " + tip);
+    }
+    // Contiguity guard (BUG-1): a forward block must be exactly lastBlockNo+1. A gap (the block
+    // number skips ahead) means an earlier catch-up landed short and the live follow resumed from a
+    // higher index tip — folding it would silently skip the intervening blocks and corrupt a later
+    // checkpoint. Freeze the projection instead of folding it. We deliberately do NOT throw: a
+    // throw
+    // into the ingest thread could tear down the whole ingest loop. The check is disabled while
+    // lastBlockNo < 0 — before the first block, and for the single block right after a rollback (a
+    // reorg re-numbers the frontier; see rollbackTo), where contiguity is re-established afresh.
+    // The
+    // BUG-1 gap has no preceding rollback, so it is always caught; the catch-up wiring also marks a
+    // short catch-up degraded directly (belt-and-suspenders).
+    if (lastBlockNo >= 0 && block.blockNo() != lastBlockNo + 1) {
+      markDegraded(
+          "non-contiguous block "
+              + block.blockNo()
+              + " after "
+              + lastBlockNo
+              + " (a catch-up landed short of the index tip; freezing accounting at "
+              + tip
+              + ")");
+      return;
     }
     ledger.beginBlock(new LedgerPoint(block.slot(), block.point().hash()));
     // The txThisEpoch value before this block: a rollback that undoes this block restores it (the
@@ -299,6 +354,7 @@ public final class LedgerAccountingProjection {
       aggregateJournal.removeFirst(); // settled beyond the rollback window; drop the reversal info
     }
     tip = block.point();
+    lastBlockNo = block.blockNo();
   }
 
   /**
@@ -366,6 +422,11 @@ public final class LedgerAccountingProjection {
    * the entry last-write-wins (see {@link EpochHistory}).
    */
   public void rollbackTo(IndexPoint target) {
+    // A degraded projection is frozen: it neither folds nor rolls back (see apply / the BUG-1
+    // note).
+    if (degraded) {
+      return;
+    }
     ledger.rollbackTo(new LedgerPoint(target.slot(), target.hash()));
     long restoredTxThisEpoch = txThisEpoch;
     boolean anyUndone = false;
@@ -387,8 +448,47 @@ public final class LedgerAccountingProjection {
     }
     if (anyUndone) {
       txThisEpoch = restoredTxThisEpoch;
+      // Re-establish contiguity afresh from the block after the reorg: the new frontier's block
+      // number need not be target.blockNo+1 (a reorg re-numbers), so leave the next forward block
+      // unchecked (lastBlockNo unknown) and resume the guard from it (see the apply() note).
+      lastBlockNo = -1;
     }
     tip = target;
+  }
+
+  // ---- degraded (BUG-1) state --------------------------------------------------------------
+
+  /**
+   * Mark the projection <b>DEGRADED</b> (frozen at its last consistent tip {@code T'}). Idempotent
+   * — the first reason wins. Two callers, belt-and-suspenders: the apply-time contiguity guard (a
+   * live follow delivered a non-contiguous block) and the bootstrap wiring directly (a catch-up
+   * returned short of the persisted index tip). Either path alone freezes the projection so no
+   * corrupt checkpoint is ever written. Called on the writer/catch-up thread.
+   */
+  public void markDegraded(String reason) {
+    if (!degraded) {
+      degradedReason = reason;
+      degraded = true; // publish the reason before the flag (volatile write is the release)
+      System.err.println(
+          "[bean-index] ledger-accounting projection DEGRADED (frozen at " + tip + "): " + reason);
+    }
+  }
+
+  /**
+   * Whether the projection is degraded (frozen at its last consistent tip). A degraded projection
+   * folds no further block, applies no rollback, is <b>never checkpointed</b>, and keeps serving
+   * its accounting fields <b>as-of that frozen tip</b> — the data is correct there, merely stale,
+   * so we deliberately do not null-stub it (a consistent-but-stale σ/pots is more useful than
+   * nulls, and this flag lets operators / the serving surface detect the stall). See the BUG-1
+   * guard note.
+   */
+  public boolean isDegraded() {
+    return degraded;
+  }
+
+  /** The reason the projection degraded, if it is degraded. */
+  public Optional<String> degradedReason() {
+    return degraded ? Optional.ofNullable(degradedReason) : Optional.empty();
   }
 
   // ---- query surface (delegates to the reused engine) ----------------------------------------

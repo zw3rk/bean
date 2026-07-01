@@ -788,6 +788,15 @@ public final class BeanIndexMain {
       return;
     }
     if (source == null) {
+      // Stage 1 landed short and there is no relay to close the gap: FREEZE the projection (BUG-1)
+      // so the live follow's first (non-contiguous) block is dropped, not silently folded, and no
+      // corrupt checkpoint is ever written. It keeps serving as-of the settled tip.
+      accounting.markDegraded(
+          "settled store tip "
+              + accounting.tip().orElse(null)
+              + " lags index tip "
+              + tip
+              + " and no --relay-host is set");
       System.out.println(
           "[bean-index] accounting settled store tip "
               + accounting.tip().orElse(null)
@@ -817,6 +826,14 @@ public final class BeanIndexMain {
                 : "; NO checkpoint (accounting serves as-of "
                     + accounting.tip().orElse(null)
                     + ", re-folded next start)"));
+    // The relay stage did not reach T_idx (INCOMPLETE / PEER_ERROR / DIVERGED / INTERSECT_NOT_FOUND
+    // / TIMED_OUT): FREEZE the projection (BUG-1) so the live follow cannot silently fold across
+    // the
+    // remaining gap and pin a corrupt checkpoint at shutdown.
+    if (!relay.reachedTip()) {
+      accounting.markDegraded(
+          "relay catch-up did not reach index tip " + tip + " (outcome=" + relay.outcome() + ")");
+    }
   }
 
   /**
@@ -1025,13 +1042,23 @@ public final class BeanIndexMain {
    * Write the settled ledger-accounting checkpoint (σ / rewards / pots) beside the projection
    * bundle (plan §W2c) so the next restart restores it rather than re-folding from genesis. Off the
    * hot path (persist points only). Written only when the accounting ledger is <b>seeded</b>
-   * ({@code currentEpoch ≥ 0}) and its fold tip equals {@code tip} — so W2b's incremental-stake
-   * re-derivation from the persisted UTxO is consistent on restore; otherwise skipped (an unseeded
-   * or lagging accounting projection has nothing safe to checkpoint).
+   * ({@code currentEpoch ≥ 0}), <b>not degraded</b> (BUG-1: a projection frozen after a short
+   * catch-up must never be checkpointed — its state is stale/incomplete), and its fold tip equals
+   * {@code tip} — so W2b's incremental-stake re-derivation from the persisted UTxO is consistent on
+   * restore; otherwise skipped. Public as a test seam (like {@link #catchUpAccounting}), so the
+   * regression coverage can pin that a degraded projection is not persisted.
    */
-  private static void persistAccountingCheckpoint(
+  public static void persistAccountingCheckpoint(
       Path projectionsDir, IndexPoint tip, LedgerAccountingProjection accounting)
       throws IOException {
+    // BUG-1: a degraded (frozen) projection is stale/incomplete — checkpointing it would pin a
+    // corrupt σ/pots state that a tip-equality gate cannot detect once the tips advance in
+    // lockstep.
+    if (accounting.isDegraded()) {
+      System.err.println(
+          "[bean-index] ledger-accounting projection degraded; skipping checkpoint at " + tip);
+      return;
+    }
     if (accounting.currentEpoch() < 0 || !accounting.tip().map(tip::equals).orElse(false)) {
       return;
     }

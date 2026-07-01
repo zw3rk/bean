@@ -17,6 +17,7 @@
 package com.zw3rk.bean.index;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
@@ -232,5 +233,83 @@ final class LedgerAccountingProjectionTest {
     // A block whose issuer was not captured (empty) is not counted.
     p.apply(block(30_101, 0xC1, 4));
     assertEquals(1L, ls.blocksThisEpochOf(poolBHex), "a no-issuer block is not counted");
+  }
+
+  // ---- BUG-1: contiguity guard + degraded (frozen) state -------------------------------------
+
+  @Test
+  void aContiguousForwardFoldStillWorksAndIsNotDegraded() {
+    LedgerAccountingProjection p =
+        new LedgerAccountingProjection(seededLedger(), EPOCH_OF, MAX_SUPPLY, 8);
+    p.apply(block(30_000, 0xA1, 1, produce(0xA1, 0x11, 100L)));
+    p.apply(block(30_001, 0xA2, 2, produce(0xA2, 0x22, 200L)));
+    p.apply(block(30_002, 0xA3, 3));
+    assertFalse(p.isDegraded(), "a contiguous fold never degrades");
+    assertEquals(300L, p.utxoStakeOf(key(0x11)) + p.utxoStakeOf(key(0x22)), "both produces folded");
+    assertEquals(block(30_002, 0xA3, 3).point(), p.tip().orElseThrow(), "tip advanced normally");
+  }
+
+  @Test
+  void aNonContiguousForwardBlockDegradesAndIsNotFolded() {
+    LedgerAccountingProjection p =
+        new LedgerAccountingProjection(seededLedger(), EPOCH_OF, MAX_SUPPLY, 8);
+    IngestBlock b1 = block(30_000, 0xA1, 1, produce(0xA1, 0x11, 100L));
+    p.apply(b1);
+    assertEquals(100L, p.utxoStakeOf(key(0x11)), "b1 folded");
+
+    // A live follow that resumed from a HIGHER index tip (after a short catch-up) delivers block 5
+    // at tip block 1 — a gap of (1, 5]. Folding it would silently skip blocks 2..4.
+    IngestBlock gap = block(30_050, 0xB9, 5, produce(0xB9, 0x22, 999L));
+    p.apply(gap);
+
+    assertTrue(p.isDegraded(), "the gap froze the projection");
+    assertTrue(p.degradedReason().isPresent(), "a reason is recorded");
+    assertEquals(b1.point(), p.tip().orElseThrow(), "the gap block was NOT folded (tip unchanged)");
+    assertEquals(0L, p.utxoStakeOf(key(0x22)), "the gap block's UTxO was NOT applied");
+  }
+
+  @Test
+  void aDegradedProjectionDropsAllSubsequentForwardBlocksAndRollbacks() {
+    LedgerAccountingProjection p =
+        new LedgerAccountingProjection(seededLedger(), EPOCH_OF, MAX_SUPPLY, 8);
+    IngestBlock b1 = block(30_000, 0xA1, 1, produce(0xA1, 0x11, 100L));
+    p.apply(b1);
+    p.apply(block(30_050, 0xB9, 5)); // gap ⇒ degraded
+    assertTrue(p.isDegraded());
+
+    // Even a would-be-contiguous block (2) is now dropped — the projection stays frozen at b1.
+    p.apply(block(30_001, 0xA2, 2, produce(0xA2, 0x22, 200L)));
+    assertEquals(b1.point(), p.tip().orElseThrow(), "still frozen at b1 after a further apply");
+    assertEquals(0L, p.utxoStakeOf(key(0x22)), "the further block was not folded either");
+
+    // A rollback is also dropped (frozen): the tip does not move.
+    p.rollbackTo(b1.point());
+    assertEquals(b1.point(), p.tip().orElseThrow(), "a degraded projection does not roll back");
+    assertEquals(100L, p.utxoStakeOf(key(0x11)), "b1's state is intact");
+  }
+
+  @Test
+  void aReorgReEstablishesContiguityAfreshSoTheReplacementFrontierFoldsCleanly() {
+    // A reorg re-numbers the frontier: after rolling back, the replacement block need not be
+    // target.blockNo+1. The guard is re-established afresh from that block, so a legit reorg with a
+    // differently-numbered replacement frontier is NOT mistaken for a gap (mirrors the synthetic
+    // numbering in Regression_task2122_AccountingAggregateRollback).
+    LedgerAccountingProjection p =
+        new LedgerAccountingProjection(seededLedger(), EPOCH_OF, MAX_SUPPLY, 8);
+    p.apply(block(30_000, 0xA1, 1, produce(0xA1, 0x11, 100L)));
+    IngestBlock b2 = block(30_001, 0xA2, 2, produce(0xA2, 0x22, 200L));
+    p.apply(b2);
+    p.apply(block(30_002, 0xA3, 3));
+
+    p.rollbackTo(b2.point()); // undo block 3; frontier re-numbers
+    IngestBlock replacement = block(30_003, 0xC7, 7, produce(0xC7, 0x33, 50L)); // number 7, not 3
+    p.apply(replacement);
+
+    assertFalse(p.isDegraded(), "a reorg replacement frontier is not a gap");
+    assertEquals(replacement.point(), p.tip().orElseThrow(), "the replacement block folded");
+    assertEquals(50L, p.utxoStakeOf(key(0x33)), "its UTxO applied");
+    // Contiguity resumes from the replacement: 8 == 7+1 folds, 99 would degrade.
+    p.apply(block(30_004, 0xC8, 8));
+    assertFalse(p.isDegraded(), "contiguity resumed from the replacement frontier");
   }
 }
