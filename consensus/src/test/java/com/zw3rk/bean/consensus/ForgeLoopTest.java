@@ -38,9 +38,12 @@ import java.io.IOException;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -55,8 +58,8 @@ final class ForgeLoopTest {
 
   /**
    * The forge-decision log label must be the Blake2b-224 <em>pool id</em> prefix (what the
-   * leadership schedule and σ-watch print), not the raw 64-hex cold vkey that the metrics CSV uses —
-   * otherwise a diagnostic line cannot be matched back to a scheduled leader slot.
+   * leadership schedule and σ-watch print), not the raw 64-hex cold vkey that the metrics CSV uses
+   * — otherwise a diagnostic line cannot be matched back to a scheduled leader slot.
    */
   @Test
   void poolLabelIsBlake2b224PoolIdPrefix() {
@@ -277,5 +280,123 @@ final class ForgeLoopTest {
     assertTrue(
         loop.forgeSlot(100, bytes(4, 32), Ratio.of(1, 1), Ratio.of(1, 1)).isPresent(),
         "the default (always-true) forgeable gate forges as before");
+  }
+
+  // --- leader-VRF cert cache (#75 follow-on: don't re-prove the leader VRF the schedule proved)
+  // ---
+
+  /** freshLoop's VRF secret key (same seed), so a test can recompute the expected leader cert. */
+  private static byte[] freshLoopVrfSecretKey() {
+    return SodiumVrf.keypairFromSeed(bytes(3, SodiumVrf.SEED_SIZE)).secretKey();
+  }
+
+  /** The vrf_cert = [output, proof] out of a forged {@code [header_body, kes_signature]} header. */
+  private static byte[][] vrfCertOf(byte[] header) {
+    CborReader r = new CborReader(MemorySegment.ofArray(header));
+    r.readArrayHeader(); // [header_body, kes_signature]
+    byte[] hb = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+    CborReader h = new CborReader(MemorySegment.ofArray(hb));
+    h.readArrayHeader(); // 10-field header_body
+    h.readUInt(); // block_number
+    h.readUInt(); // slot
+    h.readRawItem(); // prev_hash (null at genesis, or bytes)
+    h.readByteString(); // issuer_vkey
+    h.readByteString(); // vrf_vkey
+    h.readArrayHeader(); // vrf_cert = [output, proof]
+    byte[] output = h.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    byte[] proof = h.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    return new byte[][] {output, proof};
+  }
+
+  @Test
+  void forgeReusesACachedLeaderVrfCertInsteadOfRecomputing(@TempDir Path dir) throws IOException {
+    // The #75 schedule already proved this slot's leader VRF to decide leadership; the forge must
+    // reuse that cert, not re-prove it. Proof: install a cache that returns a SENTINEL cert (bytes
+    // no real prove would produce) — at f=σ=1 the pool leads regardless of the VRF output, so the
+    // forge succeeds and, IF it used the cache, the header carries the sentinel. A recompute would
+    // instead carry the genuine prove. The cache is also asserted consulted exactly once with the
+    // forge's real (slot, epochNonce, vrfSecretKey).
+    ForgeLoop loop = freshLoop(dir);
+    byte[] nonce = bytes(4, 32);
+    Ratio f = Ratio.of(1, 1);
+    Ratio sigma = Ratio.of(1, 1); // always leads, so leadership is independent of the cert bytes
+
+    byte[] sentinelOutput = new byte[64];
+    Arrays.fill(sentinelOutput, (byte) 0x11);
+    byte[] sentinelProof = new byte[80];
+    Arrays.fill(sentinelProof, (byte) 0x22);
+    BlockForge.VrfCert sentinel = new BlockForge.VrfCert(sentinelOutput, sentinelProof);
+
+    AtomicInteger lookups = new AtomicInteger();
+    AtomicReference<long[]> seenSlot = new AtomicReference<>();
+    AtomicReference<byte[]> seenNonce = new AtomicReference<>();
+    AtomicReference<byte[]> seenKey = new AtomicReference<>();
+    loop.setLeaderVrfCache(
+        (slot, epochNonce, vrfSecretKey) -> {
+          lookups.incrementAndGet();
+          seenSlot.set(new long[] {slot});
+          seenNonce.set(epochNonce);
+          seenKey.set(vrfSecretKey);
+          return Optional.of(sentinel);
+        });
+
+    ForgeLoop.Forged forged = loop.forgeSlot(100, nonce, sigma, f).orElseThrow();
+
+    assertEquals(1, lookups.get(), "the cache is consulted exactly once for the led slot");
+    assertEquals(100, seenSlot.get()[0], "…with the forge's slot");
+    assertArrayEquals(nonce, seenNonce.get(), "…the forge's epoch nonce");
+    assertArrayEquals(freshLoopVrfSecretKey(), seenKey.get(), "…and the forge's VRF secret key");
+
+    byte[][] headerCert = vrfCertOf(forged.header());
+    assertArrayEquals(
+        sentinelOutput, headerCert[0], "the header carries the CACHED vrf output ⇒ no re-prove");
+    assertArrayEquals(
+        sentinelProof, headerCert[1], "the header carries the CACHED vrf proof ⇒ no re-prove");
+  }
+
+  @Test
+  void forgeFallsBackToAFreshProveOnACacheMiss(@TempDir Path dir) throws IOException {
+    // A miss (empty ⇒ no schedule / η rolled / disabled) MUST fall back to a fresh evaluateVrf,
+    // byte-identical to the pre-cache behaviour: the header verifies and carries exactly the cert a
+    // fresh prove yields.
+    ForgeLoop loop = freshLoop(dir);
+    byte[] nonce = bytes(4, 32);
+    Ratio f = Ratio.of(1, 1);
+    Ratio sigma = Ratio.of(1, 1);
+
+    AtomicInteger lookups = new AtomicInteger();
+    loop.setLeaderVrfCache(
+        (slot, epochNonce, vrfSecretKey) -> {
+          lookups.incrementAndGet();
+          return Optional.empty(); // simulate a miss: the forge must recompute
+        });
+
+    ForgeLoop.Forged forged = loop.forgeSlot(100, nonce, sigma, f).orElseThrow();
+    assertEquals(1, lookups.get(), "the cache is consulted (and missed)");
+    assertTrue(
+        HeaderValidator.verify(forged.header(), nonce, sigma, f, SLOTS_PER_KES_PERIOD),
+        "a cache miss forges a header that verifies (the recompute path)");
+
+    BlockForge.VrfCert fresh = BlockForge.evaluateVrf(100, nonce, freshLoopVrfSecretKey());
+    byte[][] headerCert = vrfCertOf(forged.header());
+    assertArrayEquals(fresh.output(), headerCert[0], "miss ⇒ header carries a fresh prove output");
+    assertArrayEquals(fresh.proof(), headerCert[1], "miss ⇒ header carries a fresh prove proof");
+  }
+
+  @Test
+  void aNullLeaderVrfCacheRestoresTheRecomputeDefault(@TempDir Path dir) throws IOException {
+    // Installing null restores the always-recompute default (no NPE), so wiring that clears the
+    // cache leaves the forge exactly as it was before the optimization.
+    ForgeLoop loop = freshLoop(dir);
+    byte[] nonce = bytes(4, 32);
+    Ratio f = Ratio.of(1, 1);
+    Ratio sigma = Ratio.of(1, 1);
+    loop.setLeaderVrfCache(null);
+    ForgeLoop.Forged forged = loop.forgeSlot(100, nonce, sigma, f).orElseThrow();
+    assertTrue(
+        HeaderValidator.verify(forged.header(), nonce, sigma, f, SLOTS_PER_KES_PERIOD),
+        "a null cache forges via a fresh prove, exactly as before");
+    BlockForge.VrfCert fresh = BlockForge.evaluateVrf(100, nonce, freshLoopVrfSecretKey());
+    assertArrayEquals(fresh.output(), vrfCertOf(forged.header())[0], "recompute output unchanged");
   }
 }

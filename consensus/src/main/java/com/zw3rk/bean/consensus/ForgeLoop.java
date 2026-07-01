@@ -28,7 +28,6 @@ import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import java.math.BigDecimal;
-import java.math.BigInteger;
 import java.math.RoundingMode;
 import java.util.HexFormat;
 import java.util.List;
@@ -109,6 +108,40 @@ public final class ForgeLoop {
   // consensus takes no upward dependency on the node-app spinner. See event-driven-forge-veto.md.
   private volatile java.util.function.LongPredicate forgeableAtSlot = s -> true;
 
+  /**
+   * An optional cache of the slot's leader {@link BlockForge.VrfCert}, consulted by {@link
+   * #forgeSlot} <em>before</em> it would recompute the (native, ~0.7 ms) VRF prove. It must return
+   * the precomputed cert <b>only</b> when that cert is byte-identical to a fresh {@code
+   * evaluateVrf(slot, epochNonce, vrfSecretKey)} — i.e. it was proved for this exact slot, epoch
+   * nonce and VRF key — and {@link java.util.Optional#empty()} otherwise, so the forge recomputes
+   * (the pre-cache behaviour). The forged header is byte-identical either way; the cache is a pure
+   * optimization, never a correctness input.
+   *
+   * <p>The producer installs the #75 leadership schedule's already-proved cert here: the schedule
+   * proved this exact VRF once when it decided the slot's leadership, so re-proving it in the forge
+   * is pure waste on the announce-critical path (the {@code vrf} stage of {@link StageTiming}). The
+   * schedule and the forge share η/slot/key, so the cached cert equals a fresh prove by
+   * construction — the schedule-side guards (covers-slot, η match, VRF-key match) make any mismatch
+   * a miss, never a wrong cert.
+   */
+  @FunctionalInterface
+  public interface LeaderVrfCache {
+    /**
+     * The precomputed cert for exactly this (slot, epochNonce, vrfSecretKey), or empty to prove.
+     */
+    java.util.Optional<BlockForge.VrfCert> lookup(
+        long slot, byte[] epochNonce, byte[] vrfSecretKey);
+
+    /** The default: nothing cached — every slot recomputes (the pre-cache behaviour). */
+    LeaderVrfCache NONE = (slot, epochNonce, vrfSecretKey) -> java.util.Optional.empty();
+  }
+
+  // The leader-VRF cert cache (default NONE ⇒ always recompute). Installed once at producer wiring
+  // (the multi-pool schedule-driven node); on a cache hit forgeSlot reuses the schedule's already-
+  // proved cert instead of re-proving the identical VRF, on any miss it falls back to a fresh
+  // evaluateVrf — byte-identical. Confined to one ForgeLoop, never global. See setLeaderVrfCache.
+  private volatile LeaderVrfCache leaderVrfCache = LeaderVrfCache.NONE;
+
   // Per-slot forge-decision logging (diagnostics) — gated, default off. With
   // -Dbean.forge.log.decisions=true, forgeSlot logs the leadership verdict (σ + leader fraction +
   // led?) on EVERY slot — verbose, for chasing a producer that never forges (σ ≤ 0 ⇒ isLeader
@@ -178,7 +211,9 @@ public final class ForgeLoop {
     this.poolLabel = poolLabel(issuerColdVkey);
   }
 
-  /** The pool-id label used in forge-decision logs: the first 8 hex of Blake2b-224(issuerColdVkey). */
+  /**
+   * The pool-id label used in forge-decision logs: the first 8 hex of Blake2b-224(issuerColdVkey).
+   */
   public static String poolLabel(byte[] issuerColdVkey) {
     return HexFormat.of().formatHex(Blake2b.hash224(issuerColdVkey)).substring(0, 8);
   }
@@ -206,6 +241,16 @@ public final class ForgeLoop {
   }
 
   /**
+   * Install the optional {@link LeaderVrfCache} the forge consults for the slot's leader VRF cert
+   * before recomputing it (the #75 leadership schedule's already-proved cert). Set once at wiring;
+   * null restores the default (never cached ⇒ always recompute), so the forge is unchanged when no
+   * schedule is wired (the single-pool / sole-producer path).
+   */
+  public void setLeaderVrfCache(LeaderVrfCache cache) {
+    this.leaderVrfCache = cache == null ? LeaderVrfCache.NONE : cache;
+  }
+
+  /**
    * Forge for {@code slot} if the pool leads it and the KES key can sign that slot's period,
    * including {@code bodyTxs} (e.g. {@code mempool.bodyTxs()}; empty ⇒ an empty block). On success
    * the block is appended to the ChainDB (chained onto the current tip) and returned; otherwise the
@@ -214,8 +259,17 @@ public final class ForgeLoop {
   public synchronized Optional<Forged> forgeSlot(
       long slot, byte[] epochNonce, Ratio sigma, Ratio activeSlotCoeff, List<RawTx> bodyTxs) {
     long t0 = System.nanoTime(); // forge-stage telemetry: split slot→bytes into vrf/kes/enc/append
-    // 1. Leadership: evaluate the slot VRF and test the leader value against the stake threshold.
-    BlockForge.VrfCert cert = BlockForge.evaluateVrf(slot, epochNonce, vrf.secretKey());
+    // 1. Leadership: the slot's VRF cert, then test its leader value against the stake threshold.
+    //    Reuse the #75 leadership schedule's already-proved cert when it matches this exact (slot,
+    //    epochNonce, VRF key) — the schedule computed the identical prove when it decided this
+    //    slot's leadership, so re-proving here is pure waste on the announce path. Any miss (no
+    //    schedule / η rolled / cache disabled) falls back to a fresh evaluateVrf: byte-identical,
+    //    never wrong. isLeader is recomputed live regardless (cheap), so the verdict is unchanged.
+    byte[] vrfSecretKey = vrf.secretKey();
+    BlockForge.VrfCert cert =
+        leaderVrfCache
+            .lookup(slot, epochNonce, vrfSecretKey)
+            .orElseGet(() -> BlockForge.evaluateVrf(slot, epochNonce, vrfSecretKey));
     boolean led = BlockForge.isLeader(cert, sigma, activeSlotCoeff);
     if (LOG_DECISIONS) {
       // Verbose, every slot (gated): the live σ + VRF draw + verdict. σ=0 ⇒ never leads (preprod
@@ -268,7 +322,8 @@ public final class ForgeLoop {
     long blockNo = tip.map(b -> b.blockNo() + 1).orElse(0L);
     byte[] parentHash = tip.map(StoredBlock::hash).orElse(null);
     // Tip-gap: slots between our adopted tip and this (led) slot. A large gap ⇒ we are forging on a
-    // stale tip (our chainDb trails the canonical chain) ⇒ the block is born on a losing fork and is
+    // stale tip (our chainDb trails the canonical chain) ⇒ the block is born on a losing fork and
+    // is
     // reorged away — the forge-on-stale-tip orphan. Logged on every forge below.
     long tipSlot = tip.map(StoredBlock::slotNo).orElse(-1L);
     long tipGap = tipSlot < 0 ? slot : slot - tipSlot;

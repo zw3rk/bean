@@ -310,4 +310,35 @@ final class BlockForgeTest {
     }
     assertTrue(led > 0 && led < 400, "the sweep must exercise BOTH led and non-led slots");
   }
+
+  /**
+   * {@link BlockForge#evaluateLeadership} must return the <em>same verdict</em> as {@link
+   * BlockForge#leadsSlot} <b>and</b> carry the slot's {@link BlockForge.VrfCert} — the exact cert a
+   * fresh {@link BlockForge#evaluateVrf} yields, which the forge needs verbatim for the header.
+   * This is what lets the #75 schedule keep the cert it already proved (deciding leadership) so the
+   * forge reuses it instead of re-proving the identical VRF on the announce path.
+   */
+  @Test
+  void evaluateLeadershipReturnsTheSameVerdictPlusTheProvedCert() {
+    byte[] nonce = bytes(13, 32);
+    SodiumVrf.KeyPair vrf = SodiumVrf.keypairFromSeed(bytes(14, SodiumVrf.SEED_SIZE));
+    byte[] sk = vrf.secretKey();
+    Ratio f = Ratio.of(1, 20);
+    Ratio sigma = Ratio.of(1, 3);
+    int led = 0;
+    for (long slot = 0; slot < 300; slot++) {
+      BlockForge.LeaderCheck lc = BlockForge.evaluateLeadership(slot, nonce, sk, sigma, f);
+      assertEquals(
+          BlockForge.leadsSlot(slot, nonce, sk, sigma, f),
+          lc.led(),
+          "evaluateLeadership.led must equal leadsSlot at slot " + slot);
+      BlockForge.VrfCert fresh = BlockForge.evaluateVrf(slot, nonce, sk);
+      assertArrayEquals(fresh.output(), lc.cert().output(), "cert output == a fresh prove");
+      assertArrayEquals(fresh.proof(), lc.cert().proof(), "cert proof == a fresh prove");
+      if (lc.led()) {
+        led++;
+      }
+    }
+    assertTrue(led > 0 && led < 300, "the sweep must exercise BOTH led and non-led slots");
+  }
 }

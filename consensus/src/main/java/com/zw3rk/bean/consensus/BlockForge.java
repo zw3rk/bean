@@ -137,6 +137,30 @@ public final class BlockForge {
   }
 
   /**
+   * A leadership decision together with the slot's {@link VrfCert} it was decided from — so a
+   * caller that already paid the (native, ~0.7 ms) VRF prove to decide leadership can <b>keep</b>
+   * the cert instead of discarding it. The forge needs exactly this cert for the header, so a
+   * precomputed schedule can hand its already-proved cert back to the forge rather than have {@link
+   * ForgeLoop#forgeSlot} re-prove the identical VRF on the announce-critical path.
+   */
+  public record LeaderCheck(boolean led, VrfCert cert) {}
+
+  /**
+   * As {@link #leadsSlot} but also returns the slot's {@link VrfCert} the decision was made from.
+   * The verdict is <em>identical</em> to {@code leadsSlot}; the extra return is the cert {@link
+   * #evaluateVrf} produced, which the forge needs verbatim for the header. Lets the per-epoch
+   * leadership schedule ({@code LeadershipSchedule}) retain the cert it proved while deciding
+   * leadership so the elected pool's forge reuses it (see {@link ForgeLoop.LeaderVrfCache}) instead
+   * of re-proving the same VRF — the schedule and the forge share η/slot/key, so the cert is
+   * byte-identical either way.
+   */
+  public static LeaderCheck evaluateLeadership(
+      long slot, byte[] epochNonce, byte[] vrfSecretKey, Ratio sigma, Ratio f) {
+    VrfCert cert = evaluateVrf(slot, epochNonce, vrfSecretKey);
+    return new LeaderCheck(isLeader(cert, sigma, f), cert);
+  }
+
+  /**
    * Whether the pool holding {@code vrfSecretKey} leads {@code slot} under epoch nonce η, relative
    * stake {@code sigma} and active-slot coefficient {@code f} — the <em>exact</em> leadership
    * predicate {@link ForgeLoop#forgeSlot} decides with (it computes the same {@link #evaluateVrf}
@@ -149,11 +173,12 @@ public final class BlockForge {
    * composition equals the raw {@code isLeader(evaluateVrf(...))} forgeSlot uses.
    *
    * <p>Deterministic (the slot VRF is): the same inputs always yield the same verdict, which is
-   * what makes an ahead-of-time schedule safe.
+   * what makes an ahead-of-time schedule safe. Delegates to {@link #evaluateLeadership} so the two
+   * cannot drift.
    */
   public static boolean leadsSlot(
       long slot, byte[] epochNonce, byte[] vrfSecretKey, Ratio sigma, Ratio f) {
-    return isLeader(evaluateVrf(slot, epochNonce, vrfSecretKey), sigma, f);
+    return evaluateLeadership(slot, epochNonce, vrfSecretKey, sigma, f).led();
   }
 
   /** Encode the 10-field Conway {@code header_body} — the bytes the KES key signs. */
