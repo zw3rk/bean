@@ -179,7 +179,7 @@ public final class ForgeLoop {
   }
 
   /** The pool-id label used in forge-decision logs: the first 8 hex of Blake2b-224(issuerColdVkey). */
-  static String poolLabel(byte[] issuerColdVkey) {
+  public static String poolLabel(byte[] issuerColdVkey) {
     return HexFormat.of().formatHex(Blake2b.hash224(issuerColdVkey)).substring(0, 8);
   }
 
@@ -339,9 +339,19 @@ public final class ForgeLoop {
     long tAppend = System.nanoTime();
     lastStageTiming =
         new StageTiming(tVrf - t0, tSign - tVrf, tEnc - tSign, tAppend - tEnc); // side-channel
+    // Run-up KES warning: each block forged within KES_WARN_PERIODS of the opcert's end carries the
+    // notice, so the LAST blocks before expiry can't be missed (the preprod failure was a SILENT
+    // expiry). keyPeriod is the relative period computed for the KES window check above.
+    int periodsLeft = maxKesEvolutions - (int) keyPeriod;
+    String kesWarn =
+        periodsLeft <= KES_WARN_PERIODS
+            ? String.format(
+                "  ⚠ KES opcert expiring in %d period(s) (~%.0f days) — rotate soon",
+                periodsLeft, periodsLeft * 1.5)
+            : "";
     System.out.printf(
         "⚒️  forge pool=%s slot=%d (tip slot %d, gap %d slots) stages: vrf=%.1f kes=%.1f enc=%.1f"
-            + " append=%.1f ms%n",
+            + " append=%.1f ms%s%n",
         poolLabel,
         slot,
         tipSlot,
@@ -349,7 +359,8 @@ public final class ForgeLoop {
         (tVrf - t0) / 1e6,
         (tSign - tVrf) / 1e6,
         (tEnc - tSign) / 1e6,
-        (tAppend - tEnc) / 1e6);
+        (tAppend - tEnc) / 1e6,
+        kesWarn);
     return Optional.of(new Forged(blockNo, slot, hash, header, block, cert.output(), parentHash));
   }
 
@@ -407,5 +418,29 @@ public final class ForgeLoop {
     int from = kesKeyPeriod;
     evolveTo((int) keyPeriod);
     return kesKeyPeriod - from;
+  }
+
+  /** KES periods below which the opcert is flagged "expiring soon" (~1.5 days per period). */
+  public static final int KES_WARN_PERIODS = 5;
+
+  /**
+   * The KES key's standing at {@code slot}: evolution periods used, how many remain in the opcert's
+   * window, and whether it has expired or is about to (CONS-7). The producer logs this at boot (and
+   * periodically) so a stale opcert is visible BEFORE it silently stops forging — the preprod
+   * failure mode, where every led slot skipped on {@code keyPeriod ≥ maxKesEvolutions} and nothing
+   * surfaced until a led slot actually hit. {@code expired} also flags a future-dated opcert
+   * ({@code keyPeriod < 0}, e.g. a preprod opcert mistakenly loaded by the lower-slot preview).
+   */
+  public record KesStatus(
+      int keyPeriod, int maxPeriods, int periodsRemaining, boolean expired, boolean expiringSoon) {}
+
+  /** Compute the {@link KesStatus} for {@code slot} from the opcert's KES window. */
+  public KesStatus kesStatus(long slot) {
+    long blockKesPeriod = Math.floorDiv(slot, slotsPerKesPeriod);
+    int keyPeriod = (int) (blockKesPeriod - opcert.kesPeriod());
+    int remaining = maxKesEvolutions - keyPeriod;
+    boolean expired = keyPeriod < 0 || keyPeriod >= maxKesEvolutions;
+    boolean expiringSoon = !expired && remaining <= KES_WARN_PERIODS;
+    return new KesStatus(keyPeriod, maxKesEvolutions, remaining, expired, expiringSoon);
   }
 }

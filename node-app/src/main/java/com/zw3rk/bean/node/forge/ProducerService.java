@@ -401,6 +401,14 @@ public final class ProducerService {
             followEpochNonce);
 
     String poolId = HexFormat.of().formatHex(keys.coldVerificationKey());
+    // Proactive KES-expiry status at boot (CONS-7): surface an expired / soon-to-expire opcert
+    // IMMEDIATELY at startup — not after weeks of silent led-but-skipped slots (the preprod
+    // no-forge, which hid for ~55 days because the only KES signal was the per-led-slot skip).
+    logKesStatus(
+        loop,
+        slotClock.currentSlot(Clock.systemUTC()),
+        ForgeLoop.poolLabel(keys.coldVerificationKey()),
+        "boot");
     // #73: warm the KES key OFF the forge path. A fresh key is generated at the opcert's period on
     // every start; the first forge would otherwise evolve it forward to the current period — the
     // one-time ~30 ms `kes` catch-up seen on a just-restarted node. Pre-pay it on a background
@@ -424,6 +432,38 @@ public final class ProducerService {
               }
             });
     return new PoolProducer(producer, loop, poolId, sigmaLookupNanos, onForged);
+  }
+
+  /**
+   * Log a pool's KES opcert standing — at boot, on each KES-period rollover (the periodic ~hourly
+   * check in {@link #runConsolidated}), and on every forged block in the run-up (ForgeLoop's ⚒️
+   * line) — so an expired or soon-to-expire opcert surfaces from the logs BEFORE it silently stops
+   * forging. {@code why} labels the trigger. This closes the gap that hid the preprod KES expiry for
+   * ~55 days: the only prior KES signal was the per-led-slot skip, which a non-leading pool (or one
+   * not yet at a leader slot) never emits.
+   */
+  private static void logKesStatus(ForgeLoop loop, long slot, String label, String why) {
+    ForgeLoop.KesStatus ks = loop.kesStatus(slot);
+    if (ks.expired()) {
+      System.out.printf(
+          "🔑 [kes] pool=%s (%s) ✗ OPCERT EXPIRED — keyPeriod=%d outside [0,%d); this pool CANNOT"
+              + " forge until the opcert is re-issued%n",
+          label, why, ks.keyPeriod(), ks.maxPeriods());
+    } else if (ks.expiringSoon()) {
+      System.out.printf(
+          "🔑 [kes] pool=%s (%s) ⚠ opcert expiring in %d period(s) (~%.0f days) — rotate before it"
+              + " stops forging%n",
+          label, why, ks.periodsRemaining(), ks.periodsRemaining() * 1.5);
+    } else {
+      System.out.printf(
+          "🔑 [kes] pool=%s (%s) opcert ok — %d/%d periods used, %d (~%.0f days) left%n",
+          label,
+          why,
+          ks.keyPeriod(),
+          ks.maxPeriods(),
+          ks.periodsRemaining(),
+          ks.periodsRemaining() * 1.5);
+    }
   }
 
   /**
@@ -477,6 +517,12 @@ public final class ProducerService {
                   "⚒️  block producer started (%d pool(s) on %s, protocol %d.%d)%n",
                   pools.size(), network, protocolMajor, BlockForge.BEAN_PROTOCOL_MINOR);
               long lastSlot = -1; // #104: loop-level leap tracking (one shared thread, one tracker)
+              // Periodic KES-expiry surfacing: re-check ~hourly so an opcert at/near its end shows in
+              // the logs throughout the run-up — not silently (the preprod failure). Single-threaded
+              // loop ⇒ a plain map is fine. expiring-soon re-logs once per KES period (escalating);
+              // expired re-logs every check (forging is broken until rotated).
+              long nextKesCheck = 0;
+              java.util.Map<String, Integer> kesWarnedPeriod = new java.util.HashMap<>();
               while (running.getAsBoolean()) {
                 try {
                   Instant now = Instant.now();
@@ -495,6 +541,22 @@ public final class ProducerService {
                         lastSlot, slot, leaped, lastSlot + 1, slot - 1);
                   }
                   lastSlot = slot;
+                  if (slot >= nextKesCheck) {
+                    nextKesCheck = slot + 3600; // ~hourly
+                    for (PoolProducer pp : pools) {
+                      ForgeLoop.KesStatus ks = pp.loop().kesStatus(slot);
+                      if (!ks.expired() && !ks.expiringSoon()) {
+                        continue;
+                      }
+                      String label = ForgeLoop.poolLabel(HexFormat.of().parseHex(pp.poolId()));
+                      Integer lastWarned = kesWarnedPeriod.get(label);
+                      // expiring-soon → once per KES period (escalating); expired → every check.
+                      if (ks.expired() || lastWarned == null || lastWarned != ks.keyPeriod()) {
+                        logKesStatus(pp.loop(), slot, label, "periodic");
+                        kesWarnedPeriod.put(label, ks.keyPeriod());
+                      }
+                    }
+                  }
                   // G3 enforce-prep: mayForge is a CHAIN-LEVEL gate (tip forgeable?), identical for
                   // every pool, so produceAll checks it ONCE per slot. In monitor mode it logs an
                   // advisory but returns true; in enforce mode false ⇒ no pool builds on a tip bean

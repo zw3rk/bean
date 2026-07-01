@@ -77,6 +77,29 @@ final class ForgeLoopTest {
     assertFalse(label.equals(ForgeLoop.poolLabel(other)), "distinct cold vkeys ⇒ distinct labels");
   }
 
+  /**
+   * KES-expiry surfacing (the preprod no-forge was a SILENT opcert expiry): {@link
+   * ForgeLoop#kesStatus} must flag expiring-soon within {@code KES_WARN_PERIODS} of the window end
+   * and expired at/after it — the signal the boot + periodic + per-forge logs print so it is never
+   * silent again.
+   */
+  @Test
+  void kesStatusFlagsExpiryAgainstTheOpcertWindow(@TempDir Path dir) throws IOException {
+    ForgeLoop loop = freshLoop(dir); // opcert kesPeriod 0, maxKesEvolutions 64 (Sum6Kes.PERIODS)
+    long p = SLOTS_PER_KES_PERIOD;
+    ForgeLoop.KesStatus fresh = loop.kesStatus(0);
+    assertFalse(fresh.expired());
+    assertFalse(fresh.expiringSoon());
+    assertEquals(0, fresh.keyPeriod());
+    assertEquals(64, fresh.periodsRemaining());
+    ForgeLoop.KesStatus soon = loop.kesStatus(p * 60); // period 60/64 → 4 left ≤ KES_WARN_PERIODS
+    assertTrue(soon.expiringSoon());
+    assertFalse(soon.expired());
+    assertEquals(4, soon.periodsRemaining());
+    assertTrue(loop.kesStatus(p * 64).expired()); // at the window end
+    assertTrue(loop.kesStatus(p * 100).expired()); // far past (the preprod keyPeriod=99 case)
+  }
+
   private static final long SLOTS_PER_KES_PERIOD = 129_600; // Preview
 
   private static byte[] bytes(int b, int n) {
