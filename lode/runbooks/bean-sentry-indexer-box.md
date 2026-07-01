@@ -83,7 +83,7 @@ handles) go stale. Acceptable — A is the always-on path.
 
 bean-index is a leaf consumer (ADR-0011): it reuses `ledger-conway` decoding, `storage`'s off-heap
 segments, `plutus-uplc` Data decoding (CIP-68 + DEX datums), and the N2C client
-(`bean-index/build.gradle.kts:5-18`). Its on-disk footprint splits cleanly into two tiers:
+(`bean-index/build.gradle.kts`). Its on-disk footprint splits cleanly into two tiers:
 
 - **The index — random-access mmap → SSD.** `storage.IndexSegment`
   (`storage/.../IndexSegment.java:37-55`) is a sorted off-heap key→value store: two mmap'd files per
@@ -120,7 +120,7 @@ ADR-0008 allow-list (`scripts/check-native-access.sh:17-18`) and **must** launch
 
 ## 3. Block-store sourcing — the one design decision
 
-bean-index reads blocks two ways (`BeanIndexMain.java:63-71, 140-171`): **backfill** from an existing
+bean-index reads blocks two ways (`BeanIndexMain.java`): **backfill** from an existing
 `ImmutableDb` (`--immutabledb=<dir>`), and/or **live-follow** a relay (`--relay-host`). The
 live-follow path feeds *the index only* — it does **not** itself persist an `ImmutableDb`. So a
 persistent block store (needed for UtxoRPC `FetchBlock`, the Ogmios firehose, fast restart, and as
@@ -154,21 +154,28 @@ partial history; §0). Either way the **block store lives on the HDD**, the **in
 
 ## 4. bean-index invocation — exact flags
 
-From `BeanIndexMain.java` (`:53-116`, ports `:81-85`, follow `:140-171`, submit `:119-134`):
+From `BeanIndexMain.java` option parsing and runtime assembly:
 
 | Flag | Default | Purpose |
 |---|---|---|
-| `--immutabledb=<dir>` | — (empty index) | backfill + back the block store from a settled `ImmutableDb` (`:63-68`) |
-| `--relay-host=<host>` | off | enable live N2N follow (reconnect w/ 2 s backoff) (`:140-167`) |
-| `--relay-port=<p>` | `3001` | relay port (`:145`) |
-| `--relay-magic=<m>` | `2` (Preview) | network magic for the follow handshake (`:146`) |
-| `--n2c-socket=<path>` | off | proxy `submitTransaction` → node LocalTxSubmission (`:120-133`) |
-| `--n2c-magic=<m>` | `2` | N2C magic (`:124`) |
-| `--kupo-port=<p>` | `1442` | Kupo HTTP surface (`:81`) |
-| `--ogmios-port=<p>` | `1337` | Ogmios JSON-RPC (`:82`) |
-| `--ogmios-ws-port=<p>` | `1338` | Ogmios WebSocket firehose (`:83`) |
-| `--utxorpc-port=<p>` | `50051` | UtxoRPC (Connect JSON + protobuf) (`:84`) |
+| `--immutabledb=<dir>` | — (empty index) | backfill + back the block store from a settled `ImmutableDb` |
+| `--relay-host=<host>` | off | enable live N2N follow |
+| `--relay-port=<p>` | `3001` | relay port |
+| `--relay-magic=<m>` | `2` (Preview) | network magic for the follow handshake |
+| `--n2c-socket=<path>` | off | proxy `submitTransaction` → node LocalTxSubmission |
+| `--n2c-magic=<m>` | `2` | N2C magic |
+| `--kupo-port=<p>` | `1442` | Kupo HTTP surface |
+| `--ogmios-port=<p>` | `1337` | Ogmios JSON-RPC |
+| `--ogmios-ws-port=<p>` | `1338` | Ogmios WebSocket firehose |
+| `--utxorpc-port=<p>` | `50051` | UtxoRPC (Connect JSON + protobuf) |
 | `--rich-port=<p>` | `1443` | rich entity API — incl. `/handle/{name}?at_slot=<slot>` historical $handle resolution |
+| `--leios` | off | enable the separate Leios object store and Leios API surfaces; canonical `QueryIndex` routes stay canonical-only |
+| `--leios-store=rocksdb\|memory` | `rocksdb` | Leios object store backend; use `memory` only for tests and short dev runs |
+| `--leios-dir=<dir>` | required for RocksDB | standalone RocksDB directory for Leios EB/vote/tx-ref/decode-rate/RB-cert rows |
+| `--leios-relay-host=<host>` | off | enable the dedicated Leios N2N follower connection; it does not share the canonical chain-sync/block-fetch connection |
+| `--leios-relay-port=<p>` | `3001` | Leios relay port |
+| `--leios-relay-magic=<m>` | `2` | network magic for the Leios follower handshake |
+| `--leios-retention-slots=<n>` | `0` | prune off-chain EB/vote/tx-ref/decode rows older than `highWaterSlot - n`; canonical RB cert rows remain rollback-coupled |
 | `--anchor-archive-clickhouse=<url>` | off | stream `metadata_anchor` rows to Box A's ClickHouse (the live archive) |
 | `--anchor-archive-jsonl=<file>` | off | alternative sink: append `metadata_anchor` rows as JSONL (for `load.sh`) |
 | `--anchor-archive-db=<db>` | `sentry` | ClickHouse database for the anchor sink |
@@ -196,7 +203,34 @@ nix develop -c make index-serve \
               --relay-host=preview-node.play.dev.cardano.org --relay-port=3001 --relay-magic=2 \
               --kupo-port=1442 --ogmios-port=1337 --ogmios-ws-port=1338 --utxorpc-port=50051 --rich-port=1443 \
               --anchor-archive-clickhouse=http://box-a.vswitch:8123 --anchor-blob-dir=/srv/bean-index/preview/anchor-blobs"
-# (Makefile: index-serve → :bean-index:indexServe -PindexArgs=…, build.gradle.kts:31-40)
+# (Makefile: index-serve -> :bean-index:indexServe -PindexArgs=...)
+```
+
+Leios staged preview/testnet enablement:
+
+```bash
+nix develop -c make index-serve \
+  INDEX_ARGS="--immutabledb=/srv/bean-index/preview/immutabledb \
+              --relay-host=preview-node.play.dev.cardano.org --relay-port=3001 --relay-magic=2 \
+              --leios --leios-store=rocksdb --leios-dir=/srv/bean-index/preview/leios \
+              --leios-relay-host=<leios-preview-relay> --leios-relay-port=3001 --leios-relay-magic=2 \
+              --leios-retention-slots=432000 \
+              --kupo-port=1442 --ogmios-port=1337 --ogmios-ws-port=1338 --utxorpc-port=50051 --rich-port=1443"
+```
+
+Leios API surfaces are `GET /leios/*` on Rich REST and `queryLeios/*` on Ogmios JSON-RPC.
+When `--leios` is absent, REST returns `404` for `/leios/*` and JSON-RPC returns `-32601`.
+The live Leios follower uses provisional CIP-0164 mini-protocol IDs and must be re-pinned before
+production deployment; keep first live runs to Preview/testnet Leios relays.
+
+Before any remote Leios validation, produce a baseline canonical query-profile report and a current
+no-`--leios` query-profile report from the same host/data snapshot, then run:
+
+```bash
+scripts/bean-index-query-profile-compare.sh \
+  lode/reports/bean-index-query-profile/<baseline-run> \
+  lode/reports/bean-index-query-profile/<current-no-leios-run> \
+  lode/reports/bean-index-query-profile-compare/<comparison-run>
 ```
 
 **Per-network magic / relay** (one instance each; give each its own ports + dirs):
@@ -241,15 +275,15 @@ To run it:
 ## 5. Packaging & deploy
 
 bean-index has **no `installDist`** (unlike the sentry apps); it is launched via the `indexServe`
-JavaExec task (`bean-index/build.gradle.kts:31-40`) and **needs native libs** (FFM mmap + the
+JavaExec task (`bean-index/build.gradle.kts`) and **needs native libs** (FFM mmap + the
 `crypto-ffi-sodium` deps pulled via `plutus-uplc`). Two deploy paths:
 
 1. **Run inside the nix dev shell (simplest now):** `nix develop -c make index-serve INDEX_ARGS=…`.
    nix provides JDK 25 + the crypto libs on the loader path. Wrap each network in a systemd unit that
    execs `nix develop -c …` (Box B then needs nix installed, like Box A's validator).
-2. **Self-contained bundle (recommended for ops):** mirror the node's `make dist` (`Makefile:99` —
-   *"self-contained, unzip-and-run node bundle (jars + crypto libs + JDK)"*; see the
-   `deployable-bundle-make-dist` approach) to produce a **bean-index bundle** (jars +
+2. **Self-contained bundle (recommended for ops):** mirror the node's `make dist` target
+   ("self-contained, unzip-and-run node bundle"; see the `deployable-bundle-make-dist` approach)
+   to produce a **bean-index bundle** (jars +
    `--enable-native-access` launcher + crypto dylibs/.so + bundled Temurin 25). This removes nix from
    Box B at runtime. **Action:** add a `make index-dist` (or extend `dist`) target — small follow-on,
    tracked separately. The pure-JDK sentry `installDist` recipe does **not** apply here because of the
@@ -405,7 +439,7 @@ spanning SSD+HDD (mixes random/sequential tiers and forces ARC on the index path
    start blank at the anchor) — use it solely to stand a box up quickly or recover. [§3 Option 1]
 5. **Start bean-index (preview)** as a systemd unit (§5) → `--immutabledb=/srv/bean-index/preview/immutabledb`
    + live-follow. Watch the backfill log (`[bean-index] backfilled N blocks; tip=…`).
-6. **Verify** with `make index-soak IMMUTABLE=… OUT=…` (the oracle UTxO cross-check, `Makefile:339`).
+6. **Verify** with `make index-soak IMMUTABLE=… OUT=…` (the oracle UTxO cross-check).
 7. **Wire to Box A:** private vSwitch; emit `pool_dim` + `metadata_anchor` to A's ClickHouse; expose
    the oracle + entity API to A's forktracker / the public serving layer via caddy.
 8. **Add Preprod, then Mainnet** (mainnet gated on §3's persist-only-follow / heap answer).
@@ -441,4 +475,4 @@ spanning SSD+HDD (mixes random/sequential tiers and forces ARC on the index path
 - In-repo: ADR-0006 (off-heap storage), ADR-0011 (bean-index), ADR-0008 (native-access),
   `bean-sentry-central-deploy.md`, `bean-sentry-intelligence-platform.md`,
   `bean-sentry-enrichment-design.md`; code: `storage/.../IndexSegment.java`, `.../ImmutableDb.java`,
-  `bean-index/.../SegmentMatchStore.java`, `.../BeanIndexMain.java`, `Makefile:99,331-340`.
+  `bean-index/.../SegmentMatchStore.java`, `.../BeanIndexMain.java`, `Makefile`.

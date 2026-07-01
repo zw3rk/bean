@@ -25,7 +25,11 @@ M3.5 gate passed; the N2C local-client interface — M4.5 gate passed: a stock
 cardano-cli registered a pool through bean's socket). **M5** (Plutus phase-2) is
 substantially complete — UPLC conformance 999/999 — and **M6** (Preprod → Mainnet)
 is in progress (in-node Mithril bootstrap verify + download, off-heap UTxO, soaks).
-See [CLAUDE.md](CLAUDE.md) §Milestones for the current detail.
+See [CLAUDE.md](CLAUDE.md) §Milestones for the current detail. The staged
+bean-index Leios readiness plan is tracked in
+[`lode/plan/bean-index-leios-ready.md`](lode/plan/bean-index-leios-ready.md);
+the current implementation keeps Leios object indexing separate from canonical
+`QueryIndex` views.
 
 ## Layout
 
