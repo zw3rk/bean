@@ -230,9 +230,9 @@ public final class Mempool {
     }
 
     /**
-     * This tx with its stored standalone CBOR normalized to the native Dijkstra 3-element shape (see
-     * {@link #standaloneCborDijkstra()}) — the same transaction (body, witnesses, auxiliary data,
-     * validity and txid unchanged), only the wire envelope re-wrapped. Returns {@code this}
+     * This tx with its stored standalone CBOR normalized to the native Dijkstra 3-element shape
+     * (see {@link #standaloneCborDijkstra()}) — the same transaction (body, witnesses, auxiliary
+     * data, validity and txid unchanged), only the wire envelope re-wrapped. Returns {@code this}
      * unchanged for a validation-only tx (no raw bytes to re-wrap). The mempool applies this at
      * admission on a Dijkstra chain so the stored form is the era-valid one every downstream path
      * serves. The {@code size} is updated to the re-wrapped length so the byte-budget accounting
@@ -335,14 +335,14 @@ public final class Mempool {
    * to normalize a submitted Conway 4-element transaction ({@code [body, wits, is_valid, aux]},
    * what the vendored Conway {@code cardano-cli build-raw} emits) to the native Dijkstra 3-element
    * shape ({@code [body, wits, aux]}, the top-level {@code is_valid} dropped) before it is stored.
-   * Storing the native shape is what makes every downstream path consistent — N2N diffusion
-   * ({@code MempoolTxProvider}), the N2C tx-monitor, and the forge all serve/embed the one stored
-   * form the network (and bean's own {@code DijkstraTx.decodeTransaction}, which rejects a
-   * 4-element array) accepts. Wired once from the follow loop / chain store as a supplier so it
-   * tracks the tip across the Conway→Dijkstra fork, exactly as the N2N diffusion era arm does
-   * ({@code () -> currentEraIndex(chainDb)}). Defaults to a constant {@code false}: with no wiring
-   * (relaxed tests, a Conway-only chain pre-fork) the admit path stores the submitted bytes
-   * verbatim — the unchanged, byte-preserving behaviour.
+   * Storing the native shape is what makes every downstream path consistent — N2N diffusion ({@code
+   * MempoolTxProvider}), the N2C tx-monitor, and the forge all serve/embed the one stored form the
+   * network (and bean's own {@code DijkstraTx.decodeTransaction}, which rejects a 4-element array)
+   * accepts. Wired once from the follow loop / chain store as a supplier so it tracks the tip
+   * across the Conway→Dijkstra fork, exactly as the N2N diffusion era arm does ({@code () ->
+   * currentEraIndex(chainDb)}). Defaults to a constant {@code false}: with no wiring (relaxed
+   * tests, a Conway-only chain pre-fork) the admit path stores the submitted bytes verbatim — the
+   * unchanged, byte-preserving behaviour.
    */
   private java.util.function.BooleanSupplier dijkstraTip = () -> false;
 
@@ -713,8 +713,8 @@ public final class Mempool {
 
   /**
    * The Leios Endorser-Block transaction references for the held transactions (CIP-0164 §2–3, T2.1)
-   * — an ordered {@code (tx_hash, tx_size)} snapshot in arrival (mempool) order, the candidate set a
-   * VRF-elected producer feeds to {@code EbForge.forge}. Each {@code tx_hash} is {@code
+   * — an ordered {@code (tx_hash, tx_size)} snapshot in arrival (mempool) order, the candidate set
+   * a VRF-elected producer feeds to {@code EbForge.forge}. Each {@code tx_hash} is {@code
    * Blake2b-256(rawBody)} and each {@code tx_size} the transaction's byte size; validation-only
    * transactions (no raw bytes to forge/serve) are skipped, exactly as {@link #bodyTxs()} does. An
    * EB carries references, never tx bodies — the bodies diffuse + are pulled separately over the

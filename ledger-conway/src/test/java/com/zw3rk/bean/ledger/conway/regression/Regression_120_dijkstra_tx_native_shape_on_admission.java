@@ -66,8 +66,8 @@ final class Regression_120_dijkstra_tx_native_shape_on_admission {
 
   /**
    * The Conway 4-element envelope for the SAME body/witnesses/aux — {@code [body, witness_set,
-   * is_valid=true, auxiliary_data/null]} (top byte {@code 0x84}). This is what a Conway
-   * {@code cardano-cli transaction submit} pushes over N2C.
+   * is_valid=true, auxiliary_data/null]} (top byte {@code 0x84}). This is what a Conway {@code
+   * cardano-cli transaction submit} pushes over N2C.
    */
   private static byte[] conwayFourElement() {
     Mempool.Tx parts = Mempool.Tx.decode(DIJKSTRA_TX);
@@ -98,7 +98,8 @@ final class Regression_120_dijkstra_tx_native_shape_on_admission {
     byte[] served =
         held.get(0).standaloneCbor().orElseThrow(() -> new AssertionError("must carry raw bytes"));
 
-    // The stored/diffused form must be the native Dijkstra 3-element shape (0x83), NOT the submitted
+    // The stored/diffused form must be the native Dijkstra 3-element shape (0x83), NOT the
+    // submitted
     // 4-element Conway shape (0x84) that a Dijkstra ledger rejects. This is the assertion that was
     // red before the admit-time reshape.
     assertEquals(
@@ -120,7 +121,8 @@ final class Regression_120_dijkstra_tx_native_shape_on_admission {
 
   @Test
   void keepsConway4ByteIdenticalOnConwayTip() {
-    // No Dijkstra tip wired (the default) — a Conway chain pre-fork. The submitted 4-element tx must
+    // No Dijkstra tip wired (the default) — a Conway chain pre-fork. The submitted 4-element tx
+    // must
     // be stored verbatim, so a pre-fork chain keeps diffusing the Conway shape (no regression).
     byte[] conway4 = conwayFourElement();
 
@@ -167,6 +169,7 @@ final class Regression_120_dijkstra_tx_native_shape_on_admission {
             .standaloneCborDijkstra()
             .orElseThrow(() -> new AssertionError("must rebuild"));
     assertTrue(rebuilt.length < conway4.length, "the 3-element form is shorter (is_valid dropped)");
-    assertArrayEquals(DIJKSTRA_TX, rebuilt, "rebuilt Dijkstra tx is byte-identical to the real one");
+    assertArrayEquals(
+        DIJKSTRA_TX, rebuilt, "rebuilt Dijkstra tx is byte-identical to the real one");
   }
 }
