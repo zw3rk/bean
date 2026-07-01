@@ -66,16 +66,31 @@ not written yet).
 
 ## Implementation status
 
-- **Phase 1 (done):** `CardanoscanHttpServer` scaffold + block + transaction detail. Wired into
-  `BeanIndexMain` (`--cardanoscan-port`, default 1444). Pure reshaper unit tests + an end-to-end
-  server test over a real Preview Conway block on both transports.
-- **Phase 2 (done):** address (`/address`, `/api/v1/address/balance`, `/api/v1/utxo/list`) +
-  asset/token (`/token`, `/api/v1/asset*`, `/tokenPolicy`, `/tokenHolders`).
-- **Phase 3–4 (planned):** pool / reward-account / stake-key; governance / network / epoch —
-  registry data via `LedgerProjection`, ledger-state fields stubbed.
-- **Phase 5 (planned):** a machine-readable cardanoscan-parity manifest + test (mirroring
-  `cloud/sentry-api-cf/test/koios-parity-manifest.ts`), a live differential vs
-  `preview.cardanoscan.io`, and the `kalxas.rest` reverse-proxy wiring.
+All reshaper phases are **done** (ADR-0033). Decision to run the ledger accounting in the indexer
+(rather than stub epoch/reward/pots) is implemented as a `LedgerAccountingProjection` reusing
+`ledger-conway`'s `LedgerState` — so pool live/active stake + saturation, reward balances, network
+ada-pots, and per-epoch σ are **real**, not stubbed.
+
+- **Block + transaction** (`/block/:x`, `/transaction/:x`, `/api/v1/block*`, `/api/v1/transaction`):
+  done — real Conway decode, resolved inputs, redeemers.
+- **Address + asset/token** (`/address`, `/api/v1/address/balance`, `/utxo/list`, `/token`,
+  `/api/v1/asset*`, `/tokenPolicy`, `/tokenHolders`): done.
+- **Pool + reward-account/stake-key** (`/pool`, `/api/v1/pool*`, `/stakeKey`, `/rewardAccount`):
+  done — registry from `LedgerProjection`, live/active stake + saturation + reward balances from the
+  accounting projection.
+- **Governance + network + epoch** (`/drep`, `/govAction`, `/votes/byAction`, `/network/state`,
+  `/network/protocolParams`, `/epoch/:x`): done — proposals/votes/DReps from `GovState`, ada pots +
+  epoch σ from the accounting projection.
+- **Ledger-accounting engine** (`LedgerAccountingProjection`): done — drives `LedgerState` across the
+  fold (seed → apply → tickEpoch at boundaries via `EpochSlots.epochOf` → native rollback).
+- **Parity manifest test** (`CardanoscanParityTest`): done — asserts every route is wired + the stub
+  registry is documented.
+
+Wiring the accounting projection into `BeanIndexMain` (snapshot seed via `SnapshotLoader` + bus
+subscription + persistence), the **reward-update + per-epoch history** increment (block-issuer
+tracking → real reward evolution + retained epoch snapshots), and a live differential vs
+`preview.cardanoscan.io` remain follow-ups. Deploy: [../../runbooks/cardanoscan-surface-deploy.md](../../runbooks/cardanoscan-surface-deploy.md).
+Decision record: [ADR-0033](../../decisions/0033-cardanoscan-compat-surface.md).
 
 ## Provenance
 

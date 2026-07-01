@@ -41,3 +41,4 @@ title: "decisions/ index"
 - [ADR-0030 — Analytics-index LSM (sequential, HDD-capable, CPU-bound build)](0030-analytics-index-lsm.md)
 - [ADR-0031: Serving the Koios ledger / reward / epoch-boundary endpoints](0031-koios-parity-ledger-reward-state.md)
 - [ADR-0032: Koios-shape compatibility facade — decision](0032-koios-shape-compat-facade.md)
+- [ADR-0033: cardanoscan-compat surface + ledger accounting in the indexer — decision](0033-cardanoscan-compat-surface.md)

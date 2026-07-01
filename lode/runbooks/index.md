@@ -10,6 +10,7 @@ title: "runbooks/ index"
 
 - [bean-sentry central box deployment](bean-sentry-central-deploy.md)
 - [bean-sentry indexer box (Box B)](bean-sentry-indexer-box.md)
+- [Runbook: deploy the cardanoscan-compat surface (kalxas.com / kalxas.rest)](cardanoscan-surface-deploy.md)
 - [Runbook — connect to Preview](connect-to-preview.md)
 - [Enforce-flip runbook](enforcement-flips.md)
 - [Fork-choice differential (Stage F2)](fork-choice-differential.md)
