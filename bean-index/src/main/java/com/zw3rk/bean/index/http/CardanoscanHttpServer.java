@@ -22,9 +22,13 @@ import com.zw3rk.bean.index.LedgerProjection;
 import com.zw3rk.bean.index.OutputRef;
 import com.zw3rk.bean.index.QueryIndex;
 import com.zw3rk.bean.index.TxRecord;
+import com.zw3rk.bean.index.cnt.Bech32;
+import com.zw3rk.bean.index.http.scan.ScanAddressApi;
+import com.zw3rk.bean.index.http.scan.ScanAssetApi;
 import com.zw3rk.bean.index.http.scan.ScanBlockApi;
 import com.zw3rk.bean.index.http.scan.ScanStubs;
 import com.zw3rk.bean.index.http.scan.ScanTxApi;
+import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
@@ -68,6 +72,8 @@ public final class CardanoscanHttpServer implements AutoCloseable {
   private final HandleIndex handleIndex; // nullable — historical $handle (later phases)
   private final int networkId;
   private final LongUnaryOperator epochToFirstSlot; // nullable — epoch derivation from slot
+  private final ScanAddressApi addressApi;
+  private final ScanAssetApi assetApi;
   private QueryHttpTransport transport;
 
   public CardanoscanHttpServer(QueryIndex index, BlockStore blockStore) {
@@ -87,6 +93,8 @@ public final class CardanoscanHttpServer implements AutoCloseable {
     this.handleIndex = handleIndex;
     this.networkId = networkId & 0x0F;
     this.epochToFirstSlot = epochToFirstSlot;
+    this.addressApi = new ScanAddressApi(index);
+    this.assetApi = new ScanAssetApi(index);
   }
 
   /** Start on {@code port} (0 = ephemeral) on the default (Helidon) transport; returns the port. */
@@ -153,6 +161,44 @@ public final class CardanoscanHttpServer implements AutoCloseable {
     if (path.startsWith("/transaction/")) {
       byte[] txId = HEX.parseHex(segment(path, "/transaction/"));
       return respondOrNotFound(readIndex(() -> transactionJson(txId)), "transaction");
+    }
+    // Address — REST balance / utxo list + web path (full address entity).
+    if (path.equals("/api/v1/address/balance")) {
+      byte[] a = addressBytes(required(req, "address"));
+      return HttpReply.json(200, readIndex(() -> addressApi.balance(a)));
+    }
+    if (path.equals("/api/v1/utxo/list")) {
+      byte[] a = addressBytes(requireAny(req, "paymentAddress", "address"));
+      return HttpReply.json(200, readIndex(() -> addressApi.utxoList(a)));
+    }
+    if (path.startsWith("/address/")) {
+      byte[] a = addressBytes(segment(path, "/address/"));
+      return HttpReply.json(200, readIndex(() -> addressApi.address(a)));
+    }
+    // Asset / token — REST + web paths.
+    if (path.equals("/api/v1/asset")) {
+      AssetId id = assetIdFromQuery(req);
+      return HttpReply.json(200, readIndex(() -> assetApi.asset(id)));
+    }
+    if (path.equals("/api/v1/asset/list/byPolicyId")) {
+      byte[] p = HEX.parseHex(required(req, "policyId"));
+      return HttpReply.json(200, readIndex(() -> assetApi.assetsByPolicy(p)));
+    }
+    if (path.equals("/api/v1/asset/holders/byAssetId")) {
+      AssetId id = assetId(required(req, "assetId"));
+      return HttpReply.json(200, readIndex(() -> assetApi.holdersByAsset(id)));
+    }
+    if (path.startsWith("/token/")) {
+      AssetId id = assetId(segment(path, "/token/"));
+      return HttpReply.json(200, readIndex(() -> assetApi.asset(id)));
+    }
+    if (path.startsWith("/tokenPolicy/")) {
+      byte[] p = HEX.parseHex(segment(path, "/tokenPolicy/"));
+      return HttpReply.json(200, readIndex(() -> assetApi.assetsByPolicy(p)));
+    }
+    if (path.startsWith("/tokenHolders/")) {
+      AssetId id = assetId(segment(path, "/tokenHolders/"));
+      return HttpReply.json(200, readIndex(() -> assetApi.holdersByAsset(id)));
     }
     return HttpReply.json(404, err("not found"));
   }
@@ -331,6 +377,61 @@ public final class CardanoscanHttpServer implements AutoCloseable {
         .filter(s -> !s.isEmpty())
         .orElseThrow(
             () -> new IllegalArgumentException("missing required query parameter: " + name));
+  }
+
+  /** The first present of {@code names}, or a 400 naming all of them. */
+  private static String requireAny(HttpReq req, String... names) {
+    for (String name : names) {
+      Optional<String> v = req.q(name).filter(s -> !s.isEmpty());
+      if (v.isPresent()) {
+        return v.get();
+      }
+    }
+    throw new IllegalArgumentException("supply one of: " + String.join(", ", names));
+  }
+
+  /** A path/query address: bech32 ({@code addr…}/{@code stake…}) or raw hex. */
+  private static byte[] addressBytes(String s) {
+    return (s.startsWith("addr") || s.startsWith("stake"))
+        ? Bech32.decode(s).data()
+        : HEX.parseHex(s);
+  }
+
+  /** The {@code /api/v1/asset} selector: {@code ?assetId=} (fingerprint lookup is unsupported). */
+  private static AssetId assetIdFromQuery(HttpReq req) {
+    if (req.q("fingerprint").filter(s -> !s.isEmpty()).isPresent()) {
+      throw new IllegalArgumentException(
+          "fingerprint lookup is not supported (no fingerprint→asset index)");
+    }
+    return assetId(required(req, "assetId"));
+  }
+
+  /**
+   * Parse a cardanoscan asset id: {@code policyId(56 hex)‖assetNameHex} (concat) or {@code
+   * policyHex.assetNameHex} (dot form). A {@code asset1…} fingerprint is rejected — bean-index has
+   * no fingerprint→asset reverse index.
+   */
+  private static AssetId assetId(String s) {
+    if (s.startsWith("asset1")) {
+      throw new IllegalArgumentException(
+          "fingerprint lookup is not supported (no fingerprint→asset index)");
+    }
+    String policyHex;
+    String nameHex;
+    int dot = s.indexOf('.');
+    if (dot >= 0) {
+      policyHex = s.substring(0, dot);
+      nameHex = s.substring(dot + 1);
+    } else {
+      if (s.length() < 56) {
+        throw new IllegalArgumentException(
+            "asset id must be policyId(56 hex)+assetName or policy.name");
+      }
+      policyHex = s.substring(0, 56);
+      nameHex = s.substring(56);
+    }
+    return new AssetId(
+        HEX.parseHex(policyHex), nameHex.isEmpty() ? new byte[0] : HEX.parseHex(nameHex));
   }
 
   private static String segment(String path, String prefix) {

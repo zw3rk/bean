@@ -75,6 +75,13 @@ public final class ScanStubs {
         "transaction.scriptDataHash",
         "not modelled on the decoded Transaction; would require re-parsing the body CBOR");
     REASONS.put("transaction.timestamp", "needs network genesis system-start + slot-length");
+    REASONS.put(
+        "transaction.metadata",
+        "the aux-data is indexed by slot; the per-tx metadata projection is a later pass");
+    // Asset — on-chain CIP-25/68 + off-chain CIP-26 metadata enrichment.
+    REASONS.put(
+        "asset.metadata",
+        "CIP-25/68 on-chain + CIP-26 registry (ticker/decimals) enrichment is a later pass");
     // Pool stats / reward account / network state / epoch — the ledger-epoch/reward state
     // (ADR-0011).
     REASONS.put("pool.liveStake", "needs ledger epoch stake distribution (not indexed)");
