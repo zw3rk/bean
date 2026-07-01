@@ -74,13 +74,22 @@ public final class MultiEraBlockDecoder {
    * header envelope by the caller, not from here.
    */
   public static Optional<List<BlockTransaction>> transactions(byte[] blockBytes) {
-    BlockView view = BlockView.decode(blockBytes);
     // Dispatch on the raw cardanoBlock arm, not the Era registry: Byron is arm 0 (EBB) AND arm 1
     // (main block) — the main-block arm 1 is not a registry blockArm — so `era()` returns empty for
     // it. Byron blocks pass through verbatim (ByronTx reads the whole [arm, block]);
     // Shelley→Babbage
     // are arms 2-6 (preConway), Conway is arm 7, Dijkstra arm 8 (skipped, codecs pending).
-    int arm = view.eraIndex();
+    //
+    // We read ONLY the union arm here, never the body — the arm alone decides the projection. For
+    // the eras bean-index does not project (Dijkstra arm 8, unknown) this skips WITHOUT touching
+    // the
+    // body, so a malformed/empty or short body (e.g. the pre-freeze `[8, []]` placeholder, or a
+    // truncated Dijkstra block) is skipped cleanly instead of underflowing on a segment read.
+    // BlockView.decode eagerly reads the header + segments for the "parsed" eras (Conway AND
+    // Dijkstra), so calling it up front on a body-less arm-8 block underflows; deferring it to the
+    // Conway branch — the only arm that needs the decoded segments — also avoids that wasted
+    // decode.
+    int arm = blockArm(blockBytes);
     if (arm == 0) {
       // Byron EBB (epoch boundary block): carries no transactions and shares its slot with the
       // first
@@ -94,12 +103,29 @@ public final class MultiEraBlockDecoder {
       return Optional.of(byronTransactions(blockBytes));
     }
     if (arm == Era.CONWAY.blockArm()) { // 7
-      return Optional.of(ConwayBlockBody.decode(view.bodySegments()).transactions());
+      return Optional.of(
+          ConwayBlockBody.decode(BlockView.decode(blockBytes).bodySegments()).transactions());
     }
     if (arm < Era.CONWAY.blockArm()) { // 2-6 — Shelley/Allegra/Mary/Alonzo/Babbage
       return Optional.of(ConwayBlockBody.decode(segwitSegments(blockBytes), true).transactions());
     }
     return Optional.empty(); // Dijkstra (arm 8, codecs pending the CDDL freeze) or unknown
+  }
+
+  /**
+   * Peek the {@code cardanoBlock} union arm (era index) from {@code [arm, eraBlock]} — optionally
+   * wrapped in a tag-24 (Serialised) envelope — <b>without decoding the body</b>. The arm alone
+   * drives the era dispatch in {@link #transactions}, and reading only it lets us skip an era
+   * bean-index does not project (Dijkstra, unknown) before ever touching a possibly malformed/short
+   * body. Mirrors the arm read in {@link BlockView#decode} and {@link #segwitSegments}.
+   */
+  private static int blockArm(byte[] blockBytes) {
+    CborReader r = new CborReader(MemorySegment.ofArray(blockBytes));
+    if (r.peekMajorType() == 6) { // optional tag-24 (Serialised) wrapper
+      r = new CborReader(r.readCborInCbor());
+    }
+    r.readArrayHeader(); // [arm, eraBlock]
+    return (int) r.readUInt();
   }
 
   /**
