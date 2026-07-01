@@ -16,6 +16,7 @@ dependencies {
     implementation(project(":storage")) // ChainDb, ImmutableDb
     implementation(project(":crypto")) // Ed25519, Blake2b
     implementation(project(":cbor")) // CborWriter
+    implementation(project(":bean-index")) // LeiosIndex/RocksDbLeiosIndex profile harness
 
     val jmh = "1.37"
     implementation("org.openjdk.jmh:jmh-core:$jmh")
@@ -64,4 +65,18 @@ tasks.register<JavaExec>("perfCluster") {
     mainClass.set("com.zw3rk.bean.benchmark.perf.ClusterDiffusionMain")
     classpath = sourceSets["main"].runtimeClasspath
     jvmArgs("--enable-native-access=ALL-UNNAMED")
+}
+
+tasks.register<JavaExec>("leiosIndexProfile") {
+    group = "benchmark"
+    description = "Profile synthetic Leios RocksDB insert/query/reopen workload and emit TSV evidence."
+    mainClass.set("com.zw3rk.bean.benchmark.LeiosIndexProfileMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    project.findProperty("leiosProfileOutDir")?.toString()?.let { args("--out-dir=$it") }
+    project.findProperty("leiosProfileEbs")?.toString()?.let { args("--ebs=$it") }
+    project.findProperty("leiosProfileVotesPerEb")?.toString()?.let { args("--votes-per-eb=$it") }
+    project.findProperty("leiosProfileTxRefsPerEb")?.toString()?.let { args("--tx-refs-per-eb=$it") }
+    project.findProperty("leiosProfileDuplicates")?.toString()?.let { args("--duplicates=$it") }
+    project.findProperty("leiosProfileQuerySamples")?.toString()?.let { args("--query-samples=$it") }
 }

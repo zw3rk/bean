@@ -597,6 +597,8 @@ EOF
   printf 'immutabledb=%s\n' "$IMMUTABLEDB"
   printf 'lsm_dir=%s\n' "$LSM_DIR"
   printf 'rocksdb_dir=%s\n' "$ROCKSDB_DIR"
+  printf 'leios_enabled=false\n'
+  printf 'bean_index_bin=%s\n' "$BEAN_INDEX_BIN"
 } >"$OUT_DIR/environment.properties"
 
 if [ "$SUMMARIZE_ONLY" = "1" ]; then
