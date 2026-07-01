@@ -203,6 +203,8 @@ lint: ## 🔎 shellcheck + nix fmt --check + test-pairing (rule 8)
 	$(NIX) bash scripts/test/wingriders-v2-backfill-load-test.sh
 	$(NIX) bash scripts/test/dex-pair-label-audit-test.sh
 	$(NIX) bash scripts/test/dex-cnt-operational-evidence-test.sh
+	$(NIX) bash scripts/test/cnt-dex-gate-preflight-test.sh
+	$(NIX) bash scripts/test/public-mempool-recheck-test.sh
 	$(NIX) bash scripts/test/sentry-api-cf-deploy-test.sh
 	$(NIX) bash scripts/test/bean-sentry-package-test.sh
 	$(NIX) bash scripts/test/bean-sentry-module-test.sh

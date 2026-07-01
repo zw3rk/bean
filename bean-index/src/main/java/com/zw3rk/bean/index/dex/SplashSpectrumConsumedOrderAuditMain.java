@@ -17,11 +17,10 @@
 package com.zw3rk.bean.index.dex;
 
 import com.zw3rk.bean.index.OffHeapIndex;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.function.Consumer;
 
 /** CLI wrapper for {@link SplashSpectrumConsumedOrderAudit}. */
 public final class SplashSpectrumConsumedOrderAuditMain {
@@ -34,21 +33,21 @@ public final class SplashSpectrumConsumedOrderAuditMain {
     Path out = optionalPath(opts.get("--out"));
     if (indexDir == null) {
       throw new IllegalArgumentException(
-          "usage: --off-heap-index=<dir> [--out=<file>] [--require-spent-order]"
-              + " [--require-consumed-tx] [--require-before-pool-context]"
-              + " [--require-after-pool-context]");
+          "usage: --off-heap-index=<dir> [--out=<file>] [--progress-every=<n>]"
+              + " [--require-spent-order] [--require-consumed-tx]"
+              + " [--require-before-pool-context] [--require-after-pool-context]");
     }
+    long progressEvery = DexAuditOutput.progressEvery(opts.get("--progress-every"), 10_000);
+    DexAuditOutput.writeRunning(out, "splash-spectrum-consumed-order");
+    Consumer<SplashSpectrumConsumedOrderAudit.Summary> progress =
+        DexAuditOutput.summaryWriter(out, SplashSpectrumConsumedOrderAudit.Summary::toJson);
     try (OffHeapIndex index = OffHeapIndex.openExisting(indexDir)) {
       SplashSpectrumConsumedOrderAudit.Summary summary =
-          SplashSpectrumConsumedOrderAudit.scan(index);
+          SplashSpectrumConsumedOrderAudit.scan(index, progress, progressEvery);
       String json = summary.toJson();
       System.out.println(json);
       if (out != null) {
-        Path parent = out.toAbsolutePath().getParent();
-        if (parent != null) {
-          Files.createDirectories(parent);
-        }
-        Files.writeString(out, json + System.lineSeparator(), StandardCharsets.UTF_8);
+        DexAuditOutput.writeLine(out, json);
       }
       if (opts.containsKey("--require-spent-order")
           && !SplashSpectrumConsumedOrderAudit.hasSpentOrder(summary)) {
@@ -72,7 +71,10 @@ public final class SplashSpectrumConsumedOrderAuditMain {
   private static Map<String, String> parse(String[] args) {
     Map<String, String> out = new LinkedHashMap<>();
     for (String arg : args) {
-      if ((arg.startsWith("--off-heap-index=") || arg.startsWith("--out=")) && arg.contains("=")) {
+      if ((arg.startsWith("--off-heap-index=")
+              || arg.startsWith("--out=")
+              || arg.startsWith("--progress-every="))
+          && arg.contains("=")) {
         int eq = arg.indexOf('=');
         out.put(arg.substring(0, eq), arg.substring(eq + 1));
       } else if ("--require-spent-order".equals(arg)

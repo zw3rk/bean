@@ -154,6 +154,7 @@ final class SplashSpectrumConsumedOrderAuditTest {
                     new String[] {
                       "--off-heap-index=" + indexDir,
                       "--out=" + out,
+                      "--progress-every=1",
                       "--require-spent-order",
                       "--require-consumed-tx",
                       "--require-before-pool-context",

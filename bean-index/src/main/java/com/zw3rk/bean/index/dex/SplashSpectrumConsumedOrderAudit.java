@@ -34,6 +34,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Consumer;
 
 /** Local audit for finding Splash/Spectrum consumed operation-order candidates. */
 public final class SplashSpectrumConsumedOrderAudit {
@@ -125,20 +126,38 @@ public final class SplashSpectrumConsumedOrderAudit {
 
   /** Scan source/settings-pinned Splash/Spectrum operation credentials in the index. */
   public static Summary scan(QueryIndex index) {
+    return scan(index, ignored -> {}, 0);
+  }
+
+  /** Scan the index and periodically publish partial summaries for durable audit artifacts. */
+  public static Summary scan(QueryIndex index, Consumer<Summary> progress, long progressEvery) {
     Accumulator acc = new Accumulator(index);
+    long[] accepted = new long[] {0};
+    java.util.function.BiConsumer<Operation, Match> accept =
+        (operation, match) -> {
+          acc.accept(operation, match);
+          accepted[0]++;
+          if (progressEvery > 0 && accepted[0] % progressEvery == 0) {
+            progress.accept(acc.summary());
+          }
+        };
     if (index instanceof OffHeapIndex offHeap) {
       for (Operation operation : OPERATIONS) {
         offHeap.forEachMatchByPaymentCredential(
-            scriptCredential(operation.credentialHex()), match -> acc.accept(operation, match));
+            scriptCredential(operation.credentialHex()), match -> accept.accept(operation, match));
       }
-      return acc.summary();
+      Summary summary = acc.summary();
+      progress.accept(summary);
+      return summary;
     }
     for (Operation operation : OPERATIONS) {
       index
           .matchesByPaymentCredential(scriptCredential(operation.credentialHex()))
-          .forEach(match -> acc.accept(operation, match));
+          .forEach(match -> accept.accept(operation, match));
     }
-    return acc.summary();
+    Summary summary = acc.summary();
+    progress.accept(summary);
+    return summary;
   }
 
   static Summary scan(Iterable<Match> matches) {

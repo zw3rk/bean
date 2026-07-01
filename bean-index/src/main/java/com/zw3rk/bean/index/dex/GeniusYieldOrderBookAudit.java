@@ -27,6 +27,7 @@ import com.zw3rk.bean.ledger.conway.Credential;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.function.Consumer;
 
 /** Local audit for finding GeniusYield order-book config and execution candidates. */
 public final class GeniusYieldOrderBookAudit {
@@ -64,17 +65,35 @@ public final class GeniusYieldOrderBookAudit {
    * Scan the index for source-pinned GeniusYield config/reference and V2 order-spend credentials.
    */
   public static Summary scan(QueryIndex index) {
+    return scan(index, ignored -> {}, 0);
+  }
+
+  /** Scan the index and periodically publish partial summaries for durable audit artifacts. */
+  public static Summary scan(QueryIndex index, Consumer<Summary> progress, long progressEvery) {
     Accumulator acc = new Accumulator();
+    long[] accepted = new long[] {0};
+    Consumer<Match> accept =
+        match -> {
+          acc.accept(match);
+          accepted[0]++;
+          if (progressEvery > 0 && accepted[0] % progressEvery == 0) {
+            progress.accept(acc.summary());
+          }
+        };
     if (index instanceof OffHeapIndex offHeap) {
       for (String credential : PAYMENT_CREDENTIALS) {
-        offHeap.forEachMatchByPaymentCredential(scriptCredential(credential), acc::accept);
+        offHeap.forEachMatchByPaymentCredential(scriptCredential(credential), accept);
       }
-      return acc.summary();
+      Summary summary = acc.summary();
+      progress.accept(summary);
+      return summary;
     }
     for (String credential : PAYMENT_CREDENTIALS) {
-      index.matchesByPaymentCredential(scriptCredential(credential)).forEach(acc::accept);
+      index.matchesByPaymentCredential(scriptCredential(credential)).forEach(accept);
     }
-    return acc.summary();
+    Summary summary = acc.summary();
+    progress.accept(summary);
+    return summary;
   }
 
   static Summary scan(Iterable<Match> matches) {

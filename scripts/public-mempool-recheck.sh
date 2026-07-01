@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Capture no-secret public mempool route evidence for the currently deployed Sentry API.
+# Public-route mempool evidence guard for the sentry collector/R2 lane.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -9,20 +9,26 @@ usage() {
 usage: scripts/public-mempool-recheck.sh [options]
 
 Options:
-  --network=<net>              Network to verify (default: $NETWORK or mainnet)
+  --network=<net>              Network to check (default: $NETWORK or mainnet)
   --api-base=<url>             Public API base (default: $PUBLIC_API_BASE or https://sentry-api.kalxas.com)
-  --out-dir=<dir>              Evidence directory (default: lode/reports/public-mempool-recheck-<run-id>)
+  --out-dir=<dir>              Evidence dir (default: lode/reports/public-mempool-<network>-<run-id>)
   --run-id=<id>                Evidence run id (default: UTC timestamp)
-  --timeout=<seconds>          curl timeout per public route (default: 30)
-  --require-rows               Fail unless /v1/mempool returns at least one row
-  --require-body               Fail unless at least one row has have_body=true/1
-  --max-age-seconds=<seconds>  Fail unless the freshest last_seen is at most this old
-  --capture-at=<utc>           UTC capture timestamp for deterministic tests (default: current UTC)
-  -h, --help                   Show this help
+  --timeout=<seconds>          curl timeout per request (default: 30)
+  --body-sample-count=<n>      Body samples to fetch when --require-body is set (default: 2)
+  --require-rows              Fail unless /v1/mempool returns at least one row
+  --require-body              Fail unless body-backed rows exist and body fetches return 200
+  --dry-run                   Print the planned operation and exit
+  -h, --help                  Show this help
 
-The command archives /v1/status, /v1/mempool, and a validated summary. It is no-secret route evidence
-only. Deterministic mainnet body capture and live pending/filled order proof still require the
-collector/R2 sentry-fleet evidence bundle or, as a fallback, a controlled-node evidence bundle.
+The script writes:
+  public-mempool.json
+  public-mempool-summary.properties
+  tx-body-fetch-list.tsv
+  tx-body-samples.tsv
+  bodies/<network>/<tx_id>.cbor
+
+It is safe for operators to run from a non-secret host. It only calls public GET routes and records
+status, bytes, and SHA-256 for body samples.
 EOF
 }
 
@@ -31,15 +37,24 @@ fail() {
   exit 1
 }
 
+sha256_file() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  else
+    shasum -a 256 "$1" | awk '{print $1}'
+  fi
+}
+
 NETWORK="${NETWORK:-mainnet}"
 API_BASE="${PUBLIC_API_BASE:-https://sentry-api.kalxas.com}"
 RUN_ID="${RUN_ID:-$(date -u +%Y%m%dT%H%M%SZ)}"
 OUT_DIR="${OUT_DIR:-}"
 TIMEOUT="${PUBLIC_API_TIMEOUT:-30}"
+BODY_SAMPLE_COUNT=2
 REQUIRE_ROWS=0
 REQUIRE_BODY=0
-MAX_AGE_SECONDS=""
-CAPTURE_AT=""
+DRY_RUN=0
+CURL_BIN="${CURL_BIN:-curl}"
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -48,10 +63,10 @@ while [ "$#" -gt 0 ]; do
     --out-dir=*) OUT_DIR="${1#--out-dir=}" ;;
     --run-id=*) RUN_ID="${1#--run-id=}" ;;
     --timeout=*) TIMEOUT="${1#--timeout=}" ;;
+    --body-sample-count=*) BODY_SAMPLE_COUNT="${1#--body-sample-count=}" ;;
     --require-rows) REQUIRE_ROWS=1 ;;
     --require-body) REQUIRE_BODY=1 ;;
-    --max-age-seconds=*) MAX_AGE_SECONDS="${1#--max-age-seconds=}" ;;
-    --capture-at=*) CAPTURE_AT="${1#--capture-at=}" ;;
+    --dry-run) DRY_RUN=1 ;;
     -h|--help)
       usage
       exit 0
@@ -74,162 +89,136 @@ case "$TIMEOUT" in
   ""|*[!0-9]*) fail "timeout must be a positive integer" ;;
   0) fail "timeout must be positive" ;;
 esac
-if [ -n "$MAX_AGE_SECONDS" ]; then
-  case "$MAX_AGE_SECONDS" in
-    ""|*[!0-9]*) fail "max-age-seconds must be a positive integer" ;;
-    0) fail "max-age-seconds must be positive" ;;
-  esac
-fi
-if [ -z "$CAPTURE_AT" ]; then
-  CAPTURE_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-fi
+case "$BODY_SAMPLE_COUNT" in
+  ""|*[!0-9]*) fail "body sample count must be a non-negative integer" ;;
+esac
 
 API_BASE="${API_BASE%/}"
 if [ -z "$OUT_DIR" ]; then
-  OUT_DIR="$ROOT/lode/reports/public-mempool-recheck-$RUN_ID"
+  OUT_DIR="$ROOT/lode/reports/public-mempool-${NETWORK}-${RUN_ID}"
 fi
 
-CURL_BIN="${CURL_BIN:-curl}"
-NODE_BIN="${NODE_BIN:-node}"
-command -v "$CURL_BIN" >/dev/null || fail "curl is required"
-command -v "$NODE_BIN" >/dev/null || fail "node is required"
+if [ "$DRY_RUN" = "1" ]; then
+  cat <<EOF
+network=$NETWORK
+api_base=$API_BASE
+run_id=$RUN_ID
+out_dir=$OUT_DIR
+timeout=$TIMEOUT
+body_sample_count=$BODY_SAMPLE_COUNT
+require_rows=$REQUIRE_ROWS
+require_body=$REQUIRE_BODY
+curl_bin=$CURL_BIN
+EOF
+  exit 0
+fi
 
-mkdir -p "$OUT_DIR"
+command -v node >/dev/null || fail "node is required for JSON validation"
+command -v "$CURL_BIN" >/dev/null || fail "curl binary not found: $CURL_BIN"
 
-"$CURL_BIN" -fsS --max-time "$TIMEOUT" "$API_BASE/v1/status" \
-  -o "$OUT_DIR/status.json"
-"$CURL_BIN" -fsS --max-time "$TIMEOUT" "$API_BASE/v1/mempool?network=$NETWORK" \
+mkdir -p "$OUT_DIR/bodies/$NETWORK"
+
+"$CURL_BIN" -fsS --max-time "$TIMEOUT" \
+  "${API_BASE}/v1/mempool?network=${NETWORK}" \
   -o "$OUT_DIR/public-mempool.json"
 
-"$NODE_BIN" - "$OUT_DIR/status.json" "$OUT_DIR/public-mempool.json" "$OUT_DIR/public-mempool-summary.json" \
-  "$NETWORK" "$REQUIRE_ROWS" "$REQUIRE_BODY" "${MAX_AGE_SECONDS:-}" "$CAPTURE_AT" <<'NODE'
+REQUIRE_ROWS="$REQUIRE_ROWS" REQUIRE_BODY="$REQUIRE_BODY" BODY_SAMPLE_COUNT="$BODY_SAMPLE_COUNT" \
+  node - "$OUT_DIR/public-mempool.json" "$NETWORK" >"$OUT_DIR/tx-body-fetch-list.tsv" <<'NODE'
 const fs = require("node:fs");
-
-const [
-  statusPath,
-  mempoolPath,
-  summaryPath,
-  network,
-  requireRowsRaw,
-  requireBodyRaw,
-  maxAgeSecondsRaw,
-  captureAt,
-] = process.argv.slice(2);
+const [mempoolPath, network] = process.argv.slice(2);
+const requireRows = process.env.REQUIRE_ROWS === "1";
+const requireBody = process.env.REQUIRE_BODY === "1";
+const sampleCount = Number(process.env.BODY_SAMPLE_COUNT || "2");
 
 function fail(message) {
   console.error(`error: ${message}`);
   process.exit(1);
 }
 
-function readJson(path, label) {
-  try {
-    return JSON.parse(fs.readFileSync(path, "utf8"));
-  } catch (error) {
-    fail(`${label} did not contain valid JSON: ${error.message}`);
-  }
+let rows;
+try {
+  rows = JSON.parse(fs.readFileSync(mempoolPath, "utf8"));
+} catch (error) {
+  fail(`/v1/mempool response is not valid JSON: ${error.message}`);
 }
-
-function parseObservedAt(value, label) {
-  if (typeof value !== "string" || value.trim() === "") {
-    fail(`${label} must be a non-empty timestamp string`);
-  }
-  const trimmed = value.trim();
-  const normalized = /[zZ]|[+-]\d\d:?\d\d$/.test(trimmed)
-    ? trimmed
-    : `${trimmed.replace(" ", "T")}Z`;
-  const ms = Date.parse(normalized);
-  if (!Number.isFinite(ms)) {
-    fail(`${label} is not parseable as UTC time: ${JSON.stringify(value)}`);
-  }
-  return { raw: trimmed, ms };
-}
-
-function numberField(value, label) {
-  const n = Number(value);
-  if (!Number.isFinite(n) || n < 0) {
-    fail(`${label} must be a non-negative number`);
-  }
-  return n;
-}
-
-function boolishBody(value) {
-  return value === true || value === 1 || value === "1";
-}
-
-const status = readJson(statusPath, "status route");
-if (typeof status !== "object" || status === null || Array.isArray(status)) {
-  fail("status route must return an object");
-}
-const rows = readJson(mempoolPath, "mempool route");
 if (!Array.isArray(rows)) {
-  fail("mempool route must return an array");
+  fail(`/v1/mempool returned ${typeof rows}, expected array`);
 }
-
-const requireRows = requireRowsRaw === "1";
-const requireBody = requireBodyRaw === "1";
-const maxAgeSeconds = maxAgeSecondsRaw ? Number(maxAgeSecondsRaw) : undefined;
-const capture = parseObservedAt(captureAt, "capture-at");
-let bodyRows = 0;
-let freshest;
-
-rows.forEach((row, index) => {
-  if (typeof row !== "object" || row === null || Array.isArray(row)) {
-    fail(`mempool row ${index + 1} must be an object`);
-  }
-  if (typeof row.tx_id !== "string" || !/^[0-9a-fA-F]{64}$/.test(row.tx_id)) {
-    fail(`mempool row ${index + 1} tx_id must be a 64-character hex string`);
-  }
-  parseObservedAt(row.first_seen, `mempool row ${index + 1} first_seen`);
-  const lastSeen = parseObservedAt(row.last_seen, `mempool row ${index + 1} last_seen`);
-  numberField(row.size_bytes ?? 0, `mempool row ${index + 1} size_bytes`);
-  numberField(row.sensors ?? 0, `mempool row ${index + 1} sensors`);
-  if (boolishBody(row.have_body)) {
-    bodyRows += 1;
-  }
-  if (!freshest || lastSeen.ms > freshest.ms) {
-    freshest = lastSeen;
-  }
-});
-
 if (requireRows && rows.length === 0) {
-  fail("mempool route returned zero rows but --require-rows was set");
-}
-if (requireBody && bodyRows === 0) {
-  fail("mempool route returned no body-captured rows but --require-body was set");
-}
-let freshestAgeSeconds = null;
-if (freshest) {
-  freshestAgeSeconds = Math.floor((capture.ms - freshest.ms) / 1000);
-  if (freshestAgeSeconds < 0) {
-    fail(`freshest mempool row is in the future at capture time ${JSON.stringify(captureAt)}`);
-  }
-  if (maxAgeSeconds !== undefined && freshestAgeSeconds > maxAgeSeconds) {
-    fail(`freshest mempool row age ${freshestAgeSeconds}s exceeds ${maxAgeSeconds}s`);
-  }
+  fail("/v1/mempool returned zero rows");
 }
 
-const summary = {
-  network,
-  capture_at: capture.raw,
-  row_count: rows.length,
-  body_rows: bodyRows,
-  id_only_rows: rows.length - bodyRows,
-  freshest_last_seen: freshest?.raw ?? "",
-  freshest_age_seconds: freshestAgeSeconds,
-  status_worker_version: String(status.worker_version ?? ""),
-  status_git_sha: String(status.git_sha ?? ""),
-};
-fs.writeFileSync(summaryPath, `${JSON.stringify(summary, null, 2)}\n`);
+const withBody = rows.filter((row) => {
+  const tx = String(row?.tx_id ?? "").toLowerCase();
+  return row?.have_body === true && /^[0-9a-f]+$/.test(tx) && tx.length > 0;
+});
+if (requireBody && withBody.length < sampleCount) {
+  fail(`need ${sampleCount} body-backed mempool rows, found ${withBody.length}`);
+}
+
+console.log("method\tpath\ttx_id");
+for (const row of withBody.slice(0, sampleCount)) {
+  const tx = String(row.tx_id).toLowerCase();
+  console.log(`GET\t/v1/bodies/${network}/tx/${tx}\t${tx}`);
+}
+
+const summary = [
+  `network=${network}`,
+  `mempool_rows=${rows.length}`,
+  `body_backed_rows=${withBody.length}`,
+  `selected_body_samples=${Math.min(withBody.length, sampleCount)}`,
+  `require_rows=${requireRows ? 1 : 0}`,
+  `require_body=${requireBody ? 1 : 0}`,
+];
+fs.writeFileSync(`${mempoolPath}.summary`, `${summary.join("\n")}\n`);
 NODE
 
-for artifact in \
-  status.json \
-  public-mempool.json \
-  public-mempool-summary.json
-do
-  [ -s "$OUT_DIR/$artifact" ] || fail "expected non-empty artifact: $OUT_DIR/$artifact"
+mv "$OUT_DIR/public-mempool.json.summary" "$OUT_DIR/public-mempool-summary.properties"
+
+printf 'method\tpath\tstatus\tbody_bytes\tbody_sha256\tfetched_at\ttx_id\n' >"$OUT_DIR/tx-body-samples.tsv"
+tail -n +2 "$OUT_DIR/tx-body-fetch-list.tsv" | while IFS=$'\t' read -r method path tx_id; do
+  [ -n "$tx_id" ] || continue
+  body_file="$OUT_DIR/bodies/$NETWORK/$tx_id.cbor"
+  stderr_file="$OUT_DIR/bodies/$NETWORK/$tx_id.stderr"
+  set +e
+  status="$("$CURL_BIN" -sS --max-time "$TIMEOUT" -w '%{http_code}' \
+    -o "$body_file" "${API_BASE}${path}" 2>"$stderr_file")"
+  rc=$?
+  set -e
+  if [ "$rc" -ne 0 ]; then
+    status="curl_error_$rc"
+  fi
+  bytes=0
+  sha=""
+  if [ -s "$body_file" ]; then
+    bytes="$(wc -c <"$body_file" | tr -d ' ')"
+    sha="$(sha256_file "$body_file")"
+  fi
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    "$method" "$path" "$status" "$bytes" "$sha" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$tx_id" \
+    >>"$OUT_DIR/tx-body-samples.tsv"
 done
 
-rows="$("$NODE_BIN" -e 'const fs = require("node:fs"); const j = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); console.log(j.row_count);' "$OUT_DIR/public-mempool-summary.json")"
-body_rows="$("$NODE_BIN" -e 'const fs = require("node:fs"); const j = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); console.log(j.body_rows);' "$OUT_DIR/public-mempool-summary.json")"
-echo "✓ public mempool recheck evidence: network=$NETWORK rows=$rows body_rows=$body_rows out_dir=$OUT_DIR"
+BODY_OK="$(
+  awk -F '\t' '
+    NR == 1 { next }
+    $3 == "200" && $4 ~ /^[1-9][0-9]*$/ && $5 ~ /^[0-9a-f]{64}$/ { count++ }
+    END { print count + 0 }
+  ' "$OUT_DIR/tx-body-samples.tsv"
+)"
+
+{
+  cat "$OUT_DIR/public-mempool-summary.properties"
+  printf 'body_samples_ok=%s\n' "$BODY_OK"
+  if [ "$REQUIRE_BODY" = "1" ] && [ "$BODY_OK" -lt "$BODY_SAMPLE_COUNT" ]; then
+    printf 'verdict=blocked\n'
+  else
+    printf 'verdict=pass\n'
+  fi
+} >"$OUT_DIR/summary.properties"
+
+if [ "$REQUIRE_BODY" = "1" ] && [ "$BODY_OK" -lt "$BODY_SAMPLE_COUNT" ]; then
+  fail "need $BODY_SAMPLE_COUNT successful body samples, got $BODY_OK"
+fi
+
+echo "public mempool recheck ok: out_dir=$OUT_DIR rows=$(grep '^mempool_rows=' "$OUT_DIR/summary.properties" | cut -d= -f2) body_samples_ok=$BODY_OK"

@@ -27,6 +27,7 @@ import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.function.Consumer;
 
 /** Local audit for finding real MuesliSwap AMM OneSideDeposit batch-order candidates. */
 public final class MuesliSwapAmmOneSideDepositAudit {
@@ -41,12 +42,31 @@ public final class MuesliSwapAmmOneSideDepositAudit {
 
   /** Scan the index for source-pinned MuesliSwap AMM batch-order script outputs. */
   public static Summary scan(QueryIndex index) {
+    return scan(index, ignored -> {}, 0);
+  }
+
+  /** Scan the index and periodically publish partial summaries for durable audit artifacts. */
+  public static Summary scan(QueryIndex index, Consumer<Summary> progress, long progressEvery) {
+    Accumulator acc = new Accumulator();
+    long[] accepted = new long[] {0};
+    Consumer<Match> accept =
+        match -> {
+          acc.accept(match);
+          accepted[0]++;
+          if (progressEvery > 0 && accepted[0] % progressEvery == 0) {
+            progress.accept(acc.summary());
+          }
+        };
     if (index instanceof OffHeapIndex offHeap) {
-      Accumulator acc = new Accumulator();
-      offHeap.forEachMatchByPaymentCredential(BATCH_ORDER_CREDENTIAL, acc::accept);
-      return acc.summary();
+      offHeap.forEachMatchByPaymentCredential(BATCH_ORDER_CREDENTIAL, accept);
+      Summary summary = acc.summary();
+      progress.accept(summary);
+      return summary;
     }
-    return scan(index.matchesByPaymentCredential(BATCH_ORDER_CREDENTIAL));
+    index.matchesByPaymentCredential(BATCH_ORDER_CREDENTIAL).forEach(accept);
+    Summary summary = acc.summary();
+    progress.accept(summary);
+    return summary;
   }
 
   static Summary scan(Iterable<Match> matches) {

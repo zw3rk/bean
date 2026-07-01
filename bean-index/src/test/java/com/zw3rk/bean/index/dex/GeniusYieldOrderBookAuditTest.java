@@ -258,6 +258,7 @@ final class GeniusYieldOrderBookAuditTest {
                     new String[] {
                       "--off-heap-index=" + indexDir,
                       "--out=" + out,
+                      "--progress-every=1",
                       "--require-config",
                       "--require-order-candidate",
                       "--require-spent-order",

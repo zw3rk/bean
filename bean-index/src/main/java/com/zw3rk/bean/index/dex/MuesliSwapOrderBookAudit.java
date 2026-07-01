@@ -25,6 +25,7 @@ import com.zw3rk.bean.ledger.conway.Credential;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.function.Consumer;
 
 /** Local audit for finding real MuesliSwap order-book fill/cancel candidates. */
 public final class MuesliSwapOrderBookAudit {
@@ -41,15 +42,33 @@ public final class MuesliSwapOrderBookAudit {
 
   /** Scan the index for source-pinned MuesliSwap V1/V1.1 order script outputs. */
   public static Summary scan(QueryIndex index) {
+    return scan(index, ignored -> {}, 0);
+  }
+
+  /** Scan the index and periodically publish partial summaries for durable audit artifacts. */
+  public static Summary scan(QueryIndex index, Consumer<Summary> progress, long progressEvery) {
     Accumulator acc = new Accumulator();
+    long[] accepted = new long[] {0};
+    Consumer<Match> accept =
+        match -> {
+          acc.accept(match);
+          accepted[0]++;
+          if (progressEvery > 0 && accepted[0] % progressEvery == 0) {
+            progress.accept(acc.summary());
+          }
+        };
     if (index instanceof OffHeapIndex offHeap) {
-      offHeap.forEachMatchByPaymentCredential(ORDER_V1_CREDENTIAL, acc::accept);
-      offHeap.forEachMatchByPaymentCredential(ORDER_V1_1_CREDENTIAL, acc::accept);
-      return acc.summary();
+      offHeap.forEachMatchByPaymentCredential(ORDER_V1_CREDENTIAL, accept);
+      offHeap.forEachMatchByPaymentCredential(ORDER_V1_1_CREDENTIAL, accept);
+      Summary summary = acc.summary();
+      progress.accept(summary);
+      return summary;
     }
-    index.matchesByPaymentCredential(ORDER_V1_CREDENTIAL).forEach(acc::accept);
-    index.matchesByPaymentCredential(ORDER_V1_1_CREDENTIAL).forEach(acc::accept);
-    return acc.summary();
+    index.matchesByPaymentCredential(ORDER_V1_CREDENTIAL).forEach(accept);
+    index.matchesByPaymentCredential(ORDER_V1_1_CREDENTIAL).forEach(accept);
+    Summary summary = acc.summary();
+    progress.accept(summary);
+    return summary;
   }
 
   static Summary scan(Iterable<Match> matches) {

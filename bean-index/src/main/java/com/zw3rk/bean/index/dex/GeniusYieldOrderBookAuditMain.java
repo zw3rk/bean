@@ -17,11 +17,10 @@
 package com.zw3rk.bean.index.dex;
 
 import com.zw3rk.bean.index.OffHeapIndex;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.function.Consumer;
 
 /** CLI wrapper for {@link GeniusYieldOrderBookAudit}. */
 public final class GeniusYieldOrderBookAuditMain {
@@ -34,20 +33,21 @@ public final class GeniusYieldOrderBookAuditMain {
     Path out = optionalPath(opts.get("--out"));
     if (indexDir == null) {
       throw new IllegalArgumentException(
-          "usage: --off-heap-index=<dir> [--out=<file>] [--require-config]"
-              + " [--require-order-candidate] [--require-spent-order]"
+          "usage: --off-heap-index=<dir> [--out=<file>] [--progress-every=<n>]"
+              + " [--require-config] [--require-order-candidate] [--require-spent-order]"
               + " [--require-fill-redeemer] [--require-cancel-redeemer]");
     }
+    long progressEvery = DexAuditOutput.progressEvery(opts.get("--progress-every"), 10_000);
+    DexAuditOutput.writeRunning(out, "geniusyield-orderbook");
+    Consumer<GeniusYieldOrderBookAudit.Summary> progress =
+        DexAuditOutput.summaryWriter(out, GeniusYieldOrderBookAudit.Summary::toJson);
     try (OffHeapIndex index = OffHeapIndex.openExisting(indexDir)) {
-      GeniusYieldOrderBookAudit.Summary summary = GeniusYieldOrderBookAudit.scan(index);
+      GeniusYieldOrderBookAudit.Summary summary =
+          GeniusYieldOrderBookAudit.scan(index, progress, progressEvery);
       String json = summary.toJson();
       System.out.println(json);
       if (out != null) {
-        Path parent = out.toAbsolutePath().getParent();
-        if (parent != null) {
-          Files.createDirectories(parent);
-        }
-        Files.writeString(out, json + System.lineSeparator(), StandardCharsets.UTF_8);
+        DexAuditOutput.writeLine(out, json);
       }
       if (opts.containsKey("--require-config")
           && !GeniusYieldOrderBookAudit.hasDecodedConfig(summary)) {
@@ -75,7 +75,10 @@ public final class GeniusYieldOrderBookAuditMain {
   private static Map<String, String> parse(String[] args) {
     Map<String, String> out = new LinkedHashMap<>();
     for (String arg : args) {
-      if ((arg.startsWith("--off-heap-index=") || arg.startsWith("--out=")) && arg.contains("=")) {
+      if ((arg.startsWith("--off-heap-index=")
+              || arg.startsWith("--out=")
+              || arg.startsWith("--progress-every="))
+          && arg.contains("=")) {
         int eq = arg.indexOf('=');
         out.put(arg.substring(0, eq), arg.substring(eq + 1));
       } else if ("--require-config".equals(arg)

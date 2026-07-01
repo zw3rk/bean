@@ -140,7 +140,9 @@ final class MuesliSwapAmmOneSideDepositAuditTest {
         captureOut(
             () ->
                 MuesliSwapAmmOneSideDepositAuditMain.main(
-                    new String[] {"--off-heap-index=" + indexDir, "--out=" + out}));
+                    new String[] {
+                      "--off-heap-index=" + indexDir, "--out=" + out, "--progress-every=1"
+                    }));
 
     String artifact = Files.readString(out, StandardCharsets.UTF_8);
     assertEquals(stdout, artifact, "the archive file is the exact emitted JSON line");

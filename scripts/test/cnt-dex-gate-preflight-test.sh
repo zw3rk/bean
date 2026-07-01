@@ -3,248 +3,245 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TMP="$(mktemp -d)"
-socket_pid=""
+trap 'rm -rf "$TMP"' EXIT
 
-cleanup() {
-  if [ -n "${socket_pid:-}" ]; then
-    kill "$socket_pid" >/dev/null 2>&1 || true
-  fi
-  rm -rf "$TMP"
-}
-trap cleanup EXIT
-
-SCRIPT="$ROOT/scripts/cnt-dex-gate-preflight.sh"
-
-run_clean() {
-  env -i PATH="$PATH" HOME="$HOME" bash "$SCRIPT" "$@"
+run_clean_env() {
+  env -i \
+    PATH="$PATH" \
+    HOME="${HOME:-$TMP}" \
+    "$@"
 }
 
-missing="$TMP/missing.properties"
-run_clean --out="$missing"
-grep -F 'index_ready=false' "$missing" >/dev/null
-grep -F 'clickhouse_ready=false' "$missing" >/dev/null
-grep -F 'worker_version_ready=false' "$missing" >/dev/null
-grep -F 'lane_wingriders_ready=false' "$missing" >/dev/null
-grep -F 'lane_wingriders_blockers=immutabledb_or_raw_export clickhouse worker_version' "$missing" >/dev/null
-grep -F 'lane_full_index_blockers=mainnet_index' "$missing" >/dev/null
-grep -F 'lane_minswap_v2_package_blockers=sentry_release_tarball sentry_release_hash' "$missing" >/dev/null
-grep -F 'lane_mempool_blockers=mempool_feed clickhouse worker_version' "$missing" >/dev/null
-grep -F 'lane_minswap_v2_runtime_blockers=minswap_v2_pool_pairs_url mempool_feed clickhouse worker_version' "$missing" >/dev/null
-
-if run_clean --require-lane=full-index >/dev/null 2>"$TMP/full-index.err"; then
-  echo "expected missing full-index lane to fail" >&2
+if run_clean_env \
+  OUT_DIR="$TMP/missing" \
+  RUN_ID=test_missing \
+  "$ROOT/scripts/cnt-dex-gate-preflight.sh" \
+    --require-lane=worker \
+    >"$TMP/missing.out" 2>"$TMP/missing.err"; then
+  echo "expected worker preflight to fail without operator inputs" >&2
   exit 1
 fi
-grep -F 'lane full-index is not ready: mainnet_index' "$TMP/full-index.err" >/dev/null
+grep -F 'WORKER_VERSION' "$TMP/missing/missing-input-matrix.tsv" >/dev/null
+grep -F $'worker\tWORKER_VERSION\tBLOCKED' "$TMP/missing/missing-input-matrix.tsv" >/dev/null
+grep -F 'verdict=blocked' "$TMP/missing/preflight-summary.properties" >/dev/null
 
-if run_clean --require-lane=unknown >/dev/null 2>"$TMP/unknown.err"; then
-  echo "expected unknown lane to fail" >&2
-  exit 1
-fi
-grep -F 'unknown lane: unknown' "$TMP/unknown.err" >/dev/null
-
-if run_clean --bad >/dev/null 2>"$TMP/bad-arg.err"; then
-  echo "expected unknown argument to fail" >&2
-  exit 1
-fi
-grep -F 'unknown argument: --bad' "$TMP/bad-arg.err" >/dev/null
-
-fake_bin="$TMP/bin"
-mkdir -p "$fake_bin"
-for tool in clickhouse-client npx cardano-node; do
-  cat >"$fake_bin/$tool" <<'EOF'
-#!/usr/bin/env bash
-exit 0
+bundle="$TMP/bundle"
+mkdir -p "$bundle/worker" "$bundle/collector-r2" "$bundle/source" "$bundle/wingriders"
+cat >"$bundle/global.properties" <<'EOF'
+worker_version=0.1.0+test
+public_api_base=https://sentry-api.kalxas.com
+clickhouse_http_url=http://10.0.40.1:8123/
+minswap_v2_pool_pairs_url=https://example.invalid/minswap-v2/pool-pairs.json
 EOF
-  chmod +x "$fake_bin/$tool"
+cat >"$bundle/clickhouse-row-counts.tsv" <<'EOF'
+dex_pool_state	10
+dex_swap	20
+cnt_asset	30
+cnt_cip26	12
+wingriders_v2_dex_pool_state	3
+wingriders_v2_dex_swap	4
+EOF
+cat >"$bundle/clickhouse-command-transcript.txt" <<'EOF'
+clickhouse-client --query '<redacted row-count queries>'
+EOF
+cat >"$bundle/index-proof.properties" <<'EOF'
+mainnet_lsm_idx_exists=true
+mainnet_fg_db_exists=true
+EOF
+cat >"$bundle/worker/deploy-evidence.txt" <<'EOF'
+deployed_at=2026-06-30T22:00:00Z
+git_commit=0123456789abcdef
+EOF
+printf 'png\n' >"$bundle/worker/observatory-screenshot.png"
+cat >"$bundle/collector-r2/sentry-fleet-config.txt" <<'EOF'
+redacted sentry fleet config
+EOF
+cat >"$bundle/collector-r2/collector-logs.txt" <<'EOF'
+tx_body_seen uploaded raw/mainnet/tx/aaaaaaaa
+EOF
+cat >"$bundle/collector-r2/coordinator-r2-proof.txt" <<'EOF'
+GET /v1/bodies/mainnet/tx/aaaaaaaa 200
+EOF
+cat >"$bundle/collector-r2/clickhouse-mempool-counts.tsv" <<'EOF'
+mempool_rows	2
+tx_body_seen	2
+EOF
+cat >"$bundle/collector-r2/public-mempool-evidence.json" <<'EOF'
+[{"network":"mainnet","tx_id":"aaaaaaaa","have_body":true}]
+EOF
+cat >"$bundle/collector-r2/tx-body-samples.tsv" <<EOF
+method	path	status	body_bytes	body_sha256
+GET	/v1/bodies/mainnet/tx/aaaaaaaa	200	128	$(printf 'a%.0s' {1..64})
+GET	/v1/bodies/mainnet/tx/bbbbbbbb	200	256	$(printf 'b%.0s' {1..64})
+EOF
+cat >"$bundle/collector-r2/feed-mode.properties" <<'EOF'
+mempool_feed_mode=sentry_collector_r2
+EOF
+cat >"$bundle/source/splash-inferred.properties" <<'EOF'
+protocol=splash_spectrum
+verdict=inferred
+authority_kind=chain_pattern_and_public_source
+source_url=https://github.com/splashprotocol/protocol-sdk
+validator_hash=0123456789abcdef0123456789abcdef0123456789abcdef01234567
+deployed_hash_count=1
+EOF
+cat >"$bundle/source/vyfinance-inferred.properties" <<'EOF'
+protocol=vyfinance
+verdict=inferred
+authority_kind=chain_pattern_and_public_api
+source_url=https://docs.vyfi.io/
+validator_hash=abcdef0123456789abcdef0123456789abcdef0123456789abcdef01
+deployed_hash_count=1
+EOF
+cat >"$bundle/wingriders/export-manifest.properties" <<'EOF'
+network=mainnet
+dex=WINGRIDERS_V2
+filtered_pool_rows=3
+filtered_swap_rows=4
+EOF
+cat >"$bundle/wingriders/public-route-evidence.txt" <<'EOF'
+public CNT evidence: network=mainnet rows=100 cip26_rows=80
+public DEX coverage: implemented_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3,WINGRIDERS_V2 public_row_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3,WINGRIDERS_V2
+public required DEX evidence: dex=WINGRIDERS_V2 pools=3 pairs=2 volume=1
+EOF
+mkdir -p "$bundle/realtime"
+cat >"$bundle/realtime/stream-frames.txt" <<'EOF'
+event: heartbeat
+data: {"network":"mainnet"}
+EOF
+mkdir -p "$bundle/full-index-audits"
+for audit_json in \
+  muesli-orderbook.json \
+  muesli-amm-one-side-deposit.json \
+  geniusyield-orderbook.json \
+  splash-spectrum-consumed-order.json; do
+  cat >"$bundle/full-index-audits/$audit_json" <<'EOF'
+{"status":"complete","credential_matches":1}
+EOF
 done
 
-idx="$TMP/index"
-mkdir -p "$idx"
-touch "$idx/tip"
-for dir in matches spentAt byPaymentCred byPolicy byCreatingTx bySpendingTx txById datumByHash; do
-  mkdir -p "$idx/$dir"
-done
-
-immutable="$TMP/immutable"
-mkdir -p "$immutable"
-
-registry="$TMP/registry"
-mkdir -p "$registry/mappings"
-
-raw="$TMP/raw"
-mkdir -p "$raw"
-: >"$raw/dex_pool_state.jsonl"
-: >"$raw/dex_swap.jsonl"
-
-topology="$TMP/topology.json"
-touch "$topology"
-splash="$TMP/splash-manifest.json"
-vyfi="$TMP/vyfi-manifest.json"
-touch "$splash" "$vyfi"
-tarball="$TMP/bean-sentry-dist-test.tar.gz"
-touch "$tarball"
-tarball_hash="$(nix hash file --sri --type sha256 "$tarball")"
-socket_path="$TMP/cardano-node.socket"
-node - "$socket_path" <<'JS' &
-const fs = require("fs");
-const net = require("net");
-
-const path = process.argv[2];
-try {
-  fs.unlinkSync(path);
-} catch (error) {
-  if (error.code !== "ENOENT") {
-    throw error;
-  }
-}
-
-const server = net.createServer();
-server.listen(path);
-setInterval(() => {}, 60000);
-JS
-socket_pid="$!"
-for _ in 1 2 3 4 5 6 7 8 9 10; do
-  [ -S "$socket_path" ] && break
-  sleep 0.1
-done
-[ -S "$socket_path" ] || {
-  echo "test failed to create cardano-node unix socket" >&2
-  exit 1
-}
-
-positive="$TMP/positive.properties"
-env -i \
-  PATH="$fake_bin:$PATH" \
-  HOME="$HOME" \
-  MAINNET_OFF_HEAP_INDEX="$idx" \
-  MAINNET_IMMUTABLEDB="$immutable" \
-  WINGRIDERS_RAW_EXPORT_DIR="$raw" \
-  CIP26_REGISTRY_MIRROR="$registry" \
-  WORKER_VERSION="0.1.0+test" \
-  CLOUDFLARE_API_TOKEN="redacted-test-token" \
-  CONTROLLED_NODE_TOPOLOGY="$topology" \
-  CARDANO_NODE_SOCKET_PATH="$socket_path" \
-  SPLASH_SOURCE_AUTHORITY_MANIFEST="$splash" \
-  VYFINANCE_SOURCE_AUTHORITY_MANIFEST="$vyfi" \
-  SENTRY_RELEASE_TARBALL="$tarball" \
-  SENTRY_RELEASE_HASH="$tarball_hash" \
-  MINSWAP_V2_POOL_PAIRS_URL="http://bean-index:8080/dex/minswap-v2/pool-pairs" \
-  bash "$SCRIPT" \
-    --out="$positive" \
+run_clean_env \
+  CNT_DEX_OPERATOR_BUNDLE="$bundle" \
+  OUT_DIR="$TMP/pass" \
+  RUN_ID=test_pass \
+  "$ROOT/scripts/cnt-dex-gate-preflight.sh" \
+    --require-lane=worker \
+    --require-lane=mempool \
     --require-lane=wingriders \
-    --require-lane=cnt-cip26 \
-    --require-lane=worker-deploy \
+    --require-lane=source-authority \
+    >"$TMP/pass.out"
+grep -F 'verdict=pass' "$TMP/pass/preflight-summary.properties" >/dev/null
+grep -F $'worker\tREADY' "$TMP/pass/lane-summary.tsv" >/dev/null
+grep -F $'mempool\tREADY' "$TMP/pass/lane-summary.tsv" >/dev/null
+grep -F $'wingriders\tREADY' "$TMP/pass/lane-summary.tsv" >/dev/null
+grep -F $'source-inference\tREADY' "$TMP/pass/lane-summary.tsv" >/dev/null
+
+cp -R "$bundle" "$TMP/bad-wingriders"
+cat >"$TMP/bad-wingriders/clickhouse-row-counts.tsv" <<'EOF'
+dex_pool_state	10
+dex_swap	20
+cnt_asset	30
+cnt_cip26	12
+EOF
+if run_clean_env \
+  CNT_DEX_OPERATOR_BUNDLE="$TMP/bad-wingriders" \
+  OUT_DIR="$TMP/bad-wingriders-out" \
+  RUN_ID=test_bad_wingriders \
+  "$ROOT/scripts/cnt-dex-gate-preflight.sh" \
+    --require-lane=wingriders \
+    >"$TMP/bad-wingriders.out" 2>"$TMP/bad-wingriders.err"; then
+  echo "expected WingRiders preflight to fail without explicit WingRiders ClickHouse counts" >&2
+  exit 1
+fi
+grep -F $'wingriders\tClickHouse WINGRIDERS_V2 pool rows\tBLOCKED' \
+  "$TMP/bad-wingriders-out/missing-input-matrix.tsv" >/dev/null
+grep -F $'wingriders\tClickHouse WINGRIDERS_V2 swap rows\tBLOCKED' \
+  "$TMP/bad-wingriders-out/missing-input-matrix.tsv" >/dev/null
+
+cp -R "$bundle" "$TMP/bad-feed"
+cat >"$TMP/bad-feed/collector-r2/feed-mode.properties" <<'EOF'
+mempool_feed_mode=legacy_poll
+EOF
+if run_clean_env \
+  CNT_DEX_OPERATOR_BUNDLE="$TMP/bad-feed" \
+  OUT_DIR="$TMP/bad-feed-out" \
+  RUN_ID=test_bad_feed \
+  "$ROOT/scripts/cnt-dex-gate-preflight.sh" \
     --require-lane=mempool \
+    >"$TMP/bad-feed.out" 2>"$TMP/bad-feed.err"; then
+  echo "expected mempool preflight to fail with non-R2 feed mode" >&2
+  exit 1
+fi
+grep -F 'expected mempool_feed_mode=sentry_collector_r2' \
+  "$TMP/bad-feed-out/missing-input-matrix.tsv" >/dev/null
+
+run_clean_env \
+  CNT_DEX_OPERATOR_BUNDLE="$bundle" \
+  OUT_DIR="$TMP/realtime-best-effort" \
+  RUN_ID=test_realtime_best_effort \
+  "$ROOT/scripts/cnt-dex-gate-preflight.sh" \
+    --require-lane=realtime \
+    >"$TMP/realtime-best-effort.out"
+grep -F 'verdict=pass' "$TMP/realtime-best-effort/preflight-summary.properties" >/dev/null
+grep -F $'realtime\tWARN' "$TMP/realtime-best-effort/lane-summary.tsv" >/dev/null
+grep -F $'realtime\tpending_order event\tWARN' \
+  "$TMP/realtime-best-effort/missing-input-matrix.tsv" >/dev/null
+grep -F 'required_warnings=4' "$TMP/realtime-best-effort/preflight-summary.properties" >/dev/null
+
+run_clean_env \
+  CNT_DEX_OPERATOR_BUNDLE="$bundle" \
+  OUT_DIR="$TMP/full-index-pass" \
+  RUN_ID=test_full_index_pass \
+  "$ROOT/scripts/cnt-dex-gate-preflight.sh" \
     --require-lane=full-index \
-    --require-lane=splash-authority \
-    --require-lane=vyfinance-authority \
-    --require-lane=minswap-v2-package \
-    --require-lane=minswap-v2-runtime
+    >"$TMP/full-index-pass.out"
+grep -F 'verdict=pass' "$TMP/full-index-pass/preflight-summary.properties" >/dev/null
+grep -F $'full-index\tREADY' "$TMP/full-index-pass/lane-summary.tsv" >/dev/null
 
-for expected in \
-  'index_ready=true' \
-  'immutabledb_ready=true' \
-  'wingriders_raw_export_ready=true' \
-  'registry_ready=true' \
-  'clickhouse_client_ready=true' \
-  'clickhouse_ready=true' \
-  'worker_version_ready=true' \
-  'wrangler_or_npx_ready=true' \
-  'cloudflare_token_ready=true' \
-  'controlled_topology_ready=true' \
-  'cardano_node_ready=true' \
-  'cardano_socket_ready=true' \
-  'sentry_collector_r2_ready=false' \
-  'sentry_mempool_fleet_ready=false' \
-  'mempool_feed_ready=true' \
-  'mempool_feed_mode=controlled_node' \
-  'splash_authority_ready=true' \
-  'vyfinance_authority_ready=true' \
-  'sentry_release_tarball_ready=true' \
-  'sentry_release_hash_ready=true' \
-  'sentry_release_hash_tool_ready=true' \
-  "sentry_release_hash_actual=$tarball_hash" \
-  'sentry_release_hash_matches=true' \
-  'minswap_v2_pool_pairs_url_ready=true' \
-  'lane_wingriders_ready=true' \
-  'lane_cnt_cip26_ready=true' \
-  'lane_worker_deploy_ready=true' \
-  'lane_mempool_ready=true' \
-  'lane_full_index_ready=true' \
-  'lane_splash_authority_ready=true' \
-  'lane_vyfinance_authority_ready=true' \
-  'lane_minswap_v2_package_ready=true' \
-  'lane_minswap_v2_runtime_ready=true'
-do
-  grep -F "$expected" "$positive" >/dev/null
-done
-grep -F 'lane_wingriders_blockers=none' "$positive" >/dev/null
-
-fleet="$TMP/sentry-collector-r2-evidence"
-mkdir -p "$fleet"
-fleet_positive="$TMP/fleet-positive.properties"
-env -i \
-  PATH="$fake_bin:$PATH" \
-  HOME="$HOME" \
-  CLICKHOUSE_HTTP_URL="http://clickhouse.example:8123/" \
-  WORKER_VERSION="0.1.0+test" \
-  SENTRY_COLLECTOR_R2_EVIDENCE="$fleet" \
-  MINSWAP_V2_POOL_PAIRS_URL="http://bean-index:8080/dex/minswap-v2/pool-pairs" \
-  bash "$SCRIPT" \
-    --out="$fleet_positive" \
-    --require-lane=mempool \
-    --require-lane=minswap-v2-runtime
-grep -F "sentry_collector_r2_evidence=$fleet" "$fleet_positive" >/dev/null
-grep -F 'sentry_collector_r2_ready=true' "$fleet_positive" >/dev/null
-grep -F "sentry_mempool_fleet_evidence=$fleet" "$fleet_positive" >/dev/null
-grep -F 'sentry_mempool_fleet_ready=true' "$fleet_positive" >/dev/null
-grep -F 'mempool_feed_ready=true' "$fleet_positive" >/dev/null
-grep -F 'mempool_feed_mode=sentry_collector_r2' "$fleet_positive" >/dev/null
-grep -F 'lane_mempool_ready=true' "$fleet_positive" >/dev/null
-grep -F 'lane_minswap_v2_runtime_ready=true' "$fleet_positive" >/dev/null
-
-if env -i \
-  PATH="$PATH" \
-  HOME="$HOME" \
-  SENTRY_RELEASE_TARBALL="$tarball" \
-  SENTRY_RELEASE_HASH="sha256-mismatch" \
-  bash "$SCRIPT" --require-lane=minswap-v2-package >/dev/null 2>"$TMP/minswap-package-hash.err"; then
-  echo "expected mismatched minswap-v2-package hash to fail" >&2
+cp -R "$bundle" "$TMP/running-full-index"
+cat >"$TMP/running-full-index/full-index-audits/muesli-orderbook.json" <<'EOF'
+{"status":"running","audit":"muesli-orderbook"}
+EOF
+if run_clean_env \
+  CNT_DEX_OPERATOR_BUNDLE="$TMP/running-full-index" \
+  OUT_DIR="$TMP/running-full-index-out" \
+  RUN_ID=test_running_full_index \
+  "$ROOT/scripts/cnt-dex-gate-preflight.sh" \
+    --require-lane=full-index \
+    >"$TMP/running-full-index.out" 2>"$TMP/running-full-index.err"; then
+  echo "expected full-index preflight to fail with running audit JSON" >&2
   exit 1
 fi
-grep -F 'lane minswap-v2-package is not ready: sentry_release_hash_mismatch' \
-  "$TMP/minswap-package-hash.err" >/dev/null
+grep -F 'running_json=1' "$TMP/running-full-index-out/missing-input-matrix.tsv" >/dev/null
 
-partial="$TMP/partial.properties"
-env -i \
-  PATH="$PATH" \
-  HOME="$HOME" \
-  MAINNET_OFF_HEAP_INDEX="$idx" \
-  CLICKHOUSE_HTTP_URL="http://clickhouse.example:8123/" \
-  bash "$SCRIPT" --out="$partial"
-grep -F 'index_ready=true' "$partial" >/dev/null
-grep -F 'clickhouse_http_ready=true' "$partial" >/dev/null
-grep -F 'clickhouse_ready=true' "$partial" >/dev/null
-grep -F 'lane_full_index_ready=true' "$partial" >/dev/null
-grep -F 'lane_cnt_cip26_blockers=registry_mirror' "$partial" >/dev/null
-grep -F 'lane_wingriders_blockers=immutabledb_or_raw_export worker_version' "$partial" >/dev/null
-
-minswap_partial="$TMP/minswap-partial.properties"
-env -i \
-  PATH="$PATH" \
-  HOME="$HOME" \
-  CLICKHOUSE_HTTP_URL="http://clickhouse.example:8123/" \
-  DEX_MINSWAP_V2_POOL_PAIRS_URL="http://bean-index:8080/dex/minswap-v2/pool-pairs" \
-  bash "$SCRIPT" --out="$minswap_partial"
-grep -F 'minswap_v2_pool_pairs_url=http://bean-index:8080/dex/minswap-v2/pool-pairs' "$minswap_partial" >/dev/null
-grep -F 'minswap_v2_pool_pairs_url_ready=true' "$minswap_partial" >/dev/null
-grep -F 'lane_minswap_v2_runtime_blockers=mempool_feed worker_version' "$minswap_partial" >/dev/null
-
-if run_clean --require-lane=minswap-v2-runtime >/dev/null 2>"$TMP/minswap-runtime.err"; then
-  echo "expected missing minswap-v2-runtime lane to fail" >&2
+cp -R "$bundle" "$TMP/bad-source"
+cat >"$TMP/bad-source/source/vyfinance-inferred.properties" <<'EOF'
+protocol=vyfinance
+verdict=blocked
+authority_kind=missing
+source_url=https://docs.vyfi.io/
+EOF
+if run_clean_env \
+  CNT_DEX_OPERATOR_BUNDLE="$TMP/bad-source" \
+  OUT_DIR="$TMP/bad-source-out" \
+  RUN_ID=test_bad_source \
+  "$ROOT/scripts/cnt-dex-gate-preflight.sh" \
+    --require-lane=source-authority \
+    >"$TMP/bad-source.out" 2>"$TMP/bad-source.err"; then
+  echo "expected source-inference preflight to fail without inferred manifest" >&2
   exit 1
 fi
-grep -F 'lane minswap-v2-runtime is not ready: minswap_v2_pool_pairs_url mempool_feed clickhouse worker_version' "$TMP/minswap-runtime.err" >/dev/null
+grep -F 'VyFinance inferred source manifest' \
+  "$TMP/bad-source-out/missing-input-matrix.tsv" >/dev/null
+grep -F 'verdict=blocked' "$TMP/bad-source-out/preflight-summary.properties" >/dev/null
 
-echo "cnt-dex-gate-preflight-test: ok"
+run_clean_env \
+  OUT_DIR="$TMP/report-only" \
+  RUN_ID=test_report_only \
+  "$ROOT/scripts/cnt-dex-gate-preflight.sh" \
+    --require-lane=worker \
+    --report-only \
+    >"$TMP/report-only.out" 2>"$TMP/report-only.err"
+grep -F 'verdict=blocked' "$TMP/report-only/preflight-summary.properties" >/dev/null
+
+echo "cnt-dex-gate-preflight test ok"
