@@ -94,11 +94,26 @@ public final class ScanStubs {
     REASONS.put("pool.activeStake", "the ledger-accounting projection is not wired on this index");
     REASONS.put("rewardAccount.stake", "needs ledger epoch stake state");
     REASONS.put("rewardAccount.rewardsAvailable", "needs ledger reward state");
-    REASONS.put("rewardAccount.rewardsWithdrawn", "needs ledger reward accounting");
+    // The per-epoch reward *earned* history is now real (/api/v1/rewardAccount/history, backed by
+    // LedgerAccountingHistory); only the amounts *withdrawn* stay stubbed (no withdrawal index).
+    REASONS.put(
+        "rewardAccount.rewardsWithdrawn",
+        "amounts withdrawn are not tracked (no withdrawal index); reward-earned history is served"
+            + " at /api/v1/rewardAccount/history");
     REASONS.put("network.circulatingSupply", "needs ada-pots / epoch-boundary ledger state");
     REASONS.put("network.reserves", "needs ada-pots");
     REASONS.put("network.treasury", "needs ada-pots");
-    REASONS.put("epoch.aggregates", "needs per-epoch aggregation of blocks/tx/fees/stake/rewards");
+    // Per settled epoch, activeStake/poolCount/blockCount/fees/rewards are now retained
+    // (LedgerAccountingHistory); only these two per-epoch fields remain deferred.
+    REASONS.put(
+        "epoch.aggregates",
+        "settled-epoch activeStake/poolCount/blockCount/fees/rewards are retained per epoch"
+            + " (LedgerAccountingHistory); txCount + start/end time remain deferred");
+    REASONS.put("epoch.txCount", "needs per-epoch transaction-count aggregation");
+    REASONS.put(
+        "epoch.startTime",
+        "needs the network genesis system-start + slot-length (not wired into bean-index)");
+    REASONS.put("epoch.endTime", "needs the network genesis system-start + slot-length");
     REASONS.put(
         "governance.votingPower",
         "raw vote counts are indexed; stake-weighted voting power needs ledger state");

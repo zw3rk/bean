@@ -81,6 +81,9 @@ final class CardanoscanParityTest {
           // Reward account / stake key
           "/api/v1/rewardAccount?rewardAddress=" + ACCOUNT58,
           "/stakeKey/" + ACCOUNT58,
+          // Reward account per-epoch reward history
+          "/api/v1/rewardAccount/history?rewardAddress=" + ACCOUNT58,
+          "/stakeKey/" + ACCOUNT58 + "/rewards",
           // Governance
           "/api/v1/governance/dRep/list",
           "/api/v1/governance/dRep?dRepId=" + POLICY56,

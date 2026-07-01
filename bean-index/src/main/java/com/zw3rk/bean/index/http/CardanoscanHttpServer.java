@@ -18,6 +18,7 @@ package com.zw3rk.bean.index.http;
 
 import com.zw3rk.bean.index.BlockStore;
 import com.zw3rk.bean.index.HandleIndex;
+import com.zw3rk.bean.index.LedgerAccountingHistory;
 import com.zw3rk.bean.index.LedgerAccountingProjection;
 import com.zw3rk.bean.index.LedgerProjection;
 import com.zw3rk.bean.index.OutputRef;
@@ -116,6 +117,28 @@ public final class CardanoscanHttpServer implements AutoCloseable {
       int networkId,
       LongUnaryOperator epochToFirstSlot,
       long optimalPoolCount) {
+    this(
+        index,
+        blockStore,
+        ledger,
+        accounting,
+        null,
+        handleIndex,
+        networkId,
+        epochToFirstSlot,
+        optimalPoolCount);
+  }
+
+  public CardanoscanHttpServer(
+      QueryIndex index,
+      BlockStore blockStore,
+      LedgerProjection ledger,
+      LedgerAccountingProjection accounting,
+      LedgerAccountingHistory history,
+      HandleIndex handleIndex,
+      int networkId,
+      LongUnaryOperator epochToFirstSlot,
+      long optimalPoolCount) {
     this.index = Objects.requireNonNull(index, "index");
     this.blockStore = blockStore;
     this.ledger = ledger;
@@ -126,10 +149,10 @@ public final class CardanoscanHttpServer implements AutoCloseable {
     this.addressApi = new ScanAddressApi(index);
     this.assetApi = new ScanAssetApi(index);
     this.poolApi = ledger == null ? null : new ScanPoolApi(ledger, accounting, optimalPoolCount);
-    this.accountApi = ledger == null ? null : new ScanAccountApi(ledger, accounting);
+    this.accountApi = ledger == null ? null : new ScanAccountApi(ledger, accounting, history);
     this.govApi = ledger == null ? null : new ScanGovApi(ledger);
     this.networkApi = new ScanNetworkApi(accounting, null); // protocol params threaded later
-    this.epochApi = new ScanEpochApi(accounting);
+    this.epochApi = new ScanEpochApi(accounting, history);
   }
 
   /** Start on {@code port} (0 = ephemeral) on the default (Helidon) transport; returns the port. */
@@ -244,6 +267,17 @@ public final class CardanoscanHttpServer implements AutoCloseable {
     }
     if (path.startsWith("/pool/")) {
       return respondOrNotFound(requirePool().pool(poolIdBytes(segment(path, "/pool/"))), "pool");
+    }
+    // Reward account / stake key — per-epoch reward history (checked before the generic account
+    // routes so the `/rewards` suffix and the `/history` path are not swallowed by them).
+    if (path.equals("/api/v1/rewardAccount/history")) {
+      byte[] acct = rewardAccountBytes(required(req, "rewardAddress"));
+      return HttpReply.json(200, requireAccount().rewardHistory(acct));
+    }
+    if (path.startsWith("/stakeKey/") && path.endsWith("/rewards")) {
+      String inner = path.substring("/stakeKey/".length(), path.length() - "/rewards".length());
+      byte[] acct = rewardAccountBytes(URLDecoder.decode(inner, StandardCharsets.UTF_8));
+      return HttpReply.json(200, requireAccount().rewardHistory(acct));
     }
     // Reward account / stake key — REST + web path.
     if (path.equals("/api/v1/rewardAccount")) {

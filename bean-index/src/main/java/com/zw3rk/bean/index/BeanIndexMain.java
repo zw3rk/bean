@@ -169,7 +169,8 @@ public final class BeanIndexMain {
               "mainnet".equalsIgnoreCase(network) ? 1 : 0,
               EpochSlots.forNetwork(network),
               projections.accounting(),
-              projections.optimalPoolCount());
+              projections.optimalPoolCount(),
+              projections.accountingHistory());
 
       Thread follow = liveFollow(opts, ingestor, tipBlocks);
       ImmutableDb dbToClose = db;
@@ -295,6 +296,7 @@ public final class BeanIndexMain {
       DexTradeTracker dexTrades,
       LedgerProjection ledgerProjection,
       LedgerAccountingProjection accounting,
+      LedgerAccountingHistory accountingHistory,
       long optimalPoolCount,
       DexApi dexApi,
       AnchorArchiveRuntime anchorArchive) {
@@ -356,13 +358,20 @@ public final class BeanIndexMain {
         dexTrades,
         ledgerProjection,
         accounting.projection(),
+        accounting.history(),
         accounting.optimalPoolCount(),
         new DexApi(dexPools, dexTrades),
         anchorArchive);
   }
 
-  /** The wired accounting projection + the snapshot's optimal-pool-count (k) for saturation. */
-  private record AccountingWiring(LedgerAccountingProjection projection, long optimalPoolCount) {}
+  /**
+   * The wired accounting projection, its per-epoch history-retention store, and the snapshot's
+   * optimal-pool-count (k) for saturation.
+   */
+  private record AccountingWiring(
+      LedgerAccountingProjection projection,
+      LedgerAccountingHistory history,
+      long optimalPoolCount) {}
 
   /**
    * Build the ledger-accounting projection: seed a {@link LedgerState} from the bootstrap snapshot
@@ -402,6 +411,14 @@ public final class BeanIndexMain {
             InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH,
             20L,
             epochLength);
+    // Per-epoch history retention for the cardanoscan HISTORICAL pages: the projection snapshots
+    // each settled epoch at the boundary tick into this bounded store. --history-epochs bounds it.
+    int historyEpochs =
+        Integer.parseInt(
+            opts.getOrDefault(
+                "--history-epochs", Integer.toString(LedgerAccountingHistory.DEFAULT_MAX_EPOCHS)));
+    LedgerAccountingHistory history = new LedgerAccountingHistory(historyEpochs);
+    accounting.retainHistoryIn(history);
     AtomicBoolean healthy = new AtomicBoolean(true);
     bus.subscribe(
         event -> {
@@ -420,7 +437,7 @@ public final class BeanIndexMain {
                 "[bean-index] ledger-accounting projection disabled after error: " + e);
           }
         });
-    return new AccountingWiring(accounting, optimalPoolCount);
+    return new AccountingWiring(accounting, history, optimalPoolCount);
   }
 
   private static void runLsmBuild(Map<String, String> opts) throws Exception {
@@ -950,6 +967,39 @@ public final class BeanIndexMain {
         LedgerAccountingProjection accounting,
         long optimalPoolCount)
         throws IOException {
+      return start(
+          index,
+          blockStore,
+          submitter,
+          ports,
+          handleIndex,
+          ledgerProjection,
+          dexApi,
+          networkId,
+          epochToFirstSlot,
+          accounting,
+          optimalPoolCount,
+          null);
+    }
+
+    /**
+     * As above, with the per-epoch {@link LedgerAccountingHistory} retention store that backs the
+     * cardanoscan HISTORICAL pages (past-epoch aggregates + reward-account reward history).
+     */
+    public static Servers start(
+        QueryIndex index,
+        BlockStore blockStore,
+        TxSubmitter submitter,
+        Ports ports,
+        HandleIndex handleIndex,
+        LedgerProjection ledgerProjection,
+        DexApi dexApi,
+        int networkId,
+        java.util.function.LongUnaryOperator epochToFirstSlot,
+        LedgerAccountingProjection accounting,
+        long optimalPoolCount,
+        LedgerAccountingHistory accountingHistory)
+        throws IOException {
       KupoHttpServer kupo = new KupoHttpServer(index);
       OgmiosServer ogmios = new OgmiosServer(index, ledgerProjection, submitter);
       OgmiosWebSocketServer ogmiosWs =
@@ -966,6 +1016,7 @@ public final class BeanIndexMain {
               blockStore,
               ledgerProjection,
               accounting,
+              accountingHistory,
               handleIndex,
               networkId,
               epochToFirstSlot,

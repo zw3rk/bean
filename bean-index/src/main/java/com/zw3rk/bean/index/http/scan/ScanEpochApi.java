@@ -16,37 +16,65 @@
  */
 package com.zw3rk.bean.index.http.scan;
 
+import com.zw3rk.bean.index.EpochHistory;
+import com.zw3rk.bean.index.LedgerAccountingHistory;
 import com.zw3rk.bean.index.LedgerAccountingProjection;
 import com.zw3rk.bean.index.http.Json;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import java.util.Optional;
 
 /**
- * Reshapes an epoch into cardanoscan.io's {@code /epoch/:x} shape. The per-epoch <b>active
- * stake</b> + pool count come from the ledger-accounting projection's σ distribution (available for
- * the current epoch = {@code set} and the next = {@code mark}); the per-epoch aggregates (block/tx
- * counts, fees, rewards, start/end time) need the per-epoch history retention pass and are
- * null-stubbed (see {@link ScanStubs}).
+ * Reshapes an epoch into cardanoscan.io's {@code /epoch/:x} shape. For the <b>current</b> epoch
+ * ({@code set}) and the <b>next</b> ({@code mark}) the active stake + pool count come live from the
+ * ledger-accounting projection's σ distribution; for a <b>past (settled)</b> epoch they — plus the
+ * block count, fees and rewards — come from the retained {@link EpochHistory} snapshot ({@link
+ * LedgerAccountingHistory}). The remaining per-epoch aggregates (tx count, start/end time) still
+ * need per-epoch tx aggregation / the genesis system-start and are null-stubbed (see {@link
+ * ScanStubs}).
  */
 public final class ScanEpochApi {
 
   private final LedgerAccountingProjection
       accounting; // nullable — active stake stubbed when absent
+  private final LedgerAccountingHistory
+      history; // nullable — past-epoch aggregates stubbed when absent
 
   public ScanEpochApi(LedgerAccountingProjection accounting) {
+    this(accounting, null);
+  }
+
+  public ScanEpochApi(LedgerAccountingProjection accounting, LedgerAccountingHistory history) {
     this.accounting = accounting;
+    this.history = history;
   }
 
   /**
-   * {@code /epoch/:x} + {@code /api/v1/epoch}: the epoch's active stake + pool count (+ stubbed
-   * aggregates).
+   * {@code /epoch/:x} + {@code /api/v1/epoch}: the epoch's active stake + pool count and, for a
+   * settled past epoch, its retained block count / fees / rewards (still-deferred aggregates
+   * stubbed).
    */
   public String epoch(long epochNo) {
     Json.Obj o = Json.obj().num("epoch", epochNo);
     boolean isCurrent = accounting != null && accounting.currentEpoch() == epochNo;
     o.bool("isCurrent", isCurrent);
+
+    Optional<EpochHistory> retained = retainedPast(epochNo);
+    if (retained.isPresent()) {
+      EpochHistory e = retained.get();
+      o.num("activeStake", e.totalActiveStake())
+          .num("poolCount", e.poolCount())
+          .num("blockCount", e.blockCount())
+          .num("fees", e.fees())
+          .num("rewards", e.rewardsPaid());
+      ScanStubs.nul(o, "txCount"); // needs per-epoch tx aggregation
+      ScanStubs.nul(o, "startTime"); // needs genesis system-start + slot-length
+      ScanStubs.nul(o, "endTime");
+      return o.build();
+    }
+
+    // Current / next / not-yet-retained epoch: live active stake, aggregates still stubbed (the
+    // block/tx/fee/reward totals are known only once the epoch has completed at the boundary tick).
     stakeAndPools(o, epochNo);
-    // Per-epoch aggregates need the history retention pass.
     ScanStubs.nul(o, "blockCount");
     ScanStubs.nul(o, "txCount");
     ScanStubs.nul(o, "fees");
@@ -54,6 +82,19 @@ public final class ScanEpochApi {
     ScanStubs.nul(o, "startTime");
     ScanStubs.nul(o, "endTime");
     return o.build();
+  }
+
+  /**
+   * The retained snapshot for a genuinely <b>past</b> (settled) epoch — strictly below the
+   * projection's current epoch, so it is served from history rather than live. A boundary that a
+   * rollback reverts drops the epoch back to current (served live), so a served retained epoch is
+   * always consistent with the chain (see {@link EpochHistory}).
+   */
+  private Optional<EpochHistory> retainedPast(long epochNo) {
+    if (accounting == null || history == null || epochNo >= accounting.currentEpoch()) {
+      return Optional.empty();
+    }
+    return history.epoch(epochNo);
   }
 
   /** {@code /epoch/latest}: the current epoch the ledger-accounting state is in. */
