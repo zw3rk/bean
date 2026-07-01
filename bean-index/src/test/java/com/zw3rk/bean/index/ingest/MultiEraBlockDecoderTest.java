@@ -153,6 +153,52 @@ final class MultiEraBlockDecoderTest {
   }
 
   @Test
+  void skipsFullShapedDijkstraBlockCleanly() {
+    // A full-SHAPED arm-8 block — a header slot plus the four Conway body segments and the two
+    // Leios
+    // segments (announced EB + certificate) — is still SKIPPED (empty) by the projection, not
+    // decoded, pre-freeze. bean-index dispatches on the union arm alone, so a well-formed Dijkstra
+    // block is skipped without touching the header or segments (the old path eagerly ran
+    // BlockView's
+    // Dijkstra header/segment decode on every arm-8 block, only to discard the result here).
+    byte[] fullShaped =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(8) // cardanoBlock arm 8 (Dijkstra)
+            .writeArrayHeader(7) // header + 4 Conway segs + 2 Leios segs
+            .writeArrayHeader(0) // header slot
+            .writeArrayHeader(0) // transaction_bodies
+            .writeArrayHeader(0) // transaction_witness_sets
+            .writeMapHeader(0) // auxiliary_data_set
+            .writeArrayHeader(0) // invalid_transactions
+            .writeArrayHeader(0) // Leios announced EB
+            .writeArrayHeader(0) // Leios certificate
+            .toByteArray();
+    assertTrue(
+        MultiEraBlockDecoder.transactions(fullShaped).isEmpty(),
+        "a full-shaped Dijkstra (arm 8) block is skipped, not decoded, pre-freeze");
+  }
+
+  @Test
+  void skipsTruncatedDijkstraBlockCleanly() {
+    // A TRUNCATED arm-8 block — the body array declares seven segments but the bytes stop after the
+    // header slot — must also be skipped cleanly. Reading only the union arm never touches the
+    // body,
+    // so a short/truncated Dijkstra block (as a follower might forward mid-fork) no longer
+    // underflows on a missing segment.
+    byte[] truncated =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(8) // cardanoBlock arm 8 (Dijkstra)
+            .writeArrayHeader(7) // claims 7 segments...
+            .writeArrayHeader(0) // ...but only the header slot follows; the remaining 6 are missing
+            .toByteArray();
+    assertTrue(
+        MultiEraBlockDecoder.transactions(truncated).isEmpty(),
+        "a truncated Dijkstra (arm 8) block is skipped, not underflowed, pre-freeze");
+  }
+
+  @Test
   void decodesAlonzoSegwitBlock() throws IOException {
     List<BlockTransaction> txs =
         MultiEraBlockDecoder.transactions(fixture("preview-alonzo-head.cbor")).orElseThrow();
