@@ -533,6 +533,16 @@ public final class ChainDb implements AutoCloseable {
     return t != null ? Optional.of(t) : immutable.tip();
   }
 
+  /**
+   * The <b>settled</b> tip: the newest block that has left the volatile fragment for the immutable
+   * store (deeper than {@code k}, never rolled back), or empty when nothing has settled yet.
+   * Callers that must checkpoint a durable, reorg-immune point (the #78 Praos nonce checkpoint) key
+   * off this rather than {@link #tip()} — the volatile tip can still roll back.
+   */
+  public Optional<StoredBlock> settledTip() {
+    return immutable.tip();
+  }
+
   /** Look a block up by header hash in either store. */
   public Optional<StoredBlock> get(byte[] hash) {
     StoredBlock v;
