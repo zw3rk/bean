@@ -32,6 +32,8 @@ EOF
 }
 
 baseline="$TMP/baseline"
+baseline_leios="$TMP/baseline-leios"
+baseline_command_leios="$TMP/baseline-command-leios"
 candidate_ok="$TMP/candidate-ok"
 candidate_bad="$TMP/candidate-bad"
 candidate_leios="$TMP/candidate-leios"
@@ -39,6 +41,8 @@ candidate_mismatch="$TMP/candidate-mismatch"
 candidate_bad_header="$TMP/candidate-bad-header"
 candidate_missing="$TMP/candidate-missing"
 write_summary "$baseline" 10 12 100 120
+write_summary "$baseline_leios" 10 12 100 120
+write_summary "$baseline_command_leios" 10 12 100 120
 write_summary "$candidate_ok" 11 13 500 700
 write_summary "$candidate_bad" 20 25 100 120
 write_summary "$candidate_leios" 11 13 100 120
@@ -46,12 +50,16 @@ write_summary "$candidate_mismatch" 11 13 100 120
 mkdir -p "$candidate_bad_header" "$candidate_missing"
 printf 'wrong\n' >"$candidate_bad_header/query-summary.tsv"
 write_env "$baseline" false
+write_env "$baseline_leios" true
+write_env "$baseline_command_leios" false
 write_env "$candidate_ok" false
 write_env "$candidate_bad" false
 write_env "$candidate_leios" true
 write_env "$candidate_mismatch" false /different/rocksdb
 write_env "$candidate_bad_header" false
 write_env "$candidate_missing" false
+mkdir -p "$baseline_command_leios/runtime/lsm"
+printf 'command=bean-index --leios --backend=lsm\n' >"$baseline_command_leios/runtime/lsm/lsm.command"
 
 "$ROOT/scripts/bean-index-query-profile-compare.sh" "$baseline" "$candidate_ok" "$TMP/out-ok" >/dev/null
 "$ROOT/scripts/bean-index-query-profile-compare.sh" "$baseline" "$candidate_ok" "$TMP/out-ok" >/dev/null
@@ -77,6 +85,18 @@ set +e
 status=$?
 set -e
 [ "$status" -ne 0 ] || { echo "expected Leios-enabled candidate to fail" >&2; exit 1; }
+
+set +e
+"$ROOT/scripts/bean-index-query-profile-compare.sh" "$baseline_leios" "$candidate_ok" "$TMP/out-baseline-leios" >/dev/null 2>&1
+status=$?
+set -e
+[ "$status" -ne 0 ] || { echo "expected Leios-enabled baseline to fail" >&2; exit 1; }
+
+set +e
+"$ROOT/scripts/bean-index-query-profile-compare.sh" "$baseline_command_leios" "$candidate_ok" "$TMP/out-baseline-command-leios" >/dev/null 2>&1
+status=$?
+set -e
+[ "$status" -ne 0 ] || { echo "expected baseline runtime command with --leios to fail" >&2; exit 1; }
 
 set +e
 "$ROOT/scripts/bean-index-query-profile-compare.sh" "$baseline" "$candidate_mismatch" "$TMP/out-mismatch" >/dev/null 2>&1

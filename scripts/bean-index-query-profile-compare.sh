@@ -65,6 +65,20 @@ prop_value() {
   ' "$file"
 }
 
+require_no_leios_report() {
+  local label="$1" dir="$2" env_file="$3" leios
+  [ -s "$env_file" ] || die "missing $label environment.properties: $env_file"
+  leios="$(prop_value "$env_file" leios_enabled)" \
+    || die "$label report missing leios_enabled=false marker"
+  [ "$leios" = "false" ] \
+    || die "$label query profile was not run with Leios disabled: leios_enabled=$leios"
+  if [ -d "$dir/runtime" ] \
+    && find "$dir/runtime" -type f -name '*.command' -print0 \
+      | xargs -0 grep -Eq -- '(^|[[:space:]])--leios([[:space:]]|$)'; then
+    die "$label runtime command includes --leios"
+  fi
+}
+
 if [ "$REQUIRE_MATCHING_ENV" = "1" ]; then
   [ -s "$BASELINE_ENV" ] || die "missing baseline environment.properties: $BASELINE_ENV"
   [ -s "$CANDIDATE_ENV" ] || die "missing candidate environment.properties: $CANDIDATE_ENV"
@@ -79,16 +93,8 @@ if [ "$REQUIRE_MATCHING_ENV" = "1" ]; then
 fi
 
 if [ "$REQUIRE_NO_LEIOS" = "1" ]; then
-  [ -s "$CANDIDATE_ENV" ] || die "missing candidate environment.properties: $CANDIDATE_ENV"
-  candidate_leios="$(prop_value "$CANDIDATE_ENV" leios_enabled)" \
-    || die "candidate report missing leios_enabled=false marker"
-  [ "$candidate_leios" = "false" ] \
-    || die "candidate query profile was not run with Leios disabled: leios_enabled=$candidate_leios"
-  if [ -d "$CANDIDATE_DIR/runtime" ] \
-    && find "$CANDIDATE_DIR/runtime" -type f -name '*.command' -print0 \
-      | xargs -0 grep -Eq -- '(^|[[:space:]])--leios([[:space:]]|$)'; then
-    die "candidate runtime command includes --leios"
-  fi
+  require_no_leios_report baseline "$BASELINE_DIR" "$BASELINE_ENV"
+  require_no_leios_report candidate "$CANDIDATE_DIR" "$CANDIDATE_ENV"
 fi
 
 {
