@@ -899,8 +899,10 @@ applicable.
   current `cfmm:v5`/`cfmm:v6`, and Splash/Spectrum `weighted:v2` now have unregistered local
   pool-state slices, and the first mainnet consumed-order scan left useful partial evidence before
   timeout: `6,000` order candidates, `5,985` spent orders, and `4,764` consumed transactions with
-  before/after pool context. Public coverage is still blocked until the Splash/Spectrum audit is
-  resumable or bounded and exits with status `0`, then source/inferred-script policy, broader golden
+  before/after pool context. The 2026-07-01 bounded follow-up now exits with status `0` and archives
+  one consumed `spotOrder` plus before/after `cfmm:v4` pool context at
+  [`cnt-dex-ops-20260701T094025Z`](../reports/cnt-dex-ops-20260701T094025Z/README.md), but public
+  coverage is still blocked on source or accepted inferred deployed-script policy, broader golden
   vectors, registered decoders, export/backfill, ClickHouse load, Worker/static deploy,
   `/v1/dex/coverage`, label audit evidence, and dashboard evidence are complete.
 - [x] Splash current CFMM local datum parser is implemented without public coverage:
@@ -1576,9 +1578,12 @@ integration gate is actually complete.
   Koios `datum_info` resolves the live `2adf8b97...#0` V1 order datum, and
   `MuesliSwapFixtureSeedTest` proves its hash plus source-documented `OrderDatum`/`Order` constructor
   shape. Real fill/cancel/redeemer/payout vectors remain open.
-- [ ] Splash/Spectrum public coverage remains open until source-to-deployed-script closure, broader pool
-  and swap/non-swap/pending-order golden vectors, registration, backfill/load, label audits,
-  `/v1/dex/coverage`, and dashboard evidence are complete.
+- [ ] Splash/Spectrum public coverage remains open until source-pinned or accepted inferred
+  deployed-script policy, broader pool and swap/non-swap/pending-order golden vectors, registration,
+  backfill/load, label audits, `/v1/dex/coverage`, and dashboard evidence are complete. Bounded
+  consumed-order evidence exists in
+  [`cnt-dex-ops-20260701T094025Z`](../reports/cnt-dex-ops-20260701T094025Z/README.md), but it does
+  not claim public coverage.
 - [ ] VyFinance public coverage remains open until primary deployed-contract sources, validator hashes,
   audit appendix/hash list, golden vectors, decoder implementation, backfill/load, route evidence, and UI
   evidence are available.
@@ -1791,9 +1796,11 @@ new external evidence.
 - [ ] MuesliSwap and GeniusYield order-book public coverage remains blocked on real matched/cancelled
   order transactions, spent datum bytes for hash-only cases, redeemers, payouts, and external
   comparison rows. Keep synthetic/context-only decoders local until those vectors exist.
-- [ ] Splash/Spectrum remains blocked on source-to-deployed-script closure for unresolved families
-  (`cfmm:v2`, `cfmm:v4`, `stable:v1`, `weighted:v1`), corrected mainnet refs, live order/beacon
-  hashes, consumed-order transactions, and broader swap/non-swap transaction-context vectors.
+- [ ] Splash/Spectrum remains blocked on source-to-deployed-script closure or accepted inferred
+  deployed-script policy for unresolved families (`cfmm:v2`, `cfmm:v4`, `stable:v1`, `weighted:v1`),
+  corrected mainnet refs, live order/beacon hashes, and broader swap/non-swap transaction-context
+  vectors. A bounded consumed-order transaction and before/after `cfmm:v4` context are now archived in
+  [`cnt-dex-ops-20260701T094025Z`](../reports/cnt-dex-ops-20260701T094025Z/README.md).
 - [ ] VyFinance remains blocked on primary deployed-contract source, official validator/policy hashes,
   audit appendix/hash list, or signed operator manifest. Existing mutable API/Koios rows stay
   provisional fixtures only.
@@ -2166,13 +2173,15 @@ handoff-ready worker prompts, not local completion claims. The full batch plan i
   index or db-sync-equivalent source: run `sundaeV3OrderAudit`, `muesliAmmOneSideDepositAudit`,
   `sundaeV3PoolSpendAudit`, `muesliOrderBookAudit`, `geniusYieldOrderBookAudit`, and
   `splashSpectrumConsumedOrderAudit` with fail-closed `--require-*` gates, archive JSON output, and
-  only then assign fixture or decoder follow-up workers. Concrete first commands include
-  `splashSpectrumConsumedOrderAudit` with `--require-spent-order --require-consumed-tx
-  --require-before-pool-context --require-after-pool-context`, `sundaeV3OrderAudit` with
-  `--require-record-order`, and `sundaeV3PoolSpendAudit` with `--require-non-swap-order
-  --require-after-pool-context` plus targeted `--require-order-kind=<kind>` probes. Sundae
-  non-swap pool-spend tooling is available; the remaining blocker is complete-index execution and
-  real fixture evidence for fee-withdraw/update/donation/record variants.
+  only then assign fixture or decoder follow-up workers. Splash/Spectrum has a bounded-positive
+  consumed-order artifact at
+  [`cnt-dex-ops-20260701T094025Z`](../reports/cnt-dex-ops-20260701T094025Z/README.md); an exhaustive
+  Splash/Spectrum scan remains optional and separate from public coverage. Remaining concrete first
+  commands include `sundaeV3OrderAudit` with `--require-record-order`, and `sundaeV3PoolSpendAudit`
+  with `--require-non-swap-order --require-after-pool-context` plus targeted
+  `--require-order-kind=<kind>` probes. Sundae non-swap pool-spend tooling is available; the remaining
+  blocker is complete-index execution and real fixture evidence for fee-withdraw/update/donation/record
+  variants.
 - [ ] WingRiders production coverage worker prompt remains blocked on Box B/Box A/Cloudflare access:
   guarded export/load, public `WINGRIDERS_V2` coverage, filtered route samples, label audits, and
   dashboard evidence must all pass before `WINGRIDERS_V2` is public coverage.
@@ -2457,14 +2466,17 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
   feed has production evidence that archives body bytes/digests, body timestamps, public body
   availability, stream frames, one decoded pending order, one consumed-output filled event, and browser
   replacement evidence.
-- [ ] Sundae + Splash full-index residual audit worker is ready but blocked on a complete mainnet
-  off-heap/LSM index: run `sundaeV3OrderAudit --require-record-order`,
+- [ ] Sundae + Splash full-index residual audit worker is ready but partially complete on Splash:
+  [`cnt-dex-ops-20260701T094025Z`](../reports/cnt-dex-ops-20260701T094025Z/README.md) archives a
+  bounded-positive `splashSpectrumConsumedOrderAudit` result with status `0`, one consumed
+  `spotOrder`, and before/after `cfmm:v4` context. The remaining residual work is to run
+  `sundaeV3OrderAudit --require-record-order`,
   `sundaeV3PoolSpendAudit --require-non-swap-order --require-after-pool-context` with targeted
-  `--require-order-kind=<kind>` probes for missing variants, and
-  `splashSpectrumConsumedOrderAudit --require-spent-order --require-consumed-tx
-  --require-before-pool-context --require-after-pool-context`, archive JSON under `lode/reports/`,
-  and only then assign fixture/decoder follow-ups. Keep Sundae non-swap pool-spend variant discovery
-  open as a real-fixture/full-index evidence gap, not as a missing-tooling gap.
+  `--require-order-kind=<kind>` probes for missing variants, archive JSON under `lode/reports/`, and
+  only then assign fixture/decoder follow-ups. Keep Sundae non-swap pool-spend variant discovery open
+  as a real-fixture/full-index evidence gap, not as a missing-tooling gap. Keep Splash public coverage
+  separately gated on source or accepted inferred deployed-script policy, broader vectors, registration,
+  backfill/load, public routes, labels, and UI evidence.
 - [ ] Muesli/GeniusYield real-vector worker is resume-only and blocked on the same full-index input:
   avoid duplicate Muesli AMM/order-book/GeniusYield workers until the existing owner can run
   `muesliAmmOneSideDepositAudit`, `muesliOrderBookAudit`, and `geniusYieldOrderBookAudit` with their
@@ -3331,11 +3343,12 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
   Spectrum/Splash/SDK blob hashes, pool/order model facts, source caveats, current API pool families,
   live pool credentials, operation-script refs, Koios evidence, source-artifact mappings for the
   resolved credentials, and the `settings.json` stable-ref mainnet/preprod config bug are recorded.
-- [ ] Resolve remaining Splash/Spectrum source-authority and full model gaps before public
-  registration: unresolved live credentials need source artifacts or an explicit unresolved policy,
-  corrected mainnet stable refs or an exclusion need to be recorded, representative order/fee
-  consumed-transaction evidence needs to be captured, and API version-to-validator boundaries need to
-  be confirmed.
+- [ ] Resolve remaining Splash/Spectrum source-authority/inferred-policy and full model gaps before
+  public registration: unresolved live credentials need source artifacts or accepted inferred
+  deployed-script evidence, corrected mainnet stable refs or an exclusion need to be recorded, broader
+  order/fee consumed-transaction evidence needs to be captured beyond the bounded
+  [`cnt-dex-ops-20260701T094025Z`](../reports/cnt-dex-ops-20260701T094025Z/README.md) `spotOrder`
+  sample, and API version-to-validator boundaries need to be confirmed.
 - [x] Split Splash/Spectrum support by version family before implementation: Spectrum legacy CFMM may
   fit current two-reserve `PoolState`, while Splash stable/weighted/multi-asset pools likely need a
   new pool/trade model or an explicit scoped initial exclusion.
@@ -3345,7 +3358,9 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
   `cfmm:v4`, `stable:v1`, and both `weighted:v1` credentials with explicit non-authority flags.
 - [ ] Capture remaining Splash/Spectrum golden vectors for unresolved live families, old/new swap
   pairs, non-swap spends, pending orders, order/proxy/beacon cases, and external oracle comparison
-  rows.
+  rows. The bounded `cfmm:v4` consumed-order context from
+  [`cnt-dex-ops-20260701T094025Z`](../reports/cnt-dex-ops-20260701T094025Z/README.md) should seed
+  the next fixture/decoder RCA pass.
 - [x] Complete local-only unregistered Splash/Spectrum pool decoder/export/API readiness for the
   pinned source-mapped families: Spectrum legacy `cfmm:v1`, Splash/Spectrum current `cfmm:v5`/`cfmm:v6`,
   and Splash/Spectrum `weighted:v2` have local decoder/API/export tests without mainnet registry

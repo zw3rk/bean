@@ -34,16 +34,22 @@ public final class SplashSpectrumConsumedOrderAuditMain {
     if (indexDir == null) {
       throw new IllegalArgumentException(
           "usage: --off-heap-index=<dir> [--out=<file>] [--progress-every=<n>]"
+              + " [--max-credential-matches=<n>] [--stop-after-requirements]"
               + " [--require-spent-order] [--require-consumed-tx]"
               + " [--require-before-pool-context] [--require-after-pool-context]");
     }
     long progressEvery = DexAuditOutput.progressEvery(opts.get("--progress-every"), 10_000);
+    long maxCredentialMatches =
+        nonNegativeLong(opts.get("--max-credential-matches"), "--max-credential-matches");
+    SplashSpectrumConsumedOrderAudit.ScanOptions scanOptions =
+        new SplashSpectrumConsumedOrderAudit.ScanOptions(
+            maxCredentialMatches, opts.containsKey("--stop-after-requirements"));
     DexAuditOutput.writeRunning(out, "splash-spectrum-consumed-order");
     Consumer<SplashSpectrumConsumedOrderAudit.Summary> progress =
         DexAuditOutput.summaryWriter(out, SplashSpectrumConsumedOrderAudit.Summary::toJson);
     try (OffHeapIndex index = OffHeapIndex.openExisting(indexDir)) {
       SplashSpectrumConsumedOrderAudit.Summary summary =
-          SplashSpectrumConsumedOrderAudit.scan(index, progress, progressEvery);
+          SplashSpectrumConsumedOrderAudit.scan(index, progress, progressEvery, scanOptions);
       String json = summary.toJson();
       System.out.println(json);
       if (out != null) {
@@ -73,11 +79,13 @@ public final class SplashSpectrumConsumedOrderAuditMain {
     for (String arg : args) {
       if ((arg.startsWith("--off-heap-index=")
               || arg.startsWith("--out=")
-              || arg.startsWith("--progress-every="))
+              || arg.startsWith("--progress-every=")
+              || arg.startsWith("--max-credential-matches="))
           && arg.contains("=")) {
         int eq = arg.indexOf('=');
         out.put(arg.substring(0, eq), arg.substring(eq + 1));
-      } else if ("--require-spent-order".equals(arg)
+      } else if ("--stop-after-requirements".equals(arg)
+          || "--require-spent-order".equals(arg)
           || "--require-consumed-tx".equals(arg)
           || "--require-before-pool-context".equals(arg)
           || "--require-after-pool-context".equals(arg)) {
@@ -91,5 +99,20 @@ public final class SplashSpectrumConsumedOrderAuditMain {
 
   private static Path optionalPath(String raw) {
     return raw == null || raw.isBlank() ? null : Path.of(raw);
+  }
+
+  private static long nonNegativeLong(String raw, String name) {
+    if (raw == null || raw.isBlank()) {
+      return 0;
+    }
+    try {
+      long value = Long.parseLong(raw.trim());
+      if (value < 0) {
+        throw new IllegalArgumentException(name + " must be non-negative");
+      }
+      return value;
+    } catch (NumberFormatException e) {
+      throw new IllegalArgumentException(name + " must be an integer", e);
+    }
   }
 }

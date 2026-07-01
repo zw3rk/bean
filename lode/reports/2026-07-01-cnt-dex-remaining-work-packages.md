@@ -8,7 +8,8 @@ title: "CNT/DEX remaining work packages - 2026-07-01"
 Scope: concrete work packages for the remaining CNT/DEX follow-up lanes after reconciling the
 production mempool model. This report is a todo surface, not evidence that any production gate is
 closed. Do not claim new public DEX rows, deterministic mempool proof, live pending/filled proof,
-deploy completion, or source authority until the acceptance artifacts below are archived.
+deploy completion, source authority, or explicitly accepted inferred deployed-script coverage until the
+acceptance artifacts below are archived.
 
 Primary references:
 
@@ -46,7 +47,8 @@ Still missing as explicit operator inputs or evidence:
 - Fly credentials for sentry fleet logs/secrets, unless an operator exports a redacted evidence bundle.
 - A dated `SENTRY_COLLECTOR_R2_EVIDENCE` bundle proving live mainnet tx bodies through the
   sentry -> collector -> coordinator -> R2 -> ClickHouse -> public API path.
-- Source-authority manifests for Splash/Spectrum and VyFinance.
+- Source-authority manifests or explicitly accepted inferred deployed-script manifests for
+  Splash/Spectrum and VyFinance. Inferred manifests must be labeled inferred, not source authority.
 - A dated TapTools-plus reconciliation artifact that maps the accepted CNT/DEX packages back to the
   roadmap and comparison research, so TapTools parity gaps are not mistaken for closed CNT/DEX gates.
 
@@ -368,7 +370,10 @@ Steps:
    - Muesli AMM one-side deposit;
    - Muesli order-book fill/cancel;
    - GeniusYield fill/cancel;
-   - Splash/Spectrum consumed orders.
+   - Splash/Spectrum consumed orders. The bounded-positive Splash/Spectrum consumed-order slice is now
+     archived in
+     [cnt-dex-ops-20260701T094025Z](cnt-dex-ops-20260701T094025Z/README.md); use it as input for
+     follow-up fixture/decoder work, not as public coverage.
 3. Archive JSON artifacts under `lode/reports/`.
 
 Acceptance:
@@ -377,27 +382,31 @@ Acceptance:
 - Failed audits remain blockers with exact missing counts.
 - No synthetic-only worker starts without a positive real-vector artifact.
 
-## Package 8 - Splash/Spectrum and VyFinance source authority
+## Package 8 - Splash/Spectrum and VyFinance source authority or inferred manifests
 
 Goal: prevent public registration from relying on guessed credentials or screenshots.
 
 Start inputs:
 
-- Primary deployed-source/hash mapping, signed operator manifest, audit appendix, or equivalent durable
-  authority for Splash/Spectrum and VyFinance.
+- Primary deployed-source/hash mapping, signed operator manifest, audit appendix, equivalent durable
+  authority, or an explicitly accepted inferred deployed-script manifest for Splash/Spectrum and
+  VyFinance.
 
 Steps:
 
-1. Obtain source authority from protocol teams or primary repos.
-2. Map live credentials/policies/scripts to source artifacts.
-3. Archive manifests and verification commands under `lode/reports/`.
-4. Update protocol research docs only after the mapping is durable.
+1. Prefer source authority from protocol teams or primary repos.
+2. If source authority is unavailable, produce a chain-derived inferred manifest and label it
+   `inferred`, not source authority.
+3. Map live credentials/policies/scripts to source artifacts or inferred evidence.
+4. Archive manifests and verification commands under `lode/reports/`.
+5. Update protocol research docs only after the mapping policy is reviewable.
 
 Acceptance:
 
-- Exact live credentials map to source/deployed artifacts.
-- Source manifests are durable and reviewable.
-- No public DEX registration happens before this gate passes.
+- Exact live credentials map to source/deployed artifacts or accepted inferred evidence.
+- Source or inferred manifests are durable and reviewable.
+- No public DEX registration happens before this gate passes with a clear `source` or `inferred`
+  label.
 
 ## Package 9 - TapTools-plus roadmap reconciliation
 

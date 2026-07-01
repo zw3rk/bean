@@ -131,7 +131,14 @@ public final class SplashSpectrumConsumedOrderAudit {
 
   /** Scan the index and periodically publish partial summaries for durable audit artifacts. */
   public static Summary scan(QueryIndex index, Consumer<Summary> progress, long progressEvery) {
-    Accumulator acc = new Accumulator(index);
+    return scan(index, progress, progressEvery, ScanOptions.unbounded());
+  }
+
+  /** Scan the index with explicit bounds for positive-evidence audit runs. */
+  public static Summary scan(
+      QueryIndex index, Consumer<Summary> progress, long progressEvery, ScanOptions options) {
+    ScanOptions scanOptions = options == null ? ScanOptions.unbounded() : options;
+    Accumulator acc = new Accumulator(index, scanOptions);
     long[] accepted = new long[] {0};
     java.util.function.BiConsumer<Operation, Match> accept =
         (operation, match) -> {
@@ -140,20 +147,26 @@ public final class SplashSpectrumConsumedOrderAudit {
           if (progressEvery > 0 && accepted[0] % progressEvery == 0) {
             progress.accept(acc.summary());
           }
+          if (acc.shouldStop()) {
+            throw StopScan.INSTANCE;
+          }
         };
-    if (index instanceof OffHeapIndex offHeap) {
-      for (Operation operation : OPERATIONS) {
-        offHeap.forEachMatchByPaymentCredential(
-            scriptCredential(operation.credentialHex()), match -> accept.accept(operation, match));
+    try {
+      if (index instanceof OffHeapIndex offHeap) {
+        for (Operation operation : OPERATIONS) {
+          offHeap.forEachMatchByPaymentCredential(
+              scriptCredential(operation.credentialHex()), match -> accept.accept(operation, match));
+        }
+      } else {
+        for (Operation operation : OPERATIONS) {
+          index
+              .matchesByPaymentCredential(scriptCredential(operation.credentialHex()))
+              .forEach(match -> accept.accept(operation, match));
+        }
       }
-      Summary summary = acc.summary();
-      progress.accept(summary);
-      return summary;
-    }
-    for (Operation operation : OPERATIONS) {
-      index
-          .matchesByPaymentCredential(scriptCredential(operation.credentialHex()))
-          .forEach(match -> accept.accept(operation, match));
+      acc.markComplete();
+    } catch (StopScan ignored) {
+      // The summary carries the explicit bounded stop reason.
     }
     Summary summary = acc.summary();
     progress.accept(summary);
@@ -161,10 +174,11 @@ public final class SplashSpectrumConsumedOrderAudit {
   }
 
   static Summary scan(Iterable<Match> matches) {
-    Accumulator acc = new Accumulator(null);
+    Accumulator acc = new Accumulator(null, ScanOptions.unbounded());
     for (Match match : matches) {
       acc.accept(null, match);
     }
+    acc.markComplete();
     return acc.summary();
   }
 
@@ -172,8 +186,29 @@ public final class SplashSpectrumConsumedOrderAudit {
     return Credential.scriptHash(HEX.parseHex(hex));
   }
 
+  public record ScanOptions(long maxCredentialMatches, boolean stopAfterRequirements) {
+    public ScanOptions {
+      if (maxCredentialMatches < 0) {
+        throw new IllegalArgumentException("maxCredentialMatches must be non-negative");
+      }
+    }
+
+    public static ScanOptions unbounded() {
+      return new ScanOptions(0, false);
+    }
+  }
+
+  private static final class StopScan extends RuntimeException {
+    private static final StopScan INSTANCE = new StopScan();
+
+    private StopScan() {
+      super(null, null, false, false);
+    }
+  }
+
   private static final class Accumulator {
     private final QueryIndex contextIndex;
+    private final ScanOptions options;
     private final EnumMap<OperationKind, Long> operationKindCounts =
         new EnumMap<>(OperationKind.class);
     private final Map<String, Long> operationCounts = new LinkedHashMap<>();
@@ -203,6 +238,8 @@ public final class SplashSpectrumConsumedOrderAudit {
     private long afterPoolContexts;
     private long consumedTxsWithBeforePoolContext;
     private long consumedTxsWithAfterPoolContext;
+    private boolean scanComplete;
+    private String stopReason = "not_started";
     private final List<CandidateExample> operationExamples = new ArrayList<>();
     private final List<CandidateExample> candidateOrderExamples = new ArrayList<>();
     private final List<CandidateExample> spentOrderExamples = new ArrayList<>();
@@ -212,8 +249,9 @@ public final class SplashSpectrumConsumedOrderAudit {
     private final List<PoolContextExample> beforePoolContextExamples = new ArrayList<>();
     private final List<PoolContextExample> afterPoolContextExamples = new ArrayList<>();
 
-    private Accumulator(QueryIndex contextIndex) {
+    private Accumulator(QueryIndex contextIndex, ScanOptions options) {
       this.contextIndex = contextIndex;
+      this.options = options;
       for (Operation operation : OPERATIONS) {
         operationCounts.put(operation.name(), 0L);
         spentOperationCounts.put(operation.name(), 0L);
@@ -336,6 +374,28 @@ public final class SplashSpectrumConsumedOrderAudit {
       }
     }
 
+    private boolean shouldStop() {
+      if (options.stopAfterRequirements()
+          && spentOrderRefs > 0
+          && consumedTxIds.size() > 0
+          && beforePoolContexts > 0
+          && afterPoolContexts > 0) {
+        stopReason = "requirements_satisfied";
+        return true;
+      }
+      if (options.maxCredentialMatches() > 0
+          && credentialMatches >= options.maxCredentialMatches()) {
+        stopReason = "max_credential_matches";
+        return true;
+      }
+      return false;
+    }
+
+    private void markComplete() {
+      scanComplete = true;
+      stopReason = "complete";
+    }
+
     private Summary summary() {
       return new Summary(
           credentialMatches,
@@ -360,6 +420,10 @@ public final class SplashSpectrumConsumedOrderAudit {
           afterPoolContexts,
           consumedTxsWithBeforePoolContext,
           consumedTxsWithAfterPoolContext,
+          scanComplete,
+          stopReason,
+          options.maxCredentialMatches(),
+          options.stopAfterRequirements(),
           Map.copyOf(operationKindCounts),
           Map.copyOf(operationCounts),
           Map.copyOf(spentOperationCounts),
@@ -728,6 +792,10 @@ public final class SplashSpectrumConsumedOrderAudit {
       long afterPoolContexts,
       long consumedTxsWithBeforePoolContext,
       long consumedTxsWithAfterPoolContext,
+      boolean scanComplete,
+      String stopReason,
+      long maxCredentialMatches,
+      boolean stopAfterRequirements,
       Map<OperationKind, Long> operationKindCounts,
       Map<String, Long> operationCounts,
       Map<String, Long> spentOperationCounts,
@@ -761,6 +829,14 @@ public final class SplashSpectrumConsumedOrderAudit {
           .str("dex_group", "SPLASH_SPECTRUM")
           .str("settings_source", SETTINGS_SOURCE)
           .bool("public_coverage_claim", false)
+          .raw(
+              "scan",
+              Json.obj()
+                  .bool("complete", scanComplete)
+                  .str("stop_reason", stopReason)
+                  .num("max_credential_matches", maxCredentialMatches)
+                  .bool("stop_after_requirements", stopAfterRequirements)
+                  .build())
           .raw("operation_manifest", manifestJson())
           .raw("pool_context_credentials", poolContextCredentialsJson())
           .num("credential_matches", credentialMatches)

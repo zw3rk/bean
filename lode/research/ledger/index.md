@@ -9,10 +9,10 @@ title: "research/ledger/ index"
      Human prose for this directory belongs in README.md, not here. -->
 
 - [Genesis replay vs cardano-node ledger snapshot (UTxO domain cross-check)](genesis-replay-snapshot-crosscheck.md)
+- [The POOLREAP deposit refund — another σ reward-half credit bean missed](poolreap-deposit-refund.md)
 - [`poolRelays` stale: not updated from followed pool re-registration certs (#38)](poolrelays-followed-certs.md)
 - [The decentralization parameter in the epoch reward η](reward-decentralization.md)
 - [Conway epoch rewards (verified bit-exact)](rewards.md)
 - [The σ under-count that false-rejects marginal canonical blocks (#158)](sigma-undercount-158-rca.md)
-- [σ reward-half: the POOLREAP pool-deposit refund bean never credited](poolreap-deposit-refund.md)
 - [Conway ledger snapshot — format, acquisition, decode (M2)](snapshot-format.md)
 - [van Rossem cross-fork soak — RESULT (2026-06-12): PASSED](vanrossem-soak-result.md)

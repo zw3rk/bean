@@ -10,6 +10,7 @@ title: "reports/ index"
 
 - 📁 [bean-index-query-profile/](bean-index-query-profile/index.md)
 - 📁 [cnt-dex-ops-20260630T235808Z/](cnt-dex-ops-20260630T235808Z/index.md)
+- 📁 [cnt-dex-ops-20260701T094025Z/](cnt-dex-ops-20260701T094025Z/index.md)
 - 📁 [cnt-dex-ops-20260701Tfull-index-audits/](cnt-dex-ops-20260701Tfull-index-audits/index.md)
 - 📁 [pending-order-local-20260629T181421Z/](pending-order-local-20260629T181421Z/index.md)
 - 📁 [preview-lsm-smoke/](preview-lsm-smoke/index.md)

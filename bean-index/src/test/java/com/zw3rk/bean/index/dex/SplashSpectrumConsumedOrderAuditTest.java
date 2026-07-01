@@ -180,6 +180,34 @@ final class SplashSpectrumConsumedOrderAuditTest {
   }
 
   @Test
+  void cliCanStopAfterPositiveEvidenceRequirements(@TempDir Path dir) throws Exception {
+    Path indexDir = dir.resolve("index");
+    writeAuditFixtureIndex(indexDir, true);
+    Path out = dir.resolve("reports").resolve("splash-spectrum-bounded.json");
+
+    captureOut(
+        () ->
+            SplashSpectrumConsumedOrderAuditMain.main(
+                new String[] {
+                  "--off-heap-index=" + indexDir,
+                  "--out=" + out,
+                  "--stop-after-requirements",
+                  "--require-spent-order",
+                  "--require-consumed-tx",
+                  "--require-before-pool-context",
+                  "--require-after-pool-context"
+                }));
+
+    String artifact = Files.readString(out, StandardCharsets.UTF_8);
+    assertTrue(artifact.contains("\"complete\":false"), artifact);
+    assertTrue(artifact.contains("\"stop_reason\":\"requirements_satisfied\""), artifact);
+    assertTrue(artifact.contains("\"stop_after_requirements\":true"), artifact);
+    assertTrue(artifact.contains("\"credential_matches\":1"), artifact);
+    assertTrue(artifact.contains("\"before\":1"), artifact);
+    assertTrue(artifact.contains("\"after\":1"), artifact);
+  }
+
+  @Test
   void cliRequireSpentOrderFailsAfterWritingEvidenceWhenNoneFound(@TempDir Path dir)
       throws Exception {
     Path indexDir = dir.resolve("index");

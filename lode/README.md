@@ -252,6 +252,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/cnt-dex-ops-20260630T235808Z/README.md](reports/cnt-dex-ops-20260630T235808Z/README.md) — CNT/DEX ops preflight 20260630T235808Z
 - [reports/cnt-dex-ops-20260630T235808Z/operator-bundle/full-index-audits/README.md](reports/cnt-dex-ops-20260630T235808Z/operator-bundle/full-index-audits/README.md) — Full-Index Audit Attempt
 - [reports/cnt-dex-ops-20260630T235808Z/operator-bundle/taptools/reconciliation.md](reports/cnt-dex-ops-20260630T235808Z/operator-bundle/taptools/reconciliation.md) — TapTools-Plus Reconciliation Draft
+- [reports/cnt-dex-ops-20260701T094025Z/README.md](reports/cnt-dex-ops-20260701T094025Z/README.md) — CNT/DEX ops - Splash/Spectrum bounded consumed-order audit
 - [reports/cnt-dex-ops-20260701Tfull-index-audits/README.md](reports/cnt-dex-ops-20260701Tfull-index-audits/README.md) — CNT/DEX ops preflight 20260701Tfull-index-audits
 - [reports/pending-order-local-20260629T181421Z/production-evidence-checklist.md](reports/pending-order-local-20260629T181421Z/production-evidence-checklist.md) — Pending-Order Production Evidence Checklist
 - [reports/preview-lsm-smoke/20260625T202241Z/README.md](reports/preview-lsm-smoke/20260625T202241Z/README.md) — Preview LSM Smoke Report
