@@ -28,11 +28,16 @@ import com.zw3rk.bean.index.http.scan.ScanAccountApi;
 import com.zw3rk.bean.index.http.scan.ScanAddressApi;
 import com.zw3rk.bean.index.http.scan.ScanAssetApi;
 import com.zw3rk.bean.index.http.scan.ScanBlockApi;
+import com.zw3rk.bean.index.http.scan.ScanEpochApi;
+import com.zw3rk.bean.index.http.scan.ScanGovApi;
+import com.zw3rk.bean.index.http.scan.ScanNetworkApi;
 import com.zw3rk.bean.index.http.scan.ScanPoolApi;
 import com.zw3rk.bean.index.http.scan.ScanStubs;
 import com.zw3rk.bean.index.http.scan.ScanTxApi;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
+import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
@@ -61,9 +66,11 @@ import java.util.function.Supplier;
  * byte-for-byte on both. Reads run under {@link QueryIndex#read} (a shared read lock, concurrent
  * with other reads).
  *
- * <p>This is Phase 1: block + transaction detail (web {@code /block/{hashOrHeight}}, {@code
- * /transaction/{hash}}; REST {@code /api/v1/block}, {@code /api/v1/block/latest}, {@code
- * /api/v1/transaction}). Address / asset / pool / governance land in later phases.
+ * <p>Resources served: block + transaction detail, address (balance / UTxO / history), asset /
+ * token (supply / holders / policy), pool (registry + live/active stake + saturation), reward
+ * account / stake key, governance (DReps / actions / votes), network state (ada pots), and epoch.
+ * Pool live stake, reward balances, network pots and epoch σ come from the ledger-accounting
+ * projection; the remaining ledger-history fields are null-stubbed (see {@link ScanStubs}).
  */
 public final class CardanoscanHttpServer implements AutoCloseable {
 
@@ -80,6 +87,10 @@ public final class CardanoscanHttpServer implements AutoCloseable {
   private final ScanAssetApi assetApi;
   private final ScanPoolApi poolApi; // nullable — needs the ledger projection
   private final ScanAccountApi accountApi; // nullable — needs the ledger projection
+  private final ScanGovApi govApi; // nullable — needs the ledger projection
+  private final ScanNetworkApi
+      networkApi; // always present (accounting-derived fields stubbed if absent)
+  private final ScanEpochApi epochApi; // always present
   private QueryHttpTransport transport;
 
   public CardanoscanHttpServer(QueryIndex index, BlockStore blockStore) {
@@ -116,6 +127,9 @@ public final class CardanoscanHttpServer implements AutoCloseable {
     this.assetApi = new ScanAssetApi(index);
     this.poolApi = ledger == null ? null : new ScanPoolApi(ledger, accounting, optimalPoolCount);
     this.accountApi = ledger == null ? null : new ScanAccountApi(ledger, accounting);
+    this.govApi = ledger == null ? null : new ScanGovApi(ledger);
+    this.networkApi = new ScanNetworkApi(accounting, null); // protocol params threaded later
+    this.epochApi = new ScanEpochApi(accounting);
   }
 
   /** Start on {@code port} (0 = ephemeral) on the default (Helidon) transport; returns the port. */
@@ -240,7 +254,56 @@ public final class CardanoscanHttpServer implements AutoCloseable {
       byte[] acct = rewardAccountBytes(segment(path, "/stakeKey/"));
       return HttpReply.json(200, requireAccount().account(acct));
     }
+    // Governance — DReps, actions, votes.
+    if (path.equals("/api/v1/governance/dRep/list") || path.equals("/dreps")) {
+      return HttpReply.json(200, requireGov().dreps());
+    }
+    if (path.equals("/api/v1/governance/dRep")) {
+      return respondOrNotFound(requireGov().drep(drepCredential(required(req, "dRepId"))), "drep");
+    }
+    if (path.startsWith("/drep/")) {
+      return respondOrNotFound(requireGov().drep(drepCredential(segment(path, "/drep/"))), "drep");
+    }
+    if (path.equals("/api/v1/governance/action/list") || path.equals("/govActions")) {
+      return HttpReply.json(200, requireGov().proposals());
+    }
+    if (path.equals("/api/v1/governance/action")) {
+      return respondOrNotFound(
+          requireGov().action(govActionId(required(req, "actionId"))), "action");
+    }
+    if (path.startsWith("/govAction/")) {
+      return respondOrNotFound(
+          requireGov().action(govActionId(segment(path, "/govAction/"))), "action");
+    }
+    if (path.equals("/api/v1/votes/byAction")) {
+      return HttpReply.json(
+          200, requireGov().votesByAction(govActionId(required(req, "actionId"))));
+    }
+    // Network.
+    if (path.equals("/api/v1/network/state")) {
+      return HttpReply.json(200, networkApi.state());
+    }
+    if (path.equals("/api/v1/network/protocolParams")) {
+      return HttpReply.json(200, networkApi.protocolParameters());
+    }
+    // Epoch.
+    if (path.equals("/epoch/latest")) {
+      return HttpReply.json(200, epochApi.current());
+    }
+    if (path.equals("/api/v1/epoch")) {
+      return HttpReply.json(200, epochApi.epoch(Long.parseLong(required(req, "epoch"))));
+    }
+    if (path.startsWith("/epoch/")) {
+      return HttpReply.json(200, epochApi.epoch(Long.parseLong(segment(path, "/epoch/"))));
+    }
     return HttpReply.json(404, err("not found"));
+  }
+
+  private ScanGovApi requireGov() {
+    if (govApi == null) {
+      throw new Unavailable("ledger projection is not enabled on this index");
+    }
+    return govApi;
   }
 
   private ScanPoolApi requirePool() {
@@ -466,6 +529,24 @@ public final class CardanoscanHttpServer implements AutoCloseable {
    */
   private static byte[] rewardAccountBytes(String s) {
     return s.startsWith("stake") ? Bech32.decode(s).data() : HEX.parseHex(s);
+  }
+
+  /**
+   * A DRep credential from a 28-byte key-hash hex (the common case). CIP-129 {@code drep1…} bech32
+   * and the script-cred variant are not yet distinguished — a hex hash is read as a key credential.
+   */
+  private static Credential drepCredential(String s) {
+    return Credential.keyHash(HEX.parseHex(s));
+  }
+
+  /** A governance action id: {@code txIdHex#index}. */
+  private static GovActionId govActionId(String s) {
+    int hash = s.indexOf('#');
+    if (hash < 0) {
+      throw new IllegalArgumentException("gov action id must be txIdHex#index");
+    }
+    return new GovActionId(
+        HEX.parseHex(s.substring(0, hash)), Integer.parseInt(s.substring(hash + 1)));
   }
 
   /** The {@code /api/v1/asset} selector: {@code ?assetId=} (fingerprint lookup is unsupported). */
