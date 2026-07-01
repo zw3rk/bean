@@ -233,6 +233,25 @@ scripts/bean-index-query-profile-compare.sh \
   lode/reports/bean-index-query-profile-compare/<comparison-run>
 ```
 
+Remote evidence captured on 2026-07-01:
+
+- Baseline:
+  `/srv/bean-index/leios-readiness/reports/query-profile/20260701Tbaseline-deployed-no-leios`
+- Candidate:
+  `/srv/bean-index/leios-readiness/reports/query-profile/20260701Tcandidate-cf8b18c41-no-leios`
+- Comparison:
+  `/srv/bean-index/leios-readiness/reports/query-profile-compare/20260701Tcandidate-cf8b18c41-vs-deployed-no-leios`
+- Result: `compared_routes=76`, `regressions=0`, `incomparable_routes=0`.
+
+The remote profile used an isolated RocksDB directory under
+`/srv/bean-index/leios-readiness/rocksdb-preview-profile-shared`; do not profile directly against
+`/srv/bean-index/rocksdb/preview/current` while the public service is using it.
+
+Operational note: on 2026-07-01 the public preview RocksDB service was found failing because the
+live RocksDB projection manifest tip lagged the index tip. It was restored with a runtime systemd
+override to `BEAN_BACKEND=lsm`; rebuild or repair the live RocksDB projection bundle before removing
+that override or rebooting the host.
+
 **Per-network magic / relay** (one instance each; give each its own ports + dirs):
 
 | Network | magic | example relay | suggested port base |

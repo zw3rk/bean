@@ -75,3 +75,7 @@ Interpretation:
 - Expected 404 miss routes are present in `slow-routes.tsv` because the file tracks non-2xx status distribution too. Those misses were not slow; they are not in the over-10-ms table above.
 - The profiler restarts a backend after any timed-out route so one long synchronized handler cannot contaminate later routes.
 - DEX projection routes after RocksDB reopen are not a production parity verdict because the RocksDB projection persistence gap still exists.
+
+Follow-up, 2026-07-01: the Leios-ready candidate no-`--leios` remote comparison on
+`idx.kalxas.com` passed with `compared_routes=76` and `regressions=0`; see
+[2026-07-01-bean-index-leios-remote-query-profile.md](2026-07-01-bean-index-leios-remote-query-profile.md).

@@ -27,6 +27,12 @@ Status: **implemented (core)** · Owner: bean-index · Gate: blocks the RocksDB 
 > production: preprod self-healed the tip-mismatch crash-loop on reopen. Regression tests:
 > `Regression_rocksdb_projection_bundle_lag_crashloop`, `_stale_catchup`.
 
+Operational update, 2026-07-01: `idx.kalxas.com` preview hit the production failure mode this
+plan is meant to close. The live RocksDB projection manifest tip lagged the RocksDB index tip, so
+`bean-index-preview.service` failed closed on reopen. The service was restored with a runtime
+systemd override to `BEAN_BACKEND=lsm`; do not remove that override or reboot the host until the
+live preview RocksDB projection bundle is repaired or rebuilt.
+
 The experimental RocksDB backend reaches tip and serves point/secondary reads at
 parity with LSM, but after a reopen it reports `projections=empty/degraded`
 (`BeanIndexMain.java:182-183`). This document scopes *why*, the design space, a

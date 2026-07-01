@@ -45,3 +45,6 @@ Operation summary:
 
 Raw generated samples were intentionally not committed; rerun the command above to regenerate
 `operation-samples.tsv` locally when needed.
+
+Related remote canonical-disabled latency gate:
+[2026-07-01-bean-index-leios-remote-query-profile.md](2026-07-01-bean-index-leios-remote-query-profile.md).

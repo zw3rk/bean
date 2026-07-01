@@ -495,6 +495,8 @@ Latest local verification on 2026-07-01:
   `nix develop --accept-flake-config -c gradle :bean-index:test --tests 'com.zw3rk.bean.index.leios.LeiosEbFollowerTest' --tests 'com.zw3rk.bean.index.http.OgmiosLeiosRpcTest' --tests 'com.zw3rk.bean.index.http.RichHttpServerLeiosTest' --tests 'com.zw3rk.bean.index.ingest.MultiEraBlockDecoderTest' --tests 'com.zw3rk.bean.index.ingest.DijkstraIngestTest'`
 - Leios object-store profile script tests:
   `scripts/test/bean-index-leios-profile-test.sh`
+- Canonical query-profile script tests:
+  `scripts/test/bean-index-query-profile-test.sh`
 - Canonical query-profile comparison script tests:
   `scripts/test/bean-index-query-profile-compare-test.sh`
 - Leios RocksDB object-store profile report:
@@ -520,17 +522,22 @@ Evidence:
   [2026-07-01-bean-index-leios-profile.md](../reports/2026-07-01-bean-index-leios-profile.md)
   with 500 EBs, 4,000 votes, duplicate factor 3, 8,502 operation samples, and `errors=0`.
 - `scripts/bean-index-query-profile.sh` records `leios_enabled=false` in new canonical query-profile
-  reports. `scripts/bean-index-query-profile-compare.sh` requires matching network/data/filter
-  metadata, requires the candidate report to be Leios-disabled, compares p50/p95 with tolerance, and
-  excludes known-heavy/suspect/error routes. Its shell regression test covers pass, regression,
-  missing/malformed input, invalid thresholds, Leios-enabled candidate rejection, and data-snapshot
+  reports, supports longer remote startup windows, and isolates legacy Cardanoscan-compatible
+  listener ports per backend for simultaneous LSM/RocksDB profiling.
+- `scripts/bean-index-query-profile-compare.sh` requires matching network/data/filter metadata,
+  requires both reports to be Leios-disabled, rejects runtime command files containing `--leios`,
+  compares p50/p95 with tolerance, and excludes known-heavy/suspect/error routes. Its shell
+  regression test covers pass, regression, missing/malformed input, invalid thresholds,
+  Leios-enabled baseline/candidate rejection, command-file `--leios` rejection, and data-snapshot
   mismatch rejection.
-- The live canonical-disabled latency gate still requires a baseline query-profile report and a
-  current no-`--leios` query-profile report from the same host/data snapshot before remote
-  validation, then:
-  `scripts/bean-index-query-profile-compare.sh <baseline-report-dir> <current-no-leios-report-dir> <comparison-report-dir>`.
-  The default local `/srv/bean-index/...` profile inputs were not present on this workstation on
-  2026-07-01, and a final recheck found no `/srv` directory, so this comparison was not run here.
+- Remote canonical-disabled latency gate on `idx.kalxas.com` passed on 2026-07-01. Baseline:
+  `/srv/bean-index/leios-readiness/reports/query-profile/20260701Tbaseline-deployed-no-leios`.
+  Candidate: `/srv/bean-index/leios-readiness/reports/query-profile/20260701Tcandidate-cf8b18c41-no-leios`.
+  Comparison: `/srv/bean-index/leios-readiness/reports/query-profile-compare/20260701Tcandidate-cf8b18c41-vs-deployed-no-leios`.
+  Result: `compared_routes=76`, `regressions=0`, `incomparable_routes=0`. Local copied artifact:
+  [bean-index-query-profile-compare/20260701Tcandidate-cf8b18c41-vs-deployed-no-leios/summary.properties](../reports/bean-index-query-profile-compare/20260701Tcandidate-cf8b18c41-vs-deployed-no-leios/summary.properties).
+  Summary report:
+  [2026-07-01-bean-index-leios-remote-query-profile.md](../reports/2026-07-01-bean-index-leios-remote-query-profile.md).
 
 ## Operational Gates
 
@@ -548,6 +555,12 @@ Evidence:
 - `LeiosEbFollower` emits operational log lines for reconnect/backoff, EB/vote indexing,
   retention pruning, decode-rate counts, RB cert counts, and last error; `LeiosEbFollowerTest`
   asserts those fields through an injected log sink.
+- During remote post-run verification on 2026-07-01, the public preview RocksDB service was found
+  failing because the live RocksDB projection manifest tip lagged the index tip. The service was
+  restored with a runtime systemd override to `BEAN_BACKEND=lsm`; local health checks on
+  `idx.kalxas.com` returned `200` for Kupo `/health`, Ogmios `/health`, and Rich `/dex/pools`.
+  Repair/rebuild the live preview RocksDB projection bundle before removing that runtime override
+  or rebooting the host.
 
 ## Spark Handoffs
 
