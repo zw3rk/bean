@@ -267,6 +267,67 @@ public final class LedgerState {
       removeDelegation(c); // a deregistered credential no longer delegates
       removeStakeDeposit(c); // the deposit was refunded — no longer owed to this credential
     }
+    // Pre-Conway move-instantaneous-rewards (tag 6; removed in Conway, so always empty on the live
+    // Conway path). A MIR draws from a pot (reserves/treasury) and either credits reward accounts
+    // or
+    // moves to the other pot — see applyMir.
+    for (StakeDelegationCerts.MirMove mir : certs.mirMoves()) {
+      applyMir(mir);
+    }
+  }
+
+  /**
+   * Apply one pre-Conway move-instantaneous-rewards effect (Shelley→Alonzo {@code
+   * move_instantaneous_reward} = {@code [ 0/1, {* stake_credential => delta_coin} / coin ]},
+   * cardano-ledger {@code applyMIR}): funds are drawn from the source pot — {@code fromReserves}
+   * true = reserves, false = treasury — and either
+   *
+   * <ul>
+   *   <li><b>credited to reward accounts</b> ({@link StakeDelegationCerts.MirMove#rewardDeltas},
+   *       per-credential signed deltas), the source pot decreasing by their net sum; or
+   *   <li><b>moved to the other pot</b> ({@link StakeDelegationCerts.MirMove#crossPotCoin}, a
+   *       single {@code coin}) — reserves↔treasury.
+   * </ul>
+   *
+   * <p>A no-op when the pots are not seeded. Pot moves ({@link #setPots}) and reward credits
+   * ({@link #mergeReward}) are journaled, so a reorg that drops the MIR tx restores the pots +
+   * balances exactly. cardano-ledger's DELEG rule requires every MIR target to be a registered
+   * stake credential (an invalid tx otherwise); folding only chain-valid txs, we credit each delta
+   * as given — the drawn total matches the cert regardless, so pot conservation holds.
+   *
+   * <p><b>Timing residual (vs #42/cardano-ledger):</b> the ledger <em>accumulates</em> MIR into
+   * {@code InstantaneousRewards} during the epoch and applies it at the epoch-boundary MIR rule
+   * (after SNAP); bean applies it at cert-fold time, so a MIR's reward credit lands in the very
+   * next frozen {@code mark} rather than the boundary-after. On the low-MIR mainnet history this
+   * shifts a credit by at most one boundary; the byte-exact boundary-timed application is #42's to
+   * finalise.
+   */
+  public void applyMir(StakeDelegationCerts.MirMove mir) {
+    if (pots == null) {
+      return; // pots not seeded: no pot to move funds from
+    }
+    if (mir.isCrossPot()) {
+      long amt = mir.crossPotCoin().getAsLong();
+      // Move amt from the source pot to the other pot (fees untouched).
+      if (mir.fromReserves()) {
+        setPots(new Pots(pots.treasury() + amt, pots.reserves() - amt, pots.fees()));
+      } else {
+        setPots(new Pots(pots.treasury() - amt, pots.reserves() + amt, pots.fees()));
+      }
+      return;
+    }
+    long net = 0;
+    for (Map.Entry<Credential, Long> e : mir.rewardDeltas().entrySet()) {
+      mergeReward(e.getKey(), e.getValue()); // credit (or debit) the reward account
+      net += e.getValue();
+    }
+    // The source pot decreases by the net credited (a Shelley MIR is all-positive; Allegra+ deltas
+    // may net differently, but the pot always changes by exactly the distributed net).
+    if (mir.fromReserves()) {
+      setPots(new Pots(pots.treasury(), pots.reserves() - net, pots.fees()));
+    } else {
+      setPots(new Pots(pots.treasury() - net, pots.reserves(), pots.fees()));
+    }
   }
 
   // ---- recording mutators (record the inverse into the open block's undo log, plan item 4) -----
@@ -934,6 +995,31 @@ public final class LedgerState {
   /** Seed the reward-formula params (ρ, τ, a0, nOpt) from the bootstrap snapshot. */
   public void seedRewardParams(RewardParams params) {
     this.rewardParams = params;
+  }
+
+  /**
+   * Update <em>only</em> the decentralisation parameter {@code d} of the current reward params,
+   * leaving the monetary constants (ρ/τ/a0/nOpt) untouched — the per-epoch {@code d} feed a
+   * from-genesis reward calculation needs (plan {@code staking-ledger-from-genesis.md} #42's 🔴
+   * {@code d}-parameter/overlay item; wired here so bean-index's {@code LedgerAccountingProjection}
+   * can thread the effective {@code d} for each pre-Conway epoch into {@link RewardsCalculator} via
+   * {@link #computeRewardUpdate}). The reward <em>formula</em> already applies {@code (1 − d)}
+   * ({@link Rewards#efficiency}); this only changes which {@code d} it sees.
+   *
+   * <p>A no-op when the reward params are not seeded ({@code d} is meaningless without them — the
+   * reward calc is inert in that state anyway). Journaled: if a block frame is open the prior
+   * params are restored on rollback, so a reorg across the boundary where {@code d} stepped is
+   * exact. The caller (the projection) also re-applies {@code d} deterministically from its epoch
+   * schedule every time it re-crosses the boundary, so correctness does not rely on the journal
+   * alone.
+   */
+  public void setDecentralisation(Ratio d) {
+    if (rewardParams == null) {
+      return; // unseeded: no reward params to refine; the reward calc is inert here
+    }
+    RewardParams prior = rewardParams;
+    recordUndo(() -> rewardParams = prior);
+    rewardParams = rewardParams.withDecentralisation(d);
   }
 
   /**

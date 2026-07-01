@@ -21,14 +21,27 @@ package com.zw3rk.bean.ledger.conway;
  * the fraction of reserves released each epoch), {@code tau} (treasury cut), {@code a0} (pledge
  * influence), {@code nOpt} (the desired number of pools {@code k}, giving the saturation point
  * {@code z0 = 1/nOpt}), and {@code d} (the decentralization parameter that scales the expected
- * blocks in η — see {@link Rewards#efficiency} and lode/research/ledger/reward-decentralization.md).
- * {@code rho/tau/a0/nOpt} are positional indices 8–11 of the protocol-parameter array; {@code d} is
- * absent in Conway (implicitly 0) and read from a separate index for the pre-Conway eras.
+ * blocks in η — see {@link Rewards#efficiency} and
+ * lode/research/ledger/reward-decentralization.md). {@code rho/tau/a0/nOpt} are positional indices
+ * 8–11 of the protocol-parameter array; {@code d} is absent in Conway (implicitly 0) and read from
+ * a separate index for the pre-Conway eras.
  */
 public record RewardParams(Ratio rho, Ratio tau, Ratio a0, long nOpt, Ratio d) {
 
   /** Conway (post-decentralisation): {@code d = 0}, recovering the original 4-field shape. */
   public RewardParams(Ratio rho, Ratio tau, Ratio a0, long nOpt) {
     this(rho, tau, a0, nOpt, Ratio.ZERO);
+  }
+
+  /**
+   * A copy carrying the decentralisation parameter {@code d} in force for a given epoch, leaving
+   * the monetary reward constants ({@code rho}/{@code tau}/{@code a0}/{@code nOpt}) unchanged. The
+   * pre-Conway {@code d} ramps 1.0 → 0 across the Shelley→Alonzo eras (one small step per epoch via
+   * on-chain update proposals) and is 0 from Babbage on, so a per-epoch reward calculation replaces
+   * only {@code d} between boundaries (via {@link LedgerState#setDecentralisation}).
+   * Immutable-record idiom — the original instance is untouched.
+   */
+  public RewardParams withDecentralisation(Ratio newD) {
+    return new RewardParams(rho, tau, a0, nOpt, newD);
   }
 }

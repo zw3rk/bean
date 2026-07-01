@@ -116,6 +116,49 @@ public final class StakeDelegationCerts {
   }
 
   /**
+   * A pre-Conway <b>move-instantaneous-rewards</b> effect (certificate tag 6, removed in Conway):
+   * {@code move_instantaneous_reward = [ 0/1, {* stake_credential => delta_coin} / coin ]}. The
+   * first field is the <b>source pot</b> — {@code 0} = reserves, {@code 1} = treasury (captured as
+   * {@link #fromReserves}). The second is exclusive:
+   *
+   * <ul>
+   *   <li>a <b>map</b> of per-credential signed {@code delta_coin} → the funds are credited to
+   *       those reward accounts ({@link #rewardDeltas}; {@link #crossPotCoin} empty); or
+   *   <li>a single <b>coin</b> → the funds are moved to the <em>other</em> pot ({@link
+   *       #crossPotCoin} present; {@link #rewardDeltas} empty).
+   * </ul>
+   *
+   * Applied by {@link LedgerState#applyMir}. The Shelley form is map-only with unsigned coins;
+   * Allegra+ added the signed {@code delta_coin} and the cross-pot {@code coin} alternative.
+   */
+  public record MirMove(
+      boolean fromReserves,
+      java.util.Map<Credential, Long> rewardDeltas,
+      java.util.OptionalLong crossPotCoin) {
+
+    public MirMove {
+      rewardDeltas = java.util.Map.copyOf(rewardDeltas);
+      java.util.Objects.requireNonNull(crossPotCoin, "crossPotCoin");
+    }
+
+    /** A MIR that credits reward accounts (per-credential signed deltas) drawn from a pot. */
+    public static MirMove toRewards(
+        boolean fromReserves, java.util.Map<Credential, Long> rewardDeltas) {
+      return new MirMove(fromReserves, rewardDeltas, java.util.OptionalLong.empty());
+    }
+
+    /** A MIR that moves {@code coin} from the source pot to the other pot. */
+    public static MirMove crossPot(boolean fromReserves, long coin) {
+      return new MirMove(fromReserves, java.util.Map.of(), java.util.OptionalLong.of(coin));
+    }
+
+    /** Whether this MIR is a cross-pot transfer (else a reward-account distribution). */
+    public boolean isCrossPot() {
+      return crossPotCoin.isPresent();
+    }
+  }
+
+  /**
    * The stake/pool-relevant certificate content of one transaction body, in certificate order: the
    * pool delegations it casts, the stake credentials it registers/deregisters, the pool
    * registrations/retirements it performs, and the <b>explicit registration deposit</b> each
@@ -124,11 +167,12 @@ public final class StakeDelegationCerts {
    * <p>{@code registrationDeposits} maps a registered credential to the {@code coin} its
    * registration certificate carried — Conway's {@code reg_cert} (7), {@code stake_reg_deleg_cert}
    * (11), {@code vote_reg_deleg_cert} (12) and {@code stake_vote_reg_deleg_cert} (13) all carry an
-   * explicit deposit. The deprecated {@code stake_registration} (0) carries none and is omitted from
-   * the map (the fold then falls back to the {@code keyDeposit} pparam in force at registration). The
-   * N2C {@code GetStakeDelegDeposits} (22) reply serves the <em>actually-paid</em> deposit per
-   * credential, which can differ from the current {@code keyDeposit} after a governance change — so
-   * this is the byte-exact source rather than the live pparam.
+   * explicit deposit. The deprecated {@code stake_registration} (0) carries none and is omitted
+   * from the map (the fold then falls back to the {@code keyDeposit} pparam in force at
+   * registration). The N2C {@code GetStakeDelegDeposits} (22) reply serves the
+   * <em>actually-paid</em> deposit per credential, which can differ from the current {@code
+   * keyDeposit} after a governance change — so this is the byte-exact source rather than the live
+   * pparam.
    */
   public record TxStakeCerts(
       List<PoolDelegation> poolDelegations,
@@ -136,13 +180,32 @@ public final class StakeDelegationCerts {
       List<Credential> stakeDeregistrations,
       List<PoolRegistration> poolRegistrations,
       List<PoolRetirement> poolRetirements,
-      java.util.Map<Credential, Long> registrationDeposits) {
+      java.util.Map<Credential, Long> registrationDeposits,
+      List<MirMove> mirMoves) {
 
     public static final TxStakeCerts EMPTY =
         new TxStakeCerts(
-            List.of(), List.of(), List.of(), List.of(), List.of(), java.util.Map.of());
+            List.of(), List.of(), List.of(), List.of(), List.of(), java.util.Map.of(), List.of());
 
-    /** Without explicit deposits (back-compat for callers that do not track the deposit). */
+    /** Without MIR moves (back-compat for callers that do not track pre-Conway MIR). */
+    public TxStakeCerts(
+        List<PoolDelegation> poolDelegations,
+        List<Credential> stakeRegistrations,
+        List<Credential> stakeDeregistrations,
+        List<PoolRegistration> poolRegistrations,
+        List<PoolRetirement> poolRetirements,
+        java.util.Map<Credential, Long> registrationDeposits) {
+      this(
+          poolDelegations,
+          stakeRegistrations,
+          stakeDeregistrations,
+          poolRegistrations,
+          poolRetirements,
+          registrationDeposits,
+          List.of());
+    }
+
+    /** Without explicit deposits or MIR (back-compat for callers that track neither). */
     public TxStakeCerts(
         List<PoolDelegation> poolDelegations,
         List<Credential> stakeRegistrations,
@@ -155,7 +218,8 @@ public final class StakeDelegationCerts {
           stakeDeregistrations,
           poolRegistrations,
           poolRetirements,
-          java.util.Map.of());
+          java.util.Map.of(),
+          List.of());
     }
 
     public boolean isEmpty() {
@@ -163,7 +227,8 @@ public final class StakeDelegationCerts {
           && stakeRegistrations.isEmpty()
           && stakeDeregistrations.isEmpty()
           && poolRegistrations.isEmpty()
-          && poolRetirements.isEmpty();
+          && poolRetirements.isEmpty()
+          && mirMoves.isEmpty();
     }
   }
 
@@ -200,8 +265,11 @@ public final class StakeDelegationCerts {
     List<Credential> deregistrations = new ArrayList<>();
     List<PoolRegistration> poolRegistrations = new ArrayList<>();
     List<PoolRetirement> poolRetirements = new ArrayList<>();
-    // Explicit per-credential registration deposits (Conway reg_cert/reg_deleg_cert coin). Pre-Conway
-    // tag-0 registrations carry none and are absent — the fold falls back to keyDeposit-at-the-time.
+    List<MirMove> mirMoves = new ArrayList<>();
+    // Explicit per-credential registration deposits (Conway reg_cert/reg_deleg_cert coin).
+    // Pre-Conway
+    // tag-0 registrations carry none and are absent — the fold falls back to
+    // keyDeposit-at-the-time.
     java.util.Map<Credential, Long> registrationDeposits = new java.util.LinkedHashMap<>();
     forEachItem(
         r,
@@ -269,14 +337,18 @@ public final class StakeDelegationCerts {
               Credential rewardAccount = readRewardAccount(r); // 29-byte stake address
               List<Credential> owners = readOwners(r); // set<addr_keyhash>
               // Capture the relays array's verbatim CBOR for byte-exact N2C re-emission (the
-              // GetStakePoolParams/GetPoolState relays field must be byte-identical to what the pool
+              // GetStakePoolParams/GetPoolState relays field must be byte-identical to what the
+              // pool
               // registered with — bean's normalised Relay model is lossy), then decode the captured
               // bytes into the model used for P2P ledger-peer discovery.
               byte[] rawRelays = bytes(r.readRawItem()); // [* relay] (verbatim)
-              List<Relay> relays = Relay.decodeList(new CborReader(MemorySegment.ofArray(rawRelays)));
-              // pool_metadata = [url, hash] / null — captured verbatim too (the StakePoolParams wire
+              List<Relay> relays =
+                  Relay.decodeList(new CborReader(MemorySegment.ofArray(rawRelays)));
+              // pool_metadata = [url, hash] / null — captured verbatim too (the StakePoolParams
+              // wire
               // form is encodeNullStrictMaybe, byte-identical to the cert's metadata field). It is
-              // field index 9 (after the discriminant + 7 params + relays = 9 items consumed), so it
+              // field index 9 (after the discriminant + 7 params + relays = 9 items consumed), so
+              // it
               // is present iff the cert array has more than 9 elements.
               byte[] rawMetadata = (read + 8) < n ? bytes(r.readRawItem()) : null;
               poolRegistrations.add(
@@ -284,8 +356,7 @@ public final class StakeDelegationCerts {
                       poolId,
                       vrf,
                       new PoolParameters(pledge, cost, margin, rewardAccount, owners, relays)
-                          .withRawWire(
-                              Optional.of(rawRelays), Optional.ofNullable(rawMetadata))));
+                          .withRawWire(Optional.of(rawRelays), Optional.ofNullable(rawMetadata))));
               read += rawMetadata != null ? 9 : 8; // 7 params + relays (+ metadata) read here
             }
             case 4 -> { // (4, pool_keyhash, epoch_no) — pool retirement
@@ -294,7 +365,12 @@ public final class StakeDelegationCerts {
               poolRetirements.add(new PoolRetirement(poolId, epoch));
               read += 2;
             }
-            // tag 9 (vote-only) and 14–18 (committee/DRep) carry no stake/pool binding: skip whole.
+            case 6 -> { // (6, move_instantaneous_reward) — pre-Conway MIR (removed in Conway)
+              mirMoves.add(decodeMir(r));
+              read += 1; // the nested move_instantaneous_reward array (cert element index 1)
+            }
+            // tag 5 (genesis_key_delegation), 9 (vote-only), 14–18 (committee/DRep) carry no
+            // stake/pool/pot binding: skip whole.
             default -> {}
           }
           // Consume any fields of this certificate we did not read, to leave the reader aligned.
@@ -308,7 +384,37 @@ public final class StakeDelegationCerts {
         deregistrations,
         poolRegistrations,
         poolRetirements,
-        registrationDeposits);
+        registrationDeposits,
+        mirMoves);
+  }
+
+  /**
+   * Decode a {@code move_instantaneous_reward = [ 0/1, {* stake_credential => delta_coin} / coin ]}
+   * (the payload of a tag-6 MIR certificate). The first element is the source pot (0 reserves / 1
+   * treasury); the second is either a map (credit reward accounts, signed {@code delta_coin} via
+   * {@link CborReader#readInt}) or a bare {@code coin} (a cross-pot transfer). The reader is left
+   * aligned past the whole 2-element array.
+   */
+  private static MirMove decodeMir(CborReader r) {
+    r.readArrayHeader(); // [pot, distribution / coin] — a 2-element array
+    boolean fromReserves = r.readUInt() == 0; // 0 = reserves, 1 = treasury
+    if (r.peekMajorType() == 5) { // major 5 = map ⇒ per-credential distribution
+      java.util.Map<Credential, Long> deltas = new java.util.LinkedHashMap<>();
+      long m = r.readMapHeader();
+      if (m < 0) {
+        while (!r.tryReadBreak()) {
+          Credential c = decodeCredential(r);
+          deltas.put(c, r.readInt()); // delta_coin is signed (int)
+        }
+      } else {
+        for (long i = 0; i < m; i++) {
+          Credential c = decodeCredential(r);
+          deltas.put(c, r.readInt());
+        }
+      }
+      return MirMove.toRewards(fromReserves, deltas);
+    }
+    return MirMove.crossPot(fromReserves, r.readUInt()); // coin ⇒ move to the other pot
   }
 
   /** {@code credential = [0, addr_keyhash // 1, script_hash]} (0 = key, 1 = script). */
