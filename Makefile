@@ -61,6 +61,9 @@ CONWAY_SNAPSHOT ?=                   # `genesis-phase2` Conway snapshot dir (its
 VERIFY        ?=                     # `sync-master` post-rebase gate (default "gradle assemble"; "gradle build" full; "true" skips)
 REJECT_SOCKET ?=                     # `reject-diff` stock cardano-node N2C socket (HE-D6)
 REJECT_MAGIC  ?= 2                    # `reject-diff` network magic (Preview=2, Preprod=1, Mainnet=764824073)
+SCAN_BEAN_BASE ?= http://127.0.0.1:1444  # `scan-diff` bean CardanoscanHttpServer base (also $1 to the script)
+# `scan-diff` live oracle: SCAN_ORACLE_KEY (cardanoscan apiKey; unset ⇒ self-check only) + SCAN_ORACLE_BASE;
+# entity selectors SCAN_BLOCK_HASH/SCAN_TX_HASH/SCAN_POOL_ID/SCAN_ASSET_ID flow through the env — see USAGE.md.
 
 NIX           := nix develop --accept-flake-config -c
 GRADLE        := $(NIX) gradle
@@ -80,7 +83,7 @@ C_CY  := \033[36m
         conformance-upstream conformance-ogmios \
         lint format jextract run relay forge-serve dist dist-index dist-linux-aarch64 clean docs docs-check notebook \
         repo-init ci-local tech-debt-check license-check commit-check verify-rules verify-rejects \
-        native-access-check dep-direction-check reject-diff \
+        native-access-check dep-direction-check reject-diff scan-diff \
         wallet wallet-cli wallet-test soak \
         corpus-export bench-replay bench bench-compare sync-master prune-branches \
         genesis-replay genesis-ratify genesis-ratify-compare genesis-phase2 ed25519-batch-lib forge-graph forge-graph-watch \
@@ -160,6 +163,9 @@ onchain-diff: ## 🔗 Differential the evaluator vs PluC on real on-chain Plutus
 	$(GRADLE) -Dpluc.differential=true :plutus-uplc:test \
 		--tests "com.zw3rk.bean.plutus.uplc.OnChainScriptDifferentialTest" \
 		$(if $(SAMPLE),-Donchain.sample=$(SAMPLE),) --rerun-tasks --no-build-cache
+
+scan-diff: ## 🆚 Differential bean's cardanoscan-compat surface vs cardanoscan.io (needs a running `make index-serve`; SCAN_ORACLE_KEY= enables the live oracle, else self-checks bean's shape + /_meta/stubs)
+	$(NIX) bash ./scripts/scan-diff.sh "$(strip $(SCAN_BEAN_BASE))"
 
 uplc-fuzz: ## 🧨 Fuzz the UPLC engine for robustness/DoS invariants (no-crash, decode-safety, determinism, charge-before-allocate)
 	$(GRADLE) :plutus-uplc:propertyTest \

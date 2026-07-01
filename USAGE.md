@@ -225,6 +225,39 @@ The one-time stock-node capture (`make oracle` then `captureStakingQueries`) is 
 needs a real cardano-node + its several GB of RAM — run only when the host has headroom, never kill
 the live node. Everything else (spec goldens, loopback, the offline comparison) runs with no node.
 
+## cardanoscan-compat differential (`make scan-diff`, ADR-0033)
+
+```bash
+# Cross-check bean's cardanoscan-compat surface (the CardanoscanHttpServer, default port 1444)
+# against the real cardanoscan.io, in the spirit of `make pluc-diff` / `make onchain-diff`. It curls
+# bean's /api/v1/{block,transaction,pool,asset} + the cardanoscan equivalent and diffs the
+# NON-STUBBED top-level structural fields. Stubbed fields are EXCLUDED — the exclusion set is read
+# live from bean's own registry at /api/v1/_meta/stubs (ScanStubs), so the two never drift.
+# Needs a running bean-index cardanoscan server:
+nix develop -c make index-serve INDEX_ARGS="--immutabledb=db/preview/db/immutable --cardanoscan-port=1444"
+
+# Self-check only (oracle skipped — no apiKey needed). Verifies bean serves each entity as a JSON
+# object + honors the stub-null contract. Entities are auto-discovered from bean (block/latest → a
+# block hash + its first tx; pool/list → a pool id). Exit 0 = shapes ok.
+nix develop -c make scan-diff                            # bean at http://127.0.0.1:1444
+nix develop -c make scan-diff SCAN_BEAN_BASE=http://host:1444
+
+# + the LIVE cardanoscan oracle (needs an apiKey). Diffs non-stubbed fields; exit 1 on a mismatch
+# (a non-stubbed cardanoscan field bean fails to mirror). bean's extra enrichment fields
+# (poolIdHex, marginRatio, absSlot, slotLeaderHash, …) are reported informationally, not a failure.
+SCAN_ORACLE_KEY=<apiKey> SCAN_ORACLE_BASE=https://api.cardanoscan.io \
+  nix develop -c make scan-diff
+
+# Pin the entities (else discovered from bean); cardanoscan pool DETAIL is /api/v1/pool/stats,
+# overridable via SCAN_ORACLE_POOL_PATH (defaulted for you); asset leg is opt-in via SCAN_ASSET_ID.
+SCAN_ORACLE_KEY=<apiKey> SCAN_BLOCK_HASH=<hex> SCAN_TX_HASH=<hex> \
+  SCAN_POOL_ID=pool1… SCAN_ASSET_ID=<policyHex+nameHex> nix develop -c make scan-diff
+```
+
+Opt-in dev/verification target (network + a running server), NOT a CI gate. All env selectors flow
+through to `scripts/scan-diff.sh` (see its header for the full list). Exit: 0 ok · 1 mismatch/route
+error · 2 usage/missing tool.
+
 ## bean-sentry — lightweight network-capture agent
 
 ```bash
