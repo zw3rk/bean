@@ -499,6 +499,23 @@ public final class BeanIndexMain {
     LedgerAccountingHistory history =
         new LedgerAccountingHistory(historyEpochs, historyRewardEpochs);
     accounting.retainHistoryIn(history);
+    // Genesis-derived epoch wall-clock (task #21): when a shelley-genesis is provided the epoch
+    // start/end times become real (systemStart + firstSlot·slotLength). Installed only for
+    // uniform-slot networks — mainnet's Byron prefix (20s slots) breaks the single-slotLength
+    // formula, so its epoch times stay stubbed pending a Byron-aware clock (see EpochTime).
+    if (shelleyGenesis != null && !"mainnet".equalsIgnoreCase(network)) {
+      try {
+        EpochTime epochTime =
+            GenesisAccounting.parseEpochTime(
+                Files.readString(Path.of(shelleyGenesis)), EpochSlots.forNetwork(network));
+        accounting.withEpochTime(epochTime);
+        System.out.println(
+            "[bean-index] epoch wall-clock wired from genesis systemStart "
+                + epochTime.systemStart());
+      } catch (IOException | RuntimeException e) {
+        System.err.println("[bean-index] epoch time unavailable (epoch start/end stubbed): " + e);
+      }
+    }
     AtomicBoolean healthy = new AtomicBoolean(true);
     bus.subscribe(
         event -> {

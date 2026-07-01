@@ -51,6 +51,9 @@ import java.util.Objects;
  * @param activeStakePerPool pool-id hex → the pool's absolute active stake (lovelace) in the epoch
  * @param blocksPerPool pool-id hex → the number of blocks the pool produced during the epoch
  *     ({@code nesBcur} at the boundary)
+ * @param txCount the total number of transactions in the epoch's blocks (the running per-epoch tx
+ *     counter the projection folds, captured at the boundary; {@code 0} when the counter was not
+ *     tracked at capture time)
  */
 public record EpochHistory(
     long epoch,
@@ -59,13 +62,38 @@ public record EpochHistory(
     int poolCount,
     long rewardsPaid,
     Map<String, Long> activeStakePerPool,
-    Map<String, Long> blocksPerPool) {
+    Map<String, Long> blocksPerPool,
+    long txCount) {
 
   /** Defensively copies the maps into unmodifiable ones so the record is deeply immutable. */
   public EpochHistory {
     Objects.requireNonNull(pots, "pots");
     activeStakePerPool = Map.copyOf(activeStakePerPool);
     blocksPerPool = Map.copyOf(blocksPerPool);
+  }
+
+  /**
+   * Back-compatible constructor without a per-epoch transaction count ({@code txCount = 0}) — the
+   * shape retained before task&nbsp;#21 wired the tx counter; kept so callers/tests that do not
+   * supply a tx count still compile.
+   */
+  public EpochHistory(
+      long epoch,
+      Pots pots,
+      long totalActiveStake,
+      int poolCount,
+      long rewardsPaid,
+      Map<String, Long> activeStakePerPool,
+      Map<String, Long> blocksPerPool) {
+    this(
+        epoch,
+        pots,
+        totalActiveStake,
+        poolCount,
+        rewardsPaid,
+        activeStakePerPool,
+        blocksPerPool,
+        0L);
   }
 
   /** Total blocks produced during the epoch (Σ over pools of {@code nesBcur}). */

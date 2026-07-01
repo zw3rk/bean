@@ -24,6 +24,7 @@ import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.Pots;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.RewardParams;
+import java.time.Instant;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -125,6 +126,53 @@ final class GenesisAccountingTest {
     assertTrue(
         ls.poolDistributionForEpoch(1L).map(d -> d.pools().isEmpty()).orElse(true),
         "empty σ at genesis");
+  }
+
+  // A shelley-genesis carrying the epoch wall-clock scalars (Preview: 1s slots from 2022-10-25).
+  private static final String SHELLEY_TIME_JSON =
+      """
+      {
+        "systemStart": "2022-10-25T00:00:00Z",
+        "slotLength": 1,
+        "epochLength": 86400,
+        "maxLovelaceSupply": 45000000000000000
+      }
+      """;
+
+  @Test
+  void parsesTheEpochWallClock() {
+    EpochTime et =
+        GenesisAccounting.parseEpochTime(SHELLEY_TIME_JSON, EpochSlots.forNetwork("preview"));
+    assertEquals(Instant.parse("2022-10-25T00:00:00Z"), et.systemStart());
+    assertEquals(1_000L, et.slotLengthMillis(), "1s slot → 1000ms");
+    // Epoch 0 starts at the system start; epoch 1 one 86400-slot day later; end = next start.
+    assertEquals(Instant.parse("2022-10-25T00:00:00Z"), et.startOf(0));
+    assertEquals(Instant.parse("2022-10-26T00:00:00Z"), et.startOf(1), "firstSlot(1)=86400 × 1s");
+    assertEquals(et.startOf(1), et.endOf(0), "epoch end = the next epoch's start");
+    assertEquals(Instant.parse("2022-11-04T00:00:00Z"), et.startOf(10));
+  }
+
+  @Test
+  void rejectsGenesisMissingOrMalformedTimeScalars() {
+    // Missing systemStart.
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            GenesisAccounting.parseEpochTime(
+                "{ \"slotLength\": 1 }", EpochSlots.forNetwork("preview")));
+    // systemStart present but not an ISO-8601 instant.
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            GenesisAccounting.parseEpochTime(
+                "{ \"systemStart\": \"not-a-date\", \"slotLength\": 1 }",
+                EpochSlots.forNetwork("preview")));
+    // Missing slotLength.
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            GenesisAccounting.parseEpochTime(
+                "{ \"systemStart\": \"2022-10-25T00:00:00Z\" }", EpochSlots.forNetwork("preview")));
   }
 
   @Test

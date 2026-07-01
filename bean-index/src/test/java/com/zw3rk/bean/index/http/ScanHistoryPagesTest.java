@@ -85,7 +85,8 @@ final class ScanHistoryPagesTest {
             2,
             999L,
             Map.of("aa", 3_000L, "bb", 2_000L),
-            Map.of("aa", 3L, "bb", 1L)),
+            Map.of("aa", 3L, "bb", 1L),
+            42L), // txCount (task #21)
         Map.of(cred(0x99), 40L));
     h.record(
         new EpochHistory(302, new Pots(1L, 2L, 0L), 0L, 0, 0L, Map.of(), Map.of()),
@@ -104,8 +105,8 @@ final class ScanHistoryPagesTest {
     assertTrue(e.contains("\"blockCount\":4"), e); // Σ blocksPerPool
     assertTrue(e.contains("\"fees\":50"), e);
     assertTrue(e.contains("\"rewards\":999"), e);
-    assertTrue(e.contains("\"txCount\":null"), e); // still deferred
-    assertTrue(e.contains("\"startTime\":null"), e);
+    assertTrue(e.contains("\"txCount\":42"), e); // #21: retained per-epoch tx count
+    assertTrue(e.contains("\"startTime\":null"), e); // no genesis wall-clock wired here
   }
 
   @Test

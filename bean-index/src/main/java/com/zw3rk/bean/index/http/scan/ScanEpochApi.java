@@ -17,6 +17,7 @@
 package com.zw3rk.bean.index.http.scan;
 
 import com.zw3rk.bean.index.EpochHistory;
+import com.zw3rk.bean.index.EpochTime;
 import com.zw3rk.bean.index.LedgerAccountingHistory;
 import com.zw3rk.bean.index.LedgerAccountingProjection;
 import com.zw3rk.bean.index.http.Json;
@@ -27,10 +28,10 @@ import java.util.Optional;
  * Reshapes an epoch into cardanoscan.io's {@code /epoch/:x} shape. For the <b>current</b> epoch
  * ({@code set}) and the <b>next</b> ({@code mark}) the active stake + pool count come live from the
  * ledger-accounting projection's σ distribution; for a <b>past (settled)</b> epoch they — plus the
- * block count, fees and rewards — come from the retained {@link EpochHistory} snapshot ({@link
- * LedgerAccountingHistory}). The remaining per-epoch aggregates (tx count, start/end time) still
- * need per-epoch tx aggregation / the genesis system-start and are null-stubbed (see {@link
- * ScanStubs}).
+ * block count, transaction count, fees and rewards — come from the retained {@link EpochHistory}
+ * snapshot ({@link LedgerAccountingHistory}). Epoch {@code startTime}/{@code endTime} come from the
+ * genesis-derived {@link EpochTime} when one is installed on the projection (task&nbsp;#21);
+ * otherwise they are null-stubbed (see {@link ScanStubs}).
  */
 public final class ScanEpochApi {
 
@@ -64,24 +65,39 @@ public final class ScanEpochApi {
       o.num("activeStake", e.totalActiveStake())
           .num("poolCount", e.poolCount())
           .num("blockCount", e.blockCount())
+          .num("txCount", e.txCount()) // #21: the retained per-epoch transaction count
           .num("fees", e.fees())
           .num("rewards", e.rewardsPaid());
-      ScanStubs.nul(o, "txCount"); // needs per-epoch tx aggregation
-      ScanStubs.nul(o, "startTime"); // needs genesis system-start + slot-length
-      ScanStubs.nul(o, "endTime");
+      emitTimes(o, epochNo); // #21: genesis-derived start/end (stubbed when no EpochTime)
       return o.build();
     }
 
-    // Current / next / not-yet-retained epoch: live active stake, aggregates still stubbed (the
-    // block/tx/fee/reward totals are known only once the epoch has completed at the boundary tick).
+    // Current / next / not-yet-retained epoch: live active stake, block/tx/fee/reward totals still
+    // stubbed (they are known only once the epoch has completed at the boundary tick).
     stakeAndPools(o, epochNo);
     ScanStubs.nul(o, "blockCount");
     ScanStubs.nul(o, "txCount");
     ScanStubs.nul(o, "fees");
     ScanStubs.nul(o, "rewards");
-    ScanStubs.nul(o, "startTime");
-    ScanStubs.nul(o, "endTime");
+    emitTimes(o, epochNo); // #21: start/end are a pure function of the epoch number (or stubbed)
     return o.build();
+  }
+
+  /**
+   * Emit the epoch's {@code startTime}/{@code endTime} from the genesis-derived {@link EpochTime}
+   * installed on the projection (task&nbsp;#21) — a pure function of the epoch number, so valid for
+   * current, next and past epochs alike. When no {@link EpochTime} is wired (no genesis, or a
+   * network where the uniform-slot assumption does not hold) both stay null-stubbed.
+   */
+  private void emitTimes(Json.Obj o, long epochNo) {
+    Optional<EpochTime> et = accounting == null ? Optional.empty() : accounting.epochTime();
+    if (et.isPresent()) {
+      o.str("startTime", et.get().startOf(epochNo).toString())
+          .str("endTime", et.get().endOf(epochNo).toString());
+    } else {
+      ScanStubs.nul(o, "startTime"); // needs genesis system-start + slot-length
+      ScanStubs.nul(o, "endTime");
+    }
   }
 
   /**

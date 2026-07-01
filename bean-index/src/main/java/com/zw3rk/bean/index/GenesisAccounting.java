@@ -24,7 +24,10 @@ import com.zw3rk.bean.ledger.conway.RewardParams;
 import com.zw3rk.bean.ledger.conway.StakeSnapshot;
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.Map;
+import java.util.function.LongUnaryOperator;
 
 /**
  * The bean-index-reachable Byron→Shelley genesis seed for the ledger-accounting projection (W1a of
@@ -82,6 +85,32 @@ public final class GenesisAccounting {
         longField(m, "epochLength"),
         slotCoeffInverse(doubleField(m, "activeSlotsCoeff")),
         rewardParams);
+  }
+
+  /**
+   * Parse the network's <b>epoch wall-clock</b> from a {@code shelley-genesis.json}: the {@code
+   * systemStart} (ISO-8601 UTC, the chain's slot-0 time) and {@code slotLength} (seconds) scalars,
+   * combined with {@code epochToFirstSlot} into an {@link EpochTime} (task&nbsp;#21). Backs the
+   * cardanoscan epoch {@code startTime}/{@code endTime}.
+   *
+   * <p>Exact only for uniform-slot (Shelley-genesis) networks — see {@link EpochTime} for the
+   * mainnet Byron-prefix caveat; the wiring installs this only where the assumption holds.
+   *
+   * @param json a {@code shelley-genesis.json} document
+   * @param epochToFirstSlot epoch → its first absolute slot ({@link EpochSlots#forNetwork})
+   * @throws IllegalArgumentException on malformed JSON or a missing/ill-typed required field
+   */
+  public static EpochTime parseEpochTime(String json, LongUnaryOperator epochToFirstSlot) {
+    Map<String, Object> m = asObject(JsonParser.parse(json), "shelley-genesis");
+    Instant systemStart = parseInstant(stringField(m, "systemStart"));
+    // slotLength is seconds (Shelley: 1); parse exactly to whole milliseconds via BigDecimal so a
+    // fractional slot length (were one ever configured) does not lose precision to a double.
+    long slotLengthMillis =
+        BigDecimal.valueOf(doubleField(m, "slotLength"))
+            .movePointRight(3)
+            .setScale(0, java.math.RoundingMode.HALF_UP)
+            .longValueExact();
+    return new EpochTime(systemStart, slotLengthMillis, epochToFirstSlot);
   }
 
   /**
@@ -162,6 +191,25 @@ public final class GenesisAccounting {
     BigDecimal d = BigDecimal.valueOf(value);
     return Ratio.of(
         d.unscaledValue().longValueExact(), BigInteger.TEN.pow(d.scale()).longValueExact());
+  }
+
+  /**
+   * An ISO-8601 UTC instant (e.g. {@code 2022-10-25T00:00:00Z}); the genesis systemStart format.
+   */
+  private static Instant parseInstant(String iso) {
+    try {
+      return Instant.parse(iso);
+    } catch (DateTimeParseException e) {
+      throw new IllegalArgumentException("genesis: systemStart is not an ISO-8601 instant: " + iso);
+    }
+  }
+
+  private static String stringField(Map<String, Object> m, String key) {
+    Object v = require(m, key);
+    if (v instanceof String s) {
+      return s;
+    }
+    throw new IllegalArgumentException("genesis: expected a string for '" + key + "'");
   }
 
   private static double doubleField(Map<String, Object> m, String key) {

@@ -25,6 +25,8 @@ import com.zw3rk.bean.ledger.conway.Pots;
 import com.zw3rk.bean.ledger.conway.RewardsCalculator;
 import com.zw3rk.bean.ledger.conway.StakeDelegationCerts;
 import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.TxStakeCerts;
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -66,9 +68,39 @@ public final class LedgerAccountingProjection {
   private final long slotCoeffInverse; // 1/f for the reward calc (0 ⇒ reward evolution disabled)
   private final long epochLength; // slots per epoch, for the reward calc
   private final boolean rewardEvolution; // tick with a computed reward update vs a plain σ rotation
+  private final int maxRollbackDepth; // bounds the projection-local aggregate reversal journal
   private LedgerAccountingHistory
       history; // nullable — per-epoch retention for the historical pages
+  private EpochTime epochTime; // nullable — genesis-derived epoch wall-clock (task #21)
   private IndexPoint tip;
+
+  // ---- projection-local aggregates the ledger's own journal does not cover (tasks #21, #22) -----
+  //
+  // The reused LedgerState journals its own state (UTxO, σ snapshots, per-pool block counts, pots),
+  // but not these explorer aggregates. They live here and are rolled back in lock-step via a small
+  // per-block journal (aggregateJournal), bounded like the ledger's own journal (maxRollbackDepth).
+
+  /** Running transaction count of the in-progress epoch (#21); reset at each boundary tick. */
+  private long txThisEpoch;
+
+  /**
+   * Monotone per-pool lifetime block-production count (#22): pool-id hex → total blocks produced
+   * across <em>all</em> completed epochs. Unlike {@link LedgerAccountingHistory} this never evicts
+   * — it is a running total. Updated at each boundary by adding the just-completed epoch's {@code
+   * nesBcur}; a rollback that reverts a boundary tick subtracts the same contribution back out.
+   */
+  private final Map<String, Long> lifetimeBlocks = new HashMap<>();
+
+  /**
+   * A per-committed-block reversal record for the projection-local aggregates above: the point (the
+   * rollback key), the {@link #txThisEpoch} value <em>before</em> the block was folded (so a
+   * rollback restores it, boundary reset included), and the per-pool blocks this block added to
+   * {@link #lifetimeBlocks} at any boundary it crossed (empty for a non-boundary block).
+   */
+  private record BlockAggregateDelta(
+      IndexPoint point, long txThisEpochBefore, Map<String, Long> lifetimeAdded) {}
+
+  private final Deque<BlockAggregateDelta> aggregateJournal = new ArrayDeque<>();
 
   /**
    * σ-rotation only: at the epoch boundary the stake snapshots rotate and retired pools are reaped,
@@ -114,6 +146,7 @@ public final class LedgerAccountingProjection {
     if (maxRollbackDepth < 1) {
       throw new IllegalArgumentException("maxRollbackDepth must be >= 1");
     }
+    this.maxRollbackDepth = maxRollbackDepth;
     ledger.enableJournal(maxRollbackDepth);
   }
 
@@ -137,6 +170,21 @@ public final class LedgerAccountingProjection {
   }
 
   /**
+   * Install the genesis-derived {@link EpochTime} (task&nbsp;#21) so the epoch reshaper can serve
+   * real {@code startTime}/{@code endTime}. Absent ⇒ those fields stay stubbed. Set once at wiring
+   * time; returns {@code this} for convenience (mirrors {@link #retainHistoryIn}).
+   */
+  public LedgerAccountingProjection withEpochTime(EpochTime epochTime) {
+    this.epochTime = Objects.requireNonNull(epochTime, "epochTime");
+    return this;
+  }
+
+  /** The genesis-derived epoch wall-clock, if one is installed (task&nbsp;#21). */
+  public Optional<EpochTime> epochTime() {
+    return Optional.ofNullable(epochTime);
+  }
+
+  /**
    * Fold one block: cross any epoch boundary first (freezing σ into the new snapshot), then apply
    * the block's transactions to the ledger. Bracketed by {@code beginBlock}/{@code commitBlock} so
    * the whole block — tick included — is a single rollback unit.
@@ -147,24 +195,49 @@ public final class LedgerAccountingProjection {
           "non-monotonic block " + block.point() + " at or before tip " + tip);
     }
     ledger.beginBlock(new LedgerPoint(block.slot(), block.point().hash()));
+    // The txThisEpoch value before this block: a rollback that undoes this block restores it (the
+    // per-epoch tx counter reset at a boundary is captured in this snapshot, so it round-trips).
+    long txThisEpochBefore = txThisEpoch;
+    // Per-pool blocks this block adds to the monotone lifetime total at any boundary it crosses;
+    // lazily created (empty for a non-boundary block ⇒ Map.of(), no allocation).
+    Map<String, Long> lifetimeAddedThisBlock = null;
     // 1) Tick every epoch boundary crossed since the last block, BEFORE folding this block's txs
     //    (matching the node's LedgerStateTracker.advanceEpochTo). Only when the ledger is seeded
     //    (currentEpoch ≥ 0) — an unseeded ledger has no snapshots to rotate.
     long targetEpoch = epochOf.applyAsLong(block.slot());
     while (ledger.currentEpoch() >= 0 && ledger.currentEpoch() < targetEpoch) {
+      long completedEpoch = ledger.currentEpoch();
+      // The just-completed epoch's per-pool block counts (nesBcur) — read once from the pre-tick
+      // state, since tickEpoch rotates nesBcur → nesBprev and clears it.
+      Map<String, Long> blocksOfEpoch = ledger.blocksThisEpoch();
       // Compute the boundary's reward update once, capture the just-completed epoch's snapshot from
-      // the pre-tick state (its set distribution, nesBcur block counts and pots — none of which
-      // survive the tick), then apply the very same update. Last-write-wins keying by epoch makes a
-      // re-crossing after a rollback self-correcting (see EpochHistory / LedgerAccountingHistory).
+      // the pre-tick state (its set distribution, block counts, pots and this epoch's tx count —
+      // none of which survive the tick), then apply the very same update. Last-write-wins keying by
+      // epoch makes a re-crossing after a rollback self-correcting (see EpochHistory / history).
       RewardsCalculator.Result update = rewardUpdate();
-      captureCompletedEpoch(ledger.currentEpoch(), update);
+      captureCompletedEpoch(completedEpoch, update, blocksOfEpoch, txThisEpoch);
+      // Monotone lifetime block accumulation (#22): add this epoch's counts, and record the same
+      // addition for reversal so a rollback that undoes this boundary can subtract it back out.
+      if (!blocksOfEpoch.isEmpty()) {
+        if (lifetimeAddedThisBlock == null) {
+          lifetimeAddedThisBlock = new HashMap<>();
+        }
+        for (Map.Entry<String, Long> e : blocksOfEpoch.entrySet()) {
+          lifetimeBlocks.merge(e.getKey(), e.getValue(), Long::sum);
+          lifetimeAddedThisBlock.merge(e.getKey(), e.getValue(), Long::sum);
+        }
+      }
+      txThisEpoch = 0; // the tx counter restarts for the new epoch (#21)
       ledger.tickEpoch(update);
     }
     // 2) Count this block for its producer pool (the reward-calc input), after any boundary tick.
     if (block.hasIssuer()) {
       ledger.recordBlock(HEX.formatHex(block.issuerPoolId()));
     }
-    // 3) Fold the transactions: valid → apply + fees + stake certs; invalid → collateral only.
+    // 3) Count this block's transactions toward the (post-boundary) epoch (#21). All on-chain
+    //    transactions count, including phase-2-invalid ones (they consume collateral on-chain).
+    txThisEpoch += block.transactions().size();
+    // 4) Fold the transactions: valid → apply + fees + stake certs; invalid → collateral only.
     for (BlockTransaction btx : block.transactions()) {
       if (btx.valid()) {
         ledger.applyTransaction(btx.tx());
@@ -181,6 +254,15 @@ public final class LedgerAccountingProjection {
       }
     }
     ledger.commitBlock();
+    // Record the projection-local reversal delta and bound the journal like the ledger's own.
+    aggregateJournal.addLast(
+        new BlockAggregateDelta(
+            block.point(),
+            txThisEpochBefore,
+            lifetimeAddedThisBlock == null ? Map.of() : Map.copyOf(lifetimeAddedThisBlock)));
+    while (aggregateJournal.size() > maxRollbackDepth) {
+      aggregateJournal.removeFirst(); // settled beyond the rollback window; drop the reversal info
+    }
     tip = block.point();
   }
 
@@ -201,12 +283,14 @@ public final class LedgerAccountingProjection {
   /**
    * Retain a snapshot of the epoch that just completed, read from the ledger's <em>pre-tick</em>
    * state: the {@code set} distribution ({@link LedgerState#poolDistributionForEpoch} for the
-   * current epoch), the in-progress block counts ({@code nesBcur}), the pots, and this boundary's
-   * reward update ({@code update}). A no-op unless a history store is installed. Skipped (not
-   * retained) if the pots are not seeded — unreachable for a snapshot-seeded projection, where pots
-   * are always seeded alongside the snapshots.
+   * current epoch), the block counts ({@code nesBcur}, passed in as {@code blocksOfEpoch}), the
+   * pots, this boundary's reward update ({@code update}), and the epoch's transaction count ({@code
+   * txCount}, the running per-epoch counter). A no-op unless a history store is installed. Skipped
+   * (not retained) if the pots are not seeded — unreachable for a snapshot-seeded projection, where
+   * pots are always seeded alongside the snapshots.
    */
-  private void captureCompletedEpoch(long epoch, RewardsCalculator.Result update) {
+  private void captureCompletedEpoch(
+      long epoch, RewardsCalculator.Result update, Map<String, Long> blocksOfEpoch, long txCount) {
     if (history == null) {
       return;
     }
@@ -233,13 +317,42 @@ public final class LedgerAccountingProjection {
             poolCount,
             rewardsPaid,
             activeStakePerPool,
-            ledger.blocksThisEpoch());
+            blocksOfEpoch,
+            txCount);
     history.record(snapshot, rewardDeltas);
   }
 
-  /** Roll the ledger back to {@code target} (undoing every block newer than it, tick included). */
+  /**
+   * Roll the ledger back to {@code target} (undoing every block newer than it, tick included), then
+   * revert the projection-local aggregates the ledger's own journal does not cover: restore the
+   * in-progress epoch's tx counter and subtract any lifetime-block additions the undone blocks made
+   * (tasks #21, #22). The retained {@link LedgerAccountingHistory} needs no reversal — a reverted
+   * boundary drops the epoch back to <em>current</em> (served live) and a re-crossing overwrites
+   * the entry last-write-wins (see {@link EpochHistory}).
+   */
   public void rollbackTo(IndexPoint target) {
     ledger.rollbackTo(new LedgerPoint(target.slot(), target.hash()));
+    long restoredTxThisEpoch = txThisEpoch;
+    boolean anyUndone = false;
+    // Pop newest-first every block strictly after the target; the oldest one undone carries the
+    // txThisEpoch value to restore to (the state as of the target point).
+    while (!aggregateJournal.isEmpty()
+        && aggregateJournal.peekLast().point().compareTo(target) > 0) {
+      BlockAggregateDelta d = aggregateJournal.removeLast();
+      restoredTxThisEpoch = d.txThisEpochBefore();
+      anyUndone = true;
+      for (Map.Entry<String, Long> e : d.lifetimeAdded().entrySet()) {
+        long remaining = lifetimeBlocks.getOrDefault(e.getKey(), 0L) - e.getValue();
+        if (remaining <= 0) {
+          lifetimeBlocks.remove(e.getKey());
+        } else {
+          lifetimeBlocks.put(e.getKey(), remaining);
+        }
+      }
+    }
+    if (anyUndone) {
+      txThisEpoch = restoredTxThisEpoch;
+    }
     tip = target;
   }
 
@@ -253,6 +366,36 @@ public final class LedgerAccountingProjection {
   /** The current epoch the ledger is in ({@code -1} until seeded). */
   public long currentEpoch() {
     return ledger.currentEpoch();
+  }
+
+  /**
+   * The number of transactions folded into the <em>in-progress</em> epoch so far (#21) — the
+   * running counter that is captured into {@link EpochHistory} and reset at each boundary tick.
+   */
+  public long currentEpochTxCount() {
+    return txThisEpoch;
+  }
+
+  /**
+   * The number of blocks pool {@code poolIdHex} has produced in the <em>current</em> epoch (#22),
+   * i.e. the ledger's {@code nesBcur} count for the pool (rollback-tracked by the ledger journal).
+   */
+  public long currentEpochBlocksOf(String poolIdHex) {
+    return ledger.blocksThisEpochOf(poolIdHex);
+  }
+
+  /**
+   * The monotone lifetime block-production count of pool {@code poolIdHex} (#22) — the running
+   * total over every completed epoch (never evicted), {@code 0} if the pool has completed no epoch
+   * with blocks.
+   */
+  public long lifetimeBlocksOf(String poolIdHex) {
+    return lifetimeBlocks.getOrDefault(poolIdHex, 0L);
+  }
+
+  /** An immutable copy of the full lifetime per-pool block totals (#22). */
+  public Map<String, Long> lifetimeBlocks() {
+    return Map.copyOf(lifetimeBlocks);
   }
 
   /**

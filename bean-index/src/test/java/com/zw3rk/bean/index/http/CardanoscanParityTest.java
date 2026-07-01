@@ -170,7 +170,7 @@ final class CardanoscanParityTest {
             "block.vrfVKey",
             "transaction.scriptDataHash",
             "asset.metadata",
-            "pool.lifetimeBlocks",
+            "pool.lifetimeRewards", // lifetimeBlocks/currentEpochBlocks are now served (task #22)
             "rewardAccount.rewardsWithdrawn",
             "network.reserves",
             "epoch.aggregates",

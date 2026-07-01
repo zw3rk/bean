@@ -28,9 +28,12 @@ import java.util.Map;
  *
  * <ul>
  *   <li><b>Ledger-epoch/reward state</b> the indexer deliberately drops (ADR-0011) — pool
- *       live/active stake &amp; saturation &amp; lifetime blocks/rewards, reward-account balances,
- *       network reserves/treasury, epoch aggregates, governance voting power. Filled by persisting
- *       epoch snapshots or bridging Ogmios {@code queryLedgerState}.
+ *       live/active stake &amp; saturation &amp; lifetime <em>rewards</em>, reward-account
+ *       balances, network reserves/treasury, governance voting power. Filled by persisting epoch
+ *       snapshots or bridging Ogmios {@code queryLedgerState}. (Pool lifetime/current-epoch
+ *       <em>blocks</em> and the settled-epoch aggregates — incl. txCount and, when a genesis
+ *       wall-clock is wired, start/end time — are now served from the ledger-accounting projection
+ *       + history.)
  *   <li><b>Fields reachable with more decode/deps we chose not to pull</b> — the deep Praos header
  *       crypto (vrf vkey, operational-cert hot-vkey/kes-period/sigma, kes signature, leader/nonce
  *       VRF split) lives on {@code consensus.PraosHeader}, which bean-index does not depend on (it
@@ -87,10 +90,13 @@ public final class ScanStubs {
     REASONS.put("pool.liveStake", "needs ledger epoch stake distribution (not indexed)");
     REASONS.put("pool.activePledge", "needs ledger epoch stake state");
     REASONS.put("pool.saturationLevel", "needs ledger epoch stake distribution + total-stake");
-    REASONS.put("pool.lifetimeBlocks", "needs per-epoch block-production history");
+    // pool.lifetimeBlocks + pool.currentEpochBlocks are now served from the ledger-accounting
+    // projection when it is wired (task #22 — the monotone lifetime accumulator + nesBcur); null
+    // only when no accounting is wired. Lifetime *rewards* stay stubbed: the reward Result is
+    // per-credential, so a per-pool total is not cleanly attributable from it.
     REASONS.put(
-        "pool.currentEpochBlocks", "needs per-block issuer tracking (the reward-update pass)");
-    REASONS.put("pool.lifetimeRewards", "needs ledger reward state");
+        "pool.lifetimeRewards",
+        "the reward Result is per-credential (delegators + operator), not attributable per pool");
     REASONS.put("pool.activeStake", "the ledger-accounting projection is not wired on this index");
     REASONS.put("rewardAccount.stake", "needs ledger epoch stake state");
     REASONS.put("rewardAccount.rewardsAvailable", "needs ledger reward state");
@@ -103,17 +109,21 @@ public final class ScanStubs {
     REASONS.put("network.circulatingSupply", "needs ada-pots / epoch-boundary ledger state");
     REASONS.put("network.reserves", "needs ada-pots");
     REASONS.put("network.treasury", "needs ada-pots");
-    // Per settled epoch, activeStake/poolCount/blockCount/fees/rewards are now retained
-    // (LedgerAccountingHistory); only these two per-epoch fields remain deferred.
+    // Per settled epoch, activeStake/poolCount/blockCount/txCount/fees/rewards are now retained
+    // (LedgerAccountingHistory); start/end time are served when a genesis wall-clock is wired.
     REASONS.put(
         "epoch.aggregates",
-        "settled-epoch activeStake/poolCount/blockCount/fees/rewards are retained per epoch"
-            + " (LedgerAccountingHistory); txCount + start/end time remain deferred");
-    REASONS.put("epoch.txCount", "needs per-epoch transaction-count aggregation");
+        "settled-epoch activeStake/poolCount/blockCount/txCount/fees/rewards are retained per epoch"
+            + " (LedgerAccountingHistory); start/end time need the genesis system-start");
+    // epoch.startTime/endTime are served (all epochs) when a genesis-derived EpochTime is installed
+    // on the accounting projection (task #21, uniform-slot networks); null otherwise.
     REASONS.put(
         "epoch.startTime",
-        "needs the network genesis system-start + slot-length (not wired into bean-index)");
-    REASONS.put("epoch.endTime", "needs the network genesis system-start + slot-length");
+        "served when the genesis system-start + slot-length is wired (uniform-slot networks); null"
+            + " otherwise (e.g. no genesis, or mainnet's Byron-prefix slot-length change)");
+    REASONS.put(
+        "epoch.endTime",
+        "served when the genesis system-start + slot-length is wired; null otherwise");
     REASONS.put(
         "governance.votingPower",
         "raw vote counts are indexed; stake-weighted voting power needs ledger state");
