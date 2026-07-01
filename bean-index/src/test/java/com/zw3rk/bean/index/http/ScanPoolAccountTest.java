@@ -169,8 +169,10 @@ final class ScanPoolAccountTest {
     assertTrue(a.contains("\"delegatorCount\":1"), a);
     assertTrue(a.contains("\"activeStake\":5001000"), a); // real: 5 ADA UTxO + 1000 reward
     assertTrue(a.contains("\"saturationLevel\":"), a); // real (a tiny fraction of a saturated pool)
-    assertTrue(a.contains("\"liveStake\":null"), a); // stubbed (needs reward-history pass)
-    assertTrue(a.contains("\"lifetimeBlocks\":null"), a);
+    assertTrue(a.contains("\"liveStake\":null"), a); // stubbed (needs epoch stake distribution)
+    assertTrue(a.contains("\"currentEpochBlocks\":0"), a); // #22: served (this pool made no blocks)
+    assertTrue(a.contains("\"lifetimeBlocks\":0"), a); // #22: served
+    assertTrue(a.contains("\"lifetimeRewards\":null"), a); // per-credential Result → per-pool stub
 
     // Pool B is scheduled to retire.
     String b = api.pool(poolB).orElseThrow();
@@ -184,6 +186,9 @@ final class ScanPoolAccountTest {
     String a = api.pool(poolA).orElseThrow();
     assertTrue(a.contains("\"activeStake\":null"), a);
     assertTrue(a.contains("\"saturationLevel\":null"), a);
+    assertTrue(
+        a.contains("\"currentEpochBlocks\":null"), a); // no accounting → block counts stubbed
+    assertTrue(a.contains("\"lifetimeBlocks\":null"), a);
     assertTrue(a.contains("\"delegatorCount\":1"), a); // registry still works
   }
 

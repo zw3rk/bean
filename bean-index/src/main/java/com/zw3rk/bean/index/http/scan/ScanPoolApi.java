@@ -34,9 +34,11 @@ import java.util.OptionalLong;
  * Reshapes stake pools into cardanoscan.io's pool shapes ({@code /pool/:x} + {@code /api/v1/pool}
  * (+list)). The registry (pledge / cost / margin / owners / relays / metadata anchor / retirement)
  * is on-chain-derivable from {@link LedgerProjection}; the <b>live/active stake + saturation</b>
- * come from the ledger-accounting projection ({@link LedgerAccountingProjection}, when wired).
- * Reward / block-production history (lifetime blocks/rewards, current-epoch blocks) needs the
- * reward-update + per-epoch history pass and is null-stubbed until then (see {@link ScanStubs}).
+ * come from the ledger-accounting projection ({@link LedgerAccountingProjection}, when wired). The
+ * pool's <b>current-epoch and lifetime block counts</b> come from the same projection
+ * (task&nbsp;#22 — {@code nesBcur} and the monotone lifetime accumulator); lifetime <b>rewards</b>
+ * stay null-stubbed (the reward {@code Result} is per-credential, not per-pool — see {@link
+ * ScanStubs}).
  */
 public final class ScanPoolApi {
 
@@ -96,12 +98,27 @@ public final class ScanPoolApi {
     }
     o.num("delegatorCount", delegatorCount(idHex));
     stakeAndSaturation(o, poolId);
-    // Reward / block-production history — needs the reward-update + per-epoch history pass.
+    blockCounts(o, idHex);
+    // Live stake needs the ledger epoch stake distribution; lifetime rewards are not cleanly
+    // attributable per pool (the reward Result is per-credential) — both stay stubbed.
     ScanStubs.nul(o, "liveStake");
-    ScanStubs.nul(o, "lifetimeBlocks");
-    ScanStubs.nul(o, "currentEpochBlocks");
     ScanStubs.nul(o, "lifetimeRewards");
     return o.build();
+  }
+
+  /**
+   * Per-pool block production (task&nbsp;#22): the current epoch's {@code nesBcur} count and the
+   * monotone lifetime total, both from the ledger-accounting projection. Stubbed when no accounting
+   * is wired.
+   */
+  private void blockCounts(Json.Obj o, String idHex) {
+    if (accounting == null) {
+      ScanStubs.nul(o, "currentEpochBlocks");
+      ScanStubs.nul(o, "lifetimeBlocks");
+      return;
+    }
+    o.num("currentEpochBlocks", accounting.currentEpochBlocksOf(idHex));
+    o.num("lifetimeBlocks", accounting.lifetimeBlocksOf(idHex));
   }
 
   /**
