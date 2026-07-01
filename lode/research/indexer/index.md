@@ -10,4 +10,5 @@ title: "research/indexer/ index"
 
 - [DEX/NFT adapters — can they be data-driven?](adapter-dsl.md)
 - [bean-index — research grounding](bean-index.md)
+- [cardanoscan.io parity — the kalxas cardanoscan-compat surface](cardanoscan-parity.md)
 - [Ogmios endpoint conformance review](ogmios-conformance.md)
