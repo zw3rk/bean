@@ -32,11 +32,11 @@ import org.junit.jupiter.api.Test;
  *
  * <p>A tx is served in {@code ReplyTxs} as {@code [eraIndex, #6.24(bstr .cbor tx)]}: the CBOR-in-
  * CBOR (tag&nbsp;24) wrapper adds {@code 2 + {1|2|3|5}} bytes (the tag {@code 0xd818} plus the
- * byte-string length header). A stock cardano-node re-derives that same {@code txWireSize = innerLen
- * + wrapCBORinCBOROverhead innerLen} from the tx it decodes and compares it against the announced
- * size. Announcing the bare inner length under-counts by 3–7 bytes; it stays within the node's
- * 32-byte discrepancy tolerance (so it is not a hard reject), but it is still the wrong value — a
- * peer should see the size it actually receives on the wire.
+ * byte-string length header). A stock cardano-node re-derives that same {@code txWireSize =
+ * innerLen + wrapCBORinCBOROverhead innerLen} from the tx it decodes and compares it against the
+ * announced size. Announcing the bare inner length under-counts by 3–7 bytes; it stays within the
+ * node's 32-byte discrepancy tolerance (so it is not a hard reject), but it is still the wrong
+ * value — a peer should see the size it actually receives on the wire.
  *
  * <p>The expected overhead here is computed inline (independent of the production helper) so the
  * assertion is a genuine cross-check, not a tautology.
@@ -56,7 +56,8 @@ final class Regression_127_mempool_provider_advertises_wire_size {
   /**
    * Bytes the tag-24 CBOR-in-CBOR wrapper {@code #6.24(bstr .cbor tx)} adds to a tx of {@code
    * innerLen} bytes — computed independently of the production code: tag {@code 0xd818} (2 bytes)
-   * plus the byte-string length header (1/2/3/5 bytes for innerLen ≤ 23 / ≤ 0xff / ≤ 0xffff / else).
+   * plus the byte-string length header (1/2/3/5 bytes for innerLen ≤ 23 / ≤ 0xff / ≤ 0xffff /
+   * else).
    */
   private static long expectedOverhead(long innerLen) {
     long lengthHeader = innerLen <= 23 ? 1 : innerLen <= 0xFF ? 2 : innerLen <= 0xFFFF ? 3 : 5;
