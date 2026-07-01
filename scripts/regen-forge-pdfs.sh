@@ -41,8 +41,9 @@ for NET in preview preprod; do
   fi
   cp "$sM" "$M"; [ -s "$sD" ] && cp "$sD" "$D"
   # OUTCOMES=0: the on-chain fate step used Koios, which is retired; the diffusion CSV drives the plot.
+  # Generation is LOCAL and the PDFs STAY local — we never push them back to the producer (darwin-2
+  # only owns the raw CSV data; rendering + the artifacts live here on the dev box with R).
   if make forge-graph CSV="$M" OUT="$PDF" OUTCOMES=0 >/dev/null 2>&1; then
-    "${SCP[@]}" "$PDF" "${PDF%.pdf}.png" "$HOST:bean/" 2>/dev/null || true
     did="$did $NET"
   else
     echo "  ($NET regen failed)" >&2; rc=1
