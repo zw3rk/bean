@@ -228,6 +228,31 @@ public final class Mempool {
       }
       return Optional.of(w.toByteArray());
     }
+
+    /**
+     * This tx with its stored standalone CBOR normalized to the native Dijkstra 3-element shape (see
+     * {@link #standaloneCborDijkstra()}) — the same transaction (body, witnesses, auxiliary data,
+     * validity and txid unchanged), only the wire envelope re-wrapped. Returns {@code this}
+     * unchanged for a validation-only tx (no raw bytes to re-wrap). The mempool applies this at
+     * admission on a Dijkstra chain so the stored form is the era-valid one every downstream path
+     * serves. The {@code size} is updated to the re-wrapped length so the byte-budget accounting
+     * reflects what is actually stored.
+     */
+    public Tx asDijkstraShape() {
+      return standaloneCborDijkstra()
+          .map(
+              d ->
+                  new Tx(
+                      transaction,
+                      witnessSet,
+                      rawBody,
+                      rawWitnessSet,
+                      rawAuxiliaryData,
+                      d,
+                      valid,
+                      d.length))
+          .orElse(this);
+    }
   }
 
   /** The outcome of {@link #admit}. */
@@ -470,6 +495,20 @@ public final class Mempool {
           null,
           new Rejected("malformed transaction: " + e.getMessage()),
           TxObserver.Verdict.MALFORMED);
+    }
+    // bean-index #120: on a chain past the Conway→Dijkstra fork, normalize a submitted Conway
+    // 4-element tx ([body, wits, is_valid, aux] — what the vendored Conway `cardano-cli build-raw`
+    // emits) to the native Dijkstra 3-element shape ([body, wits, aux], the top-level is_valid
+    // dropped) at this single admission point, so the STORED form — and therefore every downstream
+    // path that serves it (N2N diffusion via MempoolTxProvider, the N2C tx-monitor, and the forge)
+    // — is the shape the network (and bean's own DijkstraTx.decodeTransaction, which rejects a
+    // 4-element array) accepts. The body is the first element and is left untouched, so the txid
+    // (Blake2b256(body)) and every witness (which signs the body) stay valid, and validation below
+    // — driven by the decoded body/witness/raw parts, never the standalone envelope — is unchanged.
+    // A tx already submitted in the 3-element form rebuilds byte-identically; a validation-only tx
+    // (no raw bytes) is untouched. Off (verbatim store) on a Conway/pre-fork chain — no regression.
+    if (dijkstraTip.getAsBoolean()) {
+      tx = tx.asDijkstraShape();
     }
     byte[] txId = tx.transaction().txId();
     if (acceptedIds.contains(HEX.formatHex(txId))) {
