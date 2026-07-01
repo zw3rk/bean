@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -141,7 +142,7 @@ final class Regression_peer_validator_duplicate_block_double_fold {
     two.fastForwardThrough(List.of(chain.get(0), chain.get(1), chain.get(3)));
 
     PeerHeaderValidator three = validator();
-    three.fastForwardThrough(chain); // the DISTINCT extra block at slot 8
+    three.fastForwardThrough(chain); // the DISTINCT extra block at slot 7
 
     assertFalse(
         Arrays.equals(two.epochNonce(), three.epochNonce()),
@@ -171,5 +172,16 @@ final class Regression_peer_validator_duplicate_block_double_fold {
         contiguousEta,
         v.epochNonce(),
         "after a rollback the re-applied tail folds again (guard reset to the rollback point)");
+  }
+
+  @Test
+  void lastFoldedSlotTracksTheHighestFoldedHeaderAndRewindsOnRollback() {
+    List<BlockHeader> chain = linkedChain();
+    PeerHeaderValidator v = validator();
+    assertEquals(Long.MIN_VALUE, v.lastFoldedSlot(), "a fresh validator has folded nothing");
+    v.fastForwardThrough(chain);
+    assertEquals(15L, v.lastFoldedSlot(), "the guard tracks the highest folded slot (the tip's)");
+    v.rollbackTo(chain.get(2).slot()); // roll back to slot 7
+    assertEquals(7L, v.lastFoldedSlot(), "rollback rewinds the guard to the rollback point");
   }
 }

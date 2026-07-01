@@ -118,6 +118,18 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
   private final Deque<Step> steps = new ArrayDeque<>();
 
   /**
+   * The slot of the last header folded into {@link #nonces} — the per-slot idempotency guard,
+   * mirroring {@link HeaderMonitor}. The multi-peer follow can re-deliver a header already folded
+   * (catch-up→live overlap, batch re-fetch, a roll-forward over already-seen blocks); re-folding
+   * would <b>double-count</b> its VRF contribution into the evolving/candidate nonce and corrupt
+   * the next self-evolved epoch nonce η (the live G1 keystone class — the HeaderMonitor already
+   * guards it). {@link #foldBlock} skips a header at or before this slot; {@link #rollbackTo}
+   * rewinds it to the rollback point so the re-adopted fork tail folds again.
+   * Follow-thread-confined.
+   */
+  private long lastFoldedSlot = Long.MIN_VALUE;
+
+  /**
    * The live per-epoch stake-pool distribution (the shared ledger-state tracker), preferred over
    * the static snapshot distribution past the snapshot epoch (G1b). Shared across peers'
    * validators: the leadership σ for epoch E is the set/mark snapshot frozen ~1 epoch earlier,
@@ -351,6 +363,12 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
         opcertCounters.remove(s.issuerHex());
       }
     }
+    // Rewind the idempotency cursor to the rollback point (always a folded block on the shared
+    // chain, never below the fast-forward floor): a header on the re-adopted fork at a slot > this
+    // must fold again, so the guard must not still hold the pre-rollback tip slot.
+    if (lastFoldedSlot > pointSlot) {
+      lastFoldedSlot = pointSlot;
+    }
   }
 
   /** Advance the maintained nonce across any epoch boundaries up to {@code epoch}. */
@@ -363,6 +381,16 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
 
   /** Fold one block's VRF output + lab nonce into the evolving/candidate nonce. */
   private void foldBlock(BlockHeader header) {
+    // Idempotency guard: a re-delivered header (catch-up→live overlap, batch re-fetch, roll-forward
+    // over already-seen blocks) at or before the last folded slot must NOT re-fold —
+    // double-counting
+    // its VRF contribution corrupts the next self-evolved epoch nonce η (mirrors HeaderMonitor).
+    // The
+    // block was already folded on its first delivery; verify's opcert/undo bookkeeping is a no-op
+    // for the duplicate (its recorded prev-nonce equals the unchanged current nonce).
+    if (header.slot() <= lastFoldedSlot) {
+      return;
+    }
     // The lab nonce is the header's PREV-hash (the parent's hash) cast directly to a nonce —
     // ouroboros-consensus reupdateChainDepState: praosStateLabNonce = prevHashToNonce(hvPrevHash
     // b),
@@ -379,6 +407,16 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
             header.slot(),
             epochs.firstSlotOf(currentEpoch + 1),
             randomnessStabilisationWindow);
+    lastFoldedSlot = header.slot();
+  }
+
+  /**
+   * The slot of the highest header folded into η so far ({@link Long#MIN_VALUE} before any fold) —
+   * the idempotency-guard cursor. Read by {@link MultiPeerFollower} to assert a fast-forward fold
+   * actually reached its anchor (a truncated fold = a store gap, not a valid seed).
+   */
+  long lastFoldedSlot() {
+    return lastFoldedSlot;
   }
 
   /**
