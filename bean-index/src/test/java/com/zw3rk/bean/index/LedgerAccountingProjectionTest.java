@@ -1,0 +1,197 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.index;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
+import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.ledger.conway.PoolDistribution;
+import com.zw3rk.bean.ledger.conway.PoolParameters;
+import com.zw3rk.bean.ledger.conway.Pots;
+import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.PoolDelegation;
+import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.PoolRegistration;
+import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.TxStakeCerts;
+import com.zw3rk.bean.ledger.conway.StakeSnapshot;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.WitnessSet;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.function.LongUnaryOperator;
+import org.junit.jupiter.api.Test;
+
+/**
+ * The ledger-accounting projection drives the reused {@link LedgerState} engine correctly across
+ * the fold: it applies UTxO stake, freezes σ at the epoch boundary, exposes pots/circulation, and
+ * rolls back (tick included) via the engine's native journal. σ *value* exactness is pinned by
+ * ledger-conway's {@code SyntheticSigmaExactnessTest}; here we prove the projection's driving.
+ */
+final class LedgerAccountingProjectionTest {
+
+  private static final long EPOCH = 100; // small synthetic epoch length (slots)
+  private static final long MAX_SUPPLY = 45_000_000_000_000_000L;
+  private static final LongUnaryOperator EPOCH_OF = slot -> slot / EPOCH;
+
+  private static final byte[] POOL_A = filled(28, 0xAA);
+  private static final byte[] POOL_B = filled(28, 0xBB);
+
+  private static byte[] filled(int n, int b) {
+    byte[] a = new byte[n];
+    Arrays.fill(a, (byte) b);
+    return a;
+  }
+
+  private static Credential key(int b) {
+    return Credential.keyHash(filled(28, b));
+  }
+
+  private static byte[] baseAddress(int stakeByte) {
+    byte[] a = new byte[57];
+    a[0] = 0x00;
+    Arrays.fill(a, 1, 29, (byte) 0x11);
+    Arrays.fill(a, 29, 57, (byte) stakeByte);
+    return a;
+  }
+
+  private static Transaction produce(int txByte, int stakeByte, long coin) {
+    return new Transaction(
+        filled(32, txByte),
+        List.of(),
+        List.of(new Transaction.Output(baseAddress(stakeByte), Transaction.Value.ada(coin))),
+        0L);
+  }
+
+  private static Transaction spend(int spendTxByte, int srcTxByte, int toStakeByte, long coin) {
+    return new Transaction(
+        filled(32, spendTxByte),
+        List.of(new Transaction.Input(filled(32, srcTxByte), 0)),
+        List.of(new Transaction.Output(baseAddress(toStakeByte), Transaction.Value.ada(coin))),
+        0L);
+  }
+
+  private static PoolParameters pp(int rewardAcctByte) {
+    return new PoolParameters(
+        1_000L, 340L, Ratio.of(1, 50), key(rewardAcctByte), List.of(key(0x77)));
+  }
+
+  /** A block transaction with no raw body bytes (⇒ the fold applies no stake certs from it). */
+  private static ConwayBlockBody.BlockTransaction btx(Transaction tx) {
+    return new ConwayBlockBody.BlockTransaction(
+        tx, new byte[0], new WitnessSet(List.of()), new byte[0], null, true);
+  }
+
+  private static IngestBlock block(long slot, int hashByte, long blockNo, Transaction... txs) {
+    List<ConwayBlockBody.BlockTransaction> bts =
+        Arrays.stream(txs).map(LedgerAccountingProjectionTest::btx).toList();
+    return new IngestBlock(new IndexPoint(slot, filled(32, hashByte)), blockNo, bts, 9, 0);
+  }
+
+  /**
+   * Register pools A/B + stake keys, delegate D1,D2→A and D3→B, seed rewards + pots + epoch 300.
+   */
+  private static LedgerState seededLedger() {
+    LedgerState ls = new LedgerState();
+    ls.applyStakeCerts(
+        new TxStakeCerts(
+            List.of(),
+            List.of(key(0x11), key(0x22), key(0x33)),
+            List.of(),
+            List.of(
+                new PoolRegistration(POOL_A, filled(32, 0xBA), pp(0x91)),
+                new PoolRegistration(POOL_B, filled(32, 0xBC), pp(0x92))),
+            List.of()));
+    ls.applyStakeCerts(
+        new TxStakeCerts(
+            List.of(
+                new PoolDelegation(key(0x11), POOL_A),
+                new PoolDelegation(key(0x22), POOL_A),
+                new PoolDelegation(key(0x33), POOL_B)),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of()));
+    ls.seedRewards(Map.of(key(0x11), 5L)); // D1 has a 5-lovelace reward balance
+    StakeSnapshot empty = new StakeSnapshot(Map.of(), Map.of());
+    ls.seedSnapshots(empty, empty, empty, 300L); // currentEpoch = 300
+    ls.seedPots(new Pots(1_000L, 2_000L, 0L)); // treasury, reserves, fees
+    return ls;
+  }
+
+  /** σ (absolute frozen stake) bean assigns {@code poolId} in the next-epoch mark. */
+  private static long sigmaOf(LedgerAccountingProjection p, byte[] poolId) {
+    return p.poolDistributionForEpoch(p.currentEpoch() + 1).orElseThrow().pools().stream()
+        .filter(ps -> Arrays.equals(ps.poolId(), poolId))
+        .mapToLong(PoolDistribution.PoolStake::stakeNumerator)
+        .findFirst()
+        .orElse(0L);
+  }
+
+  @Test
+  void foldsUtxoStakeAndRollsBackTheFold() {
+    LedgerAccountingProjection p =
+        new LedgerAccountingProjection(seededLedger(), EPOCH_OF, MAX_SUPPLY, 8);
+
+    IngestBlock b1 = block(30_000, 0xA1, 1, produce(0xA1, 0x11, 100L)); // D1 gets 100 (epoch 300)
+    p.apply(b1);
+    assertEquals(100L, p.utxoStakeOf(key(0x11)), "D1 UTxO stake after produce");
+
+    p.apply(block(30_001, 0xA2, 2, spend(0xC1, 0xA1, 0x55, 70L))); // D1 spends its output
+    assertEquals(0L, p.utxoStakeOf(key(0x11)), "D1 UTxO stake after spend");
+
+    // Roll back the spend: D1's stake and the tip are restored via the engine's native journal.
+    p.rollbackTo(b1.point());
+    assertEquals(100L, p.utxoStakeOf(key(0x11)), "D1 UTxO stake restored by rollback");
+    assertEquals(300L, p.currentEpoch(), "epoch unchanged");
+    assertEquals(b1.point(), p.tip().orElseThrow(), "tip restored to b1");
+  }
+
+  @Test
+  void crossingAnEpochBoundaryTicksAndFreezesSigma() {
+    LedgerAccountingProjection p =
+        new LedgerAccountingProjection(seededLedger(), EPOCH_OF, MAX_SUPPLY, 8);
+
+    // Epoch 300: produce D1=100, D2=200 (→ pool A), D3=50 (→ pool B).
+    p.apply(
+        block(
+            30_000,
+            0xA1,
+            1,
+            produce(0xA1, 0x11, 100L),
+            produce(0xA2, 0x22, 200L),
+            produce(0xA3, 0x33, 50L)));
+    assertEquals(300L, p.currentEpoch());
+
+    // A block in epoch 301 crosses the boundary → tickEpoch freezes the live σ.
+    p.apply(block(30_100, 0xB1, 2));
+    assertEquals(301L, p.currentEpoch(), "epoch advanced by the boundary tick");
+
+    // A = D1(100 + reward 5) + D2(200) = 305; B = D3(50) = 50.
+    assertEquals(305L, sigmaOf(p, POOL_A), "pool A σ = Σ delegators (utxo + reward)");
+    assertEquals(50L, sigmaOf(p, POOL_B), "pool B σ");
+
+    // Network state (pots) is available from the seed for the network-state route.
+    assertTrue(p.pots().isPresent(), "pots seeded");
+    assertEquals(2_000L, p.pots().orElseThrow().reserves());
+    assertEquals(
+        MAX_SUPPLY - 2_000L, p.circulation().orElseThrow(), "circulation = maxSupply − reserves");
+    assertEquals(5L, p.rewardBalanceOf(key(0x11)), "seeded reward balance");
+  }
+}
