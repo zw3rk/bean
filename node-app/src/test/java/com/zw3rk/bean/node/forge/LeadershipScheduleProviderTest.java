@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.consensus.BlockForge;
 import com.zw3rk.bean.crypto.sodium.SodiumVrf;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.node.EpochSchedule;
@@ -248,5 +249,55 @@ final class LeadershipScheduleProviderTest {
     assertTrue(p.etaReady(3, 199), "…at every slot of it");
     assertFalse(
         p.etaReady(4, 150), "a far future epoch is not frozen (and η is unavailable anyway)");
+  }
+
+  // --- certFor: the forge-path cert lookup (schedule reuse + the VRF-key guard) ---
+
+  @Test
+  void certForFallsBackUntilAScheduleIsInstalledThenServesTheProvedCert() {
+    Map<Long, byte[]> etaByEpoch = new HashMap<>();
+    etaByEpoch.put(3L, eta(1));
+    Map<Long, Ratio> s0 = new HashMap<>();
+    s0.put(3L, Ratio.of(1, 1));
+    byte[] key = SodiumVrf.keypairFromSeed(seed(10)).secretKey();
+    LeadershipScheduleProvider p =
+        new LeadershipScheduleProvider(
+            EPOCHS, F, STABILITY_WINDOW, fromMap(etaByEpoch), List.of(key), List.of(fromMap(s0)));
+    long slot = 160; // epoch 3
+    // No schedule installed yet ⇒ certFor is a deterministic MISS (recompute) and — unlike
+    // leadersAt
+    // — never kicks a build (it is on the forge's critical path).
+    assertTrue(
+        p.certFor(0, slot, eta(1), key).isEmpty(),
+        "no schedule ⇒ certFor misses so the forge recomputes (no build kicked)");
+    p.install(3, p.buildFor(3, slot).orElseThrow());
+    Optional<BlockForge.VrfCert> cached = p.certFor(0, slot, eta(1), key);
+    assertTrue(cached.isPresent(), "once installed, certFor serves the schedule's proved cert");
+    BlockForge.VrfCert fresh = BlockForge.evaluateVrf(slot, eta(1), key);
+    assertArrayEquals(fresh.output(), cached.get().output(), "…byte-identical to a fresh prove");
+    assertArrayEquals(fresh.proof(), cached.get().proof(), "…proof too");
+  }
+
+  @Test
+  void certForGuardsWrongKeyOutOfRangeIndexAndStaleEta() {
+    Map<Long, byte[]> etaByEpoch = new HashMap<>();
+    etaByEpoch.put(3L, eta(1));
+    Map<Long, Ratio> s0 = new HashMap<>();
+    s0.put(3L, Ratio.of(1, 1));
+    byte[] key = SodiumVrf.keypairFromSeed(seed(10)).secretKey();
+    byte[] wrongKey = SodiumVrf.keypairFromSeed(seed(20)).secretKey();
+    LeadershipScheduleProvider p =
+        new LeadershipScheduleProvider(
+            EPOCHS, F, STABILITY_WINDOW, fromMap(etaByEpoch), List.of(key), List.of(fromMap(s0)));
+    p.install(3, p.buildFor(3, 160).orElseThrow());
+    assertTrue(p.certFor(0, 160, eta(1), key).isPresent(), "the right key + η + index hits");
+    assertTrue(
+        p.certFor(0, 160, eta(1), wrongKey).isEmpty(),
+        "a mismatched VRF key ⇒ miss (defends the pool index↔key alignment)");
+    assertTrue(
+        p.certFor(5, 160, eta(1), key).isEmpty(), "an out-of-range pool index ⇒ empty (recompute)");
+    assertTrue(
+        p.certFor(0, 160, eta(2), key).isEmpty(),
+        "a stale η ⇒ empty (the delegated schedule guard)");
   }
 }

@@ -16,9 +16,11 @@
  */
 package com.zw3rk.bean.node.forge;
 
+import com.zw3rk.bean.consensus.BlockForge;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.node.EpochSchedule;
 import com.zw3rk.bean.node.LeadershipScheduleEmitter;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -124,6 +126,39 @@ public final class LeadershipScheduleProvider {
     }
     requestBuildAsync(epoch, slot);
     return Optional.empty();
+  }
+
+  /**
+   * The precomputed leader {@link BlockForge.VrfCert} for pool {@code poolIndex} at {@code slot} —
+   * the cert the schedule already proved when it decided this slot's leadership — for the forge to
+   * reuse instead of re-proving the identical VRF on the announce path. Returns it <b>only</b> when
+   * it is byte-identical to a fresh {@code evaluateVrf(slot, epochNonce, vrfSecretKey)}: the pool's
+   * key must match the schedule's key for that index (the VRF-key guard, defending the pool
+   * index↔key alignment), a schedule for the slot's epoch must be installed, and its η + slot
+   * guards must pass ({@link LeadershipSchedule#certFor}). Any miss ⇒ {@link Optional#empty()} so
+   * the forge recomputes — byte-identical, never wrong.
+   *
+   * <p>Unlike {@link #leadersAt}, this NEVER kicks a build: it is called on the forge's critical
+   * path, so a miss must be a cheap "recompute" and never touch the σ/η build machinery. Bound to a
+   * pool index, it is installed as that pool's {@link
+   * com.zw3rk.bean.consensus.ForgeLoop.LeaderVrfCache}.
+   */
+  public Optional<BlockForge.VrfCert> certFor(
+      int poolIndex, long slot, byte[] epochNonce, byte[] vrfSecretKey) {
+    if (poolIndex < 0 || poolIndex >= vrfSecretKeys.size()) {
+      return Optional.empty();
+    }
+    // VRF-key guard: only ever hand back a cert proved with THIS pool's key. The schedule is
+    // index-aligned with vrfSecretKeys, so this also asserts the forge's pool index maps to the key
+    // the cert was proved under (a constant-time compare over our own key material).
+    if (!MessageDigest.isEqual(vrfSecretKeys.get(poolIndex), vrfSecretKey)) {
+      return Optional.empty();
+    }
+    LeadershipSchedule s = schedules.get(epochs.epochOf(slot));
+    if (s == null) {
+      return Optional.empty(); // no schedule for this epoch yet ⇒ forge recomputes (fall back)
+    }
+    return s.certFor(poolIndex, slot, epochNonce);
   }
 
   // --- build machinery ---

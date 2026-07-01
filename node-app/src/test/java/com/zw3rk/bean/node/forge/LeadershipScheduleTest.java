@@ -27,6 +27,7 @@ import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.node.forge.LeadershipSchedule.PoolLeadershipInputs;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -160,5 +161,75 @@ final class LeadershipScheduleTest {
     assertEquals(0, schedule.leadersAt(200).length, "no leaders recorded outside the range");
     assertEquals(1, schedule.epoch());
     assertEquals(1, schedule.poolCount());
+  }
+
+  // --- certFor: the cert reuse the forge relies on (the sweep already proved it) ---
+
+  @Test
+  void certForServesTheProvedCertForALedSlotByteIdenticalToAFreshProve() {
+    // The whole point of the optimization: the cert the sweep proved to decide leadership is
+    // exactly
+    // what the forge needs, so certFor must return a cert byte-identical to a fresh evaluateVrf.
+    byte[] eta = nonce(9);
+    byte[] key = SodiumVrf.keypairFromSeed(seed(1)).secretKey();
+    LeadershipSchedule schedule =
+        LeadershipSchedule.compute(
+            0, 0, 50, eta, Ratio.ONE, List.of(new PoolLeadershipInputs(key, Ratio.of(1, 1))));
+    for (long slot = 0; slot < 50; slot++) {
+      Optional<BlockForge.VrfCert> cached = schedule.certFor(0, slot, eta);
+      assertTrue(cached.isPresent(), "a led slot (f=1) has a cached cert at slot " + slot);
+      BlockForge.VrfCert fresh = BlockForge.evaluateVrf(slot, eta, key);
+      assertArrayEquals(fresh.output(), cached.get().output(), "cached output == a fresh prove");
+      assertArrayEquals(fresh.proof(), cached.get().proof(), "cached proof == a fresh prove");
+    }
+  }
+
+  @Test
+  void certForRejectsAStaleEpochNonceSoTheForgeRecomputes() {
+    // η guard: a cert proved under one η is WRONG for another. If η ever rolled between build and
+    // forge (it shouldn't — η is frozen for the epoch), certFor must miss so the forge recomputes.
+    byte[] eta = nonce(9);
+    byte[] staleEta = nonce(11);
+    byte[] key = SodiumVrf.keypairFromSeed(seed(1)).secretKey();
+    LeadershipSchedule schedule =
+        LeadershipSchedule.compute(
+            0, 0, 50, eta, Ratio.ONE, List.of(new PoolLeadershipInputs(key, Ratio.of(1, 1))));
+    assertTrue(schedule.certFor(0, 10, eta).isPresent(), "the built η hits");
+    assertTrue(
+        schedule.certFor(0, 10, staleEta).isEmpty(),
+        "a different η ⇒ miss ⇒ the forge recomputes (never a stale cert)");
+  }
+
+  @Test
+  void certForIsEmptyForNonLedUncoveredAndZeroStakePools() {
+    byte[] eta = nonce(3);
+    byte[] k0 = SodiumVrf.keypairFromSeed(seed(10)).secretKey(); // sparse leader
+    byte[] k1 = SodiumVrf.keypairFromSeed(seed(40)).secretKey(); // σ=0 ⇒ leads nothing
+    LeadershipSchedule schedule =
+        LeadershipSchedule.compute(
+            7,
+            700,
+            1300,
+            eta,
+            F,
+            List.of(
+                new PoolLeadershipInputs(k0, Ratio.of(1, 3)),
+                new PoolLeadershipInputs(k1, Ratio.ZERO)));
+    long led = -1;
+    long nonLed = -1;
+    for (long slot = 700; slot < 1300 && (led < 0 || nonLed < 0); slot++) {
+      boolean leads0 = BlockForge.leadsSlot(slot, eta, k0, Ratio.of(1, 3), F);
+      if (leads0 && led < 0) {
+        led = slot;
+      } else if (!leads0 && nonLed < 0) {
+        nonLed = slot;
+      }
+    }
+    assertTrue(led >= 0 && nonLed >= 0, "the sweep must contain both a led and a non-led slot");
+    assertTrue(schedule.certFor(0, led, eta).isPresent(), "pool 0's led slot has a cached cert");
+    assertTrue(schedule.certFor(0, nonLed, eta).isEmpty(), "a non-led slot ⇒ empty (recompute)");
+    assertTrue(schedule.certFor(1, led, eta).isEmpty(), "the σ=0 pool never has a cached cert");
+    assertTrue(schedule.certFor(0, 699, eta).isEmpty(), "a slot before the epoch ⇒ empty");
+    assertTrue(schedule.certFor(0, 1300, eta).isEmpty(), "a slot after the epoch ⇒ empty");
   }
 }
