@@ -1061,6 +1061,16 @@ public final class LedgerState {
     return blocksThisEpoch.getOrDefault(poolIdHex, 0L);
   }
 
+  /**
+   * An immutable copy of the per-pool block counts for the in-progress epoch ({@code nesBcur}) —
+   * pool-id hex → blocks produced. Read for the epoch-history retention snapshot at the boundary
+   * (before {@link #tickEpoch} rotates {@code nesBcur → nesBprev}). A copy, so a caller may retain
+   * it safely across subsequent mutations.
+   */
+  public Map<String, Long> blocksThisEpoch() {
+    return Map.copyOf(blocksThisEpoch);
+  }
+
   /** Blocks pool {@code poolIdHex} made in the previous epoch (the reward calc input). */
   public long blocksPrevEpochOf(String poolIdHex) {
     return blocksPrevEpoch.getOrDefault(poolIdHex, 0L);

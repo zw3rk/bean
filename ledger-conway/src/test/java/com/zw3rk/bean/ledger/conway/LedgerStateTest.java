@@ -130,12 +130,7 @@ final class LedgerStateTest {
     LedgerState s = new LedgerState();
     s.applyStakeCerts(
         new TxStakeCerts(
-            List.of(),
-            List.of(staker),
-            List.of(),
-            List.of(),
-            List.of(),
-            Map.of(staker, paid)));
+            List.of(), List.of(staker), List.of(), List.of(), List.of(), Map.of(staker, paid)));
     assertEquals(Optional.of(paid), s.stakeDepositOf(staker), "explicit deposit retained");
 
     s.applyStakeCerts(
@@ -157,8 +152,10 @@ final class LedgerStateTest {
 
   @Test
   void seededBootstrapDepositServedForPreSnapshotCredential() {
-    // A credential registered BEFORE the snapshot point: bean never folded its reg cert, so the only
-    // record of its actual deposit is the snapshot's DState. Seed it as a bootstrap deposit and serve
+    // A credential registered BEFORE the snapshot point: bean never folded its reg cert, so the
+    // only
+    // record of its actual deposit is the snapshot's DState. Seed it as a bootstrap deposit and
+    // serve
     // it byte-exact — NOT the current keyDeposit pparam (which is stale after a governance change).
     Credential staker = key(0x44);
     long bootstrapDeposit = 1_700_000L; // a historical deposit, != the current keyDeposit
@@ -188,13 +185,16 @@ final class LedgerStateTest {
             List.of(),
             Map.of(staker, 2_000_000L)));
     assertEquals(
-        Optional.of(2_000_000L), s.stakeDepositOf(staker), "the folded deposit overrides bootstrap");
+        Optional.of(2_000_000L),
+        s.stakeDepositOf(staker),
+        "the folded deposit overrides bootstrap");
   }
 
   @Test
   void deregistrationDropsBootstrapDeposit() {
     // A pre-snapshot credential de-registers post-snapshot: its bootstrap deposit was refunded, so
-    // it is no longer owed — stakeDepositOf must report none (the cred is also no longer registered).
+    // it is no longer owed — stakeDepositOf must report none (the cred is also no longer
+    // registered).
     Credential staker = key(0x66);
     LedgerState s = new LedgerState();
     s.seedStakeDeposits(Map.of(staker, 1_500_000L));
@@ -237,17 +237,13 @@ final class LedgerStateTest {
     s.beginBlock(pt(100));
     s.applyStakeCerts(
         new TxStakeCerts(
-            List.of(),
-            List.of(staker),
-            List.of(),
-            List.of(),
-            List.of(),
-            Map.of(staker, paid)));
+            List.of(), List.of(staker), List.of(), List.of(), List.of(), Map.of(staker, paid)));
     s.commitBlock();
     assertEquals(Optional.of(paid), s.stakeDepositOf(staker));
 
     s.rollbackTo(pt(0)); // undo the registration block
-    assertEquals(Optional.empty(), s.stakeDepositOf(staker), "rollback clears the recorded deposit");
+    assertEquals(
+        Optional.empty(), s.stakeDepositOf(staker), "rollback clears the recorded deposit");
   }
 
   @Test
@@ -787,6 +783,34 @@ final class LedgerStateTest {
     s.rollbackTo(pt(0)); // undo the tick + the reap
     assertTrue(s.isPoolRegistered(hex(poolA)), "rollback restores the reaped pool");
     assertEquals(300L, s.currentEpoch());
+  }
+
+  @Test
+  void blocksThisEpochReturnsAnImmutableCopyOfTheCurrentEpochCounts() {
+    // Positive: the whole nesBcur map is exposed for the epoch-history retention snapshot.
+    LedgerState s = new LedgerState();
+    s.recordBlock(hex(filled(28, 0xAA)));
+    s.recordBlock(hex(filled(28, 0xAA)));
+    s.recordBlock(hex(filled(28, 0xBB)));
+    Map<String, Long> snap = s.blocksThisEpoch();
+    assertEquals(2L, snap.get(hex(filled(28, 0xAA))));
+    assertEquals(1L, snap.get(hex(filled(28, 0xBB))));
+    assertEquals(2, snap.size());
+
+    // The returned map is an immutable copy: mutation is rejected, and further recordBlock calls do
+    // not mutate the already-returned snapshot (so a caller may retain it across the boundary
+    // tick).
+    assertThrows(UnsupportedOperationException.class, () -> snap.put("x", 1L));
+    s.recordBlock(hex(filled(28, 0xAA)));
+    assertEquals(2L, snap.get(hex(filled(28, 0xAA))), "prior snapshot unaffected by later blocks");
+    assertEquals(
+        3L, s.blocksThisEpoch().get(hex(filled(28, 0xAA))), "fresh read sees the new block");
+  }
+
+  @Test
+  void blocksThisEpochIsEmptyBeforeAnyBlock() {
+    // Negative/edge: no blocks recorded ⇒ empty map (not null).
+    assertTrue(new LedgerState().blocksThisEpoch().isEmpty());
   }
 
   @Test
