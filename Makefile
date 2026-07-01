@@ -418,6 +418,12 @@ bean-index-query-profile-graph: ## Plot bean-index query profile TSVs (ggplot2 v
 forge-graph-watch: ## 🔁 Auto-regenerate the forge PDF after every producer forge (pull+Koios+plot); Ctrl-C to stop
 	@bash scripts/forge-graph-watch.sh $(if $(strip $(OUT)),$(strip $(OUT)),)
 
+forge-graphs: ## 📊 Fetch producer CSVs + regenerate BOTH forge PDFs (preview+preprod) now; one-shot, always renders
+	@FORCE=1 bash scripts/regen-forge-pdfs.sh
+
+forge-pdf-timer: ## ⏱  Install/refresh the launchd timer that keeps both forge PDFs current per forge (ARGS=--uninstall to remove)
+	@bash scripts/install-forge-pdf-timer.sh $(if $(strip $(ARGS)),$(strip $(ARGS)),)
+
 ed25519-batch-lib: ## 🦀 Build the in-repo ed25519-dalek batch cdylib (settled-history replay witness fast path, #21)
 	@printf "$(C_B)🦀 building libed25519batch (ed25519-dalek verify_batch)…$(C_RST)\n"
 	cd crypto-ffi-sodium/native/ed25519-batch && nix shell nixpkgs#cargo nixpkgs#rustc -c cargo build --release
