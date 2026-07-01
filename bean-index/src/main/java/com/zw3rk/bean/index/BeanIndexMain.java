@@ -38,6 +38,7 @@ import com.zw3rk.bean.index.dex.DexRegistry;
 import com.zw3rk.bean.index.dex.DexTradeTracker;
 import com.zw3rk.bean.index.dex.DexTransactionContextTradeDecoder;
 import com.zw3rk.bean.index.dex.DexTransactionContextTradeDecoders;
+import com.zw3rk.bean.index.http.CardanoscanHttpServer;
 import com.zw3rk.bean.index.http.DexApi;
 import com.zw3rk.bean.index.http.KupoHttpServer;
 import com.zw3rk.bean.index.http.OgmiosServer;
@@ -153,6 +154,7 @@ public final class BeanIndexMain {
                   port(opts, "--ogmios-ws-port", 1338),
                   port(opts, "--utxorpc-port", 50051),
                   port(opts, "--rich-port", 1443),
+                  port(opts, "--cardanoscan-port", 1444),
                   opts.getOrDefault("--bind-host", ""),
                   opts.containsKey("--legacy-http")),
               projections.handleIndex(),
@@ -593,10 +595,10 @@ public final class BeanIndexMain {
                   archiveState
                       .executor()
                       .execute(
-                      () ->
-                          runAnchorArchive(
-                              () -> archiveState.job().reconcile(records, now),
-                              "anchor archive reconcile failed (will retry)"));
+                          () ->
+                              runAnchorArchive(
+                                  () -> archiveState.job().reconcile(records, now),
+                                  "anchor archive reconcile failed (will retry)"));
                 }
               }
             }
@@ -704,9 +706,7 @@ public final class BeanIndexMain {
   }
 
   static Thread startInitialAnchorReconcile(
-      AnchorArchiveJob archiveJob,
-      List<MetadataArchive.AnchorRecord> records,
-      long nowEpochSec) {
+      AnchorArchiveJob archiveJob, List<MetadataArchive.AnchorRecord> records, long nowEpochSec) {
     return Thread.ofVirtual()
         .name("anchor-initial-reconcile")
         .start(
@@ -770,11 +770,13 @@ public final class BeanIndexMain {
       OgmiosWebSocketServer ogmiosWs,
       UtxoRpcServer utxorpc,
       RichHttpServer rich,
+      CardanoscanHttpServer cardanoscan,
       int kupoPort,
       int ogmiosPort,
       int ogmiosWsPort,
       int utxorpcPort,
       int richPort,
+      int cardanoscanPort,
       String bindHost)
       implements AutoCloseable {
 
@@ -820,10 +822,13 @@ public final class BeanIndexMain {
         LedgerProjection ledgerProjection,
         DexApi dexApi)
         throws IOException {
-      return start(index, blockStore, submitter, ports, handleIndex, ledgerProjection, dexApi, 1, null);
+      return start(
+          index, blockStore, submitter, ports, handleIndex, ledgerProjection, dexApi, 1, null);
     }
 
-    /** As above, with the network nibble + epoch→first-slot map for the epoch-scoped Rich routes. */
+    /**
+     * As above, with the network nibble + epoch→first-slot map for the epoch-scoped Rich routes.
+     */
     public static Servers start(
         QueryIndex index,
         BlockStore blockStore,
@@ -843,17 +848,25 @@ public final class BeanIndexMain {
       RichHttpServer rich =
           new RichHttpServer(
               index, handleIndex, dexApi, ledgerProjection, networkId, epochToFirstSlot);
+      // The cardanoscan.io-compatible surface (kalxas.com / kalxas.rest) — shares the same index /
+      // block store / ledger projection; emits cardanoscan's JSON shapes (block + transaction so
+      // far).
+      CardanoscanHttpServer cardanoscan =
+          new CardanoscanHttpServer(
+              index, blockStore, ledgerProjection, handleIndex, networkId, epochToFirstSlot);
       return new Servers(
           kupo,
           ogmios,
           ogmiosWs,
           utxorpc,
           rich,
+          cardanoscan,
           kupo.start(ports.kupo(), ports.bindHostOrNull(), ports.legacyHttp()),
           ogmios.start(ports.ogmios(), ports.bindHostOrNull(), ports.legacyHttp()),
           ogmiosWs.start(ports.ogmiosWs(), ports.bindHostOrDefault()),
           utxorpc.start(ports.utxorpc(), ports.bindHostOrNull(), ports.legacyHttp()),
           rich.start(ports.rich(), ports.bindHostOrNull(), ports.legacyHttp()),
+          cardanoscan.start(ports.cardanoscan(), ports.bindHostOrNull(), ports.legacyHttp()),
           ports.bindHostOrDefault());
     }
 
@@ -877,7 +890,11 @@ public final class BeanIndexMain {
           + ", rich entity API http://"
           + bindHost
           + ":"
-          + richPort;
+          + richPort
+          + ", cardanoscan-compat API http://"
+          + bindHost
+          + ":"
+          + cardanoscanPort;
     }
 
     @Override
@@ -887,22 +904,42 @@ public final class BeanIndexMain {
       ogmiosWs.close();
       utxorpc.close();
       rich.close();
+      cardanoscan.close();
     }
   }
 
   /**
    * The five surface ports (0 = ephemeral), the bind host, and the transport selector. {@code
-   * legacyHttp} (set by {@code --legacy-http}) serves the migrated surfaces on the legacy JDK server
-   * instead of the default Helidon transport (Step 3, lode/plan/bean-index-100k-scaling.md).
+   * legacyHttp} (set by {@code --legacy-http}) serves the migrated surfaces on the legacy JDK
+   * server instead of the default Helidon transport (Step 3, lode/plan/bean-index-100k-scaling.md).
    */
   public record Ports(
-      int kupo, int ogmios, int ogmiosWs, int utxorpc, int rich, String bindHost, boolean legacyHttp) {
-    public Ports(int kupo, int ogmios, int ogmiosWs, int utxorpc, int rich, String bindHost) {
-      this(kupo, ogmios, ogmiosWs, utxorpc, rich, bindHost, false);
+      int kupo,
+      int ogmios,
+      int ogmiosWs,
+      int utxorpc,
+      int rich,
+      int cardanoscan,
+      String bindHost,
+      boolean legacyHttp) {
+    public Ports(
+        int kupo,
+        int ogmios,
+        int ogmiosWs,
+        int utxorpc,
+        int rich,
+        int cardanoscan,
+        String bindHost) {
+      this(kupo, ogmios, ogmiosWs, utxorpc, rich, cardanoscan, bindHost, false);
     }
 
+    public Ports(int kupo, int ogmios, int ogmiosWs, int utxorpc, int rich, int cardanoscan) {
+      this(kupo, ogmios, ogmiosWs, utxorpc, rich, cardanoscan, "");
+    }
+
+    /** Convenience: no explicit cardanoscan port (ephemeral / disabled at 0). */
     public Ports(int kupo, int ogmios, int ogmiosWs, int utxorpc, int rich) {
-      this(kupo, ogmios, ogmiosWs, utxorpc, rich, "");
+      this(kupo, ogmios, ogmiosWs, utxorpc, rich, 0);
     }
 
     String bindHostOrNull() {

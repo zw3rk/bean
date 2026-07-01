@@ -1,0 +1,343 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.index.http;
+
+import com.zw3rk.bean.index.BlockStore;
+import com.zw3rk.bean.index.HandleIndex;
+import com.zw3rk.bean.index.LedgerProjection;
+import com.zw3rk.bean.index.OutputRef;
+import com.zw3rk.bean.index.QueryIndex;
+import com.zw3rk.bean.index.TxRecord;
+import com.zw3rk.bean.index.http.scan.ScanBlockApi;
+import com.zw3rk.bean.index.http.scan.ScanStubs;
+import com.zw3rk.bean.index.http.scan.ScanTxApi;
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.OptionalLong;
+import java.util.function.LongUnaryOperator;
+import java.util.function.Supplier;
+
+/**
+ * The cardanoscan.io-compatible HTTP surface — mirrors cardanoscan's routes over the bean-index
+ * substrate so kalxas.com (web paths) and kalxas.rest (the {@code /api/v1} REST API,
+ * reverse-proxied) can serve the same block/transaction/… shapes. A separate server from {@link
+ * RichHttpServer} (whose bean-native field names have their own consumers): it shares the same
+ * {@link QueryIndex} / {@link BlockStore} / {@link LedgerProjection} instances and emits
+ * cardanoscan's exact JSON field names, delegating the reshaping to the {@code scan} package.
+ * Fields the indexer does not derive are emitted as {@code null} per {@link ScanStubs} (the "full
+ * shape, stubbed" contract).
+ *
+ * <p>Every route runs the same transport-neutral {@link HttpRoute} on {@link QueryHttpTransport}
+ * (Helidon by default, the JDK server under {@code --legacy-http}), so it is cross-checked
+ * byte-for-byte on both. Reads run under {@link QueryIndex#read} (a shared read lock, concurrent
+ * with other reads).
+ *
+ * <p>This is Phase 1: block + transaction detail (web {@code /block/{hashOrHeight}}, {@code
+ * /transaction/{hash}}; REST {@code /api/v1/block}, {@code /api/v1/block/latest}, {@code
+ * /api/v1/transaction}). Address / asset / pool / governance land in later phases.
+ */
+public final class CardanoscanHttpServer implements AutoCloseable {
+
+  private static final HexFormat HEX = HexFormat.of();
+
+  private final QueryIndex index;
+  private final BlockStore blockStore; // nullable — block/tx-detail routes 503 when absent
+  private final LedgerProjection ledger; // nullable — Tier-2 pool/gov (later phases)
+  private final HandleIndex handleIndex; // nullable — historical $handle (later phases)
+  private final int networkId;
+  private final LongUnaryOperator epochToFirstSlot; // nullable — epoch derivation from slot
+  private QueryHttpTransport transport;
+
+  public CardanoscanHttpServer(QueryIndex index, BlockStore blockStore) {
+    this(index, blockStore, null, null, 1, null);
+  }
+
+  public CardanoscanHttpServer(
+      QueryIndex index,
+      BlockStore blockStore,
+      LedgerProjection ledger,
+      HandleIndex handleIndex,
+      int networkId,
+      LongUnaryOperator epochToFirstSlot) {
+    this.index = Objects.requireNonNull(index, "index");
+    this.blockStore = blockStore;
+    this.ledger = ledger;
+    this.handleIndex = handleIndex;
+    this.networkId = networkId & 0x0F;
+    this.epochToFirstSlot = epochToFirstSlot;
+  }
+
+  /** Start on {@code port} (0 = ephemeral) on the default (Helidon) transport; returns the port. */
+  public int start(int port) {
+    return start(port, null, false);
+  }
+
+  /** Start on {@code bindHost}:{@code port}; {@code legacy} selects the JDK fallback transport. */
+  public int start(int port, String bindHost, boolean legacy) {
+    transport = QueryHttpTransport.create(legacy);
+    return transport.start(port, bindHost, this::handle, CardanoscanHttpServer::error);
+  }
+
+  @Override
+  public void close() {
+    if (transport != null) {
+      transport.close();
+      transport = null;
+    }
+  }
+
+  private HttpReply handle(HttpReq req) {
+    if (!"GET".equals(req.method())) {
+      return HttpReply.json(405, err("method not allowed"));
+    }
+    return route(req, req.path());
+  }
+
+  /**
+   * Uncaught route exception → 400 for bad input, 503 when a needed store is not wired, else 500
+   * (mirrors the Rich server contract).
+   */
+  private static HttpReply error(Throwable t) {
+    if (t instanceof BlockStoreUnavailable) {
+      return HttpReply.json(503, err("block store is not available on this index"));
+    }
+    int status = t instanceof IllegalArgumentException ? 400 : 500;
+    return HttpReply.json(status, err(String.valueOf(t.getMessage())));
+  }
+
+  private HttpReply route(HttpReq req, String path) {
+    // Introspection: liveness + the honest registry of null-stubbed cardanoscan fields.
+    if (path.equals("/api/v1/health")) {
+      return HttpReply.json(200, Json.obj().str("status", "ok").build());
+    }
+    if (path.equals("/api/v1/_meta/stubs")) {
+      return HttpReply.json(200, ScanStubs.notesJson());
+    }
+    // Block — REST (query selectors) + web path (hash or height).
+    if (path.equals("/api/v1/block/latest")) {
+      return block(readIndex(this::latestBlockJson));
+    }
+    if (path.equals("/api/v1/block")) {
+      return blockByQuery(req);
+    }
+    if (path.startsWith("/block/")) {
+      return blockBySegment(segment(path, "/block/"));
+    }
+    // Transaction — REST (?hash=) + web path.
+    if (path.equals("/api/v1/transaction")) {
+      byte[] txId = HEX.parseHex(required(req, "hash"));
+      return respondOrNotFound(readIndex(() -> transactionJson(txId)), "transaction");
+    }
+    if (path.startsWith("/transaction/")) {
+      byte[] txId = HEX.parseHex(segment(path, "/transaction/"));
+      return respondOrNotFound(readIndex(() -> transactionJson(txId)), "transaction");
+    }
+    return HttpReply.json(404, err("not found"));
+  }
+
+  // ---- Block ---------------------------------------------------------------------------------
+
+  /**
+   * Route {@code /api/v1/block?blockHash=|blockHeight=} (the cardanoscan block selectors we serve).
+   */
+  private HttpReply blockByQuery(HttpReq req) {
+    Optional<String> hash = req.q("blockHash").filter(s -> !s.isEmpty());
+    Optional<String> height = req.q("blockHeight").filter(s -> !s.isEmpty());
+    if (hash.isPresent()) {
+      byte[] h = HEX.parseHex(hash.get());
+      return block(readIndex(() -> blockJson(() -> blockStore().blockByHash(h))));
+    }
+    if (height.isPresent()) {
+      long n = Long.parseLong(height.get().trim());
+      return block(readIndex(() -> blockJson(() -> blockStore().blockByHeight(n))));
+    }
+    // absoluteSlot / epoch+slot selectors need a slot→block map bean-index does not keep.
+    throw new IllegalArgumentException(
+        "supply blockHash or blockHeight (absoluteSlot/epoch not supported)");
+  }
+
+  /**
+   * Route the web {@code /block/{hashOrHeight}} segment: 64-hex ⇒ by hash, all-digits ⇒ by height.
+   */
+  private HttpReply blockBySegment(String seg) {
+    if (seg.equals("latest")) {
+      return block(readIndex(this::latestBlockJson));
+    }
+    if (seg.matches("[0-9a-fA-F]{64}")) {
+      byte[] h = HEX.parseHex(seg);
+      return block(readIndex(() -> blockJson(() -> blockStore().blockByHash(h))));
+    }
+    if (seg.matches("\\d+")) {
+      long n = Long.parseLong(seg);
+      return block(readIndex(() -> blockJson(() -> blockStore().blockByHeight(n))));
+    }
+    throw new IllegalArgumentException("block selector must be a 64-hex hash or a numeric height");
+  }
+
+  private String latestBlockJson() {
+    return blockJson(() -> blockStore().tipBlock());
+  }
+
+  /**
+   * Decode a block from its stored bytes (supplied lazily) and reshape it. Returns {@code null}
+   * when the block is absent (⇒ 404) and a decoded-false envelope for a recognised non-Conway era.
+   */
+  private String blockJson(Supplier<Optional<byte[]>> fetch) {
+    Optional<byte[]> raw = fetch.get();
+    if (raw.isEmpty()) {
+      return null;
+    }
+    BlockView view = BlockView.decode(raw.get());
+    if (!view.isConway()) {
+      return Json.obj()
+          .bool("decoded", false)
+          .num("eraArm", view.eraIndex())
+          .str("note", "non-Conway block not decoded by the cardanoscan surface")
+          .build();
+    }
+    BlockHeader h = view.header();
+    List<Transaction> txs =
+        ConwayBlockBody.decode(view.bodySegments()).transactions().stream()
+            .map(ConwayBlockBody.BlockTransaction::tx)
+            .toList();
+    return ScanBlockApi.block(view.headerHash(), h, txs, deriveEpoch(h.slot()));
+  }
+
+  // ---- Transaction ---------------------------------------------------------------------------
+
+  /**
+   * Reshape a transaction: locate it (index), fetch + decode its block, resolve inputs from the
+   * UTxO.
+   */
+  private Optional<String> transactionJson(byte[] txId) {
+    Optional<TxRecord> located = index.tx(txId);
+    if (located.isEmpty()) {
+      return Optional.empty();
+    }
+    TxRecord loc = located.get();
+    Optional<byte[]> raw = blockStore().blockByHeight(loc.blockNo());
+    if (raw.isEmpty()) {
+      return Optional.empty();
+    }
+    BlockView view = BlockView.decode(raw.get());
+    view.requireConway();
+    List<ConwayBlockBody.BlockTransaction> txs =
+        ConwayBlockBody.decode(view.bodySegments()).transactions();
+    int idx = loc.blockIndex();
+    if (idx < 0 || idx >= txs.size()) {
+      throw new IllegalStateException(
+          "tx index " + idx + " out of range for block " + loc.blockNo());
+    }
+    ConwayBlockBody.BlockTransaction bt = txs.get(idx);
+    return Optional.of(
+        ScanTxApi.transaction(
+            bt.tx(),
+            bt.witnessSet(),
+            bt.valid(),
+            loc.point().hashHex(),
+            loc.blockNo(),
+            loc.slot(),
+            idx,
+            deriveEpoch(loc.slot()),
+            in -> index.getMatch(new OutputRef(in.txId(), in.index()))));
+  }
+
+  // ---- helpers -------------------------------------------------------------------------------
+
+  private BlockStore blockStore() {
+    if (blockStore == null) {
+      throw new BlockStoreUnavailable();
+    }
+    return blockStore;
+  }
+
+  /** Marker for "this route needs the block store, which is not wired" → mapped to 503. */
+  private static final class BlockStoreUnavailable extends RuntimeException {}
+
+  private <T> T readIndex(Supplier<T> read) {
+    return index.read(read);
+  }
+
+  /**
+   * Invert the monotonic {@code epoch→first-slot} map to the epoch containing {@code slot}; empty
+   * when the map is not wired (⇒ a null cardanoscan {@code epoch}). Exponential bound + binary
+   * search.
+   */
+  private OptionalLong deriveEpoch(long slot) {
+    if (epochToFirstSlot == null) {
+      return OptionalLong.empty();
+    }
+    try {
+      long lo = 0;
+      long hi = 1;
+      while (epochToFirstSlot.applyAsLong(hi) <= slot) {
+        hi <<= 1;
+        if (hi > (1L << 40)) {
+          break;
+        }
+      }
+      while (lo < hi) {
+        long mid = (lo + hi + 1) >>> 1;
+        if (epochToFirstSlot.applyAsLong(mid) <= slot) {
+          lo = mid;
+        } else {
+          hi = mid - 1;
+        }
+      }
+      return OptionalLong.of(lo);
+    } catch (RuntimeException e) {
+      return OptionalLong.empty();
+    }
+  }
+
+  /**
+   * Map a nullable block body to a reply: null ⇒ 404, else 200 — 503 when the block store is
+   * absent.
+   */
+  private HttpReply block(String body) {
+    return body == null ? HttpReply.json(404, err("block not found")) : HttpReply.json(200, body);
+  }
+
+  private static HttpReply respondOrNotFound(Optional<String> body, String kind) {
+    return body.isPresent()
+        ? HttpReply.json(200, body.get())
+        : HttpReply.json(404, err(kind + " not found"));
+  }
+
+  private static String required(HttpReq req, String name) {
+    return req.q(name)
+        .filter(s -> !s.isEmpty())
+        .orElseThrow(
+            () -> new IllegalArgumentException("missing required query parameter: " + name));
+  }
+
+  private static String segment(String path, String prefix) {
+    return URLDecoder.decode(path.substring(prefix.length()), StandardCharsets.UTF_8);
+  }
+
+  private static String err(String message) {
+    return Json.obj().str("error", message).build();
+  }
+}
