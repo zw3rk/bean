@@ -17,6 +17,7 @@
 package com.zw3rk.bean.index.http;
 
 import com.zw3rk.bean.index.BlockStore;
+import com.zw3rk.bean.index.GovernanceStateTracker;
 import com.zw3rk.bean.index.HandleIndex;
 import com.zw3rk.bean.index.LedgerAccountingHistory;
 import com.zw3rk.bean.index.LedgerAccountingProjection;
@@ -126,7 +127,8 @@ public final class CardanoscanHttpServer implements AutoCloseable {
         handleIndex,
         networkId,
         epochToFirstSlot,
-        optimalPoolCount);
+        optimalPoolCount,
+        null);
   }
 
   public CardanoscanHttpServer(
@@ -139,6 +141,35 @@ public final class CardanoscanHttpServer implements AutoCloseable {
       int networkId,
       LongUnaryOperator epochToFirstSlot,
       long optimalPoolCount) {
+    this(
+        index,
+        blockStore,
+        ledger,
+        accounting,
+        history,
+        handleIndex,
+        networkId,
+        epochToFirstSlot,
+        optimalPoolCount,
+        null);
+  }
+
+  /**
+   * Fullest form: also with the governance vote-delegation graph ({@code govTracker}) so a DRep's
+   * {@code votingPower} is served (weighted by the accounting stake snapshot). {@code govTracker}
+   * is nullable — absent, the DRep voting-power field stays null-stubbed.
+   */
+  public CardanoscanHttpServer(
+      QueryIndex index,
+      BlockStore blockStore,
+      LedgerProjection ledger,
+      LedgerAccountingProjection accounting,
+      LedgerAccountingHistory history,
+      HandleIndex handleIndex,
+      int networkId,
+      LongUnaryOperator epochToFirstSlot,
+      long optimalPoolCount,
+      GovernanceStateTracker govTracker) {
     this.index = Objects.requireNonNull(index, "index");
     this.blockStore = blockStore;
     this.ledger = ledger;
@@ -150,7 +181,16 @@ public final class CardanoscanHttpServer implements AutoCloseable {
     this.assetApi = new ScanAssetApi(index);
     this.poolApi = ledger == null ? null : new ScanPoolApi(ledger, accounting, optimalPoolCount);
     this.accountApi = ledger == null ? null : new ScanAccountApi(ledger, accounting, history);
-    this.govApi = ledger == null ? null : new ScanGovApi(ledger);
+    // A DRep's voting power weights each vote-delegator's stake by the ledger set-snapshot stake
+    // (the per-epoch distribution ratification uses); served only when both the graph + accounting
+    // stake source are present, else the field stays null-stubbed.
+    this.govApi =
+        ledger == null
+            ? null
+            : new ScanGovApi(
+                ledger,
+                govTracker,
+                accounting == null ? null : accounting.ledger()::setSnapshotStakeOf);
     this.networkApi = new ScanNetworkApi(accounting, null); // protocol params threaded later
     this.epochApi = new ScanEpochApi(accounting, history);
   }

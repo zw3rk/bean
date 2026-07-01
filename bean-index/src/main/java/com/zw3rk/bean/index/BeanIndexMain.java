@@ -173,7 +173,8 @@ public final class BeanIndexMain {
               EpochSlots.forNetwork(network),
               projections.accounting(),
               projections.optimalPoolCount(),
-              projections.accountingHistory());
+              projections.accountingHistory(),
+              projections.governanceTracker());
 
       Thread follow = liveFollow(opts, ingestor, tipBlocks);
       ImmutableDb dbToClose = db;
@@ -302,7 +303,10 @@ public final class BeanIndexMain {
       LedgerAccountingHistory accountingHistory,
       long optimalPoolCount,
       DexApi dexApi,
-      AnchorArchiveRuntime anchorArchive) {
+      AnchorArchiveRuntime anchorArchive,
+      // Governance vote-delegation graph backing the cardanoscan DRep voting-power field. Not
+      // persisted (re-folded from the tail on start), so it is not part of the snapshot bundle.
+      GovernanceStateTracker governanceTracker) {
     ProjectionBundleStore.Bundle snapshotBundle() {
       return new ProjectionBundleStore.Bundle(
           handleIndex.snapshot(),
@@ -356,6 +360,12 @@ public final class BeanIndexMain {
     // the post-seed tail via the same bus.
     AccountingWiring accounting = wireAccountingProjection(opts, archiveBus, network, index);
 
+    // The governance vote-delegation graph backing the cardanoscan DRep voting-power field. Neither
+    // LedgerProjection nor the accounting LedgerState tracks the stake→DRep vote edge, so this
+    // folds
+    // it off the same bus (rollback-aware). Not persisted — it re-folds the tail on start.
+    GovernanceStateTracker governanceTracker = wireGovernanceTracker(archiveBus);
+
     return new RuntimeProjections(
         handleIndex,
         dexPools,
@@ -365,7 +375,36 @@ public final class BeanIndexMain {
         accounting.history(),
         accounting.optimalPoolCount(),
         new DexApi(dexPools, dexTrades),
-        anchorArchive);
+        anchorArchive,
+        governanceTracker);
+  }
+
+  /**
+   * Build the governance vote-delegation tracker and subscribe it to the ingest bus (both the
+   * live-follow and backfill paths publish there), mirroring the ledger projection's rollback
+   * handling. A fold/rollback error disables it rather than crashing ingest (the DRep voting-power
+   * field then falls back to its null stub).
+   */
+  private static GovernanceStateTracker wireGovernanceTracker(ChainEventBus bus) {
+    GovernanceStateTracker tracker = new GovernanceStateTracker();
+    AtomicBoolean healthy = new AtomicBoolean(true);
+    bus.subscribe(
+        event -> {
+          if (!healthy.get()) {
+            return;
+          }
+          try {
+            switch (event) {
+              case ChainEvent.RollForward f -> tracker.apply(f.block());
+              case ChainEvent.RollBackward b -> tracker.rollbackTo(b.target());
+              case ChainEvent.RollBackwardToOrigin ignored -> tracker.rollbackToOrigin();
+            }
+          } catch (RuntimeException e) {
+            healthy.set(false);
+            System.err.println("[bean-index] governance vote-delegation tracker disabled: " + e);
+          }
+        });
+    return tracker;
   }
 
   /**
@@ -1177,12 +1216,14 @@ public final class BeanIndexMain {
           epochToFirstSlot,
           accounting,
           optimalPoolCount,
+          null,
           null);
     }
 
     /**
      * As above, with the per-epoch {@link LedgerAccountingHistory} retention store that backs the
-     * cardanoscan HISTORICAL pages (past-epoch aggregates + reward-account reward history).
+     * cardanoscan HISTORICAL pages (past-epoch aggregates + reward-account reward history) and the
+     * governance vote-delegation tracker that backs the DRep voting-power field.
      */
     public static Servers start(
         QueryIndex index,
@@ -1196,7 +1237,8 @@ public final class BeanIndexMain {
         java.util.function.LongUnaryOperator epochToFirstSlot,
         LedgerAccountingProjection accounting,
         long optimalPoolCount,
-        LedgerAccountingHistory accountingHistory)
+        LedgerAccountingHistory accountingHistory,
+        GovernanceStateTracker governanceTracker)
         throws IOException {
       KupoHttpServer kupo = new KupoHttpServer(index);
       OgmiosServer ogmios = new OgmiosServer(index, ledgerProjection, submitter);
@@ -1207,7 +1249,8 @@ public final class BeanIndexMain {
           new RichHttpServer(
               index, handleIndex, dexApi, ledgerProjection, networkId, epochToFirstSlot);
       // The cardanoscan.io-compatible surface (kalxas.com / kalxas.rest) — shares the same index /
-      // block store / ledger + accounting projections; emits cardanoscan's JSON shapes.
+      // block store / ledger + accounting projections; emits cardanoscan's JSON shapes. The
+      // governance tracker backs the DRep voting-power field.
       CardanoscanHttpServer cardanoscan =
           new CardanoscanHttpServer(
               index,
@@ -1218,7 +1261,8 @@ public final class BeanIndexMain {
               handleIndex,
               networkId,
               epochToFirstSlot,
-              optimalPoolCount);
+              optimalPoolCount,
+              governanceTracker);
       return new Servers(
           kupo,
           ogmios,
