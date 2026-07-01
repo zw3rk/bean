@@ -355,6 +355,17 @@ public final class FullNodeMain {
     // a
     // client can submit and have us diffuse it; full Conway phase-1 follows a loaded snapshot.
     Mempool mempool = Mempool.witnessesValid(DEFAULT_MEMPOOL_BYTES);
+    // bean-index #120: on a chain past the Conway→Dijkstra fork, normalize a submitted Conway
+    // 4-element tx to the native Dijkstra 3-element shape at admission, so N2N diffusion, the N2C
+    // tx-monitor and the forge all serve/embed the shape the network accepts. Track the live tip
+    // era exactly like the N2N diffusion era arm and the N2C served-era supplier below.
+    mempool.setDijkstraTip(
+        () ->
+            chainDb
+                .tip()
+                .flatMap(b -> BlockHeader.decode(b.header()).era())
+                .map(era -> era == Era.DIJKSTRA)
+                .orElse(false));
     // Admission policy (orthogonal to relaxed/full validation): STRICT drops invalid txs; LENIENT
     // also surfaces them to a sentry observer instead of dropping silently. Set before the follow
     // loop wires the N2C/N2N ingress; preserved across setFullValidation.
