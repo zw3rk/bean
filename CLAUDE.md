@@ -228,6 +228,18 @@ mini-protocol, an era's rules) gets ≥2 independent passes reconciled in
 `lode/research/<topic>/REVIEW.md` before coding. Code comments link to `lode/`;
 `lode/` links to source + upstream spec.
 
+## Future Work
+
+- **bean-index guarded Datalog interface**: see
+  [lode/plan/bean-index-datalog-interface-prd.md](lode/plan/bean-index-datalog-interface-prd.md).
+  This is a constrained, typed, costed rule/query layer for power users, saved
+  recipes, alerts, protocol teams, and adapter discovery; it is not a general
+  Prolog/K/q-style public end-user language.
+- **`kalxr` R interface**: see
+  [lode/plan/bean-index-r-interface-prd.md](lode/plan/bean-index-r-interface-prd.md).
+  This is a read-only R analytics client for the indexer/sentry surfaces:
+  REST-first, with optional ClickHouse/DBI and Arrow/Parquet/bulk data support.
+
 ---
 
 ## Idiomatic modern Java — functional style, study, don't transliterate
