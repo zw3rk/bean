@@ -54,6 +54,7 @@ import com.zw3rk.bean.index.ingest.N2nBlockSource;
 import com.zw3rk.bean.index.node.N2cClient;
 import com.zw3rk.bean.index.node.TxSubmitter;
 import com.zw3rk.bean.index.utxorpc.UtxoRpcServer;
+import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.io.IOException;
@@ -91,6 +92,11 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class BeanIndexMain {
 
   private BeanIndexMain() {}
+
+  /**
+   * The network max lovelace supply (Preview / Preprod / Mainnet) — the circulation denominator.
+   */
+  private static final long MAX_LOVELACE_SUPPLY = 45_000_000_000_000_000L;
 
   public static void main(String[] args) throws Exception {
     Map<String, String> opts = parse(args);
@@ -161,7 +167,9 @@ public final class BeanIndexMain {
               projections.ledgerProjection(),
               projections.dexApi(),
               "mainnet".equalsIgnoreCase(network) ? 1 : 0,
-              EpochSlots.forNetwork(network));
+              EpochSlots.forNetwork(network),
+              projections.accounting(),
+              projections.optimalPoolCount());
 
       Thread follow = liveFollow(opts, ingestor, tipBlocks);
       ImmutableDb dbToClose = db;
@@ -286,6 +294,8 @@ public final class BeanIndexMain {
       DexPoolTracker dexPools,
       DexTradeTracker dexTrades,
       LedgerProjection ledgerProjection,
+      LedgerAccountingProjection accounting,
+      long optimalPoolCount,
       DexApi dexApi,
       AnchorArchiveRuntime anchorArchive) {
     ProjectionBundleStore.Bundle snapshotBundle() {
@@ -335,13 +345,73 @@ public final class BeanIndexMain {
     AnchorArchiveRuntime anchorArchive =
         wireLedgerAndAnchorProjection(opts, archiveBus, ledgerProjection, index, network);
 
+    // The ledger-accounting projection (reward/σ/pots) backing the cardanoscan pool-stats / network
+    // /
+    // epoch routes — snapshot-seeded, then folds the post-snapshot tail via the same bus.
+    AccountingWiring accounting = wireAccountingProjection(opts, archiveBus, network);
+
     return new RuntimeProjections(
         handleIndex,
         dexPools,
         dexTrades,
         ledgerProjection,
+        accounting.projection(),
+        accounting.optimalPoolCount(),
         new DexApi(dexPools, dexTrades),
         anchorArchive);
+  }
+
+  /** The wired accounting projection + the snapshot's optimal-pool-count (k) for saturation. */
+  private record AccountingWiring(LedgerAccountingProjection projection, long optimalPoolCount) {}
+
+  /**
+   * Build the ledger-accounting projection: seed a {@link LedgerState} from the bootstrap snapshot
+   * (best-effort — unseeded ⇒ accounting-derived fields stay stubbed), wrap it, and subscribe it to
+   * the ingest bus (both the live-follow and backfill paths publish there). A fold/rollback error
+   * disables the projection rather than crashing ingest.
+   */
+  private static AccountingWiring wireAccountingProjection(
+      Map<String, String> opts, ChainEventBus bus, String network) {
+    LedgerState ls = new LedgerState();
+    long optimalPoolCount = 0;
+    String snapshotDir = opts.get("--snapshot");
+    if ("snapshot".equals(opts.get("--backend")) && snapshotDir != null) {
+      try {
+        byte[] state = Files.readAllBytes(Path.of(snapshotDir).resolve("state"));
+        LedgerAccountingSeed.seedFromSnapshotState(ls, state);
+        optimalPoolCount = LedgerAccountingSeed.optimalPoolCount(state);
+        System.out.println(
+            "[bean-index] seeded ledger-accounting state at epoch " + ls.currentEpoch());
+      } catch (IOException | RuntimeException e) {
+        System.err.println(
+            "[bean-index] ledger-accounting seed unavailable (accounting fields stubbed): " + e);
+      }
+    }
+    LedgerAccountingProjection accounting =
+        new LedgerAccountingProjection(
+            ls,
+            EpochSlots.epochOfNetwork(network),
+            MAX_LOVELACE_SUPPLY,
+            InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
+    AtomicBoolean healthy = new AtomicBoolean(true);
+    bus.subscribe(
+        event -> {
+          if (!healthy.get()) {
+            return;
+          }
+          try {
+            switch (event) {
+              case ChainEvent.RollForward f -> accounting.apply(f.block());
+              case ChainEvent.RollBackward b -> accounting.rollbackTo(b.target());
+              case ChainEvent.RollBackwardToOrigin ignored -> healthy.set(false); // below the seed
+            }
+          } catch (RuntimeException e) {
+            healthy.set(false);
+            System.err.println(
+                "[bean-index] ledger-accounting projection disabled after error: " + e);
+          }
+        });
+    return new AccountingWiring(accounting, optimalPoolCount);
   }
 
   private static void runLsmBuild(Map<String, String> opts) throws Exception {
@@ -840,6 +910,37 @@ public final class BeanIndexMain {
         int networkId,
         java.util.function.LongUnaryOperator epochToFirstSlot)
         throws IOException {
+      return start(
+          index,
+          blockStore,
+          submitter,
+          ports,
+          handleIndex,
+          ledgerProjection,
+          dexApi,
+          networkId,
+          epochToFirstSlot,
+          null,
+          0);
+    }
+
+    /**
+     * As above, with the ledger-accounting projection (reward/σ/pots) + optimal-pool-count that
+     * back the cardanoscan-compat surface's pool stats / network state / epoch routes.
+     */
+    public static Servers start(
+        QueryIndex index,
+        BlockStore blockStore,
+        TxSubmitter submitter,
+        Ports ports,
+        HandleIndex handleIndex,
+        LedgerProjection ledgerProjection,
+        DexApi dexApi,
+        int networkId,
+        java.util.function.LongUnaryOperator epochToFirstSlot,
+        LedgerAccountingProjection accounting,
+        long optimalPoolCount)
+        throws IOException {
       KupoHttpServer kupo = new KupoHttpServer(index);
       OgmiosServer ogmios = new OgmiosServer(index, ledgerProjection, submitter);
       OgmiosWebSocketServer ogmiosWs =
@@ -849,11 +950,17 @@ public final class BeanIndexMain {
           new RichHttpServer(
               index, handleIndex, dexApi, ledgerProjection, networkId, epochToFirstSlot);
       // The cardanoscan.io-compatible surface (kalxas.com / kalxas.rest) — shares the same index /
-      // block store / ledger projection; emits cardanoscan's JSON shapes (block + transaction so
-      // far).
+      // block store / ledger + accounting projections; emits cardanoscan's JSON shapes.
       CardanoscanHttpServer cardanoscan =
           new CardanoscanHttpServer(
-              index, blockStore, ledgerProjection, handleIndex, networkId, epochToFirstSlot);
+              index,
+              blockStore,
+              ledgerProjection,
+              accounting,
+              handleIndex,
+              networkId,
+              epochToFirstSlot,
+              optimalPoolCount);
       return new Servers(
           kupo,
           ogmios,
