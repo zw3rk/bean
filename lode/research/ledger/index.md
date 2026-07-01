@@ -13,5 +13,6 @@ title: "research/ledger/ index"
 - [The decentralization parameter in the epoch reward η](reward-decentralization.md)
 - [Conway epoch rewards (verified bit-exact)](rewards.md)
 - [The σ under-count that false-rejects marginal canonical blocks (#158)](sigma-undercount-158-rca.md)
+- [σ reward-half: the POOLREAP pool-deposit refund bean never credited](poolreap-deposit-refund.md)
 - [Conway ledger snapshot — format, acquisition, decode (M2)](snapshot-format.md)
 - [van Rossem cross-fork soak — RESULT (2026-06-12): PASSED](vanrossem-soak-result.md)

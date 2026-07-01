@@ -41,6 +41,7 @@ This doc is the map. Each row links to its full RCA; read those for the mechanis
 | σ-2 | stake | a whole pool **drops to σ=0** the moment it gains delegated stake | pools **delegated after the snapshot** (zero stake at snapshot, absent from `nesPd`) had no VRF key seeded into `registeredPools` → dropped from the distribution (`#35`) | seed VRF keys from the **full `psStakePools`** set, not just `nesPd` (`seedPoolVrfKeys`/`loadStakePoolVrfKeys`) | ✓ done | [poolrelays-followed-certs](../ledger/poolrelays-followed-certs.md), `BeanSigmaDriftReplayIT` |
 | σ-3 | stake | σ **over-count** for accounts that withdrew rewards | a reward **withdrawal** did not empty the withdrawn reward account in the live σ (`#160`) | apply withdrawals to σ — empty the withdrawn account (`9e0a0ec3`) | ✓ done | (#160; covered by `SyntheticSigmaExactnessTest`) |
 | σ-4 | stake (**reward half**) | **rare** σ-too-low on a *marginal* canonical block → false-reject → `#149` wedge | a **governance-action deposit return** bean never credited: when an action is removed at a boundary (expired/enacted) its `govActionDeposit` (100 k ADA on early Preview) returns to its return account's reward balance; bean tracked proposals for RATIFY but never returned the deposit, so a delegator that tabled an action and let it expire was under-counted by the deposit (`#158`). **Not** a UTxO/`IncrementalStake` drift — the intermediate guess was a confound (the off-heap over-reported a *spent* output; the UTxO-only `StakeConsistencyCheck` is blind to the reward half) | return expired deposits at the boundary in `LedgerState.tickEpoch` (`refundExpiredProposalDeposits`, after SNAP), seeded from the bootstrap gov state + folded from live proposals (`#166`) | ✓ done (regression `Regression_158_gov_deposit_refund_sigma`) | [sigma-undercount-158-rca](../ledger/sigma-undercount-158-rca.md) |
+| σ-5 | stake (**reward half**) | σ-too-low for a pool operator after a **pool retirement** | **POOLREAP deposit refund** bean never credited: a retiring pool's registration deposit returns to its reward-account credential (else treasury) at the boundary, after SNAP; `reapRetiredPools` dropped the pool but never refunded the deposit. Same reward-half class as σ-4; investigated because a task re-raised the (disproven) "boundary-delegation drop" framing — falsified again against source + a synthetic test (`mark ← incrementalStakeDistr(live)` captures every within-epoch delegation, `Snap.hs:91-93`) | refund the deposit in `reapRetiredPools` (after `freezeLiveSnapshot`), seeded from the snapshot's `poolDeposit` pparam | ✓ done (regression `Regression_poolreap_deposit_refund_sigma`) | [poolreap-deposit-refund](../ledger/poolreap-deposit-refund.md) |
 
 ## Why a sub-percent σ error mattered at all (the coupling)
 
@@ -90,6 +91,15 @@ red→green and the full `ledger-conway` suite green. With the deposit returned,
 leadership enforcement is now clean on the marginal-win case (removing the last #149 wedge
 trigger). The one residual is a deploy/soak re-fold to confirm end-to-end, and wiring the
 deposit return on *enacted* (not just expired) actions for byte-exact timing.
+
+**σ-5 (POOLREAP deposit refund)** is now fixed too — `reapRetiredPools` refunds a retiring
+pool's deposit to its reward account at the boundary (after SNAP), regression
+`Regression_poolreap_deposit_refund_sigma` red→green. The **open** reward-half residual is the
+**enacted** gov-action deposit return: bean returns a `gasDeposit` only on *expiry*
+(`refundExpiredProposalDeposits`), while cardano-ledger returns it for *enacted* actions too, at
+the enactment epoch (`Conway/Rules/Epoch.hs:318-326`). Wiring that into the σ path is gated on the
+RATIFY-enact flip (`-Dcardano.bean.ratify.enact`, default off, not yet connected to `LedgerState`)
+and is the next item; until it lands the follow-path leadership kill-switch stays.
 
 The σ-settled frontier ([leadership-settled-frontier](leadership-settled-frontier.md),
 #149) is **orthogonal**: it bounds *when* leadership may be asserted (and was where #158
