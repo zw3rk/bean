@@ -1,0 +1,4 @@
+host=idx.kalxas.com
+clickhouse_http_url=http://10.0.40.1:8123/
+commands=redacted SELECT count queries over sentry.dex_pool_state,sentry.dex_swap,sentry.cnt_asset,sentry.events; includes GROUP BY dex protocol counts
+captured_at=2026-07-01T00:00:05Z

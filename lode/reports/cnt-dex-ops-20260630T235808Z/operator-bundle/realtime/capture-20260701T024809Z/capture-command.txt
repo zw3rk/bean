@@ -1,0 +1,1 @@
+timeout 1800 curl -Ns --max-time 1800 'https://sentry-api.kalxas.com/v1/stream?network=mainnet'

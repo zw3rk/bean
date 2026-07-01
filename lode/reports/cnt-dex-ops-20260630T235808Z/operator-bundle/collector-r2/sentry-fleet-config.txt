@@ -1,0 +1,67 @@
+# bean-sentry edge agent on fly.io. Follows networks OUTBOUND (blocks) and — when inbound ports +
+# advertise IPs are set — ACCEPTS INBOUND so peers dial us and push their mempool (tx-submission is
+# directional: the dialer pushes, the acceptor receives, so the mempool needs inbound). See
+# cloud/sentry-fly/README.md + lode/plan/bean-sentry-componentize.md.
+#
+# MULTI-NETWORK preview + preprod + mainnet on one VM. Inbound on per-network ports (3001/3002/3000),
+# advertised over PeerSharing via the app's dedicated IPs (allocate: `fly ips allocate-v6` free;
+# `fly ips allocate-v4` $2/mo). Watch `make sentry-fly-logs` — the heartbeat shows in=<inbound peers>.
+app = "bean-sentry-preview"
+primary_region = "ams" # fly compute price is uniform across regions — pick one near your peers
+
+[build]
+dockerfile = "Dockerfile"
+
+# Non-secret config (the coordinator token is a secret: `fly secrets set SENTRY_COORDINATOR_TOKEN=…`).
+[env]
+SENTRY_NETWORKS = "preview,preprod,mainnet"
+SENTRY_PREVIEW_PEERS = "preview-node.play.dev.cardano.org:3001"
+SENTRY_PREPROD_PEERS = "preprod-node.play.dev.cardano.org:3001"
+SENTRY_MAINNET_PEERS = "backbone.cardano.iog.io:3001,backbone.mainnet.cardanofoundation.org:3001,backbone.mainnet.emurgornd.com:3001"
+# Inbound capture: the port each network's peers dial to push their mempool (matches a [[services]]).
+SENTRY_PREVIEW_INBOUND_PORT = "3001"
+SENTRY_PREPROD_INBOUND_PORT = "3002"
+# Mainnet inbound on :3000 to match the ZW3RK pool's registered relay (relays.zw3rkpool.com:3000),
+# so the sentry IPs can be added to that DNS round-robin — no mainnet re-registration / ADA spend.
+SENTRY_MAINNET_INBOUND_PORT = "3000"
+# Advertised over PeerSharing so peers discover + dial us (this app's dedicated fly IPs).
+SENTRY_ADVERTISE_V4 = "137.66.56.242"
+SENTRY_ADVERTISE_V6 = "2a09:8280:1::12f:d029:0"
+# Outbound capture via master's PeerSelectionLoop (metrics-weighted churn, bounded retries, PS-1/PS-3
+# filtering) instead of the SentryFollower/PeerPool/governor — the soak step for
+# lode/plan/sentry-outbound-on-peerselection.md. Drop this line + redeploy to roll back (→ default off).
+SENTRY_OUTBOUND_PEERSELECTION = "true"
+SENTRY_PROFILE = "global-dedup"
+SENTRY_COORDINATOR_URL = "https://coordinator.kalxas.com"
+# Events → central ingest (else LocalDirUploader spools them locally). MUST end in "/" (the
+# /v1/ingest/batch path is appended). The matching SENTRY_COLLECTOR_TOKEN is a SECRET (fly secrets
+# set …) — only the bearer token is sensitive, the URL is not. NOTE: this URL was previously set ONLY
+# as a fly *secret* and absent here, so the repo wrongly implied spool-only and a fresh app/deploy
+# would silently stop shipping events; declared here as non-secret config (single source of truth).
+SENTRY_COLLECTOR_URL = "https://intel.kalxas.com/"
+
+# Raw-TCP inbound (no handlers ⇒ passthrough). One per network's inbound port; the dedicated IPs are
+# anycast, so a dialer reaches the nearest sentry and the long-lived connection pins there.
+[[services]]
+protocol = "tcp"
+internal_port = 3001
+[[services.ports]]
+port = 3001
+
+[[services]]
+protocol = "tcp"
+internal_port = 3002
+[[services.ports]]
+port = 3002
+
+[[services]]
+protocol = "tcp"
+internal_port = 3000
+[[services.ports]]
+port = 3000
+
+# 256 MB VM. The spool at /data is the container's ephemeral fs (just an upload buffer — fine to lose
+# on restart), so no volume/mount is needed. Bump to 512 if inbound + 3 networks runs into memory.
+[[vm]]
+size = "shared-cpu-1x"
+memory = "256mb"

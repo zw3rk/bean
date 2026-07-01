@@ -1,0 +1,35 @@
+ M Makefile
+ M bean-index/src/main/java/com/zw3rk/bean/index/CntDexExportMain.java
+ M bean-index/src/main/java/com/zw3rk/bean/index/dex/DexRegistry.java
+ M bean-index/src/test/java/com/zw3rk/bean/index/CntDexExportMainTest.java
+ M lode/README.md
+ M lode/decisions/index.md
+ M lode/index.md
+ M lode/plan/configurable-backend-rocksdb-projection-persistence.md
+ M lode/plan/index.md
+ M lode/reports/2026-06-29-bean-index-rocksdb-lsm-profile.md
+ M lode/reports/2026-06-30-bean-index-query-profile.md
+ M lode/reports/2026-06-30-rocksdb-promotion-fix-review.md
+ M lode/reports/bean-index-query-profile/20260629T213932Z-query2/README.md
+ M lode/reports/index.md
+ M lode/research/networking/index.md
+ M lode/runbooks/index.md
+ M scripts/forge-metrics.R
+ M scripts/wingriders-v2-backfill-load.sh
+ M sentry-ingest/src/main/java/com/zw3rk/bean/sentry/ingest/IngestMain.java
+?? .claude/
+?? leios.db
+?? leios.db-shm
+?? leios.db-wal
+?? lode/reports/bean-index-query-profile/20260629T213932Z-query2/index.md
+?? lode/reports/bean-index-query-profile/index.md
+?? lode/reports/cnt-dex-ops-20260630T223503Z/
+?? lode/reports/cnt-dex-ops-20260630T235808Z/
+?? node-app/db
+?? scripts/cnt-dex-gate-preflight.sh
+?? scripts/public-mempool-recheck.sh
+?? scripts/test/cnt-dex-gate-preflight-test.sh
+?? scripts/test/public-mempool-recheck-test.sh
+?? sentry-ingest/src/main/java/com/zw3rk/bean/sentry/ingest/CachedMinswapV2PoolPairResolver.java
+?? sentry-ingest/src/test/java/com/zw3rk/bean/sentry/ingest/CachedMinswapV2PoolPairResolverTest.java
+?? snapshots

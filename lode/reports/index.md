@@ -9,6 +9,8 @@ title: "reports/ index"
      Human prose for this directory belongs in README.md, not here. -->
 
 - 📁 [bean-index-query-profile/](bean-index-query-profile/index.md)
+- 📁 [cnt-dex-ops-20260630T235808Z/](cnt-dex-ops-20260630T235808Z/index.md)
+- 📁 [cnt-dex-ops-20260701Tfull-index-audits/](cnt-dex-ops-20260701Tfull-index-audits/index.md)
 - 📁 [pending-order-local-20260629T181421Z/](pending-order-local-20260629T181421Z/index.md)
 - 📁 [preview-lsm-smoke/](preview-lsm-smoke/index.md)
 - 📁 [synthetic-lsm-rollback/](synthetic-lsm-rollback/index.md)

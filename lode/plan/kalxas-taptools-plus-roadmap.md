@@ -420,13 +420,12 @@ without executing trades.
 
 Implementation steps:
 
-- Keep SundaeSwap V3 reload/evidence gates healthy, then apply the same production path to WingRiders:
-  directional fees, exact order-level fields where applicable, sparse backfill or full export,
-  ClickHouse load, Worker route, observatory label, public `/v1/dex/coverage` update, and archived
-  route evidence.
+- Keep the current alpha public DEX set healthy: Minswap V1/V2, SundaeSwap V3, and WingRiders V2
+  constant-product rows must retain ClickHouse load evidence, Worker routes, observatory labels,
+  public `/v1/dex/coverage`, and archived route evidence.
 - Prioritize subsequent DEX adapters by current public Cardano volume, but require fresh primary
-  contract/source research before implementation. Existing backlog names WingRiders, MuesliSwap,
-  GeniusYield, Splash/Spectrum, and VyFinance.
+  contract/source research before implementation. Existing backlog names MuesliSwap, GeniusYield,
+  Splash/Spectrum, VyFinance, and Danogo/Dano Finance.
 - For each DEX protocol/version, implement:
   - protocol dimension entry with scripts, policies, active ranges, and source references;
   - pool state decoder;

@@ -1,0 +1,1 @@
+nix develop --accept-flake-config -c gradle --no-daemon :bean-index:splashSpectrumConsumedOrderAudit -PsplashSpectrumConsumedOrderAuditArgs=--off-heap-index=/srv/bean-index/fg/mainnet-lsm-idx\ --out=lode/reports/cnt-dex-ops-20260630T235808Z/operator-bundle/full-index-audits/splash-spectrum-consumed-order.json\ --progress-every=1000

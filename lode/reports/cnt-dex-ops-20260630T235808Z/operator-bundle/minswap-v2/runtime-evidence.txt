@@ -1,0 +1,28 @@
+captured_at=2026-07-01T00:57:07Z
+service_active=active
+service_started_at=Wed 2026-07-01 00:56:24 UTC
+
+class_evidence:
+
+redacted_runtime_config:
+ingest.host=127.0.0.1
+ingest.port=8666
+ingest.data.dir=/var/lib/sentry-ingest/data
+ingest.auth.token=<redacted>
+clickhouse.url=http://127.0.0.1:8123
+chainhub.url=https://sentry-api.kalxas.com
+chainhub.token=<redacted>
+coordinator.url=https://coordinator.kalxas.com
+
+recent_startup_logs:
+Jul 01 00:56:21 intelligence systemd[1]: Stopping bean-sentry ingest — HTTP collector (edge events → events.jsonl + body buffer)...
+Jul 01 00:56:24 intelligence systemd[1]: sentry-ingest.service: Main process exited, code=exited, status=143/n/a
+Jul 01 00:56:24 intelligence systemd[1]: sentry-ingest.service: Failed with result 'exit-code'.
+Jul 01 00:56:24 intelligence systemd[1]: Stopped bean-sentry ingest — HTTP collector (edge events → events.jsonl + body buffer).
+Jul 01 00:56:24 intelligence systemd[1]: sentry-ingest.service: Consumed 1h 10min 50.431s CPU time, 6.9G memory peak, 975.8M memory swap peak, 49.4G read from disk, 156.4G written to disk, 7.5G incoming IP traffic, 12.8G outgoing IP traffic.
+Jul 01 00:56:24 intelligence systemd[1]: Started bean-sentry ingest — HTTP collector (edge events → events.jsonl + body buffer).
+Jul 01 00:56:24 intelligence sentry-ingest-launch[3597230]: 📥 bean-sentry-ingest up on 127.0.0.1:8666 (data=/var/lib/sentry-ingest/data, auth=bearer-token, clickhouse=on, chainhub=on)
+public_pool_pairs_rows=200
+resolver=CachedMinswapV2PoolPairResolver
+cache_refresh=lazy_ttl_seconds_60
+runtime_source=clickhouse.dex_pool_state_via_clickhouse.url

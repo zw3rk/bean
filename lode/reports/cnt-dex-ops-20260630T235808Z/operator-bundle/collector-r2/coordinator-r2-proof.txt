@@ -1,0 +1,4 @@
+coordinator_url=https://coordinator.kalxas.com
+sample_1=/v1/bodies/mainnet/tx/290d3a35ff4ec5e8384334d22362e4b2aa52ed7bbb87b1baeaf047d397d050f9
+sample_2=/v1/bodies/mainnet/tx/f1672fb877e3f3f72c128ac377d1a5066be26b337973cb78725269cf7424a896
+evidence=tx-body-samples.tsv contains status, bytes, sha256

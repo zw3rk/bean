@@ -274,19 +274,25 @@ evidence tasks remain below; this section is the quick audit surface.
 - [x] Latest "track all missing items" request is mirrored here and in
   [sentry-observatory-ui-polish.md](sentry-observatory-ui-polish.md): unchecked entries below are the
   active user-facing gaps and must not be closed by explanation alone.
-- [ ] Future DEX breadth: add each next protocol decoder/backfill explicitly. WingRiders now has a
-  local constant-product decoder, but still needs production backfill/load/public evidence; MuesliSwap,
-  GeniusYield, Splash/Spectrum, and VyFinance remain missing until their research, golden vectors,
-  implementation, ClickHouse load, Worker/static deploy, `/v1/dex/coverage`, and public evidence are
-  complete.
-- [ ] WingRiders public coverage remains missing: identifiers, fixture seeds, WRT-to-ADA and
-  ADA-to-WRT swap fixtures, add-liquidity and withdraw-liquidity non-swap fixtures, and the local
-  constant-product decoder are captured, and real treasury/reward extraction evidence is now pinned
-  locally. Any still-missing future non-swap/request variants, production backfill, ClickHouse load,
-  Worker/static deploy, `/v1/dex/coverage`, and public evidence are not complete.
-- [ ] MuesliSwap, GeniusYield, Splash/Spectrum, and VyFinance public rows remain missing until each
-  protocol has source-pinned identifiers, golden vectors, decoder/schema decisions, implementation,
-  production backfill/load, `/v1/dex/coverage`, and public route/UI evidence.
+- [ ] Future DEX breadth: add each next protocol decoder/backfill explicitly. WingRiders V2
+  constant-product coverage now has production backfill/load/public evidence in the alpha operator
+  bundle; MuesliSwap, GeniusYield, Splash/Spectrum, VyFinance, and Danogo/Dano Finance remain missing
+  until their research or inferred-source policy, golden vectors, implementation, ClickHouse load,
+  Worker/static deploy, `/v1/dex/coverage`, and public evidence are complete.
+- [x] WingRiders public constant-product coverage is accepted for the alpha public DEX set:
+  identifiers, fixture seeds, WRT-to-ADA and ADA-to-WRT swap fixtures, add-liquidity and
+  withdraw-liquidity non-swap fixtures, off-heap full-chain export, guarded ClickHouse load,
+  Worker/static deploy, `/v1/dex/coverage`, and public route evidence are archived. Do not claim
+  WingRiders stableswap or any unproven non-public WingRiders family from this gate.
+- [ ] MuesliSwap, GeniusYield, Splash/Spectrum, VyFinance, and Danogo/Dano Finance public rows remain
+  missing until each protocol has source-pinned identifiers, golden vectors, decoder/schema decisions,
+  implementation, production backfill/load, `/v1/dex/coverage`, and public route/UI evidence.
+- [ ] Danogo/Dano Finance remains an inferred candidate only. Public docs, the Cardano app catalog,
+  DefiLlama, and `dano-finance/bond-dex` justify a read-only scan, but no deployed script-hash
+  mapping or real-vector audit has been accepted. Unblock by deriving/confirming validator hashes from
+  the Aiken source, scanning mainnet UTxOs/spends read-only, decoding datum/redeemer shapes, and
+  classifying accepted fills as `dex_orderbook_fill` or a separate AMM/CLP lane only after positive
+  real vectors.
 - [ ] Future DEX label quality: after every protocol backfill, rerun label audits and fix raw
   fragments through registry metadata, CIP-67/CIP-68 decoding, printable labels, curated aliases, or
   shortened raw fallbacks before closing that protocol's public coverage.
@@ -298,15 +304,13 @@ evidence tasks remain below; this section is the quick audit surface.
 - [ ] Recurring CIP-26 health: every CNT refresh must refresh/use the Box B mirror, pass
   `--cip26-dir`, fail closed on zero registry rows, stage-swap ClickHouse, and archive public
   `/v1/cnt/*` evidence before the UI is accepted.
-- [ ] Deterministic mainnet mempool bodies and live pending/filled order proof: still requires the
-  collector/R2 sentry-fleet or controlled-node feed, captured bodies, decoded intents,
-  consumed-output reconciliation, stream frames, and browser evidence.
-- [ ] Deployment/status reporting: after every DEX/CNT reload or Worker/static deploy, run the
-  operator evidence checklist in
-  [Runbook - SundaeSwap V3 DEX backfill](../runbooks/sundae-v3-backfill.md#0-operator-evidence-checklist)
-  and archive route counts, decoded-label audits, coverage sets, Worker status metadata, static HTML,
-  dashboard screenshot evidence, and required protocol artifacts before answering that a change is
-  deployed.
+- [ ] Best-effort mainnet mempool bodies and live pending/filled order proof: current alpha coverage is
+  known to be spotty, so missing organic pending/filled pairs are warnings rather than landing
+  blockers. Keep captures read-only and archive bodies, decoded intents, consumed-output
+  reconciliation, stream frames, and browser evidence whenever organic coverage is sufficient.
+- [ ] Deployment/status reporting: after every DEX/CNT reload or Worker/static deploy, archive the
+  route counts, decoded labels, coverage set, Worker version, and UI evidence before answering that a
+  change is deployed.
 - [ ] Branch integration discipline: preserve linear history only; rebase or fast-forward to
   `master`, never create or accept a merge commit.
 
@@ -315,15 +319,14 @@ evidence tasks remain below; this section is the quick audit surface.
 This is the current short ledger for the latest user-facing gaps. Keep these unchecked until the
 linked implementation, production load, public API evidence, and UI evidence are all present.
 
-- [ ] WingRiders public coverage is still missing even though the local constant-product decoder
-  exists. Real treasury/reward vectors, request/non-swap fixtures, negative cases, and external oracle
-  rows are pinned locally; close public coverage only after any newly discovered variants are handled
-  and the production backfill/load updates ClickHouse and public `/v1/dex/coverage`,
-  `/v1/dex/pools`, `/v1/dex/pairs`, and `/v1/dex/trades` prove WingRiders rows.
+- [x] WingRiders public constant-product coverage is accepted for alpha. Real treasury/reward vectors,
+  request/non-swap fixtures, negative cases, off-heap full-chain export, guarded ClickHouse load, and
+  public `/v1/dex/coverage`, `/v1/dex/pools`, `/v1/dex/pairs`, and `/v1/dex/volume` evidence are
+  archived. WingRiders stableswap and any unproven request family remain out of scope.
 - [ ] Additional non-Minswap/non-Sundae protocols remain missing: MuesliSwap, GeniusYield,
-  Splash/Spectrum, and VyFinance each need source-pinned identifiers, real golden vectors, decoder
-  implementation, export/backfill, ClickHouse load, Worker/static deploy, coverage-route evidence,
-  and dashboard evidence.
+  Splash/Spectrum, VyFinance, and Danogo/Dano Finance each need source-pinned or accepted inferred
+  identifiers, real golden vectors, decoder implementation, export/backfill, ClickHouse load,
+  Worker/static deploy, coverage-route evidence, and dashboard evidence.
 - [x] Order-book protocols now have an inert storage/API contract instead of being forced through AMM
   rows: `sentry.dex_orderbook_fill`, `DexOrderBookFill`, the JSONEachRow renderer, optional
   `dex_orderbook_fill.jsonl` loader/verification hooks, and `/v1/dex/orderbook/fills` exist for
@@ -446,9 +449,10 @@ applicable.
 - [x] Pin and test the first MuesliSwap live fixture seeds from Koios evidence: V1
   hashless open order, V1.1 datum-hash-only open order, AMM pool datum bytes, and AMM batch-order
   datum bytes. This narrows the golden-vector gap but does not close AMM or order-book coverage.
-- [ ] Splash/Spectrum and VyFinance are still missing from public coverage. Keep them open until each
-  has source-to-deployed-script evidence, golden vectors, a registered decoder, export/backfill,
-  ClickHouse load, Worker/static deploy, `/v1/dex/coverage`, and dashboard evidence.
+- [ ] Splash/Spectrum, VyFinance, and Danogo/Dano Finance are still missing from public coverage. Keep
+  them open until each has accepted source-pinned or inferred deployed-script evidence, positive
+  chain-derived vectors, a registered decoder, export/backfill, ClickHouse load, Worker/static
+  deploy, `/v1/dex/coverage`, and dashboard evidence.
 - [ ] DEX pair-label quality remains a release gate for every new protocol load. Raw fragments such as
   `7ccb5f1c63/be18c25cdb`, pool-NFT labels, CIP-67/CIP-68-prefixed raw names, fingerprints, and
   nameless policy fragments must be classified and fixed through CIP-26, CIP-67/CIP-68, printable
@@ -461,9 +465,10 @@ applicable.
   investigation first: verify the mirror source commit, exporter arguments, staged ClickHouse rows,
   Worker response, public evidence scripts, and UI deploy before classifying any asset as genuinely
   unregistered.
-- [ ] Deterministic mainnet mempool body capture remains missing until the controlled-node feed archives
-  captured tx bodies, decoded pending DEX intents, consumed-output reconciliation, stream frames, and
-  browser rendering evidence.
+- [ ] Best-effort mainnet mempool body capture remains open until alpha coverage produces captured tx
+  bodies, decoded pending DEX intents, consumed-output reconciliation, stream frames, and browser
+  rendering evidence. Missing organic pending/filled pairs are warnings, not release blockers, and
+  this remains read-only.
 - [ ] Public deployment/status reporting remains incomplete until every DEX/CNT reload or Worker/static
   deploy archives route counts, decoded-label samples, `/v1/dex/coverage`, UI evidence, and a public
   Worker/version/status signal rather than only an operator-side deploy note.
@@ -652,11 +657,11 @@ applicable.
 - [ ] Future Worker/static deploy and DEX/CNT reload evidence remains recurring: every new deploy or
   reload must archive route counts, decoded labels, `/v1/dex/coverage`, top-CNT registry rows,
   `/v1/status`, and UI evidence before it is accepted as healthy.
-- [ ] WingRiders public DEX coverage remains missing. Local decoder/export/API readiness is present, but
-  public production backfill/load, `/v1/dex/coverage`, `/v1/dex/pools`, `/v1/dex/pairs`,
-  `/v1/dex/trades`, dashboard evidence, and any newly discovered non-swap/request variant follow-up
-  are still required. The future production evidence run must include
-  `scripts/dex-cnt-operational-evidence.sh --require-dex=WINGRIDERS_V2`.
+- [x] WingRiders public DEX coverage is accepted for alpha constant-product rows. Local
+  decoder/export/API readiness is backed by the off-heap full-chain export, guarded ClickHouse load,
+  `/v1/dex/coverage`, `/v1/dex/pools`, `/v1/dex/pairs`, `/v1/dex/volume`, and public required-DEX
+  route evidence for `WINGRIDERS_V2`. This does not claim WingRiders stableswap or any unproven
+  non-public WingRiders family.
 - [x] WingRiders local request/no-trade hardening is covered without claiming public coverage:
   real add/withdraw request outputs stay visible with empty swap intent, malformed/unsupported
   compact requests fail closed, synthetic treasury extraction and reward-accrual pool movements keep
@@ -712,16 +717,12 @@ applicable.
   deposit/withdraw non-swap, negative, exporter, and API readiness tests exist, but real
   `OneSideDeposit`, oracle/app comparison, production backfill/load, coverage-route evidence, and
   dashboard evidence are still required.
-- [ ] MuesliSwap AMM real-vector search is blocked until an operator supplies a complete mainnet
-  off-heap/LSM index. The current checkout has no usable mainnet index (`snapshots/` and
-  `node-app/db/` are empty; `leios.db` has zero rows), so run
-  `:bean-index:muesliAmmOneSideDepositAudit` with
-  `--off-heap-index=$MAINNET_LSM_DIR --require-one-side-deposit` once a real index is available,
-  archive the JSON evidence, update the Muesli research/report files, and keep public coverage open
-  until oracle comparison, backfill/load, coverage route, and UI evidence also exist. The audit JSON
-  now emits bounded locator examples for candidate refs, datum hashes, parsed step classes, and spent
-  redeemer hash/classes, so a positive mainnet run should return actionable refs instead of counts
-  only.
+- [ ] MuesliSwap AMM real-vector search now has archived mainnet audit JSON from
+  `/srv/bean-index/fg/mainnet-lsm-idx`: `26,456` batch-order credential matches were found, but the
+  current parser recognized `0` `OneSideDeposit` candidates and classified the batch-order datums as
+  malformed. Public AMM coverage remains blocked on RCA for the live datum shape/source mapping,
+  parser updates if warranted, a rerun that either finds a real `OneSideDeposit` vector or records
+  why none exists, then oracle/app comparison, backfill/load, coverage route, and UI evidence.
 - [x] MuesliSwap AMM batch-order local step recognizer is implemented without public coverage:
   `MuesliSwapAmm` recognizes the source-pinned batch-order address in local registries, classifies the
   pinned `Deposit` and `Withdraw` datums, reserves constructor `2` as `OneSideDeposit`, keeps pending
@@ -783,16 +784,19 @@ applicable.
   buckets, config/reference surfaces, and malformed/wrong-shape outcomes where applicable. This
   improves the next mainnet index scan and keeps the public coverage gates below open until real
   decoder/export/load/route/UI evidence exists.
-- [ ] MuesliSwap order-book real fill/cancel evidence is blocked until a complete mainnet
-  off-heap/LSM index is available. When supplied, run `:bean-index:muesliOrderBookAudit` with
-  `--off-heap-index=$MAINNET_LSM_DIR --require-spent-order --require-full-match-redeemer` and a
-  separate cancel-redeemer pass, archive both outputs, update the Muesli research/report files, and
-  keep public order-book coverage open until real fill/cancel decoders, export/load, public routes,
-  and UI evidence are complete.
-- [ ] GeniusYield order-book execution evidence still needs a real indexed mainnet scan or another
-  authoritative mainnet source. Local audit tooling now exists, but advancing public coverage still
-  requires live order UTxOs, redeemers, fills/cancels, payout/config context, decoder/export/load
-  work, and public-route/UI evidence.
+- [ ] MuesliSwap order-book real fill/cancel evidence now has archived mainnet audit JSON from
+  `/srv/bean-index/fg/mainnet-lsm-idx`: `486,539` order candidates were found, `483,027` were spent,
+  and `3,512` were unspent, but the current redeemer classifier reported `0` `full_match`, `0`
+  `cancel`, and `483,027` malformed redeemers. Public order-book coverage remains blocked on RCA for
+  live redeemer/datum decoding, then a targeted rerun of the `--require-full-match-redeemer` and
+  `--require-cancel-redeemer` gates, real fill/cancel decoders, export/load, public routes, and UI
+  evidence.
+- [ ] GeniusYield order-book execution evidence now has archived mainnet audit JSON from
+  `/srv/bean-index/fg/mainnet-lsm-idx`: `3` configs decoded and `289` reference UTxOs were found, but
+  the configured V2 order-spend scan found `0` order candidates and `0` redeemers. Public coverage
+  remains blocked on confirming or deriving the currently deployed order credentials or another
+  authoritative mainnet order source, then live order/redeemer vectors, decoder/export/load work, and
+  public-route/UI evidence.
 - [x] Add a repeatable local MuesliSwap order-book audit command:
   `muesliOrderBookAudit` scans the source-pinned V1/V1.1 order credentials in an existing off-heap
   index, counts version, spent/unspent status, datum shape, native-asset-bearing orders, and redeemer
@@ -893,9 +897,12 @@ applicable.
   resolved datum bytes, and malformed resolved datum bytes before any fill row can be emitted.
 - [ ] Splash/Spectrum and VyFinance coverage remains missing. Spectrum legacy `cfmm:v1`, Splash
   current `cfmm:v5`/`cfmm:v6`, and Splash/Spectrum `weighted:v2` now have unregistered local
-  pool-state slices, but public coverage still needs source-to-deployed-script evidence, broader
-  golden vectors, registered decoders, export/backfill, ClickHouse load, Worker/static deploy,
-  `/v1/dex/coverage`, label audit evidence, and dashboard evidence.
+  pool-state slices, and the first mainnet consumed-order scan left useful partial evidence before
+  timeout: `6,000` order candidates, `5,985` spent orders, and `4,764` consumed transactions with
+  before/after pool context. Public coverage is still blocked until the Splash/Spectrum audit is
+  resumable or bounded and exits with status `0`, then source/inferred-script policy, broader golden
+  vectors, registered decoders, export/backfill, ClickHouse load, Worker/static deploy,
+  `/v1/dex/coverage`, label audit evidence, and dashboard evidence are complete.
 - [x] Splash current CFMM local datum parser is implemented without public coverage:
   `SplashCfmmDatumDecoder` parses pinned `cfmm:v5` and `cfmm:v6` pool datum fields into typed asset,
   fee, treasury, royalty, staking credential, and tail-byte records; it rejects legacy `cfmm:v1`,
@@ -984,12 +991,13 @@ applicable.
 - [ ] CNT/CIP-26 registry health remains a recurring production gate. Every CNT refresh must prove the
   registry mirror source, `--cip26-dir`, non-zero `cip26_rows`, staged ClickHouse promotion, HOSKY/top-CNT
   display quality, public `/v1/cnt/*` responses, and dashboard rendering.
-- [ ] Deterministic mainnet mempool body capture remains missing. The controlled-node feed still needs
-  archived captured bodies, decoded DEX intents, consumed-output reconciliation, stream frames, and
-  browser evidence.
-- [ ] Live pending/filled DEX order proof remains missing. Close only after real mainnet inbound traffic
-  produces at least one decoded pending order and one consumed-output filled/reconciled event with public
-  stream and UI evidence.
+- [ ] Best-effort mainnet mempool body capture remains open. The alpha feed is known to be spotty; keep
+  read-only captures running opportunistically and archive captured bodies, decoded DEX intents,
+  consumed-output reconciliation, stream frames, and browser evidence when organic coverage is good
+  enough.
+- [ ] Live pending/filled DEX order proof remains a best-effort warning. Close only after real mainnet
+  inbound traffic produces at least one decoded pending order and one consumed-output
+  filled/reconciled event with public stream and UI evidence; do not execute trades to force this.
 - [ ] Linear branch integration remains open. Update from `master` only by rebase or fast-forward and do
   not create or accept a merge commit.
 
@@ -2813,9 +2821,9 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
 - [ ] Make mainnet mempool body capture deterministic, not opportunistic: run the controlled-node
   inbound feed, prove `tx_body_seen` and object-store body availability, and archive dated evidence
   under `lode/reports/`.
-- [ ] Prove live pending/filled DEX orders end-to-end on mainnet: captured body, decoded order intent,
-  `pending_order` stream frame, consumed-output reconciliation, `filled_order`/reconcile evidence,
-  and public UI rendering.
+- [ ] Prove live pending/filled DEX orders end-to-end on mainnet when organic alpha coverage permits:
+  captured body, decoded order intent, `pending_order` stream frame, consumed-output reconciliation,
+  `filled_order`/reconcile evidence, and public UI rendering. Do not execute trades for this proof.
 - [x] Add deterministic local pending-order evidence packaging that runs the real
   `PendingDexOrderPushSink` against local coordinator/Chain Hub mocks and writes
   `tx-body-seen.jsonl`, `coordinator-fetches.tsv`, `pending-order-posts.jsonl`,

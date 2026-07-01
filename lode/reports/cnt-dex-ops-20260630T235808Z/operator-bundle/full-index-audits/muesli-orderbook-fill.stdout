@@ -1,0 +1,56 @@
+🫘 cardano-bean  ·  openjdk version "25.0.3" 2026-04-21 LTS  ·  Gradle 9.4.1
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/9.4.1/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build
+> Task :buildSrc:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :buildSrc:generateExternalPluginSpecBuilders UP-TO-DATE
+> Task :buildSrc:extractPrecompiledScriptPluginPlugins UP-TO-DATE
+> Task :buildSrc:compilePluginsBlocks UP-TO-DATE
+> Task :buildSrc:generatePrecompiledScriptPluginAccessors UP-TO-DATE
+> Task :buildSrc:generateScriptPluginAdapters UP-TO-DATE
+> Task :buildSrc:compileKotlin UP-TO-DATE
+> Task :buildSrc:compileJava NO-SOURCE
+> Task :buildSrc:compileGroovy NO-SOURCE
+> Task :buildSrc:pluginDescriptors UP-TO-DATE
+> Task :buildSrc:processResources UP-TO-DATE
+> Task :buildSrc:classes UP-TO-DATE
+> Task :buildSrc:jar UP-TO-DATE
+> Task :network-mux:processResources NO-SOURCE
+> Task :bean-index:processResources NO-SOURCE
+> Task :ledger-byron:processResources NO-SOURCE
+> Task :ledger-conway:processResources NO-SOURCE
+> Task :crypto-ffi-sodium:processResources NO-SOURCE
+> Task :network-protocols:processResources NO-SOURCE
+> Task :plutus-uplc:processResources
+> Task :cbor:compileJava FROM-CACHE
+> Task :crypto:compileJava FROM-CACHE
+> Task :cbor:processResources NO-SOURCE
+> Task :crypto:processResources NO-SOURCE
+> Task :cbor:classes UP-TO-DATE
+> Task :crypto:classes UP-TO-DATE
+> Task :storage:compileJava FROM-CACHE
+> Task :storage:processResources NO-SOURCE
+> Task :storage:classes UP-TO-DATE
+> Task :crypto:jar
+> Task :cbor:jar
+> Task :network-mux:compileJava FROM-CACHE
+> Task :network-mux:classes UP-TO-DATE
+> Task :crypto-ffi-sodium:compileJava FROM-CACHE
+> Task :crypto-ffi-sodium:classes UP-TO-DATE
+> Task :ledger-byron:compileJava FROM-CACHE
+> Task :ledger-byron:classes UP-TO-DATE
+> Task :network-mux:jar
+> Task :crypto-ffi-sodium:jar
+> Task :storage:jar
+> Task :ledger-byron:jar
+> Task :plutus-uplc:compileJava FROM-CACHE
+> Task :plutus-uplc:classes
+> Task :plutus-uplc:jar
+> Task :ledger-conway:compileJava FROM-CACHE
+> Task :ledger-conway:classes UP-TO-DATE
+> Task :ledger-conway:jar
+> Task :network-protocols:compileJava
+> Task :network-protocols:classes
+> Task :network-protocols:jar
+> Task :bean-index:compileJava
+> Task :bean-index:classes
+> Task :bean-index:muesliOrderBookAudit

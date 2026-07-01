@@ -1,0 +1,1 @@
+nix develop --accept-flake-config -c gradle --no-daemon :bean-index:geniusYieldOrderBookAudit -PgeniusYieldOrderBookAuditArgs=--off-heap-index=/srv/bean-index/fg/mainnet-lsm-idx\ --out=lode/reports/cnt-dex-ops-20260630T235808Z/operator-bundle/full-index-audits/geniusyield-orderbook.json\ --progress-every=1000

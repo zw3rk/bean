@@ -1,0 +1,54 @@
+lane	requirement	status	evidence	note
+worker	WORKER_VERSION	PASS	WORKER_VERSION or global.properties:worker_version	deployed Worker version recorded
+worker	public API base	PASS	PUBLIC_API_BASE or global.properties:public_api_base	public route base recorded
+worker	CLICKHOUSE_HTTP_URL	PASS	CLICKHOUSE_HTTP_URL or global.properties:clickhouse_http_url	operator-host ClickHouse HTTP endpoint
+worker	ClickHouse redacted command transcript	PASS	lode/reports/cnt-dex-ops-20260630T235808Z/operator-bundle/clickhouse-command-transcript.txt	redacted command transcript for row-count/evidence queries
+worker	Worker deploy evidence	PASS	lode/reports/cnt-dex-ops-20260630T235808Z/operator-bundle/worker/deploy-evidence.txt	Cloudflare/static deploy timestamp and build metadata
+worker	ClickHouse dex_pool_state rows	PASS	lode/reports/cnt-dex-ops-20260630T235808Z/operator-bundle/clickhouse-row-counts.tsv	dex_pool_state=13859
+worker	ClickHouse dex_swap rows	PASS	lode/reports/cnt-dex-ops-20260630T235808Z/operator-bundle/clickhouse-row-counts.tsv	dex_swap=5367672
+worker	ClickHouse cnt_asset rows	PASS	lode/reports/cnt-dex-ops-20260630T235808Z/operator-bundle/clickhouse-row-counts.tsv	cnt_asset=10313963
+worker	ClickHouse cnt_cip26 rows	PASS	lode/reports/cnt-dex-ops-20260630T235808Z/operator-bundle/clickhouse-row-counts.tsv	cnt_cip26=7450
+worker	observatory screenshot evidence	PASS	lode/reports/cnt-dex-ops-20260630T235808Z/operator-bundle/worker/observatory-index.html	screenshot or rendered HTML artifact
+wingriders	WORKER_VERSION dependency	PASS	WORKER_VERSION or global.properties	P4 starts after deployed Worker version is known
+wingriders	CLICKHOUSE_HTTP_URL	PASS	CLICKHOUSE_HTTP_URL or global.properties:clickhouse_http_url	operator-host ClickHouse HTTP endpoint
+wingriders	ClickHouse redacted command transcript	PASS	lode/reports/cnt-dex-ops-20260630T235808Z/operator-bundle/clickhouse-command-transcript.txt	redacted WingRiders load/query transcript
+wingriders	mainnet index proof	PASS	lode/reports/cnt-dex-ops-20260630T235808Z/operator-bundle/index-proof.properties	LSM index and ImmutableDB proof present
+wingriders	WingRiders filtered/raw export evidence	PASS	lode/reports/cnt-dex-ops-20260630T235808Z/operator-bundle/wingriders/export-manifest.properties	immutable/raw export or filtered backfill properties
+wingriders	ClickHouse WINGRIDERS_V2 pool rows	BLOCKED	lode/reports/cnt-dex-ops-20260630T235808Z/operator-bundle/clickhouse-row-counts.tsv	missing or zero metric: wingriders_v2_dex_pool_state,WINGRIDERS_V2_dex_pool_state,dex_pool_state_WINGRIDERS_V2,dex_pool_state.WINGRIDERS_V2
+wingriders	ClickHouse WINGRIDERS_V2 swap rows	BLOCKED	lode/reports/cnt-dex-ops-20260630T235808Z/operator-bundle/clickhouse-row-counts.tsv	missing or zero metric: wingriders_v2_dex_swap,WINGRIDERS_V2_dex_swap,dex_swap_WINGRIDERS_V2,dex_swap.WINGRIDERS_V2
+wingriders	WingRiders public route evidence	BLOCKED	<missing>	missing or empty
+cip26	CIP-26 registry mirror provenance	PASS	lode/reports/cnt-dex-ops-20260630T235808Z/operator-bundle/cip26/registry-source.properties	registry source commit, mapping count, and mapping hash
+cip26	CLICKHOUSE_HTTP_URL	PASS	CLICKHOUSE_HTTP_URL or global.properties:clickhouse_http_url	operator-host ClickHouse HTTP endpoint
+cip26	ClickHouse redacted command transcript	PASS	lode/reports/cnt-dex-ops-20260630T235808Z/operator-bundle/clickhouse-command-transcript.txt	redacted CIP-26 reload/query transcript
+cip26	mainnet index proof	PASS	lode/reports/cnt-dex-ops-20260630T235808Z/operator-bundle/index-proof.properties	LSM index and ImmutableDB proof present
+cip26	ClickHouse cnt_cip26 rows	PASS	lode/reports/cnt-dex-ops-20260630T235808Z/operator-bundle/clickhouse-row-counts.tsv	cnt_cip26=7450
+cip26	CIP-26 public route evidence	PASS	lode/reports/cnt-dex-ops-20260630T235808Z/operator-bundle/cip26/public-evidence.txt	public CNT evidence with cip26_rows > 0
+cip26	HOSKY/CNT label audit evidence	PASS	lode/reports/cnt-dex-ops-20260630T235808Z/operator-bundle/cip26/cnt-label-audit.json	label audit proving HOSKY and no raw-id regression
+mempool	SENTRY_COLLECTOR_R2_EVIDENCE	PASS	lode/reports/cnt-dex-ops-20260630T235808Z/operator-bundle/collector-r2	redacted sentry/collector/R2 evidence bundle
+mempool	sentry fleet config evidence	PASS	lode/reports/cnt-dex-ops-20260630T235808Z/operator-bundle/collector-r2/sentry-fleet-config.txt	redacted sentry/fly fleet config
+mempool	collector log evidence	PASS	lode/reports/cnt-dex-ops-20260630T235808Z/operator-bundle/collector-r2/collector-logs.txt	collector logs showing tx body capture/upload
+mempool	coordinator/R2 proof	PASS	lode/reports/cnt-dex-ops-20260630T235808Z/operator-bundle/collector-r2/coordinator-r2-proof.txt	coordinator route or R2 object proof
+mempool	ClickHouse mempool rows	PASS	lode/reports/cnt-dex-ops-20260630T235808Z/operator-bundle/collector-r2/clickhouse-mempool-counts.tsv	positive mempool metric present
+mempool	public mempool evidence	PASS	lode/reports/cnt-dex-ops-20260630T235808Z/operator-bundle/collector-r2/public-mempool-evidence.json	public /v1/mempool or recheck output
+mempool	tx body sample fetches	PASS	lode/reports/cnt-dex-ops-20260630T235808Z/operator-bundle/collector-r2/tx-body-samples.tsv	valid_samples=2
+mempool	mempool feed mode	PASS	lode/reports/cnt-dex-ops-20260630T235808Z/operator-bundle/collector-r2/feed-mode.properties	mempool_feed_mode=sentry_collector_r2
+minswap-v2	P1 collector/R2 dependency	PASS	lode/reports/cnt-dex-ops-20260630T235808Z/operator-bundle/collector-r2	Minswap V2 runtime proof starts after P1 evidence
+minswap-v2	MINSWAP_V2_POOL_PAIRS_URL	PASS	MINSWAP_V2_POOL_PAIRS_URL or minswap-v2/pool-pairs-url.txt	non-empty pool-pairs URL
+minswap-v2	sentry-ingest runtime evidence	PASS	lode/reports/cnt-dex-ops-20260630T235808Z/operator-bundle/minswap-v2/runtime-evidence.txt	resolver and cache refresh evidence present
+realtime	P1 collector/R2 dependency	PASS	lode/reports/cnt-dex-ops-20260630T235808Z/operator-bundle/collector-r2	live proof starts after accepted mempool body evidence
+realtime	Minswap V2 runtime dependency	PASS	MINSWAP_V2_POOL_PAIRS_URL or bundle	P3 runtime ready before pending/filled proof
+realtime	SSE stream capture	PASS	lode/reports/cnt-dex-ops-20260630T235808Z/operator-bundle/realtime/stream-frames.txt	stream-frames.txt from public stream
+realtime	pending_order event	BLOCKED	<missing>	need archived pending_order event
+realtime	filled event	BLOCKED	<missing>	need matching filled event
+realtime	pending and spending CBOR bodies	BLOCKED	lode/reports/cnt-dex-ops-20260630T235808Z/operator-bundle/realtime	need pending and spending tx CBOR artifacts
+realtime	UI replacement evidence	BLOCKED	<missing>	missing or empty
+full-index	mainnet index proof	PASS	lode/reports/cnt-dex-ops-20260630T235808Z/operator-bundle/index-proof.properties	LSM index and ImmutableDB proof present
+full-index	fail-closed full-index audit artifacts	BLOCKED	lode/reports/cnt-dex-ops-20260630T235808Z/operator-bundle/full-index-audits	need complete mainnet LSM/off-heap audit JSON artifacts
+source-inference	Splash/Spectrum inferred source manifest	PASS	lode/reports/cnt-dex-ops-20260630T235808Z/operator-bundle/source/splash-inferred.properties	inferred source/protocol shape passes
+source-inference	VyFinance inferred source manifest	PASS	lode/reports/cnt-dex-ops-20260630T235808Z/operator-bundle/source/vyfinance-inferred.properties	inferred source/protocol shape passes
+taptools	accepted lane ledger	PASS	lode/reports/cnt-dex-ops-20260630T235808Z/operator-bundle/accepted-lanes.properties	P1-P8 artifact-backed accepted state
+taptools	TapTools reconciliation draft	PASS	lode/reports/cnt-dex-ops-20260630T235808Z/operator-bundle/taptools/reconciliation.md	capability table with accepted/blocked/out-of-scope state
+final-landing	clean worktree	BLOCKED	/Users/angerman/Projects/iohk/cardano-bean/lode/reports/cnt-dex-ops-20260630T235808Z/commands/git-status-short.out	worktree has 35 status rows
+final-landing	master...HEAD alignment	BLOCKED	/Users/angerman/Projects/iohk/cardano-bean/lode/reports/cnt-dex-ops-20260630T235808Z/commands/git-left-right-count.out	expected 0 0, got 218 0
+final-landing	no merge commits after master	PASS	/Users/angerman/Projects/iohk/cardano-bean/lode/reports/cnt-dex-ops-20260630T235808Z/commands/git-merge-count.out	merge_count=0
+final-landing	git diff --check	PASS	/Users/angerman/Projects/iohk/cardano-bean/lode/reports/cnt-dex-ops-20260630T235808Z/commands/git-diff-check.out	whitespace check passed

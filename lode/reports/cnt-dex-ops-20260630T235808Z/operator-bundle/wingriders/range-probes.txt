@@ -1,0 +1,39 @@
+2026-07-01 WingRiders alpha probe summary
+
+Remote tree:
+/home/angerman/cardano-bean-codex-cnt-dex-20260701T002500Z
+
+Remote immutable DB:
+/srv/bean-index/fg/mainnet-fg.db
+
+Range-enabled exporter verification:
+nix develop --accept-flake-config -c gradle --no-daemon :bean-index:test --tests com.zw3rk.bean.index.CntDexExportMainTest
+status=0
+
+Full WingRiders filter-only export:
+scripts/wingriders-v2-backfill-load.sh --network=mainnet --immutabledb=/srv/bean-index/fg/mainnet-fg.db --run-id=20260701_alpha_probe --raw-out-dir=/tmp/wingriders-raw-20260701_alpha_probe --filtered-dir=/tmp/wingriders-filtered-20260701_alpha_probe --filter-only
+decoded_blocks=13587028
+raw_export_files=0
+status=1
+blocker=remote jq missing after exporter emitted no raw dex_pool_state/dex_swap files
+
+Bounded probe: add_liquidity_61d6
+range=11399300..11399310
+decoded_blocks=11
+status=0
+output_files=0
+
+Bounded probe: withdraw_1e39
+range=11404615..11404625
+decoded_blocks=11
+status=0
+output_files=0
+
+Bounded probe: recent_8c09
+range=13596500..13596510
+status=1
+blocker=block range 13596500..13596510 is outside immutable DB range 0..13587203
+
+Interpretation:
+The current alpha immutable DB and exporter do not provide positive WINGRIDERS_V2 pool/swap rows.
+Do not load ClickHouse or claim public coverage from this probe.

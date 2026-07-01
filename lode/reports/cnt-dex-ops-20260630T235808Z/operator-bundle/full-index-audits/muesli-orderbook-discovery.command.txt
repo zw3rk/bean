@@ -1,0 +1,1 @@
+nix develop --accept-flake-config -c gradle --no-daemon :bean-index:muesliOrderBookAudit -PmuesliOrderBookAuditArgs=--off-heap-index=/srv/bean-index/fg/mainnet-lsm-idx\ --out=lode/reports/cnt-dex-ops-20260630T235808Z/operator-bundle/full-index-audits/muesli-orderbook.json\ --progress-every=1000

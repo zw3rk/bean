@@ -691,7 +691,7 @@ check_realtime_lane() {
 
 check_full_index_lane() {
   local lane="full-index"
-  local audit_dir missing=0 running=0 file name
+  local audit_dir missing=0 running=0 missing_status=0 failed_status=0 pair name status_name file status_file status_value
   audit_dir="$(first_existing_dir \
     "${FULL_INDEX_AUDIT_DIR:-}" \
     "$(bundle_dir full-index-audits || true)" \
@@ -702,24 +702,35 @@ check_full_index_lane() {
       "need complete mainnet LSM/off-heap audit JSON artifacts"
     return
   fi
-  for name in \
-    muesli-orderbook.json \
-    muesli-amm-one-side-deposit.json \
-    geniusyield-orderbook.json \
-    splash-spectrum-consumed-order.json; do
+  for pair in \
+    "muesli-orderbook.json:muesli-orderbook-discovery.status" \
+    "muesli-amm-one-side-deposit.json:muesli-amm-one-side-discovery.status" \
+    "geniusyield-orderbook.json:geniusyield-orderbook-discovery.status" \
+    "splash-spectrum-consumed-order.json:splash-spectrum-consumed-order-discovery.status"; do
+    name="${pair%%:*}"
+    status_name="${pair#*:}"
     file="$audit_dir/$name"
+    status_file="$audit_dir/$status_name"
     if [ ! -s "$file" ]; then
       missing=$((missing + 1))
     elif grep -Fq '"status":"running"' "$file"; then
       running=$((running + 1))
     fi
+    if [ ! -s "$status_file" ]; then
+      missing_status=$((missing_status + 1))
+    else
+      status_value="$(tr -d '[:space:]' <"$status_file")"
+      if [ "$status_value" != "0" ]; then
+        failed_status=$((failed_status + 1))
+      fi
+    fi
   done
-  if [ "$missing" -eq 0 ] && [ "$running" -eq 0 ]; then
+  if [ "$missing" -eq 0 ] && [ "$running" -eq 0 ] && [ "$missing_status" -eq 0 ] && [ "$failed_status" -eq 0 ]; then
     pass_req "$lane" "fail-closed full-index audit artifacts" "$audit_dir" \
-      "complete audit JSON artifacts present"
+      "complete audit JSON artifacts and successful status files present"
   else
     block_req "$lane" "fail-closed full-index audit artifacts" "$audit_dir" \
-      "missing_json=$missing running_json=$running; need complete mainnet LSM/off-heap audit JSON artifacts"
+      "missing_json=$missing running_json=$running missing_status=$missing_status failed_status=$failed_status; need complete mainnet LSM/off-heap audit JSON artifacts"
   fi
 }
 

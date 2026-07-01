@@ -1,0 +1,1 @@
+https://sentry-api.kalxas.com/v1/dex/pools?network=mainnet&dex=MINSWAP_V2

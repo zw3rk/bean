@@ -1,0 +1,29 @@
+ M lode/plan/bean-cnt-dex-analytics.md
+ M lode/plan/configurable-backend-rocksdb-projection-persistence.md
+ M lode/plan/kalxas-taptools-plus-roadmap.md
+ M lode/reports/2026-06-29-bean-index-rocksdb-lsm-profile.md
+ M lode/reports/2026-06-30-bean-index-query-profile.md
+ M lode/reports/2026-06-30-rocksdb-promotion-fix-review.md
+ M lode/reports/bean-index-query-profile/20260629T213932Z-query2/README.md
+ M lode/research/dex/taptools-plus-kalxas-comparison.md
+ M scripts/cnt-dex-gate-preflight.sh
+ M scripts/forge-metrics.R
+ M scripts/test/cnt-dex-gate-preflight-test.sh
+?? .claude/
+?? leios.db
+?? leios.db-shm
+?? leios.db-wal
+?? lode/plan/bean-index-datalog-interface-prd.md
+?? lode/plan/bean-index-r-interface-prd.md
+?? lode/reports/cnt-dex-ops-20260630T223503Z/
+?? lode/reports/cnt-dex-ops-20260630T235808Z/
+?? lode/reports/cnt-dex-ops-20260701T035914Z/
+?? lode/reports/cnt-dex-ops-20260701Tbest-effort-realtime/
+?? lode/reports/cnt-dex-ops-20260701Tdanogo-next/
+?? lode/reports/cnt-dex-ops-20260701Tfinal-check-2/
+?? lode/reports/cnt-dex-ops-20260701Tfinal-check/
+?? lode/reports/cnt-dex-ops-20260701Tfull-index-audits/
+?? lode/reports/cnt-dex-ops-20260701Tpost-wingriders/
+?? lode/reports/cnt-dex-ops-20260701Tpreflight-bundle/
+?? node-app/db
+?? snapshots

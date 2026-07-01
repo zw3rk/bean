@@ -119,6 +119,13 @@ for audit_json in \
 {"status":"complete","credential_matches":1}
 EOF
 done
+for audit_status in \
+  muesli-orderbook-discovery.status \
+  muesli-amm-one-side-discovery.status \
+  geniusyield-orderbook-discovery.status \
+  splash-spectrum-consumed-order-discovery.status; do
+  printf '0\n' >"$bundle/full-index-audits/$audit_status"
+done
 
 run_clean_env \
   CNT_DEX_OPERATOR_BUNDLE="$bundle" \
@@ -213,6 +220,20 @@ if run_clean_env \
   exit 1
 fi
 grep -F 'running_json=1' "$TMP/running-full-index-out/missing-input-matrix.tsv" >/dev/null
+
+cp -R "$bundle" "$TMP/failed-status-full-index"
+printf '124\n' >"$TMP/failed-status-full-index/full-index-audits/splash-spectrum-consumed-order-discovery.status"
+if run_clean_env \
+  CNT_DEX_OPERATOR_BUNDLE="$TMP/failed-status-full-index" \
+  OUT_DIR="$TMP/failed-status-full-index-out" \
+  RUN_ID=test_failed_status_full_index \
+  "$ROOT/scripts/cnt-dex-gate-preflight.sh" \
+    --require-lane=full-index \
+    >"$TMP/failed-status-full-index.out" 2>"$TMP/failed-status-full-index.err"; then
+  echo "expected full-index preflight to fail with non-zero audit status" >&2
+  exit 1
+fi
+grep -F 'failed_status=1' "$TMP/failed-status-full-index-out/missing-input-matrix.tsv" >/dev/null
 
 cp -R "$bundle" "$TMP/bad-source"
 cat >"$TMP/bad-source/source/vyfinance-inferred.properties" <<'EOF'
