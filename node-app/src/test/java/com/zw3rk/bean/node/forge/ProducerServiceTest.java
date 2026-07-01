@@ -108,6 +108,61 @@ final class ProducerServiceTest {
   }
 
   @Test
+  void scheduledStepRunsProduceOnlyForElectedPools() {
+    // All three pools WOULD lead, but the precomputed schedule elected only pools 0 and 2 for this
+    // slot. The schedule-driven step must run produce() (the VRF leader check + forge) for exactly
+    // those, and never even consult the un-elected pool — the whole #75 point.
+    AtomicInteger produceCalls = new AtomicInteger();
+    List<ProducerService.PoolProducer> pools =
+        List.of(
+            stubPool(true, produceCalls),
+            stubPool(true, produceCalls),
+            stubPool(true, produceCalls));
+
+    List<ProducerService.PoolForge> outcomes =
+        ProducerService.produceScheduled(pools, new int[] {0, 2}, CLOCK, () -> true);
+
+    assertEquals(2, produceCalls.get(), "produce() runs ONLY for the elected pools, not all three");
+    assertEquals(3, outcomes.size(), "one outcome per pool (per-pool leadership telemetry parity)");
+    assertEquals(
+        2,
+        outcomes.stream().filter(o -> o.forged().isPresent()).count(),
+        "both elected pools forged");
+    assertTrue(
+        outcomes.get(1).forged().isEmpty(),
+        "the un-elected pool has no forged outcome and was never consulted");
+  }
+
+  @Test
+  void scheduledStepRunsNoProduceWhenNoPoolLeadsTheSlot() {
+    // A slot the schedule shows no leader for: no pool's produce() (and thus no VRF check) runs —
+    // the batch is skipped entirely.
+    AtomicInteger produceCalls = new AtomicInteger();
+    List<ProducerService.PoolProducer> pools =
+        List.of(stubPool(true, produceCalls), stubPool(true, produceCalls));
+
+    List<ProducerService.PoolForge> outcomes =
+        ProducerService.produceScheduled(pools, new int[] {}, CLOCK, () -> true);
+
+    assertEquals(0, produceCalls.get(), "a non-led slot runs NO produce()/VRF for any pool");
+    assertEquals(2, outcomes.size(), "still one (empty) outcome per pool for telemetry");
+    assertTrue(outcomes.stream().allMatch(o -> o.forged().isEmpty()), "nobody forged");
+  }
+
+  @Test
+  void scheduledStepHonoursTheMayForgeVeto() {
+    AtomicInteger produceCalls = new AtomicInteger();
+    List<ProducerService.PoolProducer> pools =
+        List.of(stubPool(true, produceCalls), stubPool(true, produceCalls));
+
+    List<ProducerService.PoolForge> outcomes =
+        ProducerService.produceScheduled(pools, new int[] {0, 1}, CLOCK, () -> false);
+
+    assertTrue(outcomes.isEmpty(), "a chain-level veto skips the whole slot, elected or not");
+    assertEquals(0, produceCalls.get(), "produce() never runs under a veto");
+  }
+
+  @Test
   void sleepsUntilThePreBoundaryWindow() {
     // now=0, boundary=1000ms, pre-boundary=15ms ⇒ sleep 985ms, then spin the last 15ms.
     assertEquals(985, ProducerService.sleepBeforeSpinMillis(0, 1000, 15));

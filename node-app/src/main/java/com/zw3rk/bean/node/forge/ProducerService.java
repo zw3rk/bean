@@ -290,11 +290,15 @@ public final class ProducerService {
             sigmaForEpoch,
             followEpochNonce,
             forgeableGate);
+    // A single pool never pays the multi-pool serial-VRF batch, so it needs no precomputed schedule
+    // (null ⇒ the live per-slot path). The schedule optimization is wired only for the multi-pool
+    // node (ProducerWiring), where the ~7-20 ms batch of 20 pools' VRF checks was the announce lag.
     return runConsolidated(
         List.of(pool),
         network,
         slotClock,
         mayForge,
+        null,
         spinToBoundary,
         spinPreBoundaryMillis,
         latency,
@@ -485,9 +489,18 @@ public final class ProducerService {
    *
    * <p>Per slot, on the named {@code block-producer} thread: detect a loop-level slot leap once
    * (log it; the per-pool services count but stay quiet); check the chain-level {@code mayForge}
-   * gate once for all pools (it depends only on the tip, identical for every pool); produce every
-   * leading pool ({@link #produceAll}) and emit its leadership + forged-block metrics; then perform
-   * ONE shared sleep/spin to the next slot boundary.
+   * gate once for all pools (it depends only on the tip, identical for every pool); produce the
+   * leading pool(s) and emit their leadership + forged-block metrics; then perform ONE shared
+   * sleep/spin to the next slot boundary.
+   *
+   * <p><b>Schedule-driven forge (#75).</b> When {@code scheduleProvider} is non-null it supplies
+   * the pool indices leading THIS slot from a precomputed per-epoch {@link LeadershipSchedule} — so
+   * a non-led slot runs <em>no</em> VRF check for any pool and a led slot runs {@code produce()}
+   * only for the elected pool(s) ({@link #produceScheduled}), collapsing the ~7-20 ms serial batch
+   * of all ~20 pools' per-slot VRF leader checks that delayed the announce. When the provider is
+   * null, or it has no schedule for the epoch yet (a fresh boundary, or σ still settling), the loop
+   * falls back to the live per-slot check over every pool ({@link #produceAll}) — always correct,
+   * never a missed forge.
    *
    * @return the producer thread (already started)
    */
@@ -496,6 +509,7 @@ public final class ProducerService {
       String network,
       SlotClock slotClock,
       BooleanSupplier mayForge,
+      LeadershipScheduleProvider scheduleProvider,
       boolean spinToBoundary,
       long spinPreBoundaryMillis,
       com.zw3rk.bean.node.LatencyStats latency,
@@ -557,11 +571,24 @@ public final class ProducerService {
                       }
                     }
                   }
-                  // G3 enforce-prep: mayForge is a CHAIN-LEVEL gate (tip forgeable?), identical for
-                  // every pool, so produceAll checks it ONCE per slot. In monitor mode it logs an
-                  // advisory but returns true; in enforce mode false ⇒ no pool builds on a tip bean
-                  // considers illegitimate. The slot is still slept through, keeping alignment.
-                  for (PoolForge pf : produceAll(pools, clock, mayForge)) {
+                  // #75 schedule-driven: consult the precomputed leadership schedule (O(1)).
+                  // Present
+                  // ⇒ forge ONLY the elected pool(s), skipping the per-slot VRF batch for the rest;
+                  // empty (no schedule yet / provider disabled) ⇒ fall back to the live per-slot
+                  // check over every pool. G3 enforce-prep: mayForge is a CHAIN-LEVEL gate (tip
+                  // forgeable?), identical for every pool, so it is checked ONCE per slot inside
+                  // either step. In monitor mode it logs an advisory but returns true; in enforce
+                  // mode false ⇒ no pool builds on a tip bean considers illegitimate. The slot is
+                  // still slept through, keeping alignment.
+                  Optional<int[]> scheduled =
+                      scheduleProvider == null
+                          ? Optional.empty()
+                          : scheduleProvider.leadersAt(slot);
+                  List<PoolForge> outcomes =
+                      scheduled.isPresent()
+                          ? produceScheduled(pools, scheduled.get(), clock, mayForge)
+                          : produceAll(pools, clock, mayForge);
+                  for (PoolForge pf : outcomes) {
                     // bean.forge.* (live-perf D9): a per-slot, per-pool leadership outcome (the
                     // same
                     // one event each pool's own thread used to emit), and the forge metrics when
@@ -624,7 +651,7 @@ public final class ProducerService {
    * empty list and {@code produce()} is never called for any pool. Pure-ish (no sleep, no I/O), so
    * the "forge every leader, not just one" contract is unit-testable with stub producers. (#104)
    */
-  static List<PoolForge> produceAll(
+  public static List<PoolForge> produceAll(
       List<PoolProducer> pools, Clock clock, BooleanSupplier mayForge) {
     if (mayForge != null && !mayForge.getAsBoolean()) {
       return List.of();
@@ -635,6 +662,45 @@ public final class ProducerService {
       long produceStart = System.nanoTime();
       Optional<ForgeLoop.Forged> forged = pp.producer().produce(clock);
       outcomes.add(new PoolForge(pp, forged, System.nanoTime() - produceStart));
+    }
+    return outcomes;
+  }
+
+  /**
+   * The SCHEDULE-DRIVEN per-slot step (#75): forge only the pools the precomputed {@link
+   * LeadershipSchedule} elected for this slot ({@code leaderIndices}), running {@code produce()} —
+   * and thus the VRF cert computation — for those and <b>no others</b>. Non-elected pools get an
+   * empty-forged outcome <em>without</em> a {@code produce()} call (no VRF), so the
+   * announce-critical work is O(elected), <b>independent of pool count</b> — the fix for the ~7-20
+   * ms serial-VRF batch (#104 forged the slot only after all ~20 pools' leader checks ran). The
+   * returned list still has one entry per pool, in order, so the caller emits per-pool leadership
+   * telemetry exactly as the live path does. {@code mayForge} is the chain-level gate, checked
+   * ONCE; a veto returns an empty list (no pool forges), matching {@link #produceAll}. Pure-ish (no
+   * sleep/I/O), so the no-VRF-batch contract is unit-testable with stub producers.
+   */
+  public static List<PoolForge> produceScheduled(
+      List<PoolProducer> pools, int[] leaderIndices, Clock clock, BooleanSupplier mayForge) {
+    if (mayForge != null && !mayForge.getAsBoolean()) {
+      return List.of();
+    }
+    boolean[] elected = new boolean[pools.size()];
+    for (int idx : leaderIndices) {
+      if (idx >= 0 && idx < elected.length) { // defensive: a schedule can only elect known pools
+        elected[idx] = true;
+      }
+    }
+    List<PoolForge> outcomes = new ArrayList<>(pools.size());
+    for (int i = 0; i < pools.size(); i++) {
+      PoolProducer pp = pools.get(i);
+      if (elected[i]) {
+        pp.sigmaLookupNanos().set(0); // honest 0 if σ wasn't looked up this slot
+        long produceStart = System.nanoTime();
+        Optional<ForgeLoop.Forged> forged = pp.producer().produce(clock);
+        outcomes.add(new PoolForge(pp, forged, System.nanoTime() - produceStart));
+      } else {
+        // NOT elected this slot: no produce(), no VRF. Report "did not lead" for telemetry parity.
+        outcomes.add(new PoolForge(pp, Optional.empty(), 0L));
+      }
     }
     return outcomes;
   }

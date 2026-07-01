@@ -24,6 +24,7 @@ import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.node.forge.BlockProducer;
 import com.zw3rk.bean.node.forge.ForgeServeMain;
+import com.zw3rk.bean.node.forge.LeadershipScheduleProvider;
 import com.zw3rk.bean.node.forge.PoolKeys;
 import com.zw3rk.bean.node.forge.ProducerService;
 import com.zw3rk.bean.storage.ChainDb;
@@ -382,6 +383,14 @@ final class ProducerWiring {
     // 1s-slot clock from this network's system start, so reuse it as the producer clock too.
     Path forgeCsv = ProducerService.forgeCsvPath(network);
     java.util.List<ProducerService.PoolProducer> poolProducers = new java.util.ArrayList<>();
+    // #75 leadership-schedule inputs, index-aligned with poolProducers: each pool's VRF secret key
+    // and its RAW (null-on-miss) σ lookup — the memoizedSigma below, NOT the ZERO-coalescing
+    // wrapper,
+    // so the schedule builder defers on a not-yet-settled epoch instead of baking a σ=0 whole-epoch
+    // skip. Consumed once, after the loop, to build the shared LeadershipScheduleProvider.
+    java.util.List<byte[]> scheduleVrfSecretKeys = new java.util.ArrayList<>();
+    java.util.List<java.util.function.LongFunction<Ratio>> scheduleSigmas =
+        new java.util.ArrayList<>();
     int started = 0;
     java.util.List<String> watchedPools = new java.util.ArrayList<>(); // σ-drift monitor (#35)
     for (Path keysDir : keyDirs) {
@@ -464,6 +473,12 @@ final class ProducerWiring {
                 sigmaForEpoch,
                 followEpochNonce,
                 forgeableGate));
+        // #75: capture this pool's leadership-schedule inputs (same VRF key + the raw null-on-miss
+        // σ
+        // the producer's leadership uses) in producer order, so the schedule's verdict is
+        // bit-identical to the live one.
+        scheduleVrfSecretKeys.add(keys.vrfSecretKey());
+        scheduleSigmas.add(memoizedSigma);
         System.out.printf(
             "⚒️  --producer: forging as the pool in %s (id %s…, protocol major %d)%n",
             keysDir, beanPoolId.substring(0, Math.min(16, beanPoolId.length())), protocolMajor);
@@ -478,13 +493,33 @@ final class ProducerWiring {
       if (started > 1) {
         System.out.printf("⚒️  --producer: %d pools forging on the shared chain%n", started);
       }
+      // #75: the precomputed leadership schedule the shared thread consults each slot — so the
+      // elected pool forges without waiting for the other ~19 pools' VRF leader checks (the ~7-20
+      // ms
+      // serial-VRF announce lag #104 introduced). Wired only when a FOLLOW η source exists (the
+      // multi-producer node path); its absence (sole-producer devnet) leaves the provider null, so
+      // runConsolidated keeps the live per-slot check. η/σ/f/EpochSchedule/stabilityWindow MUST
+      // match
+      // buildPoolProducer's exactly, so the schedule's verdict is bit-identical to the live forge.
+      LeadershipScheduleProvider scheduleProvider =
+          followEpochNonce == null
+              ? null
+              : new LeadershipScheduleProvider(
+                  EpochSchedule.forNetwork(network),
+                  HeaderMonitor.MAINNET_ACTIVE_SLOT_COEFF,
+                  HeaderMonitor.randomnessStabilisationWindow(
+                      HeaderMonitor.securityParam(target.magic())),
+                  followEpochNonce::forEpoch,
+                  scheduleVrfSecretKeys,
+                  scheduleSigmas);
       // ONE shared platform thread for every pool (#104) — the consolidation that removes the
-      // 40-thread contention. mayForge/spin/latency/forgeCsv are chain-level, passed once.
+      // 40-thread contention. mayForge/schedule/spin/latency/forgeCsv are chain-level, passed once.
       ProducerService.runConsolidated(
           poolProducers,
           network,
           forgeSlotClock,
           mayForge,
+          scheduleProvider,
           forgeSpinToBoundary,
           forgeSpinPreBoundaryMillis,
           latency,
