@@ -239,6 +239,10 @@ mini-protocol, an era's rules) gets ≥2 independent passes reconciled in
   [lode/plan/bean-index-r-interface-prd.md](lode/plan/bean-index-r-interface-prd.md).
   This is a read-only R analytics client for the indexer/sentry surfaces:
   REST-first, with optional ClickHouse/DBI and Arrow/Parquet/bulk data support.
+- **Kalxas Telegram intelligence bot**: see
+  [lode/plan/kalxas-telegram-intelligence-bot-prd.md](lode/plan/kalxas-telegram-intelligence-bot-prd.md).
+  This is the Telegram-native distribution, Stars payment, alerting, report
+  delivery, and entitlement gate for the read-only chain intelligence platform.
 
 ---
 
