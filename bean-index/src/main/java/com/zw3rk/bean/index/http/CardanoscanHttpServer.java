@@ -18,14 +18,17 @@ package com.zw3rk.bean.index.http;
 
 import com.zw3rk.bean.index.BlockStore;
 import com.zw3rk.bean.index.HandleIndex;
+import com.zw3rk.bean.index.LedgerAccountingProjection;
 import com.zw3rk.bean.index.LedgerProjection;
 import com.zw3rk.bean.index.OutputRef;
 import com.zw3rk.bean.index.QueryIndex;
 import com.zw3rk.bean.index.TxRecord;
 import com.zw3rk.bean.index.cnt.Bech32;
+import com.zw3rk.bean.index.http.scan.ScanAccountApi;
 import com.zw3rk.bean.index.http.scan.ScanAddressApi;
 import com.zw3rk.bean.index.http.scan.ScanAssetApi;
 import com.zw3rk.bean.index.http.scan.ScanBlockApi;
+import com.zw3rk.bean.index.http.scan.ScanPoolApi;
 import com.zw3rk.bean.index.http.scan.ScanStubs;
 import com.zw3rk.bean.index.http.scan.ScanTxApi;
 import com.zw3rk.bean.ledger.conway.AssetId;
@@ -68,16 +71,19 @@ public final class CardanoscanHttpServer implements AutoCloseable {
 
   private final QueryIndex index;
   private final BlockStore blockStore; // nullable — block/tx-detail routes 503 when absent
-  private final LedgerProjection ledger; // nullable — Tier-2 pool/gov (later phases)
+  private final LedgerProjection ledger; // nullable — Tier-2 pool/gov registry
+  private final LedgerAccountingProjection accounting; // nullable — reward/σ/pots accounting
   private final HandleIndex handleIndex; // nullable — historical $handle (later phases)
   private final int networkId;
   private final LongUnaryOperator epochToFirstSlot; // nullable — epoch derivation from slot
   private final ScanAddressApi addressApi;
   private final ScanAssetApi assetApi;
+  private final ScanPoolApi poolApi; // nullable — needs the ledger projection
+  private final ScanAccountApi accountApi; // nullable — needs the ledger projection
   private QueryHttpTransport transport;
 
   public CardanoscanHttpServer(QueryIndex index, BlockStore blockStore) {
-    this(index, blockStore, null, null, 1, null);
+    this(index, blockStore, null, null, null, 1, null, 0);
   }
 
   public CardanoscanHttpServer(
@@ -87,14 +93,29 @@ public final class CardanoscanHttpServer implements AutoCloseable {
       HandleIndex handleIndex,
       int networkId,
       LongUnaryOperator epochToFirstSlot) {
+    this(index, blockStore, ledger, null, handleIndex, networkId, epochToFirstSlot, 0);
+  }
+
+  public CardanoscanHttpServer(
+      QueryIndex index,
+      BlockStore blockStore,
+      LedgerProjection ledger,
+      LedgerAccountingProjection accounting,
+      HandleIndex handleIndex,
+      int networkId,
+      LongUnaryOperator epochToFirstSlot,
+      long optimalPoolCount) {
     this.index = Objects.requireNonNull(index, "index");
     this.blockStore = blockStore;
     this.ledger = ledger;
+    this.accounting = accounting;
     this.handleIndex = handleIndex;
     this.networkId = networkId & 0x0F;
     this.epochToFirstSlot = epochToFirstSlot;
     this.addressApi = new ScanAddressApi(index);
     this.assetApi = new ScanAssetApi(index);
+    this.poolApi = ledger == null ? null : new ScanPoolApi(ledger, accounting, optimalPoolCount);
+    this.accountApi = ledger == null ? null : new ScanAccountApi(ledger, accounting);
   }
 
   /** Start on {@code port} (0 = ephemeral) on the default (Helidon) transport; returns the port. */
@@ -128,8 +149,8 @@ public final class CardanoscanHttpServer implements AutoCloseable {
    * (mirrors the Rich server contract).
    */
   private static HttpReply error(Throwable t) {
-    if (t instanceof BlockStoreUnavailable) {
-      return HttpReply.json(503, err("block store is not available on this index"));
+    if (t instanceof Unavailable u) {
+      return HttpReply.json(503, err(u.getMessage()));
     }
     int status = t instanceof IllegalArgumentException ? 400 : 500;
     return HttpReply.json(status, err(String.valueOf(t.getMessage())));
@@ -200,7 +221,40 @@ public final class CardanoscanHttpServer implements AutoCloseable {
       AssetId id = assetId(segment(path, "/tokenHolders/"));
       return HttpReply.json(200, readIndex(() -> assetApi.holdersByAsset(id)));
     }
+    // Pool — REST list/detail + web path.
+    if (path.equals("/api/v1/pool/list")) {
+      return HttpReply.json(200, requirePool().pools());
+    }
+    if (path.equals("/api/v1/pool")) {
+      return respondOrNotFound(requirePool().pool(poolIdBytes(required(req, "poolId"))), "pool");
+    }
+    if (path.startsWith("/pool/")) {
+      return respondOrNotFound(requirePool().pool(poolIdBytes(segment(path, "/pool/"))), "pool");
+    }
+    // Reward account / stake key — REST + web path.
+    if (path.equals("/api/v1/rewardAccount")) {
+      byte[] acct = rewardAccountBytes(required(req, "rewardAddress"));
+      return HttpReply.json(200, requireAccount().account(acct));
+    }
+    if (path.startsWith("/stakeKey/")) {
+      byte[] acct = rewardAccountBytes(segment(path, "/stakeKey/"));
+      return HttpReply.json(200, requireAccount().account(acct));
+    }
     return HttpReply.json(404, err("not found"));
+  }
+
+  private ScanPoolApi requirePool() {
+    if (poolApi == null) {
+      throw new Unavailable("ledger projection is not enabled on this index");
+    }
+    return poolApi;
+  }
+
+  private ScanAccountApi requireAccount() {
+    if (accountApi == null) {
+      throw new Unavailable("ledger projection is not enabled on this index");
+    }
+    return accountApi;
   }
 
   // ---- Block ---------------------------------------------------------------------------------
@@ -314,13 +368,18 @@ public final class CardanoscanHttpServer implements AutoCloseable {
 
   private BlockStore blockStore() {
     if (blockStore == null) {
-      throw new BlockStoreUnavailable();
+      throw new Unavailable("block store is not available on this index");
     }
     return blockStore;
   }
 
   /** Marker for "this route needs the block store, which is not wired" → mapped to 503. */
-  private static final class BlockStoreUnavailable extends RuntimeException {}
+  /** A required store/projection isn't wired on this index → mapped to 503 with the message. */
+  private static final class Unavailable extends RuntimeException {
+    Unavailable(String message) {
+      super(message);
+    }
+  }
 
   private <T> T readIndex(Supplier<T> read) {
     return index.read(read);
@@ -395,6 +454,18 @@ public final class CardanoscanHttpServer implements AutoCloseable {
     return (s.startsWith("addr") || s.startsWith("stake"))
         ? Bech32.decode(s).data()
         : HEX.parseHex(s);
+  }
+
+  /** A pool id: CIP-5 bech32 ({@code pool1…}) or the raw 28-byte operator key hash hex. */
+  private static byte[] poolIdBytes(String s) {
+    return s.startsWith("pool") ? Bech32.decode(s).data() : HEX.parseHex(s);
+  }
+
+  /**
+   * A reward account: bech32 ({@code stake…}) or the raw 29-byte hex (header ‖ 28-byte cred hash).
+   */
+  private static byte[] rewardAccountBytes(String s) {
+    return s.startsWith("stake") ? Bech32.decode(s).data() : HEX.parseHex(s);
   }
 
   /** The {@code /api/v1/asset} selector: {@code ?assetId=} (fingerprint lookup is unsupported). */

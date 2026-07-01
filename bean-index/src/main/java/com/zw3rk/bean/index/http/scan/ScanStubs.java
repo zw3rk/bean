@@ -88,7 +88,10 @@ public final class ScanStubs {
     REASONS.put("pool.activePledge", "needs ledger epoch stake state");
     REASONS.put("pool.saturationLevel", "needs ledger epoch stake distribution + total-stake");
     REASONS.put("pool.lifetimeBlocks", "needs per-epoch block-production history");
+    REASONS.put(
+        "pool.currentEpochBlocks", "needs per-block issuer tracking (the reward-update pass)");
     REASONS.put("pool.lifetimeRewards", "needs ledger reward state");
+    REASONS.put("pool.activeStake", "the ledger-accounting projection is not wired on this index");
     REASONS.put("rewardAccount.stake", "needs ledger epoch stake state");
     REASONS.put("rewardAccount.rewardsAvailable", "needs ledger reward state");
     REASONS.put("rewardAccount.rewardsWithdrawn", "needs ledger reward accounting");
