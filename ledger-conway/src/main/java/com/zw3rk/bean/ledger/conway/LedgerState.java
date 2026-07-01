@@ -156,6 +156,17 @@ public final class LedgerState {
   /** the pots (treasury, reserves, fees); {@code null} until {@link #seedPots} from bootstrap. */
   private Pots pots;
 
+  /**
+   * The {@code poolDeposit} protocol parameter (deployed pparams idx 6) — the registration deposit a
+   * stake pool locks, returned to its reward account at POOLREAP when the pool retires. {@code -1}
+   * until {@link #seedPoolDeposit} from bootstrap; a retirement then refunds nothing (the σ reward
+   * half is left unchanged rather than credited a wrong amount). cardano-ledger tracks the actual
+   * per-pool paid deposit in {@code psDeposits}; on every Cardano network {@code poolDeposit} is a
+   * constant 500 ADA that has never changed, so the flat parameter is byte-exact with {@code
+   * psDeposits} here (a per-pool refinement would only matter on a chain that changed it).
+   */
+  private long poolDeposit = -1;
+
   /** the reward formula params (ρ, τ, a0, nOpt); {@code null} until {@link #seedRewardParams}. */
   private RewardParams rewardParams;
 
@@ -889,6 +900,15 @@ public final class LedgerState {
    */
   public void seedPots(Pots seed) {
     this.pots = seed;
+  }
+
+  /**
+   * Seed the {@code poolDeposit} protocol parameter (deployed pparams idx 6) so a pool retirement
+   * refunds the correct deposit to its reward account at POOLREAP (cardano-ledger {@code
+   * PoolReap.hs}). Without it a retirement refunds nothing.
+   */
+  public void seedPoolDeposit(long deposit) {
+    this.poolDeposit = deposit;
   }
 
   /** Seed the reward-formula params (ρ, τ, a0, nOpt) from the bootstrap snapshot. */
