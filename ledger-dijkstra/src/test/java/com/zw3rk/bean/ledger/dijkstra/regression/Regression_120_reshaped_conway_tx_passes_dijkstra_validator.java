@@ -18,7 +18,6 @@ package com.zw3rk.bean.ledger.dijkstra.regression;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
@@ -42,14 +41,15 @@ import org.junit.jupiter.api.Test;
  * DijkstraLedgerValidator} — the same validator the root-cause tool used to prove a 4-element tx is
  * rejected outright and the 3-element form is accepted.
  *
- * <p>This ties the reshape end to end: (1) a Conway 4-element {@code [body, wits, is_valid, aux]}
- * is rejected by {@link DijkstraTx#decodeTransaction} (the validator's decode gate — an {@code
- * is_valid} flag must never be read off a Dijkstra tx); (2) {@code
- * Mempool.Tx.standaloneCborDijkstra()} re-wraps it to the native 3-element shape; (3) that reshaped
- * tx both decodes AND passes full phase-1 {@link DijkstraLedgerValidator#validate} (UTXO + UTXOW +
- * value conservation), because the body — hence the txid and the vkey witness over it — is
- * untouched. So a cert / pool-registration tx built by the vendored Conway cli, submitted over N2C
- * and reshaped, is exactly the tx a Dijkstra producer will forge and adopt.
+ * <p>This ties the reshape end to end: (1) a Conway 4-element {@code [body, wits, is_valid=true,
+ * aux]} decodes through {@link DijkstraTx#decodeTransaction} — bean #123 accepts the 4-element
+ * {@code is_valid == true} mempool form (it is in {@code transaction_mempool}) and passes it
+ * phase-1 directly; (2) {@code Mempool.Tx.standaloneCborDijkstra()} additionally re-wraps it to the
+ * native 3-element diffusion shape; (3) that reshaped tx <em>also</em> decodes AND passes full
+ * phase-1 {@link DijkstraLedgerValidator#validate} (UTXO + UTXOW + value conservation), because the
+ * body — hence the txid and the vkey witness over it — is untouched. So a cert / pool-registration
+ * tx built by the vendored Conway cli, submitted over N2C and reshaped, is exactly the tx a
+ * Dijkstra producer will forge and adopt.
  */
 final class Regression_120_reshaped_conway_tx_passes_dijkstra_validator {
 
@@ -78,13 +78,20 @@ final class Regression_120_reshaped_conway_tx_passes_dijkstra_validator {
             .writeNull()
             .toByteArray();
 
-    // (1) bean's Dijkstra decode gate rejects the Conway 4-element shape outright.
-    assertThrows(
-        IllegalStateException.class,
-        () -> DijkstraTx.decodeTransaction(conway4),
-        "a 4-element Conway tx is rejected by the Dijkstra decoder");
+    // (1) bean's Dijkstra decode gate ACCEPTS the 4-element is_valid==true mempool form (bean #123)
+    // and the decoded tx passes the full phase-1 validator directly — the body/witnesses are
+    // era-shared, so the tx is admissible as-submitted, not only after reshaping.
+    DijkstraLedgerValidator preReshapeValidator =
+        new DijkstraLedgerValidator(
+            viewOf(
+                utxoWith(
+                    new Transaction.Input(inputTxId, 0),
+                    new UtxoEntry(1_170_000, payCred, MultiAsset.EMPTY))));
+    assertDoesNotThrow(
+        () -> preReshapeValidator.validate(DijkstraTx.decodeTransaction(conway4)),
+        "the 4-element is_valid==true tx decodes and passes phase-1 (bean #123)");
 
-    // (2) reshape to the native 3-element Dijkstra shape (drop is_valid).
+    // (2) reshape to the native 3-element Dijkstra shape (drop is_valid) for canonical diffusion.
     byte[] reshaped =
         Mempool.Tx.decode(conway4)
             .standaloneCborDijkstra()

@@ -719,10 +719,39 @@ final class DijkstraTxTest {
   }
 
   @Test
-  void rejectsFourElementTransaction() {
-    // A 4-element [body, wits, bool, aux] is the CONWAY form (with is_valid). A Dijkstra standalone
-    // tx is strictly 3-element; the is_valid moved to block level. Reject the Conway shape so the
-    // era boundary is explicit (an is_valid flag must never be read off a Dijkstra tx).
+  void acceptsFourElementMempoolFormWithIsValidTrue() {
+    // The Dijkstra CDDL admits the incoming mempool tx in TWO shapes (bean #123):
+    //   transaction_mempool = transaction
+    //                       / [transaction_body, transaction_witness_set, true, auxiliary_data/nil]
+    // The 4-element form carries the deprecated is_valid bool (still emitted by a Conway-built
+    // cardano-cli); it is admissible when is_valid == true and normalizes to the SAME body/txid as
+    // the native 3-element `transaction`. bean must accept it, not reject it as an over-strict
+    // gate.
+    byte[] rawBody = conwayShapedBody(filled(32, 0xAB), 0, filled(29, 0x00), 1_000_000, 170_000);
+    byte[] rawWits = new CborWriter().writeMapHeader(0).toByteArray();
+    byte[] four =
+        new CborWriter()
+            .writeArrayHeader(4)
+            .writeEncoded(rawBody)
+            .writeEncoded(rawWits)
+            .writeBool(true) // is_valid == true — the mempool-admissible shape
+            .writeNull()
+            .toByteArray();
+    DijkstraTx.DecodedTransaction d = DijkstraTx.decodeTransaction(four);
+    assertTrue(d.valid(), "is_valid is normalized to valid=true");
+    assertArrayEquals(rawBody, d.rawBody(), "the body is preserved verbatim");
+    assertArrayEquals(
+        Blake2b.hash256(rawBody), d.body().txId(), "txid = Blake2b-256 of the exact body bytes");
+    // it is the same transaction as the native 3-element form (same body, same txid).
+    DijkstraTx.DecodedTransaction three = DijkstraTx.decodeTransaction(standaloneTx(rawBody));
+    assertArrayEquals(three.body().txId(), d.body().txId(), "3-element and 4-element txids match");
+  }
+
+  @Test
+  void rejectsFourElementTransactionWithIsValidFalse() {
+    // The 4-element is_valid == false shape is NOT in transaction_mempool: an invalid tx is carried
+    // only at block level (invalid_transactions), never admitted to the mempool. Reject it, so bean
+    // never admits a shape the Dijkstra network rejects at the mempool boundary.
     byte[] rawBody = conwayShapedBody(filled(32, 0xAB), 0, filled(29, 0x00), 1_000_000, 170_000);
     byte[] rawWits = new CborWriter().writeMapHeader(0).toByteArray();
     byte[] tx =
@@ -730,7 +759,24 @@ final class DijkstraTxTest {
             .writeArrayHeader(4)
             .writeEncoded(rawBody)
             .writeEncoded(rawWits)
+            .writeBool(false) // is_valid == false — not admissible
+            .writeNull()
+            .toByteArray();
+    assertThrows(IllegalStateException.class, () -> DijkstraTx.decodeTransaction(tx));
+  }
+
+  @Test
+  void rejectsTransactionArityOutsideThreeOrFour() {
+    // Neither `transaction` (3) nor the mempool form (4) — a 5-element array is rejected outright.
+    byte[] rawBody = conwayShapedBody(filled(32, 0xAB), 0, filled(29, 0x00), 1_000_000, 170_000);
+    byte[] rawWits = new CborWriter().writeMapHeader(0).toByteArray();
+    byte[] tx =
+        new CborWriter()
+            .writeArrayHeader(5)
+            .writeEncoded(rawBody)
+            .writeEncoded(rawWits)
             .writeBool(true)
+            .writeNull()
             .writeNull()
             .toByteArray();
     assertThrows(IllegalStateException.class, () -> DijkstraTx.decodeTransaction(tx));

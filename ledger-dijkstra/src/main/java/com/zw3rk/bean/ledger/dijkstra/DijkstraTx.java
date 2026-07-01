@@ -27,10 +27,14 @@ import java.lang.foreign.ValueLayout;
 import java.util.Optional;
 
 /**
- * Decoder for Dijkstra-era standalone transactions. The Dijkstra transaction is the 3-element
- * {@code transaction = [transaction_body, transaction_witness_set, auxiliary_data/nil]} — the
- * top-level {@code is_valid} bool of Conway moved to block level, so a standalone Dijkstra tx is
- * always phase-1 valid ({@code valid = true}).
+ * Decoder for Dijkstra-era standalone transactions. The native Dijkstra transaction is the
+ * 3-element {@code transaction = [transaction_body, transaction_witness_set, auxiliary_data/nil]} —
+ * the top-level {@code is_valid} bool of Conway moved to block level, so a standalone Dijkstra tx
+ * is always phase-1 valid ({@code valid = true}). The incoming mempool shape ({@code
+ * transaction_mempool}) additionally accepts the backwards-compatible 4-element {@code [body,
+ * witness_set, is_valid, auxiliary_data/nil]} form when {@code is_valid == true} (deprecated but
+ * still emitted by a Conway-built {@code cardano-cli}); {@code decodeTransaction} normalizes it to
+ * the same {@code valid = true} representation. See {@link #decodeTransaction} for the CDDL.
  *
  * <p>The body keys 0-22 are byte-identical to Conway. This decoder therefore <em>reuses</em> the
  * Conway body decode rather than copying it: it splits the Dijkstra-specific keys (14 {@code
@@ -99,22 +103,58 @@ public final class DijkstraTx {
       boolean valid) {}
 
   /**
-   * Decode a standalone Dijkstra transaction, preserving each part's raw bytes. The body must be
-   * the 3-element form; a 4-element array is the Conway shape (with is_valid) and is rejected — an
-   * is_valid flag must never be read off a Dijkstra tx (it would mis-parse the auxiliary data).
-   * Rejects any trailing bytes after the transaction (the node's {@code decodeFull} does too).
+   * Decode a standalone Dijkstra transaction, preserving each part's raw bytes. Accepts both
+   * incoming mempool shapes the Dijkstra CDDL admits ({@code
+   * eras/dijkstra/impl/cddl/data/dijkstra.cddl} @ {@link PinnedCddl#COMMIT}):
+   *
+   * <pre>{@code
+   * transaction_mempool = transaction
+   *                     / [transaction_body, transaction_witness_set, true, auxiliary_data / nil]
+   * }</pre>
+   *
+   * <ul>
+   *   <li>the native 3-element {@code transaction = [body, witness_set, auxiliary_data / nil]} —
+   *       the top-level {@code is_valid} bool of Conway moved to block level, so a Dijkstra
+   *       standalone tx carries none and is always {@code valid = true};
+   *   <li>the backwards-compatible 4-element {@code [body, witness_set, is_valid, auxiliary_data /
+   *       nil]} mempool form — {@code is_valid} is <em>deprecated</em> but still accepted on the
+   *       way in ({@code cardano-cli} built against Conway still emits it), and stripped only at
+   *       block inclusion. It is admissible <b>only when {@code is_valid == true}</b>: the {@code
+   *       false} shape is not in {@code transaction_mempool} (an invalid tx is carried at block
+   *       level via {@code invalid_transactions}, never admitted to the mempool).
+   * </ul>
+   *
+   * <p>{@code is_valid} is normalized away — the returned {@link DecodedTransaction#valid()} is
+   * always {@code true}, so every downstream path treats the two arities as the same transaction
+   * (same body, same txid). Any other arity is rejected, as are trailing bytes after the
+   * transaction (the node's {@code decodeFull} does too).
    */
   public static DecodedTransaction decodeTransaction(byte[] txCbor) {
     CborReader r = new CborReader(MemorySegment.ofArray(txCbor));
     long n = r.readArrayHeader();
-    if (n != 3) {
+    if (n != 3 && n != 4) {
       throw new IllegalStateException(
-          "Dijkstra transaction must be a 3-element [body, witness_set, auxiliary_data/nil], got "
+          "Dijkstra transaction must be a 3-element [body, witness_set, auxiliary_data/nil] or the"
+              + " backwards-compatible 4-element mempool form [body, witness_set, true,"
+              + " auxiliary_data/nil], got "
               + n
               + " elements");
     }
     byte[] rawBody = bytes(r.readRawItem());
     byte[] rawWitnessSet = bytes(r.readRawItem());
+    if (n == 4) {
+      // The 4-element mempool form carries the deprecated is_valid bool; transaction_mempool admits
+      // only the `true` shape. Reject is_valid == false — that shape is not an admissible incoming
+      // mempool tx (invalid txs live at block level). We consume-and-discard the flag otherwise: it
+      // is normalized to true (Dijkstra strips it at block inclusion).
+      boolean isValid = r.readBool();
+      if (!isValid) {
+        throw new IllegalStateException(
+            "Dijkstra 4-element mempool transaction requires is_valid == true; an is_valid == false"
+                + " transaction is not admissible (invalid transactions are carried only at block"
+                + " level, never in transaction_mempool)");
+      }
+    }
     byte[] rawAuxiliaryData = null;
     if (r.peekMajorType() == 7) {
       r.readNull(); // auxiliary_data = nil
@@ -130,7 +170,7 @@ public final class DijkstraTx {
         rawBody,
         rawWitnessSet,
         rawAuxiliaryData,
-        true);
+        true); // is_valid normalized to true (Dijkstra strips it at block inclusion)
   }
 
   /**
