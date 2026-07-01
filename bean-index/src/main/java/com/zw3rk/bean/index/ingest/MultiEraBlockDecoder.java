@@ -18,6 +18,8 @@ package com.zw3rk.bean.index.ingest;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.consensus.TPraosHeader;
+import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.ledger.byron.ByronTx;
@@ -28,6 +30,7 @@ import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.era.Era;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
@@ -101,11 +104,52 @@ public final class MultiEraBlockDecoder {
 
   /**
    * An {@link ImmutableDbBackfill.BlockDecoder} that folds every era (the from-genesis backfill).
+   * Captures the block-producer pool id (the ledger-accounting reward-calc input) alongside the
+   * transactions — {@link #conway()} already did this, but the all-era path previously dropped the
+   * header, so from-genesis reward tallies were empty (W1b of
+   * lode/plan/from-genesis-accounting-and-checkpoint.md).
    */
   public static ImmutableDbBackfill.BlockDecoder allEras() {
     return sb ->
         transactions(sb.body())
-            .map(txs -> new IngestBlock(new IndexPoint(sb.slotNo(), sb.hash()), sb.blockNo(), txs));
+            .map(
+                txs ->
+                    new IngestBlock(
+                        new IndexPoint(sb.slotNo(), sb.hash()),
+                        sb.blockNo(),
+                        txs,
+                        IngestBlock.UNKNOWN_PROTO,
+                        IngestBlock.UNKNOWN_PROTO,
+                        issuerPoolId(sb.body())));
+  }
+
+  /**
+   * The block producer's pool id ({@code Blake2b-224(issuer cold vkey)}) for an era-tagged block,
+   * or an empty array when the era carries no pool issuer (Byron) or is not decodable (Dijkstra /
+   * unknown). Era-dispatched by the raw {@code cardanoBlock} arm (mirrors {@code
+   * MultiEraStakingReplay.issuerPoolId}): the Praos header reader for Babbage/Conway (arm 6/7), the
+   * TPraos header's issuer field for Shelley→Alonzo (arm 2–5). Overlay/BFT blocks
+   * (pre-decentralisation) carry a genesis-delegate issuer that simply won't match a registered
+   * pool — correct, they earn no pool reward. One structural pass over the header envelope; the
+   * segments (skipped) are not needed.
+   */
+  static byte[] issuerPoolId(byte[] blockBytes) {
+    CborReader r = new CborReader(MemorySegment.ofArray(blockBytes));
+    if (r.peekMajorType() == 6) { // optional tag-24 (Serialised) wrapper — the live BlockFetch path
+      r = new CborReader(r.readCborInCbor());
+    }
+    r.readArrayHeader(); // [arm, eraBlock]
+    int arm = Math.toIntExact(r.readUInt());
+    if (arm < Era.SHELLEY.blockArm() || arm > Era.CONWAY.blockArm()) {
+      // Byron (arm 0 EBB / 1 main) carries no stake; Dijkstra (arm 8) / unknown is skipped anyway.
+      return new byte[0];
+    }
+    r.readArrayHeader(); // eraBlock = [header, seg0, …]
+    byte[] header = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+    // Babbage/Conway (arm 6/7) use the Praos header; Shelley→Alonzo (arm 2–5) the TPraos header.
+    return arm >= Era.BABBAGE.blockArm()
+        ? BlockHeader.issuerPoolId(header)
+        : Blake2b.hash224(TPraosHeader.decode(header).issuerVkey());
   }
 
   /**

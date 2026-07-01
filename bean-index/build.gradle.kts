@@ -17,6 +17,10 @@ dependencies {
     implementation(project(":storage"))
     // For the ingest path: BlockView (era-tagged block decode) + the N2C chain-sync client.
     implementation(project(":network-protocols"))
+    // The pre-Babbage (TPraos) block-header decode for the from-genesis block-producer id (W1b of
+    // lode/plan/from-genesis-accounting-and-checkpoint.md). A legal downward edge (consensus rank 5
+    // < bean-index rank 6); the dep-direction gate enforces it.
+    implementation(project(":consensus"))
     // Experimental backend only. The artifact carries its supported native libraries in the jar;
     // keep this dependency module-local so lower ledger/storage modules remain RocksDB-free.
     implementation("org.rocksdb:rocksdbjni:10.10.1")
