@@ -182,6 +182,58 @@ class UtxoBlockDiffTest {
     assertPresentEquals(out2, diff.get(key(bodyTxId(tx2), 0)));
   }
 
+  // -------------------------------------------- Leios Endorser Block txs (#129)
+
+  @Test
+  void endorserBlockTxSpendsInputsAndCreatesOutputs() {
+    // A ranking block with no txs of its own, plus an Endorser Block whose one tx spends an input
+    // and creates an output — the shape of the magic-164 spend that lives ONLY in the EB (#129).
+    Transaction.Input spent = new Transaction.Input(txId(0x71), 0);
+    byte[] out = conwayTxOut(enterpriseAddr(0x72), 9_800_000_000L);
+    byte[] ebTxBody = body(List.of(spent), List.of(out));
+    byte[] ebTxId = ConwayTx.txId(ebTxBody);
+
+    Map<UtxoKey, UtxoLookup> diff =
+        UtxoBlockDiff.of(new ConwayBlockBody(List.of()), List.of(ebTxBody));
+
+    assertEquals(2, diff.size(), "1 EB-tx spend + 1 EB-tx create");
+    assertSame(
+        UtxoLookup.TOMBSTONE,
+        diff.get(key(spent.txId(), spent.index())),
+        "the EB transaction's input is tombstoned — no more double-spend");
+    assertPresentEquals(out, diff.get(key(ebTxId, 0)), "the EB transaction's output is created");
+  }
+
+  @Test
+  void rankingAndEndorserFoldTogetherNewestWins() {
+    // The RB creates (id1,0); an EB tx then spends it. Net across RB+EB: the key is a Tombstone.
+    byte[] rbOut = conwayTxOut(enterpriseAddr(0x80), 5_000_000);
+    ConwayBlockBody.BlockTransaction rbTx = validTx(List.of(), List.of(rbOut));
+    byte[] id1 = bodyTxId(rbTx);
+    byte[] ebTxBody = body(List.of(new Transaction.Input(id1, 0)), List.of());
+
+    Map<UtxoKey, UtxoLookup> diff = UtxoBlockDiff.of(block(rbTx), List.of(ebTxBody));
+
+    assertEquals(1, diff.size(), "RB-created then EB-spent nets to one key");
+    assertSame(
+        UtxoLookup.TOMBSTONE,
+        diff.get(key(id1, 0)),
+        "an EB tx spending an RB-created output nets to a Tombstone (newest-wins across RB+EB)");
+  }
+
+  @Test
+  void emptyEndorserListIsIdenticalToRankingBlockOnly() {
+    Transaction.Input x = new Transaction.Input(txId(0x90), 0);
+    byte[] out = conwayTxOut(enterpriseAddr(0x91), 7);
+    ConwayBlockBody.BlockTransaction rbTx = validTx(List.of(x), List.of(out));
+
+    Map<UtxoKey, UtxoLookup> rbOnly = UtxoBlockDiff.of(block(rbTx));
+    Map<UtxoKey, UtxoLookup> rbEmptyEb = UtxoBlockDiff.of(block(rbTx), List.of());
+
+    assertEquals(rbOnly.keySet(), rbEmptyEb.keySet(), "empty EB list ⇒ same diff as RB-only");
+    assertEquals(rbOnly.size(), rbEmptyEb.size(), "empty EB list changes nothing");
+  }
+
   // ------------------------------------------------------------- edge / negative
 
   @Test

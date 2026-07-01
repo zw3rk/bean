@@ -48,6 +48,7 @@ import java.util.Arrays;
 import java.util.Deque;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -318,16 +319,32 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
 
   @Override
   public void applyBlock(LedgerPoint point, byte[] rawBlock) {
+    applyBlock(point, rawBlock, List.of());
+  }
+
+  /**
+   * Apply a ranking block <b>together with the transactions of the Leios Endorser Block it
+   * applies</b> ({@code endorserBlockTxBodies} — the raw Conway-shaped tx bodies the RB
+   * announces/certifies, fetched by hash over the Leios protocol). This is the follow-path seam
+   * that closes the from-genesis UTxO Leios gap (#129): on magic-164 a spend can live <em>only</em>
+   * in an EB (present in no ranking block's {@code tx_bodies}), so applying the RB alone leaves the
+   * input unspent and bean forges a double-spend — see {@link UtxoBlockDiff#of(ConwayBlockBody,
+   * List)}. Callers that do not fetch EBs (e.g. {@code --leios-wire none}) pass an empty list and
+   * get the prior RB-only behaviour exactly.
+   */
+  public void applyBlock(LedgerPoint point, byte[] rawBlock, List<byte[]> endorserBlockTxBodies) {
     BlockView block = BlockView.decode(rawBlock);
     if (block.isConway()) {
-      apply(point, ConwayBlockBody.decode(block.bodySegments()));
+      apply(point, ConwayBlockBody.decode(block.bodySegments()), endorserBlockTxBodies);
     } else if (block.isDijkstra()) {
       // Dijkstra arm-8 ranking block: the first four segregated-witness segments are the
       // Conway-shaped body (tx_bodies, tx_witness_sets, auxiliary_data, invalid_transactions);
       // segments 4/5 are the leios_cert/peras_cert and carry no UTxO. Applying only Conway here
       // (the prior behaviour) left the overlay empty on a Dijkstra net (e.g. magic-164), so query
-      // utxo served nothing — mirror CardanoBlockDecode and fold the Conway-shaped prefix.
-      apply(point, ConwayBlockBody.decode(block.bodySegments().subList(0, 4)));
+      // utxo served nothing — mirror CardanoBlockDecode and fold the Conway-shaped prefix. The
+      // ranking block's OWN txs live here; the Endorser Block's txs arrive via the parameter above.
+      apply(
+          point, ConwayBlockBody.decode(block.bodySegments().subList(0, 4)), endorserBlockTxBodies);
     }
     // else: pre-Conway / unknown era — nothing to apply.
   }
@@ -338,12 +355,23 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
    * bounded to the rollback window).
    */
   synchronized void apply(LedgerPoint point, ConwayBlockBody body) {
+    apply(point, body, List.of());
+  }
+
+  /**
+   * Apply a decoded ranking block AND its Endorser Block's transactions as one volatile layer (the
+   * EB spends/creates fold in after the RB's own — see {@link UtxoBlockDiff#of(ConwayBlockBody,
+   * List)}). {@code endorserBlockTxBodies} is empty for a plain RB (or a caller that does not fetch
+   * EBs), reproducing the prior single-argument behaviour byte-for-byte.
+   */
+  synchronized void apply(
+      LedgerPoint point, ConwayBlockBody body, List<byte[]> endorserBlockTxBodies) {
     // Idempotent per point: ignore a block at or before the point we've already applied.
     LedgerPoint at = currentPoint;
     if (at != null && point.slot() <= at.slot()) {
       return;
     }
-    head = head.apply(UtxoBlockDiff.of(body), point.slot());
+    head = head.apply(UtxoBlockDiff.of(body, endorserBlockTxBodies), point.slot());
     volatilePoints.addLast(point);
     currentPoint = point;
     if (++sinceFlush >= flushEvery && volatilePoints.size() > maxHistory) {
@@ -486,8 +514,8 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
    * adoptHandle-mode live-point tracking (L2.3 A1): the follower advances this instance's live
    * applied point as it extends/rolls back the selected fork, so {@link #currentPoint()} and the
    * {@code #75} no-gap health check stay meaningful even though {@link #apply} is not driving them.
-   * Cheap volatile field write only — the volatile diff window itself lives in the follower's {@code
-   * MultiForkUtxo}.
+   * Cheap volatile field write only — the volatile diff window itself lives in the follower's
+   * {@code MultiForkUtxo}.
    */
   public void setLivePoint(LedgerPoint point) {
     this.currentPoint = point;
