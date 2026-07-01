@@ -1860,7 +1860,7 @@ public final class MultiPeerFollower {
         return false;
       }
       validator.fastForwardThrough(trustedHeaderStream(chainDb::next, seedHash, anchorHash));
-      return true;
+      return foldReachedAnchor(validator, anchor.get(), seedHash);
     }
     // Snapshot seed: the seed point is the (unstored) snapshot base, so the fold starts at the
     // store's EARLIEST retained block. #78 seed-contiguity guard: that earliest block MUST be the
@@ -1883,6 +1883,34 @@ public final class MultiPeerFollower {
       }
     }
     validator.fastForwardThrough(trustedHeaderStream(chainDb::next, null, anchorHash));
+    return foldReachedAnchor(validator, anchor.get(), seedHash);
+  }
+
+  /**
+   * Confirm a fast-forward actually folded through the anchor — the #78 defence-in-depth strengthen
+   * of the seed-gap guard from "the first retained block links to the seed" to "the settled chain
+   * is <em>gapless all the way to the anchor</em>". The trusted stream stops at the anchor and
+   * slots are monotone, so a complete Conway fold leaves the validator's last-folded slot exactly
+   * at the anchor's slot; a lower slot means the {@code next()} walk truncated before the anchor (a
+   * store gap between the seed and the anchor). Fail loud rather than seed a partial, wrong η off a
+   * truncated fold (the wedge class). Only asserted for a Conway anchor (the follow is Conway-only;
+   * a pre-Conway anchor is never on this path — the guard stays silent rather than false-fail).
+   */
+  private boolean foldReachedAnchor(
+      PeerHeaderValidator validator, StoredBlock anchor, byte[] seedHash) {
+    if (!BlockHeader.decode(anchor.header()).isConway()) {
+      return true; // non-Conway anchor: not foldable into η here — nothing to assert
+    }
+    if (validator.lastFoldedSlot() < anchor.slotNo()) {
+      System.err.printf(
+          "[multipeer] #78 FOLD TRUNCATED (store gap): fast-forward from seed %s reached slot %d"
+              + " but the anchor is at slot %d — the settled chain is not gapless to the anchor;"
+              + " refusing to seed a partial η.%n",
+          seedHash == null || seedHash.length == 0 ? "<snapshot base>" : HEX.formatHex(seedHash),
+          validator.lastFoldedSlot(),
+          anchor.slotNo());
+      return false;
+    }
     return true;
   }
 
