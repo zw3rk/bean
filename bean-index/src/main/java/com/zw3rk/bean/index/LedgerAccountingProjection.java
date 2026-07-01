@@ -22,8 +22,11 @@ import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import com.zw3rk.bean.ledger.conway.Pots;
+import com.zw3rk.bean.ledger.conway.RewardsCalculator;
 import com.zw3rk.bean.ledger.conway.StakeDelegationCerts;
 import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.TxStakeCerts;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
@@ -63,6 +66,8 @@ public final class LedgerAccountingProjection {
   private final long slotCoeffInverse; // 1/f for the reward calc (0 ⇒ reward evolution disabled)
   private final long epochLength; // slots per epoch, for the reward calc
   private final boolean rewardEvolution; // tick with a computed reward update vs a plain σ rotation
+  private LedgerAccountingHistory
+      history; // nullable — per-epoch retention for the historical pages
   private IndexPoint tip;
 
   /**
@@ -113,6 +118,25 @@ public final class LedgerAccountingProjection {
   }
 
   /**
+   * Retain a per-epoch {@link EpochHistory} snapshot in {@code store} at every epoch boundary this
+   * projection crosses, so the cardanoscan historical pages serve real past-epoch data. Off by
+   * default (no retention). Returns {@code this} for wiring convenience.
+   *
+   * <p>Safe to install once at wiring time; the projection captures on the ingest-writer thread and
+   * the store is concurrent-read-safe. See {@link EpochHistory}/{@link LedgerAccountingHistory} for
+   * why already-retained (settled) epochs need no rollback awareness.
+   */
+  public LedgerAccountingProjection retainHistoryIn(LedgerAccountingHistory store) {
+    this.history = Objects.requireNonNull(store, "store");
+    return this;
+  }
+
+  /** The per-epoch retention store, if one is installed. */
+  public Optional<LedgerAccountingHistory> history() {
+    return Optional.ofNullable(history);
+  }
+
+  /**
    * Fold one block: cross any epoch boundary first (freezing σ into the new snapshot), then apply
    * the block's transactions to the ledger. Bracketed by {@code beginBlock}/{@code commitBlock} so
    * the whole block — tick included — is a single rollback unit.
@@ -128,7 +152,13 @@ public final class LedgerAccountingProjection {
     //    (currentEpoch ≥ 0) — an unseeded ledger has no snapshots to rotate.
     long targetEpoch = epochOf.applyAsLong(block.slot());
     while (ledger.currentEpoch() >= 0 && ledger.currentEpoch() < targetEpoch) {
-      ledger.tickEpoch(rewardUpdate());
+      // Compute the boundary's reward update once, capture the just-completed epoch's snapshot from
+      // the pre-tick state (its set distribution, nesBcur block counts and pots — none of which
+      // survive the tick), then apply the very same update. Last-write-wins keying by epoch makes a
+      // re-crossing after a rollback self-correcting (see EpochHistory / LedgerAccountingHistory).
+      RewardsCalculator.Result update = rewardUpdate();
+      captureCompletedEpoch(ledger.currentEpoch(), update);
+      ledger.tickEpoch(update);
     }
     // 2) Count this block for its producer pool (the reward-calc input), after any boundary tick.
     if (block.hasIssuer()) {
@@ -159,13 +189,52 @@ public final class LedgerAccountingProjection {
    * reward-evolution mode (so reward balances + pots evolve), or {@code null} for a plain σ
    * rotation.
    */
-  private com.zw3rk.bean.ledger.conway.RewardsCalculator.Result rewardUpdate() {
+  private RewardsCalculator.Result rewardUpdate() {
     if (!rewardEvolution) {
       return null;
     }
     return ledger
         .computeRewardUpdate(slotCoeffInverse, epochLength, maxLovelaceSupply)
         .orElse(null);
+  }
+
+  /**
+   * Retain a snapshot of the epoch that just completed, read from the ledger's <em>pre-tick</em>
+   * state: the {@code set} distribution ({@link LedgerState#poolDistributionForEpoch} for the
+   * current epoch), the in-progress block counts ({@code nesBcur}), the pots, and this boundary's
+   * reward update ({@code update}). A no-op unless a history store is installed. Skipped (not
+   * retained) if the pots are not seeded — unreachable for a snapshot-seeded projection, where pots
+   * are always seeded alongside the snapshots.
+   */
+  private void captureCompletedEpoch(long epoch, RewardsCalculator.Result update) {
+    if (history == null) {
+      return;
+    }
+    Optional<Pots> pots = ledger.pots();
+    if (pots.isEmpty()) {
+      return; // no pots ⇒ cannot form a complete epoch snapshot (not a real snapshot-seeded config)
+    }
+    PoolDistribution dist = ledger.poolDistributionForEpoch(epoch).orElse(null);
+    long totalActiveStake = dist == null ? 0L : dist.totalActiveStake();
+    int poolCount = dist == null ? 0 : dist.pools().size();
+    Map<String, Long> activeStakePerPool = new HashMap<>();
+    if (dist != null) {
+      for (PoolDistribution.PoolStake ps : dist.pools()) {
+        activeStakePerPool.merge(HEX.formatHex(ps.poolId()), ps.totalStake(), Long::sum);
+      }
+    }
+    long rewardsPaid = update == null ? 0L : update.effectiveRewards();
+    Map<Credential, Long> rewardDeltas = update == null ? Map.of() : update.rewards();
+    EpochHistory snapshot =
+        new EpochHistory(
+            epoch,
+            pots.get(),
+            totalActiveStake,
+            poolCount,
+            rewardsPaid,
+            activeStakePerPool,
+            ledger.blocksThisEpoch());
+    history.record(snapshot, rewardDeltas);
   }
 
   /** Roll the ledger back to {@code target} (undoing every block newer than it, tick included). */
