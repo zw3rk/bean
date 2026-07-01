@@ -96,6 +96,47 @@ the long pole; 🟡 MIR tag-6 decoded-not-applied). **Coordinate with #42; do no
 first cut, serve from-genesis σ/pots/pool-stake and Conway-era reward balances, and keep pre-Conway
 reward balances flagged until #42 lands.
 
+#### W1-scope-decision — task #20 delivered (the projection-side `d`/MIR feed; coordinate, don't fork)
+The **projection-side hook** for the per-epoch `d` feed + MIR application is **DONE** (task #20),
+built as a *clean coordinate* with #42 — it does **not** touch or fork #42's reward **formula** (which
+already applies `(1 − d)` in `Rewards.efficiency`, landed in commit `cd299ebe4`):
+
+- **Per-epoch `d` feed.** A minimal `ledger-conway` seam — `LedgerState.setDecentralisation(Ratio d)`
+  (+ `RewardParams.withDecentralisation`) — replaces *only* `d` on the seeded reward params, journaled
+  for reorg-exactness. `LedgerAccountingProjection` threads the effective `d` for the just-completed
+  epoch (from an installed `DecentralisationSchedule`) **before** each boundary `computeRewardUpdate`,
+  in reward-evolution mode only. Absent schedule ⇒ the seeded genesis `d` is used unchanged (prior
+  behaviour). **Sourcing (first cut, documented):** the projection takes a **known `d` step-schedule**
+  (`DecentralisationSchedule.ofSteps` / `.constant`), *not* the on-chain-update-proposal fold — that
+  update-folding is #42/#44's to own, and when it lands the enacted per-epoch `d` can back the same
+  `DecentralisationSchedule` interface with **no projection change**.
+- **MIR (tag 6).** `StakeDelegationCerts` now decodes the pre-Conway `move_instantaneous_reward`
+  (both the `{stake_credential => delta_coin}` distribution and the cross-pot `coin` forms;
+  Shelley→Alonzo CDDL), carried on `TxStakeCerts.mirMoves`, and `LedgerState.applyMir` moves the pots
+  + credits reward balances (journaled). The projection reaches it through its existing
+  `applyStakeCerts` fold — no fold-loop change. Conway bodies carry no tag-6 certs, so the live
+  Conway path is unaffected.
+- **Tests (synthetic ground truth, no oracle):** `SyntheticDecentralisationRewardTest`,
+  `MoveInstantaneousRewardsTest`, `Regression_20_decentralisation_reward_feed` (ledger-conway);
+  `DecentralisationScheduleTest`, `LedgerAccountingProjectionDecentralisationMirTest` (bean-index).
+
+**Byte-exact-vs-#42 residual (the handoff):**
+1. **`d` provenance** — this delivers the *plumbing* + a known step-schedule, not the chain-derived
+   enacted `d`. Byte-exact pre-Conway rewards still need #42/#44's update-proposal fold to *source*
+   the exact per-epoch `d` (and the actual Shelley→Alonzo ramp values); the schedule interface is the
+   agreed handoff point.
+2. **`d`-vs-epoch alignment** — the feed uses the *just-completed* epoch's `d`; cardano-ledger's
+   `createRUpd` reads `es.curPParams` (the pparams in force in the epoch the update is *created* in,
+   post-UPEC). A ≤ 1-epoch-boundary alignment residual on a monotone ramp; #42 to pin the exact
+   selection.
+3. **MIR timing** — bean applies MIR at **cert-fold time** (so a credit lands in the very next frozen
+   `mark`); cardano-ledger accumulates it into `InstantaneousRewards` and applies it at the
+   epoch-boundary MIR rule (after SNAP), one boundary later. On the low-MIR mainnet history this
+   shifts a credit by ≤ 1 boundary; #42 to move it to the boundary if byte-exactness demands it.
+4. **BFT-overlay block attribution** — pre-decentralisation, a `(1 − d)` fraction of blocks are
+   genesis-delegate (non-pool) issuers that earn no pool reward; attributing those is #42's `header
+   issuer era-dispatch` item (W1b), orthogonal to this `d`/MIR feed.
+
 ---
 
 ## Workstream 2 — settled accounting checkpoint (avoid re-fold from genesis)

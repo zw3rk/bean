@@ -82,6 +82,18 @@ pole). That scoping is what makes this tractable in increments.
 | **header issuer era-dispatch** | 🟢 low | TPraos (15-field) vs Praos (10-field) header; issuer is field 3 in both. Mechanical dispatch. | `LedgerStateTracker:150` → switch on `Era` |
 | **stake-distribution exactness vs RATIFY thresholds** | — | RATIFY outcome depends on yes/total stake ratios crossing coarse thresholds; small reward errors *may* not flip outcomes, but we certify against an oracle per epoch to be watertight. | Increment 9 |
 
+> **Coordinate — the projection-side `d`/MIR feed already landed (task #20).** The *bean-index*
+> ledger-accounting projection now threads a per-epoch `d` into the reward calc and applies MIR, via a
+> minimal, journaled `ledger-conway` seam that does **not** fork this plan's reward formula:
+> `LedgerState.setDecentralisation(Ratio d)` (+ `RewardParams.withDecentralisation`) and
+> `LedgerState.applyMir` / `StakeDelegationCerts.MirMove` (tag-6 decode, both forms). #20 supplies the
+> *plumbing* + a **known** `DecentralisationSchedule` (step/constant); this plan (#42/#44) still owns
+> **sourcing the enacted per-epoch `d` from the on-chain update-proposal fold** — which can back the
+> same `DecentralisationSchedule` interface with no projection change — plus the exact `d`-vs-epoch
+> alignment, MIR-at-boundary timing, and BFT-overlay issuer attribution. See
+> [from-genesis-accounting-and-checkpoint.md](from-genesis-accounting-and-checkpoint.md)
+> §W1-scope-decision (task #20 delivered) for the precise residual/handoff.
+
 ## Increments (TDD, each commits; tracked as tasks #39-#47)
 
 | # | Increment | Task |
