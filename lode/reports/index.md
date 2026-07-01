@@ -96,4 +96,5 @@ title: "reports/ index"
 - [DEX source-authority refresh - 2026-06-30](2026-06-30-source-authority-refresh.md)
 - [2026-06-30 Rule 7 tech-debt sweep](2026-06-30-tech-debt-sweep-2610.md)
 - [CNT/DEX remaining work packages - 2026-07-01](2026-07-01-cnt-dex-remaining-work-packages.md)
+- [Kalxas public MCP endpoint session report](2026-07-01-kalxas-mcp-endpoint.md)
 - [RocksDB mainnet bootstrap timing evidence](2026-07-01-rocksdb-mainnet-bootstrap-timings.md)

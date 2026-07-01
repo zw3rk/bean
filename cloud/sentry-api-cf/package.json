@@ -4,10 +4,15 @@
   "private": true,
   "type": "module",
   "description": "bean-sentry public read-only API + observatory on Cloudflare Workers",
-  "//": "node + wrangler come from nix (nix develop ../..#coordinator-cf — the devShell ships generic node + wrangler). No npm runtime deps, so deploy needs no `npm install`. @cloudflare/workers-types is optional, only for editor/tsc typechecking. Tests are plain node:test over the pure modules (chain-model, chain-sql) — no workers runtime needed.",
+  "//": "node + wrangler come from nix (nix develop ../..#coordinator-cf — the devShell ships generic node + wrangler). Runtime npm deps provide the public MCP endpoint (agents, MCP SDK, zod); run npm install from this directory when refreshing the lockfile. @cloudflare/workers-types is optional, only for editor/tsc typechecking. Tests are plain node:test over Worker modules with stubbed fetch/caches.",
   "scripts": {
     "test": "node --test --experimental-transform-types test/*.test.ts",
     "dev": "wrangler dev",
     "deploy": "bash ../../scripts/sentry-api-cf-deploy.sh"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.29.0",
+    "agents": "^0.17.3",
+    "zod": "^4.4.3"
   }
 }

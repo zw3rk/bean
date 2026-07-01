@@ -1,6 +1,7 @@
 name = "bean-sentry-api"
 main = "src/worker.ts"
 compatibility_date = "2025-06-01"
+compatibility_flags = ["nodejs_compat"]
 
 # Served at custom domains (not *.workers.dev / *.pages.dev): wrangler provisions DNS + TLS on the
 # kalxas.com zone. sentry.kalxas.com serves the observatory (static assets, below) AND the API;
