@@ -85,6 +85,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [decisions/0030-analytics-index-lsm.md](decisions/0030-analytics-index-lsm.md) — ADR-0030 — Analytics-index LSM (sequential, HDD-capable, CPU-bound build)
 - [decisions/0031-koios-parity-ledger-reward-state.md](decisions/0031-koios-parity-ledger-reward-state.md) — ADR-0031: Serving the Koios ledger / reward / epoch-boundary endpoints
 - [decisions/0032-koios-shape-compat-facade.md](decisions/0032-koios-shape-compat-facade.md) — ADR-0032: Koios-shape compatibility facade — decision
+- [decisions/0033-cardanoscan-compat-surface.md](decisions/0033-cardanoscan-compat-surface.md) — ADR-0033: cardanoscan-compat surface + ledger accounting in the indexer — decision
 - [glossary.md](glossary.md) — Glossary
 - [plan/adoption-latency.md](plan/adoption-latency.md) — Producer adoption latency — keep the forge tip fresh
 - [plan/bean-cnt-dex-analytics.md](plan/bean-cnt-dex-analytics.md) — bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mempool
@@ -304,6 +305,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/genesis-sync/sync-and-fold-paths.md](research/genesis-sync/sync-and-fold-paths.md) — From-genesis: sync paths and fold paths
 - [research/indexer/adapter-dsl.md](research/indexer/adapter-dsl.md) — DEX/NFT adapters — can they be data-driven?
 - [research/indexer/bean-index.md](research/indexer/bean-index.md) — bean-index — research grounding
+- [research/indexer/cardanoscan-parity.md](research/indexer/cardanoscan-parity.md) — cardanoscan.io parity — the kalxas cardanoscan-compat surface
 - [research/indexer/ogmios-conformance.md](research/indexer/ogmios-conformance.md) — Ogmios endpoint conformance review
 - [research/ledger/genesis-replay-snapshot-crosscheck.md](research/ledger/genesis-replay-snapshot-crosscheck.md) — Genesis replay vs cardano-node ledger snapshot (UTxO domain cross-check)
 - [research/ledger/poolrelays-followed-certs.md](research/ledger/poolrelays-followed-certs.md) — `poolRelays` stale: not updated from followed pool re-registration certs (#38)
@@ -380,6 +382,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [roadmap.md](roadmap.md) — Roadmap — cardano-bean
 - [runbooks/bean-sentry-central-deploy.md](runbooks/bean-sentry-central-deploy.md) — bean-sentry central box deployment
 - [runbooks/bean-sentry-indexer-box.md](runbooks/bean-sentry-indexer-box.md) — bean-sentry indexer box (Box B)
+- [runbooks/cardanoscan-surface-deploy.md](runbooks/cardanoscan-surface-deploy.md) — Runbook — cardanoscan-compat surface (kalxas.com / kalxas.rest)
 - [runbooks/connect-to-preview.md](runbooks/connect-to-preview.md) — Runbook — connect to Preview
 - [runbooks/enforcement-flips.md](runbooks/enforcement-flips.md) — Enforce-flip runbook
 - [runbooks/fork-choice-differential.md](runbooks/fork-choice-differential.md) — Fork-choice differential (Stage F2)

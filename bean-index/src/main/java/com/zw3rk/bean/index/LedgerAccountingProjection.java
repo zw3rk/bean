@@ -45,14 +45,13 @@ import java.util.function.LongUnaryOperator;
  * LedgerState#rollbackTo}) — no separate journal here. Each block (including any epoch tick it
  * crosses) is bracketed, so a reorg undoes the tick too.
  *
- * <p><b>Scope (this increment).</b> The engine seeds + folds + ticks + rolls back, and exposes the
- * live query surface (σ / pots / circulation / reward balances). At the epoch boundary it ticks
- * <em>without</em> a reward update ({@code tickEpoch(null)}): σ rotates and retired pools are
- * reaped live, but reward balances and pots stay at their seeded values until the reward-update
- * pass (which needs per-pool blocks-produced tracking, i.e. the block issuer) lands. That is the
- * only value that is "as-of-snapshot" rather than live; everything the fold touches (UTxO stake →
- * σ, delegations, pool registration/retirement, fees) is current. Thread-confined: like {@link
- * LedgerProjection} it runs on the single index-writer thread (or is externally synchronized).
+ * <p>Two boundary modes (constructor-selected): plain <b>σ-rotation</b> ({@code tickEpoch(null)} —
+ * snapshots rotate + retired pools reap, reward balances/pots stay at seed) and <b>reward
+ * evolution</b> (the reward update is computed from the per-pool blocks produced — via {@link
+ * LedgerState#recordBlock} on each folded block's issuer — and applied, so reward balances +
+ * treasury/reserves evolve exactly like the node). Per-epoch snapshot <em>retention</em> for the
+ * historical pages is a follow-up. Thread-confined: like {@link LedgerProjection} it runs on the
+ * single index-writer thread (or is externally synchronized).
  */
 public final class LedgerAccountingProjection {
 
