@@ -167,6 +167,7 @@ public final class RelayMain {
         false; // #58 W8: join the fly diffusion swarm (header-follow the app's machines)
     String advertise =
         null; // the public host:port this relay advertises about itself (PeerSharing)
+    String bootstrap = null; // #89: host:port|… of public relays to DIAL for PeerSharing discovery
 
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
@@ -174,6 +175,7 @@ public final class RelayMain {
         case "--upstream" -> upstream = args[++i];
         case "--upstream-listen" -> upstreamListen = Integer.parseInt(args[++i]);
         case "--pool-cold-vkey" -> poolColdVKeyHex = args[++i];
+        case "--bootstrap" -> bootstrap = args[++i];
         case "--swarm" -> swarm = true;
         case "--advertise" -> advertise = args[++i];
         case "--listen" -> listenPort = Integer.parseInt(args[++i]);
@@ -233,18 +235,19 @@ public final class RelayMain {
         bodyStore,
         bodyDir,
         swarm,
-        advertise);
+        advertise,
+        bootstrap);
   }
 
   /**
    * Apply the standard per-network derivation to already-resolved raw values, producing a {@link
-   * RelayService.Config}: validate + default the body store; use {@code explicitMagic} when given (a
-   * custom network's magic, e.g. leios/164) else resolve the magic via {@link
-   * NetworkTarget} (it imports only {@code java.time} — no crypto/ledger — so it does not
-   * compromise the relay's crypto-free isolation); derive k via {@link #securityParam}; default the
-   * window to {@code k + }{@value #WINDOW_MARGIN} and the body cache to the full window. Shared by
-   * the single-network {@code --network} path and every {@code --net} spec so the defaults never
-   * drift between the two modes.
+   * RelayService.Config}: validate + default the body store; use {@code explicitMagic} when given
+   * (a custom network's magic, e.g. leios/164) else resolve the magic via {@link NetworkTarget} (it
+   * imports only {@code java.time} — no crypto/ledger — so it does not compromise the relay's
+   * crypto-free isolation); derive k via {@link #securityParam}; default the window to {@code k +
+   * }{@value #WINDOW_MARGIN} and the body cache to the full window. Shared by the single-network
+   * {@code --network} path and every {@code --net} spec so the defaults never drift between the two
+   * modes.
    */
   private static RelayService.Config deriveConfig(
       String network,
@@ -261,7 +264,8 @@ public final class RelayMain {
       String bodyStore,
       String bodyDir,
       boolean swarm,
-      String advertise) {
+      String advertise,
+      String bootstrap) {
     if (!bodyStore.equals("mem") && !bodyStore.equals("disk")) {
       throw new IllegalArgumentException("body-store must be 'mem' or 'disk', got: " + bodyStore);
     }
@@ -287,7 +291,8 @@ public final class RelayMain {
         upstreamListenPort,
         coldVKeyHex,
         swarm,
-        advertise);
+        advertise,
+        bootstrap);
   }
 
   // ---- multi-network mode: --net <network>:<key=value,...> ------------------------------------
@@ -362,13 +367,12 @@ public final class RelayMain {
    * pool-cold-vkey=<hex>[,upstream=<host:port>][,swarm][,advertise=<host:port>][,window-headers=<n>]
    * [,body-store=mem|disk][,body-dir=<path>][,tx-buffer=<n>][,magic=<n>]} — into a {@link
    * RelayService.Config}. {@code magic=<n>} sets the network magic explicitly for a custom network
-   * (e.g. {@code leios}, magic 164) that {@link NetworkTarget} does not know; otherwise the magic is
-   * resolved from the {@code <network>} name.
-   * {@code listen} is required; exactly one of {@code upstream-listen} / {@code upstream} is
-   * required; {@code pool-cold-vkey} (64 hex chars) is required iff {@code upstream-listen}; {@code
-   * advertise} is the public {@code host:port} this relay advertises about itself via PeerSharing;
-   * {@code swarm} is a valueless flag; the rest are optional and default to the single-network
-   * defaults.
+   * (e.g. {@code leios}, magic 164) that {@link NetworkTarget} does not know; otherwise the magic
+   * is resolved from the {@code <network>} name. {@code listen} is required; exactly one of {@code
+   * upstream-listen} / {@code upstream} is required; {@code pool-cold-vkey} (64 hex chars) is
+   * required iff {@code upstream-listen}; {@code advertise} is the public {@code host:port} this
+   * relay advertises about itself via PeerSharing; {@code swarm} is a valueless flag; the rest are
+   * optional and default to the single-network defaults.
    */
   static RelayService.Config parseNetSpec(String spec) {
     int colon = spec.indexOf(':'); // network name has no colon (host:port lives in a value)
@@ -385,6 +389,7 @@ public final class RelayMain {
     String poolColdVKeyHex = null;
     boolean swarm = false;
     String advertise = null; // public host:port this relay advertises about itself (PeerSharing)
+    String bootstrap = null; // #89: host:port|… of public relays to DIAL for PeerSharing discovery
     Integer windowHeaders = null;
     int txBuffer = 1024; // matches the single-network default
     String bodyStore = "mem";
@@ -412,6 +417,7 @@ public final class RelayMain {
         case "upstream" -> upstream = value;
         case "pool-cold-vkey" -> poolColdVKeyHex = value;
         case "advertise" -> advertise = value;
+        case "bootstrap" -> bootstrap = value;
         case "window-headers" -> windowHeaders = Integer.parseInt(value);
         case "tx-buffer" -> txBuffer = Integer.parseInt(value);
         case "body-store" -> bodyStore = value;
@@ -470,7 +476,8 @@ public final class RelayMain {
         bodyStore,
         bodyDir,
         swarm,
-        advertise);
+        advertise,
+        bootstrap);
   }
 
   private record HostPort(String host, int port) {}

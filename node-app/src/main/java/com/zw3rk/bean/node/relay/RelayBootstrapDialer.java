@@ -33,21 +33,22 @@ import java.util.function.IntFunction;
  * BOOTSTRAP peers and, over each connection, serves bean's chain + KeepAlive + the <b>PeerSharing
  * responder</b> (advertising the relay's <em>reachable public</em> address). This puts an otherwise
  * serve-only + swarm relay INTO the network's PeerSharing gossip graph, so real pools discover the
- * relay's address, DIAL it, and pull bean's forged blocks — the diffusion an only-ever-dialled relay
- * could never achieve (chicken-and-egg: nobody dials it, so nobody learns its address).
+ * relay's address, DIAL it, and pull bean's forged blocks — the diffusion an only-ever-dialled
+ * relay could never achieve (chicken-and-egg: nobody dials it, so nobody learns its address).
  *
- * <p><b>Why this differs from the producer's outbound-serve</b> (which gets 0 pulls): a peer pulls a
- * chain only over a connection <em>it</em> dialled. The producer advertises an un-dialable NAT
+ * <p><b>Why this differs from the producer's outbound-serve</b> (which gets 0 pulls): a peer pulls
+ * a chain only over a connection <em>it</em> dialled. The producer advertises an un-dialable NAT
  * address, so its advertised address is useless. The relay advertises a REACHABLE public address —
  * once gossiped, peers can and do dial it, and those inbound dials are what pull bean's chain (the
  * inbound {@link RelayServer} already serves them). This dialer's job is to seed that gossip.
  *
  * <p><b>Serve-only.</b> These connections NEVER write bean's window (it is filled by the producer):
  * {@link N2nResponders} is the responder half only, and we run no follow/initiator ChainSync here.
- * The handshake declares InitiatorAndResponder ({@code initiatorOnly=false}, so a bootstrap peer MAY
- * pull our chain over the same TCP connection) + PeerSharing willingness 1. A KeepAlive client probe
- * loop holds the connection so a healthy idle peer is not reaped; on any drop we reconnect after a
- * gentle backoff (mirrors {@link RelaySwarm}, but a bootstrap set is small + external, so slower).
+ * The handshake declares InitiatorAndResponder ({@code initiatorOnly=false}, so a bootstrap peer
+ * MAY pull our chain over the same TCP connection) + PeerSharing willingness 1. A KeepAlive client
+ * probe loop holds the connection so a healthy idle peer is not reaped; on any drop we reconnect
+ * after a gentle backoff (mirrors {@link RelaySwarm}, but a bootstrap set is small + external, so
+ * slower).
  *
  * <p><b>Efficacy is empirical.</b> Whether gossip actually yields inbound dials is emergent
  * ouroboros-network behaviour — validate live via the fly external-peer count (#88) and the Δ&gt;5
@@ -56,12 +57,16 @@ import java.util.function.IntFunction;
 public final class RelayBootstrapDialer implements AutoCloseable {
 
   private static final int CONNECT_TIMEOUT_MILLIS = 10_000;
-  private static final int READ_TIMEOUT_MILLIS = 135_000; // steady-state; a wholly-silent peer reaped
-  private static final long RECONNECT_BACKOFF_MILLIS = 15_000; // gentle — external peers, not siblings
+  private static final int READ_TIMEOUT_MILLIS =
+      135_000; // steady-state; a wholly-silent peer reaped
+  private static final long RECONNECT_BACKOFF_MILLIS =
+      15_000; // gentle — external peers, not siblings
   private static final long KEEP_ALIVE_INTERVAL_MILLIS = 30_000;
   private static final int KEEP_ALIVE_COOKIE = 0x4250; // "BP" — a bootstrap-peer discriminator
 
-  /** A parsed {@code host:port} bootstrap target (host may be a DNS name, resolved at dial time). */
+  /**
+   * A parsed {@code host:port} bootstrap target (host may be a DNS name, resolved at dial time).
+   */
   public record Peer(String host, int port) {}
 
   private final List<Peer> bootstrap;
@@ -83,7 +88,9 @@ public final class RelayBootstrapDialer implements AutoCloseable {
     this.running = running;
   }
 
-  /** Parse a {@code host1:port1|host2:port2|…} spec into peers (last-colon split; blanks skipped). */
+  /**
+   * Parse a {@code host1:port1|host2:port2|…} spec into peers (last-colon split; blanks skipped).
+   */
   public static List<Peer> parse(String spec) {
     List<Peer> peers = new ArrayList<>();
     if (spec == null || spec.isBlank()) {
@@ -146,17 +153,21 @@ public final class RelayBootstrapDialer implements AutoCloseable {
       System.out.printf(
           "🌐 relay bootstrap: peered with %s:%d (v%d) — serving chain + PeerSharing%n",
           peer.host(), peer.port(), accepted.version());
-      // Serve-only responder bundle (ChainSync/BlockFetch/KeepAlive server/Tx); NEVER writes window.
+      // Serve-only responder bundle (ChainSync/BlockFetch/KeepAlive server/Tx); NEVER writes
+      // window.
       N2nResponders.start(mux, window, null);
       // Serve the PeerSharing responder so this peer learns our REACHABLE advertised address and
       // gossips it — the whole point of dialling out. Runs until the mux closes.
       if (advertise != null) {
         Thread.ofVirtual()
             .name("bootstrap-ps-" + peer.host())
-            .start(new PeerSharingServer(mux.responderChannel(MiniProtocolId.PEER_SHARING), advertise)::run);
+            .start(
+                new PeerSharingServer(mux.responderChannel(MiniProtocolId.PEER_SHARING), advertise)
+                    ::run);
       }
       // Hold the connection: client KeepAlive probes (the peer's own probes are answered by the
-      // KeepAliveServer inside N2nResponders). probe() throws when the connection drops → reconnect.
+      // KeepAliveServer inside N2nResponders). probe() throws when the connection drops →
+      // reconnect.
       KeepAliveClient keepAlive = new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE));
       int cookie = KEEP_ALIVE_COOKIE;
       while (running.getAsBoolean()) {

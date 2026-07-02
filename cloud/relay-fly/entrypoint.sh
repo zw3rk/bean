@@ -70,12 +70,21 @@ for net in $RELAY_NETWORKS; do
     mag=",magic=${netmagic}"
   fi
 
+  # #89: OUTBOUND peering — when <NET>_BOOTSTRAP is set, DIAL these public relays (host:port|…) with
+  # PeerSharing so real pools discover our reachable advertised address, dial us, and pull our chain
+  # (a serve+swarm-only relay is invisible on a sparse net). Unset ⇒ no bootstrap (prior behaviour).
+  boot=""
+  bval=$(printenv "${up}_BOOTSTRAP" 2>/dev/null || true)
+  if [ -n "$bval" ]; then
+    boot=",bootstrap=${bval}"
+  fi
+
   # Upstream role: the producer dials IN (upstream-listen, topology i — default) OR we dial it (upstream).
   if [ -n "$ulisten" ]; then
-    spec="${net}:listen=${listen},upstream-listen=${ulisten},pool-cold-vkey=${vkey},swarm,body-store=disk,body-dir=/data/${net}${adv}${mag}"
+    spec="${net}:listen=${listen},upstream-listen=${ulisten},pool-cold-vkey=${vkey},swarm,body-store=disk,body-dir=/data/${net}${adv}${mag}${boot}"
     role="upstream-listen ${ulisten}"
   elif [ -n "$upstream" ]; then
-    spec="${net}:listen=${listen},upstream=${upstream},pool-cold-vkey=${vkey},swarm,body-store=disk,body-dir=/data/${net}${adv}${mag}"
+    spec="${net}:listen=${listen},upstream=${upstream},pool-cold-vkey=${vkey},swarm,body-store=disk,body-dir=/data/${net}${adv}${mag}${boot}"
     role="upstream ${upstream}"
   else
     printf '✗ neither %s_UPSTREAM_LISTEN nor %s_UPSTREAM is set for %s — the producer must either dial IN\n' "$up" "$up" "$net" >&2

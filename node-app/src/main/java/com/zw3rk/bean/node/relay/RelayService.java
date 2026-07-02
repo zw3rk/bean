@@ -81,7 +81,12 @@ public final class RelayService implements AutoCloseable {
       // #58 W8: join the fly diffusion swarm — header-follow the app's other machines (via
       // <FLY_APP_NAME>.internal) and pull bodies on demand. Orthogonal to the upstream mode.
       boolean swarm,
-      String advertise) {
+      String advertise,
+      // #89: OUTBOUND peering — a pipe/comma-separated {@code host:port|…} of public bootstrap
+      // relays this relay DIALS (serving its chain + PeerSharing, advertising its reachable public
+      // address) so real pools discover + dial it and pull our forged blocks. null/blank ⇒ off
+      // (serve + swarm only). Useful only with an {@code advertise} address set.
+      String bootstrap) {
 
     /** Dial-mode config (topology (ii): the relay dials the upstream; no upstream listener). */
     public Config(
@@ -109,6 +114,7 @@ public final class RelayService implements AutoCloseable {
           0,
           null,
           false,
+          null,
           null);
     }
   }
@@ -120,6 +126,11 @@ public final class RelayService implements AutoCloseable {
   private final RelayUpstreamListener upstreamListener; // non-null ⇒ topology (i) listen mode
   private final SwarmPeers swarmPeers; // non-null ⇒ swarm discovery in use (shareable — MN3)
   private final RelaySwarm swarm; // non-null ⇒ joined the fly diffusion swarm (#58 W8)
+  // #89: the PeerSharing self-advertise source (built from `advertise`), reused by the outbound
+  // bootstrap dialer's PeerSharing responder so a dialled peer learns our reachable address; null
+  // when advertise is off. Non-null bootstrapDialer ⇒ outbound peering active.
+  private final java.util.function.IntFunction<java.util.List<PeerAddress>> advertisePeerSource;
+  private RelayBootstrapDialer bootstrapDialer;
   private final AtomicBoolean running = new AtomicBoolean(true);
   private volatile Thread follower;
 
@@ -196,15 +207,21 @@ public final class RelayService implements AutoCloseable {
       HostPort self = parseAdvertise(advertise.strip());
       String host = self.host();
       int port = self.port();
-      relay.servePeerSharing(
+      // Built once + stored so the outbound bootstrap dialer (#89) reuses the SAME
+      // reachable-address
+      // PeerSharing source it serves inbound.
+      this.advertisePeerSource =
           count -> {
             try {
               return List.of(PeerAddress.of(InetAddress.getByName(host), port));
             } catch (UnknownHostException e) {
               return List.of();
             }
-          });
+          };
+      relay.servePeerSharing(this.advertisePeerSource);
       System.out.printf("📣 relay: advertising %s via PeerSharing%n", advertise.strip());
+    } else {
+      this.advertisePeerSource = null;
     }
     // Topology (i): when an upstream-listen port is set, the NAT'd producer dials US — bind the
     // accept-and-follow listener (authenticated against the configured pool cold vkey). Else the
@@ -249,6 +266,22 @@ public final class RelayService implements AutoCloseable {
     // else: no direct upstream — a pure-swarm fan-out machine gets its chain from peer machines
     // only.
     relay.start();
+    // #89: outbound peering — dial the configured public bootstrap relays so real pools discover +
+    // dial us and pull our chain. Requires an advertise address (the reachable PeerSharing answer);
+    // without it the outbound serve is pointless (nobody would learn a dialable address).
+    List<RelayBootstrapDialer.Peer> bootstrap = RelayBootstrapDialer.parse(config.bootstrap());
+    if (!bootstrap.isEmpty() && advertisePeerSource != null) {
+      this.bootstrapDialer =
+          new RelayBootstrapDialer(
+              bootstrap, config.networkMagic(), window, advertisePeerSource, running::get);
+      this.bootstrapDialer.start();
+      System.out.printf(
+          "🌐 relay: outbound-peering %d bootstrap relay(s) (PeerSharing discovery)%n",
+          bootstrap.size());
+    } else if (!bootstrap.isEmpty()) {
+      System.err.println(
+          "⚠️  bootstrap peers configured but no --advertise address — outbound peering skipped");
+    }
   }
 
   /** The bound upstream-listen port in topology (i) (0 when dialing, topology (ii)). */

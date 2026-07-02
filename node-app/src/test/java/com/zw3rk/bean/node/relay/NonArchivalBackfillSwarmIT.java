@@ -199,6 +199,7 @@ final class NonArchivalBackfillSwarmIT {
             upPort, // topology (i): the producer dials in here
             HexFormat.of().formatHex(coldVKey),
             true, // SWARM ON — the live config
+            null,
             null);
     SwarmPeers swarm = new SwarmPeers("relay-app.internal", Set.of(), name -> List.of());
 

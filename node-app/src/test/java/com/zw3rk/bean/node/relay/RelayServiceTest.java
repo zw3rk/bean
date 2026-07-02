@@ -261,7 +261,7 @@ final class RelayServiceTest {
   /** A pure-swarm config (swarm on, no upstream/listener dialed) on an ephemeral fan-out port. */
   private static RelayService.Config swarmConfig() {
     return new RelayService.Config(
-        MAGIC, "", 0, 0, 1000, 1000, 0, 100, "mem", null, 0, null, true, null);
+        MAGIC, "", 0, 0, 1000, 1000, 0, 100, "mem", null, 0, null, true, null, null);
   }
 
   @Test
@@ -297,7 +297,7 @@ final class RelayServiceTest {
     // swarm=false ⇒ the relay never joins the swarm, even when a shared discovery is supplied.
     RelayService.Config noSwarm =
         new RelayService.Config(
-            MAGIC, "", 0, 0, 1000, 1000, 0, 100, "mem", null, 0, null, false, null);
+            MAGIC, "", 0, 0, 1000, 1000, 0, 100, "mem", null, 0, null, false, null, null);
     SwarmPeers shared = new SwarmPeers("relay-app.internal", Set.of(), name -> List.of());
     try (RelayService relay = new RelayService(noSwarm, shared)) {
       assertTrue(

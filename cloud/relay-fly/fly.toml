@@ -38,11 +38,18 @@ RELAY_NETWORKS = "preview,preprod"
 PREVIEW_LISTEN = "3001"            # public fan-out (peers fetch)
 PREVIEW_UPSTREAM_LISTEN = "4001"   # the preview producer dials in here
 PREVIEW_POOL_COLD_VKEY = "271e1e538b13987664e30c176fbcdc30e36986197f275085f095277cb3182f03"
+# #89 OUTBOUND peering — public preview relays to DIAL for PeerSharing discovery, so real pools learn
+# our advertised address and pull our chain. Seeded from well-connected relays the producer already
+# follows (the IOG play/world DNS names moved); PeerSharing expands from here. Swap for an official
+# list if one appears. host:port|… (pipe-separated).
+PREVIEW_BOOTSTRAP = "52.211.202.88:3001|3.70.89.92:3001|52.215.17.31:3001|3.134.226.73:3001"
 
 # preprod — BEAN1/pool1f888 (same cold key as preview); the darwin-2 preprod producer dials :4002.
 PREPROD_LISTEN = "3002"            # public fan-out (peers fetch)
 PREPROD_UPSTREAM_LISTEN = "4002"   # the preprod producer dials in here
 PREPROD_POOL_COLD_VKEY = "271e1e538b13987664e30c176fbcdc30e36986197f275085f095277cb3182f03"
+# #89 OUTBOUND peering — public preprod relays to DIAL for PeerSharing discovery (see PREVIEW_BOOTSTRAP).
+PREPROD_BOOTSTRAP = "3.139.241.28:3001|3.248.56.78:3001|3.126.235.206:3001|54.194.143.142:3001"
 
 # The dedicated anycast IPv4 the relays advertise about THEMSELVES via PeerSharing (entrypoint.sh
 # appends advertise=$PUBLIC_IP:<fan-out> per network), so public peers gossip the relays and dial in.

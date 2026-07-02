@@ -90,7 +90,7 @@ final class MultiNetworkRelayIsolationTest {
   /** A pure-swarm config (swarm on; no upstream dialed) on an ephemeral fan-out port. */
   private static RelayService.Config swarmConfig(long magic) {
     return new RelayService.Config(
-        magic, "", 0, 0, 1000, 1000, 0, 100, "mem", null, 0, null, true, null);
+        magic, "", 0, 0, 1000, 1000, 0, 100, "mem", null, 0, null, true, null, null);
   }
 
   @Test
@@ -137,6 +137,7 @@ final class MultiNetworkRelayIsolationTest {
         upstreamListenPort,
         coldVKeyHex,
         false,
+        null,
         null);
   }
 
