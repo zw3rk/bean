@@ -43,13 +43,20 @@ public record EpochSchedule(
    * The epoch schedule for a named network. PreProd: 4 Byron epochs (slots 0..86399), Shelley from
    * slot 86400 = epoch 4, 432000-slot epochs — verified: this reproduces {@code nesEL = 293} at the
    * e293 snapshot's slot 125082980. Mainnet: 208 Byron epochs, Shelley from slot 4492800 = epoch
-   * 208. Preview: no Byron, 86400-slot epochs from genesis.
+   * 208. Preview: no Byron, 86400-slot epochs from genesis. Leios (magic-164 "Musashi Dojo"): no
+   * Byron, 86400-slot epochs from genesis — byte-identical to {@link #fromGenesis}(86400).
    */
   public static EpochSchedule forNetwork(String network) {
     return switch (network) {
       case "preprod" -> new EpochSchedule(21_600, 86_400, 4, 432_000);
       case "mainnet" -> new EpochSchedule(21_600, 4_492_800, 208, 432_000);
       case "preview" -> new EpochSchedule(86_400, 0, 0, 86_400);
+      // magic-164 "Musashi Dojo" Leios testnet: a from-genesis Praos net (no Byron prefix,
+      // 86400-slot epochs from slot 0 — its shelley-genesis epochLength is 86400), so this equals
+      // fromGenesis(86400). A named case keeps the UNCONDITIONAL forNetwork(network) sites (e.g. the
+      // producer's LeadershipScheduleProvider, ProducerWiring:677) crash-free on --network leios;
+      // the B3 refactor dropping it is what wedged the from-genesis producer with "unknown network".
+      case "leios" -> new EpochSchedule(86_400, 0, 0, 86_400);
       default -> throw new IllegalArgumentException("unknown network: " + network);
     };
   }

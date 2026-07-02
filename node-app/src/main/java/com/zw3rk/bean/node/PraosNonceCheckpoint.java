@@ -80,6 +80,17 @@ public record PraosNonceCheckpoint(
   }
 
   /**
+   * The canonical checkpoint file for a node's state directory: {@code <dbDir>/praos-nonce}. Callers
+   * MUST derive the path from the instance's {@code --db-dir} (FullNodeMain:339 — "the per-node
+   * state directory under which EVERYTHING this instance owns flows"), never from {@code
+   * db/<network>}: two co-located instances on the same network but different {@code --db-dir} would
+   * otherwise share one checkpoint and corrupt each other's η resume.
+   */
+  public static Path defaultPath(Path dbDir) {
+    return dbDir.resolve("praos-nonce");
+  }
+
+  /**
    * Persist atomically (temp file + {@code ATOMIC_MOVE}) so a crash mid-write never truncates it.
    */
   public void writeTo(Path file) {
