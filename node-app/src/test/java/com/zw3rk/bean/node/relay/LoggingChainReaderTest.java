@@ -25,6 +25,7 @@ import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.node.ConsumerRegistry;
 import com.zw3rk.bean.node.DiffusionObserver;
+import com.zw3rk.bean.node.DiffusionPath;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -187,6 +188,59 @@ final class LoggingChainReaderTest {
     assertEquals(List.of(115230955L), pulls, "block() feeds exactly one pull, with that slot");
     assertEquals(
         List.of(42L), announces, "only onServedForward announces; await/nextHeader reads do not");
+  }
+
+  @Test
+  void tagsDiffusionEventsWithTheConfiguredPath() {
+    // A1: a reader wrapping the relay-egress serve (producer → fly relay) is constructed with
+    // DiffusionPath.RELAY_EGRESS, so every announce/pull it feeds the observer carries that path —
+    // this is how the tracker attributes the relay egress that was previously invisible.
+    FakeReader delegate = new FakeReader();
+    List<DiffusionPath> announcePaths = new ArrayList<>();
+    List<DiffusionPath> pullPaths = new ArrayList<>();
+    DiffusionObserver obs =
+        new DiffusionObserver() {
+          @Override
+          public void onAnnounce(byte[] h, long slot, String peer, DiffusionPath path) {
+            announcePaths.add(path);
+          }
+
+          @Override
+          public void onPull(byte[] h, long slot, String peer, DiffusionPath path) {
+            pullPaths.add(path);
+          }
+        };
+    LoggingChainReader reader =
+        new LoggingChainReader(delegate, "relay:ord", obs, DiffusionPath.RELAY_EGRESS);
+
+    reader.block(Point.at(115230955L, new byte[32])); // pull
+    reader.onServedForward(Point.at(42L, new byte[32])); // announce
+
+    assertEquals(List.of(DiffusionPath.RELAY_EGRESS), pullPaths, "pull tagged RELAY_EGRESS");
+    assertEquals(
+        List.of(DiffusionPath.RELAY_EGRESS), announcePaths, "announce tagged RELAY_EGRESS");
+  }
+
+  @Test
+  void defaultsToANonRelayPathSoDirectColumnsAreUnaffected() {
+    // The existing diffusion-carrying constructor (no explicit path) must tag a NON-relay path, so
+    // the inbound/outbound serve paths keep feeding the legacy direct-peer columns exactly as they
+    // did before A1. A default that leaked RELAY_EGRESS would corrupt the relay attribution.
+    FakeReader delegate = new FakeReader();
+    List<DiffusionPath> paths = new ArrayList<>();
+    DiffusionObserver obs =
+        new DiffusionObserver() {
+          @Override
+          public void onPull(byte[] h, long slot, String peer, DiffusionPath path) {
+            paths.add(path);
+          }
+        };
+    LoggingChainReader reader = new LoggingChainReader(delegate, "peer", obs); // no explicit path
+
+    reader.block(Point.at(1L, new byte[32]));
+
+    assertEquals(1, paths.size());
+    assertTrue(!paths.get(0).isRelayEgress(), "default path must not be the relay-egress bucket");
   }
 
   @Test

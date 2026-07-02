@@ -21,6 +21,7 @@ import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.node.ConsumerRegistry;
 import com.zw3rk.bean.node.DiffusionObserver;
+import com.zw3rk.bean.node.DiffusionPath;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicLong;
@@ -48,10 +49,17 @@ public final class LoggingChainReader implements ChainReader {
   /** Minimum spacing between progress lines for one peer (the first fetch always logs). */
   private static final long LOG_INTERVAL_MS = 15_000;
 
+  // A1: the diffusion serve path this reader wraps. Defaults to a direct-peer path (SOCAT_INBOUND):
+  // the diffusion-carrying wiring today is the inbound RelayServer + the outbound duplex, both of
+  // which feed the legacy direct-peer columns. A caller wrapping the producer→relay upstream serve
+  // passes DiffusionPath.RELAY_EGRESS so the tracker attributes it to the relay columns instead.
+  private static final DiffusionPath DEFAULT_PATH = DiffusionPath.SOCAT_INBOUND;
+
   private final ChainReader delegate;
   private final String peer;
   private final Consumer<String> log;
   private final DiffusionObserver diffusion;
+  private final DiffusionPath path;
   // Consumer observability (#48): when present, the ChainReader hooks (fired by ChainSyncResponder)
   // become per-consumer updates keyed by `peer` — the connection/session id, NOT the source IP
   // (every reverse-SSH-tunnelled peer looks like 127.0.0.1). The connection lifecycle
@@ -63,12 +71,28 @@ public final class LoggingChainReader implements ChainReader {
 
   /** Log block-fetch activity by {@code peer} to stdout (no diffusion timing). */
   public LoggingChainReader(ChainReader delegate, String peer) {
-    this(delegate, peer, System.out::println, DiffusionObserver.NOOP, Optional.empty());
+    this(
+        delegate,
+        peer,
+        System.out::println,
+        DiffusionObserver.NOOP,
+        Optional.empty(),
+        DEFAULT_PATH);
   }
 
   /** As above, plus a {@link DiffusionObserver} fed forge-relative announce/pull timings. */
   public LoggingChainReader(ChainReader delegate, String peer, DiffusionObserver diffusion) {
-    this(delegate, peer, System.out::println, diffusion, Optional.empty());
+    this(delegate, peer, System.out::println, diffusion, Optional.empty(), DEFAULT_PATH);
+  }
+
+  /**
+   * A1: as above, but tags every announce/pull with an explicit {@link DiffusionPath} — use {@link
+   * DiffusionPath#RELAY_EGRESS} when wrapping the producer→fly-relay upstream serve so the tracker
+   * attributes it to the {@code relay_announce_ms}/{@code relay_n_pulls} columns.
+   */
+  public LoggingChainReader(
+      ChainReader delegate, String peer, DiffusionObserver diffusion, DiffusionPath path) {
+    this(delegate, peer, System.out::println, diffusion, Optional.empty(), path);
   }
 
   /**
@@ -78,17 +102,27 @@ public final class LoggingChainReader implements ChainReader {
    */
   public LoggingChainReader(
       ChainReader delegate, String peer, DiffusionObserver diffusion, ConsumerRegistry consumers) {
-    this(delegate, peer, System.out::println, diffusion, Optional.of(consumers));
+    this(delegate, peer, System.out::println, diffusion, Optional.of(consumers), DEFAULT_PATH);
+  }
+
+  /** A1: registry-wired reader with an explicit serve {@link DiffusionPath}. */
+  public LoggingChainReader(
+      ChainReader delegate,
+      String peer,
+      DiffusionObserver diffusion,
+      ConsumerRegistry consumers,
+      DiffusionPath path) {
+    this(delegate, peer, System.out::println, diffusion, Optional.of(consumers), path);
   }
 
   /** As above, with an injectable log sink (for tests). */
   LoggingChainReader(ChainReader delegate, String peer, Consumer<String> log) {
-    this(delegate, peer, log, DiffusionObserver.NOOP, Optional.empty());
+    this(delegate, peer, log, DiffusionObserver.NOOP, Optional.empty(), DEFAULT_PATH);
   }
 
   LoggingChainReader(
       ChainReader delegate, String peer, Consumer<String> log, DiffusionObserver diffusion) {
-    this(delegate, peer, log, diffusion, Optional.empty());
+    this(delegate, peer, log, diffusion, Optional.empty(), DEFAULT_PATH);
   }
 
   /** Test seam: injectable log sink, diffusion observer, and consumer registry. */
@@ -98,7 +132,7 @@ public final class LoggingChainReader implements ChainReader {
       Consumer<String> log,
       DiffusionObserver diffusion,
       ConsumerRegistry consumers) {
-    this(delegate, peer, log, diffusion, Optional.of(consumers));
+    this(delegate, peer, log, diffusion, Optional.of(consumers), DEFAULT_PATH);
   }
 
   private LoggingChainReader(
@@ -106,12 +140,14 @@ public final class LoggingChainReader implements ChainReader {
       String peer,
       Consumer<String> log,
       DiffusionObserver diffusion,
-      Optional<ConsumerRegistry> consumers) {
+      Optional<ConsumerRegistry> consumers,
+      DiffusionPath path) {
     this.delegate = delegate;
     this.peer = peer;
     this.log = log;
     this.diffusion = diffusion;
     this.consumers = consumers;
+    this.path = path;
   }
 
   @Override
@@ -150,7 +186,8 @@ public final class LoggingChainReader implements ChainReader {
     // AND catch-up — and never BlockFetch's cursor walk, so it captures the forge→announce for any
     // peer we serve the header to, not only a tip-waiting one (the prior awaitNextHeader-only
     // hook).
-    diffusion.onAnnounce(point.hash(), point.slotNo(), peer);
+    diffusion.onAnnounce(
+        point.hash(), point.slotNo(), peer, path); // A1: tagged with the serve path
     // #48 step 5: also record the announce against this consumer so a later pull of the same slot
     // yields a per-consumer announce→pull latency.
     consumers.ifPresent(c -> c.markAnnounced(peer, point.slotNo()));
@@ -183,7 +220,7 @@ public final class LoggingChainReader implements ChainReader {
       note(1, point.slotNo());
       // Diffusion pull: BlockFetchServer serves each block via block(point), so this fires once
       // per block a peer pulls, carrying that block's exact hash.
-      diffusion.onPull(point.hash(), point.slotNo(), peer);
+      diffusion.onPull(point.hash(), point.slotNo(), peer, path); // A1: tagged with the serve path
     }
     return b;
   }
