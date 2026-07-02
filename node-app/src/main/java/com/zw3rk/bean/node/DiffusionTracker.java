@@ -50,6 +50,12 @@ import java.util.function.LongSupplier;
  * announce is a first-wins CAS and pulls are appended under the entry's lock. Times use {@link
  * System#nanoTime()} (monotonic, JVM-wide) so producer and serve threads share one timeline.
  * Best-effort: a CSV write failure is logged and swallowed — telemetry never breaks diffusion.
+ *
+ * <p><b>Path buckets (A1).</b> Each event carries a {@link DiffusionPath}. Events on the relay
+ * egress ({@link DiffusionPath#RELAY_EGRESS}) are recorded separately from the direct-peer paths
+ * and written to the trailing {@code relay_announce_ms}/{@code relay_n_pulls} columns; every other
+ * path (including a legacy 3-arg call with no path) feeds the original direct-peer columns. So the
+ * relay egress that had no diffusion hooks is now attributed without disturbing the direct columns.
  */
 public final class DiffusionTracker implements DiffusionObserver {
 
@@ -69,10 +75,16 @@ public final class DiffusionTracker implements DiffusionObserver {
   // written before this build — and the live producer until it is redeployed — still parse: a
   // reader that selects by column name simply ignores it, and a positional reader of the first 16
   // fields is unaffected. It carries the parked-at-tip consumer count sampled at the forge instant.
+  // A1: relay_announce_ms + relay_n_pulls are two MORE trailing columns (after ready_consumers),
+  // breaking out the relay-egress serve path (producer → fly relay). The legacy announce_ms/n_pulls
+  // columns keep carrying only the direct-peer paths, so pre-A1 rows and consumers still parse
+  // byte-for-byte; a relay-only forge — which used to log announce=blank,n_pulls=0 while the block
+  // LANDED — now records a non-zero relay metric. See lode/plan/relay-metrics-tracking.md §A.
   static final String CSV_HEADER =
       "forged_iso,slot,block_no,hash,announce_ms,n_pulls,"
           + "pull1_ms,pull2_ms,pull3_ms,pull4_ms,pull5_ms,"
-          + "pull6_ms,pull7_ms,pull8_ms,pull9_ms,pull10_ms,ready_consumers\n";
+          + "pull6_ms,pull7_ms,pull8_ms,pull9_ms,pull10_ms,ready_consumers,"
+          + "relay_announce_ms,relay_n_pulls\n";
 
   private final Map<String, Entry> entries = new ConcurrentHashMap<>();
   // #102: announce times that arrived BEFORE register() — the append→serve race (ForgeLoop appends
@@ -80,6 +92,10 @@ public final class DiffusionTracker implements DiffusionObserver {
   // backfilled
   // onto the entry the moment the forged block is registered, so the announce timing isn't lost.
   private final Map<String, Long> pendingAnnounce = new ConcurrentHashMap<>();
+  // A1: the same append→register race, for the relay-egress bucket (the producer serving the relay
+  // the header before it registers the forged block). Kept in its own map so a direct AND a relay
+  // announce can both be stashed for one block; both are backfilled on register.
+  private final Map<String, Long> pendingRelayAnnounce = new ConcurrentHashMap<>();
   private final LongSupplier nowNanos;
   private final Consumer<String> csvSink;
   private final long flushAfterMillis;
@@ -164,6 +180,11 @@ public final class DiffusionTracker implements DiffusionObserver {
     if (early != null) {
       e.announceNanos.set(early);
     }
+    // A1: backfill a relay-egress announce that raced ahead of register too (symmetric with #102).
+    Long earlyRelay = pendingRelayAnnounce.remove(key);
+    if (earlyRelay != null) {
+      e.relayAnnounceNanos.set(earlyRelay);
+    }
     entries.put(key, e);
     if (entries.size() > MAX_TRACKED) {
       evictOldest();
@@ -184,37 +205,65 @@ public final class DiffusionTracker implements DiffusionObserver {
     }
   }
 
+  // A legacy 3-arg call has no path ⇒ treat it as a direct peer (never the relay egress), so an
+  // un-migrated serve path can't masquerade as relay egress. The path-aware overloads route to the
+  // same helpers with the real bucket. Both overrides call the helpers directly (not via the
+  // interface default delegation) so the real recording logic runs regardless of which arity fired.
   @Override
   public void onAnnounce(byte[] blockHash, long slot, String peer) {
-    String key = HexFormat.of().formatHex(blockHash);
+    recordAnnounce(HexFormat.of().formatHex(blockHash), false);
+  }
+
+  @Override
+  public void onAnnounce(byte[] blockHash, long slot, String peer, DiffusionPath path) {
+    recordAnnounce(HexFormat.of().formatHex(blockHash), path.isRelayEgress());
+  }
+
+  @Override
+  public void onPull(byte[] blockHash, long slot, String peer) {
+    recordPull(HexFormat.of().formatHex(blockHash), false);
+  }
+
+  @Override
+  public void onPull(byte[] blockHash, long slot, String peer, DiffusionPath path) {
+    recordPull(HexFormat.of().formatHex(blockHash), path.isRelayEgress());
+  }
+
+  /** Record the first announce for {@code key} into the direct or relay bucket. */
+  private void recordAnnounce(String key, boolean relay) {
+    long t = nowNanos.getAsLong();
     Entry e = entries.get(key);
     if (e != null) {
-      e.announceNanos.compareAndSet(Long.MIN_VALUE, nowNanos.getAsLong()); // first announce wins
+      // first announce wins, per bucket
+      (relay ? e.relayAnnounceNanos : e.announceNanos).compareAndSet(Long.MIN_VALUE, t);
       return;
     }
     // #102: the header may be served before register() runs for a freshly-forged block (append
-    // races register). Stash the first announce by hash; register() backfills it. Bounded — most
-    // stashed hashes are non-forged catch-up serves that are never registered, so evict oldest.
-    if (pendingAnnounce.size() >= MAX_PENDING_ANNOUNCE) {
-      var it = pendingAnnounce.keySet().iterator();
+    // races register). Stash the first announce by hash in the matching bucket's map; register()
+    // backfills it. Bounded — most stashed hashes are non-forged catch-up serves that are never
+    // registered, so evict oldest.
+    Map<String, Long> stash = relay ? pendingRelayAnnounce : pendingAnnounce;
+    if (stash.size() >= MAX_PENDING_ANNOUNCE) {
+      var it = stash.keySet().iterator();
       if (it.hasNext()) {
         it.next();
         it.remove();
       }
     }
-    pendingAnnounce.putIfAbsent(key, nowNanos.getAsLong());
+    stash.putIfAbsent(key, t);
   }
 
-  @Override
-  public void onPull(byte[] blockHash, long slot, String peer) {
-    Entry e = entries.get(HexFormat.of().formatHex(blockHash));
+  /** Append a pull time for {@code key} into the direct or relay bucket (capped at MAX_PULLS). */
+  private void recordPull(String key, boolean relay) {
+    Entry e = entries.get(key);
     if (e == null) {
       return;
     }
     long t = nowNanos.getAsLong();
-    synchronized (e.pullNanos) {
-      if (e.pullNanos.size() < MAX_PULLS) {
-        e.pullNanos.add(t);
+    List<Long> target = relay ? e.relayPullNanos : e.pullNanos;
+    synchronized (target) {
+      if (target.size() < MAX_PULLS) {
+        target.add(t);
       }
     }
   }
@@ -238,6 +287,15 @@ public final class DiffusionTracker implements DiffusionObserver {
     for (int i = 0; i < pulls.size(); i++) {
       pullMs[i] = (pulls.get(i) - e.forgeNanos) / 1e6;
     }
+    // A1: relay-egress bucket — first relay announce (clamped ≥0 like the direct one) and the count
+    // of relay pulls. A relay-only forge lands here with the direct fields blank/0.
+    long ra = e.relayAnnounceNanos.get();
+    double relayAnnounceMs =
+        ra == Long.MIN_VALUE ? Double.NaN : Math.max(0.0, (ra - e.forgeNanos) / 1e6);
+    int relayPulls;
+    synchronized (e.relayPullNanos) {
+      relayPulls = e.relayPullNanos.size();
+    }
     csvSink.accept(
         diffusionCsvRow(
             e.forgedAt.toString(),
@@ -246,12 +304,15 @@ public final class DiffusionTracker implements DiffusionObserver {
             e.hashHex,
             announceMs,
             pullMs,
-            e.readyConsumers));
+            e.readyConsumers,
+            relayAnnounceMs,
+            relayPulls));
   }
 
   /**
    * Build one CSV row. Pure + package-private so the R-loadable format is unit-testable. A {@code
-   * NaN} announce or absent pull is written as an empty field (R reads it as NA).
+   * NaN} announce (direct or relay) or an absent pull is written as an empty field (R reads it as
+   * NA); {@code relayPulls} is always a number (0 when the relay egress served nothing).
    */
   static String diffusionCsvRow(
       String forgedIso,
@@ -260,8 +321,10 @@ public final class DiffusionTracker implements DiffusionObserver {
       String hashHex,
       double announceMs,
       double[] pullMs,
-      int readyConsumers) {
-    StringBuilder sb = new StringBuilder(176);
+      int readyConsumers,
+      double relayAnnounceMs,
+      int relayPulls) {
+    StringBuilder sb = new StringBuilder(192);
     sb.append(forgedIso)
         .append(',')
         .append(slot)
@@ -285,6 +348,15 @@ public final class DiffusionTracker implements DiffusionObserver {
     if (readyConsumers >= 0) {
       sb.append(readyConsumers);
     }
+    // A1: relay-egress columns. relay_announce_ms is blank when the relay was never served the
+    // header (NaN), mirroring the direct announce_ms; relay_n_pulls is a plain count (0 = the relay
+    // pulled nothing). Both trail ready_consumers so pre-A1 positional/named readers are
+    // unaffected.
+    sb.append(',');
+    if (!Double.isNaN(relayAnnounceMs)) {
+      sb.append(String.format(Locale.ROOT, "%.3f", relayAnnounceMs));
+    }
+    sb.append(',').append(relayPulls);
     return sb.append('\n').toString();
   }
 
@@ -317,6 +389,12 @@ public final class DiffusionTracker implements DiffusionObserver {
     final int readyConsumers; // #48: parked-at-tip count frozen at the forge instant (-1 = unknown)
     final AtomicLong announceNanos = new AtomicLong(Long.MIN_VALUE);
     final List<Long> pullNanos = new ArrayList<>(); // guarded by itself; capped at MAX_PULLS
+    // A1: relay-egress bucket (producer → fly relay). First relay announce + relay pulls, kept
+    // apart
+    // from the direct-peer fields so the trailing relay_announce_ms/relay_n_pulls columns are
+    // exact.
+    final AtomicLong relayAnnounceNanos = new AtomicLong(Long.MIN_VALUE);
+    final List<Long> relayPullNanos = new ArrayList<>(); // guarded by itself; capped at MAX_PULLS
 
     Entry(
         long slot,

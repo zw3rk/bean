@@ -55,9 +55,12 @@ final class DiffusionTrackerTest {
 
     assertEquals(1, f.rows.size());
     String[] c = f.rows.get(0).trim().split(",", -1);
-    // #48: a trailing ready_consumers column was appended (17 cols now, was 16). The default
-    // fixture wires no readiness supplier, so the value is blank (an old-format-equivalent row).
-    assertEquals(17, c.length, f.rows.get(0));
+    // #48: a trailing ready_consumers column was appended (col 16). A1: two more trailing columns —
+    // relay_announce_ms (17) + relay_n_pulls (18) — break out the relay-egress path, so 19 cols
+    // now.
+    // The legacy 3-arg onAnnounce/onPull calls above bucket as DIRECT, so the relay columns stay
+    // blank/0 and the direct columns are byte-for-byte what they were pre-A1.
+    assertEquals(19, c.length, f.rows.get(0));
     assertEquals("115230955", c[1]); // slot
     assertEquals("4398374", c[2]); // block_no
     assertEquals("4bb31f", c[3]); // hash
@@ -68,6 +71,8 @@ final class DiffusionTrackerTest {
     assertEquals("", c[8]); // pull3_ms — absent ⇒ blank (R reads NA)
     assertEquals("", c[15]); // pull10_ms
     assertEquals("", c[16]); // ready_consumers — no supplier wired ⇒ blank
+    assertEquals("", c[17]); // relay_announce_ms — no relay-egress serve ⇒ blank
+    assertEquals("0", c[18]); // relay_n_pulls — no relay-egress pulls ⇒ 0
   }
 
   @Test
@@ -148,7 +153,8 @@ final class DiffusionTrackerTest {
 
   @Test
   void csvRowFormatsAbsentAnnounceAndPullsAsBlanks() {
-    // Pure format: NaN announce ⇒ blank; only 1 of 10 pull slots filled; ready_consumers present.
+    // Pure format: NaN announce ⇒ blank; only 1 of 10 pull slots filled; ready_consumers present;
+    // A1: relay_announce_ms (17) + relay_n_pulls (18) trailing — a relay announce at 9.5ms, 1 pull.
     String row =
         DiffusionTracker.diffusionCsvRow(
             "2026-06-20T20:00:00Z",
@@ -157,14 +163,18 @@ final class DiffusionTrackerTest {
             "4bb31f",
             Double.NaN,
             new double[] {7.25},
-            4); // ready_consumers
+            4, // ready_consumers
+            9.5, // relay_announce_ms
+            1); // relay_n_pulls
     String[] c = row.trim().split(",", -1);
-    assertEquals(17, c.length); // #48: + trailing ready_consumers
+    assertEquals(19, c.length); // #48 ready_consumers + A1 relay_announce_ms/relay_n_pulls
     assertEquals("", c[4], "NaN announce ⇒ empty field");
     assertEquals("1", c[5]);
     assertEquals("7.250", c[6]);
     assertEquals("", c[7]); // pull2..pull10 blank
-    assertEquals("4", c[16], "ready_consumers is the trailing column");
+    assertEquals("4", c[16], "ready_consumers column");
+    assertEquals("9.500", c[17], "relay_announce_ms");
+    assertEquals("1", c[18], "relay_n_pulls");
     assertTrue(row.endsWith("\n"));
   }
 
@@ -172,13 +182,128 @@ final class DiffusionTrackerTest {
   void readyConsumersBlankWhenUnknown() {
     // #48: a negative readiness value (the "not wired / unknown" sentinel) renders as a blank
     // trailing field — so the live producer, before this build is deployed, still reads cleanly and
-    // older tooling treats it as NA.
+    // older tooling treats it as NA. A1: a NaN relay_announce_ms is likewise blank, relay_n_pulls
+    // 0.
     String row =
         DiffusionTracker.diffusionCsvRow(
-            "2026-06-20T20:00:00Z", 1L, 1L, "ab", 1.0, new double[] {}, -1);
+            "2026-06-20T20:00:00Z", 1L, 1L, "ab", 1.0, new double[] {}, -1, Double.NaN, 0);
     String[] c = row.trim().split(",", -1);
-    assertEquals(17, c.length);
+    assertEquals(19, c.length);
     assertEquals("", c[16], "unknown readiness ⇒ blank trailing field");
+    assertEquals("", c[17], "no relay announce ⇒ blank relay_announce_ms");
+    assertEquals("0", c[18], "no relay pulls ⇒ 0");
+  }
+
+  @Test
+  void recordsRelayEgressSeparatelyFromDirectPeers() {
+    // A1 core: a block that reaches the network over BOTH a direct peer and the relay-egress link
+    // records each in its own bucket — the legacy announce_ms/n_pulls stay direct-only, and the new
+    // relay_announce_ms/relay_n_pulls carry the relay path. This is the regression for the measured
+    // gap: a relay-only forge used to log announce=blank,n_pulls=0 while the block LANDED.
+    Fixture f = new Fixture();
+    f.now.set(0); // forge instant
+    f.tracker.register(HASH, 115230955L, 4398374L);
+    f.now.set(4_000_000); // +4ms: a direct inbound peer is announced the header
+    f.tracker.onAnnounce(HASH, 115230955L, "socat:1.2.3.4", DiffusionPath.SOCAT_INBOUND);
+    f.now.set(6_000_000); // +6ms: the relay is served the header over the upstream link
+    f.tracker.onAnnounce(HASH, 115230955L, "relay:ord", DiffusionPath.RELAY_EGRESS);
+    f.now.set(9_000_000); // +9ms: the direct peer pulls the block
+    f.tracker.onPull(HASH, 115230955L, "socat:1.2.3.4", DiffusionPath.SOCAT_INBOUND);
+    f.now.set(11_000_000); // +11ms: the relay pulls the block
+    f.tracker.onPull(HASH, 115230955L, "relay:ord", DiffusionPath.RELAY_EGRESS);
+
+    f.tracker.flush(HASH_HEX);
+
+    String[] c = f.rows.get(0).trim().split(",", -1);
+    assertEquals(19, c.length);
+    assertEquals("4.000", c[4], "announce_ms is the direct-peer announce, not the relay one");
+    assertEquals("1", c[5], "n_pulls counts only the direct-peer pull");
+    assertEquals("9.000", c[6], "pull1_ms is the direct-peer pull");
+    assertEquals("6.000", c[17], "relay_announce_ms is the relay-egress announce");
+    assertEquals("1", c[18], "relay_n_pulls counts the relay-egress pull");
+  }
+
+  @Test
+  void relayEgressAloneStillRecordsARelayMetric() {
+    // The exact measured blind spot: the ONLY egress is the relay link (no direct peer). The legacy
+    // columns are blank/0 (correct — no direct diffusion), but the relay columns are populated, so
+    // the forge PDF is no longer misleadingly "0 diffusion".
+    Fixture f = new Fixture();
+    f.now.set(0);
+    f.tracker.register(HASH, 1L, 1L);
+    f.now.set(7_000_000); // +7ms
+    f.tracker.onAnnounce(HASH, 1L, "relay:cdg", DiffusionPath.RELAY_EGRESS);
+    f.now.set(13_000_000); // +13ms
+    f.tracker.onPull(HASH, 1L, "relay:cdg", DiffusionPath.RELAY_EGRESS);
+
+    f.tracker.flush(HASH_HEX);
+
+    String[] c = f.rows.get(0).trim().split(",", -1);
+    assertEquals("", c[4], "no direct announce ⇒ legacy announce_ms blank");
+    assertEquals("0", c[5], "no direct pulls ⇒ legacy n_pulls 0");
+    assertEquals("7.000", c[17], "relay_announce_ms captured");
+    assertEquals("1", c[18], "relay_n_pulls captured — the blind spot is closed");
+  }
+
+  @Test
+  void legacyThreeArgCallsBucketAsDirect() {
+    // Backward compatibility: a caller still on the pre-A1 3-arg onAnnounce/onPull is treated as a
+    // direct peer — it feeds the legacy columns and NEVER the relay columns, so an un-migrated
+    // serve
+    // path can't accidentally masquerade as relay egress.
+    Fixture f = new Fixture();
+    f.now.set(0);
+    f.tracker.register(HASH, 1L, 1L);
+    f.now.set(3_000_000);
+    f.tracker.onAnnounce(HASH, 1L, "peer"); // legacy 3-arg
+    f.now.set(8_000_000);
+    f.tracker.onPull(HASH, 1L, "peer"); // legacy 3-arg
+
+    f.tracker.flush(HASH_HEX);
+
+    String[] c = f.rows.get(0).trim().split(",", -1);
+    assertEquals("3.000", c[4], "legacy announce is direct");
+    assertEquals("1", c[5], "legacy pull is direct");
+    assertEquals("", c[17], "legacy calls never populate relay_announce_ms");
+    assertEquals("0", c[18], "legacy calls never populate relay_n_pulls");
+  }
+
+  @Test
+  void relayPullsAreCappedAtTen() {
+    Fixture f = new Fixture();
+    f.now.set(0);
+    f.tracker.register(HASH, 1L, 1L);
+    for (int i = 1;
+        i <= 15;
+        i++) { // 15 relay machines pull; only 10 counted (symmetry with direct)
+      f.now.set(i * 1_000_000L);
+      f.tracker.onPull(HASH, 1L, "relay" + i, DiffusionPath.RELAY_EGRESS);
+    }
+    f.tracker.flush(HASH_HEX);
+
+    String[] c = f.rows.get(0).trim().split(",", -1);
+    assertEquals(String.valueOf(DiffusionTracker.MAX_PULLS), c[18], "relay_n_pulls capped");
+  }
+
+  @Test
+  void backfillsRelayAnnounceServedBeforeRegister() {
+    // Symmetric with the #102 direct-announce race: if the relay is served the header before the
+    // producer registers the forged block, the relay announce is stashed by hash and backfilled on
+    // register — so a fast relay egress isn't lost to the append→register window.
+    Fixture f = new Fixture();
+    f.now.set(2_000_000); // relay served the header at +2ms — BEFORE register
+    f.tracker.onAnnounce(HASH, 1L, "relay:ord", DiffusionPath.RELAY_EGRESS);
+    f.now.set(5_000_000); // register at +5ms (forge baseline)
+    f.tracker.register(HASH, 1L, 1L);
+    f.now.set(20_000_000);
+    f.tracker.onPull(HASH, 1L, "relay:ord", DiffusionPath.RELAY_EGRESS);
+
+    f.tracker.flush(HASH_HEX);
+
+    String[] c = f.rows.get(0).trim().split(",", -1);
+    assertEquals(
+        "0.000", c[17], "relay announce served before register is captured (clamped to forge)");
+    assertEquals("1", c[18], "the relay pull is recorded");
   }
 
   @Test
