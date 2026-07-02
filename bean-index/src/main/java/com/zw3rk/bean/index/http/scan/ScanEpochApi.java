@@ -69,6 +69,7 @@ public final class ScanEpochApi {
           .num("fees", e.fees())
           .num("rewards", e.rewardsPaid());
       emitTimes(o, epochNo); // #21: genesis-derived start/end (stubbed when no EpochTime)
+      ScanJson.accountingStaleness(o, accounting);
       return o.build();
     }
 
@@ -80,6 +81,8 @@ public final class ScanEpochApi {
     ScanStubs.nul(o, "fees");
     ScanStubs.nul(o, "rewards");
     emitTimes(o, epochNo); // #21: start/end are a pure function of the epoch number (or stubbed)
+    // The σ distribution above comes from the accounting projection; flag a frozen (stale) tip.
+    ScanJson.accountingStaleness(o, accounting);
     return o.build();
   }
 
@@ -116,7 +119,9 @@ public final class ScanEpochApi {
   /** {@code /epoch/latest}: the current epoch the ledger-accounting state is in. */
   public String current() {
     if (accounting == null || accounting.currentEpoch() < 0) {
-      return Json.obj().nul("epoch").build();
+      Json.Obj o = Json.obj().nul("epoch");
+      ScanJson.accountingStaleness(o, accounting);
+      return o.build();
     }
     return epoch(accounting.currentEpoch());
   }

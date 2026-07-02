@@ -49,6 +49,7 @@ public final class ScanNetworkApi {
       ScanStubs.nul(o, "liveCirculatingSupply");
       ScanStubs.nul(o, "reserves");
       ScanStubs.nul(o, "treasury");
+      ScanJson.accountingStaleness(o, accounting);
       return o.build();
     }
     Optional<Pots> pots = accounting.pots();
@@ -66,6 +67,9 @@ public final class ScanNetworkApi {
       ScanStubs.nul(o, "reserves");
       ScanStubs.nul(o, "treasury");
     }
+    // The pots/circulation above are served as-of the accounting tip; flag it if that tip is
+    // frozen.
+    ScanJson.accountingStaleness(o, accounting);
     return o.build();
   }
 

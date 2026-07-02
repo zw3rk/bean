@@ -112,6 +112,8 @@ public final class ScanAccountApi {
       ScanStubs.nul(o, "rewardsAvailable");
     }
     emitRewardsWithdrawn(o, cred);
+    // The stake / rewardsAvailable above are as-of the accounting tip; flag a frozen (stale) tip.
+    ScanJson.accountingStaleness(o, accounting);
     return o.build();
   }
 
@@ -156,6 +158,8 @@ public final class ScanAccountApi {
     o.raw("history", items.build());
     o.num("rewardsAvailable", accounting == null ? 0 : accounting.rewardBalanceOf(cred));
     emitRewardsWithdrawn(o, cred);
+    // rewardsAvailable + the retained history are as-of the accounting tip; flag a frozen tip.
+    ScanJson.accountingStaleness(o, accounting);
     return o.build();
   }
 

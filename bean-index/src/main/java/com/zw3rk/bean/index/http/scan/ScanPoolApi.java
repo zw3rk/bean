@@ -103,6 +103,9 @@ public final class ScanPoolApi {
     // attributable per pool (the reward Result is per-credential) — both stay stubbed.
     ScanStubs.nul(o, "liveStake");
     ScanStubs.nul(o, "lifetimeRewards");
+    // The active stake / saturation / block counts above are as-of the accounting tip; flag it if
+    // that tip is frozen (stale).
+    ScanJson.accountingStaleness(o, accounting);
     return o.build();
   }
 

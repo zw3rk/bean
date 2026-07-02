@@ -16,6 +16,8 @@
  */
 package com.zw3rk.bean.index.http.scan;
 
+import com.zw3rk.bean.index.IndexPoint;
+import com.zw3rk.bean.index.LedgerAccountingProjection;
 import com.zw3rk.bean.index.cnt.AssetFingerprint;
 import com.zw3rk.bean.index.cnt.Bech32;
 import com.zw3rk.bean.index.cnt.CardanoAddress;
@@ -25,6 +27,7 @@ import com.zw3rk.bean.ledger.conway.MultiAsset;
 import java.math.BigInteger;
 import java.util.HexFormat;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * Shared JSON fragment builders for the cardanoscan-compat reshapers — the small pieces that recur
@@ -76,5 +79,41 @@ public final class ScanJson {
   /** Hex, or {@code null} for a null/empty byte array (so an absent field renders as JSON null). */
   public static String hexOrNull(byte[] bytes) {
     return (bytes == null || bytes.length == 0) ? null : HEX.formatHex(bytes);
+  }
+
+  /**
+   * Emit the ledger-accounting <b>staleness marker</b> onto an accounting-derived response so a
+   * client can tell whether the served ada-pots / pool stake / epoch σ / reward balances are
+   * current or FROZEN. Three schema-stable fields:
+   *
+   * <ul>
+   *   <li>{@code stale} — {@code true} when the {@link LedgerAccountingProjection} has degraded
+   *       (frozen at a consistent-but-stale tip {@code T'} after a fold gap; see {@link
+   *       LedgerAccountingProjection#isDegraded()}), else {@code false} (also {@code false} when no
+   *       accounting is wired).
+   *   <li>{@code asOf} — the slot the served accounting is as-of: the frozen tip when stale, the
+   *       live tip otherwise; {@code null} before any block or when accounting is absent.
+   *   <li>{@code staleReason} — why it froze (from {@link
+   *       LedgerAccountingProjection#degradedReason()}) when stale, else {@code null}.
+   * </ul>
+   *
+   * <p>A degraded projection deliberately keeps serving its (correct-but-stale) values rather than
+   * null-stubbing them, so this marker is the only signal that the numbers trail the chain tip.
+   */
+  public static void accountingStaleness(Json.Obj o, LedgerAccountingProjection accounting) {
+    boolean stale = accounting != null && accounting.isDegraded();
+    o.bool("stale", stale);
+    Optional<IndexPoint> tip = accounting == null ? Optional.empty() : accounting.tip();
+    if (tip.isPresent()) {
+      o.num("asOf", tip.get().slot());
+    } else {
+      o.nul("asOf");
+    }
+    if (stale) {
+      o.str(
+          "staleReason", accounting.degradedReason().orElse("accounting frozen after a fold gap"));
+    } else {
+      o.nul("staleReason");
+    }
   }
 }
