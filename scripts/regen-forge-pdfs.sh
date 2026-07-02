@@ -28,6 +28,9 @@ SCP=(scp -q -o IdentityAgent=none -o ConnectTimeout=8)
 # Fetch the CSVs into staging: two scp calls (one per remote dir) to keep ssh handshakes down.
 # preview CSVs live in ~/bean; preprod CSVs live in the producer's home (cwd).
 # forge-restarts-<net>.csv rides along (forge-metrics.R annotates node restarts from it).
+# forge-diffusion-<net>.csv also carries A1's trailing relay_announce_ms/relay_n_pulls columns, which
+# forge-metrics.R (Package D) joins with the outcomes to render the "relay share of landed blocks"
+# panel — it is derived from the metrics CSV path by forge-graph, so no extra plumbing is needed here.
 "${SCP[@]}" "$HOST:bean/forge-metrics-preview.csv" "$HOST:bean/forge-diffusion-preview.csv" "$HOST:bean/forge-restarts-preview.csv" "$STG/" 2>/dev/null || true
 "${SCP[@]}" "$HOST:forge-metrics-preprod.csv"      "$HOST:forge-diffusion-preprod.csv"      "$HOST:forge-restarts-preprod.csv"      "$STG/" 2>/dev/null || true
 
