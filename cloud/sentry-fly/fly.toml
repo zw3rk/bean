@@ -3,10 +3,17 @@
 # directional: the dialer pushes, the acceptor receives, so the mempool needs inbound). See
 # cloud/sentry-fly/README.md + lode/plan/bean-sentry-componentize.md.
 #
-# MULTI-NETWORK preview + preprod + mainnet on one VM. Inbound on per-network ports (3001/3002/3000),
-# advertised over PeerSharing via the app's dedicated IPs (allocate: `fly ips allocate-v6` free;
-# `fly ips allocate-v4` $2/mo). Watch `make sentry-fly-logs` — the heartbeat shows in=<inbound peers>.
-app = "bean-sentry-preview"
+# MULTI-NETWORK preview + preprod + mainnet on one VM. Inbound on per-network ports (3001/3002/3000;
+# see the port map in the repo CLAUDE.md), advertised over PeerSharing via the app's dedicated IPs
+# (allocate: `fly ips allocate-v6` free; `fly ips allocate-v4` $2/mo). Watch `make sentry-fly-logs` —
+# the heartbeat shows in=<inbound peers>.
+#
+# ⚠ APP RENAMED bean-sentry-preview → bean-sentry (the old name was preview-only; it serves all nets).
+# fly has NO in-place rename, and the LIVE app is still `bean-sentry-preview` (its dedicated IPv4 is in
+# the mainnet `relays.zw3rkpool.com:3000` DNS round-robin). Run the migration runbook
+# (lode/runbooks/bean-sentry-rename-migration.md) BEFORE the first `make sentry-fly-deploy` with this
+# name, or the deploy targets a non-existent app.
+app = "bean-sentry"
 primary_region = "ams" # fly compute price is uniform across regions — pick one near your peers
 
 [build]

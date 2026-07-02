@@ -19,11 +19,13 @@ builder, so **no local docker** is needed.
 ## Deploy
 ```bash
 # 1. one-time: pick a globally-unique app name + region, then create the app
-fly apps create bean-sentry-preview            # then set the same name in fly.toml ([app])
+fly apps create bean-sentry                     # then set the same name in fly.toml ([app])
 #    edit fly.toml: primary_region, SENTRY_COORDINATOR_URL (+ SENTRY_PEERS / network if not preview)
+#    NOTE: the LIVE app is still `bean-sentry-preview`; renaming to `bean-sentry` is a migration
+#    (fly has no in-place rename) — see lode/runbooks/bean-sentry-rename-migration.md.
 
 # 2. the coordinator token as a SECRET (never in fly.toml)
-nix develop ../..#sentry-fly -c fly secrets set SENTRY_COORDINATOR_TOKEN=<AUTH_TOKEN> -a bean-sentry-preview
+nix develop ../..#sentry-fly -c fly secrets set SENTRY_COORDINATOR_TOKEN=<AUTH_TOKEN> -a bean-sentry
 
 # 3. build the bundle + image + deploy (from the repo root)
 make sentry-fly-deploy
