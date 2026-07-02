@@ -1,3 +1,8 @@
+---
+type: Report
+title: "bean-index preview RocksDB projection repair"
+---
+
 # bean-index preview RocksDB projection repair
 
 Date: 2026-07-02

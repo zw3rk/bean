@@ -1,3 +1,8 @@
+---
+type: Plan
+title: "RocksDB Projection Persistence — Scope & Plan"
+---
+
 <!--
 Apache-2.0; Moritz Angermann <moritz@zw3rk.com>, zw3rk pte. ltd.
 Detailed plan for closing the RocksDB projection-persistence gap.

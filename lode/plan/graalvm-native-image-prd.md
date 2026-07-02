@@ -1,3 +1,8 @@
+---
+type: Plan
+title: "PRD: Evaluate GraalVM Native Image vs HotSpot for 256 MiB Firecracker Java Workloads"
+---
+
 # PRD: Evaluate GraalVM Native Image vs HotSpot for 256 MiB Firecracker Java Workloads
 
 **Status:** Draft for engineering review  
