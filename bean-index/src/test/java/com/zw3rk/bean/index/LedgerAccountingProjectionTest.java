@@ -288,6 +288,71 @@ final class LedgerAccountingProjectionTest {
     assertEquals(100L, p.utxoStakeOf(key(0x11)), "b1's state is intact");
   }
 
+  // ---- #53: the dropped Byron-EBB gap is tolerated, a real mid-chain gap still degrades ---------
+
+  @Test
+  void aByronEbbBoundaryGapIsToleratedAndKeepsFolding() {
+    // A Byron EBB (dropped by MultiEraBlockDecoder) makes the fold see block N then N+2 across a
+    // Byron epoch boundary. With EPOCH_OF = slot/100 and the seed at epoch 300: b1/b2 are in epoch
+    // 300 (blockNo 1,2), the EBB would be blockNo 3 at slot 30_100 (the first slot of epoch 301)
+    // and
+    // is dropped, so b3 arrives as blockNo 4 in epoch 301 — a +2 gap crossing exactly one epoch.
+    LedgerAccountingProjection p =
+        new LedgerAccountingProjection(seededLedger(), EPOCH_OF, MAX_SUPPLY, 8);
+    p.apply(block(30_000, 0xA1, 1, produce(0xA1, 0x11, 100L)));
+    p.apply(block(30_050, 0xA2, 2, produce(0xA2, 0x22, 200L)));
+
+    IngestBlock afterEbb = block(30_100, 0xB1, 4); // blockNo 3 (the EBB) dropped; crosses to ep 301
+    p.apply(afterEbb);
+
+    assertFalse(p.isDegraded(), "the dropped-EBB +2 gap at a Byron boundary must NOT degrade");
+    assertEquals(afterEbb.point(), p.tip().orElseThrow(), "the post-EBB block folded");
+    assertEquals(301L, p.currentEpoch(), "the boundary tick advanced the epoch across the gap");
+    assertEquals(
+        300L, p.utxoStakeOf(key(0x11)) + p.utxoStakeOf(key(0x22)), "both pre-EBB produces folded");
+    // Contiguity resumes from the post-EBB block: N+2 → N+3 folds cleanly.
+    p.apply(block(30_101, 0xB2, 5));
+    assertFalse(p.isDegraded(), "contiguity resumes at +1 after the tolerated EBB gap");
+  }
+
+  @Test
+  void aMidChainGapNotAtAByronBoundaryStillDegrades() {
+    // A genuine dropped block WITHIN an epoch (no boundary crossing) is a real short-catch-up gap,
+    // not an EBB — it must still freeze the projection. Same +2 gap size as the EBB case, but the
+    // block stays in epoch 300 (30_000 and 30_002 both → epoch 300), so the EBB signature (a +1
+    // epoch advance) does not hold.
+    LedgerAccountingProjection p =
+        new LedgerAccountingProjection(seededLedger(), EPOCH_OF, MAX_SUPPLY, 8);
+    IngestBlock b1 = block(30_000, 0xA1, 1, produce(0xA1, 0x11, 100L));
+    p.apply(b1);
+
+    p.apply(block(30_002, 0xB9, 3, produce(0xB9, 0x22, 999L))); // +2 gap, SAME epoch (mid-chain)
+
+    assertTrue(p.isDegraded(), "a mid-chain +2 gap (no epoch crossing) still degrades");
+    assertEquals(b1.point(), p.tip().orElseThrow(), "the gap block was NOT folded");
+    assertEquals(0L, p.utxoStakeOf(key(0x22)), "the gap block's UTxO was NOT applied");
+  }
+
+  @Test
+  void isByronEbbGapRecognisesOnlyTheExactEbbSignature() {
+    // +2 gap crossing exactly one epoch — the EBB signature (accept).
+    assertTrue(
+        LedgerAccountingProjection.isByronEbbGap(2, 30_050, 4, 30_100, EPOCH_OF),
+        "+2 gap crossing one epoch is the Byron-EBB gap");
+    // +2 gap WITHIN one epoch — a real mid-chain dropped block (reject).
+    assertFalse(
+        LedgerAccountingProjection.isByronEbbGap(2, 30_050, 4, 30_051, EPOCH_OF),
+        "+2 gap within one epoch is not an EBB gap");
+    // +3 gap crossing one epoch — more than the single EBB is missing (reject).
+    assertFalse(
+        LedgerAccountingProjection.isByronEbbGap(2, 30_050, 5, 30_100, EPOCH_OF),
+        "a larger-than-EBB gap is not tolerated even at a boundary");
+    // Contiguous (+1) — not a gap at all (the helper only speaks to the gap branch).
+    assertFalse(
+        LedgerAccountingProjection.isByronEbbGap(2, 30_050, 3, 30_100, EPOCH_OF),
+        "a contiguous +1 block is not an EBB gap");
+  }
+
   @Test
   void aReorgReEstablishesContiguityAfreshSoTheReplacementFrontierFoldsCleanly() {
     // A reorg re-numbers the frontier: after rolling back, the replacement block need not be

@@ -252,18 +252,28 @@ public final class LedgerAccountingProjection {
       throw new IllegalArgumentException(
           "non-monotonic block " + block.point() + " at or before tip " + tip);
     }
-    // Contiguity guard (BUG-1): a forward block must be exactly lastBlockNo+1. A gap (the block
-    // number skips ahead) means an earlier catch-up landed short and the live follow resumed from a
-    // higher index tip — folding it would silently skip the intervening blocks and corrupt a later
-    // checkpoint. Freeze the projection instead of folding it. We deliberately do NOT throw: a
-    // throw
-    // into the ingest thread could tear down the whole ingest loop. The check is disabled while
-    // lastBlockNo < 0 — before the first block, and for the single block right after a rollback (a
-    // reorg re-numbers the frontier; see rollbackTo), where contiguity is re-established afresh.
-    // The
-    // BUG-1 gap has no preceding rollback, so it is always caught; the catch-up wiring also marks a
-    // short catch-up degraded directly (belt-and-suspenders).
-    if (lastBlockNo >= 0 && block.blockNo() != lastBlockNo + 1) {
+    // Contiguity guard (BUG-1): a forward block must be exactly lastBlockNo+1 — with ONE tolerated
+    // exception, the dropped Byron epoch-boundary block (EBB, see isByronEbbGap). A gap (the block
+    // number skips ahead) normally means an earlier catch-up landed short and the live follow
+    // resumed from a higher index tip — folding it would silently skip the intervening blocks and
+    // corrupt a later checkpoint. Freeze the projection instead of folding it. We deliberately do
+    // NOT throw: a throw into the ingest thread could tear down the whole ingest loop. The check is
+    // disabled while lastBlockNo < 0 — before the first block, and for the single block right after
+    // a rollback (a reorg re-numbers the frontier; see rollbackTo), where contiguity is
+    // re-established afresh. The BUG-1 gap has no preceding rollback, so it is always caught; the
+    // catch-up wiring also marks a short catch-up degraded directly (belt-and-suspenders).
+    //
+    // Byron-EBB exception (#53): a Byron EBB carries no transactions and sits at the first slot of
+    // its epoch, so MultiEraBlockDecoder DROPS it (Optional.empty) to keep the index strictly
+    // monotone by slot. The fold then legitimately sees block N then N+2 across a Byron epoch
+    // boundary — a +2 gap that skips exactly the (empty) EBB, NOT a catch-up landing short. Mainnet
+    // has one EBB per Byron epoch; testnets have little/no Byron, so only the mainnet from-genesis
+    // fold ever hit it (it degraded accounting at genesis before this exception). isByronEbbGap
+    // recognises that precise signature; any other gap still degrades, preserving the BUG-1 guard.
+    if (lastBlockNo >= 0
+        && block.blockNo() != lastBlockNo + 1
+        && !(tip != null
+            && isByronEbbGap(lastBlockNo, tip.slot(), block.blockNo(), block.slot(), epochOf))) {
       markDegraded(
           "non-contiguous block "
               + block.blockNo()
@@ -355,6 +365,36 @@ public final class LedgerAccountingProjection {
     }
     tip = block.point();
     lastBlockNo = block.blockNo();
+  }
+
+  /**
+   * Whether a forward block-number discontinuity is the one legitimate gap the fold tolerates: a
+   * dropped Byron <b>epoch-boundary block (EBB)</b>. A Byron EBB carries no transactions and sits
+   * at the first slot of its epoch, so {@code MultiEraBlockDecoder} drops it (keeping the index
+   * strictly monotone by slot). The fold therefore legitimately sees block {@code N} then {@code
+   * N+2} across a Byron epoch boundary. Because the EBB has no txs / fees / stake-certs / pool
+   * issuer, skipping it loses nothing accounting-relevant. Its signature, recognised here: the
+   * block number advances by exactly <b>two</b> AND the block crosses into the immediately-next
+   * epoch (the EBB being the first block of that new epoch, the pre-EBB block is the last of the
+   * previous one — confirmed by {@code ByronBlock.absoluteSlot = epoch * byronSlotsPerEpoch + (ebb
+   * ? 0 : slotInEpoch)}). Any other gap — a larger skip, or a {@code +2} skip WITHIN one epoch (a
+   * genuine mid-chain dropped block) — is NOT this and still degrades the projection (the BUG-1
+   * guard).
+   *
+   * <p>Pure and side-effect-free (drives only {@code epochOf}), so it is unit-tested directly. Note
+   * the guarded residual: a short catch-up that dropped exactly ONE real block straddling an epoch
+   * boundary would also match — but a short catch-up almost always drops a whole contiguous range
+   * (a far larger gap that fails this), and it is independently caught by the catch-up wiring's
+   * belt-and-suspenders degrade mark. In Byron the single straddling block IS the empty EBB, so
+   * tolerating it is exactly correct there.
+   *
+   * @param lastSlot the slot of the last folded block (the block before the dropped EBB)
+   * @param blockSlot the slot of the current block (the first block of the new epoch)
+   */
+  static boolean isByronEbbGap(
+      long lastBlockNo, long lastSlot, long blockNo, long blockSlot, LongUnaryOperator epochOf) {
+    return blockNo == lastBlockNo + 2
+        && epochOf.applyAsLong(blockSlot) == epochOf.applyAsLong(lastSlot) + 1;
   }
 
   /**
