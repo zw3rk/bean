@@ -66,6 +66,7 @@ public final class LeiosProducerNotifier {
     List<Mempool.Tx> snapshot = mempool.snapshot();
     List<EndorserBlock.TxRef> refs = new ArrayList<>(snapshot.size());
     List<byte[]> bodies = new ArrayList<>(snapshot.size());
+    List<byte[]> ids = new ArrayList<>(snapshot.size()); // aligned with bodies, for the mempool drain
     for (Mempool.Tx tx : snapshot) {
       byte[] rawBody = tx.rawBody(); // null for validation-only txs — skipped (not forgeable)
       if (rawBody == null) {
@@ -75,6 +76,7 @@ public final class LeiosProducerNotifier {
           new EndorserBlock.TxRef(
               com.zw3rk.bean.crypto.Blake2b.hash256(rawBody), tx.size()));
       bodies.add(rawBody);
+      ids.add(tx.transaction().txId());
     }
     if (refs.isEmpty()) {
       return Optional.empty(); // empty mempool ⇒ no EB this slot
@@ -88,6 +90,12 @@ public final class LeiosProducerNotifier {
     // EbForge packs a prefix in mempool order, so the first referenceCount() bodies are the packed
     // ones, index-aligned with eb.references().
     store.publishEb(slot, eb, bodies.subList(0, eb.referenceCount()));
+    // Drain the EB-packed txs from the mempool, mirroring the RB forge-remove (ProducerWiring
+    // onForged): a tx bean forged into an EB is not re-forged into the next EB or re-diffused by us.
+    // remove() is synchronized + idempotent, so racing the follow-path or RB drain is a harmless
+    // no-op. (Drops on forge, before EB certification — the same trade-off RB forge makes; peers
+    // re-diffuse if a forged EB never certifies.)
+    mempool.remove(ids.subList(0, eb.referenceCount()));
     return Optional.of(eb);
   }
 }
