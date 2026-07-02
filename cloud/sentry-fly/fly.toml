@@ -3,7 +3,7 @@
 # directional: the dialer pushes, the acceptor receives, so the mempool needs inbound). See
 # cloud/sentry-fly/README.md + lode/plan/bean-sentry-componentize.md.
 #
-# MULTI-NETWORK preview + preprod + mainnet on one VM. Inbound on per-network ports (3001/3002/3000;
+# MULTI-NETWORK preview + preprod + mainnet + leios on one VM. Inbound per-network (3001/3002/3000/3003;
 # see the port map in the repo CLAUDE.md), advertised over PeerSharing via the app's dedicated IPs
 # (allocate: `fly ips allocate-v6` free; `fly ips allocate-v4` $2/mo). Watch `make sentry-fly-logs` —
 # the heartbeat shows in=<inbound peers>.
@@ -21,7 +21,7 @@ dockerfile = "Dockerfile"
 
 # Non-secret config (the coordinator token is a secret: `fly secrets set SENTRY_COORDINATOR_TOKEN=…`).
 [env]
-SENTRY_NETWORKS = "preview,preprod,mainnet"
+SENTRY_NETWORKS = "preview,preprod,mainnet,leios"
 SENTRY_PREVIEW_PEERS = "preview-node.play.dev.cardano.org:3001"
 SENTRY_PREPROD_PEERS = "preprod-node.play.dev.cardano.org:3001"
 SENTRY_MAINNET_PEERS = "backbone.cardano.iog.io:3001,backbone.mainnet.cardanofoundation.org:3001,backbone.mainnet.emurgornd.com:3001"
@@ -31,6 +31,12 @@ SENTRY_PREPROD_INBOUND_PORT = "3002"
 # Mainnet inbound on :3000 to match the ZW3RK pool's registered relay (relays.zw3rkpool.com:3000),
 # so the sentry IPs can be added to that DNS round-robin — no mainnet re-registration / ADA spend.
 SENTRY_MAINNET_INBOUND_PORT = "3000"
+# leios (magic 164) — the IOG Leios testnet. SENTRY_LEIOS_MAGIC is REQUIRED (leios is not a built-in
+# Network tag; Network.of(tag,magic) pairs it). Inbound :3003 for mempool capture — independent of
+# leios block adoption, so useful as soon as this builds from leios-m8 (Dijkstra decode).
+SENTRY_LEIOS_MAGIC = "164"
+SENTRY_LEIOS_PEERS = "leios-node.play.dev.cardano.org:3001"
+SENTRY_LEIOS_INBOUND_PORT = "3003"
 # Advertised over PeerSharing so peers discover + dial us (this app's dedicated fly IPs).
 SENTRY_ADVERTISE_V4 = "137.66.56.242"
 SENTRY_ADVERTISE_V6 = "2a09:8280:1::12f:d029:0"
@@ -66,6 +72,12 @@ protocol = "tcp"
 internal_port = 3000
 [[services.ports]]
 port = 3000
+
+[[services]]
+protocol = "tcp"
+internal_port = 3003
+[[services.ports]]
+port = 3003
 
 # 256 MB VM. The spool at /data is the container's ephemeral fs (just an upload buffer — fine to lose
 # on restart), so no volume/mount is needed. Bump to 512 if inbound + 3 networks runs into memory.
