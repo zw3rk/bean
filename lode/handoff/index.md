@@ -9,3 +9,4 @@ title: "handoff/ index"
      Human prose for this directory belongs in README.md, not here. -->
 
 - [CNT/DEX review-fix handoff](2026-07-02-cnt-dex.md)
+- [Handoff — leios block adoption: what a leios-node operator needs to do](2026-07-02-leios-adoption-operator-handoff.md)
