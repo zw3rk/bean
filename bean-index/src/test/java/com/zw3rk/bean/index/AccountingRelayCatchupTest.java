@@ -41,6 +41,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.LongUnaryOperator;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -424,5 +425,49 @@ final class AccountingRelayCatchupTest {
     assertEquals(1L, result.folded(), "the gap block was folded on the worker thread");
     assertEquals(tIdx, accounting.tip().orElseThrow(), "caught up to the index tip");
     assertTrue(result.checkpoint().isPresent(), "a checkpoint is written at the index tip");
+  }
+
+  // ---- #42: an aborted / timed-out fetch force-closes the block source ------------------------
+
+  /** A source that blocks until {@link #close()} is called, recording that the close happened. */
+  private static final class StuckCloseTrackingSource implements ChainSyncFollower.BlockSource {
+    final AtomicBoolean closeCalled = new AtomicBoolean(false);
+    private final CountDownLatch released = new CountDownLatch(1);
+
+    @Override
+    public void stream(Optional<IndexPoint> resume, java.util.function.Consumer<ChainEvent> sink)
+        throws Exception {
+      released.await(); // blocks like N2nBlockSource in AwaitReply at the peer's tip
+    }
+
+    @Override
+    public void close() {
+      closeCalled.set(true);
+      released
+          .countDown(); // in production Mux.close() makes the blocking read throw; here: unblock
+    }
+  }
+
+  @Test
+  @Timeout(30)
+  void aTimedOutFetchForceClosesTheBlockSourceSoTheWorkerUnwinds() throws Exception {
+    LedgerAccountingProjection accounting = foldedToTimm();
+    IndexPoint tImm = settledBlock().point();
+    IndexPoint tIdx = gapBlock().point();
+    Path checkpointDir = dir.resolve("projections");
+
+    StuckCloseTrackingSource stuck = new StuckCloseTrackingSource();
+    AccountingRelayCatchup.Result result =
+        AccountingRelayCatchup.run(accounting, tIdx, stuck, checkpointDir, Duration.ofMillis(150));
+
+    assertEquals(
+        AccountingRelayCatchup.Outcome.TIMED_OUT,
+        result.outcome(),
+        "idle at the relay tip → abort");
+    assertTrue(
+        stuck.closeCalled.get(),
+        "the source's close() was invoked so the blocking worker unwinds promptly (#42)");
+    assertTrue(result.checkpoint().isEmpty(), "NO checkpoint on a timeout");
+    assertEquals(tImm, accounting.tip().orElseThrow(), "accounting stays as-of T_imm (unchanged)");
   }
 }

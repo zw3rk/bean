@@ -57,6 +57,13 @@ public final class N2nBlockSource implements ChainSyncFollower.BlockSource {
   // Nullable: when set, each followed (Conway-tip) block's verbatim bytes are retained here so the
   // Ogmios firehose can stream the tip on a snapshot+follow deployment with no settled block store.
   private final InMemoryBlockStore tipBlocks;
+  // The bearer of the CURRENT stream() call, tracked solely so an out-of-band abort ({@link
+  // #close()}, task #42) can force it shut and unwind a worker blocked in a network read. Confined
+  // mutable state (documented exception to the immutability default): written at the start of each
+  // stream() and read by close() from another thread, so it is volatile for visibility. Sequential
+  // stream() calls (the catch-up retry loop never streams concurrently) each replace it; a stale
+  // reference points at an already-closed bearer, so closing it is a harmless no-op.
+  private volatile Mux activeMux;
 
   public N2nBlockSource(String host, int port, long networkMagic, int maxBlocks) {
     this(host, port, networkMagic, maxBlocks, 10_000, null);
@@ -87,6 +94,7 @@ public final class N2nBlockSource implements ChainSyncFollower.BlockSource {
     Point start = resumeFrom.map(p -> Point.at(p.slot(), p.hash())).orElse(Point.ORIGIN);
 
     try (Mux mux = Mux.connectTcp(host, port, connectTimeoutMillis)) {
+      activeMux = mux; // publish for a possible out-of-band close() (task #42)
       HandshakeResult handshake =
           HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), networkMagic);
       if (!(handshake instanceof HandshakeResult.Accepted)) {
@@ -120,6 +128,21 @@ public final class N2nBlockSource implements ChainSyncFollower.BlockSource {
           break;
         }
       }
+    }
+  }
+
+  /**
+   * Force-close the bearer of the in-flight {@link #stream} call (task&nbsp;#42): an aborted /
+   * timed-out accounting catch-up calls this so a worker blocked in {@code chainSync.requestNext()}
+   * unwinds promptly — closing the bearer makes the blocking read throw (see {@link Mux#close()}).
+   * Idempotent and best-effort: a no-op when no stream is in flight, and harmless when the bearer
+   * has already closed (its own try-with-resources, or a prior {@code close()}).
+   */
+  @Override
+  public void close() {
+    Mux mux = activeMux;
+    if (mux != null) {
+      mux.close();
     }
   }
 

@@ -54,8 +54,8 @@ import java.util.function.Consumer;
  * restores a checkpoint whose tip matches the index tip, so a checkpoint at any other tip would be
  * rejected and re-folded — pointless. If the fetch cannot complete (no relay configured, a
  * peer/transport error, an intersect-not-found, the relay chain diverged from {@code T_idx}, or a
- * lagging relay stalled past the idle timeout — BUG-2), the projection is left where the fold got to
- * and <b>no checkpoint is written</b>: exactly the pre-task behaviour (accounting serves as-of
+ * lagging relay stalled past the idle timeout — BUG-2), the projection is left where the fold got
+ * to and <b>no checkpoint is written</b>: exactly the pre-task behaviour (accounting serves as-of
  * {@code T_imm}, re-folded from genesis next start). The caller then marks the projection degraded
  * so the live follow cannot silently fold across the remaining gap (BUG-1).
  *
@@ -210,7 +210,9 @@ public final class AccountingRelayCatchup {
         }
         if (System.nanoTime() - fold.lastProgressNanos() >= idleNanos) {
           fold.abort(); // stop the fold if the stream ever wakes …
-          worker.interrupt(); // … and best-effort unblock a blocking read now
+          worker.interrupt(); // … best-effort unblock a blocking read via interrupt …
+          closeQuietly(
+              source); // … and force-close the connection so the read throws now (task #42)
           return Outcome.TIMED_OUT;
         }
       }
@@ -218,7 +220,23 @@ public final class AccountingRelayCatchup {
       Thread.currentThread().interrupt();
       fold.abort();
       worker.interrupt();
+      closeQuietly(source); // unwind the abandoned worker promptly (task #42)
       return Outcome.TIMED_OUT;
+    }
+  }
+
+  /**
+   * Force-close the block source's connection (task&nbsp;#42) so a worker blocked in a network read
+   * unwinds promptly rather than lingering until the socket errors — which, across repeated
+   * catch-ups, would leak worker threads and connections. Best-effort and idempotent (a
+   * connectionless source no-ops); an error closing is logged, never propagated.
+   */
+  private static void closeQuietly(ChainSyncFollower.BlockSource source) {
+    try {
+      source.close();
+    } catch (RuntimeException e) {
+      System.err.println(
+          "[bean-index] accounting relay catch-up: error closing block source: " + e);
     }
   }
 
