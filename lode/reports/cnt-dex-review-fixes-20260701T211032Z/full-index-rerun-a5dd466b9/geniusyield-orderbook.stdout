@@ -1,0 +1,64 @@
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/9.4.1/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build
+> Task :buildSrc:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :buildSrc:generateExternalPluginSpecBuilders UP-TO-DATE
+> Task :buildSrc:extractPrecompiledScriptPluginPlugins UP-TO-DATE
+> Task :buildSrc:compilePluginsBlocks UP-TO-DATE
+> Task :buildSrc:generatePrecompiledScriptPluginAccessors UP-TO-DATE
+> Task :buildSrc:generateScriptPluginAdapters UP-TO-DATE
+> Task :buildSrc:compileKotlin UP-TO-DATE
+> Task :buildSrc:compileJava NO-SOURCE
+> Task :buildSrc:compileGroovy NO-SOURCE
+> Task :buildSrc:pluginDescriptors UP-TO-DATE
+> Task :buildSrc:processResources UP-TO-DATE
+> Task :buildSrc:classes UP-TO-DATE
+> Task :buildSrc:jar UP-TO-DATE
+> Task :crypto-ffi-sodium:processResources NO-SOURCE
+> Task :consensus:processResources NO-SOURCE
+> Task :ledger-byron:processResources NO-SOURCE
+> Task :ledger-conway:processResources NO-SOURCE
+> Task :bean-index:processResources NO-SOURCE
+> Task :network-protocols:processResources NO-SOURCE
+> Task :cbor:compileJava UP-TO-DATE
+> Task :network-mux:processResources NO-SOURCE
+> Task :cbor:processResources NO-SOURCE
+> Task :cbor:classes UP-TO-DATE
+> Task :cbor:jar UP-TO-DATE
+> Task :plutus-uplc:processResources UP-TO-DATE
+> Task :crypto:compileJava UP-TO-DATE
+> Task :network-mux:compileJava UP-TO-DATE
+> Task :network-mux:classes UP-TO-DATE
+> Task :storage:compileJava UP-TO-DATE
+> Task :network-mux:jar UP-TO-DATE
+> Task :crypto:processResources NO-SOURCE
+> Task :crypto:classes UP-TO-DATE
+> Task :storage:processResources NO-SOURCE
+> Task :storage:classes UP-TO-DATE
+> Task :storage:jar UP-TO-DATE
+> Task :crypto-ffi-sodium:compileJava UP-TO-DATE
+> Task :crypto:jar UP-TO-DATE
+> Task :crypto-ffi-sodium:classes UP-TO-DATE
+> Task :ledger-byron:compileJava UP-TO-DATE
+> Task :ledger-byron:classes UP-TO-DATE
+> Task :crypto-ffi-sodium:jar UP-TO-DATE
+> Task :ledger-byron:jar UP-TO-DATE
+> Task :plutus-uplc:compileJava UP-TO-DATE
+> Task :plutus-uplc:classes UP-TO-DATE
+> Task :plutus-uplc:jar UP-TO-DATE
+> Task :network-protocols:compileJava UP-TO-DATE
+> Task :network-protocols:classes UP-TO-DATE
+> Task :network-protocols:jar UP-TO-DATE
+> Task :ledger-conway:compileJava UP-TO-DATE
+> Task :ledger-conway:classes UP-TO-DATE
+> Task :ledger-conway:jar UP-TO-DATE
+> Task :consensus:compileJava UP-TO-DATE
+> Task :consensus:classes UP-TO-DATE
+> Task :consensus:jar UP-TO-DATE
+> Task :bean-index:compileJava UP-TO-DATE
+> Task :bean-index:classes UP-TO-DATE
+> Task :bean-index:geniusYieldOrderBookAudit
+{"status":"complete","dex":"GENIUSYIELD","config_v1_credential":"443796e89785a60a2df3a6673f95345fd1c034b1facfe367af1615fe","config_v1_1_credential":"b00b36f9f0309b0313bfd990e7c2de58d5c16b61d8d483e61897d029","reference_credential":"51936f3c98a04b6609aa9b5c832ba1182cf43a58e534fcc05db09d69","v2_order_spend_credential":"b3d5336486b95c0111e21acb79b03363f33313c03b0cf82b9d0a71f4","v2_order_mint_hash":"757fbf9389a9d65b5a6d5174614080afa6007e43614bf990fc2404b2","v2_stake_cancel_hash":"bdbd054ac6fdc478fdaa42952214752183dd99defed59be2c29cc4cf","v2_stake_fill_hash":"4cdd598594717af96c8629a43f87538b664a9997bd078e45b64a3bf8","v1_v1_1_order_credentials_verified":false,"credential_matches":292,"wrong_address":0,"config":{"candidates":3,"v1":2,"v1_1":1,"decoded":3,"missing_inline_datum":0,"malformed_datum":0,"wrong_ref_nft":0},"references":{"candidates":289,"unspent":289,"spent":0},"orders":{"candidates":0,"v2_order_spend":0,"unspent":0,"spent":0,"native_asset_orders":0},"order_datum":{"none":0,"hash":0,"inline":0},"order_redeemers":{"spent_with_redeemer":0,"spent_without_redeemer":0,"cancel":0,"fill":0,"unknown":0,"malformed":0},"examples":{"configs":[{"ref":"0@062f97b0e64130bc18b4a227299a62d6d59a4ea852a4c90db3de2204a2cd19ea","tx_id":"062f97b0e64130bc18b4a227299a62d6d59a4ea852a4c90db3de2204a2cd19ea","output_index":0,"created_slot":110208512,"surface":"config","version":"v1","outcome":"candidate","datum":"inline","spent":true,"native_assets":true,"spending_tx_id":"18722887e72afbb28dd4f24b401ea95af7c178148a3488d03adf582e0a0879ff","spend_slot":110880385,"spend_input_index":0},{"ref":"0@18722887e72afbb28dd4f24b401ea95af7c178148a3488d03adf582e0a0879ff","tx_id":"18722887e72afbb28dd4f24b401ea95af7c178148a3488d03adf582e0a0879ff","output_index":0,"created_slot":110880385,"surface":"config","version":"v1","outcome":"candidate","datum":"inline","spent":false,"native_assets":true},{"ref":"0@c8adf3262d769f5692847501791c0245068ed5b6746e7699d23152e94858ada7","tx_id":"c8adf3262d769f5692847501791c0245068ed5b6746e7699d23152e94858ada7","output_index":0,"created_slot":121334472,"surface":"config","version":"v1.1","outcome":"candidate","datum":"inline","spent":false,"native_assets":true}],"decoded_configs":[{"ref":"0@062f97b0e64130bc18b4a227299a62d6d59a4ea852a4c90db3de2204a2cd19ea","tx_id":"062f97b0e64130bc18b4a227299a62d6d59a4ea852a4c90db3de2204a2cd19ea","output_index":0,"created_slot":110208512,"surface":"config","version":"v1","outcome":"decoded","datum":"inline","spent":true,"native_assets":true,"spending_tx_id":"18722887e72afbb28dd4f24b401ea95af7c178148a3488d03adf582e0a0879ff","spend_slot":110880385,"spend_input_index":0},{"ref":"0@18722887e72afbb28dd4f24b401ea95af7c178148a3488d03adf582e0a0879ff","tx_id":"18722887e72afbb28dd4f24b401ea95af7c178148a3488d03adf582e0a0879ff","output_index":0,"created_slot":110880385,"surface":"config","version":"v1","outcome":"decoded","datum":"inline","spent":false,"native_assets":true},{"ref":"0@c8adf3262d769f5692847501791c0245068ed5b6746e7699d23152e94858ada7","tx_id":"c8adf3262d769f5692847501791c0245068ed5b6746e7699d23152e94858ada7","output_index":0,"created_slot":121334472,"surface":"config","version":"v1.1","outcome":"decoded","datum":"inline","spent":false,"native_assets":true}],"missing_inline_configs":[],"malformed_configs":[],"wrong_ref_nft_configs":[],"references":[{"ref":"0@0030b9c3b9f5ed9b5e92d0200a16d8cde5f402bcc65b09cdc7cedd7f64046964","tx_id":"0030b9c3b9f5ed9b5e92d0200a16d8cde5f402bcc65b09cdc7cedd7f64046964","output_index":0,"created_slot":121199284,"surface":"reference","version":null,"outcome":null,"datum":"inline","spent":false,"native_assets":false},{"ref":"0@00eaeb05f4709c3cdac063557f5f1a23b0d99fa0bb6d9cf942ba5860099cc089","tx_id":"00eaeb05f4709c3cdac063557f5f1a23b0d99fa0bb6d9cf942ba5860099cc089","output_index":0,"created_slot":122937734,"surface":"reference","version":null,"outcome":null,"datum":"inline","spent":false,"native_assets":false},{"ref":"0@018a09f022577b45e3d2ec1d6fc51d3c3e37edda2289738aac3134dc195cf6a3","tx_id":"018a09f022577b45e3d2ec1d6fc51d3c3e37edda2289738aac3134dc195cf6a3","output_index":0,"created_slot":184828494,"surface":"reference","version":null,"outcome":null,"datum":"inline","spent":false,"native_assets":false},{"ref":"0@02cf352a1200d4f9e4321ee937aeb6a6a96241e4f854379ca9cbf841e1d48484","tx_id":"02cf352a1200d4f9e4321ee937aeb6a6a96241e4f854379ca9cbf841e1d48484","output_index":0,"created_slot":122937734,"surface":"reference","version":null,"outcome":null,"datum":"inline","spent":false,"native_assets":false},{"ref":"0@02e783ad1a43b243f1f2a1bc12d215498be995b58ca880eeb266ffc58849d2a2","tx_id":"02e783ad1a43b243f1f2a1bc12d215498be995b58ca880eeb266ffc58849d2a2","output_index":0,"created_slot":184762125,"surface":"reference","version":null,"outcome":null,"datum":"inline","spent":false,"native_assets":false}],"orders":[],"spent_orders":[],"spent_without_redeemer":[],"cancel_redeemers":[],"fill_redeemers":[],"unknown_redeemers":[],"malformed_redeemers":[],"wrong_addresses":[]}}
+
+BUILD SUCCESSFUL in 52s
+32 actionable tasks: 1 executed, 31 up-to-date
+Consider enabling configuration cache to speed up this build: https://docs.gradle.org/9.4.1/userguide/configuration_cache_enabling.html

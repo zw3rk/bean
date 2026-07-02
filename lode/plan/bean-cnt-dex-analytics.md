@@ -897,13 +897,13 @@ applicable.
   resolved datum bytes, and malformed resolved datum bytes before any fill row can be emitted.
 - [ ] Splash/Spectrum and VyFinance coverage remains missing. Spectrum legacy `cfmm:v1`, Splash
   current `cfmm:v5`/`cfmm:v6`, and Splash/Spectrum `weighted:v2` now have unregistered local
-  pool-state slices, and the first mainnet consumed-order scan left useful partial evidence before
-  timeout: `6,000` order candidates, `5,985` spent orders, and `4,764` consumed transactions with
-  before/after pool context. The 2026-07-01 bounded follow-up now exits with status `0` and archives
-  one consumed `spotOrder` plus before/after `cfmm:v4` pool context at
-  [`cnt-dex-ops-20260701T094025Z`](../reports/cnt-dex-ops-20260701T094025Z/README.md), but public
-  coverage is still blocked on source or accepted inferred deployed-script policy, broader golden
-  vectors, registered decoders, export/backfill, ClickHouse load, Worker/static deploy,
+  pool-state slices. The 2026-07-01 review-fix full-index rerun now exits with status `0` and
+  archives one same-transaction consumed-order proof with before/after pool context at
+  [`cnt-dex-review-fixes-20260701T211032Z/full-index-rerun-a5dd466b9`](../reports/cnt-dex-review-fixes-20260701T211032Z/full-index-rerun-a5dd466b9/README.md),
+  satisfying tx
+  `288aec8730058f84820497aa8647018031c8f06fb182260ec950b08a309dc13d`, but public coverage is still
+  blocked on source or accepted inferred deployed-script policy, broader golden vectors, registered
+  decoders, export/backfill, ClickHouse load, Worker/static deploy,
   `/v1/dex/coverage`, label audit evidence, and dashboard evidence are complete.
 - [x] Splash current CFMM local datum parser is implemented without public coverage:
   `SplashCfmmDatumDecoder` parses pinned `cfmm:v5` and `cfmm:v6` pool datum fields into typed asset,
@@ -2475,10 +2475,12 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
   as a real-fixture/full-index evidence gap, not as a missing-tooling gap. Keep Splash public coverage
   separately gated on source or accepted inferred deployed-script policy, broader vectors, registration,
   backfill/load, public routes, labels, and UI evidence.
-- [ ] Muesli/GeniusYield real-vector worker is resume-only and blocked on the same full-index input:
-  avoid duplicate Muesli AMM/order-book/GeniusYield workers until the existing owner can run
-  `muesliAmmOneSideDepositAudit`, `muesliOrderBookAudit`, and `geniusYieldOrderBookAudit` with their
-  fail-closed prerequisite flags and archive real-vector artifacts.
+- [ ] Muesli/GeniusYield real-vector worker has fresh blocked audit artifacts from
+  [`cnt-dex-review-fixes-20260701T211032Z/full-index-rerun-a5dd466b9`](../reports/cnt-dex-review-fixes-20260701T211032Z/full-index-rerun-a5dd466b9/README.md):
+  MuesliSwap order-book found `486,539` candidates and `483,027` spent orders but no decoded
+  full-match/cancel redeemers; MuesliSwap AMM found `26,456` batch orders but no one-side deposit
+  vectors; GeniusYield decoded configs/references but found `0` order candidates. Resume with datum
+  and redeemer-shape RCA, not with public decoder/load work.
 - [ ] Splash/Spectrum and VyFinance source-authority worker remains parked until primary
   source-to-deployed-script evidence, official validator/hash manifest, audit appendix/hash list, or
   signed operator manifest exists. Splash/Spectrum still needs unresolved-family closure for

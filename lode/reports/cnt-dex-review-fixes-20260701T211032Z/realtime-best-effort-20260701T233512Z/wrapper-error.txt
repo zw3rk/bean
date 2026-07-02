@@ -1,0 +1,1 @@
+The stream bytes were captured, but the wrapper attempted to assign zsh read-only variable `status` after curl returned, so the original curl exit status was not recorded. curl stderr was empty.

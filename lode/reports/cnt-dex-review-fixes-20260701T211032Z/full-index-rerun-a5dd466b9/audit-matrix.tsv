@@ -1,0 +1,5 @@
+audit	command_status	artifact_status	verdict	json	status_file	start_utc	end_utc	summary
+muesli-orderbook	0	complete	blocked_no_full_match_or_cancel_redeemer	muesli-orderbook.json	muesli-orderbook-discovery.status	2026-07-01T22:37:13Z	2026-07-01T23:06:47Z	orders=486539 spent=483027 full_match=0 cancel=0 malformed=483027
+muesli-amm-one-side-deposit	0	complete	blocked_no_one_side_deposit	muesli-amm-one-side-deposit.json	muesli-amm-one-side-discovery.status	2026-07-01T23:06:47Z	2026-07-01T23:29:21Z	batch_orders=26456 spent=26395 one_side_deposit=0 malformed=26456
+geniusyield-orderbook	0	complete	blocked_no_order_candidate_or_redeemer	geniusyield-orderbook.json	geniusyield-orderbook-discovery.status	2026-07-01T23:29:21Z	2026-07-01T23:30:14Z	configs=3 references=289 orders=0 fill=0 cancel=0 malformed=0
+splash-spectrum-consumed-order	0	complete	requirements_satisfied	splash-spectrum-consumed-order.json	splash-spectrum-consumed-order-discovery.status	2026-07-01T23:30:14Z	2026-07-01T23:30:30Z	requirements_satisfied=true same_tx_context=1 tx_id=288aec8730058f84820497aa8647018031c8f06fb182260ec950b08a309dc13d scan_complete=false stop_reason=requirements_satisfied

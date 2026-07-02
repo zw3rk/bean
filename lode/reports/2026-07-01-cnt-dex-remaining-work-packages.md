@@ -371,9 +371,10 @@ Steps:
    - Muesli AMM one-side deposit;
    - Muesli order-book fill/cancel;
    - GeniusYield fill/cancel;
-   - Splash/Spectrum consumed orders. The bounded-positive Splash/Spectrum consumed-order slice is now
-     archived in
-     [cnt-dex-ops-20260701T094025Z](cnt-dex-ops-20260701T094025Z/README.md); use it as input for
+   - Splash/Spectrum consumed orders. The review-fix rerun is archived in
+     [cnt-dex-review-fixes-20260701T211032Z/full-index-rerun-a5dd466b9](cnt-dex-review-fixes-20260701T211032Z/full-index-rerun-a5dd466b9/README.md);
+     it completed with same-transaction consumed-order proof tx
+     `288aec8730058f84820497aa8647018031c8f06fb182260ec950b08a309dc13d`. Use it as input for
      follow-up fixture/decoder work, not as public coverage.
 3. Archive JSON artifacts under `lode/reports/`.
 

@@ -1,0 +1,1 @@
+https://sentry-api.kalxas.com/v1/stream?network=mainnet

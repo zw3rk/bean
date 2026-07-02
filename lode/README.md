@@ -256,9 +256,13 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/cnt-dex-ops-20260701T094025Z/README.md](reports/cnt-dex-ops-20260701T094025Z/README.md) — CNT/DEX ops - Splash/Spectrum bounded consumed-order audit
 - [reports/cnt-dex-ops-20260701Tfull-index-audits/README.md](reports/cnt-dex-ops-20260701Tfull-index-audits/README.md) — CNT/DEX ops preflight 20260701Tfull-index-audits
 - [reports/cnt-dex-review-fixes-20260701T211032Z/final-summary.md](reports/cnt-dex-review-fixes-20260701T211032Z/final-summary.md) — CNT/DEX review fixes final summary
+- [reports/cnt-dex-review-fixes-20260701T211032Z/full-index-rerun-a5dd466b9/README.md](reports/cnt-dex-review-fixes-20260701T211032Z/full-index-rerun-a5dd466b9/README.md) — CNT/DEX Full-Index Audit Rerun
 - [reports/cnt-dex-review-fixes-20260701T211032Z/operator-blockers.md](reports/cnt-dex-review-fixes-20260701T211032Z/operator-blockers.md) — CNT/DEX review-fix operator blockers
 - [reports/cnt-dex-review-fixes-20260701T211032Z/plan.md](reports/cnt-dex-review-fixes-20260701T211032Z/plan.md) — CNT/DEX review-fix execution plan - 2026-07-01T21:10:32Z
 - [reports/cnt-dex-review-fixes-20260701T211032Z/preflight-committed-bundle/README.md](reports/cnt-dex-review-fixes-20260701T211032Z/preflight-committed-bundle/README.md) — CNT/DEX ops preflight review_fix_bundle
+- [reports/cnt-dex-review-fixes-20260701T211032Z/public-api-current/README.md](reports/cnt-dex-review-fixes-20260701T211032Z/public-api-current/README.md) — CNT/DEX Review-Fix Public API Snapshot
+- [reports/cnt-dex-review-fixes-20260701T211032Z/realtime-best-effort-20260701T233512Z/README.md](reports/cnt-dex-review-fixes-20260701T211032Z/realtime-best-effort-20260701T233512Z/README.md) — CNT/DEX Review-Fix Realtime Best-Effort Capture 20260701T233512Z
+- [reports/cnt-dex-review-fixes-20260701T211032Z/realtime-best-effort-20260701T235401Z/README.md](reports/cnt-dex-review-fixes-20260701T211032Z/realtime-best-effort-20260701T235401Z/README.md) — CNT/DEX Review-Fix Realtime Best-Effort Capture 20260701T235401Z
 - [reports/pending-order-local-20260629T181421Z/production-evidence-checklist.md](reports/pending-order-local-20260629T181421Z/production-evidence-checklist.md) — Pending-Order Production Evidence Checklist
 - [reports/preview-lsm-smoke/20260625T202241Z/README.md](reports/preview-lsm-smoke/20260625T202241Z/README.md) — Preview LSM Smoke Report
 - [reports/preview-lsm-smoke/20260625T202241Z/lsm-after.remote-smoke.README.md](reports/preview-lsm-smoke/20260625T202241Z/lsm-after.remote-smoke.README.md) — Preview LSM Smoke Report
