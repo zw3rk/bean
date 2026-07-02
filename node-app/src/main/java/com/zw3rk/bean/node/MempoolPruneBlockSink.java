@@ -17,11 +17,14 @@
 package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
+import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
+import java.util.function.LongFunction;
 
 /**
  * A {@link BlockSink} that keeps the shared mempool consistent with the adopted chain: on each
@@ -46,9 +49,23 @@ import java.util.List;
 public final class MempoolPruneBlockSink implements BlockSink {
 
   private final Mempool mempool;
+  private final LongFunction<Optional<List<byte[]>>> ebTxsForSlot;
 
   public MempoolPruneBlockSink(Mempool mempool) {
+    this(mempool, null);
+  }
+
+  /**
+   * @param ebTxsForSlot MW4 (#131/#136): the raw tx bodies confirmed by the Endorser Block(s) an
+   *     adopted RB references, keyed by slot — the SAME source {@code EbFoldingBlockSink} folds into
+   *     the UTxO. On a Leios net most transactions are confirmed inside EBs, not the ranking block,
+   *     so without this the mempool keeps (and re-diffuses / re-forges) EB-confirmed txs forever.
+   *     {@code null} ⇒ RB-only drain (the pre-Leios / non-demo-wire behaviour).
+   */
+  public MempoolPruneBlockSink(
+      Mempool mempool, LongFunction<Optional<List<byte[]>>> ebTxsForSlot) {
     this.mempool = mempool;
+    this.ebTxsForSlot = ebTxsForSlot;
   }
 
   /**
@@ -78,7 +95,27 @@ public final class MempoolPruneBlockSink implements BlockSink {
   @Override
   public void applyBlock(LedgerPoint point, byte[] rawBlock) {
     try {
-      List<byte[]> ids = blockTxIds(rawBlock);
+      List<byte[]> ids = new ArrayList<>(blockTxIds(rawBlock));
+      // MW4 (#131): also drop the txs confirmed by this RB's referenced Endorser Block(s). On a
+      // Leios net the network's real txs are carried in EBs, not the ranking block — so an RB-only
+      // drain leaves every EB-confirmed tx in the mempool (re-diffused, re-forged). The EB bodies
+      // come from the same by-slot source EbFoldingBlockSink folds into the UTxO. The prototype's
+      // synthetic EB payloads do not decode as Conway txs → ConwayTx.txId throws → skipped (they are
+      // not real mempool txs, so there is nothing to drain); real EB txs decode + drain.
+      if (ebTxsForSlot != null) {
+        ebTxsForSlot
+            .apply(point.slot())
+            .ifPresent(
+                bodies -> {
+                  for (byte[] body : bodies) {
+                    try {
+                      ids.add(ConwayTx.txId(body));
+                    } catch (RuntimeException undecodable) {
+                      // synthetic / non-Conway EB payload — not a mempool tx; nothing to drain.
+                    }
+                  }
+                });
+      }
       // Advance the mempool's validity-interval clock, drop the txs this block confirmed, then
       // revalidate the remainder against the now-current live UTxO (dropping any whose inputs this
       // block spent, so we stop re-diffusing — and re-forging — them).
