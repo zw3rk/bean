@@ -137,6 +137,27 @@ the network orphans. Both must close before a tx-carrying bean block is adopted:
 - **Gate:** live prototype (demo wire). **Freeze risk:** the demo wire is pre-freeze; expect churn.
 - **Precede** with a synthetic bean↔bean quorum→cert→verify gate (`genCertFa`/`verifyCertFa`).
 
+## Implementation status — offline gates landed (2026-07-02, leios-m8)
+
+The offline / CI-able portion of every increment is implemented and green; the live and
+teammate-coordinated pieces are the residue.
+
+| Increment | Landed (offline, green) | Residue |
+|---|---|---|
+| B3.1a σ | `SyntheticLeiosSigmaExactnessTest` (node-app) — distinct multi-pool σ (7/10, 3/10) by construction from a magic-164 genesis; undelegated + enterprise funds excluded | stock-node σ cross-check (owner-gated — needs a leios node) |
+| B3.1b η | `SyntheticLeiosEtaReorgFoldTest` (node-app) — η exact under duplicate/out-of-order redelivery + rollback, with forward progress across a 2nd boundary (adds to the comprehensive `FromGenesisEpochNonceTest`, #119) | — |
+| B3.2 RB adoption proxy | `DijkstraRbAdoptionProxyTest` (consensus) — `HeaderValidator.verify` accepts a forged **Dijkstra** header (the peer's adoption decision) + rejects wrong-η / wrong-era; decode round-trip | **Tier-1 owner-gated** (see decision below) |
+| B3.4a mempool drain (#9) | `MempoolPruneBlockSink` + `MempoolPruneBlockSinkTest` (+/- + drop-on-adopt) on leios-m8; refined on `fix/leios-mempool-drain` | teammate-owned — verified, not duplicated |
+| B3.4b EB→UTxO (#4) | **capture half**: `LeiosProducerService.ebFetched` retains fetched EB tx bodies (`ebTxsForSlot`/`ebTxsForEbHash`) + `LeiosProducerServiceEbCaptureTest` | **fold-at-adoption wiring** (feed `applyBlock(rb, ebTxBodies)` at `persistFollowedBlock`/`composeFollowSink`) — coordinated with `fix/leios-mempool-drain` (same seam); then a live tx-carrying adoption |
+| B3.5 vote/cert | `LeiosEbCertProducerGateTest` (consensus) — producer path EB.id()→quorum votes→cert→verify + sub-quorum/tampered negatives (adds to `EbCertVerifierTest`/`FaEbCertifierTest`/`BlsCertFaTest`) | live-prototype interop (demo wire), owner-gated |
+| B3.3 real-net RB | — | **owner-gated headline**: faucet stake + registration + peering, then forge on the deployed net |
+
+**Node-availability decision (B3.2).** There is no locally-runnable leios prototype node in the tree
+(`ouroboros-leios` is not checked out; `scripts/devnet` fetches a **Conway-only** stock node that cannot
+decode Dijkstra arm-8). So the true Tier-1 cross-node gate is **owner-gated** on building
+`ouroboros-leios` locally (or the deployed net, Tier 2/3). `DijkstraRbAdoptionProxyTest` is the runnable
+CI substitute; `db/dev2bean-run.sh` is the Tier-0 bean↔bean mesh (already passing).
+
 ## Critical path & parallelism
 
 ```
