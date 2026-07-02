@@ -214,6 +214,18 @@ public final class GovernanceStateTracker {
     return Optional.ofNullable(voteDelegation.get(stake));
   }
 
+  /**
+   * A read-only view of the whole {@code staker → Cert.DRep} vote-delegation graph — the forward
+   * map this tracker folds. Symmetric with ledger-conway's {@code
+   * VoteDelegationState.delegations()}; {@link BeanRatifyInputs#voteDelegationState} bridges it to
+   * that ledger-conway type so the Conway ratify/enact engine can weight DRep votes by stake. The
+   * returned map is an unmodifiable live view — read it on the writer thread (like every other
+   * query here).
+   */
+  public Map<Credential, Cert.DRep> voteDelegations() {
+    return Collections.unmodifiableMap(voteDelegation);
+  }
+
   /** The stake credentials that currently vote-delegate to {@code drep}. Returns a copy. */
   public Set<Credential> delegatorsOf(Cert.DRep drep) {
     Set<Credential> set = delegatorsByDrep.get(drep);

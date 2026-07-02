@@ -75,6 +75,13 @@ public final class LedgerAccountingProjection {
   private EpochTime epochTime; // nullable — genesis-derived epoch wall-clock (task #21)
   private DecentralisationSchedule decentralisation; // nullable — per-epoch d feed (task #20/#42)
   private ProtocolParams protocolParams; // nullable — decoded pparams for /network (task #57/#59)
+  // Task #68: the RAW positional-array Conway PParams CBOR (SnapshotLoader.rawProtocolParams) the
+  // decoded protocolParams above was decoded from. Retained (not discarded) because the governance
+  // parameter-change enactment (#71) applies a ParameterChange to this exact array via
+  // Enact.applyParameterChange — the decoded ProtocolParams record cannot round-trip to the
+  // canonical wire form the enactor needs. Nullable: only the snapshot seed path installs it (the
+  // from-genesis / checkpoint-restore paths leave it absent). Defensively cloned in/out (byte[]).
+  private byte[] rawProtocolParams;
   // Task #59: whether protocolParams is the FULL Conway pparams set (snapshot-decoded) or a PARTIAL
   // genesis seed (only the Shelley-era fields the shelley-genesis carries — the later-era fields
   // are
@@ -269,6 +276,31 @@ public final class LedgerAccountingProjection {
    */
   public boolean protocolParamsComplete() {
     return protocolParams != null && protocolParamsComplete;
+  }
+
+  /**
+   * Retain the <b>raw positional-array Conway PParams CBOR</b> (task&nbsp;#68) — the exact bytes
+   * {@link #protocolParams()} was decoded from ({@code SnapshotLoader.rawProtocolParams}).
+   * Installed on the snapshot seed path alongside {@link #withProtocolParams}; the governance
+   * parameter-change enactment (#71) applies a {@code ParameterChange} to this array via {@code
+   * Enact.applyParameterChange}, which needs the canonical wire form (the decoded record does not
+   * round-trip to it). Absent on the from-genesis / checkpoint-restore paths. The array is
+   * defensively cloned. Set once at wiring time; returns {@code this} (mirrors {@link
+   * #withProtocolParams}).
+   */
+  public LedgerAccountingProjection withRawProtocolParams(byte[] rawProtocolParams) {
+    Objects.requireNonNull(rawProtocolParams, "rawProtocolParams");
+    this.rawProtocolParams = rawProtocolParams.clone();
+    return this;
+  }
+
+  /**
+   * The raw positional-array Conway PParams CBOR the projection was seeded with (task&nbsp;#68), if
+   * one is installed — the input {@code Enact.applyParameterChange} needs to enact a governance
+   * {@code ParameterChange} (#71). <b>Returns a defensive copy.</b>
+   */
+  public Optional<byte[]> rawProtocolParams() {
+    return rawProtocolParams == null ? Optional.empty() : Optional.of(rawProtocolParams.clone());
   }
 
   /**

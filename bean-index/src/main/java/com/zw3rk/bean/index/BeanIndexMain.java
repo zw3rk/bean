@@ -868,6 +868,10 @@ public final class BeanIndexMain {
     // checkpoint-restored path leaves it null.
     ProtocolParams accountingProtocolParams = null;
     boolean accountingProtocolParamsComplete = false;
+    // Task #68: the RAW positional-array Conway PParams CBOR the decoded params above came from —
+    // retained (not discarded) so the governance parameter-change enactment (#71) can apply a
+    // ParameterChange to it via Enact.applyParameterChange. Only the snapshot path installs it.
+    byte[] accountingRawProtocolParams = null;
     // Task #52: the checkpoint tip a LAGGING restore resumes the catch-up from (null unless we
     // restored a checkpoint that sits strictly behind the index tip). When non-null the projection
     // is positioned at this tip and the bootstrap catch-up folds (checkpointTip, indexTip], then
@@ -886,6 +890,10 @@ public final class BeanIndexMain {
         try {
           accountingProtocolParams = SnapshotLoader.loadProtocolParams(state);
           accountingProtocolParamsComplete = true;
+          // Task #68: keep the raw array too (the decoded record cannot round-trip to the wire form
+          // Enact.applyParameterChange needs). Same best-effort scope — decode failure only stubs
+          // it.
+          accountingRawProtocolParams = SnapshotLoader.rawProtocolParams(state);
         } catch (RuntimeException ppe) {
           System.err.println(
               "[bean-index] snapshot protocol-params decode skipped (network/protocolParams"
@@ -1092,6 +1100,11 @@ public final class BeanIndexMain {
     // Shelley seed (whose later-era fields are served as documented null stubs).
     if (accountingProtocolParams != null) {
       accounting.withProtocolParams(accountingProtocolParams, accountingProtocolParamsComplete);
+    }
+    // Task #68: retain the raw positional-array pparams for the governance parameter-change
+    // enactment (#71 runs Enact.applyParameterChange against it). Snapshot path only.
+    if (accountingRawProtocolParams != null) {
+      accounting.withRawProtocolParams(accountingRawProtocolParams);
     }
     AtomicBoolean healthy = new AtomicBoolean(true);
     bus.subscribe(
