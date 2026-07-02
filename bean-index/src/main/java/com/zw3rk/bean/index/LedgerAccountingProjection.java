@@ -621,6 +621,65 @@ public final class LedgerAccountingProjection {
     this.lastBlockNo = -1;
   }
 
+  /**
+   * Hand the projection off to the <b>live follow</b> after a bootstrap relay catch-up ended in a
+   * near-tip divergence / short landing (task&nbsp;#60) — <em>instead of</em> {@link
+   * #markDegraded}. The catch-up left the projection at its last folded point {@code T'} within the
+   * volatile window of the persisted index tip (a normal tip reorg: the accounting's own relay
+   * connection and the index's N2N follow saw different blocks at the tip). Rather than freeze it
+   * one block short forever — a degraded projection drops every subsequent bus event, so the live
+   * follow can never advance it — we leave it <b>non-degraded</b> and let the live follow (the same
+   * {@code ChainEventBus} subscriber that folds forward blocks and reconciles reorgs via {@link
+   * #rollbackTo}) carry it to the <em>index's</em> exact tip and then track it live. The index
+   * chain is authoritative; the accounting must converge to it, not to the relay's fork.
+   *
+   * <p>Concretely this <b>re-establishes contiguity afresh</b> from the next live-follow event by
+   * resetting {@code lastBlockNo} to {@code -1} (exactly as {@link #rollbackTo} does after undoing
+   * a reorg, and as {@link #positionAtRestoredCheckpoint} does), so the BUG-1 contiguity guard does
+   * NOT freeze the projection when the live follow reconciles the residual gap — either by a {@link
+   * #rollbackTo} to the index tip (the observed case: the fold landed on a same-height relay-fork
+   * block) or by a forward {@link #apply} of the index tip block (the fold landed one block short).
+   * The tip is left in place; the live follow moves it. Because the residual is bounded by the
+   * volatile window ({@code < k}), the one tolerated non-contiguous step is safe.
+   *
+   * <p>Rejected on a degraded projection: a genuine unrecoverable degrade (a fold exception — #55 —
+   * or a divergence far below the tip) must stay frozen and must never be silently un-degraded.
+   * Also requires a folded tip (nothing to hand off from an unfolded projection). Called on the
+   * catch-up/writer thread before the live follow begins delivering events.
+   */
+  public void handOffToLiveFollow() {
+    if (degraded) {
+      throw new IllegalStateException(
+          "cannot hand a degraded ledger-accounting projection off to the live follow");
+    }
+    if (tip == null) {
+      throw new IllegalStateException(
+          "cannot hand off an unfolded ledger-accounting projection to the live follow");
+    }
+    // Re-establish contiguity afresh: the live follow's first event reconciles the residual tip
+    // reorg (a rollback to the index tip, or a forward apply of the index tip block), which need
+    // not
+    // be lastBlockNo+1 — leave it unchecked so the BUG-1 guard resumes from the reconciled frontier
+    // instead of freezing the projection one block short of the live tip.
+    this.lastBlockNo = -1;
+    System.out.println(
+        "[bean-index] ledger-accounting projection handed off to the live follow (tip "
+            + tip
+            + "): the live follow will converge it to the index tip and track it live"
+            + " (task #60 — a near-tip relay divergence is reconciled, not frozen)");
+  }
+
+  /**
+   * The rollback-journal depth ({@code k}-bound): the live follow can reconcile a reorg no deeper
+   * than this many blocks (the {@link #rollbackTo} journal retains exactly this window). Used by
+   * the bootstrap wiring to decide whether a non-{@code REACHED_TIP} relay catch-up landed within
+   * the reconcilable window (⇒ {@link #handOffToLiveFollow}) or genuinely too far below the tip (⇒
+   * {@link #markDegraded}).
+   */
+  public int maxRollbackDepth() {
+    return maxRollbackDepth;
+  }
+
   // ---- degraded (BUG-1) state --------------------------------------------------------------
 
   /**

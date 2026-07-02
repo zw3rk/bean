@@ -92,6 +92,58 @@ public final class AccountingRelayCatchup {
     TIMED_OUT,
   }
 
+  /**
+   * Whether a non-{@link Outcome#REACHED_TIP} catch-up outcome is a <b>near-tip divergence the live
+   * follow can reconcile</b> (task&nbsp;#60) — so the caller should {@link
+   * LedgerAccountingProjection#handOffToLiveFollow() hand off} instead of {@link
+   * LedgerAccountingProjection#markDegraded degrading}.
+   *
+   * <p>Two outcomes qualify: {@link Outcome#DIVERGED} (the relay's chain forked from the persisted
+   * index tip — by construction the fold reached the tip's slot region before it saw a block past
+   * the index tip) and {@link Outcome#INCOMPLETE} (the relay's stream ended short of the index
+   * tip). Both are handed off <em>only</em> when the projection's tip sits within the reconcilable
+   * window of the index tip — at or below it by no more than {@code rollbackWindow} slots — because
+   * the live follow reconciles a reorg only within its bounded {@link
+   * LedgerAccountingProjection#rollbackTo} journal ({@code < k}). A divergence / short landing far
+   * below the tip is <b>not</b> recoverable this way and must degrade honestly.
+   *
+   * <p>The terminal outcomes ({@link Outcome#INTERSECT_NOT_FOUND}, {@link
+   * Outcome#ROLLED_BACK_BELOW_FLOOR}, {@link Outcome#TIMED_OUT}, {@link Outcome#PEER_ERROR}) and
+   * {@link Outcome#REACHED_TIP} never qualify: the first four leave the projection far short / in
+   * an unrecoverable state, and {@code REACHED_TIP} needs no hand-off (the gap is already closed).
+   *
+   * <p>Pure and side-effect-free, so it is unit-tested directly.
+   *
+   * @param outcome the relay catch-up outcome
+   * @param accountingTip the projection's current tip after the catch-up (empty ⇒ never
+   *     recoverable)
+   * @param indexTip the persisted index tip the projection must converge to
+   * @param rollbackWindow the reconcilable window in slots (the projection's {@code
+   *     maxRollbackDepth}); the projection tip must be at/below the index tip by at most this many
+   *     slots
+   */
+  public static boolean recoverableViaLiveFollow(
+      Outcome outcome,
+      Optional<IndexPoint> accountingTip,
+      IndexPoint indexTip,
+      int rollbackWindow) {
+    Objects.requireNonNull(outcome, "outcome");
+    Objects.requireNonNull(indexTip, "indexTip");
+    if (outcome != Outcome.DIVERGED && outcome != Outcome.INCOMPLETE) {
+      return false;
+    }
+    if (accountingTip.isEmpty()) {
+      return false;
+    }
+    // The fold never runs past the index tip (it throws DIVERGED before applying a block >
+    // indexTip),
+    // so the projection tip is at or below the index tip by slot. It is recoverable only when that
+    // residual gap is within the live follow's bounded rollback window (a genuine tip reorg), not a
+    // deep divergence the follow's journal cannot reconcile.
+    long behind = indexTip.slot() - accountingTip.get().slot();
+    return behind >= 0 && behind <= rollbackWindow;
+  }
+
   /** The outcome of a relay catch-up: blocks folded, why it stopped, and any checkpoint written. */
   public record Result(long folded, Outcome outcome, Optional<ProjectionSnapshot> checkpoint) {
     public Result {

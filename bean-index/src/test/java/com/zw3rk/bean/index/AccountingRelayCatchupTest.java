@@ -534,6 +534,51 @@ final class AccountingRelayCatchupTest {
     assertTrue(AccountingCheckpointStore.read(checkpointDir).isEmpty(), "no checkpoint file");
   }
 
+  // ---- #60: the near-tip hand-off decision predicate -----------------------------------------
+
+  @Test
+  void recoverableViaLiveFollowClassifiesNearTipDivergencesForHandOff() {
+    IndexPoint tImm = settledBlock().point(); // slot 10
+    IndexPoint tIdx = gapBlock().point(); // slot 120 — a small gap (< k)
+    int window = InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH;
+
+    // DIVERGED / INCOMPLETE within the volatile window ⇒ hand off to the live follow (task #60).
+    assertTrue(
+        AccountingRelayCatchup.recoverableViaLiveFollow(
+            AccountingRelayCatchup.Outcome.DIVERGED, Optional.of(tImm), tIdx, window),
+        "a near-tip divergence is reconcilable by the live follow");
+    assertTrue(
+        AccountingRelayCatchup.recoverableViaLiveFollow(
+            AccountingRelayCatchup.Outcome.INCOMPLETE, Optional.of(tImm), tIdx, window),
+        "a near-tip short landing is reconcilable too");
+
+    // Far below the tip (> window slots) ⇒ NOT reconcilable, degrade honestly.
+    IndexPoint farTip = new IndexPoint(tImm.slot() + window + 1, tIdx.hash());
+    assertFalse(
+        AccountingRelayCatchup.recoverableViaLiveFollow(
+            AccountingRelayCatchup.Outcome.DIVERGED, Optional.of(tImm), farTip, window),
+        "a divergence farther than the rollback window is not recoverable");
+
+    // The terminal / error outcomes and REACHED_TIP never hand off — even at the tip.
+    for (AccountingRelayCatchup.Outcome o :
+        List.of(
+            AccountingRelayCatchup.Outcome.INTERSECT_NOT_FOUND,
+            AccountingRelayCatchup.Outcome.ROLLED_BACK_BELOW_FLOOR,
+            AccountingRelayCatchup.Outcome.TIMED_OUT,
+            AccountingRelayCatchup.Outcome.PEER_ERROR,
+            AccountingRelayCatchup.Outcome.REACHED_TIP)) {
+      assertFalse(
+          AccountingRelayCatchup.recoverableViaLiveFollow(o, Optional.of(tImm), tIdx, window),
+          o + " is never handed off");
+    }
+
+    // No folded tip ⇒ nothing to hand off.
+    assertFalse(
+        AccountingRelayCatchup.recoverableViaLiveFollow(
+            AccountingRelayCatchup.Outcome.DIVERGED, Optional.empty(), tIdx, window),
+        "an unfolded projection is never recoverable");
+  }
+
   // ---- #42: an aborted / timed-out fetch force-closes the block source ------------------------
 
   /** A source that blocks until {@link #close()} is called, recording that the close happened. */

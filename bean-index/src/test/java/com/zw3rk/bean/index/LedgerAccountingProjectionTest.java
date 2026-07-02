@@ -18,6 +18,7 @@ package com.zw3rk.bean.index;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
@@ -286,6 +287,56 @@ final class LedgerAccountingProjectionTest {
     p.rollbackTo(b1.point());
     assertEquals(b1.point(), p.tip().orElseThrow(), "a degraded projection does not roll back");
     assertEquals(100L, p.utxoStakeOf(key(0x11)), "b1's state is intact");
+  }
+
+  // ---- #60: hand off to the live follow (unfreeze the contiguity guard, keep the tip) -----------
+
+  @Test
+  void handOffToLiveFollowReEstablishesContiguitySoTheLiveFollowCanAdvanceTheTip() {
+    // A relay catch-up landed the projection one block short of the index tip (a near-tip reorg).
+    // Instead of degrading, the wiring hands off: the tip stays put but the contiguity guard is
+    // re-armed afresh, so the live follow's next block advances the projection instead of freezing
+    // it (task #60 — the bug was a projection frozen ~1 block back forever).
+    LedgerAccountingProjection p =
+        new LedgerAccountingProjection(seededLedger(), EPOCH_OF, MAX_SUPPLY, 8);
+    IngestBlock b1 = block(30_000, 0xA1, 1, produce(0xA1, 0x11, 100L));
+    p.apply(b1);
+    IngestBlock b2 = block(30_001, 0xA2, 2, produce(0xA2, 0x22, 200L));
+    p.apply(b2); // T' = block 2, the last folded point
+
+    p.handOffToLiveFollow();
+    assertFalse(p.isDegraded(), "a hand-off does NOT degrade the projection");
+    assertEquals(b2.point(), p.tip().orElseThrow(), "the tip is left in place for the live follow");
+
+    // The live follow resumes and delivers the index's own next block; it folds and the tip
+    // advances (stale:false) — the projection is not frozen.
+    IngestBlock b3 = block(30_002, 0xA3, 3, produce(0xA3, 0x33, 300L));
+    p.apply(b3);
+    assertFalse(p.isDegraded(), "the live follow advanced the handed-off projection");
+    assertEquals(b3.point(), p.tip().orElseThrow(), "the tip reached the live block");
+    assertEquals(300L, p.utxoStakeOf(key(0x33)), "the live-follow block folded");
+  }
+
+  @Test
+  void handOffIsRejectedOnADegradedOrUnfoldedProjection() {
+    // A genuine degrade (a fold exception — #55 — or a divergence far below the tip) must NEVER be
+    // silently un-degraded via a hand-off.
+    LedgerAccountingProjection degraded =
+        new LedgerAccountingProjection(seededLedger(), EPOCH_OF, MAX_SUPPLY, 8);
+    degraded.apply(block(30_000, 0xA1, 1, produce(0xA1, 0x11, 100L)));
+    degraded.markDegraded("unrecoverable");
+    assertThrows(
+        IllegalStateException.class,
+        degraded::handOffToLiveFollow,
+        "cannot hand a degraded projection off to the live follow");
+
+    // Nor an unfolded projection (no tip to hand off from).
+    LedgerAccountingProjection unfolded =
+        new LedgerAccountingProjection(seededLedger(), EPOCH_OF, MAX_SUPPLY, 8);
+    assertThrows(
+        IllegalStateException.class,
+        unfolded::handOffToLiveFollow,
+        "cannot hand off an unfolded projection");
   }
 
   // ---- #58: a re-delivered relay overlap (blockNo <= lastBlockNo) is skipped, not degraded

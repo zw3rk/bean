@@ -1296,14 +1296,39 @@ public final class BeanIndexMain {
                   : "; NO checkpoint (accounting serves as-of "
                       + accounting.tip().orElse(null)
                       + ", re-folded next start)"));
-      // The relay stage did not reach T_idx (INCOMPLETE / PEER_ERROR / DIVERGED /
-      // INTERSECT_NOT_FOUND
-      // / TIMED_OUT): FREEZE the projection (BUG-1) so the live follow cannot silently fold across
-      // the
-      // remaining gap and pin a corrupt checkpoint at shutdown.
+      // The relay stage did not reach T_idx. Task #60: a NEAR-TIP divergence / short landing
+      // (DIVERGED or INCOMPLETE with the projection within the volatile window of the index tip) is
+      // a normal tip reorg — the accounting's own relay connection and the index's N2N follow saw
+      // different blocks at the tip. Do NOT freeze it (a degraded projection drops every subsequent
+      // bus event, so the live follow could never advance it — it stays stale one block short
+      // FOREVER). Instead hand off to the live follow: it delivers the INDEX's own blocks (the
+      // authoritative chain the accounting must converge to), reconciles the residual reorg via its
+      // bounded rollbackTo path, carries the accounting to the index's EXACT tip, then tracks it
+      // live (stale:false). Only a genuinely-unrecoverable outcome (INTERSECT_NOT_FOUND /
+      // ROLLED_BACK_BELOW_FLOOR / TIMED_OUT / PEER_ERROR) or a divergence/short landing FAR below
+      // the tip still FREEZES the projection (BUG-1) so the live follow cannot silently fold across
+      // a large gap and pin a corrupt checkpoint at shutdown.
       if (!relay.reachedTip()) {
-        accounting.markDegraded(
-            "relay catch-up did not reach index tip " + tip + " (outcome=" + relay.outcome() + ")");
+        if (AccountingRelayCatchup.recoverableViaLiveFollow(
+            relay.outcome(), accounting.tip(), tip, accounting.maxRollbackDepth())) {
+          System.out.println(
+              "[bean-index] accounting relay catch-up outcome="
+                  + relay.outcome()
+                  + " at/near index tip "
+                  + tip
+                  + " (accounting tip "
+                  + accounting.tip().orElse(null)
+                  + "); NOT degrading — handing off to the live follow to reconcile the tip reorg"
+                  + " and converge to the index tip");
+          accounting.handOffToLiveFollow();
+        } else {
+          accounting.markDegraded(
+              "relay catch-up did not reach index tip "
+                  + tip
+                  + " (outcome="
+                  + relay.outcome()
+                  + ")");
+        }
       } else {
         // The relay stage closed the gap to the index tip. On a checkpoint-restore catch-up
         // (task #52), re-derive the incremental stake from the persisted index-tip UTxO.
