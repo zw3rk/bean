@@ -93,6 +93,10 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/bean-index-100k-scaling.md](plan/bean-index-100k-scaling.md) — bean-index — scaling to 100k req/s
 - [plan/bean-index-datalog-interface-prd.md](plan/bean-index-datalog-interface-prd.md) — bean-index Datalog interface - guarded rule queries for power users
 - [plan/bean-index-from-genesis.md](plan/bean-index-from-genesis.md) — bean-index — full-era indexing
+- [plan/bean-index-leios-index-view-adr.md](plan/bean-index-leios-index-view-adr.md) — WP8: Leios index-view dimensions
+- [plan/bean-index-leios-ready-wp0.md](plan/bean-index-leios-ready-wp0.md) — bean-index Leios readiness — WP0 archaeology and spec pin
+- [plan/bean-index-leios-ready-wp4.md](plan/bean-index-leios-ready-wp4.md) — WP4 Leios Wire/Follower Import Note
+- [plan/bean-index-leios-ready.md](plan/bean-index-leios-ready.md) — Leios-ready bean-index — staged implementation plan
 - [plan/bean-index-r-interface-prd.md](plan/bean-index-r-interface-prd.md) — bean-index R interface - tidy analytics client for indexer and sentry data
 - [plan/bean-index-roadmap.md](plan/bean-index-roadmap.md) — bean-index — remaining-work roadmap
 - [plan/bean-sentry-componentize.md](plan/bean-sentry-componentize.md) — bean-sentry — componentize onto master
@@ -147,6 +151,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/peer-governor-rollout.md](plan/peer-governor-rollout.md) — Peer-selection-governor rollout (shadow → flag → flip)
 - [plan/peer-stickiness-by-delivery.md](plan/peer-stickiness-by-delivery.md) — Peer stickiness by delivery speed — keep the fastest-serving peers across churn (#76)
 - [plan/phase-2-enforcement.md](plan/phase-2-enforcement.md) — M5 phase-2 Plutus enforcement — staged plan
+- [plan/relay-backhaul-and-sentry-health-followups.md](plan/relay-backhaul-and-sentry-health-followups.md) — Relay backhaul stability and sentry health follow-ups
 - [plan/relay-follow-dedup.md](plan/relay-follow-dedup.md) — Relay/sentry/node follow-path dedup — tech-debt backlog (#58)
 - [plan/relay-sentry-leios-extension.md](plan/relay-sentry-leios-extension.md) — Relay + sentry cleanup and leios extension
 - [plan/rocksdb-operational-performance.md](plan/rocksdb-operational-performance.md) — RocksDB operational performance work plan
@@ -245,9 +250,13 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-06-30-rocksdb-promotion-fix-review.md](reports/2026-06-30-rocksdb-promotion-fix-review.md) — Review — RocksDB backend promotion & correctness fixes
 - [reports/2026-06-30-source-authority-refresh.md](reports/2026-06-30-source-authority-refresh.md) — DEX source-authority refresh - 2026-06-30
 - [reports/2026-06-30-tech-debt-sweep-2610.md](reports/2026-06-30-tech-debt-sweep-2610.md) — 2026-06-30 Rule 7 tech-debt sweep
+- [reports/2026-07-01-bean-index-leios-profile.md](reports/2026-07-01-bean-index-leios-profile.md) — bean-index Leios object-store profile - 2026-07-01
+- [reports/2026-07-01-bean-index-leios-remote-query-profile.md](reports/2026-07-01-bean-index-leios-remote-query-profile.md) — bean-index Leios remote no-Leios query gate - 2026-07-01
 - [reports/2026-07-01-cnt-dex-remaining-work-packages.md](reports/2026-07-01-cnt-dex-remaining-work-packages.md) — CNT/DEX remaining work packages - 2026-07-01
 - [reports/2026-07-01-kalxas-mcp-endpoint.md](reports/2026-07-01-kalxas-mcp-endpoint.md) — Kalxas public MCP endpoint session report
 - [reports/2026-07-01-rocksdb-mainnet-bootstrap-timings.md](reports/2026-07-01-rocksdb-mainnet-bootstrap-timings.md) — RocksDB mainnet bootstrap timing evidence
+- [reports/2026-07-02-bean-index-rocksdb-projection-repair.md](reports/2026-07-02-bean-index-rocksdb-projection-repair.md) — bean-index preview RocksDB projection repair
+- [reports/2026-07-02-relay-swarm-wedge-fix-attempt.md](reports/2026-07-02-relay-swarm-wedge-fix-attempt.md) — Relay swarm wedge — fix attempt, regression, rollback, and what we learned
 - [reports/bean-index-query-profile/20260629T213932Z-query2/README.md](reports/bean-index-query-profile/20260629T213932Z-query2/README.md) — bean-index query profile 20260629T213932Z-query2
 - [reports/bean-index-query-profile/20260630Treadfix-final/README.md](reports/bean-index-query-profile/20260630Treadfix-final/README.md) — bean-index query profile 20260630Treadfix-final
 - [reports/bean-index-query-profile/20260630Trocksdb-promotion-8a9743336-query-s50-w10/README.md](reports/bean-index-query-profile/20260630Trocksdb-promotion-8a9743336-query-s50-w10/README.md) — bean-index query profile 20260630Trocksdb-promotion-8a9743336-query-s50-w10
