@@ -18,6 +18,7 @@ package com.zw3rk.bean.index.http;
 
 import com.zw3rk.bean.index.AssetMetadataProjection;
 import com.zw3rk.bean.index.BlockStore;
+import com.zw3rk.bean.index.CommitteeStateTracker;
 import com.zw3rk.bean.index.EpochTime;
 import com.zw3rk.bean.index.GovernanceStateTracker;
 import com.zw3rk.bean.index.HandleIndex;
@@ -282,6 +283,44 @@ public final class CardanoscanHttpServer implements AutoCloseable {
       WithdrawalTracker withdrawalTracker,
       TxMetadataProjection txMetadata,
       AssetMetadataProjection assetMetadata) {
+    this(
+        index,
+        blockStore,
+        ledger,
+        accounting,
+        history,
+        handleIndex,
+        networkId,
+        epochToFirstSlot,
+        optimalPoolCount,
+        govTracker,
+        withdrawalTracker,
+        txMetadata,
+        assetMetadata,
+        null);
+  }
+
+  /**
+   * Fullest form: also with the constitutional-committee fold ({@code committeeTracker}) backing
+   * the {@code /governance/committee} route (the members + quorum + standing). Nullable — absent,
+   * the committee state stays null-stubbed. Member term-expiry statuses are evaluated against the
+   * accounting projection's current epoch when one is wired (task #69).
+   */
+  public CardanoscanHttpServer(
+      QueryIndex index,
+      BlockStore blockStore,
+      LedgerProjection ledger,
+      LedgerAccountingProjection accounting,
+      LedgerAccountingHistory history,
+      HandleIndex handleIndex,
+      int networkId,
+      LongUnaryOperator epochToFirstSlot,
+      long optimalPoolCount,
+      GovernanceStateTracker govTracker,
+      WithdrawalTracker withdrawalTracker,
+      TxMetadataProjection txMetadata,
+      AssetMetadataProjection assetMetadata,
+      CommitteeStateTracker committeeTracker) {
     this.index = Objects.requireNonNull(index, "index");
     this.blockStore = blockStore;
     this.ledger = ledger;
@@ -298,14 +337,18 @@ public final class CardanoscanHttpServer implements AutoCloseable {
         ledger == null ? null : new ScanAccountApi(ledger, accounting, history, withdrawalTracker);
     // A DRep's voting power weights each vote-delegator's stake by the ledger set-snapshot stake
     // (the per-epoch distribution ratification uses); served only when both the graph + accounting
-    // stake source are present, else the field stays null-stubbed.
+    // stake source are present, else the field stays null-stubbed. The committee fold (task #69) is
+    // served on /governance/committee with each member's status evaluated against the accounting
+    // projection's current epoch when one is wired (else without an epoch-relative status).
     this.govApi =
         ledger == null
             ? null
             : new ScanGovApi(
                 ledger,
                 govTracker,
-                accounting == null ? null : accounting.ledger()::setSnapshotStakeOf);
+                accounting == null ? null : accounting.ledger()::setSnapshotStakeOf,
+                committeeTracker,
+                accounting == null ? null : accounting::currentEpoch);
     // Protocol parameters (task #57/#59): the accounting projection carries the decoded
     // ProtocolParams (installed at bootstrap via LedgerAccountingProjection.withProtocolParams) —
     // read them here so /api/v1/network/protocolParams serves the real values, else null-stubbed.
@@ -476,6 +519,10 @@ public final class CardanoscanHttpServer implements AutoCloseable {
     if (path.equals("/api/v1/votes/byAction")) {
       return HttpReply.json(
           200, requireGov().votesByAction(govActionId(required(req, "actionId"))));
+    }
+    // Constitutional committee — current members + quorum + standing (task #69).
+    if (path.equals("/api/v1/governance/committee") || path.equals("/committee")) {
+      return HttpReply.json(200, requireGov().committeeState());
     }
     // Network.
     if (path.equals("/api/v1/network/state")) {

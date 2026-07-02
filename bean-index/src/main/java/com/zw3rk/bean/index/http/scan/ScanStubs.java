@@ -255,14 +255,25 @@ public final class ScanStubs {
         "DRep voting power on /drep/:x is served from the vote-delegation graph weighted by the"
             + " ledger set-snapshot stake when the accounting projection is seeded (else null); the"
             + " per-action SPO/committee-weighted tally stays out of the accounting scope");
-    // The vote-delegation graph is tracked, but the current committee is enactment (ratification)
-    // state — only PROPOSED update_committee actions are indexed, not the enacted membership.
+    // The current constitutional-committee state IS served on /governance/committee (task #69) from
+    // the CommitteeStateTracker (the seeded committee folded with the auth_committee_hot /
+    // resign_committee_cold certs, each member's active/expired status evaluated against the
+    // current
+    // epoch) when the tracker is wired; the field is null only when it is absent. PARTIAL:
+    // ENACTMENT of a proposed update_committee / no_confidence (add/remove members, set threshold,
+    // dissolve the committee) is gated on the ratify wiring (tasks #68/#71) — RATIFY/ENACT is out
+    // of
+    // the accounting scope (ADR-0033); until it lands, the served committee is the seed + certs the
+    // ledger holds between enactments (the enactment fold path exists and is unit-tested but has no
+    // production caller yet).
     REASONS.put(
         "governance.committeeState",
-        "current constitutional-committee members + term epochs + threshold need update-committee"
-            + " enactment (ratification) state; bean-index indexes proposed update-committee"
-            + " actions but not the enacted committee — ratification is out of the accounting scope"
-            + " (ADR-0033)");
+        "the constitutional-committee members (cold → hot credential + term epoch), quorum"
+            + " threshold, and standing are served on /governance/committee from the"
+            + " CommitteeStateTracker (seeded committee + auth_committee_hot/resign_committee_cold"
+            + " certs, statuses as-of the current epoch) when wired, else null; PARTIAL — enacting"
+            + " a proposed update_committee/no_confidence is gated on the ratify wiring (#68/#71,"
+            + " ADR-0033)");
   }
 
   /** The reason a given stub key is null, or a generic note when the key is not pre-registered. */
