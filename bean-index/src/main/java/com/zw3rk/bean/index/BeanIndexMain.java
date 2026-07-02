@@ -1953,6 +1953,38 @@ public final class BeanIndexMain {
           0);
     }
 
+    /** As above, with only the optional Leios object store (no accounting projections). */
+    public static Servers start(
+        QueryIndex index,
+        BlockStore blockStore,
+        TxSubmitter submitter,
+        Ports ports,
+        HandleIndex handleIndex,
+        LedgerProjection ledgerProjection,
+        DexApi dexApi,
+        int networkId,
+        java.util.function.LongUnaryOperator epochToFirstSlot,
+        LeiosIndex leiosIndex)
+        throws IOException {
+      return start(
+          index,
+          blockStore,
+          submitter,
+          ports,
+          handleIndex,
+          ledgerProjection,
+          dexApi,
+          networkId,
+          epochToFirstSlot,
+          null,
+          0,
+          null,
+          null,
+          null,
+          leiosIndex,
+          () -> true);
+    }
+
     /**
      * As above, with the ledger-accounting projection (reward/σ/pots) + optimal-pool-count that
      * back the cardanoscan-compat surface's pool stats / network state / epoch routes.

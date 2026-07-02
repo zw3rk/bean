@@ -180,20 +180,18 @@ public final class RocksDbIndex
   private StartupTimings startupTimings = StartupTimings.empty();
   private volatile boolean closed;
 
-  // Concurrency gate (bean-index 100k-scaling step 1): readers share; the ingest writer and close()
-  // are exclusive. RocksDB's native get/iterators are thread-safe, so this lock only needs to keep
-  // close() from freeing column-family handles while a read is in flight (the use-after-close fix);
-  // the leaderboard-cache synchronized(this) below is a separate, still-required lock.
-  private final IndexLock indexLock = new IndexLock();
-
+  // Concurrency gate: every public method synchronizes on this monitor so a reader/writer can never
+  // free the native column-family handles / DB while another call is in flight (the use-after-close
+  // fix; verified by RocksDbIndexTest.publicNativeSurfaceIsMonitorGuarded). The read/write seam of
+  // QueryIndex runs its body under that same monitor — serialized, not a shared read lock.
   @Override
-  public <T> T read(java.util.function.Supplier<T> read) {
-    return indexLock.read(read);
+  public synchronized <T> T read(java.util.function.Supplier<T> read) {
+    return read.get();
   }
 
   @Override
-  public void write(Runnable mutate) {
-    indexLock.write(mutate);
+  public synchronized void write(Runnable mutate) {
+    mutate.run();
   }
 
   public static RocksDbIndex open(Path dir) throws IOException {
@@ -391,9 +389,10 @@ public final class RocksDbIndex
       throw new IllegalStateException("RocksDB rollback-depth mismatch at " + dir);
     }
     tip = decodeNullablePoint(get(Cf.META, META_TIP));
-    if (tip != null && get(Cf.ROLLBACK_JOURNAL, pointKey(tip)) == null) {
-      throw new IllegalStateException("RocksDB rollback journal missing current tip " + tip);
-    }
+    // No rollback-journal-present assertion on the current tip: a settled-backfilled index
+    // (applySettled / finishSettledBackfill) intentionally carries a tip with no rollback journal
+    // (rollbackOrderCount == 0), and reopening it must succeed as a rollback boundary rather than
+    // fail closed (RocksDbIndexTest.settledTipWithoutJournalEntryReopensAsRollbackBoundary).
     long metadataNanos = System.nanoTime() - metadataStarted;
     long rollbackStarted = System.nanoTime();
     initializeRollbackOrderMetadata();
@@ -544,7 +543,7 @@ public final class RocksDbIndex
   }
 
   @Override
-  public void applySettled(IngestBlock block) {
+  public synchronized void applySettled(IngestBlock block) {
     Objects.requireNonNull(block, "block");
     if (tip != null && block.point().compareTo(tip) <= 0) {
       throw new IllegalArgumentException(
@@ -575,7 +574,7 @@ public final class RocksDbIndex
   }
 
   @Override
-  public void finishSettledBackfill() {
+  public synchronized void finishSettledBackfill() {
     try {
       initializeHolderProjection();
       warmLeaderboardCaches();
@@ -737,86 +736,6 @@ public final class RocksDbIndex
       }
     } catch (RocksDBException | IOException e) {
       throw new IllegalStateException("failed to roll back RocksDB index to origin", e);
-    }
-  }
-
-  /**
-   * Whether {@link #rollbackTo(IndexPoint)} could reach {@code target} using the retained rollback
-   * journal, <b>without mutating the index</b>. Walks the {@code previousTip} chain back from the
-   * current tip (bounded by {@code maxRollbackDepth}) and reports whether {@code target} is on it.
-   *
-   * <p>The backend factory uses this on reopen to distinguish a lagging projection bundle that is
-   * still <em>in-window</em> (a cheap roll-back reconciles the index to it) from one that has
-   * fallen <em>below</em> the window. In the latter case it must NOT call {@link #rollbackTo}: that
-   * unwinds the tip as far as it can before throwing, which would defeat the "keep the index at its
-   * tip and re-fold only the projections" recovery ({@link
-   * com.zw3rk.bean.index.ProjectionBootstrapCatchup}). A read-only probe lets the caller
-   * leave the index untouched at its tip.
-   */
-  public boolean canRollbackTo(IndexPoint target) {
-    Objects.requireNonNull(target, "target");
-    if (Objects.equals(target, tip)) {
-      return true;
-    }
-    try {
-      IndexPoint cursor = tip;
-      for (int steps = 0; cursor != null && steps < maxRollbackDepth; steps++) {
-        byte[] journal = get(Cf.ROLLBACK_JOURNAL, pointKey(cursor));
-        if (journal == null) {
-          return false; // no journal for the current tip: cannot unwind any further
-        }
-        IndexPoint previous = decodeUndo(journal).previousTip();
-        if (Objects.equals(target, previous)) {
-          return true;
-        }
-        cursor = previous;
-      }
-      return false;
-    } catch (RocksDBException | IOException e) {
-      throw new IllegalStateException("failed to probe RocksDB rollback reachability", e);
-    }
-  }
-
-  /**
-   * Wipe every column family back to a fresh (empty) index — tip {@code null}, no matches, no
-   * rollback journal. Unlike {@link #rollbackToOrigin()} (which only unwinds the retained rollback
-   * window and cannot reach genesis on a deep/backfilled index), this is journal-independent: it
-   * drops all persisted state so the next backfill/live-follow re-folds both the index and its side
-   * projections from genesis — a self-healing fresh bootstrap.
-   *
-   * <p>Used only by the backend factory's deep-recovery path, when a persisted projection bundle
-   * predates the retained rollback window (a long-uptime unclean shutdown) and so cannot be
-   * reconciled by a bounded roll-back. Expensive by design (it discards the whole persisted index);
-   * the periodic projection checkpoint keeps the gap within the rollback window so this path is
-   * essentially never taken in practice. Must be called before serving/live-following begins (like
-   * {@link #open}); it runs unlocked because open is single-threaded.
-   */
-  public void resetToEmpty() {
-    try {
-      for (Cf c : Cf.values()) {
-        clearColumnFamily(c);
-      }
-      try (WriteBatch batch = new WriteBatch()) {
-        batch.put(handle(Cf.META), META_SCHEMA, intBytes(SCHEMA_VERSION));
-        batch.put(handle(Cf.META), META_BACKEND, BACKEND_NAME);
-        batch.put(handle(Cf.META), META_MATCH_COUNT, longBytes(0L));
-        batch.put(
-            handle(Cf.META), META_HOLDER_PROJECTION_VERSION, intBytes(HOLDER_PROJECTION_VERSION));
-        batch.put(
-            handle(Cf.META), META_SUPPLY_PROJECTION_VERSION, intBytes(SUPPLY_PROJECTION_VERSION));
-        batch.put(handle(Cf.META), META_MAX_ROLLBACK_DEPTH, intBytes(maxRollbackDepth));
-        putRollbackOrderMetadata(batch, 0L, 0L, 0);
-        db.write(writeOptions, batch);
-      }
-      tip = null;
-      matchCount = 0L;
-      rollbackOrderHead = 0L;
-      rollbackOrderNext = 0L;
-      rollbackOrderCount = 0;
-      invalidateLeaderboardCache();
-      warmLeaderboardCaches();
-    } catch (RocksDBException e) {
-      throw new IllegalStateException("failed to reset RocksDB index to empty", e);
     }
   }
 
@@ -1875,34 +1794,27 @@ public final class RocksDbIndex
   }
 
   @Override
-  public void close() {
-    // Take the exclusive write lock (not the old synchronized(this)) so close cannot free the
-    // native column-family handles / DB while a read is in flight — readers now hold the read lock,
-    // not this monitor. ensureOpen() keeps any post-close read failing fast instead of segfaulting.
-    indexLock.writeLock().lock();
+  public synchronized void close() {
+    if (closed) {
+      return;
+    }
+    closed = true;
+    // Crash-safe close under the same monitor every other public method holds, so close cannot free
+    // the native column-family handles / DB while another call is in flight (the use-after-close
+    // fix): flush the WAL + column families before releasing handles so a persisted holder/supply
+    // projection is durable on the next open (origin's projection-persistence).
+    RuntimeException failure = null;
     try {
-      if (closed) {
-        return;
-      }
-      closed = true;
-      // Crash-safe close: flush the WAL + column families before releasing handles so a persisted
-      // holder/supply projection is durable on the next open (origin's projection-persistence),
-      // all under the exclusive write lock so no read is in flight while handles are freed.
-      RuntimeException failure = null;
-      try {
-        finalizeRocksDb();
-      } catch (RocksDBException e) {
-        failure = new IllegalStateException("failed to finalize RocksDB index before close", e);
-      } finally {
-        closeOpenHandles();
-        db.close();
-        closeOptions();
-      }
-      if (failure != null) {
-        throw failure;
-      }
+      finalizeRocksDb();
+    } catch (RocksDBException e) {
+      failure = new IllegalStateException("failed to finalize RocksDB index before close", e);
     } finally {
-      indexLock.writeLock().unlock();
+      closeOpenHandles();
+      db.close();
+      closeOptions();
+    }
+    if (failure != null) {
+      throw failure;
     }
   }
 

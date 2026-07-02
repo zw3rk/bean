@@ -122,4 +122,29 @@ public record IngestBlock(
   public boolean hasIssuer() {
     return issuerPoolId.length > 0;
   }
+
+  // Value equality over the {@code byte[] issuerPoolId} field: the record's implicit equals/hashCode
+  // would compare that array by identity, so two otherwise-equal blocks built through the
+  // convenience constructors (each defaulting issuerPoolId to a fresh {@code new byte[0]}) would
+  // compare unequal — which the dedup/replay paths (ReplaySafeBlockSource) rely on being equal.
+  @Override
+  public boolean equals(Object o) {
+    if (this == o) {
+      return true;
+    }
+    return o instanceof IngestBlock other
+        && blockNo == other.blockNo
+        && protoMajor == other.protoMajor
+        && protoMinor == other.protoMinor
+        && point.equals(other.point)
+        && transactions.equals(other.transactions)
+        && java.util.Arrays.equals(issuerPoolId, other.issuerPoolId)
+        && rbLeios.equals(other.rbLeios);
+  }
+
+  @Override
+  public int hashCode() {
+    int result = Objects.hash(point, blockNo, transactions, protoMajor, protoMinor, rbLeios);
+    return 31 * result + java.util.Arrays.hashCode(issuerPoolId);
+  }
 }
