@@ -187,7 +187,7 @@ becomes a measured problem.
 
 **Phase 3 — rollback / deep-recovery:**
 - [x] Confirm in-window rollback works via the trackers' existing undo logs.
-- [ ] Confirm rollback below the last checkpoint is covered by the same
+- [x] Confirm rollback below the last checkpoint is covered by the same
       projection replay path.
 
 **Phase 4 — tests + gate (see §6).**
@@ -199,11 +199,11 @@ becomes a measured problem.
   `BeanIndexProjectionAssemblyTest.rocksDbProjectionCheckpointPersistsLiveRollbackTarget`.
 - A restored checkpoint has no live undo log. If the canonical RocksDB index rolls back below that
   restored projection tip, checkpoint persistence now detects the projection/index tip mismatch and
-  marks projection-backed APIs not ready instead of serving stale DEX, ledger/governance, or
-  historical handle answers.
-- Full automatic recovery for rollback below the restored checkpoint remains open: it needs an
-  explicit projection replay/rebuild path to the post-rollback `index.tip()`, backed by a reliable
-  retained block source.
+  rebuilds the projection bundle to the post-rollback `index.tip()` when `--immutabledb` retains
+  history from origin; otherwise it marks projection-backed APIs not ready instead of serving stale
+  DEX, ledger/governance, or historical handle answers.
+- Rollback to origin clears the RocksDB projection manifest and restores empty runtime projections,
+  so restart does not fail on an above-tip sidecar.
 - Projection-backed routes are gated by an explicit readiness flag: degraded RocksDB/LSM opens
   continue serving Tier-1 canonical queries, while DEX, ledger/governance, and historical handle
   routes report warming/unavailable until a complete projection bundle is present.
@@ -219,8 +219,8 @@ becomes a measured problem.
       projection-bundle restore fixture for handles, DEX pool state, and ledger pool metadata.
 - [x] **Re-fold correctness:** checkpoint at S, advance to T, reopen, and verify
       bundle repair/recover completes to index tip from stale manifest state.
-- [ ] **Rollback parity:** in-window rollback checkpointing is covered; still add
-      checkpoint-crossing replay/rebuild tests against a projection oracle.
+- [ ] **Rollback parity:** in-window rollback checkpointing and checkpoint-crossing
+      replay/rebuild mechanics are covered; still add a richer projection oracle test.
 - [ ] **Crash safety:** kill mid-checkpoint; assert the previous valid bundle is
       used and the node still converges.
 - [x] **Negative:** corrupt / tip-mismatched / version-incompatible bundle fails

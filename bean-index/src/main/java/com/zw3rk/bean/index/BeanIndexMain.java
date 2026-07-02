@@ -412,6 +412,17 @@ public final class BeanIndexMain {
     void markProjectionApisNotReady() {
       projectionApisReadyFlag.set(false);
     }
+
+    void markProjectionApisReady() {
+      projectionApisReadyFlag.set(true);
+    }
+
+    void restore(ProjectionBundleStore.Bundle bundle) {
+      handleIndex.restore(bundle.handles());
+      dexPools.restore(bundle.dexPools());
+      dexTrades.restore(bundle.dexTrades());
+      ledgerProjection.restore(bundle.ledger());
+    }
   }
 
   record RuntimeLeios(
@@ -1358,13 +1369,16 @@ public final class BeanIndexMain {
     if (!"rocksdb".equals(opts.get("--backend"))) {
       return;
     }
-    var tip = index.tip();
-    if (tip.isEmpty()) {
-      return;
-    }
     String dir = opts.get("--rocksdb-dir");
     if (dir == null) {
       throw new IllegalArgumentException("--backend=rocksdb requires --rocksdb-dir=<dir>");
+    }
+    var tip = index.tip();
+    if (tip.isEmpty()) {
+      RocksDbBackendFactory.clearProjectionBundle(Path.of(dir));
+      projections.restore(RocksDbProjectionRepair.emptyBundleAt(null));
+      projections.markProjectionApisReady();
+      return;
     }
     long started = System.nanoTime();
     List<ProjectionSnapshot> snapshots =
@@ -1497,10 +1511,48 @@ public final class BeanIndexMain {
         index.tip().ifPresent(tip -> lastCheckpointSlot.set(tip.slot()));
         lastCheckpointNanos.set(System.nanoTime());
       } catch (Exception e) {
+        if (recoverRuntimeProjectionCheckpoint(
+            opts, index, network, projections, lastCheckpointSlot, lastCheckpointNanos, e)) {
+          return;
+        }
         projections.markProjectionApisNotReady();
         System.err.println(
             "[bean-index] WARNING: failed to checkpoint RocksDB projections: " + e.getMessage());
       }
+    }
+  }
+
+  private static boolean recoverRuntimeProjectionCheckpoint(
+      Map<String, String> opts,
+      LiveIndex index,
+      String network,
+      RuntimeProjections projections,
+      AtomicLong lastCheckpointSlot,
+      AtomicLong lastCheckpointNanos,
+      Exception checkpointFailure) {
+    if (!"rocksdb".equals(opts.get("--backend")) || opts.get("--rocksdb-dir") == null) {
+      return false;
+    }
+    try {
+      Path rocksDbDir = Path.of(opts.get("--rocksdb-dir"));
+      ProjectionSeed repaired =
+          RocksDbProjectionRepair.rebuildBundleToTip(
+              opts, rocksDbDir, index, network, index.tip().orElse(null));
+      repaired.bundle().ifPresent(projections::restore);
+      projections.markProjectionApisReady();
+      index.tip().ifPresentOrElse(
+          tip -> lastCheckpointSlot.set(tip.slot()), () -> lastCheckpointSlot.set(-1L));
+      lastCheckpointNanos.set(System.nanoTime());
+      System.out.println(
+          "[bean-index] recovered RocksDB projection checkpoint after failure: "
+              + checkpointFailure.getMessage());
+      return true;
+    } catch (Exception recoveryFailure) {
+      checkpointFailure.addSuppressed(recoveryFailure);
+      System.err.println(
+          "[bean-index] WARNING: failed to recover RocksDB projection checkpoint: "
+              + recoveryFailure.getMessage());
+      return false;
     }
   }
 

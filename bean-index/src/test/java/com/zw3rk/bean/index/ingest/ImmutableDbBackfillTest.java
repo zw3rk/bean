@@ -272,6 +272,26 @@ final class ImmutableDbBackfillTest {
   }
 
   @Test
+  void runUntilRequiresDecoderToProduceTheTargetBlock() {
+    try (ImmutableDb db = new ImmutableDb(dir.resolve("imm-until-skipped-target.dat"))) {
+      db.append(10, 100, Fixtures.hash32(0xA), new byte[] {1}, new byte[] {2});
+      db.append(11, 200, Fixtures.hash32(0xB), new byte[] {1}, new byte[] {2});
+      ImmutableDbBackfill.BlockDecoder skipTarget =
+          sb -> sb.blockNo() == 11 ? Optional.empty() : STUB.decode(sb);
+
+      assertThrows(
+          IllegalStateException.class,
+          () ->
+              ImmutableDbBackfill.runUntil(
+                  db,
+                  block -> {},
+                  skipTarget,
+                  null,
+                  new IndexPoint(200, Fixtures.hash32(0xB))));
+    }
+  }
+
+  @Test
   void emptyStoreBackfillsNothing() {
     try (ImmutableDb db = new ImmutableDb(dir.resolve("imm3.dat"))) {
       assertEquals(0, ImmutableDbBackfill.run(db, new IndexIngestor(new InMemoryIndex())));

@@ -19,6 +19,8 @@ package com.zw3rk.bean.index;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -45,6 +47,7 @@ import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.storage.ImmutableDb;
+import java.io.InputStream;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -246,6 +249,69 @@ final class BeanIndexProjectionAssemblyTest {
   }
 
   @Test
+  void rocksDbProjectionRebuildReplaysOriginRetainedImmutableDbToRolledBackTip(@TempDir Path dir)
+      throws Exception {
+    Path rocks = dir.resolve("rocks");
+    Path immutable = dir.resolve("immutable");
+    IndexPoint base = Fixtures.point(100, 0xA1);
+    IndexPoint abandoned = Fixtures.point(200, 0xB2);
+
+    try (RocksDbIndex index = RocksDbIndex.open(rocks)) {
+      index.apply(new IngestBlock(base, 0, List.of()));
+      index.apply(new IngestBlock(abandoned, 1, List.of()));
+      index.rollbackTo(base);
+    }
+    RocksDbBackendFactory.writeProjectionBundle(
+        rocks, "preview", immutable.toString(), abandoned, emptyBundleAt(abandoned));
+    try (ImmutableDb db = new ImmutableDb(immutable)) {
+      db.append(0, base.slot(), base.hash(), new byte[] {1}, new byte[] {2});
+      db.append(1, abandoned.slot(), abandoned.hash(), new byte[] {1}, new byte[] {2});
+    }
+
+    try (RocksDbIndex index = RocksDbIndex.open(rocks)) {
+      ProjectionSeed rebuilt =
+          RocksDbProjectionRepair.rebuildBundleToTip(
+              Map.of("--immutabledb", immutable.toString()),
+              rocks,
+              index,
+              "preview",
+              base,
+              STUB_DECODER);
+      assertTrue(rebuilt.complete());
+      assertEquals(base, rebuilt.bundle().orElseThrow().tip());
+    }
+
+    try (IndexBackend reopened =
+        new RocksDbBackendFactory().open(Map.of("--rocksdb-dir", rocks.toString()))) {
+      assertTrue(reopened.projections().complete());
+      assertEquals(base, reopened.projections().bundle().orElseThrow().tip());
+    }
+  }
+
+  @Test
+  void rocksDbProjectionRebuildRequiresOriginRetainedImmutableDb(@TempDir Path dir)
+      throws Exception {
+    Path rocks = dir.resolve("rocks");
+    Path immutable = dir.resolve("immutable");
+    IndexPoint target = Fixtures.point(100, 0xA1);
+    try (ImmutableDb db = new ImmutableDb(immutable)) {
+      db.append(10, target.slot(), target.hash(), new byte[] {1}, new byte[] {2});
+    }
+    try (RocksDbIndex index = RocksDbIndex.open(rocks)) {
+      assertThrows(
+          IllegalStateException.class,
+          () ->
+              RocksDbProjectionRepair.rebuildBundleToTip(
+                  Map.of("--immutabledb", immutable.toString()),
+                  rocks,
+                  index,
+                  "preview",
+                  target,
+                  STUB_DECODER));
+    }
+  }
+
+  @Test
   void rocksDbProjectionCheckpointsDuringLiveRollForward(@TempDir Path dir) throws Exception {
     Map<String, String> opts =
         Map.of(
@@ -352,6 +418,105 @@ final class BeanIndexProjectionAssemblyTest {
 
         assertFalse(projections.projectionApisReady());
       }
+    }
+  }
+
+  @Test
+  void restoredProjectionCheckpointRollbackRebuildsFromImmutableDb(@TempDir Path dir)
+      throws Exception {
+    Path rocks = dir.resolve("rocks");
+    Path immutable = dir.resolve("immutable");
+    Map<String, String> opts =
+        Map.of(
+            "--backend",
+            "rocksdb",
+            "--rocksdb-dir",
+            rocks.toString(),
+            "--immutabledb",
+            immutable.toString(),
+            "--rocksdb-projection-checkpoint-slots",
+            "100000",
+            "--rocksdb-projection-checkpoint-sec",
+            "0");
+    IngestBlock base = new IngestBlock(Fixtures.point(100, 0xA1), 0, List.of());
+    IngestBlock abandoned = new IngestBlock(Fixtures.point(200, 0xB2), 1, List.of());
+    try (RocksDbIndex index = RocksDbIndex.open(rocks)) {
+      index.apply(base);
+      index.apply(abandoned);
+    }
+    RocksDbBackendFactory.writeProjectionBundle(
+        rocks, "preview", immutable.toString(), abandoned.point(), emptyBundleAt(abandoned.point()));
+    try (ImmutableDb db = new ImmutableDb(immutable)) {
+      byte[] blockBytes = validAllEraBlockBytes();
+      db.append(0, base.point().slot(), base.point().hash(), new byte[] {1}, blockBytes);
+      db.append(
+          1, abandoned.point().slot(), abandoned.point().hash(), new byte[] {1}, blockBytes);
+    }
+
+    try (IndexBackend backend = new RocksDbBackendFactory().open(opts)) {
+      ChainEventBus bus = new ChainEventBus();
+      BeanIndexMain.RuntimeProjections projections =
+          BeanIndexMain.assembleRuntimeProjections(
+              opts, bus, backend.liveIndex(), "preview", backend.projections());
+      assertTrue(projections.projectionApisReady());
+      try (AutoCloseable ignored =
+          BeanIndexMain.subscribeRuntimeProjectionCheckpoints(
+              opts, bus, backend.liveIndex(), "preview", projections)) {
+        new IndexIngestor(backend.liveIndex(), bus).ingest(new ChainEvent.RollBackward(base.point()));
+
+        assertTrue(projections.projectionApisReady());
+        assertEquals(base.point(), projections.snapshotBundle().tip());
+      }
+    }
+
+    try (IndexBackend reopened =
+        new RocksDbBackendFactory().open(Map.of("--rocksdb-dir", rocks.toString()))) {
+      assertEquals(base.point(), reopened.liveIndex().tip().orElseThrow());
+      assertEquals(base.point(), reopened.projections().bundle().orElseThrow().tip());
+    }
+  }
+
+  @Test
+  void restoredProjectionCheckpointRollbackToOriginClearsProjectionBundle(@TempDir Path dir)
+      throws Exception {
+    Path rocks = dir.resolve("rocks");
+    Map<String, String> opts =
+        Map.of(
+            "--backend",
+            "rocksdb",
+            "--rocksdb-dir",
+            rocks.toString(),
+            "--rocksdb-projection-checkpoint-slots",
+            "100000",
+            "--rocksdb-projection-checkpoint-sec",
+            "0");
+    IngestBlock base = new IngestBlock(Fixtures.point(100, 0xA1), 0, List.of());
+    try (RocksDbIndex index = RocksDbIndex.open(rocks)) {
+      index.apply(base);
+    }
+    RocksDbBackendFactory.writeProjectionBundle(
+        rocks, "preview", null, base.point(), emptyBundleAt(base.point()));
+
+    try (IndexBackend backend = new RocksDbBackendFactory().open(opts)) {
+      ChainEventBus bus = new ChainEventBus();
+      BeanIndexMain.RuntimeProjections projections =
+          BeanIndexMain.assembleRuntimeProjections(
+              opts, bus, backend.liveIndex(), "preview", backend.projections());
+      assertTrue(projections.projectionApisReady());
+      try (AutoCloseable ignored =
+          BeanIndexMain.subscribeRuntimeProjectionCheckpoints(
+              opts, bus, backend.liveIndex(), "preview", projections)) {
+        new IndexIngestor(backend.liveIndex(), bus).ingest(new ChainEvent.RollBackwardToOrigin());
+
+        assertTrue(projections.projectionApisReady());
+        assertNull(projections.snapshotBundle().tip());
+      }
+    }
+
+    try (IndexBackend reopened =
+        new RocksDbBackendFactory().open(Map.of("--rocksdb-dir", rocks.toString()))) {
+      assertTrue(reopened.liveIndex().tip().isEmpty());
+      assertTrue(reopened.projections().bundle().isEmpty());
     }
   }
 
@@ -543,6 +708,14 @@ final class BeanIndexProjectionAssemblyTest {
         Fixtures.point(slot, hashFill),
         blockNo,
         List.of(Fixtures.btx(Fixtures.tx(txid, List.of(), List.of(out)))));
+  }
+
+  private static byte[] validAllEraBlockBytes() throws Exception {
+    try (InputStream in =
+        BeanIndexProjectionAssemblyTest.class.getResourceAsStream(
+            "/blocks/preview-alonzo-head.cbor")) {
+      return in.readAllBytes();
+    }
   }
 
   private static LedgerProjection projectionWithPoolAnchor() {

@@ -91,6 +91,15 @@ public final class RocksDbBackendFactory implements BackendFactory {
     return snapshots;
   }
 
+  public static void clearProjectionBundle(Path rocksDbDir) throws IOException {
+    Path projections = rocksDbDir.resolve(PROJECTIONS_DIR);
+    Path manifest = projections.resolve(PROJECTIONS_MANIFEST);
+    Files.deleteIfExists(manifest);
+    if (Files.isDirectory(projections)) {
+      forceDirectory(projections);
+    }
+  }
+
   private static Path rocksDbDir(Map<String, String> opts) {
     String dir = opts.get("--rocksdb-dir");
     if (dir == null) {
