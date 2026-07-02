@@ -32,6 +32,7 @@ import com.zw3rk.bean.index.dex.DexTradeTracker;
 import com.zw3rk.bean.ledger.conway.GovState;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -81,6 +82,34 @@ final class RocksDbBackendFactoryTest {
       assertTrue(backend.projections().complete());
       assertEquals(snapshots, backend.projections().snapshots());
       assertEquals(bundle.tip(), backend.projections().bundle().orElseThrow().tip());
+    }
+  }
+
+  @Test
+  void partialCheckpointSnapshotWriteKeepsPreviousManifestBundleUsable(@TempDir Path dir)
+      throws Exception {
+    buildRocksDbBase(dir);
+    ProjectionBundleStore.Bundle original = emptyBundleAt(Fixtures.point(100, 0xA1));
+    List<ProjectionSnapshot> originalSnapshots =
+        RocksDbBackendFactory.writeProjectionBundle(
+            dir, "preview", "/immutable", Fixtures.point(100, 0xA1), original);
+    Path projections = dir.resolve(RocksDbBackendFactory.PROJECTIONS_DIR);
+    Path staged = dir.resolve("staged-checkpoint");
+    ProjectionBundleStore.Bundle candidate = ProjectionBundleStoreTest.bundle();
+    List<ProjectionSnapshot> candidateSnapshots =
+        ProjectionBundleStore.writeBundle(staged, candidate);
+
+    ProjectionSnapshot partial = candidateSnapshots.getFirst();
+    Files.copy(
+        staged.resolve(partial.path()),
+        projections.resolve(partial.path()),
+        StandardCopyOption.REPLACE_EXISTING);
+
+    try (IndexBackend backend =
+        new RocksDbBackendFactory().open(Map.of("--rocksdb-dir", dir.toString()))) {
+      assertTrue(backend.projections().complete());
+      assertEquals(originalSnapshots, backend.projections().snapshots());
+      assertTrue(backend.projections().bundle().orElseThrow().handles().history().isEmpty());
     }
   }
 

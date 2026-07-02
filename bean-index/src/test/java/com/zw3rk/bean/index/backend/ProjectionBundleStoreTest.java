@@ -61,6 +61,11 @@ final class ProjectionBundleStoreTest {
 
     assertEquals(4, snapshots.size());
     assertTrue(snapshots.stream().allMatch(s -> s.version() == ProjectionBundleStore.FORMAT_VERSION));
+    for (ProjectionSnapshot snapshot : snapshots) {
+      assertTrue(snapshot.path().startsWith(snapshot.name() + "-" + snapshot.contentHash()));
+      assertTrue(snapshot.path().endsWith(".cbor"));
+      assertFalse(Files.exists(projections.resolve(snapshot.name() + ".cbor")));
+    }
     assertEquals(bundle.tip(), restored.tip());
     assertArrayEquals(
         Fixtures.baseAddress(0x01, 0x02),

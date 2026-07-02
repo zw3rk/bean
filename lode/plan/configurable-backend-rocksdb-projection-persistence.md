@@ -222,8 +222,9 @@ becomes a measured problem.
       bundle repair/recover completes to index tip from stale manifest state.
 - [ ] **Rollback parity:** in-window rollback checkpointing and checkpoint-crossing
       replay/rebuild mechanics are covered; still add a richer projection oracle test.
-- [ ] **Crash safety:** kill mid-checkpoint; assert the previous valid bundle is
-      used and the node still converges.
+- [x] **Crash safety:** projection snapshots are content-addressed and immutable
+      under the manifest; a regression simulates a crash before manifest replacement
+      and verifies startup keeps using the previous valid bundle.
 - [x] **Negative:** corrupt / tip-mismatched / version-incompatible bundle fails
       closed before binding (mirror the existing LSM manifest tests).
 - [x] **Preview restart smoke:** side-by-side restart evidence and fixed override policy

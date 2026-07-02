@@ -41,7 +41,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -59,6 +62,7 @@ public final class ProjectionBundleStore {
   public static final String DEX_TRADES = "dex-trades";
   public static final String LEDGER = "ledger";
   private static final String MAGIC = "bean-index-projection";
+  private static final HexFormat HEX = HexFormat.of();
 
   private ProjectionBundleStore() {}
 
@@ -221,14 +225,20 @@ public final class ProjectionBundleStore {
 
   private static ProjectionSnapshot writeFile(
       Path projectionsDir, String name, IndexPoint tip, Writer payload) throws IOException {
-    Path file = projectionsDir.resolve(name + ".cbor");
-    Path tmp = projectionsDir.resolve(name + ".cbor.tmp");
     CborWriter w = new CborWriter();
     w.writeArrayHeader(5).writeText(MAGIC).writeUInt(FORMAT_VERSION).writeText(name);
     writePoint(w, tip);
     payload.write(w);
-    writeAtomically(file, tmp, w.toByteArray());
-    return ProjectionSnapshot.forFile(name, FORMAT_VERSION, tip, file);
+    byte[] bytes = w.toByteArray();
+    String hash = sha256(bytes);
+    Path file = projectionsDir.resolve(name + "-" + hash + ".cbor");
+    if (Files.isRegularFile(file)
+        && hash.equals(ProjectionSnapshot.forFile(name, FORMAT_VERSION, tip, file).contentHash())) {
+      return new ProjectionSnapshot(name, FORMAT_VERSION, tip, hash, file.getFileName().toString());
+    }
+    Path tmp = Files.createTempFile(projectionsDir, "." + name + "-" + hash + "-", ".tmp");
+    writeAtomically(file, tmp, bytes);
+    return new ProjectionSnapshot(name, FORMAT_VERSION, tip, hash, file.getFileName().toString());
   }
 
   private static void writeAtomically(Path target, Path tmp, byte[] bytes) throws IOException {
@@ -258,6 +268,14 @@ public final class ProjectionBundleStore {
 
   private static CborReader reader(Path file) throws IOException {
     return new CborReader(MemorySegment.ofArray(Files.readAllBytes(file)));
+  }
+
+  private static String sha256(byte[] bytes) {
+    try {
+      return HEX.formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+    } catch (NoSuchAlgorithmException e) {
+      throw new IllegalStateException("SHA-256 unavailable", e);
+    }
   }
 
   private static IndexPoint readHeader(CborReader r, String expectedName) {
