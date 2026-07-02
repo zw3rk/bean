@@ -119,10 +119,23 @@ public final class RelayService implements AutoCloseable {
     }
   }
 
+  /**
+   * Default relay-fleet heartbeat interval (ms). One line every 30 s is cheap on the 256 MB box and
+   * frequent enough that a parked (backhaul-stalled) tip is caught within a slot-group on a ~1 s /
+   * ~20 s-block network, while a healthy following relay shows the tip advancing.
+   */
+  static final long HEARTBEAT_INTERVAL_MILLIS = 30_000L;
+
   private final Config config;
   private final WindowedChainReader window;
   private final RelayTxForwarder txForwarder; // nullable ⇒ chain fan-out only
   private final RelayServer relay;
+  // #89 / package B: classify inbound peers external (real pools) vs internal fdaa: (fly-6PN swarm)
+  // and count DISTINCT real external peers pulling on the fan-out port — the direct retire-socat
+  // readiness measurement. Fed by RelayServer's connect/disconnect callbacks (below).
+  private final RelayPeerRegistry peerRegistry = new RelayPeerRegistry();
+  // The periodic relay-fleet health line (peer counts + served tip + parked/backhaul-stall signal).
+  private final RelayHeartbeat heartbeat;
   private final RelayUpstreamListener upstreamListener; // non-null ⇒ topology (i) listen mode
   private final SwarmPeers swarmPeers; // non-null ⇒ swarm discovery in use (shareable — MN3)
   private final RelaySwarm swarm; // non-null ⇒ joined the fly diffusion swarm (#58 W8)
@@ -195,8 +208,22 @@ public final class RelayService implements AutoCloseable {
             window,
             txForwarder,
             (base, peer) -> base,
-            peer -> System.out.printf("📡 relay peer connected: %s%n", peer),
-            peer -> System.out.printf("📴 relay peer disconnected: %s%n", peer));
+            // On connect/disconnect, feed the peer registry (external-vs-fdaa classification, #89)
+            // AND keep the existing per-peer log line — the observability the socat forwarder could
+            // not give.
+            peer -> {
+              peerRegistry.onConnect(peer);
+              System.out.printf("📡 relay peer connected: %s%n", peer);
+            },
+            peer -> {
+              peerRegistry.onDisconnect(peer);
+              System.out.printf("📴 relay peer disconnected: %s%n", peer);
+            });
+    // The relay-fleet heartbeat reads the peer registry + the served window tip (no new upstream
+    // plumbing) and emits one scrapable line per interval; started/stopped with the service.
+    this.heartbeat =
+        new RelayHeartbeat(
+            peerRegistry, window::tip, config.networkMagic(), HEARTBEAT_INTERVAL_MILLIS);
     // PeerSharing self-advertisement (#131 pattern): when an advertise address is configured, the
     // relay advertises PeerSharingEnabled (willingness 1) and serves the responder, returning ITS
     // OWN public address — typically the fly anycast IPv4 + this network's fan-out port. Peers then
@@ -266,6 +293,7 @@ public final class RelayService implements AutoCloseable {
     // else: no direct upstream — a pure-swarm fan-out machine gets its chain from peer machines
     // only.
     relay.start();
+    heartbeat.start(); // begin emitting the relay-fleet health line (peer counts + tip + parked)
     // #89: outbound peering — dial the configured public bootstrap relays so real pools discover +
     // dial us and pull our chain. Requires an advertise address (the reachable PeerSharing answer);
     // without it the outbound serve is pointless (nobody would learn a dialable address).
@@ -297,6 +325,22 @@ public final class RelayService implements AutoCloseable {
   /** The window the relay serves from (for observability/tests). */
   public WindowedChainReader window() {
     return window;
+  }
+
+  /**
+   * The inbound-peer registry (#89): distinct real external peers vs fly-6PN swarm siblings pulling
+   * on the fan-out port. For observability / the relay-health probe / tests.
+   */
+  public RelayPeerRegistry peerRegistry() {
+    return peerRegistry;
+  }
+
+  /**
+   * Emit one heartbeat sample synchronously (for a health probe / tests) — the same computation the
+   * background loop runs. Reads the peer registry + the served window tip.
+   */
+  public RelayHeartbeat.Sample heartbeatTick() {
+    return heartbeat.tick();
   }
 
   /**
@@ -341,6 +385,7 @@ public final class RelayService implements AutoCloseable {
   @Override
   public void close() {
     running.set(false); // stop the follow loop's reconnect (and the swarm follow loops)
+    heartbeat.close(); // stop the relay-fleet health line
     if (swarm != null) {
       swarm.close();
     }
