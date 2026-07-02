@@ -36,6 +36,10 @@ result-*
 /wallet.log
 *.socket
 
+# Stray Leios EB scratch DB (SQLite: ebs/ebTxs/txs) that ad-hoc leios tooling
+# creates in the repo root when run without an explicit path — never source.
+/leios.db*
+
 # Generated leadership-schedule exports (LeadershipScheduleIT, -Dcardano.bean.sched.ical)
 /leadership-schedule-*.ics
 
