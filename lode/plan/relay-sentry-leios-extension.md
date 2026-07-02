@@ -73,8 +73,9 @@ Do on a feature branch off master (all files are byte-identical to master today)
   own **relay-auth** hot credential (distinct `counter`) **and** its own **KES + opcert** (own
   key-period counter). Encoded in `keys/README.md` (local), `multi-network-relay.md`, and `CLAUDE.md`.
   Minting `keys/BEAN1/relay-auth.{preprod,leios}.{skey,cert}` is an offline keygen op (AK2/AK3).
-- **A4 · Relay `magic=` grammar** *(item 4, master-valid half)* — TODO. Add an optional `magic=<n>` key
-  to the relay `--net` spec (`RelayMain.parseNetSpec`) + a `<NET>_MAGIC` var in
+- **A4 · Relay `magic=` grammar** *(item 4, master-valid half)* — ✅ DONE (master `57f743644`, in
+  leios-m8 via rebase; RelayMainTest 27 green). An optional `magic=<n>` key
+  on the relay `--net` spec (`RelayMain.parseNetSpec`) + a `<NET>_MAGIC` var in
   `cloud/relay-fly/entrypoint.sh`, mirroring the sentry's `Network.of(tag,magic)`. Without it the relay
   resolves magic **by name only** (`NetworkTarget.resolve`, throws on `leios`). TDD: `magic=164` parses;
   a custom-magic net without `magic=` and not built-in → clear error. Prerequisite for B2; useful on its
@@ -83,12 +84,12 @@ Do on a feature branch off master (all files are byte-identical to master today)
 
 ## Part B — leios relay + sentry on :3003 (build from `leios-m8`)
 
-- **B1 · Leios sentry :3003** — pure config on `leios-m8`. `SENTRY_NETWORKS += leios`,
+- **B1 · Leios sentry :3003** — ✅ DONE (leios-m8 `56baf7a0c`). `SENTRY_NETWORKS += leios`,
   `SENTRY_LEIOS_MAGIC="164"` (required — leios is not a built-in tag), `SENTRY_LEIOS_PEERS=
   "leios-node.play.dev.cardano.org:3001"`, `SENTRY_LEIOS_INBOUND_PORT="3003"`, a `[[services]]` for
   3003. Captures magic-164 mempool immediately, independent of block adoption. Soak RSS < 150 (4th net);
   bump to 512 only on a proven OOM.
-- **B2 · Leios relay :3003/:4003** — on `leios-m8`, after A4 lands there via rebase. Topology-i (our
+- **B2 · Leios relay :3003/:4003** — ✅ DONE (leios-m8 `56baf7a0c`). Topology-i (our
   leios producer dials `:4003`, per the owner's choice): `RELAY_NETWORKS += leios`,
   `LEIOS_LISTEN="3003"`, `LEIOS_UPSTREAM_LISTEN="4003"`, `LEIOS_MAGIC="164"`,
   `LEIOS_POOL_COLD_VKEY=271e1e53…` (shared cold key), `[[services]]` 3003+4003. **Inert until a leios
