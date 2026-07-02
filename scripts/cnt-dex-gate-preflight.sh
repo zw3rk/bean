@@ -118,7 +118,7 @@ fi
 
 for i in "${!REQUIRED_LANES[@]}"; do
   if [ "${REQUIRED_LANES[$i]}" = "source-authority" ]; then
-    REQUIRED_LANES[$i]="source-inference"
+    REQUIRED_LANES[i]="source-inference"
   fi
 done
 for lane in "${REQUIRED_LANES[@]}"; do

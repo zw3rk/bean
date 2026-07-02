@@ -39,9 +39,10 @@ for or produce `SENTRY_COLLECTOR_R2_EVIDENCE`, not a local node socket.
 
 ---
 
-## The 16 Rules → enforceable working agreements
+## The 17 Rules → enforceable working agreements
 
-These are mechanical gates, not aspirations. `make verify-rules` runs the lot.
+These are mechanical gates, not aspirations. `make verify-rules` runs the lot —
+including `shellcheck-check` (every `scripts/*.sh` must be shellcheck-clean).
 
 | # | Rule | Enforced by |
 |---|------|-------------|
@@ -61,6 +62,7 @@ These are mechanical gates, not aspirations. `make verify-rules` runs the lot.
 | 14 | Apache-2.0 | spotless header + `make license-check` |
 | 15 | Private remote `angerman/cardano-bean` | `scripts/repo-init.sh` |
 | 16 | flake.nix + Makefile | `flake.nix`; `Makefile` is the sole entrypoint |
+| 17 | Worktree/branch hygiene (no sprawl) | `make prune-worktrees`; §Worktree & branch hygiene |
 
 ---
 
@@ -244,6 +246,37 @@ When `make tech-debt-check` reports DUE: branch `tech-debt/<n>`, run the
 checklist in `lode/runbooks/tech-debt-ritual.md` (dead code, TODO triage, dep
 audit, coverage gaps, file-size >1000 lines, ADR review), then record the new
 commit count in `.tech-debt-baseline`.
+
+## Worktree & branch hygiene (rule 17) — delete-on-integrate
+
+We hit 238 branches / 65 worktrees because finished branches were never deleted.
+Prevented by ONE discipline + a periodic sweep:
+
+1. **Delete-on-integrate (the primary lever).** The moment a branch's work lands —
+   ff-merged to `master` or absorbed into `leios-m8` — delete the branch AND remove
+   its worktree in the *same step*. A finished feature branch left alive is the
+   anti-pattern, like leaving finished work uncommitted (§Commits). **Backup/safety
+   branches (`backup/*`, `*-prerebase*`, `*-backup`) are TRANSIENT:** delete each as
+   soon as the rebase/ff it guards is confirmed green — never let them accumulate.
+2. **A branch is "done/orphaned" ⇒ delete, iff any holds:** 0 commits ahead of
+   `master`; OR its TIP commit's **subject** appears in `git log master` /
+   `git log leios-m8` (rebase/cherry-pick re-hashes commits, so match by SUBJECT,
+   never hash — raw ahead-counts and `git cherry` OVER-report uniqueness after a
+   rebase); OR it is a `backup/*` / `*-prerebase*` snapshot whose content is absorbed.
+   A branch whose tip is in NEITHER line has genuine unmerged work — **investigate
+   before deleting** (integrate what's unique, as we did salvaging the enacted-deposit
+   return off `work/gov-deposit-enacted-timing`; or confirm it's dead) — never
+   blind-delete unique work.
+3. **Sweep + safety — `make prune-worktrees`.** Classifies every branch by the test
+   above (dry-run by default; `PRUNE_ARGS=--apply` to prune); run it alongside the
+   tech-debt sweep (rule 7). It SHA-backs every branch before deleting (recover via
+   `git branch <name> <sha>` within the gc window), uses `git branch -d` where merged /
+   `-D` only when tip-in-`master`/`leios-m8`, and `git worktree remove --force` + an
+   `rm -rf` fallback (a build artifact often trips a transient "permission denied", but
+   git de-registers anyway). **It NEVER touches** the primary (`master`) worktree, the
+   active `leios-m8` line, a worktree running a live node/soak/deploy, the detached
+   build trees, or a scratch/temp (concurrent-session) worktree — so review the dry-run
+   before `--apply`.
 
 ## Living documentation (rule 2) & multi-agent research (rule 11)
 

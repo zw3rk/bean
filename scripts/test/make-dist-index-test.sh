@@ -46,6 +46,7 @@ test -s "$bundle/lib-native/libsecp256k1.so"
 test -s "$bundle/lib-native/libstdc++.so.6"
 grep -F 'libsodium alias' "$bundle/lib-native/libsodium.23.so" >/dev/null
 grep -F 'libsodium.23.so (libsodium.so.23)' "$TMP/output.log" >/dev/null
+# shellcheck disable=SC2016  # literal grep: the launcher contains the unexpanded $HERE/$EXT text
 grep -F 'cardano.bean.libsodium.path="$HERE/lib-native/libsodium.23.$EXT"' "$bundle/bin/bean-index" >/dev/null
 
 echo "make-dist-index native lib alias test ok"

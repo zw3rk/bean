@@ -183,8 +183,10 @@ fuzz: ## 🎯 Blast a running node's N2C tx-submission with adversarial txs (SOC
 	$(GRADLE) :tx-fuzzer:fuzz $(if $(SOCKET),-PfuzzArgs="--socket $(SOCKET) --count $(or $(COUNT),100000) --magic $(or $(MAGIC),2)",)
 
 #=== Quality ===================================================================
-lint: ## 🔎 shellcheck + nix fmt --check + test-pairing (rule 8)
+shellcheck-check: ## 🐚 shellcheck every shell script (enforced by verify-rules)
 	$(NIX) bash -c 'shopt -s nullglob; shellcheck scripts/*.sh scripts/test/*.sh scripts/hooks/*'
+
+lint: shellcheck-check ## 🔎 shellcheck + nix fmt --check + test-pairing (rule 8)
 	$(NIX) nixpkgs-fmt --check flake.nix
 	$(NIX) ./scripts/check-test-pairing.sh
 	$(NIX) bash scripts/test/json-match-test.sh
@@ -556,6 +558,9 @@ commit-check: ## 🧾 Verify commits carry no attribution/co-author trailers (ru
 tech-debt-check: ## 🧹 Warn when a $(COMMIT_RITUAL)-commit tech-debt sweep is due (rule 7)
 	$(NIX) ./scripts/tech-debt-check.sh $(COMMIT_RITUAL)
 
+prune-worktrees: ## 🌿 Rule 17: report (dry-run) done/orphaned worktrees+branches; PRUNE_ARGS=--apply to prune
+	@bash scripts/prune-worktrees.sh $(PRUNE_ARGS)
+
 native-access-check: ## 🔒 ADR-0008: --enable-native-access confined to the allow-list (no buildSrc blanket)
 	$(NIX) bash scripts/check-native-access.sh
 
@@ -565,7 +570,7 @@ dep-direction-check: ## 🔒 ADR-0009: module deps flow downward; ledger-conway 
 helidon-confined-check: ## 🔒 Helidon web dep stays confined to bean-index (Step 3 transport)
 	$(NIX) bash scripts/check-helidon-confined.sh
 
-verify-rules: license-check commit-check tech-debt-check docs-check native-access-check dep-direction-check helidon-confined-check ## 🛡  Run all policy gates
+verify-rules: license-check commit-check tech-debt-check docs-check native-access-check dep-direction-check helidon-confined-check shellcheck-check ## 🛡  Run all policy gates
 	@printf "$(C_B)✓ all governance gates passed$(C_RST)\n"
 
 verify-rejects: ## 🚫 Reject-side corpus — bean rejects what the network rejects (gates every enforce flip; HE-D, lode/plan/honest-enforcing-node.md)

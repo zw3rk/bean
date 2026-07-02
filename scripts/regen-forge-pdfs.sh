@@ -31,7 +31,7 @@ SCP=(scp -q -o IdentityAgent=none -o ConnectTimeout=8)
 "${SCP[@]}" "$HOST:bean/forge-metrics-preview.csv" "$HOST:bean/forge-diffusion-preview.csv" "$HOST:bean/forge-restarts-preview.csv" "$STG/" 2>/dev/null || true
 "${SCP[@]}" "$HOST:forge-metrics-preprod.csv"      "$HOST:forge-diffusion-preprod.csv"      "$HOST:forge-restarts-preprod.csv"      "$STG/" 2>/dev/null || true
 
-cd "$REPO"
+cd "$REPO" || exit 1
 rc=0; did=""
 for NET in preview preprod; do
   sM="$STG/forge-metrics-$NET.csv"; sD="$STG/forge-diffusion-$NET.csv"

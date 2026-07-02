@@ -22,6 +22,7 @@ note() { printf '  \033[31m✗\033[0m %s\n' "$1"; fail=1; }
 stray_java=$(grep -rl --include='*.java' 'io\.helidon' . | grep -v '/bean-index/' || true)
 if [ -n "$stray_java" ]; then
   note "io.helidon imported outside bean-index:"
+  # shellcheck disable=SC2086  # intentional word-split: one file path per line
   printf '      %s\n' $stray_java
 fi
 
