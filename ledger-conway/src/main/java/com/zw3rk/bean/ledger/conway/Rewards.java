@@ -61,6 +61,14 @@ public final class Rewards {
     if (d.compareTo(D_CAP) >= 0) {
       return Ratio.ONE; // d ≥ 0.8: η forced to 1
     }
+    // Defensive (task #56 class): slotCoeffInverse = 1/activeSlotCoeff is a positive genesis
+    // parameter (≥ 1 on every real network — Preview/Preprod/mainnet all use f = 0.05 ⇒ 20), so
+    // this never bites a valid ledger and the divide below is byte-exact. A degenerate /
+    // uninitialised f ≤ 0 would otherwise make Ratio.ofLong(slotCoeffInverse) a zero-numerator that
+    // .divide() turns into a zero-denominator throw. With no expected blocks η contributes 0.
+    if (slotCoeffInverse <= 0) {
+      return Ratio.ZERO;
+    }
     long expectedBlocks =
         Ratio.ONE
             .subtract(d)
@@ -121,6 +129,13 @@ public final class Rewards {
     // pool's
     // maxPool is 0 (task #54).
     if (totalStake <= 0) {
+      return BigInteger.ZERO;
+    }
+    // Defensive (task #56 class): nOpt (the desired pool count k) is ≥ 1 on every real network
+    // (mainnet k = 500), so z0 = 1/nOpt is well-defined and this never bites a valid ledger. A
+    // degenerate nOpt ≤ 0 would make Ratio.of(1, nOpt) a zero-denominator throw; with no saturation
+    // target there is nothing to reward ⇒ 0.
+    if (nOpt <= 0) {
       return BigInteger.ZERO;
     }
     Ratio z0 = Ratio.of(1, nOpt);
@@ -185,8 +200,20 @@ public final class Rewards {
     if (poolPot.compareTo(costBig) <= 0) {
       return poolPot.longValueExact();
     }
+    // Degenerate denominators (task #56, same class as #54). The margin factor divides by the
+    // pool's relative stake σ = poolStake/totalStake. On a well-formed ledger any pool that reaches
+    // poolPot > cost has poolStake > 0 AND totalStake > 0: poolPot = floor(apparentPerformance ·
+    // maxPool), and apparentPerformance is 0 whenever poolStake == 0 (RewardsCalculator; mirroring
+    // upstream mkApparentPerformance's sigmaA == 0 guard, cardano-ledger
+    // eras/shelley/.../Rewards.hs), which forces poolPot == 0 ≤ cost — the early return above. So
+    // this guard is a proven no-op for every valid state; it only bites a degenerate direct call or
+    // the from-genesis reserves drift (totalStake ≤ 0, #54) where σ's numerator (poolStake) or
+    // denominator (totalStake) is zero. A pool with no relative stake earns no leader reward.
+    if (poolStake == 0 || totalStake <= 0) {
+      return 0;
+    }
     Ratio sigma = Ratio.of(poolStake, totalStake);
-    Ratio ownerRelative = totalStake == 0 ? Ratio.ZERO : Ratio.of(ownerStake, totalStake);
+    Ratio ownerRelative = Ratio.of(ownerStake, totalStake);
     Ratio marginFactor =
         margin.add(Ratio.ONE.subtract(margin).multiply(ownerRelative).divide(sigma));
     return cost
@@ -217,6 +244,14 @@ public final class Rewards {
       long totalStake) {
     BigInteger costBig = BigInteger.valueOf(cost);
     if (poolPot.compareTo(costBig) <= 0) {
+      return 0;
+    }
+    // Degenerate denominators (task #56) — see leaderRewardExact. The reward divides by the pool's
+    // relative stake σ = poolStake/totalStake. On a valid ledger a pool reaching poolPot > cost has
+    // poolStake > 0 and totalStake > 0 (apparentPerformance is 0 for poolStake == 0 ⇒ poolPot == 0
+    // ≤ cost), so this is a no-op for every valid state and only bites degenerate inputs. A member
+    // of a pool with no relative stake earns no reward.
+    if (poolStake == 0 || totalStake <= 0) {
       return 0;
     }
     Ratio sigma = Ratio.of(poolStake, totalStake);
