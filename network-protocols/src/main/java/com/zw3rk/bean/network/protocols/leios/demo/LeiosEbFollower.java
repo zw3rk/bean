@@ -17,8 +17,14 @@
 package com.zw3rk.bean.network.protocols.leios.demo;
 
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.network.mux.MiniProtocolId;
+import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.mux.MuxChannel;
+import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
+import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
+import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import java.util.Arrays;
+import java.util.function.BooleanSupplier;
 
 /**
  * The <b>EB-layer follower</b> client driver: drains {@code LeiosNotify} (mux 18) and, for each
@@ -35,8 +41,86 @@ public final class LeiosEbFollower {
 
   private LeiosEbFollower() {}
 
+  private static final int CONNECT_TIMEOUT_MILLIS = 10_000;
+  private static final int KEEP_ALIVE_COOKIE = 0x1234;
+  private static final long KEEP_ALIVE_PERIOD_MILLIS = 15_000;
+  private static final long RECONNECT_BACKOFF_MILLIS = 5_000;
+
+  /** How many LeiosNotify notifications to drain per {@link #followInto} batch before re-arming. */
+  private static final int NOTIFICATIONS_PER_BATCH = 256;
+
   /** Result of a follow run: how much was acquired + verified. */
   public record Stats(int ebsStored, int txBatchesStored, int votesStored, int verifiedTxs) {}
+
+  /**
+   * Run a <b>dedicated-connection</b> EB-layer follow loop until {@code running} goes false (or the
+   * calling thread is interrupted): dial {@code host:port}, handshake ({@code magic}), keep-alive,
+   * then loop {@link #followInto} into {@code store} — reconnecting with backoff on disconnect.
+   * Blocks the calling thread; run it on its own (virtual) thread.
+   *
+   * <p><b>Why dedicated.</b> The live Leios relay withholds {@code LeiosNotify} when the same
+   * connection also runs continuous chain-sync / block-fetch (see {@code testnet-wire.md}); the EB
+   * layer must dial its own link, separate from the ledger follow. Extracted here from the
+   * bean-index B.1 follower so the node-app producer and bean-index share one implementation (the
+   * protocol mechanics already live in {@link #followInto}).
+   *
+   * <p>The caller re-serves / folds what lands in {@code store} (a {@link LeiosRelayStore} fans each
+   * {@code putEb}/{@code putTxs}/{@code putVotes} out to its subscribers), so this method only owns
+   * the connection + run-loop.
+   */
+  public static void follow(
+      String host, int port, long magic, LeiosRelayStore store, BooleanSupplier running) {
+    while (running.getAsBoolean()) {
+      try (Mux mux = Mux.connectTcp(host, port, CONNECT_TIMEOUT_MILLIS)) {
+        HandshakeResult hs =
+            HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), magic);
+        if (!(hs instanceof HandshakeResult.Accepted)) {
+          // refused — back off and retry; the relay may not be up yet.
+          backoff(running);
+          continue;
+        }
+        KeepAliveClient keepAlive = new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE));
+        keepAlive.probe(KEEP_ALIVE_COOKIE);
+        Thread.ofVirtual().name("leios-eb-keepalive").start(() -> keepAliveLoop(keepAlive, running));
+
+        MuxChannel notify = mux.channel(DemoLeiosNotify.MINI_PROTOCOL_ID);
+        MuxChannel fetch = mux.channel(DemoLeiosFetch.MINI_PROTOCOL_ID);
+        // followInto returns after a Done or the batch cap; loop it so a long-lived follow keeps
+        // draining the EB layer into the store.
+        while (running.getAsBoolean()) {
+          followInto(notify, fetch, store, NOTIFICATIONS_PER_BATCH);
+        }
+      } catch (RuntimeException disconnected) {
+        // connection ended (MuxException is a RuntimeException) — fall through to backoff+reconnect.
+      }
+      if (running.getAsBoolean()) {
+        backoff(running);
+      }
+    }
+  }
+
+  private static void keepAliveLoop(KeepAliveClient keepAlive, BooleanSupplier running) {
+    try {
+      while (running.getAsBoolean()) {
+        Thread.sleep(KEEP_ALIVE_PERIOD_MILLIS);
+        if (running.getAsBoolean()) {
+          keepAlive.probe(KEEP_ALIVE_COOKIE);
+        }
+      }
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+    } catch (RuntimeException ended) {
+      // connection ended / shutting down — the follow loop reconnects.
+    }
+  }
+
+  private static void backoff(BooleanSupplier running) {
+    try {
+      Thread.sleep(RECONNECT_BACKOFF_MILLIS);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+    }
+  }
 
   /**
    * Drain up to {@code maxNotifications} notifications, fetching + verifying + storing each offer.

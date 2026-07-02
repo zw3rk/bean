@@ -1729,19 +1729,37 @@ public final class FullNodeMain {
       if (leiosProducer != null && ledgerStateTracker != null) {
         startLeiosCommitteeRefresher(ledgerStateTracker, leiosProducer, running::get);
       }
-      // #116 demo wire (--leios-wire demo): route the producer's forged EBs into a demo-servable
-      // store so the magic-164 prototype can pull them over DemoLeiosNotify(18)/DemoLeiosFetch(19).
-      // Null on the CIP/NONE wires (the CIP producer store stays the diffusion path there).
+      // #116 demo wire (--leios-wire demo): the demo-servable store for the magic-164 prototype's
+      // DemoLeiosNotify(18)/DemoLeiosFetch(19). A PRODUCER routes its forged EBs into it
+      // (enableDemoWire); a pure FOLLOWER (EB1/#131 — no --leios-produce) still needs one so the
+      // dedicated EB fetch below can populate it and EbFoldingBlockSink can fold. Null off the demo
+      // wire (the deployed --leios-wire none producer is unaffected).
       final LeiosRelayStore demoLeiosStore =
-          shouldOpenDemoLeios(cfg.leiosWire(), leiosProducer != null)
-              ? leiosProducer.enableDemoWire()
+          cfg.leiosWire() == NodeConfig.LeiosWire.DEMO
+              ? (leiosProducer != null ? leiosProducer.enableDemoWire() : new LeiosRelayStore())
               : null;
-      // B3.4b: publish the demo store to the EB-fold source — the NodeFollower demo consumer fetches
-      // peers' EBs into it, and EbFoldingBlockSink folds them (by slot) at RB adoption.
+      // B3.4b: publish the demo store to the EB-fold source — the dedicated EB fetch (below) deposits
+      // the relay's EBs into it, and EbFoldingBlockSink folds them (by slot) at RB adoption.
       demoLeiosStoreRef.set(demoLeiosStore);
       if (demoLeiosStore != null) {
         System.out.println(
             "🌿 --leios-wire demo: diffusing forged EBs over the demo wire (mux 18/19)");
+        // EB1 (#131): fetch the live EB layer on a DEDICATED connection to the target relay — the
+        // relay withholds LeiosNotify on the chain-syncing link (testnet-wire.md), so the EB layer
+        // must dial its own. Populates demoLeiosStore ⇒ EbFoldingBlockSink folds each RB's EB tx
+        // bodies into the UTxO (closing the from-genesis EB-gap), decoupled from --leios-produce.
+        // The shared loop reconnects with backoff and stops with the node (running::get).
+        Thread.ofVirtual()
+            .name("leios-eb-fetch")
+            .start(
+                () ->
+                    com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower.follow(
+                        target.host(), target.port(), target.magic(), demoLeiosStore, running::get));
+        System.out.println(
+            "🌿 --leios-wire demo: fetching the EB layer on a dedicated connection to "
+                + target.host()
+                + ":"
+                + target.port());
       }
 
       if (producerMode) {
