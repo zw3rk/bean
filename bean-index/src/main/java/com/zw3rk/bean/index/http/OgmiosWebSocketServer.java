@@ -43,6 +43,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 
 /**
  * An Ogmios-compatible WebSocket bridge (ADR-0011) — Ogmios' native transport. The JDK has no
@@ -95,6 +96,16 @@ public final class OgmiosWebSocketServer implements AutoCloseable {
       BlockStore blockStore,
       LeiosIndex leiosIndex,
       boolean projectionApisReady) {
+    this(index, projection, submitter, blockStore, leiosIndex, () -> projectionApisReady);
+  }
+
+  public OgmiosWebSocketServer(
+      QueryIndex index,
+      LedgerProjection projection,
+      TxSubmitter submitter,
+      BlockStore blockStore,
+      LeiosIndex leiosIndex,
+      BooleanSupplier projectionApisReady) {
     this.rpc = new OgmiosRpc(index, projection, submitter, leiosIndex, projectionApisReady);
     this.blockStore = blockStore;
   }

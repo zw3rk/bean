@@ -199,6 +199,9 @@ Projection persistence (the reopen `projections=empty/degraded` gap):
       [`../reports/2026-07-02-bean-index-rocksdb-projection-repair.md`](../reports/2026-07-02-bean-index-rocksdb-projection-repair.md).
 - [x] Add explicit projection-route readiness ("warmed") behavior before serving
       tier-2 projection-backed APIs after replay.
+- [ ] Add full projection replay/rebuild recovery when a restored projection checkpoint is above
+      the post-rollback RocksDB index tip; current behavior fails safe by marking projection APIs
+      not ready.
 - [ ] Root-cause the `librocksdbjni` SIGSEGV (`FailIfCfHasTs`, ForkJoinPool
       workers) seen under concurrent access in the preview RocksDB run (Phase 0 of
       that plan; may outrank projection work for the readiness gate).

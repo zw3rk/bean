@@ -21,6 +21,7 @@ import com.zw3rk.bean.index.QueryIndex;
 import com.zw3rk.bean.index.leios.LeiosIndex;
 import com.zw3rk.bean.index.node.TxSubmitter;
 import java.nio.charset.StandardCharsets;
+import java.util.function.BooleanSupplier;
 
 /**
  * An Ogmios-compatible JSON-RPC 2.0 bridge (ADR-0011) over HTTP POST — Ogmios accepts the same
@@ -65,6 +66,15 @@ public final class OgmiosServer implements AutoCloseable {
       TxSubmitter submitter,
       LeiosIndex leiosIndex,
       boolean projectionApisReady) {
+    this(index, projection, submitter, leiosIndex, () -> projectionApisReady);
+  }
+
+  public OgmiosServer(
+      QueryIndex index,
+      LedgerProjection projection,
+      TxSubmitter submitter,
+      LeiosIndex leiosIndex,
+      BooleanSupplier projectionApisReady) {
     this.rpc = new OgmiosRpc(index, projection, submitter, leiosIndex, projectionApisReady);
   }
 

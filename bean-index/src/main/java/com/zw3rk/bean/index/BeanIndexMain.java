@@ -218,7 +218,7 @@ public final class BeanIndexMain {
               projections.governanceTracker(),
               projections.withdrawalTracker(),
               leios.index(),
-              projections.projectionApisReady());
+              projections::projectionApisReady);
       System.out.printf(
           Locale.ROOT,
           "[bean-index] API serving ready in %.1fms; startup total %.1fms%n",
@@ -389,9 +389,10 @@ public final class BeanIndexMain {
       // the persisted index tip when it was seeded ahead-of-index. NONE for the non-persistent /
       // checkpoint-restored / unseeded cases. Consumed once, before the main backfill, in main().
       AccountingCatchupPlan accountingCatchup,
-      // Whether the projection-backed APIs (DEX, ledger, historical handle) are ready to serve, or
-      // must fail closed with 503 (a non-empty RocksDB backend opened without a projection seed).
-      boolean projectionApisReady) {
+      // Mutable readiness flag for the projection-backed APIs (DEX, ledger, historical handle):
+      // starts per the backend seed and can be flipped closed at runtime on projection rollback
+      // drift, so the servers (holding a BooleanSupplier view of it) fail closed with 503.
+      AtomicBoolean projectionApisReadyFlag) {
     ProjectionBundleStore.Bundle snapshotBundle() {
       return new ProjectionBundleStore.Bundle(
           handleIndex.snapshot(),
@@ -402,6 +403,14 @@ public final class BeanIndexMain {
 
     void enableAnchorArchive() {
       anchorArchive.enable();
+    }
+
+    public boolean projectionApisReady() {
+      return projectionApisReadyFlag.get();
+    }
+
+    void markProjectionApisNotReady() {
+      projectionApisReadyFlag.set(false);
     }
   }
 
@@ -646,7 +655,7 @@ public final class BeanIndexMain {
         governanceTracker,
         withdrawalTracker,
         accounting.catchup(),
-        projectionApisReady(opts, projectionSeed, index));
+        new AtomicBoolean(projectionApisReady(opts, projectionSeed, index)));
   }
 
   /**
@@ -1488,6 +1497,7 @@ public final class BeanIndexMain {
         index.tip().ifPresent(tip -> lastCheckpointSlot.set(tip.slot()));
         lastCheckpointNanos.set(System.nanoTime());
       } catch (Exception e) {
+        projections.markProjectionApisNotReady();
         System.err.println(
             "[bean-index] WARNING: failed to checkpoint RocksDB projections: " + e.getMessage());
       }
@@ -2037,7 +2047,7 @@ public final class BeanIndexMain {
           governanceTracker,
           withdrawalTracker,
           leiosIndex,
-          true);
+          () -> true);
     }
 
     /**
@@ -2060,7 +2070,7 @@ public final class BeanIndexMain {
         GovernanceStateTracker governanceTracker,
         WithdrawalTracker withdrawalTracker,
         LeiosIndex leiosIndex,
-        boolean projectionApisReady)
+        java.util.function.BooleanSupplier projectionApisReady)
         throws IOException {
       KupoHttpServer kupo = new KupoHttpServer(index);
       OgmiosServer ogmios =

@@ -198,6 +198,84 @@ final class BeanIndexProjectionAssemblyTest {
   }
 
   @Test
+  void rocksDbProjectionCheckpointPersistsLiveRollbackTarget(@TempDir Path dir) throws Exception {
+    Map<String, String> opts =
+        Map.of(
+            "--backend",
+            "rocksdb",
+            "--rocksdb-dir",
+            dir.toString(),
+            "--rocksdb-projection-checkpoint-slots",
+            "100000",
+            "--rocksdb-projection-checkpoint-sec",
+            "0");
+    IngestBlock base = new IngestBlock(Fixtures.point(100, 0xA1), 1, List.of());
+    IngestBlock tip = new IngestBlock(Fixtures.point(200, 0xB2), 2, List.of());
+
+    try (IndexBackend backend = new RocksDbBackendFactory().open(opts)) {
+      ChainEventBus bus = new ChainEventBus();
+      BeanIndexMain.RuntimeProjections projections =
+          BeanIndexMain.assembleRuntimeProjections(
+              opts, bus, backend.liveIndex(), "preview", ProjectionSeed.EMPTY);
+      try (AutoCloseable ignored =
+          BeanIndexMain.subscribeRuntimeProjectionCheckpoints(
+              opts, bus, backend.liveIndex(), "preview", projections)) {
+        IndexIngestor ingestor = new IndexIngestor(backend.liveIndex(), bus);
+        ingestor.ingest(new ChainEvent.RollForward(base));
+        ingestor.ingest(new ChainEvent.RollForward(tip));
+        ingestor.ingest(new ChainEvent.RollBackward(base.point()));
+
+        assertTips(base.point(), projections);
+        assertTrue(projections.projectionApisReady());
+      }
+    }
+
+    try (IndexBackend reopened = new RocksDbBackendFactory().open(opts)) {
+      assertTrue(reopened.projections().complete());
+      assertEquals(base.point(), reopened.projections().bundle().orElseThrow().tip());
+    }
+  }
+
+  @Test
+  void restoredProjectionCheckpointRollbackMismatchMarksProjectionApisNotReady(@TempDir Path dir)
+      throws Exception {
+    Path rocks = dir.resolve("rocks");
+    Map<String, String> opts =
+        Map.of(
+            "--backend",
+            "rocksdb",
+            "--rocksdb-dir",
+            rocks.toString(),
+            "--rocksdb-projection-checkpoint-slots",
+            "100000",
+            "--rocksdb-projection-checkpoint-sec",
+            "0");
+    IngestBlock base = new IngestBlock(Fixtures.point(100, 0xA1), 1, List.of());
+    IngestBlock tip = new IngestBlock(Fixtures.point(200, 0xB2), 2, List.of());
+    try (RocksDbIndex index = RocksDbIndex.open(rocks)) {
+      index.apply(base);
+      index.apply(tip);
+    }
+    RocksDbBackendFactory.writeProjectionBundle(
+        rocks, "preview", null, tip.point(), emptyBundleAt(tip.point()));
+
+    try (IndexBackend backend = new RocksDbBackendFactory().open(opts)) {
+      ChainEventBus bus = new ChainEventBus();
+      BeanIndexMain.RuntimeProjections projections =
+          BeanIndexMain.assembleRuntimeProjections(
+              opts, bus, backend.liveIndex(), "preview", backend.projections());
+      assertTrue(projections.projectionApisReady());
+      try (AutoCloseable ignored =
+          BeanIndexMain.subscribeRuntimeProjectionCheckpoints(
+              opts, bus, backend.liveIndex(), "preview", projections)) {
+        new IndexIngestor(backend.liveIndex(), bus).ingest(new ChainEvent.RollBackward(base.point()));
+
+        assertFalse(projections.projectionApisReady());
+      }
+    }
+  }
+
+  @Test
   void initialAnchorReconcileDoesNotBlockRuntimeAssembly() throws Exception {
     CountDownLatch fetchEntered = new CountDownLatch(1);
     CountDownLatch releaseFetch = new CountDownLatch(1);

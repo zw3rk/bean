@@ -186,7 +186,7 @@ becomes a measured problem.
       with a manifest (name/version/tip/sha256), written atomically (tmp + rename).
 
 **Phase 3 — rollback / deep-recovery:**
-- [ ] Confirm in-window rollback works via the trackers' existing undo logs.
+- [x] Confirm in-window rollback works via the trackers' existing undo logs.
 - [ ] Confirm rollback below the last checkpoint is covered by the same
       projection replay path.
 
@@ -194,15 +194,16 @@ becomes a measured problem.
 
 ## 5. Rollback & recovery semantics
 
-- The bundle is **only ever written at a settled (immutable) tip**, so it is never
-  itself rolled back — identical invariant to LSM (`rollbackBelowSettledTip` for
-  *projections* is effectively false even though the RocksDB *index* journal can
-  go deeper).
-- In-window rollbacks are serviced by each tracker's bounded in-memory undo log
-  (already implemented; e.g. `LedgerProjection.java:100,330-342`).
-- A rollback below the volatile window (or a cold open) is serviced by **re-fold
-  from the last checkpoint** — the same code path, so there is one recovery
-  mechanism, not two.
+- In-window rollbacks before a restart are serviced by each tracker's bounded in-memory undo log
+  (already implemented; e.g. `LedgerProjection.java:100,330-342`) and are covered by
+  `BeanIndexProjectionAssemblyTest.rocksDbProjectionCheckpointPersistsLiveRollbackTarget`.
+- A restored checkpoint has no live undo log. If the canonical RocksDB index rolls back below that
+  restored projection tip, checkpoint persistence now detects the projection/index tip mismatch and
+  marks projection-backed APIs not ready instead of serving stale DEX, ledger/governance, or
+  historical handle answers.
+- Full automatic recovery for rollback below the restored checkpoint remains open: it needs an
+  explicit projection replay/rebuild path to the post-rollback `index.tip()`, backed by a reliable
+  retained block source.
 - Projection-backed routes are gated by an explicit readiness flag: degraded RocksDB/LSM opens
   continue serving Tier-1 canonical queries, while DEX, ledger/governance, and historical handle
   routes report warming/unavailable until a complete projection bundle is present.
@@ -217,8 +218,8 @@ becomes a measured problem.
       ledger pool params + governance).
 - [x] **Re-fold correctness:** checkpoint at S, advance to T, reopen, and verify
       bundle repair/recover completes to index tip from stale manifest state.
-- [ ] **Rollback parity:** add explicit in-window and checkpoint-crossing rollback tests
-      against a projection oracle.
+- [ ] **Rollback parity:** in-window rollback checkpointing is covered; still add
+      checkpoint-crossing replay/rebuild tests against a projection oracle.
 - [ ] **Crash safety:** kill mid-checkpoint; assert the previous valid bundle is
       used and the node still converges.
 - [x] **Negative:** corrupt / tip-mismatched / version-incompatible bundle fails

@@ -36,6 +36,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.BooleanSupplier;
 
 /**
  * The Ogmios JSON-RPC 2.0 request/response dispatch (ADR-0011), shared by the HTTP bridge ({@link
@@ -55,7 +56,7 @@ final class OgmiosRpc {
   private final LedgerProjection projection; // nullable: governance/pool queries need Tier-2
   private final TxSubmitter submitter; // nullable: submitTransaction proxies to a node when set
   private final LeiosApi leiosApi; // nullable: Leios is an optional projection
-  private final boolean projectionApisReady;
+  private final BooleanSupplier projectionApisReady;
 
   OgmiosRpc(QueryIndex index, LedgerProjection projection, TxSubmitter submitter) {
     this(index, projection, submitter, null);
@@ -72,11 +73,20 @@ final class OgmiosRpc {
       TxSubmitter submitter,
       LeiosIndex leiosIndex,
       boolean projectionApisReady) {
+    this(index, projection, submitter, leiosIndex, () -> projectionApisReady);
+  }
+
+  OgmiosRpc(
+      QueryIndex index,
+      LedgerProjection projection,
+      TxSubmitter submitter,
+      LeiosIndex leiosIndex,
+      BooleanSupplier projectionApisReady) {
     this.index = Objects.requireNonNull(index, "index");
     this.projection = projection;
     this.submitter = submitter;
     this.leiosApi = leiosIndex == null ? null : new LeiosApi(leiosIndex);
-    this.projectionApisReady = projectionApisReady;
+    this.projectionApisReady = Objects.requireNonNull(projectionApisReady, "projectionApisReady");
   }
 
   QueryIndex index() {
@@ -336,7 +346,7 @@ final class OgmiosRpc {
   }
 
   private void requireProjectionApisReady(String surface) {
-    if (!projectionApisReady) {
+    if (!projectionApisReady.getAsBoolean()) {
       throw new JsonRpcError(
           -32000, surface + " is warming; projection bundle is missing or still being repaired");
     }

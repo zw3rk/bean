@@ -29,6 +29,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.HexFormat;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 /**
@@ -53,7 +54,7 @@ public final class RichHttpServer implements AutoCloseable {
   private final DexApi dexApi;
   private final LedgerEntityApi ledgerApi; // nullable: Tier-2 pool/gov routes (LedgerProjection)
   private final LeiosApi leiosApi; // nullable: optional Leios object store
-  private final boolean projectionApisReady;
+  private final BooleanSupplier projectionApisReady;
   private QueryHttpTransport transport;
 
   public RichHttpServer(QueryIndex index) {
@@ -112,13 +113,33 @@ public final class RichHttpServer implements AutoCloseable {
       java.util.function.LongUnaryOperator epochToFirstSlot,
       LeiosIndex leiosIndex,
       boolean projectionApisReady) {
+    this(
+        index,
+        handleIndex,
+        dexApi,
+        ledger,
+        networkId,
+        epochToFirstSlot,
+        leiosIndex,
+        () -> projectionApisReady);
+  }
+
+  public RichHttpServer(
+      QueryIndex index,
+      HandleIndex handleIndex,
+      DexApi dexApi,
+      LedgerProjection ledger,
+      int networkId,
+      java.util.function.LongUnaryOperator epochToFirstSlot,
+      LeiosIndex leiosIndex,
+      BooleanSupplier projectionApisReady) {
     this.index = Objects.requireNonNull(index, "index");
     this.api = new EntityApi(index, handleIndex, null, networkId, epochToFirstSlot);
     this.minswapV2PoolPairApi = new MinswapV2PoolPairApi(index);
     this.dexApi = dexApi;
     this.ledgerApi = ledger == null ? null : new LedgerEntityApi(ledger);
     this.leiosApi = leiosIndex == null ? null : new LeiosApi(leiosIndex);
-    this.projectionApisReady = projectionApisReady;
+    this.projectionApisReady = Objects.requireNonNull(projectionApisReady, "projectionApisReady");
   }
 
   /** Start on {@code port} (0 = ephemeral) on the default (Helidon) transport; returns the port. */
@@ -395,7 +416,7 @@ public final class RichHttpServer implements AutoCloseable {
   }
 
   private void requireProjectionApisReady(String surface) {
-    if (!projectionApisReady) {
+    if (!projectionApisReady.getAsBoolean()) {
       throw new ProjectionNotReady(
           surface + " is warming; projection bundle is missing or still being repaired");
     }
