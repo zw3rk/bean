@@ -258,6 +258,40 @@ Opt-in dev/verification target (network + a running server), NOT a CI gate. All 
 through to `scripts/scan-diff.sh` (see its header for the full list). Exit: 0 ok · 1 mismatch/route
 error · 2 usage/missing tool.
 
+## cardanoscan-compat broad-sample sweep (`make scan-sweep`)
+
+```bash
+# The PROBABILISTIC counterpart to scan-diff: where scan-diff hand-picks ~4 entities, scan-sweep
+# SAMPLES a large, diverse set of live entities across eras + feature combos and diffs each vs the
+# oracle on the NON-stubbed fields — the `make onchain-diff SAMPLE=N` of the cardanoscan surface.
+# It walks N block heights (random below the tip, or every-Kth with SWEEP_STRIDE), harvests each
+# block's transactions + slot-leader pool, and from each tx its assets (mint + output tokens) and
+# reward accounts, then diffs blocks/transactions/pools/assets/reward-accounts. Same stub-mask reuse
+# (/api/v1/_meta/stubs) and SCAN_ORACLE_KEY/BASE contract as scan-diff. Needs `make index-serve`.
+
+# Self-check only (no apiKey): validates bean's OWN shape over the whole sample — every sampled
+# entity serves a JSON object carrying its identity field. Reports a per-kind + total pass-rate.
+nix develop -c make scan-sweep                                  # 20 random heights, bean at :1444
+nix develop -c make scan-sweep SWEEP_BLOCKS=50 SWEEP_SEED=42    # reproducible via the seed
+nix develop -c make scan-sweep SWEEP_BLOCKS=50 SWEEP_STRIDE=1000  # every-1000th height from the tip
+
+# + the LIVE cardanoscan oracle: diffs identically-named, non-stubbed, scalar top-level fields (and
+# flags any non-stubbed oracle field bean lacks). Prints `sampled=N matched=M pass-rate=X%` + up to
+# SWEEP_MAX_DIVERGENCES rows `<kind> <selector> · <field>: bean=… oracle=…`, and writes each diverging
+# entity as a candidate golden fixture under bean-index/src/test/resources/scan-golden/oracle/
+# (scan-capture.sh format, provenance "oracle-divergence" — a ready bug artifact / future vector).
+SCAN_ORACLE_KEY=<apiKey> SCAN_ORACLE_BASE=https://api.cardanoscan.io \
+  nix develop -c make scan-sweep SWEEP_BLOCKS=100
+
+# Sampling knobs (all env, all optional): SWEEP_BLOCKS (20) · SWEEP_STRIDE (unset⇒random) ·
+# SWEEP_SEED (epoch secs) · SWEEP_TX_PER_BLOCK (3) · SWEEP_POOLS (5) · SWEEP_ASSETS (10) ·
+# SWEEP_ACCOUNTS (10) · SWEEP_MIN_HEIGHT (1) · SWEEP_MAX_DIVERGENCES (20) · SWEEP_EMIT_GOLDEN
+# (1 in oracle mode) · OUT_DIR (scan-golden/oracle). Exit: 0 all agreed · 1 divergence/shape failure ·
+# 2 usage/missing tool/bean unreachable.
+```
+
+Opt-in soak (network + a running bean + an apiKey), NOT a CI gate — mirror `make onchain-diff`.
+
 ## bean-sentry — lightweight network-capture agent
 
 ```bash
