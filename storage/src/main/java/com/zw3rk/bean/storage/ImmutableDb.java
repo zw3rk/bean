@@ -99,6 +99,11 @@ public final class ImmutableDb implements AutoCloseable {
   private volatile Entry tip; // last appended block, null when empty
   private volatile long firstNumber; // block number of the first retained block (chain start)
 
+  // Count of fsyncs (channel.force) this store has issued — observability + the test seam that pins
+  // the deferred-fsync path: settlement appends fsync=false, so fsyncs come only from sync()/close.
+  private final java.util.concurrent.atomic.AtomicLong fsyncs =
+      new java.util.concurrent.atomic.AtomicLong();
+
   /** Open with no seal policy — the whole chain stays in one segment (behaviour-preserving). */
   public ImmutableDb(Path dir) {
     this(dir, SealPolicy.unlimited());
@@ -157,11 +162,24 @@ public final class ImmutableDb implements AutoCloseable {
       active.scan();
     }
     indexLocated(active.id(), active.append(blockNo, slotNo, hash, header, body, fsync));
+    if (fsync) {
+      fsyncs.incrementAndGet();
+    }
   }
 
   /** Force buffered appends to disk — call after a batch of {@code append(..., false)}. */
   public synchronized void sync() {
     active.sync();
+    fsyncs.incrementAndGet();
+  }
+
+  /**
+   * Count of fsyncs ({@code channel.force}) this store has issued — an observability counter and
+   * the test seam pinning the deferred-fsync path (settlement appends fsync=false; fsyncs come from
+   * {@link #sync()} / close only).
+   */
+  public long fsyncCount() {
+    return fsyncs.get();
   }
 
   /** Look a block up by its header hash, reading its bytes back from disk. */
@@ -224,6 +242,16 @@ public final class ImmutableDb implements AutoCloseable {
   /** Number of blocks stored. */
   public long size() {
     return blockCount;
+  }
+
+  /**
+   * A consistent {@code [blockCount, tipNumber]} snapshot taken under the monitor, so no in-flight
+   * {@link #append} can split the pair (count advanced but tip not, or vice versa). {@code
+   * tipNumber} is {@link Long#MIN_VALUE} when empty. {@link ChainDb#size()} needs the frontier and
+   * the count from the SAME immutable state to dedup a mid-settle overlap block exactly.
+   */
+  public synchronized long[] countAndTip() {
+    return new long[] {blockCount, tip == null ? Long.MIN_VALUE : tip.blockNo()};
   }
 
   /** The slot of the first (oldest retained) block, or empty when the store is empty. */

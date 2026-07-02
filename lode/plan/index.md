@@ -45,6 +45,7 @@ title: "plan/ index"
 - [From-genesis ledger accounting for bean-index + a settled checkpoint — scoping](from-genesis-accounting-and-checkpoint.md)
 - [From-genesis phase-2 validation soak — increment plan](from-genesis-phase2-soak.md)
 - [From-genesis sync — deferred optimizations & future work](from-genesis-sync-future-work.md)
+- [PRD: Evaluate GraalVM Native Image vs HotSpot for 256 MiB Firecracker Java Workloads](graalvm-native-image-prd.md)
 - [Hardening implementation plan — for the engineers building it](hardening-implementation-plan.md)
 - [Configurable history truncation — implementation record](history-truncation.md)
 - [Honest enforcing node — the umbrella plan](honest-enforcing-node.md)

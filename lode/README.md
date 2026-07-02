@@ -126,6 +126,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/from-genesis-accounting-and-checkpoint.md](plan/from-genesis-accounting-and-checkpoint.md) — From-genesis ledger accounting for bean-index + a settled checkpoint — scoping
 - [plan/from-genesis-phase2-soak.md](plan/from-genesis-phase2-soak.md) — From-genesis phase-2 validation soak — increment plan
 - [plan/from-genesis-sync-future-work.md](plan/from-genesis-sync-future-work.md) — From-genesis sync — deferred optimizations & future work
+- [plan/graalvm-native-image-prd.md](plan/graalvm-native-image-prd.md) — PRD: Evaluate GraalVM Native Image vs HotSpot for 256 MiB Firecracker Java Workloads
 - [plan/hardening-implementation-plan.md](plan/hardening-implementation-plan.md) — Hardening implementation plan — for the engineers building it
 - [plan/history-truncation.md](plan/history-truncation.md) — Configurable history truncation — implementation record
 - [plan/honest-enforcing-node.md](plan/honest-enforcing-node.md) — Honest enforcing node — the umbrella plan
@@ -154,6 +155,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/phase-2-enforcement.md](plan/phase-2-enforcement.md) — M5 phase-2 Plutus enforcement — staged plan
 - [plan/relay-backhaul-and-sentry-health-followups.md](plan/relay-backhaul-and-sentry-health-followups.md) — Relay backhaul stability and sentry health follow-ups
 - [plan/relay-follow-dedup.md](plan/relay-follow-dedup.md) — Relay/sentry/node follow-path dedup — tech-debt backlog (#58)
+- [plan/relay-metrics-tracking.md](plan/relay-metrics-tracking.md) — Relay metrics tracking — plan
 - [plan/relay-sentry-leios-extension.md](plan/relay-sentry-leios-extension.md) — Relay + sentry cleanup and leios extension
 - [plan/rocksdb-operational-performance.md](plan/rocksdb-operational-performance.md) — RocksDB operational performance work plan
 - [plan/sentry-observatory-ui-polish.md](plan/sentry-observatory-ui-polish.md) — bean-sentry observatory UI polish

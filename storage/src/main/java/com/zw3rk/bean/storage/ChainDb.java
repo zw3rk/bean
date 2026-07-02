@@ -99,6 +99,9 @@ public final class ChainDb implements AutoCloseable {
    */
   static final int MAX_SETTLE_BACKLOG = 4096;
 
+  /** Cadence of the coalescing durability syncer (ADR-0034): one immutable.sync() per interval. */
+  static final long SYNC_INTERVAL_MS = 1000;
+
   private final ImmutableDb immutable;
   private final int k;
   private final Deque<StoredBlock> recent = new ArrayDeque<>();
@@ -111,6 +114,14 @@ public final class ChainDb implements AutoCloseable {
 
   // The single daemon thread that drains the beyond-k backlog into the ImmutableDb off the monitor.
   private final Thread settler;
+
+  // Coalescing durability syncer (ADR-0034): the settler appends fsync=false and flags pendingSync;
+  // this daemon issues one immutable.sync() per SYNC_INTERVAL_MS when a settlement is owed, so a
+  // burst of settle-appends shares a single force — off the settler/forge threads. Volatile: read
+  // and written across the settler, syncer and close() threads.
+  private volatile boolean pendingSync;
+  private volatile boolean syncerStop;
+  private final Thread syncer;
 
   // Tip-change event source. A monotone counter, bumped under the instance monitor on every forward
   // append, lets a reader BLOCK until the chain grows instead of polling: ChainSync serves a forged
@@ -137,10 +148,18 @@ public final class ChainDb implements AutoCloseable {
   ChainDb(ImmutableDb immutable, int k, SettleAppender settleAppender) {
     this.immutable = immutable;
     this.k = k;
-    this.settleAppender = settleAppender != null ? settleAppender : immutable::append;
+    // Production: append the settling (k-deep, already-on-network) block WITHOUT fsync; the
+    // coalescing syncer issues the durability force off this thread (ADR-0034). A test may inject a
+    // latched appender to widen the settle window.
+    this.settleAppender =
+        settleAppender != null
+            ? settleAppender
+            : (bn, sn, h, hd, b) -> immutable.append(bn, sn, h, hd, b, false);
     this.settler =
         Thread.ofPlatform().name("chaindb-settler").daemon(true).unstarted(this::settleLoop);
     this.settler.start();
+    this.syncer = Thread.ofPlatform().name("chaindb-syncer").daemon(true).unstarted(this::syncLoop);
+    this.syncer.start();
   }
 
   /** The settled-chain store (exposed for inspection / promotion checks). */
@@ -295,9 +314,11 @@ public final class ChainDb implements AutoCloseable {
       }
       oldest = recent.peekFirst();
     }
-    // OFF the monitor: the disk write. addBlock, reads and rollbacks proceed unblocked meanwhile.
+    // OFF the monitor: the disk write (fsync=false in production). addBlock, reads and rollbacks
+    // proceed unblocked meanwhile.
     settleAppender.append(
         oldest.blockNo(), oldest.slotNo(), oldest.hash(), oldest.header(), oldest.body());
+    pendingSync = true; // a durability fsync is now owed; the syncer coalesces it off this thread
     synchronized (this) {
       StoredBlock front = recent.peekFirst();
       if (front != null && java.util.Arrays.equals(front.hash(), oldest.hash())) {
@@ -329,6 +350,45 @@ public final class ChainDb implements AutoCloseable {
       } catch (InterruptedException interrupted) {
         Thread.currentThread().interrupt();
         return;
+      }
+    }
+  }
+
+  /**
+   * Issue the owed settlement fsync now, coalescing whatever the settler has appended since the
+   * last sync into a single force. Off the forge path; the background {@link #syncLoop} calls this
+   * on a cadence, and it is exposed for tests / graceful checkpoints that need a deterministic
+   * flush. A no-op when nothing is owed.
+   */
+  public void sync() {
+    if (pendingSync) {
+      pendingSync = false;
+      immutable.sync();
+    }
+  }
+
+  /**
+   * The coalescing durability daemon (ADR-0034): every {@link #SYNC_INTERVAL_MS} it issues one
+   * {@code immutable.sync()} when a settlement is owed — so a burst of settle-appends shares a
+   * single force, off the settler/forge threads. Best-effort: a failed force re-flags {@code
+   * pendingSync} to retry next cycle, and {@link #close()}'s {@code immutable.close()} force is the
+   * durability backstop.
+   */
+  private void syncLoop() {
+    while (!syncerStop) {
+      try {
+        Thread.sleep(SYNC_INTERVAL_MS);
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        break;
+      }
+      if (pendingSync) {
+        pendingSync = false;
+        try {
+          immutable.sync();
+        } catch (RuntimeException forceFailed) {
+          pendingSync = true; // retry next cycle; close() force is the backstop
+        }
       }
     }
   }
@@ -616,12 +676,21 @@ public final class ChainDb implements AutoCloseable {
   /**
    * Total blocks across both stores. Counts only volatile blocks strictly above the durable tip, so
    * a block transiently present in BOTH stores mid-settle (APPEND-THEN-REMOVE) is counted once —
-   * making the total exact at every point in a settle, not just at quiescence.
+   * exact at every point in a settle, not just at quiescence.
+   *
+   * <p>Exactness under a concurrent settle needs the settled count and the frontier to describe the
+   * <em>same</em> immutable state, and the {@code recent} scan the same instant: else the settler
+   * (append-then-remove, off this monitor) can, between separate samples, land a block in the count
+   * while it is still in {@code recent} above a stale frontier — a +1. So we hold {@code this}
+   * (freezing {@code recent} and the settler's removal) and take a consistent {@code [count,
+   * frontier]} snapshot via {@link ImmutableDb#countAndTip()} — a block the settler has appended is
+   * then either at/below the frontier (deduped) or still purely volatile, never both.
    */
   public long size() {
-    long durableTip = immutable.tipNumber().orElse(Long.MIN_VALUE);
-    long volatileAboveTip;
     synchronized (this) {
+      long[] snap = immutable.countAndTip(); // consistent (count, frontier) — same immutable state
+      long immSize = snap[0];
+      long durableTip = snap[1];
       long overlap = 0;
       for (StoredBlock sb :
           recent) { // ascending blockNo (chain order); the overlap is at the front
@@ -631,9 +700,8 @@ public final class ChainDb implements AutoCloseable {
           break;
         }
       }
-      volatileAboveTip = recent.size() - overlap;
+      return immSize + (recent.size() - overlap);
     }
-    return immutable.size() + volatileAboveTip;
   }
 
   /** The slot of the oldest retained block across both stores, or empty when empty (ADR-0020). */
@@ -687,6 +755,15 @@ public final class ChainDb implements AutoCloseable {
     }
     try {
       settler.join();
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+    }
+    // Stop the coalescing syncer before closing the store — it must not force a closing channel.
+    // immutable.close() force-syncs, persisting any settle-appends not yet synced (the backstop).
+    syncerStop = true;
+    syncer.interrupt();
+    try {
+      syncer.join(2000);
     } catch (InterruptedException interrupted) {
       Thread.currentThread().interrupt();
     }
