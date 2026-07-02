@@ -135,4 +135,57 @@ final class LeiosProducerNotifierTest {
     EndorserBlock eb = notifier.onForgeTick(7L).orElseThrow();
     assertEquals(1, eb.referenceCount(), "only the first tx fits the budget");
   }
+
+  // ---- MW5: drain bean's own EB-forged txs from the mempool (#137) ------------------------------
+
+  @Test
+  void drainsPackedTxsFromTheMempoolAfterForge() {
+    // Mirror the RB forge-remove (ProducerWiring.onForged): a tx bean forges into an EB must be
+    // dropped from the mempool so it is not re-forged into the next EB or re-diffused forever.
+    byte[] in0 = filled(32, 0x0A);
+    byte[] in1 = filled(32, 0x0B);
+    Mempool mempool = mempoolWith(in0, in1);
+    LeiosProducerStore store = new LeiosProducerStore();
+    LeiosProducerNotifier notifier = new LeiosProducerNotifier(mempool, store, 1 << 20);
+    byte[] id0 = mempool.snapshot().get(0).transaction().txId();
+    byte[] id1 = mempool.snapshot().get(1).transaction().txId();
+    assertEquals(2, mempool.size());
+
+    EndorserBlock eb = notifier.onForgeTick(100L).orElseThrow();
+    assertEquals(2, eb.referenceCount(), "both txs packed into the EB");
+    assertEquals(0, mempool.size(), "both EB-packed txs are drained from the mempool");
+    assertTrue(!mempool.hasTx(id0) && !mempool.hasTx(id1), "neither packed tx remains");
+    // The drain must not affect what was published — the EB body is still served.
+    assertTrue(store.block(eb.id()).isPresent(), "the forged EB is still served after the drain");
+  }
+
+  @Test
+  void leavesUnpackedTxsInTheMempool() {
+    // Negative: only the txs the EB actually packed are drained; a tx left out by the byte budget
+    // stays available to forge/diffuse later.
+    byte[] in0 = filled(32, 0x0A);
+    byte[] in1 = filled(32, 0x0B);
+    Mempool mempool = mempoolWith(in0, in1);
+    LeiosProducerStore store = new LeiosProducerStore();
+    int oneTx = mempool.snapshot().get(0).size();
+    byte[] firstId = mempool.snapshot().get(0).transaction().txId();
+    byte[] secondId = mempool.snapshot().get(1).transaction().txId();
+    LeiosProducerNotifier notifier = new LeiosProducerNotifier(mempool, store, oneTx);
+
+    EndorserBlock eb = notifier.onForgeTick(7L).orElseThrow();
+    assertEquals(1, eb.referenceCount(), "only the first tx fits the budget");
+    assertEquals(1, mempool.size(), "only the packed tx is drained");
+    assertTrue(!mempool.hasTx(firstId), "the packed (first) tx is drained");
+    assertTrue(mempool.hasTx(secondId), "the unpacked (second) tx stays in the mempool");
+  }
+
+  @Test
+  void emptyMempoolForgeDoesNotTouchTheMempool() {
+    // The early-return path (no forgeable txs) calls no remove — a pure no-op on the mempool.
+    Mempool mempool = new Mempool(new HashMap<>(), null, -1, 1 << 20);
+    LeiosProducerStore store = new LeiosProducerStore();
+    LeiosProducerNotifier notifier = new LeiosProducerNotifier(mempool, store, 1 << 20);
+    assertTrue(notifier.onForgeTick(1L).isEmpty(), "no txs ⇒ no EB");
+    assertEquals(0, mempool.size(), "an empty-mempool forge tick leaves the mempool untouched");
+  }
 }
