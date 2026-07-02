@@ -337,14 +337,14 @@ final class RelayMainTest {
   @Test
   void netUnknownNetworkWithoutMagicIsRejected() {
     // Without magic=, a non-built-in name falls through to NetworkTarget.resolve, which throws
-    // — so a custom network is only usable when its magic is given explicitly.
+    // — so a custom network is only usable when its magic is given explicitly. ("leios" used to be
+    // the example here, but it is now a built-in named net (magic 164); "devnet" is genuinely
+    // unknown, matching NetworkTargetTest's unknown-net example.)
     IllegalArgumentException ex =
         assertThrows(
             IllegalArgumentException.class,
-            () ->
-                RelayMain.parseNetSpec(
-                    "leios:listen=3003,upstream=leios-node.play.dev.cardano.org:3001"));
-    assertTrue(ex.getMessage().contains("leios"), ex.getMessage());
+            () -> RelayMain.parseNetSpec("devnet:listen=3003,upstream=devnet-relay.example:3001"));
+    assertTrue(ex.getMessage().contains("devnet"), ex.getMessage());
   }
 
   // ---- PeerSharing self-advertisement: --advertise / advertise=<host:port> -------------------
