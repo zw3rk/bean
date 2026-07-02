@@ -131,6 +131,30 @@ public final class ConwayTx {
   }
 
   /**
+   * The transaction body's declared {@code script_data_hash} (tx_body key 11) — the Blake2b-256
+   * "script integrity hash" binding the tx's redeemers, datums, and the language cost-models used,
+   * or {@code null} when the body declares none (no Plutus scripts run). A focused scan that reads
+   * only key 11 (skipping the rest), mirroring {@link #auxDataHash(byte[])}: the decoded {@link
+   * Transaction} does not model this field (M2 phase-1 validation does not need it — phase-2 is
+   * deferred), so the read surfaces (bean-index cardanoscan {@code /transaction}) re-parse it from
+   * the body CBOR on demand rather than widening every {@code Transaction} constructor.
+   */
+  public static byte[] scriptDataHash(byte[] body) {
+    CborReader r = new CborReader(MemorySegment.ofArray(body));
+    byte[][] hash = {null};
+    forEachMapEntry(
+        r,
+        key -> {
+          if (key == 11) {
+            hash[0] = bytes(r.readByteString());
+          } else {
+            r.skipValue();
+          }
+        });
+    return hash[0];
+  }
+
+  /**
    * Maximum bytes of a single {@code transaction_metadatum} text/byte-string leaf (.size 0..64).
    */
   private static final int MAX_METADATUM_BYTES = 64;
