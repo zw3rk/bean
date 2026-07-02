@@ -1640,24 +1640,25 @@ public final class FullNodeMain {
       final java.util.concurrent.atomic.AtomicReference<
               com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore>
           demoLeiosStoreRef = new java.util.concurrent.atomic.AtomicReference<>();
+      // The by-slot Endorser-Block tx-body source, resolved lazily (its backers are built below):
+      // CIP wire → the producer's fetch sink; demo wire → the dedicated EB fetch's relay store.
+      // Feeds BOTH (a) the UTxO fold (EbFoldingBlockSink, #129) and (b) the mempool EB-tx drain
+      // (MempoolPruneBlockSink, MW4/#131). Empty (a no-op) on --leios-wire none.
+      final java.util.function.LongFunction<java.util.Optional<java.util.List<byte[]>>>
+          ebTxsForSlot =
+              slot -> {
+                java.util.Optional<java.util.List<byte[]>> cip =
+                    java.util.Optional.ofNullable(leiosProducerRef.get())
+                        .flatMap(lp -> lp.ebTxsForSlot(slot));
+                if (cip.isPresent()) {
+                  return cip;
+                }
+                return java.util.Optional.ofNullable(demoLeiosStoreRef.get())
+                    .flatMap(s -> s.txsForSlot(slot));
+              };
       BlockSink foldedUtxoSink = utxoSink;
       if (cfg.leiosWire() != NodeConfig.LeiosWire.NONE) {
-        foldedUtxoSink =
-            new EbFoldingBlockSink(
-                utxoSink,
-                slot -> {
-                  // CIP wire: EB txs captured by the producer's fetch sink. Demo wire: fetched into
-                  // the relay store by the NodeFollower demo consumer (B3.4b). Both resolved lazily
-                  // (they are built below).
-                  java.util.Optional<java.util.List<byte[]>> cip =
-                      java.util.Optional.ofNullable(leiosProducerRef.get())
-                          .flatMap(lp -> lp.ebTxsForSlot(slot));
-                  if (cip.isPresent()) {
-                    return cip;
-                  }
-                  return java.util.Optional.ofNullable(demoLeiosStoreRef.get())
-                      .flatMap(s -> s.txsForSlot(slot));
-                });
+        foldedUtxoSink = new EbFoldingBlockSink(utxoSink, ebTxsForSlot);
       }
 
       // master: the composed governance/UTxO/ledger-state sink the follow loop feeds.
@@ -1670,7 +1671,8 @@ public final class FullNodeMain {
               govEnactor,
               ledgerStateTracker,
               mempool,
-              ratifyMonitor);
+              ratifyMonitor,
+              ebTxsForSlot);
       // #119: fan the followed blocks into the from-genesis nonce engine too, so its epoch nonce η
       // stays current with the chain (a passive observer — empty appliedPoint, so it never
       // constrains the follow's resume point; idempotent on re-delivery). Both follow topologies
@@ -1760,6 +1762,16 @@ public final class FullNodeMain {
                 + target.host()
                 + ":"
                 + target.port());
+        // EB3 (#131): also serve the demo Leios layer (mux 18/19) to INBOUND peers on the --listen
+        // path, so peers dialing us pull our forged EBs — announce (BlockOffer) + body/txs. The
+        // producer mirrors each forged EB into demoLeiosStore (mirrorForgedEbToDemo); the outbound
+        // follow only loopback-serves, so without this the network can't fetch our EBs. leiosStore
+        // is volatile (read live per connection), so attaching it after relay.start() is safe.
+        if (relay != null) {
+          relay.leiosRelay(demoLeiosStore);
+          System.out.println(
+              "🌿 --leios-wire demo: serving the EB layer to inbound peers on :" + listenPort);
+        }
       }
 
       if (producerMode) {

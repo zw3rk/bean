@@ -213,7 +213,8 @@ final class NodeBootstrap {
       GovernanceEnactor govEnactor,
       LedgerStateTracker ledgerState,
       Mempool mempool,
-      RatifyMonitor ratifyMonitor) {
+      RatifyMonitor ratifyMonitor,
+      java.util.function.LongFunction<java.util.Optional<java.util.List<byte[]>>> ebTxsForSlot) {
     if (utxo == null) {
       return null; // persist-only: no stateful sink
     }
@@ -226,7 +227,7 @@ final class NodeBootstrap {
     // Ordered right after the UTxO sink so its revalidate sees this block's spends — without it the
     // mempool accumulates already-on-chain txs and the forge produces invalid (orphaned) blocks.
     if (mempool != null) {
-      sinks.add(new MempoolPruneBlockSink(mempool));
+      sinks.add(new MempoolPruneBlockSink(mempool, ebTxsForSlot));
     }
     if (governance != null) {
       sinks.add(governance);

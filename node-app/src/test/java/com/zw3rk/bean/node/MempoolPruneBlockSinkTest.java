@@ -20,14 +20,18 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
+import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.List;
+import java.util.Optional;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
@@ -150,6 +154,69 @@ final class MempoolPruneBlockSinkTest {
         .applyBlock(new LedgerPoint(view.header().slot(), view.headerHash()), rawBlock);
     assertEquals(
         0, mempool.snapshot().size(), "the adopted Dijkstra block's transactions are pruned");
+  }
+
+  @Test
+  void adoptingABlockDrainsItsEbConfirmedTxs() throws IOException {
+    // rb-81117 is a Dijkstra RB with an EMPTY body — so a mempool tx that drains on adopting it was
+    // confirmed inside the RB's referenced Endorser Block (via the ebTxsForSlot feeder, MW4/#131),
+    // not the ranking block itself. This isolates the EB-drain path from the RB-drain path.
+    byte[] rawBlock = fixture("/leios/rb-81117-dijkstra.cbor");
+    BlockView view = BlockView.decode(rawBlock);
+    Assumptions.assumeTrue(
+        ConwayBlockBody.decode(view.bodySegments().subList(0, 4)).transactions().isEmpty(),
+        "rb-81117 must have an empty RB body to isolate the EB-drain path");
+
+    // T — a real Conway tx: admitted to the mempool as a full tx, but carried in the EB as its BODY.
+    // An EB references tx bodies (ConwayTx.txId = Blake2b(body)), the same key the mempool +
+    // UtxoBlockDiff.applyEndorserTx use — so the drain matches what the fold applies.
+    ConwayBlockBody ebSource =
+        ConwayBlockBody.decode(
+            BlockView.decode(fixture("/block/preview-conway-block-txs.cbor"))
+                .bodySegments()
+                .subList(0, 4));
+    ConwayBlockBody.BlockTransaction ebBt = ebSource.transactions().get(0);
+    byte[] ebTxBody = ebBt.bodyBytes();
+
+    Mempool mempool = Mempool.witnessesValid(10_000_000);
+    mempool.admit(standalone(ebBt));
+    assertEquals(1, mempool.snapshot().size(), "the EB-confirmed tx is in the mempool");
+
+    LedgerPoint point = new LedgerPoint(view.header().slot(), view.headerHash());
+
+    // Control — RB-only drain (no EB feeder): rb-81117's empty body drains nothing, so T remains.
+    // This is exactly the from-genesis EB-gap: the tx landed via an EB the follow never applied.
+    new MempoolPruneBlockSink(mempool).applyBlock(point, rawBlock);
+    assertEquals(1, mempool.snapshot().size(), "RB-only drain leaves the EB-confirmed tx (the gap)");
+
+    // MW4 — with the EB feeder returning T's body for the RB's slot: T drains.
+    new MempoolPruneBlockSink(mempool, s -> Optional.of(List.of(ebTxBody)))
+        .applyBlock(point, rawBlock);
+    assertEquals(0, mempool.snapshot().size(), "the EB-confirmed tx is drained via the feeder (MW4)");
+  }
+
+  @Test
+  void syntheticEbPayloadsAreSkippedNotErrored() throws IOException {
+    // The live prototype's EB payloads are synthetic sized blobs that do NOT decode as Conway txs
+    // (testnet-wire.md). Feeding them must be a harmless no-op — ConwayTx.txId throws, we skip — and
+    // must never drain a real mempool tx nor break the follow's prune.
+    byte[] rawBlock = fixture("/leios/rb-81117-dijkstra.cbor");
+    BlockView view = BlockView.decode(rawBlock);
+    ConwayBlockBody src =
+        ConwayBlockBody.decode(
+            BlockView.decode(fixture("/block/preview-conway-block-txs.cbor"))
+                .bodySegments()
+                .subList(0, 4));
+    Mempool mempool = Mempool.witnessesValid(10_000_000);
+    mempool.admit(standalone(src.transactions().get(0)));
+    LedgerPoint point = new LedgerPoint(view.header().slot(), view.headerHash());
+
+    MempoolPruneBlockSink sink =
+        new MempoolPruneBlockSink(
+            mempool, s -> Optional.of(List.of(new byte[] {0x00, 0x01, 0x02, 0x03})));
+    assertDoesNotThrow(() -> sink.applyBlock(point, rawBlock));
+    assertEquals(
+        1, mempool.snapshot().size(), "a synthetic/undecodable EB payload drains nothing (skipped)");
   }
 
   /**
