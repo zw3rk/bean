@@ -265,14 +265,17 @@ final class LocalStateQueryDispatcherTest {
     // Dijkstra-aware cardano-cli wraps the SAME Conway-shaped staking query in the era-7 envelope.
     // The dispatcher must serve it (Dijkstra reuses the Conway query surface; the only wire
     // difference is the era index), NOT refuse it as a non-current-era query.
-    // BlockQuery[0] → QueryIfCurrent[0] → encodeNS era 7 → GetStakePools [1,16] (no arg).
-    assertArrayEquals(hex("81 80"), preview.answer(hex("82 00 82 00 82 07 81 10")));
+    // BlockQuery[0] → QueryIfCurrent[0] → encodeNS era 7 → GetStakePools [1,16] (no arg). The
+    // unsynced node has no pools ⇒ the 258-tagged EMPTY set [1, 258([])] (matches
+    // stakePoolsEmptyForUnsyncedNode — GetStakePools returns a Set, CBOR tag 258).
+    assertArrayEquals(hex("81 d90102 80"), preview.answer(hex("82 00 82 00 82 07 81 10")));
   }
 
   @Test
   void stakePoolsStillServedUnderConwayEraEnvelope() {
-    // Regression guard: accepting era 7 must not drop the era-6 path. era 6 → GetStakePools.
-    assertArrayEquals(hex("81 80"), preview.answer(hex("82 00 82 00 82 06 81 10")));
+    // Regression guard: accepting era 7 must not drop the era-6 path. era 6 → GetStakePools ⇒ the
+    // same 258-tagged empty set as the Dijkstra envelope + stakePoolsEmptyForUnsyncedNode.
+    assertArrayEquals(hex("81 d90102 80"), preview.answer(hex("82 00 82 00 82 06 81 10")));
   }
 
   @Test
