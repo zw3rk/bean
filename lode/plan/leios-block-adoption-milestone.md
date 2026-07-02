@@ -1,0 +1,154 @@
+---
+type: Plan
+title: "Leios block-adoption milestone (B3) — get a bean-forged magic-164 block adopted"
+---
+
+# Leios block-adoption milestone (B3)
+
+**Goal:** a **bean-forged magic-164 (Leios) block is validated and extended by the network** — the
+Leios equivalent of the M3.5 gate (a stock cardano-node adopting a bean Conway block). This is the
+"real lever" the [relay/sentry leios extension](relay-sentry-leios-extension.md) is only the last hop
+of: the fly relay diffuses our block, but *adoption* is a producer + ledger + operator problem.
+
+Verified against **leios-m8** (2026-07-02). Companion docs: [multi-bean-devnet-recipe.md](multi-bean-devnet-recipe.md),
+[leios-implementation.md](leios-implementation.md), [leios-participation.md](leios-participation.md),
+[../research/leios/from-genesis-utxo-eb-gap.md](../research/leios/from-genesis-utxo-eb-gap.md),
+[../research/leios/testnet-wire.md](../research/leios/testnet-wire.md),
+[../research/leios/bls-vote.md](../research/leios/bls-vote.md),
+[../research/leios/cip-0164.md](../research/leios/cip-0164.md).
+
+## What "adopted" means — three magic-164s, four tiers
+
+Do **not** conflate the three "magic-164"s (a recurring trap):
+1. **Deployed IOG Leios testnet** — `leios-node.play.dev.cardano.org:3001`. The real adoption target;
+   **owner-gated** (faucet stake + registration + peering). Runs ch1bo's Leios **prototype** node.
+2. **Local proto-devnet** — `ouroboros-leios/demo/proto-devnet`, committed keys, reproducible. The
+   **offline oracle** for correctness gates (a leios-capable node we control).
+3. **bean magic-42 devnet** — bean-only mesh where the bean↔bean adoption gate already passed.
+
+**Adoption tiers** (the milestone ladder):
+
+| Tier | "Adopted" by | Net | Gate style |
+|---|---|---|---|
+| **0** | another **bean** | magic-42 mesh | offline — **DONE** (multi-bean-devnet-recipe §gate) |
+| **1** | the **leios prototype node** | local proto-devnet | offline/local cross-check |
+| **2** | the **deployed testnet** (RB-only) | real magic-164 | live, owner-gated |
+| **3** | the deployed testnet **incl. our EB** (certified) | real magic-164 | live, prototype interop |
+
+## Gating doctrine — synthesize offline, reserve live for the residue
+
+Per CLAUDE.md (§"Synthesize soaks", §"Synthetic ground truth"): **do not default to a live testnet run.**
+- **σ/η correctness** → a *hand-computable* synthetic genesis (known stake ⇒ known σ; known block
+  history ⇒ known η) driven through the **production** from-genesis path, plus a whole-system cross-check
+  vs a stock node on the *same* genesis. Reserve the real testnet only for the genuinely non-synthesizable
+  residue.
+- **Adoption** is inherently a live interaction, so we *localize* it: a **local** proto-devnet with the
+  prototype node (Tier 1) is the repeatable gate; the **deployed** testnet (Tier 2/3, real peers + real
+  diffusion timing + the live cert scheme) is the residue.
+- **EB→UTxO** → replay a magic-164 segment (RB+EB) through `applyBlock` and assert UTxO parity offline;
+  reserve the live mux-19 fetch for the real-net residue.
+
+## Current state — the blocker stack (verified on leios-m8)
+
+| # | Blocker | Status | Evidence |
+|---|---|---|---|
+| 6-8 | RB forge (Dijkstra arm-8, protocol-major **12**), N2N handshake v14 + follow magic-164 | **DONE** | #47/#48; `testnet-wire.md`; `ForgeLoop` |
+| 3 | From-genesis **σ + η + CertState** (leader election) | **PARTIAL** — built, magic-42-proven, **not stock-verified** | `FromGenesisCertStateReplay` / `FromGenesisEpochNonce` / `GenesisStakeDistribution` |
+| 1 | **Stock/prototype node adopts** a bean Dijkstra RB (M3.5-inverse) | **OPEN** — only bean↔bean proven | `multi-bean-devnet-recipe.md:118-119` |
+| 4 | **EB→UTxO live fetch** (apply-layer done; mux-19 fetch **not wired**; `--leios-wire none` fetches nothing) | **PARTIAL/OPEN** | `from-genesis-utxo-eb-gap.md` §Remaining |
+| 5 | **EB/vote/cert interop** (bean has Fait-Accompli **and** demo wire; live prototype = everyone-votes + `trustNoVerify`) | **PARTIAL** | `testnet-wire.md`; `bls-vote.md` |
+| 2 | **Operator gating** — faucet stake, pool registration, peering on the real net | **OPEN** (owner-gated, not code) | `leios-participation.md:120-135` |
+
+**The key simplification:** a Linear-Leios RB with an **empty `leios_cert` is a valid standalone block**
+(EB inclusion is opportunistic, CIP-0164). So the *minimal* adopted block is an **empty, RB-only** block:
+it needs **only** correct election (#3) + a peer that adopts it (#1/#2) — **no** UTxO completeness (#4,
+only matters when the RB carries spends) and **no** EB/vote/cert (#5). That is the critical path.
+
+## Increments
+
+Flags (all on leios-m8, verified): `--producer`, `--listen`, `--protocol-major 12`, `--leios-produce`,
+`--leios-wire {CIP|DEMO|NONE}`. The magic-164 supervisor currently runs `--leios-wire none` (forge plain
+Dijkstra RBs, open no Leios mini-protocol — the #115 mux-teardown fix).
+
+### B3.1 · σ/η exactness + stock cross-verify — *closes #3 to "verified"* (offline)
+- **Do:** (a) a `SyntheticLeiosSigmaExactnessTest` — a hand-computed Dijkstra/leios genesis (each
+  credential's stake/deleg known) driven through bean's real from-genesis σ pipeline (`GenesisStakeDistribution`
+  → `FromGenesisCertStateReplay` → `poolDistributionForEpoch`), asserting per-pool σ by construction
+  (extend the existing `SyntheticSigmaExactnessTest` pattern). (b) a synthetic η enforce-soak over the
+  proto-devnet history (extend `SyntheticEnforceSoakIT`: inject duplicate/out-of-order re-delivery +
+  rollbacks; assert η at each boundary). (c) **whole-system residue:** run a stock/prototype node on the
+  **same** proto-devnet genesis and diff bean's σ (`poolDistributionForEpoch`) + η vs its `query
+  stake-distribution` / `protocol-state`.
+- **Accept:** synthetic σ/η byte-exact by construction; live cross-check 0 divergence over ≥1 boundary.
+- **Gate:** synthetic (CI-able) + one local cross-check. **Regression:** `Regression_leios_from_genesis_sigma`.
+
+### B3.2 · Prototype node adopts a bean-forged **empty** Dijkstra RB — *closes #1* (local)
+- **Do:** stand up a **local** magic-164 devnet with the **leios prototype node** as oracle + a bean
+  producer (`--producer --leios-produce --listen --leios-wire none`, staked so bean is elected via B3.1).
+  bean forges an **empty** arm-8 RB; the prototype node must **decode + validate + extend** it (0 decode/
+  validation errors; the prototype's tip advances onto bean's block hash). The M3.5-inverse.
+- **Accept:** the prototype node's selected chain contains bean's forged RB hash; byte-identical re-encode.
+- **Gate:** local (no real testnet). **Dependency to confirm:** a locally-runnable leios node (build
+  `ouroboros-leios`, or reuse the proto-devnet node image). *If unavailable, B3.2 folds into B3.3 (live).*
+- **Also fixes the known `--producer/--listen` break** (#115) if it recurs off `--leios-wire none`.
+
+### B3.3 · Deployed testnet — bean RB lands + is extended (RB-only) — *closes #2 for RB* (live, owner-gated)
+- **Prereqs (owner):** faucet stake to a bean pool; register it (bean's N2C path — see
+  `leios-participation.md`); get peered/dialed on the deployed net (the fly leios relay `:3003/:4003`
+  from [relay-sentry-leios-extension.md] is the diffusion vehicle).
+- **Do:** bean produces an **empty** RB on the deployed magic-164 chain; confirm peers extend it.
+- **Accept:** a bean-forged RB appears in the deployed chain and ≥k confirmations extend past it (oracle:
+  the prototype node's chain / a public explorer). **This is the milestone's headline result.**
+- **Gate:** live. Non-synthesizable residue (real diffusion, real peers).
+
+### B3.4 · Tx-carrying RB — wire live EB fetch into the UTxO fold — *closes #4* (offline gate + live residue)
+- **Why:** the moment bean's RB carries spends, its UTxO must include EB-carried spends or it forges a
+  double-spend (`from-genesis-utxo-eb-gap.md`). Apply-layer is done (`UtxoBlockDiff`/`applyBlock(rb,
+  ebTxBodies)`); the **fetch** (announced/certified EB bodies over the Leios fetch protocol — demo mux 19
+  / CIP mux 18 — feeding `applyBlock`) is not wired, and `--leios-wire none` fetches nothing.
+- **Do:** wire EB-body fetch (open the fetch protocol; feed bodies to the fold) under a non-`none` wire.
+- **Accept (offline):** replay a magic-164 segment with EB-only spends through the fetch→fold path; the
+  producer UTxO equals the oracle UTxO (no phantom-unspent). **(live):** a bean tx-carrying RB adopted.
+- **Gate:** synthetic replay first; live residue after. **Regression:** the EB-only-spend double-spend.
+
+### B3.5 · Full leios — EB production + vote/cert interop — *closes #5* (live prototype)
+- **Do:** bean produces an **EB**, gathers **BLS votes**, forms a **certificate**, references it from its
+  RB; the network **certifies + adopts** it. bean has both wires: `--leios-wire demo` (the prototype's
+  everyone-votes + `trustNoVerify` — for interop **now**) and `cip` (Fait-Accompli — the end-state).
+- **Accept:** an EB bean produced is certified (quorum of votes bean gathered/relayed) and referenced by
+  an adopted RB. **Vote *acceptance* by the live prototype is the key unknown** (no committee-key registry
+  exposed — `leios-participation.md:74-79`).
+- **Gate:** live prototype (demo wire). **Freeze risk:** the demo wire is pre-freeze; expect churn.
+- **Precede** with a synthetic bean↔bean quorum→cert→verify gate (`genCertFa`/`verifyCertFa`).
+
+## Critical path & parallelism
+
+```
+B3.1 (σ/η verified) ──▶ B3.2 (local prototype adopts empty RB) ──▶ B3.3 (real-net RB adopted) ★ headline
+                                                                     │
+                                    B3.4 (EB→UTxO fetch) ────────────┤ (adds tx-carrying blocks)
+                                    B3.5 (EB + vote + cert) ─────────┘ (adds full leios participation)
+```
+- **Minimal "adopted"** = B3.1 → B3.2 → B3.3 with **empty RB-only** blocks. Ship this first.
+- B3.4 and B3.5 are **enhancements** (tx throughput, then EB participation), not prerequisites for the
+  headline. B3.4's apply-layer is done; B3.5 is the hardest and gated on the live prototype.
+
+## Risks & unknowns
+
+- **Local leios node availability** (B3.2) — must confirm we can run the prototype node locally; else the
+  first stock-node gate is forced onto the live net.
+- **σ/η on the real net** — B3.1 proves the mechanism on a *controlled* genesis; the real net's stake is
+  IOG's, so B3.3 still needs bean to be genuinely elected there (stake-dependent).
+- **Demo-wire pre-freeze churn** (#5) — the prototype's wire/cert may change; bean tracks both wires.
+- **Cert-scheme divergence** — bean's Fait-Accompli is the *correct end-state*, not what the prototype
+  speaks today; interop uses `--leios-wire demo` until the CIP freezes.
+- **PV** — Dijkstra major 12 confirmed; watch for a testnet PV bump.
+
+## Owner-gated steps
+Faucet stake, pool registration, peering/being-dialed on the deployed net, and any real-net forging
+(B3.3/B3.5). The agent prepares everything up to these and stops.
+
+## Definition of done
+Per increment: red→green→refactor · +/- tests · regression on any bug · `lode/` updated · offline gate
+CI-able where the doctrine allows. **Milestone exit (headline):** B3.3 — a bean-forged magic-164 RB
+adopted on the deployed testnet, with B3.1/B3.2 as the offline correctness foundation underneath it.

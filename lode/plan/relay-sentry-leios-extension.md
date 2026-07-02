@@ -95,9 +95,10 @@ Do on a feature branch off master (all files are byte-identical to master today)
   `LEIOS_POOL_COLD_VKEY=271e1e53…` (shared cold key), `[[services]]` 3003+4003. **Inert until a leios
   producer exists to dial in**, and it fans out **RBs only** (no EB/vote — that lives in the producer's
   `NodeFollower`/`LeiosRelayStore`, not the relay).
-- **B3 · The actual adoption work (producer/operator, not relay)** — blockers #1/#3/#4/#2 above. Deserves
-  its own milestone plan: prove stock-node RB adoption; cross-check σ/η vs a stock node; wire live EB
-  fetch (mux-19) into the UTxO fold; operator registration + stake + peering on the real magic-164 net.
+- **B3 · The actual adoption work (producer/operator, not relay)** — blockers #1/#3/#4/#2 above.
+  Drafted as its own milestone: [leios-block-adoption-milestone.md](leios-block-adoption-milestone.md)
+  — σ/η exactness + stock cross-verify (B3.1), prototype-node adopts a bean empty RB (B3.2), real-net
+  RB-only adoption (B3.3, the headline), EB→UTxO fetch (B3.4), full EB/vote/cert interop (B3.5).
 
 ## Sequencing
 
