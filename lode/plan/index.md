@@ -74,6 +74,7 @@ title: "plan/ index"
 - [M5 phase-2 Plutus enforcement — staged plan](phase-2-enforcement.md)
 - [Relay backhaul stability and sentry health follow-ups](relay-backhaul-and-sentry-health-followups.md)
 - [Relay/sentry/node follow-path dedup — tech-debt backlog (#58)](relay-follow-dedup.md)
+- [Relay metrics tracking — discrete work packages](relay-metrics-tracking-todos.md)
 - [Relay metrics tracking — plan](relay-metrics-tracking.md)
 - [Relay outbound peering (#89) — design + build plan](relay-outbound-peering.md)
 - [Relay + sentry cleanup and leios extension](relay-sentry-leios-extension.md)
