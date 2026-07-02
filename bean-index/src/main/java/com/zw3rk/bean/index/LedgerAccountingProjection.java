@@ -18,15 +18,21 @@ package com.zw3rk.bean.index;
 
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.Enact;
+import com.zw3rk.bean.ledger.conway.GovernanceEnactment;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import com.zw3rk.bean.ledger.conway.Pots;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
+import com.zw3rk.bean.ledger.conway.RatifyLoop;
+import com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation;
 import com.zw3rk.bean.ledger.conway.RewardsCalculator;
+import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.StakeDelegationCerts;
 import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.TxStakeCerts;
 import java.util.ArrayDeque;
+import java.util.Arrays;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.Map;
@@ -74,7 +80,11 @@ public final class LedgerAccountingProjection {
       history; // nullable — per-epoch retention for the historical pages
   private EpochTime epochTime; // nullable — genesis-derived epoch wall-clock (task #21)
   private DecentralisationSchedule decentralisation; // nullable — per-epoch d feed (task #20/#42)
-  private ProtocolParams protocolParams; // nullable — decoded pparams for /network (task #57/#59)
+  // Task #57/#59: the decoded pparams served on /network. VOLATILE because the #71 boundary
+  // enactment (below) may REPLACE it on the writer thread under enforce while the HTTP query thread
+  // reads it — the pre-#71 value was written once at wiring time (safely published), so this only
+  // strengthens visibility for the new enacted-update path.
+  private volatile ProtocolParams protocolParams; // nullable — decoded pparams for /network
   // Task #68: the RAW positional-array Conway PParams CBOR (SnapshotLoader.rawProtocolParams) the
   // decoded protocolParams above was decoded from. Retained (not discarded) because the governance
   // parameter-change enactment (#71) applies a ParameterChange to this exact array via
@@ -87,7 +97,24 @@ public final class LedgerAccountingProjection {
   // are
   // absent and must be served as documented null stubs, not zeros). Meaningful only when
   // protocolParams != null; the snapshot path installs it complete, the from-genesis path partial.
-  private boolean protocolParamsComplete;
+  // Volatile for the same reason as protocolParams (the #71 enact path re-reads it cross-thread).
+  private volatile boolean protocolParamsComplete;
+
+  // Task #71: the epoch-boundary Conway RATIFY/ENACT source, installed via withRatifyEnactment.
+  // When
+  // present, the boundary tick runs GovernanceEnactment.enactForEpoch over the retained raw pparams
+  // array (rawProtocolParams above) and logs the candidate enacted pparams; under ENFORCE it also
+  // re-decodes + installs them as the served protocolParams (so ScanNetworkApi serves the CURRENT
+  // enacted values, not the genesis/snapshot-initial ones — fixing #59's from-genesis residual for
+  // later-era fields). Null ⇒ no enactment (the shipped default; #57/#59 serve the seed value).
+  private RatifyEnactment ratifyEnactment;
+  // The enacted-action chain (GovRelation) threaded forward across boundaries — the prev-action
+  // gate
+  // input, advanced every boundary the enactment runs (in BOTH monitor and enforce modes, matching
+  // node-app's RatifyMonitor). Null until an enactment source is installed. Writer-confined;
+  // restored
+  // on rollback via the per-block EnactmentSnapshot in the aggregate journal.
+  private GovRelation relation;
   private IndexPoint tip;
 
   // ---- contiguity + degraded (BUG-1 guard) ---------------------------------------------------
@@ -141,7 +168,25 @@ public final class LedgerAccountingProjection {
    * {@link #lifetimeBlocks} at any boundary it crossed (empty for a non-boundary block).
    */
   private record BlockAggregateDelta(
-      IndexPoint point, long txThisEpochBefore, Map<String, Long> lifetimeAdded) {}
+      IndexPoint point,
+      long txThisEpochBefore,
+      Map<String, Long> lifetimeAdded,
+      EnactmentSnapshot enactmentBefore) {}
+
+  /**
+   * The #71 governance-enactment state as of <em>before</em> a folded block: the enacted-action
+   * chain + served pparams the block (and any boundary tick it crosses) may advance. Captured for
+   * every block while an enactment source is installed and restored on rollback — the same
+   * last-write-wins reversal the tx counter uses, so a reorg across a boundary undoes the enacted
+   * pparams change too. {@code null} when no enactment source is installed (no overhead otherwise).
+   * The {@code byte[]} is held by reference, not cloned: {@code rawProtocolParams} is always
+   * REPLACED wholesale (never mutated in place), so the captured reference stays a valid snapshot.
+   */
+  private record EnactmentSnapshot(
+      GovRelation relation,
+      ProtocolParams protocolParams,
+      boolean protocolParamsComplete,
+      byte[] rawProtocolParams) {}
 
   private final Deque<BlockAggregateDelta> aggregateJournal = new ArrayDeque<>();
 
@@ -303,6 +348,52 @@ public final class LedgerAccountingProjection {
     return rawProtocolParams == null ? Optional.empty() : Optional.of(rawProtocolParams.clone());
   }
 
+  // ---- #71: epoch-boundary Conway RATIFY/ENACT (WIRE the existing engine) ----------------------
+  //
+  // The enactment SOURCE (the gov state supplier + per-epoch Inputs + the monitor/enforce gate) is
+  // the standalone RatifyEnactment record (RatifyEnactment.java, with its BeanRatifyInputs-backed
+  // fromIndexState factory); the boundary TRIGGER + re-decode + rollback reversal live here.
+
+  /**
+   * Install the epoch-boundary governance-enactment source (task&nbsp;#71). At every boundary the
+   * projection crosses it runs {@link GovernanceEnactment#enactForEpoch} over the retained raw
+   * pparams array, logs the candidate enacted pparams, and threads the enacted-action chain
+   * forward; under {@link RatifyEnactment#enforce()} it also re-decodes + installs the enacted
+   * pparams as the served {@link #protocolParams()}. A no-op at any boundary where {@link
+   * #rawProtocolParams()} is absent (from-genesis / checkpoint), so the decoded params are left
+   * as-is. Set once at wiring time; returns {@code this} (mirrors {@link #withProtocolParams}).
+   */
+  public LedgerAccountingProjection withRatifyEnactment(RatifyEnactment enactment) {
+    this.ratifyEnactment = Objects.requireNonNull(enactment, "enactment");
+    this.relation = enactment.initialRelation();
+    return this;
+  }
+
+  /**
+   * The enacted-action chain (task&nbsp;#71) the projection has threaded forward, if an enactment
+   * source is installed — advanced at each boundary in both monitor and enforce modes.
+   */
+  public Optional<GovRelation> enactedRelation() {
+    return Optional.ofNullable(relation);
+  }
+
+  /**
+   * Compute the candidate RATIFY/ENACT outcome for the boundary <em>entering</em> {@code
+   * enteredEpoch} without applying it (task&nbsp;#71) — pure w.r.t. the served state. Empty when no
+   * enactment source is installed or no raw pparams array is retained (from-genesis / checkpoint).
+   * Package-visible so a test can drive the computation without folding a block; {@link
+   * #enactAtBoundary} calls it at the boundary. Does <em>not</em> advance {@link #relation}.
+   */
+  Optional<RatifyLoop.Outcome> candidateEnactmentForEpoch(long enteredEpoch) {
+    if (ratifyEnactment == null || rawProtocolParams == null) {
+      return Optional.empty();
+    }
+    GovernanceEnactment.Inputs inputs = ratifyEnactment.inputsFor().apply(enteredEpoch);
+    return Optional.of(
+        GovernanceEnactment.enactForEpoch(
+            ratifyEnactment.govState().get(), rawProtocolParams, relation, enteredEpoch, inputs));
+  }
+
   /**
    * Install the per-epoch <b>decentralisation parameter {@code d}</b> feed (tasks&nbsp;#20/#42) so
    * the from-genesis reward calculation applies the correct {@code (1 − d)} factor for each
@@ -414,6 +505,14 @@ public final class LedgerAccountingProjection {
     // The txThisEpoch value before this block: a rollback that undoes this block restores it (the
     // per-epoch tx counter reset at a boundary is captured in this snapshot, so it round-trips).
     long txThisEpochBefore = txThisEpoch;
+    // The #71 enactment state before this block (relation + served pparams): captured only while an
+    // enactment source is installed, so a rollback across a boundary undoes any enacted pparams
+    // change (last-write-wins, exactly like txThisEpoch). Null ⇒ no enactment installed (no cost).
+    EnactmentSnapshot enactmentBefore =
+        ratifyEnactment == null
+            ? null
+            : new EnactmentSnapshot(
+                relation, protocolParams, protocolParamsComplete, rawProtocolParams);
     // Per-pool blocks this block adds to the monotone lifetime total at any boundary it crosses;
     // lazily created (empty for a non-boundary block ⇒ Map.of(), no allocation).
     Map<String, Long> lifetimeAddedThisBlock = null;
@@ -455,6 +554,10 @@ public final class LedgerAccountingProjection {
       }
       txThisEpoch = 0; // the tx counter restarts for the new epoch (#21)
       ledger.tickEpoch(update);
+      // #71: run Conway RATIFY/ENACT for the epoch just entered (completedEpoch + 1 == the ledger's
+      // now-current epoch), AFTER the tick. Monitor-only by default (logs the candidate, leaves the
+      // served pparams byte-exact); under enforce it re-decodes + installs the enacted pparams.
+      enactAtBoundary(completedEpoch + 1);
     }
     // 2) Count this block for its producer pool (the reward-calc input), after any boundary tick.
     if (block.hasIssuer()) {
@@ -485,7 +588,8 @@ public final class LedgerAccountingProjection {
         new BlockAggregateDelta(
             block.point(),
             txThisEpochBefore,
-            lifetimeAddedThisBlock == null ? Map.of() : Map.copyOf(lifetimeAddedThisBlock)));
+            lifetimeAddedThisBlock == null ? Map.of() : Map.copyOf(lifetimeAddedThisBlock),
+            enactmentBefore));
     while (aggregateJournal.size() > maxRollbackDepth) {
       aggregateJournal.removeFirst(); // settled beyond the rollback window; drop the reversal info
     }
@@ -535,6 +639,58 @@ public final class LedgerAccountingProjection {
     return ledger
         .computeRewardUpdate(slotCoeffInverse, epochLength, maxLovelaceSupply)
         .orElse(null);
+  }
+
+  /**
+   * Run one epoch boundary's Conway RATIFY/ENACT (task&nbsp;#71) for the epoch just
+   * <em>entered</em> ({@code enteredEpoch}). Computes the candidate enacted pparams over the
+   * retained raw pparams array via {@link GovernanceEnactment#enactForEpoch}, logs it, and threads
+   * the enacted-action chain ({@link #relation}) forward — in <b>both</b> monitor and enforce
+   * modes, matching {@code node-app}'s {@code RatifyMonitor}. Under {@link
+   * RatifyEnactment#enforce()} it additionally <b>installs</b> the enacted pparams as the served
+   * value: it replaces {@link #rawProtocolParams} and re-decodes it via {@link
+   * SnapshotLoader#protocolParamsFromArray} into {@link #protocolParams}, so {@code
+   * ScanNetworkApi.protocolParameters()} serves the CURRENT enacted values. Monitor-only is the
+   * shipped default: it leaves the served pparams byte-exact.
+   *
+   * <p>No-op when no enactment source is installed or {@link #rawProtocolParams()} is absent
+   * (from-genesis / checkpoint retains no raw array to enact over — the decoded params are left
+   * as-is). Any input-assembly / enactment error is logged and swallowed (monitor discipline: a
+   * governance-input hiccup must never stall the fold), leaving {@link #relation} unadvanced for
+   * that boundary.
+   */
+  private void enactAtBoundary(long enteredEpoch) {
+    if (ratifyEnactment == null || rawProtocolParams == null) {
+      return; // no source, or from-genesis / checkpoint (no raw array to enact over) — no-op
+    }
+    RatifyLoop.Outcome outcome;
+    try {
+      outcome = candidateEnactmentForEpoch(enteredEpoch).orElseThrow();
+    } catch (RuntimeException e) {
+      System.err.println("[bean-index] RATIFY-enact skipped epoch " + enteredEpoch + ": " + e);
+      return;
+    }
+    byte[] before = rawProtocolParams;
+    byte[] candidate = outcome.pparams();
+    boolean changed = !Arrays.equals(candidate, before);
+    relation = outcome.enacted(); // thread the enacted-action chain forward (monitor AND enforce)
+    var pv = Enact.protocolVersionOf(candidate);
+    System.out.printf(
+        "🔬 RATIFY-enact epoch %d (#71 %s): %d enacted action(s), protocol version %d.%d,"
+            + " candidate pparams %s%n",
+        enteredEpoch,
+        ratifyEnactment.enforce() ? "ENFORCE" : "monitor-only",
+        outcome.enactedIds().size(),
+        pv.major(),
+        pv.minor(),
+        changed ? "CHANGED" : "unchanged");
+    if (ratifyEnactment.enforce() && changed) {
+      // ENFORCE: install the enacted pparams as the served value. Re-decode the positional array to
+      // the ProtocolParams record; a re-decoded full array is the complete Conway set.
+      rawProtocolParams = candidate;
+      protocolParams = SnapshotLoader.protocolParamsFromArray(candidate);
+      protocolParamsComplete = true;
+    }
   }
 
   /**
@@ -595,13 +751,17 @@ public final class LedgerAccountingProjection {
     }
     ledger.rollbackTo(new LedgerPoint(target.slot(), target.hash()));
     long restoredTxThisEpoch = txThisEpoch;
+    EnactmentSnapshot restoredEnactment = null;
     boolean anyUndone = false;
     // Pop newest-first every block strictly after the target; the oldest one undone carries the
-    // txThisEpoch value to restore to (the state as of the target point).
+    // txThisEpoch value + the #71 enactment snapshot to restore to (the state as of the target
+    // point) — the loop's LAST iteration pops the oldest undone block, so both fields end holding
+    // its before-state.
     while (!aggregateJournal.isEmpty()
         && aggregateJournal.peekLast().point().compareTo(target) > 0) {
       BlockAggregateDelta d = aggregateJournal.removeLast();
       restoredTxThisEpoch = d.txThisEpochBefore();
+      restoredEnactment = d.enactmentBefore();
       anyUndone = true;
       for (Map.Entry<String, Long> e : d.lifetimeAdded().entrySet()) {
         long remaining = lifetimeBlocks.getOrDefault(e.getKey(), 0L) - e.getValue();
@@ -614,6 +774,16 @@ public final class LedgerAccountingProjection {
     }
     if (anyUndone) {
       txThisEpoch = restoredTxThisEpoch;
+      // Restore the #71 enactment state (relation + served pparams) to before the oldest undone
+      // block, so a reorg across a boundary undoes any enacted pparams change. Non-null only when
+      // an
+      // enactment source was installed at fold time (the snapshot is captured per block then).
+      if (restoredEnactment != null) {
+        relation = restoredEnactment.relation();
+        protocolParams = restoredEnactment.protocolParams();
+        protocolParamsComplete = restoredEnactment.protocolParamsComplete();
+        rawProtocolParams = restoredEnactment.rawProtocolParams();
+      }
       // Re-establish contiguity afresh from the block after the reorg: the new frontier's block
       // number need not be target.blockNo+1 (a reorg re-numbers), so leave the next forward block
       // unchecked (lastBlockNo unknown) and resume the guard from it (see the apply() note).

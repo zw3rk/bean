@@ -37,13 +37,23 @@ import java.util.OptionalLong;
  * or a <b>partial</b> from-genesis seed carrying only the Shelley-era fields the {@code
  * shelley-genesis} has (the later-era fields are absent, served as documented null stubs). {@code
  * paramsComplete} selects the mode.
+ *
+ * <p><b>Live pparams (task&nbsp;#71):</b> when an {@code accounting} projection is present the
+ * served pparams are read <b>live from it per request</b> ({@link
+ * LedgerAccountingProjection#protocolParams} / {@link
+ * LedgerAccountingProjection#protocolParamsComplete}), not from the constructor snapshot — so a
+ * governance {@code ParameterChange} the projection enacts at an epoch boundary (under {@code
+ * -Dcardano.bean.ratify.enact=true}) is reflected immediately, rather than frozen at the
+ * snapshot/genesis-initial value. Without an {@code accounting} projection the constructor-supplied
+ * {@code protocolParams} / {@code paramsComplete} are used (the explicit-params callers + tests).
  */
 public final class ScanNetworkApi {
 
   private final LedgerAccountingProjection
-      accounting; // nullable — pots/circulation stubbed when absent
-  private final ProtocolParams protocolParams; // nullable — params stubbed until wired
-  // Whether protocolParams is the full Conway set (snapshot) or a partial genesis seed (task #59).
+      accounting; // nullable — pots/circulation stubbed when absent; live pparams source (#71)
+  private final ProtocolParams protocolParams; // nullable — fallback when accounting absent
+  // Whether protocolParams is the full Conway set (snapshot) or a partial genesis seed (task #59) —
+  // the fallback completeness flag used only when no accounting projection is present.
   private final boolean paramsComplete;
 
   /** Complete (snapshot-decoded) pparams — the full-set form (mirrors the pre-#59 behaviour). */
@@ -117,7 +127,12 @@ public final class ScanNetworkApi {
    */
   public String protocolParameters() {
     Json.Obj o = Json.obj();
-    ProtocolParams p = protocolParams;
+    // #71: prefer the projection's CURRENT (possibly enacted) params over the constructor snapshot,
+    // so an epoch-boundary ParameterChange is served immediately; fall back to the explicit params
+    // only when no accounting projection is wired (the direct-params callers + tests).
+    ProtocolParams p =
+        accounting != null ? accounting.protocolParams().orElse(null) : protocolParams;
+    boolean complete = accounting != null ? accounting.protocolParamsComplete() : paramsComplete;
     if (p == null) {
       // Not wired (a checkpoint-restored serve path carries no decoded pparams): emit the full
       // shape, every field null and documented at network.protocolParams.
@@ -149,22 +164,22 @@ public final class ScanNetworkApi {
     // The later-era fields — served from a complete (snapshot) set; on a partial from-genesis seed
     // they are absent (the Shelley genesis has none of them), so they are documented null stubs
     // rather than the zero placeholder the ProtocolParams record holds.
-    laterLong(o, "utxoCostPerByte", p.coinsPerUtxoByte());
-    laterLong(o, "collateralPercent", p.collateralPercentage());
-    laterLong(o, "maxValueSize", p.maxValSize());
-    laterLong(o, "maxCollateralInputs", p.maxCollateralInputs());
-    price(o, "priceMem", p.priceMem());
-    price(o, "priceSteps", p.priceSteps());
-    laterLong(o, "govActionDeposit", p.govActionDeposit());
+    laterLong(o, "utxoCostPerByte", p.coinsPerUtxoByte(), complete);
+    laterLong(o, "collateralPercent", p.collateralPercentage(), complete);
+    laterLong(o, "maxValueSize", p.maxValSize(), complete);
+    laterLong(o, "maxCollateralInputs", p.maxCollateralInputs(), complete);
+    price(o, "priceMem", p.priceMem(), complete);
+    price(o, "priceSteps", p.priceSteps(), complete);
+    laterLong(o, "govActionDeposit", p.govActionDeposit(), complete);
     return o.build();
   }
 
   /**
-   * Serve a later-era numeric pparam: the decoded value when {@link #paramsComplete}, else a
-   * documented null stub (the from-genesis Shelley seed does not carry it).
+   * Serve a later-era numeric pparam: the decoded value when the resolved params are {@code
+   * complete}, else a documented null stub (the from-genesis Shelley seed does not carry it).
    */
-  private void laterLong(Json.Obj o, String field, long value) {
-    if (paramsComplete) {
+  private void laterLong(Json.Obj o, String field, long value, boolean complete) {
+    if (complete) {
       o.num(field, value);
     } else {
       ScanStubs.nul(o, field);
@@ -173,12 +188,12 @@ public final class ScanNetworkApi {
 
   /**
    * Serve a Plutus execution-unit price (task&nbsp;#59): the decoded idx-16 rational rendered as a
-   * JSON decimal when {@link #paramsComplete} and present, else a documented null stub — a partial
-   * genesis seed has no prices, and a pre-Alonzo snapshot's pparams carry none ({@link
-   * Ratio#ZERO}).
+   * JSON decimal when the resolved params are {@code complete} and present, else a documented null
+   * stub — a partial genesis seed has no prices, and a pre-Alonzo snapshot's pparams carry none
+   * ({@link Ratio#ZERO}).
    */
-  private void price(Json.Obj o, String field, Ratio p) {
-    if (paramsComplete && p != null && p.numerator().signum() != 0) {
+  private void price(Json.Obj o, String field, Ratio p, boolean complete) {
+    if (complete && p != null && p.numerator().signum() != 0) {
       o.raw(field, decimalOf(p));
     } else {
       ScanStubs.nul(o, field);
