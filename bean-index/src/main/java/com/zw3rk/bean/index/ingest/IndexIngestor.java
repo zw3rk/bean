@@ -26,10 +26,10 @@ import java.util.Objects;
  * through which all block sources mutate the index — both the offline {@link ImmutableDbBackfill}
  * and a live chain-sync follower call {@link #ingest}. Every mutation runs under the index
  * <em>write</em> lock ({@code index.write(...)}, see {@link com.zw3rk.bean.index.IndexLock});
- * the HTTP/gRPC read surfaces take the <em>read</em> lock, so reads run concurrently and are blocked
- * only for the duration of an apply/rollback. There is exactly one writer thread. The ingestor's own
- * monitor ({@code synchronized(this)}) is a separate lifecycle lock guarding {@link #accepting} so
- * {@link #stopAndDrain} can fence the last accepted event.
+ * the HTTP/gRPC read surfaces take the <em>read</em> lock, so reads run concurrently and are
+ * blocked only for the duration of an apply/rollback. There is exactly one writer thread. The
+ * ingestor's own monitor ({@code synchronized(this)}) is a separate lifecycle lock guarding {@link
+ * #accepting} so {@link #stopAndDrain} can fence the last accepted event.
  */
 public final class IndexIngestor {
 
@@ -113,6 +113,18 @@ public final class IndexIngestor {
    */
   public synchronized void stopAndDrain() {
     accepting = false;
+  }
+
+  /**
+   * Run {@code capture} under the ingest monitor, so it observes the index and the side projections
+   * the bus drives after the <em>same</em> last-applied event — no apply/publish can interleave.
+   * The periodic RocksDB projection checkpoint uses this to grab a consistent {@code (index tip,
+   * bundle)} pair (whose tips are equal by construction). Keep {@code capture} cheap (an in-memory
+   * snapshot copy) — it briefly blocks ingest; do any file I/O with the returned value
+   * <em>outside</em> this call, off the hot path.
+   */
+  public synchronized <T> T computeExclusively(java.util.function.Supplier<T> capture) {
+    return capture.get();
   }
 
   public LiveIndex index() {

@@ -33,6 +33,7 @@ import com.zw3rk.bean.index.backend.ProjectionBundleStore;
 import com.zw3rk.bean.index.backend.ProjectionSeed;
 import com.zw3rk.bean.index.backend.ProjectionSnapshot;
 import com.zw3rk.bean.index.backend.RocksDbBackendFactory;
+import com.zw3rk.bean.index.backend.RocksDbProjectionCheckpointer;
 import com.zw3rk.bean.index.backend.SnapshotBackendFactory;
 import com.zw3rk.bean.index.dex.DexPoolTracker;
 import com.zw3rk.bean.index.dex.DexRegistry;
@@ -184,11 +185,19 @@ public final class BeanIndexMain {
               projections.withdrawalTracker());
 
       Thread follow = liveFollow(opts, ingestor, tipBlocks);
+      // Part B: while live-following on RocksDB, re-persist the projection bundle on a bounded
+      // cadence so its tip tracks the continuously-persisted index tip — keeping the reopen
+      // reconcile's cheap in-window roll-back the norm instead of a full re-fold.
+      RocksDbProjectionCheckpointer projectionCheckpointer =
+          startProjectionCheckpointer(opts, ingestor, index, network, projections, follow);
       ImmutableDb dbToClose = db;
       Runtime.getRuntime()
           .addShutdownHook(
               new Thread(
                   () -> {
+                    if (projectionCheckpointer != null) {
+                      projectionCheckpointer.close();
+                    }
                     stopIngest(follow, ingestor);
                     servers.close();
                     try {
@@ -1086,6 +1095,71 @@ public final class BeanIndexMain {
             + accounting.currentEpoch()
             + "; tip="
             + checkpoint.tip());
+  }
+
+  /** Default cadence (seconds) for the periodic RocksDB projection checkpoint (Part B). */
+  static final long DEFAULT_PROJECTION_PERSIST_SECONDS = 300L;
+
+  /**
+   * Cadence (seconds) for the periodic RocksDB projection checkpoint. Configurable via {@code
+   * --rocksdb-projection-persist-seconds}; {@code 0} (or negative) disables it. A coarse default
+   * (5&nbsp;min) keeps the checkpointed bundle within a handful of blocks of the index tip — far
+   * inside the ~2160-block rollback window — while adding negligible overhead.
+   */
+  static long projectionPersistSeconds(Map<String, String> opts) {
+    String raw = opts.get("--rocksdb-projection-persist-seconds");
+    if (raw == null || raw.isBlank()) {
+      return DEFAULT_PROJECTION_PERSIST_SECONDS;
+    }
+    return Long.parseLong(raw.trim());
+  }
+
+  /**
+   * Start the periodic projection checkpointer (Part B) when live-following on RocksDB, or return
+   * {@code null} otherwise. Each tick captures a consistent {@code (tip, bundle)} pair under the
+   * ingest monitor (so the tips agree by construction) and writes it off the hot path through the
+   * existing {@link RocksDbBackendFactory#writeProjectionBundle} path.
+   */
+  private static RocksDbProjectionCheckpointer startProjectionCheckpointer(
+      Map<String, String> opts,
+      IndexIngestor ingestor,
+      LiveIndex index,
+      String network,
+      RuntimeProjections projections,
+      Thread follow) {
+    // Only the RocksDB backend has this crash-loop failure mode, and the gap only grows while
+    // live-following (backfill-only runs persist at completion + shutdown).
+    if (!"rocksdb".equals(opts.get("--backend")) || follow == null) {
+      return null;
+    }
+    long seconds = projectionPersistSeconds(opts);
+    if (seconds <= 0) {
+      return null;
+    }
+    String dir = opts.get("--rocksdb-dir");
+    if (dir == null) {
+      return null;
+    }
+    String immutableDb = opts.get("--immutabledb");
+    RocksDbProjectionCheckpointer checkpointer =
+        new RocksDbProjectionCheckpointer(
+            seconds,
+            () ->
+                ingestor.computeExclusively(
+                    () ->
+                        index
+                            .tip()
+                            .map(
+                                tip ->
+                                    new RocksDbProjectionCheckpointer.Checkpoint(
+                                        tip, projections.snapshotBundle()))),
+            checkpoint ->
+                RocksDbBackendFactory.writeProjectionBundle(
+                    Path.of(dir), network, immutableDb, checkpoint.tip(), checkpoint.bundle()));
+    checkpointer.start();
+    System.out.println(
+        "[bean-index] periodic RocksDB projection checkpoint enabled (every " + seconds + "s)");
+    return checkpointer;
   }
 
   private static void stopIngest(Thread follow, IndexIngestor ingestor) {
