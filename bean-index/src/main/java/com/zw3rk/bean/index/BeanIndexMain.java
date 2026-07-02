@@ -836,13 +836,16 @@ public final class BeanIndexMain {
             + " lags index tip "
             + tip
             + "; fetching the gap from the relay (one-time, then checkpointed) …");
-    // BUG-2: bound the (synchronous, pre-Servers.start) relay fetch so a lagging/stuck relay whose
-    // tip is at/behind T_idx cannot block startup forever. On timeout the fetch is abandoned and
-    // the
-    // catch-up is treated as landed-short (→ degraded below, no checkpoint), and the servers start.
+    // BUG-2 (idle timeout) + task #34 (retry/resume): bound the (synchronous, pre-Servers.start)
+    // relay fetch so a lagging/stuck relay whose tip is at/behind T_idx cannot block startup
+    // forever
+    // (idle watchdog), and RECONNECT-AND-RESUME across mid-fetch connection drops (the relay drops
+    // the long block-fetch connection well before ~26K gap blocks are folded). On a drop the fetch
+    // reconnects from the last-folded tip; on exhausting the retry bound / timing out it lands
+    // short
+    // (→ degraded below, no checkpoint), and the servers start.
     AccountingRelayCatchup.Result relay =
-        AccountingRelayCatchup.run(
-            accounting, tip, source, checkpointDir, relayCatchupTimeout(opts));
+        AccountingRelayCatchup.run(accounting, tip, source, checkpointDir, relayCatchupRetry(opts));
     System.out.println(
         "[bean-index] accounting relay catch-up fetched "
             + relay.folded()
@@ -875,6 +878,34 @@ public final class BeanIndexMain {
   private static java.time.Duration relayCatchupTimeout(Map<String, String> opts) {
     long sec = Long.parseLong(opts.getOrDefault("--relay-catchup-timeout-sec", "120"));
     return sec <= 0 ? java.time.Duration.ZERO : java.time.Duration.ofSeconds(sec);
+  }
+
+  /**
+   * The retry/resume policy for the stage-2 relay gap fetch (task&nbsp;#34). Combines the existing
+   * idle deadline ({@code --relay-catchup-timeout-sec}) with a reconnect bound so a relay that
+   * drops the long block-fetch connection mid-gap is retried rather than fatally degrading the
+   * projection:
+   *
+   * <ul>
+   *   <li>{@code --relay-catchup-max-retries} (default&nbsp;20): reconnects after a drop; total
+   *       {@code stream()} attempts = retries + 1. {@code 0} = the legacy single-shot fetch.
+   *   <li>{@code --relay-catchup-retry-backoff-sec} (default&nbsp;2): pause between a drop and the
+   *       reconnect, so a flapping relay is not hammered.
+   *   <li>{@code --relay-catchup-deadline-sec} (default&nbsp;0 = unbounded): an overall wall-clock
+   *       bound across all attempts; {@code maxAttempts} is otherwise the sole bound.
+   * </ul>
+   */
+  private static AccountingRelayCatchup.RetryPolicy relayCatchupRetry(Map<String, String> opts) {
+    long maxRetries = Long.parseLong(opts.getOrDefault("--relay-catchup-max-retries", "20"));
+    int maxAttempts = (int) Math.max(1L, maxRetries + 1L);
+    long backoffSec = Long.parseLong(opts.getOrDefault("--relay-catchup-retry-backoff-sec", "2"));
+    java.time.Duration backoff =
+        backoffSec <= 0 ? java.time.Duration.ZERO : java.time.Duration.ofSeconds(backoffSec);
+    long deadlineSec = Long.parseLong(opts.getOrDefault("--relay-catchup-deadline-sec", "0"));
+    java.time.Duration deadline =
+        deadlineSec <= 0 ? java.time.Duration.ZERO : java.time.Duration.ofSeconds(deadlineSec);
+    return new AccountingRelayCatchup.RetryPolicy(
+        maxAttempts, relayCatchupTimeout(opts), backoff, deadline);
   }
 
   /**

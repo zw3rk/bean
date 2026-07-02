@@ -42,6 +42,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.LongUnaryOperator;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -427,6 +428,112 @@ final class AccountingRelayCatchupTest {
     assertTrue(result.checkpoint().isPresent(), "a checkpoint is written at the index tip");
   }
 
+  // ---- #34: retry/resume across a mid-fetch connection drop ----------------------------------
+
+  /**
+   * A scripted source that drops (throws) mid-gap after folding {@code first}, then on the RETRIED
+   * {@code stream()} call re-delivers {@code first} (the intersection block) and delivers {@code
+   * second} to complete. Proves reconnect+resume from the last-folded tip <b>and</b> that the
+   * re-delivered intersection block is skipped, not double-applied (the projection throws on a
+   * non-monotonic apply).
+   */
+  private static final class DropThenResumeSource implements ChainSyncFollower.BlockSource {
+    private final IndexPoint firstFrom;
+    private final IngestBlock first;
+    private final IndexPoint resumeFrom;
+    private final IngestBlock second;
+    final AtomicInteger calls = new AtomicInteger();
+
+    DropThenResumeSource(
+        IndexPoint firstFrom, IngestBlock first, IndexPoint resumeFrom, IngestBlock second) {
+      this.firstFrom = firstFrom;
+      this.first = first;
+      this.resumeFrom = resumeFrom;
+      this.second = second;
+    }
+
+    @Override
+    public void stream(Optional<IndexPoint> resume, java.util.function.Consumer<ChainEvent> sink)
+        throws Exception {
+      int call = calls.incrementAndGet();
+      if (call == 1) {
+        assertEquals(Optional.of(firstFrom), resume, "first fetch intersects at T_imm");
+        sink.accept(new ChainEvent.RollForward(first));
+        throw new java.io.IOException("mux channel closed"); // the relay drops the connection
+      }
+      assertEquals(
+          Optional.of(resumeFrom), resume, "the reconnect resumes from the last-folded tip");
+      sink.accept(new ChainEvent.RollForward(first)); // re-delivered intersection block — must skip
+      sink.accept(new ChainEvent.RollForward(second));
+    }
+  }
+
+  @Test
+  void reconnectsAndResumesAfterAMidGapConnectionDropThenCheckpoints() throws Exception {
+    LedgerAccountingProjection accounting = foldedToTimm();
+    IndexPoint tImm = settledBlock().point();
+    IngestBlock g1 = block(20, 0xA2, 1, POOL_A); // a mid-gap block folded before the drop
+    IngestBlock g2 = block(120, 0xB1, 2, POOL_A); // the boundary crossing = T_idx
+    IndexPoint tIdx = g2.point();
+    Path checkpointDir = dir.resolve("projections");
+
+    DropThenResumeSource source = new DropThenResumeSource(tImm, g1, g1.point(), g2);
+    AccountingRelayCatchup.RetryPolicy retry =
+        new AccountingRelayCatchup.RetryPolicy(
+            3, java.time.Duration.ZERO, java.time.Duration.ZERO, java.time.Duration.ZERO);
+
+    AccountingRelayCatchup.Result result =
+        AccountingRelayCatchup.run(accounting, tIdx, source, checkpointDir, retry);
+
+    assertEquals(2, source.calls.get(), "one drop + one successful reconnect = two stream() calls");
+    assertEquals(
+        AccountingRelayCatchup.Outcome.REACHED_TIP,
+        result.outcome(),
+        "the resumed fetch reached T_idx (was degraded before the retry fix)");
+    assertEquals(
+        2L, result.folded(), "g1 (pre-drop) + g2 (post-reconnect) — no double-apply of g1");
+    assertEquals(
+        tIdx, accounting.tip().orElseThrow(), "caught up to the index tip across the drop");
+    assertEquals(1L, accounting.currentEpoch(), "the boundary block ticked to epoch 1");
+    assertEquals(
+        300L, sigmaOf(accounting, POOL_A), "σ(A) = 300 — the fold is correct across resume");
+    assertTrue(result.checkpoint().isPresent(), "a checkpoint is written at the reached index tip");
+    assertEquals(tIdx, result.checkpoint().orElseThrow().tip(), "checkpoint tip == index tip");
+  }
+
+  @Test
+  void exhaustingTheRetryBudgetLandsShortWithNoCheckpoint() throws Exception {
+    LedgerAccountingProjection accounting = foldedToTimm();
+    IndexPoint tImm = settledBlock().point();
+    IndexPoint tIdx = gapBlock().point();
+    Path checkpointDir = dir.resolve("projections");
+
+    // A relay that drops on EVERY connection, never delivering a gap block. The retry loop must
+    // give
+    // up cleanly after the bounded attempts — not spin forever, not checkpoint.
+    AtomicInteger calls = new AtomicInteger();
+    ChainSyncFollower.BlockSource alwaysDrops =
+        (resume, sink) -> {
+          calls.incrementAndGet();
+          throw new java.io.IOException("mux channel closed");
+        };
+    AccountingRelayCatchup.RetryPolicy retry =
+        new AccountingRelayCatchup.RetryPolicy(
+            3, java.time.Duration.ZERO, java.time.Duration.ZERO, java.time.Duration.ZERO);
+
+    AccountingRelayCatchup.Result result =
+        AccountingRelayCatchup.run(accounting, tIdx, alwaysDrops, checkpointDir, retry);
+
+    assertEquals(3, calls.get(), "exactly maxAttempts stream() calls, then it gives up");
+    assertEquals(
+        AccountingRelayCatchup.Outcome.PEER_ERROR, result.outcome(), "the last drop is surfaced");
+    assertFalse(result.reachedTip(), "did not reach the index tip");
+    assertEquals(0L, result.folded(), "no gap block ever folded");
+    assertTrue(result.checkpoint().isEmpty(), "NO checkpoint after exhausting the retries");
+    assertEquals(tImm, accounting.tip().orElseThrow(), "accounting stays as-of T_imm (unchanged)");
+    assertTrue(AccountingCheckpointStore.read(checkpointDir).isEmpty(), "no checkpoint file");
+  }
+
   // ---- #42: an aborted / timed-out fetch force-closes the block source ------------------------
 
   /** A source that blocks until {@link #close()} is called, recording that the close happened. */
@@ -458,7 +565,8 @@ final class AccountingRelayCatchupTest {
 
     StuckCloseTrackingSource stuck = new StuckCloseTrackingSource();
     AccountingRelayCatchup.Result result =
-        AccountingRelayCatchup.run(accounting, tIdx, stuck, checkpointDir, Duration.ofMillis(150));
+        AccountingRelayCatchup.run(
+            accounting, tIdx, stuck, checkpointDir, java.time.Duration.ofMillis(150));
 
     assertEquals(
         AccountingRelayCatchup.Outcome.TIMED_OUT,

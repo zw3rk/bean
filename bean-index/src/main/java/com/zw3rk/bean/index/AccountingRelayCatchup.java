@@ -106,6 +106,47 @@ public final class AccountingRelayCatchup {
   }
 
   /**
+   * How hard to retry the gap fetch across mid-fetch connection drops (task&nbsp;#34). In
+   * production the relay drops the long block-fetch connection well before the gap is closed
+   * (observed: {@code MuxException: mux channel closed} after ~433 of ~26K gap blocks). A single
+   * {@code stream()} call therefore lands short and the projection was left degraded forever; this
+   * policy instead <b>reconnects and resumes from the last-folded tip</b> (each fresh {@code
+   * stream()} opens a new connection) until the gap closes or the bound is spent.
+   *
+   * @param maxAttempts total {@code stream()} invocations, {@code ≥ 1} ({@code 1} = no retry, the
+   *     legacy single-shot behaviour)
+   * @param idleTimeout the per-attempt idle deadline handed to the watchdog (task&nbsp;#28): a
+   *     single {@code stream()} that delivers nothing for this long is abandoned as {@link
+   *     Outcome#TIMED_OUT}. {@link Duration#ZERO} runs each attempt inline with no watchdog.
+   * @param backoff a short pause between a drop and the reconnect, so a flapping relay is not
+   *     hammered; {@link Duration#ZERO} reconnects immediately (tests use zero for determinism)
+   * @param deadline an overall wall-clock bound across all attempts; once exceeded no further
+   *     reconnect is made. {@link Duration#ZERO} disables it, leaving {@code maxAttempts} the sole
+   *     bound.
+   */
+  public record RetryPolicy(
+      int maxAttempts, Duration idleTimeout, Duration backoff, Duration deadline) {
+    public RetryPolicy {
+      if (maxAttempts < 1) {
+        throw new IllegalArgumentException("maxAttempts must be >= 1: " + maxAttempts);
+      }
+      Objects.requireNonNull(idleTimeout, "idleTimeout");
+      Objects.requireNonNull(backoff, "backoff");
+      Objects.requireNonNull(deadline, "deadline");
+    }
+
+    /** The legacy single-attempt policy: one {@code stream()} call, no watchdog, no reconnect. */
+    public static final RetryPolicy ONCE =
+        new RetryPolicy(1, Duration.ZERO, Duration.ZERO, Duration.ZERO);
+
+    /** A single attempt bounded only by an idle {@code timeout} (task&nbsp;#28, no reconnect). */
+    static RetryPolicy singleAttempt(Duration idleTimeout) {
+      return new RetryPolicy(
+          1, idleTimeout == null ? Duration.ZERO : idleTimeout, Duration.ZERO, Duration.ZERO);
+    }
+  }
+
+  /**
    * Fetch the gap {@code (accounting.tip(), indexTip]} from {@code source} and fold it into {@code
    * accounting}, stopping the instant the projection reaches {@code indexTip}; then — if it reached
    * {@code indexTip} and {@code checkpointDir} is non-null — checkpoint the settled accounting
@@ -127,7 +168,7 @@ public final class AccountingRelayCatchup {
       ChainSyncFollower.BlockSource source,
       Path checkpointDir)
       throws IOException {
-    return run(accounting, indexTip, source, checkpointDir, null);
+    return run(accounting, indexTip, source, checkpointDir, RetryPolicy.ONCE);
   }
 
   /**
@@ -138,7 +179,7 @@ public final class AccountingRelayCatchup {
    * short, no checkpoint — so a lagging relay cannot wedge the synchronous, pre-server startup. A
    * {@code null} / zero / negative {@code timeout} disables the watchdog and runs the fetch inline
    * (unchanged). The deadline is <em>idle-based</em>: any delivered event resets it, so a
-   * large-but-advancing gap fetch is never aborted mid-progress.
+   * large-but-advancing gap fetch is never aborted mid-progress. Single attempt (no reconnect).
    */
   public static Result run(
       LedgerAccountingProjection accounting,
@@ -147,19 +188,87 @@ public final class AccountingRelayCatchup {
       Path checkpointDir,
       Duration timeout)
       throws IOException {
+    return run(accounting, indexTip, source, checkpointDir, RetryPolicy.singleAttempt(timeout));
+  }
+
+  /**
+   * As the idle-{@code timeout} overload but with <b>retry/resume across mid-fetch connection
+   * drops</b> (task&nbsp;#34). The gap fetch runs in a loop: each iteration opens a fresh {@code
+   * stream()} from the <em>last-successfully-folded tip</em> (the projection's own tip, which
+   * advances as blocks fold), so a reconnect resumes exactly where the drop left off — no block is
+   * re-applied (the intersection block is skipped by the fold; the projection throws on a
+   * non-monotonic apply) nor skipped. A drop ({@link Outcome#PEER_ERROR} — a {@code MuxException} /
+   * transport error) or a stream that ended short ({@link Outcome#INCOMPLETE}) triggers a
+   * reconnect, bounded by {@link RetryPolicy#maxAttempts()} and the overall {@link
+   * RetryPolicy#deadline()}. Reaching the index tip checkpoints (not degraded); exhausting the
+   * bound leaves the projection short so the caller degrades honestly, exactly as before the retry.
+   * The chain-state outcomes ({@link Outcome#INTERSECT_NOT_FOUND} / {@link Outcome#DIVERGED} /
+   * {@link Outcome#ROLLED_BACK_BELOW_FLOOR}) and {@link Outcome#TIMED_OUT} are terminal — a
+   * reconnect cannot fix them.
+   */
+  public static Result run(
+      LedgerAccountingProjection accounting,
+      IndexPoint indexTip,
+      ChainSyncFollower.BlockSource source,
+      Path checkpointDir,
+      RetryPolicy policy)
+      throws IOException {
     Objects.requireNonNull(accounting, "accounting");
     Objects.requireNonNull(indexTip, "indexTip");
     Objects.requireNonNull(source, "source");
+    Objects.requireNonNull(policy, "policy");
     Optional<IndexPoint> start = accounting.tip();
     // No tip to resume from, or already at/after the index tip ⇒ nothing to fetch (the caller only
     // invokes us in the gap case, but be defensive: a from-genesis gap fetch is never our job).
     if (start.isEmpty() || start.get().compareTo(indexTip) >= 0) {
       return new Result(0L, Outcome.INCOMPLETE, Optional.empty());
     }
-    IndexPoint resumeFloor = start.get();
 
-    Fold fold = new Fold(accounting, indexTip, resumeFloor);
-    Outcome outcome = driveWithTimeout(source, resumeFloor, fold, timeout);
+    long totalApplied = 0L;
+    Outcome outcome = Outcome.INCOMPLETE;
+    long deadlineNanos =
+        policy.deadline().isZero()
+            ? Long.MAX_VALUE
+            : System.nanoTime() + policy.deadline().toNanos();
+    for (int attempt = 1; ; attempt++) {
+      // Resume from the last-folded tip: a fresh stream() intersects there, so a reconnect neither
+      // re-applies nor skips a block across the drop. On the very first attempt this is T_imm.
+      IndexPoint floor = accounting.tip().orElse(start.get());
+      Fold fold = new Fold(accounting, indexTip, floor);
+      outcome = driveWithTimeout(source, floor, fold, policy.idleTimeout());
+      totalApplied += fold.applied();
+
+      // Reached the index tip exactly — done. Not on a TIMED_OUT: its abandoned worker may still be
+      // unwinding, so we do not trust a tip it might yet touch (a timed-out fetch landed short).
+      if (outcome != Outcome.TIMED_OUT && accounting.tip().map(indexTip::equals).orElse(false)) {
+        outcome = Outcome.REACHED_TIP;
+        break;
+      }
+      // Only a mid-fetch drop (PEER_ERROR / MuxException) or a stream that ended short of the tip
+      // (INCOMPLETE) is retryable — reconnect and resume. The chain-state outcomes and TIMED_OUT
+      // are
+      // terminal; a reconnect cannot advance past them.
+      boolean retryable = outcome == Outcome.PEER_ERROR || outcome == Outcome.INCOMPLETE;
+      if (!retryable || attempt >= policy.maxAttempts() || System.nanoTime() >= deadlineNanos) {
+        break;
+      }
+      // Force-close the dropped/short connection before reconnecting so no worker lingers (task
+      // #42), then back off briefly so a flapping relay is not hammered.
+      closeQuietly(source);
+      sleepBackoff(policy.backoff());
+      System.out.println(
+          "[bean-index] accounting relay catch-up: connection ended (outcome="
+              + outcome
+              + ", "
+              + totalApplied
+              + " gap blocks folded so far); reconnecting to resume from "
+              + accounting.tip().map(Object::toString).orElse("T_imm")
+              + " (attempt "
+              + (attempt + 1)
+              + "/"
+              + policy.maxAttempts()
+              + ") …");
+    }
 
     // Consistency gate: checkpoint ONLY when the projection sits exactly at the index tip, since
     // the
@@ -180,7 +289,7 @@ public final class AccountingRelayCatchup {
                     checkpointDir, indexTip, accounting.ledger().snapshot()));
       }
     }
-    return new Result(fold.applied(), outcome, checkpoint);
+    return new Result(totalApplied, outcome, checkpoint);
   }
 
   /**
@@ -228,7 +337,7 @@ public final class AccountingRelayCatchup {
   /**
    * Force-close the block source's connection (task&nbsp;#42) so a worker blocked in a network read
    * unwinds promptly rather than lingering until the socket errors — which, across repeated
-   * catch-ups, would leak worker threads and connections. Best-effort and idempotent (a
+   * catch-ups / retries, would leak worker threads and connections. Best-effort and idempotent (a
    * connectionless source no-ops); an error closing is logged, never propagated.
    */
   private static void closeQuietly(ChainSyncFollower.BlockSource source) {
@@ -237,6 +346,20 @@ public final class AccountingRelayCatchup {
     } catch (RuntimeException e) {
       System.err.println(
           "[bean-index] accounting relay catch-up: error closing block source: " + e);
+    }
+  }
+
+  /**
+   * Sleep {@code backoff} between a drop and a reconnect; a zero/negative/null backoff is a no-op.
+   */
+  private static void sleepBackoff(Duration backoff) {
+    if (backoff == null || backoff.isZero() || backoff.isNegative()) {
+      return;
+    }
+    try {
+      Thread.sleep(backoff.toMillis());
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
     }
   }
 
