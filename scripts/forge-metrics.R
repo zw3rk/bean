@@ -172,6 +172,87 @@ if (!is.null(outcomes)) {
 # Panel-A left-lane chips: the fate of the windowed forges only.
 outc <- data.frame(row = ord$row, outcome = to_outcome(forge_order))
 
+# ── relay-vs-direct diffusion attribution (Package D, #88) ────────────────────
+# Join each forged block's diffusion PATH — A1's trailing relay_announce_ms / relay_n_pulls columns in
+# forge-diffusion-<net>.csv, which break out the producer→fly-relay egress from the direct-peer serve
+# (the legacy announce_ms / n_pulls stay direct-only) — with its on-chain fate, so we can watch the
+# relay's share of LANDED blocks rise as we retire the socat forwarder, and catch a regression (relay
+# share → 0 ⇒ the producer→relay backhaul stalled). See lode/plan/relay-metrics-tracking.md §D.
+#
+# The relay_* columns are ADDITIVE/TRAILING (#48), so we read every column BY NAME: an OLD
+# forge-diffusion.csv predating A1 lacks them and degrades to path="unknown" rather than erroring
+# (the same guard discipline as the loss_kind guard above).
+path_levels <- c("relay", "both", "direct", "none", "unknown")
+path_colors <- c(relay = "#009E73", both = "#CC79A7", direct = "#0072B2",
+                 none = "grey60", unknown = "grey80")
+path_labels <- c(relay = "relay-egress", both = "relay + direct", direct = "direct-peer",
+                 none = "no recorded path", unknown = "unknown (pre-A1 CSV)")
+
+attrib_landed <- NULL          # chronological landed forges + cumulative relay-carried share (pShare)
+relay_share_headline <- ""     # e.g. "relay carried 3/8 landed (38%)" — pShare subtitle
+have_relay_cols <- FALSE       # did forge-diffusion.csv carry A1's relay_* columns?
+if (file.exists(dcsv)) {
+  da <- tryCatch(read.csv(dcsv, stringsAsFactors = FALSE, fill = TRUE), error = function(e) NULL)
+  if (!is.null(da) && nrow(da) > 0 && "block_no" %in% names(da)) {
+    have_relay_cols <- all(c("relay_n_pulls", "relay_announce_ms") %in% names(da))
+    # Read a column BY NAME, coerced to numeric (blank/absent ⇒ NA) — never a positional guess, since
+    # the relay_* columns are appended at the END and older rows may not have them.
+    numcol <- function(df, nm) {
+      if (nm %in% names(df)) suppressWarnings(as.numeric(df[[nm]])) else rep(NA_real_, nrow(df))
+    }
+    dp <- numcol(da, "n_pulls");       dp[is.na(dp)] <- 0   # direct-peer pulls (INBOUND + OUTBOUND_DUPLEX)
+    rp <- numcol(da, "relay_n_pulls"); rp[is.na(rp)] <- 0   # relay-egress pulls (RELAY_EGRESS)
+    d_ann <- !is.na(numcol(da, "announce_ms"))              # a direct peer was served the header
+    r_ann <- !is.na(numcol(da, "relay_announce_ms"))        # the relay was served the header
+    # Dominant diffusion path per block: a PULL is the strongest evidence a path actually carried the
+    # block; if neither path pulled it, fall back to which path we at least announced to; with no relay
+    # columns at all we cannot tell → unknown.
+    path <- if (!have_relay_cols) rep("unknown", nrow(da)) else
+      ifelse(rp > 0 & dp > 0, "both",
+        ifelse(rp > 0, "relay",
+          ifelse(dp > 0, "direct",
+            ifelse(r_ann & !d_ann, "relay",
+              ifelse(d_ann, "direct", "none")))))
+    pathmap <- setNames(path, as.character(da$block_no))
+    # Attach path + on-chain fate to the FULL chronological forge set (all history, not the window).
+    base_attr <- ord_all %>% transmute(block_no = as.character(block_no), row)
+    base_attr$path <- ifelse(base_attr$block_no %in% names(pathmap), pathmap[base_attr$block_no],
+                             if (have_relay_cols) "none" else "unknown")
+    base_attr$fate <- as.character(to_outcome(base_attr$block_no))
+    if (have_relay_cols) {
+      landed_attr <- base_attr %>%
+        filter(fate == "landed") %>%
+        arrange(row) %>%
+        mutate(k = row_number(), carried = path %in% c("relay", "both"),
+               cum_share = 100 * cumsum(carried) / k, path = factor(path, levels = path_levels))
+      if (nrow(landed_attr) > 0) {
+        nrelay <- sum(landed_attr$path == "relay"); nboth <- sum(landed_attr$path == "both")
+        ndirect <- sum(landed_attr$path == "direct"); nnone <- sum(landed_attr$path == "none")
+        ncarr <- nrelay + nboth; nL <- nrow(landed_attr)
+        relay_share_headline <- sprintf("relay carried %d/%d landed (%.0f%%)", ncarr, nL, 100 * ncarr / nL)
+        cat(sprintf(paste0("\nrelay attribution: of %d landed block(s): %d relay-carried (%.0f%%) ",
+                           "[%d relay-only, %d both], %d direct-only, %d no-recorded-path\n"),
+                    nL, ncarr, 100 * ncarr / nL, nrelay, nboth, ndirect, nnone))
+        attrib_landed <- landed_attr
+      } else {
+        cat("\nrelay attribution: no landed forges yet to attribute\n")
+      }
+      # Δ>5 propagation-loss attribution: does relay-only diffusion correlate with the FIXABLE
+      # forge-on-fork losses (prop_lost, from forge-outcomes' loss_kind)? Only printed when present.
+      lost_attr <- base_attr %>% filter(fate == "prop_lost")
+      if (nrow(lost_attr) > 0) {
+        cat(sprintf(paste0("  Δ>5 propagation losses: %d total — %d relay-only, %d direct-only, ",
+                           "%d both, %d no-path\n"),
+                    nrow(lost_attr), sum(lost_attr$path == "relay"), sum(lost_attr$path == "direct"),
+                    sum(lost_attr$path == "both"), sum(lost_attr$path == "none")))
+      }
+    } else {
+      cat(paste0("\nrelay attribution: forge-diffusion.csv has no relay_announce_ms/relay_n_pulls ",
+                 "columns (pre-A1) — path unknown\n"))
+    }
+  }
+}
+
 # ── recency weights (exponential decay) ──────────────────────────────────────
 # Recent forges should dominate the stage means: weight = 0.5^(age / HALF_LIFE),
 # age = number of forges newer than this one (newest age 0 ⇒ weight 1).
@@ -432,6 +513,38 @@ pPie <- ggplot(pie_df, aes(x = 2, y = pct, fill = stage)) +
         legend.key.size = unit(0.85, "lines"),
         plot.margin = margin(t = 6, r = 8, b = 6, l = 8))
 
+# ── panel: relay share of landed blocks over time (Package D) ─────────────────
+# A RISING step line = the relay is carrying more of what actually LANDS (retire-socat progress); a
+# collapse toward 0 = the producer→relay backhaul stalled. Each landed forge is a point on the line,
+# coloured by its dominant diffusion path (relay / relay+direct / direct / no-recorded-path). Degrades
+# to a plain note when there is no attribution data (pre-A1 CSV or no landed forges) — never errors.
+share_note <- function(msg) {
+  ggplot() +
+    annotate("text", x = 0, y = 0, label = msg, size = 3.1, colour = "grey40", lineheight = 0.95) +
+    labs(title = "relay share of landed blocks") +
+    theme_void(base_size = 12) +
+    theme(plot.title = element_text(face = "bold", hjust = 0.5))
+}
+if (have_relay_cols && !is.null(attrib_landed) && nrow(attrib_landed) > 0) {
+  pShare <- ggplot(attrib_landed, aes(k, cum_share)) +
+    geom_step(colour = "grey45", linewidth = 0.5, direction = "hv") +
+    geom_point(aes(colour = path), size = 2.4) +
+    scale_colour_manual(values = path_colors, breaks = path_levels, labels = path_labels,
+                        name = "diffusion path", drop = FALSE) +
+    scale_y_continuous(limits = c(0, 100), expand = expansion(mult = c(0.02, 0.06))) +
+    labs(title = "relay share of landed blocks", subtitle = relay_share_headline,
+         x = "landed forge (chronological)", y = "cumulative relay-carried %") +
+    theme_minimal(base_size = 12) +
+    theme(plot.title = element_text(face = "bold"), panel.grid.minor = element_blank(),
+          legend.position = "bottom", legend.text = element_text(size = 8),
+          legend.key.size = unit(0.8, "lines")) +
+    guides(colour = guide_legend(nrow = 2, byrow = TRUE, override.aes = list(size = 3)))
+} else if (have_relay_cols) {
+  pShare <- share_note("no landed forges to attribute yet")
+} else {
+  pShare <- share_note("forge-diffusion.csv has no relay_* columns\n(pre-A1 CSV) — path unknown")
+}
+
 cap <- sprintf("cardano-bean · forge-metrics.csv · n=%d · generated %s",
                nrow(f), format(Sys.time(), "%Y-%m-%d %H:%M"))
 # Append the running (latest) deployed version, when forge-restarts.csv supplied one.
@@ -456,9 +569,10 @@ PAGE_W <- 17
 PAGE_H <- max(8.5, 0.2 * nrow(ord) + 3.0) # ~10.5in at N=40; shrinks for a smaller window
 if (requireNamespace("patchwork", quietly = TRUE)) {
   library(patchwork)
-  # Right column: ranked stage-mean bars over the share donut. wrap_elements isolates it so its inner
-  # grid does not pull Panel A's width (else patchwork shrinks the timeline to the narrow column).
-  rightCol <- pB / pPie + plot_layout(heights = c(1, 1.4))
+  # Right column: ranked stage-mean bars over the share donut over the relay-share-of-landed trend.
+  # wrap_elements isolates it so its inner grid does not pull Panel A's width (else patchwork shrinks
+  # the timeline to the narrow column).
+  rightCol <- pB / pPie / pShare + plot_layout(heights = c(1, 1.35, 1.1))
   fig <- pA | wrap_elements(rightCol)
   fig <- fig + plot_layout(widths = c(1.7, 1)) + plot_annotation(caption = cap, theme = cap_theme)
   ggsave(out, fig, width = PAGE_W, height = PAGE_H, device = pdf_dev, limitsize = FALSE)
@@ -467,7 +581,7 @@ if (requireNamespace("patchwork", quietly = TRUE)) {
   message("patchwork not installed — writing a multi-page PDF instead.")
   pA <- pA + labs(caption = cap)
   pdf_dev(out, width = PAGE_W, height = PAGE_H)
-  print(pA); print(pB); print(pPie)
+  print(pA); print(pB); print(pPie); print(pShare)
   dev.off()
   save_png(png_out, pA, width = PAGE_W, height = PAGE_H)
 }
