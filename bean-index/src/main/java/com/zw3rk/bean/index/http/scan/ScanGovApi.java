@@ -181,7 +181,7 @@ public final class ScanGovApi {
             (id, byVoter) ->
                 byVoter.forEach(
                     (voter, vote) -> {
-                      if (isDRep(voter) && Arrays.equals(voter.hash(), drep.hash())) {
+                      if (matchesDrep(voter, drep)) {
                         arr.raw(
                             Json.obj()
                                 .str("actionId", actionId(id))
@@ -192,8 +192,16 @@ public final class ScanGovApi {
     return arr.build();
   }
 
-  private static boolean isDRep(Voter voter) {
-    return voter.role() == Role.DREP_KEY || voter.role() == Role.DREP_SCRIPT;
+  /**
+   * Whether {@code voter} is the DRep {@code drep} — matching the credential <b>type</b> (key vs
+   * script), not just the 28-byte hash. A key-hash DRep ({@code DREP_KEY}) and a script-hash DRep
+   * ({@code DREP_SCRIPT}) can share the same hash yet be distinct voters, so a hash-only match
+   * would leak a key DRep's votes onto a script DRep's page (and vice versa). Non-DRep voters (CC /
+   * pool) never match.
+   */
+  static boolean matchesDrep(Voter voter, Credential drep) {
+    Role want = drep.isScript() ? Role.DREP_SCRIPT : Role.DREP_KEY;
+    return voter.role() == want && Arrays.equals(voter.hash(), drep.hash());
   }
 
   private static String actionId(GovActionId id) {
