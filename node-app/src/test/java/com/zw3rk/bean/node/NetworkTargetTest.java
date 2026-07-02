@@ -40,6 +40,17 @@ final class NetworkTargetTest {
   }
 
   @Test
+  void leiosResolvesToTheMusashiTestnet() {
+    // magic-164 "Musashi Dojo" Leios testnet is a first-class named net (restored after the B3
+    // refactor dropped it, which crashed --network leios). A --target host:port:164 spec overrides
+    // host/port, but the name alone must still resolve to magic 164 + the default leios relay.
+    NetworkTarget leios = NetworkTarget.resolve("leios");
+    assertEquals(164L, leios.magic());
+    assertEquals("leios-node.play.dev.cardano.org", leios.host());
+    assertEquals(3001, leios.port());
+  }
+
+  @Test
   void malformedInputsAreRejected() {
     assertThrows(IllegalArgumentException.class, () -> NetworkTarget.fromSpec("127.0.0.1:3001"));
     assertThrows(IllegalArgumentException.class, () -> NetworkTarget.fromSpec("host:abc:42"));

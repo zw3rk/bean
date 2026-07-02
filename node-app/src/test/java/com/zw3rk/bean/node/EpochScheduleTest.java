@@ -63,6 +63,21 @@ final class EpochScheduleTest {
   }
 
   @Test
+  void leiosMusashiIsAFromGenesisSchedule() {
+    // magic-164 "Musashi Dojo" is a from-genesis Praos testnet: no Byron prefix, 86400-slot epochs
+    // from slot 0 (its shelley-genesis epochLength = 86400), so its named schedule is byte-identical
+    // to fromGenesis(86400). Restored after the B3 refactor dropped the "leios" case — the drop
+    // crashed the from-genesis producer, which builds a LeadershipScheduleProvider via
+    // forNetwork(network) (ProducerWiring:677) with an unbounded "unknown network: leios".
+    EpochSchedule leios = EpochSchedule.forNetwork("leios");
+    assertEquals(EpochSchedule.fromGenesis(86_400), leios, "leios ≡ fromGenesis(86400)");
+    assertFalse(leios.hasByronPrefix(), "no Byron prefix (Praos from genesis)");
+    assertEquals(0, leios.epochOf(0));
+    assertEquals(0, leios.epochOf(86_399));
+    assertEquals(1, leios.epochOf(86_400), "86400-slot epochs from genesis");
+  }
+
+  @Test
   void mainnetShelleyAnchor() {
     EpochSchedule mainnet = EpochSchedule.forNetwork("mainnet");
     // Mainnet Shelley began at absolute slot 4492800 = epoch 208.
