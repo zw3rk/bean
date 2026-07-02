@@ -61,9 +61,11 @@ import com.zw3rk.bean.index.leios.RocksDbLeiosIndex;
 import com.zw3rk.bean.index.node.N2cClient;
 import com.zw3rk.bean.index.node.TxSubmitter;
 import com.zw3rk.bean.index.utxorpc.UtxoRpcServer;
+import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.Pots;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
+import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.io.IOException;
@@ -221,7 +223,8 @@ public final class BeanIndexMain {
               leios.index(),
               projections::projectionApisReady,
               projections.txMetadata(),
-              projections.assetMetadata());
+              projections.assetMetadata(),
+              projections.committeeTracker());
       System.out.printf(
           Locale.ROOT,
           "[bean-index] API serving ready in %.1fms; startup total %.1fms%n",
@@ -385,6 +388,13 @@ public final class BeanIndexMain {
       // Governance vote-delegation graph backing the cardanoscan DRep voting-power field. Not
       // persisted (re-folded from the tail on start), so it is not part of the snapshot bundle.
       GovernanceStateTracker governanceTracker,
+      // Constitutional-committee fold backing the cardanoscan /governance/committee route (task
+      // #69):
+      // the snapshot-seeded committee + the followed blocks'
+      // auth_committee_hot/resign_committee_cold
+      // certs. Not persisted (re-folded from the tail on start), so not part of the snapshot
+      // bundle.
+      CommitteeStateTracker committeeTracker,
       // Reward-account withdrawal ledger backing the cardanoscan rewardsWithdrawn field. Also not
       // persisted (re-folded from the tail on start), so it is not part of the snapshot bundle.
       WithdrawalTracker withdrawalTracker,
@@ -652,6 +662,15 @@ public final class BeanIndexMain {
     // it off the same bus (rollback-aware). Not persisted — it re-folds the tail on start.
     GovernanceStateTracker governanceTracker = wireGovernanceTracker(archiveBus);
 
+    // The constitutional-committee fold backing the cardanoscan /governance/committee route (task
+    // #69): seeded from the bootstrap snapshot's committee (members + hot authorizations + quorum),
+    // then folds the followed blocks' auth_committee_hot/resign_committee_cold certs off the same
+    // bus
+    // (rollback-aware). Not persisted — re-folds the tail on start. ENACTMENT of a proposed
+    // update_committee/no_confidence is gated on the ratify wiring (#68/#71), so no enacted actions
+    // are fed here yet (see CommitteeStateTracker).
+    CommitteeStateTracker committeeTracker = wireCommitteeTracker(opts, archiveBus);
+
     // The reward-account withdrawal ledger backing the cardanoscan rewardsWithdrawn field. Neither
     // LedgerProjection nor the retained accounting history keeps a per-account withdrawn total, so
     // this folds the tx_body withdrawals off the same bus (rollback-aware). Not persisted.
@@ -679,6 +698,7 @@ public final class BeanIndexMain {
         new DexApi(dexPools, dexTrades),
         anchorArchive,
         governanceTracker,
+        committeeTracker,
         withdrawalTracker,
         txMetadata,
         assetMetadata,
@@ -712,6 +732,72 @@ public final class BeanIndexMain {
           }
         });
     return tracker;
+  }
+
+  /**
+   * Build the constitutional-committee tracker (task #69) and subscribe it to the ingest bus,
+   * mirroring the vote-delegation tracker. It is seeded from the bootstrap snapshot's committee (so
+   * the served membership is real, not just post-snapshot certs), then folds the followed blocks'
+   * {@code auth_committee_hot}/{@code resign_committee_cold} certificates. A fold/rollback error
+   * disables it (the committee field then falls back to its null stub) rather than crashing ingest.
+   */
+  private static CommitteeStateTracker wireCommitteeTracker(
+      Map<String, String> opts, ChainEventBus bus) {
+    CommitteeStateTracker tracker = seedCommitteeTracker(opts);
+    AtomicBoolean healthy = new AtomicBoolean(true);
+    bus.subscribe(
+        event -> {
+          if (!healthy.get()) {
+            return;
+          }
+          try {
+            switch (event) {
+              // No enacted actions are fed here yet — enactment of a proposed update_committee /
+              // no_confidence is gated on the ratify wiring (#68/#71), see CommitteeStateTracker.
+              case ChainEvent.RollForward f -> tracker.apply(f.block());
+              case ChainEvent.RollBackward b -> tracker.rollbackTo(b.target());
+              case ChainEvent.RollBackwardToOrigin ignored -> tracker.rollbackToOrigin();
+            }
+          } catch (RuntimeException e) {
+            healthy.set(false);
+            System.err.println("[bean-index] constitutional-committee tracker disabled: " + e);
+          }
+        });
+    return tracker;
+  }
+
+  /**
+   * Seed the committee tracker from the bootstrap snapshot's {@code ConwayGovState} committee (cold
+   * → term epoch + quorum) and its {@code VState} hot-credential authorizations — the same decoders
+   * the node uses (rule&nbsp;3 reuse: {@link SnapshotGovStateLoader}). Best-effort: on any absence
+   * or decode hiccup (from-genesis / checkpoint-restore, or a snapshot without a committee) it
+   * returns an empty tracker, so the {@code /governance/committee} route then serves an empty
+   * committee rather than failing.
+   */
+  private static CommitteeStateTracker seedCommitteeTracker(Map<String, String> opts) {
+    String snapshotDir = opts.get("--snapshot");
+    if (!"snapshot".equals(opts.get("--backend")) || snapshotDir == null) {
+      return new CommitteeStateTracker(); // no snapshot committee to seed from
+    }
+    try {
+      byte[] state = Files.readAllBytes(Path.of(snapshotDir).resolve("state"));
+      SnapshotGovStateLoader.SnapshotGovState gov =
+          SnapshotGovStateLoader.decode(SnapshotLoader.rawConwayGovState(state));
+      Map<Credential, Optional<Credential>> auths =
+          SnapshotGovStateLoader.decodeCommitteeAuthorizations(SnapshotLoader.rawVState(state));
+      System.out.println(
+          "[bean-index] seeded constitutional committee: "
+              + gov.committeeMembers().size()
+              + " members");
+      return new CommitteeStateTracker(
+          gov.committeeMembers(),
+          auths,
+          gov.committeeThreshold(),
+          InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
+    } catch (IOException | RuntimeException e) {
+      System.err.println("[bean-index] committee seed unavailable (committee state empty): " + e);
+      return new CommitteeStateTracker();
+    }
   }
 
   /**
@@ -2496,8 +2582,9 @@ public final class BeanIndexMain {
     }
 
     /**
-     * Fullest form: also with the per-asset on-chain CIP-25 metadata index ({@code assetMetadata})
-     * backing the cardanoscan asset {@code metadata} field (its mint-time label-721 snapshot).
+     * With the per-asset on-chain CIP-25 metadata index ({@code assetMetadata}) backing the
+     * cardanoscan asset {@code metadata} field. Delegates with no constitutional-committee fold
+     * (the {@code /governance/committee} route then stays null-stubbed).
      */
     public static Servers start(
         QueryIndex index,
@@ -2518,6 +2605,53 @@ public final class BeanIndexMain {
         java.util.function.BooleanSupplier projectionApisReady,
         TxMetadataProjection txMetadata,
         AssetMetadataProjection assetMetadata)
+        throws IOException {
+      return start(
+          index,
+          blockStore,
+          submitter,
+          ports,
+          handleIndex,
+          ledgerProjection,
+          dexApi,
+          networkId,
+          epochToFirstSlot,
+          accounting,
+          optimalPoolCount,
+          accountingHistory,
+          governanceTracker,
+          withdrawalTracker,
+          leiosIndex,
+          projectionApisReady,
+          txMetadata,
+          assetMetadata,
+          null);
+    }
+
+    /**
+     * Fullest form: also with the constitutional-committee fold ({@code committeeTracker}) backing
+     * the cardanoscan {@code /governance/committee} route (task #69).
+     */
+    public static Servers start(
+        QueryIndex index,
+        BlockStore blockStore,
+        TxSubmitter submitter,
+        Ports ports,
+        HandleIndex handleIndex,
+        LedgerProjection ledgerProjection,
+        DexApi dexApi,
+        int networkId,
+        java.util.function.LongUnaryOperator epochToFirstSlot,
+        LedgerAccountingProjection accounting,
+        long optimalPoolCount,
+        LedgerAccountingHistory accountingHistory,
+        GovernanceStateTracker governanceTracker,
+        WithdrawalTracker withdrawalTracker,
+        LeiosIndex leiosIndex,
+        java.util.function.BooleanSupplier projectionApisReady,
+        TxMetadataProjection txMetadata,
+        AssetMetadataProjection assetMetadata,
+        CommitteeStateTracker committeeTracker)
         throws IOException {
       KupoHttpServer kupo = new KupoHttpServer(index);
       OgmiosServer ogmios =
@@ -2553,7 +2687,8 @@ public final class BeanIndexMain {
               governanceTracker,
               withdrawalTracker,
               txMetadata,
-              assetMetadata);
+              assetMetadata,
+              committeeTracker);
       return new Servers(
           kupo,
           ogmios,
