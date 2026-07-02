@@ -52,14 +52,22 @@ public final class MempoolPruneBlockSink implements BlockSink {
   }
 
   /**
-   * The transaction ids confirmed by a raw Conway block (empty for a non-Conway/undecodable one).
+   * The transaction ids confirmed by a raw ranking block — Conway <em>or</em> Dijkstra (arm-8
+   * Leios); empty for any other era or an undecodable block. Dijkstra is the magic-164 tip: gating
+   * on {@code isConway()} alone returned no ids for every Dijkstra block, so the follow path never
+   * pruned confirmed txs and the mempool grew unbounded to its byte budget and wedged admission
+   * (#133).
    */
   static List<byte[]> blockTxIds(byte[] rawBlock) {
     BlockView block = BlockView.decode(rawBlock);
-    if (!block.isConway()) {
+    if (!block.isParsed()) { // parsed == Conway or Dijkstra; other eras carry no Conway body here
       return List.of();
     }
-    ConwayBlockBody body = ConwayBlockBody.decode(block.bodySegments());
+    // Both eras carry the four Conway segwit body segments first; Dijkstra appends two Leios
+    // StrictMaybe segments (announced EB + certificate) that hold no transactions. subList(0, 4) is
+    // the whole list for a Conway block (exactly four segments) and the Conway body for a Dijkstra
+    // one — matching NodeFollower's single-peer prune path.
+    ConwayBlockBody body = ConwayBlockBody.decode(block.bodySegments().subList(0, 4));
     List<byte[]> ids = new ArrayList<>(body.transactions().size());
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
       ids.add(bt.tx().txId());
