@@ -59,10 +59,18 @@ public final class ScanBlockApi {
     Json.Arr txIds = Json.arr();
     for (Transaction tx : txs) {
       totalFees += tx.fee();
+      // cardanoscan's assetTxCount counts every tx that MOVES a native asset — a mint/burn OR a
+      // transfer (an output carrying a multi-asset bundle) — not only txs that mint. Fold the
+      // outputs (for totalOutput) and, in the same pass, note whether any output holds native
+      // tokens.
+      boolean movesAsset = !tx.mint().isEmpty();
       for (Transaction.Output out : tx.outputs()) {
         totalOutput += out.value().coin();
+        if (out.value().hasMultiAsset()) {
+          movesAsset = true;
+        }
       }
-      if (!tx.mint().isEmpty()) {
+      if (movesAsset) {
         assetTxCount++;
       }
       txIds.str(HEX.formatHex(tx.txId()));

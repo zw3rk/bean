@@ -88,6 +88,18 @@ final class ScanBlockApiTest {
         mint);
   }
 
+  /** A tx that TRANSFERS a native asset (no mint) — an output carrying a multi-asset bundle. */
+  private Transaction transferTx(int id, long fee, long coin) {
+    MultiAsset held =
+        new MultiAsset(
+            Map.of(new AssetId(filled(28, 0x0B), new byte[] {9}), BigInteger.valueOf(7)));
+    return new Transaction(
+        filled(32, id),
+        List.of(),
+        List.of(new Transaction.Output(filled(29, 0x03), new Transaction.Value(coin, held))),
+        fee);
+  }
+
   @Test
   void blockAggregatesFeesOutputsAndTxIds() {
     List<Transaction> txs =
@@ -127,6 +139,19 @@ final class ScanBlockApiTest {
     assertTrue(json.contains("\"hotVKey\":null"), json);
     assertTrue(json.contains("\"kesPeriod\":null"), json);
     assertTrue(json.contains("\"sigma\":null"), json);
+  }
+
+  @Test
+  void assetTxCountCountsTransfersNotOnlyMints() {
+    List<Transaction> txs =
+        List.of(
+            adaTx(0x10, 1L, 1_000_000L), // ada-only → not an asset tx
+            transferTx(0x20, 1L, 2_000_000L), // transfer of a native asset (no mint) → counted
+            mintTx(0x30, 1L, 3_000_000L)); // mint → counted
+    String json = ScanBlockApi.block(BLOCK_HASH, header(filled(32, 0xAA)), txs, OptionalLong.of(1));
+    assertTrue(json.contains("\"txCount\":3"), json);
+    assertTrue(
+        json.contains("\"assetTxCount\":2"), json); // the transfer + the mint, not the ada tx
   }
 
   @Test
