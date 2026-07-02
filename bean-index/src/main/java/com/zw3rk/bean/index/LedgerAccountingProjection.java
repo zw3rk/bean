@@ -271,15 +271,50 @@ public final class LedgerAccountingProjection {
     if (degraded) {
       return;
     }
+    // Re-delivery skip (#58): a forward-applied block whose number is AT OR BEFORE the last folded
+    // block is an ALREADY-APPLIED block re-sent by a relay catch-up whose chain-sync intersect
+    // landed BEHIND the projection tip. The relay streams the whole overlap (T', T_idx] again
+    // before
+    // it delivers T_idx+1, so blocks N-m..N arrive a second time. In the settled / catch-up range
+    // this overlap is IMMUTABLE — every block is > k deep, so no reorg can rewrite it; a genuine
+    // reorg arrives via the explicit rollbackTo path, NEVER as a forward apply — so the block we
+    // already folded at this height is canonical and re-folding it would double-apply. SKIP it
+    // (return without folding, leaving tip / lastBlockNo unchanged) instead of throwing on the
+    // now-non-monotonic point (the check just below) or degrading on the backward block-number jump
+    // (the contiguity guard below). This extends the single-block intersection-overlap skip to a
+    // MULTI-block relay overlap: the #34 catch-up wiring skips only the leading intersection block
+    // by
+    // point, so a multi-block overlap reached apply() and the contiguity guard froze accounting one
+    // block short of the live tip (observed folding real mainnet: a catch-up intersected ~174
+    // blocks
+    // before the settled tip and re-delivered them).
+    //
+    // Safety: a plain blockNo-based skip is sound because the overlap is immutable (above). We
+    // retain
+    // only the last folded POINT (tip), not the whole folded chain, so a per-overlap-block hash
+    // cross-check is not cheaply available; the immutability argument makes it unnecessary. The
+    // skip
+    // is disabled before the first fold and just after a rollback / checkpoint reposition
+    // (lastBlockNo < 0 — the frontier re-numbers and contiguity is re-established afresh; see
+    // rollbackTo / positionAtRestoredCheckpoint), so it never masks those legitimately-lower
+    // frontier
+    // numbers.
+    if (lastBlockNo >= 0 && block.blockNo() <= lastBlockNo) {
+      return;
+    }
     if (tip != null && block.point().compareTo(tip) <= 0) {
       throw new IllegalArgumentException(
           "non-monotonic block " + block.point() + " at or before tip " + tip);
     }
     // Contiguity guard (BUG-1): a forward block must be exactly lastBlockNo+1 — with ONE tolerated
-    // exception, the dropped Byron epoch-boundary block (EBB, see isByronEbbGap). A gap (the block
-    // number skips ahead) normally means an earlier catch-up landed short and the live follow
-    // resumed from a higher index tip — folding it would silently skip the intervening blocks and
-    // corrupt a later checkpoint. Freeze the projection instead of folding it. We deliberately do
+    // exception, the dropped Byron epoch-boundary block (EBB, see isByronEbbGap). A re-delivered
+    // block (blockNo <= lastBlockNo) is already skipped above (#58), so this guard now sees only
+    // blocks AHEAD of the frontier and fires on a genuine forward GAP: the block number skips
+    // ahead,
+    // which normally means an earlier catch-up landed short and the live follow resumed from a
+    // higher
+    // index tip — folding it would silently skip the intervening blocks and corrupt a later
+    // checkpoint. Freeze the projection instead of folding it. We deliberately do
     // NOT throw: a throw into the ingest thread could tear down the whole ingest loop. The check is
     // disabled while lastBlockNo < 0 — before the first block, and for the single block right after
     // a rollback (a reorg re-numbers the frontier; see rollbackTo), where contiguity is

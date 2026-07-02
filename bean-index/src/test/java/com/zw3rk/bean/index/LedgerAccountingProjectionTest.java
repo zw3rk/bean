@@ -288,6 +288,39 @@ final class LedgerAccountingProjectionTest {
     assertEquals(100L, p.utxoStakeOf(key(0x11)), "b1's state is intact");
   }
 
+  // ---- #58: a re-delivered relay overlap (blockNo <= lastBlockNo) is skipped, not degraded
+  // -------
+
+  @Test
+  void aReDeliveredOverlapBlockIsSkippedAndNeitherDegradesNorRefolds() {
+    // A relay catch-up whose intersect landed behind the projection tip re-streams already-folded
+    // blocks (blockNo <= lastBlockNo). Each is an immutable, already-applied block in the settled
+    // range, so it must be SKIPPED (not degrade the projection, not re-fold its txs).
+    LedgerAccountingProjection p =
+        new LedgerAccountingProjection(seededLedger(), EPOCH_OF, MAX_SUPPLY, 8);
+    p.apply(block(30_000, 0xA1, 1, produce(0xA1, 0x11, 100L)));
+    IngestBlock b2 = block(30_001, 0xA2, 2, produce(0xA2, 0x22, 200L));
+    p.apply(b2);
+
+    // Re-deliver blocks 1 and 2 (the overlap) carrying a poison produce to key(0x55) — if wrongly
+    // re-folded, that credential's UTxO stake would appear; skipped, it stays zero.
+    p.apply(block(30_000, 0xA1, 1, produce(0xA1, 0x11, 100L), produce(0xC0, 0x55, 999L)));
+    p.apply(block(30_001, 0xA2, 2, produce(0xA2, 0x22, 200L), produce(0xC1, 0x55, 999L)));
+
+    assertFalse(p.isDegraded(), "a re-delivered overlap does NOT degrade the projection");
+    assertEquals(b2.point(), p.tip().orElseThrow(), "the tip stayed at the frontier (block 2)");
+    assertEquals(0L, p.utxoStakeOf(key(0x55)), "no overlap block was re-folded");
+    assertEquals(
+        200L, p.utxoStakeOf(key(0x22)), "block 2's original produce is intact (not doubled)");
+
+    // Contiguity resumes at block 3 (== lastBlockNo+1): folding continues to the live tip.
+    IngestBlock b3 = block(30_002, 0xA3, 3, produce(0xA3, 0x33, 50L));
+    p.apply(b3);
+    assertFalse(p.isDegraded(), "folding resumes past the overlap");
+    assertEquals(b3.point(), p.tip().orElseThrow(), "block 3 folded — reached the live tip");
+    assertEquals(50L, p.utxoStakeOf(key(0x33)), "block 3's produce folded");
+  }
+
   // ---- #53: the dropped Byron-EBB gap is tolerated, a real mid-chain gap still degrades ---------
 
   @Test
