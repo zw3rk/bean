@@ -36,8 +36,12 @@ import java.util.function.Function;
  * source address + value via the UTxO index (the {@code resolveInput} function), which a block-only
  * decoder cannot do (the amounts live in the spent outputs, not the block). Fee, outputs, mint,
  * withdrawals, validity interval, collateral, reference inputs, required signers,
- * treasury/donation, and the redeemers (from the witness set) are all real. {@code scriptDataHash}
- * and the wall-clock {@code timestamp} are null-stubbed (see {@link ScanStubs}); certificates and
+ * treasury/donation, and the redeemers (from the witness set) are all real. The {@code
+ * scriptDataHash} (the script-integrity hash — tx_body key 11, re-parsed from the body CBOR by
+ * {@code ConwayTx.scriptDataHash} since the decoded {@code Transaction} does not model it) and the
+ * per-tx {@code metadata} (the tx's auxiliary-data label map, from the {@code
+ * TxMetadataProjection}) are now served; both are {@code null} when the transaction declares none.
+ * The wall-clock {@code timestamp} is null-stubbed (see {@link ScanStubs}); certificates and
  * governance procedures are summarised here (type + count) and fully typed by the governance
  * reshaper.
  */
@@ -58,6 +62,9 @@ public final class ScanTxApi {
    * @param slot the containing block's slot
    * @param index the transaction's index within the block
    * @param epoch the block's epoch, or empty when unknown
+   * @param scriptDataHash the tx's script-integrity hash (tx_body key 11), or {@code null} when
+   *     none
+   * @param metadataJson the tx's rendered auxiliary-data (metadata) JSON, or {@code null} when none
    * @param resolveInput resolves a consumed input to its source UTxO (empty when not indexed)
    */
   public static String transaction(
@@ -69,6 +76,8 @@ public final class ScanTxApi {
       long slot,
       int index,
       OptionalLong epoch,
+      byte[] scriptDataHash,
+      String metadataJson,
       Function<Transaction.Input, Optional<Match>> resolveInput) {
 
     Json.Obj block =
@@ -90,7 +99,10 @@ public final class ScanTxApi {
     ttl(o, "ttl", tx.validityInterval().end());
     ttl(o, "invalidBefore", tx.validityInterval().start());
     o.num("totalCollateral", tx.collateral().total());
-    ScanStubs.nul(o, "scriptDataHash");
+    // Script-integrity hash (tx_body key 11), re-parsed from the body CBOR
+    // (ConwayTx.scriptDataHash)
+    // — null when the tx runs no Plutus scripts, hex otherwise.
+    o.str("scriptDataHash", scriptDataHash == null ? null : HEX.formatHex(scriptDataHash));
     signedOrNull(o, "treasuryAmount", tx.currentTreasuryValue());
     o.num("donation", tx.donation());
     signedOrNull(o, "networkId", tx.networkId());
@@ -111,7 +123,13 @@ public final class ScanTxApi {
         .raw("redeemers", redeemers(wits))
         .raw("requiredSigners", hexArray(tx.requiredSigners()))
         .raw("governance", governance(tx));
-    ScanStubs.nul(o, "metadata"); // filled by the tx-metadata pass (indexed aux-data by slot)
+    // Per-tx auxiliary-data (metadata) from the TxMetadataProjection — null when the tx carries no
+    // (integer-labelled) metadata, or the projection is not wired on this index.
+    if (metadataJson == null) {
+      o.nul("metadata");
+    } else {
+      o.raw("metadata", metadataJson);
+    }
     return o.build();
   }
 

@@ -24,6 +24,7 @@ import com.zw3rk.bean.index.LedgerAccountingProjection;
 import com.zw3rk.bean.index.LedgerProjection;
 import com.zw3rk.bean.index.OutputRef;
 import com.zw3rk.bean.index.QueryIndex;
+import com.zw3rk.bean.index.TxMetadataProjection;
 import com.zw3rk.bean.index.TxRecord;
 import com.zw3rk.bean.index.WithdrawalTracker;
 import com.zw3rk.bean.index.cnt.Bech32;
@@ -39,6 +40,7 @@ import com.zw3rk.bean.index.http.scan.ScanStubs;
 import com.zw3rk.bean.index.http.scan.ScanTxApi;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
+import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -83,6 +85,7 @@ public final class CardanoscanHttpServer implements AutoCloseable {
   private final BlockStore blockStore; // nullable — block/tx-detail routes 503 when absent
   private final LedgerProjection ledger; // nullable — Tier-2 pool/gov registry
   private final LedgerAccountingProjection accounting; // nullable — reward/σ/pots accounting
+  private final TxMetadataProjection txMetadata; // nullable — per-tx aux-data (metadata) index
   private final HandleIndex handleIndex; // nullable — historical $handle (later phases)
   private final int networkId;
   private final LongUnaryOperator epochToFirstSlot; // nullable — epoch derivation from slot
@@ -186,8 +189,9 @@ public final class CardanoscanHttpServer implements AutoCloseable {
   }
 
   /**
-   * Fullest form: also with the {@link WithdrawalTracker} ({@code withdrawalTracker}) backing a
-   * reward account's {@code rewardsWithdrawn}. Nullable — absent, that field stays null-stubbed.
+   * With the {@link WithdrawalTracker} ({@code withdrawalTracker}) backing a reward account's
+   * {@code rewardsWithdrawn}. Nullable — absent, that field stays null-stubbed. Delegates with no
+   * per-tx metadata index (the tx {@code metadata} field then stays null).
    */
   public CardanoscanHttpServer(
       QueryIndex index,
@@ -201,10 +205,44 @@ public final class CardanoscanHttpServer implements AutoCloseable {
       long optimalPoolCount,
       GovernanceStateTracker govTracker,
       WithdrawalTracker withdrawalTracker) {
+    this(
+        index,
+        blockStore,
+        ledger,
+        accounting,
+        history,
+        handleIndex,
+        networkId,
+        epochToFirstSlot,
+        optimalPoolCount,
+        govTracker,
+        withdrawalTracker,
+        null);
+  }
+
+  /**
+   * Fullest form: also with the {@link TxMetadataProjection} ({@code txMetadata}) backing a
+   * transaction's {@code metadata} field (its rendered auxiliary-data label map). Nullable —
+   * absent, that field stays null.
+   */
+  public CardanoscanHttpServer(
+      QueryIndex index,
+      BlockStore blockStore,
+      LedgerProjection ledger,
+      LedgerAccountingProjection accounting,
+      LedgerAccountingHistory history,
+      HandleIndex handleIndex,
+      int networkId,
+      LongUnaryOperator epochToFirstSlot,
+      long optimalPoolCount,
+      GovernanceStateTracker govTracker,
+      WithdrawalTracker withdrawalTracker,
+      TxMetadataProjection txMetadata) {
     this.index = Objects.requireNonNull(index, "index");
     this.blockStore = blockStore;
     this.ledger = ledger;
     this.accounting = accounting;
+    this.txMetadata = txMetadata;
     this.handleIndex = handleIndex;
     this.networkId = networkId & 0x0F;
     this.epochToFirstSlot = epochToFirstSlot;
@@ -529,6 +567,10 @@ public final class CardanoscanHttpServer implements AutoCloseable {
           "tx index " + idx + " out of range for block " + loc.blockNo());
     }
     ConwayBlockBody.BlockTransaction bt = txs.get(idx);
+    // scriptDataHash: re-parse the body CBOR (tx_body key 11), not modelled on the decoded tx.
+    byte[] scriptDataHash = ConwayTx.scriptDataHash(bt.bodyBytes());
+    // metadata: the per-tx auxiliary-data index (null when unwired or the tx carries none).
+    String metadataJson = txMetadata == null ? null : txMetadata.metadataJson(txId).orElse(null);
     return Optional.of(
         ScanTxApi.transaction(
             bt.tx(),
@@ -539,6 +581,8 @@ public final class CardanoscanHttpServer implements AutoCloseable {
             loc.slot(),
             idx,
             deriveEpoch(loc.slot()),
+            scriptDataHash,
+            metadataJson,
             in -> index.getMatch(new OutputRef(in.txId(), in.index()))));
   }
 

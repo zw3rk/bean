@@ -36,10 +36,11 @@ import java.util.Optional;
  * array — mirroring {@code ConwayTx.requireValidMetadata}), reads label <b>721</b>, and decodes the
  * {@code {policy => {asset_name => {name, image, …}}}} structure.
  *
- * <p>Handles CIP-25 <b>v1</b> (policy/asset keys as text — hex-decoded when they look like hex, else
- * UTF-8) and <b>v2</b> (policy/asset keys as raw byte strings), and joins chunked {@code image}/{@code
- * description} arrays. The convention is "the latest mint with a positive quantity wins"; this class
- * decodes one transaction's metadata — the ingest path applies the latest-wins rule across history.
+ * <p>Handles CIP-25 <b>v1</b> (policy/asset keys as text — hex-decoded when they look like hex,
+ * else UTF-8) and <b>v2</b> (policy/asset keys as raw byte strings), and joins chunked {@code
+ * image}/{@code description} arrays. The convention is "the latest mint with a positive quantity
+ * wins"; this class decodes one transaction's metadata — the ingest path applies the latest-wins
+ * rule across history.
  *
  * @see <a href="https://cips.cardano.org/cip/CIP-25">CIP-25</a>
  */
@@ -52,7 +53,9 @@ public final class Cip25 {
 
   private Cip25() {}
 
-  /** Every asset's CIP-25 metadata in {@code auxData}'s label-721 entry; empty if none/malformed. */
+  /**
+   * Every asset's CIP-25 metadata in {@code auxData}'s label-721 entry; empty if none/malformed.
+   */
   public static Map<AssetId, Cip25Metadata> extractAll(byte[] auxData) {
     if (auxData == null || auxData.length == 0) {
       return Map.of();
@@ -98,8 +101,9 @@ public final class Cip25 {
 
   /**
    * The distinct top-level transaction-metadata labels in {@code auxData} (Koios {@code
-   * tx_metalabels} / {@code tx_by_metalabel}) — the integer keys of the {@code {label => metadatum}}
-   * map, unwrapping the auxiliary-data envelope. Empty for absent/malformed aux data (never throws).
+   * tx_metalabels} / {@code tx_by_metalabel}) — the integer keys of the {@code {label =>
+   * metadatum}} map, unwrapping the auxiliary-data envelope. Empty for absent/malformed aux data
+   * (never throws).
    */
   public static java.util.List<Long> labels(byte[] auxData) {
     if (auxData == null || auxData.length == 0) {
@@ -122,6 +126,25 @@ public final class Cip25 {
       }
     }
     return out;
+  }
+
+  /**
+   * The full {@code {label => transaction_metadatum}} map of a transaction's auxiliary data,
+   * unwrapping the era envelope (Alonzo+ {@code #6.259}, bare Shelley map, or Allegra {@code
+   * [metadata, scripts]}). Labels are {@link BigInteger}; values are a generic metadatum tree —
+   * {@link BigInteger} / {@code byte[]} / {@link String} / {@link java.util.List} / {@link Map}.
+   * Empty for absent/malformed aux data (never throws). This is the same decode CIP-25/CIP-68 use,
+   * surfaced whole for the per-tx metadata index (task #65).
+   */
+  public static Map<Object, Object> labelMap(byte[] auxData) {
+    if (auxData == null || auxData.length == 0) {
+      return Map.of();
+    }
+    try {
+      return locateLabelMap(auxData);
+    } catch (RuntimeException malformed) {
+      return Map.of();
+    }
   }
 
   // ---- navigation ------------------------------------------------------------------------------
@@ -214,7 +237,10 @@ public final class Cip25 {
     return o instanceof String s ? s : null;
   }
 
-  /** A text field that may be a single string or a chunked array of strings (CIP-25 >64-byte fields). */
+  /**
+   * A text field that may be a single string or a chunked array of strings (CIP-25 >64-byte
+   * fields).
+   */
   private static String joinString(Object o) {
     if (o instanceof String s) {
       return s;
@@ -231,7 +257,10 @@ public final class Cip25 {
     return null;
   }
 
-  /** A policy/asset key as raw bytes: byte string as-is; text hex-decoded when it looks hex, else UTF-8. */
+  /**
+   * A policy/asset key as raw bytes: byte string as-is; text hex-decoded when it looks hex, else
+   * UTF-8.
+   */
   private static byte[] toBytes(Object key) {
     if (key instanceof byte[] b) {
       return b;

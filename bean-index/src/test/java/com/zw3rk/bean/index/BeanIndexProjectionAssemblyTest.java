@@ -34,8 +34,8 @@ import com.zw3rk.bean.index.backend.ProjectionBundleStore;
 import com.zw3rk.bean.index.backend.ProjectionSeed;
 import com.zw3rk.bean.index.backend.RocksDbBackendFactory;
 import com.zw3rk.bean.index.cnt.AdaHandle;
-import com.zw3rk.bean.index.dex.DexTrade;
 import com.zw3rk.bean.index.dex.DexPoolTracker;
+import com.zw3rk.bean.index.dex.DexTrade;
 import com.zw3rk.bean.index.dex.DexTradeTracker;
 import com.zw3rk.bean.index.dex.PoolState;
 import com.zw3rk.bean.index.ingest.ChainEvent;
@@ -91,10 +91,10 @@ final class BeanIndexProjectionAssemblyTest {
             Map.of("--backend", "lsm"), bus, new InMemoryIndex(), "preview", seed);
 
     assertEquals(
-        7,
+        8,
         bus.subscriberCount(),
-        "handle, DEX pool, DEX trade, ledger, accounting, governance-tracker, withdrawal-tracker"
-            + " subscribers");
+        "handle, DEX pool, DEX trade, ledger, accounting, governance-tracker, withdrawal-tracker,"
+            + " tx-metadata subscribers");
     assertTips(base, projections);
 
     IndexPoint live = Fixtures.point(200, 0xB2);
@@ -180,7 +180,8 @@ final class BeanIndexProjectionAssemblyTest {
       index.apply(new IngestBlock(base, 1, List.of()));
       index.apply(new IngestBlock(tip, 2, List.of()));
     }
-    RocksDbBackendFactory.writeProjectionBundle(rocks, "preview", immutable.toString(), base, stale);
+    RocksDbBackendFactory.writeProjectionBundle(
+        rocks, "preview", immutable.toString(), base, stale);
     try (ImmutableDb db = new ImmutableDb(immutable)) {
       db.append(1, base.slot(), base.hash(), new byte[] {1}, new byte[] {2});
       db.append(2, tip.slot(), tip.hash(), new byte[] {1}, new byte[] {2});
@@ -418,7 +419,8 @@ final class BeanIndexProjectionAssemblyTest {
       try (AutoCloseable ignored =
           BeanIndexMain.subscribeRuntimeProjectionCheckpoints(
               opts, bus, backend.liveIndex(), "preview", projections)) {
-        new IndexIngestor(backend.liveIndex(), bus).ingest(new ChainEvent.RollBackward(base.point()));
+        new IndexIngestor(backend.liveIndex(), bus)
+            .ingest(new ChainEvent.RollBackward(base.point()));
 
         assertFalse(projections.projectionApisReady());
       }
@@ -449,12 +451,15 @@ final class BeanIndexProjectionAssemblyTest {
       index.apply(abandoned);
     }
     RocksDbBackendFactory.writeProjectionBundle(
-        rocks, "preview", immutable.toString(), abandoned.point(), emptyBundleAt(abandoned.point()));
+        rocks,
+        "preview",
+        immutable.toString(),
+        abandoned.point(),
+        emptyBundleAt(abandoned.point()));
     try (ImmutableDb db = new ImmutableDb(immutable)) {
       byte[] blockBytes = validAllEraBlockBytes();
       db.append(0, base.point().slot(), base.point().hash(), new byte[] {1}, blockBytes);
-      db.append(
-          1, abandoned.point().slot(), abandoned.point().hash(), new byte[] {1}, blockBytes);
+      db.append(1, abandoned.point().slot(), abandoned.point().hash(), new byte[] {1}, blockBytes);
     }
 
     try (IndexBackend backend = new RocksDbBackendFactory().open(opts)) {
@@ -466,7 +471,8 @@ final class BeanIndexProjectionAssemblyTest {
       try (AutoCloseable ignored =
           BeanIndexMain.subscribeRuntimeProjectionCheckpoints(
               opts, bus, backend.liveIndex(), "preview", projections)) {
-        new IndexIngestor(backend.liveIndex(), bus).ingest(new ChainEvent.RollBackward(base.point()));
+        new IndexIngestor(backend.liveIndex(), bus)
+            .ingest(new ChainEvent.RollBackward(base.point()));
 
         assertTrue(projections.projectionApisReady());
         assertEquals(base.point(), projections.snapshotBundle().tip());
@@ -702,8 +708,7 @@ final class BeanIndexProjectionAssemblyTest {
     Credential drep = Credential.keyHash(Fixtures.hash28(0x0D));
     Credential staker = Credential.keyHash(Fixtures.hash28(0x0E));
     Cert.PoolRegister.MetadataRef poolMeta =
-        new Cert.PoolRegister.MetadataRef(
-            "https://pool.example/meta.json", Fixtures.hash32(0x0D));
+        new Cert.PoolRegister.MetadataRef("https://pool.example/meta.json", Fixtures.hash32(0x0D));
     Cert.PoolRegister poolRegistration =
         new Cert.PoolRegister(
             poolId,
@@ -718,8 +723,7 @@ final class BeanIndexProjectionAssemblyTest {
     Cert.Anchor proposalAnchor =
         new Cert.Anchor("https://prop.example/rationale", Fixtures.hash32(0x22));
     Cert.Anchor voteAnchor = new Cert.Anchor("https://vote.example/why", Fixtures.hash32(0x24));
-    Governance.Voter voter =
-        new Governance.Voter(Governance.Role.DREP_KEY, Fixtures.hash28(0x44));
+    Governance.Voter voter = new Governance.Voter(Governance.Role.DREP_KEY, Fixtures.hash28(0x44));
     Governance.GovActionId actionId = new Governance.GovActionId(Fixtures.txId(0x31), 0);
     Transaction govTx =
         Fixtures.txGov(
@@ -743,8 +747,7 @@ final class BeanIndexProjectionAssemblyTest {
                         0x20,
                         List.of(),
                         List.of(
-                            Fixtures.assetOut(
-                                holder, 2_000_000L, Fixtures.oneAsset(handleNft, 1))),
+                            Fixtures.assetOut(holder, 2_000_000L, Fixtures.oneAsset(handleNft, 1))),
                         Fixtures.oneAsset(handleNft, 1)))));
     IngestBlock ledgerBlock =
         new IngestBlock(
@@ -834,8 +837,7 @@ final class BeanIndexProjectionAssemblyTest {
     assertPoolParamsEquals(
         expectedLedger.poolParams().get(poolHex), actualLedger.poolParams().get(poolHex));
     assertOptionalBytesEquals(
-        expectedLedger.delegationOf(fixture.staker()),
-        actualLedger.delegationOf(fixture.staker()));
+        expectedLedger.delegationOf(fixture.staker()), actualLedger.delegationOf(fixture.staker()));
     assertEquals(
         expectedLedger.isRegisteredDRep(fixture.drep()),
         actualLedger.isRegisteredDRep(fixture.drep()));
@@ -876,7 +878,8 @@ final class BeanIndexProjectionAssemblyTest {
     return projection;
   }
 
-  private static void assertOptionalBytesEquals(Optional<byte[]> expected, Optional<byte[]> actual) {
+  private static void assertOptionalBytesEquals(
+      Optional<byte[]> expected, Optional<byte[]> actual) {
     assertEquals(expected.isPresent(), actual.isPresent());
     expected.ifPresent(bytes -> assertArrayEquals(bytes, actual.orElseThrow()));
   }

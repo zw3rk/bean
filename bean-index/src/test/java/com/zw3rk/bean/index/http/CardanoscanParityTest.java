@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.index.http;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -168,8 +169,7 @@ final class CardanoscanParityTest {
     for (String key :
         List.of(
             "block.timestamp", // block.vrfVKey/opcert crypto are now SERVED (task #36); timestamp
-                               // isn't
-            "transaction.scriptDataHash",
+            // isn't
             "asset.metadata",
             "pool.lifetimeRewards", // lifetimeBlocks/currentEpochBlocks are now served (task #22)
             "rewardAccount.status", // stake-key registration is not tracked → honest null
@@ -179,5 +179,11 @@ final class CardanoscanParityTest {
             "governance.votingPower")) {
       assertTrue(stubs.contains(key), "stub registry missing " + key);
     }
+    // transaction.scriptDataHash is SERVED now (task #65) — re-parsed from the body CBOR — so it
+    // must
+    // no longer be listed as a null stub.
+    assertFalse(
+        stubs.contains("transaction.scriptDataHash"),
+        "scriptDataHash is served now; drop it from the stub registry");
   }
 }

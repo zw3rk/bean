@@ -16,14 +16,21 @@
  */
 package com.zw3rk.bean.index.http.scan;
 
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.index.IndexPoint;
+import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.Match;
 import com.zw3rk.bean.index.OutputRef;
+import com.zw3rk.bean.index.TxMetadataProjection;
 import com.zw3rk.bean.index.cnt.CardanoAddress;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.Certificates;
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
+import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
@@ -125,6 +132,8 @@ final class ScanTxApiTest {
             500,
             2,
             OptionalLong.of(4),
+            null,
+            null,
             resolver);
 
     assertTrue(json.contains("\"hash\":\"" + "10".repeat(32) + "\""), json);
@@ -159,10 +168,22 @@ final class ScanTxApiTest {
   }
 
   @Test
-  void stubbedFieldsAreNull() {
+  void absentAndStubbedFieldsAreNull() {
+    // A tx that declares no script-data hash and carries no metadata → both null (the "without"
+    // case for task #65), plus the still-stubbed timestamp and the absent treasury/epoch.
     String json =
         ScanTxApi.transaction(
-            richTx(), null, false, "cc".repeat(32), 10, 500, 0, OptionalLong.empty(), resolver);
+            richTx(),
+            null,
+            false,
+            "cc".repeat(32),
+            10,
+            500,
+            0,
+            OptionalLong.empty(),
+            null,
+            null,
+            resolver);
     assertTrue(json.contains("\"status\":false"), json); // phase-2-invalid
     assertTrue(json.contains("\"scriptDataHash\":null"), json);
     assertTrue(json.contains("\"treasuryAmount\":null"), json); // currentTreasuryValue == -1
@@ -170,5 +191,145 @@ final class ScanTxApiTest {
     assertTrue(json.contains("\"metadata\":null"), json);
     assertTrue(json.contains("\"epoch\":null"), json);
     assertTrue(json.contains("\"redeemers\":[]"), json); // null witness set → no redeemers
+  }
+
+  /**
+   * scriptDataHash (task #65): re-parsed from the tx body CBOR (tx_body key 11) by {@link
+   * ConwayTx#scriptDataHash}, then served as hex; a body without key 11 → null.
+   */
+  @Test
+  void servesScriptDataHashReparsedFromBody() {
+    byte[] hash = filled(32, 0x5D); // the script-integrity hash bytes
+    byte[] bodyWithHash =
+        new CborWriter()
+            .writeMapHeader(2)
+            .writeUInt(0) // inputs (a set/list, contents irrelevant to the key-11 scan)
+            .writeArrayHeader(0)
+            .writeUInt(11) // script_data_hash
+            .writeBytes(hash)
+            .toByteArray();
+    byte[] extracted = ConwayTx.scriptDataHash(bodyWithHash);
+
+    String json =
+        ScanTxApi.transaction(
+            richTx(),
+            null,
+            true,
+            "cc".repeat(32),
+            10,
+            500,
+            0,
+            OptionalLong.of(4),
+            extracted,
+            null,
+            resolver);
+    assertTrue(json.contains("\"scriptDataHash\":\"" + "5d".repeat(32) + "\""), json);
+
+    // A body with no key 11 → ConwayTx.scriptDataHash returns null → served null.
+    byte[] bodyNoHash =
+        new CborWriter().writeMapHeader(1).writeUInt(0).writeArrayHeader(0).toByteArray();
+    assertNull(ConwayTx.scriptDataHash(bodyNoHash));
+    String jsonNone =
+        ScanTxApi.transaction(
+            richTx(),
+            null,
+            true,
+            "cc".repeat(32),
+            10,
+            500,
+            0,
+            OptionalLong.of(4),
+            ConwayTx.scriptDataHash(bodyNoHash),
+            null,
+            resolver);
+    assertTrue(jsonNone.contains("\"scriptDataHash\":null"), jsonNone);
+  }
+
+  /**
+   * metadata (task #65): a tx's auxiliary data folded into the {@link TxMetadataProjection} is
+   * served per-tx as the cardanoscan no-schema JSON; a tx without aux data → null.
+   */
+  @Test
+  void servesPerTxMetadataFromProjection() {
+    Transaction tx = richTx();
+    byte[] aux = auxData674("gm bean");
+    TxMetadataProjection meta = new TxMetadataProjection();
+    meta.apply(
+        new IngestBlock(
+            new IndexPoint(500, filled(32, 0x01)),
+            10,
+            List.of(blockTx(tx, aux), blockTx(txWithId(filled(32, 0x20)), null))));
+
+    String metadataJson = meta.metadataJson(tx.txId()).orElse(null);
+    assertNotNull(metadataJson, "the tx with aux data should be indexed");
+    String json =
+        ScanTxApi.transaction(
+            tx,
+            null,
+            true,
+            "cc".repeat(32),
+            10,
+            500,
+            0,
+            OptionalLong.of(4),
+            null,
+            metadataJson,
+            resolver);
+    assertTrue(json.contains("\"metadata\":{\"674\":{\"msg\":\"gm bean\"}}"), json);
+
+    // The second tx carried no aux data → not indexed → served null.
+    String noMeta = meta.metadataJson(filled(32, 0x20)).orElse(null);
+    assertNull(noMeta);
+    String jsonNone =
+        ScanTxApi.transaction(
+            txWithId(filled(32, 0x20)),
+            null,
+            true,
+            "cc".repeat(32),
+            10,
+            500,
+            1,
+            OptionalLong.of(4),
+            null,
+            noMeta,
+            resolver);
+    assertTrue(jsonNone.contains("\"metadata\":null"), jsonNone);
+  }
+
+  // ---- synthetic-block helpers -----------------------------------------------------------------
+
+  /**
+   * A minimal Conway aux-data (Alonzo+ #6.259 envelope) carrying label 674 = {@code {msg: <s>}}.
+   */
+  private static byte[] auxData674(String msg) {
+    return new CborWriter()
+        .writeTag(259)
+        .writeMapHeader(1)
+        .writeUInt(0) // 0 => metadata map
+        .writeMapHeader(1)
+        .writeUInt(674) // the CIP-20 message label
+        .writeMapHeader(1)
+        .writeText("msg")
+        .writeText(msg)
+        .toByteArray();
+  }
+
+  private static WitnessSet emptyWits() {
+    return new WitnessSet(
+        List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), List.of());
+  }
+
+  /** A synthetic in-block transaction with the given (possibly null) auxiliary data. */
+  private static ConwayBlockBody.BlockTransaction blockTx(Transaction tx, byte[] aux) {
+    return new ConwayBlockBody.BlockTransaction(
+        tx, new byte[] {(byte) 0xA0}, emptyWits(), new byte[] {(byte) 0xA0}, aux, true);
+  }
+
+  private Transaction txWithId(byte[] txId) {
+    return new Transaction(
+        txId,
+        List.of(new Transaction.Input(inA, 0)),
+        List.of(new Transaction.Output(baseAddress(0x06), Transaction.Value.ada(6_000_000L))),
+        180_000L);
   }
 }

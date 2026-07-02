@@ -39,12 +39,15 @@ import java.util.Set;
  *       <em>blocks</em>; DRep voting power. Still genuinely underivable: pool lifetime
  *       <em>rewards</em> (per-pool attribution needs the per-epoch go-snapshot delegation graph,
  *       which the projection does not retain).
- *   <li><b>Fields reachable with more decode/deps we chose not to pull</b> — {@code scriptDataHash}
- *       is not modelled on {@code Transaction}; block {@code timestamp} needs the network genesis
- *       system-start + slot-length. (The deep Praos header crypto — vrf vkey, operational-cert
- *       hot-vkey/kes-period/sigma, leader/nonce VRF split — is <em>no longer</em> stubbed: {@code
- *       ScanBlockApi} now decodes it via {@code consensus.PraosHeader}, since bean-index gained the
- *       downward {@code consensus} edge without a native dep, per ADR-0033's revisit trigger.)
+ *   <li><b>Fields reachable with more decode/deps we chose not to pull</b> — block {@code
+ *       timestamp} needs the network genesis system-start + slot-length. (Transaction {@code
+ *       scriptDataHash} and {@code metadata} are <em>no longer</em> stubbed: {@code ScanTxApi}
+ *       re-parses the script-integrity hash from the body CBOR and serves the per-tx metadata from
+ *       {@code TxMetadataProjection}, task #65. The deep Praos header crypto — vrf vkey,
+ *       operational-cert hot-vkey/kes-period/sigma, leader/nonce VRF split — is <em>no longer</em>
+ *       stubbed: {@code ScanBlockApi} now decodes it via {@code consensus.PraosHeader}, since
+ *       bean-index gained the downward {@code consensus} edge without a native dep, per ADR-0033's
+ *       revisit trigger.)
  * </ul>
  *
  * <p>The reshapers reference {@link #nul(Json.Obj, String)} so the stub sites are greppable, and
@@ -66,14 +69,20 @@ public final class ScanStubs {
     REASONS.put(
         "block.timestamp",
         "needs network genesis system-start + slot-length (not wired into bean-index)");
-    // Transaction — one field not modelled on the decoded Transaction record.
-    REASONS.put(
-        "transaction.scriptDataHash",
-        "not modelled on the decoded Transaction; would require re-parsing the body CBOR");
+    // Transaction — scriptDataHash and metadata are now SERVED (task #65): scriptDataHash is
+    // re-parsed from the body CBOR (tx_body key 11) via ConwayTx.scriptDataHash, and metadata comes
+    // from the per-tx TxMetadataProjection. Only the wall-clock timestamp stays stubbed here.
     REASONS.put("transaction.timestamp", "needs network genesis system-start + slot-length");
+    // transaction.metadata is served from the per-tx TxMetadataProjection (a rollback-aware fold of
+    // each tx's auxiliary-data label map) when wired; null (partial) when the projection is not
+    // wired on this index or the transaction carries no (integer-labelled) metadata. Like the other
+    // trackers it re-folds the post-bootstrap tail, so a snapshot-bootstrapped index holds only
+    // post-snapshot metadata; a from-genesis fold holds it all.
     REASONS.put(
         "transaction.metadata",
-        "the aux-data is indexed by slot; the per-tx metadata projection is a later pass");
+        "served from the per-tx TxMetadataProjection (a rollback-aware fold of each tx's"
+            + " auxiliary-data label map, cardanoscan no-schema JSON) when wired; null when the"
+            + " projection is not wired or the transaction carries no metadata");
     // Asset — on-chain CIP-25/68 + off-chain CIP-26 metadata enrichment.
     REASONS.put(
         "asset.metadata",

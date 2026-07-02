@@ -219,7 +219,8 @@ public final class BeanIndexMain {
               projections.governanceTracker(),
               projections.withdrawalTracker(),
               leios.index(),
-              projections::projectionApisReady);
+              projections::projectionApisReady,
+              projections.txMetadata());
       System.out.printf(
           Locale.ROOT,
           "[bean-index] API serving ready in %.1fms; startup total %.1fms%n",
@@ -386,6 +387,9 @@ public final class BeanIndexMain {
       // Reward-account withdrawal ledger backing the cardanoscan rewardsWithdrawn field. Also not
       // persisted (re-folded from the tail on start), so it is not part of the snapshot bundle.
       WithdrawalTracker withdrawalTracker,
+      // Per-tx auxiliary-data (metadata) index backing the cardanoscan transaction.metadata field.
+      // Also not persisted (re-folded from the tail on start), so not part of the snapshot bundle.
+      TxMetadataProjection txMetadata,
       // Bootstrap catch-up plan (§W2c): fold the accounting projection over the settled store up to
       // the persisted index tip when it was seeded ahead-of-index. NONE for the non-persistent /
       // checkpoint-restored / unseeded cases. Consumed once, before the main backfill, in main().
@@ -649,6 +653,13 @@ public final class BeanIndexMain {
     // this folds the tx_body withdrawals off the same bus (rollback-aware). Not persisted.
     WithdrawalTracker withdrawalTracker = wireWithdrawalTracker(archiveBus);
 
+    // The per-tx auxiliary-data (metadata) index backing the cardanoscan transaction.metadata
+    // field.
+    // bean-index otherwise knows only a tx's metadata labels by slot; this folds the whole label
+    // map
+    // per txId off the same bus (rollback-aware). Not persisted — it re-folds the tail on start.
+    TxMetadataProjection txMetadata = wireTxMetadataProjection(archiveBus);
+
     return new RuntimeProjections(
         handleIndex,
         dexPools,
@@ -661,6 +672,7 @@ public final class BeanIndexMain {
         anchorArchive,
         governanceTracker,
         withdrawalTracker,
+        txMetadata,
         accounting.catchup(),
         new AtomicBoolean(projectionApisReady(opts, projectionSeed, index)));
   }
@@ -719,6 +731,34 @@ public final class BeanIndexMain {
           }
         });
     return tracker;
+  }
+
+  /**
+   * Build the per-tx auxiliary-data (metadata) index and subscribe it to the ingest bus (both the
+   * live-follow and backfill paths publish there), mirroring the ledger projection's rollback
+   * handling. A fold/rollback error disables it rather than crashing ingest (the tx {@code
+   * metadata} field then falls back to null).
+   */
+  private static TxMetadataProjection wireTxMetadataProjection(ChainEventBus bus) {
+    TxMetadataProjection projection = new TxMetadataProjection();
+    AtomicBoolean healthy = new AtomicBoolean(true);
+    bus.subscribe(
+        event -> {
+          if (!healthy.get()) {
+            return;
+          }
+          try {
+            switch (event) {
+              case ChainEvent.RollForward f -> projection.apply(f.block());
+              case ChainEvent.RollBackward b -> projection.rollbackTo(b.target());
+              case ChainEvent.RollBackwardToOrigin ignored -> projection.rollbackToOrigin();
+            }
+          } catch (RuntimeException e) {
+            healthy.set(false);
+            System.err.println("[bean-index] per-tx metadata index disabled: " + e);
+          }
+        });
+    return projection;
   }
 
   /**
@@ -2179,7 +2219,8 @@ public final class BeanIndexMain {
           null,
           null,
           leiosIndex,
-          () -> true);
+          () -> true,
+          null);
     }
 
     /**
@@ -2328,7 +2369,8 @@ public final class BeanIndexMain {
           governanceTracker,
           withdrawalTracker,
           leiosIndex,
-          () -> true);
+          () -> true,
+          null);
     }
 
     /**
@@ -2351,7 +2393,8 @@ public final class BeanIndexMain {
         GovernanceStateTracker governanceTracker,
         WithdrawalTracker withdrawalTracker,
         LeiosIndex leiosIndex,
-        java.util.function.BooleanSupplier projectionApisReady)
+        java.util.function.BooleanSupplier projectionApisReady,
+        TxMetadataProjection txMetadata)
         throws IOException {
       KupoHttpServer kupo = new KupoHttpServer(index);
       OgmiosServer ogmios =
@@ -2385,7 +2428,8 @@ public final class BeanIndexMain {
               epochToFirstSlot,
               optimalPoolCount,
               governanceTracker,
-              withdrawalTracker);
+              withdrawalTracker,
+              txMetadata);
       return new Servers(
           kupo,
           ogmios,
