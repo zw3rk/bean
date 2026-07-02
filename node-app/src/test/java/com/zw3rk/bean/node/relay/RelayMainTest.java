@@ -312,6 +312,41 @@ final class RelayMainTest {
     assertEquals(2000, cfg.windowHeaders());
   }
 
+  // ---- custom network magic: magic=<n> (e.g. leios / magic 164) ------------------------------
+
+  @Test
+  void netMagicKeyOverridesTheNetworkNameLookup() {
+    // leios (magic 164) is not in the NetworkTarget registry; magic= lets the relay serve any
+    // custom-magic network without a registry entry (mirrors the sentry's Network.of(tag, magic)).
+    RelayService.Config cfg =
+        RelayMain.parseNetSpec(
+            "leios:listen=3003,upstream=leios-node.play.dev.cardano.org:3001,magic=164");
+    assertEquals(164L, cfg.networkMagic(), "magic= drives the network magic, not the name");
+    assertEquals(3003, cfg.listenPort());
+    assertEquals(2160 + 600, cfg.windowHeaders(), "non-preview magic ⇒ k=2160 default window");
+  }
+
+  @Test
+  void netExplicitMagicWinsEvenForABuiltInName() {
+    // An explicit magic= overrides the name's registry magic (documents the precedence).
+    RelayService.Config cfg =
+        RelayMain.parseNetSpec("preview:listen=3001,upstream=bean.lan:3001,magic=42");
+    assertEquals(42L, cfg.networkMagic());
+  }
+
+  @Test
+  void netUnknownNetworkWithoutMagicIsRejected() {
+    // Without magic=, a non-built-in name falls through to NetworkTarget.resolve, which throws
+    // — so a custom network is only usable when its magic is given explicitly.
+    IllegalArgumentException ex =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                RelayMain.parseNetSpec(
+                    "leios:listen=3003,upstream=leios-node.play.dev.cardano.org:3001"));
+    assertTrue(ex.getMessage().contains("leios"), ex.getMessage());
+  }
+
   // ---- PeerSharing self-advertisement: --advertise / advertise=<host:port> -------------------
 
   @Test

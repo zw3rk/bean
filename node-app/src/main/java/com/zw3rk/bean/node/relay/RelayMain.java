@@ -220,6 +220,7 @@ public final class RelayMain {
     }
     return deriveConfig(
         network,
+        null, // single-network path: magic resolved from the --network name (no explicit override)
         upstreamHost,
         upstreamPort,
         upstreamListenPort,
@@ -237,7 +238,8 @@ public final class RelayMain {
 
   /**
    * Apply the standard per-network derivation to already-resolved raw values, producing a {@link
-   * RelayService.Config}: validate + default the body store; resolve the magic via {@link
+   * RelayService.Config}: validate + default the body store; use {@code explicitMagic} when given (a
+   * custom network's magic, e.g. leios/164) else resolve the magic via {@link
    * NetworkTarget} (it imports only {@code java.time} — no crypto/ledger — so it does not
    * compromise the relay's crypto-free isolation); derive k via {@link #securityParam}; default the
    * window to {@code k + }{@value #WINDOW_MARGIN} and the body cache to the full window. Shared by
@@ -246,6 +248,7 @@ public final class RelayMain {
    */
   private static RelayService.Config deriveConfig(
       String network,
+      Long explicitMagic,
       String upstreamHost,
       int upstreamPort,
       int upstreamListenPort,
@@ -266,7 +269,7 @@ public final class RelayMain {
     if (bodyStore.equals("disk") && dir == null) {
       dir = "db/relay-bodies"; // sensible default; on fly the entrypoint sets /data/bodies
     }
-    long magic = NetworkTarget.resolve(network).magic();
+    long magic = explicitMagic != null ? explicitMagic : NetworkTarget.resolve(network).magic();
     int k = securityParam(magic);
     int window = windowHeaders != null ? windowHeaders : k + WINDOW_MARGIN;
     int bodyCache = bodyCacheBlocks != null ? bodyCacheBlocks : window;
@@ -357,7 +360,10 @@ public final class RelayMain {
   /**
    * Parse one {@code --net} spec — {@code <network>:listen=<port>,upstream-listen=<port>,
    * pool-cold-vkey=<hex>[,upstream=<host:port>][,swarm][,advertise=<host:port>][,window-headers=<n>]
-   * [,body-store=mem|disk][,body-dir=<path>][,tx-buffer=<n>]} — into a {@link RelayService.Config}.
+   * [,body-store=mem|disk][,body-dir=<path>][,tx-buffer=<n>][,magic=<n>]} — into a {@link
+   * RelayService.Config}. {@code magic=<n>} sets the network magic explicitly for a custom network
+   * (e.g. {@code leios}, magic 164) that {@link NetworkTarget} does not know; otherwise the magic is
+   * resolved from the {@code <network>} name.
    * {@code listen} is required; exactly one of {@code upstream-listen} / {@code upstream} is
    * required; {@code pool-cold-vkey} (64 hex chars) is required iff {@code upstream-listen}; {@code
    * advertise} is the public {@code host:port} this relay advertises about itself via PeerSharing;
@@ -383,6 +389,7 @@ public final class RelayMain {
     int txBuffer = 1024; // matches the single-network default
     String bodyStore = "mem";
     String bodyDir = null;
+    Long magic = null; // optional magic=<n> override for a custom network (e.g. leios / 164)
 
     for (String token : rest.split(",")) {
       if (token.isEmpty()) {
@@ -409,6 +416,7 @@ public final class RelayMain {
         case "tx-buffer" -> txBuffer = Integer.parseInt(value);
         case "body-store" -> bodyStore = value;
         case "body-dir" -> bodyDir = value;
+        case "magic" -> magic = Long.parseLong(value);
         default ->
             throw new IllegalArgumentException("--net " + network + ": unknown key '" + key + "'");
       }
@@ -449,6 +457,7 @@ public final class RelayMain {
     }
     return deriveConfig(
         network,
+        magic, // explicit magic=<n> override (null ⇒ resolve the magic from the network name)
         upstreamHost,
         upstreamPort,
         upstreamListenPort,

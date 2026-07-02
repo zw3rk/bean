@@ -44,6 +44,7 @@ for net in $RELAY_NETWORKS; do
   ulisten=$(printenv "${up}_UPSTREAM_LISTEN" 2>/dev/null || true)
   upstream=$(printenv "${up}_UPSTREAM" 2>/dev/null || true)
   vkey=$(printenv "${up}_POOL_COLD_VKEY" 2>/dev/null || true)
+  netmagic=$(printenv "${up}_MAGIC" 2>/dev/null || true)
 
   if [ -z "$listen" ]; then
     printf '✗ %s_LISTEN is unset — the public fan-out port peers fetch the %s chain on.\n' "$up" "$net" >&2
@@ -62,12 +63,19 @@ for net in $RELAY_NETWORKS; do
     adv=",advertise=${PUBLIC_IP}:${listen}"
   fi
 
+  # Custom-magic networks (e.g. leios / 164) that NetworkTarget does not know by name set <NET>_MAGIC;
+  # emit magic=<n> so RelayMain resolves the magic explicitly instead of from the network name.
+  mag=""
+  if [ -n "${netmagic:-}" ]; then
+    mag=",magic=${netmagic}"
+  fi
+
   # Upstream role: the producer dials IN (upstream-listen, topology i — default) OR we dial it (upstream).
   if [ -n "$ulisten" ]; then
-    spec="${net}:listen=${listen},upstream-listen=${ulisten},pool-cold-vkey=${vkey},swarm,body-store=disk,body-dir=/data/${net}${adv}"
+    spec="${net}:listen=${listen},upstream-listen=${ulisten},pool-cold-vkey=${vkey},swarm,body-store=disk,body-dir=/data/${net}${adv}${mag}"
     role="upstream-listen ${ulisten}"
   elif [ -n "$upstream" ]; then
-    spec="${net}:listen=${listen},upstream=${upstream},pool-cold-vkey=${vkey},swarm,body-store=disk,body-dir=/data/${net}${adv}"
+    spec="${net}:listen=${listen},upstream=${upstream},pool-cold-vkey=${vkey},swarm,body-store=disk,body-dir=/data/${net}${adv}${mag}"
     role="upstream ${upstream}"
   else
     printf '✗ neither %s_UPSTREAM_LISTEN nor %s_UPSTREAM is set for %s — the producer must either dial IN\n' "$up" "$up" "$net" >&2
