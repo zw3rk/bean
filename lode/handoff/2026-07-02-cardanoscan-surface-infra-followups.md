@@ -27,17 +27,17 @@ idx. Three follow-ups remain that require an infra `colmena apply` and/or DNS ac
   `modules/sentry-ingest.nix`) — a `colmena apply` now would deploy their unfinished work. Needs a
   clean branch / coordination before applying.
 
-## #43 — enable accounting on preprod (+ mainnet)
-- **Prep done:** `config/preprod/{shelley,byron}-genesis.json` staged on the box (official
-  play.dev configs). preprod already has `--immutabledb` + `--relay-host`, so the seed → stage-1
-  ImmutableDB fold → stage-2 retry/resume relay catch-up path works (same as preview).
-- **To finish (on a clean infra branch):** in `modules/bean-index.nix` set `accounting = true;` for
-  the `preprod` network entry (mirrors `preview` at line ~145), `colmena apply --on idx`. On restart
-  it seeds from genesis + folds to the tip (a one-time cost, then checkpointed).
-- **mainnet — caveat, do NOT enable blind:** the from-genesis accounting fold across ALL mainnet
-  eras (Byron→Conway, ~11M+ blocks) is heavy and, unlike the testnets, **not yet proven** end-to-end;
-  it also contends with ClickHouse + 3 indexers on the shared box. Validate the multi-era fold
-  offline (or on a scratch box) before enabling on the prod idx host.
+## #43 — enable accounting on preprod ✅ DONE (mainnet → #51)
+- **preprod: DONE + verified live (2026-07-02).** Staged `config/preprod/{shelley,byron}-genesis.json`,
+  set `accounting = true;` for preprod in `modules/bean-index.nix` (infra commit `83bea7a`), and
+  `colmena apply --on idx` (idx-only — only `bean-index-preprod` restarted; the teammate's
+  intel-targeted `sentry-ingest.nix` WIP was stashed for the apply + restored untouched). The #34
+  retry/resume closed the ~7177-block gap across relay reconnects → `REACHED_TIP` → checkpoint written.
+  `preprod :1454` serves real accounting (`reserves 5.99P`, `treasury 8.70P`, `stale:false`).
+- **mainnet → tracked as #51, do NOT enable blind:** the from-genesis accounting fold across ALL
+  mainnet eras (Byron→Conway, ~11M+ blocks) is heavy and, unlike the testnets, **not yet proven**
+  end-to-end; it also contends with ClickHouse + 3 indexers on the shared box. **Validate the
+  multi-era fold offline (scratch box) first**, then enable via the same colmena path as preprod.
 
 ## #44 — kalxas.rest public REST proxy
 - The `/api/v1` reverse_proxy route already exists on `<net>.idx.kalxas.com` (bean-index.nix ~L270).
