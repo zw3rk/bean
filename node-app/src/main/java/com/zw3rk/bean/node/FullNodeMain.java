@@ -2056,6 +2056,7 @@ public final class FullNodeMain {
             target,
             network,
             chainDb,
+            dbDir, // FX4: the praos-nonce checkpoint honors --db-dir (was hardcoded db/<network>)
             followSink,
             ledgerStateTracker, // G1b: the live per-epoch σ source for the per-peer validators
             snapshotStateBytes,
@@ -2163,6 +2164,7 @@ public final class FullNodeMain {
       NetworkTarget target,
       String network,
       ChainDb chainDb,
+      Path dbDir,
       BlockSink followSink,
       PoolDistributionSource liveDistribution,
       byte[] snapshotStateBytes,
@@ -2207,7 +2209,9 @@ public final class FullNodeMain {
     // our tip (a stale checkpoint for a wiped/rolled-back store must not seed a phantom point) —
     // see
     // resumableCheckpoint.
-    Path nonceCheckpointFile = Path.of("db", network).resolve("praos-nonce");
+    // FX4: honor --db-dir — the checkpoint lives under this instance's state dir, not db/<network>,
+    // so co-located same-network instances don't share (and corrupt) one η checkpoint.
+    Path nonceCheckpointFile = PraosNonceCheckpoint.defaultPath(dbDir);
     Optional<PraosNonceCheckpoint> onDiskCk = PraosNonceCheckpoint.readFrom(nonceCheckpointFile);
     Optional<PraosNonceCheckpoint> resumeCk =
         onDiskCk.flatMap(c -> resumableCheckpoint(chainDb, c));
