@@ -334,7 +334,7 @@ relay-fly-status: ## ✈  Show the relay fleet's machines + regions
 
 # One relay per region; the anycast dedicated IP routes each downstream peer to its nearest relay.
 RELAY_REGIONS ?= fra,ams,lhr,ord,iad,sjc,gru,jnb,bom,sin,nrt,syd
-relay-fly-scale: ## ✈  One 512MB relay per region — clones into any MISSING region (RELAY_REGIONS=…)
+relay-fly-scale: ## ✈  One 256MB relay per region — clones into any MISSING region (RELAY_REGIONS=…)
 	$(NIX_FLY) sh -c 'cd cloud/relay-fly && bash scale.sh $(RELAY_REGIONS)'
 
 # self-contained distributions (bin/ + lib/) for deployment — pure JDK, no native

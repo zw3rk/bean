@@ -18,7 +18,11 @@ Each network needs **two** ports with different roles, so preview + preprod ⇒ 
 | network | fan-out (peers fetch) | upstream-listen (producer dials in) | `--pool-cold-vkey` |
 |---|---|---|---|
 | preview | `3001` | `4001` | `271e1e53…` (pool1f888 — `wallet/preview`) |
-| preprod | `3002` | `4002` | *(preprod pool — pending AK2)* |
+| preprod | `3002` | `4002` | `271e1e53…` (**shared cold key** — reused across testnets; hot keys differ) |
+| leios (magic 164) | `3003` | `4003` | `271e1e53…` (shared cold key) — **config on the `leios-m8` branch** |
+
+> Canonical, cross-app port map (relay + sentry, incl. mainnet 3000) lives in the repo `CLAUDE.md`
+> ("Deployment topology & fly port map"). mainnet is sentry-only on 3000; there is no mainnet relay yet.
 
 - **fan-out** (`<NET>_LISTEN`) — the public port peers fetch that network's chain on.
 - **upstream-listen** (`<NET>_UPSTREAM_LISTEN`) — the port the NAT'd producer **dials in** on (ADR-0017
@@ -67,5 +71,6 @@ make relay-fly-scale   # one relay per region — clones into any MISSING region
 - Bodies are **off-heap on disk** (`body-store=disk`, `body-dir=/data/<net>`) for every network, so the
   heap is just the per-network header windows + offset indices — a few MB across preview + preprod. The
   bodies live on `/data`, the machine's **ephemeral** fs (re-synced on restart, **no paid volume**).
-- Two networks on a 256 MB box is the design target (the bean-sentry runs three). If following + serving
-  both networks runs into memory, bump `[[vm]] memory` to `512mb`.
+- **256 MB is the tier — stay on it.** Two networks on a 256 MB box is the design target (the bean-sentry
+  runs three). Bump `[[vm]] memory` to `512mb` **only** as a last resort on a *proven* OOM (watch `make
+  relay-fly-mem` — RSS must stay < 150), never by default.

@@ -101,7 +101,7 @@ port = 4002
 
 # 256 MB VM (multi-network on one JVM, like the bean-sentry). Bodies spill to /data via
 # `body-store=disk` — the container's EPHEMERAL fs (fine to lose on restart — re-synced), so no
-# volume/mount is needed. If both networks following + serving runs into memory, bump to 512mb.
+# volume/mount is needed. STAY ON 256 MB — bump to 512mb only as a last resort on a proven OOM.
 [[vm]]
 size = "shared-cpu-1x"
 memory = "256mb"

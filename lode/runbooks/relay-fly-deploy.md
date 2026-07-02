@@ -9,11 +9,12 @@ Create a **new fly app** and run **one relay per machine serving preview + prepr
 on **256 MB boxes**, deployed the same way as the bean-sentries (`make relay-fly-*` ≈ `make
 sentry-fly-*`). The darwin-2 preview + preprod producers both dial this app (topology i).
 
-> **Prerequisite — the multi-network relay must be built first.** Today's relay is single-network; the
-> multi-network capability (one JVM, N networks, the 4-port model, 256 MB packaging) is
-> [multi-network-relay.md](../plan/multi-network-relay.md) MN1–MN6. This runbook is the deploy once
-> MN5 (256 MB multi-network packaging) lands. **Interim:** you can deploy a single-network relay now
-> with the current `cloud/relay-fly` (512 MB, one network) and split per network into two apps.
+> **The multi-network 256 MB relay is the current `cloud/relay-fly`.** One JVM serves every network in
+> `RELAY_NETWORKS` (preview + preprod) on the 4-port model, with bodies off-heap via `body-store=disk`
+> so the heap stays tiny on a 256 MB box. Deploy with `make relay-fly-deploy` + `make relay-fly-scale`.
+> **Stay on the 256 MB tier** — bump to 512 MB only on a *proven* OOM, never by default. (History: this
+> superseded the earlier single-network 512 MB relay; design in
+> [multi-network-relay.md](../plan/multi-network-relay.md).)
 
 > **Owner-gated.** `fly apps create` / IP allocation / `deploy` create billed, public infrastructure —
 > run these yourself (or explicitly authorise). The agent does not run them.

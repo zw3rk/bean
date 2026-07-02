@@ -87,6 +87,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [decisions/0032-koios-shape-compat-facade.md](decisions/0032-koios-shape-compat-facade.md) — ADR-0032: Koios-shape compatibility facade — decision
 - [decisions/0033-cardanoscan-compat-surface.md](decisions/0033-cardanoscan-compat-surface.md) — ADR-0033: cardanoscan-compat surface + ledger accounting in the indexer — decision
 - [glossary.md](glossary.md) — Glossary
+- [handoff/2026-07-02-cnt-dex.md](handoff/2026-07-02-cnt-dex.md) — CNT/DEX review-fix handoff
 - [plan/adoption-latency.md](plan/adoption-latency.md) — Producer adoption latency — keep the forge tip fresh
 - [plan/bean-cnt-dex-analytics.md](plan/bean-cnt-dex-analytics.md) — bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mempool
 - [plan/bean-index-100k-scaling.md](plan/bean-index-100k-scaling.md) — bean-index — scaling to 100k req/s

@@ -34,20 +34,32 @@ JVM and the swarm **discovery** (the same machines run every network). No cross-
 | network | fan-out (peers fetch) | upstream-listen (producer dials in) | `--pool-cold-vkey` |
 |---|---|---|---|
 | preview | 3001 | 4001 | `271e1e53…` (pool1f888 — `wallet/preview`) |
-| preprod | 3002 | 4002 | *(preprod pool — TODO)* |
+| preprod | 3002 | 4002 | `271e1e53…` (**shared cold key** — testnets reuse it; hot keys differ) |
+| leios (magic 164) | 3003 | 4003 | `271e1e53…` (shared cold key) — **`leios-m8` branch** |
+
+> Canonical cross-app map (relay + sentry, incl. mainnet 3000) is in the repo `CLAUDE.md`. leios needs an
+> explicit magic (`--net leios:…,magic=164`) — see the `magic=` grammar item below.
 
 Fan-out and upstream-listen are **different roles** (serve responders vs accept-the-producer + run the
 follow initiators), so they need **different ports** — 4 total. All 4 are public fly `[[services]]`
 (the producers are external — darwin-2 — so the upstream-listen ports must be reachable; the option-(1)
 auth gates them).
 
-### Auth — one credential per network
+### Auth — shared cold key, a distinct hot credential per network
 
-Each network's upstream-listen instance verifies the dialing producer against its **own**
-`--pool-cold-vkey` (the network's pool). So **one relay-auth credential per network**:
-- **preview:** minted from `pool1f888` (`wallet/preview/relay-auth.{skey,cert}`, done). The preview
-  producer presents it.
-- **preprod:** mint from a **preprod** pool's cold key (on the preprod side) — see the runbook.
+Testnets **share the pool cold key** (preview/preprod/leios all reuse `271e1e53…` — the cold + VRF keys
+are one set, `keys/README.md`), so every network is configured with the **same** `--pool-cold-vkey`.
+But each network gets its **own relay-auth *hot* credential** minted from that shared cold key (a distinct
+`RelayAuthCert` with its own `counter`, so they rotate independently). The `RelayAuthCert` is **not**
+network-bound (only the per-connection challenge binds the magic), so one credential *would* validate on
+any network sharing the cold key — we still split per network for independent rotation + blast-radius:
+- **preview:** minted from `pool1f888` (`wallet/preview/relay-auth.{skey,cert}`, done).
+- **preprod:** mint from the **shared** cold key → `keys/BEAN1/relay-auth.preprod.{skey,cert}` (AK2).
+- **leios:** mint from the shared cold key → `keys/BEAN1/relay-auth.leios.{skey,cert}` (AK3), when a
+  leios producer stands up.
+
+(The relay-auth hot key is **separate** from the SPO forging hot keys — KES + opcert — which are *also*
+per-network with their own key-period counters; see `keys/README.md`.)
 
 (Relay-auth is a *dedicated* key, not a pool's KES key, so a multi-pool node uses ONE credential per
 network regardless of how many pools it forges — see [light-relay-roadmap.md](light-relay-roadmap.md)
@@ -110,8 +122,11 @@ disk`** per network (off-heap bodies on the ephemeral `/data`), so the heap is j
 **Auth keys:**
 - [x] **AK1 preview** — `wallet/preview/relay-auth.{skey,cert}` (pool1f888). *(Re-mint from a pool you
   call BEAN0 if you want a different/dedicated one — one offline command, see the keygen runbook.)*
-- [ ] **AK2 preprod** — mint from a preprod pool's cold key (preprod side);
-  [relay-auth-keygen.md](../runbooks/relay-auth-keygen.md).
+- [ ] **AK2 preprod** — mint from the **shared** cold key → `keys/BEAN1/relay-auth.preprod.{skey,cert}`
+  (distinct `counter`); [relay-auth-keygen.md](../runbooks/relay-auth-keygen.md).
+- [ ] **AK3 leios** — mint from the shared cold key → `keys/BEAN1/relay-auth.leios.{skey,cert}` when a
+  magic-164 producer stands up (gated on the leios adoption stack — see
+  [relay-sentry-leios-extension.md](relay-sentry-leios-extension.md)).
 
 **Deploy (owner-gated):** see [relay-fly-deploy.md](../runbooks/relay-fly-deploy.md) — new app + IPs +
 4 ports + deploy + point the producers + scale + verify.

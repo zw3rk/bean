@@ -410,6 +410,32 @@ analytics indexer — [ADR-0011](lode/decisions/0011-bean-index-component.md).)
 > (`scripts/check-dependency-direction.sh`, ADR-0009) fail the build on native-access
 > creep or an upward / ledger→native dependency edge.
 
+## Deployment topology & fly port map (relay + sentry) — memorize this
+
+Two fly.io apps carry bean to the public network: the **`bean-relays`** fan-out relay
+(`cloud/relay-fly`, crypto-free `--relay-mode`, one JVM serving N networks) and the **`bean-sentry`**
+edge capture agent (`cloud/sentry-fly`). **The network→port mapping is identical across both apps** —
+this is the canonical reference:
+
+| network | magic | sentry inbound | relay fan-out (peers fetch) | relay upstream-listen (producer dials in) |
+|---|---|---|---|---|
+| mainnet | 764824073 | **3000** | — (no mainnet relay yet) | — |
+| preview | 2 | **3001** | 3001 | 4001 |
+| preprod | 1 | **3002** | 3002 | 4002 |
+| leios | 164 | **3003** | 3003 | 4003 |
+
+- **Scheme:** fan-out / sentry-inbound = **300x**, relay upstream-listen = **400x**, last digit matched
+  (preview 1, preprod 2, leios 3). **mainnet is pinned to 3000** because the sentry IPs join the ZW3RK
+  pool's registered relay `relays.zw3rkpool.com:3000` (avoids a mainnet re-registration / ADA spend).
+- **`3003` is NOT a conflict** with `scripts/oracle.sh` (a *local* stock-node oracle also uses 3003) —
+  that runs on a different machine and fly `internal_port`s are per-microVM.
+- **256 MB is the tier** for both apps (bodies off-heap via `body-store=disk`); bump to 512 MB only on a
+  *proven* OOM, never by default.
+- **leios (3003/4003) config lives on the `leios-m8` branch only** — master can't decode Dijkstra blocks
+  (byte codecs gated on the CDDL freeze), so a leios relay/sentry builds from `leios-m8`. leios reuses the
+  shared cold+VRF keys but needs its **own** hot keys (relay-auth cert + KES/opcert, own counter).
+- Full plan + adoption blocker stack: [lode/plan/relay-sentry-leios-extension.md](lode/plan/relay-sentry-leios-extension.md).
+
 ## Toolchain (verified)
 
 nix dev shell provides: `temurin-bin-25` (JDK 25.0.3), `gradle_9` (9.4.1, runs
