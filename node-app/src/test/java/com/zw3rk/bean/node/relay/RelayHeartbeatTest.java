@@ -1,0 +1,152 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.relay;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.network.protocols.Tip;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.Test;
+
+/**
+ * Unit tests for {@link RelayHeartbeat} — the periodic relay-fleet health line. Each tick reads the
+ * {@link RelayPeerRegistry} peer counts + the served window {@link Tip} and emits one structured,
+ * scrapable line: peer counts + tip slot/block + a "parked" (tip-not-advancing) backhaul-stall
+ * signal. The tests drive {@link RelayHeartbeat#tick()} directly (deterministic — no thread/sleep).
+ *
+ * <p>Positive: counts + tip surface in the sample/line; a moving tip is not parked. Negative/edge:
+ * a stalled tip is flagged parked, the first tick has no baseline, origin/rollback tips format
+ * without error, and the CSV row lines up with the header.
+ */
+final class RelayHeartbeatTest {
+
+  private static Tip tipAt(long slot, long block) {
+    return new Tip(Point.at(slot, new byte[] {1, 2, 3}), block);
+  }
+
+  /** A heartbeat over a fixed registry + a mutable tip holder, emitting into {@code lines}. */
+  private static RelayHeartbeat heartbeat(
+      RelayPeerRegistry reg, AtomicReference<Tip> tip, List<String> lines) {
+    return new RelayHeartbeat(reg, tip::get, 2L /* preview */, 30_000L, lines::add);
+  }
+
+  @Test
+  void aTickSurfacesPeerCountsAndTheServedTip() {
+    RelayPeerRegistry reg = new RelayPeerRegistry();
+    reg.onConnect("inbound:/1.2.3.4:40001"); // external pool
+    reg.onConnect("inbound:/fdaa:0:1::2:3001"); // fly-6PN sibling
+    AtomicReference<Tip> tip = new AtomicReference<>(tipAt(1000, 42));
+    List<String> lines = new ArrayList<>();
+
+    RelayHeartbeat.Sample s = heartbeat(reg, tip, lines).tick();
+
+    assertEquals("preview", s.network());
+    assertEquals(1000, s.servedTipSlot());
+    assertEquals(42, s.servedTipBlock());
+    assertEquals(1, s.externalPeers());
+    assertEquals(1, s.internalPeers());
+    assertEquals(2, s.activeConnections());
+    assertFalse(s.parked(), "the first tick has no baseline ⇒ not parked");
+    assertEquals(1, lines.size(), "one line emitted per tick");
+    assertTrue(lines.get(0).contains("ext=1"), "line carries the external-peer count");
+    assertTrue(lines.get(0).contains("preview"), "line names the network");
+  }
+
+  @Test
+  void aMovingTipIsNotParkedAndReportsForwardAdvance() {
+    RelayPeerRegistry reg = new RelayPeerRegistry();
+    AtomicReference<Tip> tip = new AtomicReference<>(tipAt(1000, 10));
+    RelayHeartbeat hb = heartbeat(reg, tip, new ArrayList<>());
+
+    hb.tick(); // baseline at slot 1000
+    tip.set(tipAt(1020, 11)); // the follow advanced one block (~one slot-group)
+    RelayHeartbeat.Sample s = hb.tick();
+
+    assertEquals(20, s.tipAdvance(), "advance = new slot − previous slot");
+    assertFalse(s.parked(), "a tip that advanced is healthy");
+  }
+
+  @Test
+  void aStalledTipIsFlaggedParkedAsABackhaulStallSignal() {
+    RelayPeerRegistry reg = new RelayPeerRegistry();
+    AtomicReference<Tip> tip = new AtomicReference<>(tipAt(1000, 10));
+    List<String> lines = new ArrayList<>();
+    RelayHeartbeat hb = heartbeat(reg, tip, lines);
+
+    hb.tick(); // baseline
+    RelayHeartbeat.Sample s = hb.tick(); // tip unchanged across the interval
+
+    assertEquals(0, s.tipAdvance());
+    assertTrue(s.parked(), "no forward progress across a heartbeat ⇒ parked (backhaul stall?)");
+    assertTrue(lines.get(1).contains("PARKED"), "the parked line is human-flagged for scraping");
+  }
+
+  @Test
+  void aRolledBackTipCountsAsNoForwardProgress() {
+    RelayPeerRegistry reg = new RelayPeerRegistry();
+    AtomicReference<Tip> tip = new AtomicReference<>(tipAt(1000, 10));
+    RelayHeartbeat hb = heartbeat(reg, tip, new ArrayList<>());
+
+    hb.tick();
+    tip.set(tipAt(980, 9)); // a rollback moved the tip backwards
+    RelayHeartbeat.Sample s = hb.tick();
+
+    assertEquals(-20, s.tipAdvance());
+    assertTrue(s.parked(), "a backwards tip is not forward progress");
+  }
+
+  @Test
+  void anOriginTipFormatsWithoutError() {
+    RelayPeerRegistry reg = new RelayPeerRegistry();
+    AtomicReference<Tip> tip = new AtomicReference<>(new Tip(Point.ORIGIN, 0));
+    RelayHeartbeat.Sample s = heartbeat(reg, tip, new ArrayList<>()).tick();
+
+    assertEquals(-1, s.servedTipSlot(), "Point.ORIGIN slot is -1");
+    assertEquals(0, s.servedTipBlock());
+    // logLine + csvRow must not throw on an origin tip.
+    assertTrue(s.logLine().contains("slot=-1"));
+    assertFalse(s.csvRow().isBlank());
+  }
+
+  @Test
+  void theCsvRowLinesUpWithTheHeader() {
+    RelayPeerRegistry reg = new RelayPeerRegistry();
+    reg.onConnect("inbound:/1.2.3.4:40001");
+    AtomicReference<Tip> tip = new AtomicReference<>(tipAt(1000, 42));
+    RelayHeartbeat.Sample s = heartbeat(reg, tip, new ArrayList<>()).tick();
+
+    int headerCols = RelayHeartbeat.csvHeader().split(",", -1).length;
+    int rowCols = s.csvRow().split(",", -1).length;
+    assertEquals(headerCols, rowCols, "every header column has a value");
+    assertTrue(RelayHeartbeat.csvHeader().contains("external_peers"));
+    assertTrue(RelayHeartbeat.csvHeader().contains("parked"));
+  }
+
+  @Test
+  void networkNamesResolveFromMagicWithAFallback() {
+    assertEquals("mainnet", RelayHeartbeat.networkName(764824073L));
+    assertEquals("preview", RelayHeartbeat.networkName(2L));
+    assertEquals("preprod", RelayHeartbeat.networkName(1L));
+    assertEquals("leios", RelayHeartbeat.networkName(164L));
+    assertEquals("magic-42", RelayHeartbeat.networkName(42L), "an unknown magic falls back");
+  }
+}
