@@ -44,6 +44,15 @@ public final class Main {
       com.zw3rk.bean.node.relay.RelayMain.run(withoutFlag(args, "--relay-mode"));
       return;
     }
+    // Leios follower/relay mode (bean --leios-follow): follow the live Leios testnet's RB + EB layer
+    // and optionally serve it (--listen PORT) / vote (--vote-key). Delegates to LeiosFollowMain
+    // (which inits its own crypto), so route before requireLibsodiumEd25519 — the same shape as
+    // --relay-mode. Lets the `make dist` bundle launch the :3003 leios relay via
+    // `bin/cardano-bean --leios-follow …` (RL1), not only the :node-app:leiosFollow Gradle task.
+    if (java.util.Arrays.asList(args).contains("--leios-follow")) {
+      com.zw3rk.bean.node.leios.LeiosFollowMain.main(withoutFlag(args, "--leios-follow"));
+      return;
+    }
     NativeCrypto
         .requireLibsodiumEd25519(); // match cardano-node's Ed25519 accept set (CRY-1/POOLCRY-1)
     String network = "preview";
