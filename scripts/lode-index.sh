@@ -29,8 +29,11 @@ if [ "$#" -ne 0 ]; then
   exit 2
 fi
 
-is_reserved() { case "$(basename "$1")" in index.md|log.md) return 0 ;; *) return 1 ;; esac; }
-title_of() { local t; t="$(grep -m1 '^# ' "$1" | sed 's/^# //')"; printf '%s' "${t:-$(basename "$1")}"; }
+# Path helpers use bash parameter expansion, NOT dirname/basename subshells: every path here is a
+# `lode/…` git path (always ≥1 slash), so `${p%/*}`==dirname and `${p##*/}`==basename byte-for-byte —
+# and this avoids ~33k fork+exec calls (each ~8ms on macOS) that made the full run take >5 min.
+is_reserved() { case "${1##*/}" in index.md|log.md) return 0 ;; *) return 1 ;; esac; }
+title_of() { local t; t="$(grep -m1 '^# ' "$1" | sed 's/^# //')"; printf '%s' "${t:-${1##*/}}"; }
 finish_file() {
   local target="$1" expected="$2"
   if [ "$mode" = "check" ]; then
@@ -54,8 +57,8 @@ docs="$work/docs"; dirs="$work/dirs"
 git ls-files 'lode/**/*.md' 'lode/*.md' | sort -u > "$docs"
 # Every directory that has any tracked doc beneath it (self + all ancestors up to lode).
 while IFS= read -r md; do
-  d="$(dirname "$md")"
-  while :; do echo "$d"; [ "$d" = "lode" ] && break; d="$(dirname "$d")"; done
+  d="${md%/*}"
+  while :; do echo "$d"; [ "$d" = "lode" ] && break; d="${d%/*}"; done
 done < "$docs" | sort -u > "$dirs"
 
 # --- 1. README global index (concept docs only; reserved files excluded) ------
@@ -103,14 +106,16 @@ while IFS= read -r d; do
     echo
     # Immediate subdirectories (those with docs beneath them).
     while IFS= read -r sub; do
-      [ "$(dirname "$sub")" = "$d" ] || continue
-      printf -- '- 📁 [%s/](%s/index.md)\n' "$(basename "$sub")" "$(basename "$sub")"
+      # parent-of "$sub" == "$d": `${sub%/*}` == dirname, except dirname "lode" = "." (never a $d),
+      # which `${sub%/*}` would wrongly leave as "lode" — so guard the bare "lode" case explicitly.
+      { [ "$sub" = "lode" ] || [ "${sub%/*}" != "$d" ]; } && continue
+      printf -- '- 📁 [%s/](%s/index.md)\n' "${sub##*/}" "${sub##*/}"
     done < "$dirs"
     # Immediate concept docs (reserved index.md/log.md excluded).
     while IFS= read -r md; do
-      [ "$(dirname "$md")" = "$d" ] || continue
+      [ "${md%/*}" = "$d" ] || continue
       is_reserved "$md" && continue
-      printf -- '- [%s](%s)\n' "$(title_of "$md")" "$(basename "$md")"
+      printf -- '- [%s](%s)\n' "$(title_of "$md")" "${md##*/}"
     done < "$docs"
   } > "$expected"
   finish_file "$d/index.md" "$expected"
