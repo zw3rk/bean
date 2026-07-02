@@ -161,11 +161,14 @@ becomes a measured problem.
 ## 4. Task breakdown (proposed Workstream 6)
 
 **Phase 0 — de-risk (do first; may outrank projections):**
-- [ ] Investigate the `librocksdbjni` SIGSEGV (`FailIfCfHasTs`, ForkJoinPool
-      workers) seen in the preview run. Determine whether RocksDB
-      iterators/handles are shared across virtual/FJP threads without
-      synchronization. A backend that crashes under concurrency cannot pass the
-      readiness gate regardless of projections. (Separate doc/issue.)
+- [x] Investigate the `librocksdbjni` SIGSEGV (`FailIfCfHasTs`, ForkJoinPool
+      workers) seen in the preview run. Root cause: the HTTP/RPC surfaces usually
+      read under `synchronized(index)`, but `RocksDbIndex` did not enforce that
+      monitor on its own public native-facing methods, so direct callers could race
+      `close()` after the volatile `ensureOpen()` check and while RocksDB handles or
+      iterators were still in use. Fix: `RocksDbIndex` now monitor-guards its public
+      `LiveIndex`/`QueryIndex`/leaderboard surface, and a reflection regression keeps
+      new public native-facing methods from bypassing that boundary.
 
 **Phase 1 — restore-side seam (smallest useful step):**
 - [x] Add a settled-frontier bundle reader/validator for the RocksDB backend
@@ -239,7 +242,7 @@ Gate) with:
 - [x] Repair the live `idx.kalxas.com` preview RocksDB projection bundle, restart with
       RocksDB selected, and record post-restart evidence before removing the temporary
       `BEAN_BACKEND=lsm` override.
-- [ ] The `librocksdbjni` concurrency SIGSEGV is root-caused and fixed (Phase 0).
+- [x] The `librocksdbjni` concurrency SIGSEGV is root-caused and fixed (Phase 0).
 
 ## 8. Open questions
 

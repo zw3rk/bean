@@ -345,7 +345,7 @@ public final class RocksDbIndex
     }
   }
 
-  public StartupTimings startupTimings() {
+  public synchronized StartupTimings startupTimings() {
     return startupTimings;
   }
 
@@ -496,7 +496,7 @@ public final class RocksDbIndex
   }
 
   @Override
-  public void apply(IngestBlock block) {
+  public synchronized void apply(IngestBlock block) {
     Objects.requireNonNull(block, "block");
     if (tip != null && block.point().compareTo(tip) <= 0) {
       throw new IllegalArgumentException(
@@ -710,7 +710,7 @@ public final class RocksDbIndex
   }
 
   @Override
-  public void rollbackTo(IndexPoint target) {
+  public synchronized void rollbackTo(IndexPoint target) {
     Objects.requireNonNull(target, "target");
     try {
       while (tip != null && tip.compareTo(target) > 0) {
@@ -730,7 +730,7 @@ public final class RocksDbIndex
   }
 
   @Override
-  public void rollbackToOrigin() {
+  public synchronized void rollbackToOrigin() {
     try {
       while (tip != null) {
         rollbackTipOnce();
@@ -1002,17 +1002,17 @@ public final class RocksDbIndex
   }
 
   @Override
-  public Optional<IndexPoint> tip() {
+  public synchronized Optional<IndexPoint> tip() {
     return Optional.ofNullable(tip);
   }
 
   @Override
-  public int matchCount() {
+  public synchronized int matchCount() {
     return Math.toIntExact(matchCount);
   }
 
   @Override
-  public Optional<Match> getMatch(OutputRef ref) {
+  public synchronized Optional<Match> getMatch(OutputRef ref) {
     byte[] rk = refKey(ref);
     try {
       byte[] create = get(Cf.MATCHES, rk);
@@ -1029,42 +1029,42 @@ public final class RocksDbIndex
   }
 
   @Override
-  public List<Match> matchesByAddress(byte[] address) {
+  public synchronized List<Match> matchesByAddress(byte[] address) {
     return resolve(scanCompositeRefs(Cf.BY_ADDRESS, variablePrefix(address)));
   }
 
   @Override
-  public List<Match> matchesByPaymentCredential(Credential cred) {
+  public synchronized List<Match> matchesByPaymentCredential(Credential cred) {
     return resolve(scanCompositeRefs(Cf.BY_PAYMENT_CRED, variablePrefix(credKey(cred))));
   }
 
   @Override
-  public List<Match> matchesByStakeCredential(Credential cred) {
+  public synchronized List<Match> matchesByStakeCredential(Credential cred) {
     return resolve(scanCompositeRefs(Cf.BY_STAKE_CRED, variablePrefix(credKey(cred))));
   }
 
   @Override
-  public List<Match> matchesByAsset(AssetId asset) {
+  public synchronized List<Match> matchesByAsset(AssetId asset) {
     return resolve(scanCompositeRefs(Cf.BY_ASSET, variablePrefix(assetKey(asset))));
   }
 
   @Override
-  public List<Match> matchesByPolicy(byte[] policyId) {
+  public synchronized List<Match> matchesByPolicy(byte[] policyId) {
     return resolve(scanCompositeRefs(Cf.BY_POLICY, policyId));
   }
 
   @Override
-  public List<Match> createdBy(byte[] txId) {
+  public synchronized List<Match> createdBy(byte[] txId) {
     return resolve(scanCompositeRefs(Cf.BY_CREATING_TX, txId));
   }
 
   @Override
-  public List<Match> spentBy(byte[] txId) {
+  public synchronized List<Match> spentBy(byte[] txId) {
     return resolve(scanCompositeRefs(Cf.BY_SPENDING_TX, txId));
   }
 
   @Override
-  public Optional<byte[]> datum(byte[] hash) {
+  public synchronized Optional<byte[]> datum(byte[] hash) {
     try {
       return Optional.ofNullable(get(Cf.DATUM_BY_HASH, hash));
     } catch (RocksDBException e) {
@@ -1073,7 +1073,7 @@ public final class RocksDbIndex
   }
 
   @Override
-  public Optional<ScriptEntry> script(byte[] hash) {
+  public synchronized Optional<ScriptEntry> script(byte[] hash) {
     try {
       byte[] bytes = get(Cf.SCRIPT_BY_HASH, hash);
       return bytes == null ? Optional.empty() : Optional.of(IndexCodecs.decodeScript(bytes));
@@ -1083,7 +1083,7 @@ public final class RocksDbIndex
   }
 
   @Override
-  public List<MetadataEntry> metadata(long slot) {
+  public synchronized List<MetadataEntry> metadata(long slot) {
     List<MetadataEntry> out = new ArrayList<>();
     for (byte[] value : scanValues(Cf.METADATA_BY_SLOT, slotKey(slot))) {
       out.add(decodeMetadata(value));
@@ -1092,7 +1092,7 @@ public final class RocksDbIndex
   }
 
   @Override
-  public List<MintEvent> assetMintHistory(AssetId asset) {
+  public synchronized List<MintEvent> assetMintHistory(AssetId asset) {
     List<MintEvent> out = new ArrayList<>();
     for (byte[] value : scanValues(Cf.MINT_HISTORY, variablePrefix(assetKey(asset)))) {
       out.add(decodeMintEvent(value));
@@ -1102,7 +1102,7 @@ public final class RocksDbIndex
   }
 
   @Override
-  public List<AccountUpdate> accountUpdates(Credential stake) {
+  public synchronized List<AccountUpdate> accountUpdates(Credential stake) {
     List<AccountUpdate> out = new ArrayList<>();
     for (byte[] value : scanValues(Cf.ACCOUNT_UPDATES, variablePrefix(credKey(stake)))) {
       out.add(decodeAccountUpdate(value));
@@ -1112,7 +1112,8 @@ public final class RocksDbIndex
   }
 
   @Override
-  public List<Match> outputsBySlotRange(long fromSlot, long toSlot, byte[] after, int limit) {
+  public synchronized List<Match> outputsBySlotRange(
+      long fromSlot, long toSlot, byte[] after, int limit) {
     // Range-scan BY_SLOT (keys = slotRefKey, sorted by slot then ref); resolve in iteration order
     // (NOT resolve(), which re-sorts by MATCH_ORDER and would break the (slot, ref) page order).
     List<Match> out = new ArrayList<>();
@@ -1140,7 +1141,7 @@ public final class RocksDbIndex
   }
 
   @Override
-  public List<BlockProtoCount> blockProtocols(long fromSlot, long toSlot) {
+  public synchronized List<BlockProtoCount> blockProtocols(long fromSlot, long toSlot) {
     java.util.Map<Long, long[]> counts = new java.util.TreeMap<>();
     try (RocksIterator it = db.newIterator(handle(Cf.BLOCK_PROTO))) {
       for (it.seek(slotKey(fromSlot)); it.isValid(); it.next()) {
@@ -1164,14 +1165,14 @@ public final class RocksDbIndex
   }
 
   @Override
-  public void forEachMetadata(java.util.function.Consumer<MetadataEntry> consumer) {
+  public synchronized void forEachMetadata(java.util.function.Consumer<MetadataEntry> consumer) {
     for (byte[] value : scanValues(Cf.METADATA_BY_SLOT)) {
       consumer.accept(decodeMetadata(value));
     }
   }
 
   @Override
-  public Optional<TxRecord> tx(byte[] txId) {
+  public synchronized Optional<TxRecord> tx(byte[] txId) {
     try {
       byte[] bytes = get(Cf.TX_BY_ID, txId);
       return bytes == null ? Optional.empty() : Optional.of(IndexCodecs.decodeTxRecord(bytes));
@@ -1181,7 +1182,7 @@ public final class RocksDbIndex
   }
 
   @Override
-  public BigInteger assetSupply(AssetId asset) {
+  public synchronized BigInteger assetSupply(AssetId asset) {
     try {
       byte[] bytes = get(Cf.ASSET_SUPPLY, assetKey(asset));
       return bytes == null ? BigInteger.ZERO : new BigInteger(bytes);
@@ -1191,7 +1192,7 @@ public final class RocksDbIndex
   }
 
   @Override
-  public OptionalLong assetFirstMintSlot(AssetId asset) {
+  public synchronized OptionalLong assetFirstMintSlot(AssetId asset) {
     try {
       byte[] bytes = get(Cf.ASSET_FIRST_MINT, assetKey(asset));
       return bytes == null ? OptionalLong.empty() : OptionalLong.of(readLong(bytes, 0));
@@ -1210,7 +1211,7 @@ public final class RocksDbIndex
   }
 
   @Override
-  public List<AssetId> mintedAssets() {
+  public synchronized List<AssetId> mintedAssets() {
     List<AssetId> out = new ArrayList<>();
     try (ReadOptions options = new ReadOptions().setFillCache(false);
         RocksIterator it = db.newIterator(handle(Cf.ASSET_SUPPLY), options)) {
@@ -1225,12 +1226,12 @@ public final class RocksDbIndex
   }
 
   @Override
-  public List<byte[]> pageDistinctAddresses(byte[] after, int limit) {
+  public synchronized List<byte[]> pageDistinctAddresses(byte[] after, int limit) {
     return pageDistinctVariableKeys(Cf.BY_ADDRESS, after, limit);
   }
 
   @Override
-  public List<byte[]> pageDistinctStakeCredKeys(byte[] after, int limit) {
+  public synchronized List<byte[]> pageDistinctStakeCredKeys(byte[] after, int limit) {
     return pageDistinctVariableKeys(Cf.BY_STAKE_CRED, after, limit);
   }
 
@@ -1264,7 +1265,7 @@ public final class RocksDbIndex
   }
 
   @Override
-  public List<Match> allMatches() {
+  public synchronized List<Match> allMatches() {
     List<Match> out = new ArrayList<>();
     try (ReadOptions options = new ReadOptions().setFillCache(false);
         RocksIterator it = db.newIterator(handle(Cf.MATCHES), options)) {
@@ -1280,7 +1281,8 @@ public final class RocksDbIndex
   }
 
   @Override
-  public List<AssetAnalytics.RankedToken> leaderboard(AssetAnalytics.Ranking ranking, int limit) {
+  public synchronized List<AssetAnalytics.RankedToken> leaderboard(
+      AssetAnalytics.Ranking ranking, int limit) {
     if (limit <= 0) {
       return List.of();
     }

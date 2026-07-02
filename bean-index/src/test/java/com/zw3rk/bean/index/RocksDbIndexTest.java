@@ -30,6 +30,8 @@ import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.ledger.conway.WitnessSet.Redeemer;
 import java.io.IOException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -75,6 +77,19 @@ final class RocksDbIndexTest {
 
   private static String hex(byte[] bytes) {
     return HexFormat.of().formatHex(bytes);
+  }
+
+  @Test
+  void publicNativeSurfaceIsMonitorGuarded() {
+    for (Method method : RocksDbIndex.class.getDeclaredMethods()) {
+      int modifiers = method.getModifiers();
+      if (!Modifier.isPublic(modifiers) || Modifier.isStatic(modifiers) || method.isSynthetic()) {
+        continue;
+      }
+      assertTrue(
+          Modifier.isSynchronized(modifiers),
+          method.getName() + " must synchronize to guard RocksDB native handles against close");
+    }
   }
 
   @Test
@@ -313,6 +328,65 @@ final class RocksDbIndexTest {
         start.countDown();
         for (Future<?> close : closes) {
           close.get(5, TimeUnit.SECONDS);
+        }
+      } finally {
+        start.countDown();
+        pool.shutdownNow();
+      }
+    }
+
+    try (RocksDbIndex reopened = RocksDbIndex.open(dir)) {
+      assertSameIndex(expected, reopened);
+    }
+  }
+
+  @Test
+  void concurrentMixedReadsAndCloseDoNotUseFreedNativeHandles(@TempDir Path dir) throws Exception {
+    IngestBlock block = sameBlockTwoMintsTwoHolders();
+    InMemoryIndex expected = new InMemoryIndex();
+    expected.apply(block);
+
+    try (RocksDbIndex rocks = RocksDbIndex.open(dir)) {
+      rocks.apply(block);
+      int readers = 12;
+      int closers = 3;
+      ExecutorService pool = Executors.newFixedThreadPool(readers + closers);
+      CountDownLatch ready = new CountDownLatch(readers + closers);
+      CountDownLatch start = new CountDownLatch(1);
+      List<Future<?>> tasks = new ArrayList<>();
+      try {
+        for (int i = 0; i < readers; i++) {
+          final int readerId = i;
+          tasks.add(
+              pool.submit(
+                  () -> {
+                    ready.countDown();
+                    start.await();
+                    for (int n = 0; n < 2_000; n++) {
+                      try {
+                        mixedRocksDbRead(rocks, readerId + n);
+                      } catch (IllegalStateException closed) {
+                        assertEquals("RocksDB index is closed", closed.getMessage());
+                        return null;
+                      }
+                    }
+                    return null;
+                  }));
+        }
+        for (int i = 0; i < closers; i++) {
+          tasks.add(
+              pool.submit(
+                  () -> {
+                    ready.countDown();
+                    start.await();
+                    rocks.close();
+                    return null;
+                  }));
+        }
+        assertTrue(ready.await(5, TimeUnit.SECONDS), "read/close workers ready");
+        start.countDown();
+        for (Future<?> task : tasks) {
+          task.get(30, TimeUnit.SECONDS);
         }
       } finally {
         start.countDown();
@@ -802,6 +876,21 @@ final class RocksDbIndexTest {
     return AssetAnalytics.leaderboard(index, AssetAnalytics.Ranking.NEWEST, 10).stream()
         .map(AssetAnalytics.RankedToken::asset)
         .toList();
+  }
+
+  private static void mixedRocksDbRead(RocksDbIndex rocks, int iteration) {
+    switch (Math.floorMod(iteration, 10)) {
+      case 0 -> rocks.tip();
+      case 1 -> rocks.matchCount();
+      case 2 -> rocks.getMatch(new OutputRef(Fixtures.txId(0x40), 0));
+      case 3 -> rocks.matchesByAddress(ADDR_A);
+      case 4 -> rocks.matchesByPolicy(BEAN.policyId());
+      case 5 -> rocks.metadata(400);
+      case 6 -> rocks.assetSupply(BEAN);
+      case 7 -> rocks.outputsBySlotRange(0, 1_000, null, 10);
+      case 8 -> rocks.allMatches();
+      default -> AssetAnalytics.leaderboard(rocks, AssetAnalytics.Ranking.MOST_HOLDERS, 10);
+    }
   }
 
   private static void assertSameIndex(InMemoryIndex expected, QueryIndex actual) {

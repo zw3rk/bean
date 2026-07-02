@@ -202,9 +202,12 @@ Projection persistence (the reopen `projections=empty/degraded` gap):
 - [x] Add projection replay/rebuild recovery when a restored projection checkpoint is above
       the post-rollback RocksDB index tip and an origin-retained `--immutabledb` is available;
       missing/unreliable replay sources still fail safe by marking projection APIs not ready.
-- [ ] Root-cause the `librocksdbjni` SIGSEGV (`FailIfCfHasTs`, ForkJoinPool
-      workers) seen under concurrent access in the preview RocksDB run (Phase 0 of
-      that plan; may outrank projection work for the readiness gate).
+- [x] Root-cause the `librocksdbjni` SIGSEGV (`FailIfCfHasTs`, ForkJoinPool
+      workers) seen under concurrent access in the preview RocksDB run: direct
+      `RocksDbIndex` public native-facing calls were not monitor-guarded against
+      `close()`, even though most server callers took `synchronized(index)`.
+      `RocksDbIndex` now enforces that boundary itself, with a regression for new
+      public methods.
 
 ## Workstream 4: Deployment Module Update
 
