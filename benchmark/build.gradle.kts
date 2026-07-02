@@ -16,7 +16,9 @@ dependencies {
     implementation(project(":storage")) // ChainDb, ImmutableDb
     implementation(project(":crypto")) // Ed25519, Blake2b
     implementation(project(":cbor")) // CborWriter
-    implementation(project(":bean-index")) // LeiosIndex/RocksDbLeiosIndex profile harness
+    implementation(project(":bean-index")) { // LeiosIndex/RocksDbLeiosIndex profile harness
+        exclude(group = "io.helidon.webserver") // profiling uses index classes, not the HTTP server
+    }
 
     val jmh = "1.37"
     implementation("org.openjdk.jmh:jmh-core:$jmh")

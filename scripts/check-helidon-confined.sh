@@ -18,8 +18,11 @@ cd "$(dirname "$0")/.."
 fail=0
 note() { printf '  \033[31m✗\033[0m %s\n' "$1"; fail=1; }
 
+# We scan TRACKED files via `git grep` (not `grep -r .`), so nested `.claude/worktrees/`
+# checkouts and untracked build output are never matched — only this worktree's committed source.
+#
 # 1. Java imports of io.helidon are confined to bean-index.
-stray_java=$(grep -rl --include='*.java' 'io\.helidon' . | grep -v '/bean-index/' || true)
+stray_java=$(git grep -lI 'io\.helidon' -- '*.java' | grep -v '^bean-index/' || true)
 if [ -n "$stray_java" ]; then
   note "io.helidon imported outside bean-index:"
   # shellcheck disable=SC2086  # intentional word-split: one file path per line
@@ -29,11 +32,10 @@ fi
 # 2. A Helidon *dependency declaration* (implementation/api/runtimeOnly/compileOnly of an
 #    io.helidon coordinate) may appear only in bean-index. An `exclude(group = "io.helidon...")`
 #    line is the confinement itself, not a dependency, so it is allowed anywhere.
-helidon_deps=$(grep -rlE '(implementation|api|runtimeOnly|compileOnly)\([^)]*io\.helidon' \
-  --include='*.gradle.kts' . || true)
+helidon_deps=$(git grep -lIE '(implementation|api|runtimeOnly|compileOnly)\([^)]*io\.helidon' -- '*.gradle.kts' || true)
 for b in $helidon_deps; do
   case "$b" in
-    ./bean-index/build.gradle.kts) ;;
+    bean-index/build.gradle.kts) ;;
     *) note "Helidon dependency declared in a non-bean-index build file: $b" ;;
   esac
 done
@@ -43,7 +45,7 @@ fi
 
 # 3. Every OTHER module that depends on :bean-index must exclude the Helidon webserver subtree
 #    (its root group; excluding it cascades the whole io.helidon.* tree off the runtime classpath).
-consumers=$(grep -rl --include='*.gradle.kts' 'project(":bean-index")' . | grep -v '/bean-index/' || true)
+consumers=$(git grep -lIF 'project(":bean-index")' -- '*.gradle.kts' | grep -v '^bean-index/' || true)
 for c in $consumers; do
   if ! grep -q 'exclude(group = "io.helidon.webserver")' "$c"; then
     note "module depends on :bean-index but does not exclude io.helidon.webserver: $c"
