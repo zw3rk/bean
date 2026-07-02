@@ -787,6 +787,20 @@ public final class BeanIndexMain {
                 ? "; checkpoint written at " + tip
                 : "; settled store lags the index tip"));
 
+    // Task #41: the settled store is truncated (--history-retention) and does NOT hold genesis, but
+    // the projection was genesis-seeded — stage 1 refused to mis-fold and already degraded the
+    // projection. A relay gap fetch cannot fill the pre-store prefix either, so skip stage 2 and
+    // surface the misconfiguration clearly (accounting stays frozen at the genesis seed, honest).
+    if (result.truncatedSettledStore()) {
+      System.err.println(
+          "[bean-index] accounting bootstrap catch-up ABORTED: the settled store does not hold"
+              + " genesis (truncated by --history-retention) but accounting was genesis-seeded."
+              + " Folding it would silently skip the pre-store prefix; the projection is degraded"
+              + " (serves as-of the genesis seed). Seed accounting from a snapshot at/after the"
+              + " store's first retained block, or fold from a store that holds genesis.");
+      return;
+    }
+
     // Stage 2 (task #28): the settled store lagged the index tip (T_imm < T) — the gap (T_imm, T]
     // is
     // persisted nowhere, so re-fetch it from the relay and fold it, then checkpoint at T. Requires

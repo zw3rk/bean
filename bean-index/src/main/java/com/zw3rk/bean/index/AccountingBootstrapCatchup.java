@@ -61,14 +61,24 @@ public final class AccountingBootstrapCatchup {
    * and the checkpoint written at the index tip (empty when nothing was folded, the projection did
    * not reach the tip, or no checkpoint dir was given).
    */
-  public record Result(long folded, Optional<ProjectionSnapshot> checkpoint) {
+  public record Result(
+      long folded, Optional<ProjectionSnapshot> checkpoint, boolean truncatedSettledStore) {
     public Result {
       Objects.requireNonNull(checkpoint, "checkpoint");
     }
 
     /** A no-op result (nothing to catch up). */
     static Result noop() {
-      return new Result(0L, Optional.empty());
+      return new Result(0L, Optional.empty(), false);
+    }
+
+    /**
+     * The guard tripped (task&nbsp;#41): the genesis-seeded projection cannot fold a settled store
+     * that does not hold genesis (a silent prefix gap). Nothing folded, no checkpoint; the
+     * projection was marked degraded.
+     */
+    static Result truncatedStore() {
+      return new Result(0L, Optional.empty(), true);
     }
   }
 
@@ -112,6 +122,26 @@ public final class AccountingBootstrapCatchup {
     if (accounting.tip().map(t -> t.compareTo(indexTip) >= 0).orElse(false)) {
       return Result.noop();
     }
+    // Truncated-store guard (task #41): a genesis seed (resumeAfter == null) folds from origin, so
+    // ImmutableDbBackfill starts at firstNo = tipNo − db.size() + 1. If the settled store has been
+    // truncated (--history-retention) its first retained block is ABOVE genesis, so folding it into
+    // an epoch-0 (genesis) seed would silently apply mid-chain blocks as if continuing from genesis
+    // — a silent prefix gap that corrupts σ / UTxO stake / pots. Detect it (a non-empty store that
+    // does not hold genesis) and DEGRADE rather than mis-fold: freeze the projection at the seed
+    // and
+    // fold nothing. A snapshot seed (resumeAfter != null) resumes after a known point, so a
+    // truncated
+    // store that still holds the post-snapshot tail is fine and not guarded here.
+    if (resumeAfter == null && db.tip().isPresent() && !db.holdsGenesis()) {
+      accounting.markDegraded(
+          "settled store is truncated (first retained block "
+              + db.tipNumber().orElse(-1L)
+              + "−"
+              + db.size()
+              + "+1 is above genesis) but the projection was genesis-seeded — folding it would"
+              + " silently skip the pre-store prefix; refusing to mis-fold");
+      return Result.truncatedStore();
+    }
     long folded = ImmutableDbBackfill.run(db, accounting::apply, decoder, resumeAfter, indexTip);
     // Checkpoint only if the fold actually reached T. If the settled store did not hold a block at
     // T (truncated history), the projection stops short — leave it uncheckpointed so the tail is
@@ -123,6 +153,6 @@ public final class AccountingBootstrapCatchup {
               AccountingCheckpointStore.write(
                   checkpointDir, indexTip, accounting.ledger().snapshot()));
     }
-    return new Result(folded, checkpoint);
+    return new Result(folded, checkpoint, false);
   }
 }

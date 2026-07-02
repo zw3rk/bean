@@ -308,4 +308,70 @@ final class AccountingBootstrapCatchupTest {
       assertFalse(accounting.tip().isPresent(), "projection stays at the seed (no block folded)");
     }
   }
+
+  // ---- #41: a truncated settled store (no genesis) must not be silently mis-folded ------------
+
+  /** A two-block chain whose first block is ABOVE genesis (block 5) — a truncated settled store. */
+  private static List<IngestBlock> truncatedChain() {
+    return List.of(
+        block(10, 0xA1, 5, POOL_A, produce(0xA1, 0x11, 100L), produce(0xA2, 0x22, 200L)),
+        block(120, 0xB1, 6, POOL_A));
+  }
+
+  /** A decoder that maps a stored block back by its (possibly non-zero-based) block number. */
+  private static ImmutableDbBackfill.BlockDecoder decoderByNumber(List<IngestBlock> chain) {
+    return sb -> chain.stream().filter(b -> b.blockNo() == sb.blockNo()).findFirst();
+  }
+
+  @Test
+  void truncatedSettledStoreWithoutGenesisIsGuardedNotMisFolded() throws Exception {
+    List<IngestBlock> chain = truncatedChain();
+    IndexPoint tip = chain.get(1).point();
+    Path checkpointDir = dir.resolve("projections");
+
+    try (ImmutableDb db = storeOf(dir.resolve("imm-trunc.dat"), chain)) {
+      assertFalse(
+          db.holdsGenesis(), "pre-condition: settled store starts above genesis (truncated)");
+      LedgerAccountingProjection accounting = genesisSeeded();
+      assertEquals(0L, accounting.currentEpoch(), "genesis-seeded at epoch 0");
+
+      // resumeAfter == null (genesis seed): folding a store that omits the pre-store prefix would
+      // silently start mid-chain into an epoch-0 seed. The guard must refuse and degrade instead.
+      AccountingBootstrapCatchup.Result result =
+          AccountingBootstrapCatchup.run(
+              db, accounting, decoderByNumber(chain), tip, null, checkpointDir);
+
+      assertTrue(result.truncatedSettledStore(), "the truncated-store guard tripped (#41)");
+      assertEquals(
+          0L, result.folded(), "nothing folded — refused to mis-fold across the prefix gap");
+      assertTrue(result.checkpoint().isEmpty(), "no checkpoint on the guard");
+      assertTrue(accounting.isDegraded(), "the projection is degraded, not silently mis-folded");
+      assertEquals(0L, accounting.currentEpoch(), "still at the genesis seed (unchanged)");
+      assertTrue(accounting.tip().isEmpty(), "no block folded");
+      assertTrue(
+          AccountingCheckpointStore.read(checkpointDir).isEmpty(), "no checkpoint file created");
+    }
+  }
+
+  @Test
+  void aTruncatedStoreWithASnapshotSeedIsNotGuarded() throws Exception {
+    List<IngestBlock> chain = truncatedChain();
+    IndexPoint tip = chain.get(1).point();
+    Path checkpointDir = dir.resolve("projections");
+
+    try (ImmutableDb db = storeOf(dir.resolve("imm-trunc2.dat"), chain)) {
+      LedgerAccountingProjection accounting = genesisSeeded();
+      // resumeAfter != null models a snapshot seed: the guard is scoped to the genesis (null) path,
+      // so a truncated store that holds the post-seed tail is legitimate and must NOT trip it.
+      IndexPoint resumeAfter = new IndexPoint(0L, filled(32, 0x00));
+
+      AccountingBootstrapCatchup.Result result =
+          AccountingBootstrapCatchup.run(
+              db, accounting, decoderByNumber(chain), tip, resumeAfter, checkpointDir);
+
+      assertFalse(result.truncatedSettledStore(), "resumeAfter != null ⇒ guard not applicable");
+      assertFalse(accounting.isDegraded(), "the snapshot-seed path is trusted, not degraded");
+      assertTrue(result.folded() > 0, "the store's tail folded normally");
+    }
+  }
 }
