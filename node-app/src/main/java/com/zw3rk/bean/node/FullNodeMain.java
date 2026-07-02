@@ -1615,14 +1615,27 @@ public final class FullNodeMain {
       // path. Independent decorator — composes with the mempool-prune sink (fix/leios-mempool-drain).
       final java.util.concurrent.atomic.AtomicReference<LeiosProducerService> leiosProducerRef =
           new java.util.concurrent.atomic.AtomicReference<>();
+      final java.util.concurrent.atomic.AtomicReference<
+              com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore>
+          demoLeiosStoreRef = new java.util.concurrent.atomic.AtomicReference<>();
       BlockSink foldedUtxoSink = utxoSink;
       if (cfg.leiosWire() != NodeConfig.LeiosWire.NONE) {
         foldedUtxoSink =
             new EbFoldingBlockSink(
                 utxoSink,
-                slot ->
-                    java.util.Optional.ofNullable(leiosProducerRef.get())
-                        .flatMap(lp -> lp.ebTxsForSlot(slot)));
+                slot -> {
+                  // CIP wire: EB txs captured by the producer's fetch sink. Demo wire: fetched into
+                  // the relay store by the NodeFollower demo consumer (B3.4b). Both resolved lazily
+                  // (they are built below).
+                  java.util.Optional<java.util.List<byte[]>> cip =
+                      java.util.Optional.ofNullable(leiosProducerRef.get())
+                          .flatMap(lp -> lp.ebTxsForSlot(slot));
+                  if (cip.isPresent()) {
+                    return cip;
+                  }
+                  return java.util.Optional.ofNullable(demoLeiosStoreRef.get())
+                      .flatMap(s -> s.txsForSlot(slot));
+                });
       }
 
       // master: the composed governance/UTxO/ledger-state sink the follow loop feeds.
@@ -1701,6 +1714,9 @@ public final class FullNodeMain {
           shouldOpenDemoLeios(cfg.leiosWire(), leiosProducer != null)
               ? leiosProducer.enableDemoWire()
               : null;
+      // B3.4b: publish the demo store to the EB-fold source — the NodeFollower demo consumer fetches
+      // peers' EBs into it, and EbFoldingBlockSink folds them (by slot) at RB adoption.
+      demoLeiosStoreRef.set(demoLeiosStore);
       if (demoLeiosStore != null) {
         System.out.println(
             "🌿 --leios-wire demo: diffusing forged EBs over the demo wire (mux 18/19)");
