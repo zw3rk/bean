@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -75,12 +76,13 @@ final class MempoolPruneBlockSinkTest {
   }
 
   @Test
-  void nonConwayBlockYieldsNoIdsSoTheSinkNeverWronglyPrunes() throws IOException {
-    // The sink only prunes for the Conway tip; an Alonzo block must yield no ids (no spurious
-    // prune).
+  void nonParsedEraBlockYieldsNoIdsSoTheSinkNeverWronglyPrunes() throws IOException {
+    // The sink prunes only for the eras bean parses (Conway AND Dijkstra — both carry the four
+    // Conway body segments). A non-parsed era (here Alonzo) must yield no ids: its segments are not
+    // a Conway body, so decoding them would be wrong — no spurious prune.
     assertTrue(
         MempoolPruneBlockSink.blockTxIds(fixture("/block/preview-alonzo-block-txs.cbor")).isEmpty(),
-        "a non-Conway block contributes no tx ids");
+        "a non-parsed-era block contributes no tx ids");
   }
 
   @Test
@@ -104,5 +106,76 @@ final class MempoolPruneBlockSinkTest {
     new MempoolPruneBlockSink(mempool)
         .applyBlock(new LedgerPoint(view.header().slot(), view.headerHash()), rawBlock);
     assertEquals(0, mempool.snapshot().size(), "the adopted block's transactions are pruned");
+  }
+
+  // ---- Dijkstra (arm-8 Leios) ranking blocks — the magic-164 tip (#133 wedge) -------------------
+
+  @Test
+  void blockTxIdsExtractsDijkstraTransactionIds() throws IOException {
+    // The magic-164 (Leios) tip is Dijkstra (arm 8). blockTxIds MUST extract a Dijkstra RB's
+    // transactions (from its first four Conway body segments). The isConway()-only gate returned
+    // nothing for EVERY Dijkstra block, so the follow path never pruned and the mempool wedged
+    // full at the 4 MiB byte budget, rejecting all new submits (#133).
+    byte[] dijkstra = dijkstraBlockCarryingConwayTxs();
+    List<byte[]> conwayIds =
+        MempoolPruneBlockSink.blockTxIds(fixture("/block/preview-conway-block-txs.cbor"));
+    List<byte[]> dijkstraIds = MempoolPruneBlockSink.blockTxIds(dijkstra);
+    assertTrue(dijkstraIds.size() > 0, "a Dijkstra RB's transactions are extracted");
+    assertEquals(
+        conwayIds.size(),
+        dijkstraIds.size(),
+        "the Dijkstra RB carries exactly the txs of its four Conway body segments");
+    for (int i = 0; i < conwayIds.size(); i++) {
+      assertArrayEquals(conwayIds.get(i), dijkstraIds.get(i), "tx id " + i + " matches");
+    }
+  }
+
+  @Test
+  void adoptingADijkstraBlockDropsItsTransactionsFromTheMempool() throws IOException {
+    byte[] rawBlock = dijkstraBlockCarryingConwayTxs();
+    BlockView view = BlockView.decode(rawBlock);
+    ConwayBlockBody body = ConwayBlockBody.decode(view.bodySegments().subList(0, 4));
+    Assumptions.assumeTrue(
+        !body.transactions().isEmpty(), "fixture carries no txs — removal path not exercised");
+
+    Mempool mempool = Mempool.witnessesValid(10_000_000);
+    for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
+      mempool.admit(standalone(bt));
+    }
+    assertTrue(mempool.snapshot().size() > 0, "Dijkstra block txs admitted to the mempool");
+
+    // Adopting the Dijkstra block must drop exactly those txs — the wedge fix: before #133 a
+    // Dijkstra block pruned nothing, so the mempool only ever grew.
+    new MempoolPruneBlockSink(mempool)
+        .applyBlock(new LedgerPoint(view.header().slot(), view.headerHash()), rawBlock);
+    assertEquals(
+        0, mempool.snapshot().size(), "the adopted Dijkstra block's transactions are pruned");
+  }
+
+  /**
+   * A Dijkstra (arm-8) ranking block that carries transactions: the real captured Dijkstra header
+   * (rb-81117, so {@link BlockView#decode}'s {@code decodeDijkstra} path accepts it) over the four
+   * Conway body segments of a tx-carrying Conway fixture, plus the two trailing Leios StrictMaybe
+   * segments (both CBOR null). The body hash does not bind — the pruner never checks it; it reads
+   * only segments 0-3 for tx ids, which is exactly the surface under test. (rb-81117 itself carries
+   * no txs, so it cannot exercise the drop path on its own.)
+   */
+  private static byte[] dijkstraBlockCarryingConwayTxs() throws IOException {
+    List<byte[]> conwaySegs =
+        BlockView.decode(fixture("/block/preview-conway-block-txs.cbor")).bodySegments();
+    byte[] dijkstraHeader =
+        BlockView.decode(fixture("/leios/rb-81117-dijkstra.cbor")).headerCbor();
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeUInt(BlockView.DIJKSTRA_BLOCK) // cardanoBlock arm 8
+        .writeArrayHeader(7) // header + 4 Conway body segments + 2 Leios StrictMaybe segments
+        .writeEncoded(dijkstraHeader)
+        .writeEncoded(conwaySegs.get(0))
+        .writeEncoded(conwaySegs.get(1))
+        .writeEncoded(conwaySegs.get(2))
+        .writeEncoded(conwaySegs.get(3))
+        .writeNull() // leios_cert = CBOR null
+        .writeNull() // peras_cert = CBOR null
+        .toByteArray();
   }
 }
