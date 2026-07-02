@@ -12,3 +12,4 @@ title: "research/indexer/ index"
 - [bean-index — research grounding](bean-index.md)
 - [cardanoscan.io parity — the kalxas cardanoscan-compat surface](cardanoscan-parity.md)
 - [Ogmios endpoint conformance review](ogmios-conformance.md)
+- [cardanoscan golden vectors — value-level validation of the compat surface](scan-golden-vectors.md)
