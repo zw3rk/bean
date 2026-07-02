@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.index.http;
 
+import com.zw3rk.bean.index.AssetMetadataProjection;
 import com.zw3rk.bean.index.BlockStore;
 import com.zw3rk.bean.index.EpochTime;
 import com.zw3rk.bean.index.GovernanceStateTracker;
@@ -29,6 +30,7 @@ import com.zw3rk.bean.index.TxMetadataProjection;
 import com.zw3rk.bean.index.TxRecord;
 import com.zw3rk.bean.index.WithdrawalTracker;
 import com.zw3rk.bean.index.cnt.Bech32;
+import com.zw3rk.bean.index.cnt.OffChainTokenMetadataSource;
 import com.zw3rk.bean.index.http.scan.ScanAccountApi;
 import com.zw3rk.bean.index.http.scan.ScanAddressApi;
 import com.zw3rk.bean.index.http.scan.ScanAssetApi;
@@ -88,6 +90,7 @@ public final class CardanoscanHttpServer implements AutoCloseable {
   private final LedgerProjection ledger; // nullable — Tier-2 pool/gov registry
   private final LedgerAccountingProjection accounting; // nullable — reward/σ/pots accounting
   private final TxMetadataProjection txMetadata; // nullable — per-tx aux-data (metadata) index
+  private final AssetMetadataProjection assetMetadata; // nullable — per-asset CIP-25 metadata index
   private final HandleIndex handleIndex; // nullable — historical $handle (later phases)
   private final int networkId;
   private final LongUnaryOperator epochToFirstSlot; // nullable — epoch derivation from slot
@@ -223,9 +226,10 @@ public final class CardanoscanHttpServer implements AutoCloseable {
   }
 
   /**
-   * Fullest form: also with the {@link TxMetadataProjection} ({@code txMetadata}) backing a
-   * transaction's {@code metadata} field (its rendered auxiliary-data label map). Nullable —
-   * absent, that field stays null.
+   * With the {@link TxMetadataProjection} ({@code txMetadata}) backing a transaction's {@code
+   * metadata} field (its rendered auxiliary-data label map). Nullable — absent, that field stays
+   * null. Delegates with no per-asset CIP-25 metadata index (the asset {@code metadata} field then
+   * serves only the live CIP-68 datum path).
    */
   public CardanoscanHttpServer(
       QueryIndex index,
@@ -240,16 +244,55 @@ public final class CardanoscanHttpServer implements AutoCloseable {
       GovernanceStateTracker govTracker,
       WithdrawalTracker withdrawalTracker,
       TxMetadataProjection txMetadata) {
+    this(
+        index,
+        blockStore,
+        ledger,
+        accounting,
+        history,
+        handleIndex,
+        networkId,
+        epochToFirstSlot,
+        optimalPoolCount,
+        govTracker,
+        withdrawalTracker,
+        txMetadata,
+        null);
+  }
+
+  /**
+   * Fullest form: also with the {@link AssetMetadataProjection} ({@code assetMetadata}) backing an
+   * asset's {@code metadata} field (its mint-time CIP-25 label-721 snapshot). Nullable — absent,
+   * the asset {@code metadata} field serves only the live CIP-68 reference-NFT datum path. The
+   * default build wires no off-chain (CIP-26) source; a deployment supplies its own {@link
+   * com.zw3rk.bean.index.cnt.OffChainTokenMetadataSource} by constructing the {@link
+   * ScanAssetApi} directly.
+   */
+  public CardanoscanHttpServer(
+      QueryIndex index,
+      BlockStore blockStore,
+      LedgerProjection ledger,
+      LedgerAccountingProjection accounting,
+      LedgerAccountingHistory history,
+      HandleIndex handleIndex,
+      int networkId,
+      LongUnaryOperator epochToFirstSlot,
+      long optimalPoolCount,
+      GovernanceStateTracker govTracker,
+      WithdrawalTracker withdrawalTracker,
+      TxMetadataProjection txMetadata,
+      AssetMetadataProjection assetMetadata) {
     this.index = Objects.requireNonNull(index, "index");
     this.blockStore = blockStore;
     this.ledger = ledger;
     this.accounting = accounting;
     this.txMetadata = txMetadata;
+    this.assetMetadata = assetMetadata;
     this.handleIndex = handleIndex;
     this.networkId = networkId & 0x0F;
     this.epochToFirstSlot = epochToFirstSlot;
     this.addressApi = new ScanAddressApi(index);
-    this.assetApi = new ScanAssetApi(index);
+    this.assetApi = new ScanAssetApi(index, assetMetadata, OffChainTokenMetadataSource.NONE);
     this.poolApi = ledger == null ? null : new ScanPoolApi(ledger, accounting, optimalPoolCount);
     this.accountApi =
         ledger == null ? null : new ScanAccountApi(ledger, accounting, history, withdrawalTracker);

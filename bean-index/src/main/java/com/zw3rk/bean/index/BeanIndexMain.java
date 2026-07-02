@@ -220,7 +220,8 @@ public final class BeanIndexMain {
               projections.withdrawalTracker(),
               leios.index(),
               projections::projectionApisReady,
-              projections.txMetadata());
+              projections.txMetadata(),
+              projections.assetMetadata());
       System.out.printf(
           Locale.ROOT,
           "[bean-index] API serving ready in %.1fms; startup total %.1fms%n",
@@ -390,6 +391,9 @@ public final class BeanIndexMain {
       // Per-tx auxiliary-data (metadata) index backing the cardanoscan transaction.metadata field.
       // Also not persisted (re-folded from the tail on start), so not part of the snapshot bundle.
       TxMetadataProjection txMetadata,
+      // Per-asset on-chain CIP-25 metadata index backing the cardanoscan asset.metadata field.
+      // Also not persisted (re-folded from the tail on start), so not part of the snapshot bundle.
+      AssetMetadataProjection assetMetadata,
       // Bootstrap catch-up plan (§W2c): fold the accounting projection over the settled store up to
       // the persisted index tip when it was seeded ahead-of-index. NONE for the non-persistent /
       // checkpoint-restored / unseeded cases. Consumed once, before the main backfill, in main().
@@ -660,6 +664,10 @@ public final class BeanIndexMain {
     // per txId off the same bus (rollback-aware). Not persisted — it re-folds the tail on start.
     TxMetadataProjection txMetadata = wireTxMetadataProjection(archiveBus);
 
+    // The per-asset on-chain CIP-25 metadata index backing the cardanoscan asset.metadata field. It
+    // folds the label-721 metadata of minting txs off the same bus (rollback-aware). Not persisted.
+    AssetMetadataProjection assetMetadata = wireAssetMetadataProjection(archiveBus);
+
     return new RuntimeProjections(
         handleIndex,
         dexPools,
@@ -673,6 +681,7 @@ public final class BeanIndexMain {
         governanceTracker,
         withdrawalTracker,
         txMetadata,
+        assetMetadata,
         accounting.catchup(),
         new AtomicBoolean(projectionApisReady(opts, projectionSeed, index)));
   }
@@ -756,6 +765,34 @@ public final class BeanIndexMain {
           } catch (RuntimeException e) {
             healthy.set(false);
             System.err.println("[bean-index] per-tx metadata index disabled: " + e);
+          }
+        });
+    return projection;
+  }
+
+  /**
+   * Build the per-asset on-chain CIP-25 metadata index and subscribe it to the ingest bus (both the
+   * live-follow and backfill paths publish there), mirroring the ledger projection's rollback
+   * handling. A fold/rollback error disables it rather than crashing ingest (the asset {@code
+   * metadata} field then falls back to the live CIP-68 datum path / null).
+   */
+  private static AssetMetadataProjection wireAssetMetadataProjection(ChainEventBus bus) {
+    AssetMetadataProjection projection = new AssetMetadataProjection();
+    AtomicBoolean healthy = new AtomicBoolean(true);
+    bus.subscribe(
+        event -> {
+          if (!healthy.get()) {
+            return;
+          }
+          try {
+            switch (event) {
+              case ChainEvent.RollForward f -> projection.apply(f.block());
+              case ChainEvent.RollBackward b -> projection.rollbackTo(b.target());
+              case ChainEvent.RollBackwardToOrigin ignored -> projection.rollbackToOrigin();
+            }
+          } catch (RuntimeException e) {
+            healthy.set(false);
+            System.err.println("[bean-index] per-asset CIP-25 metadata index disabled: " + e);
           }
         });
     return projection;
@@ -2400,8 +2437,10 @@ public final class BeanIndexMain {
     }
 
     /**
-     * Fullest form: the ledger-accounting projections (cardanoscan surface) + the optional Leios
-     * object store + projection-backed API readiness supplied by the runtime backend.
+     * The ledger-accounting projections (cardanoscan surface) + the optional Leios object store +
+     * projection-backed API readiness supplied by the runtime backend. Delegates with no per-asset
+     * CIP-25 metadata index (the asset {@code metadata} field then serves only the live CIP-68
+     * datum path).
      */
     public static Servers start(
         QueryIndex index,
@@ -2421,6 +2460,51 @@ public final class BeanIndexMain {
         LeiosIndex leiosIndex,
         java.util.function.BooleanSupplier projectionApisReady,
         TxMetadataProjection txMetadata)
+        throws IOException {
+      return start(
+          index,
+          blockStore,
+          submitter,
+          ports,
+          handleIndex,
+          ledgerProjection,
+          dexApi,
+          networkId,
+          epochToFirstSlot,
+          accounting,
+          optimalPoolCount,
+          accountingHistory,
+          governanceTracker,
+          withdrawalTracker,
+          leiosIndex,
+          projectionApisReady,
+          txMetadata,
+          null);
+    }
+
+    /**
+     * Fullest form: also with the per-asset on-chain CIP-25 metadata index ({@code assetMetadata})
+     * backing the cardanoscan asset {@code metadata} field (its mint-time label-721 snapshot).
+     */
+    public static Servers start(
+        QueryIndex index,
+        BlockStore blockStore,
+        TxSubmitter submitter,
+        Ports ports,
+        HandleIndex handleIndex,
+        LedgerProjection ledgerProjection,
+        DexApi dexApi,
+        int networkId,
+        java.util.function.LongUnaryOperator epochToFirstSlot,
+        LedgerAccountingProjection accounting,
+        long optimalPoolCount,
+        LedgerAccountingHistory accountingHistory,
+        GovernanceStateTracker governanceTracker,
+        WithdrawalTracker withdrawalTracker,
+        LeiosIndex leiosIndex,
+        java.util.function.BooleanSupplier projectionApisReady,
+        TxMetadataProjection txMetadata,
+        AssetMetadataProjection assetMetadata)
         throws IOException {
       KupoHttpServer kupo = new KupoHttpServer(index);
       OgmiosServer ogmios =
@@ -2455,7 +2539,8 @@ public final class BeanIndexMain {
               optimalPoolCount,
               governanceTracker,
               withdrawalTracker,
-              txMetadata);
+              txMetadata,
+              assetMetadata);
       return new Servers(
           kupo,
           ogmios,

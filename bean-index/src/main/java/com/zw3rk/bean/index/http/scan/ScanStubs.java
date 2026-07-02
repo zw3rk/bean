@@ -94,10 +94,19 @@ public final class ScanStubs {
         "served from the per-tx TxMetadataProjection (a rollback-aware fold of each tx's"
             + " auxiliary-data label map, cardanoscan no-schema JSON) when wired; null when the"
             + " projection is not wired or the transaction carries no metadata");
-    // Asset — on-chain CIP-25/68 + off-chain CIP-26 metadata enrichment.
+    // Asset — on-chain CIP-25/68 metadata is now SERVED (task #66): CIP-25 from the mint-time
+    // label-721 snapshot (AssetMetadataProjection, rollback-aware) and CIP-68 from the live
+    // reference-NFT inline datum (resolved at query time). The field is null only when the asset
+    // carries no on-chain metadata AND no off-chain source is wired. PARTIAL: the CIP-26 off-chain
+    // token-registry (ticker/decimals/logo) is a documented seam (OffChainTokenMetadataSource) —
+    // the default build ships no network-backed source, so those off-chain-only fields stay absent
+    // unless a deployment wires one in.
     REASONS.put(
         "asset.metadata",
-        "CIP-25/68 on-chain + CIP-26 registry (ticker/decimals) enrichment is a later pass");
+        "on-chain CIP-25 (mint-time label-721 snapshot) + CIP-68 (live reference-NFT datum) are"
+            + " served when the AssetMetadataProjection is wired; null when the asset carries no"
+            + " on-chain metadata. PARTIAL: the CIP-26 off-chain registry (ticker/decimals/logo) is"
+            + " a seam (OffChainTokenMetadataSource), not wired in the default network-free build");
     // Pool stats / reward account / network state / epoch — the ledger-epoch/reward state
     // (ADR-0011), now SERVED from the ledger-accounting projection when it is wired; the reasons
     // here document the JSON null carried only when it is absent (or, for pool.activeStake, when

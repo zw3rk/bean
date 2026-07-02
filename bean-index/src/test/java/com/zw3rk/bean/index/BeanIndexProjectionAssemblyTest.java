@@ -91,10 +91,10 @@ final class BeanIndexProjectionAssemblyTest {
             Map.of("--backend", "lsm"), bus, new InMemoryIndex(), "preview", seed);
 
     assertEquals(
-        8,
+        9,
         bus.subscriberCount(),
         "handle, DEX pool, DEX trade, ledger, accounting, governance-tracker, withdrawal-tracker,"
-            + " tx-metadata subscribers");
+            + " tx-metadata, asset-metadata subscribers");
     assertTips(base, projections);
 
     IndexPoint live = Fixtures.point(200, 0xB2);
