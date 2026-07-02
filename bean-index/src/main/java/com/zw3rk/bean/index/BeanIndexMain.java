@@ -1098,113 +1098,142 @@ public final class BeanIndexMain {
     Path checkpointDir = accountingCheckpointDir(opts).orElse(null);
     LedgerAccountingProjection accounting = projections.accounting();
 
-    // Stage 1: fold the settled store from the seed point up to T (unchanged) — checkpoints iff the
-    // fold reaches T (i.e. the settled store already holds T).
-    System.out.println(
-        "[bean-index] accounting bootstrap catch-up: folding settled store from "
-            + (plan.resumeAfter() == null ? "genesis" : plan.resumeAfter())
-            + " up to index tip "
-            + tip
-            + " (paid once, then checkpointed) …");
-    AccountingBootstrapCatchup.Result result =
-        AccountingBootstrapCatchup.run(
-            db, accounting, decoder, tip, plan.resumeAfter(), checkpointDir);
-    System.out.println(
-        "[bean-index] accounting catch-up folded "
-            + result.folded()
-            + " settled blocks; epoch="
-            + accounting.currentEpoch()
-            + " tip="
-            + accounting.tip().orElse(null)
-            + (result.checkpoint().isPresent()
-                ? "; checkpoint written at " + tip
-                : "; settled store lags the index tip"));
-
-    // Task #41: the settled store is truncated (--history-retention) and does NOT hold genesis, but
-    // the projection was genesis-seeded — stage 1 refused to mis-fold and already degraded the
-    // projection. A relay gap fetch cannot fill the pre-store prefix either, so skip stage 2 and
-    // surface the misconfiguration clearly (accounting stays frozen at the genesis seed, honest).
-    if (result.truncatedSettledStore()) {
-      System.err.println(
-          "[bean-index] accounting bootstrap catch-up ABORTED: the settled store does not hold"
-              + " genesis (truncated by --history-retention) but accounting was genesis-seeded."
-              + " Folding it would silently skip the pre-store prefix; the projection is degraded"
-              + " (serves as-of the genesis seed). Seed accounting from a snapshot at/after the"
-              + " store's first retained block, or fold from a store that holds genesis.");
-      return;
-    }
-
-    // Stage 2 (task #28): the settled store lagged the index tip (T_imm < T) — the gap (T_imm, T]
-    // is
-    // persisted nowhere, so re-fetch it from the relay and fold it, then checkpoint at T. Requires
-    // a
-    // real folded tip (accounting.tip() present ⇒ a non-empty settled store; an empty one is not a
-    // gap fetch but a from-genesis sync, which is not our job).
-    boolean lagsTip = accounting.tip().map(t -> t.compareTo(tip) < 0).orElse(false);
-    if (!lagsTip) {
-      // Stage 1 already reached the index tip (the settled store held the whole gap). On a
-      // checkpoint-restore catch-up (task #52), re-derive the incremental stake now.
-      rebuildIncrementalStakeAfterCheckpointRestore(plan, index, accounting, tip);
-      return;
-    }
-    if (source == null) {
-      // Stage 1 landed short and there is no relay to close the gap: FREEZE the projection (BUG-1)
-      // so the live follow's first (non-contiguous) block is dropped, not silently folded, and no
-      // corrupt checkpoint is ever written. It keeps serving as-of the settled tip.
-      accounting.markDegraded(
-          "settled store tip "
-              + accounting.tip().orElse(null)
-              + " lags index tip "
-              + tip
-              + " and no --relay-host is set");
+    // #55: the accounting bootstrap + relay catch-up fold is wrapped so that ANY exception during
+    // it (a reward-calc overflow like #54, a malformed block, an I/O fault, …) DEGRADES the
+    // projection honestly rather than propagating to BeanIndexMain.main() and crash-looping the
+    // whole indexer. A degraded projection keeps serving its last consistent (stale) accounting
+    // state alongside the #35 stale marker, and — crucially for multi-era debugging — the indexer
+    // still starts and serves every non-accounting surface. The #31/#41 contiguity/truncation
+    // guards still degrade for their specific causes; this is the catch-all for an arbitrary fold
+    // fault. Scoped to the fold only (the plan/tip setup above is outside), so non-accounting
+    // startup errors are NOT swallowed.
+    try {
+      // Stage 1: fold the settled store from the seed point up to T (unchanged) — checkpoints iff
+      // the
+      // fold reaches T (i.e. the settled store already holds T).
       System.out.println(
-          "[bean-index] accounting settled store tip "
+          "[bean-index] accounting bootstrap catch-up: folding settled store from "
+              + (plan.resumeAfter() == null ? "genesis" : plan.resumeAfter())
+              + " up to index tip "
+              + tip
+              + " (paid once, then checkpointed) …");
+      AccountingBootstrapCatchup.Result result =
+          AccountingBootstrapCatchup.run(
+              db, accounting, decoder, tip, plan.resumeAfter(), checkpointDir);
+      System.out.println(
+          "[bean-index] accounting catch-up folded "
+              + result.folded()
+              + " settled blocks; epoch="
+              + accounting.currentEpoch()
+              + " tip="
+              + accounting.tip().orElse(null)
+              + (result.checkpoint().isPresent()
+                  ? "; checkpoint written at " + tip
+                  : "; settled store lags the index tip"));
+
+      // Task #41: the settled store is truncated (--history-retention) and does NOT hold genesis,
+      // but
+      // the projection was genesis-seeded — stage 1 refused to mis-fold and already degraded the
+      // projection. A relay gap fetch cannot fill the pre-store prefix either, so skip stage 2 and
+      // surface the misconfiguration clearly (accounting stays frozen at the genesis seed, honest).
+      if (result.truncatedSettledStore()) {
+        System.err.println(
+            "[bean-index] accounting bootstrap catch-up ABORTED: the settled store does not hold"
+                + " genesis (truncated by --history-retention) but accounting was genesis-seeded."
+                + " Folding it would silently skip the pre-store prefix; the projection is degraded"
+                + " (serves as-of the genesis seed). Seed accounting from a snapshot at/after the"
+                + " store's first retained block, or fold from a store that holds genesis.");
+        return;
+      }
+
+      // Stage 2 (task #28): the settled store lagged the index tip (T_imm < T) — the gap (T_imm, T]
+      // is
+      // persisted nowhere, so re-fetch it from the relay and fold it, then checkpoint at T.
+      // Requires
+      // a
+      // real folded tip (accounting.tip() present ⇒ a non-empty settled store; an empty one is not
+      // a
+      // gap fetch but a from-genesis sync, which is not our job).
+      boolean lagsTip = accounting.tip().map(t -> t.compareTo(tip) < 0).orElse(false);
+      if (!lagsTip) {
+        // Stage 1 already reached the index tip (the settled store held the whole gap). On a
+        // checkpoint-restore catch-up (task #52), re-derive the incremental stake now.
+        rebuildIncrementalStakeAfterCheckpointRestore(plan, index, accounting, tip);
+        return;
+      }
+      if (source == null) {
+        // Stage 1 landed short and there is no relay to close the gap: FREEZE the projection
+        // (BUG-1)
+        // so the live follow's first (non-contiguous) block is dropped, not silently folded, and no
+        // corrupt checkpoint is ever written. It keeps serving as-of the settled tip.
+        accounting.markDegraded(
+            "settled store tip "
+                + accounting.tip().orElse(null)
+                + " lags index tip "
+                + tip
+                + " and no --relay-host is set");
+        System.out.println(
+            "[bean-index] accounting settled store tip "
+                + accounting.tip().orElse(null)
+                + " lags index tip "
+                + tip
+                + " and no --relay-host is set; accounting serves as-of the settled tip"
+                + " (no checkpoint — set --relay-host to close the gap once)");
+        return;
+      }
+      System.out.println(
+          "[bean-index] accounting relay catch-up: settled store tip "
               + accounting.tip().orElse(null)
               + " lags index tip "
               + tip
-              + " and no --relay-host is set; accounting serves as-of the settled tip"
-              + " (no checkpoint — set --relay-host to close the gap once)");
-      return;
-    }
-    System.out.println(
-        "[bean-index] accounting relay catch-up: settled store tip "
-            + accounting.tip().orElse(null)
-            + " lags index tip "
-            + tip
-            + "; fetching the gap from the relay (one-time, then checkpointed) …");
-    // BUG-2 (idle timeout) + task #34 (retry/resume): bound the (synchronous, pre-Servers.start)
-    // relay fetch so a lagging/stuck relay whose tip is at/behind T_idx cannot block startup
-    // forever
-    // (idle watchdog), and RECONNECT-AND-RESUME across mid-fetch connection drops (the relay drops
-    // the long block-fetch connection well before ~26K gap blocks are folded). On a drop the fetch
-    // reconnects from the last-folded tip; on exhausting the retry bound / timing out it lands
-    // short
-    // (→ degraded below, no checkpoint), and the servers start.
-    AccountingRelayCatchup.Result relay =
-        AccountingRelayCatchup.run(accounting, tip, source, checkpointDir, relayCatchupRetry(opts));
-    System.out.println(
-        "[bean-index] accounting relay catch-up fetched "
-            + relay.folded()
-            + " gap blocks; outcome="
-            + relay.outcome()
-            + " tip="
-            + accounting.tip().orElse(null)
-            + (relay.checkpoint().isPresent()
-                ? "; checkpoint written at " + tip
-                : "; NO checkpoint (accounting serves as-of "
-                    + accounting.tip().orElse(null)
-                    + ", re-folded next start)"));
-    // The relay stage did not reach T_idx (INCOMPLETE / PEER_ERROR / DIVERGED / INTERSECT_NOT_FOUND
-    // / TIMED_OUT): FREEZE the projection (BUG-1) so the live follow cannot silently fold across
-    // the
-    // remaining gap and pin a corrupt checkpoint at shutdown.
-    if (!relay.reachedTip()) {
-      accounting.markDegraded(
-          "relay catch-up did not reach index tip " + tip + " (outcome=" + relay.outcome() + ")");
-    } else {
-      // The relay stage closed the gap to the index tip. On a checkpoint-restore catch-up
-      // (task #52), re-derive the incremental stake from the persisted index-tip UTxO.
-      rebuildIncrementalStakeAfterCheckpointRestore(plan, index, accounting, tip);
+              + "; fetching the gap from the relay (one-time, then checkpointed) …");
+      // BUG-2 (idle timeout) + task #34 (retry/resume): bound the (synchronous, pre-Servers.start)
+      // relay fetch so a lagging/stuck relay whose tip is at/behind T_idx cannot block startup
+      // forever
+      // (idle watchdog), and RECONNECT-AND-RESUME across mid-fetch connection drops (the relay
+      // drops
+      // the long block-fetch connection well before ~26K gap blocks are folded). On a drop the
+      // fetch
+      // reconnects from the last-folded tip; on exhausting the retry bound / timing out it lands
+      // short
+      // (→ degraded below, no checkpoint), and the servers start.
+      AccountingRelayCatchup.Result relay =
+          AccountingRelayCatchup.run(
+              accounting, tip, source, checkpointDir, relayCatchupRetry(opts));
+      System.out.println(
+          "[bean-index] accounting relay catch-up fetched "
+              + relay.folded()
+              + " gap blocks; outcome="
+              + relay.outcome()
+              + " tip="
+              + accounting.tip().orElse(null)
+              + (relay.checkpoint().isPresent()
+                  ? "; checkpoint written at " + tip
+                  : "; NO checkpoint (accounting serves as-of "
+                      + accounting.tip().orElse(null)
+                      + ", re-folded next start)"));
+      // The relay stage did not reach T_idx (INCOMPLETE / PEER_ERROR / DIVERGED /
+      // INTERSECT_NOT_FOUND
+      // / TIMED_OUT): FREEZE the projection (BUG-1) so the live follow cannot silently fold across
+      // the
+      // remaining gap and pin a corrupt checkpoint at shutdown.
+      if (!relay.reachedTip()) {
+        accounting.markDegraded(
+            "relay catch-up did not reach index tip " + tip + " (outcome=" + relay.outcome() + ")");
+      } else {
+        // The relay stage closed the gap to the index tip. On a checkpoint-restore catch-up
+        // (task #52), re-derive the incremental stake from the persisted index-tip UTxO.
+        rebuildIncrementalStakeAfterCheckpointRestore(plan, index, accounting, tip);
+      }
+    } catch (Exception e) {
+      // #55: degrade honestly on any accounting-fold fault; the indexer continues to start and
+      // serve (degraded accounting + the #35 stale marker). markDegraded is idempotent and freezes
+      // the projection at its last consistent tip, so no corrupt checkpoint is ever written.
+      accounting.markDegraded("accounting catch-up failed: " + e);
+      System.err.println(
+          "[bean-index] accounting catch-up FAILED — projection DEGRADED (frozen), indexer"
+              + " continues to start and serve. Cause:");
+      e.printStackTrace();
     }
   }
 
