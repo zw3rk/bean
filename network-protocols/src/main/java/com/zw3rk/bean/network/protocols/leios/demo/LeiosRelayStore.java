@@ -108,6 +108,24 @@ public final class LeiosRelayStore implements DemoLeiosFetchServer.Store {
   }
 
   /**
+   * B3.4b (lode/plan/leios-block-adoption-milestone.md): the stored transaction bodies of the EB
+   * fetched at {@code slot} (the demo point's slot), if any — the source an {@code EbFoldingBlockSink}
+   * uses to fold a demo-wire producer's fetched EB spends into the UTxO at RB adoption. Empty if no
+   * EB was fetched for that slot. Returns the bodies in reference order (all chunks).
+   */
+  public Optional<List<byte[]>> txsForSlot(long slot) {
+    for (DemoPoint p : ebOrder) {
+      if (p.slot() == slot) {
+        List<byte[]> t = ebTxs.get(p);
+        if (t != null && !t.isEmpty()) {
+          return Optional.of(t);
+        }
+      }
+    }
+    return Optional.empty();
+  }
+
+  /**
    * Register a new downstream subscriber and return its notification {@link
    * DemoLeiosNotifyServer.Source}. The subscription is <b>seeded</b> with a {@code BlockOffer} (and
    * a {@code BlockTxsOffer} where the txs are held) for every EB the relay already has, so a peer

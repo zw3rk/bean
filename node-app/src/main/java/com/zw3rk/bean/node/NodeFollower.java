@@ -40,6 +40,7 @@ import com.zw3rk.bean.network.protocols.leios.LeiosProducerStore;
 import com.zw3rk.bean.network.protocols.leios.LeiosVotesServer;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetchServer;
+import com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotifyServer;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
@@ -419,6 +420,27 @@ public final class NodeFollower {
                       new DemoLeiosFetchServer(
                               mux.responderChannel(DemoLeiosFetch.MINI_PROTOCOL_ID), demoLeiosStore)
                           .serve(running));
+          // B3.4b (lode/plan/leios-block-adoption-milestone.md): also CONSUME the peer's EBs on the
+          // demo wire (initiator on mux 18/19) into the SAME relay store — follow → store → {serve,
+          // fold}. This is the demo-wire counterpart of the CIP consumer (LeiosFollow.start above);
+          // it populates demoLeiosStore.txsForSlot, which an EbFoldingBlockSink uses to fold an
+          // EB-carried spend into the UTxO at RB adoption (else a demo-wire producer's UTxO misses
+          // EB-only spends and forges double-spends). Ends with the connection (a closed mux makes
+          // receiveItem throw).
+          Thread.ofVirtual()
+              .name("consume-demo-leios-eb")
+              .start(
+                  () -> {
+                    try {
+                      LeiosEbFollower.followInto(
+                          mux.channel(DemoLeiosNotify.MINI_PROTOCOL_ID),
+                          mux.channel(DemoLeiosFetch.MINI_PROTOCOL_ID),
+                          demoLeiosStore,
+                          Integer.MAX_VALUE);
+                    } catch (RuntimeException ignored) {
+                      // connection dropped — end the consumer with it, like the servers above.
+                    }
+                  });
         }
 
         ChainSyncClient chainSync = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
