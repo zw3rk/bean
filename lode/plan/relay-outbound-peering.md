@@ -140,3 +140,28 @@ after the fake peer drops. Model on `RelaySwarmTest` / `NonArchivalBackfillSwarm
 **Deploy + verify:** `make relay-fly-deploy`; then the crux — `fly logs` external (non-`fdaa`,
 non-`172.16`) peer count on `:3002` climbs > 0, and the Δ>5 watcher stops firing. If external peers
 stay ~0 after a soak, gossip is insufficient → escalate.
+
+## DEPLOYED (2026-07-03) — working; empirical soak pending
+
+Deployed to the fly `bean-relays` app (all 5 machines) on branch `relay-outbound-peering`
+(ff-integrated to master `db05bd015`). Boot log confirms it works end-to-end:
+`🌐 relay bootstrap: peered with preprod-node.play.dev.cardano.org:3001 (v14) — serving chain +
+PeerSharing` (+ preview), `📣 relay: advertising 149.248.207.219:3001/:3002 via PeerSharing`. The IOG
+connections are **held stable** (no `dial failed` over a 60s window). So the relay is now in the
+gossip graph, advertising a reachable address. **Remaining = the empirical soak**: whether gossip
+yields external inbound dials + pulls (watch the Δ>5 forge watcher + external inbound peer count).
+
+### Diagnostic finding — the fly relay image has no `ss` (avoid this rabbit hole)
+
+The first post-deploy check used `ss -tn state established`, which returned nothing — I misread that as
+"the dialer isn't connecting" and spent ~1h chasing a phantom "no IPv4 egress / IPv6-only / musl" bug.
+Root cause: **`ss` is not installed** on the `eclipse-temurin:25-jre` image (Ubuntu 26.04, **glibc —
+not musl**; also no `ip`, no `jstack`/`jcmd`). `ss …` → command-not-found → empty (suppressed) → false
+"no connection". **fly egress works over BOTH v4 and v6** — proved with the app's own probe:
+`java -cp '/opt/node-app/lib/*' com.zw3rk.bean.node.relay.RelayProbeMain <host> <port> <magic>`
+(IPv4 literal, hostname, and IPv6 literal all `reachable=true`; machine is private `172.19.x`, default
+route via `172.19.1.153`, fly NATs egress). To check relay connectivity on fly, use the app's own logs
+(virtual threads do NOT appear in a `kill -3`/SIGQUIT dump), `RelayProbeMain`, or `/proc/net/tcp{,6}` —
+never `ss`. `fly ssh console -C` runs via execve (no shell), so wrap any pipe/glob/redirect in
+`sh -c '…'`. Added loud dialer logging (startup + handshake-refused + dial-failure) so the path is no
+longer silent.
