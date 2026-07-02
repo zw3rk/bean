@@ -30,7 +30,9 @@ import com.zw3rk.bean.index.LedgerProjection;
 import com.zw3rk.bean.index.RocksDbIndex;
 import com.zw3rk.bean.index.dex.DexPoolTracker;
 import com.zw3rk.bean.index.dex.DexTradeTracker;
+import com.zw3rk.bean.index.ingest.ImmutableDbBackfill;
 import com.zw3rk.bean.ledger.conway.GovState;
+import com.zw3rk.bean.storage.ImmutableDb;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -187,6 +189,57 @@ final class RocksDbBackendFactoryTest {
   }
 
   @Test
+  void fallsBackToResetWhenImmutableDbDoesNotCoverGap(@TempDir Path dir) throws Exception {
+    // Bundle tip A predates the rollback window (depth 3, five blocks applied). A settled store is
+    // present but only reaches C — it does NOT cover (A, E], so the projection-only catch-up cannot
+    // reach the index tip. The reopen must fall back cleanly to the reset+re-fold path, not crash.
+    try (RocksDbIndex index = RocksDbIndex.open(dir, 3)) {
+      for (IndexPoint point : List.of(A, B, C, D, E)) {
+        index.apply(new IngestBlock(point, point.slot(), List.of()));
+      }
+    }
+    RocksDbBackendFactory.writeProjectionBundle(dir, "preview", "/immutable", A, bundleAt(A));
+    Path immutable = dir.resolve("imm-short.dat");
+    try (ImmutableDb db = storeOf(immutable, A, B, C)) {
+      // store holds A,B,C only (tip slot 300) — short of the index tip E (slot 500)
+    }
+
+    try (IndexBackend backend =
+        new RocksDbBackendFactory()
+            .open(
+                Map.of(
+                    "--rocksdb-dir", dir.toString(),
+                    "--rocksdb-max-rollback-depth", "3",
+                    "--immutabledb", immutable.toString()))) {
+      assertTrue(backend.liveIndex().tip().isEmpty(), "no coverage ⇒ reset to empty for a re-fold");
+      assertTrue(backend.projections().bundle().isEmpty(), "projections seed EMPTY (re-fold)");
+      assertFalse(backend.projections().complete());
+    }
+  }
+
+  @Test
+  void inWindowBundleUsesRollbackEvenWithImmutableDbPresent(@TempDir Path dir) throws Exception {
+    // A lagging-but-in-window bundle must still take the cheap roll-back fast path, NOT the
+    // projection-only catch-up, even when a covering --immutabledb is available.
+    applyChain(RocksDbIndex.open(dir), A, B, C);
+    RocksDbBackendFactory.writeProjectionBundle(dir, "preview", "/immutable", A, bundleAt(A));
+    Path immutable = dir.resolve("imm.dat");
+    try (ImmutableDb db = storeOf(immutable, A, B, C)) {
+      // covers (A, C]; must be ignored because the in-window roll-back is preferred
+    }
+
+    try (IndexBackend backend =
+        new RocksDbBackendFactory()
+            .open(
+                Map.of("--rocksdb-dir", dir.toString(), "--immutabledb", immutable.toString()),
+                failingDecoder())) {
+      assertEquals(A, backend.liveIndex().tip().orElseThrow(), "index rolled back to bundle tip A");
+      assertTrue(backend.projections().complete(), "in-window bundle restored via cheap roll-back");
+      assertEquals(A, backend.projections().bundle().orElseThrow().tip());
+    }
+  }
+
+  @Test
   void rejectsBundleAheadOfIndex(@TempDir Path dir) throws Exception {
     // A bundle tip newer than the index tip is genuinely inconsistent (the index drives the
     // bundle), so it must be refused rather than reconciled.
@@ -200,6 +253,23 @@ final class RocksDbBackendFactoryTest {
 
   private static void buildRocksDbBase(Path dir) throws Exception {
     applyChain(RocksDbIndex.open(dir), A);
+  }
+
+  /** Append empty-block placeholders (contiguous block numbers) to a settled store. */
+  private static ImmutableDb storeOf(Path file, IndexPoint... points) {
+    ImmutableDb db = new ImmutableDb(file);
+    long blockNo = 0;
+    for (IndexPoint point : points) {
+      db.append(blockNo++, point.slot(), point.hash(), new byte[] {1}, new byte[] {2});
+    }
+    return db;
+  }
+
+  /** A decoder that must never be invoked (asserts the catch-up fold did not run). */
+  private static ImmutableDbBackfill.BlockDecoder failingDecoder() {
+    return sb -> {
+      throw new AssertionError("projection catch-up fold ran on the in-window fast path");
+    };
   }
 
   /** Apply a chain of empty blocks to {@code index}, then close it (persisting the tip). */

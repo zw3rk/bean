@@ -627,6 +627,43 @@ public final class RocksDbIndex
   }
 
   /**
+   * Whether {@link #rollbackTo(IndexPoint)} could reach {@code target} using the retained rollback
+   * journal, <b>without mutating the index</b>. Walks the {@code previousTip} chain back from the
+   * current tip (bounded by {@code maxRollbackDepth}) and reports whether {@code target} is on it.
+   *
+   * <p>The backend factory uses this on reopen to distinguish a lagging projection bundle that is
+   * still <em>in-window</em> (a cheap roll-back reconciles the index to it) from one that has
+   * fallen <em>below</em> the window. In the latter case it must NOT call {@link #rollbackTo}: that
+   * unwinds the tip as far as it can before throwing, which would defeat the "keep the index at its
+   * tip and re-fold only the projections" recovery ({@link
+   * com.zw3rk.bean.index.ProjectionBootstrapCatchup}). A read-only probe lets the caller
+   * leave the index untouched at its tip.
+   */
+  public boolean canRollbackTo(IndexPoint target) {
+    Objects.requireNonNull(target, "target");
+    if (Objects.equals(target, tip)) {
+      return true;
+    }
+    try {
+      IndexPoint cursor = tip;
+      for (int steps = 0; cursor != null && steps < maxRollbackDepth; steps++) {
+        byte[] journal = get(Cf.ROLLBACK_JOURNAL, pointKey(cursor));
+        if (journal == null) {
+          return false; // no journal for the current tip: cannot unwind any further
+        }
+        IndexPoint previous = decodeUndo(journal).previousTip();
+        if (Objects.equals(target, previous)) {
+          return true;
+        }
+        cursor = previous;
+      }
+      return false;
+    } catch (RocksDBException | IOException e) {
+      throw new IllegalStateException("failed to probe RocksDB rollback reachability", e);
+    }
+  }
+
+  /**
    * Wipe every column family back to a fresh (empty) index — tip {@code null}, no matches, no
    * rollback journal. Unlike {@link #rollbackToOrigin()} (which only unwinds the retained rollback
    * window and cannot reach genesis on a deep/backfilled index), this is journal-independent: it
