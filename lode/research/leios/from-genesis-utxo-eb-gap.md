@@ -1,3 +1,8 @@
+---
+type: Research
+title: "From-genesis UTxO gap: Leios Endorser-Block spends are never applied (#129)"
+---
+
 # From-genesis UTxO gap: Leios Endorser-Block spends are never applied (#129)
 
 **Status:** root-caused with hard evidence; UTxO-application layer fixed +
