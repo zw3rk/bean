@@ -47,6 +47,7 @@ title: "plan/ index"
 - [Increment 6 (live pparams via governance) — session handoff & continuation](increment-6-handoff.md)
 - [Kalxas TapTools-plus comprehensive roadmap](kalxas-taptools-plus-roadmap.md)
 - [kalxas Telegram intelligence bot - Stars monetization and alert delivery](kalxas-telegram-intelligence-bot-prd.md)
+- [Kalxas tokenized access passes - Cardano-native credentials for bounded intelligence access](kalxas-tokenized-access-passes-prd.md)
 - [Koios parity — the 6 out-of-substrate endpoint increments](koios-parity-out-of-substrate-increments.md)
 - [Koios parity roadmap — bring Kalxas to full Koios API coverage](koios-parity-roadmap.md)
 - [Light bean-relay — build + deploy handoff (#58)](light-relay-build-handoff.md)

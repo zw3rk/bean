@@ -126,6 +126,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/increment-6-handoff.md](plan/increment-6-handoff.md) — Increment 6 (live pparams via governance) — session handoff & continuation
 - [plan/kalxas-taptools-plus-roadmap.md](plan/kalxas-taptools-plus-roadmap.md) — Kalxas TapTools-plus comprehensive roadmap
 - [plan/kalxas-telegram-intelligence-bot-prd.md](plan/kalxas-telegram-intelligence-bot-prd.md) — kalxas Telegram intelligence bot - Stars monetization and alert delivery
+- [plan/kalxas-tokenized-access-passes-prd.md](plan/kalxas-tokenized-access-passes-prd.md) — Kalxas tokenized access passes - Cardano-native credentials for bounded intelligence access
 - [plan/koios-parity-out-of-substrate-increments.md](plan/koios-parity-out-of-substrate-increments.md) — Koios parity — the 6 out-of-substrate endpoint increments
 - [plan/koios-parity-roadmap.md](plan/koios-parity-roadmap.md) — Koios parity roadmap — bring Kalxas to full Koios API coverage
 - [plan/light-relay-build-handoff.md](plan/light-relay-build-handoff.md) — Light bean-relay — build + deploy handoff (#58)
