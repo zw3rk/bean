@@ -176,7 +176,11 @@ public final class FullNodeMain {
    * configured.
    */
   private static void startRelayClients(
-      NodeConfig cfg, NetworkTarget target, ChainDb chainDb, Mempool mempool)
+      NodeConfig cfg,
+      NetworkTarget target,
+      ChainDb chainDb,
+      Mempool mempool,
+      DiffusionObserver diffusion)
       throws java.io.IOException {
     if (cfg.relays().isEmpty()) {
       return;
@@ -222,7 +226,10 @@ public final class FullNodeMain {
                       backfillReader,
                       mempool,
                       () -> true,
-                      5_000));
+                      5_000,
+                      // A2: instrument the relay egress so a relay pulling our forged block records
+                      // RELAY_EGRESS announce/pull timings (forge-diffusion relay_* columns).
+                      diffusion));
       System.out.printf("📤 topology (i): dialing relay %s — serving our chain%n", relay);
     }
   }
@@ -317,13 +324,24 @@ public final class FullNodeMain {
               + "still never admitted to the forge/diffuse set");
     }
     ChainDbChainReader reader = new ChainDbChainReader(chainDb);
+    // Consumer observability (#48) + diffusion timing (perf D10): construct the shared registry and
+    // tracker HERE — BEFORE startRelayClients (A2 ordering fix). The tracker implements
+    // DiffusionObserver; wiring it into the relay-egress serve path closes the measured blind spot
+    // where a relay-only forge logged announce=blank,n_pulls=0 while the block LANDED. The registry
+    // keys every consumer by connection/session id (never the source IP: the reverse-SSH tunnel
+    // makes every inbound peer 127.0.0.1); the tracker samples its parked-at-tip count at each
+    // forge
+    // for the ready_consumers column. Both are shared instances used by every serve path below.
+    ConsumerRegistry consumers = new ConsumerRegistry();
+    DiffusionTracker diffusion = new DiffusionTracker(consumers::parkedAtTipCount, network);
     // Topology (i) (#58): if --relay is configured, dial our relays from behind NAT and serve our
     // chain over each authenticated connection (RelayUpstreamClient) — the producer→relay link. It
     // serves a BACKFILL reader (built from chainDb inside) so the relay can fill its window from
     // our
     // recent settled chain even though we are snapshot-based (#33); the strict `reader` above stays
-    // the public-serving / N2C reader (ADR-0020).
-    startRelayClients(cfg, target, chainDb, mempool);
+    // the public-serving / N2C reader (ADR-0020). A2: the tracker instruments the egress so the
+    // relay's announce/pull of our forged blocks lands in forge-diffusion's relay_* columns.
+    startRelayClients(cfg, target, chainDb, mempool, diffusion);
     NodeBootstrap.SnapshotBundle snap =
         NodeBootstrap.loadSnapshotBundle(snapshotState, ancillaryVkey, insecureSnapshot);
     byte[] snapshotStateBytes = snap.stateBytes();
@@ -555,18 +573,11 @@ public final class FullNodeMain {
                 ? overlayForPrune.currentPoint().slot()
                 : Long.MAX_VALUE,
         running::get);
-    // Consumer observability (#48): one shared registry tracks every peer consuming our chain — on
-    // the inbound relay AND on the outbound duplex connections — keyed by the connection/session id
-    // (never the source IP: the reverse-SSH tunnel makes every inbound peer 127.0.0.1). It answers
-    // how many consumers there are to pull a forged block and how many were parked-at-tip the
-    // instant we forged (the forge-readiness figure DiffusionTracker writes to
-    // forge-diffusion.csv).
-    ConsumerRegistry consumers = new ConsumerRegistry();
-    // Diffusion timing (perf D10): the producer registers each forged block; the serve paths
-    // (RelayServer inbound + MultiPeerFollower outbound duplex) feed it announce/pull timings via
-    // LoggingChainReader → it writes forge-diffusion.csv. #48: also sample the registry's
-    // parked-at-tip count at each forge for the trailing ready_consumers column. A shared instance.
-    DiffusionTracker diffusion = new DiffusionTracker(consumers::parkedAtTipCount, network);
+    // The shared ConsumerRegistry + DiffusionTracker are constructed EARLIER (before
+    // startRelayClients, A2) so the relay-egress serve path is instrumented too — the serve paths
+    // (RelayServer inbound + MultiPeerFollower outbound duplex + the producer→relay egress) feed
+    // the
+    // tracker announce/pull timings via LoggingChainReader → forge-diffusion.csv.
     // Periodic consumer summary (~30s): consumers=N parked=P fetched-last-window=F median
     // RequestNext interval=… — observability only, throttled, no behaviour change.
     ConsumerSummaryLogger.start(consumers, running::get);
