@@ -216,7 +216,8 @@ becomes a measured problem.
       tip, checkpoint, reopen, and assert each projection's query surface equals a
       same-chain `InMemoryIndex`/LSM oracle (DEX pools/trades, handle ownership,
       ledger pool params + governance). Current coverage includes a non-empty RocksDB
-      projection-bundle restore fixture for handles, DEX pool state, and ledger pool metadata.
+      projection-bundle restore fixture for handles, DEX pool/trade state, ledger pool params,
+      delegation, DRep, proposal, vote, and vote-anchor state.
 - [x] **Re-fold correctness:** checkpoint at S, advance to T, reopen, and verify
       bundle repair/recover completes to index tip from stale manifest state.
 - [ ] **Rollback parity:** in-window rollback checkpointing and checkpoint-crossing

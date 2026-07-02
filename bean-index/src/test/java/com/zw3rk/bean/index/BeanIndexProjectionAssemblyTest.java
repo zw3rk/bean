@@ -43,7 +43,9 @@ import com.zw3rk.bean.index.ingest.ImmutableDbBackfill;
 import com.zw3rk.bean.index.ingest.IndexIngestor;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.Cert;
+import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.GovState;
+import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.storage.ImmutableDb;
@@ -148,9 +150,42 @@ final class BeanIndexProjectionAssemblyTest {
         new AssetId(AdaHandle.mainnetPolicy(), AdaHandle.classicAssetName("cardano"));
     String dexPoolId = HEX.formatHex("pool-a".getBytes(StandardCharsets.UTF_8));
     byte[] poolId = Fixtures.hash28(0x0B);
+    byte[] vrf = Fixtures.hash32(0x0C);
+    byte[] owner = Fixtures.hash28(0x77);
+    Credential drep = Credential.keyHash(Fixtures.hash28(0x0D));
+    Credential staker = Credential.keyHash(Fixtures.hash28(0x0E));
     Cert.PoolRegister.MetadataRef poolMeta =
         new Cert.PoolRegister.MetadataRef(
             "https://pool.example/meta.json", Fixtures.hash32(0x0D));
+    Cert.PoolRegister poolRegistration =
+        new Cert.PoolRegister(
+            poolId,
+            vrf,
+            poolMeta,
+            1_000_000L,
+            340L,
+            0.03,
+            Fixtures.bytes(29, 0x44),
+            List.of(owner),
+            List.of("relay.example"));
+    Cert.Anchor proposalAnchor =
+        new Cert.Anchor("https://prop.example/rationale", Fixtures.hash32(0x22));
+    Cert.Anchor voteAnchor = new Cert.Anchor("https://vote.example/why", Fixtures.hash32(0x24));
+    Governance.Voter voter =
+        new Governance.Voter(Governance.Role.DREP_KEY, Fixtures.hash28(0x44));
+    Governance.GovActionId actionId = new Governance.GovActionId(Fixtures.txId(0x31), 0);
+    Transaction govTx =
+        Fixtures.txGov(
+            0x31,
+            new Governance.TxGovernance(
+                List.of(
+                    new Governance.ProposalProcedure(
+                        1_000_000L,
+                        Fixtures.bytes(29, 0xE0),
+                        new Governance.GovAction.InfoAction(),
+                        Optional.of(proposalAnchor))),
+                Map.of(voter, Map.of(actionId, Governance.Vote.YES)),
+                Map.of(voter, Map.of(actionId, voteAnchor))));
     IngestBlock handleBlock =
         new IngestBlock(
             Fixtures.point(100, 0xA1),
@@ -173,8 +208,12 @@ final class BeanIndexProjectionAssemblyTest {
                     Fixtures.txCerts(
                         0x30,
                         List.of(
-                            new Cert.PoolRegister(poolId, Fixtures.hash32(0x0C), poolMeta))))));
+                            poolRegistration,
+                            new Cert.RegDRep(drep, 500L),
+                            new Cert.DelegStaking(staker, new Cert.Delegatee.Stake(poolId))))),
+                Fixtures.btx(govTx)));
     IngestBlock dexBlock = dexPoolBlock(300, 0xC3, 3, 0x40, "pool-a", 1_000_000L, 1000L);
+    IngestBlock dexTradeBlock = dexPoolBlock(400, 0xD4, 4, 0x41, "pool-a", 1_100_000L, 900L);
 
     try (IndexBackend backend = new RocksDbBackendFactory().open(opts)) {
       ChainEventBus bus = new ChainEventBus();
@@ -185,6 +224,7 @@ final class BeanIndexProjectionAssemblyTest {
       ingestor.ingest(new ChainEvent.RollForward(handleBlock));
       ingestor.ingest(new ChainEvent.RollForward(ledgerBlock));
       ingestor.ingest(new ChainEvent.RollForward(dexBlock));
+      ingestor.ingest(new ChainEvent.RollForward(dexTradeBlock));
       BeanIndexMain.persistRuntimeProjections(opts, backend.liveIndex(), "mainnet", projections);
     }
 
@@ -193,17 +233,27 @@ final class BeanIndexProjectionAssemblyTest {
 
       HandleIndex handles = new HandleIndex();
       handles.restore(restored.handles());
-      assertArrayEquals(holder, handles.resolveAt("cardano", 300).orElseThrow());
+      assertArrayEquals(holder, handles.resolveAt("cardano", 400).orElseThrow());
 
       DexPoolTracker dexPools = new DexPoolTracker();
       dexPools.restore(restored.dexPools());
       PoolState pool = dexPools.latest(dexPoolId).orElseThrow();
-      assertEquals(BigInteger.valueOf(1_000_000L), pool.reserveA());
-      assertEquals(BigInteger.valueOf(1000L), pool.reserveB());
+      assertEquals(BigInteger.valueOf(1_100_000L), pool.reserveA());
+      assertEquals(BigInteger.valueOf(900L), pool.reserveB());
+      DexTradeTracker dexTrades = new DexTradeTracker();
+      dexTrades.restore(restored.dexTrades());
+      assertEquals(1, dexTrades.pairs().size());
+      assertEquals(1, restored.dexTrades().byPair().values().iterator().next().tradeCount());
 
       LedgerProjection ledger = new LedgerProjection();
       ledger.restore(restored.ledger());
       assertEquals(poolMeta.url(), ledger.poolAnchors().get(HEX.formatHex(poolId)).url());
+      assertEquals(1_000_000L, ledger.poolParams().get(HEX.formatHex(poolId)).pledge());
+      assertArrayEquals(poolId, ledger.delegationOf(staker).orElseThrow());
+      assertTrue(ledger.isRegisteredDRep(drep));
+      assertEquals(1, ledger.tabledProposalCount());
+      assertEquals(Governance.Vote.YES, ledger.governance().votesFor(actionId).get(voter));
+      assertEquals(voteAnchor.url(), ledger.voteAnchors().values().iterator().next().url());
     }
   }
 
