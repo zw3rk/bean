@@ -50,7 +50,8 @@ final class Regression_137_leios_eb_forge_drains_mempool {
     LeiosProducerStore store = new LeiosProducerStore();
     LeiosProducerNotifier notifier = new LeiosProducerNotifier(mempool, store, 1 << 20);
 
-    assertTrue(notifier.onForgeTick(100L).isPresent(), "the first tick forges an EB from the mempool");
+    assertTrue(
+        notifier.onForgeTick(100L).isPresent(), "the first tick forges an EB from the mempool");
     assertEquals(0, mempool.size(), "the EB-packed txs are drained");
     assertTrue(
         notifier.onForgeTick(200L).isEmpty(),

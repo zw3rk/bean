@@ -706,7 +706,8 @@ final class MempoolTest {
   @Test
   void singleTxLargerThanBudgetIsStillRejected() {
     // A tx that alone exceeds the whole budget can never fit — eviction of an empty mempool cannot
-    // make room, so admission still rejects (the pre-backstop behaviour for this case is preserved).
+    // make room, so admission still rejects (the pre-backstop behaviour for this case is
+    // preserved).
     Transaction.Input a = new Transaction.Input(filled(32, 0x0A), 0);
     byte[] noWits = new CborWriter().writeMapHeader(0).toByteArray();
     byte[] tx = standaloneTx(a, 1000, noWits);
@@ -723,7 +724,8 @@ final class MempoolTest {
   @Test
   void budgetFullThenRemoveFreesSpaceThenAdmitSucceeds() {
     // The follow-path drain invariant: removing a confirmed tx frees its bytes, so a subsequent
-    // admit fits — the mempool is never permanently wedged (this is what MempoolPruneBlockSink does).
+    // admit fits — the mempool is never permanently wedged (this is what MempoolPruneBlockSink
+    // does).
     Transaction.Input inA = new Transaction.Input(filled(32, 0x0A), 0);
     Transaction.Input inB = new Transaction.Input(filled(32, 0x0B), 0);
     byte[] noWits = new CborWriter().writeMapHeader(0).toByteArray();
