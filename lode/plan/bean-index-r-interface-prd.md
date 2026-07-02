@@ -252,6 +252,14 @@ cfg <- bean_config(
 - `CARDANOBEAN_CLICKHOUSE_USER`
 - `CARDANOBEAN_CLICKHOUSE_PASSWORD`
 - `CARDANOBEAN_TIMEOUT`
+- `KALXAS_API_KEY`
+
+`KALXAS_API_KEY` is optional and should represent a server-side entitlement
+grant, not wallet custody. It may come from a subscription, Team contract,
+manual grant, or future [Kalxas tokenized access pass](kalxas-tokenized-access-passes-prd.md).
+The package should send it only as an authorization credential and must not
+change its read-only behavior, query limit handling, or precision rules because
+of the entitlement source.
 
 ### Validation
 

@@ -405,6 +405,27 @@ weekly report, API/webhooks, and private Telegram bot/group access.
 Telegram is the demo, alert, and support interface; the contract value comes
 from the intelligence platform.
 
+### E. Optional Cardano-Native Access Passes
+
+The Telegram bot should recognize future tokenized pass entitlements from
+[Kalxas tokenized access passes](kalxas-tokenized-access-passes-prd.md), but it
+should not sell crypto/NFT access products inside Telegram bot flows.
+
+Rules:
+
+- In-Telegram digital goods stay on Telegram Stars and `XTR`.
+- NFT/pass minting, purchase, sponsorship, or transfer flows happen through a
+  separate web/wallet flow with explicit terms.
+- The bot can show pass status, explain included credits, deliver alerts, grant
+  private-channel access, and route support after the backend entitlement
+  service has verified pass ownership.
+- A tokenized pass is only one entitlement source. Stars subscriptions, paid
+  reports, fiat invoices, enterprise contracts, manual support grants, and
+  sponsored passes must all resolve through the same server-side entitlement
+  and credit ledger.
+- Pass ownership must not bypass Telegram bot command limits, Datalog query
+  guards, report cost controls, or API rate limits.
+
 ## High-Converting Paid Products
 
 ### Wallet Intelligence Report
@@ -1166,4 +1187,3 @@ Defer:
 - White-label bots.
 - Free-form AI chat.
 - Arbitrary rule queries.
-

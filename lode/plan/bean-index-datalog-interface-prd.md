@@ -209,6 +209,21 @@ For the sentry Worker:
 The sentry interface must compile to allowlisted SQL fragments/builders. It must
 not become a raw SQL endpoint.
 
+### Access and Entitlement Integration
+
+Future monetization layers, including Telegram subscriptions and
+[Kalxas tokenized access passes](kalxas-tokenized-access-passes-prd.md), may
+grant access to named recipes, higher daily quotas, or specific operator
+capabilities. They must not relax the query language safety model.
+
+Rules:
+
+- every query still needs indexed anchors, limits, explainability, and budgets;
+- pass ownership must never unlock raw SQL or unbounded Datalog;
+- entitlement state is resolved before query planning and represented as
+  capabilities such as `recipe:wallet_deep_report` or `quota:analyst`;
+- the planner remains the final authority on whether a query can execute.
+
 ### Response Shape
 
 Every response includes:

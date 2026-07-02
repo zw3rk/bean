@@ -243,6 +243,11 @@ mini-protocol, an era's rules) gets ≥2 independent passes reconciled in
   [lode/plan/kalxas-telegram-intelligence-bot-prd.md](lode/plan/kalxas-telegram-intelligence-bot-prd.md).
   This is the Telegram-native distribution, Stars payment, alerting, report
   delivery, and entitlement gate for the read-only chain intelligence platform.
+- **Kalxas tokenized access passes**: see
+  [lode/plan/kalxas-tokenized-access-passes-prd.md](lode/plan/kalxas-tokenized-access-passes-prd.md).
+  This is an optional Cardano-native credential layer for bounded API credits,
+  reports, monitoring, beta access, and sponsored builder access; all benefits
+  stay server-side, credit-limited, expiring, and non-speculative.
 
 ---
 
