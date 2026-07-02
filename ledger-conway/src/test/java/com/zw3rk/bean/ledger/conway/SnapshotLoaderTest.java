@@ -318,10 +318,15 @@ final class SnapshotLoaderTest {
             .writeText("https://meta")
             .writeBytes(hash)
             .toByteArray();
-    byte[][] raw = SnapshotLoader.stakePoolStateRawWire(new CborReader(MemorySegment.ofArray(cbor)));
+    byte[][] raw =
+        SnapshotLoader.stakePoolStateRawWire(new CborReader(MemorySegment.ofArray(cbor)));
     assertArrayEquals(relays, raw[0], "relays captured verbatim");
     byte[] expectedMeta =
-        new CborWriter().writeArrayHeader(2).writeText("https://meta").writeBytes(hash).toByteArray();
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeText("https://meta")
+            .writeBytes(hash)
+            .toByteArray();
     assertArrayEquals(expectedMeta, raw[1], "metadata in encodeNullStrictMaybe wire form");
   }
 
@@ -333,8 +338,105 @@ final class SnapshotLoaderTest {
             .writeArrayHeader(0) // 6 spsRelays = []
             .writeNull() // 7 spsMetadata = SNothing
             .toByteArray();
-    byte[][] raw = SnapshotLoader.stakePoolStateRawWire(new CborReader(MemorySegment.ofArray(cbor)));
+    byte[][] raw =
+        SnapshotLoader.stakePoolStateRawWire(new CborReader(MemorySegment.ofArray(cbor)));
     assertArrayEquals(new byte[] {(byte) 0x80}, raw[0], "empty relays array []");
     assertArrayEquals(new byte[] {(byte) 0xf6}, raw[1], "SNothing → CBOR null");
+  }
+
+  /**
+   * Append a tag-30 nonnegative_interval {@code 30([num, den])} — the pparams rational encoding.
+   */
+  private static CborWriter writeRational(CborWriter w, long num, long den) {
+    return w.writeTag(30).writeArrayHeader(2).writeUInt(num).writeUInt(den);
+  }
+
+  @Test
+  void decodesExecutionUnitPricesAtIndex16() {
+    // Task #59: the Conway PParams decoder must capture idx 16 (ex_unit_prices = [mem_price,
+    // step_price], each a tag-30 rational) into priceMem/priceSteps instead of skipping it —
+    // deployed mainnet values priceMem = 577/10000 (0.0577), priceSteps = 721/10000000 (0.0000721).
+    // Build the full 31-field Conway array (the structured fields — 15 costModels, 16 prices, 17
+    // maxTxExUnits, 30 refScriptCost — encoded faithfully; the rest as skippable uints) and decode
+    // it via the public bare-array path (protocolParamsFromArray).
+    CborWriter w = new CborWriter().writeArrayHeader(31);
+    w.writeUInt(44); // 0  minFeeA
+    w.writeUInt(155_381); // 1  minFeeB
+    w.writeUInt(90_112); // 2  maxBlockBodySize (skipped)
+    w.writeUInt(16_384); // 3  maxTxSize
+    w.writeUInt(1_100); // 4  maxBlockHeaderSize (skipped)
+    w.writeUInt(2_000_000); // 5  keyDeposit
+    w.writeUInt(500_000_000); // 6  poolDeposit
+    w.writeUInt(18); // 7  eMax (skipped)
+    w.writeUInt(500); // 8  nOpt (skipped)
+    writeRational(w, 3, 10); // 9  a0 (skipped)
+    writeRational(w, 3, 1000); // 10 rho (skipped)
+    writeRational(w, 2, 10); // 11 tau (skipped)
+    w.writeArrayHeader(2).writeUInt(10).writeUInt(0); // 12 protocolVersion = [major, minor]
+    w.writeUInt(170); // 13 minPoolCost (skipped)
+    w.writeUInt(4_310); // 14 coinsPerUTxOByte
+    w.writeMapHeader(0); // 15 costModels (empty)
+    w.writeArrayHeader(2); // 16 prices = [mem_price, step_price]
+    writeRational(w, 577, 10_000); // priceMem   = 0.0577
+    writeRational(w, 721, 10_000_000); // priceSteps = 0.0000721
+    w.writeArrayHeader(2).writeUInt(14_000_000).writeUInt(10_000_000_000L); // 17 maxTxExUnits
+    w.writeArrayHeader(2).writeUInt(62_000_000).writeUInt(20_000_000_000L); // 18 maxBlockExUnits
+    w.writeUInt(5_000); // 19 maxValSize
+    w.writeUInt(150); // 20 collateralPercentage
+    w.writeUInt(3); // 21 maxCollateralInputs
+    for (int i = 22; i <= 26; i++) {
+      w.writeUInt(0); // 22 poolVotingThresholds .. 26 govActionLifetime (skipped)
+    }
+    w.writeUInt(100_000_000_000L); // 27 govActionDeposit
+    w.writeUInt(500_000_000); // 28 dRepDeposit (skipped)
+    w.writeUInt(20); // 29 dRepActivity (skipped)
+    writeRational(w, 15, 1); // 30 minFeeRefScriptCostPerByte
+    byte[] pparamsArray = w.toByteArray();
+
+    ProtocolParams pp = SnapshotLoader.protocolParamsFromArray(pparamsArray);
+
+    // The new fields — the whole point of #59.
+    assertEquals(Ratio.of(577, 10_000), pp.priceMem());
+    assertEquals(Ratio.of(721, 10_000_000), pp.priceSteps());
+    // The neighbouring positional fields still decode correctly (the price decode did not desync
+    // the reader — a regression guard, since prices sit between costModels and maxTxExUnits).
+    assertEquals(44, pp.minFeeA());
+    assertEquals(4_310, pp.coinsPerUtxoByte());
+    assertEquals(14_000_000, pp.maxTxExUnitsMem());
+    assertEquals(10_000_000_000L, pp.maxTxExUnitsSteps());
+    assertEquals(5_000, pp.maxValSize());
+    assertEquals(150, pp.collateralPercentage());
+    assertEquals(3, pp.maxCollateralInputs());
+    assertEquals(100_000_000_000L, pp.govActionDeposit());
+    assertEquals(Ratio.of(15, 1), pp.minFeeRefScriptCostPerByte());
+  }
+
+  @Test
+  void shortPparamsArrayLeavesPricesZero() {
+    // A pre-Conway-fee array that stops before idx 30 carries no execution prices — priceMem/
+    // priceSteps default to Ratio.ZERO (the "no execution-price info" sentinel), never a bogus
+    // value.
+    byte[] shortArray =
+        new CborWriter()
+            .writeArrayHeader(15)
+            .writeUInt(44)
+            .writeUInt(155_381)
+            .writeUInt(0)
+            .writeUInt(16_384)
+            .writeUInt(0)
+            .writeUInt(2_000_000)
+            .writeUInt(500_000_000)
+            .writeUInt(0)
+            .writeUInt(0)
+            .writeUInt(0)
+            .writeUInt(0)
+            .writeUInt(0)
+            .writeUInt(0)
+            .writeUInt(0)
+            .writeUInt(4_310)
+            .toByteArray();
+    ProtocolParams pp = SnapshotLoader.protocolParamsFromArray(shortArray);
+    assertEquals(Ratio.ZERO, pp.priceMem());
+    assertEquals(Ratio.ZERO, pp.priceSteps());
   }
 }

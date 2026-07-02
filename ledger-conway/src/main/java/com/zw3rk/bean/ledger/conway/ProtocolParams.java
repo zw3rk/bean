@@ -20,8 +20,19 @@ package com.zw3rk.bean.ledger.conway;
  * The protocol parameters M2 phase-1 validation needs, read positionally from the Conway PParams
  * array (order per cardano-ledger {@code EncCBOR (ConwayPParams Identity)}): the linear min-fee
  * coefficients (idx 0/1), the max transaction size (idx 3), the stake-key / pool deposits (idx
- * 5/6), coins-per-UTxO-byte (idx 14), and the reference-script cost per byte (idx 30, the last
- * Conway field).
+ * 5/6), coins-per-UTxO-byte (idx 14), the execution-unit prices (idx 16, a {@code [priceMem,
+ * priceSteps]} rational pair), and the reference-script cost per byte (idx 30, the last Conway
+ * field).
+ *
+ * <p>{@code priceMem}/{@code priceSteps} are the Plutus execution-unit prices (lovelace per memory
+ * unit / per CPU step) as exact rationals — the cardanoscan {@code priceMem}/{@code priceSteps}
+ * fields (task&nbsp;#59). {@link Ratio#ZERO} means "no execution-price info" (a pre-Alonzo
+ * snapshot, or a partial genesis-seeded value), distinct from a genuine price.
+ *
+ * <p><b>Record-component order ≠ wire order.</b> {@code priceMem}/{@code priceSteps} are the last
+ * two components (so the pre-existing convenience constructors keep their arities), even though
+ * they decode from wire idx 16 — the decoder assigns every field explicitly, so the Java order is
+ * immaterial.
  *
  * <p>Consider using a Builder pattern in the future to avoid constructor explosion as more
  * parameters are added.
@@ -40,7 +51,9 @@ public record ProtocolParams(
     long maxTxExUnitsMem,
     long maxTxExUnitsSteps,
     long govActionDeposit,
-    CostModels costModels) {
+    CostModels costModels,
+    Ratio priceMem,
+    Ratio priceSteps) {
 
   /** The min-UTxO constant overhead (20 words × 8 bytes), per babbageMinUTxOValue. */
   public static final long MIN_UTXO_OVERHEAD = 160;
@@ -165,8 +178,10 @@ public record ProtocolParams(
 
   /**
    * The 13-field form without the deployed cost models — defaults them to {@link CostModels#EMPTY}
-   * (Plutus eval falls back to the vendored variant-E model). The full snapshot load uses the
-   * 14-arg canonical constructor so phase-2 evaluates against the chain's per-PV cost model.
+   * (Plutus eval falls back to the vendored variant-E model) and the execution-unit prices to
+   * {@link Ratio#ZERO}. The full snapshot load uses the 16-arg canonical constructor so phase-2
+   * evaluates against the chain's per-PV cost model and the served pparams carry the execution
+   * prices.
    */
   public ProtocolParams(
       long minFeeA,
@@ -197,6 +212,46 @@ public record ProtocolParams(
         maxTxExUnitsSteps,
         govActionDeposit,
         CostModels.EMPTY);
+  }
+
+  /**
+   * The 14-field form with the deployed cost models but without the execution-unit prices (idx 16)
+   * — defaults {@code priceMem}/{@code priceSteps} to {@link Ratio#ZERO} (no execution-price info).
+   * The full snapshot load uses the 16-arg canonical constructor ({@code
+   * SnapshotLoader.decodePParamsArray}) so the served pparams carry the chain's execution prices.
+   */
+  public ProtocolParams(
+      long minFeeA,
+      long minFeeB,
+      long keyDeposit,
+      long poolDeposit,
+      long maxTxSize,
+      long coinsPerUtxoByte,
+      Ratio minFeeRefScriptCostPerByte,
+      long collateralPercentage,
+      long maxValSize,
+      long maxCollateralInputs,
+      long maxTxExUnitsMem,
+      long maxTxExUnitsSteps,
+      long govActionDeposit,
+      CostModels costModels) {
+    this(
+        minFeeA,
+        minFeeB,
+        keyDeposit,
+        poolDeposit,
+        maxTxSize,
+        coinsPerUtxoByte,
+        minFeeRefScriptCostPerByte,
+        collateralPercentage,
+        maxValSize,
+        maxCollateralInputs,
+        maxTxExUnitsMem,
+        maxTxExUnitsSteps,
+        govActionDeposit,
+        costModels,
+        Ratio.ZERO,
+        Ratio.ZERO);
   }
 
   /** Minimum fee for a transaction of {@code txSizeBytes} with no reference scripts. */

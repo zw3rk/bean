@@ -250,10 +250,16 @@ public final class SnapshotLoader {
     long maxTxExUnitsSteps = 0;
     long govActionDeposit = 0;
     Ratio refScriptCostPerByte = Ratio.ZERO;
+    Ratio priceMem = Ratio.ZERO;
+    Ratio priceSteps = Ratio.ZERO;
     CostModels costModels = CostModels.EMPTY;
     if (fieldCount > 30) {
       costModels = CostModels.decode(r); // 15 costModels (deployed per-PV Plutus cost models)
-      r.skipValue(); // 16 prices (execution unit prices)
+      // 16 prices = ex_unit_prices = [mem_price, step_price], each a tag-30 nonnegative_interval
+      // (task #59: the cardanoscan priceMem/priceSteps — previously skipped, leaving them stubbed).
+      r.readArrayHeader(); // [mem_price, step_price]
+      priceMem = readRational(r);
+      priceSteps = readRational(r);
       r.readArrayHeader(); // 17 maxTxExUnits = [mem, steps]
       maxTxExUnitsMem = r.readUInt();
       maxTxExUnitsSteps = r.readUInt();
@@ -283,7 +289,9 @@ public final class SnapshotLoader {
         maxTxExUnitsMem,
         maxTxExUnitsSteps,
         govActionDeposit,
-        costModels);
+        costModels,
+        priceMem,
+        priceSteps);
   }
 
   /**
