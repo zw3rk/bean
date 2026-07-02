@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.index;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
@@ -33,16 +34,23 @@ import com.zw3rk.bean.index.backend.RocksDbBackendFactory;
 import com.zw3rk.bean.index.cnt.AdaHandle;
 import com.zw3rk.bean.index.dex.DexPoolTracker;
 import com.zw3rk.bean.index.dex.DexTradeTracker;
+import com.zw3rk.bean.index.dex.PoolState;
 import com.zw3rk.bean.index.ingest.ChainEvent;
 import com.zw3rk.bean.index.ingest.ChainEventBus;
 import com.zw3rk.bean.index.ingest.ImmutableDbBackfill;
 import com.zw3rk.bean.index.ingest.IndexIngestor;
+import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.GovState;
+import com.zw3rk.bean.ledger.conway.MultiAsset;
+import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.storage.ImmutableDb;
+import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -56,6 +64,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 final class BeanIndexProjectionAssemblyTest {
+
+  private static final HexFormat HEX = HexFormat.of();
+  private static final byte[] MINSWAP_V1_POOL_NFT =
+      HEX.parseHex("0be55d262b29f564998ff81efe21bdc0022621c12f15af08d0f2ddb1");
 
   private static final ImmutableDbBackfill.BlockDecoder STUB_DECODER =
       sb ->
@@ -121,6 +133,74 @@ final class BeanIndexProjectionAssemblyTest {
     try (IndexBackend reopened = new RocksDbBackendFactory().open(opts)) {
       assertTrue(reopened.projections().complete());
       assertEquals(Fixtures.point(100, 0xA1), reopened.projections().bundle().orElseThrow().tip());
+    }
+  }
+
+  @Test
+  void rocksDbProjectionBundleRestorePreservesProjectionQuerySurfaces(@TempDir Path dir)
+      throws Exception {
+    Map<String, String> opts = Map.of("--backend", "rocksdb", "--rocksdb-dir", dir.toString());
+    byte[] holder = Fixtures.baseAddress(0x05, 0x06);
+    AssetId handleNft =
+        new AssetId(AdaHandle.mainnetPolicy(), AdaHandle.classicAssetName("cardano"));
+    String dexPoolId = HEX.formatHex("pool-a".getBytes(StandardCharsets.UTF_8));
+    byte[] poolId = Fixtures.hash28(0x0B);
+    Cert.PoolRegister.MetadataRef poolMeta =
+        new Cert.PoolRegister.MetadataRef(
+            "https://pool.example/meta.json", Fixtures.hash32(0x0D));
+    IngestBlock handleBlock =
+        new IngestBlock(
+            Fixtures.point(100, 0xA1),
+            1,
+            List.of(
+                Fixtures.btx(
+                    Fixtures.txMint(
+                        0x20,
+                        List.of(),
+                        List.of(
+                            Fixtures.assetOut(
+                                holder, 2_000_000L, Fixtures.oneAsset(handleNft, 1))),
+                        Fixtures.oneAsset(handleNft, 1)))));
+    IngestBlock ledgerBlock =
+        new IngestBlock(
+            Fixtures.point(200, 0xB2),
+            2,
+            List.of(
+                Fixtures.btx(
+                    Fixtures.txCerts(
+                        0x30,
+                        List.of(
+                            new Cert.PoolRegister(poolId, Fixtures.hash32(0x0C), poolMeta))))));
+    IngestBlock dexBlock = dexPoolBlock(300, 0xC3, 3, 0x40, "pool-a", 1_000_000L, 1000L);
+
+    try (IndexBackend backend = new RocksDbBackendFactory().open(opts)) {
+      ChainEventBus bus = new ChainEventBus();
+      BeanIndexMain.RuntimeProjections projections =
+          BeanIndexMain.assembleRuntimeProjections(
+              opts, bus, backend.liveIndex(), "mainnet", ProjectionSeed.EMPTY);
+      IndexIngestor ingestor = new IndexIngestor(backend.liveIndex(), bus);
+      ingestor.ingest(new ChainEvent.RollForward(handleBlock));
+      ingestor.ingest(new ChainEvent.RollForward(ledgerBlock));
+      ingestor.ingest(new ChainEvent.RollForward(dexBlock));
+      BeanIndexMain.persistRuntimeProjections(opts, backend.liveIndex(), "mainnet", projections);
+    }
+
+    try (IndexBackend reopened = new RocksDbBackendFactory().open(opts)) {
+      ProjectionBundleStore.Bundle restored = reopened.projections().bundle().orElseThrow();
+
+      HandleIndex handles = new HandleIndex();
+      handles.restore(restored.handles());
+      assertArrayEquals(holder, handles.resolveAt("cardano", 300).orElseThrow());
+
+      DexPoolTracker dexPools = new DexPoolTracker();
+      dexPools.restore(restored.dexPools());
+      PoolState pool = dexPools.latest(dexPoolId).orElseThrow();
+      assertEquals(BigInteger.valueOf(1_000_000L), pool.reserveA());
+      assertEquals(BigInteger.valueOf(1000L), pool.reserveB());
+
+      LedgerProjection ledger = new LedgerProjection();
+      ledger.restore(restored.ledger());
+      assertEquals(poolMeta.url(), ledger.poolAnchors().get(HEX.formatHex(poolId)).url());
     }
   }
 
@@ -446,6 +526,23 @@ final class BeanIndexProjectionAssemblyTest {
             Map.of(),
             Map.of(),
             GovState.EMPTY));
+  }
+
+  private static IngestBlock dexPoolBlock(
+      long slot, int hashFill, long blockNo, int txid, String poolId, long ada, long reserve) {
+    AssetId min = Fixtures.asset(0x0B, "MIN");
+    MultiAsset value =
+        new MultiAsset(
+            Map.of(
+                new AssetId(MINSWAP_V1_POOL_NFT, poolId.getBytes(StandardCharsets.UTF_8)),
+                BigInteger.ONE,
+                min,
+                BigInteger.valueOf(reserve)));
+    Transaction.Output out = Fixtures.assetOut(Fixtures.baseAddress(0x09, 0x09), ada, value);
+    return new IngestBlock(
+        Fixtures.point(slot, hashFill),
+        blockNo,
+        List.of(Fixtures.btx(Fixtures.tx(txid, List.of(), List.of(out)))));
   }
 
   private static LedgerProjection projectionWithPoolAnchor() {
