@@ -56,9 +56,11 @@ final class RelayFleetHealthMainTest {
 
   @Test
   void rejectsAMalformedSpec() {
-    assertThrows(IllegalArgumentException.class, () -> RelayFleetHealthMain.parseTarget("preview:3001"));
     assertThrows(
-        IllegalArgumentException.class, () -> RelayFleetHealthMain.parseTarget("preview:h:notaport:2"));
+        IllegalArgumentException.class, () -> RelayFleetHealthMain.parseTarget("preview:3001"));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> RelayFleetHealthMain.parseTarget("preview:h:notaport:2"));
   }
 
   // --- (b) TSV round-trip (per-machine probe -> dev-box aggregate) -------------
@@ -162,7 +164,10 @@ final class RelayFleetHealthMainTest {
   void probeOfAClosedPortBecomesAnUnreachableRowNeverThrows() {
     HealthRow r =
         RelayFleetHealthMain.probe(
-            "local", new Target("preview", "127.0.0.1", 1, 2L), Point.ORIGIN, Duration.ofSeconds(2));
+            "local",
+            new Target("preview", "127.0.0.1", 1, 2L),
+            Point.ORIGIN,
+            Duration.ofSeconds(2));
     assertFalse(r.reachable(), "a closed port is unreachable");
     assertEquals(-1L, r.tipSlot(), "no served tip on an unreachable machine");
   }

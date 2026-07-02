@@ -498,6 +498,25 @@ tasks.register<JavaExec>("relayProbe") {
     }
 }
 
+// Unified relay-fleet health probe (relay-metrics plan §C): the reusable, aggregating replacement
+// for the ad-hoc `RelayProbeMain` over `fly ssh`. In probe mode it emits per-machine TSV rows; in
+// `--aggregate` mode it reads those rows from stdin and renders the one-screen fleet table — so
+// `make relay-fly-health` collects each machine's localhost probe over fly ssh and pipes the lot
+// here. standardInput is wired to System.in so the aggregate side can read the piped rows.
+//   gradle :node-app:relayFleetHealth -PfleetArgs="preview:localhost:3001:2 preprod:localhost:3002:1"
+//   … | gradle -q :node-app:relayFleetHealth -PfleetArgs="--aggregate"
+tasks.register<JavaExec>("relayFleetHealth") {
+    group = "verification"
+    description = "Probe/aggregate relay-fleet health (reachability, tip, lag) into one table."
+    mainClass.set("com.zw3rk.bean.node.relay.RelayFleetHealthMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    standardInput = System.`in`
+    if (project.hasProperty("fleetArgs")) {
+        args((project.property("fleetArgs") as String).trim().split(Regex("\\s+")).filter { it.isNotEmpty() })
+    }
+}
+
 // Witness-verify A/B microbench (#21): libsodium per-verify vs ed25519-dalek batch, on a real
 // witness-dense window. Run:
 //   gradle :node-app:witnessBench -PwitnessArgs="<immutable-dir> <startChunk> <nChunks> <passes>"
