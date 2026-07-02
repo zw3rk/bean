@@ -123,7 +123,13 @@ the network orphans. Both must close before a tx-carrying bean block is adopted:
   feeding `applyBlock`) is not wired, and `--leios-wire none` fetches nothing. **Do:** wire EB-body fetch
   under a non-`none` wire. **Accept (offline):** replay a magic-164 segment with EB-only spends through
   the fetch→fold path; the producer UTxO equals the oracle UTxO (no phantom-unspent). **Regression:** the
-  EB-only-spend double-spend.
+  EB-only-spend double-spend. **Status: DONE (offline).** Wired via `EbFoldingBlockSink` (a decorator on
+  the UTxO sink): the follow loop's plain `applyBlock` resolves the RB's fetched EB txs
+  (`LeiosProducerService.ebTxsForSlot`, by announce slot) and folds them through the EB-aware
+  `applyBlock(rb, ebTxBodies)` (added to `BlockSink`; overridden by `SnapshotUtxoLsm` +
+  `MultiForkUtxoSink`); wired into `FullNodeMain` when `--leios-wire != none`, inert otherwise. An
+  independent decorator, so it composes with the mempool-prune sink (`fix/leios-mempool-drain`) around
+  the same UTxO sink. Residue: a **live** tx-carrying RB adopted on the deployed net (owner-gated).
 - **Then (live):** a bean **tx-carrying** RB adopted on the deployed net.
 - **Gate:** both sub-items synthetic/offline first; the live tx-carrying adoption is the residue.
 
@@ -148,7 +154,7 @@ teammate-coordinated pieces are the residue.
 | B3.1b η | `SyntheticLeiosEtaReorgFoldTest` (node-app) — η exact under duplicate/out-of-order redelivery + rollback, with forward progress across a 2nd boundary (adds to the comprehensive `FromGenesisEpochNonceTest`, #119) | — |
 | B3.2 RB adoption proxy | `DijkstraRbAdoptionProxyTest` (consensus) — `HeaderValidator.verify` accepts a forged **Dijkstra** header (the peer's adoption decision) + rejects wrong-η / wrong-era; decode round-trip | **Tier-1 owner-gated** (see decision below) |
 | B3.4a mempool drain (#9) | `MempoolPruneBlockSink` + `MempoolPruneBlockSinkTest` (+/- + drop-on-adopt) on leios-m8; refined on `fix/leios-mempool-drain` | teammate-owned — verified, not duplicated |
-| B3.4b EB→UTxO (#4) | **capture half**: `LeiosProducerService.ebFetched` retains fetched EB tx bodies (`ebTxsForSlot`/`ebTxsForEbHash`) + `LeiosProducerServiceEbCaptureTest` | **fold-at-adoption wiring** (feed `applyBlock(rb, ebTxBodies)` at `persistFollowedBlock`/`composeFollowSink`) — coordinated with `fix/leios-mempool-drain` (same seam); then a live tx-carrying adoption |
+| B3.4b EB→UTxO (#4) | **DONE (offline)**: capture (`LeiosProducerService.ebTxsForSlot`) + `EbFoldingBlockSink` folds fetched EB txs at RB adoption (BlockSink 3-arg → `SnapshotUtxoLsm` + `MultiForkUtxoSink`), wired into `FullNodeMain`'s follow-sink (`--leios-wire != none`). Tests: `EbFoldingBlockSinkTest`, `Regression_leios_eb_fetch_folded_at_adoption`, `LeiosProducerServiceEbCaptureTest` | a **live tx-carrying** RB adopted on the deployed net (owner-gated) |
 | B3.5 vote/cert | `LeiosEbCertProducerGateTest` (consensus) — producer path EB.id()→quorum votes→cert→verify + sub-quorum/tampered negatives (adds to `EbCertVerifierTest`/`FaEbCertifierTest`/`BlsCertFaTest`) | live-prototype interop (demo wire), owner-gated |
 | B3.3 real-net RB | — | **owner-gated headline**: faucet stake + registration + peering, then forge on the deployed net |
 
@@ -157,6 +163,13 @@ teammate-coordinated pieces are the residue.
 decode Dijkstra arm-8). So the true Tier-1 cross-node gate is **owner-gated** on building
 `ouroboros-leios` locally (or the deployed net, Tier 2/3). `DijkstraRbAdoptionProxyTest` is the runnable
 CI substitute; `db/dev2bean-run.sh` is the Tier-0 bean↔bean mesh (already passing).
+
+**Owner-gated residue — no remaining CODE gap.** Everything up to the operator action is implemented and
+tested offline. What remains is not code: **B3.2 Tier-1** (build + run a leios prototype node — not in the
+tree; requires cloning/building `ouroboros-leios`), **B3.3** (faucet stake + pool registration + peering,
+then forge on the deployed magic-164 net), and **B3.5 live** (vote acceptance by the live prototype, whose
+committee-key registry is not exposed). These are operator/infrastructure actions on external systems, not
+implementation; the offline gates above are the CI-able substitutes that the operator run would confirm.
 
 ## Critical path & parallelism
 
@@ -170,7 +183,8 @@ B3.1 (σ/η verified) ──▶ B3.2 (local prototype adopts empty RB) ──▶
 - B3.4 and B3.5 are **enhancements** (tx throughput, then EB participation), not prerequisites for the
   empty-block headline. B3.4a (mempool drain #9) is **already in flight** (`fix/leios-mempool-drain`) and
   is the nearest-term of the two — it is what stops bean's *current* non-empty forges from being orphaned;
-  B3.4b's apply-layer is done (needs the fetch wiring). B3.5 is the hardest and gated on the live prototype.
+  B3.4b is now **wired offline** (fetch→fold via `EbFoldingBlockSink`) — only a live tx-carrying adoption
+  remains owner-gated. B3.5 is the hardest and gated on the live prototype.
 
 ## Risks & unknowns
 
