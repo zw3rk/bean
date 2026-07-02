@@ -53,9 +53,14 @@ LSQ"). A cardanoscan mirror needs the *history* the node's live LSQ cannot serve
 - **Scaling:** the server is a stateless read layer → N replicas per network
   (`{net}.idx.kalxas.com`); the Cloudflare Worker (`cloud/sentry-api-cf`) can front the fleet later
   purely as an edge cache. Reads run under `QueryIndex.read` (a shared read lock).
-- **No new module dependency creep:** block-detail deliberately uses `network-protocols`'
-  `BlockHeader` (not `consensus.PraosHeader`), so bean-index does not gain the crypto-ffi-sodium
-  native dep just to decode a header — the deep VRF/opcert header fields stay stubbed.
+- **No new module dependency creep:** block-detail originally used `network-protocols`' `BlockHeader`
+  (not `consensus.PraosHeader`) to avoid dragging the crypto-ffi-sodium native dep into the read-only
+  indexer, so the deep VRF/opcert header fields were stubbed. **Update (2026-07-02):** the revisit
+  trigger below fired — bean-index gained a *downward, native-free* `consensus` edge (W1b), so
+  `ScanBlockApi` now decodes `consensus.PraosHeader` and **serves** the deep header crypto (`vrfVKey`,
+  opcert `hotVKey`/`kesPeriod`/`sigma`, the `leaderVrf`/`nonceVrf` split). No native dep was added:
+  the header decode is pure CBOR and the leader/nonce naturals are pure Blake2b (`LeaderElection`,
+  `Nonce`). See the resolution note below.
 - **Per-epoch history retention — implemented (follow-up landed).** A bounded `LedgerAccountingHistory`
   (keyed by epoch, last-write-wins; two bounds — `--history-epochs` for the cheap pool-scale
   aggregates, `--history-reward-epochs` for the heavy delegator-scale reward deltas) is captured by
@@ -114,18 +119,26 @@ therefore **never counts a stubbed field as a differential miss** against cardan
   into bean-index (cross-reference the genesis-parameters work, task **#21** — the same input unblocks
   the epoch `startTime`/`endTime` and per-slot wall-clock fields).
 
-- **Decision: keep them stubbed by default.** Dragging the native crypto dep (or a body-CBOR re-parse,
-  or genesis wiring) into the indexer purely to surface these presentational header fields is not
-  worth the cost against the ADR-0033 native-free-read-layer goal. They stay **full-shape, null**, and
-  documented in `/api/v1/_meta/stubs`. This is a *recorded* decision, **not a code change**.
+- **Decision (superseded 2026-07-02): keep them stubbed by default** *until the consensus edge lands*.
+  Dragging the native crypto dep (or a body-CBOR re-parse, or genesis wiring) into the indexer purely
+  to surface these presentational header fields was not worth the cost against the ADR-0033
+  native-free-read-layer goal while bean-index had no `consensus` edge.
 
-- **Revisit trigger (cheap follow-on).** Workstream A (**#15 / W1b**) is independently adding a
-  `bean-index → consensus` edge to extract the **TPraos/Praos header issuer** (`TPraosHeader`). *If*
-  that edge lands, the `consensus.PraosHeader` header fields — opcert KES period/sigma, VRF vkey, and
-  the leader/nonce VRF values — become reachable **without any new native dependency beyond what that
-  consensus edge already pulls in**. At that point the header-crypto stubs (but **not** `scriptDataHash`
-  or the genesis-derived timestamps, which have separate blockers) can be revisited and filled as a
-  cheap incremental follow-on: swap the `network-protocols.BlockHeader` decode for the
-  `consensus.PraosHeader` one in `ScanBlockApi`, drop the corresponding `ScanStubs` entries, and let
-  `make scan-diff` confirm the newly-served fields against cardanoscan.io. Until #15/W1b lands, the
-  stubs stand.
+- **Revisit trigger (cheap follow-on) — FIRED.** Workstream A (**#15 / W1b**) added the
+  `bean-index → consensus` edge (rank 5 < bean-index rank 6, dep-direction gate green). That made the
+  `consensus.PraosHeader` header fields — opcert KES period/sigma + hot vkey, VRF vkey, and the
+  leader/nonce VRF values — reachable **without any new native dependency**: `PraosHeader.decode` is
+  pure CBOR, and the leader/nonce naturals are pure Blake2b (`LeaderElection.leaderValue` /
+  `Nonce.fromVrfOutput`) — the native-access gate stays green.
+
+- **Resolution (task #36, 2026-07-02).** `ScanBlockApi` now decodes the raw Conway header CBOR via
+  `consensus.PraosHeader` and serves `block.vrfVKey`, `block.operationalCert.hotVKey`/`kesPeriod`/
+  `sigma`, and the `block.leaderVrf`/`nonceVrf` split; the six corresponding `ScanStubs` entries were
+  dropped. Praos carries a **single** certified VRF, so `leaderVrf`/`nonceVrf` are emitted as
+  cardanoscan's `{natural, cert}` objects that **share** that one proof as `cert` and differ only in
+  the `natural` — the `"L"`-domain leader value and the `"N"`-domain nonce contribution. An
+  absent/undecodable header (a synthetic header, a non-Praos era) falls back to null. **Still stubbed
+  (separate blockers, unchanged):** `transaction.scriptDataHash` (not modelled on the decoded
+  `Transaction`) and the genesis-derived `block.timestamp`/epoch times (need the network system-start
+  + slot-length). `make scan-diff` reads the (now-shrunk) `ScanStubs` registry live and confirms the
+  newly-served header fields against cardanoscan.io.

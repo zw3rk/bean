@@ -34,12 +34,12 @@ import java.util.Map;
  *       <em>blocks</em> and the settled-epoch aggregates — incl. txCount and, when a genesis
  *       wall-clock is wired, start/end time — are now served from the ledger-accounting projection
  *       + history.)
- *   <li><b>Fields reachable with more decode/deps we chose not to pull</b> — the deep Praos header
- *       crypto (vrf vkey, operational-cert hot-vkey/kes-period/sigma, kes signature, leader/nonce
- *       VRF split) lives on {@code consensus.PraosHeader}, which bean-index does not depend on (it
- *       drags crypto-ffi-sodium native libs into the read-only indexer); {@code scriptDataHash} is
- *       not modelled on {@code Transaction}; block {@code timestamp} needs the network genesis
- *       system-start + slot-length.
+ *   <li><b>Fields reachable with more decode/deps we chose not to pull</b> — {@code scriptDataHash}
+ *       is not modelled on {@code Transaction}; block {@code timestamp} needs the network genesis
+ *       system-start + slot-length. (The deep Praos header crypto — vrf vkey, operational-cert
+ *       hot-vkey/kes-period/sigma, leader/nonce VRF split — is <em>no longer</em> stubbed: {@code
+ *       ScanBlockApi} now decodes it via {@code consensus.PraosHeader}, since bean-index gained the
+ *       downward {@code consensus} edge without a native dep, per ADR-0033's revisit trigger.)
  * </ul>
  *
  * <p>The reshapers reference {@link #nul(Json.Obj, String)} so the stub sites are greppable, and
@@ -54,22 +54,10 @@ public final class ScanStubs {
   private static final Map<String, String> REASONS = new LinkedHashMap<>();
 
   static {
-    // Block — deep Praos header crypto (needs consensus.PraosHeader; bean-index avoids that dep).
-    REASONS.put(
-        "block.vrfVKey",
-        "needs consensus.PraosHeader decode (bean-index avoids the consensus/native dep)");
-    REASONS.put(
-        "block.leaderVrf",
-        "Praos derives leader value from the single vrf output; the cardanoscan {natural,cert}"
-            + " split needs the full header");
-    REASONS.put(
-        "block.nonceVrf",
-        "Praos derives the nonce contribution from the single vrf output; needs the full header");
-    REASONS.put(
-        "block.operationalCert.hotVKey",
-        "needs consensus.PraosHeader (BlockHeader exposes only the opcert counter)");
-    REASONS.put("block.operationalCert.kesPeriod", "needs consensus.PraosHeader");
-    REASONS.put("block.operationalCert.sigma", "needs consensus.PraosHeader");
+    // Block — the deep Praos header crypto (vrfVKey, operationalCert hotVKey/kesPeriod/sigma, the
+    // leaderVrf/nonceVrf split) is now SERVED: ScanBlockApi decodes it from the raw Conway header
+    // via consensus.PraosHeader (bean-index gained the downward consensus edge — ADR-0033's revisit
+    // trigger). Only the wall-clock timestamp stays stubbed here (needs the genesis system-start).
     REASONS.put(
         "block.timestamp",
         "needs network genesis system-start + slot-length (not wired into bean-index)");

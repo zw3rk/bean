@@ -167,7 +167,8 @@ final class CardanoscanParityTest {
     String stubs = get("/api/v1/_meta/stubs").body();
     for (String key :
         List.of(
-            "block.vrfVKey",
+            "block.timestamp", // block.vrfVKey/opcert crypto are now SERVED (task #36); timestamp
+                               // isn't
             "transaction.scriptDataHash",
             "asset.metadata",
             "pool.lifetimeRewards", // lifetimeBlocks/currentEpochBlocks are now served (task #22)

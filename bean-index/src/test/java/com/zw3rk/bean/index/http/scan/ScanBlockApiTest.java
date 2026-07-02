@@ -16,15 +16,20 @@
  */
 package com.zw3rk.bean.index.http.scan;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.consensus.LeaderElection;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.Certificates;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
+import com.zw3rk.bean.ledger.conway.Nonce;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import java.math.BigInteger;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.OptionalLong;
@@ -127,8 +132,92 @@ final class ScanBlockApiTest {
         json);
   }
 
+  /**
+   * A synthetic 10-field Praos header [header_body, kes_signature] with the given crypto fields.
+   */
+  private static byte[] praosHeaderCbor(
+      byte[] vrfVkey,
+      byte[] vrfOutput,
+      byte[] vrfProof,
+      byte[] hotVkey,
+      long kesPeriod,
+      byte[] sigma) {
+    CborWriter w = new CborWriter();
+    w.writeArrayHeader(2); // header = [header_body, kes_signature]
+    w.writeArrayHeader(10); // header_body
+    w.writeUInt(42); // 0 block_no
+    w.writeUInt(1000); // 1 slot
+    w.writeBytes(filled(32, 0xAA)); // 2 prev_hash
+    w.writeBytes(filled(32, 0x11)); // 3 issuer_vkey
+    w.writeBytes(vrfVkey); // 4 vrf_vkey
+    w.writeArrayHeader(2); // 5 vrf_result = [output, proof]
+    w.writeBytes(vrfOutput);
+    w.writeBytes(vrfProof);
+    w.writeUInt(999); // 6 block_body_size
+    w.writeBytes(filled(32, 0xDD)); // 7 block_body_hash
+    w.writeArrayHeader(4); // 8 operational_cert = [hot_vkey, n, kes_period, sigma]
+    w.writeBytes(hotVkey);
+    w.writeUInt(5);
+    w.writeUInt(kesPeriod);
+    w.writeBytes(sigma);
+    w.writeArrayHeader(2); // 9 protocol_version = [major, minor]
+    w.writeUInt(9);
+    w.writeUInt(0);
+    w.writeBytes(filled(448, 0x55)); // kes_signature (Sum6KES = 448B)
+    return w.toByteArray();
+  }
+
   @Test
-  void stubbedHeaderCryptoAndTimestampAreNull() {
+  void servesDeepHeaderCryptoFromDecodedPraosHeader() {
+    byte[] vrfVkey = filled(32, 0xE1);
+    byte[] vrfOutput = filled(64, 0xC0);
+    byte[] vrfProof = filled(80, 0xC1);
+    byte[] hotVkey = filled(32, 0xF1);
+    byte[] sigma = filled(64, 0xF2);
+    byte[] rawHeader = praosHeaderCbor(vrfVkey, vrfOutput, vrfProof, hotVkey, 217, sigma);
+    BlockHeader h =
+        new BlockHeader(
+            7,
+            42,
+            1000,
+            filled(32, 0xAA),
+            ISSUER,
+            vrfOutput,
+            999,
+            filled(32, 0xDD),
+            5,
+            9,
+            0,
+            rawHeader);
+    String json = ScanBlockApi.block(BLOCK_HASH, h, List.of(), OptionalLong.of(3));
+    HexFormat hex = HexFormat.of();
+
+    // Direct byte/scalar fields decoded from the Praos header.
+    assertTrue(json.contains("\"vrfVKey\":\"" + hex.formatHex(vrfVkey) + "\""), json);
+    assertTrue(json.contains("\"hotVKey\":\"" + hex.formatHex(hotVkey) + "\""), json);
+    assertTrue(json.contains("\"kesPeriod\":217"), json);
+    assertTrue(json.contains("\"sigma\":\"" + hex.formatHex(sigma) + "\""), json);
+    assertFalse(json.contains("\"vrfVKey\":null"), json);
+    assertFalse(json.contains("\"kesPeriod\":null"), json);
+
+    // leaderVrf/nonceVrf: {natural, cert} — Praos shares the single certified proof as cert; the
+    // naturals are the "L"-domain leader value and the "N"-domain nonce contribution.
+    String proofHex = hex.formatHex(vrfProof);
+    BigInteger leaderNat = LeaderElection.leaderValue(vrfOutput);
+    BigInteger nonceNat = new BigInteger(1, Nonce.fromVrfOutput(vrfOutput).value());
+    assertTrue(
+        json.contains(
+            "\"leaderVrf\":{\"natural\":" + leaderNat + ",\"cert\":\"" + proofHex + "\"}"),
+        json);
+    assertTrue(
+        json.contains("\"nonceVrf\":{\"natural\":" + nonceNat + ",\"cert\":\"" + proofHex + "\"}"),
+        json);
+  }
+
+  @Test
+  void undecodableHeaderKeepsCryptoNullAndTimestampAlwaysStubbed() {
+    // An empty raw header (e.g. a synthetic BlockHeader) can't be decoded → crypto falls back to
+    // null; timestamp is always stubbed (needs the genesis system-start).
     String json =
         ScanBlockApi.block(BLOCK_HASH, header(filled(32, 0xAA)), List.of(), OptionalLong.of(1));
     assertTrue(json.contains("\"timestamp\":null"), json);

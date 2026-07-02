@@ -16,11 +16,16 @@
  */
 package com.zw3rk.bean.index.http.scan;
 
+import com.zw3rk.bean.consensus.LeaderElection;
+import com.zw3rk.bean.consensus.PraosHeader;
 import com.zw3rk.bean.index.http.Json;
+import com.zw3rk.bean.ledger.conway.Nonce;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
+import java.math.BigInteger;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Optional;
 import java.util.OptionalLong;
 
 /**
@@ -33,9 +38,18 @@ import java.util.OptionalLong;
  * height, slot, body size, protocol version, the block producer's pool id from {@code
  * issuerVkeyHash}, the certified {@code vrfOutput}, the operational-cert counter) and from folding
  * the body ({@code txCount}, {@code assetTxCount}, {@code totalOutput}, {@code totalFees}, the
- * tx-id list). The deep Praos header crypto ({@code vrfVKey}, the leader/nonce VRF split, the
- * operational cert's hot-vkey/kes-period/sigma) and the wall-clock {@code timestamp} are
- * null-stubbed — see {@link ScanStubs}.
+ * tx-id list).
+ *
+ * <p>The deep Praos header crypto — {@code vrfVKey}, the operational cert's {@code hotVKey}/{@code
+ * kesPeriod}/{@code sigma}, and the {@code leaderVrf}/{@code nonceVrf} split — is decoded from the
+ * raw Conway header CBOR via {@link PraosHeader} (available since bean-index gained the downward
+ * {@code consensus} edge — ADR-0033's revisit trigger). Praos carries a single certified VRF, so
+ * {@code leaderVrf}/{@code nonceVrf} share that proof as their {@code cert} and differ only in the
+ * {@code natural}: the {@code "L"}-domain leader value ({@link LeaderElection#leaderValue}) and the
+ * {@code "N"}-domain nonce contribution ({@link Nonce#fromVrfOutput}). When the raw header is
+ * absent/undecodable (e.g. a synthetic header or a non-Praos era) those fields fall back to {@code
+ * null}. The wall-clock {@code timestamp} stays null-stubbed (needs the genesis system-start) — see
+ * {@link ScanStubs}.
  */
 public final class ScanBlockApi {
 
@@ -76,6 +90,8 @@ public final class ScanBlockApi {
       txIds.str(HEX.formatHex(tx.txId()));
     }
 
+    // Decode the deep Praos header crypto from the raw Conway header CBOR (empty ⇒ stubbed).
+    Optional<PraosHeader> ph = decodePraos(h.rawHeader());
     byte[] prev = h.prevHash();
     Json.Obj o =
         Json.obj()
@@ -95,12 +111,53 @@ public final class ScanBlockApi {
         .str("slotLeaderHash", HEX.formatHex(h.issuerVkeyHash()))
         .raw("protocolVersion", protocolVersion(h))
         .str("vrfOutput", ScanJson.hexOrNull(h.vrfOutput()))
-        .raw("operationalCert", operationalCert(h));
-    // Deep Praos header crypto — needs consensus.PraosHeader; stubbed (ScanStubs).
-    ScanStubs.nul(o, "vrfVKey");
-    ScanStubs.nul(o, "leaderVrf");
-    ScanStubs.nul(o, "nonceVrf");
+        .raw("operationalCert", operationalCert(h, ph));
+    // Deep Praos header crypto — decoded from PraosHeader (or null on an undecodable header).
+    emitHeaderCrypto(o, ph);
     return o.raw("transactions", txIds.build()).build();
+  }
+
+  /**
+   * Decode the raw Conway header CBOR as a Praos header; empty for an absent/undecodable header.
+   */
+  private static Optional<PraosHeader> decodePraos(byte[] rawHeader) {
+    if (rawHeader == null || rawHeader.length == 0) {
+      return Optional.empty();
+    }
+    try {
+      return Optional.of(PraosHeader.decode(rawHeader));
+    } catch (RuntimeException e) {
+      return Optional.empty(); // a synthetic / non-Praos header ⇒ keep the crypto fields null
+    }
+  }
+
+  /**
+   * Emit the block-level Praos header crypto: the block-VRF verification key and the {@code
+   * leaderVrf}/{@code nonceVrf} pair. Praos derives both from the <em>single</em> certified VRF
+   * output, so each carries that same proof as {@code cert} and differs only in the {@code natural}
+   * — the {@code "L"}-domain leader value and the {@code "N"}-domain nonce contribution. Null when
+   * the header could not be decoded (see {@link #decodePraos}).
+   */
+  private static void emitHeaderCrypto(Json.Obj o, Optional<PraosHeader> ph) {
+    if (ph.isEmpty()) {
+      ScanStubs.nul(o, "vrfVKey");
+      ScanStubs.nul(o, "leaderVrf");
+      ScanStubs.nul(o, "nonceVrf");
+      return;
+    }
+    PraosHeader p = ph.get();
+    byte[] output = p.vrfResult().output();
+    String certHex = HEX.formatHex(p.vrfResult().proof());
+    o.str("vrfVKey", HEX.formatHex(p.vrfVkey()))
+        .raw("leaderVrf", vrfNatCert(LeaderElection.leaderValue(output), certHex))
+        .raw(
+            "nonceVrf",
+            vrfNatCert(new BigInteger(1, Nonce.fromVrfOutput(output).value()), certHex));
+  }
+
+  /** A cardanoscan VRF {@code {natural, cert}} object (natural value + the certified proof hex). */
+  private static String vrfNatCert(BigInteger natural, String certHex) {
+    return Json.obj().num("natural", natural).str("cert", certHex).build();
   }
 
   private static String protocolVersion(BlockHeader h) {
@@ -108,15 +165,22 @@ public final class ScanBlockApi {
   }
 
   /**
-   * The operational cert, with the one real field the network-protocols header carries (the counter
-   * = cardanoscan's {@code sequenceNumber}); the hot vkey / kes period / sigma need the full Praos
-   * header and are stubbed.
+   * The operational cert: the counter (= cardanoscan's {@code sequenceNumber}) always comes from
+   * the network-protocols header; the hot vkey / kes period / sigma come from the decoded {@link
+   * PraosHeader} when present, else stubbed null.
    */
-  private static String operationalCert(BlockHeader h) {
+  private static String operationalCert(BlockHeader h, Optional<PraosHeader> ph) {
     Json.Obj o = Json.obj().num("sequenceNumber", h.opcertCounter());
-    ScanStubs.nul(o, "hotVKey");
-    ScanStubs.nul(o, "kesPeriod");
-    ScanStubs.nul(o, "sigma");
+    if (ph.isPresent()) {
+      PraosHeader p = ph.get();
+      o.str("hotVKey", HEX.formatHex(p.ocertHotVkey()))
+          .num("kesPeriod", p.ocertKesPeriod())
+          .str("sigma", HEX.formatHex(p.ocertSigma()));
+    } else {
+      ScanStubs.nul(o, "hotVKey");
+      ScanStubs.nul(o, "kesPeriod");
+      ScanStubs.nul(o, "sigma");
+    }
     return o.build();
   }
 }

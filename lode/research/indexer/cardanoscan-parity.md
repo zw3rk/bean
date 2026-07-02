@@ -34,11 +34,11 @@ omitted, so client schemas stay stable) and registered in `ScanStubs` with a rea
 `GET /api/v1/_meta/stubs`. Two kinds: (a) **ledger epoch/reward state** the indexer deliberately
 drops (ADR-0011) — pool live/active stake & saturation & lifetime blocks/rewards, reward-account
 balances, network reserves/treasury, epoch aggregates, governance voting power; (b) **fields we
-chose not to pull a dep for** — the deep Praos header crypto (vrf vkey, opcert hot-vkey/kes/sigma,
-leader/nonce VRF split) lives on `consensus.PraosHeader`, which bean-index does not depend on
-(it would drag `crypto-ffi-sodium` native libs into the read-only indexer); `scriptDataHash`
-is not modelled on the decoded `Transaction`; block `timestamp` needs the network genesis
-system-start + slot-length.
+chose not to pull a dep for** — `scriptDataHash` is not modelled on the decoded `Transaction`;
+block `timestamp` needs the network genesis system-start + slot-length. (The deep Praos header
+crypto — vrf vkey, opcert hot-vkey/kes/sigma, leader/nonce VRF split — was formerly stubbed for
+this reason, but is **now served**: bean-index gained a native-free downward `consensus` edge, so
+`ScanBlockApi` decodes `consensus.PraosHeader` — task #36 / ADR-0033 revisit trigger.)
 
 ## Endpoint map
 
@@ -48,7 +48,7 @@ not written yet).
 
 | cardanoscan resource | REST / web route | bean source | status |
 |---|---|---|---|
-| Block detail | `/api/v1/block` (blockHash·blockHeight), `/block/latest`; `/block/:x` | `BlockStore` → `BlockView`/`BlockHeader` + body fold | ✅ (deep VRF/opcert crypto + timestamp ⛔) |
+| Block detail | `/api/v1/block` (blockHash·blockHeight), `/block/latest`; `/block/:x` | `BlockStore` → `BlockView`/`BlockHeader` + body fold; deep header crypto via `consensus.PraosHeader` | ✅ (deep VRF/opcert crypto served #36; timestamp ⛔) |
 | Transaction | `/api/v1/transaction?hash`; `/transaction/:x` | `index.tx` → block decode; **inputs resolved via UTxO index**; redeemers from `WitnessSet` | ✅ (scriptDataHash/metadata ⛔; certs/gov summarised) |
 | Address | `/api/v1/address/balance`, `/api/v1/utxo/list?paymentAddress`; `/address/:x` | `index.matchesByAddress` fold | ✅ |
 | Asset / token | `/api/v1/asset?assetId`; `/token/:x` | `AssetAnalytics` (supply, holders, fingerprint, first mint) | ✅ (CIP-25/68/26 metadata ⛔) |
