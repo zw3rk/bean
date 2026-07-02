@@ -83,7 +83,13 @@ public final class RelayFollower {
         // Ingress producer-follow: fetch EVERY recent block's body (FollowPolicy.ingress() ⇒
         // hotWindow=MAX_VALUE + sole-upstream clear-and-re-anchor), forwarding inbound peer txs up.
         FollowSession.followOnce(
-            host, port, dial, window, FollowPolicy.ingress(), txForward, running);
+            host,
+            port,
+            dial,
+            window,
+            FollowPolicy.ingress(window.maxHeaders() / 2),
+            txForward,
+            running);
       } catch (RuntimeException disconnect) {
         if (!running.getAsBoolean()) {
           return; // graceful shutdown
@@ -130,8 +136,13 @@ public final class RelayFollower {
       BooleanSupplier running,
       int hotWindowBlocks,
       boolean sharedWindow) {
+    int deepBackfillMinHeaders = sharedWindow ? 0 : window.maxHeaders() / 2;
     return N2nFollowEngine.run(
-        chainSync, blockFetch, window, new FollowPolicy(hotWindowBlocks, sharedWindow), running);
+        chainSync,
+        blockFetch,
+        window,
+        new FollowPolicy(hotWindowBlocks, sharedWindow, deepBackfillMinHeaders),
+        running);
   }
 
   /** Strip the BlockFetch {@code #6.24(bstr ...)} tag-24 wrapper, yielding the verbatim block. */

@@ -109,6 +109,7 @@ public final class WindowedChainReader implements ChainReader, FollowSink, AutoC
 
   private long tipVersion;
   private boolean closed;
+  private boolean deepBackfillClaimed;
 
   /** A RAM-backed window with no upstream refetch — a body-cache miss is served as missing. */
   public WindowedChainReader(int maxHeaders, int maxBodies) {
@@ -246,6 +247,25 @@ public final class WindowedChainReader implements ChainReader, FollowSink, AutoC
   /** The number of headers currently in the window. */
   public synchronized int headerCount() {
     return window.size();
+  }
+
+  /** The configured header-window capacity. */
+  public int maxHeaders() {
+    return maxHeaders;
+  }
+
+  @Override
+  public synchronized boolean claimDeepBackfill() {
+    if (deepBackfillClaimed) {
+      return false;
+    }
+    deepBackfillClaimed = true;
+    return true;
+  }
+
+  @Override
+  public synchronized void releaseDeepBackfillClaim() {
+    deepBackfillClaimed = false;
   }
 
   /** True when the oldest retained block is block 0 — only then may we serve from the origin. */

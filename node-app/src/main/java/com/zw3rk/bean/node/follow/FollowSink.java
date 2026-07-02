@@ -53,6 +53,17 @@ public interface FollowSink {
   /** Number of headers currently held. */
   int headerCount();
 
+  /**
+   * Claim the one allowed destructive ORIGIN re-anchor for ingress deep-backfill. Sinks that do not
+   * need cross-session state can keep the default.
+   */
+  default boolean claimDeepBackfill() {
+    return true;
+  }
+
+  /** Release a previously claimed deep-backfill attempt when the upstream refused ORIGIN. */
+  default void releaseDeepBackfillClaim() {}
+
   /** Recent resume points — tip + exponential-offset ancestors — offered on a findIntersect. */
   List<Point> recentCheckpoints(int max);
 }

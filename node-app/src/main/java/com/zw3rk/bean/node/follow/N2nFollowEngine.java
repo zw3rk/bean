@@ -131,6 +131,30 @@ public final class N2nFollowEngine {
       }
       intersect = chainSync.findIntersect(List.of(upstreamTip));
     }
+    if (intersect instanceof ChainSyncMessage.IntersectFound found
+        && policy.deepBackfillMinHeaders() > 0
+        && !found.point().isOrigin()
+        && sink.headerCount() > 0
+        && sink.headerCount() < policy.deepBackfillMinHeaders()
+        && sink.claimDeepBackfill()) {
+      boolean keepClaim = false;
+      try {
+        // MsgFindIntersect is stateful on the upstream cursor: once ORIGIN is accepted, the next
+        // RequestNext rolls backward to ORIGIN. Claim before probing so a reconnect with partial
+        // backfill progress does not send another ORIGIN probe and clear itself again.
+        ChainSyncMessage deep = chainSync.findIntersect(List.of(Point.ORIGIN));
+        if (deep instanceof ChainSyncMessage.IntersectFound deepFound
+            && deepFound.point().isOrigin()) {
+          sink.rollbackTo(Point.ORIGIN);
+          intersect = deep;
+          keepClaim = true;
+        }
+      } finally {
+        if (!keepClaim) {
+          sink.releaseDeepBackfillClaim();
+        }
+      }
+    }
     if (!(intersect instanceof ChainSyncMessage.IntersectFound found)) {
       throw new ProtocolException("upstream offered no usable intersection: " + intersect);
     }

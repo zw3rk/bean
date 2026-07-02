@@ -29,16 +29,25 @@ package com.zw3rk.bean.node.follow;
  *     fill: a no-intersection upstream that is empty or behind is SKIPPED (never wipe a co-written
  *     window), but an AHEAD upstream still re-anchors to catch up. {@code false} (the ingress /
  *     sole-upstream follow) always clears + re-anchors on no-intersection.
+ * @param deepBackfillMinHeaders when {@code > 0} (ingress only), and fewer than this many headers
+ *     are held as the follow starts, the engine may force a one-shot ORIGIN re-anchor against an
+ *     archival upstream so its relay-backfill reader serves the recent suffix instead of growing
+ *     forward-only from a shallow near-tip anchor. {@code 0} means disabled.
  */
-public record FollowPolicy(int hotWindowBlocks, boolean sharedWindow) {
+public record FollowPolicy(int hotWindowBlocks, boolean sharedWindow, int deepBackfillMinHeaders) {
 
   /** Ingress / sole-upstream follow: every body fetched, clear-and-re-anchor on no-intersect. */
   public static FollowPolicy ingress() {
-    return new FollowPolicy(Integer.MAX_VALUE, false);
+    return ingress(0);
+  }
+
+  /** Ingress follow with optional one-shot deep backfill for an under-filled window. */
+  public static FollowPolicy ingress(int deepBackfillMinHeaders) {
+    return new FollowPolicy(Integer.MAX_VALUE, false, deepBackfillMinHeaders);
   }
 
   /** A swarm follower: hot-window body split + the shared-window no-intersection policy. */
   public static FollowPolicy swarm(int hotWindowBlocks) {
-    return new FollowPolicy(hotWindowBlocks, true);
+    return new FollowPolicy(hotWindowBlocks, true, 0);
   }
 }
