@@ -537,17 +537,17 @@ public final class BeanIndexMain {
       try {
         GenesisAccounting.ShelleyParams shelley =
             GenesisAccounting.parseShelley(Files.readString(Path.of(shelleyGenesis)));
-        long byronTotal = 0L;
+        // Task #40: pass the Byron funding as OptionalLong — empty when no --byron-genesis, so the
+        // seed makes the reserves approximation un-missable (prominent WARN + a returned flag)
+        // rather than the old easy-to-miss one-liner.
         String byronGenesis = opts.get("--byron-genesis");
-        if (byronGenesis != null) {
-          byronTotal =
-              GenesisAccounting.parseByronTotalLovelace(Files.readString(Path.of(byronGenesis)));
-        } else {
-          System.err.println(
-              "[bean-index] no --byron-genesis: reserves default to maxLovelaceSupply"
-                  + " (mainnet reserves need the Byron genesis funding)");
-        }
-        GenesisAccounting.seed(ls, shelley, byronTotal);
+        java.util.OptionalLong byronTotal =
+            byronGenesis != null
+                ? java.util.OptionalLong.of(
+                    GenesisAccounting.parseByronTotalLovelace(
+                        Files.readString(Path.of(byronGenesis))))
+                : java.util.OptionalLong.empty();
+        GenesisAccounting.SeedResult seedResult = GenesisAccounting.seed(ls, shelley, byronTotal);
         maxLovelaceSupply = shelley.maxLovelaceSupply();
         slotCoeffInverse = shelley.slotCoeffInverse();
         epochLength = shelley.epochLength();
@@ -558,6 +558,7 @@ public final class BeanIndexMain {
                 + ls.currentEpoch()
                 + " (reserves="
                 + ls.pots().map(Pots::reserves).orElse(-1L)
+                + (seedResult.reservesApproximate() ? ", APPROXIMATE — no --byron-genesis" : "")
                 + ")");
       } catch (IOException | RuntimeException e) {
         System.err.println(

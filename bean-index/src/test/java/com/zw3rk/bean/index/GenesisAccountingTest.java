@@ -24,7 +24,11 @@ import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.Pots;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.RewardParams;
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.OptionalLong;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -207,5 +211,63 @@ final class GenesisAccountingTest {
     assertThrows(IllegalArgumentException.class, () -> GenesisAccounting.parseShelley("[1,2,3]"));
     assertThrows(
         IllegalArgumentException.class, () -> GenesisAccounting.parseByronTotalLovelace("42"));
+  }
+
+  // ---- #40: the no-byron-genesis reserves approximation is flagged + un-missable --------------
+
+  @Test
+  void seedWithoutByronFlagsReservesApproximateAndWarnsProminently() {
+    GenesisAccounting.ShelleyParams shelley = GenesisAccounting.parseShelley(SHELLEY_JSON);
+    LedgerState ls = new LedgerState();
+
+    // Capture stderr so we can assert the WARN is emitted (it must be un-missable).
+    PrintStream origErr = System.err;
+    ByteArrayOutputStream buf = new ByteArrayOutputStream();
+    GenesisAccounting.SeedResult result;
+    try {
+      System.setErr(new PrintStream(buf, true, StandardCharsets.UTF_8));
+      // OptionalLong.empty() == no --byron-genesis: reserves fall back to maxLovelaceSupply.
+      result = GenesisAccounting.seed(ls, shelley, OptionalLong.empty());
+    } finally {
+      System.setErr(origErr);
+    }
+
+    assertTrue(
+        result.reservesApproximate(), "reserves are flagged APPROXIMATE without byron-genesis");
+    assertEquals(
+        45_000_000_000_000_000L,
+        result.reserves(),
+        "reserves default to the full maxLovelaceSupply");
+    assertEquals(
+        45_000_000_000_000_000L,
+        ls.pots().orElseThrow().reserves(),
+        "the seeded pot carries the approximate reserves");
+    String warn = buf.toString(StandardCharsets.UTF_8);
+    assertTrue(warn.contains("WARNING"), "a prominent WARNING is emitted");
+    assertTrue(warn.contains("APPROXIMATE"), "the WARN calls the reserves APPROXIMATE");
+    assertTrue(warn.contains("--byron-genesis"), "the WARN names the remedy (--byron-genesis)");
+  }
+
+  @Test
+  void seedWithByronIsExactAndDoesNotWarn() {
+    GenesisAccounting.ShelleyParams shelley = GenesisAccounting.parseShelley(SHELLEY_JSON);
+    long byronTotal = GenesisAccounting.parseByronTotalLovelace(BYRON_JSON); // 30e15
+
+    PrintStream origErr = System.err;
+    ByteArrayOutputStream buf = new ByteArrayOutputStream();
+    GenesisAccounting.SeedResult result;
+    try {
+      System.setErr(new PrintStream(buf, true, StandardCharsets.UTF_8));
+      result = GenesisAccounting.seed(new LedgerState(), shelley, OptionalLong.of(byronTotal));
+    } finally {
+      System.setErr(origErr);
+    }
+
+    assertTrue(!result.reservesApproximate(), "reserves are EXACT with byron-genesis");
+    // reserves = 45e15 − 30e15 = 15e15.
+    assertEquals(15_000_000_000_000_000L, result.reserves(), "exact post-boundary reserves");
+    assertTrue(
+        buf.toString(StandardCharsets.UTF_8).isEmpty(),
+        "no approximation WARN when byron is known");
   }
 }

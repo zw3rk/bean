@@ -27,6 +27,7 @@ import java.math.BigInteger;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.Map;
+import java.util.OptionalLong;
 import java.util.function.LongUnaryOperator;
 
 /**
@@ -133,17 +134,63 @@ public final class GenesisAccounting {
   }
 
   /**
+   * The outcome of a genesis seed: the reserves seeded and whether they are <b>APPROXIMATE</b>
+   * (task&nbsp;#40). Reserves are approximate when no Byron genesis funding was supplied, so {@code
+   * reserves = maxLovelaceSupply} overstates the true post-boundary reserves by the genesis-funded
+   * circulation (30%+ on mainnet: ~31.1e15 of the 45e15 supply). Downstream can flag every
+   * reserves-derived accounting field (ada-pots, monetary expansion) as approximate rather than
+   * present an overstated pot as exact.
+   */
+  public record SeedResult(long reserves, boolean reservesApproximate) {}
+
+  /**
+   * Seed {@code ls} at the Byron→Shelley boundary (epoch 0) with a <b>known</b> Byron genesis
+   * total, so reserves are exact. Backward-compatible shim over {@link #seed(LedgerState,
+   * ShelleyParams, OptionalLong)}.
+   */
+  public static SeedResult seed(LedgerState ls, ShelleyParams shelley, long byronTotalLovelace) {
+    return seed(ls, shelley, OptionalLong.of(byronTotalLovelace));
+  }
+
+  /**
    * Seed {@code ls} for the accounting projection at the Byron→Shelley boundary (epoch 0): the
    * money pots (reserves from the genesis funding), empty σ snapshots, and the reward parameters.
    * After this {@code ls.currentEpoch() == 0}, so the projection's epoch-boundary tick loop runs
    * and σ / pots become real as the from-genesis fold folds blocks.
+   *
+   * <p><b>Task&nbsp;#40 — the reserves approximation is un-missable.</b> When {@code
+   * byronTotalLovelace} is <em>empty</em> (no {@code --byron-genesis} was supplied) the Byron
+   * funding is unknown, so {@code reserves} falls back to {@code maxLovelaceSupply} — a 30%+
+   * overstatement of the true post-boundary reserves. Rather than silently seed an overstated pot,
+   * this emits a prominent multi-line WARN and returns {@link SeedResult#reservesApproximate()
+   * reservesApproximate = true} so the caller / downstream can flag it. The seed still proceeds (a
+   * consistent-but-approximate reserves is more useful than refusing accounting entirely, and the
+   * relative reward evolution is unaffected); pass {@code --byron-genesis} to make it exact.
    */
-  public static void seed(LedgerState ls, ShelleyParams shelley, long byronTotalLovelace) {
-    long reserves = shelley.maxLovelaceSupply() - byronTotalLovelace;
+  public static SeedResult seed(
+      LedgerState ls, ShelleyParams shelley, OptionalLong byronTotalLovelace) {
+    boolean approximate = byronTotalLovelace.isEmpty();
+    long byronTotal = byronTotalLovelace.orElse(0L);
+    long reserves = shelley.maxLovelaceSupply() - byronTotal;
     ls.seedPots(new Pots(0L, reserves, 0L)); // treasury 0, reserves, fees 0
     StakeSnapshot empty = new StakeSnapshot(Map.of(), Map.of());
     ls.seedSnapshots(empty, empty, empty, 0L); // epoch 0; empty σ (Byron bootstrap has no stake)
     ls.seedRewardParams(shelley.rewardParams());
+    if (approximate) {
+      System.err.println(
+          "[bean-index] ============================== WARNING ==============================\n"
+              + "[bean-index] accounting seeded WITHOUT --byron-genesis: reserves ="
+              + " maxLovelaceSupply ("
+              + reserves
+              + ")\n"
+              + "[bean-index] This OVERSTATES reserves by the genesis-funded circulation (30%+ on"
+              + " mainnet); every reserves-derived field (ada-pots, monetary expansion) is"
+              + " APPROXIMATE.\n"
+              + "[bean-index] Pass --byron-genesis=<byron-genesis.json> to seed exact reserves.\n"
+              + "[bean-index]"
+              + " =====================================================================");
+    }
+    return new SeedResult(reserves, approximate);
   }
 
   // ---- JSON scalar helpers ---------------------------------------------------------------------
