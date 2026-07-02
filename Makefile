@@ -167,6 +167,9 @@ onchain-diff: ## 🔗 Differential the evaluator vs PluC on real on-chain Plutus
 scan-diff: ## 🆚 Differential bean's cardanoscan-compat surface vs cardanoscan.io (needs a running `make index-serve`; SCAN_ORACLE_KEY= enables the live oracle, else self-checks bean's shape + /_meta/stubs)
 	$(NIX) bash ./scripts/scan-diff.sh "$(strip $(SCAN_BEAN_BASE))"
 
+scan-capture: ## 📸 Record a real cardanoscan/bean response into a golden fixture (ENTITY= SELECTOR= [NAME=]; SCAN_ORACLE_KEY= captures cardanoscan, else bean-live). Deterministic goldens: `gradle :bean-index:test` runs ScanGoldenVectorsTest
+	BEAN_BASE="$(strip $(SCAN_BEAN_BASE))" $(NIX) bash ./scripts/scan-capture.sh "$(strip $(ENTITY))" "$(strip $(SELECTOR))" "$(strip $(NAME))"
+
 uplc-fuzz: ## 🧨 Fuzz the UPLC engine for robustness/DoS invariants (no-crash, decode-safety, determinism, charge-before-allocate)
 	$(GRADLE) :plutus-uplc:propertyTest \
 		--tests "com.zw3rk.bean.plutus.uplc.UplcFuzzProperties" --rerun-tasks --no-build-cache
