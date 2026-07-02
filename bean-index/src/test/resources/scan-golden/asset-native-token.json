@@ -1,0 +1,23 @@
+{
+  "name": "native-asset-minted-once",
+  "entity": "asset",
+  "provenance": "synthetic",
+  "note": "A native asset \"BEAN\" (assetName hex 4245414e) minted once (supply 7) to a single holder at slot 100. assetId = policyIdHex || assetNameHex. metadata (CIP-25/68/26) is stub-masked.",
+  "input": {
+    "policyFill": 10,
+    "assetName": "BEAN",
+    "mintQuantity": 7,
+    "addrPaymentFill": 3,
+    "addrStakeFill": 4,
+    "slot": 100
+  },
+  "expected": {
+    "policyId": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+    "assetName": "4245414e",
+    "assetId": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a4245414e",
+    "totalSupply": 7,
+    "txCount": 1,
+    "holderCount": 1,
+    "mintedOnSlot": 100
+  }
+}

@@ -1,0 +1,43 @@
+{
+  "name": "byron-ebb-empty",
+  "entity": "block",
+  "provenance": "synthetic",
+  "note": "A Byron epoch-boundary block (EBB): no transactions, protocol major 1, no VRF output. Every expected value is hand-derived from the byte-fill input.",
+  "input": {
+    "blockHashFill": 187,
+    "header": {
+      "eraIndex": 0,
+      "blockNo": 0,
+      "slot": 0,
+      "prevHashFill": 170,
+      "issuerFill": 17,
+      "bodySize": 0,
+      "opcertCounter": 0,
+      "protocolMajor": 1,
+      "protocolMinor": 0
+    },
+    "epoch": 0,
+    "txs": []
+  },
+  "expected": {
+    "hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "previousBlockHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "blockHeight": 0,
+    "slot": 0,
+    "absSlot": 0,
+    "epoch": 0,
+    "txCount": 0,
+    "assetTxCount": 0,
+    "totalOutput": 0,
+    "totalFees": 0,
+    "bodySize": 0,
+    "slotLeaderHash": "11111111111111111111111111111111111111111111111111111111",
+    "protocolVersion": { "major": 1, "minor": 0 },
+    "vrfOutput": null,
+    "operationalCert": { "sequenceNumber": 0, "hotVKey": null, "kesPeriod": null, "sigma": null },
+    "vrfVKey": null,
+    "leaderVrf": null,
+    "nonceVrf": null,
+    "transactions": []
+  }
+}

@@ -1,0 +1,43 @@
+{
+  "name": "shelley-block-single-ada-tx",
+  "entity": "block",
+  "provenance": "synthetic",
+  "note": "A Shelley block (protocol major 2) with one ada-only tx of two outputs. totalOutput = 1.0M + 0.5M, totalFees = 170000.",
+  "input": {
+    "blockHashFill": 187,
+    "header": {
+      "eraIndex": 1,
+      "blockNo": 100,
+      "slot": 5000,
+      "prevHashFill": 170,
+      "issuerFill": 17,
+      "vrfOutputFill": 204,
+      "bodySize": 512,
+      "opcertCounter": 3,
+      "protocolMajor": 2,
+      "protocolMinor": 0
+    },
+    "epoch": 1,
+    "txs": [
+      { "txIdFill": 16, "fee": 170000, "outputs": [ { "coin": 1000000 }, { "coin": 500000 } ] }
+    ]
+  },
+  "expected": {
+    "hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "previousBlockHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "blockHeight": 100,
+    "slot": 5000,
+    "absSlot": 5000,
+    "epoch": 1,
+    "txCount": 1,
+    "assetTxCount": 0,
+    "totalOutput": 1500000,
+    "totalFees": 170000,
+    "bodySize": 512,
+    "slotLeaderHash": "11111111111111111111111111111111111111111111111111111111",
+    "protocolVersion": { "major": 2, "minor": 0 },
+    "vrfOutput": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "operationalCert": { "sequenceNumber": 3 },
+    "transactions": [ "1010101010101010101010101010101010101010101010101010101010101010" ]
+  }
+}

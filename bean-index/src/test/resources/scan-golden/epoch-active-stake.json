@@ -1,0 +1,22 @@
+{
+  "name": "epoch-mark-active-stake",
+  "entity": "epoch",
+  "provenance": "synthetic",
+  "note": "A real ledger-accounting projection: a pool + a delegator staking 9 ADA, with the epoch boundary 300->301 crossed so sigma freezes into the mark (epoch 302). Querying the mark yields the live active stake (9000000) and pool count (1). asOf = the tip slot 301*86400 = 26006400. start/end time are stub-masked.",
+  "input": {
+    "scenario": "markStake",
+    "poolFill": 11,
+    "delegatorFill": 153,
+    "coin": 9000000,
+    "seedEpoch": 300,
+    "query": 302
+  },
+  "expected": {
+    "epoch": 302,
+    "isCurrent": false,
+    "activeStake": 9000000,
+    "poolCount": 1,
+    "stale": false,
+    "asOf": 26006400
+  }
+}

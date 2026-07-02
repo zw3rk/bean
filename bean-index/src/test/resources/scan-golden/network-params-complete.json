@@ -1,0 +1,41 @@
+{
+  "name": "network-params-complete-snapshot",
+  "entity": "networkParams",
+  "provenance": "synthetic",
+  "note": "A COMPLETE (snapshot-decoded) Conway pparams set with the deployed Preview values. The Shelley-era fields (minFeeA..maxTxSize) are checked directly. The later-era fields + execution prices are listed with their real complete-mode values but are currently stub-masked (registered under network.protocolParams.*); they auto-enable if ever served unconditionally.",
+  "input": {
+    "complete": true,
+    "params": {
+      "minFeeA": 44,
+      "minFeeB": 155381,
+      "keyDeposit": 2000000,
+      "poolDeposit": 500000000,
+      "maxTxSize": 16384,
+      "coinsPerUtxoByte": 4310,
+      "collateralPercentage": 150,
+      "maxValSize": 5000,
+      "maxCollateralInputs": 3,
+      "maxTxExUnitsMem": 14000000,
+      "maxTxExUnitsSteps": 10000000000,
+      "govActionDeposit": 100000000000,
+      "priceMemNum": 577,
+      "priceMemDen": 10000,
+      "priceStepsNum": 721,
+      "priceStepsDen": 10000000
+    }
+  },
+  "expected": {
+    "minFeeA": 44,
+    "minFeeB": 155381,
+    "keyDeposit": 2000000,
+    "poolDeposit": 500000000,
+    "maxTxSize": 16384,
+    "utxoCostPerByte": 4310,
+    "collateralPercent": 150,
+    "maxValueSize": 5000,
+    "maxCollateralInputs": 3,
+    "priceMem": 0.0577,
+    "priceSteps": 0.0000721,
+    "govActionDeposit": 100000000000
+  }
+}

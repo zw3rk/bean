@@ -1,0 +1,15 @@
+{
+  "name": "epoch-no-accounting",
+  "entity": "epoch",
+  "provenance": "synthetic",
+  "note": "An epoch queried with no accounting projection: the epoch number echoes the query, isCurrent is false, and the staleness marker is stale:false / asOf:null. Active stake / pool count / aggregates + start/end time are stubbed (omitted / masked).",
+  "input": {
+    "query": 7
+  },
+  "expected": {
+    "epoch": 7,
+    "isCurrent": false,
+    "stale": false,
+    "asOf": null
+  }
+}

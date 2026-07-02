@@ -1,0 +1,23 @@
+{
+  "name": "network-params-partial-genesis-seed",
+  "entity": "networkParams",
+  "provenance": "synthetic",
+  "note": "A PARTIAL from-genesis seed (the deployed-indexer path): only the Shelley-era fields the shelley-genesis carries are served for real. The later-era fields are absent from a Shelley genesis and stay stub-masked (network.protocolParams.*) rather than a bogus zero.",
+  "input": {
+    "complete": false,
+    "params": {
+      "minFeeA": 44,
+      "minFeeB": 155381,
+      "keyDeposit": 2000000,
+      "poolDeposit": 500000000,
+      "maxTxSize": 16384
+    }
+  },
+  "expected": {
+    "minFeeA": 44,
+    "minFeeB": 155381,
+    "keyDeposit": 2000000,
+    "poolDeposit": 500000000,
+    "maxTxSize": 16384
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "name": "reward-account-delegated",
+  "entity": "account",
+  "provenance": "synthetic",
+  "note": "A key reward account (0xE0 header) delegated to a pool. stakeCredential is the 28-byte hash; registration status + stake + rewards + rewardsWithdrawn are stub-masked (no ledger-accounting wired, and registration is deliberately not tracked).",
+  "input": {
+    "stakeFill": 153,
+    "isScript": false,
+    "delegatedToPoolFill": 11
+  },
+  "expected": {
+    "stakeCredential": "99999999999999999999999999999999999999999999999999999999",
+    "isScript": false,
+    "stale": false,
+    "asOf": null
+  }
+}

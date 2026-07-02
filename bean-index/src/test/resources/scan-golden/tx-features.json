@@ -1,0 +1,59 @@
+{
+  "name": "tx-mint-withdrawal-certs-redeemers-gov",
+  "entity": "transaction",
+  "provenance": "synthetic",
+  "note": "A feature-rich Conway tx: one unresolved input, one ada output, a mint, a withdrawal, a stake + a pool certificate, a spend redeemer, a governance proposal + vote, an explicit validity interval and a declared treasury value. scriptDataHash / timestamp / metadata are stub-masked.",
+  "input": {
+    "tx": {
+      "txIdFill": 16,
+      "fee": 175000,
+      "inputs": [ { "txIdFill": 1, "index": 0 } ],
+      "outputs": [ { "addrPayment": 1, "coin": 2000000 } ],
+      "mint": [ { "policyFill": 10, "assetName": "0102", "quantity": 5 } ],
+      "withdrawals": [ { "stake": 119, "amount": 1000000 } ],
+      "certificates": [ "RegStaking", "PoolRetire" ],
+      "validityStart": 100,
+      "validityEnd": 5000,
+      "requiredSigners": [ 17 ],
+      "currentTreasuryValue": 7000000,
+      "governance": { "proposals": 1, "voters": 1 },
+      "redeemers": [ { "tag": "spend", "index": 0, "mem": 1400000, "cpu": 500000000 } ]
+    },
+    "valid": true,
+    "block": { "hashFill": 187, "height": 4200000, "slot": 120000000, "index": 3, "epoch": 500 }
+  },
+  "expected": {
+    "hash": "1010101010101010101010101010101010101010101010101010101010101010",
+    "block": {
+      "hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "height": 4200000,
+      "slot": 120000000,
+      "absSlot": 120000000,
+      "index": 3,
+      "epoch": 500
+    },
+    "status": true,
+    "fees": 175000,
+    "ttl": 5000,
+    "invalidBefore": 100,
+    "totalCollateral": 0,
+    "treasuryAmount": 7000000,
+    "donation": 0,
+    "networkId": null,
+    "inputs": [
+      { "txId": "0101010101010101010101010101010101010101010101010101010101010101", "index": 0, "address": null, "value": null }
+    ],
+    "referenceInputs": [],
+    "collateral": [],
+    "collateralOutput": null,
+    "outputs": [
+      { "value": { "coin": 2000000, "tokens": [] }, "datumHash": null, "inlineDatum": null, "referenceScriptHash": null }
+    ],
+    "mint": [ { "policyId": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a", "assetName": "0102", "quantity": 5 } ],
+    "withdrawals": [ { "amount": 1000000 } ],
+    "certificates": { "count": 2, "items": [ { "type": "RegStaking" }, { "type": "PoolRetire" } ] },
+    "redeemers": [ { "purpose": "spend", "index": 0, "mem": 1400000, "cpu": 500000000 } ],
+    "requiredSigners": [ "11111111111111111111111111111111111111111111111111111111" ],
+    "governance": { "proposalCount": 1, "voterCount": 1 }
+  }
+}

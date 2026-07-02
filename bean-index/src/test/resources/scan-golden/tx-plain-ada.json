@@ -1,0 +1,48 @@
+{
+  "name": "tx-plain-ada-transfer",
+  "entity": "transaction",
+  "provenance": "synthetic",
+  "note": "The minimal tx: one unresolved input, one ada output, a fee, and no features — so mint / withdrawals / redeemers are empty arrays and the certificate + governance summaries are zero counts (the stable empty shape).",
+  "input": {
+    "tx": {
+      "txIdFill": 32,
+      "fee": 165000,
+      "inputs": [ { "txIdFill": 2, "index": 1 } ],
+      "outputs": [ { "addrPayment": 3, "coin": 9000000 } ]
+    },
+    "valid": true,
+    "block": { "hashFill": 170, "height": 10, "slot": 200, "index": 0, "epoch": 1 }
+  },
+  "expected": {
+    "hash": "2020202020202020202020202020202020202020202020202020202020202020",
+    "block": {
+      "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "height": 10,
+      "slot": 200,
+      "absSlot": 200,
+      "index": 0,
+      "epoch": 1
+    },
+    "status": true,
+    "fees": 165000,
+    "ttl": null,
+    "invalidBefore": null,
+    "totalCollateral": 0,
+    "donation": 0,
+    "networkId": null,
+    "inputs": [
+      { "txId": "0202020202020202020202020202020202020202020202020202020202020202", "index": 1, "address": null, "value": null }
+    ],
+    "referenceInputs": [],
+    "collateral": [],
+    "collateralOutput": null,
+    "outputs": [
+      { "value": { "coin": 9000000, "tokens": [] }, "datumHash": null, "inlineDatum": null, "referenceScriptHash": null }
+    ],
+    "mint": [],
+    "withdrawals": [],
+    "certificates": { "count": 0, "items": [] },
+    "redeemers": [],
+    "governance": { "proposalCount": 0, "voterCount": 0 }
+  }
+}

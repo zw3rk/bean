@@ -1,0 +1,53 @@
+{
+  "name": "conway-block-mint-and-transfer",
+  "entity": "block",
+  "provenance": "synthetic",
+  "note": "A Conway block (protocol major 9) with two txs: one TRANSFERS a native asset (output carries a token bundle, no mint) and one MINTS. assetTxCount counts BOTH (2). totalOutput = 2.0M + 3.0M, totalFees = 170000 + 200000.",
+  "input": {
+    "blockHashFill": 187,
+    "header": {
+      "eraIndex": 7,
+      "blockNo": 4200000,
+      "slot": 120000000,
+      "prevHashFill": 170,
+      "issuerFill": 17,
+      "vrfOutputFill": 204,
+      "bodySize": 1024,
+      "opcertCounter": 5,
+      "protocolMajor": 9,
+      "protocolMinor": 0
+    },
+    "epoch": 500,
+    "txs": [
+      {
+        "txIdFill": 16,
+        "fee": 170000,
+        "outputs": [ { "coin": 2000000, "assets": [ { "policyFill": 11, "assetName": "0102", "quantity": 9 } ] } ]
+      },
+      {
+        "txIdFill": 32,
+        "fee": 200000,
+        "outputs": [ { "coin": 3000000 } ],
+        "mint": [ { "policyFill": 10, "assetName": "0304", "quantity": 7 } ]
+      }
+    ]
+  },
+  "expected": {
+    "hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "blockHeight": 4200000,
+    "slot": 120000000,
+    "absSlot": 120000000,
+    "epoch": 500,
+    "txCount": 2,
+    "assetTxCount": 2,
+    "totalOutput": 5000000,
+    "totalFees": 370000,
+    "bodySize": 1024,
+    "protocolVersion": { "major": 9, "minor": 0 },
+    "vrfOutput": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "transactions": [
+      "1010101010101010101010101010101010101010101010101010101010101010",
+      "2020202020202020202020202020202020202020202020202020202020202020"
+    ]
+  }
+}

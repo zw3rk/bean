@@ -1,0 +1,11 @@
+{
+  "name": "network-state-no-accounting",
+  "entity": "networkState",
+  "provenance": "synthetic",
+  "note": "The network state with no ledger-accounting projection wired: reserves / treasury / circulating supply are stub-masked (they need the ada-pots), and the schema-stable staleness marker reports stale:false / asOf:null.",
+  "input": {},
+  "expected": {
+    "stale": false,
+    "asOf": null
+  }
+}

@@ -1,0 +1,35 @@
+{
+  "name": "pool-scheduled-to-retire",
+  "entity": "pool",
+  "provenance": "synthetic",
+  "note": "A pool with a retirement scheduled at epoch 500 -> status \"retiring\" + retiringEpoch 500. margin 0.0 -> 0 / \"0.0\". No delegators, no relays. Ground truth: a pool_retirement cert drops the pool's VRF + metadata from the on-chain registry view (LedgerProjection.pools/poolMetadata.remove), so vrfKeyHash + metadata are null while the params row (pledge/cost/margin/owners) is kept with retiredEpoch.",
+  "input": {
+    "poolFill": 12,
+    "vrfFill": 11,
+    "pledge": 2000000,
+    "cost": 340,
+    "margin": 0.0,
+    "ownerFill": 119,
+    "metadataUrl": "https://p2.example/m.json",
+    "metadataHashFill": 15,
+    "relays": [],
+    "rewardAccountFill": 119,
+    "retireEpoch": 500
+  },
+  "expected": {
+    "poolIdHex": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+    "status": "retiring",
+    "retiringEpoch": 500,
+    "declaredPledge": 2000000,
+    "cost": 340,
+    "margin": 0,
+    "marginRatio": "0.0",
+    "owners": [ "77777777777777777777777777777777777777777777777777777777" ],
+    "relays": [],
+    "vrfKeyHash": null,
+    "metadata": null,
+    "delegatorCount": 0,
+    "stale": false,
+    "asOf": null
+  }
+}

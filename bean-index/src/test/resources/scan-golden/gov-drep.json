@@ -1,0 +1,25 @@
+{
+  "name": "drep-registered-with-vote",
+  "entity": "drep",
+  "provenance": "synthetic",
+  "note": "A registered key-hash DRep with an anchor, having cast a YES vote on the tabled action 0x30#0. votingPower is stub-masked (needs the accounting stake snapshot).",
+  "input": {
+    "drepFill": 68,
+    "deposit": 500000,
+    "anchorUrl": "https://drep.example/meta",
+    "anchorHashFill": 102,
+    "isScript": false
+  },
+  "expected": {
+    "drepIdHex": "44444444444444444444444444444444444444444444444444444444",
+    "isScript": false,
+    "registered": true,
+    "anchor": {
+      "url": "https://drep.example/meta",
+      "hash": "6666666666666666666666666666666666666666666666666666666666666666"
+    },
+    "votes": [
+      { "actionId": "3030303030303030303030303030303030303030303030303030303030303030#0", "vote": "YES" }
+    ]
+  }
+}

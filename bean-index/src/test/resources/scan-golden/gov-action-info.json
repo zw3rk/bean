@@ -1,0 +1,27 @@
+{
+  "name": "gov-action-info-with-tally",
+  "entity": "govAction",
+  "provenance": "synthetic",
+  "note": "An InfoAction proposal (deposit 1.0M) tabled in tx 0x30 (index 0), with a DREP YES and an SPO ABSTAIN -> raw tally {yes:1,no:0,abstain:1}. The stake-weighted votingPower is stub-masked.",
+  "input": {
+    "deposit": 1000000,
+    "rewardAccountFill": 224,
+    "anchorUrl": "https://prop.example/why",
+    "anchorHashFill": 119,
+    "drepFill": 68,
+    "poolFill": 11,
+    "drepVote": "YES",
+    "poolVote": "ABSTAIN"
+  },
+  "expected": {
+    "actionId": "3030303030303030303030303030303030303030303030303030303030303030#0",
+    "actionType": "InfoAction",
+    "deposit": 1000000,
+    "rewardAccount": "e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0",
+    "anchor": {
+      "url": "https://prop.example/why",
+      "hash": "7777777777777777777777777777777777777777777777777777777777777777"
+    },
+    "tally": { "yes": 1, "no": 0, "abstain": 1 }
+  }
+}

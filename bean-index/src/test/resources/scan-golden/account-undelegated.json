@@ -1,0 +1,17 @@
+{
+  "name": "reward-account-undelegated",
+  "entity": "account",
+  "provenance": "synthetic",
+  "note": "A key reward account with no delegation -> delegatedPool is a genuine null (the on-chain-derivable fact). status stays stub-masked: an undelegated key is NOT known to be unregistered (bean does not track RegStaking).",
+  "input": {
+    "stakeFill": 85,
+    "isScript": false
+  },
+  "expected": {
+    "stakeCredential": "55555555555555555555555555555555555555555555555555555555",
+    "isScript": false,
+    "delegatedPool": null,
+    "stale": false,
+    "asOf": null
+  }
+}

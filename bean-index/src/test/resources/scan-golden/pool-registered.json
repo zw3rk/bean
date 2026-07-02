@@ -1,0 +1,38 @@
+{
+  "name": "pool-registered-with-delegators",
+  "entity": "pool",
+  "provenance": "synthetic",
+  "note": "A registered pool with two delegators. margin 0.5 -> 500000000 (1e9-scaled) and marginRatio \"0.5\". live/active stake + saturation + lifetime rewards are stub-masked (no accounting wired); block counts are omitted (served null without accounting).",
+  "input": {
+    "poolFill": 11,
+    "vrfFill": 12,
+    "pledge": 1000000,
+    "cost": 340,
+    "margin": 0.5,
+    "ownerFill": 119,
+    "metadataUrl": "https://pool.example/meta.json",
+    "metadataHashFill": 15,
+    "relays": [ "1.2.3.4:3001", "relay.example" ],
+    "rewardAccountFill": 119,
+    "delegatorFills": [ 153, 154 ]
+  },
+  "expected": {
+    "poolIdHex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+    "status": "registered",
+    "declaredPledge": 1000000,
+    "cost": 340,
+    "margin": 500000000,
+    "marginRatio": "0.5",
+    "owners": [ "77777777777777777777777777777777777777777777777777777777" ],
+    "relays": [ "1.2.3.4:3001", "relay.example" ],
+    "vrfKeyHash": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+    "metadata": {
+      "url": "https://pool.example/meta.json",
+      "metadataHash": "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"
+    },
+    "retiringEpoch": null,
+    "delegatorCount": 2,
+    "stale": false,
+    "asOf": null
+  }
+}
