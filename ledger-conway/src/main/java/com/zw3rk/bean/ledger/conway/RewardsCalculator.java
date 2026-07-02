@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import java.math.BigInteger;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.Map;
@@ -92,7 +93,13 @@ public final class RewardsCalculator {
     }
 
     Map<Credential, Long> rewards = new HashMap<>();
-    Map<String, Long> poolPots = new HashMap<>(pools.size() * 2);
+    // The per-pool pots are kept as exact BigInteger intermediates: on a well-formed ledger they
+    // are
+    // small in-range lovelace amounts, but a degenerate (from-genesis approximate-reserves drift)
+    // totalStake ≤ 0 can make the intermediate maxPool exceed a long. Keeping the pot wide lets it
+    // be
+    // combined into the final per-credential reward before narrowing (task #54).
+    Map<String, BigInteger> poolPots = new HashMap<>(pools.size() * 2);
 
     // Leader rewards: one per pool, credited to the operator's reward account.
     for (Map.Entry<String, PoolParameters> e : pools.entrySet()) {
@@ -106,12 +113,12 @@ public final class RewardsCalculator {
       // consistently across the calculator.
       Ratio blocksRatio = Ratio.of(blocksByPool.getOrDefault(poolId, 0L), Math.max(1, blocksCount));
       Ratio apparent = Rewards.apparentPerformance(blocksRatio, activeStake, stake);
-      long optimal =
-          Rewards.optimalReward(
+      BigInteger optimal =
+          Rewards.optimalRewardExact(
               availableRewards, rp.a0(), rp.nOpt(), pp.pledge(), stake, totalStake);
-      long pot = Rewards.poolPot(pp.pledge(), ownerStake, apparent, optimal);
+      BigInteger pot = Rewards.poolPotExact(pp.pledge(), ownerStake, apparent, optimal);
       long leader =
-          Rewards.leaderReward(pot, pp.cost(), pp.margin(), stake, ownerStake, totalStake);
+          Rewards.leaderRewardExact(pot, pp.cost(), pp.margin(), stake, ownerStake, totalStake);
       poolPots.put(poolId, pot);
       // The ledger processes every pool that produced blocks (mkPoolRewardInfo) and
       // credits its operator's reward account, even when the leader share floors to
@@ -134,8 +141,8 @@ public final class RewardsCalculator {
       }
       String poolId = hex.formatHex(pool);
       long member =
-          Rewards.memberReward(
-              poolPots.getOrDefault(poolId, 0L),
+          Rewards.memberRewardExact(
+              poolPots.getOrDefault(poolId, BigInteger.ZERO),
               pp.cost(),
               pp.margin(),
               e.getValue(),

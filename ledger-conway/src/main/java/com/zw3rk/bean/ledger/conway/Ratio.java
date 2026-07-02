@@ -118,10 +118,27 @@ public record Ratio(BigInteger numerator, BigInteger denominator) {
   }
 
   /**
+   * Floor to a {@link BigInteger} lovelace — the wide floor that never overflows. Defined for
+   * non-negative ratios (all reward terms are); BigInteger division truncates toward zero, which
+   * equals floor for non-negative values.
+   *
+   * <p>Reward-calc intermediates (e.g. {@code maxPool}) are kept in this wide form so a large
+   * intermediate product cannot overflow a {@code long} before it is combined and floored down to
+   * the final in-range lovelace amount (task&nbsp;#54). Only the <em>final</em> per-credential
+   * reward / pot delta is narrowed via {@link #floorToLong}.
+   */
+  public BigInteger floor() {
+    return numerator.divide(denominator);
+  }
+
+  /**
    * Floor to a {@code long} lovelace. Defined for non-negative ratios (all reward terms are).
    * BigInteger division truncates toward zero, which equals floor for non-negative values.
+   *
+   * <p>Throws {@link ArithmeticException} if the floored value exceeds {@code long} range — the
+   * final in-range narrowing point; genuine lovelace amounts fit (max supply {@code 45e15 < 2^63}).
    */
   public long floorToLong() {
-    return numerator.divide(denominator).longValueExact();
+    return floor().longValueExact();
   }
 }

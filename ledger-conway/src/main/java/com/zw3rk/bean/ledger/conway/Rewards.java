@@ -16,13 +16,14 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import java.math.BigInteger;
+
 /**
- * The Conway (post-decentralisation, {@code d = 0}) epoch reward formulas, as
- * exact rational arithmetic floored to lovelace at the ledger's rounding points.
- * Verified against the Amaru reference (crates/amaru-ledger/src/summary). Note
- * the two stake denominators: {@code activeStake} (stake delegated to registered
- * pools) is used <em>only</em> in apparent performance; every relative-stake /
- * pledge / saturation term divides by {@code totalStake = maxSupply − reserves}.
+ * The Conway (post-decentralisation, {@code d = 0}) epoch reward formulas, as exact rational
+ * arithmetic floored to lovelace at the ledger's rounding points. Verified against the Amaru
+ * reference (crates/amaru-ledger/src/summary). Note the two stake denominators: {@code activeStake}
+ * (stake delegated to registered pools) is used <em>only</em> in apparent performance; every
+ * relative-stake / pledge / saturation term divides by {@code totalStake = maxSupply − reserves}.
  */
 public final class Rewards {
 
@@ -47,8 +48,8 @@ public final class Rewards {
    *   <li>{@code expectedBlocks = floor((1 − d) · f · epochLength)}, {@code f = 1/slotCoeffInverse}
    *       — the blocks expected from <em>stake pools</em> (the {@code (1 − d)} factor removes the
    *       BFT-overlay fraction);
-   *   <li>{@code η = blocksMade / expectedBlocks}, <b>except</b> when {@code d ≥ 0.8} where {@code η
-   *       = 1} (the ledger's decentralization cap).
+   *   <li>{@code η = blocksMade / expectedBlocks}, <b>except</b> when {@code d ≥ 0.8} where {@code
+   *       η = 1} (the ledger's decentralization cap).
    * </ul>
    *
    * The {@code min(1, η)} cap is applied in {@link #incentives}, not here (matching the ledger,
@@ -82,7 +83,10 @@ public final class Rewards {
     return tau.multiply(Ratio.ofLong(totalRewards)).floorToLong();
   }
 
-  /** Apparent performance = (n_pool / n_total) · activeStake / poolStake; 0 if the pool has no stake. */
+  /**
+   * Apparent performance = (n_pool / n_total) · activeStake / poolStake; 0 if the pool has no
+   * stake.
+   */
   public static Ratio apparentPerformance(Ratio blocksRatio, long activeStake, long poolStake) {
     if (poolStake == 0) {
       return Ratio.ZERO;
@@ -91,12 +95,34 @@ public final class Rewards {
   }
 
   /**
-   * The optimal (saturated) pool reward {@code maxPool}: {@code R/(1+a0) · (s' +
-   * p'·a0·(s' − p'·(z0−s')/z0)/z0)} where {@code z0 = 1/nOpt}, {@code s'} and
+   * The optimal (saturated) pool reward {@code maxPool} as an exact wide {@link BigInteger}: {@code
+   * R/(1+a0) · (s' + p'·a0·(s' − p'·(z0−s')/z0)/z0)} where {@code z0 = 1/nOpt}, {@code s'} and
    * {@code p'} are the pool's relative stake and pledge capped at {@code z0}.
+   *
+   * <p><b>Kept wide (task&nbsp;#54).</b> On a well-formed ledger {@code totalStake = maxSupply −
+   * reserves > 0}, so {@code s'}/{@code p'} lie in {@code [0, z0]} and {@code maxPool} is a small
+   * lovelace amount that fits a {@code long}. When bean's from-genesis reserves approximation
+   * drifts {@code reserves ≥ maxSupply} (mainnet), {@code totalStake ≤ 0} makes {@code s'} a
+   * large-magnitude value and this intermediate exceeds {@code Long.MAX_VALUE}. It is returned as a
+   * {@link BigInteger} so it can be combined with apparent performance ({@link #poolPot}) before
+   * being floored to the final in-range pot — rather than overflowing a {@code long} here. The
+   * {@code long}-returning {@link #optimalReward} overload preserves the byte-exact API for callers
+   * that know their inputs are in range.
    */
-  public static long optimalReward(
+  public static BigInteger optimalRewardExact(
       long availableRewards, Ratio a0, long nOpt, long pledge, long poolStake, long totalStake) {
+    // Relative stake / pledge (σ = poolStake/totalStake, capped at z0) are only defined for a
+    // positive totalStake. On a well-formed ledger totalStake = maxSupply − reserves > 0 always, so
+    // this guard is a no-op (byte-exact). It only bites when bean's from-genesis approximate
+    // reserves
+    // drift to reserves ≥ maxSupply makes totalStake ≤ 0 — a ledger-impossible state that would
+    // otherwise divide by a non-positive denominator (zero ⇒ ArithmeticException, negative ⇒ a
+    // nonsensical, long-overflowing maxPool). There is no circulating stake to reward, so the
+    // pool's
+    // maxPool is 0 (task #54).
+    if (totalStake <= 0) {
+      return BigInteger.ZERO;
+    }
     Ratio z0 = Ratio.of(1, nOpt);
     Ratio cappedPledge = z0.min(Ratio.of(pledge, totalStake));
     Ratio cappedStake = z0.min(Ratio.of(poolStake, totalStake));
@@ -105,43 +131,111 @@ public final class Rewards {
     Ratio z0Factor =
         cappedStake.subtract(cappedPledge.multiply(z0.subtract(cappedStake)).divide(z0)).divide(z0);
     Ratio right = cappedStake.add(cappedPledge.multiply(a0).multiply(z0Factor));
-    return left.multiply(right).floorToLong();
+    return left.multiply(right).floor();
   }
 
-  /** The pool's actual reward pot: floor(apparentPerformance · optimalReward) if the pledge is met, else 0. */
-  public static long poolPot(long pledge, long ownerStake, Ratio apparentPerformance, long optimalReward) {
+  /**
+   * {@code maxPool} narrowed to a {@code long} — the byte-exact API kept for direct callers/tests
+   * whose inputs are in-range. Delegates to {@link #optimalRewardExact}; throws if the (degenerate)
+   * value exceeds {@code long} range.
+   */
+  public static long optimalReward(
+      long availableRewards, Ratio a0, long nOpt, long pledge, long poolStake, long totalStake) {
+    return optimalRewardExact(availableRewards, a0, nOpt, pledge, poolStake, totalStake)
+        .longValueExact();
+  }
+
+  /**
+   * The pool's actual reward pot as an exact wide {@link BigInteger}: {@code
+   * floor(apparentPerformance · maxPool)} if the pledge is met, else 0. Takes the wide {@code
+   * maxPool} from {@link #optimalRewardExact} so the product is formed in {@link BigInteger}
+   * (task&nbsp;#54).
+   */
+  public static BigInteger poolPotExact(
+      long pledge, long ownerStake, Ratio apparentPerformance, BigInteger optimalReward) {
     if (pledge > ownerStake) {
-      return 0; // pledge not met: the pool earns nothing
+      return BigInteger.ZERO; // pledge not met: the pool earns nothing
     }
-    return apparentPerformance.multiply(Ratio.ofLong(optimalReward)).floorToLong();
+    return apparentPerformance.multiply(new Ratio(optimalReward, BigInteger.ONE)).floor();
   }
 
-  /** The operator's reward: {@code cost + floor((m + (1−m)·s/σ)·(pot−cost))}, or the whole pot if pot ≤ cost. */
-  public static long leaderReward(
-      long poolPot, long cost, Ratio margin, long poolStake, long ownerStake, long totalStake) {
-    if (poolPot <= cost) {
-      return poolPot;
+  /**
+   * The pool's actual reward pot: floor(apparentPerformance · optimalReward) if the pledge is met,
+   * else 0.
+   */
+  public static long poolPot(
+      long pledge, long ownerStake, Ratio apparentPerformance, long optimalReward) {
+    return poolPotExact(pledge, ownerStake, apparentPerformance, BigInteger.valueOf(optimalReward))
+        .longValueExact();
+  }
+
+  /**
+   * The operator's reward from a wide {@link BigInteger} pot: {@code cost + floor((m +
+   * (1−m)·s/σ)·(pot −cost))}, or the whole pot if {@code pot ≤ cost}. The result is the
+   * <em>final</em> in-range lovelace amount and is narrowed to a {@code long} here (task&nbsp;#54).
+   */
+  public static long leaderRewardExact(
+      BigInteger poolPot,
+      long cost,
+      Ratio margin,
+      long poolStake,
+      long ownerStake,
+      long totalStake) {
+    BigInteger costBig = BigInteger.valueOf(cost);
+    if (poolPot.compareTo(costBig) <= 0) {
+      return poolPot.longValueExact();
     }
     Ratio sigma = Ratio.of(poolStake, totalStake);
     Ratio ownerRelative = totalStake == 0 ? Ratio.ZERO : Ratio.of(ownerStake, totalStake);
     Ratio marginFactor =
         margin.add(Ratio.ONE.subtract(margin).multiply(ownerRelative).divide(sigma));
-    return cost + marginFactor.multiply(Ratio.ofLong(poolPot - cost)).floorToLong();
+    return cost
+        + marginFactor.multiply(new Ratio(poolPot.subtract(costBig), BigInteger.ONE)).floorToLong();
   }
 
-  /** A delegator's reward: {@code floor((1−m)·(pot−cost)·t/σ)}; 0 if pot ≤ cost (owners handled by the caller). */
-  public static long memberReward(
-      long poolPot, long cost, Ratio margin, long memberStake, long poolStake, long totalStake) {
-    if (poolPot <= cost) {
+  /**
+   * The operator's reward: {@code cost + floor((m + (1−m)·s/σ)·(pot−cost))}, or the whole pot if
+   * pot ≤ cost.
+   */
+  public static long leaderReward(
+      long poolPot, long cost, Ratio margin, long poolStake, long ownerStake, long totalStake) {
+    return leaderRewardExact(
+        BigInteger.valueOf(poolPot), cost, margin, poolStake, ownerStake, totalStake);
+  }
+
+  /**
+   * A delegator's reward from a wide {@link BigInteger} pot: {@code floor((1−m)·(pot−cost)·t/σ)}; 0
+   * if {@code pot ≤ cost} (owners handled by the caller). The final in-range lovelace amount,
+   * narrowed to a {@code long} here (task&nbsp;#54).
+   */
+  public static long memberRewardExact(
+      BigInteger poolPot,
+      long cost,
+      Ratio margin,
+      long memberStake,
+      long poolStake,
+      long totalStake) {
+    BigInteger costBig = BigInteger.valueOf(cost);
+    if (poolPot.compareTo(costBig) <= 0) {
       return 0;
     }
     Ratio sigma = Ratio.of(poolStake, totalStake);
     Ratio memberRelative = Ratio.of(memberStake, totalStake);
     return Ratio.ONE
         .subtract(margin)
-        .multiply(Ratio.ofLong(poolPot - cost))
+        .multiply(new Ratio(poolPot.subtract(costBig), BigInteger.ONE))
         .multiply(memberRelative)
         .divide(sigma)
         .floorToLong();
+  }
+
+  /**
+   * A delegator's reward: {@code floor((1−m)·(pot−cost)·t/σ)}; 0 if pot ≤ cost (owners handled by
+   * the caller).
+   */
+  public static long memberReward(
+      long poolPot, long cost, Ratio margin, long memberStake, long poolStake, long totalStake) {
+    return memberRewardExact(
+        BigInteger.valueOf(poolPot), cost, margin, memberStake, poolStake, totalStake);
   }
 }
