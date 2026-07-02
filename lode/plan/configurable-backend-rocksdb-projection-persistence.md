@@ -212,16 +212,15 @@ becomes a measured problem.
 
 - [x] **Codec reuse:** projection bundle write/read round-trips are tested for RocksDB
       using the existing `ProjectionBundleStore` and runtime persistence paths.
-- [ ] **Restore parity:** build a small fixture chain, run RocksDB to a settled
+- [x] **Restore parity:** build a small fixture chain, run RocksDB to a settled
       tip, checkpoint, reopen, and assert each projection's query surface equals a
-      same-chain `InMemoryIndex`/LSM oracle (DEX pools/trades, handle ownership,
-      ledger pool params + governance). Current coverage includes a non-empty RocksDB
-      projection-bundle restore fixture for handles, DEX pool/trade state, ledger pool params,
-      delegation, DRep, proposal, vote, and vote-anchor state.
+      same-chain `InMemoryIndex` oracle (DEX pools/trades, handle ownership, ledger
+      pool params + governance). Coverage includes handles, DEX pool/trade state,
+      ledger pool params, delegation, DRep, proposal, vote, and vote-anchor state.
 - [x] **Re-fold correctness:** checkpoint at S, advance to T, reopen, and verify
       bundle repair/recover completes to index tip from stale manifest state.
-- [ ] **Rollback parity:** in-window rollback checkpointing and checkpoint-crossing
-      replay/rebuild mechanics are covered; still add a richer projection oracle test.
+- [x] **Rollback parity:** in-window rollback checkpointing, checkpoint-crossing
+      replay/rebuild mechanics, and rich projection query-surface parity are covered.
 - [x] **Crash safety:** projection snapshots are content-addressed and immutable
       under the manifest; a regression simulates a crash before manifest replacement
       and verifies startup keeps using the previous valid bundle.

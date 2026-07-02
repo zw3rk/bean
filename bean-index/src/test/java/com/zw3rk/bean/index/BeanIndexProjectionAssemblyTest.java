@@ -34,6 +34,7 @@ import com.zw3rk.bean.index.backend.ProjectionBundleStore;
 import com.zw3rk.bean.index.backend.ProjectionSeed;
 import com.zw3rk.bean.index.backend.RocksDbBackendFactory;
 import com.zw3rk.bean.index.cnt.AdaHandle;
+import com.zw3rk.bean.index.dex.DexTrade;
 import com.zw3rk.bean.index.dex.DexPoolTracker;
 import com.zw3rk.bean.index.dex.DexTradeTracker;
 import com.zw3rk.bean.index.dex.PoolState;
@@ -145,75 +146,8 @@ final class BeanIndexProjectionAssemblyTest {
   void rocksDbProjectionBundleRestorePreservesProjectionQuerySurfaces(@TempDir Path dir)
       throws Exception {
     Map<String, String> opts = Map.of("--backend", "rocksdb", "--rocksdb-dir", dir.toString());
-    byte[] holder = Fixtures.baseAddress(0x05, 0x06);
-    AssetId handleNft =
-        new AssetId(AdaHandle.mainnetPolicy(), AdaHandle.classicAssetName("cardano"));
-    String dexPoolId = HEX.formatHex("pool-a".getBytes(StandardCharsets.UTF_8));
-    byte[] poolId = Fixtures.hash28(0x0B);
-    byte[] vrf = Fixtures.hash32(0x0C);
-    byte[] owner = Fixtures.hash28(0x77);
-    Credential drep = Credential.keyHash(Fixtures.hash28(0x0D));
-    Credential staker = Credential.keyHash(Fixtures.hash28(0x0E));
-    Cert.PoolRegister.MetadataRef poolMeta =
-        new Cert.PoolRegister.MetadataRef(
-            "https://pool.example/meta.json", Fixtures.hash32(0x0D));
-    Cert.PoolRegister poolRegistration =
-        new Cert.PoolRegister(
-            poolId,
-            vrf,
-            poolMeta,
-            1_000_000L,
-            340L,
-            0.03,
-            Fixtures.bytes(29, 0x44),
-            List.of(owner),
-            List.of("relay.example"));
-    Cert.Anchor proposalAnchor =
-        new Cert.Anchor("https://prop.example/rationale", Fixtures.hash32(0x22));
-    Cert.Anchor voteAnchor = new Cert.Anchor("https://vote.example/why", Fixtures.hash32(0x24));
-    Governance.Voter voter =
-        new Governance.Voter(Governance.Role.DREP_KEY, Fixtures.hash28(0x44));
-    Governance.GovActionId actionId = new Governance.GovActionId(Fixtures.txId(0x31), 0);
-    Transaction govTx =
-        Fixtures.txGov(
-            0x31,
-            new Governance.TxGovernance(
-                List.of(
-                    new Governance.ProposalProcedure(
-                        1_000_000L,
-                        Fixtures.bytes(29, 0xE0),
-                        new Governance.GovAction.InfoAction(),
-                        Optional.of(proposalAnchor))),
-                Map.of(voter, Map.of(actionId, Governance.Vote.YES)),
-                Map.of(voter, Map.of(actionId, voteAnchor))));
-    IngestBlock handleBlock =
-        new IngestBlock(
-            Fixtures.point(100, 0xA1),
-            1,
-            List.of(
-                Fixtures.btx(
-                    Fixtures.txMint(
-                        0x20,
-                        List.of(),
-                        List.of(
-                            Fixtures.assetOut(
-                                holder, 2_000_000L, Fixtures.oneAsset(handleNft, 1))),
-                        Fixtures.oneAsset(handleNft, 1)))));
-    IngestBlock ledgerBlock =
-        new IngestBlock(
-            Fixtures.point(200, 0xB2),
-            2,
-            List.of(
-                Fixtures.btx(
-                    Fixtures.txCerts(
-                        0x30,
-                        List.of(
-                            poolRegistration,
-                            new Cert.RegDRep(drep, 500L),
-                            new Cert.DelegStaking(staker, new Cert.Delegatee.Stake(poolId))))),
-                Fixtures.btx(govTx)));
-    IngestBlock dexBlock = dexPoolBlock(300, 0xC3, 3, 0x40, "pool-a", 1_000_000L, 1000L);
-    IngestBlock dexTradeBlock = dexPoolBlock(400, 0xD4, 4, 0x41, "pool-a", 1_100_000L, 900L);
+    ProjectionFixture fixture = projectionFixture();
+    ProjectionBundleStore.Bundle expected = foldProjectionOracle("mainnet", fixture.blocks());
 
     try (IndexBackend backend = new RocksDbBackendFactory().open(opts)) {
       ChainEventBus bus = new ChainEventBus();
@@ -221,39 +155,15 @@ final class BeanIndexProjectionAssemblyTest {
           BeanIndexMain.assembleRuntimeProjections(
               opts, bus, backend.liveIndex(), "mainnet", ProjectionSeed.EMPTY);
       IndexIngestor ingestor = new IndexIngestor(backend.liveIndex(), bus);
-      ingestor.ingest(new ChainEvent.RollForward(handleBlock));
-      ingestor.ingest(new ChainEvent.RollForward(ledgerBlock));
-      ingestor.ingest(new ChainEvent.RollForward(dexBlock));
-      ingestor.ingest(new ChainEvent.RollForward(dexTradeBlock));
+      for (IngestBlock block : fixture.blocks()) {
+        ingestor.ingest(new ChainEvent.RollForward(block));
+      }
       BeanIndexMain.persistRuntimeProjections(opts, backend.liveIndex(), "mainnet", projections);
     }
 
     try (IndexBackend reopened = new RocksDbBackendFactory().open(opts)) {
       ProjectionBundleStore.Bundle restored = reopened.projections().bundle().orElseThrow();
-
-      HandleIndex handles = new HandleIndex();
-      handles.restore(restored.handles());
-      assertArrayEquals(holder, handles.resolveAt("cardano", 400).orElseThrow());
-
-      DexPoolTracker dexPools = new DexPoolTracker();
-      dexPools.restore(restored.dexPools());
-      PoolState pool = dexPools.latest(dexPoolId).orElseThrow();
-      assertEquals(BigInteger.valueOf(1_100_000L), pool.reserveA());
-      assertEquals(BigInteger.valueOf(900L), pool.reserveB());
-      DexTradeTracker dexTrades = new DexTradeTracker();
-      dexTrades.restore(restored.dexTrades());
-      assertEquals(1, dexTrades.pairs().size());
-      assertEquals(1, restored.dexTrades().byPair().values().iterator().next().tradeCount());
-
-      LedgerProjection ledger = new LedgerProjection();
-      ledger.restore(restored.ledger());
-      assertEquals(poolMeta.url(), ledger.poolAnchors().get(HEX.formatHex(poolId)).url());
-      assertEquals(1_000_000L, ledger.poolParams().get(HEX.formatHex(poolId)).pledge());
-      assertArrayEquals(poolId, ledger.delegationOf(staker).orElseThrow());
-      assertTrue(ledger.isRegisteredDRep(drep));
-      assertEquals(1, ledger.tabledProposalCount());
-      assertEquals(Governance.Vote.YES, ledger.governance().votesFor(actionId).get(voter));
-      assertEquals(voteAnchor.url(), ledger.voteAnchors().values().iterator().next().url());
+      assertProjectionQuerySurfacesMatch(expected, restored, fixture);
     }
   }
 
@@ -429,6 +339,50 @@ final class BeanIndexProjectionAssemblyTest {
     try (IndexBackend reopened = new RocksDbBackendFactory().open(opts)) {
       assertTrue(reopened.projections().complete());
       assertEquals(base.point(), reopened.projections().bundle().orElseThrow().tip());
+    }
+  }
+
+  @Test
+  void rocksDbProjectionCheckpointRollbackPreservesProjectionQuerySurfaceParity(@TempDir Path dir)
+      throws Exception {
+    Map<String, String> opts =
+        Map.of(
+            "--backend",
+            "rocksdb",
+            "--rocksdb-dir",
+            dir.toString(),
+            "--rocksdb-projection-checkpoint-slots",
+            "100000",
+            "--rocksdb-projection-checkpoint-sec",
+            "0");
+    ProjectionFixture fixture = projectionFixture();
+    List<IngestBlock> canonical = fixture.blocks().subList(0, 3);
+    IndexPoint rollbackTarget = canonical.getLast().point();
+    ProjectionBundleStore.Bundle expected = foldProjectionOracle("mainnet", canonical);
+
+    try (IndexBackend backend = new RocksDbBackendFactory().open(opts)) {
+      ChainEventBus bus = new ChainEventBus();
+      BeanIndexMain.RuntimeProjections projections =
+          BeanIndexMain.assembleRuntimeProjections(
+              opts, bus, backend.liveIndex(), "mainnet", ProjectionSeed.EMPTY);
+      try (AutoCloseable ignored =
+          BeanIndexMain.subscribeRuntimeProjectionCheckpoints(
+              opts, bus, backend.liveIndex(), "mainnet", projections)) {
+        IndexIngestor ingestor = new IndexIngestor(backend.liveIndex(), bus);
+        for (IngestBlock block : fixture.blocks()) {
+          ingestor.ingest(new ChainEvent.RollForward(block));
+        }
+        ingestor.ingest(new ChainEvent.RollBackward(rollbackTarget));
+
+        assertTrue(projections.projectionApisReady());
+        assertProjectionQuerySurfacesMatch(expected, projections.snapshotBundle(), fixture);
+      }
+    }
+
+    try (IndexBackend reopened = new RocksDbBackendFactory().open(opts)) {
+      assertTrue(reopened.projections().complete());
+      assertProjectionQuerySurfacesMatch(
+          expected, reopened.projections().bundle().orElseThrow(), fixture);
     }
   }
 
@@ -714,6 +668,348 @@ final class BeanIndexProjectionAssemblyTest {
           }
         });
     assertTrue(Files.readString(jsonl).contains("\"hash_verified\":\"UNFETCHABLE\""));
+  }
+
+  private record ProjectionFixture(
+      String handle,
+      long querySlot,
+      String dexPoolId,
+      byte[] poolId,
+      Credential staker,
+      Credential drep,
+      Governance.GovActionId actionId,
+      Governance.Voter voter,
+      List<IngestBlock> blocks) {
+    private ProjectionFixture {
+      poolId = poolId.clone();
+      blocks = List.copyOf(blocks);
+    }
+
+    @Override
+    public byte[] poolId() {
+      return poolId.clone();
+    }
+  }
+
+  private static ProjectionFixture projectionFixture() {
+    byte[] holder = Fixtures.baseAddress(0x05, 0x06);
+    AssetId handleNft =
+        new AssetId(AdaHandle.mainnetPolicy(), AdaHandle.classicAssetName("cardano"));
+    String dexPoolId = HEX.formatHex("pool-a".getBytes(StandardCharsets.UTF_8));
+    byte[] poolId = Fixtures.hash28(0x0B);
+    byte[] vrf = Fixtures.hash32(0x0C);
+    byte[] owner = Fixtures.hash28(0x77);
+    Credential drep = Credential.keyHash(Fixtures.hash28(0x0D));
+    Credential staker = Credential.keyHash(Fixtures.hash28(0x0E));
+    Cert.PoolRegister.MetadataRef poolMeta =
+        new Cert.PoolRegister.MetadataRef(
+            "https://pool.example/meta.json", Fixtures.hash32(0x0D));
+    Cert.PoolRegister poolRegistration =
+        new Cert.PoolRegister(
+            poolId,
+            vrf,
+            poolMeta,
+            1_000_000L,
+            340L,
+            0.03,
+            Fixtures.bytes(29, 0x44),
+            List.of(owner),
+            List.of("relay.example"));
+    Cert.Anchor proposalAnchor =
+        new Cert.Anchor("https://prop.example/rationale", Fixtures.hash32(0x22));
+    Cert.Anchor voteAnchor = new Cert.Anchor("https://vote.example/why", Fixtures.hash32(0x24));
+    Governance.Voter voter =
+        new Governance.Voter(Governance.Role.DREP_KEY, Fixtures.hash28(0x44));
+    Governance.GovActionId actionId = new Governance.GovActionId(Fixtures.txId(0x31), 0);
+    Transaction govTx =
+        Fixtures.txGov(
+            0x31,
+            new Governance.TxGovernance(
+                List.of(
+                    new Governance.ProposalProcedure(
+                        1_000_000L,
+                        Fixtures.bytes(29, 0xE0),
+                        new Governance.GovAction.InfoAction(),
+                        Optional.of(proposalAnchor))),
+                Map.of(voter, Map.of(actionId, Governance.Vote.YES)),
+                Map.of(voter, Map.of(actionId, voteAnchor))));
+    IngestBlock handleBlock =
+        new IngestBlock(
+            Fixtures.point(100, 0xA1),
+            1,
+            List.of(
+                Fixtures.btx(
+                    Fixtures.txMint(
+                        0x20,
+                        List.of(),
+                        List.of(
+                            Fixtures.assetOut(
+                                holder, 2_000_000L, Fixtures.oneAsset(handleNft, 1))),
+                        Fixtures.oneAsset(handleNft, 1)))));
+    IngestBlock ledgerBlock =
+        new IngestBlock(
+            Fixtures.point(200, 0xB2),
+            2,
+            List.of(
+                Fixtures.btx(
+                    Fixtures.txCerts(
+                        0x30,
+                        List.of(
+                            poolRegistration,
+                            new Cert.RegDRep(drep, 500L),
+                            new Cert.DelegStaking(staker, new Cert.Delegatee.Stake(poolId))))),
+                Fixtures.btx(govTx)));
+    IngestBlock dexBlock = dexPoolBlock(300, 0xC3, 3, 0x40, "pool-a", 1_000_000L, 1000L);
+    IngestBlock dexTradeBlock = dexPoolBlock(400, 0xD4, 4, 0x41, "pool-a", 1_100_000L, 900L);
+    return new ProjectionFixture(
+        "cardano",
+        400,
+        dexPoolId,
+        poolId,
+        staker,
+        drep,
+        actionId,
+        voter,
+        List.of(handleBlock, ledgerBlock, dexBlock, dexTradeBlock));
+  }
+
+  private static ProjectionBundleStore.Bundle foldProjectionOracle(
+      String network, List<IngestBlock> blocks) throws Exception {
+    InMemoryIndex index = new InMemoryIndex();
+    ChainEventBus bus = new ChainEventBus();
+    BeanIndexMain.RuntimeProjections projections =
+        BeanIndexMain.assembleRuntimeProjections(
+            Map.of("--backend", "snapshot"), bus, index, network, ProjectionSeed.EMPTY);
+    IndexIngestor ingestor = new IndexIngestor(index, bus);
+    for (IngestBlock block : blocks) {
+      ingestor.ingest(new ChainEvent.RollForward(block));
+    }
+    return projections.snapshotBundle();
+  }
+
+  private static void assertProjectionQuerySurfacesMatch(
+      ProjectionBundleStore.Bundle expected,
+      ProjectionBundleStore.Bundle actual,
+      ProjectionFixture fixture) {
+    assertEquals(expected.tip(), actual.tip());
+
+    HandleIndex expectedHandles = handleIndex(expected);
+    HandleIndex actualHandles = handleIndex(actual);
+    assertEquals(expectedHandles.tip(), actualHandles.tip());
+    assertEquals(expectedHandles.handleCount(), actualHandles.handleCount());
+    assertHandleMovesEqual(
+        expectedHandles.historyOf(fixture.handle()), actualHandles.historyOf(fixture.handle()));
+    assertOptionalBytesEquals(
+        expectedHandles.resolveAt(fixture.handle(), fixture.querySlot()),
+        actualHandles.resolveAt(fixture.handle(), fixture.querySlot()));
+    assertOptionalBytesEquals(
+        expectedHandles.resolveCurrent(fixture.handle()),
+        actualHandles.resolveCurrent(fixture.handle()));
+
+    DexPoolTracker expectedPools = dexPools(expected);
+    DexPoolTracker actualPools = dexPools(actual);
+    assertEquals(expectedPools.tip(), actualPools.tip());
+    assertEquals(expectedPools.poolCount(), actualPools.poolCount());
+    assertOptionalPoolStateEquals(
+        expectedPools.latest(fixture.dexPoolId()), actualPools.latest(fixture.dexPoolId()));
+
+    DexTradeTracker expectedTrades = dexTrades(expected);
+    DexTradeTracker actualTrades = dexTrades(actual);
+    assertEquals(expectedTrades.tip(), actualTrades.tip());
+    assertEquals(expectedTrades.pairs(), actualTrades.pairs());
+    for (String pair : expectedTrades.pairs()) {
+      assertEquals(expectedTrades.volume(pair), actualTrades.volume(pair));
+      assertDexTradesEqual(expectedTrades.recentTrades(pair), actualTrades.recentTrades(pair));
+    }
+
+    LedgerProjection expectedLedger = ledger(expected);
+    LedgerProjection actualLedger = ledger(actual);
+    String poolHex = HEX.formatHex(fixture.poolId());
+    assertEquals(expectedLedger.tip(), actualLedger.tip());
+    assertEquals(expectedLedger.registeredPoolCount(), actualLedger.registeredPoolCount());
+    assertOptionalBytesEquals(
+        expectedLedger.poolVrf(fixture.poolId()), actualLedger.poolVrf(fixture.poolId()));
+    assertMetadataRefEquals(
+        expectedLedger.poolMetadata(fixture.poolId()), actualLedger.poolMetadata(fixture.poolId()));
+    assertPoolParamsEquals(
+        expectedLedger.poolParams().get(poolHex), actualLedger.poolParams().get(poolHex));
+    assertOptionalBytesEquals(
+        expectedLedger.delegationOf(fixture.staker()),
+        actualLedger.delegationOf(fixture.staker()));
+    assertEquals(
+        expectedLedger.isRegisteredDRep(fixture.drep()),
+        actualLedger.isRegisteredDRep(fixture.drep()));
+    assertEquals(expectedLedger.drepCount(), actualLedger.drepCount());
+    assertEquals(expectedLedger.tabledProposalCount(), actualLedger.tabledProposalCount());
+    assertProposalEquals(
+        expectedLedger.governance().proposal(fixture.actionId()),
+        actualLedger.governance().proposal(fixture.actionId()));
+    assertEquals(
+        expectedLedger.governance().votesFor(fixture.actionId()).get(fixture.voter()),
+        actualLedger.governance().votesFor(fixture.actionId()).get(fixture.voter()));
+    assertAnchorMapEquals(expectedLedger.proposalAnchors(), actualLedger.proposalAnchors());
+    assertAnchorMapEquals(expectedLedger.constitutionAnchors(), actualLedger.constitutionAnchors());
+    assertAnchorMapEquals(expectedLedger.voteAnchors(), actualLedger.voteAnchors());
+  }
+
+  private static HandleIndex handleIndex(ProjectionBundleStore.Bundle bundle) {
+    HandleIndex index = new HandleIndex();
+    index.restore(bundle.handles());
+    return index;
+  }
+
+  private static DexPoolTracker dexPools(ProjectionBundleStore.Bundle bundle) {
+    DexPoolTracker tracker = new DexPoolTracker();
+    tracker.restore(bundle.dexPools());
+    return tracker;
+  }
+
+  private static DexTradeTracker dexTrades(ProjectionBundleStore.Bundle bundle) {
+    DexTradeTracker tracker = new DexTradeTracker();
+    tracker.restore(bundle.dexTrades());
+    return tracker;
+  }
+
+  private static LedgerProjection ledger(ProjectionBundleStore.Bundle bundle) {
+    LedgerProjection projection = new LedgerProjection();
+    projection.restore(bundle.ledger());
+    return projection;
+  }
+
+  private static void assertOptionalBytesEquals(Optional<byte[]> expected, Optional<byte[]> actual) {
+    assertEquals(expected.isPresent(), actual.isPresent());
+    expected.ifPresent(bytes -> assertArrayEquals(bytes, actual.orElseThrow()));
+  }
+
+  private static void assertHandleMovesEqual(
+      List<HandleIndex.Move> expected, List<HandleIndex.Move> actual) {
+    assertEquals(expected.size(), actual.size());
+    for (int i = 0; i < expected.size(); i++) {
+      assertEquals(expected.get(i).slot(), actual.get(i).slot());
+      assertArrayEquals(expected.get(i).address(), actual.get(i).address());
+    }
+  }
+
+  private static void assertOptionalPoolStateEquals(
+      Optional<PoolState> expected, Optional<PoolState> actual) {
+    assertEquals(expected.isPresent(), actual.isPresent());
+    expected.ifPresent(pool -> assertPoolStateEquals(pool, actual.orElseThrow()));
+  }
+
+  private static void assertPoolStateEquals(PoolState expected, PoolState actual) {
+    assertEquals(expected.dex(), actual.dex());
+    assertEquals(expected.poolId(), actual.poolId());
+    assertOptionalAssetEquals(expected.assetA(), actual.assetA());
+    assertEquals(expected.reserveA(), actual.reserveA());
+    assertOptionalAssetEquals(expected.assetB(), actual.assetB());
+    assertEquals(expected.reserveB(), actual.reserveB());
+    assertEquals(expected.feeNumerator(), actual.feeNumerator());
+    assertEquals(expected.feeDenominator(), actual.feeDenominator());
+    assertEquals(expected.bidFeeNumerator(), actual.bidFeeNumerator());
+    assertEquals(expected.bidFeeDenominator(), actual.bidFeeDenominator());
+    assertEquals(expected.askFeeNumerator(), actual.askFeeNumerator());
+    assertEquals(expected.askFeeDenominator(), actual.askFeeDenominator());
+    assertEquals(expected.slot(), actual.slot());
+    assertEquals(expected.blockNo(), actual.blockNo());
+    assertEquals(expected.txId(), actual.txId());
+  }
+
+  private static void assertDexTradesEqual(List<DexTrade> expected, List<DexTrade> actual) {
+    assertEquals(expected.size(), actual.size());
+    for (int i = 0; i < expected.size(); i++) {
+      assertDexTradeEquals(expected.get(i), actual.get(i));
+    }
+  }
+
+  private static void assertDexTradeEquals(DexTrade expected, DexTrade actual) {
+    assertEquals(expected.dex(), actual.dex());
+    assertEquals(expected.poolId(), actual.poolId());
+    assertOptionalAssetEquals(expected.assetIn(), actual.assetIn());
+    assertEquals(expected.amountIn(), actual.amountIn());
+    assertOptionalAssetEquals(expected.assetOut(), actual.assetOut());
+    assertEquals(expected.amountOut(), actual.amountOut());
+    assertEquals(expected.slot(), actual.slot());
+    assertEquals(expected.blockNo(), actual.blockNo());
+    assertEquals(expected.txId(), actual.txId());
+    assertEquals(expected.orderDetail(), actual.orderDetail());
+  }
+
+  private static void assertOptionalAssetEquals(
+      Optional<AssetId> expected, Optional<AssetId> actual) {
+    assertEquals(expected.isPresent(), actual.isPresent());
+    expected.ifPresent(asset -> assertAssetEquals(asset, actual.orElseThrow()));
+  }
+
+  private static void assertAssetEquals(AssetId expected, AssetId actual) {
+    assertArrayEquals(expected.policyId(), actual.policyId());
+    assertArrayEquals(expected.assetName(), actual.assetName());
+  }
+
+  private static void assertMetadataRefEquals(
+      Optional<Cert.PoolRegister.MetadataRef> expected,
+      Optional<Cert.PoolRegister.MetadataRef> actual) {
+    assertEquals(expected.isPresent(), actual.isPresent());
+    expected.ifPresent(metadata -> assertMetadataRefEquals(metadata, actual.orElseThrow()));
+  }
+
+  private static void assertMetadataRefEquals(
+      Cert.PoolRegister.MetadataRef expected, Cert.PoolRegister.MetadataRef actual) {
+    assertEquals(expected.url(), actual.url());
+    assertArrayEquals(expected.hash(), actual.hash());
+  }
+
+  private static void assertPoolParamsEquals(
+      LedgerProjection.PoolParams expected, LedgerProjection.PoolParams actual) {
+    if (expected == null) {
+      assertNull(actual);
+      return;
+    }
+    assertEquals(expected.pledge(), actual.pledge());
+    assertEquals(expected.cost(), actual.cost());
+    assertEquals(expected.margin(), actual.margin());
+    assertArrayEquals(expected.rewardAccount(), actual.rewardAccount());
+    assertByteListsEqual(expected.owners(), actual.owners());
+    assertEquals(expected.relays(), actual.relays());
+    assertEquals(expected.retiredEpoch(), actual.retiredEpoch());
+  }
+
+  private static void assertByteListsEqual(List<byte[]> expected, List<byte[]> actual) {
+    assertEquals(expected.size(), actual.size());
+    for (int i = 0; i < expected.size(); i++) {
+      assertArrayEquals(expected.get(i), actual.get(i));
+    }
+  }
+
+  private static void assertProposalEquals(
+      Optional<Governance.ProposalProcedure> expected,
+      Optional<Governance.ProposalProcedure> actual) {
+    assertEquals(expected.isPresent(), actual.isPresent());
+    if (expected.isEmpty()) {
+      return;
+    }
+    Governance.ProposalProcedure left = expected.orElseThrow();
+    Governance.ProposalProcedure right = actual.orElseThrow();
+    assertEquals(left.deposit(), right.deposit());
+    assertArrayEquals(left.rewardAccount(), right.rewardAccount());
+    assertEquals(left.action().getClass(), right.action().getClass());
+    assertAnchorEquals(left.anchor(), right.anchor());
+  }
+
+  private static void assertAnchorMapEquals(
+      Map<String, Cert.Anchor> expected, Map<String, Cert.Anchor> actual) {
+    assertEquals(expected.keySet(), actual.keySet());
+    expected.forEach((key, anchor) -> assertAnchorEquals(anchor, actual.get(key)));
+  }
+
+  private static void assertAnchorEquals(
+      Optional<Cert.Anchor> expected, Optional<Cert.Anchor> actual) {
+    assertEquals(expected.isPresent(), actual.isPresent());
+    expected.ifPresent(anchor -> assertAnchorEquals(anchor, actual.orElseThrow()));
+  }
+
+  private static void assertAnchorEquals(Cert.Anchor expected, Cert.Anchor actual) {
+    assertEquals(expected.url(), actual.url());
+    assertArrayEquals(expected.hash(), actual.hash());
   }
 
   private static void assertTips(
