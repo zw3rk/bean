@@ -90,6 +90,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [glossary.md](glossary.md) — Glossary
 - [handoff/2026-07-02-cnt-dex.md](handoff/2026-07-02-cnt-dex.md) — CNT/DEX review-fix handoff
 - [handoff/2026-07-02-leios-adoption-operator-handoff.md](handoff/2026-07-02-leios-adoption-operator-handoff.md) — Handoff — leios block adoption: what a leios-node operator needs to do
+- [handoff/2026-07-02-mempool-drain-coordination-handoff.md](handoff/2026-07-02-mempool-drain-coordination-handoff.md) — Handoff — coordinating `fix/leios-mempool-drain` with the landed B3.4b EB-fold
 - [plan/adoption-latency.md](plan/adoption-latency.md) — Producer adoption latency — keep the forge tip fresh
 - [plan/bean-cnt-dex-analytics.md](plan/bean-cnt-dex-analytics.md) — bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mempool
 - [plan/bean-index-100k-scaling.md](plan/bean-index-100k-scaling.md) — bean-index — scaling to 100k req/s
