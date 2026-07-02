@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import java.util.List;
 import java.util.Optional;
 
 /**
@@ -28,6 +29,18 @@ public interface BlockSink {
 
   /** Apply a block rolled forward at {@code point} (the raw Conway block CBOR fetched by point). */
   void applyBlock(LedgerPoint point, byte[] rawBlock);
+
+  /**
+   * Apply a rolled-forward ranking block together with the transaction bodies of the Endorser
+   * Block(s) it anchors (Linear Leios), so an EB-carried spend is folded into the sink's state. The
+   * default ignores the EB txs (RB-only — backward-compatible) — the UTxO sinks ({@code
+   * SnapshotUtxoLsm}, {@code MultiForkUtxoSink}) override it. Without this the producer's UTxO is
+   * incomplete on a Leios net and forges double-spends (the {@code from-genesis-utxo-eb-gap}
+   * defect). See B3.4b in lode/plan/leios-block-adoption-milestone.md.
+   */
+  default void applyBlock(LedgerPoint point, byte[] rawBlock, List<byte[]> endorserBlockTxBodies) {
+    applyBlock(point, rawBlock);
+  }
 
   /** Undo blocks above {@code point} on a chain rollback (reorg). */
   void rollbackTo(LedgerPoint point);

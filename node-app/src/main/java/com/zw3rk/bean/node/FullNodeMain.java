@@ -1607,11 +1607,29 @@ public final class FullNodeMain {
         multiForkSinkRef.set(multiForkSink); // the periodic + shutdown checkpoint persist via it
       }
 
+      // B3.4b (lode/plan/leios-block-adoption-milestone.md): fold each adopted RB's fetched
+      // Endorser-Block tx bodies into the UTxO sink, so an EB-carried spend is applied — else the
+      // producer's live UTxO is incomplete on a Leios net and it forges double-spends (the
+      // from-genesis-utxo-eb-gap defect). The EB txs are captured by the leios producer's fetch sink
+      // (built below), resolved lazily via leiosProducerRef; inert (pure RB-only apply) off the Leios
+      // path. Independent decorator — composes with the mempool-prune sink (fix/leios-mempool-drain).
+      final java.util.concurrent.atomic.AtomicReference<LeiosProducerService> leiosProducerRef =
+          new java.util.concurrent.atomic.AtomicReference<>();
+      BlockSink foldedUtxoSink = utxoSink;
+      if (cfg.leiosWire() != NodeConfig.LeiosWire.NONE) {
+        foldedUtxoSink =
+            new EbFoldingBlockSink(
+                utxoSink,
+                slot ->
+                    java.util.Optional.ofNullable(leiosProducerRef.get())
+                        .flatMap(lp -> lp.ebTxsForSlot(slot)));
+      }
+
       // master: the composed governance/UTxO/ledger-state sink the follow loop feeds.
       BlockSink followSink =
           NodeBootstrap.composeFollowSink(
               snapshotUtxo,
-              utxoSink,
+              foldedUtxoSink,
               governanceTracker,
               pvEnactor,
               govEnactor,
@@ -1661,6 +1679,8 @@ public final class FullNodeMain {
           (cfg.leiosProduce() && producerMode)
               ? buildLeiosProducerService(ledgerStateTracker, poolKeysDirs, network, mempool)
               : null;
+      // B3.4b: publish the producer to the EB-fold decorator's lazy source (null ⇒ decorator inert).
+      leiosProducerRef.set(leiosProducer);
       if (leiosProducer != null) {
         System.out.println(
             "🌿 --leios-produce: live Leios EB/vote/cert production ENABLED — "
