@@ -17,8 +17,10 @@
 package com.zw3rk.bean.index.http.scan;
 
 import com.zw3rk.bean.index.http.Json;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * The single, honest registry of cardanoscan.io response fields the bean-index substrate does not
@@ -193,6 +195,18 @@ public final class ScanStubs {
   /** The reason a given stub key is null, or a generic note when the key is not pre-registered. */
   public static String reason(String key) {
     return REASONS.getOrDefault(key, "not derivable from the current bean-index substrate");
+  }
+
+  /**
+   * The live set of registered stub keys ({@code "<resource>.<field-path>"}) — the single source of
+   * truth for "which cardanoscan fields does bean deliberately null-stub". The golden-vectors test
+   * reads this so a stubbed field is never scored as a value mismatch, and so <em>un-stubbing</em>
+   * a field (removing its key here + serving it for real) automatically re-enables that field's
+   * golden check with no test edit. Unmodifiable and iteration-ordered (matches {@link
+   * #notesJson()}).
+   */
+  public static Set<String> registeredKeys() {
+    return Collections.unmodifiableSet(REASONS.keySet());
   }
 
   /**
