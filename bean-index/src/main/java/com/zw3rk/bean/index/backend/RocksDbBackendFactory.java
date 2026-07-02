@@ -18,6 +18,7 @@ package com.zw3rk.bean.index.backend;
 
 import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.RocksDbIndex;
+import com.zw3rk.bean.index.RocksDbProjectionRepair;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -55,7 +56,7 @@ public final class RocksDbBackendFactory implements BackendFactory {
     ProjectionSeed projections;
     try {
       long projectionStarted = System.nanoTime();
-      projections = loadProjectionBundle(dir, index.tip(), opts);
+      projections = loadProjectionBundle(dir, index, opts);
       System.out.printf(
           java.util.Locale.ROOT,
           "[bean-index] RocksDB projection load: %.1fms; state=%s%n",
@@ -106,7 +107,9 @@ public final class RocksDbBackendFactory implements BackendFactory {
   }
 
   private static ProjectionSeed loadProjectionBundle(
-      Path dir, Optional<IndexPoint> indexTip, Map<String, String> opts) throws IOException {
+      Path dir, RocksDbIndex index, Map<String, String> opts)
+      throws IOException {
+    Optional<IndexPoint> indexTip = index.tip();
     boolean allowMissing = opts.containsKey("--allow-missing-projections");
     Path projections = dir.resolve(PROJECTIONS_DIR);
     Path manifest = projections.resolve(PROJECTIONS_MANIFEST);
@@ -144,13 +147,6 @@ public final class RocksDbBackendFactory implements BackendFactory {
           "projection manifest " + manifest + " is for backend " + backend);
     }
     IndexPoint manifestTip = manifestTip(p, manifest);
-    if (indexTip.isPresent() && !indexTip.get().equals(manifestTip)) {
-      throw new IllegalStateException(
-          "RocksDB projection manifest tip "
-              + manifestTip
-              + " does not match index tip "
-              + indexTip.get());
-    }
     List<ProjectionSnapshot> snapshots = readProjectionSnapshots(p);
     if (indexTip.isEmpty() && !snapshots.isEmpty()) {
       throw new IllegalStateException(
@@ -181,6 +177,23 @@ public final class RocksDbBackendFactory implements BackendFactory {
       snapshot.validateFile(projections);
     }
     ProjectionBundleStore.Bundle bundle = ProjectionBundleStore.readBundle(projections, snapshots);
+    if (indexTip.isPresent() && !indexTip.get().equals(manifestTip)) {
+      if (manifestTip.compareTo(indexTip.get()) < 0 && opts.containsKey("--immutabledb")) {
+        return RocksDbProjectionRepair.repairStaleBundle(
+            opts,
+            dir,
+            index,
+            opts.getOrDefault("--network", p.getProperty("network", "")),
+            bundle,
+            manifestTip,
+            indexTip.get());
+      }
+      throw new IllegalStateException(
+          "RocksDB projection manifest tip "
+              + manifestTip
+              + " does not match index tip "
+              + indexTip.get());
+    }
     return new ProjectionSeed(true, snapshots, Optional.of(bundle));
   }
 

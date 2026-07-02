@@ -184,12 +184,17 @@ Tests and docs:
 
 Projection persistence (the reopen `projections=empty/degraded` gap):
 
-- [ ] **Deferred to a dedicated plan** — `RocksDbBackendFactory.open` returns
-      `ProjectionSeed.EMPTY` and there is no RocksDB projection write path, so DEX,
-      handle, and ledger projections do not survive a reopen. Scope, design
-      options, task breakdown, rollback/recovery semantics, tests, and gate
-      additions are in
-      [`configurable-backend-rocksdb-projection-persistence.md`](configurable-backend-rocksdb-projection-persistence.md).
+- [x] Re-implemented per dedicated plan: `RocksDbBackendFactory` validates
+      projection manifests and returns populated `ProjectionSeed`s; stale-manifest
+      repair is done via `RocksDbProjectionRepair` from `ImmutableDb`, and startup
+      fails closed if that replay source is missing or malformed.
+- [x] Added explicit recovery command-mode: `--rocksdb-repair-projections` to
+      re-run stale manifest replay to `index.tip()` against `--immutabledb`.
+- [x] Added RocksDB projection checkpointing controls:
+      `--rocksdb-projection-checkpoint-slots` and
+      `--rocksdb-projection-checkpoint-sec`, including shutdown checkpoints.
+- [ ] Add explicit projection-route readiness ("warmed") behavior before serving
+      tier-2 projection-backed APIs after replay.
 - [ ] Root-cause the `librocksdbjni` SIGSEGV (`FailIfCfHasTs`, ForkJoinPool
       workers) seen under concurrent access in the preview RocksDB run (Phase 0 of
       that plan; may outrank projection work for the readiness gate).

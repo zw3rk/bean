@@ -20,7 +20,9 @@ import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.storage.ImmutableDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalLong;
 
 /**
  * The fast offline backfill (ADR-0011, Tier&nbsp;0): scan a co-located bean node's settled block
@@ -166,6 +168,111 @@ public final class ImmutableDbBackfill {
       }
     }
     return applied;
+  }
+
+  /**
+   * Fold only the canonical tail {@code (resumeAfter, stopAt]} from the settled store.
+   *
+   * <p>This is used to repair projection bundles whose persisted tip lags the already-durable
+   * chain index. Both boundary points must be present in the retained ImmutableDB window so a
+   * repair cannot silently skip a pruned gap.
+   */
+  public static long runUntil(
+      ImmutableDb db,
+      java.util.function.Consumer<IngestBlock> sink,
+      BlockDecoder decoder,
+      IndexPoint resumeAfter,
+      IndexPoint stopAt) {
+    Objects.requireNonNull(db, "db");
+    Objects.requireNonNull(sink, "sink");
+    Objects.requireNonNull(decoder, "decoder");
+    Objects.requireNonNull(stopAt, "stopAt");
+    Optional<StoredBlock> tip = db.tip();
+    if (tip.isEmpty()) {
+      throw new IllegalStateException("cannot fold projection tail: ImmutableDB is empty");
+    }
+    long tipNo = tip.get().blockNo();
+    long firstNo = tipNo - db.size() + 1;
+    long stopNo = requireBlockNo(db, stopAt, "target");
+    if (stopNo < firstNo || stopNo > tipNo) {
+      throw new IllegalStateException(
+          "cannot fold projection tail to "
+              + stopAt
+              + ": target is outside retained ImmutableDB range "
+              + firstNo
+              + ".."
+              + tipNo);
+    }
+    long startNo = firstNo;
+    if (resumeAfter != null) {
+      long resumeNo = requireBlockNo(db, resumeAfter, "resume");
+      if (resumeNo < firstNo || resumeNo > tipNo) {
+        throw new IllegalStateException(
+            "cannot fold projection tail after "
+                + resumeAfter
+                + ": resume point is outside retained ImmutableDB range "
+                + firstNo
+                + ".."
+                + tipNo);
+      }
+      if (resumeNo >= stopNo) {
+        return 0;
+      }
+      startNo = resumeNo + 1;
+    }
+    long applied = 0;
+    boolean reachedStop = false;
+    for (long n = startNo; n <= stopNo; n++) {
+      Optional<StoredBlock> sb = db.atNumber(n);
+      if (sb.isEmpty()) {
+        throw new IllegalStateException("ImmutableDB is missing retained block number " + n);
+      }
+      Optional<IngestBlock> block = decoder.decode(sb.get());
+      if (block.isEmpty()) {
+        continue;
+      }
+      sink.accept(block.get());
+      applied++;
+      if (block.get().point().equals(stopAt)) {
+        reachedStop = true;
+      }
+    }
+    if (!reachedStop) {
+      throw new IllegalStateException(
+          "cannot fold projection tail to "
+              + stopAt
+              + ": decoder did not produce the target block");
+    }
+    return applied;
+  }
+
+  private static long requireBlockNo(ImmutableDb db, IndexPoint point, String label) {
+    OptionalLong blockNo = db.blockNo(point.hash());
+    if (blockNo.isEmpty()) {
+      throw new IllegalStateException(
+          "cannot fold projection tail: " + label + " point " + point + " is not in ImmutableDB");
+    }
+    StoredBlock block =
+        db.atNumber(blockNo.getAsLong())
+            .orElseThrow(
+                () ->
+                    new IllegalStateException(
+                        "cannot fold projection tail: "
+                            + label
+                            + " point "
+                            + point
+                            + " index entry has no block bytes"));
+    IndexPoint actual = new IndexPoint(block.slotNo(), block.hash());
+    if (!actual.equals(point)) {
+      throw new IllegalStateException(
+          "cannot fold projection tail: "
+              + label
+              + " point "
+              + point
+              + " does not match ImmutableDB block "
+              + actual);
+    }
+    return blockNo.getAsLong();
   }
 
   /**

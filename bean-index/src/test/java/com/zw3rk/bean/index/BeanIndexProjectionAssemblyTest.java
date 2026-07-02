@@ -35,9 +35,11 @@ import com.zw3rk.bean.index.dex.DexPoolTracker;
 import com.zw3rk.bean.index.dex.DexTradeTracker;
 import com.zw3rk.bean.index.ingest.ChainEvent;
 import com.zw3rk.bean.index.ingest.ChainEventBus;
+import com.zw3rk.bean.index.ingest.ImmutableDbBackfill;
 import com.zw3rk.bean.index.ingest.IndexIngestor;
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.GovState;
+import com.zw3rk.bean.storage.ImmutableDb;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -54,6 +56,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 final class BeanIndexProjectionAssemblyTest {
+
+  private static final ImmutableDbBackfill.BlockDecoder STUB_DECODER =
+      sb ->
+          Optional.of(
+              new IngestBlock(new IndexPoint(sb.slotNo(), sb.hash()), sb.blockNo(), List.of()));
 
   @Test
   void restoredProjectionBundleSubscribesToLiveFollowAndRollback() throws Exception {
@@ -93,6 +100,79 @@ final class BeanIndexProjectionAssemblyTest {
 
       new IndexIngestor(backend.liveIndex(), bus).ingest(new ChainEvent.RollForward(block));
       BeanIndexMain.persistRuntimeProjections(opts, backend.liveIndex(), "preview", projections);
+    }
+
+    try (IndexBackend reopened = new RocksDbBackendFactory().open(opts)) {
+      assertTrue(reopened.projections().complete());
+      assertEquals(Fixtures.point(100, 0xA1), reopened.projections().bundle().orElseThrow().tip());
+    }
+  }
+
+  @Test
+  void rocksDbProjectionRepairReplaysImmutableDbTailToBackendTip(@TempDir Path dir)
+      throws Exception {
+    Path rocks = dir.resolve("rocks");
+    Path immutable = dir.resolve("immutable");
+    IndexPoint base = Fixtures.point(100, 0xA1);
+    IndexPoint tip = Fixtures.point(200, 0xB2);
+    ProjectionBundleStore.Bundle stale = emptyBundleAt(base);
+
+    try (RocksDbIndex index = RocksDbIndex.open(rocks)) {
+      index.apply(new IngestBlock(base, 1, List.of()));
+      index.apply(new IngestBlock(tip, 2, List.of()));
+    }
+    RocksDbBackendFactory.writeProjectionBundle(rocks, "preview", immutable.toString(), base, stale);
+    try (ImmutableDb db = new ImmutableDb(immutable)) {
+      db.append(1, base.slot(), base.hash(), new byte[] {1}, new byte[] {2});
+      db.append(2, tip.slot(), tip.hash(), new byte[] {1}, new byte[] {2});
+    }
+
+    try (RocksDbIndex index = RocksDbIndex.open(rocks)) {
+      ProjectionSeed repaired =
+          RocksDbProjectionRepair.repairStaleBundle(
+              Map.of("--immutabledb", immutable.toString()),
+              rocks,
+              index,
+              "preview",
+              stale,
+              base,
+              tip,
+              STUB_DECODER);
+      assertTrue(repaired.complete());
+      assertEquals(tip, repaired.bundle().orElseThrow().tip());
+    }
+
+    try (IndexBackend reopened =
+        new RocksDbBackendFactory().open(Map.of("--rocksdb-dir", rocks.toString()))) {
+      assertTrue(reopened.projections().complete());
+      assertEquals(tip, reopened.projections().bundle().orElseThrow().tip());
+    }
+  }
+
+  @Test
+  void rocksDbProjectionCheckpointsDuringLiveRollForward(@TempDir Path dir) throws Exception {
+    Map<String, String> opts =
+        Map.of(
+            "--backend",
+            "rocksdb",
+            "--rocksdb-dir",
+            dir.toString(),
+            "--rocksdb-projection-checkpoint-slots",
+            "1",
+            "--rocksdb-projection-checkpoint-sec",
+            "0");
+    IngestBlock block = new IngestBlock(Fixtures.point(100, 0xA1), 1, List.of());
+
+    try (IndexBackend backend = new RocksDbBackendFactory().open(opts)) {
+      ChainEventBus bus = new ChainEventBus();
+      BeanIndexMain.RuntimeProjections projections =
+          BeanIndexMain.assembleRuntimeProjections(
+              opts, bus, backend.liveIndex(), "preview", ProjectionSeed.EMPTY);
+      try (AutoCloseable ignored =
+          BeanIndexMain.subscribeRuntimeProjectionCheckpoints(
+              opts, bus, backend.liveIndex(), "preview", projections)) {
+        new IndexIngestor(backend.liveIndex(), bus).ingest(new ChainEvent.RollForward(block));
+      }
     }
 
     try (IndexBackend reopened = new RocksDbBackendFactory().open(opts)) {

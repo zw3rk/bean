@@ -559,8 +559,12 @@ Evidence:
   failing because the live RocksDB projection manifest tip lagged the index tip. The service was
   restored with a runtime systemd override to `BEAN_BACKEND=lsm`; local health checks on
   `idx.kalxas.com` returned `200` for Kupo `/health`, Ogmios `/health`, and Rich `/dex/pools`.
-  Repair/rebuild the live preview RocksDB projection bundle before removing that runtime override
-  or rebooting the host.
+  Repair/rebuild the live preview RocksDB projection bundle before removing that runtime override,
+  or rebooting the host. Current policy in this slice is to keep LSM as the fallback/comparison
+  mode while validating RocksDB persistence; remove the override only after:
+  `--rocksdb-repair-projections --rocksdb-dir=<dir> --immutabledb=<dir>` succeeds,
+  projection bundle tip aligns with index tip, and restart evidence confirms no stale-route
+  regressions.
 
 ## Spark Handoffs
 

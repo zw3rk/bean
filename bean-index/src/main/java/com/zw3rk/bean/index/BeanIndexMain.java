@@ -78,6 +78,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -115,6 +116,11 @@ public final class BeanIndexMain {
 
     if ("lsm".equals(opts.get("--backend")) && opts.containsKey("--build")) {
       runLsmBuild(opts);
+      return;
+    }
+    if ("rocksdb".equals(opts.get("--backend"))
+        && opts.containsKey("--rocksdb-repair-projections")) {
+      runRocksDbProjectionRepair(opts);
       return;
     }
 
@@ -217,16 +223,28 @@ public final class BeanIndexMain {
           "[bean-index] API serving ready in %.1fms; startup total %.1fms%n",
           elapsedMillis(serverStarted),
           elapsedMillis(startupStarted));
+      AutoCloseable projectionCheckpointSubscription =
+          subscribeRuntimeProjectionCheckpoints(opts, archiveBus, index, network, projections);
       leios.startFollower();
 
       Thread follow = liveFollow(opts, ingestor, tipBlocks);
       ImmutableDb dbToClose = db;
       AutoCloseable tipBlockRollbackSubscriptionToClose = tipBlockRollbackSubscription;
+      AutoCloseable projectionCheckpointSubscriptionToClose = projectionCheckpointSubscription;
       Runtime.getRuntime()
           .addShutdownHook(
               new Thread(
                   () -> {
                     stopIngest(follow, ingestor);
+                    if (projectionCheckpointSubscriptionToClose != null) {
+                      try {
+                        projectionCheckpointSubscriptionToClose.close();
+                      } catch (Exception e) {
+                        System.err.println(
+                            "[bean-index] WARNING: failed to close projection checkpointing: "
+                                + e.getMessage());
+                      }
+                    }
                     if (tipBlockRollbackSubscriptionToClose != null) {
                       try {
                         tipBlockRollbackSubscriptionToClose.close();
@@ -1252,10 +1270,26 @@ public final class BeanIndexMain {
         shelley.epochLength());
   }
 
+  private static void runRocksDbProjectionRepair(Map<String, String> opts) throws Exception {
+    if (!opts.containsKey("--immutabledb")) {
+      throw new IllegalArgumentException(
+          "--rocksdb-repair-projections requires --immutabledb for projection replay");
+    }
+    long started = System.nanoTime();
+    try (IndexBackend backend = new RocksDbBackendFactory().open(opts)) {
+      System.out.println(
+          "[bean-index] RocksDB projection repair complete; tip="
+              + backend.liveIndex().tip()
+              + "; projections="
+              + (backend.projections().complete() ? "seeded" : "empty/degraded")
+              + "; elapsedMs="
+              + String.format(Locale.ROOT, "%.1f", elapsedMillis(started)));
+    }
+  }
+
   record LsmBuildArtifacts(IndexPoint tip, List<ProjectionSnapshot> projectionSnapshots) {}
 
-  private static List<DexTransactionContextTradeDecoder> contextTradeDecoders(
-      Map<String, String> opts) {
+  static List<DexTransactionContextTradeDecoder> contextTradeDecoders(Map<String, String> opts) {
     return opts.containsKey("--experimental-sundae-v3-context-trades")
         ? DexTransactionContextTradeDecoders.sundaeSwapV3()
         : DexTransactionContextTradeDecoders.none();
@@ -1361,6 +1395,89 @@ public final class BeanIndexMain {
             + accounting.currentEpoch()
             + "; tip="
             + checkpoint.tip());
+  }
+
+  static AutoCloseable subscribeRuntimeProjectionCheckpoints(
+      Map<String, String> opts,
+      ChainEventBus bus,
+      LiveIndex index,
+      String network,
+      RuntimeProjections projections) {
+    if (!"rocksdb".equals(opts.get("--backend")) || opts.get("--rocksdb-dir") == null) {
+      return () -> {};
+    }
+    long everySlots = longOption(opts, "--rocksdb-projection-checkpoint-slots", 1_000);
+    long everySeconds = longOption(opts, "--rocksdb-projection-checkpoint-sec", 60);
+    if (everySlots <= 0 && everySeconds <= 0) {
+      System.out.println("[bean-index] RocksDB projection checkpoints disabled");
+      return () -> {};
+    }
+    AtomicLong lastCheckpointSlot = new AtomicLong(index.tip().map(IndexPoint::slot).orElse(-1L));
+    AtomicLong lastCheckpointNanos = new AtomicLong(System.nanoTime());
+    Object checkpointLock = new Object();
+    AutoCloseable subscription =
+        bus.subscribe(
+            event -> {
+              switch (event) {
+                case ChainEvent.RollForward f -> {
+                  long slot = f.block().point().slot();
+                  long elapsedNanos = System.nanoTime() - lastCheckpointNanos.get();
+                  boolean slotDue =
+                      everySlots > 0 && slot - lastCheckpointSlot.get() >= everySlots;
+                  boolean timeDue =
+                      everySeconds > 0 && elapsedNanos >= everySeconds * 1_000_000_000L;
+                  if (slotDue || timeDue) {
+                    checkpointRuntimeProjections(
+                        opts, index, network, projections, lastCheckpointSlot, lastCheckpointNanos,
+                        checkpointLock);
+                  }
+                }
+                case ChainEvent.RollBackward ignored ->
+                    checkpointRuntimeProjections(
+                        opts, index, network, projections, lastCheckpointSlot, lastCheckpointNanos,
+                        checkpointLock);
+                case ChainEvent.RollBackwardToOrigin ignored ->
+                    checkpointRuntimeProjections(
+                        opts, index, network, projections, lastCheckpointSlot, lastCheckpointNanos,
+                        checkpointLock);
+              }
+            });
+    System.out.println(
+        "[bean-index] RocksDB projection checkpoints enabled; slots="
+            + everySlots
+            + "; seconds="
+            + everySeconds);
+    return () -> {
+      subscription.close();
+      checkpointRuntimeProjections(
+          opts,
+          index,
+          network,
+          projections,
+          lastCheckpointSlot,
+          lastCheckpointNanos,
+          checkpointLock);
+    };
+  }
+
+  private static void checkpointRuntimeProjections(
+      Map<String, String> opts,
+      LiveIndex index,
+      String network,
+      RuntimeProjections projections,
+      AtomicLong lastCheckpointSlot,
+      AtomicLong lastCheckpointNanos,
+      Object checkpointLock) {
+    synchronized (checkpointLock) {
+      try {
+        persistRuntimeProjections(opts, index, network, projections);
+        index.tip().ifPresent(tip -> lastCheckpointSlot.set(tip.slot()));
+        lastCheckpointNanos.set(System.nanoTime());
+      } catch (Exception e) {
+        System.err.println(
+            "[bean-index] WARNING: failed to checkpoint RocksDB projections: " + e.getMessage());
+      }
+    }
   }
 
   private static void stopIngest(Thread follow, IndexIngestor ingestor) {

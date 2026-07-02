@@ -17,6 +17,7 @@
 package com.zw3rk.bean.index.ingest;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.InMemoryIndex;
@@ -229,6 +230,44 @@ final class ImmutableDbBackfillTest {
 
       assertEquals(0, applied, "no settled tail follows the seeded tip");
       assertEquals(0, decoded.get(), "caught-up startup should not scan and decode the full DB");
+    }
+  }
+
+  @Test
+  void runUntilFoldsOnlyTheRequestedTail() {
+    try (ImmutableDb db = new ImmutableDb(dir.resolve("imm-until.dat"))) {
+      db.append(10, 100, Fixtures.hash32(0xA), new byte[] {1}, new byte[] {2});
+      db.append(11, 200, Fixtures.hash32(0xB), new byte[] {1}, new byte[] {2});
+      db.append(12, 300, Fixtures.hash32(0xC), new byte[] {1}, new byte[] {2});
+
+      List<IngestBlock> folded = new ArrayList<>();
+      long applied =
+          ImmutableDbBackfill.runUntil(
+              db,
+              folded::add,
+              STUB,
+              new IndexPoint(100, Fixtures.hash32(0xA)),
+              new IndexPoint(200, Fixtures.hash32(0xB)));
+
+      assertEquals(1, applied);
+      assertEquals(List.of(11L), folded.stream().map(IngestBlock::blockNo).toList());
+    }
+  }
+
+  @Test
+  void runUntilRequiresTheTargetPointInImmutableDb() {
+    try (ImmutableDb db = new ImmutableDb(dir.resolve("imm-until-missing.dat"))) {
+      db.append(10, 100, Fixtures.hash32(0xA), new byte[] {1}, new byte[] {2});
+
+      assertThrows(
+          IllegalStateException.class,
+          () ->
+              ImmutableDbBackfill.runUntil(
+                  db,
+                  block -> {},
+                  STUB,
+                  new IndexPoint(100, Fixtures.hash32(0xA)),
+                  new IndexPoint(200, Fixtures.hash32(0xB))));
     }
   }
 

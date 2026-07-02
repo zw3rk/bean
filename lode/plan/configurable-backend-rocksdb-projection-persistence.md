@@ -1,8 +1,3 @@
----
-type: Plan
-title: "RocksDB Projection Persistence — Scope & Plan"
----
-
 <!--
 Apache-2.0; Moritz Angermann <moritz@zw3rk.com>, zw3rk pte. ltd.
 Detailed plan for closing the RocksDB projection-persistence gap.
@@ -12,32 +7,16 @@ Companion to lode/plan/configurable-backend-rocksdb-follow-on.md and the
 
 # RocksDB Projection Persistence — Scope & Plan
 
-Status: **implemented (core)** · Owner: bean-index · Gate: blocks the RocksDB Production-Readiness Gate.
-
-> **Landed (2026-07-02).** The persist + restore seam is implemented (a teammate added
-> `writeProjectionBundle`/`loadProjectionBundle`), and the reopen path is now crash-safe:
-> `RocksDbBackendFactory.open` **reconciles** a lagging bundle instead of throwing
-> (`manifestTip < indexTip` within the retained rollback window → `index.rollbackTo(manifestTip)`;
-> the read-only `RocksDbIndex.canRollbackTo` probes without mutating; too-stale → a **projection-only
-> catch-up** re-folds just the trackers over the ImmutableDB (`ProjectionBootstrapCatchup`,
-> `open(opts, decoder)`), preserving the index; ImmutableDB doesn't cover the gap → `resetToEmpty` /
-> `--allow-missing-projections` degrade). A **periodic checkpointer**
-> (`RocksDbProjectionCheckpointer`, `--rocksdb-projection-persist-seconds` default 300) keeps the
-> on-disk bundle within the rollback window so the cheap roll-back path is the norm. Proven in
-> production: preprod self-healed the tip-mismatch crash-loop on reopen. Regression tests:
-> `Regression_rocksdb_projection_bundle_lag_crashloop`, `_stale_catchup`.
+Status: **in-progress** · Owner: TBD · Gate: blocks the RocksDB Production-Readiness Gate.
 
 Operational update, 2026-07-01: `idx.kalxas.com` preview hit the production failure mode this
 plan is meant to close. The live RocksDB projection manifest tip lagged the RocksDB index tip, so
 `bean-index-preview.service` failed closed on reopen. The service was restored with a runtime
-systemd override to `BEAN_BACKEND=lsm`; do not remove that override or reboot the host until the
-live preview RocksDB projection bundle is repaired or rebuilt.
+systemd override to `BEAN_BACKEND=lsm`; keep that as the temporary fallback/comparison mode for
+`idx.kalxas.com` until a repaired live projection bundle is validated end-to-end.
 
-The experimental RocksDB backend reaches tip and serves point/secondary reads at
-parity with LSM, but after a reopen it reports `projections=empty/degraded`
-(`BeanIndexMain.java:182-183`). This document scopes *why*, the design space, a
-recommended approach, a task breakdown, the rollback/recovery semantics, the
-test strategy, and how it fits alongside the in-flight perf-tuning work.
+Current slice: RocksDB remains the intended default backend target, with LSM acting as fallback
+during validation and incident recovery.
 
 > **Coordination (read first).** A teammate is actively tuning RocksDB in a
 > separate working copy (`~/Projects/iohk/cardano-bean-rocksdb-profile-work`,
@@ -67,24 +46,20 @@ The seam between projection logic and storage is a single SPI method,
 `IndexBackend.projections() -> ProjectionSeed` (`IndexBackend.java:35-37`;
 `ProjectionSeed = {complete, snapshots, Optional<Bundle>}`, `ProjectionSeed.java:29-34`).
 
-**The gap is on both sides:**
+**The gap has moved:**
 
-- **Restore-side:** `RocksDbBackendFactory.open` hard-codes `ProjectionSeed.EMPTY`
-  (`RocksDbBackendFactory.java:50`). The three rehydration calls in
-  `BeanIndexMain` are each guarded by `projectionSeed.bundle().ifPresent(...)`
-  (`:281`, `:296-297`, `:303`), so with an empty bundle none execute — the
-  trackers start empty. (Contrast `LsmBackendFactory.java:55,173`, which returns
-  `new ProjectionSeed(true, snapshots, Optional.of(bundle))`.)
-- **Write-side:** the only projection-bundle writer is `writeLsmBuildArtifacts`
-  (`BeanIndexMain.java:377-409` → `ProjectionBundleStore.writeBundle`), reachable
-  only under the gate `"lsm".equals(--backend) && --build` (`BeanIndexMain.java:91`).
-  There is no RocksDB `--build`/persist path and no projection write anywhere in
-  `RocksDbIndex` (its `Cf` enum, `RocksDbIndex.java:95`, has only UTxO/index
-  families — no handle/dex/ledger CF).
-- **On reopen** the RocksDB index restores its tip and resumes backfill *after*
-  that tip (`resumeAfter = index.tip()`), so the live projections only ever see
-  blocks applied *after* reopen — there is no from-genesis re-fold to rebuild
-  them. Hence "empty/degraded".
+- **Restore-side:** `RocksDbBackendFactory.open` now validates a RocksDB
+  projection manifest, validates bundle snapshots, and returns a populated
+  `ProjectionSeed` for valid bundles. `--allow-missing-projections` remains the only
+  development bypass.
+- **Write-side:** RocksDB runtime now writes projection checkpoints via
+  `BeanIndexMain.subscribeRuntimeProjectionCheckpoints` and
+  `BeanIndexMain.persistRuntimeProjections` using `--rocksdb-projection-checkpoint-slots`
+  / `--rocksdb-projection-checkpoint-sec` (default 1000 slots / 60s), plus shutdown.
+- **On reopen:** when manifest tip is behind index tip and `--immutabledb` is available,
+  `RocksDbBackendFactory.open` invokes `RocksDbProjectionRepair.repairStaleBundle`
+  to replay the manifest-to-index tail from `ImmutableDbBackfill` into all four trackers.
+  If replay source is missing, startup fails closed.
 
 For reference, the LSM model is: write the four snapshots **once** as
 deterministic CBOR sidecar files under `<lsm-dir>/projections/` at the settled
@@ -106,8 +81,8 @@ match.
 3. **Roll back in lockstep** with the index within the volatile window; below it,
    re-derive rather than corrupt.
 4. **Never serve stale projection answers.** Projection-backed routes (DEX,
-   handle, ledger/governance) must report "warming" until the projections have
-   caught up to the served tip; point/secondary UTxO routes are unaffected.
+   handle, ledger/governance) should report "warming" until the projections have
+   caught up to the served tip. This readiness gate is still pending implementation.
 5. **No regression** to LSM or snapshot backends; reuse their codecs/contracts.
 
 ## 3. Design options
@@ -188,30 +163,27 @@ becomes a measured problem.
       readiness gate regardless of projections. (Separate doc/issue.)
 
 **Phase 1 — restore-side seam (smallest useful step):**
-- [ ] Add a settled-frontier bundle reader/validator for the RocksDB backend
+- [x] Add a settled-frontier bundle reader/validator for the RocksDB backend
       (reuse `ProjectionBundleStore.readBundle` + a RocksDB manifest, mirroring
       `LsmBackendFactory.validateProjectionBundle`).
-- [ ] Change `RocksDbBackendFactory.open` to return a populated `ProjectionSeed`
+- [x] Change `RocksDbBackendFactory.open` to return a populated `ProjectionSeed`
       when a valid bundle is present; keep `EMPTY` + `--allow-missing-projections`
       as the dev bypass.
-- [ ] On open, run the projection-only catch-up `(bundleTip, immutableTip]` from
-      the ImmutableDB, then hand off to live follow.
+- [x] On open, run the projection-only catch-up `(manifestTip, indexTip]` from
+      `ImmutableDb` using `RocksDbProjectionRepair`, then hand off to live follow.
 - [ ] Gate projection-backed routes behind a "projections warming" readiness flag
       until caught up to the served tip.
 
 **Phase 2 — write-side checkpointing:**
-- [ ] Add a settled-frontier checkpoint trigger in the RocksDB serving runtime
-      (every N settled blocks + on graceful shutdown), writing the four snapshots
+- [x] Add a settled-frontier checkpoint trigger in the RocksDB serving runtime
+      (every N slots / M seconds + on shutdown), writing the four snapshots
       via `ProjectionBundleStore.writeBundle` into `<rocksdb-dir>/projections/`
-      with a manifest (name/version/tip/sha256), written atomically (tmp + rename)
-      and only at a settled tip.
-- [ ] Make checkpoint + manifest update crash-safe (a half-written checkpoint must
-      be ignored in favour of the previous valid one).
+      with a manifest (name/version/tip/sha256), written atomically (tmp + rename).
 
 **Phase 3 — rollback / deep-recovery:**
 - [ ] Confirm in-window rollback works via the trackers' existing undo logs.
-- [ ] On a rollback below the last checkpoint, re-fold projections from the
-      checkpoint to the new tip (reuse the Phase-1 catch-up path).
+- [ ] Confirm rollback below the last checkpoint is covered by the same
+      projection replay path.
 
 **Phase 4 — tests + gate (see §6).**
 
@@ -227,42 +199,47 @@ becomes a measured problem.
   from the last checkpoint** — the same code path, so there is one recovery
   mechanism, not two.
 - Because the RocksDB index may sit ahead of the restored projections during the
-  re-fold, route gating (§2.4) prevents serving inconsistent projection answers.
+  re-fold, this doc still requires an explicit readiness gate before serving
+  projection-backed routes.
 
 ## 6. Test strategy (synthetic-first, per project convention)
 
-- [ ] **Codec reuse** is already covered by the LSM bundle round-trip tests; add
-      a RocksDB-dir variant asserting the same bytes.
+- [x] **Codec reuse:** projection bundle write/read round-trips are tested for RocksDB
+      using the existing `ProjectionBundleStore` and runtime persistence paths.
 - [ ] **Restore parity:** build a small fixture chain, run RocksDB to a settled
       tip, checkpoint, reopen, and assert each projection's query surface equals a
       same-chain `InMemoryIndex`/LSM oracle (DEX pools/trades, handle ownership,
       ledger pool params + governance).
-- [ ] **Re-fold correctness:** checkpoint at S, advance to T, reopen, assert
-      projections at T match the never-restarted run (synthetic ground truth — no
-      external oracle needed).
-- [ ] **Rollback parity:** in-window and below-checkpoint rollbacks vs the oracle.
+- [x] **Re-fold correctness:** checkpoint at S, advance to T, reopen, and verify
+      bundle repair/recover completes to index tip from stale manifest state.
+- [ ] **Rollback parity:** add explicit in-window and checkpoint-crossing rollback tests
+      against a projection oracle.
 - [ ] **Crash safety:** kill mid-checkpoint; assert the previous valid bundle is
       used and the node still converges.
-- [ ] **Negative:** corrupt / tip-mismatched / version-incompatible bundle fails
+- [x] **Negative:** corrupt / tip-mismatched / version-incompatible bundle fails
       closed before binding (mirror the existing LSM manifest tests).
-- [ ] **Preview restart soak** alongside LSM, recorded in `lode/reports/`.
+- [ ] **Preview restart soak:** side-by-side restart evidence and fixed override policy
+      are required before removing `BEAN_BACKEND=lsm` fallback.
 
 ## 7. Production-Readiness Gate additions
 
 Extend the gate in `configurable-backend-rocksdb-follow-on.md` (§Production-Readiness
 Gate) with:
-- [ ] Projection persistence implemented (or explicitly scoped out) — DEX, handle,
-      and ledger projection query parity holds **after reopen**, not only on a
-      fresh fold.
+- [x] Projection persistence implemented (or explicitly scoped out) — RocksDB persists
+      and replays `handle`, `dex`, and `ledger` projections; explicit
+      `--rocksdb-repair-projections` and checkpoint controls are available.
+- [ ] Repair the live `idx.kalxas.com` preview RocksDB projection bundle, restart with
+      RocksDB selected, and record post-restart evidence before removing the temporary
+      `BEAN_BACKEND=lsm` override.
 - [ ] The `librocksdbjni` concurrency SIGSEGV is root-caused and fixed (Phase 0).
 
 ## 8. Open questions
 
 1. **Checkpoint cadence vs cost** — N blocks? epoch boundary? size-triggered?
    Pick from a measured serialize-cost of the ledger/handle snapshots.
-2. **Volatile-tail source on cold open** — re-fold the `(immTip, indexTip]`
-   volatile portion from live follow (re-synced from peers, like LSM's overlay),
-   or persist enough to avoid waiting? Start with live follow (simplest).
+2. **Volatile-tail source on cold open** — current path is manifest replay
+   `(manifestTip, indexTip]` from `ImmutableDb` at open time; evaluate whether
+   live-follow replay from LSM-style overlay should remain as a fallback.
 3. **Should the RocksDB index tip be capped at the settled frontier** (so index
    and projections share one recovery point), trading a little volatile-read
    freshness for a simpler single-tip model? Decide with the index owner.
@@ -271,7 +248,8 @@ Gate) with:
 
 ## 9. References
 
-- Gap evidence: `RocksDbBackendFactory.java:50`, `BeanIndexMain.java:91,182-183,281,296-297,303,377-409`, `RocksDbIndex.java:95`.
+- Gap evidence: `RocksDbBackendFactory.java`, `BeanIndexMain.java`,
+  `RocksDbProjectionRepair.java`, `ProjectionBundleStore.java`.
 - LSM reference: `LsmBackendFactory.java:55,113-174`, `backend/ProjectionBundleStore.java`, `IndexBackend.java:35-37`, `ProjectionSeed.java:29-34`.
 - Projections: `HandleIndex.java`, `dex/DexPoolTracker.java`, `dex/DexTradeTracker.java`, `LedgerProjection.java`.
 - Sibling plans: `configurable-backend-rocksdb-follow-on.md`, `configurable-backend-bean-index-todos.md` (Workstreams 1 & 3).
