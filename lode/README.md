@@ -73,6 +73,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [decisions/0018-genesis-sync-full-historical-validation.md](decisions/0018-genesis-sync-full-historical-validation.md) — ADR-0018: Sync from genesis — full historical validation
 - [decisions/0019-adopt-okf-for-lode.md](decisions/0019-adopt-okf-for-lode.md) — ADR-0019 — Adopt the Open Knowledge Format (OKF) for `lode/`
 - [decisions/0020-history-truncation.md](decisions/0020-history-truncation.md) — ADR-0020: Configurable history truncation (chunked block store + pruning)
+- [decisions/0020-leios-architecture.md](decisions/0020-leios-architecture.md) — ADR-0020: Ouroboros Leios (Linear, CIP-0164) architecture
 - [decisions/0021-indexer-memory-rca.md](decisions/0021-indexer-memory-rca.md) — ADR-0021 — Indexer memory: RCA and the path to a lean index
 - [decisions/0022-layered-utxo-storage-engine.md](decisions/0022-layered-utxo-storage-engine.md) — ADR-0022 — Layered UTxO/ledger storage engine (a minimal LSM over MemorySegment)
 - [decisions/0023-l2-versioned-ledger-handles.md](decisions/0023-l2-versioned-ledger-handles.md) — ADR-0023 — L2: versioned ledger handles (CoW over shared runs)
@@ -86,7 +87,6 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [decisions/0031-koios-parity-ledger-reward-state.md](decisions/0031-koios-parity-ledger-reward-state.md) — ADR-0031: Serving the Koios ledger / reward / epoch-boundary endpoints
 - [decisions/0032-koios-shape-compat-facade.md](decisions/0032-koios-shape-compat-facade.md) — ADR-0032: Koios-shape compatibility facade — decision
 - [decisions/0033-cardanoscan-compat-surface.md](decisions/0033-cardanoscan-compat-surface.md) — ADR-0033: cardanoscan-compat surface + ledger accounting in the indexer — decision
-- [decisions/0020-leios-architecture.md](decisions/0020-leios-architecture.md) — ADR-0020: Ouroboros Leios (Linear, CIP-0164) architecture
 - [glossary.md](glossary.md) — Glossary
 - [handoff/2026-07-02-cnt-dex.md](handoff/2026-07-02-cnt-dex.md) — CNT/DEX review-fix handoff
 - [plan/adoption-latency.md](plan/adoption-latency.md) — Producer adoption latency — keep the forge tip fresh
@@ -94,6 +94,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/bean-index-100k-scaling.md](plan/bean-index-100k-scaling.md) — bean-index — scaling to 100k req/s
 - [plan/bean-index-datalog-interface-prd.md](plan/bean-index-datalog-interface-prd.md) — bean-index Datalog interface - guarded rule queries for power users
 - [plan/bean-index-from-genesis.md](plan/bean-index-from-genesis.md) — bean-index — full-era indexing
+- [plan/bean-index-leios.md](plan/bean-index-leios.md) — bean-index — Leios/Dijkstra support
 - [plan/bean-index-r-interface-prd.md](plan/bean-index-r-interface-prd.md) — bean-index R interface - tidy analytics client for indexer and sentry data
 - [plan/bean-index-roadmap.md](plan/bean-index-roadmap.md) — bean-index — remaining-work roadmap
 - [plan/bean-sentry-componentize.md](plan/bean-sentry-componentize.md) — bean-sentry — componentize onto master
@@ -131,6 +132,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/kalxas-tokenized-access-passes-prd.md](plan/kalxas-tokenized-access-passes-prd.md) — Kalxas tokenized access passes - Cardano-native credentials for bounded intelligence access
 - [plan/koios-parity-out-of-substrate-increments.md](plan/koios-parity-out-of-substrate-increments.md) — Koios parity — the 6 out-of-substrate endpoint increments
 - [plan/koios-parity-roadmap.md](plan/koios-parity-roadmap.md) — Koios parity roadmap — bring Kalxas to full Koios API coverage
+- [plan/ledger-dijkstra-plan.md](plan/ledger-dijkstra-plan.md) — ledger-dijkstra — Dijkstra phase-1 validator
 - [plan/leios-implementation.md](plan/leios-implementation.md) — Ouroboros Leios (Linear, CIP-0164) — implementation plan
 - [plan/leios-participation.md](plan/leios-participation.md) — Leios testnet participation — what's left to *actively* take part
 - [plan/light-relay-build-handoff.md](plan/light-relay-build-handoff.md) — Light bean-relay — build + deploy handoff (#58)
@@ -138,6 +140,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/live-performance-framework.md](plan/live-performance-framework.md) — Live performance & diffusion measurement framework (JFR-native)
 - [plan/mithril-in-node-verification.md](plan/mithril-in-node-verification.md) — Plan — in-node Mithril snapshot verification (ADR-0013 track 1)
 - [plan/module-boundaries-refactor.md](plan/module-boundaries-refactor.md) — Module-boundaries refactor — restore native confinement + consensus separation
+- [plan/multi-bean-devnet-recipe.md](plan/multi-bean-devnet-recipe.md) — Multi-bean Dijkstra devnet (M9 T1.4)
 - [plan/multi-fork-leios-handoff.md](plan/multi-fork-leios-handoff.md) — Handoff: multi-fork ledger (C1–C2) + Leios speculative handles (D0–D5)
 - [plan/multi-network-relay.md](plan/multi-network-relay.md) — Multi-network light relay — scope, design, plan (#58)
 - [plan/n2c-staking-queries.md](plan/n2c-staking-queries.md) — Expose the staking / pool / delegation / reward ledger state over N2C LSQ
@@ -342,6 +345,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/ledger/vanrossem-soak-result.md](research/ledger/vanrossem-soak-result.md) — van Rossem cross-fork soak — RESULT (2026-06-12): PASSED
 - [research/leios/bls-vote.md](research/leios/bls-vote.md) — Leios BLS vote + certificate scheme — the real upstream reference
 - [research/leios/cip-0164.md](research/leios/cip-0164.md) — Ouroboros Linear Leios (CIP-0164) — spec digest
+- [research/leios/from-genesis-utxo-eb-gap.md](research/leios/from-genesis-utxo-eb-gap.md) — From-genesis UTxO gap: Leios Endorser-Block spends are never applied (#129)
 - [research/leios/testnet-wire.md](research/leios/testnet-wire.md) — Leios testnet wire — the live prototype (vs the CIP / bean)
 - [research/mithril/native-mithril-support.md](research/mithril/native-mithril-support.md) — Native Mithril support for cardano-bean — research
 - [research/mithril/stm-verification.md](research/mithril/stm-verification.md) — Mithril STM certificate verification — spec for Tier 2
@@ -350,6 +354,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/ouroboros-network/block-diffusion-and-pull-trigger.md](research/ouroboros-network/block-diffusion-and-pull-trigger.md) — Block diffusion: how a forged block reaches the network, and what *exactly* triggers a pull
 - [research/ouroboros-network/handshake.md](research/ouroboros-network/handshake.md) — Handshake (N2N, mini-protocol 0)
 - [research/ouroboros-network/localtxsubmission-reject-reason.md](research/ouroboros-network/localtxsubmission-reject-reason.md) — LocalTxSubmission: reject-reason encoding + a UTxO-view mismatch (#42)
+- [research/ouroboros-network/mini-protocol-coverage.md](research/ouroboros-network/mini-protocol-coverage.md) — Ouroboros mini-protocol coverage — 2026-06-27 snapshot
 - [research/ouroboros-network/mini-protocols.md](research/ouroboros-network/mini-protocols.md) — Mini-protocols (N2N)
 - [research/ouroboros-network/mux-wire-format.md](research/ouroboros-network/mux-wire-format.md) — Mux wire format (SDU framing)
 - [research/ouroboros-network/network-resilience-and-hardening.md](research/ouroboros-network/network-resilience-and-hardening.md) — Network resilience, adversarial tests & the P2P gap

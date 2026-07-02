@@ -11,6 +11,7 @@ title: "research/ouroboros-network/ index"
 - [Block diffusion: how a forged block reaches the network, and what *exactly* triggers a pull](block-diffusion-and-pull-trigger.md)
 - [Handshake (N2N, mini-protocol 0)](handshake.md)
 - [LocalTxSubmission: reject-reason encoding + a UTxO-view mismatch (#42)](localtxsubmission-reject-reason.md)
+- [Ouroboros mini-protocol coverage — 2026-06-27 snapshot](mini-protocol-coverage.md)
 - [Mini-protocols (N2N)](mini-protocols.md)
 - [Mux wire format (SDU framing)](mux-wire-format.md)
 - [Network resilience, adversarial tests & the P2P gap](network-resilience-and-hardening.md)
