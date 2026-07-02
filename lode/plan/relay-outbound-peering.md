@@ -104,3 +104,39 @@ New component (`node-app/.../relay/RelayBootstrapDialer.java`), wired by `RelayS
 - Keep the dialed set bounded (256 MB box).
 - Do NOT assume gossip works — the producer's 0-pulls is the cautionary precedent; the difference is
   the relay's reachable advertised address, which must be validated live.
+
+## Implementation status (2026-07-02)
+
+**DONE:** `RelayBootstrapDialer` (`node-app/.../relay/RelayBootstrapDialer.java`) — the core: dials
+each bootstrap peer, handshakes InitiatorAndResponder + PeerSharing=1, serves the responder bundle
+(`N2nResponders.start`, serve-only, never writes the window) + the `PeerSharingServer` responder
+(advertises the reachable address), holds with `KeepAliveClient` probes, reconnects with backoff.
+Includes `parse("host:port|…")` and a `Peer(host,port)` record.
+
+**REMAINING WIRING (precise):**
+1. `RelayService.Config` — add `String bootstrap` as the last canonical field; update the 2 convenience
+   constructors (`Config(...)` dial-mode + the delegating one) to pass `null`.
+2. `RelayService` — store the advertise `peerSource` as a field (it is built inline today at ~L196 for
+   `servePeerSharing`); in `start()` (after `swarm.start()` / `relay.start()`), if
+   `config.bootstrap()` is non-blank, `new RelayBootstrapDialer(RelayBootstrapDialer.parse(config.bootstrap()),
+   config.networkMagic(), window, peerSource, running::get).start()`. Guard: only when a peerSource
+   (advertise) exists — advertising the reachable address is the whole point.
+3. `RelayMain` — add `case "--bootstrap" -> bootstrap = args[++i];` in the `--net` spec parse (key
+   `bootstrap=host:port|…`), and pass it to the `new RelayService.Config(...)` at L276.
+4. `MultiNetworkRelay` — thread the per-network `bootstrap` from the `--net` spec into each network's
+   `Config` (mirror how `advertise`/`swarm` flow).
+5. Test call sites (~9 in `RelayServiceTest`, `MultiNetworkRelay*Test`, `NonArchivalBackfillSwarmIT`)
+   — add a trailing `null` bootstrap arg (or use the convenience constructor that defaults it).
+6. `cloud/relay-fly/entrypoint.sh` — read `PREVIEW_BOOTSTRAP` / `PREPROD_BOOTSTRAP` env and append
+   `,bootstrap=$val` to the `--net` arg. `cloud/relay-fly/fly.toml` — set them to the IOG public
+   relays: preprod `preprod-node.play.dev.cardano.org:3001`, preview `preview-node.play.dev.cardano.org:3001`
+   (owner-approved: "the public ones … official ones + PeerSharing"; extend when an official list exists).
+
+**TDD (write first):** `RelayBootstrapDialerTest` — a fake N2N peer accepts the dialer's handshake
+(assert `initiatorOnly=false`, `peerSharing=1`), the dialer serves the window (the fake peer can
+ChainSync it), the PeerSharing responder returns the advertised address, and the dialer reconnects
+after the fake peer drops. Model on `RelaySwarmTest` / `NonArchivalBackfillSwarmIT` harness.
+
+**Deploy + verify:** `make relay-fly-deploy`; then the crux — `fly logs` external (non-`fdaa`,
+non-`172.16`) peer count on `:3002` climbs > 0, and the Δ>5 watcher stops firing. If external peers
+stay ~0 after a soak, gossip is insufficient → escalate.
