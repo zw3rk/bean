@@ -63,6 +63,7 @@ import com.zw3rk.bean.index.node.TxSubmitter;
 import com.zw3rk.bean.index.utxorpc.UtxoRpcServer;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.Pots;
+import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.io.IOException;
@@ -783,6 +784,11 @@ public final class BeanIndexMain {
     boolean seededFromGenesisOrSnapshot = false;
     IndexPoint accountingSeedResumeAfter = null;
     boolean restoredFromCheckpoint = false;
+    // Task #57: the deployed protocol parameters, decoded from the bootstrap snapshot's Conway
+    // PParams array, to serve /api/v1/network/protocolParams (else that surface stays
+    // null-stubbed).
+    // Only the snapshot seed path carries them; the from-genesis / checkpoint paths leave it null.
+    ProtocolParams accountingProtocolParams = null;
     // Task #52: the checkpoint tip a LAGGING restore resumes the catch-up from (null unless we
     // restored a checkpoint that sits strictly behind the index tip). When non-null the projection
     // is positioned at this tip and the bootstrap catch-up folds (checkpointTip, indexTip], then
@@ -795,6 +801,16 @@ public final class BeanIndexMain {
         optimalPoolCount = LedgerAccountingSeed.optimalPoolCount(state);
         seededFromGenesisOrSnapshot = true;
         accountingSeedResumeAfter = index.tip().orElse(null); // the snapshot point
+        // Task #57: decode the deployed protocol parameters for /network/protocolParams. Isolated
+        // best-effort — a pparams decode hiccup only stubs that one surface, never the whole seed.
+        try {
+          accountingProtocolParams = SnapshotLoader.loadProtocolParams(state);
+        } catch (RuntimeException ppe) {
+          System.err.println(
+              "[bean-index] snapshot protocol-params decode skipped (network/protocolParams"
+                  + " stubbed): "
+                  + ppe);
+        }
         System.out.println(
             "[bean-index] seeded ledger-accounting state at epoch " + ls.currentEpoch());
       } catch (IOException | RuntimeException e) {
@@ -970,6 +986,11 @@ public final class BeanIndexMain {
       } catch (IOException | RuntimeException e) {
         System.err.println("[bean-index] epoch time unavailable (epoch start/end stubbed): " + e);
       }
+    }
+    // Task #57: install the snapshot-decoded protocol parameters so /api/v1/network/protocolParams
+    // serves the real deployed values (else that surface stays null-stubbed + documented).
+    if (accountingProtocolParams != null) {
+      accounting.withProtocolParams(accountingProtocolParams);
     }
     AtomicBoolean healthy = new AtomicBoolean(true);
     bus.subscribe(

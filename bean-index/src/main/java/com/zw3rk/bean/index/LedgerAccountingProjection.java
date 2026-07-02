@@ -22,6 +22,7 @@ import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import com.zw3rk.bean.ledger.conway.Pots;
+import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardsCalculator;
 import com.zw3rk.bean.ledger.conway.StakeDelegationCerts;
 import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.TxStakeCerts;
@@ -73,6 +74,8 @@ public final class LedgerAccountingProjection {
       history; // nullable — per-epoch retention for the historical pages
   private EpochTime epochTime; // nullable — genesis-derived epoch wall-clock (task #21)
   private DecentralisationSchedule decentralisation; // nullable — per-epoch d feed (task #20/#42)
+  private ProtocolParams
+      protocolParams; // nullable — snapshot-decoded pparams for /network (task #57)
   private IndexPoint tip;
 
   // ---- contiguity + degraded (BUG-1 guard) ---------------------------------------------------
@@ -210,6 +213,26 @@ public final class LedgerAccountingProjection {
   /** The genesis-derived epoch wall-clock, if one is installed (task&nbsp;#21). */
   public Optional<EpochTime> epochTime() {
     return Optional.ofNullable(epochTime);
+  }
+
+  /**
+   * Install the deployed {@link ProtocolParams} (task&nbsp;#57) so the {@code
+   * /api/v1/network/protocolParams} reshaper serves the real minFee / deposits / sizes / gov-action
+   * deposit under cardanoscan's field names instead of an all-null hole. Sourced from the bootstrap
+   * snapshot's Conway PParams array ({@code SnapshotLoader.loadProtocolParams}) at wiring time;
+   * absent ⇒ that surface stays stubbed (documented in {@code ScanStubs}). The value is as-of the
+   * bootstrap snapshot — protocol parameters change only on governance enactment (rare), which this
+   * projection does not re-decode, so a post-bootstrap ParameterChange is not reflected until the
+   * next re-seed. Set once at wiring time; returns {@code this} (mirrors {@link #withEpochTime}).
+   */
+  public LedgerAccountingProjection withProtocolParams(ProtocolParams protocolParams) {
+    this.protocolParams = Objects.requireNonNull(protocolParams, "protocolParams");
+    return this;
+  }
+
+  /** The deployed protocol parameters, if installed (task&nbsp;#57). */
+  public Optional<ProtocolParams> protocolParams() {
+    return Optional.ofNullable(protocolParams);
   }
 
   /**

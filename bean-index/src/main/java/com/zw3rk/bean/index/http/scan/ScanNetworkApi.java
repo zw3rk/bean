@@ -74,12 +74,21 @@ public final class ScanNetworkApi {
   }
 
   /**
-   * {@code /api/v1/network/protocolParams}: the current protocol parameters (stubbed until wired).
+   * {@code /api/v1/network/protocolParams}: the deployed protocol parameters (task&nbsp;#57),
+   * mapped from the ledger {@link ProtocolParams} onto cardanoscan's field names — note the
+   * renames: {@code minFeeA}=txFeePerByte, {@code minFeeB}=txFeeFixed, {@code
+   * utxoCostPerByte}=coinsPerUTxOByte, {@code collateralPercent}=collateralPercentage, {@code
+   * maxValueSize}=maxValSize. When no {@link ProtocolParams} is wired on this index the full
+   * cardanoscan shape is emitted with every field null (never omitted, so a client schema stays
+   * stable) — documented in {@link ScanStubs} under {@code network.protocolParams}. Both branches
+   * emit the SAME 12 field names (the "full shape, stubbed" contract).
    */
   public String protocolParameters() {
     Json.Obj o = Json.obj();
     ProtocolParams p = protocolParams;
     if (p == null) {
+      // Not wired (a from-genesis / checkpoint-restored serve path carries no decoded pparams):
+      // emit the full shape, every field null and documented at network.protocolParams.
       for (String f :
           new String[] {
             "minFeeA",
@@ -99,7 +108,7 @@ public final class ScanNetworkApi {
       }
       return o.build();
     }
-    return o.num("minFeeA", p.minFeeA())
+    o.num("minFeeA", p.minFeeA())
         .num("minFeeB", p.minFeeB())
         .num("keyDeposit", p.keyDeposit())
         .num("poolDeposit", p.poolDeposit())
@@ -107,11 +116,13 @@ public final class ScanNetworkApi {
         .num("utxoCostPerByte", p.coinsPerUtxoByte())
         .num("collateralPercent", p.collateralPercentage())
         .num("maxValueSize", p.maxValSize())
-        .num("maxCollateralInputs", p.maxCollateralInputs())
-        .num("maxTxExUnitsMem", p.maxTxExUnitsMem())
-        .num("maxTxExUnitsSteps", p.maxTxExUnitsSteps())
-        .num("govActionDeposit", p.govActionDeposit())
-        .build();
+        .num("maxCollateralInputs", p.maxCollateralInputs());
+    // priceMem / priceSteps (execution-unit prices) are NOT decoded into bean's ProtocolParams
+    // (skipped at Conway pparams idx 16), so they stay null even when the rest are served — a
+    // documented stub (network.protocolParams.priceMem/priceSteps), not an undocumented hole.
+    ScanStubs.nul(o, "priceMem");
+    ScanStubs.nul(o, "priceSteps");
+    return o.num("govActionDeposit", p.govActionDeposit()).build();
   }
 
   private static void numOrNull(Json.Obj o, String field, OptionalLong v) {

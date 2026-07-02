@@ -105,6 +105,28 @@ public final class ScanStubs {
     REASONS.put("network.circulatingSupply", "needs ada-pots / epoch-boundary ledger state");
     REASONS.put("network.reserves", "needs ada-pots");
     REASONS.put("network.treasury", "needs ada-pots");
+    // Network protocol parameters (task #57) — served from the bootstrap-snapshot ProtocolParams
+    // (SnapshotLoader.loadProtocolParams) when the ledger-accounting projection is snapshot-seeded
+    // on this index; the whole block is null otherwise (a from-genesis / checkpoint-restored serve
+    // path carries no decoded pparams). The value is as-of the bootstrap snapshot — a
+    // post-bootstrap
+    // ParameterChange is not re-decoded (rare).
+    REASONS.put(
+        "network.protocolParams",
+        "served from the bootstrap-snapshot ProtocolParams when the ledger-accounting projection is"
+            + " snapshot-seeded on this index; null (whole block) otherwise (a from-genesis /"
+            + " checkpoint-restored serve path carries no decoded pparams)");
+    // Execution-unit prices are the sole cardanoscan protocolParams field with no bean source: the
+    // Conway PParams decoder skips idx 16 (prices), so they are absent from ProtocolParams and stay
+    // null even when the rest are served.
+    REASONS.put(
+        "network.protocolParams.priceMem",
+        "execution-unit prices are not decoded into bean's ProtocolParams (skipped at Conway"
+            + " pparams idx 16); always null even when the other pparams are served");
+    REASONS.put(
+        "network.protocolParams.priceSteps",
+        "execution-unit prices are not decoded into bean's ProtocolParams (skipped at Conway"
+            + " pparams idx 16); always null even when the other pparams are served");
     // Per settled epoch, activeStake/poolCount/blockCount/txCount/fees/rewards are now retained
     // (LedgerAccountingHistory); start/end time are served when a genesis wall-clock is wired.
     REASONS.put(
