@@ -16,21 +16,33 @@
  */
 package com.zw3rk.bean.index.http.scan;
 
+import com.zw3rk.bean.index.BeanRatifyInputs;
 import com.zw3rk.bean.index.CommitteeStateTracker;
 import com.zw3rk.bean.index.GovernanceStateTracker;
+import com.zw3rk.bean.index.LedgerAccountingProjection;
 import com.zw3rk.bean.index.LedgerProjection;
 import com.zw3rk.bean.index.http.Json;
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.Enact;
 import com.zw3rk.bean.ledger.conway.GovState;
+import com.zw3rk.bean.ledger.conway.GovVotes;
+import com.zw3rk.bean.ledger.conway.Governance.GovAction;
 import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
 import com.zw3rk.bean.ledger.conway.Governance.ProposalProcedure;
 import com.zw3rk.bean.ledger.conway.Governance.Role;
 import com.zw3rk.bean.ledger.conway.Governance.Vote;
 import com.zw3rk.bean.ledger.conway.Governance.Voter;
+import com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs;
+import com.zw3rk.bean.ledger.conway.GovernanceEnactment.SpoStake;
 import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.ledger.conway.VoteTally;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
@@ -47,8 +59,18 @@ import java.util.function.ToLongFunction;
  * GovernanceStateTracker} (the vote-delegation graph) <em>and</em> a per-credential stake source
  * are wired: it is the sum of the active stake of every credential vote-delegated to the DRep.
  * Without either (e.g. an index whose accounting stake snapshot is not seeded), it falls back to
- * the honest null stub (see {@link ScanStubs}). The per-<em>action</em> stake weighting (SPO +
- * committee) stays stubbed — it needs ratification state that is out of the accounting scope.
+ * the honest null stub (see {@link ScanStubs}).
+ *
+ * <p>A gov action's per-<em>action</em> stake-weighted RATIFY tally ({@code /govAction/:x}'s {@code
+ * votingPower}) is served when the vote-delegation graph <em>and</em> the {@link
+ * LedgerAccountingProjection} are both wired: {@link #appendVotingPower} assembles the ratify
+ * {@link Inputs} from bean-index's folded state ({@link BeanRatifyInputs#assemble} — the DRep stake
+ * distribution weighted by the ledger set-snapshot + the per-pool set stake), projects this
+ * action's votes per body ({@link GovVotes#project}), and emits the <b>DRep</b> + <b>SPO</b>
+ * accepted ratios ({@link VoteTally#dRepAcceptedRatio}/{@link VoteTally#spoAcceptedRatio})
+ * alongside the raw NO/YES/ABSTAIN counts. The <b>committee</b> ratio stays {@code null} — the
+ * empty-committee placeholder's ratio would be a meaningless 0/0. Falls back to the honest null
+ * stub when either input is absent.
  *
  * <p>The current <b>constitutional-committee state</b> ({@code /governance/committee}) — the
  * members (cold → hot credential + term epoch), the quorum threshold, and whether the committee
@@ -68,6 +90,7 @@ public final class ScanGovApi {
   private final ToLongFunction<Credential> stakeOf; // nullable — per-credential active stake
   private final CommitteeStateTracker committee; // nullable — constitutional-committee fold
   private final LongSupplier currentEpoch; // nullable — the epoch member statuses are evaluated at
+  private final LedgerAccountingProjection accounting; // nullable — set-snapshot stake + pool distr
 
   public ScanGovApi(LedgerProjection ledger) {
     this(ledger, null, null);
@@ -77,19 +100,38 @@ public final class ScanGovApi {
    * With the vote-delegation graph ({@code gov}) and a per-credential active-stake source ({@code
    * stakeOf}) so a DRep's {@code votingPower} is served as the stake-weighted sum over its
    * vote-delegators. Both are nullable; when either is absent, {@code votingPower} stays
-   * null-stubbed. No committee tracker (committee state then stays null-stubbed).
+   * null-stubbed. No committee tracker (committee state then stays null-stubbed) and no accounting
+   * projection (the per-action RATIFY tally then stays null-stubbed).
    */
   public ScanGovApi(
       LedgerProjection ledger, GovernanceStateTracker gov, ToLongFunction<Credential> stakeOf) {
-    this(ledger, gov, stakeOf, null, null);
+    this(ledger, gov, stakeOf, null, null, null);
   }
 
   /**
-   * Fullest form: also with the constitutional-committee fold ({@code committee}) and the
-   * current-epoch source ({@code currentEpoch}) that {@link #committeeState()} evaluates member
-   * term expiry against. Both nullable; when {@code committee} is absent the committee state stays
+   * Additionally with the {@link LedgerAccountingProjection} ({@code accounting}) — the ledger
+   * set-snapshot stake + per-pool set distribution — so a gov action's per-action stake-weighted
+   * RATIFY tally (DRep + SPO accepted ratios) is served on {@code /govAction/:x}'s {@code
+   * votingPower}. Nullable; absent (together with {@code gov}), the action tally stays
+   * null-stubbed. {@code stakeOf} remains the DRep {@code /drep/:x} voting-power source (in
+   * production the same {@code accounting.ledger()::setSnapshotStakeOf}). No committee tracker
+   * (committee state then stays null-stubbed).
+   */
+  public ScanGovApi(
+      LedgerProjection ledger,
+      GovernanceStateTracker gov,
+      ToLongFunction<Credential> stakeOf,
+      LedgerAccountingProjection accounting) {
+    this(ledger, gov, stakeOf, null, null, accounting);
+  }
+
+  /**
+   * Additionally with the constitutional-committee fold ({@code committee}) and the current-epoch
+   * source ({@code currentEpoch}) that {@link #committeeState()} evaluates member term expiry
+   * against. Both nullable; when {@code committee} is absent the committee state stays
    * null-stubbed, and when {@code currentEpoch} is absent members are served without an
-   * epoch-relative active/expired status.
+   * epoch-relative active/expired status. No accounting projection (the per-action RATIFY tally
+   * then stays null-stubbed).
    */
   public ScanGovApi(
       LedgerProjection ledger,
@@ -97,11 +139,29 @@ public final class ScanGovApi {
       ToLongFunction<Credential> stakeOf,
       CommitteeStateTracker committee,
       LongSupplier currentEpoch) {
+    this(ledger, gov, stakeOf, committee, currentEpoch, null);
+  }
+
+  /**
+   * Fullest form: with the constitutional-committee fold ({@code committee}) + current-epoch source
+   * ({@code currentEpoch}) that {@link #committeeState()} evaluates member term expiry against, and
+   * the {@link LedgerAccountingProjection} ({@code accounting}) that backs the per-action RATIFY
+   * tally on {@code /govAction/:x}'s {@code votingPower}. All nullable; each absent input degrades
+   * only its own surface to the honest null stub.
+   */
+  public ScanGovApi(
+      LedgerProjection ledger,
+      GovernanceStateTracker gov,
+      ToLongFunction<Credential> stakeOf,
+      CommitteeStateTracker committee,
+      LongSupplier currentEpoch,
+      LedgerAccountingProjection accounting) {
     this.ledger = ledger;
     this.gov = gov;
     this.stakeOf = stakeOf;
     this.committee = committee;
     this.currentEpoch = currentEpoch;
+    this.accounting = accounting;
   }
 
   /** {@code /governance/dRep/list}: every registered DRep credential + its anchor. */
@@ -193,8 +253,8 @@ public final class ScanGovApi {
   private static String committeeJson(CommitteeStateTracker c, OptionalLong epoch) {
     Json.Obj o = Json.obj().bool("confidence", c.hasCommittee());
     o = epoch.isPresent() ? o.num("asOfEpoch", epoch.getAsLong()) : o.nul("asOfEpoch");
-    o.raw("threshold", ratioJson(c.threshold()))
-        .raw("quorum", ratioJson(c.threshold()))
+    o.raw("threshold", committeeRatioJson(c.threshold()))
+        .raw("quorum", committeeRatioJson(c.threshold()))
         .num("memberCount", c.memberCount());
     o =
         epoch.isPresent()
@@ -246,7 +306,8 @@ public final class ScanGovApi {
     return m.hotCredential().isEmpty() ? "notAuthorized" : "active";
   }
 
-  private static String ratioJson(Ratio r) {
+  /** The committee threshold/quorum as {@code {numerator, denominator}} (no decimal value). */
+  private static String committeeRatioJson(Ratio r) {
     return Json.obj().num("numerator", r.numerator()).num("denominator", r.denominator()).build();
   }
 
@@ -266,7 +327,8 @@ public final class ScanGovApi {
             .num("deposit", p.deposit())
             .str("rewardAccount", HEX.formatHex(p.rewardAccount()));
     o = p.anchor().isPresent() ? o.raw("anchor", anchorJson(p.anchor().get())) : o.nul("anchor");
-    // Raw vote tally (NO/YES/ABSTAIN counts) — stake-weighted power is stubbed.
+    // Raw vote tally (NO/YES/ABSTAIN head counts) — the stake-weighted ratios follow in
+    // votingPower.
     int yes = 0;
     int no = 0;
     int abstain = 0;
@@ -278,8 +340,108 @@ public final class ScanGovApi {
       }
     }
     o.raw("tally", Json.obj().num("yes", yes).num("no", no).num("abstain", abstain).build());
-    ScanStubs.nul(o, "votingPower");
+    appendVotingPower(o, gov, id, p.action());
     return o.build();
+  }
+
+  /**
+   * Emit this action's per-body stake-weighted RATIFY tally as {@code votingPower}: the DRep + SPO
+   * accepted ratios (each body's active stake backing the action, exactly {@link
+   * VoteTally#dRepAcceptedRatio}/{@link VoteTally#spoAcceptedRatio}), served when the
+   * vote-delegation graph ({@link #gov}) <em>and</em> the accounting projection ({@link
+   * #accounting}) are both wired. Assembles the ratify {@link Inputs} from bean-index's folded
+   * state via {@link BeanRatifyInputs#assemble} (the DRep registry is the ledger's registered-DRep
+   * set; DRep expiry / per-action expiry are best-effort — they gate RATIFY's expiry, not the
+   * accepted ratios; the committee is the empty task&nbsp;#69 placeholder), projects this action's
+   * votes per body ({@link GovVotes#project}), and computes the two ratios. The committee ratio
+   * stays {@code null} (the empty-committee placeholder's ratio is a meaningless 0/0). Falls back
+   * to the honest null stub when either input is absent (e.g. an index whose accounting stake
+   * snapshot is not seeded).
+   */
+  private void appendVotingPower(Json.Obj o, GovState govState, GovActionId id, GovAction action) {
+    if (gov == null || accounting == null) {
+      ScanStubs.nul(o, "votingPower");
+      return;
+    }
+    Inputs inputs =
+        BeanRatifyInputs.assemble(
+            gov,
+            accounting,
+            ledger.dreps(), // the DRep registry (registered credentials the tracker does not fold)
+            cred -> false, // best-effort: no DRep-expiry info (does not affect the accepted ratios)
+            null, // committee: the empty task #69 placeholder ⇒ committee ratio null
+            actionId -> Long.MAX_VALUE); // best-effort expiry (unused by the accepted-ratio tally)
+    GovVotes votes = GovVotes.project(govState.votesFor(id));
+    boolean noConfidence = action instanceof GovAction.NoConfidence;
+    boolean hardFork = action instanceof GovAction.HardForkInitiation;
+    Ratio dRep =
+        VoteTally.dRepAcceptedRatio(
+            inputs.dRepDistribution(), votes.dRepVotes(), noConfidence, inputs.dRepExpired());
+    Ratio spo =
+        VoteTally.spoAcceptedRatio(
+            poolVotes(inputs.spoStakes(), votes.poolVotes()),
+            inputs.totalActiveStake(),
+            hardFork,
+            noConfidence,
+            bootstrapPhase());
+    o.raw(
+        "votingPower",
+        Json.obj()
+            .raw("drep", ratioJson(dRep))
+            .raw("spo", ratioJson(spo))
+            .nul("committee") // pending task #69 (an empty committee's ratio is a meaningless 0/0)
+            .build());
+  }
+
+  /** Join each pool's set-stake with its (nullable) vote on the action — the SPO tally entries. */
+  private static List<VoteTally.PoolVote> poolVotes(
+      List<SpoStake> pools, Map<Credential, Vote> poolVotes) {
+    List<VoteTally.PoolVote> out = new ArrayList<>(pools.size());
+    for (SpoStake pool : pools) {
+      out.add(
+          new VoteTally.PoolVote(pool.stake(), poolVotes.get(pool.poolId()), pool.defaultVote()));
+    }
+    return out;
+  }
+
+  /**
+   * Whether the protocol is in the Conway bootstrap phase (major 9) — during which a non-voting SPO
+   * abstains rather than defaulting to No (upstream {@code spoAcceptedRatio}). Derived from the
+   * snapshot-decoded raw pparams the accounting projection retains; defaults to {@code false} (past
+   * bootstrap, the live-network reality) when no pparams is retained (e.g. a from-genesis index
+   * that never installed one) or it fails to decode.
+   */
+  private boolean bootstrapPhase() {
+    return accounting
+        .rawProtocolParams()
+        .map(
+            pp -> {
+              try {
+                return Enact.protocolVersionOf(pp).major() == 9;
+              } catch (RuntimeException e) {
+                return false;
+              }
+            })
+        .orElse(false);
+  }
+
+  /**
+   * An accepted ratio as {@code {numerator, denominator, ratio}}: the reduced rational + its
+   * decimal value (6 dp). {@link VoteTally} returns a reduced {@link Ratio} (e.g. 350/500 → 7/10),
+   * so numerator/denominator are the reduced accept ratio, not the raw stake sums.
+   */
+  private static String ratioJson(Ratio r) {
+    return Json.obj()
+        .num("numerator", r.numerator())
+        .num("denominator", r.denominator())
+        .str("ratio", decimal(r))
+        .build();
+  }
+
+  private static String decimal(Ratio r) {
+    return new BigDecimal(r.numerator())
+        .divide(new BigDecimal(r.denominator()), 6, RoundingMode.HALF_UP)
+        .toPlainString();
   }
 
   private String votesByVoter(Credential drep) {

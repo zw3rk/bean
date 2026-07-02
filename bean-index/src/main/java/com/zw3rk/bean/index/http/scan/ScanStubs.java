@@ -245,16 +245,21 @@ public final class ScanStubs {
         "epoch.endTime",
         "served from the era-aware genesis wall-clock when a genesis is wired; null when none is");
     // A DRep's stake-weighted voting power on /drep/:x IS served (Σ set-snapshot active stake of
-    // the
-    // credentials vote-delegated to it, via GovernanceStateTracker + the accounting stake snapshot)
-    // when both are wired+seeded; it falls back to null otherwise. What stays stubbed: the
-    // per-action stake-weighted tally (SPO + committee weighting), which needs the pool stake +
-    // committee state below.
+    // the credentials vote-delegated to it, via GovernanceStateTracker + the accounting stake
+    // snapshot) when both are wired+seeded; it falls back to null otherwise. The per-action RATIFY
+    // tally on /govAction/:x's votingPower is now served too (task #70): the DRep + SPO accepted
+    // ratios, assembled from the vote-delegation graph + the accounting set-snapshot/pool stake
+    // (BeanRatifyInputs → VoteTally). PARTIAL: the committee accepted ratio stays null — the
+    // enacted
+    // constitutional-committee membership is ratification state task #69 supplies (see
+    // governance.committeeState). Null (whole votingPower) when the graph or accounting is absent.
     REASONS.put(
         "governance.votingPower",
-        "DRep voting power on /drep/:x is served from the vote-delegation graph weighted by the"
-            + " ledger set-snapshot stake when the accounting projection is seeded (else null); the"
-            + " per-action SPO/committee-weighted tally stays out of the accounting scope");
+        "DRep voting power on /drep/:x + the per-action DRep/SPO accepted ratios on"
+            + " /govAction/:x are served from the vote-delegation graph weighted by the ledger"
+            + " set-snapshot / per-pool set stake when the accounting projection is seeded (else"
+            + " null); PARTIAL: the per-action committee ratio stays null pending the enacted"
+            + " committee state (task #69)");
     // The current constitutional-committee state IS served on /governance/committee (task #69) from
     // the CommitteeStateTracker (the seeded committee folded with the auth_committee_hot /
     // resign_committee_cold certs, each member's active/expired status evaluated against the

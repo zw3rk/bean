@@ -337,9 +337,13 @@ public final class CardanoscanHttpServer implements AutoCloseable {
         ledger == null ? null : new ScanAccountApi(ledger, accounting, history, withdrawalTracker);
     // A DRep's voting power weights each vote-delegator's stake by the ledger set-snapshot stake
     // (the per-epoch distribution ratification uses); served only when both the graph + accounting
-    // stake source are present, else the field stays null-stubbed. The committee fold (task #69) is
-    // served on /governance/committee with each member's status evaluated against the accounting
-    // projection's current epoch when one is wired (else without an epoch-relative status).
+    // stake source are present, else the field stays null-stubbed. The accounting projection also
+    // backs a gov action's per-action stake-weighted RATIFY tally (DRep + SPO accepted ratios on
+    // /govAction/:x's votingPower — task #70): the DRep distribution + per-pool set stake. The
+    // committee fold (task #69) is served on /governance/committee with each member's status
+    // evaluated against the accounting projection's current epoch when one is wired (else without
+    // an
+    // epoch-relative status).
     this.govApi =
         ledger == null
             ? null
@@ -348,7 +352,8 @@ public final class CardanoscanHttpServer implements AutoCloseable {
                 govTracker,
                 accounting == null ? null : accounting.ledger()::setSnapshotStakeOf,
                 committeeTracker,
-                accounting == null ? null : accounting::currentEpoch);
+                accounting == null ? null : accounting::currentEpoch,
+                accounting);
     // Protocol parameters (task #57/#59): the accounting projection carries the decoded
     // ProtocolParams (installed at bootstrap via LedgerAccountingProjection.withProtocolParams) —
     // read them here so /api/v1/network/protocolParams serves the real values, else null-stubbed.
