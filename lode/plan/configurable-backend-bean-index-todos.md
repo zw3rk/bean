@@ -193,6 +193,10 @@ Projection persistence (the reopen `projections=empty/degraded` gap):
 - [x] Added RocksDB projection checkpointing controls:
       `--rocksdb-projection-checkpoint-slots` and
       `--rocksdb-projection-checkpoint-sec`, including shutdown checkpoints.
+- [x] Repaired `idx.kalxas.com` preview RocksDB projection bundle, removed the
+      temporary runtime `BEAN_BACKEND=lsm` drop-in, and restarted preview on RocksDB;
+      evidence is in
+      [`../reports/2026-07-02-bean-index-rocksdb-projection-repair.md`](../reports/2026-07-02-bean-index-rocksdb-projection-repair.md).
 - [ ] Add explicit projection-route readiness ("warmed") behavior before serving
       tier-2 projection-backed APIs after replay.
 - [ ] Root-cause the `librocksdbjni` SIGSEGV (`FailIfCfHasTs`, ForkJoinPool

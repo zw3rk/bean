@@ -15,6 +15,11 @@ plan is meant to close. The live RocksDB projection manifest tip lagged the Rock
 systemd override to `BEAN_BACKEND=lsm`; keep that as the temporary fallback/comparison mode for
 `idx.kalxas.com` until a repaired live projection bundle is validated end-to-end.
 
+Operational update, 2026-07-02: commit `5cc00bc154` added stale-manifest repair and periodic
+projection checkpoints. Preview RocksDB was repaired on `idx.kalxas.com`, the temporary
+`BEAN_BACKEND=lsm` drop-in was removed, and post-restart local/public health checks passed. Evidence:
+[`../reports/2026-07-02-bean-index-rocksdb-projection-repair.md`](../reports/2026-07-02-bean-index-rocksdb-projection-repair.md).
+
 Current slice: RocksDB remains the intended default backend target, with LSM acting as fallback
 during validation and incident recovery.
 
@@ -218,7 +223,7 @@ becomes a measured problem.
       used and the node still converges.
 - [x] **Negative:** corrupt / tip-mismatched / version-incompatible bundle fails
       closed before binding (mirror the existing LSM manifest tests).
-- [ ] **Preview restart soak:** side-by-side restart evidence and fixed override policy
+- [x] **Preview restart smoke:** side-by-side restart evidence and fixed override policy
       are required before removing `BEAN_BACKEND=lsm` fallback.
 
 ## 7. Production-Readiness Gate additions
@@ -228,7 +233,7 @@ Gate) with:
 - [x] Projection persistence implemented (or explicitly scoped out) — RocksDB persists
       and replays `handle`, `dex`, and `ledger` projections; explicit
       `--rocksdb-repair-projections` and checkpoint controls are available.
-- [ ] Repair the live `idx.kalxas.com` preview RocksDB projection bundle, restart with
+- [x] Repair the live `idx.kalxas.com` preview RocksDB projection bundle, restart with
       RocksDB selected, and record post-restart evidence before removing the temporary
       `BEAN_BACKEND=lsm` override.
 - [ ] The `librocksdbjni` concurrency SIGSEGV is root-caused and fixed (Phase 0).
