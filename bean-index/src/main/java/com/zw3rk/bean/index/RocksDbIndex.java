@@ -412,7 +412,8 @@ public final class RocksDbIndex
       setRollbackOrder(newOrder);
       // Step 2: invalidate only the leaderboard cache(s) whose source data this block actually
       // changed, instead of all three on every block. Most blocks mint no brand-new asset, so the
-      // NEWEST full-CF rescan in particular is skipped, and an ADA-only block rebuilds nothing. Runs
+      // NEWEST full-CF rescan in particular is skipped, and an ADA-only block rebuilds nothing.
+      // Runs
       // under the index write lock (one writer), so the unsynchronized volatile nulls are safe.
       if (deltas.supplyChanged()) {
         topSupplyCache = null;
@@ -622,6 +623,49 @@ public final class RocksDbIndex
       }
     } catch (RocksDBException | IOException e) {
       throw new IllegalStateException("failed to roll back RocksDB index to origin", e);
+    }
+  }
+
+  /**
+   * Wipe every column family back to a fresh (empty) index — tip {@code null}, no matches, no
+   * rollback journal. Unlike {@link #rollbackToOrigin()} (which only unwinds the retained rollback
+   * window and cannot reach genesis on a deep/backfilled index), this is journal-independent: it
+   * drops all persisted state so the next backfill/live-follow re-folds both the index and its side
+   * projections from genesis — a self-healing fresh bootstrap.
+   *
+   * <p>Used only by the backend factory's deep-recovery path, when a persisted projection bundle
+   * predates the retained rollback window (a long-uptime unclean shutdown) and so cannot be
+   * reconciled by a bounded roll-back. Expensive by design (it discards the whole persisted index);
+   * the periodic projection checkpoint keeps the gap within the rollback window so this path is
+   * essentially never taken in practice. Must be called before serving/live-following begins (like
+   * {@link #open}); it runs unlocked because open is single-threaded.
+   */
+  public void resetToEmpty() {
+    try {
+      for (Cf c : Cf.values()) {
+        clearColumnFamily(c);
+      }
+      try (WriteBatch batch = new WriteBatch()) {
+        batch.put(handle(Cf.META), META_SCHEMA, intBytes(SCHEMA_VERSION));
+        batch.put(handle(Cf.META), META_BACKEND, BACKEND_NAME);
+        batch.put(handle(Cf.META), META_MATCH_COUNT, longBytes(0L));
+        batch.put(
+            handle(Cf.META), META_HOLDER_PROJECTION_VERSION, intBytes(HOLDER_PROJECTION_VERSION));
+        batch.put(
+            handle(Cf.META), META_SUPPLY_PROJECTION_VERSION, intBytes(SUPPLY_PROJECTION_VERSION));
+        batch.put(handle(Cf.META), META_MAX_ROLLBACK_DEPTH, intBytes(maxRollbackDepth));
+        putRollbackOrderMetadata(batch, 0L, 0L, 0);
+        db.write(writeOptions, batch);
+      }
+      tip = null;
+      matchCount = 0L;
+      rollbackOrderHead = 0L;
+      rollbackOrderNext = 0L;
+      rollbackOrderCount = 0;
+      invalidateLeaderboardCache();
+      warmLeaderboardCaches();
+    } catch (RocksDBException e) {
+      throw new IllegalStateException("failed to reset RocksDB index to empty", e);
     }
   }
 

@@ -16,21 +16,36 @@
  */
 package com.zw3rk.bean.index.backend;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.index.Fixtures;
+import com.zw3rk.bean.index.HandleIndex;
+import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.IngestBlock;
+import com.zw3rk.bean.index.LedgerProjection;
 import com.zw3rk.bean.index.RocksDbIndex;
+import com.zw3rk.bean.index.dex.DexPoolTracker;
+import com.zw3rk.bean.index.dex.DexTradeTracker;
+import com.zw3rk.bean.ledger.conway.GovState;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 final class RocksDbBackendFactoryTest {
+
+  private static final IndexPoint A = Fixtures.point(100, 0xA1);
+  private static final IndexPoint B = Fixtures.point(200, 0xB2);
+  private static final IndexPoint C = Fixtures.point(300, 0xC3);
+  private static final IndexPoint D = Fixtures.point(400, 0xD4);
+  private static final IndexPoint E = Fixtures.point(500, 0xE5);
 
   @Test
   void emptyRocksDbCanOpenWithoutProjectionBundle(@TempDir Path dir) throws Exception {
@@ -80,7 +95,11 @@ final class RocksDbBackendFactoryTest {
   void rejectsProjectionManifestTipMismatch(@TempDir Path dir) throws Exception {
     buildRocksDbBase(dir);
     RocksDbBackendFactory.writeProjectionBundle(
-        dir, "preview", "/immutable", Fixtures.point(100, 0xA1), ProjectionBundleStoreTest.bundle());
+        dir,
+        "preview",
+        "/immutable",
+        Fixtures.point(100, 0xA1),
+        ProjectionBundleStoreTest.bundle());
     Path manifest =
         dir.resolve(RocksDbBackendFactory.PROJECTIONS_DIR)
             .resolve(RocksDbBackendFactory.PROJECTIONS_MANIFEST);
@@ -92,9 +111,132 @@ final class RocksDbBackendFactoryTest {
         () -> new RocksDbBackendFactory().open(Map.of("--rocksdb-dir", dir.toString())));
   }
 
-  private static void buildRocksDbBase(Path dir) throws Exception {
-    try (RocksDbIndex index = RocksDbIndex.open(dir)) {
-      index.apply(new IngestBlock(Fixtures.point(100, 0xA1), 1, List.of()));
+  @Test
+  void reconcilesIndexAheadOfLaggingBundleWithinRollbackWindow(@TempDir Path dir) throws Exception {
+    // Index tip C is AHEAD of the persisted bundle tip A by two blocks, both within the rollback
+    // window — the normal unclean-shutdown lag. The reopen must roll the index back to A and
+    // restore, not crash-loop on a strict tip-equality check.
+    applyChain(RocksDbIndex.open(dir), A, B, C);
+    RocksDbBackendFactory.writeProjectionBundle(dir, "preview", "/immutable", A, bundleAt(A));
+
+    try (IndexBackend backend =
+        new RocksDbBackendFactory().open(Map.of("--rocksdb-dir", dir.toString()))) {
+      assertEquals(A, backend.liveIndex().tip().orElseThrow(), "index rolled back to bundle tip");
+      assertTrue(backend.projections().complete(), "bundle restored");
+      assertEquals(A, backend.projections().bundle().orElseThrow().tip());
+      assertArrayEquals(
+          Fixtures.baseAddress(0x01, 0x02),
+          backend
+              .projections()
+              .bundle()
+              .orElseThrow()
+              .handles()
+              .history()
+              .get("cardano")
+              .get(0)
+              .address(),
+          "restored projection state matches the bundle");
     }
+  }
+
+  @Test
+  void resetsAndSeedsEmptyWhenBundleOlderThanRollbackWindow(@TempDir Path dir) throws Exception {
+    // Bundle tip A predates the retained rollback window (depth 3, five blocks applied so only
+    // C/D/E are journaled). The reopen cannot roll back to A; it must self-heal (reset the index +
+    // seed EMPTY so projections re-fold) rather than crash.
+    try (RocksDbIndex index = RocksDbIndex.open(dir, 3)) {
+      for (IndexPoint point : List.of(A, B, C, D, E)) {
+        index.apply(new IngestBlock(point, point.slot(), List.of()));
+      }
+    }
+    RocksDbBackendFactory.writeProjectionBundle(dir, "preview", "/immutable", A, bundleAt(A));
+
+    try (IndexBackend backend =
+        new RocksDbBackendFactory()
+            .open(Map.of("--rocksdb-dir", dir.toString(), "--rocksdb-max-rollback-depth", "3"))) {
+      assertTrue(backend.liveIndex().tip().isEmpty(), "index reset to empty for a fresh re-fold");
+      assertTrue(backend.projections().bundle().isEmpty(), "projections seed EMPTY (re-fold)");
+      assertFalse(backend.projections().complete());
+    }
+  }
+
+  @Test
+  void degradesWhenBundleOlderThanWindowAndAllowMissingSet(@TempDir Path dir) throws Exception {
+    // With --allow-missing-projections the deep-gap case keeps a valid index for Tier-1 serving
+    // (rolled back only as far as the retained window while trying to reach the bundle) rather than
+    // resetting it to empty. Projections degrade to EMPTY.
+    try (RocksDbIndex index = RocksDbIndex.open(dir, 3)) {
+      for (IndexPoint point : List.of(A, B, C, D, E)) {
+        index.apply(new IngestBlock(point, point.slot(), List.of()));
+      }
+    }
+    RocksDbBackendFactory.writeProjectionBundle(dir, "preview", "/immutable", A, bundleAt(A));
+
+    try (IndexBackend backend =
+        new RocksDbBackendFactory()
+            .open(
+                Map.of(
+                    "--rocksdb-dir", dir.toString(),
+                    "--rocksdb-max-rollback-depth", "3",
+                    "--allow-missing-projections", ""))) {
+      IndexPoint tip = backend.liveIndex().tip().orElseThrow();
+      assertTrue(tip.slot() < E.slot(), "index rolled back toward the bundle, kept for Tier-1");
+      assertTrue(tip.slot() > A.slot(), "but not reset to empty — a valid earlier tip remains");
+      assertTrue(backend.projections().bundle().isEmpty());
+    }
+  }
+
+  @Test
+  void rejectsBundleAheadOfIndex(@TempDir Path dir) throws Exception {
+    // A bundle tip newer than the index tip is genuinely inconsistent (the index drives the
+    // bundle), so it must be refused rather than reconciled.
+    applyChain(RocksDbIndex.open(dir), A);
+    RocksDbBackendFactory.writeProjectionBundle(dir, "preview", "/immutable", B, bundleAt(B));
+
+    assertThrows(
+        IllegalStateException.class,
+        () -> new RocksDbBackendFactory().open(Map.of("--rocksdb-dir", dir.toString())));
+  }
+
+  private static void buildRocksDbBase(Path dir) throws Exception {
+    applyChain(RocksDbIndex.open(dir), A);
+  }
+
+  /** Apply a chain of empty blocks to {@code index}, then close it (persisting the tip). */
+  private static void applyChain(RocksDbIndex index, IndexPoint... points) throws Exception {
+    try (index) {
+      long blockNo = 1;
+      for (IndexPoint point : points) {
+        index.apply(new IngestBlock(point, blockNo++, List.of()));
+      }
+    }
+  }
+
+  /** A minimal projection bundle pinned to {@code tip}, with one observable handle move. */
+  static ProjectionBundleStore.Bundle bundleAt(IndexPoint tip) {
+    HandleIndex.Snapshot handles =
+        new HandleIndex.Snapshot(
+            List.of(),
+            tip,
+            Map.of(
+                "cardano",
+                List.of(new HandleIndex.Move(Fixtures.baseAddress(0x01, 0x02), tip.slot()))));
+    DexPoolTracker.Snapshot dexPools = new DexPoolTracker.Snapshot(tip, Map.of());
+    DexTradeTracker.Snapshot dexTrades =
+        new DexTradeTracker.Snapshot(tip, Map.of(), Map.of(), Map.of());
+    LedgerProjection.Snapshot ledger =
+        new LedgerProjection.Snapshot(
+            tip,
+            Map.of(),
+            Map.of(),
+            Map.of(),
+            Map.of(),
+            Set.of(),
+            Map.of(),
+            Map.of(),
+            Map.of(),
+            Map.of(),
+            GovState.seeded(Map.of(), Map.of()));
+    return new ProjectionBundleStore.Bundle(handles, dexPools, dexTrades, ledger);
   }
 }
