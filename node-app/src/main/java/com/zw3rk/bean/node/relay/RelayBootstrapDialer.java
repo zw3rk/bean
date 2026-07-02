@@ -120,6 +120,7 @@ public final class RelayBootstrapDialer implements AutoCloseable {
   }
 
   private void dialLoop(Peer peer) {
+    System.out.printf("🌐 relay bootstrap: dialling %s:%d …%n", peer.host(), peer.port());
     while (running.getAsBoolean()) {
       try {
         serveOnce(peer);
@@ -127,7 +128,10 @@ public final class RelayBootstrapDialer implements AutoCloseable {
         Thread.currentThread().interrupt();
         return;
       } catch (RuntimeException dropped) {
-        // connection dropped / refused / read timeout — fall through to the backoff
+        // connection dropped / refused / read timeout — log the reason (was silent) then backoff.
+        System.out.printf(
+            "🌐 relay bootstrap: %s:%d dial failed (%s) — retry in %ds%n",
+            peer.host(), peer.port(), dropped, RECONNECT_BACKOFF_MILLIS / 1000);
       }
       if (!running.getAsBoolean()) {
         return;
@@ -147,6 +151,9 @@ public final class RelayBootstrapDialer implements AutoCloseable {
               /* initiatorOnly= */ false,
               /* peerSharing= */ 1);
       if (!(handshake instanceof HandshakeResult.Accepted accepted)) {
+        System.out.printf(
+            "🌐 relay bootstrap: %s:%d handshake refused (%s)%n",
+            peer.host(), peer.port(), handshake);
         return; // refused (wrong magic/version) — backoff + retry
       }
       mux.peerLabel("bootstrap-out:" + peer.host() + ":" + peer.port());
