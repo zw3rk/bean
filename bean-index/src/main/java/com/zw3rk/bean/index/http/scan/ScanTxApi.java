@@ -19,8 +19,10 @@ package com.zw3rk.bean.index.http.scan;
 import com.zw3rk.bean.index.Match;
 import com.zw3rk.bean.index.http.Json;
 import com.zw3rk.bean.ledger.conway.Cert;
+import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
+import java.time.Instant;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
@@ -41,9 +43,10 @@ import java.util.function.Function;
  * {@code ConwayTx.scriptDataHash} since the decoded {@code Transaction} does not model it) and the
  * per-tx {@code metadata} (the tx's auxiliary-data label map, from the {@code
  * TxMetadataProjection}) are now served; both are {@code null} when the transaction declares none.
- * The wall-clock {@code timestamp} is null-stubbed (see {@link ScanStubs}); certificates and
- * governance procedures are summarised here (type + count) and fully typed by the governance
- * reshaper.
+ * The wall-clock {@code timestamp} is the containing block slot's begin-of-slot instant via the
+ * era-aware genesis clock ({@code SlotTime}, task&nbsp;#64) when one is wired, else null-stubbed
+ * (see {@link ScanStubs}); certificates and governance procedures are summarised here (type +
+ * count) and fully typed by the governance reshaper.
  */
 public final class ScanTxApi {
 
@@ -79,6 +82,42 @@ public final class ScanTxApi {
       byte[] scriptDataHash,
       String metadataJson,
       Function<Transaction.Input, Optional<Match>> resolveInput) {
+    return transaction(
+        tx,
+        wits,
+        valid,
+        blockHashHex,
+        blockHeight,
+        slot,
+        index,
+        epoch,
+        scriptDataHash,
+        metadataJson,
+        resolveInput,
+        null);
+  }
+
+  /**
+   * The cardanoscan transaction object with the genesis wall-clock ({@code slotTime}) — the {@code
+   * timestamp} is the containing block slot's begin-of-slot instant (task&nbsp;#64), or
+   * null-stubbed when {@code slotTime} is {@code null}.
+   *
+   * @param slotTime the genesis-derived era-aware slot→time clock, or {@code null} when no genesis
+   *     wall-clock is wired
+   */
+  public static String transaction(
+      Transaction tx,
+      WitnessSet wits,
+      boolean valid,
+      String blockHashHex,
+      long blockHeight,
+      long slot,
+      int index,
+      OptionalLong epoch,
+      byte[] scriptDataHash,
+      String metadataJson,
+      Function<Transaction.Input, Optional<Match>> resolveInput,
+      SlotTime slotTime) {
 
     Json.Obj block =
         Json.obj()
@@ -95,7 +134,13 @@ public final class ScanTxApi {
             .raw("block", block.build())
             .bool("status", valid)
             .num("fees", tx.fee());
-    ScanStubs.nul(o, "timestamp");
+    // Wall-clock timestamp = the containing block slot's begin-of-slot instant via the era-aware
+    // clock (task #64); null-stubbed when no genesis wall-clock is wired.
+    if (slotTime != null) {
+      o.str("timestamp", Instant.ofEpochMilli(slotTime.posixMillis(slot)).toString());
+    } else {
+      ScanStubs.nul(o, "timestamp");
+    }
     ttl(o, "ttl", tx.validityInterval().end());
     ttl(o, "invalidBefore", tx.validityInterval().start());
     o.num("totalCollateral", tx.collateral().total());

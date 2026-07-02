@@ -39,15 +39,17 @@ import java.util.Set;
  *       <em>blocks</em>; DRep voting power. Still genuinely underivable: pool lifetime
  *       <em>rewards</em> (per-pool attribution needs the per-epoch go-snapshot delegation graph,
  *       which the projection does not retain).
- *   <li><b>Fields reachable with more decode/deps we chose not to pull</b> — block {@code
- *       timestamp} needs the network genesis system-start + slot-length. (Transaction {@code
- *       scriptDataHash} and {@code metadata} are <em>no longer</em> stubbed: {@code ScanTxApi}
- *       re-parses the script-integrity hash from the body CBOR and serves the per-tx metadata from
- *       {@code TxMetadataProjection}, task #65. The deep Praos header crypto — vrf vkey,
- *       operational-cert hot-vkey/kes-period/sigma, leader/nonce VRF split — is <em>no longer</em>
- *       stubbed: {@code ScanBlockApi} now decodes it via {@code consensus.PraosHeader}, since
- *       bean-index gained the downward {@code consensus} edge without a native dep, per ADR-0033's
- *       revisit trigger.)
+ *   <li><b>Fields reachable with more decode/deps we chose not to pull</b> — the block/transaction
+ *       {@code timestamp} is now SERVED from the era-aware genesis wall-clock ({@code SlotTime} —
+ *       uniform on the testnets, Byron-prefix on mainnet, task&nbsp;#64) when one is wired, and
+ *       listed here only to document the JSON {@code null} it carries when no genesis wall-clock is
+ *       available. (Transaction {@code scriptDataHash} and {@code metadata} are <em>no longer</em>
+ *       stubbed: {@code ScanTxApi} re-parses the script-integrity hash from the body CBOR and
+ *       serves the per-tx metadata from {@code TxMetadataProjection}, task #65. The deep Praos
+ *       header crypto — vrf vkey, operational-cert hot-vkey/kes-period/sigma, leader/nonce VRF
+ *       split — is <em>no longer</em> stubbed: {@code ScanBlockApi} now decodes it via {@code
+ *       consensus.PraosHeader}, since bean-index gained the downward {@code consensus} edge without
+ *       a native dep, per ADR-0033's revisit trigger.)
  * </ul>
  *
  * <p>The reshapers reference {@link #nul(Json.Obj, String)} so the stub sites are greppable, and
@@ -65,14 +67,23 @@ public final class ScanStubs {
     // Block — the deep Praos header crypto (vrfVKey, operationalCert hotVKey/kesPeriod/sigma, the
     // leaderVrf/nonceVrf split) is now SERVED: ScanBlockApi decodes it from the raw Conway header
     // via consensus.PraosHeader (bean-index gained the downward consensus edge — ADR-0033's revisit
-    // trigger). Only the wall-clock timestamp stays stubbed here (needs the genesis system-start).
+    // trigger). The wall-clock timestamp is served from the era-aware genesis clock when wired
+    // (task
+    // #64); the reason here documents the null it carries when no genesis wall-clock is available.
     REASONS.put(
         "block.timestamp",
-        "needs network genesis system-start + slot-length (not wired into bean-index)");
+        "served from the era-aware genesis wall-clock (SlotTime: systemStart + slot·slotLength,"
+            + " Byron-prefix on mainnet) when a genesis is wired; null when no genesis wall-clock"
+            + " is available (task #64)");
     // Transaction — scriptDataHash and metadata are now SERVED (task #65): scriptDataHash is
     // re-parsed from the body CBOR (tx_body key 11) via ConwayTx.scriptDataHash, and metadata comes
-    // from the per-tx TxMetadataProjection. Only the wall-clock timestamp stays stubbed here.
-    REASONS.put("transaction.timestamp", "needs network genesis system-start + slot-length");
+    // from the per-tx TxMetadataProjection. The wall-clock timestamp (the containing block slot's
+    // begin-of-slot instant) is served from the same era-aware genesis clock when wired (task #64).
+    REASONS.put(
+        "transaction.timestamp",
+        "served from the era-aware genesis wall-clock (the containing block slot's begin-of-slot"
+            + " instant) when a genesis is wired; null when no genesis wall-clock is available"
+            + " (task #64)");
     // transaction.metadata is served from the per-tx TxMetadataProjection (a rollback-aware fold of
     // each tx's auxiliary-data label map) when wired; null (partial) when the projection is not
     // wired on this index or the transaction carries no (integer-labelled) metadata. Like the other
@@ -213,16 +224,17 @@ public final class ScanStubs {
     REASONS.put(
         "epoch.aggregates",
         "settled-epoch activeStake/poolCount/blockCount/txCount/fees/rewards are retained per epoch"
-            + " (LedgerAccountingHistory); start/end time need the genesis system-start");
+            + " (LedgerAccountingHistory); start/end time need the genesis wall-clock");
     // epoch.startTime/endTime are served (all epochs) when a genesis-derived EpochTime is installed
-    // on the accounting projection (task #21, uniform-slot networks); null otherwise.
+    // on the accounting projection (tasks #21/#64 — era-aware, so mainnet's Byron prefix is handled
+    // too); null only when no genesis wall-clock is wired.
     REASONS.put(
         "epoch.startTime",
-        "served when the genesis system-start + slot-length is wired (uniform-slot networks); null"
-            + " otherwise (e.g. no genesis, or mainnet's Byron-prefix slot-length change)");
+        "served from the era-aware genesis wall-clock (uniform on the testnets, Byron-prefix on"
+            + " mainnet) when a genesis is wired; null when none is (task #64)");
     REASONS.put(
         "epoch.endTime",
-        "served when the genesis system-start + slot-length is wired; null otherwise");
+        "served from the era-aware genesis wall-clock when a genesis is wired; null when none is");
     // A DRep's stake-weighted voting power on /drep/:x IS served (Σ set-snapshot active stake of
     // the
     // credentials vote-delegated to it, via GovernanceStateTracker + the accounting stake snapshot)

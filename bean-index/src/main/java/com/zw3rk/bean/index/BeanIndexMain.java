@@ -1031,21 +1031,22 @@ public final class BeanIndexMain {
     LedgerAccountingHistory history =
         new LedgerAccountingHistory(historyEpochs, historyRewardEpochs);
     accounting.retainHistoryIn(history);
-    // Genesis-derived epoch wall-clock (task #21): when a shelley-genesis is provided the epoch
-    // start/end times become real (systemStart + firstSlot·slotLength). Installed only for
-    // uniform-slot networks — mainnet's Byron prefix (20s slots) breaks the single-slotLength
-    // formula, so its epoch times stay stubbed pending a Byron-aware clock (see EpochTime).
-    if (shelleyGenesis != null && !"mainnet".equalsIgnoreCase(network)) {
+    // Genesis-derived wall-clock (tasks #21/#64): when a shelley-genesis is provided the epoch
+    // start/end AND block/transaction timestamps become real. The clock is era-aware — uniform-slot
+    // networks use systemStart + firstSlot·slotLength; mainnet uses the Byron-prefix schedule (20s
+    // slots until the Shelley hard-fork slot, 1s thereafter), so it is now installed for mainnet
+    // too.
+    if (shelleyGenesis != null) {
       try {
         EpochTime epochTime =
             GenesisAccounting.parseEpochTime(
-                Files.readString(Path.of(shelleyGenesis)), EpochSlots.forNetwork(network));
+                Files.readString(Path.of(shelleyGenesis)), network, EpochSlots.forNetwork(network));
         accounting.withEpochTime(epochTime);
         System.out.println(
-            "[bean-index] epoch wall-clock wired from genesis systemStart "
-                + epochTime.systemStart());
+            "[bean-index] wall-clock wired from genesis systemStart " + epochTime.systemStart());
       } catch (IOException | RuntimeException e) {
-        System.err.println("[bean-index] epoch time unavailable (epoch start/end stubbed): " + e);
+        System.err.println(
+            "[bean-index] wall-clock unavailable (block/tx/epoch times stubbed): " + e);
       }
     }
     // Task #57/#59: install the decoded protocol parameters so /api/v1/network/protocolParams

@@ -30,8 +30,9 @@ import java.util.Optional;
  * ledger-accounting projection's σ distribution; for a <b>past (settled)</b> epoch they — plus the
  * block count, transaction count, fees and rewards — come from the retained {@link EpochHistory}
  * snapshot ({@link LedgerAccountingHistory}). Epoch {@code startTime}/{@code endTime} come from the
- * genesis-derived {@link EpochTime} when one is installed on the projection (task&nbsp;#21);
- * otherwise they are null-stubbed (see {@link ScanStubs}).
+ * genesis-derived {@link EpochTime} when one is installed on the projection (tasks&nbsp;#21/#64 —
+ * era-aware, so served on mainnet's Byron-prefix schedule too); otherwise they are null-stubbed
+ * (see {@link ScanStubs}).
  */
 public final class ScanEpochApi {
 
@@ -88,9 +89,10 @@ public final class ScanEpochApi {
 
   /**
    * Emit the epoch's {@code startTime}/{@code endTime} from the genesis-derived {@link EpochTime}
-   * installed on the projection (task&nbsp;#21) — a pure function of the epoch number, so valid for
-   * current, next and past epochs alike. When no {@link EpochTime} is wired (no genesis, or a
-   * network where the uniform-slot assumption does not hold) both stay null-stubbed.
+   * installed on the projection (tasks&nbsp;#21/#64) — a pure function of the epoch number, so
+   * valid for current, next and past epochs alike. The clock is era-aware (uniform on the testnets,
+   * Byron-prefix on mainnet), so both are served whenever a genesis wall-clock is wired; they stay
+   * null-stubbed only when none is (no genesis).
    */
   private void emitTimes(Json.Obj o, long epochNo) {
     Optional<EpochTime> et = accounting == null ? Optional.empty() : accounting.epochTime();

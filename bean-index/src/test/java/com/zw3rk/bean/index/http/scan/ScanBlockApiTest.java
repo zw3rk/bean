@@ -25,6 +25,7 @@ import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.Certificates;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Nonce;
+import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import java.math.BigInteger;
@@ -228,6 +229,29 @@ final class ScanBlockApiTest {
     assertTrue(json.contains("\"hotVKey\":null"), json);
     assertTrue(json.contains("\"kesPeriod\":null"), json);
     assertTrue(json.contains("\"sigma\":null"), json);
+  }
+
+  @Test
+  void blockTimestampFromUniformGenesisClock() {
+    // A uniform-slot network (Preview: 1s slots from 2022-10-25T00:00:00Z). The header slot is
+    // 1000,
+    // so timestamp = systemStart + 1000·1s = 2022-10-25T00:16:40Z (hand-computed).
+    long previewSystemStartMs = 1_666_656_000_000L; // 2022-10-25T00:00:00Z
+    SlotTime uniform = SlotTime.of(previewSystemStartMs, 0L); // shelleyFirstSlot = 0 ⇒ 1s slots
+    String json =
+        ScanBlockApi.block(
+            BLOCK_HASH, header(filled(32, 0xAA)), List.of(), OptionalLong.of(1), uniform);
+    assertTrue(json.contains("\"timestamp\":\"2022-10-25T00:16:40Z\""), json);
+    assertFalse(json.contains("\"timestamp\":null"), json);
+  }
+
+  @Test
+  void blockTimestampNullWhenNoGenesisClockWired() {
+    // No SlotTime wired (null) → timestamp stays null-stubbed (registered in ScanStubs).
+    String json =
+        ScanBlockApi.block(
+            BLOCK_HASH, header(filled(32, 0xAA)), List.of(), OptionalLong.of(1), (SlotTime) null);
+    assertTrue(json.contains("\"timestamp\":null"), json);
   }
 
   @Test

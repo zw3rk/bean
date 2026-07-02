@@ -20,9 +20,11 @@ import com.zw3rk.bean.consensus.LeaderElection;
 import com.zw3rk.bean.consensus.PraosHeader;
 import com.zw3rk.bean.index.http.Json;
 import com.zw3rk.bean.ledger.conway.Nonce;
+import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import java.math.BigInteger;
+import java.time.Instant;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
@@ -48,8 +50,12 @@ import java.util.OptionalLong;
  * {@code natural}: the {@code "L"}-domain leader value ({@link LeaderElection#leaderValue}) and the
  * {@code "N"}-domain nonce contribution ({@link Nonce#fromVrfOutput}). When the raw header is
  * absent/undecodable (e.g. a synthetic header or a non-Praos era) those fields fall back to {@code
- * null}. The wall-clock {@code timestamp} stays null-stubbed (needs the genesis system-start) — see
- * {@link ScanStubs}.
+ * null}.
+ *
+ * <p>The wall-clock {@code timestamp} is the block slot's begin-of-slot instant via the era-aware
+ * genesis clock ({@code SlotTime} — uniform on the testnets, Byron-prefix on mainnet,
+ * task&nbsp;#64) when one is wired; it stays null-stubbed when no genesis wall-clock is available —
+ * see {@link ScanStubs}.
  */
 public final class ScanBlockApi {
 
@@ -58,15 +64,31 @@ public final class ScanBlockApi {
   private ScanBlockApi() {}
 
   /**
+   * The cardanoscan block object with no wall-clock wired — the {@code timestamp} stays
+   * null-stubbed (see {@link ScanStubs}). Delegates to {@link #block(byte[], BlockHeader, List,
+   * OptionalLong, SlotTime)}.
+   */
+  public static String block(
+      byte[] blockHash, BlockHeader h, List<Transaction> txs, OptionalLong epoch) {
+    return block(blockHash, h, txs, epoch, null);
+  }
+
+  /**
    * The cardanoscan block object.
    *
    * @param blockHash the block hash (Blake2b-256 of the header CBOR)
    * @param h the decoded block header
    * @param txs the block's transactions, in body order
    * @param epoch the block's epoch, or empty when the epoch→slot map is not wired
+   * @param slotTime the genesis-derived era-aware slot→time clock, or {@code null} when no genesis
+   *     wall-clock is wired (then {@code timestamp} is null-stubbed — task&nbsp;#64)
    */
   public static String block(
-      byte[] blockHash, BlockHeader h, List<Transaction> txs, OptionalLong epoch) {
+      byte[] blockHash,
+      BlockHeader h,
+      List<Transaction> txs,
+      OptionalLong epoch,
+      SlotTime slotTime) {
     long totalOutput = 0;
     long totalFees = 0;
     int assetTxCount = 0;
@@ -101,7 +123,13 @@ public final class ScanBlockApi {
             .num("slot", h.slot())
             .num("absSlot", h.slot());
     o = (epoch.isPresent() ? o.num("epoch", epoch.getAsLong()) : o.nul("epoch"));
-    ScanStubs.nul(o, "timestamp");
+    // Wall-clock timestamp = the slot's begin-of-slot instant via the era-aware clock (task #64);
+    // null-stubbed when no genesis wall-clock is wired.
+    if (slotTime != null) {
+      o.str("timestamp", Instant.ofEpochMilli(slotTime.posixMillis(h.slot())).toString());
+    } else {
+      ScanStubs.nul(o, "timestamp");
+    }
     o.num("txCount", txs.size())
         .num("assetTxCount", assetTxCount)
         .num("totalOutput", totalOutput)

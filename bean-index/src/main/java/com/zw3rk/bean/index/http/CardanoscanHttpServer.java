@@ -17,6 +17,7 @@
 package com.zw3rk.bean.index.http;
 
 import com.zw3rk.bean.index.BlockStore;
+import com.zw3rk.bean.index.EpochTime;
 import com.zw3rk.bean.index.GovernanceStateTracker;
 import com.zw3rk.bean.index.HandleIndex;
 import com.zw3rk.bean.index.LedgerAccountingHistory;
@@ -43,6 +44,7 @@ import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
+import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
@@ -538,7 +540,18 @@ public final class CardanoscanHttpServer implements AutoCloseable {
         ConwayBlockBody.decode(view.bodySegments()).transactions().stream()
             .map(ConwayBlockBody.BlockTransaction::tx)
             .toList();
-    return ScanBlockApi.block(view.headerHash(), h, txs, deriveEpoch(h.slot()));
+    return ScanBlockApi.block(view.headerHash(), h, txs, deriveEpoch(h.slot()), slotTimeOrNull());
+  }
+
+  /**
+   * The genesis-derived era-aware slot→time clock ({@code SlotTime}) carried by the accounting
+   * projection's installed {@link EpochTime} (task&nbsp;#64), or {@code null} when no genesis
+   * wall-clock is wired — then block/transaction {@code timestamp} stays null-stubbed. Shared by
+   * the block and transaction reshapers so their timestamps use the identical clock the epoch
+   * reshaper does.
+   */
+  private SlotTime slotTimeOrNull() {
+    return accounting == null ? null : accounting.epochTime().map(EpochTime::slotTime).orElse(null);
   }
 
   // ---- Transaction ---------------------------------------------------------------------------
@@ -583,7 +596,8 @@ public final class CardanoscanHttpServer implements AutoCloseable {
             deriveEpoch(loc.slot()),
             scriptDataHash,
             metadataJson,
-            in -> index.getMatch(new OutputRef(in.txId(), in.index()))));
+            in -> index.getMatch(new OutputRef(in.txId(), in.index())),
+            slotTimeOrNull()));
   }
 
   // ---- helpers -------------------------------------------------------------------------------
