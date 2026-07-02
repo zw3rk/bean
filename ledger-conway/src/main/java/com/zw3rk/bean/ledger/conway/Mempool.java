@@ -291,6 +291,15 @@ public final class Mempool {
   private LedgerValidator validator;
   private long bytes;
 
+  /** Safety cap on capacity-pressure evictions per admit — bounds worst-case work under the lock. */
+  private static final int MAX_EVICTIONS = 4096;
+
+  // TTL/age backstop (0 => disabled, the default). Age is measured in slots from FIRST admission.
+  private long maxAgeSlots = 0;
+  // tx-id hex -> the effective slot at which the tx was first admitted (the TTL clock). Kept aligned
+  // with acceptedById; cleared wherever the mempool is rebuilt, pruned in remove()/evictToFit().
+  private final Map<String, Long> admittedAtSlot = new HashMap<>();
+
   // Monotone version bumped (under the synchronized monitor) whenever a tx is accepted; lets
   // awaitChange() wake TxSubmission2 / N2C waiters the instant the mempool grows, with no poll
   // latency (mirrors storage ChainDb.tipVersion/awaitTipChange for chain growth).
@@ -414,6 +423,7 @@ public final class Mempool {
     accepted.clear();
     acceptedIds.clear();
     acceptedById.clear();
+    admittedAtSlot.clear();
     bytes = 0;
     for (Tx tx : previous) {
       add(tx);
@@ -515,7 +525,8 @@ public final class Mempool {
       // already held — accept idempotently
       return observed(standaloneTxCbor, txId, new Accepted(txId), TxObserver.Verdict.ACCEPTED);
     }
-    if (bytes + tx.size() > maxBytes) {
+    if (!evictToFit(tx.size())) {
+      // Only reachable when the tx alone exceeds the whole budget (eviction cannot make room).
       return observed(
           standaloneTxCbor,
           txId,
@@ -611,6 +622,16 @@ public final class Mempool {
   }
 
   /**
+   * Set the TTL/age backstop in slots (0 or negative disables it, the default). On each {@link
+   * #revalidate()} a held tx older than this — measured from its first admission against the
+   * effective slot — is dropped, so a stale tx cannot linger indefinitely and wedge capacity. Off
+   * by default: no behaviour change until an operator wires it.
+   */
+  public synchronized void setMaxAgeSlots(long slots) {
+    this.maxAgeSlots = Math.max(0, slots);
+  }
+
+  /**
    * Wire a wall-clock slot source for validity-interval admission (TX-4). Pass a supplier of the
    * current slot derived from the wall clock; admission then judges validity intervals against
    * {@code max(tipSlot, wallClock)}, matching cardano-node's mempool. Pass {@code null} to fall
@@ -652,17 +673,37 @@ public final class Mempool {
    * witness validation.
    */
   public synchronized void revalidate(Map<Transaction.Input, UtxoEntry> newTipUtxo) {
-    List<Tx> previous = List.copyOf(accepted);
+    // TTL/age backstop (#135): carry forward only txs within maxAgeSlots of their FIRST admission,
+    // so a stale tx cannot linger and wedge capacity. Snapshot the admission slots before the
+    // rebuild clears them; disabled (keeps all) when maxAgeSlots <= 0 (the default).
+    long now = effectiveSlot();
+    Map<String, Long> priorSlots = Map.copyOf(admittedAtSlot);
+    List<Tx> previous = new ArrayList<>(accepted.size());
+    for (Tx tx : accepted) {
+      if (!isStale(tx, priorSlots, now)) {
+        previous.add(tx);
+      }
+    }
     if (fullValidation) {
       setTip(newTipUtxo);
     } else {
       accepted.clear();
       acceptedIds.clear();
       acceptedById.clear();
+      admittedAtSlot.clear();
       bytes = 0;
     }
     for (Tx tx : previous) {
       add(tx);
+    }
+    // add() -> store() re-stamped each survivor's admission slot to `now`; restore the ORIGINAL so
+    // age accrues from first admission (a survivor still ages out on a LATER revalidate).
+    for (Tx tx : previous) {
+      String idHex = HEX.formatHex(tx.transaction().txId());
+      Long orig = priorSlots.get(idHex);
+      if (orig != null && admittedAtSlot.containsKey(idHex)) {
+        admittedAtSlot.put(idHex, orig);
+      }
     }
   }
 
@@ -688,6 +729,7 @@ public final class Mempool {
       if (tx != null) {
         accepted.remove(tx);
         acceptedIds.remove(idHex);
+        admittedAtSlot.remove(idHex);
         bytes -= tx.size();
       }
     }
@@ -915,11 +957,52 @@ public final class Mempool {
     }
   }
 
+  /**
+   * Capacity-pressure anti-wedge backstop (#135): make room for an {@code incoming}-byte tx by
+   * evicting the OLDEST held transactions (arrival order, {@code accepted.get(0)}), so a full
+   * mempool can never permanently reject new submits. Bounded by {@link #MAX_EVICTIONS} and by the
+   * mempool emptying; returns true once there is room. A single tx larger than {@code maxBytes} can
+   * never fit and returns false (the caller then rejects it, unchanged). Runs under the caller's
+   * monitor (invoked only from the synchronized {@link #admit}). Like {@link #remove}, it does not
+   * rebuild the working overlay — the next {@link #revalidate} reconciles it.
+   *
+   * <p>This deliberately deviates from cardano-node (which hard-rejects when full): it is a defensive
+   * safety net, secondary to the follow-path drain ({@code MempoolPruneBlockSink}, #133) that keeps
+   * the mempool bounded in normal operation.
+   */
+  private boolean evictToFit(long incoming) {
+    int evicted = 0;
+    while (bytes + incoming > maxBytes && !accepted.isEmpty() && evicted < MAX_EVICTIONS) {
+      Tx oldest = accepted.remove(0);
+      String idHex = HEX.formatHex(oldest.transaction().txId());
+      acceptedIds.remove(idHex);
+      acceptedById.remove(idHex);
+      admittedAtSlot.remove(idHex);
+      bytes -= oldest.size();
+      evicted++;
+    }
+    return bytes + incoming <= maxBytes;
+  }
+
+  /**
+   * TTL/age backstop predicate: whether {@code tx} is older than {@link #maxAgeSlots} (measured from
+   * first admission against {@code now}). Disabled — always false — when {@code maxAgeSlots <= 0} or
+   * no slot is known yet ({@code now < 0}), so the default build is unchanged.
+   */
+  private boolean isStale(Tx tx, Map<String, Long> slots, long now) {
+    if (maxAgeSlots <= 0 || now < 0) {
+      return false;
+    }
+    Long admitted = slots.get(HEX.formatHex(tx.transaction().txId()));
+    return admitted != null && now - admitted > maxAgeSlots;
+  }
+
   private void store(Tx tx, byte[] txId) {
     accepted.add(tx);
     String idHex = HEX.formatHex(txId);
     acceptedIds.add(idHex);
     acceptedById.put(idHex, tx);
+    admittedAtSlot.put(idHex, effectiveSlot()); // TTL clock: first-admission slot (#135)
     bytes += tx.size();
     changeVersion++;
     notifyAll(); // release awaitChange() waiters — a new tx is available to announce/diffuse
@@ -939,6 +1022,7 @@ public final class Mempool {
     this.accepted.clear();
     this.acceptedIds.clear();
     this.acceptedById.clear();
+    this.admittedAtSlot.clear();
     this.bytes = 0;
   }
 }

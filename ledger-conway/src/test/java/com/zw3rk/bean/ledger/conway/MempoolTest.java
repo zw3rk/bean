@@ -674,4 +674,114 @@ final class MempoolTest {
         Mempool.Accepted.class, result, "a misbehaving observer cannot fail admission");
     assertEquals(1, mempool.size());
   }
+
+  // ---- MW3: defensive anti-wedge backstop (capacity-pressure eviction + TTL) --------------------
+
+  @Test
+  void capacityPressureEvictsOldestToAdmitNewTx() {
+    // #135 backstop: when the byte budget is full, admit() evicts the OLDEST held tx to make room,
+    // so a full mempool can never PERMANENTLY reject new submits (the wedge this guards against).
+    // This deliberately deviates from cardano-node's hard-reject-when-full; it is a safety net
+    // secondary to the #133 follow-path drain, which keeps the mempool bounded in normal operation.
+    Transaction.Input inA = new Transaction.Input(filled(32, 0x0A), 0);
+    Transaction.Input inB = new Transaction.Input(filled(32, 0x0B), 0);
+    byte[] noWits = new CborWriter().writeMapHeader(0).toByteArray();
+    byte[] txA = standaloneTx(inA, 1000, noWits);
+    byte[] txB = standaloneTx(inB, 1000, noWits);
+    Mempool mempool = Mempool.witnessesValid(txA.length); // budget holds exactly one tx
+
+    assertInstanceOf(Mempool.Accepted.class, mempool.admit(txA));
+    assertEquals(1, mempool.size());
+    byte[] idA = Mempool.Tx.decode(txA).transaction().txId();
+    byte[] idB = Mempool.Tx.decode(txB).transaction().txId();
+    assertTrue(mempool.hasTx(idA), "txA admitted");
+
+    assertInstanceOf(Mempool.Accepted.class, mempool.admit(txB)); // must evict txA to fit txB
+    assertEquals(1, mempool.size(), "still exactly one tx — the oldest evicted for the newer");
+    assertTrue(mempool.hasTx(idB), "the newer tx was admitted under pressure");
+    assertFalse(mempool.hasTx(idA), "the oldest tx was evicted under capacity pressure");
+    assertEquals(txB.length, mempool.byteSize(), "byte counter reflects only the surviving tx");
+  }
+
+  @Test
+  void singleTxLargerThanBudgetIsStillRejected() {
+    // A tx that alone exceeds the whole budget can never fit — eviction of an empty mempool cannot
+    // make room, so admission still rejects (the pre-backstop behaviour for this case is preserved).
+    Transaction.Input a = new Transaction.Input(filled(32, 0x0A), 0);
+    byte[] noWits = new CborWriter().writeMapHeader(0).toByteArray();
+    byte[] tx = standaloneTx(a, 1000, noWits);
+    Mempool mempool = Mempool.witnessesValid(tx.length - 1); // one byte too small for any single tx
+
+    Mempool.Result r = mempool.admit(tx);
+    assertInstanceOf(Mempool.Rejected.class, r);
+    assertTrue(
+        ((Mempool.Rejected) r).reason().contains("byte budget exceeded"),
+        "the oversize tx is rejected with the budget message");
+    assertEquals(0, mempool.size(), "nothing is held after rejecting an oversize tx");
+  }
+
+  @Test
+  void budgetFullThenRemoveFreesSpaceThenAdmitSucceeds() {
+    // The follow-path drain invariant: removing a confirmed tx frees its bytes, so a subsequent
+    // admit fits — the mempool is never permanently wedged (this is what MempoolPruneBlockSink does).
+    Transaction.Input inA = new Transaction.Input(filled(32, 0x0A), 0);
+    Transaction.Input inB = new Transaction.Input(filled(32, 0x0B), 0);
+    byte[] noWits = new CborWriter().writeMapHeader(0).toByteArray();
+    byte[] txA = standaloneTx(inA, 1000, noWits);
+    byte[] txB = standaloneTx(inB, 1000, noWits);
+    Mempool mempool = Mempool.witnessesValid(txA.length); // holds exactly one tx
+    assertInstanceOf(Mempool.Accepted.class, mempool.admit(txA));
+
+    byte[] idA = Mempool.Tx.decode(txA).transaction().txId();
+    mempool.remove(List.of(idA));
+    assertEquals(0, mempool.size(), "remove frees the slot");
+    assertEquals(0, mempool.byteSize(), "and its bytes");
+    assertInstanceOf(Mempool.Accepted.class, mempool.admit(txB), "a subsequent admit now fits");
+    assertEquals(1, mempool.size());
+  }
+
+  @Test
+  void ttlEvictionDropsStaleEntriesOnRevalidate() {
+    // A tx that has lingered longer than the TTL is dropped on revalidate even though it is still
+    // ledger-valid — the age backstop, so a stuck tx cannot pin capacity forever.
+    Transaction.Input a = new Transaction.Input(filled(32, 0x0A), 0);
+    Mempool mempool = new Mempool(tipWith(a, 1000), null, -1, 1 << 20);
+    mempool.setMaxAgeSlots(10);
+    mempool.setCurrentSlot(0);
+    assertTrue(mempool.add(tx(id(1), List.of(a), 1000, 100)), "admitted at slot 0");
+    assertEquals(1, mempool.size());
+
+    mempool.setCurrentSlot(100); // 100 slots later — well past the 10-slot TTL
+    mempool.revalidate();
+    assertEquals(0, mempool.size(), "a tx older than the TTL is dropped on revalidate");
+    assertEquals(0, mempool.byteSize());
+  }
+
+  @Test
+  void ttlEvictionKeepsARecentValidTxWithinTheWindow() {
+    // Negative: a still-valid tx younger than the TTL is kept — eviction must not drop fresh txs.
+    Transaction.Input a = new Transaction.Input(filled(32, 0x0A), 0);
+    Mempool mempool = new Mempool(tipWith(a, 1000), null, -1, 1 << 20);
+    mempool.setMaxAgeSlots(10);
+    mempool.setCurrentSlot(0);
+    assertTrue(mempool.add(tx(id(1), List.of(a), 1000, 100)));
+
+    mempool.setCurrentSlot(5); // age 5 < TTL 10
+    mempool.revalidate();
+    assertEquals(1, mempool.size(), "a valid tx within the TTL window is kept");
+  }
+
+  @Test
+  void ttlDisabledByDefaultKeepsAnOldTxOnRevalidate() {
+    // With no setMaxAgeSlots (the default, disabled) a still-valid tx is never aged out, no matter
+    // how many slots pass — the zero-behaviour-change guarantee when the backstop is unwired.
+    Transaction.Input a = new Transaction.Input(filled(32, 0x0A), 0);
+    Mempool mempool = new Mempool(tipWith(a, 1000), null, -1, 1 << 20);
+    mempool.setCurrentSlot(0);
+    assertTrue(mempool.add(tx(id(1), List.of(a), 1000, 100)));
+
+    mempool.setCurrentSlot(1_000_000);
+    mempool.revalidate();
+    assertEquals(1, mempool.size(), "TTL disabled ⇒ age never drops a still-valid tx");
+  }
 }
