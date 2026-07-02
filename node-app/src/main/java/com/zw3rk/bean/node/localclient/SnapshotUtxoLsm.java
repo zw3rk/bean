@@ -332,6 +332,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
    * List)}. Callers that do not fetch EBs (e.g. {@code --leios-wire none}) pass an empty list and
    * get the prior RB-only behaviour exactly.
    */
+  @Override
   public void applyBlock(LedgerPoint point, byte[] rawBlock, List<byte[]> endorserBlockTxBodies) {
     BlockView block = BlockView.decode(rawBlock);
     if (block.isConway()) {

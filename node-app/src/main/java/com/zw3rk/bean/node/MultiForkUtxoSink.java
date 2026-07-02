@@ -120,6 +120,22 @@ public final class MultiForkUtxoSink implements BlockSink {
 
   @Override
   public synchronized void applyBlock(LedgerPoint point, byte[] rawBlock) {
+    applyForward(point, rawBlock, java.util.List.of());
+  }
+
+  /**
+   * B3.4b (lode/plan/leios-block-adoption-milestone.md): apply a rolled-forward RB together with the
+   * transaction bodies of the Endorser Block(s) it anchors, so an EB-carried spend is folded into
+   * the selected fork's UTxO — not just the RB's own txs. Without this the multi-peer producer's
+   * UTxO is incomplete on a Leios net and forges double-spends.
+   */
+  @Override
+  public synchronized void applyBlock(
+      LedgerPoint point, byte[] rawBlock, java.util.List<byte[]> endorserBlockTxBodies) {
+    applyForward(point, rawBlock, endorserBlockTxBodies);
+  }
+
+  private void applyForward(LedgerPoint point, byte[] rawBlock, java.util.List<byte[]> ebTxBodies) {
     // Idempotent per point: ignore a block at or before the point we've already applied. Mirrors
     // SnapshotUtxoLsm#apply so the follow path's catch-up↔live overlap / batch re-fetch (which
     // re-delivers blocks) never double-applies a diff to the selected fork.
@@ -127,7 +143,7 @@ public final class MultiForkUtxoSink implements BlockSink {
     if (at != null && point.slot() <= at.slot()) {
       return;
     }
-    Map<UtxoKey, UtxoLookup> diff = diffOf(rawBlock);
+    Map<UtxoKey, UtxoLookup> diff = diffOf(rawBlock, ebTxBodies);
     if (diff == null) {
       return; // pre-Conway / unknown era — nothing to apply (matches SnapshotUtxoLsm)
     }
@@ -246,13 +262,14 @@ public final class MultiForkUtxoSink implements BlockSink {
    * a Dijkstra arm-8 ranking block folds only its Conway-shaped first four segments (the leios/peras
    * cert segments carry no UTxO).
    */
-  private static Map<UtxoKey, UtxoLookup> diffOf(byte[] rawBlock) {
+  private static Map<UtxoKey, UtxoLookup> diffOf(byte[] rawBlock, java.util.List<byte[]> ebTxBodies) {
     BlockView block = BlockView.decode(rawBlock);
     if (block.isConway()) {
-      return UtxoBlockDiff.of(ConwayBlockBody.decode(block.bodySegments()));
+      return UtxoBlockDiff.of(ConwayBlockBody.decode(block.bodySegments()), ebTxBodies);
     }
     if (block.isDijkstra()) {
-      return UtxoBlockDiff.of(ConwayBlockBody.decode(block.bodySegments().subList(0, 4)));
+      return UtxoBlockDiff.of(
+          ConwayBlockBody.decode(block.bodySegments().subList(0, 4)), ebTxBodies);
     }
     return null;
   }
