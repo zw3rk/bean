@@ -24,6 +24,7 @@ import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.HandleIndex;
 import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.IngestBlock;
+import com.zw3rk.bean.index.LedgerProjection;
 import com.zw3rk.bean.index.cnt.AdaHandle;
 import com.zw3rk.bean.index.cnt.AssetFingerprint;
 import com.zw3rk.bean.index.cnt.CardanoAddress;
@@ -233,6 +234,52 @@ final class RichHttpServerTest {
     HttpResponse<String> r = get("/dex/pools");
     assertEquals(400, r.statusCode());
     assertTrue(r.body().contains("dex API is not enabled"), r.body());
+  }
+
+  @Test
+  void projectionRoutesReturnServiceUnavailableWhenBundleIsNotReady() throws Exception {
+    InMemoryIndex idx = new InMemoryIndex();
+    idx.apply(
+        new IngestBlock(
+            Fixtures.point(100, 0xA1),
+            1,
+            List.of(
+                Fixtures.btx(
+                    Fixtures.tx(
+                        0x42,
+                        List.of(),
+                        List.of(Fixtures.adaOut(addrA, 1_000_000L)))))));
+    RichHttpServer s =
+        new RichHttpServer(
+            idx,
+            new HandleIndex(),
+            new DexApi(new DexPoolTracker(), new DexTradeTracker()),
+            new LedgerProjection(),
+            0,
+            null,
+            null,
+            false);
+    try {
+      String bu = "http://127.0.0.1:" + s.start(0);
+
+      assertEquals(200, getAt(bu, "/address/" + CardanoAddress.toBech32(addrA)).statusCode());
+
+      HttpResponse<String> dex = getAt(bu, "/dex/pools");
+      assertEquals(503, dex.statusCode());
+      assertTrue(dex.body().contains("DEX projection is warming"), dex.body());
+
+      HttpResponse<String> ledger = getAt(bu, "/pools");
+      assertEquals(503, ledger.statusCode());
+      assertTrue(ledger.body().contains("ledger projection is warming"), ledger.body());
+
+      HttpResponse<String> handleHistory = getAt(bu, "/handle/$cardano?at_slot=100");
+      assertEquals(503, handleHistory.statusCode());
+      assertTrue(
+          handleHistory.body().contains("historical handle projection is warming"),
+          handleHistory.body());
+    } finally {
+      s.close();
+    }
   }
 
   @Test

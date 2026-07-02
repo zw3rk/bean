@@ -85,7 +85,17 @@ public final class OgmiosWebSocketServer implements AutoCloseable {
       TxSubmitter submitter,
       BlockStore blockStore,
       LeiosIndex leiosIndex) {
-    this.rpc = new OgmiosRpc(index, projection, submitter, leiosIndex);
+    this(index, projection, submitter, blockStore, leiosIndex, true);
+  }
+
+  public OgmiosWebSocketServer(
+      QueryIndex index,
+      LedgerProjection projection,
+      TxSubmitter submitter,
+      BlockStore blockStore,
+      LeiosIndex leiosIndex,
+      boolean projectionApisReady) {
+    this.rpc = new OgmiosRpc(index, projection, submitter, leiosIndex, projectionApisReady);
     this.blockStore = blockStore;
   }
 

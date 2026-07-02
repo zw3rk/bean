@@ -88,6 +88,22 @@ final class BeanIndexProjectionAssemblyTest {
   }
 
   @Test
+  void nonEmptyRocksDbWithoutProjectionSeedMarksProjectionApisNotReady() throws Exception {
+    InMemoryIndex index = new InMemoryIndex();
+    index.apply(new IngestBlock(Fixtures.point(100, 0xA1), 1, List.of()));
+
+    BeanIndexMain.RuntimeProjections projections =
+        BeanIndexMain.assembleRuntimeProjections(
+            Map.of("--backend", "rocksdb"),
+            new ChainEventBus(),
+            index,
+            "preview",
+            ProjectionSeed.EMPTY);
+
+    assertFalse(projections.projectionApisReady());
+  }
+
+  @Test
   void rocksDbRuntimeProjectionBundlePersistsAndRestores(@TempDir Path dir) throws Exception {
     Map<String, String> opts = Map.of("--backend", "rocksdb", "--rocksdb-dir", dir.toString());
     IngestBlock block = new IngestBlock(Fixtures.point(100, 0xA1), 1, List.of());

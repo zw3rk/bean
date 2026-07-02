@@ -217,7 +217,8 @@ public final class BeanIndexMain {
               projections.accountingHistory(),
               projections.governanceTracker(),
               projections.withdrawalTracker(),
-              leios.index());
+              leios.index(),
+              projections.projectionApisReady());
       System.out.printf(
           Locale.ROOT,
           "[bean-index] API serving ready in %.1fms; startup total %.1fms%n",
@@ -387,7 +388,10 @@ public final class BeanIndexMain {
       // Bootstrap catch-up plan (§W2c): fold the accounting projection over the settled store up to
       // the persisted index tip when it was seeded ahead-of-index. NONE for the non-persistent /
       // checkpoint-restored / unseeded cases. Consumed once, before the main backfill, in main().
-      AccountingCatchupPlan accountingCatchup) {
+      AccountingCatchupPlan accountingCatchup,
+      // Whether the projection-backed APIs (DEX, ledger, historical handle) are ready to serve, or
+      // must fail closed with 503 (a non-empty RocksDB backend opened without a projection seed).
+      boolean projectionApisReady) {
     ProjectionBundleStore.Bundle snapshotBundle() {
       return new ProjectionBundleStore.Bundle(
           handleIndex.snapshot(),
@@ -641,7 +645,8 @@ public final class BeanIndexMain {
         anchorArchive,
         governanceTracker,
         withdrawalTracker,
-        accounting.catchup());
+        accounting.catchup(),
+        projectionApisReady(opts, projectionSeed, index));
   }
 
   /**
@@ -1159,6 +1164,15 @@ public final class BeanIndexMain {
     int relayPort = port(opts, "--relay-port", 3001);
     long magic = (long) port(opts, "--relay-magic", 2);
     return new N2nBlockSource(host, relayPort, magic, Integer.MAX_VALUE);
+  }
+
+  private static boolean projectionApisReady(
+      Map<String, String> opts, ProjectionSeed projectionSeed, QueryIndex index) {
+    String backend = opts.get("--backend");
+    if (!"rocksdb".equals(backend) && !"lsm".equals(backend)) {
+      return true;
+    }
+    return projectionSeed.complete() || index.tip().isEmpty();
   }
 
   private static void runLsmBuild(Map<String, String> opts) throws Exception {
@@ -2007,10 +2021,53 @@ public final class BeanIndexMain {
         WithdrawalTracker withdrawalTracker,
         LeiosIndex leiosIndex)
         throws IOException {
+      return start(
+          index,
+          blockStore,
+          submitter,
+          ports,
+          handleIndex,
+          ledgerProjection,
+          dexApi,
+          networkId,
+          epochToFirstSlot,
+          accounting,
+          optimalPoolCount,
+          accountingHistory,
+          governanceTracker,
+          withdrawalTracker,
+          leiosIndex,
+          true);
+    }
+
+    /**
+     * Fullest form: the ledger-accounting projections (cardanoscan surface) + the optional Leios
+     * object store + projection-backed API readiness supplied by the runtime backend.
+     */
+    public static Servers start(
+        QueryIndex index,
+        BlockStore blockStore,
+        TxSubmitter submitter,
+        Ports ports,
+        HandleIndex handleIndex,
+        LedgerProjection ledgerProjection,
+        DexApi dexApi,
+        int networkId,
+        java.util.function.LongUnaryOperator epochToFirstSlot,
+        LedgerAccountingProjection accounting,
+        long optimalPoolCount,
+        LedgerAccountingHistory accountingHistory,
+        GovernanceStateTracker governanceTracker,
+        WithdrawalTracker withdrawalTracker,
+        LeiosIndex leiosIndex,
+        boolean projectionApisReady)
+        throws IOException {
       KupoHttpServer kupo = new KupoHttpServer(index);
-      OgmiosServer ogmios = new OgmiosServer(index, ledgerProjection, submitter, leiosIndex);
+      OgmiosServer ogmios =
+          new OgmiosServer(index, ledgerProjection, submitter, leiosIndex, projectionApisReady);
       OgmiosWebSocketServer ogmiosWs =
-          new OgmiosWebSocketServer(index, ledgerProjection, submitter, blockStore, leiosIndex);
+          new OgmiosWebSocketServer(
+              index, ledgerProjection, submitter, blockStore, leiosIndex, projectionApisReady);
       UtxoRpcServer utxorpc = new UtxoRpcServer(index, blockStore);
       RichHttpServer rich =
           new RichHttpServer(
@@ -2020,7 +2077,8 @@ public final class BeanIndexMain {
               ledgerProjection,
               networkId,
               epochToFirstSlot,
-              leiosIndex);
+              leiosIndex,
+              projectionApisReady);
       // The cardanoscan.io-compatible surface (kalxas.com / kalxas.rest) — shares the same index /
       // block store / ledger + accounting projections; emits cardanoscan's JSON shapes. The
       // governance tracker backs the DRep voting-power field.

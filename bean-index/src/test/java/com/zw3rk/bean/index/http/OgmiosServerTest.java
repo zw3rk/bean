@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.IngestBlock;
+import com.zw3rk.bean.index.LedgerProjection;
 import com.zw3rk.bean.index.cnt.CardanoAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -66,9 +67,13 @@ final class OgmiosServerTest {
   }
 
   private String post(String body) throws Exception {
+    return postAt(base, body);
+  }
+
+  private String postAt(String endpoint, String body) throws Exception {
     return client
         .send(
-            HttpRequest.newBuilder(URI.create(base))
+            HttpRequest.newBuilder(URI.create(endpoint))
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(body))
                 .build(),
@@ -101,6 +106,21 @@ final class OgmiosServerTest {
             "{\"jsonrpc\":\"2.0\",\"method\":\"queryLedgerState/rewardAccountSummaries\",\"id\":3}");
     assertTrue(r.contains("-32601"), r);
     assertTrue(r.contains("\"error\""));
+  }
+
+  @Test
+  void governanceProjectionReturnsWarmingErrorWhenBundleIsNotReady() throws Exception {
+    InMemoryIndex index = new InMemoryIndex();
+    index.apply(new IngestBlock(Fixtures.point(100, 0xA1), 1, List.of()));
+    try (OgmiosServer s = new OgmiosServer(index, new LedgerProjection(), null, null, false)) {
+      String endpoint = "http://127.0.0.1:" + s.start(0);
+      String r =
+          postAt(
+              endpoint,
+              "{\"jsonrpc\":\"2.0\",\"method\":\"queryLedgerState/governanceProposals\",\"id\":4}");
+      assertTrue(r.contains("-32000"), r);
+      assertTrue(r.contains("ledger projection is warming"), r);
+    }
   }
 
   @Test

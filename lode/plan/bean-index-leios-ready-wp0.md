@@ -103,4 +103,7 @@ The first additive code slice is:
 - `InMemoryLeiosIndex` with stable ordering, dedupe, off-chain retention pruning, and on-chain RB cert rollback by canonical point.
 - Design-only `IndexViewId`; no existing `QueryIndex` or `RocksDbIndex` keyspace is changed.
 
-RocksDB persistence, wire follower, API surfaces, runtime flags, and Dijkstra canonical ingest remain later work packages.
+Subsequent staged slices have since added RocksDB Leios persistence, the wire/follower adapter,
+API surfaces, runtime flags, raw RB cert projection, and guarded Dijkstra canonical ingest. Final
+production Leios remains gated on frozen CIP-0164/Dijkstra wire/CDDL pinning and live preview/testnet
+validation.

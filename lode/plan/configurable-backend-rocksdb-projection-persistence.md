@@ -176,7 +176,7 @@ becomes a measured problem.
       as the dev bypass.
 - [x] On open, run the projection-only catch-up `(manifestTip, indexTip]` from
       `ImmutableDb` using `RocksDbProjectionRepair`, then hand off to live follow.
-- [ ] Gate projection-backed routes behind a "projections warming" readiness flag
+- [x] Gate projection-backed routes behind a "projections warming" readiness flag
       until caught up to the served tip.
 
 **Phase 2 — write-side checkpointing:**
@@ -203,9 +203,9 @@ becomes a measured problem.
 - A rollback below the volatile window (or a cold open) is serviced by **re-fold
   from the last checkpoint** — the same code path, so there is one recovery
   mechanism, not two.
-- Because the RocksDB index may sit ahead of the restored projections during the
-  re-fold, this doc still requires an explicit readiness gate before serving
-  projection-backed routes.
+- Projection-backed routes are gated by an explicit readiness flag: degraded RocksDB/LSM opens
+  continue serving Tier-1 canonical queries, while DEX, ledger/governance, and historical handle
+  routes report warming/unavailable until a complete projection bundle is present.
 
 ## 6. Test strategy (synthetic-first, per project convention)
 

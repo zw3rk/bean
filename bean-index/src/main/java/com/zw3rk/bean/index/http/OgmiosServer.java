@@ -56,7 +56,16 @@ public final class OgmiosServer implements AutoCloseable {
 
   public OgmiosServer(
       QueryIndex index, LedgerProjection projection, TxSubmitter submitter, LeiosIndex leiosIndex) {
-    this.rpc = new OgmiosRpc(index, projection, submitter, leiosIndex);
+    this(index, projection, submitter, leiosIndex, true);
+  }
+
+  public OgmiosServer(
+      QueryIndex index,
+      LedgerProjection projection,
+      TxSubmitter submitter,
+      LeiosIndex leiosIndex,
+      boolean projectionApisReady) {
+    this.rpc = new OgmiosRpc(index, projection, submitter, leiosIndex, projectionApisReady);
   }
 
   /** Start on {@code port} (0 = ephemeral) on the default (Helidon) transport; returns the port. */

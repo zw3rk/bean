@@ -53,6 +53,7 @@ public final class RichHttpServer implements AutoCloseable {
   private final DexApi dexApi;
   private final LedgerEntityApi ledgerApi; // nullable: Tier-2 pool/gov routes (LedgerProjection)
   private final LeiosApi leiosApi; // nullable: optional Leios object store
+  private final boolean projectionApisReady;
   private QueryHttpTransport transport;
 
   public RichHttpServer(QueryIndex index) {
@@ -99,12 +100,25 @@ public final class RichHttpServer implements AutoCloseable {
       int networkId,
       java.util.function.LongUnaryOperator epochToFirstSlot,
       LeiosIndex leiosIndex) {
+    this(index, handleIndex, dexApi, ledger, networkId, epochToFirstSlot, leiosIndex, true);
+  }
+
+  public RichHttpServer(
+      QueryIndex index,
+      HandleIndex handleIndex,
+      DexApi dexApi,
+      LedgerProjection ledger,
+      int networkId,
+      java.util.function.LongUnaryOperator epochToFirstSlot,
+      LeiosIndex leiosIndex,
+      boolean projectionApisReady) {
     this.index = Objects.requireNonNull(index, "index");
     this.api = new EntityApi(index, handleIndex, null, networkId, epochToFirstSlot);
     this.minswapV2PoolPairApi = new MinswapV2PoolPairApi(index);
     this.dexApi = dexApi;
     this.ledgerApi = ledger == null ? null : new LedgerEntityApi(ledger);
     this.leiosApi = leiosIndex == null ? null : new LeiosApi(leiosIndex);
+    this.projectionApisReady = projectionApisReady;
   }
 
   /** Start on {@code port} (0 = ephemeral) on the default (Helidon) transport; returns the port. */
@@ -138,9 +152,19 @@ public final class RichHttpServer implements AutoCloseable {
     return route(req, req.path());
   }
 
-  /** Uncaught route exception → 400 for bad input, else 500 (preserves the JDK-server contract). */
+  /**
+   * Uncaught route exception → 503 for a projection API that is not yet ready (degraded/warming),
+   * 400 for bad input, else 500 (preserves the JDK-server contract).
+   */
   private static HttpReply error(Throwable t) {
-    int status = t instanceof IllegalArgumentException ? 400 : 500;
+    int status;
+    if (t instanceof ProjectionNotReady) {
+      status = 503;
+    } else if (t instanceof IllegalArgumentException) {
+      status = 400;
+    } else {
+      status = 500;
+    }
     return HttpReply.json(status, Json.obj().str("error", String.valueOf(t.getMessage())).build());
   }
 
@@ -182,7 +206,14 @@ public final class RichHttpServer implements AutoCloseable {
       String name = segment(path, "/handle/");
       Optional<Long> atSlot = atSlot(req);
       return respondOrNotFound(
-          readIndex(() -> atSlot.isPresent() ? api.handleAt(name, atSlot.get()) : api.handle(name)),
+          readIndex(
+              () -> {
+                if (atSlot.isPresent()) {
+                  requireProjectionApisReady("historical handle projection");
+                  return api.handleAt(name, atSlot.get());
+                }
+                return api.handle(name);
+              }),
           "handle");
     } else if ("/cnt/tokens".equals(path) || "/tokens".equals(path)) {
       return HttpReply.json(200, readIndex(() -> api.tokens(tokenRanking(req), tokenLimit(req))));
@@ -348,6 +379,7 @@ public final class RichHttpServer implements AutoCloseable {
   }
 
   private DexApi requireDex() {
+    requireProjectionApisReady("DEX projection");
     if (dexApi == null) {
       throw new IllegalArgumentException("dex API is not enabled");
     }
@@ -355,10 +387,18 @@ public final class RichHttpServer implements AutoCloseable {
   }
 
   private LedgerEntityApi requireLedger() {
+    requireProjectionApisReady("ledger projection");
     if (ledgerApi == null) {
       throw new IllegalArgumentException("ledger projection is not enabled");
     }
     return ledgerApi;
+  }
+
+  private void requireProjectionApisReady(String surface) {
+    if (!projectionApisReady) {
+      throw new ProjectionNotReady(
+          surface + " is warming; projection bundle is missing or still being repaired");
+    }
   }
 
   private <T> T readIndex(Supplier<T> read) {
@@ -472,4 +512,10 @@ public final class RichHttpServer implements AutoCloseable {
   }
 
   private record SlotRange(long from, long to) {}
+
+  private static final class ProjectionNotReady extends RuntimeException {
+    ProjectionNotReady(String message) {
+      super(message);
+    }
+  }
 }

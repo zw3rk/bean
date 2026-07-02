@@ -55,6 +55,7 @@ final class OgmiosRpc {
   private final LedgerProjection projection; // nullable: governance/pool queries need Tier-2
   private final TxSubmitter submitter; // nullable: submitTransaction proxies to a node when set
   private final LeiosApi leiosApi; // nullable: Leios is an optional projection
+  private final boolean projectionApisReady;
 
   OgmiosRpc(QueryIndex index, LedgerProjection projection, TxSubmitter submitter) {
     this(index, projection, submitter, null);
@@ -62,10 +63,20 @@ final class OgmiosRpc {
 
   OgmiosRpc(
       QueryIndex index, LedgerProjection projection, TxSubmitter submitter, LeiosIndex leiosIndex) {
+    this(index, projection, submitter, leiosIndex, true);
+  }
+
+  OgmiosRpc(
+      QueryIndex index,
+      LedgerProjection projection,
+      TxSubmitter submitter,
+      LeiosIndex leiosIndex,
+      boolean projectionApisReady) {
     this.index = Objects.requireNonNull(index, "index");
     this.projection = projection;
     this.submitter = submitter;
     this.leiosApi = leiosIndex == null ? null : new LeiosApi(leiosIndex);
+    this.projectionApisReady = projectionApisReady;
   }
 
   QueryIndex index() {
@@ -252,6 +263,7 @@ final class OgmiosRpc {
    * {@code {proposalCount}} object that broke every client iterating the result (H3).
    */
   private String governanceProposals() {
+    requireProjectionApisReady("ledger projection");
     int count = projection == null ? 0 : projection.tabledProposalCount();
     if (count == 0) {
       return Json.arr().build(); // conformant: no proposals tabled
@@ -321,6 +333,13 @@ final class OgmiosRpc {
 
   private String leiosStatus() {
     return leiosApi == null ? null : leiosApi.status();
+  }
+
+  private void requireProjectionApisReady(String surface) {
+    if (!projectionApisReady) {
+      throw new JsonRpcError(
+          -32000, surface + " is warming; projection bundle is missing or still being repaired");
+    }
   }
 
   private static void requireLeiosRange(long from, long to) {
