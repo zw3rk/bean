@@ -32,13 +32,14 @@ import java.util.Optional;
 /**
  * Reshapes a reward account / stake key into cardanoscan.io's shape ({@code /stakeKey/:x} + {@code
  * /api/v1/rewardAccount}). The delegated-to pool is on-chain-derivable from {@link
- * LedgerProjection}; the stake key's <b>registration status</b> is <em>not</em> — the projection
- * deliberately drops RegStaking/UnRegStaking — so {@code status} is honestly null-stubbed (see
- * {@link ScanStubs}). The <b>stake amount</b> and <b>rewards available</b> come from the
- * ledger-accounting projection (when wired); the <b>per-epoch reward history</b> comes from the
- * retained {@link LedgerAccountingHistory} ({@link #rewardHistory}). The cumulative amount
- * <b>withdrawn</b> ({@code rewardsWithdrawn}) comes from the {@link WithdrawalTracker} (when
- * wired); absent it stays null-stubbed (see {@link ScanStubs}).
+ * LedgerProjection}. The <b>registration status</b>, <b>stake amount</b> and <b>rewards
+ * available</b> come from the ledger-accounting projection (when wired): {@code status} is {@code
+ * registered}/{@code deregistered} from the projection's registered-stake set (cardano-ledger
+ * {@code registered ⇔ cred ∈ dom(rewards)} in the {@code DState} UMap — the projection folds the
+ * {@code reg_cert}/{@code unreg_cert} certs), null when no accounting is wired. The <b>per-epoch
+ * reward history</b> comes from the retained {@link LedgerAccountingHistory} ({@link
+ * #rewardHistory}). The cumulative amount <b>withdrawn</b> ({@code rewardsWithdrawn}) comes from
+ * the {@link WithdrawalTracker} (when wired); absent it stays null-stubbed (see {@link ScanStubs}).
  */
 public final class ScanAccountApi {
 
@@ -77,8 +78,9 @@ public final class ScanAccountApi {
   }
 
   /**
-   * {@code /stakeKey/:x} + {@code /api/v1/rewardAccount}: delegation, stake, rewards ({@code
-   * status} / registration is null-stubbed — not tracked by {@link LedgerProjection}).
+   * {@code /stakeKey/:x} + {@code /api/v1/rewardAccount}: delegation, stake, rewards, and the
+   * registration {@code status} (from the accounting projection's registered-stake set; null when
+   * no accounting is wired).
    *
    * @param rewardAccount the 29-byte reward account (header ‖ 28-byte stake credential hash)
    */
@@ -96,14 +98,19 @@ public final class ScanAccountApi {
 
     long rewards = accounting == null ? 0 : accounting.rewardBalanceOf(cred);
     long utxoStake = accounting == null ? 0 : accounting.utxoStakeOf(cred);
-    // status = whether the stake key is *registered*. LedgerProjection deliberately does not track
-    // RegStaking/UnRegStaking (see LedgerProjection: "no projected state here"), so registration is
-    // not known. Delegation / reward / UTxO presence is NOT the same as registration — it
-    // mis-answers
-    // both ways (funds at an unregistered base address ⇒ false "true"; a registered key with no
-    // delegation/rewards/UTxO ⇒ false "false"). Null-stub it honestly rather than fabricate a
-    // boolean.
-    ScanStubs.nul(o, "status");
+    // status = whether the stake credential is *registered*. The accounting projection's
+    // LedgerState
+    // folds the reg_cert/unreg_cert certs (cardano-ledger: registered ⇔ cred ∈ dom(rewards) in the
+    // DState UMap — the registration set is independent of delegation / rewards / UTxO), so it is
+    // the authoritative source. Served registered/deregistered when accounting is wired; null when
+    // absent (LedgerProjection alone cannot answer it). A snapshot-bootstrapped index may
+    // under-report a pre-snapshot registration that never delegated (only delegating credentials
+    // are seeded into the registered-stake set); a from-genesis fold tracks every cert exactly.
+    if (accounting != null) {
+      o.str("status", accounting.ledger().isRegistered(cred) ? "registered" : "deregistered");
+    } else {
+      ScanStubs.nul(o, "status");
+    }
 
     if (accounting != null) {
       o.num("stake", utxoStake + rewards).num("rewardsAvailable", rewards);

@@ -29,13 +29,16 @@ import java.util.Set;
  * is stable), and its {@code reason} says why and what would fill it. Two kinds:
  *
  * <ul>
- *   <li><b>Ledger-epoch/reward state</b> the indexer deliberately drops (ADR-0011) — pool
- *       live/active stake &amp; saturation &amp; lifetime <em>rewards</em>, reward-account
- *       balances, network reserves/treasury, governance voting power. Filled by persisting epoch
- *       snapshots or bridging Ogmios {@code queryLedgerState}. (Pool lifetime/current-epoch
- *       <em>blocks</em> and the settled-epoch aggregates — incl. txCount and, when a genesis
- *       wall-clock is wired, start/end time — are now served from the ledger-accounting projection
- *       + history.)
+ *   <li><b>Ledger-epoch/reward state</b> — mostly now SERVED from the ledger-accounting projection
+ *       when it is wired, and listed here only to document the JSON {@code null} that field carries
+ *       when the projection is <em>absent</em> (or, for {@code pool.activeStake}, when the set
+ *       snapshot is not yet seeded). Served-when-wired: pool live/active stake, active pledge and
+ *       saturation; reward-account stake / rewards-available / registration status; network
+ *       reserves / treasury / circulating supply; the settled-epoch aggregates (txCount, and — when
+ *       a genesis wall-clock is wired — start/end time); pool lifetime/current-epoch
+ *       <em>blocks</em>; DRep voting power. Still genuinely underivable: pool lifetime
+ *       <em>rewards</em> (per-pool attribution needs the per-epoch go-snapshot delegation graph,
+ *       which the projection does not retain).
  *   <li><b>Fields reachable with more decode/deps we chose not to pull</b> — {@code scriptDataHash}
  *       is not modelled on {@code Transaction}; block {@code timestamp} needs the network genesis
  *       system-start + slot-length. (The deep Praos header crypto — vrf vkey, operational-cert
@@ -76,24 +79,52 @@ public final class ScanStubs {
         "asset.metadata",
         "CIP-25/68 on-chain + CIP-26 registry (ticker/decimals) enrichment is a later pass");
     // Pool stats / reward account / network state / epoch — the ledger-epoch/reward state
-    // (ADR-0011).
-    REASONS.put("pool.liveStake", "needs ledger epoch stake distribution (not indexed)");
-    REASONS.put("pool.activePledge", "needs ledger epoch stake state");
-    REASONS.put("pool.saturationLevel", "needs ledger epoch stake distribution + total-stake");
+    // (ADR-0011), now SERVED from the ledger-accounting projection when it is wired; the reasons
+    // here document the JSON null carried only when it is absent (or, for pool.activeStake, when
+    // the
+    // set snapshot is not yet seeded).
+    REASONS.put(
+        "pool.liveStake",
+        "served from the accounting projection: the live delegated stake (Σ over the pool's"
+            + " delegators of UTxO coin + reward balance, current ledger state — cardano-ledger"
+            + " poolsByTotalStakeFraction); null when no accounting is wired");
+    REASONS.put(
+        "pool.activePledge",
+        "served from the accounting projection: Σ of the pool owners' live stake that delegates to"
+            + " the pool (cardano-ledger accOwnerStake); null when no accounting is wired");
+    REASONS.put(
+        "pool.saturationLevel",
+        "served from the accounting projection: liveStake / (circulation / nOpt), circulation ="
+            + " maxLovelaceSupply − reserves (cardano-ledger maxPool', z0 = 1/nOpt); null when no"
+            + " accounting / circulation / nOpt is available");
     // pool.lifetimeBlocks + pool.currentEpochBlocks are now served from the ledger-accounting
     // projection when it is wired (task #22 — the monotone lifetime accumulator + nesBcur); null
-    // only when no accounting is wired. Lifetime *rewards* stay stubbed: the reward Result is
-    // per-credential, so a per-pool total is not cleanly attributable from it.
+    // only when no accounting is wired. Lifetime *rewards* stay genuinely stubbed.
     REASONS.put(
         "pool.lifetimeRewards",
-        "the reward Result is per-credential (delegators + operator), not attributable per pool");
-    REASONS.put("pool.activeStake", "the ledger-accounting projection is not wired on this index");
+        "attributing the per-credential reward Result (leader → operator, member → each delegator)"
+            + " to a pool needs the per-epoch go-snapshot delegation graph, which the accounting"
+            + " projection does not retain; not derivable from the current bean-index substrate");
+    REASONS.put(
+        "pool.activeStake",
+        "served from the accounting projection: the frozen set stake snapshot (σ) that drives this"
+            + " epoch's leader election (cardano-ledger nesPd = calculatePoolDistr ssStakeSet);"
+            + " null when no accounting is wired or the mark/set/go snapshots are not yet seeded");
     REASONS.put(
         "rewardAccount.status",
-        "stake-key registration is not tracked by LedgerProjection; only delegation/rewards/UTxO"
-            + " presence is known, which is not the same as registration");
-    REASONS.put("rewardAccount.stake", "needs ledger epoch stake state");
-    REASONS.put("rewardAccount.rewardsAvailable", "needs ledger reward state");
+        "served from the accounting projection's registered-stake set (cardano-ledger: registered ⇔"
+            + " credential ∈ dom(rewards) in the DState UMap — the projection folds the"
+            + " reg_cert/unreg_cert certs): registered/deregistered when wired, null when absent. A"
+            + " snapshot-bootstrapped index may under-report a pre-snapshot registration that never"
+            + " delegated; a from-genesis fold tracks every cert exactly");
+    REASONS.put(
+        "rewardAccount.stake",
+        "served from the accounting projection: the credential's live stake (UTxO coin + reward"
+            + " balance) when wired; null when no accounting is wired");
+    REASONS.put(
+        "rewardAccount.rewardsAvailable",
+        "served from the accounting projection's reward balance when wired; null when no accounting"
+            + " is wired");
     // The per-epoch reward *earned* history is real (/api/v1/rewardAccount/history, backed by
     // LedgerAccountingHistory); the cumulative amount *withdrawn* is served from the
     // WithdrawalTracker (a rollback-aware fold of tx_body withdrawals) when wired, else null. The
@@ -104,9 +135,21 @@ public final class ScanStubs {
         "the cumulative lovelace withdrawn is served from the WithdrawalTracker (a rollback-aware"
             + " fold of tx_body withdrawals) when wired, else null; reward-earned history is served"
             + " at /api/v1/rewardAccount/history");
-    REASONS.put("network.circulatingSupply", "needs ada-pots / epoch-boundary ledger state");
-    REASONS.put("network.reserves", "needs ada-pots");
-    REASONS.put("network.treasury", "needs ada-pots");
+    // Network ada-pots — SERVED from the accounting projection's pots when wired (cardano-ledger
+    // circulation = maxLovelaceSupply − reserves); the reason documents the null carried when the
+    // accounting projection (hence the pots) is absent.
+    REASONS.put(
+        "network.circulatingSupply",
+        "served from the accounting projection's ada-pots (maxLovelaceSupply − reserves) when"
+            + " wired; null when no accounting is wired");
+    REASONS.put(
+        "network.reserves",
+        "served from the accounting projection's ada-pots when wired; null when no accounting is"
+            + " wired");
+    REASONS.put(
+        "network.treasury",
+        "served from the accounting projection's ada-pots when wired; null when no accounting is"
+            + " wired");
     // Network protocol parameters (task #57/#59) — served in one of two provenance modes:
     //   * COMPLETE — the full Conway pparams decoded from the bootstrap snapshot
     //     (SnapshotLoader.loadProtocolParams) when the ledger-accounting projection is
