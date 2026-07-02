@@ -22,6 +22,7 @@ import com.zw3rk.bean.ledger.conway.Pots;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.RewardParams;
+import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.StakeSnapshot;
 import java.math.BigDecimal;
 import java.math.BigInteger;
@@ -138,14 +139,61 @@ public final class GenesisAccounting {
   public static EpochTime parseEpochTime(String json, LongUnaryOperator epochToFirstSlot) {
     Map<String, Object> m = asObject(JsonParser.parse(json), "shelley-genesis");
     Instant systemStart = parseInstant(stringField(m, "systemStart"));
-    // slotLength is seconds (Shelley: 1); parse exactly to whole milliseconds via BigDecimal so a
-    // fractional slot length (were one ever configured) does not lose precision to a double.
-    long slotLengthMillis =
-        BigDecimal.valueOf(doubleField(m, "slotLength"))
-            .movePointRight(3)
-            .setScale(0, java.math.RoundingMode.HALF_UP)
-            .longValueExact();
+    long slotLengthMillis = slotLengthMillis(m);
     return new EpochTime(systemStart, slotLengthMillis, epochToFirstSlot);
+  }
+
+  /**
+   * Parse a <b>network-aware</b> epoch wall-clock (task&nbsp;#64). Uniform-slot networks (Preview /
+   * the Shelley-genesis testnets) collapse to the single-{@code slotLength} path exactly as {@link
+   * #parseEpochTime(String, LongUnaryOperator)}; <b>mainnet</b> gets an era-aware {@link SlotTime}
+   * whose Byron prefix runs 20s slots until the Shelley hard-fork slot (4 492 800) and 1s slots
+   * thereafter — reusing the ledger-conway {@link SlotTime} network schedule but grounding the
+   * system-start on the parsed genesis value. Backs the cardanoscan block/transaction {@code
+   * timestamp} and epoch {@code startTime}/{@code endTime} on <em>every</em> network.
+   *
+   * @param json a {@code shelley-genesis.json} document (its {@code systemStart} is the chain's
+   *     slot-0 wall-clock — the same on mainnet as the Byron genesis start)
+   * @param network the network name ({@code mainnet} ⇒ Byron-prefix schedule; else uniform)
+   * @param epochToFirstSlot epoch → its first absolute slot ({@link EpochSlots#forNetwork})
+   * @throws IllegalArgumentException on malformed JSON or a missing/ill-typed required field
+   */
+  public static EpochTime parseEpochTime(
+      String json, String network, LongUnaryOperator epochToFirstSlot) {
+    Map<String, Object> m = asObject(JsonParser.parse(json), "shelley-genesis");
+    Instant systemStart = parseInstant(stringField(m, "systemStart"));
+    long slotLengthMillis = slotLengthMillis(m);
+    return new EpochTime(
+        slotTimeForNetwork(network, systemStart, slotLengthMillis), epochToFirstSlot);
+  }
+
+  /**
+   * The era-aware {@link SlotTime} for {@code network}: mainnet reuses the ledger Byron→Shelley
+   * boundary ({@code shelleyFirstSlot} + Byron/Shelley slot lengths) but grounds the system-start
+   * on the genesis-parsed value; every other network is uniform (no Byron prefix) at the genesis
+   * {@code slotLength}. Uniform is the safe default — the epoch schedule ({@link EpochSlots})
+   * models the non-mainnet testnets as uniform from slot 0, so the wall-clock matches.
+   */
+  private static SlotTime slotTimeForNetwork(
+      String network, Instant systemStart, long slotLengthMillis) {
+    if ("mainnet".equalsIgnoreCase(network)) {
+      SlotTime m = SlotTime.forNetwork("mainnet");
+      return new SlotTime(
+          systemStart.toEpochMilli(), m.shelleyFirstSlot(), m.byronSlotMs(), slotLengthMillis);
+    }
+    return new SlotTime(systemStart.toEpochMilli(), 0L, slotLengthMillis, slotLengthMillis);
+  }
+
+  /**
+   * The genesis {@code slotLength} (seconds; Shelley: 1) as whole milliseconds — parsed exactly via
+   * {@link BigDecimal} so a fractional slot length (were one ever configured) does not lose
+   * precision to a double.
+   */
+  private static long slotLengthMillis(Map<String, Object> m) {
+    return BigDecimal.valueOf(doubleField(m, "slotLength"))
+        .movePointRight(3)
+        .setScale(0, java.math.RoundingMode.HALF_UP)
+        .longValueExact();
   }
 
   /**

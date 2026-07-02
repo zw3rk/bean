@@ -16,46 +16,74 @@
  */
 package com.zw3rk.bean.index;
 
+import com.zw3rk.bean.ledger.conway.SlotTime;
 import java.time.Instant;
 import java.util.Objects;
 import java.util.function.LongUnaryOperator;
 
 /**
- * The network's <b>epoch wall-clock</b> — the genesis-derived mapping from an epoch number to its
- * start/end {@link Instant}, backing the cardanoscan epoch {@code startTime}/{@code endTime} fields
- * (task&nbsp;#21). Parsed from a {@code shelley-genesis.json} by {@link
- * GenesisAccounting#parseEpochTime} and installed on the {@link LedgerAccountingProjection}, from
- * where the {@code ScanEpochApi} reshaper reads it.
+ * The network's <b>genesis wall-clock</b> — the mapping from an absolute slot (or an epoch number)
+ * to its wall-clock {@link Instant}. It backs the cardanoscan block/transaction {@code timestamp}
+ * (tasks&nbsp;#21/#64) and epoch {@code startTime}/{@code endTime} fields. Parsed from a {@code
+ * shelley-genesis.json} by {@link GenesisAccounting#parseEpochTime} and installed on the {@link
+ * LedgerAccountingProjection}, from where the {@code ScanBlockApi}/{@code ScanTxApi}/{@code
+ * ScanEpochApi} reshapers read it.
  *
- * <p><b>Uniform-slot assumption.</b> Epoch {@code N} starts at {@code systemStart + firstSlot(N) ·
- * slotLength}. That is exact on the Shelley-genesis testnets (Preview / Preprod), whose slots run
- * at a single length from genesis. It is <em>not</em> exact on mainnet, whose Byron prefix uses 20s
- * slots before the 1s Shelley slots — the absolute slot count {@code firstSlot(N)} then mixes two
- * slot lengths, which this single {@code slotLength} cannot express. Mainnet epoch times therefore
- * stay stubbed (the wiring installs an {@code EpochTime} only for uniform-slot networks); a
- * Byron-prefix-aware epoch clock is a follow-up.
+ * <p><b>Era-aware slot→time.</b> The slot→instant map is delegated to the ledger-conway {@link
+ * SlotTime} — the same two-segment linear clock the ledger uses to build Plutus {@code
+ * txInfoValidRange} POSIX bounds. That makes epoch/block times exact on <em>both</em> classes of
+ * network (task&nbsp;#64):
  *
- * @param systemStart the network's genesis system start (the chain's slot-0 wall-clock)
- * @param slotLengthMillis the slot length in milliseconds (Shelley: 1000)
+ * <ul>
+ *   <li><b>Uniform-slot</b> networks (Preview / the Shelley-genesis testnets): a single slot length
+ *       from genesis, {@code time(slot) = systemStart + slot · slotLength}. Built by the
+ *       {@linkplain #EpochTime(Instant, long, LongUnaryOperator) uniform constructor} with {@code
+ *       shelleyFirstSlot = 0}.
+ *   <li><b>Mainnet</b>, whose <em>Byron prefix</em> runs 20s slots until the Shelley hard-fork slot
+ *       (4 492 800) and 1s slots thereafter — a single {@code slotLength} cannot express this, so
+ *       {@link GenesisAccounting#parseEpochTime(String, String, LongUnaryOperator)} installs a
+ *       Byron-prefix {@link SlotTime}. Mainnet epoch/block times are therefore now served, not
+ *       stubbed.
+ * </ul>
+ *
+ * @param slotTime the era-aware slot→POSIX-millis clock (ledger-conway {@link SlotTime})
  * @param epochToFirstSlot epoch → its first absolute slot ({@link EpochSlots#forNetwork})
  */
-public record EpochTime(
-    Instant systemStart, long slotLengthMillis, LongUnaryOperator epochToFirstSlot) {
+public record EpochTime(SlotTime slotTime, LongUnaryOperator epochToFirstSlot) {
 
   public EpochTime {
-    Objects.requireNonNull(systemStart, "systemStart");
+    Objects.requireNonNull(slotTime, "slotTime");
     Objects.requireNonNull(epochToFirstSlot, "epochToFirstSlot");
-    if (slotLengthMillis <= 0) {
-      throw new IllegalArgumentException("slotLengthMillis must be > 0: " + slotLengthMillis);
-    }
   }
 
   /**
-   * The wall-clock start of {@code epoch} = {@code systemStart + firstSlot(epoch) · slotLength}.
+   * The backward-compatible <b>uniform-slot</b> clock (task&nbsp;#21): {@code time(slot) =
+   * systemStart + slot · slotLengthMillis}, i.e. a {@link SlotTime} with no Byron prefix ({@code
+   * shelleyFirstSlot = 0}).
    */
+  public EpochTime(Instant systemStart, long slotLengthMillis, LongUnaryOperator epochToFirstSlot) {
+    this(uniformSlotTime(systemStart, slotLengthMillis), epochToFirstSlot);
+  }
+
+  /** A uniform (no-Byron-prefix) {@link SlotTime} at {@code slotLengthMillis} per slot. */
+  private static SlotTime uniformSlotTime(Instant systemStart, long slotLengthMillis) {
+    Objects.requireNonNull(systemStart, "systemStart");
+    if (slotLengthMillis <= 0) {
+      throw new IllegalArgumentException("slotLengthMillis must be > 0: " + slotLengthMillis);
+    }
+    // shelleyFirstSlot = 0 ⇒ the Byron segment is empty, so every slot uses slotLengthMillis. The
+    // Byron slot length is set to the same value so the clock is strictly single-length.
+    return new SlotTime(systemStart.toEpochMilli(), 0L, slotLengthMillis, slotLengthMillis);
+  }
+
+  /** The wall-clock time of an absolute {@code slot} — the begin-of-slot instant. */
+  public Instant at(long slot) {
+    return Instant.ofEpochMilli(slotTime.posixMillis(slot));
+  }
+
+  /** The wall-clock start of {@code epoch} = the instant of its first absolute slot. */
   public Instant startOf(long epoch) {
-    long firstSlot = epochToFirstSlot.applyAsLong(epoch);
-    return systemStart.plusMillis(Math.multiplyExact(firstSlot, slotLengthMillis));
+    return at(epochToFirstSlot.applyAsLong(epoch));
   }
 
   /**
@@ -63,5 +91,19 @@ public record EpochTime(
    */
   public Instant endOf(long epoch) {
     return startOf(Math.addExact(epoch, 1L));
+  }
+
+  /** The network's genesis system start (the chain's slot-0 wall-clock). */
+  public Instant systemStart() {
+    return Instant.ofEpochMilli(slotTime.systemStartMs());
+  }
+
+  /**
+   * The steady-state (Shelley-onward) slot length in milliseconds — 1000 on every Cardano network;
+   * for a uniform clock this is the single slot length. The Byron-prefix slot length (mainnet 20s)
+   * lives on {@link #slotTime()}.
+   */
+  public long slotLengthMillis() {
+    return slotTime.shelleySlotMs();
   }
 }
