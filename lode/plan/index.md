@@ -68,6 +68,7 @@ title: "plan/ index"
 - [Peer stickiness by delivery speed — keep the fastest-serving peers across churn (#76)](peer-stickiness-by-delivery.md)
 - [M5 phase-2 Plutus enforcement — staged plan](phase-2-enforcement.md)
 - [Relay/sentry/node follow-path dedup — tech-debt backlog (#58)](relay-follow-dedup.md)
+- [Relay + sentry cleanup and leios extension](relay-sentry-leios-extension.md)
 - [RocksDB operational performance work plan](rocksdb-operational-performance.md)
 - [bean-sentry observatory UI polish](sentry-observatory-ui-polish.md)
 - [bean-sentry outbound on the peer-selection framework](sentry-outbound-on-peerselection.md)
