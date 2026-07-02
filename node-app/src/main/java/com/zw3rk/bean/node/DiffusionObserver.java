@@ -26,6 +26,12 @@ package com.zw3rk.bean.node;
  * <p>Called concurrently from many peer-serving virtual threads, so implementations must be
  * thread-safe. The {@link #NOOP} default makes diffusion tracking opt-in (no tracker ⇒ no overhead
  * beyond an interface call).
+ *
+ * <p><b>Path attribution (A1).</b> Each serve/pull is tagged with a {@link DiffusionPath} so the
+ * tracker can attribute the relay egress that was previously invisible. The path-aware overloads
+ * are the primary API; the legacy 3-arg methods remain for backward compatibility and the default
+ * path-aware implementation delegates to them (dropping the path), so an observer that only
+ * overrides the 3-arg methods still receives every event.
  */
 public interface DiffusionObserver {
 
@@ -37,4 +43,20 @@ public interface DiffusionObserver {
 
   /** {@code peer} pulled the whole block {@code blockHash} from us over BlockFetch. */
   default void onPull(byte[] blockHash, long slot, String peer) {}
+
+  /**
+   * As {@link #onAnnounce(byte[], long, String)} but tagged with the serve {@code path} (A1). The
+   * default delegates to the legacy 3-arg method so an observer overriding only that still fires.
+   */
+  default void onAnnounce(byte[] blockHash, long slot, String peer, DiffusionPath path) {
+    onAnnounce(blockHash, slot, peer);
+  }
+
+  /**
+   * As {@link #onPull(byte[], long, String)} but tagged with the serve {@code path} (A1). The
+   * default delegates to the legacy 3-arg method so an observer overriding only that still fires.
+   */
+  default void onPull(byte[] blockHash, long slot, String peer, DiffusionPath path) {
+    onPull(blockHash, slot, peer);
+  }
 }
