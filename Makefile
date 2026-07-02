@@ -95,7 +95,7 @@ C_CY  := \033[36m
         sentry-api-cf-test sentry-api-cf-dev sentry-api-cf-deploy sentry-api-cf-smoke \
         koios-parity koios-parity-live koios-parity-bean-index-live \
         sentry-fly-deploy sentry-fly-logs sentry-fly-mem sentry-fly-events sentry-fly-scale sentry-fly-status \
-        dist-relay relay-fly-deploy relay-fly-logs relay-fly-mem relay-fly-scale relay-fly-status
+        dist-relay relay-fly-deploy relay-fly-logs relay-fly-mem relay-fly-scale relay-fly-status relay-fly-health
 
 help: ## ✦ Show this help (default target)
 	@printf "$(C_B)🫘 cardano-bean$(C_RST) — a Cardano node in Java 25\n\n"
@@ -341,6 +341,10 @@ relay-fly-mem: ## ✈  Peak (VmHWM) + current (VmRSS) RSS of the relay JVM — k
 
 relay-fly-status: ## ✈  Show the relay fleet's machines + regions
 	$(NIX_FLY) sh -c 'cd cloud/relay-fly && fly status'
+
+relay-fly-health: ## ✈  Fleet-wide relay health: per-machine localhost probe → one-screen table (region|net|tip|lag)
+	@$(NIX_FLY) sh -c 'cd cloud/relay-fly && bash "$(CURDIR)/scripts/relay-fly-health.sh"' \
+	  | $(GRADLE) -q --console=plain :node-app:relayFleetHealth -PfleetArgs="--aggregate"
 
 # One relay per region; the anycast dedicated IP routes each downstream peer to its nearest relay.
 RELAY_REGIONS ?= fra,ams,lhr,ord,iad,sjc,gru,jnb,bom,sin,nrt,syd
