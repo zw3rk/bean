@@ -496,6 +496,37 @@ public final class LedgerAccountingProjection {
     tip = target;
   }
 
+  /**
+   * Position the projection at a restored checkpoint tip (task&nbsp;#52) <b>without folding a
+   * block</b>. The caller has just {@link LedgerState#restore}d the σ / rewards / pots captured at
+   * {@code checkpointTip} and will now catch the projection up over {@code (checkpointTip,
+   * indexTip]} — the same two-stage bootstrap catch-up the genesis path uses, but resuming from the
+   * checkpoint tip instead of genesis. Both catch-up stages resume from the projection tip (the
+   * settled-store fold's lower bound and the relay stage's intersect floor), so this seeds it.
+   *
+   * <p>{@code lastBlockNo} is reset to {@code -1} — the checkpoint records the tip <em>point</em>,
+   * not its block number — so the first folded gap block re-establishes contiguity afresh, exactly
+   * as a post-rollback frontier does (see {@link #apply}/{@link #rollbackTo}). The gap fold stays
+   * within one epoch by construction (the wiring only takes this path when the checkpoint and index
+   * tips share an epoch), so no σ {@code mark} is frozen from the (checkpoint-excluded, hence
+   * empty) incremental stake before it is re-derived from the persisted index.
+   *
+   * <p>Bootstrap-only seam: rejected on a degraded projection, or once any block has been folded
+   * (the tip is already set) — this must run before the catch-up and the live follow begin.
+   */
+  public void positionAtRestoredCheckpoint(IndexPoint checkpointTip) {
+    Objects.requireNonNull(checkpointTip, "checkpointTip");
+    if (degraded) {
+      throw new IllegalStateException("cannot position a degraded ledger-accounting projection");
+    }
+    if (tip != null) {
+      throw new IllegalStateException(
+          "cannot position a ledger-accounting projection already folded to " + tip);
+    }
+    this.tip = checkpointTip;
+    this.lastBlockNo = -1;
+  }
+
   // ---- degraded (BUG-1) state --------------------------------------------------------------
 
   /**

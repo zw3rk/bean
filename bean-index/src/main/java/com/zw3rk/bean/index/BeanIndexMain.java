@@ -481,12 +481,7 @@ public final class BeanIndexMain {
           storeDir == null ? storeBackend : storeBackend + " dir=" + storeDir.toAbsolutePath();
       String follower =
           followerConfigured()
-              ? "configured "
-                  + relayHost
-                  + ":"
-                  + relayPort
-                  + " magic="
-                  + relayMagic
+              ? "configured " + relayHost + ":" + relayPort + " magic=" + relayMagic
               : "off";
       return "Leios enabled; store="
           + store
@@ -738,13 +733,23 @@ public final class BeanIndexMain {
       AccountingCatchupPlan catchup) {}
 
   /**
-   * Whether a seeded accounting projection needs the bootstrap catch-up (plan §W2c) and, if so, the
-   * seed point to fold from ({@code resumeAfter == null} = origin, the genesis seed). {@link #NONE}
-   * = no catch-up (unseeded, an in-memory/snapshot backend that re-bootstraps, or a checkpoint
-   * restore that already sits at the index tip).
+   * Whether a seeded/restored accounting projection needs the bootstrap catch-up (plan §W2c) and,
+   * if so, the point to fold from ({@code resumeAfter == null} = origin, the genesis seed; a
+   * snapshot point for a snapshot seed; the <em>checkpoint tip</em> for a lagging-checkpoint
+   * restore — task&nbsp;#52). {@link #NONE} = no catch-up (unseeded, an in-memory/snapshot backend
+   * that re-bootstraps, or a checkpoint restore that already sits at the index tip).
+   *
+   * <p>{@code rebuildIncrementalStake} is set only for the lagging-checkpoint restore: the restored
+   * checkpoint excludes the incremental (UTxO) stake (§W2b), so the fold from the checkpoint tip
+   * builds it from an <em>empty</em> base (only the gap's deltas). Once the catch-up reaches the
+   * index tip, the incremental stake is re-derived from the persisted index-tip UTxO — exactly as
+   * the tip-matching restore path does. A genesis/snapshot seed catch-up folds the full incremental
+   * stake as it goes (from an empty genesis base, or on top of the snapshot's seeded stake), so it
+   * needs no re-derivation ({@code false}).
    */
-  public record AccountingCatchupPlan(boolean needed, IndexPoint resumeAfter) {
-    static final AccountingCatchupPlan NONE = new AccountingCatchupPlan(false, null);
+  public record AccountingCatchupPlan(
+      boolean needed, IndexPoint resumeAfter, boolean rebuildIncrementalStake) {
+    static final AccountingCatchupPlan NONE = new AccountingCatchupPlan(false, null, false);
   }
 
   /**
@@ -756,6 +761,10 @@ public final class BeanIndexMain {
   private static AccountingWiring wireAccountingProjection(
       Map<String, String> opts, ChainEventBus bus, String network, LiveIndex index) {
     LedgerState ls = new LedgerState();
+    // Absolute-slot → epoch (Byron-prefix aware on mainnet); used both to construct the projection
+    // below and to decide, for a lagging-checkpoint restore (task #52), whether the catch-up gap
+    // stays within one epoch (safe to fold from the checkpoint tip) or crosses a boundary.
+    var epochOf = EpochSlots.epochOfNetwork(network);
     long optimalPoolCount = 0;
     // Reward-evolution constants: default to the Cardano active-slot-coefficient inverse 1/f = 20 +
     // the network's Shelley epoch length, so reward balances + pots evolve across boundaries. When
@@ -774,6 +783,11 @@ public final class BeanIndexMain {
     boolean seededFromGenesisOrSnapshot = false;
     IndexPoint accountingSeedResumeAfter = null;
     boolean restoredFromCheckpoint = false;
+    // Task #52: the checkpoint tip a LAGGING restore resumes the catch-up from (null unless we
+    // restored a checkpoint that sits strictly behind the index tip). When non-null the projection
+    // is positioned at this tip and the bootstrap catch-up folds (checkpointTip, indexTip], then
+    // re-derives the incremental stake from the persisted index.
+    IndexPoint checkpointRestoreResumeAfter = null;
     if ("snapshot".equals(opts.get("--backend")) && snapshotDir != null) {
       try {
         byte[] state = Files.readAllBytes(Path.of(snapshotDir).resolve("state"));
@@ -830,48 +844,100 @@ public final class BeanIndexMain {
     // checkpoint over a fresh/genesis seed — restore the σ / rewards / pots state (avoiding a
     // re-fold from genesis) and re-derive the incremental UTxO stake from the persisted index
     // (W2b).
-    // Guarded on the checkpoint tip matching the index tip so the re-derived stake (a function of
-    // the current UTxO) is consistent. A missing / corrupt checkpoint falls back cleanly to the
-    // seed
-    // path above.
+    //
+    // Task #52: the accounting checkpoint is written periodically at the index tip, but on a
+    // persisted (rocksdb) backend the index tip advances CONTINUOUSLY past it (per-block durability
+    // vs a periodic checkpoint), so on restart the checkpoint routinely LAGS the index tip. The old
+    // strict tip-equality gate skipped the restore in that case and re-folded σ / rewards / pots
+    // from genesis on EVERY start (mainnet ≈ 45 min), never using the checkpoint it just wrote.
+    // Instead: tolerate a lagging checkpoint (checkpointTip <= indexTip) — restore at the
+    // checkpoint
+    // tip and catch up (checkpointTip, indexTip] via the same two-stage bootstrap catch-up the
+    // genesis path uses (below / §W2c), then re-derive the incremental stake. Only fall back to the
+    // full genesis seed when there is NO usable checkpoint: none, or one that is genuinely unusable
+    // (checkpointTip > indexTip, an empty index, a boundary-crossing gap, or corrupt/unreadable —
+    // handled by loadOrEmpty).
     Optional<Path> checkpointDir = accountingCheckpointDir(opts);
     if (checkpointDir.isPresent()) {
       Optional<AccountingCheckpointStore.Loaded> loaded =
           AccountingCheckpointStore.loadOrEmpty(checkpointDir.get());
       if (loaded.isPresent()) {
+        IndexPoint cpTip = loaded.get().tip();
         Optional<IndexPoint> indexTip = index.tip();
-        if (indexTip.isPresent() && indexTip.get().equals(loaded.get().tip())) {
+        if (indexTip.isEmpty()) {
+          // An empty persisted index is behind every checkpoint: the incremental stake cannot be
+          // re-derived consistently, so ignore the checkpoint (the main backfill folds from the
+          // seed).
+          System.err.println(
+              "[bean-index] accounting checkpoint tip "
+                  + cpTip
+                  + " but the persisted index is empty; ignoring (will re-fold the accounting"
+                  + " tail)");
+        } else if (cpTip.equals(indexTip.get())) {
+          // Exact match: the restored state already sits at the index tip. Restore σ / rewards /
+          // pots and re-derive the incremental stake from the index-tip UTxO — no catch-up (it
+          // would re-fold what the checkpoint already captured).
           ls.restore(loaded.get().snapshot());
           int credCount = IncrementalStakeRebuild.rebuild(index, ls).size();
-          // The checkpoint tip == the index tip, so the restored state already sits at the index
-          // tip: no bootstrap catch-up (it would re-fold what the checkpoint already captured).
           restoredFromCheckpoint = true;
           System.out.println(
               "[bean-index] restored ledger-accounting checkpoint at epoch "
                   + ls.currentEpoch()
                   + " tip="
-                  + loaded.get().tip()
+                  + cpTip
                   + "; re-derived incremental stake for "
                   + credCount
                   + " credentials");
+        } else if (cpTip.compareTo(indexTip.get()) < 0
+            && epochOf.applyAsLong(cpTip.slot()) == epochOf.applyAsLong(indexTip.get().slot())) {
+          // Lagging checkpoint WITHIN the current epoch (task #52 — the common restart case):
+          // restore at the checkpoint tip and plan a catch-up over (checkpointTip, indexTip]. Since
+          // the gap stays inside one epoch no σ mark is frozen mid-gap, so the empty incremental
+          // stake left by restore() is harmless during the fold and is re-derived from the index
+          // once caught up. The projection is positioned at the checkpoint tip below so both
+          // catch-up stages have a resume floor.
+          ls.restore(loaded.get().snapshot());
+          restoredFromCheckpoint = true;
+          checkpointRestoreResumeAfter = cpTip;
+          System.out.println(
+              "[bean-index] restored ledger-accounting checkpoint at epoch "
+                  + ls.currentEpoch()
+                  + " tip="
+                  + cpTip
+                  + "; lags index tip "
+                  + indexTip.get()
+                  + " within epoch "
+                  + epochOf.applyAsLong(cpTip.slot())
+                  + " — catching up the gap (no genesis re-fold)");
         } else {
+          // Unusable: checkpoint AHEAD of the index (checkpointTip > indexTip) or a boundary-
+          // crossing gap (a σ mark frozen mid-gap would read the empty-based incremental stake,
+          // which cannot be re-derived at the checkpoint tip). Fall back to the always-correct
+          // genesis seed + re-fold.
           System.err.println(
               "[bean-index] accounting checkpoint tip "
-                  + loaded.get().tip()
-                  + " does not match index tip "
-                  + indexTip.orElse(null)
-                  + "; ignoring (will re-fold the accounting tail)");
+                  + cpTip
+                  + " unusable against index tip "
+                  + indexTip.get()
+                  + " (ahead of the index, or the gap crosses an epoch boundary); ignoring (will"
+                  + " re-fold the accounting tail from the seed)");
         }
       }
     }
     LedgerAccountingProjection accounting =
         new LedgerAccountingProjection(
             ls,
-            EpochSlots.epochOfNetwork(network),
+            epochOf,
             maxLovelaceSupply,
             InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH,
             slotCoeffInverse,
             epochLength);
+    // Task #52: a lagging-checkpoint restore positions the projection at the restored checkpoint
+    // tip (without folding a block), so the bootstrap catch-up's settled-store fold and relay stage
+    // both resume from there and the first gap block passes the monotonic/contiguity guards.
+    if (checkpointRestoreResumeAfter != null) {
+      accounting.positionAtRestoredCheckpoint(checkpointRestoreResumeAfter);
+    }
     // Per-epoch history retention for the cardanoscan HISTORICAL pages: the projection snapshots
     // each settled epoch at the boundary tick into this bounded store. Two bounds: --history-epochs
     // for the cheap aggregate snapshots (deep) and --history-reward-epochs for the heavy
@@ -928,12 +994,19 @@ public final class BeanIndexMain {
     // restored from a checkpoint at the index tip. An in-memory / snapshot backend re-bootstraps
     // and
     // the main backfill folds the whole chain through the bus, so no separate catch-up is required.
-    boolean needsCatchup =
-        checkpointDir.isPresent() && seededFromGenesisOrSnapshot && !restoredFromCheckpoint;
-    AccountingCatchupPlan catchup =
-        needsCatchup
-            ? new AccountingCatchupPlan(true, accountingSeedResumeAfter)
-            : AccountingCatchupPlan.NONE;
+    AccountingCatchupPlan catchup;
+    if (checkpointRestoreResumeAfter != null) {
+      // Lagging-checkpoint restore (task #52): fold (checkpointTip, indexTip] from the checkpoint
+      // tip, then re-derive the incremental stake from the persisted index once caught up.
+      catchup = new AccountingCatchupPlan(true, checkpointRestoreResumeAfter, true);
+    } else if (checkpointDir.isPresent()
+        && seededFromGenesisOrSnapshot
+        && !restoredFromCheckpoint) {
+      // Genesis/snapshot seed on a persistent backend: fold the settled tail from the seed point.
+      catchup = new AccountingCatchupPlan(true, accountingSeedResumeAfter, false);
+    } else {
+      catchup = AccountingCatchupPlan.NONE;
+    }
     return new AccountingWiring(accounting, history, optimalPoolCount, catchup);
   }
 
@@ -1069,6 +1142,9 @@ public final class BeanIndexMain {
     // gap fetch but a from-genesis sync, which is not our job).
     boolean lagsTip = accounting.tip().map(t -> t.compareTo(tip) < 0).orElse(false);
     if (!lagsTip) {
+      // Stage 1 already reached the index tip (the settled store held the whole gap). On a
+      // checkpoint-restore catch-up (task #52), re-derive the incremental stake now.
+      rebuildIncrementalStakeAfterCheckpointRestore(plan, index, accounting, tip);
       return;
     }
     if (source == null) {
@@ -1125,7 +1201,40 @@ public final class BeanIndexMain {
     if (!relay.reachedTip()) {
       accounting.markDegraded(
           "relay catch-up did not reach index tip " + tip + " (outcome=" + relay.outcome() + ")");
+    } else {
+      // The relay stage closed the gap to the index tip. On a checkpoint-restore catch-up
+      // (task #52), re-derive the incremental stake from the persisted index-tip UTxO.
+      rebuildIncrementalStakeAfterCheckpointRestore(plan, index, accounting, tip);
     }
+  }
+
+  /**
+   * After a lagging-checkpoint restore catch-up (task&nbsp;#52) reaches the index tip, re-derive
+   * the incremental (UTxO) stake from the persisted index. The restored checkpoint excludes the
+   * incremental stake (§W2b), so the fold from the checkpoint tip built it from an <em>empty</em>
+   * base (only the gap's deltas); re-deriving it from the index-tip UTxO — exactly as the
+   * tip-matching restore path does ({@link IncrementalStakeRebuild}) — makes the live σ consistent.
+   * A no-op unless the plan is a checkpoint-restore catch-up ({@code rebuildIncrementalStake}) that
+   * actually reached the index tip and is not degraded (a short catch-up leaves the projection
+   * frozen and is never re-derived, per the BUG-1 guard).
+   */
+  private static void rebuildIncrementalStakeAfterCheckpointRestore(
+      AccountingCatchupPlan plan,
+      LiveIndex index,
+      LedgerAccountingProjection accounting,
+      IndexPoint indexTip) {
+    if (!plan.rebuildIncrementalStake()
+        || accounting.isDegraded()
+        || !accounting.tip().map(indexTip::equals).orElse(false)) {
+      return;
+    }
+    int credCount = IncrementalStakeRebuild.rebuild(index, accounting.ledger()).size();
+    System.out.println(
+        "[bean-index] checkpoint-restore catch-up reached "
+            + indexTip
+            + "; re-derived incremental stake for "
+            + credCount
+            + " credentials");
   }
 
   /**
@@ -1459,23 +1568,37 @@ public final class BeanIndexMain {
                 case ChainEvent.RollForward f -> {
                   long slot = f.block().point().slot();
                   long elapsedNanos = System.nanoTime() - lastCheckpointNanos.get();
-                  boolean slotDue =
-                      everySlots > 0 && slot - lastCheckpointSlot.get() >= everySlots;
+                  boolean slotDue = everySlots > 0 && slot - lastCheckpointSlot.get() >= everySlots;
                   boolean timeDue =
                       everySeconds > 0 && elapsedNanos >= everySeconds * 1_000_000_000L;
                   if (slotDue || timeDue) {
                     checkpointRuntimeProjections(
-                        opts, index, network, projections, lastCheckpointSlot, lastCheckpointNanos,
+                        opts,
+                        index,
+                        network,
+                        projections,
+                        lastCheckpointSlot,
+                        lastCheckpointNanos,
                         checkpointLock);
                   }
                 }
                 case ChainEvent.RollBackward ignored ->
                     checkpointRuntimeProjections(
-                        opts, index, network, projections, lastCheckpointSlot, lastCheckpointNanos,
+                        opts,
+                        index,
+                        network,
+                        projections,
+                        lastCheckpointSlot,
+                        lastCheckpointNanos,
                         checkpointLock);
                 case ChainEvent.RollBackwardToOrigin ignored ->
                     checkpointRuntimeProjections(
-                        opts, index, network, projections, lastCheckpointSlot, lastCheckpointNanos,
+                        opts,
+                        index,
+                        network,
+                        projections,
+                        lastCheckpointSlot,
+                        lastCheckpointNanos,
                         checkpointLock);
               }
             });
@@ -1540,8 +1663,10 @@ public final class BeanIndexMain {
               opts, rocksDbDir, index, network, index.tip().orElse(null));
       repaired.bundle().ifPresent(projections::restore);
       projections.markProjectionApisReady();
-      index.tip().ifPresentOrElse(
-          tip -> lastCheckpointSlot.set(tip.slot()), () -> lastCheckpointSlot.set(-1L));
+      index
+          .tip()
+          .ifPresentOrElse(
+              tip -> lastCheckpointSlot.set(tip.slot()), () -> lastCheckpointSlot.set(-1L));
       lastCheckpointNanos.set(System.nanoTime());
       System.out.println(
           "[bean-index] recovered RocksDB projection checkpoint after failure: "
@@ -1588,8 +1713,7 @@ public final class BeanIndexMain {
         });
   }
 
-  static AutoCloseable subscribeTipBlockRollback(
-      ChainEventBus bus, InMemoryBlockStore tipBlocks) {
+  static AutoCloseable subscribeTipBlockRollback(ChainEventBus bus, InMemoryBlockStore tipBlocks) {
     return bus.subscribe(
         event -> {
           switch (event) {
@@ -2057,8 +2181,8 @@ public final class BeanIndexMain {
     }
 
     /**
-     * As above, with the {@link WithdrawalTracker} that backs a reward account's cumulative
-     * {@code rewardsWithdrawn} on the cardanoscan surface. Delegates with no Leios object store.
+     * As above, with the {@link WithdrawalTracker} that backs a reward account's cumulative {@code
+     * rewardsWithdrawn} on the cardanoscan surface. Delegates with no Leios object store.
      */
     public static Servers start(
         QueryIndex index,
@@ -2095,8 +2219,8 @@ public final class BeanIndexMain {
     }
 
     /**
-     * Fullest form: also with the optional Leios object-store APIs (staged Leios indexer
-     * readiness) that back the Rich/Ogmios {@code /leios/*} surface.
+     * Fullest form: also with the optional Leios object-store APIs (staged Leios indexer readiness)
+     * that back the Rich/Ogmios {@code /leios/*} surface.
      */
     public static Servers start(
         QueryIndex index,
