@@ -222,6 +222,8 @@ final class ScanGoldenScenario {
         longVal(b, "slot", 0),
         (int) longVal(b, "index", 0),
         optLong(b, "epoch"),
+        null, // scriptDataHash — not modelled in the synthetic golden input (task #65)
+        null, // per-tx metadata — not modelled in the synthetic golden input (task #65)
         input -> Optional.empty()); // unresolved inputs ⇒ address/value render as null
   }
 
