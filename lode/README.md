@@ -133,6 +133,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/koios-parity-out-of-substrate-increments.md](plan/koios-parity-out-of-substrate-increments.md) — Koios parity — the 6 out-of-substrate endpoint increments
 - [plan/koios-parity-roadmap.md](plan/koios-parity-roadmap.md) — Koios parity roadmap — bring Kalxas to full Koios API coverage
 - [plan/ledger-dijkstra-plan.md](plan/ledger-dijkstra-plan.md) — ledger-dijkstra — Dijkstra phase-1 validator
+- [plan/leios-block-adoption-milestone.md](plan/leios-block-adoption-milestone.md) — Leios block-adoption milestone (B3)
 - [plan/leios-implementation.md](plan/leios-implementation.md) — Ouroboros Leios (Linear, CIP-0164) — implementation plan
 - [plan/leios-participation.md](plan/leios-participation.md) — Leios testnet participation — what's left to *actively* take part
 - [plan/light-relay-build-handoff.md](plan/light-relay-build-handoff.md) — Light bean-relay — build + deploy handoff (#58)
