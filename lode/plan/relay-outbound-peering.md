@@ -1,0 +1,106 @@
+---
+type: Plan
+title: "Relay outbound peering — get real preprod pools to pull bean's chain (#89)"
+date: 2026-07-02
+---
+
+# Relay outbound peering (#89) — design + build plan
+
+> **Goal:** real preprod (and preview) pools **PULL bean's chain from the fly relay**, so bean's forged
+> blocks actually diffuse into the network core — the live blocker proven by a Δ>5 flag (block 4889805
+> forged 93s early, still lost; the relay is current+deep but has ~0 real external peers: 180 internal
+> fly-6PN / 1 RFC1918-private in a 90s sample). This is the **retire-socat readiness gate**.
+
+## The mechanism (and the one real risk)
+
+A Cardano node PULLS a peer's chain only over a connection **it chose to dial** (it runs ChainSync as
+initiator against that peer's responder). We proved this the hard way: the **producer** dials 15
+preprod peers with InitiatorAndResponder + PeerSharing=1 + advertise, and gets **0 outbound pulls** —
+peers serve the producer but never sync *from* an inbound dialer.
+
+So "bean's relay dials core pools and serves its chain" **will not, by itself, make them pull** (same
+reciprocity wall). What actually produces pulls is a peer **DIALING bean's relay** — and for that the
+peer must *discover* bean's relay address. Two facts make the relay different from the producer:
+
+1. The relay advertises a **reachable public** address (`149.248.207.219:3002`), not the producer's
+   un-dialable NAT address. Once gossiped, peers **can** dial it.
+2. The relay is absent from the P2P graph today because it **never dials out** — it only serves inbound
+   + swarms its own fly siblings. It advertises via PeerSharing, but only to peers that already dialed
+   it (chicken-and-egg: nobody dials → nobody learns the address → nobody dials).
+
+**The fix breaks the chicken-and-egg:** the relay dials a set of well-connected bootstrap peers with
+**PeerSharing enabled**, serving the PeerSharing responder that returns its **advertised** address. Its
+address enters the gossip graph → peers discover it → peers **dial** it → they pull. The relay's
+existing inbound `RelayServer` already serves those pullers.
+
+**The risk to validate (do not skip):** whether PeerSharing gossip actually propagates bean's
+*advertised* address (vs the connection's source address) and yields inbound dials is an emergent
+ouroboros-network behavior. We must **measure** it (via #88's external-peer count + the Δ>5 watcher),
+not assume it. If gossip alone is too weak, the fallback lever is registering the relay in cooperating
+topology — but the owner ruled (b) out, so PeerSharing is the path; we validate empirically.
+
+## Existing pieces (mapped)
+
+- **Dial + handshake:** `Mux.connectTcp(host,port,…, Mux.N2N_PROTOCOLS)` + `HandshakeClient.negotiate(
+  chan, magic, minV, maxV, initiatorOnly=false, peerSharing=1)`.
+- **Serve the chain on an outbound mux:** `N2nResponders.start(mux, window, /*mempool*/ null)` —
+  serves ChainSync + BlockFetch + KeepAlive (+ Tx) so a peer can pull bean's chain. Its docstring is
+  literally this use case.
+- **PeerSharing:** `RelayServer.servePeerSharing(peerSource)` serves the PeerSharing responder inbound;
+  `PeerSharingServer`/`PeerSharingClient` (network-protocols) are the protocol. The outbound serve must
+  **also** run the PeerSharing responder returning the advertised address (N2nResponders does NOT
+  include it today — add it, or run it alongside).
+- **Dial shell to mirror:** `RelaySwarm.startFollower` (dial + reconnect-backoff loop on a virtual
+  thread) and `FollowDial` — reusable reconnect machinery. The producer's
+  `MultiPeerFollower.tcpFactory` is the outbound-serve template.
+- **Discover more:** `PeerSharingClient` / `MuxPeerSharingQuerier` — request peer-share from the
+  bootstrap peers to expand the dialed set beyond the seed list.
+
+## Design: `RelayBootstrapDialer`
+
+New component (`node-app/.../relay/RelayBootstrapDialer.java`), wired by `RelayService` per network:
+
+- Input: bootstrap `List<HostPort>`, magic, the shared `WindowedChainReader` (serve), the advertise
+  address (the PeerSharing responder's answer), `running`.
+- Per bootstrap peer, on a virtual thread, reconnect-loop:
+  1. `Mux.connectTcp` → `HandshakeClient.negotiate(initiatorOnly=false, peerSharing=1)`.
+  2. `N2nResponders.start(mux, window, null)` + start the **PeerSharing responder** (advertised addr).
+  3. KeepAlive (client probe, like RelaySwarm) to hold the connection.
+  4. (optional, phase 2) `PeerSharingClient` request → dial discovered peers too (bounded fan-out).
+  5. On drop → backoff → reconnect (respect `running`).
+- **Serve-only, never window-write:** these are OUTBOUND-serve connections; they must NOT pull the
+  peer's chain into bean's window (the window comes from the producer). Purely serve + PeerSharing.
+- Bounded: a small dialed set (seed + a cap on PeerSharing-discovered), 256 MB heap safe.
+
+## Config
+
+- `--net <net>:…,bootstrap=host1:port1|host2:port2|…` added to `RelayMain` arg parse + `RelayService.Config`.
+- `cloud/relay-fly/fly.toml`: `PREPROD_BOOTSTRAP` / `PREVIEW_BOOTSTRAP` env → `entrypoint.sh` appends
+  `bootstrap=…`.
+- **Bootstrap peer list (decision):** seed from stable, well-connected public relays — the IOG
+  play/world preprod+preview relays and/or a few of the real preprod relays the producer already
+  follows successfully (AWS-hosted `3.x:3001` etc., but those churn — prefer DNS names). This list is
+  the seed for gossip, not the final peer set.
+
+## TDD
+
+- Unit: `RelayBootstrapDialer` dials a fake peer, completes the handshake with `initiatorOnly=false` +
+  `peerSharing=1`, serves the chain (the fake peer can ChainSync bean's window), and the PeerSharing
+  responder returns the advertised address. Reconnects after a drop.
+- Regression: a fake peer that DIALS the relay after learning the advertised address can pull the
+  window (the inbound path already works; assert the advertise answer is the reachable addr).
+
+## Rollout + verify (empirical — this is the crux)
+
+1. Deploy to the fly relay (`make relay-fly-deploy`).
+2. **Verify with #88's signal:** `fly logs` external (non-`fdaa`, non-`172.16`) peer count on `:3002`
+   goes **> 0** and climbs; the **Δ>5 watcher** stops firing propagation losses.
+3. If external peers stay ~0 after a soak, PeerSharing gossip is insufficient → escalate (revisit
+   topology seeding despite (b), or a stronger bootstrap). **Measure before concluding.**
+
+## Non-goals / cautions
+
+- Not a window-writer (outbound-serve only; must not let a bootstrap peer roll bean's window).
+- Keep the dialed set bounded (256 MB box).
+- Do NOT assume gossip works — the producer's 0-pulls is the cautionary precedent; the difference is
+  the relay's reachable advertised address, which must be validated live.
