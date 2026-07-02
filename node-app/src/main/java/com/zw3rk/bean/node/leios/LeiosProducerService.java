@@ -129,6 +129,20 @@ public final class LeiosProducerService {
   /** EB hash → announce slot, learned from peers' announcements (the fetch sink lacks the slot). */
   private final ConcurrentHashMap<String, Long> announceSlotByEbHash = new ConcurrentHashMap<>();
 
+  /**
+   * B3.4b (lode/plan/leios-block-adoption-milestone.md): the referenced transaction bodies of each
+   * fetched EB, retained (NOT discarded) so the RB-adoption path can fold an EB's carried spends
+   * into the producer's UTxO — without this the producer's live UTxO is incomplete on a Leios net
+   * and forges double-spends (the {@code from-genesis-utxo-eb-gap} defect). Keyed both by EB hash
+   * and by announce slot (the RB-adoption seam matches the RB to its EB by the announce slot). The
+   * fold-at-adoption wiring in the follow-sink composition is coordinated with {@code
+   * fix/leios-mempool-drain} (see the milestone plan, B3.4b). The captured lists are immutable; the
+   * byte[] bodies are shared references (freshly decoded by the fetch layer, never mutated).
+   */
+  private final ConcurrentHashMap<String, List<byte[]>> ebTxsByHash = new ConcurrentHashMap<>();
+
+  private final ConcurrentHashMap<Long, List<byte[]>> ebTxsBySlot = new ConcurrentHashMap<>();
+
   /** Counters for the live log (visible in the devnet gate). */
   private final AtomicLong ebsForged = new AtomicLong();
 
@@ -369,6 +383,21 @@ public final class LeiosProducerService {
   }
 
   /**
+   * B3.4b: the referenced transaction bodies of the fetched EB with the given hash, if fetched — for
+   * folding its EB-carried spends into the producer UTxO at RB adoption. Empty if the EB was never
+   * fetched (or arrived with no prior announcement, so its slot — and thus its election id — is
+   * unknown). The returned list is immutable; its byte[] bodies must not be mutated.
+   */
+  public Optional<List<byte[]>> ebTxsForEbHash(byte[] ebHash) {
+    return Optional.ofNullable(ebTxsByHash.get(hex(ebHash)));
+  }
+
+  /** As {@link #ebTxsForEbHash} but keyed by the EB's announce slot (the RB-adoption seam). */
+  public Optional<List<byte[]>> ebTxsForSlot(long slot) {
+    return Optional.ofNullable(ebTxsBySlot.get(slot));
+  }
+
+  /**
    * The consumer sink: feed peers' EBs into the voting loop + aggregator and peers' votes into the
    * matching aggregator. Layer it onto each follow connection via {@code LeiosFollow.start}.
    */
@@ -390,6 +419,12 @@ public final class LeiosProducerService {
           return;
         }
         ebsReceived.incrementAndGet();
+        // B3.4b: RETAIN the fetched EB's referenced tx bodies (they were previously discarded — used
+        // only for voting) so the RB-adoption path can fold this EB's carried spends into the
+        // producer UTxO. Keyed by EB hash + announce slot; the list is snapshotted immutable.
+        List<byte[]> captured = List.copyOf(referencedTxs);
+        ebTxsByHash.put(hex(eb.id()), captured);
+        ebTxsBySlot.put(slot, captured);
         // T2.4: register the EB's voting context now; the actual vote is deferred to the producer's
         // next forge tick (our wall-clock pulse) once the 3·L_hdr equivocation window has opened —
         // see tryVotePending. This callback runs on a follow virtual thread with no slot clock, so
