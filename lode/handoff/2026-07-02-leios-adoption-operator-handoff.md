@@ -45,26 +45,20 @@ gates — and how to run them. It is a pickup note, **not** a new capability cla
 - **Mempool drain (#9):** `MempoolPruneBlockSink` (on `fix/leios-mempool-drain`; verified, not
   duplicated).
 
-## The ONE remaining bean-code item (be honest about it)
-**Demo-wire EB consumer → fold bridge.** The B3.4b fold triggers on the **CIP** wire (mux 16-19):
-`NodeFollower` runs `LeiosFollow.start` → `ebFetched` → `LeiosProducerService` capture →
-`EbFoldingBlockSink` fold. But the deployed prototype speaks the **demo** wire (mux 18/19), where
-`NodeFollower` only **serves** (`DemoLeiosFetchServer`) and never **consumes** — `FullNodeMain` passes
-the sink only for CIP (`leiosSink = shouldOpenCipLeios(...) ? leiosProducer.sink() : null`). So a
-`--leios-wire demo` producer does not fetch peers' EBs, `ebFetched` never fires, and the EB→UTxO fold
-does not run on the live magic-164 path.
+## Bean-code status: COMPLETE — the demo-wire bridge landed (2026-07-02, commit `6e065f9f1`)
+The demo-wire half of B3.4b is now implemented. On `--leios-wire demo`, `NodeFollower` **consumes**
+the peer's EBs (`LeiosEbFollower.followInto`, initiator mux 18/19) into the `LeiosRelayStore` it also
+serves from (follow → store → {serve, fold}); `LeiosRelayStore.txsForSlot` exposes the fetched tx
+bodies by the EB's announce slot; and `FullNodeMain` backs `EbFoldingBlockSink` with
+`producer.ebTxsForSlot` (CIP) **or** `demoLeiosStore.txsForSlot` (demo). So the EB→UTxO fold now runs
+on **both** wires. Guarded by `--leios-wire demo`, so no change off the demo path; full
+`network-protocols` + `node-app` test suites are green.
 
-- **What to add:** run the demo EB consumer inside the producer's follow (the pattern in
-  `LeiosFollowMain.startEbLayer` / `LeiosEbFollower.followInto`, mux `DemoLeiosNotify` 18 +
-  `DemoLeiosFetch` 19) and feed each fetched `(eb, txs)` to `LeiosProducerService.sink().ebFetched(...)`
-  (or back `EbFoldingBlockSink`'s `ebTxsForSlot` with the demo `LeiosRelayStore` keyed by slot).
-- **Scope:** bounded; touches `NodeFollower` (coordinate with `fix/leios-mempool-drain`, same follow
-  seam) + `FullNodeMain`. Offline-testable via a loopback (a demo producer serves an EB → the demo
-  consumer fetches → assert `ebTxsForSlot` populated → `EbFoldingBlockSink` drops the input), using
-  `DemoLeiosRelayLoopbackTest`/`LeiosEbFollowerLoopbackTest` as templates. Full correctness is
-  confirmed only against the live prototype.
-- **Interim:** run the producer with `--leios-wire cip` if the peer speaks CIP; on the demo-only
-  prototype, forge **empty** RBs (no EB spends ⇒ the fold is not needed) until this bridge lands.
+**No remaining bean-code item.** The only residue is operator/infrastructure execution (below) —
+including the **live confirmation** that the demo consumer fetches + folds correctly against the real
+prototype. Offline coverage: `LeiosRelayStoreTxsForSlotTest` (the fold source) + `EbFoldingBlockSinkTest`
++ `Regression_leios_eb_fetch_folded_at_adoption` (the fold) + the existing demo loopback tests (the
+consumer); the live wire is what the operator run confirms.
 
 ## Operator runbook
 
@@ -109,11 +103,11 @@ does not run on the live magic-164 path.
 ## Do NOT claim
 - Do **not** claim bean produces adopted blocks on the real magic-164 net — that is B3.3, unrun (no
   faucet stake / live peering yet).
-- Do **not** claim EB-carried spends fold on the **demo** wire until the consumer bridge above lands —
-  today it folds on the **CIP** wire only (offline-tested).
+- The EB→UTxO fold is wired on **both** CIP and demo wires (code, offline-tested); its live behaviour
+  against the real prototype is operator-verified, not yet observed on-chain.
 - Do **not** reuse a preview/preprod opcert for magic-164 (KES period mismatch → 0 blocks).
 
 ## Next safe move
-Implement the demo-wire EB-consumer→fold bridge (the one bean-code item), with a loopback test; then
-the operator runs B3.2 Tier-1 on a local devnet (empty RBs first, then tx-carrying) before the
-deployed-net B3.3.
+The bean-code is complete. The operator runs **B3.2 Tier-1** on a local devnet (empty RBs first, then
+tx-carrying — the demo EB→UTxO fold is now wired), then the deployed-net **B3.3** (the headline), then
+**B3.5** live vote/cert interop.
