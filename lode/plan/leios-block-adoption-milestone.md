@@ -152,7 +152,7 @@ teammate-coordinated pieces are the residue.
 |---|---|---|
 | B3.1a σ | `SyntheticLeiosSigmaExactnessTest` (node-app) — distinct multi-pool σ (7/10, 3/10) by construction from a magic-164 genesis; undelegated + enterprise funds excluded | stock-node σ cross-check (owner-gated — needs a leios node) |
 | B3.1b η | `SyntheticLeiosEtaReorgFoldTest` (node-app) — η exact under duplicate/out-of-order redelivery + rollback, with forward progress across a 2nd boundary (adds to the comprehensive `FromGenesisEpochNonceTest`, #119) | — |
-| B3.2 RB adoption proxy | `DijkstraRbAdoptionProxyTest` (consensus) — `HeaderValidator.verify` accepts a forged **Dijkstra** header (the peer's adoption decision) + rejects wrong-η / wrong-era; decode round-trip | **Tier-1 owner-gated** (see decision below) |
+| B3.2 RB adoption | `DijkstraRbAdoptionProxyTest` (self-consistency: `HeaderValidator.verify` accepts a forged Dijkstra header; rejects wrong-η/wrong-era) **+ `BeanAdoptsForgedDijkstraRbTest`** — automated **bean↔bean adoption**: bean A forges a Dijkstra RB chain, bean B validates (header + body-hash + chain link) and extends its own ChainDb, converging on A's tip; adversarial blocks rejected | **Tier-1** (an *external* leios prototype node adopts) owner-gated (see decision below) |
 | B3.4a mempool drain (#9) | `MempoolPruneBlockSink` + `MempoolPruneBlockSinkTest` (+/- + drop-on-adopt) on leios-m8; refined on `fix/leios-mempool-drain` | teammate-owned — verified, not duplicated |
 | B3.4b EB→UTxO (#4) | **DONE (offline)**: capture (`LeiosProducerService.ebTxsForSlot`) + `EbFoldingBlockSink` folds fetched EB txs at RB adoption (BlockSink 3-arg → `SnapshotUtxoLsm` + `MultiForkUtxoSink`), wired into `FullNodeMain`'s follow-sink (`--leios-wire != none`). Tests: `EbFoldingBlockSinkTest`, `Regression_leios_eb_fetch_folded_at_adoption`, `LeiosProducerServiceEbCaptureTest` | a **live tx-carrying** RB adopted on the deployed net (owner-gated) |
 | B3.5 vote/cert | `LeiosEbCertProducerGateTest` (consensus) — producer path EB.id()→quorum votes→cert→verify + sub-quorum/tampered negatives (adds to `EbCertVerifierTest`/`FaEbCertifierTest`/`BlsCertFaTest`) | live-prototype interop (demo wire), owner-gated |
@@ -170,6 +170,11 @@ tree; requires cloning/building `ouroboros-leios`), **B3.3** (faucet stake + poo
 then forge on the deployed magic-164 net), and **B3.5 live** (vote acceptance by the live prototype, whose
 committee-key registry is not exposed). These are operator/infrastructure actions on external systems, not
 implementation; the offline gates above are the CI-able substitutes that the operator run would confirm.
+The **operator harness** — the exact commands (`make leios-follow LEIOS_ARGS="--magic 164 --listen …
+--vote-key … --voter-id …"`, `make leios-keygen`) and the per-level registration / stake / peering
+steps — is [leios-participation.md](leios-participation.md) (Levels 1–4, with the bean-code-vs-owner-gated
+gate table) plus [multi-bean-devnet-recipe.md](multi-bean-devnet-recipe.md) for a local devnet. No bean
+code stands between the offline gates and those operator actions.
 
 ## Critical path & parallelism
 
