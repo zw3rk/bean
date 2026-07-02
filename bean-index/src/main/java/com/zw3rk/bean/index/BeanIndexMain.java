@@ -784,11 +784,13 @@ public final class BeanIndexMain {
     boolean seededFromGenesisOrSnapshot = false;
     IndexPoint accountingSeedResumeAfter = null;
     boolean restoredFromCheckpoint = false;
-    // Task #57: the deployed protocol parameters, decoded from the bootstrap snapshot's Conway
-    // PParams array, to serve /api/v1/network/protocolParams (else that surface stays
-    // null-stubbed).
-    // Only the snapshot seed path carries them; the from-genesis / checkpoint paths leave it null.
+    // Task #57/#59: the deployed protocol parameters to serve /api/v1/network/protocolParams (else
+    // that surface stays null-stubbed). The snapshot path decodes the FULL Conway PParams array
+    // (complete); the from-genesis path seeds a PARTIAL value from the shelley-genesis (only the
+    // Shelley-era fields — the later-era ones are served as documented null stubs). The
+    // checkpoint-restored path leaves it null.
     ProtocolParams accountingProtocolParams = null;
+    boolean accountingProtocolParamsComplete = false;
     // Task #52: the checkpoint tip a LAGGING restore resumes the catch-up from (null unless we
     // restored a checkpoint that sits strictly behind the index tip). When non-null the projection
     // is positioned at this tip and the bootstrap catch-up folds (checkpointTip, indexTip], then
@@ -803,8 +805,10 @@ public final class BeanIndexMain {
         accountingSeedResumeAfter = index.tip().orElse(null); // the snapshot point
         // Task #57: decode the deployed protocol parameters for /network/protocolParams. Isolated
         // best-effort — a pparams decode hiccup only stubs that one surface, never the whole seed.
+        // The snapshot carries the FULL Conway PParams array, so this is the complete set.
         try {
           accountingProtocolParams = SnapshotLoader.loadProtocolParams(state);
+          accountingProtocolParamsComplete = true;
         } catch (RuntimeException ppe) {
           System.err.println(
               "[bean-index] snapshot protocol-params decode skipped (network/protocolParams"
@@ -843,6 +847,23 @@ public final class BeanIndexMain {
         epochLength = shelley.epochLength();
         seededFromGenesisOrSnapshot = true;
         accountingSeedResumeAfter = null; // genesis seed ⇒ fold the catch-up from origin
+        // Task #59: seed the PARTIAL (Shelley-era) protocol parameters from the shelley-genesis so
+        // /api/v1/network/protocolParams is non-null on the from-genesis path (the deployed
+        // indexers). Only the fields the Shelley genesis carries (minFee coefficients / deposits /
+        // maxTxSize) are authoritative; the later-era fields stay documented null stubs, and the
+        // value is as-of genesis (may lag later governance changes). Best-effort — a parse hiccup
+        // only stubs that one surface. complete=false marks it partial for the reshaper.
+        try {
+          accountingProtocolParams =
+              GenesisAccounting.parseShelleyProtocolParams(
+                  Files.readString(Path.of(shelleyGenesis)));
+          accountingProtocolParamsComplete = false;
+        } catch (IOException | RuntimeException ppe) {
+          System.err.println(
+              "[bean-index] genesis protocol-params seed skipped (network/protocolParams"
+                  + " stubbed): "
+                  + ppe);
+        }
         System.out.println(
             "[bean-index] seeded ledger-accounting from genesis at epoch "
                 + ls.currentEpoch()
@@ -987,10 +1008,12 @@ public final class BeanIndexMain {
         System.err.println("[bean-index] epoch time unavailable (epoch start/end stubbed): " + e);
       }
     }
-    // Task #57: install the snapshot-decoded protocol parameters so /api/v1/network/protocolParams
-    // serves the real deployed values (else that surface stays null-stubbed + documented).
+    // Task #57/#59: install the decoded protocol parameters so /api/v1/network/protocolParams
+    // serves the real deployed values (else that surface stays null-stubbed + documented). The
+    // completeness flag distinguishes the full snapshot-decoded set from a partial from-genesis
+    // Shelley seed (whose later-era fields are served as documented null stubs).
     if (accountingProtocolParams != null) {
-      accounting.withProtocolParams(accountingProtocolParams);
+      accounting.withProtocolParams(accountingProtocolParams, accountingProtocolParamsComplete);
     }
     AtomicBoolean healthy = new AtomicBoolean(true);
     bus.subscribe(

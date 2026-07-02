@@ -74,8 +74,13 @@ public final class LedgerAccountingProjection {
       history; // nullable — per-epoch retention for the historical pages
   private EpochTime epochTime; // nullable — genesis-derived epoch wall-clock (task #21)
   private DecentralisationSchedule decentralisation; // nullable — per-epoch d feed (task #20/#42)
-  private ProtocolParams
-      protocolParams; // nullable — snapshot-decoded pparams for /network (task #57)
+  private ProtocolParams protocolParams; // nullable — decoded pparams for /network (task #57/#59)
+  // Task #59: whether protocolParams is the FULL Conway pparams set (snapshot-decoded) or a PARTIAL
+  // genesis seed (only the Shelley-era fields the shelley-genesis carries — the later-era fields
+  // are
+  // absent and must be served as documented null stubs, not zeros). Meaningful only when
+  // protocolParams != null; the snapshot path installs it complete, the from-genesis path partial.
+  private boolean protocolParamsComplete;
   private IndexPoint tip;
 
   // ---- contiguity + degraded (BUG-1 guard) ---------------------------------------------------
@@ -224,15 +229,46 @@ public final class LedgerAccountingProjection {
    * bootstrap snapshot — protocol parameters change only on governance enactment (rare), which this
    * projection does not re-decode, so a post-bootstrap ParameterChange is not reflected until the
    * next re-seed. Set once at wiring time; returns {@code this} (mirrors {@link #withEpochTime}).
+   *
+   * <p>This is the <b>complete</b> (full Conway pparams) form — the snapshot path. The from-genesis
+   * path installs a <em>partial</em> genesis seed via {@link #withProtocolParams(ProtocolParams,
+   * boolean)}.
    */
   public LedgerAccountingProjection withProtocolParams(ProtocolParams protocolParams) {
+    return withProtocolParams(protocolParams, true);
+  }
+
+  /**
+   * Install the deployed {@link ProtocolParams} (task&nbsp;#57/#59), recording whether it is the
+   * <b>complete</b> Conway pparams set ({@code complete = true}, the snapshot path — every
+   * cardanoscan field is served) or a <b>partial</b> from-genesis seed ({@code complete = false} —
+   * only the Shelley-era fields the {@code shelley-genesis} carries are authoritative; the
+   * later-era fields — coins-per-UTxO-byte, collateral-percentage, max-value-size,
+   * max-collateral-inputs, execution prices, gov-action deposit — are absent, so the reshaper
+   * serves them as documented null stubs rather than the zero placeholder they hold). A partial
+   * value is <em>as-of genesis</em> and may lag later governance parameter changes (documented in
+   * {@code ScanStubs}). Set once at wiring time; returns {@code this}.
+   */
+  public LedgerAccountingProjection withProtocolParams(
+      ProtocolParams protocolParams, boolean complete) {
     this.protocolParams = Objects.requireNonNull(protocolParams, "protocolParams");
+    this.protocolParamsComplete = complete;
     return this;
   }
 
-  /** The deployed protocol parameters, if installed (task&nbsp;#57). */
+  /** The deployed protocol parameters, if installed (task&nbsp;#57/#59). */
   public Optional<ProtocolParams> protocolParams() {
     return Optional.ofNullable(protocolParams);
+  }
+
+  /**
+   * Whether the installed {@link #protocolParams()} is the <b>complete</b> Conway pparams set
+   * (snapshot-decoded) rather than a <b>partial</b> from-genesis seed (task&nbsp;#59). {@code
+   * false} when no params are installed. Drives whether the reshaper serves the later-era fields or
+   * stubs them.
+   */
+  public boolean protocolParamsComplete() {
+    return protocolParams != null && protocolParamsComplete;
   }
 
   /**

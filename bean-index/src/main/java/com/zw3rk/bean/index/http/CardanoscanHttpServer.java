@@ -223,12 +223,16 @@ public final class CardanoscanHttpServer implements AutoCloseable {
                 ledger,
                 govTracker,
                 accounting == null ? null : accounting.ledger()::setSnapshotStakeOf);
-    // Protocol parameters (task #57): the accounting projection carries the snapshot-decoded
+    // Protocol parameters (task #57/#59): the accounting projection carries the decoded
     // ProtocolParams (installed at bootstrap via LedgerAccountingProjection.withProtocolParams) —
     // read them here so /api/v1/network/protocolParams serves the real values, else null-stubbed.
+    // The completeness flag distinguishes the full snapshot-decoded set (all fields) from a partial
+    // from-genesis Shelley seed (later-era fields served as documented null stubs — #59).
     this.networkApi =
         new ScanNetworkApi(
-            accounting, accounting == null ? null : accounting.protocolParams().orElse(null));
+            accounting,
+            accounting == null ? null : accounting.protocolParams().orElse(null),
+            accounting != null && accounting.protocolParamsComplete());
     this.epochApi = new ScanEpochApi(accounting, history);
   }
 

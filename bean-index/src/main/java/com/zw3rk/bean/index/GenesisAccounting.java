@@ -19,6 +19,7 @@ package com.zw3rk.bean.index;
 import com.zw3rk.bean.index.http.JsonParser;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.Pots;
+import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.RewardParams;
 import com.zw3rk.bean.ledger.conway.StakeSnapshot;
@@ -86,6 +87,39 @@ public final class GenesisAccounting {
         longField(m, "epochLength"),
         slotCoeffInverse(doubleField(m, "activeSlotsCoeff")),
         rewardParams);
+  }
+
+  /**
+   * Parse the <b>initial (Shelley-era) protocol parameters</b> the cardanoscan {@code
+   * /api/v1/network/protocolParams} surface serves on the <b>from-genesis</b> accounting path
+   * (task&nbsp;#59), from the {@code protocolParams} block of a {@code shelley-genesis.json}. The
+   * Shelley genesis carries only the parameters that <em>existed</em> at Shelley launch — the
+   * linear min-fee coefficients ({@code minFeeA}/{@code minFeeB}), the stake-key / pool deposits,
+   * and the max transaction size; every later-era parameter (coins-per-UTxO-byte is Babbage; the
+   * collateral-percentage / max-value-size / max-collateral-inputs / execution prices are Alonzo;
+   * the governance-action deposit is Conway) is <b>absent</b> here and defaults to {@code 0} /
+   * {@link Ratio#ZERO}. The reshaper ({@code ScanNetworkApi}) serves the genesis-present fields and
+   * marks the absent later-era fields as documented null stubs, since this seed is <em>not</em> a
+   * full pparams set.
+   *
+   * <p><b>As-of genesis — may lag governance changes.</b> This is the value <em>at genesis</em>;
+   * the from-genesis accounting fold does not (yet) re-apply the pre-Conway {@code update}
+   * proposals or the Conway {@code ParameterChange} enactments it folds, so a parameter changed
+   * on-chain since launch is not reflected. In practice the served fields (minFee coefficients,
+   * deposits, maxTxSize) are unchanged since Shelley on every Cardano network, so they are current
+   * there — but callers must not assume the served value tracks later governance enactments.
+   *
+   * @throws IllegalArgumentException on malformed JSON or a missing/ill-typed required field
+   */
+  public static ProtocolParams parseShelleyProtocolParams(String json) {
+    Map<String, Object> m = asObject(JsonParser.parse(json), "shelley-genesis");
+    Map<String, Object> pp = obj(m, "protocolParams");
+    return new ProtocolParams(
+        longField(pp, "minFeeA"),
+        longField(pp, "minFeeB"),
+        longField(pp, "keyDeposit"),
+        longField(pp, "poolDeposit"),
+        longField(pp, "maxTxSize"));
   }
 
   /**

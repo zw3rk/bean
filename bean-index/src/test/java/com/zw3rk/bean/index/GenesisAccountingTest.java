@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.Pots;
+import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.RewardParams;
 import java.io.ByteArrayOutputStream;
@@ -52,7 +53,12 @@ final class GenesisAccountingTest {
           "tau": 0.20,
           "a0": 0.3,
           "nOpt": 150,
-          "decentralisationParam": 1
+          "decentralisationParam": 1,
+          "minFeeA": 44,
+          "minFeeB": 155381,
+          "keyDeposit": 2000000,
+          "poolDeposit": 500000000,
+          "maxTxSize": 16384
         }
       }
       """;
@@ -269,5 +275,45 @@ final class GenesisAccountingTest {
     assertTrue(
         buf.toString(StandardCharsets.UTF_8).isEmpty(),
         "no approximation WARN when byron is known");
+  }
+
+  @Test
+  void parsesTheShelleyEraProtocolParamsForTheFromGenesisServePath() {
+    // Task #59: the from-genesis path seeds /network/protocolParams from the shelley-genesis
+    // protocolParams block. Only the Shelley-era fields are carried; the later-era fields default
+    // to
+    // zero / Ratio.ZERO (the reshaper serves them as documented null stubs, not these
+    // placeholders).
+    ProtocolParams pp = GenesisAccounting.parseShelleyProtocolParams(SHELLEY_JSON);
+    assertEquals(44L, pp.minFeeA());
+    assertEquals(155_381L, pp.minFeeB());
+    assertEquals(2_000_000L, pp.keyDeposit());
+    assertEquals(500_000_000L, pp.poolDeposit());
+    assertEquals(16_384L, pp.maxTxSize());
+    // Later-era fields are ABSENT from a Shelley genesis → the zero/ZERO sentinel.
+    assertEquals(0L, pp.coinsPerUtxoByte());
+    assertEquals(0L, pp.collateralPercentage());
+    assertEquals(0L, pp.maxValSize());
+    assertEquals(0L, pp.maxCollateralInputs());
+    assertEquals(0L, pp.govActionDeposit());
+    assertEquals(Ratio.ZERO, pp.priceMem());
+    assertEquals(Ratio.ZERO, pp.priceSteps());
+  }
+
+  @Test
+  void shelleyProtocolParamsMissingAFeeFieldThrows() {
+    // Negative: a genesis whose protocolParams lacks a required Shelley-era fee field is a hard
+    // error (the from-genesis seed then stubs the whole surface rather than serve a partial
+    // record).
+    String noMinFee =
+        """
+        { "maxLovelaceSupply": 45000000000000000, "epochLength": 86400,
+          "activeSlotsCoeff": 0.05,
+          "protocolParams": { "minFeeB": 155381, "keyDeposit": 2000000,
+                              "poolDeposit": 500000000, "maxTxSize": 16384 } }
+        """;
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> GenesisAccounting.parseShelleyProtocolParams(noMinFee));
   }
 }

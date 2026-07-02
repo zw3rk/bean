@@ -20,6 +20,9 @@ import com.zw3rk.bean.index.LedgerAccountingProjection;
 import com.zw3rk.bean.index.http.Json;
 import com.zw3rk.bean.ledger.conway.Pots;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
+import com.zw3rk.bean.ledger.conway.Ratio;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.Optional;
 import java.util.OptionalLong;
 
@@ -27,18 +30,34 @@ import java.util.OptionalLong;
  * Reshapes network-wide state into cardanoscan.io's shapes ({@code /api/v1/network/state} + {@code
  * /api/v1/network/protocolParams}). The ada pots (reserves / treasury) and circulating supply are
  * <b>real</b> from the ledger-accounting projection (ada-pots evolution). Protocol parameters are
- * emitted from a {@link ProtocolParams} the server threads in from the bootstrap snapshot (null →
- * stubbed until wired).
+ * emitted from a {@link ProtocolParams} the server threads in (null → stubbed until wired).
+ *
+ * <p>The pparams come from one of two provenance modes (task&nbsp;#59): the <b>complete</b>
+ * snapshot-decoded Conway pparams (every cardanoscan field is served, execution prices included),
+ * or a <b>partial</b> from-genesis seed carrying only the Shelley-era fields the {@code
+ * shelley-genesis} has (the later-era fields are absent, served as documented null stubs). {@code
+ * paramsComplete} selects the mode.
  */
 public final class ScanNetworkApi {
 
   private final LedgerAccountingProjection
       accounting; // nullable — pots/circulation stubbed when absent
   private final ProtocolParams protocolParams; // nullable — params stubbed until wired
+  // Whether protocolParams is the full Conway set (snapshot) or a partial genesis seed (task #59).
+  private final boolean paramsComplete;
 
+  /** Complete (snapshot-decoded) pparams — the full-set form (mirrors the pre-#59 behaviour). */
   public ScanNetworkApi(LedgerAccountingProjection accounting, ProtocolParams protocolParams) {
+    this(accounting, protocolParams, true);
+  }
+
+  public ScanNetworkApi(
+      LedgerAccountingProjection accounting,
+      ProtocolParams protocolParams,
+      boolean paramsComplete) {
     this.accounting = accounting;
     this.protocolParams = protocolParams;
+    this.paramsComplete = paramsComplete;
   }
 
   /** {@code /api/v1/network/state}: circulating supply, reserves, treasury (from the ada pots). */
@@ -74,21 +93,34 @@ public final class ScanNetworkApi {
   }
 
   /**
-   * {@code /api/v1/network/protocolParams}: the deployed protocol parameters (task&nbsp;#57),
+   * {@code /api/v1/network/protocolParams}: the deployed protocol parameters (task&nbsp;#57/#59),
    * mapped from the ledger {@link ProtocolParams} onto cardanoscan's field names — note the
    * renames: {@code minFeeA}=txFeePerByte, {@code minFeeB}=txFeeFixed, {@code
    * utxoCostPerByte}=coinsPerUTxOByte, {@code collateralPercent}=collateralPercentage, {@code
-   * maxValueSize}=maxValSize. When no {@link ProtocolParams} is wired on this index the full
-   * cardanoscan shape is emitted with every field null (never omitted, so a client schema stays
-   * stable) — documented in {@link ScanStubs} under {@code network.protocolParams}. Both branches
-   * emit the SAME 12 field names (the "full shape, stubbed" contract).
+   * maxValueSize}=maxValSize. Every branch emits the SAME 12 field names (the "full shape, stubbed"
+   * contract):
+   *
+   * <ul>
+   *   <li><b>No pparams wired</b> — the full shape with every field null (documented at {@code
+   *       network.protocolParams}).
+   *   <li><b>Complete (snapshot-decoded)</b> — every field served; the execution prices ({@code
+   *       priceMem}/{@code priceSteps}) are rendered as decimals from the decoded idx-16 rationals
+   *       (task&nbsp;#59; null only if that snapshot's pparams carried no prices).
+   *   <li><b>Partial (from-genesis seed)</b> — the Shelley-era fields ({@code minFeeA}, {@code
+   *       minFeeB}, {@code keyDeposit}, {@code poolDeposit}, {@code maxTxSize}) are served from the
+   *       {@code shelley-genesis}; the later-era fields ({@code utxoCostPerByte}, {@code
+   *       collateralPercent}, {@code maxValueSize}, {@code maxCollateralInputs}, {@code priceMem},
+   *       {@code priceSteps}, {@code govActionDeposit}) are absent from a Shelley genesis and
+   *       served as documented null stubs (never the zero placeholder they hold). The served value
+   *       is as-of genesis and may lag later governance parameter changes.
+   * </ul>
    */
   public String protocolParameters() {
     Json.Obj o = Json.obj();
     ProtocolParams p = protocolParams;
     if (p == null) {
-      // Not wired (a from-genesis / checkpoint-restored serve path carries no decoded pparams):
-      // emit the full shape, every field null and documented at network.protocolParams.
+      // Not wired (a checkpoint-restored serve path carries no decoded pparams): emit the full
+      // shape, every field null and documented at network.protocolParams.
       for (String f :
           new String[] {
             "minFeeA",
@@ -108,21 +140,67 @@ public final class ScanNetworkApi {
       }
       return o.build();
     }
+    // The Shelley-era fields — present in BOTH provenance modes (a Shelley genesis carries them).
     o.num("minFeeA", p.minFeeA())
         .num("minFeeB", p.minFeeB())
         .num("keyDeposit", p.keyDeposit())
         .num("poolDeposit", p.poolDeposit())
-        .num("maxTxSize", p.maxTxSize())
-        .num("utxoCostPerByte", p.coinsPerUtxoByte())
-        .num("collateralPercent", p.collateralPercentage())
-        .num("maxValueSize", p.maxValSize())
-        .num("maxCollateralInputs", p.maxCollateralInputs());
-    // priceMem / priceSteps (execution-unit prices) are NOT decoded into bean's ProtocolParams
-    // (skipped at Conway pparams idx 16), so they stay null even when the rest are served — a
-    // documented stub (network.protocolParams.priceMem/priceSteps), not an undocumented hole.
-    ScanStubs.nul(o, "priceMem");
-    ScanStubs.nul(o, "priceSteps");
-    return o.num("govActionDeposit", p.govActionDeposit()).build();
+        .num("maxTxSize", p.maxTxSize());
+    // The later-era fields — served from a complete (snapshot) set; on a partial from-genesis seed
+    // they are absent (the Shelley genesis has none of them), so they are documented null stubs
+    // rather than the zero placeholder the ProtocolParams record holds.
+    laterLong(o, "utxoCostPerByte", p.coinsPerUtxoByte());
+    laterLong(o, "collateralPercent", p.collateralPercentage());
+    laterLong(o, "maxValueSize", p.maxValSize());
+    laterLong(o, "maxCollateralInputs", p.maxCollateralInputs());
+    price(o, "priceMem", p.priceMem());
+    price(o, "priceSteps", p.priceSteps());
+    laterLong(o, "govActionDeposit", p.govActionDeposit());
+    return o.build();
+  }
+
+  /**
+   * Serve a later-era numeric pparam: the decoded value when {@link #paramsComplete}, else a
+   * documented null stub (the from-genesis Shelley seed does not carry it).
+   */
+  private void laterLong(Json.Obj o, String field, long value) {
+    if (paramsComplete) {
+      o.num(field, value);
+    } else {
+      ScanStubs.nul(o, field);
+    }
+  }
+
+  /**
+   * Serve a Plutus execution-unit price (task&nbsp;#59): the decoded idx-16 rational rendered as a
+   * JSON decimal when {@link #paramsComplete} and present, else a documented null stub — a partial
+   * genesis seed has no prices, and a pre-Alonzo snapshot's pparams carry none ({@link
+   * Ratio#ZERO}).
+   */
+  private void price(Json.Obj o, String field, Ratio p) {
+    if (paramsComplete && p != null && p.numerator().signum() != 0) {
+      o.raw(field, decimalOf(p));
+    } else {
+      ScanStubs.nul(o, field);
+    }
+  }
+
+  /**
+   * The exact decimal of a non-negative rational for the JSON body — Cardano execution prices
+   * always have a power-of-ten denominator so the division terminates; a hypothetical
+   * non-terminating rational is rounded HALF_UP at scale 12 (never hit on-chain). Trailing zeros
+   * are stripped.
+   */
+  private static String decimalOf(Ratio r) {
+    BigDecimal num = new BigDecimal(r.numerator());
+    BigDecimal den = new BigDecimal(r.denominator());
+    BigDecimal d;
+    try {
+      d = num.divide(den); // exact when it terminates (the on-chain case)
+    } catch (ArithmeticException nonTerminating) {
+      d = num.divide(den, 12, RoundingMode.HALF_UP);
+    }
+    return d.stripTrailingZeros().toPlainString();
   }
 
   private static void numOrNull(Json.Obj o, String field, OptionalLong v) {
