@@ -17,6 +17,7 @@
 package com.zw3rk.bean.index.http;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.index.InMemoryBlockStore;
@@ -96,7 +97,8 @@ final class CardanoscanHttpServerTest {
       String base = "http://127.0.0.1:" + s.start(0);
       assertTrue(get(base, "/api/v1/health").body().contains("\"status\":\"ok\""));
       String stubs = get(base, "/api/v1/_meta/stubs").body();
-      assertTrue(stubs.contains("block.vrfVKey"), stubs);
+      // block.vrfVKey / opcert crypto are SERVED now (task #36) — no longer in the registry.
+      assertTrue(stubs.contains("block.timestamp"), stubs);
       assertTrue(stubs.contains("network.reserves"), stubs);
     }
   }
@@ -110,7 +112,13 @@ final class CardanoscanHttpServerTest {
       assertTrue(byHeight.contains("\"blockHeight\":" + blockNo), byHeight);
       assertTrue(byHeight.contains("\"txCount\":" + txCount), byHeight);
       assertTrue(byHeight.contains("\"slotLeader\":\"pool1"), byHeight);
-      assertTrue(byHeight.contains("\"vrfVKey\":null"), byHeight); // stubbed
+      // Deep Praos header crypto is now decoded from the real header (task #36) — served, not null.
+      assertFalse(byHeight.contains("\"vrfVKey\":null"), byHeight);
+      assertTrue(byHeight.contains("\"vrfVKey\":\""), byHeight); // real 32-byte hex
+      assertFalse(byHeight.contains("\"kesPeriod\":null"), byHeight);
+      assertTrue(byHeight.contains("\"leaderVrf\":{\"natural\":"), byHeight);
+      assertTrue(byHeight.contains("\"nonceVrf\":{\"natural\":"), byHeight);
+      assertTrue(byHeight.contains("\"timestamp\":null"), byHeight); // still stubbed (no genesis)
 
       // REST selector by hash returns the same block.
       String byHash = get(base, "/api/v1/block?blockHash=" + HEX.formatHex(blockHash)).body();
