@@ -12,7 +12,20 @@ Companion to lode/plan/configurable-backend-rocksdb-follow-on.md and the
 
 # RocksDB Projection Persistence — Scope & Plan
 
-Status: **planning** · Owner: TBD · Gate: blocks the RocksDB Production-Readiness Gate.
+Status: **implemented (core)** · Owner: bean-index · Gate: blocks the RocksDB Production-Readiness Gate.
+
+> **Landed (2026-07-02).** The persist + restore seam is implemented (a teammate added
+> `writeProjectionBundle`/`loadProjectionBundle`), and the reopen path is now crash-safe:
+> `RocksDbBackendFactory.open` **reconciles** a lagging bundle instead of throwing
+> (`manifestTip < indexTip` within the retained rollback window → `index.rollbackTo(manifestTip)`;
+> the read-only `RocksDbIndex.canRollbackTo` probes without mutating; too-stale → a **projection-only
+> catch-up** re-folds just the trackers over the ImmutableDB (`ProjectionBootstrapCatchup`,
+> `open(opts, decoder)`), preserving the index; ImmutableDB doesn't cover the gap → `resetToEmpty` /
+> `--allow-missing-projections` degrade). A **periodic checkpointer**
+> (`RocksDbProjectionCheckpointer`, `--rocksdb-projection-persist-seconds` default 300) keeps the
+> on-disk bundle within the rollback window so the cheap roll-back path is the norm. Proven in
+> production: preprod self-healed the tip-mismatch crash-loop on reopen. Regression tests:
+> `Regression_rocksdb_projection_bundle_lag_crashloop`, `_stale_catchup`.
 
 The experimental RocksDB backend reaches tip and serves point/secondary reads at
 parity with LSM, but after a reopen it reports `projections=empty/degraded`
