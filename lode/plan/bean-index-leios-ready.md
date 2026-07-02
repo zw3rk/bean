@@ -21,6 +21,17 @@ Implementation update on 2026-07-01:
   dedicated live EB/vote follower MVP are implemented behind provisional wire IDs; final
   production compatibility and WP9 semantic speculative projections remain outstanding.
 
+Operational update on 2026-07-02:
+
+- RocksDB projection manifest drift is fixed for the canonical projection bundle: stale sidecars
+  replay from `ImmutableDB` to `index.tip()`, explicit `--rocksdb-repair-projections` is available,
+  and live checkpoints persist every configured slot/time interval plus shutdown.
+- `idx.kalxas.com` preview was repaired and restarted on RocksDB with `projections=seeded`; the
+  temporary `BEAN_BACKEND=lsm` systemd drop-in was removed. LSM remains fallback/comparison only.
+- A native-access shutdown race in `RocksDbIndex` was root-caused and guard-railed by synchronizing
+  the public native-facing API surface, with regression coverage for new public methods and
+  concurrent mixed reads during close.
+
 ## Target
 
 Make `bean-index` Leios-ready in stages:
@@ -459,13 +470,17 @@ Before remote validation:
 - targeted integration/loopback tests for Leios follower and APIs when those work packages land.
 - existing RocksDB/LSM backend equivalence tests after `RocksDbLeiosIndex` lands.
 
-Latest local verification on 2026-07-01:
+Latest local verification on 2026-07-02:
 
 - Semantic commit series:
   - `dcaf8c473 feat(network): add staged Dijkstra and provisional Leios codecs`
   - `0da3efdb2 feat(bean-index): add staged Leios indexer readiness`
   - `df0c68950 perf(bean-index): add Leios readiness profile tooling`
   - `a68404bb5 docs(bean-index): document staged Leios readiness`
+  - `5cc00bc15 fix(bean-index): repair stale rocksdb projection bundles`
+  - `8212c3450 fix(bean-index): make projection checkpoints crash-safe`
+  - `594ad0da6 test(bean-index): compare projection restore with oracle`
+  - `f06bbd217 fix(bean-index): guard rocksdb native access`
 - `git diff --check`
 - `nix develop --accept-flake-config -c gradle :network-mux:test`
 - `nix develop --accept-flake-config -c gradle :network-mux:test :network-protocols:test :bean-index:test`
@@ -505,6 +520,10 @@ Latest local verification on 2026-07-01:
 - Final combined local code/test gate after benchmark/profile additions:
   `nix develop --accept-flake-config -c gradle :network-mux:test :network-protocols:test :bean-index:test :benchmark:check`
   passed after the semantic commit series on 2026-07-01.
+- Post-RocksDB-default hardening gate:
+  `nix develop --accept-flake-config -c gradle :bean-index:test :network-protocols:test`
+  passed on 2026-07-02 after projection replay/rebuild, crash-safe checkpoints, oracle parity,
+  and synchronized native-access regression coverage.
 
 ## Performance Gates
 

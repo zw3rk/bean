@@ -7,21 +7,22 @@ Companion to lode/plan/configurable-backend-rocksdb-follow-on.md and the
 
 # RocksDB Projection Persistence — Scope & Plan
 
-Status: **in-progress** · Owner: TBD · Gate: blocks the RocksDB Production-Readiness Gate.
+Status: **implemented / preview-validated** · Owner: bean-index · Gate: no longer blocks the
+RocksDB default on `idx.kalxas.com`; keep the LSM backend available as fallback/comparison.
 
 Operational update, 2026-07-01: `idx.kalxas.com` preview hit the production failure mode this
 plan is meant to close. The live RocksDB projection manifest tip lagged the RocksDB index tip, so
-`bean-index-preview.service` failed closed on reopen. The service was restored with a runtime
-systemd override to `BEAN_BACKEND=lsm`; keep that as the temporary fallback/comparison mode for
-`idx.kalxas.com` until a repaired live projection bundle is validated end-to-end.
+`bean-index-preview.service` failed closed on reopen. The service was restored at that time with a
+runtime systemd override to `BEAN_BACKEND=lsm` until a repaired live projection bundle could be
+validated end-to-end.
 
 Operational update, 2026-07-02: commit `5cc00bc154` added stale-manifest repair and periodic
 projection checkpoints. Preview RocksDB was repaired on `idx.kalxas.com`, the temporary
 `BEAN_BACKEND=lsm` drop-in was removed, and post-restart local/public health checks passed. Evidence:
 [`../reports/2026-07-02-bean-index-rocksdb-projection-repair.md`](../reports/2026-07-02-bean-index-rocksdb-projection-repair.md).
 
-Current slice: RocksDB remains the intended default backend target, with LSM acting as fallback
-during validation and incident recovery.
+Current slice: RocksDB is the default backend target on `idx.kalxas.com`; LSM remains only as a
+fallback/comparison backend for validation and incident recovery.
 
 > **Coordination (read first).** A teammate is actively tuning RocksDB in a
 > separate working copy (`~/Projects/iohk/cardano-bean-rocksdb-profile-work`,
@@ -86,8 +87,8 @@ match.
 3. **Roll back in lockstep** with the index within the volatile window; below it,
    re-derive rather than corrupt.
 4. **Never serve stale projection answers.** Projection-backed routes (DEX,
-   handle, ledger/governance) should report "warming" until the projections have
-   caught up to the served tip. This readiness gate is still pending implementation.
+   handle, ledger/governance) report "warming" until the projections have caught
+   up to the served tip.
 5. **No regression** to LSM or snapshot backends; reuse their codecs/contracts.
 
 ## 3. Design options

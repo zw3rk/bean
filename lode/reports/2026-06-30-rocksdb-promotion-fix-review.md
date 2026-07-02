@@ -24,7 +24,7 @@ Five of the six code findings are **fixed correctly**, with regression tests tha
 | 5 | `NEWEST` burned-asset cross-backend divergence | major | ✅ fixed correctly |
 | — | Tie-break non-determinism at the limit boundary | minor | ✅ fixed correctly |
 | 6 | LSM/InMemory leaderboard on the slow generic path | perf | ❌ not fixed (perf only) |
-| 1 | DEX/handle/ledger projection bundle gap on reopen | structural | ❌ still open — **and the backend was promoted with it open** |
+| 1 | DEX/handle/ledger projection bundle gap on reopen | structural | superseded 2026-07-02; see addendum |
 
 New issue introduced by the fix: a **redundant full projection rebuild on every single-block rollback** (perf regression, hot path).
 
@@ -64,7 +64,7 @@ Generic `NEWEST` now filters `assetSupply > 0` (`AssetAnalytics.java:146`) to ma
 
 ## Remaining / action items
 
-### A. `#1` projection bundle gap is still open — and the backend was promoted with it open  *(needs an owner decision)*
+### A. Historical `#1` projection bundle gap on reopen  *(superseded 2026-07-02)*
 `RocksDbBackendFactory.open` still passes `ProjectionSeed.EMPTY` (`RocksDbBackendFactory.java:35`) with no bundle load or rebuild path (unlike `LsmBackendFactory.validateProjectionBundle`). So `assembleRuntimeProjections` skips every restore (`BeanIndexMain.java:281,292-298,303`) and the node prints `projections=empty/degraded` (`:183`).
 
 `ab4a7af80` removed the `--experimental-rocksdb` gate and relabels the backend "production-supported" (default backend is still `snapshot`; rocksdb stays opt-in via `--backend=rocksdb`). The effect: an operator selecting `--backend=rocksdb` gets **correct Tier-1** surfaces (UTxO / by-address / by-asset / supply / holders — exactly what #2/#3 fixed and serve fully) but **degraded Tier-2** (DEX / handle / ledger / governance) after any fresh start or reopen, with no way to reconstruct history-dependent state from live follow alone.
@@ -85,7 +85,7 @@ The new suite is strong — `sameBlockTwoMintsTwoHolders` (`RocksDbIndexTest.jav
 1. **Same-address qty-sum:** two outputs of one asset to the *same* address in one block → summed qty has no dedicated assertion.
 2. **Tie-at-the-boundary:** no test builds more assets than `limit` with tied primary keys, so the new `compareAssetId` tie-break is effectively untested.
 3. **Burned-`NEWEST` cross-backend:** `newestLeaderboardExcludesFullyBurnedAssets` runs on InMemory only; no fixture drives a fully-burned asset through `assertSameIndex` (RocksDB == InMemory).
-4. **Concurrent close:** no regression test that reads concurrently during `close()` and asserts `IllegalStateException` rather than a crash — the #4 fix is verified by inspection only.
+4. **Concurrent close:** no regression test that reads concurrently during `close()` and asserts `IllegalStateException` rather than a crash — superseded 2026-07-02 by the synchronized native-surface regression suite.
 
 ---
 
@@ -96,3 +96,16 @@ Two of these issues are not specific to this branch — the `ASSET_SUPPLY` read-
 - Prior review baseline: `aee37cbf7`; this review: `ab4a7af80`.
 - Projection-gap design: `lode/plan/configurable-backend-rocksdb-projection-persistence.md`.
 - Readiness gate: `lode/plan/configurable-backend-rocksdb-follow-on.md` (§Production-Readiness Gate).
+
+## Addendum — 2026-07-02
+
+The structural projection-bundle gap called out above has since been closed on
+`work/rocksdb-profile`: `RocksDbBackendFactory` restores valid projection bundles,
+stale bundles replay from `ImmutableDB` via `RocksDbProjectionRepair`, explicit
+`--rocksdb-repair-projections` is available, and live checkpoints are written
+periodically plus on shutdown. The `idx.kalxas.com` preview bundle was repaired
+and restarted on RocksDB with the temporary `BEAN_BACKEND=lsm` override removed.
+
+The concurrent-close test gap has also been closed: `RocksDbIndex` now enforces
+the monitor boundary on its public native-facing methods, with regression tests
+for public method synchronization and mixed readers racing close.
