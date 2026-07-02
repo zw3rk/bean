@@ -10,6 +10,9 @@ Run id: `20260701T211032Z`
 
 Branch: `review-fixes/20260701T211032Z`
 
+Paging note: start with
+[CNT/DEX review-fix handoff](../../handoff/2026-07-02-cnt-dex.md) when resuming this work.
+
 ## Implemented
 
 - Hardened public mempool recheck and preflight gates to fail closed on empty or malformed body evidence.

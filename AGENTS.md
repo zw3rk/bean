@@ -3,10 +3,19 @@
 Read [CLAUDE.md](CLAUDE.md) first; it is the full project guidance. This file exists so agents that
 look for `AGENTS.md` do not miss the same operational facts.
 
+## Handoff documents
+
+For high-context, cross-session, blocked, or operator-evidence work, create or update
+`lode/handoff/YYYY-MM-DD-<topic>.md` and link it from the relevant final report, plan, or runbook.
+Follow the handoff format in [CLAUDE.md](CLAUDE.md): landing state, read-first links, accepted state,
+blockers/pickup points, verification, and next safe move. Handoffs are navigation notes, not new
+capability claims.
+
 ## Sentry/CNT/DEX memory
 
 For CNT/DEX mempool or pending-order work, start with:
 
+- [CNT/DEX review-fix handoff - 2026-07-02](lode/handoff/2026-07-02-cnt-dex.md)
 - [Runbook - feed the bean-sentry mempool](lode/runbooks/sentry-mempool-feed.md)
 - [CNT/DEX remaining work packages - 2026-07-01](lode/reports/2026-07-01-cnt-dex-remaining-work-packages.md)
 - [bean-cnt-dex-analytics](lode/plan/bean-cnt-dex-analytics.md)
