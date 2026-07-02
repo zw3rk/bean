@@ -32,10 +32,10 @@ import java.util.Optional;
  * — into the shared {@link LeiosProducerStore}, which announces it over LeiosBlockNotify and serves
  * its body + txs over LeiosFetch (T2.3 diffusion). An empty mempool yields no EB.
  *
- * <p>The mempool snapshot keeps references index-aligned with the raw transaction bodies, so the EB's
- * packed prefix ({@link EbForge} preserves mempool order and never reorders) maps directly to the
- * bodies the store serves. The bodies diffuse separately from the EB structure (the EB carries only
- * references), exactly as CIP-0164 prescribes.
+ * <p>The mempool snapshot keeps references index-aligned with the raw transaction bodies, so the
+ * EB's packed prefix ({@link EbForge} preserves mempool order and never reorders) maps directly to
+ * the bodies the store serves. The bodies diffuse separately from the EB structure (the EB carries
+ * only references), exactly as CIP-0164 prescribes.
  *
  * <p><b>Stateless wiring.</b> Holds only the collaborators; {@link #onForgeTick} reads the current
  * mempool each call, so there is no producer-side mutable state here (the store owns the queues).
@@ -56,8 +56,8 @@ public final class LeiosProducerNotifier {
   }
 
   /**
-   * Forge and publish the EB for the RB being forged at {@code slot}. Returns the forged EB, or empty
-   * when the mempool holds no forgeable transactions (no EB is announced in that case).
+   * Forge and publish the EB for the RB being forged at {@code slot}. Returns the forged EB, or
+   * empty when the mempool holds no forgeable transactions (no EB is announced in that case).
    *
    * @param slot the slot of the RB announcing this EB (rides the announcement)
    */
@@ -66,15 +66,15 @@ public final class LeiosProducerNotifier {
     List<Mempool.Tx> snapshot = mempool.snapshot();
     List<EndorserBlock.TxRef> refs = new ArrayList<>(snapshot.size());
     List<byte[]> bodies = new ArrayList<>(snapshot.size());
-    List<byte[]> ids = new ArrayList<>(snapshot.size()); // aligned with bodies, for the mempool drain
+    List<byte[]> ids =
+        new ArrayList<>(snapshot.size()); // aligned with bodies, for the mempool drain
     for (Mempool.Tx tx : snapshot) {
       byte[] rawBody = tx.rawBody(); // null for validation-only txs — skipped (not forgeable)
       if (rawBody == null) {
         continue;
       }
       refs.add(
-          new EndorserBlock.TxRef(
-              com.zw3rk.bean.crypto.Blake2b.hash256(rawBody), tx.size()));
+          new EndorserBlock.TxRef(com.zw3rk.bean.crypto.Blake2b.hash256(rawBody), tx.size()));
       bodies.add(rawBody);
       ids.add(tx.transaction().txId());
     }
@@ -91,7 +91,8 @@ public final class LeiosProducerNotifier {
     // ones, index-aligned with eb.references().
     store.publishEb(slot, eb, bodies.subList(0, eb.referenceCount()));
     // Drain the EB-packed txs from the mempool, mirroring the RB forge-remove (ProducerWiring
-    // onForged): a tx bean forged into an EB is not re-forged into the next EB or re-diffused by us.
+    // onForged): a tx bean forged into an EB is not re-forged into the next EB or re-diffused by
+    // us.
     // remove() is synchronized + idempotent, so racing the follow-path or RB drain is a harmless
     // no-op. (Drops on forge, before EB certification — the same trade-off RB forge makes; peers
     // re-diffuse if a forged EB never certifies.)

@@ -291,12 +291,15 @@ public final class Mempool {
   private LedgerValidator validator;
   private long bytes;
 
-  /** Safety cap on capacity-pressure evictions per admit — bounds worst-case work under the lock. */
+  /**
+   * Safety cap on capacity-pressure evictions per admit — bounds worst-case work under the lock.
+   */
   private static final int MAX_EVICTIONS = 4096;
 
   // TTL/age backstop (0 => disabled, the default). Age is measured in slots from FIRST admission.
   private long maxAgeSlots = 0;
-  // tx-id hex -> the effective slot at which the tx was first admitted (the TTL clock). Kept aligned
+  // tx-id hex -> the effective slot at which the tx was first admitted (the TTL clock). Kept
+  // aligned
   // with acceptedById; cleared wherever the mempool is rebuilt, pruned in remove()/evictToFit().
   private final Map<String, Long> admittedAtSlot = new HashMap<>();
 
@@ -966,9 +969,9 @@ public final class Mempool {
    * monitor (invoked only from the synchronized {@link #admit}). Like {@link #remove}, it does not
    * rebuild the working overlay — the next {@link #revalidate} reconciles it.
    *
-   * <p>This deliberately deviates from cardano-node (which hard-rejects when full): it is a defensive
-   * safety net, secondary to the follow-path drain ({@code MempoolPruneBlockSink}, #133) that keeps
-   * the mempool bounded in normal operation.
+   * <p>This deliberately deviates from cardano-node (which hard-rejects when full): it is a
+   * defensive safety net, secondary to the follow-path drain ({@code MempoolPruneBlockSink}, #133)
+   * that keeps the mempool bounded in normal operation.
    */
   private boolean evictToFit(long incoming) {
     int evicted = 0;
@@ -985,9 +988,9 @@ public final class Mempool {
   }
 
   /**
-   * TTL/age backstop predicate: whether {@code tx} is older than {@link #maxAgeSlots} (measured from
-   * first admission against {@code now}). Disabled — always false — when {@code maxAgeSlots <= 0} or
-   * no slot is known yet ({@code now < 0}), so the default build is unchanged.
+   * TTL/age backstop predicate: whether {@code tx} is older than {@link #maxAgeSlots} (measured
+   * from first admission against {@code now}). Disabled — always false — when {@code maxAgeSlots <=
+   * 0} or no slot is known yet ({@code now < 0}), so the default build is unchanged.
    */
   private boolean isStale(Tx tx, Map<String, Long> slots, long now) {
     if (maxAgeSlots <= 0 || now < 0) {

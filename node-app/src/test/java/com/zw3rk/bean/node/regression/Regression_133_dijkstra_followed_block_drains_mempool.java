@@ -80,13 +80,13 @@ final class Regression_133_dijkstra_followed_block_drains_mempool {
    * A Dijkstra (arm-8) ranking block carrying transactions: the real captured Dijkstra header
    * (rb-81117, so {@link BlockView#decode} accepts it) over the four Conway body segments of a
    * tx-carrying Conway fixture, plus two CBOR-null Leios StrictMaybe segments. The pruner reads
-   * only segments 0-3 for tx ids and never checks the body hash, so a non-binding body hash is fine.
+   * only segments 0-3 for tx ids and never checks the body hash, so a non-binding body hash is
+   * fine.
    */
   private static byte[] dijkstraBlockCarryingConwayTxs() throws IOException {
     List<byte[]> conwaySegs =
         BlockView.decode(fixture("/block/preview-conway-block-txs.cbor")).bodySegments();
-    byte[] dijkstraHeader =
-        BlockView.decode(fixture("/leios/rb-81117-dijkstra.cbor")).headerCbor();
+    byte[] dijkstraHeader = BlockView.decode(fixture("/leios/rb-81117-dijkstra.cbor")).headerCbor();
     return new CborWriter()
         .writeArrayHeader(2)
         .writeUInt(BlockView.DIJKSTRA_BLOCK)
@@ -101,7 +101,9 @@ final class Regression_133_dijkstra_followed_block_drains_mempool {
         .toByteArray();
   }
 
-  /** Rebuild a standalone Conway tx CBOR ({@code [body, wits, is_valid, aux/null]}) from a block tx. */
+  /**
+   * Rebuild a standalone Conway tx CBOR ({@code [body, wits, is_valid, aux/null]}) from a block tx.
+   */
   private static byte[] standalone(ConwayBlockBody.BlockTransaction bt) {
     CborWriter w =
         new CborWriter()

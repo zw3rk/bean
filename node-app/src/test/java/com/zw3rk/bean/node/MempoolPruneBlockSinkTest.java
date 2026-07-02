@@ -163,8 +163,7 @@ final class MempoolPruneBlockSinkTest {
   private static byte[] dijkstraBlockCarryingConwayTxs() throws IOException {
     List<byte[]> conwaySegs =
         BlockView.decode(fixture("/block/preview-conway-block-txs.cbor")).bodySegments();
-    byte[] dijkstraHeader =
-        BlockView.decode(fixture("/leios/rb-81117-dijkstra.cbor")).headerCbor();
+    byte[] dijkstraHeader = BlockView.decode(fixture("/leios/rb-81117-dijkstra.cbor")).headerCbor();
     return new CborWriter()
         .writeArrayHeader(2)
         .writeUInt(BlockView.DIJKSTRA_BLOCK) // cardanoBlock arm 8
