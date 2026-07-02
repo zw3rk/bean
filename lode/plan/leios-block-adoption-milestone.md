@@ -56,13 +56,15 @@ Per CLAUDE.md (§"Synthesize soaks", §"Synthetic ground truth"): **do not defau
 | 3 | From-genesis **σ + η + CertState** (leader election) | **PARTIAL** — built, magic-42-proven, **not stock-verified** | `FromGenesisCertStateReplay` / `FromGenesisEpochNonce` / `GenesisStakeDistribution` |
 | 1 | **Stock/prototype node adopts** a bean Dijkstra RB (M3.5-inverse) | **OPEN** — only bean↔bean proven | `multi-bean-devnet-recipe.md:118-119` |
 | 4 | **EB→UTxO live fetch** (apply-layer done; mux-19 fetch **not wired**; `--leios-wire none` fetches nothing) | **PARTIAL/OPEN** | `from-genesis-utxo-eb-gap.md` §Remaining |
+| 9 | **Mempool drain on adopted blocks** — the multi-peer follow path prunes the mempool **only on bean's own forge**, never on adopting others' blocks, so a non-empty forge dumps already-confirmed txs (e.g. 177 vs the net's 2) → double-spend inputs → **invalid block → every bean block orphaned** | **IN PROGRESS** | `fix/leios-mempool-drain` (WIP) → `MempoolPruneBlockSink` (drop-confirmed + revalidate on every adopted block, mirroring `NodeFollower`) |
 | 5 | **EB/vote/cert interop** (bean has Fait-Accompli **and** demo wire; live prototype = everyone-votes + `trustNoVerify`) | **PARTIAL** | `testnet-wire.md`; `bls-vote.md` |
 | 2 | **Operator gating** — faucet stake, pool registration, peering on the real net | **OPEN** (owner-gated, not code) | `leios-participation.md:120-135` |
 
 **The key simplification:** a Linear-Leios RB with an **empty `leios_cert` is a valid standalone block**
 (EB inclusion is opportunistic, CIP-0164). So the *minimal* adopted block is an **empty, RB-only** block:
 it needs **only** correct election (#3) + a peer that adopts it (#1/#2) — **no** UTxO completeness (#4,
-only matters when the RB carries spends) and **no** EB/vote/cert (#5). That is the critical path.
+only matters when the RB carries spends), **no** mempool drain (#9, an empty block has no txs to
+double-spend), and **no** EB/vote/cert (#5). That is the critical path.
 
 ## Increments
 
@@ -101,15 +103,29 @@ Dijkstra RBs, open no Leios mini-protocol — the #115 mux-teardown fix).
   the prototype node's chain / a public explorer). **This is the milestone's headline result.**
 - **Gate:** live. Non-synthesizable residue (real diffusion, real peers).
 
-### B3.4 · Tx-carrying RB — wire live EB fetch into the UTxO fold — *closes #4* (offline gate + live residue)
-- **Why:** the moment bean's RB carries spends, its UTxO must include EB-carried spends or it forges a
-  double-spend (`from-genesis-utxo-eb-gap.md`). Apply-layer is done (`UtxoBlockDiff`/`applyBlock(rb,
-  ebTxBodies)`); the **fetch** (announced/certified EB bodies over the Leios fetch protocol — demo mux 19
-  / CIP mux 18 — feeding `applyBlock`) is not wired, and `--leios-wire none` fetches nothing.
-- **Do:** wire EB-body fetch (open the fetch protocol; feed bodies to the fold) under a non-`none` wire.
-- **Accept (offline):** replay a magic-164 segment with EB-only spends through the fetch→fold path; the
-  producer UTxO equals the oracle UTxO (no phantom-unspent). **(live):** a bean tx-carrying RB adopted.
-- **Gate:** synthetic replay first; live residue after. **Regression:** the EB-only-spend double-spend.
+### B3.4 · Tx-carrying RB — forge a *valid* non-empty block — *closes #9 + #4* (offline gate + live residue)
+The moment bean forges a **non-empty** RB, two independent ways exist to forge an **invalid** block that
+the network orphans. Both must close before a tx-carrying bean block is adopted:
+
+- **B3.4a · Mempool drain on adopted blocks — *closes #9*.** The multi-peer follow path prunes the
+  mempool only on bean's own forge, so between leader slots the mempool accumulates txs other pools
+  already confirmed on-chain; the forge dumps them → already-spent inputs → invalid block → orphan.
+  **Fix (in progress on `fix/leios-mempool-drain`):** `MempoolPruneBlockSink` drops each adopted block's
+  confirmed txs and revalidates the rest against the current UTxO, mirroring the single-peer
+  `NodeFollower` prune. **Accept (offline):** replay a follow trace where peers confirm a subset of the
+  mempool; after each adopted block the mempool contains only still-unconfirmed, still-valid txs (a bean
+  forge then carries ≈ the network's block size, not the whole backlog). **Regression:** the
+  177-txs-dumped orphan. *(Coordinate with `fix/leios-mempool-drain`; cite its commit once it lands —
+  do not duplicate the work.)*
+- **B3.4b · EB→UTxO live fetch — *closes #4*.** Even a drained mempool double-spends if the producer's
+  UTxO misses **EB-carried** spends. Apply-layer is done (`UtxoBlockDiff`/`applyBlock(rb, ebTxBodies)`);
+  the **fetch** (announced/certified EB bodies over the Leios fetch protocol — demo mux 19 / CIP mux 18 —
+  feeding `applyBlock`) is not wired, and `--leios-wire none` fetches nothing. **Do:** wire EB-body fetch
+  under a non-`none` wire. **Accept (offline):** replay a magic-164 segment with EB-only spends through
+  the fetch→fold path; the producer UTxO equals the oracle UTxO (no phantom-unspent). **Regression:** the
+  EB-only-spend double-spend.
+- **Then (live):** a bean **tx-carrying** RB adopted on the deployed net.
+- **Gate:** both sub-items synthetic/offline first; the live tx-carrying adoption is the residue.
 
 ### B3.5 · Full leios — EB production + vote/cert interop — *closes #5* (live prototype)
 - **Do:** bean produces an **EB**, gathers **BLS votes**, forms a **certificate**, references it from its
@@ -126,12 +142,14 @@ Dijkstra RBs, open no Leios mini-protocol — the #115 mux-teardown fix).
 ```
 B3.1 (σ/η verified) ──▶ B3.2 (local prototype adopts empty RB) ──▶ B3.3 (real-net RB adopted) ★ headline
                                                                      │
-                                    B3.4 (EB→UTxO fetch) ────────────┤ (adds tx-carrying blocks)
-                                    B3.5 (EB + vote + cert) ─────────┘ (adds full leios participation)
+                                    B3.4 (mempool drain #9 + EB→UTxO #4) ┤ (adds valid tx-carrying blocks)
+                                    B3.5 (EB + vote + cert) ─────────────┘ (adds full leios participation)
 ```
 - **Minimal "adopted"** = B3.1 → B3.2 → B3.3 with **empty RB-only** blocks. Ship this first.
 - B3.4 and B3.5 are **enhancements** (tx throughput, then EB participation), not prerequisites for the
-  headline. B3.4's apply-layer is done; B3.5 is the hardest and gated on the live prototype.
+  empty-block headline. B3.4a (mempool drain #9) is **already in flight** (`fix/leios-mempool-drain`) and
+  is the nearest-term of the two — it is what stops bean's *current* non-empty forges from being orphaned;
+  B3.4b's apply-layer is done (needs the fetch wiring). B3.5 is the hardest and gated on the live prototype.
 
 ## Risks & unknowns
 
