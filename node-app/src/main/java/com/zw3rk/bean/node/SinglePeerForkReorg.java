@@ -104,11 +104,6 @@ public final class SinglePeerForkReorg {
     anchorPoint = null;
   }
 
-  /** Whether a competing branch is currently being accumulated. */
-  public boolean isBuffering() {
-    return !branch.isEmpty();
-  }
-
   /**
    * Offer a followed (fetched, decoded) block that did NOT link to our tip and is not already in
    * our chain — i.e. a candidate fork below our tip. {@code header} is the block's parsed header
