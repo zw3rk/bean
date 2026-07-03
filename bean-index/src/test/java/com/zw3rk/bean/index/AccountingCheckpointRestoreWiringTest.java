@@ -210,9 +210,14 @@ final class AccountingCheckpointRestoreWiringTest {
     }
   }
 
-  /** Negative: a lagging checkpoint whose gap crosses an epoch boundary → fall back to genesis. */
+  /**
+   * Task&nbsp;#73: a lagging COMPLETE from-genesis checkpoint whose gap crosses an epoch boundary
+   * is RESTORED and only the settled delta is folded — the checkpoint carries the incremental
+   * stake, so every σ mark the delta freezes is correct, and there is <b>no</b> genesis re-fold.
+   * (Before #73 this fell back to a full genesis re-fold — the ~65-min mainnet restart bug.)
+   */
   @Test
-  void laggingCheckpointCrossingAnEpochBoundaryFallsBackToGenesis() throws Exception {
+  void laggingCompleteCheckpointCrossingAnEpochBoundaryFoldsOnlyTheDelta() throws Exception {
     IngestBlock block2b = block(180_000, 0xC2, 2); // epoch 2 (> the checkpoint's epoch 1)
     List<IngestBlock> chain = List.of(block0, block1, block2b);
     Path rocksDir = dir.resolve("rocksdb");
@@ -227,28 +232,134 @@ final class AccountingCheckpointRestoreWiringTest {
       ImmutableDbBackfill.BlockDecoder decoder = sb -> Optional.of(chain.get((int) sb.blockNo()));
       IndexIngestor ingestor = new IndexIngestor(backend.liveIndex());
 
-      // Prior run: checkpoint at block1 (epoch 1).
+      // Prior run: a from-genesis fold writes a COMPLETE checkpoint at block1 (epoch 1).
       ingestor.ingestBackfill(block0);
       ingestor.ingestBackfill(block1);
       ingestor.finishBackfill();
       BeanIndexMain.catchUpAccounting(opts, db, backend.liveIndex(), wire(opts, backend), decoder);
-      assertEquals(block1.point(), AccountingCheckpointStore.read(projDir).orElseThrow().tip());
+      AccountingCheckpointStore.Loaded cp = AccountingCheckpointStore.read(projDir).orElseThrow();
+      assertEquals(block1.point(), cp.tip());
+      assertTrue(cp.hasCompleteStake(), "the from-genesis checkpoint carries the complete stake");
 
       // Index advances into epoch 2 — the gap (block1, block2b] crosses the 1→2 boundary.
       ingestor.ingestBackfill(block2b);
       ingestor.finishBackfill();
 
-      // Restore would freeze a σ mark mid-gap from the (checkpoint-excluded) incremental stake, so
-      // the wiring declines and re-folds from genesis (the always-correct path).
+      BeanIndexMain.RuntimeProjections restart = wire(opts, backend);
+      assertEquals(
+          1L,
+          restart.accounting().currentEpoch(),
+          "restored at the checkpoint epoch 1 — NOT re-seeded from genesis (task #73)");
+      assertTrue(restart.accountingCatchup().needed(), "a delta catch-up is planned");
+      assertEquals(
+          block1.point(),
+          restart.accountingCatchup().resumeAfter(),
+          "the delta folds from the checkpoint tip (NOT genesis / resumeAfter != null)");
+      assertFalse(
+          restart.accountingCatchup().rebuildIncrementalStake(),
+          "the restored stake is authoritative — not re-derived");
+      assertTrue(
+          restart.accountingCatchup().captureCompleteStake(),
+          "the delta re-checkpoints the full state at the new index tip");
+    }
+  }
+
+  /**
+   * Negative: a lagging INCOMPLETE (v1 / snapshot-style) checkpoint whose gap crosses a boundary
+   * still falls back to the genesis seed — its incremental stake cannot be re-derived at the
+   * checkpoint tip, so a σ mark frozen mid-gap would be wrong. Only a COMPLETE checkpoint may
+   * cross.
+   */
+  @Test
+  void laggingIncompleteCheckpointCrossingAnEpochBoundaryFallsBackToGenesis() throws Exception {
+    IngestBlock block2b = block(180_000, 0xC2, 2); // epoch 2 (> the checkpoint's epoch 1)
+    Path rocksDir = dir.resolve("rocksdb");
+    Path projDir = rocksDir.resolve(RocksDbBackendFactory.PROJECTIONS_DIR);
+    Map<String, String> opts = opts(rocksDir);
+
+    try (IndexBackend backend = new RocksDbBackendFactory().open(opts)) {
+      IndexIngestor ingestor = new IndexIngestor(backend.liveIndex());
+      ingestor.ingestBackfill(block0);
+      ingestor.ingestBackfill(block1);
+      ingestor.ingestBackfill(block2b);
+      ingestor.finishBackfill();
+
+      // A σ/pots-only (v1) checkpoint at block1 (epoch 1) — no complete incremental stake.
+      LedgerState v1 = new LedgerState();
+      StakeSnapshot empty = new StakeSnapshot(Map.of(), Map.of());
+      v1.seedSnapshots(empty, empty, empty, 1L);
+      v1.seedPots(new Pots(1L, 2L, 0L));
+      AccountingCheckpointStore.write(projDir, block1.point(), v1.snapshot());
+
       BeanIndexMain.RuntimeProjections restart = wire(opts, backend);
       assertEquals(
           0L,
           restart.accounting().currentEpoch(),
-          "boundary-crossing gap is ignored → genesis seed (epoch 0)");
+          "an incomplete boundary-crossing checkpoint is ignored → genesis seed (epoch 0)");
       assertTrue(restart.accountingCatchup().needed());
       assertNull(
           restart.accountingCatchup().resumeAfter(), "genesis re-fold (resumeAfter == null)");
       assertFalse(restart.accountingCatchup().rebuildIncrementalStake());
+    }
+  }
+
+  /**
+   * Task&nbsp;#73 edge case (c): a COMPLETE checkpoint AHEAD of the index (the persisted index
+   * rolled back / was rebuilt below it) REALIGNS — it restores the full state at the checkpoint tip
+   * and lets the backfill skip the re-delivered settled blocks — rather than resetting to genesis.
+   */
+  @Test
+  void completeCheckpointAheadOfTheIndexRealignsInsteadOfResetting() throws Exception {
+    List<IngestBlock> chain = List.of(block0, block1, block2);
+    Path rocksDir = dir.resolve("rocksdb");
+    Path projDir = rocksDir.resolve(RocksDbBackendFactory.PROJECTIONS_DIR);
+    Map<String, String> opts = opts(rocksDir);
+
+    try (ImmutableDb db = new ImmutableDb(dir.resolve("imm.dat"));
+        IndexBackend backend = new RocksDbBackendFactory().open(opts)) {
+      for (IngestBlock b : chain) {
+        db.append(b.blockNo(), b.point().slot(), b.point().hash(), new byte[] {1}, new byte[] {2});
+      }
+      ImmutableDbBackfill.BlockDecoder decoder = sb -> Optional.of(chain.get((int) sb.blockNo()));
+
+      // A from-genesis fold to block2 writes a COMPLETE checkpoint there…
+      IndexIngestor full = new IndexIngestor(backend.liveIndex());
+      chain.forEach(full::ingestBackfill);
+      full.finishBackfill();
+      BeanIndexMain.catchUpAccounting(opts, db, backend.liveIndex(), wire(opts, backend), decoder);
+      AccountingCheckpointStore.Loaded cp = AccountingCheckpointStore.read(projDir).orElseThrow();
+      assertEquals(block2.point(), cp.tip());
+      assertTrue(cp.hasCompleteStake());
+
+      // …but a rebuilt index sits only at block1 (behind the checkpoint at block2). Realign, not
+      // reset.
+      Path rocksDir2 = dir.resolve("rocksdb2");
+      Map<String, String> opts2 = opts(rocksDir2);
+      java.nio.file.Files.createDirectories(
+          rocksDir2.resolve(RocksDbBackendFactory.PROJECTIONS_DIR));
+      java.nio.file.Files.copy(
+          projDir.resolve("accounting.cbor"),
+          rocksDir2.resolve(RocksDbBackendFactory.PROJECTIONS_DIR).resolve("accounting.cbor"));
+      java.nio.file.Files.copy(
+          projDir.resolve("accounting.properties"),
+          rocksDir2
+              .resolve(RocksDbBackendFactory.PROJECTIONS_DIR)
+              .resolve("accounting.properties"));
+      try (IndexBackend behind = new RocksDbBackendFactory().open(opts2)) {
+        IndexIngestor lagging = new IndexIngestor(behind.liveIndex());
+        lagging.ingestBackfill(block0);
+        lagging.ingestBackfill(block1);
+        lagging.finishBackfill();
+
+        BeanIndexMain.RuntimeProjections restart = wire(opts2, behind);
+        assertEquals(
+            1L,
+            restart.accounting().currentEpoch(),
+            "realigned at the ahead checkpoint's epoch 1 — NOT reset to genesis (epoch 0)");
+        assertFalse(
+            restart.accountingCatchup().needed(),
+            "an ahead checkpoint plans no forward catch-up (the backfill realigns it)");
+      }
     }
   }
 

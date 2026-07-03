@@ -58,8 +58,10 @@ import org.junit.jupiter.api.io.TempDir;
  * lagging checkpoint: it restores the {@link com.zw3rk.bean.ledger.conway.LedgerState} at the
  * checkpoint tip and catches the projection up over {@code (checkpointTip, indexTip]} via the same
  * two-stage bootstrap catch-up the genesis path uses (here the gap blocks are in the settled store,
- * so the ImmutableDB stage closes it), then re-derives the incremental stake from the persisted
- * index — <b>without re-seeding from genesis / re-folding from epoch 0</b>.
+ * so the ImmutableDB stage closes it) — <b>without re-seeding from genesis / re-folding from epoch
+ * 0</b>. (Task&nbsp;#73 later made this from-genesis checkpoint <em>complete</em>: the catch-up now
+ * restores the incremental stake + lifetime accumulators from the checkpoint rather than re-deriving
+ * the stake from the index and losing the accumulators — the assertions below reflect that.)
  *
  * <p>The two phases model a real restart: a prior run persists the index at {@code checkpointTip}
  * and checkpoints accounting there; the live follow then advances the (durable) index past it to
@@ -184,7 +186,9 @@ final class Regression_task52_accounting_checkpoint_lag_catchup {
               opts, new ChainEventBus(), backend.liveIndex(), "preview", backend.projections());
 
       // Restored at the checkpoint epoch (1), NOT re-seeded to genesis (epoch 0): the catch-up
-      // resumes FROM the checkpoint tip (not null = genesis) and re-derives incremental stake.
+      // resumes FROM the checkpoint tip (not null = genesis). Task #73: this from-genesis checkpoint
+      // is COMPLETE, so the catch-up restores the incremental stake rather than re-deriving it, and
+      // re-checkpoints the full state at the new index tip.
       assertEquals(
           1L,
           restart.accounting().currentEpoch(),
@@ -198,9 +202,12 @@ final class Regression_task52_accounting_checkpoint_lag_catchup {
           checkpointTip,
           restart.accountingCatchup().resumeAfter(),
           "catch up FROM the checkpoint tip — NOT from genesis (which would be null)");
-      assertTrue(
+      assertFalse(
           restart.accountingCatchup().rebuildIncrementalStake(),
-          "the checkpoint-restore catch-up re-derives the incremental stake");
+          "task #73: the complete checkpoint restores the stake (no re-derive from the index)");
+      assertTrue(
+          restart.accountingCatchup().captureCompleteStake(),
+          "task #73: the delta re-checkpoints the full state at the new index tip");
 
       BeanIndexMain.catchUpAccounting(opts, db, backend.liveIndex(), restart, decoder);
 
@@ -209,23 +216,24 @@ final class Regression_task52_accounting_checkpoint_lag_catchup {
       assertEquals(1L, restart.accounting().currentEpoch(), "still epoch 1 — no spurious re-tick");
       assertFalse(restart.accounting().isDegraded(), "the projection is healthy, not degraded");
 
-      // The 0→1 boundary was NOT re-crossed: on a genesis re-fold block0 (epoch 0, POOL_A) would be
-      // tallied into the monotone lifetime count at that boundary (=1). A restore starts at epoch 1
-      // and folds only the (boundary-free) gap, so the lifetime count stays 0 — proof no re-fold.
+      // No genesis re-fold: the catch-up resumed FROM the checkpoint tip (asserted above), not from
+      // genesis. Task #73: the monotone lifetime count (POOL_A's block at the epoch-0 boundary) is
+      // now RESTORED from the checkpoint's accumulators (= its correct value 1), rather than reset to
+      // 0 as #52 did — the served lifetime surfaces no longer restart under-counted.
       assertEquals(
-          0L,
+          1L,
           restart.accounting().lifetimeBlocksOf(HEX.formatHex(POOL_A)),
-          "the epoch-0 boundary was not re-crossed (no genesis re-fold)");
+          "the lifetime count is restored from the checkpoint (task #73), not lost");
 
-      // The incremental (UTxO) stake was re-derived from the persisted index-tip UTxO.
+      // The incremental (UTxO) stake was restored from the complete checkpoint (task #73).
       assertEquals(
           100L,
           restart.accounting().utxoStakeOf(Credential.keyHash(filled(28, 0x11))),
-          "incremental stake re-derived from the index (cred 0x11)");
+          "incremental stake restored from the checkpoint (cred 0x11)");
       assertEquals(
           200L,
           restart.accounting().utxoStakeOf(Credential.keyHash(filled(28, 0x22))),
-          "incremental stake re-derived from the index (cred 0x22)");
+          "incremental stake restored from the checkpoint (cred 0x22)");
 
       // The checkpoint advanced to the index tip, so the next restart restores at the tip.
       assertEquals(

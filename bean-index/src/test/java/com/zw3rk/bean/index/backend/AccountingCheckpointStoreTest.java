@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.IncrementalStake;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import com.zw3rk.bean.ledger.conway.PoolParameters;
@@ -30,6 +31,7 @@ import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.Relay;
 import com.zw3rk.bean.ledger.conway.RewardParams;
 import com.zw3rk.bean.ledger.conway.StakeSnapshot;
+import com.zw3rk.bean.ledger.conway.Transaction;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -153,6 +155,52 @@ final class AccountingCheckpointStoreTest {
     assertEquals(orig.rewardBalanceOf(key(0x11)), restored.rewardBalanceOf(key(0x11)), "reward c1");
     assertEquals(orig.delegatedPool(key(0x11)), restored.delegatedPool(key(0x11)), "c1 delegation");
     assertTrue(restored.isPoolRegistered(hex(filled(28, 0xAA))), "poolA registered");
+  }
+
+  @Test
+  void v2CompleteCheckpointRoundTripsTheStakeAndAccumulators() throws Exception {
+    // Task #73: the FULL from-genesis state — the σ/pots snapshot PLUS the complete incremental
+    // stake (aggregate + per-output index) PLUS the projection accumulators — round-trips.
+    Credential c1 = key(0x11);
+    Credential c2 = script(0x22);
+    Transaction.Input o1 = new Transaction.Input(filled(32, 0xF1), 0L);
+    Transaction.Input o2 = new Transaction.Input(filled(32, 0xF2), 3L);
+    var liveStake =
+        new AccountingCheckpointStore.LiveStake(
+            true,
+            Map.of(c1, 160L, c2, 250L),
+            Map.of(
+                o1, new IncrementalStake.StakeRef(c1, 160L),
+                o2, new IncrementalStake.StakeRef(c2, 250L)));
+    var accumulators =
+        new AccountingCheckpointStore.Accumulators(
+            7L, Map.of(hex(filled(28, 0xAA)), 42L), Map.of(hex(filled(28, 0xAA)), 9_000L));
+
+    AccountingCheckpointStore.write(dir, tip(), buildRich().snapshot(), liveStake, accumulators);
+    AccountingCheckpointStore.Loaded loaded = AccountingCheckpointStore.read(dir).orElseThrow();
+
+    assertTrue(loaded.hasCompleteStake(), "a v2 complete checkpoint reports complete stake");
+    assertEquals(
+        liveStake.byCredential(), loaded.liveStake().orElseThrow().byCredential(), "aggregate");
+    assertEquals(liveStake.index(), loaded.liveStake().orElseThrow().index(), "per-output index");
+    assertEquals(accumulators, loaded.accumulators(), "the projection accumulators round-trip");
+    // The σ / pots half still round-trips exactly as v1.
+    LedgerState restored = new LedgerState();
+    restored.restore(loaded.snapshot());
+    restored.restoreIncrementalStake(
+        loaded.liveStake().orElseThrow().byCredential(), loaded.liveStake().orElseThrow().index());
+    assertEquals(160L, restored.utxoStakeOf(c1), "restored incremental stake (aggregate)");
+    assertEquals(42L, restored.currentEpoch(), "the σ/pots half still round-trips (epoch 42)");
+  }
+
+  @Test
+  void snapshotStyleWriteReportsIncompleteStake() throws Exception {
+    // The 3-arg write is the pre-#73 (v1-behaviour) snapshot-style checkpoint: no complete stake.
+    AccountingCheckpointStore.write(dir, tip(), buildRich().snapshot());
+    AccountingCheckpointStore.Loaded loaded = AccountingCheckpointStore.read(dir).orElseThrow();
+    assertTrue(!loaded.hasCompleteStake(), "a snapshot-style checkpoint carries no complete stake");
+    assertEquals(
+        AccountingCheckpointStore.Accumulators.EMPTY, loaded.accumulators(), "and no accumulators");
   }
 
   @Test
