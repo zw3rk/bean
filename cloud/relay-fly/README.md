@@ -1,13 +1,26 @@
 # cardano-bean multi-network light relay on fly.io
 
-A datacenter **fan-out relay** for NAT'd bean producers. ONE process per machine serves **every network
-in `RELAY_NETWORKS` (preview + preprod …) on its own ports** — each network follows its upstream
-producer, caches a `k + margin` header window + an on-disk block-body store, and serves chain-sync /
-block-fetch to many public peers from a fast uplink (and forwards inbound peer txs back up to the
-producer). It runs `bin/node-app --relay-mode`, which routes to `RelayMain` **before** any
-native-crypto load: the relay validates nothing, holds no keys/ledger/mempool, and needs **no native
-libs** (a plain `25-jre` image). It mirrors how the bean-sentry runs multi-network on a single 256 MB
-box. Design: `lode/plan/multi-network-relay.md`; deploy: `lode/runbooks/relay-fly-deploy.md`.
+A datacenter **fan-out relay** for NAT'd bean producers. The `bean-relays` app runs **two fly process
+groups** off one image (each on its own 256 MB machine):
+
+- **`relays`** (`entrypoint.sh`) — the light multi-network fan-out relay. ONE JVM serves **every network
+  in `RELAY_NETWORKS` (preview + preprod) on its own ports** — each follows its upstream producer, caches
+  a `k + margin` header window + an on-disk block-body store, and serves chain-sync / block-fetch to many
+  public peers (and forwards inbound peer txs back up to the producer). It runs `bin/node-app
+  --relay-mode` → `RelayMain` **before** any native-crypto load: it validates nothing, holds no
+  keys/ledger/mempool, and needs **no native libs** (a plain `25-jre` image). It serves **ranking blocks
+  only** — no EB/vote wire.
+- **`leios`** (`entrypoint-leios.sh`) — the **EB-capable** Leios relay on `:3003`. It runs `bin/node-app
+  --leios-follow` → `LeiosFollowMain`: it follows the live magic-164 testnet's **RB chain _and_ its EB
+  layer** (LeiosNotify(18) offers/votes + LeiosFetch(19) EB + tx bodies), verifies each body byte-exact,
+  and re-serves the whole followed layer to inbound peers (participation Level 1 — proven live). In
+  relay-only mode it loads **no native crypto** either (the vote/blst classes are never class-loaded), so
+  it shares the same plain `25-jre` image. It **dials** its upstream (default: the public IOG testnet
+  relay), so there is no `4003` producer-dial-in for this group.
+
+It mirrors how the bean-sentry runs multi-network on a single 256 MB box. Design:
+`lode/plan/multi-network-relay.md` + `lode/plan/relay-sentry-leios-extension.md`; deploy:
+`lode/runbooks/relay-fly-deploy.md`.
 
 > ## ⚠ Architecture — a two-way window, NOT a one-way megaphone
 > Despite the "fan-out" framing above, **the relay-swarm is the producer's _bidirectional_ extension
@@ -34,7 +47,11 @@ Each network needs **two** ports with different roles, so preview + preprod ⇒ 
 |---|---|---|---|
 | preview | `3001` | `4001` | `271e1e53…` (pool1f888 — `wallet/preview`) |
 | preprod | `3002` | `4002` | `271e1e53…` (**shared cold key** — reused across testnets; hot keys differ) |
-| leios (magic 164) | `3003` | `4003` | `271e1e53…` (shared cold key) — **config on the `leios-m8` branch** |
+| leios (magic 164) | `3003` | — (**dial-mode** follower; no `4003`) | — (no dial-in to auth-gate) |
+
+> leios runs in the separate **`leios` process group** (`entrypoint-leios.sh` → `LeiosFollowMain`), which
+> **dials** its upstream rather than being dialled, so it has no `4003` upstream-listen / `--pool-cold-vkey`.
+> `4003` stays reserved in the canonical map for a future upstream-listen-capable leios relay.
 
 > Canonical, cross-app port map (relay + sentry, incl. mainnet 3000) lives in the repo `CLAUDE.md`
 > ("Deployment topology & fly port map"). mainnet is sentry-only on 3000; there is no mainnet relay yet.
@@ -67,6 +84,14 @@ make relay-fly-deploy
 Full walk-through (create app, allocate IPs, point the darwin-2 producers at `:4001` / `:4002`, scale,
 verify): **`lode/runbooks/relay-fly-deploy.md`**.
 
+After deploy, ensure BOTH process groups have a machine (fly creates one per group by default):
+```bash
+nix develop ../..#sentry-fly -c fly scale count relays=1 leios=1 -a bean-relays   # per-group machine count
+```
+The `leios` machine follows `leios-node.play.dev.cardano.org:3001` (magic 164) and fans the RB chain +
+EB layer out on `:3003`. Expect a startup line `🛰  bean EB-capable Leios relay …`, then `📡 serving as a
+Leios relay on port 3003` and `✎ N vote(s) over M EB(s)` as the EB/vote wire streams.
+
 ## Validate + operate
 ```bash
 make relay-fly-logs    # expect "🛰  bean multi-network light relay …", then per network a
@@ -78,8 +103,9 @@ make relay-fly-scale   # one relay per region — clones into any MISSING region
 ```
 
 ## Memory + disk notes
-- ONE JVM serves every network, tuned for the 256 MB box in `entrypoint.sh` (mirrors the bean-sentry's
-  RCA): SerialGC, an explicit `-Xmx` (`JVM_XMX`, default `160m`), aggressive `Min/MaxHeapFreeRatio`,
+- The `relays` JVM serves preview+preprod, and the `leios` JVM (its own machine) serves :3003 — each
+  tuned for the 256 MB box (`entrypoint.sh` / `entrypoint-leios.sh`, mirroring the bean-sentry's RCA):
+  SerialGC, an explicit `-Xmx` (`JVM_XMX`, default `160m`), aggressive `Min/MaxHeapFreeRatio`,
   capped metaspace/code-cache, `-Xss512k`, jemalloc preload, `MALLOC_ARENA_MAX=1`,
   `-XX:+ExitOnOutOfMemoryError` (fly RESTARTS — and we SEE — an OOM, never a hang). A fly `256mb`
   microVM exposes only ~207 MiB and the kernel OOM-kills around ~150 MiB RSS.

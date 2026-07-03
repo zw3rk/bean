@@ -13,6 +13,18 @@ primary_region = "fra" # fly compute price is uniform across regions — pick on
 [build]
 dockerfile = "Dockerfile"
 
+# TWO process groups, ONE image, each on its OWN 256 MB machine (so no two JVMs share a box):
+#   relays — the light multi-network fan-out relay (entrypoint.sh → --relay-mode → RelayMain): serves
+#            preview + preprod RANKING chains on 3001/3002 (producers dial in on 4001/4002). Crypto-free.
+#   leios  — the EB-CAPABLE Leios relay (entrypoint-leios.sh → --leios-follow → LeiosFollowMain): follows
+#            the live magic-164 testnet's RB chain AND its EB layer (LeiosNotify(18)/LeiosFetch(19)) and
+#            re-serves the whole followed layer on 3003. This is what makes :3003 EB-capable (the light
+#            relay has NO EB/vote wire). The follower DIALS its upstream, so leios has no 4003 dial-in.
+# Each [[services]] below binds to its group via `processes`; the [[vm]] (no `processes`) applies to both.
+[processes]
+relays = "/entrypoint.sh"
+leios = "/entrypoint-leios.sh"
+
 # Non-secret config (12-factor; consumed by entrypoint.sh). The relay holds only PUBLIC material — pool
 # cold VKEYS that auth-gate the producer dial-in — so NO `fly secrets` are needed.
 #
@@ -32,7 +44,9 @@ dockerfile = "Dockerfile"
 # Multi-network: both producers (darwin-2 preview + preprod) dial in. The auth pool is BEAN1
 # (pool1f888) for BOTH networks — preprod reuses the same cold keys (keys/README.md), so the same
 # --pool-cold-vkey + the same relay-auth credential (keys/BEAN1/relay-auth.{skey,cert}) covers both.
-RELAY_NETWORKS = "preview,preprod,leios"
+# The LIGHT relay (relays process group) serves preview + preprod only. leios is served by the SEPARATE
+# `leios` process group (LeiosFollowMain), because it needs the EB/vote wire the light relay lacks.
+RELAY_NETWORKS = "preview,preprod"
 
 # preview — BEAN1/pool1f888; the darwin-2 preview producer dials :4001.
 PREVIEW_LISTEN = "3001"            # public fan-out (peers fetch)
@@ -52,16 +66,17 @@ PREPROD_POOL_COLD_VKEY = "271e1e538b13987664e30c176fbcdc30e36986197f275085f09527
 # book.play.dev.cardano.org/environments/preprod/topology.json).
 PREPROD_BOOTSTRAP = "preprod-node.play.dev.cardano.org:3001"
 
-# leios (magic 164) — the IOG Leios testnet. LEIOS_MAGIC is REQUIRED: NetworkTarget doesn't know
-# "leios" by name, so the relay's --net magic= key (entrypoint emits it from LEIOS_MAGIC) resolves it.
-# Topology-i: our magic-164 producer dials :4003 (shared BEAN1 cold key — testnets reuse cold+VRF keys,
-# separate hot keys). INERT until a leios producer exists to dial in; it fans out leios RANKING blocks
-# only (the light relay has no EB/vote wire). To fan out the public leios chain now instead, swap
-# LEIOS_UPSTREAM_LISTEN for LEIOS_UPSTREAM="leios-node.play.dev.cardano.org:3001" (dial-mode).
-LEIOS_LISTEN = "3003"              # public fan-out (peers fetch)
-LEIOS_UPSTREAM_LISTEN = "4003"     # the leios producer dials in here
-LEIOS_MAGIC = "164"                # required — leios is not a NetworkTarget built-in
-LEIOS_POOL_COLD_VKEY = "271e1e538b13987664e30c176fbcdc30e36986197f275085f095277cb3182f03"
+# leios (magic 164) — consumed by entrypoint-leios.sh / the `leios` process group (NOT the light relay).
+# The EB-capable relay (LeiosFollowMain) DIALS its upstream and re-serves the followed RB chain + EB
+# layer on :3003. Default upstream = the public IOG Leios testnet relay, so :3003 is a public EB-capable
+# fan-out of the real magic-164 chain the moment it deploys (verified live: handshake v14, RB chain-sync
+# established, LeiosNotify(18) votes streaming). Point LEIOS_UPSTREAM_HOST/PORT at a bean leios producer
+# to fan out our own forged chain instead. NB: the follower is dial-mode only — there is NO producer
+# dial-in, so the canonical port map's leios upstream-listen slot (4003) is unused by this group.
+LEIOS_UPSTREAM_HOST = "leios-node.play.dev.cardano.org"  # the upstream the follower dials
+LEIOS_UPSTREAM_PORT = "3001"                             # magic-164 N2N port on the testnet relay
+LEIOS_LISTEN = "3003"              # public fan-out (peers fetch the RB chain + EB layer)
+LEIOS_MAGIC = "164"                # LeiosFollowMain takes the magic directly (leios is not built-in)
 
 # The dedicated anycast IPv4 the relays advertise about THEMSELVES via PeerSharing (entrypoint.sh
 # appends advertise=$PUBLIC_IP:<fan-out> per network), so public peers gossip the relays and dial in.
@@ -70,7 +85,9 @@ PUBLIC_IP = "149.248.207.219"
 # 256-box tuned heap (the bean-sentry's 256 JVM tuning lives in entrypoint.sh; this just sets -Xmx).
 JVM_XMX = "160m"
 
-# === SIX raw-TCP services — three fan-out + three upstream-listen ====================================
+# === FIVE raw-TCP services — bound to their process group via `processes` ===========================
+# relays group: preview+preprod fan-out (3001/3002) + upstream-listen (4001/4002).  leios group: the
+# EB-capable fan-out (3003).  The leios follower DIALS its upstream, so there is NO 4003 dial-in service.
 # No handlers ⇒ passthrough. The dedicated IP is anycast, so a producer/peer reaches the NEAREST machine
 # and the long-lived chain-sync/block-fetch (or producer dial-in) connection pins there.
 # Allocate IPs for this app: `fly ips allocate-v6` (free) and/or `fly ips allocate-v4` ($2/mo, the
@@ -82,6 +99,7 @@ JVM_XMX = "160m"
 [[services]]
 protocol = "tcp"
 internal_port = 3001
+processes = ["relays"]
 auto_stop_machines = "off"
 auto_start_machines = false
 min_machines_running = 1
@@ -92,6 +110,7 @@ port = 3001
 [[services]]
 protocol = "tcp"
 internal_port = 3002
+processes = ["relays"]
 auto_stop_machines = "off"
 auto_start_machines = false
 min_machines_running = 1
@@ -102,6 +121,7 @@ port = 3002
 [[services]]
 protocol = "tcp"
 internal_port = 4001
+processes = ["relays"]
 auto_stop_machines = "off"
 auto_start_machines = false
 min_machines_running = 1
@@ -112,34 +132,29 @@ port = 4001
 [[services]]
 protocol = "tcp"
 internal_port = 4002
+processes = ["relays"]
 auto_stop_machines = "off"
 auto_start_machines = false
 min_machines_running = 1
 [[services.ports]]
 port = 4002
 
-# leios fan-out (peers fetch the leios ranking chain)
+# leios fan-out (peers fetch the leios RB chain + EB layer) — served by the `leios` process group
+# (LeiosFollowMain). This is the EB-capable :3003 relay.
 [[services]]
 protocol = "tcp"
 internal_port = 3003
+processes = ["leios"]
 auto_stop_machines = "off"
 auto_start_machines = false
 min_machines_running = 1
 [[services.ports]]
 port = 3003
 
-# leios upstream-listen (the magic-164 producer dials in; auth-gated)
-[[services]]
-protocol = "tcp"
-internal_port = 4003
-auto_stop_machines = "off"
-auto_start_machines = false
-min_machines_running = 1
-[[services.ports]]
-port = 4003
-
-# 256 MB VM (multi-network on one JVM, like the bean-sentry). Bodies spill to /data via
-# `body-store=disk` — the container's EPHEMERAL fs (fine to lose on restart — re-synced), so no
+# 256 MB VM — applies to BOTH process groups (no `processes` key ⇒ all groups). Each group runs on its
+# OWN machine, so the relays JVM (preview+preprod) and the leios follower JVM never share a box: each
+# gets a full 256 MB. Bodies spill to /data via `body-store=disk` (relays) / the ImmutableDb under
+# /data/leios (leios) — the container's EPHEMERAL fs (fine to lose on restart — re-synced), so no
 # volume/mount is needed. STAY ON 256 MB — bump to 512mb only as a last resort on a proven OOM.
 [[vm]]
 size = "shared-cpu-1x"

@@ -18,8 +18,14 @@ RUN apt-get update \
 
 COPY node-app /opt/node-app
 COPY entrypoint.sh /entrypoint.sh
+COPY entrypoint-leios.sh /entrypoint-leios.sh
 COPY mem.sh /mem.sh
-RUN chmod +x /entrypoint.sh /mem.sh && mkdir -p /data
+RUN chmod +x /entrypoint.sh /entrypoint-leios.sh /mem.sh && mkdir -p /data
 
 WORKDIR /data
-ENTRYPOINT ["/entrypoint.sh"]
+# Two fly process groups (fly.toml [processes]) share this ONE image, each on its own machine:
+#   relays → /entrypoint.sh        (light multi-network fan-out; --relay-mode → RelayMain; RB only)
+#   leios  → /entrypoint-leios.sh  (EB-capable :3003 Leios relay; --leios-follow → LeiosFollowMain)
+# fly's [processes] command REPLACES this CMD per group, so there is no JSON ENTRYPOINT to append to.
+# CMD is the sensible default for a bare `docker run` (→ the light relay).
+CMD ["/entrypoint.sh"]
