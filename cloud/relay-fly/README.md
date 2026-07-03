@@ -84,6 +84,22 @@ make relay-fly-deploy
 Full walk-through (create app, allocate IPs, point the darwin-2 producers at `:4001` / `:4002`, scale,
 verify): **`lode/runbooks/relay-fly-deploy.md`**.
 
+> ## ⚠ DEPLOY ≠ SCALE — re-run `make relay-fly-scale` after ANY rebuild
+> `make relay-fly-deploy` runs `fly deploy`, which **only ever touches the `primary_region` (fra)** — it
+> does **NOT** spread the fleet across regions. Geographic spread is a **separate** step:
+> `make relay-fly-scale` (`scale.sh`), which clones **every process group** (`relays` = preview+preprod
+> fan-out, `leios` = :3003) into each region in `RELAY_REGIONS`. Both groups must live in **every** region
+> to serve preview/preprod/leios **together**.
+>
+> **If the fleet is ever rebuilt or scaled down, all machines land in `fra` and the spread is LOST — you
+> MUST re-run `make relay-fly-scale`.** A single-region relay geographically can't reach much of the
+> network fast, which surfaces as **Δ>5 propagation losses** (forged blocks orphaned to later-but-closer
+> competitors). This bit us on **2026-07-03**: the fleet silently collapsed to fra-only and survived four
+> `relay-fly-deploy` runs before anyone noticed — `deploy` updates machines *in place*, so it never
+> re-spreads. `scale.sh` is idempotent (re-run any time; it only clones MISSING region×group slots) — make
+> it a habit after every deploy. (An earlier `scale.sh` bug also cloned only the *first* machine's group;
+> it now spreads **all** groups — don't regress that.)
+
 After deploy, ensure BOTH process groups have a machine (fly creates one per group by default):
 ```bash
 nix develop ../..#sentry-fly -c fly scale count relays=1 leios=1 -a bean-relays   # per-group machine count

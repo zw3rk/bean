@@ -333,6 +333,7 @@ relay-fly-deploy: ## ✈  Build the relay image + deploy the 256MB multi-network
 	@grep -q BEAN-UPSTREAM-HOST cloud/relay-fly/fly.toml && { printf "$(C_B)✗ cloud/relay-fly/fly.toml UPSTREAM still has the BEAN-UPSTREAM-HOST placeholder$(C_RST) — set the producer's reachable host:port.\n"; exit 1; } || true
 	$(MAKE) dist-relay
 	$(NIX_FLY) sh -c 'cd cloud/relay-fly && fly deploy'
+	@printf "$(C_B)⚠  DEPLOY ≠ SCALE:$(C_RST) 'fly deploy' only touches the primary region (fra). If the fleet was rebuilt/scaled down, run $(C_B)make relay-fly-scale$(C_RST) to re-spread ALL groups (relays+leios) across regions — else it's fra-only (Δ>5 losses). See cloud/relay-fly/README.md.\n"
 
 relay-fly-logs: ## ✈  Tail the fly relay's logs (watch for "📡 relay peer connected" + any OOM restart)
 	$(NIX_FLY) sh -c 'cd cloud/relay-fly && fly logs'
@@ -347,9 +348,10 @@ relay-fly-health: ## ✈  Fleet-wide relay health: per-machine localhost probe �
 	@$(NIX_FLY) sh -c 'cd cloud/relay-fly && bash "$(CURDIR)/scripts/relay-fly-health.sh"' \
 	  | $(GRADLE) -q --console=plain :node-app:relayFleetHealth -PfleetArgs="--aggregate"
 
-# One relay per region; the anycast dedicated IP routes each downstream peer to its nearest relay.
-RELAY_REGIONS ?= fra,ams,lhr,ord,iad,sjc,gru,jnb,bom,sin,nrt,syd
-relay-fly-scale: ## ✈  One 256MB relay per region — clones into any MISSING region (RELAY_REGIONS=…)
+# One machine PER PROCESS GROUP (relays+leios) per region; the anycast IP routes each peer to its nearest.
+# Default = the deployed "lean global 6" (2026-07-03). MUST be re-run after any rebuild (deploy ≠ scale).
+RELAY_REGIONS ?= fra,iad,sjc,sin,nrt,gru
+relay-fly-scale: ## ✈  One relay+leios per region — clones EVERY group into any MISSING region×group (RELAY_REGIONS=…)
 	$(NIX_FLY) sh -c 'cd cloud/relay-fly && bash scale.sh $(RELAY_REGIONS)'
 
 # self-contained distributions (bin/ + lib/) for deployment — pure JDK, no native
