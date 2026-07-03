@@ -42,6 +42,14 @@ stage_colors <- c(
 stage_short <- c(wake = "wake", sigma = "σ-lookup", vrf = "VRF", kes = "KES sign",
                  enc = "encode", append = "ChainDB append", residual = "residual")
 
+# ── recency half-life (ONE knob) ─────────────────────────────────────────────
+# A single exponential half-life (in forges) drives BOTH recency-weighted views: the
+# stage-time means/donut (Row 2) AND the landed-rate EWMA in the headline. Weight of a forge
+# `n` forges before the newest is 0.5^(n / RECENCY_HALF_LIFE). This is only about the two
+# EXPONENTIAL weights — the hard display windows (the timeline's "last 40", the landed
+# "recent-20" trailing figure) are separate display choices and are set where they are used.
+RECENCY_HALF_LIFE <- 10
+
 # ── on-chain fate model ──────────────────────────────────────────────────────
 # Produced by scripts/forge-outcomes.sh: landed, or *why* orphaned — slot battle
 # (lost the VRF tiebreak at our own slot) vs height battle (a competing fork won
@@ -67,6 +75,25 @@ path_colors <- c(relay = "#009E73", both = "#CC79A7", direct = "#0072B2",
                  none = "grey60", unknown = "grey80")
 path_labels <- c(relay = "relay-egress", both = "relay + direct", direct = "direct-peer",
                  none = "no recorded path", unknown = "unknown (pre-A1 CSV)")
+
+# ── pool label helper ────────────────────────────────────────────────────────
+# The forge-metrics `pool` column is TODAY a 16-hex pool id (e.g. 76e9a0d9056faabb), not a friendly
+# ticker. Render a COMPACT label for the timeline gap: an optional ticker lookup wins if the id is a
+# key in `tickers`; otherwise a value that already looks like a ticker (BEAN1 / JAVA0 — not long
+# hex) is shown verbatim, and a raw hex id is shortened to its first 8 chars (enough to tell pools
+# apart). So the moment the producer writes real tickers into that column, the SAME label just shows
+# the ticker with no code change.
+forge_pool_label <- function(pool, tickers = NULL) {
+  p <- as.character(pool)
+  p[is.na(p)] <- ""
+  is_hex <- grepl("^[0-9a-fA-F]{12,}$", p)          # a long hex id → shorten; else already friendly
+  out <- ifelse(is_hex, substr(p, 1, 8), p)
+  if (!is.null(tickers) && length(tickers)) {        # optional id→ticker map, if the caller has one
+    hit <- p %in% names(tickers)
+    out[hit] <- unname(tickers[p[hit]])
+  }
+  out
+}
 
 # ── prepare: read a network's CSVs, compute every data frame + console summary ──
 # Returns a bundle `P` the forge_*_plot() builders consume. `verbose=TRUE` prints
@@ -151,7 +178,7 @@ forge_prepare <- function(csv, dcsv = NULL, ocsv = NULL, rcsv = NULL,
     nfo <- length(forge_order_all)
     landed_ind <- as.integer(fate_all == "landed")   # oldest→newest (ord_all is arrange(slot))
     RECENT_N <- min(20L, nfo)
-    LANDED_HALF_LIFE <- 15
+    LANDED_HALF_LIFE <- RECENCY_HALF_LIFE            # shared exponential half-life (one knob)
     recent_rate <- 100 * mean(tail(landed_ind, RECENT_N))
     wj <- 0.5 ^ ((nfo - seq_len(nfo)) / LANDED_HALF_LIFE)
     ewma_rate <- 100 * sum(wj * landed_ind) / sum(wj)
@@ -236,7 +263,7 @@ forge_prepare <- function(csv, dcsv = NULL, ocsv = NULL, rcsv = NULL,
   }
 
   # ── recency weights (exponential decay) for the stage means ──────────────────
-  HALF_LIFE <- 8
+  HALF_LIFE <- RECENCY_HALF_LIFE                     # shared exponential half-life (one knob)
   ages <- rev(seq_len(nrow(ord_all)) - 1)
   wmap <- setNames(0.5^(ages / HALF_LIFE), forge_order_all)
   long <- f %>%
@@ -265,9 +292,14 @@ forge_prepare <- function(csv, dcsv = NULL, ocsv = NULL, rcsv = NULL,
   }
 
   # ── stacked stage segments on the slot-start axis (Panel A) ──────────────────
+  # The left gutter (below the "0" floor) carries, left→right: the fate chip, then the pool label.
+  # xlo widens a touch to give the pool label room without letting it collide with the "0" bars.
   FLOOR  <- 0.3
-  chip_x <- FLOOR * 0.42
-  xlo    <- FLOOR * 0.28
+  xlo    <- FLOOR * 0.10                              # left visual edge (a bit wider for the label)
+  chip_x <- FLOOR * 0.14                              # fate chip, near the left edge
+  pool_x <- FLOOR * 0.26                              # pool label origin (left-aligned toward "0")
+  pool_lab <- if ("pool" %in% names(ord))
+    data.frame(row = ord$row, label = forge_pool_label(ord$pool), stringsAsFactors = FALSE) else NULL
   stage_dur <- ord %>%
     select(block_no, row, wake = wake_ms, sigma = sigma_ms, vrf = vrf_ms, kes = kes_ms,
            enc = enc_ms, append = append_ms, residual = residual_ms) %>%
@@ -341,40 +373,51 @@ forge_prepare <- function(csv, dcsv = NULL, ocsv = NULL, rcsv = NULL,
     land_rate = land_rate, roll_frac = roll_frac,
     restarts = restarts, running_version = running_version,
     outc = outc, stage_dur = stage_dur, prop_pts = prop_pts, prop_line = prop_line,
+    pool_lab = pool_lab,
     xmax_data = xmax_data, x_breaks = x_breaks, x_labels = x_labels,
-    FLOOR = FLOOR, chip_x = chip_x, xlo = xlo,
+    FLOOR = FLOOR, chip_x = chip_x, xlo = xlo, pool_x = pool_x,
     means = means, pie_df = pie_df, mean_total = mean_total,
     attrib_landed = attrib_landed, relay_share_headline = relay_share_headline,
     have_relay_cols = have_relay_cols)
 }
 
-# ── Task 1: a PROPER ggplot sparkline of the rolling landed-% ─────────────────
-# A minimal mini area+line of the rolling landed fraction over forge order, last point marked,
-# NO axes / grid / labels — the "proper sparkline" for a ggplot/cairo PDF (the R `sparkline`
-# package is an HTML htmlwidget; the LaTeX `sparklines` package needs a LaTeX pipeline). A white
-# card background + thin border makes it legible wherever it is inset. NULL when there is no series.
+# ── Task 1: a tiny INLINE ggplot sparkline of the rolling landed-% ────────────
+# A minimal mini-line of the rolling landed fraction over forge order — NO axes / grid / labels /
+# area fill — the "proper sparkline" for a ggplot/cairo PDF (the R `sparkline` package is an HTML
+# htmlwidget; the LaTeX `sparklines` package needs a LaTeX pipeline). It is styled to read as
+# recency at a glance: the LINE is a light-grey→black gradient coloured by position (oldest sample
+# grey, most recent black), and the CURRENT/last sample is a single red dot (the "spark"). There is
+# NO shading under the line — just the gradient line + the red end point. Transparent background so
+# it sits inline on the subtitle baseline like a chartlet, not a boxed inset. NULL when no series.
 forge_sparkline_plot <- function(P) {
   v <- P$roll_frac
   if (!length(v)) return(NULL)
-  df <- data.frame(x = seq_along(v), y = as.numeric(v))
+  df <- data.frame(x = seq_along(v), y = as.numeric(v), pos = seq_along(v))
   last <- df[nrow(df), , drop = FALSE]
   ggplot(df, aes(x, y)) +
-    geom_area(fill = "#009E73", alpha = 0.16) +
-    geom_line(colour = "#009E73", linewidth = 0.7, lineend = "round") +
-    geom_point(data = last, aes(x, y), colour = "#009E73", size = 1.7) +
-    scale_y_continuous(limits = c(0, 1), expand = expansion(mult = c(0.10, 0.14))) +
-    scale_x_continuous(expand = expansion(mult = c(0.02, 0.06))) +
+    # gradient line: colour by position so oldest→newest reads grey→black (recency cue).
+    geom_line(aes(colour = pos), linewidth = 0.6, lineend = "round") +
+    scale_colour_gradient(low = "grey80", high = "black", guide = "none") +
+    # the current/most-recent sample: a single red spark. NO area fill anywhere.
+    geom_point(data = last, aes(x, y), colour = "red", size = 1.5) +
+    scale_y_continuous(limits = c(0, 1), expand = expansion(mult = c(0.16, 0.16))) +
+    scale_x_continuous(expand = expansion(mult = c(0.03, 0.10))) +
     theme_void() +
-    theme(plot.background = element_rect(fill = "white", colour = "grey75", linewidth = 0.3),
-          plot.margin = margin(2, 3, 2, 3))
+    theme(legend.position = "none",
+          plot.background = element_blank(),
+          panel.background = element_blank(),
+          plot.margin = margin(0, 0, 0, 0))
 }
 
-# Inset the sparkline into a timeline plot's top-right (the empty log-ms zone), near the
-# landed-rate headline. Returns pA unchanged when there is no sparkline. Requires patchwork.
+# Inline the sparkline onto the timeline's landed-rate headline (the subtitle baseline), right edge,
+# as a SMALL chartlet — a few mm tall — just after the "recent N of T" text. `align_to = "plot"`
+# lets the y-band reach up into the title/subtitle strip above the panel; the right edge lands it at
+# the tail of the (left-anchored) headline. Returns pA unchanged when there is no sparkline.
 forge_attach_sparkline <- function(pA, spark) {
   if (is.null(spark)) return(pA)
-  pA + patchwork::inset_element(spark, left = 0.80, bottom = 0.855, right = 0.995, top = 0.995,
-                                align_to = "panel", on_top = TRUE)
+  pA + patchwork::inset_element(
+    spark, left = 0.855, bottom = 0.966, right = 0.999, top = 0.998,
+    align_to = "plot", on_top = TRUE, clip = FALSE)
 }
 
 # ── Panel A: the merged log-time timeline (build + propagation + fate) ────────
@@ -421,6 +464,13 @@ forge_timeline_plot <- function(P, title, subtitle = P$land_rate, legends = TRUE
       legend.box = "vertical",
       legend.key.size = unit(0.85, "lines"),
       axis.text.y = element_text(size = 7))
+  # Pool label in the left gutter: a compact per-row tag between the fate chip and the "0" floor,
+  # left-aligned so it reads "[chip] 76e9a0d9 |==bars==|". Short hex today, ticker later (same code).
+  if (!is.null(P$pool_lab)) {
+    pA <- pA + geom_text(
+      data = P$pool_lab, aes(x = P$pool_x, y = row, label = label),
+      inherit.aes = FALSE, hjust = 0, size = 1.9, colour = "grey30")
+  }
   if (!is.null(P$prop_line)) {
     pA <- pA + geom_segment(
       data = P$prop_line, aes(x = total_ms, xend = xmax, y = row, yend = row),
@@ -453,24 +503,30 @@ forge_timeline_plot <- function(P, title, subtitle = P$land_rate, legends = TRUE
 }
 
 # ── Panel B: recency-weighted mean time per stage, ranked ────────────────────
-# `legend=TRUE` (the aggregator) surfaces a collectible stage-colour legend so a shared row-2
-# legend can be assembled; the single-network figure keeps guide="none" (stage identity is in
-# the donut) via legend=FALSE.
+# The stage identity lives on the y-axis (each bar is named) + in the SINGLE shared stage legend the
+# aggregator draws once under Row 3 for both rows — so Panel B carries NO legend of its own (legend
+# defaults FALSE, guide="none"). `legend=TRUE` is kept as an escape hatch but is unused by both entry
+# points, precisely to avoid a duplicate stage legend.
 forge_stage_means_plot <- function(P, title = "mean time per stage", legend = FALSE) {
   means <- P$means
+  # Surface the recency window on the figure itself (not just the console): these bars are
+  # exponentially recency-weighted with the shared half-life (one knob), so say so in the subtitle.
+  subtitle <- sprintf("recency-weighted · exponential ½-life %d forges", RECENCY_HALF_LIFE)
   ggplot(means, aes(reorder(stage, mean_ms), mean_ms, fill = stage)) +
     geom_col(width = 0.7) +
     geom_errorbar(aes(ymin = lo, ymax = hi), width = 0.25, colour = "grey30", linewidth = 0.45) +
     geom_text(aes(y = hi, label = sprintf("%.2f ± %.2f ms", mean_ms, sd_ms)),
               hjust = -0.1, size = 3.2, colour = "grey25") +
     coord_flip() +
-    scale_fill_manual(values = stage_colors, breaks = stage_levels, labels = stage_labels,
-                      name = NULL, guide = if (legend) "legend" else "none") +
+    scale_fill_manual(values = stage_colors, breaks = stage_levels, labels = stage_labels[stage_levels],
+                      name = NULL, guide = if (legend) guide_legend(nrow = 2, byrow = TRUE) else "none") +
     scale_x_discrete(labels = stage_short) +
     scale_y_continuous(expand = expansion(mult = c(0, 0.40))) +
-    labs(title = title, x = NULL, y = "recency-weighted mean milliseconds") +
+    labs(title = title, subtitle = subtitle, x = NULL, y = "recency-weighted mean milliseconds") +
     theme_minimal(base_size = 12) +
-    theme(plot.title = element_text(face = "bold"), panel.grid.major.y = element_blank(),
+    theme(plot.title = element_text(face = "bold"),
+          plot.subtitle = element_text(colour = "grey40", size = 9),
+          panel.grid.major.y = element_blank(),
           legend.position = if (legend) "bottom" else "none",
           legend.text = element_text(size = 8), legend.key.size = unit(0.85, "lines"))
 }
@@ -512,7 +568,12 @@ forge_stage_share_bar <- function(prepared, net_names, title = "share of forge t
     data.frame(network = net_names[[i]], stage = as.character(m$stage), pct = m$pct,
                stringsAsFactors = FALSE)
   }))
-  df$stage <- factor(df$stage, levels = stage_levels)
+  # Match the Row-1 timeline's stacking direction: the timeline lays stages out along increasing
+  # x as wake→…→residual (wake at the "0" left edge). geom_col + position_stack puts the FIRST
+  # factor level at the top of the stack (= the RIGHT after coord_flip), so we REVERSE the levels
+  # here → the last level (wake) lands at y=0 = the LEFT after the flip, giving wake→…→residual
+  # left→right, exactly as in the timeline. The legend keeps wake→residual order via `breaks`.
+  df$stage <- factor(df$stage, levels = rev(stage_levels))
   # coord_flip reverses the visual order, so reverse the levels to keep the first network on top.
   df$network <- factor(df$network, levels = rev(net_names))
   ggplot(df, aes(x = network, y = pct, fill = stage)) +

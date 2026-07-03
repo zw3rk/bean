@@ -110,14 +110,17 @@ for (i in seq_along(metrics_paths)) {
   }
   pA <- forge_timeline_plot(P, title = net, subtitle = sub_a, legends = TRUE)
   pA_list[[i]] <- forge_attach_sparkline(pA, forge_sparkline_plot(P))
-  pB_list[[i]] <- forge_stage_means_plot(P, title = sprintf("%s — mean time per stage", net), legend = TRUE)
+  # NO stage legend on the mean-time panels — Row 3 carries the SINGLE shared stage legend (below both).
+  pB_list[[i]] <- forge_stage_means_plot(P, title = sprintf("%s — mean time per stage", net), legend = FALSE)
   cat(sprintf("  %-8s %4d forge(s) from %s\n", net, P$n_forges, basename(m)))
 }
 
-# ── compose: 3 rows, shared legend collected PER ROW ──────────────────────────
+# ── compose: 3 rows. Row 1 collects its own on-chain/propagation legend; Rows 2 + 3 SHARE a SINGLE
+# stage legend — only the Row-3 share bar emits it (Row-2 panels carry none), so exactly ONE stage
+# legend is drawn, at the bottom, serving both rows (deterministic — no fuzzy legend merging). ─────
 row1 <- wrap_plots(pA_list, nrow = 1, guides = "collect") & theme(legend.position = "bottom")
-row2 <- wrap_plots(pB_list, nrow = 1, guides = "collect") & theme(legend.position = "bottom")
-row3 <- forge_stage_share_bar(prepared, labels)      # single full-width cross-network bar
+row2 <- wrap_plots(pB_list, nrow = 1)                # mean-time columns, legend-free
+row3 <- forge_stage_share_bar(prepared, labels)      # single full-width bar; carries the shared legend
 
 cap <- sprintf("cardano-bean · forge analytics · networks: %s · generated %s",
                paste(labels, collapse = ", "), format(Sys.time(), "%Y-%m-%d %H:%M"))
