@@ -98,7 +98,8 @@ final class ProducerWiringTest {
     // null so BlockProducer self-maintains η from the seeded neutral nonce. Reading the (empty)
     // HeaderMonitor instead yielded forEpoch(0)==null every slot → the producer never forged (the
     // genesis bootstrap deadlock). null monitor here exercises the self-maintain branch; the
-    // non-null-monitor case (fromGenesis short-circuits before any monitor deref) is covered live by
+    // non-null-monitor case (fromGenesis short-circuits before any monitor deref) is covered live
+    // by
     // GenesisLeadershipForgeIT.
     assertNull(
         ProducerWiring.resolveFollowEpochNonce(null, null, true),
@@ -123,5 +124,53 @@ final class ProducerWiringTest {
     assertTrue(ProducerWiring.dueForSyncWarn(4180L, 4180L + 30), "30 slots later ⇒ due again");
     // Sanity: the sentinel-with-zero-wallclock case the old code also mishandled.
     assertEquals(true, ProducerWiring.dueForSyncWarn(Long.MIN_VALUE, 0L), "sentinel always due");
+  }
+
+  // ---------------------------------------------------------- #171 composeForgeableGate
+
+  @Test
+  void composeForgeableGate_bothNull_isNull() {
+    // Multi-peer / relay: no single-peer skip and (veto OFF) no veto ⇒ no gate at all — exactly the
+    // pre-#171 behaviour (ForgeLoop's forgeableAtSlot defaults always-true).
+    assertNull(ProducerWiring.composeForgeableGate(null, null));
+  }
+
+  @Test
+  void composeForgeableGate_oneNull_isTheOtherVerbatim() {
+    java.util.function.LongPredicate skip = s -> s != 7; // "skip slot 7"
+    java.util.function.LongPredicate veto = s -> s != 9; // "veto slot 9"
+    assertSame(
+        veto, ProducerWiring.composeForgeableGate(null, veto), "no skip ⇒ the veto verbatim");
+    assertSame(
+        skip, ProducerWiring.composeForgeableGate(skip, null), "no veto ⇒ the skip verbatim");
+  }
+
+  @Test
+  void composeForgeableGate_both_isSkipAndVeto_shortCircuit() {
+    // The composed gate forges only when BOTH allow it; a SKIP (single-peer defer) short-circuits
+    // so
+    // the veto is never consulted (there is nothing to forge on our losing fork).
+    java.util.concurrent.atomic.AtomicBoolean vetoConsulted =
+        new java.util.concurrent.atomic.AtomicBoolean(false);
+    java.util.function.LongPredicate skip = s -> s != 7; // false (skip) only for slot 7
+    java.util.function.LongPredicate veto =
+        s -> {
+          vetoConsulted.set(true);
+          return s != 9; // false (veto) only for slot 9
+        };
+    java.util.function.LongPredicate gate = ProducerWiring.composeForgeableGate(skip, veto);
+
+    // Slot 7: single-peer says SKIP ⇒ gate false, and the veto is NOT consulted (short-circuit).
+    vetoConsulted.set(false);
+    assertFalse(gate.test(7), "skip ⇒ do not forge");
+    assertFalse(vetoConsulted.get(), "a skip must short-circuit before the veto");
+
+    // Slot 9: single-peer allows, veto says SKIP ⇒ gate false (veto consulted).
+    vetoConsulted.set(false);
+    assertFalse(gate.test(9), "veto ⇒ do not forge");
+    assertTrue(vetoConsulted.get(), "the veto is consulted when the single-peer gate allows");
+
+    // Slot 5: both allow ⇒ forge.
+    assertTrue(gate.test(5), "both allow ⇒ forge");
   }
 }

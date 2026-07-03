@@ -59,6 +59,33 @@ final class ProducerWiring {
     return enactedMajor > Era.highestForgeableProtocolMajor();
   }
 
+  /**
+   * #171: compose the leader-only forgeable gate ({@link
+   * com.zw3rk.bean.consensus.ForgeLoop}'s {@code forgeableAtSlot}) from the single-peer
+   * read-only forge-skip gate and the event-driven veto gate. Pure (no shared state) so the
+   * composition is unit-testable in isolation:
+   *
+   * <ul>
+   *   <li>both null → {@code null} (no gate; the multi-peer / relay path, unchanged);
+   *   <li>one null → the other, verbatim;
+   *   <li>both → {@code forgeSkip AND veto}, short-circuit: if the single-peer gate says SKIP
+   *       (defer to the follow loop's reorg) we never consult the veto — there is nothing to forge.
+   * </ul>
+   *
+   * <p>Neither operand mutates any sink or reorg (the single-peer gate is a lock-free read; the
+   * veto reads the tip + wall-clock), so the composed gate is safe to run on the forge thread.
+   */
+  static java.util.function.LongPredicate composeForgeableGate(
+      java.util.function.LongPredicate forgeSkipGate, java.util.function.LongPredicate vetoGate) {
+    if (forgeSkipGate == null) {
+      return vetoGate;
+    }
+    if (vetoGate == null) {
+      return forgeSkipGate;
+    }
+    return leaderSlot -> forgeSkipGate.test(leaderSlot) && vetoGate.test(leaderSlot);
+  }
+
   /** How often (in slots) the throttled "catching up / on a fork" forge-skip warning may repeat. */
   private static final long SYNC_WARN_EVERY_SLOTS = 30;
 
@@ -150,6 +177,13 @@ final class ProducerWiring {
       // the single-peer path ⇒ fail-open. #104: the gate reads this in-memory only; adoption runs
       // on MultiPeerFollower's continuous selection ticker, never on this forge thread.
       java.util.function.LongSupplier bestCandidateBlockNo,
+      // #171 adopt-best-before-forge (LIVE-SAFE redesign): the single-peer reorg engine SHARED with
+      // the --target follow loop. The producer NEVER reorgs here — it only reads the engine's
+      // lock-free forgeShouldDeferToNetworkBranch snapshot to decide whether to SKIP this forge
+      // slot, because our tip is a known-losing private fork the follow loop is about to adopt. All
+      // reorg / sink mutation stays on the follow thread (the reverted first #171 mutated the sink
+      // from this thread and wedged the live node). Null on the multi-peer path ⇒ no skip.
+      SinglePeerForkReorg preForgeReorg,
       // #137 event-driven forge veto: the shared tip-event bus (the follow publishes adoptions, the
       // late-spin awaits them), the rollout mode (OFF/MONITOR/ENFORCE), and the tunables K (slots
       // behind wall-clock ⇒ too stale to forge) and W (millis past the leader slot to wait for a
@@ -391,7 +425,7 @@ final class ProducerWiring {
     // sole-producer / before the first peer) disables the wall-clock veto. Shared across pools: it
     // reads only the chainDb tip, wall-clock, and the best validated candidate.
     final boolean enforceVeto = forgeVetoMode == NodeConfig.ForgeVetoMode.ENFORCE;
-    java.util.function.LongPredicate forgeableGate =
+    java.util.function.LongPredicate vetoGate =
         forgeVetoMode == NodeConfig.ForgeVetoMode.OFF
             ? null
             : leaderSlot -> {
@@ -446,6 +480,33 @@ final class ProducerWiring {
               }
               return r.shouldForge();
             };
+    // #171 adopt-best-before-forge (LIVE-SAFE): the single-peer read-only forge gate. Consulted
+    // leader-only (ForgeLoop calls the forgeable gate only when the pool actually leads this slot).
+    // It reads the SHARED SinglePeerForkReorg's lock-free snapshot — NEVER the sink, NEVER a reorg
+    // — to decide whether our tip is a known-losing private fork with a network branch ≥ our height
+    // already buffered by the follow loop; if so, SKIP this slot so we do not pile another orphan.
+    // The follow loop adopts that branch (all sink mutation there), so by the next leader slot the
+    // producer forges on the network tip, not its own un-adopted fork. Null preForgeReorg
+    // (multi-peer / preview / preprod / relay) ⇒ no skip. Composed with the veto below.
+    final java.util.function.LongPredicate singlePeerForgeGate =
+        preForgeReorg == null
+            ? null
+            : leaderSlot -> {
+              if (preForgeReorg.forgeShouldDeferToNetworkBranch()) {
+                long ourTipBlk = chainDb.tip().map(b -> b.blockNo()).orElse(-1L);
+                System.err.printf(
+                    "⏭️  [pre-forge #171] leader slot %d: tip block %d is a private fork (the"
+                        + " follow loop has a competing network branch buffered) — SKIP; we forge"
+                        + " on the network tip once it adopts%n",
+                    leaderSlot, ourTipBlk);
+                return false; // defer to the follow loop's reorg
+              }
+              return true; // on the network tip — forge normally
+            };
+    // Compose the single-peer skip gate (first) with the event-driven veto gate. Either may be null
+    // (unused); the combined gate is null only when BOTH are — exactly the pre-#171 behaviour.
+    java.util.function.LongPredicate forgeableGate =
+        composeForgeableGate(singlePeerForgeGate, vetoGate);
     // #104 forge-thread consolidation: build each pool's forge state in the loop, then drive ALL of
     // them from ONE shared platform thread (ProducerService.runConsolidated) — instead of one
     // busy-spinning platform thread per pool. With 20 pools × 2 producers = 40 threads contending

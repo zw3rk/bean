@@ -47,16 +47,33 @@ import java.util.Optional;
  * point, adopt the network branch, and re-fold the derived state (UTxO + CertState) along it. The
  * producer's next {@code mayForge} then reads the reorged (network) tip and forges on it.
  *
- * <p><b>Equal-length ties.</b> At exactly equal height the full Praos order (the VRF tiebreak) is
- * consulted via {@link ChainOrder}, but only when both headers project to a {@link SelectView};
- * otherwise ours is kept (anti-minority-fork, first-seen wins). One side of a real height race
- * always extends, so the strictly-longer rule converges — it is what resolves #114's observed
- * stranding, where bean's tip was hundreds of slots / many blocks behind the network.
+ * <p><b>Equal-length ties — two policies.</b> On a pure follower / multi-peer path the full Praos
+ * order (the VRF tiebreak) is consulted via {@link ChainOrder} when both headers project to a
+ * {@link SelectView}; otherwise ours is kept (anti-minority-fork, first-seen wins). On the
+ * single-peer <em>producer</em> path (the {@code abandonOwnForkAtEqualHeight} policy, #171) an
+ * equal-height buffered branch is instead <b>always preferred</b>: there, a buffered branch is by
+ * construction the network's chain and our equal-height tip is by construction our own forge (a
+ * block that links to our tip routes normally and resets the buffer — see {@link NodeFollower}), so
+ * keeping it is a guaranteed orphan (a NAT'd edge producer cannot diffuse it). Abandoning it as
+ * soon as the network produces its competing block at equal height — rather than waiting for the
+ * branch to grow strictly longer (the #114 starvation, where bean self-extended its fork to equal
+ * height faster than the follow reorg caught up) — rejoins the network chain so the next forge gets
+ * a fair shot. One side of a real height race always extends, so the rule converges regardless.
  *
- * <p><b>Single-threaded.</b> Instances are used from one follow loop; the accumulation state is not
- * shared. Concurrent forge-thread tip advances are safe: {@link ReorgCoordinator#reorg} and every
- * {@link ChainDb} mutation are internally synchronised, and a reorg rolls back to the fork point
- * regardless of what the forge did in between.
+ * <p><b>Threading — all sink mutation stays on the follow loop (the #171 live-safety
+ * invariant).</b> {@link #offer}, {@link #decide} and {@link #reset} — the only methods that reorg
+ * (mutate the shared {@link BlockSink} through the {@link ReorgCoordinator}) — run <em>solely</em>
+ * on the one follow loop, exactly as in #170; they are not synchronised because no other thread
+ * calls them. The producer thread NEVER reorgs here: it only reads {@link
+ * #forgeShouldDeferToNetworkBranch}, a lock-free {@code volatile} snapshot the follow loop
+ * publishes, so it can decide whether to defer a forge without ever entering the sink apply path.
+ * This is deliberate: the reverted first #171 attempt drove the reorg from the forge thread, and a
+ * forge-thread {@code sink.rollbackTo} + re-apply racing the follow loop's apply/diff threw inside
+ * {@code MultiForkUtxoSink.diffOf} (the sink's own {@code synchronized} methods serialise
+ * same-thread access, but the forge thread reading the non-sink-guarded Endorser-Block tx source
+ * while decoding corrupted it), killed the follow thread, and wedged the live node. Keeping the
+ * forge thread strictly read-only removes that hazard by construction. See {@code
+ * Regression_171_forge_reorg_sink_concurrency}.
  *
  * <p><b>Deliberately NOT re-run on the reorg path (documented residual):</b> the phase-1 {@code
  * BlockValidator} check and the Praos {@code HeaderMonitor} nonce fold. Both are keyed to <em>our
@@ -83,16 +100,44 @@ public final class SinglePeerForkReorg {
   private final ReorgCoordinator coordinator;
   private final ChainOrder order;
 
+  /**
+   * #171 single-peer producer policy: at exactly equal height, abandon our own (un-diffusable)
+   * forge for the buffered network branch instead of applying the VRF tiebreak. True only on the
+   * single-peer producer path; false for a pure follower / multi-peer (which keep strict Praos).
+   */
+  private final boolean abandonOwnForkAtEqualHeight;
+
   // The accumulated competing branch (oldest-first) and its common ancestor on our chain. Empty
   // between reorgs; single-thread state (the follow loop).
   private final List<ReorgCoordinator.ForkBlock> branch = new ArrayList<>();
   private byte[] anchorHash;
   private LedgerPoint anchorPoint;
 
+  /**
+   * #171: the block number of the currently-buffered network branch tip, or {@code -1} when no
+   * branch is buffered. Published by the follow loop on every {@link #offer}/{@link #reset}; read
+   * lock-free by the producer thread in {@link #forgeShouldDeferToNetworkBranch}. {@code volatile}
+   * so the producer thread sees the follow loop's latest write with no lock — the forge thread
+   * never touches {@link #branch} or the sink, only this snapshot.
+   */
+  private volatile long bufferedBranchTipBlockNo = -1L;
+
+  /** A pure follower / multi-peer reorg (strict Praos VRF tiebreak at equal height). */
   public SinglePeerForkReorg(ChainDb chainDb, BlockSink ledger) {
+    this(chainDb, ledger, false);
+  }
+
+  /**
+   * @param abandonOwnForkAtEqualHeight #171: on the single-peer producer path, prefer an
+   *     equal-height buffered network branch over our own forge (see the class doc). Off (strict
+   *     Praos) for a pure follower / multi-peer.
+   */
+  public SinglePeerForkReorg(
+      ChainDb chainDb, BlockSink ledger, boolean abandonOwnForkAtEqualHeight) {
     this.chainDb = chainDb;
     this.coordinator = new ReorgCoordinator(chainDb, ledger);
     this.order = ChainOrder.conway();
+    this.abandonOwnForkAtEqualHeight = abandonOwnForkAtEqualHeight;
   }
 
   /**
@@ -102,6 +147,40 @@ public final class SinglePeerForkReorg {
     branch.clear();
     anchorHash = null;
     anchorPoint = null;
+    bufferedBranchTipBlockNo = -1L; // no competing branch buffered — publish to the forge thread
+  }
+
+  /**
+   * Read-only (#171 live-safe) forge-side decision: whether the producer should DEFER this forge
+   * slot to the follow loop's reorg rather than build another block. Returns {@code true} iff the
+   * single-peer producer abandon policy is active AND the follow loop currently has a competing
+   * network branch buffered.
+   *
+   * <p><b>Why "a branch is buffered" is the right condition.</b> On the single-peer path a branch
+   * is buffered only when a followed block did not link to our tip — i.e. our tip is OFF the
+   * upstream's served chain, which (the upstream serves one chain) means our tip is our own forge.
+   * Under the equal-height abandon policy, an equal-or-longer competing branch switches us
+   * immediately, so a branch only <em>persists</em> in the buffer when it is still strictly shorter
+   * — precisely the "we self-extended our private fork ahead of the network" case (the #114
+   * starvation / a double-leader-slot run). Building yet another block there just deepens a
+   * guaranteed orphan; skipping lets the network catch up so the follow loop switches us at equal
+   * height, and the next leader slot forges on the network tip. Once we relink to the network chain
+   * the follow loop {@link #reset}s the buffer, so this stops deferring.
+   *
+   * <p><b>Lock-free and side-effect-free.</b> Reads only the {@code volatile} {@link
+   * #bufferedBranchTipBlockNo} the follow loop publishes — it NEVER touches {@link #branch}, the
+   * {@link ReorgCoordinator}, or the sink. This is the whole point of the redesign: the forge
+   * thread must not enter the sink apply path (the reverted first #171 wedged the live node doing
+   * exactly that). A momentary skew vs the follow loop costs at most one wrong skip/forge decision,
+   * which is harmless.
+   */
+  public boolean forgeShouldDeferToNetworkBranch() {
+    // A competing network branch buffered ⇒ our tip is an un-diffusable private fork the follow
+    // loop
+    // is racing to replace. Volatile read published by the follow loop; false when the policy is
+    // off
+    // (pure follower / multi-peer) or no branch is buffered.
+    return abandonOwnForkAtEqualHeight && bufferedBranchTipBlockNo >= 0;
   }
 
   /**
@@ -119,7 +198,9 @@ public final class SinglePeerForkReorg {
     // Idempotent re-delivery of the current branch tip: nothing new to accumulate — re-evaluate the
     // (unchanged) decision so a duplicate never corrupts the branch nor spuriously reorgs.
     if (!branch.isEmpty() && Arrays.equals(branchTipHash(), block.hash())) {
-      return decide(header);
+      Result r = decide(header);
+      publishBufferedTip();
+      return r;
     }
 
     if (!branch.isEmpty() && Arrays.equals(branchTipHash(), block.prevHash())) {
@@ -130,7 +211,7 @@ public final class SinglePeerForkReorg {
       // Praos never serves; report it so the caller falls back to the pre-#170 skip.
       Optional<StoredBlock> anchor = chainDb.get(block.prevHash());
       if (anchor.isEmpty()) {
-        reset();
+        reset(); // publishes bufferedBranchTipBlockNo = -1
         return Result.UNANCHORABLE;
       }
       reset();
@@ -138,7 +219,17 @@ public final class SinglePeerForkReorg {
       anchorPoint = new LedgerPoint(anchor.get().slotNo(), anchorHash);
       branch.add(forkBlock);
     }
-    return decide(header);
+    Result r = decide(header);
+    // Publish the buffered network-branch tip height to the forge thread (or -1 if decide switched
+    // and reset the branch). Lock-free hand-off — the forge thread reads this volatile, never the
+    // branch itself.
+    publishBufferedTip();
+    return r;
+  }
+
+  /** Publish the current buffered-branch tip height (−1 if none) for the forge thread to read. */
+  private void publishBufferedTip() {
+    bufferedBranchTipBlockNo = branch.isEmpty() ? -1L : branch.getLast().stored().blockNo();
   }
 
   /** Decide whether the accumulated branch is now preferred and, if so, execute the reorg. */
@@ -150,11 +241,20 @@ public final class SinglePeerForkReorg {
     if (candBlockNo != ourTipBlockNo) {
       // Praos clause 1 — longest chain. Strictly longer wins; strictly shorter keeps ours. This is
       // era-agnostic (no header decode) and is the operative case for #114 (bean many blocks
-      // behind).
+      // behind). Applies to BOTH policies: a strictly-shorter network branch is refused even under
+      // abandon (our newest block may yet be adopted — do not throw it away for a shorter one).
       prefer = candBlockNo > ourTipBlockNo;
+    } else if (abandonOwnForkAtEqualHeight) {
+      // #171 single-peer producer: equal height and a branch buffered ⇒ our tip is our own
+      // un-diffusable forge and the branch is the network's chain (a linking block would have
+      // routed normally and reset the buffer). Keeping our fork is a guaranteed orphan; abandon it
+      // now — as soon as the network matches our height — so the producer forges on the network
+      // chain, not its stale private fork (the #114 100%-orphan strand). No wait for strictly
+      // longer (the starvation the reverted first #171 tried to close on the forge thread instead).
+      prefer = true;
     } else {
-      // Equal length — consult the full Praos order (the VRF/opcert tiebreak) when both headers
-      // project; otherwise keep ours (first-seen wins, anti-minority-fork).
+      // Pure follower / multi-peer: the strict Praos order (the VRF/opcert tiebreak) when both
+      // headers project; otherwise keep ours (first-seen wins, anti-minority-fork).
       prefer = tiebreakPrefersCandidate(candHeader);
     }
     if (!prefer) {

@@ -334,6 +334,52 @@ public final class NodeFollower {
       // the adoption verdict sees the network outrun our orphaned blocks. Null ⇒ no adoption
       // verdict.
       ForgeAdoptionTracker forgeAdoption) {
+    follow(
+        host,
+        port,
+        networkMagic,
+        chainDb,
+        running,
+        reconnectBackoffMillis,
+        mempool,
+        fallbackStart,
+        ledger,
+        blockValidator,
+        headerMonitor,
+        leiosSink,
+        leiosStore,
+        demoLeiosStore,
+        forgeAdoption,
+        null);
+  }
+
+  /**
+   * As above, plus an optional SHARED {@link SinglePeerForkReorg} (#171). On the single-peer
+   * <em>producer</em> path {@link FullNodeMain} passes one instance shared with the producer: this
+   * loop accumulates the network's competing branch and reorgs onto it (all sink mutation here, on
+   * this one thread), while the producer only reads its lock-free {@link
+   * SinglePeerForkReorg#forgeShouldDeferToNetworkBranch} snapshot to decide whether to skip a
+   * forge. A shared instance is built with the equal-height abandon policy on. Null (a pure
+   * follower / the delegating overloads) ⇒ this loop creates its own private instance with strict
+   * Praos, so preview/preprod (--peers) and relays are untouched.
+   */
+  public static void follow(
+      String host,
+      int port,
+      long networkMagic,
+      ChainDb chainDb,
+      BooleanSupplier running,
+      long reconnectBackoffMillis,
+      Mempool mempool,
+      Point fallbackStart,
+      BlockSink ledger,
+      BlockValidator blockValidator,
+      HeaderMonitor headerMonitor,
+      LeiosFollowSink leiosSink,
+      LeiosProducerStore leiosStore,
+      LeiosRelayStore demoLeiosStore,
+      ForgeAdoptionTracker forgeAdoption,
+      SinglePeerForkReorg sharedForkReorg) {
     // Per-peer KeepAlive RTT, smoothed across reconnects (one upstream peer for this follower). The
     // upstream we dial is OUTBOUND from our point of view, though that dial may itself traverse the
     // operator's reverse SSH forward to reach a tunnelled relay (#49).
@@ -355,7 +401,13 @@ public final class NodeFollower {
     // the competing branch the upstream serves that forks below our tip and reorgs onto it once it
     // is strictly longer. Reset per connection (a reconnect re-anchors via findIntersect) and after
     // a peer RollBackward.
-    SinglePeerForkReorg forkReorg = new SinglePeerForkReorg(chainDb, ledger);
+    //
+    // #171: on the single-peer PRODUCER path the caller passes a SHARED instance (equal-height
+    // abandon policy on) so the producer can read its lock-free defer snapshot; a pure follower
+    // (null) gets its own private strict-Praos instance, exactly as in #170. Either way ALL reorg /
+    // sink mutation happens here, on this one follow thread.
+    SinglePeerForkReorg forkReorg =
+        sharedForkReorg != null ? sharedForkReorg : new SinglePeerForkReorg(chainDb, ledger);
     while (running.getAsBoolean()) {
       forkReorg.reset();
       // Per-connection progress, logged on disconnect: how long this connection lived and how many

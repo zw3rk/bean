@@ -1632,9 +1632,12 @@ public final class FullNodeMain {
       // B3.4b (lode/plan/leios-block-adoption-milestone.md): fold each adopted RB's fetched
       // Endorser-Block tx bodies into the UTxO sink, so an EB-carried spend is applied — else the
       // producer's live UTxO is incomplete on a Leios net and it forges double-spends (the
-      // from-genesis-utxo-eb-gap defect). The EB txs are captured by the leios producer's fetch sink
-      // (built below), resolved lazily via leiosProducerRef; inert (pure RB-only apply) off the Leios
-      // path. Independent decorator — composes with the mempool-prune sink (fix/leios-mempool-drain).
+      // from-genesis-utxo-eb-gap defect). The EB txs are captured by the leios producer's fetch
+      // sink
+      // (built below), resolved lazily via leiosProducerRef; inert (pure RB-only apply) off the
+      // Leios
+      // path. Independent decorator — composes with the mempool-prune sink
+      // (fix/leios-mempool-drain).
       final java.util.concurrent.atomic.AtomicReference<LeiosProducerService> leiosProducerRef =
           new java.util.concurrent.atomic.AtomicReference<>();
       final java.util.concurrent.atomic.AtomicReference<
@@ -1659,7 +1662,8 @@ public final class FullNodeMain {
       BlockSink foldedUtxoSink = utxoSink;
       // #167: the CertState/σ tracker needs the SAME EB fold as the UTxO sink — else an EB-carried
       // delegation / pool-reg / stake cert never counts for leadership σ (blocking #114, the σ twin
-      // of the UTxO gap #129/#131). Wrap it in the same by-slot EB-fold decorator so the composite's
+      // of the UTxO gap #129/#131). Wrap it in the same by-slot EB-fold decorator so the
+      // composite's
       // 2-arg apply resolves the anchored EB txs and dispatches the tracker's 3-arg override. Only
       // wraps on a Leios net; the plain ledgerStateTracker still flows to the producer / σ-watch /
       // header monitor unchanged, and off the Leios path the fold stays exactly RB-only.
@@ -1690,8 +1694,10 @@ public final class FullNodeMain {
       if (fromGenesisEpochNonce != null && followSink != null) {
         followSink = new CompositeBlockSink(List.of(followSink, fromGenesisEpochNonce));
       }
-      // #114: the per-forge network ADOPTION verdict (📥 [adoption] … ADOPTED/ORPHANED). A producer's
-      // own ChainDb always reads "adopted" (it appends its own fork), so the only unbiased signal is
+      // #114: the per-forge network ADOPTION verdict (📥 [adoption] … ADOPTED/ORPHANED). A
+      // producer's
+      // own ChainDb always reads "adopted" (it appends its own fork), so the only unbiased signal
+      // is
       // the chain we FOLLOW: a block we forged is ADOPTED iff we later follow it back from the
       // upstream, ORPHANED if the network outruns its slot without re-delivering it. As a passive
       // follow-sink observer (empty appliedPoint ⇒ never constrains the resume point, idempotent on
@@ -1701,6 +1707,29 @@ public final class FullNodeMain {
       if (forgeAdoption != null && followSink != null) {
         followSink = new CompositeBlockSink(List.of(followSink, forgeAdoption));
       }
+
+      // #171 adopt-best-before-forge (LIVE-SAFE): on the single-peer (--target) PRODUCER path,
+      // share
+      // ONE SinglePeerForkReorg between the follow loop and the producer. The follow loop
+      // accumulates
+      // the network's competing branch (forked below our tip because we forged our own fork and
+      // lost
+      // the height race) and, with the equal-height ABANDON policy on, reorgs onto it the instant
+      // the
+      // network matches our height — dropping our un-diffusable private fork. The producer only
+      // READS
+      // the engine's lock-free forgeShouldDeferToNetworkBranch snapshot to skip a forge that would
+      // land on that known-losing fork. ALL reorg / sink mutation stays on the follow thread — the
+      // producer never enters the sink apply path (the reverted first #171 reorged from the forge
+      // thread and wedged the live node). Built over the FINALISED followSink so its reorg re-folds
+      // exactly the sink the follow feeds. Null on the multi-peer path (peers present — it has its
+      // own selectAndMaybeSwitch) and for a pure follower ⇒ preview/preprod (--peers) + relays are
+      // entirely untouched.
+      final SinglePeerForkReorg singlePeerForkReorg =
+          (peers.isEmpty() && producerMode)
+              ? new SinglePeerForkReorg(
+                  chainDb, followSink, /* abandonOwnForkAtEqualHeight= */ true)
+              : null;
 
       // G7: optional block production (--producer), on a virtual thread alongside the follow.
       // Forges
@@ -1737,7 +1766,8 @@ public final class FullNodeMain {
           (cfg.leiosProduce() && producerMode)
               ? buildLeiosProducerService(ledgerStateTracker, poolKeysDirs, network, mempool)
               : null;
-      // B3.4b: publish the producer to the EB-fold decorator's lazy source (null ⇒ decorator inert).
+      // B3.4b: publish the producer to the EB-fold decorator's lazy source (null ⇒ decorator
+      // inert).
       leiosProducerRef.set(leiosProducer);
       if (leiosProducer != null) {
         System.out.println(
@@ -1761,7 +1791,8 @@ public final class FullNodeMain {
           cfg.leiosWire() == NodeConfig.LeiosWire.DEMO
               ? (leiosProducer != null ? leiosProducer.enableDemoWire() : new LeiosRelayStore())
               : null;
-      // B3.4b: publish the demo store to the EB-fold source — the dedicated EB fetch (below) deposits
+      // B3.4b: publish the demo store to the EB-fold source — the dedicated EB fetch (below)
+      // deposits
       // the relay's EBs into it, and EbFoldingBlockSink folds them (by slot) at RB adoption.
       demoLeiosStoreRef.set(demoLeiosStore);
       if (demoLeiosStore != null) {
@@ -1777,7 +1808,11 @@ public final class FullNodeMain {
             .start(
                 () ->
                     com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower.follow(
-                        target.host(), target.port(), target.magic(), demoLeiosStore, running::get));
+                        target.host(),
+                        target.port(),
+                        target.magic(),
+                        demoLeiosStore,
+                        running::get));
         System.out.println(
             "🌿 --leios-wire demo: fetching the EB layer on a dedicated connection to "
                 + target.host()
@@ -1833,7 +1868,8 @@ public final class FullNodeMain {
             cfg.forgeSpinPreBoundaryMillis(),
             latency,
             diffusion,
-            // #114: the per-forge network adoption verdict — onForged registers each block we forge;
+            // #114: the per-forge network adoption verdict — onForged registers each block we
+            // forge;
             // its follow-sink half (composed above) resolves ADOPTED/ORPHANED. Null ⇒ verdict off.
             forgeAdoption,
             // #101 fork-choice gate: the highest validated cross-peer candidate height (via the
@@ -1845,6 +1881,10 @@ public final class FullNodeMain {
               MultiPeerFollower f = followerRef.get();
               return f != null ? f.bestCandidateBlockNo() : Long.MIN_VALUE;
             },
+            // #171: the single-peer reorg shared with the --target follow (null on multi-peer). The
+            // producer only READS it (forgeShouldDeferToNetworkBranch) to skip a forge onto a
+            // known-losing private fork — it never reorgs (the follow loop owns all sink mutation).
+            singlePeerForkReorg,
             // #137 event-driven forge veto: the shared tip bus + rollout mode + tunables K/W.
             tipEvents,
             cfg.forgeVetoMode(),
@@ -2164,7 +2204,11 @@ public final class FullNodeMain {
             // #114: observe EVERY followed (fetched) network block — even ones that don't link to
             // our tip because we forged onto our own fork — so the per-forge adoption verdict can
             // see the network racing past our orphaned blocks. Null off the producer path.
-            forgeAdoption);
+            forgeAdoption,
+            // #171: the reorg engine shared with the producer. This loop accumulates the network
+            // branch + reorgs onto it (all sink mutation here); the producer only reads its defer
+            // snapshot. Null (loop uses its own strict-Praos instance) for a pure follower.
+            singlePeerForkReorg);
       }
     }
   }
