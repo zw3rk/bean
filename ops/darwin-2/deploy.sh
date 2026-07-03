@@ -18,9 +18,11 @@ fi
 
 echo "→ $HOST:~/bean/  (bean-node.sh, bean-supervise.sh)"
 rsync -a "$HERE/bean-node.sh" "$HERE/bean-supervise.sh" "$HOST:bean/"
+echo "→ $HOST:~/bean/leios/  (leios-supervisor.sh)"
+rsync -a "$HERE/leios-supervisor.sh" "$HOST:bean/leios/"
 echo "→ $HOST:~/Library/LaunchAgents/  (com.bean.producer-supervisor.plist)"
 rsync -a "$HERE/com.bean.producer-supervisor.plist" "$HOST:Library/LaunchAgents/"
-ssh "$HOST" 'chmod +x ~/bean/bean-node.sh ~/bean/bean-supervise.sh'
+ssh "$HOST" 'chmod +x ~/bean/bean-node.sh ~/bean/bean-supervise.sh ~/bean/leios/leios-supervisor.sh'
 
 SHA="$(git -C "$REPO" rev-parse --short HEAD)"
 TAG="darwin2-ops-$(date -u +%Y%m%dT%H%M%SZ)"

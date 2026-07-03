@@ -62,6 +62,7 @@ case "$NET" in
     ARGS=(--network leios --target leios-node.play.dev.cardano.org:3001:164 --db-dir db/leios
       --shelley-genesis "$BASE/leios/shelley-genesis.json" --producer
       --leios-wire demo --protocol-major 11 --listen 3003
+      --forge-spin-to-boundary --forge-spin-pre-boundary-ms 25
       --leadership-ical db/leios/leadership --socket db/leios/node.socket) ;;
   *) echo "unknown net: $NET (want preview|preprod|leios)" >&2; exit 2 ;;
 esac

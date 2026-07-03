@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# Supervisor for the cardano-bean LEIOS (magic-164 "Musashi Dojo") producer ON DARWIN-2.
+# Co-located with the preview (:3001) + preprod (:3002) bean nodes on the 16 GB box.
+#
+# ISOLATION: --network leios --db-dir db/leios. FullNodeMain routes EVERYTHING it owns through
+# --db-dir (FullNodeMain:339), INCLUDING the praos-nonce checkpoint (fixed to honor --db-dir), so
+# this instance's state lives entirely under ~/bean/leios/db/leios and never collides with the real
+# preview node's ~/bean/db/preview. --network leios is a first-class named net again (the "leios"
+# case was restored in EpochSchedule.forNetwork + NetworkTarget.resolve; its 86400/no-Byron schedule
+# is byte-identical to the genesis). Process is managed by the UNIQUE --target ...:164 marker (NOT
+# --network, which the preview node no longer shares — but --target is unambiguous regardless).
+#
+# Bundle carries the mempool-drain fix + these network/db-dir fixes. Heap bounded -Xmx5g (mirrors
+# preprod) so three JVMs share the box.
+set -u
+BASE=/Users/angerman/bean
+LEIOS=$BASE/leios
+BUNDLE=$BASE/cardano-bean-47979af07-darwin-arm64
+JAVA=$BUNDLE/jdk/bin/java
+LIBN=$BUNDLE/lib-native
+KEYS=$BASE/keys-leios
+GEN=$LEIOS/shelley-genesis.json
+GEN_URL="https://raw.githubusercontent.com/input-output-hk/ouroboros-leios/main/testnet/config/shelley-genesis.json"
+LOG=$LEIOS/node.log
+MARK='leios-node.play.dev.cardano.org:3001:164'   # unique to THIS node (preview/preprod have no --target)
+cd "$LEIOS" || { echo "supervisor: cannot cd $LEIOS"; exit 1; }
+echo $$ > "$LEIOS/supervisor.pid"
+ts() { date '+%F %T'; }
+
+# 20 magic-164 pools (BEAN1-10 + JAVA0-9), same set the origin node forges.
+PK="$KEYS/BEAN1,$KEYS/BEAN2,$KEYS/BEAN3,$KEYS/BEAN4,$KEYS/BEAN5,$KEYS/BEAN6,$KEYS/BEAN7,$KEYS/BEAN8,$KEYS/BEAN9,$KEYS/BEAN10,$KEYS/JAVA0,$KEYS/JAVA1,$KEYS/JAVA2,$KEYS/JAVA3,$KEYS/JAVA4,$KEYS/JAVA5,$KEYS/JAVA6,$KEYS/JAVA7,$KEYS/JAVA8,$KEYS/JAVA9"
+
+while true; do
+  # Genesis refresh (reset-aware). Musashi resets every couple of weeks (new systemStart) — on a
+  # change, wipe THIS node's chain data only (never touches preview/preprod) and re-sync.
+  if [ ! -f "$GEN" ] || [ -z "$(find "$GEN" -mmin -30 2>/dev/null)" ]; then
+    if curl -fsSL -m 30 -o "$GEN.new" "$GEN_URL" 2>/dev/null \
+       && python3 -c "import json; json.load(open('$GEN.new'))" 2>/dev/null; then
+      newstart=$(python3 -c "import json;print(json.load(open('$GEN.new'))['systemStart'])" 2>/dev/null)
+      oldstart=$(cat "$LEIOS/.genesis-systemstart" 2>/dev/null || true)
+      mv -f "$GEN.new" "$GEN"
+      if [ -n "$oldstart" ] && [ "$newstart" != "$oldstart" ]; then
+        echo "[supervisor $(ts)] NETWORK RESET ($oldstart -> $newstart) — wiping leios chain data + re-sync" >> "$LOG"
+        pkill -f "$MARK" 2>/dev/null; sleep 3
+        rm -rf "$LEIOS/db/leios" 2>/dev/null
+      fi
+      [ -n "$newstart" ] && echo "$newstart" > "$LEIOS/.genesis-systemstart"
+    else
+      rm -f "$GEN.new" 2>/dev/null
+      echo "[supervisor $(ts)] genesis refresh failed (network?); using existing local genesis" >> "$LOG"
+    fi
+  fi
+  [ -f "$GEN" ] || { echo "[supervisor $(ts)] no genesis; retry 60s" >> "$LOG"; sleep 60; continue; }
+
+  rm -f "$LEIOS/db/leios/node.socket" 2>/dev/null
+  echo "[supervisor $(ts)] starting leios producer :3003 (load: $(uptime | sed 's/.*load/load/'))" >> "$LOG"
+  # -Xmx5g + free-ratio/periodic-GC mirror the preprod node so 3 JVMs coexist on 16 GB.
+  # --db-dir db/leios ⇒ chain db + utxo + overlay + praos-nonce + socket all under ~/bean/leios/db/leios.
+  "$JAVA" -Xmx5g -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=25 \
+    -XX:G1PeriodicGCInterval=60000 -XX:+G1PeriodicGCInvokesConcurrent \
+    --enable-native-access=ALL-UNNAMED --add-exports=java.base/sun.net.dns=ALL-UNNAMED \
+    -Dcardano.bean.libsodium.path="$LIBN/libsodium.23.dylib" \
+    -Dcardano.bean.libblst.path="$LIBN/libblst.dylib" \
+    -Dcardano.bean.libsecp256k1.path="$LIBN/libsecp256k1.dylib" \
+    -cp "$BUNDLE/lib/*" \
+    com.zw3rk.bean.node.FullNodeMain \
+    --network leios --target leios-node.play.dev.cardano.org:3001:164 \
+    --db-dir db/leios \
+    --shelley-genesis "$GEN" \
+    --producer --pool-keys "$PK" \
+    --leios-wire demo --protocol-major 11 --listen 3003 \
+    --forge-spin-to-boundary --forge-spin-pre-boundary-ms 25 \
+    --leadership-ical db/leios/leadership \
+    --socket db/leios/node.socket >> "$LOG" 2>&1
+  echo "[supervisor $(ts)] node exited ($?); restarting in 20s" >> "$LOG"
+  sleep 20
+done
