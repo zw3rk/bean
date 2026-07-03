@@ -30,11 +30,21 @@ capability claim.
 darwin-2 runs **three** legitimate bean producers at once (see [[leios-node-moved-to-darwin2]],
 [[darwin2-two-node-setup]]):
 
-| net | port | db | supervisor | notes |
+| net | port | db | launch + supervise | notes |
 |---|---|---|---|---|
-| preview | 3001 | `~/bean/db/preview` | `~/bean/restart-java.sh` | 20 pools |
-| preprod | 3002 | `~/bean/preprod/db` | `~/bean/restart-preprod-opcert.sh` | keys-preprod |
-| **leios** | **3003** | `~/bean/leios/db/leios` | `~/bean/leios/leios-supervisor.sh` | **this handover** |
+| preview | 3001 | `~/bean/db/preview` | git-tracked **`ops/darwin-2/`** (bean-node.sh + bean-supervise.sh) | 20 pools; hidden env `JAVA_TOOL_OPTIONS=-Dcardano.bean.peer.leadership.off=true` (#158) |
+| preprod | 3002 | **`/Users/angerman/db/preprod`** | git-tracked **`ops/darwin-2/`** | keys-preprod |
+| **leios** | **3003** | `~/bean/leios/db/leios` | `~/bean/leios/leios-supervisor.sh` (its own — Musashi genesis-reset) | **this handover** |
+
+> **Updated 2026-07-03 (ops overhaul):** preview + preprod are now launched by the **git-tracked
+> `ops/darwin-2/bean-node.sh`** (uniform `-Xmx5g`+G1+forge-log; resumes never clears) and kept up by a
+> **crash supervisor `ops/darwin-2/bean-supervise.sh`** (nohup loop — launchd can't load over SSH). Deploy
+> is rsync-**from-git** + a tag per deploy (`ops/darwin-2/deploy.sh`); **never hand-edit scripts on the
+> box.** See [ops/darwin-2/README.md](../../ops/darwin-2/README.md) + the CLAUDE.md "darwin-2 producer
+> ops" section. The old `~/bean/restart-*.sh` sprawl is being retired (#103). **The preprod db is
+> `/Users/angerman/db/preprod`** (cwd `/Users/angerman`, default `db/preprod`) — the earlier
+> `~/bean/preprod/db` here was wrong (that dir holds only its `node.log`). leios keeps its own supervisor
+> for now (genesis-reset logic the uniform launcher doesn't replicate — unify later).
 
 - **The leios node is `--network leios --target leios-node.play.dev.cardano.org:3001:164
   --db-dir db/leios --listen 3003 --leios-wire demo -Xmx5g`.** `--db-dir` isolates its chain db at

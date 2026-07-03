@@ -29,17 +29,20 @@ echo $$ > "$LOCK"
 echo "$(date -u +%FT%TZ) supervisor started (pid $$, interval ${INTERVAL}s)" >> "$LOG"
 trap 'rm -f "$LOCK"' EXIT
 
-supervise() {   # <net> <unique pgrep marker>
-  local net="$1" mark="$2"
-  if pgrep -f -- "$mark" >/dev/null 2>&1; then return 0; fi   # alive → adopt, no-op
-  echo "$(date -u +%FT%TZ) [$net] DOWN — relaunching via bean-node.sh (resume from db)" >> "$LOG"
+# Liveness is checked by the node's LISTEN socket, NOT `pgrep -f <command-string>`: a pgrep marker
+# also matches diagnostic/monitor commands that merely CONTAIN the marker string (this masked a real
+# down once and delayed the relaunch, 2026-07-03). A node binds its --listen port EARLY (before
+# catch-up) and nothing else holds it, so the socket is an unambiguous, adopt-any-launcher liveness test.
+supervise() {   # <net> <listen-port>
+  local net="$1" port="$2"
+  if lsof -nP -iTCP:"$port" -sTCP:LISTEN -t >/dev/null 2>&1; then return 0; fi   # listening → up, adopt
+  echo "$(date -u +%FT%TZ) [$net] DOWN (nothing listening on :$port) — relaunching via bean-node.sh (resume)" >> "$LOG"
   nohup "$BASE/bean-node.sh" "$net" >/dev/null 2>&1 &
   disown
 }
 
 while true; do
-  # markers are UNIQUE per net — NEVER pgrep bare "FullNodeMain" (matches all three)
-  supervise preview 'cardano-bean-.*--network preview'
-  supervise preprod 'cardano-bean-.*--network preprod'
+  supervise preview 3001
+  supervise preprod 3002
   sleep "$INTERVAL"
 done
