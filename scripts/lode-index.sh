@@ -54,12 +54,17 @@ finish_file() {
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 docs="$work/docs"; dirs="$work/dirs"
-git ls-files 'lode/**/*.md' 'lode/*.md' | sort -u > "$docs"
+# LC_ALL=C pins byte-wise collation: without it the sort order (and thus every
+# generated index) depends on the ambient locale — uppercase-first under C, but
+# case-insensitive under a UTF-8 locale (e.g. the nix dev shell) — which silently
+# reorders entries like REVIEW.md/SOURCES.md and makes `--check` flap between
+# environments. Byte order is deterministic and matches the committed indices.
+git ls-files 'lode/**/*.md' 'lode/*.md' | LC_ALL=C sort -u > "$docs"
 # Every directory that has any tracked doc beneath it (self + all ancestors up to lode).
 while IFS= read -r md; do
   d="${md%/*}"
   while :; do echo "$d"; [ "$d" = "lode" ] && break; d="${d%/*}"; done
-done < "$docs" | sort -u > "$dirs"
+done < "$docs" | LC_ALL=C sort -u > "$dirs"
 
 # --- 1. README global index (concept docs only; reserved files excluded) ------
 readme="lode/README.md"
