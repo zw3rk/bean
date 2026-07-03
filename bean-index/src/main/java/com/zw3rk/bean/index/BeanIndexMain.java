@@ -1018,17 +1018,40 @@ public final class BeanIndexMain {
         epochLength = shelley.epochLength();
         seededFromGenesisOrSnapshot = true;
         accountingSeedResumeAfter = null; // genesis seed ⇒ fold the catch-up from origin
-        // Task #59: seed the PARTIAL (Shelley-era) protocol parameters from the shelley-genesis so
-        // /api/v1/network/protocolParams is non-null on the from-genesis path (the deployed
-        // indexers). Only the fields the Shelley genesis carries (minFee coefficients / deposits /
-        // maxTxSize) are authoritative; the later-era fields stay documented null stubs, and the
-        // value is as-of genesis (may lag later governance changes). Best-effort — a parse hiccup
-        // only stubs that one surface. complete=false marks it partial for the reshaper.
+        // Task #78/#59: seed /api/v1/network/protocolParams from the genesis files. Two modes:
+        //   * COMPLETE — when the Alonzo + Conway genesis are ALSO provided, assemble the full
+        //     31-field Conway PParams array from each era's LAUNCH DEFAULTS (the from-genesis
+        //     equivalent of the node's cross-era translatePParams/upgradePParams), so every
+        //     cardanoscan field — utxoCostPerByte/collateral/maxValueSize/priceMem/priceSteps/
+        //     govActionDeposit — is served (complete=true). Install both the decoded params and the
+        //     raw array (the latter lets the #71 governance parameter-change enactment re-apply a
+        //     ParameterChange to it). The served value is the LAUNCH DEFAULT and may lag a later
+        //     on-chain update (task #81 folds those).
+        //   * PARTIAL (backward-compat) — only --shelley-genesis given: serve just the Shelley-era
+        //     fields; the later-era ones stay documented null stubs (complete=false).
+        // Best-effort — a parse hiccup only stubs that one surface, never the whole seed.
+        String alonzoGenesis = opts.get("--alonzo-genesis");
+        String conwayGenesis = opts.get("--conway-genesis");
         try {
-          accountingProtocolParams =
-              GenesisAccounting.parseShelleyProtocolParams(
-                  Files.readString(Path.of(shelleyGenesis)));
-          accountingProtocolParamsComplete = false;
+          if (alonzoGenesis != null && conwayGenesis != null) {
+            byte[] pparamsArray =
+                GenesisAccounting.assembleConwayPParamsArray(
+                    Files.readString(Path.of(shelleyGenesis)),
+                    Files.readString(Path.of(alonzoGenesis)),
+                    Files.readString(Path.of(conwayGenesis)));
+            accountingProtocolParams = SnapshotLoader.protocolParamsFromArray(pparamsArray);
+            accountingProtocolParamsComplete = true;
+            accountingRawProtocolParams = pparamsArray;
+            System.out.println(
+                "[bean-index] assembled COMPLETE Conway protocol parameters from genesis"
+                    + " launch defaults (later-era fields served; a governance-changed field may"
+                    + " lag until the update fold — task #81)");
+          } else {
+            accountingProtocolParams =
+                GenesisAccounting.parseShelleyProtocolParams(
+                    Files.readString(Path.of(shelleyGenesis)));
+            accountingProtocolParamsComplete = false;
+          }
         } catch (IOException | RuntimeException ppe) {
           System.err.println(
               "[bean-index] genesis protocol-params seed skipped (network/protocolParams"

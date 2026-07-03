@@ -175,55 +175,31 @@ public final class ScanStubs {
         "network.treasury",
         "served from the accounting projection's ada-pots when wired; null when no accounting is"
             + " wired");
-    // Network protocol parameters (task #57/#59) — served in one of two provenance modes:
-    //   * COMPLETE — the full Conway pparams decoded from the bootstrap snapshot
+    // Network protocol parameters (task #57/#59/#78) — served in one of three provenance modes:
+    //   * COMPLETE (snapshot) — the full Conway pparams decoded from the bootstrap snapshot
     //     (SnapshotLoader.loadProtocolParams) when the ledger-accounting projection is
     //     snapshot-seeded; every cardanoscan field (execution prices included, task #59) is served.
-    //   * PARTIAL — a from-genesis seed (the deployed indexers): the Shelley-era fields the
-    //     shelley-genesis carries (minFeeA/minFeeB/keyDeposit/poolDeposit/maxTxSize) are served,
-    // but
-    //     the later-era fields (utxoCostPerByte, collateralPercent, maxValueSize,
-    // maxCollateralInputs,
-    //     priceMem, priceSteps, govActionDeposit) are ABSENT from a Shelley genesis and stay null.
-    // The whole block is null only on a checkpoint-restored path with no pparams. A PARTIAL value
-    // is
-    // AS-OF GENESIS: the from-genesis fold does not re-apply the pre-Conway update proposals or the
-    // Conway ParameterChange enactments it folds, so it may lag later governance parameter changes
-    // (in practice the served Shelley-era fields are unchanged since Shelley on every network).
+    //   * COMPLETE (from-genesis, task #78) — the deployed indexers: when the Alonzo + Conway
+    //     genesis are provided alongside the Shelley genesis, the later-era fields
+    // (utxoCostPerByte,
+    //     collateralPercent, maxValueSize, maxCollateralInputs, priceMem/priceSteps,
+    // govActionDeposit)
+    //     are assembled from each era's LAUNCH DEFAULTS (the node's cross-era translatePParams) and
+    //     served — so the from-genesis path is no longer a later-era hole. AS-OF GENESIS: the fold
+    //     does not yet re-apply the pre-Conway update proposals or the Conway ParameterChange
+    //     enactments, so a governance-changed field may lag its launch default (task #81).
+    //   * PARTIAL (from-genesis, Shelley-only) — only the shelley-genesis is given: just the
+    //     Shelley-era fields (minFeeA/minFeeB/keyDeposit/poolDeposit/maxTxSize) are served; the
+    //     later-era ones stay null (no per-field stub key — the whole-block reason below documents
+    //     that provenance). The whole block is null only on a checkpoint-restored path with no
+    //     decoded pparams.
     REASONS.put(
         "network.protocolParams",
-        "served from the bootstrap-snapshot ProtocolParams (complete set) when snapshot-seeded, or"
-            + " from the shelley-genesis (partial — Shelley-era fields only, as-of genesis, may lag"
-            + " later governance changes) on the from-genesis path; null (whole block) only on a"
-            + " checkpoint-restored path with no decoded pparams");
-    // The later-era fields are absent from a Shelley genesis, so on the PARTIAL (from-genesis) path
-    // they are served as documented null stubs (they are served for real from a COMPLETE snapshot).
-    for (String laterEra :
-        new String[] {
-          "utxoCostPerByte",
-          "collateralPercent",
-          "maxValueSize",
-          "maxCollateralInputs",
-          "govActionDeposit"
-        }) {
-      REASONS.put(
-          "network.protocolParams." + laterEra,
-          "a later-era protocol parameter absent from the shelley-genesis; served from a complete"
-              + " snapshot-decoded pparams set, null on the partial from-genesis seed (task #59)");
-    }
-    // Execution-unit prices (idx 16) ARE now decoded (task #59) and served as decimals from a
-    // COMPLETE snapshot; they are null on the PARTIAL from-genesis seed (a Shelley genesis carries
-    // no execution prices) and on a pre-Alonzo snapshot whose pparams array stops short of idx 16.
-    REASONS.put(
-        "network.protocolParams.priceMem",
-        "execution-unit prices are decoded from a complete snapshot's pparams (Conway idx 16, task"
-            + " #59); null on the partial from-genesis seed (Shelley genesis has no prices) or a"
-            + " pre-Alonzo snapshot");
-    REASONS.put(
-        "network.protocolParams.priceSteps",
-        "execution-unit prices are decoded from a complete snapshot's pparams (Conway idx 16, task"
-            + " #59); null on the partial from-genesis seed (Shelley genesis has no prices) or a"
-            + " pre-Alonzo snapshot");
+        "served from the bootstrap-snapshot ProtocolParams (complete) when snapshot-seeded, or"
+            + " assembled from the shelley+alonzo+conway genesis launch defaults (complete, task"
+            + " #78 — may lag later governance changes, task #81) on the from-genesis path; a"
+            + " Shelley-only genesis serves the Shelley-era fields with the later-era ones null;"
+            + " null (whole block) only on a checkpoint-restored path with no decoded pparams");
     // Per settled epoch, activeStake/poolCount/blockCount/txCount/fees/rewards are now retained
     // (LedgerAccountingHistory); start/end time are served when a genesis wall-clock is wired.
     REASONS.put(

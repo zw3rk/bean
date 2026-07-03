@@ -33,6 +33,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -173,15 +174,28 @@ final class ScanProtocolParamsTest {
 
   @Test
   void stubRegistryDocumentsProtocolParams() {
-    // The "no undocumented null" contract: every intentionally-null protocolParams field has a
-    // reason in the stub registry at /api/v1/_meta/stubs — the whole block, the execution prices,
-    // and (task #59) the later-era fields the from-genesis partial seed leaves null.
-    String stubs = ScanStubs.notesJson();
-    assertTrue(stubs.contains("network.protocolParams"), stubs);
-    assertTrue(stubs.contains("network.protocolParams.priceMem"), stubs);
-    assertTrue(stubs.contains("network.protocolParams.priceSteps"), stubs);
-    assertTrue(stubs.contains("network.protocolParams.utxoCostPerByte"), stubs);
-    assertTrue(stubs.contains("network.protocolParams.govActionDeposit"), stubs);
+    // The "no undocumented null" contract: the whole-block network.protocolParams key documents the
+    // provenance modes (snapshot-complete, from-genesis-complete (#78), from-genesis-partial,
+    // checkpoint-null). Task #78 makes the from-genesis path serve the later-era fields (complete
+    // when the alonzo+conway genesis are provided), so the later-era PER-FIELD stub keys are
+    // DROPPED
+    // — the registry no longer lists network.protocolParams.<later-era>.
+    Set<String> keys = ScanStubs.registeredKeys();
+    assertTrue(keys.contains("network.protocolParams"), "whole-block key stays");
+    for (String laterEra :
+        new String[] {
+          "utxoCostPerByte",
+          "collateralPercent",
+          "maxValueSize",
+          "maxCollateralInputs",
+          "govActionDeposit",
+          "priceMem",
+          "priceSteps"
+        }) {
+      assertFalse(
+          keys.contains("network.protocolParams." + laterEra),
+          "later-era per-field stub key dropped (#78): " + laterEra);
+    }
   }
 
   @Test
