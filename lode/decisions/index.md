@@ -29,6 +29,7 @@ title: "decisions/ index"
 - [ADR-0018: Sync from genesis — full historical validation](0018-genesis-sync-full-historical-validation.md)
 - [ADR-0019 — Adopt the Open Knowledge Format (OKF) for `lode/`](0019-adopt-okf-for-lode.md)
 - [ADR-0020: Configurable history truncation (chunked block store + pruning)](0020-history-truncation.md)
+- [ADR-0020: Ouroboros Leios (Linear, CIP-0164) architecture](0020-leios-architecture.md)
 - [ADR-0021 — Indexer memory: RCA and the path to a lean index](0021-indexer-memory-rca.md)
 - [ADR-0022 — Layered UTxO/ledger storage engine (a minimal LSM over MemorySegment)](0022-layered-utxo-storage-engine.md)
 - [ADR-0023 — L2: versioned ledger handles (CoW over shared runs)](0023-l2-versioned-ledger-handles.md)
@@ -42,4 +43,4 @@ title: "decisions/ index"
 - [ADR-0031: Serving the Koios ledger / reward / epoch-boundary endpoints](0031-koios-parity-ledger-reward-state.md)
 - [ADR-0032: Koios-shape compatibility facade — decision](0032-koios-shape-compat-facade.md)
 - [ADR-0033: cardanoscan-compat surface + ledger accounting in the indexer — decision](0033-cardanoscan-compat-surface.md)
-- [ADR-0020: Ouroboros Leios (Linear, CIP-0164) architecture](0020-leios-architecture.md)
+- [ADR-0034: Coalesced settlement fsync on the async settler](0034-coalesced-settlement-fsync.md)

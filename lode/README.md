@@ -87,7 +87,9 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [decisions/0031-koios-parity-ledger-reward-state.md](decisions/0031-koios-parity-ledger-reward-state.md) — ADR-0031: Serving the Koios ledger / reward / epoch-boundary endpoints
 - [decisions/0032-koios-shape-compat-facade.md](decisions/0032-koios-shape-compat-facade.md) — ADR-0032: Koios-shape compatibility facade — decision
 - [decisions/0033-cardanoscan-compat-surface.md](decisions/0033-cardanoscan-compat-surface.md) — ADR-0033: cardanoscan-compat surface + ledger accounting in the indexer — decision
+- [decisions/0034-coalesced-settlement-fsync.md](decisions/0034-coalesced-settlement-fsync.md) — ADR-0034: Coalesced settlement fsync on the async settler
 - [glossary.md](glossary.md) — Glossary
+- [handoff/2026-07-02-cardanoscan-surface-infra-followups.md](handoff/2026-07-02-cardanoscan-surface-infra-followups.md) — Handoff — cardanoscan-surface infra follow-ups
 - [handoff/2026-07-02-cnt-dex.md](handoff/2026-07-02-cnt-dex.md) — CNT/DEX review-fix handoff
 - [handoff/2026-07-02-leios-adoption-operator-handoff.md](handoff/2026-07-02-leios-adoption-operator-handoff.md) — Handoff — leios block adoption: what a leios-node operator needs to do
 - [handoff/2026-07-02-mempool-drain-coordination-handoff.md](handoff/2026-07-02-mempool-drain-coordination-handoff.md) — Handoff — coordinating `fix/leios-mempool-drain` with the landed B3.4b EB-fold
@@ -96,6 +98,10 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/bean-index-100k-scaling.md](plan/bean-index-100k-scaling.md) — bean-index — scaling to 100k req/s
 - [plan/bean-index-datalog-interface-prd.md](plan/bean-index-datalog-interface-prd.md) — bean-index Datalog interface - guarded rule queries for power users
 - [plan/bean-index-from-genesis.md](plan/bean-index-from-genesis.md) — bean-index — full-era indexing
+- [plan/bean-index-leios-index-view-adr.md](plan/bean-index-leios-index-view-adr.md) — WP8: Leios index-view dimensions
+- [plan/bean-index-leios-ready-wp0.md](plan/bean-index-leios-ready-wp0.md) — bean-index Leios readiness — WP0 archaeology and spec pin
+- [plan/bean-index-leios-ready-wp4.md](plan/bean-index-leios-ready-wp4.md) — WP4 Leios Wire/Follower Import Note
+- [plan/bean-index-leios-ready.md](plan/bean-index-leios-ready.md) — Leios-ready bean-index — staged implementation plan
 - [plan/bean-index-leios.md](plan/bean-index-leios.md) — bean-index — Leios/Dijkstra support
 - [plan/bean-index-r-interface-prd.md](plan/bean-index-r-interface-prd.md) — bean-index R interface - tidy analytics client for indexer and sentry data
 - [plan/bean-index-roadmap.md](plan/bean-index-roadmap.md) — bean-index — remaining-work roadmap
@@ -125,6 +131,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/from-genesis-accounting-and-checkpoint.md](plan/from-genesis-accounting-and-checkpoint.md) — From-genesis ledger accounting for bean-index + a settled checkpoint — scoping
 - [plan/from-genesis-phase2-soak.md](plan/from-genesis-phase2-soak.md) — From-genesis phase-2 validation soak — increment plan
 - [plan/from-genesis-sync-future-work.md](plan/from-genesis-sync-future-work.md) — From-genesis sync — deferred optimizations & future work
+- [plan/graalvm-native-image-prd.md](plan/graalvm-native-image-prd.md) — PRD: Evaluate GraalVM Native Image vs HotSpot for 256 MiB Firecracker Java Workloads
 - [plan/hardening-implementation-plan.md](plan/hardening-implementation-plan.md) — Hardening implementation plan — for the engineers building it
 - [plan/history-truncation.md](plan/history-truncation.md) — Configurable history truncation — implementation record
 - [plan/honest-enforcing-node.md](plan/honest-enforcing-node.md) — Honest enforcing node — the umbrella plan
@@ -156,7 +163,11 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/peer-governor-rollout.md](plan/peer-governor-rollout.md) — Peer-selection-governor rollout (shadow → flag → flip)
 - [plan/peer-stickiness-by-delivery.md](plan/peer-stickiness-by-delivery.md) — Peer stickiness by delivery speed — keep the fastest-serving peers across churn (#76)
 - [plan/phase-2-enforcement.md](plan/phase-2-enforcement.md) — M5 phase-2 Plutus enforcement — staged plan
+- [plan/relay-backhaul-and-sentry-health-followups.md](plan/relay-backhaul-and-sentry-health-followups.md) — Relay backhaul stability and sentry health follow-ups
 - [plan/relay-follow-dedup.md](plan/relay-follow-dedup.md) — Relay/sentry/node follow-path dedup — tech-debt backlog (#58)
+- [plan/relay-metrics-tracking-todos.md](plan/relay-metrics-tracking-todos.md) — Relay metrics tracking — discrete work packages
+- [plan/relay-metrics-tracking.md](plan/relay-metrics-tracking.md) — Relay metrics tracking — plan
+- [plan/relay-outbound-peering.md](plan/relay-outbound-peering.md) — Relay outbound peering (#89) — design + build plan
 - [plan/relay-sentry-leios-extension.md](plan/relay-sentry-leios-extension.md) — Relay + sentry cleanup and leios extension
 - [plan/rocksdb-operational-performance.md](plan/rocksdb-operational-performance.md) — RocksDB operational performance work plan
 - [plan/sentry-observatory-ui-polish.md](plan/sentry-observatory-ui-polish.md) — bean-sentry observatory UI polish
@@ -254,9 +265,13 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-06-30-rocksdb-promotion-fix-review.md](reports/2026-06-30-rocksdb-promotion-fix-review.md) — Review — RocksDB backend promotion & correctness fixes
 - [reports/2026-06-30-source-authority-refresh.md](reports/2026-06-30-source-authority-refresh.md) — DEX source-authority refresh - 2026-06-30
 - [reports/2026-06-30-tech-debt-sweep-2610.md](reports/2026-06-30-tech-debt-sweep-2610.md) — 2026-06-30 Rule 7 tech-debt sweep
+- [reports/2026-07-01-bean-index-leios-profile.md](reports/2026-07-01-bean-index-leios-profile.md) — bean-index Leios object-store profile - 2026-07-01
+- [reports/2026-07-01-bean-index-leios-remote-query-profile.md](reports/2026-07-01-bean-index-leios-remote-query-profile.md) — bean-index Leios remote no-Leios query gate - 2026-07-01
 - [reports/2026-07-01-cnt-dex-remaining-work-packages.md](reports/2026-07-01-cnt-dex-remaining-work-packages.md) — CNT/DEX remaining work packages - 2026-07-01
 - [reports/2026-07-01-kalxas-mcp-endpoint.md](reports/2026-07-01-kalxas-mcp-endpoint.md) — Kalxas public MCP endpoint session report
 - [reports/2026-07-01-rocksdb-mainnet-bootstrap-timings.md](reports/2026-07-01-rocksdb-mainnet-bootstrap-timings.md) — RocksDB mainnet bootstrap timing evidence
+- [reports/2026-07-02-bean-index-rocksdb-projection-repair.md](reports/2026-07-02-bean-index-rocksdb-projection-repair.md) — bean-index preview RocksDB projection repair
+- [reports/2026-07-02-relay-swarm-wedge-fix-attempt.md](reports/2026-07-02-relay-swarm-wedge-fix-attempt.md) — Relay swarm wedge — fix attempt, regression, rollback, and what we learned
 - [reports/bean-index-query-profile/20260629T213932Z-query2/README.md](reports/bean-index-query-profile/20260629T213932Z-query2/README.md) — bean-index query profile 20260629T213932Z-query2
 - [reports/bean-index-query-profile/20260630Treadfix-final/README.md](reports/bean-index-query-profile/20260630Treadfix-final/README.md) — bean-index query profile 20260630Treadfix-final
 - [reports/bean-index-query-profile/20260630Trocksdb-promotion-8a9743336-query-s50-w10/README.md](reports/bean-index-query-profile/20260630Trocksdb-promotion-8a9743336-query-s50-w10/README.md) — bean-index query profile 20260630Trocksdb-promotion-8a9743336-query-s50-w10
@@ -338,6 +353,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/indexer/bean-index.md](research/indexer/bean-index.md) — bean-index — research grounding
 - [research/indexer/cardanoscan-parity.md](research/indexer/cardanoscan-parity.md) — cardanoscan.io parity — the kalxas cardanoscan-compat surface
 - [research/indexer/ogmios-conformance.md](research/indexer/ogmios-conformance.md) — Ogmios endpoint conformance review
+- [research/indexer/scan-golden-vectors.md](research/indexer/scan-golden-vectors.md) — cardanoscan golden vectors — value-level validation of the compat surface
 - [research/ledger/genesis-replay-snapshot-crosscheck.md](research/ledger/genesis-replay-snapshot-crosscheck.md) — Genesis replay vs cardano-node ledger snapshot (UTxO domain cross-check)
 - [research/ledger/poolreap-deposit-refund.md](research/ledger/poolreap-deposit-refund.md) — The POOLREAP deposit refund — another σ reward-half credit bean missed
 - [research/ledger/poolrelays-followed-certs.md](research/ledger/poolrelays-followed-certs.md) — `poolRelays` stale: not updated from followed pool re-registration certs (#38)
@@ -349,6 +365,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/leios/bls-vote.md](research/leios/bls-vote.md) — Leios BLS vote + certificate scheme — the real upstream reference
 - [research/leios/cip-0164.md](research/leios/cip-0164.md) — Ouroboros Linear Leios (CIP-0164) — spec digest
 - [research/leios/from-genesis-utxo-eb-gap.md](research/leios/from-genesis-utxo-eb-gap.md) — From-genesis UTxO gap: Leios Endorser-Block spends are never applied (#129)
+- [research/leios/leios-index-design-synthesis.md](research/leios/leios-index-design-synthesis.md) — bean-index leios-index: two designs, reconciled into a learned design
 - [research/leios/testnet-wire.md](research/leios/testnet-wire.md) — Leios testnet wire — the live prototype (vs the CIP / bean)
 - [research/mithril/native-mithril-support.md](research/mithril/native-mithril-support.md) — Native Mithril support for cardano-bean — research
 - [research/mithril/stm-verification.md](research/mithril/stm-verification.md) — Mithril STM certificate verification — spec for Tier 2
