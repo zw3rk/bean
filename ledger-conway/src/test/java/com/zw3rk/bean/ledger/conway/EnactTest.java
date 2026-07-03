@@ -18,6 +18,7 @@ package com.zw3rk.bean.ledger.conway;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborReader;
@@ -287,5 +288,97 @@ final class EnactTest {
     assertEquals(6, uintAt(result.pparamsArray(), 6));
     assertEquals(
         9, new CborReader(MemorySegment.ofArray(result.decentralisationParam().get())).readUInt());
+  }
+
+  // --- pre-Conway update overlay onto a pre-Conway-SHAPE array (T5.4-F) --------------------------
+  //
+  // applyPreConwayUpdateInShape overlays a pre-Conway update onto the era's OWN shape (18/25/23),
+  // not
+  // Conway's 30/31-slot layout: keys 0..11 verbatim, key 14 → the inline major/minor group (two
+  // slots), key 16/17/18..24 → the shape's slot, d → the d-sink, keys 13/15 dropped.
+
+  /** A synthetic pre-Conway-shape array where slot i = uint i, except the pv group = [major, 0]. */
+  private static byte[] preConwayShape(int slots, int pvMajorSlot, long pvMajor) {
+    CborWriter w = new CborWriter().writeArrayHeader(slots);
+    for (int i = 0; i < slots; i++) {
+      if (i == pvMajorSlot) {
+        w.writeUInt(pvMajor); // protocolVersion group: major
+      } else if (i == pvMajorSlot + 1) {
+        w.writeUInt(0); // protocolVersion group: minor
+      } else {
+        w.writeUInt(i);
+      }
+    }
+    return w.toByteArray();
+  }
+
+  @Test
+  void shapeOverlayShelleyKeysLandAtShelleySlots() {
+    // Shelley 18-slot: key 0→0, key 11→11, key 14(protoVer)→14&15 group, key 16(minPoolCost)→17.
+    byte[] shelley = preConwayShape(18, 14, 2);
+    Map<Integer, byte[]> up = new LinkedHashMap<>();
+    up.put(0, cbor(900));
+    up.put(11, cbor(911));
+    up.put(14, protoVer(3, 0)); // bump into Allegra shape's version
+    up.put(16, cbor(940)); // minPoolCost → Shelley slot 17
+    Enact.PreConwayUpdateResult result = Enact.applyPreConwayUpdateInShape(shelley, up);
+    byte[] out = result.pparamsArray();
+    assertEquals(900, uintAt(out, 0));
+    assertEquals(911, uintAt(out, 11));
+    assertEquals(3, uintAt(out, 14)); // pv major → slot 14 (inline group, NOT nested)
+    assertEquals(0, uintAt(out, 15)); // pv minor → slot 15
+    assertEquals(940, uintAt(out, 17)); // minPoolCost → Shelley slot 17
+    assertEquals(16, uintAt(out, 16)); // minUTxOValue (slot 16) untouched
+    assertTrue(result.decentralisationParam().isEmpty());
+  }
+
+  @Test
+  void shapeOverlayAlonzoKeepsCoinsPerUtxoAtSlot17PerWord() {
+    // Alonzo 25-slot: key 17 (coinsPerUTxOWord) → slot 17 (per-word, no ÷8 here); key 24 → slot 24.
+    byte[] alonzo = preConwayShape(25, 14, 5);
+    Map<Integer, byte[]> up = new LinkedHashMap<>();
+    up.put(17, cbor(34482)); // coinsPerUTxOWord, per-word
+    up.put(24, cbor(999)); // maxCollateralInputs → slot 24
+    up.put(12, cbor(0)); // d → sink, not the array
+    Enact.PreConwayUpdateResult result = Enact.applyPreConwayUpdateInShape(alonzo, up);
+    byte[] out = result.pparamsArray();
+    assertEquals(34482, uintAt(out, 17)); // per-word, unchanged by the overlay
+    assertEquals(999, uintAt(out, 24));
+    assertTrue(result.decentralisationParam().isPresent()); // d routed to the sink
+  }
+
+  @Test
+  void shapeOverlayBabbageShiftsFieldsDownTwoAndPvAtSlot12() {
+    // Babbage 23-slot (no d / extraEntropy): pv group at 12&13; key 16→14, key 17→15, key 24→22.
+    byte[] babbage = preConwayShape(23, 12, 7);
+    Map<Integer, byte[]> up = new LinkedHashMap<>();
+    up.put(14, protoVer(9, 0)); // pv bump toward Conway → slots 12&13
+    up.put(16, cbor(500)); // minPoolCost → Babbage slot 14
+    up.put(17, cbor(4310)); // coinsPerUTxOByte → Babbage slot 15
+    up.put(24, cbor(3)); // maxCollateralInputs → Babbage slot 22
+    Enact.PreConwayUpdateResult result = Enact.applyPreConwayUpdateInShape(babbage, up);
+    byte[] out = result.pparamsArray();
+    assertEquals(9, uintAt(out, 12)); // pv major → slot 12
+    assertEquals(0, uintAt(out, 13)); // pv minor → slot 13
+    assertEquals(500, uintAt(out, 14));
+    assertEquals(4310, uintAt(out, 15));
+    assertEquals(3, uintAt(out, 22));
+  }
+
+  @Test
+  void shapeOverlayEmptyUpdateIsByteIdentity() {
+    byte[] alonzo = preConwayShape(25, 14, 5);
+    Enact.PreConwayUpdateResult result = Enact.applyPreConwayUpdateInShape(alonzo, Map.of());
+    assertArrayEquals(alonzo, result.pparamsArray());
+    assertTrue(result.decentralisationParam().isEmpty());
+  }
+
+  @Test
+  void shapeOverlayRejectsANonPreConwayShape() {
+    // A Conway 31-slot array is NOT a pre-Conway shape — must use applyPreConwayUpdate instead.
+    byte[] conway = pparams(10);
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> Enact.applyPreConwayUpdateInShape(conway, Map.of(0, cbor(1))));
   }
 }

@@ -187,6 +187,109 @@ public final class Enact {
     return new PreConwayUpdateResult(encodeArray(fields), Optional.ofNullable(decentralisation));
   }
 
+  // --- pre-Conway update overlay onto a pre-Conway-SHAPE array (T5.4-F)
+  // ---------------------------
+  //
+  // The three shape slot-counts (mirroring HardForkPParams): Shelley/Allegra/Mary = 18, Alonzo =
+  // 25,
+  // Babbage = 23. The Conway 30/31-slot layout is handled by applyPreConwayUpdate above.
+  private static final int SHELLEY_SHAPE_SLOTS = 18;
+  private static final int ALONZO_SHAPE_SLOTS = 25;
+  private static final int BABBAGE_SHAPE_SLOTS = 23;
+
+  /**
+   * Overlay a <em>pre-Conway</em> {@code protocol_param_update} onto a positional pparams array
+   * that is still in a <b>pre-Conway era SHAPE</b> (Shelley/Allegra/Mary = 18 slots, Alonzo = 25,
+   * Babbage = 23) — the representation the from-genesis update fold (T5.4-F) holds and walks
+   * forward with {@link HardForkPParams}. This is the shape-aware sibling of {@link
+   * #applyPreConwayUpdate}, which targets only the Conway 30/31-slot layout (its {@code 14→idx12},
+   * {@code 16..24→idx−3} map is the Conway record order, wrong for the earlier shapes). Holding the
+   * pre-Conway shape is required so an Alonzo {@code coinsPerUTxOWord} update (key 17) lands in
+   * <b>per-word</b> units at the Alonzo slot, before the single Alonzo→Babbage ÷8 ({@link
+   * HardForkPParams#alonzoToBabbage}).
+   *
+   * <p>Key routing, identical value semantics to {@link #applyPreConwayUpdate} but mapped to the
+   * era's own slot layout:
+   *
+   * <ul>
+   *   <li>keys 0–11 (minFeeA … tau) → slot = key, verbatim in every shape;
+   *   <li>key 14 ({@code protocolVersion}, {@code [major, minor]}) → the inline group's two slots
+   *       (Shelley/Alonzo 14&amp;15, Babbage 12&amp;13) — the value is split back into two {@code
+   *       uint} slots (the pre-Conway group encoding), <em>not</em> Conway's single nested slot;
+   *   <li>key 16 (minPoolCost) / 17 (coinsPerUTxO) / 18–24 (the Alonzo suite) → the shape's slot
+   *       for that field (see {@link HardForkPParams});
+   *   <li>key 12 ({@code d}) → routed to {@link PreConwayUpdateResult#decentralisationParam()} (the
+   *       decentralisation schedule), never the array;
+   *   <li>keys 13 ({@code extraEntropy}) and 15 ({@code minUTxOValue}) → dropped (not served in the
+   *       final Conway array — {@code extraEntropy} is consensus-only, {@code minUTxOValue} is
+   *       removed at Mary→Alonzo), and any key with no slot in the current shape is dropped.
+   * </ul>
+   *
+   * @throws IllegalArgumentException if {@code preConwayArray} is not an 18/25/23-slot pre-Conway
+   *     positional array (a Conway-shape array must use {@link #applyPreConwayUpdate})
+   */
+  public static PreConwayUpdateResult applyPreConwayUpdateInShape(
+      byte[] preConwayArray, Map<Integer, byte[]> presentFields) {
+    List<byte[]> fields = decodeArrayItems(preConwayArray);
+    int shape = fields.size();
+    if (shape != SHELLEY_SHAPE_SLOTS
+        && shape != ALONZO_SHAPE_SLOTS
+        && shape != BABBAGE_SHAPE_SLOTS) {
+      throw new IllegalArgumentException(
+          "applyPreConwayUpdateInShape expects an 18/25/23-slot pre-Conway array, got " + shape);
+    }
+    int pvMajorSlot = shape == BABBAGE_SHAPE_SLOTS ? 12 : 14; // Babbage folded d/extraEntropy out
+    byte[] decentralisation = null;
+    for (Map.Entry<Integer, byte[]> entry : presentFields.entrySet()) {
+      int key = entry.getKey();
+      byte[] value = entry.getValue();
+      if (key == PRECONWAY_DECENTRALISATION_KEY) {
+        decentralisation = value; // d — surfaced for the schedule, never written to the array
+        continue;
+      }
+      if (key == PRECONWAY_PROTOCOL_VERSION_KEY) {
+        // The pre-Conway shapes carry protocolVersion as an inline [major, minor] group (two
+        // adjacent uint slots), so split the update's nested [major, minor] value across them.
+        CborReader r = new CborReader(MemorySegment.ofArray(value));
+        r.readArrayHeader();
+        fields.set(pvMajorSlot, raw(r.readRawItem()));
+        fields.set(pvMajorSlot + 1, raw(r.readRawItem()));
+        continue;
+      }
+      int idx = slotForKeyInPreConwayShape(shape, key);
+      if (idx >= 0 && idx < fields.size()) {
+        fields.set(idx, value);
+      }
+      // keys 13 (extraEntropy), 15 (minUTxOValue), and any key with no slot in this shape: dropped.
+    }
+    return new PreConwayUpdateResult(encodeArray(fields), Optional.ofNullable(decentralisation));
+  }
+
+  /**
+   * The positional slot a non-{@code protocolVersion}, non-{@code d} pre-Conway update key writes
+   * to in the given pre-Conway array {@code shape} (its slot count), or {@code -1} if the field has
+   * no slot in that era. Mirrors the era layouts documented on {@link HardForkPParams}.
+   */
+  private static int slotForKeyInPreConwayShape(int shape, int key) {
+    if (key >= 0 && key <= 11) {
+      return key; // minFeeA … tau — verbatim in every shape
+    }
+    return switch (shape) {
+      case SHELLEY_SHAPE_SLOTS ->
+          switch (key) {
+            case 16 -> 17; // minPoolCost (Shelley slot 17; slot 16 is minUTxOValue)
+            default -> -1; // 17..24 do not exist in the Shelley shape
+          };
+      case ALONZO_SHAPE_SLOTS ->
+          // 16 minPoolCost → 16, 17 coinsPerUTxOWord → 17, 18..24 → key (verbatim).
+          (key >= 16 && key <= 24) ? key : -1;
+      case BABBAGE_SHAPE_SLOTS ->
+          // Babbage dropped d + extraEntropy, so 16..24 shift down two: 16→14 … 24→22.
+          (key >= 16 && key <= 24) ? key - 2 : -1;
+      default -> -1;
+    };
+  }
+
   /**
    * The protocol version currently in the served PParams array (idx 12, {@code [major, minor]}).
    */
