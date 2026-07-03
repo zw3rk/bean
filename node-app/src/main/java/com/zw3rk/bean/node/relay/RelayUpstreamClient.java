@@ -22,8 +22,11 @@ import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
+import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
+import com.zw3rk.bean.network.protocols.keepalive.KeepAliveRunner;
 import com.zw3rk.bean.node.DiffusionObserver;
 import com.zw3rk.bean.node.DiffusionPath;
+import java.time.Duration;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -46,9 +49,29 @@ public final class RelayUpstreamClient {
   private static final int CONNECT_TIMEOUT_MILLIS = 10_000;
   // Steady-state read backstop: the producer parks serving at the tip, so a silently-dead relay
   // (no FIN/RST) must still trip a reconnect. Generously above the relay's KeepAlive cadence (20
-  // s).
+  // s). The sub-second prober below is the primary detector; this is the belt-and-suspenders floor.
   private static final int READ_TIMEOUT_MILLIS = 135_000;
   private static final long DROP_POLL_MILLIS = 1_000;
+  // #92: aggressive OS TCP keepalive on the (single, opaque) relay dial — idle 1 s, probe every 1
+  // s,
+  // drop after 2 unanswered (≈3 s), so a truly TCP-dead relay (mode A: the host vanished, no
+  // FIN/RST) is reaped in seconds instead of SO_KEEPALIVE's ≈2 h. Producer-only opt-in; the OS knob
+  // canNOT see an app-level black hole where the fly proxy still ACKs (mode B) — the app-level
+  // KeepAlive prober below is that detector.
+  private static final int AGGRESSIVE_KEEPALIVE_SECONDS = 1;
+  // #92: producer→relay app-level liveness prober. The producer already ANSWERS the relay's probes
+  // (the KeepAliveServer in N2nResponders); this is the reverse initiator — it PROBES the relay so
+  // a
+  // relay that app-level black-holes the backhaul (mode B, invisible to OS keepalive) is caught in
+  // ~1–2 s. A sub-second deadline (a nearby relay answers in <100 ms, a 10x margin) + a 1 s
+  // interval
+  // mirror the relay-side #90 prober (RelayUpstreamListener). On ANY miss/exit the prober closes
+  // the
+  // mux, which trips serve()'s park loop below into a re-dial. The cookie is arbitrary (its own
+  // sub-flow).
+  private static final long BACKHAUL_KEEPALIVE_DEADLINE_MILLIS = 1_000;
+  private static final long BACKHAUL_KEEPALIVE_INTERVAL_MILLIS = 1_000;
+  private static final int KEEP_ALIVE_COOKIE = 0x1234;
 
   /**
    * Back-compat overload with no diffusion tracking (the egress serves through the bare reader, as
@@ -116,7 +139,8 @@ public final class RelayUpstreamClient {
                 relayPort,
                 CONNECT_TIMEOUT_MILLIS,
                 READ_TIMEOUT_MILLIS,
-                RelayUpstreamListener.UPSTREAM_PROTOCOLS);
+                RelayUpstreamListener.UPSTREAM_PROTOCOLS,
+                AGGRESSIVE_KEEPALIVE_SECONDS);
         HandshakeResult handshake =
             HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), networkMagic);
         if (handshake instanceof HandshakeResult.Accepted) {
@@ -129,10 +153,17 @@ public final class RelayUpstreamClient {
           // Serve our chain (forged blocks diffuse) + our mempool so the relay follows and fans
           // out.
           N2nDuplex.start(mux, served, mempool);
+          // #92: probe the relay ourselves so a silently black-holed backhaul (mode B — the fly
+          // proxy still ACKs, so OS keepalive can't see it) is caught in ~1–2 s. On any miss/exit
+          // the prober closes the mux, tripping the park loop below into a re-dial. This mirrors
+          // the
+          // relay-side #90 prober; belt-and-suspenders with READ_TIMEOUT_MILLIS.
+          startBackhaulProber(mux, running);
           System.out.printf(
               "🔗 producer: connected to relay %s:%d — serving our chain%n", relayHost, relayPort);
-          // Park until the connection drops (the relay drives the follow + KeepAlive), then
-          // reconnect.
+          // Park until the connection drops (the relay drives the follow + KeepAlive, and our
+          // prober
+          // reaps a stall), then reconnect.
           while (running.getAsBoolean() && !mux.isClosed()) {
             Thread.sleep(DROP_POLL_MILLIS);
           }
@@ -167,6 +198,37 @@ public final class RelayUpstreamClient {
         "relay-egress:" + relayHost + ":" + relayPort,
         diffusion,
         DiffusionPath.RELAY_EGRESS);
+  }
+
+  /**
+   * #92: start the producer→relay app-level KeepAlive prober on {@code mux}'s KeepAlive initiator
+   * channel, on its own virtual thread. It probes the relay every {@link
+   * #BACKHAUL_KEEPALIVE_INTERVAL_MILLIS} with a {@link #BACKHAUL_KEEPALIVE_DEADLINE_MILLIS}
+   * response deadline; when the relay stops answering (the backhaul stalled/black-holed) the probe
+   * throws and {@link KeepAliveRunner#runPeriodic} returns, so the {@code finally} closes the mux —
+   * which trips {@code serve}'s park loop into a re-dial. The prober is the KeepAlive
+   * <em>initiator</em>; the producer separately runs the KeepAlive <em>responder</em> (in {@link
+   * N2nResponders}) that answers the relay's own probes, so the two directions coexist on the one
+   * id-8 sub-flow pair (the mux keys initiator and responder channels apart). Extracted
+   * (package-private) so it is unit coverable. Mirrors {@link RelayUpstreamListener}'s #90 prober
+   * exactly.
+   */
+  static void startBackhaulProber(Mux mux, BooleanSupplier running) {
+    KeepAliveClient prober =
+        new KeepAliveClient(
+            mux.channel(MiniProtocolId.KEEP_ALIVE),
+            Duration.ofMillis(BACKHAUL_KEEPALIVE_DEADLINE_MILLIS));
+    Thread.ofVirtual()
+        .name("producer-upstream-keepalive")
+        .start(
+            () -> {
+              try {
+                KeepAliveRunner.runPeriodic(
+                    prober, KEEP_ALIVE_COOKIE, BACKHAUL_KEEPALIVE_INTERVAL_MILLIS, running);
+              } finally {
+                mux.close();
+              }
+            });
   }
 
   private static void closeQuietly(Mux mux) {

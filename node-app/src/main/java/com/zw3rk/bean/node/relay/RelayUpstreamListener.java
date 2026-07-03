@@ -25,6 +25,7 @@ import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeServer;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveRunner;
+import com.zw3rk.bean.network.protocols.keepalive.KeepAliveServer;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Client;
 import java.io.IOException;
 import java.net.ServerSocket;
@@ -245,6 +246,20 @@ final class RelayUpstreamListener implements AutoCloseable {
                   liveMux.close();
                 }
               });
+      // #92: ANSWER the producer's own KeepAlive probes (its reverse initiator), so its sub-second
+      // prober sees a healthy backhaul and does not needlessly re-dial. This is the KeepAlive
+      // responder on the id-8 responder sub-flow (distinct from the initiator prober above — the
+      // mux
+      // keys the two directions apart), and it leaks no topology (a generic liveness echo). It ends
+      // when the mux closes.
+      Thread.ofVirtual()
+          .name("relay-upstream-keepalive-serve")
+          .start(
+              new KeepAliveServer(
+                      liveMux.responderChannel(MiniProtocolId.KEEP_ALIVE),
+                      "upstream " + socket.getRemoteSocketAddress(),
+                      com.zw3rk.bean.network.protocols.ProtocolViolationLog.shared())
+                  ::run);
       // Push inbound peer txs up to the producer over this same connection (initiator/provider).
       if (txForwarder != null) {
         Thread.ofVirtual()

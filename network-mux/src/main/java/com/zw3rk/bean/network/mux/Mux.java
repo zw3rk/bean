@@ -20,12 +20,15 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.net.SocketOption;
+import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import jdk.net.ExtendedSocketOptions;
 
 /**
  * The Ouroboros multiplexer over a single {@link MuxBearer}. A single ingress virtual thread reads
@@ -254,6 +257,27 @@ public final class Mux implements AutoCloseable {
       int connectTimeoutMillis,
       int readTimeoutMillis,
       Set<Integer> allowedProtocols) {
+    return connectTcp(host, port, connectTimeoutMillis, readTimeoutMillis, allowedProtocols, 0);
+  }
+
+  /**
+   * As {@link #connectTcp(String, int, int, int, Set)} but opting the dialed socket into
+   * <b>aggressive OS TCP keepalive</b> (#92): a positive {@code aggressiveKeepAliveSeconds} tunes
+   * {@code TCP_KEEPIDLE}/{@code TCP_KEEPINTERVAL} to that many seconds and {@code TCP_KEEPCOUNT} to
+   * {@link #AGGRESSIVE_KEEPALIVE_PROBE_COUNT}, so a truly TCP-dead path (the peer's host vanished
+   * with no FIN/RST — "mode A") is reaped by the OS in ~seconds instead of the ≈2 h {@code
+   * SO_KEEPALIVE} default. {@code 0} keeps the OS default (every existing caller). Only the
+   * producer's opaque single relay dial ({@code RelayUpstreamClient}) opts in; this OS-level probe
+   * does <b>not</b> catch an app-level black-hole where the proxy still ACKs (mode B) — the
+   * app-level KeepAlive prober is the portable backstop for that.
+   */
+  public static Mux connectTcp(
+      String host,
+      int port,
+      int connectTimeoutMillis,
+      int readTimeoutMillis,
+      Set<Integer> allowedProtocols,
+      int aggressiveKeepAliveSeconds) {
     Socket socket = new Socket();
     try {
       socket.connect(new InetSocketAddress(host, port), connectTimeoutMillis);
@@ -262,6 +286,8 @@ public final class Mux implements AutoCloseable {
       // FIN, so a half-open connection does not pin the mux-ingress thread forever (MUX-3,
       // partial).
       socket.setKeepAlive(true);
+      // #92: opt-in aggressive keepalive cadence on the producer's relay dial only (no-op at 0).
+      applyAggressiveKeepalive(socket, aggressiveKeepAliveSeconds);
       // App-level dead-upstream backstop (much faster than SO_KEEPALIVE's default probe interval);
       // a
       // read that blocks past the timeout throws SocketTimeoutException → the ingress loop tears
@@ -287,6 +313,47 @@ public final class Mux implements AutoCloseable {
         // best-effort: already failing
       }
       throw new MuxException("connect to " + host + ":" + port + " failed", e);
+    }
+  }
+
+  /**
+   * Unanswered-probe count before aggressive OS keepalive drops the connection (#92). With a 1 s
+   * idle + 1 s interval this makes a truly-dead TCP path fail in ~idle + count·interval ≈ 3 s.
+   */
+  static final int AGGRESSIVE_KEEPALIVE_PROBE_COUNT = 2;
+
+  /**
+   * Tune the aggressive OS TCP keepalive knobs on {@code socket} (#92), best-effort. {@code
+   * seconds} ≤ 0 is a no-op (returns empty) — the default for every caller. Otherwise sets {@code
+   * TCP_KEEPIDLE} and {@code TCP_KEEPINTERVAL} to {@code seconds} and {@code TCP_KEEPCOUNT} to
+   * {@link #AGGRESSIVE_KEEPALIVE_PROBE_COUNT}. jdk.net's {@link ExtendedSocketOptions} are
+   * platform-conditional (unsupported on some OSes), so each knob is set independently and an
+   * unsupported/failing one is logged-and-skipped rather than failing the dial — the app-level
+   * KeepAlive prober is the portable backstop. Returns the options actually applied (a test seam).
+   * Package-private + pure-ish (only mutates the given socket) so the guard is unit-testable
+   * without a live {@link #connectTcp}.
+   */
+  static Set<SocketOption<?>> applyAggressiveKeepalive(Socket socket, int seconds) {
+    if (seconds <= 0) {
+      return Set.of();
+    }
+    Set<SocketOption<?>> applied = new HashSet<>();
+    trySetOption(socket, ExtendedSocketOptions.TCP_KEEPIDLE, seconds, applied);
+    trySetOption(socket, ExtendedSocketOptions.TCP_KEEPINTERVAL, seconds, applied);
+    trySetOption(
+        socket, ExtendedSocketOptions.TCP_KEEPCOUNT, AGGRESSIVE_KEEPALIVE_PROBE_COUNT, applied);
+    return applied;
+  }
+
+  /** Set one keepalive knob, recording success; swallow an unsupported/failing option (#92). */
+  private static void trySetOption(
+      Socket socket, SocketOption<Integer> option, int value, Set<SocketOption<?>> applied) {
+    try {
+      socket.setOption(option, value);
+      applied.add(option);
+    } catch (IOException | RuntimeException unsupported) {
+      // Platform doesn't support this extended keepalive knob (or the socket is already dead): skip
+      // it. The producer's app-level KeepAlive prober catches the stall the OS knob would have.
     }
   }
 
@@ -424,7 +491,8 @@ public final class Mux implements AutoCloseable {
       // handshake-only connection we refused locally (sdus == 1 + LOCAL: it sent only the handshake
       // frame and we closed it — wrong network magic, a capability probe, a malformed proposal —
       // before any mini-protocol ran; a legit peer reaches sdus > 1). Both are routine, high-volume
-      // churn on a publicly reachable + dialing node with no diagnostic value here. The wrong-network
+      // churn on a publicly reachable + dialing node with no diagnostic value here. The
+      // wrong-network
       // REFUSAL itself is still recorded in the ProtocolViolationLog (#53), so adversary
       // observability is unaffected — this only drops the redundant per-connection churn line.
       // Everything that DID converse (sdus > 1, or a peer-initiated drop) still logs the one-liner.
