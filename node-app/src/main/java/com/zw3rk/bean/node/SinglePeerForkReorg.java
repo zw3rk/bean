@@ -96,6 +96,14 @@ public final class SinglePeerForkReorg {
   }
 
   /**
+   * Adopt-best-BEFORE-forge (#171) — STUB (red): returns {@link Result#BUFFERED} unconditionally so
+   * the regression pins the required behaviour before it exists. Replaced by the real reorg below.
+   */
+  public synchronized Result adoptBestBeforeForge() {
+    return Result.BUFFERED;
+  }
+
+  /**
    * Drop any accumulated branch — called after a switch, and when we make progress on our chain.
    */
   public void reset() {

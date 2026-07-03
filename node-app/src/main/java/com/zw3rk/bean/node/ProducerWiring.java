@@ -59,6 +59,26 @@ final class ProducerWiring {
     return enactedMajor > Era.highestForgeableProtocolMajor();
   }
 
+  /**
+   * #171: compose the leader-only forgeable gate ({@link com.zw3rk.bean.consensus.ForgeLoop}'s
+   * {@code forgeableAtSlot}) from the single-peer adopt-best-before-forge and the event-driven veto.
+   * Pure so the composition is unit-testable in isolation:
+   *
+   * <ul>
+   *   <li>no adopt + no veto → {@code null} (no gate; the multi-peer / relay path, unchanged);
+   *   <li>adopt only (veto OFF, single-peer producer) → run the adopt, then always forge;
+   *   <li>veto only (multi-peer, veto ON) → the veto decision, unchanged;
+   *   <li>both → the adopt runs <b>first</b> (so the veto — and the forge's tip read — see the
+   *       reorged tip), then the veto decides.
+   * </ul>
+   *
+   * <p>STUB (red): ignores {@code preForgeAdopt}. Replaced by the real composition below.
+   */
+  static java.util.function.LongPredicate composeForgeableGate(
+      java.util.function.LongConsumer preForgeAdopt, java.util.function.LongPredicate vetoGate) {
+    return vetoGate;
+  }
+
   /** How often (in slots) the throttled "catching up / on a fork" forge-skip warning may repeat. */
   private static final long SYNC_WARN_EVERY_SLOTS = 30;
 
