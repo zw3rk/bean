@@ -173,6 +173,15 @@ public final class LedgerAccountingProjection {
   // single index-writer thread; restored on rollback via the aggregate journal (like txThisEpoch).
   private long lastBlockNo = -1;
 
+  // Ahead-checkpoint realign (task #73, edge case c): a restored from-genesis checkpoint whose tip
+  // is AHEAD of the persisted index tip. The main backfill / live follow then re-delivers the
+  // settled blocks (indexTip, cpTip] the checkpoint already folded — immutable, > k deep — before
+  // it
+  // reaches cpTip+1. While set, apply() SKIPS (does not throw on) a forward block at or below the
+  // restored tip, and clears the flag once the first block PAST the tip realigns the projection
+  // forward. This lets an ahead checkpoint realign without re-folding from genesis (never a reset).
+  private boolean skipReDeliveredBelowTip;
+
   // degraded: once a gap is detected (or the wiring marks a short catch-up) the projection FREEZES
   // at its last consistent tip T' — it folds no further block, applies no rollback, and is NEVER
   // checkpointed. Its accounting fields keep serving AS-OF T' (correct there, merely stale — we do
@@ -562,9 +571,20 @@ public final class LedgerAccountingProjection {
       return;
     }
     if (tip != null && block.point().compareTo(tip) <= 0) {
+      // Ahead-checkpoint realign (task #73, edge case c): the restored checkpoint tip is ahead of
+      // the index, so the backfill re-delivers the settled (immutable, > k deep) blocks the
+      // checkpoint already folded. SKIP them rather than throw — the restored state already
+      // reflects
+      // them — until the first block past the tip carries the projection forward.
+      if (skipReDeliveredBelowTip) {
+        return;
+      }
       throw new IllegalArgumentException(
           "non-monotonic block " + block.point() + " at or before tip " + tip);
     }
+    // The first block strictly past the restored (ahead) tip realigns the projection forward; the
+    // re-delivery window is closed, so resume the ordinary non-monotonic guard.
+    skipReDeliveredBelowTip = false;
     // Contiguity guard (BUG-1): a forward block must be exactly lastBlockNo+1 — with ONE tolerated
     // exception, the dropped Byron epoch-boundary block (EBB, see isByronEbbGap). A re-delivered
     // block (blockNo <= lastBlockNo) is already skipped above (#58), so this guard now sees only
@@ -1083,6 +1103,42 @@ public final class LedgerAccountingProjection {
     }
     this.tip = checkpointTip;
     this.lastBlockNo = -1;
+  }
+
+  /**
+   * Position at a restored checkpoint whose tip is <b>ahead</b> of the persisted index
+   * (task&nbsp;#73, edge case&nbsp;c) — realign, never reset to genesis. Like {@link
+   * #positionAtRestoredCheckpoint} but arms the re-delivery skip: the main backfill / live follow
+   * will re-deliver the settled blocks {@code (indexTip, checkpointTip]} the checkpoint already
+   * folded (immutable, {@code > k} deep) before it reaches {@code checkpointTip + 1}, so {@link
+   * #apply} silently skips a forward block at or below the restored tip until the first block past
+   * it carries the projection forward.
+   */
+  public void positionAtRestoredCheckpointAheadOfIndex(IndexPoint checkpointTip) {
+    positionAtRestoredCheckpoint(checkpointTip);
+    this.skipReDeliveredBelowTip = true;
+  }
+
+  /**
+   * Reinstate the projection-local monotone accumulators from a from-genesis checkpoint
+   * (task&nbsp;#73): the in-progress epoch's tx count and the lifetime per-pool blocks + rewards
+   * totals (none of which live in the {@link LedgerState} snapshot). Bootstrap-only, like {@link
+   * #positionAtRestoredCheckpoint}: it must run before any block is folded (so the restored totals
+   * are the base the settled-store delta then accumulates onto), and is rejected on a degraded
+   * projection.
+   */
+  public void restoreAccumulators(
+      long txThisEpoch, Map<String, Long> lifetimeBlocks, Map<String, Long> lifetimePoolRewards) {
+    Objects.requireNonNull(lifetimeBlocks, "lifetimeBlocks");
+    Objects.requireNonNull(lifetimePoolRewards, "lifetimePoolRewards");
+    if (degraded) {
+      throw new IllegalStateException("cannot restore accumulators on a degraded projection");
+    }
+    this.txThisEpoch = txThisEpoch;
+    this.lifetimeBlocks.clear();
+    this.lifetimeBlocks.putAll(lifetimeBlocks);
+    this.lifetimePoolRewards.clear();
+    this.lifetimePoolRewards.putAll(lifetimePoolRewards);
   }
 
   /**

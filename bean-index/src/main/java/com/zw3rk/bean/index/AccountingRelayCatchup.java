@@ -16,7 +16,6 @@
  */
 package com.zw3rk.bean.index;
 
-import com.zw3rk.bean.index.backend.AccountingCheckpointStore;
 import com.zw3rk.bean.index.backend.ProjectionSnapshot;
 import com.zw3rk.bean.index.ingest.ChainEvent;
 import com.zw3rk.bean.index.ingest.ChainSyncFollower;
@@ -265,6 +264,24 @@ public final class AccountingRelayCatchup {
       Path checkpointDir,
       RetryPolicy policy)
       throws IOException {
+    // Back-compat default (pre-#73): a snapshot-style checkpoint (incremental stake re-derived).
+    return run(accounting, indexTip, source, checkpointDir, policy, false);
+  }
+
+  /**
+   * As {@link #run(LedgerAccountingProjection, IndexPoint, ChainSyncFollower.BlockSource, Path,
+   * RetryPolicy)} but with an explicit {@code captureCompleteStake} (task&nbsp;#73): on {@link
+   * Outcome#REACHED_TIP} the checkpoint carries the FULL from-genesis state (complete incremental
+   * stake + accumulators) when {@code true}, else the σ/pots-only snapshot-style checkpoint.
+   */
+  public static Result run(
+      LedgerAccountingProjection accounting,
+      IndexPoint indexTip,
+      ChainSyncFollower.BlockSource source,
+      Path checkpointDir,
+      RetryPolicy policy,
+      boolean captureCompleteStake)
+      throws IOException {
     Objects.requireNonNull(accounting, "accounting");
     Objects.requireNonNull(indexTip, "indexTip");
     Objects.requireNonNull(source, "source");
@@ -337,8 +354,8 @@ public final class AccountingRelayCatchup {
       if (checkpointDir != null) {
         checkpoint =
             Optional.of(
-                AccountingCheckpointStore.write(
-                    checkpointDir, indexTip, accounting.ledger().snapshot()));
+                AccountingCheckpointWriter.write(
+                    checkpointDir, indexTip, accounting, captureCompleteStake));
       }
     }
     return new Result(totalApplied, outcome, checkpoint);

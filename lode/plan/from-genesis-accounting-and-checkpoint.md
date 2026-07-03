@@ -211,6 +211,42 @@ reward balances is additional **L** and belongs to plan #42.
 3. `ShelleyGenesis`/`ByronGenesis` **are node-app (unreachable) and `ShelleyGenesis` doesn't parse
    `initialFunds`**; mainnet reserves need byron-genesis (W1a).
 
+## Task #73 — from-genesis boundary-crossing restart (delivered)
+
+**Symptom.** W2c's restore (task #52) only accepted a checkpoint that either sat exactly at the index
+tip or lagged it *within the current epoch*, because the checkpoint deliberately **excluded** the
+incremental (UTxO) stake (W2b) and re-derived it from the persisted index at the end — which is only
+safe when no σ `mark` is frozen mid-gap (i.e. same epoch). On the **from-genesis** mainnet path the
+persisted index advances **across epoch boundaries** between restarts, so the lagging checkpoint's
+gap crossed a boundary, the restore was rejected, and every restart re-seeded from genesis and
+re-folded all ~13.58M settled ImmutableDB blocks (~65 min).
+
+**Fix.** A **complete (v2) checkpoint** for the from-genesis path that additionally captures the
+**full live incremental stake** (per-credential aggregate + per-output index) and the projection's
+**monotone accumulators** (in-progress tx count + lifetime per-pool blocks/rewards). Because the
+incremental stake is restored (not empty), a restart can fold the settled delta `(checkpointTip,
+indexTip]` **directly from the ImmutableDB across any number of boundaries** — every σ mark it freezes
+is correct — so it folds only the delta, never from genesis. The `AccountingCheckpointStore` reads
+both `v1` (σ/pots-only, incremental stake re-derived — the snapshot path, unchanged) and `v2`.
+
+- **Persist:** stage-1 (`AccountingBootstrapCatchup`) and stage-2 (`AccountingRelayCatchup`) write a
+  complete checkpoint when the fold holds the whole UTxO (`captureCompleteStake`), via the shared
+  `AccountingCheckpointWriter`.
+- **Restore + delta (edge a):** a lagging complete checkpoint restores the full state and plans a
+  delta catch-up from `checkpointTip`, `rebuildIncrementalStake=false`.
+- **Absent/corrupt (edge b):** `loadOrEmpty` → full from-genesis fold (degrade-not-crash, #55).
+- **Ahead of the settled tip (edge c):** a rebuilt/rolled-back index below the checkpoint **realigns**
+  — restore at `cpTip` and skip the re-delivered settled `(indexTip, cpTip]` blocks the backfill
+  replays (`positionAtRestoredCheckpointAheadOfIndex`) — never a genesis reset.
+- **Full state (edge d):** the checkpoint carries cert state / σ / pots / incremental stake / lifetime
+  accumulators, so the served surfaces do not restart from zero.
+
+Seams added: `IncrementalStake.restore` + `LedgerState.restoreIncrementalStake`;
+`LedgerAccountingProjection.restoreAccumulators` / `positionAtRestoredCheckpointAheadOfIndex`.
+Tests: `Regression_73_from_genesis_accounting_checkpoint_delta` (restore+delta == continuous fold,
+byte-exact, delta-only; the old incomplete checkpoint drifts), plus the store `v2` round-trip and the
+wiring restore/realign/fallback cases in `AccountingCheckpointRestoreWiringTest`.
+
 ## Related
 - [staking-ledger-from-genesis.md](staking-ledger-from-genesis.md) — the *validating* from-genesis
   staking ledger (#42 reward correctness, #46 wire-up, #47 certify). This plan is the *queryable*
