@@ -162,15 +162,29 @@ public final class LedgerAccountingProjection {
   private final Map<String, Long> lifetimeBlocks = new HashMap<>();
 
   /**
+   * Monotone per-pool lifetime <em>rewards</em> total (#76): pool-id hex → total lovelace (leader +
+   * member) credited to the pool across <em>all</em> completed epochs. Accumulated exactly like
+   * {@link #lifetimeBlocks} — at each boundary it adds the just-computed reward update's per-pool
+   * breakdown ({@link RewardsCalculator.Result#poolRewards()}); a rollback that reverts the
+   * boundary subtracts the same contribution back out. Populated only in reward-evolution mode; in
+   * σ-rotation mode no reward update is computed, so this stays empty (every pool reads {@code 0}).
+   * Unlike the go-snapshot delegation graph this never needs to be retained: the pool identity is
+   * already known at reward-credit time inside {@code RewardsCalculator}.
+   */
+  private final Map<String, Long> lifetimePoolRewards = new HashMap<>();
+
+  /**
    * A per-committed-block reversal record for the projection-local aggregates above: the point (the
    * rollback key), the {@link #txThisEpoch} value <em>before</em> the block was folded (so a
-   * rollback restores it, boundary reset included), and the per-pool blocks this block added to
-   * {@link #lifetimeBlocks} at any boundary it crossed (empty for a non-boundary block).
+   * rollback restores it, boundary reset included), the per-pool blocks this block added to {@link
+   * #lifetimeBlocks} and the per-pool rewards it added to {@link #lifetimePoolRewards} at any
+   * boundary it crossed (both empty for a non-boundary block).
    */
   private record BlockAggregateDelta(
       IndexPoint point,
       long txThisEpochBefore,
       Map<String, Long> lifetimeAdded,
+      Map<String, Long> lifetimeRewardsAdded,
       EnactmentSnapshot enactmentBefore) {}
 
   /**
@@ -516,6 +530,10 @@ public final class LedgerAccountingProjection {
     // Per-pool blocks this block adds to the monotone lifetime total at any boundary it crosses;
     // lazily created (empty for a non-boundary block ⇒ Map.of(), no allocation).
     Map<String, Long> lifetimeAddedThisBlock = null;
+    // Per-pool rewards this block adds to the monotone lifetime rewards total at any boundary it
+    // crosses (#76) — the parallel of lifetimeAddedThisBlock; null (⇒ Map.of()) unless a reward
+    // update credited a pool (reward-evolution mode only).
+    Map<String, Long> lifetimeRewardsAddedThisBlock = null;
     // 1) Tick every epoch boundary crossed since the last block, BEFORE folding this block's txs
     //    (matching the node's LedgerStateTracker.advanceEpochTo). Only when the ledger is seeded
     //    (currentEpoch ≥ 0) — an unseeded ledger has no snapshots to rotate.
@@ -550,6 +568,19 @@ public final class LedgerAccountingProjection {
         for (Map.Entry<String, Long> e : blocksOfEpoch.entrySet()) {
           lifetimeBlocks.merge(e.getKey(), e.getValue(), Long::sum);
           lifetimeAddedThisBlock.merge(e.getKey(), e.getValue(), Long::sum);
+        }
+      }
+      // Monotone lifetime reward accumulation (#76): add this boundary's per-pool reward breakdown
+      // (leader + member, from the reward update), recording the same addition for rollback
+      // reversal.
+      // `update` is null in σ-rotation mode (no reward update), so this contributes nothing there.
+      if (update != null && !update.poolRewards().isEmpty()) {
+        if (lifetimeRewardsAddedThisBlock == null) {
+          lifetimeRewardsAddedThisBlock = new HashMap<>();
+        }
+        for (Map.Entry<String, Long> e : update.poolRewards().entrySet()) {
+          lifetimePoolRewards.merge(e.getKey(), e.getValue(), Long::sum);
+          lifetimeRewardsAddedThisBlock.merge(e.getKey(), e.getValue(), Long::sum);
         }
       }
       txThisEpoch = 0; // the tx counter restarts for the new epoch (#21)
@@ -589,6 +620,9 @@ public final class LedgerAccountingProjection {
             block.point(),
             txThisEpochBefore,
             lifetimeAddedThisBlock == null ? Map.of() : Map.copyOf(lifetimeAddedThisBlock),
+            lifetimeRewardsAddedThisBlock == null
+                ? Map.of()
+                : Map.copyOf(lifetimeRewardsAddedThisBlock),
             enactmentBefore));
     while (aggregateJournal.size() > maxRollbackDepth) {
       aggregateJournal.removeFirst(); // settled beyond the rollback window; drop the reversal info
@@ -769,6 +803,16 @@ public final class LedgerAccountingProjection {
           lifetimeBlocks.remove(e.getKey());
         } else {
           lifetimeBlocks.put(e.getKey(), remaining);
+        }
+      }
+      // Subtract back this block's lifetime-rewards additions (#76), the parallel of the blocks
+      // reversal above, so a reverted boundary leaves the monotone rewards total exact.
+      for (Map.Entry<String, Long> e : d.lifetimeRewardsAdded().entrySet()) {
+        long remaining = lifetimePoolRewards.getOrDefault(e.getKey(), 0L) - e.getValue();
+        if (remaining <= 0) {
+          lifetimePoolRewards.remove(e.getKey());
+        } else {
+          lifetimePoolRewards.put(e.getKey(), remaining);
         }
       }
     }
@@ -957,6 +1001,23 @@ public final class LedgerAccountingProjection {
   /** An immutable copy of the full lifetime per-pool block totals (#22). */
   public Map<String, Long> lifetimeBlocks() {
     return Map.copyOf(lifetimeBlocks);
+  }
+
+  /**
+   * The monotone lifetime <em>rewards</em> total of pool {@code poolIdHex} (#76) — the running sum
+   * of every completed epoch's leader + member rewards credited to the pool (never evicted), {@code
+   * 0} if the pool has been credited no rewards. In σ-rotation mode (no reward update is computed)
+   * this is always {@code 0}. Like every projection aggregate this reflects the boundaries this
+   * projection has folded: a snapshot-bootstrapped index counts only post-snapshot epochs, a
+   * from-genesis fold counts them all.
+   */
+  public long lifetimePoolRewardsOf(String poolIdHex) {
+    return lifetimePoolRewards.getOrDefault(poolIdHex, 0L);
+  }
+
+  /** An immutable copy of the full lifetime per-pool reward totals (#76). */
+  public Map<String, Long> lifetimePoolRewards() {
+    return Map.copyOf(lifetimePoolRewards);
   }
 
   /**

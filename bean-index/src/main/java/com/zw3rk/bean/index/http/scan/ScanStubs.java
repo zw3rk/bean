@@ -36,9 +36,9 @@ import java.util.Set;
  *       saturation; reward-account stake / rewards-available / registration status; network
  *       reserves / treasury / circulating supply; the settled-epoch aggregates (txCount, and — when
  *       a genesis wall-clock is wired — start/end time); pool lifetime/current-epoch
- *       <em>blocks</em>; DRep voting power. Still genuinely underivable: pool lifetime
- *       <em>rewards</em> (per-pool attribution needs the per-epoch go-snapshot delegation graph,
- *       which the projection does not retain).
+ *       <em>blocks</em> and lifetime <em>rewards</em> (task&nbsp;#76, accumulated monotonically
+ *       like lifetime blocks — the pool identity is in hand at reward-credit time, so no delegation
+ *       graph is retained); DRep voting power.
  *   <li><b>Fields reachable with more decode/deps we chose not to pull</b> — the block/transaction
  *       {@code timestamp} is now SERVED from the era-aware genesis wall-clock ({@code SlotTime} —
  *       uniform on the testnets, Byron-prefix on mainnet, task&nbsp;#64) when one is wired, and
@@ -126,14 +126,10 @@ public final class ScanStubs {
         "served from the accounting projection: liveStake / (circulation / nOpt), circulation ="
             + " maxLovelaceSupply − reserves (cardano-ledger maxPool', z0 = 1/nOpt); null when no"
             + " accounting / circulation / nOpt is available");
-    // pool.lifetimeBlocks + pool.currentEpochBlocks are now served from the ledger-accounting
-    // projection when it is wired (task #22 — the monotone lifetime accumulator + nesBcur); null
-    // only when no accounting is wired. Lifetime *rewards* stay genuinely stubbed.
-    REASONS.put(
-        "pool.lifetimeRewards",
-        "attributing the per-credential reward Result (leader → operator, member → each delegator)"
-            + " to a pool needs the per-epoch go-snapshot delegation graph, which the accounting"
-            + " projection does not retain; not derivable from the current bean-index substrate");
+    // pool.lifetimeBlocks + pool.currentEpochBlocks + pool.lifetimeRewards are now all served from
+    // the ledger-accounting projection when it is wired (task #22 — the monotone lifetime blocks
+    // accumulator + nesBcur; task #76 — the monotone lifetime rewards accumulator), so
+    // pool.lifetimeRewards is no longer a null stub and is intentionally absent from this registry.
     REASONS.put(
         "pool.activeStake",
         "served from the accounting projection: the frozen set stake snapshot (σ) that drives this"

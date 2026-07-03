@@ -183,6 +183,7 @@ final class ScanEpochPoolStatsTest {
     String a = api.pool(POOL_A).orElseThrow();
     assertTrue(a.contains("\"currentEpochBlocks\":1"), a); // pool A's epoch-301 block (task #22)
     assertTrue(a.contains("\"lifetimeBlocks\":2"), a); // pool A's 2 epoch-300 blocks accrued
-    assertTrue(a.contains("\"lifetimeRewards\":null"), a); // per-credential Result → per-pool stub
+    // task #76: served; 0 here — this σ-rotation fixture computes no reward update.
+    assertTrue(a.contains("\"lifetimeRewards\":0"), a);
   }
 }

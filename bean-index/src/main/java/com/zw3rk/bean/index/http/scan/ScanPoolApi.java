@@ -55,10 +55,10 @@ import java.util.OptionalLong;
  * </ul>
  *
  * <p>The pool's <b>current-epoch and lifetime block counts</b> come from the same projection
- * (task&nbsp;#22 — {@code nesBcur} and the monotone lifetime accumulator); lifetime <b>rewards</b>
- * stay null-stubbed (attributing the per-credential reward {@code Result} to a pool needs the
- * per-epoch go-snapshot delegation graph, which the accounting projection does not retain — see
- * {@link ScanStubs}).
+ * (task&nbsp;#22 — {@code nesBcur} and the monotone lifetime accumulator); its <b>lifetime
+ * rewards</b> come from the parallel monotone reward accumulator (task&nbsp;#76 — the leader +
+ * member lovelace credited to the pool each completed epoch, attributed at reward-credit time so no
+ * delegation graph is retained). All are null only when no accounting projection is wired.
  */
 public final class ScanPoolApi {
 
@@ -119,10 +119,16 @@ public final class ScanPoolApi {
     o.num("delegatorCount", delegatorCount(idHex));
     stakeAndSaturation(o, poolId, idHex, p);
     blockCounts(o, idHex);
-    // Lifetime *rewards* stay null-stubbed: attributing the per-credential reward Result to a pool
-    // needs the per-epoch go-snapshot delegation graph, which the accounting projection does not
-    // retain (see ScanStubs). Everything else above is now served from the accounting projection.
-    ScanStubs.nul(o, "lifetimeRewards");
+    // Lifetime *rewards* (task #76): the monotone leader + member lovelace credited to this pool
+    // across all completed epochs, accumulated by the accounting projection exactly like
+    // lifetimeBlocks (#22) — no delegation graph retained, the pool identity is in hand at
+    // reward-credit time. Null only when no accounting is wired; 0 in σ-rotation mode (no reward
+    // update is computed there).
+    if (accounting == null) {
+      ScanStubs.nul(o, "lifetimeRewards");
+    } else {
+      o.num("lifetimeRewards", accounting.lifetimePoolRewardsOf(idHex));
+    }
     // The stake / pledge / saturation / block counts above are as-of the accounting tip; flag it if
     // that tip is frozen (stale).
     ScanJson.accountingStaleness(o, accounting);

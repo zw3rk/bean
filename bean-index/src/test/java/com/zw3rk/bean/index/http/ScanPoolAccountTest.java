@@ -17,6 +17,7 @@
 package com.zw3rk.bean.index.http;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.index.Fixtures;
@@ -179,7 +180,9 @@ final class ScanPoolAccountTest {
     assertTrue(a.contains("\"saturationLevel\":"), a); // real (a tiny fraction of a saturated pool)
     assertTrue(a.contains("\"currentEpochBlocks\":0"), a); // #22: served (this pool made no blocks)
     assertTrue(a.contains("\"lifetimeBlocks\":0"), a); // #22: served
-    assertTrue(a.contains("\"lifetimeRewards\":null"), a); // per-pool attribution not derivable
+    // #76: served from the accounting projection; 0 here — this σ-rotation fixture computes no
+    // reward update, so no rewards are ever attributed (was a null stub before task #76).
+    assertTrue(a.contains("\"lifetimeRewards\":0"), a);
 
     // Pool B is scheduled to retire.
     String b = api.pool(poolB).orElseThrow();
@@ -198,6 +201,8 @@ final class ScanPoolAccountTest {
     assertTrue(
         a.contains("\"currentEpochBlocks\":null"), a); // no accounting → block counts stubbed
     assertTrue(a.contains("\"lifetimeBlocks\":null"), a);
+    assertTrue(
+        a.contains("\"lifetimeRewards\":null"), a); // #76: null only when no accounting wired
     assertTrue(a.contains("\"delegatorCount\":1"), a); // registry still works
   }
 
@@ -362,8 +367,8 @@ final class ScanPoolAccountTest {
   /**
    * Stub-registry parity: the now-served pool/reward-account fields stay registered (they carry a
    * JSON null only when accounting is absent), but their reasons are refreshed to describe what
-   * serves them — no stale "needs …/not tracked" text — while the one genuinely-underivable field
-   * (pool.lifetimeRewards) keeps an accurate reason.
+   * serves them — no stale "needs …/not tracked" text. {@code pool.lifetimeRewards} is now served
+   * too (task&nbsp;#76), so it is <em>removed</em> from the registry entirely.
    */
   @Test
   void stubRegistryRefreshedForServedPoolAndAccountFields() {
@@ -385,11 +390,11 @@ final class ScanPoolAccountTest {
           ScanStubs.reason(key).contains("served"),
           key + " reason not refreshed: " + ScanStubs.reason(key));
     }
-    // The genuinely-underivable field stays registered with an accurate reason.
-    assertTrue(stubs.contains("\"pool.lifetimeRewards\""), stubs);
-    assertTrue(
-        ScanStubs.reason("pool.lifetimeRewards").contains("go-snapshot delegation graph"),
-        ScanStubs.reason("pool.lifetimeRewards"));
+    // pool.lifetimeRewards is served now (task #76) — it must no longer be listed as a null stub.
+    assertFalse(stubs.contains("\"pool.lifetimeRewards\""), stubs);
+    assertFalse(
+        ScanStubs.registeredKeys().contains("pool.lifetimeRewards"),
+        "pool.lifetimeRewards should be un-registered once served");
   }
 
   private static String get(HttpClient client, String base, String path) throws Exception {

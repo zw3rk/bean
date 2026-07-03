@@ -171,7 +171,6 @@ final class CardanoscanParityTest {
             "block.timestamp", // block.vrfVKey/opcert crypto are now SERVED (task #36); timestamp
             // isn't
             "asset.metadata",
-            "pool.lifetimeRewards", // lifetimeBlocks/currentEpochBlocks are now served (task #22)
             "rewardAccount.status", // stake-key registration is not tracked → honest null
             "rewardAccount.rewardsWithdrawn",
             "network.reserves",
@@ -185,5 +184,10 @@ final class CardanoscanParityTest {
     assertFalse(
         stubs.contains("transaction.scriptDataHash"),
         "scriptDataHash is served now; drop it from the stub registry");
+    // pool.lifetimeRewards is SERVED now (task #76) — the monotone per-pool lifetime rewards
+    // accumulator — so it must no longer be listed as a null stub either.
+    assertFalse(
+        stubs.contains("pool.lifetimeRewards"),
+        "pool.lifetimeRewards is served now; drop it from the stub registry");
   }
 }
