@@ -117,7 +117,13 @@ forge_prepare <- function(csv, dcsv = NULL, ocsv = NULL, rcsv = NULL, rdcsv = NU
   # and the headline land-rate (ALL forges). The timeline is windowed to the most recent
   # FORGE_TIMELINE_N forges for on-screen readability; the means still see the whole history.
   ord_all <- f %>% arrange(slot) %>% mutate(row = row_number())
-  forge_order_all <- as.character(ord_all$block_no)
+  # block_no is the forge key/label, but it is NOT unique when a producer forges multiple competing
+  # blocks at the same height on private forks it later orphans (routine on magic-164/leios; rare on
+  # preview/preprod where blocks mostly land). make.unique() disambiguates duplicates in slot order
+  # (a NO-OP when block_no is already unique, so preview/preprod fate + labels are unchanged) so the
+  # factor levels / weight-map names below stay unique. Built from ord_all (sorted) so the same
+  # make.unique() call on the row data (long, below) yields the identical disambiguation.
+  forge_order_all <- make.unique(as.character(ord_all$block_no))
 
   # Timeline window: most recent N forges, re-numbered row 1..N (oldest-in-window at the bottom).
   # FORGE_TIMELINE_N=0 (or unset→40) shows them all. Means/donut are unaffected (full history).
@@ -269,9 +275,9 @@ forge_prepare <- function(csv, dcsv = NULL, ocsv = NULL, rcsv = NULL, rdcsv = NU
   HALF_LIFE <- RECENCY_HALF_LIFE                     # shared exponential half-life (one knob)
   ages <- rev(seq_len(nrow(ord_all)) - 1)
   wmap <- setNames(0.5^(ages / HALF_LIFE), forge_order_all)
-  long <- f %>%
+  long <- ord_all %>%
     transmute(
-      forge = factor(as.character(block_no), levels = forge_order_all),
+      forge = factor(make.unique(as.character(block_no)), levels = forge_order_all),
       slot, total_ms,
       wake = wake_ms, sigma = sigma_ms, vrf = vrf_ms, kes = kes_ms,
       enc = enc_ms, append = append_ms, residual = residual_ms) %>%

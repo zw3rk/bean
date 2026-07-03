@@ -33,10 +33,14 @@ SCP=(scp -q -o IdentityAgent=none -o ConnectTimeout=8)
 # panel — it is derived from the metrics CSV path by forge-graph, so no extra plumbing is needed here.
 "${SCP[@]}" "$HOST:bean/forge-metrics-preview.csv" "$HOST:bean/forge-diffusion-preview.csv" "$HOST:bean/forge-restarts-preview.csv" "$STG/" 2>/dev/null || true
 "${SCP[@]}" "$HOST:forge-metrics-preprod.csv"      "$HOST:forge-diffusion-preprod.csv"      "$HOST:forge-restarts-preprod.csv"      "$STG/" 2>/dev/null || true
+# leios CSVs live in ~/bean/leios/ (the 3rd producer, magic-164). There is no leios.koios.rest — its
+# on-chain fate is tracked separately via kleioscan (forge-adoption-leios.log), so the Koios fate step
+# is skipped for it below; the PDF still renders forge timing + diffusion, like preview/preprod.
+"${SCP[@]}" "$HOST:bean/leios/forge-metrics-leios.csv" "$HOST:bean/leios/forge-diffusion-leios.csv" "$HOST:bean/leios/forge-restarts-leios.csv" "$STG/" 2>/dev/null || true
 
 cd "$REPO" || exit 1
 rc=0; did=""
-for NET in preview preprod; do
+for NET in preview preprod leios; do
   sM="$STG/forge-metrics-$NET.csv"; sD="$STG/forge-diffusion-$NET.csv"
   M="$CSVD/forge-metrics-$NET.csv"; D="$CSVD/forge-diffusion-$NET.csv"
   O="$CSVD/forge-outcomes-$NET.csv"
@@ -56,9 +60,13 @@ for NET in preview preprod; do
   # forges are queried. Needs jq+curl, so run inside the nix dev shell. forge-metrics.R colours each
   # forge by forge-outcomes-<net>.csv (the metrics sibling). (Our own idx.kalxas.com is not publicly
   # reachable, so Koios is the fate source until an internal endpoint exists.)
-  nix develop --accept-flake-config -c \
-    bash scripts/forge-outcomes.sh "$M" "$O" "https://$NET.koios.rest/api/v1" >/dev/null 2>&1 \
-    || echo "  ($NET fate step skipped — Koios/jq unavailable)" >&2
+  # leios has no Koios instance (leios.koios.rest doesn't resolve); its on-chain fate is tracked via
+  # kleioscan in forge-adoption-leios.log, so skip the Koios fate step for it (PDF renders timing+diffusion).
+  if [ "$NET" != leios ]; then
+    nix develop --accept-flake-config -c \
+      bash scripts/forge-outcomes.sh "$M" "$O" "https://$NET.koios.rest/api/v1" >/dev/null 2>&1 \
+      || echo "  ($NET fate step skipped — Koios/jq unavailable)" >&2
+  fi
   # Generation is LOCAL and the PDFs STAY local — never pushed back to the producer (darwin-2 owns only
   # the raw CSV data; render + artifacts live here on the dev box with R). OUTCOMES=0 so `make` does
   # not re-run its own (preview-only) fate step — we classified above, network-scoped.
