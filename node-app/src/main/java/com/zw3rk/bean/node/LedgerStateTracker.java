@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Governance;
@@ -28,6 +29,7 @@ import com.zw3rk.bean.ledger.conway.StakeDelegationCerts;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
+import java.lang.foreign.MemorySegment;
 import java.util.Collection;
 import java.util.HexFormat;
 import java.util.List;
@@ -215,28 +217,75 @@ public final class LedgerStateTracker implements BlockSink, PoolDistributionSour
   }
 
   /**
-   * Fold one valid transaction body into the running state: its input/output flow into the
-   * incremental stake, and its stake-side certificates into the delegation/registration/pool maps.
-   * Package-visible for unit testing without a full block.
+   * Fold one transaction into the running state: its input/output flow into the incremental stake,
+   * and its stake-side certificates into the delegation/registration/pool maps. Package-visible for
+   * unit testing without a full block.
    *
-   * <p><b>Atomic + defensive:</b> both the body and the certificates are decoded <em>before</em>
-   * any mutation, so a decode failure leaves the state untouched; the failure is caught and skipped
-   * — it must never propagate out and stall the follow loop (cf. {@link GovernanceTracker}). This
-   * state feeds future leader-election validation, not block validity, so a best-effort skip is
-   * safe and far preferable to wedging the follower on one surprising transaction.
+   * <p><b>#173 — accept both EB wire shapes (the CertState twin of the UTxO sink's #172-B fix).</b>
+   * An RB tx (and our own EB forge / the #167 vectors) hands a bare {@code transaction_body}
+   * <b>map</b>; the Leios EB layer instead diffuses <b>standalone Conway transactions</b> ({@code
+   * serialize' tx = [body, witness_set, valid, auxiliary_data]}, a CBOR <b>array</b> — the form
+   * {@link ConwayTx#decodeTransaction} and {@code UtxoBlockDiff.applyEndorserTx} document). The
+   * prior fold assumed the map form and called {@code decodeBody} unconditionally, so a standalone
+   * transaction threw {@code "expected major type 5 but found major type 4"} — which the best-effort
+   * catch then <em>silently swallowed</em>, dropping every EB-carried delegation / pool-reg from σ /
+   * CertState (invisible to leadership). We now sniff the top-level CBOR major type: an <b>array</b>
+   * is a standalone tx (recover its body bytes + {@code is_valid}); a <b>map</b> is a bare body
+   * (always valid). {@code applyTransaction} keys on the body, so the fold is identical once the
+   * body is recovered.
+   *
+   * <p>The {@code is_valid = false} branch mirrors {@link #applyInvalidCollateral}/{@code applyTx}
+   * (#159): a phase-2-invalid transaction folds only its collateral into the incremental stake — no
+   * regular outputs, and its certificates are NOT applied — so σ's UTxO half stays in lockstep with
+   * the UTxO sink.
+   *
+   * <p><b>Atomic + defensive:</b> the body (and, in the valid branch, the certificates) are decoded
+   * <em>before</em> any mutation, so a decode failure leaves the state untouched; the failure is
+   * caught and skipped — it must never propagate out and stall the follow loop (cf. {@link
+   * GovernanceTracker}; a synthetic magic-164 EB payload that hash-verifies but is not a Conway tx
+   * is simply skipped). This state feeds future leader-election validation, not block validity, so a
+   * best-effort skip is safe and far preferable to wedging the follower on one surprising payload.
    */
   synchronized void applyTxBody(byte[] bodyBytes) {
     try {
-      Transaction tx = ConwayTx.decodeBody(bodyBytes);
-      StakeDelegationCerts.TxStakeCerts certs = StakeDelegationCerts.fromTxBody(bodyBytes);
-      ledgerState.applyTransaction(tx);
-      ledgerState.accrueFees(tx.fee()); // fees fund the next epoch's reward pot
-      if (!certs.isEmpty()) {
-        ledgerState.applyStakeCerts(certs);
+      byte[] rawBody;
+      boolean valid;
+      if (isCborArray(bodyBytes)) {
+        // Standalone transaction wire form [body, witness_set, valid, aux] — recover the body bytes
+        // and its is_valid flag (Dijkstra drops the flag ⇒ decodeTransaction defaults valid=true).
+        ConwayTx.DecodedTransaction decoded = ConwayTx.decodeTransaction(bodyBytes);
+        rawBody = decoded.rawBody();
+        valid = decoded.valid();
+      } else {
+        // Bare transaction body map (an RB tx / our own EB forge / #167 vectors) — always valid.
+        rawBody = bodyBytes;
+        valid = true;
+      }
+      if (valid) {
+        Transaction tx = ConwayTx.decodeBody(rawBody);
+        StakeDelegationCerts.TxStakeCerts certs = StakeDelegationCerts.fromTxBody(rawBody);
+        ledgerState.applyTransaction(tx);
+        ledgerState.accrueFees(tx.fee()); // fees fund the next epoch's reward pot
+        if (!certs.isEmpty()) {
+          ledgerState.applyStakeCerts(certs);
+        }
+      } else {
+        // Phase-2-invalid: only its collateral moves (no certs, no regular outputs) — mirror the RB
+        // is_valid=false path so the incremental stake tracks the UTxO sink (#159).
+        ledgerState.applyInvalidTransactionCollateral(ConwayTx.decodeBody(rawBody));
       }
     } catch (RuntimeException e) {
       System.err.println("ledger-state: skipping tx whose body failed to decode: " + e);
     }
+  }
+
+  /**
+   * True iff {@code cbor} begins with a CBOR array header (major type 4) — the standalone-tx wire
+   * form. A bare {@code transaction_body} is a map (major type 5). Mirrors {@code
+   * UtxoBlockDiff.isCborArray} (#172-B).
+   */
+  private static boolean isCborArray(byte[] cbor) {
+    return cbor.length > 0 && new CborReader(MemorySegment.ofArray(cbor)).peekMajorType() == 4;
   }
 
   /**
