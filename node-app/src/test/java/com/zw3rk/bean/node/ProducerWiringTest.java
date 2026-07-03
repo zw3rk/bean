@@ -98,8 +98,7 @@ final class ProducerWiringTest {
     // null so BlockProducer self-maintains η from the seeded neutral nonce. Reading the (empty)
     // HeaderMonitor instead yielded forEpoch(0)==null every slot → the producer never forged (the
     // genesis bootstrap deadlock). null monitor here exercises the self-maintain branch; the
-    // non-null-monitor case (fromGenesis short-circuits before any monitor deref) is covered live
-    // by
+    // non-null-monitor case (fromGenesis short-circuits before any monitor deref) is covered live by
     // GenesisLeadershipForgeIT.
     assertNull(
         ProducerWiring.resolveFollowEpochNonce(null, null, true),
@@ -124,50 +123,5 @@ final class ProducerWiringTest {
     assertTrue(ProducerWiring.dueForSyncWarn(4180L, 4180L + 30), "30 slots later ⇒ due again");
     // Sanity: the sentinel-with-zero-wallclock case the old code also mishandled.
     assertEquals(true, ProducerWiring.dueForSyncWarn(Long.MIN_VALUE, 0L), "sentinel always due");
-  }
-
-  // ---- #171: the composed forgeable gate (adopt-best-before-forge ∘ event-driven veto) ----------
-
-  @Test
-  void composeForgeableGate_noAdoptNoVeto_isNull() {
-    // Multi-peer / relay with the veto off: no gate at all (the pre-#171 behaviour), so the forge
-    // is
-    // completely unchanged there.
-    assertNull(ProducerWiring.composeForgeableGate(null, null));
-  }
-
-  @Test
-  void composeForgeableGate_vetoOnly_isTheVetoVerbatim() {
-    // Multi-peer with the veto on: the single-peer adopt is absent, so the gate is exactly the veto
-    // predicate — unchanged.
-    java.util.function.LongPredicate veto = slot -> slot == 42;
-    assertSame(veto, ProducerWiring.composeForgeableGate(null, veto));
-  }
-
-  @Test
-  void composeForgeableGate_adoptOnly_runsTheAdoptThenAlwaysForges() {
-    // Single-peer producer, veto OFF (the deployed config): the adopt runs on every leader slot and
-    // the forge always proceeds (the adopt never vetoes — it only reorgs the parent).
-    java.util.concurrent.atomic.AtomicLong adopted = new java.util.concurrent.atomic.AtomicLong(-1);
-    java.util.function.LongPredicate gate = ProducerWiring.composeForgeableGate(adopted::set, null);
-    assertTrue(gate.test(7), "veto off ⇒ always forge");
-    assertEquals(7L, adopted.get(), "the adopt ran for the leader slot");
-  }
-
-  @Test
-  void composeForgeableGate_both_runsAdoptBeforeVetoAndReturnsTheVetoVerdict() {
-    // Single-peer producer with the veto on: the adopt runs FIRST (so the veto — and the forge's
-    // tip
-    // read — see the reorged tip), then the veto decides. Order + verdict are both pinned.
-    java.util.List<String> order = new java.util.ArrayList<>();
-    java.util.function.LongConsumer adopt = slot -> order.add("adopt:" + slot);
-    java.util.function.LongPredicate veto =
-        slot -> {
-          order.add("veto:" + slot);
-          return false; // veto skips this slot
-        };
-    java.util.function.LongPredicate gate = ProducerWiring.composeForgeableGate(adopt, veto);
-    assertFalse(gate.test(9), "the veto's verdict is returned");
-    assertEquals(java.util.List.of("adopt:9", "veto:9"), order, "adopt runs before the veto");
   }
 }
