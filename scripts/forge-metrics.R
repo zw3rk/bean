@@ -166,8 +166,36 @@ land_rate <- ""
 if (!is.null(outcomes)) {
   fate_all <- to_outcome(forge_order_all)
   nl <- sum(fate_all == "landed")
-  land_rate <- sprintf("on-chain: %d/%d landed (%.0f%%)", nl, length(forge_order_all),
-                       100 * nl / length(forge_order_all))
+  nfo <- length(forge_order_all)
+  # Recency-weighted landed rate + sparkline. The all-time %d/%d blends the early broken period into
+  # the figure, so also surface where we are NOW: a trailing-window rate, an exponentially-weighted
+  # (half-life) rate, and a unicode sparkline of the rolling landed-% trend. fate_all is oldest→newest
+  # (ord_all is arrange(slot)), so tail()/the largest weights are the most recent forges.
+  landed_ind <- as.integer(fate_all == "landed")
+  RECENT_N <- min(20L, nfo)          # trailing-window size for the "recent" rate
+  LANDED_HALF_LIFE <- 15             # EWMA half-life in forges (landed/orphan is noisier than timing)
+  recent_rate <- 100 * mean(tail(landed_ind, RECENT_N))
+  wj <- 0.5 ^ ((nfo - seq_len(nfo)) / LANDED_HALF_LIFE)   # newest forge weight 1, older decays
+  ewma_rate <- 100 * sum(wj * landed_ind) / sum(wj)
+  spark_lvls <- c("▁", "▂", "▃", "▄", "▅", "▆", "▇", "█")
+  sparkline <- function(v) {         # v: numeric in [0,1] → ▁▂▃▄▅▆▇█
+    if (!length(v)) return("")
+    paste(spark_lvls[pmin(8L, pmax(1L, ceiling(v * 8)))], collapse = "")
+  }
+  roll_w <- max(5L, RECENT_N)        # rolling landed-% over a sliding window, sampled to ≤28 cells
+  spark <- if (nfo >= roll_w) {
+    ends <- unique(round(seq(roll_w, nfo, length.out = min(28L, nfo - roll_w + 1L))))
+    sparkline(vapply(ends, function(e) mean(landed_ind[(e - roll_w + 1L):e]), numeric(1)))
+  } else {
+    sparkline(cumsum(landed_ind) / seq_len(nfo))
+  }
+  land_rate <- sprintf(
+    "on-chain: %d/%d landed  ·  all-time %.0f%%  ·  recent-%d %.0f%%  ·  ewma %.0f%%  %s",
+    nl, nfo, 100 * nl / nfo, RECENT_N, recent_rate, ewma_rate, spark)
+  cat(sprintf(
+    paste0("\nforge landed-rate: all-time %.0f%% (%d/%d)  ·  recent-%d %.0f%%  ·  ",
+           "ewma(hl=%d) %.0f%%\n  trend %s\n"),
+    100 * nl / nfo, nl, nfo, RECENT_N, recent_rate, LANDED_HALF_LIFE, ewma_rate, spark))
 }
 # Panel-A left-lane chips: the fate of the windowed forges only.
 outc <- data.frame(row = ord$row, outcome = to_outcome(forge_order))
