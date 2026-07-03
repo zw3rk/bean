@@ -35,6 +35,7 @@ import com.zw3rk.bean.ledger.conway.RewardsCalculator;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.StakeDelegationCerts;
 import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.TxStakeCerts;
+import com.zw3rk.bean.ledger.conway.UpdateProposals;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -138,6 +139,21 @@ public final class LedgerAccountingProjection {
   // directly. Writer-confined (read on the single fold thread inside enactAtBoundary).
   private BiConsumer<IndexPoint, List<GovAction>> enactedActionSink;
 
+  // Task T5.4-F: the from-genesis pre-Conway update fold. When installed, each boundary the
+  // projection crosses runs the PPUP/UPEC tally over the pre-Conway `update` proposals the folded
+  // blocks carried and walks a Shelley-seeded pparams array forward across each era hard fork
+  // (Enact.applyPreConwayUpdateInShape + HardForkPParams), producing the deployed pparams the same
+  // way the node's cross-era translatePParams + UPEC rule does. MONITOR-ONLY by default: it
+  // computes
+  // + logs the evolved array (and its divergence vs #78's launch-default served array), leaving the
+  // served pparams byte-exact; under enforce it installs the evolved Conway array as the served
+  // value and hands it to #71 (which owns Conway-era ParameterChange). Nullable: only the
+  // from-genesis wiring with an alonzo + conway genesis installs it (tests drive it directly).
+  // Writer-confined; restored on rollback via the per-block PreConwayUpdateFold.Snapshot.
+  private PreConwayUpdateFold preConwayFold;
+  private boolean preConwayEnforce; // install the evolved array (else monitor-only log)
+  private byte[] preConwayBaselineArray; // #78 launch-default Conway array, for the divergence log
+
   private IndexPoint tip;
 
   // ---- contiguity + degraded (BUG-1 guard) ---------------------------------------------------
@@ -208,7 +224,8 @@ public final class LedgerAccountingProjection {
       long txThisEpochBefore,
       Map<String, Long> lifetimeAdded,
       Map<String, Long> lifetimeRewardsAdded,
-      EnactmentSnapshot enactmentBefore) {}
+      EnactmentSnapshot enactmentBefore,
+      PreConwayUpdateFold.Snapshot preConwayBefore) {}
 
   /**
    * The #71 governance-enactment state as of <em>before</em> a folded block: the enacted-action
@@ -432,6 +449,35 @@ public final class LedgerAccountingProjection {
   }
 
   /**
+   * Install the from-genesis <b>pre-Conway update fold</b> (task&nbsp;T5.4-F). At every boundary
+   * the projection crosses it runs the PPUP/UPEC tally over the {@code update} proposals the folded
+   * blocks carried (collected per tx via {@link UpdateProposals#fromTxBody}) and walks the fold's
+   * Shelley-seeded pparams array forward across each era hard fork, in the byte-exact order
+   * <b>update → hard fork → #71</b>. It computes + logs the evolved array and its divergence vs the
+   * {@code launchBaselineArray} (#78's launch-default served array); under {@code enforce} it also
+   * installs the evolved Conway array as the served {@link #protocolParams()} (once the fold
+   * reaches Conway shape) and hands it to the #71 RATIFY/ENACT path. MONITOR-ONLY by default: the
+   * served pparams stay byte-exact. Set once at wiring time; returns {@code this}.
+   *
+   * @param fold the seeded fold ({@link PreConwayUpdateFold#seed})
+   * @param launchBaselineArray the #78 launch-default Conway pparams array (for the divergence
+   *     log), or {@code null} if none is served
+   * @param enforce install the evolved array as the served value (else monitor-only)
+   */
+  public LedgerAccountingProjection withPreConwayUpdateFold(
+      PreConwayUpdateFold fold, byte[] launchBaselineArray, boolean enforce) {
+    this.preConwayFold = Objects.requireNonNull(fold, "fold");
+    this.preConwayBaselineArray = launchBaselineArray == null ? null : launchBaselineArray.clone();
+    this.preConwayEnforce = enforce;
+    return this;
+  }
+
+  /** The pre-Conway update fold, if one is installed (task&nbsp;T5.4-F). */
+  public Optional<PreConwayUpdateFold> preConwayUpdateFold() {
+    return Optional.ofNullable(preConwayFold);
+  }
+
+  /**
    * Compute the candidate RATIFY/ENACT outcome for the boundary <em>entering</em> {@code
    * enteredEpoch} without applying it (task&nbsp;#71) — pure w.r.t. the served state. Empty when no
    * enactment source is installed or no raw pparams array is retained (from-genesis / checkpoint).
@@ -567,6 +613,17 @@ public final class LedgerAccountingProjection {
             ? null
             : new EnactmentSnapshot(
                 relation, protocolParams, protocolParamsComplete, rawProtocolParams);
+    // The T5.4-F pre-Conway fold state before this block: captured only while a fold is installed,
+    // so a rollback across a boundary undoes the applied update + hard-fork translation (the same
+    // last-write-wins reversal as the #71 enactment snapshot). Null ⇒ no fold installed (no cost).
+    PreConwayUpdateFold.Snapshot preConwayBefore =
+        preConwayFold == null ? null : preConwayFold.snapshot();
+    // Observe the block's era (T5.4-E) BEFORE the boundary loop, so a boundary that enters a new
+    // era
+    // applies the matching hard-fork translation. No-op without a captured proto version.
+    if (preConwayFold != null && block.hasProtoVersion()) {
+      preConwayFold.observeBlockEra(block.protoMajor());
+    }
     // Per-pool blocks this block adds to the monotone lifetime total at any boundary it crosses;
     // lazily created (empty for a non-boundary block ⇒ Map.of(), no allocation).
     Map<String, Long> lifetimeAddedThisBlock = null;
@@ -625,6 +682,12 @@ public final class LedgerAccountingProjection {
       }
       txThisEpoch = 0; // the tx counter restarts for the new epoch (#21)
       ledger.tickEpoch(update);
+      // T5.4-F: run the pre-Conway update fold for this boundary (update → hard fork) BEFORE #71,
+      // so the pre-Conway mechanism owns the array up to the Conway hard fork and then hands the
+      // Conway-shaped array to #71's ParameterChange path. No-op without a fold installed.
+      if (preConwayFold != null) {
+        foldPreConwayBoundary(completedEpoch);
+      }
       // #71: run Conway RATIFY/ENACT for the epoch just entered (completedEpoch + 1 == the ledger's
       // now-current epoch), AFTER the tick. Monitor-only by default (logs the candidate, leaves the
       // served pparams byte-exact); under enforce it re-decodes + installs the enacted pparams. The
@@ -650,6 +713,13 @@ public final class LedgerAccountingProjection {
           if (!certs.isEmpty()) {
             ledger.applyStakeCerts(certs);
           }
+          // T5.4-F: collect the tx's pre-Conway `update` proposal (tx-body key 6), if any, into the
+          // fold's UPEC tally for this epoch. currentEpoch() == this block's epoch here (post any
+          // boundary tick above). A no-op once the fold has reached Conway shape.
+          if (preConwayFold != null) {
+            UpdateProposals.fromTxBody(body)
+                .ifPresent(u -> preConwayFold.collect(u, block.slot(), ledger.currentEpoch()));
+          }
         }
       } else {
         ledger.applyInvalidTransactionCollateral(btx.tx());
@@ -665,7 +735,8 @@ public final class LedgerAccountingProjection {
             lifetimeRewardsAddedThisBlock == null
                 ? Map.of()
                 : Map.copyOf(lifetimeRewardsAddedThisBlock),
-            enactmentBefore));
+            enactmentBefore,
+            preConwayBefore));
     while (aggregateJournal.size() > maxRollbackDepth) {
       aggregateJournal.removeFirst(); // settled beyond the rollback window; drop the reversal info
     }
@@ -780,6 +851,52 @@ public final class LedgerAccountingProjection {
   }
 
   /**
+   * Run the T5.4-F pre-Conway update fold for one epoch boundary (leaving {@code completedEpoch}):
+   * tally the genesis-quorum winner, overlay it onto the fold's era-shape array, apply any
+   * hard-fork translation the entered era requires ({@link PreConwayUpdateFold#atEpochBoundary}),
+   * log the evolved array + its divergence vs #78's launch-default served array, and — under
+   * enforce, once the array reaches Conway shape — install it as the served {@link #protocolParams}
+   * and hand it to #71 (by replacing {@link #rawProtocolParams}). Monitor-only leaves the served
+   * pparams untouched.
+   */
+  private void foldPreConwayBoundary(long completedEpoch) {
+    PreConwayUpdateFold.BoundaryResult r = preConwayFold.atEpochBoundary(completedEpoch);
+    if (!r.changed()) {
+      return; // nothing enacted or translated this boundary (the common case)
+    }
+    byte[] evolved = preConwayFold.currentArray();
+    boolean conway = preConwayFold.arrayIsConway();
+    // The divergence vs #78's launch default is only a byte comparison once the fold has reached
+    // Conway shape (both are then the 30/31-slot Conway array); pre-Conway the shapes differ.
+    String divergence =
+        !conway
+            ? "pre-Conway shape (" + evolved.length + "B)"
+            : preConwayBaselineArray == null
+                ? "no #78 baseline to compare"
+                : Arrays.equals(evolved, preConwayBaselineArray)
+                    ? "matches #78 launch default"
+                    : "DIVERGES from #78 launch default (" + evolved.length + "B)";
+    System.out.printf(
+        "🔬 pre-Conway update fold epoch %d→%d (T5.4-F %s): winner=%s hardFork=%s conwayReached=%s;"
+            + " evolved pparams %s%n",
+        completedEpoch,
+        completedEpoch + 1,
+        preConwayEnforce ? "ENFORCE" : "monitor-only",
+        r.winnerApplied(),
+        r.hardForkApplied(),
+        conway,
+        divergence);
+    if (preConwayEnforce && conway) {
+      // ENFORCE: install the fold's Conway array as the served value and hand it to #71 (which owns
+      // the Conway-era ParameterChange path from here). Re-decode the positional array like the
+      // snapshot path — a full Conway array is the complete set.
+      rawProtocolParams = evolved;
+      protocolParams = SnapshotLoader.protocolParamsFromArray(evolved);
+      protocolParamsComplete = true;
+    }
+  }
+
+  /**
    * Task&nbsp;#80 (COV-R4): hand the boundary's enacted committee-affecting actions to the
    * {@linkplain #withEnactedActionSink installed sink}. Under {@link RatifyEnactment#enforce()} the
    * resolved {@link GovAction.UpdateCommittee} / {@link GovAction.NoConfidence} actions flow; under
@@ -879,6 +996,7 @@ public final class LedgerAccountingProjection {
     ledger.rollbackTo(new LedgerPoint(target.slot(), target.hash()));
     long restoredTxThisEpoch = txThisEpoch;
     EnactmentSnapshot restoredEnactment = null;
+    PreConwayUpdateFold.Snapshot restoredPreConway = null;
     boolean anyUndone = false;
     // Pop newest-first every block strictly after the target; the oldest one undone carries the
     // txThisEpoch value + the #71 enactment snapshot to restore to (the state as of the target
@@ -889,6 +1007,7 @@ public final class LedgerAccountingProjection {
       BlockAggregateDelta d = aggregateJournal.removeLast();
       restoredTxThisEpoch = d.txThisEpochBefore();
       restoredEnactment = d.enactmentBefore();
+      restoredPreConway = d.preConwayBefore();
       anyUndone = true;
       for (Map.Entry<String, Long> e : d.lifetimeAdded().entrySet()) {
         long remaining = lifetimeBlocks.getOrDefault(e.getKey(), 0L) - e.getValue();
@@ -920,6 +1039,12 @@ public final class LedgerAccountingProjection {
         protocolParams = restoredEnactment.protocolParams();
         protocolParamsComplete = restoredEnactment.protocolParamsComplete();
         rawProtocolParams = restoredEnactment.rawProtocolParams();
+      }
+      // Restore the T5.4-F pre-Conway fold state to before the oldest undone block, so a reorg
+      // across a boundary undoes the applied update + hard-fork translation. Non-null only when a
+      // fold was installed at fold time (the snapshot is captured per block then).
+      if (restoredPreConway != null) {
+        preConwayFold.restore(restoredPreConway);
       }
       // Re-establish contiguity afresh from the block after the reorg: the new frontier's block
       // number need not be target.blockNo+1 (a reorg re-numbers), so leave the next forward block

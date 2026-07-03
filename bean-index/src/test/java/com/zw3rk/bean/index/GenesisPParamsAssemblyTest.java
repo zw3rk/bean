@@ -16,23 +16,29 @@
  */
 package com.zw3rk.bean.index;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.index.GenesisAccounting.AlonzoParams;
 import com.zw3rk.bean.index.GenesisAccounting.ConwayParams;
 import com.zw3rk.bean.index.http.scan.ScanNetworkApi;
+import com.zw3rk.bean.ledger.conway.HardForkPParams;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.lang.foreign.MemorySegment;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.List;
 import java.util.Optional;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Assumptions;
@@ -216,6 +222,86 @@ final class GenesisPParamsAssemblyTest {
         snapshot.govActionDeposit(),
         assembled.govActionDeposit(),
         "govActionDeposit (a mismatch here = a post-launch governance change, task #81)");
+  }
+
+  // ---- T5.4-G: the pre-Conway update fold's D-walk reaches the same launch defaults
+  // --------------
+
+  /**
+   * The from-genesis update fold's <b>hard-fork translation path</b> (D) — the Shelley-shape seed
+   * walked Shelley→…→Conway via {@link HardForkPParams} — reaches, for the launch defaults (no
+   * on-chain update proposals), the <em>byte-exact same</em> 30 Conway launch slots as #78's direct
+   * {@link GenesisAccounting#assembleConwayPParamsArray}. Synthetic ground truth: two independent
+   * from-genesis paths must agree slot-for-slot on indices 0–29 (assembleConwayPParamsArray adds
+   * the 31st minFeeRefScript slot, which the pre-Conway hard fork does not — that is the #71
+   * handoff).
+   */
+  @Test
+  void theFoldsHardForkWalkReachesTheSameLaunchDefaultsAsTheDirectAssembly() {
+    byte[] walked = genesisWalkToConway();
+    byte[] direct = GenesisAccounting.assembleConwayPParamsArray(SHELLEY, ALONZO, CONWAY);
+    List<byte[]> walkedSlots = slots(walked);
+    List<byte[]> directSlots = slots(direct);
+    assertEquals(30, walkedSlots.size(), "the D-walk produces the 30-slot Conway launch array");
+    assertEquals(
+        31, directSlots.size(), "assembleConwayPParamsArray adds minFeeRefScript (idx 30)");
+    for (int i = 0; i < 30; i++) {
+      assertArrayEquals(
+          directSlots.get(i),
+          walkedSlots.get(i),
+          "Conway launch slot " + i + " byte-exact across both from-genesis paths");
+    }
+  }
+
+  /**
+   * <b>Snapshot-gated idx-by-idx cross-check</b> (opt-in). The fold's D-walk launch-default array
+   * matches the <em>real</em> Mithril snapshot pparams array byte-for-byte on the cross-network
+   * stable launch scalars (minFee coefficients, deposits, maxTxSize, coinsPerUTxOByte) — the
+   * indices no governance change moves. A divergence on one of these would be a real fold bug (the
+   * others, which on-chain updates do move, are the province of the full update-fold soak, not this
+   * launch-default cross-check). Cost-models (idx 15) are excluded (empty in the from-genesis
+   * array).
+   */
+  @Test
+  void theFoldsWalkedLaunchSlotsMatchTheRealSnapshotOnStableIndices() throws IOException {
+    Optional<Path> snap = findSnapshotState();
+    Assumptions.assumeTrue(
+        snap.isPresent(),
+        "no Mithril snapshot under db/ (run `make snapshot`; or -Dsnapshot.db=<dir>)");
+    List<byte[]> walkedSlots = slots(genesisWalkToConway());
+    List<byte[]> snapshotSlots =
+        slots(SnapshotLoader.rawProtocolParams(Files.readAllBytes(snap.get().resolve("state"))));
+    // 0 minFeeA, 1 minFeeB, 3 maxTxSize, 5 keyDeposit, 6 poolDeposit, 14 coinsPerUTxOByte.
+    for (int i : new int[] {0, 1, 3, 5, 6, 14}) {
+      assertArrayEquals(
+          snapshotSlots.get(i),
+          walkedSlots.get(i),
+          "stable launch slot " + i + " byte-exact vs the real snapshot pparams");
+    }
+  }
+
+  /** Walk the Shelley-shape genesis seed to the 30-slot Conway launch array via HardForkPParams. */
+  private static byte[] genesisWalkToConway() {
+    byte[] shelley = GenesisAccounting.assembleShelleyPParamsArray(SHELLEY);
+    byte[] allegra = HardForkPParams.shelleyToAllegra(shelley);
+    byte[] mary = HardForkPParams.allegraToMary(allegra);
+    byte[] alonzo =
+        HardForkPParams.maryToAlonzo(mary, GenesisAccounting.alonzoGenesisParams(ALONZO));
+    byte[] babbage = HardForkPParams.alonzoToBabbage(alonzo);
+    return HardForkPParams.babbageToConway(babbage, GenesisAccounting.conwayGenesisParams(CONWAY));
+  }
+
+  /** Split a positional-array CBOR into its top-level slots' verbatim bytes. */
+  private static List<byte[]> slots(byte[] array) {
+    CborReader r = new CborReader(MemorySegment.ofArray(array));
+    long n = r.readArrayHeader();
+    List<byte[]> out = new ArrayList<>((int) n);
+    for (long i = 0; i < n; i++) {
+      long start = r.position();
+      r.skipValue();
+      out.add(r.copyBytes(start, r.position()));
+    }
+    return out;
   }
 
   /**

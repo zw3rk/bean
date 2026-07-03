@@ -1154,6 +1154,13 @@ public final class BeanIndexMain {
     // retained (not discarded) so the governance parameter-change enactment (#71) can apply a
     // ParameterChange to it via Enact.applyParameterChange. Only the snapshot path installs it.
     byte[] accountingRawProtocolParams = null;
+    // Task T5.4-F: the from-genesis pre-Conway update fold (only built on the from-genesis path
+    // when
+    // an alonzo + conway genesis are provided — the same inputs #78 needs) and the #78
+    // launch-default
+    // Conway array it logs its divergence against. Installed on the projection below.
+    PreConwayUpdateFold accountingPreConwayFold = null;
+    byte[] accountingPreConwayBaseline = null;
     // Task #52: the checkpoint tip a LAGGING restore resumes the catch-up from (null unless we
     // restored a checkpoint that sits strictly behind the index tip). When non-null the projection
     // is positioned at this tip and the bootstrap catch-up folds (checkpointTip, indexTip], then
@@ -1242,6 +1249,31 @@ public final class BeanIndexMain {
                 "[bean-index] assembled COMPLETE Conway protocol parameters from genesis"
                     + " launch defaults (later-era fields served; a governance-changed field may"
                     + " lag until the update fold — task #81)");
+            // Task T5.4-F: seed the pre-Conway update fold from the SAME genesis. It walks a
+            // Shelley-shape per-word array forward across each hard fork, applying the folded
+            // pre-Conway `update` proposals — so a from-genesis replay reconstructs the deployed
+            // pparams rather than serving only the launch defaults. Monitor-only unless
+            // -Dcardano.bean.preconway.enact=true (parallel to #71's -Dcardano.bean.ratify.enact);
+            // the launch-default array above is its divergence baseline.
+            try {
+              String shelleyJson = Files.readString(Path.of(shelleyGenesis));
+              accountingPreConwayFold =
+                  PreConwayUpdateFold.seed(
+                      GenesisAccounting.assembleShelleyPParamsArray(shelleyJson),
+                      GenesisAccounting.parsePreConwayConfig(shelleyJson),
+                      GenesisAccounting.alonzoGenesisParams(
+                          Files.readString(Path.of(alonzoGenesis))),
+                      GenesisAccounting.conwayGenesisParams(
+                          Files.readString(Path.of(conwayGenesis))),
+                      EpochSlots.forNetwork(network));
+              accountingPreConwayBaseline = pparamsArray;
+            } catch (IOException | RuntimeException fe) {
+              accountingPreConwayFold = null;
+              System.err.println(
+                  "[bean-index] pre-Conway update fold seed skipped (served pparams stay #78"
+                      + " launch defaults): "
+                      + fe);
+            }
           } else {
             accountingProtocolParams =
                 GenesisAccounting.parseShelleyProtocolParams(
@@ -1410,6 +1442,32 @@ public final class BeanIndexMain {
     // enactment (#71 runs Enact.applyParameterChange against it). Snapshot path only.
     if (accountingRawProtocolParams != null) {
       accounting.withRawProtocolParams(accountingRawProtocolParams);
+    }
+    // Task T5.4-F: install the from-genesis pre-Conway update fold (built above from the same
+    // genesis on the from-genesis complete-params path). MONITOR-ONLY unless the parallel flag
+    // -Dcardano.bean.preconway.enact=true is set (gated on the snapshot cross-check the same way
+    // #71
+    // gates on -Dcardano.bean.ratify.enact): monitor computes + logs the evolved array and its
+    // divergence vs the #78 launch default each boundary, leaving the served pparams byte-exact;
+    // enforce installs the evolved Conway array once the fold reaches Conway shape and hands it to
+    // #71, AND feeds the reward calc the on-chain decentralisation-d ramp it enacts (task #20/#42).
+    // Monitor mode changes NO served surface — neither the pparams nor the reward-d — so the
+    // enforce flag gates the decentralisation wiring too (the reward amounts are a served surface).
+    if (accountingPreConwayFold != null) {
+      boolean preConwayEnforce = Boolean.getBoolean("cardano.bean.preconway.enact");
+      accounting.withPreConwayUpdateFold(
+          accountingPreConwayFold, accountingPreConwayBaseline, preConwayEnforce);
+      if (preConwayEnforce && accounting.decentralisationSchedule().isEmpty()) {
+        accounting.withDecentralisationSchedule(
+            accountingPreConwayFold.asDecentralisationSchedule());
+      }
+      System.out.printf(
+          "🔬 pre-Conway update fold installed on accounting projection (T5.4-F) — %s%n",
+          preConwayEnforce
+              ? "ENFORCE (-Dcardano.bean.preconway.enact): installs the evolved Conway array +"
+                  + " sources the reward decentralisation-d ramp from on-chain updates"
+              : "monitor-only: served pparams + reward-d UNCHANGED, logs the evolved array +"
+                  + " divergence per boundary");
     }
     AtomicBoolean healthy = new AtomicBoolean(true);
     bus.subscribe(
