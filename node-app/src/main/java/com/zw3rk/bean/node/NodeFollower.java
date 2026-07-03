@@ -286,13 +286,30 @@ public final class NodeFollower {
   }
 
   /**
-   * As above, plus an optional demo-wire {@link LeiosRelayStore} (#116, {@code --leios-wire demo}):
-   * when non-null, serve OUR forged EBs to the peer over the magic-164 prototype's 2-protocol demo
-   * wire — DemoLeiosNotify (mux 18) offers + DemoLeiosFetch (mux 19) bodies/txs — from the relay
-   * store the {@code LeiosProducerService} mirrors each forged EB into. <b>Mutually exclusive with
-   * {@code leiosStore}</b>: the demo wire reuses mux ids 18/19 with different semantics than the
-   * CIP servers, so at most one of the two is ever non-null (gated by {@code --leios-wire}
-   * upstream). Null ⇒ no demo Leios on this connection.
+   * #165: whether the OUTBOUND chain-sync/diffusion follow bearer opens the demo Leios EB wire
+   * (DemoLeiosNotify mux 18 / DemoLeiosFetch mux 19) for the given store — the single seam that gates
+   * {@link #follow}'s demo block.
+   *
+   * <p><b>The bug (this returns the wrong answer, corrected by the #165 fix).</b> The live magic-164
+   * relay <em>withholds/resets</em> {@code LeiosNotify} when the same N2N connection also runs
+   * continuous chain-sync (see {@link LeiosEbFollower#follow} "Why dedicated" + {@code
+   * lode/research/leios/testnet-wire.md}); the observed failure was {@code p18.r r1/s0} / {@code
+   * p19.r r1/s0} then {@code Connection reset}, which froze the follow (CPU→0, tip stuck). The demo
+   * EB wire must therefore ride its own <b>dedicated</b> connection ({@code leios-eb-fetch} / {@link
+   * LeiosEbFollower#follow}) + the inbound {@code --listen} serve, never this chain-sync bearer. The
+   * current body still opens it whenever a store is present; {@code Regression_165_*} demands it be
+   * closed on this link.
+   */
+  public static boolean followBearerOpensDemoLeios(LeiosRelayStore demoLeiosStore) {
+    return demoLeiosStore != null;
+  }
+
+  /**
+   * As above, plus an optional demo-wire {@link LeiosRelayStore} (#116, {@code --leios-wire demo}).
+   * <b>#165:</b> the demo EB wire (DemoLeiosNotify mux 18 / DemoLeiosFetch mux 19) is <b>not</b>
+   * opened on this bearer — see {@link #followBearerOpensDemoLeios}. The store may still be threaded
+   * through here (it backs the dedicated {@code leios-eb-fetch} follow + the inbound serve), but this
+   * chain-syncing connection never opens the wire. Null ⇒ no demo store at all.
    */
   public static void follow(
       String host,
@@ -404,7 +421,7 @@ public final class NodeFollower {
         // exclusive
         // with the CIP servers above (same ids 18/19, different semantics), so only one is
         // non-null.
-        if (demoLeiosStore != null) {
+        if (followBearerOpensDemoLeios(demoLeiosStore)) {
           Thread.ofVirtual()
               .name("serve-demo-leios-notify")
               .start(
