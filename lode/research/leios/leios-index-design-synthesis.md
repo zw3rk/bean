@@ -1,3 +1,8 @@
+---
+type: Research
+title: "bean-index leios-index: two designs, reconciled into a learned design"
+---
+
 # bean-index leios-index: two designs, reconciled into a learned design
 
 Two independent leios-index implementations exist: the **cardano-index team's** (on `master`)

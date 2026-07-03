@@ -33,7 +33,7 @@ the mux is proven under load. No *fundamental* network-layer gap for an M1–M4 
 | PeerSharing | 10 | init+resp | unit-tested (codec+state machine) | B | **not wired into the peer-selection governor** → **task #100** (bean uses bootstrap-only peers) |
 | N2C Handshake | 0 | init+resp | live-proven (M4.5; stock cardano-cli) | A | — |
 | LocalTxSubmission | 6 | init+resp | live-proven (M4.2; cardano-cli submit → mempool) | A | reject reason is a placeholder, not real Conway ApplyTxErr → **task #102** |
-| LocalStateQuery | 7 | resp | **partial** — tip/era/era-history/pparams/utxo(by-addr,by-txin) live-verified; delegations stubbed-empty | B→ | **staking queries** (stake-pools/pool-state/stake-snapshot/stake-distribution/stake-address-info) → **IN FLIGHT** ([n2c-staking-queries.md](../plan/n2c-staking-queries.md), tasks #90–#99) |
+| LocalStateQuery | 7 | resp | **partial** — tip/era/era-history/pparams/utxo(by-addr,by-txin) live-verified; delegations stubbed-empty | B→ | **staking queries** (stake-pools/pool-state/stake-snapshot/stake-distribution/stake-address-info) → **IN FLIGHT** ([n2c-staking-queries.md](../../plan/n2c-staking-queries.md), tasks #90–#99) |
 | LocalChainSync | 5 | resp | loopback-tested (reuses ChainSync; full block in RollForward) | B | no integration/live test → **task #101** |
 | LocalTxMonitor | 9 | resp | live-proven (M4.4; cardano-cli query tx-mempool) | A | — |
 | LeiosAnnounce | 16 | init+resp | loopback-tested (leios-m8) | C | pre-freeze wire tags; consensus integration |

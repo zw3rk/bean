@@ -8,7 +8,7 @@ title: "ADR-0034: Coalesced settlement fsync on the async settler"
 - **Status:** Accepted — implemented (`ChainDb` coalescing syncer + `ImmutableDb`
   batched fsync), red→green (`ChainDbDeferredFsyncTest`), full `:storage:test` green.
 - **Date:** 2026-07-02
-- **Related:** [ADR-0020](0020-segmented-immutabledb.md) (segmented ImmutableDb + batched
+- **Related:** [ADR-0020](0020-history-truncation.md) (segmented ImmutableDb + batched
   fsync primitive); the async settler (`ChainDb`, "announce ⊥ settle"). Supersedes an earlier
   standalone "defer the settlement fsync off the forge path" design that predated the async
   settler and appended inline.
