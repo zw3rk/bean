@@ -67,6 +67,12 @@ final class RelayUpstreamListener implements AutoCloseable {
 
   private static final int HANDSHAKE_AUTH_TIMEOUT_MILLIS = 10_000;
   private static final int KEEP_ALIVE_COOKIE = 0x1234;
+  // #90: sub-second stall detection on the producer backhaul. The nearest relay answers a KeepAlive
+  // in <100ms, so a 1s response deadline is a 10x margin; a 1s probe interval detects a silently
+  // stalled / half-open backhaul (the fly edge-proxy deploy race) in ~1-2s — the keepalive prober
+  // then closes the mux (below), collapsing the stalled follow far inside the 135s read backstop.
+  private static final long BACKHAUL_KEEPALIVE_DEADLINE_MILLIS = 1_000;
+  private static final long BACKHAUL_KEEPALIVE_INTERVAL_MILLIS = 1_000;
 
   /**
    * Steady-state read backstop applied to the accepted socket <em>after</em> auth (the follow then
@@ -221,7 +227,10 @@ final class RelayUpstreamListener implements AutoCloseable {
       // that
       // timeout, and the same responder-ends-closes-the-mux discipline as
       // RelayServer#startResponder.
-      KeepAliveClient keepAlive = new KeepAliveClient(liveMux.channel(MiniProtocolId.KEEP_ALIVE));
+      KeepAliveClient keepAlive =
+          new KeepAliveClient(
+              liveMux.channel(MiniProtocolId.KEEP_ALIVE),
+              java.time.Duration.ofMillis(BACKHAUL_KEEPALIVE_DEADLINE_MILLIS));
       Thread.ofVirtual()
           .name("relay-upstream-keepalive")
           .start(
@@ -230,7 +239,7 @@ final class RelayUpstreamListener implements AutoCloseable {
                   KeepAliveRunner.runPeriodic(
                       keepAlive,
                       KEEP_ALIVE_COOKIE,
-                      KeepAliveRunner.DEFAULT_INTERVAL_MILLIS,
+                      BACKHAUL_KEEPALIVE_INTERVAL_MILLIS,
                       () -> running.getAsBoolean() && accepting);
                 } finally {
                   liveMux.close();
