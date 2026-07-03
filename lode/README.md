@@ -93,6 +93,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [handoff/2026-07-02-cnt-dex.md](handoff/2026-07-02-cnt-dex.md) — CNT/DEX review-fix handoff
 - [handoff/2026-07-02-leios-adoption-operator-handoff.md](handoff/2026-07-02-leios-adoption-operator-handoff.md) — Handoff — leios block adoption: what a leios-node operator needs to do
 - [handoff/2026-07-02-mempool-drain-coordination-handoff.md](handoff/2026-07-02-mempool-drain-coordination-handoff.md) — Handoff — coordinating `fix/leios-mempool-drain` with the landed B3.4b EB-fold
+- [handoff/2026-07-03-leios-node-runner.md](handoff/2026-07-03-leios-node-runner.md) — Leios (magic-164) node-runner handover
 - [plan/adoption-latency.md](plan/adoption-latency.md) — Producer adoption latency — keep the forge tip fresh
 - [plan/bean-cnt-dex-analytics.md](plan/bean-cnt-dex-analytics.md) — bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mempool
 - [plan/bean-index-100k-scaling.md](plan/bean-index-100k-scaling.md) — bean-index — scaling to 100k req/s
@@ -273,6 +274,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-07-01-rocksdb-mainnet-bootstrap-timings.md](reports/2026-07-01-rocksdb-mainnet-bootstrap-timings.md) — RocksDB mainnet bootstrap timing evidence
 - [reports/2026-07-02-bean-index-rocksdb-projection-repair.md](reports/2026-07-02-bean-index-rocksdb-projection-repair.md) — bean-index preview RocksDB projection repair
 - [reports/2026-07-02-relay-swarm-wedge-fix-attempt.md](reports/2026-07-02-relay-swarm-wedge-fix-attempt.md) — Relay swarm wedge — fix attempt, regression, rollback, and what we learned
+- [reports/2026-07-03-leios-adoption-session.md](reports/2026-07-03-leios-adoption-session.md) — Session summary — magic-164 leios producer: forge → diffuse → reorg → adoption frontier
 - [reports/2026-07-03-relay-4002-backhaul-stall-rca.md](reports/2026-07-03-relay-4002-backhaul-stall-rca.md) — Deep RCA — the fly `bean-relays` `:4002` backhaul stall
 - [reports/2026-07-03-tech-debt-sweep-3317.md](reports/2026-07-03-tech-debt-sweep-3317.md) — 2026-07-03 Rule 7 tech-debt sweep
 - [reports/bean-index-query-profile/20260629T213932Z-query2/README.md](reports/bean-index-query-profile/20260629T213932Z-query2/README.md) — bean-index query profile 20260629T213932Z-query2
