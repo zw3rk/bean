@@ -46,7 +46,7 @@ final class CardanoBlockDecode {
 
   static Optional<IngestBlock> decode(BlockView view, IndexPoint point, long blockNo) {
     try {
-      if (!view.isPraosRankingBlock() || view.header() == null) {
+      if (!view.isParsed() || view.header() == null) {
         return Optional.empty();
       }
       if (!Arrays.equals(view.header().bodyHash(), view.computedBodyHash())) {

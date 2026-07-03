@@ -151,7 +151,7 @@ public final class N2nBlockSource implements ChainSyncFollower.BlockSource {
       BlockFetchClient blockFetch,
       Consumer<ChainEvent> sink) {
     BlockHeader header = BlockHeader.decode(rollForward.header());
-    if (!header.isPraosRankingBlock()) {
+    if (!header.isParsed()) {
       return false; // skip pre-Conway/unknown eras
     }
     Point point = Point.at(header.slot(), header.headerHash());

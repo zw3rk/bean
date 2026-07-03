@@ -231,7 +231,7 @@ public final class LeiosEbFollower implements LeiosFollower {
           new EbFetcher() {
             @Override
             public List<LeiosFetch.Block> blocks(List<byte[]> ebHashes) {
-              return fetch.blocks(ebHashes);
+              return fetch.fetchBlocks(ebHashes);
             }
 
             @Override
@@ -283,7 +283,8 @@ public final class LeiosEbFollower implements LeiosFollower {
               case LeiosBlockNotify.BlockOffer offer ->
                   queueOffer(new Offer(offer.slot(), offer.ebHash()), pending, fetcher);
               case LeiosBlockNotify.BlockTxsOffer offer ->
-                  queueOffer(new Offer(offer.slot(), offer.ebHash()), pending, fetcher);
+                  // BlockTxsOffer carries no slot in the CIP wire; use 0 (forward-graft #164).
+                  queueOffer(new Offer(0L, offer.ebHash()), pending, fetcher);
               case LeiosBlockNotify.RequestNext ignored ->
                   throw new IllegalStateException("follower received RequestNext from notify");
               case LeiosBlockNotify.Done ignored -> {

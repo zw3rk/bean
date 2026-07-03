@@ -47,7 +47,8 @@ public final class LeiosWireAdapter {
 
   public static LeiosEb toEb(LeiosBlockNotify.BlockTxsOffer offer, EndorserBlock eb) {
     Objects.requireNonNull(offer, "offer");
-    return toEb(offer.slot(), offer.ebHash(), eb);
+    // BlockTxsOffer carries no slot in the CIP wire; use 0 (forward-graft #164).
+    return toEb(0L, offer.ebHash(), eb);
   }
 
   public static LeiosEb toEb(long observedSlot, byte[] expectedEbHash, EndorserBlock eb) {
@@ -87,12 +88,18 @@ public final class LeiosWireAdapter {
   public static LeiosVote toVote(
       com.zw3rk.bean.network.protocols.leios.LeiosVote vote) {
     Objects.requireNonNull(vote, "vote");
-    return new LeiosVote(
-        vote.endorserBlockHash(),
-        voterKey(vote.voterId()),
-        vote.slot(),
-        vote.voteSignature(),
-        vote.encode());
+    // Forward-graft note (#164): the CIP wire LeiosVote is a sealed interface (Persistent /
+    // NonPersistent) that carries no observed slot and identifies the voter per-variant. Until the
+    // live demo-wire follow is wired onto this index, map the voter key per-variant and use slot 0
+    // (this CIP off-chain follower is not the live path — the demo wire is; see
+    // lode/research/leios/leios-index-design-synthesis.md).
+    byte[] voter =
+        switch (vote) {
+          case com.zw3rk.bean.network.protocols.leios.LeiosVote.Persistent p ->
+              voterKey(p.persistentVoterId());
+          case com.zw3rk.bean.network.protocols.leios.LeiosVote.NonPersistent n -> n.poolId();
+        };
+    return new LeiosVote(vote.ebHash(), voter, 0L, vote.voteSignature(), vote.encode());
   }
 
   public static byte[] voterKey(long voterId) {
