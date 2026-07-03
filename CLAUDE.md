@@ -481,6 +481,26 @@ this is the canonical reference:
   shared cold+VRF keys but needs its **own** hot keys (relay-auth cert + KES/opcert, own counter).
 - Full plan + adoption blocker stack: [lode/plan/relay-sentry-leios-extension.md](lode/plan/relay-sentry-leios-extension.md).
 
+## darwin-2 producer ops — git-tracked, deploy-from-git, tag-per-deploy
+
+darwin-2 runs the **three block producers** (preview :3001, preprod :3002, leios :3003) as separate
+JVMs. Their launch + supervision scripts are the **single git-tracked source of truth** in
+[ops/darwin-2/](ops/darwin-2/) — see [ops/darwin-2/README.md](ops/darwin-2/README.md). **Rules
+(non-negotiable):**
+
+1. **Never hand-edit scripts on darwin-2.** Edit in `ops/darwin-2/`, commit, then
+   `bash ops/darwin-2/deploy.sh darwin-2` (rsync-from-git). The box holds deployment artifacts, not
+   editable files — the old `~/bean/restart-*.sh` sprawl (~40 files) is what this replaces.
+2. **Every deploy makes a git tag** (`deploy.sh` → `darwin2-ops-<UTC>`), so the box maps to a commit.
+3. **Deploy ships scripts; it never restarts a node.** Restarts are deliberate + owner-gated (they cost
+   forges + can wedge). `bean-node.sh` **resumes** from the db (never clears — that Hazard-1 cold-refold
+   is a manual-only choice).
+4. **Crash supervisor is a `nohup` while-loop, not launchd** — macOS LaunchAgents need an Aqua/GUI
+   session to load, which SSH lacks (`load` rc134 / `bootstrap` err125). Singleton via pidfile; matches
+   leios-supervisor.sh. Start: `ssh darwin-2 'nohup bash ~/bean/bean-supervise.sh >/dev/null 2>&1 & disown'`.
+5. **Process markers are UNIQUE per net** — never `pkill -f FullNodeMain` (matches all three): preview
+   `--network preview`, preprod `--network preprod`, leios `--target …:164`.
+
 ## Toolchain (verified)
 
 nix dev shell provides: `temurin-bin-25` (JDK 25.0.3), `gradle_9` (9.4.1, runs
