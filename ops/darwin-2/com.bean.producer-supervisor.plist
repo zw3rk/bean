@@ -4,15 +4,16 @@
 <dict>
   <key>Label</key>
   <string>com.bean.producer-supervisor</string>
-  <!-- Crash supervisor for the preview + preprod producers. Adopts running nodes; relaunches
-       a crashed one via bean-node.sh. Every 30s. Survives reboot (RunAtLoad). -->
+  <!-- Best-effort REBOOT hook: at the next GUI (Aqua) login, start the bean-supervise.sh loop.
+       NOTE: this CANNOT be loaded over SSH (no Aqua session → load rc 134 / bootstrap err 125);
+       the primary mechanism is the nohup loop started by deploy/ops. bean-supervise.sh is a
+       long-running while-loop with a pidfile singleton, so RunAtLoad-once is correct (no
+       StartInterval/KeepAlive — those would fight the loop). -->
   <key>ProgramArguments</key>
   <array>
     <string>/bin/bash</string>
     <string>/Users/angerman/bean/bean-supervise.sh</string>
   </array>
-  <key>StartInterval</key>
-  <integer>30</integer>
   <key>RunAtLoad</key>
   <true/>
   <key>StandardOutPath</key>

@@ -19,11 +19,16 @@ These scripts are the **single source of truth** for how they launch and stay up
   `restart-*.sh`). Foreground `exec`; the supervisor owns lifecycle. Uniform `-Xmx5g` + G1 tuning +
   forge-decision log for all; per-net config (bundle/keys/snapshot/db/ports/relay/envs) in the `case`.
   **Resumes** from the existing db — never clears (that Hazard-1 cold-refold is a *manual*-only choice).
-- **`bean-supervise.sh`** — crash supervisor (preview + preprod). ADOPTS running nodes (never restarts a
-  live one); relaunches a DOWN node via `bean-node.sh` (resume). leios keeps its own `leios-supervisor.sh`
-  (Musashi genesis-reset logic not yet in the uniform launcher).
-- **`com.bean.producer-supervisor.plist`** — launchd job running `bean-supervise.sh` every 30 s
-  (`RunAtLoad`, survives reboot). Installs to `~/Library/LaunchAgents/` on darwin-2.
+- **`bean-supervise.sh`** — crash-supervisor **nohup while-loop** (preview + preprod), singleton via a
+  pidfile. ADOPTS running nodes (never restarts a live one); relaunches a DOWN node via `bean-node.sh`
+  (resume). Same pattern as leios's own `leios-supervisor.sh` (which keeps running leios — it has Musashi
+  genesis-reset logic the uniform launcher doesn't replicate yet).
+  > ⚠ **NOT launchd.** macOS LaunchAgents need an Aqua (GUI) session to load, which **SSH does not have**
+  > (`launchctl load` → rc 134; `bootstrap gui/$UID` → "Domain does not support specified action"). So the
+  > supervisor is started as a `nohup` background loop over SSH, matching leios.
+- **`com.bean.producer-supervisor.plist`** — best-effort **reboot hook only**: at the next GUI login it
+  `RunAtLoad`-starts the loop (the singleton prevents a double). Can't be loaded over SSH. Installs to
+  `~/Library/LaunchAgents/`. (Reboot-survival without a GUI login is an open gap — shared with leios.)
 - **`deploy.sh [host]`** — rsync the committed scripts to the box + create the deploy tag.
 
 ## Per-net config (authoritative)
@@ -41,9 +46,9 @@ Bundles legitimately differ (leios needs leios-m8 for Dijkstra). leios has 2 ful
 git add ops/darwin-2 && git commit -m "ops/darwin-2: …"
 # 2. ship it (rsync + tag) — does NOT restart nodes
 bash ops/darwin-2/deploy.sh darwin-2
-# 3. first time only: load the supervisor on darwin-2 (adopts running nodes, no restart)
-ssh darwin-2 'launchctl load ~/Library/LaunchAgents/com.bean.producer-supervisor.plist'
-# 4. verify it adopted (running PIDs unchanged; no duplicates)
+# 3. start the crash-supervisor loop over SSH (nohup; singleton — safe to re-run; adopts, no restart)
+ssh darwin-2 'nohup bash ~/bean/bean-supervise.sh >/dev/null 2>&1 & disown'
+# 4. verify it adopted (loop running, PIDs unchanged, no duplicates)
 ssh darwin-2 'tail ~/bean/supervise.log; pgrep -fl -- "--network preview"; pgrep -fl -- "--network preprod"'
 ```
 A restart onto the harmonized launcher (e.g. giving preview its `-Xmx`) is a **separate, deliberate,
