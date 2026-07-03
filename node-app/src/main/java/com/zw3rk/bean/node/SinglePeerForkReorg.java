@@ -53,10 +53,17 @@ import java.util.Optional;
  * always extends, so the strictly-longer rule converges — it is what resolves #114's observed
  * stranding, where bean's tip was hundreds of slots / many blocks behind the network.
  *
- * <p><b>Single-threaded.</b> Instances are used from one follow loop; the accumulation state is not
- * shared. Concurrent forge-thread tip advances are safe: {@link ReorgCoordinator#reorg} and every
- * {@link ChainDb} mutation are internally synchronised, and a reorg rolls back to the fork point
- * regardless of what the forge did in between.
+ * <p><b>Shared between the follow loop and the forge thread (#171).</b> On the {@code --target}
+ * producer path this one instance is shared: the follow loop calls {@link #offer}/{@link #reset} as
+ * it accumulates the branch, and the producer calls {@link #adoptBestBeforeForge} right before it
+ * reads the tip to build a block. Every public method is therefore {@code synchronized} on this
+ * instance, so a follow-side accumulate and a forge-side adopt never interleave a reorg with a
+ * block apply against the shared {@link BlockSink}. {@link ReorgCoordinator#reorg} and every {@link
+ * ChainDb} mutation are additionally internally synchronised. Lock order is forge {@code ForgeLoop
+ * → SinglePeerForkReorg → ChainDb/sink} and follow {@code SinglePeerForkReorg → ChainDb/sink} —
+ * acyclic (the follow side never takes the {@code ForgeLoop} monitor), so no deadlock. Off the
+ * producer path (a pure follower / other callers) the instance is still used from one thread, and
+ * the synchronisation is uncontended.
  *
  * <p><b>Deliberately NOT re-run on the reorg path (documented residual):</b> the phase-1 {@code
  * BlockValidator} check and the Praos {@code HeaderMonitor} nonce fold. Both are keyed to <em>our
@@ -96,17 +103,53 @@ public final class SinglePeerForkReorg {
   }
 
   /**
-   * Adopt-best-BEFORE-forge (#171) — STUB (red): returns {@link Result#BUFFERED} unconditionally so
-   * the regression pins the required behaviour before it exists. Replaced by the real reorg below.
+   * Adopt-best-BEFORE-forge (#171) — the forge thread's counterpart of {@link #offer}. Called on
+   * the producer thread immediately before it reads {@link ChainDb#tip()} to build a block: it
+   * reorgs bean off a stale PRIVATE fork onto the competing network branch the follow loop has
+   * accumulated, whenever that branch is <em>at least as long</em> as our current tip. The
+   * producer's tip read then sees the network tip and the forged block extends the network chain,
+   * not our own fork.
+   *
+   * <p><b>Why {@code >=} (equal-or-longer), not the strictly-longer Praos rule {@link #offer}
+   * uses.</b> {@link #offer} keeps ours at a genuine tie (anti-minority-fork, first-seen wins) —
+   * the right rule for a passive follower. But bean here is a single NAT'd edge <em>producer</em>:
+   * it self-extends its own fork to equal height faster than the follow reorg can catch up (the
+   * #114 100%-orphan strand — "131065 then 131066-on-131065"), and it cannot diffuse that fork, so
+   * the network will never adopt it. Keeping an equal-height private fork is a guaranteed orphan;
+   * abandoning it to forge on the network chain gives the next block a fair shot. A strictly
+   * <em>shorter</em> buffered branch is still refused — right after a forge our own newest block
+   * may yet be adopted, so we do not throw it away for a shorter competitor.
+   *
+   * <p>A non-empty buffered branch means our tip is off the upstream's served chain — on the
+   * single-peer path that is precisely our own forge (a block linking to our tip routes normally
+   * and resets the buffer; see {@link NodeFollower}). So adopting the branch always means "rejoin
+   * the network chain", never "abandon a legitimately-leading tip".
+   *
+   * @return {@link Result#SWITCHED} if it reorged onto the network branch (tip now the branch tip,
+   *     sink re-folded); {@link Result#BUFFERED} if it kept our tip (no branch buffered, or our tip
+   *     is genuinely ahead) — forge on our own tip; {@link Result#REJECTED_TOO_DEEP} if the branch
+   *     is preferred but forks deeper than {@code k} (untouched — suspect the peer).
    */
   public synchronized Result adoptBestBeforeForge() {
-    return Result.BUFFERED;
+    if (branch.isEmpty()) {
+      return Result.BUFFERED; // no competing network branch — forge on our own tip
+    }
+    long candBlockNo = branch.getLast().stored().blockNo();
+    long ourTipBlockNo = chainDb.tip().map(StoredBlock::blockNo).orElse(-1L);
+    if (candBlockNo < ourTipBlockNo) {
+      return Result.BUFFERED; // our tip is genuinely ahead — keep it, forge on it
+    }
+    // candBlockNo >= ourTipBlockNo: the network branch is at least as long as our (private) tip —
+    // reorg onto it via the same primitive offer/the multi-peer path use, then forge on the result.
+    boolean switched = coordinator.reorg(anchorHash, anchorPoint, List.copyOf(branch));
+    reset();
+    return switched ? Result.SWITCHED : Result.REJECTED_TOO_DEEP;
   }
 
   /**
    * Drop any accumulated branch — called after a switch, and when we make progress on our chain.
    */
-  public void reset() {
+  public synchronized void reset() {
     branch.clear();
     anchorHash = null;
     anchorPoint = null;
@@ -121,7 +164,7 @@ public final class SinglePeerForkReorg {
    * @return what happened — see {@link Result}. On {@link Result#SWITCHED} the {@link ChainDb} tip
    *     is now the branch tip and the sink has been re-folded along the branch.
    */
-  public Result offer(ReorgCoordinator.ForkBlock forkBlock, BlockHeader header) {
+  public synchronized Result offer(ReorgCoordinator.ForkBlock forkBlock, BlockHeader header) {
     ChainDb.Block block = forkBlock.stored();
 
     // Idempotent re-delivery of the current branch tip: nothing new to accumulate — re-evaluate the

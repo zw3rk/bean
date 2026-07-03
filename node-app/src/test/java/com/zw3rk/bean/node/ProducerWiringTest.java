@@ -98,7 +98,8 @@ final class ProducerWiringTest {
     // null so BlockProducer self-maintains η from the seeded neutral nonce. Reading the (empty)
     // HeaderMonitor instead yielded forEpoch(0)==null every slot → the producer never forged (the
     // genesis bootstrap deadlock). null monitor here exercises the self-maintain branch; the
-    // non-null-monitor case (fromGenesis short-circuits before any monitor deref) is covered live by
+    // non-null-monitor case (fromGenesis short-circuits before any monitor deref) is covered live
+    // by
     // GenesisLeadershipForgeIT.
     assertNull(
         ProducerWiring.resolveFollowEpochNonce(null, null, true),
@@ -129,7 +130,8 @@ final class ProducerWiringTest {
 
   @Test
   void composeForgeableGate_noAdoptNoVeto_isNull() {
-    // Multi-peer / relay with the veto off: no gate at all (the pre-#171 behaviour), so the forge is
+    // Multi-peer / relay with the veto off: no gate at all (the pre-#171 behaviour), so the forge
+    // is
     // completely unchanged there.
     assertNull(ProducerWiring.composeForgeableGate(null, null));
   }
@@ -147,15 +149,15 @@ final class ProducerWiringTest {
     // Single-peer producer, veto OFF (the deployed config): the adopt runs on every leader slot and
     // the forge always proceeds (the adopt never vetoes — it only reorgs the parent).
     java.util.concurrent.atomic.AtomicLong adopted = new java.util.concurrent.atomic.AtomicLong(-1);
-    java.util.function.LongPredicate gate =
-        ProducerWiring.composeForgeableGate(adopted::set, null);
+    java.util.function.LongPredicate gate = ProducerWiring.composeForgeableGate(adopted::set, null);
     assertTrue(gate.test(7), "veto off ⇒ always forge");
     assertEquals(7L, adopted.get(), "the adopt ran for the leader slot");
   }
 
   @Test
   void composeForgeableGate_both_runsAdoptBeforeVetoAndReturnsTheVetoVerdict() {
-    // Single-peer producer with the veto on: the adopt runs FIRST (so the veto — and the forge's tip
+    // Single-peer producer with the veto on: the adopt runs FIRST (so the veto — and the forge's
+    // tip
     // read — see the reorged tip), then the veto decides. Order + verdict are both pinned.
     java.util.List<String> order = new java.util.ArrayList<>();
     java.util.function.LongConsumer adopt = slot -> order.add("adopt:" + slot);

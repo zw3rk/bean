@@ -164,8 +164,9 @@ final class Regression_171_adopt_best_before_forge {
   }
 
   /**
-   * NEGATIVE — already on the best tip: with no competing branch buffered, adopt-best is a no-op and
-   * the producer forges on its own tip (a sole/leading producer must never be blocked or rewound).
+   * NEGATIVE — already on the best tip: with no competing branch buffered, adopt-best is a no-op
+   * and the producer forges on its own tip (a sole/leading producer must never be blocked or
+   * rewound).
    */
   @Test
   void isANoOpWhenNoCompetingBranchIsBuffered(@TempDir java.nio.file.Path dir) {
@@ -226,7 +227,8 @@ final class Regression_171_adopt_best_before_forge {
       db.awaitSettled();
 
       SinglePeerForkReorg reorg = new SinglePeerForkReorg(db, sink);
-      // A competing branch forking at block 1 (depth 4 - 1 = 3 > k = 1), buffered up to equal height.
+      // A competing branch forking at block 1 (depth 4 - 1 = 3 > k = 1), buffered up to equal
+      // height.
       reorg.offer(fork(2, 2, hashV(1, 0)), null); // buffered (h2 < our tip h4)
       reorg.offer(fork(3, 2, hashV(2, 2)), null); // buffered (h3 < our tip h4)
       reorg.offer(fork(4, 2, hashV(3, 2)), null); // buffered (h4 == our tip h4)

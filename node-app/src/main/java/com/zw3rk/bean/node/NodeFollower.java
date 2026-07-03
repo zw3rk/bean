@@ -284,6 +284,7 @@ public final class NodeFollower {
         leiosSink,
         leiosStore,
         null,
+        null,
         null);
   }
 
@@ -333,7 +334,12 @@ public final class NodeFollower {
       // so
       // the adoption verdict sees the network outrun our orphaned blocks. Null ⇒ no adoption
       // verdict.
-      ForgeAdoptionTracker forgeAdoption) {
+      ForgeAdoptionTracker forgeAdoption,
+      // #171: the single-peer fork-choice engine to use. When non-null (the --target PRODUCER path)
+      // it is SHARED with the producer, which calls adoptBestBeforeForge on it before each forge —
+      // so the branch this loop accumulates is the one the forge reorgs onto. When null (a pure
+      // follower / the delegating overloads) the loop creates its own, private to this thread.
+      SinglePeerForkReorg sharedForkReorg) {
     // Per-peer KeepAlive RTT, smoothed across reconnects (one upstream peer for this follower). The
     // upstream we dial is OUTBOUND from our point of view, though that dial may itself traverse the
     // operator's reverse SSH forward to reach a tunnelled relay (#49).
@@ -355,7 +361,12 @@ public final class NodeFollower {
     // the competing branch the upstream serves that forks below our tip and reorgs onto it once it
     // is strictly longer. Reset per connection (a reconnect re-anchors via findIntersect) and after
     // a peer RollBackward.
-    SinglePeerForkReorg forkReorg = new SinglePeerForkReorg(chainDb, ledger);
+    //
+    // #171: on the --target PRODUCER path the caller passes a SHARED instance so the producer's
+    // pre-forge adoptBestBeforeForge reorgs onto the very branch this loop accumulates. A pure
+    // follower (sharedForkReorg == null) uses a private one, exactly as before.
+    SinglePeerForkReorg forkReorg =
+        sharedForkReorg != null ? sharedForkReorg : new SinglePeerForkReorg(chainDb, ledger);
     while (running.getAsBoolean()) {
       forkReorg.reset();
       // Per-connection progress, logged on disconnect: how long this connection lived and how many
@@ -837,67 +848,114 @@ public final class NodeFollower {
               + (lastError != null ? lastError.getMessage() : "unknown"));
     }
     for (int i = 0; i < batch.size(); i++) {
-      BufferedHeader bh = batch.get(i);
-      BlockHeader hdr = bh.header();
-      byte[] storedHeaderBytes = bh.rollForward().header();
-      // Route by linkage (#170). A block that extends our current tip — or is already in our chain
-      // (the snapshot-ahead re-follow) — adopts normally. A block that forks BELOW our tip (we, a
-      // producer, forged onto our own tip and lost the height race, so the network's chain diverges
-      // at our forge's parent) does NOT link; instead of skipping it (the pre-#170 strand — bean
-      // stuck on its private fork forever) it feeds the single-peer reorg buffer, which switches us
-      // onto the network branch once that branch is strictly longer. The reorg is single-peer only
-      // (forkReorg is null off the --target path), so the multi-peer follow is untouched.
-      boolean routeNormal =
-          forkReorg == null
-              || extendsCurrentTip(chainDb, hdr.prevHash())
-              || chainDb.get(hdr.headerHash()).isPresent();
-      if (routeNormal) {
-        if (headerMonitor != null) {
-          headerMonitor.check(hdr); // CONS-1, in chain order, before adopt (no re-decode)
+      // #171: the per-block adoption/reorg touches the shared BlockSink (persist + apply, or a
+      // reorg
+      // re-fold). On the --target producer path the forge thread ALSO reorgs the same sink through
+      // this SAME SinglePeerForkReorg (adoptBestBeforeForge). Hold its monitor for the whole per-
+      // block step so a follow-side apply and a forge-side reorg never interleave (a half-applied
+      // block visible across a reorg's rollback+re-apply would corrupt the derived state). Held
+      // per-block (never across the whole batch) so a leader-slot adopt waits at most one block,
+      // not
+      // a 32-block catch-up run — the #104 "never stall the forge thread" rule. No I/O under the
+      // lock (the range is already fetched). forkReorg is non-null on every real follow path; the
+      // null guard keeps the defensive pre-#170 behaviour compilable.
+      if (forkReorg != null) {
+        synchronized (forkReorg) {
+          applyFollowedBlock(
+              chainDb,
+              ledger,
+              mempool,
+              blockValidator,
+              headerMonitor,
+              forgeAdoption,
+              forkReorg,
+              batch.get(i),
+              decoded.get(i));
         }
-        adoptDecodedBlock(
+      } else {
+        applyFollowedBlock(
             chainDb,
             ledger,
             mempool,
             blockValidator,
-            storedHeaderBytes,
-            decoded.get(i),
-            StageTimer.NOOP);
-        if (forkReorg != null) {
-          forkReorg.reset(); // forward progress on our own chain — drop any competing branch
-        }
-        System.out.printf(
-            "⛓  followed block %d at slot %d (%d bytes)%n",
-            hdr.blockNo(), hdr.slot(), decoded.get(i).view().raw().length);
-      } else {
-        // Fork below our tip: buffer it and reorg onto the longer network branch (#170).
-        SinglePeerForkReorg.Result r =
-            forkReorg.offer(forkBlockFrom(decoded.get(i), storedHeaderBytes), hdr);
-        if (r == SinglePeerForkReorg.Result.SWITCHED) {
-          // The reorg switched the ChainDb + re-folded the sink (UTxO + CertState) along the
-          // branch;
-          // refresh the mempool against the now-advanced live UTxO at the new tip (drop confirmed /
-          // now-invalid txs), and complete the adoption pipeline for JFR.
-          if (mempool != null) {
-            mempool.setCurrentSlot(hdr.slot());
-            mempool.revalidate();
-          }
-          emitAdopted(hdr);
-          System.out.printf(
-              "⤳  reorg: adopted network block %d at slot %d off our forked tip (#170)%n",
-              hdr.blockNo(), hdr.slot());
-        }
-      }
-      // #114: feed the per-forge adoption verdict with this followed (network) block, matched by
-      // hash. This fires even when the block did NOT link to our tip (we forged onto our own fork),
-      // which is exactly when the sink is starved — so the verdict still sees the network outrun
-      // our
-      // orphaned forges (and now the reorg that adopts it). Telemetry only (exception-free).
-      if (forgeAdoption != null) {
-        forgeAdoption.onFollowed(hdr.slot(), hdr.headerHash());
+            headerMonitor,
+            forgeAdoption,
+            forkReorg,
+            batch.get(i),
+            decoded.get(i));
       }
     }
     return batch.size();
+  }
+
+  /**
+   * Adopt one fetched, decoded followed block (or feed it to the single-peer reorg buffer).
+   * Extracted from {@link #flushBatch}'s loop (#171) so the whole per-block step can run under the
+   * shared {@link SinglePeerForkReorg} monitor — see the call site. Behaviour is unchanged from the
+   * inline loop.
+   */
+  private static void applyFollowedBlock(
+      ChainDb chainDb,
+      BlockSink ledger,
+      Mempool mempool,
+      BlockValidator blockValidator,
+      HeaderMonitor headerMonitor,
+      ForgeAdoptionTracker forgeAdoption,
+      SinglePeerForkReorg forkReorg,
+      BufferedHeader bh,
+      DecodedBlock decoded) {
+    BlockHeader hdr = bh.header();
+    byte[] storedHeaderBytes = bh.rollForward().header();
+    // Route by linkage (#170). A block that extends our current tip — or is already in our chain
+    // (the snapshot-ahead re-follow) — adopts normally. A block that forks BELOW our tip (we, a
+    // producer, forged onto our own tip and lost the height race, so the network's chain diverges
+    // at our forge's parent) does NOT link; instead of skipping it (the pre-#170 strand — bean
+    // stuck on its private fork forever) it feeds the single-peer reorg buffer, which switches us
+    // onto the network branch once that branch is strictly longer. The reorg is single-peer only
+    // (forkReorg is null off the --target path), so the multi-peer follow is untouched.
+    boolean routeNormal =
+        forkReorg == null
+            || extendsCurrentTip(chainDb, hdr.prevHash())
+            || chainDb.get(hdr.headerHash()).isPresent();
+    if (routeNormal) {
+      if (headerMonitor != null) {
+        headerMonitor.check(hdr); // CONS-1, in chain order, before adopt (no re-decode)
+      }
+      adoptDecodedBlock(
+          chainDb, ledger, mempool, blockValidator, storedHeaderBytes, decoded, StageTimer.NOOP);
+      if (forkReorg != null) {
+        forkReorg.reset(); // forward progress on our own chain — drop any competing branch
+      }
+      System.out.printf(
+          "⛓  followed block %d at slot %d (%d bytes)%n",
+          hdr.blockNo(), hdr.slot(), decoded.view().raw().length);
+    } else {
+      // Fork below our tip: buffer it and reorg onto the longer network branch (#170).
+      SinglePeerForkReorg.Result r =
+          forkReorg.offer(forkBlockFrom(decoded, storedHeaderBytes), hdr);
+      if (r == SinglePeerForkReorg.Result.SWITCHED) {
+        // The reorg switched the ChainDb + re-folded the sink (UTxO + CertState) along the branch;
+        // refresh the mempool against the now-advanced live UTxO at the new tip (drop confirmed /
+        // now-invalid txs), and complete the adoption pipeline for JFR.
+        if (mempool != null) {
+          mempool.setCurrentSlot(hdr.slot());
+          mempool.revalidate();
+        }
+        emitAdopted(hdr);
+        System.out.printf(
+            "⤳  reorg: adopted network block %d at slot %d off our forked tip (#170)%n",
+            hdr.blockNo(), hdr.slot());
+      }
+    }
+    // #114: feed the per-forge adoption verdict with this followed (network) block, matched by
+    // hash.
+    // This fires even when the block did NOT link to our tip (we forged onto our own fork), which
+    // is
+    // exactly when the sink is starved — so the verdict still sees the network outrun our orphaned
+    // forges (and now the reorg that adopts it). Telemetry only (exception-free).
+    if (forgeAdoption != null) {
+      forgeAdoption.onFollowed(hdr.slot(), hdr.headerHash());
+    }
   }
 
   /** Whether {@code prevHash} names our current tip (or the store is empty — any block extends). */
