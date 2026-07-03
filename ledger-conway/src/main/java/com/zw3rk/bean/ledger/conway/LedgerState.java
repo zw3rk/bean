@@ -737,6 +737,20 @@ public final class LedgerState {
     return stake.byCredential();
   }
 
+  /**
+   * Bulk-restore the <b>complete</b> live incremental (UTxO) stake — the per-credential aggregate
+   * and the per-output index — from a from-genesis accounting checkpoint (task&nbsp;#73). Unlike
+   * {@link #seedIncrementalStakeByCredential} (aggregate only, for a snapshot seed that re-derives
+   * from the persisted UTxO), this installs the full per-output index so the restored projection
+   * can continue folding a settled-store delta byte-exactly: spends of pre-checkpoint outputs
+   * decrement correctly, and every σ mark the delta freezes reflects the true UTxO stake.
+   * Round-trips {@link #incrementalStakeByCredential} + {@link #incrementalStakeIndex} verbatim.
+   */
+  public void restoreIncrementalStake(
+      Map<Credential, Long> byCredential, Map<Transaction.Input, IncrementalStake.StakeRef> index) {
+    stake.restore(byCredential, index);
+  }
+
   /** The number of staking credentials currently delegating to some pool. */
   public int delegationCount() {
     return delegations.size();

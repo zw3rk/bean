@@ -169,4 +169,27 @@ public final class IncrementalStake {
       index.put(outRef, entry);
     }
   }
+
+  /**
+   * Bulk-restore the <b>complete</b> incremental stake — both the per-credential aggregate and the
+   * per-output {@code index} — from a from-genesis accounting checkpoint (task&nbsp;#73). Unlike
+   * {@link #seedByCredential} (which installs the aggregate only, leaving the per-output index
+   * empty so a later {@link #consume} is a no-op — the snapshot-seeded query path), this installs
+   * the full per-output index too, so a restored projection can <b>continue folding</b> a
+   * settled-store delta (spending pre-checkpoint outputs decrements correctly) and freeze correct σ
+   * marks at every boundary the delta crosses. Both maps are replaced verbatim, so a subsequent
+   * {@link #indexView}/{@link #byCredential} round-trips exactly what was restored — this keeps the
+   * snapshot-seeded case (aggregate populated, index empty) faithful too. Zero aggregate balances
+   * are dropped (the ledger never stores a {@code Coin 0}).
+   */
+  public void restore(Map<Credential, Long> byCred, Map<Transaction.Input, StakeRef> idx) {
+    byCredential.clear();
+    for (Map.Entry<Credential, Long> e : byCred.entrySet()) {
+      if (e.getValue() != 0L) {
+        byCredential.put(e.getKey(), e.getValue());
+      }
+    }
+    index.clear();
+    index.putAll(idx);
+  }
 }
