@@ -9,6 +9,21 @@ native-crypto load: the relay validates nothing, holds no keys/ledger/mempool, a
 libs** (a plain `25-jre` image). It mirrors how the bean-sentry runs multi-network on a single 256 MB
 box. Design: `lode/plan/multi-network-relay.md`; deploy: `lode/runbooks/relay-fly-deploy.md`.
 
+> ## ⚠ Architecture — a two-way window, NOT a one-way megaphone
+> Despite the "fan-out" framing above, **the relay-swarm is the producer's _bidirectional_ extension
+> into the wider network** — not merely an outbound amplifier. Blocks + mempool flow **both ways**:
+> - **out:** the producer's forged blocks → ingress machine → swarm → public peers;
+> - **in:** the network's blocks + mempool → swarm → **available for the producer to _pull_** whenever
+>   the swarm sees something more recent/current than the producer holds.
+>
+> **The producer talks to ONE opaque relay endpoint** (the fly anycast) and **must never learn the fleet
+> exists** — no per-machine addressing, no fly/WireGuard coupling. Reaching all N machines + staying
+> current is the **swarm's** job (it distributes the single ingress feed internally and re-anchors
+> laggards to the leading tip). The anycast "single-feed" (one machine fed directly) is **by design**.
+> **Trust:** the relay validates nothing (crypto-free), so the **producer** validates whatever it pulls;
+> the swarm must never serve an unvalidated network chain as canonical (the #52 wrong-chain risk).
+> See the backhaul-stall RCA + the R/S self-recovery fixes in `lode/`.
+
 `flyctl` comes from nix (`make relay-fly-*`, reusing the `sentry-fly` devShell); `fly deploy` builds the
 `Dockerfile` on fly's remote builder, so **no local docker** is needed.
 

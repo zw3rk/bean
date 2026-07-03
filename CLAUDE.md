@@ -445,6 +445,18 @@ analytics indexer — [ADR-0011](lode/decisions/0011-bean-index-component.md).)
 
 ## Deployment topology & fly port map (relay + sentry) — memorize this
 
+> **The relay-swarm is NOT a one-way outbound megaphone — it is the producer's _bidirectional_ window
+> into the wider network.** Blocks + mempool flow **both ways**: (out) the producer's forged blocks →
+> ingress → swarm → public peers; (in) the network's blocks + mempool → swarm → **available for the
+> producer to _pull_** whenever the swarm sees something more current than the producer holds. The
+> relay-swarm is basically an extension of the producer into the network. **The producer talks to ONE
+> opaque relay endpoint (the fly anycast) and MUST NEVER learn the fleet exists** — no per-machine
+> addressing, no fly/WireGuard coupling; reaching all machines + staying current is the **swarm's** job.
+> The anycast single-feed (one machine fed directly) is **by design**. Trust: the relay is crypto-free
+> (validates nothing), so the **producer** validates whatever it pulls — the swarm must never serve an
+> unvalidated network chain as canonical (#52). See `cloud/relay-fly/README.md` + the backhaul-stall RCA
+> in `lode/` (fixes R = relay self-recovery, S = swarm re-anchor-to-leading-tip).
+
 Two fly.io apps carry bean to the public network: the **`bean-relays`** fan-out relay
 (`cloud/relay-fly`, crypto-free `--relay-mode`, one JVM serving N networks) and the **`bean-sentry`**
 edge capture agent (`cloud/sentry-fly`). **The network→port mapping is identical across both apps** —
