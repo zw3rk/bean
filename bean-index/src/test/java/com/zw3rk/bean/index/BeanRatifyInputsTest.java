@@ -26,17 +26,21 @@ import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.DelegationCerts;
 import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
+import com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeMember;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeState;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment.SpoStake;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
+import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.StakeSnapshot;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.ledger.conway.VoteTally;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.LongUnaryOperator;
 import java.util.function.ToLongFunction;
@@ -235,6 +239,75 @@ final class BeanRatifyInputsTest {
     // The exposed per-pool set-stake accessor #70/#71 consume.
     Map<Credential, Long> byCred = BeanRatifyInputs.poolSetStakeByCredential(accounting, 300L);
     assertEquals(Map.of(Credential.keyHash(poolA), 350L), byCred);
+  }
+
+  // ================================ committee state bridge (#77) =================================
+
+  @Test
+  void committeeStateFromBridgesTrackerToCommitteeStateAsOfEpoch() {
+    // A committee of three, term epoch 500, quorum 2/3: cold1/cold2 authorize a hot credential,
+    // cold3 authorizes then resigns (stops counting). Bridged as-of epoch 400 (before term expiry).
+    Credential cold1 = Credential.keyHash(Fixtures.hash28(0xC1));
+    Credential cold2 = Credential.keyHash(Fixtures.hash28(0xC2));
+    Credential cold3 = Credential.keyHash(Fixtures.hash28(0xC3));
+    Credential hot1 = Credential.keyHash(Fixtures.hash28(0xD1));
+    Credential hot2 = Credential.keyHash(Fixtures.hash28(0xD2));
+    Credential hot3 = Credential.keyHash(Fixtures.hash28(0xD3));
+
+    LinkedHashMap<Credential, Long> seed = new LinkedHashMap<>();
+    seed.put(cold1, 500L);
+    seed.put(cold2, 500L);
+    seed.put(cold3, 500L);
+    CommitteeStateTracker tracker = new CommitteeStateTracker(seed, Ratio.of(2, 3));
+    tracker.apply(
+        block(
+            100,
+            0x21,
+            1,
+            new Cert.AuthHotCommittee(cold1, hot1),
+            new Cert.AuthHotCommittee(cold2, hot2),
+            new Cert.AuthHotCommittee(cold3, hot3)));
+    tracker.apply(block(200, 0x22, 2, new Cert.ResignColdCommittee(cold3)));
+
+    CommitteeState cs = BeanRatifyInputs.committeeStateFrom(tracker, 400L);
+
+    // Quorum + standing mirror the tracker; members are insertion-ordered (cold1, cold2, cold3).
+    assertEquals(Ratio.of(2, 3), cs.quorum());
+    assertTrue(cs.elected());
+    assertTrue(cs.healthy());
+    assertEquals(3, cs.members().size());
+    CommitteeMember m1 = cs.members().get(0);
+    CommitteeMember m2 = cs.members().get(1);
+    CommitteeMember m3 = cs.members().get(2);
+    assertEquals(Optional.of(hot1), m1.hotCredential());
+    assertTrue(m1.active(), "cold1 authorized, term not expired ⇒ counts");
+    assertEquals(Optional.of(hot2), m2.hotCredential());
+    assertTrue(m2.active(), "cold2 authorized, term not expired ⇒ counts");
+    // cold3 resigned: no counting hot credential, does not count.
+    assertTrue(m3.hotCredential().isEmpty());
+    assertFalse(m3.active(), "cold3 resigned ⇒ does not count");
+  }
+
+  @Test
+  void committeeStateFromRespectsTermExpiryAtTheQueryEpoch() {
+    // A single authorized member with term epoch 500: counts at 500 (inclusive), not at 501.
+    Credential cold = Credential.keyHash(Fixtures.hash28(0xC1));
+    Credential hot = Credential.keyHash(Fixtures.hash28(0xD1));
+    CommitteeStateTracker tracker = new CommitteeStateTracker(Map.of(cold, 500L), Ratio.of(1, 1));
+    tracker.apply(block(100, 0x21, 1, new Cert.AuthHotCommittee(cold, hot)));
+
+    assertTrue(BeanRatifyInputs.committeeStateFrom(tracker, 500L).members().get(0).active());
+    assertFalse(BeanRatifyInputs.committeeStateFrom(tracker, 501L).members().get(0).active());
+  }
+
+  @Test
+  void committeeStateFromAnEmptyTrackerYieldsNoMembers() {
+    // Negative / from-genesis degrade: a tracker that seeds no committee bridges to a members-less
+    // CommitteeState (elected/healthy false) — the honest 0/0 the caller renders as a null ratio.
+    CommitteeState cs = BeanRatifyInputs.committeeStateFrom(new CommitteeStateTracker(), 400L);
+    assertTrue(cs.members().isEmpty());
+    assertFalse(cs.elected());
+    assertFalse(cs.healthy());
   }
 
   // ================================ retained raw pparams (#68) ==================================

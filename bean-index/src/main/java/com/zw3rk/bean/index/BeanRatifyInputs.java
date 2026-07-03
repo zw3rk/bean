@@ -23,6 +23,7 @@ import com.zw3rk.bean.ledger.conway.DelegationCerts.TxDelegations;
 import com.zw3rk.bean.ledger.conway.DelegationCerts.VoteDelegation;
 import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment;
+import com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeMember;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeState;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs;
 import com.zw3rk.bean.ledger.conway.LiveRatifyInputs;
@@ -160,6 +161,34 @@ public final class BeanRatifyInputs {
   /** An empty committee (no members, zero quorum, unelected, unhealthy) — the #69 placeholder. */
   public static CommitteeState emptyCommittee() {
     return new CommitteeState(List.of(), Ratio.ZERO, false, false);
+  }
+
+  /**
+   * Bridge a {@link CommitteeStateTracker}'s folded committee into a ledger-conway {@link
+   * CommitteeState} evaluated as-of {@code epoch} — the committee input the ratify tally ({@link
+   * com.zw3rk.bean.ledger.conway.VoteTally#committeeAcceptedRatio}) consumes (task #77, the
+   * counterpart to {@link #emptyCommittee()} once the committee fold is wired). Each folded {@link
+   * CommitteeStateTracker.Member} becomes a {@link CommitteeMember} carrying its (possibly empty)
+   * hot credential and whether it <em>counts</em> at {@code epoch} — authorized, not resigned, term
+   * not expired ({@link CommitteeStateTracker.Member#activeAt}). The quorum is the tracker's {@link
+   * CommitteeStateTracker#threshold() threshold}; {@code elected} and {@code healthy} both mirror
+   * whether a committee currently stands ({@link CommitteeStateTracker#hasCommittee()}).
+   *
+   * <p>The committee <em>accepted ratio</em> is a head-count over the counting members'
+   * hot-credential votes and reads only {@code members}; {@code quorum}/{@code elected}/{@code
+   * healthy} matter to the RATIFY threshold gate, not the served ratio. A from-genesis index that
+   * seeds no committee yields a tracker with no members, so this returns a members-less {@link
+   * CommitteeState} (a 0/0 ratio the caller renders as {@code null}) — the honest degrade, exactly
+   * like {@link #emptyCommittee()}.
+   */
+  public static CommitteeState committeeStateFrom(CommitteeStateTracker tracker, long epoch) {
+    List<CommitteeMember> members = new ArrayList<>(tracker.memberCount());
+    tracker
+        .members()
+        .values()
+        .forEach(m -> members.add(new CommitteeMember(m.hotCredential(), m.activeAt(epoch))));
+    return new CommitteeState(
+        members, tracker.threshold(), tracker.hasCommittee(), tracker.hasCommittee());
   }
 
   // ---- Inputs assembly -------------------------------------------------------------------------
