@@ -86,7 +86,15 @@ public final class RelayService implements AutoCloseable {
       // relays this relay DIALS (serving its chain + PeerSharing, advertising its reachable public
       // address) so real pools discover + dial it and pull our forged blocks. null/blank ⇒ off
       // (serve + swarm only). Useful only with an {@code advertise} address set.
-      String bootstrap) {
+      String bootstrap,
+      // #96: expect a PROXY protocol header on the public fan-out listener — set only when this
+      // relay sits behind the fly edge proxy with `handlers = ["proxy_proto"]` on that service, so
+      // a
+      // forwarded external peer's real client IP is recovered for the external-vs-6PN gauge. Direct
+      // 6PN swarm siblings + loopback peers on the same listener arrive without a header and fall
+      // back to the socket address unchanged. false ⇒ the socket address is the identity (the
+      // WG/socat/test paths).
+      boolean expectProxyHeader) {
 
     /** Dial-mode config (topology (ii): the relay dials the upstream; no upstream listener). */
     public Config(
@@ -115,7 +123,48 @@ public final class RelayService implements AutoCloseable {
           null,
           false,
           null,
-          null);
+          null,
+          false);
+    }
+
+    /**
+     * The pre-#96 full config (no {@code expectProxyHeader}) — delegates with the flag off. Keeps
+     * every existing caller (and every {@code deriveConfig}/test that built the 15-field config)
+     * source-compatible.
+     */
+    public Config(
+        long networkMagic,
+        String upstreamHost,
+        int upstreamPort,
+        int listenPort,
+        int windowHeaders,
+        int bodyCacheBlocks,
+        int txBuffer,
+        long reconnectBackoffMillis,
+        String bodyStore,
+        String bodyDir,
+        int upstreamListenPort,
+        String poolColdVKeyHex,
+        boolean swarm,
+        String advertise,
+        String bootstrap) {
+      this(
+          networkMagic,
+          upstreamHost,
+          upstreamPort,
+          listenPort,
+          windowHeaders,
+          bodyCacheBlocks,
+          txBuffer,
+          reconnectBackoffMillis,
+          bodyStore,
+          bodyDir,
+          upstreamListenPort,
+          poolColdVKeyHex,
+          swarm,
+          advertise,
+          bootstrap,
+          false);
     }
   }
 
@@ -207,7 +256,11 @@ public final class RelayService implements AutoCloseable {
             config.networkMagic(),
             window,
             txForwarder,
-            (base, peer) -> base,
+            // #96: per-connection park-at-tip decorator — reports to the registry when this peer's
+            // ChainSync catches up to our tip (onAwaitTip) and when the wait ends (onTipAvailable),
+            // keyed by the same peer label (the real client IP on the proxied fan-out). Everything
+            // else is forwarded verbatim, so the window's event-driven tip-follow is preserved.
+            (base, peer) -> new ParkTrackingChainReader(base, peer, peerRegistry),
             // On connect/disconnect, feed the peer registry (external-vs-fdaa classification, #89)
             // AND keep the existing per-peer log line — the observability the socat forwarder could
             // not give.
@@ -218,7 +271,11 @@ public final class RelayService implements AutoCloseable {
             peer -> {
               peerRegistry.onDisconnect(peer);
               System.out.printf("📴 relay peer disconnected: %s%n", peer);
-            });
+            },
+            // #96: when the fan-out is fly-proxied, expect the PROXY header so a forwarded external
+            // peer's real IP becomes its identity (this overload also waives the per-IP eclipse cap
+            // for the shared fly-proxy socket source, as a WG/SSH forwarder does). Off ⇒ unchanged.
+            config.expectProxyHeader());
     // The relay-fleet heartbeat reads the peer registry + the served window tip (no new upstream
     // plumbing) and emits one scrapable line per interval; started/stopped with the service.
     this.heartbeat =

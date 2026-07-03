@@ -103,4 +103,58 @@ final class RelayServiceHeartbeatTest {
     }
     upstreamDb.close();
   }
+
+  @Test
+  @Timeout(30)
+  void anExternalPeerCaughtUpAtTheTipSurfacesInTheExtParkedGauge(@TempDir Path dir)
+      throws Exception {
+    int kBlocks = 3;
+    ChainDb upstreamDb = new ChainDb(new ImmutableDb(dir.resolve("up")), 2160);
+    List<Blk> chain = RelayChainFixtures.chain(kBlocks);
+    RelayChainFixtures.seed(upstreamDb, chain);
+    try (RelayServer upstream = new RelayServer(0, MAGIC, new ChainDbChainReader(upstreamDb))) {
+      upstream.start();
+      RelayService.Config cfg =
+          new RelayService.Config(
+              MAGIC, "localhost", upstream.port(), 0, 1000, 1000, 0, 100, "mem", null);
+      try (RelayService relay = new RelayService(cfg)) {
+        relay.start();
+        await(() -> relay.window().headerCount() == kBlocks, 20_000);
+        assertEquals(0, relay.peerRegistry().snapshot().externalParkedPeers(), "none parked yet");
+
+        Mux peer = Mux.connectTcp("localhost", relay.listenPort(), 5_000);
+        assertInstanceOf(
+            HandshakeResult.Accepted.class,
+            HandshakeClient.negotiate(peer.channel(MiniProtocolId.HANDSHAKE), MAGIC));
+        ChainSyncClient chainSync = new ChainSyncClient(peer.channel(MiniProtocolId.CHAIN_SYNC));
+        assertInstanceOf(
+            ChainSyncMessage.IntersectFound.class, chainSync.findIntersect(List.of(Point.ORIGIN)));
+
+        // Drain to our tip: the first requestNext is a RollBackward to the intersection, then one
+        // RollForward per block.
+        chainSync.requestNext(); // RollBackward → origin
+        for (int i = 0; i < kBlocks; i++) {
+          chainSync.requestNext(); // RollForward each block
+        }
+        // The next requestNext reaches the tip: the relay sends AwaitReply and parks, marking this
+        // peer parked-at-tip. It blocks until the chain grows, so drive it on a background thread.
+        Thread parkPoll = Thread.ofVirtual().start(chainSync::requestNext);
+        try {
+          await(() -> relay.peerRegistry().snapshot().externalParkedPeers() == 1, 10_000);
+          RelayHeartbeat.Sample sample = relay.heartbeatTick();
+          assertEquals(
+              1,
+              sample.externalParkedPeers(),
+              "an external peer caught up + parked at the served tip is counted");
+          assertTrue(sample.logLine().contains("ext-parked=1"));
+        } finally {
+          peer.close(); // unblocks the parked requestNext (onTipAvailable clears the mark)
+          parkPoll.join(2_000);
+        }
+        // Once it disconnects, ext-parked returns to zero.
+        await(() -> relay.peerRegistry().snapshot().externalParkedPeers() == 0, 10_000);
+      }
+    }
+    upstreamDb.close();
+  }
 }

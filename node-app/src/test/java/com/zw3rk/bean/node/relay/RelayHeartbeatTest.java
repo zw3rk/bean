@@ -142,6 +142,27 @@ final class RelayHeartbeatTest {
   }
 
   @Test
+  void aTickSurfacesTheExternalParkedCountInTheSampleAndLine() {
+    RelayPeerRegistry reg = new RelayPeerRegistry();
+    String pool = "inbound:/1.2.3.4:40001"; // external pool
+    String sibling = "inbound:/fdaa:0:1::2:3001"; // fly-6PN sibling
+    reg.onConnect(pool);
+    reg.onConnect(sibling);
+    reg.onParked(pool); // the external pool caught up and is parked at our tip
+    reg.onParked(sibling); // a swarm sibling parked too — must NOT count as external-parked
+    AtomicReference<Tip> tip = new AtomicReference<>(tipAt(1000, 42));
+    List<String> lines = new ArrayList<>();
+
+    RelayHeartbeat.Sample s = heartbeat(reg, tip, lines).tick();
+
+    assertEquals(1, s.externalParkedPeers(), "one external pool parked at the tip");
+    assertEquals(1, s.externalPeers());
+    assertTrue(lines.get(0).contains("ext-parked=1"), "the line carries the ext-parked gauge");
+    assertTrue(lines.get(0).contains("ext=1"), "and still the external-peer count");
+    assertTrue(RelayHeartbeat.csvHeader().contains("external_parked_peers"));
+  }
+
+  @Test
   void networkNamesResolveFromMagicWithAFallback() {
     assertEquals("mainnet", RelayHeartbeat.networkName(764824073L));
     assertEquals("preview", RelayHeartbeat.networkName(2L));

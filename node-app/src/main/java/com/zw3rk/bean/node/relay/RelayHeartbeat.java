@@ -28,7 +28,9 @@ import java.util.function.Supplier;
  *
  * <ul>
  *   <li><b>external peers</b> — distinct real pools pulling on the fan-out port (the retire-socat
- *       readiness number), split from the fly-6PN swarm siblings;
+ *       readiness number), split from the fly-6PN swarm siblings, and further split out as
+ *       <b>ext-parked</b> — the subset currently parked at the served tip (caught up, awaiting the
+ *       next block), the sharpest "real pools follow us in real time" signal;
  *   <li><b>served tip</b> — slot + block number the relay is fanning out;
  *   <li><b>parked</b> — the tip did NOT advance across this heartbeat interval. This is the cheap,
  *       zero-extra-plumbing backhaul-stall detector: a following relay whose served tip is frozen
@@ -137,6 +139,7 @@ public final class RelayHeartbeat implements AutoCloseable {
             block,
             advance,
             parked,
+            peers.externalParkedPeers(),
             peers.externalPeers(),
             peers.internalPeers(),
             peers.activeConnections());
@@ -163,8 +166,8 @@ public final class RelayHeartbeat implements AutoCloseable {
    * The CSV header for a {@code relay-health-<net>.csv} stream (matches {@link Sample#csvRow()}).
    */
   public static String csvHeader() {
-    return "ts_ms,net,served_tip_slot,served_tip_block,tip_advance,parked,external_peers,"
-        + "internal_peers,active_conns";
+    return "ts_ms,net,served_tip_slot,served_tip_block,tip_advance,parked,external_parked_peers,"
+        + "external_peers,internal_peers,active_conns";
   }
 
   /** Map a network magic to its short name; an unknown magic falls back to {@code magic-<n>}. */
@@ -195,6 +198,8 @@ public final class RelayHeartbeat implements AutoCloseable {
    * @param tipAdvance slots gained since the previous tick ({@code 0} on the first tick; {@code
    *     <=0} ⇒ parked)
    * @param parked the tip did not advance across the interval — a backhaul-stall signal
+   * @param externalParkedPeers distinct real external peers parked at the served tip (the sharpest
+   *     retire-socat readiness number — real pools following us in real time)
    * @param externalPeers distinct real external peers currently pulling (the retire-socat number)
    * @param internalPeers distinct fly-6PN swarm siblings currently connected
    * @param activeConnections total live inbound connections
@@ -206,6 +211,7 @@ public final class RelayHeartbeat implements AutoCloseable {
       long servedTipBlock,
       long tipAdvance,
       boolean parked,
+      int externalParkedPeers,
       int externalPeers,
       int internalPeers,
       int activeConnections) {
@@ -213,11 +219,12 @@ public final class RelayHeartbeat implements AutoCloseable {
     /** A one-line, emoji-tagged, greppable heartbeat for the node log. */
     public String logLine() {
       return String.format(
-          "💓 [relay %s] tip slot=%d blk=%d Δ=%d | peers ext=%d int=%d conns=%d%s",
+          "💓 [relay %s] tip slot=%d blk=%d Δ=%d | peers ext-parked=%d ext=%d int=%d conns=%d%s",
           network,
           servedTipSlot,
           servedTipBlock,
           tipAdvance,
+          externalParkedPeers,
           externalPeers,
           internalPeers,
           activeConnections,
@@ -227,13 +234,14 @@ public final class RelayHeartbeat implements AutoCloseable {
     /** The CSV row matching {@link RelayHeartbeat#csvHeader()}. */
     public String csvRow() {
       return String.format(
-          "%d,%s,%d,%d,%d,%d,%d,%d,%d",
+          "%d,%s,%d,%d,%d,%d,%d,%d,%d,%d",
           timestampMillis,
           network,
           servedTipSlot,
           servedTipBlock,
           tipAdvance,
           parked ? 1 : 0,
+          externalParkedPeers,
           externalPeers,
           internalPeers,
           activeConnections);

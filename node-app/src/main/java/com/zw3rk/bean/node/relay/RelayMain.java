@@ -168,6 +168,7 @@ public final class RelayMain {
     String advertise =
         null; // the public host:port this relay advertises about itself (PeerSharing)
     String bootstrap = null; // #89: host:port|… of public relays to DIAL for PeerSharing discovery
+    boolean proxyProto = false; // #96: expect a PROXY header on the fan-out (behind the fly proxy)
 
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
@@ -177,6 +178,7 @@ public final class RelayMain {
         case "--pool-cold-vkey" -> poolColdVKeyHex = args[++i];
         case "--bootstrap" -> bootstrap = args[++i];
         case "--swarm" -> swarm = true;
+        case "--proxy-proto" -> proxyProto = true;
         case "--advertise" -> advertise = args[++i];
         case "--listen" -> listenPort = Integer.parseInt(args[++i]);
         case "--window-headers" -> windowHeaders = Integer.parseInt(args[++i]);
@@ -236,7 +238,8 @@ public final class RelayMain {
         bodyDir,
         swarm,
         advertise,
-        bootstrap);
+        bootstrap,
+        proxyProto);
   }
 
   /**
@@ -265,7 +268,8 @@ public final class RelayMain {
       String bodyDir,
       boolean swarm,
       String advertise,
-      String bootstrap) {
+      String bootstrap,
+      boolean expectProxyHeader) {
     if (!bodyStore.equals("mem") && !bodyStore.equals("disk")) {
       throw new IllegalArgumentException("body-store must be 'mem' or 'disk', got: " + bodyStore);
     }
@@ -292,7 +296,8 @@ public final class RelayMain {
         coldVKeyHex,
         swarm,
         advertise,
-        bootstrap);
+        bootstrap,
+        expectProxyHeader);
   }
 
   // ---- multi-network mode: --net <network>:<key=value,...> ------------------------------------
@@ -364,15 +369,15 @@ public final class RelayMain {
 
   /**
    * Parse one {@code --net} spec — {@code <network>:listen=<port>,upstream-listen=<port>,
-   * pool-cold-vkey=<hex>[,upstream=<host:port>][,swarm][,advertise=<host:port>][,window-headers=<n>]
-   * [,body-store=mem|disk][,body-dir=<path>][,tx-buffer=<n>][,magic=<n>]} — into a {@link
-   * RelayService.Config}. {@code magic=<n>} sets the network magic explicitly for a custom network
-   * (e.g. {@code leios}, magic 164) that {@link NetworkTarget} does not know; otherwise the magic
-   * is resolved from the {@code <network>} name. {@code listen} is required; exactly one of {@code
-   * upstream-listen} / {@code upstream} is required; {@code pool-cold-vkey} (64 hex chars) is
-   * required iff {@code upstream-listen}; {@code advertise} is the public {@code host:port} this
-   * relay advertises about itself via PeerSharing; {@code swarm} is a valueless flag; the rest are
-   * optional and default to the single-network defaults.
+   * pool-cold-vkey=<hex>[,upstream=<host:port>][,swarm][,proxy-proto][,advertise=<host:port>]
+   * [,window-headers=<n>][,body-store=mem|disk][,body-dir=<path>][,tx-buffer=<n>][,magic=<n>]} —
+   * into a {@link RelayService.Config}. {@code magic=<n>} sets the network magic explicitly for a
+   * custom network (e.g. {@code leios}, magic 164) that {@link NetworkTarget} does not know;
+   * otherwise the magic is resolved from the {@code <network>} name. {@code listen} is required;
+   * exactly one of {@code upstream-listen} / {@code upstream} is required; {@code pool-cold-vkey}
+   * (64 hex chars) is required iff {@code upstream-listen}; {@code advertise} is the public {@code
+   * host:port} this relay advertises about itself via PeerSharing; {@code swarm} is a valueless
+   * flag; the rest are optional and default to the single-network defaults.
    */
   static RelayService.Config parseNetSpec(String spec) {
     int colon = spec.indexOf(':'); // network name has no colon (host:port lives in a value)
@@ -388,6 +393,7 @@ public final class RelayMain {
     String upstream = null;
     String poolColdVKeyHex = null;
     boolean swarm = false;
+    boolean proxyProto = false; // #96: expect a PROXY header on the fan-out (behind the fly proxy)
     String advertise = null; // public host:port this relay advertises about itself (PeerSharing)
     String bootstrap = null; // #89: host:port|… of public relays to DIAL for PeerSharing discovery
     Integer windowHeaders = null;
@@ -400,8 +406,12 @@ public final class RelayMain {
       if (token.isEmpty()) {
         continue;
       }
-      if (token.equals("swarm")) { // the only valueless flag
+      if (token.equals("swarm")) { // a valueless flag
         swarm = true;
+        continue;
+      }
+      if (token.equals("proxy-proto")) { // #96: valueless flag — this fan-out is fly-proxied
+        proxyProto = true;
         continue;
       }
       int eq = token.indexOf('=');
@@ -477,7 +487,8 @@ public final class RelayMain {
         bodyDir,
         swarm,
         advertise,
-        bootstrap);
+        bootstrap,
+        proxyProto);
   }
 
   private record HostPort(String host, int port) {}

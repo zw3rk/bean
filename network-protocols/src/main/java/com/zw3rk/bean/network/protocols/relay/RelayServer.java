@@ -268,6 +268,37 @@ public final class RelayServer implements AutoCloseable {
   }
 
   /**
+   * As the 7-arg overload, plus #96 {@code expectProxyHeader}: expect a PROXY protocol header on the
+   * accept path (this listener sits behind the fly edge proxy with {@code handlers =
+   * ["proxy_proto"]}) so a forwarded peer's real client IP becomes its label. Because every proxied
+   * external peer then shares the one fly-proxy socket source, the per-IP eclipse cap is waived for
+   * this listener (the same waiver a WG/SSH forwarder gets); the global cap still bounds the total.
+   * {@code false} is identical to the 7-arg overload.
+   */
+  public RelayServer(
+      int port,
+      long networkMagic,
+      ChainReader reader,
+      TxConsumer txConsumer,
+      BiFunction<ChainReader, String, ChainReader> perPeerReader,
+      Consumer<String> onPeerConnected,
+      Consumer<String> onPeerDisconnected,
+      boolean expectProxyHeader)
+      throws IOException {
+    this(
+        port,
+        networkMagic,
+        reader,
+        txConsumer,
+        perPeerReader,
+        onPeerConnected,
+        onPeerDisconnected,
+        MAX_CONNECTIONS,
+        expectProxyHeader,
+        expectProxyHeader);
+  }
+
+  /**
    * As the canonical constructor below, but with {@code expectProxyHeader = false} (the socket
    * address is the peer identity). Every pre-#96 caller routes here, so their behaviour is
    * unchanged.

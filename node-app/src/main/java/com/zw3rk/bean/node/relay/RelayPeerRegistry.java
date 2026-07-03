@@ -17,8 +17,10 @@
 package com.zw3rk.bean.node.relay;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * The relay-side inbound-peer registry — the DIRECT measurement of #89. It consumes the exact peer
@@ -57,6 +59,13 @@ public final class RelayPeerRegistry {
   private final Map<String, Integer> connectionsByHost = new HashMap<>();
   // host key → true when internal (fly-6PN sibling). Cached so snapshot() need not re-parse.
   private final Map<String, Boolean> internalByHost = new HashMap<>();
+  // #96: the full connection LABELS (with the ephemeral port, so per-connection) whose ChainSync is
+  // currently PARKED AT THE TIP — the peer has caught up and is awaiting the next block. This is
+  // the
+  // true #89 signal: an external peer parked at the served tip is following us in real time (not
+  // merely mid-catch-up), so `ext-parked` is the sharpest retire-socat readiness number. Fed by the
+  // per-peer reader's onAwaitTip/onTipAvailable hooks; a label is also dropped on disconnect.
+  private final Set<String> parkedLabels = new HashSet<>();
   // Total live connections (counts every connection, including duplicates from one host).
   private int activeConnections;
 
@@ -75,6 +84,8 @@ public final class RelayPeerRegistry {
   public void onDisconnect(String peerLabel) {
     String host = hostKey(peerLabel);
     synchronized (lock) {
+      // Drop any parked mark for this exact connection (a peer that dropped while parked at tip).
+      parkedLabels.remove(peerLabel);
       Integer count = connectionsByHost.get(host);
       if (count == null) {
         return; // an unmatched disconnect (never registered) — a no-op, not an underflow
@@ -91,6 +102,24 @@ public final class RelayPeerRegistry {
     }
   }
 
+  /**
+   * Mark this connection as PARKED AT THE TIP — its ChainSync has caught up to the served tip and
+   * is awaiting the next block (the per-peer reader's {@code onAwaitTip} hook). Keyed by the full
+   * connection label so two connections from one host are tracked independently.
+   */
+  public void onParked(String peerLabel) {
+    synchronized (lock) {
+      parkedLabels.add(peerLabel);
+    }
+  }
+
+  /** The park wait ended (chain grew, or the peer disconnected) — no longer parked at the tip. */
+  public void onUnparked(String peerLabel) {
+    synchronized (lock) {
+      parkedLabels.remove(peerLabel);
+    }
+  }
+
   /** An immutable, point-in-time count of the inbound surface for one heartbeat. */
   public Snapshot snapshot() {
     synchronized (lock) {
@@ -103,19 +132,33 @@ public final class RelayPeerRegistry {
           external++;
         }
       }
-      return new Snapshot(external, internal, activeConnections);
+      // #96: distinct EXTERNAL hosts that have at least one connection parked at the served tip —
+      // the sharpest #89 signal (real pools following us in real time, not just mid-catch-up). A
+      // swarm sibling parked at the tip is internal, so it never counts here; a parked external
+      // peer
+      // counts once regardless of how many of its connections are parked.
+      Set<String> externalParkedHosts = new HashSet<>();
+      for (String label : parkedLabels) {
+        if (!isInternal(label)) {
+          externalParkedHosts.add(hostKey(label));
+        }
+      }
+      return new Snapshot(externalParkedHosts.size(), external, internal, activeConnections);
     }
   }
 
   /**
    * The inbound surface at a moment.
    *
+   * @param externalParkedPeers distinct real external peers currently PARKED AT THE TIP (caught up,
+   *     awaiting the next block) — the sharpest retire-socat readiness number
    * @param externalPeers distinct real external peers (non-{@code fdaa:}) currently connected — the
    *     retire-socat readiness number
    * @param internalPeers distinct fly-6PN swarm siblings ({@code fdaa:}) currently connected
    * @param activeConnections total live inbound connections (duplicates from one host counted)
    */
-  public record Snapshot(int externalPeers, int internalPeers, int activeConnections) {}
+  public record Snapshot(
+      int externalParkedPeers, int externalPeers, int internalPeers, int activeConnections) {}
 
   /**
    * Classify a peer label as an internal fly-6PN swarm sibling. True iff the address is in the fly

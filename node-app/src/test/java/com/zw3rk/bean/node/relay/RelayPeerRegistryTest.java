@@ -140,8 +140,80 @@ final class RelayPeerRegistryTest {
     RelayPeerRegistry reg = new RelayPeerRegistry();
     reg.onDisconnect(external("9.9.9.9", 1)); // never connected
     RelayPeerRegistry.Snapshot s = reg.snapshot();
+    assertEquals(0, s.externalParkedPeers());
     assertEquals(0, s.externalPeers(), "counts never go negative");
     assertEquals(0, s.internalPeers());
+    assertEquals(0, s.activeConnections());
+  }
+
+  // ---- parked-at-tip (#96): the sharpest external signal ---------------------------------------
+
+  @Test
+  void countsAnExternalPeerParkedAtTheTipButNotASwarmSibling() {
+    RelayPeerRegistry reg = new RelayPeerRegistry();
+    String pool = external("1.2.3.4", 40001);
+    String sibling = fdaa("fdaa:0:1::2", 3001);
+    reg.onConnect(pool);
+    reg.onConnect(sibling);
+    // Both caught up to the tip and parked awaiting the next block.
+    reg.onParked(pool);
+    reg.onParked(sibling);
+
+    RelayPeerRegistry.Snapshot s = reg.snapshot();
+    assertEquals(1, s.externalParkedPeers(), "the external pool parked at the tip counts");
+    assertEquals(1, s.externalPeers());
+    assertEquals(1, s.internalPeers());
+    // A swarm sibling parked at the tip is internal — it must NOT inflate the external-parked
+    // gauge.
+    assertTrue(
+        s.externalParkedPeers() <= s.externalPeers(),
+        "ext-parked can never exceed the external-peer count");
+  }
+
+  @Test
+  void unparkingClearsTheParkedCountButKeepsTheConnection() {
+    RelayPeerRegistry reg = new RelayPeerRegistry();
+    String pool = external("5.6.7.8", 41000);
+    reg.onConnect(pool);
+    reg.onParked(pool);
+    assertEquals(1, reg.snapshot().externalParkedPeers(), "parked at tip");
+
+    reg.onUnparked(pool); // the chain grew / the peer polled again — no longer parked
+    RelayPeerRegistry.Snapshot s = reg.snapshot();
+    assertEquals(0, s.externalParkedPeers(), "no longer parked at the tip");
+    assertEquals(1, s.externalPeers(), "but still a connected external peer");
+  }
+
+  @Test
+  void aParkedHostWithTwoConnectionsCountsOnceAndOneParkedConnClearsCleanly() {
+    RelayPeerRegistry reg = new RelayPeerRegistry();
+    String a = external("1.2.3.4", 40001);
+    String b = external("1.2.3.4", 40002); // same host, second connection
+    reg.onConnect(a);
+    reg.onConnect(b);
+    reg.onParked(a);
+    reg.onParked(b);
+    assertEquals(1, reg.snapshot().externalParkedPeers(), "one DISTINCT parked host despite two");
+
+    reg.onUnparked(a);
+    assertEquals(
+        1, reg.snapshot().externalParkedPeers(), "still parked while its other conn is parked");
+    reg.onUnparked(b);
+    assertEquals(0, reg.snapshot().externalParkedPeers(), "unparked once both conns leave the tip");
+  }
+
+  @Test
+  void disconnectWhileParkedDropsTheParkedMark() {
+    RelayPeerRegistry reg = new RelayPeerRegistry();
+    String pool = external("9.8.7.6", 42000);
+    reg.onConnect(pool);
+    reg.onParked(pool);
+    assertEquals(1, reg.snapshot().externalParkedPeers());
+
+    reg.onDisconnect(pool); // the peer dropped while parked at the tip
+    RelayPeerRegistry.Snapshot s = reg.snapshot();
+    assertEquals(0, s.externalParkedPeers(), "a parked peer that disconnects clears its mark");
+    assertEquals(0, s.externalPeers());
     assertEquals(0, s.activeConnections());
   }
 }
