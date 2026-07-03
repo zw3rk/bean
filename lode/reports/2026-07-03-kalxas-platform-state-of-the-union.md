@@ -427,7 +427,7 @@ PUT** (an *integrity*/cache-poisoning risk, which the DoW-framed PRD treats only
 | 1 | Coordinator fail-open unauth R2 write | Security | Critical | C-1 |
 | 2 | Uploaded body not content-address-verified → cache poisoning | Security/Integrity | Critical | C-2 |
 | 3 | Persistent XSS (no CSP; malicious asset name) | Security | High | H-3 |
-| 4 | Both Hetzner boxes are single machines (no HA); ClickHouse has no replica | Availability | High | §3.1 |
+| 4 | Both Hetzner boxes are single machines (no HA); ClickHouse has no replica | Availability | High | §3.1; follow-up [kalxas-ha-standby-r2-restore-drill.md](../plan/kalxas-ha-standby-r2-restore-drill.md) |
 | 5 | World-open Hetzner origins + node-exporter; no WAF/rate-limit/quota | DoW/DDoS | High | R1/R6/R7 |
 | 6 | `/v1/stream` + expensive analytics unauthenticated, uncapped | DoW | High | H-1 / cost-class |
 | 7 | Public arbitrary-SQL `/clickhouse` passthrough; missing CH `max_*` limits | Security/DoW | Medium-High | M-1 / R9 |
@@ -474,7 +474,9 @@ PUT** (an *integrity*/cache-poisoning risk, which the DoW-framed PRD treats only
 12. Make app-bundle deploys **reproducible** (bring bean-index/sentry bundles under a declarative
     build+publish so `colmena apply` reproduces the running version); finish the `bean-sentry` rename.
 13. Consider **HA for ClickHouse / Box A** (the sole analytics store + public-API backend) — even a warm
-    standby + R2 restore drill; document the RPO.
+    standby + R2 restore drill; document the RPO. **→ tracked in the follow-up plan
+    [kalxas-ha-standby-r2-restore-drill.md](../plan/kalxas-ha-standby-r2-restore-drill.md)** (protect the
+    non-re-derivable event stream first; prove a restore before building a standby).
 14. **Rotate + split the fleet-wide tokens** (coordinator `AUTH_TOKEN`, the thrice-reused collector token);
     separate the sentry capture IP from the registered production relay round-robin.
 

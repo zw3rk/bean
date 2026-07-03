@@ -141,6 +141,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/increment-6-handoff.md](plan/increment-6-handoff.md) — Increment 6 (live pparams via governance) — session handoff & continuation
 - [plan/kalxas-ddos-cost-latency-protection-prd.md](plan/kalxas-ddos-cost-latency-protection-prd.md) — DDoS, Denial-of-Wallet, and Latency Protection Guide
 - [plan/kalxas-event-agent-platform-prd.md](plan/kalxas-event-agent-platform-prd.md) — Kalxas event-agent platform - signals, playbooks, and handled intelligence
+- [plan/kalxas-ha-standby-r2-restore-drill.md](plan/kalxas-ha-standby-r2-restore-drill.md) — Kalxas HA / standby + R2-restore drill
 - [plan/kalxas-taptools-plus-roadmap.md](plan/kalxas-taptools-plus-roadmap.md) — Kalxas TapTools-plus comprehensive roadmap
 - [plan/kalxas-telegram-intelligence-bot-prd.md](plan/kalxas-telegram-intelligence-bot-prd.md) — kalxas Telegram intelligence bot - Stars monetization and alert delivery
 - [plan/kalxas-tokenized-access-passes-prd.md](plan/kalxas-tokenized-access-passes-prd.md) — Kalxas tokenized access passes - Cardano-native credentials for bounded intelligence access
