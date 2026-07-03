@@ -9,6 +9,16 @@ Create a **new fly app** and run **one relay per machine serving preview + prepr
 on **256 MB boxes**, deployed the same way as the bean-sentries (`make relay-fly-*` ≈ `make
 sentry-fly-*`). The darwin-2 preview + preprod producers both dial this app (topology i).
 
+> ## ⚠ DEPLOY ≠ SCALE — re-run `make relay-fly-scale` after every deploy/rebuild
+> `make relay-fly-deploy` (`fly deploy`) only ever touches the **`primary_region` (fra)** and updates
+> machines **in place** — it does NOT spread across regions and does NOT re-spread. Regional spread is the
+> **separate** `make relay-fly-scale`, which clones **BOTH** process groups (`relays`=preview+preprod,
+> `leios`=:3003) into every region in `RELAY_REGIONS` (default `fra,iad,sjc,sin,nrt,gru`). **A rebuild /
+> scale-down collapses the whole fleet to fra-only, and it stays that way across deploys** — a
+> single-region relay can't reach the network fast → **Δ>5 propagation losses**. Incident 2026-07-03:
+> fra-only survived four deploys unnoticed. Always `make relay-fly-status` after deploying + re-run
+> `relay-fly-scale` if any region is missing a group. (`scale.sh` is idempotent.)
+
 > **The multi-network 256 MB relay is the current `cloud/relay-fly`.** One JVM serves every network in
 > `RELAY_NETWORKS` (preview + preprod) on the 4-port model, with bodies off-heap via `body-store=disk`
 > so the heap stays tiny on a 256 MB box. Deploy with `make relay-fly-deploy` + `make relay-fly-scale`.
