@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.index;
 
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.index.http.JsonParser;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.Pots;
@@ -121,6 +122,242 @@ public final class GenesisAccounting {
         longField(pp, "keyDeposit"),
         longField(pp, "poolDeposit"),
         longField(pp, "maxTxSize"));
+  }
+
+  // ---- #78: the later-era (Alonzo / Babbage / Conway) launch-default protocol parameters --------
+  //
+  // The Shelley genesis carries only the parameters that existed at Shelley launch; every parameter
+  // introduced by a later era lives in that era's genesis file. To serve a COMPLETE Conway pparams
+  // set on the from-genesis path (where there is no Conway snapshot to decode) bean must reproduce
+  // the node's cross-era `translatePParams` / `upgradePParams`: take each field's LAUNCH DEFAULT
+  // from
+  // the era that introduced it. These are the value the parameter had when its era began — current
+  // only insofar as no later on-chain update (a pre-Conway `update` proposal or a Conway
+  // `ParameterChange` enactment) has moved it since (task #81 folds those; until then a
+  // governance-changed field may lag — flagged honestly at the served surface).
+
+  /**
+   * The <b>Alonzo/Babbage-era launch defaults</b> parsed from an {@code alonzo-genesis.json}: the
+   * Plutus execution-unit prices + limits (Alonzo) and the coins-per-UTxO-byte (Babbage, derived
+   * from Alonzo's per-<em>word</em> value). {@code coinsPerUtxoByte} is the value the served
+   * cardanoscan {@code utxoCostPerByte} maps to; {@code priceMem}/{@code priceSteps} back the
+   * served execution prices; the collateral / value-size / collateral-input limits back the
+   * same-named cardanoscan fields.
+   */
+  public record AlonzoParams(
+      long coinsPerUtxoByte,
+      Ratio priceMem,
+      Ratio priceSteps,
+      long maxTxExUnitsMem,
+      long maxTxExUnitsSteps,
+      long maxBlockExUnitsMem,
+      long maxBlockExUnitsSteps,
+      long maxValueSize,
+      long collateralPercentage,
+      long maxCollateralInputs) {}
+
+  /**
+   * The <b>Conway-era launch defaults</b> parsed from a {@code conway-genesis.json}: the
+   * governance-action deposit + lifetime, the constitutional-committee bounds, the DRep deposit +
+   * inactivity period, and the reference-script cost per byte. {@code govActionDeposit} backs the
+   * served cardanoscan {@code govActionDeposit}; the rest complete the Conway PParams array.
+   */
+  public record ConwayParams(
+      long govActionDeposit,
+      long govActionLifetime,
+      long committeeMinSize,
+      long committeeMaxTermLength,
+      long dRepDeposit,
+      long dRepActivity,
+      Ratio minFeeRefScriptCostPerByte) {}
+
+  /**
+   * A Haskell heap word is 8 bytes — the Babbage {@code coinsPerUTxOWord → coinsPerUTxOByte} ratio.
+   */
+  private static final long BYTES_PER_WORD = 8L;
+
+  /**
+   * Parse the Alonzo/Babbage launch defaults from an {@code alonzo-genesis.json}. The Babbage
+   * coins-per-UTxO-<em>byte</em> is derived from Alonzo's {@code lovelacePerUTxOWord} by the node's
+   * Babbage translation ({@code cardano-ledger} {@code Cardano.Ledger.Babbage.Translation}: {@code
+   * coinsPerUTxOByte = lovelacePerUTxOWord `div` 8}, a heap word being 8 bytes) — e.g. Preview
+   * {@code 34482 / 8 = 4310}, byte-identical to the value the deployed Conway snapshot carries.
+   *
+   * @throws IllegalArgumentException on malformed JSON or a missing/ill-typed required field
+   */
+  public static AlonzoParams parseAlonzoParams(String json) {
+    Map<String, Object> m = asObject(JsonParser.parse(json), "alonzo-genesis");
+    long coinsPerUtxoByte = longField(m, "lovelacePerUTxOWord") / BYTES_PER_WORD;
+    Map<String, Object> prices = obj(m, "executionPrices");
+    Ratio priceMem = ratioObj(obj(prices, "prMem"));
+    Ratio priceSteps = ratioObj(obj(prices, "prSteps"));
+    Map<String, Object> txEx = obj(m, "maxTxExUnits");
+    Map<String, Object> blockEx = obj(m, "maxBlockExUnits");
+    return new AlonzoParams(
+        coinsPerUtxoByte,
+        priceMem,
+        priceSteps,
+        longField(txEx, "exUnitsMem"),
+        longField(txEx, "exUnitsSteps"),
+        longField(blockEx, "exUnitsMem"),
+        longField(blockEx, "exUnitsSteps"),
+        longField(m, "maxValueSize"),
+        longField(m, "collateralPercentage"),
+        longField(m, "maxCollateralInputs"));
+  }
+
+  /**
+   * Parse the Conway launch defaults from a {@code conway-genesis.json}. {@code
+   * minFeeRefScriptCostPerByte} is a non-negative interval encoded in the genesis as a bare number
+   * (e.g. {@code 15}); it is read exactly into a {@link Ratio}.
+   *
+   * @throws IllegalArgumentException on malformed JSON or a missing/ill-typed required field
+   */
+  public static ConwayParams parseConwayParams(String json) {
+    return conwayParamsFrom(asObject(JsonParser.parse(json), "conway-genesis"));
+  }
+
+  /** {@link ConwayParams} from an already-parsed {@code conway-genesis} object. */
+  private static ConwayParams conwayParamsFrom(Map<String, Object> m) {
+    return new ConwayParams(
+        longField(m, "govActionDeposit"),
+        longField(m, "govActionLifetime"),
+        longField(m, "committeeMinSize"),
+        longField(m, "committeeMaxTermLength"),
+        longField(m, "dRepDeposit"),
+        longField(m, "dRepActivity"),
+        exactRatio(doubleField(m, "minFeeRefScriptCostPerByte")));
+  }
+
+  /**
+   * Assemble a <b>complete</b> Conway {@code PParams} positional-array CBOR (31 fields, indices
+   * 0–30) from the network's per-era genesis launch defaults — the from-genesis equivalent of the
+   * node's cross-era {@code translatePParams} / {@code upgradePParams} (task&nbsp;#78). The layout
+   * mirrors {@code SnapshotLoader.decodePParamsArray} exactly, so {@link
+   * com.zw3rk.bean.ledger.conway.SnapshotLoader#protocolParamsFromArray} decodes it into a
+   * full {@link ProtocolParams} whose every cardanoscan-served field is present:
+   *
+   * <ul>
+   *   <li>Shelley scalars (idx 0–13): minFee/sizes/deposits/EMax/nOpt/a0/rho/tau/protocolVersion/
+   *       minPoolCost — from the {@code shelley-genesis} {@code protocolParams}.
+   *   <li>Babbage coinsPerUTxOByte (idx 14) — from Alonzo's per-word value.
+   *   <li>Alonzo (idx 16–21): execution prices, ex-unit limits, maxValSize, collateralPercentage,
+   *       maxCollateralInputs.
+   *   <li>Conway (idx 22–30): voting thresholds, committee bounds, govActionLifetime/Deposit, DRep
+   *       deposit/activity, minFeeRefScriptCostPerByte.
+   * </ul>
+   *
+   * <p>The cost models (idx 15) are an <b>empty</b> map: cardanoscan's {@code
+   * /network/protocolParams} does not serve cost models, and bean-index's accounting projection
+   * does no phase-2 evaluation, so sourcing the per-language cost vectors from genesis is out of
+   * scope here. The voting-threshold arrays (idx 22/23) are encoded structurally from the genesis
+   * thresholds; the decoder skips both (they are not a served field).
+   *
+   * @throws IllegalArgumentException on malformed JSON or a missing/ill-typed required field in any
+   *     of the three genesis documents
+   */
+  public static byte[] assembleConwayPParamsArray(
+      String shelleyJson, String alonzoJson, String conwayJson) {
+    Map<String, Object> sm = asObject(JsonParser.parse(shelleyJson), "shelley-genesis");
+    Map<String, Object> spp = obj(sm, "protocolParams");
+    Map<String, Object> pv = obj(spp, "protocolVersion");
+    AlonzoParams a = parseAlonzoParams(alonzoJson);
+    Map<String, Object> cm = asObject(JsonParser.parse(conwayJson), "conway-genesis");
+    ConwayParams c = conwayParamsFrom(cm);
+
+    CborWriter w = new CborWriter(256).writeArrayHeader(31);
+    w.writeUInt(longField(spp, "minFeeA")); // 0  minFeeA
+    w.writeUInt(longField(spp, "minFeeB")); // 1  minFeeB
+    w.writeUInt(longField(spp, "maxBlockBodySize")); // 2  maxBlockBodySize
+    w.writeUInt(longField(spp, "maxTxSize")); // 3  maxTxSize
+    w.writeUInt(longField(spp, "maxBlockHeaderSize")); // 4  maxBlockHeaderSize
+    w.writeUInt(longField(spp, "keyDeposit")); // 5  keyDeposit
+    w.writeUInt(longField(spp, "poolDeposit")); // 6  poolDeposit
+    w.writeUInt(longField(spp, "eMax")); // 7  eMax (poolRetireMaxEpoch)
+    w.writeUInt(longField(spp, "nOpt")); // 8  nOpt (stakePoolTargetNum)
+    writeRational(w, exactRatio(doubleField(spp, "a0"))); // 9  a0 (poolPledgeInfluence)
+    writeRational(w, exactRatio(doubleField(spp, "rho"))); // 10 rho (monetaryExpansion)
+    writeRational(w, exactRatio(doubleField(spp, "tau"))); // 11 tau (treasuryCut)
+    w.writeArrayHeader(2)
+        .writeUInt(longField(pv, "major"))
+        .writeUInt(longField(pv, "minor")); // 12 protocolVersion [major, minor]
+    w.writeUInt(longField(spp, "minPoolCost")); // 13 minPoolCost
+    w.writeUInt(a.coinsPerUtxoByte()); // 14 coinsPerUTxOByte (Babbage)
+    w.writeMapHeader(0); // 15 costModels (empty — not served, see javadoc)
+    w.writeArrayHeader(2); // 16 prices = [priceMem, priceSteps]
+    writeRational(w, a.priceMem());
+    writeRational(w, a.priceSteps());
+    w.writeArrayHeader(2)
+        .writeUInt(a.maxTxExUnitsMem())
+        .writeUInt(a.maxTxExUnitsSteps()); // 17 maxTxExUnits [mem, steps]
+    w.writeArrayHeader(2)
+        .writeUInt(a.maxBlockExUnitsMem())
+        .writeUInt(a.maxBlockExUnitsSteps()); // 18 maxBlockExUnits [mem, steps]
+    w.writeUInt(a.maxValueSize()); // 19 maxValSize
+    w.writeUInt(a.collateralPercentage()); // 20 collateralPercentage
+    w.writeUInt(a.maxCollateralInputs()); // 21 maxCollateralInputs
+    writeThresholds(w, obj(cm, "poolVotingThresholds"), POOL_VOTING_ORDER); // 22 (skipped)
+    writeThresholds(w, obj(cm, "dRepVotingThresholds"), DREP_VOTING_ORDER); // 23 (skipped)
+    w.writeUInt(c.committeeMinSize()); // 24 committeeMinSize
+    w.writeUInt(c.committeeMaxTermLength()); // 25 committeeMaxTermLength
+    w.writeUInt(c.govActionLifetime()); // 26 govActionLifetime
+    w.writeUInt(c.govActionDeposit()); // 27 govActionDeposit
+    w.writeUInt(c.dRepDeposit()); // 28 dRepDeposit
+    w.writeUInt(c.dRepActivity()); // 29 dRepActivity
+    writeRational(w, c.minFeeRefScriptCostPerByte()); // 30 minFeeRefScriptCostPerByte
+    return w.toByteArray();
+  }
+
+  /**
+   * The Conway {@code PoolVotingThresholds} field order (cardano-ledger {@code
+   * Conway.Governance.Procedures}): the positional order the pparams array encodes the 5 pool
+   * thresholds in, keyed by their {@code conway-genesis} names.
+   */
+  private static final String[] POOL_VOTING_ORDER = {
+    "motionNoConfidence",
+    "committeeNormal",
+    "committeeNoConfidence",
+    "hardForkInitiation",
+    "ppSecurityGroup"
+  };
+
+  /** The Conway {@code DRepVotingThresholds} field order (10 thresholds), keyed by genesis name. */
+  private static final String[] DREP_VOTING_ORDER = {
+    "motionNoConfidence",
+    "committeeNormal",
+    "committeeNoConfidence",
+    "updateToConstitution",
+    "hardForkInitiation",
+    "ppNetworkGroup",
+    "ppEconomicGroup",
+    "ppTechnicalGroup",
+    "ppGovGroup",
+    "treasuryWithdrawal"
+  };
+
+  /**
+   * Encode a voting-threshold group as a positional array of tag-30 rationals in {@code order} —
+   * the ledger wire shape for {@code (pool|drep)_voting_thresholds}. Skipped by the pparams decoder
+   * (not a served field), but encoded faithfully so the assembled array is a structurally valid
+   * pparams item (e.g. for the governance parameter-change re-encode path).
+   */
+  private static void writeThresholds(CborWriter w, Map<String, Object> group, String[] order) {
+    w.writeArrayHeader(order.length);
+    for (String name : order) {
+      writeRational(w, exactRatio(doubleField(group, name)));
+    }
+  }
+
+  /**
+   * A tag-30 nonnegative_interval {@code 30([numerator, denominator])} — the pparams rational form.
+   */
+  private static void writeRational(CborWriter w, Ratio r) {
+    w.writeTag(30).writeArrayHeader(2).writeInteger(r.numerator()).writeInteger(r.denominator());
+  }
+
+  /** Read a JSON {@code {"numerator": n, "denominator": d}} object into an exact {@link Ratio}. */
+  private static Ratio ratioObj(Map<String, Object> m) {
+    return Ratio.of(longField(m, "numerator"), longField(m, "denominator"));
   }
 
   /**
