@@ -18,6 +18,7 @@ package com.zw3rk.bean.index;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.index.http.JsonParser;
+import com.zw3rk.bean.ledger.conway.HardForkPParams;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.Pots;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
@@ -29,6 +30,8 @@ import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.OptionalLong;
 import java.util.function.LongUnaryOperator;
@@ -358,6 +361,120 @@ public final class GenesisAccounting {
   /** Read a JSON {@code {"numerator": n, "denominator": d}} object into an exact {@link Ratio}. */
   private static Ratio ratioObj(Map<String, Object> m) {
     return Ratio.of(longField(m, "numerator"), longField(m, "denominator"));
+  }
+
+  // ---- T5.4-F: the from-genesis pre-Conway update-fold seed -------------------------------------
+  //
+  // The pre-Conway update fold (LedgerAccountingProjection + PreConwayUpdateFold) walks a PER-WORD
+  // pre-Conway pparams array forward from a Shelley-shape seed across each hard fork
+  // (HardForkPParams, D), applying the folded update proposals in between. These adapt bean-index's
+  // parsed genesis into that fold's inputs: the Shelley 18-slot seed array, the per-word Alonzo
+  // launch defaults, the Conway launch defaults, and the (k, f, updateQuorum) UPEC config.
+
+  /**
+   * The pre-Conway UPEC config parsed from a shelley-genesis: security param k, f, updateQuorum.
+   */
+  public record PreConwayConfig(long securityParam, Ratio activeSlotCoeff, long updateQuorum) {}
+
+  /** Parse the pre-Conway UPEC config (k / f / updateQuorum) from a {@code shelley-genesis}. */
+  public static PreConwayConfig parsePreConwayConfig(String shelleyJson) {
+    Map<String, Object> m = asObject(JsonParser.parse(shelleyJson), "shelley-genesis");
+    return new PreConwayConfig(
+        longField(m, "securityParam"),
+        exactRatio(doubleField(m, "activeSlotsCoeff")),
+        longField(m, "updateQuorum"));
+  }
+
+  /**
+   * Assemble the <b>Shelley-shape</b> 18-slot positional pparams array from a {@code
+   * shelley-genesis} — the SEED of the pre-Conway update fold (T5.4-F), before any hard fork.
+   * Layout per {@link HardForkPParams}: idx 0–11 minFeeA…tau, 12 d, 13 extraEntropy (neutral nonce
+   * {@code [0]}), 14/15 the protocolVersion inline group, 16 minUTxOValue, 17 minPoolCost. Held in
+   * this shape (and in per-word coins-per-UTxO units, once Alonzo adds it) so an Alonzo {@code
+   * coinsPerUTxOWord} update lands per-word before the single Alonzo→Babbage ÷8; contrast {@link
+   * #assembleConwayPParamsArray}, the already-translated, already-÷8'd Conway launch array (do
+   * <em>not</em> fold that one).
+   */
+  public static byte[] assembleShelleyPParamsArray(String shelleyJson) {
+    Map<String, Object> m = asObject(JsonParser.parse(shelleyJson), "shelley-genesis");
+    Map<String, Object> pp = obj(m, "protocolParams");
+    Map<String, Object> pv = obj(pp, "protocolVersion");
+    CborWriter w = new CborWriter(128).writeArrayHeader(18);
+    w.writeUInt(longField(pp, "minFeeA")); // 0
+    w.writeUInt(longField(pp, "minFeeB")); // 1
+    w.writeUInt(longField(pp, "maxBlockBodySize")); // 2
+    w.writeUInt(longField(pp, "maxTxSize")); // 3
+    w.writeUInt(longField(pp, "maxBlockHeaderSize")); // 4
+    w.writeUInt(longField(pp, "keyDeposit")); // 5
+    w.writeUInt(longField(pp, "poolDeposit")); // 6
+    w.writeUInt(longField(pp, "eMax")); // 7
+    w.writeUInt(longField(pp, "nOpt")); // 8
+    writeRational(w, exactRatio(doubleField(pp, "a0"))); // 9  a0
+    writeRational(w, exactRatio(doubleField(pp, "rho"))); // 10 rho
+    writeRational(w, exactRatio(doubleField(pp, "tau"))); // 11 tau
+    writeRational(w, exactRatio(doubleField(pp, "decentralisationParam"))); // 12 d
+    w.writeArrayHeader(1).writeUInt(0); // 13 extraEntropy: neutral nonce [0]
+    w.writeUInt(longField(pv, "major")); // 14 protocolVersion.major
+    w.writeUInt(longField(pv, "minor")); // 15 protocolVersion.minor
+    w.writeUInt(longField(pp, "minUTxOValue")); // 16 minUTxOValue
+    w.writeUInt(longField(pp, "minPoolCost")); // 17 minPoolCost
+    return w.toByteArray();
+  }
+
+  /**
+   * The Mary→Alonzo hard-fork launch defaults as {@link HardForkPParams.AlonzoGenesisParams} — the
+   * same fields {@link #parseAlonzoParams} reads, but with coins-per-UTxO left <b>UNDIVIDED</b>
+   * (per-word), as the fold's D-translation requires (it does the single ÷8 at Alonzo→Babbage).
+   * Cost models are the empty map (the accounting fold does no phase-2 evaluation).
+   */
+  public static HardForkPParams.AlonzoGenesisParams alonzoGenesisParams(String alonzoJson) {
+    Map<String, Object> m = asObject(JsonParser.parse(alonzoJson), "alonzo-genesis");
+    Map<String, Object> prices = obj(m, "executionPrices");
+    Map<String, Object> txEx = obj(m, "maxTxExUnits");
+    Map<String, Object> blockEx = obj(m, "maxBlockExUnits");
+    return new HardForkPParams.AlonzoGenesisParams(
+        longField(m, "lovelacePerUTxOWord"), // UNDIVIDED (per-word) — the ÷8 happens at Babbage
+        HardForkPParams.emptyCostModels(),
+        ratioObj(obj(prices, "prMem")),
+        ratioObj(obj(prices, "prSteps")),
+        longField(txEx, "exUnitsMem"),
+        longField(txEx, "exUnitsSteps"),
+        longField(blockEx, "exUnitsMem"),
+        longField(blockEx, "exUnitsSteps"),
+        longField(m, "maxValueSize"),
+        longField(m, "collateralPercentage"),
+        longField(m, "maxCollateralInputs"));
+  }
+
+  /**
+   * The Babbage→Conway hard-fork launch defaults as {@link HardForkPParams.ConwayGenesisParams} —
+   * the two voting-threshold groups (ordered) and the six governance scalars, from a {@code
+   * conway-genesis}. {@code minFeeRefScriptCostPerByte} is deliberately NOT here: D's {@code
+   * babbageToConway} produces the 30-slot launch array; that field is a later Conway addition owned
+   * by the ParameterChange path (see {@link HardForkPParams}).
+   */
+  public static HardForkPParams.ConwayGenesisParams conwayGenesisParams(String conwayJson) {
+    Map<String, Object> m = asObject(JsonParser.parse(conwayJson), "conway-genesis");
+    return new HardForkPParams.ConwayGenesisParams(
+        thresholdList(obj(m, "poolVotingThresholds"), POOL_VOTING_ORDER),
+        thresholdList(obj(m, "dRepVotingThresholds"), DREP_VOTING_ORDER),
+        longField(m, "committeeMinSize"),
+        longField(m, "committeeMaxTermLength"),
+        longField(m, "govActionLifetime"),
+        longField(m, "govActionDeposit"),
+        longField(m, "dRepDeposit"),
+        longField(m, "dRepActivity"));
+  }
+
+  /**
+   * The ordered rationals of a voting-threshold group (mirrors {@link #writeThresholds}' order).
+   */
+  private static List<Ratio> thresholdList(Map<String, Object> group, String[] order) {
+    List<Ratio> out = new ArrayList<>(order.length);
+    for (String name : order) {
+      out.add(exactRatio(doubleField(group, name)));
+    }
+    return out;
   }
 
   /**
