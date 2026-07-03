@@ -128,7 +128,7 @@ public final class ScanBlockApi {
     if (slotTime != null) {
       o.str("timestamp", Instant.ofEpochMilli(slotTime.posixMillis(h.slot())).toString());
     } else {
-      ScanStubs.nul(o, "timestamp");
+      ScanStubs.BLOCK.stub(o, "timestamp");
     }
     o.num("txCount", txs.size())
         .num("assetTxCount", assetTxCount)
@@ -168,9 +168,9 @@ public final class ScanBlockApi {
    */
   private static void emitHeaderCrypto(Json.Obj o, Optional<PraosHeader> ph) {
     if (ph.isEmpty()) {
-      ScanStubs.nul(o, "vrfVKey");
-      ScanStubs.nul(o, "leaderVrf");
-      ScanStubs.nul(o, "nonceVrf");
+      // Served-when-wired fallback (a synthetic / non-Praos header) — a plain null, not a
+      // documented ScanStubs stub (the crypto is served whenever the raw header decodes).
+      o.nul("vrfVKey").nul("leaderVrf").nul("nonceVrf");
       return;
     }
     PraosHeader p = ph.get();
@@ -195,7 +195,7 @@ public final class ScanBlockApi {
   /**
    * The operational cert: the counter (= cardanoscan's {@code sequenceNumber}) always comes from
    * the network-protocols header; the hot vkey / kes period / sigma come from the decoded {@link
-   * PraosHeader} when present, else stubbed null.
+   * PraosHeader} when present, else a served-when-wired null fallback.
    */
   private static String operationalCert(BlockHeader h, Optional<PraosHeader> ph) {
     Json.Obj o = Json.obj().num("sequenceNumber", h.opcertCounter());
@@ -205,9 +205,8 @@ public final class ScanBlockApi {
           .num("kesPeriod", p.ocertKesPeriod())
           .str("sigma", HEX.formatHex(p.ocertSigma()));
     } else {
-      ScanStubs.nul(o, "hotVKey");
-      ScanStubs.nul(o, "kesPeriod");
-      ScanStubs.nul(o, "sigma");
+      // Served-when-wired fallback (an undecodable header) — a plain null, not a documented stub.
+      o.nul("hotVKey").nul("kesPeriod").nul("sigma");
     }
     return o.build();
   }

@@ -139,7 +139,7 @@ public final class ScanTxApi {
     if (slotTime != null) {
       o.str("timestamp", Instant.ofEpochMilli(slotTime.posixMillis(slot)).toString());
     } else {
-      ScanStubs.nul(o, "timestamp");
+      ScanStubs.TRANSACTION.stub(o, "timestamp");
     }
     ttl(o, "ttl", tx.validityInterval().end());
     ttl(o, "invalidBefore", tx.validityInterval().start());
@@ -171,7 +171,7 @@ public final class ScanTxApi {
     // Per-tx auxiliary-data (metadata) from the TxMetadataProjection — null when the tx carries no
     // (integer-labelled) metadata, or the projection is not wired on this index.
     if (metadataJson == null) {
-      o.nul("metadata");
+      ScanStubs.TRANSACTION.stub(o, "metadata");
     } else {
       o.raw("metadata", metadataJson);
     }

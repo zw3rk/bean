@@ -458,22 +458,24 @@ public final class CardanoscanHttpServer implements AutoCloseable {
     }
     // Block — REST (query selectors) + web path (hash or height).
     if (path.equals("/api/v1/block/latest")) {
-      return block(readIndex(this::latestBlockJson));
+      return block(req, readIndex(this::latestBlockJson));
     }
     if (path.equals("/api/v1/block")) {
       return blockByQuery(req);
     }
     if (path.startsWith("/block/")) {
-      return blockBySegment(segment(path, "/block/"));
+      return blockBySegment(req, segment(path, "/block/"));
     }
     // Transaction — REST (?hash=) + web path.
     if (path.equals("/api/v1/transaction")) {
       byte[] txId = HEX.parseHex(required(req, "hash"));
-      return respondOrNotFound(readIndex(() -> transactionJson(txId)), "transaction");
+      return respondOrNotFound(
+          req, ScanStubs.TRANSACTION, readIndex(() -> transactionJson(txId)), "transaction");
     }
     if (path.startsWith("/transaction/")) {
       byte[] txId = HEX.parseHex(segment(path, "/transaction/"));
-      return respondOrNotFound(readIndex(() -> transactionJson(txId)), "transaction");
+      return respondOrNotFound(
+          req, ScanStubs.TRANSACTION, readIndex(() -> transactionJson(txId)), "transaction");
     }
     // Address — REST balance / utxo list + web path (full address entity).
     if (path.equals("/api/v1/address/balance")) {
@@ -491,7 +493,7 @@ public final class CardanoscanHttpServer implements AutoCloseable {
     // Asset / token — REST + web paths.
     if (path.equals("/api/v1/asset")) {
       AssetId id = assetIdFromQuery(req);
-      return HttpReply.json(200, readIndex(() -> assetApi.asset(id)));
+      return ok(req, ScanStubs.ASSET, readIndex(() -> assetApi.asset(id)));
     }
     if (path.equals("/api/v1/asset/list/byPolicyId")) {
       byte[] p = HEX.parseHex(required(req, "policyId"));
@@ -503,7 +505,7 @@ public final class CardanoscanHttpServer implements AutoCloseable {
     }
     if (path.startsWith("/token/")) {
       AssetId id = assetId(segment(path, "/token/"));
-      return HttpReply.json(200, readIndex(() -> assetApi.asset(id)));
+      return ok(req, ScanStubs.ASSET, readIndex(() -> assetApi.asset(id)));
     }
     if (path.startsWith("/tokenPolicy/")) {
       byte[] p = HEX.parseHex(segment(path, "/tokenPolicy/"));
@@ -518,51 +520,67 @@ public final class CardanoscanHttpServer implements AutoCloseable {
       return HttpReply.json(200, requirePool().pools());
     }
     if (path.equals("/api/v1/pool")) {
-      return respondOrNotFound(requirePool().pool(poolIdBytes(required(req, "poolId"))), "pool");
+      return respondOrNotFound(
+          req, ScanStubs.POOL, requirePool().pool(poolIdBytes(required(req, "poolId"))), "pool");
     }
     if (path.startsWith("/pool/")) {
-      return respondOrNotFound(requirePool().pool(poolIdBytes(segment(path, "/pool/"))), "pool");
+      return respondOrNotFound(
+          req, ScanStubs.POOL, requirePool().pool(poolIdBytes(segment(path, "/pool/"))), "pool");
     }
     // Reward account / stake key — per-epoch reward history (checked before the generic account
     // routes so the `/rewards` suffix and the `/history` path are not swallowed by them).
     if (path.equals("/api/v1/rewardAccount/history")) {
       byte[] acct = rewardAccountBytes(required(req, "rewardAddress"));
-      return HttpReply.json(200, requireAccount().rewardHistory(acct));
+      return ok(req, ScanStubs.REWARD_ACCOUNT, requireAccount().rewardHistory(acct));
     }
     if (path.startsWith("/stakeKey/") && path.endsWith("/rewards")) {
       String inner = path.substring("/stakeKey/".length(), path.length() - "/rewards".length());
       byte[] acct = rewardAccountBytes(URLDecoder.decode(inner, StandardCharsets.UTF_8));
-      return HttpReply.json(200, requireAccount().rewardHistory(acct));
+      return ok(req, ScanStubs.REWARD_ACCOUNT, requireAccount().rewardHistory(acct));
     }
     // Reward account / stake key — REST + web path.
     if (path.equals("/api/v1/rewardAccount")) {
       byte[] acct = rewardAccountBytes(required(req, "rewardAddress"));
-      return HttpReply.json(200, requireAccount().account(acct));
+      return ok(req, ScanStubs.REWARD_ACCOUNT, requireAccount().account(acct));
     }
     if (path.startsWith("/stakeKey/")) {
       byte[] acct = rewardAccountBytes(segment(path, "/stakeKey/"));
-      return HttpReply.json(200, requireAccount().account(acct));
+      return ok(req, ScanStubs.REWARD_ACCOUNT, requireAccount().account(acct));
     }
     // Governance — DReps, actions, votes.
     if (path.equals("/api/v1/governance/dRep/list") || path.equals("/dreps")) {
       return HttpReply.json(200, requireGov().dreps());
     }
     if (path.equals("/api/v1/governance/dRep")) {
-      return respondOrNotFound(requireGov().drep(drepCredential(required(req, "dRepId"))), "drep");
+      return respondOrNotFound(
+          req,
+          ScanStubs.GOVERNANCE,
+          requireGov().drep(drepCredential(required(req, "dRepId"))),
+          "drep");
     }
     if (path.startsWith("/drep/")) {
-      return respondOrNotFound(requireGov().drep(drepCredential(segment(path, "/drep/"))), "drep");
+      return respondOrNotFound(
+          req,
+          ScanStubs.GOVERNANCE,
+          requireGov().drep(drepCredential(segment(path, "/drep/"))),
+          "drep");
     }
     if (path.equals("/api/v1/governance/action/list") || path.equals("/govActions")) {
       return HttpReply.json(200, requireGov().proposals());
     }
     if (path.equals("/api/v1/governance/action")) {
       return respondOrNotFound(
-          requireGov().action(govActionId(required(req, "actionId"))), "action");
+          req,
+          ScanStubs.GOVERNANCE,
+          requireGov().action(govActionId(required(req, "actionId"))),
+          "action");
     }
     if (path.startsWith("/govAction/")) {
       return respondOrNotFound(
-          requireGov().action(govActionId(segment(path, "/govAction/"))), "action");
+          req,
+          ScanStubs.GOVERNANCE,
+          requireGov().action(govActionId(segment(path, "/govAction/"))),
+          "action");
     }
     if (path.equals("/api/v1/votes/byAction")) {
       return HttpReply.json(
@@ -570,24 +588,24 @@ public final class CardanoscanHttpServer implements AutoCloseable {
     }
     // Constitutional committee — current members + quorum + standing (task #69).
     if (path.equals("/api/v1/governance/committee") || path.equals("/committee")) {
-      return HttpReply.json(200, requireGov().committeeState());
+      return ok(req, ScanStubs.GOVERNANCE, requireGov().committeeState());
     }
     // Network.
     if (path.equals("/api/v1/network/state")) {
-      return HttpReply.json(200, networkApi.state());
+      return ok(req, ScanStubs.NETWORK, networkApi.state());
     }
     if (path.equals("/api/v1/network/protocolParams")) {
-      return HttpReply.json(200, networkApi.protocolParameters());
+      return ok(req, ScanStubs.PROTOCOL_PARAMS, networkApi.protocolParameters());
     }
     // Epoch.
     if (path.equals("/epoch/latest")) {
-      return HttpReply.json(200, epochApi.current());
+      return ok(req, ScanStubs.EPOCH, epochApi.current());
     }
     if (path.equals("/api/v1/epoch")) {
-      return HttpReply.json(200, epochApi.epoch(Long.parseLong(required(req, "epoch"))));
+      return ok(req, ScanStubs.EPOCH, epochApi.epoch(Long.parseLong(required(req, "epoch"))));
     }
     if (path.startsWith("/epoch/")) {
-      return HttpReply.json(200, epochApi.epoch(Long.parseLong(segment(path, "/epoch/"))));
+      return ok(req, ScanStubs.EPOCH, epochApi.epoch(Long.parseLong(segment(path, "/epoch/"))));
     }
     return HttpReply.json(404, err("not found"));
   }
@@ -623,11 +641,11 @@ public final class CardanoscanHttpServer implements AutoCloseable {
     Optional<String> height = req.q("blockHeight").filter(s -> !s.isEmpty());
     if (hash.isPresent()) {
       byte[] h = HEX.parseHex(hash.get());
-      return block(readIndex(() -> blockJson(() -> blockStore().blockByHash(h))));
+      return block(req, readIndex(() -> blockJson(() -> blockStore().blockByHash(h))));
     }
     if (height.isPresent()) {
       long n = Long.parseLong(height.get().trim());
-      return block(readIndex(() -> blockJson(() -> blockStore().blockByHeight(n))));
+      return block(req, readIndex(() -> blockJson(() -> blockStore().blockByHeight(n))));
     }
     // absoluteSlot / epoch+slot selectors need a slot→block map bean-index does not keep.
     throw new IllegalArgumentException(
@@ -637,17 +655,17 @@ public final class CardanoscanHttpServer implements AutoCloseable {
   /**
    * Route the web {@code /block/{hashOrHeight}} segment: 64-hex ⇒ by hash, all-digits ⇒ by height.
    */
-  private HttpReply blockBySegment(String seg) {
+  private HttpReply blockBySegment(HttpReq req, String seg) {
     if (seg.equals("latest")) {
-      return block(readIndex(this::latestBlockJson));
+      return block(req, readIndex(this::latestBlockJson));
     }
     if (seg.matches("[0-9a-fA-F]{64}")) {
       byte[] h = HEX.parseHex(seg);
-      return block(readIndex(() -> blockJson(() -> blockStore().blockByHash(h))));
+      return block(req, readIndex(() -> blockJson(() -> blockStore().blockByHash(h))));
     }
     if (seg.matches("\\d+")) {
       long n = Long.parseLong(seg);
-      return block(readIndex(() -> blockJson(() -> blockStore().blockByHeight(n))));
+      return block(req, readIndex(() -> blockJson(() -> blockStore().blockByHeight(n))));
     }
     throw new IllegalArgumentException("block selector must be a 64-hex hash or a numeric height");
   }
@@ -711,7 +729,8 @@ public final class CardanoscanHttpServer implements AutoCloseable {
     BlockView view = BlockView.decode(raw.get());
     // cardanoscan-compat tx lookup is Conway-shaped (it decodes the four Conway segwit body
     // segments below); a non-Conway block (e.g. a Dijkstra ranking block's six segments) must not
-    // reach ConwayBlockBody.decode. Assert Conway loudly — the era-neutral BlockView.requireConway()
+    // reach ConwayBlockBody.decode. Assert Conway loudly — the era-neutral
+    // BlockView.requireConway()
     // was renamed requireParsed() (Conway OR Dijkstra), which is too permissive here.
     if (!view.isConway()) {
       throw new IllegalStateException("cardanoscan tx lookup expects a Conway block");
@@ -798,16 +817,32 @@ public final class CardanoscanHttpServer implements AutoCloseable {
   }
 
   /**
-   * Map a nullable block body to a reply: null ⇒ 404, else 200 — 503 when the block store is
-   * absent.
+   * Map a nullable block body to a reply: null ⇒ 404, else 200 (with the {@code ?meta=stubs}
+   * annotation when requested) — 503 when the block store is absent.
    */
-  private HttpReply block(String body) {
-    return body == null ? HttpReply.json(404, err("block not found")) : HttpReply.json(200, body);
+  private static HttpReply block(HttpReq req, String body) {
+    return body == null
+        ? HttpReply.json(404, err("block not found"))
+        : ok(req, ScanStubs.BLOCK, body);
   }
 
-  private static HttpReply respondOrNotFound(Optional<String> body, String kind) {
+  /**
+   * A 200 cardanoscan-object reply, annotated with a per-response {@code _meta.stubbed} object when
+   * the request carries {@code ?meta=stubs} (else byte-identical to the cardanoscan default shape).
+   */
+  private static HttpReply ok(HttpReq req, ScanStubs.Resource resource, String body) {
+    return HttpReply.json(200, ScanStubs.withMeta(metaStubs(req), resource, body));
+  }
+
+  /** Whether the request opted in to the per-response stub annotation ({@code ?meta=stubs}). */
+  private static boolean metaStubs(HttpReq req) {
+    return req.q("meta").filter("stubs"::equals).isPresent();
+  }
+
+  private static HttpReply respondOrNotFound(
+      HttpReq req, ScanStubs.Resource resource, Optional<String> body, String kind) {
     return body.isPresent()
-        ? HttpReply.json(200, body.get())
+        ? ok(req, resource, body.get())
         : HttpReply.json(404, err(kind + " not found"));
   }
 

@@ -125,7 +125,8 @@ public final class ScanPoolApi {
     // reward-credit time. Null only when no accounting is wired; 0 in σ-rotation mode (no reward
     // update is computed there).
     if (accounting == null) {
-      ScanStubs.nul(o, "lifetimeRewards");
+      // Served-when-wired fallback (task #76) — a plain null, not a documented ScanStubs stub.
+      o.nul("lifetimeRewards");
     } else {
       o.num("lifetimeRewards", accounting.lifetimePoolRewardsOf(idHex));
     }
@@ -142,8 +143,8 @@ public final class ScanPoolApi {
    */
   private void blockCounts(Json.Obj o, String idHex) {
     if (accounting == null) {
-      ScanStubs.nul(o, "currentEpochBlocks");
-      ScanStubs.nul(o, "lifetimeBlocks");
+      // Served-when-wired fallback (task #22) — plain nulls, not documented ScanStubs stubs.
+      o.nul("currentEpochBlocks").nul("lifetimeBlocks");
       return;
     }
     o.num("currentEpochBlocks", accounting.currentEpochBlocksOf(idHex));
@@ -158,10 +159,10 @@ public final class ScanPoolApi {
    */
   private void stakeAndSaturation(Json.Obj o, byte[] poolId, String idHex, PoolParams p) {
     if (accounting == null) {
-      ScanStubs.nul(o, "liveStake");
-      ScanStubs.nul(o, "activeStake");
-      ScanStubs.nul(o, "activePledge");
-      ScanStubs.nul(o, "saturationLevel");
+      ScanStubs.POOL.stub(o, "liveStake");
+      ScanStubs.POOL.stub(o, "activeStake");
+      ScanStubs.POOL.stub(o, "activePledge");
+      ScanStubs.POOL.stub(o, "saturationLevel");
       return;
     }
     // Live stake — the CURRENT ledger state: Σ over creds delegated to the pool of (UTxO coin +
@@ -175,7 +176,7 @@ public final class ScanPoolApi {
     if (active.isPresent()) {
       o.num("activeStake", active.getAsLong());
     } else {
-      ScanStubs.nul(o, "activeStake");
+      ScanStubs.POOL.stub(o, "activeStake");
     }
     // Active pledge — Σ of the pool owners' live stake that delegates to this pool (cardano-ledger
     // accOwnerStake); the declared pledge is met iff activePledge ≥ declaredPledge.
@@ -188,7 +189,7 @@ public final class ScanPoolApi {
       double saturationPoint = circ.getAsLong() / (double) optimalPoolCount;
       o.str("saturationLevel", Double.toString(live / saturationPoint));
     } else {
-      ScanStubs.nul(o, "saturationLevel");
+      ScanStubs.POOL.stub(o, "saturationLevel");
     }
   }
 

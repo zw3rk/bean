@@ -108,7 +108,7 @@ public final class ScanAssetApi {
     // carries none (the field then falls back to its documented partial stub, see ScanStubs).
     String metadata = metadataJson(id);
     if (metadata == null) {
-      ScanStubs.nul(o, "metadata");
+      ScanStubs.ASSET.stub(o, "metadata");
     } else {
       o.raw("metadata", metadata);
     }

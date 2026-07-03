@@ -74,10 +74,11 @@ public final class ScanNetworkApi {
   public String state() {
     Json.Obj o = Json.obj();
     if (accounting == null) {
-      ScanStubs.nul(o, "circulatingSupply");
-      ScanStubs.nul(o, "liveCirculatingSupply");
-      ScanStubs.nul(o, "reserves");
-      ScanStubs.nul(o, "treasury");
+      ScanStubs.NETWORK.stub(o, "circulatingSupply");
+      // liveCirculatingSupply is a served-when-wired derived value, not a documented stub.
+      o.nul("liveCirculatingSupply");
+      ScanStubs.NETWORK.stub(o, "reserves");
+      ScanStubs.NETWORK.stub(o, "treasury");
       ScanJson.accountingStaleness(o, accounting);
       return o.build();
     }
@@ -88,13 +89,13 @@ public final class ScanNetworkApi {
     if (circ.isPresent() && pots.isPresent()) {
       o.num("liveCirculatingSupply", circ.getAsLong() - pots.get().treasury());
     } else {
-      ScanStubs.nul(o, "liveCirculatingSupply");
+      o.nul("liveCirculatingSupply"); // served-when-wired derived value, not a documented stub
     }
     if (pots.isPresent()) {
       o.num("reserves", pots.get().reserves()).num("treasury", pots.get().treasury());
     } else {
-      ScanStubs.nul(o, "reserves");
-      ScanStubs.nul(o, "treasury");
+      ScanStubs.NETWORK.stub(o, "reserves");
+      ScanStubs.NETWORK.stub(o, "treasury");
     }
     // The pots/circulation above are served as-of the accounting tip; flag it if that tip is
     // frozen.
@@ -151,7 +152,7 @@ public final class ScanNetworkApi {
             "priceSteps",
             "govActionDeposit"
           }) {
-        ScanStubs.nul(o, f);
+        ScanStubs.PROTOCOL_PARAMS.stub(o, f);
       }
       return o.build();
     }
@@ -182,7 +183,7 @@ public final class ScanNetworkApi {
     if (complete) {
       o.num(field, value);
     } else {
-      ScanStubs.nul(o, field);
+      ScanStubs.PROTOCOL_PARAMS.stub(o, field);
     }
   }
 
@@ -196,7 +197,7 @@ public final class ScanNetworkApi {
     if (complete && p != null && p.numerator().signum() != 0) {
       o.raw(field, decimalOf(p));
     } else {
-      ScanStubs.nul(o, field);
+      ScanStubs.PROTOCOL_PARAMS.stub(o, field);
     }
   }
 

@@ -200,7 +200,7 @@ public final class ScanGovApi {
     if (gov != null && stakeOf != null) {
       o.num("votingPower", gov.votingPowerOfCredential(drep, stakeOf));
     } else {
-      ScanStubs.nul(o, "votingPower");
+      ScanStubs.GOVERNANCE.stub(o, "votingPower");
     }
     return Optional.of(o.build());
   }
@@ -248,7 +248,7 @@ public final class ScanGovApi {
   public String committeeState() {
     Json.Obj o = Json.obj();
     if (committee == null) {
-      return ScanStubs.nul(o, "committeeState").build();
+      return ScanStubs.GOVERNANCE.stub(o, "committeeState").build();
     }
     OptionalLong epoch =
         currentEpoch == null ? OptionalLong.empty() : OptionalLong.of(currentEpoch.getAsLong());
@@ -370,7 +370,7 @@ public final class ScanGovApi {
    */
   private void appendVotingPower(Json.Obj o, GovState govState, GovActionId id, GovAction action) {
     if (gov == null || accounting == null) {
-      ScanStubs.nul(o, "votingPower");
+      ScanStubs.GOVERNANCE.stub(o, "votingPower");
       return;
     }
     // The constitutional-committee state as-of the current epoch, when both the committee fold and

@@ -109,14 +109,14 @@ public final class ScanAccountApi {
     if (accounting != null) {
       o.str("status", accounting.ledger().isRegistered(cred) ? "registered" : "deregistered");
     } else {
-      ScanStubs.nul(o, "status");
+      ScanStubs.REWARD_ACCOUNT.stub(o, "status");
     }
 
     if (accounting != null) {
       o.num("stake", utxoStake + rewards).num("rewardsAvailable", rewards);
     } else {
-      ScanStubs.nul(o, "stake");
-      ScanStubs.nul(o, "rewardsAvailable");
+      ScanStubs.REWARD_ACCOUNT.stub(o, "stake");
+      ScanStubs.REWARD_ACCOUNT.stub(o, "rewardsAvailable");
     }
     emitRewardsWithdrawn(o, cred);
     // The stake / rewardsAvailable above are as-of the accounting tip; flag a frozen (stale) tip.
@@ -179,7 +179,7 @@ public final class ScanAccountApi {
    */
   private void emitRewardsWithdrawn(Json.Obj o, Credential cred) {
     if (withdrawals == null) {
-      ScanStubs.nul(o, "rewardsWithdrawn"); // no withdrawal tracker wired on this index
+      ScanStubs.REWARD_ACCOUNT.stub(o, "rewardsWithdrawn"); // no withdrawal tracker on this index
     } else {
       o.num("rewardsWithdrawn", withdrawals.withdrawnBy(cred));
     }

@@ -77,10 +77,10 @@ public final class ScanEpochApi {
     // Current / next / not-yet-retained epoch: live active stake, block/tx/fee/reward totals still
     // stubbed (they are known only once the epoch has completed at the boundary tick).
     stakeAndPools(o, epochNo);
-    ScanStubs.nul(o, "blockCount");
-    ScanStubs.nul(o, "txCount");
-    ScanStubs.nul(o, "fees");
-    ScanStubs.nul(o, "rewards");
+    ScanStubs.EPOCH.stub(o, "blockCount");
+    ScanStubs.EPOCH.stub(o, "txCount");
+    ScanStubs.EPOCH.stub(o, "fees");
+    ScanStubs.EPOCH.stub(o, "rewards");
     emitTimes(o, epochNo); // #21: start/end are a pure function of the epoch number (or stubbed)
     // The σ distribution above comes from the accounting projection; flag a frozen (stale) tip.
     ScanJson.accountingStaleness(o, accounting);
@@ -100,8 +100,8 @@ public final class ScanEpochApi {
       o.str("startTime", et.get().startOf(epochNo).toString())
           .str("endTime", et.get().endOf(epochNo).toString());
     } else {
-      ScanStubs.nul(o, "startTime"); // needs genesis system-start + slot-length
-      ScanStubs.nul(o, "endTime");
+      ScanStubs.EPOCH.stub(o, "startTime"); // needs genesis system-start + slot-length
+      ScanStubs.EPOCH.stub(o, "endTime");
     }
   }
 
@@ -130,8 +130,8 @@ public final class ScanEpochApi {
 
   private void stakeAndPools(Json.Obj o, long epochNo) {
     if (accounting == null) {
-      ScanStubs.nul(o, "activeStake");
-      ScanStubs.nul(o, "poolCount");
+      ScanStubs.EPOCH.stub(o, "activeStake");
+      ScanStubs.EPOCH.stub(o, "poolCount");
       return;
     }
     Optional<PoolDistribution> dist = accounting.poolDistributionForEpoch(epochNo);
@@ -140,8 +140,8 @@ public final class ScanEpochApi {
           .num("poolCount", dist.get().pools().size());
     } else {
       // σ is retained only for the current + next epoch; historical distributions need retention.
-      ScanStubs.nul(o, "activeStake");
-      ScanStubs.nul(o, "poolCount");
+      ScanStubs.EPOCH.stub(o, "activeStake");
+      ScanStubs.EPOCH.stub(o, "poolCount");
     }
   }
 }
