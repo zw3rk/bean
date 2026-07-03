@@ -23,7 +23,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
 import java.net.InetAddress;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.IntFunction;
@@ -101,6 +103,90 @@ final class RelayBootstrapDialerTest {
       assertTrue(peerSawUsConnect.get(), "the dialer dialled + handshaked with the bootstrap peer");
 
       running.set(false); // let the dial loop drain
+    }
+  }
+
+  @Test
+  void selectsNewPeersDeDupedAndCapped() {
+    // #97 consume side: the pure de-dup + cap policy behind dialling PeerSharing-discovered peers.
+    RelayBootstrapDialer.Peer a =
+        new RelayBootstrapDialer.Peer("10.0.0.1", 3001); // already dialled
+    RelayBootstrapDialer.Peer b = new RelayBootstrapDialer.Peer("10.0.0.2", 3001);
+    RelayBootstrapDialer.Peer c = new RelayBootstrapDialer.Peer("10.0.0.3", 3001);
+    RelayBootstrapDialer.Peer d = new RelayBootstrapDialer.Peer("10.0.0.4", 3001);
+    Set<RelayBootstrapDialer.Peer> dialled =
+        new HashSet<>(List.of(a)); // one bootstrap peer already
+
+    // Learned batch repeats an already-dialled peer (a) and a within-batch duplicate (b) — both
+    // must
+    // be dropped — and offers more NEW peers (b, c, d) than the cap has room for.
+    List<RelayBootstrapDialer.Peer> learned = List.of(a, b, b, c, d);
+
+    // Cap total dialled at 3: one slot is taken (a), so exactly two new peers fit → b then c; d is
+    // dropped by the cap, the second b by within-batch de-dup, a by already-dialled de-dup.
+    List<RelayBootstrapDialer.Peer> selected =
+        RelayBootstrapDialer.selectNewPeers(learned, dialled, 3);
+    assertEquals(List.of(b, c), selected, "de-dup vs already-dialled + within-batch, then cap");
+
+    // The helper is pure: it must NOT mutate the caller's dialled set.
+    assertEquals(Set.of(a), dialled, "selectNewPeers must not mutate the dialled set");
+
+    // At (or above) the cap, nothing new is admitted.
+    assertTrue(
+        RelayBootstrapDialer.selectNewPeers(List.of(b, c), new HashSet<>(List.of(a, b, c)), 2)
+            .isEmpty(),
+        "already at the cap ⇒ no discovered peer added");
+  }
+
+  @Test
+  @Timeout(30)
+  void requestsPeersFromBootstrapAndDialsDiscoveredOnes() throws Exception {
+    // A "discovered" peer we expect the dialer to reach ONLY by learning its address via
+    // PeerSharing — a second RelayServer that flips a flag when someone connects + handshakes.
+    WindowedChainReader discoveredWindow = new WindowedChainReader(100, 100);
+    AtomicBoolean discoveredSawUsConnect = new AtomicBoolean(false);
+    try (RelayServer discoveredPeer =
+        new RelayServer(
+            0,
+            MAGIC,
+            discoveredWindow,
+            null,
+            (base, p) -> base,
+            p -> discoveredSawUsConnect.set(true),
+            p -> {})) {
+      discoveredPeer.start();
+
+      // The bootstrap peer advertises PeerSharing=1 and, when queried, hands back exactly the
+      // discovered peer's address (plus a self-duplicate to exercise de-dup on the wire path).
+      WindowedChainReader bootWindow = new WindowedChainReader(100, 100);
+      try (RelayServer bootstrapPeer = new RelayServer(0, MAGIC, bootWindow, null)) {
+        List<PeerAddress> shared =
+            List.of(
+                PeerAddress.of(InetAddress.getLoopbackAddress(), discoveredPeer.port()),
+                PeerAddress.of(InetAddress.getLoopbackAddress(), discoveredPeer.port()));
+        bootstrapPeer.servePeerSharing(n -> shared);
+        bootstrapPeer.start();
+
+        WindowedChainReader ourWindow = new WindowedChainReader(100, 100);
+        IntFunction<List<PeerAddress>> advertise =
+            n -> List.of(PeerAddress.of(InetAddress.getLoopbackAddress(), 3002));
+        AtomicBoolean running = new AtomicBoolean(true);
+        RelayBootstrapDialer dialer =
+            new RelayBootstrapDialer(
+                List.of(new RelayBootstrapDialer.Peer("localhost", bootstrapPeer.port())),
+                MAGIC,
+                ourWindow,
+                advertise,
+                running::get);
+        dialer.start();
+
+        await(discoveredSawUsConnect::get, 20_000);
+        assertTrue(
+            discoveredSawUsConnect.get(),
+            "the dialer learned the peer over PeerSharing and dialled it");
+
+        running.set(false); // let the dial loops drain
+      }
     }
   }
 }

@@ -22,9 +22,13 @@ import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
+import com.zw3rk.bean.network.protocols.peersharing.PeerSharingClient;
 import com.zw3rk.bean.network.protocols.peersharing.PeerSharingServer;
+import java.net.InetSocketAddress;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.IntFunction;
 
@@ -50,6 +54,17 @@ import java.util.function.IntFunction;
  * after a gentle backoff (mirrors {@link RelaySwarm}, but a bootstrap set is small + external, so
  * slower).
  *
+ * <p><b>Consume PeerSharing (#97).</b> Advertising alone makes the relay <em>discoverable</em> but
+ * never <em>expands</em> its own view of the graph. So on each connection whose peer advertised
+ * PeerSharing willingness, we also run the PeerSharing <b>client</b> (initiator channel) to REQUEST
+ * a batch of that peer's peers, then DIAL a bounded, de-duplicated subset of the newly-learned ones
+ * — each getting the identical serve-only + advertise + KeepAlive treatment as a bootstrap peer
+ * (they reuse the same reconnecting {@link #dialLoop}). This is what turns a passive advertiser
+ * into an active participant in the gossip graph: bean joins, then grows outward. The total dialled
+ * set (bootstrap + discovered) is hard-capped at {@link #MAX_DIALLED_PEERS} to respect the
+ * 256&nbsp;MB box — each connection costs an ingress thread + per-protocol serving threads +
+ * reassembly buffers.
+ *
  * <p><b>Efficacy is empirical.</b> Whether gossip actually yields inbound dials is emergent
  * ouroboros-network behaviour — validate live via the fly external-peer count (#88) and the Δ&gt;5
  * propagation-loss watcher; do not assume. See {@code lode/plan/relay-outbound-peering.md}.
@@ -65,6 +80,21 @@ public final class RelayBootstrapDialer implements AutoCloseable {
   private static final int KEEP_ALIVE_COOKIE = 0x4250; // "BP" — a bootstrap-peer discriminator
 
   /**
+   * #97: hard cap on concurrently-dialled endpoints (bootstrap + PeerSharing-discovered). The relay
+   * runs on a 256&nbsp;MB box, so the outbound set is kept small — each connection costs an ingress
+   * thread + per-protocol serving threads + reassembly buffers. Bootstrap peers are always dialled;
+   * discovered peers fill the remaining slots up to this cap and no further.
+   */
+  private static final int MAX_DIALLED_PEERS = 10;
+
+  /**
+   * #97: how many peers to request per PeerSharing round (a word8, 0..255). A small batch — we only
+   * need enough to fill the discovered slots under {@link #MAX_DIALLED_PEERS}, and the governor
+   * never needs more from a single round.
+   */
+  private static final int PEER_SHARE_REQUEST_AMOUNT = 10;
+
+  /**
    * A parsed {@code host:port} bootstrap target (host may be a DNS name, resolved at dial time).
    */
   public record Peer(String host, int port) {}
@@ -74,6 +104,18 @@ public final class RelayBootstrapDialer implements AutoCloseable {
   private final WindowedChainReader window;
   private final IntFunction<List<PeerAddress>> advertise; // the PeerSharing responder's answer
   private final BooleanSupplier running;
+
+  /**
+   * #97: every endpoint we currently have a (reconnecting) {@link #dialLoop} for — seeded with the
+   * configured bootstrap peers, then GROWN by peers learned over PeerSharing. It is BOTH the de-dup
+   * key (we never start a second dial loop for an endpoint already here) AND the cap ledger (its
+   * size never exceeds {@link #MAX_DIALLED_PEERS}). This is the dialer's one piece of mutable
+   * shared state — several bootstrap connections may learn peers concurrently — so every read/write
+   * is guarded by {@code synchronized (dialled)}. The synchronized surface is deliberately tiny: a
+   * bounded {@code Set} of {@code host:port} records, touched only when a PeerSharing round
+   * returns.
+   */
+  private final Set<Peer> dialled;
 
   public RelayBootstrapDialer(
       List<Peer> bootstrap,
@@ -86,6 +128,9 @@ public final class RelayBootstrapDialer implements AutoCloseable {
     this.window = window;
     this.advertise = advertise;
     this.running = running;
+    // Seed the cap ledger with the bootstrap peers: they are always dialled, and a
+    // PeerSharing-discovered peer that duplicates one must not open a second dial loop.
+    this.dialled = new HashSet<>(this.bootstrap);
   }
 
   /**
@@ -172,6 +217,17 @@ public final class RelayBootstrapDialer implements AutoCloseable {
                 new PeerSharingServer(mux.responderChannel(MiniProtocolId.PEER_SHARING), advertise)
                     ::run);
       }
+      // #97 CONSUME side: if this peer advertised PeerSharing willingness, REQUEST a batch of its
+      // peers and dial a bounded, de-duplicated subset of the new ones — actively expanding our
+      // outbound view of the gossip graph rather than only advertising into it. Runs on its own
+      // thread: the PeerSharing request is a blocking round-trip, and a slow/silent responder must
+      // never stall the KeepAlive hold below (which keeps the connection from being reaped).
+      if (accepted.data().peerSharing() == 1) {
+        Mux liveMux = mux;
+        Thread.ofVirtual()
+            .name("bootstrap-psclient-" + peer.host())
+            .start(() -> requestAndExpand(peer, liveMux));
+      }
       // Hold the connection: client KeepAlive probes (the peer's own probes are answered by the
       // KeepAliveServer inside N2nResponders). probe() throws when the connection drops →
       // reconnect.
@@ -185,6 +241,89 @@ public final class RelayBootstrapDialer implements AutoCloseable {
     } finally {
       mux.close();
     }
+  }
+
+  /**
+   * #97: request a batch of peers over {@code mux}'s PeerSharing initiator channel, reserve a
+   * bounded, de-duplicated subset of the newly-learned ones, and start a reconnecting {@link
+   * #dialLoop} for each. Best-effort — a peer that never answers (or drops) is swallowed so it can
+   * never take down the serve + KeepAlive hold on this connection.
+   */
+  private void requestAndExpand(Peer peer, Mux mux) {
+    try {
+      PeerSharingClient client = new PeerSharingClient(mux.channel(MiniProtocolId.PEER_SHARING));
+      List<PeerAddress> learned = client.requestPeers(PEER_SHARE_REQUEST_AMOUNT);
+      List<Peer> toDial = reserveNewPeers(learned);
+      System.out.printf(
+          "🌐 relay bootstrap: learned %d peers from %s, dialling %d new%n",
+          learned.size(), peer.host(), toDial.size());
+      for (Peer discovered : toDial) {
+        if (!running.getAsBoolean()) {
+          return;
+        }
+        Thread.ofVirtual()
+            .name("relay-bootstrap-" + discovered.host() + ":" + discovered.port())
+            .start(() -> dialLoop(discovered));
+      }
+    } catch (RuntimeException dropped) {
+      // PeerSharing is best-effort: a peer that doesn't answer / the channel dropping must never
+      // fail the connection — the serve + KeepAlive hold continues regardless.
+      System.out.printf(
+          "🌐 relay bootstrap: peer-sharing request to %s:%d failed (%s)%n",
+          peer.host(), peer.port(), dropped);
+    }
+  }
+
+  /**
+   * Atomically reserve the peers to newly dial from a PeerSharing reply: convert each learned
+   * {@link PeerAddress} to a {@link Peer}, select the new ones under the cap ({@link
+   * #selectNewPeers}), and record them in {@link #dialled}. Guarded so concurrent PeerSharing
+   * rounds (one per bootstrap connection) can never race past {@link #MAX_DIALLED_PEERS} nor
+   * double-dial the same endpoint.
+   */
+  private List<Peer> reserveNewPeers(List<PeerAddress> learned) {
+    List<Peer> candidates = new ArrayList<>(learned.size());
+    for (PeerAddress address : learned) {
+      candidates.add(toPeer(address));
+    }
+    synchronized (dialled) {
+      List<Peer> accepted = selectNewPeers(candidates, dialled, MAX_DIALLED_PEERS);
+      dialled.addAll(accepted);
+      return accepted;
+    }
+  }
+
+  /**
+   * Pure selection of which freshly-learned peers to newly dial: drop any already in {@code
+   * dialled} (already-dialled or a bootstrap peer), drop duplicates within the batch, and stop once
+   * the total dialled set would reach {@code maxDialled}. Deterministic and side-effect-free (it
+   * does not mutate {@code dialled}) so the de-dup + cap policy is unit-tested directly; the caller
+   * records the result under its lock. Returns the accepted peers in input order.
+   */
+  static List<Peer> selectNewPeers(List<Peer> learned, Set<Peer> dialled, int maxDialled) {
+    List<Peer> accepted = new ArrayList<>();
+    int room = maxDialled - dialled.size();
+    if (room <= 0) {
+      return accepted; // already at (or above) the cap — no discovered peer may be added
+    }
+    // A working set that grows as we accept, so a candidate repeated within the batch — or one
+    // equal to an already-dialled peer — is added at most once (Set.add returns false on a dup).
+    Set<Peer> seen = new HashSet<>(dialled);
+    for (Peer candidate : learned) {
+      if (accepted.size() >= room) {
+        break; // filled every remaining slot up to the cap
+      }
+      if (seen.add(candidate)) {
+        accepted.add(candidate);
+      }
+    }
+    return accepted;
+  }
+
+  /** A learned {@link PeerAddress} as a connectable {@link Peer} ({@code numeric-ip:port}). */
+  static Peer toPeer(PeerAddress address) {
+    InetSocketAddress socket = address.socketAddress();
+    return new Peer(socket.getAddress().getHostAddress(), address.port());
   }
 
   @Override
