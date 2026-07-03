@@ -16,8 +16,14 @@ NET="${1:?usage: bean-node.sh <preview|preprod|leios>}"
 BASE=/Users/angerman/bean
 
 # Uniform JVM flags for every net (array, so no word-split surprises).
-UNIFORM_JVM=(-Xmx5g -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=25
+# -Xmx3g (not 5g): old-gen live is ~700MB/JVM; 3g is ~4.3× live (no GC thrash) and hard-caps the
+# 3-JVM aggregate at 9g on the 16g box (5g×3=15g could swap-storm on a simultaneous spike) — #112.
+# G1 free-ratio + periodic GC return idle heap. MaxMetaspaceSize + ExitOnOutOfMemoryError = runaway
+# insurance (a heap OOM becomes a clean supervised restart, not a GC death-spiral). NOT the sentry's
+# jemalloc/SerialGC/-Xss (Linux/cgroup-specific — would regress this macOS/G1 box).
+UNIFORM_JVM=(-Xmx3g -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=25
   -XX:G1PeriodicGCInterval=60000 -XX:+G1PeriodicGCInvokesConcurrent
+  -XX:MaxMetaspaceSize=256m -XX:+ExitOnOutOfMemoryError
   -Dbean.forge.log.decisions=true
   --enable-native-access=ALL-UNNAMED --add-exports=java.base/sun.net.dns=ALL-UNNAMED)
 
@@ -29,7 +35,7 @@ poolkeys() { local d=$1 n; local out=""
 
 case "$NET" in
   preview)
-    BUNDLE=$BASE/cardano-bean-c3c35289e-darwin-arm64
+    BUNDLE=$BASE/cardano-bean-d38a8ed33-darwin-arm64
     export JAVA_TOOL_OPTIONS="-Dcardano.bean.peer.leadership.off=true"  # #158 σ-undercount mitigation (hidden from ps)
     cd "$BASE" || exit 1                                                # db → ~/bean/db/preview
     KEYS=$BASE/keys; NODELOG=$BASE/node.log
@@ -42,7 +48,7 @@ case "$NET" in
       --forge-spin-to-boundary --forge-spin-pre-boundary-ms 25 --forge-veto monitor
       --leadership-ical "$BASE/leadership-next.ics") ;;
   preprod)
-    BUNDLE=$BASE/cardano-bean-c3c35289e-darwin-arm64
+    BUNDLE=$BASE/cardano-bean-d38a8ed33-darwin-arm64
     cd /Users/angerman || exit 1                                        # db → /Users/angerman/db/preprod
     ulimit -n 8192 2>/dev/null || true
     KEYS=$BASE/keys-preprod; NODELOG=$BASE/preprod/node.log

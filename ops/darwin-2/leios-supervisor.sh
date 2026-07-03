@@ -56,8 +56,9 @@ while true; do
   echo "[supervisor $(ts)] starting leios producer :3003 (load: $(uptime | sed 's/.*load/load/'))" >> "$LOG"
   # -Xmx5g + free-ratio/periodic-GC mirror the preprod node so 3 JVMs coexist on 16 GB.
   # --db-dir db/leios ⇒ chain db + utxo + overlay + praos-nonce + socket all under ~/bean/leios/db/leios.
-  "$JAVA" -Xmx5g -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=25 \
+  "$JAVA" -Xmx3g -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=25 \
     -XX:G1PeriodicGCInterval=60000 -XX:+G1PeriodicGCInvokesConcurrent \
+    -XX:MaxMetaspaceSize=256m -XX:+ExitOnOutOfMemoryError \
     --enable-native-access=ALL-UNNAMED --add-exports=java.base/sun.net.dns=ALL-UNNAMED \
     -Dcardano.bean.libsodium.path="$LIBN/libsodium.23.dylib" \
     -Dcardano.bean.libblst.path="$LIBN/libblst.dylib" \
