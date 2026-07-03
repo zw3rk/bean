@@ -33,6 +33,8 @@ import com.zw3rk.bean.ledger.conway.Governance.ProposalProcedure;
 import com.zw3rk.bean.ledger.conway.Governance.Role;
 import com.zw3rk.bean.ledger.conway.Governance.Vote;
 import com.zw3rk.bean.ledger.conway.Governance.Voter;
+import com.zw3rk.bean.ledger.conway.GovernanceEnactment;
+import com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeState;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment.SpoStake;
 import com.zw3rk.bean.ledger.conway.Ratio;
@@ -68,9 +70,13 @@ import java.util.function.ToLongFunction;
  * distribution weighted by the ledger set-snapshot + the per-pool set stake), projects this
  * action's votes per body ({@link GovVotes#project}), and emits the <b>DRep</b> + <b>SPO</b>
  * accepted ratios ({@link VoteTally#dRepAcceptedRatio}/{@link VoteTally#spoAcceptedRatio})
- * alongside the raw NO/YES/ABSTAIN counts. The <b>committee</b> ratio stays {@code null} — the
- * empty-committee placeholder's ratio would be a meaningless 0/0. Falls back to the honest null
- * stub when either input is absent.
+ * alongside the raw NO/YES/ABSTAIN counts. The <b>committee</b> accepted ratio is served too when
+ * the {@link CommitteeStateTracker} + current-epoch source are wired (task&nbsp;#77): the folded
+ * committee is bridged as-of the current epoch ({@link BeanRatifyInputs#committeeStateFrom}) and
+ * the head-count {@link VoteTally#committeeAcceptedRatio} is computed over the counting members'
+ * hot-credential votes; without the committee fold (e.g. a from-genesis index that seeds none) the
+ * committee ratio stays {@code null}. Falls back to the honest null stub when either the graph or
+ * the accounting projection is absent.
  *
  * <p>The current <b>constitutional-committee state</b> ({@code /governance/committee}) — the
  * members (cold → hot credential + term epoch), the quorum threshold, and whether the committee
@@ -352,10 +358,14 @@ public final class ScanGovApi {
    * #accounting}) are both wired. Assembles the ratify {@link Inputs} from bean-index's folded
    * state via {@link BeanRatifyInputs#assemble} (the DRep registry is the ledger's registered-DRep
    * set; DRep expiry / per-action expiry are best-effort — they gate RATIFY's expiry, not the
-   * accepted ratios; the committee is the empty task&nbsp;#69 placeholder), projects this action's
-   * votes per body ({@link GovVotes#project}), and computes the two ratios. The committee ratio
-   * stays {@code null} (the empty-committee placeholder's ratio is a meaningless 0/0). Falls back
-   * to the honest null stub when either input is absent (e.g. an index whose accounting stake
+   * accepted ratios; the committee is the folded {@link CommitteeStateTracker} bridged as-of the
+   * current epoch when both are wired, else the empty placeholder), projects this action's votes
+   * per body ({@link GovVotes#project}), and computes the three ratios. The committee accepted
+   * ratio is the head-count {@link VoteTally#committeeAcceptedRatio} over the counting members'
+   * hot-credential votes (task&nbsp;#77); it stays {@code null} only when no committee fold is
+   * wired (e.g. a from-genesis index that seeds none — its members-less committee would be a
+   * meaningless 0/0). Falls back to the honest null stub for the whole {@code votingPower} when
+   * either the graph or the accounting projection is absent (e.g. an index whose accounting stake
    * snapshot is not seeded).
    */
   private void appendVotingPower(Json.Obj o, GovState govState, GovActionId id, GovAction action) {
@@ -363,13 +373,19 @@ public final class ScanGovApi {
       ScanStubs.nul(o, "votingPower");
       return;
     }
+    // The constitutional-committee state as-of the current epoch, when both the committee fold and
+    // the epoch source are wired; else null → the empty #69 placeholder (committee ratio null).
+    CommitteeState cs =
+        (committee != null && currentEpoch != null)
+            ? BeanRatifyInputs.committeeStateFrom(committee, currentEpoch.getAsLong())
+            : null;
     Inputs inputs =
         BeanRatifyInputs.assemble(
             gov,
             accounting,
             ledger.dreps(), // the DRep registry (registered credentials the tracker does not fold)
             cred -> false, // best-effort: no DRep-expiry info (does not affect the accepted ratios)
-            null, // committee: the empty task #69 placeholder ⇒ committee ratio null
+            cs, // the folded committee as-of the current epoch (null ⇒ empty placeholder)
             actionId -> Long.MAX_VALUE); // best-effort expiry (unused by the accepted-ratio tally)
     GovVotes votes = GovVotes.project(govState.votesFor(id));
     boolean noConfidence = action instanceof GovAction.NoConfidence;
@@ -384,13 +400,18 @@ public final class ScanGovApi {
             hardFork,
             noConfidence,
             bootstrapPhase());
-    o.raw(
-        "votingPower",
-        Json.obj()
-            .raw("drep", ratioJson(dRep))
-            .raw("spo", ratioJson(spo))
-            .nul("committee") // pending task #69 (an empty committee's ratio is a meaningless 0/0)
-            .build());
+    Json.Obj votingPower = Json.obj().raw("drep", ratioJson(dRep)).raw("spo", ratioJson(spo));
+    if (cs != null) {
+      // Committee accepted ratio: head-count of the counting members' hot-credential votes on the
+      // action (upstream committeeAcceptedRatio), reusing the exact ledger-side vote join.
+      Ratio committeeRatio =
+          VoteTally.committeeAcceptedRatio(
+              GovernanceEnactment.committeeVotes(cs, votes.committeeVotes()));
+      votingPower.raw("committee", ratioJson(committeeRatio));
+    } else {
+      votingPower.nul("committee"); // no committee fold wired ⇒ honestly null (an empty 0/0)
+    }
+    o.raw("votingPower", votingPower.build());
   }
 
   /** Join each pool's set-stake with its (nullable) vote on the action — the SPO tally entries. */

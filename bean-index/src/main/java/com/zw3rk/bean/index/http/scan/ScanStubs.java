@@ -243,19 +243,22 @@ public final class ScanStubs {
     // A DRep's stake-weighted voting power on /drep/:x IS served (Σ set-snapshot active stake of
     // the credentials vote-delegated to it, via GovernanceStateTracker + the accounting stake
     // snapshot) when both are wired+seeded; it falls back to null otherwise. The per-action RATIFY
-    // tally on /govAction/:x's votingPower is now served too (task #70): the DRep + SPO accepted
-    // ratios, assembled from the vote-delegation graph + the accounting set-snapshot/pool stake
-    // (BeanRatifyInputs → VoteTally). PARTIAL: the committee accepted ratio stays null — the
-    // enacted
-    // constitutional-committee membership is ratification state task #69 supplies (see
-    // governance.committeeState). Null (whole votingPower) when the graph or accounting is absent.
+    // tally on /govAction/:x's votingPower is served too: the DRep + SPO accepted ratios (task
+    // #70),
+    // assembled from the vote-delegation graph + the accounting set-snapshot/pool stake, PLUS the
+    // committee accepted ratio (task #77) — the head-count over the folded CommitteeStateTracker's
+    // counting members' hot-credential votes, bridged as-of the current epoch. The committee ratio
+    // is
+    // null only when no committee fold + epoch source are wired (e.g. a from-genesis index that
+    // seeds
+    // none); the whole votingPower is null when the graph or accounting is absent.
     REASONS.put(
         "governance.votingPower",
-        "DRep voting power on /drep/:x + the per-action DRep/SPO accepted ratios on"
+        "DRep voting power on /drep/:x + the per-action DRep/SPO/committee accepted ratios on"
             + " /govAction/:x are served from the vote-delegation graph weighted by the ledger"
-            + " set-snapshot / per-pool set stake when the accounting projection is seeded (else"
-            + " null); PARTIAL: the per-action committee ratio stays null pending the enacted"
-            + " committee state (task #69)");
+            + " set-snapshot / per-pool set stake (and the folded committee bridged as-of the"
+            + " current epoch) when the accounting projection is seeded (else null); the committee"
+            + " ratio is null when no committee fold + epoch source are wired (task #77)");
     // The current constitutional-committee state IS served on /governance/committee (task #69) from
     // the CommitteeStateTracker (the seeded committee folded with the auth_committee_hot /
     // resign_committee_cold certs, each member's active/expired status evaluated against the

@@ -18,6 +18,7 @@ package com.zw3rk.bean.index.http;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.index.CommitteeStateTracker;
 import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.GovernanceStateTracker;
 import com.zw3rk.bean.index.IngestBlock;
@@ -35,8 +36,10 @@ import com.zw3rk.bean.ledger.conway.Governance.Vote;
 import com.zw3rk.bean.ledger.conway.Governance.Voter;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
+import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.StakeSnapshot;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -82,6 +85,13 @@ final class ScanGovActionTallyTest {
   private final byte[] poolQ = Fixtures.hash28(0x71);
   private final byte[] vrfP = Fixtures.hash32(0x7E);
   private final byte[] vrfQ = Fixtures.hash32(0x7F);
+  // Committee cold/hot credentials (task #77).
+  private final Credential cold1 = Credential.keyHash(Fixtures.hash28(0xC1));
+  private final Credential cold2 = Credential.keyHash(Fixtures.hash28(0xC2));
+  private final Credential cold3 = Credential.keyHash(Fixtures.hash28(0xC3));
+  private final Credential hot1 = Credential.keyHash(Fixtures.hash28(0xD1));
+  private final Credential hot2 = Credential.keyHash(Fixtures.hash28(0xD2));
+  private final Credential hot3 = Credential.keyHash(Fixtures.hash28(0xD3));
 
   /** The accounting projection: set-snapshot stake (DRep weight) + per-pool set stake (SPO). */
   private LedgerAccountingProjection accounting() {
@@ -173,7 +183,8 @@ final class ScanGovActionTallyTest {
     // denominator).
     assertTrue(
         json.contains("\"spo\":{\"numerator\":1,\"denominator\":2,\"ratio\":\"0.500000\"}"), json);
-    // The committee ratio is null (empty-committee placeholder, pending #69).
+    // No committee fold wired here (4-arg constructor) ⇒ committee ratio honestly null (task #77
+    // serves it only when the CommitteeStateTracker + current-epoch source are wired).
     assertTrue(json.contains("\"committee\":null"), json);
     // The raw NO/YES/ABSTAIN head counts are preserved alongside: A yes + P yes = 2 yes.
     assertTrue(json.contains("\"tally\":{\"yes\":2,\"no\":0,\"abstain\":0}"), json);
@@ -194,5 +205,120 @@ final class ScanGovActionTallyTest {
     // No tracker either (the default single-arg constructor path) → still null.
     ScanGovApi bare = new ScanGovApi(ledger);
     assertTrue(bare.action(action).orElseThrow().contains("\"votingPower\":null"));
+  }
+
+  // ---- committee accepted ratio (task #77) ----------------------------------------------------
+
+  /**
+   * A committee of three (term epoch 500, quorum 2/3) evaluated as-of epoch 300: cold1→hot1 and
+   * cold2→hot2 are authorized, cold3→hot3 authorizes then resigns (stops counting). Folds the
+   * auth/resign certs exactly like production.
+   */
+  private CommitteeStateTracker committeeTracker() {
+    LinkedHashMap<Credential, Long> members = new LinkedHashMap<>();
+    members.put(cold1, 500L);
+    members.put(cold2, 500L);
+    members.put(cold3, 500L);
+    CommitteeStateTracker t = new CommitteeStateTracker(members, Ratio.of(2, 3));
+    t.apply(
+        committeeBlock(
+            400,
+            0xE1,
+            1,
+            new Cert.AuthHotCommittee(cold1, hot1),
+            new Cert.AuthHotCommittee(cold2, hot2),
+            new Cert.AuthHotCommittee(cold3, hot3)));
+    t.apply(committeeBlock(500, 0xE2, 2, new Cert.ResignColdCommittee(cold3)));
+    return t;
+  }
+
+  private static IngestBlock committeeBlock(long slot, int hash, long blockNo, Cert... certs) {
+    return new IngestBlock(
+        Fixtures.point(slot, hash),
+        blockNo,
+        List.of(Fixtures.btx(Fixtures.txCerts(hash, List.of(certs)))));
+  }
+
+  /**
+   * Seed the ledger with the DRep/proposal scaffolding <em>and</em> committee (CC_HOT) votes on the
+   * action: DRep A YES, pool P YES, hot1 YES, hot2 NO, hot3 YES. Returns the tabled action's id.
+   */
+  private GovActionId seedLedgerWithCommitteeVotes(LedgerProjection ledger) {
+    // Block 1: register both DReps.
+    ledger.apply(
+        new IngestBlock(
+            Fixtures.point(100, 0xA1),
+            1,
+            List.of(
+                Fixtures.btx(
+                    Fixtures.txCerts(
+                        0x10,
+                        List.of(
+                            new Cert.RegDRep(drepA, 500_000L, Optional.empty()),
+                            new Cert.RegDRep(drepB, 500_000L, Optional.empty())))))));
+    // Block 2: table an InfoAction proposal.
+    ProposalProcedure prop =
+        new ProposalProcedure(1_000_000L, Fixtures.bytes(29, 0xE0), new GovAction.InfoAction());
+    Transaction propTx = Fixtures.txGov(0x30, new TxGovernance(List.of(prop), Map.of()));
+    GovActionId action = new GovActionId(propTx.txId(), 0);
+    ledger.apply(new IngestBlock(Fixtures.point(200, 0xB2), 2, List.of(Fixtures.btx(propTx))));
+    // Block 3: DRep A + pool P vote YES; committee hot1 YES, hot2 NO, hot3 YES (hot3 resigned).
+    Map<Voter, Map<GovActionId, Vote>> votes =
+        Map.of(
+            new Voter(Role.DREP_KEY, drepA.hash()), Map.of(action, Vote.YES),
+            new Voter(Role.POOL_KEY, poolP), Map.of(action, Vote.YES),
+            new Voter(Role.CC_HOT_KEY, hot1.hash()), Map.of(action, Vote.YES),
+            new Voter(Role.CC_HOT_KEY, hot2.hash()), Map.of(action, Vote.NO),
+            new Voter(Role.CC_HOT_KEY, hot3.hash()), Map.of(action, Vote.YES));
+    Transaction voteTx = Fixtures.txGov(0x31, new TxGovernance(List.of(), votes));
+    ledger.apply(new IngestBlock(Fixtures.point(300, 0xC3), 3, List.of(Fixtures.btx(voteTx))));
+    return action;
+  }
+
+  @Test
+  void servesCommitteeAcceptedRatioOverCountingMembers() {
+    LedgerProjection ledger = new LedgerProjection();
+    GovActionId action = seedLedgerWithCommitteeVotes(ledger);
+    LedgerAccountingProjection accounting = accounting(); // currentEpoch = 300
+    // Fullest wiring: the committee fold + the current-epoch source (300) alongside the accounting.
+    ScanGovApi api =
+        new ScanGovApi(
+            ledger,
+            tracker(),
+            accounting.ledger()::setSnapshotStakeOf,
+            committeeTracker(),
+            () -> 300L,
+            accounting);
+
+    String json = api.action(action).orElseThrow();
+    // DRep + SPO ratios unchanged by the committee votes (7/10, 1/2).
+    assertTrue(
+        json.contains("\"drep\":{\"numerator\":7,\"denominator\":10,\"ratio\":\"0.700000\"}"),
+        json);
+    assertTrue(
+        json.contains("\"spo\":{\"numerator\":1,\"denominator\":2,\"ratio\":\"0.500000\"}"), json);
+    // Committee accepted ratio = active-hot yes / active-hot total: cold1 YES + cold2 NO count
+    // (cold3 resigned → ignored) ⇒ 1/2. Hand-counted, no oracle.
+    assertTrue(
+        json.contains("\"committee\":{\"numerator\":1,\"denominator\":2,\"ratio\":\"0.500000\"}"),
+        json);
+    // Raw head counts span every body: DRep A + pool P + hot1 + hot3 = 4 yes, hot2 = 1 no.
+    assertTrue(json.contains("\"tally\":{\"yes\":4,\"no\":1,\"abstain\":0}"), json);
+  }
+
+  @Test
+  void withoutTheCommitteeFoldTheCommitteeRatioStaysNull() {
+    LedgerProjection ledger = new LedgerProjection();
+    GovActionId action = seedLedgerWithCommitteeVotes(ledger);
+    LedgerAccountingProjection accounting = accounting();
+    // Graph + accounting wired but NO committee tracker → DRep/SPO served, committee honestly null.
+    ScanGovApi api =
+        new ScanGovApi(ledger, tracker(), accounting.ledger()::setSnapshotStakeOf, accounting);
+
+    String json = api.action(action).orElseThrow();
+    assertTrue(
+        json.contains("\"drep\":{\"numerator\":7,\"denominator\":10,\"ratio\":\"0.700000\"}"),
+        json);
+    assertTrue(json.contains("\"committee\":null"), json);
   }
 }
