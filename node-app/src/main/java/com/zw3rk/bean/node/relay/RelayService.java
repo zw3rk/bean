@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node.relay;
 
+import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
 import java.io.IOException;
@@ -183,6 +184,11 @@ public final class RelayService implements AutoCloseable {
   // and count DISTINCT real external peers pulling on the fan-out port — the direct retire-socat
   // readiness measurement. Fed by RelayServer's connect/disconnect callbacks (below).
   private final RelayPeerRegistry peerRegistry = new RelayPeerRegistry();
+  // #99: per-peer fan-out diffusion TIMING — when the relay announces each block's header and when
+  // external vs swarm peers pull it, flushed to relay-diffusion-<net>.csv. Fed by the per-peer
+  // LoggingChainReader → DiffusionObserver below (the same machinery the producer uses for
+  // forge→diffusion), so a churning external peer that connects but never fetches is visible.
+  private final RelayDiffusionRecorder relayDiffusion;
   // The periodic relay-fleet health line (peer counts + served tip + parked/backhaul-stall signal).
   private final RelayHeartbeat heartbeat;
   private final RelayUpstreamListener upstreamListener; // non-null ⇒ topology (i) listen mode
@@ -195,6 +201,35 @@ public final class RelayService implements AutoCloseable {
   private RelayBootstrapDialer bootstrapDialer;
   private final AtomicBoolean running = new AtomicBoolean(true);
   private volatile Thread follower;
+
+  /**
+   * The per-served-connection {@link ChainReader} decorator the relay fan-out wraps around its
+   * shared window (#99). It composes two transparent decorators, outer→inner:
+   *
+   * <ol>
+   *   <li>{@link ParkTrackingChainReader} (outer) — feeds the #96 park-at-tip gauge and forwards
+   *       every method (including the swallowed-by-{@code LoggingChainReader} observability hooks)
+   *       to the inner reader;
+   *   <li>{@link LoggingChainReader} (inner) — feeds the {@link RelayDiffusionRecorder} an announce
+   *       on each header roll ({@code onServedForward}) and a pull on each {@code block}, and
+   *       passes the data methods through to {@code base}.
+   * </ol>
+   *
+   * Park-tracking must be the OUTER wrapper: {@code LoggingChainReader} does not forward {@code
+   * onAwaitTip}/{@code onTipAvailable} to its delegate, so nesting it inside preserves the park
+   * gauge while still timing diffusion. The base window ignores the swallowed hooks (they are
+   * default no-ops on {@code WindowedChainReader}), and both decorators forward {@code
+   * awaitNextHeader}/{@code rollbackPoint} verbatim, so the event-driven tip-follow and reorg
+   * handling are untouched. Package-private so the wiring is exercised directly by tests.
+   */
+  static ChainReader perPeerDiffusionReader(
+      ChainReader base,
+      String peer,
+      RelayPeerRegistry registry,
+      com.zw3rk.bean.node.DiffusionObserver diffusion) {
+    return new ParkTrackingChainReader(
+        new LoggingChainReader(base, peer, diffusion), peer, registry);
+  }
 
   public RelayService(Config config) throws IOException {
     this(config, null);
@@ -246,21 +281,27 @@ public final class RelayService implements AutoCloseable {
             : new RelaySwarm(
                 swarmPeers, config.listenPort(), config.networkMagic(), window, running::get);
     this.txForwarder = config.txBuffer() > 0 ? new RelayTxForwarder(config.txBuffer()) : null;
-    // The public fan-out listener. The per-peer reader is the identity (the `peer` label IS the
-    // real
-    // IP); the connect/disconnect callbacks log it — the observability the forwarder could not
-    // give.
+    // #99: the fan-out diffusion timer, network-scoped like the heartbeat/forge CSVs. Wired into
+    // the
+    // per-peer reader below so each served block's announce (header roll) + pulls (BlockFetch) are
+    // timed and split external vs swarm.
+    this.relayDiffusion =
+        new RelayDiffusionRecorder(RelayHeartbeat.networkName(config.networkMagic()));
+    // The public fan-out listener. Each served connection gets a per-peer reader that BOTH times
+    // diffusion (#99, via a LoggingChainReader → the recorder) AND feeds the #96 park-at-tip gauge
+    // (ParkTrackingChainReader); the connect/disconnect callbacks log + classify the peer — the
+    // observability the socat forwarder could not give.
     this.relay =
         new RelayServer(
             config.listenPort(),
             config.networkMagic(),
             window,
             txForwarder,
-            // #96: per-connection park-at-tip decorator — reports to the registry when this peer's
-            // ChainSync catches up to our tip (onAwaitTip) and when the wait ends (onTipAvailable),
-            // keyed by the same peer label (the real client IP on the proxied fan-out). Everything
-            // else is forwarded verbatim, so the window's event-driven tip-follow is preserved.
-            (base, peer) -> new ParkTrackingChainReader(base, peer, peerRegistry),
+            // #99 + #96: per-connection decorator chain — diffusion timing (announce/pull, split
+            // external vs swarm) wrapped by the park-at-tip gauge (onAwaitTip/onTipAvailable). The
+            // window's event-driven tip-follow + reorg handling are forwarded verbatim through
+            // both.
+            (base, peer) -> perPeerDiffusionReader(base, peer, peerRegistry, relayDiffusion),
             // On connect/disconnect, feed the peer registry (external-vs-fdaa classification, #89)
             // AND keep the existing per-peer log line — the observability the socat forwarder could
             // not give.
@@ -481,6 +522,7 @@ public final class RelayService implements AutoCloseable {
   public void close() {
     running.set(false); // stop the follow loop's reconnect (and the swarm follow loops)
     heartbeat.close(); // stop the relay-fleet health line
+    relayDiffusion.close(); // #99: flush any in-flight fan-out diffusion rows
     if (swarm != null) {
       swarm.close();
     }

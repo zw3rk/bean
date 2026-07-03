@@ -81,3 +81,8 @@ artifacts/
 # producer runtime telemetry (bean.forge.csv default + diffusion)
 /forge-metrics.csv
 /forge-diffusion.csv
+
+# relay fan-out diffusion telemetry (#99) — runtime CSV (relay CWD) + node-app test-CWD artifacts
+/relay-diffusion.csv
+/relay-diffusion-*.csv
+/node-app/relay-diffusion-*.csv
