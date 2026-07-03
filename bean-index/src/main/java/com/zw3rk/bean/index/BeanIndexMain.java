@@ -588,6 +588,11 @@ public final class BeanIndexMain {
     LeiosIndex index;
     Path storeDir;
     String storeBackend;
+    // This assembly wires the CIP-wire follower (LeiosEbFollower over the standardized Leios wire).
+    // TODO(#164): add the live demo-wire path here — a network-protocols LeiosEbFollower.follow
+    // feeding a LeiosRelayStore, drained into this index by a DemoLeiosIndexFollower (the bridge +
+    // follower already landed in com.zw3rk.bean.index.leios). Gate it behind a
+    // --leios-wire=demo flag so it does not disturb the CIP-wire default assembled below.
     LeiosEbFollower follower;
     return switch (store) {
       case "memory" -> {
