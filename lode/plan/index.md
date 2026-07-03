@@ -51,6 +51,7 @@ title: "plan/ index"
 - [Configurable history truncation — implementation record](history-truncation.md)
 - [Honest enforcing node — the umbrella plan](honest-enforcing-node.md)
 - [Increment 6 (live pparams via governance) — session handoff & continuation](increment-6-handoff.md)
+- [Kalxas event-agent platform - signals, playbooks, and handled intelligence](kalxas-event-agent-platform-prd.md)
 - [Kalxas TapTools-plus comprehensive roadmap](kalxas-taptools-plus-roadmap.md)
 - [kalxas Telegram intelligence bot - Stars monetization and alert delivery](kalxas-telegram-intelligence-bot-prd.md)
 - [Kalxas tokenized access passes - Cardano-native credentials for bounded intelligence access](kalxas-tokenized-access-passes-prd.md)
