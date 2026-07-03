@@ -12,4 +12,5 @@ title: "handoff/ index"
 - [CNT/DEX review-fix handoff](2026-07-02-cnt-dex.md)
 - [Handoff — leios block adoption: what a leios-node operator needs to do](2026-07-02-leios-adoption-operator-handoff.md)
 - [Handoff — coordinating `fix/leios-mempool-drain` with the landed B3.4b EB-fold](2026-07-02-mempool-drain-coordination-handoff.md)
+- [Infra/ops handoff — cardanoscan surface deploy](2026-07-03-cardanoscan-deploy-and-refold.md)
 - [Leios (magic-164) node-runner handover](2026-07-03-leios-node-runner.md)

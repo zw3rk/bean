@@ -93,6 +93,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [handoff/2026-07-02-cnt-dex.md](handoff/2026-07-02-cnt-dex.md) — CNT/DEX review-fix handoff
 - [handoff/2026-07-02-leios-adoption-operator-handoff.md](handoff/2026-07-02-leios-adoption-operator-handoff.md) — Handoff — leios block adoption: what a leios-node operator needs to do
 - [handoff/2026-07-02-mempool-drain-coordination-handoff.md](handoff/2026-07-02-mempool-drain-coordination-handoff.md) — Handoff — coordinating `fix/leios-mempool-drain` with the landed B3.4b EB-fold
+- [handoff/2026-07-03-cardanoscan-deploy-and-refold.md](handoff/2026-07-03-cardanoscan-deploy-and-refold.md) — Infra/ops handoff — cardanoscan surface deploy
 - [handoff/2026-07-03-leios-node-runner.md](handoff/2026-07-03-leios-node-runner.md) — Leios (magic-164) node-runner handover
 - [plan/adoption-latency.md](plan/adoption-latency.md) — Producer adoption latency — keep the forge tip fresh
 - [plan/bean-cnt-dex-analytics.md](plan/bean-cnt-dex-analytics.md) — bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mempool
@@ -274,8 +275,24 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-07-01-rocksdb-mainnet-bootstrap-timings.md](reports/2026-07-01-rocksdb-mainnet-bootstrap-timings.md) — RocksDB mainnet bootstrap timing evidence
 - [reports/2026-07-02-bean-index-rocksdb-projection-repair.md](reports/2026-07-02-bean-index-rocksdb-projection-repair.md) — bean-index preview RocksDB projection repair
 - [reports/2026-07-02-relay-swarm-wedge-fix-attempt.md](reports/2026-07-02-relay-swarm-wedge-fix-attempt.md) — Relay swarm wedge — fix attempt, regression, rollback, and what we learned
+- [reports/2026-07-03-cardanoscan-surface-completion.md](reports/2026-07-03-cardanoscan-surface-completion.md) — Cardanoscan surface — completion session
 - [reports/2026-07-03-leios-adoption-session.md](reports/2026-07-03-leios-adoption-session.md) — Session summary — magic-164 leios producer: forge → diffuse → reorg → adoption frontier
 - [reports/2026-07-03-relay-4002-backhaul-stall-rca.md](reports/2026-07-03-relay-4002-backhaul-stall-rca.md) — Deep RCA — the fly `bean-relays` `:4002` backhaul stall
+- [reports/2026-07-03-security-audit/README.md](reports/2026-07-03-security-audit/README.md) — cardano-bean — security audit & code review
+- [reports/2026-07-03-security-audit/findings/01-cbor-mux.md](reports/2026-07-03-security-audit/findings/01-cbor-mux.md) — CBOR + MUX findings
+- [reports/2026-07-03-security-audit/findings/02-n2n-protocols.md](reports/2026-07-03-security-audit/findings/02-n2n-protocols.md) — N2N mini-protocol findings
+- [reports/2026-07-03-security-audit/findings/03-n2c-protocols.md](reports/2026-07-03-security-audit/findings/03-n2c-protocols.md) — N2C findings
+- [reports/2026-07-03-security-audit/findings/04-relay-java.md](reports/2026-07-03-security-audit/findings/04-relay-java.md) — RELAY findings
+- [reports/2026-07-03-security-audit/findings/05-cloud-infra.md](reports/2026-07-03-security-audit/findings/05-cloud-infra.md) — INFRA findings
+- [reports/2026-07-03-security-audit/findings/06-cloud-cf.md](reports/2026-07-03-security-audit/findings/06-cloud-cf.md) — COORD / API findings — cloud Cloudflare Workers
+- [reports/2026-07-03-security-audit/findings/07-crypto.md](reports/2026-07-03-security-audit/findings/07-crypto.md) — CRYPTO / FFM findings
+- [reports/2026-07-03-security-audit/findings/08-ledger-conway.md](reports/2026-07-03-security-audit/findings/08-ledger-conway.md) — LEDGER findings
+- [reports/2026-07-03-security-audit/findings/09-consensus.md](reports/2026-07-03-security-audit/findings/09-consensus.md) — CONS findings
+- [reports/2026-07-03-security-audit/findings/10-plutus.md](reports/2026-07-03-security-audit/findings/10-plutus.md) — PLUTUS findings
+- [reports/2026-07-03-security-audit/findings/11-storage.md](reports/2026-07-03-security-audit/findings/11-storage.md) — STORE findings
+- [reports/2026-07-03-security-audit/findings/12-node-app.md](reports/2026-07-03-security-audit/findings/12-node-app.md) — node-app CORE findings
+- [reports/2026-07-03-security-audit/findings/A0-relay-manual.md](reports/2026-07-03-security-audit/findings/A0-relay-manual.md) — Orchestrator manual findings (folded in while fan-out was blocked)
+- [reports/2026-07-03-security-audit/findings/A0b-key-handling.md](reports/2026-07-03-security-audit/findings/A0b-key-handling.md) — Orchestrator manual findings — key handling (bean-wallet + forge/PoolKeys, no agent assigned)
 - [reports/2026-07-03-tech-debt-sweep-3317.md](reports/2026-07-03-tech-debt-sweep-3317.md) — 2026-07-03 Rule 7 tech-debt sweep
 - [reports/bean-index-query-profile/20260629T213932Z-query2/README.md](reports/bean-index-query-profile/20260629T213932Z-query2/README.md) — bean-index query profile 20260629T213932Z-query2
 - [reports/bean-index-query-profile/20260630Treadfix-final/README.md](reports/bean-index-query-profile/20260630Treadfix-final/README.md) — bean-index query profile 20260630Treadfix-final
