@@ -99,11 +99,14 @@ forge_pool_label <- function(pool, tickers = NULL) {
 # Returns a bundle `P` the forge_*_plot() builders consume. `verbose=TRUE` prints
 # the same console summaries the single-network script (and its golden test) expect;
 # the aggregator passes verbose=FALSE to keep multi-network runs quiet.
-forge_prepare <- function(csv, dcsv = NULL, ocsv = NULL, rcsv = NULL,
+forge_prepare <- function(csv, dcsv = NULL, ocsv = NULL, rcsv = NULL, rdcsv = NULL,
                           timeline_n = NULL, verbose = TRUE) {
   if (is.null(dcsv)) dcsv <- sub("forge-metrics", "forge-diffusion", csv)
   if (is.null(ocsv)) ocsv <- sub("forge-metrics", "forge-outcomes", csv)
   if (is.null(rcsv)) rcsv <- sub("forge-metrics", "forge-restarts", csv)
+  # #99: the RELAY fan-out diffusion CSV (relay-diffusion-<net>.csv), written by the fly relay's
+  # RelayDiffusionRecorder. Optional + data-driven — absent ⇒ the timeline is exactly as before.
+  if (is.null(rdcsv)) rdcsv <- sub("forge-metrics", "relay-diffusion", csv)
   outcomes <- if (file.exists(ocsv)) read.csv(ocsv, stringsAsFactors = FALSE) else NULL
 
   if (!file.exists(csv)) stop(sprintf("no such file: %s (run a forge first)", csv))
@@ -314,6 +317,7 @@ forge_prepare <- function(csv, dcsv = NULL, ocsv = NULL, rcsv = NULL,
   # Propagation events (optional): forge-relative announce/pull times shifted onto the slot axis.
   prop_pts <- NULL
   prop_line <- NULL
+  relay_pts <- NULL     # #99: the relay fan-out announce + external/swarm pulls, on the SAME axis
   xmax_data <- max(stage_dur$end)
   if (file.exists(dcsv)) {
     d <- read.csv(dcsv, stringsAsFactors = FALSE, fill = TRUE) %>%
@@ -344,6 +348,49 @@ forge_prepare <- function(csv, dcsv = NULL, ocsv = NULL, rcsv = NULL,
           sum(ok_rdy), nrow(d), mean(rc[ok_rdy])))
       }
       if (verbose) cat(sprintf("\ndiffusion: %d forged block(s) from %s\n", nrow(d), dcsv))
+
+      # ── relay fan-out overlay (#99): the FULL path on ONE timeline ──────────────────────────────
+      # forge → relay-follow → relay-fanout → external pull. The relay-diffusion CSV is written on a
+      # SEPARATE box (the fly relay), so its timestamps are absolute wall-clock; we anchor each relay
+      # event by joining on the block HASH to this network's forge-diffusion row (which carries the
+      # producer's forged_iso) and shifting by the cross-box wall-clock delta. That delta IS the
+      # forge→relay-follow latency, so a relay announce lands to the RIGHT of the producer's own
+      # announce and an external pull further right — the churning-external-peer signal made visible.
+      # Caveat: this leans on NTP-synced clocks (skew is tens of ms, negligible at the diffusion
+      # scale); a negative shift is clamped to the "0" floor so it never breaks the log axis.
+      if (file.exists(rdcsv) && "hash" %in% names(d)) {
+        rd <- tryCatch(read.csv(rdcsv, stringsAsFactors = FALSE, fill = TRUE), error = function(e) NULL)
+        if (!is.null(rd) && nrow(rd) > 0 && "hash" %in% names(rd) && "first_seen_iso" %in% names(rd)) {
+          dj <- d %>% select(hash, row, total_ms, forged_iso) %>% distinct(hash, .keep_all = TRUE)
+          rj <- merge(rd, dj, by = "hash")
+          if (nrow(rj) > 0) {
+            ft <- as.POSIXct(rj$forged_iso,     format = "%Y-%m-%dT%H:%M:%OS", tz = "UTC")
+            rt <- as.POSIXct(rj$first_seen_iso, format = "%Y-%m-%dT%H:%M:%OS", tz = "UTC")
+            skew_ms <- as.numeric(rt - ft, units = "secs") * 1000  # forge→relay-follow latency
+            base_x <- rj$total_ms + skew_ms                        # relay first-seen on the ms axis
+            rnum <- function(nm) if (nm %in% names(rj)) suppressWarnings(as.numeric(rj[[nm]])) else rep(NA_real_, nrow(rj))
+            mk <- function(off, ev) {
+              x <- base_x + off; ok <- is.finite(x)
+              if (!any(ok)) return(NULL)
+              data.frame(row = rj$row[ok], x = pmax(FLOOR, x[ok]), event = ev, stringsAsFactors = FALSE)
+            }
+            relay_pts <- bind_rows(
+              mk(rnum("announce_ms"),       "relay_announce"),
+              mk(rnum("ext_first_pull_ms"), "relay_pull_ext"),
+              mk(rnum("int_first_pull_ms"), "relay_pull_int"))
+            if (!is.null(relay_pts) && nrow(relay_pts) > 0) {
+              xmax_data <- max(xmax_data, max(relay_pts$x))
+              if (verbose) {
+                ne <- sum(is.finite(rnum("ext_first_pull_ms")))
+                ni <- sum(is.finite(rnum("int_first_pull_ms")))
+                cat(sprintf(paste0("\nrelay fan-out: %d block(s) from %s — %d with an external pull, ",
+                                   "%d with a swarm pull (median forge→relay-follow %.0f ms)\n"),
+                            nrow(rj), basename(rdcsv), ne, ni, median(skew_ms, na.rm = TRUE)))
+              }
+            }
+          }
+        }
+      }
     }
   }
 
@@ -373,6 +420,7 @@ forge_prepare <- function(csv, dcsv = NULL, ocsv = NULL, rcsv = NULL,
     land_rate = land_rate, roll_frac = roll_frac,
     restarts = restarts, running_version = running_version,
     outc = outc, stage_dur = stage_dur, prop_pts = prop_pts, prop_line = prop_line,
+    relay_pts = relay_pts,
     pool_lab = pool_lab,
     xmax_data = xmax_data, x_breaks = x_breaks, x_labels = x_labels,
     FLOOR = FLOOR, chip_x = chip_x, xlo = xlo, pool_x = pool_x,
@@ -490,14 +538,29 @@ forge_timeline_plot <- function(P, title, subtitle = P$land_rate, legends = TRUE
       data = P$prop_line, aes(x = total_ms, xend = xmax, y = row, yend = row),
       inherit.aes = FALSE, colour = "grey55", linewidth = 0.4, linetype = "dotted")
   }
-  if (!is.null(P$prop_pts)) {
+  # Propagation points: the producer's own direct announce/pull PLUS (when a relay-diffusion CSV is
+  # present, #99) the relay fan-out announce + external/swarm pulls, all on the ONE ms-after-slot
+  # axis. They share a SINGLE shape scale (ggplot allows only one), so relay events read as the
+  # thin/hollow shapes (open diamond / x / plus) against the producer's solid diamond + asterisk —
+  # left→right the eye follows forge → direct-diffusion → relay-fanout → external pull.
+  allpp <- P$prop_pts
+  if (!is.null(P$relay_pts)) allpp <- bind_rows(allpp, P$relay_pts)
+  if (!is.null(allpp) && nrow(allpp) > 0) {
+    all_vals <- c(announce = 18, pull = 8, relay_announce = 5, relay_pull_ext = 4, relay_pull_int = 3)
+    all_labs <- c(announce = "announce (header out)", pull = "pull (peer fetched)",
+                  relay_announce = "relay announce", relay_pull_ext = "relay → external pull",
+                  relay_pull_int = "relay → swarm pull")
+    # Only carry the relay levels in the legend when there IS relay data — so a relay-free figure's
+    # "propagation" legend stays exactly the two producer shapes it always was.
+    lvls <- if (is.null(P$relay_pts)) c("announce", "pull") else names(all_vals)
+    allpp$event <- factor(as.character(allpp$event), levels = lvls)
     pA <- pA +
       geom_point(
-        data = P$prop_pts, aes(x = x, y = row, shape = event),
+        data = allpp, aes(x = x, y = row, shape = event),
         inherit.aes = FALSE, colour = "#000000", size = 1.9, stroke = 0.55) +
       scale_shape_manual(
-        values = c(announce = 18, pull = 8), name = "propagation",
-        labels = c(announce = "announce (header out)", pull = "pull (peer fetched)"))
+        values = all_vals[lvls], breaks = lvls, drop = FALSE, name = "propagation",
+        labels = all_labs[lvls])
   }
   if (!is.null(P$restarts)) {
     rlab <- P$restarts %>%

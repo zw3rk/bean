@@ -114,6 +114,41 @@ check("degrades to path unknown", has(neg$text, "path unknown"))
 check("no relay-carried headline emitted", !has(neg$text, "relay-carried"))
 check("PDF still rendered", file.exists(out_pdf2))
 
+# ── RELAY FAN-OUT (#99): a relay-diffusion-<net>.csv sibling → same-timeline overlay ─────────────
+# forge-metrics.R derives the relay-diffusion sibling from the METRICS path (arg 1), so a copy of the
+# metrics under a fresh name (testF) picks up relay-diffusion-testF.csv sitting next to it. Its rows
+# are keyed by block HASH and join onto the forge-diffusion frame's forged_iso; first_seen_iso is 2s
+# later (a synthetic forge→relay-follow latency). Blocks 100/101/102/104 have an external pull, 101
+# also a swarm pull → the console must report "4 with an external pull, 1 with a swarm pull".
+cat("relay fan-out — relay-diffusion-<net>.csv present → same-timeline overlay:\n")
+metrics_f_csv <- file.path(tmp, "forge-metrics-testF.csv")
+write.csv(metrics, metrics_f_csv, row.names = FALSE)
+relay_f_csv <- file.path(tmp, "relay-diffusion-testF.csv") # derived sibling of metrics_f_csv
+relay_diff <- data.frame(
+  first_seen_iso = sprintf("2026-07-03T10:%02d:02", seq_along(blocks)), # +2s after forge
+  slot = metrics$slot, hash = sprintf("h%d", blocks),
+  announce_ms = 0,
+  ext_announces = c(2, 3, 1, 1, 2), int_announces = c(1, 1, 0, 0, 1),
+  n_pulls = c(1, 2, 1, 0, 1), ext_pulls = c(1, 1, 1, 0, 1), int_pulls = c(0, 1, 0, 0, 0),
+  first_pull_ms = c(120, 50, 90, NA, 140),
+  first_pull_class = c("ext", "int", "ext", "", "ext"),
+  first_pull_peer = c("203.0.113.9", "203.0.113.9", "198.51.100.7", "", "203.0.113.9"),
+  ext_first_pull_ms = c(120, 200, 90, NA, 140),
+  int_first_pull_ms = c(NA, 50, NA, NA, NA),
+  stringsAsFactors = FALSE)
+write.csv(relay_diff, relay_f_csv, row.names = FALSE)
+out_pdf3 <- file.path(tmp, "out-relayfanout.pdf")
+rf <- run_forge(metrics_f_csv, out_pdf3, diff_csv, outc_csv)
+check("script exits 0", rf$status == 0L)
+check("relay fan-out summary present", has(rf$text, "relay fan-out: 5 block(s)"))
+check("external-pull count", has(rf$text, "4 with an external pull"))
+check("swarm-pull count", has(rf$text, "1 with a swarm pull"))
+check("PDF rendered", file.exists(out_pdf3))
+
+# NEGATIVE for #99: with NO relay-diffusion sibling (the testD runs), no relay fan-out line is emitted
+# and the figure is unchanged — the overlay is strictly opt-in/data-driven.
+check("no relay fan-out line when the sibling is absent", !has(pos$text, "relay fan-out:"))
+
 # ── summary ───────────────────────────────────────────────────────────────────
 if (fails == 0L) {
   cat("\nforge-outcome-attribution: ALL CHECKS PASSED\n")
