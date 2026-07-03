@@ -16,7 +16,7 @@ title: "Ouroboros Leios (Linear, CIP-0164) — implementation plan"
 > [dijkstra-hardfork.md](dijkstra-hardfork.md) (M7.1+ Dijkstra wire/follow).
 > **Crypto:** the BLS12-381 primitives already exist — `crypto-ffi-sodium/Bls12381`
 > (blst-backed); Leios adds only the *signature scheme* over them.
-> **Decision:** [ADR-0020](../decisions/0020-leios-architecture.md) (Leios architecture).
+> **Decision:** [ADR-0035](../decisions/0035-leios-architecture.md) (Leios architecture).
 >
 > **Status:** **M9.0 done; the freeze-independent logic + wire codecs of M9.1–M9.5 all
 > landed.** Built + tested (real blst), all governance gates green: the `BlsVote` scheme;
@@ -87,7 +87,7 @@ features, owner-gated like M3.x/M4.5.
 
 ---
 
-## 3. Design — module shape & where Leios lives (→ ADR-0020)
+## 3. Design — module shape & where Leios lives (→ ADR-0035)
 
 Leios cuts across the network, crypto, consensus, and ledger layers. Keep the established
 downward dependency flow and the "files < ~1000 lines / module per concern" discipline by
@@ -115,7 +115,7 @@ splitting along the existing seams rather than inventing a monolith:
   "UTxO in → UTxO out", the right shape for the dual-state pick.
 
 This keeps each new surface inside the module that already owns its concern and preserves the
-acyclic layering. **OPEN (ADR-0020):** confirm the four homes above vs. a single dedicated `leios`
+acyclic layering. **OPEN (ADR-0035):** confirm the four homes above vs. a single dedicated `leios`
 module; the table mirrors how `consensus` was extracted (ADR-0009) and is the recommendation.
 
 ---
@@ -370,7 +370,7 @@ tracking the spec to freeze — **not** to chasing a moving CDDL.
 
 ---
 
-## 10. Open questions / decisions for ADR-0020
+## 10. Open questions / decisions for ADR-0035
 
 - **Module shape (§3):** the four-home split (crypto-ffi-sodium·BlsVote / network-protocols·leios /
   consensus·leios / ledger-dijkstra) vs a single `leios` module — recommendation is the split; confirm.

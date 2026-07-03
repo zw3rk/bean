@@ -1,9 +1,9 @@
 ---
 type: ADR
-title: "ADR-0020: Ouroboros Leios (Linear, CIP-0164) architecture"
+title: "ADR-0035: Ouroboros Leios (Linear, CIP-0164) architecture"
 ---
 
-# ADR-0020: Ouroboros Leios (Linear, CIP-0164) architecture
+# ADR-0035: Ouroboros Leios (Linear, CIP-0164) architecture
 
 - **Status:** Proposed — **M9.0 (foundation) starting**; M9.1+ (wire/ledger
   codecs) deferred until the Leios + Dijkstra CDDL freezes. Implementation plan
