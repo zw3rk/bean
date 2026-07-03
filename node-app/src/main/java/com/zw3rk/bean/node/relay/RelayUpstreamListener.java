@@ -71,16 +71,16 @@ final class RelayUpstreamListener implements AutoCloseable {
   /**
    * Steady-state read backstop applied to the accepted socket <em>after</em> auth (the follow then
    * parks at the tip). A silently-dead backhaul — the fly edge proxy leaves the connection
-   * ESTABLISHED-but-dead (no FIN/RST) — must still trip a teardown: a bounded read timeout makes the
-   * stalled mux-ingress read throw, which closes every channel, so the parked follow's {@code
+   * ESTABLISHED-but-dead (no FIN/RST) — must still trip a teardown: a bounded read timeout makes
+   * the stalled mux-ingress read throw, which closes every channel, so the parked follow's {@code
    * receive()} unblocks, {@link #serve}'s {@code finally} frees the mux, and the accept loop is
    * ready for the producer's re-dial (topology-(i) can only wait for the producer to re-dial).
    *
    * <p>135 s matches {@link RelayUpstreamClient#READ_TIMEOUT_MILLIS} / {@link
    * com.zw3rk.bean.network.mux.Mux#DEFAULT_READ_TIMEOUT_MILLIS} — generously above the 20 s
-   * KeepAlive cadence, so a HEALTHY idle-at-tip follow (the producer answers a keep-alive every 20 s
-   * and blocks serving) never trips it; only a wholly-silent backhaul is reaped. The prior value was
-   * 0 (infinite), which pinned a stalled follow — and its mux + threads — forever.
+   * KeepAlive cadence, so a HEALTHY idle-at-tip follow (the producer answers a keep-alive every 20
+   * s and blocks serving) never trips it; only a wholly-silent backhaul is reaped. The prior value
+   * was 0 (infinite), which pinned a stalled follow — and its mux + threads — forever.
    */
   private volatile int steadyStateReadTimeoutMillis = 135_000;
 
@@ -200,7 +200,8 @@ final class RelayUpstreamListener implements AutoCloseable {
       // Steady-state: the follow parks at the tip. A bounded read timeout (not the prior 0 =
       // infinite) is the backstop for a silently-dead backhaul — the fly edge proxy leaves the
       // connection ESTABLISHED-but-dead (no FIN/RST). When it stalls, the mux-ingress read throws,
-      // which closes every channel, so the parked follow's receive() unblocks, the finally frees the
+      // which closes every channel, so the parked follow's receive() unblocks, the finally frees
+      // the
       // mux, and the accept loop is ready for the producer's re-dial. A healthy idle-at-tip follow
       // (the producer answers a keep-alive every 20 s and blocks serving) refreshes this read well
       // within the window, so it is never falsely reaped. See steadyStateReadTimeoutMillis.
@@ -210,11 +211,16 @@ final class RelayUpstreamListener implements AutoCloseable {
           socket.getRemoteSocketAddress());
 
       final Mux liveMux = mux; // effectively-final capture for the responder threads
-      // Keep the connection alive while we park at the tip (the producer answers KeepAlive). MUX-W2:
-      // the keepalive prober CLOSES the mux on ANY exit — a probe that throws (the backhaul stalled,
-      // the peer stopped answering) collapses the whole connection so the parked follow read unblocks
-      // AT ONCE, rather than waiting out the steady-state read timeout. Belt-and-suspenders with that
-      // timeout, and the same responder-ends-closes-the-mux discipline as RelayServer#startResponder.
+      // Keep the connection alive while we park at the tip (the producer answers KeepAlive).
+      // MUX-W2:
+      // the keepalive prober CLOSES the mux on ANY exit — a probe that throws (the backhaul
+      // stalled,
+      // the peer stopped answering) collapses the whole connection so the parked follow read
+      // unblocks
+      // AT ONCE, rather than waiting out the steady-state read timeout. Belt-and-suspenders with
+      // that
+      // timeout, and the same responder-ends-closes-the-mux discipline as
+      // RelayServer#startResponder.
       KeepAliveClient keepAlive = new KeepAliveClient(liveMux.channel(MiniProtocolId.KEEP_ALIVE));
       Thread.ofVirtual()
           .name("relay-upstream-keepalive")

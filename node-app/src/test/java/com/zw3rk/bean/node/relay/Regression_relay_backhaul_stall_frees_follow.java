@@ -38,15 +38,15 @@ import org.junit.jupiter.api.Timeout;
  * <p>Topology-(i): the NAT'd producer dials the relay and serves its chain back; the relay
  * authenticates it, then follows. In production the fly edge proxy sometimes leaves the accepted
  * connection ESTABLISHED-but-dead (no FIN/RST): the producer stops sending. The buggy {@code
- * serve()} set {@code socket.setSoTimeout(0)} (infinite) after auth, so the mux-ingress read blocked
- * forever; the follow parked forever in {@code ChainSyncClient.receiveNext()}; the mux was never
- * removed from {@code activeMuxes} (the {@code finally} was never reached). The window froze and the
- * connection + its threads leaked on every fly-proxy stall — the observed {@code Δ=0 ⚠ PARKED}
- * fleet freeze, ~745 blocks behind, that no re-dial recovered.
+ * serve()} set {@code socket.setSoTimeout(0)} (infinite) after auth, so the mux-ingress read
+ * blocked forever; the follow parked forever in {@code ChainSyncClient.receiveNext()}; the mux was
+ * never removed from {@code activeMuxes} (the {@code finally} was never reached). The window froze
+ * and the connection + its threads leaked on every fly-proxy stall — the observed {@code Δ=0 ⚠
+ * PARKED} fleet freeze, ~745 blocks behind, that no re-dial recovered.
  *
- * <p>The fake producer here handshakes + runs the {@link RelayAuth} responder (a valid cert — so the
- * relay authenticates it and enters the steady-state follow), then goes <b>wholly silent</b>. With a
- * bounded steady-state read timeout the relay must reap the stalled connection: {@code
+ * <p>The fake producer here handshakes + runs the {@link RelayAuth} responder (a valid cert — so
+ * the relay authenticates it and enters the steady-state follow), then goes <b>wholly silent</b>.
+ * With a bounded steady-state read timeout the relay must reap the stalled connection: {@code
  * activeUpstreamConnections()} returns to 0 within the window. Without the fix it stays pinned at 1
  * until this test's {@code await} budget is exhausted (RED).
  */
@@ -77,17 +77,17 @@ final class Regression_relay_backhaul_stall_frees_follow {
   }
 
   /**
-   * Dial the relay's upstream port, handshake, run the {@link RelayAuth} responder, send exactly ONE
-   * post-auth SDU, then serve NOTHING (no chain, no KeepAlive answers) — a stalled backhaul, seen by
-   * the relay as pure silence.
+   * Dial the relay's upstream port, handshake, run the {@link RelayAuth} responder, send exactly
+   * ONE post-auth SDU, then serve NOTHING (no chain, no KeepAlive answers) — a stalled backhaul,
+   * seen by the relay as pure silence.
    *
-   * <p>The single post-auth SDU is load-bearing (and mirrors {@code
-   * RelayServer}'s HS-2 test): the relay's mux-ingress read that was already in flight when the
-   * handshake completed still observes the (10 s) handshake-auth timeout, so a producer that goes
-   * silent <em>immediately</em> is reaped at 10 s even by the buggy code. Feeding one SDU lets the
-   * relay complete that in-flight read and begin a FRESH read governed by the post-auth steady-state
-   * timeout — the read the {@code setSoTimeout(0)} bug left infinite. Only then does going silent
-   * exercise the real defect.
+   * <p>The single post-auth SDU is load-bearing (and mirrors {@code RelayServer}'s HS-2 test): the
+   * relay's mux-ingress read that was already in flight when the handshake completed still observes
+   * the (10 s) handshake-auth timeout, so a producer that goes silent <em>immediately</em> is
+   * reaped at 10 s even by the buggy code. Feeding one SDU lets the relay complete that in-flight
+   * read and begin a FRESH read governed by the post-auth steady-state timeout — the read the
+   * {@code setSoTimeout(0)} bug left infinite. Only then does going silent exercise the real
+   * defect.
    */
   private static Mux dialAndAuthThenGoSilent(int port, byte[] authSecret, RelayAuthCert cert) {
     Mux mux = Mux.connectTcp("localhost", port, 5_000, 0, RelayUpstreamListener.UPSTREAM_PROTOCOLS);
@@ -106,7 +106,8 @@ final class Regression_relay_backhaul_stall_frees_follow {
                     cert,
                     MAGIC);
                 // One benign post-auth SDU (a KeepAlive frame), after a short beat so the relay has
-                // already raised its socket to the steady-state read timeout. It flushes the relay's
+                // already raised its socket to the steady-state read timeout. It flushes the
+                // relay's
                 // in-flight handshake-timeout read; its NEXT read — the one under test — is the
                 // steady-state read. Then we send nothing more (the stall).
                 Thread.sleep(200);
@@ -127,7 +128,8 @@ final class Regression_relay_backhaul_stall_frees_follow {
     AtomicBoolean running = new AtomicBoolean(true);
     try (RelayUpstreamListener listener =
         new RelayUpstreamListener(0, MAGIC, coldVKey, window, null, running::get)) {
-      listener.steadyStateReadTimeoutMillis(3_000); // shorten the steady-state backstop for the test
+      listener.steadyStateReadTimeoutMillis(
+          3_000); // shorten the steady-state backstop for the test
       listener.start();
 
       Mux producer = dialAndAuthThenGoSilent(listener.port(), authSecret, cert);
