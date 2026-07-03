@@ -31,6 +31,7 @@ import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
+import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxConsumer;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxProvider;
@@ -38,6 +39,7 @@ import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Client;
 import com.zw3rk.bean.node.relay.RelayChainFixtures.Blk;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
+import java.net.InetAddress;
 import java.nio.file.Path;
 import java.util.Collections;
 import java.util.HexFormat;
@@ -303,5 +305,65 @@ final class RelayServiceTest {
       assertTrue(
           relay.swarmPeers().isEmpty(), "a non-swarm relay ignores even a provided discovery");
     }
+  }
+
+  // ---- #98: the PeerSharing responder shares a real peer list, not just itself
+  // ------------------
+
+  private static PeerAddress addr(String ip, int port) throws Exception {
+    return PeerAddress.of(InetAddress.getByName(ip), port); // a literal — no DNS
+  }
+
+  @Test
+  void sharePeersReturnsSelfFirstThenKnownPublicPeers() throws Exception {
+    PeerAddress self = addr("1.1.1.1", 3001);
+    List<PeerAddress> known = List.of(addr("5.6.7.8", 40001), addr("9.10.11.12", 40002));
+    List<PeerAddress> shared = RelayService.sharePeers(self, known, 8);
+    assertEquals(3, shared.size(), "self + both known public peers");
+    assertEquals(self, shared.get(0), "our own advertised address is shared first");
+    assertTrue(shared.contains(known.get(0)) && shared.contains(known.get(1)), "and both peers");
+  }
+
+  @Test
+  void sharePeersRespectsTheCountCap() throws Exception {
+    PeerAddress self = addr("1.1.1.1", 3001);
+    List<PeerAddress> known =
+        List.of(addr("5.6.7.8", 40001), addr("9.10.11.12", 40002), addr("13.14.15.16", 40003));
+    // count=2 ⇒ self + exactly one known peer.
+    List<PeerAddress> two = RelayService.sharePeers(self, known, 2);
+    assertEquals(2, two.size(), "the requested count is a hard cap");
+    assertEquals(self, two.get(0), "self still comes first under the cap");
+    // count=1 ⇒ just ourselves (self takes the only slot) — the prior behaviour.
+    assertEquals(List.of(self), RelayService.sharePeers(self, known, 1), "count=1 ⇒ self only");
+  }
+
+  @Test
+  void sharePeersReturnsJustSelfWhenNoPeersAreKnown() throws Exception {
+    PeerAddress self = addr("1.1.1.1", 3001);
+    assertEquals(
+        List.of(self),
+        RelayService.sharePeers(self, List.of(), 8),
+        "with no known peers the responder degrades to just our advertised address");
+  }
+
+  @Test
+  void sharePeersReturnsEmptyForNonPositiveCount() throws Exception {
+    PeerAddress self = addr("1.1.1.1", 3001);
+    assertTrue(RelayService.sharePeers(self, List.of(addr("5.6.7.8", 40001)), 0).isEmpty());
+    assertTrue(RelayService.sharePeers(self, List.of(addr("5.6.7.8", 40001)), -1).isEmpty());
+  }
+
+  @Test
+  void sharePeersSharesKnownPeersEvenWhenSelfIsUnresolvable() throws Exception {
+    // self == null models an unresolvable advertise host — we still seed the gossip graph.
+    List<PeerAddress> known = List.of(addr("5.6.7.8", 40001));
+    assertEquals(known, RelayService.sharePeers(null, known, 8), "known peers shared without self");
+  }
+
+  @Test
+  void sharePeersDeDupesSelfAgainstAKnownPeer() throws Exception {
+    PeerAddress self = addr("5.6.7.8", 40001);
+    List<PeerAddress> shared = RelayService.sharePeers(self, List.of(self), 8);
+    assertEquals(List.of(self), shared, "our own address is not duplicated when also a known peer");
   }
 }

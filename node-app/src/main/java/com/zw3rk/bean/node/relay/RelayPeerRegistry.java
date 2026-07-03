@@ -16,10 +16,16 @@
  */
 package com.zw3rk.bean.node.relay;
 
+import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
+import java.net.InetAddress;
+import java.net.UnknownHostException;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -59,6 +65,12 @@ public final class RelayPeerRegistry {
   private final Map<String, Integer> connectionsByHost = new HashMap<>();
   // host key → true when internal (fly-6PN sibling). Cached so snapshot() need not re-parse.
   private final Map<String, Boolean> internalByHost = new HashMap<>();
+  // #98: host key → a connectable PeerAddress derived from the FIRST observed socket address of
+  // that
+  // host (its literal IP + the observed source port), so the PeerSharing responder can gossip the
+  // real EXTERNAL peers we know — not just ourselves. Parsed once on connect; dropped with the host
+  // on its last disconnect. The shared port is the observed source port (see knownPublicPeers).
+  private final Map<String, PeerAddress> addressByHost = new HashMap<>();
   // #96: the full connection LABELS (with the ephemeral port, so per-connection) whose ChainSync is
   // currently PARKED AT THE TIP — the peer has caught up and is awaiting the next block. This is
   // the
@@ -73,9 +85,14 @@ public final class RelayPeerRegistry {
   public void onConnect(String peerLabel) {
     String host = hostKey(peerLabel);
     boolean internal = isInternal(peerLabel);
+    Optional<PeerAddress> address = parsePeerAddress(peerLabel);
     synchronized (lock) {
       connectionsByHost.merge(host, 1, Integer::sum);
       internalByHost.putIfAbsent(host, internal);
+      // Keep the FIRST parsed address for this host (a representative for gossip); a re-connect
+      // from
+      // a different ephemeral port does not overwrite it, and it is dropped on the last disconnect.
+      address.ifPresent(a -> addressByHost.putIfAbsent(host, a));
       activeConnections++;
     }
   }
@@ -93,6 +110,7 @@ public final class RelayPeerRegistry {
       if (count <= 1) {
         connectionsByHost.remove(host);
         internalByHost.remove(host);
+        addressByHost.remove(host); // last connection gone — forget its gossip address too
       } else {
         connectionsByHost.put(host, count - 1);
       }
@@ -148,6 +166,36 @@ public final class RelayPeerRegistry {
   }
 
   /**
+   * The currently-known EXTERNAL, PUBLIC peers to gossip over PeerSharing (#98) — up to {@code max}
+   * of them. A peer qualifies iff it is not a fly-6PN swarm sibling AND its address passes the PS-1
+   * {@link PublicPeerFilter} public-only gate (so private / loopback / RFC1918 / {@code fdaa::/16}
+   * peers are never shared). The shared port is the peer's observed SOURCE port (the only port a
+   * connecting peer reveals; a best-effort gossip seed, not a verified listening port). Returns an
+   * immutable snapshot list; empty when we know no qualifying peer or {@code max <= 0}.
+   */
+  public List<PeerAddress> knownPublicPeers(int max) {
+    if (max <= 0) {
+      return List.of();
+    }
+    List<PeerAddress> out = new ArrayList<>();
+    synchronized (lock) {
+      for (Map.Entry<String, PeerAddress> entry : addressByHost.entrySet()) {
+        if (out.size() >= max) {
+          break;
+        }
+        Boolean internal = internalByHost.get(entry.getKey());
+        if (internal != null && internal) {
+          continue; // a fly-6PN swarm sibling — never gossiped to the public network
+        }
+        if (PublicPeerFilter.isPublicDialable(entry.getValue())) {
+          out.add(entry.getValue());
+        }
+      }
+    }
+    return List.copyOf(out);
+  }
+
+  /**
    * The inbound surface at a moment.
    *
    * @param externalParkedPeers distinct real external peers currently PARKED AT THE TIP (caught up,
@@ -196,6 +244,57 @@ public final class RelayPeerRegistry {
       s = s.substring(0, colon);
     }
     return s;
+  }
+
+  /**
+   * Parse a {@code RelayServer} peer label into a connectable {@link PeerAddress} (#98) — the
+   * literal IP from {@link #hostKey} plus the observed source port. Uses {@link
+   * InetAddress#getByName} on the already-extracted IP LITERAL, which never performs a DNS lookup
+   * (so this stays synchronous). Returns {@link Optional#empty()} for a malformed / port-less label
+   * rather than throwing — the connect callback must never fault on an odd label.
+   */
+  static Optional<PeerAddress> parsePeerAddress(String peerLabel) {
+    String host = hostKey(peerLabel);
+    if (host.isEmpty()) {
+      return Optional.empty();
+    }
+    int port = parsePort(peerLabel);
+    if (port < 0) {
+      return Optional.empty();
+    }
+    try {
+      return Optional.of(PeerAddress.of(InetAddress.getByName(host), port));
+    } catch (UnknownHostException | IllegalArgumentException e) {
+      return Optional.empty(); // not a parseable IP literal / out-of-range port — skip it
+    }
+  }
+
+  /**
+   * Extract the numeric source port from a peer label ({@code ...:port}) — the same trailing {@code
+   * :port} {@link #hostKey} strips. Returns {@code -1} when there is no numeric port suffix.
+   */
+  private static int parsePort(String peerLabel) {
+    if (peerLabel == null) {
+      return -1;
+    }
+    String s = peerLabel;
+    int prefix = s.indexOf("inbound:");
+    if (prefix >= 0) {
+      s = s.substring(prefix + "inbound:".length());
+    }
+    int slash = s.lastIndexOf('/');
+    if (slash >= 0) {
+      s = s.substring(slash + 1);
+    }
+    int colon = s.lastIndexOf(':');
+    if (colon > 0 && isAllDigits(s, colon + 1)) {
+      try {
+        return Integer.parseInt(s.substring(colon + 1));
+      } catch (NumberFormatException e) {
+        return -1; // a port too large for an int (a malformed label) — treat as absent
+      }
+    }
+    return -1;
   }
 
   /** True when {@code s} from index {@code from} to its end is non-empty and all ASCII digits. */

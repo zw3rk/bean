@@ -294,13 +294,24 @@ public final class RelayService implements AutoCloseable {
       // Built once + stored so the outbound bootstrap dialer (#89) reuses the SAME
       // reachable-address
       // PeerSharing source it serves inbound.
+      //
+      // #98: a real relay does NOT answer PeerSharing with only itself — it seeds the gossip graph
+      // with the peers it actually knows. We return our own advertised public address FIRST, then a
+      // bounded, PS-1 PUBLIC-ONLY subset of our currently-connected EXTERNAL peers (real dialable
+      // public IPs) from the peer registry. Private / loopback / RFC1918 / fly-6PN (fdaa::/16)
+      // peers
+      // are NEVER shared (PublicPeerFilter, applied inside RelayPeerRegistry#knownPublicPeers). The
+      // requested count `n` is respected as a hard cap. When no external peer is known yet, this
+      // degrades to just our own advertised address (the prior behaviour).
       this.advertisePeerSource =
           count -> {
+            PeerAddress selfAddress = null;
             try {
-              return List.of(PeerAddress.of(InetAddress.getByName(host), port));
+              selfAddress = PeerAddress.of(InetAddress.getByName(host), port);
             } catch (UnknownHostException e) {
-              return List.of();
+              // advertise host not resolvable right now — share the known public peers only
             }
+            return sharePeers(selfAddress, peerRegistry.knownPublicPeers(count), count);
           };
       relay.servePeerSharing(this.advertisePeerSource);
       System.out.printf("📣 relay: advertising %s via PeerSharing%n", advertise.strip());
@@ -407,6 +418,33 @@ public final class RelayService implements AutoCloseable {
    */
   Optional<SwarmPeers> swarmPeers() {
     return Optional.ofNullable(swarmPeers);
+  }
+
+  /**
+   * Compose a PeerSharing response (#98): our own advertised public address FIRST (when
+   * resolvable), then a bounded subset of the peers we know — capped at the requested {@code
+   * count}. The {@code knownPublic} peers are expected to be ALREADY public-filtered (see {@link
+   * RelayPeerRegistry#knownPublicPeers}); this only enforces ordering (self first), de-duplication,
+   * and the hard {@code count} cap. Pure + side-effect-free so it is unit-tested without a live
+   * relay.
+   */
+  static List<PeerAddress> sharePeers(PeerAddress self, List<PeerAddress> knownPublic, int count) {
+    if (count <= 0) {
+      return List.of();
+    }
+    java.util.List<PeerAddress> out = new java.util.ArrayList<>(count);
+    if (self != null) {
+      out.add(self); // always advertise ourselves first — the reachable address peers dial in on
+    }
+    for (PeerAddress peer : knownPublic) {
+      if (out.size() >= count) {
+        break; // respect the requested count as a hard cap
+      }
+      if (!out.contains(peer)) {
+        out.add(peer); // de-dup (a known peer must not collide with our own address)
+      }
+    }
+    return List.copyOf(out);
   }
 
   /** A parsed {@code host:port} advertise target. */

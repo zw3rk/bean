@@ -20,6 +20,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
+import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -215,5 +219,89 @@ final class RelayPeerRegistryTest {
     assertEquals(0, s.externalParkedPeers(), "a parked peer that disconnects clears its mark");
     assertEquals(0, s.externalPeers());
     assertEquals(0, s.activeConnections());
+  }
+
+  // ---- known-public-peers gossip source (#98) --------------------------------------------------
+
+  /** Render each shared PeerAddress as "ip:port" for order-independent membership assertions. */
+  private static Set<String> asHostPortSet(List<PeerAddress> peers) {
+    return peers.stream()
+        .map(p -> p.socketAddress().getAddress().getHostAddress() + ":" + p.port())
+        .collect(Collectors.toSet());
+  }
+
+  @Test
+  void knownPublicPeersReturnsConnectedExternalPublicPeersWithTheirObservedPort() {
+    RelayPeerRegistry reg = new RelayPeerRegistry();
+    reg.onConnect(external("1.2.3.4", 40001));
+    reg.onConnect(external("5.6.7.8", 40002));
+    assertEquals(
+        Set.of("1.2.3.4:40001", "5.6.7.8:40002"),
+        asHostPortSet(reg.knownPublicPeers(10)),
+        "both connected public pools are gossiped, keyed by their observed source port");
+  }
+
+  @Test
+  void knownPublicPeersNeverSharesPrivateLoopbackOrSwarmSiblings() {
+    RelayPeerRegistry reg = new RelayPeerRegistry();
+    reg.onConnect(external("9.9.9.9", 40001)); // a real public pool — shareable
+    reg.onConnect(fdaa("fdaa:0:1::2", 3001)); // fly-6PN swarm sibling — never shared
+    reg.onConnect(external("127.0.0.1", 55555)); // a socat/tunnel loopback peer — never shared
+    reg.onConnect(external("10.0.0.9", 40003)); // RFC1918 private — never shared
+    reg.onConnect(external("192.168.1.5", 40004)); // RFC1918 private — never shared
+    assertEquals(
+        Set.of("9.9.9.9:40001"),
+        asHostPortSet(reg.knownPublicPeers(10)),
+        "only the genuinely public, dialable pool is gossiped (PS-1 filter)");
+  }
+
+  @Test
+  void knownPublicPeersRespectsTheMaxCapAndZero() {
+    RelayPeerRegistry reg = new RelayPeerRegistry();
+    reg.onConnect(external("1.2.3.4", 40001));
+    reg.onConnect(external("5.6.7.8", 40002));
+    reg.onConnect(external("9.10.11.12", 40003));
+    assertEquals(2, reg.knownPublicPeers(2).size(), "the max cap is respected");
+    assertTrue(reg.knownPublicPeers(0).isEmpty(), "max=0 ⇒ nothing");
+    assertTrue(reg.knownPublicPeers(-1).isEmpty(), "a negative max ⇒ nothing");
+  }
+
+  @Test
+  void knownPublicPeersIsEmptyWhenNoPeerIsConnected() {
+    assertTrue(new RelayPeerRegistry().knownPublicPeers(10).isEmpty(), "no peers ⇒ empty gossip");
+  }
+
+  @Test
+  void disconnectDropsAHostFromTheGossipSourceOnItsLastConnection() {
+    RelayPeerRegistry reg = new RelayPeerRegistry();
+    reg.onConnect(external("1.2.3.4", 40001));
+    reg.onConnect(external("1.2.3.4", 40002)); // same host, second connection
+    reg.onDisconnect(external("1.2.3.4", 40001));
+    assertEquals(
+        Set.of("1.2.3.4:40001"),
+        asHostPortSet(reg.knownPublicPeers(10)),
+        "still gossiped while one connection remains (representative port kept)");
+    reg.onDisconnect(external("1.2.3.4", 40002));
+    assertTrue(reg.knownPublicPeers(10).isEmpty(), "dropped once its last connection closes");
+  }
+
+  @Test
+  void parsePeerAddressExtractsTheIpAndPortAndToleratesMalformedLabels() {
+    assertEquals(
+        Set.of("1.2.3.4:40001"),
+        Set.of(
+            RelayPeerRegistry.parsePeerAddress("inbound:/1.2.3.4:40001")
+                    .orElseThrow()
+                    .socketAddress()
+                    .getAddress()
+                    .getHostAddress()
+                + ":"
+                + RelayPeerRegistry.parsePeerAddress("inbound:/1.2.3.4:40001")
+                    .orElseThrow()
+                    .port()),
+        "a well-formed label parses to its IP + observed port");
+    assertTrue(
+        RelayPeerRegistry.parsePeerAddress("weird").isEmpty(), "a port-less label yields empty");
+    assertTrue(RelayPeerRegistry.parsePeerAddress("").isEmpty(), "an empty label yields empty");
   }
 }
