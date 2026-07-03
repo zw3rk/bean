@@ -40,9 +40,9 @@ import com.zw3rk.bean.network.protocols.leios.LeiosProducerStore;
 import com.zw3rk.bean.network.protocols.leios.LeiosVotesServer;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetchServer;
-import com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotifyServer;
+import com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
 import com.zw3rk.bean.node.bench.StageTimer;
 import com.zw3rk.bean.node.leios.LeiosFollow;
@@ -52,6 +52,7 @@ import com.zw3rk.bean.node.relay.ChainDbChainReader;
 import com.zw3rk.bean.node.relay.LoggingChainReader;
 import com.zw3rk.bean.node.relay.N2nDuplex;
 import com.zw3rk.bean.storage.ChainDb;
+import com.zw3rk.bean.storage.ImmutableDb;
 import com.zw3rk.bean.storage.VolatileDb;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -292,14 +293,14 @@ public final class NodeFollower {
    * demo block. <b>Always {@code false}.</b>
    *
    * <p>The live magic-164 relay <em>withholds/resets</em> {@code LeiosNotify} when the same N2N
-   * connection also runs continuous chain-sync (see {@link LeiosEbFollower#follow} "Why dedicated" +
-   * {@code lode/research/leios/testnet-wire.md}); the observed failure was {@code p18.r r1/s0} /
-   * {@code p19.r r1/s0} then {@code Connection reset}, which froze the follow (CPU→0, tip stuck). The
-   * demo EB wire therefore rides its own <b>dedicated</b> connection ({@code leios-eb-fetch} / {@link
-   * LeiosEbFollower#follow}) + the inbound {@code --listen} serve — never this chain-sync bearer, even
-   * when a live {@code demoLeiosStore} is threaded through here for those other paths. Kept as an
-   * explicit, tested seam ({@code Regression_165_*}) so the wire cannot silently creep back onto this
-   * link.
+   * connection also runs continuous chain-sync (see {@link LeiosEbFollower#follow} "Why dedicated"
+   * + {@code lode/research/leios/testnet-wire.md}); the observed failure was {@code p18.r r1/s0} /
+   * {@code p19.r r1/s0} then {@code Connection reset}, which froze the follow (CPU→0, tip stuck).
+   * The demo EB wire therefore rides its own <b>dedicated</b> connection ({@code leios-eb-fetch} /
+   * {@link LeiosEbFollower#follow}) + the inbound {@code --listen} serve — never this chain-sync
+   * bearer, even when a live {@code demoLeiosStore} is threaded through here for those other paths.
+   * Kept as an explicit, tested seam ({@code Regression_165_*}) so the wire cannot silently creep
+   * back onto this link.
    */
   public static boolean followBearerOpensDemoLeios(LeiosRelayStore demoLeiosStore) {
     return false;
@@ -308,9 +309,9 @@ public final class NodeFollower {
   /**
    * As above, plus an optional demo-wire {@link LeiosRelayStore} (#116, {@code --leios-wire demo}).
    * <b>#165:</b> the demo EB wire (DemoLeiosNotify mux 18 / DemoLeiosFetch mux 19) is <b>not</b>
-   * opened on this bearer — see {@link #followBearerOpensDemoLeios}. The store may still be threaded
-   * through here (it backs the dedicated {@code leios-eb-fetch} follow + the inbound serve), but this
-   * chain-syncing connection never opens the wire. Null ⇒ no demo store at all.
+   * opened on this bearer — see {@link #followBearerOpensDemoLeios}. The store may still be
+   * threaded through here (it backs the dedicated {@code leios-eb-fetch} follow + the inbound
+   * serve), but this chain-syncing connection never opens the wire. Null ⇒ no demo store at all.
    */
   public static void follow(
       String host,
@@ -328,8 +329,10 @@ public final class NodeFollower {
       LeiosProducerStore leiosStore,
       LeiosRelayStore demoLeiosStore,
       // #114: optional per-forge network-adoption observer. Notified of EVERY followed (fetched)
-      // network block — including ones that don't link to our tip (we forged onto our own fork) — so
-      // the adoption verdict sees the network outrun our orphaned blocks. Null ⇒ no adoption verdict.
+      // network block — including ones that don't link to our tip (we forged onto our own fork) —
+      // so
+      // the adoption verdict sees the network outrun our orphaned blocks. Null ⇒ no adoption
+      // verdict.
       ForgeAdoptionTracker forgeAdoption) {
     // Per-peer KeepAlive RTT, smoothed across reconnects (one upstream peer for this follower). The
     // upstream we dial is OUTBOUND from our point of view, though that dial may itself traverse the
@@ -346,7 +349,15 @@ public final class NodeFollower {
     // overlay rebuild never completed against a relay that drops every few minutes — the overlay
     // reset once but the follow "resumed from slot 0" on every reconnect (magic-164, 2026-06-25).
     boolean firstConnection = true;
+    // #170: single-peer fork choice. This is the --target follow (no --peers); the multi-peer path
+    // has its own reorg, so bean's producer, when it forges onto its own tip and the network beats
+    // it, would otherwise strand on that private fork (100% orphan, #114). The buffer accumulates
+    // the competing branch the upstream serves that forks below our tip and reorgs onto it once it
+    // is strictly longer. Reset per connection (a reconnect re-anchors via findIntersect) and after
+    // a peer RollBackward.
+    SinglePeerForkReorg forkReorg = new SinglePeerForkReorg(chainDb, ledger);
     while (running.getAsBoolean()) {
+      forkReorg.reset();
       // Per-connection progress, logged on disconnect: how long this connection lived and how many
       // blocks it followed. Post-fix, each reconnect should make FORWARD progress (a positive count
       // that does not reset to the same range) rather than re-following the same blocks every time.
@@ -608,7 +619,8 @@ public final class NodeFollower {
                     mempool,
                     blockValidator,
                     headerMonitor,
-                    forgeAdoption);
+                    forgeAdoption,
+                    forkReorg);
             batch.clear();
             continue;
           }
@@ -628,13 +640,14 @@ public final class NodeFollower {
               blocksThisConnection +=
                   flushBatch(
                       chainDb,
-                    blockFetch,
-                    batch,
-                    ledger,
-                    mempool,
-                    blockValidator,
-                    headerMonitor,
-                    forgeAdoption);
+                      blockFetch,
+                      batch,
+                      ledger,
+                      mempool,
+                      blockValidator,
+                      headerMonitor,
+                      forgeAdoption,
+                      forkReorg);
               batch.clear();
               continue;
             }
@@ -645,13 +658,14 @@ public final class NodeFollower {
               blocksThisConnection +=
                   flushBatch(
                       chainDb,
-                    blockFetch,
-                    batch,
-                    ledger,
-                    mempool,
-                    blockValidator,
-                    headerMonitor,
-                    forgeAdoption);
+                      blockFetch,
+                      batch,
+                      ledger,
+                      mempool,
+                      blockValidator,
+                      headerMonitor,
+                      forgeAdoption,
+                      forkReorg);
               batch.clear();
             }
           } else if (update instanceof ChainSyncMessage.RollBackward rollBackward) {
@@ -660,6 +674,7 @@ public final class NodeFollower {
             // discard them WITHOUT adopting; the remaining in-flight requests deliver the new fork.
             // Only the already-stored chain is rolled back.
             batch.clear();
+            forkReorg.reset(); // the peer re-anchored us — any buffered competing branch is stale
             if (cursorPositioned) {
               // N2N-10: roll the ledger back ONLY if the ChainDb rollback succeeded. Otherwise
               // (a point the ChainDb refuses — unknown, or below the settled chain) the two stores
@@ -694,7 +709,8 @@ public final class NodeFollower {
                     mempool,
                     blockValidator,
                     headerMonitor,
-                    forgeAdoption);
+                    forgeAdoption,
+                    forkReorg);
             batch.clear();
             break; // server terminated ChainSync cleanly — leave the loop and reconnect
           }
@@ -753,7 +769,11 @@ public final class NodeFollower {
       Mempool mempool,
       BlockValidator blockValidator,
       HeaderMonitor headerMonitor,
-      ForgeAdoptionTracker forgeAdoption) {
+      ForgeAdoptionTracker forgeAdoption,
+      // #170: single-peer fork-choice. Null off the --target path (multi-peer follow is untouched);
+      // when present, a followed block that forks below our tip is buffered + reorged onto once the
+      // network branch is strictly longer, instead of being skipped (the #114 orphan strand).
+      SinglePeerForkReorg forkReorg) {
     if (batch.isEmpty()) {
       return 0;
     }
@@ -818,29 +838,94 @@ public final class NodeFollower {
     }
     for (int i = 0; i < batch.size(); i++) {
       BufferedHeader bh = batch.get(i);
-      if (headerMonitor != null) {
-        headerMonitor.check(bh.header()); // CONS-1, in chain order, before adopt (no re-decode)
+      BlockHeader hdr = bh.header();
+      byte[] storedHeaderBytes = bh.rollForward().header();
+      // Route by linkage (#170). A block that extends our current tip — or is already in our chain
+      // (the snapshot-ahead re-follow) — adopts normally. A block that forks BELOW our tip (we, a
+      // producer, forged onto our own tip and lost the height race, so the network's chain diverges
+      // at our forge's parent) does NOT link; instead of skipping it (the pre-#170 strand — bean
+      // stuck on its private fork forever) it feeds the single-peer reorg buffer, which switches us
+      // onto the network branch once that branch is strictly longer. The reorg is single-peer only
+      // (forkReorg is null off the --target path), so the multi-peer follow is untouched.
+      boolean routeNormal =
+          forkReorg == null
+              || extendsCurrentTip(chainDb, hdr.prevHash())
+              || chainDb.get(hdr.headerHash()).isPresent();
+      if (routeNormal) {
+        if (headerMonitor != null) {
+          headerMonitor.check(hdr); // CONS-1, in chain order, before adopt (no re-decode)
+        }
+        adoptDecodedBlock(
+            chainDb,
+            ledger,
+            mempool,
+            blockValidator,
+            storedHeaderBytes,
+            decoded.get(i),
+            StageTimer.NOOP);
+        if (forkReorg != null) {
+          forkReorg.reset(); // forward progress on our own chain — drop any competing branch
+        }
+        System.out.printf(
+            "⛓  followed block %d at slot %d (%d bytes)%n",
+            hdr.blockNo(), hdr.slot(), decoded.get(i).view().raw().length);
+      } else {
+        // Fork below our tip: buffer it and reorg onto the longer network branch (#170).
+        SinglePeerForkReorg.Result r =
+            forkReorg.offer(forkBlockFrom(decoded.get(i), storedHeaderBytes), hdr);
+        if (r == SinglePeerForkReorg.Result.SWITCHED) {
+          // The reorg switched the ChainDb + re-folded the sink (UTxO + CertState) along the
+          // branch;
+          // refresh the mempool against the now-advanced live UTxO at the new tip (drop confirmed /
+          // now-invalid txs), and complete the adoption pipeline for JFR.
+          if (mempool != null) {
+            mempool.setCurrentSlot(hdr.slot());
+            mempool.revalidate();
+          }
+          emitAdopted(hdr);
+          System.out.printf(
+              "⤳  reorg: adopted network block %d at slot %d off our forked tip (#170)%n",
+              hdr.blockNo(), hdr.slot());
+        }
       }
-      adoptDecodedBlock(
-          chainDb,
-          ledger,
-          mempool,
-          blockValidator,
-          bh.rollForward().header(),
-          decoded.get(i),
-          StageTimer.NOOP);
-      System.out.printf(
-          "⛓  followed block %d at slot %d (%d bytes)%n",
-          bh.header().blockNo(), bh.header().slot(), decoded.get(i).view().raw().length);
       // #114: feed the per-forge adoption verdict with this followed (network) block, matched by
-      // hash. This fires even when the block did NOT link to our tip (adoptDecodedBlock skipped it
-      // because we forged onto our own fork), which is exactly when the sink is starved — so the
-      // verdict still sees the network outrun our orphaned forges. Telemetry only (exception-free).
+      // hash. This fires even when the block did NOT link to our tip (we forged onto our own fork),
+      // which is exactly when the sink is starved — so the verdict still sees the network outrun
+      // our
+      // orphaned forges (and now the reorg that adopts it). Telemetry only (exception-free).
       if (forgeAdoption != null) {
-        forgeAdoption.onFollowed(bh.header().slot(), bh.header().headerHash());
+        forgeAdoption.onFollowed(hdr.slot(), hdr.headerHash());
       }
     }
     return batch.size();
+  }
+
+  /** Whether {@code prevHash} names our current tip (or the store is empty — any block extends). */
+  private static boolean extendsCurrentTip(ChainDb chainDb, byte[] prevHash) {
+    Optional<ImmutableDb.StoredBlock> tip = chainDb.tip();
+    return tip.isEmpty() || java.util.Arrays.equals(tip.get().hash(), prevHash);
+  }
+
+  /**
+   * Build a {@link ReorgCoordinator.ForkBlock} from a decoded followed block — the chain-store form
+   * (with the bare cardanoBlock body, {@code #6.24}-unwrapped like {@link #adoptDecodedBlock}), its
+   * ledger point, and the raw block bytes — for a single-peer reorg (#170).
+   */
+  static ReorgCoordinator.ForkBlock forkBlockFrom(DecodedBlock decoded, byte[] storedHeaderBytes) {
+    BlockView view = decoded.view();
+    BlockHeader header = view.header();
+    long slot = header.slot();
+    byte[] bareBlock = BlockView.unwrapFetchedBlock(view.raw());
+    ChainDb.Block block =
+        new ChainDb.Block(
+            header.blockNo(),
+            slot,
+            header.headerHash(),
+            header.prevHash(),
+            storedHeaderBytes,
+            bareBlock);
+    return new ReorgCoordinator.ForkBlock(
+        block, new LedgerPoint(slot, header.headerHash()), bareBlock);
   }
 
   /**

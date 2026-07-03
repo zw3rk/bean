@@ -95,7 +95,9 @@ public final class SinglePeerForkReorg {
     this.order = ChainOrder.conway();
   }
 
-  /** Drop any accumulated branch — called after a switch, and when we make progress on our chain. */
+  /**
+   * Drop any accumulated branch — called after a switch, and when we make progress on our chain.
+   */
   public void reset() {
     branch.clear();
     anchorHash = null;

@@ -149,7 +149,8 @@ final class Regression_170_single_peer_forge_reorg {
       // Network block 2' ties our forge (both height 2) — buffered, chain untouched (keep ours at a
       // genuine tie; anti-minority-fork).
       SinglePeerForkReorg.Result r2 = reorg.offer(fork(2, 2, hashV(1, 0)), null);
-      assertEquals(SinglePeerForkReorg.Result.BUFFERED, r2, "an equal-length fork is only buffered");
+      assertEquals(
+          SinglePeerForkReorg.Result.BUFFERED, r2, "an equal-length fork is only buffered");
       assertArrayEquals(
           hashV(2, 1), db.tip().orElseThrow().hash(), "still on our forge while the branch ties");
 
@@ -163,10 +164,12 @@ final class Regression_170_single_peer_forge_reorg {
       assertTrue(db.get(hashV(2, 2)).isPresent(), "network block 2' is now on our chain");
       assertFalse(db.get(hashV(2, 1)).isPresent(), "our orphaned forge 2' was dropped");
 
-      // The sink rolled back to the fork point P (slot 100) then re-applied the network branch — the
+      // The sink rolled back to the fork point P (slot 100) then re-applied the network branch —
+      // the
       // net applied sequence equals having applied the branch from P (UTxO/CertState re-fold).
       assertTrue(sink.rolledBackTo.contains(100L), "sink rolled back to the fork point P");
-      assertEquals(List.of(0L, 100L, 200L, 300L), sink.applied, "re-folded along the network branch");
+      assertEquals(
+          List.of(0L, 100L, 200L, 300L), sink.applied, "re-folded along the network branch");
     }
   }
 
