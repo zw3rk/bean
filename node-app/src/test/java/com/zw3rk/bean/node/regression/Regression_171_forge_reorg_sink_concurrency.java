@@ -17,7 +17,7 @@
 package com.zw3rk.bean.node.regression;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -254,15 +254,16 @@ final class Regression_171_forge_reorg_sink_concurrency {
   // ============================================================== Part B: crash-site demonstration
 
   @Test
-  void diffOfThrowsWhenAConcurrentWriterCorruptsTheEndorserBlockSource(@TempDir Path dir)
+  void diffOfSkipsPoisonWhenAConcurrentWriterCorruptsTheEndorserBlockSource(@TempDir Path dir)
       throws Exception {
-    // The exact production crash site. The follow thread decodes a block's Endorser-Block tx bodies
-    // in MultiForkUtxoSink.diffOf -> UtxoBlockDiff.of; a SECOND thread not holding the sink monitor
-    // (the reverted #171 had the forge thread churning this source at forge time) mutates the
-    // shared
-    // EB tx source. A read of a corrupted body throws a decode exception at diffOf — the throw that
-    // killed the live follow thread. Deterministic: the writer flips element 0 to garbage, so the
-    // reader hits it within a bounded loop; asserted to throw in the sink decode path.
+    // The exact production failure site, now pinning the #172-B fix. The follow thread decodes a
+    // block's Endorser-Block tx bodies in MultiForkUtxoSink.diffOf -> UtxoBlockDiff.of. PRE-#172-B a
+    // corrupted / racing EB body threw a decode exception out of diffOf, killing the live follow
+    // thread (the #171 / #172-B wedge). #172-B made that fold BEST-EFFORT: a poison body is skipped,
+    // never propagated. So even while a concurrent writer keeps flipping the shared EB source to
+    // garbage, applyBlock must complete WITHOUT any exception escaping the sink apply path.
+    // (This method previously asserted the throw and looped 5_000_000 applies waiting for it; once
+    // #172-B landed the throw never comes, so that loop ran forever. Aligned to the landed fix.)
     byte[] tag0 = MemPackTxOut.toConwayTxOut(MemorySegment.ofArray(TAG0), NET);
     Path tables = writeTables(dir);
     List<byte[]> ebSource = new ArrayList<>(); // the shared EB tx source (LeiosProducerService map)
@@ -292,50 +293,20 @@ final class Regression_171_forge_reorg_sink_concurrency {
       writer.setDaemon(true);
       writer.start();
 
-      Throwable thrown =
-          assertThrows(
-              RuntimeException.class,
-              () -> {
-                long slot = 200;
-                for (int i = 0; i < 5_000_000; i++) {
-                  slot++;
-                  folded.applyBlock(new LedgerPoint(slot, hashOf(slot, 0)), conwayEmptyBlock());
-                }
-                throw new AssertionError("expected diffOf to throw on a corrupted EB source");
-              },
-              "the sink apply path must throw when a concurrent writer corrupts the EB tx source");
+      // A bounded run — plenty to race the writer flipping the source to garbage many times.
+      // Post-#172-B this completes WITHOUT any exception escaping the sink apply path.
+      assertDoesNotThrow(
+          () -> {
+            long slot = 200;
+            for (int i = 0; i < 2_000; i++) {
+              slot++;
+              folded.applyBlock(new LedgerPoint(slot, hashOf(slot, 0)), conwayEmptyBlock());
+            }
+          },
+          "post-#172-B a poison / racing EB source must be skipped best-effort, never thrown out of "
+              + "the follow apply path (that throw is what wedged the live node)");
       stop.set(true);
-
-      assertTrue(
-          stackMentions(thrown, "MultiForkUtxoSink", "diffOf")
-              || stackMentions(thrown, "UtxoBlockDiff", "")
-              || stackMentions(thrown, "ConwayTx", "")
-              || stackMentions(thrown, "ConwayBlockBody", ""),
-          "the throw must originate in the sink decode/apply path: " + describe(thrown));
     }
-  }
-
-  private static boolean stackMentions(Throwable t, String cls, String method) {
-    for (Throwable c = t; c != null; c = c.getCause()) {
-      for (StackTraceElement e : c.getStackTrace()) {
-        if (e.getClassName().contains(cls)
-            && (method.isEmpty() || e.getMethodName().contains(method))) {
-          return true;
-        }
-      }
-    }
-    return false;
-  }
-
-  private static String describe(Throwable t) {
-    StringBuilder sb = new StringBuilder(String.valueOf(t));
-    for (StackTraceElement e : t.getStackTrace()) {
-      sb.append("\n    at ").append(e);
-      if (sb.length() > 400) {
-        break;
-      }
-    }
-    return sb.toString();
   }
 
   // ====================================================================== block / CBOR helpers
