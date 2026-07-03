@@ -287,21 +287,21 @@ public final class NodeFollower {
 
   /**
    * #165: whether the OUTBOUND chain-sync/diffusion follow bearer opens the demo Leios EB wire
-   * (DemoLeiosNotify mux 18 / DemoLeiosFetch mux 19) for the given store — the single seam that gates
-   * {@link #follow}'s demo block.
+   * (DemoLeiosNotify mux 18 / DemoLeiosFetch mux 19) — the single seam that gates {@link #follow}'s
+   * demo block. <b>Always {@code false}.</b>
    *
-   * <p><b>The bug (this returns the wrong answer, corrected by the #165 fix).</b> The live magic-164
-   * relay <em>withholds/resets</em> {@code LeiosNotify} when the same N2N connection also runs
-   * continuous chain-sync (see {@link LeiosEbFollower#follow} "Why dedicated" + {@code
-   * lode/research/leios/testnet-wire.md}); the observed failure was {@code p18.r r1/s0} / {@code
-   * p19.r r1/s0} then {@code Connection reset}, which froze the follow (CPU→0, tip stuck). The demo
-   * EB wire must therefore ride its own <b>dedicated</b> connection ({@code leios-eb-fetch} / {@link
-   * LeiosEbFollower#follow}) + the inbound {@code --listen} serve, never this chain-sync bearer. The
-   * current body still opens it whenever a store is present; {@code Regression_165_*} demands it be
-   * closed on this link.
+   * <p>The live magic-164 relay <em>withholds/resets</em> {@code LeiosNotify} when the same N2N
+   * connection also runs continuous chain-sync (see {@link LeiosEbFollower#follow} "Why dedicated" +
+   * {@code lode/research/leios/testnet-wire.md}); the observed failure was {@code p18.r r1/s0} /
+   * {@code p19.r r1/s0} then {@code Connection reset}, which froze the follow (CPU→0, tip stuck). The
+   * demo EB wire therefore rides its own <b>dedicated</b> connection ({@code leios-eb-fetch} / {@link
+   * LeiosEbFollower#follow}) + the inbound {@code --listen} serve — never this chain-sync bearer, even
+   * when a live {@code demoLeiosStore} is threaded through here for those other paths. Kept as an
+   * explicit, tested seam ({@code Regression_165_*}) so the wire cannot silently creep back onto this
+   * link.
    */
   public static boolean followBearerOpensDemoLeios(LeiosRelayStore demoLeiosStore) {
-    return demoLeiosStore != null;
+    return false;
   }
 
   /**
@@ -415,12 +415,14 @@ public final class NodeFollower {
                           leiosStore.votesSource())
                       ::run);
         }
-        // #116 (--leios-wire demo): serve OUR forged EBs to the peer over the magic-164 prototype's
-        // 2-protocol demo wire — DemoLeiosNotify (mux 18) offers + DemoLeiosFetch (mux 19)
-        // bodies/txs — from the relay store the producer mirrors forged EBs into. Mutually
-        // exclusive
-        // with the CIP servers above (same ids 18/19, different semantics), so only one is
-        // non-null.
+        // #116 (--leios-wire demo): the demo Leios EB wire — DemoLeiosNotify (mux 18) offers +
+        // DemoLeiosFetch (mux 19) bodies/txs, both the servers and the consume-demo-leios-eb
+        // initiator. #165: this is GATED OFF on the OUTBOUND chain-sync/diffusion bearer
+        // (followBearerOpensDemoLeios == false) — the live relay resets a chain-syncing connection
+        // that also runs LeiosNotify, which froze the follow. The demo EB layer rides its own
+        // dedicated connection (leios-eb-fetch / LeiosEbFollower.follow) + the inbound --listen
+        // serve (relay.leiosRelay) instead. Retained behind the seam so a future re-enable of the
+        // wire on a NON-chain-syncing link stays a one-line, tested change.
         if (followBearerOpensDemoLeios(demoLeiosStore)) {
           Thread.ofVirtual()
               .name("serve-demo-leios-notify")

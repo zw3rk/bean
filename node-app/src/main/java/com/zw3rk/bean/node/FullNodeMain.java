@@ -2131,9 +2131,11 @@ public final class FullNodeMain {
             shouldOpenCipLeios(cfg.leiosWire(), leiosProducer != null)
                 ? leiosProducer.store()
                 : null,
-            // #116 demo wire: serve forged EBs over DemoLeiosNotify(18)/DemoLeiosFetch(19).
-            // Mutually
-            // exclusive with the CIP store above (gated by --leios-wire); null on CIP/NONE.
+            // #116 demo wire (mux 18/19): threaded through, but #165 keeps this OUTBOUND
+            // chain-sync bearer from opening it — the live relay resets a chain-syncing connection
+            // that also runs LeiosNotify (NodeFollower.followBearerOpensDemoLeios). The demo EB
+            // layer rides its own dedicated connection (leios-eb-fetch / LeiosEbFollower.follow,
+            // started above) + the inbound --listen serve (relay.leiosRelay), never this link.
             demoLeiosStore);
       }
     }
