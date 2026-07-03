@@ -106,6 +106,22 @@ public sealed interface DemoLeiosNotify {
       h = 31 * h + Arrays.hashCode(ebHash);
       return 31 * h + Arrays.hashCode(signature);
     }
+
+    /**
+     * The verbatim single-vote CBOR array {@code [slot, ebHash, word16 voterId, dsig]} — the same
+     * per-vote shape emitted inside a {@link Votes} message. Used as the {@code rawBytes}
+     * traceability bytes when this demo-wire vote is normalized into the index (forward-graft
+     * #164).
+     */
+    public byte[] encode() {
+      CborWriter w = new CborWriter();
+      w.writeArrayHeader(4)
+          .writeUInt(slot)
+          .writeBytes(ebHash)
+          .writeUInt(voterId)
+          .writeBytes(signature);
+      return w.toByteArray();
+    }
   }
 
   record RequestNext() implements DemoLeiosNotify {}

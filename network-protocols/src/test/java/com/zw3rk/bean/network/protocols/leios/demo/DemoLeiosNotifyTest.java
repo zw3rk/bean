@@ -87,6 +87,19 @@ final class DemoLeiosNotifyTest {
   }
 
   @Test
+  void singleVoteEncodeIsSelfDescribingArray() {
+    // Vote.encode() writes the verbatim per-vote array [slot, ebHash, word16 voterId, dsig] — the
+    // same per-vote shape carried inside a Votes message; the index keeps it as rawBytes (#164).
+    var vote = new DemoLeiosNotify.Vote(4242, h(7), 65535, new byte[] {7, 8, 9});
+    DemoCbor r = new DemoCbor(vote.encode());
+    assertEquals(4L, r.readArrayLen());
+    assertEquals(4242L, r.readUInt());
+    assertArrayEquals(h(7), r.readBytes());
+    assertEquals(65535L, r.readUInt());
+    assertArrayEquals(new byte[] {7, 8, 9}, r.readBytes());
+  }
+
+  @Test
   void decodesNonCanonicalFixedWidthIntsFromCborg() throws Exception {
     // Hand-build a BlockOffer exactly as cborg would: the size as a fixed-width word32 (0x1a) even
     // though it is small — the form bean's strict CborReader rejects but the testnet emits.
