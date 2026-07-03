@@ -142,6 +142,9 @@ final class ProducerWiring {
       long forgeSpinPreBoundaryMillis,
       LatencyStats latency,
       DiffusionTracker diffusion,
+      // #114: per-forge network adoption verdict; registered on each forge, resolved by its
+      // follow-sink half. Nullable ⇒ verdict logging off (no forged block is registered).
+      ForgeAdoptionTracker forgeAdoption,
       // #101 fork-choice gate: the highest validated cross-peer candidate height — mayForge skips a
       // slot when bean's tip is behind it (don't forge a stale-fork born-orphan). Long.MIN_VALUE on
       // the single-peer path ⇒ fail-open. #104: the gate reads this in-memory only; adoption runs
@@ -595,6 +598,11 @@ final class ProducerWiring {
               // Diffusion timing: start tracking this block's fan-out the instant it's forged, so
               // the serve paths can attribute announce/pull deltas against its forge instant.
               diffusion.register(forged.hash(), forged.slot(), forged.blockNo());
+              // #114: register this forge for a network adoption verdict — it resolves ADOPTED once
+              // we follow it back from the upstream, or ORPHANED once the network outruns its slot.
+              if (forgeAdoption != null) {
+                forgeAdoption.onForged(forged.blockNo(), forged.slot(), forged.hash());
+              }
               List<Mempool.Tx> included = capturedBody.get();
               if (!included.isEmpty()) {
                 mempool.remove(included.stream().map(t -> t.transaction().txId()).toList());

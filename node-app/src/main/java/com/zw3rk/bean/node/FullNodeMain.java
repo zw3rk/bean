@@ -1690,6 +1690,17 @@ public final class FullNodeMain {
       if (fromGenesisEpochNonce != null && followSink != null) {
         followSink = new CompositeBlockSink(List.of(followSink, fromGenesisEpochNonce));
       }
+      // #114: the per-forge network ADOPTION verdict (📥 [adoption] … ADOPTED/ORPHANED). A producer's
+      // own ChainDb always reads "adopted" (it appends its own fork), so the only unbiased signal is
+      // the chain we FOLLOW: a block we forged is ADOPTED iff we later follow it back from the
+      // upstream, ORPHANED if the network outruns its slot without re-delivering it. As a passive
+      // follow-sink observer (empty appliedPoint ⇒ never constrains the resume point, idempotent on
+      // re-delivery) it watches the network chain; the producer calls onForged at each forge.
+      // Producer-only — a pure follower forges nothing. Feeds watch-forge-adoption-<network>.sh.
+      final ForgeAdoptionTracker forgeAdoption = producerMode ? new ForgeAdoptionTracker() : null;
+      if (forgeAdoption != null && followSink != null) {
+        followSink = new CompositeBlockSink(List.of(followSink, forgeAdoption));
+      }
 
       // G7: optional block production (--producer), on a virtual thread alongside the follow.
       // Forges
@@ -1822,6 +1833,9 @@ public final class FullNodeMain {
             cfg.forgeSpinPreBoundaryMillis(),
             latency,
             diffusion,
+            // #114: the per-forge network adoption verdict — onForged registers each block we forge;
+            // its follow-sink half (composed above) resolves ADOPTED/ORPHANED. Null ⇒ verdict off.
+            forgeAdoption,
             // #101 fork-choice gate: the highest validated cross-peer candidate height (via the
             // follower, populated once the multi-peer follow starts). mayForge skips when bean's
             // tip
