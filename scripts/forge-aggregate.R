@@ -109,7 +109,14 @@ for (i in seq_along(metrics_paths)) {
     P$land_rate
   }
   pA <- forge_timeline_plot(P, title = net, subtitle = sub_a, legends = TRUE)
-  pA_list[[i]] <- forge_attach_sparkline(pA, forge_sparkline_plot(P))
+  # Inline the sparkline on the TITLE line, immediately to the RIGHT of the network name (the column
+  # header is the short network name, e.g. "preview"/"preprod" — both 7 chars, so a FIXED left offset
+  # just past the name works across columns). align="full" measures the fractions against the WHOLE
+  # column (title + subtitle + panel), so the y-band can hug the very top TITLE line; the x-band starts
+  # just after the name — reading "preview <sparkline>" at one line-height. Tuned by rendering.
+  pA_list[[i]] <- forge_attach_sparkline(
+    pA, forge_sparkline_plot(P),
+    left = 0.28, bottom = 0.976, right = 0.46, top = 0.996, align = "full")
   # NO stage legend on the mean-time panels — Row 3 carries the SINGLE shared stage legend (below both).
   pB_list[[i]] <- forge_stage_means_plot(P, title = sprintf("%s — mean time per stage", net), legend = FALSE)
   cat(sprintf("  %-8s %4d forge(s) from %s\n", net, P$n_forges, basename(m)))

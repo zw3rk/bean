@@ -381,25 +381,32 @@ forge_prepare <- function(csv, dcsv = NULL, ocsv = NULL, rcsv = NULL,
     have_relay_cols = have_relay_cols)
 }
 
-# ── Task 1: a tiny INLINE ggplot sparkline of the rolling landed-% ────────────
+# ── Task 1: a tiny INLINE ggplot sparkline of the rolling landed-% (Tufte style) ─
 # A minimal mini-line of the rolling landed fraction over forge order — NO axes / grid / labels /
 # area fill — the "proper sparkline" for a ggplot/cairo PDF (the R `sparkline` package is an HTML
-# htmlwidget; the LaTeX `sparklines` package needs a LaTeX pipeline). It is styled to read as
-# recency at a glance: the LINE is a light-grey→black gradient coloured by position (oldest sample
-# grey, most recent black), and the CURRENT/last sample is a single red dot (the "spark"). There is
-# NO shading under the line — just the gradient line + the red end point. Transparent background so
-# it sits inline on the subtitle baseline like a chartlet, not a boxed inset. NULL when no series.
+# htmlwidget; the LaTeX `sparklines` package needs a LaTeX pipeline). Styled after Tufte's canonical
+# sparkline (Wikipedia "Sparkline_dowjones_new.svg"): a THIN line, a TINY end marker, and a faint
+# reference band, sitting inline with its label.
+#   • a faint horizontal reference band at 0.25 / 0.5 / 0.75 (the y-axis is the landed fraction 0–1;
+#     0 and 1 are effectively the frame) drawn FIRST so it sits BEHIND the line;
+#   • the LINE is a light-grey→black gradient coloured by position (oldest sample grey, most recent
+#     black) so it reads as recency at a glance — thin (linewidth 0.3);
+#   • the CURRENT/most-recent sample is one small, unobtrusive red dot (the "spark", size 0.65).
+# There is NO shading under the line. Transparent background so it sits inline next to its label like
+# a chartlet, not a boxed inset. NULL when no series.
 forge_sparkline_plot <- function(P) {
   v <- P$roll_frac
   if (!length(v)) return(NULL)
   df <- data.frame(x = seq_along(v), y = as.numeric(v), pos = seq_along(v))
   last <- df[nrow(df), , drop = FALSE]
   ggplot(df, aes(x, y)) +
-    # gradient line: colour by position so oldest→newest reads grey→black (recency cue).
-    geom_line(aes(colour = pos), linewidth = 0.6, lineend = "round") +
+    # faint reference band at 25/50/75% — drawn BEFORE the line so it stays behind it.
+    geom_hline(yintercept = c(0.25, 0.5, 0.75), colour = "grey88", linewidth = 0.2) +
+    # gradient line: colour by position so oldest→newest reads grey→black (recency cue); thin.
+    geom_line(aes(colour = pos), linewidth = 0.3, lineend = "round") +
     scale_colour_gradient(low = "grey80", high = "black", guide = "none") +
-    # the current/most-recent sample: a single red spark. NO area fill anywhere.
-    geom_point(data = last, aes(x, y), colour = "red", size = 1.5) +
+    # the current/most-recent sample: a single small red spark. NO area fill anywhere.
+    geom_point(data = last, aes(x, y), colour = "red", size = 0.65) +
     scale_y_continuous(limits = c(0, 1), expand = expansion(mult = c(0.16, 0.16))) +
     scale_x_continuous(expand = expansion(mult = c(0.03, 0.10))) +
     theme_void() +
@@ -409,15 +416,22 @@ forge_sparkline_plot <- function(P) {
           plot.margin = margin(0, 0, 0, 0))
 }
 
-# Inline the sparkline onto the timeline's landed-rate headline (the subtitle baseline), right edge,
-# as a SMALL chartlet — a few mm tall — just after the "recent N of T" text. `align_to = "plot"`
-# lets the y-band reach up into the title/subtitle strip above the panel; the right edge lands it at
-# the tail of the (left-anchored) headline. Returns pA unchanged when there is no sparkline.
-forge_attach_sparkline <- function(pA, spark) {
+# Inline the sparkline as a SMALL chartlet — a few mm tall. `align` picks the patchwork reference frame
+# the left/bottom/right/top fractions are measured against:
+#   • "plot" (the DEFAULT) = the panel + axes region, but NOT the title/subtitle strip. The single-
+#     network figure keeps this: its title is a long sentence, so the sparkline rides the top-right of
+#     the panel just under the landed-rate subtitle, where it has always sat.
+#   • "full" = the ENTIRE column including the title + subtitle strip. The AGGREGATE uses this to lift
+#     the chartlet up onto the network-name TITLE line, immediately to the right of the name.
+# Returns pA unchanged when there is no sparkline.
+forge_attach_sparkline <- function(pA, spark,
+                                   left = 0.855, bottom = 0.966,
+                                   right = 0.999, top = 0.998,
+                                   align = "plot") {
   if (is.null(spark)) return(pA)
   pA + patchwork::inset_element(
-    spark, left = 0.855, bottom = 0.966, right = 0.999, top = 0.998,
-    align_to = "plot", on_top = TRUE, clip = FALSE)
+    spark, left = left, bottom = bottom, right = right, top = top,
+    align_to = align, on_top = TRUE, clip = FALSE)
 }
 
 # ── Panel A: the merged log-time timeline (build + propagation + fate) ────────
