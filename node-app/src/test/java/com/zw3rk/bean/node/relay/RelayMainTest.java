@@ -373,4 +373,26 @@ final class RelayMainTest {
         RelayMain.parseNetSpec("preview:listen=3001,upstream=bean.lan:3001").advertise(),
         "--net: no advertise= ⇒ PeerSharing self-advertisement off");
   }
+
+  // ---- #96 PROXY protocol: proxy-proto valueless flag / --proxy-proto ------------------------
+
+  @Test
+  void netProxyProtoTokenEnablesTheProxyHeader() {
+    RelayService.Config on =
+        RelayMain.parseNetSpec("preview:listen=3001,upstream=bean.lan:3001,swarm,proxy-proto");
+    assertTrue(on.expectProxyHeader(), "the proxy-proto token turns on PROXY-header parsing");
+    RelayService.Config off =
+        RelayMain.parseNetSpec("preview:listen=3001,upstream=bean.lan:3001,swarm");
+    assertFalse(off.expectProxyHeader(), "no proxy-proto token ⇒ off (the WG/direct default)");
+  }
+
+  @Test
+  void singleNetworkProxyProtoFlag() {
+    assertTrue(
+        RelayMain.parseConfig(new String[] {"--upstream", "h:3001", "--proxy-proto"})
+            .expectProxyHeader());
+    assertFalse(
+        RelayMain.parseConfig(new String[] {"--upstream", "h:3001"}).expectProxyHeader(),
+        "no --proxy-proto ⇒ off");
+  }
 }

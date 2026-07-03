@@ -52,6 +52,10 @@ RELAY_NETWORKS = "preview,preprod"
 PREVIEW_LISTEN = "3001"            # public fan-out (peers fetch)
 PREVIEW_UPSTREAM_LISTEN = "4001"   # the preview producer dials in here
 PREVIEW_POOL_COLD_VKEY = "271e1e538b13987664e30c176fbcdc30e36986197f275085f095277cb3182f03"
+# #96: this fan-out ([[services.ports]] port 3001) has `handlers = ["proxy_proto"]`, so tell the relay
+# to READ the PROXY header at accept and recover each external pool's real IP (the #89 external-vs-6PN
+# gauge). MUST stay in lock-step with the fly.toml handler — flip both or neither.
+PREVIEW_PROXY_PROTO = "1"
 # #89 OUTBOUND peering — DIAL the canonical Cardano preview bootstrap relay for PeerSharing discovery,
 # so real pools learn our advertised address and pull our chain. This is the OFFICIAL bootstrap domain
 # from book.play.dev.cardano.org/environments/preview/topology.json (its DNS round-robins across the
@@ -62,6 +66,8 @@ PREVIEW_BOOTSTRAP = "preview-node.play.dev.cardano.org:3001"
 PREPROD_LISTEN = "3002"            # public fan-out (peers fetch)
 PREPROD_UPSTREAM_LISTEN = "4002"   # the preprod producer dials in here
 PREPROD_POOL_COLD_VKEY = "271e1e538b13987664e30c176fbcdc30e36986197f275085f095277cb3182f03"
+# #96: fan-out :3002 has `handlers = ["proxy_proto"]` — read the header (see PREVIEW_PROXY_PROTO).
+PREPROD_PROXY_PROTO = "1"
 # #89 OUTBOUND peering — the OFFICIAL preprod bootstrap domain (see PREVIEW_BOOTSTRAP; from
 # book.play.dev.cardano.org/environments/preprod/topology.json).
 PREPROD_BOOTSTRAP = "preprod-node.play.dev.cardano.org:3001"
@@ -96,6 +102,15 @@ JVM_XMX = "160m"
 # older flyctl use `auto_stop_machines = false`.)
 
 # preview fan-out (peers fetch the preview chain)
+# #96: PROXY protocol ON — an external pool reaching the fly anycast is forwarded from a machine's
+# private fdaa 6PN address, so without a header it is indistinguishable from a swarm sibling (the #89
+# gauge blind spot). `handlers = ["proxy_proto"]` makes the fly edge proxy prepend the real client
+# IP+port, which RelayServer reads at accept (entrypoint appends `proxy-proto` to this network's spec
+# so the bean process EXPECTS the header — the two MUST be flipped together). Default v1 (human-
+# readable) format; add `proxy_proto_options = { version = "v2" }` here to switch to the binary form
+# (RelayServer parses both). NOT enabled on the upstream-listen ports (4001/4002) below — those carry
+# the producer dial-in, not public peers. Direct 6PN swarm siblings hit this listener WITHOUT a
+# header (they bypass fly-proxy) and fall back to their socket address unchanged.
 [[services]]
 protocol = "tcp"
 internal_port = 3001
@@ -105,8 +120,9 @@ auto_start_machines = false
 min_machines_running = 1
 [[services.ports]]
 port = 3001
+handlers = ["proxy_proto"]
 
-# preprod fan-out (peers fetch the preprod chain)
+# preprod fan-out (peers fetch the preprod chain) — PROXY protocol ON (see the preview note above).
 [[services]]
 protocol = "tcp"
 internal_port = 3002
@@ -116,6 +132,7 @@ auto_start_machines = false
 min_machines_running = 1
 [[services.ports]]
 port = 3002
+handlers = ["proxy_proto"]
 
 # preview upstream-listen (the darwin-2 preview producer dials in; auth-gated)
 [[services]]
@@ -141,6 +158,11 @@ port = 4002
 
 # leios fan-out (peers fetch the leios RB chain + EB layer) — served by the `leios` process group
 # (LeiosFollowMain). This is the EB-capable :3003 relay.
+# #96: PROXY protocol is deliberately NOT enabled here yet. This service is served by LeiosFollowMain
+# (a SEPARATE main, on the leios-m8 branch), which does not yet read a PROXY header — enabling
+# proxy_proto without the matching accept-side parse would feed the header bytes into the mux and
+# break the leios fan-out. Enable it together with the LeiosFollowMain accept-side reader on
+# leios-m8 (add `handlers = ["proxy_proto"]` here + the parse there), never independently.
 [[services]]
 protocol = "tcp"
 internal_port = 3003

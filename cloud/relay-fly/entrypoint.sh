@@ -83,12 +83,24 @@ for net in $RELAY_NETWORKS; do
     boot=",bootstrap=${bval}"
   fi
 
+  # #96: PROXY protocol — when <NET>_PROXY_PROTO is set (this network's fan-out [[services.ports]]
+  # has `handlers = ["proxy_proto"]` in fly.toml), the fly edge proxy prepends the real client IP to
+  # each forwarded external connection, so append `proxy-proto` and the relay reads it at accept to
+  # recover the real IP for the external-vs-6PN gauge (#89). The fly.toml handler and this flag MUST
+  # be flipped together: a handler with no `proxy-proto` breaks external peers (header fed to the
+  # mux); `proxy-proto` with no handler rejects them (expected-but-absent). Unset ⇒ off.
+  pp=""
+  ppval=$(printenv "${up}_PROXY_PROTO" 2>/dev/null || true)
+  if [ -n "$ppval" ]; then
+    pp=",proxy-proto"
+  fi
+
   # Upstream role: the producer dials IN (upstream-listen, topology i — default) OR we dial it (upstream).
   if [ -n "$ulisten" ]; then
-    spec="${net}:listen=${listen},upstream-listen=${ulisten},pool-cold-vkey=${vkey},swarm,body-store=disk,body-dir=/data/${net}${adv}${mag}${boot}"
+    spec="${net}:listen=${listen},upstream-listen=${ulisten},pool-cold-vkey=${vkey},swarm,body-store=disk,body-dir=/data/${net}${adv}${mag}${boot}${pp}"
     role="upstream-listen ${ulisten}"
   elif [ -n "$upstream" ]; then
-    spec="${net}:listen=${listen},upstream=${upstream},pool-cold-vkey=${vkey},swarm,body-store=disk,body-dir=/data/${net}${adv}${mag}${boot}"
+    spec="${net}:listen=${listen},upstream=${upstream},pool-cold-vkey=${vkey},swarm,body-store=disk,body-dir=/data/${net}${adv}${mag}${boot}${pp}"
     role="upstream ${upstream}"
   else
     printf '✗ neither %s_UPSTREAM_LISTEN nor %s_UPSTREAM is set for %s — the producer must either dial IN\n' "$up" "$up" "$net" >&2
