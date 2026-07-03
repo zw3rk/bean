@@ -15,6 +15,17 @@
 #   The ONLY darwin-2 interaction is the scp below that PULLS the raw CSVs (this is what a local
 #   outbound firewall flags — it is a data fetch, not remote generation).
 set -uo pipefail  # NOT -e: a transient scp/ssh hiccup must not abort the whole run
+
+# This script manages its OWN nix (the fate step uses `nix develop -c …`; the render uses
+# `make forge-graph` → `nix shell` for the ggplot2 packages). Running it INSIDE a nix dev shell
+# double-nests those calls and the per-network render fails SILENTLY — you get
+# "(preview/preprod/leios regen failed)" for all three with no visible cause. Run it bare.
+if [ -n "${IN_NIX_SHELL:-}" ]; then
+  echo "regen-forge-pdfs.sh: do NOT run inside 'nix develop' — it manages nix itself, and the nested" >&2
+  echo "  render fails silently. Run it bare:  FORCE=1 bash scripts/regen-forge-pdfs.sh  (or: make forge-graphs)" >&2
+  exit 2
+fi
+
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"        # this worktree (committed forge-metrics.R)
 OUT="${FORGE_PDF_OUT:-/Users/angerman/Projects/iohk/cardano-bean/reports}"  # where the PDFs are viewed
 CSVD="$REPO/reports/forge-csv"; STG="$CSVD/staging"
