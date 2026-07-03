@@ -19,6 +19,10 @@ package com.zw3rk.bean.index;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Enact;
+import com.zw3rk.bean.ledger.conway.GovState;
+import com.zw3rk.bean.ledger.conway.Governance.GovAction;
+import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
+import com.zw3rk.bean.ledger.conway.Governance.ProposalProcedure;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
@@ -32,13 +36,16 @@ import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.StakeDelegationCerts;
 import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.TxStakeCerts;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.function.BiConsumer;
 import java.util.function.LongUnaryOperator;
 
 /**
@@ -115,6 +122,22 @@ public final class LedgerAccountingProjection {
   // restored
   // on rollback via the per-block EnactmentSnapshot in the aggregate journal.
   private GovRelation relation;
+
+  // Task #80 (COV-R4): the enacted committee-affecting-action sink. When an enactment source is
+  // installed, at each boundary enactAtBoundary resolves the enacted UpdateCommittee/NoConfidence
+  // actions (from the enactment source's GovState) and hands them to this sink together with the
+  // boundary block's point, so the CommitteeStateTracker can ENACT the membership change through
+  // its
+  // OWN rollback-aware apply(block, enactedActions) — the whole reason the actions flow through the
+  // sink rather than a side channel is that snapshotForUndo then reverts them on a reorg across the
+  // boundary. Under MONITOR the sink is handed an EMPTY list (the served committee stays exactly
+  // the
+  // seed + auth/resign certs #75 already folds); under ENFORCE (-Dcardano.bean.ratify.enact) the
+  // real enacted actions flow — the same monitor→enforce gate the pparams install uses. Nullable:
+  // only the production wiring installs it (BeanIndexMain.installRatifyEnactment); tests drive it
+  // directly. Writer-confined (read on the single fold thread inside enactAtBoundary).
+  private BiConsumer<IndexPoint, List<GovAction>> enactedActionSink;
+
   private IndexPoint tip;
 
   // ---- contiguity + degraded (BUG-1 guard) ---------------------------------------------------
@@ -384,6 +407,23 @@ public final class LedgerAccountingProjection {
   }
 
   /**
+   * Install the enacted committee-action sink (task&nbsp;#80, COV-R4). At every boundary the
+   * projection crosses with an enactment source installed, {@link #enactAtBoundary} resolves the
+   * boundary's enacted {@link GovAction.UpdateCommittee} / {@link GovAction.NoConfidence} actions
+   * and invokes this sink with the boundary block's {@link IndexPoint} — so the {@link
+   * CommitteeStateTracker} can fold the membership change into the served committee through its own
+   * rollback-aware {@code apply(block, enactedActions)}. Under {@link RatifyEnactment#enforce()}
+   * the real actions flow; under monitor an <em>empty</em> list flows (the served committee stays
+   * the seed&nbsp;+&nbsp;certs), the same monitor→enforce gate as the served-pparams install. Set
+   * once at wiring time; returns {@code this} (mirrors {@link #withRatifyEnactment}).
+   */
+  public LedgerAccountingProjection withEnactedActionSink(
+      BiConsumer<IndexPoint, List<GovAction>> sink) {
+    this.enactedActionSink = Objects.requireNonNull(sink, "sink");
+    return this;
+  }
+
+  /**
    * The enacted-action chain (task&nbsp;#71) the projection has threaded forward, if an enactment
    * source is installed — advanced at each boundary in both monitor and enforce modes.
    */
@@ -587,8 +627,10 @@ public final class LedgerAccountingProjection {
       ledger.tickEpoch(update);
       // #71: run Conway RATIFY/ENACT for the epoch just entered (completedEpoch + 1 == the ledger's
       // now-current epoch), AFTER the tick. Monitor-only by default (logs the candidate, leaves the
-      // served pparams byte-exact); under enforce it re-decodes + installs the enacted pparams.
-      enactAtBoundary(completedEpoch + 1);
+      // served pparams byte-exact); under enforce it re-decodes + installs the enacted pparams. The
+      // boundary block's point (#80) tags the enacted committee actions handed to the sink, so the
+      // committee tracker folds them into the SAME block (rollback-aware).
+      enactAtBoundary(completedEpoch + 1, block.point());
     }
     // 2) Count this block for its producer pool (the reward-calc input), after any boundary tick.
     if (block.hasIssuer()) {
@@ -692,8 +734,16 @@ public final class LedgerAccountingProjection {
    * as-is). Any input-assembly / enactment error is logged and swallowed (monitor discipline: a
    * governance-input hiccup must never stall the fold), leaving {@link #relation} unadvanced for
    * that boundary.
+   *
+   * <p>Task&nbsp;#80 (COV-R4): after computing the outcome it hands the boundary's enacted
+   * committee-affecting actions to the {@linkplain #withEnactedActionSink installed sink} (tagged
+   * with {@code boundaryBlock}), so the {@link CommitteeStateTracker} folds the membership change
+   * into the same block. Empty under monitor, the real enacted actions under enforce.
+   *
+   * @param boundaryBlock the point of the block that crossed this boundary — the key the committee
+   *     tracker folds the enacted actions under (so a reorg of that block reverts them)
    */
-  private void enactAtBoundary(long enteredEpoch) {
+  private void enactAtBoundary(long enteredEpoch, IndexPoint boundaryBlock) {
     if (ratifyEnactment == null || rawProtocolParams == null) {
       return; // no source, or from-genesis / checkpoint (no raw array to enact over) — no-op
     }
@@ -725,6 +775,49 @@ public final class LedgerAccountingProjection {
       protocolParams = SnapshotLoader.protocolParamsFromArray(candidate);
       protocolParamsComplete = true;
     }
+    // #80: deliver the enacted committee-affecting actions for this boundary block to the sink.
+    notifyEnactedCommitteeActions(boundaryBlock, outcome);
+  }
+
+  /**
+   * Task&nbsp;#80 (COV-R4): hand the boundary's enacted committee-affecting actions to the
+   * {@linkplain #withEnactedActionSink installed sink}. Under {@link RatifyEnactment#enforce()} the
+   * resolved {@link GovAction.UpdateCommittee} / {@link GovAction.NoConfidence} actions flow; under
+   * monitor an <em>empty</em> list flows so the served committee is left byte-exact — the same gate
+   * the served-pparams install uses. A no-op when no sink is installed (the default).
+   */
+  private void notifyEnactedCommitteeActions(IndexPoint boundaryBlock, RatifyLoop.Outcome outcome) {
+    if (enactedActionSink == null) {
+      return; // no sink installed: the committee tracker sees no enacted actions (the #75 baseline)
+    }
+    List<GovAction> committeeActions =
+        ratifyEnactment.enforce() ? committeeEnactedActions(outcome.enactedIds()) : List.of();
+    enactedActionSink.accept(boundaryBlock, committeeActions);
+  }
+
+  /**
+   * Resolve the enacted gov-action ids to their tabled {@link GovAction}s (via the enactment
+   * source's {@link GovState}) and keep only the two committee-affecting arms the {@link
+   * CommitteeStateTracker} folds — {@link GovAction.UpdateCommittee} (add/remove members + set the
+   * quorum) and {@link GovAction.NoConfidence} (dissolve the committee). Order-preserving (the
+   * enactment order the RATIFY loop produced). An id whose proposal is no longer tabled is skipped
+   * defensively; a just-enacted proposal is still present in the gov-state at the boundary the
+   * outcome was computed over.
+   */
+  private List<GovAction> committeeEnactedActions(List<GovActionId> enactedIds) {
+    if (enactedIds.isEmpty()) {
+      return List.of();
+    }
+    GovState gov = ratifyEnactment.govState().get();
+    List<GovAction> out = new ArrayList<>();
+    for (GovActionId id : enactedIds) {
+      gov.proposal(id)
+          .map(ProposalProcedure::action)
+          .filter(
+              a -> a instanceof GovAction.UpdateCommittee || a instanceof GovAction.NoConfidence)
+          .ifPresent(out::add);
+    }
+    return List.copyOf(out);
   }
 
   /**

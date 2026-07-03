@@ -241,22 +241,23 @@ public final class ScanStubs {
     // The current constitutional-committee state IS served on /governance/committee (task #69) from
     // the CommitteeStateTracker (the seeded committee folded with the auth_committee_hot /
     // resign_committee_cold certs, each member's active/expired status evaluated against the
-    // current
-    // epoch) when the tracker is wired; the field is null only when it is absent. PARTIAL:
-    // ENACTMENT of a proposed update_committee / no_confidence (add/remove members, set threshold,
-    // dissolve the committee) is gated on the ratify wiring (tasks #68/#71) — RATIFY/ENACT is out
-    // of
-    // the accounting scope (ADR-0033); until it lands, the served committee is the seed + certs the
-    // ledger holds between enactments (the enactment fold path exists and is unit-tested but has no
-    // production caller yet).
+    // current epoch) when the tracker is wired; the field is null only when it is absent. ENACTMENT
+    // of a proposed update_committee / no_confidence (add/remove members, set threshold, dissolve
+    // the committee) is now WIRED (task #80): the accounting projection's epoch-boundary RATIFY/
+    // ENACT (#75) resolves the enacted committee actions and feeds them through the tracker's
+    // rollback-aware apply(block, enacted). It is monitor→enforce gated like #75 — under
+    // -Dcardano.bean.ratify.enact the served committee reflects the enacted membership change;
+    // monitor-only (the default) leaves it byte-exact at the seed + certs, gated on the node-oracle
+    // soak (enacting a wrong committee would diverge from the network).
     REASONS.put(
         "governance.committeeState",
         "the constitutional-committee members (cold → hot credential + term epoch), quorum"
             + " threshold, and standing are served on /governance/committee from the"
             + " CommitteeStateTracker (seeded committee + auth_committee_hot/resign_committee_cold"
-            + " certs, statuses as-of the current epoch) when wired, else null; PARTIAL — enacting"
-            + " a proposed update_committee/no_confidence is gated on the ratify wiring (#68/#71,"
-            + " ADR-0033)");
+            + " certs, statuses as-of the current epoch) when wired, else null; enacting a proposed"
+            + " update_committee/no_confidence is WIRED (#80) through the boundary RATIFY/ENACT and"
+            + " monitor→enforce gated like #75 (-Dcardano.bean.ratify.enact enacts the membership"
+            + " change; monitor-only by default leaves it byte-exact)");
   }
 
   /** The reason a given stub key is null, or a generic note when the key is not pre-registered. */

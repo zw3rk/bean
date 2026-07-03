@@ -103,15 +103,16 @@ final class ScanCommitteeStateTest {
   }
 
   @Test
-  void stubRegistryDocumentsCommitteeStateAsPartialNotUnavailable() {
+  void stubRegistryDocumentsCommitteeStateServedWithEnactmentEnforceGated() {
     // The key stays registered (so a client's schema is stable + the golden test skips it), but its
-    // reason now documents it as SERVED-when-wired / PARTIAL (enactment gated), not "not
-    // derivable".
+    // reason now documents it as SERVED-when-wired with enactment WIRED (#80) and monitor→enforce
+    // gated (#75), not "not derivable" and no longer "enactment gated on the ratify wiring".
     assertTrue(ScanStubs.registeredKeys().contains("governance.committeeState"));
     String reason = ScanStubs.reason("governance.committeeState");
     assertTrue(reason.contains("/governance/committee"), reason);
     assertTrue(reason.contains("CommitteeStateTracker"), reason);
-    assertTrue(reason.contains("#68/#71"), reason); // enactment gated on the ratify wiring
+    assertTrue(reason.contains("#80"), reason); // enactment is now wired (task #80)
+    assertTrue(reason.contains("-Dcardano.bean.ratify.enact"), reason); // monitor→enforce gate
     assertFalse(reason.contains("not the enacted committee"), reason); // old "unavailable" wording
   }
 }

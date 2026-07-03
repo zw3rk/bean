@@ -687,14 +687,26 @@ public final class BeanIndexMain {
     // it off the same bus (rollback-aware). Not persisted — it re-folds the tail on start.
     GovernanceStateTracker governanceTracker = wireGovernanceTracker(archiveBus);
 
+    // Task #80 (COV-R4): the fold-thread bridge that carries an epoch boundary's enacted committee
+    // actions from the accounting projection's RATIFY/ENACT to the committee tracker's fold of the
+    // SAME block. The accounting projection subscribes to the bus BEFORE the committee tracker
+    // (wireAccountingProjection above precedes wireCommitteeTracker below), so for each rolled-
+    // forward block the projection's boundary computation stashes the enacted UpdateCommittee /
+    // NoConfidence actions and the committee subscriber then takes + folds them for that exact
+    // block
+    // — the node RatifyMonitor ordering. Empty under monitor (served committee unchanged); the real
+    // enacted actions under -Dcardano.bean.ratify.enact (enforce).
+    CommitteeEnactmentBridge committeeEnactment = new CommitteeEnactmentBridge();
+
     // The constitutional-committee fold backing the cardanoscan /governance/committee route (task
     // #69): seeded from the bootstrap snapshot's committee (members + hot authorizations + quorum),
     // then folds the followed blocks' auth_committee_hot/resign_committee_cold certs off the same
-    // bus
-    // (rollback-aware). Not persisted — re-folds the tail on start. ENACTMENT of a proposed
-    // update_committee/no_confidence is gated on the ratify wiring (#68/#71), so no enacted actions
-    // are fed here yet (see CommitteeStateTracker).
-    CommitteeStateTracker committeeTracker = wireCommitteeTracker(opts, archiveBus);
+    // bus (rollback-aware). Not persisted — re-folds the tail on start. ENACTMENT of a proposed
+    // update_committee/no_confidence now flows in via the #80 bridge (under enforce): the enacted
+    // set is applied through apply(block, enacted) so it is rollback-aware (see
+    // CommitteeStateTracker).
+    CommitteeStateTracker committeeTracker =
+        wireCommitteeTracker(opts, archiveBus, committeeEnactment);
 
     // Task #75 (COV-P): install #71's epoch-boundary Conway RATIFY/ENACT source on the accounting
     // projection, so every boundary it crosses runs GovernanceEnactment.enactForEpoch over the
@@ -703,10 +715,16 @@ public final class BeanIndexMain {
     // (logs the candidate; leaves the served pparams byte-exact); it enacts into the served value
     // only under -Dcardano.bean.ratify.enact=true, gated on the node-oracle soak. A clean no-op at
     // any boundary where no raw pparams array is retained (from-genesis without alonzo/conway
-    // genesis). Threads the already-built gov/committee trackers + the GovState source; #80/#81
-    // consume the enacted-pparams evolution this establishes.
+    // genesis). Threads the already-built gov/committee trackers + the GovState source. #80 (here)
+    // also installs the enacted-committee-action sink on the projection, feeding
+    // committeeEnactment.
     installRatifyEnactment(
-        opts, accounting.projection(), ledgerProjection, governanceTracker, committeeTracker);
+        opts,
+        accounting.projection(),
+        ledgerProjection,
+        governanceTracker,
+        committeeTracker,
+        committeeEnactment);
 
     // The reward-account withdrawal ledger backing the cardanoscan rewardsWithdrawn field. Neither
     // LedgerProjection nor the retained accounting history keeps a per-account withdrawn total, so
@@ -779,7 +797,7 @@ public final class BeanIndexMain {
    * disables it (the committee field then falls back to its null stub) rather than crashing ingest.
    */
   private static CommitteeStateTracker wireCommitteeTracker(
-      Map<String, String> opts, ChainEventBus bus) {
+      Map<String, String> opts, ChainEventBus bus, CommitteeEnactmentBridge committeeEnactment) {
     CommitteeStateTracker tracker = seedCommitteeTracker(opts);
     AtomicBoolean healthy = new AtomicBoolean(true);
     bus.subscribe(
@@ -789,9 +807,13 @@ public final class BeanIndexMain {
           }
           try {
             switch (event) {
-              // No enacted actions are fed here yet — enactment of a proposed update_committee /
-              // no_confidence is gated on the ratify wiring (#68/#71), see CommitteeStateTracker.
-              case ChainEvent.RollForward f -> tracker.apply(f.block());
+              // #80: fold the block WITH the boundary's enacted committee actions the accounting
+              // projection stashed for it (empty for a non-boundary block or under monitor). The
+              // actions flow through apply(block, …) so the tracker's snapshotForUndo reverts them
+              // on a reorg across the enacting boundary. The accounting subscriber ran first for
+              // this same event (subscribed earlier), so the stash is ready.
+              case ChainEvent.RollForward f ->
+                  tracker.apply(f.block(), committeeEnactment.take(f.block().point()));
               case ChainEvent.RollBackward b -> tracker.rollbackTo(b.target());
               case ChainEvent.RollBackwardToOrigin ignored -> tracker.rollbackToOrigin();
             }
@@ -864,7 +886,8 @@ public final class BeanIndexMain {
       LedgerAccountingProjection accounting,
       LedgerProjection ledgerProjection,
       GovernanceStateTracker governanceTracker,
-      CommitteeStateTracker committeeTracker) {
+      CommitteeStateTracker committeeTracker,
+      CommitteeEnactmentBridge committeeEnactment) {
     boolean enforce = RatifyEnactment.enforceFromSystemProperty();
     // The enacted-action chain the projection starts from: the snapshot's prevGovActionIds when
     // Conway-snapshot-seeded, else GovRelation.ROOT (from-genesis / non-snapshot).
@@ -894,6 +917,13 @@ public final class BeanIndexMain {
             committee,
             expiresAfter,
             enforce));
+    // #80 (COV-R4): install the enacted-committee-action sink so each boundary's enacted
+    // UpdateCommittee / NoConfidence flow to the committee tracker (via the bridge) for the SAME
+    // block. Installed in BOTH modes — the projection hands the sink an empty list under monitor
+    // (served committee unchanged) and the real enacted actions under enforce, the same gate as the
+    // pparams install. Flowing through apply(block, …) keeps the committee membership change
+    // rollback-aware (CommitteeStateTracker.snapshotForUndo reverts it on a reorg).
+    accounting.withEnactedActionSink(committeeEnactment);
     boolean rawPresent = accounting.rawProtocolParams().isPresent();
     System.out.printf(
         "%s recurring-RATIFY %s installed on accounting projection (#75) — %s; %s%n",
