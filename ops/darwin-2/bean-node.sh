@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# ─────────────────────────────────────────────────────────────────────────────
+# bean-node.sh <preview|preprod|leios> — UNIFORM launcher for the darwin-2 producers.
+# Replaces the ~40 ad-hoc restart-*.sh. EXECs the JVM in the FOREGROUND; the crash
+# supervisor (bean-supervise.sh via launchd) owns the process lifecycle.
+#
+# UNIFORM across all nets: -Xmx5g + G1 free-ratio/periodic tuning + forge-decision log
+#   (this is what gives PREVIEW its missing -Xmx — the memory-freeze fix).
+# LEGITIMATELY per-net (kept in the case below): bundle (leios needs leios-m8), keys dir,
+#   snapshot/target, cwd/db, ports, relay, --protocol-major, the hidden env vars, and
+#   leios's --leios-wire/--db-dir/--socket. It RESUMES from the existing db (never clears —
+#   that Hazard-1 cold-refold is a MANUAL-restart-only choice, wrong for crash-restarts).
+# ─────────────────────────────────────────────────────────────────────────────
+set -u
+NET="${1:?usage: bean-node.sh <preview|preprod|leios>}"
+BASE=/Users/angerman/bean
+
+# Uniform JVM flags for every net (array, so no word-split surprises).
+UNIFORM_JVM=(-Xmx5g -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=25
+  -XX:G1PeriodicGCInterval=60000 -XX:+G1PeriodicGCInvokesConcurrent
+  -Dbean.forge.log.decisions=true
+  --enable-native-access=ALL-UNNAMED --add-exports=java.base/sun.net.dns=ALL-UNNAMED)
+
+# Build the 20-pool key list (BEAN1-10 + JAVA0-9) under a keys dir.
+poolkeys() { local d=$1 n; local out=""
+  for n in BEAN1 BEAN2 BEAN3 BEAN4 BEAN5 BEAN6 BEAN7 BEAN8 BEAN9 BEAN10 \
+           JAVA0 JAVA1 JAVA2 JAVA3 JAVA4 JAVA5 JAVA6 JAVA7 JAVA8 JAVA9; do
+    out="${out:+$out,}$d/$n"; done; printf '%s' "$out"; }
+
+case "$NET" in
+  preview)
+    BUNDLE=$BASE/cardano-bean-c3c35289e-darwin-arm64
+    export JAVA_TOOL_OPTIONS="-Dcardano.bean.peer.leadership.off=true"  # #158 σ-undercount mitigation (hidden from ps)
+    cd "$BASE" || exit 1                                                # db → ~/bean/db/preview
+    KEYS=$BASE/keys; NODELOG=$BASE/node.log
+    ARGS=(--network preview --snapshot "$BASE/preview-dlnew/ledger/116022269" --insecure-snapshot
+      --producer --protocol-major 11 --peers preview-node.play.dev.cardano.org:3001
+      --ledger-peers 20 --follow-pipeline-depth 16 --peer-rank adoption --listen 3001
+      --relay 149.248.207.219:4001
+      --relay-auth-skey "$BASE/relay-creds/preview/relay-auth.skey"
+      --relay-auth-cert "$BASE/relay-creds/preview/relay-auth.cert"
+      --forge-spin-to-boundary --forge-spin-pre-boundary-ms 25 --forge-veto monitor
+      --leadership-ical "$BASE/leadership-next.ics") ;;
+  preprod)
+    BUNDLE=$BASE/cardano-bean-c3c35289e-darwin-arm64
+    cd /Users/angerman || exit 1                                        # db → /Users/angerman/db/preprod
+    ulimit -n 8192 2>/dev/null || true
+    KEYS=$BASE/keys-preprod; NODELOG=$BASE/preprod/node.log
+    ARGS=(--network preprod --snapshot "$BASE/preprod-dlnew/ledger/126705142" --insecure-snapshot
+      --producer --relay 149.248.207.219:4002
+      --relay-auth-skey "$BASE/relay-creds/preprod/relay-auth.skey"
+      --relay-auth-cert "$BASE/relay-creds/preprod/relay-auth.cert"
+      --peers preprod-node.play.dev.cardano.org:3001
+      --ledger-peers 20 --follow-pipeline-depth 16 --peer-rank adoption --listen 3002
+      --forge-spin-to-boundary --forge-spin-pre-boundary-ms 25 --forge-veto monitor
+      --leadership-ical "$BASE/preprod/leadership-next.ics") ;;
+  leios)
+    BUNDLE=$BASE/cardano-bean-47979af07-darwin-arm64                    # leios-m8 (Dijkstra decode)
+    cd "$BASE/leios" || exit 1                                          # db → ~/bean/leios/db/leios
+    rm -f "$BASE/leios/db/leios/node.socket" 2>/dev/null || true
+    KEYS=$BASE/keys-leios; NODELOG=$BASE/leios/node.log
+    ARGS=(--network leios --target leios-node.play.dev.cardano.org:3001:164 --db-dir db/leios
+      --shelley-genesis "$BASE/leios/shelley-genesis.json" --producer
+      --leios-wire demo --protocol-major 11 --listen 3003
+      --leadership-ical db/leios/leadership --socket db/leios/node.socket) ;;
+  *) echo "unknown net: $NET (want preview|preprod|leios)" >&2; exit 2 ;;
+esac
+
+JAVA=$BUNDLE/jdk/bin/java
+LIBN=$BUNDLE/lib-native
+NATIVE=(-Dcardano.bean.libsodium.path="$LIBN/libsodium.23.dylib"
+  -Dcardano.bean.libblst.path="$LIBN/libblst.dylib"
+  -Dcardano.bean.libsecp256k1.path="$LIBN/libsecp256k1.dylib")
+
+echo "$(date -u +%FT%TZ) bean-node.sh: launching $NET ($(basename "$BUNDLE")) cwd=$(pwd)" >> "$NODELOG"
+exec "$JAVA" "${UNIFORM_JVM[@]}" "${NATIVE[@]}" -cp "$BUNDLE/lib/*" \
+  com.zw3rk.bean.node.FullNodeMain "${ARGS[@]}" --pool-keys "$(poolkeys "$KEYS")" \
+  >> "$NODELOG" 2>&1
