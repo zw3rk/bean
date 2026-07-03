@@ -11,3 +11,4 @@ title: "reports/cnt-dex-ops/ index"
 - 📁 [full-index-preflight/](full-index-preflight/index.md)
 - 📁 [preflight/](preflight/index.md)
 - 📁 [splash-spectrum-bounded/](splash-spectrum-bounded/index.md)
+- [CNT/DEX ops evidence bundle](README.md)

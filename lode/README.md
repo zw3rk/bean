@@ -300,6 +300,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/bean-index-query-profile/20260630Treadfix-final/README.md](reports/bean-index-query-profile/20260630Treadfix-final/README.md) — bean-index query profile 20260630Treadfix-final
 - [reports/bean-index-query-profile/20260630Trocksdb-promotion-8a9743336-query-s50-w10/README.md](reports/bean-index-query-profile/20260630Trocksdb-promotion-8a9743336-query-s50-w10/README.md) — bean-index query profile 20260630Trocksdb-promotion-8a9743336-query-s50-w10
 - [reports/bean-index-query-profile/20260630Trocksdb-promotion-df3eb0d0e-query-most-holders-s5-t15/README.md](reports/bean-index-query-profile/20260630Trocksdb-promotion-df3eb0d0e-query-most-holders-s5-t15/README.md) — bean-index query profile 20260630Trocksdb-promotion-df3eb0d0e-query-most-holders-s5-t15
+- [reports/cnt-dex-ops/README.md](reports/cnt-dex-ops/README.md) — CNT/DEX ops evidence bundle
 - [reports/cnt-dex-ops/full-index-preflight/README.md](reports/cnt-dex-ops/full-index-preflight/README.md) — CNT/DEX ops full-index preflight
 - [reports/cnt-dex-ops/preflight/README.md](reports/cnt-dex-ops/preflight/README.md) — CNT/DEX ops preflight and operator evidence
 - [reports/cnt-dex-ops/preflight/operator-bundle/collector-r2/README.md](reports/cnt-dex-ops/preflight/operator-bundle/collector-r2/README.md) — Collector/R2 mempool evidence state
