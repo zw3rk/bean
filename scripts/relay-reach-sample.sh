@@ -22,13 +22,20 @@ set -uo pipefail
 REPO="/Users/angerman/Projects/iohk/cardano-bean"
 OUT="$REPO/reports/relay-reach-trend.csv"
 APP="bean-relays"
-# The current relays-group machines (fixed VMs; refresh if the fleet is rescaled).
-MACHINES="48ee13dad63d58 2862de0b667e98 48e131dfd42718 683e629a66d778"
 NETS="preprod preview"
 WINDOW_MIN=35                 # look back this far in the relay-diffusion CSV
 DEVSHELL="$REPO/cloud/relay-fly"
 
 cd "$DEVSHELL" || exit 1
+
+# Discover the `relays`-group machines DYNAMICALLY — the fleet is multi-region and rescaled over time
+# (see the relay-fly-deploy-not-scale gotcha), so a hardcoded list drifts + would miss regional relays'
+# external pulls (undercounting reach). Only the `relays` group serves preview/preprod (the leios group
+# has no relay-diffusion-<net>.csv). Strip the devShell JSON banner before jq.
+MACHINES="$(nix develop ../..#sentry-fly -c fly machines list --json -a "$APP" 2>/dev/null |
+  sed -n '/^\[/,$p' |
+  jq -r '.[] | select(.config.metadata.fly_process_group=="relays") | .id' 2>/dev/null | tr '\n' ' ')"
+
 mkdir -p "$REPO/reports"
 [ -f "$OUT" ] || echo "ts_utc,net,window_blocks,blocks_ext_pulled,ext_pulls,ext_announces,int_pulls,ext_parked_peak,ext_peak" >"$OUT"
 
