@@ -1657,8 +1657,18 @@ public final class FullNodeMain {
                     .flatMap(s -> s.txsForSlot(slot));
               };
       BlockSink foldedUtxoSink = utxoSink;
+      // #167: the CertState/σ tracker needs the SAME EB fold as the UTxO sink — else an EB-carried
+      // delegation / pool-reg / stake cert never counts for leadership σ (blocking #114, the σ twin
+      // of the UTxO gap #129/#131). Wrap it in the same by-slot EB-fold decorator so the composite's
+      // 2-arg apply resolves the anchored EB txs and dispatches the tracker's 3-arg override. Only
+      // wraps on a Leios net; the plain ledgerStateTracker still flows to the producer / σ-watch /
+      // header monitor unchanged, and off the Leios path the fold stays exactly RB-only.
+      BlockSink foldedLedgerStateSink = ledgerStateTracker;
       if (cfg.leiosWire() != NodeConfig.LeiosWire.NONE) {
         foldedUtxoSink = new EbFoldingBlockSink(utxoSink, ebTxsForSlot);
+        if (ledgerStateTracker != null) {
+          foldedLedgerStateSink = new EbFoldingBlockSink(ledgerStateTracker, ebTxsForSlot);
+        }
       }
 
       // master: the composed governance/UTxO/ledger-state sink the follow loop feeds.
@@ -1669,7 +1679,7 @@ public final class FullNodeMain {
               governanceTracker,
               pvEnactor,
               govEnactor,
-              ledgerStateTracker,
+              foldedLedgerStateSink,
               mempool,
               ratifyMonitor,
               ebTxsForSlot);

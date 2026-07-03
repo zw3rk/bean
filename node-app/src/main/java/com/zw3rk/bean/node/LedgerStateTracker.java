@@ -135,6 +135,29 @@ public final class LedgerStateTracker implements BlockSink, PoolDistributionSour
 
   @Override
   public synchronized void applyBlock(LedgerPoint point, byte[] rawBlock) {
+    applyBlock(point, rawBlock, List.of());
+  }
+
+  /**
+   * #167 — apply a rolled-forward ranking block <em>together with</em> the transaction bodies of the
+   * Endorser Block(s) it anchors (Linear Leios). Folds the RB's own txs first, then each EB tx body,
+   * all inside the SAME undo frame — so an EB-carried stake / pool / delegation cert counts toward σ
+   * exactly like an RB-carried one, and a reorg reverses both together.
+   *
+   * <p>Without this override the tracker inherited the {@link BlockSink} default 3-arg (which drops
+   * the EB txs, RB-only), so an EB-carried delegation was invisible to leadership σ — the CertState
+   * twin of the from-genesis-utxo-eb-gap the UTxO sink fixed in #129/#131, blocking #114 (a
+   * delegation that lands in an EB must count). Off the Leios path the follow feeds an empty EB list
+   * (leios-wire NONE ⇒ no EB txs), so this is byte-for-byte the prior RB-only fold.
+   *
+   * <p>Each EB tx body is folded through {@link #applyTxBody} — the same defensive, best-effort path
+   * as an RB tx (a decode failure is caught + skipped, never stalling the follow); the demo wire's
+   * synthetic EB payloads simply do not decode as Conway txs and are skipped. Order is RB-then-EB,
+   * matching the UTxO sink's adopt-time fold ({@code UtxoBlockDiff.of(body, ebTxBodies)}).
+   */
+  @Override
+  public synchronized void applyBlock(
+      LedgerPoint point, byte[] rawBlock, List<byte[]> endorserBlockTxBodies) {
     BlockView block = BlockView.decode(rawBlock);
     // Conway and Dijkstra share the Praos header + the first four Conway body segments (Dijkstra
     // appends two Leios StrictMaybe cert segments, which ConwayBlockBody.decode ignores by reading
@@ -145,7 +168,8 @@ public final class LedgerStateTracker implements BlockSink, PoolDistributionSour
     if (!block.isParsed()) {
       return; // skip eras bean does not parse; fold Conway AND Dijkstra (the Leios RB era)
     }
-    // Idempotent per point: ignore a block at or before the point we've already folded.
+    // Idempotent per point: ignore a block at or before the point we've already folded. This also
+    // guards the EB fold below — the EB certs of an already-folded RB must never be double-applied.
     if (currentPoint != null && point.slot() <= currentPoint.slot()) {
       if (RESUME_DIAG) {
         System.err.printf(
@@ -174,6 +198,16 @@ public final class LedgerStateTracker implements BlockSink, PoolDistributionSour
         // incremental stake (σ's UTxO half) must mirror that or it drifts from the UTxO — the
         // valid-only fold dropped the stake-bearing collateral returns, under-counting σ.
         applyInvalidCollateral(bt.bodyBytes());
+      }
+    }
+    // #167: fold the certs carried by this RB's anchored Endorser Block(s), AFTER the RB's own txs
+    // and INSIDE the same undo frame (so a reorg reverses them too). Each EB tx body is folded like
+    // a normal RB tx via applyTxBody — its stake certs into CertState/σ, its input/output flow into
+    // the incremental stake, its fee into the reward pot — mirroring the UTxO sink's EB fold. Empty
+    // off the Leios path (leios-wire NONE), so this loop is inert and RB-only there.
+    if (endorserBlockTxBodies != null) {
+      for (byte[] ebBody : endorserBlockTxBodies) {
+        applyTxBody(ebBody);
       }
     }
     ledgerState.commitBlock();

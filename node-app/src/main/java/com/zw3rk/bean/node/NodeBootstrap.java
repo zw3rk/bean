@@ -205,13 +205,17 @@ final class NodeBootstrap {
     return ids;
   }
 
+  // #167: `ledgerState` is a BlockSink (not a bare LedgerStateTracker) so FullNodeMain can pass the
+  // EB-fold-wrapped tracker (EbFoldingBlockSink over the tracker) on a Leios net — the tracker's
+  // EB-carried certs must count for σ, exactly like the UTxO sink's `utxoSink` slot. Off the Leios
+  // path this is just the plain tracker.
   static BlockSink composeFollowSink(
       LiveUtxo utxo,
       BlockSink utxoSink,
       GovernanceTracker governance,
       ProtocolVersionEnactor pvEnactor,
       GovernanceEnactor govEnactor,
-      LedgerStateTracker ledgerState,
+      BlockSink ledgerState,
       Mempool mempool,
       RatifyMonitor ratifyMonitor,
       java.util.function.LongFunction<java.util.Optional<java.util.List<byte[]>>> ebTxsForSlot) {
