@@ -19,9 +19,11 @@ review_cycle: "Monthly, and immediately after provider pricing/plan changes"
 > the two Hetzner boxes (`intelligence`/Box A = ClickHouse + ingest + enrichers + Caddy,
 > `idx`/Box B = per-network `bean-index` + Caddy), and the `sentry_ro`/`sentry_anchor`
 > ClickHouse users. It is scored requirement-by-requirement against the *deployed* reality
-> in the platform state-of-the-union review (see the Kalxas platform report and the
-> gap-analysis under `lode/reports/`). Treat the R1–R10 requirements and the kill-switch /
-> acceptance-criteria tables as the target; the review records Present / Partial / Absent.
+> in the platform state-of-the-union review —
+> [`lode/reports/2026-07-03-kalxas-platform-state-of-the-union.md`](../reports/2026-07-03-kalxas-platform-state-of-the-union.md)
+> §6 (conformance scorecard: R1–R10 Present/Partial/Absent, cost classes, 0/6 kill switches,
+> §18 acceptance criteria). Treat the R1–R10 requirements and the kill-switch /
+> acceptance-criteria tables as the target.
 
 # DDoS, Denial-of-Wallet, and Latency Protection Guide
 
