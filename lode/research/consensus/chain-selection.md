@@ -290,3 +290,32 @@ settled (immutable) chain, which encodes this bound.
   empty-Peras fast path.
 - `ouroboros-consensus/.../Storage/ChainDB/Impl/ChainSel.hs` — k-bound, candidate
   folding.
+
+## Single-peer fork choice (#170 — the real fix for #114)
+
+The multi-peer follow (`MultiPeerFollower.selectAndMaybeSwitch`) applies this order over
+per-peer candidate fragments. The **single-peer `--target` follow** (`NodeFollower.follow`,
+used by the magic-164 producer) originally had **no reorg**: `ChainDb.addBlock` extends the
+current tip only, so once a producer forges onto its own tip and loses the height race, the
+upstream's network blocks fork **below** that tip (at the forge's parent) and no longer link
+— they were silently skipped (`inOurChain=false`). Bean stranded on its private fork (100%
+orphan on magic-164). The peer never sends a ChainSync `RollBackward` (its cursor just serves
+forward from the fork point), so nothing rolled bean back.
+
+`SinglePeerForkReorg` closes this: in `flushBatch` a followed block is **routed by linkage** —
+extends-tip / already-held → adopt normally; forks-below-tip → **buffer** the competing branch
+and, once it is **strictly longer** (clause 1, longest chain — the operative case, bean many
+blocks behind), reorg onto it through the **same `ReorgCoordinator`** the multi-peer path uses
+(`ChainDb.switchToFork` + sink rollback/re-apply → UTxO + CertState re-fold). Equal-length ties
+defer to the full `ChainOrder` VRF tiebreak (era-agnostic projection admits Dijkstra headers,
+which `SelectView.from`'s `requireConway` would reject). The producer's next `mayForge` reads
+the reorged (network) tip. Gated to the single-peer path (null off `--target`); multi-peer is
+untouched. Regression: `Regression_170_single_peer_forge_reorg`.
+
+**Residuals (documented, bounded):** (1) the reorg path does **not** re-run the phase-1
+`BlockValidator` / Praos `HeaderMonitor` on switched blocks — both are keyed to our chain's
+live state, so running them against a below-tip fork would compare against the wrong state
+(the multi-peer `ReorgCoordinator` likewise does not re-validate). (2) On a **reconnect** after
+orphaning, the single-point `findIntersect(orphanTip)` still falls back to an origin re-walk
+before the fork reorg re-anchors; a multi-point `findIntersect(recentCheckpoints)` would let
+the peer re-anchor at the fork point directly (an optimization, not required for correctness).
