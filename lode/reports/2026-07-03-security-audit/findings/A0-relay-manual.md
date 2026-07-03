@@ -1,3 +1,8 @@
+---
+type: Report
+title: "Orchestrator manual findings (folded in while fan-out was blocked)"
+---
+
 # Orchestrator manual findings (folded in while fan-out was blocked)
 
 Scope read directly: cbor/CborReader.java, network-mux/Mux.java, relay/{RelayAuth,RelayAuthCert,

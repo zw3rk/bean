@@ -1,3 +1,8 @@
+---
+type: Report
+title: "CBOR + MUX findings"
+---
+
 # CBOR + MUX findings
 
 Scope: I read the full source of the CBOR codec support files (`CborWriter.java`,

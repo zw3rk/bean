@@ -1,3 +1,8 @@
+---
+type: Report
+title: "RELAY findings"
+---
+
 # RELAY findings
 
 Deep audit of the crypto-free fan-out relay + swarm (`node-app/.../node/relay/`). Read every `*.java`

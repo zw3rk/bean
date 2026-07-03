@@ -1,3 +1,8 @@
+---
+type: Report
+title: "CRYPTO / FFM findings"
+---
+
 # CRYPTO / FFM findings
 
 Scope: deep read of every `*.java` under `crypto/src/main/` (`Blake2b`, `Blake2s`, `Sha3`, `Ed25519`,

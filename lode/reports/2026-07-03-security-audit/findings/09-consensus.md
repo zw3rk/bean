@@ -1,3 +1,8 @@
+---
+type: Report
+title: "CONS findings"
+---
+
 # CONS findings
 
 Scope: deep audit of the consensus module `consensus/src/main/**`. Files actually read in full:

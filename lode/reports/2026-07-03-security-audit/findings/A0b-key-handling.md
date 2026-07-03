@@ -1,3 +1,8 @@
+---
+type: Report
+title: "Orchestrator manual findings — key handling (bean-wallet + forge/PoolKeys, no agent assigned)"
+---
+
 # Orchestrator manual findings — key handling (bean-wallet + forge/PoolKeys, no agent assigned)
 
 Scope read directly: bean-wallet/vault/WalletVault.java, node-app/forge/PoolKeys.java.

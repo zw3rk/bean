@@ -1,3 +1,8 @@
+---
+type: Report
+title: "COORD / API findings — cloud Cloudflare Workers"
+---
+
 # COORD / API findings — cloud Cloudflare Workers
 
 Scope: I read the full `src/` of both workers (no node_modules/test/.wrangler). Coordinator: `worker.ts`,

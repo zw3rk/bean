@@ -1,3 +1,8 @@
+---
+type: Report
+title: "PLUTUS findings"
+---
+
 # PLUTUS findings
 
 Scope: the UPLC phase-2 evaluator under `plutus-uplc/src/main/java/com/zw3rk/bean/plutus/uplc/`.

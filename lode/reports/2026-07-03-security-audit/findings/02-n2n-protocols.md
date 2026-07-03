@@ -1,3 +1,8 @@
+---
+type: Report
+title: "N2N mini-protocol findings"
+---
+
 # N2N mini-protocol findings
 
 Scope: the N2N mini-protocol codecs + state machines under

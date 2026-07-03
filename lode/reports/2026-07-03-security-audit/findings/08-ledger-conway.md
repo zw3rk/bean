@@ -1,3 +1,8 @@
+---
+type: Report
+title: "LEDGER findings"
+---
+
 # LEDGER findings
 
 Scope: the Conway-era ledger — transaction/block CBOR decoders, phase-1 (UTXO/UTXOW)

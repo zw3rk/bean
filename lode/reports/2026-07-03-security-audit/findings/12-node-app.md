@@ -1,3 +1,8 @@
+---
+type: Report
+title: "node-app CORE findings"
+---
+
 # node-app CORE findings
 
 Scope: the full-node accept/follow path and its trust boundaries, EXCLUDING relay/ and the N2C

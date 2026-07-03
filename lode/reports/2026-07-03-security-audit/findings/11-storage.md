@@ -1,3 +1,8 @@
+---
+type: Report
+title: "STORE findings"
+---
+
 # STORE findings
 
 Scope: deep review of the storage engine under `storage/src/main/java/com/zw3rk/bean/storage/`.

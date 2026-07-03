@@ -1,3 +1,8 @@
+---
+type: Report
+title: "N2C findings"
+---
+
 # N2C findings
 
 Scope: the Node-to-Client (N2C) mini-protocol codecs + servers under

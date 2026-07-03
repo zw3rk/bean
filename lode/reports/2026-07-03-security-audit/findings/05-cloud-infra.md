@@ -1,3 +1,8 @@
+---
+type: Report
+title: "INFRA findings"
+---
+
 # INFRA findings
 
 Scope: the fly.io relay + sentry deployment infra. I read every file under `cloud/relay-fly/`
