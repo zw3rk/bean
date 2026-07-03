@@ -1580,7 +1580,7 @@ integration gate is actually complete.
   deployed-script policy, broader pool and swap/non-swap/pending-order golden vectors, registration,
   backfill/load, label audits, `/v1/dex/coverage`, and dashboard evidence are complete. Bounded
   consumed-order evidence exists in
-  [`cnt-dex-ops-20260701T094025Z`](../reports/cnt-dex-ops-20260701T094025Z/README.md), but it does
+  [Splash/Spectrum bounded consumed-order audit](../reports/cnt-dex-ops/splash-spectrum-bounded/README.md), but it does
   not claim public coverage.
 - [ ] VyFinance public coverage remains open until primary deployed-contract sources, validator hashes,
   audit appendix/hash list, golden vectors, decoder implementation, backfill/load, route evidence, and UI
@@ -1798,7 +1798,7 @@ new external evidence.
   deployed-script policy for unresolved families (`cfmm:v2`, `cfmm:v4`, `stable:v1`, `weighted:v1`),
   corrected mainnet refs, live order/beacon hashes, and broader swap/non-swap transaction-context
   vectors. A bounded consumed-order transaction and before/after `cfmm:v4` context are now archived in
-  [`cnt-dex-ops-20260701T094025Z`](../reports/cnt-dex-ops-20260701T094025Z/README.md).
+  [Splash/Spectrum bounded consumed-order audit](../reports/cnt-dex-ops/splash-spectrum-bounded/README.md).
 - [ ] VyFinance remains blocked on primary deployed-contract source, official validator/policy hashes,
   audit appendix/hash list, or signed operator manifest. Existing mutable API/Koios rows stay
   provisional fixtures only.
@@ -2173,7 +2173,7 @@ handoff-ready worker prompts, not local completion claims. The full batch plan i
   `splashSpectrumConsumedOrderAudit` with fail-closed `--require-*` gates, archive JSON output, and
   only then assign fixture or decoder follow-up workers. Splash/Spectrum has a bounded-positive
   consumed-order artifact at
-  [`cnt-dex-ops-20260701T094025Z`](../reports/cnt-dex-ops-20260701T094025Z/README.md); an exhaustive
+  [Splash/Spectrum bounded consumed-order audit](../reports/cnt-dex-ops/splash-spectrum-bounded/README.md); an exhaustive
   Splash/Spectrum scan remains optional and separate from public coverage. Remaining concrete first
   commands include `sundaeV3OrderAudit` with `--require-record-order`, and `sundaeV3PoolSpendAudit`
   with `--require-non-swap-order --require-after-pool-context` plus targeted
@@ -2465,7 +2465,7 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
   availability, stream frames, one decoded pending order, one consumed-output filled event, and browser
   replacement evidence.
 - [ ] Sundae + Splash full-index residual audit worker is ready but partially complete on Splash:
-  [`cnt-dex-ops-20260701T094025Z`](../reports/cnt-dex-ops-20260701T094025Z/README.md) archives a
+  [Splash/Spectrum bounded consumed-order audit](../reports/cnt-dex-ops/splash-spectrum-bounded/README.md) archives a
   bounded-positive `splashSpectrumConsumedOrderAudit` result with status `0`, one consumed
   `spotOrder`, and before/after `cfmm:v4` context. The remaining residual work is to run
   `sundaeV3OrderAudit --require-record-order`,
@@ -3347,7 +3347,7 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
   public registration: unresolved live credentials need source artifacts or accepted inferred
   deployed-script evidence, corrected mainnet stable refs or an exclusion need to be recorded, broader
   order/fee consumed-transaction evidence needs to be captured beyond the bounded
-  [`cnt-dex-ops-20260701T094025Z`](../reports/cnt-dex-ops-20260701T094025Z/README.md) `spotOrder`
+  [Splash/Spectrum bounded consumed-order audit](../reports/cnt-dex-ops/splash-spectrum-bounded/README.md) `spotOrder`
   sample, and API version-to-validator boundaries need to be confirmed.
 - [x] Split Splash/Spectrum support by version family before implementation: Spectrum legacy CFMM may
   fit current two-reserve `PoolState`, while Splash stable/weighted/multi-asset pools likely need a
@@ -3359,7 +3359,7 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
 - [ ] Capture remaining Splash/Spectrum golden vectors for unresolved live families, old/new swap
   pairs, non-swap spends, pending orders, order/proxy/beacon cases, and external oracle comparison
   rows. The bounded `cfmm:v4` consumed-order context from
-  [`cnt-dex-ops-20260701T094025Z`](../reports/cnt-dex-ops-20260701T094025Z/README.md) should seed
+  [Splash/Spectrum bounded consumed-order audit](../reports/cnt-dex-ops/splash-spectrum-bounded/README.md) should seed
   the next fixture/decoder RCA pass.
 - [x] Complete local-only unregistered Splash/Spectrum pool decoder/export/API readiness for the
   pinned source-mapped families: Spectrum legacy `cfmm:v1`, Splash/Spectrum current `cfmm:v5`/`cfmm:v6`,

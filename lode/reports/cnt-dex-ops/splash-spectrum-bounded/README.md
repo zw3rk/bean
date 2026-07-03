@@ -5,7 +5,7 @@ title: "CNT/DEX ops - Splash/Spectrum bounded consumed-order audit"
 
 # CNT/DEX ops - Splash/Spectrum bounded consumed-order audit
 
-Run ID: `20260701T094025Z`
+Original run ID: `20260701T094025Z`
 
 Host: `idx`
 

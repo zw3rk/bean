@@ -10,9 +10,7 @@ title: "reports/ index"
 
 - 📁 [2026-07-03-security-audit/](2026-07-03-security-audit/index.md)
 - 📁 [bean-index-query-profile/](bean-index-query-profile/index.md)
-- 📁 [cnt-dex-ops-20260630T235808Z/](cnt-dex-ops-20260630T235808Z/index.md)
-- 📁 [cnt-dex-ops-20260701T094025Z/](cnt-dex-ops-20260701T094025Z/index.md)
-- 📁 [cnt-dex-ops-20260701Tfull-index-audits/](cnt-dex-ops-20260701Tfull-index-audits/index.md)
+- 📁 [cnt-dex-ops/](cnt-dex-ops/index.md)
 - 📁 [cnt-dex-review-fixes-20260701T211032Z/](cnt-dex-review-fixes-20260701T211032Z/index.md)
 - 📁 [pending-order-local-20260629T181421Z/](pending-order-local-20260629T181421Z/index.md)
 - 📁 [preview-lsm-smoke/](preview-lsm-smoke/index.md)

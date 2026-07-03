@@ -1,11 +1,13 @@
 ---
 type: Report
-title: "CNT/DEX ops preflight 20260701Tfull-index-audits"
+title: "CNT/DEX ops full-index preflight"
 ---
 
-# CNT/DEX ops preflight 20260701Tfull-index-audits
+# CNT/DEX ops full-index preflight
 
-This directory records a fail-closed local preflight for the CNT/DEX remaining-work lanes.
+Original run ID: `20260701Tfull-index-audits`.
+
+This subdirectory records a fail-closed local preflight for the CNT/DEX full-index-audit lane.
 
 - Matrix: `missing-input-matrix.tsv`
 - Lane summary: `lane-summary.tsv`
