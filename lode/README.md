@@ -274,6 +274,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-07-02-bean-index-rocksdb-projection-repair.md](reports/2026-07-02-bean-index-rocksdb-projection-repair.md) — bean-index preview RocksDB projection repair
 - [reports/2026-07-02-relay-swarm-wedge-fix-attempt.md](reports/2026-07-02-relay-swarm-wedge-fix-attempt.md) — Relay swarm wedge — fix attempt, regression, rollback, and what we learned
 - [reports/2026-07-03-relay-4002-backhaul-stall-rca.md](reports/2026-07-03-relay-4002-backhaul-stall-rca.md) — Deep RCA — the fly `bean-relays` `:4002` backhaul stall
+- [reports/2026-07-03-tech-debt-sweep-3317.md](reports/2026-07-03-tech-debt-sweep-3317.md) — 2026-07-03 Rule 7 tech-debt sweep
 - [reports/bean-index-query-profile/20260629T213932Z-query2/README.md](reports/bean-index-query-profile/20260629T213932Z-query2/README.md) — bean-index query profile 20260629T213932Z-query2
 - [reports/bean-index-query-profile/20260630Treadfix-final/README.md](reports/bean-index-query-profile/20260630Treadfix-final/README.md) — bean-index query profile 20260630Treadfix-final
 - [reports/bean-index-query-profile/20260630Trocksdb-promotion-8a9743336-query-s50-w10/README.md](reports/bean-index-query-profile/20260630Trocksdb-promotion-8a9743336-query-s50-w10/README.md) — bean-index query profile 20260630Trocksdb-promotion-8a9743336-query-s50-w10
