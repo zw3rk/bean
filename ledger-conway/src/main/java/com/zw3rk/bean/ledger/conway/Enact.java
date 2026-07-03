@@ -23,6 +23,8 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 
 /**
  * ENACT — apply a ratified governance action to the served Conway {@code PParams}, producing the
@@ -46,6 +48,16 @@ import java.util.List;
  * Unchanged fields keep their exact original bytes (the elements are copied verbatim), so the
  * result stays byte-stable except where the action changes it. This is a pure transformation; what
  * drives it (which actions ratified, at the epoch boundary) is the RATIFY rule + the live wiring.
+ *
+ * <p><b>Pre-Conway update proposals (T5.4-B).</b> A from-genesis replay also enacts the older
+ * Shelley..Babbage {@code update} mechanism, whose {@code protocol_param_update} map has a
+ * <em>different</em> key set (cardano-ledger CDDL): an <b>updatable</b> {@code protocolVersion} at
+ * key 14 and the since-removed {@code d} (key 12), {@code extraEntropy} (13) and {@code
+ * minUTxOValue} (15). {@link #applyPreConwayUpdate} overlays those keys onto the <em>same</em> bean
+ * Conway array via {@link #arrayIndexForPreConwayUpdateKey}: key 0..11 verbatim, key 14 → idx 12,
+ * key 16..24 → idx (key−3). Key 12 ({@code d}) is not a served array field but drives the
+ * protocol's decentralisation schedule, so it is surfaced separately in {@link
+ * PreConwayUpdateResult} (for T5.4-F); keys 13 and 15 are dropped (not served).
  */
 public final class Enact {
 
@@ -84,6 +96,95 @@ public final class Enact {
       }
     }
     return encodeArray(fields);
+  }
+
+  // --- pre-Conway (Shelley..Babbage) update-proposal overlay (T5.4-B) ----------------------------
+
+  /** Pre-Conway {@code protocol_param_update} key for the decentralisation constant {@code d}. */
+  public static final int PRECONWAY_DECENTRALISATION_KEY = 12;
+
+  /** Pre-Conway update key for {@code extraEntropy} (a nonce) — not a served PParams field. */
+  public static final int PRECONWAY_EXTRA_ENTROPY_KEY = 13;
+
+  /** Pre-Conway update key for {@code protocolVersion} ({@code [major, minor]}) — updatable. */
+  public static final int PRECONWAY_PROTOCOL_VERSION_KEY = 14;
+
+  /** Pre-Conway update key for {@code minUTxOValue} (Shelley/Alonzo) — not a served field. */
+  public static final int PRECONWAY_MIN_UTXO_VALUE_KEY = 15;
+
+  /**
+   * The bean Conway PParams array index a <em>pre-Conway</em> ({@code Shelley..Babbage}) {@code
+   * protocol_param_update} map key maps to, or {@code -1} for keys that are not written to the
+   * served array.
+   *
+   * <p>Unlike {@link #arrayIndexForUpdateKey} (Conway), the pre-Conway {@code protocolVersion} is
+   * <b>updatable</b>: key 14 → idx 12 (this drives hard-fork detection in T5.4-F). Keys 16..24 map
+   * exactly as in Conway (idx key−3). Keys 12 ({@code d}), 13 ({@code extraEntropy}) and 15 ({@code
+   * minUTxOValue}) return {@code -1}: {@code d} is surfaced out-of-band (see {@link
+   * #applyPreConwayUpdate}); the other two are not fields bean serves.
+   */
+  public static int arrayIndexForPreConwayUpdateKey(int key) {
+    if (key >= 0 && key <= 11) {
+      return key; // shelley scalars, verbatim
+    }
+    if (key == PRECONWAY_PROTOCOL_VERSION_KEY) {
+      return PROTOCOL_VERSION_INDEX; // 14 → idx 12: protocolVersion IS updatable pre-Conway
+    }
+    if (key >= 16 && key <= 24) {
+      return key - 3; // 16→13 (minPoolCost) … 24→21 (maxCollateralInputs) — same as Conway
+    }
+    // key 12 (d — surfaced separately), 13 (extraEntropy), 15 (minUTxOValue), out of range.
+    return -1;
+  }
+
+  /**
+   * Result of overlaying a pre-Conway update: the new served PParams array plus the
+   * decentralisation constant {@code d} (update key 12) when present. {@code d} is not a served
+   * array field, but the enactment layer (T5.4-F) needs it to feed the protocol's decentralisation
+   * schedule, so it is carried here as its verbatim raw CBOR value bytes ({@link Optional#empty()}
+   * when the update did not set {@code d}).
+   *
+   * <p>The {@code byte[]} inputs are defensively cloned by the compact constructor. The accessors
+   * return the internal arrays <b>by reference</b> (not a copy) — callers must not mutate them.
+   */
+  public record PreConwayUpdateResult(byte[] pparamsArray, Optional<byte[]> decentralisationParam) {
+    public PreConwayUpdateResult {
+      pparamsArray = pparamsArray.clone();
+      decentralisationParam = decentralisationParam.map(byte[]::clone);
+    }
+  }
+
+  /**
+   * Overlay a <em>pre-Conway</em> {@code protocol_param_update} onto the served Conway PParams
+   * positional array.
+   *
+   * <p>The update is taken as the survey §1 model shape — {present int key → verbatim raw CBOR
+   * value bytes} — so this overlay is independent of how the proposal was decoded (T5.4-A owns the
+   * decoder; at integration the caller passes {@code update.presentFields()} or equivalent). Each
+   * present key overwrites the array element at {@link #arrayIndexForPreConwayUpdateKey}; unchanged
+   * elements keep their exact original bytes. The decentralisation constant {@code d} (key 12) is
+   * routed to {@link PreConwayUpdateResult#decentralisationParam()} instead of the array; keys 13
+   * and 15 (not served) are dropped.
+   */
+  public static PreConwayUpdateResult applyPreConwayUpdate(
+      byte[] pparamsArray, Map<Integer, byte[]> presentFields) {
+    List<byte[]> fields = decodeArrayItems(pparamsArray);
+    byte[] decentralisation = null;
+    for (Map.Entry<Integer, byte[]> entry : presentFields.entrySet()) {
+      int key = entry.getKey();
+      byte[] value = entry.getValue();
+      if (key == PRECONWAY_DECENTRALISATION_KEY) {
+        decentralisation = value; // d — surfaced for T5.4-F, never written to the array
+        continue;
+      }
+      int idx = arrayIndexForPreConwayUpdateKey(key);
+      if (idx >= 0 && idx < fields.size()) {
+        fields.set(idx, value);
+      }
+      // keys 13 (extraEntropy), 15 (minUTxOValue) and out-of-range map to -1: intentionally
+      // dropped.
+    }
+    return new PreConwayUpdateResult(encodeArray(fields), Optional.ofNullable(decentralisation));
   }
 
   /**

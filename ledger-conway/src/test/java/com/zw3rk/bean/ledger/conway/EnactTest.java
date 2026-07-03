@@ -18,11 +18,15 @@ package com.zw3rk.bean.ledger.conway;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.Governance.ProtocolVersion;
 import java.lang.foreign.MemorySegment;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -135,5 +139,153 @@ final class EnactTest {
     assertEquals(30, Enact.arrayIndexForUpdateKey(33)); // minFeeRefScriptCostPerByte
     assertEquals(-1, Enact.arrayIndexForUpdateKey(12)); // no update key 12–15
     assertEquals(-1, Enact.arrayIndexForUpdateKey(34)); // out of range
+  }
+
+  // --- pre-Conway (T5.4-B) protocol_param_update overlay ---------------------------------------
+  //
+  // The pre-Conway (Shelley..Babbage) protocol_param_update map keys (cardano-ledger CDDL) differ
+  // from Conway's: pre-Conway has an updatable protocolVersion at key 14 and the removed d /
+  // extraEntropy / minUTxOValue keys (12, 13, 15). The survey §1 → bean Conway array map:
+  //   key 0..11 → idx 0..11 · key 14 (protocolVersion) → idx 12 · key 16..24 → idx (key-3)
+  //   key 12 (d) → d-sink (no array idx) · keys 13, 15 → dropped (not served fields).
+
+  /** A raw CBOR uint — the value of a present pre-Conway update field. */
+  private static byte[] cbor(long v) {
+    return new CborWriter().writeUInt(v).toByteArray();
+  }
+
+  /** A raw CBOR {@code [major, minor]} — a pre-Conway update key-14 protocol_version value. */
+  private static byte[] protoVer(long major, long minor) {
+    return new CborWriter().writeArrayHeader(2).writeUInt(major).writeUInt(minor).toByteArray();
+  }
+
+  @Test
+  void preConwayUpdateKeyToArrayIndexMapping() {
+    // shelley scalars land verbatim.
+    assertEquals(0, Enact.arrayIndexForPreConwayUpdateKey(0));
+    assertEquals(9, Enact.arrayIndexForPreConwayUpdateKey(9));
+    assertEquals(11, Enact.arrayIndexForPreConwayUpdateKey(11));
+    // protocolVersion is updatable pre-Conway (key 14 → idx 12) — NEW vs the Conway map.
+    assertEquals(12, Enact.arrayIndexForPreConwayUpdateKey(14));
+    // 16..24 shift down by 3 — identical to the Conway map for those keys.
+    assertEquals(13, Enact.arrayIndexForPreConwayUpdateKey(16)); // minPoolCost
+    assertEquals(14, Enact.arrayIndexForPreConwayUpdateKey(17)); // coinsPerUTxO
+    assertEquals(15, Enact.arrayIndexForPreConwayUpdateKey(18)); // costModels
+    assertEquals(16, Enact.arrayIndexForPreConwayUpdateKey(19)); // prices
+    assertEquals(17, Enact.arrayIndexForPreConwayUpdateKey(20)); // maxTxExUnits
+    assertEquals(18, Enact.arrayIndexForPreConwayUpdateKey(21)); // maxBlockExUnits
+    assertEquals(19, Enact.arrayIndexForPreConwayUpdateKey(22)); // maxValueSize
+    assertEquals(20, Enact.arrayIndexForPreConwayUpdateKey(23)); // collateralPct
+    assertEquals(21, Enact.arrayIndexForPreConwayUpdateKey(24)); // maxCollateralInputs
+    // dropped keys (no served field): d (12), extraEntropy (13), minUTxOValue (15).
+    assertEquals(-1, Enact.arrayIndexForPreConwayUpdateKey(12));
+    assertEquals(-1, Enact.arrayIndexForPreConwayUpdateKey(13));
+    assertEquals(-1, Enact.arrayIndexForPreConwayUpdateKey(15));
+    // out of range.
+    assertEquals(-1, Enact.arrayIndexForPreConwayUpdateKey(25));
+    assertEquals(-1, Enact.arrayIndexForPreConwayUpdateKey(-1));
+  }
+
+  @Test
+  void preConwayUpdateLandsEachKeyAtItsIndex() {
+    // key0→idx0, key9→idx9, key14(protoVer)→idx12, key16→idx13, key24→idx21.
+    Map<Integer, byte[]> up = new LinkedHashMap<>();
+    up.put(0, cbor(999));
+    up.put(9, cbor(888));
+    up.put(14, protoVer(11, 0));
+    up.put(16, cbor(777));
+    up.put(24, cbor(555));
+    Enact.PreConwayUpdateResult result = Enact.applyPreConwayUpdate(pparams(10), up);
+    byte[] out = result.pparamsArray();
+    assertEquals(999, uintAt(out, 0)); // key 0
+    assertEquals(888, uintAt(out, 9)); // key 9
+    assertEquals(777, uintAt(out, 13)); // key 16 → minPoolCost
+    assertEquals(555, uintAt(out, 21)); // key 24 → maxCollateralInputs
+    // key 14 (protocolVersion) replaced idx 12 with [11, 0] — NEW vs Conway (no key 14 there).
+    CborReader r = new CborReader(MemorySegment.ofArray(out));
+    r.readArrayHeader();
+    for (int i = 0; i < 12; i++) {
+      r.skipValue();
+    }
+    r.readArrayHeader(); // protocol_version = [major, minor]
+    assertEquals(11, r.readUInt());
+    assertEquals(0, r.readUInt());
+    // untouched fields keep their original bytes.
+    assertEquals(1, uintAt(out, 1));
+    assertEquals(30, uintAt(out, 30));
+    // no d in this update → empty d-sink.
+    assertTrue(result.decentralisationParam().isEmpty());
+  }
+
+  @Test
+  void preConwayUpdateDropsUnservedKeysAndSurfacesDToSink() {
+    byte[] dValue = cbor(42); // stand-in raw CBOR d value bytes
+    Map<Integer, byte[]> up = new LinkedHashMap<>();
+    up.put(12, dValue); // d → d-sink, never the array
+    up.put(13, cbor(7)); // extraEntropy → dropped
+    up.put(15, cbor(1_000_000)); // minUTxOValue → dropped
+    byte[] original = pparams(10);
+    Enact.PreConwayUpdateResult result = Enact.applyPreConwayUpdate(original, up);
+    // none of the three keys is a served field → the array is byte-identical.
+    assertArrayEquals(original, result.pparamsArray());
+    // d (key 12) surfaced verbatim so T5.4-F can feed the DecentralisationSchedule.
+    assertTrue(result.decentralisationParam().isPresent());
+    assertArrayEquals(dValue, result.decentralisationParam().get());
+  }
+
+  @Test
+  void preConwayUpdateSurfacesDAlongsideArrayChanges() {
+    byte[] dValue = protoVer(1, 2); // any raw CBOR bytes
+    Map<Integer, byte[]> up = new LinkedHashMap<>();
+    up.put(0, cbor(123)); // an array change
+    up.put(12, dValue); // and d, surfaced to the sink in the same overlay
+    Enact.PreConwayUpdateResult result = Enact.applyPreConwayUpdate(pparams(10), up);
+    assertEquals(123, uintAt(result.pparamsArray(), 0));
+    assertEquals(1, uintAt(result.pparamsArray(), 1)); // untouched
+    assertTrue(result.decentralisationParam().isPresent());
+    assertArrayEquals(dValue, result.decentralisationParam().get());
+  }
+
+  @Test
+  void preConwayEmptyUpdateIsByteIdentityWithEmptyDSink() {
+    byte[] original = pparams(10);
+    Enact.PreConwayUpdateResult result = Enact.applyPreConwayUpdate(original, Map.of());
+    assertArrayEquals(original, result.pparamsArray());
+    assertTrue(result.decentralisationParam().isEmpty());
+  }
+
+  @Test
+  void preConwayUpdateIgnoresKeysBeyondArrayLength() {
+    // A short 5-field array: key 16 (idx 13) exceeds it → silently dropped (matches Conway guard).
+    byte[] shortArray =
+        new CborWriter()
+            .writeArrayHeader(5)
+            .writeUInt(0)
+            .writeUInt(1)
+            .writeUInt(2)
+            .writeUInt(3)
+            .writeUInt(4)
+            .toByteArray();
+    Map<Integer, byte[]> up = new LinkedHashMap<>();
+    up.put(16, cbor(999)); // idx 13 — out of the 5-field array
+    up.put(0, cbor(500)); // idx 0 — in range
+    Enact.PreConwayUpdateResult result = Enact.applyPreConwayUpdate(shortArray, up);
+    assertEquals(500, uintAt(result.pparamsArray(), 0));
+    // still 5 fields, no growth, no exception.
+    CborReader r = new CborReader(MemorySegment.ofArray(result.pparamsArray()));
+    assertEquals(5, r.readArrayHeader());
+  }
+
+  @Test
+  void preConwayResultDefensivelyCopiesInputs() {
+    byte[] arr = pparams(10);
+    byte[] d = cbor(9);
+    Enact.PreConwayUpdateResult result = new Enact.PreConwayUpdateResult(arr, Optional.of(d));
+    arr[6] ^= 0xFF; // mutate the caller's arrays after construction
+    d[0] ^= 0xFF;
+    // the record kept its own copy (compact-constructor clone).
+    assertEquals(6, uintAt(result.pparamsArray(), 6));
+    assertEquals(
+        9, new CborReader(MemorySegment.ofArray(result.decentralisationParam().get())).readUInt());
   }
 }
