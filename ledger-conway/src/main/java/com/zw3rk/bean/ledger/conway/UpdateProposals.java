@@ -1,0 +1,389 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.conway;
+
+import com.zw3rk.bean.cbor.CborReader;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.util.Arrays;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Optional;
+import java.util.SortedMap;
+import java.util.TreeMap;
+
+/**
+ * Decoder for the <b>pre-Conway</b> protocol-parameter update mechanism carried in transaction-body
+ * key <b>6</b> — the Shelley→Babbage {@code update} field, by which the federated genesis keys
+ * propose a parameter change to take effect at a target epoch boundary (the Shelley PPUP/UPEC rule;
+ * Conway replaced this with on-chain governance {@code ParameterChange} actions). This is the
+ * <em>read-only</em> counterpart to {@link StakeDelegationCerts#fromTxBody} — a focused,
+ * independent read of a single body key that leaves the rest of the body untouched.
+ *
+ * <p>Wire (upstream {@code IntersectMBO/cardano-ledger}):
+ *
+ * <pre>
+ *   update                              = [ proposed_protocol_parameter_updates, epoch ]
+ *   proposed_protocol_parameter_updates = { * genesishash =&gt; protocol_param_update }
+ *   protocol_param_update               = { * uint =&gt; value }   ; param index =&gt; new value
+ * </pre>
+ *
+ * <p><b>Byte-exact.</b> The integer key set of {@code protocol_param_update} — and each key's value
+ * <em>CBOR type</em> — follows the Haskell {@code EncCBOR} encoders, <em>not</em> the (lagging)
+ * test CDDL. The per-era encoders are:
+ *
+ * <ul>
+ *   <li><b>Shelley</b> keys 0–16 ({@code Shelley/PParams.hs} {@code EncCBOR (ShelleyPParams
+ *       StrictMaybe)}): 0–14 the common scalars/ratios/version/nonce, {@code 15 =} {@code
+ *       minUTxOValue} (coin), {@code 16 =} {@code minPoolCost} (coin) — note key 16 is present even
+ *       though the test CDDL stops at 15.
+ *   <li><b>Alonzo</b> keys 0–14, 16–24 ({@code Alonzo/PParams.hs} {@code encodePParamsUpdate}):
+ *       drops {@code 15}; adds {@code 17 =} {@code coinsPerUTxOWord} (coin), {@code 18 =} {@code
+ *       cost_models}, {@code 19 =} {@code ex_unit_prices}, {@code 20 =} {@code max_tx_ex_units},
+ *       {@code 21 =} {@code max_block_ex_units}, {@code 22 =} {@code max_value_size}, {@code 23 =}
+ *       {@code collateral_percentage}, {@code 24 =} {@code max_collateral_inputs}.
+ *   <li><b>Babbage</b> keys 0–11, 14, 16–24 ({@code Babbage/PParams.hs} {@code
+ *       encodePParamsUpdate}): additionally drops {@code 12 =} {@code d} and {@code 13 =} {@code
+ *       extra_entropy}; {@code 17 =} {@code coinsPerUTxOByte} (coin — the same CBOR shape as
+ *       Alonzo's per-word variant).
+ * </ul>
+ *
+ * The value <em>CBOR type</em> of a given key is identical across every era in which the key is
+ * present, so this decoder is era-agnostic: {@link #classify(int)} maps each key to its type from
+ * the union of the three encoders. Coins and other scalars are {@code uint}; {@code a0}/{@code
+ * rho}/{@code tau}/{@code d} are {@code unit_interval}/{@code nonnegative_interval} ({@code
+ * #6.30([num, den])}); {@code protocol_version} is {@code [major, minor]}; {@code extra_entropy} is
+ * the {@code nonce} ({@code [0] // [1, bstr]}); and the structured values ({@code cost_models},
+ * {@code ex_unit_prices}, {@code ex_units}) are captured verbatim rather than modelled here.
+ *
+ * <p><b>Whole-value equality (task T5.4-C).</b> Every {@link ParamValue} keeps its value's
+ * <em>verbatim</em> CBOR bytes, and each {@link ParamsUpdate} keeps the verbatim bytes of the whole
+ * {@code protocol_param_update} map. {@link ParamsUpdate#equals} / {@link ParamsUpdate#hashCode}
+ * are defined over those raw bytes, so two proposals are equal iff they are byte-identical — the
+ * exact tally basis the UPEC quorum uses (mirroring {@code PreConwayPParamUpdate.quorumWinner},
+ * which groups by the hex of the raw update bytes). The typed {@link ParamValue} views are a
+ * convenience layer and are <em>not</em> the equality basis (e.g. {@link Ratio} reduces {@code
+ * num/den} by their GCD and so cannot round-trip a non-canonical ratio, and {@link CborReader}
+ * decodes non-canonical integers leniently — the raw bytes are the authoritative identity).
+ */
+public final class UpdateProposals {
+
+  private static final HexFormat HEX = HexFormat.of();
+
+  /** Transaction-body map key for the pre-Conway {@code update} field. */
+  private static final int UPDATE_KEY = 6;
+
+  private UpdateProposals() {}
+
+  // ---- model ---------------------------------------------------------------------------------
+
+  /**
+   * The decoded {@code update} field: each proposing genesis key's {@link ParamsUpdate}, keyed by
+   * the lowercase hex of its 28-byte genesis-key hash, plus the target epoch at whose boundary the
+   * change would take effect.
+   *
+   * <p>The map is keyed by hex (not {@code byte[]}) because a {@code byte[]} map key uses identity
+   * equality — the same convention as {@code PreConwayPParamUpdate}. Iteration order is the wire
+   * order of the proposals map.
+   */
+  public record Update(Map<String, ParamsUpdate> byGenesisKey, long targetEpoch) {
+    public Update {
+      byGenesisKey = Map.copyOf(byGenesisKey);
+    }
+
+    /** Whether any genesis key proposed a parameter change. */
+    public boolean isEmpty() {
+      return byGenesisKey.isEmpty();
+    }
+  }
+
+  /**
+   * One {@code protocol_param_update}: the present integer keys mapped to their typed {@link
+   * ParamValue}s (sorted by key), plus the verbatim CBOR bytes of the whole map. Equality is over
+   * the raw bytes (byte-exact whole-value identity — see the class doc).
+   */
+  public record ParamsUpdate(SortedMap<Integer, ParamValue> fields, byte[] rawBytes) {
+
+    public ParamsUpdate {
+      fields = java.util.Collections.unmodifiableSortedMap(new TreeMap<>(fields));
+      rawBytes = rawBytes.clone();
+    }
+
+    /** The verbatim CBOR of the whole {@code protocol_param_update} map. Returns a copy. */
+    @Override
+    public byte[] rawBytes() {
+      return rawBytes.clone();
+    }
+
+    /** Whether this update proposes a value for the given integer parameter key. */
+    public boolean has(int key) {
+      return fields.containsKey(key);
+    }
+
+    /** The typed value for the given key, if present. */
+    public Optional<ParamValue> value(int key) {
+      return Optional.ofNullable(fields.get(key));
+    }
+
+    /**
+     * Byte-exact whole-value equality: two updates are equal iff their {@code
+     * protocol_param_update} bytes are identical (the UPEC tally basis — task T5.4-C).
+     */
+    @Override
+    public boolean equals(Object o) {
+      return o instanceof ParamsUpdate other && Arrays.equals(rawBytes, other.rawBytes);
+    }
+
+    @Override
+    public int hashCode() {
+      return Arrays.hashCode(rawBytes);
+    }
+
+    @Override
+    public String toString() {
+      return "ParamsUpdate" + fields.keySet();
+    }
+  }
+
+  /**
+   * A single decoded {@code protocol_param_update} field value. Every variant keeps the value's
+   * verbatim CBOR bytes ({@link #raw()}) so callers have a byte-exact handle regardless of the
+   * typed view.
+   */
+  public sealed interface ParamValue
+      permits ParamValue.Uint,
+          ParamValue.Rational,
+          ParamValue.ProtocolVersion,
+          ParamValue.Nonce,
+          ParamValue.Structured {
+
+    /** The verbatim CBOR bytes of this value. Implementations return a copy. */
+    byte[] raw();
+
+    /** A {@code uint} scalar — coins/deposits and the non-coin sizes/counts/percentages. */
+    record Uint(long value, byte[] raw) implements ParamValue {
+      public Uint {
+        raw = raw.clone();
+      }
+
+      @Override
+      public byte[] raw() {
+        return raw.clone();
+      }
+    }
+
+    /**
+     * A rational ({@code unit_interval} / {@code nonnegative_interval}, {@code #6.30([num, den])}):
+     * {@code a0}, {@code rho}, {@code tau}, {@code d}. The {@link Ratio} is GCD-reduced; {@link
+     * #raw()} preserves the exact wire {@code num}/{@code den}.
+     */
+    record Rational(Ratio ratio, byte[] raw) implements ParamValue {
+      public Rational {
+        raw = raw.clone();
+      }
+
+      @Override
+      public byte[] raw() {
+        return raw.clone();
+      }
+    }
+
+    /** {@code protocol_version = [major, minor]} (key 14). */
+    record ProtocolVersion(long major, long minor, byte[] raw) implements ParamValue {
+      public ProtocolVersion {
+        raw = raw.clone();
+      }
+
+      @Override
+      public byte[] raw() {
+        return raw.clone();
+      }
+    }
+
+    /**
+     * {@code extra_entropy} (key 13) as a {@code nonce}: {@code [0]} (neutral, {@code hash} empty)
+     * or {@code [1, bstr]} (a 32-byte hash).
+     */
+    record Nonce(Optional<byte[]> hash, byte[] raw) implements ParamValue {
+      public Nonce {
+        hash = hash.map(byte[]::clone);
+        raw = raw.clone();
+      }
+
+      @Override
+      public byte[] raw() {
+        return raw.clone();
+      }
+    }
+
+    /**
+     * A structured value captured verbatim (not further modelled here): {@code cost_models} (18),
+     * {@code ex_unit_prices} (19), {@code max_tx_ex_units} (20), {@code max_block_ex_units} (21) —
+     * and any unrecognised key. The bytes remain available for the whole-value tally and for a
+     * later, dedicated decode.
+     */
+    record Structured(byte[] raw) implements ParamValue {
+      public Structured {
+        raw = raw.clone();
+      }
+
+      @Override
+      public byte[] raw() {
+        return raw.clone();
+      }
+    }
+  }
+
+  // ---- decoders ------------------------------------------------------------------------------
+
+  /**
+   * Extract the pre-Conway {@code update} field (tx-body key 6) from a raw {@code
+   * transaction_body}, ignoring all other keys, or {@link Optional#empty()} if the body carries
+   * none. Mirrors {@link StakeDelegationCerts#fromTxBody}: a {@link CborReader} over the body
+   * bytes, iterating the body map and reading only key 6. The body wire is not modified.
+   */
+  public static Optional<Update> fromTxBody(byte[] rawTxBody) {
+    CborReader r = new CborReader(MemorySegment.ofArray(rawTxBody));
+    long n = r.readMapHeader();
+    boolean indefinite = n < 0;
+    for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
+      long key = r.readUInt();
+      if (key == UPDATE_KEY) {
+        return Optional.of(decodeUpdate(r));
+      }
+      r.skipValue();
+    }
+    return Optional.empty();
+  }
+
+  /**
+   * Decode the {@code update = [proposed_protocol_parameter_updates, epoch]} value (the reader sits
+   * on the 2-element array). Each proposal's {@code protocol_param_update} is captured verbatim
+   * (for the byte-exact whole-value tally) and then decoded into its field map.
+   */
+  private static Update decodeUpdate(CborReader r) {
+    r.readArrayHeader(); // [ proposals, epoch ]
+    long m = r.readMapHeader();
+    boolean indefinite = m < 0;
+    Map<String, ParamsUpdate> byKey = new LinkedHashMap<>();
+    for (long j = 0; indefinite ? !r.tryReadBreak() : j < m; j++) {
+      byte[] genesisKeyHash = bytes(r.readByteString());
+      byte[] whole = bytes(r.readRawItem()); // verbatim protocol_param_update
+      byKey.put(HEX.formatHex(genesisKeyHash), decodeParamsUpdate(whole));
+    }
+    long targetEpoch = r.readUInt();
+    return new Update(byKey, targetEpoch);
+  }
+
+  /**
+   * Decode a {@code protocol_param_update = { * uint =&gt; value }} from its verbatim bytes: read
+   * each present integer key and decode its value by the key's CBOR type ({@link #classify(int)}),
+   * capturing the value's raw slice. The whole {@code whole} array is retained as the byte-exact
+   * identity.
+   */
+  public static ParamsUpdate decodeParamsUpdate(byte[] whole) {
+    CborReader r = new CborReader(MemorySegment.ofArray(whole));
+    long n = r.readMapHeader();
+    boolean indefinite = n < 0;
+    SortedMap<Integer, ParamValue> fields = new TreeMap<>();
+    for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
+      int key = (int) r.readUInt();
+      fields.put(key, decodeValue(r, key));
+    }
+    return new ParamsUpdate(fields, whole);
+  }
+
+  /**
+   * Decode one field value at the reader's current position, dispatching on the parameter key's
+   * value type, and capture the value's verbatim bytes. The reader is left just past the value.
+   */
+  private static ParamValue decodeValue(CborReader r, int key) {
+    long start = r.position();
+    return switch (classify(key)) {
+      case UINT -> {
+        long value = r.readUInt();
+        yield new ParamValue.Uint(value, r.copyBytes(start, r.position()));
+      }
+      case RATIONAL -> {
+        Ratio ratio = readRational(r);
+        yield new ParamValue.Rational(ratio, r.copyBytes(start, r.position()));
+      }
+      case PROTOCOL_VERSION -> {
+        r.readArrayHeader(); // [major, minor]
+        long major = r.readUInt();
+        long minor = r.readUInt();
+        yield new ParamValue.ProtocolVersion(major, minor, r.copyBytes(start, r.position()));
+      }
+      case NONCE -> {
+        r.readArrayHeader(); // [0] // [1, bstr]
+        long tag = r.readUInt();
+        Optional<byte[]> hash =
+            tag == 1 ? Optional.of(bytes(r.readByteString())) : Optional.empty();
+        yield new ParamValue.Nonce(hash, r.copyBytes(start, r.position()));
+      }
+      case STRUCTURED -> {
+        r.skipValue(); // cost_models / ex_unit_prices / ex_units / unrecognised — kept verbatim
+        yield new ParamValue.Structured(r.copyBytes(start, r.position()));
+      }
+    };
+  }
+
+  /** {@code #6.30([num, den])} (optional tag 30) → an exact {@link Ratio}. */
+  private static Ratio readRational(CborReader r) {
+    if (r.peekMajorType() == 6) {
+      r.readTag(); // 30 (rational)
+    }
+    r.readArrayHeader(); // [numerator, denominator]
+    long numerator = r.readUInt();
+    long denominator = r.readUInt();
+    return Ratio.of(numerator, denominator);
+  }
+
+  /** The CBOR-type class of a {@code protocol_param_update} value, keyed by its integer index. */
+  private enum Kind {
+    UINT,
+    RATIONAL,
+    PROTOCOL_VERSION,
+    NONCE,
+    STRUCTURED
+  }
+
+  /**
+   * Classify a {@code protocol_param_update} integer key by its value's CBOR type, from the union
+   * of the Shelley/Alonzo/Babbage encoders (a key's value type is identical across the eras in
+   * which it appears). Keys outside {@code 0..24} — none is emitted by any era encoder — fall back
+   * to {@link Kind#STRUCTURED} so their bytes are still captured verbatim.
+   */
+  private static Kind classify(int key) {
+    return switch (key) {
+      // 0 minFeeA, 1 minFeeB, 2 maxBlockBody, 3 maxTx, 4 maxBlockHdr, 5 keyDeposit, 6 poolDeposit,
+      // 7 eMax, 8 nOpt, 15 minUTxOValue, 16 minPoolCost, 17 coinsPerUTxO(Word|Byte),
+      // 22 maxValueSize, 23 collateralPct, 24 maxCollateralInputs — all uint.
+      case 0, 1, 2, 3, 4, 5, 6, 7, 8, 15, 16, 17, 22, 23, 24 -> Kind.UINT;
+      case 9, 10, 11, 12 -> Kind.RATIONAL; // a0, rho, tau, d
+      case 13 -> Kind.NONCE; // extra_entropy
+      case 14 -> Kind.PROTOCOL_VERSION;
+      case 18, 19, 20, 21 -> Kind.STRUCTURED; // cost_models, ex_unit_prices, ex_units
+      default -> Kind.STRUCTURED;
+    };
+  }
+
+  private static byte[] bytes(MemorySegment seg) {
+    return seg.toArray(ValueLayout.JAVA_BYTE);
+  }
+}
