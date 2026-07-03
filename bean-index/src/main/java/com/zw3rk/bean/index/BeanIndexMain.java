@@ -64,9 +64,12 @@ import com.zw3rk.bean.index.node.N2cClient;
 import com.zw3rk.bean.index.node.TxSubmitter;
 import com.zw3rk.bean.index.utxorpc.UtxoRpcServer;
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
+import com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeState;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.Pots;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
+import com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation;
 import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.storage.ImmutableDb;
@@ -74,17 +77,22 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.AbstractSet;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Predicate;
+import java.util.function.ToLongFunction;
 
 /**
  * The {@code bean-index} entrypoint (ADR-0011): build the index, optionally <b>bootstrap</b> it
@@ -688,6 +696,18 @@ public final class BeanIndexMain {
     // are fed here yet (see CommitteeStateTracker).
     CommitteeStateTracker committeeTracker = wireCommitteeTracker(opts, archiveBus);
 
+    // Task #75 (COV-P): install #71's epoch-boundary Conway RATIFY/ENACT source on the accounting
+    // projection, so every boundary it crosses runs GovernanceEnactment.enactForEpoch over the
+    // retained raw pparams array (#68 snapshot / #78 from-genesis) and logs the candidate enacted
+    // pparams — the index-side counterpart of node-app's RatifyMonitor. MONITOR-ONLY by default
+    // (logs the candidate; leaves the served pparams byte-exact); it enacts into the served value
+    // only under -Dcardano.bean.ratify.enact=true, gated on the node-oracle soak. A clean no-op at
+    // any boundary where no raw pparams array is retained (from-genesis without alonzo/conway
+    // genesis). Threads the already-built gov/committee trackers + the GovState source; #80/#81
+    // consume the enacted-pparams evolution this establishes.
+    installRatifyEnactment(
+        opts, accounting.projection(), ledgerProjection, governanceTracker, committeeTracker);
+
     // The reward-account withdrawal ledger backing the cardanoscan rewardsWithdrawn field. Neither
     // LedgerProjection nor the retained accounting history keeps a per-account withdrawn total, so
     // this folds the tx_body withdrawals off the same bus (rollback-aware). Not persisted.
@@ -815,6 +835,130 @@ public final class BeanIndexMain {
       System.err.println("[bean-index] committee seed unavailable (committee state empty): " + e);
       return new CommitteeStateTracker();
     }
+  }
+
+  /**
+   * Task&nbsp;#75 (COV-P): install #71's {@link RatifyEnactment} on the accounting projection so it
+   * runs Conway RATIFY/ENACT at each epoch boundary — the production wiring of the engine #71 built
+   * and unit-tested, previously installed only in tests. The projection folds the same blocks the
+   * index does, so this feeds {@link RatifyEnactment#fromIndexState} the LIVE index state: the
+   * {@code govState} source ({@link LedgerProjection#governance()} — tabled proposals + votes), the
+   * vote-delegation graph ({@code governanceTracker}), and the {@code set}-snapshot stake +
+   * per-pool distribution ({@code accounting}). The DRep registry / expiry / committee / per-action
+   * expiry are the honest best-effort inputs (as {@link BeanRatifyInputs} frames them; #80/#81
+   * tighten them): the registry is a live view of {@link LedgerProjection#dreps()}, the committee a
+   * snapshot of {@code committeeTracker} as-of the seed epoch, no DRep-expiry is tracked yet (never
+   * expired), and tabled actions are kept eligible (never expired) so the live DRep/SPO tally
+   * drives the candidate.
+   *
+   * <p><b>MONITOR-ONLY by default</b> — {@code enforce = }{@link
+   * RatifyEnactment#enforceFromSystemProperty()}, so it logs the candidate enacted pparams and
+   * leaves the served value byte-exact; it enacts into the served pparams only under {@code
+   * -Dcardano.bean.ratify.enact=true}, gated on the node-oracle soak (enacting wrong pparams would
+   * diverge from the network). A no-op at any boundary where no raw pparams array is retained
+   * ({@link LedgerAccountingProjection#enactAtBoundary} guards {@code rawProtocolParams == null}) —
+   * so the from-genesis path without an alonzo/conway genesis degrades cleanly.
+   */
+  private static void installRatifyEnactment(
+      Map<String, String> opts,
+      LedgerAccountingProjection accounting,
+      LedgerProjection ledgerProjection,
+      GovernanceStateTracker governanceTracker,
+      CommitteeStateTracker committeeTracker) {
+    boolean enforce = RatifyEnactment.enforceFromSystemProperty();
+    // The enacted-action chain the projection starts from: the snapshot's prevGovActionIds when
+    // Conway-snapshot-seeded, else GovRelation.ROOT (from-genesis / non-snapshot).
+    GovRelation initialRelation = snapshotGovRelation(opts);
+    // Best-effort caller inputs (the honest-scope gaps #80/#81 later track live):
+    //  * registry — a LIVE view of the ledger projection's registered DReps (re-read each
+    // boundary);
+    //  * committee — a snapshot of the folded committee as-of the seed epoch (fromIndexState fixes
+    //    it; the tracker's own live evolution is a #69/#80 follow-up);
+    //  * DRep-expiry — none tracked yet, so no DRep counts as expired;
+    //  * per-action expiry — keep every tabled action eligible (never expired) so the live DRep/SPO
+    //    tally drives the candidate; an over-eager action is a monitor divergence the soak
+    // surfaces.
+    Set<Credential> registeredDReps = liveDRepRegistry(ledgerProjection);
+    Predicate<Credential> dRepExpired = credential -> false;
+    CommitteeState committee =
+        BeanRatifyInputs.committeeStateFrom(committeeTracker, accounting.currentEpoch());
+    ToLongFunction<GovActionId> expiresAfter = actionId -> Long.MAX_VALUE;
+    accounting.withRatifyEnactment(
+        RatifyEnactment.fromIndexState(
+            ledgerProjection::governance,
+            initialRelation,
+            governanceTracker,
+            accounting,
+            registeredDReps,
+            dRepExpired,
+            committee,
+            expiresAfter,
+            enforce));
+    boolean rawPresent = accounting.rawProtocolParams().isPresent();
+    System.out.printf(
+        "%s recurring-RATIFY %s installed on accounting projection (#75) — %s; %s%n",
+        enforce ? "⚖️" : "🔬", // ⚖️ enforce / 🔬 monitor
+        enforce ? "ENACT (-Dcardano.bean.ratify.enact)" : "monitor",
+        enforce
+            ? "APPLYING the candidate enacted pparams to the served value each boundary"
+            : "monitor-only: served pparams UNCHANGED, logs the candidate enacted pparams each"
+                + " boundary for the cardano-node soak",
+        rawPresent
+            ? "raw pparams retained — enactment runs from the next boundary"
+            : "no raw pparams array (from-genesis without alonzo/conway genesis) — no-op until"
+                + " one is seeded");
+  }
+
+  /**
+   * The enacted-action {@link GovRelation} the RATIFY source starts from (task&nbsp;#75): the
+   * bootstrap snapshot's {@code prevGovActionIds} chain when Conway-snapshot-seeded (decoded from
+   * the same {@code ConwayGovState} the committee seed reads, rule&nbsp;3 reuse: {@link
+   * SnapshotGovStateLoader}), else {@link GovRelation#ROOT} for the from-genesis / non-snapshot
+   * path. Best-effort: any absence or decode hiccup falls back to {@code ROOT} rather than failing
+   * assembly (the enactment is monitor-only by default).
+   */
+  private static GovRelation snapshotGovRelation(Map<String, String> opts) {
+    String snapshotDir = opts.get("--snapshot");
+    if (!"snapshot".equals(opts.get("--backend")) || snapshotDir == null) {
+      return GovRelation.ROOT; // from-genesis / non-snapshot: start from the root chain
+    }
+    try {
+      byte[] state = Files.readAllBytes(Path.of(snapshotDir).resolve("state"));
+      return SnapshotGovStateLoader.decode(SnapshotLoader.rawConwayGovState(state)).govRelation();
+    } catch (IOException | RuntimeException e) {
+      System.err.println(
+          "[bean-index] gov-relation seed unavailable (RATIFY starts from ROOT): " + e);
+      return GovRelation.ROOT;
+    }
+  }
+
+  /**
+   * A live, read-only view of the ledger projection's registered-DRep set (task&nbsp;#75) — the
+   * RATIFY DRep registry. {@link RatifyEnactment#fromIndexState} captures the set by reference and
+   * {@link BeanRatifyInputs#voteDelegationState} re-reads it every boundary, so a view (rather than
+   * a one-shot copy taken at wiring time, which would stay empty on a fresh from-genesis start)
+   * keeps the registry current as DReps register/deregister across the fold. Best-effort, exactly
+   * like node-app's snapshot-seeded registry; #80/#81 replace it with a fully live DRep-lifecycle
+   * source. Read on the single fold thread (the accounting + ledger projections subscribe to the
+   * same bus in order), so it needs no synchronization.
+   */
+  private static Set<Credential> liveDRepRegistry(LedgerProjection ledgerProjection) {
+    return new AbstractSet<>() {
+      @Override
+      public Iterator<Credential> iterator() {
+        return ledgerProjection.dreps().iterator();
+      }
+
+      @Override
+      public int size() {
+        return ledgerProjection.drepCount();
+      }
+
+      @Override
+      public boolean contains(Object o) {
+        return o instanceof Credential c && ledgerProjection.isRegisteredDRep(c);
+      }
+    };
   }
 
   /**

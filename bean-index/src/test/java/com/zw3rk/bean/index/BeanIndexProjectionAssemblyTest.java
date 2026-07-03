@@ -106,6 +106,29 @@ final class BeanIndexProjectionAssemblyTest {
   }
 
   @Test
+  void assembledAccountingProjectionHasRatifyEnactmentInstalledMonitorDefault() throws Exception {
+    // Task #75 (COV-P): the production wiring installs #71's RatifyEnactment on the accounting
+    // projection, so it has threaded an enacted-action chain forward (GovRelation.ROOT on this
+    // non-snapshot path). Absent before #75; present now — the "installed" seam.
+    BeanIndexMain.RuntimeProjections projections =
+        BeanIndexMain.assembleRuntimeProjections(
+            Map.of("--backend", "lsm"),
+            new ChainEventBus(),
+            new InMemoryIndex(),
+            "preview",
+            ProjectionSeed.EMPTY);
+
+    assertTrue(
+        projections.accounting().enactedRelation().isPresent(),
+        "RatifyEnactment installed by the production wiring (enacted-action chain threaded)");
+    // Monitor-default with no snapshot/genesis raw pparams: the enactment is a clean no-op (no raw
+    // array to enact over) and no served value changes.
+    assertTrue(
+        projections.accounting().rawProtocolParams().isEmpty(),
+        "no raw pparams seeded here ⇒ enactment stays a no-op (served values unchanged)");
+  }
+
+  @Test
   void nonEmptyRocksDbWithoutProjectionSeedMarksProjectionApisNotReady() throws Exception {
     InMemoryIndex index = new InMemoryIndex();
     index.apply(new IngestBlock(Fixtures.point(100, 0xA1), 1, List.of()));
