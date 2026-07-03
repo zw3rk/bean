@@ -95,6 +95,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [handoff/2026-07-02-mempool-drain-coordination-handoff.md](handoff/2026-07-02-mempool-drain-coordination-handoff.md) — Handoff — coordinating `fix/leios-mempool-drain` with the landed B3.4b EB-fold
 - [handoff/2026-07-03-cardanoscan-deploy-and-refold.md](handoff/2026-07-03-cardanoscan-deploy-and-refold.md) — Infra/ops handoff — cardanoscan surface deploy
 - [handoff/2026-07-03-leios-node-runner.md](handoff/2026-07-03-leios-node-runner.md) — Leios (magic-164) node-runner handover
+- [handoff/2026-07-03-relay-sentry-audit.md](handoff/2026-07-03-relay-sentry-audit.md) — Relay/sentry audit handoff
 - [plan/adoption-latency.md](plan/adoption-latency.md) — Producer adoption latency — keep the forge tip fresh
 - [plan/bean-cnt-dex-analytics.md](plan/bean-cnt-dex-analytics.md) — bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mempool
 - [plan/bean-index-100k-scaling.md](plan/bean-index-100k-scaling.md) — bean-index — scaling to 100k req/s
@@ -278,6 +279,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-07-03-cardanoscan-surface-completion.md](reports/2026-07-03-cardanoscan-surface-completion.md) — Cardanoscan surface — completion session
 - [reports/2026-07-03-leios-adoption-session.md](reports/2026-07-03-leios-adoption-session.md) — Session summary — magic-164 leios producer: forge → diffuse → reorg → adoption frontier
 - [reports/2026-07-03-relay-4002-backhaul-stall-rca.md](reports/2026-07-03-relay-4002-backhaul-stall-rca.md) — Deep RCA — the fly `bean-relays` `:4002` backhaul stall
+- [reports/2026-07-03-relay-sentry-code-security-audit.md](reports/2026-07-03-relay-sentry-code-security-audit.md) — Relay and sentry code/security audit - 2026-07-03
 - [reports/2026-07-03-security-audit/README.md](reports/2026-07-03-security-audit/README.md) — cardano-bean — security audit & code review
 - [reports/2026-07-03-security-audit/findings/01-cbor-mux.md](reports/2026-07-03-security-audit/findings/01-cbor-mux.md) — CBOR + MUX findings
 - [reports/2026-07-03-security-audit/findings/02-n2n-protocols.md](reports/2026-07-03-security-audit/findings/02-n2n-protocols.md) — N2N mini-protocol findings
