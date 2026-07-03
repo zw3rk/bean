@@ -197,24 +197,39 @@ final class RelayUpstreamListener implements AutoCloseable {
             socket.getRemoteSocketAddress());
         return;
       }
-      socket.setSoTimeout(
-          0); // steady-state: the follow parks at the tip; OS keepalive guards death
+      // Steady-state: the follow parks at the tip. A bounded read timeout (not the prior 0 =
+      // infinite) is the backstop for a silently-dead backhaul — the fly edge proxy leaves the
+      // connection ESTABLISHED-but-dead (no FIN/RST). When it stalls, the mux-ingress read throws,
+      // which closes every channel, so the parked follow's receive() unblocks, the finally frees the
+      // mux, and the accept loop is ready for the producer's re-dial. A healthy idle-at-tip follow
+      // (the producer answers a keep-alive every 20 s and blocks serving) refreshes this read well
+      // within the window, so it is never falsely reaped. See steadyStateReadTimeoutMillis.
+      socket.setSoTimeout(steadyStateReadTimeoutMillis);
       System.out.printf(
           "🔗 relay: authenticated producer dialed in (%s) — following%n",
           socket.getRemoteSocketAddress());
 
       final Mux liveMux = mux; // effectively-final capture for the responder threads
-      // Keep the connection alive while we park at the tip (the producer answers KeepAlive).
+      // Keep the connection alive while we park at the tip (the producer answers KeepAlive). MUX-W2:
+      // the keepalive prober CLOSES the mux on ANY exit — a probe that throws (the backhaul stalled,
+      // the peer stopped answering) collapses the whole connection so the parked follow read unblocks
+      // AT ONCE, rather than waiting out the steady-state read timeout. Belt-and-suspenders with that
+      // timeout, and the same responder-ends-closes-the-mux discipline as RelayServer#startResponder.
       KeepAliveClient keepAlive = new KeepAliveClient(liveMux.channel(MiniProtocolId.KEEP_ALIVE));
       Thread.ofVirtual()
           .name("relay-upstream-keepalive")
           .start(
-              () ->
+              () -> {
+                try {
                   KeepAliveRunner.runPeriodic(
                       keepAlive,
                       KEEP_ALIVE_COOKIE,
                       KeepAliveRunner.DEFAULT_INTERVAL_MILLIS,
-                      () -> running.getAsBoolean() && accepting));
+                      () -> running.getAsBoolean() && accepting);
+                } finally {
+                  liveMux.close();
+                }
+              });
       // Push inbound peer txs up to the producer over this same connection (initiator/provider).
       if (txForwarder != null) {
         Thread.ofVirtual()
