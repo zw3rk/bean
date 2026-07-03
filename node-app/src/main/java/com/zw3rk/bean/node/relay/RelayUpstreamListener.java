@@ -68,6 +68,22 @@ final class RelayUpstreamListener implements AutoCloseable {
   private static final int HANDSHAKE_AUTH_TIMEOUT_MILLIS = 10_000;
   private static final int KEEP_ALIVE_COOKIE = 0x1234;
 
+  /**
+   * Steady-state read backstop applied to the accepted socket <em>after</em> auth (the follow then
+   * parks at the tip). A silently-dead backhaul — the fly edge proxy leaves the connection
+   * ESTABLISHED-but-dead (no FIN/RST) — must still trip a teardown: a bounded read timeout makes the
+   * stalled mux-ingress read throw, which closes every channel, so the parked follow's {@code
+   * receive()} unblocks, {@link #serve}'s {@code finally} frees the mux, and the accept loop is
+   * ready for the producer's re-dial (topology-(i) can only wait for the producer to re-dial).
+   *
+   * <p>135 s matches {@link RelayUpstreamClient#READ_TIMEOUT_MILLIS} / {@link
+   * com.zw3rk.bean.network.mux.Mux#DEFAULT_READ_TIMEOUT_MILLIS} — generously above the 20 s
+   * KeepAlive cadence, so a HEALTHY idle-at-tip follow (the producer answers a keep-alive every 20 s
+   * and blocks serving) never trips it; only a wholly-silent backhaul is reaped. The prior value was
+   * 0 (infinite), which pinned a stalled follow — and its mux + threads — forever.
+   */
+  private volatile int steadyStateReadTimeoutMillis = 135_000;
+
   private final ServerSocket serverSocket;
   private final long networkMagic;
   private final byte[] coldVKey; // the pool cold vkey this relay accepts a producer for
@@ -104,6 +120,16 @@ final class RelayUpstreamListener implements AutoCloseable {
   /** The bound port (useful when constructed with port 0). */
   int port() {
     return serverSocket.getLocalPort();
+  }
+
+  /** Producer dial-in connections currently being followed (observability + tests). */
+  int activeUpstreamConnections() {
+    return activeMuxes.size();
+  }
+
+  /** Shorten the steady-state (post-auth) read timeout (ms) — package-private, for tests. */
+  void steadyStateReadTimeoutMillis(int ms) {
+    this.steadyStateReadTimeoutMillis = ms;
   }
 
   /** Begin accepting producer dial-ins on a virtual thread. */
