@@ -104,32 +104,51 @@ public final class N2nFollowEngine {
       checkpoints =
           List.of(Point.ORIGIN); // empty window — try genesis (a genesis-holding upstream)
     }
+    // Fix S: a laggard swarm follower re-anchors FORWARD to a strictly-higher sibling (see below).
+    // Set when the first roll-forward past the re-anchor must be tip-jumped (kept, not linked).
+    boolean reanchoring = false;
     ChainSyncMessage intersect = chainSync.findIntersect(checkpoints);
     if (intersect instanceof ChainSyncMessage.IntersectNotFound notFound) {
-      // EXTEND-ONLY swarm invariant (#33 RCA): a swarm follower is NEVER an authority over the
-      // shared, producer-filled window. A sibling that shares no resume point with us — it just
-      // started, was itself wiped, or its tip drifted past our checkpoints — cannot help us THIS
-      // cycle, so SKIP it (return 0) without mutating the window. The producer feed keeps the
-      // chain,
-      // and the sibling is retried next reconcile once one of us has advanced. Re-anchoring here
-      // (rollbackTo(ORIGIN) then follow the sibling's tip — what a prior "catch-up" attempt did)
-      // EMPTIES a producer-filled window; an empty machine then answers IntersectNotFound(ORIGIN)
-      // to
-      // ITS followers, who empty too — a synchronized fleet-wide wipe within one reconcile cycle
-      // (the
-      // relayTipSlot=-1 cascade). Catching up happens by EXTENDING from a sibling that OVERLAPS us
-      // (the IntersectFound path below), never by re-anchoring to one that does not.
       if (sharedWindow && sink.headerCount() > 0) {
-        return 0;
+        // EXTEND-ONLY swarm invariant (#33 RCA): a swarm follower is NEVER a rollback/clear
+        // authority over the shared, producer-filled window. A sibling that shares no resume point
+        // with us cannot roll it back or empty it — re-anchoring by rollbackTo(ORIGIN) + follow the
+        // sibling's tip (what a prior "catch-up" attempt did) EMPTIES a producer-filled window; an
+        // empty machine then answers IntersectNotFound(ORIGIN) to ITS followers, who empty too — a
+        // synchronized fleet-wide wipe within one reconcile cycle (the relayTipSlot=-1 cascade).
+        //
+        // Fix S (swarm re-anchor-to-leading-tip) is the SAFE catch-up the memory anticipated: when
+        // the sibling's advertised tip is STRICTLY HIGHER than our tip, the follower has drifted
+        // below the sibling's retained window (shares no resume point) and would otherwise freeze
+        // at a stale tip forever while the leader advances away. Re-anchor FORWARD at the sibling's
+        // tip and roll forward, KEEPING our tail (advance the tip only; never clear anything
+        // below).
+        // Because the window is never emptied and never rolled to ORIGIN, this can NOT re-open the
+        // #33 cascade; because it only advances the tip toward a higher TRUSTED sibling and the
+        // producer re-validates whatever it later pulls, it does not adopt an arbitrary forked
+        // chain
+        // as canonical (#52). A sibling whose tip is EQUAL or LOWER (an empty / behind sibling) is
+        // still SKIPPED (return 0) without touching the window — never re-anchored.
+        if (notFound.tip().blockNo() > sink.tip().blockNo() && !notFound.tip().point().isOrigin()) {
+          ChainSyncMessage ahead = chainSync.findIntersect(List.of(notFound.tip().point()));
+          if (!(ahead instanceof ChainSyncMessage.IntersectFound)) {
+            return 0; // the sibling moved on since it advertised its tip — retry next reconcile
+          }
+          intersect = ahead;
+          reanchoring = true;
+        } else {
+          return 0; // #33: skip an empty / behind / equal sibling; never wipe a co-written window
+        }
+      } else {
+        // Only the producer feed (sharedWindow=false, the sole rollback authority) or an EMPTY
+        // shared window (a fresh non-ingress machine with nothing to lose) re-anchors at the tip.
+        sink.rollbackTo(Point.ORIGIN);
+        Point upstreamTip = notFound.tip().point();
+        if (upstreamTip.isOrigin()) {
+          return 0; // the upstream has no chain to follow yet
+        }
+        intersect = chainSync.findIntersect(List.of(upstreamTip));
       }
-      // Only the producer feed (sharedWindow=false, the sole rollback authority) or an EMPTY shared
-      // window (a fresh non-ingress machine with nothing to lose) re-anchors at the upstream tip.
-      sink.rollbackTo(Point.ORIGIN);
-      Point upstreamTip = notFound.tip().point();
-      if (upstreamTip.isOrigin()) {
-        return 0; // the upstream has no chain to follow yet
-      }
-      intersect = chainSync.findIntersect(List.of(upstreamTip));
     }
     if (intersect instanceof ChainSyncMessage.IntersectFound found
         && policy.deepBackfillMinHeaders() > 0
@@ -196,6 +215,25 @@ public final class N2nFollowEngine {
           }
           tip = Math.max(tip, rollForward.tip().blockNo());
           received = header.blockNo();
+          if (reanchoring) {
+            // Fix S: the FIRST block past a forward re-anchor is above the gap we jumped, so it
+            // does
+            // NOT link our (behind) tail — anchor it AHEAD (kept, not linked), preserving the tail.
+            // Every subsequent block links normally onto this new tip via the hot/cold split below.
+            // Flush first so ordering is respected (a no-op here — batch is empty at re-anchor).
+            added += flushBatch(sink, blockFetch, batch);
+            batch.clear();
+            if (sink.reanchorAhead(
+                header.blockNo(),
+                header.slot(),
+                header.headerHash(),
+                header.prevHash(),
+                rollForward.header())) {
+              added++;
+            }
+            reanchoring = false;
+            continue; // never fall through to the link-checked hot/cold append for this block
+          }
           if (tip - header.blockNo() >= hotWindowBlocks) {
             // COLD tail (#32): older than the hot window — append HEADER-ONLY and let a consumer
             // pull

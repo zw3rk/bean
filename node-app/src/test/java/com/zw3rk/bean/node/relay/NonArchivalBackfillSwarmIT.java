@@ -419,21 +419,21 @@ final class NonArchivalBackfillSwarmIT {
     }
   }
 
-  // ---- case 4: EXTEND-ONLY — an ahead, NON-OVERLAPPING sibling is skipped, never wiped ----------
+  // ---- case 4: fix S — an ahead, NON-OVERLAPPING sibling is re-anchored to, never wiped ---------
 
   @Test
   @Timeout(60)
-  void swarmFollowOfAnAheadNonOverlappingSiblingSkipsItWithoutWiping() throws Exception {
-    // EXTEND-ONLY swarm invariant (#33 RCA, supersedes the earlier "catch-up re-anchor"): a sibling
-    // whose window is AHEAD of ours but shares NO resume point with us (its tip drifted past our
-    // checkpoints) answers IntersectNotFound. A swarm follower MUST skip it WITHOUT mutating the
-    // shared window. Re-anchoring to it (rollbackTo(ORIGIN) + follow its tip — the prior
-    // "catch-up")
-    // empties the producer-filled chain, and an empty machine then answers
-    // IntersectNotFound(ORIGIN)
-    // to ITS followers — the synchronized fleet-wide wipe (relayTipSlot=-1 cascade). Catching up
-    // happens by EXTENDING from an OVERLAPPING sibling, never by re-anchoring to a non-overlapping
-    // one. (Against the buggy catch-up code this asserts headerCount==6 where it wiped to 0.)
+  void swarmFollowOfAnAheadNonOverlappingSiblingReanchorsWithoutWiping() throws Exception {
+    // Fix S (swarm re-anchor-to-leading-tip) supersedes the pure extend-only SKIP for the specific
+    // case of a STRICTLY-HIGHER sibling: a follower whose window is BELOW an ahead sibling shares
+    // no
+    // resume point with it and would freeze at a stale tip forever. Instead of skipping, the swarm
+    // follow now re-anchors FORWARD at the sibling's tip and rolls forward, KEEPING its tail — it
+    // never rollbackTo(ORIGIN)-wipes the producer-filled chain, so the window is never emptied and
+    // the #33 relayTipSlot=-1 cascade cannot re-open (the reason the earlier UNBOUNDED catch-up was
+    // reverted). This asserts THAT anti-cascade invariant still holds: against a STATIC ahead
+    // sibling (which never rolls a block forward past its tip) the re-anchor parks and the shared
+    // window is left byte-for-byte intact — headerCount stays 6, tip stays 105, never wiped to 0.
     WindowedChainReader follower = backfilledWindow(); // [100..105], tip 105 (producer-filled)
     WindowedChainReader aheadSibling = new WindowedChainReader(1000, 1000);
     for (Blk b : RelayChainFixtures.chainFrom(200, 6, nonGenesisPrev(), 9_000)) {
@@ -444,15 +444,40 @@ final class NonArchivalBackfillSwarmIT {
         aheadSibling.tip().blockNo(),
         "the sibling is AHEAD (tip 205 > our 105), no shared point");
 
+    AtomicBoolean running = new AtomicBoolean(true);
+    Thread followThread = null;
     try (RelayServer sibling = new RelayServer(0, MAGIC, aheadSibling)) {
       sibling.start();
-      // IntersectNotFound ⇒ the swarm follow returns promptly without touching the window.
-      followOnce(sibling.port(), follower, /* sharedWindow= */ true);
+      // Fix S re-anchors at the leading tip and then PARKS following it live (unlike the pure SKIP,
+      // which returned promptly), so drive it on a background thread and tear it down by closing
+      // the
+      // sibling. A static sibling never rolls a forward block, so nothing is ever anchored.
+      followThread =
+          Thread.ofVirtual()
+              .name("test-swarm-reanchor-follow")
+              .start(
+                  () -> {
+                    try {
+                      followOnce(sibling.port(), follower, /* sharedWindow= */ true);
+                    } catch (RuntimeException tornDown) {
+                      // the sibling closed at end of test — expected teardown
+                    }
+                  });
+
+      await(() -> sibling.activeConnections() >= 1, 10_000);
+      Thread.sleep(500); // let it find no intersection, re-anchor at the leading tip, and park
       assertEquals(
           6,
           follower.headerCount(),
-          "the ahead non-overlapping sibling is skipped — the producer-filled window is NOT wiped");
-      assertEquals(105, follower.tip().blockNo(), "the producer tip is intact");
+          "re-anchoring at the ahead sibling did NOT wipe the producer-filled shared window");
+      assertEquals(
+          105, follower.tip().blockNo(), "the producer tip is intact (nothing rolled fwd)");
+    } finally {
+      running.set(false);
+      if (followThread != null) {
+        followThread.interrupt();
+        followThread.join(3_000);
+      }
     }
   }
 }

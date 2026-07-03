@@ -199,6 +199,47 @@ public final class WindowedChainReader implements ChainReader, FollowSink, AutoC
   }
 
   /**
+   * Fix S (swarm re-anchor-to-leading-tip): append a header-only entry that is STRICTLY AHEAD of
+   * the current tip ({@code blockNo > } tip blockNo) WITHOUT the {@link #addHeader} tip-linkage
+   * check, KEEPING the existing tail. A swarm follower that has drifted below every sibling's
+   * retained window uses this to jump forward to the fleet's leading tip instead of freezing: the
+   * follow engine re-anchors at the (trusted) sibling's tip and forward-anchors the first block
+   * past the gap here; every subsequent block links normally onto this new tip via {@link
+   * #addHeader}/{@link #addBlock}.
+   *
+   * <p><b>Advance-only, never a wipe.</b> The {@code blockNo > } tip guard means this can only ever
+   * <em>extend</em> the tip forward — it never rewrites, reorders, or drops the tail, and it never
+   * clears the window, so the served tip is never {@code ORIGIN(-1)} and this cannot re-open the
+   * #33 fleet-wide wipe cascade. The window may be momentarily <b>non-contiguous</b> across the
+   * jumped gap (the gap blocks are simply not held); it re-contiguates as the stale tail evicts
+   * past {@code maxHeaders}. A downstream peer whose cursor sits in the retained tail is served up
+   * to the tail's top and then re-intersects forward on the next reconcile (it sees our higher
+   * advertised tip and re-anchors the same way). Returns {@code false} (a no-op) when {@code
+   * blockNo} is not strictly greater than the current tip — so it can never be driven by an equal /
+   * behind sibling.
+   */
+  public synchronized boolean reanchorAhead(
+      long blockNo, long slotNo, byte[] hash, byte[] prevHash, byte[] header) {
+    Entry tip = window.peekLast();
+    if (tip != null && blockNo <= tip.blockNo()) {
+      return false; // advance-only: never rewrite the tail, never drive off an equal/behind sibling
+    }
+    Entry entry = new Entry(blockNo, slotNo, hash, prevHash, header);
+    window.addLast(entry);
+    byHash.put(key(entry.hash()), entry);
+    byNumber.put(entry.blockNo(), entry);
+    // No bodies.put — like addHeader, the body is pulled on demand (block()) once a consumer asks.
+    while (window.size() > maxHeaders) {
+      Entry old = window.removeFirst();
+      byHash.remove(key(old.hash()));
+      byNumber.remove(old.blockNo());
+      bodies.remove(old.hash());
+    }
+    bumpTip();
+    return true;
+  }
+
+  /**
    * Roll the window back so {@code point} becomes the tip, dropping every later block (and its
    * body). {@link Point#ORIGIN} clears the window. Returns {@code false} when {@code point} is not
    * a (non-origin) block we still hold.

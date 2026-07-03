@@ -47,6 +47,24 @@ public interface FollowSink {
   /** Roll back to {@code point} ({@link Point#ORIGIN} clears); false if the target is not held. */
   boolean rollbackTo(Point point);
 
+  /**
+   * Fix S (swarm re-anchor-to-leading-tip): append a header as the new tip <b>even when it does not
+   * link the current tip</b> — it is a block STRICTLY AHEAD (a higher {@code blockNo}) served by a
+   * trusted swarm sibling that a laggard follower has drifted below. The existing tail is KEPT
+   * (this only ever advances the tip; it never clears anything below), so the window is never
+   * emptied — this can therefore never feed the #33 {@code relayTipSlot=-1} cascade, and it never
+   * rewrites or adopts a lower / already-held block (#52). Returns {@code false} when {@code
+   * blockNo} is not strictly greater than the current tip (so an equal/behind sibling can never
+   * drive it).
+   *
+   * <p>The default is a no-op that re-anchors nothing: only a shared-window swarm follower is ever
+   * a laggard, and the engine calls this solely on that path.
+   */
+  default boolean reanchorAhead(
+      long blockNo, long slotNo, byte[] hash, byte[] prevHash, byte[] header) {
+    return false;
+  }
+
   /** The current tip (origin / blockNo 0 when empty). */
   Tip tip();
 
