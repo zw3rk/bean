@@ -16,11 +16,13 @@
  */
 package com.zw3rk.bean.node.localclient;
 
+import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.storage.UtxoKey;
 import com.zw3rk.bean.storage.UtxoLookup;
+import java.lang.foreign.MemorySegment;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -88,8 +90,14 @@ public final class UtxoBlockDiff {
    * <p>The RB's own transactions are folded first (in tx order), then the EB's transactions (in
    * reference order), all newest-wins into one net diff — so an output created by the RB and spent
    * by an EB tx (or vice versa) nets to a {@code Tombstone}, exactly as the layered lookup resolves
-   * it. An EB carries no {@code is_valid} flag (its referenced transactions are all valid), so each
-   * spends its inputs and creates its outputs unconditionally.
+   * it. Each EB transaction arrives in its standalone wire form (or, from our own forge, as a bare
+   * body); {@link #applyEndorserTx} accepts both and honours its {@code is_valid} flag when
+   * present.
+   *
+   * <p><b>#172-B — best-effort per EB tx.</b> A single EB payload that fails to decode/apply (the
+   * magic-164 prototype diffuses synthetic load that hash-verifies but is not a Conway transaction)
+   * is <b>skipped</b>, never propagated: one poison tx must not tear down the follow (it would
+   * otherwise wedge the follower in a crash → reconnect → re-crash loop and drift the tip behind).
    */
   public static Map<UtxoKey, UtxoLookup> of(
       ConwayBlockBody rbBody, List<byte[]> endorserBlockTxBodies) {
@@ -97,28 +105,93 @@ public final class UtxoBlockDiff {
     for (ConwayBlockBody.BlockTransaction bt : rbBody.transactions()) {
       applyTx(bt, diff);
     }
-    for (byte[] ebTxBody : endorserBlockTxBodies) {
-      applyEndorserTx(ebTxBody, diff);
+    for (byte[] ebTx : endorserBlockTxBodies) {
+      try {
+        applyEndorserTx(ebTx, diff);
+      } catch (RuntimeException notApplicable) {
+        // #172-B: a synthetic / non-Conway EB payload (the magic-164 "Musashi" prototype injects
+        // load transactions that hash-verify against the EB references but never parse as Conway)
+        // must NEVER propagate out of the fold — else one poison EB tx wedges the follower in a
+        // crash → 5 s-reconnect → re-crash loop (it resumes at the same still-un-applied block),
+        // drifting the tip 30-151 s behind wall-clock and forging on a stale tip (it orphans).
+        // Best-effort skip, exactly as LedgerStateTracker.applyTxBody (the CertState/σ fold) and
+        // MempoolPruneBlockSink already do; a real EB spend decodes and still tombstones its input.
+        System.err.println(
+            "utxo-fold: skipping EB tx that failed to decode/apply: " + notApplicable);
+      }
     }
     return diff;
   }
 
   /**
-   * Fold one Endorser-Block transaction (its raw Conway-shaped body) into {@code diff}: spend every
-   * input (a {@link UtxoLookup#TOMBSTONE}) and create every output (a {@link UtxoLookup.Present} of
-   * its verbatim raw bytes at index {@code 0..|outputs|-1}). An EB transaction is always valid —
-   * the EB carries no {@code is_valid} flag — so there is no collateral/invalid branch here (cf.
-   * {@link #applyTx}). Newest-wins, like the block fold. Package-visible for the diff test.
+   * Fold one Endorser-Block transaction into {@code diff}: spend every input (a {@link
+   * UtxoLookup#TOMBSTONE}) and create every output (a {@link UtxoLookup.Present} of its verbatim
+   * raw bytes at index {@code 0..|outputs|-1}). Newest-wins, like the block fold.
+   *
+   * <p><b>#172-B — accept both wire shapes.</b> The EB layer diffuses <b>standalone Conway
+   * transactions</b> ({@code serialize' tx = [body, witness_set, valid, auxiliary_data]}, a CBOR
+   * <b>array</b>) — the form {@link ConwayTx#decodeTransaction} and {@code LeiosEbTx.inspect}
+   * document — whereas our own EB forge (and the #129 unit vectors) hand a bare <b>transaction body
+   * map</b>. The prior fold assumed the map form and called {@code decodeBody} unconditionally, so
+   * a standalone transaction crashed it with {@code "expected major type 5 but found major type 4"}
+   * and tore down the follow. We now sniff the top-level CBOR major type: an <b>array</b> is the
+   * full standalone tx (extract its body bytes and honour {@code is_valid}); a <b>map</b> is a bare
+   * body (always valid). {@code txId} is over the <em>body</em> bytes in both cases (the canonical
+   * key its outputs use), so a later spend of an EB-created output tombstones correctly.
+   *
+   * <p>The {@code is_valid=false} branch mirrors {@link #applyTx}: a phase-2-invalid transaction
+   * spends only its collateral inputs and, if present, produces the collateral-return output at
+   * index {@code |outputs|} (the Babbage rule). Package-visible for the diff test; a caller folds
+   * best-effort (a payload that fails to decode is skipped — see {@link #of(ConwayBlockBody,
+   * List)}).
    */
-  static void applyEndorserTx(byte[] txBody, Map<UtxoKey, UtxoLookup> diff) {
-    byte[] txId = ConwayTx.txId(txBody);
-    for (Transaction.Input in : ConwayTx.decodeBody(txBody).inputs()) {
-      diff.put(new UtxoKey(in.txId(), in.index()), UtxoLookup.TOMBSTONE);
+  static void applyEndorserTx(byte[] ebTx, Map<UtxoKey, UtxoLookup> diff) {
+    Transaction tx;
+    byte[] rawBody;
+    boolean valid;
+    if (isCborArray(ebTx)) {
+      // Standalone transaction wire form [body, witness_set, valid, auxiliary_data] — decode it and
+      // recover the body bytes + is_valid flag (Conway 4-tuple; Dijkstra drops the flag ⇒ valid).
+      ConwayTx.DecodedTransaction decoded = ConwayTx.decodeTransaction(ebTx);
+      tx = decoded.body();
+      rawBody = decoded.rawBody();
+      valid = decoded.valid();
+    } else {
+      // Bare transaction body map (our own EB forge / #129 vectors) — always valid, no collateral.
+      rawBody = ebTx;
+      tx = ConwayTx.decodeBody(ebTx);
+      valid = true;
     }
-    List<byte[]> outs = ConwayTx.rawOutputs(txBody);
-    for (int i = 0; i < outs.size(); i++) {
-      diff.put(new UtxoKey(txId, i), new UtxoLookup.Present(outs.get(i)));
+    byte[] txId = ConwayTx.txId(rawBody);
+    if (valid) {
+      for (Transaction.Input in : tx.inputs()) {
+        diff.put(new UtxoKey(in.txId(), in.index()), UtxoLookup.TOMBSTONE);
+      }
+      List<byte[]> outs = ConwayTx.rawOutputs(rawBody);
+      for (int i = 0; i < outs.size(); i++) {
+        diff.put(new UtxoKey(txId, i), new UtxoLookup.Present(outs.get(i)));
+      }
+    } else {
+      // Phase-2-invalid: consume collateral and (if present) produce the collateral-return output
+      // at index = the number of regular outputs (Babbage rule) — same as the block fold's applyTx.
+      Transaction.Collateral col = tx.collateral();
+      if (col != null && !col.isEmpty()) {
+        for (Transaction.Input in : col.inputs()) {
+          diff.put(new UtxoKey(in.txId(), in.index()), UtxoLookup.TOMBSTONE);
+        }
+        byte[] ret = ConwayTx.rawCollateralReturn(rawBody);
+        if (ret != null) {
+          diff.put(new UtxoKey(txId, tx.outputs().size()), new UtxoLookup.Present(ret));
+        }
+      }
     }
+  }
+
+  /**
+   * True iff {@code cbor} begins with a CBOR array header (major type 4) — the standalone-tx form.
+   */
+  private static boolean isCborArray(byte[] cbor) {
+    return cbor.length > 0 && new CborReader(MemorySegment.ofArray(cbor)).peekMajorType() == 4;
   }
 
   /**
