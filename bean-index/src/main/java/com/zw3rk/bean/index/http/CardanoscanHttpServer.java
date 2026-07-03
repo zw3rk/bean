@@ -321,6 +321,47 @@ public final class CardanoscanHttpServer implements AutoCloseable {
       TxMetadataProjection txMetadata,
       AssetMetadataProjection assetMetadata,
       CommitteeStateTracker committeeTracker) {
+    this(
+        index,
+        blockStore,
+        ledger,
+        accounting,
+        history,
+        handleIndex,
+        networkId,
+        epochToFirstSlot,
+        optimalPoolCount,
+        govTracker,
+        withdrawalTracker,
+        txMetadata,
+        assetMetadata,
+        committeeTracker,
+        OffChainTokenMetadataSource.NONE);
+  }
+
+  /**
+   * Fullest form: also with an off-chain <b>CIP-26</b> token-registry source ({@code offChain})
+   * backing the asset {@code metadata} field's off-chain ticker/decimals/logo/url enrichment.
+   * {@link OffChainTokenMetadataSource#NONE} keeps the deterministic network-free default; a
+   * deployment wires a {@link com.zw3rk.bean.index.cnt.Cip26TokenRegistrySource} via {@code
+   * --token-registry} (see {@code BeanIndexMain}).
+   */
+  public CardanoscanHttpServer(
+      QueryIndex index,
+      BlockStore blockStore,
+      LedgerProjection ledger,
+      LedgerAccountingProjection accounting,
+      LedgerAccountingHistory history,
+      HandleIndex handleIndex,
+      int networkId,
+      LongUnaryOperator epochToFirstSlot,
+      long optimalPoolCount,
+      GovernanceStateTracker govTracker,
+      WithdrawalTracker withdrawalTracker,
+      TxMetadataProjection txMetadata,
+      AssetMetadataProjection assetMetadata,
+      CommitteeStateTracker committeeTracker,
+      OffChainTokenMetadataSource offChain) {
     this.index = Objects.requireNonNull(index, "index");
     this.blockStore = blockStore;
     this.ledger = ledger;
@@ -331,7 +372,9 @@ public final class CardanoscanHttpServer implements AutoCloseable {
     this.networkId = networkId & 0x0F;
     this.epochToFirstSlot = epochToFirstSlot;
     this.addressApi = new ScanAddressApi(index);
-    this.assetApi = new ScanAssetApi(index, assetMetadata, OffChainTokenMetadataSource.NONE);
+    this.assetApi =
+        new ScanAssetApi(
+            index, assetMetadata, offChain == null ? OffChainTokenMetadataSource.NONE : offChain);
     this.poolApi = ledger == null ? null : new ScanPoolApi(ledger, accounting, optimalPoolCount);
     this.accountApi =
         ledger == null ? null : new ScanAccountApi(ledger, accounting, history, withdrawalTracker);

@@ -34,6 +34,8 @@ import com.zw3rk.bean.index.backend.ProjectionSeed;
 import com.zw3rk.bean.index.backend.ProjectionSnapshot;
 import com.zw3rk.bean.index.backend.RocksDbBackendFactory;
 import com.zw3rk.bean.index.backend.SnapshotBackendFactory;
+import com.zw3rk.bean.index.cnt.Cip26TokenRegistrySource;
+import com.zw3rk.bean.index.cnt.OffChainTokenMetadataSource;
 import com.zw3rk.bean.index.dex.DexPoolTracker;
 import com.zw3rk.bean.index.dex.DexRegistry;
 import com.zw3rk.bean.index.dex.DexTradeTracker;
@@ -195,6 +197,20 @@ public final class BeanIndexMain {
       }
 
       TxSubmitter submitter = submitterFor(opts);
+      // Opt-in off-chain CIP-26 token-registry enrichment (task #79):
+      // --token-registry=<mirror-dir|url>
+      // wires a signature-verifying source for the asset metadata's ticker/decimals/logo/url;
+      // absent,
+      // the build stays deterministic + network-free (NONE). A mirror-dir keeps lookups egress-free
+      // (the host syncs the registry clone out of band); a URL uses an SSRF-guarded metadata
+      // server.
+      OffChainTokenMetadataSource offChain = OffChainTokenMetadataSource.NONE;
+      String tokenRegistry = opts.get("--token-registry");
+      if (tokenRegistry != null && !tokenRegistry.isBlank()) {
+        offChain = Cip26TokenRegistrySource.fromConfig(tokenRegistry);
+        System.out.printf(
+            Locale.ROOT, "[bean-index] off-chain CIP-26 token registry: %s%n", tokenRegistry);
+      }
       long serverStarted = System.nanoTime();
       Servers servers =
           Servers.start(
@@ -224,7 +240,8 @@ public final class BeanIndexMain {
               projections::projectionApisReady,
               projections.txMetadata(),
               projections.assetMetadata(),
-              projections.committeeTracker());
+              projections.committeeTracker(),
+              offChain);
       System.out.printf(
           Locale.ROOT,
           "[bean-index] API serving ready in %.1fms; startup total %.1fms%n",
@@ -2676,6 +2693,57 @@ public final class BeanIndexMain {
         AssetMetadataProjection assetMetadata,
         CommitteeStateTracker committeeTracker)
         throws IOException {
+      return start(
+          index,
+          blockStore,
+          submitter,
+          ports,
+          handleIndex,
+          ledgerProjection,
+          dexApi,
+          networkId,
+          epochToFirstSlot,
+          accounting,
+          optimalPoolCount,
+          accountingHistory,
+          governanceTracker,
+          withdrawalTracker,
+          leiosIndex,
+          projectionApisReady,
+          txMetadata,
+          assetMetadata,
+          committeeTracker,
+          OffChainTokenMetadataSource.NONE);
+    }
+
+    /**
+     * Fullest form: also with the optional off-chain <b>CIP-26</b> token-registry source ({@code
+     * offChain}) backing the cardanoscan asset {@code metadata} field's off-chain
+     * ticker/decimals/logo/url enrichment. {@link OffChainTokenMetadataSource#NONE} keeps the
+     * deterministic network-free default; {@code --token-registry} wires a real source (task #79).
+     */
+    public static Servers start(
+        QueryIndex index,
+        BlockStore blockStore,
+        TxSubmitter submitter,
+        Ports ports,
+        HandleIndex handleIndex,
+        LedgerProjection ledgerProjection,
+        DexApi dexApi,
+        int networkId,
+        java.util.function.LongUnaryOperator epochToFirstSlot,
+        LedgerAccountingProjection accounting,
+        long optimalPoolCount,
+        LedgerAccountingHistory accountingHistory,
+        GovernanceStateTracker governanceTracker,
+        WithdrawalTracker withdrawalTracker,
+        LeiosIndex leiosIndex,
+        java.util.function.BooleanSupplier projectionApisReady,
+        TxMetadataProjection txMetadata,
+        AssetMetadataProjection assetMetadata,
+        CommitteeStateTracker committeeTracker,
+        OffChainTokenMetadataSource offChain)
+        throws IOException {
       KupoHttpServer kupo = new KupoHttpServer(index);
       OgmiosServer ogmios =
           new OgmiosServer(index, ledgerProjection, submitter, leiosIndex, projectionApisReady);
@@ -2711,7 +2779,8 @@ public final class BeanIndexMain {
               withdrawalTracker,
               txMetadata,
               assetMetadata,
-              committeeTracker);
+              committeeTracker,
+              offChain);
       return new Servers(
           kupo,
           ogmios,

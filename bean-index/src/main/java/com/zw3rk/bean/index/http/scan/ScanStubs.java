@@ -105,8 +105,11 @@ public final class ScanStubs {
         "asset.metadata",
         "on-chain CIP-25 (mint-time label-721 snapshot) + CIP-68 (live reference-NFT datum) are"
             + " served when the AssetMetadataProjection is wired; null when the asset carries no"
-            + " on-chain metadata. PARTIAL: the CIP-26 off-chain registry (ticker/decimals/logo) is"
-            + " a seam (OffChainTokenMetadataSource), not wired in the default network-free build");
+            + " on-chain metadata. PARTIAL: the CIP-26 off-chain registry"
+            + " (ticker/decimals/logo/url) is served when a token-registry source is configured"
+            + " (--token-registry=<mirror-dir|url>, signature-verified via"
+            + " Cip26TokenRegistrySource); the default network-free build wires none, so those"
+            + " off-chain-only fields stay absent");
     // Pool stats / reward account / network state / epoch — the ledger-epoch/reward state
     // (ADR-0011), now SERVED from the ledger-accounting projection when it is wired; the reasons
     // here document the JSON null carried only when it is absent (or, for pool.activeStake, when

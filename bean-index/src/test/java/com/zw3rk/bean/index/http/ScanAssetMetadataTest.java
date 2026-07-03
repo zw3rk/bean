@@ -24,6 +24,9 @@ import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.IngestBlock;
+import com.zw3rk.bean.index.cnt.Cip26Registry;
+import com.zw3rk.bean.index.cnt.Cip26SignedMappings;
+import com.zw3rk.bean.index.cnt.Cip26TokenRegistrySource;
 import com.zw3rk.bean.index.cnt.Cip67;
 import com.zw3rk.bean.index.cnt.OffChainTokenMetadata;
 import com.zw3rk.bean.index.cnt.OffChainTokenMetadataSource;
@@ -32,12 +35,16 @@ import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import java.io.IOException;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 /**
  * The cardanoscan asset {@code metadata} field: on-chain CIP-25 (mint-time label-721 snapshot, from
@@ -196,6 +203,40 @@ final class ScanAssetMetadataTest {
     assertTrue(asset.contains("\"ticker\":\"BEAN\""), asset); // off-chain fills ticker
     assertTrue(asset.contains("\"decimals\":6"), asset); // off-chain fills decimals (a number)
     assertTrue(asset.contains("\"logo\":\"iVBORw0\""), asset); // off-chain logo
+    assertTrue(asset.contains("\"source\":\"cip25+cip26\""), asset);
+  }
+
+  @Test
+  void wiredCip26RegistrySourceSurfacesVerifiedOffChainFields(@TempDir Path mirror)
+      throws IOException {
+    InMemoryIndex index = new InMemoryIndex();
+    AssetMetadataProjection meta = new AssetMetadataProjection();
+    IngestBlock block = beanMintBlock(100, 0xA1, 0x10, "Bean", "ipfs://QmHash");
+    index.apply(block);
+    meta.apply(block);
+
+    // A REAL signature-verifying CIP-26 mirror-dir source (task #79), not a test lambda: it
+    // supplies
+    // the off-chain ticker/decimals/logo the on-chain metadata lacks, and only because the
+    // mapping's
+    // signatures verify over the ported canonicalization.
+    byte[] sk = Cip26SignedMappings.seed(0x5C);
+    String subject = Cip26Registry.subjectOf(bean);
+    String json =
+        Cip26SignedMappings.mapping(
+            subject,
+            sk,
+            Cip26SignedMappings.text("ticker", "BEAN", 0),
+            Cip26SignedMappings.decimals(6, 0),
+            Cip26SignedMappings.logo(new byte[] {(byte) 0x89, 'P', 'N', 'G'}, 0));
+    Files.createDirectories(mirror.resolve("mappings"));
+    Files.writeString(mirror.resolve("mappings").resolve(subject + ".json"), json);
+
+    String asset =
+        new ScanAssetApi(index, meta, Cip26TokenRegistrySource.forMirrorDir(mirror)).asset(bean);
+    assertTrue(asset.contains("\"name\":\"Bean\""), asset); // on-chain name wins over off-chain
+    assertTrue(asset.contains("\"ticker\":\"BEAN\""), asset); // off-chain fills ticker
+    assertTrue(asset.contains("\"decimals\":6"), asset); // off-chain fills decimals
     assertTrue(asset.contains("\"source\":\"cip25+cip26\""), asset);
   }
 
