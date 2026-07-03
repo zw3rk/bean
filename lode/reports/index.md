@@ -107,6 +107,7 @@ title: "reports/ index"
 - [Relay swarm wedge — fix attempt, regression, rollback, and what we learned](2026-07-02-relay-swarm-wedge-fix-attempt.md)
 - [Cardanoscan surface — completion session](2026-07-03-cardanoscan-surface-completion.md)
 - [Kalxas intelligence platform — state of the union](2026-07-03-kalxas-platform-state-of-the-union.md)
+- [KleioScan investigation and Kalxas capability comparison](2026-07-03-kleioscan-kalxas-comparison.md)
 - [Session summary — magic-164 leios producer: forge → diffuse → reorg → adoption frontier](2026-07-03-leios-adoption-session.md)
 - [Deep RCA — the fly `bean-relays` `:4002` backhaul stall](2026-07-03-relay-4002-backhaul-stall-rca.md)
 - [Relay and sentry code/security audit - 2026-07-03](2026-07-03-relay-sentry-code-security-audit.md)

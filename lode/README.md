@@ -280,6 +280,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-07-02-relay-swarm-wedge-fix-attempt.md](reports/2026-07-02-relay-swarm-wedge-fix-attempt.md) — Relay swarm wedge — fix attempt, regression, rollback, and what we learned
 - [reports/2026-07-03-cardanoscan-surface-completion.md](reports/2026-07-03-cardanoscan-surface-completion.md) — Cardanoscan surface — completion session
 - [reports/2026-07-03-kalxas-platform-state-of-the-union.md](reports/2026-07-03-kalxas-platform-state-of-the-union.md) — Kalxas intelligence platform — state of the union
+- [reports/2026-07-03-kleioscan-kalxas-comparison.md](reports/2026-07-03-kleioscan-kalxas-comparison.md) — KleioScan investigation and Kalxas capability comparison
 - [reports/2026-07-03-leios-adoption-session.md](reports/2026-07-03-leios-adoption-session.md) — Session summary — magic-164 leios producer: forge → diffuse → reorg → adoption frontier
 - [reports/2026-07-03-relay-4002-backhaul-stall-rca.md](reports/2026-07-03-relay-4002-backhaul-stall-rca.md) — Deep RCA — the fly `bean-relays` `:4002` backhaul stall
 - [reports/2026-07-03-relay-sentry-code-security-audit.md](reports/2026-07-03-relay-sentry-code-security-audit.md) — Relay and sentry code/security audit - 2026-07-03
