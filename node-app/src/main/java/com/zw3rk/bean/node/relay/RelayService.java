@@ -198,7 +198,10 @@ public final class RelayService implements AutoCloseable {
   // bootstrap dialer's PeerSharing responder so a dialled peer learns our reachable address; null
   // when advertise is off. Non-null bootstrapDialer ⇒ outbound peering active.
   private final java.util.function.IntFunction<java.util.List<PeerAddress>> advertisePeerSource;
-  private RelayBootstrapDialer bootstrapDialer;
+  // volatile: set on the start() thread, but READ by the PeerSharing responder threads (both the
+  // inbound RelayServer's and the outbound dialer's) via advertisePeerSource — the write must be
+  // visible to them.
+  private volatile RelayBootstrapDialer bootstrapDialer;
   private final AtomicBoolean running = new AtomicBoolean(true);
   private volatile Thread follower;
 
@@ -336,23 +339,33 @@ public final class RelayService implements AutoCloseable {
       // reachable-address
       // PeerSharing source it serves inbound.
       //
-      // #98: a real relay does NOT answer PeerSharing with only itself — it seeds the gossip graph
-      // with the peers it actually knows. We return our own advertised public address FIRST, then a
-      // bounded, PS-1 PUBLIC-ONLY subset of our currently-connected EXTERNAL peers (real dialable
-      // public IPs) from the peer registry. Private / loopback / RFC1918 / fly-6PN (fdaa::/16)
-      // peers
-      // are NEVER shared (PublicPeerFilter, applied inside RelayPeerRegistry#knownPublicPeers). The
-      // requested count `n` is respected as a hard cap. When no external peer is known yet, this
-      // degrades to just our own advertised address (the prior behaviour).
+      // #98/#100: a real relay does NOT answer PeerSharing with only itself — it seeds the gossip
+      // graph with the peers it actually knows, and it must share DIALABLE addresses. We return our
+      // own advertised public address FIRST, then — with priority — the peers WE DIALLED (the #89
+      // bootstrap relays + the #97 PeerSharing-discovered peers): each is a real, dialable
+      // host:LISTENING-port. Only to fill the remaining count do we fall back to the inbound
+      // registry's connected-public peers, which are keyed by an ephemeral OBSERVED SOURCE port a
+      // remote peer can never dial back on (#98's mild-gossip-waste). Every non-self candidate
+      // passes the PS-1 PUBLIC-ONLY PublicPeerFilter (private / loopback / RFC1918 / fly-6PN
+      // fdaa::/16 are NEVER shared); the requested count `n` is a hard cap. With no dialer
+      // (outbound
+      // peering off) or nothing dialled yet, this degrades to today's behaviour (self + registry).
       this.advertisePeerSource =
           count -> {
             PeerAddress selfAddress = null;
             try {
               selfAddress = PeerAddress.of(InetAddress.getByName(host), port);
             } catch (UnknownHostException e) {
-              // advertise host not resolvable right now — share the known public peers only
+              // advertise host not resolvable right now — share the dialled/known peers only
             }
-            return sharePeers(selfAddress, peerRegistry.knownPublicPeers(count), count);
+            List<PeerAddress> registry = peerRegistry.knownPublicPeers(count);
+            RelayBootstrapDialer dialer = this.bootstrapDialer;
+            List<PeerAddress> dialed = dialer == null ? List.of() : dialer.dialledPeers();
+            if (dialed.isEmpty()) {
+              // No outbound peering configured, or nothing dialled yet — today's behaviour.
+              return sharePeers(selfAddress, registry, count);
+            }
+            return sharePeersPreferringDialed(selfAddress, dialed, registry, count);
           };
       relay.servePeerSharing(this.advertisePeerSource);
       System.out.printf("📣 relay: advertising %s via PeerSharing%n", advertise.strip());
@@ -486,6 +499,50 @@ public final class RelayService implements AutoCloseable {
       }
     }
     return List.copyOf(out);
+  }
+
+  /**
+   * Compose a PeerSharing response (#100) that PREFERS dialable peers. Order: our own advertised
+   * address FIRST (when resolvable), then the peers WE DIALLED ({@code dialed} — the bootstrap
+   * relays + PeerSharing-discovered peers, each a real host:LISTENING-port), then — only to fill
+   * the requested {@code count} — the inbound registry's connected-public peers ({@code
+   * knownPublic}, keyed by an ephemeral OBSERVED SOURCE port, a lower-priority fallback). Every
+   * non-self candidate must pass the PS-1 public-only {@link PublicPeerFilter} (private / loopback
+   * / RFC1918 / fly-6PN {@code fdaa::/16} are never shared); the result is de-duplicated and
+   * hard-capped at {@code count}. Self is added unconditionally — it is our own configured public
+   * advertise address, exactly as {@link #sharePeers} treats it. Pure + side-effect-free so the
+   * priority + filter + cap policy is unit-tested without a live relay.
+   */
+  static List<PeerAddress> sharePeersPreferringDialed(
+      PeerAddress self, List<PeerAddress> dialed, List<PeerAddress> knownPublic, int count) {
+    if (count <= 0) {
+      return List.of();
+    }
+    java.util.List<PeerAddress> out = new java.util.ArrayList<>(count);
+    if (self != null) {
+      out.add(self); // always advertise ourselves first — the reachable address peers dial in on
+    }
+    for (PeerAddress peer : dialed) {
+      addPublicDialable(out, peer, count); // dialable listening addresses — highest priority
+    }
+    for (PeerAddress peer : knownPublic) {
+      addPublicDialable(out, peer, count); // ephemeral-source-port peers — only to fill the count
+    }
+    return List.copyOf(out);
+  }
+
+  /**
+   * Append {@code peer} to {@code out} iff there is room under {@code cap}, it is genuinely
+   * public-dialable ({@link PublicPeerFilter}), and it is not already present (de-dup). A {@code
+   * null} peer is ignored. Helper for {@link #sharePeersPreferringDialed}.
+   */
+  private static void addPublicDialable(List<PeerAddress> out, PeerAddress peer, int cap) {
+    if (peer == null || out.size() >= cap) {
+      return;
+    }
+    if (PublicPeerFilter.isPublicDialable(peer) && !out.contains(peer)) {
+      out.add(peer);
+    }
   }
 
   /** A parsed {@code host:port} advertise target. */

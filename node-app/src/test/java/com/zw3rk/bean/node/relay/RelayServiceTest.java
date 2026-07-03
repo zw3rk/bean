@@ -366,4 +366,75 @@ final class RelayServiceTest {
     List<PeerAddress> shared = RelayService.sharePeers(self, List.of(self), 8);
     assertEquals(List.of(self), shared, "our own address is not duplicated when also a known peer");
   }
+
+  // ---- #100: prefer the DIALABLE dialled peers over the inbound registry's ephemeral-port peers
+  // -
+
+  @Test
+  void sharePeersPreferringDialedPutsSelfThenDialedThenRegistry() throws Exception {
+    PeerAddress self = addr("1.1.1.1", 3001);
+    List<PeerAddress> dialed = List.of(addr("5.6.7.8", 3001), addr("9.10.11.12", 3001));
+    List<PeerAddress> registry = List.of(addr("13.14.15.16", 40001)); // ephemeral source port
+    List<PeerAddress> shared = RelayService.sharePeersPreferringDialed(self, dialed, registry, 8);
+    assertEquals(
+        List.of(self, dialed.get(0), dialed.get(1), registry.get(0)),
+        shared,
+        "self first, then the dialable dialled peers, then the registry fallback fills the count");
+  }
+
+  @Test
+  void sharePeersPreferringDialedFiltersNonPublicAndDeDupes() throws Exception {
+    PeerAddress self = addr("1.1.1.1", 3001);
+    // A loopback, an RFC1918 and a fly-6PN fdaa:: dialled peer are all excluded by
+    // PublicPeerFilter;
+    // a public dialled peer that also appears in the registry is shared exactly once.
+    List<PeerAddress> dialed =
+        List.of(
+            addr("127.0.0.1", 3001), // loopback — excluded
+            addr("10.0.0.5", 3001), // RFC1918 private — excluded
+            addr("fdaa:0:1::2", 3001), // fly-6PN ULA — excluded
+            addr("5.6.7.8", 3001)); // public — kept
+    List<PeerAddress> registry = List.of(addr("5.6.7.8", 3001)); // duplicate of the public dialled
+    List<PeerAddress> shared = RelayService.sharePeersPreferringDialed(self, dialed, registry, 8);
+    assertEquals(
+        List.of(self, addr("5.6.7.8", 3001)),
+        shared,
+        "non-public dialled peers excluded, the public one shared once despite the registry dup");
+  }
+
+  @Test
+  void sharePeersPreferringDialedRespectsTheCountCap() throws Exception {
+    PeerAddress self = addr("1.1.1.1", 3001);
+    List<PeerAddress> dialed = List.of(addr("5.6.7.8", 3001), addr("9.10.11.12", 3001));
+    List<PeerAddress> registry = List.of(addr("13.14.15.16", 40001));
+    // count=2 ⇒ self + exactly one dialled peer; the second dialled peer + the registry are
+    // dropped.
+    assertEquals(
+        List.of(self, addr("5.6.7.8", 3001)),
+        RelayService.sharePeersPreferringDialed(self, dialed, registry, 2),
+        "self + the highest-priority dialled peer, capped");
+    assertTrue(
+        RelayService.sharePeersPreferringDialed(self, dialed, registry, 0).isEmpty(),
+        "count 0 ⇒ empty");
+  }
+
+  @Test
+  void sharePeersPreferringDialedDegradesToSelfPlusRegistryWhenNoDialedPeers() throws Exception {
+    PeerAddress self = addr("1.1.1.1", 3001);
+    List<PeerAddress> registry = List.of(addr("13.14.15.16", 40001));
+    assertEquals(
+        List.of(self, addr("13.14.15.16", 40001)),
+        RelayService.sharePeersPreferringDialed(self, List.of(), registry, 8),
+        "no dialled peers ⇒ self + the inbound registry fallback (today's behaviour)");
+  }
+
+  @Test
+  void sharePeersPreferringDialedSharesDialedEvenWhenSelfIsUnresolvable() throws Exception {
+    // self == null models an unresolvable advertise host — the dialled peers still seed the graph.
+    List<PeerAddress> dialed = List.of(addr("5.6.7.8", 3001));
+    assertEquals(
+        dialed,
+        RelayService.sharePeersPreferringDialed(null, dialed, List.of(), 8),
+        "dialled peers shared without a self address");
+  }
 }

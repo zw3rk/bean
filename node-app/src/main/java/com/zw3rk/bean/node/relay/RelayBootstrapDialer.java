@@ -24,7 +24,9 @@ import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
 import com.zw3rk.bean.network.protocols.peersharing.PeerSharingClient;
 import com.zw3rk.bean.network.protocols.peersharing.PeerSharingServer;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -162,6 +164,40 @@ public final class RelayBootstrapDialer implements AutoCloseable {
           .name("relay-bootstrap-" + peer.host() + ":" + peer.port())
           .start(() -> dialLoop(peer));
     }
+  }
+
+  /**
+   * #100: the peers this dialer currently has a (reconnecting) {@link #dialLoop} for — the
+   * configured bootstrap relays plus everything learned + dialled over PeerSharing (#97) — as
+   * connectable {@link PeerAddress}es ({@code host:listening-port}). These are the authoritative
+   * set of <b>dialable</b> peers to gossip over PeerSharing: they are the endpoints WE DIALLED, so
+   * each carries the peer's real advertised <em>listening</em> port — unlike the inbound registry's
+   * peers ({@link RelayPeerRegistry#knownPublicPeers}), which are keyed by an ephemeral OBSERVED
+   * SOURCE port that a remote peer can never dial back on.
+   *
+   * <p>Snapshots the {@code dialled} set under its lock (a short critical section), then resolves
+   * each {@code host:port} to a {@link PeerAddress} OUTSIDE the lock — a bootstrap host may be a
+   * DNS name, while a PeerSharing-discovered peer is already a numeric IP literal (for which {@link
+   * InetAddress#getByName} performs no lookup). A host that does not currently resolve is skipped
+   * rather than throwing (a best-effort gossip seed). Returns an immutable snapshot; ordering is
+   * unspecified (backed by a {@code Set}). Side-effect-free apart from the DNS read, mirroring the
+   * relay's self-advertise resolution.
+   */
+  public List<PeerAddress> dialledPeers() {
+    List<Peer> snapshot;
+    synchronized (dialled) {
+      snapshot = new ArrayList<>(dialled);
+    }
+    List<PeerAddress> out = new ArrayList<>(snapshot.size());
+    for (Peer peer : snapshot) {
+      try {
+        out.add(PeerAddress.of(InetAddress.getByName(peer.host()), peer.port()));
+      } catch (UnknownHostException unresolvable) {
+        // A bootstrap host that does not resolve right now — skip it; the numeric-IP peers (and
+        // any resolvable host) are still shared. A PeerSharing responder must never fault here.
+      }
+    }
+    return List.copyOf(out);
   }
 
   private void dialLoop(Peer peer) {

@@ -107,6 +107,46 @@ final class RelayBootstrapDialerTest {
   }
 
   @Test
+  void dialledPeersExposesTheDialableSetAsConnectablePeerAddresses() throws Exception {
+    // #100: the accessor exposes the (bootstrap-seeded) dialled set as connectable PeerAddresses —
+    // each host:LISTENING-port, the authoritative DIALABLE peers worth gossiping. Numeric IP
+    // literals resolve with no DNS lookup.
+    RelayBootstrapDialer dialer =
+        new RelayBootstrapDialer(
+            List.of(
+                new RelayBootstrapDialer.Peer("5.6.7.8", 3001),
+                new RelayBootstrapDialer.Peer("9.10.11.12", 6000)),
+            MAGIC,
+            new WindowedChainReader(100, 100),
+            n -> List.of(),
+            () -> true);
+    List<PeerAddress> peers = dialer.dialledPeers();
+    assertEquals(2, peers.size(), "both bootstrap peers exposed as dialable addresses");
+    assertTrue(peers.contains(PeerAddress.of(InetAddress.getByName("5.6.7.8"), 3001)));
+    assertTrue(peers.contains(PeerAddress.of(InetAddress.getByName("9.10.11.12"), 6000)));
+  }
+
+  @Test
+  @Timeout(30)
+  void dialledPeersSkipsAnUnresolvableHost() throws Exception {
+    // A bootstrap host that never resolves (RFC 6761 reserves the .invalid TLD) must be skipped,
+    // not throw — a PeerSharing responder must never fault; the numeric-IP peer is still shared.
+    RelayBootstrapDialer dialer =
+        new RelayBootstrapDialer(
+            List.of(
+                new RelayBootstrapDialer.Peer("5.6.7.8", 3001),
+                new RelayBootstrapDialer.Peer("does-not-exist.invalid", 3001)),
+            MAGIC,
+            new WindowedChainReader(100, 100),
+            n -> List.of(),
+            () -> true);
+    assertEquals(
+        List.of(PeerAddress.of(InetAddress.getByName("5.6.7.8"), 3001)),
+        dialer.dialledPeers(),
+        "the unresolvable host is skipped; the resolvable numeric IP is kept");
+  }
+
+  @Test
   void selectsNewPeersDeDupedAndCapped() {
     // #97 consume side: the pure de-dup + cap policy behind dialling PeerSharing-discovered peers.
     RelayBootstrapDialer.Peer a =
