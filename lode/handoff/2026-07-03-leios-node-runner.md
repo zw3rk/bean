@@ -1,0 +1,133 @@
+---
+type: Report
+title: Leios (magic-164) node-runner handover — run it alongside preview/preprod
+date: 2026-07-03
+---
+
+# Leios (magic-164) node-runner handover
+
+Hand-off of the **magic-164 (Leios/Dijkstra "Musashi") block-producing node** to the agent that
+runs, monitors, and maintains the **preview** and **preprod** producers. The leios node runs as a
+**third supervised JVM on darwin-2**, next to those two. This note is a pickup guide, not a new
+capability claim.
+
+## Landing state
+
+- **Branch/master:** all work is ff-merged; `master == leios-m8` (identical tips). The leios node
+  code lives on `leios-m8` (master can decode Conway; the Dijkstra byte codecs + the leios producer
+  ride on `leios-m8`, which is a clean linear extension of master — see
+  [[leios-m8-grafted-onto-master]]).
+- **Live bundle on darwin-2:** `cardano-bean-47979af07-darwin-arm64` (= #170 follow-reorg + #171
+  adopt-best-before-forge live-safe + #172-B EB poison-pill decode fix). Healthy: follows the chain,
+  computes σ/leadership, forges, diffuses, reorgs; `CborException`/reconnect churn is flat (the
+  #172-B fix), fork depth is ~1.
+- **Rollback bundles kept on the box** (instant revert): `cardano-bean-5b05508b6` (#170+#171),
+  `cardano-bean-c48d675ac` (#170 only), `cardano-bean-fa64ea1c5` (pre-reorg). Each supervisor edit
+  leaves a `~/bean/leios/leios-supervisor.sh.bak-<sha>`.
+
+## Topology — three JVMs on darwin-2 (memorize)
+
+darwin-2 runs **three** legitimate bean producers at once (see [[leios-node-moved-to-darwin2]],
+[[darwin2-two-node-setup]]):
+
+| net | port | db | supervisor | notes |
+|---|---|---|---|---|
+| preview | 3001 | `~/bean/db/preview` | `~/bean/restart-java.sh` | 20 pools |
+| preprod | 3002 | `~/bean/preprod/db` | `~/bean/restart-preprod-opcert.sh` | keys-preprod |
+| **leios** | **3003** | `~/bean/leios/db/leios` | `~/bean/leios/leios-supervisor.sh` | **this handover** |
+
+- **The leios node is `--network leios --target leios-node.play.dev.cardano.org:3001:164
+  --db-dir db/leios --listen 3003 --leios-wire demo -Xmx5g`.** `--db-dir` isolates its chain db at
+  `~/bean/leios/db/leios` (never collides with preview's `db/preview`).
+- **CRITICAL: manage the leios JVM ONLY by its unique `--target …:164` marker.** `pkill -f
+  FullNodeMain` kills **all three** producers. To restart just leios: `pkill -f leios-supervisor.sh`
+  then `kill` the pid from `pgrep -f 'target leios-node.play.dev.cardano.org:3001:164'`, then relaunch
+  the supervisor with `nohup`.
+- ~4.6–5G+ combined on the 16GB/8-core box — memory is tight but bounded; do not add a 4th heavy JVM
+  without headroom.
+
+## Keys / KES — per-network, watch the expiry
+
+- Leios keys live in `~/bean/keys-leios/` (20 pools BEAN1-10 + JAVA0-9). Leios reuses the shared
+  **cold + VRF** keys but has its **own hot keys** (KES + opcert, own counter) — see
+  [[magic164-first-live-forge]] and the per-network rotation pattern in
+  [[preprod-opcert-rotation-network-separated]].
+- **KES opcerts were rotated to magic-164 period 23 on 2026-07-03; good ~93 days ⇒ they expire
+  ~early October 2026.** When they expire, forging silently stops with `⏭️ [forge] … LED but
+  skipped: KES keyPeriod=… outside [0,62)`. Rotate: fresh KES + `cardano-cli conway node
+  issue-op-cert --kes-period <cur>` per pool (cur = currentSlot / 129600). magic-164 params:
+  `slotsPerKESPeriod=129600`, `maxKESEvolutions=62`, `slotLength=1`, systemStart 2026-05-29. Back up
+  `~/bean/keys-leios.bak-*` before rotating. **This is the single most important scheduled maintenance.**
+
+## Public reachability — the relay forward (RL8)
+
+The producer is NAT'd on darwin-2 and cannot accept inbound. Peers reach it via
+`x.zw3rkpool.com:3003`, forwarded over **WireGuard `wg-darwin2`** (linux-1 `10.2.0.1` ↔ darwin-2
+`10.2.0.4`, userspace wireguard-go so it coexists with darwin-2's home WG) + a **socat** service on
+`x86_64-linux-1`. Declarative + persistent in
+`~/Projects/zw3rk/infra/ops/modules/bean-relay-forward.nix` (systemd `bean-relay-leios`, firewall
+3003); deploy with `cd ~/Projects/zw3rk/infra/ops && nix develop -c colmena apply --on linux-1`. The
+other two `x.zw3rkpool.com` IPs already forward :3003. See [[relay-empty-window-nonarchival]] for the
+gotcha that anycast probing is misleading — use the deterministic per-machine localhost probe.
+
+## Forge tracking + graphs (same as preview/preprod)
+
+- **The node emits, in `~/bean/leios/`:** `forge-metrics-leios.csv` (per-forge timing),
+  `forge-diffusion-leios.csv` (per-forge `n_pulls` = peers that pulled each block),
+  `forge-restarts-leios.csv`. These are **node-owned — read-only; never append/rm them** (I corrupted
+  them once; restored). Same schema as the preview forge-*.csv.
+- **Adoption oracle = KLEIOSCAN, not Koios** (magic-164 is not on Koios). `~/bean/leios/
+  watch-forge-adoption-leios.sh` (nohup, read-only, decided-verdict cache) → `forge-adoption-leios.log`:
+  for each forged block it fetches `https://kleioscan.com/api/leios/blocks?before=<id>` (paginated,
+  50/page, id≈block_no+~460; `?hash=`/`?slot=` params are IGNORED — paginate + compare the hash) and
+  compares to bean's hash → ADOPTED/ORPHANED/pending.
+- **Forge PDFs render LOCALLY** on a dev box with R (darwin-2 has no R): `make forge-graph
+  CSV=<metrics.csv> OUT=<file.pdf>`; `scripts/regen-forge-pdfs.sh` fetches all 3 nets' CSVs + renders
+  + the aggregate. **PDFs are LOCAL only — never pushed back to the producer** ([[forge-pdf-generation-is-local]]).
+  Known bug #176: the all-3 `regen-forge-pdfs.sh` driver currently fails per-network though a direct
+  `make forge-graph` works — investigate before relying on the unattended regen.
+
+## Accepted state (safe to rely on)
+
+- bean is a live forging + diffusing + reorging Leios SPO on magic-164: σ from genesis (2 pools
+  funded, VRF-electable), KES period-23 forging, diffusion via RL8, single-peer fork-choice reorg
+  (#170), forge on the network tip not a private fork (#171), and no more EB-decode poison-pill wedge
+  (#172-B, fork depth 5-13 → 1).
+- preview + preprod are untouched by all the leios deploys (only the leios JVM was ever restarted).
+
+## The #172 residual — adoption is a TOPOLOGY frontier (the owner's handover)
+
+**bean's forged blocks are still ~0% ADOPTED**, and this is why it is handed to you rather than fixed
+in code: RCA (#172-A, #172-B) proved there is **no serving/protocol bug** — bean announces forged
+headers to parked consumers in ~150 ms and serves bodies correctly; the network's fork-choice simply
+never picks bean's chain because a **single NAT'd edge producer behind a reverse tunnel loses the
+1-vs-1 propagation/tiebreak** at depth-1. All in-bean levers are exhausted (#170/#171/#172-B).
+Remaining levers are **operational/topology**, not code:
+
+1. **A 2nd magic-164 upstream** (bean follows only `leios-node.play…:3001` today) — redundancy so a
+   stall doesn't strand it (needs another reachable magic-164 node to exist).
+2. **A direct, low-latency peer / co-location** with a real magic-164 producer so bean's block is
+   strictly-first at the moment that producer decides.
+3. A magic-164 relay swarm (limited benefit while ~one real upstream exists).
+
+Do **not** loosen the #171 equal-height self-abandon to "win" — it wedged the live node before.
+
+## Verification already run
+
+- `nix develop -c gradle :node-app:test :storage:test :consensus:test` green on `47979af07`.
+- Live: #172-B watch — `CborException`-growth = 0, reconnect-growth = 0 over ~16 min, fork depth → 1,
+  node caught up (behind 1–30s), no wedge.
+- Forge PDFs: `reports/bean-leios-forges.pdf` renders; preview render regression-checked clean.
+
+## Next safe move for you
+
+1. Keep the leios JVM up via its supervisor (it auto-restarts on crash). Watch `~/bean/leios/node.log`.
+2. **Calendar the KES rotation (~early Oct 2026).** That's the one thing that will silently stop forging.
+3. If adoption is ever pursued, it's the topology levers above — an ops change, coordinated with the
+   Leios testnet operators, not a bean code change.
+4. Deploy mechanics for a future bundle: rsync the `dist/cardano-bean-<sha>-darwin-arm64.zip` to
+   `~/bean/`, unzip, point `BUNDLE=` in `leios-supervisor.sh` at it, restart ONLY the leios JVM
+   (see Topology). Keep the prior bundle + `.bak-<sha>` for rollback; live-verify a consensus change
+   before trusting it (the #171 lesson: synthetic-green ≠ live-safe).
+
+See the session summary: [lode/reports/2026-07-03-leios-adoption-session.md](../reports/2026-07-03-leios-adoption-session.md).
