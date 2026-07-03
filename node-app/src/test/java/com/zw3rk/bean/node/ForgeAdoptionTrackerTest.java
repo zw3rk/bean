@@ -139,6 +139,24 @@ final class ForgeAdoptionTrackerTest {
   }
 
   @Test
+  void onFollowedDrivesTheVerdictOnTheSinglePeerPath() {
+    // On the leios --target single-peer path bean is stranded on its own fork, so followed network
+    // blocks never reach the follow SINK (they don't link to bean's tip). NodeFollower feeds them
+    // straight to onFollowed instead — the verdict must resolve from that stream alone.
+    List<String> lines = new ArrayList<>();
+    ForgeAdoptionTracker t = new ForgeAdoptionTracker(120, lines::add);
+
+    byte[] ours = hash(3);
+    t.onForged(700, 5000, ours);
+    // The network (followed, not adopted) marches on with other blocks then outruns our slot.
+    t.onFollowed(5010, hash(60));
+    t.onFollowed(5200, hash(61)); // > 120 past 5000 ⇒ verdict fires
+    assertEquals(1, lines.size());
+    assertTrue(lines.get(0).contains("our block 700 slot 5000"), lines.get(0));
+    assertTrue(lines.get(0).contains("ORPHANED"), lines.get(0));
+  }
+
+  @Test
   void eachForgeGetsExactlyOneVerdict() {
     // Two forges; one adopted, one orphaned. Exactly two lines, one per block, no duplicates.
     List<String> lines = new ArrayList<>();

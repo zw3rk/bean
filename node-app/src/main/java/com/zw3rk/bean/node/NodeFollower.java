@@ -282,6 +282,7 @@ public final class NodeFollower {
         headerMonitor,
         leiosSink,
         leiosStore,
+        null,
         null);
   }
 
@@ -325,7 +326,11 @@ public final class NodeFollower {
       HeaderMonitor headerMonitor,
       LeiosFollowSink leiosSink,
       LeiosProducerStore leiosStore,
-      LeiosRelayStore demoLeiosStore) {
+      LeiosRelayStore demoLeiosStore,
+      // #114: optional per-forge network-adoption observer. Notified of EVERY followed (fetched)
+      // network block — including ones that don't link to our tip (we forged onto our own fork) — so
+      // the adoption verdict sees the network outrun our orphaned blocks. Null ⇒ no adoption verdict.
+      ForgeAdoptionTracker forgeAdoption) {
     // Per-peer KeepAlive RTT, smoothed across reconnects (one upstream peer for this follower). The
     // upstream we dial is OUTBOUND from our point of view, though that dial may itself traverse the
     // operator's reverse SSH forward to reach a tunnelled relay (#49).
@@ -596,7 +601,14 @@ public final class NodeFollower {
             // wait — do NOT count this as a reply (the request stays in flight).
             blocksThisConnection +=
                 flushBatch(
-                    chainDb, blockFetch, batch, ledger, mempool, blockValidator, headerMonitor);
+                    chainDb,
+                    blockFetch,
+                    batch,
+                    ledger,
+                    mempool,
+                    blockValidator,
+                    headerMonitor,
+                    forgeAdoption);
             batch.clear();
             continue;
           }
@@ -615,7 +627,14 @@ public final class NodeFollower {
               // own era, so a mixed run fetches and adopts correctly.
               blocksThisConnection +=
                   flushBatch(
-                      chainDb, blockFetch, batch, ledger, mempool, blockValidator, headerMonitor);
+                      chainDb,
+                    blockFetch,
+                    batch,
+                    ledger,
+                    mempool,
+                    blockValidator,
+                    headerMonitor,
+                    forgeAdoption);
               batch.clear();
               continue;
             }
@@ -625,7 +644,14 @@ public final class NodeFollower {
             if (batch.size() >= FETCH_BATCH_BLOCKS) {
               blocksThisConnection +=
                   flushBatch(
-                      chainDb, blockFetch, batch, ledger, mempool, blockValidator, headerMonitor);
+                      chainDb,
+                    blockFetch,
+                    batch,
+                    ledger,
+                    mempool,
+                    blockValidator,
+                    headerMonitor,
+                    forgeAdoption);
               batch.clear();
             }
           } else if (update instanceof ChainSyncMessage.RollBackward rollBackward) {
@@ -661,7 +687,14 @@ public final class NodeFollower {
             // Clean termination: adopt any buffered run (validly rolled forward), then reconnect.
             blocksThisConnection +=
                 flushBatch(
-                    chainDb, blockFetch, batch, ledger, mempool, blockValidator, headerMonitor);
+                    chainDb,
+                    blockFetch,
+                    batch,
+                    ledger,
+                    mempool,
+                    blockValidator,
+                    headerMonitor,
+                    forgeAdoption);
             batch.clear();
             break; // server terminated ChainSync cleanly — leave the loop and reconnect
           }
@@ -719,7 +752,8 @@ public final class NodeFollower {
       BlockSink ledger,
       Mempool mempool,
       BlockValidator blockValidator,
-      HeaderMonitor headerMonitor) {
+      HeaderMonitor headerMonitor,
+      ForgeAdoptionTracker forgeAdoption) {
     if (batch.isEmpty()) {
       return 0;
     }
@@ -798,6 +832,13 @@ public final class NodeFollower {
       System.out.printf(
           "⛓  followed block %d at slot %d (%d bytes)%n",
           bh.header().blockNo(), bh.header().slot(), decoded.get(i).view().raw().length);
+      // #114: feed the per-forge adoption verdict with this followed (network) block, matched by
+      // hash. This fires even when the block did NOT link to our tip (adoptDecodedBlock skipped it
+      // because we forged onto our own fork), which is exactly when the sink is starved — so the
+      // verdict still sees the network outrun our orphaned forges. Telemetry only (exception-free).
+      if (forgeAdoption != null) {
+        forgeAdoption.onFollowed(bh.header().slot(), bh.header().headerHash());
+      }
     }
     return batch.size();
   }

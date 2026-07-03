@@ -125,26 +125,39 @@ public final class ForgeAdoptionTracker implements BlockSink {
     sweep();
   }
 
-  // ---- BlockSink: every applyBlock is one block on the chain we are FOLLOWING (the network) ----
+  // ---- Two feeds of the chain we are FOLLOWING (the network), matched by hash to our forges ----
+  //
+  // (1) BlockSink.applyBlock — fires on the multi-peer follow (and single-peer catch-up) as blocks
+  //     are ADOPTED into our chain, so it observes the adopted network chain.
+  // (2) onFollowed — fires for EVERY block the single-peer NodeFollower fetches, adopted or not.
+  //     This matters on a producer stranded on its own fork (task #114): once bean forges, the
+  //     network's blocks no longer link to bean's tip, so they never reach the sink — but they are
+  //     still fetched/followed, so onFollowed still sees the network racing past our orphaned block.
+  // Both funnel into observe(); the hash-match verdict is idempotent (first writer wins), so feeding
+  // a block through both is harmless.
 
   @Override
   public void applyBlock(LedgerPoint point, byte[] rawBlock) {
-    observe(point);
+    if (point != null) {
+      onFollowed(point.slot(), point.hash());
+    }
   }
 
   @Override
   public void applyBlock(
       LedgerPoint point, byte[] rawBlock, java.util.List<byte[]> endorserBlockTxBodies) {
-    observe(point);
+    if (point != null) {
+      onFollowed(point.slot(), point.hash());
+    }
   }
 
-  private void observe(LedgerPoint point) {
-    if (point == null || point.hash() == null) {
+  /** Observe one block on the chain we are following (the network), identified by slot + hash. */
+  public void onFollowed(long slot, byte[] hash) {
+    if (hash == null) {
       return;
     }
-    long slot = point.slot();
     networkTipSlot.accumulateAndGet(slot, Math::max);
-    String followedHash = HEX.formatHex(point.hash());
+    String followedHash = HEX.formatHex(hash);
     // Count this followed block against every pending forge it could be competing with (slot ≥ the
     // forge's slot) — the depth of the reorg that would drop that forge. Cheap: pending is tiny.
     for (Pending p : pending.values()) {

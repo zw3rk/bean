@@ -2160,7 +2160,11 @@ public final class FullNodeMain {
             // that also runs LeiosNotify (NodeFollower.followBearerOpensDemoLeios). The demo EB
             // layer rides its own dedicated connection (leios-eb-fetch / LeiosEbFollower.follow,
             // started above) + the inbound --listen serve (relay.leiosRelay), never this link.
-            demoLeiosStore);
+            demoLeiosStore,
+            // #114: observe EVERY followed (fetched) network block — even ones that don't link to
+            // our tip because we forged onto our own fork — so the per-forge adoption verdict can
+            // see the network racing past our orphaned blocks. Null off the producer path.
+            forgeAdoption);
       }
     }
   }
