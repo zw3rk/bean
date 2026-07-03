@@ -446,7 +446,8 @@ final class LedgerStateTest {
     LedgerState s = new LedgerState();
     s.seedPots(new Pots(100L, 1000L, 50L)); // treasury, reserves, fees
     // nesRu convention: ΔTreasury is a positive INFLOW (+10), ΔReserves a positive OUTFLOW (+30).
-    s.applyRewardUpdate(new RewardsCalculator.Result(Map.of(key(0x11), 7L), 10L, 30L));
+    // poolRewards (last arg) is inert to applyRewardUpdate — only rewards/pots deltas are applied.
+    s.applyRewardUpdate(new RewardsCalculator.Result(Map.of(key(0x11), 7L), 10L, 30L, Map.of()));
     assertEquals(
         new Pots(110L, 970L, 0L), s.pots().orElseThrow()); // treasury +10, reserves -30, fees → 0
     assertEquals(7L, s.rewardBalanceOf(key(0x11)));

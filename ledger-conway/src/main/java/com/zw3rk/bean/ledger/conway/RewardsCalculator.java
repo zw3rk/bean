@@ -41,8 +41,21 @@ public final class RewardsCalculator {
    * {@code deltaTreasury} is the positive lovelace INFLOW to the treasury, and {@code
    * deltaReserves} is the positive lovelace OUTFLOW from the reserves (see the derivation where it
    * is computed). Applied as {@code treasury += deltaTreasury; reserves -= deltaReserves}.
+   *
+   * <p>{@code poolRewards} is a per-pool (pool-id hex → lovelace) breakdown of the very same
+   * rewards credited this epoch: for each pool, the leader reward credited to its operator's reward
+   * account plus the member rewards credited to its delegators. It is an aggregate over {@code
+   * rewards} (Σ poolRewards.values() == Σ rewards.values()) and is inert to {@link
+   * LedgerState#applyRewardUpdate} — only {@code rewards}/{@code deltaTreasury}/{@code
+   * deltaReserves} touch ledger state. It exists so a caller (bean-index's per-pool
+   * lifetime-rewards accumulator, task&nbsp;#76) can attribute rewards to pools monotonically
+   * without retaining the delegation graph.
    */
-  public record Result(Map<Credential, Long> rewards, long deltaTreasury, long deltaReserves) {
+  public record Result(
+      Map<Credential, Long> rewards,
+      long deltaTreasury,
+      long deltaReserves,
+      Map<String, Long> poolRewards) {
     public long effectiveRewards() {
       return rewards.values().stream().mapToLong(Long::longValue).sum();
     }
@@ -93,6 +106,12 @@ public final class RewardsCalculator {
     }
 
     Map<Credential, Long> rewards = new HashMap<>();
+    // Per-pool rewards (pool-id hex → leader + member lovelace credited this epoch): accumulated in
+    // lock-step with `rewards` below under the very same gates, so it is an exact re-partition of
+    // the credited rewards by pool (task #76). The pool identity is in hand at credit time (the
+    // leader loop keys by pool; the member loop resolves each delegator's pool), so no delegation
+    // graph needs to be retained.
+    Map<String, Long> poolRewards = new HashMap<>(pools.size() * 2);
     // The per-pool pots are kept as exact BigInteger intermediates: on a well-formed ledger they
     // are
     // small in-range lovelace amounts, but a degenerate (from-genesis approximate-reserves drift)
@@ -125,6 +144,7 @@ public final class RewardsCalculator {
       // zero (e.g. an unmet pledge gives pot = 0) — so the gate is "made blocks".
       if (blocksByPool.getOrDefault(poolId, 0L) > 0) {
         rewards.merge(pp.rewardAccount(), leader, Long::sum);
+        poolRewards.merge(poolId, leader, Long::sum); // task #76: attribute the leader share
       }
     }
 
@@ -150,6 +170,7 @@ public final class RewardsCalculator {
               totalStake);
       if (member > 0) {
         rewards.merge(cred, member, Long::sum);
+        poolRewards.merge(poolId, member, Long::sum); // task #76: attribute the member share
       }
     }
 
@@ -176,7 +197,7 @@ public final class RewardsCalculator {
     // `incentives` term is NOT optional.
     long totalRewardsPaid = sum(rewards.values());
     long deltaReserves = incentives + totalRewardsPaid - availableRewards;
-    return new Result(rewards, treasuryTax, deltaReserves);
+    return new Result(rewards, treasuryTax, deltaReserves, poolRewards);
   }
 
   /** Owner stake: the stake of the pool's owners that delegate to this very pool. */
