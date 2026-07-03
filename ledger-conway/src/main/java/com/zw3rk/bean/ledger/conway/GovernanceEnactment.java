@@ -16,12 +16,12 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.ledger.conway.Governance.GovAction;
 import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
 import com.zw3rk.bean.ledger.conway.Governance.ProposalProcedure;
 import com.zw3rk.bean.ledger.conway.Governance.Vote;
 import com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation;
-import com.zw3rk.bean.cbor.CborReader;
 import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
 import java.util.List;
@@ -87,7 +87,8 @@ public final class GovernanceEnactment {
       GovState govState, byte[] pparams, GovRelation enacted, long currentEpoch, Inputs inputs) {
     // CIP-1694 bootstrap phase (Conway protocol major 9): the DRep gate is waived, non-voting SPOs
     // abstain (rather than default-No), and the committee min-size gate is bypassed. Derived from
-    // the served pparams' protocol version, it ends automatically once an enacted HardForkInitiation
+    // the served pparams' protocol version, it ends automatically once an enacted
+    // HardForkInitiation
     // bumps the major to 10 (upstream hardforkConwayBootstrapPhase).
     boolean bootstrap = isBootstrap(pparams);
     List<RatifyLoop.Proposal> proposals = new ArrayList<>();
@@ -144,10 +145,10 @@ public final class GovernanceEnactment {
   }
 
   /**
-   * Per-tabled-proposal RATIFY diagnostic — the accepted ratio each body computed, whether it clears
-   * that body's threshold, and the prev-action-chain check, plus the overall accept. Read-only (it
-   * does not enact); used to pin down <em>why</em> a proposal the chain ratified is not ratified by
-   * bean (which gate — DRep / SPO / committee / prev-action — fails).
+   * Per-tabled-proposal RATIFY diagnostic — the accepted ratio each body computed, whether it
+   * clears that body's threshold, and the prev-action-chain check, plus the overall accept.
+   * Read-only (it does not enact); used to pin down <em>why</em> a proposal the chain ratified is
+   * not ratified by bean (which gate — DRep / SPO / committee / prev-action — fails).
    */
   public record ProposalDiagnostic(
       GovActionId id,
@@ -210,7 +211,8 @@ public final class GovernanceEnactment {
               noConfidence,
               bootstrap);
       Ratio committeeRatio =
-          VoteTally.committeeAcceptedRatio(committeeVotes(inputs.committee(), votes.committeeVotes()));
+          VoteTally.committeeAcceptedRatio(
+              committeeVotes(inputs.committee(), votes.committeeVotes()));
       boolean dRepOk =
           RatifyThresholds.accepts(
               RatifyThresholds.dRepThreshold(action, dvt, elected, bootstrap), dRepRatio);
@@ -218,7 +220,8 @@ public final class GovernanceEnactment {
           RatifyThresholds.accepts(RatifyThresholds.spoThreshold(action, pvt, elected), spoRatio);
       boolean committeeOk =
           RatifyThresholds.accepts(
-              RatifyThresholds.committeeThreshold(action, quorum, healthy, bootstrap), committeeRatio);
+              RatifyThresholds.committeeThreshold(action, quorum, healthy, bootstrap),
+              committeeRatio);
       boolean prevExpected = RatifyRules.prevActionAsExpected(action, enacted);
       long dRepYes = votes.dRepVotes().values().stream().filter(v -> v == Vote.YES).count();
       out.add(
@@ -253,8 +256,13 @@ public final class GovernanceEnactment {
     return out;
   }
 
-  /** Build the committee tally entries: a counting member's vote is by its hot credential. */
-  private static List<VoteTally.CommitteeVote> committeeVotes(
+  /**
+   * Build the committee tally entries: a counting member's vote is by its hot credential. Public so
+   * the bean-index governance surface can reuse the exact same committee-vote join for the served
+   * accepted ratio (task #77) rather than re-deriving it — the input to {@link
+   * VoteTally#committeeAcceptedRatio}.
+   */
+  public static List<VoteTally.CommitteeVote> committeeVotes(
       CommitteeState committee, Map<Credential, Vote> committeeVotes) {
     List<VoteTally.CommitteeVote> out = new ArrayList<>(committee.members().size());
     for (CommitteeMember m : committee.members()) {
