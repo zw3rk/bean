@@ -39,6 +39,8 @@ import com.zw3rk.bean.network.protocols.peersharing.PeerSharingServer;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxConsumer;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Server;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.PushbackInputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -137,6 +139,14 @@ public final class RelayServer implements AutoCloseable {
   // eclipse cap would wrongly throttle the whole legitimate inbound surface. When set, the per-IP
   // cap is waived (bounded only by the global {@link #maxConnections}), exactly as loopback is.
   private final boolean forwardedInbound;
+  // #96: when true, this listener sits behind the fly edge proxy with the PROXY protocol handler on
+  // (fly.toml `handlers = ["proxy_proto"]`), so a forwarded external peer arrives with a PROXY
+  // header carrying its REAL client IP. serve() reads that header before the mux handshake and uses
+  // the real IP as the peer LABEL/identity (the #89 external-vs-6PN gauge). Direct 6PN swarm
+  // siblings + loopback tunnel peers reach the SAME listener without a header, so an absent header
+  // falls back to the socket address unchanged; a present-but-malformed header is rejected. Off ⇒
+  // the label is the socket address, exactly as before (the WG/socat/test paths).
+  private final boolean expectProxyHeader;
   private volatile LeiosRelayStore leiosStore; // nullable: when set, also serve the Leios layer
   private final Semaphore connectionSlots;
   private final ConcurrentHashMap<InetAddress, Integer> connectionsPerIp =
@@ -194,8 +204,8 @@ public final class RelayServer implements AutoCloseable {
 
   /**
    * Also serve the <b>Leios relay</b> responders ({@code DemoLeiosNotify} mux 18 + {@code
-   * DemoLeiosFetch} mux 19) from {@code store} to each inbound peer — bean as a dial-able Leios relay
-   * (participation Level 1). Returns {@code this} for chaining. Off until set.
+   * DemoLeiosFetch} mux 19) from {@code store} to each inbound peer — bean as a dial-able Leios
+   * relay (participation Level 1). Returns {@code this} for chaining. Off until set.
    */
   public RelayServer leiosRelay(LeiosRelayStore store) {
     this.leiosStore = store;
@@ -258,12 +268,9 @@ public final class RelayServer implements AutoCloseable {
   }
 
   /**
-   * The canonical constructor. {@code maxConnections} (#63) is the global inbound cap — a
-   * multi-pool producer passes {@code max(256, poolCount × MAX_CONNECTIONS_PER_IP)} so its many
-   * registered relays are not squeezed out; {@code forwardedInbound} (#63) waives the per-IP
-   * eclipse cap when the inbound surface arrives behind a WG/SSH forwarder that collapses every
-   * peer to one source IP (the same waiver loopback already gets). Both default ({@code 256},
-   * {@code false}) via the back-compat overload above, so every existing caller is unchanged.
+   * As the canonical constructor below, but with {@code expectProxyHeader = false} (the socket
+   * address is the peer identity). Every pre-#96 caller routes here, so their behaviour is
+   * unchanged.
    */
   public RelayServer(
       int port,
@@ -276,6 +283,41 @@ public final class RelayServer implements AutoCloseable {
       int maxConnections,
       boolean forwardedInbound)
       throws IOException {
+    this(
+        port,
+        networkMagic,
+        reader,
+        txConsumer,
+        perPeerReader,
+        onPeerConnected,
+        onPeerDisconnected,
+        maxConnections,
+        forwardedInbound,
+        false);
+  }
+
+  /**
+   * The canonical constructor. {@code maxConnections} (#63) is the global inbound cap — a
+   * multi-pool producer passes {@code max(256, poolCount × MAX_CONNECTIONS_PER_IP)} so its many
+   * registered relays are not squeezed out; {@code forwardedInbound} (#63) waives the per-IP
+   * eclipse cap when the inbound surface arrives behind a WG/SSH forwarder that collapses every
+   * peer to one source IP (the same waiver loopback already gets). {@code expectProxyHeader} (#96)
+   * turns on PROXY-protocol parsing at accept, so a fly-edge-proxied external peer's real client IP
+   * becomes its peer label. All default ({@code 256}, {@code false}, {@code false}) via the
+   * back-compat overloads above, so every existing caller is unchanged.
+   */
+  public RelayServer(
+      int port,
+      long networkMagic,
+      ChainReader reader,
+      TxConsumer txConsumer,
+      BiFunction<ChainReader, String, ChainReader> perPeerReader,
+      Consumer<String> onPeerConnected,
+      Consumer<String> onPeerDisconnected,
+      int maxConnections,
+      boolean forwardedInbound,
+      boolean expectProxyHeader)
+      throws IOException {
     this.serverSocket = new ServerSocket(port);
     this.networkMagic = networkMagic;
     this.reader = reader;
@@ -285,6 +327,7 @@ public final class RelayServer implements AutoCloseable {
     this.onPeerDisconnected = onPeerDisconnected;
     this.maxConnections = Math.max(1, maxConnections);
     this.forwardedInbound = forwardedInbound;
+    this.expectProxyHeader = expectProxyHeader;
     this.connectionSlots = new Semaphore(this.maxConnections);
   }
 
@@ -363,6 +406,10 @@ public final class RelayServer implements AutoCloseable {
   }
 
   private void serve(Socket socket) {
+    // The socket IP is the per-IP flow-control key: it is what acceptLoop reserved a slot against
+    // (tryAcquireIp) and what the finally releases, so it MUST stay the socket address even when a
+    // PROXY header later reveals a different real client IP (releasing a different key would leak /
+    // underflow the per-IP table). The real client IP is used only for the peer LABEL below.
     InetAddress peerIp = socket.getInetAddress(); // captured before close (for the per-IP release)
     String peer = "inbound:" + socket.getRemoteSocketAddress();
     // #48: track this connection as a chain consumer only once it has actually handshaked and is
@@ -375,11 +422,38 @@ public final class RelayServer implements AutoCloseable {
       // Slow-loris: bound the time a peer can hold a slot without completing the handshake. Cleared
       // below once a version is agreed, so steady-state idle (ChainSync at tip) is not torn down.
       socket.setSoTimeout(handshakeTimeoutMillis);
+      InputStream muxInput = socket.getInputStream();
+      // #96: on the fly-proxied fan-out, read the PROXY protocol header (v1/v2) before the mux
+      // handshake and recover the real client IP for the peer label — otherwise every external peer
+      // arrives from the fly edge proxy's private 6PN address, indistinguishable from a swarm
+      // sibling (the #89 gauge blind spot). A direct 6PN sibling / loopback peer reaches the same
+      // listener with no header ⇒ Absent (bytes pushed back) ⇒ keep the socket address; a
+      // malformed/truncated header ⇒ reject this connection, logged.
+      if (expectProxyHeader) {
+        PushbackInputStream pin = new PushbackInputStream(muxInput, ProxyProtocolHeader.PEEK_BYTES);
+        muxInput = pin;
+        try {
+          if (ProxyProtocolHeader.parse(pin) instanceof ProxyProtocolHeader.Proxied proxied) {
+            // The real client endpoint becomes the peer identity for the registry/gauge/logs. Match
+            // the `/ip:port` rendering RelayPeerRegistry.hostKey parses (no hostname component).
+            peer = "inbound:/" + proxied.source().getHostAddress() + ":" + proxied.sourcePort();
+          }
+          // Local (UNKNOWN/LOCAL health check) or Absent (un-proxied 6PN sibling / loopback): keep
+          // the socket address as the identity, exactly as an un-proxied listener does.
+        } catch (ProxyProtocolException e) {
+          System.err.println(
+              "relay: rejecting "
+                  + socket.getRemoteSocketAddress()
+                  + " — malformed PROXY protocol header: "
+                  + e.getMessage());
+          return; // the finally closes the socket + releases the per-IP/global slots
+        }
+      }
       // MUX-A2: an inbound N2N peer may only address N2N mini-protocols — an SDU for an N2C
       // protocol (or any other id) is rejected at the framing layer, not buffered into a channel.
       mux =
           new Mux(
-              new StreamBearer(socket.getInputStream(), socket.getOutputStream()),
+              new StreamBearer(muxInput, socket.getOutputStream()),
               Mux.DEFAULT_WRITE_TIMEOUT_MILLIS,
               Mux.N2N_PROTOCOLS);
       // Register before serving so close() can find and tear down this connection. The `!running`
@@ -477,9 +551,11 @@ public final class RelayServer implements AutoCloseable {
                             peer,
                             vlog)
                         ::run);
-        // Leios relay (participation Level 1): when a store is configured, also serve the EB layer —
+        // Leios relay (participation Level 1): when a store is configured, also serve the EB layer
+        // —
         // LeiosNotify (offers/votes) + LeiosFetch (EB bodies + txs) — so this peer can pull what we
-        // followed. Each responder runs on a virtual thread that closes the mux on ANY exit (MUX-W2),
+        // followed. Each responder runs on a virtual thread that closes the mux on ANY exit
+        // (MUX-W2),
         // matching the chain/block responders above.
         LeiosRelayStore relayStore = this.leiosStore;
         DemoLeiosFetchServer leiosFetchSrv =
