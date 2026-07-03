@@ -11,4 +11,5 @@ title: "research/leios/ index"
 - [Leios BLS vote + certificate scheme — the real upstream reference](bls-vote.md)
 - [Ouroboros Linear Leios (CIP-0164) — spec digest](cip-0164.md)
 - [From-genesis UTxO gap: Leios Endorser-Block spends are never applied (#129)](from-genesis-utxo-eb-gap.md)
+- [bean-index leios-index: two designs, reconciled into a learned design](leios-index-design-synthesis.md)
 - [Leios testnet wire — the live prototype (vs the CIP / bean)](testnet-wire.md)

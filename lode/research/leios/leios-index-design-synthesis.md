@@ -67,11 +67,32 @@ clean graft, not a rewrite — and it needs **no runtime flag** (an earlier draf
 - **Adopt leios-m8's undo-log** rollback semantics + tests into the on-chain path.
 - **Backlog = the shared gaps** above (RB→cert→EB join, BLS verify, voter identity, multi-relay).
 
-## Rebase implication (settles the RB1 blocker)
+## Graft execution strategy (bring leios-m8 current with master)
 
-master's leios-index is the **superset spine**; leios-m8 contributes the **live demo-wire follow**.
-So the bean-index rebase resolution is: **keep master's `leios/` package (`--ours`)** and **graft
-only leios-m8's demo-wire follow pieces** (rename leios-m8's `LeiosEbFollower` → `DemoLeiosEbFollower`
-to clear the name collision; wire its `LeiosEbSink` onto master's `LeiosIndex`). That is a small,
-bounded graft — it drops neither team's best work and unblocks the rebase. Needs the teammate's
-sign-off since it touches their design, but it is additive to it, not a replacement.
+Goal: **master is the base of record; graft our (leios-m8) leios logic on top** — a clean linear
+extension. This is NOT auto-loopable; two auto-resolution near-misses were caught (a worktree
+`.git`-path bug, and a `/leios/` glob that also matched bean-index and — via a `git rm` fallback on
+master-only files — deleted master's `RocksDbLeiosIndex`). Do it in **deliberate phases**:
+
+1. **Wire layer** (`network-protocols/.../leios/**`, `network-mux/{Mux,MiniProtocolId}`,
+   `chainsync/BlockHeader`, `blockfetch/BlockView`+`BlockFetchCodec`): leios-m8's demo wire wins
+   (`--theirs`). **CRITICAL: never `git rm` a master-only file** — master's CIP-wire clients
+   (`LeiosBlockNotify/Fetch/VotesClient`) are master-only and must be PRESERVED (they're the
+   post-freeze codec in the flag-free design). A blind `git checkout --theirs || git rm` drops them.
+2. **bean-index** (`index/leios/**`, `index/ingest/*`, `BeanIndexMain`): **master wins** — keep its
+   `LeiosIndex` interface + `InMemoryLeiosIndex` + `RocksDbLeiosIndex` + `LeiosChainProjector` + dual
+   query. leios-m8's bean-index leios commits are **superseded**; resolve toward master (`--ours` for
+   wiring; do NOT add leios-m8's competing `LeiosEbIndex/EbRecord/OnChainLeiosIndex` — or restore
+   master's `index/leios/` wholesale post-rebase with `git checkout master -- .../index/leios/`).
+   The BeanIndexMain graft that IS wanted is tiny (e.g. `ImmutableDbBackfill.conway()`→`cardano()`).
+3. **node-app / ledger** (`FullNodeMain`, from-genesis σ/CertState, `ledger-*` Dijkstra): real 3-way
+   merges — master's evolution + leios-m8's producer/ledger leios. The substantive, careful part.
+4. **Forward graft (post-rebase, not a conflict resolution):** wire leios-m8's demo-wire follow onto
+   master's `LeiosIndex.put{Eb,Votes,EbTxs,DecodeRate}` behind the handshake-negotiated codec
+   selector (rename leios-m8's follower `DemoLeiosEbFollower` to dissolve the `LeiosEbFollower` name
+   collision with master's CIP follower). No `--leios-wire` flag (see above).
+5. **Gate:** full `gradle build` + `:node-app:test` + `:bean-index:test` — the only reliable backstop
+   against a dropped master file (compile break) or lost leios logic.
+
+It is all **ours** (both the leios-m8 branch and master's cardano-index leios work) — no teammate
+sign-off, no handoff. Safe base: leios-m8 @ `95db4e7a2`; backup `backup/leios-m8-pre-graft-20260703`.

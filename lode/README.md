@@ -349,6 +349,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/leios/bls-vote.md](research/leios/bls-vote.md) — Leios BLS vote + certificate scheme — the real upstream reference
 - [research/leios/cip-0164.md](research/leios/cip-0164.md) — Ouroboros Linear Leios (CIP-0164) — spec digest
 - [research/leios/from-genesis-utxo-eb-gap.md](research/leios/from-genesis-utxo-eb-gap.md) — From-genesis UTxO gap: Leios Endorser-Block spends are never applied (#129)
+- [research/leios/leios-index-design-synthesis.md](research/leios/leios-index-design-synthesis.md) — bean-index leios-index: two designs, reconciled into a learned design
 - [research/leios/testnet-wire.md](research/leios/testnet-wire.md) — Leios testnet wire — the live prototype (vs the CIP / bean)
 - [research/mithril/native-mithril-support.md](research/mithril/native-mithril-support.md) — Native Mithril support for cardano-bean — research
 - [research/mithril/stm-verification.md](research/mithril/stm-verification.md) — Mithril STM certificate verification — spec for Tier 2
