@@ -212,4 +212,52 @@ final class MultiEraBlockDecoderTest {
       }
     }
   }
+
+  @Test
+  void eraProtoMajorTagPerArm() {
+    // T5.4-E: each cardanoBlock union arm maps to its era's floor protocol major — the era tag the
+    // accounting projection observes to detect hard-fork crossings (T5.4-F). Ground truth by
+    // construction (the Era registry's protocolMajorLow, hand-listed here): Byron arms 0 (EBB) and
+    // 1
+    // (main) → 0, Shelley 2 → 2, Allegra 3 → 3, Mary 4 → 4, Alonzo 5 → 5, Babbage 6 → 7, Conway 7 →
+    // 9, Dijkstra 8 → 12.
+    assertEquals(0, MultiEraBlockDecoder.eraProtoMajorForArm(0), "Byron EBB (arm 0) → 0");
+    assertEquals(0, MultiEraBlockDecoder.eraProtoMajorForArm(1), "Byron main (arm 1) → 0");
+    assertEquals(2, MultiEraBlockDecoder.eraProtoMajorForArm(2), "Shelley (arm 2) → 2");
+    assertEquals(3, MultiEraBlockDecoder.eraProtoMajorForArm(3), "Allegra (arm 3) → 3");
+    assertEquals(4, MultiEraBlockDecoder.eraProtoMajorForArm(4), "Mary (arm 4) → 4");
+    assertEquals(5, MultiEraBlockDecoder.eraProtoMajorForArm(5), "Alonzo (arm 5) → 5");
+    assertEquals(7, MultiEraBlockDecoder.eraProtoMajorForArm(6), "Babbage (arm 6) → 7");
+    assertEquals(9, MultiEraBlockDecoder.eraProtoMajorForArm(7), "Conway (arm 7) → 9");
+    assertEquals(12, MultiEraBlockDecoder.eraProtoMajorForArm(8), "Dijkstra (arm 8) → 12");
+    // Negative: an unknown future arm has no era, so the tag stays UNKNOWN_PROTO (not a silent 0).
+    assertEquals(
+        IngestBlock.UNKNOWN_PROTO,
+        MultiEraBlockDecoder.eraProtoMajorForArm(9),
+        "unknown future arm → UNKNOWN_PROTO");
+  }
+
+  @Test
+  void preConwayBlockCarriesEraProtoMajorNotUnknown() throws IOException {
+    // T5.4-E end-to-end: the pre-Conway ingest path (block(StoredBlock)) now tags the block with
+    // its
+    // era's protocol major instead of UNKNOWN_PROTO, so a from-genesis fold can see the era change.
+    // block() reads only the body/slot/hash/blockNo, so a dummy header/hash is sufficient here.
+    IngestBlock byron =
+        MultiEraBlockDecoder.block(storedBody(fixture("mainnet-byron-block-1tx.cbor"), 1L, 1000L))
+            .orElseThrow();
+    assertTrue(byron.hasProtoVersion(), "Byron main block is no longer UNKNOWN_PROTO");
+    assertEquals(0, byron.protoMajor(), "Byron main block (arm 1) tags Byron floor major 0");
+
+    IngestBlock alonzo =
+        MultiEraBlockDecoder.block(storedBody(fixture("preview-alonzo-head.cbor"), 2L, 2000L))
+            .orElseThrow();
+    assertTrue(alonzo.hasProtoVersion(), "Alonzo segwit block is no longer UNKNOWN_PROTO");
+    assertEquals(5, alonzo.protoMajor(), "Alonzo segwit block (arm 5) tags Alonzo floor major 5");
+  }
+
+  /** A {@link StoredBlock} carrying only the era-tag-relevant fields (body/slot/hash/blockNo). */
+  private static StoredBlock storedBody(byte[] body, long blockNo, long slotNo) {
+    return new StoredBlock(blockNo, slotNo, new byte[32], new byte[0], body);
+  }
 }

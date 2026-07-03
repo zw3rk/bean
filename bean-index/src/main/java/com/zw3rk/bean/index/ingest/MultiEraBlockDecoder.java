@@ -120,9 +120,11 @@ public final class MultiEraBlockDecoder {
    * lode/plan/from-genesis-accounting-and-checkpoint.md).
    */
   public static ImmutableDbBackfill.BlockDecoder allEras() {
-    // Compose both features: origin's era routing (Conway/Dijkstra via CardanoBlockDecode, incl. the
+    // Compose both features: origin's era routing (Conway/Dijkstra via CardanoBlockDecode, incl.
+    // the
     // staged Leios ranking block) yields the transactions + rbLeios; then attach the block-producer
-    // pool id (the ledger-accounting reward-calc input) that the all-era backfill must still capture
+    // pool id (the ledger-accounting reward-calc input) that the all-era backfill must still
+    // capture
     // — the all-era path previously dropped the header, so from-genesis reward tallies were empty
     // (W1b of lode/plan/from-genesis-accounting-and-checkpoint.md).
     return sb ->
@@ -145,7 +147,16 @@ public final class MultiEraBlockDecoder {
     if (arm == Era.CONWAY.blockArm() || arm == Era.DIJKSTRA.blockArm()) {
       return CardanoBlockDecode.decode(sb.body(), point, sb.blockNo());
     }
-    return transactions(sb.body()).map(txs -> new IngestBlock(point, sb.blockNo(), txs));
+    // Carry the block's era as its protocol-major tag (T5.4-E) so the ledger-accounting projection
+    // can observe hard-fork crossings (T5.4-F) on the pre-Conway path too. This path previously
+    // built the block with UNKNOWN_PROTO, hiding every Byron→…→Babbage era transition from the
+    // fold. The exact header major is not decoded here (that is Conway/Dijkstra's job, via
+    // CardanoBlockDecode); the era's floor major is a stable per-era tag, exactly the granularity
+    // an
+    // era-transition observer needs. Minor is the era-floor 0 (the header minor is not read here).
+    int protoMajor = eraProtoMajorForArm(arm);
+    return transactions(sb.body())
+        .map(txs -> new IngestBlock(point, sb.blockNo(), txs, protoMajor, 0));
   }
 
   static int blockArm(byte[] blockBytes) {
@@ -155,6 +166,24 @@ public final class MultiEraBlockDecoder {
     }
     r.readArrayHeader();
     return (int) r.readUInt();
+  }
+
+  /**
+   * The block's protocol-major "era tag" derived from its {@code cardanoBlock} union arm — the
+   * T5.4-E carry that lets the ledger-accounting projection observe hard-fork crossings (T5.4-F) on
+   * the pre-Conway path, which previously ingested with {@link IngestBlock#UNKNOWN_PROTO}. Byron
+   * spans arms 0 (EBB) and 1 (main block); the era registry lists only arm 0, so both Byron arms
+   * map to Byron's floor major. Shelley→Babbage map by their registry arm to the era's lowest
+   * protocol major (Shelley 2, Allegra 3, Mary 4, Alonzo 5, Babbage 7); an unknown future arm stays
+   * {@link IngestBlock#UNKNOWN_PROTO}. Conway (arm 7) / Dijkstra (arm 8) do not reach this helper —
+   * they carry the exact header major via {@link CardanoBlockDecode} — but the mapping is defined
+   * for them too, so it is a total function of the arm.
+   */
+  static int eraProtoMajorForArm(int arm) {
+    if (arm < Era.SHELLEY.blockArm()) { // arms 0 (EBB) and 1 (main) are both Byron
+      return Era.BYRON.protocolMajorLow();
+    }
+    return Era.forBlockArm(arm).map(Era::protocolMajorLow).orElse(IngestBlock.UNKNOWN_PROTO);
   }
 
   /**
