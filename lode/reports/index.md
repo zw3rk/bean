@@ -106,3 +106,4 @@ title: "reports/ index"
 - [RocksDB mainnet bootstrap timing evidence](2026-07-01-rocksdb-mainnet-bootstrap-timings.md)
 - [bean-index preview RocksDB projection repair](2026-07-02-bean-index-rocksdb-projection-repair.md)
 - [Relay swarm wedge — fix attempt, regression, rollback, and what we learned](2026-07-02-relay-swarm-wedge-fix-attempt.md)
+- [Deep RCA — the fly `bean-relays` `:4002` backhaul stall](2026-07-03-relay-4002-backhaul-stall-rca.md)
