@@ -68,5 +68,24 @@ for NET in preview preprod; do
     echo "  ($NET regen failed)" >&2; rc=1
   fi
 done
+
+# Cross-network aggregate PDF (one COLUMN per network) — data-driven: include only nets whose
+# forge-metrics-<net>.csv exists in $CSVD (so leios is skipped until it forges; it becomes a 3rd
+# column automatically once its CSV lands). Re-rendered whenever any per-network PDF changed (a new
+# forge) or the aggregate is missing. LOCAL only, same convention as the per-network PDFs above.
+AGG="$OUT/bean-forge-aggregate.pdf"
+AGG_NETS=""
+for NET in preview preprod leios; do
+  [ -s "$CSVD/forge-metrics-$NET.csv" ] && AGG_NETS="$AGG_NETS $CSVD/forge-metrics-$NET.csv"
+done
+if [ -n "$AGG_NETS" ] && { [ -n "$did" ] || [ ! -f "$AGG" ]; }; then
+  # shellcheck disable=SC2086  # AGG_NETS is a deliberate space-separated CSV-path list (no spaces in paths)
+  if make forge-graph-aggregate OUT="$AGG" NETS="$AGG_NETS" >/dev/null 2>&1; then
+    did="$did aggregate"
+  else
+    echo "  (aggregate regen failed)" >&2; rc=1
+  fi
+fi
+
 if [ -n "$did" ]; then echo "$(date '+%Y-%m-%dT%H:%M:%S') regenerated forge PDFs:$did → $OUT"; fi
 exit $rc

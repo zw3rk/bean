@@ -88,7 +88,7 @@ C_CY  := \033[36m
         native-access-check dep-direction-check reject-diff scan-diff scan-sweep scan-capture \
         wallet wallet-cli wallet-test soak \
         corpus-export bench-replay bench bench-compare sync-master prune-branches \
-        genesis-replay genesis-ratify genesis-ratify-compare genesis-phase2 ed25519-batch-lib forge-graph forge-graph-watch forge-attribution-test \
+        genesis-replay genesis-ratify genesis-ratify-compare genesis-phase2 ed25519-batch-lib forge-graph forge-graph-aggregate forge-graph-watch forge-attribution-test \
         bean-index-query-profile-graph \
         sentry sentry-ingest sentry-enricher sentry-forktracker sentry-coordinator sentry-dist sentry-release \
         coordinator-cf-test coordinator-cf-dev coordinator-cf-smoke coordinator-cf-secret coordinator-cf-deploy \
@@ -425,6 +425,13 @@ forge-graph: ## 📈 Plot the forge-metrics CSV (ggplot2 via nix R) → PDF+PNG;
 	 fi; \
 	 nix shell --impure --expr 'let p = (builtins.getFlake "nixpkgs").legacyPackages.$${builtins.currentSystem}; in p.rWrapper.override { packages = with p.rPackages; [ ggplot2 dplyr tidyr scales patchwork ]; }' \
 	   --command Rscript ./scripts/forge-metrics.R "$$C" "$$O"
+
+forge-graph-aggregate: ## 📊 One PDF across ALL networks (column per network) from reports/forge-csv/; OUT=<file.pdf> NETS="preview preprod" (empty ⇒ auto-discover)
+	@O="$(strip $(OUT))"; O="$${O:-reports/bean-forge-aggregate.pdf}"; \
+	 mkdir -p "$$(dirname "$$O")"; \
+	 printf "$(C_B)📊 aggregating forge PDFs (per-network columns) → %s$(C_RST)\n" "$$O"; \
+	 nix shell --impure --expr 'let p = (builtins.getFlake "nixpkgs").legacyPackages.$${builtins.currentSystem}; in p.rWrapper.override { packages = with p.rPackages; [ ggplot2 dplyr tidyr scales patchwork ]; }' \
+	   --command Rscript ./scripts/forge-aggregate.R "$$O" $(strip $(NETS))
 
 bean-index-query-profile-graph: ## Plot bean-index query profile TSVs (ggplot2 via nix R) -> PDF+PNG; DIR=<run-dir> OUT=<file.pdf>
 	@D="$(strip $(DIR))"; \

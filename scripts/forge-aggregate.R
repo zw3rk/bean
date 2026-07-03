@@ -1,0 +1,142 @@
+#!/usr/bin/env Rscript
+# ─────────────────────────────────────────────────────────────────────────────
+# forge-aggregate.R — one PDF across ALL networks, a COLUMN per network.
+#
+# Data-driven: a network is included ONLY if its forge-metrics-<net>.csv exists
+# (so leios is skipped until it forges; it slots in as a third column the moment
+# its CSV appears — no code change). Layout (patchwork, shared legends collected
+# per row):
+#   Row 1 — the forge TIMELINE (landing log) per network, side by side, ONE shared
+#           on-chain / propagation legend; the column header names the network and
+#           carries that network's landed-rate headline + ggplot sparkline.
+#   Row 2 — the recency-weighted mean-time-per-stage bars per network, ONE shared
+#           stage-colour legend.
+#   Row 3 — a SINGLE cross-network 100% stacked bar (one bar per network, segmented
+#           by stage) so you can read straight across where each network spends its
+#           forge time — this ONE chart replaces per-network pies (easier to
+#           contrast). Its own shared stage legend.
+#
+# Usage:
+#   Rscript scripts/forge-aggregate.R [out.pdf] [net|metrics.csv ...]
+#     • no network args      → auto-discover every forge-metrics-*.csv in the CSV dir
+#     • bare names (preview) → resolved under the CSV dir
+#     • explicit CSV paths   → used as-is (network label taken from the filename)
+#   FORGE_CSV_DIR overrides the CSV dir (default: <repo>/reports/forge-csv).
+#
+# The plot construction is the SAME per-network library the single-network figure
+# uses (scripts/forge-plots.R) — this script only lays the columns out. PDFs are
+# LOCAL artifacts (never pushed to the producer), same convention as forge-metrics.R.
+# ─────────────────────────────────────────────────────────────────────────────
+
+suppressPackageStartupMessages({
+  library(ggplot2)
+  library(dplyr)
+  library(tidyr)
+  library(scales)
+  library(patchwork)
+})
+
+.this <- sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE))
+.dir  <- if (length(.this)) dirname(normalizePath(.this)) else "scripts"
+repo_root <- normalizePath(file.path(.dir, ".."))
+source(file.path(.dir, "forge-plots.R"))
+
+csv_dir <- Sys.getenv("FORGE_CSV_DIR", unset = file.path(repo_root, "reports", "forge-csv"))
+
+# ── arg parsing: optional out.pdf (detected by the .pdf suffix), then networks ──
+args <- commandArgs(trailingOnly = TRUE)
+out <- file.path(repo_root, "reports", "bean-forge-aggregate.pdf")
+if (length(args) >= 1 && grepl("\\.pdf$", args[[1]], ignore.case = TRUE)) {
+  out <- args[[1]]; args <- args[-1]
+}
+
+# Resolve each token to a metrics-CSV path: an existing forge-metrics* file is used
+# as-is; otherwise the token is a bare network name looked up under the CSV dir.
+resolve_metrics <- function(tok) {
+  if (file.exists(tok) && grepl("forge-metrics", basename(tok))) return(normalizePath(tok))
+  cand <- file.path(csv_dir, sprintf("forge-metrics-%s.csv", tok))
+  if (file.exists(cand)) return(normalizePath(cand))
+  NA_character_
+}
+label_of <- function(metrics_path) sub("^forge-metrics-", "", sub("\\.csv$", "", basename(metrics_path)))
+
+# Ordering the columns: prefer the canonical network order, then anything else A→Z.
+canonical_order <- c("mainnet", "preview", "preprod", "leios")
+order_nets <- function(labels) {
+  known <- canonical_order[canonical_order %in% labels]
+  rest  <- sort(setdiff(labels, canonical_order))
+  c(known, rest)
+}
+
+if (length(args) == 0) {
+  # auto-discover every forge-metrics-*.csv in the CSV dir
+  found <- list.files(csv_dir, pattern = "^forge-metrics-.*\\.csv$", full.names = TRUE)
+  metrics_paths <- normalizePath(found)
+  labels <- vapply(metrics_paths, label_of, character(1))
+} else {
+  resolved <- vapply(args, resolve_metrics, character(1))
+  missing <- args[is.na(resolved)]
+  if (length(missing) > 0) {
+    cat(sprintf("forge-aggregate: skipping (no forge-metrics CSV): %s\n", paste(missing, collapse = ", ")))
+  }
+  metrics_paths <- resolved[!is.na(resolved)]
+  labels <- vapply(metrics_paths, label_of, character(1))
+}
+
+if (length(metrics_paths) == 0) {
+  stop(sprintf("forge-aggregate: no forge-metrics-*.csv found (looked in %s). Nothing to render.", csv_dir))
+}
+
+# de-dup + canonical column order
+keep <- !duplicated(labels)
+metrics_paths <- metrics_paths[keep]; labels <- labels[keep]
+ord_lab <- order_nets(labels)
+idx <- match(ord_lab, labels)
+metrics_paths <- metrics_paths[idx]; labels <- ord_lab
+
+cat(sprintf("forge-aggregate: %d network(s) → %s\n", length(labels), paste(labels, collapse = ", ")))
+
+# ── prepare each network (quiet) + build its per-column plots ─────────────────
+prepared <- list(); pA_list <- list(); pB_list <- list()
+for (i in seq_along(metrics_paths)) {
+  m <- metrics_paths[[i]]; net <- labels[[i]]
+  P <- forge_prepare(m, verbose = FALSE)      # diffusion/outcomes/restarts derived from m's siblings
+  prepared[[i]] <- P
+  # Column header = the network name; the landed-rate headline rides as the subtitle.
+  sub_a <- if (nrow(P$ord) < nrow(P$ord_all)) {
+    sprintf("%s   ·   recent %d of %d", P$land_rate, nrow(P$ord), nrow(P$ord_all))
+  } else {
+    P$land_rate
+  }
+  pA <- forge_timeline_plot(P, title = net, subtitle = sub_a, legends = TRUE)
+  pA_list[[i]] <- forge_attach_sparkline(pA, forge_sparkline_plot(P))
+  pB_list[[i]] <- forge_stage_means_plot(P, title = sprintf("%s — mean time per stage", net), legend = TRUE)
+  cat(sprintf("  %-8s %4d forge(s) from %s\n", net, P$n_forges, basename(m)))
+}
+
+# ── compose: 3 rows, shared legend collected PER ROW ──────────────────────────
+row1 <- wrap_plots(pA_list, nrow = 1, guides = "collect") & theme(legend.position = "bottom")
+row2 <- wrap_plots(pB_list, nrow = 1, guides = "collect") & theme(legend.position = "bottom")
+row3 <- forge_stage_share_bar(prepared, labels)      # single full-width cross-network bar
+
+cap <- sprintf("cardano-bean · forge analytics · networks: %s · generated %s",
+               paste(labels, collapse = ", "), format(Sys.time(), "%Y-%m-%d %H:%M"))
+
+fig <- row1 / row2 / row3 +
+  plot_layout(heights = c(3.0, 1.05, 0.65)) +
+  plot_annotation(
+    title = "cardano-bean forge analytics — per-network",
+    caption = cap,
+    theme = theme(plot.title = element_text(face = "bold", size = 15),
+                  plot.caption = element_text(colour = "grey50")))
+
+# ── save (PDF + PNG, LOCAL only) ──────────────────────────────────────────────
+n_net <- length(labels)
+max_rows <- max(vapply(prepared, function(P) nrow(P$ord), integer(1)))
+PAGE_W <- max(12, 8.6 * n_net)                       # ~one column-width per network
+PAGE_H <- max(14, 0.18 * max_rows + 9.5)             # timeline height dominates; +rows for 2/3
+png_out <- sub("\\.pdf$", ".png", out)
+dir.create(dirname(out), showWarnings = FALSE, recursive = TRUE)
+ggsave(out, fig, width = PAGE_W, height = PAGE_H, device = forge_pdf_device(), limitsize = FALSE)
+forge_save_png(png_out, fig, width = PAGE_W, height = PAGE_H, limitsize = FALSE)
+cat(sprintf("\nwrote %s and %s\n", out, png_out))
