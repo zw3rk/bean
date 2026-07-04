@@ -89,7 +89,7 @@ C_CY  := \033[36m
         native-access-check dep-direction-check reject-diff scan-diff scan-sweep scan-capture \
         wallet wallet-cli wallet-test soak \
         corpus-export bench-replay bench bench-compare sync-master prune-branches offload-db \
-        genesis-replay genesis-ratify genesis-ratify-compare genesis-phase2 ed25519-batch-lib forge-graph forge-graph-aggregate forge-graph-watch forge-attribution-test \
+        genesis-replay genesis-ratify genesis-ratify-compare genesis-phase2 ed25519-batch-lib forge-graph forge-graph-aggregate forge-graph-watch forge-attribution-test forge-hardening-test \
         bean-index-query-profile-graph \
         sentry sentry-ingest sentry-enricher sentry-forktracker sentry-coordinator sentry-dist sentry-release \
         coordinator-cf-test coordinator-cf-dev coordinator-cf-smoke coordinator-cf-secret coordinator-cf-deploy \
@@ -465,6 +465,11 @@ forge-attribution-test: ## 🧪 Golden test: relay-vs-direct attribution in forg
 	@printf "$(C_B)🧪 forge-metrics.R relay attribution (Package D, #88)$(C_RST)\n"
 	@nix shell --impure --expr 'let p = (builtins.getFlake "nixpkgs").legacyPackages.$${builtins.currentSystem}; in p.rWrapper.override { packages = with p.rPackages; [ ggplot2 dplyr tidyr scales patchwork ]; }' \
 	   --command Rscript ./scripts/test/forge-outcome-attribution.R
+
+forge-hardening-test: ## 🧪 Golden test: report hardening (WP1 provenance, WP3b body+KES split, WP5 old/new CSV fallbacks)
+	@printf "$(C_B)🧪 forge report hardening (provenance + body+KES split + WP5)$(C_RST)\n"
+	@nix shell --impure --expr 'let p = (builtins.getFlake "nixpkgs").legacyPackages.$${builtins.currentSystem}; in p.rWrapper.override { packages = with p.rPackages; [ ggplot2 dplyr tidyr scales patchwork ]; }' \
+	   --command Rscript ./scripts/test/forge-report-hardening.R
 
 ed25519-batch-lib: ## 🦀 Build the in-repo ed25519-dalek batch cdylib (settled-history replay witness fast path, #21)
 	@printf "$(C_B)🦀 building libed25519batch (ed25519-dalek verify_batch)…$(C_RST)\n"
