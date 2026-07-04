@@ -25,6 +25,11 @@ import java.lang.foreign.ValueLayout;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
+import java.time.Instant;
+import java.util.HexFormat;
+import java.util.LinkedHashSet;
+import java.util.Locale;
+import java.util.Set;
 
 /**
  * The light relay's upstream-auth handshake (M58 topology-(i), option 1): a one-round-trip
@@ -54,8 +59,72 @@ public final class RelayAuth {
   public static final int NONCE_SIZE = 32;
 
   private static final SecureRandom RNG = new SecureRandom();
+  private static final HexFormat HEX = HexFormat.of();
 
   private RelayAuth() {}
+
+  /**
+   * Relay-side certificate acceptance policy beyond signature correctness: a minimum cert counter
+   * (rotation floor), explicit auth-key revocations, and a testable clock. {@code nowEpochSecond <
+   * 0} means "use the current wall clock at verification time", so long-running relays do not keep
+   * accepting a cert that expired after process start.
+   */
+  public record Policy(long minCounter, Set<String> revokedAuthVKeys, long nowEpochSecond) {
+    public Policy {
+      revokedAuthVKeys = Set.copyOf(revokedAuthVKeys);
+    }
+
+    public static Policy defaults() {
+      return new Policy(configuredMinCounter(), configuredRevokedAuthVKeys(), -1);
+    }
+
+    public static Policy at(long nowEpochSecond) {
+      return new Policy(0, Set.of(), nowEpochSecond);
+    }
+
+    boolean accepts(RelayAuthCert cert, long networkMagic) {
+      long now = nowEpochSecond >= 0 ? nowEpochSecond : Instant.now().getEpochSecond();
+      return cert.networkMagic() == networkMagic
+          && cert.expiresAtEpochSecond() > now
+          && cert.counter() >= minCounter
+          && !revokedAuthVKeys.contains(HEX.formatHex(cert.authVKey()));
+    }
+
+    private static long configuredMinCounter() {
+      String raw =
+          firstNonBlank(
+              System.getProperty("bean.relayAuth.minCounter"),
+              System.getenv("BEAN_RELAY_AUTH_MIN_COUNTER"));
+      return raw == null ? 0L : Long.parseLong(raw);
+    }
+
+    private static Set<String> configuredRevokedAuthVKeys() {
+      String raw =
+          firstNonBlank(
+              System.getProperty("bean.relayAuth.revokedAuthVKeys"),
+              System.getenv("BEAN_RELAY_AUTH_REVOKED_VKEYS"));
+      if (raw == null) {
+        return Set.of();
+      }
+      LinkedHashSet<String> out = new LinkedHashSet<>();
+      for (String token : raw.split("[,\\s]+")) {
+        if (!token.isBlank()) {
+          out.add(token.toLowerCase(Locale.ROOT));
+        }
+      }
+      return out;
+    }
+
+    private static String firstNonBlank(String a, String b) {
+      if (a != null && !a.isBlank()) {
+        return a.trim();
+      }
+      if (b != null && !b.isBlank()) {
+        return b.trim();
+      }
+      return null;
+    }
+  }
 
   /** The relay's challenge: a fresh random nonce the producer must sign. */
   public record Challenge(byte[] nonce) {
@@ -138,7 +207,18 @@ public final class RelayAuth {
    */
   public static boolean verify(
       byte[] coldVKey, long networkMagic, byte[] nonce, Response response) {
+    return verify(coldVKey, networkMagic, nonce, response, Policy.defaults());
+  }
+
+  /**
+   * The relay side with an explicit acceptance policy: true iff the response's cert is authorized
+   * by {@code coldVKey}, accepted by {@code policy}, and the challenge signature is valid under the
+   * cert's relay-auth key for this nonce + magic.
+   */
+  public static boolean verify(
+      byte[] coldVKey, long networkMagic, byte[] nonce, Response response, Policy policy) {
     return response.cert().verify(coldVKey)
+        && policy.accepts(response.cert(), networkMagic)
         && Ed25519.verify(
             response.cert().authVKey(),
             challengeSignable(networkMagic, nonce),
@@ -152,10 +232,19 @@ public final class RelayAuth {
    */
   public static boolean challengeAndVerify(
       MuxChannel authChannel, byte[] coldVKey, long networkMagic) {
+    return challengeAndVerify(authChannel, coldVKey, networkMagic, Policy.defaults());
+  }
+
+  /**
+   * As {@link #challengeAndVerify(MuxChannel, byte[], long)}, but applying the supplied cert policy
+   * after the cold-key signature verifies.
+   */
+  public static boolean challengeAndVerify(
+      MuxChannel authChannel, byte[] coldVKey, long networkMagic, Policy policy) {
     Challenge challenge = newChallenge();
     authChannel.send(challenge.encode());
     Response response = authChannel.receive(Response::decodeFrom);
-    return verify(coldVKey, networkMagic, challenge.nonce(), response);
+    return verify(coldVKey, networkMagic, challenge.nonce(), response, policy);
   }
 
   /**

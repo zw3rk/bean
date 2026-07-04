@@ -18,6 +18,8 @@ ceremony to create that credential.
   on the air-gapped machine where the cold key lives.
 - The relay holds only **public** material (`--pool-cold-vkey`). The producer holds the relay-auth
   **secret** (a hot key). Rotation re-mints with a higher counter and needs **no relay redeploy**.
+- Relay-auth certs are **network-bound and expiring**. Re-mint before expiry; bump the counter on
+  every rotation.
 
 ## Prerequisites
 
@@ -31,18 +33,22 @@ ceremony to create that credential.
 On the air-gapped machine where `cold.skey` lives:
 
 ```sh
-nix develop -c gradle :node-app:relayAuthKeygen -PkeygenArgs="/path/to/cold.skey 0" > relay-auth.out
+nix develop -c gradle :node-app:relayAuthKeygen -PkeygenArgs="/path/to/cold.skey 2 0 30" > relay-auth.out
 ```
 
-`0` is the **counter** (start at 0; bump on each rotation). The tool reads the cold key **from the
-file** (so the secret never appears on the command line / in `ps` / shell history), mints a fresh
-relay-auth key, and the cold key signs the cert. It prints four lines:
+`2` is Preview network magic, `0` is the **counter** (start at 0; bump on each rotation), and `30`
+is the cert TTL in days. The tool reads the cold key **from the file** (so the secret never appears
+on the command line / in `ps` / shell history), mints a fresh relay-auth key, and the cold key signs
+the cert. It prints:
 
 ```
 relay-auth-secret-hex <hex>   # the producer's relay-auth secret (KEEP SECRET)
 relay-auth-cert-hex   <hex>   # the cold-signed cert (presented over the wire)
 pool-cold-vkey-hex    <hex>   # the relay's --pool-cold-vkey (public)
 relay-auth-vkey-hex   <hex>   # informational (the relay-auth public key)
+relay-auth-network    <n>
+relay-auth-counter    <n>
+relay-auth-expires-at <epoch-seconds>
 ```
 
 (`relayAuthKeygen` also accepts a file holding the raw 64-hex seed, with or without the `5820` CBOR
@@ -84,10 +90,28 @@ shred -u relay-auth.out                                                         
 
 If the relay-auth secret is compromised or on a schedule:
 
-1. Re-run **Step 1** with `counter = previous + 1` (same cold key, offline).
+1. Re-run **Step 1** with `counter = previous + 1` (same cold key, offline) and a fresh TTL.
 2. Replace the producer's `relay-auth.skey` + `relay-auth.cert`; restart (or it reconnects).
 3. **The relays need no change** — they verify the new cert against the same stable
    `--pool-cold-vkey`. (KES evolution never touches this; the relay-auth key is separate.)
+
+To force old credentials off immediately, set a relay-side counter floor before restarting the
+relay:
+
+```sh
+JAVA_TOOL_OPTIONS="-Dbean.relayAuth.minCounter=1" nix develop -c make relay RELAY_ARGS="..."
+```
+
+To revoke a leaked relay-auth vkey without changing the cold vkey, set a comma/space-separated
+denylist:
+
+```sh
+JAVA_TOOL_OPTIONS="-Dbean.relayAuth.revokedAuthVKeys=<relay-auth-vkey-hex>" \
+  nix develop -c make relay RELAY_ARGS="..."
+```
+
+Environment variable aliases are also accepted:
+`BEAN_RELAY_AUTH_MIN_COUNTER` and `BEAN_RELAY_AUTH_REVOKED_VKEYS`.
 
 ## Security checklist
 
@@ -96,6 +120,9 @@ If the relay-auth secret is compromised or on a schedule:
 - [ ] The combined `relay-auth.out` dump was wiped (`shred`).
 - [ ] The relay config carries only `--pool-cold-vkey` (public) — no secret.
 - [ ] Counter bumped on rotation (monotonic, like an op-cert counter).
+- [ ] The relay-auth cert expiry is on the rotation calendar before `relay-auth-expires-at`.
+- [ ] If a key is compromised, relays are restarted with a raised min counter or the revoked vkey
+      denylist.
 
 > **Multi-pool / per-relay note.** One credential authenticates the whole multi-pool node; the relay
 > mirrors the *whole chain* (all pools' blocks), so one pool's authorization suffices. To pin

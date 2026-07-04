@@ -31,6 +31,8 @@ import org.junit.jupiter.api.Test;
 final class RelayAuthKeygenTest {
 
   private static final long MAGIC = 2L;
+  private static final long NOW = 1_800_000_000L;
+  private static final long EXPIRES = NOW + 86_400L;
 
   private static byte[] seed(int b) {
     byte[] s = new byte[Ed25519.SECRET_KEY_SIZE];
@@ -43,10 +45,12 @@ final class RelayAuthKeygenTest {
 
   @Test
   void aMintedCredentialIsAuthorizedByTheColdKeyAndUsableEndToEnd() {
-    RelayAuthKeygen.Credential cred = RelayAuthKeygen.mint(coldSecret, 5);
+    RelayAuthKeygen.Credential cred = RelayAuthKeygen.mint(coldSecret, MAGIC, 5, EXPIRES);
 
     assertTrue(cred.cert().verify(coldVKey), "the cold key authorized the minted relay-auth key");
     assertEquals(5, cred.cert().counter());
+    assertEquals(MAGIC, cred.cert().networkMagic());
+    assertEquals(EXPIRES, cred.cert().expiresAtEpochSecond());
     assertArrayEquals(
         Ed25519.derivePublicKey(cred.authSecret()),
         cred.cert().authVKey(),
@@ -55,13 +59,13 @@ final class RelayAuthKeygenTest {
     // The secret + cert pass the live challenge-response.
     byte[] nonce = RelayAuth.newChallenge().nonce();
     RelayAuth.Response response = RelayAuth.sign(cred.authSecret(), cred.cert(), MAGIC, nonce);
-    assertTrue(RelayAuth.verify(coldVKey, MAGIC, nonce, response));
+    assertTrue(RelayAuth.verify(coldVKey, MAGIC, nonce, response, RelayAuth.Policy.at(NOW)));
   }
 
   @Test
   void freshMintsUseDistinctRandomKeys() {
-    RelayAuthKeygen.Credential a = RelayAuthKeygen.mint(coldSecret, 0);
-    RelayAuthKeygen.Credential b = RelayAuthKeygen.mint(coldSecret, 0);
+    RelayAuthKeygen.Credential a = RelayAuthKeygen.mint(coldSecret, MAGIC, 0, EXPIRES);
+    RelayAuthKeygen.Credential b = RelayAuthKeygen.mint(coldSecret, MAGIC, 0, EXPIRES);
     assertFalse(
         Arrays.equals(a.authSecret(), b.authSecret()), "each mint draws a fresh random key");
   }

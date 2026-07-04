@@ -104,6 +104,7 @@ final class RelayUpstreamListener implements AutoCloseable {
   private final RelayTxForwarder txForwarder; // nullable ⇒ chain follow only
   private final BooleanSupplier running;
   private final Semaphore admission;
+  private final RelayAuth.Policy authPolicy;
   private volatile boolean accepting = true;
   // Active producer-dial-in muxes, tracked so close() tears them down deterministically. The follow
   // parked at the tip and the TxSubmission2 inbound-tx push then observe channel.isOpen()==false
@@ -139,6 +140,27 @@ final class RelayUpstreamListener implements AutoCloseable {
       BooleanSupplier running,
       int maxActiveUpstreamConnections)
       throws IOException {
+    this(
+        port,
+        networkMagic,
+        coldVKey,
+        window,
+        txForwarder,
+        running,
+        maxActiveUpstreamConnections,
+        RelayAuth.Policy.defaults());
+  }
+
+  RelayUpstreamListener(
+      int port,
+      long networkMagic,
+      byte[] coldVKey,
+      WindowedChainReader window,
+      RelayTxForwarder txForwarder,
+      BooleanSupplier running,
+      int maxActiveUpstreamConnections,
+      RelayAuth.Policy authPolicy)
+      throws IOException {
     if (coldVKey == null || coldVKey.length != 32) {
       throw new IllegalArgumentException("pool cold vkey must be 32 bytes");
     }
@@ -152,6 +174,7 @@ final class RelayUpstreamListener implements AutoCloseable {
     this.txForwarder = txForwarder;
     this.running = running;
     this.admission = new Semaphore(maxActiveUpstreamConnections);
+    this.authPolicy = authPolicy;
   }
 
   /** The bound port (useful when constructed with port 0). */
@@ -236,7 +259,7 @@ final class RelayUpstreamListener implements AutoCloseable {
       // Authenticate the dialer as our genuine producer BEFORE trusting any chain bytes (the relay
       // is the auth initiator: it sends the fresh challenge). An impostor is dropped here.
       if (!RelayAuth.challengeAndVerify(
-          mux.channel(MiniProtocolId.RELAY_UPSTREAM_AUTH), coldVKey, networkMagic)) {
+          mux.channel(MiniProtocolId.RELAY_UPSTREAM_AUTH), coldVKey, networkMagic, authPolicy)) {
         System.err.printf(
             "🛑 relay: upstream %s failed auth (not our pool's producer) — dropped%n",
             socket.getRemoteSocketAddress());

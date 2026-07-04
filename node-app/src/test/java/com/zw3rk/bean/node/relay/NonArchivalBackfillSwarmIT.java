@@ -81,6 +81,7 @@ import org.junit.jupiter.api.io.TempDir;
 final class NonArchivalBackfillSwarmIT {
 
   private static final long MAGIC = 2L; // Preview
+  private static final long EXPIRES = 4_102_444_800L;
 
   // ---- producer-auth key material (mirrors RelayUpstreamListenerTest) ---------------------------
 
@@ -94,7 +95,7 @@ final class NonArchivalBackfillSwarmIT {
   private final byte[] coldVKey = Ed25519.derivePublicKey(coldSecret);
   private final byte[] authSecret = seed(0x22);
   private final RelayAuthCert cert =
-      RelayAuthCert.issue(coldSecret, Ed25519.derivePublicKey(authSecret), 0);
+      RelayAuthCert.issue(coldSecret, Ed25519.derivePublicKey(authSecret), 0, MAGIC, EXPIRES);
 
   private static void await(BooleanSupplier cond, long timeoutMillis) throws InterruptedException {
     long deadline = System.nanoTime() + timeoutMillis * 1_000_000L;

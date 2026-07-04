@@ -49,6 +49,7 @@ import org.junit.jupiter.api.io.TempDir;
 final class RelayUpstreamListenerTest {
 
   private static final long MAGIC = 2L; // Preview
+  private static final long EXPIRES = 4_102_444_800L; // 2100-01-01
 
   private static byte[] seed(int b) {
     byte[] s = new byte[Ed25519.SECRET_KEY_SIZE];
@@ -60,7 +61,7 @@ final class RelayUpstreamListenerTest {
   private final byte[] coldVKey = Ed25519.derivePublicKey(coldSecret);
   private final byte[] authSecret = seed(0x22);
   private final RelayAuthCert cert =
-      RelayAuthCert.issue(coldSecret, Ed25519.derivePublicKey(authSecret), 0);
+      RelayAuthCert.issue(coldSecret, Ed25519.derivePublicKey(authSecret), 0, MAGIC, EXPIRES);
 
   private static void await(BooleanSupplier cond, long timeoutMillis) throws InterruptedException {
     long deadline = System.nanoTime() + timeoutMillis * 1_000_000L;
@@ -133,7 +134,8 @@ final class RelayUpstreamListenerTest {
     // The producer's cert is signed by a DIFFERENT cold key than the one the relay accepts.
     byte[] impostorColdSecret = seed(0x99);
     RelayAuthCert impostorCert =
-        RelayAuthCert.issue(impostorColdSecret, Ed25519.derivePublicKey(authSecret), 0);
+        RelayAuthCert.issue(
+            impostorColdSecret, Ed25519.derivePublicKey(authSecret), 0, MAGIC, EXPIRES);
 
     WindowedChainReader window = new WindowedChainReader(1000, 1000);
     AtomicBoolean running = new AtomicBoolean(true);

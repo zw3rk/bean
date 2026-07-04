@@ -67,6 +67,7 @@ final class MultiNetworkRelayIsolationTest {
 
   private static final long PREVIEW_MAGIC = 2L;
   private static final long PREPROD_MAGIC = 1L;
+  private static final long EXPIRES = 4_102_444_800L;
 
   private static void await(BooleanSupplier cond, long timeoutMillis) throws InterruptedException {
     long deadline = System.nanoTime() + timeoutMillis * 1_000_000L;
@@ -218,9 +219,11 @@ final class MultiNetworkRelayIsolationTest {
     byte[] preprodCold = keyMaterial(0x21);
     byte[] preprodAuth = keyMaterial(0x22);
     RelayAuthCert previewCert =
-        RelayAuthCert.issue(previewCold, Ed25519.derivePublicKey(previewAuth), 0);
+        RelayAuthCert.issue(
+            previewCold, Ed25519.derivePublicKey(previewAuth), 0, PREVIEW_MAGIC, EXPIRES);
     RelayAuthCert preprodCert =
-        RelayAuthCert.issue(preprodCold, Ed25519.derivePublicKey(preprodAuth), 0);
+        RelayAuthCert.issue(
+            preprodCold, Ed25519.derivePublicKey(preprodAuth), 0, PREPROD_MAGIC, EXPIRES);
 
     // Two byte-DISTINCT genesis-rooted chains (different lengths AND slot ranges) — a swap between
     // the networks would be unmistakable.

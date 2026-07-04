@@ -21,6 +21,8 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.SecureRandom;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.HexFormat;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -50,14 +52,18 @@ public final class RelayAuthKeygen {
 
   /**
    * Mint a fresh relay-auth keypair and authorize it with {@code coldSecret} (the offline pool cold
-   * key) at {@code counter}. The returned {@link Credential#authSecret} is the only secret the
-   * producer needs online; the cold key is used here and then stays offline.
+   * key) at {@code counter}, for exactly {@code networkMagic}, until {@code expiresAtEpochSecond}.
+   * The returned {@link Credential#authSecret} is the only secret the producer needs online; the
+   * cold key is used here and then stays offline.
    */
-  public static Credential mint(byte[] coldSecret, long counter) {
+  public static Credential mint(
+      byte[] coldSecret, long networkMagic, long counter, long expiresAtEpochSecond) {
     byte[] authSecret = new byte[Ed25519.SECRET_KEY_SIZE];
     new SecureRandom().nextBytes(authSecret);
     byte[] authVKey = Ed25519.derivePublicKey(authSecret);
-    return new Credential(authSecret, RelayAuthCert.issue(coldSecret, authVKey, counter));
+    return new Credential(
+        authSecret,
+        RelayAuthCert.issue(coldSecret, authVKey, counter, networkMagic, expiresAtEpochSecond));
   }
 
   /**
@@ -90,30 +96,37 @@ public final class RelayAuthKeygen {
   }
 
   /**
-   * Offline CLI: {@code RelayAuthKeygen <cold.skey-file> [counter]} reads the pool cold signing key
-   * (cardano text-envelope or raw hex), mints a relay-auth key + cold-signed cert, and prints the
-   * three deployment artifacts to stdout — the relay-auth secret (→ producer {@code
-   * --relay-auth-skey}), the cert (→ producer {@code --relay-auth-cert}), and the pool cold vkey (→
-   * relay {@code --pool-cold-vkey}). Run OFFLINE where the cold key lives; redirect to files. See
-   * {@code lode/runbooks/relay-auth-keygen.md}.
+   * Offline CLI: {@code RelayAuthKeygen <cold.skey-file> <network-magic> [counter=0] [ttl-days=30]}
+   * reads the pool cold signing key (cardano text-envelope or raw hex), mints a relay-auth key +
+   * cold-signed cert, and prints the deployment artifacts to stdout — the relay-auth secret (→
+   * producer {@code --relay-auth-skey}), the cert (→ producer {@code --relay-auth-cert}), and the
+   * pool cold vkey (→ relay {@code --pool-cold-vkey}). Run OFFLINE where the cold key lives;
+   * redirect to files. See {@code lode/runbooks/relay-auth-keygen.md}.
    */
   public static void main(String[] args) throws IOException {
-    if (args.length < 1 || args.length > 2) {
-      System.err.println("usage: RelayAuthKeygen <cold.skey-file> [counter=0]");
+    if (args.length < 2 || args.length > 4) {
+      System.err.println(
+          "usage: RelayAuthKeygen <cold.skey-file> <network-magic> [counter=0] [ttl-days=30]");
       System.err.println("  reads the pool cold signing key (cardano envelope or raw 64-hex) and");
       System.err.println(
-          "  mints a relay-auth key + cold-signed cert. Run OFFLINE; see the runbook.");
+          "  mints a network-bound, expiring relay-auth cert. Run OFFLINE; see the runbook.");
       System.exit(2);
       return;
     }
     byte[] coldSecret = extractColdSecret(Files.readString(Path.of(args[0])));
-    long counter = args.length == 2 ? Long.parseLong(args[1]) : 0;
-    Credential cred = mint(coldSecret, counter);
+    long networkMagic = Long.parseLong(args[1]);
+    long counter = args.length >= 3 ? Long.parseLong(args[2]) : 0;
+    long ttlDays = args.length == 4 ? Long.parseLong(args[3]) : 30;
+    long expiresAt = Instant.now().plus(Duration.ofDays(ttlDays)).getEpochSecond();
+    Credential cred = mint(coldSecret, networkMagic, counter, expiresAt);
     HexFormat hex = HexFormat.of();
     System.out.println("relay-auth-secret-hex " + hex.formatHex(cred.authSecret()));
     System.out.println("relay-auth-cert-hex   " + hex.formatHex(cred.cert().encode()));
     System.out.println(
         "pool-cold-vkey-hex    " + hex.formatHex(Ed25519.derivePublicKey(coldSecret)));
     System.out.println("relay-auth-vkey-hex   " + hex.formatHex(cred.cert().authVKey()));
+    System.out.println("relay-auth-network    " + networkMagic);
+    System.out.println("relay-auth-counter    " + counter);
+    System.out.println("relay-auth-expires-at " + expiresAt);
   }
 }

@@ -53,6 +53,7 @@ import org.junit.jupiter.api.Timeout;
 final class Regression_relay_backhaul_stall_frees_follow {
 
   private static final long MAGIC = 2L; // Preview
+  private static final long EXPIRES = 4_102_444_800L;
 
   private static byte[] seed(int b) {
     byte[] s = new byte[Ed25519.SECRET_KEY_SIZE];
@@ -64,7 +65,7 @@ final class Regression_relay_backhaul_stall_frees_follow {
   private final byte[] coldVKey = Ed25519.derivePublicKey(coldSecret);
   private final byte[] authSecret = seed(0x22);
   private final RelayAuthCert cert =
-      RelayAuthCert.issue(coldSecret, Ed25519.derivePublicKey(authSecret), 0);
+      RelayAuthCert.issue(coldSecret, Ed25519.derivePublicKey(authSecret), 0, MAGIC, EXPIRES);
 
   private static void await(BooleanSupplier cond, long timeoutMillis) throws InterruptedException {
     long deadline = System.nanoTime() + timeoutMillis * 1_000_000L;

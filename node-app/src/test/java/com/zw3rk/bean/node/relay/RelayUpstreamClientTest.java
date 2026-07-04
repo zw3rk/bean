@@ -49,6 +49,7 @@ import org.junit.jupiter.api.io.TempDir;
 final class RelayUpstreamClientTest {
 
   private static final long MAGIC = 2L; // Preview
+  private static final long EXPIRES = 4_102_444_800L;
 
   private static byte[] seed(int b) {
     byte[] s = new byte[Ed25519.SECRET_KEY_SIZE];
@@ -77,7 +78,7 @@ final class RelayUpstreamClientTest {
     // The pool cold key (offline) authorizes a fresh relay-auth credential.
     byte[] coldSecret = seed(0x11);
     byte[] coldVKey = Ed25519.derivePublicKey(coldSecret);
-    RelayAuthKeygen.Credential cred = RelayAuthKeygen.mint(coldSecret, 0);
+    RelayAuthKeygen.Credential cred = RelayAuthKeygen.mint(coldSecret, MAGIC, 0, EXPIRES);
 
     WindowedChainReader window = new WindowedChainReader(1000, 1000);
     AtomicBoolean running = new AtomicBoolean(true);
@@ -205,7 +206,7 @@ final class RelayUpstreamClientTest {
 
     byte[] coldSecret = seed(0x22);
     byte[] coldVKey = Ed25519.derivePublicKey(coldSecret);
-    RelayAuthKeygen.Credential cred = RelayAuthKeygen.mint(coldSecret, 0);
+    RelayAuthKeygen.Credential cred = RelayAuthKeygen.mint(coldSecret, MAGIC, 0, EXPIRES);
 
     List<DiffusionPath> pullPaths = Collections.synchronizedList(new ArrayList<>());
     List<DiffusionPath> announcePaths = Collections.synchronizedList(new ArrayList<>());

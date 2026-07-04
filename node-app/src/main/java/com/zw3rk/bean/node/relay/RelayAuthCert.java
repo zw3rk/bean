@@ -40,18 +40,24 @@ import java.nio.charset.StandardCharsets;
  * a redeploy on rotation, and KES evolution never touches this at all (it is a separate,
  * non-evolving key). See {@code lode/plan/light-relay-roadmap.md} W1.2.
  *
- * <p>The cold key signs (Ed25519) the bytes {@code DOMAIN ‖ authVKey(32) ‖ word64BE(counter)}. The
- * {@code DOMAIN} tag (distinct from {@code OCertSignable}, which is {@code vkey ‖ counter ‖
- * period}) makes a relay-auth signature unambiguously NOT an operational certificate and vice
- * versa, so the cold key signing one can never be replayed as the other.
+ * <p>The cold key signs (Ed25519) the bytes {@code DOMAIN ‖ authVKey(32) ‖ word64BE(counter) ‖
+ * word64BE(networkMagic) ‖ word64BE(expiresAtEpochSecond)}. The {@code DOMAIN} tag (distinct from
+ * {@code OCertSignable}, which is {@code vkey ‖ counter ‖ period}) makes a relay-auth signature
+ * unambiguously NOT an operational certificate and vice versa, so the cold key signing one can
+ * never be replayed as the other.
  */
-public record RelayAuthCert(byte[] authVKey, long counter, byte[] coldSignature) {
+public record RelayAuthCert(
+    byte[] authVKey,
+    long counter,
+    long networkMagic,
+    long expiresAtEpochSecond,
+    byte[] coldSignature) {
 
   /**
    * Domain tag for the cold-key signature — separates this from a KES op-cert (and anything else).
    */
   private static final byte[] DOMAIN =
-      "bean-relay-auth-cert-v1".getBytes(StandardCharsets.US_ASCII);
+      "bean-relay-auth-cert-v2".getBytes(StandardCharsets.US_ASCII);
 
   public RelayAuthCert {
     if (authVKey == null || authVKey.length != 32) {
@@ -62,12 +68,25 @@ public record RelayAuthCert(byte[] authVKey, long counter, byte[] coldSignature)
     coldSignature = coldSignature.clone();
   }
 
-  /** The bytes the cold key signs: {@code DOMAIN ‖ authVKey ‖ word64BE(counter)}. */
+  /**
+   * Compatibility constructor for tests that deliberately build malformed signatures. Production
+   * issuance must use {@link #issue(byte[], byte[], long, long, long)}.
+   */
+  RelayAuthCert(byte[] authVKey, long counter, byte[] coldSignature) {
+    this(authVKey, counter, 0L, Long.MAX_VALUE, coldSignature);
+  }
+
+  /**
+   * The bytes the cold key signs: {@code DOMAIN ‖ authVKey ‖ word64BE(counter) ‖
+   * word64BE(networkMagic) ‖ word64BE(expiresAtEpochSecond)}.
+   */
   public byte[] signableBytes() {
-    return ByteBuffer.allocate(DOMAIN.length + authVKey.length + Long.BYTES)
+    return ByteBuffer.allocate(DOMAIN.length + authVKey.length + 3 * Long.BYTES)
         .put(DOMAIN)
         .put(authVKey)
         .putLong(counter) // big-endian by default
+        .putLong(networkMagic)
+        .putLong(expiresAtEpochSecond)
         .array();
   }
 
@@ -76,19 +95,36 @@ public record RelayAuthCert(byte[] authVKey, long counter, byte[] coldSignature)
     return Ed25519.verify(coldVKey, signableBytes(), coldSignature);
   }
 
-  /** Issue a cert: the (offline) cold key signs the authorization of {@code authVKey}. */
-  public static RelayAuthCert issue(byte[] coldSecretKey, byte[] authVKey, long counter) {
-    RelayAuthCert unsigned = new RelayAuthCert(authVKey, counter, new byte[0]);
+  /**
+   * Issue a cert: the (offline) cold key signs the authorization of {@code authVKey} for exactly
+   * one network and until {@code expiresAtEpochSecond}.
+   */
+  public static RelayAuthCert issue(
+      byte[] coldSecretKey,
+      byte[] authVKey,
+      long counter,
+      long networkMagic,
+      long expiresAtEpochSecond) {
+    RelayAuthCert unsigned =
+        new RelayAuthCert(authVKey, counter, networkMagic, expiresAtEpochSecond, new byte[0]);
     return new RelayAuthCert(
-        authVKey, counter, Ed25519.sign(coldSecretKey, unsigned.signableBytes()));
+        authVKey,
+        counter,
+        networkMagic,
+        expiresAtEpochSecond,
+        Ed25519.sign(coldSecretKey, unsigned.signableBytes()));
   }
 
-  /** Wire form: a 3-element CBOR array {@code [authVKey, counter, coldSignature]}. */
+  /**
+   * Wire form: a 5-element CBOR array {@code [authVKey, counter, networkMagic, expiresAt, sig]}.
+   */
   public byte[] encode() {
     return new CborWriter()
-        .writeArrayHeader(3)
+        .writeArrayHeader(5)
         .writeBytes(authVKey)
         .writeUInt(counter)
+        .writeUInt(networkMagic)
+        .writeUInt(expiresAtEpochSecond)
         .writeBytes(coldSignature)
         .toByteArray();
   }
@@ -97,13 +133,19 @@ public record RelayAuthCert(byte[] authVKey, long counter, byte[] coldSignature)
   public static RelayAuthCert decode(byte[] cbor) {
     CborReader r = new CborReader(MemorySegment.ofArray(cbor));
     long arity = r.readArrayHeader();
-    if (arity != 3) {
+    if (arity == 3) {
       throw new IllegalArgumentException(
-          "relay-auth cert: expected a 3-element array, got " + arity);
+          "relay-auth cert: legacy v1 cert has no network/expiry policy; re-mint a v2 cert");
+    }
+    if (arity != 5) {
+      throw new IllegalArgumentException(
+          "relay-auth cert: expected a 5-element array, got " + arity);
     }
     byte[] authVKey = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
     long counter = r.readUInt();
+    long networkMagic = r.readUInt();
+    long expiresAtEpochSecond = r.readUInt();
     byte[] coldSignature = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
-    return new RelayAuthCert(authVKey, counter, coldSignature);
+    return new RelayAuthCert(authVKey, counter, networkMagic, expiresAtEpochSecond, coldSignature);
   }
 }

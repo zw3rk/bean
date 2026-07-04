@@ -61,6 +61,7 @@ import org.junit.jupiter.api.Timeout;
 final class Regression_producer_backhaul_stall_redials {
 
   private static final long MAGIC = 2L; // Preview
+  private static final long EXPIRES = 4_102_444_800L;
 
   private static byte[] seed(int b) {
     byte[] s = new byte[Ed25519.SECRET_KEY_SIZE];
@@ -190,7 +191,7 @@ final class Regression_producer_backhaul_stall_redials {
   void aSilentlyBlackHoledRelayMakesTheProducerReDial() throws Exception {
     byte[] coldSecret = seed(0x33);
     byte[] coldVKey = Ed25519.derivePublicKey(coldSecret);
-    RelayAuthKeygen.Credential cred = RelayAuthKeygen.mint(coldSecret, 0);
+    RelayAuthKeygen.Credential cred = RelayAuthKeygen.mint(coldSecret, MAGIC, 0, EXPIRES);
 
     AtomicBoolean running = new AtomicBoolean(true);
     Thread producer = null;
