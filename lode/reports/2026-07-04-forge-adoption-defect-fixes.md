@@ -11,18 +11,20 @@ Implementation branch/worktree:
 
 - branch: `fix/forge-adoption-defects`
 - worktree: `/Users/angerman/Projects/iohk/bean-fad-fixes`
-- base: `89d729dda docs(forge): catalogue relay adoption defects`
+- base in this worktree: `2c1d913cc docs(forge): catalogue relay adoption defects`
+- amended catalogue source reconciled from: `5306f3e30 docs(forge): deepen adoption defect catalogue`
 
 Related handoff:
 [Forge adoption defect fixes handoff](../handoff/2026-07-04-forge-adoption-defect-fixes.md).
 
 ## Commits
 
-- `68163a89f relay: verify fetched blocks before serving`
-- `4aff2ec7f network: harden mux liveness and tx submission`
-- `cee244c9c relay: enforce relay-auth certificate policy`
-- `23d3f2ff1 producer: track led-slot outcomes and diffusion pulls`
-- `a1cb126ff ops: add forge adoption evidence gates`
+- `ca930c7de relay: verify fetched blocks before serving`
+- `0c5502ce1 network: harden mux liveness and tx submission`
+- `1af9cbffd relay: enforce relay-auth certificate policy`
+- `a4e37c5cb producer: track led-slot outcomes and diffusion pulls`
+- `188ea6098 ops: add forge adoption evidence gates`
+- `455a707f8 docs: record forge adoption defect fixes`
 
 ## Status by FAD
 
@@ -35,15 +37,19 @@ Related handoff:
 | FAD-05 upstream pre-auth surface | Fixed | Upstream listener gates protocols before relay-auth and caps connections. |
 | FAD-06 mux DoS surfaces | Fixed | Bearer teardown, bounded scanner depth, zero-read guard, and SDU streaming are in place. |
 | FAD-07 keepalive failure liveness | Fixed | Follow shells close on keepalive failure instead of leaving dead sessions selected. |
-| FAD-08 tip-delivery rollout | Fixed/gated | Darwin preview defaults to `tip-delivery` with `BEAN_PREVIEW_PEER_RANK=adoption` rollback; preprod remains gated. |
-| FAD-09 led-slot denominator | Fixed | `led-slot-outcomes` CSV/JFR records reason and `eligible_led` per observable led outcome. |
-| FAD-10 relay external reach | Operational gate | `scripts/forge-adoption-ops-gate.sh` fails weak reach samples from `relay-reach-trend.csv`. |
-| FAD-11 Leios producer relay mode | Operational gate | Fly Leios relay has explicit `LEIOS_MODE=public-upstream|producer-fanout` and refuses fake producer mode. |
+| FAD-08 tip-delivery rollout | Partial/gated | Darwin preview defaults to `tip-delivery` with `BEAN_PREVIEW_PEER_RANK=adoption` rollback; preprod and forge-veto enforcement remain evidence-gated. |
+| FAD-09 led-slot denominator | Partial | `led-slot-outcomes` CSV/JFR records observable led outcomes; the final per-led-slot adoption ledger and external verdict join remain open. |
+| FAD-10 relay external reach | Operational gate; evidence pending | `scripts/forge-adoption-ops-gate.sh` fails weak reach samples from `relay-reach-trend.csv`; live reach evidence is still required before a 90% adoption claim. |
+| FAD-11 Leios producer relay mode | Operational gate; evidence pending | Fly Leios relay has explicit `LEIOS_MODE=public-upstream|producer-fanout` and refuses fake producer mode; producer-tip equality evidence remains required. |
 | FAD-12 relay-auth policy | Fixed | v2 certs bind network/counter/expiry; policy supports min counter and revocation. |
 | FAD-13 TxSubmission2 binding | Fixed | Returned tx bodies must match requested txid/size/count/order before consumer handoff. |
-| FAD-14 relay memory/fan-out | Fixed/gated | Mux no longer buffers whole outbound messages; relay soak/reach gates are documented and scripted. |
-| FAD-15 Darwin co-hosting pressure | Operational gate | Darwin resource CSV is gated for CPU/load/swap/free memory/per-JVM RSS. |
+| FAD-14 relay memory/fan-out | Gated; not production-proven | Mux no longer buffers whole outbound messages; relay soak/reach gates are documented and scripted, but a 256 MB adversarial fan-out soak is still required. |
+| FAD-15 Darwin co-hosting pressure | Partial/gated | Darwin resource CSV is gated for CPU/load/swap/free memory/per-JVM RSS; wake/slot-leap/GC leader-window evidence remains open. |
 | FAD-16 diffusion telemetry gaps | Fixed | Early pulls are backfilled; total pulls are uncapped; `blockRange` emits per-block pull events. |
+| FAD-17 block packing | Open | Producer still snapshots and forges the full mempool; block body size and block ex-unit packing limits are not enforced. |
+| FAD-18 protocol-major stamping | Open | Unsupported future majors are refused, but headers still use a startup-fixed `protocolMajor`. |
+| FAD-19 snapshot trust | Open/ops | Verification primitives exist, but public producer ops still allow `--insecure-snapshot` and warn-only missing artifacts. |
+| FAD-20 snapshot-less mempool validation | Open | Snapshot-less producer paths still keep relaxed witness-only mempool validation unless another policy blocks forge input. |
 
 ## New operator gates
 
@@ -135,8 +141,13 @@ release gates and fail-closed topology naming, but they still require live evide
 - adversarial relay memory/fan-out soak evidence before increasing public pressure,
 - darwin-2 resource samples across leader-slot windows.
 
+FAD-17, FAD-18, FAD-19, FAD-20, and the final FAD-09 KPI ledger remain implementation work. The next
+safe code slice is FAD-17 block packing because it adds the pparams plumbing that FAD-18 and FAD-20
+also need.
+
 ## Next safe move
 
-Deploy the committed branch to a single preview producer first, run the reach/resource samplers for
-one epoch, and gate with `scripts/forge-adoption-ops-gate.sh` before rolling preprod or enabling
-stricter forge-veto behavior.
+Implement FAD-17 first: retain `maxBlockBodySize` / `maxBlockExUnits`, pack the mempool before forge,
+drain only packed transactions, and add positive/negative/regression tests. Then move to FAD-18 live
+protocol-major stamping, FAD-20 snapshot-less mempool safety, and FAD-19 snapshot trust policy before
+claiming the catalogue is fully fixed.

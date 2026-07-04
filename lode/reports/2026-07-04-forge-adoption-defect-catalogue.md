@@ -9,10 +9,11 @@ status: Review-only catalogue
 
 ## Scope and method
 
-This is a static source and LODE-evidence review of the forge/adoption path and relay path at
-`5d5b1f56d` on branch `review/relay-forge-adoption`. I did not query production hosts or change
-runtime code. I used the current codebase, launch scripts, Fly relay config, and the recent LODE
-RCAs/audits:
+This is a static source and LODE-evidence review of the forge/adoption path and relay path. The
+first pass was at `5d5b1f56d` on branch `review/relay-forge-adoption`; this version also includes a
+follow-up source pass through `89d729dda`. I did not query production hosts or change runtime code.
+I used the current codebase, launch scripts, Fly relay config, recent LODE RCAs/audits, and primary
+upstream Cardano/Ouroboros references for topology and version context:
 
 - `lode/reports/2026-07-03-relay-sentry-code-security-audit.md`
 - `lode/reports/2026-07-03-relay-4002-backhaul-stall-rca.md`
@@ -20,6 +21,12 @@ RCAs/audits:
 - `lode/plan/adoption-latency.md`
 - `lode/plan/relay-outbound-peering.md`
 - `lode/research/consensus/forge-on-fork-stall.md`
+- Upstream `cardano-node` topology issue #6304: outside testing, block producers should rely on
+  trusted local roots rather than ledger peers.
+- Upstream `cardano-node` 11.0.1 release notes: PV11 support and experimental PV12 target are live
+  concerns, so producer protocol-major handling is an adoption surface, not just metadata.
+- Upstream `ouroboros-network` changelog: Cardano-specific peer-selection/churn logic lives in
+  `cardano-diffusion`, reinforcing that peer curation is first-class diffusion machinery.
 
 Goal: maximize eligible led slots that become network-adopted blocks. For this report, the useful
 pipeline is:
@@ -73,6 +80,10 @@ software, stale-tip gates, KES, null eta/sigma, relay outage, or observability g
 | FAD-14 | Medium | relay/resource | Open | 256 MB relay heap can be stressed by egress buffering and public fan-out |
 | FAD-15 | Medium | ops/perf | Open | Three co-hosted spinning producers need CPU/GC SLO gating |
 | FAD-16 | Medium | telemetry | Open | Diffusion tracker still drops early pulls and caps direct-pull detail |
+| FAD-17 | Critical | producer/mempool | Open | Forge inlines the whole mempool; no block-packing budget |
+| FAD-18 | High | producer/hard-fork | Open | Header protocol major is fixed at producer start or manual override |
+| FAD-19 | High | bootstrap/security | Open/ops | Snapshot trust is bypassed or warn-only in current producer ops |
+| FAD-20 | High | producer/mempool | Open | Snapshot-less producer paths keep relaxed witness-only mempool validation |
 
 ## Detailed catalogue
 
@@ -522,6 +533,160 @@ Mirror the pending-announce stash for pulls, store aggregate counts even beyond 
 and make `blockRange` emit per-block pull events or explicitly deprecate it from diffusion-visible
 paths.
 
+### FAD-17 - forge inlines the whole mempool; no block-packing budget
+
+**Severity:** Critical for busy-chain adoption. **Status:** Open.
+
+Evidence:
+
+- The live producer body supplier snapshots the entire accepted mempool and returns every raw tx to the
+  forge (`ProducerWiring.java:649-656`).
+- `ForgeLoop.forgeSlot` assembles a `BlockBody`, computes `bodySize`, signs the header, and appends the
+  block, but has no guard against `maxBlockBodySize` or block-level Plutus execution-unit budgets
+  (`ForgeLoop.java:354-428`, `:482-487`).
+- `ProtocolParams` carries `maxTxSize` and per-tx ex-units, but no `maxBlockBodySize` or
+  `maxBlockExUnits` fields (`ProtocolParams.java:40-56`).
+- `SnapshotLoader.decodePParamsArray` explicitly skips `maxBlockBodySize` and `maxBlockExUnits`
+  (`SnapshotLoader.java:228-267`).
+- The default mempool is 4 MiB (`FullNodeMain.java:120-121`), far above the deployed Conway
+  `maxBlockBodySize` value represented in served pparams/defaults (`ConwayDefaults.java:52`, `:70`).
+- Existing performance notes already call out the same gap and cite a concrete over-stuffing class
+  (`lode/research/performance/forge-path.md:201-208`).
+
+Impact:
+
+On a quiet testnet this may be masked by pruning and low transaction volume. On a busy network, or
+under deliberate TxSubmission pressure, a led slot can produce a block that is structurally well-signed
+but non-adoptable because its body exceeds the block body size or aggregate execution budget. Worse,
+the producer drains the captured body on local append, so local telemetry can look like a successful
+forge while honest peers reject the block.
+
+Fix:
+
+Add a forge-time block packer that takes the live pparams and produces a prefix/subset satisfying:
+
+- encoded block body size <= `maxBlockBodySize` with a safety margin,
+- aggregate redeemer ex-units <= `maxBlockExUnits`,
+- per-tx validity, fee, size, and ex-units already enforced by mempool remain preserved,
+- deterministic ordering with no starvation for large-but-valid txs,
+- explicit `packed_tx_count`, `dropped_for_size`, `dropped_for_exunits`, and `body_size` telemetry.
+
+`ProtocolParams` or a new `BlockPackingLimits` should retain the skipped pparams. A regression should
+fill a mempool above `maxBlockBodySize` and assert the forged body stays within the budget.
+
+### FAD-18 - header protocol major is fixed at producer start or manual override
+
+**Severity:** High at hard-fork boundaries. **Status:** Open.
+
+Evidence:
+
+- `ProducerWiring.startBlockProducer` chooses `protocolMajor` once from `--protocol-major`, the
+  snapshot's enacted pparams, or a devnet default (`ProducerWiring.java:203-235`).
+- The same comment documents the limitation: a mid-run hard-fork enactment is not tracked; future work
+  is to read the major live per forge and refuse once unsupported (`ProducerWiring.java:211-221`).
+- `ForgeLoop` stores that major in a final field and stamps it into every header; it only uses that
+  value to choose Conway vs Dijkstra block format (`ForgeLoop.java:203-219`, `:365-427`).
+- There is a live refuse gate for enacted majors beyond the highest forgeable era, but it does not
+  update the major stamped into headers within the forgeable range (`ProducerWiring.java:372-390`).
+- Current ops deliberately pin preview to `--protocol-major 11`; preprod leaves it unset; Leios
+  snapshots captured `--protocol-major 11` and no `--leios-produce` (`ops/darwin-2/bean-node.sh:42-49`,
+  `:55-62`, `lode/handoff/2026-07-04-forge-provenance-snapshot.md:15-36`).
+
+Impact:
+
+If governance enacts a supported major while the producer keeps running, bean can continue stamping the
+old major. If an operator manually pins the wrong major, bean can stamp a signalled/future or stale
+major intentionally. Either case can make otherwise fast blocks non-adoptable or make era selection
+wrong at the precise boundary where adoption evidence matters most.
+
+Fix:
+
+Resolve the enacted major from live served pparams on every led slot, immediately before block
+assembly. Use that live major for both header stamping and era-specific block assembly, unless an
+explicit devnet-only override is present. Add startup and per-forge telemetry fields:
+`protocol_major_source`, `header_protocol_major`, `enacted_protocol_major`, `era_for_forge`, and
+`override_active`. Convert the existing hard-fork refuse gate from "too high only" to:
+
+- refuse if enacted major is not forge-implemented,
+- use the enacted major if forge-implemented,
+- loudly warn on any manual override that differs from enacted pparams on a public network.
+
+### FAD-19 - snapshot trust is bypassed or warn-only in current producer ops
+
+**Severity:** High security / correctness risk for production; medium for controlled testnets.
+**Status:** Open/ops.
+
+Evidence:
+
+- `NodeBootstrap.loadSnapshotBundle` calls `MithrilSnapshotVerification.verifyOrWarn` before loading a
+  snapshot (`NodeBootstrap.java:55-68`).
+- `MithrilSnapshotVerification` skips all checks under `--insecure-snapshot`, and if no manifest is
+  found it warns and continues rather than failing closed (`MithrilSnapshotVerification.java:58-78`).
+  Missing certificate chain/digests also produce informational warnings rather than a hard failure
+  (`MithrilSnapshotVerification.java:113-188`).
+- The tracked Darwin preview and preprod producer launchers pass `--insecure-snapshot`
+  (`ops/darwin-2/bean-node.sh:42-43`, `:55-56`).
+- CLAUDE/ADR guidance says Mithril snapshots are fallback/bootstrap trust and genesis sync is the
+  preferred direction, so an unverified snapshot cannot be promoted into a production trust claim.
+
+Impact:
+
+A forged block is only as valid as the ledger state it was built from. A tampered or mismatched
+snapshot can poison UTxO, pparams, pool distribution, nonces, or opcert counters. The node may then
+forge quickly and diffuse quickly, but honest peers reject because bean is producing on a false local
+state. This is also a security issue: a production operator should never have to infer from logs
+whether the loaded ledger state was stake-certified and ancillary-signed.
+
+Fix:
+
+For public-network producer mode, make snapshot verification fail closed unless a dev/test explicit
+override is present and recorded in the forge provenance. Require:
+
+- ancillary manifest signature verified,
+- certificate chain verified to the pinned Mithril genesis vkey,
+- beacon binding checked against the loaded snapshot,
+- digests root recomputed when the digests file is present, and a deliberate policy decision on whether
+  absence is allowed.
+
+Remove `--insecure-snapshot` from Darwin public-network launch scripts once the local snapshot artifacts
+include the required manifest/chain files. The forge report should display `snapshot_verified=true/false`
+and the certificate/beacon id.
+
+### FAD-20 - snapshot-less producer paths keep relaxed witness-only mempool validation
+
+**Severity:** High for Leios/from-genesis production. **Status:** Open.
+
+Evidence:
+
+- `FullNodeMain` always creates the shared mempool as `Mempool.witnessesValid(DEFAULT_MEMPOOL_BYTES)`
+  (`FullNodeMain.java:361-364`).
+- Snapshot-backed paths upgrade the mempool to full validation only inside
+  `if (snapshotStateBytes != null && snapshotUtxo != null && rawUtxo != null)` (`FullNodeMain.java:499-505`).
+- Snapshot-less Shelley-genesis paths build a raw/off-heap live UTxO from genesis (`FullNodeMain.java:431-481`)
+  and reconcile/persist it, but no matching `mempool.setFullValidation(...)` call appears on that
+  path.
+- The same mempool is used by inbound N2N TxSubmission and N2C, then snapshot-fed directly into the
+  forge (`FullNodeMain.java:837-849`, `ProducerWiring.java:649-656`).
+- `Mempool` documents relaxed mode as decode + vkey witness validation only, with no ledger state
+  loaded (`Mempool.java:41-52`, `:381-388`).
+
+Impact:
+
+On snapshot-less networks such as magic-164 Leios, a non-Plutus transaction with valid vkey witnesses
+but bad inputs, underfee, wrong network, invalid interval, or bad value conservation can be admitted
+and later included in a forged block. Honest peers then reject the block. This is exactly the kind of
+"forge fast, adopt never" defect that a 90% KPI must eliminate. Plutus txs are refused without full
+validation, but key/native-script transactions still need full phase-1 admission before the mempool can
+be a forge source.
+
+Fix:
+
+When `snapshotUtxo` is available from a Shelley-genesis/from-genesis path, wire the same
+`mempool.setFullValidation(snapshotUtxo.liveView(), pparams, networkId, SlotTime...)` posture used by
+snapshot-backed networks. If pparams are not available, run producer mempool in "empty-block only" or
+"local trusted tx only" mode until pparams are derived from genesis/governance. Add a regression that a
+snapshot-less producer refuses a signed tx spending a nonexistent input before it can be forged.
+
 ## Work packages to reach 90%+
 
 ### WP1 - correctness/security before speed
@@ -532,6 +697,9 @@ paths.
 3. Fix `WindowedChainReader` gap/re-anchor semantics.
 4. Gate producer upstream mux pre-auth and add admission caps.
 5. Close bearers/muxes on keepalive and ingress failure; bound mux CBOR scanner.
+6. Add forge-time block packing against `maxBlockBodySize` and `maxBlockExUnits`.
+7. Make public-network snapshot verification fail closed in producer mode.
+8. Upgrade snapshot-less producer mempools to full validation before they can feed the forge.
 
 ### WP2 - adoption controls on the producer
 
@@ -540,6 +708,7 @@ paths.
 2. Recalibrate `--forge-veto` to the tip-delivery signal before any enforce flip.
 3. Add led-slot reason telemetry so the 90% denominator is provable.
 4. Keep `--follow-pipeline-depth 16`; make depth and peer-rank visible in the forge PDF/report.
+5. Resolve the enacted protocol major live at forge time and record the source in metrics.
 
 ### WP3 - relay reach and topology
 
@@ -560,7 +729,11 @@ available. Local `ForgeAdoptionTracker` is useful but not sufficient as the fina
 
 ## Immediate next safe move
 
-Do WP1/FAD-01 first. It is the highest-severity correctness issue and it makes later diffusion/adoption
-measurements trustworthy. The smallest safe patch is a shared verifier plus unit tests for wrong-body
-and Dijkstra/Conway happy paths, then wire the verifier into the relay/follow stores before any body is
-cached or served.
+Do WP1/FAD-01 and WP1/FAD-17 first. FAD-01 makes relay/follow evidence trustworthy; FAD-17 prevents the
+producer from signing locally-successful but network-invalid blocks under mempool pressure. The
+smallest safe patch set is:
+
+1. shared fetched-block verifier plus unit tests for wrong-body and Dijkstra/Conway happy paths, wired
+   before any body is cached or served;
+2. a minimal forge block-packer that reads `maxBlockBodySize` from live pparams and leaves
+   `maxBlockExUnits` as an explicit TODO only if no Plutus txs are packed.

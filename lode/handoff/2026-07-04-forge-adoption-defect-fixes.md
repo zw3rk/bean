@@ -2,7 +2,7 @@
 type: Handoff
 title: "Forge adoption defect fixes handoff"
 date: 2026-07-04
-status: Implementation complete; production gates pending
+status: Implementation partial; producer correctness pending
 ---
 
 # Forge adoption defect fixes handoff
@@ -13,15 +13,17 @@ Implementation was completed in a separate worktree/branch:
 
 - worktree: `/Users/angerman/Projects/iohk/bean-fad-fixes`
 - branch: `fix/forge-adoption-defects`
-- base: `89d729dda docs(forge): catalogue relay adoption defects`
+- base in this worktree: `2c1d913cc docs(forge): catalogue relay adoption defects`
+- amended catalogue source reconciled from: `5306f3e30 docs(forge): deepen adoption defect catalogue`
 
 Commits on top of the catalogue:
 
-1. `68163a89f relay: verify fetched blocks before serving`
-2. `4aff2ec7f network: harden mux liveness and tx submission`
-3. `cee244c9c relay: enforce relay-auth certificate policy`
-4. `23d3f2ff1 producer: track led-slot outcomes and diffusion pulls`
-5. `a1cb126ff ops: add forge adoption evidence gates`
+1. `ca930c7de relay: verify fetched blocks before serving`
+2. `0c5502ce1 network: harden mux liveness and tx submission`
+3. `1af9cbffd relay: enforce relay-auth certificate policy`
+4. `a4e37c5cb producer: track led-slot outcomes and diffusion pulls`
+5. `188ea6098 ops: add forge adoption evidence gates`
+6. `455a707f8 docs: record forge adoption defect fixes`
 
 ## Read-first links
 
@@ -36,11 +38,13 @@ Commits on top of the catalogue:
 - FAD-01/02/03/04 correctness foundation is fixed with regression tests.
 - FAD-05/06/07/12/13 security/liveness package is fixed with regression tests.
 - FAD-08 preview rolls to tip-delivery ranking by default with an env rollback; preprod remains gated.
-- FAD-09 writes `led-slot-outcomes-<network>.csv` rows and JFR leadership reasons for eligible led
-  outcomes.
+- FAD-09 writes `led-slot-outcomes-<network>.csv` rows and JFR leadership reasons for observable led
+  outcomes; the final per-led-slot adoption ledger is not implemented yet.
 - FAD-16 backfills early pulls, records total pull counts beyond the first ten timing samples, and
   observes optimized `blockRange` serves per decoded block.
-- FAD-10/11/14/15 are reclassified as operational gates with concrete scripts/runbook evidence.
+- FAD-10/11/14/15 are reclassified as operational gates with concrete scripts/runbook evidence, but
+  still require live reach/topology/memory/resource evidence before production claims.
+- FAD-17/18/19/20 remain open producer correctness/security work.
 
 ## Blockers / pickup points
 
@@ -56,9 +60,21 @@ Production evidence is still required for operational FADs:
 - Keep `--forge-veto monitor` until tip-delivery rollout evidence exists; do not enforce from the
   old wall-clock gap alone.
 
+Producer correctness implementation remains:
+
+1. FAD-17: retain `maxBlockBodySize` / `maxBlockExUnits`, pack the mempool before forge, and drain only
+   packed transactions.
+2. FAD-18: resolve enacted protocol major from live pparams at forge time, not once at producer start.
+3. FAD-20: upgrade snapshot-less producer mempools to full validation, or force empty/local-trusted
+   forge input until UTxO and pparams are available.
+4. FAD-19: fail closed for public-network snapshot trust unless an explicit dev/test override is active
+   and recorded.
+
 ## Verification
 
-All focused Gradle suites listed in the fix status report passed under `nix develop`.
+The existing branch recorded focused Gradle suites in the fix status report. Re-run the relevant suites
+after each new producer slice; do not rely on the old branch record after changing shared pparams,
+forge, or mempool code.
 
 Additional shell checks passed:
 
@@ -71,13 +87,6 @@ sh -n cloud/relay-fly/entrypoint-leios.sh
 
 ## Next safe move
 
-Run:
-
-```bash
-bash scripts/lode-index.sh
-bash scripts/lode-index.sh --check
-```
-
-Then deploy preview only, collect one epoch of reach/resource/led-slot evidence, and use
-`scripts/forge-adoption-ops-gate.sh` plus `led-slot-outcomes-<network>.csv` before rolling preprod or
-claiming progress toward 90%+ adoption.
+Implement FAD-17 first with red/green tests: block-limit decoding, deterministic block packing,
+packed-only mempool drain, and bounded body-size/ex-unit telemetry. Then run `bash scripts/lode-index.sh`
+and `bash scripts/lode-index.sh --check` after updating the report/handoff.
