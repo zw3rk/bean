@@ -93,7 +93,7 @@ final class BlockFetchTelemetryTest {
 
     assertEquals(3, fetched.size(), "the wire range is served");
     assertEquals(List.of(100L, 200L, 300L), pulls, "one pull per block actually sent");
-    assertEquals(3, chain.peekCalls, "range preflight checks availability");
+    assertEquals(4, chain.peekCalls, "range preflight checks both endpoints and each served block");
     assertEquals(3, chain.blockCalls, "send loop reads each body once");
   }
 
@@ -118,7 +118,7 @@ final class BlockFetchTelemetryTest {
 
     assertTrue(fetched.isEmpty(), "the server advertises no blocks for a sparse range");
     assertTrue(pulls.isEmpty(), "preflight checks are not reported as peer pulls");
-    assertEquals(2, chain.peekCalls, "preflight stopped at the missing interior body");
+    assertEquals(3, chain.peekCalls, "preflight stopped at the missing interior body");
     assertEquals(0, chain.blockCalls, "no body was wire-served");
   }
 

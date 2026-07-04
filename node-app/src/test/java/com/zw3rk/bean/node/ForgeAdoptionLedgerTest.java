@@ -111,6 +111,52 @@ final class ForgeAdoptionLedgerTest {
   }
 
   @Test
+  void eligibleNoEtaSkipIsAFinalDenominatorFailureRow() {
+    List<String> rows = new ArrayList<>();
+    ForgeAdoptionLedger ledger = new ForgeAdoptionLedger(rows::add);
+
+    ledger.onLedSlot(
+        "preview",
+        43L,
+        "abcd",
+        BlockProducer.OutcomeReason.NO_ETA,
+        Boolean.TRUE,
+        Optional.empty(),
+        "T");
+
+    assertEquals(1, rows.size());
+    String[] c = rows.get(0).trim().split(",", -1);
+    assertEquals("true", c[4], "missing eta on a known led slot counts in the denominator");
+    assertEquals("no_eta", c[5]);
+    assertEquals("not_forged", c[10]);
+    assertEquals("false", c[11]);
+    assertEquals("no_eta", c[12]);
+  }
+
+  @Test
+  void eligibleNoSigmaSkipIsAFinalDenominatorFailureRow() {
+    List<String> rows = new ArrayList<>();
+    ForgeAdoptionLedger ledger = new ForgeAdoptionLedger(rows::add);
+
+    ledger.onLedSlot(
+        "preview",
+        44L,
+        "abcd",
+        BlockProducer.OutcomeReason.NO_SIGMA,
+        Boolean.TRUE,
+        Optional.empty(),
+        "T");
+
+    assertEquals(1, rows.size());
+    String[] c = rows.get(0).trim().split(",", -1);
+    assertEquals("true", c[4], "missing sigma on a known led slot counts in the denominator");
+    assertEquals("no_sigma", c[5]);
+    assertEquals("not_forged", c[10]);
+    assertEquals("false", c[11]);
+    assertEquals("no_sigma", c[12]);
+  }
+
+  @Test
   void orphanedForgeFinalizesEligibleRowAsNotAdopted() {
     List<String> rows = new ArrayList<>();
     ForgeAdoptionLedger ledger = new ForgeAdoptionLedger(rows::add);

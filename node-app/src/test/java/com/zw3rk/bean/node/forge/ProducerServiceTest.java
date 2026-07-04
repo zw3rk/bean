@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.forge;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.ForgeLoop;
@@ -29,6 +30,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongFunction;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -54,6 +56,14 @@ final class ProducerServiceTest {
    * are testing, not the forge itself.
    */
   private static ProducerService.PoolProducer stubPool(boolean leads, AtomicInteger produceCalls) {
+    return stubPool(leads, produceCalls, epoch -> new byte[] {9}, epoch -> Ratio.of(1, 1));
+  }
+
+  private static ProducerService.PoolProducer stubPool(
+      boolean leads,
+      AtomicInteger produceCalls,
+      BlockProducer.FollowEpochNonce followEpochNonce,
+      LongFunction<Ratio> sigmaForEpoch) {
     BlockProducer.ForgeFn fn =
         (wallClock, nonce, sigma, f) -> {
           produceCalls.incrementAndGet();
@@ -72,8 +82,8 @@ final class ProducerServiceTest {
             Ratio.of(1, 1),
             null, // seedNonces — unused (followEpochNonce supplied)
             0L, // seedEpoch
-            epoch -> Ratio.of(1, 1),
-            epoch -> new byte[] {9}); // followEpochNonce ≠ null ⇒ no own-nonce maintenance
+            sigmaForEpoch,
+            followEpochNonce); // followEpochNonce ≠ null ⇒ no own-nonce maintenance
     // loop + onForged are irrelevant to produceAll (only the forged-block emission reads them).
     return new ProducerService.PoolProducer(producer, null, "stub-pool", new AtomicLong(), null);
   }
@@ -180,6 +190,59 @@ final class ProducerServiceTest {
         outcomes.stream().allMatch(o -> o.reason() == BlockProducer.OutcomeReason.FORGE_VETO));
     assertTrue(outcomes.stream().allMatch(o -> Boolean.TRUE.equals(o.eligibleLed())));
     assertEquals(0, produceCalls.get(), "produce() never runs under a veto");
+  }
+
+  @Test
+  void scheduledLedSlotWithoutEtaStaysInTheEligibleDenominator() {
+    AtomicInteger forgeFnCalls = new AtomicInteger();
+    List<ProducerService.PoolProducer> pools =
+        List.of(stubPool(true, forgeFnCalls, epoch -> null, epoch -> Ratio.of(1, 1)));
+
+    List<ProducerService.PoolForge> outcomes =
+        ProducerService.produceScheduled(pools, new int[] {0}, CLOCK, () -> true);
+
+    assertEquals(1, outcomes.size());
+    assertTrue(outcomes.get(0).forged().isEmpty());
+    assertEquals(BlockProducer.OutcomeReason.NO_ETA, outcomes.get(0).reason());
+    assertEquals(
+        Boolean.TRUE,
+        outcomes.get(0).eligibleLed(),
+        "a scheduled led slot skipped for missing eta remains denominator debt");
+    assertEquals(0, forgeFnCalls.get(), "missing eta skips before the forge function");
+  }
+
+  @Test
+  void scheduledLedSlotWithoutSigmaStaysInTheEligibleDenominator() {
+    AtomicInteger forgeFnCalls = new AtomicInteger();
+    List<ProducerService.PoolProducer> pools =
+        List.of(stubPool(true, forgeFnCalls, epoch -> new byte[] {9}, epoch -> null));
+
+    List<ProducerService.PoolForge> outcomes =
+        ProducerService.produceScheduled(pools, new int[] {0}, CLOCK, () -> true);
+
+    assertEquals(1, outcomes.size());
+    assertTrue(outcomes.get(0).forged().isEmpty());
+    assertEquals(BlockProducer.OutcomeReason.NO_SIGMA, outcomes.get(0).reason());
+    assertEquals(
+        Boolean.TRUE,
+        outcomes.get(0).eligibleLed(),
+        "a scheduled led slot skipped for missing sigma remains denominator debt");
+    assertEquals(0, forgeFnCalls.get(), "missing sigma skips before the forge function");
+  }
+
+  @Test
+  void unscheduledMissingEtaKeepsEligibilityUnknown() {
+    AtomicInteger forgeFnCalls = new AtomicInteger();
+    List<ProducerService.PoolProducer> pools =
+        List.of(stubPool(true, forgeFnCalls, epoch -> null, epoch -> Ratio.of(1, 1)));
+
+    List<ProducerService.PoolForge> outcomes = ProducerService.produceAll(pools, CLOCK, () -> true);
+
+    assertEquals(1, outcomes.size());
+    assertTrue(outcomes.get(0).forged().isEmpty());
+    assertEquals(BlockProducer.OutcomeReason.NO_ETA, outcomes.get(0).reason());
+    assertNull(outcomes.get(0).eligibleLed(), "without a schedule, leadership is unknown");
+    assertEquals(0, forgeFnCalls.get(), "missing eta skips before the forge function");
   }
 
   @Test

@@ -26,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.consensus.ChainOrder;
 import com.zw3rk.bean.consensus.MultiPeerSelection;
+import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.Nonce;
 import com.zw3rk.bean.ledger.conway.PraosNonces;
@@ -63,11 +64,25 @@ final class MultiPeerFollowerTest {
 
   private static final byte[] ISSUER = filled(32, 0xA0);
   private static final Tip ANY_TIP = new Tip(Point.ORIGIN, 0);
+  private static final List<byte[]> EMPTY_BODY_SEGMENTS =
+      List.of(
+          new byte[] {(byte) 0x80},
+          new byte[] {(byte) 0x80},
+          new byte[] {(byte) 0xA0},
+          new byte[] {(byte) 0x80});
 
   private static byte[] filled(int n, int b) {
     byte[] a = new byte[n];
     Arrays.fill(a, (byte) b);
     return a;
+  }
+
+  private static byte[] bodyHashOf(List<byte[]> segments) {
+    byte[] concat = new byte[segments.size() * 32];
+    for (int i = 0; i < segments.size(); i++) {
+      System.arraycopy(Blake2b.hash256(segments.get(i)), 0, concat, i * 32, 32);
+    }
+    return Blake2b.hash256(concat);
   }
 
   private static byte[] bare(long blockNo, long slot, byte[] prevHash, int vrf) {
@@ -83,7 +98,7 @@ final class MultiPeerFollowerTest {
         .writeBytes(filled(64, vrf))
         .writeBytes(filled(80, 0x44))
         .writeUInt(1)
-        .writeBytes(filled(32, 0xEE))
+        .writeBytes(bodyHashOf(EMPTY_BODY_SEGMENTS))
         .writeArrayHeader(4)
         .writeBytes(filled(32, 0x55))
         .writeUInt(0)

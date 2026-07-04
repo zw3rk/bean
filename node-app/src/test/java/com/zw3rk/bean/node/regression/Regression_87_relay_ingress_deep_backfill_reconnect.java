@@ -208,6 +208,11 @@ final class Regression_87_relay_ingress_deep_backfill_reconnect {
     }
 
     @Override
+    public Optional<byte[]> peekBlock(Point point) {
+      return delegate.peekBlock(point);
+    }
+
+    @Override
     public Optional<Point> rollbackPoint(Point cursor) {
       return delegate.rollbackPoint(cursor);
     }

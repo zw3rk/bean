@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxProvider;
+import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -68,7 +69,7 @@ final class RelayTxForwarderTest {
     assertEquals(1, entries.size());
     assertArrayEquals(txId(1), entries.get(0).txId());
     assertArrayEquals(tx(1), entries.get(0).tx());
-    assertEquals(tx(1).length, entries.get(0).size());
+    assertEquals(TxSubmission2.txWireSize(tx(1).length), entries.get(0).size());
   }
 
   @Test
