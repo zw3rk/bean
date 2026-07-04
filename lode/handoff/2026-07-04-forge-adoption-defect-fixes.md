@@ -2,7 +2,7 @@
 type: Handoff
 title: "Forge adoption defect fixes handoff"
 date: 2026-07-04
-status: Implementation partial; producer correctness pending
+status: Implementation partial; FAD-17 fixed, producer correctness remaining
 ---
 
 # Forge adoption defect fixes handoff
@@ -24,6 +24,8 @@ Commits on top of the catalogue:
 4. `a4e37c5cb producer: track led-slot outcomes and diffusion pulls`
 5. `188ea6098 ops: add forge adoption evidence gates`
 6. `455a707f8 docs: record forge adoption defect fixes`
+7. `f9f148155 docs(forge): reconcile adoption defect status`
+8. current slice: `producer: pack forge body within block limits`
 
 ## Read-first links
 
@@ -42,9 +44,12 @@ Commits on top of the catalogue:
   outcomes; the final per-led-slot adoption ledger is not implemented yet.
 - FAD-16 backfills early pulls, records total pull counts beyond the first ten timing samples, and
   observes optimized `blockRange` serves per decoded block.
+- FAD-17 is fixed for the full producer path: live pparams retain block body/ex-unit limits,
+  producer packing selects an in-budget subset, Dijkstra certificate segment bytes are accounted for,
+  only selected mempool entries are drained, and `ForgeLoop` has a final fail-closed body-size guard.
 - FAD-10/11/14/15 are reclassified as operational gates with concrete scripts/runbook evidence, but
   still require live reach/topology/memory/resource evidence before production claims.
-- FAD-17/18/19/20 remain open producer correctness/security work.
+- FAD-18/19/20 remain open producer correctness/security work.
 
 ## Blockers / pickup points
 
@@ -62,12 +67,10 @@ Production evidence is still required for operational FADs:
 
 Producer correctness implementation remains:
 
-1. FAD-17: retain `maxBlockBodySize` / `maxBlockExUnits`, pack the mempool before forge, and drain only
-   packed transactions.
-2. FAD-18: resolve enacted protocol major from live pparams at forge time, not once at producer start.
-3. FAD-20: upgrade snapshot-less producer mempools to full validation, or force empty/local-trusted
+1. FAD-18: resolve enacted protocol major from live pparams at forge time, not once at producer start.
+2. FAD-20: upgrade snapshot-less producer mempools to full validation, or force empty/local-trusted
    forge input until UTxO and pparams are available.
-4. FAD-19: fail closed for public-network snapshot trust unless an explicit dev/test override is active
+3. FAD-19: fail closed for public-network snapshot trust unless an explicit dev/test override is active
    and recorded.
 
 ## Verification
@@ -75,6 +78,17 @@ Producer correctness implementation remains:
 The existing branch recorded focused Gradle suites in the fix status report. Re-run the relevant suites
 after each new producer slice; do not rely on the old branch record after changing shared pparams,
 forge, or mempool code.
+
+FAD-17 verification completed in this worktree:
+
+- `:ledger-conway:test --tests com.zw3rk.bean.ledger.conway.SnapshotLoaderTest`
+- `:consensus:test --tests com.zw3rk.bean.consensus.BlockPackerTest`
+- `:node-app:compileTestJava`
+- `:node-app:test --tests com.zw3rk.bean.node.ProducerWiringTest`
+
+The direct broad `:consensus:test` run is not a valid FAD-17 signal in this shell: it ran unrelated
+native crypto/BLS tests and failed on native initialization (`SymbolLookup` / `BlsVote`) before the
+focused packer surface.
 
 Additional shell checks passed:
 
@@ -87,6 +101,7 @@ sh -n cloud/relay-fly/entrypoint-leios.sh
 
 ## Next safe move
 
-Implement FAD-17 first with red/green tests: block-limit decoding, deterministic block packing,
-packed-only mempool drain, and bounded body-size/ex-unit telemetry. Then run `bash scripts/lode-index.sh`
-and `bash scripts/lode-index.sh --check` after updating the report/handoff.
+Implement FAD-18 next with red/green tests: live enacted protocol-major resolution at forge time,
+devnet-only override reporting, and a regression where served pparams changes after producer start.
+Then run `bash scripts/lode-index.sh` and `bash scripts/lode-index.sh --check` after updating the
+report/handoff.

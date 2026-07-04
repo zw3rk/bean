@@ -1,0 +1,154 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.consensus;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.ledger.conway.RawTx;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+
+final class BlockPackerTest {
+
+  @Test
+  void keepsAllTransactionsWhenNoLimitIsExceeded() {
+    RawTx first = tx(uintItem(1), emptyWitness());
+    RawTx second = tx(uintItem(2), redeemerWitness(3, 5));
+    List<RawTx> txs = List.of(first, second);
+
+    BlockPacker.Packed<RawTx> packed =
+        BlockPacker.packRaw(txs, new BlockPacker.Limits(1_000_000, 10, 10));
+
+    assertEquals(txs, packed.selected());
+    assertEquals(txs, packed.rawTxs());
+    assertEquals(BlockForge.body(txs).size(), packed.bodySize());
+    assertEquals(3, packed.exUnitsMem());
+    assertEquals(5, packed.exUnitsSteps());
+    assertEquals(0, packed.droppedForSize());
+    assertEquals(0, packed.droppedForExUnits());
+  }
+
+  @Test
+  void skipsOversizedTransactionAndKeepsLaterTransactionsThatFit() {
+    RawTx first = tx(uintItem(1), emptyWitness());
+    RawTx oversized = tx(bytesItem(96), emptyWitness());
+    RawTx later = tx(uintItem(2), emptyWitness());
+    long limit = BlockForge.body(List.of(first, later)).size();
+    assertTrue(BlockForge.body(List.of(first, oversized)).size() > limit);
+
+    BlockPacker.Packed<RawTx> packed =
+        BlockPacker.packRaw(List.of(first, oversized, later), new BlockPacker.Limits(limit, 0, 0));
+
+    assertEquals(List.of(first, later), packed.selected());
+    assertEquals(List.of(first, later), packed.rawTxs());
+    assertEquals(limit, packed.bodySize());
+    assertEquals(1, packed.droppedForSize());
+    assertEquals(0, packed.droppedForExUnits());
+  }
+
+  @Test
+  void skipsTransactionThatWouldExceedBlockExUnits() {
+    RawTx first = tx(uintItem(1), redeemerWitness(4, 6));
+    RawTx overLimit = tx(uintItem(2), redeemerWitness(7, 3));
+    RawTx later = tx(uintItem(3), emptyWitness());
+
+    BlockPacker.Packed<RawTx> packed =
+        BlockPacker.packRaw(
+            List.of(first, overLimit, later), new BlockPacker.Limits(1_000_000, 8, 10));
+
+    assertEquals(List.of(first, later), packed.selected());
+    assertEquals(List.of(first, later), packed.rawTxs());
+    assertEquals(4, packed.exUnitsMem());
+    assertEquals(6, packed.exUnitsSteps());
+    assertEquals(0, packed.droppedForSize());
+    assertEquals(1, packed.droppedForExUnits());
+  }
+
+  @Test
+  void returnsOnlySelectedSourcesForMempoolDrainRegression() {
+    RawTx first = tx(uintItem(1), emptyWitness());
+    RawTx oversized = tx(bytesItem(96), emptyWitness());
+    RawTx later = tx(uintItem(2), emptyWitness());
+    Map<String, RawTx> rawById = Map.of("first", first, "oversized", oversized, "later", later);
+    long limit = BlockForge.body(List.of(first, later)).size();
+
+    BlockPacker.Packed<String> packed =
+        BlockPacker.pack(
+            List.of("first", "oversized", "later"),
+            rawById::get,
+            new BlockPacker.Limits(limit, 0, 0),
+            0);
+
+    assertEquals(List.of("first", "later"), packed.selected());
+    assertEquals(List.of(first, later), packed.rawTxs());
+    assertEquals(1, packed.droppedForSize());
+  }
+
+  @Test
+  void extraBodyBytesCountAgainstTheBlockBodyLimit() {
+    RawTx first = tx(uintItem(1), emptyWitness());
+    RawTx oversized = tx(bytesItem(96), emptyWitness());
+    RawTx later = tx(uintItem(2), emptyWitness());
+    long extraBodyBytes = 7;
+    long limit = BlockForge.body(List.of(first, later)).size() + extraBodyBytes;
+
+    BlockPacker.Packed<RawTx> packed =
+        BlockPacker.packRaw(
+            List.of(first, oversized, later),
+            new BlockPacker.Limits(limit, 0, 0),
+            extraBodyBytes);
+
+    assertEquals(List.of(first, later), packed.selected());
+    assertEquals(limit, packed.bodySize());
+    assertEquals(1, packed.droppedForSize());
+  }
+
+  private static RawTx tx(byte[] body, byte[] witnessSet) {
+    return new RawTx(body, witnessSet, null, true);
+  }
+
+  private static byte[] uintItem(long value) {
+    return new CborWriter().writeUInt(value).toByteArray();
+  }
+
+  private static byte[] bytesItem(int length) {
+    return new CborWriter().writeBytes(new byte[length]).toByteArray();
+  }
+
+  private static byte[] emptyWitness() {
+    return new CborWriter().writeMapHeader(0).toByteArray();
+  }
+
+  private static byte[] redeemerWitness(long mem, long steps) {
+    return new CborWriter()
+        .writeMapHeader(1)
+        .writeUInt(5)
+        .writeMapHeader(1)
+        .writeArrayHeader(2)
+        .writeUInt(0)
+        .writeUInt(0)
+        .writeArrayHeader(2)
+        .writeUInt(0)
+        .writeArrayHeader(2)
+        .writeUInt(mem)
+        .writeUInt(steps)
+        .toByteArray();
+  }
+}

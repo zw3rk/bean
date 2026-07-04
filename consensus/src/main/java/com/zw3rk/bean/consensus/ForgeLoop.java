@@ -156,7 +156,8 @@ public final class ForgeLoop {
     FORGED,
     KES_EXPIRED,
     FORGE_VETO,
-    TIP_MOVED
+    TIP_MOVED,
+    BLOCK_TOO_LARGE
   }
 
   /** The last slot decision, exposed so node-app can write a led-slot denominator row. */
@@ -164,6 +165,7 @@ public final class ForgeLoop {
 
   private volatile StageTiming lastStageTiming = new StageTiming(0, 0, 0, 0);
   private volatile ForgeDecision lastDecision = new ForgeDecision(-1, OutcomeReason.NOT_LED);
+  private volatile java.util.function.LongSupplier maxBlockBodySize = () -> 0;
 
   /** Per-stage timing of the most recent forge. */
   public StageTiming lastStageTiming() {
@@ -414,6 +416,11 @@ public final class ForgeLoop {
     this.leiosCertForSlot = source;
   }
 
+  /** Install the live block-body size limit used as a final fail-closed forge guard. */
+  public void setMaxBlockBodySizeSupplier(java.util.function.LongSupplier source) {
+    this.maxBlockBodySize = source == null ? () -> 0 : source;
+  }
+
   /**
    * Forge for {@code slot} if the pool leads it and the KES key can sign that slot's period,
    * including {@code bodyTxs} (e.g. {@code mempool.bodyTxs()}; empty ⇒ an empty block). On success
@@ -568,6 +575,14 @@ public final class ForgeLoop {
       // Conway arm-7 block: the four-segment hashAlonzoTxSeq over the body's own segments.
       bodyHash = BlockForge.bodyHash(body);
       bodySize = body.size();
+    }
+    long maxBodySize = maxBlockBodySize.getAsLong();
+    if (maxBodySize > 0 && bodySize > maxBodySize) {
+      System.err.printf(
+          "⚒️  not forging slot %d: packed body is %d bytes but maxBlockBodySize is %d%n",
+          slot, bodySize, maxBodySize);
+      lastDecision = new ForgeDecision(slot, OutcomeReason.BLOCK_TOO_LARGE);
+      return Optional.empty();
     }
     long tHashCert =
         System.nanoTime(); // WP3b: body_hash_or_cert = body hash + Dijkstra/cert select

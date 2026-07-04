@@ -16,14 +16,25 @@
  */
 package com.zw3rk.bean.node;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.consensus.BlockForge;
+import com.zw3rk.bean.consensus.BlockPacker;
+import com.zw3rk.bean.consensus.leios.DijkstraBlock;
+import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.RawTx;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.node.forge.BlockProducer;
+import java.util.List;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -172,5 +183,74 @@ final class ProducerWiringTest {
 
     // Slot 5: both allow ⇒ forge.
     assertTrue(gate.test(5), "both allow ⇒ forge");
+  }
+
+  @Test
+  void packMempoolSnapshotForForgeDrainsOnlyIncludedTransactions() {
+    Mempool.Tx first = mempoolTx(1, uintItem(1), emptyWitness());
+    Mempool.Tx oversized = mempoolTx(2, bytesItem(96), emptyWitness());
+    Mempool.Tx later = mempoolTx(3, uintItem(2), emptyWitness());
+    long extraBodyBytes = 7;
+    long limit =
+        BlockForge.body(List.of(first.toRawTx().orElseThrow(), later.toRawTx().orElseThrow()))
+            .size()
+            + extraBodyBytes;
+
+    BlockPacker.Packed<Mempool.Tx> packed =
+        ProducerWiring.packMempoolSnapshotForForge(
+            List.of(first, oversized, later),
+            new BlockPacker.Limits(limit, 0, 0),
+            extraBodyBytes);
+
+    assertEquals(List.of(first, later), packed.selected());
+    assertEquals(2, packed.rawTxs().size());
+    assertArrayEquals(first.rawBody(), packed.rawTxs().get(0).body());
+    assertArrayEquals(later.rawBody(), packed.rawTxs().get(1).body());
+    assertEquals(limit, packed.bodySize());
+    assertEquals(1, packed.droppedForSize());
+  }
+
+  @Test
+  void extraBodyBytesForForgeOnlyChargesDijkstraCertificateSegments() {
+    assertEquals(
+        0,
+        ProducerWiring.extraBodyBytesForForge(
+            Era.CONWAY.protocolMajorLow(), slot -> Optional.empty(), 42));
+    byte[] cert = new byte[] {1, 2, 3, 4};
+    assertEquals(
+        cert.length + DijkstraBlock.absentPerasCertSegment().length,
+        ProducerWiring.extraBodyBytesForForge(
+            Era.DIJKSTRA.protocolMajorLow(), slot -> Optional.of(cert), 42));
+  }
+
+  @Test
+  void liveMaxBlockBodySizeIsZeroWhenPparamsAreUnavailable() {
+    assertEquals(0, ProducerWiring.liveMaxBlockBodySize(null));
+    assertEquals(0, ProducerWiring.liveMaxBlockBodySize(() -> null));
+    assertEquals(0, ProducerWiring.liveMaxBlockBodySize(() -> new byte[] {0x01}));
+  }
+
+  private static Mempool.Tx mempoolTx(int id, byte[] body, byte[] witnessSet) {
+    return new Mempool.Tx(
+        new Transaction(new byte[] {(byte) id}, List.of(), List.of(), 0),
+        new WitnessSet(List.of()),
+        body,
+        witnessSet,
+        null,
+        new byte[] {(byte) id},
+        true,
+        body.length + witnessSet.length);
+  }
+
+  private static byte[] uintItem(long value) {
+    return new CborWriter().writeUInt(value).toByteArray();
+  }
+
+  private static byte[] bytesItem(int length) {
+    return new CborWriter().writeBytes(new byte[length]).toByteArray();
+  }
+
+  private static byte[] emptyWitness() {
+    return new CborWriter().writeMapHeader(0).toByteArray();
   }
 }

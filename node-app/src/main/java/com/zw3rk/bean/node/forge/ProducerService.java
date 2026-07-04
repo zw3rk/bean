@@ -704,12 +704,13 @@ public final class ProducerService {
             seedEpoch,
             stabilityWindow,
             activeSlotCoeff,
-            pendingTxs,
+            slot -> pendingTxs.get(),
             onForged,
             sigmaForEpoch,
             followEpochNonce,
             forgeableGate,
-            leiosCertSource);
+            leiosCertSource,
+            () -> com.zw3rk.bean.node.localclient.ConwayDefaults.MAX_BLOCK_BODY_SIZE);
     // A single pool never pays the multi-pool serial-VRF batch, so it needs no precomputed schedule
     // (null ⇒ the live per-slot path). The schedule optimization is wired only for the multi-pool
     // node (ProducerWiring), where the ~7-20 ms batch of 20 pools' VRF checks was the announce lag.
@@ -778,12 +779,13 @@ public final class ProducerService {
       long seedEpoch,
       long stabilityWindow,
       Ratio activeSlotCoeff,
-      Supplier<List<com.zw3rk.bean.ledger.conway.RawTx>> pendingTxs,
+      LongFunction<List<com.zw3rk.bean.ledger.conway.RawTx>> pendingTxs,
       Consumer<ForgeLoop.Forged> onForged,
       LongFunction<Ratio> sigmaForEpoch,
       BlockProducer.FollowEpochNonce followEpochNonce,
       java.util.function.LongPredicate forgeableGate,
-      java.util.function.LongFunction<Optional<byte[]>> leiosCertSource) {
+      java.util.function.LongFunction<Optional<byte[]>> leiosCertSource,
+      java.util.function.LongSupplier maxBlockBodySize) {
     SodiumVrf.KeyPair vrf = new SodiumVrf.KeyPair(keys.vrfVerificationKey(), keys.vrfSecretKey());
     ForgeLoop loop =
         new ForgeLoop(
@@ -808,6 +810,7 @@ public final class ProducerService {
     if (leiosCertSource != null) {
       loop.setLeiosCertSource(leiosCertSource);
     }
+    loop.setMaxBlockBodySizeSupplier(maxBlockBodySize);
     // logLeaps=false (#104): the consolidated runner logs slot leaps once for the shared thread, so
     // each per-pool service stays quiet (else N pools would print the same line) but still COUNTS.
     ForgeService service = new ForgeService(loop, slotClock, pendingTxs, false);
@@ -1219,6 +1222,7 @@ public final class ProducerService {
       case KES_EXPIRED -> BlockProducer.OutcomeReason.KES_EXPIRED;
       case FORGE_VETO -> BlockProducer.OutcomeReason.FORGE_VETO;
       case TIP_MOVED -> BlockProducer.OutcomeReason.TIP_MOVED;
+      case BLOCK_TOO_LARGE -> BlockProducer.OutcomeReason.BLOCK_TOO_LARGE;
       case NOT_LED -> producerReason;
     };
   }
@@ -1229,7 +1233,7 @@ public final class ProducerService {
       return scheduledLeader;
     }
     return switch (reason) {
-      case FORGED, KES_EXPIRED, FORGE_VETO, TIP_MOVED, EXCEPTION -> Boolean.TRUE;
+      case FORGED, KES_EXPIRED, FORGE_VETO, TIP_MOVED, BLOCK_TOO_LARGE, EXCEPTION -> Boolean.TRUE;
       case NOT_LED -> Boolean.FALSE;
       case NO_ETA, NO_SIGMA, CHAIN_VETO -> null;
     };

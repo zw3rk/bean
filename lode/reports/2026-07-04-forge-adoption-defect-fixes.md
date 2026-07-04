@@ -25,6 +25,8 @@ Related handoff:
 - `a4e37c5cb producer: track led-slot outcomes and diffusion pulls`
 - `188ea6098 ops: add forge adoption evidence gates`
 - `455a707f8 docs: record forge adoption defect fixes`
+- `f9f148155 docs(forge): reconcile adoption defect status`
+- current slice: `producer: pack forge body within block limits`
 
 ## Status by FAD
 
@@ -46,7 +48,7 @@ Related handoff:
 | FAD-14 relay memory/fan-out | Gated; not production-proven | Mux no longer buffers whole outbound messages; relay soak/reach gates are documented and scripted, but a 256 MB adversarial fan-out soak is still required. |
 | FAD-15 Darwin co-hosting pressure | Partial/gated | Darwin resource CSV is gated for CPU/load/swap/free memory/per-JVM RSS; wake/slot-leap/GC leader-window evidence remains open. |
 | FAD-16 diffusion telemetry gaps | Fixed | Early pulls are backfilled; total pulls are uncapped; `blockRange` emits per-block pull events. |
-| FAD-17 block packing | Open | Producer still snapshots and forges the full mempool; block body size and block ex-unit packing limits are not enforced. |
+| FAD-17 block packing | Fixed | `ProtocolParams` retains `maxBlockBodySize` and `maxBlockExUnits`; `BlockPacker` selects a deterministic in-budget subset, accounts for Dijkstra certificate segments, and producer wiring drains only selected txs. `ForgeLoop` has a final fail-closed body-size guard. |
 | FAD-18 protocol-major stamping | Open | Unsupported future majors are refused, but headers still use a startup-fixed `protocolMajor`. |
 | FAD-19 snapshot trust | Open/ops | Verification primitives exist, but public producer ops still allow `--insecure-snapshot` and warn-only missing artifacts. |
 | FAD-20 snapshot-less mempool validation | Open | Snapshot-less producer paths still keep relaxed witness-only mempool validation unless another policy blocks forge input. |
@@ -123,6 +125,36 @@ nix develop -c gradle :node-app:test \
   --offline --console=plain --no-build-cache --rerun-tasks
 ```
 
+FAD-17 block packing:
+
+```bash
+PATH=/nix/store/xmn0kibdl749a2yk9z32jwwf9psvcpnd-gradle-9.4.1/bin:/nix/store/p0fy6lv6h3f4sbax86n6mh08fpzw34hf-temurin-bin-25.0.3/bin:$PATH \
+JAVA_HOME=/nix/store/p0fy6lv6h3f4sbax86n6mh08fpzw34hf-temurin-bin-25.0.3 \
+gradle --no-daemon --console=plain :ledger-conway:test \
+  --tests com.zw3rk.bean.ledger.conway.SnapshotLoaderTest
+
+PATH=/nix/store/xmn0kibdl749a2yk9z32jwwf9psvcpnd-gradle-9.4.1/bin:/nix/store/p0fy6lv6h3f4sbax86n6mh08fpzw34hf-temurin-bin-25.0.3/bin:$PATH \
+JAVA_HOME=/nix/store/p0fy6lv6h3f4sbax86n6mh08fpzw34hf-temurin-bin-25.0.3 \
+gradle --no-daemon --console=plain :consensus:test \
+  --tests com.zw3rk.bean.consensus.BlockPackerTest
+
+PATH=/nix/store/xmn0kibdl749a2yk9z32jwwf9psvcpnd-gradle-9.4.1/bin:/nix/store/p0fy6lv6h3f4sbax86n6mh08fpzw34hf-temurin-bin-25.0.3/bin:$PATH \
+JAVA_HOME=/nix/store/p0fy6lv6h3f4sbax86n6mh08fpzw34hf-temurin-bin-25.0.3 \
+gradle --no-daemon --console=plain :node-app:compileTestJava
+
+PATH=/nix/store/xmn0kibdl749a2yk9z32jwwf9psvcpnd-gradle-9.4.1/bin:/nix/store/p0fy6lv6h3f4sbax86n6mh08fpzw34hf-temurin-bin-25.0.3/bin:$PATH \
+JAVA_HOME=/nix/store/p0fy6lv6h3f4sbax86n6mh08fpzw34hf-temurin-bin-25.0.3 \
+gradle --no-daemon --console=plain :node-app:test \
+  --tests com.zw3rk.bean.node.ProducerWiringTest
+```
+
+Notes:
+
+- The first red runs failed on the new missing `ProtocolParams` accessors and missing `BlockPacker`.
+- A combined direct `:consensus:test` run broadened past `BlockPackerTest` and failed existing native
+  crypto/BLS tests in the direct store-path environment (`SymbolLookup` / `BlsVote` initialization),
+  so FAD-17 verification used the focused packer test plus node-app compile/test checks.
+
 Operational script checks:
 
 ```bash
@@ -141,13 +173,15 @@ release gates and fail-closed topology naming, but they still require live evide
 - adversarial relay memory/fan-out soak evidence before increasing public pressure,
 - darwin-2 resource samples across leader-slot windows.
 
-FAD-17, FAD-18, FAD-19, FAD-20, and the final FAD-09 KPI ledger remain implementation work. The next
-safe code slice is FAD-17 block packing because it adds the pparams plumbing that FAD-18 and FAD-20
-also need.
+FAD-18, FAD-19, FAD-20, and the final FAD-09 KPI ledger remain implementation work. FAD-17's
+remaining risk is operational: the full producer path now packs against live pparams, but a live
+busy-mempool soak should still confirm dropped-for-size/ex-units telemetry and adoption behavior
+under pressure.
 
 ## Next safe move
 
-Implement FAD-17 first: retain `maxBlockBodySize` / `maxBlockExUnits`, pack the mempool before forge,
-drain only packed transactions, and add positive/negative/regression tests. Then move to FAD-18 live
-protocol-major stamping, FAD-20 snapshot-less mempool safety, and FAD-19 snapshot trust policy before
-claiming the catalogue is fully fixed.
+Implement FAD-18 live protocol-major stamping: resolve the enacted major from live pparams at forge
+time, keep explicit `--protocol-major` as a devnet-only loud override, and ensure the final block era
+and header protocol version cannot drift across a mid-run enactment. Then move to FAD-20
+snapshot-less mempool safety and FAD-19 snapshot trust policy before claiming the catalogue is fully
+fixed.

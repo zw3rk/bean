@@ -1,0 +1,157 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.consensus;
+
+import com.zw3rk.bean.ledger.conway.ConwayTx;
+import com.zw3rk.bean.ledger.conway.ProtocolParams;
+import com.zw3rk.bean.ledger.conway.RawTx;
+import com.zw3rk.bean.ledger.conway.WitnessSet;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+import java.util.function.Function;
+
+/**
+ * Selects a forge body that respects the enacted block-size and block-execution-unit limits.
+ *
+ * <p>The packer is intentionally conservative: it preserves candidate order, skips only the
+ * transaction that would exceed a limit, and continues considering later candidates. It returns the
+ * selected source objects alongside the raw forge inputs so producer wiring can drain only the
+ * transactions actually included in the block.
+ */
+public final class BlockPacker {
+  private BlockPacker() {}
+
+  public record Limits(long maxBlockBodySize, long maxBlockExUnitsMem, long maxBlockExUnitsSteps) {
+    public static final Limits UNBOUNDED = new Limits(0, 0, 0);
+
+    public static Limits from(ProtocolParams pparams) {
+      return pparams == null
+          ? UNBOUNDED
+          : new Limits(
+              pparams.maxBlockBodySize(),
+              pparams.maxBlockExUnitsMem(),
+              pparams.maxBlockExUnitsSteps());
+    }
+
+    public static Limits emptyBlockOnly() {
+      return new Limits(BlockForge.body(List.of()).size(), 0, 0);
+    }
+
+    boolean hasBodyLimit() {
+      return maxBlockBodySize > 0;
+    }
+
+    boolean hasExUnitLimit() {
+      return maxBlockExUnitsMem > 0 || maxBlockExUnitsSteps > 0;
+    }
+  }
+
+  public record Packed<T>(
+      List<T> selected,
+      List<RawTx> rawTxs,
+      long bodySize,
+      long exUnitsMem,
+      long exUnitsSteps,
+      int droppedForSize,
+      int droppedForExUnits) {
+    public Packed {
+      selected = List.copyOf(selected);
+      rawTxs = List.copyOf(rawTxs);
+    }
+  }
+
+  public static Packed<RawTx> packRaw(List<RawTx> candidates, Limits limits) {
+    return pack(candidates, Function.identity(), limits, 0);
+  }
+
+  public static Packed<RawTx> packRaw(List<RawTx> candidates, Limits limits, long extraBodyBytes) {
+    return pack(candidates, Function.identity(), limits, extraBodyBytes);
+  }
+
+  public static <T> Packed<T> pack(
+      List<T> candidates, Function<T, RawTx> rawTx, Limits limits, long extraBodyBytes) {
+    Objects.requireNonNull(candidates, "candidates");
+    Objects.requireNonNull(rawTx, "rawTx");
+    if (extraBodyBytes < 0) {
+      throw new IllegalArgumentException("extraBodyBytes must be non-negative");
+    }
+    Limits effective = limits == null ? Limits.UNBOUNDED : limits;
+    List<T> selected = new ArrayList<>();
+    List<RawTx> selectedRaw = new ArrayList<>();
+    long bodySize = bodySize(selectedRaw, extraBodyBytes);
+    long exUnitsMem = 0;
+    long exUnitsSteps = 0;
+    int droppedForSize = 0;
+    int droppedForExUnits = 0;
+
+    for (T candidate : candidates) {
+      RawTx tx = rawTx.apply(candidate);
+      if (tx == null) {
+        continue;
+      }
+      ExUnits exUnits = declaredExUnits(tx);
+      long nextMem = Math.addExact(exUnitsMem, exUnits.mem);
+      long nextSteps = Math.addExact(exUnitsSteps, exUnits.steps);
+      if (exceedsExUnits(effective, nextMem, nextSteps)) {
+        droppedForExUnits++;
+        continue;
+      }
+
+      selectedRaw.add(tx);
+      long nextBodySize = bodySize(selectedRaw, extraBodyBytes);
+      if (effective.hasBodyLimit() && nextBodySize > effective.maxBlockBodySize()) {
+        selectedRaw.remove(selectedRaw.size() - 1);
+        droppedForSize++;
+        continue;
+      }
+
+      selected.add(candidate);
+      bodySize = nextBodySize;
+      exUnitsMem = nextMem;
+      exUnitsSteps = nextSteps;
+    }
+
+    return new Packed<>(
+        selected, selectedRaw, bodySize, exUnitsMem, exUnitsSteps, droppedForSize, droppedForExUnits);
+  }
+
+  private static long bodySize(List<RawTx> txs, long extraBodyBytes) {
+    return Math.addExact(BlockForge.body(txs).size(), extraBodyBytes);
+  }
+
+  private static boolean exceedsExUnits(Limits limits, long mem, long steps) {
+    if (!limits.hasExUnitLimit()) {
+      return false;
+    }
+    return (limits.maxBlockExUnitsMem() > 0 && mem > limits.maxBlockExUnitsMem())
+        || (limits.maxBlockExUnitsSteps() > 0 && steps > limits.maxBlockExUnitsSteps());
+  }
+
+  private static ExUnits declaredExUnits(RawTx tx) {
+    WitnessSet witnessSet = ConwayTx.decodeWitnessSet(tx.witnessSet());
+    long mem = 0;
+    long steps = 0;
+    for (WitnessSet.Redeemer redeemer : witnessSet.redeemers()) {
+      mem = Math.addExact(mem, redeemer.exUnitsMem());
+      steps = Math.addExact(steps, redeemer.exUnitsSteps());
+    }
+    return new ExUnits(mem, steps);
+  }
+
+  private record ExUnits(long mem, long steps) {}
+}

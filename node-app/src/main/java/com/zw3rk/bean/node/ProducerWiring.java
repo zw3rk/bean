@@ -16,13 +16,16 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.consensus.BlockPacker;
 import com.zw3rk.bean.consensus.SlotClock;
+import com.zw3rk.bean.consensus.leios.DijkstraBlock;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.Enact;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.Nonce;
 import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.ledger.conway.RawTx;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.node.forge.BlockProducer;
@@ -74,6 +77,76 @@ final class ProducerWiring {
           Enact.protocolVersionOf(SnapshotLoader.rawProtocolParams(snapshotStateBytes)).major();
     }
     return ForgeServeMain.forgeProtocolMajor();
+  }
+
+  static BlockPacker.Limits blockPackingLimits(
+      java.util.function.Supplier<byte[]> servedPParams,
+      java.util.concurrent.atomic.AtomicBoolean warnedUnavailable) {
+    if (servedPParams == null) {
+      warnBlockPackingFailClosed(warnedUnavailable, "no live pparams supplier");
+      return BlockPacker.Limits.emptyBlockOnly();
+    }
+    try {
+      byte[] cbor = servedPParams.get();
+      if (cbor == null || cbor.length == 0) {
+        warnBlockPackingFailClosed(warnedUnavailable, "live pparams supplier returned no bytes");
+        return BlockPacker.Limits.emptyBlockOnly();
+      }
+      return BlockPacker.Limits.from(SnapshotLoader.protocolParamsFromArray(cbor));
+    } catch (RuntimeException e) {
+      warnBlockPackingFailClosed(
+          warnedUnavailable, "could not decode live pparams block limits: " + e.getMessage());
+      return BlockPacker.Limits.emptyBlockOnly();
+    }
+  }
+
+  static BlockPacker.Packed<Mempool.Tx> packMempoolSnapshotForForge(
+      List<Mempool.Tx> snapshot, BlockPacker.Limits limits) {
+    return packMempoolSnapshotForForge(snapshot, limits, 0);
+  }
+
+  static BlockPacker.Packed<Mempool.Tx> packMempoolSnapshotForForge(
+      List<Mempool.Tx> snapshot, BlockPacker.Limits limits, long extraBodyBytes) {
+    return BlockPacker.pack(snapshot, tx -> tx.toRawTx().orElse(null), limits, extraBodyBytes);
+  }
+
+  static long extraBodyBytesForForge(
+      int protocolMajor,
+      java.util.function.LongFunction<java.util.Optional<byte[]>> leiosCertSource,
+      long slot) {
+    boolean forgeDijkstra =
+        Era.forProtocolMajor(protocolMajor).map(e -> e == Era.DIJKSTRA).orElse(false);
+    if (!forgeDijkstra) {
+      return 0;
+    }
+    byte[] leiosCert =
+        leiosCertSource == null
+            ? DijkstraBlock.emptyLeiosCertSegment()
+            : leiosCertSource.apply(slot).orElse(DijkstraBlock.emptyLeiosCertSegment());
+    return (long) leiosCert.length + DijkstraBlock.absentPerasCertSegment().length;
+  }
+
+  static long liveMaxBlockBodySize(java.util.function.Supplier<byte[]> servedPParams) {
+    if (servedPParams == null) {
+      return 0;
+    }
+    try {
+      byte[] cbor = servedPParams.get();
+      return cbor == null || cbor.length == 0
+          ? 0
+          : SnapshotLoader.protocolParamsFromArray(cbor).maxBlockBodySize();
+    } catch (RuntimeException e) {
+      return 0;
+    }
+  }
+
+  private static void warnBlockPackingFailClosed(
+      java.util.concurrent.atomic.AtomicBoolean warned, String reason) {
+    if (warned == null || warned.compareAndSet(false, true)) {
+      System.err.printf(
+          "⚒️  WARNING: %s; forging empty block bodies until live block limits are available%n",
+          reason);
+    }
   }
 
   /**
@@ -665,11 +738,32 @@ final class ProducerWiring {
         // shared mempool is also pruned by the follower on adoption of others' blocks.
         java.util.concurrent.atomic.AtomicReference<List<Mempool.Tx>> capturedBody =
             new java.util.concurrent.atomic.AtomicReference<>(List.of());
-        java.util.function.Supplier<List<com.zw3rk.bean.ledger.conway.RawTx>> pendingTxs =
-            () -> {
+        java.util.concurrent.atomic.AtomicBoolean warnedBlockPackingUnavailable =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+        java.util.function.Supplier<BlockPacker.Limits> liveBlockPackingLimits =
+            () -> blockPackingLimits(servedPParams, warnedBlockPackingUnavailable);
+        java.util.function.LongFunction<List<RawTx>> pendingTxs =
+            slot -> {
               List<Mempool.Tx> snapshot = mempool.snapshot();
-              capturedBody.set(snapshot);
-              return snapshot.stream().flatMap(t -> t.toRawTx().stream()).toList();
+              BlockPacker.Limits limits = liveBlockPackingLimits.get();
+              BlockPacker.Packed<Mempool.Tx> packed =
+                  packMempoolSnapshotForForge(
+                      snapshot, limits, extraBodyBytesForForge(protocolMajor, leiosCertSource, slot));
+              capturedBody.set(packed.selected());
+              int dropped = packed.droppedForSize() + packed.droppedForExUnits();
+              if (dropped > 0) {
+                System.out.printf(
+                    "⚒️  packed %d/%d tx(s), body=%d bytes, exUnits=[%d,%d], dropped size=%d,"
+                        + " exUnits=%d%n",
+                    packed.rawTxs().size(),
+                    snapshot.size(),
+                    packed.bodySize(),
+                    packed.exUnitsMem(),
+                    packed.exUnitsSteps(),
+                    packed.droppedForSize(),
+                    packed.droppedForExUnits());
+              }
+              return packed.rawTxs();
             };
         java.util.function.Consumer<com.zw3rk.bean.consensus.ForgeLoop.Forged> onForged =
             forged -> {
@@ -727,7 +821,8 @@ final class ProducerWiring {
                 sigmaForEpoch,
                 followEpochNonce,
                 forgeableGate,
-                leiosCertSource));
+                leiosCertSource,
+                () -> liveMaxBlockBodySize(servedPParams)));
         // #75: capture this pool's leadership-schedule inputs (same VRF key + the raw null-on-miss
         // σ
         // the producer's leadership uses) in producer order, so the schedule's verdict is

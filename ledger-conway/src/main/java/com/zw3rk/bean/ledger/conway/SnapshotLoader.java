@@ -229,7 +229,7 @@ public final class SnapshotLoader {
     long fieldCount = r.readArrayHeader(); // PParams positional array
     long minFeeA = r.readUInt(); // idx 0
     long minFeeB = r.readUInt(); // idx 1
-    r.skipValue(); // 2 maxBlockBodySize
+    long maxBlockBodySize = r.readUInt(); // 2 maxBlockBodySize
     long maxTxSize = r.readUInt(); // 3
     r.skipValue(); // 4 maxBlockHeaderSize
     long keyDeposit = r.readUInt(); // 5
@@ -248,6 +248,8 @@ public final class SnapshotLoader {
     long maxCollateralInputs = 0;
     long maxTxExUnitsMem = 0;
     long maxTxExUnitsSteps = 0;
+    long maxBlockExUnitsMem = 0;
+    long maxBlockExUnitsSteps = 0;
     long govActionDeposit = 0;
     Ratio refScriptCostPerByte = Ratio.ZERO;
     Ratio priceMem = Ratio.ZERO;
@@ -263,7 +265,9 @@ public final class SnapshotLoader {
       r.readArrayHeader(); // 17 maxTxExUnits = [mem, steps]
       maxTxExUnitsMem = r.readUInt();
       maxTxExUnitsSteps = r.readUInt();
-      r.skipValue(); // 18 maxBlockExUnits
+      r.readArrayHeader(); // 18 maxBlockExUnits = [mem, steps]
+      maxBlockExUnitsMem = r.readUInt();
+      maxBlockExUnitsSteps = r.readUInt();
       maxValSize = r.readUInt(); // 19 maxValSize
       collateralPercentage = r.readUInt(); // 20 collateralPercentage
       maxCollateralInputs = r.readUInt(); // 21 maxCollateralInputs
@@ -291,7 +295,10 @@ public final class SnapshotLoader {
         govActionDeposit,
         costModels,
         priceMem,
-        priceSteps);
+        priceSteps,
+        maxBlockBodySize,
+        maxBlockExUnitsMem,
+        maxBlockExUnitsSteps);
   }
 
   /**

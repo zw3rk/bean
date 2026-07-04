@@ -19,10 +19,11 @@ package com.zw3rk.bean.ledger.conway;
 /**
  * The protocol parameters M2 phase-1 validation needs, read positionally from the Conway PParams
  * array (order per cardano-ledger {@code EncCBOR (ConwayPParams Identity)}): the linear min-fee
- * coefficients (idx 0/1), the max transaction size (idx 3), the stake-key / pool deposits (idx
- * 5/6), coins-per-UTxO-byte (idx 14), the execution-unit prices (idx 16, a {@code [priceMem,
- * priceSteps]} rational pair), and the reference-script cost per byte (idx 30, the last Conway
- * field).
+ * coefficients (idx 0/1), the block-body size limit (idx 2), the max transaction size (idx 3), the
+ * stake-key / pool deposits (idx 5/6), coins-per-UTxO-byte (idx 14), the execution-unit prices (idx
+ * 16, a {@code [priceMem, priceSteps]} rational pair), the transaction execution-unit limit (idx
+ * 17), the block execution-unit limit (idx 18), and the reference-script cost per byte (idx 30, the
+ * last Conway field).
  *
  * <p>{@code priceMem}/{@code priceSteps} are the Plutus execution-unit prices (lovelace per memory
  * unit / per CPU step) as exact rationals — the cardanoscan {@code priceMem}/{@code priceSteps}
@@ -53,7 +54,10 @@ public record ProtocolParams(
     long govActionDeposit,
     CostModels costModels,
     Ratio priceMem,
-    Ratio priceSteps) {
+    Ratio priceSteps,
+    long maxBlockBodySize,
+    long maxBlockExUnitsMem,
+    long maxBlockExUnitsSteps) {
 
   /** The min-UTxO constant overhead (20 words × 8 bytes), per babbageMinUTxOValue. */
   public static final long MIN_UTXO_OVERHEAD = 160;
@@ -178,10 +182,10 @@ public record ProtocolParams(
 
   /**
    * The 13-field form without the deployed cost models — defaults them to {@link CostModels#EMPTY}
-   * (Plutus eval falls back to the vendored variant-E model) and the execution-unit prices to
-   * {@link Ratio#ZERO}. The full snapshot load uses the 16-arg canonical constructor so phase-2
-   * evaluates against the chain's per-PV cost model and the served pparams carry the execution
-   * prices.
+   * (Plutus eval falls back to the vendored variant-E model), the execution-unit prices to {@link
+   * Ratio#ZERO}, and block limits to 0 (no check). The full snapshot load uses the 19-arg canonical
+   * constructor so phase-2 evaluates against the chain's per-PV cost model and the producer carries
+   * the live block limits.
    */
   public ProtocolParams(
       long minFeeA,
@@ -216,9 +220,10 @@ public record ProtocolParams(
 
   /**
    * The 14-field form with the deployed cost models but without the execution-unit prices (idx 16)
-   * — defaults {@code priceMem}/{@code priceSteps} to {@link Ratio#ZERO} (no execution-price info).
-   * The full snapshot load uses the 16-arg canonical constructor ({@code
-   * SnapshotLoader.decodePParamsArray}) so the served pparams carry the chain's execution prices.
+   * or block limits — defaults {@code priceMem}/{@code priceSteps} to {@link Ratio#ZERO} (no
+   * execution-price info) and block limits to 0 (no check). The full snapshot load uses the 19-arg
+   * canonical constructor ({@code SnapshotLoader.decodePParamsArray}) so the served pparams carry
+   * the chain's execution prices and block limits.
    */
   public ProtocolParams(
       long minFeeA,
@@ -251,7 +256,53 @@ public record ProtocolParams(
         govActionDeposit,
         costModels,
         Ratio.ZERO,
-        Ratio.ZERO);
+        Ratio.ZERO,
+        0,
+        0,
+        0);
+  }
+
+  /**
+   * Back-compatible full form before FAD-17 added block-level packing limits. Defaults block limits
+   * to 0 (no check) for tests and old callers that only validate individual transactions.
+   */
+  public ProtocolParams(
+      long minFeeA,
+      long minFeeB,
+      long keyDeposit,
+      long poolDeposit,
+      long maxTxSize,
+      long coinsPerUtxoByte,
+      Ratio minFeeRefScriptCostPerByte,
+      long collateralPercentage,
+      long maxValSize,
+      long maxCollateralInputs,
+      long maxTxExUnitsMem,
+      long maxTxExUnitsSteps,
+      long govActionDeposit,
+      CostModels costModels,
+      Ratio priceMem,
+      Ratio priceSteps) {
+    this(
+        minFeeA,
+        minFeeB,
+        keyDeposit,
+        poolDeposit,
+        maxTxSize,
+        coinsPerUtxoByte,
+        minFeeRefScriptCostPerByte,
+        collateralPercentage,
+        maxValSize,
+        maxCollateralInputs,
+        maxTxExUnitsMem,
+        maxTxExUnitsSteps,
+        govActionDeposit,
+        costModels,
+        priceMem,
+        priceSteps,
+        0,
+        0,
+        0);
   }
 
   /** Minimum fee for a transaction of {@code txSizeBytes} with no reference scripts. */

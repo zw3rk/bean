@@ -66,6 +66,7 @@ public final class BlockProducer {
     KES_EXPIRED,
     FORGE_VETO,
     TIP_MOVED,
+    BLOCK_TOO_LARGE,
     EXCEPTION,
     CHAIN_VETO
   }

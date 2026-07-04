@@ -362,7 +362,7 @@ final class SnapshotLoaderTest {
     CborWriter w = new CborWriter().writeArrayHeader(31);
     w.writeUInt(44); // 0  minFeeA
     w.writeUInt(155_381); // 1  minFeeB
-    w.writeUInt(90_112); // 2  maxBlockBodySize (skipped)
+    w.writeUInt(90_112); // 2  maxBlockBodySize
     w.writeUInt(16_384); // 3  maxTxSize
     w.writeUInt(1_100); // 4  maxBlockHeaderSize (skipped)
     w.writeUInt(2_000_000); // 5  keyDeposit
@@ -402,8 +402,11 @@ final class SnapshotLoaderTest {
     // the reader — a regression guard, since prices sit between costModels and maxTxExUnits).
     assertEquals(44, pp.minFeeA());
     assertEquals(4_310, pp.coinsPerUtxoByte());
+    assertEquals(90_112, pp.maxBlockBodySize());
     assertEquals(14_000_000, pp.maxTxExUnitsMem());
     assertEquals(10_000_000_000L, pp.maxTxExUnitsSteps());
+    assertEquals(62_000_000, pp.maxBlockExUnitsMem());
+    assertEquals(20_000_000_000L, pp.maxBlockExUnitsSteps());
     assertEquals(5_000, pp.maxValSize());
     assertEquals(150, pp.collateralPercentage());
     assertEquals(3, pp.maxCollateralInputs());
@@ -438,5 +441,8 @@ final class SnapshotLoaderTest {
     ProtocolParams pp = SnapshotLoader.protocolParamsFromArray(shortArray);
     assertEquals(Ratio.ZERO, pp.priceMem());
     assertEquals(Ratio.ZERO, pp.priceSteps());
+    assertEquals(0, pp.maxBlockBodySize());
+    assertEquals(0, pp.maxBlockExUnitsMem());
+    assertEquals(0, pp.maxBlockExUnitsSteps());
   }
 }

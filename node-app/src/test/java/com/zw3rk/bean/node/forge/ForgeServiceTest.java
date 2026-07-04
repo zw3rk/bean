@@ -202,7 +202,8 @@ final class ForgeServiceTest {
     // same line). The skippedSlots counter — the observable miss signal — must still increment: the
     // leap COUNT is independent of whether THIS service prints the warning.
     ForgeLoop loop = freshLoop(dir);
-    ForgeService service = new ForgeService(loop, SLOT_CLOCK, List::of, /* logLeaps= */ false);
+    ForgeService service =
+        new ForgeService(loop, SLOT_CLOCK, slot -> List.of(), /* logLeaps= */ false);
     byte[] nonce = bytes(4, 32);
 
     service.tick(at(100), nonce, Ratio.ZERO, Ratio.of(1, 20)); // first tick: no leap

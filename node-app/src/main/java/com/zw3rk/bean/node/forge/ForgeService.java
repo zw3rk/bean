@@ -23,6 +23,7 @@ import com.zw3rk.bean.ledger.conway.RawTx;
 import java.time.Clock;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.LongFunction;
 import java.util.function.Supplier;
 
 /**
@@ -45,7 +46,7 @@ public final class ForgeService {
 
   private final ForgeLoop loop;
   private final SlotClock slotClock;
-  private final Supplier<List<RawTx>> pendingTxs;
+  private final LongFunction<List<RawTx>> pendingTxs;
   // #104: whether a detected leap is LOGGED here. The standalone single-pool runner logs its own
   // leaps (true). The consolidated multi-pool runner drives every pool from ONE shared thread and
   // logs the leap once at the loop level, so each per-pool service is built with logLeaps=false to
@@ -62,7 +63,7 @@ public final class ForgeService {
 
   /** Forge empty blocks (no transaction source). */
   public ForgeService(ForgeLoop loop, SlotClock slotClock) {
-    this(loop, slotClock, List::of);
+    this(loop, slotClock, slot -> List.of());
   }
 
   /**
@@ -72,6 +73,10 @@ public final class ForgeService {
    * (ordering, eviction); this driver only splices whatever it returns.
    */
   public ForgeService(ForgeLoop loop, SlotClock slotClock, Supplier<List<RawTx>> pendingTxs) {
+    this(loop, slotClock, slot -> pendingTxs.get(), true);
+  }
+
+  public ForgeService(ForgeLoop loop, SlotClock slotClock, LongFunction<List<RawTx>> pendingTxs) {
     this(loop, slotClock, pendingTxs, true);
   }
 
@@ -82,6 +87,11 @@ public final class ForgeService {
    */
   public ForgeService(
       ForgeLoop loop, SlotClock slotClock, Supplier<List<RawTx>> pendingTxs, boolean logLeaps) {
+    this(loop, slotClock, slot -> pendingTxs.get(), logLeaps);
+  }
+
+  public ForgeService(
+      ForgeLoop loop, SlotClock slotClock, LongFunction<List<RawTx>> pendingTxs, boolean logLeaps) {
     this.loop = loop;
     this.slotClock = slotClock;
     this.pendingTxs = pendingTxs;
@@ -111,7 +121,7 @@ public final class ForgeService {
       }
     }
     lastSlot = slot;
-    return loop.forgeSlot(slot, epochNonce, sigma, f, pendingTxs.get());
+    return loop.forgeSlot(slot, epochNonce, sigma, f, pendingTxs.apply(slot));
   }
 
   /**
