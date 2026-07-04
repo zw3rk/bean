@@ -19,6 +19,8 @@ package com.zw3rk.bean.node.relay;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.Tip;
+import com.zw3rk.bean.network.protocols.blockfetch.FetchedBlockVerifier;
+import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.node.follow.FollowSink;
 import com.zw3rk.bean.storage.ChainDb;
 import java.time.Duration;
@@ -199,24 +201,21 @@ public final class WindowedChainReader implements ChainReader, FollowSink, AutoC
   }
 
   /**
-   * Fix S (swarm re-anchor-to-leading-tip): append a header-only entry that is STRICTLY AHEAD of
-   * the current tip ({@code blockNo > } tip blockNo) WITHOUT the {@link #addHeader} tip-linkage
-   * check, KEEPING the existing tail. A swarm follower that has drifted below every sibling's
-   * retained window uses this to jump forward to the fleet's leading tip instead of freezing: the
-   * follow engine re-anchors at the (trusted) sibling's tip and forward-anchors the first block
-   * past the gap here; every subsequent block links normally onto this new tip via {@link
-   * #addHeader}/{@link #addBlock}.
+   * Fix S/FAD-03 (swarm re-anchor-to-leading-tip): install a header-only entry that is STRICTLY
+   * AHEAD of the current tip ({@code blockNo > } tip blockNo) WITHOUT the {@link #addHeader}
+   * tip-linkage check, dropping the stale tail below it. A swarm follower that has drifted below
+   * every sibling's retained window uses this to jump forward to the fleet's leading tip instead of
+   * freezing: the follow engine re-anchors at the trusted sibling's tip and forward-anchors the
+   * first block past the gap here; every subsequent block links normally onto this new tip via
+   * {@link #addHeader}/{@link #addBlock}.
    *
-   * <p><b>Advance-only, never a wipe.</b> The {@code blockNo > } tip guard means this can only ever
-   * <em>extend</em> the tip forward — it never rewrites, reorders, or drops the tail, and it never
-   * clears the window, so the served tip is never {@code ORIGIN(-1)} and this cannot re-open the
-   * #33 fleet-wide wipe cascade. The window may be momentarily <b>non-contiguous</b> across the
-   * jumped gap (the gap blocks are simply not held); it re-contiguates as the stale tail evicts
-   * past {@code maxHeaders}. A downstream peer whose cursor sits in the retained tail is served up
-   * to the tail's top and then re-intersects forward on the next reconcile (it sees our higher
-   * advertised tip and re-anchors the same way). Returns {@code false} (a no-op) when {@code
-   * blockNo} is not strictly greater than the current tip — so it can never be driven by an equal /
-   * behind sibling.
+   * <p><b>Advance-only, never empty.</b> The {@code blockNo > } tip guard means this can only ever
+   * advance the advertised tip forward, and the method replaces the window atomically with the new
+   * anchor so there is no retained cursor below an unreachable gap. It never leaves the served tip
+   * at {@code ORIGIN(-1)}, so it cannot re-open the #33 fleet-wide wipe cascade. Downstream peers
+   * whose cursors were in the dropped tail must re-intersect rather than being stranded below a
+   * higher advertised tip. Returns {@code false} (a no-op) when {@code blockNo} is not strictly
+   * greater than the current tip — so it can never be driven by an equal / behind sibling.
    */
   public synchronized boolean reanchorAhead(
       long blockNo, long slotNo, byte[] hash, byte[] prevHash, byte[] header) {
@@ -224,6 +223,10 @@ public final class WindowedChainReader implements ChainReader, FollowSink, AutoC
     if (tip != null && blockNo <= tip.blockNo()) {
       return false; // advance-only: never rewrite the tail, never drive off an equal/behind sibling
     }
+    window.clear();
+    byHash.clear();
+    byNumber.clear();
+    bodies.clear();
     Entry entry = new Entry(blockNo, slotNo, hash, prevHash, header);
     window.addLast(entry);
     byHash.put(key(entry.hash()), entry);
@@ -376,16 +379,19 @@ public final class WindowedChainReader implements ChainReader, FollowSink, AutoC
       return Optional.empty();
     }
     String key = key(point.hash());
+    Entry entry;
     synchronized (this) {
       Optional<byte[]> cached = bodies.get(point.hash());
       if (cached.isPresent()) {
         return cached;
       }
       // Only refetch a body whose header we actually hold (a point within our window).
-      if (refetch == null || !byHash.containsKey(key)) {
+      entry = byHash.get(key);
+      if (refetch == null || entry == null) {
         return Optional.empty();
       }
     }
+    Optional<BlockHeader> expectedHeader = parsedHeader(entry);
     // The upstream refetch may do network I/O — run it OUTSIDE the lock so it never stalls
     // addBlock.
     Optional<byte[]> fetched = refetch.fetch(point);
@@ -393,6 +399,13 @@ public final class WindowedChainReader implements ChainReader, FollowSink, AutoC
       return Optional.empty();
     }
     byte[] body = fetched.get();
+    if (expectedHeader.isPresent()) {
+      try {
+        body = FetchedBlockVerifier.verify(body, expectedHeader.get(), point).bareBlock();
+      } catch (RuntimeException corrupt) {
+        return Optional.empty();
+      }
+    }
     synchronized (this) {
       if (byHash.containsKey(key)) { // may have been evicted while we fetched
         bodies.put(point.hash(), body);
@@ -502,6 +515,15 @@ public final class WindowedChainReader implements ChainReader, FollowSink, AutoC
   private void bumpTip() {
     tipVersion++;
     notifyAll();
+  }
+
+  private static Optional<BlockHeader> parsedHeader(Entry entry) {
+    try {
+      BlockHeader header = BlockHeader.decode(entry.header());
+      return header.isParsed() ? Optional.of(header) : Optional.empty();
+    } catch (RuntimeException syntheticOrCorruptHeader) {
+      return Optional.empty();
+    }
   }
 
   private static String key(byte[] hash) {

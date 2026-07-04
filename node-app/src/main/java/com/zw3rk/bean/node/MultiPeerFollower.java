@@ -25,7 +25,7 @@ import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchClient;
-import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import com.zw3rk.bean.network.protocols.blockfetch.FetchedBlockVerifier;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
@@ -2443,8 +2443,10 @@ public final class MultiPeerFollower {
         adopted++;
         // A3: adopt the winner's already-built fork as the live view — an O(1) handle swap (the
         // reorg payoff), prune the losing candidates, and settle the common prefix to bound memory.
-        // The committed chain store + A1 sink already switched via the coordinator above; this keeps
-        // the eager live view in lock-step and reclaims the loser forks. Best-effort: a publish/prune
+        // The committed chain store + A1 sink already switched via the coordinator above; this
+        // keeps
+        // the eager live view in lock-step and reclaims the loser forks. Best-effort: a
+        // publish/prune
         // hiccup never blocks the committed switch.
         adoptEagerWinner(peer);
         // #76: this peer just delivered the freshest chain (its fragment won + we fetched the run
@@ -2546,14 +2548,15 @@ public final class MultiPeerFollower {
       for (int i = 0; i < headers.size(); i++) {
         BlockHeader h = headers.get(i);
         byte[] fetched = bodies.get(i);
-        // CONS-3: the fetched body must be the block this validated header names.
-        if (!Arrays.equals(BlockView.decode(fetched).headerHash(), h.headerHash())) {
+        FetchedBlockVerifier.VerifiedBlock verified;
+        try {
+          verified = FetchedBlockVerifier.verify(fetched, h, Point.at(h.slot(), h.headerHash()));
+        } catch (RuntimeException corrupt) {
           return Optional.empty();
         }
-        // Store the BARE cardanoBlock arm — the fetched bytes still carry BlockFetch's #6.24(...)
-        // wrapper, and re-serving that verbatim double-wraps the block on re-serve (task #89). Unwrap
-        // once so the stored body matches the forge path; BlockFetch.block() re-adds the wrapper.
-        byte[] body = BlockView.unwrapFetchedBlock(fetched);
+        // Store the BARE cardanoBlock arm — the verifier accepts BlockFetch's #6.24(...) wrapper
+        // and returns the storage form, after binding the body to the validated header.
+        byte[] body = verified.bareBlock();
         // The ChainDb stores the ns8 era-tagged header (re-served to downstream clients and
         // re-decoded for our tip's SelectView); the block identity hash stays over the bare Conway
         // header (h.headerHash()), so re-wrapping does not change linkage.

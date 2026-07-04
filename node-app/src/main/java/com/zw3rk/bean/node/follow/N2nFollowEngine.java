@@ -20,6 +20,7 @@ import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchClient;
+import com.zw3rk.bean.network.protocols.blockfetch.FetchedBlockVerifier;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
@@ -206,11 +207,11 @@ public final class N2nFollowEngine {
         case ChainSyncMessage.RollForward rollForward -> {
           cursorPositioned = true;
           BlockHeader header = BlockHeader.decode(rollForward.header());
-          if (!header.isConway()) {
-            // The relay can only window an era whose header codec is implemented (Conway today).
-            // Fail loudly at a hard fork rather than silently gapping the served chain.
+          if (!header.isParsed()) {
+            // The relay can only window an era whose header codec is implemented. Fail loudly at a
+            // hard fork rather than silently gapping the served chain.
             throw new ProtocolException(
-                "relay cannot window a non-Conway header (era codecs pending): "
+                "relay cannot window an unparsed header (era codecs pending): "
                     + header.era().map(e -> e.displayName()).orElse("unknown era"));
           }
           tip = Math.max(tip, rollForward.tip().blockNo());
@@ -326,7 +327,7 @@ public final class N2nFollowEngine {
     }
     Point from = batch.get(0).point();
     Point to = batch.get(batch.size() - 1).point();
-    List<byte[]> blocks = null;
+    List<FetchedBlockVerifier.VerifiedBlock> blocks = null;
     ProtocolException lastError = null;
     for (int attempt = 1; attempt <= BLOCK_FETCH_ATTEMPTS && blocks == null; attempt++) {
       List<byte[]> fetched = blockFetch.fetchRange(from, to);
@@ -340,7 +341,21 @@ public final class N2nFollowEngine {
                     + " header(s)");
         continue; // short/empty reply — re-fetch
       }
-      blocks = fetched;
+      List<FetchedBlockVerifier.VerifiedBlock> verified = new ArrayList<>(batch.size());
+      boolean clean = true;
+      for (int i = 0; i < batch.size() && clean; i++) {
+        BufferedHeader buffered = batch.get(i);
+        try {
+          verified.add(
+              FetchedBlockVerifier.verify(fetched.get(i), buffered.header(), buffered.point()));
+        } catch (ProtocolException corrupt) {
+          lastError = corrupt;
+          clean = false;
+        }
+      }
+      if (clean) {
+        blocks = verified;
+      }
     }
     if (blocks == null) {
       throw lastError != null ? lastError : new ProtocolException("block-fetch failed");
@@ -356,7 +371,7 @@ public final class N2nFollowEngine {
               header.headerHash(),
               header.prevHash(),
               buffered.ns8Header(),
-              unwrap(blocks.get(i)));
+              blocks.get(i).bareBlock());
       if (sink.addBlock(block)) {
         added++;
       }

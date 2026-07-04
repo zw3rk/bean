@@ -22,6 +22,8 @@ import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
 import com.zw3rk.bean.network.protocols.Responders;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 
 /**
@@ -79,26 +81,43 @@ public final class BlockFetchServer {
   }
 
   private void serveRange(BlockFetchRequest.RequestRange range) {
-    // N2N-6: stream the range block-by-block (fetch one, send, release) instead of materialising
-    // the whole inclusive range in memory. A peer requesting a span up to the tip would otherwise
-    // force us to load every block on-heap at once — an asymmetric memory/disk amplification.
-    // Same wire output as before (startBatch, blocks in chain order, batchDone).
-    Optional<byte[]> first = reader.block(range.from());
-    if (first.isEmpty()) {
-      channel.send(BlockFetch.noBlocks()); // range start not on our chain
+    Optional<List<Point>> points = contiguousAvailablePoints(range);
+    if (points.isEmpty()) {
+      channel.send(BlockFetch.noBlocks());
       return;
     }
     channel.send(BlockFetch.startBatch());
-    channel.send(BlockFetch.block(first.get()));
+    for (Point point : points.get()) {
+      byte[] block =
+          reader
+              .block(point)
+              .orElseThrow(
+                  () ->
+                      new IllegalStateException(
+                          "block-fetch range body disappeared after preflight at " + point));
+      channel.send(BlockFetch.block(block));
+    }
+    channel.send(BlockFetch.batchDone());
+  }
+
+  private Optional<List<Point>> contiguousAvailablePoints(BlockFetchRequest.RequestRange range) {
+    List<Point> points = new ArrayList<>();
     Point cursor = range.from();
+    if (reader.block(cursor).isEmpty()) {
+      return Optional.empty();
+    }
+    points.add(cursor);
     while (!cursor.equals(range.to())) {
       Optional<ChainReader.ServedHeader> next = reader.nextHeader(cursor);
       if (next.isEmpty()) {
-        break; // ran off the tip before reaching `to`
+        return Optional.empty();
       }
       cursor = next.get().point();
-      reader.block(cursor).ifPresent(b -> channel.send(BlockFetch.block(b)));
+      if (reader.block(cursor).isEmpty()) {
+        return Optional.empty();
+      }
+      points.add(cursor);
     }
-    channel.send(BlockFetch.batchDone());
+    return Optional.of(points);
   }
 }

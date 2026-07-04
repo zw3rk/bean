@@ -33,6 +33,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -189,6 +190,34 @@ final class WindowedChainReaderTest {
   }
 
   @Test
+  void refetchedBodyMustMatchTheStoredChainSyncHeaderBeforeCaching() {
+    List<RelayChainFixtures.Blk> chain = RelayChainFixtures.chain(2);
+    RelayChainFixtures.Blk expected = chain.get(0);
+    RelayChainFixtures.Blk wrongBody = chain.get(1);
+    AtomicReference<byte[]> nextFetch = new AtomicReference<>(wrongBody.body());
+    WindowedChainReader reader =
+        new WindowedChainReader(10, 10, point -> Optional.of(nextFetch.get()));
+
+    assertTrue(
+        reader.addHeader(
+            expected.blockNo(),
+            expected.slot(),
+            expected.headerHash(),
+            expected.prevHash(),
+            expected.ns8Header()));
+
+    assertTrue(
+        reader.block(expected.point()).isEmpty(),
+        "a refetched body for a different header must not enter the body cache");
+
+    nextFetch.set(expected.body());
+    assertArrayEquals(
+        expected.body(),
+        reader.block(expected.point()).orElseThrow(),
+        "the matching body is verified, cached, and served");
+  }
+
+  @Test
   void addHeaderHoldsTheHeaderAndPullsTheBodyOnlyOnDemand() {
     // The traffic-minimizing intra-swarm path (#58 W8.3): add HEADERS only, then a body is pulled
     // from the refetch hook exactly once, on first request, and cached.
@@ -258,6 +287,20 @@ final class WindowedChainReaderTest {
     addRange(reader, 0, 4);
     assertFalse(reader.rollbackTo(point(99)), "unknown rollback target");
     assertEquals(new Tip(point(4), 4), reader.tip(), "tip unchanged after a refused rollback");
+  }
+
+  @Test
+  void reanchorAheadDropsTheRetainedTailBelowTheGap() {
+    WindowedChainReader reader = new WindowedChainReader(10, 10);
+    addRange(reader, 0, 4);
+
+    assertTrue(reader.reanchorAhead(10, slot(10), hash(10), hash(9), header(10)));
+
+    assertEquals(new Tip(point(10), 10), reader.tip());
+    assertEquals(1, reader.headerCount(), "only the ahead anchor is retained");
+    assertTrue(reader.findIntersect(List.of(point(4))).isEmpty(), "stale tail was dropped");
+    assertTrue(reader.nextHeader(point(4)).isEmpty(), "old cursor cannot roll across a gap");
+    assertTrue(reader.rollbackPoint(point(4)).isEmpty(), "old cursor must re-intersect");
   }
 
   @Test

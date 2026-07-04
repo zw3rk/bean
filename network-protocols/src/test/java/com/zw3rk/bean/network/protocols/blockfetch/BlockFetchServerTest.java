@@ -31,8 +31,10 @@ import java.io.IOException;
 import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -112,12 +114,28 @@ final class BlockFetchServerTest {
     assertTrue(fetched.isEmpty(), "a range not on our chain yields no blocks");
   }
 
+  @Test
+  @Timeout(15)
+  void reportsNoBlocksWhenAnInteriorBodyIsMissing() throws IOException {
+    FakeChain chain = new FakeChain(5, 2);
+    BlockFetchClient client = connect(chain);
+
+    List<byte[]> fetched = client.fetchRange(chain.point(1), chain.point(3));
+
+    assertTrue(
+        fetched.isEmpty(), "a successful BlockFetch range must not skip a missing middle body");
+  }
+
   /** A small in-memory chain of {@code n} blocks for the server to serve. */
   private static final class FakeChain implements ChainReader {
     private final List<Point> points = new ArrayList<>();
     private final List<byte[]> blocks = new ArrayList<>();
+    private final Set<Integer> missingBodies = new HashSet<>();
 
-    FakeChain(int n) {
+    FakeChain(int n, int... missingBodies) {
+      for (int missing : missingBodies) {
+        this.missingBodies.add(missing);
+      }
       for (int i = 0; i < n; i++) {
         byte[] hash = new byte[32];
         hash[31] = (byte) i;
@@ -166,7 +184,9 @@ final class BlockFetchServerTest {
     @Override
     public Optional<byte[]> block(Point point) {
       int idx = points.indexOf(point);
-      return idx < 0 ? Optional.empty() : Optional.of(blocks.get(idx));
+      return idx < 0 || missingBodies.contains(idx)
+          ? Optional.empty()
+          : Optional.of(blocks.get(idx));
     }
   }
 }

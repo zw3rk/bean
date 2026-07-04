@@ -54,10 +54,10 @@ import org.junit.jupiter.api.Timeout;
  *
  * <p><b>Fix S.</b> When the sibling's advertised tip block-number is <em>strictly greater</em> than
  * our window's tip block-number, the follower re-anchors FORWARD at the sibling's tip and rolls
- * forward, <b>keeping its existing tail</b> (it advances the tip; it never clears anything below).
+ * forward, dropping the stale tail below the jumped gap so the advertised window stays contiguous.
  * Because the window is never emptied and never rolled to ORIGIN, this cannot re-open the #33
- * cascade; because it only ever advances the tip toward a higher <em>trusted</em> sibling and keeps
- * the tail, it does not adopt an arbitrary lower / forked chain (#52).
+ * cascade; because it only ever advances the tip toward a higher <em>trusted</em> sibling, it does
+ * not adopt an arbitrary lower / forked chain (#52).
  *
  * <p>These cases drive the real production {@link N2nFollowEngine#run} pipeline under the swarm
  * policy ({@code sharedWindow=true}) against a {@link RelayServer} sibling — no mocks.
@@ -76,7 +76,9 @@ final class Regression_relay_swarm_reanchor_leading_tip {
     return p;
   }
 
-  /** Build a stored block from a fixture's public accessors ({@code Blk.stored()} is not public). */
+  /**
+   * Build a stored block from a fixture's public accessors ({@code Blk.stored()} is not public).
+   */
   private static ChainDb.Block stored(Blk b) {
     return new ChainDb.Block(
         b.blockNo(), b.slot(), b.headerHash(), b.prevHash(), b.ns8Header(), b.body());
@@ -145,19 +147,20 @@ final class Regression_relay_swarm_reanchor_leading_tip {
     }
   }
 
-  // ---- (a) a follower BELOW an ahead sibling CONVERGES forward, keeping its tail ---------------
+  // ---- (a) a follower BELOW an ahead sibling CONVERGES forward, dropping the stale tail --------
 
   @Test
   @Timeout(60)
-  void aBehindFollowerReanchorsForwardToTheLeadingTipKeepingItsTail() throws Exception {
+  void aBehindFollowerReanchorsForwardToTheLeadingTipDroppingTheStaleTail() throws Exception {
     // The follower's producer-filled shared window: [100..105], tip 105.
     List<Blk> tailChain = RelayChainFixtures.chainFrom(100, 6, prevRoot(0xAB), 5_000);
     WindowedChainReader follower = windowOf(tailChain);
     assertEquals(105, follower.tip().blockNo());
-    Blk keptTailTip = tailChain.get(tailChain.size() - 1); // block 105 — must survive the re-anchor
+    Blk staleTailTip = tailChain.get(tailChain.size() - 1); // block 105 — below the jump gap
 
     // The fleet's leader on a chain the follower has drifted BELOW: it retains only [200..205] now
-    // (the follower shares no resume point with it), and it will forge [206, 207] while the follower
+    // (the follower shares no resume point with it), and it will forge [206, 207] while the
+    // follower
     // is parked at its tip.
     List<Blk> leaderChain = RelayChainFixtures.chainFrom(200, 8, prevRoot(0xCD), 9_000); // 200..207
     WindowedChainReader leader = windowOf(leaderChain.subList(0, 6)); // 200..205
@@ -180,14 +183,15 @@ final class Regression_relay_swarm_reanchor_leading_tip {
       assertTrue(leader.addBlock(stored(leaderChain.get(6))), "leader forges 206");
       assertTrue(leader.addBlock(stored(leaderChain.get(7))), "leader forges 207");
 
-      // Fix S: the follower jumps forward to the leader, KEEPING its [100..105] tail.
+      // Fix S/FAD-03: the follower jumps forward to the leader, dropping its stale [100..105] tail
+      // so no retained cursor sits below an unreachable gap.
       await(() -> follower.tip().blockNo() >= 206, 25_000);
 
       assertTrue(follower.tip().blockNo() >= 206, "the follower converged forward to the leader");
       assertTrue(follower.headerCount() > 0, "the window is never emptied (no #33 cascade)");
       assertTrue(
-          follower.findIntersect(List.of(keptTailTip.point())).isPresent(),
-          "the follower KEPT its tail (block 105 still served)");
+          follower.findIntersect(List.of(staleTailTip.point())).isEmpty(),
+          "the stale tail below the re-anchor gap is dropped");
     } finally {
       running.set(false);
       if (followThread != null) {
@@ -216,7 +220,8 @@ final class Regression_relay_swarm_reanchor_leading_tip {
       assertEquals(105, follower.tip().blockNo(), "the window is untouched");
     }
 
-    // An EQUAL, non-overlapping sibling (a different chain at the SAME block numbers, tip block 105).
+    // An EQUAL, non-overlapping sibling (a different chain at the SAME block numbers, tip block
+    // 105).
     WindowedChainReader equalSibling =
         windowOf(RelayChainFixtures.chainFrom(100, 6, prevRoot(0x22), 7_000));
     assertEquals(105, equalSibling.tip().blockNo());

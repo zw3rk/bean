@@ -20,8 +20,11 @@ import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchClient;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import com.zw3rk.bean.network.protocols.blockfetch.FetchedBlockVerifier;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.Supplier;
@@ -64,8 +67,14 @@ final class SwarmBodyFetcher implements WindowedChainReader.BodyFetcher {
         BlockFetchClient blockFetch = new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH));
         List<byte[]> blocks = blockFetch.fetchRange(point, point);
         if (blocks.size() == 1) {
+          BlockView view = BlockView.decode(blocks.get(0));
+          if (!Arrays.equals(view.headerHash(), point.hash())
+              || view.header().slot() != point.slotNo()) {
+            continue;
+          }
           // Unwrap the tag-24 BlockFetch wrapper so the window stores verbatim block bytes.
-          return Optional.of(RelayFollower.unwrap(blocks.get(0)));
+          return Optional.of(
+              FetchedBlockVerifier.verify(blocks.get(0), view.header(), point).bareBlock());
         }
       } catch (RuntimeException tryNextPeer) {
         // this peer is down or does not (yet) have the body — try the next peer

@@ -24,9 +24,10 @@ import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.MuxException;
 import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchClient;
-import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import com.zw3rk.bean.network.protocols.blockfetch.FetchedBlockVerifier;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
@@ -37,8 +38,8 @@ import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoPoint;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
-import com.zw3rk.bean.node.forge.LeiosVotingKey;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
+import com.zw3rk.bean.node.forge.LeiosVotingKey;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
@@ -261,12 +262,13 @@ public final class LeiosFollowMain {
         }
         Point point = Point.at(h.slot(), h.headerHash());
         List<byte[]> blocks = bf.fetchRange(point, point);
-        // Store the BARE cardanoBlock arm — fetchRange returns bytes still carrying BlockFetch's
-        // #6.24(...) wrapper, and re-serving that verbatim double-wraps the block on re-serve
-        // (task #89). Unwrap once so the stored body matches the forge path; BlockFetch.block()
-        // re-adds the single protocol wrapper. DijkstraBlock.decode below accepts either form.
-        byte[] raw =
-            blocks.isEmpty() ? new byte[0] : BlockView.unwrapFetchedBlock(blocks.get(0));
+        if (blocks.size() != 1) {
+          throw new ProtocolException(
+              "block-fetch returned " + blocks.size() + " block(s) for Leios RB " + point);
+        }
+        // Store the BARE cardanoBlock arm only after it is bound to the ChainSync header. The
+        // verifier accepts BlockFetch's #6.24(...) wrapper and returns the storage form.
+        byte[] raw = FetchedBlockVerifier.verify(blocks.get(0), h, point).bareBlock();
         boolean stored =
             chainDb.addBlock(
                 new ChainDb.Block(
