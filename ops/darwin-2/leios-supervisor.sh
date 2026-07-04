@@ -84,7 +84,7 @@ while true; do
     -Dcardano.bean.libsodium.path="$LIBN/libsodium.23.dylib" \
     -Dcardano.bean.libblst.path="$LIBN/libblst.dylib" \
     -Dcardano.bean.libsecp256k1.path="$LIBN/libsecp256k1.dylib" \
-    -Dcardano.bean.header.diag=true \
+    -Dcardano.bean.peer.leadership.off=true \
     -cp "$BUNDLE/lib/*" \
     com.zw3rk.bean.node.FullNodeMain \
     --network leios --target leios-node.play.dev.cardano.org:3001:164 \
