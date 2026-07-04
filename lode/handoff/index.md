@@ -15,3 +15,4 @@ title: "handoff/ index"
 - [Infra/ops handoff — cardanoscan surface deploy](2026-07-03-cardanoscan-deploy-and-refold.md)
 - [Leios (magic-164) node-runner handover](2026-07-03-leios-node-runner.md)
 - [Relay/sentry audit handoff](2026-07-03-relay-sentry-audit.md)
+- [Forge provenance snapshot — darwin-2, before the telemetry rollout](2026-07-04-forge-provenance-snapshot.md)
