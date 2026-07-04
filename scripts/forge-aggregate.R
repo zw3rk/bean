@@ -113,7 +113,11 @@ for (i in seq_along(metrics_paths)) {
   } else {
     P$land_rate
   }
-  pA <- forge_timeline_plot(P, title = net, subtitle = sub_a, legends = TRUE)
+  # FIX 2: only the FIRST column carries the on-chain fate legend; patchwork's guides="collect" does
+  # not reliably dedup N identical "on-chain" legends (it left 2 copies for 3 nets), so we emit it once
+  # here and suppress it on the other columns. That single legend (drop=FALSE, all levels) still covers
+  # every network's outcomes.
+  pA <- forge_timeline_plot(P, title = net, subtitle = sub_a, legends = TRUE, onchain_legend = (i == 1))
   # Inline the sparkline on the TITLE line, immediately to the RIGHT of the network name (the column
   # header is the short network name, e.g. "preview"/"preprod" — both 7 chars, so a FIXED left offset
   # just past the name works across columns). align="full" measures the fractions against the WHOLE
@@ -132,8 +136,8 @@ row1 <- wrap_plots(pA_list, nrow = 1, guides = "collect") & theme(legend.positio
 # CHANGE 1: Row 2 is ONE cross-network mean-time grid (rows = stages in fixed order, cols = networks,
 # shared LOG x-scale), replacing the per-network side-by-side ranked bars. Legend-free (Row 3 owns it).
 # FIX 4: it uses the finer body+KES sub-stage rows when every network has stage-detail (13 rows) and
-# the coarse 7 stages otherwise — grid_rows tells us which, so we can size the (taller) fine grid. The
-# "mean-time grid:" console marker is emitted BY forge_stage_grid_plot (it knows fine vs coarse).
+# the coarse 7 stages otherwise — grid_rows tells us which, so we can size the (now COMPACT, FIX 1)
+# fine grid. The "mean-time grid:" console marker is emitted BY forge_stage_grid_plot (fine vs coarse).
 grid_rows <- forge_stage_grid_rows(prepared)
 row2 <- forge_stage_grid_plot(prepared, labels)
 row3 <- forge_stage_share_bar(prepared, labels)      # single full-width bar; carries the shared legend
@@ -151,10 +155,13 @@ anno <- plot_annotation(
 # forge-run-<net>.csv (bundle/major/era/leios_produce/veto). When NO network has provenance the
 # composition is exactly row1/row2/row3 as before — the old-CSV figure is unchanged.
 provRow <- forge_provenance_plot(lapply(prepared, function(P) P$provenance), labels)
-# Row 2 (the mean-time GRID) needs more vertical room than the old single-bar-high panels, so it gets
-# a taller share (~2.0). FIX 4: the fine body+KES split adds rows (7 → 13), so scale its share up a
-# little per extra row so the taller grid is not squished.
-row2_h <- 2.0 + 0.12 * max(0, grid_rows - 7L)
+# Row 2 (the mean-time GRID). FIX 1 (compaction): the grid was over-tall — the per-cell y-range now
+# hugs the thin bars (forge_stage_grid_plot Y_LO/Y_HI), so the row share is brought WELL DOWN from the
+# earlier ~2.0 bump to a compact 1.1, packing the 13 rows densely. FIX 4: the fine body+KES split adds
+# rows (7 → 13), so we still scale the share up a LITTLE per extra row (0.05, was 0.12) so the taller
+# fine grid isn't squished — but far less aggressively than before.
+row2_h <- 1.1 + 0.05 * max(0, grid_rows - 7L)
+cat(sprintf("row-2 grid height alloc=%.2f (baseline 2.00) · %d rows · compact\n", row2_h, grid_rows))
 if (!is.null(provRow)) {
   fig <- provRow / row1 / row2 / row3 +
     plot_layout(heights = c(0.5, 3.0, row2_h, 0.65)) + anno
@@ -167,9 +174,9 @@ if (!is.null(provRow)) {
 n_net <- length(labels)
 max_rows <- max(vapply(prepared, function(P) nrow(P$ord), integer(1)))
 PAGE_W <- max(12, 8.6 * n_net)                       # ~one column-width per network
-# taller grid (Row 2) → a little more page height so the stage rows are not squished; FIX 4 adds a
-# per-extra-row term so the fine 13-row body+KES split has room.
-PAGE_H <- max(15, 0.18 * max_rows + 11.0 + 0.30 * max(0, grid_rows - 7L))
+# FIX 1 (compaction): the grid is now dense, so the per-extra-row page term is small (0.12, was 0.30) —
+# just enough headroom for the fine 13-row body+KES split without re-inflating the page.
+PAGE_H <- max(15, 0.18 * max_rows + 11.0 + 0.12 * max(0, grid_rows - 7L))
 png_out <- sub("\\.pdf$", ".png", out)
 dir.create(dirname(out), showWarnings = FALSE, recursive = TRUE)
 ggsave(out, fig, width = PAGE_W, height = PAGE_H, device = forge_pdf_device(), limitsize = FALSE)

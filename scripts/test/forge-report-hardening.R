@@ -31,7 +31,10 @@
 #   CHANGE 3 — tightened gutter spacing (visual; the geometry constants live in forge-plots.R).
 #
 # …and the FOUR owner-requested forge-PDF fixes on top:
-#   FIX 1 — THINNER stage-grid bars (geom_rect height 0.32, not the old width-0.72 blocks) — phase (d).
+#   FIX 1 — THINNER stage-grid bars (geom_rect height 0.32, not the old width-0.72 blocks) — phase (d) —
+#           AND vertical COMPACTION: the per-cell y data-range hugs the bar ([0.72,1.28], range 0.56 vs
+#           the old 1.15) and the aggregate's Row-2 height allocation is brought well down (≈1.1 coarse /
+#           1.40 fine, was 2.0 / 2.72) so the 13 rows pack densely — phases (a)/(b) (height marker) + (d).
 #   FIX 2 — the grid's shared mean-time x-scale is LOG10, clamping 0/tiny stages to a floor — phase (d)
 #           + the "shared LOG x-scale" console marker.
 #   FIX 3 — (i) the LEIOS on-chain outcome is COMPUTED from forge-adoption-decided-leios.csv (KleioScan
@@ -41,6 +44,12 @@
 #   FIX 4 — the grid shows the FINER body+KES sub-stage rows (13) when every network has stage-detail,
 #           and falls back to the coarse 7 stages otherwise — phase (d) + the aggregate "N stage rows
 #           (fine|coarse …)" markers in the OLD/NEW phases.
+#
+# …and the on-chain-outcome legend DEDUP fix on top of those:
+#   FIX 2b — the aggregate draws the shared on-chain fate legend EXACTLY ONCE (not once per network):
+#           patchwork's guides="collect" does not dedup N identical "on-chain" legends, so the first
+#           column emits it and the rest suppress it (onchain_legend=FALSE). In-process gtable grob
+#           count == 1, still covering all 5 outcome categories — phase (e).
 #
 # Run:  nix develop -c make forge-hardening-test   (or via the rWrapper nix shell)
 # ─────────────────────────────────────────────────────────────────────────────
@@ -70,6 +79,14 @@ check <- function(desc, ok) {
   if (!isTRUE(ok)) fails <<- fails + 1L
 }
 has <- function(text, needle) grepl(needle, text, fixed = TRUE)
+# FIX 1: pull the compact Row-2 grid height allocation out of forge-aggregate.R's console marker
+# ("row-2 grid height alloc=<h> (baseline 2.00) …") so the test can assert it was brought well down
+# from the old ~2.0 bump. Returns NA when the marker is absent.
+grid_h_alloc <- function(text) {
+  ln <- grep("row-2 grid height alloc=", strsplit(text, "\n", fixed = TRUE)[[1]], value = TRUE)
+  if (!length(ln)) return(NA_real_)
+  as.numeric(sub(".*alloc=([0-9.]+).*", "\\1", ln[[1]]))
+}
 
 run <- function(script, args) {
   res <- suppressWarnings(system2(rscript, c(script, args), stdout = TRUE, stderr = TRUE))
@@ -234,6 +251,11 @@ check("aggregate: mean-time grid rendered (old CSVs)", has(ag_old$text, "mean-ti
 # FIX 4: no stage-detail ⇒ the grid uses the COARSE 7 stages. FIX 2: shared LOG x-scale either way.
 check("aggregate: grid is COARSE (7 rows) without stage-detail", has(ag_old$text, "7 stage rows (coarse"))
 check("aggregate: grid x-scale is LOG (old CSVs)", has(ag_old$text, "shared LOG x-scale"))
+# FIX 1: the Row-2 grid height allocation is emitted and brought WELL DOWN from the old ~2.0 bump — a
+# compact, dense grid rather than the sparse one. Coarse (7 rows) must be ≈1.1, clearly below 2.0.
+check("aggregate: Row-2 height alloc marker emitted (FIX 1)", has(ag_old$text, "row-2 grid height alloc="))
+check("aggregate: Row-2 height alloc compressed below old 2.0 (coarse, FIX 1)",
+      { h <- grid_h_alloc(ag_old$text); is.finite(h) && h < 1.5 })
 
 # ══════════════════════════════════════════════════════════════════════════════
 # (b) NEW — add forge-run + forge-stage-detail; SAME metrics/diffusion inputs
@@ -286,6 +308,10 @@ check("aggregate: mean-time grid rendered (new CSVs)", has(ag_new$text, "mean-ti
 check("aggregate: grid is FINE (13 rows) when all nets have stage-detail",
       has(ag_new$text, "13 stage rows (fine"))
 check("aggregate: grid x-scale is LOG (new CSVs)", has(ag_new$text, "shared LOG x-scale"))
+# FIX 1: even the FINE 13-row grid stays compact — old fine allocation was 2.0 + 0.12·6 = 2.72; the
+# compressed formula (1.1 + 0.05·6 = 1.40) is far below that AND still below the coarse-era 2.0 bump.
+check("aggregate: Row-2 height alloc compressed for fine grid (was 2.72, FIX 1)",
+      { h <- grid_h_alloc(ag_new$text); is.finite(h) && h < 2.0 })
 
 # ══════════════════════════════════════════════════════════════════════════════
 # (c) FIX 3(i) — add forge-adoption-decided-leios.csv; leios fate RESOLVES from KleioScan verdicts
@@ -341,6 +367,9 @@ xtrans_name <- function(g) {
   if (!is.null(tr) && !is.null(tr$name)) tr$name else NA_character_
 }
 bar_heights <- function(g) { d <- ggplot_build(g)$data[[1]]; d$ymax - d$ymin }
+# FIX 1 (compaction): each facet cell's y data-range. Tightened from [0.45,1.6] (range 1.15, ~2–3× the
+# 0.32 bar in dead whitespace) to [0.72,1.28] (range 0.56) so the 13 rows pack densely.
+y_panel_range <- function(g) { lim <- layer_scales(g)$y$get_limits(); as.numeric(diff(lim)) }
 
 prep_coarse <- list(list(means = mk_means(), means_split = NULL),
                     list(means = mk_means(), means_split = NULL))
@@ -348,6 +377,10 @@ co <- capture.output(g_coarse <- forge_stage_grid_plot(prep_coarse, c("preview",
 check("grid: geom_rect bars, not geom_col (FIX 1)", inherits(g_coarse$layers[[1]]$geom, "GeomRect"))
 check("grid: THIN bars — height 0.32 (FIX 1)",
       { h <- bar_heights(g_coarse); length(h) > 0 && all(abs(h - 0.32) < 1e-6) })
+# FIX 1 (compaction): the per-cell y-range hugs the 0.32 bar tightly (was 1.15 ⇒ sparse), so rows pack
+# densely. Assert the range is well under the old 1.15 (and comfortably above the 0.32 bar itself).
+check("grid: rows DENSER — per-cell y-range tightened <0.7 (was 1.15) (FIX 1)",
+      { r <- y_panel_range(g_coarse); is.finite(r) && r < 0.7 && r > 0.32 })
 check("grid: LOG10 x-scale (FIX 2)", isTRUE(grepl("log", xtrans_name(g_coarse))))
 check("grid: COARSE 7 rows without split (FIX 4)", any(has(co, "7 stage rows (coarse")))
 
@@ -366,6 +399,44 @@ prep_mixed <- list(list(means = mk_means(), means_split = mk_split()),
                    list(means = mk_means(), means_split = NULL))
 mo <- capture.output(g_mixed <- forge_stage_grid_plot(prep_mixed, c("preview", "leios")))
 check("grid: MIXED (some split) falls back to coarse (FIX 4)", any(has(mo, "7 stage rows (coarse")))
+
+# ══════════════════════════════════════════════════════════════════════════════
+# (e) FIX 2 — the on-chain outcome legend renders EXACTLY ONCE in the aggregate
+# ══════════════════════════════════════════════════════════════════════════════
+cat("(e) LEGEND DEDUP — on-chain outcome legend drawn exactly once (FIX 2):\n")
+# Build the aggregate's Row-1 patchwork in-process from ≥2 networks EXACTLY as forge-aggregate.R does
+# (first column carries the fate legend, the rest suppress it), realise it to a gtable, and count the
+# "on-chain" legend-title grobs in the collected guide-box. Against the OLD code (every column emitted
+# the legend, patchwork's guides="collect" left 2 copies for 3 nets) this counts >1 → the check is a
+# real regression; with FIX 2 it must be exactly 1.
+prep_pv <- forge_prepare(p("forge-metrics-preview.csv"), verbose = FALSE)
+prep_le <- forge_prepare(p("forge-metrics-leios.csv"),   verbose = FALSE)
+pA1 <- forge_timeline_plot(prep_pv, title = "preview", subtitle = prep_pv$land_rate,
+                           legends = TRUE, onchain_legend = TRUE)
+pA2 <- forge_timeline_plot(prep_le, title = "leios",   subtitle = prep_le$land_rate,
+                           legends = TRUE, onchain_legend = FALSE)
+row1_e <- wrap_plots(list(pA1, pA2), nrow = 1, guides = "collect") & theme(legend.position = "bottom")
+g_row1 <- patchwork::patchworkGrob(row1_e)
+# Recursively count grobs whose $label equals `title` (legend titles + key labels are text grobs).
+count_label <- function(gt, title) {
+  n <- 0L
+  walk <- function(x) {
+    if (inherits(x, "gtable")) { for (gg in x$grobs) walk(gg) }
+    else if (inherits(x, "gTree")) { for (gg in x$children) walk(gg) }
+    else { lab <- tryCatch(x$label, error = function(e) NULL); if (!is.null(lab) && any(lab == title)) n <<- n + 1L }
+  }
+  walk(gt); n
+}
+onchain_n <- count_label(g_row1, "on-chain")
+check("aggregate: on-chain legend title rendered EXACTLY once (FIX 2)", onchain_n == 1L)
+# The single legend must still cover ALL five outcome categories (every network's outcomes).
+five <- c("landed", "lost VRF tiebreak (luck)", "lost propagation race (forge-on-fork)",
+          "orphaned", "outcome pending")
+covered <- vapply(five, function(l) count_label(g_row1, l) >= 1L, logical(1))
+check("aggregate: single on-chain legend covers all 5 outcome categories (FIX 2)", all(covered))
+# And each category appears exactly once (no second copy hiding a duplicate legend).
+each_once <- vapply(five, function(l) count_label(g_row1, l) == 1L, logical(1))
+check("aggregate: each outcome category label appears exactly once (FIX 2)", all(each_once))
 
 # ── summary ─────────────────────────────────────────────────────────────────────
 if (fails == 0L) {

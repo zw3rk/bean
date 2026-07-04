@@ -836,7 +836,14 @@ forge_attach_sparkline <- function(pA, spark,
 # ── Panel A: the merged log-time timeline (build + propagation + fate) ────────
 # `legends` toggles the on-chain/propagation legends (the aggregator collects one per row, so it
 # leaves them ON with guides="collect"; a caller wanting a legend-free panel can pass FALSE).
-forge_timeline_plot <- function(P, title, subtitle = P$land_rate, legends = TRUE) {
+# FIX 2: `onchain_legend` gates ONLY the on-chain fate colour legend, independently of `legends`.
+# patchwork's guides="collect" does NOT reliably dedup N identical "on-chain" legends (it collapsed
+# 3 networks → 2 copies), so the aggregator emits the fate legend from a SINGLE column (the first)
+# and passes onchain_legend=FALSE for the rest — guaranteeing exactly one shared on-chain legend.
+# The colour MAPPING (the fate chips) is unaffected; only the legend key is suppressed. Because the
+# emitting panel carries drop=FALSE + breaks=outcome_levels + phantom points for every level, that one
+# legend covers all networks' outcomes. Default TRUE ⇒ the single-network figure is unchanged.
+forge_timeline_plot <- function(P, title, subtitle = P$land_rate, legends = TRUE, onchain_legend = TRUE) {
   # Fold the block-fullness headline (median/max %) into the subtitle when the stage-detail CSV
   # carried fullness columns — a "small fullness summary" surfaced centrally so BOTH entry points
   # (forge-metrics.R + forge-aggregate.R) get it for free. Absent ⇒ subtitle unchanged.
@@ -868,7 +875,9 @@ forge_timeline_plot <- function(P, title, subtitle = P$land_rate, legends = TRUE
     scale_colour_manual(values = outcome_colors, breaks = outcome_levels,
                         labels = if (!is.null(P$outcome_labels)) P$outcome_labels else outcome_labels,
                         name = "on-chain", drop = FALSE) +
-    guides(colour = guide_legend(override.aes = list(size = 3.2))) +
+    # FIX 2: suppress the fate legend KEY (not the colour mapping) unless this panel is the one chosen
+    # to carry the single shared on-chain legend — so the aggregate draws it exactly once.
+    guides(colour = if (onchain_legend) guide_legend(override.aes = list(size = 3.2)) else "none") +
     scale_x_log10(
       limits = c(P$xlo, P$xmax_data * 1.4), breaks = P$x_breaks, labels = P$x_labels,
       expand = expansion(mult = c(0, 0.02)),
@@ -1067,6 +1076,10 @@ forge_stage_grid_plot <- function(prepared, net_names, title = "mean time per st
   # breaks the transform (the "clamp before log" handling).
   X_FLOOR <- 0.005            # 5 µs — safely below any real stage mean (σ-lookup ≈ 0.02 ms)
   BAR_HH  <- 0.16             # FIX 1: half-height → thin 0.32-tall bars, not the old heavy width-0.72 blocks
+  # FIX 1 (compaction): each facet cell's y-range hugs the 0.32-tall bar tightly — [0.72, 1.28] leaves
+  # only ~0.12 padding above/below (was [0.45, 1.6] ⇒ ~0.72 of dead whitespace per row, ≈2–3× the bar).
+  # Tightening the per-row data range packs the 13 rows into a dense grid rather than a sparse one.
+  Y_LO <- 0.72; Y_HI <- 1.28   # was 0.45 / 1.6 — range 0.56 vs 1.15
   df$x_disp <- pmax(df$mean_ms, X_FLOOR)
   df$x_disp[!is.finite(df$x_disp)] <- X_FLOOR
   xmax <- max(df$x_disp, na.rm = TRUE)
@@ -1085,7 +1098,7 @@ forge_stage_grid_plot <- function(prepared, net_names, title = "mean time per st
                labeller = labeller(stage = shorts)) +
     scale_fill_manual(values = cols, guide = "none") +
     scale_x_log10(breaks = brk, labels = brk, expand = expansion(mult = c(0.02, 0.40))) +
-    scale_y_continuous(limits = c(0.45, 1.6), expand = expansion(mult = c(0, 0))) +
+    scale_y_continuous(limits = c(Y_LO, Y_HI), expand = expansion(mult = c(0, 0))) +
     labs(title = title,
          subtitle = sprintf("recency-weighted · exponential ½-life %d forges · shared LOG x-scale across networks%s",
                             RECENCY_HALF_LIFE, if (use_fine) " · body+KES split (stage-detail)" else ""),
@@ -1098,7 +1111,7 @@ forge_stage_grid_plot <- function(prepared, net_names, title = "mean time per st
           strip.text.x = element_text(face = "bold", size = 11),             # network name, on top
           panel.grid.major.y = element_blank(),
           panel.grid.minor = element_blank(),
-          panel.spacing.y = unit(1.5, "pt"),
+          panel.spacing.y = unit(0.8, "pt"),   # FIX 1: tighter row-to-row gap (was 1.5pt) → dense grid
           axis.text.y = element_blank(), axis.ticks.y = element_blank())
 }
 
