@@ -112,3 +112,4 @@ title: "reports/ index"
 - [Deep RCA — the fly `bean-relays` `:4002` backhaul stall](2026-07-03-relay-4002-backhaul-stall-rca.md)
 - [Relay and sentry code/security audit - 2026-07-03](2026-07-03-relay-sentry-code-security-audit.md)
 - [2026-07-03 Rule 7 tech-debt sweep](2026-07-03-tech-debt-sweep-3317.md)
+- [Forge adoption defect/security catalogue - cardano-bean and relays](2026-07-04-forge-adoption-defect-catalogue.md)
