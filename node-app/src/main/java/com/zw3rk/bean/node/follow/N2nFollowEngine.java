@@ -151,6 +151,26 @@ public final class N2nFollowEngine {
         intersect = chainSync.findIntersect(List.of(upstreamTip));
       }
     }
+    // Bounded-tip EGRESS re-anchor (leios win-rate lever): the producer-dial-in relay egress
+    // (:400x) is non-archival — it holds only `maxHeaders` recent blocks and its one job is
+    // diffusing the producer's CURRENT forged block. Against a from-genesis producer (whose
+    // ORIGIN-successor is block 0, served by the relay-backfill reader) the resolved intersection
+    // for an empty / far-behind window sits far below the producer's advertised tip, so following
+    // forward from it would re-sync the whole multi-million-block chain — under reconnect churn the
+    // egress never reaches the tip and every forged block orphans (relay_n_pulls=0). When the
+    // intersection is more than a window-depth (sink.maxHeaders()) below the producer's tip, clear
+    // and re-anchor at the LEADING TIP instead, then follow forward, so the egress tracks bean's
+    // forge tip within a window-depth. bean reorgs frequently, so this re-pins the egress on every
+    // reconnect. In steady state (window within a window-depth of the tip) the gap is small and the
+    // guard is inert, so a normal small-reorg forward catch-up is unchanged. Egress-only
+    // (sharedWindow=false, sole rollback authority); a swarm follower uses reanchorAhead above.
+    if (policy.boundedTipReanchor()
+        && intersect instanceof ChainSyncMessage.IntersectFound found
+        && !found.tip().point().isOrigin()
+        && found.tip().blockNo() - sink.tip().blockNo() > sink.maxHeaders()) {
+      sink.rollbackTo(Point.ORIGIN);
+      intersect = chainSync.findIntersect(List.of(found.tip().point()));
+    }
     if (intersect instanceof ChainSyncMessage.IntersectFound found
         && policy.deepBackfillMinHeaders() > 0
         && !found.point().isOrigin()

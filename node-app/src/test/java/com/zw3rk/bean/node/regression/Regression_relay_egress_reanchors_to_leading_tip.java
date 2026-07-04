@@ -47,17 +47,17 @@ import org.junit.jupiter.api.Timeout;
  * <p><b>The wedge (RCA 2026-07-05, {@code :4003}).</b> bean forges valid current-tip canonical
  * blocks that never diffuse: its sole egress is the fly producer-dial-in relay, which pulled bean's
  * chain only to slot ~1.3M while bean forged at ~3.19M. The relay follows a <b>from-genesis</b>
- * leios producer whose relay-backfill reader accepts an ORIGIN intersect and serves from block 0. On
- * a reconnect with an empty / far-behind window the plain resume followed forward <em>from
- * genesis</em> — millions of blocks a non-archival {@code maxHeaders}-deep window can never hold — so
- * under the frequent {@code :4003} reconnect churn the egress never reached the tip and every forged
- * block orphaned ({@code relay_n_pulls=0}).
+ * leios producer whose relay-backfill reader accepts an ORIGIN intersect and serves from block 0.
+ * On a reconnect with an empty / far-behind window the plain resume followed forward <em>from
+ * genesis</em> — millions of blocks a non-archival {@code maxHeaders}-deep window can never hold —
+ * so under the frequent {@code :4003} reconnect churn the egress never reached the tip and every
+ * forged block orphaned ({@code relay_n_pulls=0}).
  *
  * <p><b>The fix ({@link FollowPolicy#egress}).</b> When the resolved intersection sits more than a
- * window-depth ({@code sink.maxHeaders()}) below the producer's advertised tip, the engine clears and
- * re-anchors at the leading tip, then follows forward — so the egress tracks bean's forge tip within
- * a window-depth. In steady state (window within a window-depth of the tip) the guard is inert, so a
- * normal small-reorg forward catch-up is unchanged.
+ * window-depth ({@code sink.maxHeaders()}) below the producer's advertised tip, the engine clears
+ * and re-anchors at the leading tip, then follows forward — so the egress tracks bean's forge tip
+ * within a window-depth. In steady state (window within a window-depth of the tip) the guard is
+ * inert, so a normal small-reorg forward catch-up is unchanged.
  *
  * <p>These cases drive the real production {@link N2nFollowEngine#run} pipeline under the egress
  * policy against a {@link RelayServer} standing in for the from-genesis producer — no mocks.
@@ -66,7 +66,9 @@ final class Regression_relay_egress_reanchors_to_leading_tip {
 
   private static final long MAGIC = 2L; // Preview
 
-  /** A tight egress window so a far-ahead producer trips the bounded-tip guard (gap > maxHeaders). */
+  /**
+   * A tight egress window so a far-ahead producer trips the bounded-tip guard (gap > maxHeaders).
+   */
   private static final int EGRESS_WINDOW = 32;
 
   private static ChainDb.Block stored(Blk b) {
@@ -142,7 +144,8 @@ final class Regression_relay_egress_reanchors_to_leading_tip {
       up.start();
       follow = followEgressInBackground(up.port(), egress, running::get);
 
-      // Let the egress dial, find no useful (near-tip) intersection, and re-anchor at the tip (100).
+      // Let the egress dial, find no useful (near-tip) intersection, and re-anchor at the tip
+      // (100).
       await(() -> up.activeConnections() >= 1, 10_000);
       Thread.sleep(500);
 
@@ -156,7 +159,8 @@ final class Regression_relay_egress_reanchors_to_leading_tip {
       // {101,102} — it did NOT re-sync the deep history from genesis (which would fill the whole
       // 32-block window {71..102}).
       assertEquals(102, egress.tip().blockNo(), "the egress tracks bean's forge tip");
-      assertEquals(2, egress.headerCount(), "holds only the recent tip blocks, not a genesis re-sync");
+      assertEquals(
+          2, egress.headerCount(), "holds only the recent tip blocks, not a genesis re-sync");
       assertFalse(egress.holdsGenesis(), "never re-synced from genesis");
       assertTrue(
           egress.findIntersect(List.of(producerChain.get(0).point())).isEmpty(),
@@ -222,7 +226,8 @@ final class Regression_relay_egress_reanchors_to_leading_tip {
     WindowedChainReader producer = windowOf(producerChain.subList(0, 101), 10_000); // 0..100
 
     // The egress is already near the tip: it holds [80..100] (21 headers, within a window-depth of
-    // the tip), so the bounded-tip guard must NOT fire — a normal forward catch-up, keeping the tail.
+    // the tip), so the bounded-tip guard must NOT fire — a normal forward catch-up, keeping the
+    // tail.
     WindowedChainReader egress = windowOf(producerChain.subList(80, 101), EGRESS_WINDOW);
     assertEquals(100, egress.tip().blockNo());
     assertEquals(21, egress.headerCount());

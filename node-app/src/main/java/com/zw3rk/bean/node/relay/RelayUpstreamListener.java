@@ -386,15 +386,17 @@ final class RelayUpstreamListener implements AutoCloseable {
                   }
                 });
       }
-      // Follow the producer's chain into the shared window (relay = chain initiator). The ingress
-      // wants EVERY recent block's body, so hotWindow=MAX_VALUE keeps the original buffer →
-      // BlockFetch → addBlock behaviour (the cold-tail header-only branch is unreachable here).
-      RelayFollower.syncInto(
+      // Follow the producer's chain into the shared window (relay = chain initiator) with the
+      // EGRESS policy: fetch EVERY recent block's body (hotWindow=MAX_VALUE) AND re-anchor to the
+      // producer's LEADING TIP on reconnect rather than following deep history from genesis. This
+      // is
+      // the win-rate path — against a from-genesis producer the plain resume re-synced :4003 from
+      // block 0 on every reconnect (relay_n_pulls=0). See FollowPolicy.egress.
+      RelayFollower.syncIntoEgress(
           new ChainSyncClient(liveMux.channel(MiniProtocolId.CHAIN_SYNC)),
           new BlockFetchClient(liveMux.channel(MiniProtocolId.BLOCK_FETCH)),
           window,
-          running,
-          Integer.MAX_VALUE);
+          running);
     } catch (IOException | RuntimeException ended) {
       // connection setup/serve failed or dropped — quiet; the accept loop continues
     } finally {
