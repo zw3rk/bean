@@ -28,6 +28,14 @@ scripts/forge-adoption-ops-gate.sh
 - `ext_parked_peak`
 - `ext_peak`
 
+Useful overrides:
+
+- `REPO`: checkout that owns the `reports/` directory.
+- `RELAY_REACH_APP`: Fly app, default `bean-relays`.
+- `RELAY_REACH_NETS`: networks to sample, default `preprod preview`.
+- `RELAY_REACH_WINDOW_MIN`: relay diffusion lookback window, default `35`.
+- `RELAY_REACH_DEVSHELL`: Fly relay devshell path, default `$REPO/cloud/relay-fly`.
+
 `darwin2-resource-sample.sh` writes `reports/darwin2-resources.csv` with host CPU/load/memory/swap
 and per-JVM RSS/CPU/GC count/GC time for preview, preprod, and leios.
 
@@ -91,9 +99,11 @@ Producer-fanout acceptance:
 
 - set `LEIOS_MODE=producer-fanout`,
 - set `LEIOS_UPSTREAM_HOST/PORT` to the bean producer or a private producer endpoint,
+- run `scripts/test/leios-relay-topology-test.sh` after changing the entrypoint or Fly env,
 - capture relay startup logs showing `mode=producer-fanout`,
 - capture a relay health sample proving `:3003` follows the bean producer tip, not the public
-  upstream,
+  upstream:
+  `RELAY_HEALTH_TARGETS=leios:localhost:3003:164 RELAY_HEALTH_TIP=<slot>:<hash> make relay-fly-health`,
 - keep at least one independent non-Fly topology path for Leios before claiming 90%+ adoption.
 
 ## FAD-14 relay memory/fan-out soak

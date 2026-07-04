@@ -46,6 +46,21 @@ case "$LEIOS_MODE" in
     ;;
 esac
 
+if [ "${LEIOS_DRY_RUN:-0}" = "1" ]; then
+  printf 'LEIOS_MODE=%s\n' "$LEIOS_MODE"
+  printf 'LEIOS_UPSTREAM=%s:%s\n' "$LEIOS_UPSTREAM_HOST" "$LEIOS_UPSTREAM_PORT"
+  printf 'LEIOS_LISTEN=%s\n' "$LEIOS_LISTEN"
+  printf 'ARGV'
+  printf ' %s' /opt/node-app/bin/node-app --leios-follow \
+    --host "$LEIOS_UPSTREAM_HOST" \
+    --port "$LEIOS_UPSTREAM_PORT" \
+    --magic "$LEIOS_MAGIC" \
+    --listen "$LEIOS_LISTEN" \
+    --db /data/leios
+  printf '\n'
+  exit 0
+fi
+
 # --- native-heap hygiene (same RCA as the light relay + the sentry) --------
 export MALLOC_ARENA_MAX=1
 for jem in /usr/lib/x86_64-linux-gnu/libjemalloc.so.2 /usr/lib/libjemalloc.so.2; do

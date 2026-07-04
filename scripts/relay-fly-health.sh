@@ -18,11 +18,34 @@ set -euo pipefail
 # RELAY_HEALTH_TARGETS (e.g. add "leios:localhost:3003:164" on a leios-serving fleet).
 TARGETS="${RELAY_HEALTH_TARGETS:-preview:localhost:3001:2 preprod:localhost:3002:1}"
 TIMEOUT="${RELAY_HEALTH_TIMEOUT:-8}"
+TIP="${RELAY_HEALTH_TIP:-}"
 # The relay image lays the bundle down at /opt/node-app (Dockerfile COPY node-app /opt/node-app), so
 # the classpath wildcard is /opt/node-app/lib/* — Java expands it itself (no shell to glob it under
 # `fly ssh -C`, which is execve). Kept overridable for a relocated bundle.
 CLASSPATH="${RELAY_HEALTH_CLASSPATH:-/opt/node-app/lib/*}"
 MAIN="com.zw3rk.bean.node.relay.RelayFleetHealthMain"
+
+if [ -n "$TIP" ] && ! [[ "$TIP" =~ ^[0-9]+:[0-9A-Fa-f]{64}$ ]]; then
+  echo "✗ RELAY_HEALTH_TIP must be slot:64-hex-hash, got: $TIP" >&2
+  exit 2
+fi
+
+probe_command() {
+  local region="$1"
+  if [ -n "$TIP" ]; then
+    printf 'java -cp %s %s --region %s --timeout %s --tip %s %s' \
+      "$CLASSPATH" "$MAIN" "$region" "$TIMEOUT" "$TIP" "$TARGETS"
+  else
+    printf 'java -cp %s %s --region %s --timeout %s %s' \
+      "$CLASSPATH" "$MAIN" "$region" "$TIMEOUT" "$TARGETS"
+  fi
+}
+
+if [ "${RELAY_HEALTH_DRY_RUN:-0}" = "1" ]; then
+  probe_command "${RELAY_HEALTH_DRY_RUN_REGION:-dry-run}"
+  printf '\n'
+  exit 0
+fi
 
 machines="$(fly machines list --json)"
 count="$(printf '%s' "$machines" | jq 'length')"
@@ -39,7 +62,7 @@ printf '%s' "$machines" \
       [ -n "$id" ] || continue
       echo "→ probing $region ($id) …" >&2
       if ! fly ssh console --machine "$id" -C \
-          "java -cp $CLASSPATH $MAIN --region $region --timeout $TIMEOUT $TARGETS" 2>/dev/null; then
+          "$(probe_command "$region")" 2>/dev/null; then
         echo "  ✗ $region ($id): fly ssh probe failed — skipped (machine down or unreachable)." >&2
       fi
     done

@@ -74,6 +74,70 @@ if run_gate "$case_dir" >"$case_dir.out" 2>&1; then
 fi
 grep -q "forge wake max=75.000ms above" "$case_dir.out"
 
+case_dir="$tmp/weak-reach"
+write_inputs "$case_dir"
+awk 'BEGIN{FS=OFS=","} NR==3 {$4=2} {print}' \
+  "$case_dir/reports/relay-reach-trend.csv" >"$case_dir/reports/relay-reach-trend.csv.tmp"
+mv "$case_dir/reports/relay-reach-trend.csv.tmp" "$case_dir/reports/relay-reach-trend.csv"
+if run_gate "$case_dir" >"$case_dir.out" 2>&1; then
+  echo "expected weak relay reach gate failure" >&2
+  exit 1
+fi
+grep -q "net=preprod external-pull ratio 0.5000 below" "$case_dir.out"
+
+case_dir="$tmp/no-parked"
+write_inputs "$case_dir"
+awk 'BEGIN{FS=OFS=","} NR==2 {$8=0} {print}' \
+  "$case_dir/reports/relay-reach-trend.csv" >"$case_dir/reports/relay-reach-trend.csv.tmp"
+mv "$case_dir/reports/relay-reach-trend.csv.tmp" "$case_dir/reports/relay-reach-trend.csv"
+if run_gate "$case_dir" >"$case_dir.out" 2>&1; then
+  echo "expected no external parked peer gate failure" >&2
+  exit 1
+fi
+grep -q "net=preview ext_parked_peak=0 below" "$case_dir.out"
+
+case_dir="$tmp/stale-reach"
+write_inputs "$case_dir"
+awk 'BEGIN{FS=OFS=","} NR==2 {$1="2026-07-03T00:00:00Z"} {print}' \
+  "$case_dir/reports/relay-reach-trend.csv" >"$case_dir/reports/relay-reach-trend.csv.tmp"
+mv "$case_dir/reports/relay-reach-trend.csv.tmp" "$case_dir/reports/relay-reach-trend.csv"
+if run_gate "$case_dir" >"$case_dir.out" 2>&1; then
+  echo "expected stale relay reach gate failure" >&2
+  exit 1
+fi
+grep -q "net=preview relay reach evidence stale" "$case_dir.out"
+
+case_dir="$tmp/missing-reach"
+write_inputs "$case_dir"
+rm "$case_dir/reports/relay-reach-trend.csv"
+if run_gate "$case_dir" >"$case_dir.out" 2>&1; then
+  echo "expected missing relay reach evidence failure" >&2
+  exit 1
+fi
+grep -q "missing relay reach evidence" "$case_dir.out"
+
+case_dir="$tmp/missing-net"
+write_inputs "$case_dir"
+awk -F, '$2 != "preprod"' "$case_dir/reports/relay-reach-trend.csv" \
+  >"$case_dir/reports/relay-reach-trend.csv.tmp"
+mv "$case_dir/reports/relay-reach-trend.csv.tmp" "$case_dir/reports/relay-reach-trend.csv"
+if run_gate "$case_dir" >"$case_dir.out" 2>&1; then
+  echo "expected missing per-net relay reach row failure" >&2
+  exit 1
+fi
+grep -q "no relay reach row for net=preprod" "$case_dir.out"
+
+case_dir="$tmp/small-window"
+write_inputs "$case_dir"
+awk 'BEGIN{FS=OFS=","} NR==2 {$3=2; $4=2} {print}' \
+  "$case_dir/reports/relay-reach-trend.csv" >"$case_dir/reports/relay-reach-trend.csv.tmp"
+mv "$case_dir/reports/relay-reach-trend.csv.tmp" "$case_dir/reports/relay-reach-trend.csv"
+if run_gate "$case_dir" >"$case_dir.out" 2>&1; then
+  echo "expected small relay reach window failure" >&2
+  exit 1
+fi
+grep -q "net=preview reach window too small" "$case_dir.out"
+
 case_dir="$tmp/slot-leap"
 write_inputs "$case_dir"
 cat >"$case_dir/reports/forge-loop-health-preview.csv" <<'CSV'

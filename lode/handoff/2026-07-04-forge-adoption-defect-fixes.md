@@ -33,7 +33,8 @@ Commits on top of the catalogue:
 13. `13d23cbb4 producer: ledger forge adoption by led slot`
 14. `998ba27aa network: close sentry keepalive failures`
 15. `0cd000661 relay: cap upstream pre-auth sources`
-16. current slice: `producer: gate adoption telemetry controls`
+16. `72869f1e5 producer: gate adoption telemetry controls`
+17. current slice: `ops: cross-check relay reach topology gates`
 
 ## Read-first links
 
@@ -83,8 +84,12 @@ Commits on top of the catalogue:
   `--insecure-snapshot` requires the explicit dev/test
   `BEAN_ALLOW_INSECURE_PUBLIC_PRODUCER_SNAPSHOT=1` override. Darwin preview/preprod launchers no
   longer pass `--insecure-snapshot`.
-- FAD-10/11/14/15 are reclassified as operational gates with concrete scripts/runbook evidence, but
-  still require live reach/topology/memory/resource evidence before production claims.
+- FAD-10/11/14/15 are reclassified as operational gates with concrete scripts/runbook evidence. The
+  FAD-10 gate rejects stale/weak/zero-parked relay reach samples; the FAD-11 Leios entrypoint rejects
+  producer-fanout mode if it still points at the public upstream and exposes a dry-run surface for
+  deterministic topology tests. `relay-fly-health` can pass `RELAY_HEALTH_TIP=<slot>:<hash>` into
+  the Java probe for Leios tip-equality evidence. Live reach/topology/memory/resource evidence is
+  still required before production claims.
 
 ## Blockers / pickup points
 
@@ -182,6 +187,14 @@ FAD-08/FAD-15/FAD-16 adoption-control cross-check completed in this worktree:
 - A direct run including `ForgeServiceTest` is not a valid signal in this shell because it fails on
   native `libsodium.dylib` initialization before the telemetry assertions.
 
+FAD-10/FAD-11 reach/topology cross-check completed in this worktree:
+
+- `bash -n scripts/relay-reach-sample.sh scripts/forge-adoption-ops-gate.sh scripts/test/forge-adoption-ops-gate-test.sh cloud/relay-fly/entrypoint-leios.sh scripts/relay-fly-health.sh scripts/test/leios-relay-topology-test.sh scripts/test/relay-fly-health-test.sh`
+- `bash scripts/test/forge-adoption-ops-gate-test.sh`
+- `bash scripts/test/leios-relay-topology-test.sh`
+- `bash scripts/test/relay-fly-health-test.sh`
+- `nix develop --accept-flake-config -c shellcheck scripts/relay-reach-sample.sh scripts/forge-adoption-ops-gate.sh scripts/test/forge-adoption-ops-gate-test.sh cloud/relay-fly/entrypoint-leios.sh scripts/relay-fly-health.sh scripts/test/leios-relay-topology-test.sh scripts/test/relay-fly-health-test.sh`
+
 The direct broad `:consensus:test` run is not a valid FAD-17 signal in this shell: it ran unrelated
 native crypto/BLS tests and failed on native initialization (`SymbolLookup` / `BlsVote`) before the
 focused packer surface.
@@ -208,6 +221,7 @@ passed for the new FAD-09 scripts.
 
 ## Next safe move
 
-Continue with FAD-10/FAD-11 external-reach and Leios topology cross-checks, then return to the
-deeper FAD-08 enforced-veto policy if enforcement is in scope. After each slice, rerun
-`bash scripts/lode-index.sh`, `bash scripts/lode-index.sh --check`, and `make docs-check`.
+Continue with final verification and commit hygiene. Remaining non-code evidence items are live
+FAD-10 relay reach samples, FAD-11 producer-fanout tip equality evidence, FAD-14 adversarial fan-out
+soak, FAD-15 leader-window resource samples, and deeper FAD-08 enforced-veto policy if enforcement is
+in scope.

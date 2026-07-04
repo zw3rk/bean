@@ -34,7 +34,8 @@ Related handoff:
 - `13d23cbb4 producer: ledger forge adoption by led slot`
 - `998ba27aa network: close sentry keepalive failures`
 - `0cd000661 relay: cap upstream pre-auth sources`
-- current slice: `producer: gate adoption telemetry controls`
+- `72869f1e5 producer: gate adoption telemetry controls`
+- current slice: `ops: cross-check relay reach topology gates`
 
 ## Status by FAD
 
@@ -49,8 +50,8 @@ Related handoff:
 | FAD-07 keepalive failure liveness | Fixed | Follow shells close on keepalive failure instead of leaving dead sessions selected; sentry outbound capture paths now close their owning mux/connection on failed keepalive probes too. |
 | FAD-08 tip-delivery rollout | Partial/gated | Darwin preview defaults to `tip-delivery` with `BEAN_PREVIEW_PEER_RANK=adoption` rollback; preprod defaults to `adoption`. Darwin launchers expose per-network `BEAN_*_PEER_RANK`, `BEAN_*_FORGE_VETO`, `BEAN_*_FORGE_MAX_SLOTS_BEHIND`, and `BEAN_*_FORGE_LATE_SPIN_MS`; `forge-run` now records `peer_rank` and `follow_pipeline_depth`. Enforced veto remains blocked on live tip-delivery evidence and a calibrated policy that is not just wall-clock tip gap. |
 | FAD-09 led-slot denominator | Fixed | `forge-adoption-ledger-<network>.csv` is now a single per-led-slot KPI ledger. The live producer joins `led-slot-outcomes` with structured `ForgeAdoptionTracker` verdicts; `scripts/forge-adoption-ledger.sh` joins the same led-slot rows with external `forge-outcomes` verdicts keyed by hash. |
-| FAD-10 relay external reach | Operational gate; evidence pending | `scripts/forge-adoption-ops-gate.sh` fails weak reach samples from `relay-reach-trend.csv`; live reach evidence is still required before a 90% adoption claim. |
-| FAD-11 Leios producer relay mode | Operational gate; evidence pending | Fly Leios relay has explicit `LEIOS_MODE=public-upstream|producer-fanout` and refuses fake producer mode; producer-tip equality evidence remains required. |
+| FAD-10 relay external reach | Operational gate; evidence pending | `scripts/forge-adoption-ops-gate.sh` fails stale, weak-ratio, zero-parked, and malformed reach samples from `relay-reach-trend.csv`; `relay-reach-sample.sh` now follows the active checkout via `REPO` and has env overrides for app/nets/window/devshell. Live reach evidence is still required before a 90% adoption claim. |
+| FAD-11 Leios producer relay mode | Operational gate; evidence pending | Fly Leios relay has explicit `LEIOS_MODE=public-upstream|producer-fanout`, refuses fake producer mode, and has dry-run tests for public-upstream, producer-fanout, default-upstream rejection, and invalid mode. `relay-fly-health` can pass `RELAY_HEALTH_TIP=<slot>:<hash>` into the Java probe for Leios tip-equality evidence. Live producer-tip equality evidence remains required. |
 | FAD-12 relay-auth policy | Fixed | v2 certs bind network/counter/expiry; policy supports min counter and revocation. |
 | FAD-13 TxSubmission2 binding | Fixed | Returned tx bodies must match requested txid/size/count/order before consumer handoff, with separate negative tests for wrong count, wrong order, wrong txid, and advertised-size-only mismatch. |
 | FAD-14 relay memory/fan-out | Gated; not production-proven | Mux no longer buffers whole outbound messages; relay soak/reach gates are documented and scripted, but a 256 MB adversarial fan-out soak is still required. |
@@ -187,6 +188,17 @@ bash -n scripts/forge-adoption-ops-gate.sh scripts/darwin2-resource-sample.sh \
   scripts/test/darwin-bean-node-launcher-test.sh
 bash scripts/test/forge-adoption-ops-gate-test.sh
 bash scripts/test/darwin-bean-node-launcher-test.sh
+
+bash -n scripts/relay-reach-sample.sh cloud/relay-fly/entrypoint-leios.sh \
+  scripts/relay-fly-health.sh scripts/test/leios-relay-topology-test.sh \
+  scripts/test/relay-fly-health-test.sh
+bash scripts/test/leios-relay-topology-test.sh
+bash scripts/test/relay-fly-health-test.sh
+nix develop --accept-flake-config -c shellcheck \
+  scripts/relay-reach-sample.sh scripts/forge-adoption-ops-gate.sh \
+  scripts/test/forge-adoption-ops-gate-test.sh cloud/relay-fly/entrypoint-leios.sh \
+  scripts/relay-fly-health.sh scripts/test/leios-relay-topology-test.sh \
+  scripts/test/relay-fly-health-test.sh
 ```
 
 FAD-17 block packing:
@@ -361,7 +373,8 @@ FAD-10, FAD-11, FAD-14, and FAD-15 are intentionally not marked as production-pr
 release gates and fail-closed topology naming, but they still require live evidence:
 
 - relay reach windows with external pulls for recent forged blocks,
-- Leios `producer-fanout` startup/health evidence before counting Fly `:3003` as bean diffusion,
+- Leios `producer-fanout` startup/health evidence proving Fly `:3003` follows the bean producer tip
+  before counting it as bean diffusion,
 - adversarial relay memory/fan-out soak evidence before increasing public pressure,
 - darwin-2 resource samples across leader-slot windows.
 

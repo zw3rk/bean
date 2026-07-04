@@ -19,12 +19,12 @@
 # ─────────────────────────────────────────────────────────────────────────────
 set -uo pipefail
 
-REPO="/Users/angerman/Projects/iohk/cardano-bean"
+REPO="${REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)}"
 OUT="$REPO/reports/relay-reach-trend.csv"
-APP="bean-relays"
-NETS="preprod preview"
-WINDOW_MIN=35                 # look back this far in the relay-diffusion CSV
-DEVSHELL="$REPO/cloud/relay-fly"
+APP="${RELAY_REACH_APP:-bean-relays}"
+NETS="${RELAY_REACH_NETS:-preprod preview}"
+WINDOW_MIN="${RELAY_REACH_WINDOW_MIN:-35}"  # look back this far in the relay-diffusion CSV
+DEVSHELL="${RELAY_REACH_DEVSHELL:-$REPO/cloud/relay-fly}"
 
 cd "$DEVSHELL" || exit 1
 
