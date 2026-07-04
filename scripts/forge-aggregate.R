@@ -132,13 +132,23 @@ row3 <- forge_stage_share_bar(prepared, labels)      # single full-width bar; ca
 cap <- sprintf("cardano-bean · forge analytics · networks: %s · generated %s",
                paste(labels, collapse = ", "), format(Sys.time(), "%Y-%m-%d %H:%M"))
 
-fig <- row1 / row2 / row3 +
-  plot_layout(heights = c(3.0, 1.05, 0.65)) +
-  plot_annotation(
-    title = "cardano-bean forge analytics — per-network",
-    caption = cap,
-    theme = theme(plot.title = element_text(face = "bold", size = 15),
-                  plot.caption = element_text(colour = "grey50")))
+anno <- plot_annotation(
+  title = "cardano-bean forge analytics — per-network",
+  caption = cap,
+  theme = theme(plot.title = element_text(face = "bold", size = 15),
+                plot.caption = element_text(colour = "grey50")))
+
+# WP1: a small run-provenance block above the timelines, ONE line per network that has a
+# forge-run-<net>.csv (bundle/major/era/leios_produce/veto). When NO network has provenance the
+# composition is exactly row1/row2/row3 as before — the old-CSV figure is unchanged.
+provRow <- forge_provenance_plot(lapply(prepared, function(P) P$provenance), labels)
+if (!is.null(provRow)) {
+  fig <- provRow / row1 / row2 / row3 +
+    plot_layout(heights = c(0.5, 3.0, 1.05, 0.65)) + anno
+} else {
+  fig <- row1 / row2 / row3 +
+    plot_layout(heights = c(3.0, 1.05, 0.65)) + anno
+}
 
 # ── save (PDF + PNG, LOCAL only) ──────────────────────────────────────────────
 n_net <- length(labels)

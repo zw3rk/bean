@@ -63,6 +63,10 @@ pA <- forge_attach_sparkline(pA, forge_sparkline_plot(P))
 pB     <- forge_stage_means_plot(P)                 # stage identity stays in the donut (legend off)
 pPie   <- forge_donut_plot(P)
 pShare <- forge_relay_share_plot(P)
+# WP1: a compact run-provenance block, ONLY when forge-run-<net>.csv is present (else NULL — the
+# right column is composed exactly as before). Placed above the stage/donut/share stack, outside
+# the dense timeline.
+pProv  <- forge_provenance_plot(list(P$provenance), P$net_label)
 
 cap <- sprintf("cardano-bean · forge-metrics.csv · n=%d · generated %s",
                P$n_forges, format(Sys.time(), "%Y-%m-%d %H:%M"))
@@ -78,8 +82,13 @@ PAGE_H <- max(8.5, 0.2 * nrow(P$ord) + 3.0)
 if (requireNamespace("patchwork", quietly = TRUE)) {
   library(patchwork)
   # Right column: ranked stage-mean bars over the share donut over the relay-share-of-landed trend.
-  # wrap_elements isolates it so its inner grid does not pull Panel A's width.
-  rightCol <- pB / pPie / pShare + plot_layout(heights = c(1, 1.35, 1.1))
+  # wrap_elements isolates it so its inner grid does not pull Panel A's width. When provenance is
+  # present it rides at the TOP of the column (a thin metadata strip); absent ⇒ column is as before.
+  rightCol <- if (!is.null(pProv)) {
+    pProv / pB / pPie / pShare + plot_layout(heights = c(0.4, 1, 1.35, 1.1))
+  } else {
+    pB / pPie / pShare + plot_layout(heights = c(1, 1.35, 1.1))
+  }
   fig <- pA | wrap_elements(rightCol)
   fig <- fig + plot_layout(widths = c(1.7, 1)) + plot_annotation(caption = cap, theme = cap_theme)
   ggsave(out, fig, width = PAGE_W, height = PAGE_H, device = forge_pdf_device(), limitsize = FALSE)

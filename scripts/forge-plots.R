@@ -42,6 +42,40 @@ stage_colors <- c(
 stage_short <- c(wake = "wake", sigma = "σ-lookup", vrf = "VRF", kes = "body+KES",
                  enc = "encode", append = "ChainDB append", residual = "residual")
 
+# ── body+KES sub-stage model (WP3b) ──────────────────────────────────────────
+# When a forge-stage-detail-<net>.csv sibling is present, the single honest "body+KES" bucket
+# (the `kes` stage) is DECOMPOSED into the seven timing boundaries ForgeLoop measures between the
+# leadership check and the block bytes (RCA lode/reports/2026-07-04-forge-aggregate-rca.md §RCA 2).
+# Absent that file, the coarse `kes` bucket is kept — the split is strictly opt-in / data-driven.
+# The `*_ms` column for each level lives in the detail CSV (see forge_prepare()).
+kes_sub_levels <- c("kes_evolve", "forge_gate", "tip_read", "body_build",
+                    "body_hash_or_cert", "header_body", "kes_sign")
+kes_sub_short <- c(kes_evolve = "KES evolve", forge_gate = "forge gate", tip_read = "tip read",
+                   body_build = "body build", body_hash_or_cert = "body hash/cert",
+                   header_body = "header body", kes_sign = "KES sign")
+kes_sub_labels <- c(
+  kes_evolve        = "KES evolve — period check + evolveTo",
+  forge_gate        = "forge gate — forgeableAtSlot",
+  tip_read          = "tip read — chainDb.tip()",
+  body_build        = "body build — BlockForge.body(txs)",
+  body_hash_or_cert = "body hash/cert — hash + Dijkstra cert select",
+  header_body       = "header body — BlockForge.headerBody",
+  kes_sign          = "KES sign — Sum6Kes.sign")
+# Shades in the `kes`-orange family so a reader still sees "this is the body+KES region", now split.
+kes_sub_colors <- c(
+  kes_evolve = "#7F2704", forge_gate = "#A63603", tip_read = "#D94801",
+  body_build = "#F16913", body_hash_or_cert = "#FD8D3C", header_body = "#FDAE6B",
+  kes_sign = "#FDD0A2")
+# The COMBINED stage model used by the split mean-time bar: wake·σ·VRF, the seven kes sub-stages in
+# place of the single `kes`, then encode·append·residual — a complete slot→bytes decomposition.
+all_stage_levels <- c("wake", "sigma", "vrf", kes_sub_levels, "enc", "append", "residual")
+all_stage_short  <- c(stage_short[c("wake", "sigma", "vrf")], kes_sub_short,
+                      stage_short[c("enc", "append", "residual")])
+all_stage_colors <- c(stage_colors[c("wake", "sigma", "vrf")], kes_sub_colors,
+                      stage_colors[c("enc", "append", "residual")])
+all_stage_labels <- c(stage_labels[c("wake", "sigma", "vrf")], kes_sub_labels,
+                      stage_labels[c("enc", "append", "residual")])
+
 # ── recency half-life (ONE knob) ─────────────────────────────────────────────
 # A single exponential half-life (in forges) drives BOTH recency-weighted views: the
 # stage-time means/donut (Row 2) AND the landed-rate EWMA in the headline. Weight of a forge
@@ -95,19 +129,61 @@ forge_pool_label <- function(pool, tickers = NULL) {
   out
 }
 
+# ── WP1: run-provenance helpers ───────────────────────────────────────────────
+# Compact one-liner of the fields WP1 asks the report to surface — bundle_sha, protocol_major,
+# resolved_era, leios_produce, forge_veto_mode — so a reader can tell (e.g.) whether Leios timings
+# were measured under Conway or Dijkstra WITHOUT reading shell scripts. For leios the run CSV carries
+# major=11 / era=Conway / leios_produce=false; this renders exactly those values from the data.
+forge_provenance_line <- function(prov) {
+  if (is.null(prov)) return(NULL)
+  sv <- function(s) if (is.null(s) || length(s) == 0 || is.na(s) || !nzchar(s)) "?" else s
+  short <- function(s) { s <- sv(s); if (s == "?") s else substr(s, 1, 9) }
+  paste(c(
+    sprintf("bundle %s", short(prov$bundle_sha)),
+    sprintf("major %s", sv(prov$protocol_major)),
+    sprintf("era %s", sv(prov$resolved_era)),
+    sprintf("leios_produce=%s", sv(prov$leios_produce)),
+    sprintf("veto=%s", sv(prov$forge_veto_mode))), collapse = "  ·  ")
+}
+
+# A small metadata block (NOT on the dense timeline) listing the provenance line for each network
+# that has one. `provs` is a list of provenance lists (NULL entries skipped); `labels` names them.
+# Returns NULL when no network has provenance — callers then compose exactly as before.
+forge_provenance_plot <- function(provs, labels) {
+  lines <- unlist(Map(function(pv, nm)
+    if (is.null(pv)) NULL else sprintf("%-8s %s", nm, forge_provenance_line(pv)),
+    provs, labels), use.names = FALSE)
+  if (!length(lines)) return(NULL)
+  df <- data.frame(y = rev(seq_along(lines)), text = lines, stringsAsFactors = FALSE)
+  ggplot(df, aes(x = 0, y = y, label = text)) +
+    geom_text(hjust = 0, vjust = 0.5, family = "mono", size = 3.0, colour = "grey20") +
+    scale_x_continuous(limits = c(0, 1), expand = expansion(mult = c(0, 0))) +
+    scale_y_continuous(expand = expansion(mult = c(0.35, 0.9))) +
+    labs(title = "run provenance") +
+    theme_void(base_size = 12) +
+    theme(plot.title = element_text(face = "bold", size = 10, hjust = 0),
+          plot.margin = margin(4, 8, 4, 8))
+}
+
 # ── prepare: read a network's CSVs, compute every data frame + console summary ──
 # Returns a bundle `P` the forge_*_plot() builders consume. `verbose=TRUE` prints
 # the same console summaries the single-network script (and its golden test) expect;
 # the aggregator passes verbose=FALSE to keep multi-network runs quiet.
 forge_prepare <- function(csv, dcsv = NULL, ocsv = NULL, rcsv = NULL, rdcsv = NULL,
-                          timeline_n = NULL, verbose = TRUE) {
+                          pcsv = NULL, sdcsv = NULL, timeline_n = NULL, verbose = TRUE) {
   if (is.null(dcsv)) dcsv <- sub("forge-metrics", "forge-diffusion", csv)
   if (is.null(ocsv)) ocsv <- sub("forge-metrics", "forge-outcomes", csv)
   if (is.null(rcsv)) rcsv <- sub("forge-metrics", "forge-restarts", csv)
   # #99: the RELAY fan-out diffusion CSV (relay-diffusion-<net>.csv), written by the fly relay's
   # RelayDiffusionRecorder. Optional + data-driven — absent ⇒ the timeline is exactly as before.
   if (is.null(rdcsv)) rdcsv <- sub("forge-metrics", "relay-diffusion", csv)
+  # WP1 run provenance (forge-run-<net>.csv) + WP3b stage detail (forge-stage-detail-<net>.csv):
+  # both OPTIONAL producer v2 artifacts. Absent ⇒ the figure is exactly as before; present ⇒ they
+  # add the provenance block + the body+KES split. Derived as siblings of the metrics CSV.
+  if (is.null(pcsv))  pcsv  <- sub("forge-metrics", "forge-run", csv)
+  if (is.null(sdcsv)) sdcsv <- sub("forge-metrics", "forge-stage-detail", csv)
   outcomes <- if (file.exists(ocsv)) read.csv(ocsv, stringsAsFactors = FALSE) else NULL
+  net_label <- sub("^forge-metrics-", "", sub("\\.csv$", "", basename(csv)))
 
   if (!file.exists(csv)) stop(sprintf("no such file: %s (run a forge first)", csv))
   f <- read.csv(csv, stringsAsFactors = FALSE)
@@ -132,9 +208,14 @@ forge_prepare <- function(csv, dcsv = NULL, ocsv = NULL, rcsv = NULL, rdcsv = NU
   }
   if (is.na(timeline_n) || timeline_n <= 0) timeline_n <- nrow(ord_all)
   ord <- ord_all %>% tail(timeline_n) %>% mutate(row = row_number())
-  forge_order <- as.character(ord$block_no)
-  rowmap   <- setNames(ord$row, forge_order)
+  forge_order <- as.character(ord$block_no)              # y-axis labels stay block_no
+  rowmap   <- setNames(ord$row, forge_order)             # block_no fallback maps
   totalmap <- setNames(ord$total_ms, forge_order)
+  # WP5.3: hash-keyed row/total maps for the diffusion overlay — stable when block_no duplicates on
+  # leios private forks. Built only when the metrics rows carry a usable hash (else block_no is used).
+  ord_has_hash <- "hash" %in% names(ord) && any(nzchar(as.character(ord$hash)))
+  rowmap_h   <- if (ord_has_hash) setNames(ord$row, as.character(ord$hash)) else NULL
+  totalmap_h <- if (ord_has_hash) setNames(ord$total_ms, as.character(ord$hash)) else NULL
 
   # ── node restarts → row-boundary markers (optional) ────────────────────────
   restarts <- NULL          # data.frame(y, version, short, ts) for the markers
@@ -162,27 +243,53 @@ forge_prepare <- function(csv, dcsv = NULL, ocsv = NULL, rcsv = NULL, rdcsv = NU
     }
   }
 
-  # On-chain fate map (block_no → refined outcome).
-  to_outcome <- function(ids) {
-    if (is.null(outcomes)) return(factor(rep("unknown", length(ids)), levels = outcome_levels))
-    refine <- function(o, k) {
-      ifelse(o == "landed", "landed",
-        ifelse(k == "vrf", "vrf_lost",
-          ifelse(k == "propagation", "prop_lost",
-            ifelse(o == "unknown", "unknown", "orphaned"))))
-    }
+  # ── on-chain fate, precomputed once, aligned to ord_all (slot order) ─────────
+  # WP5.3 (duplicate Leios heights): key the fate join on the block HASH, not raw block_no. On
+  # magic-164/leios a producer forges competing blocks at the SAME height on private forks it later
+  # orphans, so block_no is NOT unique; a block_no-keyed join would collapse or mis-assign those.
+  # The metrics + outcomes CSVs both carry a full hash, so we join on it (falling back to block_no
+  # only for a legacy CSV without a usable hash column). For preview/preprod — where each block_no
+  # maps 1:1 to one hash — this is byte-identical to the old block_no join.
+  refine_fate <- function(o, k) {
+    ifelse(o == "landed", "landed",
+      ifelse(k == "vrf", "vrf_lost",
+        ifelse(k == "propagation", "prop_lost",
+          ifelse(o == "unknown", "unknown", "orphaned"))))
+  }
+  fate_all_vec <- if (is.null(outcomes)) {
+    factor(rep("unknown", nrow(ord_all)), levels = outcome_levels)
+  } else {
     kind <- if ("loss_kind" %in% names(outcomes)) as.character(outcomes$loss_kind) else rep(NA, nrow(outcomes))
-    om <- setNames(refine(as.character(outcomes$outcome), kind), as.character(outcomes$block))
-    raw <- ifelse(ids %in% names(om), om[ids], "unknown")
+    refined <- refine_fate(as.character(outcomes$outcome), kind)
+    use_hash <- "hash" %in% names(ord_all) && "hash" %in% names(outcomes) &&
+      any(nzchar(as.character(ord_all$hash)))
+    if (use_hash) {
+      om <- setNames(refined, as.character(outcomes$hash)); keys <- as.character(ord_all$hash)
+    } else {
+      om <- setNames(refined, as.character(outcomes$block)); keys <- as.character(ord_all$block_no)
+    }
+    raw <- ifelse(keys %in% names(om), unname(om[keys]), "unknown")
     raw[!(raw %in% outcome_levels)] <- "orphaned"
     factor(raw, levels = outcome_levels)
+  }
+
+  # WP5.2 (Leios unknown fate): when there is NO outcome source at all (leios has no Koios instance
+  # and the regen script intentionally skips its fate step; no KleioScan adoption join exists yet),
+  # "unknown" does not mean "too recent" — it means the source is absent. Relabel it honestly. The
+  # per-network label overrides the shared global; the timeline legend uses P$outcome_labels.
+  out_labels <- outcome_labels
+  if (is.null(outcomes)) {
+    out_labels["unknown"] <- if (identical(net_label, "leios")) "no Leios outcome source" else "no outcome source"
+    if (verbose) cat(sprintf(
+      "on-chain fate: no outcome source for '%s' (Koios skipped / no forge-outcomes CSV) — 'unknown' shown as '%s'\n",
+      net_label, out_labels["unknown"]))
   }
 
   # ── recency-weighted landed rate + sparkline (Task 1: text kept, unicode → ggplot) ──
   land_rate <- ""       # PDF subtitle text (NO unicode sparkline — that goes to the console)
   roll_frac <- numeric(0)  # rolling landed-% samples, in [0,1], driving BOTH sparklines
   if (!is.null(outcomes)) {
-    fate_all <- to_outcome(forge_order_all)
+    fate_all <- fate_all_vec
     nl <- sum(fate_all == "landed")
     nfo <- length(forge_order_all)
     landed_ind <- as.integer(fate_all == "landed")   # oldest→newest (ord_all is arrange(slot))
@@ -211,7 +318,8 @@ forge_prepare <- function(csv, dcsv = NULL, ocsv = NULL, rcsv = NULL, rdcsv = NU
              "ewma(hl=%d) %.0f%%\n  trend %s\n"),
       100 * nl / nfo, nl, nfo, RECENT_N, recent_rate, LANDED_HALF_LIFE, ewma_rate, spark))
   }
-  outc <- data.frame(row = ord$row, outcome = to_outcome(forge_order))
+  # The windowed timeline shows the last nrow(ord) forges = the tail of ord_all (fate_all_vec order).
+  outc <- data.frame(row = ord$row, outcome = tail(fate_all_vec, nrow(ord)))
 
   # ── relay-vs-direct diffusion attribution (Package D) ────────────────────────
   attrib_landed <- NULL
@@ -234,11 +342,24 @@ forge_prepare <- function(csv, dcsv = NULL, ocsv = NULL, rcsv = NULL, rdcsv = NU
             ifelse(dp > 0, "direct",
               ifelse(r_ann & !d_ann, "relay",
                 ifelse(d_ann, "direct", "none")))))
-      pathmap <- setNames(path, as.character(da$block_no))
-      base_attr <- ord_all %>% transmute(block_no = as.character(block_no), row)
-      base_attr$path <- ifelse(base_attr$block_no %in% names(pathmap), pathmap[base_attr$block_no],
-                               if (have_relay_cols) "none" else "unknown")
-      base_attr$fate <- as.character(to_outcome(base_attr$block_no))
+      # WP5.3: key the diffusion→forge join on hash when both sides carry one (stable under the
+      # duplicate leios block_no); block_no fallback for legacy CSVs. base_attr is in ord_all order,
+      # so its fate comes straight from fate_all_vec (already hash-keyed above).
+      attr_by_hash <- "hash" %in% names(da) && "hash" %in% names(ord_all) &&
+        any(nzchar(as.character(ord_all$hash)))
+      base_attr <- ord_all %>% transmute(block_no = as.character(block_no),
+                                          hash = if ("hash" %in% names(ord_all)) as.character(hash) else NA_character_,
+                                          row)
+      if (attr_by_hash) {
+        pathmap <- setNames(path, as.character(da$hash))
+        base_attr$path <- ifelse(base_attr$hash %in% names(pathmap), unname(pathmap[base_attr$hash]),
+                                 if (have_relay_cols) "none" else "unknown")
+      } else {
+        pathmap <- setNames(path, as.character(da$block_no))
+        base_attr$path <- ifelse(base_attr$block_no %in% names(pathmap), unname(pathmap[base_attr$block_no]),
+                                 if (have_relay_cols) "none" else "unknown")
+      }
+      base_attr$fate <- as.character(fate_all_vec)
       if (have_relay_cols) {
         landed_attr <- base_attr %>%
           filter(fate == "landed") %>%
@@ -326,11 +447,23 @@ forge_prepare <- function(csv, dcsv = NULL, ocsv = NULL, rcsv = NULL, rdcsv = NU
   relay_pts <- NULL     # #99: the relay fan-out announce + external/swarm pulls, on the SAME axis
   xmax_data <- max(stage_dur$end)
   if (file.exists(dcsv)) {
-    d <- read.csv(dcsv, stringsAsFactors = FALSE, fill = TRUE) %>%
-      filter(as.character(block_no) %in% forge_order)
+    d_raw <- read.csv(dcsv, stringsAsFactors = FALSE, fill = TRUE)
+    # WP5.3: attach each diffusion row to its forge by hash when available (avoids over-/mis-matching
+    # a windowed forge to a duplicate-height sibling on leios); block_no join is the legacy fallback.
+    join_diff_by_hash <- !is.null(rowmap_h) && "hash" %in% names(d_raw) && any(nzchar(as.character(d_raw$hash)))
+    d <- if (join_diff_by_hash) {
+      d_raw %>% filter(as.character(hash) %in% names(rowmap_h))
+    } else {
+      d_raw %>% filter(as.character(block_no) %in% forge_order)
+    }
     if (nrow(d) > 0) {
-      d$row <- rowmap[as.character(d$block_no)]
-      d$total_ms <- pmax(FLOOR, totalmap[as.character(d$block_no)])
+      if (join_diff_by_hash) {
+        d$row <- unname(rowmap_h[as.character(d$hash)])
+        d$total_ms <- pmax(FLOOR, unname(totalmap_h[as.character(d$hash)]))
+      } else {
+        d$row <- rowmap[as.character(d$block_no)]
+        d$total_ms <- pmax(FLOOR, totalmap[as.character(d$block_no)])
+      }
       pull_cols <- grep("^pull[0-9]+_ms$", names(d), value = TRUE)
       pulls <- d %>%
         select(row, total_ms, all_of(pull_cols)) %>%
@@ -420,6 +553,87 @@ forge_prepare <- function(csv, dcsv = NULL, ocsv = NULL, rcsv = NULL, rdcsv = NU
     mutate(stage = factor(as.character(stage), levels = as.character(stage)),
            leg = sprintf("%s — %.0f%%", stage_labels[as.character(stage)], pct))
 
+  # Per-stage (unweighted) median — used by the split bar's median+weighted-mean quote (WP3b).
+  med_by_stage <- long %>% group_by(stage) %>% summarise(med_ms = median(ms), .groups = "drop")
+  med_map <- setNames(med_by_stage$med_ms, as.character(med_by_stage$stage))
+
+  # ── WP3b: split the coarse `kes` (body+KES) bucket from forge-stage-detail-<net>.csv ─────────────
+  # Present ⇒ decompose `kes` into its seven sub-stages; absent ⇒ means_split stays NULL and the
+  # coarse bucket is kept (honest aggregate). The detail is its OWN sample (self-contained, keyed by
+  # slot/hash); we recency-weight it by its own slot order with the shared half-life — no fragile
+  # join to the metrics rows. The six non-kes stages come from the coarse means (consistent vrf/enc/
+  # append), the seven kes sub-stages replace the single `kes`, giving a complete slot→bytes split.
+  means_split <- NULL
+  if (file.exists(sdcsv)) {
+    sd <- tryCatch(read.csv(sdcsv, stringsAsFactors = FALSE, strip.white = TRUE), error = function(e) NULL)
+    need <- paste0(kes_sub_levels, "_ms")
+    if (!is.null(sd) && nrow(sd) > 0 && all(need %in% names(sd)) && "slot" %in% names(sd)) {
+      sd <- sd %>% arrange(slot)
+      nd <- nrow(sd)
+      wdet <- 0.5 ^ (rev(seq_len(nd) - 1) / RECENCY_HALF_LIFE)
+      kss <- do.call(rbind, lapply(kes_sub_levels, function(st) {
+        x <- suppressWarnings(as.numeric(sd[[paste0(st, "_ms")]]))
+        ok <- is.finite(x); xo <- x[ok]; wo <- wdet[ok]
+        if (!length(xo)) return(NULL)
+        m <- weighted.mean(xo, wo)
+        data.frame(stage = st, mean_ms = m,
+                   sd_ms = sqrt(sum(wo * (xo - m)^2) / sum(wo)),
+                   med_ms = median(xo), stringsAsFactors = FALSE)
+      }))
+      if (!is.null(kss) && nrow(kss) > 0) {
+        base6 <- means %>%
+          filter(as.character(stage) != "kes") %>%
+          transmute(stage = as.character(stage), mean_ms, sd_ms,
+                    med_ms = med_map[as.character(stage)])
+        ms2 <- rbind(base6, kss)
+        ms2$pct <- 100 * ms2$mean_ms / sum(ms2$mean_ms)
+        ms2$lo <- pmax(0, ms2$mean_ms - ms2$sd_ms); ms2$hi <- ms2$mean_ms + ms2$sd_ms
+        means_split <- ms2
+        if (verbose) cat(sprintf(
+          "body+KES split: %d detail row(s) from %s → kes bucket decomposed into %d sub-stages\n",
+          nd, basename(sdcsv), nrow(kss)))
+      }
+    }
+  }
+
+  # ── WP1: run provenance (forge-run-<net>.csv) — the LAST/most-recent run row ─────────────────────
+  # A compact, self-describing metadata block so a PDF cannot be mis-read for protocol/era/flags.
+  # Absent ⇒ provenance stays NULL and the figure is exactly as before.
+  provenance <- NULL
+  if (file.exists(pcsv)) {
+    pr <- tryCatch(read.csv(pcsv, stringsAsFactors = FALSE, strip.white = TRUE), error = function(e) NULL)
+    if (!is.null(pr) && nrow(pr) > 0) {
+      last <- pr[nrow(pr), , drop = FALSE]
+      getf <- function(nm) if (nm %in% names(last)) as.character(last[[nm]][1]) else NA_character_
+      provenance <- list(
+        network = getf("network"), bundle_sha = getf("bundle_sha"), git_sha = getf("git_sha"),
+        protocol_major = getf("protocol_major"), resolved_era = getf("resolved_era"),
+        leios_wire = getf("leios_wire"), leios_produce = getf("leios_produce"),
+        forge_dijkstra = getf("forge_dijkstra"), forge_veto_mode = getf("forge_veto_mode"),
+        pool_count = getf("pool_count"), listen_port = getf("listen_port"),
+        peer_mode = getf("peer_mode"), jvm_xmx = getf("jvm_xmx"),
+        cmdline_hash = getf("cmdline_hash"), ts_iso = getf("ts_iso"))
+      if (verbose) cat(sprintf("run provenance: %s\n", forge_provenance_line(provenance)))
+    }
+  }
+
+  # ── WP5.4: stage-denominator caveat ─────────────────────────────────────────────────────────────
+  # The stage shares (means/donut/share-bar) sum the NAMED stages, not every possible delay inside
+  # total_ms. When a row's total_ms far exceeds its staged sum, that gap is UNATTRIBUTED — surface it
+  # so a large unmatched total is never silently invisible to the stage-share denominator. Diagnostic
+  # only (verbose); it changes no plot, keeping old rendering identical.
+  if (verbose) {
+    staged_sum <- rowSums(
+      cbind(f$wake_ms, f$sigma_ms, f$vrf_ms, f$kes_ms, f$enc_ms, f$append_ms, f$residual_ms),
+      na.rm = TRUE)
+    unattr <- f$total_ms - staged_sum
+    flagged <- is.finite(unattr) & f$total_ms > 2 & unattr > 0.5 * f$total_ms
+    if (any(flagged)) cat(sprintf(paste0(
+      "stage denominator: %d/%d forge(s) have >50%% of total_ms unattributed to named stages ",
+      "(max unattributed %.1f ms) — the stage shares below cover only the named components\n"),
+      sum(flagged), nrow(f), max(unattr[flagged])))
+  }
+
   list(
     f = f, csv = csv, dcsv = dcsv, ocsv = ocsv,
     ord = ord, ord_all = ord_all, n_forges = nrow(f),
@@ -430,7 +644,8 @@ forge_prepare <- function(csv, dcsv = NULL, ocsv = NULL, rcsv = NULL, rdcsv = NU
     pool_lab = pool_lab,
     xmax_data = xmax_data, x_breaks = x_breaks, x_labels = x_labels,
     FLOOR = FLOOR, chip_x = chip_x, xlo = xlo, pool_x = pool_x,
-    means = means, pie_df = pie_df, mean_total = mean_total,
+    means = means, pie_df = pie_df, mean_total = mean_total, means_split = means_split,
+    provenance = provenance, net_label = net_label, outcome_labels = out_labels,
     attrib_landed = attrib_landed, relay_share_headline = relay_share_headline,
     have_relay_cols = have_relay_cols)
 }
@@ -512,7 +727,10 @@ forge_timeline_plot <- function(P, title, subtitle = P$land_rate, legends = TRUE
     geom_point(data = data.frame(outcome = factor(outcome_levels, levels = outcome_levels)),
                aes(x = P$chip_x, y = 1, colour = outcome), shape = 15, size = 0, na.rm = TRUE) +
     scale_fill_manual(values = stage_colors, guide = "none") +
-    scale_colour_manual(values = outcome_colors, breaks = outcome_levels, labels = outcome_labels,
+    # WP5.2: the per-network label vector (P$outcome_labels) overrides the global — so a network with
+    # no fate source (leios) shows "no Leios outcome source" instead of "unknown (too recent)".
+    scale_colour_manual(values = outcome_colors, breaks = outcome_levels,
+                        labels = if (!is.null(P$outcome_labels)) P$outcome_labels else outcome_labels,
                         name = "on-chain", drop = FALSE) +
     guides(colour = guide_legend(override.aes = list(size = 3.2))) +
     scale_x_log10(
@@ -591,6 +809,8 @@ forge_timeline_plot <- function(P, title, subtitle = P$land_rate, legends = TRUE
 # defaults FALSE, guide="none"). `legend=TRUE` is kept as an escape hatch but is unused by both entry
 # points, precisely to avoid a duplicate stage legend.
 forge_stage_means_plot <- function(P, title = "mean time per stage", legend = FALSE) {
+  # WP3b: when the forge-stage-detail sibling gave us a body+KES split, render the finer bar instead.
+  if (!is.null(P$means_split)) return(forge_stage_means_split_plot(P, title = title, legend = legend))
   means <- P$means
   # Surface the recency window on the figure itself (not just the console): these bars are
   # exponentially recency-weighted with the shared half-life (one knob), so say so in the subtitle.
@@ -609,6 +829,36 @@ forge_stage_means_plot <- function(P, title = "mean time per stage", legend = FA
     theme_minimal(base_size = 12) +
     theme(plot.title = element_text(face = "bold"),
           plot.subtitle = element_text(colour = "grey40", size = 9),
+          panel.grid.major.y = element_blank(),
+          legend.position = if (legend) "bottom" else "none",
+          legend.text = element_text(size = 8), legend.key.size = unit(0.85, "lines"))
+}
+
+# ── Panel B (split): the body+KES bucket decomposed into its seven sub-stages (WP3b) ─────────────
+# Used only when forge-stage-detail-<net>.csv is present. The kes bucket is the RCA's long-tailed
+# suspect on leios, so the bar quotes BOTH the median AND the recency-weighted mean per stage — the
+# weighted mean alone is misleading on a long tail (raw median 2.8 ms vs weighted mean 6.8 ms on the
+# sampled leios kes bucket). The six non-kes stages carry their weighted mean; all stages show both.
+forge_stage_means_split_plot <- function(P, title = "mean time per stage", legend = FALSE) {
+  means <- P$means_split
+  means$stage <- factor(as.character(means$stage), levels = all_stage_levels)
+  subtitle <- sprintf("recency-weighted · ½-life %d forges · body+KES split from stage-detail (median · weighted mean)",
+                      RECENCY_HALF_LIFE)
+  ggplot(means, aes(reorder(stage, mean_ms), mean_ms, fill = stage)) +
+    geom_col(width = 0.7) +
+    geom_errorbar(aes(ymin = lo, ymax = hi), width = 0.25, colour = "grey30", linewidth = 0.45) +
+    geom_text(aes(y = hi, label = sprintf("med %.2f · wmean %.2f ms", med_ms, mean_ms)),
+              hjust = -0.1, size = 2.7, colour = "grey25") +
+    coord_flip() +
+    scale_fill_manual(values = all_stage_colors, breaks = all_stage_levels,
+                      labels = all_stage_labels[all_stage_levels], name = NULL,
+                      guide = if (legend) guide_legend(nrow = 3, byrow = TRUE) else "none") +
+    scale_x_discrete(labels = all_stage_short) +
+    scale_y_continuous(expand = expansion(mult = c(0, 0.55))) +
+    labs(title = title, subtitle = subtitle, x = NULL, y = "recency-weighted mean milliseconds") +
+    theme_minimal(base_size = 12) +
+    theme(plot.title = element_text(face = "bold"),
+          plot.subtitle = element_text(colour = "grey40", size = 8),
           panel.grid.major.y = element_blank(),
           legend.position = if (legend) "bottom" else "none",
           legend.text = element_text(size = 8), legend.key.size = unit(0.85, "lines"))
