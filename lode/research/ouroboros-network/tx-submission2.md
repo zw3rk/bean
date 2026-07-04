@@ -77,6 +77,34 @@ block types, shifting it by one); GenTx uses the header-side index 6.
   `transaction = [body, witness_set, bool, auxiliary_data/null]` (what
   `ConwayTx.decodeTransaction` / `Mempool.Tx.decode` parse), tag-24-wrapped, inside
   the era arm. Preserve the inner bytes verbatim (hashing/relay).
+- **Dijkstra (pv-12) tx arity is 3, not 4.** Past the Conway→Dijkstra fork the
+  standalone `transaction` is the native **3-element** `[body, witness_set,
+  auxiliary_data/null]` — Dijkstra dropped the top-level `is_valid` bool (it moved
+  to the block-level `invalid_transactions`), tagged with the Dijkstra era arm
+  (`[7, #6.24(…)]`). `transaction_body` is still the **first** element, so the txid
+  `Blake2b256(body)` is unchanged across the fork. `TxSubmission2Server.txIdOf`
+  therefore accepts **arity 3 (Dijkstra) or 4 (Conway)** and hashes the first
+  element for both; a live Musashi/Leios peer's arity-3 tx is handled per its era,
+  not rejected. (Earlier it demanded arity 4 and threw a fatal `ProtocolException`
+  on arity 3 — the `648×` `arity 3, expected 4` teardowns.)
+
+## Error isolation — a bad tx must not kill block diffusion
+
+TxSubmission2 is an **additive** mempool-pull multiplexed onto a bearer that also
+carries **block diffusion** (ChainSync + BlockFetch). A tx-submission2 error (a
+malformed tx, a wrong txid/size, an over-window reply) ends the tx-sub responder
+loop, but on the **inbound** serving path (`RelayServer`) it must drop **only the
+tx-submission2 mini-protocol** — never the whole mux. The normal MUX-W2 rule
+(a responder exit closes the bearer, as cardano-node does on a protocol violation)
+is the right default for the **essential** responders (ChainSync/BlockFetch), whose
+failure genuinely means the connection is unusable; it is **wrong** for tx-sub,
+whose failure is orthogonal to whether the peer can still send/pull blocks. On a
+live Leios/Musashi producer this bearer is the egress path forged blocks travel out
+on, so `RelayServer` runs the tx-sub responder via `startNonFatalResponder` (exit
+does not close the mux). Safe because tx-sub is **pull-driven by the consumer**: a
+peer whose txs we stop requesting simply idles that mini-protocol and cannot flood
+the abandoned channel. Regression:
+`Regression_txsub_dijkstra_arity3_bearer_survives`.
 
 ## ack/req windowing
 

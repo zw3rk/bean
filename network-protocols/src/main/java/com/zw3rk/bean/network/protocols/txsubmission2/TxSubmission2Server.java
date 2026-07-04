@@ -179,8 +179,16 @@ public final class TxSubmission2Server {
     try {
       CborReader reader = new CborReader(MemorySegment.ofArray(standaloneTx));
       long arity = reader.readArrayHeader();
-      if (arity != 4) {
-        throw new ProtocolException("provider returned tx with arity " + arity + ", expected 4");
+      // A standalone transaction is either the Conway 4-element [body, witness_set, is_valid,
+      // auxiliary_data/null] or the Dijkstra 3-element [body, witness_set, auxiliary_data/null].
+      // Dijkstra (pv-12, e.g. the live Musashi/Leios net) dropped the top-level is_valid bool to
+      // the block-level invalid_transactions. transaction_body is the FIRST element in BOTH, so the
+      // txid Blake2b256(body) is identical across the fork. Accept both arities so a live Dijkstra
+      // peer's arity-3 tx is handled per its era, not mis-treated as a (fatal) protocol violation.
+      // Any other arity is genuinely malformed.
+      if (arity != 3 && arity != 4) {
+        throw new ProtocolException(
+            "provider returned tx with arity " + arity + ", expected 3 (Dijkstra) or 4 (Conway)");
       }
       byte[] body = reader.readRawItem().toArray(ValueLayout.JAVA_BYTE);
       return Blake2b.hash256(body);

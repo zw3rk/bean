@@ -268,8 +268,8 @@ public final class RelayServer implements AutoCloseable {
   }
 
   /**
-   * As the 7-arg overload, plus #96 {@code expectProxyHeader}: expect a PROXY protocol header on the
-   * accept path (this listener sits behind the fly edge proxy with {@code handlers =
+   * As the 7-arg overload, plus #96 {@code expectProxyHeader}: expect a PROXY protocol header on
+   * the accept path (this listener sits behind the fly edge proxy with {@code handlers =
    * ["proxy_proto"]}) so a forwarded peer's real client IP becomes its label. Because every proxied
    * external peer then shares the one fly-proxy socket source, the per-IP eclipse cap is waived for
    * this listener (the same waiver a WG/SSH forwarder gets); the global cap still bounds the total.
@@ -436,6 +436,22 @@ public final class RelayServer implements AutoCloseable {
             });
   }
 
+  /**
+   * Start an <b>additive</b> responder whose exit does NOT tear the bearer down — the deliberate
+   * exception to {@link #startResponder}'s MUX-W2 collapse. Used only for TxSubmission2: a
+   * non-essential mempool-pull layered on the same bearer that carries block diffusion
+   * (ChainSync/BlockFetch). A bad tx from an untrusted peer ends the tx-sub loop, but that must
+   * cost us at most the tx-sub mini-protocol on this connection — NEVER block diffusion (on a live
+   * Leios/Musashi producer this bearer is the egress path forged blocks travel out on). So this
+   * responder simply stops, leaving the bearer and its essential responders serving. The bearer
+   * still collapses as a unit when an ESSENTIAL responder or the peer ends it (MUX-W2 via {@link
+   * #startResponder}). Safe because TxSubmission2 is pull-driven by us (the consumer): a peer whose
+   * txs we stop requesting just idles that mini-protocol — it cannot flood the abandoned channel.
+   */
+  private static Thread startNonFatalResponder(Mux mux, Runnable body) {
+    return Thread.ofVirtual().start(body);
+  }
+
   private void serve(Socket socket) {
     // The socket IP is the per-IP flow-control key: it is what acceptLoop reserved a slot against
     // (tryAcquireIp) and what the finally releases, so it MUST stay the socket address even when a
@@ -558,10 +574,14 @@ public final class RelayServer implements AutoCloseable {
                     ::run);
         // When a tx sink is configured, also run the TxSubmission2 consumer (responder): pull the
         // peer's mempool transactions into it. The peer's provider (initiator) drives the supply.
+        // NON-FATAL (startNonFatalResponder): tx-submission2 is additive — a bad tx from a peer (or
+        // a genuine tx-sub protocol violation) must drop only this mini-protocol, never the block
+        // diffusion (ChainSync/BlockFetch) multiplexed on the same bearer. Contrast the essential
+        // responders above, which collapse the whole connection on exit (MUX-W2).
         Thread txSubmission =
             txConsumer == null
                 ? null
-                : startResponder(
+                : startNonFatalResponder(
                     liveMux,
                     new TxSubmission2Server(
                             liveMux.responderChannel(MiniProtocolId.TX_SUBMISSION2),
