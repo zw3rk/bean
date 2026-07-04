@@ -47,11 +47,14 @@ public record SelectView(long blockNo, long slot, byte[] issuer, long issueNo, b
   }
 
   /**
-   * Project a Conway block header into its {@link SelectView}. The header must be Conway (it
-   * carries the parsed body fields); {@link BlockHeader#requireConway} fails loudly otherwise.
+   * Project a parsed (Conway <em>or</em> Dijkstra) block header into its {@link SelectView}. Both
+   * eras carry the 10-field Praos {@code header_body} the fork-choice reads, so a Dijkstra
+   * (Leios/magic-164) tip projects identically; {@link BlockHeader#requireParsed} fails loudly for
+   * a pre-Conway / unknown era. (Requiring Conway here made the multi-peer fork-choice throw on
+   * every Dijkstra candidate tip, wedging the follow at the Conway→Dijkstra fork — #110.)
    */
   public static SelectView from(BlockHeader header) {
-    header.requireConway();
+    header.requireParsed();
     return new SelectView(
         header.blockNo(),
         header.slot(),

@@ -116,6 +116,24 @@ public record BlockHeader(
   }
 
   /**
+   * Fail loudly if this header is not one bean fully parses (Conway <em>or</em> Dijkstra). Both
+   * share the 10-field Praos {@code header_body}, so the block/slot/prev/issuer/vrf/opcert fields a
+   * follower or fork-choice reads ({@link com.zw3rk.bean.consensus.SelectView}) are populated
+   * for both; only a pre-Conway / unknown era leaves them sentinel. Use this — not {@link
+   * #requireConway} — wherever those Praos fields are consumed on the Leios (Dijkstra) tip.
+   */
+  public void requireParsed() {
+    if (!isParsed()) {
+      throw new IllegalStateException(
+          "expected a parsed (Conway/Dijkstra) header but got "
+              + era().map(Era::displayName).orElse("an unknown era")
+              + " (ns8 era index "
+              + eraIndex
+              + ")");
+    }
+  }
+
+  /**
    * Decode from the {@code ns8} header bytes ({@code [eraIndex, #6.24(header)]}). Conway headers
    * are fully parsed; other eras yield only the era index.
    */

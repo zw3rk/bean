@@ -229,8 +229,8 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
    */
   public void fastForwardThrough(Iterable<BlockHeader> trustedHeaders) {
     for (BlockHeader h : trustedHeaders) {
-      if (!h.isConway()) {
-        continue;
+      if (!h.isParsed()) {
+        continue; // skip only unparsed (pre-Conway) eras; Conway AND Dijkstra fold into η/σ state
       }
       tickTo(epochs.epochOf(h.slot()));
       opcertCounters.put(HEX.formatHex(h.issuerVkeyHash()), h.opcertCounter());
@@ -240,9 +240,15 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
 
   @Override
   public boolean verify(BlockHeader header) {
-    if (!header.isConway()) {
-      return false; // we follow only the Conway tip
+    if (!header.isParsed()) {
+      return false; // reject only unparsed (pre-Conway) eras
     }
+    // Conway AND Dijkstra share the 10-field Praos header layout, so the VRF/KES/opcert/leadership
+    // checks below are era-agnostic. Gating on isConway() here rejected every Dijkstra header, so
+    // on
+    // the pv-12 Musashi net the per-peer fragment never extended and the multi-peer follow adopted
+    // nothing (the committed tip froze; the single-peer HeaderMonitor is monitor-only so it did not
+    // regress). #110.
     long slot = header.slot();
     String issuerHex = HEX.formatHex(header.issuerVkeyHash());
     long counter = header.opcertCounter();

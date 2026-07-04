@@ -2195,8 +2195,8 @@ public final class MultiPeerFollower {
    */
   private boolean foldReachedAnchor(
       PeerHeaderValidator validator, StoredBlock anchor, byte[] seedHash) {
-    if (!BlockHeader.decode(anchor.header()).isConway()) {
-      return true; // non-Conway anchor: not foldable into η here — nothing to assert
+    if (!BlockHeader.decode(anchor.header()).isParsed()) {
+      return true; // an unparsed (pre-Conway) anchor: not foldable into η here — nothing to assert
     }
     if (validator.lastFoldedSlot() < anchor.slotNo()) {
       System.err.printf(
@@ -2287,8 +2287,14 @@ public final class MultiPeerFollower {
       }
       case ChainSyncMessage.RollForward rollForward -> {
         BlockHeader header = BlockHeader.decode(rollForward.header());
-        if (!header.isConway()) {
-          return true; // skip legacy eras
+        if (!header.isParsed()) {
+          // Skip only eras bean does not parse (pre-Conway legacy). Conway AND Dijkstra (the
+          // Leios/magic-164 ranking blocks) ARE parsed and must be adopted — gating on isConway()
+          // here silently skipped every Dijkstra header, so the multi-peer follow adopted nothing
+          // on the Dijkstra (pv-12 Musashi) net: the committed tip froze at the boot tip, the
+          // intersect went stale, and the settled db never advanced (the single-peer NodeFollower
+          // already uses isParsed() at the same gate, which is why only --peers regressed). #110.
+          return true;
         }
         // The fragment's verifier IS this peer's validator, so a successful extend has already
         // enforce-validated the header and evolved the validator's nonce/opcert state. Bodies are
@@ -2614,11 +2620,20 @@ public final class MultiPeerFollower {
         // and returns the storage form, after binding the body to the validated header.
         byte[] body = verified.bareBlock();
         // The ChainDb stores the ns8 era-tagged header (re-served to downstream clients and
-        // re-decoded for our tip's SelectView); the block identity hash stays over the bare Conway
-        // header (h.headerHash()), so re-wrapping does not change linkage.
+        // re-decoded for our tip's SelectView); the block identity hash stays over the bare Praos
+        // header (h.headerHash()), so re-wrapping does not change linkage. Re-wrap with the
+        // header's
+        // OWN era (Conway 6 / Dijkstra 7) — a hardcoded Conway tag would mis-label a stored
+        // Dijkstra
+        // header, so chainDbTipView()/recentCheckpoints re-decode it as the wrong era (#110).
         ChainDb.Block stored =
             new ChainDb.Block(
-                h.blockNo(), h.slot(), h.headerHash(), h.prevHash(), ns8Wrap(h.rawHeader()), body);
+                h.blockNo(),
+                h.slot(),
+                h.headerHash(),
+                h.prevHash(),
+                ns8Wrap(h.rawHeader(), h.eraIndex()),
+                body);
         out.add(
             new ReorgCoordinator.ForkBlock(
                 stored, new LedgerPoint(h.slot(), h.headerHash()), body));
@@ -2627,12 +2642,12 @@ public final class MultiPeerFollower {
     };
   }
 
-  /** Re-wrap a bare Conway header as the ns8 era-tagged form {@code [eraIndex, #6.24(header)]}. */
-  private static byte[] ns8Wrap(byte[] conwayHeader) {
+  /** Re-wrap a bare Praos header as the ns8 era-tagged form {@code [eraIndex, #6.24(header)]}. */
+  private static byte[] ns8Wrap(byte[] praosHeader, int eraIndex) {
     return new com.zw3rk.bean.cbor.CborWriter()
         .writeArrayHeader(2)
-        .writeUInt(BlockHeader.CONWAY_ERA)
-        .writeCborInCbor(conwayHeader)
+        .writeUInt(eraIndex)
+        .writeCborInCbor(praosHeader)
         .toByteArray();
   }
 
