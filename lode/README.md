@@ -155,6 +155,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/leios-full-node-roadmap.md](plan/leios-full-node-roadmap.md) — Leios full-node roadmap (#115)
 - [plan/leios-implementation.md](plan/leios-implementation.md) — Ouroboros Leios (Linear, CIP-0164) — implementation plan
 - [plan/leios-participation.md](plan/leios-participation.md) — Leios testnet participation — what's left to *actively* take part
+- [plan/leios-relay-wiring-and-orphan-rca.md](plan/leios-relay-wiring-and-orphan-rca.md) — Leios relay wiring + the 100%-orphan RCA
 - [plan/light-relay-build-handoff.md](plan/light-relay-build-handoff.md) — Light bean-relay — build + deploy handoff (#58)
 - [plan/light-relay-roadmap.md](plan/light-relay-roadmap.md) — Light relay — remaining-work roadmap (#58)
 - [plan/live-performance-framework.md](plan/live-performance-framework.md) — Live performance & diffusion measurement framework (JFR-native)

@@ -64,6 +64,7 @@ title: "plan/ index"
 - [Leios full-node roadmap (#115)](leios-full-node-roadmap.md)
 - [Ouroboros Leios (Linear, CIP-0164) — implementation plan](leios-implementation.md)
 - [Leios testnet participation — what's left to *actively* take part](leios-participation.md)
+- [Leios relay wiring + the 100%-orphan RCA](leios-relay-wiring-and-orphan-rca.md)
 - [Light bean-relay — build + deploy handoff (#58)](light-relay-build-handoff.md)
 - [Light relay — remaining-work roadmap (#58)](light-relay-roadmap.md)
 - [Live performance & diffusion measurement framework (JFR-native)](live-performance-framework.md)
