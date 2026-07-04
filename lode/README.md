@@ -97,6 +97,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [handoff/2026-07-03-leios-node-runner.md](handoff/2026-07-03-leios-node-runner.md) — Leios (magic-164) node-runner handover
 - [handoff/2026-07-03-relay-sentry-audit.md](handoff/2026-07-03-relay-sentry-audit.md) — Relay/sentry audit handoff
 - [handoff/2026-07-04-forge-adoption-defect-catalogue.md](handoff/2026-07-04-forge-adoption-defect-catalogue.md) — Forge adoption defect catalogue handoff
+- [handoff/2026-07-04-forge-adoption-defect-fixes.md](handoff/2026-07-04-forge-adoption-defect-fixes.md) — Forge adoption defect fixes handoff
 - [handoff/2026-07-04-forge-provenance-snapshot.md](handoff/2026-07-04-forge-provenance-snapshot.md) — Forge provenance snapshot — darwin-2, before the telemetry rollout
 - [plan/adoption-latency.md](plan/adoption-latency.md) — Producer adoption latency — keep the forge tip fresh
 - [plan/bean-cnt-dex-analytics.md](plan/bean-cnt-dex-analytics.md) — bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mempool
@@ -304,6 +305,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-07-03-security-audit/findings/A0b-key-handling.md](reports/2026-07-03-security-audit/findings/A0b-key-handling.md) — Orchestrator manual findings — key handling (bean-wallet + forge/PoolKeys, no agent assigned)
 - [reports/2026-07-03-tech-debt-sweep-3317.md](reports/2026-07-03-tech-debt-sweep-3317.md) — 2026-07-03 Rule 7 tech-debt sweep
 - [reports/2026-07-04-forge-adoption-defect-catalogue.md](reports/2026-07-04-forge-adoption-defect-catalogue.md) — Forge adoption defect/security catalogue - cardano-bean and relays
+- [reports/2026-07-04-forge-adoption-defect-fixes.md](reports/2026-07-04-forge-adoption-defect-fixes.md) — Forge adoption defect catalogue - fix status
 - [reports/bean-index-query-profile/20260629T213932Z-query2/README.md](reports/bean-index-query-profile/20260629T213932Z-query2/README.md) — bean-index query profile 20260629T213932Z-query2
 - [reports/bean-index-query-profile/20260630Treadfix-final/README.md](reports/bean-index-query-profile/20260630Treadfix-final/README.md) — bean-index query profile 20260630Treadfix-final
 - [reports/bean-index-query-profile/20260630Trocksdb-promotion-8a9743336-query-s50-w10/README.md](reports/bean-index-query-profile/20260630Trocksdb-promotion-8a9743336-query-s50-w10/README.md) — bean-index query profile 20260630Trocksdb-promotion-8a9743336-query-s50-w10
@@ -473,6 +475,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [runbooks/cardanoscan-surface-deploy.md](runbooks/cardanoscan-surface-deploy.md) — Runbook — cardanoscan-compat surface (kalxas.com / kalxas.rest)
 - [runbooks/connect-to-preview.md](runbooks/connect-to-preview.md) — Runbook — connect to Preview
 - [runbooks/enforcement-flips.md](runbooks/enforcement-flips.md) — Enforce-flip runbook
+- [runbooks/forge-adoption-ops-gates.md](runbooks/forge-adoption-ops-gates.md) — Runbook - forge adoption operational gates
 - [runbooks/fork-choice-differential.md](runbooks/fork-choice-differential.md) — Fork-choice differential (Stage F2)
 - [runbooks/genesis-sync-fixtures.md](runbooks/genesis-sync-fixtures.md) — Genesis-sync fixtures (M8.0d) — how the gate artifacts are produced
 - [runbooks/light-relay-deploy.md](runbooks/light-relay-deploy.md) — Runbook — deploy the light fan-out relay to x (#58)

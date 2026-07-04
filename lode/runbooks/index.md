@@ -14,6 +14,7 @@ title: "runbooks/ index"
 - [Runbook — cardanoscan-compat surface (kalxas.com / kalxas.rest)](cardanoscan-surface-deploy.md)
 - [Runbook — connect to Preview](connect-to-preview.md)
 - [Enforce-flip runbook](enforcement-flips.md)
+- [Runbook - forge adoption operational gates](forge-adoption-ops-gates.md)
 - [Fork-choice differential (Stage F2)](fork-choice-differential.md)
 - [Genesis-sync fixtures (M8.0d) — how the gate artifacts are produced](genesis-sync-fixtures.md)
 - [Runbook — deploy the light fan-out relay to x (#58)](light-relay-deploy.md)
