@@ -18,11 +18,17 @@ package com.zw3rk.bean.node.relay;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.ProtocolParams;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxProvider;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -55,7 +61,7 @@ final class MempoolTxProviderTest {
     Mempool mempool = Mempool.witnessesValid(1 << 20);
     Mempool.Tx t1 = Mempool.Tx.decode(TX1);
     Mempool.Tx t2 = Mempool.Tx.decode(TX2);
-    MempoolTxProvider provider = new MempoolTxProvider(mempool);
+    MempoolTxProvider provider = new MempoolTxProvider(mempool, false);
 
     mempool.add(t1);
     List<TxProvider.Entry> first = provider.entriesFrom(0, 10);
@@ -77,11 +83,46 @@ final class MempoolTxProviderTest {
   void doesNotReAnnounceATxAlreadyAnnounced() {
     Mempool mempool = Mempool.witnessesValid(1 << 20);
     Mempool.Tx t1 = Mempool.Tx.decode(TX1);
-    MempoolTxProvider provider = new MempoolTxProvider(mempool);
+    MempoolTxProvider provider = new MempoolTxProvider(mempool, false);
 
     mempool.add(t1);
     assertEquals(1, provider.entriesFrom(0, 10).size(), "first announce");
     assertEquals(
         0, provider.entriesFrom(0, 10).size(), "not re-announced while still in the mempool");
+  }
+
+  @Test
+  void relaxedMempoolIsNotAnnouncedByDefault() {
+    Mempool mempool = Mempool.witnessesValid(1 << 20);
+    Mempool.Tx t1 = Mempool.Tx.decode(TX1);
+    assertTrue(mempool.add(t1), "relaxed mempool can hold witness-valid txs");
+    MempoolTxProvider provider = new MempoolTxProvider(mempool);
+
+    List<TxProvider.Entry> entries = provider.entriesFrom(0, 10);
+
+    assertTrue(entries.isEmpty(), "relaxed snapshot-less contents are not safe to diffuse");
+    assertEquals(1, mempool.size(), "the diffusion gate does not mutate the mempool");
+  }
+
+  @Test
+  void fullValidationMempoolIsAnnouncedByDefault() {
+    Mempool.Tx t1 = Mempool.Tx.decode(TX1);
+    Mempool mempool = fullValidationMempoolWith(t1);
+    MempoolTxProvider provider = new MempoolTxProvider(mempool);
+
+    List<TxProvider.Entry> entries = provider.entriesFrom(0, 10);
+
+    assertEquals(1, entries.size(), "full-validation contents are safe to diffuse");
+    assertArrayEquals(t1.transaction().txId(), entries.get(0).txId());
+  }
+
+  private static Mempool fullValidationMempoolWith(Mempool.Tx tx) {
+    Map<Transaction.Input, UtxoEntry> tip = new HashMap<>();
+    for (Transaction.Input input : tx.transaction().inputs()) {
+      tip.put(input, UtxoEntry.ofCoin(5_000_000));
+    }
+    Mempool mempool = new Mempool(tip, new ProtocolParams(0, 0), -1, 1 << 20);
+    assertTrue(mempool.add(tx), "fixture tx must pass full validation");
+    return mempool;
   }
 }
