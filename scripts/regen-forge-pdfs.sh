@@ -42,29 +42,43 @@ SCP=(scp -q -o IdentityAgent=none -o ConnectTimeout=8)
 # forge-diffusion-<net>.csv also carries A1's trailing relay_announce_ms/relay_n_pulls columns, which
 # forge-metrics.R (Package D) joins with the outcomes to render the "relay share of landed blocks"
 # panel — it is derived from the metrics CSV path by forge-graph, so no extra plumbing is needed here.
-"${SCP[@]}" "$HOST:bean/forge-metrics-preview.csv" "$HOST:bean/forge-diffusion-preview.csv" "$HOST:bean/forge-restarts-preview.csv" "$STG/" 2>/dev/null || true
-"${SCP[@]}" "$HOST:forge-metrics-preprod.csv"      "$HOST:forge-diffusion-preprod.csv"      "$HOST:forge-restarts-preprod.csv"      "$STG/" 2>/dev/null || true
+# forge-run-<net>.csv (WP1 run provenance) + forge-stage-detail-<net>.csv (WP3b body+KES split) are
+# OPTIONAL producer v2 artifacts: they do not exist until the Java side deploys them, so a missing
+# source is expected — scp fetches whatever is present and the trailing `|| true` swallows the rest.
+"${SCP[@]}" "$HOST:bean/forge-metrics-preview.csv" "$HOST:bean/forge-diffusion-preview.csv" "$HOST:bean/forge-restarts-preview.csv" "$HOST:bean/forge-run-preview.csv" "$HOST:bean/forge-stage-detail-preview.csv" "$STG/" 2>/dev/null || true
+"${SCP[@]}" "$HOST:forge-metrics-preprod.csv"      "$HOST:forge-diffusion-preprod.csv"      "$HOST:forge-restarts-preprod.csv"      "$HOST:forge-run-preprod.csv"      "$HOST:forge-stage-detail-preprod.csv"      "$STG/" 2>/dev/null || true
 # leios CSVs live in ~/bean/leios/ (the 3rd producer, magic-164). There is no leios.koios.rest — its
 # on-chain fate is tracked separately via kleioscan (forge-adoption-leios.log), so the Koios fate step
 # is skipped for it below; the PDF still renders forge timing + diffusion, like preview/preprod.
-"${SCP[@]}" "$HOST:bean/leios/forge-metrics-leios.csv" "$HOST:bean/leios/forge-diffusion-leios.csv" "$HOST:bean/leios/forge-restarts-leios.csv" "$STG/" 2>/dev/null || true
+"${SCP[@]}" "$HOST:bean/leios/forge-metrics-leios.csv" "$HOST:bean/leios/forge-diffusion-leios.csv" "$HOST:bean/leios/forge-restarts-leios.csv" "$HOST:bean/leios/forge-run-leios.csv" "$HOST:bean/leios/forge-stage-detail-leios.csv" "$STG/" 2>/dev/null || true
 
 cd "$REPO" || exit 1
-rc=0; did=""
+# WP5.1 (aggregate freshness): track whether ANY copied CSV changed this run — independent of whether
+# a per-network render succeeded (`did`). The aggregate reads $CSVD, so a changed input must re-render
+# it even if that network's own per-net PDF render was skipped or failed. Seeded from FORCE.
+rc=0; did=""; csv_changed="$FORCE"
 for NET in preview preprod leios; do
   sM="$STG/forge-metrics-$NET.csv"; sD="$STG/forge-diffusion-$NET.csv"
   M="$CSVD/forge-metrics-$NET.csv"; D="$CSVD/forge-diffusion-$NET.csv"
   O="$CSVD/forge-outcomes-$NET.csv"
+  sRUN="$STG/forge-run-$NET.csv";          RUN="$CSVD/forge-run-$NET.csv"
+  sDET="$STG/forge-stage-detail-$NET.csv"; DET="$CSVD/forge-stage-detail-$NET.csv"
   PDF="$OUT/bean-$NET-forges.pdf"
   [ -s "$sM" ] || { echo "  (no $NET metrics CSV — skipping)" >&2; continue; }
   # Re-render only when the fetched inputs changed (a new forge) — else FORCE or a missing PDF. A
   # forge's still-"unknown" fate resolves on the next forge's regen (acceptable lag, keeps idle ticks free).
   changed="$FORCE"; [ -f "$PDF" ] || changed=1
-  cmp -s "$sM" "$M" || changed=1
-  cmp -s "$sD" "$D" 2>/dev/null || changed=1
-  cmp -s "$STG/forge-restarts-$NET.csv" "$CSVD/forge-restarts-$NET.csv" 2>/dev/null || changed=1
+  cmp -s "$sM" "$M" || { changed=1; csv_changed=1; }
+  cmp -s "$sD" "$D" 2>/dev/null || { changed=1; csv_changed=1; }
+  cmp -s "$STG/forge-restarts-$NET.csv" "$CSVD/forge-restarts-$NET.csv" 2>/dev/null || { changed=1; csv_changed=1; }
+  # OPTIONAL v2 artifacts: only compare when actually fetched, so their long absence before deploy
+  # never spuriously marks a change on every idle tick.
+  [ -s "$sRUN" ] && { cmp -s "$sRUN" "$RUN" 2>/dev/null || { changed=1; csv_changed=1; }; }
+  [ -s "$sDET" ] && { cmp -s "$sDET" "$DET" 2>/dev/null || { changed=1; csv_changed=1; }; }
   cp "$sM" "$M"; [ -s "$sD" ] && cp "$sD" "$D"
   [ -s "$STG/forge-restarts-$NET.csv" ] && cp "$STG/forge-restarts-$NET.csv" "$CSVD/forge-restarts-$NET.csv"
+  [ -s "$sRUN" ] && cp "$sRUN" "$RUN"
+  [ -s "$sDET" ] && cp "$sDET" "$DET"
   [ -n "$changed" ] || continue
   # On-chain fate via that network's Koios (block hash canonical? → landed; else who won the height →
   # lost VRF tiebreak / lost propagation race). INCREMENTAL: settled fates are cached, only new/"unknown"
@@ -90,14 +104,15 @@ done
 
 # Cross-network aggregate PDF (one COLUMN per network) — data-driven: include only nets whose
 # forge-metrics-<net>.csv exists in $CSVD (so leios is skipped until it forges; it becomes a 3rd
-# column automatically once its CSV lands). Re-rendered whenever any per-network PDF changed (a new
-# forge) or the aggregate is missing. LOCAL only, same convention as the per-network PDFs above.
+# column automatically once its CSV lands). WP5.1: re-rendered whenever ANY copied CSV changed
+# ($csv_changed) — not only when a per-network render printed 'did' — or the aggregate is missing, so
+# a later CSV update can never leave a stale aggregate PDF. LOCAL only, like the per-network PDFs.
 AGG="$OUT/bean-forge-aggregate.pdf"
 AGG_NETS=""
 for NET in preview preprod leios; do
   [ -s "$CSVD/forge-metrics-$NET.csv" ] && AGG_NETS="$AGG_NETS $CSVD/forge-metrics-$NET.csv"
 done
-if [ -n "$AGG_NETS" ] && { [ -n "$did" ] || [ ! -f "$AGG" ]; }; then
+if [ -n "$AGG_NETS" ] && { [ -n "$did" ] || [ -n "$csv_changed" ] || [ ! -f "$AGG" ]; }; then
   # shellcheck disable=SC2086  # AGG_NETS is a deliberate space-separated CSV-path list (no spaces in paths)
   if make forge-graph-aggregate OUT="$AGG" NETS="$AGG_NETS" >/dev/null 2>&1; then
     did="$did aggregate"
