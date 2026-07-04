@@ -30,7 +30,8 @@ Commits on top of the catalogue:
 10. `ed5ad8820 producer: gate relaxed mempool from forge`
 11. `783a3bbc9 producer: fail closed public snapshot trust`
 12. `9a7040b72 relay: bind fetched bodies to headers`
-13. current slice: `producer: ledger forge adoption by led slot`
+13. `13d23cbb4 producer: ledger forge adoption by led slot`
+14. current slice: `network: close sentry keepalive failures`
 
 ## Read-first links
 
@@ -46,7 +47,9 @@ Commits on top of the catalogue:
   confirms `NodeFollower` and `bean-index` live fetch paths use the shared fetched-block verifier
   with the full ChainSync header, and the default `ChainReader.blockRange` no longer returns sparse
   ranges.
-- FAD-05/06/07/12/13 security/liveness package is fixed with regression tests.
+- FAD-05/06/07/12/13 security/liveness package is fixed with regression tests. The latest
+  cross-check closes the sentry outbound keepalive gap and adds separate TxSubmission2 negative tests
+  for wrong count, wrong order, wrong txid, and advertised-size-only mismatch.
 - FAD-08 preview rolls to tip-delivery ranking by default with an env rollback; preprod remains gated.
 - FAD-09 has a single per-led-slot adoption ledger. Live producers write
   `forge-adoption-ledger-<network>.csv` by joining led-slot outcomes with structured
@@ -88,9 +91,9 @@ Production evidence is still required for operational FADs:
 
 Implementation remains:
 
-1. FAD-05/06/07/12/13/14 cross-check follow-ups from the relay-hardening audit: close sentry
-   keepalive failures over muxes if in scope for FAD-07, and add granular TxSubmission2 negatives for
-   wrong count/order/advertised-size-only mismatches.
+1. FAD-05/FAD-14 operational hardening evidence: producer upstream per-source cap/slow-loris
+   timeout-slot-release tests are still worth adding if the public relay threat model includes
+   concentrated pre-auth dialers; FAD-14 still needs the documented adversarial memory/fan-out soak.
 
 ## Verification
 
@@ -147,6 +150,12 @@ FAD-09 KPI ledger verification completed in this worktree:
 - `bash scripts/test/forge-adoption-ledger-test.sh`
 - `nix develop --accept-flake-config -c shellcheck scripts/forge-adoption-ledger.sh scripts/test/forge-adoption-ledger-test.sh`
 
+FAD-07/FAD-13 relay hardening cross-check completed in this worktree:
+
+- red test: `SentryKeepAliveLoopTest` first failed compilation on missing `SentryKeepAliveLoop`.
+- `:sentry-protocol:test --tests SentryKeepAliveLoopTest --tests CapturePeerConnectionLoopbackTest --tests SentryFollowerLoopbackTest :network-protocols:test --tests KeepAliveRunnerTest`
+- `:network-protocols:test --tests TxSubmission2LoopbackTest`
+
 The direct broad `:consensus:test` run is not a valid FAD-17 signal in this shell: it ran unrelated
 native crypto/BLS tests and failed on native initialization (`SymbolLookup` / `BlsVote`) before the
 focused packer surface.
@@ -173,5 +182,6 @@ passed for the new FAD-09 scripts.
 
 ## Next safe move
 
-Continue relay-hardening cross-checks, then run `bash scripts/lode-index.sh`,
-`bash scripts/lode-index.sh --check`, and `make docs-check` after updating the report/handoff.
+Decide whether to add producer-upstream per-source admission caps and slow-loris slot-release tests
+for FAD-05, then continue with FAD-08/FAD-15/FAD-16 adoption-control cross-checks. After each slice,
+rerun `bash scripts/lode-index.sh`, `bash scripts/lode-index.sh --check`, and `make docs-check`.

@@ -31,7 +31,8 @@ Related handoff:
 - `ed5ad8820 producer: gate relaxed mempool from forge`
 - `783a3bbc9 producer: fail closed public snapshot trust`
 - `9a7040b72 relay: bind fetched bodies to headers`
-- current slice: `producer: ledger forge adoption by led slot`
+- `13d23cbb4 producer: ledger forge adoption by led slot`
+- current slice: `network: close sentry keepalive failures`
 
 ## Status by FAD
 
@@ -43,13 +44,13 @@ Related handoff:
 | FAD-04 contiguous BlockFetch | Fixed | BlockFetch server and the default `ChainReader.blockRange` no longer return successful sparse/non-contiguous ranges. |
 | FAD-05 upstream pre-auth surface | Fixed | Upstream listener gates protocols before relay-auth and caps connections. |
 | FAD-06 mux DoS surfaces | Fixed | Bearer teardown, bounded scanner depth, zero-read guard, and SDU streaming are in place. |
-| FAD-07 keepalive failure liveness | Fixed | Follow shells close on keepalive failure instead of leaving dead sessions selected. |
+| FAD-07 keepalive failure liveness | Fixed | Follow shells close on keepalive failure instead of leaving dead sessions selected; sentry outbound capture paths now close their owning mux/connection on failed keepalive probes too. |
 | FAD-08 tip-delivery rollout | Partial/gated | Darwin preview defaults to `tip-delivery` with `BEAN_PREVIEW_PEER_RANK=adoption` rollback; preprod and forge-veto enforcement remain evidence-gated. |
 | FAD-09 led-slot denominator | Fixed | `forge-adoption-ledger-<network>.csv` is now a single per-led-slot KPI ledger. The live producer joins `led-slot-outcomes` with structured `ForgeAdoptionTracker` verdicts; `scripts/forge-adoption-ledger.sh` joins the same led-slot rows with external `forge-outcomes` verdicts keyed by hash. |
 | FAD-10 relay external reach | Operational gate; evidence pending | `scripts/forge-adoption-ops-gate.sh` fails weak reach samples from `relay-reach-trend.csv`; live reach evidence is still required before a 90% adoption claim. |
 | FAD-11 Leios producer relay mode | Operational gate; evidence pending | Fly Leios relay has explicit `LEIOS_MODE=public-upstream|producer-fanout` and refuses fake producer mode; producer-tip equality evidence remains required. |
 | FAD-12 relay-auth policy | Fixed | v2 certs bind network/counter/expiry; policy supports min counter and revocation. |
-| FAD-13 TxSubmission2 binding | Fixed | Returned tx bodies must match requested txid/size/count/order before consumer handoff. |
+| FAD-13 TxSubmission2 binding | Fixed | Returned tx bodies must match requested txid/size/count/order before consumer handoff, with separate negative tests for wrong count, wrong order, wrong txid, and advertised-size-only mismatch. |
 | FAD-14 relay memory/fan-out | Gated; not production-proven | Mux no longer buffers whole outbound messages; relay soak/reach gates are documented and scripted, but a 256 MB adversarial fan-out soak is still required. |
 | FAD-15 Darwin co-hosting pressure | Partial/gated | Darwin resource CSV is gated for CPU/load/swap/free memory/per-JVM RSS; wake/slot-leap/GC leader-window evidence remains open. |
 | FAD-16 diffusion telemetry gaps | Fixed | Early pulls are backfilled; total pulls are uncapped; `blockRange` emits per-block pull events. |
@@ -113,6 +114,21 @@ nix develop -c gradle :node-app:test \
   --tests 'com.zw3rk.bean.node.relay.Regression_relay_backhaul_stall_frees_follow' \
   --tests 'com.zw3rk.bean.node.relay.Regression_producer_backhaul_stall_redials' \
   :node-app:compileJava --offline --console=plain --no-build-cache --rerun-tasks
+```
+
+Relay/sentry hardening targeted cross-check:
+
+```bash
+PATH=/nix/store/xmn0kibdl749a2yk9z32jwwf9psvcpnd-gradle-9.4.1/bin:/nix/store/p0fy6lv6h3f4sbax86n6mh08fpzw34hf-temurin-bin-25.0.3/bin:$PATH \
+JAVA_HOME=/nix/store/p0fy6lv6h3f4sbax86n6mh08fpzw34hf-temurin-bin-25.0.3 \
+gradle --no-daemon --console=plain \
+  :sentry-protocol:test \
+    --tests SentryKeepAliveLoopTest \
+    --tests CapturePeerConnectionLoopbackTest \
+    --tests SentryFollowerLoopbackTest \
+  :network-protocols:test \
+    --tests KeepAliveRunnerTest \
+    --tests TxSubmission2LoopbackTest
 ```
 
 Producer/diffusion telemetry:
@@ -318,6 +334,8 @@ release gates and fail-closed topology naming, but they still require live evide
 - relay reach windows with external pulls for recent forged blocks,
 - Leios `producer-fanout` startup/health evidence before counting Fly `:3003` as bean diffusion,
 - adversarial relay memory/fan-out soak evidence before increasing public pressure,
+- producer-upstream per-source/slow-loris admission evidence if concentrated pre-auth dialers are in
+  scope,
 - darwin-2 resource samples across leader-slot windows.
 
 FAD-09 is closed for local and external verdict sources, but it still needs live operator evidence
@@ -334,6 +352,5 @@ wiring to resume non-empty blocks safely.
 
 ## Next safe move
 
-Continue the relay-hardening cross-checks: close the sentry keepalive mux-teardown gap if it is in
-scope for FAD-07, add granular TxSubmission2 negative tests for count/order/size mismatches, then
-rerun docs/index checks and commit the next slice.
+Decide whether to add producer-upstream per-source admission caps and slow-loris slot-release tests
+for FAD-05, then continue with FAD-08/FAD-15/FAD-16 adoption-control cross-checks.

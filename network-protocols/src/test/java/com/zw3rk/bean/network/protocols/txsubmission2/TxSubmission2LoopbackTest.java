@@ -86,6 +86,55 @@ final class TxSubmission2LoopbackTest {
     return new TxProvider.Entry(txIdOf(tx), TxSubmission2.txWireSize(tx.length), tx);
   }
 
+  private static TxSubmission2Message.TxIdAndSize idAndSize(byte[] tx) {
+    TxProvider.Entry entry = entry(tx);
+    return new TxSubmission2Message.TxIdAndSize(entry.txId(), entry.size());
+  }
+
+  private record ManualSession(MuxChannel provider, Thread serverThread, List<byte[]> received) {}
+
+  private ManualSession startManualSession() throws IOException {
+    List<byte[]> received = new CopyOnWriteArrayList<>();
+    TxConsumer consumer =
+        new TxConsumer() {
+          @Override
+          public boolean hasTx(byte[] txId) {
+            return false;
+          }
+
+          @Override
+          public void receive(byte[] tx) {
+            received.add(tx);
+          }
+        };
+
+    PipedInputStream clientIn = new PipedInputStream(1 << 16);
+    PipedInputStream serverIn = new PipedInputStream(1 << 16);
+    clientMux = new Mux(new StreamBearer(clientIn, new PipedOutputStream(serverIn)));
+    serverMux = new Mux(new StreamBearer(serverIn, new PipedOutputStream(clientIn)));
+    clientMux.start();
+    serverMux.start();
+
+    Thread serverThread =
+        Thread.ofVirtual()
+            .start(
+                new TxSubmission2Server(
+                        serverMux.responderChannel(MiniProtocolId.TX_SUBMISSION2), consumer)
+                    ::run);
+    return new ManualSession(
+        clientMux.channel(MiniProtocolId.TX_SUBMISSION2), serverThread, received);
+  }
+
+  private static TxSubmission2Message.RequestTxs advertiseAndAwaitTxRequest(
+      MuxChannel provider, List<TxSubmission2Message.TxIdAndSize> advertised) {
+    provider.send(TxSubmission2.encode(new TxSubmission2Message.Init()));
+    assertInstanceOf(
+        TxSubmission2Message.RequestTxIds.class, provider.receive(TxSubmission2::decode));
+    provider.send(TxSubmission2.encode(new TxSubmission2Message.ReplyTxIds(advertised)));
+    return assertInstanceOf(
+        TxSubmission2Message.RequestTxs.class, provider.receive(TxSubmission2::decode));
+  }
+
   @Test
   @Timeout(20)
   void consumerPullsEveryProviderTransactionInOrder() throws IOException, InterruptedException {
@@ -262,5 +311,58 @@ final class TxSubmission2LoopbackTest {
     serverThread.join(2_000);
     assertFalse(serverThread.isAlive(), "the protocol violation ends the consumer responder");
     assertTrue(received.isEmpty(), "a mismatched tx body is never admitted");
+  }
+
+  @Test
+  @Timeout(20)
+  void returnedTxCountMustMatchTheRequestCount() throws Exception {
+    ManualSession s = startManualSession();
+    byte[] tx1 = tx(11);
+    byte[] tx2 = tx(12);
+    TxSubmission2Message.RequestTxs request =
+        advertiseAndAwaitTxRequest(s.provider(), List.of(idAndSize(tx1), idAndSize(tx2)));
+    assertEquals(2, request.txIds().size(), "both advertised txs are requested");
+
+    s.provider().send(TxSubmission2.encode(new TxSubmission2Message.ReplyTxs(List.of(tx1))));
+
+    s.serverThread().join(2_000);
+    assertFalse(s.serverThread().isAlive(), "wrong tx count ends the responder");
+    assertTrue(s.received().isEmpty(), "a short tx reply admits nothing");
+  }
+
+  @Test
+  @Timeout(20)
+  void returnedTxOrderMustMatchTheRequestedOrder() throws Exception {
+    ManualSession s = startManualSession();
+    byte[] tx1 = tx(21);
+    byte[] tx2 = tx(22);
+    TxSubmission2Message.RequestTxs request =
+        advertiseAndAwaitTxRequest(s.provider(), List.of(idAndSize(tx1), idAndSize(tx2)));
+    assertArrayEquals(txIdOf(tx1), request.txIds().get(0));
+    assertArrayEquals(txIdOf(tx2), request.txIds().get(1));
+
+    s.provider().send(TxSubmission2.encode(new TxSubmission2Message.ReplyTxs(List.of(tx2, tx1))));
+
+    s.serverThread().join(2_000);
+    assertFalse(s.serverThread().isAlive(), "wrong tx order ends the responder");
+    assertTrue(s.received().isEmpty(), "an out-of-order tx reply admits nothing");
+  }
+
+  @Test
+  @Timeout(20)
+  void advertisedSizeMustMatchEvenWhenTheTxIdMatches() throws Exception {
+    ManualSession s = startManualSession();
+    byte[] tx1 = tx(31);
+    TxSubmission2Message.TxIdAndSize wrongSize =
+        new TxSubmission2Message.TxIdAndSize(txIdOf(tx1), TxSubmission2.txWireSize(tx1.length) + 1);
+    TxSubmission2Message.RequestTxs request =
+        advertiseAndAwaitTxRequest(s.provider(), List.of(wrongSize));
+    assertArrayEquals(txIdOf(tx1), request.txIds().get(0));
+
+    s.provider().send(TxSubmission2.encode(new TxSubmission2Message.ReplyTxs(List.of(tx1))));
+
+    s.serverThread().join(2_000);
+    assertFalse(s.serverThread().isAlive(), "advertised-size mismatch ends the responder");
+    assertTrue(s.received().isEmpty(), "a size-mismatched tx reply admits nothing");
   }
 }

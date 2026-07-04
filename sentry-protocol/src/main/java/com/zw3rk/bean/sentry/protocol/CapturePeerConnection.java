@@ -334,18 +334,12 @@ final class CapturePeerConnection implements PeerConnection {
   }
 
   private void periodicKeepAlive(KeepAliveClient keepAlive) {
-    int cookie = KEEP_ALIVE_COOKIE;
-    try {
-      keepAlive.probe(cookie); // initial probe so the peer keeps us hot from the start
-      while (running.get()) {
-        Thread.sleep(KEEP_ALIVE_INTERVAL_MILLIS);
-        cookie = (cookie + 1) & 0xFFFF;
-        keepAlive.probe(cookie);
-      }
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
-    } catch (RuntimeException dropped) {
-      // the keep-alive channel closed (the connection dropped)
-    }
+    SentryKeepAliveLoop.run(
+        KEEP_ALIVE_COOKIE,
+        /* probeImmediately= */ true,
+        KEEP_ALIVE_INTERVAL_MILLIS,
+        running::get,
+        keepAlive::probe,
+        this::close);
   }
 }

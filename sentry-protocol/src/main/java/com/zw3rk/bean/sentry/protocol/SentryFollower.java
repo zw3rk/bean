@@ -368,7 +368,9 @@ public final class SentryFollower {
     // follow).
     KeepAliveClient keepAlive = new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE));
     keepAlive.probe(KEEP_ALIVE_COOKIE);
-    Thread.ofVirtual().name("sentry-keepalive").start(() -> periodicKeepAlive(keepAlive, running));
+    Thread.ofVirtual()
+        .name("sentry-keepalive")
+        .start(() -> periodicKeepAlive(mux, keepAlive, running));
 
     // Header + block capture: follow the peer's chain from its live tip (no chain DB).
     followChain(mux, ctx, running); // blocks until the connection drops or we stop
@@ -519,19 +521,14 @@ public final class SentryFollower {
     }
   }
 
-  private void periodicKeepAlive(KeepAliveClient keepAlive, BooleanSupplier running) {
-    int cookie = KEEP_ALIVE_COOKIE;
-    try {
-      while (running.getAsBoolean()) {
-        Thread.sleep(KEEP_ALIVE_INTERVAL_MILLIS);
-        cookie = (cookie + 1) & 0xFFFF;
-        keepAlive.probe(cookie);
-      }
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
-    } catch (RuntimeException dropped) {
-      // The keep-alive channel closed (the connection dropped) — the follow loop handles reconnect.
-    }
+  private void periodicKeepAlive(Mux mux, KeepAliveClient keepAlive, BooleanSupplier running) {
+    SentryKeepAliveLoop.run(
+        KEEP_ALIVE_COOKIE,
+        /* probeImmediately= */ false,
+        KEEP_ALIVE_INTERVAL_MILLIS,
+        running,
+        keepAlive::probe,
+        mux::close);
   }
 
   private SentryPayload.PeerEvent peerEvent(String kind, String version, String closeReason) {
