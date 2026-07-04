@@ -10,12 +10,17 @@
 # is byte-identical to the genesis). Process is managed by the UNIQUE --target ...:164 marker (NOT
 # --network, which the preview node no longer shares — but --target is unambiguous regardless).
 #
-# Bundle carries the mempool-drain fix + these network/db-dir fixes. Heap bounded -Xmx5g (mirrors
-# preprod) so three JVMs share the box.
+# Bundle is the MASTER bundle cardano-bean-d38a8ed33 — leios-m8 is now fully merged into master (master
+# 10+ ahead of leios-m8, 0 behind; the old 47979af07 leios bundle is an ANCESTOR of master), so all three
+# darwin-2 producers run the SAME head. The 47979af07→d38a8ed33 delta is ops/docs/relay only (NO storage/
+# codec change), so this resumes the existing db/leios cleanly. Leios remains BEST-EFFORT — Dijkstra CDDL
+# is NOT frozen; bean tracks the live Musashi testnet (musashi.network, magic-164). Heap bounded -Xmx3g
+# (uniform with preview/preprod) so three JVMs share the 16GB box. ROLLBACK: point BUNDLE back at
+# cardano-bean-47979af07 (kept on the box), restart — the db is preserved.
 set -u
 BASE=/Users/angerman/bean
 LEIOS=$BASE/leios
-BUNDLE=$BASE/cardano-bean-47979af07-darwin-arm64
+BUNDLE=$BASE/cardano-bean-d38a8ed33-darwin-arm64
 JAVA=$BUNDLE/jdk/bin/java
 LIBN=$BUNDLE/lib-native
 KEYS=$BASE/keys-leios
