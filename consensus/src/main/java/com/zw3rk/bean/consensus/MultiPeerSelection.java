@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.consensus;
 
+import java.util.Arrays;
 import java.util.Map;
 import java.util.Optional;
 import java.util.TreeMap;
@@ -26,34 +27,101 @@ import java.util.TreeMap;
  * and folds candidates against the current chain; see lode/research/consensus/chain-selection.md
  * §6).
  *
- * <p>The fold starts with our chain as the incumbent and replaces it with any candidate the {@link
- * ChainOrder} strictly prefers; the surviving incumbent is the chain to adopt. Because the Praos
+ * <p>The strict order finds the best CANDIDATE among peers by the Praos {@link ChainOrder}, then
+ * asks whether it beats our chain; the surviving incumbent is the chain to adopt. Because the Praos
  * order is non-transitive in the restricted-VRF window, the fold visits peers in a deterministic
  * (sorted) order so the winner is reproducible — and the strictly-longest candidate, the common
  * case, wins regardless of order.
+ *
+ * <p><b>#171 producer equal-height self-abandon.</b> On a <em>producing</em> multi-peer node that
+ * cannot diffuse its own forge (a NAT'd edge producer with no diffusion relay — the leios/magic-164
+ * case, the multi-peer counterpart of {@link
+ * com.zw3rk.bean.node.SinglePeerForkReorg#forgeShouldDeferToNetworkBranch this policy on the
+ * {@code --target} path}), the strict order is wrong at <em>exactly equal height</em>: when our tip
+ * is our own forge and it happens to win the VRF tiebreak, strict Praos keeps it — but a private
+ * forge no peer can pull is a guaranteed orphan, and re-forging on it strands the producer on a
+ * losing fork forever (the #114 100%-orphan strand). Under the {@code abandonOwnForkAtEqualHeight}
+ * policy an equal-height competing branch (a <em>different</em> block, i.e. the network's chain) is
+ * always preferred over our own tip, so bean rejoins the network chain the instant the network
+ * matches our height and the next forge gets a fair shot on the adopted tip. It is OFF for a pure
+ * follower and for a producer <em>with</em> a diffusion relay (preview/preprod, whose forges reach
+ * the network via {@code --relay} and must keep the strict VRF tiebreak they legitimately win).
  */
 public final class MultiPeerSelection {
 
   private final ChainOrder order;
 
+  /**
+   * #171: at exactly equal height, prefer any competing (different-block) peer candidate over our
+   * own tip — abandon our un-diffusable forge rather than apply the strict VRF tiebreak. True only
+   * on the no-relay multi-peer producer path; false for a pure follower / a relayed producer.
+   */
+  private final boolean abandonOwnForkAtEqualHeight;
+
   public MultiPeerSelection(ChainOrder order) {
+    this(order, false);
+  }
+
+  /**
+   * @param abandonOwnForkAtEqualHeight #171: on the no-relay multi-peer producer path, prefer an
+   *     equal-height competing peer candidate over our own forge (see the class doc). Off (strict
+   *     Praos) for a pure follower / a relayed producer.
+   */
+  public MultiPeerSelection(ChainOrder order, boolean abandonOwnForkAtEqualHeight) {
     this.order = order;
+    this.abandonOwnForkAtEqualHeight = abandonOwnForkAtEqualHeight;
   }
 
   /**
    * The peer whose candidate tip is preferred over our chain and every other peer's, or empty when
    * our chain remains preferred. {@code candidateTips} maps a peer id to that peer's candidate tip.
+   *
+   * <p>Two phases so the {@link #abandonOwnForkAtEqualHeight #171 abandon policy} only ever pits
+   * our own tip against the network — never one network candidate against another (which stays
+   * strict, so two equal-height network branches don't churn). Phase 1 picks the strict-best
+   * CANDIDATE among peers (candidate-vs-candidate only); phase 2 decides whether to leave our chain
+   * for it.
    */
   public Optional<String> bestPeer(SelectView ourTip, Map<String, SelectView> candidateTips) {
-    SelectView incumbent = ourTip;
-    String winner = null;
-    // Sorted iteration: a deterministic winner under the non-transitive restricted-VRF order.
+    // Phase 1 — the strict-best candidate among peers (ignores ours). Sorted iteration ⇒ a
+    // deterministic winner under the non-transitive restricted-VRF order.
+    String bestCand = null;
+    SelectView bestView = null;
     for (Map.Entry<String, SelectView> e : new TreeMap<>(candidateTips).entrySet()) {
-      if (order.preferCandidate(incumbent, e.getValue())) {
-        incumbent = e.getValue();
-        winner = e.getKey();
+      if (bestView == null || order.preferCandidate(bestView, e.getValue())) {
+        bestView = e.getValue();
+        bestCand = e.getKey();
       }
     }
-    return Optional.ofNullable(winner);
+    if (bestCand == null) {
+      return Optional.empty(); // no peers
+    }
+    // Phase 2 — leave our chain for the best candidate? Strict first: a strictly-longer chain (or,
+    // beyond the abandon policy, one that wins the equal-height VRF tiebreak) is always adopted.
+    if (order.preferCandidate(ourTip, bestView)) {
+      return Optional.of(bestCand);
+    }
+    // #171 producer abandon: at EXACTLY equal height, a DIFFERENT (competing network) branch is
+    // preferred over our own un-diffusable forge — keeping ours is a guaranteed orphan. A strictly
+    // shorter candidate is never abandoned to (our newest block may yet be adopted), nor a peer
+    // serving OUR OWN block back (same view ⇒ not a competing branch — our block is diffusing).
+    if (abandonOwnForkAtEqualHeight
+        && bestView.blockNo() == ourTip.blockNo()
+        && !sameBlock(ourTip, bestView)) {
+      return Optional.of(bestCand);
+    }
+    return Optional.empty();
+  }
+
+  /**
+   * Whether two tips are the same block (a peer serving our own chain back, not a competing fork):
+   * equal height, slot, issuer and certified VRF output. A genuine equal-height fork differs in the
+   * VRF (a different leader / a self-issued double-forge), so this cleanly excludes only identity.
+   */
+  private static boolean sameBlock(SelectView a, SelectView b) {
+    return a.blockNo() == b.blockNo()
+        && a.slot() == b.slot()
+        && Arrays.equals(a.issuer(), b.issuer())
+        && Arrays.equals(a.tieBreakVRF(), b.tieBreakVRF());
   }
 }

@@ -85,4 +85,88 @@ final class MultiPeerSelectionTest {
             "m-peer", view(103, 103, 0xD0, 0x10));
     assertEquals(Optional.of("z-peer"), selection.bestPeer(ours, tips));
   }
+
+  // ================================================= #171 producer equal-height self-abandon
+
+  /**
+   * The no-relay multi-peer PRODUCER variant: abandon our own equal-height fork for the network.
+   */
+  private final MultiPeerSelection producer =
+      new MultiPeerSelection(ChainOrder.conway(), /* abandonOwnForkAtEqualHeight= */ true);
+
+  @Test
+  void strictKeepsOurEqualHeightForkButProducerAbandonsIt() {
+    // Our tip is our own forge that WINS the strict VRF tiebreak (lower VRF, in-window); a peer
+    // offers a DIFFERENT block at equal height (higher VRF) — the network's competing branch.
+    SelectView ours = view(100, 100, 0xA0, 0x10); // lower VRF ⇒ ours wins the strict tiebreak
+    Map<String, SelectView> tips = Map.of("peerA", view(100, 101, 0xB0, 0x90));
+    // Strict Praos keeps ours (the #171 orphan strand: our un-diffusable forge is never left).
+    assertTrue(
+        selection.bestPeer(ours, tips).isEmpty(), "strict order keeps our equal-height forge");
+    // The producer abandons it: an equal-height competing branch is the network's chain.
+    assertEquals(
+        Optional.of("peerA"),
+        producer.bestPeer(ours, tips),
+        "the no-relay producer abandons its own un-diffusable equal-height fork");
+  }
+
+  @Test
+  void producerDoesNotAbandonForAStrictlyShorterPeer() {
+    // A strictly-shorter peer is never adopted, even under abandon — our newest block may yet land.
+    SelectView ours = view(100, 100, 0xA0, 0x80);
+    Map<String, SelectView> tips = Map.of("peerA", view(99, 99, 0xB0, 0x00));
+    assertTrue(
+        producer.bestPeer(ours, tips).isEmpty(), "never abandon to a strictly shorter chain");
+  }
+
+  @Test
+  void producerDoesNotAbandonWhenAPeerServesBackOurOwnBlock() {
+    // A peer whose candidate IS our tip (same view) has adopted our block — not a competing fork,
+    // so our block is diffusing and must be kept (abandoning would churn to an identical chain).
+    SelectView ours = view(100, 100, 0xA0, 0x10);
+    Map<String, SelectView> tips = Map.of("peerA", view(100, 100, 0xA0, 0x10));
+    assertTrue(
+        producer.bestPeer(ours, tips).isEmpty(),
+        "a peer serving our own block back is not an abandon trigger");
+  }
+
+  @Test
+  void producerStillPrefersAStrictlyLongerPeer() {
+    // Longest-chain (clause 1) is unchanged by the abandon policy.
+    SelectView ours = view(100, 100, 0xA0, 0x10);
+    Map<String, SelectView> tips = Map.of("peerA", view(102, 102, 0xB0, 0xFF));
+    assertEquals(Optional.of("peerA"), producer.bestPeer(ours, tips));
+  }
+
+  @Test
+  void producerAbandonsToTheStrictBestAmongEqualHeightCompetitors() {
+    // Two equal-height competing branches; ours wins the strict VRF tiebreak over both. The abandon
+    // target is the strict-best CANDIDATE among peers (lowest VRF in-window) — deterministic, not
+    // dependent on map iteration order.
+    SelectView ours = view(100, 100, 0xA0, 0x05); // ours wins strict; both competitors higher
+    Map<String, SelectView> tips =
+        Map.of(
+            "forkHi", view(100, 101, 0xB0, 0x90), // competing branch, higher VRF
+            "forkLo", view(100, 102, 0xC0, 0x30)); // competing branch, lower VRF ⇒ strict-best cand
+    assertEquals(
+        Optional.of("forkLo"),
+        producer.bestPeer(ours, tips),
+        "abandon to the strict-best competing branch, deterministically");
+  }
+
+  @Test
+  void producerKeepsOursWhenAMirrorProvesOurBlockIsWinningAndDiffusing() {
+    // A peer mirroring our own block (same view) proves our forge diffused AND — being the lowest
+    // VRF here — wins strict Praos network-wide, so it is the strict-best candidate and, being our
+    // own block, is not an abandon trigger. We correctly KEEP ours even though competing forks
+    // exist: abandoning a diffusing, tiebreak-winning block would throw away a block that lands.
+    SelectView ours = view(100, 100, 0xA0, 0x05); // lowest VRF ⇒ wins strict everywhere
+    Map<String, SelectView> tips =
+        Map.of(
+            "mirror", view(100, 100, 0xA0, 0x05), // a peer that adopted our block
+            "fork", view(100, 101, 0xB0, 0x90)); // a competing branch, higher VRF (loses)
+    assertTrue(
+        producer.bestPeer(ours, tips).isEmpty(),
+        "keep our diffusing, tiebreak-winning block; the mirror proves it is not un-diffusable");
+  }
 }
