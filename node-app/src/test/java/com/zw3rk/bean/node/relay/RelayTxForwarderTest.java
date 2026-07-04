@@ -42,7 +42,23 @@ final class RelayTxForwarderTest {
    * A minimal, decode-valid standalone tx [body, witnesses, is_valid, aux]; body {0:n} varies it.
    */
   private static byte[] tx(int n) {
+    return tx(n, 0);
+  }
+
+  private static byte[] tx(int n, int payloadBytes) {
     byte[] body = new CborWriter().writeMapHeader(1).writeUInt(0).writeUInt(n).toByteArray();
+    if (payloadBytes > 0) {
+      byte[] payload = new byte[payloadBytes];
+      payload[0] = (byte) n;
+      body =
+          new CborWriter()
+              .writeMapHeader(2)
+              .writeUInt(0)
+              .writeUInt(n)
+              .writeUInt(1)
+              .writeBytes(payload)
+              .toByteArray();
+    }
     return new CborWriter()
         .writeArrayHeader(4)
         .writeEncoded(body)
@@ -62,6 +78,7 @@ final class RelayTxForwarderTest {
     forwarder.receive(tx(1));
 
     assertEquals(1, forwarder.buffered());
+    assertEquals(tx(1).length, forwarder.bufferedBytes());
     assertTrue(forwarder.hasTx(txId(1)));
     assertFalse(forwarder.hasTx(txId(2)));
 
@@ -102,6 +119,36 @@ final class RelayTxForwarderTest {
     List<TxProvider.Entry> entries = forwarder.entriesFrom(0, 10);
     assertArrayEquals(txId(2), entries.get(0).txId());
     assertArrayEquals(txId(3), entries.get(1).txId());
+  }
+
+  @Test
+  void theByteBudgetEvictsTheOldestUntilTheNewTxFits() {
+    byte[] tx1 = tx(1, 64);
+    byte[] tx2 = tx(2, 64);
+    byte[] tx3 = tx(3, 64);
+    RelayTxForwarder forwarder = new RelayTxForwarder(16, tx1.length + tx2.length);
+
+    forwarder.receive(tx1);
+    forwarder.receive(tx2);
+    forwarder.receive(tx3); // evicts tx1 by byte pressure
+
+    assertEquals(2, forwarder.buffered());
+    assertTrue(forwarder.bufferedBytes() <= tx1.length + tx2.length);
+    assertFalse(forwarder.hasTx(RelayTxForwarder.txIdOf(tx1)), "oldest tx shed first");
+    assertTrue(forwarder.hasTx(RelayTxForwarder.txIdOf(tx2)));
+    assertTrue(forwarder.hasTx(RelayTxForwarder.txIdOf(tx3)));
+  }
+
+  @Test
+  void oneTxLargerThanTheByteBudgetIsDropped() {
+    byte[] large = tx(1, 128);
+    RelayTxForwarder forwarder = new RelayTxForwarder(16, large.length - 1L);
+
+    forwarder.receive(large);
+
+    assertEquals(0, forwarder.buffered(), "oversized tx is not retained");
+    assertEquals(0, forwarder.bufferedBytes());
+    assertFalse(forwarder.hasTx(RelayTxForwarder.txIdOf(large)));
   }
 
   @Test

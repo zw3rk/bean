@@ -39,6 +39,7 @@ final class RelayMainTest {
     assertEquals(1032, cfg.windowHeaders());
     assertEquals(1032, cfg.bodyCacheBlocks(), "body cache defaults to the full window");
     assertEquals(1024, cfg.txBuffer());
+    assertEquals(RelayTxForwarder.DEFAULT_MAX_BUFFERED_BYTES, cfg.txBufferMaxBytes());
     assertEquals(5_000L, cfg.reconnectBackoffMillis());
   }
 
@@ -65,6 +66,7 @@ final class RelayMainTest {
               "--window-headers", "3000",
               "--body-cache-blocks", "500",
               "--tx-buffer", "0",
+              "--tx-buffer-max-bytes", "1048576",
               "--reconnect-backoff-ms", "250"
             });
     assertEquals(1L, cfg.networkMagic());
@@ -74,6 +76,7 @@ final class RelayMainTest {
     assertEquals(3000, cfg.windowHeaders());
     assertEquals(500, cfg.bodyCacheBlocks());
     assertEquals(0, cfg.txBuffer(), "tx-buffer 0 ⇒ chain fan-out only");
+    assertEquals(1_048_576L, cfg.txBufferMaxBytes());
     assertEquals(250L, cfg.reconnectBackoffMillis());
   }
 
@@ -123,6 +126,15 @@ final class RelayMainTest {
     assertThrows(
         IllegalArgumentException.class,
         () -> RelayMain.parseConfig(new String[] {"--upstream", "h:3001", "--body-store", "ssd"}));
+  }
+
+  @Test
+  void txBufferMaxBytesMustBePositive() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            RelayMain.parseConfig(
+                new String[] {"--upstream", "h:3001", "--tx-buffer-max-bytes", "0"}));
   }
 
   @Test
@@ -305,10 +317,11 @@ final class RelayMainTest {
   void netBodyStoreDiskAndDirAndTxBufferOverrideTheirDefaults() {
     RelayService.Config cfg =
         RelayMain.parseNetSpec(
-            "preview:listen=3001,upstream=bean.lan:3001,body-store=disk,body-dir=/data/b,tx-buffer=0,window-headers=2000");
+            "preview:listen=3001,upstream=bean.lan:3001,body-store=disk,body-dir=/data/b,tx-buffer=0,tx-buffer-max-bytes=1048576,window-headers=2000");
     assertEquals("disk", cfg.bodyStore());
     assertEquals("/data/b", cfg.bodyDir());
     assertEquals(0, cfg.txBuffer());
+    assertEquals(1_048_576L, cfg.txBufferMaxBytes());
     assertEquals(2000, cfg.windowHeaders());
   }
 

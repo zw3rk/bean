@@ -65,7 +65,8 @@ Each network needs **two** ports with different roles, so preview + preprod ⇒ 
     `<NET>_UPSTREAM=<host:port>` rather than `<NET>_UPSTREAM_LISTEN`.
 
 `entrypoint.sh` turns each network in `RELAY_NETWORKS` into one
-`--net <net>:listen=…,upstream-listen=…,pool-cold-vkey=…,swarm,body-store=disk,body-dir=/data/<net>` arg.
+`--net <net>:listen=…,upstream-listen=…,pool-cold-vkey=…,swarm,body-store=disk,body-dir=/data/<net>,tx-buffer-max-bytes=…`
+arg.
 
 ## Deploy
 ```bash
@@ -114,6 +115,7 @@ make relay-fly-logs    # expect "🛰  bean multi-network light relay …", then
                        #   "📡 relay peer connected: <REAL-IP>" (peers fetching on 3001 / 3002) and a
                        #   "🔗 relay: authenticated producer dialed in …" (a producer on 4001 / 4002)
 make relay-fly-mem     # peak (VmHWM) + current (VmRSS) RSS in kB; ÷1024 = MB — must stay < 150 (kill line)
+scripts/relay-resource-sample.sh  # append reports/relay-resources.csv for the forge-adoption ops gate
 make relay-fly-status  # the fleet's machines + regions
 make relay-fly-scale   # one relay per region — clones into any MISSING region (RELAY_REGIONS=…)
 ```
@@ -128,6 +130,8 @@ make relay-fly-scale   # one relay per region — clones into any MISSING region
 - Bodies are **off-heap on disk** (`body-store=disk`, `body-dir=/data/<net>`) for every network, so the
   heap is just the per-network header windows + offset indices — a few MB across preview + preprod. The
   bodies live on `/data`, the machine's **ephemeral** fs (re-synced on restart, **no paid volume**).
+- Public tx relay buffers are capped by body count and bytes (`*_TX_BUFFER_MAX_BYTES`, default 8 MiB)
+  so TxSubmission2 bursts cannot retain 1024 large tx bodies on the 256 MB relay heap.
 - **256 MB is the tier — stay on it.** Two networks on a 256 MB box is the design target (the bean-sentry
   runs three). Bump `[[vm]] memory` to `512mb` **only** as a last resort on a *proven* OOM (watch `make
   relay-fly-mem` — RSS must stay < 150), never by default.

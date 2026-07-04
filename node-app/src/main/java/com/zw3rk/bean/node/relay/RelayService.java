@@ -74,6 +74,7 @@ public final class RelayService implements AutoCloseable {
       int windowHeaders,
       int bodyCacheBlocks,
       int txBuffer,
+      long txBufferMaxBytes,
       long reconnectBackoffMillis,
       String bodyStore,
       String bodyDir,
@@ -117,6 +118,7 @@ public final class RelayService implements AutoCloseable {
           windowHeaders,
           bodyCacheBlocks,
           txBuffer,
+          RelayTxForwarder.DEFAULT_MAX_BUFFERED_BYTES,
           reconnectBackoffMillis,
           bodyStore,
           bodyDir,
@@ -157,6 +159,7 @@ public final class RelayService implements AutoCloseable {
           windowHeaders,
           bodyCacheBlocks,
           txBuffer,
+          RelayTxForwarder.DEFAULT_MAX_BUFFERED_BYTES,
           reconnectBackoffMillis,
           bodyStore,
           bodyDir,
@@ -166,6 +169,48 @@ public final class RelayService implements AutoCloseable {
           advertise,
           bootstrap,
           false);
+    }
+
+    /**
+     * The pre-FAD-14 full config (no {@code txBufferMaxBytes}) — delegates with the production relay
+     * default byte budget. Keeps existing tests and callers source-compatible while new CLI/config
+     * parsing can set a tighter or looser cap explicitly.
+     */
+    public Config(
+        long networkMagic,
+        String upstreamHost,
+        int upstreamPort,
+        int listenPort,
+        int windowHeaders,
+        int bodyCacheBlocks,
+        int txBuffer,
+        long reconnectBackoffMillis,
+        String bodyStore,
+        String bodyDir,
+        int upstreamListenPort,
+        String poolColdVKeyHex,
+        boolean swarm,
+        String advertise,
+        String bootstrap,
+        boolean expectProxyHeader) {
+      this(
+          networkMagic,
+          upstreamHost,
+          upstreamPort,
+          listenPort,
+          windowHeaders,
+          bodyCacheBlocks,
+          txBuffer,
+          RelayTxForwarder.DEFAULT_MAX_BUFFERED_BYTES,
+          reconnectBackoffMillis,
+          bodyStore,
+          bodyDir,
+          upstreamListenPort,
+          poolColdVKeyHex,
+          swarm,
+          advertise,
+          bootstrap,
+          expectProxyHeader);
     }
   }
 
@@ -283,7 +328,10 @@ public final class RelayService implements AutoCloseable {
             ? null
             : new RelaySwarm(
                 swarmPeers, config.listenPort(), config.networkMagic(), window, running::get);
-    this.txForwarder = config.txBuffer() > 0 ? new RelayTxForwarder(config.txBuffer()) : null;
+    this.txForwarder =
+        config.txBuffer() > 0
+            ? new RelayTxForwarder(config.txBuffer(), config.txBufferMaxBytes())
+            : null;
     // #99: the fan-out diffusion timer, network-scoped like the heartbeat/forge CSVs. Wired into
     // the
     // per-peer reader below so each served block's announce (header roll) + pulls (BlockFetch) are

@@ -13,6 +13,7 @@ set -e
 : "${LEIOS_LISTEN:=3003}"
 : "${LEIOS_UPSTREAM_LISTEN:=4003}"
 : "${LEIOS_MAGIC:=164}"
+: "${LEIOS_TX_BUFFER_MAX_BYTES:=8388608}"
 : "${LEIOS_POOL_COLD_VKEY:?LEIOS_POOL_COLD_VKEY is required (the BEAN1 cold vkey the dial-in is authed against)}"
 
 adv=""
@@ -20,7 +21,7 @@ adv=""
 boot=""
 [ -n "${LEIOS_BOOTSTRAP:-}" ] && boot=",bootstrap=${LEIOS_BOOTSTRAP}"
 
-SPEC="leios:listen=${LEIOS_LISTEN},upstream-listen=${LEIOS_UPSTREAM_LISTEN},pool-cold-vkey=${LEIOS_POOL_COLD_VKEY},magic=${LEIOS_MAGIC},swarm,body-store=disk,body-dir=/data/leios${adv}${boot}"
+SPEC="leios:listen=${LEIOS_LISTEN},upstream-listen=${LEIOS_UPSTREAM_LISTEN},pool-cold-vkey=${LEIOS_POOL_COLD_VKEY},magic=${LEIOS_MAGIC},swarm,body-store=disk,body-dir=/data/leios,tx-buffer-max-bytes=${LEIOS_TX_BUFFER_MAX_BYTES}${adv}${boot}"
 
 # native-heap hygiene + heap (identical to entrypoint.sh's small-VM RCA config)
 export MALLOC_ARENA_MAX=1

@@ -40,8 +40,9 @@ leios = "/entrypoint-leios-relay.sh"
 #   * <NET>_POOL_COLD_VKEY  — the network's pool cold vkey the upstream-listen instance verifies the dialing
 #                             producer against (one relay-auth credential per network).
 # entrypoint.sh turns each network in RELAY_NETWORKS into one `--net <net>:listen=…,upstream-listen=…,
-# pool-cold-vkey=…,swarm,body-store=disk,body-dir=/data/<net>` arg. Bodies are OFF-HEAP on the ephemeral
-# /data (re-synced on restart, NO paid volume), so the 256 MB heap stays tiny.
+# pool-cold-vkey=…,swarm,body-store=disk,body-dir=/data/<net>,tx-buffer-max-bytes=…` arg. Bodies are
+# OFF-HEAP on the ephemeral /data (re-synced on restart, NO paid volume), and public tx relay buffers
+# are byte-capped so the 256 MB heap stays bounded under TxSubmission2 bursts.
 [env]
 # Multi-network: both producers (darwin-2 preview + preprod) dial in. The auth pool is BEAN1
 # (pool1f888) for BOTH networks — preprod reuses the same cold keys (keys/README.md), so the same
@@ -97,6 +98,9 @@ PUBLIC_IP = "149.248.207.219"
 
 # 256-box tuned heap (the bean-sentry's 256 JVM tuning lives in entrypoint.sh; this just sets -Xmx).
 JVM_XMX = "160m"
+# FAD-14: heap high-water for queued public tx bodies per relay JVM.
+RELAY_TX_BUFFER_MAX_BYTES = "8388608"
+LEIOS_TX_BUFFER_MAX_BYTES = "8388608"
 
 # === SIX raw-TCP services — bound to their process group via `processes` ============================
 # relays group: preview+preprod fan-out (3001/3002) + upstream-listen (4001/4002).  leios group: the

@@ -3,6 +3,7 @@
 #
 # Inputs are the CSVs produced by:
 #   scripts/relay-reach-sample.sh       -> reports/relay-reach-trend.csv
+#   scripts/relay-resource-sample.sh    -> reports/relay-resources.csv
 #   scripts/darwin2-resource-sample.sh  -> reports/darwin2-resources.csv
 #   forge-metrics-<net>.csv             -> wake_ms
 #   forge-loop-health-<net>.csv         -> slot leaps, present only when a leap was observed
@@ -13,6 +14,7 @@ set -euo pipefail
 
 REPO="${REPO:-$(cd "$(dirname "$0")/.." && pwd -P)}"
 REACH_CSV="${RELAY_REACH_CSV:-$REPO/reports/relay-reach-trend.csv}"
+RELAY_RESOURCE_CSV="${RELAY_RESOURCE_CSV:-$REPO/reports/relay-resources.csv}"
 DARWIN_CSV="${DARWIN_RESOURCE_CSV:-$REPO/reports/darwin2-resources.csv}"
 FORGE_CSV_DIR="${FORGE_CSV_DIR:-$REPO/reports}"
 NETS="${FORGE_GATE_NETS:-preview preprod}"
@@ -21,6 +23,11 @@ MAX_EVIDENCE_AGE_SECONDS="${MAX_EVIDENCE_AGE_SECONDS:-3600}"
 MIN_REACH_WINDOW_BLOCKS="${MIN_REACH_WINDOW_BLOCKS:-3}"
 MIN_EXT_PULL_RATIO="${MIN_EXT_PULL_RATIO:-0.90}"
 MIN_EXT_PARKED_PEAK="${MIN_EXT_PARKED_PEAK:-1}"
+
+RELAY_RESOURCE_GROUPS="${RELAY_RESOURCE_GROUPS:-relays leios}"
+MIN_RELAY_RESOURCE_MACHINES="${MIN_RELAY_RESOURCE_MACHINES:-1}"
+MAX_RELAY_RSS_MB="${MAX_RELAY_RSS_MB:-150}"
+MAX_RELAY_HWM_MB="${MAX_RELAY_HWM_MB:-150}"
 
 MAX_DARWIN_CPU_PCT="${MAX_DARWIN_CPU_PCT:-90}"
 MAX_DARWIN_LOAD1="${MAX_DARWIN_LOAD1:-8}"
@@ -133,6 +140,53 @@ EOF
     else
       ok_gate "net=$net relay reach ratio=$ratio window_blocks=$window_blocks zero_ext_pull_blocks=$zero_blocks ext_pulls=$ext_pulls ext_parked_peak=$ext_parked_peak ts=$ts"
     fi
+  done
+fi
+
+if [ ! -s "$RELAY_RESOURCE_CSV" ]; then
+  die_gate "missing relay resource evidence: $RELAY_RESOURCE_CSV"
+else
+  for group in $RELAY_RESOURCE_GROUPS; do
+    latest_ts="$(awk -F, -v g="$group" 'NR > 1 && $3 == g { ts=$1 } END { print ts }' "$RELAY_RESOURCE_CSV")"
+    if [ -z "$latest_ts" ]; then
+      die_gate "no relay resource row for process_group=$group in $RELAY_RESOURCE_CSV"
+      continue
+    fi
+    require_fresh_ts "process_group=$group relay resource" "$latest_ts" || continue
+    resource_result="$(
+      awk -F, -v g="$group" -v ts="$latest_ts" '
+        function isnum(v) { return v ~ /^-?[0-9]+([.][0-9]+)?$/ }
+        NR > 1 && $1 == ts && $3 == g {
+          count++
+          if (!isnum($6) || !isnum($7)) {
+            bad = "non-numeric hwm/rss for machine=" $4 " hwm=" $6 " rss=" $7
+            next
+          }
+          hwm = $6 + 0
+          rss = $7 + 0
+          if (count == 1 || hwm > max_hwm) { max_hwm = hwm; hwm_machine = $4 }
+          if (count == 1 || rss > max_rss) { max_rss = rss; rss_machine = $4 }
+        }
+        END {
+          if (bad != "") print "BAD|" bad
+          else printf "OK|%d|%.0f|%s|%.0f|%s\n", count, max_hwm, hwm_machine, max_rss, rss_machine
+        }' "$RELAY_RESOURCE_CSV"
+    )"
+    IFS='|' read -r kind count max_hwm hwm_machine max_rss rss_machine <<<"$resource_result"
+    case "$kind" in
+      OK)
+        if ! num_ge "$count" "$MIN_RELAY_RESOURCE_MACHINES"; then
+          die_gate "process_group=$group relay resource machines=$count below $MIN_RELAY_RESOURCE_MACHINES (ts=$latest_ts)"
+        elif ! num_le "$max_hwm" "$MAX_RELAY_HWM_MB"; then
+          die_gate "process_group=$group relay VmHWM ${max_hwm}MB above ${MAX_RELAY_HWM_MB}MB on machine=$hwm_machine ts=$latest_ts"
+        elif ! num_le "$max_rss" "$MAX_RELAY_RSS_MB"; then
+          die_gate "process_group=$group relay VmRSS ${max_rss}MB above ${MAX_RELAY_RSS_MB}MB on machine=$rss_machine ts=$latest_ts"
+        else
+          ok_gate "process_group=$group relay resources machines=$count max_hwm=${max_hwm}MB max_rss=${max_rss}MB ts=$latest_ts"
+        fi
+        ;;
+      *) die_gate "process_group=$group relay resource invalid: $count" ;;
+    esac
   done
 fi
 

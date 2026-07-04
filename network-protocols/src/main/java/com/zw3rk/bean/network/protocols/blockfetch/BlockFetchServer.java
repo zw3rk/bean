@@ -40,11 +40,20 @@ public final class BlockFetchServer {
   /** Public responder guardrail: large catch-up clients must request multiple bounded ranges. */
   public static final int DEFAULT_MAX_RANGE_BLOCKS = 4096;
 
+  /**
+   * FAD-14 responder egress guardrail: a single BlockFetch batch must fit inside this body-byte
+   * budget. Mux now frames large messages one SDU at a time, but a public peer can still multiply
+   * large range replies across slow connections; keeping one response below this cap limits per-peer
+   * in-flight block body pressure while still allowing clients to catch up through multiple ranges.
+   */
+  public static final long DEFAULT_MAX_RANGE_BYTES = 8L * 1024L * 1024L;
+
   private final MuxChannel channel;
   private final ChainReader reader;
   private final String peer; // the connection label, for attributing a violation
   private final ProtocolViolationLog violations;
   private final int maxRangeBlocks;
+  private final long maxRangeBytes;
 
   public BlockFetchServer(MuxChannel channel, ChainReader reader) {
     this(channel, reader, "?", ProtocolViolationLog.shared());
@@ -66,14 +75,28 @@ public final class BlockFetchServer {
       String peer,
       ProtocolViolationLog violations,
       int maxRangeBlocks) {
+    this(channel, reader, peer, violations, maxRangeBlocks, DEFAULT_MAX_RANGE_BYTES);
+  }
+
+  public BlockFetchServer(
+      MuxChannel channel,
+      ChainReader reader,
+      String peer,
+      ProtocolViolationLog violations,
+      int maxRangeBlocks,
+      long maxRangeBytes) {
     if (maxRangeBlocks < 1) {
       throw new IllegalArgumentException("maxRangeBlocks must be positive");
+    }
+    if (maxRangeBytes < 1) {
+      throw new IllegalArgumentException("maxRangeBytes must be positive");
     }
     this.channel = channel;
     this.reader = reader;
     this.peer = peer;
     this.violations = violations;
     this.maxRangeBlocks = maxRangeBlocks;
+    this.maxRangeBytes = maxRangeBytes;
   }
 
   /** Serve range requests until the peer is done or the channel closes. */
@@ -125,7 +148,12 @@ public final class BlockFetchServer {
     }
     List<Point> points = new ArrayList<>();
     Point cursor = range.from();
-    if (reader.peekBlock(cursor).isEmpty()) {
+    Optional<byte[]> first = reader.peekBlock(cursor);
+    if (first.isEmpty()) {
+      return Optional.empty();
+    }
+    long bodyBytes = first.get().length;
+    if (bodyBytes > maxRangeBytes) {
       return Optional.empty();
     }
     if (!cursor.equals(range.to()) && reader.peekBlock(range.to()).isEmpty()) {
@@ -144,7 +172,12 @@ public final class BlockFetchServer {
       if (cursor.slotNo() > range.to().slotNo()) {
         return Optional.empty();
       }
-      if (reader.peekBlock(cursor).isEmpty()) {
+      Optional<byte[]> body = reader.peekBlock(cursor);
+      if (body.isEmpty()) {
+        return Optional.empty();
+      }
+      bodyBytes += body.get().length;
+      if (bodyBytes > maxRangeBytes) {
         return Optional.empty();
       }
       points.add(cursor);

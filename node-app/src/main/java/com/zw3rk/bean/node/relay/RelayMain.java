@@ -135,13 +135,14 @@ public final class RelayMain {
           service.listenPort());
     }
     System.out.printf(
-        "    window %d headers, bodies=%s%s, tx-buffer %d%n",
+        "    window %d headers, bodies=%s%s, tx-buffer %d / %d bytes%n",
         config.windowHeaders(),
         config.bodyStore(),
         "disk".equals(config.bodyStore())
             ? " (" + config.bodyDir() + ")"
             : " (cache " + config.bodyCacheBlocks() + ")",
-        config.txBuffer());
+        config.txBuffer(),
+        config.txBufferMaxBytes());
     shutdown.await();
   }
 
@@ -160,6 +161,7 @@ public final class RelayMain {
     Integer windowHeaders = null; // default: k + margin
     Integer bodyCacheBlocks = null; // default: == windowHeaders (full-window cache, no refetch)
     int txBuffer = 1024; // 0 ⇒ chain fan-out only
+    long txBufferMaxBytes = RelayTxForwarder.DEFAULT_MAX_BUFFERED_BYTES;
     long reconnectBackoffMillis = 5_000;
     String bodyStore = "mem"; // mem (RAM, disk-free default) | disk (off-heap segment files)
     String bodyDir = null; // disk store dir; defaults below when --body-store disk
@@ -184,6 +186,7 @@ public final class RelayMain {
         case "--window-headers" -> windowHeaders = Integer.parseInt(args[++i]);
         case "--body-cache-blocks" -> bodyCacheBlocks = Integer.parseInt(args[++i]);
         case "--tx-buffer" -> txBuffer = Integer.parseInt(args[++i]);
+        case "--tx-buffer-max-bytes" -> txBufferMaxBytes = Long.parseLong(args[++i]);
         case "--reconnect-backoff-ms" -> reconnectBackoffMillis = Long.parseLong(args[++i]);
         case "--body-store" -> bodyStore = args[++i];
         case "--body-dir" -> bodyDir = args[++i];
@@ -233,6 +236,7 @@ public final class RelayMain {
         windowHeaders,
         bodyCacheBlocks,
         txBuffer,
+        txBufferMaxBytes,
         reconnectBackoffMillis,
         bodyStore,
         bodyDir,
@@ -263,6 +267,7 @@ public final class RelayMain {
       Integer windowHeaders,
       Integer bodyCacheBlocks,
       int txBuffer,
+      long txBufferMaxBytes,
       long reconnectBackoffMillis,
       String bodyStore,
       String bodyDir,
@@ -272,6 +277,13 @@ public final class RelayMain {
       boolean expectProxyHeader) {
     if (!bodyStore.equals("mem") && !bodyStore.equals("disk")) {
       throw new IllegalArgumentException("body-store must be 'mem' or 'disk', got: " + bodyStore);
+    }
+    if (txBuffer < 0) {
+      throw new IllegalArgumentException("tx-buffer must be >= 0, got: " + txBuffer);
+    }
+    if (txBufferMaxBytes < 1) {
+      throw new IllegalArgumentException(
+          "tx-buffer-max-bytes must be >= 1, got: " + txBufferMaxBytes);
     }
     String dir = bodyDir;
     if (bodyStore.equals("disk") && dir == null) {
@@ -289,6 +301,7 @@ public final class RelayMain {
         window,
         bodyCache,
         txBuffer,
+        txBufferMaxBytes,
         reconnectBackoffMillis,
         bodyStore,
         dir,
@@ -370,7 +383,8 @@ public final class RelayMain {
   /**
    * Parse one {@code --net} spec — {@code <network>:listen=<port>,upstream-listen=<port>,
    * pool-cold-vkey=<hex>[,upstream=<host:port>][,swarm][,proxy-proto][,advertise=<host:port>]
-   * [,window-headers=<n>][,body-store=mem|disk][,body-dir=<path>][,tx-buffer=<n>][,magic=<n>]} —
+   * [,window-headers=<n>][,body-store=mem|disk][,body-dir=<path>][,tx-buffer=<n>]
+   * [,tx-buffer-max-bytes=<n>][,magic=<n>]} —
    * into a {@link RelayService.Config}. {@code magic=<n>} sets the network magic explicitly for a
    * custom network (e.g. {@code leios}, magic 164) that {@link NetworkTarget} does not know;
    * otherwise the magic is resolved from the {@code <network>} name. {@code listen} is required;
@@ -398,6 +412,7 @@ public final class RelayMain {
     String bootstrap = null; // #89: host:port|… of public relays to DIAL for PeerSharing discovery
     Integer windowHeaders = null;
     int txBuffer = 1024; // matches the single-network default
+    long txBufferMaxBytes = RelayTxForwarder.DEFAULT_MAX_BUFFERED_BYTES;
     String bodyStore = "mem";
     String bodyDir = null;
     Long magic = null; // optional magic=<n> override for a custom network (e.g. leios / 164)
@@ -430,6 +445,7 @@ public final class RelayMain {
         case "bootstrap" -> bootstrap = value;
         case "window-headers" -> windowHeaders = Integer.parseInt(value);
         case "tx-buffer" -> txBuffer = Integer.parseInt(value);
+        case "tx-buffer-max-bytes" -> txBufferMaxBytes = Long.parseLong(value);
         case "body-store" -> bodyStore = value;
         case "body-dir" -> bodyDir = value;
         case "magic" -> magic = Long.parseLong(value);
@@ -482,6 +498,7 @@ public final class RelayMain {
         windowHeaders,
         null, // body cache defaults to the full window (not exposed in the --net grammar)
         txBuffer,
+        txBufferMaxBytes,
         5_000L, // reconnect backoff: the single-network default (not exposed in the --net grammar)
         bodyStore,
         bodyDir,

@@ -54,17 +54,30 @@ public final class RelayTxForwarder implements TxConsumer, TxProvider {
 
   private static final HexFormat HEX = HexFormat.of();
 
+  /** FAD-14: default heap budget for queued public tx bodies on a 256 MB relay. */
+  public static final long DEFAULT_MAX_BUFFERED_BYTES = 8L * 1024L * 1024L;
+
   private final int maxBuffered;
+  private final long maxBufferedBytes;
   private final Deque<Entry> queue = new ArrayDeque<>();
   private final Set<String> ids = new HashSet<>();
+  private long bufferedBytes;
   private long version;
   private boolean closed;
 
   public RelayTxForwarder(int maxBuffered) {
+    this(maxBuffered, DEFAULT_MAX_BUFFERED_BYTES);
+  }
+
+  public RelayTxForwarder(int maxBuffered, long maxBufferedBytes) {
     if (maxBuffered < 1) {
       throw new IllegalArgumentException("maxBuffered must be >= 1");
     }
+    if (maxBufferedBytes < 1) {
+      throw new IllegalArgumentException("maxBufferedBytes must be >= 1");
+    }
     this.maxBuffered = maxBuffered;
+    this.maxBufferedBytes = maxBufferedBytes;
   }
 
   // ---- TxConsumer (public peers submit into the buffer) ----------------------------------------
@@ -76,6 +89,9 @@ public final class RelayTxForwarder implements TxConsumer, TxProvider {
 
   @Override
   public void receive(byte[] tx) {
+    if (tx.length > maxBufferedBytes) {
+      return; // a single tx would exceed the relay's heap budget
+    }
     byte[] txId;
     try {
       txId = txIdOf(tx);
@@ -87,15 +103,25 @@ public final class RelayTxForwarder implements TxConsumer, TxProvider {
       if (ids.contains(key)) {
         return; // already buffered (the protocol's dedup, mirrored)
       }
-      if (queue.size() >= maxBuffered) {
-        Entry evicted = queue.removeFirst(); // DoS guard: shed the oldest unsent tx
-        ids.remove(HEX.formatHex(evicted.txId()));
+      while (!queue.isEmpty()
+          && (queue.size() >= maxBuffered || bufferedBytes + tx.length > maxBufferedBytes)) {
+        evictOldest(); // DoS guard: shed oldest unsent txs until both budgets fit
+      }
+      if (queue.size() >= maxBuffered || bufferedBytes + tx.length > maxBufferedBytes) {
+        return;
       }
       queue.addLast(new Entry(txId, TxSubmission2.txWireSize(tx.length), tx));
       ids.add(key);
+      bufferedBytes += tx.length;
       version++;
       notifyAll();
     }
+  }
+
+  private void evictOldest() {
+    Entry evicted = queue.removeFirst();
+    ids.remove(HEX.formatHex(evicted.txId()));
+    bufferedBytes -= evicted.tx().length;
   }
 
   // ---- TxProvider (the relay pushes the buffer up to bean) -------------------------------------
@@ -143,6 +169,11 @@ public final class RelayTxForwarder implements TxConsumer, TxProvider {
   /** The number of transactions currently buffered (for observability/tests). */
   public synchronized int buffered() {
     return queue.size();
+  }
+
+  /** The number of raw tx body bytes currently retained in the relay buffer. */
+  public synchronized long bufferedBytes() {
+    return bufferedBytes;
   }
 
   /**

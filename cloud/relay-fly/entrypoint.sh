@@ -14,7 +14,7 @@
 # (magic 164, fan-out :3003, upstream-listen :4003). Keep RELAY_NETWORKS to preview+preprod here.
 #
 # Per network we emit one repeatable --net spec:
-#   --net <net>:listen=<fan-out>,upstream-listen=<port>,pool-cold-vkey=<hex>,swarm,body-store=disk,body-dir=/data/<net>
+#   --net <net>:listen=<fan-out>,upstream-listen=<port>,pool-cold-vkey=<hex>,swarm,body-store=disk,body-dir=/data/<net>,tx-buffer-max-bytes=<n>
 #   listen          = the PUBLIC fan-out port peers fetch <net>'s chain on.
 #   upstream-listen = the port the NAT'd producer DIALS IN on (topology i; auth-gated by pool-cold-vkey).
 #                     Set <NET>_UPSTREAM instead for dial-mode (the relay dials the producer host:port).
@@ -30,6 +30,7 @@ set -e
 # For each NET (uppercase prefix) read <NET>_LISTEN / <NET>_UPSTREAM_LISTEN (or <NET>_UPSTREAM for
 # dial-mode) / <NET>_POOL_COLD_VKEY and append one `--net <spec>` to the arg list. Built with `set --`
 # (POSIX positional params) so each spec is one un-split token — no bashisms, no word-split hazard.
+: "${RELAY_TX_BUFFER_MAX_BYTES:=8388608}"
 if [ -z "${RELAY_NETWORKS:-}" ]; then
   echo "✗ RELAY_NETWORKS is unset — set it to a comma list of networks, e.g. RELAY_NETWORKS=preview,preprod." >&2
   echo "  Each <NET> needs <NET>_LISTEN, <NET>_POOL_COLD_VKEY, and <NET>_UPSTREAM_LISTEN (or <NET>_UPSTREAM)." >&2
@@ -97,10 +98,10 @@ for net in $RELAY_NETWORKS; do
 
   # Upstream role: the producer dials IN (upstream-listen, topology i — default) OR we dial it (upstream).
   if [ -n "$ulisten" ]; then
-    spec="${net}:listen=${listen},upstream-listen=${ulisten},pool-cold-vkey=${vkey},swarm,body-store=disk,body-dir=/data/${net}${adv}${mag}${boot}${pp}"
+    spec="${net}:listen=${listen},upstream-listen=${ulisten},pool-cold-vkey=${vkey},swarm,body-store=disk,body-dir=/data/${net},tx-buffer-max-bytes=${RELAY_TX_BUFFER_MAX_BYTES}${adv}${mag}${boot}${pp}"
     role="upstream-listen ${ulisten}"
   elif [ -n "$upstream" ]; then
-    spec="${net}:listen=${listen},upstream=${upstream},pool-cold-vkey=${vkey},swarm,body-store=disk,body-dir=/data/${net}${adv}${mag}${boot}${pp}"
+    spec="${net}:listen=${listen},upstream=${upstream},pool-cold-vkey=${vkey},swarm,body-store=disk,body-dir=/data/${net},tx-buffer-max-bytes=${RELAY_TX_BUFFER_MAX_BYTES}${adv}${mag}${boot}${pp}"
     role="upstream ${upstream}"
   else
     printf '✗ neither %s_UPSTREAM_LISTEN nor %s_UPSTREAM is set for %s — the producer must either dial IN\n' "$up" "$up" "$net" >&2
@@ -108,7 +109,9 @@ for net in $RELAY_NETWORKS; do
     exit 1
   fi
 
-  mkdir -p "/data/${net}"
+  if [ "${RELAY_DRY_RUN:-0}" != "1" ]; then
+    mkdir -p "/data/${net}"
+  fi
   set -- "$@" --net "$spec"
   SUMMARY="${SUMMARY}${SUMMARY:+ }${net}[fan-out ${listen}, ${role}]"
 done
@@ -150,6 +153,20 @@ JVM="-XX:+UseContainerSupport -Xmx${JVM_XMX} -XX:+UseSerialGC \
 
 # The Gradle application launcher (bin/node-app) layers JAVA_OPTS on top of its baked-in default args.
 export JAVA_OPTS="$JVM"
+
+if [ "${RELAY_DRY_RUN:-0}" = "1" ]; then
+  printf 'RELAY_MODE=multi-network\n'
+  printf 'SUMMARY=%s\n' "$SUMMARY"
+  for arg in "$@"; do
+    printf 'ARG=%s\n' "$arg"
+  done
+  printf '/opt/node-app/bin/node-app --relay-mode'
+  for arg in "$@"; do
+    printf ' %s' "$arg"
+  done
+  printf '\n'
+  exit 0
+fi
 
 echo "🛰  bean multi-network light relay (256 MB): ${SUMMARY}"
 exec /opt/node-app/bin/node-app --relay-mode "$@"

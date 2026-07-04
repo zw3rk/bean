@@ -4,6 +4,7 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 entrypoint="$repo_root/cloud/relay-fly/entrypoint-leios.sh"
 active_entrypoint="$repo_root/cloud/relay-fly/entrypoint-leios-relay.sh"
+multi_entrypoint="$repo_root/cloud/relay-fly/entrypoint.sh"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
@@ -13,6 +14,20 @@ run_entrypoint() {
 
 run_active_entrypoint() {
   env LEIOS_DRY_RUN=1 LEIOS_POOL_COLD_VKEY=00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff "$@" sh "$active_entrypoint"
+}
+
+run_multi_entrypoint() {
+  env RELAY_DRY_RUN=1 \
+    RELAY_NETWORKS=preview,preprod \
+    PUBLIC_IP=203.0.113.20 \
+    PREVIEW_LISTEN=3001 \
+    PREVIEW_UPSTREAM_LISTEN=4001 \
+    PREVIEW_POOL_COLD_VKEY=00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff \
+    PREVIEW_PROXY_PROTO=1 \
+    PREPROD_LISTEN=3002 \
+    PREPROD_UPSTREAM=bean.example:3002 \
+    PREPROD_POOL_COLD_VKEY=00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff \
+    "$@" sh "$multi_entrypoint"
 }
 
 default_out="$tmp/default.out"
@@ -52,13 +67,30 @@ grep -q '^LEIOS_MAGIC=164$' "$active_out"
 grep -q 'leios:listen=3003,upstream-listen=4003' "$active_out"
 grep -q 'pool-cold-vkey=00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff' "$active_out"
 grep -q 'magic=164' "$active_out"
+grep -q 'tx-buffer-max-bytes=8388608' "$active_out"
 grep -q 'advertise=203.0.113.10:3003' "$active_out"
 grep -q 'bootstrap=boot.example:3001' "$active_out"
+
+active_override="$tmp/active-tx-budget-override.out"
+run_active_entrypoint LEIOS_TX_BUFFER_MAX_BYTES=1048576 >"$active_override"
+grep -q 'tx-buffer-max-bytes=1048576' "$active_override"
 
 if env LEIOS_DRY_RUN=1 sh "$active_entrypoint" >"$tmp/active-missing-vkey.out" 2>&1; then
   echo "expected active producer-dial-in entrypoint without LEIOS_POOL_COLD_VKEY to fail" >&2
   exit 1
 fi
 grep -q 'LEIOS_POOL_COLD_VKEY is required' "$tmp/active-missing-vkey.out"
+
+multi_out="$tmp/multi-relay.out"
+run_multi_entrypoint >"$multi_out"
+grep -q '^RELAY_MODE=multi-network$' "$multi_out"
+grep -q 'preview:listen=3001,upstream-listen=4001' "$multi_out"
+grep -q 'preprod:listen=3002,upstream=bean.example:3002' "$multi_out"
+grep -q 'tx-buffer-max-bytes=8388608' "$multi_out"
+grep -q 'proxy-proto' "$multi_out"
+
+multi_override="$tmp/multi-relay-override.out"
+run_multi_entrypoint RELAY_TX_BUFFER_MAX_BYTES=1048576 >"$multi_override"
+grep -q 'tx-buffer-max-bytes=1048576' "$multi_override"
 
 echo "leios-relay-topology-test: PASS"
