@@ -63,11 +63,23 @@ public final class DemoLeiosFetchServer {
       while (running.getAsBoolean()) {
         switch (DemoLeiosFetch.decode(channel.receiveItem())) {
           case DemoLeiosFetch.BlockRequest req -> {
-            DemoLeiosFetch.Block eb =
-                store
-                    .block(req.point())
-                    .orElseThrow(() -> new IllegalStateException("no EB body for " + req.point()));
-            channel.send(eb.encode());
+            // #126 resilience: a missing EB body must NEVER kill this serve thread. An uncaught
+            // IllegalStateException here (the store lacks the requested body — e.g. a point was
+            // offered before its body was retained, or the body was pruned) dropped the per-peer
+            // responder, degrading the follow-adjacent relay so the node lagged the tip and forged
+            // stale. Guard the lookup: on a miss, log a WARN and skip — the thread stays alive to
+            // serve the next request and the base-chain follow keeps running. Fetch-before-fold
+            // (LeiosEbFollower retains every EB body it fetches) keeps this path defensive: an
+            // offered point normally has its body.
+            Optional<DemoLeiosFetch.Block> eb = store.block(req.point());
+            if (eb.isPresent()) {
+              channel.send(eb.get().encode());
+            } else {
+              System.err.println(
+                  "⚠️ LeiosFetch: no EB body for "
+                      + req.point()
+                      + " — skipping (offered without a retained body); serve stays alive");
+            }
           }
           case DemoLeiosFetch.BlockTxsRequest req ->
               channel.send(

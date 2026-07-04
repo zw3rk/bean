@@ -140,6 +140,17 @@ public final class LeiosEbFollower {
         }
         case DemoLeiosNotify.BlockTxsOffer txOffer -> {
           DemoLeiosFetch.Block eb = fetchBlock(fetch, txOffer.point());
+          // #126 fetch-before-fold: we fetched the EB body here only to size its txs — RETAIN it so
+          // the relay store is self-consistent. A BlockTxsOffer can arrive without a preceding
+          // BlockOffer, which used to leave the store with txs but no body; a downstream fetch (or
+          // the EbFoldingBlockSink fold via txsForSlot) would then request a body we never stored,
+          // throwing "no EB body". Store it when absent + it hashes to the offered point (the same
+          // guard the BlockOffer branch applies). Not counted in `ebsStored` — that tallies
+          // BlockOffer-discovered EBs; this is a store-consistency repair.
+          if (store.block(txOffer.point()).isEmpty()
+              && Arrays.equals(eb.computeEbHash(), txOffer.point().ebHash())) {
+            store.putEb(txOffer.point(), eb);
+          }
           int want = Math.min(eb.references().size(), 64);
           if (want > 0) {
             fetch.send(
