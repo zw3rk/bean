@@ -217,6 +217,19 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
     return replay.nextEpochNonce().value();
   }
 
+  /**
+   * The full {@link com.zw3rk.bean.ledger.conway.PraosNonces} the fold has reached (epoch /
+   * evolving / candidate / lab / lastEpochBlock) at the current tip. This is the seed the
+   * multi-peer follow needs to stand up its per-peer header validators from-genesis (there is no
+   * snapshot to load them from): the SAME trusted nonce state the producer forges over, so the
+   * validators accept exactly the chain the producer builds on. Snapshot on a synchronized read —
+   * the follow thread keeps folding, so callers must use the returned immutable record, not
+   * re-query mid-decision.
+   */
+  public synchronized com.zw3rk.bean.ledger.conway.PraosNonces praosNonces() {
+    return replay.nonces();
+  }
+
   @Override
   public long networkTipSlot() {
     long slot = tipSlot.getAsLong();
