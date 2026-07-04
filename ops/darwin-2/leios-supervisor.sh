@@ -74,7 +74,7 @@ while true; do
     --db-dir db/leios \
     --shelley-genesis "$GEN" \
     --producer --pool-keys "$PK" \
-    --leios-wire demo --protocol-major 11 --listen 3003 \
+    --leios-wire demo --protocol-major 12 --listen 3003 \
     --forge-spin-to-boundary --forge-spin-pre-boundary-ms 25 \
     --leadership-ical db/leios/leadership \
     --socket db/leios/node.socket >> "$LOG" 2>&1
