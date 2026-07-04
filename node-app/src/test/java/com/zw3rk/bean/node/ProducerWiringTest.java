@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
@@ -88,6 +89,27 @@ final class ProducerWiringTest {
     // not a separate hard-coded constant that could drift.
     assertFalse(ProducerWiring.refuseForgeForEnactedMajor(Era.highestForgeableProtocolMajor()));
     assertTrue(ProducerWiring.refuseForgeForEnactedMajor(Era.highestForgeableProtocolMajor() + 1));
+  }
+
+  @Test
+  void publicProducerProtocolMajorOverrideRequiresExplicitDevTestOptIn() {
+    assertThrows(
+        IllegalStateException.class,
+        () -> ProducerWiring.validateProtocolMajorOverride(11, true, 2L, false));
+    assertThrows(
+        IllegalStateException.class,
+        () -> ProducerWiring.validateProtocolMajorOverride(11, true, 1L, false));
+    assertThrows(
+        IllegalStateException.class,
+        () -> ProducerWiring.validateProtocolMajorOverride(11, true, 764824073L, false));
+  }
+
+  @Test
+  void protocolMajorOverrideIsStillAllowedForDevnetOrExplicitOptIn() {
+    ProducerWiring.validateProtocolMajorOverride(12, true, 164L, false);
+    ProducerWiring.validateProtocolMajorOverride(11, true, 2L, true);
+    ProducerWiring.validateProtocolMajorOverride(-1, true, 2L, false);
+    ProducerWiring.validateProtocolMajorOverride(11, false, 2L, false);
   }
 
   // ---- T1.6 from-genesis producer η source + the throttle-overflow that hid its deadlock --------

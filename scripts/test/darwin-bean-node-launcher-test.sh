@@ -19,12 +19,23 @@ run_launcher() {
     "$@" bash "$repo_root/ops/darwin-2/bean-node.sh" "$net"
 }
 
+assert_absent() {
+  local pattern="$1"
+  local file="$2"
+  if grep -q -- "$pattern" "$file"; then
+    echo "unexpected launcher argument '$pattern' in $file" >&2
+    cat "$file" >&2
+    exit 1
+  fi
+}
+
 preview_default="$tmp/preview-default.out"
 run_launcher preview >"$preview_default"
 grep -q -- "--peer-rank tip-delivery" "$preview_default"
 grep -q -- "--forge-veto monitor" "$preview_default"
 grep -q -- "--forge-max-slots-behind 45" "$preview_default"
 grep -q -- "--forge-late-spin-ms 2000" "$preview_default"
+assert_absent "--protocol-major" "$preview_default"
 
 preview_override="$tmp/preview-override.out"
 run_launcher preview \
@@ -37,6 +48,7 @@ grep -q -- "--peer-rank adoption" "$preview_override"
 grep -q -- "--forge-veto enforce" "$preview_override"
 grep -q -- "--forge-max-slots-behind 80" "$preview_override"
 grep -q -- "--forge-late-spin-ms 1500" "$preview_override"
+assert_absent "--protocol-major" "$preview_override"
 
 preprod_default="$tmp/preprod-default.out"
 run_launcher preprod >"$preprod_default"
@@ -44,6 +56,7 @@ grep -q -- "--peer-rank adoption" "$preprod_default"
 grep -q -- "--forge-veto monitor" "$preprod_default"
 grep -q -- "--forge-max-slots-behind 45" "$preprod_default"
 grep -q -- "--forge-late-spin-ms 2000" "$preprod_default"
+assert_absent "--protocol-major" "$preprod_default"
 
 preprod_override="$tmp/preprod-override.out"
 run_launcher preprod \
@@ -56,5 +69,10 @@ grep -q -- "--peer-rank tip-delivery" "$preprod_override"
 grep -q -- "--forge-veto off" "$preprod_override"
 grep -q -- "--forge-max-slots-behind 90" "$preprod_override"
 grep -q -- "--forge-late-spin-ms 2500" "$preprod_override"
+assert_absent "--protocol-major" "$preprod_override"
+
+leios_default="$tmp/leios-default.out"
+run_launcher leios >"$leios_default"
+grep -q -- "--protocol-major 12" "$leios_default"
 
 echo "darwin-bean-node-launcher-test: PASS"
