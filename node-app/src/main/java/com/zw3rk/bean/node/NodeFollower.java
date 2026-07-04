@@ -60,7 +60,9 @@ import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
+import java.util.function.LongSupplier;
 
 /**
  * The M1 "talk &amp; follow" composition: over one connection, negotiate the handshake, round-trip
@@ -88,6 +90,41 @@ public final class NodeFollower {
    * mini-protocol with its own timer. 20 s gives several probes before either timeout.
    */
   private static final long KEEP_ALIVE_INTERVAL_MILLIS = 20_000;
+
+  /**
+   * #124: the producer-grade single-peer follow stall window. The {@link #follow} loop BLOCKS in
+   * {@code chainSync.receiveNext()}; a peer that <em>keepalive-masks</em> a ChainSync freeze (it
+   * keeps the mux alive — the KeepAlive mini-protocol, id 8 — but stops rolling headers forward)
+   * leaves the follow blocked with a chronically stale tip, because the mux read timeout ({@link
+   * com.zw3rk.bean.network.mux.Mux#DEFAULT_READ_TIMEOUT_MILLIS 135 s}) never fires while
+   * KeepAlive traffic flows. For a block producer that is fatal — every forge then lands on a stale
+   * parent and is orphaned (166 orphaned / 0 adopted on magic-164). The multi-peer follow already
+   * has {@link FollowStallWatchdog} ({@code MultiPeerFollower}); this ports it to the {@code
+   * --target} path.
+   *
+   * <p>12&nbsp;s sits in the producer 10–15&nbsp;s band — deliberately <b>not</b> the multi-peer
+   * 150&nbsp;s {@code STALL_RECOVERY_MILLIS} backstop, which {@code
+   * Regression_slow_peer_keeps_follow_behind} documents is far too slow for a producer. A genuine
+   * network-quiet stretch longer than the window also fires, costing one cheap reconnect +
+   * re-anchor — acceptable, and it keeps the producer's tip fresh. Overridable per-process via
+   * {@code -Dcardano.bean.follow.stall.millis} (window) and {@code
+   * -Dcardano.bean.follow.stall.sample.millis} (sample cadence).
+   */
+  private static final long DEFAULT_FOLLOW_STALL_MILLIS = 12_000L;
+
+  /**
+   * How often the stall watchdog samples the chain tip (see {@link #DEFAULT_FOLLOW_STALL_MILLIS}).
+   */
+  private static final long DEFAULT_FOLLOW_STALL_SAMPLE_MILLIS = 2_000L;
+
+  private static long followStallMillis() {
+    return Long.getLong("cardano.bean.follow.stall.millis", DEFAULT_FOLLOW_STALL_MILLIS);
+  }
+
+  private static long followStallSampleMillis() {
+    return Long.getLong(
+        "cardano.bean.follow.stall.sample.millis", DEFAULT_FOLLOW_STALL_SAMPLE_MILLIS);
+  }
 
   private NodeFollower() {}
 
@@ -416,6 +453,11 @@ public final class NodeFollower {
       // that does not reset to the same range) rather than re-following the same blocks every time.
       long connStartNanos = System.nanoTime();
       long blocksThisConnection = 0;
+      // #124: per-connection liveness flag + stall-watchdog handle (started once the mux is up,
+      // below). The flag + interrupt in the finally end the watchdog with the connection so it can
+      // never force-close the NEXT connection's mux.
+      AtomicBoolean connectionAlive = new AtomicBoolean(true);
+      Thread followWatchdog = null;
       try (Mux mux = Mux.connectTcp(host, port, 10_000)) {
         HandshakeResult handshake =
             HandshakeClient.negotiate(
@@ -437,6 +479,27 @@ public final class NodeFollower {
         Thread.ofVirtual()
             .name("keepalive")
             .start(() -> periodicKeepAlive(keepAlive, running, rttTracker, peerId, mux::close));
+        // #124: producer-grade single-peer stall watchdog. The follow loop below BLOCKS in
+        // chainSync.receiveNext(); a keepalive-masked ChainSync freeze (this peer keeps the mux
+        // alive but stops rolling forward) would otherwise wedge it until the 135 s mux read
+        // backstop, so the producer's tip goes chronically stale and every forge orphans (#124).
+        // Sample the chain tip on a side virtual thread; if it stays frozen past the producer
+        // window while this connection is up, force-close the bearer — which throws in the blocked
+        // receiveNext, so the catch below reconnects and re-anchors via findIntersect. Mirrors the
+        // multi-peer FollowStallWatchdog wiring (MultiPeerFollower, #69), ported to the --target
+        // path.
+        followWatchdog =
+            Thread.ofVirtual()
+                .name("follow-stall-watchdog")
+                .start(
+                    () ->
+                        runFollowStallWatchdog(
+                            chainDb::tipVersion,
+                            () ->
+                                connectionAlive.get() && running.getAsBoolean() && !mux.isClosed(),
+                            followStallMillis(),
+                            followStallSampleMillis(),
+                            mux::close));
         // Stage 0/1 — full duplex (lode/plan/n2n-multipeer-diffusion.md): run the diffusion bundle
         // on this OUTBOUND connection, so the upstream relay can sync OUR chain — forged blocks
         // diffuse, pulled over the same TCP connection we dialed (no inbound listener,
@@ -786,6 +849,14 @@ public final class NodeFollower {
             disconnect);
         disconnect.printStackTrace(System.err); // full trace for an unexpected (non-drop) failure
         sleep(reconnectBackoffMillis); // transient failure: reconnect after a backoff
+      } finally {
+        // #124: end the stall watchdog with the connection (the mux is now closed) so it never
+        // force-closes the NEXT connection's mux. The watchdog also self-exits on !mux.isClosed(),
+        // but the interrupt makes it prompt (it may be parked in its sample sleep).
+        connectionAlive.set(false);
+        if (followWatchdog != null) {
+          followWatchdog.interrupt();
+        }
       }
     }
   }
@@ -1436,5 +1507,47 @@ public final class NodeFollower {
               KeepAliveRtt.logLine(KeepAliveRtt.Direction.OUTBOUND, peerId, rttTracker));
         },
         closeOnFailure);
+  }
+
+  /**
+   * #124: the producer-grade single-peer follow stall watchdog loop, run on a side virtual thread
+   * per connection (the follow thread itself blocks in {@code chainSync.receiveNext()}). Samples
+   * {@code tipVersion} every {@code sampleMillis}; if the tip stays frozen past {@code stallMillis}
+   * while {@code connectionAlive} holds, it invokes {@code forceClose} exactly once — force-closing
+   * the bearer, which throws in the blocked {@code receiveNext()} so the follow's {@code catch}
+   * reconnects and re-anchors via {@code findIntersect}. It then returns; the reconnect starts a
+   * fresh watchdog. Ends (without firing) when the connection drops or shutdown flips {@code
+   * connectionAlive} false, or on interrupt.
+   *
+   * <p>Uses the pure {@link FollowStallWatchdog} state machine (shared with the multi-peer path): a
+   * tip change resets the window, so this only fires on a genuine freeze — never during a catch-up
+   * where the tip is advancing. On the single-peer path the connection <em>is</em> the peer, so
+   * {@code hasPeers} is simply "the connection is up". Package-private for the wiring test.
+   */
+  static void runFollowStallWatchdog(
+      LongSupplier tipVersion,
+      BooleanSupplier connectionAlive,
+      long stallMillis,
+      long sampleMillis,
+      Runnable forceClose) {
+    FollowStallWatchdog watchdog =
+        new FollowStallWatchdog(stallMillis, tipVersion.getAsLong(), System.currentTimeMillis());
+    while (connectionAlive.getAsBoolean()) {
+      try {
+        Thread.sleep(sampleMillis);
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        return; // connection ended / shutdown — stop watching
+      }
+      // Re-check after the sleep: the connection may have dropped while we were parked, in which
+      // case the follow is already reconnecting and we must NOT close its (possibly fresh) mux.
+      if (!connectionAlive.getAsBoolean()) {
+        return;
+      }
+      if (watchdog.stalled(tipVersion.getAsLong(), true, System.currentTimeMillis())) {
+        forceClose.run(); // break the blocked receiveNext → follow catch → reconnect + re-anchor
+        return; // one force-close per connection; the reconnect starts a fresh watchdog
+      }
+    }
   }
 }
