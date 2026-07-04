@@ -476,9 +476,18 @@ this is the canonical reference:
   that runs on a different machine and fly `internal_port`s are per-microVM.
 - **256 MB is the tier** for both apps (bodies off-heap via `body-store=disk`); bump to 512 MB only on a
   *proven* OOM, never by default.
-- **leios (3003/4003) config lives on the `leios-m8` branch only** — master can't decode Dijkstra blocks
-  (byte codecs gated on the CDDL freeze), so a leios relay/sentry builds from `leios-m8`. leios reuses the
-  shared cold+VRF keys but needs its **own** hot keys (relay-auth cert + KES/opcert, own counter).
+- **leios-m8 is now fully merged into master** (2026-07-03: `master` is 10+ commits ahead of `leios-m8`,
+  0 behind; the running leios bundle `47979af07` is a direct **ancestor** of master). So master now carries
+  the leios producer + the current Dijkstra byte codecs — the old "master can't decode Dijkstra / build from
+  `leios-m8` only" **branch** caveat is **outdated** (that code is in master). **But leios stays BEST-EFFORT:**
+  the Dijkstra **CDDL is NOT yet fully frozen** — bean participates best-effort in the live **Musashi testnet**
+  ([musashi.network](https://www.musashi.network/), magic-164), whose byte formats can still shift, so the
+  codecs chase a moving spec, not a completed freeze. A leios producer/relay/sentry can build from master
+  (`d38a8ed33`); `leios-m8` is retained as the historical line. **All three darwin-2 producers were unified
+  onto the master bundle 2026-07-04** — leios validated live on Musashi (resumes its db, follows the wire,
+  decodes Dijkstra with 0 CborException, σ/schedule build); the prior leios bundle `47979af07` is kept on the
+  box for instant rollback. leios reuses the shared cold+VRF keys but needs its **own** hot keys (relay-auth
+  cert + KES/opcert, own counter).
 - Full plan + adoption blocker stack: [lode/plan/relay-sentry-leios-extension.md](lode/plan/relay-sentry-leios-extension.md).
 
 ## darwin-2 producer ops — git-tracked, deploy-from-git, tag-per-deploy
