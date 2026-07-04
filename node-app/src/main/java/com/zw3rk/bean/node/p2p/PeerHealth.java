@@ -105,19 +105,49 @@ public final class PeerHealth {
   }
 
   /**
+   * Classify a single peer, measuring the lag grace against wall-clock ({@code fieldLastAdvance ==
+   * now}). Kept for the direct callers/tests; the {@link PeerHealthMonitor} uses the 5-arg
+   * field-relative form below.
+   */
+  public static Verdict verdict(Observation o, long bestHeight, long now, Thresholds t) {
+    return verdict(o, bestHeight, now, now, t);
+  }
+
+  /**
    * Classify a single peer. {@code bestHeight} is the max tip height across all peers (+ our tip).
    * Priority: silent (no headers) ⇒ grossly-behind ⇒ chronically-slow-tip ⇒ healthy — so the
    * coarser problems win the single verdict, and slow-tip only fires for a peer the block gate
    * misses.
+   *
+   * <p><b>Field-relative lag grace (residual hub-and-spoke tip-lag fix).</b> The "lagging" gate
+   * measures how far behind the FIELD's own last advance this peer's last advance is — {@code
+   * fieldLastAdvanceMillis - lastAdvance} — not wall-clock. On a slow/bursty net (leios: blocks
+   * many seconds apart, streamed by a single hub-and-spoke upstream) the whole field pauses between
+   * blocks, so a peer a few blocks behind that is KEEPING PACE (advanced within the grace of when
+   * the field last advanced) is not stuck; evicting it is pointless churn — every hub lane is the
+   * SAME upstream, so the reconnect just discards its {@code CandidateFragment} and re-intersects
+   * from our tip, leaving bean trailing. Only a peer that falls grace-behind the field's <em>own
+   * progress</em> is genuinely lagging. Since {@code fieldLastAdvanceMillis <= now}, this staleness
+   * is always {@code <=} the old wall-clock staleness — it can only REDUCE eviction, never add a
+   * false one; on a fast net (the field advances ~every tick ⇒ {@code fieldLastAdvance ≈ now}) it
+   * is byte-identical to the wall-clock gate, so preview/preprod eviction is unchanged.
+   *
+   * @param fieldLastAdvanceMillis when the field (any peer) last made forward progress — the
+   *     reference the lag grace is measured against; pass {@code now} for the legacy wall-clock
+   *     gate
    */
-  public static Verdict verdict(Observation o, long bestHeight, long now, Thresholds t) {
+  public static Verdict verdict(
+      Observation o, long bestHeight, long now, long fieldLastAdvanceMillis, Thresholds t) {
     if (o.height().isEmpty()) {
       // Never delivered a header: only evict once past the connect grace, so a freshly-dialed peer
       // that is still negotiating/streaming its first run is not dropped prematurely.
       return now - o.firstSeenMillis() > t.silentMillis() ? Verdict.EVICT_SILENT : Verdict.HEALTHY;
     }
     long lag = bestHeight - o.height().getAsLong();
-    if (lag >= t.lagBlocks() && now - o.lastAdvanceMillis() >= t.lagGraceMillis()) {
+    // Field-relative staleness (see class/method javadoc): clamped at 0 for a peer that advanced
+    // more recently than the field reference (it is at/near the front and lag is ~0 anyway).
+    long staleness = Math.max(0L, fieldLastAdvanceMillis - o.lastAdvanceMillis());
+    if (lag >= t.lagBlocks() && staleness >= t.lagGraceMillis()) {
       return Verdict.EVICT_LAGGING;
     }
     if (t.slowTipLagMillis().isPresent()
@@ -129,17 +159,34 @@ public final class PeerHealth {
   }
 
   /**
-   * The set of peers to evict this tick, worst-first and capped so at least {@code minKeep} peers
-   * remain. Dead/silent peers (which contribute nothing) are dropped ahead of merely-lagging ones,
-   * and both ahead of chronically-slow-tip ones; within each class the larger magnitude goes first.
+   * The set of peers to evict this tick, measuring the lag grace against wall-clock ({@code
+   * fieldLastAdvance == now}). Kept for the direct callers/tests; the {@link PeerHealthMonitor}
+   * uses the 5-arg field-relative form below.
    */
   public static Set<String> evictions(
       Collection<Observation> peers, long bestHeight, long now, Thresholds t) {
+    return evictions(peers, bestHeight, now, now, t);
+  }
+
+  /**
+   * The set of peers to evict this tick, worst-first and capped so at least {@code minKeep} peers
+   * remain. Dead/silent peers (which contribute nothing) are dropped ahead of merely-lagging ones,
+   * and both ahead of chronically-slow-tip ones; within each class the larger magnitude goes first.
+   * The lag grace is measured against {@code fieldLastAdvanceMillis} — the field's own last advance
+   * — not wall-clock, so keeping-pace peers on a slow/bursty single-upstream net are not
+   * churn-evicted (see {@link #verdict(Observation, long, long, long, Thresholds)}).
+   */
+  public static Set<String> evictions(
+      Collection<Observation> peers,
+      long bestHeight,
+      long now,
+      long fieldLastAdvanceMillis,
+      Thresholds t) {
     // rank: 0 = silent, 1 = lagging, 2 = slow-tip (lower is worse ⇒ evicted first).
     record Scored(String peer, int rank, long magnitude) {}
     List<Scored> candidates = new ArrayList<>();
     for (Observation o : peers) {
-      Verdict v = verdict(o, bestHeight, now, t);
+      Verdict v = verdict(o, bestHeight, now, fieldLastAdvanceMillis, t);
       Scored scored =
           switch (v) {
             case HEALTHY -> null;

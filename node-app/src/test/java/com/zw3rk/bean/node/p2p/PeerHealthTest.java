@@ -162,6 +162,48 @@ final class PeerHealthTest {
     assertEquals(Set.of("dead"), PeerHealth.evictions(peers, 100, NOW, T));
   }
 
+  // ---- field-relative lag grace (residual hub-and-spoke tip-lag fix) ----
+
+  @Test
+  void aPeerKeepingPaceWithASlowFieldIsNotLagEvicted() {
+    // Slow/bursty single-upstream net: the FIELD (best) itself last advanced 4 s ago; this peer is
+    // 3 behind and last advanced 9 s ago — so 9 s > 8 s in WALL-CLOCK (the legacy gate evicts it),
+    // yet only 5 s behind the field's OWN progress (< 8 s grace), so it kept pace. Evicting it
+    // would
+    // be pointless churn on a hub whose lanes are the same chain, discarding its fragment. The
+    // field-relative gate keeps it; the legacy wall-clock gate is the churn bug.
+    long fieldLastAdvance = NOW - 4_000; // the frontier last moved 4 s ago (blocks are spaced out)
+    Observation keepingPace = peer("a", 97, NOW - 9_000, 0); // 3 behind, advanced 9 s ago
+    assertEquals(
+        Verdict.EVICT_LAGGING,
+        PeerHealth.verdict(keepingPace, 100, NOW, T), // wall-clock: 9 s >= 8 s ⇒ the churn eviction
+        "the legacy wall-clock gate evicts a keeping-pace peer (the churn bug)");
+    assertEquals(
+        Verdict.HEALTHY,
+        PeerHealth.verdict(keepingPace, 100, NOW, fieldLastAdvance, T), // field-relative: 5 s < 8 s
+        "a peer within grace of the field's own advance is not lag-evicted");
+  }
+
+  @Test
+  void aPeerFallingGraceBehindTheFieldsProgressIsStillEvicted() {
+    // The field advanced 1 s ago (fast climb); this peer last advanced 12 s ago and is 5 behind.
+    // Relative to the field's progress it fell 11 s behind (>= 8 s grace) ⇒ genuinely lagging.
+    long fieldLastAdvance = NOW - 1_000;
+    assertEquals(
+        Verdict.EVICT_LAGGING,
+        PeerHealth.verdict(peer("a", 95, NOW - 12_000, 0), 100, NOW, fieldLastAdvance, T));
+  }
+
+  @Test
+  void fieldRelativeGraceNeverEvictsMoreAggressivelyThanWallClock() {
+    // fieldLastAdvance <= now always, so the field-relative staleness <= the wall-clock staleness:
+    // a peer the wall-clock gate keeps (advanced 2 s ago) can never be field-relative-evicted.
+    Observation fresh = peer("a", 90, NOW - 2_000, 0); // 10 behind but advanced 2 s ago
+    assertEquals(Verdict.HEALTHY, PeerHealth.verdict(fresh, 100, NOW, T)); // wall-clock keeps it
+    assertEquals(
+        Verdict.HEALTHY, PeerHealth.verdict(fresh, 100, NOW, NOW - 30_000, T)); // still kept
+  }
+
   // ---- Increment 3 (adoption-latency.md Part B): slow-tip eviction by tip-delivery latency ----
 
   // As T, but with the slow-tip lag threshold enabled at 4 s.

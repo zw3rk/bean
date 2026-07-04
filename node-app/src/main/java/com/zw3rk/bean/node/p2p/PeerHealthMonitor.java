@@ -98,6 +98,28 @@ public final class PeerHealthMonitor {
         best = Math.max(best, h);
       }
     }
+    // When the FRONTIER (best height) last advanced — the max last-advance among the peers actually
+    // at the best height. The lag grace is measured against THIS, not wall-clock (see
+    // PeerHealth.verdict): a peer keeping pace with a slow/bursty field (the single-upstream
+    // hub-and-spoke net — leios: blocks many seconds apart, streamed in staggered bursts) is not
+    // churn-evicted, while a peer that genuinely stops advancing while the frontier climbs still
+    // is.
+    // Using only the front-runners (not the global max last-advance) keeps a freshly-dialed low
+    // peer
+    // — whose first header lands at `now` — from inflating the reference to `now` and re-arming the
+    // wall-clock behaviour. Defaults to `now` when no peer has a height yet (only the silent gate
+    // applies then).
+    long frontierLastAdvance = Long.MIN_VALUE;
+    for (String peer : followed) {
+      Long h = height.get(peer);
+      if (h != null && h == best) {
+        frontierLastAdvance =
+            Math.max(frontierLastAdvance, lastAdvanceMillis.getOrDefault(peer, now));
+      }
+    }
+    if (frontierLastAdvance == Long.MIN_VALUE) {
+      frontierLastAdvance = now; // no peer has a height ⇒ nothing to measure the grace against
+    }
     List<Observation> observations = new ArrayList<>(followed.size());
     for (String peer : followed) {
       OptionalLong h =
@@ -107,7 +129,8 @@ public final class PeerHealthMonitor {
       OptionalDouble tl = lag == null ? OptionalDouble.empty() : OptionalDouble.of(lag);
       observations.add(new Observation(peer, h, lastAdvance, firstSeenMillis.get(peer), tl));
     }
-    Set<String> evict = PeerHealth.evictions(observations, best, now, thresholds);
+    Set<String> evict =
+        PeerHealth.evictions(observations, best, now, frontierLastAdvance, thresholds);
     for (String peer : evict) {
       cooldownUntilMillis.put(peer, now + cooldownMillis);
     }
