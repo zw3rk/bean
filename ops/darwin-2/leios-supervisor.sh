@@ -10,19 +10,18 @@
 # is byte-identical to the genesis). Process is managed by the UNIQUE --target ...:164 marker (NOT
 # --network, which the preview node no longer shares — but --target is unambiguous regardless).
 #
-# Bundle is cardano-bean-00e17ec4b — the SINGLE-PEER WATCHDOG build (pv-12 Dijkstra forge + #124 follow
-# stall watchdog + #126 EB-serve fix). ROLLED BACK from the multi-peer build edd56bb09 (2026-07-04): on
-# magic-164 the from-genesis MULTI-PEER seed made findIntersect pick a STALE common point (~32h back,
-# slot 3030844), so the node ROLLED ITS TIP BACK ~32h, and the producer fast-evict churned the hub peer
-# ("behind the field") — it regressed a current node (KleioScan-canonical tip 132793, ~11min old) to 32h
-# behind. The multi-peer path is being FIXED offline (#110: seed the intersect from the node's REAL tip,
-# not the from-genesis fold; don't fast-evict when the node's tip is AHEAD of the peer's intersect). Until
-# then, --target single-peer follow (below) keeps the node current (watchdog bounds stalls; blocks still
-# orphan — the #171 self-abandon fix rides the multi-peer rebuild). ROLL-FORWARD: BUNDLE→edd56bb09 + --peers.
+# Bundle is cardano-bean-64d6cf9e2 — the SAFE MULTI-PEER build: pv-12 Dijkstra forge + MULTI-PEER follow
+# (--peers below) + all THREE #110 safety fixes that killed the first multi-peer attempt (edd56bb09, which
+# destructively rolled the chain back 32h): (1) intersect anchored on the REAL chain tip, not the stale
+# from-genesis seed; (2) never fast-evict the last/only peer (hub-and-spoke safe); (3) REJECT any rollback
+# deeper than k=432 — the ChainDb k-guard protects BOTH paths from truncating settled history (regression
+# Regression_110_deep_rollback_rejected). Plus #171 no-relay equal-height self-abandon (the real orphan
+# lever) + #124 watchdog + #126 EB fix. Delta from 00e17ec4b = follow/select/guard code only (NO storage
+# format change) → resumes db/leios cleanly. -Xmx3g. ROLLBACK: BUNDLE→cardano-bean-00e17ec4b + drop --peers.
 set -u
 BASE=/Users/angerman/bean
 LEIOS=$BASE/leios
-BUNDLE=$BASE/cardano-bean-00e17ec4b-darwin-arm64
+BUNDLE=$BASE/cardano-bean-64d6cf9e2-darwin-arm64
 JAVA=$BUNDLE/jdk/bin/java
 LIBN=$BUNDLE/lib-native
 KEYS=$BASE/keys-leios
@@ -87,6 +86,7 @@ while true; do
     -cp "$BUNDLE/lib/*" \
     com.zw3rk.bean.node.FullNodeMain \
     --network leios --target leios-node.play.dev.cardano.org:3001:164 \
+    --peers leios-node.play.dev.cardano.org:3001 --ledger-peers 8 --follow-pipeline-depth 16 \
     --db-dir db/leios \
     --shelley-genesis "$GEN" \
     --producer --pool-keys "$PK" \

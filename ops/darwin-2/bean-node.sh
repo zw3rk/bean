@@ -65,7 +65,7 @@ case "$NET" in
   leios)
     # leios-supervisor.sh is the LIVE launcher (it owns the Musashi genesis-refresh); keep this case in
     # SYNC with it (bundle + --protocol-major) so a bean-node.sh-launched leios never reverts the config.
-    BUNDLE=$BASE/cardano-bean-00e17ec4b-darwin-arm64                    # single-peer watchdog (multi-peer edd56bb09 rolled back: #110 tip-rollback bug)
+    BUNDLE=$BASE/cardano-bean-64d6cf9e2-darwin-arm64                    # SAFE multi-peer build (pv-12 + #110 3 safety fixes + #171 + watchdog)
     cd "$BASE/leios" || exit 1                                          # db → ~/bean/leios/db/leios
     rm -f "$BASE/leios/db/leios/node.socket" 2>/dev/null || true
     KEYS=$BASE/keys-leios; NODELOG=$BASE/leios/node.log
@@ -76,6 +76,7 @@ case "$NET" in
     # magic-164 stake advertises the one leios-node relay (peer-snapshot.json), so --ledger-peers only
     # augments/churns it. Keep in SYNC with leios-supervisor.sh (the live launcher).
     ARGS=(--network leios --target leios-node.play.dev.cardano.org:3001:164 --db-dir db/leios
+      --peers leios-node.play.dev.cardano.org:3001 --ledger-peers 8 --follow-pipeline-depth 16
       --shelley-genesis "$BASE/leios/shelley-genesis.json" --producer
       --leios-wire demo --protocol-major 12 --listen 3003
       --forge-spin-to-boundary --forge-spin-pre-boundary-ms 25
