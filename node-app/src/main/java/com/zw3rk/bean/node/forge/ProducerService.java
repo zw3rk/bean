@@ -26,9 +26,13 @@ import com.zw3rk.bean.node.EpochSchedule;
 import com.zw3rk.bean.node.perf.jfr.ForgeEvents;
 import com.zw3rk.bean.storage.ChainDb;
 import java.io.IOException;
+import java.lang.management.ManagementFactory;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -70,18 +74,20 @@ public final class ProducerService {
   // appender, so there is no class-load-time global path.
   static final String FORGE_CSV_PROPERTY = "bean.forge.csv";
   static final String FORGE_CSV_BASE = "forge-metrics.csv";
-  private static final String FORGE_CSV_HEADER =
+  // Public: the stable R-loadable contract, pinned by Regression_forge_metrics_header_stable so it
+  // can never be widened (a wider row breaks the R read.csv of every existing forge PDF).
+  public static final String FORGE_CSV_HEADER =
       "ts_iso,slot,block_no,pool,total_ms,wake_ms,work_ms,sigma_ms,vrf_ms,kes_ms,enc_ms,"
           + "append_ms,residual_ms,hash\n";
   // Forge events are rare (one per led slot, all pools share the file), so a coarse lock is fine.
   private static final Object FORGE_CSV_LOCK = new Object();
 
   /**
-   * Build one CSV row (sub-ms stages as fractional ms from nanos). Pure + package-private so the
-   * exact R-loadable format is unit-testable without touching the filesystem; {@code tsIso} is
-   * injected for determinism.
+   * Build one CSV row (sub-ms stages as fractional ms from nanos). Pure so the exact R-loadable
+   * format is unit-testable without touching the filesystem; {@code tsIso} is injected for
+   * determinism. Public so the regression that pins the stable header can also pin the row shape.
    */
-  static String forgeCsvRow(
+  public static String forgeCsvRow(
       String tsIso,
       String poolId,
       ForgeLoop.Forged b,
@@ -197,6 +203,309 @@ public final class ProducerService {
         System.err.println("forge-restarts csv: append failed: " + e);
       }
     }
+  }
+
+  // --- forge-run CSV (WP1; R-loadable run provenance, one row per producer (re)start) ---
+  // A NEW SIBLING of forge-metrics-<network>.csv (never widening it), so the forge PDF is
+  // self-describing: which bundle/protocol/era/flags actually forged, so Leios timings can't be
+  // misread as Dijkstra or as --leios-produce when they were Conway major 11 without it.
+  static final String FORGE_RUN_BASE = "forge-run.csv";
+  static final String FORGE_RUN_HEADER =
+      "ts_iso,network,bundle_sha,git_sha,protocol_major,resolved_era,leios_wire,leios_produce,forge_dijkstra,forge_veto_mode,pool_count,listen_port,peer_mode,jvm_xmx,cmdline_hash\n";
+  private static final Object FORGE_RUN_LOCK = new Object();
+
+  // --- forge-stage-detail CSV (WP2 + WP3b; R-loadable, one row per forged block) ---
+  // A NEW SIBLING carrying the VRF-cache status + the split KES/pre-sign sub-stages, keyed by
+  // ts_iso,slot,block_no,pool,hash so it joins to forge-metrics/outcomes/diffusion without touching
+  // the stable forge-metrics header.
+  static final String FORGE_STAGE_DETAIL_BASE = "forge-stage-detail.csv";
+  static final String FORGE_STAGE_DETAIL_HEADER =
+      "ts_iso,slot,block_no,pool,hash,vrf_cache_status,vrf_cache_hit,schedule_epoch,"
+          + "schedule_present,schedule_covers_slot,schedule_build_inflight,vrf_ms,kes_evolve_ms,"
+          + "forge_gate_ms,tip_read_ms,body_build_ms,body_hash_or_cert_ms,header_body_ms,"
+          + "kes_sign_ms,enc_ms,append_ms\n";
+  private static final Object FORGE_STAGE_DETAIL_LOCK = new Object();
+
+  // --- forge-schedule-build CSV (WP2, off the forge path; one row per leadership-schedule build)
+  // ---
+  static final String FORGE_SCHEDULE_BUILD_BASE = "forge-schedule-build.csv";
+  static final String FORGE_SCHEDULE_BUILD_HEADER =
+      "build_start_ts,build_finish_ts,build_ms,schedule_epoch,from_slot,to_slot,pool_count,"
+          + "nonzero_sigma_pool_count,vrf_proves_attempted,leader_slots_found,build_result\n";
+  private static final Object FORGE_SCHEDULE_BUILD_LOCK = new Object();
+
+  /** The network-scoped forge-run CSV path (sibling of the forge-metrics path). */
+  static Path forgeRunPath(String network) {
+    Path metrics =
+        com.zw3rk.bean.node.MetricsCsvPath.fromProperty(
+            FORGE_CSV_PROPERTY, network, FORGE_CSV_BASE);
+    return com.zw3rk.bean.node.MetricsCsvPath.sibling(metrics, network, FORGE_RUN_BASE);
+  }
+
+  /** The network-scoped forge-schedule-build CSV path (sibling of the forge-metrics path). */
+  public static Path scheduleBuildPath(String network) {
+    Path metrics =
+        com.zw3rk.bean.node.MetricsCsvPath.fromProperty(
+            FORGE_CSV_PROPERTY, network, FORGE_CSV_BASE);
+    return com.zw3rk.bean.node.MetricsCsvPath.sibling(
+        metrics, network, FORGE_SCHEDULE_BUILD_BASE);
+  }
+
+  /**
+   * The forge-stage-detail CSV path: the network-scoped sibling of the already-resolved {@code
+   * forgeCsv} metrics path, so both land in the same directory (an explicit {@code
+   * -Dbean.forge.csv} override's directory is preserved).
+   */
+  static Path stageDetailPath(Path forgeCsv, String network) {
+    return com.zw3rk.bean.node.MetricsCsvPath.sibling(
+        forgeCsv, network, FORGE_STAGE_DETAIL_BASE);
+  }
+
+  /**
+   * Classify the follow topology into the {@code peer_mode} provenance label. {@code relay-backed}
+   * = the NAT'd producer dials OUT to relays (relays configured); {@code multi-peer} = it follows
+   * several peers (explicit {@code --peers} or a {@code --ledger-peers} target); {@code
+   * single-target} otherwise (a single {@code --target} or the default named-network relay). Pure.
+   */
+  public static String peerMode(boolean relaysConfigured, boolean multiPeer) {
+    if (relaysConfigured) {
+      return "relay-backed";
+    }
+    if (multiPeer) {
+      return "multi-peer";
+    }
+    return "single-target";
+  }
+
+  /** The {@code -Xmx} heap bound from the JVM's input arguments, or {@code unknown}. Pure. */
+  static String resolveJvmXmx(List<String> jvmArgs) {
+    for (String a : jvmArgs) {
+      if (a.startsWith("-Xmx")) {
+        return a.substring("-Xmx".length());
+      }
+    }
+    return "unknown";
+  }
+
+  /**
+   * A short, stable identity hash of the exact command line (JVM args + the {@code
+   * sun.java.command} main-class-and-args) — a fingerprint that changes when the launch changes, so
+   * two runs with different flags are distinguishable in the provenance CSV. Pure; not
+   * security-sensitive.
+   */
+  static String cmdlineHash(List<String> jvmArgs, String command) {
+    String joined = String.join(" ", jvmArgs) + " " + (command == null ? "" : command);
+    try {
+      byte[] digest =
+          MessageDigest.getInstance("SHA-256").digest(joined.getBytes(StandardCharsets.UTF_8));
+      return HexFormat.of().formatHex(digest).substring(0, 12);
+    } catch (NoSuchAlgorithmException e) {
+      return "unknown";
+    }
+  }
+
+  /**
+   * Build one WP1 run-provenance row (verbatim column order; newline-terminated for append). Pure +
+   * package-private so the exact R-loadable format is unit-testable without a real JVM/clock.
+   */
+  static String forgeRunRow(
+      String tsIso,
+      String network,
+      String bundleSha,
+      String gitSha,
+      int protocolMajor,
+      String resolvedEra,
+      String leiosWire,
+      boolean leiosProduce,
+      boolean forgeDijkstra,
+      String forgeVetoMode,
+      int poolCount,
+      int listenPort,
+      String peerMode,
+      String jvmXmx,
+      String cmdlineHash) {
+    return String.join(
+            ",",
+            tsIso,
+            network,
+            bundleSha,
+            gitSha,
+            Integer.toString(protocolMajor),
+            resolvedEra,
+            leiosWire,
+            Boolean.toString(leiosProduce),
+            Boolean.toString(forgeDijkstra),
+            forgeVetoMode,
+            Integer.toString(poolCount),
+            Integer.toString(listenPort),
+            peerMode,
+            jvmXmx,
+            cmdlineHash)
+        + "\n";
+  }
+
+  /** Append a preformatted row to a CSV, writing {@code header} first to a fresh/empty file. */
+  private static void appendCsv(Path csv, String header, String row, Object lock) {
+    synchronized (lock) {
+      try {
+        if (!Files.exists(csv) || Files.size(csv) == 0) {
+          Files.writeString(csv, header, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        }
+        Files.writeString(csv, row, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+      } catch (IOException e) {
+        System.err.println("forge telemetry csv: append failed (" + csv.getFileName() + "): " + e);
+      }
+    }
+  }
+
+  /**
+   * Testable core of the run-provenance write: gate on {@code producerMode}, then append one row.
+   * Returns whether a row was written. Best effort — a CSV failure never breaks startup.
+   */
+  static boolean recordRun(boolean producerMode, Path runCsv, String row) {
+    if (!producerMode) {
+      return false;
+    }
+    appendCsv(runCsv, FORGE_RUN_HEADER, row, FORGE_RUN_LOCK);
+    return true;
+  }
+
+  /**
+   * Record this run's provenance to {@code forge-run-<network>.csv} (WP1). Gathers the JVM args
+   * (for {@code jvm_xmx} + {@code cmdline_hash}) and the current instant, then writes one row.
+   * Gated on {@code producerMode} — a pure relay/follower forges nothing. The caller supplies the
+   * already-resolved config/era/flags (it holds the {@code NodeConfig}); the runtime bits are read
+   * here so the pure formatter stays testable.
+   */
+  public static boolean recordRun(
+      boolean producerMode,
+      String network,
+      String bundleSha,
+      String gitSha,
+      int protocolMajor,
+      String resolvedEra,
+      String leiosWire,
+      boolean leiosProduce,
+      boolean forgeDijkstra,
+      String forgeVetoMode,
+      int poolCount,
+      int listenPort,
+      String peerMode) {
+    if (!producerMode) {
+      return false;
+    }
+    List<String> jvmArgs = ManagementFactory.getRuntimeMXBean().getInputArguments();
+    String row =
+        forgeRunRow(
+            Instant.now().truncatedTo(ChronoUnit.SECONDS).toString(),
+            network,
+            bundleSha,
+            gitSha,
+            protocolMajor,
+            resolvedEra,
+            leiosWire,
+            leiosProduce,
+            forgeDijkstra,
+            forgeVetoMode,
+            poolCount,
+            listenPort,
+            peerMode,
+            resolveJvmXmx(jvmArgs),
+            cmdlineHash(jvmArgs, System.getProperty("sun.java.command")));
+    return recordRun(producerMode, forgeRunPath(network), row);
+  }
+
+  /** The lowercase CSV label of a VRF-cache status (e.g. {@code no_schedule}). */
+  static String vrfCacheStatusLabel(ForgeLoop.VrfCacheStatus status) {
+    return status.name().toLowerCase(Locale.ROOT);
+  }
+
+  /**
+   * Build one WP2/WP3b stage-detail row (verbatim column order; sub-ms stages as fractional ms).
+   * Pure + package-private so the exact R-loadable format is unit-testable; {@code tsIso} injected.
+   */
+  static String stageDetailRow(
+      String tsIso,
+      ForgeLoop.Forged b,
+      String poolId,
+      ForgeLoop.VrfCacheStatus status,
+      long scheduleEpoch,
+      boolean schedulePresent,
+      boolean scheduleCoversSlot,
+      boolean buildInflight,
+      ForgeLoop.StageTiming st) {
+    return String.format(
+        Locale.ROOT,
+        "%s,%d,%d,%s,%s,%s,%s,%d,%s,%s,%s,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f\n",
+        tsIso,
+        b.slot(),
+        b.blockNo(),
+        poolId.substring(0, Math.min(16, poolId.length())),
+        HexFormat.of().formatHex(b.hash()),
+        vrfCacheStatusLabel(status),
+        Boolean.toString(status == ForgeLoop.VrfCacheStatus.HIT),
+        scheduleEpoch,
+        Boolean.toString(schedulePresent),
+        Boolean.toString(scheduleCoversSlot),
+        Boolean.toString(buildInflight),
+        st.vrfNanos() / 1e6,
+        st.kesEvolveNanos() / 1e6,
+        st.forgeGateNanos() / 1e6,
+        st.tipReadNanos() / 1e6,
+        st.bodyBuildNanos() / 1e6,
+        st.bodyHashOrCertNanos() / 1e6,
+        st.headerBodyNanos() / 1e6,
+        st.kesSignNanos() / 1e6,
+        st.encNanos() / 1e6,
+        st.appendNanos() / 1e6);
+  }
+
+  /** Append one stage-detail row (writing the header to a fresh file). Best effort. */
+  private static void appendStageDetailCsv(
+      Path stageDetailCsv,
+      String poolId,
+      ForgeLoop.Forged b,
+      ForgeLoop.VrfCacheStatus status,
+      long scheduleEpoch,
+      boolean schedulePresent,
+      boolean scheduleCoversSlot,
+      boolean buildInflight,
+      ForgeLoop.StageTiming st) {
+    String row =
+        stageDetailRow(
+            Instant.now().toString(),
+            b,
+            poolId,
+            status,
+            scheduleEpoch,
+            schedulePresent,
+            scheduleCoversSlot,
+            buildInflight,
+            st);
+    appendCsv(stageDetailCsv, FORGE_STAGE_DETAIL_HEADER, row, FORGE_STAGE_DETAIL_LOCK);
+  }
+
+  /** Build one WP2 schedule-build row (verbatim column order). Pure + package-private. */
+  static String scheduleBuildRow(LeadershipScheduleProvider.ScheduleBuild r) {
+    return String.join(
+            ",",
+            r.buildStartTs(),
+            r.buildFinishTs(),
+            Long.toString(r.buildMs()),
+            Long.toString(r.scheduleEpoch()),
+            Long.toString(r.fromSlot()),
+            Long.toString(r.toSlot()),
+            Integer.toString(r.poolCount()),
+            Integer.toString(r.nonzeroSigmaPoolCount()),
+            Long.toString(r.vrfProvesAttempted()),
+            Integer.toString(r.leaderSlotsFound()),
+            r.buildResult().name().toLowerCase(Locale.ROOT))
+        + "\n";
+  }
+
+  /** Append one schedule-build row to {@code forge-schedule-build-<network>.csv}. Best effort. */
+  public static void appendScheduleBuildCsv(Path csv, LeadershipScheduleProvider.ScheduleBuild r) {
+    appendCsv(csv, FORGE_SCHEDULE_BUILD_HEADER, scheduleBuildRow(r), FORGE_SCHEDULE_BUILD_LOCK);
   }
 
   /**
@@ -451,9 +760,9 @@ public final class ProducerService {
    * Log a pool's KES opcert standing — at boot, on each KES-period rollover (the periodic ~hourly
    * check in {@link #runConsolidated}), and on every forged block in the run-up (ForgeLoop's ⚒️
    * line) — so an expired or soon-to-expire opcert surfaces from the logs BEFORE it silently stops
-   * forging. {@code why} labels the trigger. This closes the gap that hid the preprod KES expiry for
-   * ~55 days: the only prior KES signal was the per-led-slot skip, which a non-leading pool (or one
-   * not yet at a leader slot) never emits.
+   * forging. {@code why} labels the trigger. This closes the gap that hid the preprod KES expiry
+   * for ~55 days: the only prior KES signal was the per-led-slot skip, which a non-leading pool (or
+   * one not yet at a leader slot) never emits.
    */
   private static void logKesStatus(ForgeLoop loop, long slot, String label, String why) {
     ForgeLoop.KesStatus ks = loop.kesStatus(slot);
@@ -532,6 +841,9 @@ public final class ProducerService {
     // under load. A platform thread is scheduled directly by the OS (~1-5 ms granularity). #104:
     // ONE
     // such thread now serves ALL pools — never per-pool — so 40 platform threads no longer contend.
+    // WP2/WP3b: the per-forge stage-detail sibling (VRF-cache status + split KES stages) lands in
+    // the same dir as forge-metrics; resolved once and shared (chain-level, like forgeCsv).
+    final Path stageDetailCsv = stageDetailPath(forgeCsv, network);
     return Thread.ofPlatform()
         .name("block-producer")
         .start(
@@ -540,8 +852,10 @@ public final class ProducerService {
                   "⚒️  block producer started (%d pool(s) on %s, protocol %d.%d)%n",
                   pools.size(), network, protocolMajor, BlockForge.BEAN_PROTOCOL_MINOR);
               long lastSlot = -1; // #104: loop-level leap tracking (one shared thread, one tracker)
-              // Periodic KES-expiry surfacing: re-check ~hourly so an opcert at/near its end shows in
-              // the logs throughout the run-up — not silently (the preprod failure). Single-threaded
+              // Periodic KES-expiry surfacing: re-check ~hourly so an opcert at/near its end shows
+              // in
+              // the logs throughout the run-up — not silently (the preprod failure).
+              // Single-threaded
               // loop ⇒ a plain map is fine. expiring-soon re-logs once per KES period (escalating);
               // expired re-logs every check (forging is broken until rotated).
               long nextKesCheck = 0;
@@ -613,7 +927,9 @@ public final class ProducerService {
                                     now,
                                     slotClock,
                                     latency,
-                                    forgeCsv));
+                                    forgeCsv,
+                                    stageDetailCsv,
+                                    scheduleProvider));
                   }
                   // ONE shared sleep/spin to the next slot boundary for all pools.
                   Instant nextBoundary = slotClock.startOf(slot + 1);
@@ -728,7 +1044,9 @@ public final class ProducerService {
       Instant now,
       SlotClock slotClock,
       com.zw3rk.bean.node.LatencyStats latency,
-      Path forgeCsv) {
+      Path forgeCsv,
+      Path stageDetailCsv,
+      LeadershipScheduleProvider scheduleProvider) {
     long produceMs = produceNanos / 1_000_000;
     long totalMs = emitForged(b, slotClock); // slot start → bytes ready
     // Split the total: `wake` = how late the producer thread woke after the slot boundary (the
@@ -758,6 +1076,26 @@ public final class ProducerService {
     latency.record("forge.residual", residualNanos / 1_000_000, b.slot());
     appendForgeCsv(
         forgeCsv, pp.poolId(), b, totalMs, wakeMs, produceNanos, sigmaNanos, st, residualNanos);
+    // WP2/WP3b: the sibling stage-detail row — the VRF-cache status (the preprod cache-miss
+    // diagnostic), the schedule-readiness snapshot for this slot, and the split KES/pre-sign
+    // sub-stages. Best effort, never breaks the forge. The forge-metrics row above is untouched.
+    ForgeLoop.VrfCacheStatus vrfCacheStatus = pp.loop().lastVrfCacheStatus();
+    long scheduleEpoch =
+        scheduleProvider != null ? scheduleProvider.scheduleEpochOf(b.slot()) : -1L;
+    boolean schedulePresent =
+        scheduleProvider != null && scheduleProvider.schedulePresent(b.slot());
+    boolean scheduleCovers = scheduleProvider != null && scheduleProvider.scheduleCovers(b.slot());
+    boolean buildInflight = scheduleProvider != null && scheduleProvider.buildInFlight(b.slot());
+    appendStageDetailCsv(
+        stageDetailCsv,
+        pp.poolId(),
+        b,
+        vrfCacheStatus,
+        scheduleEpoch,
+        schedulePresent,
+        scheduleCovers,
+        buildInflight,
+        st);
     System.out.printf(
         "⚒️  forged block %d at slot %d (wake %dms + work %dms = %dms after slot start), hash %s%n",
         b.blockNo(), b.slot(), wakeMs, produceMs, totalMs, HexFormat.of().formatHex(b.hash()));

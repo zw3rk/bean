@@ -1753,6 +1753,34 @@ public final class FullNodeMain {
       // automatically — previously appended by hand in the deploy swap script. Gated on producer
       // mode: a pure relay/follower forges nothing, so it writes no restart row. Best effort.
       ProducerService.recordRestart(producerMode, network, BuildVersion.gitShort());
+      // WP1: record this run's provenance to forge-run-<network>.csv (a NEW sibling of
+      // forge-metrics — never widening it), so the forge PDF is self-describing about which
+      // bundle/protocol/era/flags actually forged (e.g. Leios major 11, Conway, no
+      // --leios-produce).
+      // Resolve the forge major exactly as startBlockProducer does; the era + forge-dijkstra flag
+      // follow from it. Gated on producer mode inside recordRun; best effort (never breaks
+      // startup).
+      if (producerMode) {
+        int runMajor =
+            ProducerWiring.resolveForgeProtocolMajor(
+                cfg.producerProtocolMajor(), snapshotStateBytes);
+        Optional<Era> runEra = Era.forProtocolMajor(runMajor);
+        ProducerService.recordRun(
+            producerMode,
+            network,
+            BuildVersion.bundleSha(),
+            BuildVersion.gitShort(),
+            runMajor,
+            runEra.map(Era::displayName).orElse("unknown"),
+            cfg.leiosWire().name().toLowerCase(java.util.Locale.ROOT),
+            cfg.leiosProduce(),
+            runEra.map(e -> e == Era.DIJKSTRA).orElse(false),
+            cfg.forgeVetoMode().name().toLowerCase(java.util.Locale.ROOT),
+            poolKeysDirs.isEmpty() ? 1 : poolKeysDirs.size(),
+            listenPort,
+            ProducerService.peerMode(
+                !cfg.relays().isEmpty(), !peers.isEmpty() || cfg.ledgerPeerTarget() > 0));
+      }
 
       // M9 T2 (--leios-produce): build the live Leios producer service when a forging node opts in.
       // It owns the EB forge / vote / aggregate / cert-embed loop (LeiosProducerService). DEFAULT

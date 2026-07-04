@@ -213,6 +213,32 @@ public final class LeadershipSchedule {
     return slot >= fromSlot && slot < toSlot;
   }
 
+  /**
+   * Whether {@code nonce} is byte-identical to the epoch nonce η this schedule was built with — the
+   * guard {@link #certFor} enforces, exposed so the cache-status classifier can tell an η mismatch
+   * (the cert would be recomputed) from other miss reasons without re-deriving the cert.
+   */
+  public boolean etaMatches(byte[] nonce) {
+    return java.util.Arrays.equals(nonce, this.epochNonce);
+  }
+
+  /**
+   * Whether pool {@code poolIndex} leads {@code slot} per this schedule (the cheap membership
+   * test).
+   */
+  public boolean leads(long slot, int poolIndex) {
+    int[] leaders = leadersBySlot.get(slot);
+    if (leaders == null) {
+      return false;
+    }
+    for (int p : leaders) {
+      if (p == poolIndex) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /** The number of pools the schedule was built for. */
   public int poolCount() {
     return poolCount;

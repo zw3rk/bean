@@ -44,23 +44,40 @@ public final class BuildVersion {
   private static final String RESOURCE = "/build-info.properties";
 
   /** Resolved once at class load; immutable thereafter. */
-  private static final String GIT_SHORT = load();
+  private static final String GIT_SHORT = load("git.short");
+
+  /** The deploy bundle sha, resolved once at class load; immutable thereafter. */
+  private static final String BUNDLE_SHA = load("bundle.sha");
 
   /** The build's git short hash, or {@value #UNKNOWN} if it could not be embedded. Never null. */
   public static String gitShort() {
     return GIT_SHORT;
   }
 
+  /**
+   * The deploy bundle sha for the WP1 run-provenance row: the {@code BEAN_BUNDLE_SHA} env the
+   * deploy may set (authoritative), else a {@code bundle.sha} embedded at build time, else {@value
+   * #UNKNOWN}. The bundle is named {@code cardano-bean-<git-short-hash>}, so {@link #gitShort()}
+   * carries the actual build identity when the bundle sha is not separately stamped. Never null.
+   */
+  public static String bundleSha() {
+    String env = System.getenv("BEAN_BUNDLE_SHA");
+    if (env != null && !env.isBlank()) {
+      return env.trim();
+    }
+    return BUNDLE_SHA;
+  }
+
   // Read the embedded resource defensively: any absence/garbage degrades to UNKNOWN rather than
   // breaking a node that merely wants to log its version.
-  private static String load() {
+  private static String load(String key) {
     try (InputStream in = BuildVersion.class.getResourceAsStream(RESOURCE)) {
       if (in == null) {
         return UNKNOWN;
       }
       Properties p = new Properties();
       p.load(in);
-      String v = p.getProperty("git.short", "").trim();
+      String v = p.getProperty(key, "").trim();
       return v.isEmpty() ? UNKNOWN : v;
     } catch (IOException e) {
       return UNKNOWN;

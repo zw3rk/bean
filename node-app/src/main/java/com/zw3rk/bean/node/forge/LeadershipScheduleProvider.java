@@ -17,16 +17,20 @@
 package com.zw3rk.bean.node.forge;
 
 import com.zw3rk.bean.consensus.BlockForge;
+import com.zw3rk.bean.consensus.ForgeLoop;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.node.EpochSchedule;
 import com.zw3rk.bean.node.LeadershipScheduleEmitter;
 import java.security.MessageDigest;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 import java.util.function.LongFunction;
 
 /**
@@ -78,6 +82,10 @@ public final class LeadershipScheduleProvider {
   private final Map<Long, LeadershipSchedule> schedules = new ConcurrentHashMap<>();
   // Epochs with an in-flight build — dedupes concurrent/sequential build spawns.
   private final Set<Long> building = ConcurrentHashMap.newKeySet();
+  // WP2 off-forge-path build telemetry: one record per completed build attempt (installed or
+  // deferred), fed to this sink by the daemon build thread. Null ⇒ no telemetry (the default and
+  // every test constructor). Confined to the build thread; never touched on the forge path.
+  private final Consumer<ScheduleBuild> buildTelemetry;
 
   public LeadershipScheduleProvider(
       EpochSchedule epochs,
@@ -86,6 +94,18 @@ public final class LeadershipScheduleProvider {
       LongFunction<byte[]> epochNonce,
       List<byte[]> vrfSecretKeys,
       List<LongFunction<Ratio>> sigmaForEpoch) {
+    this(epochs, activeSlotCoeff, stabilityWindow, epochNonce, vrfSecretKeys, sigmaForEpoch, null);
+  }
+
+  /** As above, with a WP2 schedule-build telemetry sink (null ⇒ no telemetry). */
+  public LeadershipScheduleProvider(
+      EpochSchedule epochs,
+      Ratio activeSlotCoeff,
+      long stabilityWindow,
+      LongFunction<byte[]> epochNonce,
+      List<byte[]> vrfSecretKeys,
+      List<LongFunction<Ratio>> sigmaForEpoch,
+      Consumer<ScheduleBuild> buildTelemetry) {
     if (vrfSecretKeys.size() != sigmaForEpoch.size()) {
       throw new IllegalArgumentException(
           "vrfSecretKeys ("
@@ -105,7 +125,34 @@ public final class LeadershipScheduleProvider {
     }
     this.vrfSecretKeys = List.copyOf(keys);
     this.sigmaForEpoch = List.copyOf(sigmaForEpoch);
+    this.buildTelemetry = buildTelemetry;
   }
+
+  /**
+   * The outcome of one off-forge-path schedule build (WP2), for the {@code
+   * forge-schedule-build-<net>.csv} telemetry. {@code installed} carries the pool/leader/prove
+   * counts; a deferred/failed build reports its reason and 0 counts where unknown.
+   */
+  public enum BuildResult {
+    INSTALLED,
+    ETA_NOT_READY,
+    SIGMA_NOT_READY,
+    FAILED
+  }
+
+  /** One schedule-build attempt's telemetry (WP2), emitted by the build thread once it finishes. */
+  public record ScheduleBuild(
+      String buildStartTs,
+      String buildFinishTs,
+      long buildMs,
+      long scheduleEpoch,
+      long fromSlot,
+      long toSlot,
+      int poolCount,
+      int nonzeroSigmaPoolCount,
+      long vrfProvesAttempted,
+      int leaderSlotsFound,
+      BuildResult buildResult) {}
 
   /** The number of pools this provider schedules (the producer's pool count). */
   public int poolCount() {
@@ -161,6 +208,67 @@ public final class LeadershipScheduleProvider {
     return s.certFor(poolIndex, slot, epochNonce);
   }
 
+  /**
+   * The <b>telemetry-only</b> classification of {@link #certFor}'s outcome (WP2), mirroring its
+   * guards so a forge miss says exactly WHY it recomputed — the preprod diagnostic. Cheap
+   * (constant-time guard checks + one map read, no VRF prove, no build), so it is safe on the forge
+   * path; the forge calls it only on a miss. Never a correctness input.
+   *
+   * <ul>
+   *   <li>{@link ForgeLoop.VrfCacheStatus#KEY_MISMATCH} — the pool's VRF key ≠ the schedule's key
+   *       for this index (defensive; the wiring keeps them aligned, so this rarely fires);
+   *   <li>{@link ForgeLoop.VrfCacheStatus#NO_SCHEDULE} — no schedule installed for the slot's epoch
+   *       (the common preprod cause: the epoch sweep has not finished yet);
+   *   <li>{@link ForgeLoop.VrfCacheStatus#ETA_MISMATCH} — a schedule exists but its η ≠ the
+   *       forge's;
+   *   <li>{@link ForgeLoop.VrfCacheStatus#NO_CERT_FOR_SLOT} — η + slot are covered but this pool
+   *       did not lead this slot per the schedule (so nothing was cached);
+   *   <li>{@link ForgeLoop.VrfCacheStatus#HIT} — the schedule holds this pool's cert for the slot;
+   *   <li>{@link ForgeLoop.VrfCacheStatus#UNKNOWN} — an out-of-range pool index (should not
+   *       happen).
+   * </ul>
+   */
+  public ForgeLoop.VrfCacheStatus statusFor(
+      int poolIndex, long slot, byte[] epochNonce, byte[] vrfSecretKey) {
+    if (poolIndex < 0 || poolIndex >= vrfSecretKeys.size()) {
+      return ForgeLoop.VrfCacheStatus.UNKNOWN;
+    }
+    if (!MessageDigest.isEqual(vrfSecretKeys.get(poolIndex), vrfSecretKey)) {
+      return ForgeLoop.VrfCacheStatus.KEY_MISMATCH;
+    }
+    LeadershipSchedule s = schedules.get(epochs.epochOf(slot));
+    if (s == null || !s.covers(slot)) {
+      return ForgeLoop.VrfCacheStatus.NO_SCHEDULE;
+    }
+    if (!s.etaMatches(epochNonce)) {
+      return ForgeLoop.VrfCacheStatus.ETA_MISMATCH;
+    }
+    return s.leads(slot, poolIndex)
+        ? ForgeLoop.VrfCacheStatus.HIT
+        : ForgeLoop.VrfCacheStatus.NO_CERT_FOR_SLOT;
+  }
+
+  /** The epoch a forged {@code slot} belongs to — the {@code schedule_epoch} detail column. */
+  public long scheduleEpochOf(long slot) {
+    return epochs.epochOf(slot);
+  }
+
+  /** Whether a schedule for {@code slot}'s epoch is installed ({@code schedule_present}). */
+  public boolean schedulePresent(long slot) {
+    return schedules.containsKey(epochs.epochOf(slot));
+  }
+
+  /** Whether an installed schedule actually covers {@code slot} ({@code schedule_covers_slot}). */
+  public boolean scheduleCovers(long slot) {
+    LeadershipSchedule s = schedules.get(epochs.epochOf(slot));
+    return s != null && s.covers(slot);
+  }
+
+  /** Whether a build for {@code slot}'s epoch is in flight ({@code schedule_build_inflight}). */
+  public boolean buildInFlight(long slot) {
+    return building.contains(epochs.epochOf(slot));
+  }
+
   // --- build machinery ---
 
   /**
@@ -177,9 +285,28 @@ public final class LeadershipScheduleProvider {
         .name("leadership-schedule-" + epoch)
         .start(
             () -> {
+              // WP2: time the build off the forge path and emit one telemetry record for it
+              // (installed or deferred), so forge-schedule-build-<net>.csv shows the preprod sweep
+              // cost + why a build deferred. from/to are deterministic from the epoch, so they are
+              // reported even when the build defers before computing them.
+              String startTs = nowIso();
+              long startNanos = System.nanoTime();
+              BuildResult result = BuildResult.FAILED;
+              int nonzero = 0;
+              long provesAttempted = 0;
+              int leaderSlots = 0;
               try {
-                buildFor(epoch, liveSlot).ifPresent(sc -> install(epoch, sc));
+                BuildAttempt a = attemptBuild(epoch, liveSlot);
+                result = a.result();
+                nonzero = a.nonzeroSigmaPoolCount();
+                provesAttempted = a.vrfProvesAttempted();
+                if (a.schedule().isPresent()) {
+                  LeadershipSchedule sc = a.schedule().get();
+                  install(epoch, sc);
+                  leaderSlots = sc.leaderSlotCount();
+                }
               } catch (RuntimeException e) {
+                result = BuildResult.FAILED;
                 System.err.println(
                     "leadership-schedule: build for epoch " + epoch + " failed: " + e);
               } finally {
@@ -187,7 +314,98 @@ public final class LeadershipScheduleProvider {
                 // slot; once installed, leadersAt short-circuits on schedules.containsKey.
                 building.remove(epoch);
               }
+              emitBuildTelemetry(
+                  startTs, startNanos, epoch, result, nonzero, provesAttempted, leaderSlots);
             });
+  }
+
+  /** Current UTC instant as a whole-second ISO-8601 string (the build-telemetry timestamp form). */
+  private static String nowIso() {
+    return Instant.now().truncatedTo(ChronoUnit.SECONDS).toString();
+  }
+
+  /** Build the WP2 {@link ScheduleBuild} record and hand it to the sink (no-op when unwired). */
+  private void emitBuildTelemetry(
+      String startTs,
+      long startNanos,
+      long epoch,
+      BuildResult result,
+      int nonzeroSigma,
+      long provesAttempted,
+      int leaderSlots) {
+    if (buildTelemetry == null) {
+      return;
+    }
+    long buildMs = Math.max(0, (System.nanoTime() - startNanos) / 1_000_000);
+    ScheduleBuild rec =
+        new ScheduleBuild(
+            startTs,
+            nowIso(),
+            buildMs,
+            epoch,
+            epochs.firstSlotOf(epoch),
+            epochs.firstSlotOf(epoch + 1),
+            vrfSecretKeys.size(),
+            nonzeroSigma,
+            provesAttempted,
+            leaderSlots,
+            result);
+    try {
+      buildTelemetry.accept(rec);
+    } catch (RuntimeException e) {
+      System.err.println("leadership-schedule: build telemetry sink failed: " + e);
+    }
+  }
+
+  /**
+   * The richer build outcome (WP2): the schedule (present iff installed) plus its classification
+   * and the sweep counts, so the build thread can both install AND report. {@code
+   * nonzeroSigmaPoolCount} and {@code vrfProvesAttempted} are meaningful only for {@link
+   * BuildResult#INSTALLED} (0 when the build deferred before counting).
+   */
+  record BuildAttempt(
+      Optional<LeadershipSchedule> schedule,
+      BuildResult result,
+      int nonzeroSigmaPoolCount,
+      long vrfProvesAttempted) {
+    static BuildAttempt deferred(BuildResult reason) {
+      return new BuildAttempt(Optional.empty(), reason, 0, 0);
+    }
+  }
+
+  /**
+   * Attempt the build for {@code epoch} synchronously, returning the schedule (if installable) plus
+   * the reason + sweep counts. The testable core of the background build and of {@link #buildFor}.
+   * <em>Defer, do not bake</em> when η is not frozen/available ({@link BuildResult#ETA_NOT_READY})
+   * or any pool's σ has not settled ({@link BuildResult#SIGMA_NOT_READY}).
+   */
+  BuildAttempt attemptBuild(long epoch, long liveSlot) {
+    if (!etaReady(epoch, liveSlot)) {
+      return BuildAttempt.deferred(BuildResult.ETA_NOT_READY);
+    }
+    byte[] eta = epochNonce.apply(epoch);
+    if (eta == null) {
+      return BuildAttempt.deferred(BuildResult.ETA_NOT_READY);
+    }
+    List<LeadershipSchedule.PoolLeadershipInputs> inputs = new ArrayList<>(vrfSecretKeys.size());
+    int nonzeroSigma = 0;
+    for (int i = 0; i < vrfSecretKeys.size(); i++) {
+      Ratio sigma = sigmaForEpoch.get(i).apply(epoch);
+      if (sigma == null) {
+        return BuildAttempt.deferred(BuildResult.SIGMA_NOT_READY);
+      }
+      if (sigma.numerator().signum() != 0) {
+        nonzeroSigma++; // a σ=0 pool leads nothing, so its slot sweep is skipped in compute
+      }
+      inputs.add(new LeadershipSchedule.PoolLeadershipInputs(vrfSecretKeys.get(i), sigma));
+    }
+    long from = epochs.firstSlotOf(epoch);
+    long to = epochs.firstSlotOf(epoch + 1);
+    // Only the non-zero-σ pools are swept, one VRF prove per slot of the epoch each.
+    long provesAttempted = (long) nonzeroSigma * Math.max(0, to - from);
+    LeadershipSchedule sc =
+        LeadershipSchedule.compute(epoch, from, to, eta, activeSlotCoeff, inputs);
+    return new BuildAttempt(Optional.of(sc), BuildResult.INSTALLED, nonzeroSigma, provesAttempted);
   }
 
   /**
@@ -203,32 +421,13 @@ public final class LeadershipScheduleProvider {
   }
 
   /**
-   * Build the schedule for {@code epoch} synchronously (the testable seam; also the body of the
-   * background build). Returns empty — <em>defer, do not bake</em> — when the epoch's η is not yet
-   * frozen, η is unavailable, or any pool's σ has not settled ({@code sigmaForEpoch} returns {@code
-   * null}). Never produces a schedule from a transient miss, which would silently skip a pool for
-   * the whole epoch.
+   * Build the schedule for {@code epoch} synchronously (the testable seam), or empty — <em>defer,
+   * do not bake</em> — when the epoch's η is not yet frozen/available or any pool's σ has not
+   * settled. The cert-only view over {@link #attemptBuild}; never produces a schedule from a
+   * transient miss, which would silently skip a pool for the whole epoch.
    */
   Optional<LeadershipSchedule> buildFor(long epoch, long liveSlot) {
-    if (!etaReady(epoch, liveSlot)) {
-      return Optional.empty();
-    }
-    byte[] eta = epochNonce.apply(epoch);
-    if (eta == null) {
-      return Optional.empty();
-    }
-    List<LeadershipSchedule.PoolLeadershipInputs> inputs = new ArrayList<>(vrfSecretKeys.size());
-    for (int i = 0; i < vrfSecretKeys.size(); i++) {
-      Ratio sigma = sigmaForEpoch.get(i).apply(epoch);
-      if (sigma == null) {
-        return Optional
-            .empty(); // σ not settled yet — retry next slot, never a σ=0 whole-epoch skip
-      }
-      inputs.add(new LeadershipSchedule.PoolLeadershipInputs(vrfSecretKeys.get(i), sigma));
-    }
-    long from = epochs.firstSlotOf(epoch);
-    long to = epochs.firstSlotOf(epoch + 1);
-    return Optional.of(LeadershipSchedule.compute(epoch, from, to, eta, activeSlotCoeff, inputs));
+    return attemptBuild(epoch, liveSlot).schedule();
   }
 
   /**

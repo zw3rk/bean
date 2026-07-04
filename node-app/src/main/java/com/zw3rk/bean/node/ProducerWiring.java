@@ -60,6 +60,23 @@ final class ProducerWiring {
   }
 
   /**
+   * The protocol major bean forges at — the same resolution {@link #startBlockProducer} does, minus
+   * its log line: an explicit {@code --protocol-major} override wins, else it is detected from the
+   * snapshot's enacted pparams, else the devnet default. Extracted so the WP1 run-provenance row
+   * can report the identical value without re-implementing the rule.
+   */
+  static int resolveForgeProtocolMajor(int protocolMajorArg, byte[] snapshotStateBytes) {
+    if (protocolMajorArg >= 0) {
+      return protocolMajorArg;
+    }
+    if (snapshotStateBytes != null) {
+      return (int)
+          Enact.protocolVersionOf(SnapshotLoader.rawProtocolParams(snapshotStateBytes)).major();
+    }
+    return ForgeServeMain.forgeProtocolMajor();
+  }
+
+  /**
    * #171: compose the leader-only forgeable gate ({@link
    * com.zw3rk.bean.consensus.ForgeLoop}'s {@code forgeableAtSlot}) from the single-peer
    * read-only forge-skip gate and the event-driven veto gate. Pure (no shared state) so the
@@ -739,6 +756,11 @@ final class ProducerWiring {
       // runConsolidated keeps the live per-slot check. η/σ/f/EpochSchedule/stabilityWindow MUST
       // match
       // buildPoolProducer's exactly, so the schedule's verdict is bit-identical to the live forge.
+      // WP2: the off-forge-path schedule build telemetry sink → forge-schedule-build-<net>.csv (a
+      // sibling of forge-metrics), so the preprod epoch sweep's cost + deferral reason is visible.
+      Path scheduleBuildCsv = ProducerService.scheduleBuildPath(network);
+      java.util.function.Consumer<LeadershipScheduleProvider.ScheduleBuild> buildTelemetry =
+          rec -> ProducerService.appendScheduleBuildCsv(scheduleBuildCsv, rec);
       LeadershipScheduleProvider scheduleProvider =
           followEpochNonce == null
               ? null
@@ -749,7 +771,8 @@ final class ProducerWiring {
                       HeaderMonitor.securityParam(target.magic())),
                   followEpochNonce::forEpoch,
                   scheduleVrfSecretKeys,
-                  scheduleSigmas);
+                  scheduleSigmas,
+                  buildTelemetry);
       // Reuse the schedule's already-proved leader VRF cert on the forge path: install, on each
       // pool's ForgeLoop, a cache bound to that pool's index → the schedule proved the cert once
       // when it decided leadership, so forgeSlot need not re-prove the identical VRF on the
@@ -759,13 +782,29 @@ final class ProducerWiring {
       // the
       // provider's key list are all appended in the same loop order above.
       if (scheduleProvider != null) {
+        final LeadershipScheduleProvider sp = scheduleProvider;
         for (int i = 0; i < poolProducers.size(); i++) {
           final int poolIndex = i;
+          // The cache hands back the schedule's already-proved cert (lookup, byte-identical) AND a
+          // cheap status probe (WP2) so the forge can record WHY it missed — the preprod cache-miss
+          // diagnostic — without a second cert computation on the hit path.
           poolProducers
               .get(i)
               .loop()
               .setLeaderVrfCache(
-                  (slot, nonce, sk) -> scheduleProvider.certFor(poolIndex, slot, nonce, sk));
+                  new com.zw3rk.bean.consensus.ForgeLoop.LeaderVrfCache() {
+                    @Override
+                    public Optional<com.zw3rk.bean.consensus.BlockForge.VrfCert> lookup(
+                        long slot, byte[] nonce, byte[] sk) {
+                      return sp.certFor(poolIndex, slot, nonce, sk);
+                    }
+
+                    @Override
+                    public com.zw3rk.bean.consensus.ForgeLoop.VrfCacheStatus status(
+                        long slot, byte[] nonce, byte[] sk) {
+                      return sp.statusFor(poolIndex, slot, nonce, sk);
+                    }
+                  });
         }
       }
       // ONE shared platform thread for every pool (#104) — the consolidation that removes the
