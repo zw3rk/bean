@@ -10,19 +10,19 @@
 # is byte-identical to the genesis). Process is managed by the UNIQUE --target ...:164 marker (NOT
 # --network, which the preview node no longer shares — but --target is unambiguous regardless).
 #
-# Bundle is the MASTER bundle cardano-bean-edd56bb09 — the ADOPTION build: pv-12 Dijkstra forge (correct
-# era) + MULTI-PEER follow (--peers below → MultiPeerFollower: stall watchdog + fast eviction + pipelined
-# ChainSync + the #171 no-relay equal-height SELF-ABANDON, so this NAT'd producer follows the canonical
-# chain instead of stranding on its own un-diffusable fork = the 100%-orphan cause) + from-genesis
-# multi-peer seed (magic-164 is snapshot-less; per-peer validators seed from bean's own η-fold + live σ —
-# genesis f=1/20, k=432 confirmed matching) + #126 EB-serve fix + #124 watchdog. Delta from 00e17ec4b is
-# follow/select code only (NO storage/codec change) → resumes db/leios cleanly. -Xmx3g. Stall window
-# tunable via -Dcardano.bean.follow.stall.millis (default 12000). ROLLBACK: BUNDLE→cardano-bean-00e17ec4b
-# (kept on the box) + restart — db preserved; reverts to the single-peer watchdog (blocks orphan again).
+# Bundle is cardano-bean-00e17ec4b — the SINGLE-PEER WATCHDOG build (pv-12 Dijkstra forge + #124 follow
+# stall watchdog + #126 EB-serve fix). ROLLED BACK from the multi-peer build edd56bb09 (2026-07-04): on
+# magic-164 the from-genesis MULTI-PEER seed made findIntersect pick a STALE common point (~32h back,
+# slot 3030844), so the node ROLLED ITS TIP BACK ~32h, and the producer fast-evict churned the hub peer
+# ("behind the field") — it regressed a current node (KleioScan-canonical tip 132793, ~11min old) to 32h
+# behind. The multi-peer path is being FIXED offline (#110: seed the intersect from the node's REAL tip,
+# not the from-genesis fold; don't fast-evict when the node's tip is AHEAD of the peer's intersect). Until
+# then, --target single-peer follow (below) keeps the node current (watchdog bounds stalls; blocks still
+# orphan — the #171 self-abandon fix rides the multi-peer rebuild). ROLL-FORWARD: BUNDLE→edd56bb09 + --peers.
 set -u
 BASE=/Users/angerman/bean
 LEIOS=$BASE/leios
-BUNDLE=$BASE/cardano-bean-edd56bb09-darwin-arm64
+BUNDLE=$BASE/cardano-bean-00e17ec4b-darwin-arm64
 JAVA=$BUNDLE/jdk/bin/java
 LIBN=$BUNDLE/lib-native
 KEYS=$BASE/keys-leios
@@ -87,7 +87,6 @@ while true; do
     -cp "$BUNDLE/lib/*" \
     com.zw3rk.bean.node.FullNodeMain \
     --network leios --target leios-node.play.dev.cardano.org:3001:164 \
-    --peers leios-node.play.dev.cardano.org:3001 --ledger-peers 8 --follow-pipeline-depth 16 \
     --db-dir db/leios \
     --shelley-genesis "$GEN" \
     --producer --pool-keys "$PK" \
