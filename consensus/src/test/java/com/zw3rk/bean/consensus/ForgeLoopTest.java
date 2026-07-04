@@ -424,6 +424,7 @@ final class ForgeLoopTest {
     BlockForge.VrfCert fresh = BlockForge.evaluateVrf(100, nonce, freshLoopVrfSecretKey());
     assertArrayEquals(fresh.output(), vrfCertOf(forged.header())[0], "recompute output unchanged");
   }
+
   @Test
   void forgesADijkstraRankingBlockAtTheDijkstraMajor(@TempDir Path dir) throws IOException {
     // T1.1 (#47): the enacted protocol major resolves (via the Era registry, not a hard-coded
@@ -498,5 +499,112 @@ final class ForgeLoopTest {
     assertTrue(
         HeaderValidator.verify(forged.header(), nonce, one, one, SLOTS_PER_KES_PERIOD),
         "the forged Conway header still verifies");
+  }
+
+  // --- WP2/WP3b telemetry: vrf_cache_status side-channel + the split-stage telescoping ---
+
+  @Test
+  void reportsCacheDisabledWhenNoLeaderVrfCacheIsWired(@TempDir Path dir) throws IOException {
+    // The default (LeaderVrfCache.NONE, the single-pool / sole-producer path): a forge recomputes
+    // the VRF and the status side-channel reports CACHE_DISABLED, not a false HIT.
+    ForgeLoop loop = freshLoop(dir);
+    loop.forgeSlot(100, bytes(4, 32), Ratio.of(1, 1), Ratio.of(1, 1)).orElseThrow();
+    assertEquals(
+        ForgeLoop.VrfCacheStatus.CACHE_DISABLED,
+        loop.lastVrfCacheStatus(),
+        "no cache wired ⇒ CACHE_DISABLED");
+  }
+
+  @Test
+  void reportsHitWhenTheCacheServesACert(@TempDir Path dir) throws IOException {
+    // A cache that serves a cert ⇒ the status side-channel is HIT (no second status() probe).
+    ForgeLoop loop = freshLoop(dir);
+    byte[] nonce = bytes(4, 32);
+    BlockForge.VrfCert real = BlockForge.evaluateVrf(100, nonce, freshLoopVrfSecretKey());
+    loop.setLeaderVrfCache(
+        new ForgeLoop.LeaderVrfCache() {
+          @Override
+          public Optional<BlockForge.VrfCert> lookup(long s, byte[] n, byte[] k) {
+            return Optional.of(real);
+          }
+
+          @Override
+          public ForgeLoop.VrfCacheStatus status(long s, byte[] n, byte[] k) {
+            return ForgeLoop.VrfCacheStatus.HIT;
+          }
+        });
+    loop.forgeSlot(100, nonce, Ratio.of(1, 1), Ratio.of(1, 1)).orElseThrow();
+    assertEquals(ForgeLoop.VrfCacheStatus.HIT, loop.lastVrfCacheStatus(), "cache hit ⇒ HIT");
+  }
+
+  @Test
+  void aMissRecordsTheProbedReason(@TempDir Path dir) throws IOException {
+    // A miss consults the cheap status probe to classify WHY it fell back — the preprod diagnostic.
+    ForgeLoop loop = freshLoop(dir);
+    loop.setLeaderVrfCache(
+        new ForgeLoop.LeaderVrfCache() {
+          @Override
+          public Optional<BlockForge.VrfCert> lookup(long s, byte[] n, byte[] k) {
+            return Optional.empty();
+          }
+
+          @Override
+          public ForgeLoop.VrfCacheStatus status(long s, byte[] n, byte[] k) {
+            return ForgeLoop.VrfCacheStatus.NO_SCHEDULE;
+          }
+        });
+    loop.forgeSlot(100, bytes(4, 32), Ratio.of(1, 1), Ratio.of(1, 1)).orElseThrow();
+    assertEquals(
+        ForgeLoop.VrfCacheStatus.NO_SCHEDULE,
+        loop.lastVrfCacheStatus(),
+        "a miss records the probe's reason");
+  }
+
+  @Test
+  void aMissWhoseProbeRacesToHitIsRecordedAsUnknown(@TempDir Path dir) throws IOException {
+    // Defensive: if the probe now says HIT on a real miss (an η-settled race), record UNKNOWN
+    // rather than claim a hit the forge did not actually use.
+    ForgeLoop loop = freshLoop(dir);
+    loop.setLeaderVrfCache(
+        new ForgeLoop.LeaderVrfCache() {
+          @Override
+          public Optional<BlockForge.VrfCert> lookup(long s, byte[] n, byte[] k) {
+            return Optional.empty();
+          }
+
+          @Override
+          public ForgeLoop.VrfCacheStatus status(long s, byte[] n, byte[] k) {
+            return ForgeLoop.VrfCacheStatus.HIT; // raced
+          }
+        });
+    loop.forgeSlot(100, bytes(4, 32), Ratio.of(1, 1), Ratio.of(1, 1)).orElseThrow();
+    assertEquals(
+        ForgeLoop.VrfCacheStatus.UNKNOWN,
+        loop.lastVrfCacheStatus(),
+        "a miss whose probe raced to HIT is UNKNOWN, never a false hit");
+  }
+
+  @Test
+  void stageTimingSplitTelescopesToTheOldKesAggregate(@TempDir Path dir) throws IOException {
+    // After a real forge the seven split sub-buckets sum to kesNanos() (the old tSign - tVrf), and
+    // every bucket is non-negative — the invariant the old forge-metrics kes_ms column relies on.
+    ForgeLoop loop = freshLoop(dir);
+    loop.forgeSlot(100, bytes(4, 32), Ratio.of(1, 1), Ratio.of(1, 1)).orElseThrow();
+    ForgeLoop.StageTiming st = loop.lastStageTiming();
+    long sum =
+        st.kesEvolveNanos()
+            + st.forgeGateNanos()
+            + st.tipReadNanos()
+            + st.bodyBuildNanos()
+            + st.bodyHashOrCertNanos()
+            + st.headerBodyNanos()
+            + st.kesSignNanos();
+    assertEquals(sum, st.kesNanos(), "the split sub-buckets sum to the back-compat kes aggregate");
+    assertTrue(st.vrfNanos() >= 0, "vrf non-negative");
+    assertTrue(st.kesEvolveNanos() >= 0, "kes_evolve non-negative");
+    assertTrue(st.tipReadNanos() >= 0, "tip_read non-negative");
+    assertTrue(st.kesSignNanos() >= 0, "kes_sign non-negative");
+    assertTrue(st.encNanos() >= 0, "enc non-negative");
+    assertTrue(st.appendNanos() >= 0, "append non-negative");
   }
 }

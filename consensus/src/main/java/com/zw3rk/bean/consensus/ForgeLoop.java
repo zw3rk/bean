@@ -77,14 +77,88 @@ public final class ForgeLoop {
    * side-channel: the producer (which doesn't call forgeSlot directly, only via BlockProducer)
    * reads it right after {@code produce()} to attribute the forge time. Per-pool ForgeLoop with one
    * sequential caller, so the last value matches the just-returned block.
+   *
+   * <p><b>WP3b split.</b> The single broad {@code kes} bucket (measured {@code tSign - tVrf}) is
+   * split into its seven constituent post-VRF, pre-encode sub-stages so the forge PDF can attribute
+   * where a slow forge actually goes (KES evolution vs tip read vs body build vs the real signing).
+   * {@link #kesNanos()} is retained as a <b>back-compatibility aggregate</b> — exactly the sum of
+   * the seven sub-buckets ({@code == tSign - tVrf}) — so the existing {@code
+   * forge-metrics-<net>.csv} {@code kes_ms} column keeps its historical meaning while the new
+   * {@code forge-stage-detail-<net>.csv} carries the split. {@code vrfNanos}, {@code encNanos} and
+   * {@code appendNanos} are unchanged.
    */
-  public record StageTiming(long vrfNanos, long kesNanos, long encNanos, long appendNanos) {}
+  public record StageTiming(
+      long vrfNanos,
+      long kesEvolveNanos,
+      long forgeGateNanos,
+      long tipReadNanos,
+      long bodyBuildNanos,
+      long bodyHashOrCertNanos,
+      long headerBodyNanos,
+      long kesSignNanos,
+      long encNanos,
+      long appendNanos) {
+
+    /**
+     * Back-compat aggregate: the broad pre-sign/body+KES bucket the old CSV called {@code kes_ms} —
+     * the sum of the seven post-VRF, pre-encode sub-stages, byte-for-byte the old {@code tSign -
+     * tVrf}. Keep computing the historical column from this so old plots keep rendering.
+     */
+    public long kesNanos() {
+      return kesEvolveNanos
+          + forgeGateNanos
+          + tipReadNanos
+          + bodyBuildNanos
+          + bodyHashOrCertNanos
+          + headerBodyNanos
+          + kesSignNanos;
+    }
+
+    /**
+     * The pre-split {@code (vrf, kes, enc, append)} form, keeping the whole KES/pre-sign work in
+     * one bucket. Used by the initial value and by unit tests that only assert the old four-way
+     * split; {@link #kesNanos()} then returns {@code kesNanos} exactly (the other six sub-buckets
+     * are 0).
+     */
+    public StageTiming(long vrfNanos, long kesNanos, long encNanos, long appendNanos) {
+      this(vrfNanos, 0, 0, 0, 0, 0, 0, kesNanos, encNanos, appendNanos);
+    }
+  }
 
   private volatile StageTiming lastStageTiming = new StageTiming(0, 0, 0, 0);
 
   /** Per-stage timing of the most recent forge. */
   public StageTiming lastStageTiming() {
     return lastStageTiming;
+  }
+
+  /**
+   * The classification of the leader-VRF cache outcome on the announce path — a cheap telemetry
+   * enum, never a correctness input (the forged cert is byte-identical whatever this says). {@code
+   * HIT} = the precomputed leadership-schedule cert was reused; the miss reasons say <em>why</em>
+   * the forge fell back to a fresh VRF prove, which is exactly the preprod diagnostic the RCA
+   * needs. {@code UNKNOWN} is the residue a plain (non-schedule) cache or an out-of-range probe
+   * cannot classify.
+   */
+  public enum VrfCacheStatus {
+    HIT,
+    NO_SCHEDULE,
+    ETA_MISMATCH,
+    KEY_MISMATCH,
+    NO_CERT_FOR_SLOT,
+    CACHE_DISABLED,
+    UNKNOWN
+  }
+
+  // The leader-VRF cache status of the most recent FORGED block — the twin side-channel to
+  // lastStageTiming, read by the producer after produce() to attribute vrf_cache_status. Set only
+  // on
+  // the success path (paired with lastStageTiming), so it always describes the just-returned block.
+  private volatile VrfCacheStatus lastVrfCacheStatus = VrfCacheStatus.UNKNOWN;
+
+  /** The {@link VrfCacheStatus} of the most recent forge (telemetry side-channel). */
+  public VrfCacheStatus lastVrfCacheStatus() {
+    return lastVrfCacheStatus;
   }
 
   private final ChainDb chainDb;
@@ -133,8 +207,32 @@ public final class ForgeLoop {
     java.util.Optional<BlockForge.VrfCert> lookup(
         long slot, byte[] epochNonce, byte[] vrfSecretKey);
 
+    /**
+     * A <b>telemetry-only</b> classification of why {@link #lookup} would hit or miss for the same
+     * (slot, epochNonce, vrfSecretKey) — the parallel diagnostic path WP2 asks for. It must be
+     * cheap (no VRF prove, no build) because it may run on the forge path, and it never affects the
+     * forged bytes. The forge consults it <em>only on a miss</em> (a hit is classified directly as
+     * {@link VrfCacheStatus#HIT} without a second call), so the schedule-hit steady state pays
+     * nothing extra. The default is {@link VrfCacheStatus#UNKNOWN}: a plain cache cannot say why.
+     */
+    default VrfCacheStatus status(long slot, byte[] epochNonce, byte[] vrfSecretKey) {
+      return VrfCacheStatus.UNKNOWN;
+    }
+
     /** The default: nothing cached — every slot recomputes (the pre-cache behaviour). */
-    LeaderVrfCache NONE = (slot, epochNonce, vrfSecretKey) -> java.util.Optional.empty();
+    LeaderVrfCache NONE =
+        new LeaderVrfCache() {
+          @Override
+          public java.util.Optional<BlockForge.VrfCert> lookup(
+              long slot, byte[] epochNonce, byte[] vrfSecretKey) {
+            return java.util.Optional.empty();
+          }
+
+          @Override
+          public VrfCacheStatus status(long slot, byte[] epochNonce, byte[] vrfSecretKey) {
+            return VrfCacheStatus.CACHE_DISABLED;
+          }
+        };
   }
 
   // The leader-VRF cert cache (default NONE ⇒ always recompute). Installed once at producer wiring
@@ -289,10 +387,21 @@ public final class ForgeLoop {
     //    schedule / η rolled / cache disabled) falls back to a fresh evaluateVrf: byte-identical,
     //    never wrong. isLeader is recomputed live regardless (cheap), so the verdict is unchanged.
     byte[] vrfSecretKey = vrf.secretKey();
+    java.util.Optional<BlockForge.VrfCert> cached =
+        leaderVrfCache.lookup(slot, epochNonce, vrfSecretKey);
     BlockForge.VrfCert cert =
-        leaderVrfCache
-            .lookup(slot, epochNonce, vrfSecretKey)
-            .orElseGet(() -> BlockForge.evaluateVrf(slot, epochNonce, vrfSecretKey));
+        cached.orElseGet(() -> BlockForge.evaluateVrf(slot, epochNonce, vrfSecretKey));
+    // Cheap cache-status classification (telemetry only — the cert above is byte-identical
+    // regardless): a hit is HIT directly (no second call); a miss consults the cache's cheap probe
+    // to say WHY it fell back to a fresh prove (the preprod diagnostic). A probe that now reports
+    // HIT on a real miss is a benign η-settled race — record UNKNOWN rather than claim a false hit.
+    VrfCacheStatus vrfCacheStatus;
+    if (cached.isPresent()) {
+      vrfCacheStatus = VrfCacheStatus.HIT;
+    } else {
+      VrfCacheStatus probed = leaderVrfCache.status(slot, epochNonce, vrfSecretKey);
+      vrfCacheStatus = probed == VrfCacheStatus.HIT ? VrfCacheStatus.UNKNOWN : probed;
+    }
     boolean led = BlockForge.isLeader(cert, sigma, activeSlotCoeff);
     if (LOG_DECISIONS) {
       // Verbose, every slot (gated): the live σ + VRF draw + verdict. σ=0 ⇒ never leads (preprod
@@ -321,6 +430,7 @@ public final class ForgeLoop {
       return Optional.empty();
     }
     evolveTo((int) keyPeriod);
+    long tEvolve = System.nanoTime(); // WP3b: kes_evolve = KES-window check + evolveTo
 
     // 2b. #137 forgeable gate (leader-only — we are past the leadership + KES checks). The producer
     //     installs its event-driven late-spin here: if the adopted tip is momentarily stale it
@@ -338,6 +448,7 @@ public final class ForgeLoop {
           poolLabel, slot);
       return Optional.empty();
     }
+    long tGate = System.nanoTime(); // WP3b: forge_gate = forgeableAtSlot.test(slot)
 
     // 3. Chain position from the current tip: next block number, and the parent's hash as the
     //    header's prev_hash (null at genesis, when the ChainDB is empty).
@@ -350,12 +461,14 @@ public final class ForgeLoop {
     // reorged away — the forge-on-stale-tip orphan. Logged on every forge below.
     long tipSlot = tip.map(StoredBlock::slotNo).orElse(-1L);
     long tipGap = tipSlot < 0 ? slot : slot - tipSlot;
+    long tTip = System.nanoTime(); // WP3b: tip_read = chainDb.tip() + chain-position extraction
 
     // 4. Body from the supplied transactions (empty list ⇒ empty block); BlockForge.body assembles
     //    the four parallel Conway segments byte-exactly from each tx's preserved raw CBOR. These
     //    four segments are shared by both eras — Dijkstra's arm-8 ranking block is the same four
     //    Conway body segments plus two cert segments (see step 5).
     BlockBody body = BlockForge.body(bodyTxs);
+    long tBody = System.nanoTime(); // WP3b: body_build = BlockForge.body(bodyTxs)
 
     // Which era do we forge? Resolve the ENACTED protocol major through the Era registry (never a
     // hard-coded major), so a Dijkstra major (12) forges the arm-8 Leios ranking block while every
@@ -410,6 +523,8 @@ public final class ForgeLoop {
       bodyHash = BlockForge.bodyHash(body);
       bodySize = body.size();
     }
+    long tHashCert =
+        System.nanoTime(); // WP3b: body_hash_or_cert = body hash + Dijkstra/cert select
 
     // 6. Assemble and KES-sign the header_body at the key's (now evolved) period, then the block.
     byte[] headerBody =
@@ -425,8 +540,9 @@ public final class ForgeLoop {
             opcert,
             protocolMajor,
             protocolMinor);
+    long tHeaderBody = System.nanoTime(); // WP3b: header_body = BlockForge.headerBody(...)
     byte[] header = BlockForge.forgeHeader(headerBody, kesKey, kesKeyPeriod);
-    long tSign = System.nanoTime();
+    long tSign = System.nanoTime(); // WP3b: kes_sign = BlockForge.forgeHeader / Sum6Kes.sign
 
     // 7. The block's identity hash is Blake2b-256 over the *full* header CBOR ([header_body,
     // kes_signature]) — the same thing BlockHeader.headerHash computes and a peer's prev-hash
@@ -486,13 +602,26 @@ public final class ForgeLoop {
       return Optional.empty(); // the tip moved under us
     }
     // Forge-stage telemetry (perf D9): attribute the slot→bytes time so a slow forge is
-    // diagnosable.
-    // vrf = leader VRF eval; kes = KES-evolve + body + header_body + KES sign; enc = block assembly
-    // +
-    // hash + era wrapping; append = ChainDB add. Rare (one per led slot), so logged in full.
+    // diagnosable. vrf = leader VRF eval; the old broad `kes` bucket (tSign - tVrf) is now SPLIT
+    // into its seven post-VRF, pre-encode sub-stages (WP3b) — kes_evolve, forge_gate, tip_read,
+    // body_build, body_hash_or_cert, header_body, kes_sign — whose sum is byte-for-byte the old
+    // aggregate (StageTiming.kesNanos()); enc = block assembly + hash + era wrapping; append =
+    // ChainDB add. Rare (one per led slot), so recorded in full. The vrf-cache status is set in the
+    // SAME breath (twin side-channel) so it pairs with this forged block.
     long tAppend = System.nanoTime();
     lastStageTiming =
-        new StageTiming(tVrf - t0, tSign - tVrf, tEnc - tSign, tAppend - tEnc); // side-channel
+        new StageTiming(
+            tVrf - t0,
+            tEvolve - tVrf,
+            tGate - tEvolve,
+            tTip - tGate,
+            tBody - tTip,
+            tHashCert - tBody,
+            tHeaderBody - tHashCert,
+            tSign - tHeaderBody,
+            tEnc - tSign,
+            tAppend - tEnc); // side-channel
+    lastVrfCacheStatus = vrfCacheStatus; // twin side-channel (paired with lastStageTiming)
     // Run-up KES warning: each block forged within KES_WARN_PERIODS of the opcert's end carries the
     // notice, so the LAST blocks before expiry can't be missed (the preprod failure was a SILENT
     // expiry). keyPeriod is the relative period computed for the KES window check above.
