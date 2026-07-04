@@ -69,7 +69,14 @@ case "$NET" in
     cd "$BASE/leios" || exit 1                                          # db → ~/bean/leios/db/leios
     rm -f "$BASE/leios/db/leios/node.socket" 2>/dev/null || true
     KEYS=$BASE/keys-leios; NODELOG=$BASE/leios/node.log
+    # MULTI-PEER FOLLOW: --peers routes the follow through MultiPeerFollower (stall watchdog + fast
+    # eviction + pipelined ChainSync + #171 no-relay equal-height self-abandon) so a single-upstream
+    # stall no longer strands the producer on a stale fork. --target is KEPT (magic-164 + process
+    # marker; harmless on the multi-peer path). Needs the from-genesis multi-peer seed bundle. All
+    # magic-164 stake advertises the one leios-node relay (peer-snapshot.json), so --ledger-peers only
+    # augments/churns it. Keep in SYNC with leios-supervisor.sh (the live launcher).
     ARGS=(--network leios --target leios-node.play.dev.cardano.org:3001:164 --db-dir db/leios
+      --peers leios-node.play.dev.cardano.org:3001 --ledger-peers 8 --follow-pipeline-depth 16
       --shelley-genesis "$BASE/leios/shelley-genesis.json" --producer
       --leios-wire demo --protocol-major 12 --listen 3003
       --forge-spin-to-boundary --forge-spin-pre-boundary-ms 25

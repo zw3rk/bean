@@ -62,6 +62,20 @@ while true; do
   echo "[supervisor $(ts)] starting leios producer :3003 (load: $(uptime | sed 's/.*load/load/'))" >> "$LOG"
   # -Xmx5g + free-ratio/periodic-GC mirror the preprod node so 3 JVMs coexist on 16 GB.
   # --db-dir db/leios ⇒ chain db + utxo + overlay + praos-nonce + socket all under ~/bean/leios/db/leios.
+  # MULTI-PEER FOLLOW (the fix for the single-peer follow-stall lag that orphans forged blocks): the
+  # `--target` single-peer NodeFollower.follow lacks stall recovery — one fragile upstream oscillates
+  # the tip 0-258s, so the producer forges on a stale fork → orphan. `--peers` routes the follow
+  # through MultiPeerFollower.followMultiPeer, which has the FollowStallWatchdog + fast per-peer
+  # eviction + pipelined ChainSync natively, AND the #171 equal-height self-abandon a NAT'd producer
+  # needs (this node has no --relay, so at equal height it abandons its un-diffusable private fork for
+  # the network's branch instead of stranding on a 100%-orphan strand). --target is KEPT: it still
+  # supplies the magic-164 + the unique process marker `--target ...:164`, harmless on the multi-peer
+  # path (peers drive the follow). REQUIRES a bundle carrying the from-genesis multi-peer seed
+  # (followMultiPeer used to demand --snapshot; magic-164 is snapshot-less, so the per-peer header
+  # validators now seed from the producer's own from-genesis η-fold + live σ). The authoritative
+  # ouroboros-leios peer-snapshot.json advertises ONE relay for 100% of stake
+  # (leios-node.play.dev.cardano.org:3001, hub-and-spoke), so --ledger-peers can only augment/churn
+  # that single seed + any DNS A-records — the resilience win is the machinery, not upstream diversity.
   "$JAVA" -Xmx3g -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=25 \
     -XX:G1PeriodicGCInterval=60000 -XX:+G1PeriodicGCInvokesConcurrent \
     -XX:MaxMetaspaceSize=256m -XX:+ExitOnOutOfMemoryError \
@@ -72,6 +86,7 @@ while true; do
     -cp "$BUNDLE/lib/*" \
     com.zw3rk.bean.node.FullNodeMain \
     --network leios --target leios-node.play.dev.cardano.org:3001:164 \
+    --peers leios-node.play.dev.cardano.org:3001 --ledger-peers 8 --follow-pipeline-depth 16 \
     --db-dir db/leios \
     --shelley-genesis "$GEN" \
     --producer --pool-keys "$PK" \
