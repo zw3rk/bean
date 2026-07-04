@@ -22,6 +22,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.ProtocolParams;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.mux.StreamBearer;
@@ -30,6 +33,8 @@ import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Server;
 import java.io.IOException;
 import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
+import java.util.HashMap;
+import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -87,8 +92,8 @@ final class MempoolDiffusionTest {
   @Test
   @Timeout(20)
   void aTransactionInOneMempoolReachesAnotherOverTxSubmission2() throws IOException {
-    Mempool source = Mempool.witnessesValid(1 << 20);
-    Mempool destination = Mempool.witnessesValid(1 << 20);
+    Mempool source = fullValidationMempoolForMarkers(0, 1);
+    Mempool destination = fullValidationMempoolForMarkers(0, 1);
     assertInstanceOf(Mempool.Accepted.class, source.admit(standaloneTx(0)));
     assertInstanceOf(Mempool.Accepted.class, source.admit(standaloneTx(1)));
 
@@ -120,5 +125,13 @@ final class MempoolDiffusionTest {
     assertEquals(2, destination.size(), "both transactions diffused into the peer's mempool");
     assertTrue(destination.hasTx(source.txIds().get(0)));
     assertTrue(destination.hasTx(source.txIds().get(1)));
+  }
+
+  private static Mempool fullValidationMempoolForMarkers(int... markers) {
+    Map<Transaction.Input, UtxoEntry> tip = new HashMap<>();
+    for (int marker : markers) {
+      tip.put(new Transaction.Input(new byte[32], marker), UtxoEntry.ofCoin(1_170_000));
+    }
+    return new Mempool(tip, new ProtocolParams(0, 0), -1, 1 << 20);
   }
 }

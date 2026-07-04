@@ -28,8 +28,9 @@ import java.util.Set;
 /**
  * The TxSubmission2 provider (initiator) source backed by the node's {@link Mempool}: announces and
  * serves our mempool's transactions to a peer in arrival order, so a transaction submitted to this
- * node (over N2C or N2N) diffuses to peers. The mirror of {@link MempoolTxConsumer}; together they
- * make the mempool the single hub for both directions of N2N tx-submission.
+ * node (over N2C or N2N) diffuses to peers once admission is backed by full UTxO + pparams
+ * validation. The mirror of {@link MempoolTxConsumer}; together they make the mempool the single hub
+ * for both directions of N2N tx-submission.
  *
  * <p><b>Announce by txid, not by position.</b> The mempool snapshot RE-INDEXES whenever a tx drains
  * (lands in a block), so a positional cursor would skip a tx submitted <em>after</em> a drain: e.g.
@@ -47,16 +48,30 @@ public final class MempoolTxProvider implements TxProvider {
   private static final HexFormat HEX = HexFormat.of();
 
   private final Mempool mempool;
+  private final boolean requireFullValidation;
   // Txids already announced to this peer (by this provider instance) — never re-announced, and
   // immune to snapshot re-indexing when the mempool drains. Iteration order = announce order.
   private final Set<String> announced = new LinkedHashSet<>();
 
   public MempoolTxProvider(Mempool mempool) {
+    this(mempool, true);
+  }
+
+  /** Test/dev-only opt-in for relaxed mempools; production diffusion must use the default. */
+  public static MempoolTxProvider unsafeAllowRelaxed(Mempool mempool) {
+    return new MempoolTxProvider(mempool, false);
+  }
+
+  MempoolTxProvider(Mempool mempool, boolean requireFullValidation) {
     this.mempool = mempool;
+    this.requireFullValidation = requireFullValidation;
   }
 
   @Override
   public List<Entry> entriesFrom(int fromIndex, int max) {
+    if (requireFullValidation && !mempool.isFullValidationEnabled()) {
+      return List.of();
+    }
     // fromIndex (the consumer's positional cursor) is intentionally ignored — see the class doc: we
     // de-duplicate by txid so a drain cannot make us skip a freshly-submitted tx.
     List<Mempool.Tx> snapshot = mempool.snapshot();

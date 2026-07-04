@@ -20,11 +20,13 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxProvider;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
@@ -61,7 +63,7 @@ final class MempoolTxProviderTest {
     Mempool mempool = Mempool.witnessesValid(1 << 20);
     Mempool.Tx t1 = Mempool.Tx.decode(TX1);
     Mempool.Tx t2 = Mempool.Tx.decode(TX2);
-    MempoolTxProvider provider = new MempoolTxProvider(mempool, false);
+    MempoolTxProvider provider = MempoolTxProvider.unsafeAllowRelaxed(mempool);
 
     mempool.add(t1);
     List<TxProvider.Entry> first = provider.entriesFrom(0, 10);
@@ -83,7 +85,7 @@ final class MempoolTxProviderTest {
   void doesNotReAnnounceATxAlreadyAnnounced() {
     Mempool mempool = Mempool.witnessesValid(1 << 20);
     Mempool.Tx t1 = Mempool.Tx.decode(TX1);
-    MempoolTxProvider provider = new MempoolTxProvider(mempool, false);
+    MempoolTxProvider provider = MempoolTxProvider.unsafeAllowRelaxed(mempool);
 
     mempool.add(t1);
     assertEquals(1, provider.entriesFrom(0, 10).size(), "first announce");
@@ -106,7 +108,7 @@ final class MempoolTxProviderTest {
 
   @Test
   void fullValidationMempoolIsAnnouncedByDefault() {
-    Mempool.Tx t1 = Mempool.Tx.decode(TX1);
+    Mempool.Tx t1 = Mempool.Tx.decode(standaloneTx(filled(32, 0x0A), 5_000));
     Mempool mempool = fullValidationMempoolWith(t1);
     MempoolTxProvider provider = new MempoolTxProvider(mempool);
 
@@ -119,10 +121,45 @@ final class MempoolTxProviderTest {
   private static Mempool fullValidationMempoolWith(Mempool.Tx tx) {
     Map<Transaction.Input, UtxoEntry> tip = new HashMap<>();
     for (Transaction.Input input : tx.transaction().inputs()) {
-      tip.put(input, UtxoEntry.ofCoin(5_000_000));
+      tip.put(input, UtxoEntry.ofCoin(5_000));
     }
     Mempool mempool = new Mempool(tip, new ProtocolParams(0, 0), -1, 1 << 20);
     assertTrue(mempool.add(tx), "fixture tx must pass full validation");
     return mempool;
+  }
+
+  private static byte[] standaloneTx(byte[] inputId, long coin) {
+    byte[] body =
+        new CborWriter()
+            .writeMapHeader(3)
+            .writeUInt(0)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(inputId)
+            .writeUInt(0)
+            .writeUInt(1)
+            .writeArrayHeader(1)
+            .writeMapHeader(2)
+            .writeUInt(0)
+            .writeBytes(filled(29, 0x10))
+            .writeUInt(1)
+            .writeUInt(coin)
+            .writeUInt(2)
+            .writeUInt(0)
+            .toByteArray();
+    byte[] wits = new CborWriter().writeMapHeader(0).toByteArray();
+    return new CborWriter()
+        .writeArrayHeader(4)
+        .writeEncoded(body)
+        .writeEncoded(wits)
+        .writeBool(true)
+        .writeNull()
+        .toByteArray();
+  }
+
+  private static byte[] filled(int n, int b) {
+    byte[] a = new byte[n];
+    Arrays.fill(a, (byte) b);
+    return a;
   }
 }

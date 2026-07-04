@@ -68,7 +68,7 @@ final class Regression_127_mempool_provider_advertises_wire_size {
   void advertisesTheTag24WrappedWireSizeNotTheInnerLength() {
     Mempool mempool = Mempool.witnessesValid(1 << 20);
     Mempool.Tx tx = Mempool.Tx.decode(TX);
-    MempoolTxProvider provider = new MempoolTxProvider(mempool);
+    MempoolTxProvider provider = MempoolTxProvider.unsafeAllowRelaxed(mempool);
     mempool.add(tx);
 
     List<TxProvider.Entry> entries = provider.entriesFrom(0, 10);
