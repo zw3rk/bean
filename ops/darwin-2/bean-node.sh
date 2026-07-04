@@ -35,7 +35,7 @@ poolkeys() { local d=$1 n; local out=""
 
 case "$NET" in
   preview)
-    BUNDLE=$BASE/cardano-bean-d38a8ed33-darwin-arm64
+    BUNDLE=$BASE/cardano-bean-6e0bd80d1-darwin-arm64
     export JAVA_TOOL_OPTIONS="-Dcardano.bean.peer.leadership.off=true"  # #158 σ-undercount mitigation (hidden from ps)
     cd "$BASE" || exit 1                                                # db → ~/bean/db/preview
     KEYS=$BASE/keys; NODELOG=$BASE/node.log
@@ -48,7 +48,7 @@ case "$NET" in
       --forge-spin-to-boundary --forge-spin-pre-boundary-ms 25 --forge-veto monitor
       --leadership-ical "$BASE/leadership-next.ics") ;;
   preprod)
-    BUNDLE=$BASE/cardano-bean-d38a8ed33-darwin-arm64
+    BUNDLE=$BASE/cardano-bean-6e0bd80d1-darwin-arm64
     cd /Users/angerman || exit 1                                        # db → /Users/angerman/db/preprod
     ulimit -n 8192 2>/dev/null || true
     KEYS=$BASE/keys-preprod; NODELOG=$BASE/preprod/node.log
