@@ -112,6 +112,8 @@ fix the under-count itself.
 - σ-1: [g1c-rewards-block-count-seed](g1c-rewards-block-count-seed.md)
 - σ-2: [poolrelays-followed-certs](../ledger/poolrelays-followed-certs.md)
 - σ-4: [sigma-undercount-158-rca](../ledger/sigma-undercount-158-rca.md)
+- leios follow manifestation (HEADER_CRYPTO leadership false-reject + fork wedge on Musashi):
+  [sigma-undercount-header-false-reject](../leios/sigma-undercount-header-false-reject.md)
 - frontier / wedge: [leadership-settled-frontier](leadership-settled-frontier.md)
 - threshold stack (exonerated): [chain-selection](chain-selection.md),
   `NonIntegral`/`FixedPoint`/`LeaderElection` (consensus)
