@@ -332,8 +332,8 @@ sentry-fly-status: ## ✈  Show the fleet's machines + regions
 relay-fly-deploy: ## ✈  Build the relay image + deploy the 256MB multi-network light relay to fly.io (cloud/relay-fly)
 	@grep -q BEAN-UPSTREAM-HOST cloud/relay-fly/fly.toml && { printf "$(C_B)✗ cloud/relay-fly/fly.toml UPSTREAM still has the BEAN-UPSTREAM-HOST placeholder$(C_RST) — set the producer's reachable host:port.\n"; exit 1; } || true
 	$(MAKE) dist-relay
-	$(NIX_FLY) sh -c 'cd cloud/relay-fly && fly deploy'
-	@printf "$(C_B)⚠  DEPLOY ≠ SCALE:$(C_RST) 'fly deploy' only touches the primary region (fra). If the fleet was rebuilt/scaled down, run $(C_B)make relay-fly-scale$(C_RST) to re-spread ALL groups (relays+leios) across regions — else it's fra-only (Δ>5 losses). See cloud/relay-fly/README.md.\n"
+	$(NIX_FLY) sh -c 'cd cloud/relay-fly && fly deploy --ha=false'
+	@printf "$(C_B)⚠  DEPLOY ≠ SCALE:$(C_RST) 'fly deploy --ha=false' only touches the primary region (fra), ONE machine/group (--ha=false stops fly's default 2/group HA re-doubling). ALWAYS run $(C_B)make relay-fly-scale$(C_RST) after a deploy to re-spread ALL groups (relays+leios) 1-per-region — else it's fra-only (Δ>5 losses). NEVER 'fly scale count' post-spread (collapses to fra). See cloud/relay-fly/README.md.\n"
 
 relay-fly-logs: ## ✈  Tail the fly relay's logs (watch for "📡 relay peer connected" + any OOM restart)
 	$(NIX_FLY) sh -c 'cd cloud/relay-fly && fly logs'
