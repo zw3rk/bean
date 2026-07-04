@@ -141,8 +141,23 @@ public final class RelayFollower {
         chainSync,
         blockFetch,
         window,
-        new FollowPolicy(hotWindowBlocks, sharedWindow, deepBackfillMinHeaders),
+        new FollowPolicy(hotWindowBlocks, sharedWindow, deepBackfillMinHeaders, false),
         running);
+  }
+
+  /**
+   * Follow a producer-dial-in link with the <b>egress</b> policy ({@link FollowPolicy#egress}): the
+   * relay re-anchors to the producer's LEADING TIP on reconnect instead of following deep history
+   * from genesis. This is the win-rate path — the topology-(i) {@code :400x} egress serving a
+   * competitive producer, whose forged blocks must diffuse. Package-private so {@code
+   * RelayUpstreamListener} and tests drive the real {@link N2nFollowEngine#run} pipeline.
+   */
+  static int syncIntoEgress(
+      ChainSyncClient chainSync,
+      BlockFetchClient blockFetch,
+      WindowedChainReader window,
+      BooleanSupplier running) {
+    return N2nFollowEngine.run(chainSync, blockFetch, window, FollowPolicy.egress(), running);
   }
 
   /** Strip the BlockFetch {@code #6.24(bstr ...)} tag-24 wrapper, yielding the verbatim block. */

@@ -73,6 +73,16 @@ public interface FollowSink {
   int headerCount();
 
   /**
+   * The sink's header-window capacity — the depth beyond which a bounded-tip egress re-anchor
+   * ({@link FollowPolicy#boundedTipReanchor}) jumps to the producer's leading tip rather than
+   * following forward from a deeper point. A non-windowed / unbounded sink returns {@link
+   * Integer#MAX_VALUE}, so the bounded-tip guard is inert for it.
+   */
+  default int maxHeaders() {
+    return Integer.MAX_VALUE;
+  }
+
+  /**
    * Claim the one allowed destructive ORIGIN re-anchor for ingress deep-backfill. Sinks that do not
    * need cross-session state can keep the default.
    */

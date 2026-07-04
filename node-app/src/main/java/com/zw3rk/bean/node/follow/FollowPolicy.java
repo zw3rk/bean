@@ -33,8 +33,21 @@ package com.zw3rk.bean.node.follow;
  *     are held as the follow starts, the engine may force a one-shot ORIGIN re-anchor against an
  *     archival upstream so its relay-backfill reader serves the recent suffix instead of growing
  *     forward-only from a shallow near-tip anchor. {@code 0} means disabled.
+ * @param boundedTipReanchor when {@code true} (the producer-dial-in EGRESS path), the engine
+ *     re-anchors to the producer's <b>leading tip</b> whenever the resolved intersection would sit
+ *     more than a window-depth ({@code sink.maxHeaders()}) below the producer's advertised tip —
+ *     instead of following forward from that deep point. Against a from-genesis producer (whose
+ *     ORIGIN-successor is block 0) the plain resume would re-sync the whole multi-million-block
+ *     chain on every reconnect, so under reconnect churn a non-archival relay egress never reaches
+ *     the tip and every forged block orphans ({@code relay_n_pulls=0}). In steady state (window
+ *     within a window-depth of the tip) the guard is inert. Egress-only (implies {@code
+ *     sharedWindow=false}); a swarm follower uses the extend-only {@code reanchorAhead} path.
  */
-public record FollowPolicy(int hotWindowBlocks, boolean sharedWindow, int deepBackfillMinHeaders) {
+public record FollowPolicy(
+    int hotWindowBlocks,
+    boolean sharedWindow,
+    int deepBackfillMinHeaders,
+    boolean boundedTipReanchor) {
 
   /** Ingress / sole-upstream follow: every body fetched, clear-and-re-anchor on no-intersect. */
   public static FollowPolicy ingress() {
@@ -43,11 +56,22 @@ public record FollowPolicy(int hotWindowBlocks, boolean sharedWindow, int deepBa
 
   /** Ingress follow with optional one-shot deep backfill for an under-filled window. */
   public static FollowPolicy ingress(int deepBackfillMinHeaders) {
-    return new FollowPolicy(Integer.MAX_VALUE, false, deepBackfillMinHeaders);
+    return new FollowPolicy(Integer.MAX_VALUE, false, deepBackfillMinHeaders, false);
   }
 
   /** A swarm follower: hot-window body split + the shared-window no-intersection policy. */
   public static FollowPolicy swarm(int hotWindowBlocks) {
-    return new FollowPolicy(hotWindowBlocks, true, 0);
+    return new FollowPolicy(hotWindowBlocks, true, 0, false);
+  }
+
+  /**
+   * Producer-dial-in EGRESS follow (topology-(i), {@code :400x}): fetch every body (sole upstream),
+   * and RE-ANCHOR to the producer's <b>leading tip</b> on reconnect rather than following deep
+   * history / genesis — the win-rate path, whose one job is diffusing the producer's CURRENT forged
+   * block. Deep backfill is OFF: a from-genesis producer's ORIGIN-successor is block 0, so a
+   * backfill would re-sync the whole chain (the observed {@code :4003} genesis re-sync loop).
+   */
+  public static FollowPolicy egress() {
+    return new FollowPolicy(Integer.MAX_VALUE, false, 0, true);
   }
 }

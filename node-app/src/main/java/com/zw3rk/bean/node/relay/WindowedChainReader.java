@@ -293,7 +293,8 @@ public final class WindowedChainReader implements ChainReader, FollowSink, AutoC
     return window.size();
   }
 
-  /** The configured header-window capacity. */
+  /** The configured header-window capacity (also the {@link FollowSink} bounded-tip depth). */
+  @Override
   public int maxHeaders() {
     return maxHeaders;
   }
