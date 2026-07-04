@@ -37,10 +37,14 @@ import java.util.Optional;
  */
 public final class BlockFetchServer {
 
+  /** Public responder guardrail: large catch-up clients must request multiple bounded ranges. */
+  public static final int DEFAULT_MAX_RANGE_BLOCKS = 4096;
+
   private final MuxChannel channel;
   private final ChainReader reader;
   private final String peer; // the connection label, for attributing a violation
   private final ProtocolViolationLog violations;
+  private final int maxRangeBlocks;
 
   public BlockFetchServer(MuxChannel channel, ChainReader reader) {
     this(channel, reader, "?", ProtocolViolationLog.shared());
@@ -53,10 +57,23 @@ public final class BlockFetchServer {
    */
   public BlockFetchServer(
       MuxChannel channel, ChainReader reader, String peer, ProtocolViolationLog violations) {
+    this(channel, reader, peer, violations, DEFAULT_MAX_RANGE_BLOCKS);
+  }
+
+  public BlockFetchServer(
+      MuxChannel channel,
+      ChainReader reader,
+      String peer,
+      ProtocolViolationLog violations,
+      int maxRangeBlocks) {
+    if (maxRangeBlocks < 1) {
+      throw new IllegalArgumentException("maxRangeBlocks must be positive");
+    }
     this.channel = channel;
     this.reader = reader;
     this.peer = peer;
     this.violations = violations;
+    this.maxRangeBlocks = maxRangeBlocks;
   }
 
   /** Serve range requests until the peer is done or the channel closes. */
@@ -101,18 +118,32 @@ public final class BlockFetchServer {
   }
 
   private Optional<List<Point>> contiguousAvailablePoints(BlockFetchRequest.RequestRange range) {
+    if (range.from().isOrigin()
+        || range.to().isOrigin()
+        || range.to().slotNo() < range.from().slotNo()) {
+      return Optional.empty();
+    }
     List<Point> points = new ArrayList<>();
     Point cursor = range.from();
     if (reader.peekBlock(cursor).isEmpty()) {
       return Optional.empty();
     }
+    if (!cursor.equals(range.to()) && reader.peekBlock(range.to()).isEmpty()) {
+      return Optional.empty();
+    }
     points.add(cursor);
     while (!cursor.equals(range.to())) {
+      if (points.size() >= maxRangeBlocks) {
+        return Optional.empty();
+      }
       Optional<ChainReader.ServedHeader> next = reader.nextHeader(cursor);
       if (next.isEmpty()) {
         return Optional.empty();
       }
       cursor = next.get().point();
+      if (cursor.slotNo() > range.to().slotNo()) {
+        return Optional.empty();
+      }
       if (reader.peekBlock(cursor).isEmpty()) {
         return Optional.empty();
       }
