@@ -63,13 +63,15 @@ case "$NET" in
       --forge-spin-to-boundary --forge-spin-pre-boundary-ms 25 --forge-veto monitor
       --leadership-ical "$BASE/preprod/leadership-next.ics") ;;
   leios)
-    BUNDLE=$BASE/cardano-bean-47979af07-darwin-arm64                    # leios-m8 (Dijkstra decode)
+    # leios-supervisor.sh is the LIVE launcher (it owns the Musashi genesis-refresh); keep this case in
+    # SYNC with it (bundle + --protocol-major) so a bean-node.sh-launched leios never reverts the config.
+    BUNDLE=$BASE/cardano-bean-6e0bd80d1-darwin-arm64                    # master head (leios-m8 merged in; pv-12 Dijkstra forge)
     cd "$BASE/leios" || exit 1                                          # db → ~/bean/leios/db/leios
     rm -f "$BASE/leios/db/leios/node.socket" 2>/dev/null || true
     KEYS=$BASE/keys-leios; NODELOG=$BASE/leios/node.log
     ARGS=(--network leios --target leios-node.play.dev.cardano.org:3001:164 --db-dir db/leios
       --shelley-genesis "$BASE/leios/shelley-genesis.json" --producer
-      --leios-wire demo --protocol-major 11 --listen 3003
+      --leios-wire demo --protocol-major 12 --listen 3003
       --forge-spin-to-boundary --forge-spin-pre-boundary-ms 25
       --leadership-ical db/leios/leadership --socket db/leios/node.socket) ;;
   *) echo "unknown net: $NET (want preview|preprod|leios)" >&2; exit 2 ;;
