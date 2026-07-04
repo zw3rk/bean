@@ -10,18 +10,19 @@
 # is byte-identical to the genesis). Process is managed by the UNIQUE --target ...:164 marker (NOT
 # --network, which the preview node no longer shares — but --target is unambiguous regardless).
 #
-# Bundle is the MASTER bundle cardano-bean-00e17ec4b — the ADOPTION build: pv-12 Dijkstra forge (correct
-# era for Musashi) + #124 single-peer follow STALL WATCHDOG (force-reconnect a keepalive-masked ChainSync
-# freeze in ~12s so the follow stays at the tip → forge on the CURRENT tip, not a stale fork) + #126 EB-serve
-# crash fix. The delta from the prior leios bundle 6e0bd80d1 is follow/EB code + ops/docs/R only (NO storage/
-# codec change) → resumes db/leios cleanly. Leios stays BEST-EFFORT — Dijkstra CDDL not frozen; tracks the
-# live Musashi testnet (musashi.network, magic-164). Heap -Xmx3g (uniform; 3 JVMs on 16GB). Follow-stall
-# window tunable via -Dcardano.bean.follow.stall.millis (default 12000). ROLLBACK: BUNDLE→cardano-bean-6e0bd80d1
-# (kept on the box) + restart — db preserved; that reverts to pre-watchdog (blocks orphan again).
+# Bundle is the MASTER bundle cardano-bean-edd56bb09 — the ADOPTION build: pv-12 Dijkstra forge (correct
+# era) + MULTI-PEER follow (--peers below → MultiPeerFollower: stall watchdog + fast eviction + pipelined
+# ChainSync + the #171 no-relay equal-height SELF-ABANDON, so this NAT'd producer follows the canonical
+# chain instead of stranding on its own un-diffusable fork = the 100%-orphan cause) + from-genesis
+# multi-peer seed (magic-164 is snapshot-less; per-peer validators seed from bean's own η-fold + live σ —
+# genesis f=1/20, k=432 confirmed matching) + #126 EB-serve fix + #124 watchdog. Delta from 00e17ec4b is
+# follow/select code only (NO storage/codec change) → resumes db/leios cleanly. -Xmx3g. Stall window
+# tunable via -Dcardano.bean.follow.stall.millis (default 12000). ROLLBACK: BUNDLE→cardano-bean-00e17ec4b
+# (kept on the box) + restart — db preserved; reverts to the single-peer watchdog (blocks orphan again).
 set -u
 BASE=/Users/angerman/bean
 LEIOS=$BASE/leios
-BUNDLE=$BASE/cardano-bean-00e17ec4b-darwin-arm64
+BUNDLE=$BASE/cardano-bean-edd56bb09-darwin-arm64
 JAVA=$BUNDLE/jdk/bin/java
 LIBN=$BUNDLE/lib-native
 KEYS=$BASE/keys-leios
