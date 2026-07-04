@@ -23,13 +23,28 @@
 set -e
 
 # --- upstream + ports (12-factor; consumed from fly.toml [env]) -------------
-# The follower DIALS this upstream. Default: the public IOG Leios testnet relay, so the fly :3003 relay
-# is a public EB-capable fan-out of the real magic-164 chain the moment it deploys. Point it at a bean
-# leios producer instead by overriding LEIOS_UPSTREAM_HOST/PORT.
+# The follower DIALS this upstream. Default mode: the public IOG Leios testnet relay, so the fly
+# :3003 relay is a public EB-capable fan-out of the real magic-164 chain. Producer fan-out is an
+# explicit mode: set LEIOS_MODE=producer-fanout and point LEIOS_UPSTREAM_HOST/PORT at the bean
+# producer. This prevents a public-upstream relay from being misread as bean's adoption route.
+: "${LEIOS_MODE:=public-upstream}"
 : "${LEIOS_UPSTREAM_HOST:=leios-node.play.dev.cardano.org}"
 : "${LEIOS_UPSTREAM_PORT:=3001}"
 : "${LEIOS_MAGIC:=164}"        # magic-164; LeiosFollowMain takes it directly (NetworkTarget has no "leios")
 : "${LEIOS_LISTEN:=3003}"      # the public fan-out port peers fetch the leios RB chain + EB layer on
+case "$LEIOS_MODE" in
+  public-upstream) ;;
+  producer-fanout)
+    if [ "$LEIOS_UPSTREAM_HOST" = "leios-node.play.dev.cardano.org" ]; then
+      echo "✗ LEIOS_MODE=producer-fanout requires LEIOS_UPSTREAM_HOST/PORT to name the bean producer" >&2
+      exit 2
+    fi
+    ;;
+  *)
+    echo "✗ LEIOS_MODE must be public-upstream or producer-fanout, got: $LEIOS_MODE" >&2
+    exit 2
+    ;;
+esac
 
 # --- native-heap hygiene (same RCA as the light relay + the sentry) --------
 export MALLOC_ARENA_MAX=1
@@ -59,7 +74,7 @@ export JAVA_OPTS="$JVM"
 
 mkdir -p /data/leios
 
-echo "🛰  bean EB-capable Leios relay (256 MB): dialing ${LEIOS_UPSTREAM_HOST}:${LEIOS_UPSTREAM_PORT} \
+echo "🛰  bean EB-capable Leios relay (256 MB, mode=${LEIOS_MODE}): dialing ${LEIOS_UPSTREAM_HOST}:${LEIOS_UPSTREAM_PORT} \
 (magic ${LEIOS_MAGIC}) — RB chain + EB layer, fanning out on :${LEIOS_LISTEN}"
 exec /opt/node-app/bin/node-app --leios-follow \
   --host "${LEIOS_UPSTREAM_HOST}" \

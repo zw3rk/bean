@@ -74,11 +74,11 @@ PREPROD_BOOTSTRAP = "preprod-node.play.dev.cardano.org:3001"
 
 # leios (magic 164) — consumed by entrypoint-leios.sh / the `leios` process group (NOT the light relay).
 # The EB-capable relay (LeiosFollowMain) DIALS its upstream and re-serves the followed RB chain + EB
-# layer on :3003. Default upstream = the public IOG Leios testnet relay, so :3003 is a public EB-capable
-# fan-out of the real magic-164 chain the moment it deploys (verified live: handshake v14, RB chain-sync
-# established, LeiosNotify(18) votes streaming). Point LEIOS_UPSTREAM_HOST/PORT at a bean leios producer
-# to fan out our own forged chain instead. NB: the follower is dial-mode only — there is NO producer
-# dial-in, so the canonical port map's leios upstream-listen slot (4003) is unused by this group.
+# layer on :3003. LEIOS_MODE names the topology explicitly:
+#   public-upstream  — :3003 fans out the public IOG Leios testnet relay.
+#   producer-fanout  — :3003 fans out a bean producer named by LEIOS_UPSTREAM_HOST/PORT.
+# The follower is dial-mode only — there is NO producer dial-in/auth service on 4003 in this group.
+LEIOS_MODE = "public-upstream"
 LEIOS_UPSTREAM_HOST = "leios-node.play.dev.cardano.org"  # the upstream the follower dials
 LEIOS_UPSTREAM_PORT = "3001"                             # magic-164 N2N port on the testnet relay
 LEIOS_LISTEN = "3003"              # public fan-out (peers fetch the RB chain + EB layer)
