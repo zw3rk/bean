@@ -91,6 +91,27 @@ final class ForgeAdoptionTrackerTest {
     assertTrue(line.contains(hex(ours)), "the full hash is emitted for the CSV join: " + line);
   }
 
+  @Test
+  void structuredVerdictSinkReceivesAdoptionDetails() {
+    List<String> lines = new ArrayList<>();
+    List<ForgeAdoptionTracker.AdoptionVerdict> verdicts = new ArrayList<>();
+    ForgeAdoptionTracker t = new ForgeAdoptionTracker(120, lines::add, verdicts::add);
+
+    byte[] ours = hash(2);
+    t.onForged(501, 1000, ours);
+    t.applyBlock(new LedgerPoint(1004, ours), new byte[0]);
+
+    assertEquals(1, lines.size(), "the legacy log line still emits");
+    assertEquals(1, verdicts.size(), "the structured ledger event emits too");
+    ForgeAdoptionTracker.AdoptionVerdict verdict = verdicts.get(0);
+    assertEquals(501L, verdict.blockNo());
+    assertEquals(1000L, verdict.slot());
+    assertEquals(hex(ours), verdict.hashHex());
+    assertEquals(Verdict.ADOPTED, verdict.verdict());
+    assertEquals(4L, verdict.latencySlots());
+    assertEquals(0L, verdict.reorgDepth());
+  }
+
   // ---- the live matcher: ORPHANED (the magic-164 shape) ----
 
   @Test

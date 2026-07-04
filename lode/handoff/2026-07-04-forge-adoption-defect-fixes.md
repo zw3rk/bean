@@ -2,7 +2,7 @@
 type: Handoff
 title: "Forge adoption defect fixes handoff"
 date: 2026-07-04
-status: Implementation partial; FAD-17/FAD-18/FAD-19/FAD-20 fixed, KPI/relay cross-check remaining
+status: Implementation partial; correctness and producer KPI slices fixed, relay cross-check remaining
 ---
 
 # Forge adoption defect fixes handoff
@@ -29,7 +29,8 @@ Commits on top of the catalogue:
 9. `4df7b9cb8 producer: stamp live enacted protocol major`
 10. `ed5ad8820 producer: gate relaxed mempool from forge`
 11. `783a3bbc9 producer: fail closed public snapshot trust`
-12. current slice: `relay: bind fetched bodies to headers`
+12. `9a7040b72 relay: bind fetched bodies to headers`
+13. current slice: `producer: ledger forge adoption by led slot`
 
 ## Read-first links
 
@@ -47,8 +48,10 @@ Commits on top of the catalogue:
   ranges.
 - FAD-05/06/07/12/13 security/liveness package is fixed with regression tests.
 - FAD-08 preview rolls to tip-delivery ranking by default with an env rollback; preprod remains gated.
-- FAD-09 writes `led-slot-outcomes-<network>.csv` rows and JFR leadership reasons for observable led
-  outcomes; the final per-led-slot adoption ledger is not implemented yet.
+- FAD-09 has a single per-led-slot adoption ledger. Live producers write
+  `forge-adoption-ledger-<network>.csv` by joining led-slot outcomes with structured
+  `ForgeAdoptionTracker` verdicts; `scripts/forge-adoption-ledger.sh` builds the same schema from
+  `led-slot-outcomes` plus external `forge-outcomes` for canonical-chain reports.
 - FAD-16 backfills early pulls, records total pull counts beyond the first ten timing samples, and
   observes optimized `blockRange` serves per decoded block.
 - FAD-17 is fixed for the full producer path: live pparams retain block body/ex-unit limits,
@@ -85,7 +88,9 @@ Production evidence is still required for operational FADs:
 
 Implementation remains:
 
-1. FAD-09: finish the single per-led-slot adoption ledger and KPI numerator/denominator join.
+1. FAD-05/06/07/12/13/14 cross-check follow-ups from the relay-hardening audit: close sentry
+   keepalive failures over muxes if in scope for FAD-07, and add granular TxSubmission2 negatives for
+   wrong count/order/advertised-size-only mismatches.
 
 ## Verification
 
@@ -133,6 +138,15 @@ FAD-01/FAD-04 relay chain/body truth cross-check completed in this worktree:
 - `:network-protocols:test --tests com.zw3rk.bean.network.protocols.blockfetch.BlockFetchServerTest :node-app:test --tests com.zw3rk.bean.node.NodeFollowerTest.rejectsABlockWhoseDecodedHeaderFieldsDoNotMatchTheChainSyncHeader :bean-index:test --tests com.zw3rk.bean.index.ingest.DijkstraIngestTest.n2nBlockSourceAcceptsOnlyBlockFetchBytesBoundToTheRollForwardHeader --tests com.zw3rk.bean.index.ingest.DijkstraIngestTest.n2nBlockSourceRejectsFetchedBodyNotBoundToTheRollForwardHeader`
 - `:network-protocols:test --tests com.zw3rk.bean.network.protocols.blockfetch.FetchedBlockVerifierTest --tests com.zw3rk.bean.network.protocols.blockfetch.BlockFetchServerTest --tests com.zw3rk.bean.network.protocols.blockfetch.BlockViewDijkstraTest :node-app:test --tests com.zw3rk.bean.node.NodeFollowerTest --tests com.zw3rk.bean.node.BlockLifecycleEventsTest --tests com.zw3rk.bean.node.PerfMeasurementGroundTruthTest :bean-index:test --tests com.zw3rk.bean.index.ingest.DijkstraIngestTest`
 
+FAD-09 KPI ledger verification completed in this worktree:
+
+- red test: `ForgeAdoptionLedgerTest` first failed compilation on missing `ForgeAdoptionLedger` and
+  structured `ForgeAdoptionTracker.AdoptionVerdict`.
+- `:node-app:test --tests ForgeAdoptionLedgerTest --tests ForgeAdoptionTrackerTest --tests ProducerServiceCsvTest --tests ProducerServiceTest`
+- `bash -n scripts/forge-adoption-ledger.sh scripts/test/forge-adoption-ledger-test.sh`
+- `bash scripts/test/forge-adoption-ledger-test.sh`
+- `nix develop --accept-flake-config -c shellcheck scripts/forge-adoption-ledger.sh scripts/test/forge-adoption-ledger-test.sh`
+
 The direct broad `:consensus:test` run is not a valid FAD-17 signal in this shell: it ran unrelated
 native crypto/BLS tests and failed on native initialization (`SymbolLookup` / `BlsVote`) before the
 focused packer surface.
@@ -141,6 +155,7 @@ Additional shell checks passed:
 
 ```bash
 sh -n scripts/forge-adoption-ops-gate.sh
+sh -n scripts/forge-adoption-ledger.sh scripts/test/forge-adoption-ledger-test.sh
 sh -n cloud/relay-fly/entrypoint-leios.sh
 bash scripts/lode-index.sh
 bash scripts/lode-index.sh --check
@@ -151,10 +166,12 @@ sh -n ops/darwin-2/bean-node.sh
 ```
 
 `scripts/forge-adoption-ops-gate.sh` was exercised against synthetic passing and failing CSV inputs.
+Direct `shellcheck` was unavailable in this shell (`command not found`), but the Nix shellcheck path
+passed for the new FAD-09 scripts.
 `./scripts/lode-check.sh` and `make docs-check` passed with the pre-existing broken-link warning in
 `lode/handoff/2026-07-04-forge-provenance-snapshot.md`.
 
 ## Next safe move
 
-Close the final FAD-09 KPI ledger next. Then run `bash scripts/lode-index.sh`,
+Continue relay-hardening cross-checks, then run `bash scripts/lode-index.sh`,
 `bash scripts/lode-index.sh --check`, and `make docs-check` after updating the report/handoff.

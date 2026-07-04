@@ -221,6 +221,7 @@ lint: shellcheck-check ## 🔎 shellcheck + nix fmt --check + test-pairing (rule
 	$(NIX) bash scripts/test/bean-sentry-module-test.sh
 	$(NIX) bash scripts/test/pending-order-local-evidence-test.sh
 	$(NIX) bash scripts/test/lode-index-check-test.sh
+	$(NIX) bash scripts/test/forge-adoption-ledger-test.sh
 	$(NIX) bash scripts/test/bean-index-preview-smoke-test.sh
 	$(NIX) bash scripts/test/bean-index-backend-profile-test.sh
 

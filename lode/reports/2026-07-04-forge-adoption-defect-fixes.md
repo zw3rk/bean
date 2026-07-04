@@ -30,7 +30,8 @@ Related handoff:
 - `4df7b9cb8 producer: stamp live enacted protocol major`
 - `ed5ad8820 producer: gate relaxed mempool from forge`
 - `783a3bbc9 producer: fail closed public snapshot trust`
-- current slice: `relay: bind fetched bodies to headers`
+- `9a7040b72 relay: bind fetched bodies to headers`
+- current slice: `producer: ledger forge adoption by led slot`
 
 ## Status by FAD
 
@@ -44,7 +45,7 @@ Related handoff:
 | FAD-06 mux DoS surfaces | Fixed | Bearer teardown, bounded scanner depth, zero-read guard, and SDU streaming are in place. |
 | FAD-07 keepalive failure liveness | Fixed | Follow shells close on keepalive failure instead of leaving dead sessions selected. |
 | FAD-08 tip-delivery rollout | Partial/gated | Darwin preview defaults to `tip-delivery` with `BEAN_PREVIEW_PEER_RANK=adoption` rollback; preprod and forge-veto enforcement remain evidence-gated. |
-| FAD-09 led-slot denominator | Partial | `led-slot-outcomes` CSV/JFR records observable led outcomes; the final per-led-slot adoption ledger and external verdict join remain open. |
+| FAD-09 led-slot denominator | Fixed | `forge-adoption-ledger-<network>.csv` is now a single per-led-slot KPI ledger. The live producer joins `led-slot-outcomes` with structured `ForgeAdoptionTracker` verdicts; `scripts/forge-adoption-ledger.sh` joins the same led-slot rows with external `forge-outcomes` verdicts keyed by hash. |
 | FAD-10 relay external reach | Operational gate; evidence pending | `scripts/forge-adoption-ops-gate.sh` fails weak reach samples from `relay-reach-trend.csv`; live reach evidence is still required before a 90% adoption claim. |
 | FAD-11 Leios producer relay mode | Operational gate; evidence pending | Fly Leios relay has explicit `LEIOS_MODE=public-upstream|producer-fanout` and refuses fake producer mode; producer-tip equality evidence remains required. |
 | FAD-12 relay-auth policy | Fixed | v2 certs bind network/counter/expiry; policy supports min counter and revocation. |
@@ -65,6 +66,7 @@ Run these before claiming a 90%+ adoption rollout is healthy:
 scripts/relay-reach-sample.sh
 scripts/darwin2-resource-sample.sh
 scripts/forge-adoption-ops-gate.sh
+scripts/forge-adoption-ledger.sh led-slot-outcomes-preview.csv forge-outcomes-preview.csv
 ```
 
 Gate details live in [forge adoption operational gates](../runbooks/forge-adoption-ops-gates.md).
@@ -122,6 +124,19 @@ nix develop -c gradle :node-app:test \
   --tests 'com.zw3rk.bean.node.forge.ProducerServiceTest' \
   --tests 'com.zw3rk.bean.node.forge.ProducerServiceCsvTest' \
   --offline --console=plain --no-build-cache --rerun-tasks
+
+PATH=/nix/store/xmn0kibdl749a2yk9z32jwwf9psvcpnd-gradle-9.4.1/bin:/nix/store/p0fy6lv6h3f4sbax86n6mh08fpzw34hf-temurin-bin-25.0.3/bin:$PATH \
+JAVA_HOME=/nix/store/p0fy6lv6h3f4sbax86n6mh08fpzw34hf-temurin-bin-25.0.3 \
+gradle --no-daemon --console=plain :node-app:test \
+  --tests ForgeAdoptionLedgerTest \
+  --tests ForgeAdoptionTrackerTest \
+  --tests ProducerServiceCsvTest \
+  --tests ProducerServiceTest
+
+bash -n scripts/forge-adoption-ledger.sh scripts/test/forge-adoption-ledger-test.sh
+bash scripts/test/forge-adoption-ledger-test.sh
+nix develop --accept-flake-config -c shellcheck \
+  scripts/forge-adoption-ledger.sh scripts/test/forge-adoption-ledger-test.sh
 
 nix develop -c gradle :node-app:test \
   --tests 'com.zw3rk.bean.node.regression.Regression_75_schedule_driven_forge_no_per_slot_vrf_batch' \
@@ -305,8 +320,11 @@ release gates and fail-closed topology naming, but they still require live evide
 - adversarial relay memory/fan-out soak evidence before increasing public pressure,
 - darwin-2 resource samples across leader-slot windows.
 
-The final FAD-09 KPI ledger remains implementation work. FAD-17/FAD-18/FAD-19/FAD-20 remaining risk
-is operational: the full producer path now packs against live pparams, stamps live majors, requires
+FAD-09 is closed for local and external verdict sources, but it still needs live operator evidence
+before a 90% claim: the ledger reports adopted / eligible led slots, while the rollout must prove
+the denominator is fed continuously and that external `forge-outcomes` is refreshed for public
+networks. FAD-17/FAD-18/FAD-19/FAD-20 remaining risk is operational: the full producer path now
+packs against live pparams, stamps live majors, requires
 verified public-network snapshots, and will not forge relaxed or UTxO-only mempool contents, but a
 live busy-mempool / hard-fork-boundary / snapshot-refresh soak should still confirm
 dropped-for-size/ex-units telemetry, live-major logs, strict snapshot artifact availability,
@@ -316,5 +334,6 @@ wiring to resume non-empty blocks safely.
 
 ## Next safe move
 
-Close the final FAD-09 KPI ledger next, then rerun the docs/index checks and commit this relay
-cross-check slice.
+Continue the relay-hardening cross-checks: close the sentry keepalive mux-teardown gap if it is in
+scope for FAD-07, add granular TxSubmission2 negative tests for count/order/size mismatches, then
+rerun docs/index checks and commit the next slice.

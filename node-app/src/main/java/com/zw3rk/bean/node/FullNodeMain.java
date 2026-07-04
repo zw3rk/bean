@@ -1702,6 +1702,11 @@ public final class FullNodeMain {
       if (fromGenesisEpochNonce != null && followSink != null) {
         followSink = new CompositeBlockSink(List.of(followSink, fromGenesisEpochNonce));
       }
+      // FAD-09: the per-led-slot KPI ledger joins local led-slot outcomes with the later adoption
+      // verdicts into forge-adoption-ledger-<network>.csv. Producer-only; relays/followers forge no
+      // denominator rows.
+      final ForgeAdoptionLedger forgeAdoptionLedger =
+          producerMode ? new ForgeAdoptionLedger(network) : null;
       // #114: the per-forge network ADOPTION verdict (📥 [adoption] … ADOPTED/ORPHANED). A
       // producer's
       // own ChainDb always reads "adopted" (it appends its own fork), so the only unbiased signal
@@ -1710,8 +1715,10 @@ public final class FullNodeMain {
       // upstream, ORPHANED if the network outruns its slot without re-delivering it. As a passive
       // follow-sink observer (empty appliedPoint ⇒ never constrains the resume point, idempotent on
       // re-delivery) it watches the network chain; the producer calls onForged at each forge.
-      // Producer-only — a pure follower forges nothing. Feeds watch-forge-adoption-<network>.sh.
-      final ForgeAdoptionTracker forgeAdoption = producerMode ? new ForgeAdoptionTracker() : null;
+      // Producer-only — a pure follower forges nothing. Feeds watch-forge-adoption-<network>.sh and
+      // the FAD-09 structured adoption ledger.
+      final ForgeAdoptionTracker forgeAdoption =
+          producerMode ? new ForgeAdoptionTracker(forgeAdoptionLedger) : null;
       if (forgeAdoption != null && followSink != null) {
         followSink = new CompositeBlockSink(List.of(followSink, forgeAdoption));
       }
@@ -1908,6 +1915,7 @@ public final class FullNodeMain {
             // forge;
             // its follow-sink half (composed above) resolves ADOPTED/ORPHANED. Null ⇒ verdict off.
             forgeAdoption,
+            forgeAdoptionLedger,
             // #101 fork-choice gate: the highest validated cross-peer candidate height (via the
             // follower, populated once the multi-peer follow starts). mayForge skips when bean's
             // tip

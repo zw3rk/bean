@@ -23,6 +23,7 @@ import com.zw3rk.bean.crypto.sodium.SodiumVrf;
 import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.node.EpochSchedule;
+import com.zw3rk.bean.node.ForgeAdoptionLedger;
 import com.zw3rk.bean.node.perf.jfr.ForgeEvents;
 import com.zw3rk.bean.storage.ChainDb;
 import java.io.IOException;
@@ -728,6 +729,7 @@ public final class ProducerService {
         forgeCsvPath(network),
         protocolMajor,
         com.zw3rk.bean.node.localclient.ConwayDefaults.MAX_BLOCK_BODY_SIZE,
+        null,
         running);
   }
 
@@ -957,6 +959,7 @@ public final class ProducerService {
       Path forgeCsv,
       int protocolMajor,
       long maxBlockBodySize,
+      ForgeAdoptionLedger adoptionLedger,
       BooleanSupplier running) {
     Path ledSlotCsv = ledSlotCsvPath(network);
     // Wake-jitter fix (#65): a DEDICATED PLATFORM thread (not a virtual one). The loop sleeps to
@@ -1042,7 +1045,18 @@ public final class ProducerService {
                     // one event each pool's own thread used to emit), and the forge metrics when
                     // led.
                     emitLeadership(slot, pf);
-                    appendLedSlotCsv(ledSlotCsv, network, slot, pf, now.toString());
+                    String tsIso = now.toString();
+                    appendLedSlotCsv(ledSlotCsv, network, slot, pf, tsIso);
+                    if (adoptionLedger != null) {
+                      adoptionLedger.onLedSlot(
+                          network,
+                          slot,
+                          pf.pool().poolId(),
+                          pf.reason(),
+                          pf.eligibleLed(),
+                          pf.forged(),
+                          tsIso);
+                    }
                     pf.forged()
                         .ifPresent(
                             b ->

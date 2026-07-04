@@ -80,6 +80,10 @@ public final class ForgeAdoptionTracker implements BlockSink {
     PENDING
   }
 
+  /** Structured verdict event for the per-led-slot adoption ledger. */
+  public record AdoptionVerdict(
+      long blockNo, long slot, String hashHex, Verdict verdict, long latencySlots, long reorgDepth) {}
+
   /**
    * The pure decision, factored out for tests: given whether our forged hash has been seen on the
    * followed network chain, our block's slot, the highest network slot followed so far, and the
@@ -98,6 +102,7 @@ public final class ForgeAdoptionTracker implements BlockSink {
 
   private final long graceSlots;
   private final Consumer<String> log;
+  private final Consumer<AdoptionVerdict> verdictSink;
   // Pending forges awaiting a network verdict, keyed by lowercase hex hash.
   private final Map<String, Pending> pending = new ConcurrentHashMap<>();
   // The highest slot the follow has rolled forward — our proxy for "how far the network has gone".
@@ -105,13 +110,25 @@ public final class ForgeAdoptionTracker implements BlockSink {
 
   /** Production: default grace, log to stdout (so it lands in node.log beside the ⚒️ forge lines). */
   public ForgeAdoptionTracker() {
-    this(DEFAULT_GRACE_SLOTS, System.out::println);
+    this(DEFAULT_GRACE_SLOTS, System.out::println, null);
+  }
+
+  /** Production with a first-class per-led-slot KPI ledger wired. */
+  public ForgeAdoptionTracker(ForgeAdoptionLedger ledger) {
+    this(DEFAULT_GRACE_SLOTS, System.out::println, ledger == null ? null : ledger::onAdoptionVerdict);
   }
 
   /** Test/params seam: injectable grace + log sink. */
   ForgeAdoptionTracker(long graceSlots, Consumer<String> log) {
+    this(graceSlots, log, null);
+  }
+
+  /** Test/params seam: injectable grace, log sink and structured verdict sink. */
+  ForgeAdoptionTracker(
+      long graceSlots, Consumer<String> log, Consumer<AdoptionVerdict> verdictSink) {
     this.graceSlots = graceSlots;
     this.log = log;
+    this.verdictSink = verdictSink != null ? verdictSink : ignored -> {};
   }
 
   /** Register a block we just forged, to be verdicted once the network's choice becomes visible. */
@@ -204,11 +221,22 @@ public final class ForgeAdoptionTracker implements BlockSink {
           String.format(
               "📥 [adoption] our block %d slot %d %s ADOPTED (latency %ds)",
               p.blockNo, p.slot, p.hashHex, latency));
+      emitVerdict(new AdoptionVerdict(p.blockNo, p.slot, p.hashHex, verdict, latency, 0L));
     } else {
+      long reorgDepth = p.competing.get();
       log.accept(
           String.format(
               "📥 [adoption] our block %d slot %d %s ORPHANED (reorg depth %d)",
-              p.blockNo, p.slot, p.hashHex, p.competing.get()));
+              p.blockNo, p.slot, p.hashHex, reorgDepth));
+      emitVerdict(new AdoptionVerdict(p.blockNo, p.slot, p.hashHex, verdict, 0L, reorgDepth));
+    }
+  }
+
+  private void emitVerdict(AdoptionVerdict verdict) {
+    try {
+      verdictSink.accept(verdict);
+    } catch (RuntimeException e) {
+      System.err.println("forge-adoption ledger: verdict sink failed: " + e);
     }
   }
 

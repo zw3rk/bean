@@ -1,0 +1,250 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node;
+
+import com.zw3rk.bean.consensus.ForgeLoop;
+import com.zw3rk.bean.node.forge.BlockProducer;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.HexFormat;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
+
+/**
+ * Final per-led-slot adoption ledger for the 90% KPI.
+ *
+ * <p>{@code led-slot-outcomes-<network>.csv} records the producer-side reason. {@link
+ * ForgeAdoptionTracker} records the later network-side verdict for forged blocks. This class joins
+ * those streams into {@code forge-adoption-ledger-<network>.csv}: one final row per KPI-relevant led
+ * slot, with {@code eligible_led=true} as the denominator and {@code adopted=true} as the numerator.
+ *
+ * <p>Forged slots are held pending until the adoption tracker resolves ADOPTED/ORPHANED. Led slots
+ * that never produced a block are terminal immediately and carry the producer skip reason.
+ */
+public final class ForgeAdoptionLedger {
+
+  static final String ADOPTION_LEDGER_CSV_PROPERTY = "bean.forge.adoption.ledger.csv";
+  static final String ADOPTION_LEDGER_CSV_BASE = "forge-adoption-ledger.csv";
+  static final String CSV_HEADER =
+      "ts_iso,network,slot,pool,eligible_led,outcome_reason,forged,block_no,hash,"
+          + "verdict_source,adoption_status,adopted,skip_reason,latency_slots,reorg_depth,"
+          + "slot_gap,loss_kind\n";
+
+  private static final int MAX_PENDING = 512;
+  private static final HexFormat HEX = HexFormat.of();
+
+  private final Path csvPath;
+  private final Consumer<String> rowSink;
+  private final Object csvLock = new Object();
+  private final Map<String, PendingLedSlot> pendingByHash = new ConcurrentHashMap<>();
+
+  /** Production: append to network-scoped {@code forge-adoption-ledger-<network>.csv}. */
+  public ForgeAdoptionLedger(String network) {
+    this(network, null);
+  }
+
+  /** Test seam: rows are sent directly to {@code rowSink}, with no header/file I/O. */
+  ForgeAdoptionLedger(Consumer<String> rowSink) {
+    this(null, rowSink);
+  }
+
+  private ForgeAdoptionLedger(String network, Consumer<String> rowSink) {
+    this.csvPath =
+        MetricsCsvPath.fromProperty(ADOPTION_LEDGER_CSV_PROPERTY, network, ADOPTION_LEDGER_CSV_BASE);
+    this.rowSink = rowSink != null ? rowSink : this::appendToFile;
+  }
+
+  /**
+   * Record the producer-side outcome for one pool/slot. Non-led slots are intentionally ignored; a
+   * pre-leadership veto with unknown eligibility is recorded but does not enter the denominator.
+   */
+  public void onLedSlot(
+      String network,
+      long slot,
+      String poolId,
+      BlockProducer.OutcomeReason reason,
+      Boolean eligibleLed,
+      Optional<ForgeLoop.Forged> forged,
+      String tsIso) {
+    if (!shouldRecord(reason, eligibleLed)) {
+      return;
+    }
+    String shortPool = poolId.substring(0, Math.min(16, poolId.length()));
+    if (forged.isPresent()) {
+      ForgeLoop.Forged b = forged.get();
+      String hashHex = HEX.formatHex(b.hash());
+      pendingByHash.put(
+          hashHex,
+          new PendingLedSlot(
+              tsIso,
+              network,
+              slot,
+              shortPool,
+              eligibleLed,
+              reasonName(reason),
+              b.blockNo(),
+              hashHex));
+      if (pendingByHash.size() > MAX_PENDING) {
+        evictOldest();
+      }
+      return;
+    }
+
+    String status = eligibleLed == null ? "unknown_eligibility" : "not_forged";
+    String adopted = eligibleLed == null ? "" : "false";
+    writeRow(
+        csvRow(
+            tsIso,
+            network,
+            slot,
+            shortPool,
+            eligibleLed,
+            reasonName(reason),
+            false,
+            "",
+            "",
+            "producer",
+            status,
+            adopted,
+            reasonName(reason),
+            "",
+            "",
+            "",
+            ""));
+  }
+
+  /** Finalize a pending forged led slot once the network-side adoption tracker resolves it. */
+  public void onAdoptionVerdict(ForgeAdoptionTracker.AdoptionVerdict verdict) {
+    if (verdict == null) {
+      return;
+    }
+    PendingLedSlot pending = pendingByHash.remove(verdict.hashHex());
+    if (pending == null) {
+      return;
+    }
+    boolean adopted = verdict.verdict() == ForgeAdoptionTracker.Verdict.ADOPTED;
+    writeRow(
+        csvRow(
+            pending.tsIso(),
+            pending.network(),
+            pending.slot(),
+            pending.pool(),
+            pending.eligibleLed(),
+            pending.reason(),
+            true,
+            Long.toString(pending.blockNo()),
+            pending.hashHex(),
+            "local",
+            adopted ? "adopted" : "orphaned",
+            Boolean.toString(adopted),
+            adopted ? "" : "orphaned",
+            adopted ? Long.toString(verdict.latencySlots()) : "",
+            adopted ? "" : Long.toString(verdict.reorgDepth()),
+            "",
+            ""));
+  }
+
+  private static boolean shouldRecord(BlockProducer.OutcomeReason reason, Boolean eligibleLed) {
+    return Boolean.TRUE.equals(eligibleLed) || reason != BlockProducer.OutcomeReason.NOT_LED;
+  }
+
+  private static String reasonName(BlockProducer.OutcomeReason reason) {
+    return reason.name().toLowerCase(Locale.ROOT);
+  }
+
+  private static String eligibleText(Boolean eligibleLed) {
+    return eligibleLed == null ? "" : Boolean.toString(eligibleLed.booleanValue());
+  }
+
+  static String csvRow(
+      String tsIso,
+      String network,
+      long slot,
+      String pool,
+      Boolean eligibleLed,
+      String outcomeReason,
+      boolean forged,
+      String blockNo,
+      String hash,
+      String verdictSource,
+      String adoptionStatus,
+      String adopted,
+      String skipReason,
+      String latencySlots,
+      String reorgDepth,
+      String slotGap,
+      String lossKind) {
+    return String.join(
+            ",",
+            tsIso,
+            network,
+            Long.toString(slot),
+            pool,
+            eligibleText(eligibleLed),
+            outcomeReason,
+            Boolean.toString(forged),
+            blockNo,
+            hash,
+            verdictSource,
+            adoptionStatus,
+            adopted,
+            skipReason,
+            latencySlots,
+            reorgDepth,
+            slotGap,
+            lossKind)
+        + "\n";
+  }
+
+  private void writeRow(String row) {
+    rowSink.accept(row);
+  }
+
+  private void appendToFile(String row) {
+    synchronized (csvLock) {
+      try {
+        if (!Files.exists(csvPath) || Files.size(csvPath) == 0) {
+          Files.writeString(csvPath, CSV_HEADER, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        }
+        Files.writeString(csvPath, row, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+      } catch (IOException e) {
+        System.err.println("forge-adoption-ledger csv: append failed: " + e);
+      }
+    }
+  }
+
+  private void evictOldest() {
+    pendingByHash.values().stream()
+        .min((a, b) -> Long.compare(a.slot(), b.slot()))
+        .ifPresent(oldest -> pendingByHash.remove(oldest.hashHex()));
+  }
+
+  private record PendingLedSlot(
+      String tsIso,
+      String network,
+      long slot,
+      String pool,
+      Boolean eligibleLed,
+      String reason,
+      long blockNo,
+      String hashHex) {}
+}

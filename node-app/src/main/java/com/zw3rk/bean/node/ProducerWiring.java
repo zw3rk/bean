@@ -306,6 +306,9 @@ final class ProducerWiring {
       // #114: per-forge network adoption verdict; registered on each forge, resolved by its
       // follow-sink half. Nullable ⇒ verdict logging off (no forged block is registered).
       ForgeAdoptionTracker forgeAdoption,
+      // FAD-09: joins producer led-slot outcomes with forgeAdoption's verdict stream for the
+      // adopted / eligible-led KPI. Nullable ⇒ the legacy CSV/log streams still run.
+      ForgeAdoptionLedger forgeAdoptionLedger,
       // #101 fork-choice gate: the highest validated cross-peer candidate height — mayForge skips a
       // slot when bean's tip is behind it (don't forge a stale-fork born-orphan). Long.MIN_VALUE on
       // the single-peer path ⇒ fail-open. #104: the gate reads this in-memory only; adoption runs
@@ -967,6 +970,7 @@ final class ProducerWiring {
           forgeCsv,
           protocolMajor,
           com.zw3rk.bean.node.localclient.ConwayDefaults.MAX_BLOCK_BODY_SIZE,
+          forgeAdoptionLedger,
           running);
     }
     startSigmaDriftMonitor(tracker, chainDb, watchedPools, running);
