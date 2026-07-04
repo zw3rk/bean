@@ -5,6 +5,13 @@ title: "Relay + sentry cleanup and leios extension (app rename, 256 MB, per-netw
 
 # Relay + sentry cleanup and leios extension
 
+> Historical note, 2026-07-04: the Leios relay topology described below predates the FAD-11
+> hardening in [the forge adoption defect fixes report](../reports/2026-07-04-forge-adoption-defect-fixes.md).
+> Current Fly Leios relay mode is explicit `LEIOS_MODE=public-upstream|producer-fanout`; the `leios`
+> process group fans out on `:3003` and dials `LEIOS_UPSTREAM_HOST/PORT`. There is no deployed Leios
+> producer dial-in `:4003` service in the current `cloud/relay-fly/fly.toml`. Treat the `:3003/:4003`
+> topology notes below as superseded unless a future design deliberately restores producer dial-in.
+
 Four owner-requested changes to the fly relay (`cloud/relay-fly`, app `bean-relays`) and sentry
 (`cloud/sentry-fly`, app `bean-sentry`), plus the adoption context that reframes the leios piece.
 
