@@ -657,6 +657,21 @@ public final class MultiPeerFollower {
   private volatile int pipelineDepth = 1;
   private final Map<String, EpochNonceSnapshot> nonceByPeer = new ConcurrentHashMap<>();
 
+  /**
+   * #110 the Ouroboros common-prefix bound (security parameter k). A peer's RollBackward deeper
+   * than this — measured against our adopted tip — is rejected fail-closed (the peer
+   * dropped/banned), so the follow can NEVER destructively truncate settled history to a k+-deep
+   * fork. Honest Praos never rolls back more than k, so a k+-deep roll is wrong-network /
+   * adversarial / a stale intersect (the leios multi-peer 32 h tip-rollback: a from-genesis
+   * producer rolled 117 000 slots / ≫k below its tip). Defaults to {@code SECURITY_PARAM_K} and
+   * also bounds each candidate fragment's window; the node wiring keeps it in lock-step with the
+   * ChainDb's k. Tests inject a small value so the guard is exercised without building a k-deep
+   * chain.
+   */
+  private static final int SECURITY_PARAM_K = 2160;
+
+  private volatile int securityParamK = SECURITY_PARAM_K;
+
   // ADR-0023 L2.3 A2/A3 (#65/#66): the OPT-IN eager per-candidate ledger. When set, on each peer
   // flush the follower eagerly fetches that candidate's new bodies and applies them to the
   // candidate's own fork in this shared MultiForkUtxo (so every live candidate's UTxO state is kept
@@ -787,6 +802,16 @@ public final class MultiPeerFollower {
    */
   public void setPipelineDepth(int depth) {
     this.pipelineDepth = Math.max(1, depth);
+  }
+
+  /**
+   * #110: set the security parameter k used to reject destructive deep rollbacks (see {@link
+   * #securityParamK}). The node wiring keeps this in lock-step with the ChainDb's k so the follow's
+   * accept/reject depth matches the store's. {@code k < 1} is clamped to 1. Set once at wiring,
+   * before {@code follow()}.
+   */
+  public void setSecurityParam(int k) {
+    this.securityParamK = Math.max(1, k);
   }
 
   /**
@@ -2020,7 +2045,20 @@ public final class MultiPeerFollower {
       intersectPoints.add(Point.at(b.slotNo(), b.hash()));
     }
     if (intersectPoints.isEmpty()) {
-      intersectPoints.add(fallbackStart != null ? fallbackStart : Point.ORIGIN);
+      // #110 real-tip anchor. The intersect must be sourced from the node's REAL current chain, NOT
+      // the from-genesis η-fold seed captured at boot: on the snapshot-less leios producer the seed
+      // (fallbackStart) is only the per-peer validator's η/σ state, and offering it as the
+      // intersect
+      // anchor rolled the tip back 32 h onto a stale point. So when the store holds ANY block —
+      // even if recentCheckpoints momentarily came up empty (a boot-time index hiccup) — anchor on
+      // the live tip. Only a GENUINELY empty store falls back to the trusted bootstrap anchor (the
+      // snapshot point on the snapshot path, the seed point / origin from genesis).
+      Optional<StoredBlock> liveTip = chainDb.tip();
+      if (liveTip.isPresent()) {
+        intersectPoints.add(Point.at(liveTip.get().slotNo(), liveTip.get().hash()));
+      } else {
+        intersectPoints.add(fallbackStart != null ? fallbackStart : Point.ORIGIN);
+      }
     }
     ChainSyncMessage intersect = session.findIntersect(intersectPoints);
     Point anchorPoint =
@@ -2065,7 +2103,7 @@ public final class MultiPeerFollower {
           peer, anchorPoint);
       return null;
     }
-    CandidateFragment fragment = new CandidateFragment(anchor, validator, 2160);
+    CandidateFragment fragment = new CandidateFragment(anchor, validator, securityParamK);
     if (!registry.register(peer, fragment)) {
       return null;
     }
@@ -2299,6 +2337,25 @@ public final class MultiPeerFollower {
       }
       case ChainSyncMessage.RollBackward rollBackward -> {
         if (cursorPositioned && !rollBackward.point().isOrigin()) {
+          // #110 deep-rollback guard (defense in depth). A RollBackward deeper than k below our
+          // adopted tip would truncate settled history — honest Praos never rolls back more than
+          // the
+          // security parameter, so a k+-deep roll is wrong-network / adversarial / a stale
+          // intersect
+          // (the leios multi-peer 32 h tip-rollback: 117 000 slots ≫k below the tip). Drop (ban)
+          // the
+          // peer and roll NOTHING; the settled chain is left intact. The committed-chain switch is
+          // independently k-guarded (ChainDb#switchToFork), so this is a fail-closed second gate
+          // that
+          // also stops us re-following a peer that keeps offering the bad fork.
+          if (rollbackDeeperThanK(rollBackward.point())) {
+            registry.ban(peer);
+            System.err.printf(
+                "[multipeer] peer %s BANNED — rollback to %s is deeper than k=%d below our tip;"
+                    + " refusing to truncate settled history (#110)%n",
+                peer, rollBackward.point(), securityParamK);
+            return false;
+          }
           if (!state.fragment.rollback(rollBackward.point().hash())) {
             return false; // below the anchor → re-intersect on reconnect
           }
@@ -2585,6 +2642,22 @@ public final class MultiPeerFollower {
       return Optional.empty();
     }
     return Optional.of(SelectView.from(BlockHeader.decode(tip.get().header())));
+  }
+
+  /**
+   * #110: would rolling back to {@code target} drop more than {@code k} blocks below our adopted
+   * tip — i.e. exceed the Ouroboros common-prefix bound? Measured only when the target is a block
+   * on our OWN chain (a foreign / not-yet-seen point is not a truncation of our settled history and
+   * is handled by the fragment re-intersect path). A {@code true} verdict means the peer is
+   * offering a k+-deep fork honest Praos never produces — reject it fail-closed rather than
+   * truncate.
+   */
+  private boolean rollbackDeeperThanK(Point target) {
+    Optional<StoredBlock> tip = chainDb.tip();
+    Optional<StoredBlock> to = chainDb.get(target.hash());
+    return tip.isPresent()
+        && to.isPresent()
+        && tip.get().blockNo() - to.get().blockNo() > securityParamK;
   }
 
   /**

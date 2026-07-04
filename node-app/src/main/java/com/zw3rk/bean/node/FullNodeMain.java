@@ -2551,6 +2551,13 @@ public final class FullNodeMain {
     // a header backlog drains in ~one RTT per window — cutting the recovery lag that makes the
     // producer forge on a stale, orphaned tip (its dominant on-chain loss). Set before follow().
     follower.setPipelineDepth(followPipelineDepth);
+    // #110: keep the follow's deep-rollback guard (and each candidate fragment's window) in
+    // lock-step
+    // with the committed store's k, so a peer offering a rollback deeper than the common-prefix
+    // bound
+    // is dropped rather than allowed to destructively truncate settled history (the leios 32 h
+    // tip-rollback). Matches the ChainDb constructed with SECURITY_PARAM_K above.
+    follower.setSecurityParam(SECURITY_PARAM_K);
     // adoption-latency.md Part B / Increment 3: tip-delivery-ranked retention + slow-tip eviction.
     // ADOPTION (default) is byte-identical; TIP_DELIVERY anchors the follow to the fastest tip
     // deliverers (matches the StickyPeers signal swap in the caller). Never touches chain adoption.

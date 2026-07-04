@@ -156,7 +156,15 @@ public final class PeerHealth {
     candidates.sort(
         Comparator.comparingInt(Scored::rank)
             .thenComparing(Comparator.comparingLong(Scored::magnitude).reversed()));
+    // #110 never-strand floor: NEVER evict the last/only peer, independent of minKeep. On a
+    // single-source (hub-and-spoke) net — all SPO stake advertises ONE relay, the leios/magic-164
+    // case — evicting the one peer that is our only path forward strands the follow (the tip froze
+    // 32 h behind). A peer catching up from an old intersect looks "behind the field" for a beat;
+    // dropping it there leaves no source at all. The floor keeps ≥1 peer every tick so a
+    // misconfigured tiny minKeep can never reach zero; on preview/preprod (many distinct peers) it
+    // is slack and behaviour is unchanged.
     int cap = Math.max(0, peers.size() - t.minKeep());
+    cap = Math.min(cap, Math.max(0, peers.size() - 1));
     Set<String> out = new LinkedHashSet<>();
     for (Scored s : candidates) {
       if (out.size() >= cap) {

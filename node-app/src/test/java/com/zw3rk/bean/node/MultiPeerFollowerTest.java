@@ -639,10 +639,10 @@ final class MultiPeerFollowerTest {
   }
 
   /**
-   * ADR-0023 A2/A3 (#65/#66): with the eager per-candidate ledger enabled, a peer's validated run is
-   * eagerly applied to ITS OWN fork as the headers arrive, and on adoption the winner's fork is
-   * adopted (O(1)) and published to the live view. Here the scripted peer's two-block run is applied
-   * to the "peerA" candidate fork and the selected handle is published on the switch.
+   * ADR-0023 A2/A3 (#65/#66): with the eager per-candidate ledger enabled, a peer's validated run
+   * is eagerly applied to ITS OWN fork as the headers arrive, and on adoption the winner's fork is
+   * adopted (O(1)) and published to the live view. Here the scripted peer's two-block run is
+   * applied to the "peerA" candidate fork and the selected handle is published on the switch.
    */
   @Test
   @Timeout(10)
@@ -667,8 +667,7 @@ final class MultiPeerFollowerTest {
     // MultiForkCandidateLedgerTest). Capture the published selected handle on adoption.
     try (var s =
         com.zw3rk.bean.storage.LsmUtxoStore.create(
-            dir.resolve("eager"),
-            com.zw3rk.bean.storage.BloomFilter.DEFAULT_BITS_PER_KEY)) {
+            dir.resolve("eager"), com.zw3rk.bean.storage.BloomFilter.DEFAULT_BITS_PER_KEY)) {
       MultiForkCandidateLedger ledger = new MultiForkCandidateLedger(s, "main");
       List<com.zw3rk.bean.storage.LedgerHandle> published = new ArrayList<>();
       follower.setEagerCandidateLedger(ledger, published::add);
@@ -778,5 +777,164 @@ final class MultiPeerFollowerTest {
     run.set(false);
     t.interrupt(); // break the warm-hold poll sleep so the thread exits promptly
     t.join(2_000);
+  }
+
+  // -----------------------------------------------------------------------------------------------
+  // #110 — make multi-peer follow safe for the from-genesis leios producer (the 32 h tip-rollback).
+  // -----------------------------------------------------------------------------------------------
+
+  /**
+   * #110 bug 1 (STALE INTERSECT). A from-genesis producer seeds the per-peer validators from its
+   * own η-fold — but that seed point must NEVER anchor the intersect. The findIntersect offer must
+   * lead with the node's REAL current chain tip (recentCheckpoints), so a peer holding the same
+   * recent chain intersects RECENT, not at the (older) fold seed — the defect that rolled the leios
+   * tip back 32 h onto a stale point. Here {@code fallbackStart} is an OLD seed slot; the offer
+   * must still lead with our real tip and never carry the seed as an anchor while the store holds a
+   * real chain.
+   */
+  @Test
+  @Timeout(10)
+  void fromGenesisSeedNeverAnchorsIntersectAheadOfTheRealTip(@TempDir java.nio.file.Path dir) {
+    ChainDb db = ourChain(dir); // recent chain h0..h3, tip = block 3 @ slot 300
+    byte[] tip = db.tip().orElseThrow().hash();
+    // The from-genesis η-fold seed is the producer's tip AT BOOT — a REAL earlier stored block that
+    // the live follow has since grown past. Here it is block 1 (@ slot 100), while the chain is now
+    // at block 3. It must seed only the validator η/σ, NEVER anchor the intersect ahead of the tip.
+    byte[] boot0 = hdr(0, 0, new byte[0], 0x40);
+    byte[] boot1 = hdr(1, 100, hashOf(boot0), 0x40);
+    Point oldSeed = Point.at(100, hashOf(boot1)); // block 1 — the stale boot tip (a real ancestor)
+    ScriptedPeer peer =
+        new ScriptedPeer(
+            Point.at(300, tip), // the peer has our recent chain and returns our real tip
+            List.of(
+                new ChainSyncMessage.RollBackward(Point.at(300, tip), ANY_TIP),
+                new ChainSyncMessage.AwaitReply()));
+
+    MultiPeerFollower f =
+        followerFrom(db, true, peer, oldSeed); // fallbackStart = the OLD boot seed
+    f.runPeer("peerA", () -> !peer.exhausted());
+
+    List<Point> offered = peer.intersectOffers.get(0);
+    assertArrayEquals(
+        tip, offered.get(0).hash(), "the intersect LEADS with the node's real tip, not the seed");
+    assertEquals(
+        300,
+        offered.get(0).slotNo(),
+        "the lead intersect is the recent tip slot (300), not the stale from-genesis seed slot"
+            + " (100)");
+    assertFalse(
+        f.registry().isBanned("peerA"),
+        "a same-chain peer intersecting at the real recent tip is followed, not banned");
+  }
+
+  /**
+   * #110 bug 2 (FAST-EVICT KILLS THE HUB / strands the follow). On a single-hub net (all magic-164
+   * stake advertises ONE relay) the node's only path forward is that one peer; a freshly-connected
+   * peer streams forward from an old intersect and looks "behind the field" for a beat. Evicting
+   * the last/only peer strands the follow (the tip froze 32 h behind). The never-strand floor keeps
+   * ≥1 peer every tick regardless of {@code minKeep} — here the sole peer is silent (no headers)
+   * with {@code minKeep = 0}, and must still NOT be evicted.
+   */
+  @Test
+  @Timeout(10)
+  void neverEvictsTheLastOrOnlyPeer(@TempDir java.nio.file.Path dir) {
+    MultiPeerFollower f =
+        follower(ourChain(dir), true, new ScriptedPeer(Point.at(0, ZERO32), List.of()));
+    var health = new PeerHealthMonitor(new PeerHealth.Thresholds(3, 8_000, 30_000, 0), 60_000);
+    Map<String, AtomicBoolean> wanted = new ConcurrentHashMap<>();
+    wanted.put("only", new AtomicBoolean(true));
+    long now = 0;
+    // The sole peer delivers NO headers (absent from the heights map) → a silence candidate past
+    // the
+    // 30 s window. Without the floor, minKeep=0 would drop it (stranding the follow to zero peers).
+    f.healthTick(health, Map.of(), wanted, now); // firstSeen = 0
+    Set<String> everEvicted = new java.util.HashSet<>();
+    for (int i = 1; i <= 5; i++) {
+      now += 40_000; // 40s, 80s, … — far past the 30 s silent window
+      everEvicted.addAll(f.healthTick(health, Map.of(), wanted, now));
+    }
+    assertTrue(
+        everEvicted.isEmpty(),
+        "the last/only peer is NEVER evicted (that would strand the follow)");
+    assertTrue(wanted.get("only").get(), "the sole peer stays wanted");
+  }
+
+  /**
+   * #110 bug 2 (companion): a peer BEHIND the field but still ADVANCING is catching up, not stalled
+   * — it must NOT be evicted. Only genuine no-progress (silent / non-advancing) peers are shed.
+   * This is what lets a peer that anchored behind the node's tip stream forward to the network tip
+   * in peace.
+   */
+  @Test
+  @Timeout(10)
+  void aBehindButAdvancingPeerIsNotEvicted(@TempDir java.nio.file.Path dir) {
+    MultiPeerFollower f =
+        follower(ourChain(dir), true, new ScriptedPeer(Point.at(0, ZERO32), List.of()));
+    var health = new PeerHealthMonitor(new PeerHealth.Thresholds(3, 8_000, 30_000, 1), 60_000);
+    Map<String, AtomicBoolean> wanted = new ConcurrentHashMap<>();
+    for (String p : List.of("best", "catchup")) {
+      wanted.put(p, new AtomicBoolean(true));
+    }
+    long now = 0;
+    f.healthTick(health, heights(100, "best", "catchup"), wanted, now); // warm-up
+    Set<String> everEvicted = new java.util.HashSet<>();
+    for (int i = 1; i <= 5; i++) {
+      now += 4_000;
+      Map<String, Long> h = new HashMap<>();
+      h.put("best", 100 + 10L * i); // the field climbs by 10/tick
+      h.put("catchup", 100 + 5L * i); // behind the field by ≥3 blocks BUT advancing every tick
+      everEvicted.addAll(f.healthTick(health, h, wanted, now));
+    }
+    assertTrue(
+        everEvicted.isEmpty(),
+        "a peer behind the field but still ADVANCING is catching up — never evicted (#110)");
+    assertTrue(wanted.get("catchup").get(), "the catching-up peer stays wanted");
+  }
+
+  /**
+   * #110 bug 3 (DESTRUCTIVE DEEP ROLLBACK — the serious one). A peer that RollBackwards to a point
+   * deeper than k below our adopted tip is offering a fork honest Praos never produces. The follow
+   * must DROP (ban) it and truncate NOTHING — never destructively rewind settled history (the leios
+   * follow adopted a ≈117 000-slot / ≫k rollback and lost 32 h of chain). k is injected small so
+   * the guard is exercised without a k-deep chain; a shallow reorg is unaffected (covered
+   * elsewhere).
+   */
+  @Test
+  @Timeout(10)
+  void deepRollbackBeyondKBansThePeerAndKeepsSettledChain(@TempDir java.nio.file.Path dir) {
+    // our chain h0..h5 (tip = block 5 @ slot 500), capturing block 1's identity hash as we build.
+    ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2160);
+    byte[] prev = new byte[0];
+    byte[] block1 = null;
+    byte[] tip = null;
+    for (int n = 0; n <= 5; n++) {
+      byte[] h = hdr(n, 100L * n, prev, 0x40);
+      db.addBlock(toBlock(h));
+      prev = hashOf(h);
+      if (n == 1) {
+        block1 = hashOf(h);
+      }
+      if (n == 5) {
+        tip = hashOf(h);
+      }
+    }
+    ScriptedPeer peer =
+        new ScriptedPeer(
+            Point.at(500, tip), // intersect at our real tip (block 5)
+            List.of(
+                new ChainSyncMessage.RollBackward(
+                    Point.at(500, tip), ANY_TIP), // cursor positioning
+                new ChainSyncMessage.RollBackward(
+                    Point.at(100, block1), ANY_TIP))); // deep roll to block 1 (depth 4)
+    MultiPeerFollower f = follower(db, true, peer);
+    f.setSecurityParam(2); // k=2 — rolling to block 1 is depth 4 > k
+
+    f.runPeer("deepPeer", () -> !peer.exhausted());
+
+    assertTrue(f.registry().isBanned("deepPeer"), "a k+-deep rollback bans the peer (#110)");
+    assertEquals(
+        5,
+        db.tip().orElseThrow().blockNo(),
+        "the settled chain is untouched — no destructive truncation");
   }
 }
