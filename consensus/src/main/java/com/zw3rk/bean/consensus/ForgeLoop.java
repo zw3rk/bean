@@ -150,7 +150,20 @@ public final class ForgeLoop {
     }
   }
 
+  /** Normalized outcome of the most recent leadership/forge decision for this loop. */
+  public enum OutcomeReason {
+    NOT_LED,
+    FORGED,
+    KES_EXPIRED,
+    FORGE_VETO,
+    TIP_MOVED
+  }
+
+  /** The last slot decision, exposed so node-app can write a led-slot denominator row. */
+  public record ForgeDecision(long slot, OutcomeReason reason) {}
+
   private volatile StageTiming lastStageTiming = new StageTiming(0, 0, 0, 0);
+  private volatile ForgeDecision lastDecision = new ForgeDecision(-1, OutcomeReason.NOT_LED);
 
   /** Per-stage timing of the most recent forge. */
   public StageTiming lastStageTiming() {
@@ -184,6 +197,11 @@ public final class ForgeLoop {
   /** The {@link VrfCacheStatus} of the most recent forge (telemetry side-channel). */
   public VrfCacheStatus lastVrfCacheStatus() {
     return lastVrfCacheStatus;
+  }
+
+  /** The most recent forge decision and its normalized reason. */
+  public ForgeDecision lastDecision() {
+    return lastDecision;
   }
 
   private final ChainDb chainDb;
@@ -437,6 +455,7 @@ public final class ForgeLoop {
           poolLabel, slot, sigmaStr(sigma), leaderFraction(cert.output()), led);
     }
     if (!led) {
+      lastDecision = new ForgeDecision(slot, OutcomeReason.NOT_LED);
       return Optional.empty();
     }
     long tVrf = System.nanoTime();
@@ -452,6 +471,7 @@ public final class ForgeLoop {
       System.out.printf(
           "⏭️  [forge] pool=%s slot=%d LED but skipped: KES keyPeriod=%d outside [%d,%d)%n",
           poolLabel, slot, keyPeriod, kesKeyPeriod, maxKesEvolutions);
+      lastDecision = new ForgeDecision(slot, OutcomeReason.KES_EXPIRED);
       return Optional.empty();
     }
     evolveTo((int) keyPeriod);
@@ -471,6 +491,7 @@ public final class ForgeLoop {
       System.out.printf(
           "⏭️  [forge] pool=%s slot=%d LED but skipped: forgeable gate (stale tip / veto)%n",
           poolLabel, slot);
+      lastDecision = new ForgeDecision(slot, OutcomeReason.FORGE_VETO);
       return Optional.empty();
     }
     long tGate = System.nanoTime(); // WP3b: forge_gate = forgeableAtSlot.test(slot)
@@ -624,6 +645,7 @@ public final class ForgeLoop {
         new ChainDb.Block(blockNo, slot, hash, chainDbPrev, ns8Header, cardanoBlock))) {
       System.out.printf(
           "⏭️  [forge] pool=%s slot=%d LED+built but tip moved under us%n", poolLabel, slot);
+      lastDecision = new ForgeDecision(slot, OutcomeReason.TIP_MOVED);
       return Optional.empty(); // the tip moved under us
     }
     // Forge-stage telemetry (perf D9): attribute the slot→bytes time so a slow forge is
@@ -669,6 +691,7 @@ public final class ForgeLoop {
         (tEnc - tSign) / 1e6,
         (tAppend - tEnc) / 1e6,
         kesWarn);
+    lastDecision = new ForgeDecision(slot, OutcomeReason.FORGED);
     return Optional.of(
         new Forged(
             blockNo,

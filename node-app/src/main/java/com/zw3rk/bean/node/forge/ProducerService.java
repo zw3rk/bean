@@ -82,6 +82,13 @@ public final class ProducerService {
   // Forge events are rare (one per led slot, all pools share the file), so a coarse lock is fine.
   private static final Object FORGE_CSV_LOCK = new Object();
 
+  // --- led-slot outcome CSV (FAD-09; auditable denominator for forge adoption) ---
+  static final String LED_SLOT_CSV_PROPERTY = "bean.ledslot.csv";
+  static final String LED_SLOT_CSV_BASE = "led-slot-outcomes.csv";
+  private static final String LED_SLOT_CSV_HEADER =
+      "ts_iso,network,slot,pool,reason,eligible_led,forged,block_no,hash\n";
+  private static final Object LED_SLOT_CSV_LOCK = new Object();
+
   /**
    * Build one CSV row (sub-ms stages as fractional ms from nanos). Pure so the exact R-loadable
    * format is unit-testable without touching the filesystem; {@code tsIso} is injected for
@@ -152,6 +159,81 @@ public final class ProducerService {
         System.err.println("forge-metrics csv: append failed: " + e);
       }
     }
+  }
+
+  /** The network-scoped led-slot outcome CSV path. */
+  public static Path ledSlotCsvPath(String network) {
+    return com.zw3rk.bean.node.MetricsCsvPath.fromProperty(
+        LED_SLOT_CSV_PROPERTY, network, LED_SLOT_CSV_BASE);
+  }
+
+  static String ledSlotCsvRow(
+      String tsIso,
+      String network,
+      long slot,
+      String poolId,
+      BlockProducer.OutcomeReason reason,
+      Boolean eligibleLed,
+      Optional<ForgeLoop.Forged> forged) {
+    String shortPool = poolId.substring(0, Math.min(16, poolId.length()));
+    String eligible =
+        eligibleLed == null ? "" : Boolean.toString(eligibleLed.booleanValue());
+    String blockNo = forged.map(b -> Long.toString(b.blockNo())).orElse("");
+    String hash = forged.map(b -> HexFormat.of().formatHex(b.hash())).orElse("");
+    return String.format(
+        Locale.ROOT,
+        "%s,%s,%d,%s,%s,%s,%s,%s,%s\n",
+        tsIso,
+        network,
+        slot,
+        shortPool,
+        reasonName(reason),
+        eligible,
+        Boolean.toString(forged.isPresent()),
+        blockNo,
+        hash);
+  }
+
+  private static void appendLedSlotCsv(
+      Path ledSlotCsv,
+      String network,
+      long slot,
+      PoolForge pf,
+      String tsIso) {
+    if (!shouldWriteLedSlotRow(pf)) {
+      return;
+    }
+    String row =
+        ledSlotCsvRow(
+            tsIso,
+            network,
+            slot,
+            pf.pool().poolId(),
+            pf.reason(),
+            pf.eligibleLed(),
+            pf.forged());
+    synchronized (LED_SLOT_CSV_LOCK) {
+      try {
+        if (!Files.exists(ledSlotCsv) || Files.size(ledSlotCsv) == 0) {
+          Files.writeString(
+              ledSlotCsv,
+              LED_SLOT_CSV_HEADER,
+              StandardOpenOption.CREATE,
+              StandardOpenOption.APPEND);
+        }
+        Files.writeString(ledSlotCsv, row, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+      } catch (IOException e) {
+        System.err.println("led-slot-outcomes csv: append failed: " + e);
+      }
+    }
+  }
+
+  private static boolean shouldWriteLedSlotRow(PoolForge pf) {
+    return Boolean.TRUE.equals(pf.eligibleLed()) || pf.reason() != BlockProducer.OutcomeReason.NOT_LED;
+  }
+
+  private static String reasonName(BlockProducer.OutcomeReason reason) {
+    return reason.name().toLowerCase(Locale.ROOT);
   }
 
   // --- forge-restarts CSV (#61; R-loadable, one row per producer (re)start) ---
@@ -664,11 +746,17 @@ public final class ProducerService {
 
   /**
    * The outcome of one pool in a single consolidated slot step: the pool, what it forged (empty
-   * when it did not lead), and how long its {@code produce()} took (for the forge-metrics work
-   * split).
+   * when it did not lead or skipped), how long its {@code produce()} took (for the forge-metrics
+   * work split), the normalized reason, and whether this row belongs in the eligible-led-slot
+   * denominator. {@code eligibleLed == null} means the runner could not know leadership because a
+   * chain-level gate fired before VRF/schedule evaluation.
    */
   public record PoolForge(
-      PoolProducer pool, Optional<ForgeLoop.Forged> forged, long produceNanos) {}
+      PoolProducer pool,
+      Optional<ForgeLoop.Forged> forged,
+      long produceNanos,
+      BlockProducer.OutcomeReason reason,
+      Boolean eligibleLed) {}
 
   /**
    * Build one pool's forge state — everything {@link #start} does <em>except</em> spawning the
@@ -863,6 +951,7 @@ public final class ProducerService {
       int protocolMajor,
       long maxBlockBodySize,
       BooleanSupplier running) {
+    Path ledSlotCsv = ledSlotCsvPath(network);
     // Wake-jitter fix (#65): a DEDICATED PLATFORM thread (not a virtual one). The loop sleeps to
     // each
     // slot boundary; on a virtual thread the unpark queues behind bean's hundreds of other VTs
@@ -945,7 +1034,8 @@ public final class ProducerService {
                     // same
                     // one event each pool's own thread used to emit), and the forge metrics when
                     // led.
-                    emitLeadership(slot, pf.forged().isPresent());
+                    emitLeadership(slot, pf);
+                    appendLedSlotCsv(ledSlotCsv, network, slot, pf, now.toString());
                     pf.forged()
                         .ifPresent(
                             b ->
@@ -1002,21 +1092,29 @@ public final class ProducerService {
   /**
    * The consolidated per-slot step: forge every pool that leads {@code clock}'s slot, returning
    * each pool's outcome (forged-or-not + its {@code produce()} nanos). {@code mayForge} is the
-   * chain-level gate — identical for every pool, so it is checked ONCE here; a veto returns an
-   * empty list and {@code produce()} is never called for any pool. Pure-ish (no sleep, no I/O), so
-   * the "forge every leader, not just one" contract is unit-testable with stub producers. (#104)
+   * chain-level gate — identical for every pool, so it is checked ONCE here; a veto returns one
+   * observable {@code CHAIN_VETO} outcome per pool and {@code produce()} is never called. Pure-ish
+   * (no sleep, no I/O), so the "forge every leader, not just one" contract is unit-testable with
+   * stub producers. (#104)
    */
   public static List<PoolForge> produceAll(
       List<PoolProducer> pools, Clock clock, BooleanSupplier mayForge) {
     if (mayForge != null && !mayForge.getAsBoolean()) {
-      return List.of();
+      List<PoolForge> vetoed = new ArrayList<>(pools.size());
+      for (PoolProducer pp : pools) {
+        vetoed.add(
+            new PoolForge(
+                pp,
+                Optional.empty(),
+                0L,
+                BlockProducer.OutcomeReason.CHAIN_VETO,
+                null));
+      }
+      return vetoed;
     }
     List<PoolForge> outcomes = new ArrayList<>(pools.size());
     for (PoolProducer pp : pools) {
-      pp.sigmaLookupNanos().set(0); // honest 0 if σ wasn't looked up this slot
-      long produceStart = System.nanoTime();
-      Optional<ForgeLoop.Forged> forged = pp.producer().produce(clock);
-      outcomes.add(new PoolForge(pp, forged, System.nanoTime() - produceStart));
+      outcomes.add(produceOne(pp, clock, null));
     }
     return outcomes;
   }
@@ -1030,34 +1128,111 @@ public final class ProducerService {
    * ms serial-VRF batch (#104 forged the slot only after all ~20 pools' leader checks ran). The
    * returned list still has one entry per pool, in order, so the caller emits per-pool leadership
    * telemetry exactly as the live path does. {@code mayForge} is the chain-level gate, checked
-   * ONCE; a veto returns an empty list (no pool forges), matching {@link #produceAll}. Pure-ish (no
-   * sleep/I/O), so the no-VRF-batch contract is unit-testable with stub producers.
+   * ONCE; a veto returns per-pool outcomes, marking scheduled leaders as {@code FORGE_VETO} and
+   * non-leaders as {@code NOT_LED}. Pure-ish (no sleep/I/O), so the no-VRF-batch contract is
+   * unit-testable with stub producers.
    */
   public static List<PoolForge> produceScheduled(
       List<PoolProducer> pools, int[] leaderIndices, Clock clock, BooleanSupplier mayForge) {
+    boolean[] elected = scheduledLeaders(pools.size(), leaderIndices);
     if (mayForge != null && !mayForge.getAsBoolean()) {
-      return List.of();
-    }
-    boolean[] elected = new boolean[pools.size()];
-    for (int idx : leaderIndices) {
-      if (idx >= 0 && idx < elected.length) { // defensive: a schedule can only elect known pools
-        elected[idx] = true;
+      List<PoolForge> vetoed = new ArrayList<>(pools.size());
+      for (int i = 0; i < pools.size(); i++) {
+        vetoed.add(
+            new PoolForge(
+                pools.get(i),
+                Optional.empty(),
+                0L,
+                elected[i]
+                    ? BlockProducer.OutcomeReason.FORGE_VETO
+                    : BlockProducer.OutcomeReason.NOT_LED,
+                elected[i]));
       }
+      return vetoed;
     }
     List<PoolForge> outcomes = new ArrayList<>(pools.size());
     for (int i = 0; i < pools.size(); i++) {
       PoolProducer pp = pools.get(i);
       if (elected[i]) {
-        pp.sigmaLookupNanos().set(0); // honest 0 if σ wasn't looked up this slot
-        long produceStart = System.nanoTime();
-        Optional<ForgeLoop.Forged> forged = pp.producer().produce(clock);
-        outcomes.add(new PoolForge(pp, forged, System.nanoTime() - produceStart));
+        outcomes.add(produceOne(pp, clock, true));
       } else {
         // NOT elected this slot: no produce(), no VRF. Report "did not lead" for telemetry parity.
-        outcomes.add(new PoolForge(pp, Optional.empty(), 0L));
+        outcomes.add(
+            new PoolForge(
+                pp,
+                Optional.empty(),
+                0L,
+                BlockProducer.OutcomeReason.NOT_LED,
+                false));
       }
     }
     return outcomes;
+  }
+
+  private static boolean[] scheduledLeaders(int poolCount, int[] leaderIndices) {
+    boolean[] elected = new boolean[poolCount];
+    for (int idx : leaderIndices) {
+      if (idx >= 0 && idx < elected.length) { // defensive: a schedule can only elect known pools
+        elected[idx] = true;
+      }
+    }
+    return elected;
+  }
+
+  private static PoolForge produceOne(PoolProducer pp, Clock clock, Boolean scheduledLeader) {
+    pp.sigmaLookupNanos().set(0); // honest 0 if σ wasn't looked up this slot
+    long produceStart = System.nanoTime();
+    try {
+      Optional<ForgeLoop.Forged> forged = pp.producer().produce(clock);
+      BlockProducer.OutcomeReason reason = outcomeReason(pp, forged);
+      return new PoolForge(
+          pp, forged, System.nanoTime() - produceStart, reason, eligibleLed(reason, scheduledLeader));
+    } catch (RuntimeException e) {
+      return new PoolForge(
+          pp,
+          Optional.empty(),
+          System.nanoTime() - produceStart,
+          BlockProducer.OutcomeReason.EXCEPTION,
+          scheduledLeader);
+    }
+  }
+
+  private static BlockProducer.OutcomeReason outcomeReason(
+      PoolProducer pp, Optional<ForgeLoop.Forged> forged) {
+    if (forged.isPresent()) {
+      return BlockProducer.OutcomeReason.FORGED;
+    }
+    BlockProducer.OutcomeReason producerReason = pp.producer().lastOutcomeReason();
+    if (producerReason == BlockProducer.OutcomeReason.NO_ETA
+        || producerReason == BlockProducer.OutcomeReason.NO_SIGMA) {
+      return producerReason;
+    }
+    if (pp.loop() == null) {
+      return producerReason;
+    }
+    ForgeLoop.ForgeDecision decision = pp.loop().lastDecision();
+    if (decision.slot() != pp.producer().lastSlot()) {
+      return producerReason;
+    }
+    return switch (decision.reason()) {
+      case FORGED -> BlockProducer.OutcomeReason.FORGED;
+      case KES_EXPIRED -> BlockProducer.OutcomeReason.KES_EXPIRED;
+      case FORGE_VETO -> BlockProducer.OutcomeReason.FORGE_VETO;
+      case TIP_MOVED -> BlockProducer.OutcomeReason.TIP_MOVED;
+      case NOT_LED -> producerReason;
+    };
+  }
+
+  private static Boolean eligibleLed(
+      BlockProducer.OutcomeReason reason, Boolean scheduledLeader) {
+    if (scheduledLeader != null) {
+      return scheduledLeader;
+    }
+    return switch (reason) {
+      case FORGED, KES_EXPIRED, FORGE_VETO, TIP_MOVED, EXCEPTION -> Boolean.TRUE;
+      case NOT_LED -> Boolean.FALSE;
+      case NO_ETA, NO_SIGMA, CHAIN_VETO -> null;
+    };
   }
 
   /**
@@ -1153,11 +1328,13 @@ public final class ProducerService {
 
   // --- bean.forge.* JFR emission (live-perf D9; free when no recording is active) ---
 
-  private static void emitLeadership(long slot, boolean forged) {
+  private static void emitLeadership(long slot, PoolForge pf) {
     ForgeEvents.Leadership ev = new ForgeEvents.Leadership();
     if (ev.shouldCommit()) {
       ev.slot = slot;
-      ev.forged = forged;
+      ev.forged = pf.forged().isPresent();
+      ev.reason = reasonName(pf.reason());
+      ev.eligibleLed = Boolean.TRUE.equals(pf.eligibleLed());
       ev.commit();
     }
   }

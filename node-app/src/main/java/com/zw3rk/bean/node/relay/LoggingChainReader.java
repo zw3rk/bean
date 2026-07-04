@@ -19,6 +19,7 @@ package com.zw3rk.bean.node.relay;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.Tip;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.node.ConsumerRegistry;
 import com.zw3rk.bean.node.DiffusionObserver;
 import com.zw3rk.bean.node.DiffusionPath;
@@ -231,8 +232,24 @@ public final class LoggingChainReader implements ChainReader {
         delegate.blockRange(from, to); // keep the delegate's (possibly optimised) scan
     if (!blocks.isEmpty()) {
       note(blocks.size(), to.slotNo());
+      observeRangePulls(blocks);
     }
     return blocks;
+  }
+
+  private void observeRangePulls(List<byte[]> blocks) {
+    for (byte[] block : blocks) {
+      try {
+        BlockView view = BlockView.decode(block);
+        if (view.isParsed()) {
+          diffusion.onPull(view.headerHash(), view.header().slot(), peer, path);
+        }
+      } catch (RuntimeException ignored) {
+        // LoggingChainReader is telemetry-only. A malformed or not-yet-parsed range block should
+        // not turn a successful BlockFetch serve into a failed serve; exact per-block pulls are
+        // emitted when BlockView can recover the point from the bytes.
+      }
+    }
   }
 
   /**

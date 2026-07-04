@@ -27,6 +27,7 @@ import com.zw3rk.bean.node.ConsumerRegistry;
 import com.zw3rk.bean.node.DiffusionObserver;
 import com.zw3rk.bean.node.DiffusionPath;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
@@ -44,6 +45,7 @@ final class LoggingChainReaderTest {
     int blockCalls;
     int rangeCalls;
     int awaitCalls;
+    List<byte[]> rangeBlocks = List.of(new byte[] {1}, new byte[] {2}, new byte[] {3});
 
     @Override
     public Tip tip() {
@@ -77,7 +79,7 @@ final class LoggingChainReaderTest {
     @Override
     public List<byte[]> blockRange(Point from, Point to) {
       rangeCalls++;
-      return List.of(new byte[] {1}, new byte[] {2}, new byte[] {3});
+      return rangeBlocks;
     }
   }
 
@@ -219,6 +221,40 @@ final class LoggingChainReaderTest {
     assertEquals(List.of(DiffusionPath.RELAY_EGRESS), pullPaths, "pull tagged RELAY_EGRESS");
     assertEquals(
         List.of(DiffusionPath.RELAY_EGRESS), announcePaths, "announce tagged RELAY_EGRESS");
+  }
+
+  @Test
+  void feedsDiffusionObserverPullsForEveryDecodedBlockInBatchFetch() {
+    // FAD-16: optimized ChainReader.blockRange implementations bypass block(point), so the
+    // decorator must recover each block's point from the returned bytes and emit one pull per
+    // parsed block. Otherwise range BlockFetch traffic is invisible to forge adoption telemetry.
+    FakeReader delegate = new FakeReader();
+    List<RelayChainFixtures.Blk> chain = RelayChainFixtures.chain(3);
+    delegate.rangeBlocks = chain.stream().map(RelayChainFixtures.Blk::body).toList();
+    List<Long> slots = new ArrayList<>();
+    List<String> hashes = new ArrayList<>();
+    List<DiffusionPath> paths = new ArrayList<>();
+    DiffusionObserver obs =
+        new DiffusionObserver() {
+          @Override
+          public void onPull(byte[] h, long slot, String peer, DiffusionPath path) {
+            slots.add(slot);
+            hashes.add(HexFormat.of().formatHex(h));
+            paths.add(path);
+          }
+        };
+    LoggingChainReader reader =
+        new LoggingChainReader(delegate, "relay:ord", obs, DiffusionPath.RELAY_EGRESS);
+
+    reader.blockRange(chain.get(0).point(), chain.get(2).point());
+
+    assertEquals(chain.stream().map(RelayChainFixtures.Blk::slot).toList(), slots);
+    assertEquals(
+        chain.stream().map(b -> HexFormat.of().formatHex(b.headerHash())).toList(), hashes);
+    assertEquals(
+        List.of(
+            DiffusionPath.RELAY_EGRESS, DiffusionPath.RELAY_EGRESS, DiffusionPath.RELAY_EGRESS),
+        paths);
   }
 
   @Test

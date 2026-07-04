@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.IntSupplier;
@@ -64,6 +65,9 @@ public final class DiffusionTracker implements DiffusionObserver {
   // #102: bound on early (pre-register) announces stashed by hash — mostly non-forged catch-up
   // serves that are never registered, so cap it and evict oldest-first.
   private static final int MAX_PENDING_ANNOUNCE = 512;
+  // FAD-16: same race exists for BlockFetch pulls. Bound the stash separately so non-forged
+  // catch-up range serves cannot grow memory unbounded before any producer register() appears.
+  private static final int MAX_PENDING_PULL = 512;
   private static final long DEFAULT_FLUSH_MS = 30_000;
   // Network-scoped default so a preview and a preprod producer on the same host write SEPARATE
   // files (forge-diffusion-<network>.csv) instead of intermixing into one — overridable verbatim
@@ -96,6 +100,10 @@ public final class DiffusionTracker implements DiffusionObserver {
   // the header before it registers the forged block). Kept in its own map so a direct AND a relay
   // announce can both be stashed for one block; both are backfilled on register.
   private final Map<String, Long> pendingRelayAnnounce = new ConcurrentHashMap<>();
+  // FAD-16: pre-register pulls are backfilled like announces. The samples keep first-ten timings;
+  // the count tracks all pulls so the CSV denominator is not silently capped at 10.
+  private final Map<String, PendingPulls> pendingPull = new ConcurrentHashMap<>();
+  private final Map<String, PendingPulls> pendingRelayPull = new ConcurrentHashMap<>();
   private final LongSupplier nowNanos;
   private final Consumer<String> csvSink;
   private final long flushAfterMillis;
@@ -170,6 +178,7 @@ public final class DiffusionTracker implements DiffusionObserver {
     Entry e =
         new Entry(
             slot, blockNo, key, Instant.now(), nowNanos.getAsLong(), readyConsumers.getAsInt());
+    entries.put(key, e);
     // #102 race fix: the block is servable the instant ForgeLoop appends it — BEFORE this register
     // —
     // so a tip-following peer's RollForward can fire onAnnounce first (it stashed the time by
@@ -185,7 +194,14 @@ public final class DiffusionTracker implements DiffusionObserver {
     if (earlyRelay != null) {
       e.relayAnnounceNanos.set(earlyRelay);
     }
-    entries.put(key, e);
+    PendingPulls earlyPulls = pendingPull.remove(key);
+    if (earlyPulls != null) {
+      e.addPulls(false, earlyPulls.snapshot());
+    }
+    PendingPulls earlyRelayPulls = pendingRelayPull.remove(key);
+    if (earlyRelayPulls != null) {
+      e.addPulls(true, earlyRelayPulls.snapshot());
+    }
     if (entries.size() > MAX_TRACKED) {
       evictOldest();
     }
@@ -255,17 +271,25 @@ public final class DiffusionTracker implements DiffusionObserver {
 
   /** Append a pull time for {@code key} into the direct or relay bucket (capped at MAX_PULLS). */
   private void recordPull(String key, boolean relay) {
+    long t = nowNanos.getAsLong();
     Entry e = entries.get(key);
     if (e == null) {
+      recordPendingPull(key, relay, t);
       return;
     }
-    long t = nowNanos.getAsLong();
-    List<Long> target = relay ? e.relayPullNanos : e.pullNanos;
-    synchronized (target) {
-      if (target.size() < MAX_PULLS) {
-        target.add(t);
+    e.addPull(relay, t);
+  }
+
+  private void recordPendingPull(String key, boolean relay, long nanos) {
+    Map<String, PendingPulls> stash = relay ? pendingRelayPull : pendingPull;
+    if (!stash.containsKey(key) && stash.size() >= MAX_PENDING_PULL) {
+      var it = stash.keySet().iterator();
+      if (it.hasNext()) {
+        it.next();
+        it.remove();
       }
     }
+    stash.computeIfAbsent(key, ignored -> new PendingPulls()).add(nanos);
   }
 
   /** Emit the row for {@code key} (if still tracked) and stop tracking it. Idempotent. */
@@ -285,17 +309,17 @@ public final class DiffusionTracker implements DiffusionObserver {
     Collections.sort(pulls); // ascending arrival order (defensive against concurrent appends)
     double[] pullMs = new double[pulls.size()];
     for (int i = 0; i < pulls.size(); i++) {
-      pullMs[i] = (pulls.get(i) - e.forgeNanos) / 1e6;
+      // FAD-16: a backfilled pull can predate the register baseline by microseconds. It is an
+      // at-forge pull, not negative diffusion latency.
+      pullMs[i] = Math.max(0.0, (pulls.get(i) - e.forgeNanos) / 1e6);
     }
+    int pullCount = e.pullCount.get();
     // A1: relay-egress bucket — first relay announce (clamped ≥0 like the direct one) and the count
     // of relay pulls. A relay-only forge lands here with the direct fields blank/0.
     long ra = e.relayAnnounceNanos.get();
     double relayAnnounceMs =
         ra == Long.MIN_VALUE ? Double.NaN : Math.max(0.0, (ra - e.forgeNanos) / 1e6);
-    int relayPulls;
-    synchronized (e.relayPullNanos) {
-      relayPulls = e.relayPullNanos.size();
-    }
+    int relayPulls = e.relayPullCount.get();
     csvSink.accept(
         diffusionCsvRow(
             e.forgedAt.toString(),
@@ -304,6 +328,7 @@ public final class DiffusionTracker implements DiffusionObserver {
             e.hashHex,
             announceMs,
             pullMs,
+            pullCount,
             e.readyConsumers,
             relayAnnounceMs,
             relayPulls));
@@ -321,6 +346,7 @@ public final class DiffusionTracker implements DiffusionObserver {
       String hashHex,
       double announceMs,
       double[] pullMs,
+      int pullCount,
       int readyConsumers,
       double relayAnnounceMs,
       int relayPulls) {
@@ -335,7 +361,7 @@ public final class DiffusionTracker implements DiffusionObserver {
         .append(',')
         .append(Double.isNaN(announceMs) ? "" : String.format(Locale.ROOT, "%.3f", announceMs))
         .append(',')
-        .append(pullMs.length);
+        .append(pullCount);
     for (int i = 0; i < MAX_PULLS; i++) {
       sb.append(',');
       if (i < pullMs.length) {
@@ -388,12 +414,14 @@ public final class DiffusionTracker implements DiffusionObserver {
     final long forgeNanos;
     final int readyConsumers; // #48: parked-at-tip count frozen at the forge instant (-1 = unknown)
     final AtomicLong announceNanos = new AtomicLong(Long.MIN_VALUE);
+    final AtomicInteger pullCount = new AtomicInteger();
     final List<Long> pullNanos = new ArrayList<>(); // guarded by itself; capped at MAX_PULLS
     // A1: relay-egress bucket (producer → fly relay). First relay announce + relay pulls, kept
     // apart
     // from the direct-peer fields so the trailing relay_announce_ms/relay_n_pulls columns are
     // exact.
     final AtomicLong relayAnnounceNanos = new AtomicLong(Long.MIN_VALUE);
+    final AtomicInteger relayPullCount = new AtomicInteger();
     final List<Long> relayPullNanos = new ArrayList<>(); // guarded by itself; capped at MAX_PULLS
 
     Entry(
@@ -410,5 +438,48 @@ public final class DiffusionTracker implements DiffusionObserver {
       this.forgeNanos = forgeNanos;
       this.readyConsumers = readyConsumers;
     }
+
+    void addPull(boolean relay, long nanos) {
+      AtomicInteger count = relay ? relayPullCount : pullCount;
+      List<Long> samples = relay ? relayPullNanos : pullNanos;
+      count.incrementAndGet();
+      synchronized (samples) {
+        if (samples.size() < MAX_PULLS) {
+          samples.add(nanos);
+        }
+      }
+    }
+
+    void addPulls(boolean relay, PullSnapshot snapshot) {
+      AtomicInteger count = relay ? relayPullCount : pullCount;
+      List<Long> samples = relay ? relayPullNanos : pullNanos;
+      count.addAndGet(snapshot.count());
+      synchronized (samples) {
+        for (long nanos : snapshot.samples()) {
+          if (samples.size() >= MAX_PULLS) {
+            break;
+          }
+          samples.add(nanos);
+        }
+      }
+    }
   }
+
+  private static final class PendingPulls {
+    private final List<Long> samples = new ArrayList<>();
+    private int count;
+
+    synchronized void add(long nanos) {
+      count++;
+      if (samples.size() < MAX_PULLS) {
+        samples.add(nanos);
+      }
+    }
+
+    synchronized PullSnapshot snapshot() {
+      return new PullSnapshot(new ArrayList<>(samples), count);
+    }
+  }
+
+  private record PullSnapshot(List<Long> samples, int count) {}
 }

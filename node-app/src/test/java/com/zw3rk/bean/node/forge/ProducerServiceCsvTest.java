@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.ForgeLoop;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -81,5 +82,51 @@ final class ProducerServiceCsvTest {
     assertEquals("0.000", c[8]); // vrf
     assertEquals("0.000", c[12]); // residual
     assertEquals("ff", c[13]); // hash
+  }
+
+  @Test
+  void ledSlotOutcomeRowCarriesReasonAndEligibleDenominatorFlag() {
+    ForgeLoop.Forged b = forged(4398374L, 115230955L, new byte[] {0x4b, (byte) 0xb3, 0x1f});
+    String row =
+        ProducerService.ledSlotCsvRow(
+            "2026-07-04T00:00:00Z",
+            "preview",
+            115230955L,
+            "deadbeefcafef00d1234",
+            BlockProducer.OutcomeReason.FORGED,
+            Boolean.TRUE,
+            Optional.of(b));
+
+    String[] c = row.trim().split(",", -1);
+    assertEquals(9, c.length, row);
+    assertEquals("2026-07-04T00:00:00Z", c[0]);
+    assertEquals("preview", c[1]);
+    assertEquals("115230955", c[2]);
+    assertEquals("deadbeefcafef00d", c[3]);
+    assertEquals("forged", c[4]);
+    assertEquals("true", c[5], "counts in adopted / eligible led slots");
+    assertEquals("true", c[6]);
+    assertEquals("4398374", c[7]);
+    assertEquals("4bb31f", c[8]);
+  }
+
+  @Test
+  void ledSlotOutcomeUnknownEligibilityIsBlank() {
+    String row =
+        ProducerService.ledSlotCsvRow(
+            "T",
+            "preview",
+            7L,
+            "abcd",
+            BlockProducer.OutcomeReason.CHAIN_VETO,
+            null,
+            Optional.empty());
+
+    String[] c = row.trim().split(",", -1);
+    assertEquals("chain_veto", c[4]);
+    assertEquals("", c[5], "pre-leadership veto cannot assert denominator membership");
+    assertEquals("false", c[6]);
+    assertEquals("", c[7]);
+    assertEquals("", c[8]);
   }
 }

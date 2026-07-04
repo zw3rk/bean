@@ -92,6 +92,10 @@ final class ProducerServiceTest {
     long forged = outcomes.stream().filter(o -> o.forged().isPresent()).count();
     assertEquals(2, forged, "both leading pools forge in the shared step — not just the first");
     assertEquals(3, produceCalls.get(), "every pool's produce() is consulted exactly once");
+    assertEquals(BlockProducer.OutcomeReason.FORGED, outcomes.get(0).reason());
+    assertEquals(Boolean.TRUE, outcomes.get(0).eligibleLed());
+    assertEquals(BlockProducer.OutcomeReason.NOT_LED, outcomes.get(1).reason());
+    assertEquals(Boolean.FALSE, outcomes.get(1).eligibleLed());
   }
 
   @Test
@@ -103,7 +107,12 @@ final class ProducerServiceTest {
     List<ProducerService.PoolForge> outcomes =
         ProducerService.produceAll(pools, CLOCK, () -> false);
 
-    assertTrue(outcomes.isEmpty(), "a chain-level mayForge veto skips the whole slot");
+    assertEquals(2, outcomes.size(), "a chain-level mayForge veto is now observable per pool");
+    assertTrue(outcomes.stream().allMatch(o -> o.forged().isEmpty()));
+    assertTrue(
+        outcomes.stream().allMatch(o -> o.reason() == BlockProducer.OutcomeReason.CHAIN_VETO));
+    assertTrue(
+        outcomes.stream().allMatch(o -> o.eligibleLed() == null), "leadership was not evaluated");
     assertEquals(0, produceCalls.get(), "produce() is never called when the slot is vetoed");
   }
 
@@ -131,6 +140,9 @@ final class ProducerServiceTest {
     assertTrue(
         outcomes.get(1).forged().isEmpty(),
         "the un-elected pool has no forged outcome and was never consulted");
+    assertEquals(Boolean.TRUE, outcomes.get(0).eligibleLed());
+    assertEquals(Boolean.FALSE, outcomes.get(1).eligibleLed());
+    assertEquals(Boolean.TRUE, outcomes.get(2).eligibleLed());
   }
 
   @Test
@@ -147,6 +159,10 @@ final class ProducerServiceTest {
     assertEquals(0, produceCalls.get(), "a non-led slot runs NO produce()/VRF for any pool");
     assertEquals(2, outcomes.size(), "still one (empty) outcome per pool for telemetry");
     assertTrue(outcomes.stream().allMatch(o -> o.forged().isEmpty()), "nobody forged");
+    assertTrue(
+        outcomes.stream().allMatch(o -> o.reason() == BlockProducer.OutcomeReason.NOT_LED),
+        "non-led slots are explicit");
+    assertTrue(outcomes.stream().allMatch(o -> Boolean.FALSE.equals(o.eligibleLed())));
   }
 
   @Test
@@ -158,7 +174,11 @@ final class ProducerServiceTest {
     List<ProducerService.PoolForge> outcomes =
         ProducerService.produceScheduled(pools, new int[] {0, 1}, CLOCK, () -> false);
 
-    assertTrue(outcomes.isEmpty(), "a chain-level veto skips the whole slot, elected or not");
+    assertEquals(2, outcomes.size(), "a scheduled veto is attributed to the elected pools");
+    assertTrue(outcomes.stream().allMatch(o -> o.forged().isEmpty()));
+    assertTrue(
+        outcomes.stream().allMatch(o -> o.reason() == BlockProducer.OutcomeReason.FORGE_VETO));
+    assertTrue(outcomes.stream().allMatch(o -> Boolean.TRUE.equals(o.eligibleLed())));
     assertEquals(0, produceCalls.get(), "produce() never runs under a veto");
   }
 

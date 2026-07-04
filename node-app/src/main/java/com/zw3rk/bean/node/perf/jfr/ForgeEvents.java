@@ -32,7 +32,10 @@ public final class ForgeEvents {
 
   private ForgeEvents() {}
 
-  /** A slot leadership outcome. {@code forged} is whether the producer led and produced a block. */
+  /**
+   * A slot leadership outcome. {@code reason} is the normalized led-slot taxonomy used by the CSV
+   * denominator; {@code eligibleLed} marks rows that count toward adopted / eligible led slots.
+   */
   @Name(BeanEventNames.FORGE_LEADERSHIP)
   @Label("Forge Leadership")
   @Category({"bean", "forge"})
@@ -43,6 +46,12 @@ public final class ForgeEvents {
 
     @Label("Forged")
     public boolean forged;
+
+    @Label("Reason")
+    public String reason;
+
+    @Label("Eligible Led")
+    public boolean eligibleLed;
   }
 
   /** A block this node forged, and how late after slot start its bytes were ready. */

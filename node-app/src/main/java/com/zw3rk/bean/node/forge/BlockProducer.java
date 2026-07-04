@@ -57,6 +57,19 @@ public final class BlockProducer {
     Optional<ForgeLoop.Forged> forge(Clock wallClock, byte[] epochNonce, Ratio sigma, Ratio f);
   }
 
+  /** Producer-side outcome before or after the consensus forge loop runs. */
+  public enum OutcomeReason {
+    NOT_LED,
+    FORGED,
+    NO_ETA,
+    NO_SIGMA,
+    KES_EXPIRED,
+    FORGE_VETO,
+    TIP_MOVED,
+    EXCEPTION,
+    CHAIN_VETO
+  }
+
   private final ForgeFn forge;
   private final SlotSource slots;
   private final EpochSchedule epochs;
@@ -68,6 +81,8 @@ public final class BlockProducer {
 
   private PraosNonces nonces;
   private long currentEpoch;
+  private OutcomeReason lastOutcomeReason = OutcomeReason.NOT_LED;
+  private long lastSlot = -1L;
 
   /** The current wall-clock slot — the same source the forge step uses, so they agree. */
   @FunctionalInterface
@@ -142,6 +157,7 @@ public final class BlockProducer {
    */
   public synchronized Optional<ForgeLoop.Forged> produce(Clock wallClock) {
     long slot = slots.currentSlot(wallClock);
+    lastSlot = slot;
     long epoch = epochs.epochOf(slot);
 
     byte[] epochNonce;
@@ -150,6 +166,7 @@ public final class BlockProducer {
       // reached this epoch — better a missed slot than a block with a stale η the network rejects.
       epochNonce = followEpochNonce.forEpoch(epoch);
       if (epochNonce == null) {
+        lastOutcomeReason = OutcomeReason.NO_ETA;
         return Optional.empty();
       }
       currentEpoch = epoch; // track for σ lookup; the follow owns η maintenance in this mode
@@ -162,8 +179,13 @@ public final class BlockProducer {
       epochNonce = nonces.epoch().value();
     }
     Ratio sigma = sigmaForEpoch.apply(currentEpoch);
+    if (sigma == null || sigma.numerator().signum() <= 0 || sigma.denominator().signum() <= 0) {
+      lastOutcomeReason = OutcomeReason.NO_SIGMA;
+      return Optional.empty();
+    }
 
     Optional<ForgeLoop.Forged> forged = forge.forge(wallClock, epochNonce, sigma, activeSlotCoeff);
+    lastOutcomeReason = forged.isPresent() ? OutcomeReason.FORGED : OutcomeReason.NOT_LED;
     if (followEpochNonce == null) {
       forged.ifPresent(
           fg -> {
@@ -179,6 +201,16 @@ public final class BlockProducer {
           });
     }
     return forged;
+  }
+
+  /** The normalized reason from the most recent {@link #produce} call. */
+  public OutcomeReason lastOutcomeReason() {
+    return lastOutcomeReason;
+  }
+
+  /** The wall-clock slot evaluated by the most recent {@link #produce} call. */
+  public long lastSlot() {
+    return lastSlot;
   }
 
   /** The maintained Praos nonces (for tests / diagnostics). */

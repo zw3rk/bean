@@ -120,16 +120,34 @@ final class DiffusionTrackerTest {
     Fixture f = new Fixture();
     f.now.set(0);
     f.tracker.register(HASH, 1L, 1L);
-    for (int i = 1; i <= 15; i++) { // 15 peers pull; only the first 10 are kept
+    for (int i = 1; i <= 15; i++) { // 15 peers pull; only the first 10 timings are kept
       f.now.set(i * 1_000_000L);
       f.tracker.onPull(HASH, 1L, "peer" + i);
     }
     f.tracker.flush(HASH_HEX);
 
     String[] c = f.rows.get(0).trim().split(",", -1);
-    assertEquals(String.valueOf(DiffusionTracker.MAX_PULLS), c[5], "n_pulls capped");
+    assertEquals("15", c[5], "n_pulls is the total pull count, not the sample cap");
     assertEquals("1.000", c[6]); // pull1
     assertEquals("10.000", c[15]); // pull10 (the 10th, not the 15th)
+  }
+
+  @Test
+  void backfillsPullServedBeforeRegister() {
+    // FAD-16: BlockFetch can serve a freshly appended block before register() creates the tracker
+    // entry. The pull must be stashed by hash and backfilled, otherwise an early successful fetch
+    // disappears from the adoption denominator.
+    Fixture f = new Fixture();
+    f.now.set(2_000_000);
+    f.tracker.onPull(HASH, 1L, "peerA"); // stashed; no entry yet
+    f.now.set(5_000_000);
+    f.tracker.register(HASH, 1L, 1L);
+
+    f.tracker.flush(HASH_HEX);
+
+    String[] c = f.rows.get(0).trim().split(",", -1);
+    assertEquals("1", c[5], "pre-register pull is counted after register");
+    assertEquals("0.000", c[6], "pre-register pull latency is clamped to forge instant");
   }
 
   @Test
@@ -163,6 +181,7 @@ final class DiffusionTrackerTest {
             "4bb31f",
             Double.NaN,
             new double[] {7.25},
+            1,
             4, // ready_consumers
             9.5, // relay_announce_ms
             1); // relay_n_pulls
@@ -186,7 +205,16 @@ final class DiffusionTrackerTest {
     // 0.
     String row =
         DiffusionTracker.diffusionCsvRow(
-            "2026-06-20T20:00:00Z", 1L, 1L, "ab", 1.0, new double[] {}, -1, Double.NaN, 0);
+            "2026-06-20T20:00:00Z",
+            1L,
+            1L,
+            "ab",
+            1.0,
+            new double[] {},
+            0,
+            -1,
+            Double.NaN,
+            0);
     String[] c = row.trim().split(",", -1);
     assertEquals(19, c.length);
     assertEquals("", c[16], "unknown readiness ⇒ blank trailing field");
@@ -275,14 +303,14 @@ final class DiffusionTrackerTest {
     f.tracker.register(HASH, 1L, 1L);
     for (int i = 1;
         i <= 15;
-        i++) { // 15 relay machines pull; only 10 counted (symmetry with direct)
+        i++) { // 15 relay machines pull; only 10 timing samples retained (symmetry with direct)
       f.now.set(i * 1_000_000L);
       f.tracker.onPull(HASH, 1L, "relay" + i, DiffusionPath.RELAY_EGRESS);
     }
     f.tracker.flush(HASH_HEX);
 
     String[] c = f.rows.get(0).trim().split(",", -1);
-    assertEquals(String.valueOf(DiffusionTracker.MAX_PULLS), c[18], "relay_n_pulls capped");
+    assertEquals("15", c[18], "relay_n_pulls is the total relay pull count");
   }
 
   @Test
@@ -304,6 +332,21 @@ final class DiffusionTrackerTest {
     assertEquals(
         "0.000", c[17], "relay announce served before register is captured (clamped to forge)");
     assertEquals("1", c[18], "the relay pull is recorded");
+  }
+
+  @Test
+  void backfillsRelayPullServedBeforeRegister() {
+    Fixture f = new Fixture();
+    f.now.set(2_000_000);
+    f.tracker.onPull(HASH, 1L, "relay:ord", DiffusionPath.RELAY_EGRESS);
+    f.now.set(5_000_000);
+    f.tracker.register(HASH, 1L, 1L);
+
+    f.tracker.flush(HASH_HEX);
+
+    String[] c = f.rows.get(0).trim().split(",", -1);
+    assertEquals("0", c[5], "no direct pulls");
+    assertEquals("1", c[18], "pre-register relay pull is counted after register");
   }
 
   @Test

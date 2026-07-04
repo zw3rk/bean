@@ -37,11 +37,12 @@ case "$NET" in
   preview)
     BUNDLE=$BASE/cardano-bean-6e0bd80d1-darwin-arm64
     export JAVA_TOOL_OPTIONS="-Dcardano.bean.peer.leadership.off=true"  # #158 σ-undercount mitigation (hidden from ps)
+    PEER_RANK="${BEAN_PREVIEW_PEER_RANK:-tip-delivery}"                 # FAD-08: one-producer rollout; rollback=adoption
     cd "$BASE" || exit 1                                                # db → ~/bean/db/preview
     KEYS=$BASE/keys; NODELOG=$BASE/node.log
     ARGS=(--network preview --snapshot "$BASE/preview-dlnew/ledger/116022269" --insecure-snapshot
       --producer --protocol-major 11 --peers preview-node.play.dev.cardano.org:3001
-      --ledger-peers 20 --follow-pipeline-depth 16 --peer-rank adoption --listen 3001
+      --ledger-peers 20 --follow-pipeline-depth 16 --peer-rank "$PEER_RANK" --listen 3001
       --relay 149.248.207.219:4001
       --relay-auth-skey "$BASE/relay-creds/preview/relay-auth.skey"
       --relay-auth-cert "$BASE/relay-creds/preview/relay-auth.cert"
@@ -51,13 +52,14 @@ case "$NET" in
     BUNDLE=$BASE/cardano-bean-6e0bd80d1-darwin-arm64
     cd /Users/angerman || exit 1                                        # db → /Users/angerman/db/preprod
     ulimit -n 8192 2>/dev/null || true
+    PEER_RANK="${BEAN_PREPROD_PEER_RANK:-adoption}"                     # hold until preview tip-delivery soak passes
     KEYS=$BASE/keys-preprod; NODELOG=$BASE/preprod/node.log
     ARGS=(--network preprod --snapshot "$BASE/preprod-dlnew/ledger/126705142" --insecure-snapshot
       --producer --relay 149.248.207.219:4002
       --relay-auth-skey "$BASE/relay-creds/preprod/relay-auth.skey"
       --relay-auth-cert "$BASE/relay-creds/preprod/relay-auth.cert"
       --peers preprod-node.play.dev.cardano.org:3001
-      --ledger-peers 20 --follow-pipeline-depth 16 --peer-rank adoption --listen 3002
+      --ledger-peers 20 --follow-pipeline-depth 16 --peer-rank "$PEER_RANK" --listen 3002
       --forge-spin-to-boundary --forge-spin-pre-boundary-ms 25 --forge-veto monitor
       --leadership-ical "$BASE/preprod/leadership-next.ics") ;;
   leios)
