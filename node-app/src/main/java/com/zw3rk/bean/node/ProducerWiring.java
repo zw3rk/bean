@@ -62,11 +62,30 @@ final class ProducerWiring {
     return enactedMajor > Era.highestForgeableProtocolMajor();
   }
 
+  static void validateProtocolMajorOverride(
+      int protocolMajorArg, boolean producerMode, long networkMagic, boolean allowPublicOverride) {
+    if (protocolMajorArg < 0 || !producerMode || !NetworkTarget.isPublicCardanoMagic(networkMagic)) {
+      return;
+    }
+    if (allowPublicOverride) {
+      System.err.printf(
+          "⚒️  WARNING: allowing explicit --protocol-major %d on public producer magic=%d because"
+              + " BEAN_ALLOW_PUBLIC_PRODUCER_PROTOCOL_MAJOR_OVERRIDE is set (dev/test only)%n",
+          protocolMajorArg, networkMagic);
+      return;
+    }
+    throw new IllegalStateException(
+        "public-network producers must not use --protocol-major; the header protocol major is"
+            + " resolved from live enacted pparams at forge time. Remove the flag, or set"
+            + " BEAN_ALLOW_PUBLIC_PRODUCER_PROTOCOL_MAJOR_OVERRIDE=1 only for a deliberate dev/test"
+            + " run.");
+  }
+
   /**
-   * The protocol major bean forges at — the same resolution {@link #startBlockProducer} does, minus
-   * its log line: an explicit {@code --protocol-major} override wins, else it is detected from the
-   * snapshot's enacted pparams, else the devnet default. Extracted so the WP1 run-provenance row
-   * can report the identical value without re-implementing the rule.
+   * The protocol major bean forges at — the same resolution {@link #startBlockProducer} does, after
+   * the public-network override guard has run: an allowed explicit {@code --protocol-major} override
+   * wins, else it is detected from the snapshot's enacted pparams, else the devnet default. Extracted
+   * so the WP1 run-provenance row can report the identical value without re-implementing the rule.
    */
   static int resolveForgeProtocolMajor(int protocolMajorArg, byte[] snapshotStateBytes) {
     if (protocolMajorArg >= 0) {

@@ -339,6 +339,11 @@ public final class FullNodeMain {
 
     NetworkTarget target =
         targetSpec != null ? NetworkTarget.fromSpec(targetSpec) : NetworkTarget.resolve(network);
+    ProducerWiring.validateProtocolMajorOverride(
+        producerProtocolMajor,
+        producerMode,
+        target.magic(),
+        NodeConfig.isEnvTrue(System.getenv("BEAN_ALLOW_PUBLIC_PRODUCER_PROTOCOL_MAJOR_OVERRIDE")));
     // The per-node state directory. --db-dir overrides it (T1.3 #49 — N co-located instances on one
     // host); absent ⇒ the historical `db/<network>` default, so an unflagged deployment is
     // byte-identical. EVERYTHING this instance owns flows from here: ChainDb, the off-heap UTxO

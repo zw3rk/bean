@@ -7,7 +7,7 @@
 # UNIFORM across all nets: -Xmx5g + G1 free-ratio/periodic tuning + forge-decision log
 #   (this is what gives PREVIEW its missing -Xmx — the memory-freeze fix).
 # LEGITIMATELY per-net (kept in the case below): bundle (leios needs leios-m8), keys dir,
-#   snapshot/target, cwd/db, ports, relay, --protocol-major, the hidden env vars, and
+#   snapshot/target, cwd/db, ports, relay, devnet protocol-major, the hidden env vars, and
 #   leios's --leios-wire/--db-dir/--socket. It RESUMES from the existing db (never clears —
 #   that Hazard-1 cold-refold is a MANUAL-restart-only choice, wrong for crash-restarts).
 # ─────────────────────────────────────────────────────────────────────────────
@@ -45,7 +45,7 @@ case "$NET" in
     cd "$BASE" || exit 1                                                # db → ~/bean/db/preview
     KEYS=$BASE/keys; NODELOG=$BASE/node.log
     ARGS=(--network preview --snapshot "$BASE/preview-dlnew/ledger/116022269"
-      --producer --protocol-major 11 --peers preview-node.play.dev.cardano.org:3001
+      --producer --peers preview-node.play.dev.cardano.org:3001
       --ledger-peers 20 --follow-pipeline-depth 16 --peer-rank "$PEER_RANK" --listen 3001
       --relay 149.248.207.219:4001
       --relay-auth-skey "$BASE/relay-creds/preview/relay-auth.skey"
