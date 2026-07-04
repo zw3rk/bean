@@ -21,6 +21,15 @@
 #                   the provenance line (WP1; leios explicitly major=11 / Conway /
 #                   leios_produce=false) and take the body+KES split path (WP3b).
 #
+# It also covers the three owner-requested LAYOUT changes:
+#   CHANGE 1 — the aggregate's Row 2 is ONE cross-network mean-time GRID (rows = stages in fixed
+#              execution order, cols = networks, shared x-scale). The "mean-time grid:" console marker
+#              proves the grid path in BOTH phases (it uses the coarse means, always present).
+#   CHANGE 2 — the block FILL% is a per-row TIMELINE column between the pool TICKER and the bars,
+#              present only when stage-detail carries fullness (NEW phase) and gracefully ABSENT on
+#              the old CSVs — asserted via the "block fullness gutter:" marker.
+#   CHANGE 3 — tightened gutter spacing (visual; the geometry constants live in forge-plots.R).
+#
 # Run:  nix develop -c make forge-hardening-test   (or via the rWrapper nix shell)
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -183,12 +192,17 @@ check("leios: NO body+KES split (old CSV)", !has(le_old$text, "body+KES split:")
 # pools resolve to the fixture tickers, proving the 16-hex-prefix match against pool-tickers.csv.
 check("leios: ticker resolution on old CSV (2/2)", has(le_old$text, "pool tickers: resolved 2/2"))
 check("leios: resolved ticker name shown", has(le_old$text, "LEIOSA"))
-# Fullness is NEW-CSV only: no stage-detail file in phase (a) ⇒ no fullness headline.
+# Fullness is NEW-CSV only: no stage-detail file in phase (a) ⇒ no fullness headline AND no FILL%
+# gutter column — CHANGE 2's graceful fallback (the row stays "BLOCKNUM [chip] TICKER |bars|").
 check("leios: NO fullness summary (old CSV)", !has(le_old$text, "block fullness:"))
+check("leios: NO FILL% gutter column (old CSV)", !has(le_old$text, "block fullness gutter:"))
 
 ag_old <- run(forge_aggregate_R, c(p("agg-old.pdf")))
 check("aggregate renders (old CSVs), exit 0", ag_old$status == 0L)
 check("aggregate PDF written", file.exists(p("agg-old.pdf")))
+# CHANGE 1: the aggregate's Row 2 is the cross-network mean-time GRID (coarse means, always present),
+# so the grid path is taken even with OLD CSVs (no stage-detail needed).
+check("aggregate: mean-time grid rendered (old CSVs)", has(ag_old$text, "mean-time grid:"))
 
 # ══════════════════════════════════════════════════════════════════════════════
 # (b) NEW — add forge-run + forge-stage-detail; SAME metrics/diffusion inputs
@@ -220,12 +234,19 @@ check("leios: WP5.2 label still honest with detail present", has(le_new$text, "n
 check("preview: WP fullness summary present", has(pv_new$text, "block fullness: median"))
 check("preview: fullness quotes maxBlockBodySize basis", has(pv_new$text, "maxBlockBodySize"))
 check("leios: WP fullness summary present", has(le_new$text, "block fullness: median"))
+# CHANGE 2: with fullness present, the FILL% is a per-row gutter column (ticker → FILL% → bars) —
+# the stage-detail fullness now drives a timeline column, not the y-axis block_no suffix.
+check("preview: FILL% gutter column present (new CSV)", has(pv_new$text, "block fullness gutter:"))
+check("preview: FILL% column ordered ticker→FILL%→bars", has(pv_new$text, "ticker → FILL% → bars"))
+check("leios: FILL% gutter column present (new CSV)", has(le_new$text, "block fullness gutter:"))
 # Ticker resolution still holds with the NEW CSVs present.
 check("leios: ticker resolution on new CSV (2/2)", has(le_new$text, "pool tickers: resolved 2/2"))
 
 ag_new <- run(forge_aggregate_R, c(p("agg-new.pdf")))
 check("aggregate renders (new CSVs), exit 0", ag_new$status == 0L)
 check("aggregate PDF written", file.exists(p("agg-new.pdf")))
+# CHANGE 1: grid path taken with NEW CSVs too (grid uses the coarse means, not the body+KES split).
+check("aggregate: mean-time grid rendered (new CSVs)", has(ag_new$text, "mean-time grid:"))
 
 # ── summary ─────────────────────────────────────────────────────────────────────
 if (fails == 0L) {

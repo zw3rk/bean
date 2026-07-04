@@ -456,12 +456,17 @@ forge_prepare <- function(csv, dcsv = NULL, ocsv = NULL, rcsv = NULL, rdcsv = NU
   }
 
   # ── stacked stage segments on the slot-start axis (Panel A) ──────────────────
-  # The left gutter (below the "0" floor) carries, left→right: the fate chip, then the pool label.
-  # xlo widens a touch to give the pool label room without letting it collide with the "0" bars.
+  # The left gutter (below the "0" floor) carries, left→right: the fate chip, the pool TICKER, then
+  # the block FILL% — all fixed positions on the log x-axis below the "0" tick where the bars start.
+  # CHANGE 3 (tighten): the cluster is packed into a NARROW band that hugs the "0" floor, so a row
+  # reads "BLOCKNUM [chip] TICKER FILL% |bars|" as ONE compact row instead of spreading the items
+  # across the width. CHANGE 2 adds fill_x (the FILL% column, right-aligned so it sits immediately
+  # left of the bars regardless of ticker length). Positions are multipliers of FLOOR.
   FLOOR  <- 0.3
-  xlo    <- FLOOR * 0.10                              # left visual edge (a bit wider for the label)
-  chip_x <- FLOOR * 0.14                              # fate chip, near the left edge
-  pool_x <- FLOOR * 0.26                              # pool label origin (left-aligned toward "0")
+  xlo    <- FLOOR * 0.34                              # panel left edge — block_no sits just left of it
+  chip_x <- FLOOR * 0.40                              # fate chip, just inside the left edge
+  pool_x <- FLOOR * 0.46                              # pool TICKER origin (left-aligned, after the chip)
+  fill_x <- FLOOR * 0.92                              # block FILL% (right-aligned, hugging the bars)
   # Resolve the CSV's hex `pool` column → ticker (BEAN1-10 / JAVA0-9) for the gutter label. Absent
   # map or unknown pool ⇒ short hex, exactly as before. One console line names what resolved.
   tickers <- forge_load_tickers()
@@ -599,9 +604,11 @@ forge_prepare <- function(csv, dcsv = NULL, ocsv = NULL, rcsv = NULL, rdcsv = NU
     mutate(stage = factor(as.character(stage), levels = as.character(stage)),
            leg = sprintf("%s — %.0f%%", stage_labels[as.character(stage)], pct))
 
-  # Per-stage (unweighted) median — used by the split bar's median+weighted-mean quote (WP3b).
+  # Per-stage (unweighted) median — used by the split bar's median+weighted-mean quote (WP3b) AND
+  # (CHANGE 1) the cross-network mean-time GRID, which quotes "med · wmean" per cell.
   med_by_stage <- long %>% group_by(stage) %>% summarise(med_ms = median(ms), .groups = "drop")
   med_map <- setNames(med_by_stage$med_ms, as.character(med_by_stage$stage))
+  means$med_ms <- unname(med_map[as.character(means$stage)])   # carry the median alongside the wmean
 
   # ── WP3b: split the coarse `kes` (body+KES) bucket from forge-stage-detail-<net>.csv ─────────────
   # Present ⇒ decompose `kes` into its seven sub-stages; absent ⇒ means_split stays NULL and the
@@ -645,11 +652,14 @@ forge_prepare <- function(csv, dcsv = NULL, ocsv = NULL, rcsv = NULL, rdcsv = NU
   # ── block fullness (0–100%) from forge-stage-detail-<net>.csv (fullness columns) ─────────────────
   # The producer APPENDS block_bytes,tx_count,fullness_pct per forged block (fullness_pct is its own
   # 100·block-body-bytes / maxBlockBodySize against the real deployed parameter). Present ⇒ compute a
-  # median/max summary (headline, appended to the timeline subtitle) AND a per-timeline-row fullness
-  # for the y-axis "· NN%" suffix, joined detail→timeline by hash (slot fallback). Absent (old CSV) ⇒
-  # fullness_headline stays NULL and row_ylab is just block_no — the figure is exactly as before.
+  # median/max summary (headline, appended to the timeline subtitle) AND a per-timeline-row fullness.
+  # CHANGE 2: the per-row FILL% is now its OWN timeline column (a gutter label between the pool TICKER
+  # and the bars — see fill_lab / fill_x), NOT a "· NN%" suffix on the y-axis block_no. The y-axis
+  # label stays the plain block number. Absent (old CSV) ⇒ fullness_headline + fill_lab stay NULL and
+  # the row is exactly today's "BLOCKNUM [chip] TICKER |bars|" layout — the graceful fallback.
   fullness_headline <- NULL
-  row_ylab <- as.character(ord$block_no)
+  row_ylab <- as.character(ord$block_no)              # y-axis label = block number (FILL% moved to gutter)
+  fill_lab <- NULL                                    # per-row FILL% gutter labels (data.frame row,label)
   if (file.exists(sdcsv)) {
     fd <- tryCatch(read.csv(sdcsv, stringsAsFactors = FALSE, strip.white = TRUE), error = function(e) NULL)
     if (!is.null(fd) && nrow(fd) > 0 && "fullness_pct" %in% names(fd)) {
@@ -661,8 +671,8 @@ forge_prepare <- function(csv, dcsv = NULL, ocsv = NULL, rcsv = NULL, rdcsv = NU
         if (verbose) cat(sprintf(
           "block fullness: median %.1f%% · max %.1f%% over %d forged block(s) (vs maxBlockBodySize)\n",
           med_full, max_full, sum(okf)))
-        # Per-row fullness for the y-axis suffix: join detail→ord by hash (unique on leios forks),
-        # falling back to slot for a legacy detail CSV without a usable hash.
+        # Per-row fullness for the gutter FILL% column: join detail→ord by hash (unique on leios
+        # forks), falling back to slot for a legacy detail CSV without a usable hash.
         lookup <- function(keys_ord, keys_fd) {
           m <- fp[!duplicated(keys_fd)]; names(m) <- keys_fd[!duplicated(keys_fd)]
           suppressWarnings(as.numeric(m[keys_ord]))
@@ -675,7 +685,16 @@ forge_prepare <- function(csv, dcsv = NULL, ocsv = NULL, rcsv = NULL, rdcsv = NU
           v <- lookup(as.character(ord$slot), as.character(fd$slot))
         }
         has_v <- is.finite(v)
-        row_ylab[has_v] <- sprintf("%s · %.0f%%", as.character(ord$block_no)[has_v], v[has_v])
+        # CHANGE 2: build the FILL% gutter frame for the rows that matched a fullness value; rows with
+        # no match are simply omitted (never a blank/NA label). NULL when nothing matched (old CSV).
+        if (any(has_v)) {
+          fill_lab <- data.frame(row = ord$row[has_v],
+                                 label = sprintf("%.0f%%", v[has_v]),
+                                 stringsAsFactors = FALSE)
+          if (verbose) cat(sprintf(
+            "block fullness gutter: labelled %d/%d timeline row(s) with FILL%% (ticker → FILL%% → bars)\n",
+            sum(has_v), nrow(ord)))
+        }
       }
     }
   }
@@ -726,8 +745,9 @@ forge_prepare <- function(csv, dcsv = NULL, ocsv = NULL, rcsv = NULL, rdcsv = NU
     outc = outc, stage_dur = stage_dur, prop_pts = prop_pts, prop_line = prop_line,
     relay_pts = relay_pts,
     pool_lab = pool_lab, row_ylab = row_ylab, fullness_headline = fullness_headline,
+    fill_lab = fill_lab,
     xmax_data = xmax_data, x_breaks = x_breaks, x_labels = x_labels,
-    FLOOR = FLOOR, chip_x = chip_x, xlo = xlo, pool_x = pool_x,
+    FLOOR = FLOOR, chip_x = chip_x, xlo = xlo, pool_x = pool_x, fill_x = fill_x,
     means = means, pie_df = pie_df, mean_total = mean_total, means_split = means_split,
     provenance = provenance, net_label = net_label, outcome_labels = out_labels,
     attrib_landed = attrib_landed, relay_share_headline = relay_share_headline,
@@ -852,6 +872,14 @@ forge_timeline_plot <- function(P, title, subtitle = P$land_rate, legends = TRUE
       data = P$pool_lab, aes(x = P$pool_x, y = row, label = label),
       inherit.aes = FALSE, hjust = 0, size = 1.9, colour = "grey30")
   }
+  # CHANGE 2: the block FILL% as its OWN gutter column — right-aligned so it sits immediately to the
+  # LEFT of the "0" bar floor, reading "[chip] TICKER FILL% |bars|". Present only when the stage-detail
+  # CSV carried fullness (else P$fill_lab is NULL and the row is exactly the old layout).
+  if (!is.null(P$fill_lab)) {
+    pA <- pA + geom_text(
+      data = P$fill_lab, aes(x = P$fill_x, y = row, label = label),
+      inherit.aes = FALSE, hjust = 1, size = 1.9, colour = "grey45")
+  }
   if (!is.null(P$prop_line)) {
     pA <- pA + geom_segment(
       data = P$prop_line, aes(x = total_ms, xend = xmax, y = row, yend = row),
@@ -957,6 +985,62 @@ forge_stage_means_split_plot <- function(P, title = "mean time per stage", legen
           panel.grid.major.y = element_blank(),
           legend.position = if (legend) "bottom" else "none",
           legend.text = element_text(size = 8), legend.key.size = unit(0.85, "lines"))
+}
+
+# ── CHANGE 1: mean-time-per-stage as a cross-network GRID (small multiples) ───────────────────────
+# The aggregate used to render each network's "mean time per stage" as its OWN ranked bar panel,
+# side by side — so the stage ORDER differed per column (each was reorder()'d by magnitude) and you
+# could not read a single stage straight across networks. This replaces those per-network panels
+# with ONE faceted grid:
+#   • ROWS  = the seven forge stages in FIXED execution order (wake → σ-lookup → VRF → body+KES →
+#             encode → ChainDB append → residual) — the SAME order for every network;
+#   • COLS  = the networks (preview / preprod / leios …), in the caller's order;
+#   • CELL  = one horizontal bar of that stage's recency-weighted mean time, on a SHARED x-scale so
+#             preview-VRF vs preprod-VRF vs leios-VRF are directly length-comparable.
+# It uses the COARSE seven-stage model (P$means, always present) with the existing stage colours +
+# short labels, so it is comparable across networks even when only some carry the finer stage-detail
+# (the body+KES split stays the single-network panel's job). Each cell quotes "med · wm" (the split
+# plot's median-vs-weighted-mean convention) when a per-stage median is available, else the wmean.
+forge_stage_grid_plot <- function(prepared, net_names, title = "mean time per stage") {
+  df <- do.call(rbind, lapply(seq_along(prepared), function(i) {
+    m <- prepared[[i]]$means
+    data.frame(network = net_names[[i]], stage = as.character(m$stage),
+               mean_ms = m$mean_ms, sd_ms = m$sd_ms,
+               med_ms = if ("med_ms" %in% names(m)) m$med_ms else NA_real_,
+               stringsAsFactors = FALSE)
+  }))
+  # Fixed execution order: facet_grid lays factor levels top→bottom, so stage_levels (wake first)
+  # puts wake at the TOP row and residual at the bottom — the timeline's left→right order, read
+  # top→down. Networks keep the caller's column order (first = leftmost column).
+  df$stage   <- factor(df$stage, levels = stage_levels)
+  df$network <- factor(df$network, levels = net_names)
+  df$lab <- ifelse(is.finite(df$med_ms),
+                   sprintf("med %.2f · wm %.2f", df$med_ms, df$mean_ms),
+                   sprintf("%.2f ms", df$mean_ms))
+  ggplot(df, aes(x = mean_ms, y = 1, fill = stage)) +
+    # one horizontal bar per (stage, network) cell; orientation="y" makes y the (constant) base axis.
+    geom_col(width = 0.72, orientation = "y") +
+    geom_text(aes(label = lab), y = 1, hjust = -0.06, size = 2.4, colour = "grey25") +
+    # rows = stage (label on the LEFT via switch="y"), cols = network (label on top). Shared x-scale.
+    facet_grid(rows = vars(stage), cols = vars(network), switch = "y",
+               labeller = labeller(stage = stage_short)) +
+    scale_fill_manual(values = stage_colors, guide = "none") +
+    scale_x_continuous(expand = expansion(mult = c(0, 0.42))) +
+    scale_y_continuous(limits = c(0.45, 1.6), expand = expansion(mult = c(0, 0))) +
+    labs(title = title,
+         subtitle = sprintf("recency-weighted · exponential ½-life %d forges · shared x-scale across networks",
+                            RECENCY_HALF_LIFE),
+         x = "recency-weighted mean milliseconds", y = NULL) +
+    theme_minimal(base_size = 12) +
+    theme(plot.title = element_text(face = "bold", hjust = 0.5),
+          plot.subtitle = element_text(colour = "grey40", size = 9, hjust = 0.5),
+          strip.placement = "outside",
+          strip.text.y.left = element_text(angle = 0, hjust = 1, size = 8),  # stage name, left gutter
+          strip.text.x = element_text(face = "bold", size = 11),             # network name, on top
+          panel.grid.major.y = element_blank(),
+          panel.grid.minor = element_blank(),
+          panel.spacing.y = unit(1.5, "pt"),
+          axis.text.y = element_blank(), axis.ticks.y = element_blank())
 }
 
 # ── donut: share of forge time ───────────────────────────────────────────────
