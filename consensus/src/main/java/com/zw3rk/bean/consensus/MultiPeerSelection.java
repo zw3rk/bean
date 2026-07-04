@@ -76,15 +76,31 @@ public final class MultiPeerSelection {
    * The peer whose candidate tip is preferred over our chain and every other peer's, or empty when
    * our chain remains preferred. {@code candidateTips} maps a peer id to that peer's candidate tip.
    *
-   * <p>Two phases so the {@link #abandonOwnForkAtEqualHeight #171 abandon policy} only ever pits
-   * our own tip against the network — never one network candidate against another (which stays
-   * strict, so two equal-height network branches don't churn). Phase 1 picks the strict-best
-   * CANDIDATE among peers (candidate-vs-candidate only); phase 2 decides whether to leave our chain
-   * for it.
+   * <p>Off the abandon policy this is the original single fold — our chain is the incumbent and any
+   * candidate the strict {@link ChainOrder} prefers replaces it — <b>byte-for-byte the pre-#171
+   * behaviour</b>, so a pure follower / relayed producer (preview/preprod/relays) is unaffected.
+   * The abandon policy instead runs two phases so it only ever pits our own tip against the network
+   * — never one network candidate against another (which stays strict, so two equal-height network
+   * branches don't churn): phase 1 picks the strict-best CANDIDATE among peers, phase 2 decides
+   * whether to leave our chain for it.
    */
   public Optional<String> bestPeer(SelectView ourTip, Map<String, SelectView> candidateTips) {
-    // Phase 1 — the strict-best candidate among peers (ignores ours). Sorted iteration ⇒ a
-    // deterministic winner under the non-transitive restricted-VRF order.
+    if (!abandonOwnForkAtEqualHeight) {
+      // The original strict fold — preserved exactly so existing paths are byte-identical. Sorted
+      // iteration ⇒ a deterministic winner under the non-transitive restricted-VRF order.
+      SelectView incumbent = ourTip;
+      String winner = null;
+      for (Map.Entry<String, SelectView> e : new TreeMap<>(candidateTips).entrySet()) {
+        if (order.preferCandidate(incumbent, e.getValue())) {
+          incumbent = e.getValue();
+          winner = e.getKey();
+        }
+      }
+      return Optional.ofNullable(winner);
+    }
+    // #171 producer abandon.
+    // Phase 1 — the strict-best candidate among peers (ignores ours). Same sorted, deterministic
+    // fold, candidate-vs-candidate only.
     String bestCand = null;
     SelectView bestView = null;
     for (Map.Entry<String, SelectView> e : new TreeMap<>(candidateTips).entrySet()) {
@@ -96,18 +112,17 @@ public final class MultiPeerSelection {
     if (bestCand == null) {
       return Optional.empty(); // no peers
     }
-    // Phase 2 — leave our chain for the best candidate? Strict first: a strictly-longer chain (or,
-    // beyond the abandon policy, one that wins the equal-height VRF tiebreak) is always adopted.
+    // Phase 2 — leave our chain for the best candidate? Strict first: a strictly-longer chain (or
+    // one
+    // that wins the equal-height VRF tiebreak) is always adopted, exactly as strict Praos would.
     if (order.preferCandidate(ourTip, bestView)) {
       return Optional.of(bestCand);
     }
-    // #171 producer abandon: at EXACTLY equal height, a DIFFERENT (competing network) branch is
-    // preferred over our own un-diffusable forge — keeping ours is a guaranteed orphan. A strictly
-    // shorter candidate is never abandoned to (our newest block may yet be adopted), nor a peer
-    // serving OUR OWN block back (same view ⇒ not a competing branch — our block is diffusing).
-    if (abandonOwnForkAtEqualHeight
-        && bestView.blockNo() == ourTip.blockNo()
-        && !sameBlock(ourTip, bestView)) {
+    // Then the abandon: at EXACTLY equal height a DIFFERENT (competing network) branch is preferred
+    // over our own un-diffusable forge — keeping ours is a guaranteed orphan. A strictly shorter
+    // candidate is never abandoned to (our newest block may yet be adopted), nor a peer serving OUR
+    // OWN block back (same view ⇒ not a competing branch — our block is diffusing).
+    if (bestView.blockNo() == ourTip.blockNo() && !sameBlock(ourTip, bestView)) {
       return Optional.of(bestCand);
     }
     return Optional.empty();
