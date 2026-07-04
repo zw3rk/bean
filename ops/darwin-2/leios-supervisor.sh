@@ -10,19 +10,19 @@
 # is byte-identical to the genesis). Process is managed by the UNIQUE --target ...:164 marker (NOT
 # --network, which the preview node no longer shares — but --target is unambiguous regardless).
 #
-# Bundle is cardano-bean-00e17ec4b — the SINGLE-PEER WATCHDOG build (pv-12 Dijkstra forge + #124 follow
-# stall watchdog + #126 EB-serve fix). ROLLED BACK from the multi-peer build edd56bb09 (2026-07-04): on
-# magic-164 the from-genesis MULTI-PEER seed made findIntersect pick a STALE common point (~32h back,
-# slot 3030844), so the node ROLLED ITS TIP BACK ~32h, and the producer fast-evict churned the hub peer
-# ("behind the field") — it regressed a current node (KleioScan-canonical tip 132793, ~11min old) to 32h
-# behind. The multi-peer path is being FIXED offline (#110: seed the intersect from the node's REAL tip,
-# not the from-genesis fold; don't fast-evict when the node's tip is AHEAD of the peer's intersect). Until
-# then, --target single-peer follow (below) keeps the node current (watchdog bounds stalls; blocks still
-# orphan — the #171 self-abandon fix rides the multi-peer rebuild). ROLL-FORWARD: BUNDLE→edd56bb09 + --peers.
+# Bundle is cardano-bean-5cb2e0a4b — the TIP-CURRENCY build. Root cause of the 100% orphan (RCA
+# 2026-07-04): bean forged on a STALE tip (median 52-slot gap) → self-reorg → orphan; and the multi-peer
+# follow (--peers) that would keep the tip current was CONWAY-ONLY (4 gates: MultiPeerFollower RollForward
+# + ns8Wrap, PeerHeaderValidator, SelectView) so on Dijkstra/pv-12 Musashi it adopted NOTHING (tip froze,
+# looked like a stale intersect + genesis re-sync). All 4 fixed to isParsed() (Conway||Dijkstra) — the
+# multi-peer follow now ADVANCES on Dijkstra + keeps the tip CURRENT (watchdog + fast-evict + pipeline +
+# #171 self-abandon + #110 k-guard). Plus --relay (below): pushes RBs to the 6-region fly relay for
+# PeerSharing + diffusion. --target kept (magic-164 + process marker). Resume-safe (0 storage change).
+# ROLLBACK: BUNDLE→cardano-bean-00e17ec4b + drop --peers (single-peer watchdog; multi-peer froze on Dijkstra).
 set -u
 BASE=/Users/angerman/bean
 LEIOS=$BASE/leios
-BUNDLE=$BASE/cardano-bean-00e17ec4b-darwin-arm64
+BUNDLE=$BASE/cardano-bean-5cb2e0a4b-darwin-arm64
 JAVA=$BUNDLE/jdk/bin/java
 LIBN=$BUNDLE/lib-native
 KEYS=$BASE/keys-leios
@@ -87,6 +87,7 @@ while true; do
     -cp "$BUNDLE/lib/*" \
     com.zw3rk.bean.node.FullNodeMain \
     --network leios --target leios-node.play.dev.cardano.org:3001:164 \
+    --peers leios-node.play.dev.cardano.org:3001 --ledger-peers 8 --follow-pipeline-depth 16 \
     --db-dir db/leios \
     --relay 149.248.207.219:4003 \
     --relay-auth-skey "$BASE/relay-creds/leios/relay-auth.skey" \
