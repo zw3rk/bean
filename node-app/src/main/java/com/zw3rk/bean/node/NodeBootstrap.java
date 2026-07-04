@@ -24,6 +24,7 @@ import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
 import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader.SnapshotGovState;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.node.MithrilSnapshotVerification.VerificationPolicy;
 import com.zw3rk.bean.node.forge.PoolKeys;
 import com.zw3rk.bean.node.localclient.LiveUtxo;
 import com.zw3rk.bean.node.localclient.SnapshotNodeQueryState;
@@ -47,13 +48,23 @@ final class NodeBootstrap {
   record SnapshotBundle(byte[] stateBytes, Point point, Path tablesFile, LedgerPoint basePoint) {}
 
   /**
-   * Verify (ADR-0013 track 1, fail-closed unless {@code insecureSnapshot}) and load the Conway
-   * snapshot named by {@code snapshotState} — its ledger-state bytes, chain point and sibling
-   * UTxO-HD tables path. Extracted from {@code main} so snapshot loading is one step. Returns an
-   * all-null bundle when no snapshot was given.
+   * Back-compatible snapshot load helper: {@code insecureSnapshot} maps to a dev/test override,
+   * otherwise missing trust artifacts warn. Public producer startup uses the policy overload below.
    */
   static SnapshotBundle loadSnapshotBundle(
       Path snapshotState, Path ancillaryVkey, boolean insecureSnapshot) throws Exception {
+    return loadSnapshotBundle(
+        snapshotState,
+        ancillaryVkey,
+        insecureSnapshot ? VerificationPolicy.INSECURE_DEV_OVERRIDE : VerificationPolicy.WARN_ONLY);
+  }
+
+  static SnapshotBundle loadSnapshotBundle(
+      Path snapshotState, Path ancillaryVkey, VerificationPolicy verificationPolicy)
+      throws Exception {
+    // Verify according to the already-resolved trust policy and load the Conway snapshot named by
+    // snapshotState: ledger-state bytes, chain point, and sibling UTxO-HD tables path. Returns an
+    // all-null bundle when no snapshot was given.
     // A snapshot may be given as its directory (containing state + tables) or the state file. Load
     // the ledger state (for real pparams over N2C) and its chain point — the place to start
     // following so we catch up from the snapshot, not from genesis.
@@ -64,7 +75,7 @@ final class NodeBootstrap {
     if (snapshotState != null) {
       // ADR-0013 track 1: verify the Mithril ancillary signature over the ledger-state files we are
       // about to load — fail closed — unless explicitly told the snapshot is untrusted.
-      MithrilSnapshotVerification.verifyOrWarn(snapshotState, ancillaryVkey, insecureSnapshot);
+      MithrilSnapshotVerification.verify(snapshotState, ancillaryVkey, verificationPolicy);
       boolean dir = Files.isDirectory(snapshotState);
       Path stateFile = dir ? snapshotState.resolve("state") : snapshotState;
       snapshotStateBytes = Files.readAllBytes(stateFile);
@@ -83,6 +94,30 @@ final class NodeBootstrap {
       }
     }
     return new SnapshotBundle(snapshotStateBytes, snapshotPoint, tablesFile, basePoint);
+  }
+
+  static VerificationPolicy snapshotVerificationPolicy(
+      boolean producerMode,
+      long networkMagic,
+      boolean insecureSnapshot,
+      boolean allowInsecurePublicProducerSnapshot) {
+    boolean publicProducer = producerMode && NetworkTarget.isPublicCardanoMagic(networkMagic);
+    if (insecureSnapshot) {
+      if (publicProducer && !allowInsecurePublicProducerSnapshot) {
+        throw new IllegalStateException(
+            "--insecure-snapshot is not allowed for public-network producers without"
+                + " BEAN_ALLOW_INSECURE_PUBLIC_PRODUCER_SNAPSHOT=1. This is a dev/test override"
+                + " only; production must boot from verified Mithril snapshot artifacts.");
+      }
+      if (publicProducer) {
+        System.err.println(
+            "⚠ DEV/TEST OVERRIDE: public-network producer will trust its snapshot unverified"
+                + " because --insecure-snapshot and"
+                + " BEAN_ALLOW_INSECURE_PUBLIC_PRODUCER_SNAPSHOT=1 are both set.");
+      }
+      return VerificationPolicy.INSECURE_DEV_OVERRIDE;
+    }
+    return publicProducer ? VerificationPolicy.STRICT : VerificationPolicy.WARN_ONLY;
   }
 
   record GovernanceSeed(

@@ -38,6 +38,16 @@ public record NetworkTarget(String host, int port, long magic) {
     return Duration.ofSeconds(1);
   }
 
+  /** Public Cardano networks where producer snapshots must be cryptographically verified. */
+  public boolean publicCardanoNetwork() {
+    return isPublicCardanoMagic(magic);
+  }
+
+  /** Public Cardano network magics, including custom {@code --target host:port:magic} specs. */
+  public static boolean isPublicCardanoMagic(long magic) {
+    return magic == 2L || magic == 1L || magic == 764824073L;
+  }
+
   /** Resolve a named network to its default relay. */
   public static NetworkTarget resolve(String network) {
     return switch (network) {

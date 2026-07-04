@@ -28,7 +28,8 @@ Related handoff:
 - `f9f148155 docs(forge): reconcile adoption defect status`
 - `f7054c8b9 producer: pack forge body within block limits`
 - `4df7b9cb8 producer: stamp live enacted protocol major`
-- current slice: `producer: gate relaxed mempool from forge`
+- `ed5ad8820 producer: gate relaxed mempool from forge`
+- current slice: `producer: fail closed public snapshot trust`
 
 ## Status by FAD
 
@@ -52,7 +53,7 @@ Related handoff:
 | FAD-16 diffusion telemetry gaps | Fixed | Early pulls are backfilled; total pulls are uncapped; `blockRange` emits per-block pull events. |
 | FAD-17 block packing | Fixed | `ProtocolParams` retains `maxBlockBodySize` and `maxBlockExUnits`; `BlockPacker` selects a deterministic in-budget subset, accounts for Dijkstra certificate segments, and producer wiring drains only selected txs. `ForgeLoop` has a final fail-closed body-size guard. |
 | FAD-18 protocol-major stamping | Fixed | `ForgeLoop` reads a protocol-major supplier on every forge; producer wiring supplies live enacted pparams unless an explicit `--protocol-major` override is active and logged as devnet/test-only. |
-| FAD-19 snapshot trust | Open/ops | Verification primitives exist, but public producer ops still allow `--insecure-snapshot` and warn-only missing artifacts. |
+| FAD-19 snapshot trust | Fixed/fail-closed | Public-network producer snapshots now use strict Mithril verification before relay startup; missing manifest, certificate chain, beacon binding, or digests abort startup. `--insecure-snapshot` on public producers requires `BEAN_ALLOW_INSECURE_PUBLIC_PRODUCER_SNAPSHOT=1`, and Darwin preview/preprod no longer pass it by default. |
 | FAD-20 snapshot-less mempool validation | Fixed/fail-closed | `Mempool` exposes whether UTxO + pparams full validation is armed; RB forge packing and Leios EB forging ignore relaxed or UTxO-only mempool contents and forge empty bodies until full validation is available. |
 
 ## New operator gates
@@ -199,6 +200,37 @@ Notes:
 - The direct `LeiosDemoWireLoopbackTest` run is not a valid FAD-20 signal in this shell: it failed
   before the mempool gate on native `libblst.dylib` initialization.
 
+FAD-19 public snapshot trust:
+
+```bash
+PATH=/nix/store/xmn0kibdl749a2yk9z32jwwf9psvcpnd-gradle-9.4.1/bin:/nix/store/p0fy6lv6h3f4sbax86n6mh08fpzw34hf-temurin-bin-25.0.3/bin:$PATH \
+JAVA_HOME=/nix/store/p0fy6lv6h3f4sbax86n6mh08fpzw34hf-temurin-bin-25.0.3 \
+gradle --no-daemon --console=plain :node-app:test \
+  --tests com.zw3rk.bean.node.MithrilSnapshotVerificationTest
+
+PATH=/nix/store/xmn0kibdl749a2yk9z32jwwf9psvcpnd-gradle-9.4.1/bin:/nix/store/p0fy6lv6h3f4sbax86n6mh08fpzw34hf-temurin-bin-25.0.3/bin:$PATH \
+JAVA_HOME=/nix/store/p0fy6lv6h3f4sbax86n6mh08fpzw34hf-temurin-bin-25.0.3 \
+gradle --no-daemon --console=plain :node-app:test \
+  --tests com.zw3rk.bean.node.MithrilSnapshotVerificationTest \
+  --tests com.zw3rk.bean.node.mithril.MithrilAncillaryVerifierTest \
+  --tests com.zw3rk.bean.node.mithril.CardanoDatabaseDigestsTest \
+  --tests com.zw3rk.bean.node.mithril.MithrilCertificateChainTest.verifiesRealGenesisCertificate \
+  --tests com.zw3rk.bean.node.mithril.MithrilCertificateChainTest.rejectsGenesisUnderTheWrongKey \
+  --tests com.zw3rk.bean.node.mithril.MithrilCertificateChainTest.verifyChainAcceptsTheLoneGenesis \
+  --tests com.zw3rk.bean.node.mithril.MithrilCertificateChainTest.verifyChainJsonParsesAndVerifiesAPersistedChain \
+  --tests com.zw3rk.bean.node.mithril.MithrilCertificateChainTest.rejectsABrokenLink
+```
+
+Notes:
+
+- Red test: the new strict-policy tests first failed compilation on missing
+  `MithrilSnapshotVerification.VerificationPolicy`, `MithrilSnapshotVerification.verify(...)`, and
+  `NodeBootstrap.snapshotVerificationPolicy(...)`.
+- A broad `:node-app:test --tests 'com.zw3rk.bean.node.mithril.*'` run is not a valid FAD-19
+  signal in this shell: it reached unrelated native BLS-backed tests and failed on `SymbolLookup` /
+  `MithrilBlsTest` initialization. The targeted non-native verifier/ancillary/digest/genesis-chain
+  suite above passed.
+
 Operational script checks:
 
 ```bash
@@ -206,6 +238,23 @@ sh -n scripts/forge-adoption-ops-gate.sh
 sh -n cloud/relay-fly/entrypoint-leios.sh
 scripts/forge-adoption-ops-gate.sh  # exercised with synthetic pass/fail CSV inputs
 ```
+
+FAD-19 documentation/checks:
+
+```bash
+bash scripts/lode-index.sh
+bash scripts/lode-index.sh --check
+./scripts/lode-check.sh
+make docs-check
+git diff --check
+sh -n ops/darwin-2/bean-node.sh
+```
+
+Notes:
+
+- `./scripts/lode-check.sh` and `make docs-check` passed with the pre-existing warning:
+  `lode/handoff/2026-07-04-forge-provenance-snapshot.md ->
+  2026-07-04-forge-telemetry-deployment-todo.md`.
 
 ## Remaining risk
 
@@ -217,16 +266,17 @@ release gates and fail-closed topology naming, but they still require live evide
 - adversarial relay memory/fan-out soak evidence before increasing public pressure,
 - darwin-2 resource samples across leader-slot windows.
 
-FAD-19 and the final FAD-09 KPI ledger remain implementation work. FAD-17/FAD-18/FAD-20 remaining
-risk is operational: the full producer path now packs against live pparams, stamps live majors, and
-will not forge relaxed or UTxO-only mempool contents, but a live busy-mempool / hard-fork-boundary
-soak should still confirm dropped-for-size/ex-units telemetry, live-major logs, fail-closed
-relaxed-mempool warnings, and adoption behavior under pressure. FAD-20 is intentionally a
-fail-closed producer content fix; snapshot-less tx inclusion still needs full validation pparams
+The final FAD-09 KPI ledger remains implementation work. FAD-17/FAD-18/FAD-19/FAD-20 remaining risk
+is operational: the full producer path now packs against live pparams, stamps live majors, requires
+verified public-network snapshots, and will not forge relaxed or UTxO-only mempool contents, but a
+live busy-mempool / hard-fork-boundary / snapshot-refresh soak should still confirm
+dropped-for-size/ex-units telemetry, live-major logs, strict snapshot artifact availability,
+fail-closed relaxed-mempool warnings, and adoption behavior under pressure. FAD-20 is intentionally
+a fail-closed producer content fix; snapshot-less tx inclusion still needs full validation pparams
 wiring to resume non-empty blocks safely.
 
 ## Next safe move
 
-Implement FAD-19 snapshot trust policy next: public-network producer startup must fail closed unless
-snapshot trust artifacts verify, or an explicit dev/test override is active and recorded. Then close
-the final FAD-09 KPI ledger before claiming the catalogue is fully fixed.
+Cross-check the relay chain/body truth slice next: migrate any remaining fetched-body paths to the
+shared verifier, harden residual sparse-range helpers, and reconcile Dijkstra relay codec flags.
+Then close the final FAD-09 KPI ledger before claiming the catalogue is fully fixed.

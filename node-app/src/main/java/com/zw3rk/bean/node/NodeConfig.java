@@ -217,10 +217,11 @@ public record NodeConfig(
     // plus N stake-weighted, DNS-resolved ledger-pool relays (GovernorPeerProvider). Requires
     // --snapshot (the ledger-state tracker supplies pool stake + relays). 0 ⇒ off.
     int ledgerPeerTarget = 0;
-    // ADR-0013 track 1: verify the snapshot's Mithril ancillary signature before trusting it. When
-    // the snapshot carries an ancillary manifest + key, verification is fail-closed (a bad/absent
-    // signature aborts the boot). --insecure-snapshot (or BEAN_INSECURE_SNAPSHOT=1) skips it — for
-    // devnets and hand-built snapshots. --mithril-ancillary-vkey overrides the key location.
+    // ADR-0013 track 1/2: verify the snapshot's Mithril ancillary signature, certificate chain,
+    // beacon binding, and digests before trusting it. Public-network producers fail closed unless
+    // these artifacts verify. --insecure-snapshot (or BEAN_INSECURE_SNAPSHOT=1) skips verification
+    // only for devnets/hand-built snapshots; public producers additionally require the explicit
+    // dev/test override BEAN_ALLOW_INSECURE_PUBLIC_PRODUCER_SNAPSHOT=1.
     boolean insecureSnapshot = isEnvTrue(System.getenv("BEAN_INSECURE_SNAPSHOT"));
     Path ancillaryVkey = null;
     // --producer (G7): forge blocks as a stake pool on the followed/validated tip, using the live η

@@ -394,20 +394,28 @@ public final class FullNodeMain {
     // for the ready_consumers column. Both are shared instances used by every serve path below.
     ConsumerRegistry consumers = new ConsumerRegistry();
     DiffusionTracker diffusion = new DiffusionTracker(consumers::parkedAtTipCount, network);
-    // Topology (i) (#58): if --relay is configured, dial our relays from behind NAT and serve our
-    // chain over each authenticated connection (RelayUpstreamClient) — the producer→relay link. It
-    // serves a BACKFILL reader (built from chainDb inside) so the relay can fill its window from
-    // our
-    // recent settled chain even though we are snapshot-based (#33); the strict `reader` above stays
-    // the public-serving / N2C reader (ADR-0020). A2: the tracker instruments the egress so the
-    // relay's announce/pull of our forged blocks lands in forge-diffusion's relay_* columns.
-    startRelayClients(cfg, target, chainDb, mempool, diffusion);
+    MithrilSnapshotVerification.VerificationPolicy snapshotVerificationPolicy =
+        NodeBootstrap.snapshotVerificationPolicy(
+            producerMode,
+            target.magic(),
+            insecureSnapshot,
+            NodeConfig.isEnvTrue(
+                System.getenv("BEAN_ALLOW_INSECURE_PUBLIC_PRODUCER_SNAPSHOT")));
     NodeBootstrap.SnapshotBundle snap =
-        NodeBootstrap.loadSnapshotBundle(snapshotState, ancillaryVkey, insecureSnapshot);
+        NodeBootstrap.loadSnapshotBundle(snapshotState, ancillaryVkey, snapshotVerificationPolicy);
     byte[] snapshotStateBytes = snap.stateBytes();
     Point snapshotPoint = snap.point();
     Path tablesFile = snap.tablesFile();
     LedgerPoint basePoint = snap.basePoint();
+    // Topology (i) (#58): if --relay is configured, dial our relays from behind NAT and serve our
+    // chain over each authenticated connection (RelayUpstreamClient) — the producer→relay link.
+    // Keep this after snapshot verification so a public producer never starts relay serving from an
+    // unverified snapshot. It serves a BACKFILL reader (built from chainDb inside) so the relay can
+    // fill its window from our recent settled chain even though we are snapshot-based (#33); the
+    // strict `reader` above stays the public-serving / N2C reader (ADR-0020). A2: the tracker
+    // instruments the egress so the relay's announce/pull of our forged blocks lands in
+    // forge-diffusion's relay_* columns.
+    startRelayClients(cfg, target, chainDb, mempool, diffusion);
     int networkId = target.magic() == 764824073L ? 1 : 0; // mainnet = 1, testnets = 0
     // Build (or reuse) the off-heap UTxO from the snapshot table once: a sorted mmap index over the
     // raw Conway TxOut bytes (ADR-0010). It backs both full validation and query utxo without

@@ -2,7 +2,7 @@
 type: Handoff
 title: "Forge adoption defect fixes handoff"
 date: 2026-07-04
-status: Implementation partial; FAD-17/FAD-18/FAD-20 fixed, producer correctness remaining
+status: Implementation partial; FAD-17/FAD-18/FAD-19/FAD-20 fixed, KPI/relay cross-check remaining
 ---
 
 # Forge adoption defect fixes handoff
@@ -27,7 +27,8 @@ Commits on top of the catalogue:
 7. `f9f148155 docs(forge): reconcile adoption defect status`
 8. `f7054c8b9 producer: pack forge body within block limits`
 9. `4df7b9cb8 producer: stamp live enacted protocol major`
-10. current slice: `producer: gate relaxed mempool from forge`
+10. `ed5ad8820 producer: gate relaxed mempool from forge`
+11. current slice: `producer: fail closed public snapshot trust`
 
 ## Read-first links
 
@@ -55,9 +56,14 @@ Commits on top of the catalogue:
 - FAD-20 is fixed fail-closed for producer content: relaxed mempools remain usable for observation
   and diffusion, but RB forge packing and Leios EB forging ignore relaxed or UTxO-only contents and
   forge empty bodies until UTxO + pparams full validation is armed.
+- FAD-19 is fixed fail-closed for public producer snapshot trust: public preview/preprod/mainnet
+  producers use strict Mithril verification, missing manifest/certificate-chain/beacon/digests
+  abort before snapshot bytes are trusted or producer relay clients are started, and
+  `--insecure-snapshot` requires the explicit dev/test
+  `BEAN_ALLOW_INSECURE_PUBLIC_PRODUCER_SNAPSHOT=1` override. Darwin preview/preprod launchers no
+  longer pass `--insecure-snapshot`.
 - FAD-10/11/14/15 are reclassified as operational gates with concrete scripts/runbook evidence, but
   still require live reach/topology/memory/resource evidence before production claims.
-- FAD-19 remains open producer correctness/security work.
 
 ## Blockers / pickup points
 
@@ -73,10 +79,10 @@ Production evidence is still required for operational FADs:
 - Keep `--forge-veto monitor` until tip-delivery rollout evidence exists; do not enforce from the
   old wall-clock gap alone.
 
-Producer correctness implementation remains:
+Implementation remains:
 
-1. FAD-19: fail closed for public-network snapshot trust unless an explicit dev/test override is active
-   and recorded.
+1. Relay chain/body truth cross-check: migrate any remaining fetched-body paths to the shared
+   verifier, harden residual sparse-range helpers, and reconcile Dijkstra relay codec flags.
 2. FAD-09: finish the single per-led-slot adoption ledger and KPI numerator/denominator join.
 
 ## Verification
@@ -107,6 +113,17 @@ FAD-20 verification completed in this worktree:
 - attempted `LeiosDemoWireLoopbackTest` failed before the mempool path on native `libblst.dylib`
   initialization in this direct-shell environment.
 
+FAD-19 verification completed in this worktree:
+
+- red test: the strict-policy tests first failed compilation on missing
+  `MithrilSnapshotVerification.VerificationPolicy`, `MithrilSnapshotVerification.verify(...)`, and
+  `NodeBootstrap.snapshotVerificationPolicy(...)`.
+- `:node-app:test --tests com.zw3rk.bean.node.MithrilSnapshotVerificationTest`
+- `:node-app:test --tests com.zw3rk.bean.node.MithrilSnapshotVerificationTest --tests com.zw3rk.bean.node.mithril.MithrilAncillaryVerifierTest --tests com.zw3rk.bean.node.mithril.CardanoDatabaseDigestsTest --tests com.zw3rk.bean.node.mithril.MithrilCertificateChainTest.verifiesRealGenesisCertificate --tests com.zw3rk.bean.node.mithril.MithrilCertificateChainTest.rejectsGenesisUnderTheWrongKey --tests com.zw3rk.bean.node.mithril.MithrilCertificateChainTest.verifyChainAcceptsTheLoneGenesis --tests com.zw3rk.bean.node.mithril.MithrilCertificateChainTest.verifyChainJsonParsesAndVerifiesAPersistedChain --tests com.zw3rk.bean.node.mithril.MithrilCertificateChainTest.rejectsABrokenLink`
+- broad `:node-app:test --tests 'com.zw3rk.bean.node.mithril.*'` is not a valid FAD-19 signal
+  in this shell: unrelated BLS-backed Mithril tests failed on native `SymbolLookup` /
+  `MithrilBlsTest` initialization before the targeted strict-policy surfaces.
+
 The direct broad `:consensus:test` run is not a valid FAD-17 signal in this shell: it ran unrelated
 native crypto/BLS tests and failed on native initialization (`SymbolLookup` / `BlsVote`) before the
 focused packer surface.
@@ -116,12 +133,21 @@ Additional shell checks passed:
 ```bash
 sh -n scripts/forge-adoption-ops-gate.sh
 sh -n cloud/relay-fly/entrypoint-leios.sh
+bash scripts/lode-index.sh
+bash scripts/lode-index.sh --check
+./scripts/lode-check.sh
+make docs-check
+git diff --check
+sh -n ops/darwin-2/bean-node.sh
 ```
 
 `scripts/forge-adoption-ops-gate.sh` was exercised against synthetic passing and failing CSV inputs.
+`./scripts/lode-check.sh` and `make docs-check` passed with the pre-existing broken-link warning in
+`lode/handoff/2026-07-04-forge-provenance-snapshot.md`.
 
 ## Next safe move
 
-Implement FAD-19 next with red/green tests: public-network snapshot trust must fail closed unless
-artifacts verify or an explicit dev/test override is active. Then run `bash scripts/lode-index.sh`
-and `bash scripts/lode-index.sh --check` after updating the report/handoff.
+Cross-check the relay chain/body truth slice next: migrate any remaining fetched-body paths to the
+shared verifier, harden residual sparse-range helpers, and reconcile Dijkstra relay codec flags.
+Then run `bash scripts/lode-index.sh` and `bash scripts/lode-index.sh --check` after updating the
+report/handoff.

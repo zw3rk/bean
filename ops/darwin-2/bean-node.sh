@@ -40,7 +40,7 @@ case "$NET" in
     PEER_RANK="${BEAN_PREVIEW_PEER_RANK:-tip-delivery}"                 # FAD-08: one-producer rollout; rollback=adoption
     cd "$BASE" || exit 1                                                # db → ~/bean/db/preview
     KEYS=$BASE/keys; NODELOG=$BASE/node.log
-    ARGS=(--network preview --snapshot "$BASE/preview-dlnew/ledger/116022269" --insecure-snapshot
+    ARGS=(--network preview --snapshot "$BASE/preview-dlnew/ledger/116022269"
       --producer --protocol-major 11 --peers preview-node.play.dev.cardano.org:3001
       --ledger-peers 20 --follow-pipeline-depth 16 --peer-rank "$PEER_RANK" --listen 3001
       --relay 149.248.207.219:4001
@@ -54,7 +54,7 @@ case "$NET" in
     ulimit -n 8192 2>/dev/null || true
     PEER_RANK="${BEAN_PREPROD_PEER_RANK:-adoption}"                     # hold until preview tip-delivery soak passes
     KEYS=$BASE/keys-preprod; NODELOG=$BASE/preprod/node.log
-    ARGS=(--network preprod --snapshot "$BASE/preprod-dlnew/ledger/126705142" --insecure-snapshot
+    ARGS=(--network preprod --snapshot "$BASE/preprod-dlnew/ledger/126705142"
       --producer --relay 149.248.207.219:4002
       --relay-auth-skey "$BASE/relay-creds/preprod/relay-auth.skey"
       --relay-auth-cert "$BASE/relay-creds/preprod/relay-auth.cert"

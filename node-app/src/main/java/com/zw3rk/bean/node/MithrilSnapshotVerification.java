@@ -33,16 +33,21 @@ import java.util.Optional;
  * ledger snapshot, verify the Mithril ancillary Ed25519 signature over the {@code state}/{@code
  * tables} files it loads.
  *
- * <p>Policy (fail-closed where possible, non-breaking where not):
+ * <p>Policy:
  *
  * <ul>
- *   <li>{@code --insecure-snapshot} — skip entirely (devnets, hand-built snapshots), logged loudly;
+ *   <li>{@link VerificationPolicy#STRICT} — public-network producer mode; missing or mismatched
+ *       trust artifacts abort startup before snapshot bytes are loaded.
+ *   <li>{@link VerificationPolicy#WARN_ONLY} — non-public/dev flows; missing optional artifacts
+ *       warn loudly while preserving legacy hand-built snapshot workflows.
+ *   <li>{@link VerificationPolicy#INSECURE_DEV_OVERRIDE} — skip entirely for dev/test snapshots,
+ *       logged loudly. Public-network producers can reach this only through an additional explicit
+ *       environment override in {@link NodeBootstrap#snapshotVerificationPolicy}.
  *   <li>an {@code ancillary_manifest.json} found (in the snapshot dir or an ancestor) is verified
  *       against its {@code ancillary.vkey} — any failure (bad signature, file mismatch, missing
  *       file, missing key) <b>aborts the boot</b>;
- *   <li>no manifest present — a prominent warning that the snapshot is unverified (the current
- *       {@code make snapshot} flow does not yet persist the manifest); boot continues so existing
- *       usage is not broken. Tighten to fail-closed once persistence lands.
+ *   <li>certificate chain, beacon binding, and cardano-database digests are required in strict mode
+ *       and warning-only otherwise.
  * </ul>
  *
  * The manifest's file paths are relative to the directory the manifest sits in (the unpacked
@@ -55,17 +60,47 @@ final class MithrilSnapshotVerification {
 
   private MithrilSnapshotVerification() {}
 
+  enum VerificationPolicy {
+    WARN_ONLY(false, false),
+    STRICT(true, false),
+    INSECURE_DEV_OVERRIDE(false, true);
+
+    private final boolean strict;
+    private final boolean insecureOverride;
+
+    VerificationPolicy(boolean strict, boolean insecureOverride) {
+      this.strict = strict;
+      this.insecureOverride = insecureOverride;
+    }
+
+    boolean strict() {
+      return strict;
+    }
+
+    boolean insecureOverride() {
+      return insecureOverride;
+    }
+  }
+
   static void verifyOrWarn(Path snapshotState, Path vkeyOverride, boolean insecure)
       throws IOException {
+    verify(
+        snapshotState,
+        vkeyOverride,
+        insecure ? VerificationPolicy.INSECURE_DEV_OVERRIDE : VerificationPolicy.WARN_ONLY);
+  }
+
+  static void verify(Path snapshotState, Path vkeyOverride, VerificationPolicy policy)
+      throws IOException {
     Path snapshotDir = Files.isDirectory(snapshotState) ? snapshotState : snapshotState.getParent();
-    if (insecure) {
+    if (policy.insecureOverride()) {
       System.out.println(
-          "⚠ Mithril snapshot verification SKIPPED (--insecure-snapshot) — the snapshot is trusted"
-              + " unverified");
+          "⚠ Mithril snapshot verification SKIPPED by explicit dev/test override"
+              + " (--insecure-snapshot) — the snapshot is trusted unverified");
       return;
     }
     if (snapshotDir == null) {
-      warnUnverified("snapshot path has no directory");
+      unverified("snapshot path has no directory", policy);
       return;
     }
 
@@ -73,7 +108,7 @@ final class MithrilSnapshotVerification {
     // ledger snapshot sits at <db>/ledger/<slot> while the manifest roots at <db>). Walk up a few.
     Path manifestFile = findUpwards(snapshotDir, MANIFEST, 3);
     if (manifestFile == null) {
-      warnUnverified("no " + MANIFEST + " found in or above " + snapshotDir);
+      unverified("no " + MANIFEST + " found in or above " + snapshotDir, policy);
       return;
     }
     Path baseDir = manifestFile.getParent();
@@ -85,7 +120,8 @@ final class MithrilSnapshotVerification {
               + manifestFile
               + " is present but its verification key ("
               + vkeyFile
-              + ") is not — pass --mithril-ancillary-vkey <path>, or --insecure-snapshot to skip");
+              + ") is not — pass --mithril-ancillary-vkey <path>, or use --insecure-snapshot only"
+              + " with an explicit dev/test override");
     }
 
     AncillaryManifest manifest = AncillaryManifest.parse(Files.readAllBytes(manifestFile));
@@ -95,7 +131,7 @@ final class MithrilSnapshotVerification {
         "✓ Mithril ancillary signature verified (%d files, base %s)%n",
         manifest.sortedEntries().size(), baseDir);
 
-    verifyCertificateChain(snapshotDir, manifest);
+    verifyCertificateChain(snapshotDir, manifest, policy);
   }
 
   private static final String CHAIN = "certificate-chain.json";
@@ -108,15 +144,15 @@ final class MithrilSnapshotVerification {
    * stake-majority chain-of-trust), if persisted, AND bind it to the loaded snapshot — the tip
    * certificate's Cardano-database beacon must reference the same immutable-file number the
    * (IOG-signed) ancillary manifest carries, so the stake-certified cert is provably for the bytes
-   * bean loads. Fail-closed when present; a loud notice when not.
+   * bean loads. Missing artifacts fail in strict mode and warn in warning-only mode.
    */
-  private static void verifyCertificateChain(Path snapshotDir, AncillaryManifest manifest)
-      throws IOException {
+  private static void verifyCertificateChain(
+      Path snapshotDir, AncillaryManifest manifest, VerificationPolicy policy) throws IOException {
     Path chainFile = findUpwards(snapshotDir, CHAIN, 3);
     if (chainFile == null) {
-      System.out.println(
-          "ⓘ Mithril certificate chain not present — snapshot stake-certification not verified;"
-              + " run `make snapshot` to persist it (see ADR-0013).");
+      unverified(
+          "Mithril certificate chain not present — snapshot stake-certification not verified",
+          policy);
       return;
     }
     Path genesisVkeyFile = chainFile.getParent().resolve(GENESIS_VKEY);
@@ -126,7 +162,8 @@ final class MithrilSnapshotVerification {
               + chainFile
               + " is present but the genesis vkey ("
               + genesisVkeyFile
-              + ") is not — run `make snapshot`, or --insecure-snapshot to skip");
+              + ") is not — run `make snapshot`, or use --insecure-snapshot only with an explicit"
+              + " dev/test override");
     }
     byte[] genesisVkey =
         AncillaryManifest.decodeProtocolKeyHex(Files.readString(genesisVkeyFile).trim(), 32);
@@ -135,8 +172,8 @@ final class MithrilSnapshotVerification {
       throw new MithrilVerificationException(
           "Mithril certificate chain failed verification: " + chainFile);
     }
-    bindBeaconToSnapshot(chain.get(0), manifest, chainFile);
-    bindDigestsToCertificate(chain.get(0), chainFile);
+    bindBeaconToSnapshot(chain.get(0), manifest, chainFile, policy);
+    bindDigestsToCertificate(chain.get(0), chainFile, policy);
     System.out.println("✓ Mithril certificate chain verified to the pinned genesis vkey");
   }
 
@@ -147,29 +184,29 @@ final class MithrilSnapshotVerification {
    * digests list and require it to equal the (stake-certified) tip certificate's signed {@code
    * cardano_database_merkle_root}. The chain verify already authenticates that signed value, so a
    * match proves the digests list — the content-addressed description of the certified immutable DB
-   * — is exactly the one stake-majority signed. Fail-closed when the digests are present and
-   * mismatch; informational when not persisted (the beacon binding still ties the cert to the
-   * loaded snapshot). This is upstream {@code mithril-client}'s {@code download_and_verify_digests}
-   * "Phase A": a bounded-fetch client needs only the (small) digests list, not the full immutable
-   * DB. (Per-file MKProof membership — "Phase B" — would bind bean's individually held immutable
-   * files, but bean loads the ledger snapshot and follows forward rather than trusting those
-   * bytes.)
+   * — is exactly the one stake-majority signed. Missing or unbound digests fail in strict mode and
+   * warn in warning-only mode. This is upstream {@code mithril-client}'s {@code
+   * download_and_verify_digests} "Phase A": a bounded-fetch client needs only the (small) digests
+   * list, not the full immutable DB. (Per-file MKProof membership — "Phase B" — would bind bean's
+   * individually held immutable files, but bean loads the ledger snapshot and follows forward rather
+   * than trusting those bytes.)
    */
-  private static void bindDigestsToCertificate(MithrilCertificate tip, Path chainFile)
-      throws IOException {
+  static void bindDigestsToCertificate(
+      MithrilCertificate tip, Path chainFile, VerificationPolicy policy) throws IOException {
     Path digestsFile = chainFile.getParent().resolve(DIGESTS);
     if (!Files.isRegularFile(digestsFile)) {
-      System.out.println(
-          "ⓘ Mithril cardano-database digests not present — the certified Merkle root is not"
-              + " recomputed (content binding); `make snapshot` persists them (see ADR-0013).");
+      unverified(
+          "Mithril cardano-database digests not present — the certified Merkle root is not"
+              + " recomputed",
+          policy);
       return;
     }
     Optional<String> certRoot =
         tip.protocolMessage().part(ProtocolMessage.PartKey.CARDANO_DATABASE_MERKLE_ROOT);
     if (certRoot.isEmpty()) {
-      System.out.println(
-          "ⓘ tip certificate carries no cardano_database_merkle_root — digests present but not"
-              + " bound (not a Cardano-database certificate).");
+      unverified(
+          "tip certificate carries no cardano_database_merkle_root — digests present but not bound",
+          policy);
       return;
     }
     String recomputed = CardanoDatabaseDigests.rootHex(Files.readAllBytes(digestsFile));
@@ -191,10 +228,14 @@ final class MithrilSnapshotVerification {
    * Bind the verified tip certificate to the loaded snapshot: its Cardano-database beacon's
    * immutable-file number must equal the immutable file the ancillary manifest signs. Otherwise a
    * genuine (stake-certified) cert for a different beacon could be paired with the loaded
-   * (IOG-signed) ledger state. Fail-closed on a mismatch; warn if the binding data is absent.
+   * (IOG-signed) ledger state. Fail closed on mismatch; missing binding data fails in strict mode
+   * and warns in warning-only mode.
    */
-  private static void bindBeaconToSnapshot(
-      MithrilCertificate tip, AncillaryManifest manifest, Path chainFile) {
+  static void bindBeaconToSnapshot(
+      MithrilCertificate tip,
+      AncillaryManifest manifest,
+      Path chainFile,
+      VerificationPolicy policy) {
     long manifestImmutable = -1;
     for (AncillaryManifest.Entry e : manifest.sortedEntries()) {
       var matcher = IMMUTABLE.matcher(e.path());
@@ -204,9 +245,10 @@ final class MithrilSnapshotVerification {
     }
     MithrilCertificate.CardanoDatabaseBeacon beacon = tip.cardanoDatabaseBeacon();
     if (beacon == null || manifestImmutable < 0) {
-      System.out.println(
-          "ⓘ Mithril beacon binding not checked (no Cardano-database beacon / no immutable file in"
-              + " the manifest) — the chain verified, but is not bound to the loaded snapshot.");
+      unverified(
+          "Mithril beacon binding not checked (no Cardano-database beacon / no immutable file in"
+              + " the manifest)",
+          policy);
       return;
     }
     if (!ancillaryImmutableMatchesBeacon(manifestImmutable, beacon.immutableFileNumber())) {
@@ -246,11 +288,24 @@ final class MithrilSnapshotVerification {
     return null;
   }
 
+  private static void unverified(String why, VerificationPolicy policy) {
+    if (policy.strict()) {
+      throw new IllegalStateException(
+          "Mithril snapshot verification required but incomplete ("
+              + why
+              + "). Run `make snapshot` to persist the Mithril ancillary manifest, key,"
+              + " certificate chain, genesis vkey, and cardano-database digests; use"
+              + " --insecure-snapshot only with an explicit dev/test override.");
+    }
+    warnUnverified(why);
+  }
+
   private static void warnUnverified(String why) {
     System.out.println(
         "⚠ snapshot NOT cryptographically verified ("
             + why
-            + "). Run `make snapshot` to persist the Mithril ancillary manifest + key, or pass"
-            + " --insecure-snapshot to silence. See ADR-0013.");
+            + "). Run `make snapshot` to persist the Mithril ancillary manifest, key,"
+            + " certificate chain, genesis vkey, and cardano-database digests, or pass"
+            + " --insecure-snapshot to silence on dev/test snapshots. See ADR-0013.");
   }
 }
