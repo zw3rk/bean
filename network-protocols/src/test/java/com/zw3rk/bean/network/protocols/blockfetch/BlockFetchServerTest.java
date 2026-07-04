@@ -126,6 +126,32 @@ final class BlockFetchServerTest {
         fetched.isEmpty(), "a successful BlockFetch range must not skip a missing middle body");
   }
 
+  @Test
+  void defaultBlockRangeReturnsOnlyCompleteContiguousRanges() {
+    FakeChain chain = new FakeChain(4);
+
+    List<byte[]> blocks = chain.blockRange(chain.point(1), chain.point(3));
+
+    assertEquals(3, blocks.size(), "inclusive complete range [1,3] has three blocks");
+    assertArrayEquals(chain.block(1), blocks.get(0));
+    assertArrayEquals(chain.block(3), blocks.get(2));
+  }
+
+  @Test
+  void defaultBlockRangeReturnsEmptyWhenAnyBodyIsMissing() {
+    FakeChain missingTail = new FakeChain(4, 3);
+    FakeChain missingInterior = new FakeChain(4, 2);
+
+    assertTrue(
+        missingTail.blockRange(missingTail.point(1), missingTail.point(3)).isEmpty(),
+        "default blockRange must not return a sparse range with a missing tail body");
+    assertTrue(
+        missingInterior
+            .blockRange(missingInterior.point(1), missingInterior.point(3))
+            .isEmpty(),
+        "default blockRange must not return a sparse range with a missing interior body");
+  }
+
   /** A small in-memory chain of {@code n} blocks for the server to serve. */
   private static final class FakeChain implements ChainReader {
     private final List<Point> points = new ArrayList<>();

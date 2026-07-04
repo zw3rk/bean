@@ -24,6 +24,7 @@ import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchClient;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import com.zw3rk.bean.network.protocols.blockfetch.FetchedBlockVerifier;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
@@ -63,6 +64,17 @@ public final class N2nBlockSource implements ChainSyncFollower.BlockSource {
   // stream() calls (the catch-up retry loop never streams concurrently) each replace it; a stale
   // reference points at an already-closed bearer, so closing it is a harmless no-op.
   private volatile Mux activeMux;
+
+  record VerifiedRollForward(BlockHeader header, IngestBlock block, byte[] bareBlock) {
+    VerifiedRollForward {
+      bareBlock = bareBlock.clone();
+    }
+
+    @Override
+    public byte[] bareBlock() {
+      return bareBlock.clone();
+    }
+  }
 
   public N2nBlockSource(String host, int port, long networkMagic, int maxBlocks) {
     this(host, port, networkMagic, maxBlocks, 10_000, null);
@@ -159,17 +171,16 @@ public final class N2nBlockSource implements ChainSyncFollower.BlockSource {
     if (bodies.isEmpty()) {
       return false;
     }
-    BlockView view = BlockView.decode(bodies.get(0));
-    Optional<com.zw3rk.bean.index.IngestBlock> decoded =
-        CardanoBlockDecode.decode(
-            view, new IndexPoint(header.slot(), header.headerHash()), header.blockNo());
-    if (decoded.isEmpty()) {
+    Optional<VerifiedRollForward> verified =
+        verifyFetchedRollForward(rollForward, bodies.get(0));
+    if (verified.isEmpty()) {
       return false;
     }
+    VerifiedRollForward roll = verified.get();
     if (tipBlocks != null) {
-      // Retain the verbatim block so the Ogmios firehose can stream the tip (nextBlock serves whole
-      // blocks); a snapshot+follow deployment has no settled block store otherwise.
-      tipBlocks.put(header.blockNo(), header.headerHash(), bodies.get(0));
+      // Retain the verified bare block so the Ogmios firehose can stream the tip (nextBlock serves
+      // whole blocks); a snapshot+follow deployment has no settled block store otherwise.
+      tipBlocks.put(header.blockNo(), header.headerHash(), roll.bareBlock());
     }
     // origin's CardanoBlockDecode already decoded the body (Conway/Dijkstra) and captured the staged
     // Leios ranking block; enrich it with the block issuer's pool id (Blake2b-224 of the cold vkey)
@@ -178,6 +189,26 @@ public final class N2nBlockSource implements ChainSyncFollower.BlockSource {
     // empty pool reward tallies. header.issuerVkeyHash() is the same pool id
     // MultiEraBlockDecoder.issuerPoolId derives for a Conway block, so the settled-store fold and the
     // relay fetch attribute blocks identically.
+    sink.accept(new ChainEvent.RollForward(roll.block()));
+    return true;
+  }
+
+  static Optional<VerifiedRollForward> verifyFetchedRollForward(
+      ChainSyncMessage.RollForward rollForward, byte[] fetchedBlock) {
+    BlockHeader header = BlockHeader.decode(rollForward.header());
+    if (!header.isParsed()) {
+      return Optional.empty(); // skip pre-Conway/unknown eras
+    }
+    Point point = Point.at(header.slot(), header.headerHash());
+    FetchedBlockVerifier.VerifiedBlock verified =
+        FetchedBlockVerifier.verify(fetchedBlock, header, point);
+    BlockView view = verified.view();
+    Optional<IngestBlock> decoded =
+        CardanoBlockDecode.decode(
+            view, new IndexPoint(header.slot(), header.headerHash()), header.blockNo());
+    if (decoded.isEmpty()) {
+      return Optional.empty();
+    }
     IngestBlock base = decoded.get();
     IngestBlock block =
         new IngestBlock(
@@ -188,8 +219,7 @@ public final class N2nBlockSource implements ChainSyncFollower.BlockSource {
             base.protoMinor(),
             header.issuerVkeyHash(),
             base.rbLeios());
-    sink.accept(new ChainEvent.RollForward(block));
-    return true;
+    return Optional.of(new VerifiedRollForward(header, block, verified.bareBlock()));
   }
 
   private static void emitRollBackward(

@@ -29,16 +29,17 @@ Related handoff:
 - `f7054c8b9 producer: pack forge body within block limits`
 - `4df7b9cb8 producer: stamp live enacted protocol major`
 - `ed5ad8820 producer: gate relaxed mempool from forge`
-- current slice: `producer: fail closed public snapshot trust`
+- `783a3bbc9 producer: fail closed public snapshot trust`
+- current slice: `relay: bind fetched bodies to headers`
 
 ## Status by FAD
 
 | FAD | Status | Evidence |
 |---|---|---|
-| FAD-01 fetched-block verifier | Fixed | `FetchedBlockVerifier` verifies fetched body identity/body hash before storage/re-serve. |
-| FAD-02 Dijkstra/parsed-era follow | Fixed | Parsed-era verifier/follow paths accept Conway and Dijkstra instead of wedging at the Leios fork. |
+| FAD-01 fetched-block verifier | Fixed | `FetchedBlockVerifier` verifies fetched body identity/body hash before storage/re-serve; `NodeFollower` and `bean-index` live fetch paths now delegate to it with the full ChainSync header. |
+| FAD-02 Dijkstra/parsed-era follow | Fixed | Parsed-era verifier/follow paths accept Conway and Dijkstra instead of wedging at the Leios fork; `bean-index` N2N follow now verifies Dijkstra fetched bodies before decode/index. |
 | FAD-03 relay re-anchor gaps | Fixed | `WindowedChainReader` drops stale disconnected tails on forward re-anchor. |
-| FAD-04 contiguous BlockFetch | Fixed | BlockFetch server no longer returns successful sparse/non-contiguous ranges. |
+| FAD-04 contiguous BlockFetch | Fixed | BlockFetch server and the default `ChainReader.blockRange` no longer return successful sparse/non-contiguous ranges. |
 | FAD-05 upstream pre-auth surface | Fixed | Upstream listener gates protocols before relay-auth and caps connections. |
 | FAD-06 mux DoS surfaces | Fixed | Bearer teardown, bounded scanner depth, zero-read guard, and SDU streaming are in place. |
 | FAD-07 keepalive failure liveness | Fixed | Follow shells close on keepalive failure instead of leaving dead sessions selected. |
@@ -256,6 +257,44 @@ Notes:
   `lode/handoff/2026-07-04-forge-provenance-snapshot.md ->
   2026-07-04-forge-telemetry-deployment-todo.md`.
 
+FAD-01/FAD-04 relay chain/body truth cross-check:
+
+```bash
+PATH=/nix/store/xmn0kibdl749a2yk9z32jwwf9psvcpnd-gradle-9.4.1/bin:/nix/store/p0fy6lv6h3f4sbax86n6mh08fpzw34hf-temurin-bin-25.0.3/bin:$PATH \
+JAVA_HOME=/nix/store/p0fy6lv6h3f4sbax86n6mh08fpzw34hf-temurin-bin-25.0.3 \
+gradle --no-daemon --console=plain \
+  :network-protocols:test \
+  --tests com.zw3rk.bean.network.protocols.blockfetch.BlockFetchServerTest \
+  :node-app:test \
+  --tests com.zw3rk.bean.node.NodeFollowerTest.rejectsABlockWhoseDecodedHeaderFieldsDoNotMatchTheChainSyncHeader \
+  :bean-index:test \
+  --tests com.zw3rk.bean.index.ingest.DijkstraIngestTest.n2nBlockSourceAcceptsOnlyBlockFetchBytesBoundToTheRollForwardHeader \
+  --tests com.zw3rk.bean.index.ingest.DijkstraIngestTest.n2nBlockSourceRejectsFetchedBodyNotBoundToTheRollForwardHeader
+
+PATH=/nix/store/xmn0kibdl749a2yk9z32jwwf9psvcpnd-gradle-9.4.1/bin:/nix/store/p0fy6lv6h3f4sbax86n6mh08fpzw34hf-temurin-bin-25.0.3/bin:$PATH \
+JAVA_HOME=/nix/store/p0fy6lv6h3f4sbax86n6mh08fpzw34hf-temurin-bin-25.0.3 \
+gradle --no-daemon --console=plain \
+  :network-protocols:test \
+  --tests com.zw3rk.bean.network.protocols.blockfetch.FetchedBlockVerifierTest \
+  --tests com.zw3rk.bean.network.protocols.blockfetch.BlockFetchServerTest \
+  --tests com.zw3rk.bean.network.protocols.blockfetch.BlockViewDijkstraTest \
+  :node-app:test \
+  --tests com.zw3rk.bean.node.NodeFollowerTest \
+  --tests com.zw3rk.bean.node.BlockLifecycleEventsTest \
+  --tests com.zw3rk.bean.node.PerfMeasurementGroundTruthTest \
+  :bean-index:test \
+  --tests com.zw3rk.bean.index.ingest.DijkstraIngestTest
+```
+
+Notes:
+
+- Red test: the new `NodeFollower` full-header test first failed compilation because only the
+  hash-only verifier helper existed.
+- Positive coverage: matching Conway/Dijkstra fetched bodies are accepted and tag-24 BlockFetch
+  wrappers are stripped before storage.
+- Negative/regression coverage: body/header mismatches are rejected in `NodeFollower` and
+  `bean-index`; default `blockRange` returns empty when an interior or tail body is missing.
+
 ## Remaining risk
 
 FAD-10, FAD-11, FAD-14, and FAD-15 are intentionally not marked as production-proven. They now have
@@ -277,6 +316,5 @@ wiring to resume non-empty blocks safely.
 
 ## Next safe move
 
-Cross-check the relay chain/body truth slice next: migrate any remaining fetched-body paths to the
-shared verifier, harden residual sparse-range helpers, and reconcile Dijkstra relay codec flags.
-Then close the final FAD-09 KPI ledger before claiming the catalogue is fully fixed.
+Close the final FAD-09 KPI ledger next, then rerun the docs/index checks and commit this relay
+cross-check slice.

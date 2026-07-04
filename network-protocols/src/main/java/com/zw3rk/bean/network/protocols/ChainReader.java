@@ -143,9 +143,8 @@ public interface ChainReader {
    * from {@code from} to {@code to} (or the tip); an adapter may override it with a direct store
    * scan.
    *
-   * <p><b>Note:</b> Blocks where {@link #block(Point)} returns empty are silently skipped. The
-   * caller must ensure data integrity — if a point is reachable via {@link #nextHeader} but its
-   * block is missing, the returned list will contain fewer entries than the range implies.
+   * <p>Returns an empty list unless the whole requested range is contiguous and every point has a
+   * body. This keeps default readers from advertising a successful sparse BlockFetch-style range.
    */
   default List<byte[]> blockRange(Point from, Point to) {
     List<byte[]> batch = new ArrayList<>();
@@ -158,10 +157,14 @@ public interface ChainReader {
     while (!cursor.equals(to)) {
       Optional<ServedHeader> next = nextHeader(cursor);
       if (next.isEmpty()) {
-        break; // ran off the tip before reaching `to`
+        return List.of(); // ran off the tip before reaching `to`
       }
       cursor = next.get().point();
-      block(cursor).ifPresent(batch::add);
+      Optional<byte[]> body = block(cursor);
+      if (body.isEmpty()) {
+        return List.of(); // header was reachable but the body is missing: sparse range
+      }
+      batch.add(body.get());
     }
     return batch;
   }

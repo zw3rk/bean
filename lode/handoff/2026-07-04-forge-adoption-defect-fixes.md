@@ -28,7 +28,8 @@ Commits on top of the catalogue:
 8. `f7054c8b9 producer: pack forge body within block limits`
 9. `4df7b9cb8 producer: stamp live enacted protocol major`
 10. `ed5ad8820 producer: gate relaxed mempool from forge`
-11. current slice: `producer: fail closed public snapshot trust`
+11. `783a3bbc9 producer: fail closed public snapshot trust`
+12. current slice: `relay: bind fetched bodies to headers`
 
 ## Read-first links
 
@@ -40,7 +41,10 @@ Commits on top of the catalogue:
 
 ## Accepted state
 
-- FAD-01/02/03/04 correctness foundation is fixed with regression tests.
+- FAD-01/02/03/04 correctness foundation is fixed with regression tests. The latest cross-check
+  confirms `NodeFollower` and `bean-index` live fetch paths use the shared fetched-block verifier
+  with the full ChainSync header, and the default `ChainReader.blockRange` no longer returns sparse
+  ranges.
 - FAD-05/06/07/12/13 security/liveness package is fixed with regression tests.
 - FAD-08 preview rolls to tip-delivery ranking by default with an env rollback; preprod remains gated.
 - FAD-09 writes `led-slot-outcomes-<network>.csv` rows and JFR leadership reasons for observable led
@@ -81,9 +85,7 @@ Production evidence is still required for operational FADs:
 
 Implementation remains:
 
-1. Relay chain/body truth cross-check: migrate any remaining fetched-body paths to the shared
-   verifier, harden residual sparse-range helpers, and reconcile Dijkstra relay codec flags.
-2. FAD-09: finish the single per-led-slot adoption ledger and KPI numerator/denominator join.
+1. FAD-09: finish the single per-led-slot adoption ledger and KPI numerator/denominator join.
 
 ## Verification
 
@@ -124,6 +126,13 @@ FAD-19 verification completed in this worktree:
   in this shell: unrelated BLS-backed Mithril tests failed on native `SymbolLookup` /
   `MithrilBlsTest` initialization before the targeted strict-policy surfaces.
 
+FAD-01/FAD-04 relay chain/body truth cross-check completed in this worktree:
+
+- red test: missing `NodeFollower.validateFetchedBlock(byte[], BlockHeader, Point)` failed
+  compilation; the old path only accepted an expected header hash.
+- `:network-protocols:test --tests com.zw3rk.bean.network.protocols.blockfetch.BlockFetchServerTest :node-app:test --tests com.zw3rk.bean.node.NodeFollowerTest.rejectsABlockWhoseDecodedHeaderFieldsDoNotMatchTheChainSyncHeader :bean-index:test --tests com.zw3rk.bean.index.ingest.DijkstraIngestTest.n2nBlockSourceAcceptsOnlyBlockFetchBytesBoundToTheRollForwardHeader --tests com.zw3rk.bean.index.ingest.DijkstraIngestTest.n2nBlockSourceRejectsFetchedBodyNotBoundToTheRollForwardHeader`
+- `:network-protocols:test --tests com.zw3rk.bean.network.protocols.blockfetch.FetchedBlockVerifierTest --tests com.zw3rk.bean.network.protocols.blockfetch.BlockFetchServerTest --tests com.zw3rk.bean.network.protocols.blockfetch.BlockViewDijkstraTest :node-app:test --tests com.zw3rk.bean.node.NodeFollowerTest --tests com.zw3rk.bean.node.BlockLifecycleEventsTest --tests com.zw3rk.bean.node.PerfMeasurementGroundTruthTest :bean-index:test --tests com.zw3rk.bean.index.ingest.DijkstraIngestTest`
+
 The direct broad `:consensus:test` run is not a valid FAD-17 signal in this shell: it ran unrelated
 native crypto/BLS tests and failed on native initialization (`SymbolLookup` / `BlsVote`) before the
 focused packer surface.
@@ -147,7 +156,5 @@ sh -n ops/darwin-2/bean-node.sh
 
 ## Next safe move
 
-Cross-check the relay chain/body truth slice next: migrate any remaining fetched-body paths to the
-shared verifier, harden residual sparse-range helpers, and reconcile Dijkstra relay codec flags.
-Then run `bash scripts/lode-index.sh` and `bash scripts/lode-index.sh --check` after updating the
-report/handoff.
+Close the final FAD-09 KPI ledger next. Then run `bash scripts/lode-index.sh`,
+`bash scripts/lode-index.sh --check`, and `make docs-check` after updating the report/handoff.

@@ -32,6 +32,7 @@ import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.node.bench.RecordingStageTimer;
 import com.zw3rk.bean.node.bench.StageTimer;
 import com.zw3rk.bean.storage.ChainDb;
@@ -327,6 +328,36 @@ final class NodeFollowerTest {
     assertThrows(
         ProtocolException.class,
         () -> NodeFollower.validateFetchedBlock(raw, wrongExpected, Point.at(42, wrongExpected)));
+  }
+
+  @Test
+  void rejectsABlockWhoseDecodedHeaderFieldsDoNotMatchTheChainSyncHeader() {
+    byte[] header = conwayHeader(42, 4, bodyHashOf(EMPTY_BODY));
+    byte[] raw = conwayBlock(header, EMPTY_BODY);
+    BlockView view = BlockView.decode(raw);
+    BlockHeader expectedHeader =
+        new BlockHeader(
+            view.header().eraIndex(),
+            view.header().blockNo() + 1,
+            view.header().slot(),
+            view.header().prevHash(),
+            view.header().issuerVkeyHash(),
+            view.header().vrfOutput(),
+            view.header().bodySize(),
+            view.header().bodyHash(),
+            view.header().opcertCounter(),
+            view.header().protocolMajor(),
+            view.header().protocolMinor(),
+            view.header().rawHeader());
+
+    ProtocolException ex =
+        assertThrows(
+            ProtocolException.class,
+            () ->
+                NodeFollower.validateFetchedBlock(
+                    raw, expectedHeader, Point.at(view.header().slot(), view.headerHash())));
+
+    assertTrue(ex.getMessage().toLowerCase().contains("block number"), ex.getMessage());
   }
 
   @Test

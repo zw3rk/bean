@@ -26,6 +26,7 @@ import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchClient;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import com.zw3rk.bean.network.protocols.blockfetch.FetchedBlockVerifier;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
@@ -927,7 +928,7 @@ public final class NodeFollower {
       for (int i = 0; i < batch.size() && clean; i++) {
         BufferedHeader bh = batch.get(i);
         try {
-          out.add(validateFetchedBlock(blocks.get(i), bh.header().headerHash(), bh.point()));
+          out.add(validateFetchedBlock(blocks.get(i), bh.header(), bh.point()));
         } catch (RuntimeException corrupt) {
           lastError = corrupt; // a corrupt block in the run — re-fetch the whole range
           badPoint = bh.point();
@@ -1246,13 +1247,20 @@ public final class NodeFollower {
     if (!Arrays.equals(view.computedBodyHash(), view.header().bodyHash())) {
       throw new ProtocolException("block-fetch body hash mismatch at " + point);
     }
+    return decodedVerifiedFetchedBlock(view, raw.length);
+  }
+
+  static DecodedBlock validateFetchedBlock(byte[] raw, BlockHeader expectedHeader, Point point) {
+    FetchedBlockVerifier.VerifiedBlock verified =
+        FetchedBlockVerifier.verify(raw, expectedHeader, point);
+    return decodedVerifiedFetchedBlock(verified.view(), raw.length);
+  }
+
+  private static DecodedBlock decodedVerifiedFetchedBlock(BlockView view, int fetchedBytes) {
     // Decode the transaction-bearing body — the FIRST FOUR segwit segments (tx_bodies,
-    // tx_witness_sets, auxiliary_data_set, invalid_transactions) for both Conway (which has exactly
-    // four) and Dijkstra (four Conway + two Leios segments that carry no transactions). Also
-    // rejects
-    // a truncated/garbled body; handed back so the adopt path reuses this single decode.
+    // tx_witness_sets, auxiliary_data_set, invalid_transactions) for both Conway and Dijkstra.
     ConwayBlockBody body = ConwayBlockBody.decode(view.bodySegments().subList(0, 4));
-    emitFetched(view, raw.length); // bean.block.Fetched (bytes received + integrity-checked)
+    emitFetched(view, fetchedBytes); // bean.block.Fetched (bytes received + integrity-checked)
     return new DecodedBlock(view, body);
   }
 

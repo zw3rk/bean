@@ -18,6 +18,7 @@ package com.zw3rk.bean.index.ingest;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
@@ -27,7 +28,11 @@ import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.leios.InMemoryLeiosIndex;
 import com.zw3rk.bean.index.leios.LeiosChainProjector;
+import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.network.protocols.ProtocolException;
+import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
 import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import java.util.Arrays;
@@ -80,6 +85,32 @@ final class DijkstraIngestTest {
     IndexPoint point = new IndexPoint(view.header().slot(), view.headerHash());
 
     assertTrue(CardanoBlockDecode.decode(block, point, 1).isEmpty());
+  }
+
+  @Test
+  void n2nBlockSourceAcceptsOnlyBlockFetchBytesBoundToTheRollForwardHeader() {
+    byte[] block = dijkstraBlock(canonicalSegments(cborUInt(1), cborUInt(2)), Optional.empty());
+    BlockView view = BlockView.decode(block);
+    byte[] fetched = new CborWriter().writeCborInCbor(block).toByteArray();
+
+    N2nBlockSource.VerifiedRollForward verified =
+        N2nBlockSource.verifyFetchedRollForward(rollForwardFor(view), fetched).orElseThrow();
+
+    assertEquals(new IndexPoint(view.header().slot(), view.headerHash()), verified.block().point());
+    assertArrayEquals(block, verified.bareBlock(), "BlockFetch tag-24 wrapper is stripped");
+  }
+
+  @Test
+  void n2nBlockSourceRejectsFetchedBodyNotBoundToTheRollForwardHeader() {
+    byte[] announced =
+        dijkstraBlock(canonicalSegments(cborUInt(1), cborUInt(2)), Optional.empty());
+    byte[] substituted =
+        dijkstraBlock(canonicalSegments(cborUInt(3), cborUInt(4)), Optional.empty());
+    BlockView announcedView = BlockView.decode(announced);
+
+    assertThrows(
+        ProtocolException.class,
+        () -> N2nBlockSource.verifyFetchedRollForward(rollForwardFor(announcedView), substituted));
   }
 
   @Test
@@ -204,6 +235,17 @@ final class DijkstraIngestTest {
 
   static byte[] cborUInt(int value) {
     return new CborWriter().writeUInt(value).toByteArray();
+  }
+
+  private static ChainSyncMessage.RollForward rollForwardFor(BlockView view) {
+    Point point = Point.at(view.header().slot(), view.headerHash());
+    return new ChainSyncMessage.RollForward(
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(Era.DIJKSTRA.telescopeIndex())
+            .writeEncoded(view.header().rawHeader())
+            .toByteArray(),
+        new Tip(point, view.header().blockNo()));
   }
 
   private static byte[] filled(int len, int value) {
