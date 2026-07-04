@@ -128,7 +128,7 @@ final class ProducerServiceTelemetryCsvTest {
   // --- WP2/WP3b: forge-stage-detail-<net>.csv ---
 
   @Test
-  void stageDetailHeaderHasThe21ColumnsInOrder() {
+  void stageDetailHeaderHasThe24ColumnsInOrderWithFullnessAppended() {
     String[] cols = ProducerService.FORGE_STAGE_DETAIL_HEADER.trim().split(",", -1);
     assertEquals(
         List.of(
@@ -152,14 +152,29 @@ final class ProducerServiceTelemetryCsvTest {
             "header_body_ms",
             "kes_sign_ms",
             "enc_ms",
-            "append_ms"),
+            "append_ms",
+            // fullness columns are APPENDED at the END (never reordered) so old readers/goldens hold.
+            "block_bytes",
+            "tx_count",
+            "fullness_pct"),
         List.of(cols),
-        "the WP2/WP3b stage-detail header must match verbatim");
+        "the WP2/WP3b stage-detail header must match verbatim, with fullness appended");
   }
 
   @Test
   void stageDetailRowMatchesTheHeaderShapeWithSubMsStages() {
-    ForgeLoop.Forged b = forged(4398374L, 115230955L, new byte[] {0x4b, (byte) 0xb3, 0x1f});
+    // 45056-byte body, 12 txs, deployed maxBlockBodySize 90112 ⇒ exactly 50% full.
+    ForgeLoop.Forged b =
+        new ForgeLoop.Forged(
+            4398374L,
+            115230955L,
+            new byte[] {0x4b, (byte) 0xb3, 0x1f},
+            new byte[0],
+            new byte[0],
+            new byte[0],
+            new byte[0],
+            45056L,
+            12);
     // vrf 0.8; kes split: evolve 0.1 gate 0.05 tip 0.2 body 0.3 hashCert 0.4 header 0.6 sign 12.0;
     // enc 0.05; append 4.1 ms.
     ForgeLoop.StageTiming st =
@@ -184,10 +199,11 @@ final class ProducerServiceTelemetryCsvTest {
             true,
             false,
             true,
-            st);
+            st,
+            90_112L); // deployed maxBlockBodySize
     assertTrue(row.endsWith("\n"));
     String[] c = row.trim().split(",", -1);
-    assertEquals(21, c.length, row);
+    assertEquals(24, c.length, row);
     assertEquals("2026-07-04T09:00:01Z", c[0]);
     assertEquals("115230955", c[1]); // slot
     assertEquals("4398374", c[2]); // block_no
@@ -209,6 +225,37 @@ final class ProducerServiceTelemetryCsvTest {
     assertEquals("12.000", c[18]); // kes_sign_ms
     assertEquals("0.050", c[19]); // enc_ms
     assertEquals("4.100", c[20]); // append_ms
+    assertEquals("45056", c[21]); // block_bytes (body size)
+    assertEquals("12", c[22]); // tx_count
+    assertEquals("50.000", c[23]); // fullness_pct = 100*45056/90112
+  }
+
+  @Test
+  void fullnessPctIsHundredTimesBodyOverMaxAndSafeAtZeroDenominator() {
+    assertEquals(50.0, ProducerService.fullnessPct(45056L, 90112L), 1e-9);
+    assertEquals(100.0, ProducerService.fullnessPct(90112L, 90112L), 1e-9);
+    assertEquals(0.0, ProducerService.fullnessPct(0L, 90112L), 1e-9);
+    // A body larger than the parameter is reported honestly (> 100), not clamped.
+    assertTrue(ProducerService.fullnessPct(100000L, 90112L) > 100.0);
+    // Non-positive denominator ⇒ 0, never NaN/∞ in the CSV.
+    assertEquals(0.0, ProducerService.fullnessPct(1234L, 0L), 1e-9);
+  }
+
+  @Test
+  void stageDetailRowCarriesBlockBytesTxCountAndFullnessFromTheForgedBlock() {
+    // An empty block (0 body bytes, 0 txs) ⇒ 0% full; the columns still populate.
+    ForgeLoop.Forged empty =
+        new ForgeLoop.Forged(
+            9L, 10L, new byte[] {0x01}, new byte[0], new byte[0], new byte[0], null, 0L, 0);
+    ForgeLoop.StageTiming zero = new ForgeLoop.StageTiming(0L, 0L, 0L, 0L);
+    String[] c =
+        ProducerService.stageDetailRow(
+                "T", empty, "abcd", ForgeLoop.VrfCacheStatus.HIT, 1L, true, true, false, zero, 90_112L)
+            .trim()
+            .split(",", -1);
+    assertEquals("0", c[21], "block_bytes");
+    assertEquals("0", c[22], "tx_count");
+    assertEquals("0.000", c[23], "fullness_pct");
   }
 
   @Test
@@ -217,7 +264,7 @@ final class ProducerServiceTelemetryCsvTest {
     ForgeLoop.StageTiming zero = new ForgeLoop.StageTiming(0L, 0L, 0L, 0L);
     String row =
         ProducerService.stageDetailRow(
-            "T", b, "abcd", ForgeLoop.VrfCacheStatus.HIT, 5L, true, true, false, zero);
+            "T", b, "abcd", ForgeLoop.VrfCacheStatus.HIT, 5L, true, true, false, zero, 90_112L);
     String[] c = row.trim().split(",", -1);
     assertEquals("hit", c[5]);
     assertEquals("true", c[6], "HIT ⇒ vrf_cache_hit true");

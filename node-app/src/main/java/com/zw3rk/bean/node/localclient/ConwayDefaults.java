@@ -28,6 +28,15 @@ public final class ConwayDefaults {
   private ConwayDefaults() {}
 
   /**
+   * The deployed {@code maxBlockBodySize} protocol parameter (bytes) — {@code 90_112} on
+   * Cardano mainnet / preview / preprod (and the pre-freeze Dijkstra default). The single source of
+   * truth for the value {@link #pparams()} encodes below AND the one the forge-report fullness gauge
+   * divides by ({@code fullness = 100 · block-body-bytes / maxBlockBodySize}). Sourced here — the
+   * deployed-Conway pparams table — rather than hardcoded blindly at each use site.
+   */
+  public static final long MAX_BLOCK_BODY_SIZE = 90_112L;
+
+  /**
    * A CBOR rational ({@code UnitInterval}/{@code NonNegativeInterval}) = tag 30 {@code [num, den]}.
    */
   private static void ratio(CborWriter w, long num, long den) {
@@ -49,7 +58,7 @@ public final class ConwayDefaults {
     CborWriter w = new CborWriter().writeArrayHeader(31);
     w.writeUInt(44); // 1 minFeeA
     w.writeUInt(155_381); // 2 minFeeB
-    w.writeUInt(90_112); // 3 maxBlockBodySize
+    w.writeUInt(MAX_BLOCK_BODY_SIZE); // 3 maxBlockBodySize
     w.writeUInt(16_384); // 4 maxTxSize
     w.writeUInt(1_100); // 5 maxBlockHeaderSize
     w.writeUInt(2_000_000); // 6 keyDeposit

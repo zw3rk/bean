@@ -219,11 +219,15 @@ public final class ProducerService {
   // ts_iso,slot,block_no,pool,hash so it joins to forge-metrics/outcomes/diffusion without touching
   // the stable forge-metrics header.
   static final String FORGE_STAGE_DETAIL_BASE = "forge-stage-detail.csv";
+  // WP-fullness: three columns APPENDED at the END (never reordered/inserted) so R's read.csv and
+  // the header-order golden stay stable — block_bytes = the serialized block-BODY size (the value
+  // stamped into the header's hbBodySize + sized against maxBlockBodySize), tx_count = txs carried,
+  // fullness_pct = 100 · block_bytes / maxBlockBodySize. Old CSVs (without these) still render.
   static final String FORGE_STAGE_DETAIL_HEADER =
       "ts_iso,slot,block_no,pool,hash,vrf_cache_status,vrf_cache_hit,schedule_epoch,"
           + "schedule_present,schedule_covers_slot,schedule_build_inflight,vrf_ms,kes_evolve_ms,"
           + "forge_gate_ms,tip_read_ms,body_build_ms,body_hash_or_cert_ms,header_body_ms,"
-          + "kes_sign_ms,enc_ms,append_ms\n";
+          + "kes_sign_ms,enc_ms,append_ms,block_bytes,tx_count,fullness_pct\n";
   private static final Object FORGE_STAGE_DETAIL_LOCK = new Object();
 
   // --- forge-schedule-build CSV (WP2, off the forge path; one row per leadership-schedule build)
@@ -421,8 +425,24 @@ public final class ProducerService {
   }
 
   /**
+   * Block fullness as a percentage of the {@code maxBlockBodySize} protocol parameter: {@code 100 ·
+   * bodyBytes / maxBlockBodySize}, clamped to {@code 0} when the denominator is non-positive (never
+   * NaN/∞ in the CSV). Pure so the gauge is unit-testable. A body larger than the parameter (never
+   * legal on-chain) is reported honestly as {@code > 100}, not clamped, so a mis-sized forge shows.
+   */
+  static double fullnessPct(long bodyBytes, long maxBlockBodySize) {
+    if (maxBlockBodySize <= 0) {
+      return 0.0;
+    }
+    return 100.0 * bodyBytes / maxBlockBodySize;
+  }
+
+  /**
    * Build one WP2/WP3b stage-detail row (verbatim column order; sub-ms stages as fractional ms).
    * Pure + package-private so the exact R-loadable format is unit-testable; {@code tsIso} injected.
+   * The three trailing columns ({@code block_bytes,tx_count,fullness_pct}) are the block-body size,
+   * tx count, and {@link #fullnessPct} against {@code maxBlockBodySize} — appended so the historical
+   * column order is untouched.
    */
   static String stageDetailRow(
       String tsIso,
@@ -433,10 +453,12 @@ public final class ProducerService {
       boolean schedulePresent,
       boolean scheduleCoversSlot,
       boolean buildInflight,
-      ForgeLoop.StageTiming st) {
+      ForgeLoop.StageTiming st,
+      long maxBlockBodySize) {
     return String.format(
         Locale.ROOT,
-        "%s,%d,%d,%s,%s,%s,%s,%d,%s,%s,%s,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f\n",
+        "%s,%d,%d,%s,%s,%s,%s,%d,%s,%s,%s,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,"
+            + "%d,%d,%.3f\n",
         tsIso,
         b.slot(),
         b.blockNo(),
@@ -457,7 +479,10 @@ public final class ProducerService {
         st.headerBodyNanos() / 1e6,
         st.kesSignNanos() / 1e6,
         st.encNanos() / 1e6,
-        st.appendNanos() / 1e6);
+        st.appendNanos() / 1e6,
+        b.bodySize(),
+        b.txCount(),
+        fullnessPct(b.bodySize(), maxBlockBodySize));
   }
 
   /** Append one stage-detail row (writing the header to a fresh file). Best effort. */
@@ -470,7 +495,8 @@ public final class ProducerService {
       boolean schedulePresent,
       boolean scheduleCoversSlot,
       boolean buildInflight,
-      ForgeLoop.StageTiming st) {
+      ForgeLoop.StageTiming st,
+      long maxBlockBodySize) {
     String row =
         stageDetailRow(
             Instant.now().toString(),
@@ -481,7 +507,8 @@ public final class ProducerService {
             schedulePresent,
             scheduleCoversSlot,
             buildInflight,
-            st);
+            st,
+            maxBlockBodySize);
     appendCsv(stageDetailCsv, FORGE_STAGE_DETAIL_HEADER, row, FORGE_STAGE_DETAIL_LOCK);
   }
 
@@ -615,6 +642,7 @@ public final class ProducerService {
         latency,
         forgeCsvPath(network),
         protocolMajor,
+        com.zw3rk.bean.node.localclient.ConwayDefaults.MAX_BLOCK_BODY_SIZE,
         running);
   }
 
@@ -833,6 +861,7 @@ public final class ProducerService {
       com.zw3rk.bean.node.LatencyStats latency,
       Path forgeCsv,
       int protocolMajor,
+      long maxBlockBodySize,
       BooleanSupplier running) {
     // Wake-jitter fix (#65): a DEDICATED PLATFORM thread (not a virtual one). The loop sleeps to
     // each
@@ -929,7 +958,8 @@ public final class ProducerService {
                                     latency,
                                     forgeCsv,
                                     stageDetailCsv,
-                                    scheduleProvider));
+                                    scheduleProvider,
+                                    maxBlockBodySize));
                   }
                   // ONE shared sleep/spin to the next slot boundary for all pools.
                   Instant nextBoundary = slotClock.startOf(slot + 1);
@@ -1046,7 +1076,8 @@ public final class ProducerService {
       com.zw3rk.bean.node.LatencyStats latency,
       Path forgeCsv,
       Path stageDetailCsv,
-      LeadershipScheduleProvider scheduleProvider) {
+      LeadershipScheduleProvider scheduleProvider,
+      long maxBlockBodySize) {
     long produceMs = produceNanos / 1_000_000;
     long totalMs = emitForged(b, slotClock); // slot start → bytes ready
     // Split the total: `wake` = how late the producer thread woke after the slot boundary (the
@@ -1095,7 +1126,8 @@ public final class ProducerService {
         schedulePresent,
         scheduleCovers,
         buildInflight,
-        st);
+        st,
+        maxBlockBodySize);
     System.out.printf(
         "⚒️  forged block %d at slot %d (wake %dms + work %dms = %dms after slot start), hash %s%n",
         b.blockNo(), b.slot(), wakeMs, produceMs, totalMs, HexFormat.of().formatHex(b.hash()));

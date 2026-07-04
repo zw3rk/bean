@@ -62,6 +62,12 @@ public final class ForgeLoop {
    * producer needs to fold it into the maintained Praos nonces ({@code PraosNonces.applyBlock}) so
    * η evolves correctly across epoch boundaries — the same inputs a follower derives from the
    * header. {@code prevHash} is null at the genesis successor.
+   *
+   * <p>{@code bodySize} is the serialized <b>block-body</b> size in bytes — exactly the value
+   * stamped into the header's {@code hbBodySize} field and the one the network sizes against the
+   * {@code maxBlockBodySize} protocol parameter — so a report can express how full the block was
+   * ({@code fullness = 100 · bodySize / maxBlockBodySize}). {@code txCount} is the number of
+   * transactions the body carried. Both are pure telemetry (they do not affect the forged bytes).
    */
   public record Forged(
       long blockNo,
@@ -70,7 +76,26 @@ public final class ForgeLoop {
       byte[] header,
       byte[] block,
       byte[] vrfOutput,
-      byte[] prevHash) {}
+      byte[] prevHash,
+      long bodySize,
+      int txCount) {
+
+    /**
+     * Back-compat constructor without the body-size / tx-count telemetry (defaults to {@code 0}) —
+     * kept so existing callers/tests that never needed the fullness telemetry compile unchanged.
+     * Production forges via the full canonical constructor with the real body size + tx count.
+     */
+    public Forged(
+        long blockNo,
+        long slot,
+        byte[] hash,
+        byte[] header,
+        byte[] block,
+        byte[] vrfOutput,
+        byte[] prevHash) {
+      this(blockNo, slot, hash, header, block, vrfOutput, prevHash, 0L, 0);
+    }
+  }
 
   /**
    * Per-stage nanos of the most recent {@link #forgeSlot} that produced a block — a telemetry
@@ -644,7 +669,9 @@ public final class ForgeLoop {
         (tEnc - tSign) / 1e6,
         (tAppend - tEnc) / 1e6,
         kesWarn);
-    return Optional.of(new Forged(blockNo, slot, hash, header, block, cert.output(), parentHash));
+    return Optional.of(
+        new Forged(
+            blockNo, slot, hash, header, block, cert.output(), parentHash, bodySize, bodyTxs.size()));
   }
 
   /** σ formatted as a fixed-scale decimal for the forge-decision logs (0 if denominator is 0). */

@@ -820,6 +820,7 @@ final class ProducerWiring {
           latency,
           forgeCsv,
           protocolMajor,
+          com.zw3rk.bean.node.localclient.ConwayDefaults.MAX_BLOCK_BODY_SIZE,
           running);
     }
     startSigmaDriftMonitor(tracker, chainDb, watchedPools, running);
