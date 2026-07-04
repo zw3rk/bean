@@ -16,14 +16,16 @@ dockerfile = "Dockerfile"
 # TWO process groups, ONE image, each on its OWN 256 MB machine (so no two JVMs share a box):
 #   relays — the light multi-network fan-out relay (entrypoint.sh → --relay-mode → RelayMain): serves
 #            preview + preprod RANKING chains on 3001/3002 (producers dial in on 4001/4002). Crypto-free.
-#   leios  — the EB-CAPABLE Leios relay (entrypoint-leios.sh → --leios-follow → LeiosFollowMain): follows
-#            the live magic-164 testnet's RB chain AND its EB layer (LeiosNotify(18)/LeiosFetch(19)) and
-#            re-serves the whole followed layer on 3003. This is what makes :3003 EB-capable (the light
-#            relay has NO EB/vote wire). The follower DIALS its upstream, so leios has no 4003 dial-in.
+#   leios  — the PRODUCER-DIAL-IN Leios relay (entrypoint-leios-relay.sh → --relay-mode → RelayMain):
+#            magic-164, RB-only, crypto-free. The darwin-2 leios producer DIALS IN on :4003 (auth-gated by
+#            LEIOS_POOL_COLD_VKEY); the relay follows it into the window, fans the RB chain out on :3003,
+#            and uses PeerSharing (LEIOS_BOOTSTRAP + advertise) to discover magic-164 peers. This mirrors
+#            the preview/preprod :400x dial-in topology. (The old EB-capable LeiosFollowMain public-hub
+#            follower, entrypoint-leios.sh, is superseded here — kept in the image for §7 EB observability.)
 # Each [[services]] below binds to its group via `processes`; the [[vm]] (no `processes`) applies to both.
 [processes]
 relays = "/entrypoint.sh"
-leios = "/entrypoint-leios.sh"
+leios = "/entrypoint-leios-relay.sh"
 
 # Non-secret config (12-factor; consumed by entrypoint.sh). The relay holds only PUBLIC material — pool
 # cold VKEYS that auth-gate the producer dial-in — so NO `fly secrets` are needed.
@@ -72,17 +74,22 @@ PREPROD_PROXY_PROTO = "1"
 # book.play.dev.cardano.org/environments/preprod/topology.json).
 PREPROD_BOOTSTRAP = "preprod-node.play.dev.cardano.org:3001"
 
-# leios (magic 164) — consumed by entrypoint-leios.sh / the `leios` process group (NOT the light relay).
-# The EB-capable relay (LeiosFollowMain) DIALS its upstream and re-serves the followed RB chain + EB
-# layer on :3003. LEIOS_MODE names the topology explicitly:
-#   public-upstream  — :3003 fans out the public IOG Leios testnet relay.
-#   producer-fanout  — :3003 fans out a bean producer named by LEIOS_UPSTREAM_HOST/PORT.
-# The follower is dial-mode only — there is NO producer dial-in/auth service on 4003 in this group.
-LEIOS_MODE = "public-upstream"
-LEIOS_UPSTREAM_HOST = "leios-node.play.dev.cardano.org"  # the upstream the follower dials
-LEIOS_UPSTREAM_PORT = "3001"                             # magic-164 N2N port on the testnet relay
-LEIOS_LISTEN = "3003"              # public fan-out (peers fetch the RB chain + EB layer)
-LEIOS_MAGIC = "164"                # LeiosFollowMain takes the magic directly (leios is not built-in)
+# leios (magic 164) — consumed by entrypoint-leios-relay.sh / the `leios` process group. This is a
+# PRODUCER-DIAL-IN relay on the light --relay-mode (crypto-free, RB-only), mirroring preview/preprod:
+# the NAT'd darwin-2 leios producer DIALS IN on :4003 (auth-gated against LEIOS_POOL_COLD_VKEY), the
+# relay follows it into the window and fans the RB chain out on :3003, and it uses PeerSharing
+# (LEIOS_BOOTSTRAP + advertise=PUBLIC_IP:3003) to discover magic-164 peers. There is NO EB/vote wire
+# here (unlike the superseded LeiosFollowMain follower) — RB propagation onto the canonical chain does
+# not need it.
+LEIOS_LISTEN = "3003"              # public fan-out (peers fetch the RB chain)
+LEIOS_UPSTREAM_LISTEN = "4003"     # the darwin-2 leios producer DIALS IN here (topology i, auth-gated)
+# BEAN1/pool1f888 cold vkey — SAME as preview/preprod (leios reuses the shared cold keys); the
+# upstream-listen instance verifies the dialing producer's relay-auth cert against it.
+LEIOS_POOL_COLD_VKEY = "271e1e538b13987664e30c176fbcdc30e36986197f275085f095277cb3182f03"
+LEIOS_MAGIC = "164"                # RelayMain takes the magic directly (leios is not a built-in net)
+# PeerSharing discovery seed (the public Musashi/Leios testnet hub); the relay dials it + advertises
+# its own PUBLIC_IP:3003, expanding the magic-164 peer set. host:port|… .
+LEIOS_BOOTSTRAP = "leios-node.play.dev.cardano.org:3001"
 
 # The dedicated anycast IPv4 the relays advertise about THEMSELVES via PeerSharing (entrypoint.sh
 # appends advertise=$PUBLIC_IP:<fan-out> per network), so public peers gossip the relays and dial in.
@@ -91,9 +98,10 @@ PUBLIC_IP = "149.248.207.219"
 # 256-box tuned heap (the bean-sentry's 256 JVM tuning lives in entrypoint.sh; this just sets -Xmx).
 JVM_XMX = "160m"
 
-# === FIVE raw-TCP services — bound to their process group via `processes` ===========================
+# === SIX raw-TCP services — bound to their process group via `processes` ============================
 # relays group: preview+preprod fan-out (3001/3002) + upstream-listen (4001/4002).  leios group: the
-# EB-capable fan-out (3003).  The leios follower DIALS its upstream, so there is NO 4003 dial-in service.
+# fan-out (3003) + the producer dial-in upstream-listen (4003) — the darwin-2 leios producer dials in
+# there, auth-gated, just like preview/preprod on 4001/4002.
 # No handlers ⇒ passthrough. The dedicated IP is anycast, so a producer/peer reaches the NEAREST machine
 # and the long-lived chain-sync/block-fetch (or producer dial-in) connection pins there.
 # Allocate IPs for this app: `fly ips allocate-v6` (free) and/or `fly ips allocate-v4` ($2/mo, the
@@ -155,6 +163,18 @@ auto_start_machines = false
 min_machines_running = 1
 [[services.ports]]
 port = 4002
+
+# leios upstream-listen (the darwin-2 leios producer dials in; auth-gated). No proxy_proto — dial-in
+# ports carry the producer's authenticated connection, not public peers (mirrors 4001/4002).
+[[services]]
+protocol = "tcp"
+internal_port = 4003
+processes = ["leios"]
+auto_stop_machines = "off"
+auto_start_machines = false
+min_machines_running = 1
+[[services.ports]]
+port = 4003
 
 # leios fan-out (peers fetch the leios RB chain + EB layer) — served by the `leios` process group
 # (LeiosFollowMain). This is the EB-capable :3003 relay.
