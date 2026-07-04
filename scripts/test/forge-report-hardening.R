@@ -117,13 +117,21 @@ write_stage_detail <- function(net, met, hashes, big_row = NULL) {
   # Seven kes sub-stages; kes_sign small, body_build carries the long tail (big_row) so the split
   # bar's median and weighted mean diverge — the WP3b median+wmean quote is the point.
   body_build <- rep(0.4, m); if (!is.null(big_row)) body_build[big_row] <- 30.0
+  # Fullness columns APPENDED at the END (producer contract): body bytes vary per row, fullness_pct
+  # is the producer's own 100·block_bytes/maxBlockBodySize against the deployed 90112-byte parameter.
+  max_body <- 90112
+  block_bytes <- as.integer(round(seq(1200, 45000, length.out = m)))
+  tx_count <- as.integer(pmax(0, round(block_bytes / 3000)))
+  fullness_pct <- round(100 * block_bytes / max_body, 3)
   det <- data.frame(
     ts_iso = met$ts_iso, slot = met$slot, block_no = met$block_no, pool = met$pool, hash = hashes,
     vrf_cache_status = "hit", vrf_cache_hit = "true", schedule_epoch = 500L, schedule_present = "true",
     schedule_covers_slot = "true", schedule_build_inflight = "false", vrf_ms = met$vrf_ms,
     kes_evolve_ms = 0.05, forge_gate_ms = 0.02, tip_read_ms = 0.03, body_build_ms = body_build,
     body_hash_or_cert_ms = 0.06, header_body_ms = 0.20, kes_sign_ms = 0.30,
-    enc_ms = met$enc_ms, append_ms = met$append_ms, stringsAsFactors = FALSE)
+    enc_ms = met$enc_ms, append_ms = met$append_ms,
+    block_bytes = block_bytes, tx_count = tx_count, fullness_pct = fullness_pct,
+    stringsAsFactors = FALSE)
   write.csv(det, p(sprintf("forge-stage-detail-%s.csv", net)), row.names = FALSE)
 }
 write_run <- function(net, veto, port, pools) {
@@ -140,6 +148,18 @@ write_run <- function(net, veto, port, pools) {
 
 # forge-aggregate.R auto-discovers forge-metrics-*.csv here.
 Sys.setenv(FORGE_CSV_DIR = tmp)
+
+# ── pool→ticker map fixture ─────────────────────────────────────────────────────
+# Map the two leios fixture pools (their real 16-hex cold-vkey prefixes) to DISTINCTIVE tickers, so
+# an assertion on the resolved ticker proves the report read THIS fixture (not the committed CSV) and
+# matched on the 16-hex prefix. FORGE_TICKERS_CSV overrides the default scripts/pool-tickers.csv, and
+# the env inherits into the Rscript subprocesses (same mechanism as FORGE_CSV_DIR). Ticker resolution
+# is NOT gated on the new CSVs — it applies to the existing `pool` column, so it works in BOTH phases.
+write.csv(data.frame(
+  pool_id_hex = c("8a89d4ba2793a1e9", "271e1e538b139876"),
+  ticker = c("LEIOSA", "LEIOSB"), stringsAsFactors = FALSE),
+  p("pool-tickers.csv"), row.names = FALSE)
+Sys.setenv(FORGE_TICKERS_CSV = p("pool-tickers.csv"))
 
 # ══════════════════════════════════════════════════════════════════════════════
 # (a) OLD-ONLY — no forge-run / forge-stage-detail present
@@ -159,6 +179,12 @@ check("leios: WP5.2 no-outcome-source label", has(le_old$text, "no Leios outcome
 check("leios: WP5.4 unattributed-total warning", has(le_old$text, "stage denominator:"))
 check("leios: NO provenance block (old CSV)", !has(le_old$text, "run provenance:"))
 check("leios: NO body+KES split (old CSV)", !has(le_old$text, "body+KES split:"))
+# Ticker resolution works on OLD CSVs too (the `pool` column has always been present): both leios
+# pools resolve to the fixture tickers, proving the 16-hex-prefix match against pool-tickers.csv.
+check("leios: ticker resolution on old CSV (2/2)", has(le_old$text, "pool tickers: resolved 2/2"))
+check("leios: resolved ticker name shown", has(le_old$text, "LEIOSA"))
+# Fullness is NEW-CSV only: no stage-detail file in phase (a) ⇒ no fullness headline.
+check("leios: NO fullness summary (old CSV)", !has(le_old$text, "block fullness:"))
 
 ag_old <- run(forge_aggregate_R, c(p("agg-old.pdf")))
 check("aggregate renders (old CSVs), exit 0", ag_old$status == 0L)
@@ -190,6 +216,12 @@ check("leios: WP1 explicit leios_produce=false", has(le_new$text, "leios_produce
 check("leios: WP1 veto=off", has(le_new$text, "veto=off"))
 check("leios: WP3b body+KES split taken", has(le_new$text, "body+KES split:"))
 check("leios: WP5.2 label still honest with detail present", has(le_new$text, "no Leios outcome source"))
+# Fullness: the NEW stage-detail carries block_bytes/tx_count/fullness_pct ⇒ a median/max summary.
+check("preview: WP fullness summary present", has(pv_new$text, "block fullness: median"))
+check("preview: fullness quotes maxBlockBodySize basis", has(pv_new$text, "maxBlockBodySize"))
+check("leios: WP fullness summary present", has(le_new$text, "block fullness: median"))
+# Ticker resolution still holds with the NEW CSVs present.
+check("leios: ticker resolution on new CSV (2/2)", has(le_new$text, "pool tickers: resolved 2/2"))
 
 ag_new <- run(forge_aggregate_R, c(p("agg-new.pdf")))
 check("aggregate renders (new CSVs), exit 0", ag_new$status == 0L)

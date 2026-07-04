@@ -110,21 +110,55 @@ path_colors <- c(relay = "#009E73", both = "#CC79A7", direct = "#0072B2",
 path_labels <- c(relay = "relay-egress", both = "relay + direct", direct = "direct-peer",
                  none = "no recorded path", unknown = "unknown (pre-A1 CSV)")
 
+# ── pool → ticker map ─────────────────────────────────────────────────────────
+# The forge-metrics `pool` column is the first 16 hex of the pool's COLD verification key (what
+# ProducerService writes). scripts/pool-tickers.csv is a small DERIVED, PUBLIC lookup — pool_id_hex
+# (that same 16-hex prefix) → ticker (BEAN1-10 / JAVA0-9) — built from the pools' cold vkeys; pool
+# ids are public, so the mapping is safe to commit (the KEYS never are). bean's 20 pools share cold
+# keys across preview/preprod/leios, so ONE map covers every network.
+#
+# `.forge_plots_dir` = the directory of the ENTRY script (forge-metrics.R / forge-aggregate.R),
+# which is scripts/ — the same dir this file and pool-tickers.csv live in. So the map is found next
+# to the scripts regardless of the caller's cwd; FORGE_TICKERS_CSV overrides the path (tests).
+.forge_plots_dir <- local({
+  a <- commandArgs(FALSE)
+  f <- sub("^--file=", "", grep("^--file=", a, value = TRUE))
+  if (length(f)) dirname(normalizePath(f[[1]])) else getwd()
+})
+
+# Load the pool_id_hex→ticker map as a named character vector (names = lowercased 16-hex prefixes,
+# values = tickers). Returns an empty vector when no map is found, so the report degrades to short
+# hex exactly as before. Absent/malformed files never error the report (telemetry, not correctness).
+forge_load_tickers <- function(path = NULL) {
+  if (is.null(path) || !nzchar(path)) path <- Sys.getenv("FORGE_TICKERS_CSV", "")
+  if (!nzchar(path)) path <- file.path(.forge_plots_dir, "pool-tickers.csv")
+  if (!file.exists(path)) return(setNames(character(0), character(0)))
+  m <- tryCatch(read.csv(path, stringsAsFactors = FALSE, strip.white = TRUE),
+                error = function(e) NULL)
+  if (is.null(m) || !all(c("pool_id_hex", "ticker") %in% names(m)) || nrow(m) == 0) {
+    return(setNames(character(0), character(0)))
+  }
+  keys <- tolower(substr(as.character(m$pool_id_hex), 1, 16))
+  vals <- as.character(m$ticker)
+  ok <- nzchar(keys) & nzchar(vals) & !is.na(keys) & !is.na(vals)
+  setNames(vals[ok], keys[ok])
+}
+
 # ── pool label helper ────────────────────────────────────────────────────────
-# The forge-metrics `pool` column is TODAY a 16-hex pool id (e.g. 76e9a0d9056faabb), not a friendly
-# ticker. Render a COMPACT label for the timeline gap: an optional ticker lookup wins if the id is a
-# key in `tickers`; otherwise a value that already looks like a ticker (BEAN1 / JAVA0 — not long
-# hex) is shown verbatim, and a raw hex id is shortened to its first 8 chars (enough to tell pools
-# apart). So the moment the producer writes real tickers into that column, the SAME label just shows
-# the ticker with no code change.
+# Render a COMPACT per-pool label for the timeline gutter: the TICKER wins when the pool's 16-hex
+# PREFIX is a key in `tickers` (the CSV truncates the id to 16, so we match on that prefix); a value
+# that already looks like a ticker (BEAN1 / JAVA0 — not long hex) is shown verbatim; an unknown raw
+# hex id is shortened to its first 8 chars (enough to tell pools apart). So an unmapped pool always
+# falls back to the short hex — never an error, never a blank.
 forge_pool_label <- function(pool, tickers = NULL) {
   p <- as.character(pool)
   p[is.na(p)] <- ""
   is_hex <- grepl("^[0-9a-fA-F]{12,}$", p)          # a long hex id → shorten; else already friendly
   out <- ifelse(is_hex, substr(p, 1, 8), p)
-  if (!is.null(tickers) && length(tickers)) {        # optional id→ticker map, if the caller has one
-    hit <- p %in% names(tickers)
-    out[hit] <- unname(tickers[p[hit]])
+  if (!is.null(tickers) && length(tickers)) {        # id→ticker map: match on the 16-hex prefix
+    key <- tolower(substr(p, 1, 16))
+    hit <- key %in% names(tickers)
+    out[hit] <- unname(tickers[key[hit]])
   }
   out
 }
@@ -428,8 +462,20 @@ forge_prepare <- function(csv, dcsv = NULL, ocsv = NULL, rcsv = NULL, rdcsv = NU
   xlo    <- FLOOR * 0.10                              # left visual edge (a bit wider for the label)
   chip_x <- FLOOR * 0.14                              # fate chip, near the left edge
   pool_x <- FLOOR * 0.26                              # pool label origin (left-aligned toward "0")
+  # Resolve the CSV's hex `pool` column → ticker (BEAN1-10 / JAVA0-9) for the gutter label. Absent
+  # map or unknown pool ⇒ short hex, exactly as before. One console line names what resolved.
+  tickers <- forge_load_tickers()
   pool_lab <- if ("pool" %in% names(ord))
-    data.frame(row = ord$row, label = forge_pool_label(ord$pool), stringsAsFactors = FALSE) else NULL
+    data.frame(row = ord$row, label = forge_pool_label(ord$pool, tickers), stringsAsFactors = FALSE) else NULL
+  if (verbose && "pool" %in% names(ord) && length(tickers)) {
+    all_keys <- unique(tolower(substr(as.character(ord_all$pool), 1, 16)))
+    resolved <- all_keys[all_keys %in% names(tickers)]
+    if (length(resolved)) {
+      labs <- sort(unique(unname(tickers[resolved])))
+      cat(sprintf("pool tickers: resolved %d/%d pool(s) via pool-tickers.csv (e.g. %s)\n",
+                  length(resolved), length(all_keys), paste(head(labs, 6), collapse = ", ")))
+    }
+  }
   stage_dur <- ord %>%
     select(block_no, row, wake = wake_ms, sigma = sigma_ms, vrf = vrf_ms, kes = kes_ms,
            enc = enc_ms, append = append_ms, residual = residual_ms) %>%
@@ -596,6 +642,44 @@ forge_prepare <- function(csv, dcsv = NULL, ocsv = NULL, rcsv = NULL, rdcsv = NU
     }
   }
 
+  # ── block fullness (0–100%) from forge-stage-detail-<net>.csv (fullness columns) ─────────────────
+  # The producer APPENDS block_bytes,tx_count,fullness_pct per forged block (fullness_pct is its own
+  # 100·block-body-bytes / maxBlockBodySize against the real deployed parameter). Present ⇒ compute a
+  # median/max summary (headline, appended to the timeline subtitle) AND a per-timeline-row fullness
+  # for the y-axis "· NN%" suffix, joined detail→timeline by hash (slot fallback). Absent (old CSV) ⇒
+  # fullness_headline stays NULL and row_ylab is just block_no — the figure is exactly as before.
+  fullness_headline <- NULL
+  row_ylab <- as.character(ord$block_no)
+  if (file.exists(sdcsv)) {
+    fd <- tryCatch(read.csv(sdcsv, stringsAsFactors = FALSE, strip.white = TRUE), error = function(e) NULL)
+    if (!is.null(fd) && nrow(fd) > 0 && "fullness_pct" %in% names(fd)) {
+      fp <- suppressWarnings(as.numeric(fd$fullness_pct))
+      okf <- is.finite(fp)
+      if (any(okf)) {
+        med_full <- median(fp[okf]); max_full <- max(fp[okf])
+        fullness_headline <- sprintf("fullness: median %.1f%% · max %.1f%%", med_full, max_full)
+        if (verbose) cat(sprintf(
+          "block fullness: median %.1f%% · max %.1f%% over %d forged block(s) (vs maxBlockBodySize)\n",
+          med_full, max_full, sum(okf)))
+        # Per-row fullness for the y-axis suffix: join detail→ord by hash (unique on leios forks),
+        # falling back to slot for a legacy detail CSV without a usable hash.
+        lookup <- function(keys_ord, keys_fd) {
+          m <- fp[!duplicated(keys_fd)]; names(m) <- keys_fd[!duplicated(keys_fd)]
+          suppressWarnings(as.numeric(m[keys_ord]))
+        }
+        v <- rep(NA_real_, nrow(ord))
+        if ("hash" %in% names(fd) && "hash" %in% names(ord) && any(nzchar(as.character(ord$hash)))) {
+          v <- lookup(as.character(ord$hash), as.character(fd$hash))
+        }
+        if (all(is.na(v)) && "slot" %in% names(fd) && "slot" %in% names(ord)) {
+          v <- lookup(as.character(ord$slot), as.character(fd$slot))
+        }
+        has_v <- is.finite(v)
+        row_ylab[has_v] <- sprintf("%s · %.0f%%", as.character(ord$block_no)[has_v], v[has_v])
+      }
+    }
+  }
+
   # ── WP1: run provenance (forge-run-<net>.csv) — the LAST/most-recent run row ─────────────────────
   # A compact, self-describing metadata block so a PDF cannot be mis-read for protocol/era/flags.
   # Absent ⇒ provenance stays NULL and the figure is exactly as before.
@@ -641,7 +725,7 @@ forge_prepare <- function(csv, dcsv = NULL, ocsv = NULL, rcsv = NULL, rdcsv = NU
     restarts = restarts, running_version = running_version,
     outc = outc, stage_dur = stage_dur, prop_pts = prop_pts, prop_line = prop_line,
     relay_pts = relay_pts,
-    pool_lab = pool_lab,
+    pool_lab = pool_lab, row_ylab = row_ylab, fullness_headline = fullness_headline,
     xmax_data = xmax_data, x_breaks = x_breaks, x_labels = x_labels,
     FLOOR = FLOOR, chip_x = chip_x, xlo = xlo, pool_x = pool_x,
     means = means, pie_df = pie_df, mean_total = mean_total, means_split = means_split,
@@ -707,6 +791,12 @@ forge_attach_sparkline <- function(pA, spark,
 # `legends` toggles the on-chain/propagation legends (the aggregator collects one per row, so it
 # leaves them ON with guides="collect"; a caller wanting a legend-free panel can pass FALSE).
 forge_timeline_plot <- function(P, title, subtitle = P$land_rate, legends = TRUE) {
+  # Fold the block-fullness headline (median/max %) into the subtitle when the stage-detail CSV
+  # carried fullness columns — a "small fullness summary" surfaced centrally so BOTH entry points
+  # (forge-metrics.R + forge-aggregate.R) get it for free. Absent ⇒ subtitle unchanged.
+  if (!is.null(P$fullness_headline) && nzchar(P$fullness_headline)) {
+    subtitle <- paste0(subtitle, "   ·   ", P$fullness_headline)
+  }
   # Propagation-target reference lines, but only those inside this network's x-range — a network with
   # only fast forges (e.g. a fresh leios) would otherwise clip the 200/500ms lines and warn.
   xhi <- P$xmax_data * 1.4
@@ -737,7 +827,11 @@ forge_timeline_plot <- function(P, title, subtitle = P$land_rate, legends = TRUE
       limits = c(P$xlo, P$xmax_data * 1.4), breaks = P$x_breaks, labels = P$x_labels,
       expand = expansion(mult = c(0, 0.02)),
       sec.axis = dup_axis(name = NULL)) +
-    scale_y_continuous(breaks = P$ord$row, labels = P$ord$block_no, expand = expansion(add = 0.7)) +
+    # y labels: block_no today, "block_no · NN%" when the stage-detail CSV carried fullness (WP).
+    scale_y_continuous(
+      breaks = P$ord$row,
+      labels = if (!is.null(P$row_ylab)) P$row_ylab else P$ord$block_no,
+      expand = expansion(add = 0.7)) +
     labs(title = title, subtitle = subtitle,
          x = "milliseconds after slot start (log scale)", y = "forged block") +
     theme_minimal(base_size = 12) +
@@ -751,7 +845,8 @@ forge_timeline_plot <- function(P, title, subtitle = P$land_rate, legends = TRUE
       legend.key.size = unit(0.85, "lines"),
       axis.text.y = element_text(size = 7))
   # Pool label in the left gutter: a compact per-row tag between the fate chip and the "0" floor,
-  # left-aligned so it reads "[chip] 76e9a0d9 |==bars==|". Short hex today, ticker later (same code).
+  # left-aligned so it reads "[chip] BEAN1 |==bars==|" — the ticker resolved via pool-tickers.csv
+  # (short hex fallback for an unmapped pool).
   if (!is.null(P$pool_lab)) {
     pA <- pA + geom_text(
       data = P$pool_lab, aes(x = P$pool_x, y = row, label = label),
