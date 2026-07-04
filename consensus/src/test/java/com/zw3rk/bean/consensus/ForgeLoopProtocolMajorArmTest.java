@@ -1,0 +1,222 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.consensus;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.consensus.leios.DijkstraBlock;
+import com.zw3rk.bean.crypto.Ed25519;
+import com.zw3rk.bean.crypto.OperationalCert;
+import com.zw3rk.bean.crypto.Sum6Kes;
+import com.zw3rk.bean.crypto.sodium.SodiumVrf;
+import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.network.protocols.era.Era;
+import com.zw3rk.bean.storage.ChainDb;
+import com.zw3rk.bean.storage.ImmutableDb;
+import java.io.IOException;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.nio.file.Path;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/**
+ * Forge-shape GUARD (the first step of {@code lode/plan/leios-full-node-roadmap.md}) — pins the
+ * exact mapping {@code --protocol-major → (era arm, header protocol-version major, leios/peras cert
+ * shape)} so it can never silently drift. This is the mechanical guard for the roadmap's §0 root
+ * cause: the live leios producer ran {@code --protocol-major 11} and forged Conway (pv 11) arm-7
+ * blocks onto a Dijkstra (pv 12) arm-8 network, so every block was the wrong era by construction
+ * (100% orphan).
+ *
+ * <p>Two forges through the real {@link ForgeLoop#forgeSlot} path (the same harness the existing
+ * Dijkstra forge tests use — {@link BeanAdoptsForgedDijkstraRbTest}, {@link
+ * DijkstraRbAdoptionProxyTest}, {@code ForgeLoopTest}, {@code
+ * Regression_125_dijkstra_leios_cert_definite_list}):
+ *
+ * <ul>
+ *   <li><b>{@code --protocol-major 11}</b> forges the <b>Conway</b> era arm ({@code [7,
+ *       conway_block]}), the header stamps protocol-version major <b>11</b>, and the block carries
+ *       <b>no</b> {@code leios_cert}/{@code peras_cert} segment (the {@code conway_block} is
+ *       exactly the five elements {@code [header, tx_bodies, tx_witness_sets, aux, invalid_txs]} —
+ *       the arm-8 Dijkstra decoder rejects it). This is the pv-11 RCA baseline; guarding it fixes
+ *       the comparison the #172 forge-RCA holds constant.
+ *   <li><b>{@code --protocol-major 12}</b> forges the <b>Dijkstra</b> era arm ({@code [8, [header,
+ *       6 segments]]}), the header stamps protocol-version major <b>12</b>, {@code leios_cert} is
+ *       the definite empty-list placeholder ({@code 0x80}) and {@code peras_cert} is {@code nil}
+ *       ({@code 0xf6}), and the forged header's {@code block_body_hash} binds to the serialized
+ *       body ({@link DijkstraBlock#bodyHashValid()}).
+ * </ul>
+ *
+ * <p>Purely offline (real KES/VRF), no network/snapshot. Test-only: exercises production code, does
+ * not change it.
+ */
+final class ForgeLoopProtocolMajorArmTest {
+
+  private static final long SLOTS_PER_KES_PERIOD = 129_600; // Preview
+  private static final long SLOT =
+      12_345L; // KES period 0 ⇒ in the opcert's [0, maxEvolutions) window
+
+  private static byte[] bytes(int seed, int n) {
+    byte[] a = new byte[n];
+    for (int i = 0; i < n; i++) {
+      a[i] = (byte) (seed + i);
+    }
+    return a;
+  }
+
+  /**
+   * A fresh forge loop over an empty ChainDB at the given protocol major (which selects the era).
+   */
+  private static ForgeLoop freshLoop(Path dir, int protocolMajor) throws IOException {
+    Sum6Kes.SignKey kes = Sum6Kes.genKey(bytes(1, Sum6Kes.SEED_SIZE));
+    byte[] kesVkey = Sum6Kes.verificationKey(kes);
+    byte[] coldSecret = bytes(2, Ed25519.SECRET_KEY_SIZE);
+    byte[] coldVkey = Ed25519.derivePublicKey(coldSecret);
+    SodiumVrf.KeyPair vrf = SodiumVrf.keypairFromSeed(bytes(3, SodiumVrf.SEED_SIZE));
+    OperationalCert opcert = OperationalCert.issue(coldSecret, kesVkey, 0, 0);
+    ChainDb chainDb = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2160);
+    return new ForgeLoop(
+        chainDb, vrf, coldVkey, opcert, kes, SLOTS_PER_KES_PERIOD, protocolMajor, 0);
+  }
+
+  /**
+   * The era-union arm of a {@code cardanoBlock} ({@code [arm, era_block]}) — Conway 7, Dijkstra 8.
+   */
+  private static int blockUnionArm(byte[] cardanoBlock) {
+    CborReader r = new CborReader(MemorySegment.ofArray(cardanoBlock));
+    r.readArrayHeader();
+    return (int) r.readUInt();
+  }
+
+  /**
+   * The element count of the inner {@code conway_block} of a {@code [7, conway_block]} union arm.
+   */
+  private static int conwayBlockElementCount(byte[] cardanoBlock) {
+    CborReader r = new CborReader(MemorySegment.ofArray(cardanoBlock));
+    r.readArrayHeader(); // [arm, conway_block]
+    r.readUInt(); // arm 7
+    return (int) r.readArrayHeader(); // conway_block = [header, tx_bodies, tx_wits, aux, invalid]
+  }
+
+  /** The arm-8 ranking block's body segments: {@code [8, [header, seg0..seg5]]} → seg0..seg5. */
+  private static List<byte[]> dijkstraBodySegments(byte[] cardanoBlock) {
+    CborReader r = new CborReader(MemorySegment.ofArray(cardanoBlock));
+    r.readArrayHeader(); // [arm, block]
+    r.readUInt(); // arm 8
+    long n = r.readArrayHeader(); // [header, seg0..seg5]
+    r.readRawItem(); // skip header
+    byte[][] segs = new byte[(int) n - 1][];
+    for (int i = 0; i < n - 1; i++) {
+      segs[i] = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+    }
+    return List.of(segs);
+  }
+
+  /**
+   * The protocol-version <b>major</b> stamped in a forged {@code [header_body, kes_signature]} —
+   * the 10th field of the {@code header_body} is {@code [protocol_major, protocol_minor]} (see
+   * {@code BlockForge.headerBody}). It is the value a following peer compares against the network's
+   * enacted major, so a pv-11 header on a pv-12 network is rejected before fork-choice.
+   */
+  private static int headerProtocolMajor(byte[] header) {
+    CborReader r = new CborReader(MemorySegment.ofArray(header));
+    r.readArrayHeader(); // [header_body, kes_signature]
+    byte[] hb = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+    CborReader h = new CborReader(MemorySegment.ofArray(hb));
+    h.readArrayHeader(); // 10-field header_body
+    h.readUInt(); // 1 block_number
+    h.readUInt(); // 2 slot
+    h.readRawItem(); // 3 prev_hash (bytes / null at genesis)
+    h.readRawItem(); // 4 issuer_vkey
+    h.readRawItem(); // 5 vrf_vkey
+    h.readRawItem(); // 6 vrf_cert [output, proof]
+    h.readUInt(); // 7 block_body_size
+    h.readRawItem(); // 8 block_body_hash
+    h.readRawItem(); // 9 operational_cert
+    h.readArrayHeader(); // 10 [protocol_version] = [major, minor]
+    return (int) h.readUInt(); // protocol-version major
+  }
+
+  @Test
+  void protocolMajor11ForgesConwayArmWithNoLeiosOrPerasCert(@TempDir Path dir) throws IOException {
+    // --protocol-major 11: Era.forProtocolMajor(11) == CONWAY ⇒ the unchanged arm-7 forge path.
+    ForgeLoop loop = freshLoop(dir, 11);
+    Ratio one = Ratio.of(1, 1); // σ = f = 1 ⇒ leads every slot
+    ForgeLoop.Forged forged = loop.forgeSlot(SLOT, bytes(4, 32), one, one).orElseThrow();
+
+    // The on-wire cardanoBlock union arm the relay re-serves is Conway arm 7 ([7, conway_block]).
+    byte[] cardanoBlock = loop.chainDb().tip().orElseThrow().body();
+    assertEquals(7, blockUnionArm(cardanoBlock), "protocol-major 11 forges the Conway arm-7 block");
+    assertEquals(
+        Era.CONWAY.blockArm(), blockUnionArm(cardanoBlock), "arm matches the Era registry");
+
+    // The header stamps protocol-version major 11 — the pv-11 RCA baseline (roadmap §0).
+    assertEquals(11, headerProtocolMajor(forged.header()), "the header stamps protocol-major 11");
+
+    // No leios_cert / peras_cert: a conway_block is exactly the five elements
+    // [header, tx_bodies, tx_witness_sets, aux, invalid_txs] — there is NO 5th/6th cert segment.
+    assertEquals(
+        5,
+        conwayBlockElementCount(cardanoBlock),
+        "conway_block has 5 elements — no leios_cert / peras_cert segment");
+    // And the arm-8 Dijkstra decoder must reject it: a Conway arm-7 block is not a Leios ranking
+    // block, so it carries no leios/peras certificate structure at all.
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> DijkstraBlock.decode(cardanoBlock),
+        "the Conway arm-7 block is not a Dijkstra ranking block (no leios/peras cert)");
+  }
+
+  @Test
+  void protocolMajor12ForgesDijkstraArmWithEmptyLeiosCertAndNilPerasCert(@TempDir Path dir)
+      throws IOException {
+    // --protocol-major 12: Era.forProtocolMajor(12) == DIJKSTRA ⇒ the arm-8 Leios ranking-block
+    // path.
+    ForgeLoop loop = freshLoop(dir, 12);
+    Ratio one = Ratio.of(1, 1); // σ = f = 1 ⇒ leads every slot
+    ForgeLoop.Forged forged = loop.forgeSlot(SLOT, bytes(4, 32), one, one).orElseThrow();
+
+    // The on-wire cardanoBlock union arm is Dijkstra arm 8 ([8, [header, 6 segments]]).
+    byte[] cardanoBlock = loop.chainDb().tip().orElseThrow().body();
+    assertEquals(8, blockUnionArm(cardanoBlock), "protocol-major 12 forges the Dijkstra arm-8 RB");
+    assertEquals(
+        Era.DIJKSTRA.blockArm(), blockUnionArm(cardanoBlock), "arm matches the Era registry");
+
+    // The header stamps protocol-version major 12 — the enacted Dijkstra major.
+    assertEquals(12, headerProtocolMajor(forged.header()), "the header stamps protocol-major 12");
+
+    // leios_cert (body segment 4) = the dijkstra.cddl `leios_cert = []` definite empty-list
+    // placeholder (0x80, #125); peras_cert (body segment 5) = nil (0xf6). Byte-matches golden
+    // rb-81117.
+    List<byte[]> segs = dijkstraBodySegments(cardanoBlock);
+    byte[] leiosCert = segs.get(4);
+    byte[] perasCert = segs.get(5);
+    assertEquals(1, leiosCert.length, "leios_cert is the single-byte 0x80 empty-list placeholder");
+    assertEquals(0x80, leiosCert[0] & 0xFF, "leios_cert = definite empty list (0x80), not null");
+    assertEquals(1, perasCert.length, "peras_cert is the single-byte 0xf6 nil");
+    assertEquals(0xF6, perasCert[0] & 0xFF, "peras_cert = null (0xf6)");
+
+    // Self-consistent body hash: the forged header's block_body_hash binds to the serialized body.
+    assertTrue(
+        DijkstraBlock.decode(cardanoBlock).bodyHashValid(),
+        "the forged header's body hash matches the serialized 6-segment body");
+  }
+}
