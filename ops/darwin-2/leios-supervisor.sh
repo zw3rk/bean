@@ -88,6 +88,9 @@ while true; do
     com.zw3rk.bean.node.FullNodeMain \
     --network leios --target leios-node.play.dev.cardano.org:3001:164 \
     --db-dir db/leios \
+    --relay 149.248.207.219:4003 \
+    --relay-auth-skey "$BASE/relay-creds/leios/relay-auth.skey" \
+    --relay-auth-cert "$BASE/relay-creds/leios/relay-auth.cert" \
     --shelley-genesis "$GEN" \
     --producer --pool-keys "$PK" \
     --leios-wire demo --protocol-major 12 --listen 3003 \
