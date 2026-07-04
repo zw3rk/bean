@@ -29,7 +29,13 @@ scripts/forge-adoption-ops-gate.sh
 - `ext_peak`
 
 `darwin2-resource-sample.sh` writes `reports/darwin2-resources.csv` with host CPU/load/memory/swap
-and per-JVM RSS/CPU for preview, preprod, and leios.
+and per-JVM RSS/CPU/GC count/GC time for preview, preprod, and leios.
+
+`forge-adoption-ops-gate.sh` also reads producer CSVs from `FORGE_CSV_DIR`:
+
+- `forge-metrics-<network>.csv` for recent `wake_ms` maxima.
+- `forge-loop-health-<network>.csv` for slot-leap rows written when the consolidated loop wakes
+  after skipping slots.
 
 ## Gate defaults
 
@@ -43,11 +49,16 @@ and per-JVM RSS/CPU for preview, preprod, and leios.
 - darwin-2 `cpu_pct <= 90`
 - darwin-2 `load1 <= 8`
 - each producer JVM RSS `<= 3300 MB`
+- each producer JVM CPU `<= 250%`
+- each producer JVM GC delta `<= 1000 ms` and `<= 50` collections between samples
+- max recent forge `wake_ms <= 50` over the last `20` forge metric rows
+- no `forge-loop-health` data rows
 
 Override only in the command environment, and record the override in the handoff:
 
 ```bash
-MIN_EXT_PULL_RATIO=0.95 MIN_EXT_PARKED_PEAK=3 scripts/forge-adoption-ops-gate.sh
+MIN_EXT_PULL_RATIO=0.95 MIN_EXT_PARKED_PEAK=3 MAX_FORGE_WAKE_MS=40 \
+  scripts/forge-adoption-ops-gate.sh
 ```
 
 ## FAD-10 relay reach
@@ -120,7 +131,8 @@ Pass condition from `forge-adoption-ops-gate.sh`:
 - no swap pressure,
 - CPU and load below thresholds,
 - each JVM remains within the 3 GB heap budget,
-- forge reports show no slot leaps and acceptable `wake_ms`.
+- each JVM remains below the CPU and GC-delta thresholds,
+- forge reports are fresh, show no slot leaps, and have acceptable `wake_ms`.
 
 Fail action:
 

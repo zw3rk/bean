@@ -181,7 +181,9 @@ forge_provenance_line <- function(prov) {
     sprintf("major %s", sv(prov$protocol_major)),
     sprintf("era %s", sv(prov$resolved_era)),
     sprintf("leios_produce=%s", sv(prov$leios_produce)),
-    sprintf("veto=%s", sv(prov$forge_veto_mode))), collapse = "  ·  ")
+    sprintf("veto=%s", sv(prov$forge_veto_mode)),
+    sprintf("rank=%s", sv(prov$peer_rank)),
+    sprintf("pipe=%s", sv(prov$follow_pipeline_depth))), collapse = "  ·  ")
 }
 
 # A small metadata block (NOT on the dense timeline) listing the provenance line for each network

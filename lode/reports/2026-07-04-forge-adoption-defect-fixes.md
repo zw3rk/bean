@@ -33,7 +33,8 @@ Related handoff:
 - `9a7040b72 relay: bind fetched bodies to headers`
 - `13d23cbb4 producer: ledger forge adoption by led slot`
 - `998ba27aa network: close sentry keepalive failures`
-- current slice: `relay: cap upstream pre-auth sources`
+- `0cd000661 relay: cap upstream pre-auth sources`
+- current slice: `producer: gate adoption telemetry controls`
 
 ## Status by FAD
 
@@ -46,15 +47,15 @@ Related handoff:
 | FAD-05 upstream pre-auth surface | Fixed | Upstream listener gates protocols before relay-auth, caps global active connections, caps per-source pre-auth connections with IPv6 /64 grouping, and times out silent handshake/auth dialers so admission slots are released. |
 | FAD-06 mux DoS surfaces | Fixed | Bearer teardown, bounded scanner depth, zero-read guard, and SDU streaming are in place. |
 | FAD-07 keepalive failure liveness | Fixed | Follow shells close on keepalive failure instead of leaving dead sessions selected; sentry outbound capture paths now close their owning mux/connection on failed keepalive probes too. |
-| FAD-08 tip-delivery rollout | Partial/gated | Darwin preview defaults to `tip-delivery` with `BEAN_PREVIEW_PEER_RANK=adoption` rollback; preprod and forge-veto enforcement remain evidence-gated. |
+| FAD-08 tip-delivery rollout | Partial/gated | Darwin preview defaults to `tip-delivery` with `BEAN_PREVIEW_PEER_RANK=adoption` rollback; preprod defaults to `adoption`. Darwin launchers expose per-network `BEAN_*_PEER_RANK`, `BEAN_*_FORGE_VETO`, `BEAN_*_FORGE_MAX_SLOTS_BEHIND`, and `BEAN_*_FORGE_LATE_SPIN_MS`; `forge-run` now records `peer_rank` and `follow_pipeline_depth`. Enforced veto remains blocked on live tip-delivery evidence and a calibrated policy that is not just wall-clock tip gap. |
 | FAD-09 led-slot denominator | Fixed | `forge-adoption-ledger-<network>.csv` is now a single per-led-slot KPI ledger. The live producer joins `led-slot-outcomes` with structured `ForgeAdoptionTracker` verdicts; `scripts/forge-adoption-ledger.sh` joins the same led-slot rows with external `forge-outcomes` verdicts keyed by hash. |
 | FAD-10 relay external reach | Operational gate; evidence pending | `scripts/forge-adoption-ops-gate.sh` fails weak reach samples from `relay-reach-trend.csv`; live reach evidence is still required before a 90% adoption claim. |
 | FAD-11 Leios producer relay mode | Operational gate; evidence pending | Fly Leios relay has explicit `LEIOS_MODE=public-upstream|producer-fanout` and refuses fake producer mode; producer-tip equality evidence remains required. |
 | FAD-12 relay-auth policy | Fixed | v2 certs bind network/counter/expiry; policy supports min counter and revocation. |
 | FAD-13 TxSubmission2 binding | Fixed | Returned tx bodies must match requested txid/size/count/order before consumer handoff, with separate negative tests for wrong count, wrong order, wrong txid, and advertised-size-only mismatch. |
 | FAD-14 relay memory/fan-out | Gated; not production-proven | Mux no longer buffers whole outbound messages; relay soak/reach gates are documented and scripted, but a 256 MB adversarial fan-out soak is still required. |
-| FAD-15 Darwin co-hosting pressure | Partial/gated | Darwin resource CSV is gated for CPU/load/swap/free memory/per-JVM RSS; wake/slot-leap/GC leader-window evidence remains open. |
-| FAD-16 diffusion telemetry gaps | Fixed | Early pulls are backfilled; total pulls are uncapped; `blockRange` emits per-block pull events. |
+| FAD-15 Darwin co-hosting pressure | Gated; evidence pending | Darwin resource CSV includes per-JVM GC count/time; the ops gate now enforces evidence freshness, numeric completeness, host CPU/load/swap/free memory, per-JVM CPU/RSS, GC deltas, recent forge `wake_ms`, and zero `forge-loop-health` slot-leap rows. Live leader-window evidence is still required before changing spin/veto posture. |
+| FAD-16 diffusion telemetry gaps | Fixed | Early pulls are backfilled; total pulls are uncapped; `blockRange` emits per-block pull events. BlockFetch range preflight now uses non-observing `peekBlock`, so successful ranges count exactly one pull per served block and failed sparse ranges count zero pulls. |
 | FAD-17 block packing | Fixed | `ProtocolParams` retains `maxBlockBodySize` and `maxBlockExUnits`; `BlockPacker` selects a deterministic in-budget subset, accounts for Dijkstra certificate segments, and producer wiring drains only selected txs. `ForgeLoop` has a final fail-closed body-size guard. |
 | FAD-18 protocol-major stamping | Fixed | `ForgeLoop` reads a protocol-major supplier on every forge; producer wiring supplies live enacted pparams unless an explicit `--protocol-major` override is active and logged as devnet/test-only. |
 | FAD-19 snapshot trust | Fixed/fail-closed | Public-network producer snapshots now use strict Mithril verification before relay startup; missing manifest, certificate chain, beacon binding, or digests abort startup. `--insecure-snapshot` on public producers requires `BEAN_ALLOW_INSECURE_PUBLIC_PRODUCER_SNAPSHOT=1`, and Darwin preview/preprod no longer pass it by default. |
@@ -72,6 +73,8 @@ scripts/forge-adoption-ledger.sh led-slot-outcomes-preview.csv forge-outcomes-pr
 ```
 
 Gate details live in [forge adoption operational gates](../runbooks/forge-adoption-ops-gates.md).
+The ops gate also consumes recent `forge-metrics-<network>.csv` and
+`forge-loop-health-<network>.csv` files from `FORGE_CSV_DIR` for FAD-15 wake/slot-leap evidence.
 
 ## Verification run
 
@@ -167,6 +170,23 @@ nix develop -c gradle :node-app:test \
   --tests 'com.zw3rk.bean.node.regression.Regression_75_schedule_driven_forge_no_per_slot_vrf_batch' \
   --tests 'com.zw3rk.bean.node.forge.BlockProducerTest' \
   --offline --console=plain --no-build-cache --rerun-tasks
+
+PATH=/nix/store/xmn0kibdl749a2yk9z32jwwf9psvcpnd-gradle-9.4.1/bin:/nix/store/p0fy6lv6h3f4sbax86n6mh08fpzw34hf-temurin-bin-25.0.3/bin:$PATH \
+JAVA_HOME=/nix/store/p0fy6lv6h3f4sbax86n6mh08fpzw34hf-temurin-bin-25.0.3 \
+gradle --no-daemon --console=plain \
+  :network-protocols:test --tests BlockFetchServerTest \
+  :node-app:test \
+    --tests BlockFetchTelemetryTest \
+    --tests LoggingChainReaderTest \
+    --tests ProducerServiceTelemetryCsvTest \
+    --tests ProducerServiceCsvTest \
+    --tests com.zw3rk.bean.node.forge.regression.Regression_forge_metrics_header_stable
+
+bash -n scripts/forge-adoption-ops-gate.sh scripts/darwin2-resource-sample.sh \
+  scripts/test/forge-adoption-ops-gate-test.sh ops/darwin-2/bean-node.sh \
+  scripts/test/darwin-bean-node-launcher-test.sh
+bash scripts/test/forge-adoption-ops-gate-test.sh
+bash scripts/test/darwin-bean-node-launcher-test.sh
 ```
 
 FAD-17 block packing:

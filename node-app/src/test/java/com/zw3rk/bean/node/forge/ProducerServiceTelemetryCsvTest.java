@@ -39,7 +39,7 @@ final class ProducerServiceTelemetryCsvTest {
   // --- WP1: forge-run-<net>.csv ---
 
   @Test
-  void forgeRunHeaderHasThe15ProvenanceColumnsInOrder() {
+  void forgeRunHeaderHasThe17ProvenanceColumnsInOrder() {
     String[] cols = ProducerService.FORGE_RUN_HEADER.trim().split(",", -1);
     assertEquals(
         List.of(
@@ -56,6 +56,8 @@ final class ProducerServiceTelemetryCsvTest {
             "pool_count",
             "listen_port",
             "peer_mode",
+            "peer_rank",
+            "follow_pipeline_depth",
             "jvm_xmx",
             "cmdline_hash"),
         List.of(cols),
@@ -79,11 +81,13 @@ final class ProducerServiceTelemetryCsvTest {
             2,
             3003,
             "single-target",
+            "tip_delivery",
+            16,
             "5g",
             "abc123def456");
     assertTrue(row.endsWith("\n"), "newline-terminated for append");
     String[] c = row.trim().split(",", -1);
-    assertEquals(15, c.length, row);
+    assertEquals(17, c.length, row);
     assertEquals("2026-07-04T09:00:00Z", c[0]);
     assertEquals("leios", c[1]);
     assertEquals("unknown", c[2]); // bundle_sha
@@ -97,8 +101,10 @@ final class ProducerServiceTelemetryCsvTest {
     assertEquals("2", c[10]); // pool_count
     assertEquals("3003", c[11]); // listen_port
     assertEquals("single-target", c[12]); // peer_mode
-    assertEquals("5g", c[13]); // jvm_xmx
-    assertEquals("abc123def456", c[14]); // cmdline_hash
+    assertEquals("tip_delivery", c[13]); // peer_rank
+    assertEquals("16", c[14]); // follow_pipeline_depth
+    assertEquals("5g", c[15]); // jvm_xmx
+    assertEquals("abc123def456", c[16]); // cmdline_hash
   }
 
   @Test
@@ -113,6 +119,26 @@ final class ProducerServiceTelemetryCsvTest {
   void resolveJvmXmxExtractsTheHeapBoundOrUnknown() {
     assertEquals("5g", ProducerService.resolveJvmXmx(List.of("-Xms256m", "-Xmx5g", "-XX:+UseZGC")));
     assertEquals("unknown", ProducerService.resolveJvmXmx(List.of("-XX:+UseZGC")));
+  }
+
+  @Test
+  void loopHealthHeaderAndRowSurfaceSlotLeapsWithoutWideningForgeMetrics() {
+    assertEquals(
+        "ts_iso,network,from_slot,to_slot,leaped_slots\n",
+        ProducerService.FORGE_LOOP_HEALTH_HEADER);
+
+    String row =
+        ProducerService.loopHealthRow(
+            "2026-07-04T09:00:02Z", "preview", 115519392L, 115519453L, 60L);
+
+    assertTrue(row.endsWith("\n"));
+    String[] c = row.trim().split(",", -1);
+    assertEquals(5, c.length, row);
+    assertEquals("2026-07-04T09:00:02Z", c[0]);
+    assertEquals("preview", c[1]);
+    assertEquals("115519392", c[2]);
+    assertEquals("115519453", c[3]);
+    assertEquals("60", c[4]);
   }
 
   @Test

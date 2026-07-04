@@ -399,8 +399,7 @@ public final class FullNodeMain {
             producerMode,
             target.magic(),
             insecureSnapshot,
-            NodeConfig.isEnvTrue(
-                System.getenv("BEAN_ALLOW_INSECURE_PUBLIC_PRODUCER_SNAPSHOT")));
+            NodeConfig.isEnvTrue(System.getenv("BEAN_ALLOW_INSECURE_PUBLIC_PRODUCER_SNAPSHOT")));
     NodeBootstrap.SnapshotBundle snap =
         NodeBootstrap.loadSnapshotBundle(snapshotState, ancillaryVkey, snapshotVerificationPolicy);
     byte[] snapshotStateBytes = snap.stateBytes();
@@ -1794,7 +1793,9 @@ public final class FullNodeMain {
             poolKeysDirs.isEmpty() ? 1 : poolKeysDirs.size(),
             listenPort,
             ProducerService.peerMode(
-                !cfg.relays().isEmpty(), !peers.isEmpty() || cfg.ledgerPeerTarget() > 0));
+                !cfg.relays().isEmpty(), !peers.isEmpty() || cfg.ledgerPeerTarget() > 0),
+            cfg.peerRank().name().toLowerCase(java.util.Locale.ROOT),
+            cfg.followPipelineDepth());
       }
 
       // M9 T2 (--leios-produce): build the live Leios producer service when a forging node opts in.

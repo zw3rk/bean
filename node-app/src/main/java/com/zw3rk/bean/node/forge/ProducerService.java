@@ -178,8 +178,7 @@ public final class ProducerService {
       Boolean eligibleLed,
       Optional<ForgeLoop.Forged> forged) {
     String shortPool = poolId.substring(0, Math.min(16, poolId.length()));
-    String eligible =
-        eligibleLed == null ? "" : Boolean.toString(eligibleLed.booleanValue());
+    String eligible = eligibleLed == null ? "" : Boolean.toString(eligibleLed.booleanValue());
     String blockNo = forged.map(b -> Long.toString(b.blockNo())).orElse("");
     String hash = forged.map(b -> HexFormat.of().formatHex(b.hash())).orElse("");
     return String.format(
@@ -197,23 +196,13 @@ public final class ProducerService {
   }
 
   private static void appendLedSlotCsv(
-      Path ledSlotCsv,
-      String network,
-      long slot,
-      PoolForge pf,
-      String tsIso) {
+      Path ledSlotCsv, String network, long slot, PoolForge pf, String tsIso) {
     if (!shouldWriteLedSlotRow(pf)) {
       return;
     }
     String row =
         ledSlotCsvRow(
-            tsIso,
-            network,
-            slot,
-            pf.pool().poolId(),
-            pf.reason(),
-            pf.eligibleLed(),
-            pf.forged());
+            tsIso, network, slot, pf.pool().poolId(), pf.reason(), pf.eligibleLed(), pf.forged());
     synchronized (LED_SLOT_CSV_LOCK) {
       try {
         if (!Files.exists(ledSlotCsv) || Files.size(ledSlotCsv) == 0) {
@@ -231,7 +220,8 @@ public final class ProducerService {
   }
 
   private static boolean shouldWriteLedSlotRow(PoolForge pf) {
-    return Boolean.TRUE.equals(pf.eligibleLed()) || pf.reason() != BlockProducer.OutcomeReason.NOT_LED;
+    return Boolean.TRUE.equals(pf.eligibleLed())
+        || pf.reason() != BlockProducer.OutcomeReason.NOT_LED;
   }
 
   private static String reasonName(BlockProducer.OutcomeReason reason) {
@@ -295,7 +285,7 @@ public final class ProducerService {
   // misread as Dijkstra or as --leios-produce when they were Conway major 11 without it.
   static final String FORGE_RUN_BASE = "forge-run.csv";
   static final String FORGE_RUN_HEADER =
-      "ts_iso,network,bundle_sha,git_sha,protocol_major,resolved_era,leios_wire,leios_produce,forge_dijkstra,forge_veto_mode,pool_count,listen_port,peer_mode,jvm_xmx,cmdline_hash\n";
+      "ts_iso,network,bundle_sha,git_sha,protocol_major,resolved_era,leios_wire,leios_produce,forge_dijkstra,forge_veto_mode,pool_count,listen_port,peer_mode,peer_rank,follow_pipeline_depth,jvm_xmx,cmdline_hash\n";
   private static final Object FORGE_RUN_LOCK = new Object();
 
   // --- forge-stage-detail CSV (WP2 + WP3b; R-loadable, one row per forged block) ---
@@ -321,6 +311,13 @@ public final class ProducerService {
       "build_start_ts,build_finish_ts,build_ms,schedule_epoch,from_slot,to_slot,pool_count,"
           + "nonzero_sigma_pool_count,vrf_proves_attempted,leader_slots_found,build_result\n";
   private static final Object FORGE_SCHEDULE_BUILD_LOCK = new Object();
+
+  // --- forge-loop-health CSV (FAD-15; one row per detected producer-loop slot leap) ---
+  // This stays a sibling file instead of widening forge-metrics. Absence of data rows means no
+  // detected leap; any row is an adoption-risk signal for the ops gate.
+  static final String FORGE_LOOP_HEALTH_BASE = "forge-loop-health.csv";
+  static final String FORGE_LOOP_HEALTH_HEADER = "ts_iso,network,from_slot,to_slot,leaped_slots\n";
+  private static final Object FORGE_LOOP_HEALTH_LOCK = new Object();
 
   /** The network-scoped forge-run CSV path (sibling of the forge-metrics path). */
   static Path forgeRunPath(String network) {
@@ -410,6 +407,8 @@ public final class ProducerService {
       int poolCount,
       int listenPort,
       String peerMode,
+      String peerRank,
+      int followPipelineDepth,
       String jvmXmx,
       String cmdlineHash) {
     return String.join(
@@ -427,6 +426,8 @@ public final class ProducerService {
             Integer.toString(poolCount),
             Integer.toString(listenPort),
             peerMode,
+            peerRank,
+            Integer.toString(followPipelineDepth),
             jvmXmx,
             cmdlineHash)
         + "\n";
@@ -478,7 +479,9 @@ public final class ProducerService {
       String forgeVetoMode,
       int poolCount,
       int listenPort,
-      String peerMode) {
+      String peerMode,
+      String peerRank,
+      int followPipelineDepth) {
     if (!producerMode) {
       return false;
     }
@@ -498,6 +501,8 @@ public final class ProducerService {
             poolCount,
             listenPort,
             peerMode,
+            peerRank,
+            followPipelineDepth,
             resolveJvmXmx(jvmArgs),
             cmdlineHash(jvmArgs, System.getProperty("sun.java.command")));
     return recordRun(producerMode, forgeRunPath(network), row);
@@ -923,6 +928,41 @@ public final class ProducerService {
         FORGE_CSV_PROPERTY, network, FORGE_CSV_BASE);
   }
 
+  static Path loopHealthPath(Path forgeCsv, String network) {
+    return com.zw3rk.bean.node.MetricsCsvPath.sibling(
+        forgeCsv, network, FORGE_LOOP_HEALTH_BASE);
+  }
+
+  static String loopHealthRow(
+      String tsIso, String network, long fromSlot, long toSlot, long leapedSlots) {
+    return String.format(
+        Locale.ROOT, "%s,%s,%d,%d,%d%n", tsIso, network, fromSlot, toSlot, leapedSlots);
+  }
+
+  static void appendLoopHealthCsv(
+      Path loopHealthCsv,
+      String tsIso,
+      String network,
+      long fromSlot,
+      long toSlot,
+      long leapedSlots) {
+    String row = loopHealthRow(tsIso, network, fromSlot, toSlot, leapedSlots);
+    synchronized (FORGE_LOOP_HEALTH_LOCK) {
+      try {
+        if (!Files.exists(loopHealthCsv) || Files.size(loopHealthCsv) == 0) {
+          Files.writeString(
+              loopHealthCsv,
+              FORGE_LOOP_HEALTH_HEADER,
+              StandardOpenOption.CREATE,
+              StandardOpenOption.APPEND);
+        }
+        Files.writeString(loopHealthCsv, row, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+      } catch (IOException e) {
+        System.err.println("forge-loop-health csv: append failed: " + e);
+      }
+    }
+  }
+
   /**
    * Drive {@code pools} from ONE shared platform thread (#104), checking every pool each slot —
    * replacing the previous one-platform-thread-per-pool model. With 20 pools × 2 producers = 40
@@ -972,6 +1012,7 @@ public final class ProducerService {
     // WP2/WP3b: the per-forge stage-detail sibling (VRF-cache status + split KES stages) lands in
     // the same dir as forge-metrics; resolved once and shared (chain-level, like forgeCsv).
     final Path stageDetailCsv = stageDetailPath(forgeCsv, network);
+    final Path loopHealthCsv = loopHealthPath(forgeCsv, network);
     return Thread.ofPlatform()
         .name("block-producer")
         .start(
@@ -1000,6 +1041,8 @@ public final class ProducerService {
                   // leaps (skippedSlots) but were built logLeaps=false to avoid N duplicate lines.
                   long leaped = ForgeService.slotsLeaped(lastSlot, slot);
                   if (leaped > 0) {
+                    appendLoopHealthCsv(
+                        loopHealthCsv, now.toString(), network, lastSlot, slot, leaped);
                     System.err.printf(
                         "⚠ forge loop leaped %d→%d — %d slot(s) [%d..%d] never evaluated (an"
                             + " uncontested leader slot in this gap is silently lost; #104)%n",
@@ -1124,12 +1167,7 @@ public final class ProducerService {
       List<PoolForge> vetoed = new ArrayList<>(pools.size());
       for (PoolProducer pp : pools) {
         vetoed.add(
-            new PoolForge(
-                pp,
-                Optional.empty(),
-                0L,
-                BlockProducer.OutcomeReason.CHAIN_VETO,
-                null));
+            new PoolForge(pp, Optional.empty(), 0L, BlockProducer.OutcomeReason.CHAIN_VETO, null));
       }
       return vetoed;
     }
@@ -1179,12 +1217,7 @@ public final class ProducerService {
       } else {
         // NOT elected this slot: no produce(), no VRF. Report "did not lead" for telemetry parity.
         outcomes.add(
-            new PoolForge(
-                pp,
-                Optional.empty(),
-                0L,
-                BlockProducer.OutcomeReason.NOT_LED,
-                false));
+            new PoolForge(pp, Optional.empty(), 0L, BlockProducer.OutcomeReason.NOT_LED, false));
       }
     }
     return outcomes;
@@ -1207,7 +1240,11 @@ public final class ProducerService {
       Optional<ForgeLoop.Forged> forged = pp.producer().produce(clock);
       BlockProducer.OutcomeReason reason = outcomeReason(pp, forged);
       return new PoolForge(
-          pp, forged, System.nanoTime() - produceStart, reason, eligibleLed(reason, scheduledLeader));
+          pp,
+          forged,
+          System.nanoTime() - produceStart,
+          reason,
+          eligibleLed(reason, scheduledLeader));
     } catch (RuntimeException e) {
       return new PoolForge(
           pp,
@@ -1245,8 +1282,7 @@ public final class ProducerService {
     };
   }
 
-  private static Boolean eligibleLed(
-      BlockProducer.OutcomeReason reason, Boolean scheduledLeader) {
+  private static Boolean eligibleLed(BlockProducer.OutcomeReason reason, Boolean scheduledLeader) {
     if (scheduledLeader != null) {
       return scheduledLeader;
     }

@@ -51,6 +51,17 @@ public interface ChainReader {
   Optional<byte[]> block(Point point);
 
   /**
+   * Non-observing availability/body lookup for BlockFetch preflight checks.
+   *
+   * <p>The default delegates to {@link #block}; telemetry decorators that record a peer pull from
+   * {@code block(point)} must override this to avoid counting server-side range preflight reads as
+   * wire-served pulls.
+   */
+  default Optional<byte[]> peekBlock(Point point) {
+    return block(point);
+  }
+
+  /**
    * The point a peer whose cursor is {@code cursor} must be <b>rolled back</b> to, when {@code
    * cursor} is no longer on our current chain — i.e. a reorg/rollback dropped the block the peer
    * was synced to. Returns the deepest point of our <em>current</em> chain that is still an

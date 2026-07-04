@@ -21,19 +21,20 @@
 #
 # CSV row:
 #   ts_utc,phys_used_mb,phys_unused_mb,compressed_mb,swap_mb,load1,cpu_pct,
-#   preview_cpu,preview_rss_mb,preprod_cpu,preprod_rss_mb,leios_cpu,leios_rss_mb
+#   preview_cpu,preview_rss_mb,preprod_cpu,preprod_rss_mb,leios_cpu,leios_rss_mb,
+#   preview_gc_count,preview_gc_ms,preprod_gc_count,preprod_gc_ms,leios_gc_count,leios_gc_ms
 # (a JVM that is down leaves its two cells empty.)
 #
 # Usage: scripts/darwin2-resource-sample.sh
 # ─────────────────────────────────────────────────────────────────────────────
 set -uo pipefail
 
-REPO="/Users/angerman/Projects/iohk/cardano-bean"
+REPO="${REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)}"
 OUT="$REPO/reports/darwin2-resources.csv"
 HOST="${DARWIN2_HOST:-darwin-2}"
 
 mkdir -p "$REPO/reports"
-[ -f "$OUT" ] || echo "ts_utc,phys_used_mb,phys_unused_mb,compressed_mb,swap_mb,load1,cpu_pct,preview_cpu,preview_rss_mb,preprod_cpu,preprod_rss_mb,leios_cpu,leios_rss_mb" >"$OUT"
+[ -f "$OUT" ] || echo "ts_utc,phys_used_mb,phys_unused_mb,compressed_mb,swap_mb,load1,cpu_pct,preview_cpu,preview_rss_mb,preprod_cpu,preprod_rss_mb,leios_cpu,leios_rss_mb,preview_gc_count,preview_gc_ms,preprod_gc_count,preprod_gc_ms,leios_gc_count,leios_gc_ms" >"$OUT"
 
 TS=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
@@ -55,8 +56,15 @@ REMOTE_CMD='
     pid=$(lsof -nP -iTCP:"$port" -sTCP:LISTEN -t 2>/dev/null | head -1)
     if [ -n "$pid" ]; then
       echo "JVM_$net:$(ps -o %cpu=,rss= -p "$pid" 2>/dev/null | tr -s " ")"
+      if command -v jstat >/dev/null 2>&1; then
+        gc=$(jstat -gcutil "$pid" 2>/dev/null | awk "NR==1 { for (i=1; i<=NF; i++) idx[\$i]=i; next } NR==2 { c=0; t=0; if (\"YGC\" in idx) c += \$(idx[\"YGC\"]); if (\"FGC\" in idx) c += \$(idx[\"FGC\"]); if (\"CGC\" in idx) c += \$(idx[\"CGC\"]); if (\"GCT\" in idx) t = \$(idx[\"GCT\"]); else { if (\"YGCT\" in idx) t += \$(idx[\"YGCT\"]); if (\"FGCT\" in idx) t += \$(idx[\"FGCT\"]); if (\"CGCT\" in idx) t += \$(idx[\"CGCT\"]); } printf \"%.0f %.0f\", c, t * 1000 }")
+        echo "JVMGC_$net:$gc"
+      else
+        echo "JVMGC_$net:"
+      fi
     else
       echo "JVM_$net:"
+      echo "JVMGC_$net:"
     fi
   done
 '
@@ -109,10 +117,15 @@ jvm_rss_mb() {
   printf '%s\n' "$RAW" | grep "^JVM_$1:" | head -1 | sed "s/^JVM_$1://" |
     awk '{ if ($2 != "") printf "%.0f", $2/1024 }'
 }
+jvm_gc_count() { printf '%s\n' "$RAW" | grep "^JVMGC_$1:" | head -1 | sed "s/^JVMGC_$1://" | awk '{print $1}'; }
+jvm_gc_ms() { printf '%s\n' "$RAW" | grep "^JVMGC_$1:" | head -1 | sed "s/^JVMGC_$1://" | awk '{print $2}'; }
 
 PREVIEW_CPU=$(jvm_cpu preview);  PREVIEW_RSS=$(jvm_rss_mb preview)
 PREPROD_CPU=$(jvm_cpu preprod);  PREPROD_RSS=$(jvm_rss_mb preprod)
 LEIOS_CPU=$(jvm_cpu leios);      LEIOS_RSS=$(jvm_rss_mb leios)
+PREVIEW_GC_COUNT=$(jvm_gc_count preview); PREVIEW_GC_MS=$(jvm_gc_ms preview)
+PREPROD_GC_COUNT=$(jvm_gc_count preprod); PREPROD_GC_MS=$(jvm_gc_ms preprod)
+LEIOS_GC_COUNT=$(jvm_gc_count leios);     LEIOS_GC_MS=$(jvm_gc_ms leios)
 
-echo "$TS,$PHYS_USED,$PHYS_UNUSED,$COMPRESSED,$SWAP_USED,$LOAD1,$CPU_PCT,$PREVIEW_CPU,$PREVIEW_RSS,$PREPROD_CPU,$PREPROD_RSS,$LEIOS_CPU,$LEIOS_RSS" >>"$OUT"
-echo "darwin2-resource-sample $TS: phys_used=${PHYS_USED}M unused=${PHYS_UNUSED}M compressed=${COMPRESSED}M swap=${SWAP_USED}M load1=${LOAD1} cpu=${CPU_PCT}% | preview=${PREVIEW_CPU}%/${PREVIEW_RSS}M preprod=${PREPROD_CPU}%/${PREPROD_RSS}M leios=${LEIOS_CPU}%/${LEIOS_RSS}M"
+echo "$TS,$PHYS_USED,$PHYS_UNUSED,$COMPRESSED,$SWAP_USED,$LOAD1,$CPU_PCT,$PREVIEW_CPU,$PREVIEW_RSS,$PREPROD_CPU,$PREPROD_RSS,$LEIOS_CPU,$LEIOS_RSS,$PREVIEW_GC_COUNT,$PREVIEW_GC_MS,$PREPROD_GC_COUNT,$PREPROD_GC_MS,$LEIOS_GC_COUNT,$LEIOS_GC_MS" >>"$OUT"
+echo "darwin2-resource-sample $TS: phys_used=${PHYS_USED}M unused=${PHYS_UNUSED}M compressed=${COMPRESSED}M swap=${SWAP_USED}M load1=${LOAD1} cpu=${CPU_PCT}% | preview=${PREVIEW_CPU}%/${PREVIEW_RSS}M gc=${PREVIEW_GC_COUNT}/${PREVIEW_GC_MS}ms preprod=${PREPROD_CPU}%/${PREPROD_RSS}M gc=${PREPROD_GC_COUNT}/${PREPROD_GC_MS}ms leios=${LEIOS_CPU}%/${LEIOS_RSS}M gc=${LEIOS_GC_COUNT}/${LEIOS_GC_MS}ms"

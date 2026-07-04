@@ -103,7 +103,7 @@ public final class BlockFetchServer {
   private Optional<List<Point>> contiguousAvailablePoints(BlockFetchRequest.RequestRange range) {
     List<Point> points = new ArrayList<>();
     Point cursor = range.from();
-    if (reader.block(cursor).isEmpty()) {
+    if (reader.peekBlock(cursor).isEmpty()) {
       return Optional.empty();
     }
     points.add(cursor);
@@ -113,7 +113,7 @@ public final class BlockFetchServer {
         return Optional.empty();
       }
       cursor = next.get().point();
-      if (reader.block(cursor).isEmpty()) {
+      if (reader.peekBlock(cursor).isEmpty()) {
         return Optional.empty();
       }
       points.add(cursor);

@@ -13,7 +13,8 @@
 # ─────────────────────────────────────────────────────────────────────────────
 set -u
 NET="${1:?usage: bean-node.sh <preview|preprod|leios>}"
-BASE=/Users/angerman/bean
+BASE="${BEAN_DARWIN_BASE:-/Users/angerman/bean}"
+PREPROD_CWD="${BEAN_PREPROD_CWD:-/Users/angerman}"
 
 # Uniform JVM flags for every net (array, so no word-split surprises).
 # -Xmx3g (not 5g): old-gen live is ~700MB/JVM; 3g is ~4.3× live (no GC thrash) and hard-caps the
@@ -38,6 +39,9 @@ case "$NET" in
     BUNDLE=$BASE/cardano-bean-6e0bd80d1-darwin-arm64
     export JAVA_TOOL_OPTIONS="-Dcardano.bean.peer.leadership.off=true"  # #158 σ-undercount mitigation (hidden from ps)
     PEER_RANK="${BEAN_PREVIEW_PEER_RANK:-tip-delivery}"                 # FAD-08: one-producer rollout; rollback=adoption
+    FORGE_VETO="${BEAN_PREVIEW_FORGE_VETO:-monitor}"                    # FAD-08: owner-gated enforce flip; default monitor
+    FORGE_MAX_SLOTS_BEHIND="${BEAN_PREVIEW_FORGE_MAX_SLOTS_BEHIND:-45}"
+    FORGE_LATE_SPIN_MS="${BEAN_PREVIEW_FORGE_LATE_SPIN_MS:-2000}"
     cd "$BASE" || exit 1                                                # db → ~/bean/db/preview
     KEYS=$BASE/keys; NODELOG=$BASE/node.log
     ARGS=(--network preview --snapshot "$BASE/preview-dlnew/ledger/116022269"
@@ -46,13 +50,19 @@ case "$NET" in
       --relay 149.248.207.219:4001
       --relay-auth-skey "$BASE/relay-creds/preview/relay-auth.skey"
       --relay-auth-cert "$BASE/relay-creds/preview/relay-auth.cert"
-      --forge-spin-to-boundary --forge-spin-pre-boundary-ms 25 --forge-veto monitor
+      --forge-spin-to-boundary --forge-spin-pre-boundary-ms 25
+      --forge-veto "$FORGE_VETO"
+      --forge-max-slots-behind "$FORGE_MAX_SLOTS_BEHIND"
+      --forge-late-spin-ms "$FORGE_LATE_SPIN_MS"
       --leadership-ical "$BASE/leadership-next.ics") ;;
   preprod)
     BUNDLE=$BASE/cardano-bean-6e0bd80d1-darwin-arm64
-    cd /Users/angerman || exit 1                                        # db → /Users/angerman/db/preprod
+    cd "$PREPROD_CWD" || exit 1                                         # db → /Users/angerman/db/preprod
     ulimit -n 8192 2>/dev/null || true
     PEER_RANK="${BEAN_PREPROD_PEER_RANK:-adoption}"                     # hold until preview tip-delivery soak passes
+    FORGE_VETO="${BEAN_PREPROD_FORGE_VETO:-monitor}"                    # FAD-08: owner-gated enforce flip; default monitor
+    FORGE_MAX_SLOTS_BEHIND="${BEAN_PREPROD_FORGE_MAX_SLOTS_BEHIND:-45}"
+    FORGE_LATE_SPIN_MS="${BEAN_PREPROD_FORGE_LATE_SPIN_MS:-2000}"
     KEYS=$BASE/keys-preprod; NODELOG=$BASE/preprod/node.log
     ARGS=(--network preprod --snapshot "$BASE/preprod-dlnew/ledger/126705142"
       --producer --relay 149.248.207.219:4002
@@ -60,7 +70,10 @@ case "$NET" in
       --relay-auth-cert "$BASE/relay-creds/preprod/relay-auth.cert"
       --peers preprod-node.play.dev.cardano.org:3001
       --ledger-peers 20 --follow-pipeline-depth 16 --peer-rank "$PEER_RANK" --listen 3002
-      --forge-spin-to-boundary --forge-spin-pre-boundary-ms 25 --forge-veto monitor
+      --forge-spin-to-boundary --forge-spin-pre-boundary-ms 25
+      --forge-veto "$FORGE_VETO"
+      --forge-max-slots-behind "$FORGE_MAX_SLOTS_BEHIND"
+      --forge-late-spin-ms "$FORGE_LATE_SPIN_MS"
       --leadership-ical "$BASE/preprod/leadership-next.ics") ;;
   leios)
     # leios-supervisor.sh is the LIVE launcher (it owns the Musashi genesis-refresh); keep this case in
@@ -90,6 +103,14 @@ NATIVE=(-Dcardano.bean.libsodium.path="$LIBN/libsodium.23.dylib"
   -Dcardano.bean.libsecp256k1.path="$LIBN/libsecp256k1.dylib")
 
 echo "$(date -u +%FT%TZ) bean-node.sh: launching $NET ($(basename "$BUNDLE")) cwd=$(pwd)" >> "$NODELOG"
+if [ "${BEAN_NODE_DRY_RUN:-0}" = 1 ]; then
+  printf 'JAVA=%s\n' "$JAVA"
+  printf 'ARGV'
+  printf ' %q' "${UNIFORM_JVM[@]}" "${NATIVE[@]}" -cp "$BUNDLE/lib/*" \
+    com.zw3rk.bean.node.FullNodeMain "${ARGS[@]}" --pool-keys "$(poolkeys "$KEYS")"
+  printf '\n'
+  exit 0
+fi
 exec "$JAVA" "${UNIFORM_JVM[@]}" "${NATIVE[@]}" -cp "$BUNDLE/lib/*" \
   com.zw3rk.bean.node.FullNodeMain "${ARGS[@]}" --pool-keys "$(poolkeys "$KEYS")" \
   >> "$NODELOG" 2>&1

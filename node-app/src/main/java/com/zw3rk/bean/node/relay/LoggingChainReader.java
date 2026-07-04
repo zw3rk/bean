@@ -227,6 +227,11 @@ public final class LoggingChainReader implements ChainReader {
   }
 
   @Override
+  public Optional<byte[]> peekBlock(Point point) {
+    return delegate.peekBlock(point);
+  }
+
+  @Override
   public List<byte[]> blockRange(Point from, Point to) {
     List<byte[]> blocks =
         delegate.blockRange(from, to); // keep the delegate's (possibly optimised) scan

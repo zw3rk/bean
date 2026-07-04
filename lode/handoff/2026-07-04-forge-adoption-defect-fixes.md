@@ -32,7 +32,8 @@ Commits on top of the catalogue:
 12. `9a7040b72 relay: bind fetched bodies to headers`
 13. `13d23cbb4 producer: ledger forge adoption by led slot`
 14. `998ba27aa network: close sentry keepalive failures`
-15. current slice: `relay: cap upstream pre-auth sources`
+15. `0cd000661 relay: cap upstream pre-auth sources`
+16. current slice: `producer: gate adoption telemetry controls`
 
 ## Read-first links
 
@@ -52,13 +53,21 @@ Commits on top of the catalogue:
   cross-check caps producer-upstream pre-auth sources, proves slow-loris timeout slot release, closes
   the sentry outbound keepalive gap, and adds separate TxSubmission2 negative tests for wrong count,
   wrong order, wrong txid, and advertised-size-only mismatch.
-- FAD-08 preview rolls to tip-delivery ranking by default with an env rollback; preprod remains gated.
+- FAD-08 preview rolls to tip-delivery ranking by default with an env rollback; preprod remains
+  adoption-ranked by default. Darwin launchers now expose per-network peer-rank, forge-veto,
+  max-slots-behind, and late-spin env knobs, and `forge-run` records `peer_rank` plus
+  `follow_pipeline_depth`. Enforced veto remains blocked on live tip-delivery evidence and a
+  calibrated policy, not the old wall-clock tip-gap rule alone.
 - FAD-09 has a single per-led-slot adoption ledger. Live producers write
   `forge-adoption-ledger-<network>.csv` by joining led-slot outcomes with structured
   `ForgeAdoptionTracker` verdicts; `scripts/forge-adoption-ledger.sh` builds the same schema from
   `led-slot-outcomes` plus external `forge-outcomes` for canonical-chain reports.
-- FAD-16 backfills early pulls, records total pull counts beyond the first ten timing samples, and
-  observes optimized `blockRange` serves per decoded block.
+- FAD-15 now has stronger gates: Darwin resource samples include per-JVM GC count/time, and the ops
+  gate checks evidence freshness, numeric completeness, host CPU/load/swap/free memory, per-JVM
+  CPU/RSS, GC deltas, recent forge `wake_ms`, and slot-leap rows from `forge-loop-health`.
+- FAD-16 backfills early pulls, records total pull counts beyond the first ten timing samples,
+  observes optimized `blockRange` serves per decoded block, and uses non-observing BlockFetch
+  preflight so failed sparse ranges do not emit pull telemetry.
 - FAD-17 is fixed for the full producer path: live pparams retain block body/ex-unit limits,
   producer packing selects an in-budget subset, Dijkstra certificate segment bytes are accounted for,
   only selected mempool entries are drained, and `ForgeLoop` has a final fail-closed body-size guard.
@@ -95,6 +104,9 @@ Implementation remains:
 
 1. FAD-14 operational hardening evidence: the documented adversarial memory/fan-out soak still needs
    to run before raising public pressure.
+2. FAD-08 enforced-veto policy still needs tip-delivery soak data and a threshold calibrated against
+   real propagation misses.
+3. FAD-10/FAD-11 still need live external-reach and Leios producer-fanout evidence.
 
 ## Verification
 
@@ -161,6 +173,15 @@ FAD-05 producer-upstream admission cross-check completed in this worktree:
 
 - `:node-app:test --tests RelayUpstreamListenerTest`
 
+FAD-08/FAD-15/FAD-16 adoption-control cross-check completed in this worktree:
+
+- `:network-protocols:test --tests BlockFetchServerTest :node-app:test --tests BlockFetchTelemetryTest --tests LoggingChainReaderTest --tests ProducerServiceTelemetryCsvTest --tests ProducerServiceCsvTest --tests com.zw3rk.bean.node.forge.regression.Regression_forge_metrics_header_stable`
+- `bash -n scripts/forge-adoption-ops-gate.sh scripts/darwin2-resource-sample.sh scripts/test/forge-adoption-ops-gate-test.sh ops/darwin-2/bean-node.sh scripts/test/darwin-bean-node-launcher-test.sh`
+- `bash scripts/test/forge-adoption-ops-gate-test.sh`
+- `bash scripts/test/darwin-bean-node-launcher-test.sh`
+- A direct run including `ForgeServiceTest` is not a valid signal in this shell because it fails on
+  native `libsodium.dylib` initialization before the telemetry assertions.
+
 The direct broad `:consensus:test` run is not a valid FAD-17 signal in this shell: it ran unrelated
 native crypto/BLS tests and failed on native initialization (`SymbolLookup` / `BlsVote`) before the
 focused packer surface.
@@ -187,6 +208,6 @@ passed for the new FAD-09 scripts.
 
 ## Next safe move
 
-Continue with FAD-08/FAD-15/FAD-16 adoption-control, resource-pressure, and diffusion-tracker
-cross-checks. After each slice, rerun `bash scripts/lode-index.sh`,
-`bash scripts/lode-index.sh --check`, and `make docs-check`.
+Continue with FAD-10/FAD-11 external-reach and Leios topology cross-checks, then return to the
+deeper FAD-08 enforced-veto policy if enforcement is in scope. After each slice, rerun
+`bash scripts/lode-index.sh`, `bash scripts/lode-index.sh --check`, and `make docs-check`.
