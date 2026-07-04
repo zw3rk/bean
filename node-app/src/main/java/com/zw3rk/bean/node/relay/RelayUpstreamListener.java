@@ -28,8 +28,10 @@ import com.zw3rk.bean.network.protocols.keepalive.KeepAliveRunner;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveServer;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Client;
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.util.Arrays;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
@@ -72,7 +74,8 @@ final class RelayUpstreamListener implements AutoCloseable {
       Set.of(MiniProtocolId.HANDSHAKE.number(), MiniProtocolId.RELAY_UPSTREAM_AUTH.number());
 
   private static final int DEFAULT_MAX_ACTIVE_UPSTREAM_CONNECTIONS = 1;
-  private static final int HANDSHAKE_AUTH_TIMEOUT_MILLIS = 10_000;
+  private static final int DEFAULT_MAX_ACTIVE_UPSTREAM_CONNECTIONS_PER_SOURCE = 1;
+  private static final int DEFAULT_HANDSHAKE_AUTH_TIMEOUT_MILLIS = 10_000;
   private static final int KEEP_ALIVE_COOKIE = 0x1234;
   // #90: sub-second stall detection on the producer backhaul. The nearest relay answers a KeepAlive
   // in <100ms, so a 1s response deadline is a 10x margin; a 1s probe interval detects a silently
@@ -104,8 +107,12 @@ final class RelayUpstreamListener implements AutoCloseable {
   private final RelayTxForwarder txForwarder; // nullable ⇒ chain follow only
   private final BooleanSupplier running;
   private final Semaphore admission;
+  private final int maxActiveUpstreamConnectionsPerSource;
   private final RelayAuth.Policy authPolicy;
+  private final ConcurrentHashMap<InetAddress, Integer> connectionsPerSource =
+      new ConcurrentHashMap<>();
   private volatile boolean accepting = true;
+  private volatile int handshakeAuthTimeoutMillis = DEFAULT_HANDSHAKE_AUTH_TIMEOUT_MILLIS;
   // Active producer-dial-in muxes, tracked so close() tears them down deterministically. The follow
   // parked at the tip and the TxSubmission2 inbound-tx push then observe channel.isOpen()==false
   // and
@@ -148,7 +155,8 @@ final class RelayUpstreamListener implements AutoCloseable {
         txForwarder,
         running,
         maxActiveUpstreamConnections,
-        RelayAuth.Policy.defaults());
+        RelayAuth.Policy.defaults(),
+        DEFAULT_MAX_ACTIVE_UPSTREAM_CONNECTIONS_PER_SOURCE);
   }
 
   RelayUpstreamListener(
@@ -161,11 +169,37 @@ final class RelayUpstreamListener implements AutoCloseable {
       int maxActiveUpstreamConnections,
       RelayAuth.Policy authPolicy)
       throws IOException {
+    this(
+        port,
+        networkMagic,
+        coldVKey,
+        window,
+        txForwarder,
+        running,
+        maxActiveUpstreamConnections,
+        authPolicy,
+        DEFAULT_MAX_ACTIVE_UPSTREAM_CONNECTIONS_PER_SOURCE);
+  }
+
+  RelayUpstreamListener(
+      int port,
+      long networkMagic,
+      byte[] coldVKey,
+      WindowedChainReader window,
+      RelayTxForwarder txForwarder,
+      BooleanSupplier running,
+      int maxActiveUpstreamConnections,
+      RelayAuth.Policy authPolicy,
+      int maxActiveUpstreamConnectionsPerSource)
+      throws IOException {
     if (coldVKey == null || coldVKey.length != 32) {
       throw new IllegalArgumentException("pool cold vkey must be 32 bytes");
     }
     if (maxActiveUpstreamConnections < 1) {
       throw new IllegalArgumentException("max active upstream connections must be >= 1");
+    }
+    if (maxActiveUpstreamConnectionsPerSource < 1) {
+      throw new IllegalArgumentException("max active upstream connections per source must be >= 1");
     }
     this.serverSocket = new ServerSocket(port);
     this.networkMagic = networkMagic;
@@ -174,6 +208,7 @@ final class RelayUpstreamListener implements AutoCloseable {
     this.txForwarder = txForwarder;
     this.running = running;
     this.admission = new Semaphore(maxActiveUpstreamConnections);
+    this.maxActiveUpstreamConnectionsPerSource = maxActiveUpstreamConnectionsPerSource;
     this.authPolicy = authPolicy;
   }
 
@@ -190,6 +225,11 @@ final class RelayUpstreamListener implements AutoCloseable {
   /** Shorten the steady-state (post-auth) read timeout (ms) — package-private, for tests. */
   void steadyStateReadTimeoutMillis(int ms) {
     this.steadyStateReadTimeoutMillis = ms;
+  }
+
+  /** Shorten the handshake/auth read timeout (ms) — package-private, for tests. */
+  void handshakeAuthTimeoutMillis(int ms) {
+    this.handshakeAuthTimeoutMillis = ms;
   }
 
   /** Begin accepting producer dial-ins on a virtual thread. */
@@ -222,6 +262,15 @@ final class RelayUpstreamListener implements AutoCloseable {
           }
           continue;
         }
+        if (!tryAcquireSource(socket.getInetAddress())) {
+          admission.release();
+          try {
+            socket.close();
+          } catch (IOException ignored) {
+            // best-effort close of an over-source-cap producer dial-in
+          }
+          continue;
+        }
         Thread.ofVirtual().name("relay-upstream-serve").start(() -> serve(socket));
       } catch (IOException closed) {
         return; // server socket closed — stop accepting
@@ -234,7 +283,7 @@ final class RelayUpstreamListener implements AutoCloseable {
     try {
       socket.setTcpNoDelay(true);
       socket.setKeepAlive(true);
-      socket.setSoTimeout(HANDSHAKE_AUTH_TIMEOUT_MILLIS); // slow-loris bound for handshake + auth
+      socket.setSoTimeout(handshakeAuthTimeoutMillis); // slow-loris bound for handshake + auth
       mux =
           new Mux(
               new StreamBearer(socket.getInputStream(), socket.getOutputStream()),
@@ -358,7 +407,42 @@ final class RelayUpstreamListener implements AutoCloseable {
       } catch (IOException ignored) {
         // best-effort
       }
+      releaseSource(socket.getInetAddress());
       admission.release();
+    }
+  }
+
+  boolean tryAcquireSource(InetAddress source) {
+    boolean[] acquired = {false};
+    connectionsPerSource.compute(
+        sourceCapKey(source),
+        (k, cur) -> {
+          int c = cur == null ? 0 : cur;
+          if (c < maxActiveUpstreamConnectionsPerSource) {
+            acquired[0] = true;
+            return c + 1;
+          }
+          return c;
+        });
+    return acquired[0];
+  }
+
+  void releaseSource(InetAddress source) {
+    connectionsPerSource.computeIfPresent(
+        sourceCapKey(source), (k, cur) -> cur <= 1 ? null : cur - 1);
+  }
+
+  static InetAddress sourceCapKey(InetAddress source) {
+    byte[] addr = source.getAddress();
+    if (addr.length != 16) {
+      return source;
+    }
+    byte[] prefix = addr.clone();
+    Arrays.fill(prefix, 8, 16, (byte) 0);
+    try {
+      return InetAddress.getByAddress(prefix);
+    } catch (java.net.UnknownHostException impossible) {
+      return source;
     }
   }
 }

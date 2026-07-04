@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.relay;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -30,6 +31,7 @@ import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.node.relay.RelayChainFixtures.Blk;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
+import java.net.InetAddress;
 import java.net.Socket;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -199,6 +201,73 @@ final class RelayUpstreamListenerTest {
               second.getInputStream().read(),
               "over-cap upstream dial-in must be closed immediately");
         }
+        running.set(false);
+      }
+    }
+  }
+
+  @Test
+  void perSourceCapBlocksAConcentratedPreAuthFloodButNotOtherSources() throws Exception {
+    WindowedChainReader window = new WindowedChainReader(1000, 1000);
+    AtomicBoolean running = new AtomicBoolean(true);
+    try (RelayUpstreamListener listener =
+        new RelayUpstreamListener(
+            0, MAGIC, coldVKey, window, null, running::get, 2, RelayAuth.Policy.defaults(), 1)) {
+      InetAddress a = InetAddress.getByName("10.0.0.1");
+      InetAddress b = InetAddress.getByName("10.0.0.2");
+
+      assertTrue(listener.tryAcquireSource(a), "the first pre-auth slot from a source is admitted");
+      assertFalse(
+          listener.tryAcquireSource(a), "one source cannot occupy every upstream admission slot");
+      assertTrue(listener.tryAcquireSource(b), "a different source still has an admission path");
+      listener.releaseSource(a);
+      assertTrue(listener.tryAcquireSource(a), "released source slots are reusable");
+      running.set(false);
+    }
+  }
+
+  @Test
+  void perSourceCapGroupsIpv6ByTheSlash64Prefix() throws Exception {
+    WindowedChainReader window = new WindowedChainReader(1000, 1000);
+    AtomicBoolean running = new AtomicBoolean(true);
+    try (RelayUpstreamListener listener =
+        new RelayUpstreamListener(
+            0, MAGIC, coldVKey, window, null, running::get, 2, RelayAuth.Policy.defaults(), 1)) {
+      InetAddress a = InetAddress.getByName("2001:db8::1");
+      InetAddress sameSixtyFour = InetAddress.getByName("2001:db8::dead:beef");
+      InetAddress otherSixtyFour = InetAddress.getByName("2001:db8:0:1::1");
+
+      assertTrue(listener.tryAcquireSource(a), "the first source in a /64 is admitted");
+      assertFalse(
+          listener.tryAcquireSource(sameSixtyFour), "addresses in one /64 share the source cap");
+      assertTrue(listener.tryAcquireSource(otherSixtyFour), "a different /64 is independent");
+      running.set(false);
+    }
+  }
+
+  @Test
+  @Timeout(15)
+  void silentPreAuthDialerIsTimedOutAndReleasesAdmissionSlot() throws Exception {
+    WindowedChainReader window = new WindowedChainReader(1000, 1000);
+    AtomicBoolean running = new AtomicBoolean(true);
+    try (RelayUpstreamListener listener =
+        new RelayUpstreamListener(
+            0, MAGIC, coldVKey, window, null, running::get, 1, RelayAuth.Policy.defaults(), 1)) {
+      listener.handshakeAuthTimeoutMillis(1_000);
+      listener.start();
+
+      try (Socket first = new Socket("localhost", listener.port())) {
+        await(() -> listener.activeUpstreamConnections() == 1, 5_000);
+        first.setSoTimeout(5_000);
+        assertEquals(
+            -1,
+            first.getInputStream().read(),
+            "a silent pre-auth dialer must be dropped after the handshake/auth timeout");
+        await(() -> listener.activeUpstreamConnections() == 0, 5_000);
+      }
+
+      try (Socket second = new Socket("localhost", listener.port())) {
+        await(() -> listener.activeUpstreamConnections() == 1, 5_000);
         running.set(false);
       }
     }

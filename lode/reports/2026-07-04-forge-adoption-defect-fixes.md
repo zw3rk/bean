@@ -32,7 +32,8 @@ Related handoff:
 - `783a3bbc9 producer: fail closed public snapshot trust`
 - `9a7040b72 relay: bind fetched bodies to headers`
 - `13d23cbb4 producer: ledger forge adoption by led slot`
-- current slice: `network: close sentry keepalive failures`
+- `998ba27aa network: close sentry keepalive failures`
+- current slice: `relay: cap upstream pre-auth sources`
 
 ## Status by FAD
 
@@ -42,7 +43,7 @@ Related handoff:
 | FAD-02 Dijkstra/parsed-era follow | Fixed | Parsed-era verifier/follow paths accept Conway and Dijkstra instead of wedging at the Leios fork; `bean-index` N2N follow now verifies Dijkstra fetched bodies before decode/index. |
 | FAD-03 relay re-anchor gaps | Fixed | `WindowedChainReader` drops stale disconnected tails on forward re-anchor. |
 | FAD-04 contiguous BlockFetch | Fixed | BlockFetch server and the default `ChainReader.blockRange` no longer return successful sparse/non-contiguous ranges. |
-| FAD-05 upstream pre-auth surface | Fixed | Upstream listener gates protocols before relay-auth and caps connections. |
+| FAD-05 upstream pre-auth surface | Fixed | Upstream listener gates protocols before relay-auth, caps global active connections, caps per-source pre-auth connections with IPv6 /64 grouping, and times out silent handshake/auth dialers so admission slots are released. |
 | FAD-06 mux DoS surfaces | Fixed | Bearer teardown, bounded scanner depth, zero-read guard, and SDU streaming are in place. |
 | FAD-07 keepalive failure liveness | Fixed | Follow shells close on keepalive failure instead of leaving dead sessions selected; sentry outbound capture paths now close their owning mux/connection on failed keepalive probes too. |
 | FAD-08 tip-delivery rollout | Partial/gated | Darwin preview defaults to `tip-delivery` with `BEAN_PREVIEW_PEER_RANK=adoption` rollback; preprod and forge-veto enforcement remain evidence-gated. |
@@ -129,6 +130,14 @@ gradle --no-daemon --console=plain \
   :network-protocols:test \
     --tests KeepAliveRunnerTest \
     --tests TxSubmission2LoopbackTest
+```
+
+Producer-upstream FAD-05 admission cross-check:
+
+```bash
+PATH=/nix/store/xmn0kibdl749a2yk9z32jwwf9psvcpnd-gradle-9.4.1/bin:/nix/store/p0fy6lv6h3f4sbax86n6mh08fpzw34hf-temurin-bin-25.0.3/bin:$PATH \
+JAVA_HOME=/nix/store/p0fy6lv6h3f4sbax86n6mh08fpzw34hf-temurin-bin-25.0.3 \
+gradle --no-daemon --console=plain :node-app:test --tests RelayUpstreamListenerTest
 ```
 
 Producer/diffusion telemetry:
@@ -334,8 +343,6 @@ release gates and fail-closed topology naming, but they still require live evide
 - relay reach windows with external pulls for recent forged blocks,
 - Leios `producer-fanout` startup/health evidence before counting Fly `:3003` as bean diffusion,
 - adversarial relay memory/fan-out soak evidence before increasing public pressure,
-- producer-upstream per-source/slow-loris admission evidence if concentrated pre-auth dialers are in
-  scope,
 - darwin-2 resource samples across leader-slot windows.
 
 FAD-09 is closed for local and external verdict sources, but it still needs live operator evidence
@@ -352,5 +359,5 @@ wiring to resume non-empty blocks safely.
 
 ## Next safe move
 
-Decide whether to add producer-upstream per-source admission caps and slow-loris slot-release tests
-for FAD-05, then continue with FAD-08/FAD-15/FAD-16 adoption-control cross-checks.
+Continue with FAD-08/FAD-15/FAD-16 adoption-control, resource-pressure, and diffusion-tracker
+cross-checks.

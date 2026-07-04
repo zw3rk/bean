@@ -31,7 +31,8 @@ Commits on top of the catalogue:
 11. `783a3bbc9 producer: fail closed public snapshot trust`
 12. `9a7040b72 relay: bind fetched bodies to headers`
 13. `13d23cbb4 producer: ledger forge adoption by led slot`
-14. current slice: `network: close sentry keepalive failures`
+14. `998ba27aa network: close sentry keepalive failures`
+15. current slice: `relay: cap upstream pre-auth sources`
 
 ## Read-first links
 
@@ -48,8 +49,9 @@ Commits on top of the catalogue:
   with the full ChainSync header, and the default `ChainReader.blockRange` no longer returns sparse
   ranges.
 - FAD-05/06/07/12/13 security/liveness package is fixed with regression tests. The latest
-  cross-check closes the sentry outbound keepalive gap and adds separate TxSubmission2 negative tests
-  for wrong count, wrong order, wrong txid, and advertised-size-only mismatch.
+  cross-check caps producer-upstream pre-auth sources, proves slow-loris timeout slot release, closes
+  the sentry outbound keepalive gap, and adds separate TxSubmission2 negative tests for wrong count,
+  wrong order, wrong txid, and advertised-size-only mismatch.
 - FAD-08 preview rolls to tip-delivery ranking by default with an env rollback; preprod remains gated.
 - FAD-09 has a single per-led-slot adoption ledger. Live producers write
   `forge-adoption-ledger-<network>.csv` by joining led-slot outcomes with structured
@@ -91,9 +93,8 @@ Production evidence is still required for operational FADs:
 
 Implementation remains:
 
-1. FAD-05/FAD-14 operational hardening evidence: producer upstream per-source cap/slow-loris
-   timeout-slot-release tests are still worth adding if the public relay threat model includes
-   concentrated pre-auth dialers; FAD-14 still needs the documented adversarial memory/fan-out soak.
+1. FAD-14 operational hardening evidence: the documented adversarial memory/fan-out soak still needs
+   to run before raising public pressure.
 
 ## Verification
 
@@ -156,6 +157,10 @@ FAD-07/FAD-13 relay hardening cross-check completed in this worktree:
 - `:sentry-protocol:test --tests SentryKeepAliveLoopTest --tests CapturePeerConnectionLoopbackTest --tests SentryFollowerLoopbackTest :network-protocols:test --tests KeepAliveRunnerTest`
 - `:network-protocols:test --tests TxSubmission2LoopbackTest`
 
+FAD-05 producer-upstream admission cross-check completed in this worktree:
+
+- `:node-app:test --tests RelayUpstreamListenerTest`
+
 The direct broad `:consensus:test` run is not a valid FAD-17 signal in this shell: it ran unrelated
 native crypto/BLS tests and failed on native initialization (`SymbolLookup` / `BlsVote`) before the
 focused packer surface.
@@ -182,6 +187,6 @@ passed for the new FAD-09 scripts.
 
 ## Next safe move
 
-Decide whether to add producer-upstream per-source admission caps and slow-loris slot-release tests
-for FAD-05, then continue with FAD-08/FAD-15/FAD-16 adoption-control cross-checks. After each slice,
-rerun `bash scripts/lode-index.sh`, `bash scripts/lode-index.sh --check`, and `make docs-check`.
+Continue with FAD-08/FAD-15/FAD-16 adoption-control, resource-pressure, and diffusion-tracker
+cross-checks. After each slice, rerun `bash scripts/lode-index.sh`,
+`bash scripts/lode-index.sh --check`, and `make docs-check`.
