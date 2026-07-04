@@ -9,10 +9,10 @@ date: 2026-07-04
 Follow-up to [the forge adoption defect catalogue](2026-07-04-forge-adoption-defect-catalogue.md).
 Implementation branch/worktree:
 
-- branch: `fix/forge-adoption-defects`
-- worktree: `/Users/angerman/Projects/iohk/bean-fad-fixes`
-- base in this worktree: `2c1d913cc docs(forge): catalogue relay adoption defects`
-- amended catalogue source reconciled from: `5306f3e30 docs(forge): deepen adoption defect catalogue`
+- current branch: `goal/forge-adoption-defects`
+- current worktree: `/Users/angerman/Projects/iohk/bean-forge-adoption-fixes`
+- original fix branch: `fix/forge-adoption-defects`
+- original base: `2c1d913cc docs(forge): catalogue relay adoption defects`
 
 Related handoff:
 [Forge adoption defect fixes handoff](../handoff/2026-07-04-forge-adoption-defect-fixes.md).
@@ -36,6 +36,15 @@ Related handoff:
 - `0cd000661 relay: cap upstream pre-auth sources`
 - `72869f1e5 producer: gate adoption telemetry controls`
 - current slice: `ops: cross-check relay reach topology gates`
+- continuation `38609b85f test(blockfetch): reproduce FAD21 range scan amplification`
+- continuation `3d2d85e26 network: cap blockfetch responder ranges`
+- continuation `0784459f6 test(producer): reproduce public protocol-major pin`
+- continuation `be58650f1 producer: guard public protocol-major overrides`
+- continuation `8f70faeb2 test(node): cover FAD09 denominator edge cases`
+- continuation `8497967df test(relay): reproduce relaxed mempool tx diffusion`
+- continuation `cf4819145 relay: gate tx diffusion on full mempool validation`
+- continuation `31503e206 relay: gate leios producer forging on relay fanout health`
+- continuation `4b9ed74cf relay: bound public egress resource pressure`
 
 ## Status by FAD
 
@@ -51,16 +60,17 @@ Related handoff:
 | FAD-08 tip-delivery rollout | Partial/gated | Darwin preview defaults to `tip-delivery` with `BEAN_PREVIEW_PEER_RANK=adoption` rollback; preprod defaults to `adoption`. Darwin launchers expose per-network `BEAN_*_PEER_RANK`, `BEAN_*_FORGE_VETO`, `BEAN_*_FORGE_MAX_SLOTS_BEHIND`, and `BEAN_*_FORGE_LATE_SPIN_MS`; `forge-run` now records `peer_rank` and `follow_pipeline_depth`. Enforced veto remains blocked on live tip-delivery evidence and a calibrated policy that is not just wall-clock tip gap. |
 | FAD-09 led-slot denominator | Fixed | `forge-adoption-ledger-<network>.csv` is now a single per-led-slot KPI ledger. The live producer joins `led-slot-outcomes` with structured `ForgeAdoptionTracker` verdicts; `scripts/forge-adoption-ledger.sh` joins the same led-slot rows with external `forge-outcomes` verdicts keyed by hash. |
 | FAD-10 relay external reach | Operational gate; evidence pending | `scripts/forge-adoption-ops-gate.sh` fails stale, weak-ratio, zero-parked, and malformed reach samples from `relay-reach-trend.csv`; `relay-reach-sample.sh` now follows the active checkout via `REPO` and has env overrides for app/nets/window/devshell. Live reach evidence is still required before a 90% adoption claim. |
-| FAD-11 Leios producer relay mode | Operational gate; evidence pending | Fly Leios relay has explicit `LEIOS_MODE=public-upstream|producer-fanout`, refuses fake producer mode, and has dry-run tests for public-upstream, producer-fanout, default-upstream rejection, and invalid mode. `relay-fly-health` can pass `RELAY_HEALTH_TIP=<slot>:<hash>` into the Java probe for Leios tip-equality evidence. Live producer-tip equality evidence remains required. |
+| FAD-11 Leios producer relay mode | Fixed/gated; evidence pending | `31503e206` wires the active Fly Leios process as a producer-dial-in relay: producer auth/dial on `:4003`, public fan-out on `:3003`, magic-164 upstream test coverage, and `RelayProducerHealthGate` that holds producer forging until the public fan-out carries the producer tip. Live producer-tip equality evidence remains required before counting Leios adoption. |
 | FAD-12 relay-auth policy | Fixed | v2 certs bind network/counter/expiry; policy supports min counter and revocation. |
 | FAD-13 TxSubmission2 binding | Fixed | Returned tx bodies must match requested txid/size/count/order before consumer handoff, with separate negative tests for wrong count, wrong order, wrong txid, and advertised-size-only mismatch. |
-| FAD-14 relay memory/fan-out | Gated; not production-proven | Mux no longer buffers whole outbound messages; relay soak/reach gates are documented and scripted, but a 256 MB adversarial fan-out soak is still required. |
+| FAD-14 relay memory/fan-out | Fixed/gated; soak pending | Mux no longer buffers whole outbound messages. `4b9ed74cf` adds BlockFetch response byte budgets, relay TxSubmission2 buffer byte caps, explicit Fly tx-buffer byte settings, `scripts/relay-resource-sample.sh`, and ops-gate fail-closed checks for missing/high relay RSS/HWM evidence. A 256 MB adversarial fan-out soak is still required. |
 | FAD-15 Darwin co-hosting pressure | Gated; evidence pending | Darwin resource CSV includes per-JVM GC count/time; the ops gate now enforces evidence freshness, numeric completeness, host CPU/load/swap/free memory, per-JVM CPU/RSS, GC deltas, recent forge `wake_ms`, and zero `forge-loop-health` slot-leap rows. Live leader-window evidence is still required before changing spin/veto posture. |
 | FAD-16 diffusion telemetry gaps | Fixed | Early pulls are backfilled; total pulls are uncapped; `blockRange` emits per-block pull events. BlockFetch range preflight now uses non-observing `peekBlock`, so successful ranges count exactly one pull per served block and failed sparse ranges count zero pulls. |
 | FAD-17 block packing | Fixed | `ProtocolParams` retains `maxBlockBodySize` and `maxBlockExUnits`; `BlockPacker` selects a deterministic in-budget subset, accounts for Dijkstra certificate segments, and producer wiring drains only selected txs. `ForgeLoop` has a final fail-closed body-size guard. |
 | FAD-18 protocol-major stamping | Fixed | `ForgeLoop` reads a protocol-major supplier on every forge; producer wiring supplies live enacted pparams unless an explicit `--protocol-major` override is active and logged as devnet/test-only. |
 | FAD-19 snapshot trust | Fixed/fail-closed | Public-network producer snapshots now use strict Mithril verification before relay startup; missing manifest, certificate chain, beacon binding, or digests abort startup. `--insecure-snapshot` on public producers requires `BEAN_ALLOW_INSECURE_PUBLIC_PRODUCER_SNAPSHOT=1`, and Darwin preview/preprod no longer pass it by default. |
 | FAD-20 snapshot-less mempool validation | Fixed/fail-closed | `Mempool` exposes whether UTxO + pparams full validation is armed; RB forge packing and Leios EB forging ignore relaxed or UTxO-only mempool contents and forge empty bodies until full validation is available. |
+| FAD-21 BlockFetch invalid range amplification | Fixed | `38609b85f` reproduced invalid range scan amplification; `3d2d85e26` caps responder range preflight by block count and rejects detached/non-descendant/over-limit ranges before any observable body serve. `4b9ed74cf` adds the complementary response byte budget. |
 
 ## New operator gates
 
@@ -68,6 +78,7 @@ Run these before claiming a 90%+ adoption rollout is healthy:
 
 ```bash
 scripts/relay-reach-sample.sh
+scripts/relay-resource-sample.sh
 scripts/darwin2-resource-sample.sh
 scripts/forge-adoption-ops-gate.sh
 scripts/forge-adoption-ledger.sh led-slot-outcomes-preview.csv forge-outcomes-preview.csv
@@ -367,14 +378,46 @@ Notes:
 - Negative/regression coverage: body/header mismatches are rejected in `NodeFollower` and
   `bean-index`; default `blockRange` returns empty when an interior or tail body is missing.
 
+Continuation verification completed on `goal/forge-adoption-defects`:
+
+```bash
+nix develop -c gradle :network-protocols:test \
+  --tests com.zw3rk.bean.network.protocols.regression.Regression_FAD14_blockfetch_response_byte_budget \
+  --tests com.zw3rk.bean.network.protocols.regression.Regression_FAD21_blockfetch_range_preflight_cap \
+  --tests com.zw3rk.bean.network.protocols.blockfetch.BlockFetchServerTest \
+  --console=plain --no-build-cache --rerun-tasks
+
+nix develop -c gradle :node-app:test \
+  --tests com.zw3rk.bean.node.relay.RelayTxForwarderTest \
+  --tests com.zw3rk.bean.node.relay.RelayMainTest \
+  --tests com.zw3rk.bean.node.relay.RelayProducerHealthGateTest \
+  --tests com.zw3rk.bean.node.NodeConfigTest \
+  --console=plain --no-build-cache --rerun-tasks
+
+nix develop -c bash scripts/test/leios-relay-topology-test.sh
+nix develop -c bash scripts/test/forge-adoption-ops-gate-test.sh
+
+nix develop -c gradle :network-protocols:test :node-app:test \
+  --tests 'com.zw3rk.bean.node.relay.*' \
+  --console=plain --no-build-cache --rerun-tasks
+
+nix develop -c gradle :node-app:test \
+  --tests com.zw3rk.bean.node.relay.RelayMainTest \
+  --tests com.zw3rk.bean.node.relay.RelayTxForwarderTest \
+  --console=plain --no-build-cache --rerun-tasks
+
+bash -n scripts/relay-resource-sample.sh scripts/forge-adoption-ops-gate.sh \
+  cloud/relay-fly/entrypoint.sh cloud/relay-fly/entrypoint-leios-relay.sh
+```
+
 ## Remaining risk
 
 FAD-10, FAD-11, FAD-14, and FAD-15 are intentionally not marked as production-proven. They now have
-release gates and fail-closed topology naming, but they still require live evidence:
+release gates and fail-closed topology/resource controls, but they still require live evidence:
 
 - relay reach windows with external pulls for recent forged blocks,
-- Leios `producer-fanout` startup/health evidence proving Fly `:3003` follows the bean producer tip
-  before counting it as bean diffusion,
+- Leios relay-health evidence proving Fly `:3003` follows the bean producer tip before counting it as
+  bean diffusion,
 - adversarial relay memory/fan-out soak evidence before increasing public pressure,
 - darwin-2 resource samples across leader-slot windows.
 

@@ -2,12 +2,32 @@
 type: Handoff
 title: "Forge adoption defect catalogue handoff"
 date: 2026-07-04
-status: Ready for implementation planning
+status: Remediated; operational evidence gates pending
 ---
 
 # Forge adoption defect catalogue handoff
 
 ## Landing state
+
+2026-07-05 update: the catalogue has moved from review-only to a remediated branch with operational
+evidence gates still pending.
+
+- current worktree: `/Users/angerman/Projects/iohk/bean-forge-adoption-fixes`
+- current branch: `goal/forge-adoption-defects`
+- latest verified continuation commits:
+  - `38609b85f` / `3d2d85e26` - FAD-21 BlockFetch invalid-range regression and range cap/preflight fix
+  - `be58650f1` - FAD-18 public producer protocol-major override guard
+  - `8f70faeb2` - FAD-09 led-slot denominator edge-case coverage
+  - `cf4819145` - FAD-20 tx diffusion gated on full mempool validation
+  - `31503e206` - FAD-11 Leios producer relay-health gate and topology tests
+  - `4b9ed74cf` - FAD-14 relay egress/resource byte budgets and resource gate
+
+Primary status is now recorded in:
+
+- `lode/reports/2026-07-04-forge-adoption-defect-catalogue.md`
+- `lode/reports/2026-07-04-forge-adoption-defect-fixes.md`
+
+Original review landing state follows for provenance.
 
 Created the review-only catalogue:
 
@@ -44,33 +64,31 @@ No runtime code was changed. The review was done in worktree:
 
 ## Blockers / pickup points
 
-Highest-priority implementation pickup:
+Known implementation blockers from the original review are fixed or converted into explicit operational
+gates. Remaining pickup is evidence and rollout discipline:
 
-1. Implement shared fetched-block verifier and wire it into all block-fetch storage/cache paths.
-2. Add forge-time block packing against `maxBlockBodySize` and, before Plutus packing, block
-   `maxBlockExUnits`.
-3. Fix `BlockFetchServer` to never emit non-contiguous successful batches.
-4. Fix `WindowedChainReader.reanchorAhead` gap/cursor behavior.
-5. Add upstream-listen pre-auth protocol gating and connection caps.
-6. Copy the close-on-keepalive-failure invariant to `FollowSession`, `MultiPeerFollower`, and
-   `LeiosFollowMain`.
-7. Make public-network snapshot verification fail closed in producer mode and remove tracked
-   `--insecure-snapshot` producer launches once local artifacts satisfy the policy.
-8. Upgrade snapshot-less producer mempools to full validation, or force empty/local-trusted blocks until
-   pparams and UTxO are available.
-
-Adoption measurement pickup:
-
-1. Add led-slot outcome taxonomy and CSV/JFR event.
-2. Flip one producer to `--peer-rank tip-delivery` only with one-epoch measurement and rollback plan.
-3. Keep `--forge-veto monitor` until recalibrated from tip-delivery, not wall-clock gap.
-4. Gate relay deployment on external pull/parked-peer trend, not only bootstrap connection success.
-5. Resolve the enacted protocol major from live pparams at forge time and record the header major,
-   enacted major, and source/override in forge telemetry.
+1. Run `scripts/relay-reach-sample.sh` on schedule and keep `scripts/forge-adoption-ops-gate.sh` green.
+2. Run `scripts/relay-resource-sample.sh` on schedule so the gate has fresh Fly relay RSS/HWM evidence.
+3. Capture FAD-11 Leios relay-health evidence proving public `:3003` carries the bean producer tip.
+4. Keep `--forge-veto monitor` until tip-delivery evidence justifies an enforced threshold.
+5. Do not claim 90%+ forge adoption until the per-led-slot ledger and external outcome source agree.
 
 ## Verification
 
-Review commands already run before writing the report:
+Current continuation verification:
+
+- FAD-11 focused/broader tests:
+  `RelayProducerHealthGateTest`, `RelayMainTest`, `RelayUpstreamListenerTest`,
+  `NodeConfigTest`, `scripts/test/leios-relay-topology-test.sh`,
+  `scripts/test/darwin-bean-node-launcher-test.sh`, and `scripts/test/relay-fly-health-test.sh`.
+- FAD-14/FAD-21 focused and broader tests:
+  `Regression_FAD14_blockfetch_response_byte_budget`,
+  `Regression_FAD21_blockfetch_range_preflight_cap`, `BlockFetchServerTest`,
+  `RelayTxForwarderTest`, `RelayMainTest`, `scripts/test/forge-adoption-ops-gate-test.sh`,
+  and full `:network-protocols:test` plus node-app relay package slice.
+- `git diff --check` passed before commits `31503e206` and `4b9ed74cf`.
+
+Original review commands already run before writing the report:
 
 - `make` in the integration tree and this review worktree
 - targeted `rg`/`nl` source reads across producer, relay, mux, Leios, Fly config, and LODE reports
@@ -84,9 +102,7 @@ bash scripts/lode-index.sh --check
 
 ## Next safe move
 
-Start with FAD-01 and FAD-17. Add a shared verifier with tests first, then wire it into
-`N2nFollowEngine`, `SwarmBodyFetcher`, `WindowedChainReader`, and `LeiosFollowMain` before any fetched
-body is stored or served. In parallel or immediately next, add a minimal forge block-packer that reads
-`maxBlockBodySize` from live pparams and refuses to pack Plutus transactions until block ex-unit limits
-are represented. These two changes make later relay reach and adoption measurements trustworthy and
-prevent locally-successful but network-invalid blocks under mempool pressure.
+Run final verification, refresh the LODE index, rebase onto local `master`, and fast-forward merge this
+branch into local `master`. After merge, production claims still require fresh gate evidence:
+`relay-reach-trend.csv`, `relay-resources.csv`, `darwin2-resources.csv`, forge metrics/loop health, and
+per-led-slot adoption ledgers.

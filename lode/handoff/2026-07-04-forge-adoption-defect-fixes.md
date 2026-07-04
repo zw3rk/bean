@@ -2,14 +2,31 @@
 type: Handoff
 title: "Forge adoption defect fixes handoff"
 date: 2026-07-04
-status: Implementation partial; correctness and producer KPI slices fixed, relay cross-check remaining
+status: Implementation complete for catalogue defects; operational evidence gates pending
 ---
 
 # Forge adoption defect fixes handoff
 
 ## Landing state
 
-Implementation was completed in a separate worktree/branch:
+Implementation continued in the current goal worktree/branch:
+
+- worktree: `/Users/angerman/Projects/iohk/bean-forge-adoption-fixes`
+- branch: `goal/forge-adoption-defects`
+
+Continuation commits:
+
+1. `38609b85f test(blockfetch): reproduce FAD21 range scan amplification`
+2. `3d2d85e26 network: cap blockfetch responder ranges`
+3. `0784459f6 test(producer): reproduce public protocol-major pin`
+4. `be58650f1 producer: guard public protocol-major overrides`
+5. `8f70faeb2 test(node): cover FAD09 denominator edge cases`
+6. `8497967df test(relay): reproduce relaxed mempool tx diffusion`
+7. `cf4819145 relay: gate tx diffusion on full mempool validation`
+8. `31503e206 relay: gate leios producer forging on relay fanout health`
+9. `4b9ed74cf relay: bound public egress resource pressure`
+
+Earlier implementation was completed in a separate worktree/branch:
 
 - worktree: `/Users/angerman/Projects/iohk/bean-fad-fixes`
 - branch: `fix/forge-adoption-defects`
@@ -34,7 +51,7 @@ Commits on top of the catalogue:
 14. `998ba27aa network: close sentry keepalive failures`
 15. `0cd000661 relay: cap upstream pre-auth sources`
 16. `72869f1e5 producer: gate adoption telemetry controls`
-17. current slice: `ops: cross-check relay reach topology gates`
+17. `d4348a3b1 ops: cross-check relay reach topology gates`
 
 ## Read-first links
 
@@ -84,12 +101,10 @@ Commits on top of the catalogue:
   `--insecure-snapshot` requires the explicit dev/test
   `BEAN_ALLOW_INSECURE_PUBLIC_PRODUCER_SNAPSHOT=1` override. Darwin preview/preprod launchers no
   longer pass `--insecure-snapshot`.
-- FAD-10/11/14/15 are reclassified as operational gates with concrete scripts/runbook evidence. The
-  FAD-10 gate rejects stale/weak/zero-parked relay reach samples; the FAD-11 Leios entrypoint rejects
-  producer-fanout mode if it still points at the public upstream and exposes a dry-run surface for
-  deterministic topology tests. `relay-fly-health` can pass `RELAY_HEALTH_TIP=<slot>:<hash>` into
-  the Java probe for Leios tip-equality evidence. Live reach/topology/memory/resource evidence is
-  still required before production claims.
+- FAD-10/11/14/15 are operationally gated. FAD-10 rejects stale/weak/zero-parked relay reach samples.
+  FAD-11 now has an active producer-dial-in Leios relay path and producer-side `RelayProducerHealthGate`.
+  FAD-14 now has BlockFetch response byte budgets, relay tx-buffer byte caps, and relay RSS/HWM gate
+  inputs. Live reach/topology/memory/resource evidence is still required before production claims.
 
 ## Blockers / pickup points
 
@@ -97,21 +112,22 @@ Production evidence is still required for operational FADs:
 
 - Run `scripts/relay-reach-sample.sh` on schedule and require `scripts/forge-adoption-ops-gate.sh`
   to pass before claiming relay reach is adequate.
+- Run `scripts/relay-resource-sample.sh` on schedule and require the same gate before claiming the
+  256 MB relay fleet remains inside RSS/HWM limits under public fan-out.
 - Run `scripts/darwin2-resource-sample.sh` on schedule and require the same gate before changing
   spin windows, co-hosting, or forge-veto enforcement.
-- For Leios Fly producer fan-out, set `LEIOS_MODE=producer-fanout` and override
-  `LEIOS_UPSTREAM_HOST/PORT`; capture startup logs and a health sample proving the relay follows the
-  bean producer tip.
+- For Leios Fly, capture startup logs plus relay-health evidence proving public `:3003` follows the
+  producer that dials in on `:4003` before treating it as bean diffusion.
 - Keep `--forge-veto monitor` until tip-delivery rollout evidence exists; do not enforce from the
   old wall-clock gap alone.
 
 Implementation remains:
 
-1. FAD-14 operational hardening evidence: the documented adversarial memory/fan-out soak still needs
-   to run before raising public pressure.
+1. FAD-14 operational hardening evidence: the byte caps and resource gate are implemented, but the
+   adversarial 256 MB memory/fan-out soak still needs to run before raising public pressure.
 2. FAD-08 enforced-veto policy still needs tip-delivery soak data and a threshold calibrated against
    real propagation misses.
-3. FAD-10/FAD-11 still need live external-reach and Leios producer-fanout evidence.
+3. FAD-10/FAD-11 still need live external-reach and Leios relay-health evidence.
 
 ## Verification
 
@@ -140,6 +156,18 @@ FAD-20 verification completed in this worktree:
 - `:ledger-conway:test --tests com.zw3rk.bean.ledger.conway.MempoolTest :node-app:test --tests com.zw3rk.bean.node.ProducerWiringTest --tests com.zw3rk.bean.node.leios.LeiosProducerNotifierTest --tests com.zw3rk.bean.node.regression.Regression_137_leios_eb_forge_drains_mempool`
 - attempted `LeiosDemoWireLoopbackTest` failed before the mempool path on native `libblst.dylib`
   initialization in this direct-shell environment.
+
+FAD-11/FAD-14/FAD-21 continuation verification completed in `bean-forge-adoption-fixes`:
+
+- FAD-11: `RelayProducerHealthGateTest`, `RelayMainTest`, `RelayUpstreamListenerTest`,
+  `NodeConfigTest`, `scripts/test/leios-relay-topology-test.sh`,
+  `scripts/test/darwin-bean-node-launcher-test.sh`, and `scripts/test/relay-fly-health-test.sh`.
+- FAD-14/FAD-21 focused:
+  `Regression_FAD14_blockfetch_response_byte_budget`,
+  `Regression_FAD21_blockfetch_range_preflight_cap`, `BlockFetchServerTest`,
+  `RelayTxForwarderTest`, `RelayMainTest`, and `scripts/test/forge-adoption-ops-gate-test.sh`.
+- FAD-14/FAD-21 broader: full `:network-protocols:test` and `:node-app:test --tests
+  'com.zw3rk.bean.node.relay.*'`.
 
 FAD-19 verification completed in this worktree:
 
@@ -222,6 +250,5 @@ passed for the new FAD-09 scripts.
 ## Next safe move
 
 Continue with final verification and commit hygiene. Remaining non-code evidence items are live
-FAD-10 relay reach samples, FAD-11 producer-fanout tip equality evidence, FAD-14 adversarial fan-out
-soak, FAD-15 leader-window resource samples, and deeper FAD-08 enforced-veto policy if enforcement is
-in scope.
+FAD-10 relay reach samples, FAD-11 relay-health tip equality evidence, FAD-14 adversarial fan-out soak,
+FAD-15 leader-window resource samples, and deeper FAD-08 enforced-veto policy if enforcement is in scope.

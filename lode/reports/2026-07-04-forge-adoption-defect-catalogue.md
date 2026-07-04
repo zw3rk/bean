@@ -2,7 +2,7 @@
 type: Report
 title: "Forge adoption defect/security catalogue - cardano-bean and relays"
 date: 2026-07-04
-status: Review-only catalogue
+status: Remediated; operational evidence gates pending
 ---
 
 # Forge adoption defect/security catalogue - cardano-bean and relays
@@ -64,32 +64,61 @@ software, stale-tip gates, KES, null eta/sigma, relay outage, or observability g
 
 | ID | Severity | Area | Status | Short name |
 |---|---:|---|---|---|
-| FAD-01 | Critical | relay/follow | Open | Fetched bodies are not bound to ChainSync headers |
-| FAD-02 | High | relay/follow | Open | Light relay rejects parsed Dijkstra headers |
-| FAD-03 | High | relay/window | Open | Forward re-anchor can leave a non-contiguous advertised chain |
-| FAD-04 | High | relay/BlockFetch | Open | BlockFetch can emit a short/non-contiguous successful batch |
-| FAD-05 | High | relay/security | Open | Producer upstream port exposes full mux pre-auth and lacks admission caps |
-| FAD-06 | High | mux/security | Open | Mux teardown/scanner/bearer edge cases create DoS surfaces |
-| FAD-07 | High | liveness | Open | Keepalive failure does not close mux on several follow paths |
-| FAD-08 | High | producer/adoption | Partially deployed | Tip-delivery ranking is available but not live; veto remains unrecalibrated |
-| FAD-09 | High | producer/telemetry | Open | Led-but-skipped outcomes are not first-class |
+| FAD-01 | Critical | relay/follow | Fixed | Fetched bodies are not bound to ChainSync headers |
+| FAD-02 | High | relay/follow | Fixed | Light relay rejects parsed Dijkstra headers |
+| FAD-03 | High | relay/window | Fixed | Forward re-anchor can leave a non-contiguous advertised chain |
+| FAD-04 | High | relay/BlockFetch | Fixed | BlockFetch can emit a short/non-contiguous successful batch |
+| FAD-05 | High | relay/security | Fixed | Producer upstream port exposes full mux pre-auth and lacks admission caps |
+| FAD-06 | High | mux/security | Fixed | Mux teardown/scanner/bearer edge cases create DoS surfaces |
+| FAD-07 | High | liveness | Fixed | Keepalive failure does not close mux on several follow paths |
+| FAD-08 | High | producer/adoption | Partial/gated | Tip-delivery ranking is available but not live; veto remains unrecalibrated |
+| FAD-09 | High | producer/telemetry | Fixed | Led-but-skipped outcomes are not first-class |
 | FAD-10 | High | relay/topology | Empirical soak pending | Relay external reach is still the adoption ceiling |
-| FAD-11 | High | leios/topology | Open/ops | Leios relay fans out the public upstream by default, not the bean producer |
-| FAD-12 | Medium | auth/security | Open | Relay auth certificate has no expiry, revocation, or min-counter policy |
-| FAD-13 | Medium | tx/security | Open | TxSubmission2 returned bodies are not bound to requested txids/sizes |
-| FAD-14 | Medium | relay/resource | Open | 256 MB relay heap can be stressed by egress buffering and public fan-out |
-| FAD-15 | Medium | ops/perf | Open | Three co-hosted spinning producers need CPU/GC SLO gating |
-| FAD-16 | Medium | telemetry | Open | Diffusion tracker still drops early pulls and caps direct-pull detail |
-| FAD-17 | Critical | producer/mempool | Open | Forge inlines the whole mempool; no block-packing budget |
-| FAD-18 | High | producer/hard-fork | Open | Header protocol major is fixed at producer start or manual override |
-| FAD-19 | High | bootstrap/security | Open/ops | Snapshot trust is bypassed or warn-only in current producer ops |
-| FAD-20 | High | producer/mempool | Open | Snapshot-less producer paths keep relaxed witness-only mempool validation |
+| FAD-11 | High | leios/topology | Fixed/gated | Leios relay fans out the public upstream by default, not the bean producer |
+| FAD-12 | Medium | auth/security | Fixed | Relay auth certificate has no expiry, revocation, or min-counter policy |
+| FAD-13 | Medium | tx/security | Fixed | TxSubmission2 returned bodies are not bound to requested txids/sizes |
+| FAD-14 | Medium | relay/resource | Fixed/gated; soak pending | 256 MB relay heap can be stressed by egress buffering and public fan-out |
+| FAD-15 | Medium | ops/perf | Operational gate; evidence pending | Three co-hosted spinning producers need CPU/GC SLO gating |
+| FAD-16 | Medium | telemetry | Fixed | Diffusion tracker still drops early pulls and caps direct-pull detail |
+| FAD-17 | Critical | producer/mempool | Fixed | Forge inlines the whole mempool; no block-packing budget |
+| FAD-18 | High | producer/hard-fork | Fixed | Header protocol major is fixed at producer start or manual override |
+| FAD-19 | High | bootstrap/security | Fixed/fail-closed | Snapshot trust is bypassed or warn-only in current producer ops |
+| FAD-20 | High | producer/mempool | Fixed/fail-closed | Snapshot-less producer paths keep relaxed witness-only mempool validation |
+| FAD-21 | High | relay/BlockFetch | Fixed | BlockFetch range validation can scan/serve over unbounded invalid ranges |
+
+## Remediation update - 2026-07-05
+
+Implementation branch/worktree:
+
+- branch: `goal/forge-adoption-defects`
+- worktree: `/Users/angerman/Projects/iohk/bean-forge-adoption-fixes`
+
+Latest remediation commits:
+
+- `38609b85f` / `3d2d85e26`: FAD-21 range-scan amplification regression and responder cap/preflight fix.
+- `0784459f6` / `be58650f1`: public producer protocol-major override regression and guard.
+- `8f70faeb2`: FAD-09 denominator edge-case regression coverage.
+- `8497967df` / `cf4819145`: relaxed mempool tx diffusion regression and full-validation gate.
+- `31503e206`: FAD-11 producer-owned Leios relay health gate, magic-164 dial-in tests, and Fly/Darwin topology wiring.
+- `4b9ed74cf`: FAD-14 BlockFetch byte budget, relay tx-buffer byte cap, Fly resource sampler, and ops-gate regression coverage.
+
+Verification evidence added in this continuation:
+
+- `nix develop -c gradle :network-protocols:test --tests ...Regression_FAD14_blockfetch_response_byte_budget --tests ...Regression_FAD21_blockfetch_range_preflight_cap --tests ...BlockFetchServerTest --console=plain --no-build-cache --rerun-tasks`
+- `nix develop -c gradle :node-app:test --tests com.zw3rk.bean.node.relay.RelayTxForwarderTest --tests com.zw3rk.bean.node.relay.RelayMainTest --tests com.zw3rk.bean.node.relay.RelayProducerHealthGateTest --tests com.zw3rk.bean.node.NodeConfigTest --console=plain --no-build-cache --rerun-tasks`
+- `nix develop -c bash scripts/test/leios-relay-topology-test.sh && nix develop -c bash scripts/test/forge-adoption-ops-gate-test.sh`
+- `nix develop -c gradle :network-protocols:test :node-app:test --tests 'com.zw3rk.bean.node.relay.*' --console=plain --no-build-cache --rerun-tasks`
+
+Residual risk: FAD-10/FAD-11/FAD-14/FAD-15 remain operationally gated, not production-proven. The code
+now fails closed or exposes gates for the known defects, but the 90%+ adoption claim still requires fresh
+relay reach, Leios producer-tip equality, relay RSS/HWM, Darwin CPU/GC, and per-led-slot adoption-ledger
+evidence.
 
 ## Detailed catalogue
 
 ### FAD-01 - fetched bodies are not bound to ChainSync headers
 
-**Severity:** Critical. **Status:** Open.
+**Severity:** Critical. **Status:** Fixed.
 
 Evidence:
 
@@ -130,7 +159,7 @@ forms.
 
 ### FAD-02 - light relay rejects parsed Dijkstra headers
 
-**Severity:** High. **Status:** Open for future hard-fork/Leios use.
+**Severity:** High. **Status:** Fixed.
 
 Evidence:
 
@@ -153,7 +182,7 @@ verifier from FAD-01. Add tests for Conway and Dijkstra headers; keep unknown-er
 
 ### FAD-03 - forward re-anchor can leave a non-contiguous advertised chain
 
-**Severity:** High. **Status:** Open.
+**Severity:** High. **Status:** Fixed.
 
 Evidence:
 
@@ -186,7 +215,7 @@ valid rollback/intersection path or can roll forward contiguously.
 
 ### FAD-04 - BlockFetch can emit a short/non-contiguous successful batch
 
-**Severity:** High. **Status:** Open.
+**Severity:** High. **Status:** Fixed.
 
 Evidence:
 
@@ -208,9 +237,40 @@ A successful batch must be contiguous for the requested range. If any interior b
 fail the range (`NoBlocks`) or terminate the batch before any partial success that a client can
 misinterpret. Add a regression where `from` and `to` exist but the middle body is absent.
 
+Status update:
+
+- Fixed before this continuation by the contiguous range preflight in `BlockFetchServer` plus
+  `ChainReader.blockRange` sparse-range tests. FAD-21 below extends the same responder preflight to
+  invalid-range scan caps and byte budgets.
+
+### FAD-21 - BlockFetch range validation can scan/serve over unbounded invalid ranges
+
+**Severity:** High. **Status:** Fixed.
+
+Evidence:
+
+- Invalid ranges with a local `from` and detached or over-distant `to` could force the responder to walk
+  forward until tip or until body availability failed.
+- A range that was valid by count could still assemble a large byte response and multiply relay heap/egress
+  pressure across public peers.
+
+Impact:
+
+Malformed or adversarial BlockFetch requests can consume relay CPU, disk reads, and egress capacity even
+when no useful batch should be served. On a 256 MB public relay this is an adoption risk because restarts
+drop parked consumers and erase the low-latency pull set for freshly forged blocks.
+
+Fix:
+
+- `BlockFetchServer` validates both endpoints before `StartBatch`, rejects non-descendant and over-limit
+  ranges, enforces `DEFAULT_MAX_RANGE_BLOCKS`, and now also enforces `DEFAULT_MAX_RANGE_BYTES` before
+  sending a successful batch.
+- Regression coverage: `Regression_FAD21_blockfetch_range_preflight_cap` and
+  `Regression_FAD14_blockfetch_response_byte_budget`.
+
 ### FAD-05 - producer upstream port exposes full mux pre-auth and lacks admission caps
 
-**Severity:** High. **Status:** Open.
+**Severity:** High. **Status:** Fixed.
 
 Evidence:
 
@@ -238,7 +298,7 @@ failure. Reuse the `RelayServer` cap pattern where possible.
 
 ### FAD-06 - mux teardown/scanner/bearer edge cases create DoS surfaces
 
-**Severity:** High. **Status:** Open.
+**Severity:** High. **Status:** Fixed.
 
 Evidence:
 
@@ -268,7 +328,7 @@ Fix:
 
 ### FAD-07 - keepalive failure does not close mux on several follow paths
 
-**Severity:** High. **Status:** Open except for the producer-relay backhaul fix.
+**Severity:** High. **Status:** Fixed.
 
 Evidence:
 
@@ -295,7 +355,7 @@ exit. Add a common helper so this invariant is not hand-coded differently in eac
 
 ### FAD-08 - tip-delivery ranking is available but not live; veto remains unrecalibrated
 
-**Severity:** High for adoption. **Status:** Partially deployed.
+**Severity:** High for adoption. **Status:** Partial/gated.
 
 Evidence:
 
@@ -324,7 +384,7 @@ tip-delivery signal rather than wall-clock gap before enforcing.
 
 ### FAD-09 - led-but-skipped outcomes are not first-class
 
-**Severity:** High for a 90% KPI. **Status:** Open.
+**Severity:** High for a 90% KPI. **Status:** Fixed.
 
 Evidence:
 
@@ -389,7 +449,7 @@ Make relay reach a release gate:
 
 ### FAD-11 - Leios relay fans out the public upstream by default, not the bean producer
 
-**Severity:** High for Leios adoption/topology. **Status:** Open/ops.
+**Severity:** High for Leios adoption/topology. **Status:** Fixed/gated; live topology evidence pending.
 
 Evidence:
 
@@ -418,9 +478,19 @@ override that points the Leios process at the bean producer. Add startup health 
 whether the relay tip hash matches the producer's tip when in producer-fan-out mode. Keep the current
 public-upstream mode named as such to avoid false confidence.
 
+Status update:
+
+- Fixed in `31503e206`: Darwin Leios producers dial the relay on `:4003`, the relay fans out on `:3003`,
+  and producer forging is held by `RelayProducerHealthGate` until the public fan-out proves it carries the
+  producer tip.
+- Regression coverage includes `RelayProducerHealthGateTest`, `RelayMainTest`, magic-164
+  `RelayUpstreamListenerTest`, and `scripts/test/leios-relay-topology-test.sh`.
+- Residual risk: live Fly evidence still must show `:3003` carrying the current producer tip before Leios
+  blocks are counted toward the 90%+ adoption target.
+
 ### FAD-12 - relay auth certificate has no expiry, revocation, or min-counter policy
 
-**Severity:** Medium. **Status:** Open.
+**Severity:** Medium. **Status:** Fixed.
 
 Evidence:
 
@@ -443,7 +513,7 @@ list. Logs should expose counter/key id on auth success/failure.
 
 ### FAD-13 - TxSubmission2 returned bodies are not bound to requested txids/sizes
 
-**Severity:** Medium. **Status:** Open.
+**Severity:** Medium. **Status:** Fixed.
 
 Evidence:
 
@@ -464,7 +534,7 @@ wrong count, wrong id, wrong size, or wrong era form as protocol violations.
 
 ### FAD-14 - 256 MB relay heap can be stressed by egress buffering and public fan-out
 
-**Severity:** Medium. **Status:** Open.
+**Severity:** Medium. **Status:** Fixed/gated; 256 MB production soak pending.
 
 Evidence:
 
@@ -487,9 +557,20 @@ Run adversarial memory soaks with many public peers requesting large ranges, slo
 preview/preprod traffic. Add egress high-water marks and per-peer outstanding response caps. Consider
 512 MB only if the soak proves 256 MB cannot meet adoption SLOs.
 
+Status update:
+
+- Fixed in code by prior mux SDU streaming plus `4b9ed74cf`: BlockFetch batches are capped by body bytes,
+  `RelayTxForwarder` has count and byte high-water marks, Fly specs pass explicit tx-buffer byte budgets,
+  and `scripts/relay-resource-sample.sh` feeds RSS/HWM evidence into `scripts/forge-adoption-ops-gate.sh`.
+- Regression coverage includes over-byte-budget BlockFetch rejection, oversized relay tx drop,
+  byte-pressure oldest-first eviction, CLI/spec parsing, and ops-gate pass/fail cases for missing/high
+  relay resource evidence.
+- Residual risk: the adversarial 256 MB fan-out soak must still run before raising public peer pressure or
+  claiming the resource side of 90%+ adoption is production-proven.
+
 ### FAD-15 - three co-hosted spinning producers need CPU/GC SLO gating
 
-**Severity:** Medium. **Status:** Open.
+**Severity:** Medium. **Status:** Operational gate; evidence pending.
 
 Evidence:
 
@@ -510,7 +591,7 @@ seen, pin producers, separate Leios, reduce non-producing workloads, or tune spi
 
 ### FAD-16 - diffusion tracker still drops early pulls and caps direct-pull detail
 
-**Severity:** Medium. **Status:** Open telemetry gap.
+**Severity:** Medium. **Status:** Fixed.
 
 Evidence:
 
@@ -535,7 +616,7 @@ paths.
 
 ### FAD-17 - forge inlines the whole mempool; no block-packing budget
 
-**Severity:** Critical for busy-chain adoption. **Status:** Open.
+**Severity:** Critical for busy-chain adoption. **Status:** Fixed.
 
 Evidence:
 
@@ -576,7 +657,7 @@ fill a mempool above `maxBlockBodySize` and assert the forged body stays within 
 
 ### FAD-18 - header protocol major is fixed at producer start or manual override
 
-**Severity:** High at hard-fork boundaries. **Status:** Open.
+**Severity:** High at hard-fork boundaries. **Status:** Fixed.
 
 Evidence:
 
@@ -614,7 +695,7 @@ explicit devnet-only override is present. Add startup and per-forge telemetry fi
 ### FAD-19 - snapshot trust is bypassed or warn-only in current producer ops
 
 **Severity:** High security / correctness risk for production; medium for controlled testnets.
-**Status:** Open/ops.
+**Status:** Fixed/fail-closed.
 
 Evidence:
 
@@ -654,7 +735,7 @@ and the certificate/beacon id.
 
 ### FAD-20 - snapshot-less producer paths keep relaxed witness-only mempool validation
 
-**Severity:** High for Leios/from-genesis production. **Status:** Open.
+**Severity:** High for Leios/from-genesis production. **Status:** Fixed/fail-closed.
 
 Evidence:
 
