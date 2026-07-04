@@ -327,6 +327,25 @@ final class RelayMainTest {
   }
 
   @Test
+  void leiosProducerDialInSpecParses4003AuthFanout3003Magic164() {
+    String coldVKey = "00".repeat(32);
+    RelayService.Config cfg =
+        RelayMain.parseNetSpec(
+            "leios:listen=3003,upstream-listen=4003,pool-cold-vkey="
+                + coldVKey
+                + ",magic=164,swarm,body-store=disk,body-dir=/data/leios,advertise=203.0.113.10:3003");
+
+    assertEquals(164L, cfg.networkMagic());
+    assertEquals(3003, cfg.listenPort());
+    assertEquals(4003, cfg.upstreamListenPort());
+    assertEquals(coldVKey, cfg.poolColdVKeyHex());
+    assertEquals("disk", cfg.bodyStore());
+    assertEquals("/data/leios", cfg.bodyDir());
+    assertEquals("203.0.113.10:3003", cfg.advertise());
+    assertTrue(cfg.swarm(), "active Fly Leios relay participates in swarm/PeerSharing");
+  }
+
+  @Test
   void netExplicitMagicWinsEvenForABuiltInName() {
     // An explicit magic= overrides the name's registry magic (documents the precedence).
     RelayService.Config cfg =

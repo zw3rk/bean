@@ -349,6 +349,9 @@ final class ProducerWiring {
       NodeConfig.ForgeVetoMode forgeVetoMode,
       long forgeMaxSlotsBehind,
       long forgeLateSpinMillis,
+      // FAD-11: when the producer relies on an owned public relay, skip leader slots until the
+      // startup health gate proves the relay fan-out carries this producer's current tip.
+      java.util.function.BooleanSupplier relayHealthReady,
       // M9 T2 (--leios-produce): the live Leios producer service, or null when Leios production is
       // off. When present, each forged RB also forges + publishes an EB (onForgeTick), and the
       // forge embeds a ready quorum certificate (leiosCertSource → ForgeLoop.setLeiosCertSource).
@@ -447,6 +450,8 @@ final class ProducerWiring {
         new java.util.concurrent.atomic.AtomicReference<>("");
     java.util.concurrent.atomic.AtomicBoolean warnedTooOld =
         new java.util.concurrent.atomic.AtomicBoolean(false);
+    java.util.concurrent.atomic.AtomicBoolean warnedRelayHealth =
+        new java.util.concurrent.atomic.AtomicBoolean(false);
     java.util.concurrent.atomic.AtomicLong lastSyncWarnSlot =
         new java.util.concurrent.atomic.AtomicLong(Long.MIN_VALUE);
     java.util.function.BooleanSupplier mayForge =
@@ -542,6 +547,14 @@ final class ProducerWiring {
               }
               return false;
             }
+          }
+          if (relayHealthReady != null && !relayHealthReady.getAsBoolean()) {
+            if (warnedRelayHealth.compareAndSet(false, true)) {
+              System.err.println(
+                  "⚒️  not forging: relay-health gate has not proved the public relay carries this"
+                      + " producer tip yet");
+            }
+            return false;
           }
           if (headerMonitor == null) {
             return true; // no header monitor (e.g. the --peers path) ⇒ no tip verdict to consult

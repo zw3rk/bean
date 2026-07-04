@@ -9,9 +9,9 @@
 # preview+preprod+mainnet on a single 256 MB box. NO native crypto is loaded — Main routes --relay-mode
 # to RelayMain before any libsodium downcall — so a plain headless JRE suffices.
 #
-# This is the `relays` fly process group (fly.toml [processes]). leios is NOT here: it needs the EB/vote
-# wire the light relay lacks, so it runs in the SEPARATE `leios` process group via entrypoint-leios.sh
-# (LeiosFollowMain). Keep RELAY_NETWORKS to preview+preprod here.
+# This is the `relays` fly process group (fly.toml [processes]). leios is NOT here: it runs in the
+# SEPARATE `leios` process group via entrypoint-leios-relay.sh as a producer-dial-in light relay
+# (magic 164, fan-out :3003, upstream-listen :4003). Keep RELAY_NETWORKS to preview+preprod here.
 #
 # Per network we emit one repeatable --net spec:
 #   --net <net>:listen=<fan-out>,upstream-listen=<port>,pool-cold-vkey=<hex>,swarm,body-store=disk,body-dir=/data/<net>

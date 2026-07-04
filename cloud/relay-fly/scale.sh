@@ -7,7 +7,7 @@
 #
 # ⚠ The bean-relays app runs TWO process groups (see fly.toml [processes]):
 #     • relays — the preview+preprod fan-out (:3001/:3002, RelayMain)
-#     • leios  — the EB-capable Leios relay (:3003, LeiosFollowMain)
+#     • leios  — the producer-dial-in Leios light relay (:3003 fan-out, :4003 upstream-listen)
 #   A region needs BOTH to serve all three networks together, so this script spreads
 #   EVERY group — never just one. (The old version blindly cloned the first machine
 #   `.[0]`, which happened to be a `leios` one, so it spread leios into every region

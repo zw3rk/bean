@@ -65,6 +65,11 @@ public record NodeConfig(
     List<String> relays,
     Path relayAuthSkey,
     Path relayAuthCert,
+    // FAD-11: public fan-out endpoints that must prove they carry this producer's tip before the
+    // producer is allowed to forge. These are the relay's public listen ports (e.g. :3003), distinct
+    // from --relay's producer dial-in upstream-listen ports (e.g. :4003).
+    List<String> relayHealth,
+    long relayHealthTimeoutSeconds,
     // Co-located instances (T1.3 #49): the root dir for this node's db/ + snapshots (--db-dir).
     Path dbDir,
     // M9 (Leios): --leios-produce enables live EB/vote/cert production on a Dijkstra/Leios net.
@@ -330,6 +335,9 @@ public record NodeConfig(
     List<String> relays = List.of();
     Path relayAuthSkey = null;
     Path relayAuthCert = null;
+    List<String> relayHealth = List.of();
+    long relayHealthTimeoutSeconds =
+        parseIntEnv(System.getenv("BEAN_RELAY_HEALTH_TIMEOUT_SECONDS"), 90);
     // --db-dir <path> (T1.3 #49): the per-node state directory under which EVERYTHING this instance
     // owns lives — ChainDb (immutable/volatile), the off-heap UTxO base, the LSM overlay + its
     // point
@@ -355,6 +363,9 @@ public record NodeConfig(
         case "--relay" -> relays = List.of(args[++i].split(","));
         case "--relay-auth-skey" -> relayAuthSkey = Path.of(args[++i]);
         case "--relay-auth-cert" -> relayAuthCert = Path.of(args[++i]);
+        case "--relay-health" -> relayHealth = List.of(args[++i].split(","));
+        case "--relay-health-timeout-seconds" ->
+            relayHealthTimeoutSeconds = Long.parseLong(args[++i]);
         case "--target" -> targetSpec = args[++i];
         case "--socket" -> socket = Path.of(args[++i]);
         case "--listen" -> listenPort = Integer.parseInt(args[++i]);
@@ -440,6 +451,8 @@ public record NodeConfig(
         relays,
         relayAuthSkey,
         relayAuthCert,
+        relayHealth,
+        relayHealthTimeoutSeconds,
         dbDir,
         leiosProduce,
         leiosWire);

@@ -35,7 +35,17 @@ done
 export JAVA_OPTS="-XX:+UseContainerSupport -Xmx${JVM_XMX} -XX:+UseSerialGC \
  -XX:MinHeapFreeRatio=5 -XX:MaxHeapFreeRatio=20 \
  -XX:MaxMetaspaceSize=96m -XX:ReservedCodeCacheSize=32m -XX:MaxDirectMemorySize=64m -Xss512k \
- -XX:NativeMemoryTracking=summary -XX:+ExitOnOutOfMemoryError"
+  -XX:NativeMemoryTracking=summary -XX:+ExitOnOutOfMemoryError"
+
+if [ "${LEIOS_DRY_RUN:-0}" = "1" ]; then
+  printf 'LEIOS_MODE=producer-dial-in\n'
+  printf 'LEIOS_LISTEN=%s\n' "$LEIOS_LISTEN"
+  printf 'LEIOS_UPSTREAM_LISTEN=%s\n' "$LEIOS_UPSTREAM_LISTEN"
+  printf 'LEIOS_MAGIC=%s\n' "$LEIOS_MAGIC"
+  printf 'SPEC=%s\n' "$SPEC"
+  printf '/opt/node-app/bin/node-app --relay-mode --net %s\n' "$SPEC"
+  exit 0
+fi
 
 mkdir -p /data/leios
 echo "🛰  bean Leios producer-dial-in relay (256 MB, magic ${LEIOS_MAGIC}): await dial-in :${LEIOS_UPSTREAM_LISTEN}, fan-out :${LEIOS_LISTEN}"

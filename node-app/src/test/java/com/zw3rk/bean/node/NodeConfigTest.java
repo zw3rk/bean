@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
+import java.util.List;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
@@ -67,6 +68,27 @@ final class NodeConfigTest {
   void parsesTheFollowPipelineDepthFlag() {
     NodeConfig c = NodeConfig.parse(new String[] {"--follow-pipeline-depth", "16"});
     assertEquals(16, c.followPipelineDepth(), "--follow-pipeline-depth sets the window depth");
+  }
+
+  @Test
+  void relayHealthGateDefaultsOffWithAStartupTimeout() {
+    NodeConfig c = NodeConfig.parse(new String[] {"--network", "preview"});
+    assertTrue(c.relayHealth().isEmpty(), "no explicit relay-health endpoint ⇒ no startup gate");
+    assertEquals(90, c.relayHealthTimeoutSeconds(), "default proof window is bounded");
+  }
+
+  @Test
+  void parsesRelayHealthGateFlags() {
+    NodeConfig c =
+        NodeConfig.parse(
+            new String[] {
+              "--relay-health",
+              "149.248.207.219:3003,relay2.example:3003",
+              "--relay-health-timeout-seconds",
+              "45"
+            });
+    assertEquals(List.of("149.248.207.219:3003", "relay2.example:3003"), c.relayHealth());
+    assertEquals(45, c.relayHealthTimeoutSeconds());
   }
 
   @Test

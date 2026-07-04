@@ -65,6 +65,7 @@ import com.zw3rk.bean.node.relay.LoggingChainReader;
 import com.zw3rk.bean.node.relay.MempoolTxConsumer;
 import com.zw3rk.bean.node.relay.RelayAuthCert;
 import com.zw3rk.bean.node.relay.RelayHealthCheck;
+import com.zw3rk.bean.node.relay.RelayProducerHealthGate;
 import com.zw3rk.bean.node.relay.RelayUpstreamClient;
 import com.zw3rk.bean.node.replay.GenesisUtxo;
 import com.zw3rk.bean.storage.BloomFilter;
@@ -248,6 +249,44 @@ public final class FullNodeMain {
                       diffusion));
       System.out.printf("📤 topology (i): dialing relay %s — serving our chain%n", relay);
     }
+  }
+
+  private static AtomicBoolean startRelayProducerHealthGate(
+      NodeConfig cfg, NetworkTarget target, ChainDbChainReader reader, AtomicBoolean running) {
+    AtomicBoolean ready = new AtomicBoolean(!cfg.producerMode() || cfg.relayHealth().isEmpty());
+    if (!cfg.producerMode() || cfg.relayHealth().isEmpty()) {
+      return ready;
+    }
+    long timeoutSeconds = Math.max(1L, cfg.relayHealthTimeoutSeconds());
+    Duration startupTimeout = Duration.ofSeconds(timeoutSeconds);
+    Duration probeTimeout = Duration.ofSeconds(Math.min(8L, timeoutSeconds));
+    Thread.ofVirtual()
+        .name("relay-producer-health-gate")
+        .start(
+            () -> {
+              System.out.printf(
+                  "🩺 [relay-gate] waiting up to %ds for relay fan-out(s) %s to carry the producer"
+                      + " tip%n",
+                  timeoutSeconds, cfg.relayHealth());
+              RelayProducerHealthGate.Verdict verdict =
+                  RelayProducerHealthGate.waitForHealthy(
+                      cfg.relayHealth(),
+                      target.magic(),
+                      () -> reader.tip().point(),
+                      startupTimeout,
+                      probeTimeout,
+                      Duration.ofSeconds(2),
+                      detail -> System.err.println("🩺 [relay-gate] pending: " + detail));
+              if (verdict.healthy()) {
+                ready.set(true);
+                System.out.println("🩺 [relay-gate] PASS: " + verdict.detail());
+                return;
+              }
+              running.set(false);
+              System.err.println("🩺 [relay-gate] FAIL: " + verdict.detail());
+              System.exit(1);
+            });
+    return ready;
   }
 
   /**
@@ -759,6 +798,7 @@ public final class FullNodeMain {
                     .orElse(Era.CONWAY));
 
     AtomicBoolean running = new AtomicBoolean(true);
+    AtomicBoolean relayHealthReady = startRelayProducerHealthGate(cfg, target, reader, running);
 
     // Periodic memory self-report for the off-heap-UTxO footprint soak (ADR-0013): a process can
     // always read its own RSS/heap, even where `ps -o rss`/`jcmd` are blocked. The soak greps these
@@ -1940,6 +1980,7 @@ public final class FullNodeMain {
             cfg.forgeVetoMode(),
             cfg.forgeMaxSlotsBehind(),
             cfg.forgeLateSpinMillis(),
+            relayHealthReady::get,
             leiosProducer, // M9 T2: EB forge on each RB + the on-chain cert source (null ⇒ off)
             running::get);
       }

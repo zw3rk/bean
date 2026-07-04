@@ -10,13 +10,12 @@ groups** off one image (each on its own 256 MB machine):
   --relay-mode` → `RelayMain` **before** any native-crypto load: it validates nothing, holds no
   keys/ledger/mempool, and needs **no native libs** (a plain `25-jre` image). It serves **ranking blocks
   only** — no EB/vote wire.
-- **`leios`** (`entrypoint-leios.sh`) — the **EB-capable** Leios relay on `:3003`. It runs `bin/node-app
-  --leios-follow` → `LeiosFollowMain`: it follows the live magic-164 testnet's **RB chain _and_ its EB
-  layer** (LeiosNotify(18) offers/votes + LeiosFetch(19) EB + tx bodies), verifies each body byte-exact,
-  and re-serves the whole followed layer to inbound peers (participation Level 1 — proven live). In
-  relay-only mode it loads **no native crypto** either (the vote/blst classes are never class-loaded), so
-  it shares the same plain `25-jre` image. It **dials** its upstream (default: the public IOG testnet
-  relay), so there is no `4003` producer-dial-in for this group.
+- **`leios`** (`entrypoint-leios-relay.sh`) — the light producer-dial-in Leios relay. It accepts the
+  darwin-2 Leios producer's authenticated dial-in on `:4003`, follows that producer's RB chain into
+  its window, and serves the public fan-out on `:3003` with `magic=164`, swarm/PeerSharing, and
+  disk-backed bodies. It is crypto-free like the preview/preprod relay path. The superseded
+  `entrypoint-leios.sh` public-upstream / EB-capable follower remains in the image only for separate
+  observability experiments; it is not the active Fly process group.
 
 It mirrors how the bean-sentry runs multi-network on a single 256 MB box. Design:
 `lode/plan/multi-network-relay.md` + `lode/plan/relay-sentry-leios-extension.md`; deploy:
@@ -47,11 +46,12 @@ Each network needs **two** ports with different roles, so preview + preprod ⇒ 
 |---|---|---|---|
 | preview | `3001` | `4001` | `271e1e53…` (pool1f888 — `wallet/preview`) |
 | preprod | `3002` | `4002` | `271e1e53…` (**shared cold key** — reused across testnets; hot keys differ) |
-| leios (magic 164) | `3003` | — (**dial-mode** follower; no `4003`) | — (no dial-in to auth-gate) |
+| leios (magic 164) | `3003` | `4003` | `271e1e53…` (BEAN1 cold key — auth-gated producer dial-in) |
 
-> leios runs in the separate **`leios` process group** (`entrypoint-leios.sh` → `LeiosFollowMain`), which
-> **dials** its upstream rather than being dialled, so it has no `4003` upstream-listen / `--pool-cold-vkey`.
-> `4003` stays reserved in the canonical map for a future upstream-listen-capable leios relay.
+> leios runs in the separate **`leios` process group** (`entrypoint-leios-relay.sh` → `RelayMain`), with
+> the same producer-dial-in topology as preview/preprod. The producer dials `:4003`; peers pull from
+> `:3003`. The producer launch path also passes `--relay-health <public-ip>:3003`, so forging stays
+> gated until the public fan-out proves it carries the producer tip.
 
 > Canonical, cross-app port map (relay + sentry, incl. mainnet 3000) lives in the repo `CLAUDE.md`
 > ("Deployment topology & fly port map"). mainnet is sentry-only on 3000; there is no mainnet relay yet.
@@ -104,9 +104,9 @@ After deploy, ensure BOTH process groups have a machine (fly creates one per gro
 ```bash
 nix develop ../..#sentry-fly -c fly scale count relays=1 leios=1 -a bean-relays   # per-group machine count
 ```
-The `leios` machine follows `leios-node.play.dev.cardano.org:3001` (magic 164) and fans the RB chain +
-EB layer out on `:3003`. Expect a startup line `🛰  bean EB-capable Leios relay …`, then `📡 serving as a
-Leios relay on port 3003` and `✎ N vote(s) over M EB(s)` as the EB/vote wire streams.
+The `leios` machine waits for the darwin-2 producer on `:4003` and fans the producer's RB chain out on
+`:3003`. Expect a startup line `🛰  bean Leios producer-dial-in relay …`, then the relay's authenticated
+producer dial-in and public peer/fetch logs.
 
 ## Validate + operate
 ```bash
@@ -120,7 +120,7 @@ make relay-fly-scale   # one relay per region — clones into any MISSING region
 
 ## Memory + disk notes
 - The `relays` JVM serves preview+preprod, and the `leios` JVM (its own machine) serves :3003 — each
-  tuned for the 256 MB box (`entrypoint.sh` / `entrypoint-leios.sh`, mirroring the bean-sentry's RCA):
+  tuned for the 256 MB box (`entrypoint.sh` / `entrypoint-leios-relay.sh`, mirroring the bean-sentry's RCA):
   SerialGC, an explicit `-Xmx` (`JVM_XMX`, default `160m`), aggressive `Min/MaxHeapFreeRatio`,
   capped metaspace/code-cache, `-Xss512k`, jemalloc preload, `MALLOC_ARENA_MAX=1`,
   `-XX:+ExitOnOutOfMemoryError` (fly RESTARTS — and we SEE — an OOM, never a hang). A fly `256mb`

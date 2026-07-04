@@ -47,7 +47,7 @@ leios = "/entrypoint-leios-relay.sh"
 # (pool1f888) for BOTH networks — preprod reuses the same cold keys (keys/README.md), so the same
 # --pool-cold-vkey + the same relay-auth credential (keys/BEAN1/relay-auth.{skey,cert}) covers both.
 # The LIGHT relay (relays process group) serves preview + preprod only. leios is served by the SEPARATE
-# `leios` process group (LeiosFollowMain), because it needs the EB/vote wire the light relay lacks.
+# `leios` process group via entrypoint-leios-relay.sh (RelayMain, magic 164, producer dial-in).
 RELAY_NETWORKS = "preview,preprod"
 
 # preview — BEAN1/pool1f888; the darwin-2 preview producer dials :4001.
@@ -176,13 +176,9 @@ min_machines_running = 1
 [[services.ports]]
 port = 4003
 
-# leios fan-out (peers fetch the leios RB chain + EB layer) — served by the `leios` process group
-# (LeiosFollowMain). This is the EB-capable :3003 relay.
-# #96: PROXY protocol is deliberately NOT enabled here yet. This service is served by LeiosFollowMain
-# (a SEPARATE main, on the leios-m8 branch), which does not yet read a PROXY header — enabling
-# proxy_proto without the matching accept-side parse would feed the header bytes into the mux and
-# break the leios fan-out. Enable it together with the LeiosFollowMain accept-side reader on
-# leios-m8 (add `handlers = ["proxy_proto"]` here + the parse there), never independently.
+# leios fan-out (peers fetch the magic-164 RB chain) — served by the `leios` process group
+# (entrypoint-leios-relay.sh → RelayMain). PROXY protocol is deliberately NOT enabled here; enable it
+# only together with an accept-side parse in the light relay path.
 [[services]]
 protocol = "tcp"
 internal_port = 3003
@@ -194,9 +190,9 @@ min_machines_running = 1
 port = 3003
 
 # 256 MB VM — applies to BOTH process groups (no `processes` key ⇒ all groups). Each group runs on its
-# OWN machine, so the relays JVM (preview+preprod) and the leios follower JVM never share a box: each
-# gets a full 256 MB. Bodies spill to /data via `body-store=disk` (relays) / the ImmutableDb under
-# /data/leios (leios) — the container's EPHEMERAL fs (fine to lose on restart — re-synced), so no
+# OWN machine, so the relays JVM (preview+preprod) and the leios relay JVM never share a box: each
+# gets a full 256 MB. Bodies spill to /data via `body-store=disk` (relays and leios) — the container's
+# EPHEMERAL fs (fine to lose on restart — re-synced), so no
 # volume/mount is needed. STAY ON 256 MB — bump to 512mb only as a last resort on a proven OOM.
 [[vm]]
 size = "shared-cpu-1x"

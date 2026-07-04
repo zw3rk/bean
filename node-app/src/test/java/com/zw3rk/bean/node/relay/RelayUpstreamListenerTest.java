@@ -77,11 +77,17 @@ final class RelayUpstreamListenerTest {
 
   /** Dial the relay's upstream port, handshake, run the auth responder, and serve {@code db}. */
   private static Mux dialAndServe(int port, byte[] authSecret, RelayAuthCert cert, ChainDb db) {
+    return dialAndServe(port, MAGIC, authSecret, cert, db);
+  }
+
+  /** Dial the relay's upstream port, handshake, run the auth responder, and serve {@code db}. */
+  private static Mux dialAndServe(
+      int port, long magic, byte[] authSecret, RelayAuthCert cert, ChainDb db) {
     // Dial with the upstream protocol set so the bean-custom RELAY_UPSTREAM_AUTH id is accepted.
     Mux mux = Mux.connectTcp("localhost", port, 5_000, 0, RelayUpstreamListener.UPSTREAM_PROTOCOLS);
     assertInstanceOf(
         HandshakeResult.Accepted.class,
-        HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), MAGIC));
+        HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), magic));
     // The relay is the auth initiator; we (the producer) respond on the responder channel.
     Thread.ofVirtual()
         .start(
@@ -91,7 +97,7 @@ final class RelayUpstreamListenerTest {
                     mux.responderChannel(MiniProtocolId.RELAY_UPSTREAM_AUTH),
                     authSecret,
                     cert,
-                    MAGIC);
+                    magic);
               } catch (RuntimeException ended) {
                 // the relay closed on a failed auth — expected in the negative test
               }
@@ -121,6 +127,35 @@ final class RelayUpstreamListenerTest {
       Blk tip = chain.get(k - 1);
       assertEquals(
           tip.blockNo(), window.tip().blockNo(), "the relay followed the dialing producer");
+      running.set(false);
+      producer.close();
+    }
+    producerDb.close();
+  }
+
+  @Test
+  @Timeout(30)
+  void leiosMagic164ProducerDialInIsFollowed(@TempDir Path dir) throws Exception {
+    long leiosMagic = 164L;
+    RelayAuthCert leiosCert =
+        RelayAuthCert.issue(coldSecret, Ed25519.derivePublicKey(authSecret), 0, leiosMagic, EXPIRES);
+    int k = 5;
+    ChainDb producerDb = new ChainDb(new ImmutableDb(dir.resolve("leios-up")), 2160);
+    List<Blk> chain = RelayChainFixtures.chain(k);
+    RelayChainFixtures.seed(producerDb, chain);
+
+    WindowedChainReader window = new WindowedChainReader(1000, 1000);
+    AtomicBoolean running = new AtomicBoolean(true);
+    try (RelayUpstreamListener listener =
+        new RelayUpstreamListener(0, leiosMagic, coldVKey, window, null, running::get)) {
+      listener.start();
+
+      Mux producer = dialAndServe(listener.port(), leiosMagic, authSecret, leiosCert, producerDb);
+      await(() -> window.headerCount() == k, 20_000);
+
+      Blk tip = chain.get(k - 1);
+      assertEquals(
+          tip.blockNo(), window.tip().blockNo(), "magic-164 relay followed the dialing producer");
       running.set(false);
       producer.close();
     }
