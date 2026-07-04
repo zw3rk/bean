@@ -45,6 +45,8 @@ public final class LeiosProducerNotifier {
   private final Mempool mempool;
   private final LeiosProducerStore store;
   private final long maxEbTxBytes;
+  private final java.util.concurrent.atomic.AtomicBoolean warnedRelaxedMempool =
+      new java.util.concurrent.atomic.AtomicBoolean(false);
 
   public LeiosProducerNotifier(Mempool mempool, LeiosProducerStore store, long maxEbTxBytes) {
     if (maxEbTxBytes < 0) {
@@ -62,6 +64,14 @@ public final class LeiosProducerNotifier {
    * @param slot the slot of the RB announcing this EB (rides the announcement)
    */
   public Optional<EndorserBlock> onForgeTick(long slot) {
+    if (!mempool.isFullValidationEnabled()) {
+      if (warnedRelaxedMempool.compareAndSet(false, true)) {
+        System.err.println(
+            "🌿 WARNING: Leios EB producer is ignoring a relaxed mempool; EB bodies remain empty"
+                + " until live UTxO + pparams validation is armed");
+      }
+      return Optional.empty();
+    }
     // Snapshot once so references and raw bodies stay index-aligned (the mempool is concurrent).
     List<Mempool.Tx> snapshot = mempool.snapshot();
     List<EndorserBlock.TxRef> refs = new ArrayList<>(snapshot.size());

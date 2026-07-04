@@ -48,7 +48,8 @@ import java.util.Set;
  *       longer apply.
  *   <li><b>Relaxed</b> ({@link #witnessesValid}): the transaction decodes and every present vkey
  *       witness is a valid signature over its id — the floor with no ledger loaded (a forge/devnet
- *       node), enough for a local client to get transactions accepted, forged and diffused.
+ *       node), enough for a local client to get transactions accepted and diffused. Producer wiring
+ *       must not use relaxed contents as forge input.
  * </ul>
  *
  * <p>Thread-safe: every operation is {@code synchronized} (the mux drives many protocol threads
@@ -381,10 +382,16 @@ public final class Mempool {
   /**
    * A relaxed mempool that admits any transaction that decodes and whose vkey witnesses are valid
    * signatures — for a node with no ledger state loaded (e.g. a forge/devnet node), so a local
-   * client can still get its transactions accepted, forged and diffused.
+   * client can still get its transactions accepted and diffused. Producer forge paths must treat
+   * this mode as not forge-safe.
    */
   public static Mempool witnessesValid(long maxBytes) {
     return new Mempool(maxBytes);
+  }
+
+  /** Whether admission is backed by a live UTxO and protocol parameters, making contents forge-safe. */
+  public synchronized boolean isFullValidationEnabled() {
+    return fullValidation && pparams != null;
   }
 
   /**

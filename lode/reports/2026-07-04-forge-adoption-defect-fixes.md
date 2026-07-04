@@ -27,7 +27,8 @@ Related handoff:
 - `455a707f8 docs: record forge adoption defect fixes`
 - `f9f148155 docs(forge): reconcile adoption defect status`
 - `f7054c8b9 producer: pack forge body within block limits`
-- current slice: `producer: stamp live enacted protocol major`
+- `4df7b9cb8 producer: stamp live enacted protocol major`
+- current slice: `producer: gate relaxed mempool from forge`
 
 ## Status by FAD
 
@@ -52,7 +53,7 @@ Related handoff:
 | FAD-17 block packing | Fixed | `ProtocolParams` retains `maxBlockBodySize` and `maxBlockExUnits`; `BlockPacker` selects a deterministic in-budget subset, accounts for Dijkstra certificate segments, and producer wiring drains only selected txs. `ForgeLoop` has a final fail-closed body-size guard. |
 | FAD-18 protocol-major stamping | Fixed | `ForgeLoop` reads a protocol-major supplier on every forge; producer wiring supplies live enacted pparams unless an explicit `--protocol-major` override is active and logged as devnet/test-only. |
 | FAD-19 snapshot trust | Open/ops | Verification primitives exist, but public producer ops still allow `--insecure-snapshot` and warn-only missing artifacts. |
-| FAD-20 snapshot-less mempool validation | Open | Snapshot-less producer paths still keep relaxed witness-only mempool validation unless another policy blocks forge input. |
+| FAD-20 snapshot-less mempool validation | Fixed/fail-closed | `Mempool` exposes whether UTxO + pparams full validation is armed; RB forge packing and Leios EB forging ignore relaxed or UTxO-only mempool contents and forge empty bodies until full validation is available. |
 
 ## New operator gates
 
@@ -171,6 +172,33 @@ gradle --no-daemon --console=plain :node-app:test \
   --tests com.zw3rk.bean.node.ProducerWiringTest
 ```
 
+FAD-20 snapshot-less mempool safety:
+
+```bash
+PATH=/nix/store/xmn0kibdl749a2yk9z32jwwf9psvcpnd-gradle-9.4.1/bin:/nix/store/p0fy6lv6h3f4sbax86n6mh08fpzw34hf-temurin-bin-25.0.3/bin:$PATH \
+JAVA_HOME=/nix/store/p0fy6lv6h3f4sbax86n6mh08fpzw34hf-temurin-bin-25.0.3 \
+gradle --no-daemon --console=plain :ledger-conway:test \
+  --tests com.zw3rk.bean.ledger.conway.MempoolTest.validationPostureIsObservableForForgeSafety \
+  :node-app:test \
+  --tests com.zw3rk.bean.node.ProducerWiringTest.fullValidationMempoolCanFeedForge \
+  --tests com.zw3rk.bean.node.ProducerWiringTest.relaxedMempoolCannotFeedForge \
+  --tests com.zw3rk.bean.node.leios.LeiosProducerNotifierTest.relaxedMempoolYieldsNoEbEvenWhenItHoldsTransactions
+
+PATH=/nix/store/xmn0kibdl749a2yk9z32jwwf9psvcpnd-gradle-9.4.1/bin:/nix/store/p0fy6lv6h3f4sbax86n6mh08fpzw34hf-temurin-bin-25.0.3/bin:$PATH \
+JAVA_HOME=/nix/store/p0fy6lv6h3f4sbax86n6mh08fpzw34hf-temurin-bin-25.0.3 \
+gradle --no-daemon --console=plain :ledger-conway:test \
+  --tests com.zw3rk.bean.ledger.conway.MempoolTest \
+  :node-app:test \
+  --tests com.zw3rk.bean.node.ProducerWiringTest \
+  --tests com.zw3rk.bean.node.leios.LeiosProducerNotifierTest \
+  --tests com.zw3rk.bean.node.regression.Regression_137_leios_eb_forge_drains_mempool
+```
+
+Notes:
+
+- The direct `LeiosDemoWireLoopbackTest` run is not a valid FAD-20 signal in this shell: it failed
+  before the mempool gate on native `libblst.dylib` initialization.
+
 Operational script checks:
 
 ```bash
@@ -189,13 +217,16 @@ release gates and fail-closed topology naming, but they still require live evide
 - adversarial relay memory/fan-out soak evidence before increasing public pressure,
 - darwin-2 resource samples across leader-slot windows.
 
-FAD-19, FAD-20, and the final FAD-09 KPI ledger remain implementation work. FAD-17/FAD-18 remaining
-risk is operational: the full producer path now packs against live pparams and stamps live majors,
-but a live busy-mempool / hard-fork-boundary soak should still confirm dropped-for-size/ex-units
-telemetry, live-major logs, and adoption behavior under pressure.
+FAD-19 and the final FAD-09 KPI ledger remain implementation work. FAD-17/FAD-18/FAD-20 remaining
+risk is operational: the full producer path now packs against live pparams, stamps live majors, and
+will not forge relaxed or UTxO-only mempool contents, but a live busy-mempool / hard-fork-boundary
+soak should still confirm dropped-for-size/ex-units telemetry, live-major logs, fail-closed
+relaxed-mempool warnings, and adoption behavior under pressure. FAD-20 is intentionally a
+fail-closed producer content fix; snapshot-less tx inclusion still needs full validation pparams
+wiring to resume non-empty blocks safely.
 
 ## Next safe move
 
-Implement FAD-20 snapshot-less mempool safety next: either full validation for producer-fed mempools
-or a fail-closed empty/local-trusted forge input until UTxO and live pparams are available. Then move
-to FAD-19 snapshot trust policy before claiming the catalogue is fully fixed.
+Implement FAD-19 snapshot trust policy next: public-network producer startup must fail closed unless
+snapshot trust artifacts verify, or an explicit dev/test override is active and recorded. Then close
+the final FAD-09 KPI ledger before claiming the catalogue is fully fixed.

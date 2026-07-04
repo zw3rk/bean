@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.network.protocols.leios.EndorserBlock;
@@ -81,7 +82,7 @@ final class LeiosProducerNotifierTest {
     for (byte[] in : inputIds) {
       tip.put(new Transaction.Input(in, 0), UtxoEntry.ofCoin(5000));
     }
-    Mempool mempool = new Mempool(tip, null, -1, 1 << 20);
+    Mempool mempool = new Mempool(tip, new ProtocolParams(0, 0), -1, 1 << 20);
     for (byte[] in : inputIds) {
       mempool.add(Mempool.Tx.decode(standaloneTx(in, 5000)));
     }
@@ -116,11 +117,26 @@ final class LeiosProducerNotifierTest {
 
   @Test
   void emptyMempoolYieldsNoEb() {
-    Mempool mempool = new Mempool(new HashMap<>(), null, -1, 1 << 20);
+    Mempool mempool = new Mempool(new HashMap<>(), new ProtocolParams(0, 0), -1, 1 << 20);
     LeiosProducerStore store = new LeiosProducerStore();
     LeiosProducerNotifier notifier = new LeiosProducerNotifier(mempool, store, 1 << 20);
     assertTrue(notifier.onForgeTick(1L).isEmpty(), "no txs ⇒ no EB");
     assertTrue(store.poll(10).isEmpty(), "nothing announced");
+  }
+
+  @Test
+  void relaxedMempoolYieldsNoEbEvenWhenItHoldsTransactions() {
+    Mempool mempool = Mempool.witnessesValid(1 << 20);
+    assertTrue(mempool.admit(standaloneTx(filled(32, 0x0C), 5000)) instanceof Mempool.Accepted);
+    assertEquals(1, mempool.size(), "the relaxed path can hold witness-valid transactions");
+    LeiosProducerStore store = new LeiosProducerStore();
+    LeiosProducerNotifier notifier = new LeiosProducerNotifier(mempool, store, 1 << 20);
+
+    assertTrue(
+        notifier.onForgeTick(1L).isEmpty(),
+        "a relaxed snapshot-less mempool must not feed EB forging");
+    assertTrue(store.poll(10).isEmpty(), "no EB is announced from relaxed mempool contents");
+    assertEquals(1, mempool.size(), "the fail-closed gate leaves the mempool untouched");
   }
 
   @Test
@@ -182,7 +198,7 @@ final class LeiosProducerNotifierTest {
   @Test
   void emptyMempoolForgeDoesNotTouchTheMempool() {
     // The early-return path (no forgeable txs) calls no remove — a pure no-op on the mempool.
-    Mempool mempool = new Mempool(new HashMap<>(), null, -1, 1 << 20);
+    Mempool mempool = new Mempool(new HashMap<>(), new ProtocolParams(0, 0), -1, 1 << 20);
     LeiosProducerStore store = new LeiosProducerStore();
     LeiosProducerNotifier notifier = new LeiosProducerNotifier(mempool, store, 1 << 20);
     assertTrue(notifier.onForgeTick(1L).isEmpty(), "no txs ⇒ no EB");

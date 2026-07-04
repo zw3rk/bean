@@ -138,6 +138,22 @@ final class ProducerWiring {
     return BlockPacker.pack(snapshot, tx -> tx.toRawTx().orElse(null), limits, extraBodyBytes);
   }
 
+  static List<Mempool.Tx> forgeableMempoolSnapshot(
+      Mempool mempool, java.util.concurrent.atomic.AtomicBoolean warnedRelaxed) {
+    if (mempool == null) {
+      return List.of();
+    }
+    if (!mempool.isFullValidationEnabled()) {
+      if (warnedRelaxed == null || warnedRelaxed.compareAndSet(false, true)) {
+        System.err.println(
+            "⚒️  WARNING: mempool is not full-validation backed; forging empty block/EB bodies"
+                + " until live UTxO + pparams validation is armed");
+      }
+      return List.of();
+    }
+    return mempool.snapshot();
+  }
+
   static long extraBodyBytesForForge(
       int protocolMajor,
       java.util.function.LongFunction<java.util.Optional<byte[]>> leiosCertSource,
@@ -763,13 +779,20 @@ final class ProducerWiring {
         // shared mempool is also pruned by the follower on adoption of others' blocks.
         java.util.concurrent.atomic.AtomicReference<List<Mempool.Tx>> capturedBody =
             new java.util.concurrent.atomic.AtomicReference<>(List.of());
+        java.util.concurrent.atomic.AtomicBoolean warnedRelaxedMempoolForge =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
         java.util.concurrent.atomic.AtomicBoolean warnedBlockPackingUnavailable =
             new java.util.concurrent.atomic.AtomicBoolean(false);
         java.util.function.Supplier<BlockPacker.Limits> liveBlockPackingLimits =
             () -> blockPackingLimits(servedPParams, warnedBlockPackingUnavailable);
         java.util.function.LongFunction<List<RawTx>> pendingTxs =
             slot -> {
-              List<Mempool.Tx> snapshot = mempool.snapshot();
+              List<Mempool.Tx> snapshot =
+                  forgeableMempoolSnapshot(mempool, warnedRelaxedMempoolForge);
+              if (snapshot.isEmpty()) {
+                capturedBody.set(List.of());
+                return List.of();
+              }
               BlockPacker.Limits limits = liveBlockPackingLimits.get();
               BlockPacker.Packed<Mempool.Tx> packed =
                   packMempoolSnapshotForForge(

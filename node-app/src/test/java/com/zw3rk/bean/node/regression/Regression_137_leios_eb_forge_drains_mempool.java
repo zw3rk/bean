@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.network.protocols.leios.LeiosProducerStore;
@@ -100,7 +101,7 @@ final class Regression_137_leios_eb_forge_drains_mempool {
     for (byte[] in : inputIds) {
       tip.put(new Transaction.Input(in, 0), UtxoEntry.ofCoin(5000));
     }
-    Mempool mempool = new Mempool(tip, null, -1, 1 << 20);
+    Mempool mempool = new Mempool(tip, new ProtocolParams(0, 0), -1, 1 << 20);
     for (byte[] in : inputIds) {
       mempool.add(Mempool.Tx.decode(standaloneTx(in, 5000)));
     }

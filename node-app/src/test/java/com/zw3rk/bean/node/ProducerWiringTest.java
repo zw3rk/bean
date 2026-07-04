@@ -28,11 +28,14 @@ import com.zw3rk.bean.consensus.BlockForge;
 import com.zw3rk.bean.consensus.BlockPacker;
 import com.zw3rk.bean.consensus.leios.DijkstraBlock;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RawTx;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.node.forge.BlockProducer;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
@@ -212,6 +215,49 @@ final class ProducerWiringTest {
   }
 
   @Test
+  void fullValidationMempoolCanFeedForge() {
+    byte[] input = filled(32, 0x0A);
+    Mempool mempool = fullValidationMempoolWith(input);
+    java.util.concurrent.atomic.AtomicBoolean warned =
+        new java.util.concurrent.atomic.AtomicBoolean(false);
+
+    List<Mempool.Tx> snapshot = ProducerWiring.forgeableMempoolSnapshot(mempool, warned);
+
+    assertEquals(1, snapshot.size(), "full validation preserves the valid forge input path");
+    assertFalse(warned.get(), "no relaxed-mode warning on the valid path");
+  }
+
+  @Test
+  void relaxedMempoolCannotFeedForge() {
+    Mempool mempool = Mempool.witnessesValid(1 << 20);
+    byte[] missingInput = filled(32, 0x0B);
+    assertTrue(mempool.admit(standaloneTx(missingInput, 5000)) instanceof Mempool.Accepted);
+    assertEquals(1, mempool.size(), "the relaxed path still accepts a witness-valid tx");
+    java.util.concurrent.atomic.AtomicBoolean warned =
+        new java.util.concurrent.atomic.AtomicBoolean(false);
+
+    List<Mempool.Tx> snapshot = ProducerWiring.forgeableMempoolSnapshot(mempool, warned);
+
+    assertTrue(snapshot.isEmpty(), "relaxed snapshot-less mempool contents are not forgeable");
+    assertTrue(warned.get(), "the fail-closed fallback is loudly reported");
+    assertEquals(1, mempool.size(), "the gate does not silently drain or mutate the mempool");
+  }
+
+  @Test
+  void utxoOnlyMempoolWithoutPparamsCannotFeedForge() {
+    byte[] input = filled(32, 0x0C);
+    Mempool mempool = utxoOnlyMempoolWith(input);
+    java.util.concurrent.atomic.AtomicBoolean warned =
+        new java.util.concurrent.atomic.AtomicBoolean(false);
+
+    List<Mempool.Tx> snapshot = ProducerWiring.forgeableMempoolSnapshot(mempool, warned);
+
+    assertTrue(snapshot.isEmpty(), "UTxO-only validation still lacks pparams and is not forgeable");
+    assertTrue(warned.get(), "missing pparams must take the fail-closed path");
+    assertEquals(1, mempool.size(), "the fail-closed path leaves the mempool untouched");
+  }
+
+  @Test
   void extraBodyBytesForForgeOnlyChargesDijkstraCertificateSegments() {
     assertEquals(
         0,
@@ -265,6 +311,57 @@ final class ProducerWiringTest {
         new byte[] {(byte) id},
         true,
         body.length + witnessSet.length);
+  }
+
+  private static Mempool fullValidationMempoolWith(byte[] inputId) {
+    java.util.Map<Transaction.Input, UtxoEntry> tip = new HashMap<>();
+    tip.put(new Transaction.Input(inputId, 0), UtxoEntry.ofCoin(5000));
+    Mempool mempool = new Mempool(tip, new ProtocolParams(0, 0), -1, 1 << 20);
+    assertTrue(mempool.add(Mempool.Tx.decode(standaloneTx(inputId, 5000))));
+    return mempool;
+  }
+
+  private static Mempool utxoOnlyMempoolWith(byte[] inputId) {
+    java.util.Map<Transaction.Input, UtxoEntry> tip = new HashMap<>();
+    tip.put(new Transaction.Input(inputId, 0), UtxoEntry.ofCoin(5000));
+    Mempool mempool = new Mempool(tip, null, -1, 1 << 20);
+    assertTrue(mempool.add(Mempool.Tx.decode(standaloneTx(inputId, 5000))));
+    return mempool;
+  }
+
+  private static byte[] standaloneTx(byte[] inputId, long coin) {
+    byte[] body =
+        new CborWriter()
+            .writeMapHeader(3)
+            .writeUInt(0)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(inputId)
+            .writeUInt(0)
+            .writeUInt(1)
+            .writeArrayHeader(1)
+            .writeMapHeader(2)
+            .writeUInt(0)
+            .writeBytes(filled(29, 0x10))
+            .writeUInt(1)
+            .writeUInt(coin)
+            .writeUInt(2)
+            .writeUInt(0)
+            .toByteArray();
+    byte[] wits = new CborWriter().writeMapHeader(0).toByteArray();
+    return new CborWriter()
+        .writeArrayHeader(4)
+        .writeEncoded(body)
+        .writeEncoded(wits)
+        .writeBool(true)
+        .writeNull()
+        .toByteArray();
+  }
+
+  private static byte[] filled(int n, int b) {
+    byte[] a = new byte[n];
+    java.util.Arrays.fill(a, (byte) b);
+    return a;
   }
 
   private static byte[] uintItem(long value) {

@@ -2,7 +2,7 @@
 type: Handoff
 title: "Forge adoption defect fixes handoff"
 date: 2026-07-04
-status: Implementation partial; FAD-17/FAD-18 fixed, producer correctness remaining
+status: Implementation partial; FAD-17/FAD-18/FAD-20 fixed, producer correctness remaining
 ---
 
 # Forge adoption defect fixes handoff
@@ -26,7 +26,8 @@ Commits on top of the catalogue:
 6. `455a707f8 docs: record forge adoption defect fixes`
 7. `f9f148155 docs(forge): reconcile adoption defect status`
 8. `f7054c8b9 producer: pack forge body within block limits`
-9. current slice: `producer: stamp live enacted protocol major`
+9. `4df7b9cb8 producer: stamp live enacted protocol major`
+10. current slice: `producer: gate relaxed mempool from forge`
 
 ## Read-first links
 
@@ -51,9 +52,12 @@ Commits on top of the catalogue:
 - FAD-18 is fixed for the full producer path: each forge reads the live enacted pparams supplier for
   the header protocol major and Dijkstra/Conway era choice; explicit `--protocol-major` remains fixed
   and logs as a devnet/test-only override.
+- FAD-20 is fixed fail-closed for producer content: relaxed mempools remain usable for observation
+  and diffusion, but RB forge packing and Leios EB forging ignore relaxed or UTxO-only contents and
+  forge empty bodies until UTxO + pparams full validation is armed.
 - FAD-10/11/14/15 are reclassified as operational gates with concrete scripts/runbook evidence, but
   still require live reach/topology/memory/resource evidence before production claims.
-- FAD-19/20 remain open producer correctness/security work.
+- FAD-19 remains open producer correctness/security work.
 
 ## Blockers / pickup points
 
@@ -71,10 +75,9 @@ Production evidence is still required for operational FADs:
 
 Producer correctness implementation remains:
 
-1. FAD-20: upgrade snapshot-less producer mempools to full validation, or force empty/local-trusted
-   forge input until UTxO and pparams are available.
-2. FAD-19: fail closed for public-network snapshot trust unless an explicit dev/test override is active
+1. FAD-19: fail closed for public-network snapshot trust unless an explicit dev/test override is active
    and recorded.
+2. FAD-09: finish the single per-led-slot adoption ledger and KPI numerator/denominator join.
 
 ## Verification
 
@@ -95,6 +98,15 @@ FAD-18 verification completed in this worktree:
 - `:node-app:test --tests com.zw3rk.bean.node.ProducerWiringTest.protocolMajorSupplierTracksLiveServedPparams --tests com.zw3rk.bean.node.ProducerWiringTest.explicitProtocolMajorOverrideStaysFixedAndIgnoresLivePparams`
 - `:node-app:test --tests com.zw3rk.bean.node.ProducerWiringTest`
 
+FAD-20 verification completed in this worktree:
+
+- red test: missing `Mempool.isFullValidationEnabled()` and
+  `ProducerWiring.forgeableMempoolSnapshot(...)` failed compilation.
+- `:ledger-conway:test --tests com.zw3rk.bean.ledger.conway.MempoolTest.validationPostureIsObservableForForgeSafety :node-app:test --tests com.zw3rk.bean.node.ProducerWiringTest.fullValidationMempoolCanFeedForge --tests com.zw3rk.bean.node.ProducerWiringTest.relaxedMempoolCannotFeedForge --tests com.zw3rk.bean.node.leios.LeiosProducerNotifierTest.relaxedMempoolYieldsNoEbEvenWhenItHoldsTransactions`
+- `:ledger-conway:test --tests com.zw3rk.bean.ledger.conway.MempoolTest :node-app:test --tests com.zw3rk.bean.node.ProducerWiringTest --tests com.zw3rk.bean.node.leios.LeiosProducerNotifierTest --tests com.zw3rk.bean.node.regression.Regression_137_leios_eb_forge_drains_mempool`
+- attempted `LeiosDemoWireLoopbackTest` failed before the mempool path on native `libblst.dylib`
+  initialization in this direct-shell environment.
+
 The direct broad `:consensus:test` run is not a valid FAD-17 signal in this shell: it ran unrelated
 native crypto/BLS tests and failed on native initialization (`SymbolLookup` / `BlsVote`) before the
 focused packer surface.
@@ -110,6 +122,6 @@ sh -n cloud/relay-fly/entrypoint-leios.sh
 
 ## Next safe move
 
-Implement FAD-20 next with red/green tests: snapshot-less producer mempools must not feed forge with
-only relaxed witness validation. Then run `bash scripts/lode-index.sh` and
-`bash scripts/lode-index.sh --check` after updating the report/handoff.
+Implement FAD-19 next with red/green tests: public-network snapshot trust must fail closed unless
+artifacts verify or an explicit dev/test override is active. Then run `bash scripts/lode-index.sh`
+and `bash scripts/lode-index.sh --check` after updating the report/handoff.

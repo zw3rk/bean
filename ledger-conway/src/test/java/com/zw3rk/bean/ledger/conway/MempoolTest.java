@@ -255,6 +255,23 @@ final class MempoolTest {
   }
 
   @Test
+  void validationPostureIsObservableForForgeSafety() {
+    Mempool relaxed = Mempool.witnessesValid(1 << 20);
+    assertFalse(
+        relaxed.isFullValidationEnabled(),
+        "a snapshot-less relaxed mempool must advertise that it is not forge-safe");
+
+    Transaction.Input a = new Transaction.Input(filled(32, 0x0A), 0);
+    Mempool bareUtxoOnly = new Mempool(tipWith(a, 10_000_000), null, -1, 1 << 20);
+    assertFalse(
+        bareUtxoOnly.isFullValidationEnabled(),
+        "UTxO-only validation without pparams is still not forge-safe");
+
+    Mempool full = new Mempool(tipWith(a, 10_000_000), new ProtocolParams(0, 0), 0, 1 << 20);
+    assertTrue(full.isFullValidationEnabled(), "a ledger-backed mempool is forge-safe");
+  }
+
+  @Test
   void relaxedMempoolAdmitsByWitnessValidityAndDedupes() {
     // A node with no ledger loaded: admit on decode + witness validity, so a local client's
     // transactions are accepted, deduped, and available to forge/diffuse.
