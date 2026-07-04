@@ -77,7 +77,8 @@ public final class FollowSession {
                       keepAlive,
                       dial.keepAliveCookie(),
                       KeepAliveRunner.DEFAULT_INTERVAL_MILLIS,
-                      running));
+                      running,
+                      mux::close));
       if (txForward != null) {
         // Push inbound peer txs up to the upstream (initiator/provider; the upstream consumes +
         // validates). Ends when this connection drops, like the keepalive prober above.

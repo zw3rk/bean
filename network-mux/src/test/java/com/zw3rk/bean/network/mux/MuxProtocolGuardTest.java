@@ -18,8 +18,11 @@ package com.zw3rk.bean.network.mux;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import org.junit.jupiter.api.Test;
@@ -64,6 +67,27 @@ final class MuxProtocolGuardTest {
     public void close() {
       closed.countDown();
     }
+
+    boolean isClosed() {
+      return closed.getCount() == 0;
+    }
+  }
+
+  private static final class RecordingWriteBearer implements MuxBearer {
+    private final List<Integer> writeSizes = new ArrayList<>();
+
+    @Override
+    public void readFully(byte[] dst, int off, int len) {
+      throw new MuxException("not reading");
+    }
+
+    @Override
+    public void writeFully(byte[] src, int off, int len) {
+      writeSizes.add(len);
+    }
+
+    @Override
+    public void close() {}
   }
 
   private static Mux n2nMuxServing(int protocolId, int sduLength) {
@@ -110,6 +134,63 @@ final class MuxProtocolGuardTest {
     MuxChannel ch = mux.channel(MiniProtocolId.CHAIN_SYNC);
     mux.start();
     assertThrows(MuxException.class, () -> ch.receive(r -> r.readUInt()));
+  }
+
+  @Test
+  @Timeout(10)
+  void ingressViolationClosesTheUnderlyingBearer() {
+    byte[] header = new SduHeader(0, 99, false, 4).encode();
+    OneFrameBearer bearer = new OneFrameBearer(header);
+    Mux mux = new Mux(bearer);
+    MuxChannel ch = mux.channel(MiniProtocolId.CHAIN_SYNC);
+    mux.start();
+
+    assertThrows(MuxException.class, () -> ch.receive(r -> r.readUInt()));
+
+    assertTrue(bearer.isClosed(), "ingress teardown must close the bearer/socket");
+  }
+
+  @Test
+  @Timeout(10)
+  void largeEgressMessageIsFramedOneSduAtATime() {
+    RecordingWriteBearer bearer = new RecordingWriteBearer();
+    Mux mux = new Mux(bearer, 0);
+    byte[] payload = new byte[Mux.MAX_SDU_PAYLOAD * 2 + 7];
+
+    mux.channel(MiniProtocolId.BLOCK_FETCH).send(payload);
+
+    assertEquals(3, bearer.writeSizes.size(), "payload is split into three SDU writes");
+    for (int size : bearer.writeSizes) {
+      assertTrue(
+          size <= SduHeader.SIZE + Mux.MAX_SDU_PAYLOAD,
+          "transient egress frame must stay bounded by one SDU");
+    }
+    assertEquals(
+        payload.length + 3 * SduHeader.SIZE,
+        bearer.writeSizes.stream().mapToInt(Integer::intValue).sum(),
+        "wire bytes are unchanged");
+  }
+
+  @Test
+  @Timeout(10)
+  void lenientReceiveItemRejectsDepthBomb() {
+    MuxChannel channel = new Mux(new OneFrameBearer(new byte[0])).channel(16);
+    byte[] nested = new byte[600];
+    Arrays.fill(nested, 0, nested.length - 1, (byte) 0x81); // array[1] nested many times
+    nested[nested.length - 1] = 0x00;
+    channel.deliver(nested, 0, nested.length);
+
+    assertThrows(MuxException.class, channel::receiveItem);
+  }
+
+  @Test
+  @Timeout(10)
+  void lenientReceiveItemRejectsOverflowLengthArgument() {
+    MuxChannel channel = new Mux(new OneFrameBearer(new byte[0])).channel(16);
+    byte[] hugeByteString = new byte[] {0x5b, -1, -1, -1, -1, -1, -1, -1, -1};
+    channel.deliver(hugeByteString, 0, hugeByteString.length);
+
+    assertThrows(MuxException.class, channel::receiveItem);
   }
 
   @Test

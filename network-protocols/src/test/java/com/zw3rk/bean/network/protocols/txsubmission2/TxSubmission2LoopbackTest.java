@@ -18,14 +18,22 @@ package com.zw3rk.bean.network.protocols.txsubmission2;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
+import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.StreamBearer;
 import java.io.IOException;
 import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -57,16 +65,34 @@ final class TxSubmission2LoopbackTest {
     }
   }
 
+  private static byte[] tx(int n) {
+    byte[] body = new CborWriter().writeMapHeader(1).writeUInt(0).writeUInt(n).toByteArray();
+    return new CborWriter()
+        .writeArrayHeader(4)
+        .writeEncoded(body)
+        .writeMapHeader(0)
+        .writeBool(true)
+        .writeNull()
+        .toByteArray();
+  }
+
+  private static byte[] txIdOf(byte[] tx) {
+    CborReader reader = new CborReader(MemorySegment.ofArray(tx));
+    reader.readArrayHeader();
+    return Blake2b.hash256(reader.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+  }
+
+  private static TxProvider.Entry entry(byte[] tx) {
+    return new TxProvider.Entry(txIdOf(tx), TxSubmission2.txWireSize(tx.length), tx);
+  }
+
   @Test
   @Timeout(20)
   void consumerPullsEveryProviderTransactionInOrder() throws IOException, InterruptedException {
     int n = 5;
     List<TxProvider.Entry> mempool = new ArrayList<>();
     for (int i = 0; i < n; i++) {
-      byte[] txId = new byte[32];
-      txId[31] = (byte) i;
-      byte[] tx = ("conway-tx-" + i).getBytes();
-      mempool.add(new TxProvider.Entry(txId, tx.length, tx));
+      mempool.add(entry(tx(i)));
     }
     // Provider: hand out the next slice of the static mempool (empty once drained).
     TxProvider provider =
@@ -114,8 +140,7 @@ final class TxSubmission2LoopbackTest {
     assertTrue(pulled.await(10, TimeUnit.SECONDS), "all " + n + " transactions pulled");
     assertEquals(n, received.size());
     for (int i = 0; i < n; i++) {
-      assertArrayEquals(
-          ("conway-tx-" + i).getBytes(), received.get(i), "transaction " + i + " pulled in order");
+      assertArrayEquals(tx(i), received.get(i), "transaction " + i + " pulled in order");
     }
   }
 
@@ -172,13 +197,70 @@ final class TxSubmission2LoopbackTest {
     // The transaction appears only after the consumer is already blocked waiting for our reply.
     Thread.sleep(500);
     assertTrue(received.isEmpty(), "nothing is announced while the mempool is empty");
-    byte[] tx = "late-conway-tx".getBytes();
-    byte[] txId = new byte[32];
-    txId[31] = 7;
-    mempool.add(new TxProvider.Entry(txId, tx.length, tx));
+    byte[] tx = tx(99);
+    mempool.add(entry(tx));
 
     assertTrue(
         pulled.await(10, TimeUnit.SECONDS), "the late transaction is pulled once it arrives");
     assertArrayEquals(tx, received.get(0));
+  }
+
+  @Test
+  @Timeout(20)
+  void returnedTxBodyMustMatchTheRequestedTxIdAndAdvertisedSize() throws Exception {
+    List<byte[]> received = new CopyOnWriteArrayList<>();
+    TxConsumer consumer =
+        new TxConsumer() {
+          @Override
+          public boolean hasTx(byte[] txId) {
+            return false;
+          }
+
+          @Override
+          public void receive(byte[] tx) {
+            received.add(tx);
+          }
+        };
+
+    PipedInputStream clientIn = new PipedInputStream(1 << 16);
+    PipedInputStream serverIn = new PipedInputStream(1 << 16);
+    clientMux = new Mux(new StreamBearer(clientIn, new PipedOutputStream(serverIn)));
+    serverMux = new Mux(new StreamBearer(serverIn, new PipedOutputStream(clientIn)));
+    clientMux.start();
+    serverMux.start();
+
+    Thread serverThread =
+        Thread.ofVirtual()
+            .start(
+                new TxSubmission2Server(
+                        serverMux.responderChannel(MiniProtocolId.TX_SUBMISSION2), consumer)
+                    ::run);
+
+    MuxChannel provider = clientMux.channel(MiniProtocolId.TX_SUBMISSION2);
+    provider.send(TxSubmission2.encode(new TxSubmission2Message.Init()));
+
+    TxSubmission2Message requestIds = provider.receive(TxSubmission2::decode);
+    assertInstanceOf(TxSubmission2Message.RequestTxIds.class, requestIds);
+
+    byte[] advertisedBody = tx(1);
+    byte[] advertisedId = txIdOf(advertisedBody);
+    provider.send(
+        TxSubmission2.encode(
+            new TxSubmission2Message.ReplyTxIds(
+                List.of(
+                    new TxSubmission2Message.TxIdAndSize(
+                        advertisedId, TxSubmission2.txWireSize(advertisedBody.length))))));
+
+    TxSubmission2Message requestTxs = provider.receive(TxSubmission2::decode);
+    TxSubmission2Message.RequestTxs typed =
+        assertInstanceOf(TxSubmission2Message.RequestTxs.class, requestTxs);
+    assertEquals(1, typed.txIds().size());
+    assertArrayEquals(advertisedId, typed.txIds().get(0));
+
+    provider.send(TxSubmission2.encode(new TxSubmission2Message.ReplyTxs(List.of(tx(2)))));
+
+    serverThread.join(2_000);
+    assertFalse(serverThread.isAlive(), "the protocol violation ends the consumer responder");
+    assertTrue(received.isEmpty(), "a mismatched tx body is never admitted");
   }
 }

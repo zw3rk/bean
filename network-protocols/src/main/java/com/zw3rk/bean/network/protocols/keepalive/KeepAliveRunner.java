@@ -44,18 +44,48 @@ public final class KeepAliveRunner {
    */
   public static void runPeriodic(
       KeepAliveClient keepAlive, int cookie, long intervalMillis, BooleanSupplier running) {
+    runPeriodic(keepAlive, cookie, intervalMillis, running, null);
+  }
+
+  /**
+   * As {@link #runPeriodic(KeepAliveClient, int, long, BooleanSupplier)}, additionally invoking
+   * {@code closeOnFailure} when a probe throws. Use this when the keepalive prober owns liveness
+   * for a mux/bearer and must tear it down promptly on failure.
+   */
+  public static void runPeriodic(
+      KeepAliveClient keepAlive,
+      int cookie,
+      long intervalMillis,
+      BooleanSupplier running,
+      Runnable closeOnFailure) {
+    runPeriodic(intervalMillis, running, () -> keepAlive.probe(cookie), closeOnFailure);
+  }
+
+  /**
+   * Run an arbitrary keepalive probe every {@code intervalMillis}. The probe may maintain its own
+   * cookie/RTT state in the closure. If the probe throws, {@code closeOnFailure} is invoked exactly
+   * once.
+   */
+  public static void runPeriodic(
+      long intervalMillis, BooleanSupplier running, Runnable probe, Runnable closeOnFailure) {
+    boolean failed = false;
     try {
       while (running.getAsBoolean()) {
         Thread.sleep(intervalMillis);
         if (!running.getAsBoolean()) {
           return; // torn down while we slept — do not probe a dead connection
         }
-        keepAlive.probe(cookie);
+        probe.run();
       }
     } catch (InterruptedException interrupted) {
       Thread.currentThread().interrupt();
     } catch (RuntimeException ended) {
+      failed = true;
       // connection dropped — end this prober quietly; the follow loop reconnects
+    } finally {
+      if (failed && closeOnFailure != null) {
+        closeOnFailure.run();
+      }
     }
   }
 }

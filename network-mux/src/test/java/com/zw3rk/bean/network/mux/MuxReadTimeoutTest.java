@@ -17,8 +17,11 @@
 package com.zw3rk.bean.network.mux;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.ServerSocket;
 import java.net.Socket;
 import org.junit.jupiter.api.Test;
@@ -48,7 +51,8 @@ final class MuxReadTimeoutTest {
                 }
               });
 
-      Mux mux = Mux.connectTcp("localhost", server.getLocalPort(), 2_000, 300); // 300 ms read timeout
+      Mux mux =
+          Mux.connectTcp("localhost", server.getLocalPort(), 2_000, 300); // 300 ms read timeout
       MuxChannel channel = mux.channel(MiniProtocolId.HANDSHAKE);
 
       long deadline = System.currentTimeMillis() + 5_000;
@@ -60,5 +64,24 @@ final class MuxReadTimeoutTest {
           "a silent upstream must be torn down after the read timeout (so the follow reconnects)");
       mux.close();
     }
+  }
+
+  @Test
+  void zeroByteReadsAreBounded() {
+    InputStream zeroReadStream =
+        new InputStream() {
+          @Override
+          public int read(byte[] b, int off, int len) {
+            return 0;
+          }
+
+          @Override
+          public int read() {
+            return 0;
+          }
+        };
+    StreamBearer bearer = new StreamBearer(zeroReadStream, new ByteArrayOutputStream());
+
+    assertThrows(MuxException.class, () -> bearer.readFully(new byte[1], 0, 1));
   }
 }

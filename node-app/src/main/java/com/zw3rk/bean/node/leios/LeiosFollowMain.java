@@ -34,6 +34,7 @@ import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
+import com.zw3rk.bean.network.protocols.keepalive.KeepAliveRunner;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoPoint;
@@ -203,7 +204,12 @@ public final class LeiosFollowMain {
 
         KeepAliveClient keepAlive = new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE));
         keepAlive.probe(KEEP_ALIVE_COOKIE);
-        Thread.ofVirtual().name("leios-keepalive").start(() -> keepAliveLoop(keepAlive, running));
+        Thread.ofVirtual()
+            .name("leios-keepalive")
+            .start(
+                () ->
+                    KeepAliveRunner.runPeriodic(
+                        keepAlive, KEEP_ALIVE_COOKIE, 15_000, running::get, mux::close));
 
         // followRbChain establishes chain-sync first, then starts the EB layer (the relay appears
         // to
@@ -500,19 +506,6 @@ public final class LeiosFollowMain {
                 // connection ended — the outer loop reconnects
               }
             });
-  }
-
-  private static void keepAliveLoop(KeepAliveClient keepAlive, AtomicBoolean running) {
-    try {
-      while (running.get()) {
-        Thread.sleep(15_000);
-        if (running.get()) {
-          keepAlive.probe(KEEP_ALIVE_COOKIE);
-        }
-      }
-    } catch (InterruptedException | RuntimeException ignored) {
-      // connection ended / shutting down
-    }
   }
 
   private static String hex(byte[] b) {

@@ -35,6 +35,7 @@ import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxConsumer;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxProvider;
+import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Client;
 import com.zw3rk.bean.node.relay.RelayChainFixtures.Blk;
 import com.zw3rk.bean.storage.ChainDb;
@@ -94,7 +95,9 @@ final class RelayServiceTest {
   private static TxProvider singleTxProvider(byte[] tx) {
     byte[] id = RelayTxForwarder.txIdOf(tx);
     return (fromIndex, max) ->
-        fromIndex == 0 && max > 0 ? List.of(new TxProvider.Entry(id, tx.length, tx)) : List.of();
+        fromIndex == 0 && max > 0
+            ? List.of(new TxProvider.Entry(id, TxSubmission2.txWireSize(tx.length), tx))
+            : List.of();
   }
 
   /** A TxConsumer that records the txs the upstream (bean) is asked to admit. */

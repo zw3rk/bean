@@ -23,6 +23,7 @@ import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
+import com.zw3rk.bean.network.protocols.keepalive.KeepAliveRunner;
 import java.util.Arrays;
 import java.util.function.BooleanSupplier;
 
@@ -64,9 +65,9 @@ public final class LeiosEbFollower {
    * bean-index B.1 follower so the node-app producer and bean-index share one implementation (the
    * protocol mechanics already live in {@link #followInto}).
    *
-   * <p>The caller re-serves / folds what lands in {@code store} (a {@link LeiosRelayStore} fans each
-   * {@code putEb}/{@code putTxs}/{@code putVotes} out to its subscribers), so this method only owns
-   * the connection + run-loop.
+   * <p>The caller re-serves / folds what lands in {@code store} (a {@link LeiosRelayStore} fans
+   * each {@code putEb}/{@code putTxs}/{@code putVotes} out to its subscribers), so this method only
+   * owns the connection + run-loop.
    */
   public static void follow(
       String host, int port, long magic, LeiosRelayStore store, BooleanSupplier running) {
@@ -81,7 +82,16 @@ public final class LeiosEbFollower {
         }
         KeepAliveClient keepAlive = new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE));
         keepAlive.probe(KEEP_ALIVE_COOKIE);
-        Thread.ofVirtual().name("leios-eb-keepalive").start(() -> keepAliveLoop(keepAlive, running));
+        Thread.ofVirtual()
+            .name("leios-eb-keepalive")
+            .start(
+                () ->
+                    KeepAliveRunner.runPeriodic(
+                        keepAlive,
+                        KEEP_ALIVE_COOKIE,
+                        KEEP_ALIVE_PERIOD_MILLIS,
+                        running,
+                        mux::close));
 
         MuxChannel notify = mux.channel(DemoLeiosNotify.MINI_PROTOCOL_ID);
         MuxChannel fetch = mux.channel(DemoLeiosFetch.MINI_PROTOCOL_ID);
@@ -91,26 +101,12 @@ public final class LeiosEbFollower {
           followInto(notify, fetch, store, NOTIFICATIONS_PER_BATCH);
         }
       } catch (RuntimeException disconnected) {
-        // connection ended (MuxException is a RuntimeException) — fall through to backoff+reconnect.
+        // connection ended (MuxException is a RuntimeException) — fall through to
+        // backoff+reconnect.
       }
       if (running.getAsBoolean()) {
         backoff(running);
       }
-    }
-  }
-
-  private static void keepAliveLoop(KeepAliveClient keepAlive, BooleanSupplier running) {
-    try {
-      while (running.getAsBoolean()) {
-        Thread.sleep(KEEP_ALIVE_PERIOD_MILLIS);
-        if (running.getAsBoolean()) {
-          keepAlive.probe(KEEP_ALIVE_COOKIE);
-        }
-      }
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
-    } catch (RuntimeException ended) {
-      // connection ended / shutting down — the follow loop reconnects.
     }
   }
 

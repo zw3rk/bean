@@ -32,6 +32,7 @@ import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
+import com.zw3rk.bean.network.protocols.keepalive.KeepAliveRunner;
 import com.zw3rk.bean.network.protocols.keepalive.RttTracker;
 import com.zw3rk.bean.network.protocols.peerselection.MutablePeerMetrics;
 import com.zw3rk.bean.network.protocols.peerselection.PeerMetrics;
@@ -254,21 +255,19 @@ public final class MultiPeerFollower {
           .name("keepalive-" + address)
           .start(
               () -> {
-                int cookie = KEEP_ALIVE_COOKIE;
-                try {
-                  while (true) {
-                    Thread.sleep(KEEP_ALIVE_INTERVAL_MILLIS);
-                    cookie = (cookie + 1) & 0xFFFF;
-                    // Probe + measure the RTT into the shared tracker; log it per peer (#49).
-                    KeepAliveRtt.probeAndRecord(keepAlive, rttTracker, address, cookie);
-                    System.out.println(
-                        KeepAliveRtt.logLine(KeepAliveRtt.Direction.OUTBOUND, address, rttTracker));
-                  }
-                } catch (InterruptedException e) {
-                  Thread.currentThread().interrupt();
-                } catch (RuntimeException dropped) {
-                  // the connection dropped — the follow loop reconnects
-                }
+                int[] cookie = {KEEP_ALIVE_COOKIE};
+                KeepAliveRunner.runPeriodic(
+                    KEEP_ALIVE_INTERVAL_MILLIS,
+                    () -> true,
+                    () -> {
+                      cookie[0] = (cookie[0] + 1) & 0xFFFF;
+                      // Probe + measure the RTT into the shared tracker; log it per peer (#49).
+                      KeepAliveRtt.probeAndRecord(keepAlive, rttTracker, address, cookie[0]);
+                      System.out.println(
+                          KeepAliveRtt.logLine(
+                              KeepAliveRtt.Direction.OUTBOUND, address, rttTracker));
+                    },
+                    mux::close);
               });
       return new PeerSession() {
         @Override

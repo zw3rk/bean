@@ -215,8 +215,7 @@ public final class FromGenesisSync {
             "no peer accepted the resume/origin intersection " + startIntersect);
       }
       muxes.add(hc0.mux());
-      threads.add(
-          keepAlive(new KeepAliveClient(hc0.mux().channel(MiniProtocolId.KEEP_ALIVE)), stop));
+      threads.add(keepAlive(hc0.mux(), stop));
 
       final HeaderConn[] hc = {hc0};
       final Point[] lastPoint = {
@@ -247,10 +246,7 @@ public final class FromGenesisSync {
                             continue;
                           }
                           hc[0] = re;
-                          threads.add(
-                              keepAlive(
-                                  new KeepAliveClient(re.mux().channel(MiniProtocolId.KEEP_ALIVE)),
-                                  stop));
+                          threads.add(keepAlive(re.mux(), stop));
                           continue;
                         }
                         if (pts.isEmpty()) {
@@ -288,11 +284,7 @@ public final class FromGenesisSync {
                                   up.peer().port(),
                                   scoreboard.score(up.peer()) / 1e6);
                               hc[0] = up;
-                              threads.add(
-                                  keepAlive(
-                                      new KeepAliveClient(
-                                          up.mux().channel(MiniProtocolId.KEEP_ALIVE)),
-                                      stop));
+                              threads.add(keepAlive(up.mux(), stop));
                             }
                           }
                         }
@@ -660,7 +652,7 @@ public final class FromGenesisSync {
           mux = conn.mux();
           peer = conn.peer();
           bf = new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH));
-          keepAlive(new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE)), stop);
+          keepAlive(mux, stop);
         }
         current = unitQueue.poll(200, TimeUnit.MILLISECONDS);
         if (current == null) {
@@ -754,7 +746,7 @@ public final class FromGenesisSync {
                 acquire(conns, peer);
                 mux = m2;
                 bf = new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH));
-                keepAlive(new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE)), stop);
+                keepAlive(mux, stop);
               }
             }
           }
@@ -1122,10 +1114,11 @@ public final class FromGenesisSync {
   }
 
   /** A KeepAlive prober pinging every 20 s until {@code stop} — keeps a connection live. */
-  private static Thread keepAlive(KeepAliveClient ka, AtomicBoolean stop) {
+  private static Thread keepAlive(Mux mux, AtomicBoolean stop) {
+    KeepAliveClient ka = new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE));
     return Thread.ofVirtual()
         .name("sync-keepalive")
-        .start(() -> keepAliveLoop(ka::probe, stop::get, KEEP_ALIVE_INTERVAL_MILLIS));
+        .start(() -> keepAliveLoop(ka::probe, stop::get, KEEP_ALIVE_INTERVAL_MILLIS, mux::close));
   }
 
   /**
@@ -1139,7 +1132,16 @@ public final class FromGenesisSync {
       java.util.function.IntConsumer probe,
       java.util.function.BooleanSupplier stop,
       long intervalMillis) {
+    keepAliveLoop(probe, stop, intervalMillis, null);
+  }
+
+  static void keepAliveLoop(
+      java.util.function.IntConsumer probe,
+      java.util.function.BooleanSupplier stop,
+      long intervalMillis,
+      Runnable closeOnFailure) {
     int cookie = 0;
+    boolean failed = false;
     try {
       probe.accept(cookie++ & 0xffff); // immediate — do not wait a full interval first
       while (!stop.getAsBoolean()) {
@@ -1152,7 +1154,12 @@ public final class FromGenesisSync {
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
     } catch (RuntimeException e) {
+      failed = true;
       // connection going away — the main stages report the real cause
+    } finally {
+      if (failed && closeOnFailure != null) {
+        closeOnFailure.run();
+      }
     }
   }
 

@@ -16,7 +16,6 @@
  */
 package com.zw3rk.bean.network.mux;
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
@@ -91,7 +90,7 @@ public final class Mux implements AutoCloseable {
   private final int writeTimeoutMillis;
   // The mini-protocol ids valid on this bearer (MUX-A2); null = all assigned ids (≤ the max),
   // the prior behaviour, kept for tests and the trusted-outbound path.
-  private final Set<Integer> allowedProtocols;
+  private volatile Set<Integer> allowedProtocols;
   private volatile boolean running;
   private volatile boolean closed;
   // True once WE tore the bearer down (close() / the write watchdog) — so the drop log can tell a
@@ -130,7 +129,16 @@ public final class Mux implements AutoCloseable {
   public Mux(MuxBearer bearer, int writeTimeoutMillis, Set<Integer> allowedProtocols) {
     this.bearer = bearer;
     this.writeTimeoutMillis = writeTimeoutMillis;
-    this.allowedProtocols = allowedProtocols;
+    this.allowedProtocols = allowedProtocols == null ? null : Set.copyOf(allowedProtocols);
+  }
+
+  /**
+   * Replace this bearer's mini-protocol allowlist. Relay upstream-listen uses this to run the mux
+   * with a minimal pre-auth set, then promote to the full upstream set only after RelayAuth
+   * succeeds.
+   */
+  public void allowedProtocols(Set<Integer> allowedProtocols) {
+    this.allowedProtocols = allowedProtocols == null ? null : Set.copyOf(allowedProtocols);
   }
 
   /** Tag this mux with a human label for the remote end + direction (diagnostic logs only). */
@@ -514,6 +522,7 @@ public final class Mux implements AutoCloseable {
       running = false;
       closed = true;
       channels.values().forEach(MuxChannel::closeChannel);
+      bearer.close();
     }
   }
 
@@ -569,27 +578,25 @@ public final class Mux implements AutoCloseable {
   /** Write one message as one or more SDUs (serialized across protocols). */
   void writeSdu(int protocolId, boolean responder, byte[] payload, int off, int len) {
     synchronized (egressLock) {
-      // Frame the whole message (every SDU's 8-byte header ‖ its chunk) into one buffer and write
-      // it with a single writeFully — one syscall + one flush per message — rather than two
-      // unbuffered flushed syscalls per SDU (a large BlockFetch reply is ~1900 SDUs). The whole
-      // message is still emitted atomically under egressLock, so SDU interleaving across protocols
-      // is preserved and the wire bytes are identical.
-      int sduCount = Math.max(1, (len + MAX_SDU_PAYLOAD - 1) / MAX_SDU_PAYLOAD);
-      ByteArrayOutputStream framed = new ByteArrayOutputStream(len + sduCount * SduHeader.SIZE);
+      // Hold egressLock for the whole message so protocols never interleave SDUs, but frame and
+      // write one SDU at a time. A large BlockFetch reply can be thousands of SDUs; buffering the
+      // fully-framed message here duplicates that block in heap and turns fan-out into a memory
+      // amplifier. Per-SDU framing caps transient egress heap at one mux chunk.
       int pos = off;
       int remaining = len;
       do {
         int chunk = Math.min(remaining, MAX_SDU_PAYLOAD);
         int timestamp = (int) ((System.nanoTime() / 1000L) & 0xFFFF_FFFFL);
-        framed.writeBytes(new SduHeader(timestamp, protocolId, responder, chunk).encode());
+        byte[] frame = new byte[SduHeader.SIZE + chunk];
+        byte[] header = new SduHeader(timestamp, protocolId, responder, chunk).encode();
+        System.arraycopy(header, 0, frame, 0, SduHeader.SIZE);
         if (chunk > 0) {
-          framed.write(payload, pos, chunk);
+          System.arraycopy(payload, pos, frame, SduHeader.SIZE, chunk);
         }
+        writeWithDeadline(frame);
         pos += chunk;
         remaining -= chunk;
       } while (remaining > 0);
-      byte[] bytes = framed.toByteArray();
-      writeWithDeadline(bytes);
     }
   }
 

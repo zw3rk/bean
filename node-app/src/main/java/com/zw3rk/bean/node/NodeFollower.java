@@ -33,6 +33,7 @@ import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
+import com.zw3rk.bean.network.protocols.keepalive.KeepAliveRunner;
 import com.zw3rk.bean.network.protocols.keepalive.RttTracker;
 import com.zw3rk.bean.network.protocols.leios.LeiosBlockNotifyServer;
 import com.zw3rk.bean.network.protocols.leios.LeiosFetchServer;
@@ -435,7 +436,7 @@ public final class NodeFollower {
         // lifecycle as the tx-diffuse thread below.
         Thread.ofVirtual()
             .name("keepalive")
-            .start(() -> periodicKeepAlive(keepAlive, running, rttTracker, peerId));
+            .start(() -> periodicKeepAlive(keepAlive, running, rttTracker, peerId, mux::close));
         // Stage 0/1 — full duplex (lode/plan/n2n-multipeer-diffusion.md): run the diffusion bundle
         // on this OUTBOUND connection, so the upstream relay can sync OUR chain — forged blocks
         // diffuse, pulled over the same TCP connection we dialed (no inbound listener,
@@ -1417,22 +1418,23 @@ public final class NodeFollower {
    * reconnects. The cookie rotates so each probe expects its own echo.
    */
   private static void periodicKeepAlive(
-      KeepAliveClient keepAlive, BooleanSupplier running, RttTracker rttTracker, String peerId) {
-    int cookie = KEEP_ALIVE_COOKIE;
-    try {
-      while (running.getAsBoolean()) {
-        Thread.sleep(KEEP_ALIVE_INTERVAL_MILLIS);
-        cookie = (cookie + 1) & 0xFFFF;
-        // Probe + measure the RTT into the shared tracker, then log it. This upstream is OUTBOUND
-        // (we dialed it), though the dial may traverse the operator's reverse SSH forward (#49).
-        KeepAliveRtt.probeAndRecord(keepAlive, rttTracker, peerId, cookie);
-        System.out.println(
-            KeepAliveRtt.logLine(KeepAliveRtt.Direction.OUTBOUND, peerId, rttTracker));
-      }
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt(); // connection teardown / shutdown
-    } catch (RuntimeException dropped) {
-      // The keep-alive channel closed (the connection dropped) — the follow loop handles reconnect.
-    }
+      KeepAliveClient keepAlive,
+      BooleanSupplier running,
+      RttTracker rttTracker,
+      String peerId,
+      Runnable closeOnFailure) {
+    int[] cookie = {KEEP_ALIVE_COOKIE};
+    KeepAliveRunner.runPeriodic(
+        KEEP_ALIVE_INTERVAL_MILLIS,
+        running,
+        () -> {
+          cookie[0] = (cookie[0] + 1) & 0xFFFF;
+          // Probe + measure the RTT into the shared tracker, then log it. This upstream is OUTBOUND
+          // (we dialed it), though the dial may traverse the operator's reverse SSH forward (#49).
+          KeepAliveRtt.probeAndRecord(keepAlive, rttTracker, peerId, cookie[0]);
+          System.out.println(
+              KeepAliveRtt.logLine(KeepAliveRtt.Direction.OUTBOUND, peerId, rttTracker));
+        },
+        closeOnFailure);
   }
 }

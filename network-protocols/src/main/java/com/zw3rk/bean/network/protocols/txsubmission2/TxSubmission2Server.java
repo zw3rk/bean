@@ -16,13 +16,18 @@
  */
 package com.zw3rk.bean.network.protocols.txsubmission2;
 
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.MuxException;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
 import com.zw3rk.bean.network.protocols.Responders;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Deque;
 import java.util.List;
 
@@ -123,34 +128,67 @@ public final class TxSubmission2Server {
                 + MAX_UNACKED);
       }
 
-      List<byte[]> toRequest = new ArrayList<>();
+      List<TxSubmission2Message.TxIdAndSize> toRequest = new ArrayList<>();
       for (TxSubmission2Message.TxIdAndSize e : ids.txIds()) {
         outstanding.add(e.txId());
         if (!consumer.hasTx(e.txId())) {
-          toRequest.add(e.txId());
+          toRequest.add(e);
         }
       }
       if (!toRequest.isEmpty()) {
-        channel.send(TxSubmission2.encode(new TxSubmission2Message.RequestTxs(toRequest)));
+        channel.send(
+            TxSubmission2.encode(
+                new TxSubmission2Message.RequestTxs(
+                    toRequest.stream().map(TxSubmission2Message.TxIdAndSize::txId).toList())));
         TxSubmission2Message txsReply = channel.receive(TxSubmission2::decode);
         if (!(txsReply instanceof TxSubmission2Message.ReplyTxs txs)) {
           throw new ProtocolException(
               "expected TxSubmission2 MsgReplyTxs, got " + txsReply.getClass().getSimpleName());
         }
-        // N2N-5: the provider must not return more transactions than we requested.
-        if (txs.txs().size() > toRequest.size()) {
+        // N2N-5/FAD-13: the provider must return exactly the transactions we requested, in order.
+        if (txs.txs().size() != toRequest.size()) {
           throw new ProtocolException(
               "provider returned "
                   + txs.txs().size()
-                  + " txs, more than the "
+                  + " txs for "
                   + toRequest.size()
                   + " requested");
         }
-        for (byte[] tx : txs.txs()) {
+        for (int i = 0; i < txs.txs().size(); i++) {
+          byte[] tx = txs.txs().get(i);
+          verifyReturnedTx(toRequest.get(i), tx);
           consumer.receive(tx);
         }
       }
       ackNext = ids.txIds().size(); // acknowledge this batch next round
+    }
+  }
+
+  private static void verifyReturnedTx(TxSubmission2Message.TxIdAndSize requested, byte[] tx) {
+    if (!Arrays.equals(txIdOf(tx), requested.txId())) {
+      throw new ProtocolException("provider returned a tx body with the wrong txid");
+    }
+    long size = TxSubmission2.txWireSize(tx.length);
+    if (size != requested.size()) {
+      throw new ProtocolException(
+          "provider returned tx size " + size + ", advertised " + requested.size());
+    }
+  }
+
+  private static byte[] txIdOf(byte[] standaloneTx) {
+    try {
+      CborReader reader = new CborReader(MemorySegment.ofArray(standaloneTx));
+      long arity = reader.readArrayHeader();
+      if (arity != 4) {
+        throw new ProtocolException("provider returned tx with arity " + arity + ", expected 4");
+      }
+      byte[] body = reader.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+      return Blake2b.hash256(body);
+    } catch (RuntimeException malformed) {
+      if (malformed instanceof ProtocolException) {
+        throw malformed;
+      }
+      throw new ProtocolException("provider returned an undecodable tx body", malformed);
     }
   }
 }

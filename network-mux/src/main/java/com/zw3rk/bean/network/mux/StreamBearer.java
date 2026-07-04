@@ -27,6 +27,8 @@ import java.io.OutputStream;
  */
 public final class StreamBearer implements MuxBearer {
 
+  private static final int MAX_ZERO_READS = 16;
+
   private final InputStream in;
   private final OutputStream out;
 
@@ -38,6 +40,7 @@ public final class StreamBearer implements MuxBearer {
   @Override
   public void readFully(byte[] dst, int off, int len) {
     int read = 0;
+    int zeroReads = 0;
     try {
       while (read < len) {
         int n = in.read(dst, off + read, len - read);
@@ -47,6 +50,16 @@ public final class StreamBearer implements MuxBearer {
           throw new MuxException(
               "bearer reached end of stream (peer closed) after " + read + "/" + len + " bytes");
         }
+        if (n == 0) {
+          zeroReads++;
+          if (zeroReads > MAX_ZERO_READS) {
+            throw new MuxException(
+                "bearer read made no progress after " + zeroReads + " zero-byte reads");
+          }
+          Thread.onSpinWait();
+          continue;
+        }
+        zeroReads = 0;
         read += n;
       }
     } catch (IOException e) {

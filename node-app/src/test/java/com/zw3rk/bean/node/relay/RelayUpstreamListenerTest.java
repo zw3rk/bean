@@ -18,8 +18,10 @@ package com.zw3rk.bean.node.relay;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
@@ -28,6 +30,7 @@ import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.node.relay.RelayChainFixtures.Blk;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
+import java.net.Socket;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
@@ -146,6 +149,57 @@ final class RelayUpstreamListenerTest {
       impostor.close();
     }
     producerDb.close();
+  }
+
+  @Test
+  @Timeout(20)
+  void aPreAuthMiniProtocolOtherThanHandshakeOrRelayAuthIsRejected() throws Exception {
+    WindowedChainReader window = new WindowedChainReader(1000, 1000);
+    AtomicBoolean running = new AtomicBoolean(true);
+    try (RelayUpstreamListener listener =
+        new RelayUpstreamListener(0, MAGIC, coldVKey, window, null, running::get)) {
+      listener.start();
+
+      Mux impostor =
+          Mux.connectTcp(
+              "localhost", listener.port(), 5_000, 0, RelayUpstreamListener.UPSTREAM_PROTOCOLS);
+      try {
+        impostor
+            .channel(MiniProtocolId.CHAIN_SYNC)
+            .send(new CborWriter().writeUInt(0).toByteArray());
+
+        assertThrows(
+            RuntimeException.class,
+            () -> HandshakeClient.negotiate(impostor.channel(MiniProtocolId.HANDSHAKE), MAGIC));
+        assertEquals(0, window.headerCount(), "pre-auth protocol traffic is never followed");
+      } finally {
+        running.set(false);
+        impostor.close();
+      }
+    }
+  }
+
+  @Test
+  @Timeout(20)
+  void overCapUpstreamDialInIsClosedBeforeItCanOccupyASecondServeSlot() throws Exception {
+    WindowedChainReader window = new WindowedChainReader(1000, 1000);
+    AtomicBoolean running = new AtomicBoolean(true);
+    try (RelayUpstreamListener listener =
+        new RelayUpstreamListener(0, MAGIC, coldVKey, window, null, running::get, 1)) {
+      listener.start();
+
+      try (Socket first = new Socket("localhost", listener.port())) {
+        await(() -> listener.activeUpstreamConnections() == 1, 5_000);
+        try (Socket second = new Socket("localhost", listener.port())) {
+          second.setSoTimeout(5_000);
+          assertEquals(
+              -1,
+              second.getInputStream().read(),
+              "over-cap upstream dial-in must be closed immediately");
+        }
+        running.set(false);
+      }
+    }
   }
 
   @Test

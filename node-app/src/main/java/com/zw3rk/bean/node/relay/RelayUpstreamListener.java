@@ -32,6 +32,7 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Semaphore;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -66,6 +67,11 @@ final class RelayUpstreamListener implements AutoCloseable {
           MiniProtocolId.KEEP_ALIVE.number(),
           MiniProtocolId.RELAY_UPSTREAM_AUTH.number());
 
+  /** Pre-auth, the dialer may only negotiate N2N and answer the relay-auth challenge. */
+  static final Set<Integer> UPSTREAM_PRE_AUTH_PROTOCOLS =
+      Set.of(MiniProtocolId.HANDSHAKE.number(), MiniProtocolId.RELAY_UPSTREAM_AUTH.number());
+
+  private static final int DEFAULT_MAX_ACTIVE_UPSTREAM_CONNECTIONS = 1;
   private static final int HANDSHAKE_AUTH_TIMEOUT_MILLIS = 10_000;
   private static final int KEEP_ALIVE_COOKIE = 0x1234;
   // #90: sub-second stall detection on the producer backhaul. The nearest relay answers a KeepAlive
@@ -97,6 +103,7 @@ final class RelayUpstreamListener implements AutoCloseable {
   private final WindowedChainReader window;
   private final RelayTxForwarder txForwarder; // nullable ⇒ chain follow only
   private final BooleanSupplier running;
+  private final Semaphore admission;
   private volatile boolean accepting = true;
   // Active producer-dial-in muxes, tracked so close() tears them down deterministically. The follow
   // parked at the tip and the TxSubmission2 inbound-tx push then observe channel.isOpen()==false
@@ -113,8 +120,30 @@ final class RelayUpstreamListener implements AutoCloseable {
       RelayTxForwarder txForwarder,
       BooleanSupplier running)
       throws IOException {
+    this(
+        port,
+        networkMagic,
+        coldVKey,
+        window,
+        txForwarder,
+        running,
+        DEFAULT_MAX_ACTIVE_UPSTREAM_CONNECTIONS);
+  }
+
+  RelayUpstreamListener(
+      int port,
+      long networkMagic,
+      byte[] coldVKey,
+      WindowedChainReader window,
+      RelayTxForwarder txForwarder,
+      BooleanSupplier running,
+      int maxActiveUpstreamConnections)
+      throws IOException {
     if (coldVKey == null || coldVKey.length != 32) {
       throw new IllegalArgumentException("pool cold vkey must be 32 bytes");
+    }
+    if (maxActiveUpstreamConnections < 1) {
+      throw new IllegalArgumentException("max active upstream connections must be >= 1");
     }
     this.serverSocket = new ServerSocket(port);
     this.networkMagic = networkMagic;
@@ -122,6 +151,7 @@ final class RelayUpstreamListener implements AutoCloseable {
     this.window = window;
     this.txForwarder = txForwarder;
     this.running = running;
+    this.admission = new Semaphore(maxActiveUpstreamConnections);
   }
 
   /** The bound port (useful when constructed with port 0). */
@@ -161,6 +191,14 @@ final class RelayUpstreamListener implements AutoCloseable {
     while (accepting && running.getAsBoolean()) {
       try {
         Socket socket = serverSocket.accept();
+        if (!admission.tryAcquire()) {
+          try {
+            socket.close();
+          } catch (IOException ignored) {
+            // best-effort close of an over-cap producer dial-in
+          }
+          continue;
+        }
         Thread.ofVirtual().name("relay-upstream-serve").start(() -> serve(socket));
       } catch (IOException closed) {
         return; // server socket closed — stop accepting
@@ -178,7 +216,7 @@ final class RelayUpstreamListener implements AutoCloseable {
           new Mux(
               new StreamBearer(socket.getInputStream(), socket.getOutputStream()),
               Mux.DEFAULT_WRITE_TIMEOUT_MILLIS,
-              UPSTREAM_PROTOCOLS);
+              UPSTREAM_PRE_AUTH_PROTOCOLS);
       // Register before serving so close() can find this connection; re-check accepting to close
       // the
       // race with a concurrent close() (it sets accepting=false then closes every tracked mux).
@@ -204,6 +242,7 @@ final class RelayUpstreamListener implements AutoCloseable {
             socket.getRemoteSocketAddress());
         return;
       }
+      mux.allowedProtocols(UPSTREAM_PROTOCOLS);
       // Steady-state: the follow parks at the tip. A bounded read timeout (not the prior 0 =
       // infinite) is the backstop for a silently-dead backhaul — the fly edge proxy leaves the
       // connection ESTABLISHED-but-dead (no FIN/RST). When it stalls, the mux-ingress read throws,
@@ -296,6 +335,7 @@ final class RelayUpstreamListener implements AutoCloseable {
       } catch (IOException ignored) {
         // best-effort
       }
+      admission.release();
     }
   }
 }

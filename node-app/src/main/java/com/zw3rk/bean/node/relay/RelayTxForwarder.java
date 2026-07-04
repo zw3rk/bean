@@ -20,6 +20,7 @@ import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxConsumer;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxProvider;
+import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.time.Duration;
@@ -90,7 +91,7 @@ public final class RelayTxForwarder implements TxConsumer, TxProvider {
         Entry evicted = queue.removeFirst(); // DoS guard: shed the oldest unsent tx
         ids.remove(HEX.formatHex(evicted.txId()));
       }
-      queue.addLast(new Entry(txId, tx.length, tx));
+      queue.addLast(new Entry(txId, TxSubmission2.txWireSize(tx.length), tx));
       ids.add(key);
       version++;
       notifyAll();

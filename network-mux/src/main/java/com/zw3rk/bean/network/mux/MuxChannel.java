@@ -83,6 +83,12 @@ public final class MuxChannel {
    */
   private static final int COMPACT_THRESHOLD = 65536;
 
+  /**
+   * Lenient receiveItem() scanner nesting guard. It accepts non-canonical widths for Leios peers,
+   * but it must still reject depth bombs before recursive scanning consumes unbounded stack/CPU.
+   */
+  private static final int MAX_CBOR_SCAN_DEPTH = 512;
+
   private final ReentrantLock lock = new ReentrantLock();
   private final Condition more = lock.newCondition();
   private byte[] buf = new byte[4096];
@@ -321,12 +327,15 @@ public final class MuxChannel {
 
   /** Byte length of the first complete CBOR item in {@code b[off,limit)}, or -1 if incomplete. */
   private static int cborItemLength(byte[] b, int off, int limit) {
-    int end = scanItem(b, off, limit);
+    int end = scanItem(b, off, limit, 0);
     return end < 0 ? -1 : end - off;
   }
 
   /** Lenient single-item CBOR scan: returns the end offset, or -1 if more bytes are needed. */
-  private static int scanItem(byte[] b, int p, int limit) {
+  private static int scanItem(byte[] b, int p, int limit, int depth) {
+    if (depth > MAX_CBOR_SCAN_DEPTH) {
+      throw new MuxException("CBOR item exceeds lenient scanner nesting depth");
+    }
     if (p >= limit) {
       return -1;
     }
@@ -336,8 +345,8 @@ public final class MuxChannel {
 
     if (ai == 31) { // indefinite-length container (array/map/string) — items until a break (0xFF)
       return switch (major) {
-        case 2, 3, 4 -> scanUntilBreak(b, p, limit, false);
-        case 5 -> scanUntilBreak(b, p, limit, true); // map: key+value pairs
+        case 2, 3, 4 -> scanUntilBreak(b, p, limit, false, depth + 1);
+        case 5 -> scanUntilBreak(b, p, limit, true, depth + 1); // map: key+value pairs
         default ->
             throw new MuxException("unexpected break/indefinite (major " + major + ") in scan");
       };
@@ -365,47 +374,56 @@ public final class MuxChannel {
       arg = beLong(b, p, 8);
       p += 8;
     }
+    if (arg < 0) {
+      throw new MuxException("CBOR argument exceeds signed 64-bit scanner bound");
+    }
     switch (major) {
       case 0, 1, 7:
         return p; // integer / simple+float (arg bytes already consumed)
       case 2, 3:
         { // byte/text string
-          long e = p + arg;
-          return e > limit ? -1 : (int) e;
+          if (arg > limit - p) return -1;
+          return (int) (p + arg);
         }
       case 4:
         { // array
           for (long i = 0; i < arg; i++) {
-            p = scanItem(b, p, limit);
+            p = scanItem(b, p, limit, depth + 1);
             if (p < 0) return -1;
           }
           return p;
         }
       case 5:
         { // map
+          if (arg > Long.MAX_VALUE / 2) {
+            throw new MuxException("CBOR map pair count exceeds scanner bound");
+          }
           for (long i = 0; i < 2 * arg; i++) {
-            p = scanItem(b, p, limit);
+            p = scanItem(b, p, limit, depth + 1);
             if (p < 0) return -1;
           }
           return p;
         }
       case 6: // tag, then one tagged item
-        return scanItem(b, p, limit);
+        return scanItem(b, p, limit, depth + 1);
       default:
         throw new MuxException("invalid CBOR major " + major + " in lenient scan");
     }
   }
 
-  /** Scan an indefinite-length container's items until the break marker (0xFF); {@code pairs} for maps. */
-  private static int scanUntilBreak(byte[] b, int p, int limit, boolean pairs) {
+  /**
+   * Scan an indefinite-length container's items until the break marker (0xFF); {@code pairs} for
+   * maps.
+   */
+  private static int scanUntilBreak(byte[] b, int p, int limit, boolean pairs, int depth) {
     while (true) {
       if (p >= limit) return -1;
       if ((b[p] & 0xFF) == 0xFF) return p + 1; // consume the break
-      p = scanItem(b, p, limit);
+      p = scanItem(b, p, limit, depth);
       if (p < 0) return -1;
       if (pairs) {
         if (p >= limit) return -1;
-        p = scanItem(b, p, limit); // the value of this map pair
+        p = scanItem(b, p, limit, depth); // the value of this map pair
         if (p < 0) return -1;
       }
     }
