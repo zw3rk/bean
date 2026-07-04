@@ -28,9 +28,9 @@ public final class ConwayDefaults {
   private ConwayDefaults() {}
 
   /**
-   * The deployed {@code maxBlockBodySize} protocol parameter (bytes) — {@code 90_112} on
-   * Cardano mainnet / preview / preprod (and the pre-freeze Dijkstra default). The single source of
-   * truth for the value {@link #pparams()} encodes below AND the one the forge-report fullness gauge
+   * The deployed {@code maxBlockBodySize} protocol parameter (bytes) — {@code 90_112} on Cardano
+   * mainnet / preview / preprod (and the pre-freeze Dijkstra default). The single source of truth
+   * for the value {@link #pparams()} encodes below AND the one the forge-report fullness gauge
    * divides by ({@code fullness = 100 · block-body-bytes / maxBlockBodySize}). Sourced here — the
    * deployed-Conway pparams table — rather than hardcoded blindly at each use site.
    */

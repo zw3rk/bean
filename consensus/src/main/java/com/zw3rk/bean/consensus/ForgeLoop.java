@@ -671,7 +671,15 @@ public final class ForgeLoop {
         kesWarn);
     return Optional.of(
         new Forged(
-            blockNo, slot, hash, header, block, cert.output(), parentHash, bodySize, bodyTxs.size()));
+            blockNo,
+            slot,
+            hash,
+            header,
+            block,
+            cert.output(),
+            parentHash,
+            bodySize,
+            bodyTxs.size()));
   }
 
   /** σ formatted as a fixed-scale decimal for the forge-decision logs (0 if denominator is 0). */

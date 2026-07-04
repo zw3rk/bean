@@ -153,7 +153,8 @@ final class ProducerServiceTelemetryCsvTest {
             "kes_sign_ms",
             "enc_ms",
             "append_ms",
-            // fullness columns are APPENDED at the END (never reordered) so old readers/goldens hold.
+            // fullness columns are APPENDED at the END (never reordered) so old readers/goldens
+            // hold.
             "block_bytes",
             "tx_count",
             "fullness_pct"),
@@ -250,7 +251,16 @@ final class ProducerServiceTelemetryCsvTest {
     ForgeLoop.StageTiming zero = new ForgeLoop.StageTiming(0L, 0L, 0L, 0L);
     String[] c =
         ProducerService.stageDetailRow(
-                "T", empty, "abcd", ForgeLoop.VrfCacheStatus.HIT, 1L, true, true, false, zero, 90_112L)
+                "T",
+                empty,
+                "abcd",
+                ForgeLoop.VrfCacheStatus.HIT,
+                1L,
+                true,
+                true,
+                false,
+                zero,
+                90_112L)
             .trim()
             .split(",", -1);
     assertEquals("0", c[21], "block_bytes");

@@ -441,8 +441,8 @@ public final class ProducerService {
    * Build one WP2/WP3b stage-detail row (verbatim column order; sub-ms stages as fractional ms).
    * Pure + package-private so the exact R-loadable format is unit-testable; {@code tsIso} injected.
    * The three trailing columns ({@code block_bytes,tx_count,fullness_pct}) are the block-body size,
-   * tx count, and {@link #fullnessPct} against {@code maxBlockBodySize} — appended so the historical
-   * column order is untouched.
+   * tx count, and {@link #fullnessPct} against {@code maxBlockBodySize} — appended so the
+   * historical column order is untouched.
    */
   static String stageDetailRow(
       String tsIso,
