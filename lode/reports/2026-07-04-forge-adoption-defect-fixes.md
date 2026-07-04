@@ -26,7 +26,8 @@ Related handoff:
 - `188ea6098 ops: add forge adoption evidence gates`
 - `455a707f8 docs: record forge adoption defect fixes`
 - `f9f148155 docs(forge): reconcile adoption defect status`
-- current slice: `producer: pack forge body within block limits`
+- `f7054c8b9 producer: pack forge body within block limits`
+- current slice: `producer: stamp live enacted protocol major`
 
 ## Status by FAD
 
@@ -49,7 +50,7 @@ Related handoff:
 | FAD-15 Darwin co-hosting pressure | Partial/gated | Darwin resource CSV is gated for CPU/load/swap/free memory/per-JVM RSS; wake/slot-leap/GC leader-window evidence remains open. |
 | FAD-16 diffusion telemetry gaps | Fixed | Early pulls are backfilled; total pulls are uncapped; `blockRange` emits per-block pull events. |
 | FAD-17 block packing | Fixed | `ProtocolParams` retains `maxBlockBodySize` and `maxBlockExUnits`; `BlockPacker` selects a deterministic in-budget subset, accounts for Dijkstra certificate segments, and producer wiring drains only selected txs. `ForgeLoop` has a final fail-closed body-size guard. |
-| FAD-18 protocol-major stamping | Open | Unsupported future majors are refused, but headers still use a startup-fixed `protocolMajor`. |
+| FAD-18 protocol-major stamping | Fixed | `ForgeLoop` reads a protocol-major supplier on every forge; producer wiring supplies live enacted pparams unless an explicit `--protocol-major` override is active and logged as devnet/test-only. |
 | FAD-19 snapshot trust | Open/ops | Verification primitives exist, but public producer ops still allow `--insecure-snapshot` and warn-only missing artifacts. |
 | FAD-20 snapshot-less mempool validation | Open | Snapshot-less producer paths still keep relaxed witness-only mempool validation unless another policy blocks forge input. |
 
@@ -155,6 +156,21 @@ Notes:
   crypto/BLS tests in the direct store-path environment (`SymbolLookup` / `BlsVote` initialization),
   so FAD-17 verification used the focused packer test plus node-app compile/test checks.
 
+FAD-18 protocol-major stamping:
+
+```bash
+PATH=/nix/store/xmn0kibdl749a2yk9z32jwwf9psvcpnd-gradle-9.4.1/bin:/nix/store/p0fy6lv6h3f4sbax86n6mh08fpzw34hf-temurin-bin-25.0.3/bin:$PATH \
+JAVA_HOME=/nix/store/p0fy6lv6h3f4sbax86n6mh08fpzw34hf-temurin-bin-25.0.3 \
+gradle --no-daemon --console=plain :node-app:test \
+  --tests com.zw3rk.bean.node.ProducerWiringTest.protocolMajorSupplierTracksLiveServedPparams \
+  --tests com.zw3rk.bean.node.ProducerWiringTest.explicitProtocolMajorOverrideStaysFixedAndIgnoresLivePparams
+
+PATH=/nix/store/xmn0kibdl749a2yk9z32jwwf9psvcpnd-gradle-9.4.1/bin:/nix/store/p0fy6lv6h3f4sbax86n6mh08fpzw34hf-temurin-bin-25.0.3/bin:$PATH \
+JAVA_HOME=/nix/store/p0fy6lv6h3f4sbax86n6mh08fpzw34hf-temurin-bin-25.0.3 \
+gradle --no-daemon --console=plain :node-app:test \
+  --tests com.zw3rk.bean.node.ProducerWiringTest
+```
+
 Operational script checks:
 
 ```bash
@@ -173,15 +189,13 @@ release gates and fail-closed topology naming, but they still require live evide
 - adversarial relay memory/fan-out soak evidence before increasing public pressure,
 - darwin-2 resource samples across leader-slot windows.
 
-FAD-18, FAD-19, FAD-20, and the final FAD-09 KPI ledger remain implementation work. FAD-17's
-remaining risk is operational: the full producer path now packs against live pparams, but a live
-busy-mempool soak should still confirm dropped-for-size/ex-units telemetry and adoption behavior
-under pressure.
+FAD-19, FAD-20, and the final FAD-09 KPI ledger remain implementation work. FAD-17/FAD-18 remaining
+risk is operational: the full producer path now packs against live pparams and stamps live majors,
+but a live busy-mempool / hard-fork-boundary soak should still confirm dropped-for-size/ex-units
+telemetry, live-major logs, and adoption behavior under pressure.
 
 ## Next safe move
 
-Implement FAD-18 live protocol-major stamping: resolve the enacted major from live pparams at forge
-time, keep explicit `--protocol-major` as a devnet-only loud override, and ensure the final block era
-and header protocol version cannot drift across a mid-run enactment. Then move to FAD-20
-snapshot-less mempool safety and FAD-19 snapshot trust policy before claiming the catalogue is fully
-fixed.
+Implement FAD-20 snapshot-less mempool safety next: either full validation for producer-fed mempools
+or a fail-closed empty/local-trusted forge input until UTxO and live pparams are available. Then move
+to FAD-19 snapshot trust policy before claiming the catalogue is fully fixed.

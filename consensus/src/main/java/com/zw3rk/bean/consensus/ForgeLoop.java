@@ -33,6 +33,7 @@ import java.math.RoundingMode;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.IntSupplier;
 
 /**
  * The slot-driven block-production loop — the surrounding driver for {@link BlockForge}. Given a
@@ -166,6 +167,7 @@ public final class ForgeLoop {
   private volatile StageTiming lastStageTiming = new StageTiming(0, 0, 0, 0);
   private volatile ForgeDecision lastDecision = new ForgeDecision(-1, OutcomeReason.NOT_LED);
   private volatile java.util.function.LongSupplier maxBlockBodySize = () -> 0;
+  private volatile IntSupplier protocolMajorForForge;
 
   /** Per-stage timing of the most recent forge. */
   public StageTiming lastStageTiming() {
@@ -360,6 +362,7 @@ public final class ForgeLoop {
     this.slotsPerKesPeriod = slotsPerKesPeriod;
     this.maxKesEvolutions = Math.min(maxKesEvolutions, Sum6Kes.PERIODS);
     this.protocolMajor = protocolMajor;
+    this.protocolMajorForForge = () -> protocolMajor;
     this.protocolMinor = protocolMinor;
     this.kesKey = initialKesKey;
     this.kesKeyPeriod = 0;
@@ -419,6 +422,11 @@ public final class ForgeLoop {
   /** Install the live block-body size limit used as a final fail-closed forge guard. */
   public void setMaxBlockBodySizeSupplier(java.util.function.LongSupplier source) {
     this.maxBlockBodySize = source == null ? () -> 0 : source;
+  }
+
+  /** Install the live enacted protocol major stamped into each forged header. */
+  public void setProtocolMajorSupplier(IntSupplier source) {
+    this.protocolMajorForForge = source == null ? () -> protocolMajor : source;
   }
 
   /**
@@ -528,6 +536,7 @@ public final class ForgeLoop {
     // Conway major (9..11) keeps the unchanged arm-7 path. The producer-spine refuse gate
     // (ProducerWiring) has already ensured the enacted major is one bean can forge, but we resolve
     // here independently so the forged bytes always match the major we stamp into the header.
+    int protocolMajor = protocolMajorForForge.getAsInt();
     boolean forgeDijkstra =
         Era.forProtocolMajor(protocolMajor).map(e -> e == Era.DIJKSTRA).orElse(false);
 

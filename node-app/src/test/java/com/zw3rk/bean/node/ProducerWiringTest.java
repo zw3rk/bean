@@ -35,6 +35,7 @@ import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.node.forge.BlockProducer;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -230,6 +231,30 @@ final class ProducerWiringTest {
     assertEquals(0, ProducerWiring.liveMaxBlockBodySize(() -> new byte[] {0x01}));
   }
 
+  @Test
+  void protocolMajorSupplierTracksLiveServedPparams() {
+    AtomicReference<byte[]> livePparams = new AtomicReference<>(pparamsWithProtocolMajor(11));
+    java.util.function.IntSupplier supplier =
+        ProducerWiring.forgeProtocolMajorSupplier(
+            -1, livePparams::get, 10, new java.util.concurrent.atomic.AtomicBoolean(false));
+
+    assertEquals(11, supplier.getAsInt());
+    livePparams.set(pparamsWithProtocolMajor(12));
+    assertEquals(12, supplier.getAsInt());
+  }
+
+  @Test
+  void explicitProtocolMajorOverrideStaysFixedAndIgnoresLivePparams() {
+    AtomicReference<byte[]> livePparams = new AtomicReference<>(pparamsWithProtocolMajor(11));
+    java.util.function.IntSupplier supplier =
+        ProducerWiring.forgeProtocolMajorSupplier(
+            99, livePparams::get, 10, new java.util.concurrent.atomic.AtomicBoolean(false));
+
+    assertEquals(99, supplier.getAsInt());
+    livePparams.set(pparamsWithProtocolMajor(12));
+    assertEquals(99, supplier.getAsInt());
+  }
+
   private static Mempool.Tx mempoolTx(int id, byte[] body, byte[] witnessSet) {
     return new Mempool.Tx(
         new Transaction(new byte[] {(byte) id}, List.of(), List.of(), 0),
@@ -252,5 +277,13 @@ final class ProducerWiringTest {
 
   private static byte[] emptyWitness() {
     return new CborWriter().writeMapHeader(0).toByteArray();
+  }
+
+  private static byte[] pparamsWithProtocolMajor(long major) {
+    CborWriter w = new CborWriter().writeArrayHeader(13);
+    for (int i = 0; i < 12; i++) {
+      w.writeUInt(0);
+    }
+    return w.writeArrayHeader(2).writeUInt(major).writeUInt(0).toByteArray();
   }
 }

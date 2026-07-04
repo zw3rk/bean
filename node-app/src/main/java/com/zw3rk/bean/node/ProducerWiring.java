@@ -79,6 +79,34 @@ final class ProducerWiring {
     return ForgeServeMain.forgeProtocolMajor();
   }
 
+  static java.util.function.IntSupplier forgeProtocolMajorSupplier(
+      int protocolMajorArg,
+      java.util.function.Supplier<byte[]> servedPParams,
+      int fallbackProtocolMajor,
+      java.util.concurrent.atomic.AtomicBoolean warnedOverride) {
+    if (protocolMajorArg >= 0) {
+      return () -> {
+        if (warnedOverride == null || warnedOverride.compareAndSet(false, true)) {
+          System.err.printf(
+              "⚒️  WARNING: explicit --protocol-major %d override is active; using it instead of"
+                  + " live enacted pparams (devnet/test only)%n",
+              protocolMajorArg);
+        }
+        return protocolMajorArg;
+      };
+    }
+    if (servedPParams == null) {
+      return () -> fallbackProtocolMajor;
+    }
+    return () -> {
+      byte[] cbor = servedPParams.get();
+      if (cbor == null || cbor.length == 0) {
+        throw new IllegalStateException("live pparams unavailable for protocol-major stamping");
+      }
+      return (int) Enact.protocolVersionOf(cbor).major();
+    };
+  }
+
   static BlockPacker.Limits blockPackingLimits(
       java.util.function.Supplier<byte[]> servedPParams,
       java.util.concurrent.atomic.AtomicBoolean warnedUnavailable) {
@@ -298,17 +326,9 @@ final class ProducerWiring {
     // explicit
     // override (devnet / a deliberate signalling vote); the devnet default is the last resort.
     //
-    // LIMITATION (hard forks): this reads the enacted major ONCE, at producer start. A hard fork
-    // that ENACTS while bean is producing (enacted N→N+1 at an epoch boundary) is NOT tracked here
-    // —
-    // bean would keep stamping N. Two follow-ons make it hard-fork-safe: (1) read the major LIVE
-    // per
-    // forge from the served pparams the ProtocolVersionEnactor keeps current (an intra-era bump
-    // like
-    // PV11→PV12 is then handled — same Conway block format, just the version field), and (2) REFUSE
-    // to forge once the enacted major exceeds bean's implemented era/version (a NEW-era fork, e.g.
-    // Conway→Dijkstra, changes the block format — bean cannot produce valid blocks for an era it
-    // does not implement and must stop, not stamp a version it cannot honour).
+    // The startup value is only the fallback/run-provenance value. The forge loop below receives a
+    // live supplier over served pparams so a mid-run enactment changes the stamped header major on
+    // the next forge; an explicit --protocol-major remains a loud devnet/test override.
     int protocolMajor;
     if (protocolMajorArg >= 0) {
       protocolMajor = protocolMajorArg;
@@ -323,6 +343,11 @@ final class ProducerWiring {
     } else {
       protocolMajor = ForgeServeMain.forgeProtocolMajor();
     }
+    java.util.concurrent.atomic.AtomicBoolean warnedProtocolMajorOverride =
+        new java.util.concurrent.atomic.AtomicBoolean(false);
+    java.util.function.IntSupplier protocolMajorForForge =
+        forgeProtocolMajorSupplier(
+            protocolMajorArg, servedPParams, protocolMajor, warnedProtocolMajorOverride);
     // T1.5 (#51) blocker 1: prefer the shelley-genesis system-start (the magic table knows only
     // Preprod/Preview, so magic 164 was empty here ⇒ "producer disabled: no system start"). With a
     // genesis loaded a snapshot-less devnet gets its slot-0 wall-clock from it.
@@ -748,7 +773,9 @@ final class ProducerWiring {
               BlockPacker.Limits limits = liveBlockPackingLimits.get();
               BlockPacker.Packed<Mempool.Tx> packed =
                   packMempoolSnapshotForForge(
-                      snapshot, limits, extraBodyBytesForForge(protocolMajor, leiosCertSource, slot));
+                      snapshot,
+                      limits,
+                      extraBodyBytesForForge(protocolMajorForForge.getAsInt(), leiosCertSource, slot));
               capturedBody.set(packed.selected());
               int dropped = packed.droppedForSize() + packed.droppedForExUnits();
               if (dropped > 0) {
@@ -822,6 +849,7 @@ final class ProducerWiring {
                 followEpochNonce,
                 forgeableGate,
                 leiosCertSource,
+                protocolMajorForForge,
                 () -> liveMaxBlockBodySize(servedPParams)));
         // #75: capture this pool's leadership-schedule inputs (same VRF key + the raw null-on-miss
         // σ

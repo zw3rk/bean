@@ -45,6 +45,7 @@ import java.util.Locale;
 import java.util.Optional;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.IntSupplier;
 import java.util.function.LongFunction;
 import java.util.function.Supplier;
 
@@ -710,6 +711,7 @@ public final class ProducerService {
             followEpochNonce,
             forgeableGate,
             leiosCertSource,
+            () -> protocolMajor,
             () -> com.zw3rk.bean.node.localclient.ConwayDefaults.MAX_BLOCK_BODY_SIZE);
     // A single pool never pays the multi-pool serial-VRF batch, so it needs no precomputed schedule
     // (null ⇒ the live per-slot path). The schedule optimization is wired only for the multi-pool
@@ -785,6 +787,7 @@ public final class ProducerService {
       BlockProducer.FollowEpochNonce followEpochNonce,
       java.util.function.LongPredicate forgeableGate,
       java.util.function.LongFunction<Optional<byte[]>> leiosCertSource,
+      IntSupplier protocolMajorForForge,
       java.util.function.LongSupplier maxBlockBodySize) {
     SodiumVrf.KeyPair vrf = new SodiumVrf.KeyPair(keys.vrfVerificationKey(), keys.vrfSecretKey());
     ForgeLoop loop =
@@ -810,6 +813,7 @@ public final class ProducerService {
     if (leiosCertSource != null) {
       loop.setLeiosCertSource(leiosCertSource);
     }
+    loop.setProtocolMajorSupplier(protocolMajorForForge);
     loop.setMaxBlockBodySizeSupplier(maxBlockBodySize);
     // logLeaps=false (#104): the consolidated runner logs slot leaps once for the shared thread, so
     // each per-pool service stays quiet (else N pools would print the same line) but still COUNTS.

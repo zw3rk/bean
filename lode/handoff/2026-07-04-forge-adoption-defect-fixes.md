@@ -2,7 +2,7 @@
 type: Handoff
 title: "Forge adoption defect fixes handoff"
 date: 2026-07-04
-status: Implementation partial; FAD-17 fixed, producer correctness remaining
+status: Implementation partial; FAD-17/FAD-18 fixed, producer correctness remaining
 ---
 
 # Forge adoption defect fixes handoff
@@ -25,7 +25,8 @@ Commits on top of the catalogue:
 5. `188ea6098 ops: add forge adoption evidence gates`
 6. `455a707f8 docs: record forge adoption defect fixes`
 7. `f9f148155 docs(forge): reconcile adoption defect status`
-8. current slice: `producer: pack forge body within block limits`
+8. `f7054c8b9 producer: pack forge body within block limits`
+9. current slice: `producer: stamp live enacted protocol major`
 
 ## Read-first links
 
@@ -47,9 +48,12 @@ Commits on top of the catalogue:
 - FAD-17 is fixed for the full producer path: live pparams retain block body/ex-unit limits,
   producer packing selects an in-budget subset, Dijkstra certificate segment bytes are accounted for,
   only selected mempool entries are drained, and `ForgeLoop` has a final fail-closed body-size guard.
+- FAD-18 is fixed for the full producer path: each forge reads the live enacted pparams supplier for
+  the header protocol major and Dijkstra/Conway era choice; explicit `--protocol-major` remains fixed
+  and logs as a devnet/test-only override.
 - FAD-10/11/14/15 are reclassified as operational gates with concrete scripts/runbook evidence, but
   still require live reach/topology/memory/resource evidence before production claims.
-- FAD-18/19/20 remain open producer correctness/security work.
+- FAD-19/20 remain open producer correctness/security work.
 
 ## Blockers / pickup points
 
@@ -67,10 +71,9 @@ Production evidence is still required for operational FADs:
 
 Producer correctness implementation remains:
 
-1. FAD-18: resolve enacted protocol major from live pparams at forge time, not once at producer start.
-2. FAD-20: upgrade snapshot-less producer mempools to full validation, or force empty/local-trusted
+1. FAD-20: upgrade snapshot-less producer mempools to full validation, or force empty/local-trusted
    forge input until UTxO and pparams are available.
-3. FAD-19: fail closed for public-network snapshot trust unless an explicit dev/test override is active
+2. FAD-19: fail closed for public-network snapshot trust unless an explicit dev/test override is active
    and recorded.
 
 ## Verification
@@ -84,6 +87,12 @@ FAD-17 verification completed in this worktree:
 - `:ledger-conway:test --tests com.zw3rk.bean.ledger.conway.SnapshotLoaderTest`
 - `:consensus:test --tests com.zw3rk.bean.consensus.BlockPackerTest`
 - `:node-app:compileTestJava`
+- `:node-app:test --tests com.zw3rk.bean.node.ProducerWiringTest`
+
+FAD-18 verification completed in this worktree:
+
+- red test: missing `ProducerWiring.forgeProtocolMajorSupplier(...)` helper failed compilation.
+- `:node-app:test --tests com.zw3rk.bean.node.ProducerWiringTest.protocolMajorSupplierTracksLiveServedPparams --tests com.zw3rk.bean.node.ProducerWiringTest.explicitProtocolMajorOverrideStaysFixedAndIgnoresLivePparams`
 - `:node-app:test --tests com.zw3rk.bean.node.ProducerWiringTest`
 
 The direct broad `:consensus:test` run is not a valid FAD-17 signal in this shell: it ran unrelated
@@ -101,7 +110,6 @@ sh -n cloud/relay-fly/entrypoint-leios.sh
 
 ## Next safe move
 
-Implement FAD-18 next with red/green tests: live enacted protocol-major resolution at forge time,
-devnet-only override reporting, and a regression where served pparams changes after producer start.
-Then run `bash scripts/lode-index.sh` and `bash scripts/lode-index.sh --check` after updating the
-report/handoff.
+Implement FAD-20 next with red/green tests: snapshot-less producer mempools must not feed forge with
+only relaxed witness validation. Then run `bash scripts/lode-index.sh` and
+`bash scripts/lode-index.sh --check` after updating the report/handoff.
