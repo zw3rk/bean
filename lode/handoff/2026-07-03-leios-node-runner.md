@@ -11,16 +11,31 @@ runs, monitors, and maintains the **preview** and **preprod** producers. The lei
 **third supervised JVM on darwin-2**, next to those two. This note is a pickup guide, not a new
 capability claim.
 
+> **UPDATE 2026-07-04 — read this first; it supersedes the stale bits below.**
+> - **Branch:** `leios-m8` is now **fully merged into master**; master decodes Dijkstra and runs the
+>   leios producer. The "code lives on `leios-m8` / master can only decode Conway" claim below is
+>   **outdated** — build leios from **master**.
+> - **Live bundle:** the box now runs **`cardano-bean-00e17ec4b`** — **pv-12 Dijkstra RB forge** (flipped
+>   from pv-11, commit `eb2fbe0bd`) **+ the #124 single-peer-follow watchdog + the EB-fetch/decode fixes**
+>   (`b9b0f7fae`). bean forges **era-correct arm-8 RBs at pv 12** — the correct era for Musashi (KleioScan
+>   confirms Musashi is Dijkstra/pv-12). The pre-flip pv-11 provenance snapshot is superseded.
+> - **Adoption is NOT a "topology frontier."** Musashi is a **real multi-SPO Leios testnet** — other SPOs
+>   register pools on-chain and forge blocks. bean's gap was a **single, fragile `--target` follow** of one
+>   relay. The fix is code: the #124 watchdog (landed) + **multi-peer follow of the real SPOs**
+>   (`--ledger-peers`/`--peers`, #110). See the reframed "#172 residual" section below.
+
 ## Landing state
 
-- **Branch/master:** all work is ff-merged; `master == leios-m8` (identical tips). The leios node
-  code lives on `leios-m8` (master can decode Conway; the Dijkstra byte codecs + the leios producer
-  ride on `leios-m8`, which is a clean linear extension of master — see
-  [[leios-m8-grafted-onto-master]]).
-- **Live bundle on darwin-2:** `cardano-bean-47979af07-darwin-arm64` (= #170 follow-reorg + #171
-  adopt-best-before-forge live-safe + #172-B EB poison-pill decode fix). Healthy: follows the chain,
-  computes σ/leadership, forges, diffuses, reorgs; `CborException`/reconnect churn is flat (the
-  #172-B fix), fork depth is ~1.
+- **Branch/master:** `leios-m8` is **fully merged into master** (master is ahead, 0 behind); master
+  carries the Dijkstra byte codecs + the leios producer, so build leios from **master** — see
+  [[leios-m8-grafted-onto-master]]. *(The earlier "code lives on `leios-m8`; master decodes Conway only"
+  framing is retired.)*
+- **Live bundle on darwin-2:** `cardano-bean-00e17ec4b-darwin-arm64` — **pv-12 Dijkstra forge** +
+  **#124 follow watchdog** + the EB-fetch/decode fixes, on top of #170 follow-reorg + #171
+  adopt-best-before-forge live-safe + #172-B EB poison-pill decode fix. Healthy: follows the chain,
+  computes σ/leadership, forges era-correct arm-8 RBs, diffuses, reorgs; `CborException`/reconnect churn
+  is flat, fork depth is ~1. *(Was `cardano-bean-47979af07` at the time this note was first written —
+  pre-flip, pv-11.)*
 - **Rollback bundles kept on the box** (instant revert): `cardano-bean-5b05508b6` (#170+#171),
   `cardano-bean-c48d675ac` (#170 only), `cardano-bean-fa64ea1c5` (pre-reorg). Each supervisor edit
   leaves a `~/bean/leios/leios-supervisor.sh.bak-<sha>`.
@@ -47,8 +62,10 @@ darwin-2 runs **three** legitimate bean producers at once (see [[leios-node-move
 > for now (genesis-reset logic the uniform launcher doesn't replicate — unify later).
 
 - **The leios node is `--network leios --target leios-node.play.dev.cardano.org:3001:164
-  --db-dir db/leios --listen 3003 --leios-wire demo -Xmx5g`.** `--db-dir` isolates its chain db at
-  `~/bean/leios/db/leios` (never collides with preview's `db/preview`).
+  --db-dir db/leios --producer --listen 3003 --leios-wire demo --protocol-major 12 -Xmx3g`.** `--db-dir`
+  isolates its chain db at `~/bean/leios/db/leios` (never collides with preview's `db/preview`).
+  The single `--target` of one relay is the **fragile follow** being replaced by multi-peer follow of the
+  real Musashi SPOs (`--ledger-peers`/`--peers`, #110) — see the reframed "#172 residual" below.
 - **CRITICAL: manage the leios JVM ONLY by its unique `--target …:164` marker.** `pkill -f
   FullNodeMain` kills **all three** producers. To restart just leios: `pkill -f leios-supervisor.sh`
   then `kill` the pid from `pgrep -f 'target leios-node.play.dev.cardano.org:3001:164'`, then relaunch
@@ -105,20 +122,30 @@ gotcha that anycast probing is misleading — use the deterministic per-machine 
   (#172-B, fork depth 5-13 → 1).
 - preview + preprod are untouched by all the leios deploys (only the leios JVM was ever restarted).
 
-## The #172 residual — adoption is a TOPOLOGY frontier (the owner's handover)
+## The #172 residual — reframed: era-correctness + stay-current multi-peer follow (not a "topology frontier")
 
-**bean's forged blocks are still ~0% ADOPTED**, and this is why it is handed to you rather than fixed
-in code: RCA (#172-A, #172-B) proved there is **no serving/protocol bug** — bean announces forged
-headers to parked consumers in ~150 ms and serves bodies correctly; the network's fork-choice simply
-never picks bean's chain because a **single NAT'd edge producer behind a reverse tunnel loses the
-1-vs-1 propagation/tiebreak** at depth-1. All in-bean levers are exhausted (#170/#171/#172-B).
-Remaining levers are **operational/topology**, not code:
+> **CORRECTED 2026-07-04.** The earlier conclusion here — "adoption is a topology frontier; the only
+> levers are ops; needs another magic-164 node to *exist*" — was **wrong on two counts** and is superseded:
+> (1) the #172-A evidence ("headers delivered in ~150 ms, zero fetched the body") was measured while bean
+> forged **wrong-era pv-11 arm-7** blocks, so peers were declining an undecodable block at the header — a
+> confound, not a topology limit; and (2) **Musashi is a real multi-SPO Leios testnet** — other SPOs
+> register pools on-chain and forge blocks, so there is no shortage of nodes to adopt bean's chain.
 
-1. **A 2nd magic-164 upstream** (bean follows only `leios-node.play…:3001` today) — redundancy so a
-   stall doesn't strand it (needs another reachable magic-164 node to exist).
-2. **A direct, low-latency peer / co-location** with a real magic-164 producer so bean's block is
-   strictly-first at the moment that producer decides.
-3. A magic-164 relay swarm (limited benefit while ~one real upstream exists).
+**Two concrete, code-shaped fixes, both bean-side:**
+
+1. **pv-12 era-correct forge (LANDED).** bean was forging pv-11 arm-7 onto a Dijkstra/pv-12 network —
+   the wrong era by construction. Flipped to `--protocol-major 12` (`eb2fbe0bd`; bundle `00e17ec4b`), so
+   bean now emits era-correct arm-8 RBs the network can decode. This alone moves bean from "orphan by
+   construction" to "adoption candidate."
+2. **Stay-current follow of the real SPOs.** bean's remaining exposure is **currency**: a single, fragile
+   `--target` follow of one relay lets it forge on a stale/sibling tip the network already extended. The
+   levers, in order:
+   - **#124 follow watchdog (LANDED)** — force-reconnect a keepalive-masked single-peer follow stall, so a
+     silently-dead link doesn't strand bean at a stale tip.
+   - **Multi-peer follow of the real Musashi SPOs** (`--ledger-peers`/`--peers`, **#110**) — discover
+     magic-164 SPO relays on-chain and follow several (the `MultiPeerFollower` path preview/preprod use), so
+     bean always sees and extends the network's current tip. This is the primary remaining lever.
+   - A magic-164 relay swarm for reach/redundancy is a secondary ops nicety, not a precondition.
 
 Do **not** loosen the #171 equal-height self-abandon to "win" — it wedged the live node before.
 
@@ -133,8 +160,9 @@ Do **not** loosen the #171 equal-height self-abandon to "win" — it wedged the 
 
 1. Keep the leios JVM up via its supervisor (it auto-restarts on crash). Watch `~/bean/leios/node.log`.
 2. **Calendar the KES rotation (~early Oct 2026).** That's the one thing that will silently stop forging.
-3. If adoption is ever pursued, it's the topology levers above — an ops change, coordinated with the
-   Leios testnet operators, not a bean code change.
+3. Adoption is pursued via the reframed levers above: era-correct pv-12 forge (landed) + the #124 follow
+   watchdog (landed) + **multi-peer follow of the real Musashi SPOs** (`--ledger-peers`/`--peers`, #110) —
+   a **bean code change**, not just an ops plea. Watch KleioScan adoption verdicts as those land.
 4. Deploy mechanics for a future bundle: rsync the `dist/cardano-bean-<sha>-darwin-arm64.zip` to
    `~/bean/`, unzip, point `BUNDLE=` in `leios-supervisor.sh` at it, restart ONLY the leios JVM
    (see Topology). Keep the prior bundle + `.bak-<sha>` for rollback; live-verify a consensus change

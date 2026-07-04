@@ -484,10 +484,20 @@ this is the canonical reference:
   ([musashi.network](https://www.musashi.network/), magic-164), whose byte formats can still shift, so the
   codecs chase a moving spec, not a completed freeze. A leios producer/relay/sentry can build from master
   (`d38a8ed33`); `leios-m8` is retained as the historical line. **All three darwin-2 producers were unified
-  onto the master bundle 2026-07-04** — leios validated live on Musashi (resumes its db, follows the wire,
-  decodes Dijkstra with 0 CborException, σ/schedule build); the prior leios bundle `47979af07` is kept on the
-  box for instant rollback. leios reuses the shared cold+VRF keys but needs its **own** hot keys (relay-auth
-  cert + KES/opcert, own counter).
+  onto master 2026-07-04**; leios then **flipped to `--protocol-major 12`** (`eb2fbe0bd`; live bundle
+  `cardano-bean-00e17ec4b`) so it **forges era-correct pv-12 Dijkstra RBs** — the correct era for Musashi
+  (KleioScan confirms the net is Dijkstra / pv-12; a Conway/pv-11 forge is orphaned by construction).
+  leios validated live on Musashi (resumes its db, follows the wire, decodes Dijkstra with 0 CborException,
+  σ/schedule build); the prior leios bundle `47979af07` is kept on the box for instant rollback. leios reuses
+  the shared cold+VRF keys but needs its **own** hot keys (relay-auth cert + KES/opcert, own counter).
+- **Musashi is a REAL multi-SPO Leios testnet** — other SPOs register pools on-chain and forge blocks; it is
+  **not** a single-node net. bean's block-adoption path is therefore a **bean code** path, not a "topology
+  frontier that needs a 2nd node to exist": (1) pv-12 era-correct forge (landed, above), (2) the **#124
+  single-peer follow watchdog** (landed — force-reconnect a keepalive-masked stall), and (3) moving from the
+  fragile single `--target` follow of one relay to **multi-peer follow of the real Musashi SPOs**
+  (`--ledger-peers`/`--peers`, **#110** — discover magic-164 SPO relays on-chain), so bean forges on and
+  extends the network's current tip. EB production (`--leios-produce`, **#115**) is the later end-state. Full
+  roadmap: [lode/plan/leios-full-node-roadmap.md](lode/plan/leios-full-node-roadmap.md).
 - Full plan + adoption blocker stack: [lode/plan/relay-sentry-leios-extension.md](lode/plan/relay-sentry-leios-extension.md).
 
 ## darwin-2 producer ops — git-tracked, deploy-from-git, tag-per-deploy

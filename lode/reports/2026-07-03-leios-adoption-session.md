@@ -7,10 +7,22 @@ date: 2026-07-03
 # Session summary — magic-164 leios producer: forge → diffuse → reorg → adoption frontier
 
 One long session that took the magic-164 (Leios/Dijkstra) node from "can't compute σ" to a live
-forging + diffusing + reorging Leios SPO, characterized the adoption gap down to a topology frontier,
-and handed the running node to the node-runner agent. Everything is ff-merged; `master == leios-m8`.
+forging + diffusing + reorging Leios SPO, characterized the adoption gap (originally — and **wrongly** —
+as a "topology frontier"; see the CORRECTION banner below), and handed the running node to the
+node-runner agent. Everything is ff-merged; `leios-m8` was later fully merged into master.
 
 Node-runner pickup: [lode/handoff/2026-07-03-leios-node-runner.md](../handoff/2026-07-03-leios-node-runner.md).
+
+> **CORRECTION 2026-07-04.** This session's headline conclusion — "the adoption gap is a **topology
+> frontier**, bean-side levers exhausted, remaining fixes are ops (2nd upstream / direct peer /
+> co-location)" — was **wrong** and is superseded. Root cause was the **wrong forge era**: bean forged
+> pv-11 arm-7 blocks onto a **Dijkstra/pv-12** network, so the #172-A "zero peers fetched the body"
+> evidence was peers declining an undecodable header, not a topology limit. That is fixed: the producer
+> was flipped to `--protocol-major 12` (era-correct arm-8 RBs; commit `eb2fbe0bd`, live bundle
+> `00e17ec4b`). And **Musashi is a real multi-SPO Leios testnet** — other SPOs register pools and forge
+> blocks, so no "2nd upstream must exist" gap. The real residual is **currency**, fixed in code by the
+> #124 follow watchdog (landed) + **multi-peer follow of the real SPOs** (`--ledger-peers`/`--peers`,
+> #110). Read the "#172 (adoption)" and "Accepted final state" items below through this lens.
 
 ## Arc (in order)
 
@@ -31,17 +43,23 @@ Node-runner pickup: [lode/handoff/2026-07-03-leios-node-runner.md](../handoff/20
    rolled back, reverted, **redone live-safe** (forge thread read-only; abandon on the follow thread)
    with a regression test that reproduces the wedge (20× stress). LESSON: synthetic-green ≠ live-safe
    for a producer concurrency change — always live-verify.
-8. **#172 (adoption) — RCA'd to a topology frontier.** Two parallel RCAs:
-   - **#172-A**: no serving/protocol bug — the network's fork-choice never picks bean's chain (a
-     single NAT'd edge producer loses the 1-vs-1 propagation/tiebreak). Killer evidence: 13 consumers
-     parked at bean's tip, header delivered in 153 ms, **zero fetched the body**.
+8. **#172 (adoption) — originally RCA'd to a "topology frontier"; CORRECTED to a wrong-era defect +
+   fragile follow (see the banner).** Two parallel RCAs:
+   - **#172-A**: read at the time as "no serving/protocol bug — a single NAT'd edge producer loses the
+     1-vs-1 propagation/tiebreak," on the evidence that 13 consumers parked at bean's tip, header
+     delivered in 153 ms, **zero fetched the body**. **Now known to be confounded:** bean was forging
+     wrong-era **pv-11 arm-7** blocks, so peers were declining an undecodable header — not a topology
+     loss. Fixed by the pv-12 flip (`eb2fbe0bd`).
    - **#172-B**: the "upstream flapping" was a **UTxO-fold poison-pill** — EB txs are standalone
      Conway txs (`[body,witness,valid,aux]` array) but were decoded as a bare body map → crash →
      reconnect into the same block → re-crash (758/786 resets ended "/0 block"). Fixed (major-type
      sniff + best-effort fold). Deployed + verified: **fork depth 5-13 → 1** (the winnable race),
      `CborException`/reconnect growth = 0.
-   - Adoption remains ~0% — a fundamental **topology** limit. Bean-side levers exhausted; handed to
-     the node-runner (2nd upstream / direct peer / co-location). Owner decision 2026-07-03.
+   - Adoption was ~0% at session end, but the "fundamental topology limit / bean-side levers exhausted"
+     read was wrong (see the banner). The real residual is **era-correctness + currency**, both fixed in
+     bean code: the pv-12 flip (landed), the #124 follow watchdog (landed), and **multi-peer follow of the
+     real Musashi SPOs** (`--ledger-peers`/`--peers`, #110). Musashi is a real multi-SPO net — no "2nd
+     upstream must exist" gap.
 9. **#173** — σ-twin: `LedgerStateTracker.applyTxBody` had the same decode mismatch (guarded, so it
    silently skipped EB certs from σ). Fixed to mirror #172-B (only bites when real EB certs flow;
    magic-164 EB is synthetic today).
@@ -52,9 +70,11 @@ Node-runner pickup: [lode/handoff/2026-07-03-leios-node-runner.md](../handoff/20
 
 ## Accepted final state
 
-- bean is a live forging + diffusing + reorging Leios SPO on magic-164 (bundle `47979af07`).
-- The adoption residual is topology, not code (see the handover).
-- Everything ff-merged; `master == leios-m8`.
+- bean is a live forging + diffusing + reorging Leios SPO on magic-164 (bundle `47979af07` at session
+  end; since flipped to **pv-12** and unified onto master bundle `00e17ec4b`).
+- The adoption residual is **code, not topology** (see the CORRECTION banner): era-correct pv-12 forge
+  (landed) + #124 follow watchdog (landed) + multi-peer follow of the real SPOs (#110).
+- Everything ff-merged; `leios-m8` is now fully merged into master.
 
 ## Known follow-ups (tracked)
 

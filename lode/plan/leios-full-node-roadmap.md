@@ -21,34 +21,57 @@ and the specs [../research/leios/cip-0164.md](../research/leios/cip-0164.md) +
 
 ---
 
-## 0. The root cause, in one line
+> **UPDATE 2026-07-04 — the pv-12 flip has since LANDED (Phase A is live).** The
+> owner-gated experiment this design pass prepared was executed: the leios producer was flipped to
+> `--protocol-major 12` (commit `eb2fbe0bd`), `bean-node.sh`/supervisor reconciled to the live pv-12
+> config (`bc65627f9`), and the current live bundle `cardano-bean-00e17ec4b` ships **pv-12 Dijkstra RB
+> forge + the #124 single-peer-follow watchdog + the EB-fetch/decode fixes** (`b9b0f7fae`). So bean now
+> forges **era-correct arm-8 Dijkstra RBs at pv 12** — the correct era for the Musashi net (KleioScan
+> confirms Musashi runs Dijkstra / pv-12). The pv-11-is-live framing below is **historical**: read §0 as
+> "the defect we fixed," not the current state.
+>
+> **The adoption residual is NOT a topology frontier that needs a 2nd magic-164 node to exist.** Musashi
+> is a **real multi-SPO Leios testnet** — other SPOs register pools on-chain and forge blocks. bean's gap
+> was a **single-peer, fragile `--target` follow** of one known relay, which loses currency the moment
+> that link stalls or the network builds off a sibling bean never saw. The fix is (1) the #124 follow
+> watchdog (landed — force-reconnect a keepalive-masked stall) and (2) **multi-peer follow of the real
+> Musashi SPOs** via `--ledger-peers`/`--peers` (discover magic-164 SPO relays on-chain), tracked as
+> **#110** — so bean always forges on, and extends, the network's current tip. EB production (**#115**) is
+> the later end-state. Re-read §§1–5 through this lens: "topology frontier / 2nd upstream" is superseded by
+> "multi-peer follow the real SPOs + watchdog."
 
-The live darwin-2 leios producer runs `--protocol-major 11 --leios-wire demo` (no `--leios-produce`),
-so it forges **Conway (pv 11) arm-7** blocks and injects them onto a **Dijkstra (pv 12) arm-8**
-network. Every forged block is the **wrong era by construction** — a Dijkstra peer's decoder expects
-the `[8, dijkstra_block]` union arm, not `[7, conway_block]`, and the header carries protocol major 11
-< the network's enacted 12. So **100% orphan is guaranteed**; it is not a diffusion/topology problem
-at the point where bean's block is rejected.
+---
 
-The corrective code **already exists and is tested offline**. `ForgeLoop.forgeSlot` has a complete
+## 0. The root cause we fixed, in one line
+
+*(Historical — the flip described here has landed; see the UPDATE banner above.)* The live darwin-2
+leios producer **was** running `--protocol-major 11 --leios-wire demo` (no `--leios-produce`), so it
+forged **Conway (pv 11) arm-7** blocks and injected them onto a **Dijkstra (pv 12) arm-8** network.
+Every forged block was the **wrong era by construction** — a Dijkstra peer's decoder expects the
+`[8, dijkstra_block]` union arm, not `[7, conway_block]`, and the header carried protocol major 11 <
+the network's enacted 12. So **100% orphan was guaranteed** at the point where bean's block was
+rejected — independent of diffusion/topology.
+
+The corrective code **already existed and was tested offline**. `ForgeLoop.forgeSlot` has a complete
 `forgeDijkstra` branch, gated on `Era.forProtocolMajor(protocolMajor) == DIJKSTRA` (i.e.
-`--protocol-major 12`). The gap between "0% adopted" and "eligible for adoption" is a **deliberate,
-reversible one-flag flip**, not new code.
+`--protocol-major 12`). The gap between "0% adopted" and "eligible for adoption" was a **deliberate,
+reversible one-flag flip**, not new code — and that flip is now **live** (see the UPDATE banner).
 
-### Verified live command line (2026-07-04)
+### Live command line (post-flip, 2026-07-04)
 
-From [ops/darwin-2/leios-supervisor.sh](../../ops/darwin-2/leios-supervisor.sh) and the provenance
-snapshot:
+From [ops/darwin-2/leios-supervisor.sh](../../ops/darwin-2/leios-supervisor.sh), reconciled to the live
+pv-12 config (`bc65627f9`):
 
 ```
 FullNodeMain --network leios --target leios-node.play.dev.cardano.org:3001:164 --db-dir db/leios
   --shelley-genesis <musashi> --producer --pool-keys BEAN1..JAVA9
-  --leios-wire demo --protocol-major 11 --listen 3003 --forge-spin-to-boundary ...
+  --leios-wire demo --protocol-major 12 --listen 3003 --forge-spin-to-boundary ...
 ```
 
-`--protocol-major 11` and the **absence** of `--leios-produce` are the two facts the #172 forge-RCA
-comparison deliberately holds fixed. **Do not flip them incidentally** — the flip is a first-class,
-owner-gated experiment (§5), not a side effect of unrelated work.
+`--protocol-major 12` is now live (bundle `cardano-bean-00e17ec4b`); `--leios-produce` (EB production,
+#115) is still **absent** — that stays a later, first-class experiment (§5). The single-peer `--target`
+of one relay is the **fragile follow** the adoption reframe replaces with multi-peer follow of the real
+Musashi SPOs (`--ledger-peers`/`--peers`, #110) + the #124 watchdog.
 
 ---
 
@@ -59,7 +82,7 @@ Legend: **Done** = implemented + tested; **Off** = implemented but not enabled o
 
 | # | Capability | State | Evidence (source) | What is missing for adoption |
 |---|---|---|---|---|
-| 1 | **pv-12 Dijkstra RB forge** (arm-8: 4 Conway body segs + `leios_cert=[]` + `peras_cert=nil`) | **Done (off)** | `ForgeLoop.forgeSlot` `forgeDijkstra` branch; `DijkstraBlock.encode/bodyHash/emptyLeiosCertSegment`; golden `DijkstraBlockTest` (rb-81117), `DijkstraRbAdoptionProxyTest`, `BeanAdoptsForgedDijkstraRbTest`, `Regression_125` | **Enable it** — the live node runs `--protocol-major 11` (forges Conway arm-7). Flip to `12`. This is the single necessary correctness fix. |
+| 1 | **pv-12 Dijkstra RB forge** (arm-8: 4 Conway body segs + `leios_cert=[]` + `peras_cert=nil`) | **Done (LIVE)** | `ForgeLoop.forgeSlot` `forgeDijkstra` branch; `DijkstraBlock.encode/bodyHash/emptyLeiosCertSegment`; golden `DijkstraBlockTest` (rb-81117), `DijkstraRbAdoptionProxyTest`, `BeanAdoptsForgedDijkstraRbTest`, `Regression_125`; forge-shape guard `a943d67c3` | **Done** — flipped to `--protocol-major 12` on 2026-07-04 (`eb2fbe0bd`; live bundle `00e17ec4b`). The single necessary correctness fix is shipped; bean now forges era-correct arm-8 RBs. |
 | 2 | **Era registry / hard-fork refuse gate** | **Done** | `Era.DIJKSTRA(forge=true, codecs=false)`, `highestForgeableProtocolMajor()=12`; `ProducerWiring.refuseForgeForEnactedMajor` | — (already treats Dijkstra as a forge era) |
 | 3 | **from-genesis CertState + σ** (leader election, no snapshot) | **Partial** | `ProducerWiring` `fromGenesis` path drives σ from `tracker.poolDistributionForEpoch`; `FromGenesisCertStateReplayTest`, `SyntheticLeiosSigmaExactnessTest`; live: epoch-36 schedule shows `nonzero_sigma_pool_count=2`, 156 leader slots | Only **2 of 20 pools funded** (faucet stake, owner-gated); not stock-oracle cross-verified live; #114 schedule-build defers on churning σ. **Not a blocker for an empty RB** — 2 funded pools already give leader slots. |
 | 4 | **from-genesis η (Praos nonce)** | **Done** | `FromGenesisEpochNonce`, `SyntheticLeiosEtaReorgFoldTest`, `FromGenesisEpochNonceTest`; live node folds η, forges, reorgs | — |
@@ -69,7 +92,7 @@ Legend: **Done** = implemented + tested; **Off** = implemented but not enabled o
 | 8 | **Committee vote + BLS cert aggregation** (CIP Fait-Accompli) | **Done (off)** | `LeiosCommittee.select`, `LeiosVotingLoop`, `LeiosVoter`, `LeiosSortition`, `BlsVote.genCertFa/verifyCertFa`, `LeiosCertificateAggregator`, `EbCertVerifier.verifyFa`, `FaEbCertifier`; `LeiosEbCertProducerGateTest`, `LeiosVoteBlsTest` (real 48B G1 min-sig, subgroup-checked) | Interop-blocked, not code-blocked: prototype cert is **`trustNoVerify` (mocked)**; prototype committee is **everyone-votes** (not σ_c FA); vote key **derived from pool cold key** (not bean's standalone `make leios-keygen`); committee-key registry per `voter_id` **not exposed**. Tier-3. |
 | 9 | **EB→UTxO fold** (apply EB-carried spends) | **Done** | `EbFoldingBlockSink`, `UtxoBlockDiff.of(rbBody, ebTxBodies)`, `LeiosEbApplicator`; `Regression_129`, `EbFoldingBlockSinkTest`; wired under `--leios-wire demo` | Matters only for **tx-carrying** RBs; empty RB has no spends. |
 | 10 | **Mempool drain on adopted blocks** | **Done** | `MempoolPruneBlockSink` (+`Test`) | Matters only for tx-carrying RBs (double-spend orphan avoidance). |
-| 11 | **Diffusion / reachability** | **Partial** | `#170` single-peer reorg, `#171` adopt-best-before-forge, `#172-B` EB-decode fix; relay forward RL8 (`x.zw3rkpool.com:3003`) | The **#172 "topology frontier"** — a single NAT'd edge producer loses the 1-vs-1 propagation race. **See §3: this was measured under the pv-11 era defect and is confounded.** |
+| 11 | **Stay-current follow of the network** | **Partial** | `#170` single-peer reorg, `#171` adopt-best-before-forge, `#172-B` EB-decode fix, `#124` follow watchdog (landed); relay forward RL8 (`x.zw3rkpool.com:3003`) | bean follows Musashi over a **single, fragile `--target` link** to one relay. Musashi is a **real multi-SPO net** — the fix is **multi-peer follow of the real SPOs** (`--ledger-peers`/`--peers`, **#110**) + the #124 watchdog, so bean forges on the network's current tip. *(Not a "topology frontier that needs a 2nd node to exist" — other SPO nodes already exist.)* |
 
 **The critical-path subset for a *single adopted block* is just #1 + #3 + #4** (era-correct forge +
 non-zero σ + correct η) — every other row is either already done, tier-3 (EB/vote/cert), or only
@@ -106,44 +129,56 @@ Therefore the `has_leios_cert=true` seen on the specific blocks the operator ins
 validity requirement** — it just reflects which producers happened to certify an EB that slot. A
 cert-less pv-12 RB from bean is a first-class chain candidate.
 
-### Necessary vs sufficient — and a confound to re-test
+### Necessary vs sufficient — and the corrected residual
 
-- **pv-12 is *necessary*:** at pv-11, bean's block is the wrong era arm and is rejected before
-  fork-choice ever runs. 100% orphan is structural.
-- **Whether pv-12 is *sufficient* is the open question** the flip answers. The #172 RCA concluded the
-  residual is a **topology frontier** (a NAT'd single edge producer losing the propagation race). But
-  that RCA was measured **while bean forged pv-11 arm-7 blocks** — so "13 consumers parked at bean's
-  header, zero fetched the body" is *equally consistent* with peers declining a **wrong-era** block at
-  the header. The pv-12 flip is the **controlled experiment that disambiguates** the era-correctness
-  variable from the topology variable. Do not treat "topology frontier" as settled until it is
-  re-measured at pv-12.
+- **pv-12 was *necessary*:** at pv-11, bean's block is the wrong era arm and is rejected before
+  fork-choice ever runs. 100% orphan is structural. The flip landed (§0 UPDATE), so this defect is gone.
+- **Whether pv-12 is *sufficient* is now measurable** post-flip. The earlier #172 RCA labelled the
+  residual a "topology frontier" (a single edge producer losing the propagation race) — but that RCA was
+  measured **while bean forged pv-11 arm-7 blocks**, so "13 consumers parked at bean's header, zero
+  fetched the body" is *equally consistent* with peers declining a **wrong-era** block at the header. That
+  "topology frontier" framing is **superseded**: Musashi is a real multi-SPO net (other producers exist),
+  so the residual is not "no one to adopt us" but **currency** — a single fragile `--target` follow lets
+  bean forge on a stale/sibling tip the network already extended. The corrective levers are code, not a
+  plea for a 2nd endpoint: the #124 follow watchdog (landed) and **multi-peer follow of the real SPOs**
+  (`--ledger-peers`/`--peers`, #110), so bean always forges on the network's current tip. Re-measure
+  adoption at pv-12 *with multi-peer follow*, not against a "topology frontier" assumption.
 
 ---
 
 ## 3. Phased roadmap (ordered by what unlocks adoption soonest)
 
 ```
-Phase A ──▶ (measure) ──▶ Phase E (topology, if A alone doesn't adopt)   [ops, runs in parallel]
+Phase A ──▶ (measure) ──▶ Phase E (multi-peer follow, if A alone doesn't adopt)  [code + ops]
   pv-12 empty cert-less RB          │
-  (THE headline; code exists)       ├──▶ Phase B  σ/η robustness + more stake  (widens adoption chances)
+  (THE headline; LANDED)            ├──▶ Phase B  σ/η robustness + more stake  (widens adoption chances)
                                     ├──▶ Phase C  tx-carrying RB (EB→UTxO + drain)
                                     └──▶ Phase D  full Leios (EB + vote + cert)  [tier-3, CDDL-gated]
 ```
 
-### Phase A — era-correct forging (pv-12 empty RB) · THE headline · **code done, flip gated**
-Flip the producer to `--protocol-major 12` so `ForgeLoop.forgeDijkstra` fires: arm-8 RB, four Conway
-body segments, `leios_cert=[]`, `peras_cert=nil`, ns8 telescope index 7, header pv 12. Forge **empty**
-RBs first (no #9/#10 exposure). This alone moves bean from "orphan by construction" to "adoption
-candidate", and it produces the first data that separates era-correctness from topology.
-**Gate:** owner-gated flip (§5) + KleioScan adoption predicate (§5). **Exit:** a bean-forged arm-8 RB
-hash appears in KleioScan's canonical Leios chain at its block height (ADOPTED), *or* it is orphaned
-with body-fetch telemetry proving a genuine topology loss (⇒ Phase E).
+### Phase A — era-correct forging (pv-12 empty RB) · THE headline · **LANDED 2026-07-04**
+Flipped the producer to `--protocol-major 12` so `ForgeLoop.forgeDijkstra` fires: arm-8 RB, four Conway
+body segments, `leios_cert=[]`, `peras_cert=nil`, ns8 telescope index 7, header pv 12 (commit
+`eb2fbe0bd`; live bundle `00e17ec4b`). Forging **empty** RBs first (no #9/#10 exposure). This moved bean
+from "orphan by construction" to "adoption candidate" and produces the data that separates
+era-correctness from currency. **Gate (met):** the flip + the KleioScan adoption predicate (§5).
+**Exit:** a bean-forged arm-8 RB hash appears in KleioScan's canonical Leios chain at its block height
+(ADOPTED), *or* it is orphaned with body-fetch telemetry showing the network extended a **sibling bean's
+stale follow never saw** (⇒ Phase E — stay-current multi-peer follow).
 
-### Phase E — topology / diffusion (ops, parallel) · unblocks the residue if A is insufficient
-Only relevant *after* A proves era-correctness. Levers are operational, not code: a 2nd magic-164
-upstream (bean follows only `leios-node.play…:3001` today), a direct/low-latency peer or co-location
-with a real producer, and a magic-164 relay swarm. Do **not** loosen the #171 equal-height
-self-abandon to "win" — it wedged the live node before.
+### Phase E — stay-current multi-peer follow of the real SPOs · **code + ops**
+The corrected residual (not a "topology frontier that needs a 2nd node to exist" — Musashi is a real
+multi-SPO net, other producers already forge). bean follows Musashi over a **single, fragile `--target`
+link** to one relay, so a stall or a sibling it never saw lets it forge on a stale tip the network
+already beat. Levers, in order:
+1. **The #124 follow watchdog (landed)** — force-reconnect a keepalive-masked single-peer follow stall,
+   so a silently-dead link doesn't strand bean at a stale tip.
+2. **Multi-peer follow of the real Musashi SPOs** (`--ledger-peers`/`--peers`, **#110**) — discover
+   magic-164 SPO relays on-chain and follow several, so bean always sees and extends the network's
+   current tip (the same `MultiPeerFollower` path preview/preprod use). This is the primary lever.
+3. A magic-164 relay swarm for reach/redundancy (secondary, ops).
+
+Do **not** loosen the #171 equal-height self-abandon to "win" — it wedged the live node before.
 ([../handoff/2026-07-03-leios-node-runner.md](../handoff/2026-07-03-leios-node-runner.md) §"#172 residual")
 
 ### Phase B — σ/η robustness + stake · widens the adoption surface
@@ -170,10 +205,13 @@ adopted block.
 
 ---
 
-## 4. Concrete FIRST implementable step
+## 4. Concrete FIRST implementable step — **DONE**
+
+*(Both steps below have landed: the forge-shape guard test is `a943d67c3`; the pv-12 flip is `eb2fbe0bd`
+/ bundle `00e17ec4b`. Kept for provenance.)*
 
 **Goal:** de-risk the Phase-A flip so it is provably era-correct *before* it goes live, and give the
-operator an unambiguous adoption predicate — without disturbing the pv-11 RCA node.
+operator an unambiguous adoption predicate.
 
 ### Step 4.1 — a forge-shape guard test (test code, implementable now)
 
@@ -222,16 +260,18 @@ the pv-11 RCA measurement window; the agent prepares it and stops.
     `forge-diffusion-leios.csv`) are node-owned — read-only.
 - **Success signal:** ≥1 bean-forged pv-12 RB ADOPTED ⇒ the era-version defect was the root cause and
   Phase A is the fix. **Null signal:** all pv-12 RBs orphaned *with* `forge-diffusion` showing peers
-  fetched the body (a real fork-choice loss) ⇒ the topology frontier (Phase E) is genuine and next.
-  Either outcome is decisive; today's pv-11 data can prove neither.
+  fetched the body (a real fork-choice loss) ⇒ bean is forging on a stale/sibling tip ⇒ stay-current
+  multi-peer follow (Phase E: #124 watchdog + `--ledger-peers`/#110) is next. Either outcome is decisive.
 
 ---
 
 ## 5. Non-negotiables & risks
 
-- **Do not break the pv-11 RCA incidentally.** The pv-11 + no-`--leios-produce` config is the #172
-  forge-RCA baseline ([../handoff/2026-07-04-forge-provenance-snapshot.md](../handoff/2026-07-04-forge-provenance-snapshot.md)).
-  Any pv-12 flip is a **deliberate, reversible, owner-gated experiment** (§4.2), never a side effect.
+- **pv-12 is now the live config; `--leios-produce` is the next gated flip.** The pv-11 baseline the
+  original #172 RCA held fixed ([../handoff/2026-07-04-forge-provenance-snapshot.md](../handoff/2026-07-04-forge-provenance-snapshot.md),
+  now superseded) has been intentionally retired by the pv-12 flip (`eb2fbe0bd`). The remaining
+  **deliberate, reversible, owner-gated experiment** is enabling `--leios-produce` (EB production, #115),
+  which presupposes pv-12 — never a side effect of unrelated work.
 - **Empty RBs before tx-carrying RBs.** Phase A forges empty blocks; enabling txs before an empty RB
   adopts re-opens #9/#10 orphan classes for no adoption benefit.
 - **Leios is best-effort / pre-freeze.** The Dijkstra CDDL, Leios mux IDs, BLS DST/ciphersuite, and the
