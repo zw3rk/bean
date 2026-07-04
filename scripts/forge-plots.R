@@ -27,7 +27,7 @@ stage_labels <- c(
   wake     = "wake — thread wakeup jitter",
   sigma    = "σ-lookup — pool-distribution stream",
   vrf      = "VRF — leader eval",
-  kes      = "KES sign",
+  kes      = "pre-sign/body + KES — evolve, gate, tip, body, header, then Sum6Kes.sign",
   enc      = "encode + hash + era-wrap",
   append   = "ChainDB append",
   residual = "residual — nonce / mempool / dispatch"
@@ -39,7 +39,7 @@ stage_colors <- c(
 )
 # Short axis labels for the stage-means bar (the narrow column has no room for the
 # full descriptions — those stay in the donut legend).
-stage_short <- c(wake = "wake", sigma = "σ-lookup", vrf = "VRF", kes = "KES sign",
+stage_short <- c(wake = "wake", sigma = "σ-lookup", vrf = "VRF", kes = "body+KES",
                  enc = "encode", append = "ChainDB append", residual = "residual")
 
 # ── recency half-life (ONE knob) ─────────────────────────────────────────────
