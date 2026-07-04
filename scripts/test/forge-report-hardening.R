@@ -30,6 +30,18 @@
 #              the old CSVs — asserted via the "block fullness gutter:" marker.
 #   CHANGE 3 — tightened gutter spacing (visual; the geometry constants live in forge-plots.R).
 #
+# …and the FOUR owner-requested forge-PDF fixes on top:
+#   FIX 1 — THINNER stage-grid bars (geom_rect height 0.32, not the old width-0.72 blocks) — phase (d).
+#   FIX 2 — the grid's shared mean-time x-scale is LOG10, clamping 0/tiny stages to a floor — phase (d)
+#           + the "shared LOG x-scale" console marker.
+#   FIX 3 — (i) the LEIOS on-chain outcome is COMPUTED from forge-adoption-decided-leios.csv (KleioScan
+#           verdicts: ADOPTED→landed / ORPHANED→orphaned) — phase (c); (ii) the old "unknown (too
+#           recent)" and "no Leios outcome source" roll into ONE unified "outcome pending" label so the
+#           legend is IDENTICAL across networks — phases (a)/(b)/(c).
+#   FIX 4 — the grid shows the FINER body+KES sub-stage rows (13) when every network has stage-detail,
+#           and falls back to the coarse 7 stages otherwise — phase (d) + the aggregate "N stage rows
+#           (fine|coarse …)" markers in the OLD/NEW phases.
+#
 # Run:  nix develop -c make forge-hardening-test   (or via the rWrapper nix shell)
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -42,6 +54,14 @@ forge_aggregate_R <- file.path(repo_root, "scripts", "forge-aggregate.R")
 stopifnot("forge-metrics.R not found"   = file.exists(forge_metrics_R),
           "forge-aggregate.R not found" = file.exists(forge_aggregate_R))
 rscript <- file.path(R.home("bin"), "Rscript")
+
+# The four owner-requested forge-PDF fixes also get IN-PROCESS geometry checks (phase d): source the
+# plot library directly and inspect the grid's ggplot object (bar thickness = FIX 1, log x-scale =
+# FIX 2, fine vs coarse rows = FIX 4). The rWrapper nix shell provides these packages.
+suppressPackageStartupMessages({
+  library(ggplot2); library(dplyr); library(tidyr); library(scales); library(patchwork)
+})
+source(file.path(repo_root, "scripts", "forge-plots.R"))
 
 # ── tiny assertion harness ─────────────────────────────────────────────────────
 fails <- 0L
@@ -184,10 +204,18 @@ check("preview: NO body+KES split (old CSV)", !has(pv_old$text, "body+KES split:
 le_old <- run(forge_metrics_R, c(p("forge-metrics-leios.csv"), p("out-leios-old.pdf")))
 check("leios renders (dup block_no, no outcomes), exit 0", le_old$status == 0L)
 check("leios PDF written", file.exists(p("out-leios-old.pdf")))
-check("leios: WP5.2 no-outcome-source label", has(le_old$text, "no Leios outcome source"))
+# FIX 3(ii): with NO outcome source, leios no longer says "no Leios outcome source" — its undecided
+# forges use the SAME unified "outcome pending" label as preview/preprod (identical legend).
+check("leios: unified 'outcome pending' label (no source)",
+      has(le_old$text, "undecided forges labelled 'outcome pending'"))
+check("leios: old 'no Leios outcome source' label retired", !has(le_old$text, "no Leios outcome source"))
+check("leios: NO adoption verdicts without a decided CSV", !has(le_old$text, "adoption verdicts:"))
 check("leios: WP5.4 unattributed-total warning", has(le_old$text, "stage denominator:"))
 check("leios: NO provenance block (old CSV)", !has(le_old$text, "run provenance:"))
 check("leios: NO body+KES split (old CSV)", !has(le_old$text, "body+KES split:"))
+# FIX 3(ii): preview uses the SAME unified label — proving the legend is identical across networks.
+check("preview: same unified 'outcome pending' label",
+      has(pv_old$text, "undecided forges labelled 'outcome pending'"))
 # Ticker resolution works on OLD CSVs too (the `pool` column has always been present): both leios
 # pools resolve to the fixture tickers, proving the 16-hex-prefix match against pool-tickers.csv.
 check("leios: ticker resolution on old CSV (2/2)", has(le_old$text, "pool tickers: resolved 2/2"))
@@ -203,6 +231,9 @@ check("aggregate PDF written", file.exists(p("agg-old.pdf")))
 # CHANGE 1: the aggregate's Row 2 is the cross-network mean-time GRID (coarse means, always present),
 # so the grid path is taken even with OLD CSVs (no stage-detail needed).
 check("aggregate: mean-time grid rendered (old CSVs)", has(ag_old$text, "mean-time grid:"))
+# FIX 4: no stage-detail ⇒ the grid uses the COARSE 7 stages. FIX 2: shared LOG x-scale either way.
+check("aggregate: grid is COARSE (7 rows) without stage-detail", has(ag_old$text, "7 stage rows (coarse"))
+check("aggregate: grid x-scale is LOG (old CSVs)", has(ag_old$text, "shared LOG x-scale"))
 
 # ══════════════════════════════════════════════════════════════════════════════
 # (b) NEW — add forge-run + forge-stage-detail; SAME metrics/diffusion inputs
@@ -229,7 +260,11 @@ check("leios: WP1 explicit era Conway", has(le_new$text, "era Conway"))
 check("leios: WP1 explicit leios_produce=false", has(le_new$text, "leios_produce=false"))
 check("leios: WP1 veto=off", has(le_new$text, "veto=off"))
 check("leios: WP3b body+KES split taken", has(le_new$text, "body+KES split:"))
-check("leios: WP5.2 label still honest with detail present", has(le_new$text, "no Leios outcome source"))
+# FIX 3(ii): stage-detail present but STILL no decided CSV ⇒ leios's undecided forges keep the unified
+# "outcome pending" label (the old "no Leios outcome source" wording is gone).
+check("leios: unified 'outcome pending' with detail, no decided CSV",
+      has(le_new$text, "undecided forges labelled 'outcome pending'"))
+check("leios: still NO adoption verdicts (no decided CSV yet)", !has(le_new$text, "adoption verdicts:"))
 # Fullness: the NEW stage-detail carries block_bytes/tx_count/fullness_pct ⇒ a median/max summary.
 check("preview: WP fullness summary present", has(pv_new$text, "block fullness: median"))
 check("preview: fullness quotes maxBlockBodySize basis", has(pv_new$text, "maxBlockBodySize"))
@@ -245,8 +280,92 @@ check("leios: ticker resolution on new CSV (2/2)", has(le_new$text, "pool ticker
 ag_new <- run(forge_aggregate_R, c(p("agg-new.pdf")))
 check("aggregate renders (new CSVs), exit 0", ag_new$status == 0L)
 check("aggregate PDF written", file.exists(p("agg-new.pdf")))
-# CHANGE 1: grid path taken with NEW CSVs too (grid uses the coarse means, not the body+KES split).
+# CHANGE 1: grid path taken with NEW CSVs too. FIX 4: every network now has stage-detail ⇒ the grid
+# uses the FINER 13-row body+KES split (wake · σ · VRF · 7 kes sub-stages · encode · append · residual).
 check("aggregate: mean-time grid rendered (new CSVs)", has(ag_new$text, "mean-time grid:"))
+check("aggregate: grid is FINE (13 rows) when all nets have stage-detail",
+      has(ag_new$text, "13 stage rows (fine"))
+check("aggregate: grid x-scale is LOG (new CSVs)", has(ag_new$text, "shared LOG x-scale"))
+
+# ══════════════════════════════════════════════════════════════════════════════
+# (c) FIX 3(i) — add forge-adoption-decided-leios.csv; leios fate RESOLVES from KleioScan verdicts
+# ══════════════════════════════════════════════════════════════════════════════
+cat("(c) ADOPTION — leios reads forge-adoption-decided-leios.csv (KleioScan verdicts):\n")
+# Real schema: block_no,verdict,slot,our_hash,canonical_hash (verdict ADOPTED|ORPHANED). Decide the
+# FIRST 5 leios forges (2 ADOPTED, 3 ORPHANED) keyed by our_hash (== the metrics `hash`); leave the
+# last 3 forges UNDECIDED (not in the CSV) so they must roll to the unified "outcome pending" label.
+decided <- data.frame(
+  block_no = leios$block_no[1:5],
+  verdict = c("ADOPTED", "ORPHANED", "ADOPTED", "ORPHANED", "ORPHANED"),
+  slot = leios$slot[1:5],
+  our_hash = leios_hash[1:5],
+  canonical_hash = vapply(60000L + (1:5), h64, character(1)),
+  stringsAsFactors = FALSE)
+write.csv(decided, p("forge-adoption-decided-leios.csv"), row.names = FALSE)
+
+le_dec <- run(forge_metrics_R, c(p("forge-metrics-leios.csv"), p("out-leios-decided.pdf")))
+check("leios renders with decided CSV, exit 0", le_dec$status == 0L)
+check("leios PDF written", file.exists(p("out-leios-decided.pdf")))
+# FIX 3(i): the decided verdicts are read + mapped (ADOPTED→landed, ORPHANED→orphaned).
+check("leios: adoption verdicts read from decided CSV", has(le_dec$text, "adoption verdicts: 5 decided"))
+check("leios: decided → 2 landed / 3 orphaned", has(le_dec$text, "→ 2 landed, 3 orphaned"))
+check("leios: verdicts cite KleioScan", has(le_dec$text, "(KleioScan)"))
+# The landed-rate block only prints when outcomes are non-NULL ⇒ leios now HAS an outcome source.
+check("leios: landed-rate now computed (outcomes present)", has(le_dec$text, "forge landed-rate:"))
+check("leios: 2/8 landed from the decided verdicts", has(le_dec$text, "2/8"))
+check("leios: outcome source no longer absent", !has(le_dec$text, "no outcome source for 'leios'"))
+# FIX 3(ii): the 3 UNDECIDED forges (not in the decided CSV) still roll to the unified label.
+check("leios: undecided forges still 'outcome pending'",
+      has(le_dec$text, "undecided forges labelled 'outcome pending'"))
+
+# ══════════════════════════════════════════════════════════════════════════════
+# (d) FIX 1/2/4 — in-process grid GEOMETRY: thin bars, log x-scale, fine vs coarse rows
+# ══════════════════════════════════════════════════════════════════════════════
+cat("(d) GRID GEOMETRY — thin bars (FIX 1), LOG x-scale (FIX 2), fine/coarse rows (FIX 4):\n")
+# Minimal synthetic `prepared` bundles: forge_stage_grid_plot reads only $means (coarse) and
+# $means_split (fine). means spans orders of magnitude (0.02 → 7 ms) so a LINEAR axis would hide the
+# small stages — the point of FIX 2. A 0-ms sub-stage exercises the log-floor clamp.
+mk_means <- function() data.frame(
+  stage = stage_levels,
+  mean_ms = c(1.2, 0.02, 0.5, 7.0, 0.10, 0.05, 0.4),
+  med_ms  = c(1.0, 0.02, 0.5, 6.8, 0.10, 0.05, 0.4), stringsAsFactors = FALSE)
+mk_split <- function() data.frame(
+  stage = all_stage_levels,   # 13 rows: wake·σ·VRF · 7 kes sub-stages · encode·append·residual
+  mean_ms = c(1.2, 0.02, 0.5,  0.0, 0.02, 0.03, 3.5, 0.06, 0.20, 0.30,  0.10, 0.05, 0.4),
+  med_ms  = c(1.0, 0.02, 0.5,  0.0, 0.02, 0.03, 2.8, 0.06, 0.20, 0.30,  0.10, 0.05, 0.4),
+  stringsAsFactors = FALSE)
+
+xtrans_name <- function(g) {
+  sc <- layer_scales(g)$x
+  tr <- if (!is.null(sc$trans)) sc$trans else sc$transformation
+  if (!is.null(tr) && !is.null(tr$name)) tr$name else NA_character_
+}
+bar_heights <- function(g) { d <- ggplot_build(g)$data[[1]]; d$ymax - d$ymin }
+
+prep_coarse <- list(list(means = mk_means(), means_split = NULL),
+                    list(means = mk_means(), means_split = NULL))
+co <- capture.output(g_coarse <- forge_stage_grid_plot(prep_coarse, c("preview", "leios")))
+check("grid: geom_rect bars, not geom_col (FIX 1)", inherits(g_coarse$layers[[1]]$geom, "GeomRect"))
+check("grid: THIN bars — height 0.32 (FIX 1)",
+      { h <- bar_heights(g_coarse); length(h) > 0 && all(abs(h - 0.32) < 1e-6) })
+check("grid: LOG10 x-scale (FIX 2)", isTRUE(grepl("log", xtrans_name(g_coarse))))
+check("grid: COARSE 7 rows without split (FIX 4)", any(has(co, "7 stage rows (coarse")))
+
+prep_fine <- list(list(means = mk_means(), means_split = mk_split()),
+                  list(means = mk_means(), means_split = mk_split()))
+fo <- capture.output(g_fine <- forge_stage_grid_plot(prep_fine, c("preview", "leios")))
+check("grid: FINE 13 rows when all have split (FIX 4)", any(has(fo, "13 stage rows (fine")))
+check("grid: fine grid still LOG10 x-scale (FIX 2)", isTRUE(grepl("log", xtrans_name(g_fine))))
+check("grid: fine bars still THIN — height 0.32 (FIX 1)",
+      { h <- bar_heights(g_fine); length(h) > 0 && all(abs(h - 0.32) < 1e-6) })
+check("grid: 0/tiny mean clamps to floor — no -Inf on log (FIX 2)",
+      { d <- ggplot_build(g_fine)$data[[1]]; all(is.finite(d$xmin)) && all(is.finite(d$xmax)) })
+
+# MIXED: only one network carries a split ⇒ a single shared row axis forces the COARSE fallback.
+prep_mixed <- list(list(means = mk_means(), means_split = mk_split()),
+                   list(means = mk_means(), means_split = NULL))
+mo <- capture.output(g_mixed <- forge_stage_grid_plot(prep_mixed, c("preview", "leios")))
+check("grid: MIXED (some split) falls back to coarse (FIX 4)", any(has(mo, "7 stage rows (coarse")))
 
 # ── summary ─────────────────────────────────────────────────────────────────────
 if (fails == 0L) {

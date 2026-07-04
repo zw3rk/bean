@@ -130,9 +130,12 @@ for (i in seq_along(metrics_paths)) {
 # legend is drawn, at the bottom, serving both rows (deterministic — no fuzzy legend merging). ─────
 row1 <- wrap_plots(pA_list, nrow = 1, guides = "collect") & theme(legend.position = "bottom")
 # CHANGE 1: Row 2 is ONE cross-network mean-time grid (rows = stages in fixed order, cols = networks,
-# shared x-scale), replacing the per-network side-by-side ranked bars. Legend-free (Row 3 owns it).
+# shared LOG x-scale), replacing the per-network side-by-side ranked bars. Legend-free (Row 3 owns it).
+# FIX 4: it uses the finer body+KES sub-stage rows when every network has stage-detail (13 rows) and
+# the coarse 7 stages otherwise — grid_rows tells us which, so we can size the (taller) fine grid. The
+# "mean-time grid:" console marker is emitted BY forge_stage_grid_plot (it knows fine vs coarse).
+grid_rows <- forge_stage_grid_rows(prepared)
 row2 <- forge_stage_grid_plot(prepared, labels)
-cat(sprintf("mean-time grid: %d network(s) × %d stage rows (shared x-scale)\n", length(labels), 7L))
 row3 <- forge_stage_share_bar(prepared, labels)      # single full-width bar; carries the shared legend
 
 cap <- sprintf("cardano-bean · forge analytics · networks: %s · generated %s",
@@ -148,22 +151,25 @@ anno <- plot_annotation(
 # forge-run-<net>.csv (bundle/major/era/leios_produce/veto). When NO network has provenance the
 # composition is exactly row1/row2/row3 as before — the old-CSV figure is unchanged.
 provRow <- forge_provenance_plot(lapply(prepared, function(P) P$provenance), labels)
-# Row 2 (the mean-time GRID, 7 stage rows) needs more vertical room than the old single-bar-high
-# panels, so it gets a taller share (~2.0) than the old side-by-side bars (1.05).
+# Row 2 (the mean-time GRID) needs more vertical room than the old single-bar-high panels, so it gets
+# a taller share (~2.0). FIX 4: the fine body+KES split adds rows (7 → 13), so scale its share up a
+# little per extra row so the taller grid is not squished.
+row2_h <- 2.0 + 0.12 * max(0, grid_rows - 7L)
 if (!is.null(provRow)) {
   fig <- provRow / row1 / row2 / row3 +
-    plot_layout(heights = c(0.5, 3.0, 2.0, 0.65)) + anno
+    plot_layout(heights = c(0.5, 3.0, row2_h, 0.65)) + anno
 } else {
   fig <- row1 / row2 / row3 +
-    plot_layout(heights = c(3.0, 2.0, 0.65)) + anno
+    plot_layout(heights = c(3.0, row2_h, 0.65)) + anno
 }
 
 # ── save (PDF + PNG, LOCAL only) ──────────────────────────────────────────────
 n_net <- length(labels)
 max_rows <- max(vapply(prepared, function(P) nrow(P$ord), integer(1)))
 PAGE_W <- max(12, 8.6 * n_net)                       # ~one column-width per network
-# taller grid (Row 2) → a little more page height so the 7 stage rows are not squished.
-PAGE_H <- max(15, 0.18 * max_rows + 11.0)            # timeline height dominates; +rows for the grid/3
+# taller grid (Row 2) → a little more page height so the stage rows are not squished; FIX 4 adds a
+# per-extra-row term so the fine 13-row body+KES split has room.
+PAGE_H <- max(15, 0.18 * max_rows + 11.0 + 0.30 * max(0, grid_rows - 7L))
 png_out <- sub("\\.pdf$", ".png", out)
 dir.create(dirname(out), showWarnings = FALSE, recursive = TRUE)
 ggsave(out, fig, width = PAGE_W, height = PAGE_H, device = forge_pdf_device(), limitsize = FALSE)

@@ -100,7 +100,11 @@ outcome_colors <- c(
 outcome_labels <- c(
   landed = "landed", vrf_lost = "lost VRF tiebreak (luck)",
   prop_lost = "lost propagation race (forge-on-fork)", orphaned = "orphaned",
-  unknown = "unknown (too recent)"
+  # FIX 3(ii): ONE unified label for a forge with no DECIDED on-chain fate yet — whether that is
+  # "too recent for Koios" (preview/preprod) or "not yet in the KleioScan decided CSV / no source"
+  # (leios). Rolling the old "unknown (too recent)" and "no Leios outcome source" into a single
+  # "outcome pending" keeps the on-chain legend IDENTICAL across all three networks.
+  unknown = "outcome pending"
 )
 
 # ── relay-vs-direct diffusion attribution (Package D, #88) ────────────────────
@@ -216,8 +220,31 @@ forge_prepare <- function(csv, dcsv = NULL, ocsv = NULL, rcsv = NULL, rdcsv = NU
   # add the provenance block + the body+KES split. Derived as siblings of the metrics CSV.
   if (is.null(pcsv))  pcsv  <- sub("forge-metrics", "forge-run", csv)
   if (is.null(sdcsv)) sdcsv <- sub("forge-metrics", "forge-stage-detail", csv)
-  outcomes <- if (file.exists(ocsv)) read.csv(ocsv, stringsAsFactors = FALSE) else NULL
+  # FIX 3(i): the KleioScan-decided adoption verdicts for a net with no Koios instance (leios). The
+  # adoption watcher (watch-forge-adoption-leios.sh) writes forge-adoption-decided-<net>.csv with
+  # columns block_no,verdict,slot,our_hash,canonical_hash — verdict ADOPTED (our_hash == canonical)
+  # or ORPHANED (a competing block won that height). Optional + data-driven, a metrics sibling.
+  adcsv <- sub("forge-metrics", "forge-adoption-decided", csv)
   net_label <- sub("^forge-metrics-", "", sub("\\.csv$", "", basename(csv)))
+  # Prefer the Koios outcomes CSV (richer — it carries loss_kind for the VRF-vs-propagation split).
+  # Only when it is absent do we fall back to the KleioScan decided verdicts (leios), mapping them
+  # into the SAME forge-outcomes schema so the existing hash-keyed fate join handles both identically:
+  #   ADOPTED  → outcome "landed";  ORPHANED → outcome "orphaned"  (no loss_kind — a hash compare
+  #   cannot tell a VRF tiebreak from a propagation race, so it stays a plain orphan).
+  outcomes <- if (file.exists(ocsv)) read.csv(ocsv, stringsAsFactors = FALSE) else NULL
+  if (is.null(outcomes) && file.exists(adcsv)) {
+    ad <- tryCatch(read.csv(adcsv, stringsAsFactors = FALSE, strip.white = TRUE), error = function(e) NULL)
+    if (!is.null(ad) && nrow(ad) > 0 && all(c("block_no", "verdict", "our_hash") %in% names(ad))) {
+      v <- toupper(trimws(as.character(ad$verdict)))
+      outcomes <- data.frame(
+        block = ad$block_no, hash = as.character(ad$our_hash),
+        outcome = ifelse(v == "ADOPTED", "landed", "orphaned"),
+        loss_kind = NA_character_, stringsAsFactors = FALSE)
+      if (verbose) cat(sprintf(
+        "adoption verdicts: %d decided from %s → %d landed, %d orphaned (KleioScan)\n",
+        nrow(outcomes), basename(adcsv), sum(v == "ADOPTED"), sum(v != "ADOPTED")))
+    }
+  }
 
   if (!file.exists(csv)) stop(sprintf("no such file: %s (run a forge first)", csv))
   f <- read.csv(csv, stringsAsFactors = FALSE)
@@ -307,17 +334,16 @@ forge_prepare <- function(csv, dcsv = NULL, ocsv = NULL, rcsv = NULL, rdcsv = NU
     factor(raw, levels = outcome_levels)
   }
 
-  # WP5.2 (Leios unknown fate): when there is NO outcome source at all (leios has no Koios instance
-  # and the regen script intentionally skips its fate step; no KleioScan adoption join exists yet),
-  # "unknown" does not mean "too recent" — it means the source is absent. Relabel it honestly. The
-  # per-network label overrides the shared global; the timeline legend uses P$outcome_labels.
+  # FIX 3(ii): the "unknown" fate is now the SINGLE unified "outcome pending" label (set in the global
+  # outcome_labels) for EVERY network — a forge either has a decided fate (landed / orphaned / lost-*)
+  # or it is pending (too recent for Koios, or not yet in the KleioScan decided CSV, or no source at
+  # all). We no longer relabel it per-network, so the on-chain legend is IDENTICAL across preview /
+  # preprod / leios. The timeline legend uses P$outcome_labels (== outcome_labels).
   out_labels <- outcome_labels
-  if (is.null(outcomes)) {
-    out_labels["unknown"] <- if (identical(net_label, "leios")) "no Leios outcome source" else "no outcome source"
-    if (verbose) cat(sprintf(
-      "on-chain fate: no outcome source for '%s' (Koios skipped / no forge-outcomes CSV) — 'unknown' shown as '%s'\n",
-      net_label, out_labels["unknown"]))
-  }
+  if (is.null(outcomes) && verbose) cat(sprintf(
+    "on-chain fate: no outcome source for '%s' (Koios/KleioScan skipped or CSV absent)\n", net_label))
+  if (verbose) cat(sprintf(
+    "on-chain legend: undecided forges labelled '%s' (unified across networks)\n", out_labels["unknown"]))
 
   # ── recency-weighted landed rate + sparkline (Task 1: text kept, unicode → ggplot) ──
   land_rate <- ""       # PDF subtitle text (NO unicode sparkline — that goes to the console)
@@ -837,8 +863,8 @@ forge_timeline_plot <- function(P, title, subtitle = P$land_rate, legends = TRUE
     geom_point(data = data.frame(outcome = factor(outcome_levels, levels = outcome_levels)),
                aes(x = P$chip_x, y = 1, colour = outcome), shape = 15, size = 0, na.rm = TRUE) +
     scale_fill_manual(values = stage_colors, guide = "none") +
-    # WP5.2: the per-network label vector (P$outcome_labels) overrides the global — so a network with
-    # no fate source (leios) shows "no Leios outcome source" instead of "unknown (too recent)".
+    # FIX 3(ii): P$outcome_labels == the unified global outcome_labels — the "unknown" level reads
+    # "outcome pending" for every network, so the on-chain legend is identical across preview/preprod/leios.
     scale_colour_manual(values = outcome_colors, breaks = outcome_levels,
                         labels = if (!is.null(P$outcome_labels)) P$outcome_labels else outcome_labels,
                         name = "on-chain", drop = FALSE) +
@@ -1001,41 +1027,74 @@ forge_stage_means_split_plot <- function(P, title = "mean time per stage", legen
 # short labels, so it is comparable across networks even when only some carry the finer stage-detail
 # (the body+KES split stays the single-network panel's job). Each cell quotes "med · wm" (the split
 # plot's median-vs-weighted-mean convention) when a per-stage median is available, else the wmean.
+# FIX 4: how many rows the grid will have — the FINE body+KES split (all_stage_levels, 13 rows) when
+# EVERY network carries a forge-stage-detail split, else the COARSE 7-stage model. Exposed so the
+# aggregator can size the page/row height for the taller fine grid before building it.
+forge_stage_grid_rows <- function(prepared) {
+  have_split <- vapply(prepared, function(P) !is.null(P$means_split), logical(1))
+  if (length(have_split) > 0 && all(have_split)) length(all_stage_levels) else length(stage_levels)
+}
+
 forge_stage_grid_plot <- function(prepared, net_names, title = "mean time per stage") {
+  # FIX 4: use the FINER sub-stage rows (wake · σ · VRF · the seven kes sub-stages · encode · append ·
+  # residual) when EVERY column carries a stage-detail split — a single shared row axis needs ONE model
+  # for all networks, so we go fine only when all present nets have it; else the coarse 7-stage model.
+  # A network without detail would leave the seven kes sub-rows empty, so mixed sets stay coarse.
+  use_fine <- forge_stage_grid_rows(prepared) == length(all_stage_levels)
+  levs   <- if (use_fine) all_stage_levels else stage_levels
+  shorts <- if (use_fine) all_stage_short  else stage_short
+  cols   <- if (use_fine) all_stage_colors else stage_colors
+  pick   <- function(P) if (use_fine) P$means_split else P$means
   df <- do.call(rbind, lapply(seq_along(prepared), function(i) {
-    m <- prepared[[i]]$means
+    m <- pick(prepared[[i]])
     data.frame(network = net_names[[i]], stage = as.character(m$stage),
-               mean_ms = m$mean_ms, sd_ms = m$sd_ms,
+               mean_ms = m$mean_ms,
                med_ms = if ("med_ms" %in% names(m)) m$med_ms else NA_real_,
                stringsAsFactors = FALSE)
   }))
-  # Fixed execution order: facet_grid lays factor levels top→bottom, so stage_levels (wake first)
-  # puts wake at the TOP row and residual at the bottom — the timeline's left→right order, read
-  # top→down. Networks keep the caller's column order (first = leftmost column).
-  df$stage   <- factor(df$stage, levels = stage_levels)
+  # Fixed execution order: facet_grid lays factor levels top→bottom, so `levs` (wake first) puts wake
+  # at the TOP row and residual at the bottom — the timeline's left→right order, read top→down.
+  # Networks keep the caller's column order (first = leftmost column).
+  df$stage   <- factor(df$stage, levels = levs)
   df$network <- factor(df$network, levels = net_names)
   df$lab <- ifelse(is.finite(df$med_ms),
                    sprintf("med %.2f · wm %.2f", df$med_ms, df$mean_ms),
                    sprintf("%.2f ms", df$mean_ms))
-  ggplot(df, aes(x = mean_ms, y = 1, fill = stage)) +
-    # one horizontal bar per (stage, network) cell; orientation="y" makes y the (constant) base axis.
-    geom_col(width = 0.72, orientation = "y") +
-    geom_text(aes(label = lab), y = 1, hjust = -0.06, size = 2.4, colour = "grey25") +
-    # rows = stage (label on the LEFT via switch="y"), cols = network (label on top). Shared x-scale.
+  # FIX 2: shared LOG10 x-scale — stage means span orders of magnitude (sub-ms wake/σ vs multi-ms
+  # body+KES), so a linear axis hides the small stages. geom_col draws from x=0, which is -Inf on a log
+  # axis, so we draw each bar as a geom_rect from a small visual FLOOR (below the smallest real stage
+  # mean) to the value; non-positive / non-finite means clamp to the FLOOR (a short stub) so 0 never
+  # breaks the transform (the "clamp before log" handling).
+  X_FLOOR <- 0.005            # 5 µs — safely below any real stage mean (σ-lookup ≈ 0.02 ms)
+  BAR_HH  <- 0.16             # FIX 1: half-height → thin 0.32-tall bars, not the old heavy width-0.72 blocks
+  df$x_disp <- pmax(df$mean_ms, X_FLOOR)
+  df$x_disp[!is.finite(df$x_disp)] <- X_FLOOR
+  xmax <- max(df$x_disp, na.rm = TRUE)
+  cand <- c(0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100)
+  brk  <- cand[cand <= xmax * 1.5]
+  lab_size <- if (use_fine) 2.0 else 2.3
+  cat(sprintf("mean-time grid: %d network(s) × %d stage rows (%s, shared LOG x-scale)\n",
+              length(net_names), length(levs), if (use_fine) "fine body+KES split" else "coarse"))
+  ggplot(df) +
+    # one THIN horizontal bar per (stage, network) cell — geom_rect (not geom_col) so both x-ends are
+    # positive and the log axis is well-defined; ymin/ymax set the (thin) bar height, x the length.
+    geom_rect(aes(xmin = X_FLOOR, xmax = x_disp, ymin = 1 - BAR_HH, ymax = 1 + BAR_HH, fill = stage)) +
+    geom_text(aes(x = x_disp, label = lab), y = 1, hjust = -0.06, size = lab_size, colour = "grey25") +
+    # rows = stage (label on the LEFT via switch="y"), cols = network (label on top). Shared log x-scale.
     facet_grid(rows = vars(stage), cols = vars(network), switch = "y",
-               labeller = labeller(stage = stage_short)) +
-    scale_fill_manual(values = stage_colors, guide = "none") +
-    scale_x_continuous(expand = expansion(mult = c(0, 0.42))) +
+               labeller = labeller(stage = shorts)) +
+    scale_fill_manual(values = cols, guide = "none") +
+    scale_x_log10(breaks = brk, labels = brk, expand = expansion(mult = c(0.02, 0.40))) +
     scale_y_continuous(limits = c(0.45, 1.6), expand = expansion(mult = c(0, 0))) +
     labs(title = title,
-         subtitle = sprintf("recency-weighted · exponential ½-life %d forges · shared x-scale across networks",
-                            RECENCY_HALF_LIFE),
-         x = "recency-weighted mean milliseconds", y = NULL) +
+         subtitle = sprintf("recency-weighted · exponential ½-life %d forges · shared LOG x-scale across networks%s",
+                            RECENCY_HALF_LIFE, if (use_fine) " · body+KES split (stage-detail)" else ""),
+         x = "recency-weighted mean milliseconds (log scale)", y = NULL) +
     theme_minimal(base_size = 12) +
     theme(plot.title = element_text(face = "bold", hjust = 0.5),
           plot.subtitle = element_text(colour = "grey40", size = 9, hjust = 0.5),
           strip.placement = "outside",
-          strip.text.y.left = element_text(angle = 0, hjust = 1, size = 8),  # stage name, left gutter
+          strip.text.y.left = element_text(angle = 0, hjust = 1, size = if (use_fine) 7 else 8),
           strip.text.x = element_text(face = "bold", size = 11),             # network name, on top
           panel.grid.major.y = element_blank(),
           panel.grid.minor = element_blank(),
