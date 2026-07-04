@@ -10,17 +10,18 @@
 # is byte-identical to the genesis). Process is managed by the UNIQUE --target ...:164 marker (NOT
 # --network, which the preview node no longer shares — but --target is unambiguous regardless).
 #
-# Bundle is the MASTER bundle cardano-bean-d38a8ed33 — leios-m8 is now fully merged into master (master
-# 10+ ahead of leios-m8, 0 behind; the old 47979af07 leios bundle is an ANCESTOR of master), so all three
-# darwin-2 producers run the SAME head. The 47979af07→d38a8ed33 delta is ops/docs/relay only (NO storage/
-# codec change), so this resumes the existing db/leios cleanly. Leios remains BEST-EFFORT — Dijkstra CDDL
-# is NOT frozen; bean tracks the live Musashi testnet (musashi.network, magic-164). Heap bounded -Xmx3g
-# (uniform with preview/preprod) so three JVMs share the 16GB box. ROLLBACK: point BUNDLE back at
-# cardano-bean-47979af07 (kept on the box), restart — the db is preserved.
+# Bundle is the MASTER bundle cardano-bean-00e17ec4b — the ADOPTION build: pv-12 Dijkstra forge (correct
+# era for Musashi) + #124 single-peer follow STALL WATCHDOG (force-reconnect a keepalive-masked ChainSync
+# freeze in ~12s so the follow stays at the tip → forge on the CURRENT tip, not a stale fork) + #126 EB-serve
+# crash fix. The delta from the prior leios bundle 6e0bd80d1 is follow/EB code + ops/docs/R only (NO storage/
+# codec change) → resumes db/leios cleanly. Leios stays BEST-EFFORT — Dijkstra CDDL not frozen; tracks the
+# live Musashi testnet (musashi.network, magic-164). Heap -Xmx3g (uniform; 3 JVMs on 16GB). Follow-stall
+# window tunable via -Dcardano.bean.follow.stall.millis (default 12000). ROLLBACK: BUNDLE→cardano-bean-6e0bd80d1
+# (kept on the box) + restart — db preserved; that reverts to pre-watchdog (blocks orphan again).
 set -u
 BASE=/Users/angerman/bean
 LEIOS=$BASE/leios
-BUNDLE=$BASE/cardano-bean-6e0bd80d1-darwin-arm64
+BUNDLE=$BASE/cardano-bean-00e17ec4b-darwin-arm64
 JAVA=$BUNDLE/jdk/bin/java
 LIBN=$BUNDLE/lib-native
 KEYS=$BASE/keys-leios
