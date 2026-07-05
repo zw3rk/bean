@@ -115,6 +115,14 @@ public final class CapturingTxConsumer implements TxConsumer {
    * ingest.
    */
   @Override
+  public boolean enforceReturnedTxBinding() {
+    // Capture opts OUT of the FAD-13 returned-tx binding: adversarial / malformed / spoofed-txid bodies
+    // are exactly what this consumer exists to record, so they must reach receive() (logged as
+    // undecodable) rather than the binding ending the tx-submission responder before we see them.
+    return false;
+  }
+
+  @Override
   public void receive(byte[] tx) {
     try {
       byte[] sha = Sha256.of(tx);

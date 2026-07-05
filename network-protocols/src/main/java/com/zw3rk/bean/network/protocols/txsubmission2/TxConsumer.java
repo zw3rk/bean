@@ -29,4 +29,16 @@ public interface TxConsumer {
 
   /** Accept a received transaction (inner standalone Conway tx CBOR) for mempool admission. */
   void receive(byte[] tx);
+
+  /**
+   * Whether the FAD-13/N2N-5 anti-spoof binding on returned bodies (Blake2b256(body) == advertised txid,
+   * decodable arity-3/4) is enforced FATALLY for this consumer. The mempool wants it (default {@code
+   * true}) — a spoofed or undecodable body must not be admitted. A CAPTURE consumer, whose whole purpose
+   * is to record adversarial / malformed / spoofed-txid bodies, opts OUT ({@code false}) so every
+   * returned body reaches {@link #receive} (which records it as undecodable) instead of the binding
+   * ending the tx-submission responder before it is ever seen.
+   */
+  default boolean enforceReturnedTxBinding() {
+    return true;
+  }
 }
