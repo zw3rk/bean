@@ -138,7 +138,8 @@ final class RelayUpstreamListenerTest {
   void leiosMagic164ProducerDialInIsFollowed(@TempDir Path dir) throws Exception {
     long leiosMagic = 164L;
     RelayAuthCert leiosCert =
-        RelayAuthCert.issue(coldSecret, Ed25519.derivePublicKey(authSecret), 0, leiosMagic, EXPIRES);
+        RelayAuthCert.issue(
+            coldSecret, Ed25519.derivePublicKey(authSecret), 0, leiosMagic, EXPIRES);
     int k = 5;
     ChainDb producerDb = new ChainDb(new ImmutableDb(dir.resolve("leios-up")), 2160);
     List<Blk> chain = RelayChainFixtures.chain(k);
@@ -306,6 +307,43 @@ final class RelayUpstreamListenerTest {
         running.set(false);
       }
     }
+  }
+
+  @Test
+  @Timeout(30)
+  void aFollowWithinItsStallDeadlineIsNotPrematurelyReaped(@TempDir Path dir) throws Exception {
+    // #155 positive: the carry watchdog must NOT reap a healthy follow before its stall deadline —
+    // the followed tip is momentarily frozen at the served chain's tip (a quiet chain), which is
+    // normal, not a stall. With a generous deadline the session stays up across several watchdog
+    // sample ticks. (CarryStallDetectorTest covers the deterministic advancing-tip-never-stalls
+    // property; this asserts the wiring does not false-reap.)
+    int k = 4;
+    ChainDb producerDb = new ChainDb(new ImmutableDb(dir.resolve("up")), 2160);
+    RelayChainFixtures.seed(producerDb, RelayChainFixtures.chain(k));
+
+    WindowedChainReader window = new WindowedChainReader(1000, 1000);
+    AtomicBoolean running = new AtomicBoolean(true);
+    try (RelayUpstreamListener listener =
+        new RelayUpstreamListener(0, MAGIC, coldVKey, window, null, running::get)) {
+      listener.carryWatchdogIntervalMillis(100); // sample often…
+      listener.producerFollowStallDeadlineMillis(10_000); // …but tolerate a long frozen tip
+      listener.start();
+
+      Mux producer = dialAndServe(listener.port(), authSecret, cert, producerDb);
+      await(() -> window.headerCount() == k, 20_000);
+
+      // Several watchdog sample ticks elapse (≫ the 100 ms interval) but stay well under the 10 s
+      // deadline: the healthy, caught-up follow must remain connected.
+      Thread.sleep(1_000);
+      assertEquals(
+          1,
+          listener.activeUpstreamConnections(),
+          "a caught-up follow within its stall deadline is not reaped");
+
+      running.set(false);
+      producer.close();
+    }
+    producerDb.close();
   }
 
   @Test

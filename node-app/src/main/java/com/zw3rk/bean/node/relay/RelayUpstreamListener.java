@@ -83,6 +83,19 @@ final class RelayUpstreamListener implements AutoCloseable {
   // then closes the mux (below), collapsing the stalled follow far inside the 135s read backstop.
   private static final long BACKHAUL_KEEPALIVE_DEADLINE_MILLIS = 1_000;
   private static final long BACKHAUL_KEEPALIVE_INTERVAL_MILLIS = 1_000;
+  // #155 carry-progress watchdog: how long the followed window tip may stay frozen — while the
+  // keepalive backhaul stays ALIVE — before the producer follow is torn down to re-establish carry.
+  // The #90 keepalive prober only detects a TCP/app-DEAD backhaul; a keepalive-alive-but-chain-
+  // frozen link (the producer's serve stalls, or a half-open fly-proxy path trickles keepalives but
+  // no blocks) is invisible to it AND to the steady-state socket read timeout (keepalive traffic
+  // keeps the shared socket busy, so its per-read idle timeout never fires). Generous by design: a
+  // false teardown on a genuinely quiet chain only costs a cheap reconnect that re-anchors to the
+  // same tip, whereas a missed stall costs unbounded carry loss (the observed :4003 outage that
+  // only
+  // a manual `fly machine restart` cleared). Comfortably above the observed inter-block gap on the
+  // slowest served network (sparse leios ~100-200 s) yet far below that manual-restart-only outage.
+  private static final long DEFAULT_PRODUCER_FOLLOW_STALL_DEADLINE_MILLIS = 180_000;
+  private static final long DEFAULT_CARRY_WATCHDOG_INTERVAL_MILLIS = 15_000;
 
   /**
    * Steady-state read backstop applied to the accepted socket <em>after</em> auth (the follow then
@@ -113,6 +126,11 @@ final class RelayUpstreamListener implements AutoCloseable {
       new ConcurrentHashMap<>();
   private volatile boolean accepting = true;
   private volatile int handshakeAuthTimeoutMillis = DEFAULT_HANDSHAKE_AUTH_TIMEOUT_MILLIS;
+  // #155 carry-progress watchdog knobs (volatile: set on the main thread, read by the watchdog
+  // thread). Package-private setters let tests drive the reap fast without a real-time wait.
+  private volatile long producerFollowStallDeadlineMillis =
+      DEFAULT_PRODUCER_FOLLOW_STALL_DEADLINE_MILLIS;
+  private volatile long carryWatchdogIntervalMillis = DEFAULT_CARRY_WATCHDOG_INTERVAL_MILLIS;
   // Active producer-dial-in muxes, tracked so close() tears them down deterministically. The follow
   // parked at the tip and the TxSubmission2 inbound-tx push then observe channel.isOpen()==false
   // and
@@ -222,6 +240,15 @@ final class RelayUpstreamListener implements AutoCloseable {
     return activeMuxes.size();
   }
 
+  /**
+   * Free steady-state admission permits (a re-dial is admissible when {@code > 0}). Observed AFTER
+   * a reaped session's {@code finally} releases its permit, so a test can await a fully-freed slot
+   * without racing the {@code activeMuxes} removal that precedes the release.
+   */
+  int availableAdmissionPermits() {
+    return admission.availablePermits();
+  }
+
   /** Shorten the steady-state (post-auth) read timeout (ms) — package-private, for tests. */
   void steadyStateReadTimeoutMillis(int ms) {
     this.steadyStateReadTimeoutMillis = ms;
@@ -230,6 +257,16 @@ final class RelayUpstreamListener implements AutoCloseable {
   /** Shorten the handshake/auth read timeout (ms) — package-private, for tests. */
   void handshakeAuthTimeoutMillis(int ms) {
     this.handshakeAuthTimeoutMillis = ms;
+  }
+
+  /** #155: shorten the carry-stall deadline (ms) — package-private, for tests. */
+  void producerFollowStallDeadlineMillis(long ms) {
+    this.producerFollowStallDeadlineMillis = ms;
+  }
+
+  /** #155: shorten the carry-watchdog sample interval (ms) — package-private, for tests. */
+  void carryWatchdogIntervalMillis(long ms) {
+    this.carryWatchdogIntervalMillis = ms;
   }
 
   /** Begin accepting producer dial-ins on a virtual thread. */
@@ -371,6 +408,52 @@ final class RelayUpstreamListener implements AutoCloseable {
                       "upstream " + socket.getRemoteSocketAddress(),
                       com.zw3rk.bean.network.protocols.ProtocolViolationLog.shared())
                   ::run);
+      // #155 carry-progress watchdog: the #90 keepalive prober above reaps a TCP/app-DEAD backhaul,
+      // but NOT a backhaul that stays keepalive-ALIVE while the followed chain FREEZES (the
+      // producer's ChainSync serve stalls, or a half-open fly-proxy path trickles keepalives but no
+      // blocks). That state is also invisible to the steady-state socket read timeout, because the
+      // ~1 s keepalive traffic keeps the shared TCP socket busy so its per-read idle timeout is
+      // continually refreshed even though the ChainSync sub-stream is starved. Carry then freezes
+      // with both sides believing the link is healthy — the observed :4003 outage that only a
+      // manual
+      // `fly machine restart` cleared. This watchdog samples the followed window tip and, if it has
+      // not advanced for producerFollowStallDeadlineMillis, CLOSES the mux — the SAME self-recovery
+      // teardown the #90 prober uses (the finally below is belt-and-suspenders on any exit).
+      // Tearing
+      // the mux down unblocks the parked follow, frees the single admission slot for a re-dial, and
+      // collapses the egress so the producer's own #92 backhaul prober re-dials, re-establishing a
+      // fresh follow that resumes carry WITHOUT a manual restart.
+      final CarryStallDetector carryStall =
+          new CarryStallDetector(producerFollowStallDeadlineMillis * 1_000_000L, System.nanoTime());
+      final long watchdogIntervalMillis = carryWatchdogIntervalMillis;
+      Thread.ofVirtual()
+          .name("relay-upstream-carry-watchdog")
+          .start(
+              () -> {
+                boolean stalled = false;
+                try {
+                  while (running.getAsBoolean() && accepting && !liveMux.isClosed()) {
+                    Thread.sleep(watchdogIntervalMillis);
+                    if (carryStall.stalled(window.tip().blockNo(), System.nanoTime())) {
+                      stalled = true;
+                      System.err.printf(
+                          "🛑 relay: producer follow carry-stalled (%s tip frozen > %d ms, backhaul"
+                              + " still alive) — tearing down to re-establish%n",
+                          socket.getRemoteSocketAddress(), producerFollowStallDeadlineMillis);
+                      return;
+                    }
+                  }
+                } catch (InterruptedException interrupted) {
+                  Thread.currentThread().interrupt();
+                } finally {
+                  // On a detected stall this is the recovery teardown; on any other exit (shutdown
+                  // /
+                  // the session already ended) it is an idempotent no-op on an already-closing mux.
+                  if (stalled) {
+                    liveMux.close();
+                  }
+                }
+              });
       // Push inbound peer txs up to the producer over this same connection (initiator/provider).
       if (txForwarder != null) {
         Thread.ofVirtual()
