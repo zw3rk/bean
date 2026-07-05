@@ -16,6 +16,9 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.consensus.ChainOrder;
+import com.zw3rk.bean.consensus.SelectView;
+
 /**
  * The producer's <b>caught-up gate</b>: a pool may lead a slot only when bean's adopted ChainDb tip
  * is level with the network. Forging on a tip that lags the network produces a block that is born a
@@ -116,6 +119,114 @@ public final class ForgeSyncGate {
       return true; // no validated peer candidate known ⇒ fail-open (sole producer / single-peer)
     }
     return ourBlockNo >= bestCandidateBlockNo;
+  }
+
+  /**
+   * P1.1 (#143): a torn-free snapshot of the best validated cross-peer candidate — the tip's Praos
+   * {@link SelectView} <em>and</em> its identity hash, published TOGETHER (one immutable value in
+   * one volatile reference) by {@code MultiPeerFollower} so the VRF-aware forge gate never reads a
+   * mismatched (view, hash) pair. The gate VRF-tiebreaks bean's own tip against {@link #view()} at
+   * equal height via {@link ChainOrder#preferCandidate}.
+   */
+  public record BestCandidateTip(SelectView view, byte[] tipHash) {
+    /** Defensive copy — the identity hash is a byte array (see the CLAUDE.md byte[] rule). */
+    public BestCandidateTip {
+      tipHash = tipHash.clone();
+    }
+
+    /** The candidate tip's identity hash (a defensive copy; safe to mutate). */
+    @Override
+    public byte[] tipHash() {
+      return tipHash.clone();
+    }
+  }
+
+  /**
+   * P1.1 (#143): the <b>VRF-aware</b> fork-choice gate — the refinement the class doc promised.
+   * Unlike the height-only {@link #onBestValidatedChain(long, long)} (which passes at equal height
+   * on <em>any</em> sibling fork the selector would reject on the VRF tiebreak — the "465–1301
+   * pulls, still orphaned" born-orphan class), this consults the same Praos {@link ChainOrder} the
+   * cross-peer selector ({@code MultiPeerFollower.selectAndMaybeSwitch}) uses, so the forge gate and
+   * fork choice can never disagree at equal height.
+   *
+   * <ul>
+   *   <li><b>Different height</b> — longest chain decides (byte-identical to the height-only gate):
+   *       forge iff we are not strictly behind ({@code ourTip.blockNo() >= cand.blockNo()}).
+   *   <li><b>Equal height, policy OFF</b> — stays height-only (forge). A relayed producer whose
+   *       forges reach the network keeps the strict tie it legitimately won (preview/preprod).
+   *   <li><b>Equal height, policy ON</b> — the VRF-aware abandon: SKIP only when the best candidate
+   *       is <em>strictly</em> preferred to our own tip by {@link ChainOrder#preferCandidate} (our
+   *       VRF <em>loses</em> the same-slot tie / a peer's opcert outranks ours). When our VRF
+   *       <em>wins</em> — or a peer is merely serving our own block back — {@code preferCandidate}
+   *       is false, so we keep forging: a legitimately-won tie is never surrendered. This refines
+   *       the blunt {@code --abandon-equal-height-fork} ({@code MultiPeerSelection}), which abandons
+   *       every equal-height sibling regardless of the VRF.
+   * </ul>
+   *
+   * <p><b>Fail-open.</b> A {@code null} candidate snapshot (single-peer / sole-producer, before the
+   * first cross-peer selection) or a {@code null} own tip never blocks — degrades to always-forge.
+   *
+   * @param ourTip bean's adopted ChainDb tip view, or {@code null} if there is no tip yet
+   * @param best the torn-free best-validated-candidate snapshot, or {@code null} if none is known
+   * @param abandonOwnForkAtEqualHeight the {@code NodeConfig.abandonOwnForkAtEqualHeight()} policy —
+   *     only under it does the equal-height VRF tiebreak arm (the no-relay multi-peer producer)
+   * @param order the Praos chain order (reuse the shipped comparator — never re-implement)
+   * @return true if bean may lead (on/ahead of, or the VRF-winner at, the best validated chain);
+   *     false if a validated peer chain strictly wins (forging now would build a born-orphan)
+   */
+  public static boolean onBestValidatedChain(
+      SelectView ourTip,
+      BestCandidateTip best,
+      boolean abandonOwnForkAtEqualHeight,
+      ChainOrder order) {
+    if (best == null || ourTip == null) {
+      return true; // fail-open: no candidate / no tip ⇒ never block (single-peer / sole-producer)
+    }
+    // RED (#143): this is still HEIGHT-ONLY — it ignores the VRF tiebreak + the policy, so an
+    // equal-height sibling that LOSES the VRF tie still forges (a born-orphan). GREEN consults
+    // ChainOrder.preferCandidate at equal height under the abandon policy.
+    return ourTip.blockNo() >= best.view().blockNo();
+  }
+
+  /**
+   * P1.1 (#143): the VRF-aware form of {@link #legacyForgeSkip} — identical caught-up gate, but the
+   * fork-choice sub-gate uses {@link #onBestValidatedChain(SelectView, BestCandidateTip, boolean,
+   * ChainOrder)} (the Praos VRF tiebreak at equal height) instead of the height-only compare. The
+   * producer's {@code mayForge} calls this so a same-height sibling fork bean would lose is skipped
+   * before it is forged.
+   *
+   * @param ourTipView bean's adopted ChainDb tip view, or {@code null} if no tip yet
+   * @param bestCandidate the torn-free best-validated-candidate snapshot, or {@code null} if none
+   * @param abandonOwnForkAtEqualHeight the equal-height self-abandon policy (see the overload above)
+   * @param order the Praos chain order (reuse the shipped comparator)
+   */
+  public static LegacySkip legacyForgeSkip(
+      NodeConfig.ForgeVetoMode mode,
+      long beanTipSlot,
+      long networkTipSlot,
+      long wallClockSlot,
+      boolean networkTipFresh,
+      SelectView ourTipView,
+      BestCandidateTip bestCandidate,
+      boolean abandonOwnForkAtEqualHeight,
+      ChainOrder order) {
+    if (!legacySkipsActive(mode)) {
+      return LegacySkip.NONE; // ENFORCE: the event-driven veto owns the decision.
+    }
+    long netTip = Math.min(networkTipSlot, wallClockSlot);
+    if (!caughtUp(
+        beanTipSlot,
+        netTip,
+        wallClockSlot,
+        networkTipFresh,
+        MAX_SLOTS_BEHIND,
+        MAX_SLOTS_BEHIND_WALLCLOCK)) {
+      return LegacySkip.BEHIND_NETWORK;
+    }
+    if (!onBestValidatedChain(ourTipView, bestCandidate, abandonOwnForkAtEqualHeight, order)) {
+      return LegacySkip.ON_WORSE_FORK;
+    }
+    return LegacySkip.NONE;
   }
 
   /**
