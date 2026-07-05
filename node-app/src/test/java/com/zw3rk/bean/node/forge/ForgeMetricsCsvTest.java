@@ -25,7 +25,8 @@ import org.junit.jupiter.api.Test;
 
 /**
  * TDD for {@link ForgeMetricsCsv} — resolving {@code slot}/{@code block_no}/{@code hash} by column
- * NAME from the frozen 14-column forge-metrics header, and skipping (not failing on) malformed rows.
+ * NAME from the frozen 14-column forge-metrics header, and skipping (not failing on) malformed
+ * rows.
  */
 final class ForgeMetricsCsvTest {
 
@@ -41,7 +42,11 @@ final class ForgeMetricsCsvTest {
 
   private static String row(String slot, String block, String hash) {
     // ts,slot,block,pool,total,wake,work,sigma,vrf,kes,enc,append,residual,hash
-    return "2026-07-04T09:00:00Z," + slot + "," + block + ",pool0,6,1,5,0.02,0.4,1.0,0.1,0.05,0.5,"
+    return "2026-07-04T09:00:00Z,"
+        + slot
+        + ","
+        + block
+        + ",pool0,6,1,5,0.02,0.4,1.0,0.1,0.05,0.5,"
         + hash;
   }
 

@@ -67,8 +67,7 @@ final class ForgeWinRateSummaryTest {
   void pendingOnlyNeverDragsWinRateToZero() {
     // The exact stranded-producer failure the follow-back exhibited: everything is pending. The
     // authoritative summary reports 0 decided and a 0-safe rate — NOT a false 0% adoption.
-    List<Verdict> vs =
-        List.of(v(0, AdoptionStatus.UNKNOWN), v(1, AdoptionStatus.UNKNOWN));
+    List<Verdict> vs = List.of(v(0, AdoptionStatus.UNKNOWN), v(1, AdoptionStatus.UNKNOWN));
     Summary s = ForgeWinRateSummary.of(vs, Map.of());
     assertEquals(0, s.decided());
     assertEquals(0, s.landed());
@@ -78,7 +77,8 @@ final class ForgeWinRateSummaryTest {
 
   @Test
   void splitsOrphansIntoInherentFixableAndUnclassified() {
-    // 3 orphans: one VRF (inherent), one propagation (fixable), one with no loss_kind (unclassified).
+    // 3 orphans: one VRF (inherent), one propagation (fixable), one with no loss_kind
+    // (unclassified).
     List<Verdict> vs =
         List.of(
             v(0, AdoptionStatus.ADOPTED),
@@ -96,8 +96,7 @@ final class ForgeWinRateSummaryTest {
 
   @Test
   void renderMentionsNetworkRateAndSplit() {
-    List<Verdict> vs =
-        List.of(v(0, AdoptionStatus.ADOPTED), v(1, AdoptionStatus.ORPHANED));
+    List<Verdict> vs = List.of(v(0, AdoptionStatus.ADOPTED), v(1, AdoptionStatus.ORPHANED));
     String text = ForgeWinRateSummary.of(vs, Map.of(h(1), "propagation")).render("preprod");
     assertTrue(text.contains("preprod"), text);
     assertTrue(text.contains("50"), "the 1/2 = 50% headline is present: " + text);

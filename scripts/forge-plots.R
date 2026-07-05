@@ -148,6 +148,40 @@ forge_load_tickers <- function(path = NULL) {
   setNames(vals[ok], keys[ok])
 }
 
+# ── #152: authoritative on-chain verdicts + superseded follow-back ────────────
+# forge-adoption-authoritative-<net>.csv (block_no,hash,status,checked_at; status ∈
+# ADOPTED|ORPHANED|UNKNOWN) is written by the Java ForgeAdoptionAuthoritativeMain via the #150
+# ForgeAdoptionOracle (Koios/KleioScan). It is the HEADLINE win-rate source of truth, replacing the
+# proven-broken follow-back ledger (which reported ~0% on a stranded producer). We map its status to
+# the forge-outcomes `outcome` vocabulary so the EXISTING hash-keyed fate join + landed-rate headline
+# consume it unchanged:  ADOPTED → landed ; ORPHANED → orphaned ; UNKNOWN/blank → unknown (pending).
+# loss_kind (vrf/propagation) is joined separately from forge-outcomes, so orphans keep their
+# inherent/fixable split. Returns data.frame(block, hash, outcome) or NULL (absent/malformed).
+forge_load_authoritative <- function(path) {
+  if (is.null(path) || !file.exists(path)) return(NULL)
+  a <- tryCatch(read.csv(path, stringsAsFactors = FALSE, strip.white = TRUE), error = function(e) NULL)
+  if (is.null(a) || nrow(a) == 0 || !all(c("block_no", "hash", "status") %in% names(a))) return(NULL)
+  st <- toupper(trimws(as.character(a$status)))
+  outcome <- ifelse(st == "ADOPTED", "landed", ifelse(st == "ORPHANED", "orphaned", "unknown"))
+  data.frame(block = a$block_no, hash = as.character(a$hash), outcome = outcome,
+             stringsAsFactors = FALSE)
+}
+
+# The SUPERSEDED follow-back adoption rate from the producer's forge-adoption-ledger-<net>.csv (the
+# proven-broken tracker): adopted / eligible-led. Kept ONLY to DISPLAY it — clearly LABELLED
+# unreliable/superseded — so a reader can see the old number without trusting it. Returns a
+# "N% (M/K)" string, or NULL when the file/columns are absent.
+forge_followback_rate <- function(path) {
+  if (is.null(path) || !file.exists(path)) return(NULL)
+  f <- tryCatch(read.csv(path, stringsAsFactors = FALSE, strip.white = TRUE), error = function(e) NULL)
+  if (is.null(f) || nrow(f) == 0 || !all(c("eligible_led", "adopted") %in% names(f))) return(NULL)
+  elig <- tolower(trimws(as.character(f$eligible_led))) == "true"
+  if (!any(elig)) return(NULL)
+  adopted <- sum(tolower(trimws(as.character(f$adopted[elig]))) == "true")
+  n <- sum(elig)
+  sprintf("%.0f%% (%d/%d)", 100 * adopted / n, adopted, n)
+}
+
 # ── pool label helper ────────────────────────────────────────────────────────
 # Render a COMPACT per-pool label for the timeline gutter: the TICKER wins when the pool's 16-hex
 # PREFIX is a key in `tickers` (the CSV truncates the id to 16, so we match on that prefix); a value

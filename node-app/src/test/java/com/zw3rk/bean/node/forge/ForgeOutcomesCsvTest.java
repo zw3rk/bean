@@ -27,9 +27,12 @@ import org.junit.jupiter.api.Test;
 /** TDD for {@link ForgeOutcomesCsv#lossKindByHash} — reading the loss split from forge-outcomes. */
 final class ForgeOutcomesCsvTest {
 
-  private static final String H1 = "aaaa000000000000000000000000000000000000000000000000000000000001";
-  private static final String H2 = "bbbb000000000000000000000000000000000000000000000000000000000002";
-  private static final String H3 = "cccc000000000000000000000000000000000000000000000000000000000003";
+  private static final String H1 =
+      "aaaa000000000000000000000000000000000000000000000000000000000001";
+  private static final String H2 =
+      "bbbb000000000000000000000000000000000000000000000000000000000002";
+  private static final String H3 =
+      "cccc000000000000000000000000000000000000000000000000000000000003";
 
   @Test
   void mapsHashToLossKindByColumnName() {

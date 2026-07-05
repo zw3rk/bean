@@ -118,6 +118,22 @@ tasks.register<JavaExec>("forgeServe") {
     }
 }
 
+// #152 — authoritative on-chain win-rate generator: turn a forge-metrics-<net>.csv into
+// forge-adoption-authoritative-<net>.csv by asking the #150 ForgeAdoptionOracle (Koios/KleioScan)
+// the real fate of every settled forged block. The forge report reads that CSV as the HEADLINE win
+// rate (replacing the proven-broken follow-back tracker). Run:
+//   nix develop -c gradle :node-app:forgeAdoptionAuthoritative \
+//     -PadoptionArgs="--network preprod --metrics forge-metrics-preprod.csv"
+tasks.register<JavaExec>("forgeAdoptionAuthoritative") {
+    group = "verification"
+    description = "Generate the authoritative on-chain win-rate CSV from forge-metrics (#152)."
+    mainClass.set("com.zw3rk.bean.node.forge.ForgeAdoptionAuthoritativeMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    if (project.hasProperty("adoptionArgs")) {
+        args((project.property("adoptionArgs") as String).split(" "))
+    }
+}
+
 // M4.5 cross-check: serve the Node-to-Client socket so a stock cardano-cli can submit through us.
 //   nix develop -c gradle :node-app:localNode -PlocalNodeArgs="--socket <path> --magic <n>"
 tasks.register<JavaExec>("localNode") {

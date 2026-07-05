@@ -33,9 +33,9 @@ import java.util.Map;
  * ForgeAdoptionOracle} (#150) the real fate of every settled forged block. The forge report reads
  * this CSV as the <b>headline</b> win rate, replacing the proven-broken follow-back tracker.
  *
- * <p>It is idempotent (terminal verdicts are reused), rate-limit friendly (only newly-settled blocks
- * hit the network, paced by {@code --throttle-ms}), and never decides a block still inside the settle
- * window (which would risk a false ORPHANED on a not-yet-indexed hash).
+ * <p>It is idempotent (terminal verdicts are reused), rate-limit friendly (only newly-settled
+ * blocks hit the network, paced by {@code --throttle-ms}), and never decides a block still inside
+ * the settle window (which would risk a false ORPHANED on a not-yet-indexed hash).
  *
  * <pre>
  * Args (all optional except --network):
@@ -67,8 +67,7 @@ public final class ForgeAdoptionAuthoritativeMain {
       return;
     }
     Path metrics = Path.of(opt.getOrDefault("metrics", "forge-metrics-" + network + ".csv"));
-    Path out =
-        Path.of(opt.getOrDefault("out", "forge-adoption-authoritative-" + network + ".csv"));
+    Path out = Path.of(opt.getOrDefault("out", "forge-adoption-authoritative-" + network + ".csv"));
     Path outcomes = Path.of(opt.getOrDefault("outcomes", "forge-outcomes-" + network + ".csv"));
     long settleSlots = Long.parseLong(opt.getOrDefault("settle-slots", "120"));
     long throttleMs = Long.parseLong(opt.getOrDefault("throttle-ms", "250"));

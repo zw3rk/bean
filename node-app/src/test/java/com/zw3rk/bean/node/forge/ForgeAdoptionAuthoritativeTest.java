@@ -31,16 +31,19 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
 /**
- * TDD for {@link ForgeAdoptionAuthoritative#refresh} — the oracle-join. The load-bearing behaviours:
- * idempotency (terminal verdicts reused, no oracle call), the settle window (recent blocks not
- * queried, emitted pending), re-query of prior UNKNOWN, fail-soft pass-through, and throttling only
- * on real oracle hits.
+ * TDD for {@link ForgeAdoptionAuthoritative#refresh} — the oracle-join. The load-bearing
+ * behaviours: idempotency (terminal verdicts reused, no oracle call), the settle window (recent
+ * blocks not queried, emitted pending), re-query of prior UNKNOWN, fail-soft pass-through, and
+ * throttling only on real oracle hits.
  */
 final class ForgeAdoptionAuthoritativeTest {
 
-  private static final String H1 = "aaaa000000000000000000000000000000000000000000000000000000000001";
-  private static final String H2 = "bbbb000000000000000000000000000000000000000000000000000000000002";
-  private static final String H3 = "cccc000000000000000000000000000000000000000000000000000000000003";
+  private static final String H1 =
+      "aaaa000000000000000000000000000000000000000000000000000000000001";
+  private static final String H2 =
+      "bbbb000000000000000000000000000000000000000000000000000000000002";
+  private static final String H3 =
+      "cccc000000000000000000000000000000000000000000000000000000000003";
 
   private static final SettlePredicate ALL_SETTLED = slot -> true;
   private static final Runnable NO_THROTTLE = () -> {};
@@ -136,10 +139,10 @@ final class ForgeAdoptionAuthoritativeTest {
 
   @Test
   void reQueriesPriorUnknownOnceSettled() {
-    // A prior UNKNOWN is NOT terminal — it must be re-asked (Koios may have been down / too recent).
+    // A prior UNKNOWN is NOT terminal — it must be re-asked (Koios may have been down / too
+    // recent).
     MapOracle oracle = new MapOracle(Map.of(H1, AdoptionStatus.ADOPTED));
-    Map<String, Verdict> prior =
-        Map.of(H1, new Verdict(5000, H1, AdoptionStatus.UNKNOWN, ""));
+    Map<String, Verdict> prior = Map.of(H1, new Verdict(5000, H1, AdoptionStatus.UNKNOWN, ""));
     List<Verdict> v =
         ForgeAdoptionAuthoritative.refresh(
             List.of(blk(5000, H1, 100)),
@@ -148,7 +151,8 @@ final class ForgeAdoptionAuthoritativeTest {
             oracle,
             () -> "2026-07-06T00:00:00Z",
             NO_THROTTLE);
-    assertEquals(AdoptionStatus.ADOPTED, v.get(0).status(), "prior UNKNOWN re-queried, now decided");
+    assertEquals(
+        AdoptionStatus.ADOPTED, v.get(0).status(), "prior UNKNOWN re-queried, now decided");
     assertEquals(1, oracle.calls.get());
   }
 
@@ -174,7 +178,13 @@ final class ForgeAdoptionAuthoritativeTest {
   void inputOrderIsPreserved() {
     MapOracle oracle =
         new MapOracle(
-            Map.of(H1, AdoptionStatus.ADOPTED, H2, AdoptionStatus.ADOPTED, H3, AdoptionStatus.ORPHANED));
+            Map.of(
+                H1,
+                AdoptionStatus.ADOPTED,
+                H2,
+                AdoptionStatus.ADOPTED,
+                H3,
+                AdoptionStatus.ORPHANED));
     List<Verdict> v =
         ForgeAdoptionAuthoritative.refresh(
             List.of(blk(5002, H3, 140), blk(5000, H1, 100), blk(5001, H2, 120)),

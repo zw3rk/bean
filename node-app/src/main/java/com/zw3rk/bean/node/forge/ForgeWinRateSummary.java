@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.forge;
 
 import com.zw3rk.bean.node.forge.AuthoritativeVerdictCsv.Verdict;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -32,10 +33,11 @@ import java.util.Map;
  *   <li><b>unclassified</b> — an orphan with no {@code loss_kind} recorded yet.
  * </ul>
  *
- * <p>The win rate deliberately excludes <b>pending</b> ({@code UNKNOWN}) blocks from the denominator:
- * {@code winRate = landed / (landed + orphaned)}. This is the whole fix — the follow-back tracker
- * folded "could not tell" into ORPHANED and reported ~0%; here pending is a first-class, separate
- * bucket, so a stranded producer's undecided blocks never drag the headline to zero.
+ * <p>The win rate deliberately excludes <b>pending</b> ({@code UNKNOWN}) blocks from the
+ * denominator: {@code winRate = landed / (landed + orphaned)}. This is the whole fix — the
+ * follow-back tracker folded "could not tell" into ORPHANED and reported ~0%; here pending is a
+ * first-class, separate bucket, so a stranded producer's undecided blocks never drag the headline
+ * to zero.
  */
 public final class ForgeWinRateSummary {
 
@@ -55,7 +57,23 @@ public final class ForgeWinRateSummary {
 
     /** A compact, human-readable multi-line summary for the console / a sidecar summary file. */
     public String render(String network) {
-      throw new UnsupportedOperationException("stub");
+      return String.format(
+          Locale.ROOT,
+          "network=%s  authoritative on-chain win rate: %.0f%% (landed %d / decided %d)%n"
+              + "  landed=%d  orphaned=%d  pending=%d  (total forged %d)%n"
+              + "  losses: inherent(VRF slot-battle/dominant-run)=%d  "
+              + "fixable(propagation forge-on-fork)=%d  unclassified=%d",
+          network,
+          winRatePct,
+          landed,
+          decided,
+          landed,
+          orphaned,
+          pending,
+          total,
+          inherentLoss,
+          fixableLoss,
+          unclassifiedLoss);
     }
   }
 
@@ -64,6 +82,43 @@ public final class ForgeWinRateSummary {
    * ({@code vrf} → inherent, {@code propagation} → fixable, else unclassified).
    */
   public static Summary of(List<Verdict> verdicts, Map<String, String> lossKindByHash) {
-    throw new UnsupportedOperationException("stub");
+    int landed = 0;
+    int orphaned = 0;
+    int pending = 0;
+    int inherent = 0;
+    int fixable = 0;
+    int unclassified = 0;
+    for (Verdict v : verdicts) {
+      switch (v.status()) {
+        case ADOPTED -> landed++;
+        case UNKNOWN -> pending++;
+        case ORPHANED -> {
+          orphaned++;
+          String key = AuthoritativeVerdictCsv.canonHash(v.hash());
+          String kind = key == null ? null : lossKindByHash.get(key);
+          if (kind == null) {
+            unclassified++;
+          } else {
+            switch (kind.trim().toLowerCase(Locale.ROOT)) {
+              case "vrf" -> inherent++;
+              case "propagation" -> fixable++;
+              default -> unclassified++;
+            }
+          }
+        }
+      }
+    }
+    int decided = landed + orphaned;
+    double winRatePct = decided == 0 ? 0.0 : 100.0 * landed / decided;
+    return new Summary(
+        verdicts.size(),
+        decided,
+        landed,
+        orphaned,
+        pending,
+        inherent,
+        fixable,
+        unclassified,
+        winRatePct);
   }
 }

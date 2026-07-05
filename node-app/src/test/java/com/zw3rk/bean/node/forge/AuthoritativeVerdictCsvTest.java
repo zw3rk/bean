@@ -53,7 +53,8 @@ final class AuthoritativeVerdictCsvTest {
             new Verdict(5000L, H1, AdoptionStatus.ADOPTED, "2026-07-06T00:00:00Z"),
             new Verdict(5001L, H2, AdoptionStatus.UNKNOWN, "")); // pending, blank checked_at
     Map<String, Verdict> back =
-        AuthoritativeVerdictCsv.parseByHash(AuthoritativeVerdictCsv.render(verdicts).lines().toList());
+        AuthoritativeVerdictCsv.parseByHash(
+            AuthoritativeVerdictCsv.render(verdicts).lines().toList());
     assertEquals(2, back.size());
     assertEquals(AdoptionStatus.ADOPTED, back.get(H1).status());
     assertEquals(AdoptionStatus.UNKNOWN, back.get(H2).status());
@@ -69,7 +70,9 @@ final class AuthoritativeVerdictCsvTest {
         AuthoritativeVerdictCsv.parseByHash(
             List.of(
                 "block_no,hash,status,checked_at",
-                "5000,0x" + H1.toUpperCase(java.util.Locale.ROOT) + ",ADOPTED,2026-07-06T00:00:00Z"));
+                "5000,0x"
+                    + H1.toUpperCase(java.util.Locale.ROOT)
+                    + ",ADOPTED,2026-07-06T00:00:00Z"));
     assertTrue(back.containsKey(H1), "lookup by lowercase bare hex must hit the uppercase 0x row");
     assertEquals(AdoptionStatus.ADOPTED, back.get(H1).status());
   }
@@ -92,6 +95,7 @@ final class AuthoritativeVerdictCsvTest {
   @Test
   void absentColumnsAndEmptyInputAreEmpty() {
     assertTrue(AuthoritativeVerdictCsv.parseByHash(List.of()).isEmpty());
-    assertTrue(AuthoritativeVerdictCsv.parseByHash(List.of("block_no,hash,status,checked_at")).isEmpty());
+    assertTrue(
+        AuthoritativeVerdictCsv.parseByHash(List.of("block_no,hash,status,checked_at")).isEmpty());
   }
 }
