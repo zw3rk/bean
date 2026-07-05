@@ -75,7 +75,7 @@ final class ForgeAdoptionLedgerTest {
     assertEquals("true", c[6]);
     assertEquals("4398374", c[7]);
     assertEquals(HexFormat.of().formatHex(hash), c[8]);
-    assertEquals("local", c[9]);
+    assertEquals("local-canonical", c[9]);
     assertEquals("adopted", c[10]);
     assertEquals("true", c[11], "adopted numerator");
     assertEquals("", c[12], "no skip reason for an adopted forge");
@@ -176,7 +176,7 @@ final class ForgeAdoptionLedgerTest {
 
     assertEquals(1, rows.size());
     String[] c = rows.get(0).trim().split(",", -1);
-    assertEquals("local", c[9]);
+    assertEquals("local-canonical", c[9]);
     assertEquals("orphaned", c[10]);
     assertEquals("false", c[11], "orphaned led slot stays denominator-only");
     assertEquals("orphaned", c[12]);

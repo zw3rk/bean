@@ -34,8 +34,9 @@ import java.util.function.Consumer;
  *
  * <p>{@code led-slot-outcomes-<network>.csv} records the producer-side reason. {@link
  * ForgeAdoptionTracker} records the later network-side verdict for forged blocks. This class joins
- * those streams into {@code forge-adoption-ledger-<network>.csv}: one final row per KPI-relevant led
- * slot, with {@code eligible_led=true} as the denominator and {@code adopted=true} as the numerator.
+ * those streams into {@code forge-adoption-ledger-<network>.csv}: one final row per KPI-relevant
+ * led slot, with {@code eligible_led=true} as the denominator and {@code adopted=true} as the
+ * numerator.
  *
  * <p>Forged slots are held pending until the adoption tracker resolves ADOPTED/ORPHANED. Led slots
  * that never produced a block are terminal immediately and carry the producer skip reason.
@@ -69,7 +70,8 @@ public final class ForgeAdoptionLedger {
 
   private ForgeAdoptionLedger(String network, Consumer<String> rowSink) {
     this.csvPath =
-        MetricsCsvPath.fromProperty(ADOPTION_LEDGER_CSV_PROPERTY, network, ADOPTION_LEDGER_CSV_BASE);
+        MetricsCsvPath.fromProperty(
+            ADOPTION_LEDGER_CSV_PROPERTY, network, ADOPTION_LEDGER_CSV_BASE);
     this.rowSink = rowSink != null ? rowSink : this::appendToFile;
   }
 
@@ -153,7 +155,9 @@ public final class ForgeAdoptionLedger {
             true,
             Long.toString(pending.blockNo()),
             pending.hashHex(),
-            "local",
+            // #151: the verdict is read off bean's own local-canonical chain (chainDb.atNumber(N)),
+            // not a follow-it-back hash match — record the source so the CSV is self-describing.
+            "local-canonical",
             adopted ? "adopted" : "orphaned",
             Boolean.toString(adopted),
             adopted ? "" : "orphaned",
@@ -223,7 +227,8 @@ public final class ForgeAdoptionLedger {
     synchronized (csvLock) {
       try {
         if (!Files.exists(csvPath) || Files.size(csvPath) == 0) {
-          Files.writeString(csvPath, CSV_HEADER, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+          Files.writeString(
+              csvPath, CSV_HEADER, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
         }
         Files.writeString(csvPath, row, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
       } catch (IOException e) {

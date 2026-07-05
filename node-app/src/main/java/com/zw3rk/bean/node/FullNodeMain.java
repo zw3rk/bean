@@ -1817,18 +1817,28 @@ public final class FullNodeMain {
       // denominator rows.
       final ForgeAdoptionLedger forgeAdoptionLedger =
           producerMode ? new ForgeAdoptionLedger(network) : null;
-      // #114: the per-forge network ADOPTION verdict (📥 [adoption] … ADOPTED/ORPHANED). A
-      // producer's
-      // own ChainDb always reads "adopted" (it appends its own fork), so the only unbiased signal
-      // is
-      // the chain we FOLLOW: a block we forged is ADOPTED iff we later follow it back from the
-      // upstream, ORPHANED if the network outruns its slot without re-delivering it. As a passive
-      // follow-sink observer (empty appliedPoint ⇒ never constrains the resume point, idempotent on
-      // re-delivery) it watches the network chain; the producer calls onForged at each forge.
-      // Producer-only — a pure follower forges nothing. Feeds watch-forge-adoption-<network>.sh and
-      // the FAD-09 structured adoption ledger.
+      // #114/#151: the per-forge network ADOPTION verdict (📥 [adoption] … ADOPTED/ORPHANED). The
+      // verdict is read off bean's OWN local-canonical chain: because bean follows the network and
+      // rolls back off orphaned blocks, once the followed frontier settles past a forge's slot
+      // chainDb.atNumber(N) is authoritative — it carries our hash iff the network kept our block,
+      // a different hash iff it replaced it. (The prior "follow it back by hash" design was
+      // inverted:
+      // ChainSync never re-delivers a block we already hold, so every canonical self-forge timed
+      // out
+      // to ORPHANED — preprod 0% while ~80% on-chain; task #149 RCA.) The follow feed advances the
+      // observed network frontier via the composite sink + NodeFollower.onFollowed; the local
+      // oracle
+      // is trusted only while bean's follow tracks the network (the tip-slot supplier feeds the
+      // liveness guard) so a wedged fork can't masquerade as adopted. Producer-only — a pure
+      // follower
+      // forges nothing. Feeds watch-forge-adoption-<network>.sh and the FAD-09 adoption ledger.
       final ForgeAdoptionTracker forgeAdoption =
-          producerMode ? new ForgeAdoptionTracker(forgeAdoptionLedger) : null;
+          producerMode
+              ? new ForgeAdoptionTracker(
+                  forgeAdoptionLedger,
+                  n -> chainDb.atNumber(n).map(ImmutableDb.StoredBlock::hash),
+                  () -> chainDb.tip().map(ImmutableDb.StoredBlock::slotNo).orElse(Long.MIN_VALUE))
+              : null;
       if (forgeAdoption != null && followSink != null) {
         followSink = new CompositeBlockSink(List.of(followSink, forgeAdoption));
       }
