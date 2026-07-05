@@ -38,7 +38,7 @@ case "$NET" in
   preview)
     BUNDLE=$BASE/cardano-bean-5a6b0c336-darwin-arm64
     export JAVA_TOOL_OPTIONS="-Dcardano.bean.peer.leadership.off=true"  # #158 σ-undercount mitigation (hidden from ps)
-    PEER_RANK="${BEAN_PREVIEW_PEER_RANK:-tip-delivery}"                 # FAD-08: one-producer rollout; rollback=adoption
+    PEER_RANK="${BEAN_PREVIEW_PEER_RANK:-adoption}"                     # A5 #153: tip-delivery regressed preview to 41% (vs preprod adoption 67%); rolled back to adoption (uniform w/ preprod)
     FORGE_VETO="${BEAN_PREVIEW_FORGE_VETO:-monitor}"                    # FAD-08: owner-gated enforce flip; default monitor
     FORGE_MAX_SLOTS_BEHIND="${BEAN_PREVIEW_FORGE_MAX_SLOTS_BEHIND:-45}"
     FORGE_LATE_SPIN_MS="${BEAN_PREVIEW_FORGE_LATE_SPIN_MS:-2000}"
@@ -59,7 +59,7 @@ case "$NET" in
     BUNDLE=$BASE/cardano-bean-5a6b0c336-darwin-arm64
     cd "$PREPROD_CWD" || exit 1                                         # db → /Users/angerman/db/preprod
     ulimit -n 8192 2>/dev/null || true
-    PEER_RANK="${BEAN_PREPROD_PEER_RANK:-adoption}"                     # hold until preview tip-delivery soak passes
+    PEER_RANK="${BEAN_PREPROD_PEER_RANK:-adoption}"                     # proven; preview now uniform on adoption (A5 #153 rolled back tip-delivery)
     FORGE_VETO="${BEAN_PREPROD_FORGE_VETO:-monitor}"                    # FAD-08: owner-gated enforce flip; default monitor
     FORGE_MAX_SLOTS_BEHIND="${BEAN_PREPROD_FORGE_MAX_SLOTS_BEHIND:-45}"
     FORGE_LATE_SPIN_MS="${BEAN_PREPROD_FORGE_LATE_SPIN_MS:-2000}"
