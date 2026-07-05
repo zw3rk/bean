@@ -17,145 +17,170 @@
 package com.zw3rk.bean.node.regression;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.ChainOrder;
+import com.zw3rk.bean.consensus.SelectView;
 import com.zw3rk.bean.node.ForgeSyncGate;
+import com.zw3rk.bean.node.ForgeSyncGate.BestCandidateTip;
 import com.zw3rk.bean.node.ForgeSyncGate.LegacySkip;
 import com.zw3rk.bean.node.NodeConfig.ForgeVetoMode;
 import org.junit.jupiter.api.Test;
 
 /**
- * Regression for #177 — the live leios (magic-164 "Musashi") FOLLOW-STALL → STALE-FORGE orphan
- * (diagnosed 2026-07-05, bundle cardano-bean-25716fe6b).
+ * Regression for #177 — the leios (magic-164 "Musashi") FOLLOW-STALL → STALE-FORGE gate, <b>after
+ * the peer-ahead-by-height recalibration</b> (the first #177 fix used a raw wall-clock slot floor
+ * that MISCALIBRATED for the low-density net and was actively WEDGING the producer).
  *
- * <p><b>The live incident.</b> bean's adopted tip FROZE (e.g. slot 3248616) for ~150-385 s, falling
- * further behind wall-clock each 30 s {@code 📊 lat} sample ({@code behind wall-clock 22s → 82s → …
- * → 385s}), while {@code network 0} — no peer surfaced a higher tip during the freeze (the
- * candidate fragments froze with the keepalive-masked ChainSync). During the freeze bean was a slot
- * leader, so it forged on the STALE tip and the network — which had moved on — orphaned it (0/3
- * post-restart adopted).
+ * <p><b>Why the original wall-clock floor was wrong.</b> leios runs {@code --forge-veto off}, so
+ * {@code ForgeSyncGate.legacyForgeSkip} governs. The first #177 fix added an UNCONDITIONAL floor:
+ * skip when bean's tip is &gt; {@code --forge-max-slots-behind} (45) slots behind wall-clock. But
+ * on Musashi (f=0.05, 1 s slots ⇒ 70-180 s block gaps) a <b>current head</b> is legitimately 45+
+ * slots behind wall-clock between EVERY normal block — even when it IS the true tip. So the floor
+ * skipped <em>legitimate</em> forges every gap (fewer blocks = worse), the exact symptom of the
+ * wedge.
  *
- * <p><b>Why the existing gate missed it.</b> leios runs {@code --forge-veto off}, so {@code
- * ForgeSyncGate.legacyForgeSkip} governs. Its {@link ForgeSyncGate#caughtUp} #68 wall-clock
- * backstop only engages when the announced-tip signal is <em>stale</em> ({@code !networkTipFresh}).
- * But a keepalive-masked stall keeps peers announcing their (frozen) tips over ChainSync, so {@code
- * networkTipObservedAtMillis} keeps refreshing and {@code networkTipFresh} stays TRUE — the
- * backstop never fires — while the running-max network tip equals bean's own frozen tip ({@code
- * network 0}), so the announced-tip axis also passes. Both axes read "caught up" and bean forges
- * the stale tip.
+ * <p><b>The recalibration.</b> Bean is "behind" not when the clock has moved on but when a PEER has
+ * a higher block it is not receiving. The floor now gates on {@link
+ * ForgeSyncGate#behindNetworkByHeight}: skip ({@link LegacySkip#TIP_TOO_STALE}) only when a
+ * <em>validated</em> cross-peer candidate chain is at a strictly greater block number than bean's
+ * adopted tip. When no peer is ahead — the "network 0" state, a frozen tip with the running-max
+ * peer height level with ours — the frozen tip is a normal inter-block gap and bean MUST still
+ * forge on it. It fails open when bean is not following a network (sole producer / devnet).
  *
- * <p><b>The fix (#177).</b> An UNCONDITIONAL wall-clock staleness floor ({@link
- * ForgeSyncGate#tipTooStaleToForge}) is now applied in the OFF/MONITOR composite too (not just the
- * ENFORCE late-spin): a tip more than {@code --forge-max-slots-behind} (default 45) slots behind
- * wall-clock is {@link LegacySkip#TIP_TOO_STALE} regardless of the peer "fresh" signal, so bean
- * skips the leader slot instead of forging a guaranteed born-orphan. It fails open when bean is not
- * following a network (sole producer / devnet), preserving M3.5 liveness.
- *
- * <p>This pins the decision so it can never silently regress: the pre-#177 gate (no floor) FORGES
- * the 150-behind frozen tip; the #177 gate SKIPs it; a fresh tip still forges; and the
- * sole-producer path is never blocked.
+ * <p>This pins the corrected decision: a tip 150 slots behind wall-clock with NO peer ahead FORGES
+ * (the miscalibration is gone); a validated peer strictly ahead by height SKIPs; the sole-producer
+ * path is never blocked; ENFORCE defers to the event-driven veto.
  */
 final class Regression_177_leios_follow_stall_stale_forge {
 
   private static final ChainOrder ORDER = ChainOrder.conway();
-  private static final long K = 45; // --forge-max-slots-behind default
 
-  // The live freeze: bean's frozen tip, and wall-clock 150 slots past it (behind wall-clock ~150s).
-  private static final long FROZEN_TIP = 3_248_616L;
-  private static final long WALL_STALLED =
-      FROZEN_TIP + 150; // 150 slots behind — deep in the freeze
+  // The live freeze: bean's frozen tip slot, and wall-clock 150 slots past it (behind wall-clock
+  // ~150 s — the incident). On a low-density net this is a NORMAL inter-block gap, not staleness.
+  private static final long FROZEN_TIP_SLOT = 3_248_616L;
+  private static final long WALL_STALLED = FROZEN_TIP_SLOT + 150;
+  private static final long BEAN_BLOCK = 900_000L; // bean's adopted tip block number
+
+  private static SelectView view(long blockNo, long slot) {
+    return new SelectView(blockNo, slot, new byte[0], 0, new byte[0]);
+  }
+
+  private static BestCandidateTip cand(long blockNo, long slot) {
+    return new BestCandidateTip(view(blockNo, slot), new byte[32]);
+  }
 
   /**
-   * The exact composite {@code mayForge} evaluates, with the WALL-CLOCK FLOOR — null tip/candidate
-   * views so the #101 fork sub-gate fails open and ONLY the caught-up gate + the #177 floor decide.
-   * The crux: {@code networkTipFresh=true} (peers keep announcing) and the running-max network tip
-   * == our frozen tip (the {@code network 0} symptom), so the caught-up gate passes.
+   * The exact composite {@code mayForge} evaluates. {@code networkTipFresh=true} and the
+   * running-max network tip == our frozen tip slot ("network 0"), so the caught-up gate passes and
+   * ONLY the peer-ahead-by-height floor + the equal-height VRF fork gate decide.
    */
-  private static LegacySkip skipWithFloor(
-      ForgeVetoMode mode, long beanTip, long wallClock, boolean following) {
+  private static LegacySkip skip(
+      ForgeVetoMode mode, SelectView ourTip, BestCandidateTip bestCandidate, boolean following) {
     return ForgeSyncGate.legacyForgeSkip(
         mode,
-        beanTip,
-        /* networkTipSlot= */ beanTip, // running max froze at our own tip ("network 0")
-        wallClock,
+        /* beanTipSlot= */ ourTip.slot(),
+        /* networkTipSlot= */ ourTip.slot(), // running max froze at our own tip ("network 0")
+        WALL_STALLED,
         /* networkTipFresh= */ true, // keepalive-masked stall keeps the signal "fresh"
-        /* ourTipView= */ null,
-        /* bestCandidate= */ null,
+        ourTip,
+        bestCandidate,
         /* abandonOwnForkAtEqualHeight= */ true,
         ORDER,
-        K,
         following);
   }
 
-  /** The pre-#177 gate (no wall-clock floor) — the buggy behaviour that forged the born-orphan. */
-  private static LegacySkip skipNoFloor(ForgeVetoMode mode, long beanTip, long wallClock) {
-    return ForgeSyncGate.legacyForgeSkip(
-        mode,
-        beanTip,
-        /* networkTipSlot= */ beanTip,
-        wallClock,
-        /* networkTipFresh= */ true,
-        /* ourTipView= */ null,
-        /* bestCandidate= */ null,
-        /* abandonOwnForkAtEqualHeight= */ true,
-        ORDER);
-  }
-
   @Test
-  void preFixGateForgesTheFrozenStaleTip() {
-    // The bug as deployed: with a fresh peer signal at our own frozen tip, the pre-#177 gate reads
-    // "caught up" and returns NONE (forge) — the exact stale forge the incident produced.
+  void lowDensityFrozenTipWithNoPeerAheadStillForges() {
+    // THE KEY FIX: the tip is 150 slots behind wall-clock (a normal low-density gap) and NO peer is
+    // ahead by height — the candidate is level with our tip (network 0). The old wall-clock floor
+    // SKIPPED this (the wedge); the recalibrated gate FORGES it. A peer serving our own block back
+    // (byte-identical candidate) is not "ahead", so the equal-height VRF gate also passes.
+    SelectView ourTip = view(BEAN_BLOCK, FROZEN_TIP_SLOT);
+    BestCandidateTip level = cand(BEAN_BLOCK, FROZEN_TIP_SLOT); // same height ⇒ no peer ahead
     assertEquals(
         LegacySkip.NONE,
-        skipNoFloor(ForgeVetoMode.OFF, FROZEN_TIP, WALL_STALLED),
-        "pre-#177: a 150-slot-behind frozen tip FORGES (no wall-clock floor) — the born-orphan");
+        skip(ForgeVetoMode.OFF, ourTip, level, /* following= */ true),
+        "OFF (the live leios mode): a current head far behind wall-clock but with no peer ahead"
+            + " FORGES — no more mis-skipping legitimate low-density forges");
+    assertEquals(
+        LegacySkip.NONE,
+        skip(ForgeVetoMode.MONITOR, ourTip, level, /* following= */ true),
+        "MONITOR matches — the peer-ahead floor governs OFF and MONITOR alike");
   }
 
   @Test
-  void fixSkipsTheFrozenStaleTipInOffAndMonitor() {
-    // The #177 floor catches it in BOTH live modes: 150 slots behind wall-clock > K=45 ⇒
-    // TIP_TOO_STALE.
+  void aValidatedPeerStrictlyAheadByHeightSkips() {
+    // The genuine "behind the network" case: a validated peer chain is at a strictly greater block
+    // number than bean's tip — forging on the lower tip is a guaranteed born-orphan. This is the
+    // signal that replaces wall-clock lag; it fires in both live modes.
+    SelectView ourTip = view(BEAN_BLOCK, FROZEN_TIP_SLOT);
+    BestCandidateTip ahead =
+        cand(BEAN_BLOCK + 3, FROZEN_TIP_SLOT + 3); // a peer holds 3 blocks more
     assertEquals(
         LegacySkip.TIP_TOO_STALE,
-        skipWithFloor(ForgeVetoMode.OFF, FROZEN_TIP, WALL_STALLED, /* following= */ true),
-        "OFF (the live leios mode) skips a tip 150 slots behind wall-clock");
+        skip(ForgeVetoMode.OFF, ourTip, ahead, /* following= */ true),
+        "OFF skips when a validated peer chain is strictly higher by block number");
     assertEquals(
         LegacySkip.TIP_TOO_STALE,
-        skipWithFloor(ForgeVetoMode.MONITOR, FROZEN_TIP, WALL_STALLED, /* following= */ true),
-        "MONITOR matches — the wall-clock floor governs OFF and MONITOR alike");
+        skip(ForgeVetoMode.MONITOR, ourTip, ahead, /* following= */ true),
+        "MONITOR matches — provably behind the network by height ⇒ skip");
   }
 
   @Test
-  void aFreshTipStillForges() {
-    // A briefly-behind-but-live node (a few slots behind, ≤ K) must still forge — the floor must
-    // not
-    // suppress a healthy producer.
+  void soleProducerIsNeverBlocked() {
+    // A sole producer / devnet (never observed a peer tip) IS the chain: it has no validated
+    // cross-peer candidate, so both the floor and the #101 fork gate fail open (protects M3.5
+    // liveness), even with its tip far behind wall-clock.
+    SelectView ourTip = view(BEAN_BLOCK, FROZEN_TIP_SLOT);
     assertEquals(
         LegacySkip.NONE,
-        skipWithFloor(ForgeVetoMode.OFF, FROZEN_TIP, FROZEN_TIP + 5, /* following= */ true),
-        "a tip only 5 slots behind wall-clock is fresh ⇒ forge");
+        skip(ForgeVetoMode.OFF, ourTip, /* bestCandidate= */ null, /* following= */ false),
+        "a sole producer (no candidate, not following a network) forges (fail-open)");
+  }
+
+  @Test
+  void noValidatedCandidateFailsOpen() {
+    // Single-peer bootstrap / a decode hiccup: no validated candidate snapshot ⇒ the floor fails
+    // open (never blocks a devnet's only forger, exactly as the #101 fork gate does).
+    SelectView ourTip = view(BEAN_BLOCK, FROZEN_TIP_SLOT);
     assertEquals(
         LegacySkip.NONE,
-        skipWithFloor(ForgeVetoMode.OFF, FROZEN_TIP, FROZEN_TIP + K, /* following= */ true),
-        "exactly K behind is still forgeable (the floor is strict >)");
+        skip(ForgeVetoMode.OFF, ourTip, /* bestCandidate= */ null, /* following= */ true),
+        "no validated candidate ⇒ fail-open (forge)");
+  }
+
+  @Test
+  void behindNetworkByHeightFloorPredicate() {
+    // The pure floor predicate in isolation: it fires ONLY on a validated candidate strictly higher
+    // than our tip AND while following a network; a level candidate ("network 0"), a not-following
+    // sole producer, and a null candidate/own-tip all fail open.
+    SelectView ourTip = view(BEAN_BLOCK, FROZEN_TIP_SLOT);
+    BestCandidateTip higher = cand(BEAN_BLOCK + 1, FROZEN_TIP_SLOT + 1);
+    BestCandidateTip level = cand(BEAN_BLOCK, FROZEN_TIP_SLOT);
+    assertTrue(
+        ForgeSyncGate.behindNetworkByHeight(ourTip, higher, /* following= */ true),
+        "a validated peer strictly higher while following ⇒ behind the network by height");
+    assertFalse(
+        ForgeSyncGate.behindNetworkByHeight(ourTip, level, /* following= */ true),
+        "a candidate LEVEL with our tip (network 0) is not ahead ⇒ forge the current head");
+    assertFalse(
+        ForgeSyncGate.behindNetworkByHeight(ourTip, higher, /* following= */ false),
+        "not following a network (sole producer) ⇒ fail-open even with a higher candidate");
+    assertFalse(
+        ForgeSyncGate.behindNetworkByHeight(ourTip, null, /* following= */ true),
+        "no validated candidate ⇒ fail-open");
   }
 
   @Test
   void enforceDefersToTheEventDrivenVeto() {
     // ENFORCE hands the stale-tip decision to the LateForgeSpinner, so the composite steps aside.
+    SelectView ourTip = view(BEAN_BLOCK, FROZEN_TIP_SLOT);
+    BestCandidateTip ahead = cand(BEAN_BLOCK + 3, FROZEN_TIP_SLOT + 3);
     assertEquals(
         LegacySkip.NONE,
-        skipWithFloor(ForgeVetoMode.ENFORCE, FROZEN_TIP, WALL_STALLED, /* following= */ true),
+        skip(ForgeVetoMode.ENFORCE, ourTip, ahead, /* following= */ true),
         "ENFORCE defers the stale-tip decision to the bounded late-spin (legacy gate off)");
-  }
-
-  @Test
-  void soleProducerIsNeverBlocked() {
-    // A sole producer / devnet (never observed a peer tip) IS the chain — its own tip is never "too
-    // stale". following=false ⇒ the floor fails open (protects M3.5 liveness).
-    assertEquals(
-        LegacySkip.NONE,
-        skipWithFloor(ForgeVetoMode.OFF, FROZEN_TIP, FROZEN_TIP + 100_000, /* following= */ false),
-        "a sole producer is never wall-clock-vetoed, even 100k slots behind (fail-open)");
   }
 }

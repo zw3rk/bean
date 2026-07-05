@@ -544,15 +544,16 @@ final class ProducerWiring {
             SelectView ourTipView = safeTipView(chainDb);
             ForgeSyncGate.BestCandidateTip bestCand = bestCandidateView.get();
             // #177: whether bean is following a real network (a peer tip was ever observed). Gates
-            // the wall-clock staleness floor below — a sole producer / devnet (never observed a
-            // peer
-            // tip) IS the chain, so its own tip is never "too stale". Same condition as the ENFORCE
-            // late-spin's `following`, so OFF/MONITOR and ENFORCE agree on when the floor applies.
+            // the peer-ahead-by-height staleness floor below — a sole producer / devnet (never
+            // observed a peer tip) IS the chain, so its own tip is never "behind the network". Same
+            // condition as the ENFORCE late-spin's `following`, so OFF/MONITOR and ENFORCE agree.
             boolean following = observedAt != Long.MIN_VALUE;
             // The composite clamps the announced tip to wall-clock, applies the caught-up gate, the
-            // #177 unconditional wall-clock staleness floor (does NOT trust `netFresh` — a
-            // keepalive-masked stall keeps it true while the follow is blind), then the #101
-            // validated-candidate gate (first that fires wins); all fail open.
+            // #177 peer-ahead-by-height floor (recalibrated from a raw wall-clock slot lag, which
+            // mis-skipped legitimate forges on a low-density net where a current head is normally
+            // far behind wall-clock — it now skips only when a VALIDATED peer chain is strictly
+            // higher), then the #101 equal-height VRF fork gate (first that fires wins); all fail
+            // open.
             ForgeSyncGate.LegacySkip skip =
                 ForgeSyncGate.legacyForgeSkip(
                     forgeVetoMode,
@@ -564,7 +565,6 @@ final class ProducerWiring {
                     bestCand,
                     abandonOwnForkAtEqualHeight,
                     forgeChainOrder,
-                    forgeMaxSlotsBehind,
                     following);
             if (skip == ForgeSyncGate.LegacySkip.BEHIND_NETWORK) {
               long netTip = Math.min(networkTipSlot.getAsLong(), wallClockSlot);
@@ -582,10 +582,12 @@ final class ProducerWiring {
               long w = lastSyncWarnSlot.get();
               if (dueForSyncWarn(w, wallClockSlot)
                   && lastSyncWarnSlot.compareAndSet(w, wallClockSlot)) {
+                long candBlk = bestCand != null ? bestCand.view().blockNo() : Long.MIN_VALUE;
                 System.err.printf(
-                    "⚒️  not leading slot %d: bean tip %d is %d slots behind wall-clock (> %d) — a"
-                        + " frozen/blind follow tip, skipping rather than forging a born-orphan%n",
-                    wallClockSlot, beanTip, wallClockSlot - beanTip, forgeMaxSlotsBehind);
+                    "⚒️  not leading slot %d: bean tip block %d is behind a validated peer chain at"
+                        + " block %d — provably behind the network by height, skipping rather than"
+                        + " forging a born-orphan%n",
+                    wallClockSlot, ourBlockNo, candBlk);
               }
               return false;
             }

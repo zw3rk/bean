@@ -229,9 +229,9 @@ public final class ForgeSyncGate {
       BestCandidateTip bestCandidate,
       boolean abandonOwnForkAtEqualHeight,
       ChainOrder order) {
-    // Pre-#177 overload without the unconditional wall-clock staleness floor: delegate with the
-    // floor DISABLED (followingNetwork=false ⇒ tipTooStaleToForge fails open). Retained so callers
-    // that don't supply the floor params keep the exact caught-up + fork-choice behaviour.
+    // Pre-#177 overload without the peer-ahead staleness floor: delegate with the floor DISABLED
+    // (followingNetwork=false ⇒ behindNetworkByHeight fails open). Retained so callers that don't
+    // supply the floor param keep the exact caught-up + fork-choice behaviour.
     return legacyForgeSkip(
         mode,
         beanTipSlot,
@@ -242,28 +242,35 @@ public final class ForgeSyncGate {
         bestCandidate,
         abandonOwnForkAtEqualHeight,
         order,
-        Long.MAX_VALUE,
         /* followingNetwork= */ false);
   }
 
   /**
-   * #177 (leios follow-stall → stale-forge): {@link #legacyForgeSkip} PLUS the unconditional
-   * wall-clock staleness floor. Between the caught-up gate and the #101 fork-choice gate it applies
-   * {@link #tipTooStaleToForge}: a tip more than {@code maxSlotsBehindWallClock} slots behind
-   * wall-clock is skipped ({@link LegacySkip#TIP_TOO_STALE}) even in OFF/MONITOR.
+   * #177 (leios follow-stall → stale-forge), <b>recalibrated to peer-ahead-by-height</b>: {@link
+   * #legacyForgeSkip} PLUS a staleness floor that skips ({@link LegacySkip#TIP_TOO_STALE}) only
+   * when bean is <em>provably behind the network by height</em> — a validated peer chain is
+   * strictly higher ({@link #behindNetworkByHeight}) — never on raw wall-clock slot lag.
    *
-   * <p>Why this is needed on top of {@link #caughtUp}'s #68 backstop: that backstop only engages
-   * when the announced-tip signal is <em>stale</em> ({@code !networkTipFresh}). On the live leios
-   * keepalive-masked follow stall the peers keep announcing their (frozen) tips over ChainSync, so
-   * {@code networkTipObservedAtMillis} keeps refreshing and {@code networkTipFresh} stays true —
-   * the backstop never fires — while bean's own tip freezes 150-385 s behind wall-clock and it
-   * forges a guaranteed-orphan stale block. This floor does not trust that signal; it fails open
-   * only when bean is not following a network at all (sole producer / devnet — see {@link
-   * #tipTooStaleToForge}), so a leios producer running {@code --forge-veto off} no longer forges on
-   * a frozen tip. In ENFORCE the whole gate steps aside (the {@link LateForgeSpinner} owns it).
+   * <p><b>Why the floor is height-based, not wall-clock.</b> The original #177 floor used {@link
+   * #tipTooStaleToForge}: a tip more than {@code --forge-max-slots-behind} slots behind wall-clock
+   * was skipped. That is <em>miscalibrated for a low-density net</em> (leios/Musashi: f=0.05, 1 s
+   * slots ⇒ 70-180 s block gaps): a <b>current head</b> is legitimately many slots behind
+   * wall-clock even when it is the true tip, so the wall-clock floor skipped legitimate forges
+   * every gap (fewer blocks = worse). The correct "we are behind" signal is not the clock but the
+   * network: bean is behind only when a peer has a <em>higher block</em> it is not receiving. When
+   * no peer is ahead — the "network 0" state, a frozen tip with the running-max peer height level
+   * with ours — the frozen tip is normal (no newer block exists yet) and bean MUST still forge on
+   * it. So the floor gates on {@link #behindNetworkByHeight} (the validated cross-peer candidate,
+   * which a liar's unvalidatable headers cannot inflate and which drops when a peer disconnects),
+   * not the clock. It fails open when bean is not following a network (sole producer / devnet),
+   * preserving M3.5 liveness. In ENFORCE the whole gate steps aside (the {@link LateForgeSpinner}
+   * owns it).
    *
-   * @param maxSlotsBehindWallClock the wall-clock floor (typically {@code
-   *     --forge-max-slots-behind})
+   * <p>This is strictly more correct on the higher-density nets too (preview/preprod): there a tip
+   * 45+ slots behind wall-clock almost always coincides with a peer being ahead by height, so the
+   * skip decision is unchanged — except in the rare quiet stretch where bean IS the head, where
+   * peer-ahead correctly forges rather than mis-skipping.
+   *
    * @param followingNetwork whether bean is following a real network (a peer tip was ever observed)
    */
   public static LegacySkip legacyForgeSkip(
@@ -276,7 +283,6 @@ public final class ForgeSyncGate {
       BestCandidateTip bestCandidate,
       boolean abandonOwnForkAtEqualHeight,
       ChainOrder order,
-      long maxSlotsBehindWallClock,
       boolean followingNetwork) {
     if (!legacySkipsActive(mode)) {
       return LegacySkip.NONE; // ENFORCE: the event-driven veto owns the decision.
@@ -291,13 +297,40 @@ public final class ForgeSyncGate {
         MAX_SLOTS_BEHIND_WALLCLOCK)) {
       return LegacySkip.BEHIND_NETWORK;
     }
-    if (tipTooStaleToForge(beanTipSlot, wallClockSlot, maxSlotsBehindWallClock, followingNetwork)) {
+    if (behindNetworkByHeight(ourTipView, bestCandidate, followingNetwork)) {
       return LegacySkip.TIP_TOO_STALE;
     }
     if (!onBestValidatedChain(ourTipView, bestCandidate, abandonOwnForkAtEqualHeight, order)) {
       return LegacySkip.ON_WORSE_FORK;
     }
     return LegacySkip.NONE;
+  }
+
+  /**
+   * #177 (recalibrated): is bean <b>provably behind the network by height</b> — i.e. a validated
+   * cross-peer candidate chain is at a <em>strictly greater</em> block number than bean's adopted
+   * tip? This is the peer-ahead-by-height signal that replaces the miscalibrated wall-clock floor:
+   * on a low-density net a current head is legitimately far behind wall-clock, so only a peer with
+   * a higher block proves bean is actually behind (rather than at a normal inter-block gap).
+   *
+   * <p>Uses the <em>validated</em> candidate (not a raw advertised tip): a liar cannot inflate it
+   * with unvalidatable headers, and it drops when the peer disconnects — so it can neither suppress
+   * forging forever nor be gamed, exactly the robustness a forge-skip trigger needs.
+   *
+   * <p><b>Fail-open.</b> {@code !followingNetwork} (sole producer / devnet — its own tip IS the
+   * tip) or a {@code null} candidate / own-tip view (single-peer bootstrap, or a decode hiccup)
+   * never blocks: the floor only adds a skip when there is positive evidence a validated peer is
+   * higher.
+   */
+  public static boolean behindNetworkByHeight(
+      SelectView ourTipView, BestCandidateTip best, boolean followingNetwork) {
+    if (!followingNetwork) {
+      return false; // no real network ⇒ our tip is the tip ⇒ never behind
+    }
+    if (best == null || ourTipView == null) {
+      return false; // no validated candidate / no own tip ⇒ fail-open
+    }
+    return best.view().blockNo() > ourTipView.blockNo();
   }
 
   /**
@@ -332,11 +365,14 @@ public final class ForgeSyncGate {
     /** The caught-up gate fired: bean's tip lags the network tip / wall-clock. */
     BEHIND_NETWORK,
     /**
-     * #177 the unconditional wall-clock floor fired: bean's adopted tip is more than {@code
-     * maxSlotsBehindWallClock} slots behind wall-clock — a frozen/blind follow whose tip the
-     * network has provably moved past, so forging on it is a guaranteed born-orphan. Unlike {@link
-     * #BEHIND_NETWORK} this does NOT trust the peer "fresh" signal (a keepalive-masked stall keeps
-     * peers announcing tips while the follow is blind), so it fires in OFF/MONITOR too.
+     * #177 (recalibrated to peer-ahead-by-height) the network-height floor fired: a validated
+     * cross-peer candidate chain is at a <em>strictly greater</em> block number than bean's adopted
+     * tip ({@link #behindNetworkByHeight}), so bean is provably behind the network and forging on
+     * its lower tip is a guaranteed born-orphan. Distinct from {@link #ON_WORSE_FORK} (an
+     * <em>equal-height</em> sibling that wins the Praos VRF tiebreak): this is the strictly-behind
+     * height axis. The original #177 floor gated on raw wall-clock slot lag, which mis-skipped
+     * legitimate forges on a low-density net (a current head is normally far behind wall-clock);
+     * the peer-ahead-by-height signal fires only when a peer actually has a higher block.
      */
     TIP_TOO_STALE,
     /**
