@@ -88,13 +88,19 @@ case "$NET" in
     sleep 3
     KEYS=$BASE/keys-leios; NODELOG=$BASE/leios/node.log
     # MULTI-PEER FOLLOW: --peers routes the follow through MultiPeerFollower (stall watchdog + fast
-    # eviction + pipelined ChainSync + #171 no-relay equal-height self-abandon) so a single-upstream
-    # stall no longer strands the producer on a stale fork. --target is KEPT (magic-164 + process
-    # marker; harmless on the multi-peer path). Needs the from-genesis multi-peer seed bundle. All
-    # magic-164 stake advertises the one leios-node relay (peer-snapshot.json), so --ledger-peers only
+    # eviction + pipelined ChainSync + #171 equal-height self-abandon) so a single-upstream stall no
+    # longer strands the producer on a stale fork. --target is KEPT (magic-164 + process marker;
+    # harmless on the multi-peer path). Needs the from-genesis multi-peer seed bundle. All magic-164
+    # stake advertises the one leios-node relay (peer-snapshot.json), so --ledger-peers only
     # augments/churns it. Keep in SYNC with leios-supervisor.sh (the live launcher).
+    # --abandon-equal-height-fork (#171 Lever 2, RCA a9cd5e67): bean OWNS a --relay here, so the
+    # default gate (producerMode && relays.isEmpty()) would DISABLE the equal-height self-abandon —
+    # the ~99% leios orphan cause. Musashi orphans bean's forge regardless of the relay, so at equal
+    # height bean must abandon its private fork for the network branch. preview/preprod OMIT this flag
+    # (they win with the relay assumption and keep the strict VRF tiebreak).
     ARGS=(--network leios --target leios-node.play.dev.cardano.org:3001:164 --db-dir db/leios
       --peers leios-node.play.dev.cardano.org:3001 --ledger-peers 8 --follow-pipeline-depth 16
+      --abandon-equal-height-fork
       --relay 149.248.207.219:4003
       --relay-auth-skey "$BASE/relay-creds/leios/relay-auth.skey"
       --relay-auth-cert "$BASE/relay-creds/leios/relay-auth.cert"

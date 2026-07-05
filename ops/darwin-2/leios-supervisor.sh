@@ -79,7 +79,10 @@ while true; do
   # through MultiPeerFollower.followMultiPeer, which has the FollowStallWatchdog + fast per-peer
   # eviction + pipelined ChainSync natively, AND the #171 equal-height self-abandon a producer still
   # needs even with its owned relay: at equal height it abandons a private fork for the network's branch
-  # instead of stranding on a 100%-orphan strand. --target is KEPT: it still
+  # instead of stranding on a 100%-orphan strand. That abandon is DISABLED by default when a --relay is
+  # present (producerMode && relays.isEmpty()), so `--abandon-equal-height-fork` (#171 Lever 2, RCA
+  # a9cd5e67) is REQUIRED here to force it on — without it bean orphaned ~99% of its leios forges.
+  # --target is KEPT: it still
   # supplies the magic-164 + the unique process marker `--target ...:164`, harmless on the multi-peer
   # path (peers drive the follow). REQUIRES a bundle carrying the from-genesis multi-peer seed
   # (followMultiPeer used to demand --snapshot; magic-164 is snapshot-less, so the per-peer header
@@ -99,6 +102,7 @@ while true; do
     com.zw3rk.bean.node.FullNodeMain \
     --network leios --target leios-node.play.dev.cardano.org:3001:164 \
     --peers leios-node.play.dev.cardano.org:3001 --ledger-peers 8 --follow-pipeline-depth 16 \
+    --abandon-equal-height-fork \
     --db-dir db/leios \
     --relay 149.248.207.219:4003 \
     --relay-auth-skey "$BASE/relay-creds/leios/relay-auth.skey" \
