@@ -203,4 +203,61 @@ final class BlockDagTest {
   void canonicalChainIsEmptyWithNoHeaders() {
     assertTrue(new BlockDag("preview").canonicalChain().isEmpty());
   }
+
+  // ── window pruning (bounds the DAG as the append-only feed grows without limit) #52
+  // ─────────────
+
+  @Test
+  void maxSlotReportsTheGreatestObservedSlot() {
+    BlockDag dag = new BlockDag("preview");
+    assertEquals(Long.MIN_VALUE, dag.maxSlot(), "empty DAG has no max slot");
+    dag.addHeader(h(0x0A), h(0x00), 100, 10);
+    dag.addHeader(h(0x0B), h(0x0A), 205, 11);
+    dag.addHeader(h(0x0C), h(0x0A), 150, 11);
+    assertEquals(205, dag.maxSlot());
+  }
+
+  @Test
+  void pruneBelowDropsAncientBlocksButKeepsRecentForkAnchors() {
+    // An ancient linear prefix (slots 1..3) then a recent fork at slot 100 (anchor) with two
+    // children at 101. Pruning below 100 must drop the ancient prefix yet KEEP the fork anchor +
+    // both children (an in-window block's direct parent is retained), so the fork still resolves.
+    BlockDag dag = new BlockDag("preview");
+    dag.addHeader(h(0x01), h(0x00), 1, 1);
+    dag.addHeader(h(0x02), h(0x01), 2, 2);
+    dag.addHeader(h(0x03), h(0x02), 3, 3); // ancient tip (anchor of the recent fork)
+    dag.addHeader(h(0x0A), h(0x03), 100, 4); // recent: anchor 0x03 gains competing children
+    dag.addHeader(h(0x0B), h(0x03), 100, 4);
+    dag.addHeader(h(0x1A), h(0x0A), 101, 5); // branch A extends
+    dag.addHeader(h(0x2A), h(0x1A), 102, 6);
+
+    assertEquals(7, dag.size());
+    dag.pruneBelow(100); // keep slot ≥ 100 plus their direct parents (the anchor 0x03 at slot 3)
+
+    // 0x01, 0x02 are gone; 0x03 (anchor, slot 3) is retained as the parent of in-window children.
+    assertEquals(5, dag.size(), "ancient 0x01/0x02 pruned; anchor + recent kept");
+
+    // The recent fork still resolves with the winner spanning the kept in-window blocks.
+    List<ForkResolution> res = dag.resolveForks(2);
+    assertEquals(1, res.size());
+    ForkResolution fr = res.get(0);
+    assertTrue(fr.resolved(), "the recent fork is intact after pruning and resolves");
+    assertEquals(hex(0x03), fr.anchorHash(), "the anchor one block below the floor is preserved");
+    assertEquals(hex(0x2A), fr.winner().orElseThrow().tipHash());
+    assertEquals(hex(0x0B), fr.losers().get(0).tipHash());
+  }
+
+  @Test
+  void pruneBelowForgetsRolledBackTipsThatAgedOut() {
+    BlockDag dag = new BlockDag("preview");
+    dag.addHeader(h(0x0A), h(0x00), 5, 1); // ancient tip
+    dag.addHeader(h(0x0B), h(0x00), 200, 1); // recent, unrelated
+    dag.recordRollback(hex(0x0A)); // a rollback off the ancient tip
+
+    dag.pruneBelow(100); // 0x0A (slot 5) ages out
+    assertEquals(1, dag.size());
+    // The ancient rolled-back tip is forgotten (it can no longer corroborate any live fork), so the
+    // rolledBackTips set stays bounded to the window.
+    assertTrue(dag.resolveForks(2).isEmpty(), "no forks remain");
+  }
 }

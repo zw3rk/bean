@@ -30,16 +30,28 @@ import java.util.Properties;
  * @param coordinatorUrl when non-empty, fetch bodies from this coordinator's {@code GET /v1/bodies}
  *     (the GLOBAL_DEDUP profile, where bodies live in R2); empty ⇒ read the local {@code raw/}
  *     store
+ * @param fetchConcurrency max in-flight coordinator body fetches (coordinator path only, #59)
+ * @param fetchTimeoutMillis per-fetch wall-clock bound; a slower body is dropped+counted, retried
  */
 public record EnricherConfig(
-    Path dataDir, Path outDir, long intervalMillis, String coordinatorUrl) {
+    Path dataDir,
+    Path outDir,
+    long intervalMillis,
+    String coordinatorUrl,
+    int fetchConcurrency,
+    long fetchTimeoutMillis) {
 
   public static EnricherConfig fromProperties(Properties p) {
     return new EnricherConfig(
         Path.of(p.getProperty("enricher.data.dir", "sentry-ingest-data")),
         Path.of(p.getProperty("enricher.out.dir", "sentry-enriched")),
         longProp(p, "enricher.interval.millis", 5_000),
-        p.getProperty("enricher.coordinator.url", "").trim());
+        p.getProperty("enricher.coordinator.url", "").trim(),
+        (int) longProp(p, "enricher.fetch.concurrency", CoordinatorEnricher.DEFAULT_CONCURRENCY),
+        longProp(
+            p,
+            "enricher.fetch.timeout.millis",
+            CoordinatorEnricher.DEFAULT_FETCH_TIMEOUT.toMillis()));
   }
 
   private static long longProp(Properties p, String key, long dflt) {

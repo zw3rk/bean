@@ -255,7 +255,12 @@ CREATE TABLE IF NOT EXISTS sentry.fork_branch
     updated_at      DateTime DEFAULT now()
 )
 ENGINE = ReplacingMergeTree(updated_at)
-ORDER BY (network, fork_anchor, branch_tip);
+ORDER BY (network, fork_anchor, branch_tip)
+-- Retention hard-cap (2026-07-04 incident): each row carries the branch's ENTIRE block_hashes array,
+-- so a full-history dump bloated this table to 260 GiB and filled Box A's disk. The forktracker fix
+-- (bounded/windowed output) is the real cure; this 14-day TTL is a belt-and-suspenders cap so it can
+-- never grow unbounded again. Applied live via ALTER TABLE … MODIFY TTL on 2026-07-04.
+TTL updated_at + INTERVAL 14 DAY;
 
 -- The fate of each transaction stranded on a losing (orphaned) branch (design §C.3). One row per
 -- (fork, losing block, tx). fate is computed by the pure LostTxFateClassifier against the winning

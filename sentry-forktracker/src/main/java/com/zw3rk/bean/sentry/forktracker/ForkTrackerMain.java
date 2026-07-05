@@ -62,10 +62,37 @@ public final class ForkTrackerMain {
     String blockContents = props.getProperty("forktracker.block.contents", "").trim();
     Path blockContentsFile = blockContents.isEmpty() ? null : Path.of(blockContents);
 
-    ForkTracker tracker = new ForkTracker(dataDir, outDir, settleDepth, blockContentsFile);
+    // Output/work bounds (#52, 2026-07-04 disk-full incident). windowSlots keeps only recent
+    // (unsettled) forks; maxBranchHashes caps each row's block_hashes. Both default generously;
+    // tune
+    // down only if the box is memory/disk constrained.
+    long windowSlots =
+        Long.parseLong(
+            props
+                .getProperty(
+                    "forktracker.window.slots", Long.toString(ForkTracker.DEFAULT_WINDOW_SLOTS))
+                .trim());
+    int maxBranchHashes =
+        Integer.parseInt(
+            props
+                .getProperty(
+                    "forktracker.branch.max.hashes",
+                    Integer.toString(ForkTracker.DEFAULT_MAX_BRANCH_HASHES))
+                .trim());
+
+    ForkTracker tracker =
+        new ForkTracker(
+            dataDir, outDir, settleDepth, blockContentsFile, windowSlots, maxBranchHashes);
     System.err.printf(
-        "🌿 bean-sentry-forktracker: data=%s out=%s interval=%dms settleDepth=%d lostTxFate=%b%n",
-        dataDir, outDir, interval, settleDepth, blockContentsFile != null);
+        "🌿 bean-sentry-forktracker: data=%s out=%s interval=%dms settleDepth=%d"
+            + " windowSlots=%d maxBranchHashes=%d lostTxFate=%b%n",
+        dataDir,
+        outDir,
+        interval,
+        settleDepth,
+        windowSlots,
+        maxBranchHashes,
+        blockContentsFile != null);
 
     if (interval <= 0) {
       System.err.printf("found %d fork event(s); exiting (one-shot)%n", tracker.run());

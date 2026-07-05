@@ -17,6 +17,7 @@
 package com.zw3rk.bean.sentry.forktracker;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.sentry.event.CborEventLog;
@@ -66,13 +67,16 @@ final class ForkTrackerTest {
   }
 
   private static SentryEvent header(byte[] hash, byte[] prev, long slot, long blockNo) {
-    return envelope(new SentryPayload.BlockHeaderSeen(hash, prev, slot, blockNo, h(0xEE), h(0xDD), 0L));
+    return envelope(
+        new SentryPayload.BlockHeaderSeen(hash, prev, slot, blockNo, h(0xEE), h(0xDD), 0L));
   }
 
   private static SentryEvent header(
       String network, long magic, byte[] hash, byte[] prev, long slot) {
     return envelope(
-        network, magic, new SentryPayload.BlockHeaderSeen(hash, prev, slot, 10, h(0xEE), h(0xDD), 0L));
+        network,
+        magic,
+        new SentryPayload.BlockHeaderSeen(hash, prev, slot, 10, h(0xEE), h(0xDD), 0L));
   }
 
   @Test
@@ -267,5 +271,193 @@ final class ForkTrackerTest {
                     l.contains("\"tx_id\":\"" + txLost + "\"")
                         && l.contains("\"fate\":\"orphaned\"")),
         fates.toString());
+  }
+
+  // ── #52: bounded output (block_hashes cap) + bounded work (windowed replay)
+  // ─────────────────────
+
+  /** Number of entries in a JSONL row's {@code block_hashes} array. */
+  private static int blockHashesCount(String line) {
+    String needle = "\"block_hashes\":[";
+    int open = line.indexOf(needle) + needle.length();
+    int close = line.indexOf(']', open);
+    String inner = line.substring(open, close);
+    return inner.isBlank() ? 0 : inner.split(",").length;
+  }
+
+  private static String onlyMatching(List<String> lines, String needle) {
+    return lines.stream().filter(l -> l.contains(needle)).findFirst().orElseThrow();
+  }
+
+  @Test
+  void capsBlockHashesPerRowToTheConfiguredMax(@TempDir Path dataDir, @TempDir Path outDir)
+      throws IOException {
+    Path log = dataDir.resolve("events.cbor.log");
+    byte[] anchor = h(0x01);
+    try (FileChannel ch =
+        FileChannel.open(
+            log, StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.APPEND)) {
+      // anchor → winner start 0x0A + loser 0x0B; the winner then extends over 8 blocks total.
+      CborEventLog.append(ch, SentryEventCodec.encode(header(h(0x0A), anchor, 100, 10)));
+      CborEventLog.append(ch, SentryEventCodec.encode(header(h(0x0B), anchor, 100, 10))); // loser
+      byte[][] winner = {h(0x1A), h(0x2A), h(0x3A), h(0x4A), h(0x5A), h(0x6A), h(0x7A)};
+      byte[] prev = h(0x0A);
+      long slot = 101;
+      long bn = 11;
+      for (byte[] blk : winner) {
+        CborEventLog.append(ch, SentryEventCodec.encode(header(blk, prev, slot++, bn++)));
+        prev = blk;
+      }
+      ch.force(true);
+    }
+
+    // settleDepth 2, huge window (no windowing here), block_hashes cap = 4.
+    ForkTracker tracker =
+        new ForkTracker(dataDir, outDir, 2, null, ForkTracker.DEFAULT_WINDOW_SLOTS, 4);
+    tracker.run();
+
+    List<String> branchLines = Files.readAllLines(outDir.resolve("fork_branch.jsonl"));
+    String winnerRow = onlyMatching(branchLines, "\"role\":\"winner\"");
+    // The winner spans 8 blocks (0x0A … 0x7A) but the emitted array is capped to 4 — while
+    // length_blocks still reports the true 8, so a consumer can tell it was truncated.
+    assertEquals(4, blockHashesCount(winnerRow), "block_hashes capped to the configured max of 4");
+    assertTrue(winnerRow.contains("\"length_blocks\":8"), winnerRow);
+
+    // The loser branch is short (1 block) — never truncated; its orphaned set is fully preserved
+    // (the double-spend / mempool panels read exactly this).
+    String loserRow = onlyMatching(branchLines, "\"role\":\"loser\"");
+    assertEquals(1, blockHashesCount(loserRow));
+    assertTrue(loserRow.contains("\"length_blocks\":1"), loserRow);
+  }
+
+  @Test
+  void windowsOutputToRecentForksDroppingSettledOnes(@TempDir Path dataDir, @TempDir Path outDir)
+      throws IOException {
+    Path log = dataDir.resolve("events.cbor.log");
+    try (FileChannel ch =
+        FileChannel.open(
+            log, StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.APPEND)) {
+      // FAR-ANCIENT resolved fork around slot 100 (anchor 0x10) — dropped by DAG pruning (2×
+      // window).
+      CborEventLog.append(ch, SentryEventCodec.encode(header(h(0x11), h(0x10), 100, 10))); // winner
+      CborEventLog.append(ch, SentryEventCodec.encode(header(h(0x12), h(0x10), 100, 10))); // loser
+      CborEventLog.append(ch, SentryEventCodec.encode(header(h(0x13), h(0x11), 101, 11)));
+      CborEventLog.append(ch, SentryEventCodec.encode(header(h(0x14), h(0x13), 102, 12)));
+      // MID-BAND resolved fork with tip slot 9920 (anchor 0x30): kept in the DAG by the 2×
+      // retention
+      // floor (9902) but PAST the emit window (9952) — so ONLY the emit-window skip drops it.
+      CborEventLog.append(
+          ch, SentryEventCodec.encode(header(h(0x31), h(0x30), 9918, 30))); // winner
+      CborEventLog.append(ch, SentryEventCodec.encode(header(h(0x32), h(0x30), 9918, 30))); // loser
+      CborEventLog.append(ch, SentryEventCodec.encode(header(h(0x33), h(0x31), 9919, 31)));
+      CborEventLog.append(ch, SentryEventCodec.encode(header(h(0x34), h(0x33), 9920, 32)));
+      // RECENT resolved fork around slot 10000 (anchor 0x20), inside the window.
+      CborEventLog.append(
+          ch, SentryEventCodec.encode(header(h(0x21), h(0x20), 10000, 20))); // winner
+      CborEventLog.append(
+          ch, SentryEventCodec.encode(header(h(0x22), h(0x20), 10000, 20))); // loser
+      CborEventLog.append(ch, SentryEventCodec.encode(header(h(0x23), h(0x21), 10001, 21)));
+      CborEventLog.append(ch, SentryEventCodec.encode(header(h(0x24), h(0x23), 10002, 22)));
+      ch.force(true);
+    }
+
+    // A tiny 50-slot window (netMax = 10002 → emit floor 9952, retention floor 9902). The recent
+    // fork (tip 10002) is emitted; the far-ancient (tip 102, pruned from the DAG) AND the mid-band
+    // fork (tip 9920, kept in the DAG but past the emit window) are both dropped from the output.
+    ForkTracker tracker =
+        new ForkTracker(dataDir, outDir, 2, null, 50, ForkTracker.DEFAULT_MAX_BRANCH_HASHES);
+    tracker.run();
+
+    String ancientAnchor = "10".repeat(32);
+    String midBandAnchor = "30".repeat(32);
+    String recentAnchor = "20".repeat(32);
+
+    List<String> forkLines = Files.readAllLines(outDir.resolve("fork_events.jsonl"));
+    assertTrue(forkLines.stream().anyMatch(l -> l.contains(recentAnchor)), "recent fork emitted");
+    assertTrue(
+        forkLines.stream().noneMatch(l -> l.contains(ancientAnchor)),
+        "pruned far-ancient fork dropped from fork_events: " + forkLines);
+    assertTrue(
+        forkLines.stream().noneMatch(l -> l.contains(midBandAnchor)),
+        "mid-band fork past the emit window dropped from fork_events: " + forkLines);
+
+    List<String> branchLines = Files.readAllLines(outDir.resolve("fork_branch.jsonl"));
+    assertTrue(
+        branchLines.stream().anyMatch(l -> l.contains("\"fork_anchor\":\"" + recentAnchor + "\"")),
+        "recent branches emitted");
+    assertTrue(
+        branchLines.stream().noneMatch(l -> l.contains(ancientAnchor)),
+        "pruned far-ancient branches dropped from fork_branch: " + branchLines);
+    assertTrue(
+        branchLines.stream().noneMatch(l -> l.contains(midBandAnchor)),
+        "mid-band branches past the emit window dropped from fork_branch: " + branchLines);
+  }
+
+  @Test
+  void incrementalReplayAcrossAppendsMatchesFreshFullReplay(
+      @TempDir Path dataDir, @TempDir Path outIncremental, @TempDir Path outFull)
+      throws IOException {
+    Path log = dataDir.resolve("events.cbor.log");
+    byte[] anchor = h(0x01);
+
+    // Batch 1: a fork whose winner leads by only 1 (undecided at K=2).
+    try (FileChannel ch =
+        FileChannel.open(
+            log, StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.APPEND)) {
+      CborEventLog.append(ch, SentryEventCodec.encode(header(h(0x0A), anchor, 100, 10)));
+      CborEventLog.append(ch, SentryEventCodec.encode(header(h(0x0B), anchor, 100, 10)));
+      CborEventLog.append(ch, SentryEventCodec.encode(header(h(0x1A), h(0x0A), 101, 11)));
+      ch.force(true);
+    }
+
+    // A stateful tracker folds batch 1, then (after more is appended) folds only the delta.
+    ForkTracker incremental = new ForkTracker(dataDir, outIncremental, 2);
+    incremental.run();
+
+    // Batch 2: the winner extends past K and a rollback abandons the loser tip.
+    try (FileChannel ch =
+        FileChannel.open(log, StandardOpenOption.WRITE, StandardOpenOption.APPEND)) {
+      CborEventLog.append(ch, SentryEventCodec.encode(header(h(0x2A), h(0x1A), 102, 12)));
+      CborEventLog.append(
+          ch,
+          SentryEventCodec.encode(
+              envelope(new SentryPayload.ChainRollback(h(0x09), 99, h(0x0B), 100))));
+      ch.force(true);
+    }
+    incremental.run(); // incremental delta only
+
+    // A fresh tracker replays the WHOLE log in one pass.
+    ForkTracker full = new ForkTracker(dataDir, outFull, 2);
+    full.run();
+
+    // The windowed output is a pure function of the log: incremental (2 passes) == full (1 pass).
+    assertEquals(
+        sortedLines(outFull.resolve("fork_events.jsonl")),
+        sortedLines(outIncremental.resolve("fork_events.jsonl")),
+        "incremental fork_events match a fresh full replay");
+    assertEquals(
+        sortedLines(outFull.resolve("fork_branch.jsonl")),
+        sortedLines(outIncremental.resolve("fork_branch.jsonl")),
+        "incremental fork_branch match a fresh full replay");
+  }
+
+  private static List<String> sortedLines(Path p) throws IOException {
+    return Files.readAllLines(p).stream().sorted().toList();
+  }
+
+  // Regression for the forktracker OOM (2026-07-04): writeAtomic built the ENTIRE output in one
+  // StringBuilder (char[] can't exceed ~2 GiB), so a full-history fork_branch dump threw
+  // "OutOfMemoryError: Required array length … too large". It now streams line-by-line. This
+  // asserts
+  // the streamed write is byte-correct: exact lines + trailing newline, atomically replacing prior
+  // content, with no leftover .tmp.
+  @Test
+  void writeAtomicStreamsLinesAndReplacesAtomically(@TempDir Path dir) throws IOException {
+    ForkTracker ft = new ForkTracker(dir, dir);
+    Path out = dir.resolve("fork_branch.jsonl");
+    Files.writeString(out, "STALE-CONTENT\n"); // must be atomically replaced
+    ft.writeAtomic(out, List.of("{\"a\":1}", "{\"b\":2}", "{\"c\":3}"));
+    assertEquals("{\"a\":1}\n{\"b\":2}\n{\"c\":3}\n", Files.readString(out));
+    assertFalse(Files.exists(out.resolveSibling("fork_branch.jsonl.tmp")), "no leftover tmp");
   }
 }

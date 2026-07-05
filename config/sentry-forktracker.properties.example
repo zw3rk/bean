@@ -9,3 +9,18 @@ forktracker.out.dir  = sentry-forks
 
 # Poll cadence; 0 = a single pass then exit.
 # forktracker.interval.millis = 5000
+
+# ── output/work bounds (#52, 2026-07-04 disk-full incident) ─────────────────────────────────────
+# The feed is append-only and unbounded. These keep both the DAG memory AND the emitted
+# fork_branch.jsonl bounded no matter how long the log grows, so the tracker can poll continuously
+# without re-inflating sentry.fork_branch (a full-history dump once hit 260 GiB and filled the disk).
+#
+# Emit window in slots: a fork whose newest branch tip is older than this (vs the network's greatest
+# observed slot) has settled — past the security-param depth it is immutable — so it is no longer
+# re-emitted. The persisted DAG is pruned to 2× this window. Default ~3 days at 1-second slots.
+# forktracker.window.slots = 259200
+#
+# Cap on each emitted branch row's block_hashes array. Only a loser branch's (short) orphaned set is
+# ever read (the double-spend + mempool panels); the winner branch runs to the tip and is read by no
+# one — this bounds it (length_blocks still reports the true length; branch_tip carries the tip).
+# forktracker.branch.max.hashes = 128

@@ -43,11 +43,39 @@ public final class JsonlMetadataSink implements MetadataSink {
       if (file.getParent() != null) {
         Files.createDirectories(file.getParent());
       }
+      // Torn-tail recovery (sentry #57): if a prior process died mid-write (crash / OOM-kill / ENOSPC —
+      // Box A hit disk-full via forktracker #52/#53), the file can end with a partial, UN-terminated
+      // line. Appending in O_APPEND would fuse the next event onto it, producing one malformed JSONL
+      // line the ClickHouse loader chokes on. Detect it BEFORE the first append and terminate the torn
+      // line with a newline. (An APPEND channel can't also be opened for READ, so peek the tail first.)
+      boolean tornTail = tailIsUnterminated(file);
       this.channel =
           FileChannel.open(
               file, StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.APPEND);
+      if (tornTail) {
+        ByteBuffer nl = ByteBuffer.wrap(new byte[] {(byte) '\n'});
+        while (nl.hasRemaining()) {
+          channel.write(nl);
+        }
+      }
     } catch (IOException e) {
       throw new UncheckedIOException("opening metadata sink " + file, e);
+    }
+  }
+
+  /** True iff {@code file} exists, is non-empty, and its last byte is not {@code '\n'} (a torn line). */
+  private static boolean tailIsUnterminated(Path file) throws IOException {
+    if (!Files.exists(file)) {
+      return false;
+    }
+    try (FileChannel r = FileChannel.open(file, StandardOpenOption.READ)) {
+      long size = r.size();
+      if (size == 0) {
+        return false;
+      }
+      ByteBuffer last = ByteBuffer.allocate(1);
+      r.read(last, size - 1);
+      return last.get(0) != (byte) '\n';
     }
   }
 

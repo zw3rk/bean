@@ -55,7 +55,9 @@ public final class EnricherMain {
             : new CoordinatorEnricher(
                 config.dataDir(),
                 config.outDir(),
-                CoordinatorEnricher.httpFetcher(config.coordinatorUrl()));
+                CoordinatorEnricher.httpFetcher(config.coordinatorUrl()),
+                config.fetchConcurrency(),
+                java.time.Duration.ofMillis(config.fetchTimeoutMillis()));
     System.err.printf(
         "🧪 bean-sentry-enricher: data=%s out=%s interval=%dms source=%s%n",
         config.dataDir(),

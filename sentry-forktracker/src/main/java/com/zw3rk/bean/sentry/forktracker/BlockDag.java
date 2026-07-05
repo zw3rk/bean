@@ -347,4 +347,87 @@ public final class BlockDag {
   public int size() {
     return byHash.size();
   }
+
+  /**
+   * The greatest slot of any observed block, or {@code Long.MIN_VALUE} if the tree is empty. The
+   * fork-tracker uses this as the network's "now" to derive the recent-slot retention/emit window.
+   */
+  public long maxSlot() {
+    long max = Long.MIN_VALUE;
+    for (Node n : byHash.values()) {
+      if (n.slot() > max) {
+        max = n.slot();
+      }
+    }
+    return max;
+  }
+
+  /**
+   * <b>Prune settled history</b>: drop every block strictly older than {@code floorSlot}, so the
+   * DAG stays bounded to a recent slot window as the append-only feed grows without limit (the
+   * fork-tracker replays the feed incrementally and keeps this DAG in memory across passes). A fork
+   * older than {@code floorSlot} has long since settled — past the security-param depth it is
+   * immutable and is never re-emitted — so forgetting it is safe.
+   *
+   * <p><b>Anchors are preserved.</b> A block is kept iff its slot ≥ {@code floorSlot} <em>or</em>
+   * it is the direct parent (the fork anchor) of a kept block. That one-level parent margin means a
+   * fork whose competing children are inside the window keeps its anchor even when the anchor
+   * itself sits just below {@code floorSlot} — so callers must prune at a floor comfortably below
+   * the <em>emit</em> window (the fork-tracker prunes at 2× the emit window) to guarantee every
+   * emitted fork is intact. The resolution walk only descends toward newer (kept) blocks, so a
+   * pruned ancestor never truncates a kept fork's branches.
+   *
+   * @param floorSlot blocks with {@code slot < floorSlot} are dropped (unless a kept block's
+   *     parent)
+   */
+  public void pruneBelow(long floorSlot) {
+    // Keep in-window blocks, then re-add the direct parent of each kept block (the fork anchor may
+    // sit one block below the floor). Two passes over byHash, no recursion.
+    Set<String> keep = new HashSet<>();
+    for (Node n : byHash.values()) {
+      if (n.slot() >= floorSlot) {
+        keep.add(n.hash());
+      }
+    }
+    // Parents of kept blocks that are themselves observed (a dangling/unobserved parent is
+    // ignored).
+    List<String> parents = new ArrayList<>();
+    for (String h : keep) {
+      Node n = byHash.get(h);
+      if (n != null && byHash.containsKey(n.prevHash())) {
+        parents.add(n.prevHash());
+      }
+    }
+    keep.addAll(parents);
+
+    // Nothing to drop — avoid churning the maps.
+    if (keep.size() == byHash.size()) {
+      return;
+    }
+
+    // The observed blocks we are dropping (were nodes, now aged out) — used to forget their tips.
+    Set<String> dropped = new HashSet<>(byHash.keySet());
+    dropped.removeAll(keep);
+
+    byHash.keySet().retainAll(keep);
+    // Rebuild childrenOf by dropping pruned children, then dropping now-childless entries. Keyed by
+    // an entry's remaining (kept) children — NOT by whether the anchor itself survived: a fork
+    // anchor
+    // can be an UNOBSERVED hash (a sparse vantage saw two children but never their common parent),
+    // so
+    // its {@code childrenOf} key is not a node and must be kept as long as an in-window child
+    // remains.
+    for (var e : childrenOf.entrySet()) {
+      e.getValue().removeIf(child -> !keep.contains(child));
+    }
+    childrenOf.values().removeIf(List::isEmpty);
+    // Dedup guards: keep the fork-report guard only for anchors still tracked; forget pruned
+    // rolled-back tips. A rollback whose abandoned tip we never observed as a header is left
+    // pending
+    // (it may still corroborate a recent fork); only tips whose observed block aged out are
+    // dropped,
+    // so both sets stay bounded to the window.
+    reportedForks.retainAll(childrenOf.keySet());
+    rolledBackTips.removeAll(dropped);
+  }
 }
