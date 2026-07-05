@@ -17,7 +17,10 @@ tier ladder — this roadmap re-centres it on the era-version defect), the node-
 [../handoff/2026-07-03-leios-node-runner.md](../handoff/2026-07-03-leios-node-runner.md), the pre-telemetry
 provenance snapshot [../handoff/2026-07-04-forge-provenance-snapshot.md](../handoff/2026-07-04-forge-provenance-snapshot.md),
 and the specs [../research/leios/cip-0164.md](../research/leios/cip-0164.md) +
-[../research/leios/testnet-wire.md](../research/leios/testnet-wire.md).
+[../research/leios/testnet-wire.md](../research/leios/testnet-wire.md). For the crisp "what does bean
+*produce* on Musashi today?" answer — bean forges **nil-cert RBs**, not EBs or certificates (EB
+production is this roadmap's Phase D / #115) — see
+[../research/leios/participation-level.md](../research/leios/participation-level.md) (#159).
 
 ---
 

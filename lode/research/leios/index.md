@@ -12,6 +12,7 @@ title: "research/leios/ index"
 - [Ouroboros Linear Leios (CIP-0164) — spec digest](cip-0164.md)
 - [From-genesis UTxO gap: Leios Endorser-Block spends are never applied (#129)](from-genesis-utxo-eb-gap.md)
 - [bean-index leios-index: two designs, reconciled into a learned design](leios-index-design-synthesis.md)
+- [Leios participation level — bean forges RBs, not EBs or certificates](participation-level.md)
 - [Leios upstream diversity — Dijkstra pool-relay record format + the discovery floor (#110 / P1.3)](pool-relay-discovery.md)
 - [Leios σ under-count → HEADER_CRYPTO leadership false-reject (#114/#158)](sigma-undercount-header-false-reject.md)
 - [Leios testnet wire — the live prototype (vs the CIP / bean)](testnet-wire.md)
