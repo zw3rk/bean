@@ -1,0 +1,5 @@
+[
+  {"id":"aaaaaaaaaa0001","region":"fra","state":"started","config":{"metadata":{"fly_process_group":"relays"}}},
+  {"id":"bbbbbbbbbb0002","region":"fra","state":"started","config":{"metadata":{"fly_process_group":"leios"}}},
+  {"id":"cccccccccc0003","region":"iad","state":"stopped","config":{"metadata":{"fly_process_group":"relays"}}}
+]

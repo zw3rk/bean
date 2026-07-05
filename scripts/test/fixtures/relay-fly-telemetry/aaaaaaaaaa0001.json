@@ -1,0 +1,9 @@
+{"level":"info","instance":"aaaaaaaaaa0001","region":"fra","message":"💓 [relay preview] tip slot=999872 blk=49998 Δ=10 | peers ext-parked=11 ext=18 int=5 conns=26","timestamp":"2022-11-05T12:00:00Z"}
+{"level":"info","instance":"aaaaaaaaaa0001","region":"fra","message":"💓 [relay preview] tip slot=1000000 blk=50000 Δ=128 | peers ext-parked=11 ext=19 int=5 conns=27","timestamp":"2022-11-05T12:00:30Z"}
+{"level":"info","instance":"aaaaaaaaaa0001","region":"fra","message":"💓 [relay preprod] tip slot=11972742 blk=90000 Δ=0 | peers ext-parked=4 ext=19 int=5 conns=25 ⚠ PARKED (backhaul stall?)","timestamp":"2022-11-05T12:00:30Z"}
+{"level":"info","instance":"aaaaaaaaaa0001","region":"fra","message":"🌐 relay bootstrap: 1.2.3.4:3001 dial failed (java.net.ConnectException) — retry in 20s","timestamp":"2022-11-05T12:00:01Z"}
+{"level":"info","instance":"aaaaaaaaaa0001","region":"fra","message":"🌐 relay bootstrap: 5.6.7.8:3001 dial failed (java.net.SocketTimeoutException) — retry in 20s","timestamp":"2022-11-05T12:00:02Z"}
+{"level":"info","instance":"aaaaaaaaaa0001","region":"fra","message":"🌐 relay bootstrap: 9.9.9.9:3001 dial failed (java.net.ConnectException) — retry in 20s","timestamp":"2022-11-05T12:00:03Z"}
+{"level":"info","instance":"aaaaaaaaaa0001","region":"fra","message":"🌐 relay bootstrap: peered with 5.6.7.8:3001 (v14) — serving chain + PeerSharing","timestamp":"2022-11-05T12:00:10Z"}
+{"level":"info","instance":"aaaaaaaaaa0001","region":"fra","message":"🌐 relay bootstrap: learned 3 peers from 5.6.7.8:3001, dialling 2 new","timestamp":"2022-11-05T12:00:11Z"}
+{"level":"info","instance":"aaaaaaaaaa0001","region":"fra","message":"📡 relay peer connected: inbound:/52.50.157.65:3001","timestamp":"2022-11-05T12:00:12Z"}

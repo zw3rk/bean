@@ -96,7 +96,7 @@ C_CY  := \033[36m
         sentry-api-cf-test sentry-api-cf-dev observatory-dev observatory-dev-test sentry-api-cf-deploy sentry-api-cf-smoke \
         koios-parity koios-parity-live koios-parity-bean-index-live \
         sentry-fly-deploy sentry-fly-logs sentry-fly-mem sentry-fly-events sentry-fly-scale sentry-fly-status \
-        dist-relay relay-fly-deploy relay-fly-logs relay-fly-mem relay-fly-scale relay-fly-status relay-fly-health
+        dist-relay relay-fly-deploy relay-fly-logs relay-fly-mem relay-fly-scale relay-fly-status relay-fly-health relay-fly-telemetry
 
 help: ## ✦ Show this help (default target)
 	@printf "$(C_B)🫘 cardano-bean$(C_RST) — a Cardano node in Java 25\n\n"
@@ -227,6 +227,7 @@ lint: shellcheck-check ## 🔎 shellcheck + nix fmt --check + test-pairing (rule
 	$(NIX) bash scripts/test/darwin-bean-node-launcher-test.sh
 	$(NIX) bash scripts/test/leios-relay-topology-test.sh
 	$(NIX) bash scripts/test/relay-fly-health-test.sh
+	$(NIX) bash scripts/test/relay-fly-telemetry-test.sh
 	$(NIX) bash scripts/test/bean-index-preview-smoke-test.sh
 	$(NIX) bash scripts/test/bean-index-backend-profile-test.sh
 
@@ -362,6 +363,9 @@ relay-fly-status: ## ✈  Show the relay fleet's machines + regions
 relay-fly-health: ## ✈  Fleet-wide relay health: per-machine localhost probe → one-screen table (region|net|tip|lag)
 	@$(NIX_FLY) sh -c 'cd cloud/relay-fly && bash "$(CURDIR)/scripts/relay-fly-health.sh"' \
 	  | $(GRADLE) -q --console=plain :node-app:relayFleetHealth -PfleetArgs="--aggregate"
+
+relay-fly-telemetry: ## ✈  Per-net, per-machine relay telemetry from the log heartbeat + fly status (#157)
+	@$(NIX_FLY) sh -c 'cd cloud/relay-fly && bash "$(CURDIR)/scripts/relay-fly-telemetry.sh"'
 
 # One machine PER PROCESS GROUP (relays+leios) per region; the anycast IP routes each peer to its nearest.
 # Default = the deployed "lean global 6" (2026-07-03). MUST be re-run after any rebuild (deploy ≠ scale).

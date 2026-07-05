@@ -1,0 +1,6 @@
+{"level":"info","instance":"bbbbbbbbbb0002","region":"fra","message":"💓 [relay leios] tip slot=3274092 blk=134986 Δ=28 | peers ext-parked=1 ext=1 int=5 conns=24","timestamp":"2022-11-05T12:00:30Z"}
+{"level":"info","instance":"bbbbbbbbbb0002","region":"fra","message":"🌐 relay bootstrap: 7.7.7.7:3001 dial failed (java.net.ConnectException) — retry in 20s","timestamp":"2022-11-05T12:00:01Z"}
+{"level":"info","instance":"bbbbbbbbbb0002","region":"fra","message":"🌐 relay bootstrap: 8.8.8.8:3001 dial failed (java.net.ConnectException) — retry in 20s","timestamp":"2022-11-05T12:00:02Z"}
+{"level":"info","instance":"bbbbbbbbbb0002","region":"fra","message":"🌐 relay bootstrap: 8.8.4.4:3001 dial failed (java.net.SocketTimeoutException) — retry in 20s","timestamp":"2022-11-05T12:00:03Z"}
+{"level":"info","instance":"bbbbbbbbbb0002","region":"fra","message":"🌐 relay bootstrap: 6.6.6.6:3001 dial failed (java.net.ConnectException) — retry in 20s","timestamp":"2022-11-05T12:00:04Z"}
+{"level":"info","instance":"bbbbbbbbbb0002","region":"fra","message":"🌐 relay bootstrap: 5.5.5.5:3001 dial failed (java.net.ConnectException) — retry in 20s","timestamp":"2022-11-05T12:00:05Z"}
