@@ -5,10 +5,19 @@ title: "Runbook — rename the fly sentry app bean-sentry-preview → bean-sentr
 
 # Runbook — rename `bean-sentry-preview` → `bean-sentry` (owner-gated)
 
+> **DECISION (2026-07-04): DO NOT RENAME — keep `bean-sentry-preview`.** The fly app name is INTERNAL
+> only (sentries are reached via the `zw3rkpool.com` relay DNS, never `<app>.fly.dev`), so a rename buys
+> nothing functional, while the app's dedicated IPs (**v4 137.66.56.242, v6 2a09:8280:1::12f:d029:0**) are
+> load-bearing — they're in the A+AAAA records of BOTH `relays.zw3rkpool.com` (mainnet :3000) and
+> `x.zw3rkpool.com` (preprod :3002), 1-of-3 relays in each round-robin (verified via dig, 2026-07-04).
+> `cloud/sentry-fly/fly.toml` has been **reverted to `app = "bean-sentry-preview"`** to match the live app
+> (a bare `fly deploy` against the non-existent `bean-sentry` 404s — that mismatch was the symptom that
+> surfaced all this). This runbook is **retained only as the procedure IF the decision is ever revisited** —
+> do not execute it otherwise. A blast-radius summary also lives inline at the top of `fly.toml`.
+
 The sentry app was originally created as `bean-sentry-preview` but has long served **preview + preprod +
-mainnet** (`SENTRY_NETWORKS`), so the name is misleading. `cloud/sentry-fly/fly.toml` now declares
-`app = "bean-sentry"`, but **the live fly app is still `bean-sentry-preview`** — fly has **no in-place
-rename**, so switching names is a create-new / migrate / destroy-old operation.
+mainnet + leios** (`SENTRY_NETWORKS`), so the name is cosmetically misleading. fly has **no in-place
+rename**, so switching names is a create-new / migrate / destroy-old operation (steps below).
 
 > **Owner-gated.** `fly apps create` / IP allocation / secrets / `deploy` / DNS edits create billed,
 > public, on-chain-adjacent infrastructure. The agent does **not** run these — do them yourself (or

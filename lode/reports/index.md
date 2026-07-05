@@ -114,3 +114,4 @@ title: "reports/ index"
 - [2026-07-03 Rule 7 tech-debt sweep](2026-07-03-tech-debt-sweep-3317.md)
 - [Forge adoption defect/security catalogue - cardano-bean and relays](2026-07-04-forge-adoption-defect-catalogue.md)
 - [Forge adoption defect catalogue - fix status](2026-07-04-forge-adoption-defect-fixes.md)
+- [sentry-api ClickHouse query-cost profile (C2)](2026-07-04-sentry-api-query-cost-profile.md)

@@ -99,6 +99,8 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [handoff/2026-07-04-forge-adoption-defect-catalogue.md](handoff/2026-07-04-forge-adoption-defect-catalogue.md) — Forge adoption defect catalogue handoff
 - [handoff/2026-07-04-forge-adoption-defect-fixes.md](handoff/2026-07-04-forge-adoption-defect-fixes.md) — Forge adoption defect fixes handoff
 - [handoff/2026-07-04-forge-provenance-snapshot.md](handoff/2026-07-04-forge-provenance-snapshot.md) — Forge provenance snapshot — darwin-2, before the telemetry rollout
+- [handoff/2026-07-04-kalxas-hardening-completion.md](handoff/2026-07-04-kalxas-hardening-completion.md) — Kalxas hardening — completion hand-off
+- [handoff/2026-07-04-kalxas-hardening-goal.md](handoff/2026-07-04-kalxas-hardening-goal.md) — /goal — Kalxas infra hardening completion (from #52 onward)
 - [handoff/2026-07-05-leios-90pct-adoption.md](handoff/2026-07-05-leios-90pct-adoption.md) — Leios 90%+ block-adoption — landing state & pickup
 - [handoff/2026-07-05-sentry-ui-review.md](handoff/2026-07-05-sentry-ui-review.md) — Sentry UI responsiveness review handoff
 - [plan/adoption-latency.md](plan/adoption-latency.md) — Producer adoption latency — keep the forge tip fresh
@@ -148,6 +150,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/kalxas-ddos-cost-latency-protection-prd.md](plan/kalxas-ddos-cost-latency-protection-prd.md) — DDoS, Denial-of-Wallet, and Latency Protection Guide
 - [plan/kalxas-event-agent-platform-prd.md](plan/kalxas-event-agent-platform-prd.md) — Kalxas event-agent platform - signals, playbooks, and handled intelligence
 - [plan/kalxas-ha-standby-r2-restore-drill.md](plan/kalxas-ha-standby-r2-restore-drill.md) — Kalxas HA / standby + R2-restore drill
+- [plan/kalxas-infra-hardening-blueprint.md](plan/kalxas-infra-hardening-blueprint.md) — Kalxas infra hardening blueprint
 - [plan/kalxas-taptools-plus-roadmap.md](plan/kalxas-taptools-plus-roadmap.md) — Kalxas TapTools-plus comprehensive roadmap
 - [plan/kalxas-telegram-intelligence-bot-prd.md](plan/kalxas-telegram-intelligence-bot-prd.md) — kalxas Telegram intelligence bot - Stars monetization and alert delivery
 - [plan/kalxas-tokenized-access-passes-prd.md](plan/kalxas-tokenized-access-passes-prd.md) — Kalxas tokenized access passes - Cardano-native credentials for bounded intelligence access
@@ -310,6 +313,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-07-03-tech-debt-sweep-3317.md](reports/2026-07-03-tech-debt-sweep-3317.md) — 2026-07-03 Rule 7 tech-debt sweep
 - [reports/2026-07-04-forge-adoption-defect-catalogue.md](reports/2026-07-04-forge-adoption-defect-catalogue.md) — Forge adoption defect/security catalogue - cardano-bean and relays
 - [reports/2026-07-04-forge-adoption-defect-fixes.md](reports/2026-07-04-forge-adoption-defect-fixes.md) — Forge adoption defect catalogue - fix status
+- [reports/2026-07-04-sentry-api-query-cost-profile.md](reports/2026-07-04-sentry-api-query-cost-profile.md) — sentry-api ClickHouse query-cost profile (C2)
 - [reports/bean-index-query-profile/20260629T213932Z-query2/README.md](reports/bean-index-query-profile/20260629T213932Z-query2/README.md) — bean-index query profile 20260629T213932Z-query2
 - [reports/bean-index-query-profile/20260630Treadfix-final/README.md](reports/bean-index-query-profile/20260630Treadfix-final/README.md) — bean-index query profile 20260630Treadfix-final
 - [reports/bean-index-query-profile/20260630Trocksdb-promotion-8a9743336-query-s50-w10/README.md](reports/bean-index-query-profile/20260630Trocksdb-promotion-8a9743336-query-s50-w10/README.md) — bean-index query profile 20260630Trocksdb-promotion-8a9743336-query-s50-w10
@@ -342,6 +346,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/bean-sentry/connection-reset-rca.md](research/bean-sentry/connection-reset-rca.md) — RCA — sentry outbound connection resets
 - [research/bean-sentry/coordinator-bloom-cost.md](research/bean-sentry/coordinator-bloom-cost.md) — Coordinator known-bodies bloom — rebuild cost & scaling
 - [research/bean-sentry/dry-run-validator-remaining.md](research/bean-sentry/dry-run-validator-remaining.md) — Deep dry-run validator — remaining work
+- [research/bean-sentry/ingest-cf-tunnel-decision.md](research/bean-sentry/ingest-cf-tunnel-decision.md) — Ingest endpoint security: Tunnel or bearer-gated open?
 - [research/bean-sentry/mainnet-peer-discovery.md](research/bean-sentry/mainnet-peer-discovery.md) — Sentry mainnet peer discovery (seed expansion + IPv6 egress)
 - [research/bean-sentry/memory-oom-rca.md](research/bean-sentry/memory-oom-rca.md) — RCA — sentry occasional OOM
 - [research/bean-sentry/validity-labeling.md](research/bean-sentry/validity-labeling.md) — bean-sentry validity labeling (Phase 3.4 / #64)
@@ -485,6 +490,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [runbooks/forge-adoption-ops-gates.md](runbooks/forge-adoption-ops-gates.md) — Runbook - forge adoption operational gates
 - [runbooks/fork-choice-differential.md](runbooks/fork-choice-differential.md) — Fork-choice differential (Stage F2)
 - [runbooks/genesis-sync-fixtures.md](runbooks/genesis-sync-fixtures.md) — Genesis-sync fixtures (M8.0d) — how the gate artifacts are produced
+- [runbooks/kalxas-kill-switch.md](runbooks/kalxas-kill-switch.md) — Kalxas kill-switch incident runbook
 - [runbooks/light-relay-deploy.md](runbooks/light-relay-deploy.md) — Runbook — deploy the light fan-out relay to x (#58)
 - [runbooks/lsm-utxo-soak.md](runbooks/lsm-utxo-soak.md) — Runbook — off-heap UTxO (`--lsm-utxo`) byte-exact + footprint soak
 - [runbooks/m6-soak-crosscheck.md](runbooks/m6-soak-crosscheck.md) — Runbook — M6 zero-divergence soak (`make soak`)

@@ -306,6 +306,9 @@ koios-parity: ## 🧭 Koios parity conformance — Worker + bean-index stack sco
 koios-parity-live: ## 🌐 Smoke the served Koios-parity routes vs DEPLOYED kalxas Worker (KALXAS_BASE=, opt KOIOS_BASE=)
 	$(NIX_CF) bash scripts/koios-parity-live.sh
 
+verify-cf-workers: ## ☁  Post-deploy preflight: assert coordinator auth gates + API version metadata + SPA CSP header (EXPECTED_SHA=<sha> opt)
+	$(NIX) bash scripts/cf-worker-preflight.sh $(strip $(EXPECTED_SHA))
+
 koios-parity-bean-index-live: ## 🌐 Smoke the bean-index Koios-parity surfaces vs a RUNNING node (KUPO_BASE/RICH_BASE/OGMIOS_BASE/UTXORPC_BASE=)
 	$(NIX) bash scripts/koios-parity-bean-index-live.sh
 

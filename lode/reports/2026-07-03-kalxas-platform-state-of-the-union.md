@@ -443,6 +443,10 @@ PUT** (an *integrity*/cache-poisoning risk, which the DoW-framed PRD treats only
 
 ## 8. Prioritized recommendations
 
+> **Execution plan:** these recommendations are sequenced into a dependency-ordered, quality-gated work
+> plan — [kalxas-infra-hardening-blueprint.md](../plan/kalxas-infra-hardening-blueprint.md) (workstreams
+> A–K, no new Hetzner boxes; Tier 0/1/2 below map to its Waves 0/1/2).
+
 **Tier 0 — config-only, no app deploy (do first; highest leverage/lowest risk):**
 1. **Firewall the Hetzner origins** to Cloudflare IP ranges + admin IPs on 80/443 (`basics.nix`); bind
    node-exporter to the VLAN (`listenAddress=10.0.40.x`, `openFirewall=false`); enable Caddy Authenticated

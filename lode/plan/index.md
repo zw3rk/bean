@@ -55,6 +55,7 @@ title: "plan/ index"
 - [DDoS, Denial-of-Wallet, and Latency Protection Guide](kalxas-ddos-cost-latency-protection-prd.md)
 - [Kalxas event-agent platform - signals, playbooks, and handled intelligence](kalxas-event-agent-platform-prd.md)
 - [Kalxas HA / standby + R2-restore drill](kalxas-ha-standby-r2-restore-drill.md)
+- [Kalxas infra hardening blueprint](kalxas-infra-hardening-blueprint.md)
 - [Kalxas TapTools-plus comprehensive roadmap](kalxas-taptools-plus-roadmap.md)
 - [kalxas Telegram intelligence bot - Stars monetization and alert delivery](kalxas-telegram-intelligence-bot-prd.md)
 - [Kalxas tokenized access passes - Cardano-native credentials for bounded intelligence access](kalxas-tokenized-access-passes-prd.md)

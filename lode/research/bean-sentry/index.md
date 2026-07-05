@@ -12,6 +12,7 @@ title: "research/bean-sentry/ index"
 - [RCA — sentry outbound connection resets](connection-reset-rca.md)
 - [Coordinator known-bodies bloom — rebuild cost & scaling](coordinator-bloom-cost.md)
 - [Deep dry-run validator — remaining work](dry-run-validator-remaining.md)
+- [Ingest endpoint security: Tunnel or bearer-gated open?](ingest-cf-tunnel-decision.md)
 - [Sentry mainnet peer discovery (seed expansion + IPv6 egress)](mainnet-peer-discovery.md)
 - [RCA — sentry occasional OOM](memory-oom-rca.md)
 - [bean-sentry validity labeling (Phase 3.4 / #64)](validity-labeling.md)
