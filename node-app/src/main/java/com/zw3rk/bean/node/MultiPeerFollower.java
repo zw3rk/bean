@@ -24,6 +24,7 @@ import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.ProtocolException;
+import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchClient;
 import com.zw3rk.bean.network.protocols.blockfetch.FetchedBlockVerifier;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
@@ -2291,6 +2292,18 @@ public final class MultiPeerFollower {
       PeerState state,
       ChainSyncMessage message,
       boolean cursorPositioned) {
+    // #175 fix 1 (leios follow fork-convergence): observe EVERY peer's advertised ChainSync tip —
+    // RollForward AND RollBackward both carry the peer's best-known tip — BEFORE the parse/extend
+    // gates below feed the producer's caught-up gate (ForgeSyncGate, via LiveEpochNonce). It used
+    // to fire only AFTER a successful fragment.extend(), so a peer advertising a heavier/ahead tip
+    // whose current header bean could not yet link+validate (a not-yet-parsed era, a transient
+    // non-link, a header its per-peer validator holds under #77 fail-open) had its ahead tip
+    // DROPPED — the caught-up gate went blind to that frontier and bean forged a stale sibling (the
+    // "📊 lat … network 0" symptom). The gate clamps the announced tip to wall-clock, so an
+    // advertised future-slot lie can only cost a missed slot, never a bad block.
+    if (liveEpochNonce != null) {
+      advertisedTipSlot(message).ifPresent(liveEpochNonce::observeNetworkTip);
+    }
     switch (message) {
       case ChainSyncMessage.AwaitReply ignored -> {
         flush(peer, state); // peer at its tip — adopt the buffered run now (one batched fetch)
@@ -2349,13 +2362,11 @@ public final class MultiPeerFollower {
         // (requestNext absorbs AwaitReply internally, so the peer's tip in RollForward is the only
         // "caught up" signal we get — without this, bean buffers up to a full batch at the tip and
         // its chain freezes between flushes.)
+        // The peer's announced tip is published to the producer's caught-up gate (ForgeSyncGate)
+        // at the TOP of handle() now, unconditionally, so a peer whose header bean cannot yet
+        // extend still contributes its ahead tip (#175 fix 1). Here we only need it locally to
+        // decide when to flush the buffered run at the live edge.
         long peerTipSlot = rollForward.tip().point().slotNo();
-        // Publish the peer's announced tip to the producer's caught-up gate (ForgeSyncGate): the
-        // best announced tip across peers is the network's best-known tip, so the producer skips a
-        // leader slot rather than forging on a tip that lags it (a born-orphan). Best-effort hint.
-        if (liveEpochNonce != null) {
-          liveEpochNonce.observeNetworkTip(peerTipSlot);
-        }
         boolean reachedPeerTip = header.slot() >= peerTipSlot;
         if (++state.pending >= BATCH_HEADERS || reachedPeerTip) {
           flush(peer, state);
@@ -2766,6 +2777,28 @@ public final class MultiPeerFollower {
       best = Math.max(best, view.blockNo());
     }
     return best;
+  }
+
+  /**
+   * #175 fix 1 (leios follow fork-convergence): the peer's ADVERTISED ChainSync tip slot for a
+   * message that carries one — {@code RollForward} and {@code RollBackward} both report the peer's
+   * best-known tip — or empty for a control message ({@code AwaitReply}/{@code Done}/{@code
+   * Intersect*}) or a tip pinned at origin. Pure over the message (not over any adoption outcome),
+   * so {@link #handle} can feed the caught-up gate EVERY followed peer's frontier — including a
+   * peer whose current header bean cannot yet parse/extend, whose ahead tip the old post-extend
+   * observation dropped. Visible for the regression suite.
+   */
+  public static OptionalLong advertisedTipSlot(ChainSyncMessage message) {
+    Tip tip =
+        switch (message) {
+          case ChainSyncMessage.RollForward rf -> rf.tip();
+          case ChainSyncMessage.RollBackward rb -> rb.tip();
+          default -> null;
+        };
+    if (tip == null || tip.point().isOrigin()) {
+      return OptionalLong.empty(); // a control message, or a tip at origin ⇒ no frontier to observe
+    }
+    return OptionalLong.of(tip.point().slotNo());
   }
 
   private static void sleep(long millis) {
