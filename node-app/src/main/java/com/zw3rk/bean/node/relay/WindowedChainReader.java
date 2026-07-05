@@ -293,10 +293,24 @@ public final class WindowedChainReader implements ChainReader, FollowSink, AutoC
     return window.size();
   }
 
-  /** The configured header-window capacity (also the {@link FollowSink} bounded-tip depth). */
+  /** The configured header-window capacity (the header ring cap). */
   @Override
   public int maxHeaders() {
     return maxHeaders;
+  }
+
+  /**
+   * The block number of {@code point} when it is a block still held in the window (the bounded-tip
+   * egress re-anchor uses this to measure the resolved resume point's true chain depth below the
+   * producer tip). {@link Point#ORIGIN} is block 0; an evicted / unknown point is empty.
+   */
+  @Override
+  public synchronized java.util.OptionalLong blockNoAt(Point point) {
+    if (point.isOrigin()) {
+      return java.util.OptionalLong.of(0L);
+    }
+    Entry e = byHash.get(key(point.hash()));
+    return e == null ? java.util.OptionalLong.empty() : java.util.OptionalLong.of(e.blockNo());
   }
 
   @Override

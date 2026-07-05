@@ -34,14 +34,18 @@ package com.zw3rk.bean.node.follow;
  *     archival upstream so its relay-backfill reader serves the recent suffix instead of growing
  *     forward-only from a shallow near-tip anchor. {@code 0} means disabled.
  * @param boundedTipReanchor when {@code true} (the producer-dial-in EGRESS path), the engine
- *     re-anchors to the producer's <b>leading tip</b> whenever the resolved intersection would sit
- *     more than a window-depth ({@code sink.maxHeaders()}) below the producer's advertised tip —
- *     instead of following forward from that deep point. Against a from-genesis producer (whose
- *     ORIGIN-successor is block 0) the plain resume would re-sync the whole multi-million-block
- *     chain on every reconnect, so under reconnect churn a non-archival relay egress never reaches
- *     the tip and every forged block orphans ({@code relay_n_pulls=0}). In steady state (window
- *     within a window-depth of the tip) the guard is inert. Egress-only (implies {@code
- *     sharedWindow=false}); a swarm follower uses the extend-only {@code reanchorAhead} path.
+ *     re-anchors to the producer's <b>leading tip</b> whenever the resolved intersection's own
+ *     chain depth sits more than {@link N2nFollowEngine#EGRESS_REANCHOR_DEPTH} below the producer's
+ *     advertised tip — instead of following forward from that deep point. Against a from-genesis
+ *     producer (whose ORIGIN-successor is block 0) the plain resume would re-sync the whole chain;
+ *     and a within-window but deep resume (a reorg / re-serve that drops the near-tip checkpoints)
+ *     would re-pull hundreds+ of blocks — so under reconnect churn a non-archival relay egress
+ *     never reaches the tip and every forged block orphans ({@code relay_n_pulls=0}). Measured from
+ *     the resume point's block number (not the egress's stale current tip, which masks a deep
+ *     resume), so the egress stays pinned near the tip on every reconnect (#138). In steady state
+ *     (resume within {@code EGRESS_REANCHOR_DEPTH} of the tip) the guard is inert, keeping the
+ *     served tail. Egress-only (implies {@code sharedWindow=false}); a swarm follower uses the
+ *     extend-only {@code reanchorAhead} path.
  */
 public record FollowPolicy(
     int hotWindowBlocks,

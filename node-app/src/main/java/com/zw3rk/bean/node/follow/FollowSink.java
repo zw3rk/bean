@@ -20,6 +20,7 @@ import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.storage.ChainDb;
 import java.util.List;
+import java.util.OptionalLong;
 
 /**
  * The write target an {@link N2nFollowEngine} drives as it mirrors an upstream's chain — the small
@@ -73,13 +74,28 @@ public interface FollowSink {
   int headerCount();
 
   /**
-   * The sink's header-window capacity — the depth beyond which a bounded-tip egress re-anchor
-   * ({@link FollowPolicy#boundedTipReanchor}) jumps to the producer's leading tip rather than
-   * following forward from a deeper point. A non-windowed / unbounded sink returns {@link
-   * Integer#MAX_VALUE}, so the bounded-tip guard is inert for it.
+   * The sink's header-window capacity (the header ring cap). A non-windowed / unbounded sink
+   * returns {@link Integer#MAX_VALUE}. Sizes the resume ladder / deep-backfill and is the MAGNITUDE
+   * threshold that tells a bounded-tip egress ORIGIN resume ({@link
+   * FollowPolicy#boundedTipReanchor}) a from-genesis re-sync (tip a whole window-depth above an
+   * empty window) from a shallow snapshot backfill; a CONCRETE resume uses {@link
+   * N2nFollowEngine#EGRESS_REANCHOR_DEPTH} instead.
    */
   default int maxHeaders() {
     return Integer.MAX_VALUE;
+  }
+
+  /**
+   * The block number of {@code point} if the sink can place it on its held chain — used by the
+   * bounded-tip egress re-anchor ({@link FollowPolicy#boundedTipReanchor}) to measure how far the
+   * <em>resolved resume point</em> sits below the producer's advertised tip (rather than the
+   * egress's stale current tip, which masks a deep resume). {@link Point#ORIGIN} is block 0. Empty
+   * when the point is not on the held chain (an evicted / unknown point, or a non-windowed sink) —
+   * the guard then treats the resume as maximally deep and re-anchors, the fail-safe direction for
+   * a diffusion egress.
+   */
+  default OptionalLong blockNoAt(Point point) {
+    return point.isOrigin() ? OptionalLong.of(0L) : OptionalLong.empty();
   }
 
   /**

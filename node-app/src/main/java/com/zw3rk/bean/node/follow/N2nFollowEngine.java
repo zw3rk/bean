@@ -69,6 +69,22 @@ public final class N2nFollowEngine {
   /** Recent points offered on a resume MsgFindIntersect (tip + exponential-offset ancestors). */
   public static final int CHECKPOINT_LADDER = 16;
 
+  /**
+   * EGRESS re-anchor depth (#138 leios win-rate lever): the producer-dial-in EGRESS ({@link
+   * FollowPolicy#boundedTipReanchor}) re-anchors to the producer's LEADING TIP whenever the
+   * resolved resume point sits MORE than this many blocks below the producer's advertised tip —
+   * rather than grinding forward from that deep point. A non-archival egress under frequent
+   * reconnect churn must stay pinned near the tip (its one job is diffusing the CURRENT forged
+   * block): a within-window but deep resume — a reorg / re-serve that drops the near-tip
+   * checkpoints and falls back to a deep ladder point / the window anchor — would otherwise re-pull
+   * hundreds+ of blocks on every reconnect and never reach the tip (the observed {@code :4003}
+   * oscillation, {@code relay_n_pulls=0}). Kept above a normal small forward catch-up (a few blocks
+   * of forge-ahead between reconnects) so the steady-state served tail is not needlessly wiped, but
+   * far below a window-depth so a deep resume re-anchors instead of grinding. One BlockFetch batch
+   * ({@link #FETCH_BATCH_BLOCKS}) of recent tail is the natural "recent" bound.
+   */
+  public static final int EGRESS_REANCHOR_DEPTH = FETCH_BATCH_BLOCKS;
+
   private N2nFollowEngine() {}
 
   /** A buffered, decoded header awaiting its body (the ns8 bytes re-served verbatim). */
@@ -151,25 +167,53 @@ public final class N2nFollowEngine {
         intersect = chainSync.findIntersect(List.of(upstreamTip));
       }
     }
-    // Bounded-tip EGRESS re-anchor (leios win-rate lever): the producer-dial-in relay egress
-    // (:400x) is non-archival — it holds only `maxHeaders` recent blocks and its one job is
-    // diffusing the producer's CURRENT forged block. Against a from-genesis producer (whose
-    // ORIGIN-successor is block 0, served by the relay-backfill reader) the resolved intersection
-    // for an empty / far-behind window sits far below the producer's advertised tip, so following
-    // forward from it would re-sync the whole multi-million-block chain — under reconnect churn the
-    // egress never reaches the tip and every forged block orphans (relay_n_pulls=0). When the
-    // intersection is more than a window-depth (sink.maxHeaders()) below the producer's tip, clear
-    // and re-anchor at the LEADING TIP instead, then follow forward, so the egress tracks bean's
-    // forge tip within a window-depth. bean reorgs frequently, so this re-pins the egress on every
-    // reconnect. In steady state (window within a window-depth of the tip) the gap is small and the
-    // guard is inert, so a normal small-reorg forward catch-up is unchanged. Egress-only
-    // (sharedWindow=false, sole rollback authority); a swarm follower uses reanchorAhead above.
+    // Bounded-tip EGRESS re-anchor (#138 leios win-rate lever): the producer-dial-in relay egress
+    // (:400x) is non-archival and its one job is diffusing the producer's CURRENT forged block. On
+    // resume the pipeline follows forward from the RESOLVED intersection `found.point()`. Two
+    // resume
+    // shapes must re-anchor to the LEADING TIP rather than grind history forward, discriminated
+    // differently:
+    //
+    //   * ORIGIN resume (an empty window offered [ORIGIN] and the producer accepted it): the
+    //     successor is EITHER block 0 (a from-genesis producer — grinding it re-syncs the whole
+    //     chain) OR a shallow SNAPSHOT base (a snapshot producer — a legitimate recent backfill,
+    // the
+    //     #33 property). The successor's block number is not visible here, so distinguish by
+    //     MAGNITUDE against the (empty) tip, exactly as before: a producer whose tip is a whole
+    //     window-depth (sink.maxHeaders()) above us is a from-genesis re-sync => re-anchor; a
+    // shallow
+    //     snapshot suffix stays a backfill. This preserves NonArchivalBackfillSwarmIT.
+    //   * CONCRETE resume (a checkpoint we offered): measure the resolved point's TRUE depth below
+    //     the producer tip from its own block number, NOT the egress's still-high, not-yet-rolled-
+    //     back `sink.tip()`. The earlier guard measured `found.tip() - sink.tip()` against a whole
+    //     window-depth, which was inert for exactly the churny partial-window re-pulls it was meant
+    //     to catch: a reorg / re-serve that drops the near-tip checkpoints falls back to a DEEP
+    //     checkpoint while the egress's own tip is still high, so the gap read as ~0 and the egress
+    //     ground the deep span forward on every reconnect, never reaching the tip (relay_n_pulls=0,
+    //     the :4003 oscillation). Re-anchor whenever the resume sits more than
+    // EGRESS_REANCHOR_DEPTH
+    //     below the producer tip, so the egress stays pinned near the tip on EVERY reconnect; a
+    //     normal small forward catch-up (the steady state) is inert, keeping the served tail.
+    //
+    // Egress-only (sharedWindow=false, sole rollback authority); a swarm follower uses
+    // reanchorAhead
+    // above.
     if (policy.boundedTipReanchor()
         && intersect instanceof ChainSyncMessage.IntersectFound found
-        && !found.tip().point().isOrigin()
-        && found.tip().blockNo() - sink.tip().blockNo() > sink.maxHeaders()) {
-      sink.rollbackTo(Point.ORIGIN);
-      intersect = chainSync.findIntersect(List.of(found.tip().point()));
+        && !found.tip().point().isOrigin()) {
+      boolean reanchor;
+      if (found.point().isOrigin()) {
+        reanchor = found.tip().blockNo() - sink.tip().blockNo() > sink.maxHeaders();
+      } else {
+        // blockNoAt is empty only for the just-cleared re-anchor re-offer, whose point IS the tip;
+        // 0 there => re-anchor to the tip (a harmless no-op reset), the fail-safe direction.
+        long resumeBlockNo = sink.blockNoAt(found.point()).orElse(0L);
+        reanchor = found.tip().blockNo() - resumeBlockNo > EGRESS_REANCHOR_DEPTH;
+      }
+      if (reanchor) {
+        sink.rollbackTo(Point.ORIGIN);
+        intersect = chainSync.findIntersect(List.of(found.tip().point()));
+      }
     }
     if (intersect instanceof ChainSyncMessage.IntersectFound found
         && policy.deepBackfillMinHeaders() > 0
