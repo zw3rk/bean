@@ -324,7 +324,7 @@ public final class N2nFollowEngine {
             // (and
             // re-serves) its FULL body without a per-consumer on-demand round-trip.
             batch.add(new BufferedHeader(rollForward.header(), header));
-            if (batch.size() >= FETCH_BATCH_BLOCKS) {
+            if (flushHotBatchNow(batch.size(), target)) {
               added += flushBatch(sink, blockFetch, batch);
               batch.clear();
             }
@@ -377,6 +377,19 @@ public final class N2nFollowEngine {
       }
     }
     return added;
+  }
+
+  /**
+   * Whether the buffered hot-window batch should be flushed to a ranged BlockFetch NOW, given how
+   * many headers are buffered and the pipeline's current fill {@code target}.
+   *
+   * <p>The buffered hot suffix is normally flushed only when it fills a whole {@link
+   * #FETCH_BATCH_BLOCKS} batch (or on the next {@code AwaitReply} at the tip), which amortises
+   * BlockFetch over a bulk catch-up. Extracted as a single pure decision so the flush-timing policy
+   * is testable in isolation (rule 0).
+   */
+  public static boolean flushHotBatchNow(int bufferedBlocks, int pipelineTarget) {
+    return bufferedBlocks >= FETCH_BATCH_BLOCKS;
   }
 
   /**

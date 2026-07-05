@@ -16,14 +16,9 @@
  */
 package com.zw3rk.bean.node.relay;
 
-import com.zw3rk.bean.network.mux.MiniProtocolId;
-import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.protocols.Point;
-import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchClient;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.blockfetch.FetchedBlockVerifier;
-import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
-import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
@@ -37,49 +32,73 @@ import java.util.function.Supplier;
  * pulling transitively). The window caches the result, so a body crosses the expensive 6PN swarm
  * link <b>once, only on real demand</b> — never the eager full-block flood.
  *
- * <p>Tries the current peers in order until one serves the block (the ingress has every body; a
- * peer that holds only the header will itself pull it on demand, so the fetch resolves transitively
- * toward the ingress, caching at each hop). One short-lived connection per body pull keeps it
- * thread-safe and simple; a persistent pooled connection is a later optimization (roadmap C-items).
+ * <p>The per-peer transport is a pluggable {@link PeerBodyFetch}; in production a {@code
+ * SwarmConnectionPool} that reuses pre-authenticated muxes (see #146). The fetch resolves
+ * transitively toward the ingress (a peer holding only the header pulls the body on demand itself,
+ * caching at each hop).
  */
-final class SwarmBodyFetcher implements WindowedChainReader.BodyFetcher {
+final class SwarmBodyFetcher implements WindowedChainReader.BodyFetcher, AutoCloseable {
 
-  private static final int CONNECT_TIMEOUT_MILLIS = 5_000;
+  /**
+   * Fetch one block body from ONE peer host — a single per-peer transport attempt. The production
+   * impl ({@code SwarmConnectionPool}) reuses a pooled, pre-authenticated mux; a test may inject a
+   * fake. Returns empty (never throws) when that peer is down / lacks the body / times out.
+   */
+  @FunctionalInterface
+  interface PeerBodyFetch {
+    Optional<byte[]> fetch(String host, Point point);
+  }
 
   private final Supplier<List<String>> peerHosts; // current peer hosts (6PN IPv6), from discovery
-  private final int peerPort; // the peers' relay fan-out port (they serve ChainSync + BlockFetch)
-  private final long networkMagic;
+  private final PeerBodyFetch peerFetch;
 
+  /** Production wiring: pooled, pre-authenticated per-peer muxes over the peer's fan-out port. */
   SwarmBodyFetcher(Supplier<List<String>> peerHosts, int peerPort, long networkMagic) {
+    this(peerHosts, new SwarmConnectionPool(peerPort, networkMagic));
+  }
+
+  /** Test/injection seam: drive the fan-out over a supplied per-peer transport. */
+  SwarmBodyFetcher(Supplier<List<String>> peerHosts, PeerBodyFetch peerFetch) {
     this.peerHosts = peerHosts;
-    this.peerPort = peerPort;
-    this.networkMagic = networkMagic;
+    this.peerFetch = peerFetch;
   }
 
   @Override
   public Optional<byte[]> fetch(Point point) {
     for (String host : peerHosts.get()) {
-      try (Mux mux = Mux.connectTcp(host, peerPort, CONNECT_TIMEOUT_MILLIS)) {
-        if (!(HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), networkMagic)
-            instanceof HandshakeResult.Accepted)) {
-          continue;
-        }
-        BlockFetchClient blockFetch = new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH));
-        List<byte[]> blocks = blockFetch.fetchRange(point, point);
-        if (blocks.size() == 1) {
-          BlockView view = BlockView.decode(blocks.get(0));
-          if (!Arrays.equals(view.headerHash(), point.hash())
-              || view.header().slot() != point.slotNo()) {
-            continue;
-          }
-          // Unwrap the tag-24 BlockFetch wrapper so the window stores verbatim block bytes.
-          return Optional.of(
-              FetchedBlockVerifier.verify(blocks.get(0), view.header(), point).bareBlock());
-        }
-      } catch (RuntimeException tryNextPeer) {
-        // this peer is down or does not (yet) have the body — try the next peer
+      Optional<byte[]> body = peerFetch.fetch(host, point);
+      if (body.isPresent()) {
+        return body;
       }
     }
     return Optional.empty();
+  }
+
+  @Override
+  public void close() {
+    if (peerFetch instanceof AutoCloseable closeable) {
+      try {
+        closeable.close();
+      } catch (Exception ignored) {
+        // best-effort shutdown of the pooled connections
+      }
+    }
+  }
+
+  /**
+   * Validate a single-block BlockFetch reply against the requested {@code point} and unwrap the
+   * tag-24 wrapper so the window stores verbatim block bytes. Empty if the reply is not exactly the
+   * requested block. Package-private so both the production dial and {@code SwarmConnectionPool}
+   * share the identical verification.
+   */
+  static Optional<byte[]> verifiedBody(List<byte[]> blocks, Point point) {
+    if (blocks.size() != 1) {
+      return Optional.empty();
+    }
+    BlockView view = BlockView.decode(blocks.get(0));
+    if (!Arrays.equals(view.headerHash(), point.hash()) || view.header().slot() != point.slotNo()) {
+      return Optional.empty();
+    }
+    return Optional.of(FetchedBlockVerifier.verify(blocks.get(0), view.header(), point).bareBlock());
   }
 }
