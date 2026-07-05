@@ -2728,6 +2728,17 @@ public final class FullNodeMain {
     if (liveEpochNonce != null) {
       follower.setLiveEpochNonce(liveEpochNonce);
     }
+    // #177: give the follow loop a wall-clock source so its FAST stall watchdog can detect a blind
+    // (keepalive-masked) ChainSync stall — the tip frozen while wall-clock advances past it — and
+    // reconnect within a bounded window instead of sitting 150-300 s on a frozen tip (the live
+    // leios
+    // follow-stall → stale-forge orphan). The same 1 s SlotClock the producer uses; unknown
+    // system-start (no genesis/snapshot) ⇒ MIN_VALUE ⇒ the fast path stays off.
+    Optional<Instant> followSystemStart = networkSystemStart(target.magic(), shelleyGenesis);
+    if (followSystemStart.isPresent()) {
+      SlotClock followSlotClock = new SlotClock(followSystemStart.get(), Duration.ofSeconds(1));
+      follower.setWallClockSlotSource(() -> followSlotClock.currentSlot(Clock.systemUTC()));
+    }
     if (dynamicPeers != null) {
       long reconcileMillis = 60_000L;
       System.out.printf(

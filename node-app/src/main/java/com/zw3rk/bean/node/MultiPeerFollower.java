@@ -401,7 +401,30 @@ public final class MultiPeerFollower {
    * quiet cycle must not trip it) and the steady block gap, yet well below the BEAN6 stall (~6 min
    * frozen). A genuine network-wide quiet stretch longer than this costs one cheap reconnect.
    */
-  private static final long STALL_RECOVERY_MILLIS = 150_000;
+  static final long STALL_RECOVERY_MILLIS = 150_000;
+
+  /**
+   * #177 the FAST stall window for a WALL-CLOCK-confirmed blind follow. When bean's adopted tip has
+   * been frozen this long AND is {@link #STALL_BEHIND_WALLCLOCK_SLOTS} slots behind wall-clock, the
+   * network has provably produced blocks bean is not seeing (a keepalive-masked ChainSync stall
+   * whose frozen candidate fragments make {@link #stallResponse} misread it as a "quiet" stall and
+   * PRESERVE it). Far below the generic {@link #STALL_RECOVERY_MILLIS} (150 s) — the live leios
+   * follow stall sat frozen 150-385 s while the node fell behind wall-clock and forged stale — yet
+   * above the reconcile/health cadence so a single quiet tick can't trip it. A wall-clock-behind
+   * stall is ALWAYS a reconnect (never a preserve): bean is by then too stale to forge (the
+   * ForgeSyncGate wall-clock floor skips it), so there is no imminent forge whose diffusion
+   * duplexes a reconnect could tear down (the #136 concern that motivates PRESERVE_DIFFUSION does
+   * not apply).
+   */
+  static final long STALL_WALLCLOCK_RECOVERY_MILLIS = 45_000;
+
+  /**
+   * #177 how many slots behind wall-clock counts as "the network moved on, we are blind" — the same
+   * magnitude as ForgeSyncGate's default wall-clock forge floor ({@code --forge-max-slots-behind}),
+   * so the reconnect trigger and the forge-skip trigger agree: once bean won't forge (too stale),
+   * it prefers reconnecting to re-anchor its blind ChainSync over preserving diffusion.
+   */
+  static final long STALL_BEHIND_WALLCLOCK_SLOTS = 45;
 
   /**
    * #88 fast peer-quality eviction. The producer orphans a forged block when it is behind / on a
@@ -752,6 +775,13 @@ public final class MultiPeerFollower {
   // beyond the configured roots). Irrelevant on the OFF/SHADOW path (no trim).
   private volatile Supplier<Set<String>> bigLedgerView = Set::of;
 
+  // #177: the current wall-clock Praos slot (a 1s SlotClock over the net's systemStart), or
+  // Long.MIN_VALUE when unknown. The follow loop reads it to detect a WALL-CLOCK-confirmed blind
+  // stall — the tip frozen while wall-clock marches past it — and force a fast reconnect. Default
+  // is
+  // MIN_VALUE (no clock wired) ⇒ the fast stall path stays OFF, byte-identical to the prior follow.
+  private volatile java.util.function.LongSupplier wallClockSlotSource = () -> Long.MIN_VALUE;
+
   // #64 warm/hot split (Stage 2, --warm-pool). OFF (default): every connected peer is hot
   // (consumes)
   // → the flat connect-all follow is byte-identical, and `hotFlags` stay true. ON: the follow loop
@@ -910,6 +940,21 @@ public final class MultiPeerFollower {
   public void setWarmPool(boolean enabled, int hotTarget) {
     this.warmPool = enabled;
     this.hotTarget = Math.max(1, hotTarget);
+  }
+
+  /**
+   * #177: wire the wall-clock slot source (a 1 s Praos {@link
+   * com.zw3rk.bean.consensus.SlotClock} over the network's systemStart) so the follow loop's
+   * fast stall watchdog can detect a WALL-CLOCK-confirmed blind stall — the tip frozen while
+   * wall-clock marches past it (a keepalive-masked ChainSync stall whose frozen candidate fragments
+   * make {@link #stallResponse} misread it as a "quiet" stall to preserve) — and force a reconnect
+   * within {@link #STALL_WALLCLOCK_RECOVERY_MILLIS} instead of the 150-300 s the generic watchdog
+   * takes. The supplier returns the current wall-clock slot, or {@link Long#MIN_VALUE} when unknown
+   * (no genesis/snapshot ⇒ the fast path stays off, byte-identical). Must be called before {@code
+   * follow(...)}.
+   */
+  public void setWallClockSlotSource(java.util.function.LongSupplier source) {
+    this.wallClockSlotSource = source == null ? () -> Long.MIN_VALUE : source;
   }
 
   /**
@@ -1141,6 +1186,16 @@ public final class MultiPeerFollower {
     FollowStallWatchdog watchdog =
         new FollowStallWatchdog(
             STALL_RECOVERY_MILLIS, chainDb.tipVersion(), System.currentTimeMillis());
+    // #177: a SECOND, faster watchdog that fires only when the frozen tip is ALSO far behind
+    // wall-clock — the keepalive-masked blind stall the generic watchdog + stallResponse misread as
+    // "quiet" (the candidate fragments froze with the ChainSync, so no peer looks "ahead") and
+    // wrongly PRESERVE for the first ~150 s window. Wall-clock is the disambiguating signal: if our
+    // tip is 45+ slots behind wall-clock the network's slots elapsed past it, so blocks exist we
+    // are
+    // blind to — an unambiguous reconnect. Reuses the exact FollowStallWatchdog state machine.
+    FollowStallWatchdog wallClockWatchdog =
+        new FollowStallWatchdog(
+            STALL_WALLCLOCK_RECOVERY_MILLIS, chainDb.tipVersion(), System.currentTimeMillis());
     // #88: tick on the fast HEALTH cadence (seconds), not the slow reconcile cadence. Each tick
     // evicts peers that fell behind the field / went silent and tops up at once; the full
     // re-select still runs every reconcileMillis; the 150 s watchdog is now only a global backstop.
@@ -1272,6 +1327,30 @@ public final class MultiPeerFollower {
         if (response != StallResponse.PRESERVE_DIFFUSION) {
           forceReconnectAll(); // both RECONNECT_* responses take the blunt recovery
         }
+      }
+      // #177 the FAST wall-clock stall path — an UNAMBIGUOUS blind stall: the tip is frozen AND
+      // falling behind wall-clock, so the network's slots elapsed past our tip (blocks exist we are
+      // not fetching). Force a reconnect NOW (bounded ~45 s) rather than waiting 150-300 s for the
+      // diffusion-preserving generic watchdog to escalate, so the leios tip can't sit frozen while
+      // the producer forges stale. Only fires when a wall-clock source is wired AND we are behind
+      // it; a pure follower with no clock (source ⇒ MIN_VALUE) is byte-identical to before. Runs
+      // independently of the generic watchdog above (its own frozen-window state), so a reconnect
+      // it
+      // takes advances the tip and resets both windows.
+      long beanTipSlotNow = chainDb.tip().map(b -> b.slotNo()).orElse(Long.MIN_VALUE);
+      long wallSlotNow = wallClockSlotSource.getAsLong();
+      boolean behindWallClock =
+          tipBehindWallClock(beanTipSlotNow, wallSlotNow, STALL_BEHIND_WALLCLOCK_SLOTS);
+      if (wallClockWatchdog.stalled(stallTipVersion, !threads.isEmpty() && behindWallClock, now)) {
+        System.err.printf(
+            "[multipeer] STALL(wall-clock): tip %d frozen >=%ds AND %d slots behind wall-clock %d —"
+                + " the network advanced past us; forcing reconnect to re-anchor a blind"
+                + " ChainSync%n",
+            beanTipSlotNow,
+            STALL_WALLCLOCK_RECOVERY_MILLIS / 1000,
+            wallSlotNow - beanTipSlotNow,
+            wallSlotNow);
+        forceReconnectAll();
       }
       try {
         Thread.sleep(HEALTH_TICK_MILLIS);
@@ -1912,6 +1991,21 @@ public final class MultiPeerFollower {
     return consecutiveQuietStalls > STALL_PRESERVE_QUIET_WINDOWS
         ? StallResponse.RECONNECT_ESCALATED
         : StallResponse.PRESERVE_DIFFUSION;
+  }
+
+  /**
+   * #177: is bean's adopted tip so far behind wall-clock that the network has provably moved on
+   * (blocks exist we are blind to)? True only when both slots are known and the gap exceeds {@code
+   * thresholdSlots}. {@link Long#MIN_VALUE} for either (no wall-clock source / no adopted tip) ⇒
+   * false — the fast wall-clock stall path stays off (the generic 150 s watchdog still backstops),
+   * and the guard also avoids a {@code MIN_VALUE} subtraction overflow. Pure, so the fast-stall
+   * decision is unit-testable in the regression suite.
+   */
+  static boolean tipBehindWallClock(long beanTipSlot, long wallClockSlot, long thresholdSlots) {
+    if (beanTipSlot == Long.MIN_VALUE || wallClockSlot == Long.MIN_VALUE) {
+      return false;
+    }
+    return wallClockSlot - beanTipSlot > thresholdSlots;
   }
 
   private static void joinQuietly(Thread t) {
