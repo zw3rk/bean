@@ -21,6 +21,8 @@ title: "lode/ — living documentation"
   - `specs/` — third-party specs we cross-check against (Cardano Blueprint).
   - `test-fixtures/` — reusable golden/conformance corpora, licenses, provenance.
 - `decisions/` — Architecture Decision Records (ADRs). Start at `0000` template.
+- `ards/` — Product and architecture requirements documents that have not yet
+  been split into implementation plans or ADRs.
 - `runbooks/` — operational how-tos (connect to Preview, the tech-debt ritual).
 
 ## Conventions
@@ -48,6 +50,8 @@ also generated — give an agent the same listing scoped to one subtree.)
 
 <!-- INDEX:BEGIN -->
 
+- [ards/2026-07-05-kalxas-developer-intelligence-layer-prd.md](ards/2026-07-05-kalxas-developer-intelligence-layer-prd.md) — Kalxas Developer Intelligence Layer PRD
+- [ards/README.md](ards/README.md) — Architecture requirements and product requirements documents
 - [audit-2026-06-10.md](audit-2026-06-10.md) — Codebase Audit Report — cardano-bean
 - [audit-2026-06-12-security.md](audit-2026-06-12-security.md) — Deep Security Audit — cardano-bean (2026-06-12)
 - [audit-2026-06-13-security.md](audit-2026-06-13-security.md) — Deep Security Audit #2 — cardano-bean (2026-06-13)
