@@ -90,7 +90,15 @@ public record NodeConfig(
     // of re-rolling 25 % of the set every ~60 s reconcile. Per-net tuning knob; 0 reverts to the
     // legacy per-reconcile fast churn. Settable via --churn-interval-seconds /
     // BEAN_CHURN_INTERVAL_SECONDS.
-    int churnIntervalSeconds) {
+    int churnIntervalSeconds,
+    // #110 upstream diversity: --ledger-peer-min-distinct N floors the all-ledger fill at N
+    // DISTINCT
+    // ledger peers even when the σ fold under-credits SPO stake and the sqrt weighting would
+    // collapse
+    // the sample to one hub (the leios / magic-164 single-upstream degeneration). 0 ⇒ off: the
+    // stake-weighted path is byte-identical (preview/preprod leave it off). See
+    // GovernorPeerProvider.
+    int ledgerPeerMinDistinct) {
 
   /**
    * The Leios wire bean opens on a follow link. {@code NONE} = open no Leios mini-protocols (forge
@@ -253,6 +261,10 @@ public record NodeConfig(
     // plus N stake-weighted, DNS-resolved ledger-pool relays (GovernorPeerProvider). Requires
     // --snapshot (the ledger-state tracker supplies pool stake + relays). 0 ⇒ off.
     int ledgerPeerTarget = 0;
+    // #110: minimum DISTINCT ledger upstreams the all-ledger fill must reach (0 ⇒ off). Env default
+    // BEAN_LEDGER_PEER_MIN_DISTINCT; --ledger-peer-min-distinct overrides. leios sets it (magic-164
+    // σ under-credit collapses the sqrt-weighted sample); preview/preprod leave it 0 (unchanged).
+    int ledgerPeerMinDistinct = parseIntEnv(System.getenv("BEAN_LEDGER_PEER_MIN_DISTINCT"), 0);
     // ADR-0013 track 1/2: verify the snapshot's Mithril ancillary signature, certificate chain,
     // beacon binding, and digests before trusting it. Public-network producers fail closed unless
     // these artifacts verify. --insecure-snapshot (or BEAN_INSECURE_SNAPSHOT=1) skips verification
@@ -421,6 +433,7 @@ public record NodeConfig(
         case "--monitor", "--no-enforce-validation" -> enforceValidation = false; // kill-switch
         case "--peers" -> peers = List.of(args[++i].split(","));
         case "--ledger-peers" -> ledgerPeerTarget = Integer.parseInt(args[++i]);
+        case "--ledger-peer-min-distinct" -> ledgerPeerMinDistinct = Integer.parseInt(args[++i]);
         case "--insecure-snapshot" -> insecureSnapshot = true;
         case "--mithril-ancillary-vkey" -> ancillaryVkey = Path.of(args[++i]);
         case "--producer" -> producerMode = true;
@@ -503,7 +516,8 @@ public record NodeConfig(
         leiosProduce,
         leiosWire,
         abandonEqualHeightFork,
-        churnIntervalSeconds);
+        churnIntervalSeconds,
+        ledgerPeerMinDistinct);
   }
 
   /** Whether an env-var value is set to a truthy token (1 / true / yes, case-insensitive). */

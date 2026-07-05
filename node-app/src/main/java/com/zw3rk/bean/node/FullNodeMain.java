@@ -1393,6 +1393,10 @@ public final class FullNodeMain {
         // `cachedGovernorPeers`
         // into the follower's FLAG/ENFORCE trim-protection so the backbone is never shed.
         final int bigLedgerTarget = Math.max(2, peerTarget / 4);
+        // #110: floor the all-ledger fill at this many DISTINCT ledger upstreams (0 ⇒ off, the
+        // preview/preprod default). leios (magic-164) sets it so the σ-under-credited sqrt sample
+        // cannot collapse the multi-peer follow to a single hub.
+        final int ledgerPeerMinDistinct = cfg.ledgerPeerMinDistinct();
         ledgerPeerSupplier =
             () -> {
               com.zw3rk.bean.node.p2p.GovernorPeerProvider.GovernorPeers gp =
@@ -1403,7 +1407,8 @@ public final class FullNodeMain {
                       peerTarget,
                       bigLedgerTarget,
                       ownPoolIds,
-                      rng);
+                      rng,
+                      ledgerPeerMinDistinct);
               cachedGovernorPeers.set(gp); // expose this cycle's backbone to setBigLedgerView
               // TP-1 observability: the cumulative DNS lookup distribution + cache hit-rate, once
               // per

@@ -19,6 +19,7 @@ package com.zw3rk.bean.network.protocols.peerselection;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.NavigableMap;
 import java.util.TreeMap;
@@ -150,6 +151,40 @@ public final class LedgerPeers {
       map.put(cum, pool);
     }
     return map;
+  }
+
+  /**
+   * The DISTINCT relays across all pools, <b>stake-independent</b> (unlike {@link
+   * #selectAll}/{@link #selectBig}). Deterministic: pool order, then each pool's relay order,
+   * deduplicated by relay value, capped at {@code limit}.
+   *
+   * <p><b>Upstream-diversity primitive (#110).</b> The stake-weighted samplers weight a pool by
+   * {@code sqrt(σ)} (ALL) or {@code σ} (BIG), so a pool with {@code σ == 0} is drawn with
+   * probability zero and never contributes a relay. On a <em>from-genesis</em> Dijkstra net
+   * (magic-164 / Musashi) the stake fold can under-credit SPO stake — the documented σ≈0 storm
+   * (EB-carried delegations dropped on the RB-only fold) — so the sqrt-weighted sample collapses
+   * toward the few pools that happen to carry non-zero σ, degenerating the "multi-peer" follow to a
+   * single upstream. Enumerating the DISTINCT registered relays regardless of stake gives the
+   * discovery layer a diverse corroborating upstream set even before σ settles, so {@code
+   * bestCandidateBlockNo} can reflect the network's canonical chain rather than one hub's
+   * possibly-stale branch. Bounded by {@code limit} (a discovery heuristic, not consensus).
+   */
+  public static List<RelayAccessPoint> distinctRelays(List<PoolRelays> pools, int limit) {
+    if (limit <= 0 || pools.isEmpty()) {
+      return List.of();
+    }
+    // LinkedHashSet: deduplicate by relay value while preserving the deterministic pool→relay order
+    // (so the same registration set always yields the same diversity fill — a CI-able property).
+    LinkedHashSet<RelayAccessPoint> out = new LinkedHashSet<>();
+    for (PoolRelays pool : pools) {
+      for (RelayAccessPoint relay : pool.relays()) {
+        out.add(relay);
+        if (out.size() >= limit) {
+          return List.copyOf(out);
+        }
+      }
+    }
+    return List.copyOf(out);
   }
 
   /** Sample {@code count} ledger peers from the all-ledger (sqrt-weighted) distribution. */

@@ -139,12 +139,34 @@ public final class GovernorPeerProvider {
       Set<String> excludePoolIdsHex,
       RandomGenerator rng) {
     return governorPeers(
+        rootPeers, ledgerState, resolver, targetCount, bigLedgerCount, excludePoolIdsHex, rng, 0);
+  }
+
+  /**
+   * As above, with an upstream-DIVERSITY floor (#110, {@code --ledger-peer-min-distinct}): the
+   * all-ledger fill guarantees at least {@code minDistinctUpstreams} distinct ledger peers even
+   * when the σ fold under-credits SPO stake and the sqrt weighting would collapse the sample to one
+   * hub (the leios / magic-164 single-upstream degeneration). {@code minDistinctUpstreams == 0}
+   * (the default overload above, used by preview/preprod) leaves the stake-weighted path
+   * byte-identical.
+   */
+  public static GovernorPeers governorPeers(
+      List<String> rootPeers,
+      LedgerState ledgerState,
+      DnsResolver resolver,
+      int targetCount,
+      int bigLedgerCount,
+      Set<String> excludePoolIdsHex,
+      RandomGenerator rng,
+      int minDistinctUpstreams) {
+    return governorPeers(
         rootPeers,
         LedgerPeerSource.poolRelays(ledgerState, excludePoolIdsHex),
         resolver,
         targetCount,
         bigLedgerCount,
-        rng);
+        rng,
+        minDistinctUpstreams);
   }
 
   /**
@@ -165,23 +187,45 @@ public final class GovernorPeerProvider {
       int targetCount,
       int bigLedgerCount,
       RandomGenerator rng) {
+    return governorPeers(rootPeers, ledgerPools, resolver, targetCount, bigLedgerCount, rng, 0);
+  }
+
+  /**
+   * The testable core, with the upstream-diversity floor (#110). {@code minDistinctUpstreams} is
+   * applied to the ALL fill only (the big-ledger backbone is already stake-selected): the
+   * all-ledger pass guarantees at least that many distinct ledger peers even when σ under-credit
+   * collapses the sqrt-weighted sample. {@code minDistinctUpstreams == 0} keeps the ALL pass
+   * byte-identical to the legacy stake-weighted output (preview/preprod).
+   */
+  public static GovernorPeers governorPeers(
+      List<String> rootPeers,
+      List<PoolRelays> ledgerPools,
+      DnsResolver resolver,
+      int targetCount,
+      int bigLedgerCount,
+      RandomGenerator rng,
+      int minDistinctUpstreams) {
     // 1. Big-ledger backbone first — reserved slots that the targetCount cap below never reclaims.
+    //    No diversity floor here: the backbone is deliberately the top-stake core.
     Set<String> big = new LinkedHashSet<>();
     collectResolved(
-        big, rng, ledgerPools, bigLedgerCount, LedgerPeersKind.BIG, resolver, bigLedgerCount);
+        big, rng, ledgerPools, bigLedgerCount, LedgerPeersKind.BIG, resolver, bigLedgerCount, 0);
 
     // 2. The full set: roots first, then the reserved backbone, then the sqrt-weighted all-ledger
-    //    fill up to targetCount (the backbone already in `all` cannot be evicted by this fill).
+    //    fill up to targetCount (the backbone already in `all` cannot be evicted by this fill). The
+    //    diversity floor (bounded by the remaining budget) applies to this ALL pass.
     Set<String> all = new LinkedHashSet<>(rootPeers);
     all.addAll(big);
+    int allBudget = targetCount - all.size();
     collectResolved(
         all,
         rng,
         ledgerPools,
-        targetCount - all.size(),
+        allBudget,
         LedgerPeersKind.ALL,
         resolver,
-        targetCount);
+        targetCount,
+        Math.max(0, Math.min(minDistinctUpstreams, allBudget)));
 
     return new GovernorPeers(List.copyOf(all), big);
   }
@@ -191,7 +235,8 @@ public final class GovernorPeerProvider {
    * addresses (PS-1 — discovered relays are untrusted), and add their {@code host:port} to {@code
    * into} until it reaches {@code cap}. A no-op when {@code count <= 0} or there are no pools, so
    * it consumes no RNG in that case (matching {@link #peers}'s guard). Shared by the BIG and ALL
-   * passes.
+   * passes. {@code minDistinct} enforces the upstream-diversity floor (#110): {@code 0} keeps the
+   * legacy stake-weighted behaviour exactly.
    */
   private static void collectResolved(
       Set<String> into,
@@ -200,12 +245,14 @@ public final class GovernorPeerProvider {
       int count,
       LedgerPeersKind kind,
       DnsResolver resolver,
-      int cap) {
+      int cap,
+      int minDistinct) {
     if (count <= 0 || pools.isEmpty()) {
       return;
     }
     // Oversample (draws repeat across pools and some relays won't resolve), then take up to `cap`.
-    Set<PeerAddress> sampled = LedgerPeerDiscovery.discover(rng, pools, count * 2, kind, resolver);
+    Set<PeerAddress> sampled =
+        LedgerPeerDiscovery.discover(rng, pools, count * 2, kind, resolver, minDistinct);
     for (PeerAddress p : sampled) {
       if (into.size() >= cap) {
         break;

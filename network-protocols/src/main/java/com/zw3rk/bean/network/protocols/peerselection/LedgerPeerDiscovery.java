@@ -101,12 +101,69 @@ public final class LedgerPeerDiscovery {
       int count,
       LedgerPeersKind kind,
       DnsResolver resolver) {
+    return discover(rng, pools, count, kind, resolver, 0);
+  }
+
+  /**
+   * As {@link #discover(RandomGenerator, List, int, LedgerPeersKind, DnsResolver)}, but with an
+   * upstream-DIVERSITY floor (#110): after the stake-weighted sample+resolve, if fewer than {@code
+   * minDistinct} distinct addresses resolved, top the set up from the <b>stake-independent</b>
+   * distinct-relay enumeration ({@link LedgerPeers#distinctRelays}) until it reaches {@code
+   * minDistinct} or the registered relays are exhausted.
+   *
+   * <p>Why: on a from-genesis Dijkstra net (magic-164 / Musashi) the σ fold can under-credit SPO
+   * stake, so {@link LedgerPeers#selectAll}'s {@code sqrt(σ)} weighting draws {@code count} copies
+   * of the one pool that carries the stake — the resolved set collapses to a single upstream and
+   * the "multi-peer" follow has no corroborating peer to reveal the canonical tip. The floor
+   * guarantees a diverse set regardless of the (possibly wrong) stake weighting.
+   *
+   * <p><b>Non-regression:</b> {@code minDistinct <= 0} short-circuits BEFORE touching {@code
+   * distinctRelays} — the return value, RNG consumption and resolver calls are byte-identical to
+   * the 5-arg form. The stake-weighted peers keep their sampled order (added first); the floor only
+   * backfills the diversity minimum, never displacing the meritocratic sample. Fail-open: floor
+   * relays that do not resolve contribute nothing.
+   */
+  public static Set<PeerAddress> discover(
+      RandomGenerator rng,
+      List<PoolRelays> pools,
+      int count,
+      LedgerPeersKind kind,
+      DnsResolver resolver,
+      int minDistinct) {
     List<RelayAccessPoint> sampled =
         kind == LedgerPeersKind.BIG
             ? LedgerPeers.selectBig(rng, pools, count)
             : LedgerPeers.selectAll(rng, pools, count);
-    return resolveAll(
-        sampled, resolver, PER_LOOKUP_TIMEOUT_MILLIS, DEFAULT_OVERALL_BUDGET_MILLIS, RESOLVE_POOL);
+    Set<PeerAddress> resolved =
+        resolveAll(
+            sampled,
+            resolver,
+            PER_LOOKUP_TIMEOUT_MILLIS,
+            DEFAULT_OVERALL_BUDGET_MILLIS,
+            RESOLVE_POOL);
+    if (minDistinct <= 0 || resolved.size() >= minDistinct) {
+      return resolved; // floor disabled or already met — identical to the plain sample
+    }
+    // Diversity floor: resolve a bounded slice of the distinct registered relays (a small multiple
+    // of the shortfall, so we can absorb non-resolving relays) and union until we reach
+    // minDistinct.
+    List<RelayAccessPoint> distinct =
+        LedgerPeers.distinctRelays(pools, Math.max(minDistinct * 4, minDistinct + 8));
+    Set<PeerAddress> floorResolved =
+        resolveAll(
+            distinct,
+            resolver,
+            PER_LOOKUP_TIMEOUT_MILLIS,
+            DEFAULT_OVERALL_BUDGET_MILLIS,
+            RESOLVE_POOL);
+    Set<PeerAddress> out = new LinkedHashSet<>(resolved); // stake-weighted picks kept first
+    for (PeerAddress a : floorResolved) {
+      if (out.size() >= minDistinct) {
+        break;
+      }
+      out.add(a);
+    }
+    return out;
   }
 
   /**
