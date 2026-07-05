@@ -43,6 +43,7 @@ title: "plan/ index"
 - [Plan — live protocol parameters via Conway governance enactment (the "(3)" fix)](conway-governance-pparam-enactment.md)
 - [Conway → Dijkstra hard-fork readiness — implementation plan](dijkstra-hardfork.md)
 - [DNS resolver isolation, tightening & instrumentation](dns-resolver-isolation.md)
+- [Forge adoption & diffusion improvement plan](forge-adoption-diffusion-improvement-plan.md)
 - [From-genesis ledger accounting for bean-index + a settled checkpoint — scoping](from-genesis-accounting-and-checkpoint.md)
 - [From-genesis phase-2 validation soak — increment plan](from-genesis-phase2-soak.md)
 - [From-genesis sync — deferred optimizations & future work](from-genesis-sync-future-work.md)
