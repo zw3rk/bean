@@ -18,8 +18,9 @@ trap cleanup EXIT
 
 echo "→ starting wrangler dev (local; 300 ms flush)…"
 # Local mode emulates R2 + KV + the DO; short BLOOM_FLUSH_MS so the alarm fires quickly. No
-# AUTH_TOKEN in dev ⇒ the PUT capability check is skipped.
-wrangler dev --port "$PORT" --var BLOOM_FLUSH_MS:300 --var BLOOM_M:65536 >/tmp/wr-dev.log 2>&1 &
+# AUTH_TOKEN in dev ⇒ the PUT capability check is skipped — but after the D1 hardening the no-token
+# path is fail-closed unless ALLOW_INSECURE_DEV=1 is set explicitly (this local smoke opts in).
+wrangler dev --port "$PORT" --var BLOOM_FLUSH_MS:300 --var BLOOM_M:65536 --var ALLOW_INSECURE_DEV:1 >/tmp/wr-dev.log 2>&1 &
 WPID=$!
 
 echo "→ waiting for readiness…"

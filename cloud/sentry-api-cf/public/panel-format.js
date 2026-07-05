@@ -303,6 +303,11 @@ export function cntEmptyMessage(network) {
   return `${network || "selected network"}: no token rows yet - waiting for the CNT/DEX ClickHouse export/load`;
 }
 
-function escapeHtml(s) {
-  return String(s ?? "").replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
+// Escape the five HTML-significant characters (H-3). Quotes (`"` and `'`) MATTER: a value routed into an
+// attribute context (e.g. `title="${esc(x)}"`) can otherwise break out of the attribute even though
+// `<`/`>`/`&` are handled. Escaping them in text contexts is harmless (renders identically). Exported so
+// callers and tests share ONE definition rather than re-deriving a weaker inline one.
+const HTML_ESCAPES = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+export function escapeHtml(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (c) => HTML_ESCAPES[c]);
 }

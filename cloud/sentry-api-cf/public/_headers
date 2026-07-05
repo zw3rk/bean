@@ -1,0 +1,54 @@
+# Content-Security-Policy for the bean-sentry observatory SPA (H-3, F3).
+#
+# Delivery: Workers Static Assets honors this _headers file and applies it to
+# static asset responses only. The /v1/* API routes are handled by the Worker
+# fetch handler directly and are NOT affected by this file — they set their own
+# headers via the Worker code. This means we can safely use /* here without
+# worrying about overriding the JSON API response headers.
+#
+# Directive rationale (every origin is justified against actual SPA resources):
+#
+#   default-src 'self'
+#       Fallback for any resource type not explicitly listed (fonts, media, …).
+#       The SPA loads nothing from external origins by default.
+#
+#   script-src 'self'
+#       /app.js, /panels-render.js, /chain-stream.js, /chain-render.js,
+#       /panel-format.js — all same-origin ES modules. No inline <script> blocks
+#       remain after F2; the '@typedef {import(...)}' JSDoc annotations in the
+#       JS files are comments, not runtime imports.
+#
+#   style-src 'self' 'unsafe-inline'
+#       F2 left the <style> block in index.html intact (not extracted to a
+#       stylesheet), and the JS renderers (panels-render.js, app.js) inject
+#       inline style attributes via innerHTML (e.g. left/top % dots, fill-bar
+#       width, per-row color). Both require 'unsafe-inline'. No external CSS.
+#       Extracting the inline block to /app.css would allow dropping 'unsafe-inline'
+#       from the element context, but dynamic style attributes via innerHTML would
+#       still require it — so the gain is small unless the JS is also changed.
+#
+#   connect-src 'self' https://sentry-api.kalxas.com wss://sentry-api.kalxas.com
+#       fetch() calls in app.js all target API = "https://sentry-api.kalxas.com"
+#       (/v1/block-contents, /v1/tx-detail, /v1/scripts, /v1/dex/*, /v1/cnt/*).
+#       The WebSocket in chain-stream.js connects to
+#       wss://sentry-api.kalxas.com/v1/stream (derived from API via
+#       .replace(/^http/, "ws")). 'self' covers any same-origin XHR/fetch.
+#
+#   img-src 'self'
+#       The world map SVG is loaded via <img src="world.svg"> — same origin.
+#       No data: URIs are used anywhere in the SPA for images.
+#
+#   object-src 'none'
+#       Belt-and-suspenders: no plugins (<object>, <embed>, <applet>).
+#
+#   base-uri 'none'
+#       Prevents injection of a <base href> that would redirect relative-URL
+#       module imports to an attacker-controlled origin. Not covered by
+#       default-src; must be listed explicitly.
+#
+#   frame-ancestors 'none'
+#       Prevents the observatory from being embedded in an <iframe> (clickjacking
+#       defence). Not covered by default-src; must be listed explicitly.
+#
+/*
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' https://sentry-api.kalxas.com wss://sentry-api.kalxas.com; img-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'

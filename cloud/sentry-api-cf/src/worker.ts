@@ -28,12 +28,64 @@ import { validateNetwork } from "./chain-sql.ts";
 import { query, insert } from "./clickhouse.ts";
 import { COORDINATOR_URL, CORS, handleRest, json, type RestEnv } from "./rest.ts";
 import { handleMcp } from "./mcp.ts";
+import { writeRouteCors } from "./cors.ts";
+
+/** The two bearer-gated WRITE routes (ADR-0026 §B-v3). Their CORS is scoped to the Kalxas origins
+ *  (M-2), unlike the public GET analytics routes which stay wildcard `*`. */
+const WRITE_ROUTES = new Set(["/v1/stream/ingest", "/v1/stream/pending-order"]);
+
+// B3 (R5, denial-of-wallet). The COMPLETE set of query params the worker reads (every
+// `searchParams.get` across src/). Any other param is ignored when building the edge-cache KEY, so a
+// `?x=random` cache-buster maps to the SAME cache entry (a HIT) instead of forcing a fresh ClickHouse
+// miss on every request — the cheapest denial-of-wallet vector.
+const CACHE_KEY_PARAMS = ["dex", "hash", "interval", "limit", "minutes", "name", "network", "pair", "policy", "tx"];
+
+// The content-addressed immutable routes have a small fixed param set and are the most aggressively
+// cached (immutable, 1-day) — so an UNKNOWN param there is rejected outright (400), not just ignored.
+const IMMUTABLE_ROUTE_PARAMS: Record<string, Set<string>> = {
+  "/v1/block-contents": new Set(["network", "hash"]),
+  "/v1/tx-detail": new Set(["network", "hash", "tx"]),
+};
+
+/** A normalized cache key: same origin+path, only the allowlisted params (sorted), unknown params
+ *  dropped. `handleRest` still sees the ORIGINAL request, so the response is unchanged — only the
+ *  cache key is normalized, so a cache-busting query string can't multiply origin misses (B3/R5). */
+export function cacheKeyFor(url: URL): Request {
+  const norm = new URL(url.origin + url.pathname);
+  for (const k of CACHE_KEY_PARAMS) {
+    const v = url.searchParams.get(k);
+    if (v !== null) norm.searchParams.set(k, v);
+  }
+  norm.searchParams.sort();
+  return new Request(norm.toString(), { method: "GET" });
+}
+
+/** For the immutable content-addressed routes, reject any unknown query param (400) — prevents both
+ *  cache-busting and probing on the most-cached routes. null when every param is allowed. */
+export function rejectUnknownImmutableParams(url: URL): Response | null {
+  const allowed = IMMUTABLE_ROUTE_PARAMS[url.pathname];
+  if (!allowed) return null;
+  for (const key of url.searchParams.keys()) {
+    if (!allowed.has(key)) return json({ error: "unknown query parameter" }, 400);
+  }
+  return null;
+}
+
+/** G1: a 503 "degraded" response with Retry-After. Public read routes, so a wildcard CORS is fine. */
+function degraded503(mode: string): Response {
+  return new Response(JSON.stringify({ error: "service temporarily degraded", mode }), {
+    status: 503,
+    headers: { "content-type": "application/json", "retry-after": "30", "access-control-allow-origin": "*" },
+  });
+}
 
 // The Durable Object class must be exported from the Worker entrypoint for its binding (ADR-0026 —
 // the per-network live-chain streaming hub).
 export { ChainHubDO } from "./chain-hub-do.ts";
 import { authMatches, isPendingOrderEvent } from "./chain-hub-do.ts";
 import { decodeBlockContents, decodeTxDetail } from "./block-contents.ts";
+import { fetchWithTimeout } from "./http.ts";
+import { readDegradeFlags, degradeRejects } from "./degrade.ts";
 
 export interface Env extends RestEnv {
   // Write user (sentry_anchor) for the cron's known-script registry population (#73). CLICKHOUSE_WRITE_USER
@@ -41,6 +93,8 @@ export interface Env extends RestEnv {
   CLICKHOUSE_WRITE_USER?: string;
   CLICKHOUSE_WRITE_PASSWORD?: string;
   CHAIN_HUB_DO: DurableObjectNamespace; // per-network live-chain SSE/WS hub (one DO id per network)
+  ASSETS: Fetcher; // static SPA assets (./public); served via env.ASSETS.fetch so run_worker_first can gate them
+  DEGRADE_KV?: KVNamespace; // G1: operator kill-switch flags (key `flags`); fail-safe when absent
   // Optional reject-alerting (ADR-0025 #89): when both are set, the cron posts new deep-validator
   // rejects to Telegram. Set via `wrangler secret put TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID`.
   TELEGRAM_BOT_TOKEN?: string;
@@ -59,13 +113,160 @@ export interface Env extends RestEnv {
   WORKER_BUILD_ID?: string;
   // Optional comma-separated browser origins that may call the public read-only MCP endpoint.
   MCP_ALLOWED_ORIGINS?: string;
+  // Private-beta stealth toggle. "on" ⇒ every human/API surface is hidden behind a 503 "temporarily
+  // unavailable" page (X-Robots-Tag: noindex) unless the request carries HTTP Basic `kalxas:beta`.
+  // Set in wrangler.toml [vars]; flip to "off"/remove at public launch. Exemptions: machine push,
+  // CORS preflight, the /v1/stream WS feed, and /robots.txt (served as Disallow: / while enabled).
+  BETA_STEALTH?: string;
+}
+
+// ── Private-beta stealth gate ────────────────────────────────────────────────────────────────────
+// Kalxas is pre-launch. Unless a request carries HTTP Basic auth `kalxas:beta`, every human/API surface
+// below is hidden behind a minimal "temporarily unavailable" page (**503 + X-Robots-Tag: noindex** — a
+// crawler sees a transient outage, never the product, so we don't get indexed pre-launch). Casual
+// visitors + crawlers never see a prompt. A beta user authenticates with HTTP Basic `kalxas:beta` at
+// **`/login`** — the ONE path that issues a 401 + WWW-Authenticate challenge (the browser's native
+// username/password prompt), then sets a session cookie and redirects to `/`. `curl -u kalxas:beta`
+// works on any request too. EXEMPT from the gate: the bearer-gated machine push routes,
+// CORS preflights, `/robots.txt`, and the live-feed WebSocket (`/v1/stream`) — browsers don't send
+// stored basic-auth on a WS handshake, so gating it would break the feed for authed beta users too, and
+// it carries only public chain data + isn't crawlable.
+const BETA_USER = "kalxas";
+const BETA_PASS = "beta";
+// The unlock cookie's value = base64 of the creds, so it is only forgeable by someone who already knows
+// kalxas:beta (the whole point). A browser receives it from the `?beta=<pass>` link (see the gate below).
+const BETA_TOKEN = btoa(`${BETA_USER}:${BETA_PASS}`);
+function isBetaAuthed(req: Request): boolean {
+  // (a) HTTP Basic kalxas:beta — for curl / API clients.
+  const h = req.headers.get("Authorization");
+  if (h && h.startsWith("Basic ")) {
+    try {
+      const decoded = atob(h.slice(6).trim());
+      const i = decoded.indexOf(":");
+      if (i >= 0 && decoded.slice(0, i) === BETA_USER && decoded.slice(i + 1) === BETA_PASS) return true;
+    } catch {
+      /* malformed base64 → not authed via Basic */
+    }
+  }
+  // (b) the unlock cookie a browser received from the `?beta=<pass>` link — no login prompt needed.
+  return (req.headers.get("Cookie") ?? "").split(/;\s*/).includes("kx_beta=" + BETA_TOKEN);
+}
+const STEALTH_HTML = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Kalxas — temporarily unavailable</title>
+<style>
+  html,body{height:100%}
+  body{margin:0;color:#111;background:#fff;
+    font-family:system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif,"Apple Color Emoji","Segoe UI Emoji"}
+  .wrap{box-sizing:border-box;min-height:100vh;min-height:100dvh;display:flex;align-items:center;justify-content:center;text-align:center;padding:24px}
+  .row{display:flex;align-items:center}
+  .tag{margin:0 20px 0 0;padding:0 22px 0 0;font-size:20px;font-weight:600;line-height:44px;
+    letter-spacing:.14em;border-right:1px solid rgba(0,0,0,.28)}
+  .msg{text-align:left}
+  .msg h1{font-size:14px;font-weight:400;line-height:1.5;margin:0}
+  .msg p{font-size:12px;line-height:1.5;margin:5px 0 0;opacity:.5}
+  @media (prefers-color-scheme:dark){body{color:#eee;background:#000}.tag{border-right-color:rgba(255,255,255,.28)}}
+  /* Wordmark glitch — a letter occasionally flickers to its Greek twin (together they spell Κάλχας, the
+     seer Calchas). Zero layout shift: the Greek twin is an absolutely-positioned overlay (never affects
+     width); the jitter is transform/filter only. Greek inherits the wordmark's own system font. */
+  .kl{display:inline-block;position:relative}
+  .kl-g{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;opacity:0;pointer-events:none}
+  .kl.glitch .kl-l{opacity:0}
+  .kl.glitch .kl-g{opacity:1;animation:kxj 140ms linear}
+  @keyframes kxj{0%{transform:translateX(0);filter:none}20%{transform:translateX(1.5px);filter:blur(.4px)}55%{transform:translateX(-1px);filter:blur(.25px)}80%{transform:translateX(.5px);filter:none}100%{transform:translateX(0);filter:none}}
+  @media(prefers-reduced-motion:reduce){.kl.glitch .kl-l{opacity:1}.kl.glitch .kl-g{opacity:0;animation:none}}
+</style></head><body>
+  <div class="wrap"><div class="row">
+    <div class="tag"><span class="kl"><span class="kl-l">K</span><span class="kl-g">Κ</span></span><span class="kl"><span class="kl-l">A</span><span class="kl-g">ά</span></span><span class="kl"><span class="kl-l">L</span><span class="kl-g">λ</span></span><span class="kl"><span class="kl-l">X</span><span class="kl-g">χ</span></span><span class="kl"><span class="kl-l">A</span><span class="kl-g">α</span></span><span class="kl"><span class="kl-l">S</span><span class="kl-g">ς</span></span></div>
+    <div class="msg"><h1>Temporarily unavailable.</h1><p>Back soon.</p></div>
+  </div></div>
+<script>
+(function(){if(window.matchMedia('(prefers-reduced-motion:reduce)').matches)return;
+var s=document.querySelectorAll('.tag .kl'),W=[1,2,3,1,2,3];
+function pick(){var t=0,r,i;for(i=0;i<W.length;i++)t+=W[i];r=Math.random()*t;for(i=0;i<W.length;i++){r-=W[i];if(r<=0)return i}return W.length-1}
+function tick(){setTimeout(function(){var n=s[pick()];n.classList.add('glitch');setTimeout(function(){n.classList.remove('glitch')},180+Math.random()*160);tick()},2000+Math.random()*4000)}
+tick()}());
+</script>
+</body></html>`;
+function stealthResponse(): Response {
+  return new Response(STEALTH_HTML, {
+    status: 503,
+    headers: {
+      "content-type": "text/html; charset=utf-8",
+      // 503 + noindex (NOT a 401 login prompt, which would announce a gated product) — a crawler sees a
+      // transient outage and does NOT index/de-list us; a beta user gets in via the ?beta=<pass> unlock
+      // link (sets a cookie), never a prompt. no-store so no edge/browser cache pins the page.
+      "x-robots-tag": "noindex, nofollow",
+      "retry-after": "3600",
+      "cache-control": "no-store",
+    },
+  });
 }
 
 export default {
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(req.url);
+    // www is not canonical — 301 to the bare apex (apex-canonical, matching the platform's bare hosts),
+    // preserving path + query. Done here rather than a CF Dynamic Redirect rule (token scope we lack).
+    if (url.hostname === "www.kalxas.com") {
+      return Response.redirect("https://kalxas.com" + url.pathname + url.search, 301);
+    }
+    // Private-beta stealth (see the block above the handler). A single wrangler `[vars]` toggle,
+    // BETA_STEALTH="on", enables it in production; flip it to "off" (or remove it) at launch — no code
+    // change. Absent in test `fakeEnv()`, so the functional tests run against the ungated worker.
+    if (env.BETA_STEALTH === "on") {
+      const authed = isBetaAuthed(req);
+      // Beta login entry — the ONLY path that ever prompts. Modern browsers STRIP inline `user:pass@host`
+      // URL creds and never send `Authorization` proactively (MDN: HTTP Authentication /
+      // https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Authentication), so a 401 +
+      // WWW-Authenticate challenge is the ONLY way to make HTTP Basic (kalxas:beta) work in a browser.
+      // Isolating it to /login keeps every OTHER path — what casual visitors + crawlers hit — a
+      // prompt-free "back soon" page. On success set a cookie so the rest of the session never re-prompts.
+      if (url.pathname === "/login") {
+        if (authed) {
+          return new Response(null, {
+            status: 302,
+            headers: {
+              location: "/",
+              "set-cookie": `kx_beta=${BETA_TOKEN}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=2592000`,
+              "cache-control": "no-store",
+            },
+          });
+        }
+        return new Response(STEALTH_HTML, {
+          status: 401,
+          headers: {
+            "content-type": "text/html; charset=utf-8",
+            "www-authenticate": 'Basic realm="Kalxas", charset="UTF-8"',
+            "x-robots-tag": "noindex, nofollow",
+            "cache-control": "no-store",
+          },
+        });
+      }
+      // Disallow all crawling outright while in stealth (reinforces the per-response 503 + noindex).
+      if (url.pathname === "/robots.txt") {
+        return new Response("User-agent: *\nDisallow: /\n", {
+          headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
+        });
+      }
+      // Exempt: machine push (bearer-gated), CORS preflight, the live WS feed (browsers can't carry
+      // basic-auth on a WS handshake). Everything else → the 503 stealth page unless `kalxas:beta` /cookie.
+      const isMachinePush =
+        req.method === "POST" &&
+        (url.pathname === "/v1/stream/ingest" || url.pathname === "/v1/stream/pending-order");
+      if (!isMachinePush && url.pathname !== "/v1/stream" && req.method !== "OPTIONS" && !authed) {
+        return stealthResponse();
+      }
+    }
     if (url.pathname === "/mcp") return handleMcp(req, env, ctx);
-    if (req.method === "OPTIONS") return new Response(null, { headers: CORS });
+    if (req.method === "OPTIONS") {
+      // The public GET analytics routes stay wildcard `*`; the bearer-gated write routes scope their
+      // preflight to the Kalxas origins (M-2) so a hostile page can't preflight-then-write cross-origin.
+      const headers = WRITE_ROUTES.has(url.pathname) ? writeRouteCors(req.headers.get("Origin")) : CORS;
+      return new Response(null, { headers });
+    }
     // The ingest→hub PUSH (ADR-0026 §B-v3, #20): `sentry-ingest` POSTs a freshly-seen block header
     // here in parallel with its ClickHouse write, giving the hub sub-second, poll-free liveness. This
     // is the ONLY write path on the public API — bearer-gated (constant-time; closed when the secret
@@ -98,6 +299,10 @@ export default {
       return stub.fetch(req);
     }
     if (req.method !== "GET") return json({ error: "method not allowed" }, 405);
+    // Static SPA assets (index.html, app.js, css, …) are served THROUGH the Worker (run_worker_first) so
+    // the stealth gate above covers the crawlable pages too; env.ASSETS applies public/_headers (CSP).
+    // Everything the API doesn't own (non-/v1) is an asset. /mcp was already handled at the top.
+    if (!url.pathname.startsWith("/v1")) return env.ASSETS.fetch(req);
     // The SSE stream is long-lived and per-network-stateful — never edge-cached; route it straight to
     // the per-network ChainHubDO (ADR-0026). Validate the network before it becomes a DO id.
     if (url.pathname === "/v1/stream") {
@@ -107,16 +312,27 @@ export default {
       } catch {
         return json({ error: "bad network" }, 400);
       }
+      // G1: shed NEW live-feed connects in a degraded incident (existing WS clients are unaffected).
+      if ((await readDegradeFlags(env)).live_feed_degraded) return degraded503("live_feed_degraded");
       const stub = env.CHAIN_HUB_DO.get(env.CHAIN_HUB_DO.idFromName(network));
       return stub.fetch(req);
     }
+    // Reject unknown query params on the immutable content-addressed routes (B3/R5).
+    const badParam = rejectUnknownImmutableParams(url);
+    if (badParam) return badParam;
     // Edge-cache each endpoint briefly so the observatory's live polling doesn't hit ClickHouse on
-    // every viewer × every tick (5 s TTL — fresh enough for a per-block feed, cheap under load).
+    // every viewer × every tick (5 s TTL — fresh enough for a per-block feed, cheap under load). The
+    // cache key is NORMALIZED (path + allowlisted params only) so a `?x=` cache-buster can't force a
+    // ClickHouse miss (B3/R5); handleRest still computes the response from the original request.
     const cache = caches.default;
-    const hit = await cache.match(req);
-    if (hit) return hit;
+    const cacheKey = cacheKeyFor(url);
+    const hit = await cache.match(cacheKey);
+    if (hit) return hit; // cached responses are always served, even in a degraded mode
+    // G1: on a cache MISS honor the operator kill switches — reject uncached expensive work with 503
+    // (read the flags only on a miss, so cache hits stay free; fail-safe when KV is absent/erroring).
+    if (degradeRejects(url.pathname, await readDegradeFlags(env))) return degraded503("cache_only_or_clickhouse_protection");
     const resp = await handleRest(req, env);
-    if (resp.status === 200) ctx.waitUntil(cache.put(req, resp.clone()));
+    if (resp.status === 200) ctx.waitUntil(cache.put(cacheKey, resp.clone()));
     return resp;
   },
 
@@ -198,7 +414,9 @@ async function populateScriptRegistry(env: Env): Promise<void> {
       if (!/^[0-9a-f]{64}$/.test(h)) continue;
       let bytes: Uint8Array;
       try {
-        const body = await fetch(`${COORDINATOR_URL}/v1/bodies/${network}/block/${h}`);
+        // Bounded (M-5): the cron must not hang on a slow coordinator — an abort is caught here and the
+        // block skipped (registry population is best-effort), so one stuck body can't wedge the tick.
+        const body = await fetchWithTimeout(`${COORDINATOR_URL}/v1/bodies/${network}/block/${h}`);
         if (!body.ok) continue;
         bytes = new Uint8Array(await body.arrayBuffer());
       } catch {

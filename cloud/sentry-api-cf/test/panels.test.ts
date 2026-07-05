@@ -36,6 +36,7 @@ import {
   txValidationRejectsSql,
   txValidationSummarySql,
   validateDex,
+  validateWindowDays,
   validationSql,
 } from "../src/panels.ts";
 
@@ -46,6 +47,80 @@ test("networksSql aggregates per-network event/sensor counts from sentry.events"
   assert.match(sql, /FROM sentry\.events/);
   assert.match(sql, /GROUP BY network ORDER BY events DESC/);
   for (const col of ["events", "sensors", "latest"]) assert.ok(sql.includes(`AS ${col}`));
+});
+
+// ── C3 time-window tests — each windowed builder must contain its INTERVAL clause ────────────────
+
+test("networksSql is windowed to 7 days (C3: 153 MB → tiny)", () => {
+  const sql = networksSql();
+  assert.match(sql, /WHERE observed_at > now\(\) - INTERVAL 7 DAY/);
+});
+
+test("poolsSql is windowed to 30 days (C3: 4.93 GB → ~500 MB)", () => {
+  const sql = poolsSql();
+  assert.match(sql, /AND observed_at > now\(\) - INTERVAL 30 DAY/);
+  // Confirm the window is INSIDE the subquery where the event scan happens.
+  assert.ok(sql.indexOf("INTERVAL 30 DAY") < sql.indexOf("LEFT JOIN"), "window clause precedes the JOIN");
+});
+
+test("sensorsSql is windowed to 24 hours (C3: 153 MB → tiny)", () => {
+  const sql = sensorsSql();
+  assert.match(sql, /WHERE observed_at > now\(\) - INTERVAL 24 HOUR/);
+  // Network scoping: the time WHERE becomes an AND extension — confirm both forms are correct.
+  const scopedSql = sensorsSql("preview");
+  assert.match(scopedSql, /WHERE observed_at > now\(\) - INTERVAL 24 HOUR/);
+  assert.match(scopedSql, /AND network = 'preview'/);
+});
+
+test("dexTradesSql is windowed to 7 days (C3: 2.47 GB → current-month partitions)", () => {
+  // Without any filter: must use WHERE (no prior WHERE clause).
+  const unfiltered = dexTradesSql(undefined, 25);
+  assert.match(unfiltered, /WHERE observed_at > now\(\) - INTERVAL 7 DAY/);
+  // With pair+net: the time predicate is appended with AND.
+  const filtered = dexTradesSql("ada|cc.4d494e", 25, "preview");
+  assert.match(filtered, /AND observed_at > now\(\) - INTERVAL 7 DAY/);
+  // The pair/net filter appears BEFORE the time window.
+  assert.ok(
+    filtered.indexOf("pair =") < filtered.indexOf("INTERVAL 7 DAY"),
+    "pair predicate precedes the time window",
+  );
+});
+
+test("dexOhlcSql is windowed by default (90 days) and accepts a custom window (C3)", () => {
+  const sql = dexOhlcSql("ada|cc.4d494e", 3600, "preview");
+  assert.match(sql, /AND observed_at > now\(\) - INTERVAL 90 DAY/);
+  const custom = dexOhlcSql("ada|cc.4d494e", 3600, "preview", 30);
+  assert.match(custom, /AND observed_at > now\(\) - INTERVAL 30 DAY/);
+  const maxWindow = dexOhlcSql("ada|cc.4d494e", 3600, undefined, 365);
+  assert.match(maxWindow, /AND observed_at > now\(\) - INTERVAL 365 DAY/);
+});
+
+test("validateWindowDays accepts 1–365, rejects everything else", () => {
+  assert.equal(validateWindowDays(1), 1);
+  assert.equal(validateWindowDays(90), 90);
+  assert.equal(validateWindowDays(365), 365);
+  assert.throws(() => validateWindowDays(0), /invalid window/);
+  assert.throws(() => validateWindowDays(-1), /invalid window/);
+  assert.throws(() => validateWindowDays(366), /invalid window/);
+  assert.throws(() => validateWindowDays(1.5), /invalid window/);
+});
+
+test("dexOhlcSql rejects a bad window param (injection guard via validateWindowDays)", () => {
+  assert.throws(() => dexOhlcSql("ada|cc.4d494e", 3600, undefined, 0));
+  assert.throws(() => dexOhlcSql("ada|cc.4d494e", 3600, undefined, 366));
+  assert.throws(() => dexOhlcSql("ada|cc.4d494e", 3600, undefined, -5));
+  assert.throws(() => dexOhlcSql("ada|cc.4d494e", 3600, undefined, 1.5));
+});
+
+test("forksSql requires a network — throws without one (C3: PK unused without network predicate)", () => {
+  // With a valid network: uses WHERE network = '...' directly (PK-friendly).
+  const sql = forksSql("preview");
+  assert.match(sql, /WHERE network = 'preview'/);
+  assert.match(sql, /ORDER BY slot_no DESC LIMIT 100/);
+  // Without a network: must throw, not silently produce a full-scan query.
+  assert.throws(() => forksSql(undefined as unknown as string), /invalid network/);
+  // Injection guard still applies.
+  assert.throws(() => forksSql("x'; DROP TABLE sentry.fork_events;--"), /invalid network/);
 });
 
 test("diffusionSql computes p50/p90/p99 spread quantiles over multi-sensor blocks (last hour)", () => {
@@ -79,7 +154,8 @@ test("sensorsSql aggregates per-sensor activity from sentry.events", () => {
 });
 
 test("forksSql reads the recent fork feed from sentry.fork_events", () => {
-  const sql = forksSql();
+  // forksSql now requires a network (C3: without it the PK is unused → full scan).
+  const sql = forksSql("mainnet");
   assert.match(sql, /FROM sentry\.fork_events/);
   assert.match(sql, /ORDER BY slot_no DESC LIMIT 100/);
 });
@@ -176,7 +252,8 @@ test("a network arg scopes every panel to that network", () => {
   assert.match(diffusionSql("preview"), /network = 'preview'/);
   assert.match(validationSql("preview"), /WHERE network = 'preview'/);
   assert.match(poolsSql("preview"), /AND network = 'preview'/);
-  assert.match(sensorsSql("preview"), /WHERE network = 'preview'/);
+  // sensorsSql: WHERE clause is now `observed_at > ...` so the network filter is an AND extension.
+  assert.match(sensorsSql("preview"), /AND network = 'preview'/);
   assert.match(forksSql("preview"), /WHERE network = 'preview'/);
   assert.match(forkTreeSql("preview"), /network = 'preview'/);
   assert.match(doubleSpendsSql("preview"), /network = 'preview'/);
@@ -187,7 +264,7 @@ test("a network arg scopes every panel to that network", () => {
 
 test("no network arg → the global aggregate (no network filter)", () => {
   assert.ok(!validationSql().includes("network = '"), "validation stays global");
-  assert.ok(!forksSql().includes("WHERE"), "forks stays global (no WHERE)");
+  // NOTE: forksSql now requires a network (see C3 test above) — it no longer has a global mode.
 });
 
 test("propagationRecentSql avoids the any(network)/WHERE-network collision when scoped (regression)", () => {
@@ -444,6 +521,20 @@ test("dexOhlcSql buckets dex_swap into OHLC candles with a float price", () => {
   assert.match(sql, /argMax\(price, slot_no\) AS close/);
   assert.match(sql, /WHERE pair = 'ada\|cc\.4d494e'/);
   assert.match(sql, /AND network = 'preview'/);
+});
+
+// E2 (M-6): both `pair`-interpolating builders MUST self-guard, not merely rely on the caller. Every
+// other builder throws in-builder on a SQL-bearing arg (validateDexPair/Dex/Network); these two were
+// the last raw interpolations. Call each directly with a malicious pair and assert it throws BEFORE
+// emitting SQL — mirroring `dexTradesSql rejects malformed direct pair inputs`.
+test("dexOhlcSql self-guards the pair (throws on injection, never emits SQL)", () => {
+  assert.throws(() => dexOhlcSql("x' OR '1'='1", 3600, "preview"));
+  assert.throws(() => dexOhlcSql("bad';DROP TABLE sentry.dex_swap;--", 3600));
+});
+
+test("dexOrderbookFillsSql self-guards the pair (throws on injection, never emits SQL)", () => {
+  assert.throws(() => dexOrderbookFillsSql(50, "mainnet", "x' OR '1'='1"));
+  assert.throws(() => dexOrderbookFillsSql(50, undefined, "bad';DROP TABLE sentry.dex_orderbook_fill;--"));
 });
 
 test("cntTokensSql ranks the token registry by holders then supply", () => {

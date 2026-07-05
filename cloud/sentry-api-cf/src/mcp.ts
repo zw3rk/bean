@@ -7,6 +7,7 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { DEX_COVERAGE, handleRest, statusPayload, type RestEnv } from "./rest.ts";
+import { KALXAS_ORIGINS } from "./cors.ts";
 
 export interface McpEnv extends RestEnv {
   MCP_ALLOWED_ORIGINS?: string;
@@ -96,7 +97,8 @@ const EXACT_REST_GET_PATHS = new Set([
   "/v1/tx-detail",
 ]);
 
-const KALXAS_ORIGINS = new Set(["https://sentry-api.kalxas.com", "https://sentry.kalxas.com"]);
+// KALXAS_ORIGINS is the shared first-party allowlist (src/cors.ts) — the same set the write routes scope
+// to, so the MCP endpoint and the write routes can never drift on which origins are trusted.
 let useSdkFallback = false;
 
 export function createKalxasMcpServer(env: McpEnv): McpServer {

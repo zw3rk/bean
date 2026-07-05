@@ -29,9 +29,11 @@ import {
   txValidationRejectsSql,
   txValidationSummarySql,
   validateDex,
+  validateWindowDays,
   validationSql,
 } from "./panels.ts";
 import { decodeBlockContents, decodeTxDetail } from "./block-contents.ts";
+import { fetchWithTimeout } from "./http.ts";
 
 /** Where raw block/tx bodies live (R2-backed, public + immutable): GET /v1/bodies/<net>/block/<hash>. */
 export const COORDINATOR_URL = "https://coordinator.kalxas.com";
@@ -216,7 +218,18 @@ export async function handleRest(req: Request, env: RestEnv): Promise<Response> 
       if (!/^[0-9a-f.|]+$/.test(pair)) return json({ error: "bad pair" }, 400);
       const raw = parseInt(url.searchParams.get("interval") ?? "3600", 10);
       const interval = Math.max(1, Math.min(432000, Number.isFinite(raw) ? raw : 3600));
-      return json(await query(env, dexOhlcSql(pair, interval, net)));
+      // `window` scopes the OHLC to recent history (default 90 days, max 365). Validated via
+      // validateWindowDays (positive integer ≤ 365) before it reaches SQL — no string interpolation
+      // of unvalidated user input (C3 requirement).
+      let windowDays: number;
+      try {
+        const rawWindow = url.searchParams.get("window");
+        const parsedWindow = rawWindow == null ? 90 : parseInt(rawWindow, 10);
+        windowDays = validateWindowDays(Number.isFinite(parsedWindow) ? parsedWindow : 90);
+      } catch {
+        return json({ error: "bad window (must be integer 1–365)" }, 400);
+      }
+      return json(await query(env, dexOhlcSql(pair, interval, net, windowDays)));
     }
     if (p === "/v1/cnt/tokens") {
       return json(enrichCntRows(await query(env, cntTokensSql(net), CNT_TOKEN_QUERY_TIMEOUT_MS)));
@@ -230,7 +243,11 @@ export async function handleRest(req: Request, env: RestEnv): Promise<Response> 
       return json(enrichCntRows(await query(env, cntTokenSql(policy, name, net), CNT_TOKEN_QUERY_TIMEOUT_MS)));
     }
 
-    if (p === "/v1/forks") return json(await query(env, forksSql(net)));
+    // forksSql now requires a network — without it the PK is unused → full scan (C3).
+    if (p === "/v1/forks") {
+      if (!net) return json({ error: "network required" }, 400);
+      return json(await query(env, forksSql(net)));
+    }
 
     if (p === "/v1/diffusion") return json(await query(env, diffusionSql(net)));
 
@@ -246,7 +263,13 @@ export async function handleRest(req: Request, env: RestEnv): Promise<Response> 
       }
       const hash = (url.searchParams.get("hash") ?? "").toLowerCase();
       if (!/^[0-9a-f]{64}$/.test(hash)) return json({ error: "bad hash" }, 400);
-      const body = await fetch(`${COORDINATOR_URL}/v1/bodies/${network}/block/${hash}`);
+      // Bounded coordinator fetch (M-5): a hung R2/edge must not hang the request — abort → explicit 504.
+      let body: Response;
+      try {
+        body = await fetchWithTimeout(`${COORDINATOR_URL}/v1/bodies/${network}/block/${hash}`);
+      } catch {
+        return json({ error: "coordinator timeout" }, 504);
+      }
       if (body.status === 404) return json({ available: false });
       if (!body.ok) return json({ error: `coordinator ${body.status}` }, 502);
       const bytes = new Uint8Array(await body.arrayBuffer());
@@ -281,7 +304,13 @@ export async function handleRest(req: Request, env: RestEnv): Promise<Response> 
       if (!/^[0-9a-f]{64}$/.test(hash)) return json({ error: "bad hash" }, 400);
       const tx = Number(url.searchParams.get("tx") ?? "");
       if (!Number.isInteger(tx) || tx < 0 || tx > 100000) return json({ error: "bad tx" }, 400);
-      const body = await fetch(`${COORDINATOR_URL}/v1/bodies/${network}/block/${hash}`);
+      // Bounded coordinator fetch (M-5): abort a hung upstream → explicit 504 rather than hanging.
+      let body: Response;
+      try {
+        body = await fetchWithTimeout(`${COORDINATOR_URL}/v1/bodies/${network}/block/${hash}`);
+      } catch {
+        return json({ error: "coordinator timeout" }, 504);
+      }
       if (body.status === 404) return json({ available: false });
       if (!body.ok) return json({ error: `coordinator ${body.status}` }, 502);
       const bytes = new Uint8Array(await body.arrayBuffer());
@@ -330,8 +359,21 @@ export async function handleRest(req: Request, env: RestEnv): Promise<Response> 
 
     return json({ error: "not found" }, 404);
   } catch (e) {
-    return json({ error: String((e as Error).message ?? e) }, 502);
+    // M-4: NEVER echo the raw error to unauthenticated clients — a ClickHouse failure embeds
+    // schema/table/query fragments (`sentry.…`, the SQL text) that map our internals. Return a generic
+    // body + an opaque request id; log the real detail privately under the same id for correlation.
+    const rid = requestId();
+    console.error(`sentry-api internal error [${rid}]:`, e instanceof Error ? (e.stack ?? e.message) : e);
+    return json({ error: "internal error", request_id: rid }, 502);
   }
+}
+
+/** A short random correlation id (8 hex) shared between the sanitized public error body and the private
+ *  console.error log — so an operator can tie a client-reported 502 back to the real detail in CF logs. */
+function requestId(): string {
+  const b = new Uint8Array(4);
+  crypto.getRandomValues(b);
+  return Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
 }
 
 function envText(value: string | undefined): string | null {

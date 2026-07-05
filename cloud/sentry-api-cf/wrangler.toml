@@ -3,6 +3,12 @@ main = "src/worker.ts"
 compatibility_date = "2025-06-01"
 compatibility_flags = ["nodejs_compat"]
 
+# Workers Trace Events Logpush → R2 (task #62): durable capture of console.log / exceptions /
+# request metadata (wrangler tail is live-only). Free-plan-available (unlike http_requests, which is
+# Enterprise-only). This per-Worker flag opts the Worker into the account's `workers_trace_events`
+# Logpush job; logs land in the `kalxas-worker-logs` R2 bucket under trace/{DATE}/.
+logpush = true
+
 # Served at custom domains (not *.workers.dev / *.pages.dev): wrangler provisions DNS + TLS on the
 # kalxas.com zone. sentry.kalxas.com serves the observatory (static assets, below) AND the API;
 # sentry-api.kalxas.com is the API alias. The SPA + API share an origin → no CORS needed.
@@ -10,12 +16,25 @@ workers_dev = false
 routes = [
   { pattern = "sentry.kalxas.com", custom_domain = true },
   { pattern = "sentry-api.kalxas.com", custom_domain = true },
+  # The bare apex serves the same Worker, so its stealth gate shows the "Back soon" page (and /login
+  # works) while we are pre-launch. wrangler provisions the apex custom domain (DNS + TLS). www → apex
+  # is a CF redirect rule (not a route), so kalxas.com stays the single canonical host.
+  { pattern = "kalxas.com", custom_domain = true },
+  # www is not canonical — the Worker 301s www.kalxas.com → kalxas.com (apex-canonical). A CF Dynamic
+  # Redirect rule would be tidier but needs a token scope we don't have; doing it in-Worker is equivalent.
+  { pattern = "www.kalxas.com", custom_domain = true },
 ]
 
 # The observatory SPA — served at the root; any non-asset path (e.g. /v1/*) falls through to the
 # Worker fetch handler (the API).
 [assets]
 directory = "./public"
+# The Worker's fetch runs BEFORE static assets are served (binding + run_worker_first), so the private-
+# beta stealth gate covers the SPA HTML/JS too — otherwise CF serves ./public directly and the crawlable
+# pages bypass the gate. The Worker falls through to env.ASSETS.fetch(req) for non-/v1 GET paths, which
+# still applies public/_headers (e.g. the CSP). Overhead is negligible; leave it on after launch.
+binding = "ASSETS"
+run_worker_first = true
 
 # Reject-alerting cron (ADR-0025 #89): every 5 min the scheduled handler posts new deep-validator
 # rejects to Telegram (when TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID secrets are set; no-op otherwise).
@@ -41,12 +60,28 @@ class_name = "ChainHubDO"
 tag = "v1"
 new_sqlite_classes = ["ChainHubDO"]
 
+# KV — the operator kill-switch flags (G1, kalxas-infra-hardening-blueprint.md §G / PRD §5.5). The
+# Worker reads key `flags` (a small JSON doc, cacheTtl 60s) to enter a degraded mode WITHOUT a code
+# deploy — the operator flips it with:
+#   wrangler kv key put --binding=DEGRADE_KV flags '{"cache_only_mode":true}'   (and `key delete` to clear)
+# Fail-SAFE: any KV error/miss ⇒ all flags false ⇒ normal serving (a KV outage never degrades us).
+[[kv_namespaces]]
+binding = "DEGRADE_KV"
+id = "f8e408b4018e4b059f811a60503fc0f5"
+
 # Read-only analytics API over the sentry ClickHouse (via caddy on intel.kalxas.com/clickhouse, as the
 # sentry_ro user). CLICKHOUSE_PASSWORD is a secret: `wrangler secret put CLICKHOUSE_PASSWORD`.
 # STREAM_INGEST_TOKEN is ALSO a secret — the bearer `sentry-ingest` presents on POST /v1/stream/ingest
 # (ADR-0026 §B-v3, #20). NOT a [vars] entry (it is a credential). When unset the push endpoint is
 # closed (every push → 401). Set it with: `wrangler secret put STREAM_INGEST_TOKEN`.
 [vars]
+# Private-beta stealth: while "on", every human/API surface returns a 503 "temporarily unavailable" page
+# (X-Robots-Tag: noindex) unless authed. A beta user signs in with HTTP Basic `kalxas:beta` at /login (the
+# one path that issues a 401 + WWW-Authenticate prompt, then sets a session cookie); `curl -u kalxas:beta`
+# also works. Casual visitors + crawlers only ever see the page — no prompt. Exemptions: the
+# machine push routes, CORS preflight, the /v1/stream WS feed, and /robots.txt. Flip to "off" (or
+# delete this line) + redeploy at public launch — no code change.
+BETA_STEALTH = "on"
 CLICKHOUSE_URL = "https://intel.kalxas.com/clickhouse"
 CLICKHOUSE_USER = "sentry_ro"
 # The cron's known-script registry writer (#73). CLICKHOUSE_WRITE_PASSWORD is a secret:

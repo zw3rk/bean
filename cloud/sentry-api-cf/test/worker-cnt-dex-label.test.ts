@@ -372,9 +372,11 @@ test("GET /v1/dex/orderbook/fills is empty while the optional ClickHouse table i
   }
 });
 
-test("GET /v1/dex/orderbook/fills preserves non-missing ClickHouse failures", async () => {
+test("GET /v1/dex/orderbook/fills surfaces non-missing ClickHouse failures as a sanitized 502 (M-4)", async () => {
   const origFetch = globalThis.fetch;
   const origCaches = (globalThis as any).caches;
+  const origError = console.error;
+  console.error = () => {}; // silence the (expected) private error log
   (globalThis as any).caches = {
     default: {
       async match() {
@@ -391,11 +393,18 @@ test("GET /v1/dex/orderbook/fills preserves non-missing ClickHouse failures", as
       ctx as any,
     );
 
+    // Original intent preserved: a NON-missing-table ClickHouse error is NOT swallowed to [] — it
+    // surfaces as a 502. But per E3/M-4 the public body must NOT echo the ClickHouse error text
+    // ("Memory limit exceeded", the DB::Exception class) — it is a generic body + an opaque request id.
     assert.equal(resp.status, 502);
-    assert.match(JSON.stringify(await resp.json()), /Memory limit exceeded/);
+    const bodyText = JSON.stringify(await resp.json());
+    assert.match(bodyText, /"error":"internal error"/);
+    assert.match(bodyText, /"request_id":"[0-9a-f]{8}"/);
+    assert.doesNotMatch(bodyText, /Memory limit exceeded|DB::Exception/);
   } finally {
     globalThis.fetch = origFetch;
     (globalThis as any).caches = origCaches;
+    console.error = origError;
   }
 });
 

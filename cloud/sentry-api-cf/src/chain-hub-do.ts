@@ -31,6 +31,11 @@ const WINDOW_MINUTES = 30; // the recent window the hub holds (~90 blocks at ~20
 const DEFAULT_SETTLE_DEPTH = 12; // K fallback when the network has no settle_depth event yet
 const RING_MAX = 512; // recent `update` frames retained for Last-Event-ID replay (bounded memory)
 const RAW_WINDOW_MAX = 600; // cap on raw blocks retained for push-folding; lowest-blockNo evicted past it
+// E1 (H-1): max concurrent live-feed clients PER DO (i.e. per network). `/v1/stream` is unauthenticated,
+// so without a ceiling a connection flood pins Worker/DO cost (each SSE writer / parked WS is held
+// state). 256/network is generous for the observatory; excess connects get 429 + Retry-After. (The
+// aggregate-panel query is already amortized across clients via the memoized `lastPanelsBundle`.)
+const MAX_CLIENTS = 256;
 
 /** The env the hub needs — ClickHouse creds only (a structural subset of the Worker Env). */
 export type ChainHubEnv = ClickhouseEnv;
@@ -279,6 +284,17 @@ export class ChainHubDO {
     }
     if (req.method === "POST" && url.pathname.endsWith("/v1/stream/pending-order")) {
       return this.handlePendingOrderPush(req);
+    }
+
+    // E1 (H-1): admission control — cap concurrent clients per DO before accepting a new connect, so an
+    // unauthenticated flood can't pin Worker/DO cost. Applies to BOTH transports; the POST push routes
+    // above are bearer-gated writes (not clients) and are exempt. Existing clients are never dropped.
+    const activeClients = this.clients.size + this.state.getWebSockets().length;
+    if (activeClients >= MAX_CLIENTS) {
+      return new Response(JSON.stringify({ error: "stream at capacity", retry_after: 30 }), {
+        status: 429,
+        headers: { "content-type": "application/json", "retry-after": "30", "access-control-allow-origin": "*" },
+      });
     }
 
     // (#21) The WebSocket transport (Hibernation scale path). An idle WS is PARKED by the runtime so it

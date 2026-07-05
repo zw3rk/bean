@@ -61,12 +61,17 @@ function dexSwapWhereClause(pair?: string, net?: string, dex?: string): string {
 
 // ── per-panel SQL builders ─────────────────────────────────────────────────────────────────────────
 
-/** Per-network event/sensor counts + the latest sighting — the GLOBAL overview (drives the selector). */
+/**
+ * Per-network event/sensor counts + the latest sighting — the GLOBAL overview (drives the selector).
+ * Time-windowed to 7 days so the query prunes to recent partitions only (C3: 153 MB → tiny).
+ * "Networks active in the last 7 days" is exactly what the selector needs.
+ */
 export function networksSql(): string {
   return (
     `SELECT network, count() AS events, uniqExact(sensor_id) AS sensors,
                     toString(max(observed_at)) AS latest
-             FROM sentry.events GROUP BY network ORDER BY events DESC`
+             FROM sentry.events WHERE observed_at > now() - INTERVAL 7 DAY
+             GROUP BY network ORDER BY events DESC`
   );
 }
 
@@ -97,7 +102,11 @@ export function validationSql(net?: string): string {
   );
 }
 
-/** Pool block-production — issuer-vkey-hash counts joined to the pool dimension (the `pools` panel). */
+/**
+ * Pool block-production — issuer-vkey-hash counts joined to the pool dimension (the `pools` panel).
+ * Time-windowed to 30 days (C3: 4.93 GB → ~500 MB); block counts remain meaningful for the panel.
+ * The durable fix is a pool_block_count SummingMergeTree MV; the window is the interim guard.
+ */
 export function poolsSql(net?: string): string {
   return (
     `SELECT e.pool_id AS pool_id, e.network AS network, e.blocks AS blocks,
@@ -105,7 +114,8 @@ export function poolsSql(net?: string): string {
              FROM (
                SELECT JSONExtractString(payload, 'issuer_vkey_hash') AS pool_id, network, count() AS blocks
                FROM sentry.events WHERE event_kind = 'block_header_seen'
-                 AND JSONExtractString(payload, 'issuer_vkey_hash') != ''${netClause(net, "AND")}
+                 AND JSONExtractString(payload, 'issuer_vkey_hash') != ''
+                 AND observed_at > now() - INTERVAL 30 DAY${netClause(net, "AND")}
                GROUP BY pool_id, network) e
              LEFT JOIN sentry.pool_dim d ON d.pool_id = e.pool_id
              ORDER BY blocks DESC LIMIT 100`
@@ -132,21 +142,33 @@ export function scriptsSql(net?: string): string {
   );
 }
 
-/** Per-sensor activity — the capture fleet on this network (the `sensors` panel + the world-map). */
+/**
+ * Per-sensor activity — the capture fleet on this network (the `sensors` panel + the world-map).
+ * Time-windowed to 24 hours (C3: 153 MB → tiny); shows current fleet health, not all-time totals.
+ */
 export function sensorsSql(net?: string): string {
   return (
     `SELECT sensor_id, count() AS events, uniqExact(network) AS networks,
                     toString(max(observed_at)) AS latest
-             FROM sentry.events${netClause(net, "WHERE")}
+             FROM sentry.events WHERE observed_at > now() - INTERVAL 24 HOUR${netClause(net, "AND")}
              GROUP BY sensor_id ORDER BY events DESC`
   );
 }
 
-/** Recent fork events — competing tips / rollbacks / resolutions (the `forks` feed). */
-export function forksSql(net?: string): string {
+/**
+ * Recent fork events — competing tips / rollbacks / resolutions (the `forks` feed).
+ * Requires a non-empty network: without it the PK `(network, event_kind, observed_at_*)` is unused
+ * → full scan. All SPA callers and the REST route pass `?network=`; a missing param is a 400 at the
+ * route layer. The runtime null/empty guard is intentional: TypeScript types are stripped at runtime
+ * by `--experimental-transform-types`, so a null/undefined passed through a type-cast must still
+ * throw here rather than silently producing `WHERE network = 'undefined'`.
+ */
+export function forksSql(net: string): string {
+  if (!net) throw new Error(`invalid network: ${JSON.stringify(net)}`);
   return (
     `SELECT network, kind, anchor_hash, related, slot_no, toString(detected_at) AS detected_at
-             FROM sentry.fork_events${netClause(net, "WHERE")} ORDER BY slot_no DESC LIMIT 100`
+             FROM sentry.fork_events WHERE network = '${validateNetwork(net)}'
+             ORDER BY slot_no DESC LIMIT 100`
   );
 }
 
@@ -251,8 +273,18 @@ export function dexPairsSql(net?: string, dex?: string): string {
   );
 }
 
-/** Recent swaps, optionally scoped to a pair (the `/v1/dex/trades` endpoint). */
+/**
+ * Recent swaps, optionally scoped to a pair (the `/v1/dex/trades` endpoint).
+ * Time-windowed to 7 days (C3: 2.47 GB → current-month partitions). The ORDER BY
+ * `(network, pair, slot_no, tx_id)` is usable only with network+pair; without them the full
+ * dex_swap table is scanned — the window prunes that to recent partitions instead.
+ */
 export function dexTradesSql(pair: string | undefined, limit: number, net?: string, dex?: string): string {
+  // Thread the time predicate into whatever WHERE clause the pair/net/dex filters produce.
+  const baseWhere = dexSwapWhereClause(pair, net, dex);
+  const whereClause = baseWhere
+    ? `${baseWhere} AND observed_at > now() - INTERVAL 7 DAY`
+    : ` WHERE observed_at > now() - INTERVAL 7 DAY`;
   return (
     `SELECT network, dex, pool_id, pair, asset_in, toString(amount_in) AS amount_in,
             asset_out, toString(amount_out) AS amount_out, toString(ada_volume) AS ada_volume,
@@ -262,14 +294,16 @@ export function dexTradesSql(pair: string | undefined, limit: number, net?: stri
             toString(order_min_output) AS order_min_output,
             toString(order_payout) AS order_payout,
             order_fee_side
-     FROM sentry.dex_swap${dexSwapWhereClause(pair, net, dex)}
+     FROM sentry.dex_swap${whereClause}
      ORDER BY slot_no DESC, tx_id DESC LIMIT ${limit}`
   );
 }
 
 /** Recent order-book fills, separate from AMM reserve-delta swaps. */
 export function dexOrderbookFillsSql(limit: number, net?: string, pair?: string, dex?: string): string {
-  const pairClause = pair ? ` AND pair = '${pair}'` : "";
+  // Self-guard the pair (M-6): validate IN the builder — don't rely on the caller having done so — so
+  // this string assembler is injection-safe on its own, matching every other builder's `validate*` guard.
+  const pairClause = pair ? ` AND pair = '${validateDexPair(pair)}'` : "";
   return (
     `SELECT network, dex, tx_id, order_ref, fill_index, order_version, redeemer_action,
             config_ref, pair, asset_in, toString(amount_in) AS amount_in,
@@ -283,8 +317,25 @@ export function dexOrderbookFillsSql(limit: number, net?: string, pair?: string,
   );
 }
 
-/** OHLC candles for a pair over `intervalSlots`, computed from dex_swap (the `/v1/dex/ohlc` panel). */
-export function dexOhlcSql(pair: string, intervalSlots: number, net?: string): string {
+/**
+ * Validate a time-window (in days) before it is interpolated into `INTERVAL <n> DAY`.
+ * Must be a positive integer ≤ 365 — anything else (negative, zero, fractional, over-long,
+ * non-numeric) is rejected. Safe to interpolate: always a decimal integer literal.
+ */
+export function validateWindowDays(days: number): number {
+  if (!Number.isInteger(days) || days < 1 || days > 365) {
+    throw new Error(`invalid window: ${JSON.stringify(days)} (must be integer 1–365)`);
+  }
+  return days;
+}
+
+/**
+ * OHLC candles for a pair over `intervalSlots`, computed from dex_swap (the `/v1/dex/ohlc` panel).
+ * `windowDays` (default 90, max 365) bounds the all-time scan to recent partitions (C3). The
+ * validated integer is safe to interpolate — it is never a string from user input.
+ */
+export function dexOhlcSql(pair: string, intervalSlots: number, net?: string, windowDays: number = 90): string {
+  const w = validateWindowDays(windowDays);
   return (
     `SELECT intDiv(slot_no, ${intervalSlots}) * ${intervalSlots} AS bucket,
             argMin(price, slot_no) AS open, max(price) AS high, min(price) AS low,
@@ -293,7 +344,8 @@ export function dexOhlcSql(pair: string, intervalSlots: number, net?: string): s
        SELECT slot_no, ada_volume,
               if(asset_in = 'lovelace', toFloat64(amount_in) / toFloat64(amount_out),
                  toFloat64(amount_out) / toFloat64(amount_in)) AS price
-       FROM sentry.dex_swap WHERE pair = '${pair}'${netClause(net, "AND")})
+       FROM sentry.dex_swap WHERE pair = '${validateDexPair(pair)}'${netClause(net, "AND")}
+         AND observed_at > now() - INTERVAL ${w} DAY)
      GROUP BY bucket ORDER BY bucket`
   );
 }

@@ -5,6 +5,12 @@ name = "bean-sentry-coordinator"
 main = "src/worker.ts"
 compatibility_date = "2025-06-01"
 
+# Workers Trace Events Logpush → R2 (task #62): durable capture of console.log / exceptions /
+# request metadata (wrangler tail is live-only). Free-plan-available (unlike http_requests, which is
+# Enterprise-only). This per-Worker flag opts the Worker into the account's `workers_trace_events`
+# Logpush job; logs land in the `kalxas-worker-logs` R2 bucket under trace/{DATE}/.
+logpush = true
+
 # Custom domain on the intelligence platform. kalxas.com must be a Cloudflare zone (same account);
 # `custom_domain = true` makes wrangler provision the DNS record + TLS cert for this hostname on
 # deploy, so sentries reach the coordinator at https://coordinator.kalxas.com (not *.workers.dev).
@@ -35,5 +41,12 @@ new_sqlite_classes = ["BloomDO"]
 BLOOM_M = "1048576"     # bloom bits (~128 KB; ~100k recent ids @ ~1% FPR)
 BLOOM_K = "7"
 PUT_TTL_SECONDS = "90"
+# D2 hard bounds on claim/put (kalxas-infra-hardening-blueprint.md). Defaults live in worker.ts; these
+# make them explicit + tunable. A Cardano block body is ≈ 90 KB, so 512 KiB is generous headroom.
+MAX_BODY_BYTES = "524288"    # 512 KiB — reject a larger PUT with 413
+MAX_CLAIM_BYTES = "65536"    # 64 KiB — reject a larger claim request with 413
+MAX_CLAIM_ITEMS = "256"      # reject a claim batch with more ids (400)
 # AUTH_TOKEN is a secret (bearer for bloom/claim + HMAC key for PUT capabilities):
 #   npx wrangler secret put AUTH_TOKEN
+# D1: with AUTH_TOKEN unset, claim/put/bloom fail CLOSED (503). NEVER set ALLOW_INSECURE_DEV in
+# production — it re-opens the no-token dev path and exists only for local `wrangler dev`.

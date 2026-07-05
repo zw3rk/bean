@@ -28,12 +28,50 @@ export interface Env {
   BLOOM_KV: KVNamespace;
   BLOOM_DO: DurableObjectNamespace; // per-network incremental bloom (one DO id per network)
   AUTH_TOKEN?: string; // bearer for bloom/claim + HMAC key for PUT capabilities
+  ALLOW_INSECURE_DEV?: string; // "1" ⇒ permit the no-AUTH_TOKEN dev path (local wrangler dev only)
   BLOOM_M?: string; // bits (default 1Mi ≈ 128 KB, ~100k ids @ ~1% FPR)
   BLOOM_K?: string; // hash functions (default 7)
   PUT_TTL_SECONDS?: string; // PUT capability lifetime (default 90)
+  MAX_BODY_BYTES?: string; // hard cap on a PUT body (default 512 KiB; a Cardano block body ≈ 90 KB)
+  MAX_CLAIM_BYTES?: string; // hard cap on a claim request body (default 64 KiB)
+  MAX_CLAIM_ITEMS?: string; // hard cap on ids per claim batch (default 256)
 }
 
+// D2 defaults (lode/plan/kalxas-infra-hardening-blueprint.md). A Cardano block body is ≈ 90 KB, so
+// 512 KiB is generous headroom while still blocking multi-MB R2-fill / DoS abuse under a valid
+// capability; a claim is a small CBOR list of 32-byte ids.
+const DEFAULT_MAX_BODY_BYTES = 512 * 1024;
+const DEFAULT_MAX_CLAIM_BYTES = 64 * 1024;
+const DEFAULT_MAX_CLAIM_ITEMS = 256;
+
 const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+
+/** Positive-int env override, else the default. */
+function intEnv(value: string | undefined, fallback: number): number {
+  const n = value ? parseInt(value, 10) : NaN;
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
+/** True when the request declares a Content-Length over the cap — an early reject before buffering. */
+function oversizedContentLength(req: Request, maxBytes: number): boolean {
+  const declared = req.headers.get("content-length");
+  if (!declared) return false;
+  const n = parseInt(declared, 10);
+  return Number.isFinite(n) && n > maxBytes;
+}
+
+/**
+ * Fail-CLOSED auth gate (D1; audit C-1 / SEN-01 / KSW-02). The write/claim/bloom routes must NOT be
+ * open when the coordinator is unconfigured — a deploy that forgets `wrangler secret put AUTH_TOKEN`
+ * previously turned this into an anonymous R2 write endpoint. The no-token dev path is only reachable
+ * behind an explicit `ALLOW_INSECURE_DEV=1` (local `wrangler dev`), never in production.
+ * Returns a 503 Response to short-circuit, or null when it is safe to proceed.
+ */
+function authGate(env: Env): Response | null {
+  if (env.AUTH_TOKEN) return null;
+  if (env.ALLOW_INSECURE_DEV === "1") return null;
+  return new Response("coordinator not configured", { status: 503 });
+}
 
 export default {
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -45,9 +83,13 @@ export default {
       }
       if (url.pathname === "/v1/bodies/put") {
         if (method !== "PUT") return new Response(null, { status: 405 });
+        const gate = authGate(env); // D1: fail closed when unconfigured
+        if (gate) return gate;
         return await putBody(url, req, env, ctx); // capability-checked, not bearer
       }
       if (url.pathname === "/v1/bodies/claim") {
+        const gate = authGate(env); // D1: fail closed when unconfigured
+        if (gate) return gate;
         if (
           env.AUTH_TOKEN &&
           !(await safeEqual(req.headers.get("Authorization") ?? "", `Bearer ${env.AUTH_TOKEN}`))
@@ -62,14 +104,17 @@ export default {
       // them without a bearer (the protected intelligence is the ClickHouse analytics, not raw bodies).
       if (method === "GET" && url.pathname.startsWith("/v1/bodies/"))
         return head(req, await getBody(url, env));
-      if (
-        env.AUTH_TOKEN &&
-        !(await safeEqual(req.headers.get("Authorization") ?? "", `Bearer ${env.AUTH_TOKEN}`))
-      ) {
-        return new Response("unauthorized", { status: 401 });
-      }
-      if (method === "GET" && url.pathname === "/v1/known.bloom")
+      if (method === "GET" && url.pathname === "/v1/known.bloom") {
+        const gate = authGate(env); // D1: fail closed when unconfigured
+        if (gate) return gate;
+        if (
+          env.AUTH_TOKEN &&
+          !(await safeEqual(req.headers.get("Authorization") ?? "", `Bearer ${env.AUTH_TOKEN}`))
+        ) {
+          return new Response("unauthorized", { status: 401 });
+        }
         return head(req, await serveBloom(url, env));
+      }
       return new Response("not found", { status: 404 });
     } catch (e) {
       return new Response("error: " + (e as Error).message, { status: 500 });
@@ -101,7 +146,14 @@ async function serveBloom(url: URL, env: Env): Promise<Response> {
 }
 
 async function claim(req: Request, url: URL, env: Env): Promise<Response> {
-  const request = decodeClaimRequest(new Uint8Array(await req.arrayBuffer()));
+  // D2: bound the request BEFORE decoding — cap the raw body, then the id count (audit H-2 / KSW-03).
+  const maxBytes = intEnv(env.MAX_CLAIM_BYTES, DEFAULT_MAX_CLAIM_BYTES);
+  if (oversizedContentLength(req, maxBytes)) return new Response("claim too large", { status: 413 });
+  const raw = new Uint8Array(await req.arrayBuffer());
+  if (raw.byteLength > maxBytes) return new Response("claim too large", { status: 413 });
+  const request = decodeClaimRequest(raw);
+  if (request.items.length > intEnv(env.MAX_CLAIM_ITEMS, DEFAULT_MAX_CLAIM_ITEMS))
+    return new Response("too many items", { status: 400 });
   const ttl = parseInt(env.PUT_TTL_SECONDS ?? "90", 10);
   const exp = Math.floor(Date.now() / 1000) + ttl;
   const results: ClaimResult[] = [];
@@ -131,8 +183,14 @@ async function putBody(url: URL, req: Request, env: Env, ctx: ExecutionContext):
     if (!(await safeEqual(sig, await sign(env, key, exp))))
       return new Response("bad signature", { status: 403 });
   }
+  // D2: bound the body (audit H-2 / KSW-03). Reject early on a declared oversize, then enforce the cap
+  // on the buffered bytes (buffering ≤ MAX_BODY_BYTES is cheap and lets us verify size deterministically).
+  const maxBytes = intEnv(env.MAX_BODY_BYTES, DEFAULT_MAX_BODY_BYTES);
+  if (oversizedContentLength(req, maxBytes)) return new Response("body too large", { status: 413 });
+  const bytes = new Uint8Array(await req.arrayBuffer());
+  if (bytes.byteLength > maxBytes) return new Response("body too large", { status: 413 });
   // Content-addressed key ⇒ a racing double-PUT just overwrites identical bytes.
-  await env.BUCKET.put(parsed.key, req.body);
+  await env.BUCKET.put(parsed.key, bytes);
   // Fold the id into the per-network bloom (incremental, O(1)) without delaying the PUT response.
   ctx.waitUntil(notifyBloom(env, parsed.key));
   return new Response(null, { status: 200 });

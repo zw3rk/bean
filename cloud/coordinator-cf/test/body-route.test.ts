@@ -15,6 +15,9 @@ function mockRuntime(initialObjects: Record<string, Uint8Array> = {}) {
   const bloomUpdates: unknown[] = [];
   const waits: Promise<unknown>[] = [];
   const env = {
+    // These tests drive the no-AUTH_TOKEN dev path (sig=dev); after the D1 hardening that path is
+    // fail-closed unless ALLOW_INSECURE_DEV=1 is set explicitly (as local `wrangler dev` does).
+    ALLOW_INSECURE_DEV: "1",
     BUCKET: {
       async get(key: string) {
         const body = objects.get(key);

@@ -69,22 +69,24 @@ test("pending-order helper renders decoded swap intent with asset labels", () =>
 });
 
 test("observatory pending-order rows prefer stream timestamps over browser receipt time", () => {
-  const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
-  assert.match(html, /renderMempoolPanelHtml\(pendingOrders, latestMempool, \{ esc \}\)/);
-  assert.match(html, /updatePendingOrderOverlay\(pendingOrders, order, window\.__activeNetwork\)/);
+  // F2: renderMempoolPanel + renderPendingOrder live in panels-render.js, not inline in index.html.
+  const src = readFileSync(new URL("../public/panels-render.js", import.meta.url), "utf8");
+  assert.match(src, /renderMempoolPanelHtml\(pendingOrders, latestMempool, \{ esc \}\)/);
+  assert.match(src, /updatePendingOrderOverlay\(pendingOrders, order, window\.__activeNetwork\)/);
 });
 
 test("observatory DEX/CNT rows use shared reserve and label helpers", () => {
-  const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
-  assert.match(html, /formatDexReserve\(p\.reserve_a, p\.asset_a, p\.asset_a_label\)/);
-  assert.match(html, /formatDexReserve\(p\.reserve_b, p\.asset_b, p\.asset_b_label\)/);
-  assert.match(html, /<tr><td>\$\{esc\(cntTokenDisplayName\(t\)\)\}<\/td>/);
-  assert.doesNotMatch(html, /t\.label \|\| cntTokenDisplayName\(t\)/);
+  // F2: DEX/CNT loaders live in app.js, not inline in index.html.
+  const src = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  assert.match(src, /formatDexReserve\(p\.reserve_a, p\.asset_a, p\.asset_a_label\)/);
+  assert.match(src, /formatDexReserve\(p\.reserve_b, p\.asset_b, p\.asset_b_label\)/);
+  assert.match(src, /<tr><td>\$\{esc\(cntTokenDisplayName\(t\)\)\}<\/td>/);
+  assert.doesNotMatch(src, /t\.label \|\| cntTokenDisplayName\(t\)/);
 });
 
 test("observatory static markup pins the block detail width and validator copy/alignment", () => {
   const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
-
+  // CSS + static HTML copy remain in index.html after F2.
   assert.match(html, /#blockdetail\s*\{[^}]*width:min\(100%, 980px\);/s);
   assert.match(html, /#blockdetail \.bd-tx-detail \.value-lines\s*\{[^}]*align-items:flex-end;/s);
   assert.match(html, /#dexpools th, #dexpools td, #dextrades th, #dextrades td \{[^}]*white-space:normal;/s);
@@ -94,33 +96,39 @@ test("observatory static markup pins the block detail width and validator copy/a
   assert.match(html, /quarantined validator — UTXO-rule verdicts/);
   assert.match(html, /Block-level UTxO checks from the isolated validator/);
   assert.match(html, /double-spent and unresolved mark quarantined findings for investigation/);
-  assert.match(html, /<td class="metric tk">\$\{num\(v\.accepted\)\}<\/td>/);
+  // F2: JS template literals live in panels-render.js, not inline in index.html.
+  const panelsSrc = readFileSync(new URL("../public/panels-render.js", import.meta.url), "utf8");
+  assert.match(panelsSrc, /<td class="metric tk">\$\{num\(v\.accepted\)\}<\/td>/);
 });
 
 test("observatory deep-validator copy separates expected lag from genuine rejects", () => {
-  const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
-
-  assert.match(html, /r\.reject_class === "genuine"/);
-  assert.match(html, /const expected = tvRejects\.length - flagged\.length/);
-  assert.match(html, /Lag\/window rejects are expected; genuine rejects are the rows worth investigating/);
-  assert.match(html, /expected lag\/window rejects \(missing input at this tip, expired, or not-yet-valid\)/);
-  assert.match(html, /0 genuine rejects flagged/);
-  assert.match(html, /not "0 txs would be rejected"/);
+  // F2: renderPanels (deep-validator section) lives in panels-render.js, not inline in index.html.
+  const src = readFileSync(new URL("../public/panels-render.js", import.meta.url), "utf8");
+  assert.match(src, /r\.reject_class === "genuine"/);
+  assert.match(src, /const expected = tvRejects\.length - flagged\.length/);
+  assert.match(src, /Lag\/window rejects are expected; genuine rejects are the rows worth investigating/);
+  assert.match(src, /expected lag\/window rejects \(missing input at this tip, expired, or not-yet-valid\)/);
+  assert.match(src, /0 genuine rejects flagged/);
+  assert.match(src, /not "0 txs would be rejected"/);
 });
 
 test("observatory DEX/CNT availability messages are wired through shared helpers", () => {
   const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
-
-  assert.match(html, /const dexCoverageEl = document\.getElementById\("dexcoverage"\)/);
-  assert.match(html, /dexCoverageEl\.textContent = dexCoverageMessage\(\)/);
-  assert.match(html, /const stale = \(\) => signal\.aborted \|\| seq !== dexLoadSeq \|\| n !== net/);
-  assert.match(html, /Promise\.allSettled\(/);
-  assert.match(html, /fill\(\s*"dexpools",[\s\S]*?dexEmptyMessage\(n\)\);/);
-  assert.match(html, /fill\("dextrades", "", dexEmptyMessage\(n\)\)/);
-  assert.match(html, /no trade rows yet for \$\{pairLabel\}/);
-  assert.match(html, /fill\(\s*"cnttokens",[\s\S]*?cntEmptyMessage\(n\)\);/);
+  // Static HTML copy (section headings) remains in index.html after F2.
   assert.match(html, /DEX pools — reserves &amp; fee \(latest\)/);
   assert.match(html, /top tokens \(CNT\) — by holders/);
+  // F2: DEX/CNT loader JS lives in app.js, not inline in index.html. The responsiveness review's DEX
+  // race-abort / concurrent-fetch fix (stale-guard + Promise.allSettled) was ported into app.js when
+  // the loader was extracted, so the review assertions target app.js rather than the inline script.
+  const src = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  assert.match(src, /const dexCoverageEl = document\.getElementById\("dexcoverage"\)/);
+  assert.match(src, /dexCoverageEl\.textContent = dexCoverageMessage\(\)/);
+  assert.match(src, /const stale = \(\) => signal\.aborted \|\| seq !== dexLoadSeq \|\| n !== net/);
+  assert.match(src, /Promise\.allSettled\(/);
+  assert.match(src, /fill\(\s*"dexpools",[\s\S]*?dexEmptyMessage\(n\)\);/);
+  assert.match(src, /fill\("dextrades", "", dexEmptyMessage\(n\)\)/);
+  assert.match(src, /no trade rows yet for \$\{pairLabel\}/);
+  assert.match(src, /fill\(\s*"cnttokens",[\s\S]*?cntEmptyMessage\(n\)\);/);
 });
 
 test("pending-order overlay replay replaces filled orders and renders before mempool rows", () => {
