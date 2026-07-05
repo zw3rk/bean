@@ -19,7 +19,9 @@ package com.zw3rk.bean.node;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.node.ConsumerSummaryLogger.PeerGauge;
 import java.time.Instant;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
@@ -94,5 +96,49 @@ final class ConsumerSummaryLoggerTest {
     assertEquals(true, line.contains("consumers=0"), line);
     assertTrue(line.contains("parked=0"), line);
     assertTrue(line.contains("fetched-last-window=0"), line);
+    // P3.2 (6.2): the by-path gauge is always present (all buckets zero, warm zero) — greppable.
+    assertTrue(line.contains("by-path in=0(hot 0) out=0(hot 0) relay=0(hot 0) warm=0"), line);
+  }
+
+  // --- P3.2 (6.2): by-path hot/warm connectivity gauge -----------------------------------------
+
+  @Test
+  void connectivityGaugeBucketsByLabelPrefixAndCountsHotWarm() {
+    // Pure bucketing: in/out/relay by label prefix, "other" only when non-empty, warm is global.
+    List<PeerGauge> peers =
+        List.of(
+            new PeerGauge("inbound:/1.2.3.4:1", true, false), // in, hot
+            new PeerGauge("inbound:/1.2.3.4:2", false, true), // in, warm
+            new PeerGauge("outbound:5.6.7.8:3", true, false), // out, hot
+            new PeerGauge("relay-egress:9.9.9.9:4", false, false), // relay, neither
+            new PeerGauge("weird-label", false, true)); // other, warm
+    assertEquals(
+        "in=2(hot 1) out=1(hot 1) relay=1(hot 0) other=1(hot 0) warm=2",
+        ConsumerSummaryLogger.connectivityGauge(peers));
+  }
+
+  @Test
+  void connectivityGaugeHotIsPerWindowAndWarmIsParkedZeroServed() {
+    // Live wiring: "hot" is served-≥1-block SINCE the last summary (a window delta, not
+    // cumulative),
+    // and "warm" is parked-at-tip with nothing served this window. A second summary with no new
+    // serves must flip the hot consumers to cold — proving the per-consumer watermark advances.
+    AtomicReference<Instant> now = new AtomicReference<>(Instant.EPOCH);
+    ConsumerRegistry registry = new ConsumerRegistry(now::get);
+    registry.register("inbound:/a:1");
+    registry.register("inbound:/b:2");
+    registry.register("outbound:c:3");
+    registry.register("relay-egress:d:4");
+    registry.setParked("inbound:/b:2", true); // parked, will serve nothing ⇒ warm
+    registry.recordServed("inbound:/a:1", 100L, 3); // a served ⇒ hot
+    registry.recordServed("outbound:c:3", 100L, 2); // c served ⇒ hot
+
+    ConsumerSummaryLogger logger = new ConsumerSummaryLogger(registry);
+    String first = logger.summaryLine();
+    assertTrue(first.contains("by-path in=2(hot 1) out=1(hot 1) relay=1(hot 0) warm=1"), first);
+
+    // Second window: no new serves ⇒ the previously-hot peers are no longer hot; b stays warm.
+    String second = logger.summaryLine();
+    assertTrue(second.contains("by-path in=2(hot 0) out=1(hot 0) relay=1(hot 0) warm=1"), second);
   }
 }
