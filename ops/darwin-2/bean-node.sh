@@ -36,7 +36,7 @@ poolkeys() { local d=$1 n; local out=""
 
 case "$NET" in
   preview)
-    BUNDLE=$BASE/cardano-bean-6e0bd80d1-darwin-arm64
+    BUNDLE=$BASE/cardano-bean-806356a91-darwin-arm64
     export JAVA_TOOL_OPTIONS="-Dcardano.bean.peer.leadership.off=true"  # #158 σ-undercount mitigation (hidden from ps)
     PEER_RANK="${BEAN_PREVIEW_PEER_RANK:-tip-delivery}"                 # FAD-08: one-producer rollout; rollback=adoption
     FORGE_VETO="${BEAN_PREVIEW_FORGE_VETO:-monitor}"                    # FAD-08: owner-gated enforce flip; default monitor
@@ -56,7 +56,7 @@ case "$NET" in
       --forge-late-spin-ms "$FORGE_LATE_SPIN_MS"
       --leadership-ical "$BASE/leadership-next.ics") ;;
   preprod)
-    BUNDLE=$BASE/cardano-bean-6e0bd80d1-darwin-arm64
+    BUNDLE=$BASE/cardano-bean-806356a91-darwin-arm64
     cd "$PREPROD_CWD" || exit 1                                         # db → /Users/angerman/db/preprod
     ulimit -n 8192 2>/dev/null || true
     PEER_RANK="${BEAN_PREPROD_PEER_RANK:-adoption}"                     # hold until preview tip-delivery soak passes
