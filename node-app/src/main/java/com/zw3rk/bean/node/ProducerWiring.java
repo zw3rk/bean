@@ -543,8 +543,16 @@ final class ProducerWiring {
             // gate still governs the stale-tip axis).
             SelectView ourTipView = safeTipView(chainDb);
             ForgeSyncGate.BestCandidateTip bestCand = bestCandidateView.get();
-            // The composite clamps the announced tip to wall-clock, then applies the caught-up gate
-            // and the #101 validated-candidate gate (first that fires wins); both fail open.
+            // #177: whether bean is following a real network (a peer tip was ever observed). Gates
+            // the wall-clock staleness floor below — a sole producer / devnet (never observed a
+            // peer
+            // tip) IS the chain, so its own tip is never "too stale". Same condition as the ENFORCE
+            // late-spin's `following`, so OFF/MONITOR and ENFORCE agree on when the floor applies.
+            boolean following = observedAt != Long.MIN_VALUE;
+            // The composite clamps the announced tip to wall-clock, applies the caught-up gate, the
+            // #177 unconditional wall-clock staleness floor (does NOT trust `netFresh` — a
+            // keepalive-masked stall keeps it true while the follow is blind), then the #101
+            // validated-candidate gate (first that fires wins); all fail open.
             ForgeSyncGate.LegacySkip skip =
                 ForgeSyncGate.legacyForgeSkip(
                     forgeVetoMode,
@@ -555,7 +563,9 @@ final class ProducerWiring {
                     ourTipView,
                     bestCand,
                     abandonOwnForkAtEqualHeight,
-                    forgeChainOrder);
+                    forgeChainOrder,
+                    forgeMaxSlotsBehind,
+                    following);
             if (skip == ForgeSyncGate.LegacySkip.BEHIND_NETWORK) {
               long netTip = Math.min(networkTipSlot.getAsLong(), wallClockSlot);
               long w = lastSyncWarnSlot.get();
@@ -565,6 +575,17 @@ final class ProducerWiring {
                     "⚒️  not leading slot %d: bean tip %d behind network %d / wall-clock %d"
                         + " (net signal %s) — catching up before forging%n",
                     wallClockSlot, beanTip, netTip, wallClockSlot, netFresh ? "fresh" : "STALE");
+              }
+              return false;
+            }
+            if (skip == ForgeSyncGate.LegacySkip.TIP_TOO_STALE) {
+              long w = lastSyncWarnSlot.get();
+              if (dueForSyncWarn(w, wallClockSlot)
+                  && lastSyncWarnSlot.compareAndSet(w, wallClockSlot)) {
+                System.err.printf(
+                    "⚒️  not leading slot %d: bean tip %d is %d slots behind wall-clock (> %d) — a"
+                        + " frozen/blind follow tip, skipping rather than forging a born-orphan%n",
+                    wallClockSlot, beanTip, wallClockSlot - beanTip, forgeMaxSlotsBehind);
               }
               return false;
             }

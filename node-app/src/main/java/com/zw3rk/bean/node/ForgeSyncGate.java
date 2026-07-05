@@ -229,6 +229,55 @@ public final class ForgeSyncGate {
       BestCandidateTip bestCandidate,
       boolean abandonOwnForkAtEqualHeight,
       ChainOrder order) {
+    // Pre-#177 overload without the unconditional wall-clock staleness floor: delegate with the
+    // floor DISABLED (followingNetwork=false ⇒ tipTooStaleToForge fails open). Retained so callers
+    // that don't supply the floor params keep the exact caught-up + fork-choice behaviour.
+    return legacyForgeSkip(
+        mode,
+        beanTipSlot,
+        networkTipSlot,
+        wallClockSlot,
+        networkTipFresh,
+        ourTipView,
+        bestCandidate,
+        abandonOwnForkAtEqualHeight,
+        order,
+        Long.MAX_VALUE,
+        /* followingNetwork= */ false);
+  }
+
+  /**
+   * #177 (leios follow-stall → stale-forge): {@link #legacyForgeSkip} PLUS the unconditional
+   * wall-clock staleness floor. Between the caught-up gate and the #101 fork-choice gate it applies
+   * {@link #tipTooStaleToForge}: a tip more than {@code maxSlotsBehindWallClock} slots behind
+   * wall-clock is skipped ({@link LegacySkip#TIP_TOO_STALE}) even in OFF/MONITOR.
+   *
+   * <p>Why this is needed on top of {@link #caughtUp}'s #68 backstop: that backstop only engages
+   * when the announced-tip signal is <em>stale</em> ({@code !networkTipFresh}). On the live leios
+   * keepalive-masked follow stall the peers keep announcing their (frozen) tips over ChainSync, so
+   * {@code networkTipObservedAtMillis} keeps refreshing and {@code networkTipFresh} stays true —
+   * the backstop never fires — while bean's own tip freezes 150-385 s behind wall-clock and it
+   * forges a guaranteed-orphan stale block. This floor does not trust that signal; it fails open
+   * only when bean is not following a network at all (sole producer / devnet — see {@link
+   * #tipTooStaleToForge}), so a leios producer running {@code --forge-veto off} no longer forges on
+   * a frozen tip. In ENFORCE the whole gate steps aside (the {@link LateForgeSpinner} owns it).
+   *
+   * @param maxSlotsBehindWallClock the wall-clock floor (typically {@code
+   *     --forge-max-slots-behind})
+   * @param followingNetwork whether bean is following a real network (a peer tip was ever observed)
+   */
+  public static LegacySkip legacyForgeSkip(
+      NodeConfig.ForgeVetoMode mode,
+      long beanTipSlot,
+      long networkTipSlot,
+      long wallClockSlot,
+      boolean networkTipFresh,
+      SelectView ourTipView,
+      BestCandidateTip bestCandidate,
+      boolean abandonOwnForkAtEqualHeight,
+      ChainOrder order,
+      long maxSlotsBehindWallClock,
+      boolean followingNetwork) {
     if (!legacySkipsActive(mode)) {
       return LegacySkip.NONE; // ENFORCE: the event-driven veto owns the decision.
     }
@@ -241,6 +290,9 @@ public final class ForgeSyncGate {
         MAX_SLOTS_BEHIND,
         MAX_SLOTS_BEHIND_WALLCLOCK)) {
       return LegacySkip.BEHIND_NETWORK;
+    }
+    if (tipTooStaleToForge(beanTipSlot, wallClockSlot, maxSlotsBehindWallClock, followingNetwork)) {
+      return LegacySkip.TIP_TOO_STALE;
     }
     if (!onBestValidatedChain(ourTipView, bestCandidate, abandonOwnForkAtEqualHeight, order)) {
       return LegacySkip.ON_WORSE_FORK;
@@ -279,6 +331,14 @@ public final class ForgeSyncGate {
     NONE,
     /** The caught-up gate fired: bean's tip lags the network tip / wall-clock. */
     BEHIND_NETWORK,
+    /**
+     * #177 the unconditional wall-clock floor fired: bean's adopted tip is more than {@code
+     * maxSlotsBehindWallClock} slots behind wall-clock — a frozen/blind follow whose tip the
+     * network has provably moved past, so forging on it is a guaranteed born-orphan. Unlike {@link
+     * #BEHIND_NETWORK} this does NOT trust the peer "fresh" signal (a keepalive-masked stall keeps
+     * peers announcing tips while the follow is blind), so it fires in OFF/MONITOR too.
+     */
+    TIP_TOO_STALE,
     /**
      * The #101 fork-choice gate fired: a validated peer chain is strictly higher (a worse fork).
      */
