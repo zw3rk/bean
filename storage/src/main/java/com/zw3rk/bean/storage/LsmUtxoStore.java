@@ -17,9 +17,13 @@
 package com.zw3rk.bean.storage;
 
 import java.io.IOException;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
+import java.nio.channels.OverlappingFileLockException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -64,6 +68,16 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
 
   /** Default compaction fanout: a level is merged once it holds this many runs. */
   public static final int DEFAULT_FANOUT = 4;
+
+  /**
+   * The single-writer exclusivity lock file in the store directory (RCA a09faa6f). Exactly one JVM
+   * may own a given store dir at a time: every {@link #create}/{@link #bootstrap} wipes stray run
+   * files and {@link #open} discards runs absent from the manifest, so a <i>second</i> writer's
+   * open unlinks the first's live {@code run-*} files — a mutual {@code deleteRunFilesNotIn} race
+   * that crash-loops the LSM with {@code NoSuchFileException}. We fence it with an OS advisory
+   * {@link FileLock} on this file (see {@link #acquireDirLock}).
+   */
+  static final String LOCK_FILE = "LOCK";
 
   /** A live run plus its metadata (level and slot range) as persisted in the manifest. */
   record RunRef(UtxoRun run, int level, long minSlot, long maxSlot, long entryCount) {
@@ -110,19 +124,27 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
 
   private volatile long highestFlushedSlot;
 
+  /**
+   * The held single-writer lock (channel + lock), kept for the store's lifetime; see {@link
+   * #close}.
+   */
+  private final DirLock dirLock;
+
   private LsmUtxoStore(
       Path dir,
       int bitsPerKey,
       int fanout,
       List<RunRef> initialRuns,
       long nextRunSeq,
-      long highestFlushedSlot) {
+      long highestFlushedSlot,
+      DirLock dirLock) {
     this.dir = dir;
     this.bitsPerKey = bitsPerKey;
     this.fanout = fanout;
     this.runs = new AtomicReference<>(List.copyOf(initialRuns));
     this.nextRunSeq = nextRunSeq;
     this.highestFlushedSlot = highestFlushedSlot;
+    this.dirLock = dirLock;
   }
 
   /** A fresh, empty store under {@code dir} — any pre-existing runs/manifest are wiped. */
@@ -132,12 +154,17 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
 
   /** A fresh, empty store with an explicit compaction fanout. */
   public static LsmUtxoStore create(Path dir, int bitsPerKey, int fanout) throws IOException {
-    Files.createDirectories(dir);
-    Files.deleteIfExists(dir.resolve(Manifest.FILE));
-    deleteRunFilesNotIn(dir, Set.of()); // wipe any stray run files
-    LsmUtxoStore store = new LsmUtxoStore(dir, bitsPerKey, fanout, List.of(), 0, -1);
-    store.persistManifest();
-    return store;
+    DirLock lock = acquireDirLock(dir); // single-writer fence BEFORE any destructive wipe
+    try {
+      Files.deleteIfExists(dir.resolve(Manifest.FILE));
+      deleteRunFilesNotIn(dir, Set.of()); // wipe any stray run files
+      LsmUtxoStore store = new LsmUtxoStore(dir, bitsPerKey, fanout, List.of(), 0, -1, lock);
+      store.persistManifest();
+      return store;
+    } catch (IOException | RuntimeException | Error e) {
+      lock.release(); // don't leak the lock if open fails after we acquired it
+      throw e;
+    }
   }
 
   /**
@@ -149,20 +176,25 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
 
   /** Open an existing store with an explicit compaction fanout. */
   public static LsmUtxoStore open(Path dir, int bitsPerKey, int fanout) throws IOException {
-    Files.createDirectories(dir);
-    Manifest m = Manifest.read(dir);
-    List<RunRef> opened = new ArrayList<>(m.runs().size());
-    Set<String> live = new HashSet<>();
-    for (Manifest.Entry e : m.runs()) {
-      opened.add(
-          new RunRef(
-              UtxoRun.open(dir, e.name()), e.level(), e.minSlot(), e.maxSlot(), e.entryCount()));
-      live.add(e.name());
+    DirLock lock = acquireDirLock(dir); // single-writer fence BEFORE reading/pruning any run
+    try {
+      Manifest m = Manifest.read(dir);
+      List<RunRef> opened = new ArrayList<>(m.runs().size());
+      Set<String> live = new HashSet<>();
+      for (Manifest.Entry e : m.runs()) {
+        opened.add(
+            new RunRef(
+                UtxoRun.open(dir, e.name()), e.level(), e.minSlot(), e.maxSlot(), e.entryCount()));
+        live.add(e.name());
+      }
+      deleteRunFilesNotIn(
+          dir, live); // discard half-written orphans from a crash mid-flush/compaction
+      return new LsmUtxoStore(
+          dir, bitsPerKey, fanout, opened, m.nextRunSeq(), m.highestFlushedSlot(), lock);
+    } catch (IOException | RuntimeException | Error e) {
+      lock.release();
+      throw e;
     }
-    deleteRunFilesNotIn(
-        dir, live); // discard half-written orphans from a crash mid-flush/compaction
-    return new LsmUtxoStore(
-        dir, bitsPerKey, fanout, opened, m.nextRunSeq(), m.highestFlushedSlot());
   }
 
   /**
@@ -179,14 +211,20 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
   public static LsmUtxoStore bootstrap(
       Path dir, int bitsPerKey, int fanout, Iterator<UtxoRun.Entry> base, long baseSlot)
       throws IOException {
-    Files.createDirectories(dir);
-    Files.deleteIfExists(dir.resolve(Manifest.FILE));
-    deleteRunFilesNotIn(dir, Set.of());
-    UtxoRun run0 = UtxoRun.build(dir, runName(0), base, bitsPerKey);
-    RunRef ref = new RunRef(run0, 0, 0, baseSlot, run0.size());
-    LsmUtxoStore store = new LsmUtxoStore(dir, bitsPerKey, fanout, List.of(ref), 1, baseSlot);
-    store.persistManifest();
-    return store;
+    DirLock lock = acquireDirLock(dir); // single-writer fence BEFORE any destructive wipe
+    try {
+      Files.deleteIfExists(dir.resolve(Manifest.FILE));
+      deleteRunFilesNotIn(dir, Set.of());
+      UtxoRun run0 = UtxoRun.build(dir, runName(0), base, bitsPerKey);
+      RunRef ref = new RunRef(run0, 0, 0, baseSlot, run0.size());
+      LsmUtxoStore store =
+          new LsmUtxoStore(dir, bitsPerKey, fanout, List.of(ref), 1, baseSlot, lock);
+      store.persistManifest();
+      return store;
+    } catch (IOException | RuntimeException | Error e) {
+      lock.release();
+      throw e;
+    }
   }
 
   // -------------------------------------------------------------------- write
@@ -648,6 +686,7 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
     for (RunRef rr : runs.get()) {
       closeQuietly(rr.run());
     }
+    dirLock.release(); // release the single-writer lock so a fresh start can re-acquire it
   }
 
   // ----------------------------------------------------------------- internals
@@ -693,6 +732,76 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
     Files.deleteIfExists(dir.resolve(name + ".idx"));
     Files.deleteIfExists(dir.resolve(name + ".dat"));
     Files.deleteIfExists(dir.resolve(name + ".bloom"));
+  }
+
+  // ----------------------------------------------------- single-writer lock (RCA a09faa6f)
+
+  /** The held directory lock — the {@link FileLock} and the {@link FileChannel} it lives on. */
+  private record DirLock(FileChannel channel, FileLock lock) {
+    /** Release the lock and close the channel; best-effort (the OS also releases on JVM exit). */
+    void release() {
+      try {
+        lock.release();
+      } catch (IOException | RuntimeException ignored) {
+        // Already released (e.g. the channel closed) — nothing to do.
+      }
+      try {
+        channel.close();
+      } catch (IOException | RuntimeException ignored) {
+        // Best-effort.
+      }
+    }
+  }
+
+  /**
+   * Acquire the exclusive single-writer lock on {@code dir} (creating the dir if needed), returning
+   * the held lock. Throws {@link IllegalStateException} with a clear diagnostic if another bean
+   * process — or another store in this JVM — already owns this directory, refusing to open
+   * <i>before</i> touching any run file so a second writer can never {@code deleteRunFilesNotIn}
+   * the first's live runs (the multi-writer corruption class; RCA a09faa6f).
+   *
+   * <p>The lock is an OS advisory {@link FileLock}: a crashed holder's lock is auto-released by the
+   * OS on JVM exit, so a legitimate fresh start always re-acquires it — no stale-lock deadlock and
+   * deliberately no manual lock-breaking (which would reintroduce the very race we are closing).
+   * Cross-JVM contention surfaces as a {@code null} from {@link FileChannel#tryLock()}; a second
+   * open in the <i>same</i> JVM surfaces as {@link OverlappingFileLockException}. Both are refused.
+   */
+  private static DirLock acquireDirLock(Path dir) throws IOException {
+    Files.createDirectories(dir);
+    Path lockPath = dir.resolve(LOCK_FILE);
+    FileChannel channel =
+        FileChannel.open(lockPath, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+    FileLock lock;
+    try {
+      lock = channel.tryLock(); // null ⇒ another JVM holds it
+    } catch (OverlappingFileLockException heldInThisJvm) {
+      closeChannelQuietly(channel);
+      throw lockedByAnother(dir);
+    } catch (IOException | RuntimeException | Error e) {
+      closeChannelQuietly(channel);
+      throw e;
+    }
+    if (lock == null) {
+      closeChannelQuietly(channel);
+      throw lockedByAnother(dir);
+    }
+    return new DirLock(channel, lock);
+  }
+
+  private static IllegalStateException lockedByAnother(Path dir) {
+    return new IllegalStateException(
+        "utxo store dir "
+            + dir
+            + " is locked by another bean process; refusing to open — kill the orphan JVM first"
+            + " (a second writer would corrupt the LSM). RCA a09faa6f.");
+  }
+
+  private static void closeChannelQuietly(FileChannel channel) {
+    try {
+      channel.close();
+    } catch (IOException | RuntimeException ignored) {
+      // Best-effort.
+    }
   }
 
   /**

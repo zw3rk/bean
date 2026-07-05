@@ -33,8 +33,8 @@ import org.junit.jupiter.api.io.TempDir;
  * Regression (RCA a09faa6f): the LSM UTxO store had NO single-writer exclusivity, so multiple JVMs
  * could open the same directory at once. Every {@link LsmUtxoStore#create}/{@link
  * LsmUtxoStore#bootstrap} wipes stray run files ({@code deleteRunFilesNotIn(dir, Set.of())}) and
- * {@link LsmUtxoStore#open} discards any run not in the manifest — so a second writer's open deletes
- * the first writer's <b>live</b> runs, and each process races to unlink the others' {@code
+ * {@link LsmUtxoStore#open} discards any run not in the manifest — so a second writer's open
+ * deletes the first writer's <b>live</b> runs, and each process races to unlink the others' {@code
  * run-*.idx}/{@code .dat}/{@code .bloom} → a {@code NoSuchFileException} crash-loop that nobody can
  * recover. On darwin-2 an orphaned old-bundle leios JVM (never killed on redeploy) plus two fresh
  * ones drove exactly this against one {@code db/leios/utxo-overlay-lsm}.
@@ -55,7 +55,9 @@ final class Regression_lsm_single_writer_lock {
     return k;
   }
 
-  /** Count the on-disk {@code run-*.idx} files — the live-run inventory a second writer would wipe. */
+  /**
+   * Count the on-disk {@code run-*.idx} files — the live-run inventory a second writer would wipe.
+   */
   private static long runIdxCount(Path dir) throws Exception {
     long n = 0;
     try (DirectoryStream<Path> s = Files.newDirectoryStream(dir, "run-*.idx")) {
@@ -117,7 +119,8 @@ final class Regression_lsm_single_writer_lock {
 
     try (LsmUtxoStore reopened = LsmUtxoStore.open(dir, BPK)) {
       assertTrue(
-          reopened.get(a, 0).isPresent(), "a fresh open after close must acquire the lock and read");
+          reopened.get(a, 0).isPresent(),
+          "a fresh open after close must acquire the lock and read");
     }
   }
 }
