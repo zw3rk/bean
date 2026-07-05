@@ -443,6 +443,24 @@ analytics indexer — [ADR-0011](lode/decisions/0011-bean-index-component.md).)
 > (`scripts/check-dependency-direction.sh`, ADR-0009) fail the build on native-access
 > creep or an upward / ledger→native dependency edge.
 
+## Deployment tags — ALWAYS tag what you ship
+
+**Every production deploy gets an annotated git tag**, so "what commit is running where" is never a
+guess. No untagged deploys — this is a hard discipline, like frequent commits (rule 12).
+
+- **Scheme:** `deploy/<surface>/<UTC>` — an **annotated** tag on the **exact deployed commit**.
+  - `<surface>` ∈ `sentry-api-cf` · `coordinator-cf` · `sentry-fly` · `relay-fly` · `bean-index` ·
+    `darwin2-<net>` (one per deployable).
+  - `<UTC>` = `date -u +%Y%m%dT%H%M%SZ` (colon-free — a valid ref; matches the `darwin2-ops-<UTC>` style).
+  - The **tag message records the platform artifact** — the wrangler **Version ID** (CF Workers), the
+    **fly image** `registry.fly.io/<app>:deployment-…` (fly), or the **bundle sha** (JVM/darwin-2) — plus
+    a one-line scope. That is the provenance link from the immutable platform artifact back to git.
+- **When:** create the tag right after the deploy is verified live (same step as the smoke check).
+- **Push:** tags are local until `git push --tags`; push them with the commit (an unpushed deploy is fine
+  locally, but the tag must travel with the code that shipped).
+- Example: `git tag -a deploy/sentry-fly/20260705T085838Z <sha> -m "sentry-fly → fly · image
+  registry.fly.io/bean-sentry-preview:deployment-… · 12/12 machines · FAD-13 capture fix"`.
+
 ## Deployment topology & fly port map (relay + sentry) — memorize this
 
 > **The relay-swarm is NOT a one-way outbound megaphone — it is the producer's _bidirectional_ window
