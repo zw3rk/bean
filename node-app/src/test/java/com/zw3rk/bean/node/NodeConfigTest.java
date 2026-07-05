@@ -71,6 +71,22 @@ final class NodeConfigTest {
   }
 
   @Test
+  void ledgerPeerMinDistinctDefaultsToZero() {
+    // #110: off by default so preview/preprod keep the byte-identical stake-weighted ledger-peer
+    // path — the upstream-diversity floor is an explicit leios opt-in, never on by default.
+    NodeConfig c = NodeConfig.parse(new String[] {"--network", "preview"});
+    assertEquals(
+        0, c.ledgerPeerMinDistinct(), "omitted ⇒ floor off (stake-weighted path unchanged)");
+  }
+
+  @Test
+  void parsesTheLedgerPeerMinDistinctFlag() {
+    NodeConfig c = NodeConfig.parse(new String[] {"--ledger-peer-min-distinct", "5"});
+    assertEquals(
+        5, c.ledgerPeerMinDistinct(), "--ledger-peer-min-distinct sets the diversity floor");
+  }
+
+  @Test
   void relayHealthGateDefaultsOffWithAStartupTimeout() {
     NodeConfig c = NodeConfig.parse(new String[] {"--network", "preview"});
     assertTrue(c.relayHealth().isEmpty(), "no explicit relay-health endpoint ⇒ no startup gate");

@@ -134,4 +134,52 @@ final class LedgerPeersTest {
     assertTrue(heavy > 1500, "heavy pool should win the majority; got " + heavy);
     assertTrue(light > 50, "light pool should still appear (weighted, not excluded); got " + light);
   }
+
+  // ---- distinctRelays: the #110 stake-INDEPENDENT upstream-diversity primitive ----------------
+
+  @Test
+  void distinctRelaysEnumeratesAcrossPoolsStakeIndependently() {
+    // Four pools, THREE of them σ=0 (the from-genesis Dijkstra under-credit): the stake-weighted
+    // samplers would never draw the σ=0 pools, yet distinctRelays returns all four relays.
+    List<PoolRelays> pools =
+        List.of(pool(1, 1, "a"), pool(0, 1, "b"), pool(0, 1, "c"), pool(0, 1, "d"));
+    List<RelayAccessPoint> out = LedgerPeers.distinctRelays(pools, 10);
+    assertEquals(List.of(relay("a"), relay("b"), relay("c"), relay("d")), out);
+  }
+
+  @Test
+  void distinctRelaysDeduplicatesEqualRelays() {
+    // Two pools advertising the SAME relay collapse to one entry (dedup by value).
+    List<PoolRelays> pools = List.of(pool(1, 1, "same"), pool(1, 1, "same"), pool(1, 1, "other"));
+    assertEquals(List.of(relay("same"), relay("other")), LedgerPeers.distinctRelays(pools, 10));
+  }
+
+  @Test
+  void distinctRelaysIsBoundedByTheLimit() {
+    List<PoolRelays> pools = List.of(pool(1, 1, "a"), pool(1, 1, "b"), pool(1, 1, "c"));
+    assertEquals(List.of(relay("a"), relay("b")), LedgerPeers.distinctRelays(pools, 2));
+  }
+
+  @Test
+  void distinctRelaysIsDeterministic() {
+    List<PoolRelays> pools = List.of(pool(3, 1, "x"), pool(7, 1, "y"), pool(2, 1, "z"));
+    assertEquals(LedgerPeers.distinctRelays(pools, 5), LedgerPeers.distinctRelays(pools, 5));
+  }
+
+  @Test
+  void distinctRelaysEmptyOrZeroLimitYieldsEmpty() {
+    assertTrue(LedgerPeers.distinctRelays(List.of(), 5).isEmpty(), "no pools → empty");
+    assertTrue(
+        LedgerPeers.distinctRelays(List.of(pool(1, 1, "a")), 0).isEmpty(), "limit 0 → empty");
+    assertTrue(
+        LedgerPeers.distinctRelays(List.of(pool(1, 1, "a")), -3).isEmpty(),
+        "negative limit → empty");
+  }
+
+  @Test
+  void distinctRelaysSkipsRelaylessPools() {
+    PoolRelays empty = new PoolRelays(Rational.of(1, 1), List.of());
+    List<PoolRelays> pools = List.of(empty, pool(1, 1, "a"), empty, pool(1, 1, "b"));
+    assertEquals(List.of(relay("a"), relay("b")), LedgerPeers.distinctRelays(pools, 10));
+  }
 }

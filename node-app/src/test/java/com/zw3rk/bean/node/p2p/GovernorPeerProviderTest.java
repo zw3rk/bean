@@ -183,4 +183,63 @@ final class GovernorPeerProviderTest {
     assertTrue(gp.bigLedger().isEmpty(), "bigLedgerCount=0 → empty bigLedger");
     assertEquals(baseline, gp.all(), "`all` matches the big-disabled baseline");
   }
+
+  // ---- #110 upstream-diversity floor -------------------------------------------------------
+
+  // A resolver over the diverse set: each relay → its own distinct public IPv4 (r{N} -> N.0.0.N).
+  private static final DnsResolver DIVERSE =
+      relay -> {
+        if (relay instanceof RelayAccessPoint.Domain d && d.name().startsWith("r")) {
+          int n = Integer.parseInt(d.name().substring(1));
+          return List.of(new PeerAddress.Ipv4(((long) n << 24) | n, 3001)); // N.0.0.N
+        }
+        return List.of();
+      };
+
+  // One σ=1 pool + three σ=0 pools (the from-genesis Dijkstra under-credit): the sqrt sample can
+  // only draw the single stake-bearing pool's slot, so without the floor ONE ledger peer resolves.
+  private static List<PoolRelays> oneHotThreeCold() {
+    return List.of(pool(1, 1, "r1"), pool(0, 1, "r2"), pool(0, 1, "r3"), pool(0, 1, "r4"));
+  }
+
+  @Test
+  void diversityFloorRaisesDistinctLedgerPeers() {
+    // Without the floor the σ-collapsed sample yields exactly one ledger peer...
+    GovernorPeerProvider.GovernorPeers none =
+        GovernorPeerProvider.governorPeers(
+            List.of(), oneHotThreeCold(), DIVERSE, 5, 0, new Random(1));
+    assertEquals(1, none.all().size(), "σ-collapse → a single ledger upstream, was " + none.all());
+
+    // ...with a floor of 3 the all-ledger fill reaches ≥3 distinct upstreams.
+    GovernorPeerProvider.GovernorPeers floored =
+        GovernorPeerProvider.governorPeers(
+            List.of(), oneHotThreeCold(), DIVERSE, 5, 0, new Random(1), 3);
+    assertTrue(floored.all().size() >= 3, "floor guarantees ≥3 upstreams, was " + floored.all());
+    assertTrue(floored.all().containsAll(none.all()), "the stake-weighted pick is retained");
+  }
+
+  @Test
+  void diversityFloorZeroIsByteIdenticalToTheDefault() {
+    // minDistinct=0 (the preview/preprod default) must reproduce the legacy stake-weighted output.
+    List<PoolRelays> pools = oneHotThreeCold();
+    GovernorPeerProvider.GovernorPeers legacy =
+        GovernorPeerProvider.governorPeers(
+            List.of("10.0.0.9:3001"), pools, DIVERSE, 5, 2, new Random(9));
+    GovernorPeerProvider.GovernorPeers floorOff =
+        GovernorPeerProvider.governorPeers(
+            List.of("10.0.0.9:3001"), pools, DIVERSE, 5, 2, new Random(9), 0);
+    assertEquals(legacy.all(), floorOff.all(), "minDistinct=0 leaves `all` byte-identical");
+    assertEquals(
+        legacy.bigLedger(), floorOff.bigLedger(), "minDistinct=0 leaves the backbone alone");
+  }
+
+  @Test
+  void diversityFloorIsBoundedByTheTargetCount() {
+    // The floor can never exceed the targetCount budget (clamped in the core).
+    GovernorPeerProvider.GovernorPeers floored =
+        GovernorPeerProvider.governorPeers(
+            List.of(), oneHotThreeCold(), DIVERSE, 2, 0, new Random(1), 99);
+    assertTrue(
+        floored.all().size() <= 2, "floor respects the targetCount cap, was " + floored.all());
+  }
 }
