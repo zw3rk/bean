@@ -36,6 +36,18 @@ preview/preprod untouched, wiped the corrupted db, clean single-writer restart).
 itself is healthy: bean caught up 2.57M→3.21M and **now holds the live tip** (~1 slot/s Musashi),
 single writer, `NoSuchFile=0`.
 
+## UPDATE — forge-on-fork fix DEPLOYED + first post-fix win (2026-07-05)
+The fork-choice fix landed: **`--abandon-equal-height-fork`** flag (master `7ae6c3c69`; ops bundle
+`cardano-bean-darwin2-ops-20260705T050955Z`, deployed to darwin-2 leios, single-writer + db-locked).
+RCA a9cd5e67 root cause: the #171 equal-height self-abandon was gate-disabled for a relayed producer
+(`FullNodeMain.java:2269 cfg.relays().isEmpty()`); the flag re-enables it for leios only (preview/preprod
+unchanged, verified). **Result:** post-fix forges **133981 ADOPTED (first post-fix win) / 134000 ORPHANED
+= 50%**, up from 1.3% (3/231). INCONCLUSIVE: tiny sample (2-pool sparse forges), 134000 still forged-on-fork
+(reorg depth 23 — abandon didn't catch it), abandon-firing not yet log-verified. The 50k-block reorgs at
+restart were catch-up transients (settled; bean stable at tip 3,218,668). **Remaining to 90%:** σ-credit-all-20
+(#167/#126 EB bodies → forge frequency + larger sample), Lever 1 `--peer-rank tip-delivery` + widen Musashi
+peers (#110), verify the abandon fires, and a longer soak. See task #124.
+
 ## THE definitive 90% blocker (measured 2026-07-05, post-recovery)
 bean is current + single-writer + **diffusing well** (block 133963 got **1120 pulls**), yet its 3
 post-recovery forges (133948/133950/133963) **all ORPHANED — hash-proven NON-canonical** (bean's hash
