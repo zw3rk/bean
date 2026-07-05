@@ -44,3 +44,4 @@ title: "decisions/ index"
 - [ADR-0033: cardanoscan-compat surface + ledger accounting in the indexer — decision](0033-cardanoscan-compat-surface.md)
 - [ADR-0034: Coalesced settlement fsync on the async settler](0034-coalesced-settlement-fsync.md)
 - [ADR-0035: Ouroboros Leios (Linear, CIP-0164) architecture](0035-leios-architecture.md)
+- [ADR-0036: Anchor re-resolution and UNFETCHABLE reasons — decision](0036-anchor-reresolution-and-unfetchable-reasons.md)

@@ -9,6 +9,7 @@ title: "plan/ index"
      Human prose for this directory belongs in README.md, not here. -->
 
 - [Producer adoption latency — keep the forge tip fresh](adoption-latency.md)
+- [Anchor re-resolution + UNFETCHABLE reasons — plan](anchor-reresolution-reasons.md)
 - [bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mempool](bean-cnt-dex-analytics.md)
 - [bean-index — scaling to 100k req/s](bean-index-100k-scaling.md)
 - [bean-index backfill infrastructure (task #72)](bean-index-backfill-infrastructure.md)

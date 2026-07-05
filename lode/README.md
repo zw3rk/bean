@@ -92,6 +92,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [decisions/0033-cardanoscan-compat-surface.md](decisions/0033-cardanoscan-compat-surface.md) — ADR-0033: cardanoscan-compat surface + ledger accounting in the indexer — decision
 - [decisions/0034-coalesced-settlement-fsync.md](decisions/0034-coalesced-settlement-fsync.md) — ADR-0034: Coalesced settlement fsync on the async settler
 - [decisions/0035-leios-architecture.md](decisions/0035-leios-architecture.md) — ADR-0035: Ouroboros Leios (Linear, CIP-0164) architecture
+- [decisions/0036-anchor-reresolution-and-unfetchable-reasons.md](decisions/0036-anchor-reresolution-and-unfetchable-reasons.md) — ADR-0036: Anchor re-resolution and UNFETCHABLE reasons — decision
 - [glossary.md](glossary.md) — Glossary
 - [handoff/2026-07-02-cardanoscan-surface-infra-followups.md](handoff/2026-07-02-cardanoscan-surface-infra-followups.md) — Handoff — cardanoscan-surface infra follow-ups
 - [handoff/2026-07-02-cnt-dex.md](handoff/2026-07-02-cnt-dex.md) — CNT/DEX review-fix handoff
@@ -109,6 +110,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [handoff/2026-07-05-leios-follow-fork-convergence.md](handoff/2026-07-05-leios-follow-fork-convergence.md) — Leios follow / fork-convergence (#175)
 - [handoff/2026-07-05-sentry-ui-review.md](handoff/2026-07-05-sentry-ui-review.md) — Sentry UI responsiveness review handoff
 - [plan/adoption-latency.md](plan/adoption-latency.md) — Producer adoption latency — keep the forge tip fresh
+- [plan/anchor-reresolution-reasons.md](plan/anchor-reresolution-reasons.md) — Anchor re-resolution + UNFETCHABLE reasons — plan
 - [plan/bean-cnt-dex-analytics.md](plan/bean-cnt-dex-analytics.md) — bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mempool
 - [plan/bean-index-100k-scaling.md](plan/bean-index-100k-scaling.md) — bean-index — scaling to 100k req/s
 - [plan/bean-index-backfill-infrastructure.md](plan/bean-index-backfill-infrastructure.md) — bean-index backfill infrastructure (task #72)
