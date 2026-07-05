@@ -9,6 +9,7 @@ anchor_cache="$(mktemp -d)"
 trap 'rm -rf "$anchor_cache"' EXIT
 
 slugify_heading() {
+  # shellcheck disable=SC2016  # backticks are literal sed content (strip md `code` spans), not command substitution
   sed -E \
     -e 's/[[:space:]]+#+[[:space:]]*$//' \
     -e 's/<[^>]*>//g' \
