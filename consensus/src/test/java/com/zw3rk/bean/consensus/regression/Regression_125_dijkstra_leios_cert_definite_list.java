@@ -16,8 +16,8 @@
  */
 package com.zw3rk.bean.consensus.regression;
 
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborReader;
@@ -40,24 +40,32 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * Regression for #125 — a stock leios-node cannot block-fetch (sync) from bean's relay: it fails
- * decoding a bean-forged Dijkstra ranking block with {@code DeserialiseFailure "expected list len"}
- * and {@code ShutdownPeer}s the connection.
+ * Regression for #125 — a stock leios-node must be able to block-fetch (sync) a bean-forged no-cert
+ * Dijkstra ranking block: the {@code leios_cert} body segment must decode as "no certificate", never
+ * {@code ShutdownPeer} the connection with a {@code DeserialiseFailure}.
  *
- * <p><b>Root cause.</b> The Dijkstra block body's {@code leios_cert} segment (arm-8 body segment 4)
- * is, per {@code dijkstra.cddl}, {@code leios_cert / nil} where the no-cert placeholder is {@code
- * leios_cert = []} — an <b>empty CBOR array</b> ({@code 0x80}). A stock leios-node decodes this
- * field with cborg's {@code decodeListLen}, which requires a <em>definite</em> array-length header.
- * bean's forge emitted CBOR {@code null} ({@code 0xf6}) instead, so {@code decodeListLen} threw
- * {@code "expected list len"} inside {@code decodeBlock}. (The four Conway body segments and the
- * block's own 7-element array were already definite; only the {@code leios_cert} slot was wrong.)
+ * <p><b>Format change (updated for #158).</b> This invariant is unchanged; the <em>correct byte</em>
+ * that satisfies it changed when the net moved from the {@code leios-node.play.dev.cardano.org}
+ * prototype to the live magic-164 <b>Musashi</b> testnet.
+ *
+ * <ul>
+ *   <li><b>play.dev (original #125).</b> {@code dijkstra.cddl} was {@code leios_cert = []}; the stock
+ *       node decoded the field with cborg's {@code decodeListLen}, so the no-cert form had to be an
+ *       <b>empty CBOR array</b> ({@code 0x80}) and a bare {@code null} ({@code 0xf6}) threw {@code
+ *       "expected list len"}. bean's fix at the time emitted {@code []}.
+ *   <li><b>Musashi (current, #158).</b> {@code dijkstra.cddl@leios-prototype} is {@code
+ *       leios_certificate : leios_certificate/ nil}; the stock node encodes/decodes it with {@code
+ *       encodeNullStrictMaybe} / {@code decodeNullStrictMaybe decodeLeiosCert}. So the no-cert form
+ *       is now CBOR {@code null} ({@code 0xf6}) — the form every real SPO emits — and a non-{@code
+ *       nil} value (including the empty array {@code []}) is routed to {@code decodeLeiosCert}, which
+ *       rejects it (a real cert is a populated array). bean now emits {@code nil}.
+ * </ul>
  *
  * <p>This pins that a bean-forged no-cert arm-8 ranking block emits {@code leios_cert} as the
- * {@code []} definite-array placeholder ({@code 0x80}) — so a {@code decodeListLen} reader succeeds
- * — and {@code peras_cert} as {@code nil} ({@code 0xf6}), byte-matching the real testnet golden
- * {@code rb-81117} and every observed magic-164 RB. Before the fix, segment 4 was {@code 0xf6} and
- * the {@code readArrayHeader()} below (the exact operation the stock {@code decodeListLen}
- * performs) threw; after the fix it reads an empty list.
+ * canonical {@code nil} ({@code 0xf6}) and {@code peras_cert} as {@code nil} — the form a stock
+ * Musashi node's {@code decodeNullStrictMaybe} reads as "no certificate" — so a stock node can
+ * block-fetch bean's RBs. (The {@code strictMaybe}-lenient decoder still accepts a legacy {@code []}
+ * too, so following an old peer stays robust; see #158 for the canonical-form / KleioScan angle.)
  */
 final class Regression_125_dijkstra_leios_cert_definite_list {
 
@@ -98,7 +106,7 @@ final class Regression_125_dijkstra_leios_cert_definite_list {
   }
 
   @Test
-  void forgedNoCertLeiosSegmentIsADefiniteListNotNull(@TempDir Path dir) throws IOException {
+  void forgedNoCertLeiosSegmentIsCanonicalNil(@TempDir Path dir) throws IOException {
     // Forge an empty (no-cert) arm-8 Dijkstra ranking block — the common case a relay serves.
     ForgeLoop loop = freshLoop(dir, Era.DIJKSTRA.protocolMajorLow());
     Ratio one = Ratio.of(1, 1); // f = sigma = 1 ⇒ leads every slot
@@ -109,26 +117,23 @@ final class Regression_125_dijkstra_leios_cert_definite_list {
     byte[] leiosCert = segs.get(4);
     byte[] perasCert = segs.get(5);
 
-    // leios_cert MUST be the dijkstra.cddl `leios_cert = []` empty-array placeholder (0x80), NOT
-    // CBOR null (0xf6): a stock leios-node reads this field with decodeListLen (#125).
+    // leios_cert MUST be the canonical Musashi `leios_certificate/ nil` no-cert form: CBOR null
+    // (0xf6), which a stock node's `decodeNullStrictMaybe` reads as SNothing (no cert). NOT the old
+    // play.dev empty-array [] (0x80), which is routed to `decodeLeiosCert` and rejected (#158).
+    assertEquals(1, leiosCert.length, "leios_cert is a single byte");
     assertEquals(
-        0x80,
+        0xF6,
         leiosCert[0] & 0xFF,
-        "leios_cert is the [] definite-array placeholder (0x80), not CBOR null (0xf6)");
-    // Replay the exact operation the stock decoder performs on this field: decodeListLen. It must
-    // succeed and read an empty list. Before the fix this threw on 0xf6 ("expected list len").
-    long len =
-        assertDoesNotThrow(
-            () -> new CborReader(MemorySegment.ofArray(leiosCert)).readArrayHeader(),
-            "a stock decodeListLen over the leios_cert segment must not fail");
-    assertEquals(0, len, "the no-cert placeholder is an empty list");
-
-    // peras_cert stays nil (0xf6), matching golden rb-81117 and every observed magic-164 RB.
+        "leios_cert is canonical nil (0xf6), not the play.dev empty-array [] (0x80)");
+    // peras_cert stays nil (0xf6), matching every observed magic-164 RB.
     assertEquals(0xF6, perasCert[0] & 0xFF, "peras_cert is nil (0xf6)");
 
-    // The forged header still binds its block_body_hash over these exact segment bytes.
+    // A stock node decodes the field with decodeNullStrictMaybe: nil ⇒ "no certificate". bean's
+    // lenient decoder agrees, and the forged header still binds its block_body_hash over these
+    // exact segment bytes — so a stock node can block-fetch the RB without a ShutdownPeer.
+    DijkstraBlock rb = DijkstraBlock.decode(cardanoBlock);
+    assertFalse(rb.carriesLeiosCert(), "a nil leios_cert segment carries no certificate");
     assertTrue(
-        DijkstraBlock.decode(cardanoBlock).bodyHashValid(),
-        "the body hash binds the [] leios_cert + nil peras_cert placeholders");
+        rb.bodyHashValid(), "the body hash binds the nil leios_cert + nil peras_cert segments");
   }
 }

@@ -108,7 +108,7 @@ final class DijkstraRbAdoptionProxyTest {
     DijkstraBlock rb = DijkstraBlock.decode(cardanoBlock);
     assertEquals(slot, rb.header().slot(), "slot round-trips through decode");
     assertEquals(0, rb.transactionCount(), "an empty RB");
-    assertFalse(rb.carriesLeiosCert(), "no leios cert (empty [] placeholder)");
+    assertFalse(rb.carriesLeiosCert(), "no leios cert (nil placeholder)");
     assertFalse(rb.carriesPerasCert(), "no peras cert (nil placeholder)");
     assertTrue(rb.bodyHashValid(), "the recomputed body hash binds to the forged header");
   }

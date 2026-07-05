@@ -44,8 +44,9 @@ import org.junit.jupiter.api.io.TempDir;
 /**
  * T2.6 (the T2 gate, forge half) — a forged Dijkstra ranking block embeds a quorum {@link
  * LeiosCertificate} in body segment 4 ({@code leios_cert}) when one is supplied, the body hash
- * binds it, and {@link EbCertVerifier} accepts it; an absent cert ⇒ the dijkstra.cddl {@code
- * leios_cert = []} empty-array placeholder ({@code 0x80}), which decodes as "no cert" (#125).
+ * binds it, and {@link EbCertVerifier} accepts it; an absent cert ⇒ the canonical dijkstra.cddl
+ * {@code leios_certificate/ nil} form, CBOR {@code nil} ({@code 0xf6}), which decodes as "no cert"
+ * (#158; the {@code []} empty-array was the superseded play.dev form of #125).
  */
 final class LeiosForgeCertTest {
 
@@ -134,30 +135,30 @@ final class LeiosForgeCertTest {
   }
 
   @Test
-  void absentCertForgesAnEmptyPlaceholderSegment(@TempDir Path dir) throws IOException {
+  void absentCertForgesANilPlaceholderSegment(@TempDir Path dir) throws IOException {
     ForgeLoop loop = dijkstraLoop(dir);
-    // No cert source wired (default empty) ⇒ leios_cert is the dijkstra.cddl `leios_cert = []`
-    // empty-array placeholder (0x80), which means "no cert" (#125).
+    // No cert source wired (default absent) ⇒ leios_cert is the canonical dijkstra.cddl
+    // `leios_certificate/ nil` no-cert form, CBOR nil (0xf6), which means "no cert" (#158).
     Ratio one = Ratio.of(1, 1);
     ForgeLoop.Forged forged = loop.forgeSlot(100, bytes(4, 32), one, one).orElseThrow();
     DijkstraBlock rb = DijkstraBlock.decode(forged.block());
-    assertTrue(rb.bodyHashValid(), "body hash binds the placeholder segments");
-    assertFalse(rb.carriesLeiosCert(), "absent cert ⇒ empty [] placeholder leios_cert segment");
+    assertTrue(rb.bodyHashValid(), "body hash binds the nil placeholder segments");
+    assertFalse(rb.carriesLeiosCert(), "absent cert ⇒ nil leios_cert segment");
     assertEquals(0, rb.transactionCount());
   }
 
   @Test
-  void expiredCertForgesAnEmptyPlaceholderSegment(@TempDir Path dir) throws IOException {
+  void expiredCertForgesANilPlaceholderSegment(@TempDir Path dir) throws IOException {
     ForgeLoop loop = dijkstraLoop(dir);
     CertBundle bundle = quorumCert();
-    // The source returns empty (past the inclusion deadline) ⇒ the empty [] placeholder, even
-    // though
-    // a cert exists. This is the deadline-gating the producer applies before supplying the segment.
+    // The source returns empty (past the inclusion deadline) ⇒ the canonical nil (0xf6) no-cert
+    // form, even though a cert exists. This is the deadline-gating the producer applies before
+    // supplying the segment.
     loop.setLeiosCertSource(slot -> Optional.empty());
     Ratio one = Ratio.of(1, 1);
     ForgeLoop.Forged forged = loop.forgeSlot(100, bytes(4, 32), one, one).orElseThrow();
     DijkstraBlock rb = DijkstraBlock.decode(forged.block());
     assertTrue(rb.bodyHashValid());
-    assertFalse(rb.carriesLeiosCert(), "expired/withheld cert ⇒ empty [] placeholder segment");
+    assertFalse(rb.carriesLeiosCert(), "expired/withheld cert ⇒ nil leios_cert segment");
   }
 }

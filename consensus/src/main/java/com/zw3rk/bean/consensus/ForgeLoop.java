@@ -656,23 +656,21 @@ public final class ForgeLoop {
     // body-hash
     // and the assembled block (below) commit to the identical segment bytes. peras_cert (5) stays
     // null (Peras is separate; not part of T2).
-    // The no-cert leios_cert placeholder is the dijkstra.cddl `leios_cert = []` empty array (0x80),
-    // NOT CBOR null: a stock leios-node decodes this field with decodeListLen and drops the peer
-    // with
-    // DeserialiseFailure "expected list len" on a null, so it cannot block-fetch from bean (#125).
-    // peras_cert stays nil (0xf6), as on every magic-164 RB (incl. golden rb-81117). Both
-    // placeholders
-    // come from DijkstraBlock so the forge and the decoder agree on the shape.
+    // The no-cert leios_cert form is the dijkstra.cddl `leios_certificate/ nil`: CBOR null (0xf6),
+    // the form every real magic-164 (Musashi) SPO emits (encodeNullStrictMaybe) and KleioScan reads
+    // as has_leios_cert=false. Emitting the empty array [] (0x80) is a wire divergence (#158) —
+    // explorers mis-flag it as a present cert, and a decodeNullStrictMaybe decoder rejects [] as an
+    // invalid leios_certificate. peras_cert (5) stays nil (0xf6), as on every magic-164 RB. Both
+    // absent forms come from DijkstraBlock so the forge and the decoder agree on the shape.
     byte[] absentPerasCert = DijkstraBlock.absentPerasCertSegment();
     byte[] leiosCertSegment =
         forgeDijkstra
-            ? leiosCertForSlot.apply(slot).orElse(DijkstraBlock.emptyLeiosCertSegment())
-            : DijkstraBlock.emptyLeiosCertSegment();
+            ? leiosCertForSlot.apply(slot).orElse(DijkstraBlock.absentLeiosCertSegment())
+            : DijkstraBlock.absentLeiosCertSegment();
     if (forgeDijkstra) {
       // Dijkstra arm-8 ranking block: the four Conway body segments + two certificate segments
-      // (leios_cert, peras_cert). A no-cert block carries the empty-array placeholder [] (0x80) for
-      // leios_cert; a CertRB carries the encoded LeiosCertificate. peras_cert is always nil here.
-      // The
+      // (leios_cert, peras_cert). A no-cert block carries the canonical nil (0xf6) for leios_cert; a
+      // CertRB carries the encoded LeiosCertificate. peras_cert is always nil here. The
       // block_body_hash binds over all six segments (DijkstraBlock.bodyHash).
       List<byte[]> segments =
           List.of(

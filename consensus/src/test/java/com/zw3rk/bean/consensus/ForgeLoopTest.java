@@ -431,9 +431,8 @@ final class ForgeLoopTest {
     // T1.1 (#47): the enacted protocol major resolves (via the Era registry, not a hard-coded
     // branch) to Dijkstra (major 12), so the forge produces an arm-8 6-segment Leios ranking block
     // — NOT a Conway arm-7 block. The body hash commits over the four Conway segments + the two
-    // no-cert placeholder segments (leios_cert = [] (0x80), peras_cert = nil), and the resulting
-    // bytes
-    // decode through DijkstraBlock with a valid body-hash binding.
+    // no-cert placeholder segments (leios_cert = nil (0xf6), peras_cert = nil), and the resulting
+    // bytes decode through DijkstraBlock with a valid body-hash binding.
     ForgeLoop loop = freshLoop(dir, Era.DIJKSTRA.protocolMajorLow()); // 12
     byte[] nonce = bytes(4, 32);
     Ratio one = Ratio.of(1, 1);
@@ -451,7 +450,7 @@ final class ForgeLoopTest {
     assertEquals(forged.blockNo(), rb.header().blockNo(), "block_no round-trips via decode");
     assertEquals(slot, rb.header().slot(), "slot round-trips via decode");
     assertEquals(0, rb.transactionCount(), "an empty Dijkstra block");
-    assertFalse(rb.carriesLeiosCert(), "no Leios cert (empty [] placeholder)");
+    assertFalse(rb.carriesLeiosCert(), "no Leios cert (nil placeholder)");
     assertFalse(rb.carriesPerasCert(), "no Peras cert (nil placeholder)");
     assertTrue(rb.bodyHashValid(), "the forged Dijkstra block's body hash binds to its header");
 

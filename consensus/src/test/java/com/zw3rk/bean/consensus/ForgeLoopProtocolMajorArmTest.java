@@ -60,7 +60,7 @@ import org.junit.jupiter.api.io.TempDir;
  *       the comparison the #172 forge-RCA holds constant.
  *   <li><b>{@code --protocol-major 12}</b> forges the <b>Dijkstra</b> era arm ({@code [8, [header,
  *       6 segments]]}), the header stamps protocol-version major <b>12</b>, {@code leios_cert} is
- *       the definite empty-list placeholder ({@code 0x80}) and {@code peras_cert} is {@code nil}
+ *       the canonical no-cert {@code nil} ({@code 0xf6}, #158) and {@code peras_cert} is {@code nil}
  *       ({@code 0xf6}), and the forged header's {@code block_body_hash} binds to the serialized
  *       body ({@link DijkstraBlock#bodyHashValid()}).
  * </ul>
@@ -203,14 +203,14 @@ final class ForgeLoopProtocolMajorArmTest {
     // The header stamps protocol-version major 12 — the enacted Dijkstra major.
     assertEquals(12, headerProtocolMajor(forged.header()), "the header stamps protocol-major 12");
 
-    // leios_cert (body segment 4) = the dijkstra.cddl `leios_cert = []` definite empty-list
-    // placeholder (0x80, #125); peras_cert (body segment 5) = nil (0xf6). Byte-matches golden
-    // rb-81117.
+    // leios_cert (body segment 4) = the canonical Musashi `leios_certificate/ nil` no-cert form:
+    // CBOR null (0xf6, #158 — the form every real SPO emits; the [] empty-array was #125's
+    // superseded play.dev prototype); peras_cert (body segment 5) = nil (0xf6).
     List<byte[]> segs = dijkstraBodySegments(cardanoBlock);
     byte[] leiosCert = segs.get(4);
     byte[] perasCert = segs.get(5);
-    assertEquals(1, leiosCert.length, "leios_cert is the single-byte 0x80 empty-list placeholder");
-    assertEquals(0x80, leiosCert[0] & 0xFF, "leios_cert = definite empty list (0x80), not null");
+    assertEquals(1, leiosCert.length, "leios_cert is the single-byte 0xf6 nil");
+    assertEquals(0xF6, leiosCert[0] & 0xFF, "leios_cert = canonical nil (0xf6), not the [] form");
     assertEquals(1, perasCert.length, "peras_cert is the single-byte 0xf6 nil");
     assertEquals(0xF6, perasCert[0] & 0xFF, "peras_cert = null (0xf6)");
 

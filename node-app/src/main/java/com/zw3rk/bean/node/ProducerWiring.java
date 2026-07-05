@@ -191,8 +191,8 @@ final class ProducerWiring {
     }
     byte[] leiosCert =
         leiosCertSource == null
-            ? DijkstraBlock.emptyLeiosCertSegment()
-            : leiosCertSource.apply(slot).orElse(DijkstraBlock.emptyLeiosCertSegment());
+            ? DijkstraBlock.absentLeiosCertSegment()
+            : leiosCertSource.apply(slot).orElse(DijkstraBlock.absentLeiosCertSegment());
     return (long) leiosCert.length + DijkstraBlock.absentPerasCertSegment().length;
   }
 
