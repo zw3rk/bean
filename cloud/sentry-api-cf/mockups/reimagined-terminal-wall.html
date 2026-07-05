@@ -1,0 +1,1403 @@
+<!doctype html>
+<!--
+  Design intent
+  Intent:
+  Reimagined sentry.kalxas.com as a terminal-wall observatory: one dense operational
+  surface instead of a landing page. The layout is built around split panes that can
+  stay open during live chain watching: chain stream, DEX tape, token prices, mempool,
+  validation, fleet sensors, and raw events are all first-screen concerns.
+
+  Data mapping
+  Mapping:
+  Static rows intentionally mirror existing Worker/coordinator concepts:
+  - /v1/stream and /v1/chain: per-network live chain layout, fork deltas, settle depth.
+  - /v1/diffusion and /v1/sensors: propagation spread and capture-fleet activity.
+  - /v1/mempool: observed-unconfirmed tx_id_seen / tx_body_seen rows with have_body.
+  - /v1/tx-validation and /v1/validation: deep dry-run accept/reject summary and rejects.
+  - /v1/dex/pairs, /v1/dex/trades, /v1/dex/orderbook/fills, /v1/dex/ohlc:
+    pool state, swaps, order-book fills, and pair candles.
+  - /v1/cnt/tokens and /v1/cnt/token: token supply/holder/registry rows.
+  - coordinator.kalxas.com /v1/bodies/<network>/<kind>/<hash>: immutable raw body fetches.
+
+  Kickbacks.ai ticker study
+  Ticker study:
+  Source/rendering checked 2026-07-05. The adapted top tape keeps the relevant mechanics:
+  dark 38px monospace bar, edge fade mask on the wrapper, two duplicated content sequences,
+  and a linear translateX(-50%) animation. There is deliberately no hover pause.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>sentry.kalxas.com terminal wall observatory</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0b0c0a;
+        --shell: #11130f;
+        --pane: #161812;
+        --pane-alt: #171517;
+        --pane-cool: #111719;
+        --rail: #20241c;
+        --line: #333b36;
+        --line-soft: #242a26;
+        --ink: #e8eee9;
+        --muted: #9aa39d;
+        --faint: #667069;
+        --green: #65d48f;
+        --cyan: #58c7d9;
+        --amber: #e4bd58;
+        --red: #ef7467;
+        --violet: #b49cff;
+        --blue: #74a7ff;
+        --paper: #f1ead2;
+        --black: #060706;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html {
+        min-height: 100%;
+        background: var(--bg);
+      }
+
+      body {
+        min-height: 100vh;
+        margin: 0;
+        overflow-x: hidden;
+        background:
+          linear-gradient(90deg, rgba(255, 255, 255, 0.025) 1px, transparent 1px),
+          linear-gradient(180deg, rgba(255, 255, 255, 0.018) 1px, transparent 1px),
+          var(--bg);
+        background-size: 48px 48px, 48px 48px, auto;
+        color: var(--ink);
+        font: 12px/1.38 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+        letter-spacing: 0;
+      }
+
+      a {
+        color: inherit;
+      }
+
+      button,
+      input {
+        font: inherit;
+      }
+
+      .tickerbar {
+        position: relative;
+        z-index: 4;
+        display: flex;
+        align-items: stretch;
+        height: 38px;
+        overflow: hidden;
+        background: #15171b;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        font-size: 11.5px;
+      }
+
+      .tapewrap {
+        flex: 1;
+        display: flex;
+        align-items: center;
+        overflow: hidden;
+        -webkit-mask-image: linear-gradient(90deg, transparent, #000 3%, #000 97%, transparent);
+        mask-image: linear-gradient(90deg, transparent, #000 3%, #000 97%, transparent);
+      }
+
+      .tape {
+        display: flex;
+        width: max-content;
+        animation: tapeloop 46s linear infinite;
+      }
+
+      .tape .seq {
+        display: flex;
+        align-items: center;
+        flex: 0 0 auto;
+      }
+
+      @keyframes tapeloop {
+        from {
+          transform: translateX(0);
+        }
+
+        to {
+          transform: translateX(-50%);
+        }
+      }
+
+      .ti {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 0 20px;
+        color: #8b94a0;
+        white-space: nowrap;
+      }
+
+      .ti .pair {
+        color: var(--paper);
+        font-weight: 800;
+      }
+
+      .ti .venue {
+        color: var(--muted);
+      }
+
+      .ti .up,
+      .up {
+        color: var(--green);
+      }
+
+      .ti .down,
+      .down {
+        color: var(--red);
+      }
+
+      .ti .flat,
+      .flat {
+        color: var(--amber);
+      }
+
+      .sep {
+        width: 1px;
+        height: 14px;
+        align-self: center;
+        background: rgba(255, 255, 255, 0.12);
+      }
+
+      .pulse {
+        display: inline-block;
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: currentColor;
+        box-shadow: 0 0 12px currentColor;
+        animation: pulse 1.8s ease-in-out infinite;
+      }
+
+      @keyframes pulse {
+        0%,
+        100% {
+          opacity: 0.45;
+          transform: scale(0.8);
+        }
+
+        50% {
+          opacity: 1;
+          transform: scale(1.2);
+        }
+      }
+
+      .topbar {
+        position: sticky;
+        top: 0;
+        z-index: 3;
+        display: grid;
+        grid-template-columns: minmax(240px, 1fr) auto minmax(260px, 0.8fr);
+        gap: 12px;
+        align-items: center;
+        width: 100%;
+        max-width: 100vw;
+        min-height: 54px;
+        padding: 8px 12px;
+        overflow: hidden;
+        background: rgba(11, 12, 10, 0.96);
+        border-bottom: 1px solid var(--line);
+      }
+
+      .topbar > * {
+        min-width: 0;
+      }
+
+      .brandline {
+        display: flex;
+        align-items: center;
+        min-width: 0;
+        gap: 10px;
+      }
+
+      .brandline > div {
+        flex: 1 1 auto;
+        min-width: 0;
+      }
+
+      .mark {
+        flex: 0 0 auto;
+        display: inline-grid;
+        place-items: center;
+        width: 32px;
+        height: 32px;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        background: var(--rail);
+        color: var(--green);
+        font-weight: 800;
+      }
+
+      h1 {
+        margin: 0;
+        overflow: hidden;
+        color: var(--ink);
+        font-size: 15px;
+        font-weight: 800;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .subline {
+        overflow: hidden;
+        color: var(--muted);
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .segments {
+        display: inline-grid;
+        grid-template-columns: repeat(4, minmax(58px, auto));
+        max-width: 100%;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        overflow: hidden;
+        background: var(--shell);
+      }
+
+      .segments button {
+        min-width: 0;
+        min-height: 31px;
+        padding: 0 10px;
+        color: var(--muted);
+        background: transparent;
+        border: 0;
+        border-right: 1px solid var(--line);
+        cursor: default;
+      }
+
+      .segments button:last-child {
+        border-right: 0;
+      }
+
+      .segments button[aria-pressed="true"] {
+        color: var(--black);
+        background: var(--green);
+        font-weight: 800;
+      }
+
+      .wide-title {
+        display: inline;
+      }
+
+      .statusbar {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 6px;
+        min-width: 0;
+      }
+
+      .statuscell {
+        min-width: 0;
+        padding: 5px 7px;
+        border: 1px solid var(--line-soft);
+        border-radius: 5px;
+        background: var(--shell);
+      }
+
+      .statuscell b,
+      .statuscell span {
+        display: block;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .statuscell b {
+        color: var(--ink);
+      }
+
+      .statuscell span {
+        color: var(--muted);
+      }
+
+      .terminal-wall {
+        display: grid;
+        grid-template-columns: minmax(300px, 0.95fr) minmax(390px, 1.22fr) minmax(320px, 0.9fr) minmax(300px, 0.88fr);
+        grid-template-rows: 156px minmax(308px, 1fr) minmax(272px, 0.86fr) 230px;
+        grid-template-areas:
+          "summary summary prices sensors"
+          "chain dex dex mempool"
+          "chain dex dex validation"
+          "events events tokens raw";
+        gap: 10px;
+        min-height: calc(100vh - 92px);
+        padding: 10px;
+      }
+
+      .pane {
+        position: relative;
+        min-width: 0;
+        min-height: 0;
+        overflow: hidden;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: var(--pane);
+      }
+
+      .pane.cool {
+        background: var(--pane-cool);
+      }
+
+      .pane.alt {
+        background: var(--pane-alt);
+      }
+
+      .pane-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        min-height: 33px;
+        padding: 7px 9px;
+        border-bottom: 1px solid var(--line-soft);
+        background: rgba(0, 0, 0, 0.18);
+      }
+
+      h2 {
+        margin: 0;
+        overflow: hidden;
+        color: var(--ink);
+        font-size: 12px;
+        font-weight: 800;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .source {
+        flex: 0 0 auto;
+        color: var(--faint);
+        font-size: 10.5px;
+        white-space: nowrap;
+      }
+
+      .pane-body {
+        height: calc(100% - 33px);
+        min-height: 0;
+        overflow: auto;
+        padding: 9px;
+      }
+
+      .summary {
+        grid-area: summary;
+      }
+
+      .prices {
+        grid-area: prices;
+      }
+
+      .sensors {
+        grid-area: sensors;
+      }
+
+      .chain {
+        grid-area: chain;
+      }
+
+      .dex {
+        grid-area: dex;
+      }
+
+      .mempool {
+        grid-area: mempool;
+      }
+
+      .validation {
+        grid-area: validation;
+      }
+
+      .events {
+        grid-area: events;
+      }
+
+      .tokens {
+        grid-area: tokens;
+      }
+
+      .raw {
+        grid-area: raw;
+      }
+
+      .kpi-grid {
+        display: grid;
+        grid-template-columns: repeat(6, minmax(0, 1fr));
+        gap: 8px;
+      }
+
+      .kpi {
+        min-width: 0;
+        min-height: 96px;
+        padding: 9px;
+        border: 1px solid var(--line-soft);
+        border-radius: 6px;
+        background: rgba(255, 255, 255, 0.025);
+      }
+
+      .kpi .label {
+        overflow: hidden;
+        color: var(--muted);
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .kpi .value {
+        margin-top: 4px;
+        color: var(--paper);
+        font-size: 21px;
+        font-weight: 800;
+        font-variant-numeric: tabular-nums;
+        line-height: 1.08;
+      }
+
+      .kpi .delta {
+        margin-top: 6px;
+        color: var(--faint);
+        font-size: 11px;
+      }
+
+      .kpi.good {
+        border-color: rgba(101, 212, 143, 0.35);
+      }
+
+      .kpi.warn {
+        border-color: rgba(228, 189, 88, 0.42);
+      }
+
+      .kpi.bad {
+        border-color: rgba(239, 116, 103, 0.4);
+      }
+
+      .matrix {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 7px;
+      }
+
+      .price-cell {
+        min-width: 0;
+        min-height: 50px;
+        padding: 7px;
+        border: 1px solid var(--line-soft);
+        border-radius: 5px;
+        background: rgba(255, 255, 255, 0.02);
+      }
+
+      .price-cell .row {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 8px;
+      }
+
+      .price-cell b {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .price-cell .num {
+        flex: 0 0 auto;
+      }
+
+      .spark {
+        display: grid;
+        grid-template-columns: repeat(16, 1fr);
+        align-items: end;
+        gap: 2px;
+        height: 13px;
+        margin-top: 7px;
+      }
+
+      .spark i {
+        display: block;
+        min-height: 2px;
+        background: var(--cyan);
+        opacity: 0.78;
+      }
+
+      .sensor-map {
+        position: relative;
+        min-height: 105px;
+        height: 100%;
+        border: 1px solid var(--line-soft);
+        border-radius: 6px;
+        background:
+          linear-gradient(90deg, transparent 49%, rgba(255, 255, 255, 0.06) 50%, transparent 51%),
+          linear-gradient(180deg, transparent 49%, rgba(255, 255, 255, 0.05) 50%, transparent 51%),
+          #101412;
+        overflow: hidden;
+      }
+
+      .trace {
+        position: absolute;
+        height: 1px;
+        background: rgba(88, 199, 217, 0.34);
+        transform-origin: left center;
+      }
+
+      .node {
+        position: absolute;
+        display: grid;
+        place-items: center;
+        width: 30px;
+        height: 22px;
+        transform: translate(-50%, -50%);
+        border: 1px solid var(--line);
+        border-radius: 4px;
+        background: #18201a;
+        color: var(--ink);
+        font-size: 10.5px;
+        box-shadow: 0 0 16px rgba(101, 212, 143, 0.16);
+      }
+
+      .node.warn {
+        color: var(--amber);
+        box-shadow: 0 0 16px rgba(228, 189, 88, 0.16);
+      }
+
+      .node.bad {
+        color: var(--red);
+        box-shadow: 0 0 16px rgba(239, 116, 103, 0.16);
+      }
+
+      .chain-list {
+        display: grid;
+        gap: 7px;
+      }
+
+      .blockrow {
+        display: grid;
+        grid-template-columns: 68px 1fr 54px;
+        gap: 8px;
+        align-items: center;
+        min-height: 46px;
+        padding: 7px;
+        border: 1px solid var(--line-soft);
+        border-left: 3px solid var(--green);
+        border-radius: 5px;
+        background: rgba(255, 255, 255, 0.02);
+      }
+
+      .blockrow.fork {
+        border-left-color: var(--amber);
+        transform: translateX(13px);
+      }
+
+      .blockrow.loser {
+        border-left-color: var(--red);
+        opacity: 0.82;
+        transform: translateX(25px);
+      }
+
+      .blockrow.settled {
+        border-left-color: var(--blue);
+      }
+
+      .height {
+        color: var(--paper);
+        font-weight: 800;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .hash {
+        overflow-wrap: anywhere;
+        color: var(--muted);
+      }
+
+      .mini {
+        color: var(--faint);
+        font-size: 10.5px;
+      }
+
+      .badge {
+        display: inline-block;
+        padding: 1px 5px;
+        border: 1px solid var(--line);
+        border-radius: 3px;
+        color: var(--muted);
+        font-size: 10.5px;
+        white-space: nowrap;
+      }
+
+      .badge.good {
+        border-color: rgba(101, 212, 143, 0.45);
+        color: var(--green);
+      }
+
+      .badge.warn {
+        border-color: rgba(228, 189, 88, 0.5);
+        color: var(--amber);
+      }
+
+      .badge.bad {
+        border-color: rgba(239, 116, 103, 0.5);
+        color: var(--red);
+      }
+
+      .dex-layout {
+        display: grid;
+        grid-template-columns: minmax(260px, 0.74fr) minmax(330px, 1fr);
+        gap: 9px;
+        height: 100%;
+        min-height: 0;
+      }
+
+      .pair-book,
+      .trade-stack {
+        min-height: 0;
+        overflow: auto;
+      }
+
+      .pairline {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        gap: 8px;
+        align-items: center;
+        padding: 8px 0;
+        border-bottom: 1px solid var(--line-soft);
+      }
+
+      .pairline:first-child {
+        padding-top: 0;
+      }
+
+      .liquidity {
+        display: grid;
+        grid-template-columns: 1fr;
+        gap: 4px;
+        margin-top: 5px;
+      }
+
+      .bar {
+        height: 6px;
+        overflow: hidden;
+        border-radius: 3px;
+        background: #252b26;
+      }
+
+      .bar span {
+        display: block;
+        height: 100%;
+        background: var(--cyan);
+      }
+
+      .bar.green span {
+        background: var(--green);
+      }
+
+      .bar.amber span {
+        background: var(--amber);
+      }
+
+      .chart {
+        height: 172px;
+        margin-bottom: 9px;
+        border: 1px solid var(--line-soft);
+        border-radius: 6px;
+        background:
+          linear-gradient(180deg, rgba(255, 255, 255, 0.045) 1px, transparent 1px),
+          linear-gradient(90deg, rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+          #101412;
+        background-size: 100% 25%, 12.5% 100%, auto;
+      }
+
+      .chart svg {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+
+      .chart path {
+        fill: none;
+        stroke: var(--green);
+        stroke-width: 2;
+      }
+
+      .chart path.alt {
+        stroke: var(--amber);
+      }
+
+      .chart path.cool {
+        stroke: var(--cyan);
+      }
+
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        table-layout: fixed;
+      }
+
+      th,
+      td {
+        overflow: hidden;
+        padding: 5px 6px;
+        border-bottom: 1px solid var(--line-soft);
+        text-align: left;
+        text-overflow: ellipsis;
+        vertical-align: top;
+        white-space: nowrap;
+      }
+
+      th {
+        color: var(--muted);
+        font-weight: 700;
+      }
+
+      td.num,
+      th.num {
+        text-align: right;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .feed {
+        display: grid;
+        gap: 5px;
+      }
+
+      .feedline {
+        display: grid;
+        grid-template-columns: 72px 96px minmax(0, 1fr) auto;
+        gap: 8px;
+        align-items: baseline;
+        min-height: 28px;
+        padding: 4px 0;
+        border-bottom: 1px solid var(--line-soft);
+      }
+
+      .feedline code,
+      .rawline code {
+        color: var(--paper);
+        font: inherit;
+      }
+
+      .kind {
+        color: var(--cyan);
+      }
+
+      .raw .pane-body {
+        background: #090a08;
+      }
+
+      .rawline {
+        display: block;
+        margin: 0 0 7px;
+        color: var(--muted);
+        overflow-wrap: anywhere;
+        white-space: normal;
+      }
+
+      .rawline .ts {
+        color: var(--faint);
+      }
+
+      .validation-grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 7px;
+        margin-bottom: 8px;
+      }
+
+      .verdict {
+        min-width: 0;
+        padding: 7px;
+        border: 1px solid var(--line-soft);
+        border-radius: 5px;
+        background: rgba(0, 0, 0, 0.14);
+      }
+
+      .verdict b {
+        display: block;
+        color: var(--paper);
+        font-size: 17px;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .reject {
+        display: grid;
+        grid-template-columns: 64px minmax(0, 1fr) auto;
+        gap: 8px;
+        padding: 6px 0;
+        border-bottom: 1px solid var(--line-soft);
+      }
+
+      .mempool-row {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 62px 54px;
+        gap: 8px;
+        padding: 7px 0;
+        border-bottom: 1px solid var(--line-soft);
+      }
+
+      .mempool-row b {
+        display: block;
+        overflow: hidden;
+        color: var(--paper);
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .tokens table th:nth-child(1),
+      .tokens table td:nth-child(1) {
+        width: 25%;
+      }
+
+      .tokens table th:nth-child(2),
+      .tokens table td:nth-child(2) {
+        width: 25%;
+      }
+
+      .events .pane-body {
+        padding-top: 4px;
+      }
+
+      .scanline::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        background: repeating-linear-gradient(
+          180deg,
+          transparent 0,
+          transparent 3px,
+          rgba(255, 255, 255, 0.018) 4px
+        );
+      }
+
+      @media (max-width: 1320px) {
+        .terminal-wall {
+          grid-template-columns: minmax(300px, 1fr) minmax(390px, 1.15fr) minmax(300px, 1fr);
+          grid-template-rows: auto 390px 360px 330px 250px;
+          grid-template-areas:
+            "summary summary prices"
+            "chain dex mempool"
+            "chain dex validation"
+            "events events sensors"
+            "tokens raw raw";
+        }
+
+        .kpi-grid {
+          grid-template-columns: repeat(3, minmax(0, 1fr));
+        }
+
+        .summary .pane-body {
+          height: auto;
+        }
+      }
+
+      @media (max-width: 980px) {
+        .topbar {
+          position: static;
+          display: flex;
+          flex-direction: column;
+          align-items: stretch;
+        }
+
+        .topbar > * {
+          width: 100%;
+          max-width: 100%;
+        }
+
+        .segments {
+          display: grid;
+          width: 100%;
+          grid-template-columns: repeat(4, minmax(0, 1fr));
+        }
+
+        .segments button {
+          padding: 0 6px;
+        }
+
+        .statusbar {
+          grid-template-columns: repeat(3, minmax(0, 1fr));
+        }
+
+        .terminal-wall {
+          display: block;
+          min-height: 0;
+          padding: 8px;
+        }
+
+        .pane {
+          min-height: 260px;
+          margin-bottom: 8px;
+        }
+
+        .summary {
+          min-height: 0;
+        }
+
+        .summary .pane-body,
+        .prices .pane-body,
+        .sensors .pane-body {
+          height: auto;
+        }
+
+        .kpi-grid,
+        .matrix,
+        .dex-layout,
+        .validation-grid {
+          grid-template-columns: 1fr;
+        }
+
+        .dex {
+          min-height: 640px;
+        }
+
+        .feedline {
+          grid-template-columns: 64px 82px minmax(0, 1fr);
+        }
+
+        .feedline .badge {
+          display: none;
+        }
+      }
+
+      @media (max-width: 620px) {
+        body {
+          font-size: 11.5px;
+        }
+
+        .wide-title,
+        .subline {
+          display: none;
+        }
+
+        .segments {
+          max-width: 360px;
+        }
+
+        .tickerbar {
+          font-size: 11px;
+        }
+
+        .ti {
+          padding: 0 14px;
+        }
+
+        .brandline {
+          align-items: flex-start;
+        }
+
+        .statusbar {
+          grid-template-columns: 1fr;
+        }
+
+        .kpi .value {
+          font-size: 18px;
+        }
+
+        .blockrow,
+        .mempool-row,
+        .reject {
+          grid-template-columns: 1fr;
+        }
+
+        th,
+        td {
+          padding-left: 4px;
+          padding-right: 4px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="tickerbar" aria-label="Token and pair pulse tape">
+      <div class="tapewrap">
+        <div class="tape">
+          <span class="seq">
+            <span class="ti"><span class="pair">ADA/USD</span><span>$0.4218</span><span class="up"><i class="pulse"></i> +1.42%</span><span class="venue">cnt_asset</span></span><span class="sep"></span>
+            <span class="ti"><span class="pair">ADA/USDM</span><span>0.9972</span><span class="flat"><i class="pulse"></i> -0.03%</span><span class="venue">MINSWAP_V2</span></span><span class="sep"></span>
+            <span class="ti"><span class="pair">SNEK/ADA</span><span>0.002894</span><span class="up"><i class="pulse"></i> +4.80%</span><span class="venue">SUNDAESWAP_V3</span></span><span class="sep"></span>
+            <span class="ti"><span class="pair">MIN/ADA</span><span>0.03142</span><span class="down"><i class="pulse"></i> -0.72%</span><span class="venue">MINSWAP_V1</span></span><span class="sep"></span>
+            <span class="ti"><span class="pair">HOSKY/ADA</span><span>0.00000041</span><span class="up"><i class="pulse"></i> +2.19%</span><span class="venue">WINGRIDERS_V2</span></span><span class="sep"></span>
+            <span class="ti"><span class="pair">DJED/USDM</span><span>1.004</span><span class="flat"><i class="pulse"></i> +0.05%</span><span class="venue">orderbook_fill</span></span><span class="sep"></span>
+            <span class="ti"><span class="pair">LENFI/ADA</span><span>7.82</span><span class="down"><i class="pulse"></i> -1.31%</span><span class="venue">dex_swap</span></span><span class="sep"></span>
+            <span class="ti"><span class="pair">IAG/ADA</span><span>0.214</span><span class="up"><i class="pulse"></i> +0.66%</span><span class="venue">ohlc 3600</span></span><span class="sep"></span>
+          </span>
+          <span class="seq" aria-hidden="true">
+            <span class="ti"><span class="pair">ADA/USD</span><span>$0.4218</span><span class="up"><i class="pulse"></i> +1.42%</span><span class="venue">cnt_asset</span></span><span class="sep"></span>
+            <span class="ti"><span class="pair">ADA/USDM</span><span>0.9972</span><span class="flat"><i class="pulse"></i> -0.03%</span><span class="venue">MINSWAP_V2</span></span><span class="sep"></span>
+            <span class="ti"><span class="pair">SNEK/ADA</span><span>0.002894</span><span class="up"><i class="pulse"></i> +4.80%</span><span class="venue">SUNDAESWAP_V3</span></span><span class="sep"></span>
+            <span class="ti"><span class="pair">MIN/ADA</span><span>0.03142</span><span class="down"><i class="pulse"></i> -0.72%</span><span class="venue">MINSWAP_V1</span></span><span class="sep"></span>
+            <span class="ti"><span class="pair">HOSKY/ADA</span><span>0.00000041</span><span class="up"><i class="pulse"></i> +2.19%</span><span class="venue">WINGRIDERS_V2</span></span><span class="sep"></span>
+            <span class="ti"><span class="pair">DJED/USDM</span><span>1.004</span><span class="flat"><i class="pulse"></i> +0.05%</span><span class="venue">orderbook_fill</span></span><span class="sep"></span>
+            <span class="ti"><span class="pair">LENFI/ADA</span><span>7.82</span><span class="down"><i class="pulse"></i> -1.31%</span><span class="venue">dex_swap</span></span><span class="sep"></span>
+            <span class="ti"><span class="pair">IAG/ADA</span><span>0.214</span><span class="up"><i class="pulse"></i> +0.66%</span><span class="venue">ohlc 3600</span></span><span class="sep"></span>
+          </span>
+        </div>
+      </div>
+    </div>
+
+    <header class="topbar">
+      <div class="brandline">
+        <span class="mark">KX</span>
+        <div>
+          <h1><span>sentry.kalxas.com</span><span class="wide-title"> / terminal-wall observatory</span></h1>
+          <div class="subline">mainnet chain hub 18:42:17 UTC / build sentry-api-cf-20260705T0922Z</div>
+        </div>
+      </div>
+      <div class="segments" aria-label="network selector">
+        <button type="button" aria-pressed="true">mainnet</button>
+        <button type="button" aria-pressed="false">preview</button>
+        <button type="button" aria-pressed="false">preprod</button>
+        <button type="button" aria-pressed="false">leios</button>
+      </div>
+      <div class="statusbar">
+        <div class="statuscell"><b class="up">SSE 38ms</b><span>/v1/stream</span></div>
+        <div class="statuscell"><b>28 sensors</b><span>fleet active</span></div>
+        <div class="statuscell"><b class="flat">K=12</b><span>settle depth</span></div>
+      </div>
+    </header>
+
+    <main class="terminal-wall">
+      <section class="pane summary scanline">
+        <div class="pane-head">
+          <h2>network summary</h2>
+          <span class="source">/v1/networks + panels</span>
+        </div>
+        <div class="pane-body">
+          <div class="kpi-grid">
+            <div class="kpi good">
+              <div class="label">tip block</div>
+              <div class="value">11,942,388</div>
+              <div class="delta">slot 163,918,422 / spine</div>
+            </div>
+            <div class="kpi good">
+              <div class="label">p90 propagation</div>
+              <div class="value">742ms</div>
+              <div class="delta">p50 188ms / p99 2.8s</div>
+            </div>
+            <div class="kpi warn">
+              <div class="label">observed mempool</div>
+              <div class="value">428</div>
+              <div class="delta">316 bodies captured</div>
+            </div>
+            <div class="kpi">
+              <div class="label">DEX 7d ADA volume</div>
+              <div class="value">8.41M</div>
+              <div class="delta">4 public-row DEXes</div>
+            </div>
+            <div class="kpi good">
+              <div class="label">validator accept rate</div>
+              <div class="value">99.997%</div>
+              <div class="delta">3 genuine rejects settled</div>
+            </div>
+            <div class="kpi bad">
+              <div class="label">adversarial double spends</div>
+              <div class="value">2</div>
+              <div class="delta">24h / non-fork branch</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="pane prices alt">
+        <div class="pane-head">
+          <h2>token prices</h2>
+          <span class="source">/v1/cnt/tokens</span>
+        </div>
+        <div class="pane-body">
+          <div class="matrix">
+            <div class="price-cell">
+              <div class="row"><b>SNEK</b><span class="num up">+4.80%</span></div>
+              <div class="mini">holders 47,912 / supply 76.7B</div>
+              <div class="spark"><i style="height: 4px"></i><i style="height: 5px"></i><i style="height: 5px"></i><i style="height: 7px"></i><i style="height: 6px"></i><i style="height: 8px"></i><i style="height: 7px"></i><i style="height: 10px"></i><i style="height: 8px"></i><i style="height: 11px"></i><i style="height: 9px"></i><i style="height: 12px"></i><i style="height: 10px"></i><i style="height: 13px"></i><i style="height: 11px"></i><i style="height: 13px"></i></div>
+            </div>
+            <div class="price-cell">
+              <div class="row"><b>MIN</b><span class="num down">-0.72%</span></div>
+              <div class="mini">holders 93,108 / supply 4.98B</div>
+              <div class="spark"><i style="height: 12px"></i><i style="height: 11px"></i><i style="height: 10px"></i><i style="height: 12px"></i><i style="height: 9px"></i><i style="height: 8px"></i><i style="height: 9px"></i><i style="height: 7px"></i><i style="height: 8px"></i><i style="height: 7px"></i><i style="height: 6px"></i><i style="height: 7px"></i><i style="height: 5px"></i><i style="height: 6px"></i><i style="height: 5px"></i><i style="height: 4px"></i></div>
+            </div>
+            <div class="price-cell">
+              <div class="row"><b>DJED</b><span class="num flat">+0.05%</span></div>
+              <div class="mini">holders 12,338 / supply 4.1M</div>
+              <div class="spark"><i style="height: 6px"></i><i style="height: 6px"></i><i style="height: 7px"></i><i style="height: 6px"></i><i style="height: 7px"></i><i style="height: 6px"></i><i style="height: 7px"></i><i style="height: 7px"></i><i style="height: 6px"></i><i style="height: 7px"></i><i style="height: 6px"></i><i style="height: 7px"></i><i style="height: 6px"></i><i style="height: 7px"></i><i style="height: 7px"></i><i style="height: 7px"></i></div>
+            </div>
+            <div class="price-cell">
+              <div class="row"><b>LENFI</b><span class="num down">-1.31%</span></div>
+              <div class="mini">holders 9,884 / supply 14.5M</div>
+              <div class="spark"><i style="height: 10px"></i><i style="height: 12px"></i><i style="height: 11px"></i><i style="height: 9px"></i><i style="height: 10px"></i><i style="height: 8px"></i><i style="height: 9px"></i><i style="height: 7px"></i><i style="height: 8px"></i><i style="height: 7px"></i><i style="height: 8px"></i><i style="height: 6px"></i><i style="height: 5px"></i><i style="height: 7px"></i><i style="height: 6px"></i><i style="height: 5px"></i></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="pane sensors cool">
+        <div class="pane-head">
+          <h2>capture fleet</h2>
+          <span class="source">/v1/propagation</span>
+        </div>
+        <div class="pane-body">
+          <div class="sensor-map" aria-label="sensor propagation map">
+            <span class="trace" style="left: 20%; top: 45%; width: 34%; transform: rotate(-12deg)"></span>
+            <span class="trace" style="left: 50%; top: 36%; width: 31%; transform: rotate(18deg)"></span>
+            <span class="trace" style="left: 29%; top: 62%; width: 48%; transform: rotate(-3deg)"></span>
+            <span class="node" style="left: 20%; top: 45%">sjc</span>
+            <span class="node" style="left: 31%; top: 39%">iad</span>
+            <span class="node" style="left: 52%; top: 32%">fra</span>
+            <span class="node" style="left: 78%; top: 55%">sin</span>
+            <span class="node warn" style="left: 88%; top: 72%">syd</span>
+            <span class="node bad" style="left: 42%; top: 72%">gru</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="pane chain scanline">
+        <div class="pane-head">
+          <h2>chain stream</h2>
+          <span class="source">/v1/chain</span>
+        </div>
+        <div class="pane-body">
+          <div class="chain-list">
+            <div class="blockrow settled">
+              <span class="height">11942381</span>
+              <span><b>pool KALX</b><br /><span class="hash">9a1e8c...04d7 prev f2b1...</span></span>
+              <span class="badge good">locked</span>
+            </div>
+            <div class="blockrow">
+              <span class="height">11942382</span>
+              <span><b>pool AHL</b><br /><span class="hash">c4d9a2...e311 / 28 sensors</span></span>
+              <span class="badge good">body</span>
+            </div>
+            <div class="blockrow">
+              <span class="height">11942383</span>
+              <span><b>pool WAVE</b><br /><span class="hash">6f0158...b9aa / 27 sensors</span></span>
+              <span class="badge good">body</span>
+            </div>
+            <div class="blockrow fork">
+              <span class="height">11942384</span>
+              <span><b>pool NORTH</b><br /><span class="hash">32b1f5...e900 / competing tip</span></span>
+              <span class="badge warn">fork</span>
+            </div>
+            <div class="blockrow loser">
+              <span class="height">11942384</span>
+              <span><b>pool POND</b><br /><span class="hash">0d31aa...9f08 / loser branch</span></span>
+              <span class="badge bad">orphan</span>
+            </div>
+            <div class="blockrow">
+              <span class="height">11942385</span>
+              <span><b>pool KALX</b><br /><span class="hash">ee9812...4c10 / 28 sensors</span></span>
+              <span class="badge good">body</span>
+            </div>
+            <div class="blockrow">
+              <span class="height">11942386</span>
+              <span><b>pool BCSH</b><br /><span class="hash">420d17...fb12 / 26 sensors</span></span>
+              <span class="badge good">body</span>
+            </div>
+            <div class="blockrow">
+              <span class="height">11942387</span>
+              <span><b>pool STR8</b><br /><span class="hash">11ad83...38bb / 23 sensors</span></span>
+              <span class="badge warn">late</span>
+            </div>
+            <div class="blockrow">
+              <span class="height">11942388</span>
+              <span><b>pool WAVE</b><br /><span class="hash">b76c5e...1304 / first 188ms</span></span>
+              <span class="badge good">tip</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="pane dex alt scanline">
+        <div class="pane-head">
+          <h2>DEX desk</h2>
+          <span class="source">/v1/dex/*</span>
+        </div>
+        <div class="pane-body">
+          <div class="dex-layout">
+            <div class="pair-book">
+              <div class="pairline">
+                <span><b>ADA / USDM</b><br /><span class="mini">MINSWAP_V2 / 39 pools</span></span>
+                <span class="num up">0.9972</span>
+                <div class="liquidity"><div class="bar green"><span style="width: 82%"></span></div></div>
+              </div>
+              <div class="pairline">
+                <span><b>SNEK / ADA</b><br /><span class="mini">SUNDAESWAP_V3 / bid fee 30</span></span>
+                <span class="num up">0.002894</span>
+                <div class="liquidity"><div class="bar"><span style="width: 76%"></span></div></div>
+              </div>
+              <div class="pairline">
+                <span><b>MIN / ADA</b><br /><span class="mini">MINSWAP_V1 / 7d 982k ADA</span></span>
+                <span class="num down">0.03142</span>
+                <div class="liquidity"><div class="bar amber"><span style="width: 58%"></span></div></div>
+              </div>
+              <div class="pairline">
+                <span><b>HOSKY / ADA</b><br /><span class="mini">WINGRIDERS_V2 / ask fee 25</span></span>
+                <span class="num up">0.00000041</span>
+                <div class="liquidity"><div class="bar"><span style="width: 46%"></span></div></div>
+              </div>
+              <div class="pairline">
+                <span><b>DJED / USDM</b><br /><span class="mini">orderbook fill / oracle_ref seen</span></span>
+                <span class="num flat">1.004</span>
+                <div class="liquidity"><div class="bar green"><span style="width: 69%"></span></div></div>
+              </div>
+              <div class="pairline">
+                <span><b>LENFI / ADA</b><br /><span class="mini">MINSWAP_V2 / 14 trades</span></span>
+                <span class="num down">7.82</span>
+                <div class="liquidity"><div class="bar amber"><span style="width: 37%"></span></div></div>
+              </div>
+            </div>
+
+            <div class="trade-stack">
+              <div class="chart" aria-label="pair OHLC sketch">
+                <svg viewBox="0 0 560 170" preserveAspectRatio="none" role="img" aria-label="static pair lines">
+                  <path d="M0 123 C42 112 66 118 92 98 S150 68 188 78 S254 124 294 96 S370 60 422 72 S500 104 560 55" />
+                  <path class="alt" d="M0 92 C48 86 74 91 112 82 S178 72 224 86 S294 110 342 102 S414 80 470 88 S526 96 560 86" />
+                  <path class="cool" d="M0 139 C46 136 96 126 144 131 S230 141 280 126 S358 94 408 101 S494 134 560 118" />
+                </svg>
+              </div>
+              <table>
+                <thead>
+                  <tr><th>time</th><th>venue</th><th>flow</th><th class="num">ADA</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td>18:42:13</td><td>MINSWAP_V2</td><td>12,400 USDM -&gt; ADA</td><td class="num up">12.43k</td></tr>
+                  <tr><td>18:42:09</td><td>SUNDAESWAP_V3</td><td>88.1M SNEK -&gt; ADA</td><td class="num up">255.1</td></tr>
+                  <tr><td>18:41:58</td><td>WINGRIDERS_V2</td><td>ADA -&gt; HOSKY</td><td class="num">94.0</td></tr>
+                  <tr><td>18:41:44</td><td>ORDERBOOK</td><td>DJED / USDM fill#2</td><td class="num flat">40.2</td></tr>
+                  <tr><td>18:41:21</td><td>MINSWAP_V1</td><td>MIN -&gt; ADA</td><td class="num down">188.7</td></tr>
+                  <tr><td>18:40:55</td><td>MINSWAP_V2</td><td>ADA -&gt; LENFI</td><td class="num">51.6</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="pane mempool cool">
+        <div class="pane-head">
+          <h2>observed mempool</h2>
+          <span class="source">/v1/mempool</span>
+        </div>
+        <div class="pane-body">
+          <div class="mempool-row">
+            <span><b>8b9c3f8e...211a</b><span class="mini">MINSWAP_V2 exact-in / 22s</span></span>
+            <span class="badge good">body</span>
+            <span class="num">14 KB</span>
+          </div>
+          <div class="mempool-row">
+            <span><b>f74a13d1...9b80</b><span class="mini">2 redeemers / 17 sensors</span></span>
+            <span class="badge good">body</span>
+            <span class="num">31 KB</span>
+          </div>
+          <div class="mempool-row">
+            <span><b>3315aa9e...7e2d</b><span class="mini">tx_id_seen only / 4s</span></span>
+            <span class="badge warn">claim</span>
+            <span class="num">--</span>
+          </div>
+          <div class="mempool-row">
+            <span><b>f9d8cb01...093e</b><span class="mini">orderbook pending / 3 sensors</span></span>
+            <span class="badge good">body</span>
+            <span class="num">8 KB</span>
+          </div>
+          <div class="mempool-row">
+            <span><b>71bcaa76...fb18</b><span class="mini">unconfirmed filter applied</span></span>
+            <span class="badge warn">id</span>
+            <span class="num">--</span>
+          </div>
+          <div class="mempool-row">
+            <span><b>ad4ee0c3...56a2</b><span class="mini">native script mint / 11 sensors</span></span>
+            <span class="badge good">body</span>
+            <span class="num">19 KB</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="pane validation scanline">
+        <div class="pane-head">
+          <h2>validation</h2>
+          <span class="source">/v1/tx-validation</span>
+        </div>
+        <div class="pane-body">
+          <div class="validation-grid">
+            <div class="verdict"><span class="mini">accepts</span><b class="up">318,902</b></div>
+            <div class="verdict"><span class="mini">rejects</span><b class="down">3</b></div>
+            <div class="verdict"><span class="mini">unresolved</span><b class="flat">41</b></div>
+          </div>
+          <div class="reject">
+            <span class="badge bad">settled</span>
+            <span><b>f12d7c...a941</b><br /><span class="mini">ValueNotConservedUTxO / genuine</span></span>
+            <span class="num">slot 163918020</span>
+          </div>
+          <div class="reject">
+            <span class="badge bad">settled</span>
+            <span><b>04b4a1...ee70</b><br /><span class="mini">BadInputsUTxO / genuine</span></span>
+            <span class="num">slot 163917912</span>
+          </div>
+          <div class="reject">
+            <span class="badge warn">volatile</span>
+            <span><b>77e910...bc42</b><br /><span class="mini">unresolved_input / hold</span></span>
+            <span class="num">tip -2</span>
+          </div>
+          <div class="reject">
+            <span class="badge good">accept</span>
+            <span><b>8b9c3f...211a</b><br /><span class="mini">all inputs resolved at current tip</span></span>
+            <span class="num">+0.4s</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="pane events alt">
+        <div class="pane-head">
+          <h2>event feed</h2>
+          <span class="source">sentry.events</span>
+        </div>
+        <div class="pane-body">
+          <div class="feed">
+            <div class="feedline"><span class="mini">18:42:17.920</span><span class="kind">block_header</span><code>b76c5e...1304 pool=WAVE</code><span class="badge good">28</span></div>
+            <div class="feedline"><span class="mini">18:42:17.733</span><span class="kind">body_claim</span><code>raw/mainnet/block/b76c5e...</code><span class="badge good">r2</span></div>
+            <div class="feedline"><span class="mini">18:42:16.981</span><span class="kind">tx_body_seen</span><code>8b9c3f...211a size=14372</code><span class="badge good">dex</span></div>
+            <div class="feedline"><span class="mini">18:42:16.204</span><span class="kind">pending_order</span><code>MINSWAP_V2 exact_in output#0</code><span class="badge warn">open</span></div>
+            <div class="feedline"><span class="mini">18:42:14.884</span><span class="kind">fork_event</span><code>anchor=32b1f5 loser=0d31aa</code><span class="badge bad">lose</span></div>
+            <div class="feedline"><span class="mini">18:42:13.311</span><span class="kind">dex_swap</span><code>ADA/USDM ada_volume=12430</code><span class="badge good">fill</span></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="pane tokens">
+        <div class="pane-head">
+          <h2>CNT leaderboard</h2>
+          <span class="source">/v1/cnt/token</span>
+        </div>
+        <div class="pane-body">
+          <table>
+            <thead>
+              <tr><th>asset</th><th class="num">holders</th><th class="num">supply</th><th>first slot</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>SNEK</td><td class="num">47,912</td><td class="num">76.7B</td><td>89,402,119</td></tr>
+              <tr><td>MIN</td><td class="num">93,108</td><td class="num">4.98B</td><td>53,021,881</td></tr>
+              <tr><td>HOSKY</td><td class="num">189,404</td><td class="num">1Q</td><td>48,118,002</td></tr>
+              <tr><td>DJED</td><td class="num">12,338</td><td class="num">4.1M</td><td>82,671,441</td></tr>
+              <tr><td>IAG</td><td class="num">24,901</td><td class="num">1B</td><td>71,492,004</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="pane raw">
+        <div class="pane-head">
+          <h2>raw body rail</h2>
+          <span class="source">coordinator R2</span>
+        </div>
+        <div class="pane-body">
+          <p class="rawline"><span class="ts">18:42:17Z</span> GET <code>/v1/bodies/mainnet/block/b76c5e...1304</code> 200 bytes=72112 decoded=conway tx_count=212</p>
+          <p class="rawline"><span class="ts">18:42:16Z</span> PUT <code>raw/mainnet/tx/8b9c3f8e...211a</code> claim=accepted sensor=fra-02</p>
+          <p class="rawline"><span class="ts">18:42:16Z</span> BLOOM <code>contains(tx=f74a13d1...9b80)</code> false -&gt; upload</p>
+          <p class="rawline"><span class="ts">18:42:14Z</span> GET <code>/v1/tx-detail?network=mainnet&amp;hash=ee9812...4c10&amp;tx=17</code> decoded=true redeemers=2</p>
+          <p class="rawline"><span class="ts">18:42:13Z</span> CF cache <code>/v1/block-contents?network=mainnet&amp;hash=420d17...</code> hit ttl=86400</p>
+        </div>
+      </section>
+    </main>
+  </body>
+</html>

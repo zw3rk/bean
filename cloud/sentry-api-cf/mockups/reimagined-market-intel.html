@@ -1,0 +1,1171 @@
+<!doctype html>
+<!--
+  sentry.kalxas.com market intelligence reimagination
+
+  Design intent:
+  - This is a dense application surface for active market monitoring, not a marketing page.
+  - The first screen prioritizes prices, pool depth, fills, pending DEX orders, CNT ranks, and live-chain
+    context so an operator can read market state and chain confidence together.
+  - The top tape adapts the Kickbacks.ai ticker behavior studied on 2026-07-05: a dark top strip,
+    masked left/right edges, compact monospace items, duplicated content sequences, and a linear
+    translateX(-50%) loop. There is intentionally no hover pause because the tape is market content.
+
+  Static data mapping to existing Kalxas concepts:
+  - /v1/dex/volume -> top tape pair pulses, pair volume table, liquidity attention ranking.
+  - /v1/dex/trades -> recent fills table, last trade markers, trade-size summaries.
+  - /v1/dex/ohlc -> selected pair price chart and 24h change.
+  - /v1/dex/pools -> DEX liquidity table, reserve/depth bars, fee columns.
+  - /v1/cnt/tokens -> CNT leaderboard with ticker/name/fingerprint, supply, holders, first mint slot.
+  - /v1/mempool plus pending-order SSE overlay -> observed unconfirmed tx rows and pending DEX orders
+    using status, dex, tx_id, output_index, coin, last_seen, and decoded swap intent.
+  - /v1/chain, /v1/diffusion, /v1/networks, /v1/sensors -> live chain strip, propagation confidence,
+    body capture, and sensor coverage used as market-context signals.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>sentry.kalxas.com market intelligence mockup</title>
+    <style>
+      :root {
+        --bg: #0a0d0e;
+        --bg2: #0f1314;
+        --surface: #14191a;
+        --surface2: #191f21;
+        --surface3: #20272a;
+        --line: #2d373a;
+        --line2: #3b474b;
+        --ink: #edf4f2;
+        --muted: #9ba9a7;
+        --faint: #6f7d7b;
+        --green: #4ed28f;
+        --green2: #20aa70;
+        --cyan: #62c7df;
+        --blue: #7ba7ff;
+        --amber: #dfb85f;
+        --red: #ee766b;
+        --violet: #bda7ff;
+        --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+        --sans: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html {
+        background: var(--bg);
+      }
+
+      body {
+        margin: 0;
+        color: var(--ink);
+        background:
+          linear-gradient(180deg, #0a0d0e 0, #0d1112 260px, #0a0d0e 100%);
+        font: 13px/1.45 var(--sans);
+        letter-spacing: 0;
+      }
+
+      button,
+      input,
+      select {
+        font: inherit;
+      }
+
+      .market-tape {
+        position: sticky;
+        top: 0;
+        z-index: 20;
+        display: flex;
+        align-items: center;
+        height: 36px;
+        overflow: hidden;
+        background: linear-gradient(180deg, #171b20, #101317);
+        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        font-family: var(--mono);
+        font-size: 11px;
+      }
+
+      .tape-mask {
+        flex: 1;
+        display: flex;
+        align-items: center;
+        min-width: 0;
+        max-width: 100%;
+        overflow: hidden;
+        -webkit-mask-image: linear-gradient(90deg, transparent, #000 34px, #000 calc(100% - 34px), transparent);
+        mask-image: linear-gradient(90deg, transparent, #000 34px, #000 calc(100% - 34px), transparent);
+      }
+
+      .tape-track {
+        display: flex;
+        width: max-content;
+        animation: market-tape-loop 44s linear infinite;
+      }
+
+      .tape-seq {
+        display: flex;
+        align-items: center;
+        flex: 0 0 auto;
+      }
+
+      @keyframes market-tape-loop {
+        from {
+          transform: translateX(0);
+        }
+        to {
+          transform: translateX(-50%);
+        }
+      }
+
+      .pulse {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        height: 36px;
+        padding: 0 18px;
+        color: #929ca5;
+        white-space: nowrap;
+      }
+
+      .pulse .sym {
+        color: var(--green);
+        font-weight: 800;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+      }
+
+      .pulse b {
+        color: #f3f8f6;
+        font-weight: 760;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .pulse .up {
+        color: var(--green);
+      }
+
+      .pulse .down {
+        color: var(--red);
+      }
+
+      .pulse .flat {
+        color: var(--amber);
+      }
+
+      .pulse .dim {
+        color: #6f7a83;
+      }
+
+      .tape-sep {
+        width: 1px;
+        height: 14px;
+        align-self: center;
+        background: rgba(255, 255, 255, 0.1);
+      }
+
+      .appbar {
+        position: sticky;
+        top: 36px;
+        z-index: 15;
+        display: grid;
+        grid-template-columns: minmax(220px, 1fr) auto auto;
+        gap: 14px;
+        align-items: center;
+        padding: 12px 16px;
+        background: rgba(10, 13, 14, 0.94);
+        border-bottom: 1px solid var(--line);
+        backdrop-filter: blur(12px);
+      }
+
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        min-width: 0;
+      }
+
+      .brand > div {
+        min-width: 0;
+      }
+
+      .mark {
+        display: grid;
+        place-items: center;
+        width: 34px;
+        height: 34px;
+        border: 1px solid rgba(78, 210, 143, 0.45);
+        border-radius: 7px;
+        background: #0f1a15;
+        color: var(--green);
+        font: 800 15px/1 var(--mono);
+      }
+
+      h1 {
+        margin: 0;
+        font-size: 16px;
+        line-height: 1.15;
+        font-weight: 740;
+        letter-spacing: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .subline {
+        margin-top: 2px;
+        color: var(--muted);
+        font-family: var(--mono);
+        font-size: 11px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .segmented {
+        display: inline-grid;
+        grid-auto-flow: column;
+        gap: 0;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        overflow: hidden;
+        background: var(--surface);
+      }
+
+      .segmented button {
+        min-width: 76px;
+        height: 32px;
+        padding: 0 11px;
+        color: var(--muted);
+        background: transparent;
+        border: 0;
+        border-right: 1px solid var(--line);
+        cursor: default;
+      }
+
+      .segmented button:last-child {
+        border-right: 0;
+      }
+
+      .segmented button[aria-pressed="true"] {
+        color: #08110d;
+        background: var(--green);
+        font-weight: 760;
+      }
+
+      .health {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 10px;
+        justify-content: flex-end;
+        color: var(--muted);
+        font-family: var(--mono);
+        font-size: 11px;
+      }
+
+      .dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: var(--green);
+        box-shadow: 0 0 0 4px rgba(78, 210, 143, 0.12);
+      }
+
+      .shell {
+        width: min(1880px, 100%);
+        margin: 0 auto;
+        padding: 14px 16px 24px;
+      }
+
+      .metric-strip {
+        display: grid;
+        grid-template-columns: repeat(6, minmax(0, 1fr));
+        gap: 10px;
+        margin-bottom: 12px;
+      }
+
+      .metric {
+        min-width: 0;
+        padding: 10px 11px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: var(--surface);
+      }
+
+      .metric .label {
+        color: var(--faint);
+        font: 700 10px/1.2 var(--mono);
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .metric .value {
+        margin-top: 6px;
+        color: var(--ink);
+        font: 760 21px/1 var(--mono);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .metric .note {
+        margin-top: 5px;
+        color: var(--muted);
+        font-size: 11px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .layout {
+        display: grid;
+        grid-template-columns: minmax(500px, 1.05fr) minmax(500px, 1fr) minmax(360px, 0.75fr);
+        gap: 12px;
+        align-items: start;
+      }
+
+      .stack {
+        display: grid;
+        gap: 12px;
+        min-width: 0;
+      }
+
+      .panel {
+        min-width: 0;
+        overflow: hidden;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: var(--surface);
+      }
+
+      .panel-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        min-height: 38px;
+        padding: 9px 11px;
+        border-bottom: 1px solid var(--line);
+        background: var(--surface2);
+      }
+
+      h2 {
+        margin: 0;
+        font: 780 11px/1.1 var(--mono);
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+      }
+
+      .source {
+        color: var(--faint);
+        font: 11px/1.2 var(--mono);
+        white-space: nowrap;
+      }
+
+      .body {
+        padding: 11px;
+      }
+
+      .price-board {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px;
+      }
+
+      .price-row {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        gap: 8px;
+        min-width: 0;
+        padding: 10px;
+        border: 1px solid var(--line);
+        border-radius: 7px;
+        background: var(--bg2);
+      }
+
+      .pair {
+        min-width: 0;
+      }
+
+      .pair b {
+        display: block;
+        overflow: hidden;
+        color: var(--ink);
+        font: 780 13px/1.2 var(--mono);
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .pair span,
+      .caption {
+        color: var(--muted);
+        font-size: 11px;
+      }
+
+      .price {
+        text-align: right;
+        font-family: var(--mono);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .price strong {
+        display: block;
+        color: var(--ink);
+        font-size: 14px;
+      }
+
+      .price span {
+        display: block;
+        margin-top: 2px;
+      }
+
+      .good {
+        color: var(--green);
+      }
+
+      .bad {
+        color: var(--red);
+      }
+
+      .warn {
+        color: var(--amber);
+      }
+
+      .cyan {
+        color: var(--cyan);
+      }
+
+      .violet {
+        color: var(--violet);
+      }
+
+      .chart {
+        position: relative;
+        height: 218px;
+        margin-top: 12px;
+        border: 1px solid var(--line);
+        border-radius: 7px;
+        overflow: hidden;
+        background:
+          linear-gradient(transparent 23px, rgba(255, 255, 255, 0.04) 24px),
+          linear-gradient(90deg, transparent 47px, rgba(255, 255, 255, 0.035) 48px),
+          #0d1112;
+        background-size: 100% 48px, 96px 100%, auto;
+      }
+
+      .chart-meta {
+        position: absolute;
+        top: 10px;
+        left: 10px;
+        right: 10px;
+        display: flex;
+        justify-content: space-between;
+        color: var(--muted);
+        font: 11px/1 var(--mono);
+      }
+
+      .candle {
+        position: absolute;
+        bottom: 26px;
+        width: 15px;
+        border-radius: 2px;
+        background: var(--green);
+      }
+
+      .candle:before {
+        content: "";
+        position: absolute;
+        left: 7px;
+        top: -18px;
+        bottom: -18px;
+        width: 1px;
+        background: currentColor;
+        opacity: 0.75;
+      }
+
+      .candle.down {
+        background: var(--red);
+        color: var(--red);
+      }
+
+      .candle.up {
+        color: var(--green);
+      }
+
+      .vol-bars {
+        position: absolute;
+        left: 12px;
+        right: 12px;
+        bottom: 10px;
+        display: grid;
+        grid-template-columns: repeat(18, 1fr);
+        gap: 5px;
+        align-items: end;
+        height: 34px;
+      }
+
+      .vol-bars span {
+        display: block;
+        min-height: 3px;
+        border-radius: 2px 2px 0 0;
+        background: rgba(98, 199, 223, 0.58);
+      }
+
+      .table-wrap {
+        overflow-x: auto;
+      }
+
+      table {
+        width: 100%;
+        border-collapse: collapse;
+      }
+
+      th,
+      td {
+        padding: 8px 8px;
+        border-bottom: 1px solid var(--line);
+        text-align: left;
+        vertical-align: middle;
+      }
+
+      th {
+        color: var(--faint);
+        font: 700 10px/1.2 var(--mono);
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        white-space: nowrap;
+      }
+
+      td {
+        color: var(--ink);
+      }
+
+      tbody tr:last-child td {
+        border-bottom: 0;
+      }
+
+      .num {
+        text-align: right;
+        font-family: var(--mono);
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+      }
+
+      .hash {
+        color: var(--muted);
+        font-family: var(--mono);
+        overflow-wrap: anywhere;
+      }
+
+      .value-lines {
+        display: grid;
+        gap: 2px;
+      }
+
+      .value-lines span {
+        display: block;
+        white-space: nowrap;
+      }
+
+      .tag {
+        display: inline-flex;
+        align-items: center;
+        min-height: 20px;
+        padding: 2px 7px;
+        border: 1px solid var(--line2);
+        border-radius: 999px;
+        color: var(--muted);
+        background: rgba(255, 255, 255, 0.02);
+        font: 700 10px/1 var(--mono);
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+        white-space: nowrap;
+      }
+
+      .tag.pending {
+        color: var(--amber);
+        border-color: rgba(223, 184, 95, 0.5);
+      }
+
+      .tag.filled {
+        color: var(--green);
+        border-color: rgba(78, 210, 143, 0.48);
+      }
+
+      .tag.risk {
+        color: var(--red);
+        border-color: rgba(238, 118, 107, 0.48);
+      }
+
+      .depth {
+        display: grid;
+        grid-template-columns: minmax(72px, 1fr) auto;
+        gap: 8px;
+        align-items: center;
+      }
+
+      .bar {
+        height: 7px;
+        border-radius: 999px;
+        overflow: hidden;
+        background: #283033;
+      }
+
+      .bar span {
+        display: block;
+        height: 100%;
+        border-radius: inherit;
+        background: linear-gradient(90deg, var(--cyan), var(--green));
+      }
+
+      .orders {
+        display: grid;
+      }
+
+      .order {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr) auto;
+        gap: 9px;
+        align-items: start;
+        padding: 10px 11px;
+        border-bottom: 1px solid var(--line);
+      }
+
+      .order:last-child {
+        border-bottom: 0;
+      }
+
+      .order-main {
+        min-width: 0;
+      }
+
+      .order-main b {
+        display: block;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .order-main span {
+        display: block;
+        margin-top: 2px;
+        color: var(--muted);
+        font-size: 11px;
+      }
+
+      .age {
+        color: var(--faint);
+        font: 11px/1.2 var(--mono);
+        text-align: right;
+        white-space: nowrap;
+      }
+
+      .chain-window {
+        display: grid;
+        gap: 8px;
+      }
+
+      .chain-row {
+        display: grid;
+        grid-template-columns: 74px minmax(0, 1fr) auto;
+        gap: 8px;
+        align-items: center;
+        padding: 8px;
+        border: 1px solid var(--line);
+        border-radius: 7px;
+        background: var(--bg2);
+      }
+
+      .slot {
+        color: var(--green);
+        font: 760 12px/1 var(--mono);
+      }
+
+      .chain-row b {
+        display: block;
+        font: 720 12px/1.25 var(--mono);
+      }
+
+      .chain-row span {
+        color: var(--muted);
+        font-size: 11px;
+      }
+
+      .mini {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 8px;
+        margin-top: 10px;
+      }
+
+      .mini div {
+        min-width: 0;
+        padding: 8px;
+        border: 1px solid var(--line);
+        border-radius: 7px;
+        background: var(--bg2);
+      }
+
+      .mini b {
+        display: block;
+        color: var(--ink);
+        font: 760 14px/1 var(--mono);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .mini span {
+        display: block;
+        margin-top: 5px;
+        color: var(--muted);
+        font-size: 11px;
+      }
+
+      .bottom {
+        display: grid;
+        grid-template-columns: minmax(0, 1.1fr) minmax(360px, 0.9fr);
+        gap: 12px;
+        margin-top: 12px;
+      }
+
+      .leader-token {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+      }
+
+      .rank {
+        display: inline-grid;
+        place-items: center;
+        width: 24px;
+        height: 24px;
+        border-radius: 6px;
+        color: var(--green);
+        background: #0e1a15;
+        border: 1px solid rgba(78, 210, 143, 0.38);
+        font: 760 11px/1 var(--mono);
+        flex: 0 0 auto;
+      }
+
+      .leader-token b {
+        display: block;
+      }
+
+      .leader-token span {
+        display: block;
+        color: var(--muted);
+        font: 11px/1.2 var(--mono);
+      }
+
+      .signals {
+        display: grid;
+      }
+
+      .signal {
+        display: grid;
+        grid-template-columns: 86px minmax(0, 1fr) auto;
+        gap: 9px;
+        align-items: start;
+        padding: 10px 11px;
+        border-bottom: 1px solid var(--line);
+      }
+
+      .signal:last-child {
+        border-bottom: 0;
+      }
+
+      .signal b {
+        display: block;
+      }
+
+      .signal span {
+        display: block;
+        margin-top: 2px;
+        color: var(--muted);
+        font-size: 11px;
+      }
+
+      .nowrap {
+        white-space: nowrap;
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *:before,
+        *:after {
+          transition: none !important;
+        }
+
+        .tape-track {
+          animation: market-tape-loop 44s linear infinite !important;
+        }
+      }
+
+      @media (max-width: 1420px) {
+        .layout {
+          grid-template-columns: minmax(0, 1fr) minmax(330px, 0.86fr);
+        }
+
+        .stack.middle {
+          grid-column: 1 / 2;
+        }
+
+        .stack.side {
+          grid-column: 2 / 3;
+          grid-row: 1 / span 2;
+        }
+
+        .metric-strip {
+          grid-template-columns: repeat(3, minmax(0, 1fr));
+        }
+
+        .bottom {
+          grid-template-columns: 1fr;
+        }
+      }
+
+      @media (max-width: 820px) {
+        .appbar {
+          position: static;
+          grid-template-columns: 1fr;
+          align-items: stretch;
+        }
+
+        .health {
+          justify-content: flex-start;
+        }
+
+        .segmented {
+          width: 100%;
+          grid-auto-flow: column;
+          grid-template-columns: repeat(3, minmax(0, 1fr));
+        }
+
+        .segmented button {
+          min-width: 0;
+          width: 100%;
+          padding: 0 6px;
+        }
+
+        .shell {
+          padding: 10px;
+        }
+
+        .layout,
+        .bottom {
+          grid-template-columns: 1fr;
+        }
+
+        .stack.middle,
+        .stack.side {
+          grid-column: auto;
+          grid-row: auto;
+        }
+
+        .metric-strip,
+        .price-board,
+        .mini {
+          grid-template-columns: 1fr 1fr;
+        }
+
+        .source {
+          display: none;
+        }
+      }
+
+      @media (max-width: 560px) {
+        .market-tape {
+          height: 34px;
+        }
+
+        .pulse {
+          height: 34px;
+          padding: 0 13px;
+        }
+
+        .metric-strip,
+        .price-board,
+        .mini {
+          grid-template-columns: 1fr;
+        }
+
+        .panel-head {
+          align-items: flex-start;
+          flex-direction: column;
+        }
+
+        .order,
+        .chain-row,
+        .signal {
+          grid-template-columns: 1fr;
+        }
+
+        .age,
+        .num {
+          text-align: left;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="market-tape" aria-label="Live token and DEX price tape">
+      <div class="tape-mask">
+        <div class="tape-track">
+          <span class="tape-seq">
+            <span class="pulse"><span class="sym">ADA/USDM</span><b>0.4218</b><span class="up">+1.42%</span><span class="dim">7d vol 18.6M ADA</span></span><span class="tape-sep"></span>
+            <span class="pulse"><span class="sym">SNEK/ADA</span><b>0.00291</b><span class="up">+6.8%</span><span class="dim">Minswap depth 1.8M</span></span><span class="tape-sep"></span>
+            <span class="pulse"><span class="sym">HOSKY/ADA</span><b>0.000000013</b><span class="down">-2.1%</span><span class="dim">fills 314</span></span><span class="tape-sep"></span>
+            <span class="pulse"><span class="sym">MIN/ADA</span><b>0.0312</b><span class="flat">+0.2%</span><span class="dim">pool fee 30/10000</span></span><span class="tape-sep"></span>
+            <span class="pulse"><span class="sym">DJED/ADA</span><b>2.367</b><span class="down">-0.4%</span><span class="dim">OHLC 15m close</span></span><span class="tape-sep"></span>
+            <span class="pulse"><span class="sym">WRT/ADA</span><b>0.0879</b><span class="up">+3.3%</span><span class="dim">WingRiders spread 38 bps</span></span><span class="tape-sep"></span>
+            <span class="pulse"><span class="sym">PENDING</span><b>43</b><span class="flat">DEX orders</span><span class="dim">21 have body</span></span><span class="tape-sep"></span>
+            <span class="pulse"><span class="sym">CHAIN</span><b>slot 166492421</b><span class="up">p90 2.1s</span><span class="dim">27 sensors</span></span><span class="tape-sep"></span>
+          </span>
+          <span class="tape-seq" aria-hidden="true">
+            <span class="pulse"><span class="sym">ADA/USDM</span><b>0.4218</b><span class="up">+1.42%</span><span class="dim">7d vol 18.6M ADA</span></span><span class="tape-sep"></span>
+            <span class="pulse"><span class="sym">SNEK/ADA</span><b>0.00291</b><span class="up">+6.8%</span><span class="dim">Minswap depth 1.8M</span></span><span class="tape-sep"></span>
+            <span class="pulse"><span class="sym">HOSKY/ADA</span><b>0.000000013</b><span class="down">-2.1%</span><span class="dim">fills 314</span></span><span class="tape-sep"></span>
+            <span class="pulse"><span class="sym">MIN/ADA</span><b>0.0312</b><span class="flat">+0.2%</span><span class="dim">pool fee 30/10000</span></span><span class="tape-sep"></span>
+            <span class="pulse"><span class="sym">DJED/ADA</span><b>2.367</b><span class="down">-0.4%</span><span class="dim">OHLC 15m close</span></span><span class="tape-sep"></span>
+            <span class="pulse"><span class="sym">WRT/ADA</span><b>0.0879</b><span class="up">+3.3%</span><span class="dim">WingRiders spread 38 bps</span></span><span class="tape-sep"></span>
+            <span class="pulse"><span class="sym">PENDING</span><b>43</b><span class="flat">DEX orders</span><span class="dim">21 have body</span></span><span class="tape-sep"></span>
+            <span class="pulse"><span class="sym">CHAIN</span><b>slot 166492421</b><span class="up">p90 2.1s</span><span class="dim">27 sensors</span></span><span class="tape-sep"></span>
+          </span>
+        </div>
+      </div>
+    </div>
+
+    <header class="appbar">
+      <div class="brand">
+        <div class="mark" aria-hidden="true">KX</div>
+        <div>
+          <h1>sentry.kalxas.com / Market Intel</h1>
+          <div class="subline">mainnet live market surface - static mock data aligned to sentry API contracts</div>
+        </div>
+      </div>
+      <div class="segmented" aria-label="Network selector">
+        <button type="button" aria-pressed="true">mainnet</button>
+        <button type="button" aria-pressed="false">preview</button>
+        <button type="button" aria-pressed="false">preprod</button>
+      </div>
+      <div class="health"><span class="dot" aria-hidden="true"></span><span>stream healthy</span><span>14:28:09 UTC</span></div>
+    </header>
+
+    <main class="shell">
+      <section class="metric-strip" aria-label="Market summary">
+        <div class="metric"><div class="label">DEX volume 7d</div><div class="value">24.8M</div><div class="note">ADA across 56 pairs</div></div>
+        <div class="metric"><div class="label">Pool depth</div><div class="value">91.4M</div><div class="note">ADA-equivalent reserves</div></div>
+        <div class="metric"><div class="label">Recent fills</div><div class="value">1,842</div><div class="note">last 24h decoded swaps</div></div>
+        <div class="metric"><div class="label">Pending orders</div><div class="value warn">43</div><div class="note">21 bodies captured</div></div>
+        <div class="metric"><div class="label">CNT assets</div><div class="value">8,912</div><div class="note">ranked by holders</div></div>
+        <div class="metric"><div class="label">Chain confidence</div><div class="value good">99.1%</div><div class="note">body capture p90 2.1s</div></div>
+      </section>
+
+      <section class="layout" aria-label="Market intelligence workspace">
+        <div class="stack">
+          <section class="panel">
+            <div class="panel-head">
+              <h2>Token Prices</h2>
+              <span class="source">/v1/dex/ohlc + /v1/dex/volume</span>
+            </div>
+            <div class="body">
+              <div class="price-board">
+                <div class="price-row">
+                  <div class="pair"><b>ADA/USDM</b><span>Minswap V2, Sundae V3</span></div>
+                  <div class="price"><strong>0.4218</strong><span class="good">+1.42%</span></div>
+                </div>
+                <div class="price-row">
+                  <div class="pair"><b>SNEK/ADA</b><span>Minswap V2 top depth</span></div>
+                  <div class="price"><strong>0.00291</strong><span class="good">+6.8%</span></div>
+                </div>
+                <div class="price-row">
+                  <div class="pair"><b>MIN/ADA</b><span>volume rank 3</span></div>
+                  <div class="price"><strong>0.0312</strong><span class="warn">+0.2%</span></div>
+                </div>
+                <div class="price-row">
+                  <div class="pair"><b>HOSKY/ADA</b><span>wide retail flow</span></div>
+                  <div class="price"><strong>0.000000013</strong><span class="bad">-2.1%</span></div>
+                </div>
+              </div>
+
+              <div class="chart" role="img" aria-label="ADA USDM OHLC chart with rising volume">
+                <div class="chart-meta"><span>ADA/USDM 15m OHLC</span><span class="good">close 0.4218 +1.42%</span></div>
+                <span class="candle up" style="left: 7%; height: 54px; bottom: 74px;"></span>
+                <span class="candle down" style="left: 12%; height: 38px; bottom: 86px;"></span>
+                <span class="candle up" style="left: 17%; height: 62px; bottom: 78px;"></span>
+                <span class="candle up" style="left: 22%; height: 74px; bottom: 82px;"></span>
+                <span class="candle down" style="left: 27%; height: 45px; bottom: 104px;"></span>
+                <span class="candle up" style="left: 32%; height: 82px; bottom: 94px;"></span>
+                <span class="candle down" style="left: 37%; height: 34px; bottom: 124px;"></span>
+                <span class="candle up" style="left: 42%; height: 76px; bottom: 111px;"></span>
+                <span class="candle up" style="left: 47%; height: 88px; bottom: 101px;"></span>
+                <span class="candle down" style="left: 52%; height: 41px; bottom: 132px;"></span>
+                <span class="candle up" style="left: 57%; height: 58px; bottom: 127px;"></span>
+                <span class="candle up" style="left: 62%; height: 70px; bottom: 117px;"></span>
+                <span class="candle down" style="left: 67%; height: 36px; bottom: 139px;"></span>
+                <span class="candle up" style="left: 72%; height: 78px; bottom: 119px;"></span>
+                <span class="candle up" style="left: 77%; height: 86px; bottom: 109px;"></span>
+                <span class="candle down" style="left: 82%; height: 44px; bottom: 139px;"></span>
+                <span class="candle up" style="left: 87%; height: 69px; bottom: 126px;"></span>
+                <span class="candle up" style="left: 92%; height: 92px; bottom: 106px;"></span>
+                <div class="vol-bars" aria-hidden="true">
+                  <span style="height: 22%;"></span><span style="height: 31%;"></span><span style="height: 20%;"></span>
+                  <span style="height: 46%;"></span><span style="height: 38%;"></span><span style="height: 54%;"></span>
+                  <span style="height: 28%;"></span><span style="height: 62%;"></span><span style="height: 70%;"></span>
+                  <span style="height: 42%;"></span><span style="height: 52%;"></span><span style="height: 49%;"></span>
+                  <span style="height: 36%;"></span><span style="height: 64%;"></span><span style="height: 72%;"></span>
+                  <span style="height: 44%;"></span><span style="height: 68%;"></span><span style="height: 80%;"></span>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <h2>Volume Leaders</h2>
+              <span class="source">/v1/dex/volume</span>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>pair</th><th>dominant DEX</th><th class="num">7d ADA</th><th class="num">trades</th><th class="num">share</th></tr></thead>
+                <tbody>
+                  <tr><td>ADA/USDM</td><td>MINSWAP_V2</td><td class="num">18,602,144</td><td class="num">6,418</td><td class="num good">31%</td></tr>
+                  <tr><td>SNEK/ADA</td><td>MINSWAP_V2</td><td class="num">8,931,004</td><td class="num">4,906</td><td class="num good">15%</td></tr>
+                  <tr><td>MIN/ADA</td><td>SUNDAESWAP_V3</td><td class="num">4,884,190</td><td class="num">1,982</td><td class="num">8%</td></tr>
+                  <tr><td>DJED/ADA</td><td>WINGRIDERS_V2</td><td class="num">3,507,221</td><td class="num">1,104</td><td class="num">6%</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+
+        <div class="stack middle">
+          <section class="panel">
+            <div class="panel-head">
+              <h2>DEX Liquidity</h2>
+              <span class="source">/v1/dex/pools</span>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>pool</th><th>pair</th><th class="num">reserves</th><th>depth</th><th class="num">fee</th></tr></thead>
+                <tbody>
+                  <tr>
+                    <td>MINSWAP_V2</td><td>ADA/USDM</td><td class="num"><span class="value-lines"><span>9.84M ADA</span><span>4.15M USDM</span></span></td>
+                    <td><div class="depth"><div class="bar"><span style="width: 92%;"></span></div><span class="num">92</span></div></td><td class="num">30/10000</td>
+                  </tr>
+                  <tr>
+                    <td>SUNDAESWAP_V3</td><td>ADA/HOSKY</td><td class="num"><span class="value-lines"><span>2.40M ADA</span><span>184.2T HOSKY</span></span></td>
+                    <td><div class="depth"><div class="bar"><span style="width: 67%;"></span></div><span class="num">67</span></div></td><td class="num">20/10000</td>
+                  </tr>
+                  <tr>
+                    <td>WINGRIDERS_V2</td><td>DJED/ADA</td><td class="num"><span class="value-lines"><span>1.21M DJED</span><span>2.87M ADA</span></span></td>
+                    <td><div class="depth"><div class="bar"><span style="width: 74%;"></span></div><span class="num">74</span></div></td><td class="num">bid 22/10000</td>
+                  </tr>
+                  <tr>
+                    <td>MINSWAP_V1</td><td>MIN/ADA</td><td class="num"><span class="value-lines"><span>149.8M MIN</span><span>4.67M ADA</span></span></td>
+                    <td><div class="depth"><div class="bar"><span style="width: 58%;"></span></div><span class="num">58</span></div></td><td class="num">30/10000</td>
+                  </tr>
+                  <tr>
+                    <td>MUESLISWAP_ORDERBOOK</td><td>WRT/ADA</td><td class="num"><span class="value-lines"><span>8.91M WRT</span><span>781k ADA</span></span></td>
+                    <td><div class="depth"><div class="bar"><span style="width: 38%;"></span></div><span class="num">38</span></div></td><td class="num">maker/taker</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <h2>Recent Fills</h2>
+              <span class="source">/v1/dex/trades + /v1/dex/orderbook/fills</span>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>time</th><th>DEX</th><th>pair</th><th class="num">flow</th><th>order ref</th></tr></thead>
+                <tbody>
+                  <tr><td class="hash">14:28:02</td><td>MINSWAP_V2</td><td>ADA/USDM</td><td class="num">42.1k ADA -> 17.7k USDM</td><td class="hash">8b9c3f0a...#0</td></tr>
+                  <tr><td class="hash">14:27:48</td><td>SUNDAESWAP_V3</td><td>SNEK/ADA</td><td class="num">1.2M SNEK -> 3.4k ADA</td><td class="hash">f74a1321...#1</td></tr>
+                  <tr><td class="hash">14:27:13</td><td>WINGRIDERS_V2</td><td>DJED/ADA</td><td class="num">8.2k DJED -> 19.4k ADA</td><td class="hash">aggregate delta</td></tr>
+                  <tr><td class="hash">14:26:51</td><td>MUESLISWAP_ORDERBOOK</td><td>WRT/ADA</td><td class="num">81k WRT -> 7.1k ADA</td><td class="hash">31dfaa91... fill 2</td></tr>
+                  <tr><td class="hash">14:26:09</td><td>MINSWAP_V1</td><td>MIN/ADA</td><td class="num">52k MIN -> 1.6k ADA</td><td class="hash">aa87c4e0...#0</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+
+        <div class="stack side">
+          <section class="panel">
+            <div class="panel-head">
+              <h2>Pending Orders</h2>
+              <span class="source">pending-order stream + /v1/mempool</span>
+            </div>
+            <div class="orders">
+              <div class="order"><span class="tag pending">pending</span><div class="order-main"><b>MINSWAP_V2 swap exact in</b><span>offer 42,500 ADA -> min 17,820 USDM - tx 6fd3192a...#0</span></div><div class="age">4s</div></div>
+              <div class="order"><span class="tag pending">pending</span><div class="order-main"><b>SUNDAESWAP_V3 swap exact out</b><span>offer 2.4M SNEK -> min 6,880 ADA - body captured</span></div><div class="age">11s</div></div>
+              <div class="order"><span class="tag filled">filled</span><div class="order-main"><b>MUESLISWAP_ORDERBOOK fill</b><span>order 31dfaa91... matched in block 11429522</span></div><div class="age">21s</div></div>
+              <div class="order"><span class="tag risk">expired</span><div class="order-main"><b>WINGRIDERS_V2 stale min output</b><span>last seen 67s ago, no non-loser block inclusion</span></div><div class="age">67s</div></div>
+              <div class="order"><span class="tag pending">pending</span><div class="order-main"><b>SPLASH_WEIGHTED_V2 decoded intent</b><span>offer 9,300 ADA -> min 104,000 WRT - id only</span></div><div class="age">92s</div></div>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <h2>Live Chain Context</h2>
+              <span class="source">/v1/chain + /v1/diffusion</span>
+            </div>
+            <div class="body">
+              <div class="chain-window">
+                <div class="chain-row"><div class="slot">11429525</div><div><b>pool ZW3RK</b><span>212 txs - 8 DEX fills - body stored</span></div><span class="tag filled">spine</span></div>
+                <div class="chain-row"><div class="slot">11429524</div><div><b>pool AHL</b><span>186 txs - p90 propagation 2.1s</span></div><span class="tag filled">settling</span></div>
+                <div class="chain-row"><div class="slot">11429523</div><div><b>pool KALX</b><span>fork sibling observed by 3 sensors</span></div><span class="tag pending">watch</span></div>
+                <div class="chain-row"><div class="slot">11429522</div><div><b>pool POND</b><span>mempool fills confirmed, 0 rejects</span></div><span class="tag filled">locked</span></div>
+              </div>
+              <div class="mini">
+                <div><b>27/28</b><span>sensors active</span></div>
+                <div><b>99.1%</b><span>body capture</span></div>
+                <div><b>0</b><span>genuine rejects</span></div>
+              </div>
+            </div>
+          </section>
+        </div>
+      </section>
+
+      <section class="bottom" aria-label="CNT and signal intelligence">
+        <section class="panel">
+          <div class="panel-head">
+            <h2>CNT Leaderboard</h2>
+            <span class="source">/v1/cnt/tokens</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>rank</th><th>token</th><th class="num">holders</th><th class="num">supply</th><th class="num">first mint</th><th class="num">price context</th></tr></thead>
+              <tbody>
+                <tr><td><span class="rank">1</span></td><td><div class="leader-token"><div><b>HOSKY</b><span>asset17q7r... policy 7ccb5f1...</span></div></div></td><td class="num">88,421</td><td class="num">1,000T</td><td class="num">43,216,018</td><td class="num bad">-2.1%</td></tr>
+                <tr><td><span class="rank">2</span></td><td><div class="leader-token"><div><b>SNEK</b><span>asset1zklsc... policy 279c909...</span></div></div></td><td class="num">41,084</td><td class="num">76.7B</td><td class="num">72,902,818</td><td class="num good">+6.8%</td></tr>
+                <tr><td><span class="rank">3</span></td><td><div class="leader-token"><div><b>MIN</b><span>asset1px4s3... policy 29d222c...</span></div></div></td><td class="num">35,219</td><td class="num">5.0B</td><td class="num">48,702,199</td><td class="num warn">+0.2%</td></tr>
+                <tr><td><span class="rank">4</span></td><td><div class="leader-token"><div><b>WRT</b><span>asset1wmv0x... policy f0ff48b...</span></div></div></td><td class="num">17,992</td><td class="num">100M</td><td class="num">61,810,440</td><td class="num good">+3.3%</td></tr>
+                <tr><td><span class="rank">5</span></td><td><div class="leader-token"><div><b>DJED</b><span>asset1zxa7c... policy 8db269c...</span></div></div></td><td class="num">14,631</td><td class="num">4.8M</td><td class="num">84,522,110</td><td class="num bad">-0.4%</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <h2>Market Signals</h2>
+            <span class="source">joined market + chain panels</span>
+          </div>
+          <div class="signals">
+            <div class="signal"><span class="tag filled">flow</span><div><b>SNEK bid pressure rising</b><span>Pending exact-in orders exceed 15m average fills by 2.4x while pool depth remains above threshold.</span></div><span class="age good">high</span></div>
+            <div class="signal"><span class="tag pending">chain</span><div><b>One unsettled fork touches recent fills</b><span>Block 11429523 sibling observed by 3 sensors; affected fills stay marked provisional until spine confirms.</span></div><span class="age warn">watch</span></div>
+            <div class="signal"><span class="tag">liquidity</span><div><b>ADA/USDM depth concentrated</b><span>Top pool holds 72% of pair reserve; route quality depends on Minswap V2 body capture freshness.</span></div><span class="age cyan">stable</span></div>
+            <div class="signal"><span class="tag risk">mempool</span><div><b>Expired WingRiders order remains id-only</b><span>No body seen from fleet; keep it out of projected depth until `have_body` flips true.</span></div><span class="age bad">low</span></div>
+          </div>
+        </section>
+      </section>
+    </main>
+  </body>
+</html>

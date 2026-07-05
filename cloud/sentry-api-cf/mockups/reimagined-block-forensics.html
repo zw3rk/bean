@@ -1,0 +1,1620 @@
+<!doctype html>
+<!--
+  Design intent:
+  - Reimagine sentry.kalxas.com as an operator-grade block and transaction forensics surface,
+    not a landing page. The first screen is the live investigation workspace: chain rail, selected
+    block dossier, body capture, pool attribution, transaction graph, and validator verdicts.
+  - Keep the layout dense, scan-friendly, and quiet. Page sections are full-width work surfaces;
+    repeated entities such as blocks, transactions, inputs, outputs, and verdict rows are the only
+    card-like elements.
+  - Adapt the Kickbacks.ai tape behavior studied from source: a 38px dark stock tape, masked edges,
+    compact item spacing, two duplicated sequences, and one linear infinite translate loop to -50%.
+    This version maps the idea to Cardano token/pair price pulses and intentionally has no hover
+    pause.
+
+  Static data mapping to current sentry/bean concepts:
+  - Live chain rail maps to /v1/chain from chainBlocksSql: block_hash, prev_hash, slot_no, block_no,
+    pool_id/issuer_vkey_hash, first_seen_ns, sensors, and block_body_size.
+  - Selected block contents map to /v1/blocks/<hash> and /v1/block-contents: tx_count, tx_ids,
+    bodySize, sizeBytes, decoded, and coordinator R2 body keys raw/<network>/block/<hash>.
+  - Pool attribution maps issuer_vkey_hash plus pool_dim ticker/name; confidence is a static
+    composite of header issuer match, metadata anchor, relay overlap, and recent production history.
+  - Transaction graph maps to /v1/tx-detail and the bean-wallet graph idea: spent inputs -> tx ->
+    created outputs. Inputs have references but no amount inside the block body; unresolved inputs
+    are dashed and do not claim a value. Outputs show decoded known coin/token values.
+  - Validator verdicts map to tx_validation_result FINAL: result, reject_class, reject_reason,
+    tip_slot, and settled. unresolved_input is treated as UTxO-lag/volatile context, separate from a
+    genuine settled reject.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Kalxas Sentry - Block Forensics Mockup</title>
+    <style>
+      :root {
+        --bg: #0d1012;
+        --bg2: #111518;
+        --surface: #151a1e;
+        --surface2: #192126;
+        --surface3: #10161a;
+        --line: #2b363b;
+        --line2: #3b474d;
+        --ink: #eef5f2;
+        --muted: #9aa8ad;
+        --faint: #6f7d83;
+        --green: #62d78f;
+        --green2: #2ea86a;
+        --cyan: #6ec9dc;
+        --blue: #86a9ff;
+        --amber: #e7ba62;
+        --red: #f2766d;
+        --violet: #c29bff;
+        --tape: #15171b;
+        --tape2: #1d2025;
+        --shadow: 0 18px 44px rgba(0, 0, 0, 0.28);
+        --radius: 8px;
+        color-scheme: dark;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html {
+        min-width: 320px;
+      }
+
+      body {
+        margin: 0;
+        background:
+          linear-gradient(180deg, rgba(25, 33, 38, 0.72), rgba(13, 16, 18, 0.96) 280px),
+          var(--bg);
+        color: var(--ink);
+        font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+        letter-spacing: 0;
+      }
+
+      button,
+      input,
+      select {
+        font: inherit;
+        letter-spacing: 0;
+      }
+
+      button {
+        cursor: pointer;
+      }
+
+      .mono {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+      }
+
+      .tickerbar {
+        position: relative;
+        z-index: 20;
+        display: flex;
+        align-items: stretch;
+        height: 38px;
+        overflow: hidden;
+        background: linear-gradient(180deg, var(--tape2), var(--tape));
+        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+        font-size: 11.5px;
+      }
+
+      .tapewrap {
+        flex: 1;
+        display: flex;
+        align-items: center;
+        overflow: hidden;
+        -webkit-mask-image: linear-gradient(90deg, transparent, #000 3%, #000 97%, transparent);
+        mask-image: linear-gradient(90deg, transparent, #000 3%, #000 97%, transparent);
+      }
+
+      .tape {
+        display: flex;
+        width: max-content;
+        animation: tapeloop 42s linear infinite;
+        will-change: transform;
+      }
+
+      .tape .seq {
+        display: flex;
+        align-items: center;
+        flex: 0 0 auto;
+      }
+
+      @keyframes tapeloop {
+        from {
+          transform: translateX(0);
+        }
+
+        to {
+          transform: translateX(-50%);
+        }
+      }
+
+      .tape .ti {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        padding: 0 22px;
+        color: #8b94a0;
+        white-space: nowrap;
+      }
+
+      .tape .sym {
+        color: var(--green);
+        font-weight: 800;
+      }
+
+      .tape b {
+        color: #eef3f5;
+        font-weight: 750;
+      }
+
+      .tape .up {
+        color: var(--green);
+      }
+
+      .tape .dn {
+        color: var(--red);
+      }
+
+      .tape .flat {
+        color: var(--cyan);
+      }
+
+      .tape .pulse {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: currentColor;
+        box-shadow: 0 0 0 3px rgba(98, 215, 143, 0.12);
+        animation: tickpulse 1.8s ease-in-out infinite;
+      }
+
+      @keyframes tickpulse {
+        0%,
+        100% {
+          opacity: 0.6;
+          transform: scale(0.88);
+        }
+
+        50% {
+          opacity: 1;
+          transform: scale(1);
+        }
+      }
+
+      .tape .sep {
+        width: 1px;
+        height: 14px;
+        align-self: center;
+        background: rgba(255, 255, 255, 0.1);
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          scroll-behavior: auto !important;
+        }
+
+        .tape {
+          animation: tapeloop 42s linear infinite !important;
+        }
+      }
+
+      .appbar {
+        position: sticky;
+        top: 0;
+        z-index: 15;
+        display: grid;
+        grid-template-columns: minmax(240px, 1fr) auto auto;
+        gap: 16px;
+        align-items: center;
+        padding: 12px 18px;
+        background: rgba(13, 16, 18, 0.94);
+        border-bottom: 1px solid var(--line);
+        backdrop-filter: blur(18px);
+      }
+
+      .brand {
+        display: flex;
+        align-items: center;
+        min-width: 0;
+        gap: 12px;
+      }
+
+      .mark {
+        display: grid;
+        place-items: center;
+        flex: 0 0 36px;
+        width: 36px;
+        height: 36px;
+        border-radius: 8px;
+        color: #04100a;
+        background: linear-gradient(180deg, var(--green), var(--cyan));
+        font-weight: 900;
+      }
+
+      .brand strong {
+        display: block;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-size: 15px;
+      }
+
+      .brand span:last-child {
+        display: block;
+        color: var(--muted);
+        font-size: 12px;
+      }
+
+      .network-tabs,
+      .tools {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        min-width: 0;
+      }
+
+      .seg,
+      .icon-btn,
+      .search {
+        height: 34px;
+        border: 1px solid var(--line2);
+        border-radius: 7px;
+        background: var(--surface);
+        color: var(--muted);
+      }
+
+      .seg {
+        padding: 0 10px;
+      }
+
+      .seg.active {
+        border-color: rgba(98, 215, 143, 0.75);
+        color: var(--ink);
+        background: rgba(98, 215, 143, 0.12);
+      }
+
+      .icon-btn {
+        display: grid;
+        place-items: center;
+        width: 34px;
+      }
+
+      .search {
+        width: 260px;
+        padding: 0 10px;
+        color: var(--ink);
+        outline: none;
+      }
+
+      .search::placeholder {
+        color: var(--faint);
+      }
+
+      .shell {
+        display: grid;
+        grid-template-columns: 260px minmax(0, 1fr);
+        gap: 18px;
+        padding: 18px;
+      }
+
+      .rail {
+        min-width: 0;
+        border-right: 1px solid var(--line);
+        padding-right: 16px;
+      }
+
+      .rail-block {
+        padding: 13px 0;
+        border-bottom: 1px solid var(--line);
+      }
+
+      .rail-title,
+      .surface-title,
+      .small-title {
+        color: var(--muted);
+        font-size: 12px;
+        font-weight: 700;
+      }
+
+      .surface-title {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        margin-bottom: 12px;
+      }
+
+      .rail-title {
+        margin-bottom: 9px;
+      }
+
+      .rail-select,
+      .rail-action {
+        width: 100%;
+        min-height: 34px;
+        margin-top: 7px;
+        border: 1px solid var(--line2);
+        border-radius: 7px;
+        background: var(--surface2);
+        color: var(--ink);
+        padding: 0 10px;
+      }
+
+      .rail-action {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+      }
+
+      .rail-action.active {
+        border-color: rgba(110, 201, 220, 0.62);
+        background: rgba(110, 201, 220, 0.1);
+      }
+
+      .stream-row {
+        display: grid;
+        grid-template-columns: 9px minmax(0, 1fr) auto;
+        gap: 9px;
+        align-items: center;
+        padding: 7px 0;
+        color: var(--muted);
+      }
+
+      .dot {
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+        background: var(--green);
+      }
+
+      .dot.cyan {
+        background: var(--cyan);
+      }
+
+      .dot.amber {
+        background: var(--amber);
+      }
+
+      .dot.red {
+        background: var(--red);
+      }
+
+      .stream-row b {
+        color: var(--ink);
+        font-weight: 650;
+      }
+
+      .workspace {
+        display: flex;
+        flex-direction: column;
+        gap: 18px;
+        min-width: 0;
+      }
+
+      .surface {
+        min-width: 0;
+        background: rgba(21, 26, 30, 0.82);
+        border-top: 1px solid var(--line);
+        border-bottom: 1px solid var(--line);
+        padding: 16px;
+      }
+
+      .surface.flush {
+        padding: 0;
+        background: transparent;
+        border: 0;
+      }
+
+      .metric-strip {
+        display: grid;
+        grid-template-columns: repeat(5, minmax(0, 1fr));
+        gap: 10px;
+      }
+
+      .metric {
+        min-width: 0;
+        min-height: 78px;
+        border: 1px solid var(--line);
+        border-radius: var(--radius);
+        background: var(--surface2);
+        padding: 10px;
+      }
+
+      .metric b {
+        display: block;
+        color: var(--ink);
+        font-size: 21px;
+        line-height: 1.05;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .metric span {
+        display: block;
+        margin-top: 5px;
+        color: var(--muted);
+        font-size: 12px;
+      }
+
+      .metric.good b {
+        color: var(--green);
+      }
+
+      .metric.warn b {
+        color: var(--amber);
+      }
+
+      .metric.bad b {
+        color: var(--red);
+      }
+
+      .chain-wrap {
+        overflow-x: auto;
+        padding: 8px 2px 4px;
+      }
+
+      .chain {
+        position: relative;
+        display: grid;
+        grid-auto-flow: column;
+        grid-auto-columns: 132px;
+        align-items: center;
+        gap: 28px;
+        min-width: 980px;
+        min-height: 168px;
+        padding: 22px 0 26px;
+      }
+
+      .block-btn {
+        position: relative;
+        display: grid;
+        grid-template-rows: auto auto 1fr auto;
+        gap: 4px;
+        min-height: 102px;
+        border: 1px solid var(--line2);
+        border-radius: var(--radius);
+        background: var(--surface2);
+        color: var(--ink);
+        padding: 9px;
+        text-align: left;
+      }
+
+      .block-btn::after {
+        content: "";
+        position: absolute;
+        top: 50%;
+        right: -29px;
+        width: 28px;
+        border-top: 2px solid var(--line2);
+      }
+
+      .block-btn:last-child::after {
+        display: none;
+      }
+
+      .block-btn.selected {
+        border-color: rgba(98, 215, 143, 0.78);
+        box-shadow: 0 0 0 2px rgba(98, 215, 143, 0.12);
+      }
+
+      .block-btn.fork {
+        transform: translateY(-34px);
+        border-color: rgba(231, 186, 98, 0.75);
+      }
+
+      .block-btn.loser {
+        transform: translateY(36px);
+        border-color: rgba(242, 118, 109, 0.74);
+        opacity: 0.82;
+      }
+
+      .block-no {
+        color: var(--green);
+        font-size: 16px;
+        font-weight: 760;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .block-hash {
+        overflow: hidden;
+        color: var(--muted);
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .block-meta {
+        display: flex;
+        justify-content: space-between;
+        gap: 6px;
+        color: var(--faint);
+        font-size: 11px;
+      }
+
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        min-height: 23px;
+        border: 1px solid var(--line2);
+        border-radius: 7px;
+        padding: 2px 7px;
+        color: var(--muted);
+        white-space: nowrap;
+      }
+
+      .pill.good {
+        border-color: rgba(98, 215, 143, 0.55);
+        color: var(--green);
+        background: rgba(98, 215, 143, 0.08);
+      }
+
+      .pill.warn {
+        border-color: rgba(231, 186, 98, 0.58);
+        color: var(--amber);
+        background: rgba(231, 186, 98, 0.08);
+      }
+
+      .pill.bad {
+        border-color: rgba(242, 118, 109, 0.56);
+        color: var(--red);
+        background: rgba(242, 118, 109, 0.08);
+      }
+
+      .pill.cyan {
+        border-color: rgba(110, 201, 220, 0.55);
+        color: var(--cyan);
+        background: rgba(110, 201, 220, 0.08);
+      }
+
+      .detail-grid {
+        display: grid;
+        grid-template-columns: minmax(0, 1.05fr) minmax(320px, 0.95fr);
+        gap: 16px;
+      }
+
+      .info-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px;
+      }
+
+      .kv {
+        min-width: 0;
+        min-height: 62px;
+        border: 1px solid var(--line);
+        border-radius: var(--radius);
+        background: var(--surface3);
+        padding: 10px;
+      }
+
+      .kv span {
+        display: block;
+        color: var(--muted);
+        font-size: 12px;
+      }
+
+      .kv b,
+      .kv code {
+        display: block;
+        margin-top: 4px;
+        overflow-wrap: anywhere;
+        color: var(--ink);
+        font-weight: 650;
+      }
+
+      .two-col {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        gap: 12px;
+      }
+
+      .capture-list,
+      .confidence-list,
+      .verdict-list {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+
+      .line-row {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: 10px;
+        align-items: center;
+        min-height: 36px;
+        border-bottom: 1px solid var(--line);
+        padding-bottom: 8px;
+      }
+
+      .line-row:last-child {
+        border-bottom: 0;
+        padding-bottom: 0;
+      }
+
+      .line-row span {
+        min-width: 0;
+        overflow-wrap: anywhere;
+        color: var(--muted);
+      }
+
+      .bar {
+        height: 7px;
+        overflow: hidden;
+        border-radius: 4px;
+        background: #263036;
+      }
+
+      .bar > i {
+        display: block;
+        height: 100%;
+        border-radius: 4px;
+        background: linear-gradient(90deg, var(--green), var(--cyan));
+      }
+
+      .flow-shell {
+        display: grid;
+        grid-template-columns: minmax(0, 1.55fr) minmax(300px, 0.9fr);
+        gap: 16px;
+      }
+
+      .tx-flow {
+        position: relative;
+        display: grid;
+        grid-template-columns: minmax(180px, 1fr) 210px minmax(220px, 1fr);
+        gap: 42px;
+        min-height: 430px;
+        overflow: hidden;
+        border: 1px solid var(--line);
+        border-radius: var(--radius);
+        background:
+          linear-gradient(rgba(255, 255, 255, 0.025) 1px, transparent 1px),
+          linear-gradient(90deg, rgba(255, 255, 255, 0.02) 1px, transparent 1px),
+          var(--surface3);
+        background-size: 28px 28px;
+        padding: 22px;
+      }
+
+      .flow-lines {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        pointer-events: none;
+      }
+
+      .flow-lines path {
+        fill: none;
+        stroke: rgba(110, 201, 220, 0.56);
+        stroke-width: 1.7;
+      }
+
+      .flow-lines path.input {
+        stroke: rgba(231, 186, 98, 0.7);
+      }
+
+      .flow-lines path.unresolved {
+        stroke: rgba(242, 118, 109, 0.76);
+        stroke-dasharray: 5 5;
+      }
+
+      .flow-col {
+        position: relative;
+        z-index: 2;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-around;
+        gap: 12px;
+        min-width: 0;
+      }
+
+      .flow-col.center {
+        justify-content: center;
+      }
+
+      .node {
+        min-width: 0;
+        border: 1px solid var(--line2);
+        border-radius: var(--radius);
+        background: rgba(25, 33, 38, 0.95);
+        padding: 10px;
+        box-shadow: var(--shadow);
+      }
+
+      .node.input {
+        border-color: rgba(231, 186, 98, 0.55);
+      }
+
+      .node.output {
+        border-color: rgba(110, 201, 220, 0.55);
+      }
+
+      .node.unresolved {
+        border-style: dashed;
+        border-color: rgba(242, 118, 109, 0.72);
+        background: rgba(55, 24, 25, 0.72);
+      }
+
+      .node h3 {
+        margin: 0 0 5px;
+        color: var(--ink);
+        font-size: 13px;
+      }
+
+      .node p {
+        margin: 0;
+        color: var(--muted);
+      }
+
+      .node .amount {
+        display: block;
+        margin-top: 8px;
+        color: var(--green);
+        font-weight: 760;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .node.unresolved .amount {
+        color: var(--red);
+      }
+
+      .tx-core {
+        border: 2px solid rgba(98, 215, 143, 0.86);
+        background: rgba(12, 34, 23, 0.96);
+        text-align: center;
+      }
+
+      .tx-core h3 {
+        color: var(--green);
+        font-size: 16px;
+      }
+
+      .tx-core .fee {
+        color: var(--amber);
+        font-weight: 700;
+      }
+
+      .token-lines {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 5px;
+        margin-top: 7px;
+      }
+
+      .token {
+        display: inline-flex;
+        border: 1px solid rgba(134, 169, 255, 0.45);
+        border-radius: 6px;
+        padding: 2px 6px;
+        color: var(--blue);
+        background: rgba(134, 169, 255, 0.08);
+        font-size: 12px;
+      }
+
+      .tx-list {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        max-height: 430px;
+        overflow: auto;
+        padding-right: 2px;
+      }
+
+      .tx-row {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: 10px;
+        align-items: center;
+        min-height: 58px;
+        border: 1px solid var(--line);
+        border-radius: var(--radius);
+        background: var(--surface3);
+        color: var(--ink);
+        padding: 9px;
+        text-align: left;
+      }
+
+      .tx-row.selected {
+        border-color: rgba(98, 215, 143, 0.72);
+        background: rgba(98, 215, 143, 0.08);
+      }
+
+      .tx-row code {
+        display: block;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .tx-row small {
+        display: block;
+        color: var(--muted);
+        margin-top: 3px;
+      }
+
+      .inspector {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        min-width: 0;
+      }
+
+      .verdict {
+        border: 1px solid var(--line);
+        border-radius: var(--radius);
+        background: var(--surface3);
+        padding: 12px;
+      }
+
+      .verdict strong {
+        display: block;
+        margin-bottom: 6px;
+      }
+
+      .verdict p {
+        margin: 0;
+        color: var(--muted);
+      }
+
+      .legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+
+      .legend span {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        color: var(--muted);
+      }
+
+      .legend i {
+        width: 22px;
+        border-top: 2px solid var(--cyan);
+      }
+
+      .legend i.dashed {
+        border-top-style: dashed;
+        border-top-color: var(--red);
+      }
+
+      .legend i.input {
+        border-top-color: var(--amber);
+      }
+
+      .bottom-grid {
+        display: grid;
+        grid-template-columns: minmax(0, 1.1fr) minmax(320px, 0.9fr);
+        gap: 16px;
+      }
+
+      table {
+        width: 100%;
+        border-collapse: collapse;
+      }
+
+      th,
+      td {
+        border-bottom: 1px solid var(--line);
+        padding: 8px 7px;
+        text-align: left;
+        vertical-align: top;
+      }
+
+      th {
+        color: var(--muted);
+        font-weight: 700;
+        font-size: 12px;
+      }
+
+      td {
+        color: var(--ink);
+      }
+
+      td.num,
+      th.num {
+        text-align: right;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .muted {
+        color: var(--muted);
+      }
+
+      .good {
+        color: var(--green);
+      }
+
+      .warn {
+        color: var(--amber);
+      }
+
+      .bad {
+        color: var(--red);
+      }
+
+      .cyan {
+        color: var(--cyan);
+      }
+
+      .scroll-x {
+        overflow-x: auto;
+      }
+
+      @media (max-width: 1180px) {
+        .appbar {
+          grid-template-columns: minmax(220px, 1fr) auto;
+        }
+
+        .tools {
+          grid-column: 1 / -1;
+          justify-content: stretch;
+        }
+
+        .search {
+          width: 100%;
+        }
+
+        .metric-strip {
+          grid-template-columns: repeat(3, minmax(0, 1fr));
+        }
+
+        .flow-shell,
+        .detail-grid,
+        .bottom-grid {
+          grid-template-columns: 1fr;
+        }
+      }
+
+      @media (max-width: 860px) {
+        .shell {
+          grid-template-columns: 1fr;
+          padding: 12px;
+        }
+
+        .rail {
+          display: grid;
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          gap: 12px;
+          border-right: 0;
+          padding-right: 0;
+        }
+
+        .rail-block {
+          border: 1px solid var(--line);
+          border-radius: var(--radius);
+          padding: 12px;
+          background: rgba(21, 26, 30, 0.72);
+        }
+
+        .appbar {
+          position: static;
+          grid-template-columns: 1fr;
+          align-items: stretch;
+        }
+
+        .network-tabs {
+          overflow-x: auto;
+        }
+
+        .metric-strip,
+        .info-grid,
+        .two-col {
+          grid-template-columns: 1fr;
+        }
+
+        .tx-flow {
+          min-width: 740px;
+        }
+
+        .flow-scroll {
+          overflow-x: auto;
+        }
+      }
+
+      @media (max-width: 560px) {
+        .tape .ti {
+          padding: 0 14px;
+        }
+
+        .rail {
+          grid-template-columns: 1fr;
+        }
+
+        .surface {
+          padding: 13px;
+        }
+
+        .metric-strip {
+          grid-template-columns: 1fr;
+        }
+
+        th,
+        td {
+          padding: 7px 5px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="tickerbar" aria-label="Token and pair price tape">
+      <div class="tapewrap">
+        <div class="tape">
+          <span class="seq">
+            <span class="ti"><span class="pulse up"></span><span class="sym">ADA/USD</span><b>$0.4218</b><span class="up">+1.9%</span></span><span class="sep"></span>
+            <span class="ti"><span class="pulse flat"></span><span class="sym">MIN/ADA</span><b>0.0734</b><span class="dn">-0.8%</span></span><span class="sep"></span>
+            <span class="ti"><span class="pulse up"></span><span class="sym">SNEK/ADA</span><b>0.000112</b><span class="up">+6.4%</span></span><span class="sep"></span>
+            <span class="ti"><span class="pulse flat"></span><span class="sym">DJED/ADA</span><b>2.412</b><span class="flat">0.0%</span></span><span class="sep"></span>
+            <span class="ti"><span class="pulse up"></span><span class="sym">CHICOIN/ADA</span><b>0.0181</b><span class="up">+3.1%</span></span><span class="sep"></span>
+            <span class="ti"><span class="pulse dn"></span><span class="sym">WMT/ADA</span><b>0.286</b><span class="dn">-2.2%</span></span><span class="sep"></span>
+            <span class="ti"><span class="pulse up"></span><span class="sym">PAW/ADA</span><b>0.0000049</b><span class="up">+11.8%</span></span><span class="sep"></span>
+            <span class="ti"><span class="pulse flat"></span><span class="sym">iUSD/ADA</span><b>2.385</b><span class="flat">+0.2%</span></span><span class="sep"></span>
+          </span>
+          <span class="seq" aria-hidden="true">
+            <span class="ti"><span class="pulse up"></span><span class="sym">ADA/USD</span><b>$0.4218</b><span class="up">+1.9%</span></span><span class="sep"></span>
+            <span class="ti"><span class="pulse flat"></span><span class="sym">MIN/ADA</span><b>0.0734</b><span class="dn">-0.8%</span></span><span class="sep"></span>
+            <span class="ti"><span class="pulse up"></span><span class="sym">SNEK/ADA</span><b>0.000112</b><span class="up">+6.4%</span></span><span class="sep"></span>
+            <span class="ti"><span class="pulse flat"></span><span class="sym">DJED/ADA</span><b>2.412</b><span class="flat">0.0%</span></span><span class="sep"></span>
+            <span class="ti"><span class="pulse up"></span><span class="sym">CHICOIN/ADA</span><b>0.0181</b><span class="up">+3.1%</span></span><span class="sep"></span>
+            <span class="ti"><span class="pulse dn"></span><span class="sym">WMT/ADA</span><b>0.286</b><span class="dn">-2.2%</span></span><span class="sep"></span>
+            <span class="ti"><span class="pulse up"></span><span class="sym">PAW/ADA</span><b>0.0000049</b><span class="up">+11.8%</span></span><span class="sep"></span>
+            <span class="ti"><span class="pulse flat"></span><span class="sym">iUSD/ADA</span><b>2.385</b><span class="flat">+0.2%</span></span><span class="sep"></span>
+          </span>
+        </div>
+      </div>
+    </div>
+
+    <header class="appbar" aria-label="Application controls">
+      <div class="brand">
+        <span class="mark mono">KX</span>
+        <span>
+          <strong>sentry.kalxas.com</strong>
+          <span>Block and transaction forensics</span>
+        </span>
+      </div>
+      <div class="network-tabs" aria-label="Network selector">
+        <button class="seg active" type="button">mainnet</button>
+        <button class="seg" type="button">preview</button>
+        <button class="seg" type="button">preprod</button>
+        <button class="seg" type="button">magic_164</button>
+      </div>
+      <div class="tools">
+        <input class="search mono" value="" placeholder="hash, tx id, pool, slot" aria-label="Search" />
+        <button class="icon-btn" type="button" title="Freeze stream" aria-label="Freeze stream">||</button>
+        <button class="icon-btn" type="button" title="Export bundle" aria-label="Export bundle">[]</button>
+      </div>
+    </header>
+
+    <main class="shell">
+      <aside class="rail" aria-label="Forensics navigation">
+        <section class="rail-block">
+          <div class="rail-title">Scope</div>
+          <select class="rail-select" aria-label="Window">
+            <option>last 30 minutes</option>
+            <option>last 2 hours</option>
+            <option>settled depth K</option>
+          </select>
+          <button class="rail-action active" type="button"><span>Live chain</span><span class="mono">SSE</span></button>
+          <button class="rail-action" type="button"><span>Captured bodies</span><span class="mono">R2</span></button>
+          <button class="rail-action" type="button"><span>Validation queue</span><span class="mono">FINAL</span></button>
+        </section>
+
+        <section class="rail-block">
+          <div class="rail-title">Capture streams</div>
+          <div class="stream-row"><i class="dot"></i><span><b>block_header_seen</b><br />17 sensors</span><span class="mono">83ms</span></div>
+          <div class="stream-row"><i class="dot cyan"></i><span><b>tx_body_seen</b><br />fleet fetch</span><span class="mono">31</span></div>
+          <div class="stream-row"><i class="dot amber"></i><span><b>unresolved_input</b><br />validator monitor</span><span class="mono">4</span></div>
+          <div class="stream-row"><i class="dot red"></i><span><b>genuine_reject</b><br />settled only</span><span class="mono">1</span></div>
+        </section>
+
+        <section class="rail-block">
+          <div class="rail-title">Body path</div>
+          <div class="line-row"><span>Coordinator</span><b class="cyan">healthy</b></div>
+          <div class="line-row"><span>R2 prefix</span><code class="mono">raw/mainnet/block</code></div>
+          <div class="line-row"><span>Public decode</span><b class="good">available</b></div>
+        </section>
+      </aside>
+
+      <div class="workspace">
+        <section class="surface" aria-labelledby="chainTitle">
+          <div class="surface-title">
+            <span id="chainTitle">Live chain window</span>
+            <span class="pill cyan">push-fold active</span>
+          </div>
+          <div class="metric-strip" aria-label="Network summary">
+            <div class="metric good"><b id="tipMetric">13,593,804</b><span>best block</span></div>
+            <div class="metric"><b>12</b><span>settle depth K</span></div>
+            <div class="metric"><b>17</b><span>sensors on selected block</span></div>
+            <div class="metric warn"><b>4</b><span>unresolved inputs</span></div>
+            <div class="metric bad"><b>1</b><span>settled genuine reject</span></div>
+          </div>
+          <div class="chain-wrap">
+            <div class="chain" id="chainRail" aria-label="Recent blocks"></div>
+          </div>
+        </section>
+
+        <section class="surface" aria-labelledby="blockTitle">
+          <div class="surface-title">
+            <span id="blockTitle">Selected block dossier</span>
+            <span id="selectedRole" class="pill good">spine</span>
+          </div>
+          <div class="detail-grid">
+            <div class="info-grid" id="blockFacts"></div>
+            <div class="two-col">
+              <div>
+                <div class="small-title">Pool attribution confidence</div>
+                <div class="confidence-list" id="poolConfidence"></div>
+              </div>
+              <div>
+                <div class="small-title">Block body capture</div>
+                <div class="capture-list" id="bodyCapture"></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="surface" aria-labelledby="flowTitle">
+          <div class="surface-title">
+            <span id="flowTitle">Transaction flow graph</span>
+            <span class="legend" aria-label="Graph legend">
+              <span><i class="input"></i>spent input</span>
+              <span><i></i>created output</span>
+              <span><i class="dashed"></i>unresolved amount</span>
+            </span>
+          </div>
+          <div class="flow-shell">
+            <div class="flow-scroll">
+              <div class="tx-flow" id="flowGraph" aria-label="Input transaction output graph"></div>
+            </div>
+            <div class="inspector">
+              <div class="small-title">Transactions in block</div>
+              <div class="tx-list" id="txList"></div>
+            </div>
+          </div>
+        </section>
+
+        <section class="surface" aria-labelledby="verdictTitle">
+          <div class="surface-title">
+            <span id="verdictTitle">Validator verdicts and unresolved semantics</span>
+            <span id="txVerdictPill" class="pill warn">monitor</span>
+          </div>
+          <div class="bottom-grid">
+            <div class="verdict-list" id="txInspector"></div>
+            <div class="scroll-x">
+              <table aria-label="Recent validator findings">
+                <thead>
+                  <tr>
+                    <th>tx</th>
+                    <th>class</th>
+                    <th>settled</th>
+                    <th class="num">tip slot</th>
+                  </tr>
+                </thead>
+                <tbody id="verdictRows"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <script>
+      const blocks = [
+        {
+          id: "b799",
+          no: 13593799,
+          slot: 148028112,
+          hash: "1c6f4a9d2e1357b8a4f0d9c87b44b912cb2a7124ed97c8f1104fdcb5e7a0639d",
+          prev: "7b1a30c9e84a5d43",
+          pool: "MNTY",
+          poolName: "Minty Pool",
+          issuer: "a7d8c2319fe0449b1c3f63d8135ad476e7f7a48ed0c71a5b84392044",
+          sensors: 13,
+          spread: "112.4 ms",
+          bodySize: 12416,
+          sizeBytes: 15582,
+          txs: 11,
+          fullness: 31,
+          confidence: 86,
+          role: "settled",
+          body: "captured",
+        },
+        {
+          id: "b800",
+          no: 13593800,
+          slot: 148028132,
+          hash: "7c033c2bd31f09a82250ac8fb620167f40da05ca2dff8ad551f70d1e69fd468a",
+          prev: "1c6f4a9d2e1357b8",
+          pool: "ZW3RK",
+          poolName: "ZW3RK",
+          issuer: "f9c9d7b1f49e8d02793c5a9a7cb07cc1e2de0346147f23c986bbcc24",
+          sensors: 17,
+          spread: "83.2 ms",
+          bodySize: 16427,
+          sizeBytes: 20894,
+          txs: 18,
+          fullness: 43,
+          confidence: 94,
+          role: "spine",
+          body: "captured",
+        },
+        {
+          id: "b801x",
+          no: 13593801,
+          slot: 148028151,
+          hash: "a88b5efb53c2f103c77dc15af4b5971c65fdd3bc74554f964944f29df5c08e51",
+          prev: "7c033c2bd31f09a8",
+          pool: "APEX",
+          poolName: "Apex Stake",
+          issuer: "cbe44e0ee6e5f40138a8ef8321b5a880060f7e97b81c311a743a7db9",
+          sensors: 5,
+          spread: "391.8 ms",
+          bodySize: 4068,
+          sizeBytes: 0,
+          txs: 2,
+          fullness: 11,
+          confidence: 64,
+          role: "loser",
+          body: "missing",
+        },
+        {
+          id: "b801",
+          no: 13593801,
+          slot: 148028153,
+          hash: "4d0d810c499f7d4b2f051a8d673e6c031e09b273a03c66f04aa0ca84305a0fed",
+          prev: "7c033c2bd31f09a8",
+          pool: "BLOOM",
+          poolName: "Bloom",
+          issuer: "9a4a238fcbd6f18f7c131c40025f6e15feafda743938bb46562a94ae",
+          sensors: 16,
+          spread: "91.6 ms",
+          bodySize: 28792,
+          sizeBytes: 33110,
+          txs: 29,
+          fullness: 74,
+          confidence: 91,
+          role: "winner",
+          body: "captured",
+        },
+        {
+          id: "b802",
+          no: 13593802,
+          slot: 148028173,
+          hash: "f0cc74a99af68c3be299cf35d11dd0424b386dc713676e3b64ac04f01357e7a2",
+          prev: "4d0d810c499f7d4b",
+          pool: "OCEAN",
+          poolName: "Ocean",
+          issuer: "5876e4204e58f5ff2a86397c71f1ef4e6dcb473dc24fcdd030ebfd11",
+          sensors: 15,
+          spread: "129.7 ms",
+          bodySize: 21372,
+          sizeBytes: 24801,
+          txs: 22,
+          fullness: 55,
+          confidence: 89,
+          role: "spine",
+          body: "captured",
+        },
+        {
+          id: "b803",
+          no: 13593803,
+          slot: 148028192,
+          hash: "2a4f6b884b175dc3903cd77f5222f2bd072bc8244d5ab5d269b0fa8aeb67a411",
+          prev: "f0cc74a99af68c3b",
+          pool: "TITAN",
+          poolName: "Titan Staking",
+          issuer: "3e15e7093479c7f8cf46b0d21e2f51d361bb63f93a79a11d93ff601e",
+          sensors: 18,
+          spread: "72.1 ms",
+          bodySize: 19144,
+          sizeBytes: 22345,
+          txs: 16,
+          fullness: 50,
+          confidence: 96,
+          role: "spine",
+          body: "captured",
+        },
+        {
+          id: "b804",
+          no: 13593804,
+          slot: 148028211,
+          hash: "e2f180780fcf710bc85097c1e627f2c330e573ff51dbe93b07565187f4cc06bd",
+          prev: "2a4f6b884b175dc3",
+          pool: "KALX",
+          poolName: "Kalxas Probe",
+          issuer: "2ccfe2901ce6e5302fc0307e7d4676f204f6281f7c6e2fe45ee18b17",
+          sensors: 17,
+          spread: "80.5 ms",
+          bodySize: 17468,
+          sizeBytes: 21402,
+          txs: 20,
+          fullness: 45,
+          confidence: 93,
+          role: "tip",
+          body: "captured",
+        },
+      ];
+
+      const txs = [
+        {
+          id: "18b73a94d5a4ed2f9980d215c86d4ce91d0e842611cc80ed38fb88dd34a6c925",
+          label: "DEX swap with unresolved input",
+          index: 7,
+          fee: "0.188921 ADA",
+          body: "body captured",
+          verdict: {
+            result: "monitor",
+            klass: "unresolved_input",
+            settled: "no",
+            reason: "missing spent output in validator UTxO window; no value-conservation claim made",
+            tipSlot: 148028224,
+          },
+          inputs: [
+            { ref: "d1b7b4ce...880a31#0", amount: "14.220000 ADA", state: "resolved", address: "addr1qx...k6te" },
+            { ref: "b53e2c42...91ff0c#2", amount: null, state: "unresolved", address: "ancestor not decoded" },
+            { ref: "87aef2c0...b64591#1", amount: "2.100000 ADA", state: "resolved", address: "addr1vx...n4p5" },
+          ],
+          outputs: [
+            { ref: "18b73a94...a6c925#0", amount: "11.842391 ADA", address: "addr1qx...swap", tokens: ["MIN 42.91"] },
+            { ref: "18b73a94...a6c925#1", amount: "3.982418 ADA", address: "addr1vx...change", tokens: ["change"] },
+            { ref: "18b73a94...a6c925#2", amount: "1.300000 ADA", address: "addr1wy...fee", tokens: ["LP receipt"] },
+          ],
+        },
+        {
+          id: "5fe1ad8bc7ed631d0c42dc7d6f74db827cc1a510f3ae1e7c28ca8a7b0b15f913",
+          label: "Settled policy mint",
+          index: 8,
+          fee: "0.244150 ADA",
+          body: "body captured",
+          verdict: {
+            result: "accept",
+            klass: "accepted",
+            settled: "yes",
+            reason: "all inputs resolved; scripts and redeemers within budget",
+            tipSlot: 148028224,
+          },
+          inputs: [
+            { ref: "a4f1d0cc...0081aa#0", amount: "22.000000 ADA", state: "resolved", address: "addr1qx...mint" },
+            { ref: "66e1aa2d...ac9120#1", amount: "5.000000 ADA", state: "resolved", address: "addr1vx...collat" },
+          ],
+          outputs: [
+            { ref: "5fe1ad8b...15f913#0", amount: "20.615850 ADA", address: "addr1qx...owner", tokens: ["POLICY 1", "CHICOIN 2400"] },
+            { ref: "5fe1ad8b...15f913#1", amount: "6.140000 ADA", address: "addr1vx...change", tokens: ["change"] },
+          ],
+        },
+        {
+          id: "bb40371d75f771713b25ac5f3f0d0b2f841d9d63a319f8cb3b474d2e35122aa0",
+          label: "Genuine reject candidate",
+          index: 12,
+          fee: "0.000000 ADA",
+          body: "body captured",
+          verdict: {
+            result: "reject",
+            klass: "genuine",
+            settled: "yes",
+            reason: "FeeTooSmallUTxO after all inputs resolved",
+            tipSlot: 148028224,
+          },
+          inputs: [
+            { ref: "40be1b94...19a003#0", amount: "8.000000 ADA", state: "resolved", address: "addr1qx...bad" },
+          ],
+          outputs: [
+            { ref: "bb40371d...5122aa#0", amount: "7.999900 ADA", address: "addr1vx...dest", tokens: [] },
+          ],
+        },
+      ];
+
+      const verdictRows = [
+        ["18b73a94...a6c925", "unresolved_input", "no", "148028224"],
+        ["5fe1ad8b...15f913", "accepted", "yes", "148028224"],
+        ["bb40371d...5122aa", "genuine", "yes", "148028224"],
+        ["9d21a4e0...771abc", "unresolved_input", "no", "148028201"],
+        ["c15aa70b...51003e", "volatile_fork", "no", "148028188"],
+      ];
+
+      let selectedBlock = blocks.find((b) => b.id === "b800");
+      let selectedTx = txs[0];
+
+      function shortHash(hash) {
+        return hash.slice(0, 8) + "..." + hash.slice(-6);
+      }
+
+      function clsForRole(role) {
+        if (role === "loser") return "loser";
+        if (role === "winner") return "fork";
+        return "";
+      }
+
+      function pillForRole(role) {
+        if (role === "loser") return "pill bad";
+        if (role === "winner") return "pill warn";
+        if (role === "tip") return "pill cyan";
+        return "pill good";
+      }
+
+      function renderChain() {
+        const rail = document.getElementById("chainRail");
+        rail.innerHTML = "";
+        blocks.forEach((block) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = ["block-btn", clsForRole(block.role), block.id === selectedBlock.id ? "selected" : ""].filter(Boolean).join(" ");
+          btn.setAttribute("aria-pressed", block.id === selectedBlock.id ? "true" : "false");
+          btn.innerHTML = `
+            <span class="block-no mono">${block.no.toLocaleString("en-US")}</span>
+            <span class="block-hash mono">${shortHash(block.hash)}</span>
+            <span class="block-meta"><span>${block.pool}</span><span>${block.txs} tx</span></span>
+            <span class="${pillForRole(block.role)}">${block.role}</span>
+          `;
+          btn.addEventListener("click", () => {
+            selectedBlock = block;
+            renderAll();
+          });
+          rail.appendChild(btn);
+        });
+      }
+
+      function renderBlockFacts() {
+        document.getElementById("tipMetric").textContent = Math.max(...blocks.map((b) => b.no)).toLocaleString("en-US");
+        const role = document.getElementById("selectedRole");
+        role.className = pillForRole(selectedBlock.role);
+        role.textContent = selectedBlock.role;
+
+        const facts = [
+          ["block hash", shortHash(selectedBlock.hash)],
+          ["slot / block", `${selectedBlock.slot.toLocaleString("en-US")} / ${selectedBlock.no.toLocaleString("en-US")}`],
+          ["issuer vkey hash", shortHash(selectedBlock.issuer)],
+          ["tx count", `${selectedBlock.txs} txs`],
+          ["body size", `${selectedBlock.bodySize.toLocaleString("en-US")} bytes`],
+          ["first-seen spread", selectedBlock.spread],
+          ["sensors", `${selectedBlock.sensors} independent sightings`],
+          ["prev hash", selectedBlock.prev],
+        ];
+        document.getElementById("blockFacts").innerHTML = facts.map(([k, v]) => `
+          <div class="kv">
+            <span>${k}</span>
+            <code class="mono">${v}</code>
+          </div>
+        `).join("");
+
+        const confidence = [
+          ["header issuer -> pool_dim", selectedBlock.confidence],
+          ["metadata anchor match", Math.max(55, selectedBlock.confidence - 5)],
+          ["relay topology overlap", Math.max(38, selectedBlock.confidence - 18)],
+          ["recent production history", Math.max(42, selectedBlock.confidence - 9)],
+        ];
+        document.getElementById("poolConfidence").innerHTML = confidence.map(([label, value]) => `
+          <div class="line-row">
+            <span>${label}<br /><b class="mono">${selectedBlock.pool} / ${selectedBlock.poolName}</b></span>
+            <span class="mono">${value}%</span>
+          </div>
+          <div class="bar" aria-hidden="true"><i style="width:${value}%"></i></div>
+        `).join("");
+
+        const bodyClass = selectedBlock.body === "captured" ? "good" : "bad";
+        const decoded = selectedBlock.body === "captured" ? "decoded" : "unavailable";
+        document.getElementById("bodyCapture").innerHTML = `
+          <div class="line-row"><span>coordinator route</span><b class="${bodyClass}">${selectedBlock.body}</b></div>
+          <div class="line-row"><span>decode state</span><b class="${bodyClass}">${decoded}</b></div>
+          <div class="line-row"><span>stored bytes</span><b class="mono">${selectedBlock.sizeBytes.toLocaleString("en-US")} B</b></div>
+          <div class="line-row"><span>R2 key</span><code class="mono">raw/mainnet/block/${shortHash(selectedBlock.hash)}</code></div>
+          <div class="line-row"><span>body fullness</span><b class="mono">${selectedBlock.fullness}%</b></div>
+          <div class="bar" aria-hidden="true"><i style="width:${selectedBlock.fullness}%"></i></div>
+        `;
+      }
+
+      function flowY(index, total) {
+        if (total <= 1) return 50;
+        return 18 + (64 * index) / (total - 1);
+      }
+
+      function renderFlow() {
+        const graph = document.getElementById("flowGraph");
+        const inputPaths = selectedTx.inputs.map((input, idx) => {
+          const y = flowY(idx, selectedTx.inputs.length);
+          const klass = input.state === "unresolved" ? "input unresolved" : "input";
+          return `<path class="${klass}" d="M 28 ${y} C 36 ${y}, 39 50, 48 50" />`;
+        }).join("");
+        const outputPaths = selectedTx.outputs.map((output, idx) => {
+          const y = flowY(idx, selectedTx.outputs.length);
+          return `<path d="M 52 50 C 61 50, 64 ${y}, 72 ${y}" />`;
+        }).join("");
+        const inputs = selectedTx.inputs.map((input) => `
+          <div class="node input ${input.state === "unresolved" ? "unresolved" : ""}">
+            <h3 class="mono">${input.ref}</h3>
+            <p>${input.address}</p>
+            <span class="amount">${input.amount || "amount unresolved"}</span>
+          </div>
+        `).join("");
+        const outputs = selectedTx.outputs.map((output) => `
+          <div class="node output">
+            <h3 class="mono">${output.ref}</h3>
+            <p>${output.address}</p>
+            <span class="amount">${output.amount}</span>
+            <span class="token-lines">${output.tokens.map((t) => `<span class="token">${t}</span>`).join("")}</span>
+          </div>
+        `).join("");
+        graph.innerHTML = `
+          <svg class="flow-lines" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">${inputPaths}${outputPaths}</svg>
+          <div class="flow-col">${inputs}</div>
+          <div class="flow-col center">
+            <div class="node tx-core">
+              <h3 class="mono">${shortHash(selectedTx.id)}</h3>
+              <p>${selectedTx.label}</p>
+              <p class="fee">fee ${selectedTx.fee}</p>
+              <span class="${selectedTx.verdict.klass === "genuine" ? "pill bad" : selectedTx.verdict.result === "accept" ? "pill good" : "pill warn"}">${selectedTx.verdict.klass}</span>
+            </div>
+          </div>
+          <div class="flow-col">${outputs}</div>
+        `;
+      }
+
+      function renderTxList() {
+        const list = document.getElementById("txList");
+        list.innerHTML = "";
+        txs.forEach((tx) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = `tx-row ${tx.id === selectedTx.id ? "selected" : ""}`;
+          btn.innerHTML = `
+            <span><code class="mono">${shortHash(tx.id)}</code><small>${tx.label} / tx index ${tx.index}</small></span>
+            <span class="${tx.verdict.klass === "genuine" ? "pill bad" : tx.verdict.result === "accept" ? "pill good" : "pill warn"}">${tx.verdict.klass}</span>
+          `;
+          btn.addEventListener("click", () => {
+            selectedTx = tx;
+            renderAll();
+          });
+          list.appendChild(btn);
+        });
+      }
+
+      function renderVerdicts() {
+        const pill = document.getElementById("txVerdictPill");
+        pill.className = selectedTx.verdict.klass === "genuine" ? "pill bad" : selectedTx.verdict.result === "accept" ? "pill good" : "pill warn";
+        pill.textContent = selectedTx.verdict.klass;
+        document.getElementById("txInspector").innerHTML = `
+          <div class="verdict">
+            <strong>${selectedTx.verdict.result.toUpperCase()} / ${selectedTx.verdict.klass}</strong>
+            <p>${selectedTx.verdict.reason}</p>
+          </div>
+          <div class="info-grid">
+            <div class="kv"><span>tx id</span><code class="mono">${selectedTx.id}</code></div>
+            <div class="kv"><span>block body</span><b>${selectedTx.body}</b></div>
+            <div class="kv"><span>settled</span><b>${selectedTx.verdict.settled}</b></div>
+            <div class="kv"><span>validated at tip slot</span><b class="mono">${selectedTx.verdict.tipSlot}</b></div>
+          </div>
+        `;
+
+        document.getElementById("verdictRows").innerHTML = verdictRows.map(([tx, klass, settled, slot]) => {
+          const kls = klass === "genuine" ? "bad" : klass === "accepted" ? "good" : "warn";
+          return `
+            <tr>
+              <td><code class="mono">${tx}</code></td>
+              <td class="${kls}">${klass}</td>
+              <td>${settled}</td>
+              <td class="num mono">${slot}</td>
+            </tr>
+          `;
+        }).join("");
+      }
+
+      function renderAll() {
+        renderChain();
+        renderBlockFacts();
+        renderFlow();
+        renderTxList();
+        renderVerdicts();
+      }
+
+      renderAll();
+    </script>
+  </body>
+</html>
