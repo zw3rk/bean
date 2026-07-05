@@ -206,10 +206,30 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
 
   @Override
   public synchronized byte[] forEpoch(long epoch) {
-    // Yield η only when the fold has reached the queried epoch (it lags the wall-clock tip by
-    // seconds at a boundary) — else null ⇒ the producer skips the slot rather than forge a stale-η
-    // block, and the emitter waits. Mirrors HeaderMonitorEpochNonceView / LiveEpochNonce.
-    return replay.currentEpoch() == epoch ? replay.epochNonce().value() : null;
+    long cur = replay.currentEpoch();
+    // The epoch the fold's last block sits in: its η is live.
+    if (epoch == cur) {
+      return replay.epochNonce().value();
+    }
+    // #137: the wall-clock epoch the PRODUCER evaluates is frequently one ahead of the last folded
+    // block's epoch — the "boundary window": bean has crossed into epoch cur+1 (in wall-clock time,
+    // or after a restart's re-catch-up) but has not yet folded a block that lands in it, because
+    // blocks are sparse (f=0.05 on magic-164). The epoch-(cur+1) η is ALREADY FINAL in that window:
+    // its candidate froze ⌈4k/f⌉ slots before the boundary. The old code returned null for cur+1,
+    // so
+    // EVERY early-epoch leader slot was force-vetoed with no_eta (the dominant 75.9% led-slot
+    // outcome
+    // on the live magic-164 producer) — even though the emitter already builds that epoch's
+    // schedule
+    // from nextEpochNonce(). Serve the frozen next-epoch η here too so the producer can forge those
+    // slots, gating on the freeze exactly as the emitter does (LeadershipScheduleEmitter's
+    // #110/#111 next-epoch gate) so a not-yet-stable candidate is never forged with.
+    if (epoch == cur + 1 && replay.nextEpochNonceFrozen()) {
+      return replay.nextEpochNonce().value();
+    }
+    // A further-future or already-passed epoch: unknowable from the fold ⇒ null (the producer skips
+    // the slot rather than forge a stale/undefined-η block — better a missed slot than a reject).
+    return null;
   }
 
   @Override

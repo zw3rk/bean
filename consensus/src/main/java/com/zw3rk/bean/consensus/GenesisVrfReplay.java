@@ -64,6 +64,11 @@ public final class GenesisVrfReplay {
 
   private PraosNonces nonces;
   private long currentEpoch;
+  // #137: whether the candidate that seeds the NEXT epoch has already frozen — i.e. the fold has
+  // folded a block at/after the current epoch's randomness-stabilisation boundary (slot + window >=
+  // firstSlotNextEpoch), so {@link #nextEpochNonce()} is FINAL (it no longer tracks the evolving
+  // nonce). Reset to false when a boundary is crossed (the new epoch's candidate resumes evolving).
+  private boolean candidateFrozen = false;
 
   /**
    * @param initialNonce η₀ — the chain's initial (Shelley) nonce (see {@link
@@ -108,6 +113,22 @@ public final class GenesisVrfReplay {
   /** The epoch of the last applied block. */
   public long currentEpoch() {
     return currentEpoch;
+  }
+
+  /**
+   * #137: whether the candidate seeding the epoch <em>after</em> {@link #currentEpoch()} has
+   * already frozen — the fold has folded a block at/after the current epoch's
+   * randomness-stabilisation boundary (⌈4k/f⌉ slots before the epoch end), so {@link
+   * #nextEpochNonce()} is <b>final</b> and safe to forge the next epoch's leadership with. Before
+   * the freeze the next-epoch η is still the evolving candidate (provisional) and must not be
+   * published. This is the exact predicate the leadership-schedule emitter gates its next-epoch
+   * schedule on ({@code LeadershipScheduleEmitter.epochNonceStableFrom}); exposing it lets the
+   * <em>producer</em>'s η source answer for {@code currentEpoch()+1} in the boundary window (the
+   * wall-clock epoch is one ahead of the last folded block's epoch), instead of force-vetoing every
+   * early-epoch leader slot with {@code no_eta}.
+   */
+  public boolean nextEpochNonceFrozen() {
+    return candidateFrozen;
   }
 
   /**
@@ -273,6 +294,7 @@ public final class GenesisVrfReplay {
     while (currentEpoch < epoch) {
       nonces = nonces.tickEpoch();
       currentEpoch++;
+      candidateFrozen = false; // #137: the new epoch's candidate resumes evolving from here
     }
   }
 
@@ -291,7 +313,12 @@ public final class GenesisVrfReplay {
           case CONWAY, DIJKSTRA -> conwayWindow;
         };
     Nonce lab = prevHash.map(Nonce::new).orElse(Nonce.NEUTRAL);
-    nonces =
-        nonces.applyContribution(contribution, lab, slot, epochs.firstSlotOf(epoch + 1), window);
+    long firstSlotNextEpoch = epochs.firstSlotOf(epoch + 1);
+    // #137: mirror PraosNonces.applyContribution's freeze test — a block at/after the stability
+    // boundary freezes the candidate that seeds the next epoch, making nextEpochNonce() final.
+    if (slot + window >= firstSlotNextEpoch) {
+      candidateFrozen = true;
+    }
+    nonces = nonces.applyContribution(contribution, lab, slot, firstSlotNextEpoch, window);
   }
 }
