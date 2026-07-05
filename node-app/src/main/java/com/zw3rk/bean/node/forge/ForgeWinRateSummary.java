@@ -78,6 +78,24 @@ public final class ForgeWinRateSummary {
   }
 
   /**
+   * Reduce only the most recent {@code window} verdicts (the tail of a slot-ascending list) into a
+   * {@link Summary}. A {@code window <= 0} or {@code window >= verdicts.size()} means "all". This is
+   * how the rolling {@code make forge-winrate} monitor reports a <b>recent</b> win rate (e.g. after
+   * a peer-rank change) without re-scoring all-time history — while the full verdict list is still
+   * written to the authoritative cache CSV. It assumes {@code verdicts} is in forge (slot-ascending)
+   * order, as produced by {@link ForgeAdoptionAuthoritative#refresh} over a slot-sorted metrics CSV,
+   * so the tail is the most-recent slice.
+   */
+  public static Summary ofWindow(
+      List<Verdict> verdicts, int window, Map<String, String> lossKindByHash) {
+    List<Verdict> slice =
+        (window <= 0 || window >= verdicts.size())
+            ? verdicts
+            : verdicts.subList(verdicts.size() - window, verdicts.size());
+    return of(slice, lossKindByHash);
+  }
+
+  /**
    * Reduce the verdicts into a {@link Summary}, classifying each orphan via {@code lossKindByHash}
    * ({@code vrf} → inherent, {@code propagation} → fixable, else unclassified).
    */

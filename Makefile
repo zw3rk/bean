@@ -89,7 +89,7 @@ C_CY  := \033[36m
         native-access-check dep-direction-check reject-diff scan-diff scan-sweep scan-capture \
         wallet wallet-cli wallet-test soak \
         corpus-export bench-replay bench bench-compare sync-master prune-branches offload-db \
-        genesis-replay genesis-ratify genesis-ratify-compare genesis-phase2 ed25519-batch-lib forge-graph forge-graph-aggregate forge-graph-watch forge-attribution-test forge-hardening-test forge-authoritative-test \
+        genesis-replay genesis-ratify genesis-ratify-compare genesis-phase2 ed25519-batch-lib forge-graph forge-graph-aggregate forge-graph-watch forge-winrate forge-attribution-test forge-hardening-test forge-authoritative-test \
         bean-index-query-profile-graph \
         sentry sentry-ingest sentry-enricher sentry-forktracker sentry-coordinator sentry-dist sentry-release \
         coordinator-cf-test coordinator-cf-dev coordinator-cf-smoke coordinator-cf-secret coordinator-cf-deploy \
@@ -476,6 +476,9 @@ forge-graph-watch: ## 🔁 Auto-regenerate the forge PDF after every producer fo
 
 forge-graphs: ## 📊 Fetch producer CSVs + regenerate BOTH forge PDFs (preview+preprod) now; one-shot, always renders
 	@FORCE=1 bash scripts/regen-forge-pdfs.sh
+
+forge-winrate: ## 🏆 AUTHORITATIVE per-net on-chain win rate (all 3 nets, #161); WINDOW=<n> NETS=<net> FETCH=0
+	@bash scripts/forge-winrate.sh
 
 forge-pdf-timer: ## ⏱  Install/refresh the launchd timer that keeps both forge PDFs current per forge (ARGS=--uninstall to remove)
 	@bash scripts/install-forge-pdf-timer.sh $(if $(strip $(ARGS)),$(strip $(ARGS)),)

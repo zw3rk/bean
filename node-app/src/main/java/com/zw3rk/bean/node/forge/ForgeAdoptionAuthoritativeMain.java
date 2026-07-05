@@ -47,6 +47,9 @@ import java.util.Map;
  *   --now-slot     N     "tip" slot for settling (default = max slot in the metrics CSV)
  *   --throttle-ms  N     pause after each oracle hit (default 250)
  *   --attempts     N     oracle retry budget       (default 3)
+ *   --window       N     score only the last N forged blocks in the printed summary (0 = all;
+ *                        default 0). The full verdict list is still written to the out CSV — the
+ *                        window only narrows the printed headline to a RECENT rolling win rate.
  *   --dry-run            do not write the out CSV, just print the summary
  *   --verbose            print each block's verdict
  * </pre>
@@ -62,7 +65,7 @@ public final class ForgeAdoptionAuthoritativeMain {
       System.err.println(
           "usage: ForgeAdoptionAuthoritativeMain --network <preview|preprod|mainnet|leios>"
               + " [--metrics f] [--out f] [--outcomes f] [--settle-slots N] [--now-slot N]"
-              + " [--throttle-ms N] [--attempts N] [--dry-run] [--verbose]");
+              + " [--throttle-ms N] [--attempts N] [--window N] [--dry-run] [--verbose]");
       System.exit(2);
       return;
     }
@@ -72,6 +75,7 @@ public final class ForgeAdoptionAuthoritativeMain {
     long settleSlots = Long.parseLong(opt.getOrDefault("settle-slots", "120"));
     long throttleMs = Long.parseLong(opt.getOrDefault("throttle-ms", "250"));
     int attempts = Integer.parseInt(opt.getOrDefault("attempts", "3"));
+    int window = Integer.parseInt(opt.getOrDefault("window", "0"));
     boolean dryRun = opt.containsKey("dry-run");
     boolean verbose = opt.containsKey("verbose");
 
@@ -122,7 +126,9 @@ public final class ForgeAdoptionAuthoritativeMain {
     }
 
     Map<String, String> lossKinds = ForgeOutcomesCsv.readLossKindByHash(outcomes);
-    Summary summary = ForgeWinRateSummary.of(verdicts, lossKinds);
+    // The printed headline is windowed to the most recent --window forges (0 = all); the full
+    // verdict list below is still cached, so the window narrows only what an operator reads.
+    Summary summary = ForgeWinRateSummary.ofWindow(verdicts, window, lossKinds);
     System.out.println(summary.render(network));
 
     if (!dryRun) {

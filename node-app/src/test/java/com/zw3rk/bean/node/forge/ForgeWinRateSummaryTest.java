@@ -111,4 +111,33 @@ final class ForgeWinRateSummaryTest {
     assertEquals(0, s.total());
     assertEquals(0.0, s.winRatePct(), 1e-9);
   }
+
+  @Test
+  void windowScoresOnlyTheMostRecentForges() {
+    // 20 verdicts oldest→newest: the first 10 orphaned, the last 10 adopted. All-time is 50%, but a
+    // window of 10 sees only the recent adopted tail → 100%. This is the rolling-recency knob the
+    // `make forge-winrate` monitor uses to reflect a fix (e.g. peer-rank-adoption) that only just
+    // landed, instead of dragging the headline down with pre-fix history.
+    List<Verdict> vs = new ArrayList<>();
+    for (int i = 0; i < 10; i++) {
+      vs.add(v(i, AdoptionStatus.ORPHANED));
+    }
+    for (int i = 10; i < 20; i++) {
+      vs.add(v(i, AdoptionStatus.ADOPTED));
+    }
+    assertEquals(50.0, ForgeWinRateSummary.of(vs, Map.of()).winRatePct(), 1e-9, "all-time = 50%");
+    Summary w = ForgeWinRateSummary.ofWindow(vs, 10, Map.of());
+    assertEquals(10, w.total(), "window scores only the last 10 forges");
+    assertEquals(10, w.landed());
+    assertEquals(0, w.orphaned());
+    assertEquals(100.0, w.winRatePct(), 1e-9, "recent tail = 100%");
+  }
+
+  @Test
+  void windowLargerThanInputOrNonPositiveMeansAll() {
+    List<Verdict> vs = List.of(v(0, AdoptionStatus.ADOPTED), v(1, AdoptionStatus.ORPHANED));
+    assertEquals(2, ForgeWinRateSummary.ofWindow(vs, 0, Map.of()).total(), "window<=0 ⇒ all");
+    assertEquals(2, ForgeWinRateSummary.ofWindow(vs, 99, Map.of()).total(), "window>size ⇒ all");
+    assertEquals(50.0, ForgeWinRateSummary.ofWindow(vs, 99, Map.of()).winRatePct(), 1e-9);
+  }
 }
