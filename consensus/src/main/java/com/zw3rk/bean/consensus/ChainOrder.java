@@ -91,6 +91,21 @@ public final class ChainOrder {
     return Arrays.compareUnsigned(ours.tieBreakVRF(), cand.tieBreakVRF()) > 0;
   }
 
+  /**
+   * #175 (leios follow fork-convergence): whether two equal-height tips are close enough in slot
+   * for the Praos VRF tiebreak to be armed under this flavor — i.e. genuinely comparable siblings
+   * rather than "incomparable, keep first-seen" (Conway {@code RestrictedVRFTiebreaker 5}: within 5
+   * slots). Exposed so the {@link MultiPeerSelection} equal-height self-abandon reuses the SAME
+   * window this comparator folds — never a re-invented distance rule — abandoning our own forge
+   * only to a VRF-comparable competing branch and keeping ours (matching {@link #preferCandidate})
+   * against an out-of-window sibling the order has no basis to prefer. Slot equality/adjacency, not
+   * block height, is checked here — call it only after confirming {@code a.blockNo() ==
+   * b.blockNo()}.
+   */
+  public boolean withinVrfWindow(SelectView a, SelectView b) {
+    return vrfArmed(a, b);
+  }
+
   /** Whether the VRF tiebreak is consulted for this pair, per the flavor. */
   private boolean vrfArmed(SelectView a, SelectView b) {
     return switch (flavor) {

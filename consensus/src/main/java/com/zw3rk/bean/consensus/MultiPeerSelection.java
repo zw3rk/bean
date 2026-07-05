@@ -41,11 +41,14 @@ import java.util.TreeMap;
  * is our own forge and it happens to win the VRF tiebreak, strict Praos keeps it — but a private
  * forge no peer can pull is a guaranteed orphan, and re-forging on it strands the producer on a
  * losing fork forever (the #114 100%-orphan strand). Under the {@code abandonOwnForkAtEqualHeight}
- * policy an equal-height competing branch (a <em>different</em> block, i.e. the network's chain) is
- * always preferred over our own tip, so bean rejoins the network chain the instant the network
- * matches our height and the next forge gets a fair shot on the adopted tip. It is OFF for a pure
- * follower and for a producer <em>with</em> a diffusion relay (preview/preprod, whose forges reach
- * the network via {@code --relay} and must keep the strict VRF tiebreak they legitimately win).
+ * policy an equal-height competing branch (a <em>different</em> block, i.e. the network's chain)
+ * <em>within the {@link ChainOrder} VRF-comparability window</em> (#175) is preferred over our own
+ * tip, so bean rejoins the network chain the instant the network matches our height and the next
+ * forge gets a fair shot on the adopted tip. An out-of-window equal-height sibling is
+ * <em>incomparable</em> under Praos (keep first-seen), so we keep ours rather than churn onto it —
+ * the leios fork-convergence RCA. It is OFF for a pure follower and for a producer <em>with</em> a
+ * diffusion relay (preview/preprod, whose forges reach the network via {@code --relay} and must
+ * keep the strict VRF tiebreak they legitimately win).
  */
 public final class MultiPeerSelection {
 
@@ -116,7 +119,20 @@ public final class MultiPeerSelection {
     // over our own un-diffusable forge — keeping ours is a guaranteed orphan. A strictly shorter
     // candidate is never abandoned to (our newest block may yet be adopted), nor a peer serving OUR
     // OWN block back (same view ⇒ not a competing branch — our block is diffusing).
-    if (bestView.blockNo() == ourTip.blockNo() && !sameBlock(ourTip, bestView)) {
+    //
+    // #175 (leios follow fork-convergence): gate the abandon on the ChainOrder VRF-comparability
+    // WINDOW. An equal-height sibling more than the flavor's window away in slot is "incomparable"
+    // under Praos (keep first-seen), so abandoning to it is not evidence-based convergence — it is
+    // the fork-churn the leios RCA root-caused: bean abandoned its own 134398@3239458 for a peer's
+    // 134398@3239500 (42 slots away ≫ the 5-slot window), landing on a worse sibling, then reorged
+    // (248 reorgs, re-anchoring to the same ancestor). In-window competitors (the common same-slot
+    // fork) STILL abandon, so #171's strand-escape is preserved intact; out-of-window we keep ours
+    // (matching {@link ChainOrder#preferCandidate}) and let clause-1 longest-chain converge us by
+    // length when the network's branch actually outgrows ours. Reuses the comparator's own window —
+    // no re-invented distance rule.
+    if (bestView.blockNo() == ourTip.blockNo()
+        && !sameBlock(ourTip, bestView)
+        && order.withinVrfWindow(ourTip, bestView)) {
       return Optional.of(bestCand);
     }
     return Optional.empty();
