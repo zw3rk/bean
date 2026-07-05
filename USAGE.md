@@ -486,10 +486,14 @@ nix develop -c bash scripts/offload-db-to-cardano.sh /path/to/other/worktree
 
 Fast-iteration dev harness for the `sentry.kalxas.com` SPA (`cloud/sentry-api-cf/public/`).
 No bundler, no Cloudflare deps, zero external npm packages — pure Node 18+ built-ins.
+Phase 2 adds a Figma-style comment-loop: click to annotate any element in the live SPA,
+and an agent (Claude Code / Codex) reads the queue, implements the fix, and live-reload
+shows the result.
 
 ```sh
 make observatory-dev              # serves http://localhost:8788/ (default port)
 PORT=9000 make observatory-dev    # custom port
+make observatory-dev-test         # unit-test comment logic (no server needed)
 ```
 
 What it does:
@@ -506,6 +510,85 @@ What it does:
       scroll position, open panels, selected network chip, etc.)
     - `.js` / `.html` changes → `location.reload()`
   Changes are debounced 50 ms so a single save doesn't trigger two reloads.
+- **Comment overlay** (`dev-annotate.js`, injected at `<script defer src="/dev-annotate.js">`) —
+  the comment loop is explained in the next section.
 
 For fullstack work (Worker logic changes or SQL queries against ClickHouse) use `make sentry-api-cf-dev`
 (wrangler miniflare) together with an SSH tunnel to the ClickHouse instance on the intelligence box.
+
+### Comment-loop API
+
+Three endpoints, all served under `/__dev/` (never forwarded to the production Worker):
+
+| Method | Path              | Description |
+|--------|-------------------|-------------|
+| POST   | `/__dev/comment`  | Store a new comment. Body: see schema below. Returns the stored record. |
+| GET    | `/__dev/comments` | Return the current merged state for all comments (latest status per id). |
+| POST   | `/__dev/resolve`  | Resolve a comment. Body: `{"id":"c-…"}`. Returns `{id, status:"resolved", ts}`. |
+
+Comments are stored in `.observatory-dev/comments.jsonl` (git-ignored).
+
+### JSONL schema
+
+Every line is a valid JSON object terminated by `\n`.  Two record kinds:
+
+**Full comment** (written by the browser overlay on submit):
+```jsonc
+{
+  "id":          "c-1751716800000-a3f2x",   // "c-" + Date.now() + "-" + random suffix
+  "ts":          "2026-07-05T10:00:00.000Z", // ISO-8601 creation time
+  "url":         "http://localhost:8788/",
+  "selector":    "#block-count",             // stable CSS selector for the element
+  "rect":        { "x": 10, "y": 20, "w": 300, "h": 48 }, // viewport-relative bounding rect
+  "elementHtml": "<div id=\"block-count\" class=\"stat\">…", // truncated outerHTML (≤500 chars)
+  "comment":     "Change the text colour to match the amber theme",
+  "status":      "open"
+}
+```
+
+**Status update** (written by `POST /__dev/resolve` or directly by an agent):
+```jsonc
+{ "id": "c-1751716800000-a3f2x", "status": "resolved", "ts": "2026-07-05T10:05:00.000Z" }
+```
+
+`GET /__dev/comments` applies **last-status-wins**: if multiple status-update lines exist for
+the same `id`, the last one in the file is used.  The base comment fields (selector, rect,
+elementHtml, comment) are always preserved from the first full-comment line.
+
+### How an agent drives the loop
+
+An agent (Claude Code, Codex, or a background script) can implement the full comment→fix→resolve
+cycle as follows:
+
+1. **Watch the queue**: poll `GET http://localhost:8788/__dev/comments` every few seconds, or
+   tail `.observatory-dev/comments.jsonl` with `fs.watch`.  Filter for `status:"open"` records.
+
+2. **Read context**: for each open comment, use `selector` to locate the element in
+   `cloud/sentry-api-cf/public/*.{html,js,css}`, and combine `elementHtml` + `comment` to
+   understand the requested change.
+
+3. **Implement the fix**: edit the relevant file(s) in `cloud/sentry-api-cf/public/`.
+   The dev server's `fs.watch` detects the change and sends a live-reload SSE event;
+   `.css` saves hot-swap in place, `.js`/`.html` trigger a full reload.
+
+4. **Mark resolved**: `POST http://localhost:8788/__dev/resolve` with `{"id":"<comment-id>"}`.
+   The pin on that element turns green.  The next poll cycle confirms the state.
+
+The agent never needs a screenshot: `selector + rect + elementHtml + comment` provides enough
+context for targeted edits in the source files.  Use the browser tool for visual confirmation
+only when the spec requires it.
+
+#### Example agent shell one-liner (bash watch loop)
+
+```sh
+# Tail the queue and auto-resolve when a fix is applied (replace FIX_COMMENT with real logic)
+while true; do
+  open_ids=$(curl -s http://localhost:8788/__dev/comments | jq -r '.[] | select(.status=="open") | .id')
+  for id in $open_ids; do
+    # … implement the fix here …
+    curl -s -X POST http://localhost:8788/__dev/resolve \
+      -H 'content-type: application/json' -d "{\"id\":\"$id\"}" > /dev/null
+  done
+  sleep 2
+done
+```

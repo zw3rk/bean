@@ -78,6 +78,9 @@ artifacts/
 # build/sentry-dist each run, so the bundled jars are build artifacts, not source.
 /cloud/sentry-fly/sentry-agent/
 
+# Observatory dev-harness comment queue — local dev-only; never committed.
+/.observatory-dev/
+
 # producer runtime telemetry (bean.forge.csv default + diffusion)
 /forge-metrics.csv
 /forge-diffusion.csv

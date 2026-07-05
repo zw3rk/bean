@@ -13,6 +13,12 @@
 //       .css change  → hot-swap the matching <link> (no full reload — keeps page state)
 //       .js / .html  → location.reload()
 //     Rapid saves are debounced (50 ms).
+//   - Comment overlay (Phase 2): Figma-style pin-and-comment loop.
+//       POST /__dev/comment   → append a comment to .observatory-dev/comments.jsonl
+//       GET  /__dev/comments  → return latest-status-per-id as a JSON array
+//       POST /__dev/resolve   → mark a comment resolved (last-status-wins in the jsonl)
+//     The dev-annotate.js overlay (injected into index.html) drives this from the browser.
+//     The .observatory-dev/ directory is git-ignored.
 //
 // Usage:
 //   node scripts/observatory-dev.mjs            # PORT=8788 (default)
@@ -26,6 +32,7 @@ import https from "node:https";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { latestComments } from "./observatory-dev-core.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -37,6 +44,58 @@ const BASIC_AUTH = "Basic " + Buffer.from("kalxas:beta").toString("base64");
 const PORT = parseInt(process.env.PORT || "8788", 10);
 const LIVERELOAD_PATH = "/__livereload";
 const DEBOUNCE_MS = 50;
+
+// ── Comment store paths ────────────────────────────────────────────────────────────────────────────
+
+/** Local dev-only directory (git-ignored) that holds the comment queue. */
+const DEV_DIR = path.join(REPO_ROOT, ".observatory-dev");
+const COMMENTS_FILE = path.join(DEV_DIR, "comments.jsonl");
+
+/** Ensure .observatory-dev/ exists (idempotent). */
+function ensureDevDir() {
+  if (!fs.existsSync(DEV_DIR)) fs.mkdirSync(DEV_DIR, { recursive: true });
+}
+
+/**
+ * Append a single JSON record as a newline-terminated line to the comments file.
+ * Creates the file (and parent dir) on first call.
+ *
+ * @param {object} record
+ */
+function appendCommentLine(record) {
+  ensureDevDir();
+  fs.appendFileSync(COMMENTS_FILE, JSON.stringify(record) + "\n", "utf8");
+}
+
+/**
+ * Read comments.jsonl and return the current merged state (latest status per id).
+ * Delegates to the pure latestComments() from observatory-dev-core.mjs.
+ *
+ * @returns {object[]}
+ */
+function readComments() {
+  if (!fs.existsSync(COMMENTS_FILE)) return [];
+  const lines = fs.readFileSync(COMMENTS_FILE, "utf8").split("\n");
+  return latestComments(lines);
+}
+
+/** Consume the request body as a parsed JSON object (rejects on bad JSON). */
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      try { resolve(JSON.parse(Buffer.concat(chunks).toString("utf8"))); }
+      catch (e) { reject(e); }
+    });
+    req.on("error", reject);
+  });
+}
+
+/** Generate a collision-resistant comment id. */
+function randomId() {
+  return "c-" + Date.now() + "-" + Math.random().toString(36).slice(2, 8);
+}
 
 // ── MIME types ─────────────────────────────────────────────────────────────────────────────────────
 
@@ -96,11 +155,11 @@ fs.watch(PUBLIC_DIR, { recursive: true }, (_eventType, filename) => {
 // ── live-reload injection snippet ─────────────────────────────────────────────────────────────────
 
 /**
- * Tiny browser script injected before </head> in index.html:
+ * Snippet injected before </head> in index.html:
  *   1. Sets window.__OBSERVATORY_WS_BASE so chain-stream.js opens the WS at prod.
- *   2. Opens an EventSource to /__livereload; on message:
- *        css  → hot-swap matching <link> href (no full reload, preserves page state)
- *        js/html → location.reload()
+ *   2. Live-reload EventSource (css hot-swap / js+html full reload).
+ *   3. Loads the comment-overlay (dev-annotate.js) which is a no-op in production
+ *      because it guards on window.__OBSERVATORY_WS_BASE being present.
  */
 const INJECT_SCRIPT = `<script>
 /* observatory-dev — injected by scripts/observatory-dev.mjs; absent in production */
@@ -128,6 +187,7 @@ window.__OBSERVATORY_WS_BASE = 'wss://sentry-api.kalxas.com';
   es.onerror = function() { /* silently retry — EventSource reconnects automatically */ };
 })();
 </script>
+<script defer src="/dev-annotate.js"></script>
 </head>`;
 
 // ── REST proxy helper ──────────────────────────────────────────────────────────────────────────────
@@ -212,6 +272,24 @@ function serveStatic(filePath, res) {
   });
 }
 
+// ── JSON response helper ───────────────────────────────────────────────────────────────────────────
+
+function jsonOk(res, data) {
+  const buf = Buffer.from(JSON.stringify(data), "utf8");
+  res.writeHead(200, {
+    "content-type":   "application/json; charset=utf-8",
+    "content-length": buf.length,
+    "cache-control":  "no-store",
+  });
+  res.end(buf);
+}
+
+function jsonErr(res, status, message) {
+  const buf = Buffer.from(JSON.stringify({ error: message }), "utf8");
+  res.writeHead(status, { "content-type": "application/json; charset=utf-8", "content-length": buf.length });
+  res.end(buf);
+}
+
 // ── request router ─────────────────────────────────────────────────────────────────────────────────
 
 const server = http.createServer((req, res) => {
@@ -231,13 +309,59 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  // 2. REST proxy: forward /v1/* to prod (with auth)
+  // 2. Comment overlay API endpoints (dev-only; never forwarded to prod)
+  //
+  // POST /__dev/comment — store a new comment from the browser overlay.
+  //   Body: {id?, ts?, url, selector, rect:{x,y,w,h}, elementHtml, comment, status?}
+  //   The server fills in id and ts if absent.  Returns the stored record.
+  if (pathname === "/__dev/comment" && req.method === "POST") {
+    readJsonBody(req).then((body) => {
+      if (!body.selector || !body.comment || !body.url) {
+        return jsonErr(res, 400, "selector, comment, and url are required");
+      }
+      const record = {
+        id:          body.id          || randomId(),
+        ts:          body.ts          || new Date().toISOString(),
+        url:         body.url,
+        selector:    body.selector,
+        rect:        body.rect        || {},
+        elementHtml: (body.elementHtml || "").slice(0, 500), // cap at 500 chars
+        comment:     body.comment,
+        status:      body.status      || "open",
+      };
+      appendCommentLine(record);
+      console.log(`[comment] #${record.id} — ${record.selector}: ${record.comment.slice(0, 60)}`);
+      jsonOk(res, record);
+    }).catch((e) => jsonErr(res, 400, "invalid JSON: " + e.message));
+    return;
+  }
+
+  // GET /__dev/comments — return latest state for every comment (last-status-wins).
+  if (pathname === "/__dev/comments" && req.method === "GET") {
+    jsonOk(res, readComments());
+    return;
+  }
+
+  // POST /__dev/resolve — mark a comment resolved.
+  //   Body: {id}
+  if (pathname === "/__dev/resolve" && req.method === "POST") {
+    readJsonBody(req).then((body) => {
+      if (!body.id) return jsonErr(res, 400, "id is required");
+      const update = { id: body.id, status: "resolved", ts: new Date().toISOString() };
+      appendCommentLine(update);
+      console.log(`[comment] resolved #${body.id}`);
+      jsonOk(res, update);
+    }).catch((e) => jsonErr(res, 400, "invalid JSON: " + e.message));
+    return;
+  }
+
+  // 3. REST proxy: forward /v1/* to prod (with auth)
   if (pathname.startsWith("/v1/")) {
     proxyV1(req, res);
     return;
   }
 
-  // 3. Static files from public/
+  // 4. Static files from public/
   // Map "/" → "index.html", and any path without extension → try index.html
   let filePath = path.join(PUBLIC_DIR, pathname === "/" ? "index.html" : pathname);
   // Security: reject path traversal outside PUBLIC_DIR
@@ -257,7 +381,9 @@ server.listen(PORT, "127.0.0.1", () => {
   console.log(`  SPA:           ${url}/`);
   console.log(`  REST proxy:    ${url}/v1/* → ${PROD_API}/v1/*  (Basic kalxas:beta)`);
   console.log(`  WS:            wss://sentry-api.kalxas.com/v1/stream  (prod, stealth-exempt)`);
-  console.log(`  Live-reload:   ${url}${LIVERELOAD_PATH}  (SSE, recursive watch on public/)\n`);
+  console.log(`  Live-reload:   ${url}${LIVERELOAD_PATH}  (SSE, recursive watch on public/)`);
+  console.log(`  Comment API:   POST /__dev/comment  GET /__dev/comments  POST /__dev/resolve`);
+  console.log(`  Comments:      .observatory-dev/comments.jsonl  (git-ignored)\n`);
   console.log(`  CSS changes hot-swap in place; JS/HTML changes trigger a full reload.\n`);
   console.log(`  Stop with Ctrl-C.\n`);
 });
