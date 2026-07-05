@@ -496,3 +496,40 @@ AS SELECT
     count()             AS trades
 FROM sentry.dex_swap
 GROUP BY network, pair, day;
+
+-- ── historical protocol-version backfill (task #70) ──────────────────────────────────────────────
+-- One row per settled block: the protocol version carried in the block header, plus the block's
+-- identity fields. Populated once (and idempotently on re-runs) by bean-index's
+-- BlockVersionBackfill scanning the local ImmutableDb — the sentry event stream is forward-only,
+-- so historical data can only be recovered via this dedicated header-only scan.
+--
+-- Column naming deliberately mirrors sentry.block_header_seen (protocol_major / protocol_minor /
+-- issuer_vkey_hash) so the observatory can UNION this table with the live block_header_seen view
+-- to build a continuous, gap-free per-block protocol-version timeline:
+--
+--   SELECT network, block_no, slot_no, protocol_major, protocol_minor, issuer_vkey_hash, block_hash
+--   FROM sentry.block_version
+--   UNION ALL
+--   SELECT network, block_no, slot_no,
+--          JSONExtractUInt(payload, 'protocol_major') AS protocol_major,
+--          JSONExtractUInt(payload, 'protocol_minor') AS protocol_minor,
+--          issuer_vkey_hash, block_hash
+--   FROM sentry.block_header_seen
+--   WHERE protocol_major > 0   -- sentry events predating protocol-version capture have 0
+--
+-- ReplacingMergeTree on (network, block_no) makes repeated backfill runs safe: duplicate rows for
+-- the same block are collapsed on background merge. A partial or interrupted backfill can be
+-- restarted from the beginning with no additional deduplication logic.
+CREATE TABLE IF NOT EXISTS sentry.block_version
+(
+    network          LowCardinality(String),   -- preview | preprod | mainnet | leios | …
+    block_no         UInt64,                   -- the canonical block number (chain height)
+    slot_no          UInt64,
+    protocol_major   UInt32,                   -- declared protocol version in the block header
+    protocol_minor   UInt32,
+    issuer_vkey_hash String,                   -- Blake2b-224 hex of the cold vkey == pool id (56 chars)
+    block_hash       String                    -- chain-sync Point hash, Blake2b-256 hex (64 chars)
+)
+ENGINE = ReplacingMergeTree
+ORDER BY (network, block_no);
+
