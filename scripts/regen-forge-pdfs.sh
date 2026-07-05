@@ -45,14 +45,17 @@ SCP=(scp -q -o IdentityAgent=none -o ConnectTimeout=8)
 # forge-run-<net>.csv (WP1 run provenance) + forge-stage-detail-<net>.csv (WP3b body+KES split) are
 # OPTIONAL producer v2 artifacts: they do not exist until the Java side deploys them, so a missing
 # source is expected — scp fetches whatever is present and the trailing `|| true` swallows the rest.
-"${SCP[@]}" "$HOST:bean/forge-metrics-preview.csv" "$HOST:bean/forge-diffusion-preview.csv" "$HOST:bean/forge-restarts-preview.csv" "$HOST:bean/forge-run-preview.csv" "$HOST:bean/forge-stage-detail-preview.csv" "$STG/" 2>/dev/null || true
-"${SCP[@]}" "$HOST:forge-metrics-preprod.csv"      "$HOST:forge-diffusion-preprod.csv"      "$HOST:forge-restarts-preprod.csv"      "$HOST:forge-run-preprod.csv"      "$HOST:forge-stage-detail-preprod.csv"      "$STG/" 2>/dev/null || true
+# forge-adoption-ledger-<net>.csv (the SUPERSEDED follow-back tracker) rides along too: #152 shows it
+# in the report LABELLED unreliable so the old ~0% number is visible but never trusted (a missing file
+# simply omits the note). The AUTHORITATIVE CSV is generated locally below (it needs the #150 oracle).
+"${SCP[@]}" "$HOST:bean/forge-metrics-preview.csv" "$HOST:bean/forge-diffusion-preview.csv" "$HOST:bean/forge-restarts-preview.csv" "$HOST:bean/forge-run-preview.csv" "$HOST:bean/forge-stage-detail-preview.csv" "$HOST:bean/forge-adoption-ledger-preview.csv" "$STG/" 2>/dev/null || true
+"${SCP[@]}" "$HOST:forge-metrics-preprod.csv"      "$HOST:forge-diffusion-preprod.csv"      "$HOST:forge-restarts-preprod.csv"      "$HOST:forge-run-preprod.csv"      "$HOST:forge-stage-detail-preprod.csv"      "$HOST:forge-adoption-ledger-preprod.csv"      "$STG/" 2>/dev/null || true
 # leios CSVs live in ~/bean/leios/ (the 3rd producer, magic-164). There is no leios.koios.rest — its
 # on-chain fate is tracked separately via kleioscan. FIX 3: the adoption watcher writes DECIDED
 # verdicts to forge-adoption-decided-leios.csv (block_no,verdict,slot,our_hash,canonical_hash), which
 # forge_prepare reads so leios blocks map to the SAME landed/orphaned outcomes as preview/preprod —
 # fetched here next to the other leios CSVs (a missing file skips cleanly via the trailing `|| true`).
-"${SCP[@]}" "$HOST:bean/leios/forge-metrics-leios.csv" "$HOST:bean/leios/forge-diffusion-leios.csv" "$HOST:bean/leios/forge-restarts-leios.csv" "$HOST:bean/leios/forge-run-leios.csv" "$HOST:bean/leios/forge-stage-detail-leios.csv" "$HOST:bean/leios/forge-adoption-decided-leios.csv" "$STG/" 2>/dev/null || true
+"${SCP[@]}" "$HOST:bean/leios/forge-metrics-leios.csv" "$HOST:bean/leios/forge-diffusion-leios.csv" "$HOST:bean/leios/forge-restarts-leios.csv" "$HOST:bean/leios/forge-run-leios.csv" "$HOST:bean/leios/forge-stage-detail-leios.csv" "$HOST:bean/leios/forge-adoption-decided-leios.csv" "$HOST:bean/leios/forge-adoption-ledger-leios.csv" "$STG/" 2>/dev/null || true
 
 cd "$REPO" || exit 1
 # WP5.1 (aggregate freshness): track whether ANY copied CSV changed this run — independent of whether
@@ -66,6 +69,8 @@ for NET in preview preprod leios; do
   sRUN="$STG/forge-run-$NET.csv";          RUN="$CSVD/forge-run-$NET.csv"
   sDET="$STG/forge-stage-detail-$NET.csv"; DET="$CSVD/forge-stage-detail-$NET.csv"
   sADEC="$STG/forge-adoption-decided-$NET.csv"; ADEC="$CSVD/forge-adoption-decided-$NET.csv"  # FIX 3: leios only
+  sLED="$STG/forge-adoption-ledger-$NET.csv";   LED="$CSVD/forge-adoption-ledger-$NET.csv"    # #152 superseded follow-back
+  A="$CSVD/forge-adoption-authoritative-$NET.csv"                                             # #152 headline win-rate truth
   PDF="$OUT/bean-$NET-forges.pdf"
   [ -s "$sM" ] || { echo "  (no $NET metrics CSV — skipping)" >&2; continue; }
   # Re-render only when the fetched inputs changed (a new forge) — else FORCE or a missing PDF. A
@@ -85,6 +90,8 @@ for NET in preview preprod leios; do
   [ -s "$sRUN" ] && cp "$sRUN" "$RUN"
   [ -s "$sDET" ] && cp "$sDET" "$DET"
   [ -s "$sADEC" ] && cp "$sADEC" "$ADEC"
+  # #152: the superseded follow-back ledger (shown, labelled unreliable). A change is a real change.
+  [ -s "$sLED" ] && { cmp -s "$sLED" "$LED" 2>/dev/null || { changed=1; csv_changed=1; }; cp "$sLED" "$LED"; }
   [ -n "$changed" ] || continue
   # On-chain fate via that network's Koios (block hash canonical? → landed; else who won the height →
   # lost VRF tiebreak / lost propagation race). INCREMENTAL: settled fates are cached, only new/"unknown"
@@ -98,6 +105,18 @@ for NET in preview preprod leios; do
       bash scripts/forge-outcomes.sh "$M" "$O" "https://$NET.koios.rest/api/v1" >/dev/null 2>&1 \
       || echo "  ($NET fate step skipped — Koios/jq unavailable)" >&2
   fi
+  # #152: the AUTHORITATIVE on-chain win rate — the HEADLINE. The Java generator (reusing the #150
+  # ForgeAdoptionOracle) asks the real chain the fate of every SETTLED forged block, idempotently
+  # (terminal verdicts cached in $A) and rate-limit-friendly, writing forge-adoption-authoritative-
+  # <net>.csv next to the metrics. Works for ALL nets incl leios (KleioScan), unifying its fate path.
+  # forge-metrics.R prefers $A for the landed/orphaned verdict; forge-outcomes ($O) stays the
+  # loss_kind source for the inherent(VRF)/fixable(propagation) split. Best-effort: a missing build
+  # or an unreachable oracle simply leaves $A as-is (report falls back to forge-outcomes).
+  nix develop --accept-flake-config -c \
+    gradle -q :node-app:forgeAdoptionAuthoritative \
+      -PadoptionArgs="--network $NET --metrics $M --out $A --outcomes $O --settle-slots 120" \
+      >/dev/null 2>&1 \
+    || echo "  ($NET authoritative win-rate step skipped — build/oracle unavailable)" >&2
   # Generation is LOCAL and the PDFs STAY local — never pushed back to the producer (darwin-2 owns only
   # the raw CSV data; render + artifacts live here on the dev box with R). OUTCOMES=0 so `make` does
   # not re-run its own (preview-only) fate step — we classified above, network-scoped.
