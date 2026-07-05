@@ -66,7 +66,8 @@ public record NodeConfig(
     Path relayAuthSkey,
     Path relayAuthCert,
     // FAD-11: public fan-out endpoints that must prove they carry this producer's tip before the
-    // producer is allowed to forge. These are the relay's public listen ports (e.g. :3003), distinct
+    // producer is allowed to forge. These are the relay's public listen ports (e.g. :3003),
+    // distinct
     // from --relay's producer dial-in upstream-listen ports (e.g. :4003).
     List<String> relayHealth,
     long relayHealthTimeoutSeconds,
@@ -74,7 +75,15 @@ public record NodeConfig(
     Path dbDir,
     // M9 (Leios): --leios-produce enables live EB/vote/cert production on a Dijkstra/Leios net.
     boolean leiosProduce,
-    LeiosWire leiosWire) {
+    LeiosWire leiosWire,
+    // #171 Lever 2: --abandon-equal-height-fork forces the equal-height self-abandon ON for a
+    // producer EVEN WITH a diffusion relay. The default gate (producerMode && relays.isEmpty())
+    // disables abandon whenever --relay is present, which is fatal on Musashi/magic-164: bean owns
+    // a relay there yet the network still orphans its forge, so at equal height it must abandon its
+    // private fork for the network branch rather than strand on a 100%-orphan fork. Preview/preprod
+    // legitimately win with the relay assumption and MUST NOT flip, so this is opt-in per-net (the
+    // leios supervisor sets it); preview/preprod leave it off. See abandonOwnForkAtEqualHeight().
+    boolean abandonEqualHeightFork) {
 
   /**
    * The Leios wire bean opens on a follow link. {@code NONE} = open no Leios mini-protocols (forge
@@ -184,6 +193,21 @@ public record NodeConfig(
             throw new IllegalArgumentException("--peer-rank: adoption|tip-delivery, got: " + s);
       };
     }
+  }
+
+  /**
+   * #171 Lever 2: the effective equal-height self-abandon policy for the multi-peer producer path
+   * (wired into {@link com.zw3rk.bean.consensus.MultiPeerSelection}). A <em>producing</em>
+   * multi-peer node abandons its own un-diffusable forge for the network's equal-height branch when
+   * either it has no diffusion relay (the historical NAT'd-edge gate — {@code relays.isEmpty()}) OR
+   * {@code --abandon-equal-height-fork} forces it on despite an owned relay (the Musashi/magic-164
+   * case, where the network orphans bean's forge even though it owns a relay). A pure follower
+   * never abandons (it does not forge); a relayed producer <em>without</em> the flag keeps the
+   * strict VRF tiebreak (preview/preprod, which win with the relay assumption). This is the single
+   * source of truth for the flag {@code FullNodeMain} passes to {@code followMultiPeer}.
+   */
+  public boolean abandonOwnForkAtEqualHeight() {
+    return producerMode && relays.isEmpty();
   }
 
   /** Parse the command-line arguments into a {@link NodeConfig}. */
@@ -357,6 +381,11 @@ public record NodeConfig(
     // BEAN_LEIOS_PRODUCE.
     boolean leiosProduce = isEnvTrue(System.getenv("BEAN_LEIOS_PRODUCE"));
     LeiosWire leiosWire = LeiosWire.CIP; // default preserves the bean↔bean devnet; magic-164 → none
+    // #171 Lever 2 --abandon-equal-height-fork (env BEAN_ABANDON_EQUAL_HEIGHT_FORK): force the
+    // equal-height self-abandon ON for a producer that owns a --relay (the leios/magic-164 case).
+    // OFF by default so preview/preprod keep the strict VRF tiebreak they win with the relay
+    // assumption; only the leios supervisor sets it. See abandonOwnForkAtEqualHeight().
+    boolean abandonEqualHeightFork = isEnvTrue(System.getenv("BEAN_ABANDON_EQUAL_HEIGHT_FORK"));
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--network" -> network = args[++i];
@@ -414,6 +443,7 @@ public record NodeConfig(
         case "--db-dir" -> dbDir = Path.of(args[++i]);
         case "--leios-produce" -> leiosProduce = true;
         case "--leios-wire" -> leiosWire = LeiosWire.valueOf(args[++i].trim().toUpperCase());
+        case "--abandon-equal-height-fork" -> abandonEqualHeightFork = true;
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
@@ -455,7 +485,8 @@ public record NodeConfig(
         relayHealthTimeoutSeconds,
         dbDir,
         leiosProduce,
-        leiosWire);
+        leiosWire,
+        abandonEqualHeightFork);
   }
 
   /** Whether an env-var value is set to a truthy token (1 / true / yes, case-insensitive). */

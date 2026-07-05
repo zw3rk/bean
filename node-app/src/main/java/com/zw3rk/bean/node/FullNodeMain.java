@@ -2266,7 +2266,10 @@ public final class FullNodeMain {
             // cannot reach the network, so at equal height it must abandon its private fork for the
             // network's branch (the leios/magic-164 case). A relayed producer (preview/preprod)
             // diffuses via --relay and keeps the strict VRF tiebreak; a pure follower never forges.
-            producerMode && cfg.relays().isEmpty(),
+            // Lever 2 (--abandon-equal-height-fork) forces abandon ON even with an owned relay for
+            // the leios/Musashi net that orphans bean's forge regardless — see
+            // NodeConfig#abandonOwnForkAtEqualHeight.
+            cfg.abandonOwnForkAtEqualHeight(),
             // From-genesis multi-peer seed: on a snapshot-less net (magic-164/leios) the per-peer
             // validators seed from the producer's own #119 nonce fold + #117 live distribution.
             // Non-null only when producing from genesis; on the snapshot path both are ignored.
