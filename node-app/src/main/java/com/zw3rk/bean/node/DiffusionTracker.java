@@ -84,11 +84,20 @@ public final class DiffusionTracker implements DiffusionObserver {
   // columns keep carrying only the direct-peer paths, so pre-A1 rows and consumers still parse
   // byte-for-byte; a relay-only forge — which used to log announce=blank,n_pulls=0 while the block
   // LANDED — now records a non-zero relay metric. See lode/plan/relay-metrics-tracking.md §A.
+  // P3.2 (6.1): distinct_pulls + first_external_pull_ms are two FURTHER trailing columns (after
+  // relay_n_pulls) that measure REACH per block — how many DISTINCT external SPO peers pulled it,
+  // and how fast the first external pull arrived. "External" excludes the relay-egress link and the
+  // 10.2.0.1 WireGuard producer↔relay tunnel (see isExternalPeer), so a block that only reached our
+  // own relay/tunnel reads distinct_pulls=0 even though relay_n_pulls>0 — the honest network-reach
+  // signal the diffusion RCA needed. Both trail every earlier column, so pre-P3.2 positional/named
+  // readers are byte-for-byte unaffected. See
+  // lode/plan/forge-adoption-diffusion-improvement-plan.md
+  // §P3.2 (6.1).
   static final String CSV_HEADER =
       "forged_iso,slot,block_no,hash,announce_ms,n_pulls,"
           + "pull1_ms,pull2_ms,pull3_ms,pull4_ms,pull5_ms,"
           + "pull6_ms,pull7_ms,pull8_ms,pull9_ms,pull10_ms,ready_consumers,"
-          + "relay_announce_ms,relay_n_pulls\n";
+          + "relay_announce_ms,relay_n_pulls,distinct_pulls,first_external_pull_ms\n";
 
   private final Map<String, Entry> entries = new ConcurrentHashMap<>();
   // #102: announce times that arrived BEFORE register() — the append→serve race (ForgeLoop appends
@@ -237,12 +246,12 @@ public final class DiffusionTracker implements DiffusionObserver {
 
   @Override
   public void onPull(byte[] blockHash, long slot, String peer) {
-    recordPull(HexFormat.of().formatHex(blockHash), false);
+    recordPull(HexFormat.of().formatHex(blockHash), false, peer);
   }
 
   @Override
   public void onPull(byte[] blockHash, long slot, String peer, DiffusionPath path) {
-    recordPull(HexFormat.of().formatHex(blockHash), path.isRelayEgress());
+    recordPull(HexFormat.of().formatHex(blockHash), path.isRelayEgress(), peer);
   }
 
   /** Record the first announce for {@code key} into the direct or relay bucket. */
@@ -270,17 +279,19 @@ public final class DiffusionTracker implements DiffusionObserver {
   }
 
   /** Append a pull time for {@code key} into the direct or relay bucket (capped at MAX_PULLS). */
-  private void recordPull(String key, boolean relay) {
+  private void recordPull(String key, boolean relay, String peer) {
     long t = nowNanos.getAsLong();
+    boolean external = isExternalPeer(peer, relay);
     Entry e = entries.get(key);
     if (e == null) {
-      recordPendingPull(key, relay, t);
+      recordPendingPull(key, relay, t, peer, external);
       return;
     }
-    e.addPull(relay, t);
+    e.addPull(relay, t, peer, external);
   }
 
-  private void recordPendingPull(String key, boolean relay, long nanos) {
+  private void recordPendingPull(
+      String key, boolean relay, long nanos, String peer, boolean external) {
     Map<String, PendingPulls> stash = relay ? pendingRelayPull : pendingPull;
     if (!stash.containsKey(key) && stash.size() >= MAX_PENDING_PULL) {
       var it = stash.keySet().iterator();
@@ -289,7 +300,32 @@ public final class DiffusionTracker implements DiffusionObserver {
         it.remove();
       }
     }
-    stash.computeIfAbsent(key, ignored -> new PendingPulls()).add(nanos);
+    stash.computeIfAbsent(key, ignored -> new PendingPulls()).add(nanos, peer, external);
+  }
+
+  /**
+   * P3.2 (6.1): is {@code peer} a real EXTERNAL network peer — i.e. does a pull from it count as
+   * network reach? External excludes (a) the relay egress ({@code relay} = true / a {@code
+   * relay-egress:*} label), which is one hop to our own fly relay, not a distinct SPO; and (b) the
+   * {@code 10.2.0.1} WireGuard producer↔relay tunnel, our own internal link. A {@code null} peer
+   * (legacy/untagged serve) is conservatively treated as non-external so it can never inflate
+   * reach. Everything else — including a real SPO arriving over the reverse-SSH tunnel as {@code
+   * inbound:/127.0.0.1:<port>} — counts as external.
+   */
+  static boolean isExternalPeer(String peer, boolean relay) {
+    if (relay || peer == null) {
+      return false;
+    }
+    return !peer.startsWith("relay-egress:") && !peer.contains("10.2.0.1");
+  }
+
+  /**
+   * The earlier of two nanoTimes, treating {@link Long#MIN_VALUE} as "unset" — so folding the first
+   * external pull into an unset accumulator yields the pull's time (a plain {@code Math.min} would
+   * keep the {@code MIN_VALUE} sentinel forever). Used by {@code firstExternalPullNanos}.
+   */
+  private static long earlier(long current, long candidate) {
+    return current == Long.MIN_VALUE ? candidate : Math.min(current, candidate);
   }
 
   /** Emit the row for {@code key} (if still tracked) and stop tracking it. Idempotent. */
@@ -320,6 +356,12 @@ public final class DiffusionTracker implements DiffusionObserver {
     double relayAnnounceMs =
         ra == Long.MIN_VALUE ? Double.NaN : Math.max(0.0, (ra - e.forgeNanos) / 1e6);
     int relayPulls = e.relayPullCount.get();
+    // P3.2 (6.1): reach — distinct external SPO pullers, and the latency to the first external pull
+    // (clamped ≥0 like the announces; NaN ⇒ no external peer pulled ⇒ blank column).
+    int distinctPulls = e.distinctExternalPeers.size();
+    long fx = e.firstExternalPullNanos.get();
+    double firstExternalPullMs =
+        fx == Long.MIN_VALUE ? Double.NaN : Math.max(0.0, (fx - e.forgeNanos) / 1e6);
     csvSink.accept(
         diffusionCsvRow(
             e.forgedAt.toString(),
@@ -331,7 +373,9 @@ public final class DiffusionTracker implements DiffusionObserver {
             pullCount,
             e.readyConsumers,
             relayAnnounceMs,
-            relayPulls));
+            relayPulls,
+            distinctPulls,
+            firstExternalPullMs));
   }
 
   /**
@@ -349,7 +393,9 @@ public final class DiffusionTracker implements DiffusionObserver {
       int pullCount,
       int readyConsumers,
       double relayAnnounceMs,
-      int relayPulls) {
+      int relayPulls,
+      int distinctPulls,
+      double firstExternalPullMs) {
     StringBuilder sb = new StringBuilder(192);
     sb.append(forgedIso)
         .append(',')
@@ -383,6 +429,13 @@ public final class DiffusionTracker implements DiffusionObserver {
       sb.append(String.format(Locale.ROOT, "%.3f", relayAnnounceMs));
     }
     sb.append(',').append(relayPulls);
+    // P3.2 (6.1): distinct_pulls (a plain count; 0 = no external peer pulled) then
+    // first_external_pull_ms (blank when NaN ⇒ no external pull, mirroring announce_ms). Both trail
+    // relay_n_pulls so every earlier column is byte-for-byte unchanged.
+    sb.append(',').append(distinctPulls).append(',');
+    if (!Double.isNaN(firstExternalPullMs)) {
+      sb.append(String.format(Locale.ROOT, "%.3f", firstExternalPullMs));
+    }
     return sb.append('\n').toString();
   }
 
@@ -423,6 +476,14 @@ public final class DiffusionTracker implements DiffusionObserver {
     final AtomicLong relayAnnounceNanos = new AtomicLong(Long.MIN_VALUE);
     final AtomicInteger relayPullCount = new AtomicInteger();
     final List<Long> relayPullNanos = new ArrayList<>(); // guarded by itself; capped at MAX_PULLS
+    // P3.2 (6.1): REACH — the set of DISTINCT external SPO peer labels that pulled this block (its
+    // size is the distinct_pulls column) and the nanoTime of the FIRST external pull (first-wins
+    // CAS-min). Both exclude the relay egress + the 10.2.0.1 WG tunnel (see isExternalPeer), so
+    // they
+    // measure real network reach, not our own relay/tunnel. The set is a concurrent key-set because
+    // pulls arrive on many peer-serving virtual threads; it is naturally tiny (a handful of peers).
+    final java.util.Set<String> distinctExternalPeers = ConcurrentHashMap.newKeySet();
+    final AtomicLong firstExternalPullNanos = new AtomicLong(Long.MIN_VALUE);
 
     Entry(
         long slot,
@@ -439,7 +500,7 @@ public final class DiffusionTracker implements DiffusionObserver {
       this.readyConsumers = readyConsumers;
     }
 
-    void addPull(boolean relay, long nanos) {
+    void addPull(boolean relay, long nanos, String peer, boolean external) {
       AtomicInteger count = relay ? relayPullCount : pullCount;
       List<Long> samples = relay ? relayPullNanos : pullNanos;
       count.incrementAndGet();
@@ -447,6 +508,12 @@ public final class DiffusionTracker implements DiffusionObserver {
         if (samples.size() < MAX_PULLS) {
           samples.add(nanos);
         }
+      }
+      // P3.2 (6.1): fold an external pull into the per-block reach — distinct external peer +
+      // earliest external pull time. Non-external (relay egress / WG tunnel / untagged) is skipped.
+      if (external) {
+        distinctExternalPeers.add(peer);
+        firstExternalPullNanos.accumulateAndGet(nanos, DiffusionTracker::earlier);
       }
     }
 
@@ -462,24 +529,44 @@ public final class DiffusionTracker implements DiffusionObserver {
           samples.add(nanos);
         }
       }
+      // P3.2 (6.1): merge the pre-register external reach a stash accumulated (backfill on
+      // register).
+      distinctExternalPeers.addAll(snapshot.externalPeers());
+      if (snapshot.firstExternalNanos() != Long.MIN_VALUE) {
+        firstExternalPullNanos.accumulateAndGet(
+            snapshot.firstExternalNanos(), DiffusionTracker::earlier);
+      }
     }
   }
 
   private static final class PendingPulls {
     private final List<Long> samples = new ArrayList<>();
     private int count;
+    // P3.2 (6.1): pre-register reach, backfilled onto the Entry on register. externalPeers is
+    // uncapped (tiny — a handful of racing pulls); firstExternalNanos is the earliest external
+    // pull.
+    private final java.util.Set<String> externalPeers = new java.util.LinkedHashSet<>();
+    private long firstExternalNanos = Long.MIN_VALUE;
 
-    synchronized void add(long nanos) {
+    synchronized void add(long nanos, String peer, boolean external) {
       count++;
       if (samples.size() < MAX_PULLS) {
         samples.add(nanos);
       }
+      if (external) {
+        externalPeers.add(peer);
+        if (firstExternalNanos == Long.MIN_VALUE || nanos < firstExternalNanos) {
+          firstExternalNanos = nanos;
+        }
+      }
     }
 
     synchronized PullSnapshot snapshot() {
-      return new PullSnapshot(new ArrayList<>(samples), count);
+      return new PullSnapshot(
+          new ArrayList<>(samples), count, new ArrayList<>(externalPeers), firstExternalNanos);
     }
   }
 
-  private record PullSnapshot(List<Long> samples, int count) {}
+  private record PullSnapshot(
+      List<Long> samples, int count, List<String> externalPeers, long firstExternalNanos) {}
 }

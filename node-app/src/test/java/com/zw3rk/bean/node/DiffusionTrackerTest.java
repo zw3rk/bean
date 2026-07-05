@@ -56,11 +56,13 @@ final class DiffusionTrackerTest {
     assertEquals(1, f.rows.size());
     String[] c = f.rows.get(0).trim().split(",", -1);
     // #48: a trailing ready_consumers column was appended (col 16). A1: two more trailing columns —
-    // relay_announce_ms (17) + relay_n_pulls (18) — break out the relay-egress path, so 19 cols
+    // relay_announce_ms (17) + relay_n_pulls (18) — break out the relay-egress path. P3.2 (6.1):
+    // two
+    // FURTHER trailing columns — distinct_pulls (19) + first_external_pull_ms (20) — so 21 cols
     // now.
     // The legacy 3-arg onAnnounce/onPull calls above bucket as DIRECT, so the relay columns stay
     // blank/0 and the direct columns are byte-for-byte what they were pre-A1.
-    assertEquals(19, c.length, f.rows.get(0));
+    assertEquals(21, c.length, f.rows.get(0));
     assertEquals("115230955", c[1]); // slot
     assertEquals("4398374", c[2]); // block_no
     assertEquals("4bb31f", c[3]); // hash
@@ -73,6 +75,9 @@ final class DiffusionTrackerTest {
     assertEquals("", c[16]); // ready_consumers — no supplier wired ⇒ blank
     assertEquals("", c[17]); // relay_announce_ms — no relay-egress serve ⇒ blank
     assertEquals("0", c[18]); // relay_n_pulls — no relay-egress pulls ⇒ 0
+    // P3.2 (6.1): peerA + peerB are both external SPOs ⇒ reach 2, first external pull at +12.5ms.
+    assertEquals("2", c[19]); // distinct_pulls (distinct external peers)
+    assertEquals("12.500", c[20]); // first_external_pull_ms (the earliest external pull)
   }
 
   @Test
@@ -184,9 +189,12 @@ final class DiffusionTrackerTest {
             1,
             4, // ready_consumers
             9.5, // relay_announce_ms
-            1); // relay_n_pulls
+            1, // relay_n_pulls
+            3, // distinct_pulls
+            42.0); // first_external_pull_ms
     String[] c = row.trim().split(",", -1);
-    assertEquals(19, c.length); // #48 ready_consumers + A1 relay_announce_ms/relay_n_pulls
+    // #48 ready_consumers + A1 relay_announce_ms/relay_n_pulls + P3.2 distinct_pulls/first_ext_ms.
+    assertEquals(21, c.length);
     assertEquals("", c[4], "NaN announce ⇒ empty field");
     assertEquals("1", c[5]);
     assertEquals("7.250", c[6]);
@@ -194,6 +202,8 @@ final class DiffusionTrackerTest {
     assertEquals("4", c[16], "ready_consumers column");
     assertEquals("9.500", c[17], "relay_announce_ms");
     assertEquals("1", c[18], "relay_n_pulls");
+    assertEquals("3", c[19], "distinct_pulls");
+    assertEquals("42.000", c[20], "first_external_pull_ms");
     assertTrue(row.endsWith("\n"));
   }
 
@@ -214,12 +224,16 @@ final class DiffusionTrackerTest {
             0,
             -1,
             Double.NaN,
-            0);
+            0,
+            0, // distinct_pulls
+            Double.NaN); // first_external_pull_ms
     String[] c = row.trim().split(",", -1);
-    assertEquals(19, c.length);
+    assertEquals(21, c.length);
     assertEquals("", c[16], "unknown readiness ⇒ blank trailing field");
     assertEquals("", c[17], "no relay announce ⇒ blank relay_announce_ms");
     assertEquals("0", c[18], "no relay pulls ⇒ 0");
+    assertEquals("0", c[19], "no external pulls ⇒ distinct_pulls 0");
+    assertEquals("", c[20], "no external pull ⇒ blank first_external_pull_ms");
   }
 
   @Test
@@ -243,12 +257,16 @@ final class DiffusionTrackerTest {
     f.tracker.flush(HASH_HEX);
 
     String[] c = f.rows.get(0).trim().split(",", -1);
-    assertEquals(19, c.length);
+    assertEquals(21, c.length);
     assertEquals("4.000", c[4], "announce_ms is the direct-peer announce, not the relay one");
     assertEquals("1", c[5], "n_pulls counts only the direct-peer pull");
     assertEquals("9.000", c[6], "pull1_ms is the direct-peer pull");
     assertEquals("6.000", c[17], "relay_announce_ms is the relay-egress announce");
     assertEquals("1", c[18], "relay_n_pulls counts the relay-egress pull");
+    // P3.2 (6.1): the direct SOCAT_INBOUND peer is external (reach 1); the relay-egress pull is
+    // NOT.
+    assertEquals("1", c[19], "distinct_pulls counts only the external direct peer, not the relay");
+    assertEquals("9.000", c[20], "first_external_pull_ms is the direct external pull");
   }
 
   @Test
@@ -369,5 +387,76 @@ final class DiffusionTrackerTest {
 
     String[] c = rows.get(0).trim().split(",", -1);
     assertEquals("3", c[16], "ready_consumers captured at the forge instant, not at flush");
+  }
+
+  @Test
+  void distinctExternalReachExcludesRelayAndWgTunnelAndDedups() {
+    // P3.2 (6.1) regression: distinct_pulls counts DISTINCT external SPO peers only, and
+    // first_external_pull_ms is the earliest such pull. The relay egress and the 10.2.0.1 WG tunnel
+    // are OUR own links, not network reach, so they must NOT count — the exact confound the
+    // diffusion RCA hit (a block that only reached the relay/tunnel must read distinct_pulls=0).
+    Fixture f = new Fixture();
+    f.now.set(0); // forge instant
+    f.tracker.register(HASH, 5L, 9L);
+    f.now.set(3_000_000); // +3ms: the WG producer↔relay tunnel pulls — internal, NOT external
+    f.tracker.onPull(HASH, 5L, "inbound:/10.2.0.1:5555");
+    f.now.set(4_000_000); // +4ms: the relay egress pulls — internal, NOT external
+    f.tracker.onPull(HASH, 5L, "relay-egress:1.2.3.4:4001", DiffusionPath.RELAY_EGRESS);
+    f.now.set(6_000_000); // +6ms: a real external SPO pulls (first external)
+    f.tracker.onPull(HASH, 5L, "inbound:/127.0.0.1:40001");
+    f.now.set(8_000_000); // +8ms: the SAME external peer pulls again — distinct dedup ⇒ still 1
+    f.tracker.onPull(HASH, 5L, "inbound:/127.0.0.1:40001");
+    f.now.set(10_000_000); // +10ms: a second distinct external SPO pulls ⇒ reach 2
+    f.tracker.onPull(HASH, 5L, "outbound:2.3.4.5:3001");
+
+    f.tracker.flush(HASH_HEX);
+
+    String[] c = f.rows.get(0).trim().split(",", -1);
+    assertEquals(
+        "2", c[19], "reach = 2 distinct external peers (relay + WG tunnel excluded, deduped)");
+    assertEquals(
+        "6.000", c[20], "first_external_pull_ms is the first EXTERNAL pull (+6ms), not +3ms");
+  }
+
+  @Test
+  void relayAndTunnelOnlyForgeHasZeroExternalReach() {
+    // The confound in one row: a block that ONLY reached our relay + WG tunnel has real network
+    // reach 0 — even though relay_n_pulls / n_pulls are non-zero. This is what makes the
+    // attribution
+    // join able to say "diffused nowhere real" vs "diffused but lost fork-choice".
+    Fixture f = new Fixture();
+    f.now.set(0);
+    f.tracker.register(HASH, 1L, 1L);
+    f.now.set(5_000_000);
+    f.tracker.onPull(HASH, 1L, "relay-egress:1.2.3.4:4001", DiffusionPath.RELAY_EGRESS);
+    f.now.set(7_000_000);
+    f.tracker.onPull(HASH, 1L, "inbound:/10.2.0.1:9999");
+
+    f.tracker.flush(HASH_HEX);
+
+    String[] c = f.rows.get(0).trim().split(",", -1);
+    assertEquals("1", c[5], "the WG-tunnel pull still counts in the direct n_pulls");
+    assertEquals("1", c[18], "the relay pull still counts in relay_n_pulls");
+    assertEquals("0", c[19], "but external reach is 0 — relay + tunnel are our own links");
+    assertEquals("", c[20], "no external pull ⇒ blank first_external_pull_ms");
+  }
+
+  @Test
+  void backfillsExternalReachForPullServedBeforeRegister() {
+    // The #102/FAD-16 append→register race also applies to reach: an external pull that arrives
+    // before register() must still be counted (distinct_pulls) with its time preserved, not lost.
+    Fixture f = new Fixture();
+    f.now.set(2_000_000); // external pull at +2ms — BEFORE register
+    f.tracker.onPull(HASH, 1L, "inbound:/198.51.100.7:3001");
+    f.now.set(5_000_000); // register at +5ms (forge baseline)
+    f.tracker.register(HASH, 1L, 1L);
+
+    f.tracker.flush(HASH_HEX);
+
+    String[] c = f.rows.get(0).trim().split(",", -1);
+    assertEquals(
+        "1", c[19], "pre-register external pull is counted in distinct_pulls after register");
+    assertEquals(
+        "0.000", c[20], "its time is clamped to the forge instant (served before register)");
   }
 }

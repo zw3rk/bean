@@ -113,7 +113,9 @@ final class Regression_88_relay_egress_diffusion_tracked {
 
     assertEquals(1, rows.size());
     String[] c = rows.get(0).trim().split(",", -1);
-    assertEquals(19, c.length, rows.get(0));
+    // P3.2 (6.1) appended two trailing columns (distinct_pulls, first_external_pull_ms) ⇒ 21 now;
+    // the relay-egress columns (c[17]/c[18]) this test asserts keep their positions unchanged.
+    assertEquals(21, c.length, rows.get(0));
     assertEquals("", c[4], "no direct peer ⇒ legacy announce_ms blank");
     assertEquals("0", c[5], "no direct peer ⇒ legacy n_pulls 0");
     assertEquals("6.000", c[17], "relay_announce_ms is now populated (the relay-egress announce)");
