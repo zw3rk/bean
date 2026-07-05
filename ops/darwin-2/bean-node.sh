@@ -90,9 +90,14 @@ case "$NET" in
     # MULTI-PEER FOLLOW: --peers routes the follow through MultiPeerFollower (stall watchdog + fast
     # eviction + pipelined ChainSync + #171 equal-height self-abandon) so a single-upstream stall no
     # longer strands the producer on a stale fork. --target is KEPT (magic-164 + process marker;
-    # harmless on the multi-peer path). Needs the from-genesis multi-peer seed bundle. All magic-164
-    # stake advertises the one leios-node relay (peer-snapshot.json), so --ledger-peers only
-    # augments/churns it. Keep in SYNC with leios-supervisor.sh (the live launcher).
+    # harmless on the multi-peer path). Needs the from-genesis multi-peer seed bundle. The
+    # peer-snapshot.json bootstrap advertises ONE relay for 100% of stake, but the on-chain Dijkstra
+    # POOL REGISTRATIONS carry distinct SPO relays (the live follow already discovers ~10-14 of them);
+    # --ledger-peer-min-distinct 5 (#110) FLOORS the all-ledger fill at 5 distinct upstreams so the
+    # from-genesis σ under-credit (P3.1) cannot collapse the sqrt-weighted sample back to one hub —
+    # a corroborating peer set makes bestCandidateBlockNo track the network's canonical tip.
+    # preview/preprod OMIT the flag (0 ⇒ stake-weighted path unchanged). Keep in SYNC with
+    # leios-supervisor.sh (the live launcher).
     # --abandon-equal-height-fork (#171 Lever 2, RCA a9cd5e67): bean OWNS a --relay here, so the
     # default gate (producerMode && relays.isEmpty()) would DISABLE the equal-height self-abandon —
     # the ~99% leios orphan cause. Musashi orphans bean's forge regardless of the relay, so at equal
@@ -100,6 +105,7 @@ case "$NET" in
     # (they win with the relay assumption and keep the strict VRF tiebreak).
     ARGS=(--network leios --target leios-node.play.dev.cardano.org:3001:164 --db-dir db/leios
       --peers leios-node.play.dev.cardano.org:3001 --ledger-peers 8 --follow-pipeline-depth 16
+      --ledger-peer-min-distinct 5
       --abandon-equal-height-fork
       --relay 149.248.207.219:4003
       --relay-auth-skey "$BASE/relay-creds/leios/relay-auth.skey"

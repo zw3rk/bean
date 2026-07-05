@@ -87,9 +87,12 @@ while true; do
   # path (peers drive the follow). REQUIRES a bundle carrying the from-genesis multi-peer seed
   # (followMultiPeer used to demand --snapshot; magic-164 is snapshot-less, so the per-peer header
   # validators now seed from the producer's own from-genesis η-fold + live σ). The authoritative
-  # ouroboros-leios peer-snapshot.json advertises ONE relay for 100% of stake
-  # (leios-node.play.dev.cardano.org:3001, hub-and-spoke), so --ledger-peers can only augment/churn
-  # that single seed + any DNS A-records — the resilience win is the machinery, not upstream diversity.
+  # ouroboros-leios peer-snapshot.json bootstrap advertises ONE relay for 100% of stake
+  # (leios-node.play.dev.cardano.org:3001, hub-and-spoke), but the on-chain Dijkstra POOL
+  # REGISTRATIONS carry distinct SPO relays — the live follow discovers ~10-14 of them. #110
+  # --ledger-peer-min-distinct 5 FLOORS the all-ledger fill at 5 distinct upstreams so the
+  # from-genesis σ under-credit (P3.1) cannot collapse the sqrt-weighted sample back to one hub;
+  # a corroborating peer set makes bestCandidateBlockNo track the network's canonical tip.
   "$JAVA" -Xmx3g -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=25 \
     -XX:G1PeriodicGCInterval=60000 -XX:+G1PeriodicGCInvokesConcurrent \
     -XX:MaxMetaspaceSize=256m -XX:+ExitOnOutOfMemoryError \
@@ -102,6 +105,7 @@ while true; do
     com.zw3rk.bean.node.FullNodeMain \
     --network leios --target leios-node.play.dev.cardano.org:3001:164 \
     --peers leios-node.play.dev.cardano.org:3001 --ledger-peers 8 --follow-pipeline-depth 16 \
+    --ledger-peer-min-distinct 5 \
     --abandon-equal-height-fork \
     --db-dir db/leios \
     --relay 149.248.207.219:4003 \
