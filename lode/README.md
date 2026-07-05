@@ -106,6 +106,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [handoff/2026-07-04-kalxas-hardening-completion.md](handoff/2026-07-04-kalxas-hardening-completion.md) — Kalxas hardening — completion hand-off
 - [handoff/2026-07-04-kalxas-hardening-goal.md](handoff/2026-07-04-kalxas-hardening-goal.md) — /goal — Kalxas infra hardening completion (from #52 onward)
 - [handoff/2026-07-05-leios-90pct-adoption.md](handoff/2026-07-05-leios-90pct-adoption.md) — Leios 90%+ block-adoption — landing state & pickup
+- [handoff/2026-07-05-leios-follow-fork-convergence.md](handoff/2026-07-05-leios-follow-fork-convergence.md) — Leios follow / fork-convergence (#175)
 - [handoff/2026-07-05-sentry-ui-review.md](handoff/2026-07-05-sentry-ui-review.md) — Sentry UI responsiveness review handoff
 - [plan/adoption-latency.md](plan/adoption-latency.md) — Producer adoption latency — keep the forge tip fresh
 - [plan/bean-cnt-dex-analytics.md](plan/bean-cnt-dex-analytics.md) — bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mempool

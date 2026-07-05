@@ -21,4 +21,5 @@ title: "handoff/ index"
 - [Kalxas hardening — completion hand-off](2026-07-04-kalxas-hardening-completion.md)
 - [/goal — Kalxas infra hardening completion (from #52 onward)](2026-07-04-kalxas-hardening-goal.md)
 - [Leios 90%+ block-adoption — landing state & pickup](2026-07-05-leios-90pct-adoption.md)
+- [Leios follow / fork-convergence (#175)](2026-07-05-leios-follow-fork-convergence.md)
 - [Sentry UI responsiveness review handoff](2026-07-05-sentry-ui-review.md)
