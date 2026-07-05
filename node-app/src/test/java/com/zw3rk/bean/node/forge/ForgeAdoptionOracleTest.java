@@ -28,11 +28,11 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
 /**
- * TDD for the {@link ForgeAdoptionOracle} — the <b>authoritative on-chain adoption verdict</b> (task
- * #150) that replaces the proven-broken follow-back {@code ForgeAdoptionTracker} (it reported ~0%
- * where the real chain is preprod 80% / preview 46% / leios 7%). The oracle asks the <em>real</em>
- * chain whether a hash we forged actually settled: preprod/preview via Koios {@code block_info},
- * leios (magic-164) via KleioScan's canonical-block-by-height.
+ * TDD for the {@link ForgeAdoptionOracle} — the <b>authoritative on-chain adoption verdict</b>
+ * (task #150) that replaces the proven-broken follow-back {@code ForgeAdoptionTracker} (it reported
+ * ~0% where the real chain is preprod 80% / preview 46% / leios 7%). The oracle asks the
+ * <em>real</em> chain whether a hash we forged actually settled: preprod/preview via Koios {@code
+ * block_info}, leios (magic-164) via KleioScan's canonical-block-by-height.
  *
  * <p>The load-bearing invariant is <b>fail-soft to {@link AdoptionStatus#UNKNOWN}</b> — a transport
  * error, timeout, rate-limit, 5xx, or malformed body must NEVER be reported as {@link
@@ -75,8 +75,7 @@ final class ForgeAdoptionOracleTest {
   void koiosBlockHeightPresentIsAdopted() {
     Response ok =
         new Response(
-            200,
-            "[{\"hash\":\"" + FORGED_HASH + "\",\"epoch_no\":42,\"block_height\":10861342}]");
+            200, "[{\"hash\":\"" + FORGED_HASH + "\",\"epoch_no\":42,\"block_height\":10861342}]");
     assertEquals(AdoptionStatus.ADOPTED, koios("preprod", ok).verdict(10861342, FORGED_HASH));
     assertEquals(AdoptionStatus.ADOPTED, koios("preview", ok).verdict(10861342, FORGED_HASH));
   }
@@ -84,13 +83,16 @@ final class ForgeAdoptionOracleTest {
   @Test
   void koiosPostsBlockHashesToTheRightEndpoint() {
     CannedTransport t =
-        new CannedTransport(new Response(200, "[{\"block_height\":7,\"hash\":\"" + FORGED_HASH + "\"}]"));
+        new CannedTransport(
+            new Response(200, "[{\"block_height\":7,\"hash\":\"" + FORGED_HASH + "\"}]"));
     ForgeAdoptionOracle.forNetwork("preprod", t).verdict(7, FORGED_HASH);
     assertEquals("POST", t.lastRequest.method());
     assertTrue(t.lastRequest.url().contains("preprod.koios.rest"), t.lastRequest.url());
     assertTrue(t.lastRequest.url().endsWith("/block_info"), t.lastRequest.url());
     assertEquals(
-        "application/json", t.lastRequest.headers().get("content-type"), t.lastRequest.headers().toString());
+        "application/json",
+        t.lastRequest.headers().get("content-type"),
+        t.lastRequest.headers().toString());
     assertTrue(t.lastRequest.body().contains("_block_hashes"), t.lastRequest.body());
     assertTrue(t.lastRequest.body().contains(FORGED_HASH), t.lastRequest.body());
   }
@@ -103,7 +105,8 @@ final class ForgeAdoptionOracleTest {
   void koiosEmptyArrayIsOrphaned() {
     // A well-formed 200 that simply does not contain the block is the one definitive ORPHANED.
     assertEquals(
-        AdoptionStatus.ORPHANED, koios("preprod", new Response(200, "[]")).verdict(999, FORGED_HASH));
+        AdoptionStatus.ORPHANED,
+        koios("preprod", new Response(200, "[]")).verdict(999, FORGED_HASH));
   }
 
   @Test
@@ -111,7 +114,8 @@ final class ForgeAdoptionOracleTest {
     // Garbage that is not a JSON array must NOT be read as "no block_height ⇒ ORPHANED".
     assertEquals(
         AdoptionStatus.UNKNOWN,
-        koios("preprod", new Response(200, "<html>502 Bad Gateway</html>")).verdict(1, FORGED_HASH));
+        koios("preprod", new Response(200, "<html>502 Bad Gateway</html>"))
+            .verdict(1, FORGED_HASH));
     assertEquals(
         AdoptionStatus.UNKNOWN, koios("preprod", new Response(200, "")).verdict(1, FORGED_HASH));
   }
@@ -167,7 +171,8 @@ final class ForgeAdoptionOracleTest {
   @Test
   void kleioScanWhitespaceAroundHashStillMatches() {
     // A pretty-printed body ("hash": "...") must still resolve — the JSON check tolerates spacing.
-    Response ok = new Response(200, "{\n  \"block_no\": 51234,\n  \"hash\": \"" + FORGED_HASH + "\"\n}");
+    Response ok =
+        new Response(200, "{\n  \"block_no\": 51234,\n  \"hash\": \"" + FORGED_HASH + "\"\n}");
     assertEquals(AdoptionStatus.ADOPTED, koios("leios", ok).verdict(51234, FORGED_HASH));
   }
 
@@ -182,7 +187,8 @@ final class ForgeAdoptionOracleTest {
   void kleioScanNotFoundIsUnknownNotOrphaned() {
     // No canonical block yet at that height (404) is transient, not a definitive orphan.
     assertEquals(
-        AdoptionStatus.UNKNOWN, koios("leios", new Response(404, "not found")).verdict(1, FORGED_HASH));
+        AdoptionStatus.UNKNOWN,
+        koios("leios", new Response(404, "not found")).verdict(1, FORGED_HASH));
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -209,8 +215,7 @@ final class ForgeAdoptionOracleTest {
           }
           return new Response(200, "[{\"block_height\":3,\"hash\":\"" + FORGED_HASH + "\"}]");
         };
-    ForgeAdoptionOracle oracle =
-        ForgeAdoptionOracle.forNetwork("preprod", flaky, 3, Duration.ZERO);
+    ForgeAdoptionOracle oracle = ForgeAdoptionOracle.forNetwork("preprod", flaky, 3, Duration.ZERO);
     assertEquals(AdoptionStatus.ADOPTED, oracle.verdict(3, FORGED_HASH));
     assertTrue(n.get() >= 2, "expected a retry, saw " + n.get() + " attempts");
   }
@@ -233,7 +238,9 @@ final class ForgeAdoptionOracleTest {
   void unknownNetworkIsRejected() {
     org.junit.jupiter.api.Assertions.assertThrows(
         IllegalArgumentException.class,
-        () -> ForgeAdoptionOracle.forNetwork("dogecoin", new CannedTransport(new Response(200, "[]"))));
+        () ->
+            ForgeAdoptionOracle.forNetwork(
+                "dogecoin", new CannedTransport(new Response(200, "[]"))));
   }
 
   @Test

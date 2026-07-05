@@ -34,8 +34,8 @@ import org.junit.jupiter.api.Test;
  * 5xx, 429 rate-limit, or a malformed/truncated body — and must <b>never</b> emit {@link
  * AdoptionStatus#ORPHANED} for any of them. This is the whole point of the oracle: the old
  * follow-back tracker reported orphans that were not real (~0% adoption vs the true preprod 80% /
- * preview 46% / leios 7%), and a wrongly-reported ORPHANED here would re-introduce that exact defect
- * into the report / monitoring pipelines (A3/A4/D1) that depend on this component.
+ * preview 46% / leios 7%), and a wrongly-reported ORPHANED here would re-introduce that exact
+ * defect into the report / monitoring pipelines (A3/A4/D1) that depend on this component.
  *
  * <p>ORPHANED is reserved for a single, unambiguous signal: a well-formed authoritative response
  * that positively says the block is not on the settled chain (an empty Koios result / a mismatching
@@ -111,6 +111,7 @@ final class Regression_150_forge_adoption_oracle_fail_soft {
     String otherHash = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
     assertEquals(
         AdoptionStatus.ORPHANED,
-        oracle("leios", fixed(new Response(200, "{\"hash\":\"" + otherHash + "\"}"))).verdict(1, HASH));
+        oracle("leios", fixed(new Response(200, "{\"hash\":\"" + otherHash + "\"}")))
+            .verdict(1, HASH));
   }
 }
