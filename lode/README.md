@@ -99,6 +99,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [handoff/2026-07-04-forge-adoption-defect-catalogue.md](handoff/2026-07-04-forge-adoption-defect-catalogue.md) — Forge adoption defect catalogue handoff
 - [handoff/2026-07-04-forge-adoption-defect-fixes.md](handoff/2026-07-04-forge-adoption-defect-fixes.md) — Forge adoption defect fixes handoff
 - [handoff/2026-07-04-forge-provenance-snapshot.md](handoff/2026-07-04-forge-provenance-snapshot.md) — Forge provenance snapshot — darwin-2, before the telemetry rollout
+- [handoff/2026-07-05-leios-90pct-adoption.md](handoff/2026-07-05-leios-90pct-adoption.md) — Leios 90%+ block-adoption — landing state & pickup
 - [handoff/2026-07-05-sentry-ui-review.md](handoff/2026-07-05-sentry-ui-review.md) — Sentry UI responsiveness review handoff
 - [plan/adoption-latency.md](plan/adoption-latency.md) — Producer adoption latency — keep the forge tip fresh
 - [plan/bean-cnt-dex-analytics.md](plan/bean-cnt-dex-analytics.md) — bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mempool

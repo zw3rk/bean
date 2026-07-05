@@ -18,4 +18,5 @@ title: "handoff/ index"
 - [Forge adoption defect catalogue handoff](2026-07-04-forge-adoption-defect-catalogue.md)
 - [Forge adoption defect fixes handoff](2026-07-04-forge-adoption-defect-fixes.md)
 - [Forge provenance snapshot — darwin-2, before the telemetry rollout](2026-07-04-forge-provenance-snapshot.md)
+- [Leios 90%+ block-adoption — landing state & pickup](2026-07-05-leios-90pct-adoption.md)
 - [Sentry UI responsiveness review handoff](2026-07-05-sentry-ui-review.md)
