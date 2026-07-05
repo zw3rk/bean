@@ -38,6 +38,8 @@ final class ProducerServiceCsvTest {
   @Test
   void rowHas14ColumnsWithFractionalSubMsStages() {
     // BEAN10-like: total 74, wake 28, work 46; vrf 0.8, kes 15.7, enc 0.05, append 4.1 ms.
+    // total/wake are now threaded in nanos (issue #148) and format %.3f like every other timing
+    // column, so 74 ms == 74_000_000 nanos → "74.000".
     ForgeLoop.Forged b = forged(4398374L, 115230955L, new byte[] {0x4b, (byte) 0xb3, 0x1f});
     ForgeLoop.StageTiming st =
         new ForgeLoop.StageTiming(800_000L, 15_700_000L, 50_000L, 4_100_000L);
@@ -46,8 +48,8 @@ final class ProducerServiceCsvTest {
             "2026-06-20T16:00:00Z",
             "deadbeefcafef00d1234", // 20 chars: must truncate to 16
             b,
-            74L,
-            28L,
+            74_000_000L, // totalNanos → 74.000 ms
+            28_000_000L, // wakeNanos  → 28.000 ms
             46_000_000L, // produceNanos
             20_000_000L, // sigmaNanos
             st,
@@ -60,8 +62,8 @@ final class ProducerServiceCsvTest {
     assertEquals("115230955", c[1]); // slot
     assertEquals("4398374", c[2]); // block_no
     assertEquals("deadbeefcafef00d", c[3]); // pool truncated to 16
-    assertEquals("74", c[4]); // total_ms
-    assertEquals("28", c[5]); // wake_ms
+    assertEquals("74.000", c[4]); // total_ms — fractional ms, parity with the stage columns
+    assertEquals("28.000", c[5]); // wake_ms — fractional ms, parity with the stage columns
     assertEquals("46.000", c[6]); // work_ms
     assertEquals("20.000", c[7]); // sigma_ms
     assertEquals("0.800", c[8]); // vrf_ms — sub-ms survives as fractional
@@ -70,6 +72,22 @@ final class ProducerServiceCsvTest {
     assertEquals("4.100", c[11]); // append_ms
     assertEquals("5.350", c[12]); // residual_ms
     assertEquals("4bb31f", c[13]); // hash hex
+  }
+
+  @Test
+  void totalAndWakeCarrySubMsDecimalsFromNanos() {
+    // The owner-flagged live row: total 0.620 ms, wake 0.013 ms (nanos in) — before #148 these were
+    // %d over whole ms and rendered "0"/"0"; now they survive as fractional ms like work_ms.
+    ForgeLoop.Forged b = forged(4398374L, 115230955L, new byte[] {0x4b, (byte) 0xb3, 0x1f});
+    ForgeLoop.StageTiming st = new ForgeLoop.StageTiming(0L, 0L, 0L, 0L);
+    String row =
+        ProducerService.forgeCsvRow(
+            "2026-07-05T00:00:00Z", "abcd", b, 620_000L, 13_000L, 620_000L, 0L, st, 0L);
+    String[] c = row.trim().split(",", -1);
+    assertEquals("0.620", c[4], "total_ms carries the sub-ms fraction, not a whole-ms truncation");
+    assertEquals("0.013", c[5], "wake_ms carries the sub-ms fraction, not a whole-ms truncation");
+    assertTrue(c[4].contains("."), "total_ms is fractional ms");
+    assertTrue(c[5].contains("."), "wake_ms is fractional ms");
   }
 
   @Test
