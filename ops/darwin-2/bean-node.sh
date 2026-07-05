@@ -36,7 +36,7 @@ poolkeys() { local d=$1 n; local out=""
 
 case "$NET" in
   preview)
-    BUNDLE=$BASE/cardano-bean-5252b24d3-darwin-arm64
+    BUNDLE=$BASE/cardano-bean-25716fe6b-darwin-arm64
     export JAVA_TOOL_OPTIONS="-Dcardano.bean.peer.leadership.off=true"  # #158 σ-undercount mitigation (hidden from ps)
     PEER_RANK="${BEAN_PREVIEW_PEER_RANK:-tip-delivery}"                 # FAD-08: one-producer rollout; rollback=adoption
     FORGE_VETO="${BEAN_PREVIEW_FORGE_VETO:-monitor}"                    # FAD-08: owner-gated enforce flip; default monitor
@@ -56,7 +56,7 @@ case "$NET" in
       --forge-late-spin-ms "$FORGE_LATE_SPIN_MS"
       --leadership-ical "$BASE/leadership-next.ics") ;;
   preprod)
-    BUNDLE=$BASE/cardano-bean-5252b24d3-darwin-arm64
+    BUNDLE=$BASE/cardano-bean-25716fe6b-darwin-arm64
     cd "$PREPROD_CWD" || exit 1                                         # db → /Users/angerman/db/preprod
     ulimit -n 8192 2>/dev/null || true
     PEER_RANK="${BEAN_PREPROD_PEER_RANK:-adoption}"                     # hold until preview tip-delivery soak passes
@@ -78,7 +78,7 @@ case "$NET" in
   leios)
     # leios-supervisor.sh is the LIVE launcher (it owns the Musashi genesis-refresh); keep this case in
     # SYNC with it (bundle + --protocol-major) so a bean-node.sh-launched leios never reverts the config.
-    BUNDLE=$BASE/cardano-bean-5252b24d3-darwin-arm64                    # tip-currency: multi-peer Dijkstra + exact-tip fast-evict fix + --relay + watchdog
+    BUNDLE=$BASE/cardano-bean-25716fe6b-darwin-arm64                    # tip-currency: multi-peer Dijkstra + exact-tip fast-evict fix + --relay + watchdog
     cd "$BASE/leios" || exit 1                                          # db → ~/bean/leios/db/leios
     rm -f "$BASE/leios/db/leios/node.socket" 2>/dev/null || true
     # SINGLE-WRITER GUARD (multi-writer db corruption RCA a09faa6f): reap any orphaned leios JVM
