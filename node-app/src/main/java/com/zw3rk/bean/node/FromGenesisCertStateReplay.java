@@ -19,7 +19,9 @@ package com.zw3rk.bean.node;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
+import java.util.List;
 import java.util.Optional;
+import java.util.function.LongFunction;
 
 /**
  * Boot-time rebuild of the from-genesis cert / stake / pool state (#117).
@@ -59,16 +61,17 @@ import java.util.Optional;
  * <p><b>#167 KNOWN RESIDUE — Endorser-Block certs are NOT replayed on boot.</b> This replay reads
  * only the ranking-block bytes from the {@link ChainDb} ({@code StoredBlock#body}) and folds them
  * through the 2-arg {@code applyBlock}. On a Linear Leios net a stake / pool / delegation cert that
- * landed in an <em>Endorser Block</em> (not the RB) is therefore NOT rebuilt here — the live follow's
- * 3-arg EB fold (#167, {@code EbFoldingBlockSink} over the tracker) applies it, but that path is not
- * available to the boot replay: the EB tx bodies are retained only in memory (the live
- * {@code LeiosProducerService#ebTxsBySlot} / {@code LeiosRelayStore#ebTxs} maps), keyed by slot, and
- * are <b>not persisted across a restart</b> — the ChainDb stores the RB (whose Leios cert segments
- * hold no txs), never the fetched EB payloads. So on a from-genesis restart an EB-carried cert is
- * lost until the live follow re-observes it (or the pool re-registers/re-delegates in a later RB).
- * A real fix requires persisting the fetched EB tx bodies alongside the chain (a larger M8.x item,
- * the same EB-retention gap the UTxO boot-resume has); until then this is a documented residue, not
- * a fold this driver can perform. Preview/Preprod (Conway, non-Leios) are unaffected — no EBs.
+ * landed in an <em>Endorser Block</em> (not the RB) is therefore NOT rebuilt here — the live
+ * follow's 3-arg EB fold (#167, {@code EbFoldingBlockSink} over the tracker) applies it, but that
+ * path is not available to the boot replay: the EB tx bodies are retained only in memory (the live
+ * {@code LeiosProducerService#ebTxsBySlot} / {@code LeiosRelayStore#ebTxs} maps), keyed by slot,
+ * and are <b>not persisted across a restart</b> — the ChainDb stores the RB (whose Leios cert
+ * segments hold no txs), never the fetched EB payloads. So on a from-genesis restart an EB-carried
+ * cert is lost until the live follow re-observes it (or the pool re-registers/re-delegates in a
+ * later RB). A real fix requires persisting the fetched EB tx bodies alongside the chain (a larger
+ * M8.x item, the same EB-retention gap the UTxO boot-resume has); until then this is a documented
+ * residue, not a fold this driver can perform. Preview/Preprod (Conway, non-Leios) are unaffected —
+ * no EBs.
  */
 public final class FromGenesisCertStateReplay {
 
@@ -89,6 +92,35 @@ public final class FromGenesisCertStateReplay {
    * concurrent writer touches the tracker.
    */
   public static long rebuild(ChainDb chainDb, LedgerStateTracker tracker) {
+    // No EB source: RB-only fold (a non-Leios net, or EB bodies not available at boot — see the
+    // #167 KNOWN RESIDUE in the class doc). Behaviour-identical to the historical 2-arg rebuild.
+    return rebuild(chainDb, tracker, slot -> Optional.empty());
+  }
+
+  /**
+   * As {@link #rebuild(ChainDb, LedgerStateTracker)} but <b>EB-aware</b> (#137): for each replayed
+   * ranking block, {@code ebTxsForSlot} resolves the transaction bodies of the Endorser Block(s)
+   * that RB anchors, and they are folded through {@code tracker}'s 3-arg {@link
+   * BlockSink#applyBlock(LedgerPoint, byte[], java.util.List)} — the SAME EB-cert fold the live
+   * follow performs via {@link EbFoldingBlockSink}.
+   *
+   * <p><b>Why.</b> On a Linear Leios net (magic-164) most stake / pool / delegation certs are
+   * confirmed inside an EB, not the RB. The RB-only 2-arg rebuild therefore dropped every
+   * EB-carried delegation on a warm restart, so a from-genesis producer read {@code σ=0} for those
+   * pools (the from-genesis twin of the #167/#173 live-path gaps — the "18 of 20 bean pools carry
+   * no σ" symptom). Folding the anchored EB txs here closes that: a pool whose only delegation
+   * landed in an EB is credited on boot, exactly as the live follow credits it.
+   *
+   * <p><b>Production caveat.</b> This folds the EB txs the resolver can supply. The in-node EB
+   * store is retained in memory and not yet persisted across a restart (#167 residue — a larger
+   * item), so at a fresh boot the resolver is typically empty and this reduces to the RB-only fold;
+   * a <em>cold</em> from-genesis sync folds EB certs live as it passes them (#173). This is the
+   * boot-path seam that EB persistence plugs into with no further change here.
+   */
+  public static long rebuild(
+      ChainDb chainDb,
+      LedgerStateTracker tracker,
+      LongFunction<Optional<List<byte[]>>> ebTxsForSlot) {
     long total = chainDb.size();
     if (total == 0) {
       return 0L; // cold from-genesis boot: nothing to replay; the live follow builds forward
@@ -102,11 +134,17 @@ public final class FromGenesisCertStateReplay {
     Optional<StoredBlock> cursor = chainDb.next(null);
     while (cursor.isPresent()) {
       StoredBlock b = cursor.get();
+      LedgerPoint point = new LedgerPoint(b.slotNo(), b.hash());
       // b.body() is the bare cardanoBlock arm — the same bytes the follow feeds applyBlock, which
       // decodes it, skips eras it does not parse (isParsed), and folds Conway + Dijkstra blocks.
-      // RB-only by construction: the ChainDb holds no EB tx bodies to fold here (see the #167
-      // KNOWN RESIDUE in the class doc), so this stays the 2-arg apply.
-      tracker.applyBlock(new LedgerPoint(b.slotNo(), b.hash()), b.body());
+      // Fold the anchored EB tx bodies (if any) in the SAME undo frame via the 3-arg apply — the
+      // EB-aware twin of the live EbFoldingBlockSink; empty ⇒ the plain 2-arg RB-only fold.
+      List<byte[]> ebTxs = ebTxsForSlot.apply(b.slotNo()).orElse(List.of());
+      if (ebTxs.isEmpty()) {
+        tracker.applyBlock(point, b.body());
+      } else {
+        tracker.applyBlock(point, b.body(), ebTxs);
+      }
       folded++;
       if (folded % PROGRESS_EVERY == 0) {
         System.out.printf(
