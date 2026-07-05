@@ -223,6 +223,7 @@ lint: shellcheck-check ## 🔎 shellcheck + nix fmt --check + test-pairing (rule
 	$(NIX) bash scripts/test/lode-index-check-test.sh
 	$(NIX) bash scripts/test/forge-adoption-ledger-test.sh
 	$(NIX) bash scripts/test/forge-adoption-ops-gate-test.sh
+	$(NIX) bash scripts/test/forge-attribution-join-test.sh
 	$(NIX) bash scripts/test/darwin-bean-node-launcher-test.sh
 	$(NIX) bash scripts/test/leios-relay-topology-test.sh
 	$(NIX) bash scripts/test/relay-fly-health-test.sh
