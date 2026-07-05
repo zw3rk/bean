@@ -533,3 +533,28 @@ CREATE TABLE IF NOT EXISTS sentry.block_version
 ENGINE = ReplacingMergeTree
 ORDER BY (network, block_no);
 
+-- ── backfill progress (task #72; bean-index backfill infrastructure) ────────────────────────────
+-- The queryable status of a safe-while-live backfill: a full re-fold that runs into shadow tables
+-- alongside the live ones and is swapped in atomically (EXCHANGE TABLES) on completion. bean-index's
+-- BackfillJob upserts one row per (job, network) as the fold advances — the promoted, structured form
+-- of the [backfill] log line. Query the current status with FINAL:
+--   SELECT job, state, pct, rate_blocks_s, eta_seconds FROM sentry.backfill_progress FINAL;
+-- state ∈ PENDING | RUNNING | SWAPPING | DONE | ABORTED | FAILED. A reader of the target table never
+-- sees a half-built index: it stays on the old data until the swap, then flips atomically.
+CREATE TABLE IF NOT EXISTS sentry.backfill_progress
+(
+    job             String,                   -- the backfill name (e.g. 'protocol-version')
+    network         LowCardinality(String),   -- preview/preprod/mainnet/leios/…
+    state           LowCardinality(String),   -- PENDING|RUNNING|SWAPPING|DONE|ABORTED|FAILED
+    blocks_done     UInt64,                   -- scan position within the folded range
+    tip_block       UInt64,                   -- the settled tip block the fold targets
+    total_blocks    UInt64,                   -- size of the folded range
+    pct             Float64,                  -- blocks_done / total_blocks (%)
+    rate_blocks_s   Float64,                  -- average fold throughput
+    eta_seconds     Int64,                    -- estimated seconds to completion (0 = unknown)
+    detail          String,                   -- free-text note (e.g. an abort reason)
+    started_at      DateTime,                 -- wall-clock start (unix seconds)
+    updated_at      DateTime                  -- this update (the ReplacingMergeTree version)
+)
+ENGINE = ReplacingMergeTree(updated_at)
+ORDER BY (job, network);
