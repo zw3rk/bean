@@ -9,6 +9,13 @@ title: "bean-sentry observatory UI polish"
 **Scope:** clarify the public observatory panels without changing the underlying capture or ClickHouse
 schemas.
 
+**2026-07-05 sentry UI landing addendum:** local git contains `d2585f4fd`
+(`sentry-ui: tighten stream rendering and add mockups`) and `bcf0b0b3d`
+(`mockups: add sentry reimagined design set`), and both commits are reachable from local `master`,
+`docs/lode-cleanup`, and `review/sentry-ui-responsiveness`. Older unchecked linear-landing bullets in
+this historical ledger should not be read as current evidence that the sentry UI branch remains
+unrebased or unmerged locally.
+
 ## Todos
 
 - [x] Make the click-to-expand block detail panel wider so the selected block summary and tx details fit.

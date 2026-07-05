@@ -107,6 +107,8 @@ Verification (after the fix, on the byte-identical POSIX context):
 Regression: `Regression_unconstrdata_word64_tag` (red→green) — `unConstrData`/`serialiseData`
 round-trip of a `Constr 2^64-1 []`, plus the negative-index path stays self-consistent.
 
+<a id="v3-cert--separate-pv9-deposit-bug"></a>
+
 ## V3 CERT — separate PV9 deposit bug (reported, NOT fixed)
 
 The three V3 CERT error-terms are a **different** root cause: a `RegDepositTxCert` /

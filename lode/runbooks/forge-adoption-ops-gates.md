@@ -1,6 +1,6 @@
 ---
 title: "Runbook - forge adoption operational gates"
-type: runbook
+type: Runbook
 ---
 
 # Runbook - forge adoption operational gates

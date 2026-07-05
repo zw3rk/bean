@@ -20,7 +20,7 @@ increments A–E in
 [koios-parity-out-of-substrate-increments.md](koios-parity-out-of-substrate-increments.md). Every
 Koios endpoint the substrate can serve is served; the remainder are out-of-scope (read-only product
 boundary) or out-of-substrate-by-design (the C deep-history reward-state set —
-[ADR-0031 addendum](../decisions/0031-koios-parity-ledger-reward-state.md#addendum-2026-06-29--disposition-of-the-residual-feasible-backlog)).
+[ADR-0031 addendum](../decisions/0031-koios-parity-ledger-reward-state.md#addendum-2026-06-29-disposition-of-the-residual-feasible-backlog)).
 Landed (all with +/- and regression tests; `make koios-parity` ratchets the floor each time):
 
 - ✅ **WS-1 Pool registry** — Rich `/pools`, `/pool/{id}[/delegators|/updates]`, `/pools/retired`
@@ -47,7 +47,7 @@ Landed (all with +/- and regression tests; `make koios-parity` ratchets the floo
 | `tx_outs_epoch` | **Out-of-substrate** (`feasible: no`) — unbounded epoch scan + genesis epoch map; low value. |
 
 The out-of-substrate set is recorded formally in the
-[ADR-0031 addendum](../decisions/0031-koios-parity-ledger-reward-state.md#addendum-2026-06-29--disposition-of-the-residual-feasible-backlog),
+[ADR-0031 addendum](../decisions/0031-koios-parity-ledger-reward-state.md#addendum-2026-06-29-disposition-of-the-residual-feasible-backlog),
 and **fully scoped, with a step-by-step todo list per increment**, in
 [koios-parity-out-of-substrate-increments.md](koios-parity-out-of-substrate-increments.md). Each is a
 discrete, opt-in increment (build the dedicated index only on a concrete product need), not a TODO

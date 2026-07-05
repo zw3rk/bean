@@ -233,7 +233,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-06-28-tech-debt-sweep.md](reports/2026-06-28-tech-debt-sweep.md) — Tech-debt sweep — baseline 2148
 - [reports/2026-06-28-vyfinance-official-source-pass.md](reports/2026-06-28-vyfinance-official-source-pass.md) — VyFinance official-source pass
 - [reports/2026-06-28-wingriders-live-identifier-audit.md](reports/2026-06-28-wingriders-live-identifier-audit.md) — WingRiders live identifier audit
-- [reports/2026-06-29-bean-index-rocksdb-lsm-profile.md](reports/2026-06-29-bean-index-rocksdb-lsm-profile.md) — bean-index RocksDB vs LSM profile
+- [reports/2026-06-29-bean-index-rocksdb-lsm-profile.md](reports/2026-06-29-bean-index-rocksdb-lsm-profile.md) — bean-index RocksDB vs LSM profile 20260629T125424Z
 - [reports/2026-06-29-cip26-registry-refresh-smoke.md](reports/2026-06-29-cip26-registry-refresh-smoke.md) — CIP-26 registry refresh smoke - 2026-06-29
 - [reports/2026-06-29-cnt-dex-continuation-audit-index-gate.md](reports/2026-06-29-cnt-dex-continuation-audit-index-gate.md) — CNT/DEX continuation audit and lode index gate - 2026-06-29
 - [reports/2026-06-29-cnt-dex-gate-preflight.md](reports/2026-06-29-cnt-dex-gate-preflight.md) — CNT/DEX gate preflight - 2026-06-29
@@ -257,8 +257,8 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-06-29-wingriders-treasury-reward-vectors.md](reports/2026-06-29-wingriders-treasury-reward-vectors.md) — WingRiders treasury and reward vectors
 - [reports/2026-06-30-active-dex-worker-batch.md](reports/2026-06-30-active-dex-worker-batch.md) — Active DEX worker batch - 2026-06-30
 - [reports/2026-06-30-bean-index-query-profile.md](reports/2026-06-30-bean-index-query-profile.md) — bean-index LSM vs RocksDB query profile
-- [reports/2026-06-30-bean-index-rocksdb-lsm-profile-20260630Trocksdb-promotion-033327ff5-backend-c120.md](reports/2026-06-30-bean-index-rocksdb-lsm-profile-20260630Trocksdb-promotion-033327ff5-backend-c120.md) — bean-index RocksDB vs LSM profile
-- [reports/2026-06-30-bean-index-rocksdb-lsm-profile-20260630Trocksdb-promotion-8a9743336-backend-skipcold-c120.md](reports/2026-06-30-bean-index-rocksdb-lsm-profile-20260630Trocksdb-promotion-8a9743336-backend-skipcold-c120.md) — bean-index RocksDB vs LSM profile
+- [reports/2026-06-30-bean-index-rocksdb-lsm-profile-20260630Trocksdb-promotion-033327ff5-backend-c120.md](reports/2026-06-30-bean-index-rocksdb-lsm-profile-20260630Trocksdb-promotion-033327ff5-backend-c120.md) — bean-index RocksDB vs LSM profile 20260630Trocksdb-promotion-033327ff5-backend-c120
+- [reports/2026-06-30-bean-index-rocksdb-lsm-profile-20260630Trocksdb-promotion-8a9743336-backend-skipcold-c120.md](reports/2026-06-30-bean-index-rocksdb-lsm-profile-20260630Trocksdb-promotion-8a9743336-backend-skipcold-c120.md) — bean-index RocksDB vs LSM profile 20260630Trocksdb-promotion-8a9743336-backend-skipcold-c120
 - [reports/2026-06-30-cnt-dex-rebase-wave1-validation.md](reports/2026-06-30-cnt-dex-rebase-wave1-validation.md) — CNT/DEX rebase Wave 1 validation - 2026-06-30
 - [reports/2026-06-30-gate-preflight-helper.md](reports/2026-06-30-gate-preflight-helper.md) — CNT/DEX gate preflight helper - 2026-06-30
 - [reports/2026-06-30-gate-preflight-refresh-061114.md](reports/2026-06-30-gate-preflight-refresh-061114.md) — CNT/DEX gate preflight refresh - 2026-06-30 06:11 UTC
@@ -338,8 +338,8 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/cnt-dex-review-fixes-20260701T211032Z/realtime-best-effort-20260701T233512Z/README.md](reports/cnt-dex-review-fixes-20260701T211032Z/realtime-best-effort-20260701T233512Z/README.md) — CNT/DEX Review-Fix Realtime Best-Effort Capture 20260701T233512Z
 - [reports/cnt-dex-review-fixes-20260701T211032Z/realtime-best-effort-20260701T235401Z/README.md](reports/cnt-dex-review-fixes-20260701T211032Z/realtime-best-effort-20260701T235401Z/README.md) — CNT/DEX Review-Fix Realtime Best-Effort Capture 20260701T235401Z
 - [reports/pending-order-local-20260629T181421Z/production-evidence-checklist.md](reports/pending-order-local-20260629T181421Z/production-evidence-checklist.md) — Pending-Order Production Evidence Checklist
-- [reports/preview-lsm-smoke/20260625T202241Z/README.md](reports/preview-lsm-smoke/20260625T202241Z/README.md) — Preview LSM Smoke Report
-- [reports/preview-lsm-smoke/20260625T202241Z/lsm-after.remote-smoke.README.md](reports/preview-lsm-smoke/20260625T202241Z/lsm-after.remote-smoke.README.md) — Preview LSM Smoke Report
+- [reports/preview-lsm-smoke/20260625T202241Z/README.md](reports/preview-lsm-smoke/20260625T202241Z/README.md) — Preview LSM Smoke Report 20260626T022021Z
+- [reports/preview-lsm-smoke/20260625T202241Z/lsm-after.remote-smoke.README.md](reports/preview-lsm-smoke/20260625T202241Z/lsm-after.remote-smoke.README.md) — Preview LSM Remote Direct-After Smoke 20260626T020706Z
 - [reports/preview-lsm-smoke/20260625T202241Z/public-cutover-preflight/README.md](reports/preview-lsm-smoke/20260625T202241Z/public-cutover-preflight/README.md) — Preview Public Cutover Preflight
 - [reports/preview-lsm-smoke/20260625T202241Z/remote-generation/README.md](reports/preview-lsm-smoke/20260625T202241Z/remote-generation/README.md) — Preview Remote ImmutableDB Generation
 - [reports/preview-lsm-smoke/20260625T202241Z/remote-lsm-generation/README.md](reports/preview-lsm-smoke/20260625T202241Z/remote-lsm-generation/README.md) — Preview Remote LSM Generation

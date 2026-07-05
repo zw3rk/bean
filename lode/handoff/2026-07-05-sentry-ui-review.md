@@ -16,6 +16,11 @@ source-backed changes and the remaining review findings; it is not a production 
 - Base commit at the time of the review edits: `329a54f5a`.
 - Local `master` was one commit ahead of this branch when this handoff was written; no rebase, merge,
   push, or deploy had happened yet.
+- 2026-07-05 addendum: local git now contains the rebased/fast-forwarded UI work. Commits
+  `d2585f4fd` (`sentry-ui: tighten stream rendering and add mockups`) and `bcf0b0b3d`
+  (`mockups: add sentry reimagined design set`) are both reachable from local `master`,
+  `docs/lode-cleanup`, and `review/sentry-ui-responsiveness`. Treat the previous bullet as the
+  original handoff state, not the current local branch state.
 - Edited paths:
   - `cloud/sentry-api-cf/src/chain-hub-do.ts`
   - `cloud/sentry-api-cf/public/chain-stream.js`
@@ -107,7 +112,9 @@ source-backed changes and the remaining review findings; it is not a production 
 
 ## Next safe move
 
-Rebase this branch onto local `master`, rerun `make sentry-api-cf-test`, deploy the Worker/static UI,
-then smoke `sentry.kalxas.com` once the 503 maintenance page is gone. The first follow-up code slice
-should be pool attribution in the chain window, not another client-side workaround around the top-100
-pools panel.
+2026-07-05 addendum: the local rebase/fast-forward portion of this pickup note is superseded by
+`d2585f4fd` and `bcf0b0b3d` being reachable from local `master`. The remaining safe move, if
+revisiting this handoff, is to verify the current deploy/static state, rerun the relevant
+`sentry-api-cf` tests for any new UI edits, and smoke `sentry.kalxas.com` once the 503 maintenance
+page is gone. The first follow-up code slice should be pool attribution in the chain window, not
+another client-side workaround around the top-100 pools panel.

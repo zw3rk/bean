@@ -1,9 +1,9 @@
 ---
 type: Report
-title: "bean-index RocksDB vs LSM profile"
+title: "bean-index RocksDB vs LSM profile 20260630Trocksdb-promotion-8a9743336-backend-skipcold-c120"
 ---
 
-# bean-index RocksDB vs LSM profile
+# bean-index RocksDB vs LSM profile 20260630Trocksdb-promotion-8a9743336-backend-skipcold-c120
 
 - Run ID: `20260630Trocksdb-promotion-8a9743336-backend-skipcold-c120`
 - Run directory: `/home/angerman/cardano-bean-rocksdb-profile-8a9743336/lode/reports/bean-index-backend-profile/20260630Trocksdb-promotion-8a9743336-backend-skipcold-c120`

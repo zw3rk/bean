@@ -6,7 +6,7 @@ created: 2026-07-02
 product_area: "Monetization, API, growth, Cardano-native distribution"
 owners:
   - kalxas
-source: "/Users/angerman/Downloads/kalxas-tokenized-access-passes-prd.md"
+source: "Operator-provided local import artifact: kalxas-tokenized-access-passes-prd.md"
 ---
 
 # Kalxas tokenized access passes - Cardano-native credentials for bounded intelligence access

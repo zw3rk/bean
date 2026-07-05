@@ -193,6 +193,8 @@ behind `--warm-pool` (below). The high-value reach win (A) does NOT depend on it
    `governorAct`'s protected set (union with roots) so the trim never sheds the backbone. **(DONE.)**
 3. **Warm/hot split** — **DONE (Stages 1+2, 2026-06-29; see below).**
 
+<a id="warmhot-follow-loop-split-64--inbound-cap-63"></a>
+
 ## Warm/hot follow-loop split (#64) + inbound cap (#63)
 
 > **STATUS 2026-06-29 — Stages 1+2 IMPLEMENTED, OFF by default & byte-identical when off.**

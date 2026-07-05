@@ -1,5 +1,5 @@
 ---
-type: Handoff
+type: Report
 title: "Forge adoption defect fixes handoff"
 date: 2026-07-04
 status: Implementation complete for catalogue defects; operational evidence gates pending

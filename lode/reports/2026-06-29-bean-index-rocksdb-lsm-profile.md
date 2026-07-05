@@ -1,9 +1,9 @@
 ---
 type: Report
-title: "bean-index RocksDB vs LSM profile"
+title: "bean-index RocksDB vs LSM profile 20260629T125424Z"
 ---
 
-# bean-index RocksDB vs LSM profile
+# bean-index RocksDB vs LSM profile 20260629T125424Z
 
 - Run ID: `20260629T125424Z`
 - Run directory: `/home/angerman/cardano-bean-rocksdb-profile/lode/reports/bean-index-backend-profile/20260629T125424Z`

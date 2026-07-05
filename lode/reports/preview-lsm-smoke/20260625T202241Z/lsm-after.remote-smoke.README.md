@@ -1,9 +1,9 @@
 ---
 type: Report
-title: "Preview LSM smoke evidence bundle"
+title: "Preview LSM remote direct-after smoke 20260626T020706Z"
 ---
 
-# Preview LSM Smoke Report
+# Preview LSM Remote Direct-After Smoke 20260626T020706Z
 
 - timestamp: `20260626T020706Z`
 - network: `preview`

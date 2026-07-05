@@ -18,7 +18,10 @@ okf_type() {
     lode/glossary.md)   echo "Glossary" ;;
     lode/roadmap.md)    echo "Roadmap" ;;
     lode/audit-*.md)    echo "Audit" ;;
+    lode/ards/README.md) echo "Overview" ;;
+    lode/ards/*)        echo "PRD" ;;
     lode/decisions/*)   echo "ADR" ;;
+    lode/handoff/*)     echo "Report" ;;
     lode/plan/*)        echo "Plan" ;;
     lode/postmortem/*)  echo "Postmortem" ;;
     lode/reports/*)     echo "Report" ;;

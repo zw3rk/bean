@@ -16,7 +16,7 @@ A Java-native Cardano HD wallet application (`bean-wallet`) that connects to a
 cardano-bean node via its N2C Unix socket, providing full wallet functionality:
 key management, address generation, UTxO discovery, transaction construction,
 signing, submission, and stake delegation. Built on the
-[Internal Engineering Proposal](#0) architecture: Java 25/26 + JavaFX 26 with
+[Internal Engineering Proposal](#javafx-ui-with-unidirectional-data-flow) architecture: Java 25/26 + JavaFX 26 with
 Unidirectional Data Flow.
 
 This document catalogues:

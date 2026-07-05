@@ -1,7 +1,7 @@
 ---
 title: "Kalxas public MCP endpoint session report"
 date: 2026-07-01
-type: report
+type: Report
 ---
 
 # Kalxas public MCP endpoint session report

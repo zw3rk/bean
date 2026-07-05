@@ -105,6 +105,6 @@ of ingest endpoint abuse.
 
 ## References
 
-- [bean-sentry-infrastructure.md](../plan/bean-sentry-infrastructure.md) §2 (ingest service).
+- [bean-sentry-infrastructure.md](../../plan/bean-sentry-infrastructure.md) §2 (ingest service).
 - [bean-sentry-central-deploy.md](../../runbooks/bean-sentry-central-deploy.md) §0 (decisions & architecture).
-- [kalxas-infra-hardening-blueprint.md](../plan/kalxas-infra-hardening-blueprint.md) § Workstream A (perimeter lockdown, task A5).
+- [kalxas-infra-hardening-blueprint.md](../../plan/kalxas-infra-hardening-blueprint.md) § Workstream A (perimeter lockdown, task A5).

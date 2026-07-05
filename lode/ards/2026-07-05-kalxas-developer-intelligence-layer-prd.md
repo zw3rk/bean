@@ -7,7 +7,7 @@ created: "2026-07-05"
 owner: "TBD"
 product_area: "API, Discord bot, Cardano intelligence, developer platform, AI agents"
 suggested_codebase_path: "lode/ards/2026-07-05-kalxas-developer-intelligence-layer-prd.md"
-source_import: "/Users/angerman/Downloads/kalxas_developer_intelligence_layer_prd.md"
+source_import: "Operator-provided local import artifact: kalxas_developer_intelligence_layer_prd.md"
 source_inspiration:
   - "OrcaLayer developer page: clean data layer, public REST quickstart, free/paid API tiers, SDK/MCP/examples"
   - "OrcaLayer methodology page: public scoring methodology and limitations"

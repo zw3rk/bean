@@ -27,6 +27,8 @@ follower (`SentryFollower`), and the central `IngestServer`. Findings are unfixe
 - **Byte-identical wire JDK↔TS** (cross-checked) and the **flat-cost DO bloom**.
 - Defensive `byte[]` cloning, bounded caches, virtual-thread per mini-protocol.
 
+<a id="priority-order"></a>
+
 ## Correctness
 
 ### C1 — Ingest can silently lose a batch's events on a flush failure _(moderate)_ — ✅ FIXED (2026-06-20)

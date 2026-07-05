@@ -6,7 +6,8 @@ date: 2026-07-04
 
 # Forge provenance snapshot — darwin-2, before the telemetry rollout
 
-WP0 of the forge-telemetry rollout ([2026-07-04-forge-telemetry-deployment-todo](2026-07-04-forge-telemetry-deployment-todo.md)):
+WP0 of the forge-telemetry rollout; downstream fix-status context is in
+[forge adoption defect fixes](../reports/2026-07-04-forge-adoption-defect-fixes.md):
 capture the exact live command line of all three producers **before** any instrumentation change, so
 the aggregate forge report / RCA can be reconciled against ground truth. Captured live 2026-07-04.
 

@@ -1,7 +1,7 @@
 ---
 title: "Sentry API Worker boundary hardening deploy"
 date: 2026-06-28
-type: report
+type: Report
 ---
 
 # Sentry API Worker boundary hardening deploy

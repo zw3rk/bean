@@ -1,7 +1,7 @@
 ---
 title: "Rule 7 tech-debt sweep - 2026-07-03"
 date: 2026-07-03
-type: report
+type: Report
 ---
 
 # 2026-07-03 Rule 7 tech-debt sweep

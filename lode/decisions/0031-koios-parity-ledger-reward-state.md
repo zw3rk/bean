@@ -176,6 +176,8 @@ served-via-bean-index and ratchet the scorecard floor; (3) reclassify the C endp
 out-of-substrate-by-design (not TODO backlog); (4) record the forward-only thin-epoch-capture path as
 the gated future option.
 
+<a id="addendum-2026-06-29-disposition-of-the-residual-feasible-backlog"></a>
+
 ## Addendum (2026-06-29) — disposition of the residual feasible backlog
 
 Implementation closed the feasible backlog to **0/102**. Two findings refined this ADR's scope:

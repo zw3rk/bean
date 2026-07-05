@@ -403,6 +403,8 @@ Tasks that run continuously regardless of phase:
 
 ---
 
+<a id="9-known-gaps-gating-enforcement--mainnet-addendum-2026-06-15"></a>
+
 ## 9. Known gaps gating enforcement / mainnet (addendum 2026-06-15)
 
 *This addendum records the cross-cutting gaps that gate validating-relay enforcement

@@ -1,7 +1,7 @@
 ---
 title: "Sentry API pending-order UI replay deploy"
 date: 2026-06-29
-type: report
+type: Report
 ---
 
 # Sentry API pending-order UI replay deploy

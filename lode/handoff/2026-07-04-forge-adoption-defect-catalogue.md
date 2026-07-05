@@ -1,5 +1,5 @@
 ---
-type: Handoff
+type: Report
 title: "Forge adoption defect catalogue handoff"
 date: 2026-07-04
 status: Remediated; operational evidence gates pending
