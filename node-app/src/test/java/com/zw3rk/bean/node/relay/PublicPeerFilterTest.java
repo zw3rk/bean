@@ -86,6 +86,22 @@ final class PublicPeerFilterTest {
   }
 
   @Test
+  void cgnatSharedAddressSpaceIsNotPublic() throws Exception {
+    // #156: RFC 6598 CGNAT / carrier-grade NAT shared address space (100.64.0.0/10) — an
+    // ISP-internal address a remote peer can NEVER dial. Not covered by isSiteLocalAddress, so it
+    // leaked through the base gate before #156. The dominant undialable class magic-164 gossip
+    // returns.
+    assertFalse(PublicPeerFilter.isPublicDialable(ip("100.64.0.1")), "100.64.0.0/10 lower bound");
+    assertFalse(PublicPeerFilter.isPublicDialable(ip("100.100.50.50")), "100.64.0.0/10 interior");
+    assertFalse(
+        PublicPeerFilter.isPublicDialable(ip("100.127.255.254")), "100.64.0.0/10 upper bound");
+    // The /10 is exactly 100.64–100.127: 100.0–100.63 and 100.128–100.255 are genuinely public.
+    assertTrue(PublicPeerFilter.isPublicDialable(ip("100.63.255.255")), "just below the CGNAT /10");
+    assertTrue(PublicPeerFilter.isPublicDialable(ip("100.128.0.1")), "just above the CGNAT /10");
+    assertTrue(PublicPeerFilter.isPublicDialable(ip("99.64.0.1")), "different first octet");
+  }
+
+  @Test
   void nullIsNeverPublic() {
     assertFalse(PublicPeerFilter.isPublicDialable((InetAddress) null));
     assertFalse(PublicPeerFilter.isPublicDialable((PeerAddress) null));
