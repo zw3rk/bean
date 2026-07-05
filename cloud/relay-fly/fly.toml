@@ -88,9 +88,16 @@ LEIOS_UPSTREAM_LISTEN = "4003"     # the darwin-2 leios producer DIALS IN here (
 # upstream-listen instance verifies the dialing producer's relay-auth cert against it.
 LEIOS_POOL_COLD_VKEY = "271e1e538b13987664e30c176fbcdc30e36986197f275085f095277cb3182f03"
 LEIOS_MAGIC = "164"                # RelayMain takes the magic directly (leios is not a built-in net)
-# PeerSharing discovery seed (the public Musashi/Leios testnet hub); the relay dials it + advertises
-# its own PUBLIC_IP:3003, expanding the magic-164 peer set. host:port|… .
-LEIOS_BOOTSTRAP = "leios-node.play.dev.cardano.org:3001"
+# PeerSharing discovery seeds — a |-list of DIALABLE canonical-builder magic-164 relays (#156). The
+# relay always-dials each (bootstrap peers bypass the discovered-peer dial filter), advertises its own
+# PUBLIC_IP:3003, and expands the peer set from them. Widened past the single IOG hub because
+# magic-164 PeerSharing gossip returns mostly UNDIALABLE addresses (ephemeral source ports, CGNAT,
+# SLAAC-temp IPv6) — so a wider set of KNOWN-dialable relays is what actually gives reach. Harvest more
+# from KleioScan pool `relays` as they come online. host:port|… .
+#   • leios-node.play.dev.cardano.org:3001 — the IOG Musashi/Leios hub (the dominant IOG pools front here)
+#   • 185.161.193.61:6001 — clio.one's magic-164 relay
+#   • 152.53.17.13:3010 — a live magic-164 SPO relay (seen on the wire)
+LEIOS_BOOTSTRAP = "leios-node.play.dev.cardano.org:3001|185.161.193.61:6001|152.53.17.13:3010"
 
 # The dedicated anycast IPv4 the relays advertise about THEMSELVES via PeerSharing (entrypoint.sh
 # appends advertise=$PUBLIC_IP:<fan-out> per network), so public peers gossip the relays and dial in.

@@ -33,6 +33,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.IntFunction;
+import java.util.function.Predicate;
 
 /**
  * Outbound peering for the light relay (#89): the relay DIALS a set of well-connected public
@@ -66,6 +67,16 @@ import java.util.function.IntFunction;
  * set (bootstrap + discovered) is hard-capped at {@link #maxDialledPeers} to respect the
  * 256&nbsp;MB box — each connection costs an ingress thread + per-protocol serving threads +
  * reassembly buffers.
+ *
+ * <p><b>Dial only DIALABLE gossip (#156).</b> PeerSharing on some nets (magic-164 / Musashi)
+ * returns mostly UNDIALABLE addresses — an inbound peer's ephemeral SOURCE port, a CGNAT ({@code
+ * 100.64.0.0/10}) or RFC1918 source address, loopback — which every dial to would DIAL-FAIL,
+ * silently burning the fan-out cap + connect threads on peers no one can reach. Every discovered
+ * peer is therefore gated through {@link PublicPeerFilter#isDialablePeer} (address genuinely public
+ * + a plausible stable LISTENING port) BEFORE it is reserved into the dial set; only the survivors
+ * count against the cap. Bootstrap peers are operator-chosen and bypass this gate. (A builder that
+ * fronts ONLY on a CGNAT address is unreachable by anyone — declining to dial it is correct; that
+ * residual reach gap is the builder's NAT, not ours.)
  *
  * <p><b>Wider fan-out (#147, P2.1).</b> The old cap of 10 fanned a forged block out to a narrow,
  * arbitrary slice of the network (the {@code ext_pulls = 0} / hot-peer-promotion gap in the
@@ -157,6 +168,15 @@ public final class RelayBootstrapDialer implements AutoCloseable {
    */
   private final Set<Peer> dialled;
 
+  /**
+   * #156: the dial-side dialability gate for PeerSharing-DISCOVERED peers only — {@link
+   * PublicPeerFilter#isDialablePeer} on the production path (rejects CGNAT / RFC1918 / loopback
+   * source addresses + ephemeral source ports that always DIAL-FAIL), overridable via the
+   * constructor for in-process tests (which dial loopback and so must pass a permissive filter).
+   * Bootstrap peers are operator-chosen + always dialled — they NEVER pass through this gate.
+   */
+  private final Predicate<PeerAddress> dialable;
+
   /** Production constructor: the fan-out cap defaults to {@link #DEFAULT_MAX_DIALLED_PEERS}. */
   public RelayBootstrapDialer(
       List<Peer> bootstrap,
@@ -169,7 +189,8 @@ public final class RelayBootstrapDialer implements AutoCloseable {
 
   /**
    * As above, with an explicit fan-out cap {@code maxDialledPeers} (#147) — the total dialled set
-   * (bootstrap + PeerSharing-discovered) never exceeds it. Floored at 1 so a mis-set 0/negative can
+   * (bootstrap + PeerSharing-discovered) never exceeds it. The discovered-peer dial filter (#156)
+   * defaults to {@link PublicPeerFilter#isDialablePeer}. Floored at 1 so a mis-set 0/negative can
    * never silence the outbound serve entirely (the always-dialled bootstrap set may still exceed a
    * tiny cap; the cap only bounds DISCOVERED growth).
    */
@@ -180,12 +201,37 @@ public final class RelayBootstrapDialer implements AutoCloseable {
       IntFunction<List<PeerAddress>> advertise,
       BooleanSupplier running,
       int maxDialledPeers) {
+    this(
+        bootstrap,
+        networkMagic,
+        window,
+        advertise,
+        running,
+        maxDialledPeers,
+        PublicPeerFilter::isDialablePeer);
+  }
+
+  /**
+   * As above, with an explicit discovered-peer dial filter {@code dialable} (#156). Production
+   * wires {@link PublicPeerFilter#isDialablePeer}; in-process tests that dial loopback pass a
+   * permissive filter (loopback is not publicly dialable). Only PeerSharing-DISCOVERED peers are
+   * gated — bootstrap peers are operator-chosen and always dialled.
+   */
+  public RelayBootstrapDialer(
+      List<Peer> bootstrap,
+      long networkMagic,
+      WindowedChainReader window,
+      IntFunction<List<PeerAddress>> advertise,
+      BooleanSupplier running,
+      int maxDialledPeers,
+      Predicate<PeerAddress> dialable) {
     this.bootstrap = List.copyOf(bootstrap);
     this.networkMagic = networkMagic;
     this.window = window;
     this.advertise = advertise;
     this.running = running;
     this.maxDialledPeers = Math.max(1, maxDialledPeers);
+    this.dialable = dialable;
     // Seed the cap ledger with the bootstrap peers: they are always dialled, and a
     // PeerSharing-discovered peer that duplicates one must not open a second dial loop.
     this.dialled = new HashSet<>(this.bootstrap);
@@ -367,22 +413,38 @@ public final class RelayBootstrapDialer implements AutoCloseable {
   }
 
   /**
-   * Atomically reserve the peers to newly dial from a PeerSharing reply: convert each learned
-   * {@link PeerAddress} to a {@link Peer}, select the new ones under the cap ({@link
+   * Atomically reserve the peers to newly dial from a PeerSharing reply: drop the undialable ones
+   * (#156 — CGNAT / private / loopback source addresses + ephemeral source ports that always
+   * DIAL-FAIL), convert the survivors to {@link Peer}s, select the new ones under the cap ({@link
    * #selectNewPeers}), and record them in {@link #dialled}. Guarded so concurrent PeerSharing
    * rounds (one per bootstrap connection) can never race past {@link #maxDialledPeers} nor
    * double-dial the same endpoint.
    */
   private List<Peer> reserveNewPeers(List<PeerAddress> learned) {
-    List<Peer> candidates = new ArrayList<>(learned.size());
-    for (PeerAddress address : learned) {
-      candidates.add(toPeer(address));
-    }
+    List<Peer> candidates = dialableLearned(learned, dialable);
     synchronized (dialled) {
       List<Peer> accepted = selectNewPeers(candidates, dialled, maxDialledPeers);
       dialled.addAll(accepted);
       return accepted;
     }
+  }
+
+  /**
+   * #156: filter a batch of PeerSharing-learned {@link PeerAddress}es down to the dialable ones and
+   * convert each to a connectable {@link Peer}, preserving input order. A peer the {@code dialable}
+   * predicate rejects (undialable gossip — CGNAT / RFC1918 / loopback address, or an ephemeral
+   * source port) is dropped BEFORE it can be reserved into the dial set, so it never burns the
+   * fan-out cap or a connect thread. Pure + side-effect-free so the filter policy is unit-tested
+   * directly.
+   */
+  static List<Peer> dialableLearned(List<PeerAddress> learned, Predicate<PeerAddress> dialable) {
+    List<Peer> candidates = new ArrayList<>(learned.size());
+    for (PeerAddress address : learned) {
+      if (dialable.test(address)) {
+        candidates.add(toPeer(address));
+      }
+    }
+    return candidates;
   }
 
   /**

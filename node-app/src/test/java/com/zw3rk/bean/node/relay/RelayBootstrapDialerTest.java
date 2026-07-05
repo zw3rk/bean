@@ -211,13 +211,20 @@ final class RelayBootstrapDialerTest {
         IntFunction<List<PeerAddress>> advertise =
             n -> List.of(PeerAddress.of(InetAddress.getLoopbackAddress(), 3002));
         AtomicBoolean running = new AtomicBoolean(true);
+        // The discovered peer is an in-process loopback RelayServer, which the production dial
+        // filter
+        // (#156) correctly rejects as non-public — so this test injects a permissive accept-all
+        // filter to exercise the PeerSharing discover→dial mechanism itself (the filter has its own
+        // +/- coverage in Regression_156_relay_dial_filter / PublicPeerFilterTest).
         RelayBootstrapDialer dialer =
             new RelayBootstrapDialer(
                 List.of(new RelayBootstrapDialer.Peer("localhost", bootstrapPeer.port())),
                 MAGIC,
                 ourWindow,
                 advertise,
-                running::get);
+                running::get,
+                RelayBootstrapDialer.DEFAULT_MAX_DIALLED_PEERS,
+                addr -> true);
         dialer.start();
 
         await(discoveredSawUsConnect::get, 20_000);

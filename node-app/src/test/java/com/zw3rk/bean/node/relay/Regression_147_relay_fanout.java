@@ -130,9 +130,12 @@ final class Regression_147_relay_fanout {
         AtomicBoolean running = new AtomicBoolean(true);
         // The raised cap (20) — under the old cap of 10 the dialled set is already full, so the
         // discovered peer would be dropped and NEVER dialled (passive-only). The raised cap dials +
-        // serves it.
+        // serves it. The discovered peer is an in-process loopback RelayServer, which the #156
+        // production dial filter correctly rejects as non-public, so inject a permissive accept-all
+        // filter here to isolate the fan-out-cap behaviour under test.
         RelayBootstrapDialer dialer =
-            new RelayBootstrapDialer(bootstrap, MAGIC, ourWindow, advertise, running::get, 20);
+            new RelayBootstrapDialer(
+                bootstrap, MAGIC, ourWindow, advertise, running::get, 20, addr -> true);
         dialer.start();
 
         await(discoveredSawUsConnect::get, 30_000);
