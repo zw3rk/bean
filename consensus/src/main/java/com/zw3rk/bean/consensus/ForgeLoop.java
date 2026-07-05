@@ -573,9 +573,10 @@ public final class ForgeLoop {
     }
     long tGate = System.nanoTime(); // WP3b: forge_gate = tip read + forgeableGate.decide(slot, tip)
 
-    // 3. Chain position from the tip the gate decided to build on: next block number, and the
-    //    parent's hash as the header's prev_hash (null at genesis, when the ChainDB is empty).
-    tip = chainDb.tip();
+    // 3. Chain position from the tip the gate decided to build on — the ONE read above, or the
+    //    fresher tip the enforce late-spin waited for (#133: no second chainDb.tip() read here).
+    //    Next block number, and the parent's hash as prev_hash (null at genesis, empty ChainDB).
+    tip = verdict.tip();
     long blockNo = tip.map(b -> b.blockNo() + 1).orElse(0L);
     byte[] parentHash = tip.map(StoredBlock::hash).orElse(null);
     // Tip-gap: slots between our adopted tip and this (led) slot. A large gap ⇒ we are forging on a

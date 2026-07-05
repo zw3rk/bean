@@ -28,10 +28,10 @@ import java.util.function.Supplier;
  * propagation handicap beats a certain orphan). See event-driven-forge-veto.md.
  *
  * <p><b>Authoritative tip from chainDb, wake from the bus.</b> The tip the decision reads comes
- * from {@code tipSlot}/{@code tipBlockNo} suppliers (bean's {@code ChainDb} tip — which always
- * exists, even the snapshot tip before any adoption); the bus is used only to <em>wake</em> the
- * spin when an adoption advances that tip. Capturing the bus generation before each {@link
- * ForgeSyncGate#forgeAction} closes the publish⇄await race.
+ * from a single {@link TipView} supplier (bean's {@code ChainDb} tip — which always exists, even the
+ * snapshot tip before any adoption — read ONCE per iteration, #133); the bus is used only to
+ * <em>wake</em> the spin when an adoption advances that tip. Capturing the bus generation before
+ * each {@link ForgeSyncGate#forgeAction} closes the publish⇄await race.
  */
 final class LateForgeSpinner {
 
@@ -80,14 +80,14 @@ final class LateForgeSpinner {
     while (true) {
       long generation =
           tipEvents.generation(); // capture BEFORE inspecting the tip (no lost wakeup)
-      // NAIVE (commit A, #133 RED): the tip is read TWICE per iteration — once for the slot, once
-      // for the block number. The read-once fix (commit B) captures one TipView and uses both.
-      long tipSlotNo = tip.get().slotNo();
-      long tipBlockNo = tip.get().blockNo();
+      // #133: read the adopted tip ONCE per iteration (one chainDb.tip() via the supplier), then
+      // use
+      // both the slot and the block number from that single snapshot.
+      TipView t = tip.get();
       ForgeAction action =
           ForgeSyncGate.forgeAction(
-              tipSlotNo,
-              tipBlockNo,
+              t.slotNo(),
+              t.blockNo(),
               leaderSlot,
               wallClockSlot.getAsLong(),
               nowMillis.getAsLong(),

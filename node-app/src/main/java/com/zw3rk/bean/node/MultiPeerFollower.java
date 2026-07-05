@@ -634,6 +634,15 @@ public final class MultiPeerFollower {
   private final Map<String, PeerSession> sessions = new ConcurrentHashMap<>();
   private final Object selectionMonitor = new Object();
   private long adopted; // guarded by selectionMonitor; for throttled progress logging
+  // #133: the highest validated cross-peer candidate block number, cached as a volatile long the
+  // producer's forge gate reads O(1) — instead of scanning registry.candidateTips() on every (rare,
+  // announce-critical) led slot. Refreshed on the FOLLOW path in selectAndMaybeSwitch (which
+  // already
+  // snapshots candidateTips under selectionMonitor), i.e. on every selection tick + flush — so it
+  // is
+  // fresh at the live forging edge. Long.MIN_VALUE until the first selection (no candidate known ⇒
+  // ForgeSyncGate.onBestValidatedChain fails open, exactly as an empty scan did).
+  private volatile long bestCandidateBlockNoCache = Long.MIN_VALUE;
   // SHADOW-stage governor: last wall-clock at which a "quiescent" shadow summary was logged.
   // Touched only by the single reconcile-loop thread (like lastReconcileAtMillis), so a plain long
   // is safe — no cross-thread sharing.
@@ -2485,7 +2494,11 @@ public final class MultiPeerFollower {
   void selectAndMaybeSwitch() {
     synchronized (selectionMonitor) {
       SelectView ourTip = chainDbTipView().orElse(GENESIS_FLOOR);
-      Optional<String> winner = selection.bestPeer(ourTip, registry.candidateTips());
+      Map<String, SelectView> tips = registry.candidateTips();
+      // #133: refresh the producer's best-validated-candidate cache from THIS snapshot (off the
+      // forge path), so the forge gate reads a volatile instead of re-scanning candidateTips.
+      bestCandidateBlockNoCache = maxBlockNo(tips);
+      Optional<String> winner = selection.bestPeer(ourTip, tips);
       if (winner.isEmpty()) {
         return; // our chain is preferred
       }
@@ -2683,8 +2696,19 @@ public final class MultiPeerFollower {
    * validated fragment tips a liar's unvalidatable headers can never inflate.
    */
   public long bestCandidateBlockNo() {
+    // #133: O(1) volatile read — the value is maintained on the follow path (selectAndMaybeSwitch),
+    // never re-scanned here on the announce-critical forge path.
+    return bestCandidateBlockNoCache;
+  }
+
+  /**
+   * The highest block number among a candidate-tip snapshot, or {@link Long#MIN_VALUE} if empty (no
+   * peer candidate known). Pure over the snapshot so it is unit-testable in isolation; the follow
+   * path feeds it {@code registry.candidateTips()} under {@code selectionMonitor}.
+   */
+  static long maxBlockNo(Map<String, SelectView> tips) {
     long best = Long.MIN_VALUE;
-    for (SelectView view : registry.candidateTips().values()) {
+    for (SelectView view : tips.values()) {
       best = Math.max(best, view.blockNo());
     }
     return best;
