@@ -172,9 +172,9 @@ public final class RelayService implements AutoCloseable {
     }
 
     /**
-     * The pre-FAD-14 full config (no {@code txBufferMaxBytes}) — delegates with the production relay
-     * default byte budget. Keeps existing tests and callers source-compatible while new CLI/config
-     * parsing can set a tighter or looser cap explicitly.
+     * The pre-FAD-14 full config (no {@code txBufferMaxBytes}) — delegates with the production
+     * relay default byte budget. Keeps existing tests and callers source-compatible while new
+     * CLI/config parsing can set a tighter or looser cap explicitly.
      */
     public Config(
         long networkMagic,
@@ -239,6 +239,8 @@ public final class RelayService implements AutoCloseable {
   private final RelayUpstreamListener upstreamListener; // non-null ⇒ topology (i) listen mode
   private final SwarmPeers swarmPeers; // non-null ⇒ swarm discovery in use (shareable — MN3)
   private final RelaySwarm swarm; // non-null ⇒ joined the fly diffusion swarm (#58 W8)
+  // non-null ⇒ the swarm on-demand body fetcher (owns the pooled peer muxes, closed on shutdown)
+  private final SwarmBodyFetcher swarmBodyFetcher;
   // #89: the PeerSharing self-advertise source (built from `advertise`), reused by the outbound
   // bootstrap dialer's PeerSharing responder so a dialled peer learns our reachable address; null
   // when advertise is off. Non-null bootstrapDialer ⇒ outbound peering active.
@@ -318,11 +320,11 @@ public final class RelayService implements AutoCloseable {
           "⚠️  --swarm requested but FLY_APP_NAME is unset (not a fly env) — running without a"
               + " swarm");
     }
-    WindowedChainReader.BodyFetcher refetch =
+    this.swarmBodyFetcher =
         swarmPeers == null
             ? null
             : new SwarmBodyFetcher(swarmPeers::peers, config.listenPort(), config.networkMagic());
-    this.window = new WindowedChainReader(config.windowHeaders(), bodyStore, refetch);
+    this.window = new WindowedChainReader(config.windowHeaders(), bodyStore, swarmBodyFetcher);
     this.swarm =
         swarmPeers == null
             ? null
@@ -630,6 +632,9 @@ public final class RelayService implements AutoCloseable {
     relayDiffusion.close(); // #99: flush any in-flight fan-out diffusion rows
     if (swarm != null) {
       swarm.close();
+    }
+    if (swarmBodyFetcher != null) {
+      swarmBodyFetcher.close(); // release the pooled per-peer body-fetch muxes (#146)
     }
     if (upstreamListener != null) {
       upstreamListener.close(); // topology (i): stop accepting producer dial-ins

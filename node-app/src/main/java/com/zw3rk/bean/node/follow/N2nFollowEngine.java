@@ -383,13 +383,20 @@ public final class N2nFollowEngine {
    * Whether the buffered hot-window batch should be flushed to a ranged BlockFetch NOW, given how
    * many headers are buffered and the pipeline's current fill {@code target}.
    *
-   * <p>The buffered hot suffix is normally flushed only when it fills a whole {@link
-   * #FETCH_BATCH_BLOCKS} batch (or on the next {@code AwaitReply} at the tip), which amortises
-   * BlockFetch over a bulk catch-up. Extracted as a single pure decision so the flush-timing policy
-   * is testable in isolation (rule 0).
+   * <p>During a bulk catch-up the buffered hot suffix is flushed only when it fills a whole {@link
+   * #FETCH_BATCH_BLOCKS} batch, which amortises BlockFetch over the backlog. But at (or near) the
+   * tip the pipeline requests exactly one block ({@code target == 1}, the {@code :256}
+   * single-feed): there is no backlog to amortise, so waiting for the batch to fill — or for the
+   * next {@code AwaitReply} — just delays the ONE block that matters by a whole ChainSync RTT. When
+   * {@code target == 1} we therefore flush the single buffered block IMMEDIATELY, so the producer's
+   * forged block reaches the relay (and its consumers) first (#146 P2.2). This mirrors
+   * ouroboros-network's forked BlockFetch decision thread ({@code BlockFetch/Decision.hs:251}),
+   * which fetches a new tip's body immediately rather than batching. A real backlog keeps {@code
+   * target > 1}, so this never thrashes BlockFetch under bulk catch-up. Extracted as one pure
+   * decision so the flush policy is testable in isolation (rule 0).
    */
   public static boolean flushHotBatchNow(int bufferedBlocks, int pipelineTarget) {
-    return bufferedBlocks >= FETCH_BATCH_BLOCKS;
+    return bufferedBlocks >= FETCH_BATCH_BLOCKS || pipelineTarget == 1;
   }
 
   /**

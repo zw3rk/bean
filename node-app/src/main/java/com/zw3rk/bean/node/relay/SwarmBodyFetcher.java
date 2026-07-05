@@ -19,9 +19,13 @@ package com.zw3rk.bean.node.relay;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.blockfetch.FetchedBlockVerifier;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
 /**
@@ -32,16 +36,29 @@ import java.util.function.Supplier;
  * pulling transitively). The window caches the result, so a body crosses the expensive 6PN swarm
  * link <b>once, only on real demand</b> — never the eager full-block flood.
  *
- * <p>The per-peer transport is a pluggable {@link PeerBodyFetch}; in production a {@code
- * SwarmConnectionPool} that reuses pre-authenticated muxes (see #146). The fetch resolves
- * transitively toward the ingress (a peer holding only the header pulls the body on demand itself,
- * caching at each hop).
+ * <p>The per-peer transport is a pluggable {@link PeerBodyFetch}; in production a {@link
+ * SwarmConnectionPool} that reuses pre-authenticated muxes (see #146). A single body request is
+ * fanned out to <b>every current peer in parallel</b> (virtual threads) under a <b>sub-second
+ * deadline</b>: the first peer to answer wins, and a slow/unreachable peer can no longer serialise
+ * the pull (the old serial, fresh-TCP-per-peer, 5 s-connect loop). If none answer within the
+ * deadline the fetch fails soft (empty) and the consumer's next on-demand pull retries — mirroring
+ * ouroboros-network's forked BlockFetch decision thread ({@code BlockFetch/Decision.hs:251}). The
+ * fetch still resolves transitively toward the ingress (a peer holding only the header pulls the
+ * body on demand itself, caching at each hop).
  */
 final class SwarmBodyFetcher implements WindowedChainReader.BodyFetcher, AutoCloseable {
 
   /**
+   * Overall sub-second deadline for one body pull across all peers (#146). A peer past this is
+   * abandoned — its straggler thread is interrupted and the pull fails soft to a later on-demand
+   * retry. Kept comfortably above {@link SwarmConnectionPool}'s sub-second connect so a merely-slow
+   * (not dead) peer still lands.
+   */
+  private static final long FETCH_DEADLINE_MILLIS = 900L;
+
+  /**
    * Fetch one block body from ONE peer host — a single per-peer transport attempt. The production
-   * impl ({@code SwarmConnectionPool}) reuses a pooled, pre-authenticated mux; a test may inject a
+   * impl ({@link SwarmConnectionPool}) reuses a pooled, pre-authenticated mux; a test may inject a
    * fake. Returns empty (never throws) when that peer is down / lacks the body / times out.
    */
   @FunctionalInterface
@@ -65,13 +82,58 @@ final class SwarmBodyFetcher implements WindowedChainReader.BodyFetcher, AutoClo
 
   @Override
   public Optional<byte[]> fetch(Point point) {
-    for (String host : peerHosts.get()) {
-      Optional<byte[]> body = peerFetch.fetch(host, point);
-      if (body.isPresent()) {
-        return body;
+    List<String> hosts = peerHosts.get();
+    if (hosts.isEmpty()) {
+      return Optional.empty();
+    }
+    // Parallel fan-out (#146): ask EVERY current peer for the body concurrently on a virtual thread
+    // and take the FIRST that answers, within FETCH_DEADLINE_MILLIS — so a slow/unreachable peer
+    // never serialises the pull. Each branch reports its result (present or empty) to the queue.
+    BlockingQueue<Optional<byte[]>> results = new LinkedBlockingQueue<>();
+    List<Thread> branches = new ArrayList<>(hosts.size());
+    for (String host : hosts) {
+      branches.add(
+          Thread.ofVirtual()
+              .name("swarm-body-fetch-" + host)
+              .start(
+                  () -> {
+                    Optional<byte[]> body;
+                    try {
+                      body = peerFetch.fetch(host, point);
+                    } catch (RuntimeException failSoft) {
+                      body = Optional.empty();
+                    }
+                    results.add(body);
+                  }));
+    }
+    long deadlineNanos = System.nanoTime() + FETCH_DEADLINE_MILLIS * 1_000_000L;
+    try {
+      for (int answered = 0; answered < hosts.size(); answered++) {
+        long waitNanos = deadlineNanos - System.nanoTime();
+        if (waitNanos <= 0) {
+          break; // sub-second deadline hit — fail soft (a later on-demand pull retries)
+        }
+        Optional<byte[]> body = results.poll(waitNanos, TimeUnit.NANOSECONDS);
+        if (body == null) {
+          break; // deadline elapsed with no further answers
+        }
+        if (body.isPresent()) {
+          return body;
+        }
+      }
+      return Optional.empty();
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      return Optional.empty();
+    } finally {
+      // Stop any straggler still waiting on a slow peer past the deadline; a virtual thread's
+      // blocking socket I/O is interruptible, so the pooled mux read unwinds and the pool
+      // invalidates
+      // that connection.
+      for (Thread branch : branches) {
+        branch.interrupt();
       }
     }
-    return Optional.empty();
   }
 
   @Override
@@ -88,7 +150,7 @@ final class SwarmBodyFetcher implements WindowedChainReader.BodyFetcher, AutoClo
   /**
    * Validate a single-block BlockFetch reply against the requested {@code point} and unwrap the
    * tag-24 wrapper so the window stores verbatim block bytes. Empty if the reply is not exactly the
-   * requested block. Package-private so both the production dial and {@code SwarmConnectionPool}
+   * requested block. Package-private so both the production dial and {@link SwarmConnectionPool}
    * share the identical verification.
    */
   static Optional<byte[]> verifiedBody(List<byte[]> blocks, Point point) {
@@ -99,6 +161,7 @@ final class SwarmBodyFetcher implements WindowedChainReader.BodyFetcher, AutoClo
     if (!Arrays.equals(view.headerHash(), point.hash()) || view.header().slot() != point.slotNo()) {
       return Optional.empty();
     }
-    return Optional.of(FetchedBlockVerifier.verify(blocks.get(0), view.header(), point).bareBlock());
+    return Optional.of(
+        FetchedBlockVerifier.verify(blocks.get(0), view.header(), point).bareBlock());
   }
 }

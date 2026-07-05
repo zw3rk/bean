@@ -39,14 +39,15 @@ import org.junit.jupiter.api.Timeout;
  * serialisation points delayed bean's body:
  *
  * <ul>
- *   <li><b>(a) producer&rarr;relay flush-at-tip.</b> {@link N2nFollowEngine} buffers RollForward and
- *       fires BlockFetch only on batch-fill ({@link N2nFollowEngine#FETCH_BATCH_BLOCKS}) or the next
- *       AwaitReply — so at the tip (pipeline {@code target==1}, the single-feed) the one block that
- *       matters waited ~1 extra ChainSync RTT. The fix flushes the single buffered block IMMEDIATELY
- *       when {@code target==1}, while a real bulk-catch-up backlog ({@code target>1}) keeps batching.
+ *   <li><b>(a) producer&rarr;relay flush-at-tip.</b> {@link N2nFollowEngine} buffers RollForward
+ *       and fires BlockFetch only on batch-fill ({@link N2nFollowEngine#FETCH_BATCH_BLOCKS}) or the
+ *       next AwaitReply — so at the tip (pipeline {@code target==1}, the single-feed) the one block
+ *       that matters waited ~1 extra ChainSync RTT. The fix flushes the single buffered block
+ *       IMMEDIATELY when {@code target==1}, while a real bulk-catch-up backlog ({@code target>1})
+ *       keeps batching.
  *   <li><b>(b) swarm body fetch.</b> {@code SwarmBodyFetcher} opened a fresh TCP + handshake per
- *       body, SERIALLY, at a 5 s connect timeout — a slow/unreachable first peer serialised the pull
- *       for seconds. The fix fans the request out to the peers in PARALLEL over pooled,
+ *       body, SERIALLY, at a 5 s connect timeout — a slow/unreachable first peer serialised the
+ *       pull for seconds. The fix fans the request out to the peers in PARALLEL over pooled,
  *       pre-authenticated muxes with a sub-second deadline that fails soft.
  * </ul>
  *
@@ -58,11 +59,13 @@ final class Regression_146_body_fetch_latency {
 
   private static final long MAGIC = 2L; // Preview
 
-  // ---- part (a): N2nFollowEngine flush-at-tip -----------------------------------------------------
+  // ---- part (a): N2nFollowEngine flush-at-tip
+  // -----------------------------------------------------
 
   @Test
   void atTipTargetOneFlushesTheSingleBufferedBlockImmediately() {
-    // At/near the tip the pipeline requests exactly ONE block (target==1, the :256 single-feed). The
+    // At/near the tip the pipeline requests exactly ONE block (target==1, the :256 single-feed).
+    // The
     // single buffered hot block must flush to a BlockFetch IMMEDIATELY — waiting for the 32-block
     // batch-fill or the next AwaitReply costs that block ~1 ChainSync RTT (#146(a)).
     assertTrue(
@@ -92,7 +95,8 @@ final class Regression_146_body_fetch_latency {
         "a full batch flushes at the tip");
   }
 
-  // ---- part (b): swarm parallel fan-out + sub-second deadline -------------------------------------
+  // ---- part (b): swarm parallel fan-out + sub-second deadline
+  // -------------------------------------
 
   @Test
   @Timeout(15)
@@ -130,7 +134,8 @@ final class Regression_146_body_fetch_latency {
   @Test
   @Timeout(15)
   void allSlowPeersFailSoftWithinTheSubSecondDeadline() {
-    // Every peer stalls past the deadline: the fetch must fail soft (return empty) sub-second so the
+    // Every peer stalls past the deadline: the fetch must fail soft (return empty) sub-second so
+    // the
     // consumer's next on-demand pull retries — it must NOT block for the peers' full latency.
     SwarmBodyFetcher.PeerBodyFetch allSlow =
         (host, point) -> {
@@ -150,7 +155,8 @@ final class Regression_146_body_fetch_latency {
     fetcher.close();
   }
 
-  // ---- part (b): pooled, pre-authenticated muxes -------------------------------------------------
+  // ---- part (b): pooled, pre-authenticated muxes
+  // -------------------------------------------------
 
   @Test
   @Timeout(30)
@@ -172,7 +178,8 @@ final class Regression_146_body_fetch_latency {
       assertEquals(
           1,
           pool.connectionsOpened(),
-          "the pool reused ONE pre-authenticated mux across both pulls — no re-dial per body (#146)");
+          "the pool reused ONE pre-authenticated mux across both pulls — no re-dial per body"
+              + " (#146)");
     }
   }
 
