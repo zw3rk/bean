@@ -158,21 +158,39 @@ decoded from the live relay (`DijkstraBlock` + golden fixture `rb-81117`; `make`
   `LeiosRbFields` for the producer side).
 - The era block is a **6-segment segwit body** (Conway has 4). The two extra segments are
   the **`leios_cert`** then the **`peras_cert`** (Dijkstra also carries Ouroboros **Peras**). Per the
-  authoritative `dijkstra.cddl` (`cardano-ledger@leios-prototype`) each is `leios_cert / nil` (resp.
-  `peras_cert / nil`) where the **no-cert placeholder is `leios_cert = []` — an empty CBOR array
-  (`0x80`)**, NOT CBOR `null`. Both `[]` and `nil` denote "no cert"; a real cert is a populated
-  structure. On the live chain we observe both forms for `leios_cert` (`0x80` and `0xf6`); `peras_cert`
-  is `nil` (`0xf6`) on **every** sampled RB, including the golden `rb-81117`.
-  > **CORRECTION (#125, 2026-07-01).** bean's forge previously emitted **CBOR `null` (`0xf6`)** for
-  > the no-cert `leios_cert` slot. A stock leios-node decodes that field with cborg's `decodeListLen`
-  > (the CDDL `leios_cert = []` arm), so it failed on a bean-forged RB with `DeserialiseFailure
-  > "expected list len"` inside `decodeBlock` and `ShutdownPeer`'d — a stock node could NOT
-  > block-fetch from bean's relay. Fixed: `ForgeLoop` now emits the `leios_cert = []` empty-array
-  > placeholder (`DijkstraBlock.emptyLeiosCertSegment()`, `0x80`) and keeps `peras_cert = nil`
-  > (`absentPerasCertSegment()`), byte-matching `rb-81117`. `DijkstraBlock.strictMaybe` now treats
-  > **both** `[]` (`0x80`) and `nil` (`0xf6`) as "no cert", so `carriesLeiosCert()` is false for the
-  > placeholder (fixing a prior over-report where `0x80` read as present). (bean-index's independent
-  > `CardanoBlockDecode.strictMaybe` still treats only `nil` as absent — a separate analytics path.)
+  authoritative `dijkstra.cddl` (`cardano-ledger@leios-prototype`) each is `leios_certificate / nil`
+  (resp. `peras_certificate / nil`), encoded with `encodeNullStrictMaybe`, so the **canonical no-cert
+  form is CBOR `nil` (`0xf6`)**. A real cert is a populated structure (`leios_certificate =
+  [signers, aggregated_signature]`). `peras_cert` is `nil` (`0xf6`) on **every** sampled RB.
+  > **CORRECTION (#158, 2026-07-06) — the canonical no-cert form is `nil`, not `[]`.** The live
+  > magic-164 **Musashi** net uses `leios_certificate : leios_certificate/ nil` (authoritative
+  > `dijkstra.cddl` + `BlockBody/Internal.hs` on `cardano-ledger@leios-prototype`, which encodes the
+  > field with `encodeNullStrictMaybe encodeLeiosCert` and decodes with `decodeNullStrictMaybe
+  > decodeLeiosCert`). So a **no-cert RB serializes `leios_cert` as CBOR `nil` (`0xf6`)** — the form
+  > **every real SPO emits**. bean previously forged the empty array `[]` (`0x80`), the superseded
+  > **play.dev** prototype form of #125 (golden `rb-81117`, `0x80`) — a genuine wire divergence on
+  > Musashi:
+  > - **Explorer mis-flag.** KleioScan (which treats only `nil` as absent) reads `[]` as a *present*
+  >   cert. Verified live via the KleioScan block API (2026-07-05): real-SPO no-cert RB **#134985**
+  >   (`Pool-563b55bc…`) ⇒ `has_leios_cert=false`; bean's no-cert RB **#134982** (`Pool-49ce724c…` =
+  >   **BEAN1**) ⇒ `has_leios_cert=true`. Two no-cert RBs, different flags ⇒ real SPOs emit `nil`,
+  >   bean emitted `[]`.
+  > - **Latent adoption hazard.** A canonical node decoding `leios_certificate` with
+  >   `decodeNullStrictMaybe decodeLeiosCert` routes the non-`nil` `[]` to `decodeLeiosCert`, which
+  >   requires a populated array and rejects the empty array. (On the observed net bean's `[]` RBs are
+  >   still adopted — e.g. #134982 has a next block — so `[]` is not the *dominant* orphan cause, but
+  >   it is a forward-compat reject risk and a hygiene defect.) Emitting `nil` removes both.
+  > - **Fix.** `ForgeLoop` now emits `DijkstraBlock.absentLeiosCertSegment()` = `nil` (`0xf6`)
+  >   (renamed from `emptyLeiosCertSegment()`), keeping `peras_cert = nil`. `DijkstraBlock.strictMaybe`
+  >   stays lenient — **both** `nil` and a legacy `[]` decode as "no cert" — so following a peer that
+  >   still emits `[]` never misreads it as a cert. Regression: `Regression_158_leios_nil_cert`.
+  > **CORRECTION (#125, 2026-07-01) — superseded by #158 above.** bean's forge originally emitted
+  > CBOR `null` (`0xf6`) for the no-cert `leios_cert` slot; on the **play.dev** prototype the CDDL was
+  > `leios_cert = []` decoded with cborg's `decodeListLen`, so `null` failed with `DeserialiseFailure
+  > "expected list len"` and `ShutdownPeer`'d. #125 fixed that by emitting `[]` (`0x80`). The Musashi
+  > net then changed the field to `leios_certificate/ nil` (#158), reversing the correct byte back to
+  > `nil` (`0xf6`) — the play.dev `[]` requirement no longer applies. (bean-index's independent
+  > `CardanoBlockDecode.strictMaybe` now also treats both `nil` and `[]` as absent.)
   > **CORRECTION (2026-06-22).** An earlier draft of this section labelled seg4/seg5
   > `announced_eb`/`certificate`. The authoritative `cardano-ledger@leios-prototype`
   > (`DijkstraBody/Internal.hs`) shows they are **`leios_cert` + `peras_cert`**, with the EB
