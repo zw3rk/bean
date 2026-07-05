@@ -117,7 +117,10 @@ export function poolsSql(net?: string): string {
                  AND JSONExtractString(payload, 'issuer_vkey_hash') != ''
                  AND observed_at > now() - INTERVAL 30 DAY${netClause(net, "AND")}
                GROUP BY pool_id, network) e
-             LEFT JOIN sentry.pool_dim FINAL d ON d.pool_id = e.pool_id AND d.network = e.network
+             LEFT JOIN (SELECT network, pool_id, argMax(ticker, valid_from_epoch) AS ticker,
+                               argMax(pool_name, valid_from_epoch) AS pool_name
+                        FROM sentry.pool_dim GROUP BY network, pool_id) d
+               ON d.pool_id = e.pool_id AND d.network = e.network
              ORDER BY blocks DESC LIMIT 100`
   );
 }
@@ -273,7 +276,27 @@ export function dexPairsSql(net?: string, dex?: string): string {
   const dexConst = dex ? `, '${validateDex(dex)}' AS dex` : "";
   const where = dexWhereClause(net, dex);
   return (
-    `SELECT p.network, p.asset_a, p.asset_b, p.pool_count,
+    `WITH pairs AS (
+       SELECT network, asset_a, asset_b, count() AS pool_count,
+              sum(reserve_a) AS reserve_a_raw, sum(reserve_b) AS reserve_b_raw
+       FROM sentry.dex_pool_state FINAL${where}
+       GROUP BY network, asset_a, asset_b
+     ),
+     dec AS (
+       -- Decimals for ONLY the assets present in the pairs, via the (network,policy_id,asset_name)
+       -- primary key — a point lookup per asset (~9ms), NOT a GROUP BY over the whole ~10M-row
+       -- registry (that scan blew the Worker's ClickHouse timeout → 502; also no FINAL needed, the
+       -- GROUP BY + any(decimals) already collapses the ReplacingMergeTree).
+       SELECT network, concat(policy_id, '.', asset_name) AS asset_id, any(decimals) AS decimals
+       FROM sentry.cnt_asset
+       WHERE (network, policy_id, asset_name) IN (
+         SELECT network, substring(a, 1, 56), substring(a, 58)
+         FROM (SELECT network, asset_a AS a FROM pairs UNION ALL SELECT network, asset_b FROM pairs)
+         WHERE a NOT IN ('lovelace', 'ada') AND position(a, '.') > 0
+       )
+       GROUP BY network, asset_id
+     )
+     SELECT p.network AS network, p.asset_a AS asset_a, p.asset_b AS asset_b, p.pool_count AS pool_count,
             toString(p.reserve_a_raw) AS reserve_a, toString(p.reserve_b_raw) AS reserve_b${dexConst},
             if(p.asset_a IN ('lovelace', 'ada'), 6, ta.decimals) AS dec_a,
             if(p.asset_b IN ('lovelace', 'ada'), 6, tb.decimals) AS dec_b,
@@ -289,22 +312,9 @@ export function dexPairsSql(net?: string, dex?: string): string {
                0.0) AS price_ba,
             if((p.asset_a NOT IN ('lovelace', 'ada') AND ta.asset_id = '') OR
                (p.asset_b NOT IN ('lovelace', 'ada') AND tb.asset_id = ''), 1, 0) AS price_approx
-     FROM (
-       SELECT network, asset_a, asset_b, count() AS pool_count,
-              sum(reserve_a) AS reserve_a_raw, sum(reserve_b) AS reserve_b_raw
-       FROM sentry.dex_pool_state FINAL${where}
-       GROUP BY network, asset_a, asset_b
-     ) p
-     LEFT JOIN (
-       SELECT network, concat(policy_id, '.', asset_name) AS asset_id, any(decimals) AS decimals
-       FROM sentry.cnt_asset FINAL
-       GROUP BY network, asset_id
-     ) ta ON ta.network = p.network AND ta.asset_id = p.asset_a
-     LEFT JOIN (
-       SELECT network, concat(policy_id, '.', asset_name) AS asset_id, any(decimals) AS decimals
-       FROM sentry.cnt_asset FINAL
-       GROUP BY network, asset_id
-     ) tb ON tb.network = p.network AND tb.asset_id = p.asset_b
+     FROM pairs p
+     LEFT JOIN dec ta ON ta.network = p.network AND ta.asset_id = p.asset_a
+     LEFT JOIN dec tb ON tb.network = p.network AND tb.asset_id = p.asset_b
      ORDER BY pool_count DESC, reserve_a_raw DESC LIMIT 200`
   );
 }

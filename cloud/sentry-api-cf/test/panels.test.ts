@@ -148,12 +148,15 @@ test("poolsSql joins issuer-vkey block counts to sentry.pool_dim", () => {
   assert.match(sql, /ORDER BY blocks DESC LIMIT 100/);
 });
 
-test("poolsSql joins pool_dim FINAL on BOTH pool_id and network (#71 correctness)", () => {
-  // pool_id is not network-unique, and pool_dim is a ReplacingMergeTree: without FINAL + the
-  // network predicate the join can pick a stale/cross-network row (e.g. a preview ticker bleeding
-  // into a mainnet pool), so mainnet producers show a wrong or missing ticker.
+test("poolsSql collapses pool_dim per (network,pool) via argMax + joins on BOTH pool_id and network (#71 correctness)", () => {
+  // pool_id is not network-unique, and pool_dim is a ReplacingMergeTree: the join must dedup to the
+  // latest row per (network,pool) AND scope by network, else a stale/cross-network row bleeds a wrong
+  // ticker into a mainnet pool. FINAL directly in a JOIN is a ClickHouse SYNTAX error (it 502'd live),
+  // so we collapse with a per-(network,pool) argMax(…, valid_from_epoch) subquery — the same working
+  // pattern chain-sql.ts uses — and keep the network predicate.
   const sql = poolsSql();
-  assert.match(sql, /LEFT JOIN sentry\.pool_dim FINAL d/);
+  assert.match(sql, /argMax\(ticker, valid_from_epoch\) AS ticker/);
+  assert.match(sql, /FROM sentry\.pool_dim GROUP BY network, pool_id\) d/);
   assert.match(sql, /ON d\.pool_id = e\.pool_id AND d\.network = e\.network/);
 });
 
@@ -574,9 +577,12 @@ test("dexPairsSql includes decimal-adjusted price_ab and price_ba via cnt_asset 
   assert.match(sql, /AS dec_b/);
   // Summary approx flag
   assert.match(sql, /AS price_approx/);
-  // CNT registry JOIN for decimals (two LEFT JOINs — one per asset side)
-  assert.match(sql, /sentry\.cnt_asset FINAL/);
-  assert.match(sql, /LEFT JOIN/);
+  // CNT registry lookup for decimals — index-scoped to ONLY the pair assets via the
+  // (network,policy_id,asset_name) primary key (a whole-table cnt_asset FINAL GROUP BY over the ~10M-row
+  // registry blew the Worker's ClickHouse timeout → 502). Two LEFT JOINs on the `dec` CTE, one per side.
+  assert.match(sql, /FROM sentry\.cnt_asset\b/);
+  assert.match(sql, /WHERE \(network, policy_id, asset_name\) IN/);
+  assert.match(sql, /LEFT JOIN dec t[ab]/);
   // ADA/lovelace hardcoded to 6 decimals — never looked up in the registry
   assert.match(sql, /IN \('lovelace', 'ada'\)/);
   // Zero-reserve guard so we never divide by zero
