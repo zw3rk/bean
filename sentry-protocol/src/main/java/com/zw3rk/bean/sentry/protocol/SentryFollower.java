@@ -422,8 +422,8 @@ public final class SentryFollower {
       if (update instanceof ChainSyncMessage.RollForward forward) {
         positioned = true;
         BlockHeader header = BlockHeader.decode(forward.header());
-        if (!header.isConway()) {
-          continue; // a legacy-era header (only near origin; we follow from tip so this is rare)
+        if (!header.isParsed()) {
+          continue; // an un-parsed era (Byron near origin, etc.) — Conway AND Dijkstra are current
         }
         emitHeaderSeen(header, ctx);
         if (config.blockPolicy().fetchBody(header.headerHash(), state.seenBlocks())) {

@@ -34,10 +34,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * Mux.connectTcp} path the production agent uses. Accepts repeatedly, wiring {@code setup} onto
  * each accepted connection's server-side {@link Mux}.
  */
-final class LoopbackServer implements AutoCloseable {
+public final class LoopbackServer implements AutoCloseable {
 
   /** Wires the fake peer's responders/initiators onto an accepted connection's mux. */
-  interface Setup {
+  public interface Setup {
     void wire(Mux serverMux);
   }
 
@@ -49,7 +49,7 @@ final class LoopbackServer implements AutoCloseable {
     this.server = server;
   }
 
-  static LoopbackServer start(Setup setup) {
+  public static LoopbackServer start(Setup setup) {
     try {
       ServerSocket s = new ServerSocket(0, 4, InetAddress.getLoopbackAddress());
       LoopbackServer peer = new LoopbackServer(s);
@@ -77,7 +77,7 @@ final class LoopbackServer implements AutoCloseable {
     }
   }
 
-  PeerAddress address() {
+  public PeerAddress address() {
     return new PeerAddress(server.getInetAddress().getHostAddress(), server.getLocalPort());
   }
 

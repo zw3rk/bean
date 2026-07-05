@@ -23,10 +23,10 @@ import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /** In-memory {@link SentryEventSink} for tests: collects payloads and raw objects for assertions. */
-final class CollectingSentryEventSink implements SentryEventSink {
+public final class CollectingSentryEventSink implements SentryEventSink {
 
-  final List<SentryPayload> payloads = new CopyOnWriteArrayList<>();
-  final List<RawObject> rawObjects = new CopyOnWriteArrayList<>();
+  public final List<SentryPayload> payloads = new CopyOnWriteArrayList<>();
+  public final List<RawObject> rawObjects = new CopyOnWriteArrayList<>();
 
   @Override
   public void publish(SentryPayload payload, PeerContext peer) {
@@ -56,7 +56,7 @@ final class CollectingSentryEventSink implements SentryEventSink {
   public void close() {}
 
   /** The first payload whose {@code eventKind} matches, if any. */
-  Optional<SentryPayload> firstOfKind(String eventKind) {
+  public Optional<SentryPayload> firstOfKind(String eventKind) {
     return payloads.stream().filter(p -> p.eventKind().equals(eventKind)).findFirst();
   }
 }
