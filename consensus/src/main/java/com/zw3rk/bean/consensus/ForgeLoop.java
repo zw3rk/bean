@@ -34,6 +34,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.IntSupplier;
+import java.util.function.Supplier;
 
 /**
  * The slot-driven block-production loop — the surrounding driver for {@link BlockForge}. Given a
@@ -232,6 +233,14 @@ public final class ForgeLoop {
   // leads this slot; a plain functional type, so consensus takes no upward dependency on the
   // node-app spinner. See event-driven-forge-veto.md.
   private volatile ForgeableGate forgeableGate = ForgeableGate.ALWAYS;
+
+  // #141 (P0.3 announce-first): the fire-and-forget sink for the post-append forge log. Default
+  // DIRECT ⇒ the log is written inline on the calling thread (un-wired: tests, sole-producer path),
+  // so behaviour is unchanged. The producer installs a shared AsyncForgeTelemetry drain so the
+  // stdout write leaves the block-producer thread — the append→announce path then carries only the
+  // ChainDB append + notifyAll, never a synchronized PrintStream write. See
+  // lode/plan/forge-adoption-diffusion-improvement-plan.md §P0.3.
+  private volatile ForgeTelemetrySink telemetrySink = ForgeTelemetrySink.DIRECT;
 
   /**
    * #133: the leader-only forgeable gate. {@link #forgeSlot} reads the chain tip <b>once</b> (it is
@@ -440,6 +449,16 @@ public final class ForgeLoop {
   }
 
   /**
+   * #141 (P0.3): install the fire-and-forget {@link ForgeTelemetrySink} the post-append forge log
+   * is pushed to, so the stdout write leaves the block-producer thread. {@code null} restores
+   * {@link ForgeTelemetrySink#DIRECT} (inline, synchronous — the un-wired default). Set once at
+   * wiring; never per slot. Purely telemetry — the forged bytes are identical whatever this is.
+   */
+  public void setTelemetrySink(ForgeTelemetrySink sink) {
+    this.telemetrySink = sink == null ? ForgeTelemetrySink.DIRECT : sink;
+  }
+
+  /**
    * Install the optional {@link LeaderVrfCache} the forge consults for the slot's leader VRF cert
    * before recomputing it (the #75 leadership schedule's already-proved cert). Set once at wiring;
    * null restores the default (never cached ⇒ always recompute), so the forge is unchanged when no
@@ -475,9 +494,31 @@ public final class ForgeLoop {
    * including {@code bodyTxs} (e.g. {@code mempool.bodyTxs()}; empty ⇒ an empty block). On success
    * the block is appended to the ChainDB (chained onto the current tip) and returned; otherwise the
    * result is empty and the chain is left untouched.
+   *
+   * <p>Eager overload — kept for callers/tests that already hold the body list. It delegates to the
+   * {@link Supplier} form (below), which materialises the body <em>only after</em> leadership is
+   * confirmed; wrapping an already-computed list is byte-identical (the supplier is called
+   * unconditionally on the forge path).
+   */
+  public Optional<Forged> forgeSlot(
+      long slot, byte[] epochNonce, Ratio sigma, Ratio activeSlotCoeff, List<RawTx> bodyTxs) {
+    return forgeSlot(slot, epochNonce, sigma, activeSlotCoeff, () -> bodyTxs);
+  }
+
+  /**
+   * As above, but the body is drawn <b>lazily</b> from {@code bodyTxsSupplier} (P0.3 / task #141).
+   * The snapshot (e.g. {@code mempool.bodyTxs()}) is materialised <em>only after</em> the
+   * leadership (and KES + forgeable-gate) checks pass — never on a slot the pool does not lead — so
+   * a non-leader slot wastes no block-body construction and body building is no longer coupled to
+   * the leadership check. The forged bytes are identical to passing the same list eagerly; only
+   * <em>when</em> the snapshot is taken changes.
    */
   public synchronized Optional<Forged> forgeSlot(
-      long slot, byte[] epochNonce, Ratio sigma, Ratio activeSlotCoeff, List<RawTx> bodyTxs) {
+      long slot,
+      byte[] epochNonce,
+      Ratio sigma,
+      Ratio activeSlotCoeff,
+      Supplier<List<RawTx>> bodyTxsSupplier) {
     long t0 = System.nanoTime(); // forge-stage telemetry: split slot→bytes into vrf/kes/enc/append
     // 1. Leadership: the slot's VRF cert, then test its leader value against the stake threshold.
     //    Reuse the #75 leadership schedule's already-proved cert when it matches this exact (slot,
@@ -591,8 +632,11 @@ public final class ForgeLoop {
     //    the four parallel Conway segments byte-exactly from each tx's preserved raw CBOR. These
     //    four segments are shared by both eras — Dijkstra's arm-8 ranking block is the same four
     //    Conway body segments plus two cert segments (see step 5).
+    //    #141 (P0.3): materialise the body snapshot HERE — only now that leadership + KES + the
+    //    forgeable gate have all passed (we are certainly forging), never on a non-leader slot.
+    List<RawTx> bodyTxs = bodyTxsSupplier.get();
     BlockBody body = BlockForge.body(bodyTxs);
-    long tBody = System.nanoTime(); // WP3b: body_build = BlockForge.body(bodyTxs)
+    long tBody = System.nanoTime(); // WP3b: body_build = supplier snapshot + BlockForge.body
 
     // Which era do we forge? Resolve the ENACTED protocol major through the Era registry (never a
     // hard-coded major), so a Dijkstra major (12) forges the arm-8 Leios ranking block while every
@@ -766,18 +810,23 @@ public final class ForgeLoop {
                 "  ⚠ KES opcert expiring in %d period(s) (~%.0f days) — rotate soon",
                 periodsLeft, periodsLeft * 1.5)
             : "";
-    System.out.printf(
-        "⚒️  forge pool=%s slot=%d (tip slot %d, gap %d slots) stages: vrf=%.1f kes=%.1f enc=%.1f"
-            + " append=%.1f ms%s%n",
-        poolLabel,
-        slot,
-        tipSlot,
-        tipGap,
-        (tVrf - t0) / 1e6,
-        (tSign - tVrf) / 1e6,
-        (tEnc - tSign) / 1e6,
-        (tAppend - tEnc) / 1e6,
-        kesWarn);
+    // #141 (P0.3 announce-first): the block is already appended + notifyAll'd, so this synchronized
+    // PrintStream write must leave the block-producer thread — hand it to the async drain (DIRECT ⇒
+    // inline when un-wired). Byte-identical output; only WHEN it prints changes.
+    telemetrySink.submit(
+        () ->
+            System.out.printf(
+                "⚒️  forge pool=%s slot=%d (tip slot %d, gap %d slots) stages: vrf=%.1f kes=%.1f"
+                    + " enc=%.1f append=%.1f ms%s%n",
+                poolLabel,
+                slot,
+                tipSlot,
+                tipGap,
+                (tVrf - t0) / 1e6,
+                (tSign - tVrf) / 1e6,
+                (tEnc - tSign) / 1e6,
+                (tAppend - tEnc) / 1e6,
+                kesWarn));
     lastDecision = new ForgeDecision(slot, OutcomeReason.FORGED);
     return Optional.of(
         new Forged(

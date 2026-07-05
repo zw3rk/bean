@@ -121,7 +121,11 @@ public final class ForgeService {
       }
     }
     lastSlot = slot;
-    return loop.forgeSlot(slot, epochNonce, sigma, f, pendingTxs.apply(slot));
+    // #141 (P0.3): hand the body as a LAZY supplier, not an eager snapshot. forgeSlot evaluates it
+    // only after the leadership (+KES+gate) checks pass, so a non-leader slot never materialises a
+    // block body (nor triggers the mempool-snapshot side effects the supplier carries). Byte-
+    // identical to eager evaluation on a leader slot; only WHEN the snapshot is taken changes.
+    return loop.forgeSlot(slot, epochNonce, sigma, f, () -> pendingTxs.apply(slot));
   }
 
   /**

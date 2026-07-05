@@ -16,8 +16,10 @@
  */
 package com.zw3rk.bean.node.forge;
 
+import com.zw3rk.bean.consensus.AsyncForgeTelemetry;
 import com.zw3rk.bean.consensus.BlockForge;
 import com.zw3rk.bean.consensus.ForgeLoop;
+import com.zw3rk.bean.consensus.ForgeTelemetrySink;
 import com.zw3rk.bean.consensus.SlotClock;
 import com.zw3rk.bean.crypto.sodium.SodiumVrf;
 import com.zw3rk.bean.ledger.conway.PraosNonces;
@@ -1013,6 +1015,16 @@ public final class ProducerService {
     // the same dir as forge-metrics; resolved once and shared (chain-level, like forgeCsv).
     final Path stageDetailCsv = stageDetailPath(forgeCsv, network);
     final Path loopHealthCsv = loopHealthPath(forgeCsv, network);
+    // #141 (P0.3 announce-first): ONE shared, bounded, single-consumer FIFO drain lifts the
+    // per-forge telemetry off this block-producer thread — the ForgeLoop post-append log AND the
+    // CSV rows below. Installed on every pool's ForgeLoop so its forge log fires here too; the CSV
+    // writes route through the SAME drain, so all telemetry for the whole chain stays in submission
+    // (forge) order. Closed in the finally below to flush on shutdown. See
+    // lode/plan/forge-adoption-diffusion-improvement-plan.md §P0.3.
+    final AsyncForgeTelemetry telemetry = new AsyncForgeTelemetry();
+    for (PoolProducer pp : pools) {
+      pp.loop().setTelemetrySink(telemetry);
+    }
     return Thread.ofPlatform()
         .name("block-producer")
         .start(
@@ -1020,135 +1032,146 @@ public final class ProducerService {
               System.out.printf(
                   "⚒️  block producer started (%d pool(s) on %s, protocol %d.%d)%n",
                   pools.size(), network, protocolMajor, BlockForge.BEAN_PROTOCOL_MINOR);
-              long lastSlot = -1; // #104: loop-level leap tracking (one shared thread, one tracker)
-              // Periodic KES-expiry surfacing: re-check ~hourly so an opcert at/near its end shows
-              // in
-              // the logs throughout the run-up — not silently (the preprod failure).
-              // Single-threaded
-              // loop ⇒ a plain map is fine. expiring-soon re-logs once per KES period (escalating);
-              // expired re-logs every check (forging is broken until rotated).
-              long nextKesCheck = 0;
-              java.util.Map<String, Integer> kesWarnedPeriod = new java.util.HashMap<>();
-              while (running.getAsBoolean()) {
-                try {
-                  Instant now = Instant.now();
-                  Clock clock = Clock.fixed(now, ZoneOffset.UTC);
-                  long slot = slotClock.currentSlot(clock);
-                  // #104 LOOP-LEVEL leap detection (ONCE for all pools): the shared thread drives
-                  // every pool, so the warning belongs here, not per pool. A leap means the loop
-                  // stalled past a boundary and consumed slot(s) un-evaluated — possibly an
-                  // uncontested leader slot, silently lost. The per-pool services count their own
-                  // leaps (skippedSlots) but were built logLeaps=false to avoid N duplicate lines.
-                  long leaped = ForgeService.slotsLeaped(lastSlot, slot);
-                  if (leaped > 0) {
-                    appendLoopHealthCsv(
-                        loopHealthCsv, now.toString(), network, lastSlot, slot, leaped);
-                    System.err.printf(
-                        "⚠ forge loop leaped %d→%d — %d slot(s) [%d..%d] never evaluated (an"
-                            + " uncontested leader slot in this gap is silently lost; #104)%n",
-                        lastSlot, slot, leaped, lastSlot + 1, slot - 1);
-                  }
-                  lastSlot = slot;
-                  if (slot >= nextKesCheck) {
-                    nextKesCheck = slot + 3600; // ~hourly
-                    for (PoolProducer pp : pools) {
-                      ForgeLoop.KesStatus ks = pp.loop().kesStatus(slot);
-                      if (!ks.expired() && !ks.expiringSoon()) {
-                        continue;
-                      }
-                      String label = ForgeLoop.poolLabel(HexFormat.of().parseHex(pp.poolId()));
-                      Integer lastWarned = kesWarnedPeriod.get(label);
-                      // expiring-soon → once per KES period (escalating); expired → every check.
-                      if (ks.expired() || lastWarned == null || lastWarned != ks.keyPeriod()) {
-                        logKesStatus(pp.loop(), slot, label, "periodic");
-                        kesWarnedPeriod.put(label, ks.keyPeriod());
+              try {
+                long lastSlot =
+                    -1; // #104: loop-level leap tracking (one shared thread, one tracker)
+                // Periodic KES-expiry surfacing: re-check ~hourly so an opcert at/near its end
+                // shows
+                // in
+                // the logs throughout the run-up — not silently (the preprod failure).
+                // Single-threaded
+                // loop ⇒ a plain map is fine. expiring-soon re-logs once per KES period
+                // (escalating);
+                // expired re-logs every check (forging is broken until rotated).
+                long nextKesCheck = 0;
+                java.util.Map<String, Integer> kesWarnedPeriod = new java.util.HashMap<>();
+                while (running.getAsBoolean()) {
+                  try {
+                    Instant now = Instant.now();
+                    Clock clock = Clock.fixed(now, ZoneOffset.UTC);
+                    long slot = slotClock.currentSlot(clock);
+                    // #104 LOOP-LEVEL leap detection (ONCE for all pools): the shared thread drives
+                    // every pool, so the warning belongs here, not per pool. A leap means the loop
+                    // stalled past a boundary and consumed slot(s) un-evaluated — possibly an
+                    // uncontested leader slot, silently lost. The per-pool services count their own
+                    // leaps (skippedSlots) but were built logLeaps=false to avoid N duplicate
+                    // lines.
+                    long leaped = ForgeService.slotsLeaped(lastSlot, slot);
+                    if (leaped > 0) {
+                      appendLoopHealthCsv(
+                          loopHealthCsv, now.toString(), network, lastSlot, slot, leaped);
+                      System.err.printf(
+                          "⚠ forge loop leaped %d→%d — %d slot(s) [%d..%d] never evaluated (an"
+                              + " uncontested leader slot in this gap is silently lost; #104)%n",
+                          lastSlot, slot, leaped, lastSlot + 1, slot - 1);
+                    }
+                    lastSlot = slot;
+                    if (slot >= nextKesCheck) {
+                      nextKesCheck = slot + 3600; // ~hourly
+                      for (PoolProducer pp : pools) {
+                        ForgeLoop.KesStatus ks = pp.loop().kesStatus(slot);
+                        if (!ks.expired() && !ks.expiringSoon()) {
+                          continue;
+                        }
+                        String label = ForgeLoop.poolLabel(HexFormat.of().parseHex(pp.poolId()));
+                        Integer lastWarned = kesWarnedPeriod.get(label);
+                        // expiring-soon → once per KES period (escalating); expired → every check.
+                        if (ks.expired() || lastWarned == null || lastWarned != ks.keyPeriod()) {
+                          logKesStatus(pp.loop(), slot, label, "periodic");
+                          kesWarnedPeriod.put(label, ks.keyPeriod());
+                        }
                       }
                     }
-                  }
-                  // #75 schedule-driven: consult the precomputed leadership schedule (O(1)).
-                  // Present
-                  // ⇒ forge ONLY the elected pool(s), skipping the per-slot VRF batch for the rest;
-                  // empty (no schedule yet / provider disabled) ⇒ fall back to the live per-slot
-                  // check over every pool. G3 enforce-prep: mayForge is a CHAIN-LEVEL gate (tip
-                  // forgeable?), identical for every pool, so it is checked ONCE per slot inside
-                  // either step. In monitor mode it logs an advisory but returns true; in enforce
-                  // mode false ⇒ no pool builds on a tip bean considers illegitimate. The slot is
-                  // still slept through, keeping alignment.
-                  Optional<int[]> scheduled =
-                      scheduleProvider == null
-                          ? Optional.empty()
-                          : scheduleProvider.leadersAt(slot);
-                  List<PoolForge> outcomes =
-                      scheduled.isPresent()
-                          ? produceScheduled(pools, scheduled.get(), clock, mayForge)
-                          : produceAll(pools, clock, mayForge);
-                  for (PoolForge pf : outcomes) {
-                    // bean.forge.* (live-perf D9): a per-slot, per-pool leadership outcome (the
-                    // same
-                    // one event each pool's own thread used to emit), and the forge metrics when
-                    // led.
-                    emitLeadership(slot, pf);
-                    String tsIso = now.toString();
-                    appendLedSlotCsv(ledSlotCsv, network, slot, pf, tsIso);
-                    if (adoptionLedger != null) {
-                      adoptionLedger.onLedSlot(
-                          network,
-                          slot,
-                          pf.pool().poolId(),
-                          pf.reason(),
-                          pf.eligibleLed(),
-                          pf.forged(),
-                          tsIso);
+                    // #75 schedule-driven: consult the precomputed leadership schedule (O(1)).
+                    // Present
+                    // ⇒ forge ONLY the elected pool(s), skipping the per-slot VRF batch for the
+                    // rest;
+                    // empty (no schedule yet / provider disabled) ⇒ fall back to the live per-slot
+                    // check over every pool. G3 enforce-prep: mayForge is a CHAIN-LEVEL gate (tip
+                    // forgeable?), identical for every pool, so it is checked ONCE per slot inside
+                    // either step. In monitor mode it logs an advisory but returns true; in enforce
+                    // mode false ⇒ no pool builds on a tip bean considers illegitimate. The slot is
+                    // still slept through, keeping alignment.
+                    Optional<int[]> scheduled =
+                        scheduleProvider == null
+                            ? Optional.empty()
+                            : scheduleProvider.leadersAt(slot);
+                    List<PoolForge> outcomes =
+                        scheduled.isPresent()
+                            ? produceScheduled(pools, scheduled.get(), clock, mayForge)
+                            : produceAll(pools, clock, mayForge);
+                    for (PoolForge pf : outcomes) {
+                      // bean.forge.* (live-perf D9): a per-slot, per-pool leadership outcome (the
+                      // same
+                      // one event each pool's own thread used to emit), and the forge metrics when
+                      // led.
+                      emitLeadership(slot, pf);
+                      String tsIso = now.toString();
+                      appendLedSlotCsv(ledSlotCsv, network, slot, pf, tsIso);
+                      if (adoptionLedger != null) {
+                        adoptionLedger.onLedSlot(
+                            network,
+                            slot,
+                            pf.pool().poolId(),
+                            pf.reason(),
+                            pf.eligibleLed(),
+                            pf.forged(),
+                            tsIso);
+                      }
+                      pf.forged()
+                          .ifPresent(
+                              b ->
+                                  emitForgedMetrics(
+                                      pf.pool(),
+                                      b,
+                                      pf.produceNanos(),
+                                      now,
+                                      slotClock,
+                                      latency,
+                                      forgeCsv,
+                                      stageDetailCsv,
+                                      scheduleProvider,
+                                      maxBlockBodySize,
+                                      telemetry));
                     }
-                    pf.forged()
-                        .ifPresent(
-                            b ->
-                                emitForgedMetrics(
-                                    pf.pool(),
-                                    b,
-                                    pf.produceNanos(),
-                                    now,
-                                    slotClock,
-                                    latency,
-                                    forgeCsv,
-                                    stageDetailCsv,
-                                    scheduleProvider,
-                                    maxBlockBodySize));
-                  }
-                  // ONE shared sleep/spin to the next slot boundary for all pools.
-                  Instant nextBoundary = slotClock.startOf(slot + 1);
-                  if (spinToBoundary) {
-                    // #71: sleep to spinPreBoundaryMillis BEFORE the boundary, then busy-spin the
-                    // remainder for a precise wakeup — removing the Thread.sleep overshoot from
-                    // `wake`. The pre-boundary window must exceed the sleep jitter (~12 ms on
-                    // darwin-2), else the sleep itself overshoots and the spin never engages.
-                    // Recompute from a FRESH now (the produce pass consumed time).
-                    long sleepMs =
-                        sleepBeforeSpinMillis(
-                            Instant.now().toEpochMilli(),
-                            nextBoundary.toEpochMilli(),
-                            spinPreBoundaryMillis);
-                    if (sleepMs > 0) {
+                    // ONE shared sleep/spin to the next slot boundary for all pools.
+                    Instant nextBoundary = slotClock.startOf(slot + 1);
+                    if (spinToBoundary) {
+                      // #71: sleep to spinPreBoundaryMillis BEFORE the boundary, then busy-spin the
+                      // remainder for a precise wakeup — removing the Thread.sleep overshoot from
+                      // `wake`. The pre-boundary window must exceed the sleep jitter (~12 ms on
+                      // darwin-2), else the sleep itself overshoots and the spin never engages.
+                      // Recompute from a FRESH now (the produce pass consumed time).
+                      long sleepMs =
+                          sleepBeforeSpinMillis(
+                              Instant.now().toEpochMilli(),
+                              nextBoundary.toEpochMilli(),
+                              spinPreBoundaryMillis);
+                      if (sleepMs > 0) {
+                        Thread.sleep(sleepMs);
+                      }
+                      long remainingNanos = Duration.between(Instant.now(), nextBoundary).toNanos();
+                      if (remainingNanos > 0) {
+                        long deadline = System.nanoTime() + remainingNanos;
+                        while (System.nanoTime() < deadline) {
+                          Thread.onSpinWait();
+                        }
+                      }
+                    } else {
+                      long sleepMs = Math.max(1, Duration.between(now, nextBoundary).toMillis());
                       Thread.sleep(sleepMs);
                     }
-                    long remainingNanos = Duration.between(Instant.now(), nextBoundary).toNanos();
-                    if (remainingNanos > 0) {
-                      long deadline = System.nanoTime() + remainingNanos;
-                      while (System.nanoTime() < deadline) {
-                        Thread.onSpinWait();
-                      }
-                    }
-                  } else {
-                    long sleepMs = Math.max(1, Duration.between(now, nextBoundary).toMillis());
-                    Thread.sleep(sleepMs);
+                  } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                  } catch (RuntimeException e) {
+                    // Never let one slot's failure kill the producer loop.
+                    System.err.println("block producer: slot skipped on error: " + e);
                   }
-                } catch (InterruptedException e) {
-                  Thread.currentThread().interrupt();
-                  return;
-                } catch (RuntimeException e) {
-                  // Never let one slot's failure kill the producer loop.
-                  System.err.println("block producer: slot skipped on error: " + e);
                 }
+              } finally {
+                // #141: flush queued telemetry (forge logs + CSV rows) before the thread exits.
+                telemetry.close();
               }
             });
   }
@@ -1310,7 +1333,8 @@ public final class ProducerService {
       Path forgeCsv,
       Path stageDetailCsv,
       LeadershipScheduleProvider scheduleProvider,
-      long maxBlockBodySize) {
+      long maxBlockBodySize,
+      ForgeTelemetrySink telemetry) {
     long produceMs = produceNanos / 1_000_000;
     long totalMs = emitForged(b, slotClock); // slot start → bytes ready
     // Split the total: `wake` = how late the producer thread woke after the slot boundary (the
@@ -1338,11 +1362,10 @@ public final class ProducerService {
     latency.record("forge.kes", st.kesNanos() / 1_000_000, b.slot());
     latency.record("forge.append", st.appendNanos() / 1_000_000, b.slot());
     latency.record("forge.residual", residualNanos / 1_000_000, b.slot());
-    appendForgeCsv(
-        forgeCsv, pp.poolId(), b, totalMs, wakeMs, produceNanos, sigmaNanos, st, residualNanos);
     // WP2/WP3b: the sibling stage-detail row — the VRF-cache status (the preprod cache-miss
     // diagnostic), the schedule-readiness snapshot for this slot, and the split KES/pre-sign
-    // sub-stages. Best effort, never breaks the forge. The forge-metrics row above is untouched.
+    // sub-stages. Sampled HERE on the forge thread (the side-channels + schedule reflect THIS
+    // slot; the next slot would overwrite them), then written off-thread below.
     ForgeLoop.VrfCacheStatus vrfCacheStatus = pp.loop().lastVrfCacheStatus();
     long scheduleEpoch =
         scheduleProvider != null ? scheduleProvider.scheduleEpochOf(b.slot()) : -1L;
@@ -1350,20 +1373,44 @@ public final class ProducerService {
         scheduleProvider != null && scheduleProvider.schedulePresent(b.slot());
     boolean scheduleCovers = scheduleProvider != null && scheduleProvider.scheduleCovers(b.slot());
     boolean buildInflight = scheduleProvider != null && scheduleProvider.buildInFlight(b.slot());
-    appendStageDetailCsv(
-        stageDetailCsv,
-        pp.poolId(),
-        b,
-        vrfCacheStatus,
-        scheduleEpoch,
-        schedulePresent,
-        scheduleCovers,
-        buildInflight,
-        st,
-        maxBlockBodySize);
-    System.out.printf(
-        "⚒️  forged block %d at slot %d (wake %dms + work %dms = %dms after slot start), hash %s%n",
-        b.blockNo(), b.slot(), wakeMs, produceMs, totalMs, HexFormat.of().formatHex(b.hash()));
+    // #141 (P0.3 announce-first): the two CSV appends + the ⚒️ forged-block line are
+    // fire-and-forget
+    // telemetry — route them through the SAME single-consumer FIFO drain the ForgeLoop forge log
+    // uses, so they leave the block-producer thread yet stay in forge (submission) order: block N's
+    // rows always land before block N+1's, and both CSV files stay mutually consistent per block.
+    telemetry.submit(
+        () -> {
+          appendForgeCsv(
+              forgeCsv,
+              pp.poolId(),
+              b,
+              totalMs,
+              wakeMs,
+              produceNanos,
+              sigmaNanos,
+              st,
+              residualNanos);
+          appendStageDetailCsv(
+              stageDetailCsv,
+              pp.poolId(),
+              b,
+              vrfCacheStatus,
+              scheduleEpoch,
+              schedulePresent,
+              scheduleCovers,
+              buildInflight,
+              st,
+              maxBlockBodySize);
+          System.out.printf(
+              "⚒️  forged block %d at slot %d (wake %dms + work %dms = %dms after slot start),"
+                  + " hash %s%n",
+              b.blockNo(),
+              b.slot(),
+              wakeMs,
+              produceMs,
+              totalMs,
+              HexFormat.of().formatHex(b.hash()));
+        });
     // Drain the mempool of exactly the txs this block carried (or any other post-forge hook). The
     // snapshot the pendingTxs supplier captured for THIS forge tick is what onForged removes, so it
     // stays precise: the loop is single-threaded, ChainDb.addBlock already rejected a same-slot
