@@ -70,19 +70,31 @@ const now = Math.floor(Date.now() / 1000);
 const rows = [];
 let viaKoios = 0;
 let viaAnchor = 0;
+let unresolved = 0;
 for (const [network, poolId] of seen) {
   // Prefer our own verified on-chain anchor; fall back to Koios ONLY where the anchor is missing.
   const anchor = anchors.get(`${network}|${poolId}`);
-  const ticker = anchor || registry[network]?.get(poolId);
-  if (ticker) {
-    const source = anchor ? "onchain_anchor" : "koios";
-    if (anchor) viaAnchor++;
-    else viaKoios++;
-    rows.push(JSON.stringify({ network, pool_id: poolId, ticker, metadata_source: source, updated_at: now }));
+  const ticker = anchor || registry[network]?.get(poolId) || "";
+  // Coverage (task #71): write a row for EVERY seen pool, even with no ticker yet — the bech32 pool
+  // id is then always available for attribution (the observatory can render a shortened pool id in
+  // place of a blank), and a later anchor/Koios pass converges the ticker (ReplacingMergeTree dedups
+  // on the newer updated_at). Previously an unresolved pool got NO pool_dim row at all, so ~109
+  // no-anchor + all the shortener-dropped pools were invisible in the join.
+  let source;
+  if (anchor) {
+    source = "onchain_anchor";
+    viaAnchor++;
+  } else if (ticker) {
+    source = "koios";
+    viaKoios++;
+  } else {
+    source = "none"; // seen on-chain, ticker not yet resolved — still emit the id
+    unresolved++;
   }
+  rows.push(JSON.stringify({ network, pool_id: poolId, ticker, metadata_source: source, updated_at: now }));
 }
 process.stderr.write(
-  `seen=${seen.length} matched=${rows.length} (onchain=${viaAnchor} koios=${viaKoios}${useKoios ? "" : " [disabled]"})\n`,
+  `seen=${seen.length} rows=${rows.length} (onchain=${viaAnchor} koios=${viaKoios}${useKoios ? "" : " [disabled]"} unresolved=${unresolved})\n`,
 );
 const out = process.argv[2] ?? "/dev/stdout";
 writeFileSync(out, rows.join("\n") + "\n");

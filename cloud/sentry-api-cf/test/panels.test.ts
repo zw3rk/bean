@@ -148,6 +148,15 @@ test("poolsSql joins issuer-vkey block counts to sentry.pool_dim", () => {
   assert.match(sql, /ORDER BY blocks DESC LIMIT 100/);
 });
 
+test("poolsSql joins pool_dim FINAL on BOTH pool_id and network (#71 correctness)", () => {
+  // pool_id is not network-unique, and pool_dim is a ReplacingMergeTree: without FINAL + the
+  // network predicate the join can pick a stale/cross-network row (e.g. a preview ticker bleeding
+  // into a mainnet pool), so mainnet producers show a wrong or missing ticker.
+  const sql = poolsSql();
+  assert.match(sql, /LEFT JOIN sentry\.pool_dim FINAL d/);
+  assert.match(sql, /ON d\.pool_id = e\.pool_id AND d\.network = e\.network/);
+});
+
 test("sensorsSql aggregates per-sensor activity from sentry.events", () => {
   const sql = sensorsSql();
   assert.match(sql, /FROM sentry\.events/);

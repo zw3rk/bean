@@ -117,7 +117,7 @@ export function poolsSql(net?: string): string {
                  AND JSONExtractString(payload, 'issuer_vkey_hash') != ''
                  AND observed_at > now() - INTERVAL 30 DAY${netClause(net, "AND")}
                GROUP BY pool_id, network) e
-             LEFT JOIN sentry.pool_dim d ON d.pool_id = e.pool_id
+             LEFT JOIN sentry.pool_dim FINAL d ON d.pool_id = e.pool_id AND d.network = e.network
              ORDER BY blocks DESC LIMIT 100`
   );
 }
