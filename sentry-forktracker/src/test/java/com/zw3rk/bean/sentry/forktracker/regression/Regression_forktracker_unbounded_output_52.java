@@ -79,7 +79,7 @@ final class Regression_forktracker_unbounded_output_52 {
         2L,
         "light-body",
         "v",
-        new SentryPayload.BlockHeaderSeen(hash, prev, slot, blockNo, filler, filler, 0L));
+        new SentryPayload.BlockHeaderSeen(hash, prev, slot, blockNo, filler, filler, 0L, 0, 0));
   }
 
   private static int blockHashesCount(String line) {

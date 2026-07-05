@@ -29,6 +29,7 @@ import {
   mempoolObservedSql,
   mempoolRows,
   networksSql,
+  nodeImplSql,
   poolsSql,
   propagationRecentSql,
   propagationSensorsSql,
@@ -295,7 +296,7 @@ test("fetchPanels returns only the kept panels (waterfall/forks/fork-tree retire
     new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "content-type": "application/json" } });
   try {
     const bundle = await fetchPanels(ENV);
-    for (const key of ["networks", "diffusion", "validation", "pools", "sensors", "doubleSpends", "txValidation", "forkCount"]) {
+    for (const key of ["networks", "diffusion", "validation", "pools", "sensors", "doubleSpends", "txValidation", "forkCount", "nodeImpl"]) {
       assert.ok(key in bundle, `bundle has key ${key}`);
     }
     // The retired panels' data must NOT be fetched anymore (the SPA no longer renders them).
@@ -324,6 +325,7 @@ test("fetchPanels is fail-soft when a panel query fails", async () => {
       "doubleSpends",
       "forkCount",
       "mempool",
+      "nodeImpl",
     ]) {
       assert.deepEqual(bundle[key], [], `failed ${key} query falls back to []`);
     }
@@ -598,4 +600,43 @@ test("dexPairsSql still passes existing structural checks after adding price col
   assert.match(withDex, /WHERE network = 'mainnet' AND dex = 'WINGRIDERS_V2'/);
   assert.match(withDex, /GROUP BY network, asset_a, asset_b/);
   assert.doesNotMatch(withDex, /GROUP BY network, asset_a, asset_b, dex/);
+});
+
+// ── node-implementation fingerprinting (task #69) ─────────────────────────────────────────────────
+
+/**
+ * nodeImplSql groups block_header_seen by (network, protocol_major, protocol_minor) so the
+ * observatory can attribute blocks to node implementations: minor 0=cardano-node, 67=bean, 69=dingo.
+ * Live-forward-only until the historical backfill (task #70) lands.
+ */
+test("nodeImplSql groups block_header_seen by protocol version to attribute blocks to node impls", () => {
+  const sql = nodeImplSql();
+  assert.match(sql, /FROM sentry\.block_header_seen/);
+  assert.match(sql, /protocol_major/);
+  assert.match(sql, /protocol_minor/);
+  assert.match(sql, /count\(\) .*blocks/);
+  assert.match(sql, /GROUP BY/);
+  assert.match(sql, /ORDER BY blocks DESC/);
+});
+
+test("nodeImplSql scopes to a single network when given", () => {
+  const sql = nodeImplSql("preview");
+  assert.match(sql, /WHERE network = 'preview'/);
+  assert.doesNotMatch(nodeImplSql(), /WHERE network/);
+});
+
+test("nodeImplSql rejects a malicious network (injection guard)", () => {
+  assert.throws(() => nodeImplSql("x'; DROP TABLE sentry.block_header_seen;--"), /invalid network/);
+});
+
+test("fetchPanels bundle includes nodeImpl panel", async () => {
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "content-type": "application/json" } });
+  try {
+    const bundle = await fetchPanels(ENV);
+    assert.ok("nodeImpl" in bundle, "bundle carries nodeImpl panel");
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });

@@ -96,10 +96,23 @@ window.clearPendingOrders = () => {
   renderMempoolPanel([]);
 };
 
+// Map of well-known protocol_minor values → implementation name labels (task #69). Minor 0 is
+// cardano-node (the default when a block carries no custom minor). All other values are unknown
+// unless registered here. Live-forward only until the historical backfill (#70) lands.
+const NODE_IMPL_LABELS = new Map([
+  [0, "cardano-node"],
+  [67, "bean"],
+  [69, "dingo"],
+]);
+
+function nodeImplLabel(minor) {
+  return NODE_IMPL_LABELS.get(Number(minor)) ?? `minor ${minor}`;
+}
+
 // Render every aggregate panel from one stream bundle (DOM-writing only, no fetching). The bundle
 // is the SELECTED network's (the per-network DO scopes it) except `networks`, which is the global
 // overview that drives the selector. Keys: {networks, diffusion, validation, pools, sensors,
-// doubleSpends, txValidation:{summary,rejects}}. (Fork activity now lives in the hero chain.)
+// doubleSpends, txValidation:{summary,rejects}, nodeImpl}. (Fork activity now lives in the hero chain.)
 function renderPanels(data) {
   if (!data) return false;
   pulseBar();
@@ -121,6 +134,17 @@ function renderPanels(data) {
   document.getElementById("diffusion").innerHTML = metrics
     .map((m) => `<div><div class="v" style="${m.bad ? "color:var(--bad)" : ""}">${m.v}</div><div class="l">${m.l}</div></div>`)
     .join("");
+
+  // Node-implementation fingerprint panel (#69): blocks by (network, protocol_major, protocol_minor).
+  // Live-forward only — historical blocks show 0/0 until the backfill (#70) lands.
+  rows("nodeimpl", ["network", "major", "minor", "implementation", "blocks"], data.nodeImpl || [],
+    (r) => [
+      `<td>${esc(r.network)}</td>`,
+      `<td class="metric">${esc(String(r.protocol_major))}</td>`,
+      `<td class="metric">${esc(String(r.protocol_minor))}</td>`,
+      `<td>${esc(nodeImplLabel(r.protocol_minor))}</td>`,
+      `<td class="metric tk">${num(r.blocks)}</td>`,
+    ]);
 
   rows("validation", ["network", "blocks checked", "accepted", "double-spent", "unresolved"], val,
     (v) => [`<td>${esc(v.network)}</td>`, `<td class="metric">${num(v.blocks)}</td>`, `<td class="metric tk">${num(v.accepted)}</td>`, `<td class="metric ${Number(v.double_spent) > 0 ? "warnz" : ""}">${num(v.double_spent)}</td>`, `<td class="metric hash">${num(v.unresolved)}</td>`]);

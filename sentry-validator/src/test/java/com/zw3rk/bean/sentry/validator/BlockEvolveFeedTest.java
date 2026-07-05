@@ -89,7 +89,7 @@ final class BlockEvolveFeedTest {
 
   private static SentryEvent header(String net, byte[] hash, byte[] prev, long slot, long blockNo) {
     return event(
-        net, new SentryPayload.BlockHeaderSeen(hash, prev, slot, blockNo, filled(0), filled(0), 0L));
+        net, new SentryPayload.BlockHeaderSeen(hash, prev, slot, blockNo, filled(0), filled(0), 0L, 0, 0));
   }
 
   private static SentryEvent body(String net, byte[] hash, String key, long slot, long blockNo) {

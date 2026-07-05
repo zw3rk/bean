@@ -106,8 +106,26 @@ final class SentryEventJsonTest {
         SentryEventJson.toJson(
             env(
                 new SentryPayload.BlockHeaderSeen(
-                    new byte[32], new byte[32], 115_652_992L, 4_413_248L, new byte[32], new byte[28], 16427L)));
+                    new byte[32], new byte[32], 115_652_992L, 4_413_248L, new byte[32], new byte[28],
+                    16427L, 10, 0)));
     assertTrue(json.contains("\"block_body_size\":16427"), json);
     assertTrue(json.contains("\"slot_no\":115652992"), json);
+  }
+
+  /**
+   * Protocol-version fields must appear in the JSON payload so the sentry.block_header_seen view's
+   * JSONExtractUInt('protocol_major') / JSONExtractUInt('protocol_minor') can resolve them (task #69:
+   * node-impl fingerprinting). Minor 67=bean, 0=cardano-node, 69=dingo.
+   */
+  @Test
+  void blockHeaderSeenRendersProtocolVersionFields() {
+    String json =
+        SentryEventJson.toJson(
+            env(
+                new SentryPayload.BlockHeaderSeen(
+                    new byte[32], new byte[32], 115_652_992L, 4_413_248L, new byte[32], new byte[28],
+                    16427L, 9, 67)));
+    assertTrue(json.contains("\"protocol_major\":9"), json);
+    assertTrue(json.contains("\"protocol_minor\":67"), json);
   }
 }

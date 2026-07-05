@@ -47,8 +47,9 @@ SELECT
 FROM sentry.events
 WHERE event_kind = 'tx_id_seen';
 
--- Re-apply with CREATE OR REPLACE VIEW to pick up new extracted columns (e.g. block_body_size).
-CREATE VIEW IF NOT EXISTS sentry.block_header_seen AS
+-- Re-apply with CREATE OR REPLACE VIEW to pick up new extracted columns.
+-- Task #69 adds protocol_major / protocol_minor (node-implementation fingerprint from header_body[9]).
+CREATE OR REPLACE VIEW sentry.block_header_seen AS
 SELECT
     observed_at, observed_at_unix_nanos, clock_error_bound_micros,
     sensor_id, peer_id_hmac, network,
@@ -57,7 +58,11 @@ SELECT
     JSONExtractUInt(payload, 'slot_no')            AS slot_no,
     JSONExtractUInt(payload, 'block_no')           AS block_no,
     JSONExtractString(payload, 'issuer_vkey_hash') AS issuer_vkey_hash, -- the pool id (Blake2b-224 cold-key hash); join sentry.pool_dim
-    JSONExtractUInt(payload, 'block_body_size')    AS block_body_size   -- header-declared body bytes → fullness; 0 for events predating capture
+    JSONExtractUInt(payload, 'block_body_size')    AS block_body_size,  -- header-declared body bytes → fullness; 0 for events predating capture
+    -- Node-implementation fingerprint (task #69): minor 0=cardano-node, 67=bean, 69=dingo. Both 0
+    -- for events captured before #69; the historical backfill (#70) will populate them retroactively.
+    JSONExtractUInt(payload, 'protocol_major')     AS protocol_major,
+    JSONExtractUInt(payload, 'protocol_minor')     AS protocol_minor
 FROM sentry.events
 WHERE event_kind = 'block_header_seen';
 

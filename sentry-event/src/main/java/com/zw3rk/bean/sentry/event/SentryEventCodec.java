@@ -127,9 +127,12 @@ public final class SentryEventCodec {
         w.writeText(t.decodeStatus());
       }
       case SentryPayload.BlockHeaderSeen b -> {
-        // Append-only (no SCHEMA_VERSION bump): historical arity 7 → 8 with block_body_size last, so a
-        // strict old reader is the only one that can't read it — hence ingest-before-edges on rollout.
-        w.writeArrayHeader(8);
+        // Append-only (no SCHEMA_VERSION bump): arity 7 → 8 (bodySize) → 10 (protocolMajor,
+        // protocolMinor). Old arity-8 readers drop the two trailing fields silently. Old arity-7
+        // readers are incompatible with arity-8 too — the ingest-before-edges rollout discipline
+        // covers both steps. Task #69: protocolMinor is the node-impl fingerprint (0=cardano-node,
+        // 67=bean, 69=dingo).
+        w.writeArrayHeader(10);
         w.writeUInt(b.kind());
         w.writeBytes(b.blockHash());
         w.writeBytes(b.prevHash());
@@ -138,6 +141,8 @@ public final class SentryEventCodec {
         w.writeBytes(b.bodyHash());
         w.writeBytes(b.issuerVkeyHash());
         w.writeUInt(b.bodySize());
+        w.writeUInt(b.protocolMajor());
+        w.writeUInt(b.protocolMinor());
       }
       case SentryPayload.BlockBodySeen b -> {
         w.writeArrayHeader(8);
@@ -212,8 +217,10 @@ public final class SentryEventCodec {
             r.readTextString());
       }
       case 2 -> {
-        // Append-only (version-tolerant): historical arity 7; block_body_size appended → 8. Read it
-        // only when present, so an old arity-7 event decodes with bodySize defaulted to 0.
+        // Append-only (version-tolerant): arity 7 (historical) → 8 (+bodySize) → 10 (+protocolMajor,
+        // +protocolMinor). Read each field only when the array is long enough, so an old arity-7 or
+        // arity-8 event decodes cleanly with later fields defaulted to 0. Task #69: protocolMinor is
+        // the node-implementation fingerprint (0=cardano-node, 67=bean, 69=dingo).
         requireMinArity(arity, 7, "block_header_seen");
         byte[] blockHash = bytes(r);
         byte[] prevHash = bytes(r);
@@ -222,8 +229,17 @@ public final class SentryEventCodec {
         byte[] bodyHash = bytes(r);
         byte[] issuerVkeyHash = bytes(r);
         long bodySize = arity >= 8 ? r.readUInt() : 0L;
+        // protocolMajor / protocolMinor are always appended together (they are a natural [major,minor]
+        // pair from the header_body); read both when arity >= 10, else default to 0 (old sensor).
+        int protocolMajor = 0;
+        int protocolMinor = 0;
+        if (arity >= 10) {
+          protocolMajor = (int) r.readUInt();
+          protocolMinor = (int) r.readUInt();
+        }
         yield new SentryPayload.BlockHeaderSeen(
-            blockHash, prevHash, slotNo, blockNo, bodyHash, issuerVkeyHash, bodySize);
+            blockHash, prevHash, slotNo, blockNo, bodyHash, issuerVkeyHash, bodySize,
+            protocolMajor, protocolMinor);
       }
       case 3 -> {
         requireArity(arity, 8, "block_body_seen");

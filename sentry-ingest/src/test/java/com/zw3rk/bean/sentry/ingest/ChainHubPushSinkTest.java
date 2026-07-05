@@ -102,7 +102,7 @@ final class ChainHubPushSinkTest {
     byte[] bodyHash = bytes(0xEF, 32);
     byte[] issuer = bytes(0x42, 28); // a 28-byte (Blake2b-224) pool/vkey hash
     SentryPayload payload =
-        new SentryPayload.BlockHeaderSeen(blockHash, prevHash, 999L, blockNo, bodyHash, issuer, 16427L);
+        new SentryPayload.BlockHeaderSeen(blockHash, prevHash, 999L, blockNo, bodyHash, issuer, 16427L, 0, 0);
     return event(network, firstSeenNs, payload);
   }
 

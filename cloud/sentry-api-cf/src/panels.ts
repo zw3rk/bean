@@ -407,6 +407,22 @@ export function cntTokenSql(policyId: string, assetName: string, net?: string): 
   );
 }
 
+/**
+ * Blocks grouped by (network, protocol_major, protocol_minor) — the node-implementation fingerprint
+ * panel (task #69). Protocol minor is the implementation tag baked into every forged block's
+ * header_body[9]: 0=cardano-node, 67=bean, 69=dingo (see consensus/BlockForge.java
+ * BEAN_PROTOCOL_MINOR). Live-forward-only: events captured before task #69 report 0/0 until the
+ * historical backfill (task #70) lands. Reads the view rather than the raw events table so the
+ * JSONExtract cost is paid once per view refresh, not per query.
+ */
+export function nodeImplSql(net?: string): string {
+  return (
+    `SELECT network, protocol_major, protocol_minor, count() AS blocks
+     FROM sentry.block_header_seen${netClause(net, "WHERE")}
+     GROUP BY 1, 2, 3 ORDER BY blocks DESC`
+  );
+}
+
 /** Real competing forks — branches that produced a loser, latest per (anchor, role) (the `fork-tree`). */
 export function forkTreeSql(net?: string): string {
   // Real competing forks only — those that produced a loser (the forktracker re-records a winner each
@@ -578,7 +594,7 @@ export async function mempoolRows(env: ClickhouseEnv, network?: string): Promise
 }
 
 export async function fetchPanels(env: ClickhouseEnv, network?: string): Promise<Record<string, unknown>> {
-  const [networks, diffusion, validation, pools, sensors, doubleSpends, txSummary, txRejects, forkCount, mempool] =
+  const [networks, diffusion, validation, pools, sensors, doubleSpends, txSummary, txRejects, forkCount, mempool, nodeImpl] =
     await Promise.all([
       safeQuery(env, networksSql()),
       safeQuery(env, diffusionSql(network)),
@@ -590,6 +606,7 @@ export async function fetchPanels(env: ClickhouseEnv, network?: string): Promise
       safeQuery(env, txValidationRejectsSql(network)),
       safeQuery(env, forkCountSql(network)),
       mempoolRows(env, network),
+      safeQuery(env, nodeImplSql(network)),
     ]);
 
   return {
@@ -601,6 +618,7 @@ export async function fetchPanels(env: ClickhouseEnv, network?: string): Promise
     doubleSpends,
     txValidation: { summary: txSummary, rejects: txRejects },
     forkCount, // [{ forks }] — distinct orphaned tips in ~the last day (the hero "forks are rare" stat)
-    mempool, // [{ tx_id, first_seen, last_seen, size_bytes, sensors, have_body }] — observed-unconfirmed (#61)
+    mempool,   // [{ tx_id, first_seen, last_seen, size_bytes, sensors, have_body }] — observed-unconfirmed (#61)
+    nodeImpl,  // [{ network, protocol_major, protocol_minor, blocks }] — node-impl fingerprint (#69)
   };
 }

@@ -114,6 +114,13 @@ public sealed interface SentryPayload
    * A peer rolled forward to a header (chain-sync). {@code bodySize} is the header's declared
    * {@code block_body_size} (bytes) — surfaced as block fullness in the observatory. It is appended
    * (the codec/JSON treat it as an append-only field), so a sensor that predates it reports 0.
+   *
+   * <p>{@code protocolMajor} and {@code protocolMinor} come from the block's {@code
+   * header_body[9] = [major, minor]} field (Praos wire format). The minor version is a node-implementation
+   * fingerprint: 0 = cardano-node, 67 = bean, 69 = dingo. Both default to 0 for events captured by
+   * sensors predating task #69; the historical backfill (task #70) will retroactively populate them.
+   * These two fields are appended after {@code bodySize} (arity 7→8→10); old arity-8 readers that
+   * do not know them simply ignore the tail (append-only contract).
    */
   record BlockHeaderSeen(
       byte[] blockHash,
@@ -122,7 +129,9 @@ public sealed interface SentryPayload
       long blockNo,
       byte[] bodyHash,
       byte[] issuerVkeyHash,
-      long bodySize)
+      long bodySize,
+      int protocolMajor,
+      int protocolMinor)
       implements SentryPayload {
     public BlockHeaderSeen {
       blockHash = blockHash.clone();

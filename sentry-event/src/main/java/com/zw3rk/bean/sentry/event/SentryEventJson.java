@@ -77,6 +77,11 @@ public final class SentryEventJson {
         hex(b, "body_hash", h.bodyHash());
         hex(b, "issuer_vkey_hash", h.issuerVkeyHash());
         num(b, "block_body_size", h.bodySize()); // → fullness; 0 for sensors that predate the field
+        // Task #69: protocol_major/minor from header_body[9]=[major,minor]. Used to attribute blocks
+        // to node implementations: minor 0=cardano-node, 67=bean, 69=dingo. Both 0 for old sensors
+        // (those predating #69); the backfill (#70) will populate historical events.
+        num(b, "protocol_major", h.protocolMajor());
+        num(b, "protocol_minor", h.protocolMinor());
       }
       case SentryPayload.BlockBodySeen h -> {
         firstHex(b, "block_hash", h.blockHash());

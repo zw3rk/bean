@@ -88,7 +88,67 @@ final class SentryEventCodecTest {
     assertRoundTrips(
         env(
             new SentryPayload.BlockHeaderSeen(
-                hash(1, 32), hash(2, 32), 123456789L, 9876543L, hash(3, 32), hash(4, 28), 54321L)));
+                hash(1, 32), hash(2, 32), 123456789L, 9876543L, hash(3, 32), hash(4, 28), 54321L,
+                10, 0)));
+  }
+
+  /** Protocol-version fields survive encode → decode (task #69: node-impl fingerprinting). */
+  @Test
+  void blockHeaderSeenWithProtocolVersionRoundTrips() {
+    SentryEvent e =
+        env(
+            new SentryPayload.BlockHeaderSeen(
+                hash(1, 32), hash(2, 32), 115_652_992L, 4_413_248L, hash(3, 32), hash(4, 28),
+                16427L, 9, 67 /* bean */));
+    assertRoundTrips(e);
+    SentryPayload.BlockHeaderSeen p =
+        (SentryPayload.BlockHeaderSeen) SentryEventCodec.decode(SentryEventCodec.encode(e)).payload();
+    assertEquals(9, p.protocolMajor());
+    assertEquals(67, p.protocolMinor());
+  }
+
+  /**
+   * Version-tolerant backward compat: a bytes stream from an OLD sensor (arity 8, no protocol
+   * version) must decode with protocolMajor/Minor defaulted to 0. Task #69 is a forward-only
+   * enrichment — historical events remain protocol_major=0, protocol_minor=0 until the backfill
+   * (#70) lands.
+   */
+  @Test
+  void oldArity8BlockHeaderSeenDecodesWithDefaultedProtocolVersion() {
+    var w = new com.zw3rk.bean.cbor.CborWriter();
+    w.writeArrayHeader(16); // envelope: 15 scalars + payload
+    w.writeUInt(SentryEvent.SCHEMA_VERSION);
+    w.writeText("e");
+    w.writeText("s");
+    w.writeText("b");
+    w.writeUInt(1);
+    w.writeUInt(1);
+    w.writeUInt(1);
+    w.writeUInt(0);
+    w.writeText("c");
+    w.writeText("h");
+    w.writeText("k");
+    w.writeText("preview");
+    w.writeUInt(2);
+    w.writeText("light-body");
+    w.writeText("bean-sentry/0.1");
+    // Historical arity-8 block_header_seen: kind=2 + 7 fields (no protocol_major / protocol_minor).
+    w.writeArrayHeader(8);
+    w.writeUInt(2); // kind
+    w.writeBytes(hash(1, 32)); // blockHash
+    w.writeBytes(hash(2, 32)); // prevHash
+    w.writeUInt(123456789L); // slotNo
+    w.writeUInt(9876543L);   // blockNo
+    w.writeBytes(hash(3, 32)); // bodyHash
+    w.writeBytes(hash(4, 28)); // issuerVkeyHash
+    w.writeUInt(54321L);     // bodySize
+    byte[] oldBytes = w.toByteArray();
+
+    SentryEvent decoded = SentryEventCodec.decode(oldBytes);
+    SentryPayload.BlockHeaderSeen p = (SentryPayload.BlockHeaderSeen) decoded.payload();
+    assertEquals(54321L, p.bodySize(), "bodySize still decoded from the 8th slot");
+    assertEquals(0, p.protocolMajor(), "protocolMajor defaults to 0 for old sensors");
+    assertEquals(0, p.protocolMinor(), "protocolMinor defaults to 0 for old sensors");
   }
 
   @Test

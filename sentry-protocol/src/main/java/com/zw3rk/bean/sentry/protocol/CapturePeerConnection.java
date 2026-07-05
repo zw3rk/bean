@@ -277,6 +277,10 @@ final class CapturePeerConnection implements PeerConnection {
   }
 
   private void emitHeaderSeen(BlockHeader header) {
+    // Task #69: surface protocol_major and protocol_minor from the Praos header_body[9]=[major,minor].
+    // The minor is a node-implementation fingerprint: 0=cardano-node, 67=bean, 69=dingo (see
+    // consensus/BlockForge.java BEAN_PROTOCOL_MINOR). Both values come directly from the decoded
+    // header, so no extra I/O or network call is required.
     sink.publish(
         new SentryPayload.BlockHeaderSeen(
             header.headerHash(),
@@ -285,7 +289,9 @@ final class CapturePeerConnection implements PeerConnection {
             header.blockNo(),
             header.bodyHash(),
             header.issuerVkeyHash(),
-            header.bodySize()),
+            header.bodySize(),
+            (int) header.protocolMajor(),
+            (int) header.protocolMinor()),
         ctx);
   }
 
