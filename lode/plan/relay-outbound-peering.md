@@ -165,3 +165,49 @@ route via `172.19.1.153`, fly NATs egress). To check relay connectivity on fly, 
 never `ss`. `fly ssh console -C` runs via execve (no shell), so wrap any pipe/glob/redirect in
 `sh -c '…'`. Added loud dialer logging (startup + handshake-refused + dial-failure) so the path is no
 longer silent.
+
+## #156 (2026-07-06) — dial only DIALABLE gossip; widen the leios bootstrap set
+
+Follow-up to B1 (#154): on the fly `bean-relays` **leios** relay (magic-164) every outbound dial to a
+PeerSharing-learned peer FAILED — B4 telemetry showed `DIAL-OK=0 / DIAL-FAIL 71-91` on every machine.
+Root cause: magic-164 PeerSharing gossip returns mostly **UNDIALABLE** addresses (inbound-peer
+ephemeral SOURCE ports, CGNAT `100.64.0.0/10`, SLAAC-temp IPv6), and the dial path had **no
+dialability filter** — `RelayBootstrapDialer` dialled everything, burning the whole fan-out cap +
+connect threads on peers no one can reach. (This is REDUNDANCY + tail reach, not the primary diffusion
+lever — the producer's direct diffusion is load-bearing — but it stops wasting the dial budget.)
+
+Fix (landed, branch off master `bfd091527`; **not** ff'd/deployed — fly deploy is coordinated):
+
+- **(a) config** — `cloud/relay-fly/fly.toml` `LEIOS_BOOTSTRAP` widened from the single IOG hub to a
+  `|`-list of dialable canonical-builder relays: `leios-node.play.dev.cardano.org:3001` (IOG hub) `|`
+  `185.161.193.61:6001` (clio.one) `|` `152.53.17.13:3010` (a live magic-164 SPO relay). Bootstrap
+  peers are always dialled + bypass the discovered-peer filter. Harvest more from KleioScan pool
+  `relays` as SPOs come online.
+- **(b) code** — `PublicPeerFilter` (the PS-1 gate already used on the ADVERTISE side,
+  `RelayPeerRegistry.knownPublicPeers`) EXTENDED to reject CGNAT `100.64.0.0/10` (RFC 6598, not caught
+  by `isSiteLocalAddress`) + implausible/ephemeral source ports (`>= 32768`, the Linux
+  `ip_local_port_range` floor / IANA dynamic range) via `isDialablePeer` /
+  `isPlausibleListeningPort` / `EPHEMERAL_PORT_FLOOR`. Applied on the DIAL side:
+  `RelayBootstrapDialer.dialableLearned` filters every discovered peer before it is reserved into the
+  dial set (injectable predicate so in-process loopback tests pass a permissive filter). Regression:
+  `Regression_156_relay_dial_filter` (+ CGNAT boundary cases in `PublicPeerFilterTest`).
+- **Hard limit (residual, not a bug):** a builder that fronts ONLY on a CGNAT address is unreachable by
+  ANYONE — declining the dial is correct; that reach gap is the builder's NAT, not ours.
+
+### Producer-side note (the bigger potential win — scoped follow-up, NOT done here)
+
+The load-bearing PRODUCER diffusion path has the **same gossip class** but is only PARTIALLY guarded:
+
+- The producer's `--ledger-peers` set is **on-chain registered pool relays** (`LedgerPeerSource` /
+  `LedgerPeerHarvest`) — stable LISTENING addresses, dialable by construction; **not** affected.
+- BUT the producer ALSO blends **PeerSharing-DISCOVERED** relays into the follow set
+  (`FullNodeMain` → `SharedPeerBlend.blend` ← `PeerSharingDiscovery.poolSupplier`). Those pass a
+  dialability gate — but it is `PublicAddressFilter.isPublic`
+  (`network-protocols/.../peerselection/`), which has the **identical gap**: it rejects
+  RFC1918/loopback/link-local/ULA but **NOT** CGNAT `100.64.0.0/10` and **NOT** ephemeral source
+  ports. So the producer still auditions CGNAT + ephemeral-port peers until `PeerHealthMonitor` evicts
+  them — wasting audition slots on the same undialable class.
+- **Recommended follow-up:** extend `PublicAddressFilter` symmetrically (CGNAT `100.64/10` in
+  `isPublic(InetAddress)`, + a port-plausibility check at `PeerSharingDiscovery.admit`, which already
+  holds the `PeerAddress`). Bounded, in `network-protocols`, with its own tests — kept out of this
+  relay-scoped change deliberately.
