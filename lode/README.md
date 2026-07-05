@@ -428,6 +428,8 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/performance/ed25519-batch-experiment/README.md](research/performance/ed25519-batch-experiment/README.md) — Ed25519 batch-verify experiment (curve25519-dalek)
 - [research/performance/ed25519-batch.md](research/performance/ed25519-batch.md) — Ed25519 batch verification — settled-history replay only
 - [research/performance/forge-adopt-latency.md](research/performance/forge-adopt-latency.md) — Forge → adopt latency — cutting a stake pool's block from ~123 ms to ~7 ms, and killing the orphan→wedge cascade
+- [research/performance/forge-cross-network-behavior.md](research/performance/forge-cross-network-behavior.md) — Cross-network forge behavior — the win-rate gap is tip currency, not stake
+- [research/performance/forge-latency-levers.md](research/performance/forge-latency-levers.md) — Forge latency — where the time goes, and the ranked levers to cut it
 - [research/performance/forge-path.md](research/performance/forge-path.md) — Forge path: timing, block diffusion, and the mempool
 - [research/performance/from-genesis-network-sync.md](research/performance/from-genesis-network-sync.md) — From-genesis network sync — turbo-over-P2P levers, results, and safety
 - [research/performance/from-genesis-sync-timing.md](research/performance/from-genesis-sync-timing.md) — From-genesis sync + bean-index fold — hard timing (Preview & mainnet)

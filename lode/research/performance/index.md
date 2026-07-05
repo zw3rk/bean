@@ -15,6 +15,8 @@ title: "research/performance/ index"
 - [Chain sync & block adoption — where the time goes, and how to get it back](chain-sync-and-block-adoption.md)
 - [Ed25519 batch verification — settled-history replay only](ed25519-batch.md)
 - [Forge → adopt latency — cutting a stake pool's block from ~123 ms to ~7 ms, and killing the orphan→wedge cascade](forge-adopt-latency.md)
+- [Cross-network forge behavior — the win-rate gap is tip currency, not stake](forge-cross-network-behavior.md)
+- [Forge latency — where the time goes, and the ranked levers to cut it](forge-latency-levers.md)
 - [Forge path: timing, block diffusion, and the mempool](forge-path.md)
 - [From-genesis network sync — turbo-over-P2P levers, results, and safety](from-genesis-network-sync.md)
 - [From-genesis sync + bean-index fold — hard timing (Preview & mainnet)](from-genesis-sync-timing.md)
