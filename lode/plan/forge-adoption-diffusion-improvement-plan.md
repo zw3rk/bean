@@ -11,9 +11,25 @@ SPDX-License-Identifier: Apache-2.0
 
 # Forge adoption & diffusion improvement plan
 
-**Status:** planned (2026-07-05). Commissioned by the owner from a three-agent research
-round + a P2P-governor deep-dive + a Leios-cert investigation, then critically reviewed and
-synthesized here. **Docs only** — this plan proposes work; it changes no code and no ops.
+**Status:** partially landed (source-backed addendum 2026-07-05). Commissioned by the owner from a
+three-agent research round + a P2P-governor deep-dive + a Leios-cert investigation, then critically
+reviewed and synthesized here. The original plan text below was written before the later July 5
+implementation stack; read it with the addendum here first.
+
+**2026-07-05 ground-truth addendum:** current local `master` includes source/test-backed landings for
+P0.1 `--forge-veto monitor` guard preservation (`9b37fff0d`,
+`Regression_142_forge_veto_monitor_keeps_guard`), P0.3 announce-first/lazy body/async telemetry
+(`48091f381`, `Regression_141_announce_first`, `Regression_141_forge_service_defers_body`), P1.1
+VRF-aware equal-height forge gate (`21f0803f0`, `Regression_143_vrf_aware_forge_gate`), P1.2 slow
+reference churn (`bbafdaa17`, `Regression_144_follow_stability_slow_churn`), P1.3 opt-in Leios
+upstream diversity floor (`d5df8e24c`, `Regression_110_leios_pool_relay_discovery`), P2.1 wider
+relay active fan-out cap (`3c5a913b2`, `Regression_147_relay_fanout`), P2.2 body-fetch latency
+(`5252b24d3`, `Regression_146_body_fetch_latency`), P3.2 trace additions 6.1-6.5 (`61dc3de51`,
+`32e35ef43`, `d052d2dbb`, `806356a91`), and sub-ms `total_ms`/`wake_ms` CSV precision
+(`53552c6f7`, `Regression_148_forge_metrics_subms_total_wake`). The deploy-lockstep commit
+`59ab02f23` moved darwin-2 to bundle `cardano-bean-5252b24d3`. This does **not** close P2.3, P3.1,
+Phase 4, Phase 5, or the live 90%+ adoption acceptance; keep those as open until their own code
+and/or operator evidence lands.
 
 **One-line:** bean forges blocks that orphan not because they fail to *diffuse* but because
 they are born on a **stale / sibling / worse-VRF parent** — the fork-selection / tip-currency
@@ -67,7 +83,9 @@ bean compares chains wrong — it is that the *forge gate* does not consult this
 5. **P1.2** — follow stability (slow, meritocratic churn; stop peer thrash that keeps the tip stale).
 6. **P1.3** — leios upstream diversity (#110: follow ≥3–5 real Musashi SPOs so the best-candidate reflects the canonical chain).
 7. **Phase 2** — reach + Δ-race latency (relay fan-out, body-fetch latency, warm/hot governor).
+   Source state: P2.1 and P2.2 have landed in narrower as-built form; P2.3 remains deferred.
 8. **Phase 3** — forge frequency + observability (σ-credit-all-20 / #167, tracing).
+   Source state: P3.2 tracing landed; P3.1 σ-credit-all-20 remains open.
 9. **Phase 4** — uniform node + from-genesis migration (owner Q1, #140/#137).
 10. **Phase 5** — robustness + forward-compat, landed **before** any enforce flip / #110 / #115.
 
@@ -264,29 +282,34 @@ water is already on the wrong fork.
 
 ### P2.1 — relay governor-driven downstream fan-out
 
-- **bean:** the relay's downstream set is the fly fleet (~5–6 machines) + `RelayBootstrapDialer` with
-  a hard cap `MAX_DIALLED_PEERS = 10` (`node-app/.../relay/RelayBootstrapDialer.java:90`) + passive
-  inbound; there is **no** `--ledger-peers`/governor on the relay.
+- **Current source state (2026-07-05):** the old hard cap of 10 is no longer current.
+  `RelayBootstrapDialer.DEFAULT_MAX_DIALLED_PEERS` defaults to 20 and is tunable via
+  `-Dbean.relay.maxDialledPeers`; `Regression_147_relay_fanout` proves the relay admits and actively
+  dials/serves a downstream beyond the old-10 cap. This is a **reach widening**, not the full
+  original stake-weighted/governor design.
 - **Why it hurts:** the relay reaches only a handful of downstreams and dials none by stake weight, so
   a forged block fans out to a narrow, arbitrary slice of the network — this is the `ext_pulls = 0` /
   hot-peer-promotion gap seen in the relay-diffusion CSVs (external peers connect warm but never get
   promoted to BlockFetch-hot). Reach is a *diffusion* lever (secondary to tip currency), but a narrow
   fan-out widens the Δ-race and costs orphan margin.
-- **Fix:** give the relay a **governor-driven, stake-weighted outbound downstream set** it actively
-  dials and serves (reuse the peer-selection governor rather than the fixed dialer), and raise the
-  `MAX_DIALLED_PEERS` cap. Promote warm external peers to hot on real fetch demand.
+- **As-built fix:** raise the active dial cap and keep serving every dialled downstream the full
+  responder bundle. Stake-weighted ordering remains deferred because the crypto-free relay does not
+  fold ledger state; `RelayBootstrapDialer` documents the producer-written peer-snapshot option that
+  would let the relay feed stake-weighted relays into `LedgerPeers.selectBig` without importing
+  ledger-conway.
 - **Risk:** MEDIUM. More outbound connections on a 256 MB relay tier — watch RSS (do not bump to
   512 MB without a proven OOM). Governor on a crypto-free relay must not import a ledger dep.
-- **Acceptance:** relay `ext_pulls > 0` on forged blocks; the downstream consumer count rises;
-  forged-block fan-out reaches a stake-weighted majority of the network within the Δ window.
+- **Acceptance:** source-level cap/dial proof is covered by `Regression_147_relay_fanout`. Live
+  relay `ext_pulls > 0`, downstream consumer count, and any stake-weighted-majority claim remain
+  operational/evidence gates; do not claim them from the code change alone.
 
 ### P2.2 — body-fetch latency
 
-- **bean (a) producer→relay:** `RollForward` is buffered and `BlockFetch` fires only on batch-fill
-  (`FETCH_BATCH_BLOCKS = 32`, `node-app/.../N2nFollowEngine.java:64,262-267,326-327`) or the next
-  `AwaitReply` — so at tip a single new block waits ~1 extra ChainSync RTT before its body is fetched.
-- **bean (b) swarm body fetch:** `SwarmBodyFetcher` opens a **fresh TCP + HandshakeClient per body,
-  serially, with a 5 s connect timeout** (`node-app/.../SwarmBodyFetcher.java:47,60-84`).
+- **Current source state (2026-07-05):** the two source-level latency regressions are fixed. At tip,
+  `N2nFollowEngine.flushHotBatchNow(1, 1)` flushes the single hot block immediately while bulk
+  catch-up keeps batching; `SwarmBodyFetcher` fans body requests out in parallel and production wiring
+  uses `SwarmConnectionPool` to reuse pooled, pre-authenticated muxes. `Regression_146_body_fetch_latency`
+  pins flush-at-tip, bulk batching, parallel fail-soft deadline, and connection-pool reuse.
 - **Reference:** `ouroboros-network/.../BlockFetch/Decision.hs:251` — BlockFetch runs on a **forked
   decision thread** and `fetchDecisions` re-runs on every candidate change, so a new tip's body is
   requested immediately, not batched.
@@ -294,15 +317,12 @@ water is already on the wrong fork.
   one block that matters by a round trip. (b) per-body fresh-TCP + handshake, serially, at 5 s timeout,
   is the worst case for the volatile-window body the producer needs *now* — it serialises latency the
   reference parallelises.
-- **Fix:** (a) when `target == 1` (the :256 single-feed), **flush the single buffered block
-  immediately** instead of waiting for batch-fill or `AwaitReply`. (b) give `SwarmBodyFetcher`
-  **pooled, pre-authenticated muxes** (reuse the peer-connection pool), **parallel fan-out** of body
-  requests, and a **sub-second deadline**.
+- **As-built fix:** exactly the above source-level change landed in `5252b24d3`.
 - **Risk:** MEDIUM. Immediate-flush must not thrash BlockFetch under a real batch backlog (only flush
   when target == 1). Pooled muxes add lifecycle/state to manage; sub-second deadline must fail-soft to
   another peer.
-- **Acceptance:** at tip, producer→relay body latency drops by ~1 ChainSync RTT; swarm body-fetch p90
-  drops below 1 s (from the serial 5 s-timeout worst case); no regression in bulk catch-up throughput.
+- **Acceptance:** the code-level behavior is regression-covered. The measured live p90 and adoption
+  impact remain operational evidence, not a claim closed by this plan.
 
 ### P2.3 — warm/hot governor (real established tier)
 
@@ -378,9 +398,13 @@ water is already on the wrong fork.
   investigation re-derives the same joins by hand.
 - **Risk:** LOW. Additive tracing; keep it off the forge critical path (route through P0.3's async
   drain).
-- **Acceptance:** the attribution join (6.4) produces one row per forge with verdict + reorg_depth +
-  distinct_external_pulls + dominant_path; the v1/v2 cert line appears at boot; no forge-path latency
-  added.
+- **Current source state (2026-07-05):** 6.1 is in `DiffusionTracker`/`DiffusionTrackerTest`; 6.2 is
+  in `ConsumerSummaryLogger`/`ConsumerSummaryLoggerTest`; 6.3 and 6.5 are in `RelayEgressStatus` and
+  `RelayUpstreamClient`; 6.4 is `scripts/forge-attribution-join.sh` with
+  `scripts/test/forge-attribution-join-test.sh`. The `53552c6f7` / #148 follow-up additionally keeps
+  `forge-metrics` `total_ms` and `wake_ms` at 3-decimal sub-ms precision.
+- **Acceptance:** source/test-backed tracing is landed. Live dashboards/reports consuming the new
+  columns and any conclusion drawn from them remain separate evidence work.
 
 ---
 

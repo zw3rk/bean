@@ -542,8 +542,10 @@ Evidence:
   (`cloud/relay-fly/entrypoint.sh:137-149`, `cloud/relay-fly/fly.toml:176-183`).
 - Bodies are on disk, but `Mux.writeSdu` buffers a whole outbound message before write
   (`Mux.java:570-593`).
-- Relay bootstrap caps outbound dialed peers at 10 because each connection costs threads and buffers
-  (`RelayBootstrapDialer.java:84-90`).
+- Relay bootstrap capped outbound dialed peers at 10 in this catalogue snapshot because each
+  connection costs threads and buffers (`RelayBootstrapDialer.java:84-90` at the time). Post-catalogue
+  #147 raised the current default to 20 and made it tunable via `-Dbean.relay.maxDialledPeers`; the
+  256 MB fan-out soak remains the production resource gate.
 
 Impact:
 

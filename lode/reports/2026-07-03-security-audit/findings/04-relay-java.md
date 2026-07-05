@@ -97,15 +97,16 @@ producer↔relay↔swarm trust/data flow.
 - **Category:** auth/trust-boundary / resource-exhaustion
 - **Confidence:** high
 - **Description:** When outbound peering is on, the dialer REQUESTs peers over PeerSharing and dials a
-  subset of whatever the peer returns. `selectNewPeers` only de-dupes and caps at
-  `MAX_DIALLED_PEERS=10`; it never runs `PublicPeerFilter`. So a hostile bootstrap/discovered peer can
+  subset of whatever the peer returns. `selectNewPeers` only de-dupes and caps (post-audit #147:
+  current default 20); it never runs `PublicPeerFilter`. So a hostile bootstrap/discovered peer can
   hand back addresses like `127.0.0.1:<port>`, RFC1918 `10.x`/`192.168.x`, or the fly-6PN ULA
   `fdaa::/16`, and the relay will `Mux.connectTcp` to them and speak the N2N handshake.
 - **Impact:** A remote peer can steer the relay into dialing internal/loopback/6PN addresses — an
   SSRF-flavored internal probe from the relay's network position, and a way to make the relay
   connect to and try to sync from its own private swarm siblings (or other internal services) via a
-  path that bypasses the swarm's discovery. Bounded to 10 concurrent dials, but each is attacker-
-  chosen. The advertise side already filters these out; the dial side inconsistently does not.
+  path that bypasses the swarm's discovery. Bounded by the relay dial cap (post-audit #147 default:
+  20 concurrent dials), but each is attacker-chosen. The advertise side already filters these out;
+  the dial side inconsistently does not.
 - **Recommendation:** Filter learned peers through `PublicPeerFilter.isPublicDialable` in
   `selectNewPeers`/`reserveNewPeers` before dialing (skip non-public); the filter already exists and
   is the intended gate.
@@ -249,7 +250,8 @@ producer↔relay↔swarm trust/data flow.
   relay-follow reader (constructed `relayBackfill=true` only at FullNodeMain:211); public/N2C readers
   stay ADR-0020-strict (refuse origin unless holding genesis), so the backfill does not leak a
   broken-prevHash origin to untrusted peers.
-- **Bounds that ARE present:** `RelayBootstrapDialer` caps total dials at `MAX_DIALLED_PEERS=10` and
+- **Bounds that ARE present:** `RelayBootstrapDialer` caps total dials (post-audit #147 update:
+  `DEFAULT_MAX_DIALLED_PEERS` now defaults to 20, not the earlier 10) and
   reserves under a lock (no race past the cap); `RelayTxForwarder` de-dupes + FIFO-evicts by count;
   `RelayDiffusionRecorder` self-bounds tracked entries at `MAX_TRACKED=512` with oldest-eviction and
   flush timers; `RelayPeerRegistry` never underflows its counts; `MultiNetworkRelay` enforces unique

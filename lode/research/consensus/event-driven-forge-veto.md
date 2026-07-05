@@ -5,11 +5,22 @@ title: "Event-driven forge: wall-clock veto + bounded late-spin"
 
 # Event-driven forge — wall-clock veto + bounded late-spin
 
-**Status:** design (2026-06-24), approved to build (#137–#148). Root motivation:
+**Status:** implemented in stages; source-grounded addendum 2026-07-05. Root motivation:
 [forge-fragility-rca.md](forge-fragility-rca.md) — bean forges its leader-slot block on a **stale
 tip** during a bean-side follow freeze → 0-pull → reorg → orphan; every existing forge gate is
 *peer-derived* and so they fail together when the follow freezes. The missing primitive is a
 **wall-clock anchor** — the one signal every equal node already trusts.
+
+**2026-07-05 addendum:** the original design text below remains useful context, but current
+`master` has moved past "approved to build." Source/test-backed landings include `#141`
+announce-first/lazy body/async telemetry (`Regression_141_announce_first`,
+`Regression_141_forge_service_defers_body`), `#142` monitor mode preserving the legacy forge-on-fork
+guard (`Regression_142_forge_veto_monitor_keeps_guard`), `#143` VRF-aware equal-height forge gate
+(`Regression_143_vrf_aware_forge_gate`), `#144` slow reference churn
+(`Regression_144_follow_stability_slow_churn`), and `#148` sub-ms `forge-metrics` total/wake
+precision (`Regression_148_forge_metrics_subms_total_wake`). Monitor mode is **not** a blanket
+"forge anyway" path anymore: it remains observe-only for the bounded late-spin decision, but it keeps
+the legacy stale/fork guards live.
 
 ## Goal
 
@@ -170,10 +181,12 @@ step. What shipped:
 | `--forge-max-slots-behind <K>` | `BEAN_FORGE_MAX_SLOTS_BEHIND` | `45` | tip > K slots behind wall-clock ⇒ guaranteed-orphan parent |
 | `--forge-late-spin-ms <W>` | `BEAN_FORGE_LATE_SPIN_MS` | `2000` | wait up to W past the leader slot for a fresh tip (woken by `TipEvents`) before skipping |
 
-`MONITOR` computes + **logs** the FORGE/SKIP decision (`⚒️ [forge-veto monitor] leader slot … would …`)
-but forges anyway and **never blocks** (the de-risk deploy — the #136-wedge lesson). `ENFORCE` runs
-the bounded spin (`LateForgeSpinner.awaitForgeableTip`, ≤ W) and obeys its verdict (`forged late after
-…ms` / `skipped after …ms`).
+`MONITOR` computes + **logs** the bounded late-spin FORGE/SKIP decision
+(`⚒️ [forge-veto monitor] leader slot … would …`) and does **not** block for the spin. After #142 it is
+no longer weaker than `OFF`: legacy stale-tip / forge-on-fork guards remain live, so monitor can still
+skip a slot the old guard would have skipped. `ENFORCE` runs the bounded spin
+(`LateForgeSpinner.awaitForgeableTip`, ≤ W) and obeys its verdict (`forged late after …ms` /
+`skipped after …ms`).
 
 ### Rollout commands
 

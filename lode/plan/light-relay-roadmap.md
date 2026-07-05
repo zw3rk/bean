@@ -200,38 +200,39 @@ A fly app scales to **many machines** (one per region, `make relay-fly-scale`), 
 work as a **diffusion swarm** so the ingress's blocks reach every machine, each fanning out to its
 own regional public peers.
 
-> **STATUS — IMPLEMENTED + tested.** `SwarmPeers` (`<FLY_APP_NAME>.internal` AAAA discovery + re-poll
-> + self-exclude, injectable resolver) · `RelaySwarm` (dynamic per-peer header-follow manager) ·
-> `SwarmBodyFetcher` (on-demand peer body pull) · `WindowedChainReader.addHeader` (header without
-> body) · `RelayFollower.syncHeadersInto` (header-only pipelined follow). Wired into `RelayService`/
+> **STATUS — W8.1-W8.3 IMPLEMENTED + tested; W8.4/W8.5 remain open.** `SwarmPeers`
+> (`<FLY_APP_NAME>.internal` AAAA discovery + re-poll + self-exclude, injectable resolver) ·
+> `RelaySwarm` (dynamic per-peer swarm manager) · `SwarmBodyFetcher` (parallel on-demand peer body
+> pull with pooled muxes) · `WindowedChainReader.addHeader` / hot-window body retention ·
+> `RelayFollower.syncHeadersInto` / `N2nFollowEngine` swarm policy. Wired into `RelayService`/
 > `RelayMain` via `--swarm` (additive; a pure-`--swarm` machine has no direct upstream). Tests:
-> `SwarmPeersTest` (discovery), `WindowedChainReaderTest` (addHeader + on-demand pull/cache), and a
-> two-machine `RelaySwarmTest` (B header-follows A, then pulls a body on demand byte-for-byte). Owner-
-> gated: deploy (W6).
+> `SwarmPeersTest` (discovery), `WindowedChainReaderTest` (addHeader + on-demand pull/cache), and
+> swarm regression/integration tests. The original "headers-only for every swarm block" wording below
+> is superseded by the current hot-window design: recent blocks are fetched/held in full for immediate
+> re-serve; the cold tail stays header-only and on-demand. Owner-gated deploy/failure-mode evidence
+> remains in W6/W8.5.
 
-- [ ] **W8.1 Peer discovery via 6PN DNS.** Resolve `dig AAAA <FLY_APP_NAME>.internal +short` (fly's
+- [x] **W8.1 Peer discovery via 6PN DNS.** Resolve `dig AAAA <FLY_APP_NAME>.internal +short` (fly's
   private 6PN IPv6 — `FLY_APP_NAME` is injected into every machine) to **all** the app's machine
   addresses; exclude self (own 6PN addr / `FLY_MACHINE_ID`). *Accept: a machine lists its peers.*
-- [ ] **W8.2 Periodic re-poll.** Re-resolve every N s to **auto-discover newly-added machines** (start
+- [x] **W8.2 Periodic re-poll.** Re-resolve every N s to **auto-discover newly-added machines** (start
   following them) and drop departed ones (scale up/down, restarts). *Accept: a machine added after
   start is picked up within one poll.*
-- [ ] **W8.3 Intra-swarm diffusion — HEADERS-ONLY + on-demand body pull (traffic-minimizing).**
-  Intra-swarm bandwidth (machine↔machine over 6PN) is **expensive**, so do NOT flood full blocks. Each
-  machine **header-only-follows its peer machines** (ChainSync headers into the shared
-  `WindowedChainReader`; **no eager BlockFetch**) — headers are tiny, so they flood cheaply. Bodies are
-  pulled **on request**: a machine holds only the header for a block until a downstream public peer (or
-  another machine) actually asks for it, at which point the window's `BodyFetcher` pulls that **one**
-  body via BlockFetch from a peer machine, **caches** it, and serves it — transitively toward whoever
-  has it (ultimately the ingress, which got full blocks from our node), cached at each hop. So a body
-  crosses a swarm link **once, only on real demand**. Needs: a header-only follow variant,
-  `WindowedChainReader.addHeader` (header without body), and a peer-pull `BodyFetcher`. The
-  producer→ingress link stays **full-block** ("the blocks we get from our node"). No fork choice (one
-  pool ⇒ one chain; dedup by linkage). *Accept: machine B header-follows A; a peer's BlockFetch on B
-  pulls exactly one body from A and serves it; no body crosses the link until requested.*
+- [x] **W8.3 Intra-swarm diffusion — hot-window full bodies + cold-tail on-demand body pull
+  (traffic-minimizing).** Intra-swarm bandwidth (machine↔machine over 6PN) is **expensive**, so do
+  not flood all history. Current code uses `FollowPolicy.swarm(HOT_WINDOW_BLOCKS)`: recent blocks
+  inside `RelaySwarm.HOT_WINDOW_BLOCKS` are BlockFetched in full so a non-ingress relay can re-serve
+  the hot tip immediately; the cold tail is header-only and bodies are pulled on request through
+  `SwarmBodyFetcher` / `SwarmConnectionPool`, cached by `WindowedChainReader`, and then served
+  transitively. The producer→ingress link stays **full-block** ("the blocks we get from our node").
+  No fork choice (one pool ⇒ one chain; dedup by linkage). *Accept: machine B follows A, holds/re-serves
+  recent bodies, and cold bodies are fetched on demand through the body fetcher/cache.*
 - [ ] **W8.4 Trust boundary.** Intra-swarm links ride the **private 6PN** (only the app's machines can
   reach `.internal`), so they need no producer-auth (W1) — only the public producer→ingress link does.
-  Document + keep the swarm-follow port 6PN-only (not on the public IP). *Accept: the swarm-follow port
-  is unreachable from the public internet.*
+  Document + keep the swarm-follow port 6PN-only (not on the public IP). *Current source note:
+  `RelaySwarm` follows peers on the relay fan-out port; `fly.toml` also exposes that port publicly for
+  normal downstream peers, so the stricter "separate 6PN-only swarm-follow port" acceptance is **not**
+  met yet.*
 - [ ] **W8.5 (resilience)** the ingress can be ANY machine (anycast may re-route on failure); the mesh
   must keep diffusing when the ingress changes. Since every machine follows every peer, the new
   ingress's blocks still flood. *Accept: kill the ingress machine → another becomes ingress → diffusion

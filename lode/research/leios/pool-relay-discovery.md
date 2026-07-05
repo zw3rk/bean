@@ -11,9 +11,11 @@ SPDX-License-Identifier: Apache-2.0
 
 # Leios upstream diversity — Dijkstra pool-relay record format + the discovery floor (#110 / P1.3)
 
-**Status:** implemented on branch `task-110-leios-upstream-diversity` (off master `ff673d54c`).
-Not ff'd, not deployed. Delivers the record-format pin, an opt-in stake-independent diversity floor
-(`--ledger-peer-min-distinct`), and the regression coverage. See
+**Status:** landed on local `master` and darwin-2 launch wiring (source-backed addendum
+2026-07-05). The original implementation branch was `task-110-leios-upstream-diversity` off
+`ff673d54c`; commit `d5df8e24c` ff-landed the record-format pin, opt-in stake-independent diversity
+floor (`--ledger-peer-min-distinct`), regression coverage, and darwin-2 leios launcher wiring. Later
+deploy-lockstep `59ab02f23` includes that commit in the deployed bundle stack. See
 [lode/plan/forge-adoption-diffusion-improvement-plan.md](../../plan/forge-adoption-diffusion-improvement-plan.md)
 §P1.3.
 
@@ -118,8 +120,8 @@ preview/preprod omit the flag ⇒ 0 ⇒ unchanged (guarded by
 - This does **not** fix the σ under-credit itself (that is **P3.1 / #167** — the EB-aware fold). The
   floor makes discovery robust to it; correcting σ so the *stake-weighted* sample is trustworthy is a
   separate lever.
-- Live acceptance ("`bestCandidateBlockNo` tracks the KleioScan tip within a few slots") is an
-  operational check to run **after** deploy — deliberately not done here (`Do NOT ff/deploy`).
+- Live acceptance ("`bestCandidateBlockNo` tracks the KleioScan tip within a few slots") is still an
+  operational check; the source/deploy wiring landing alone is not proof of the target win-rate.
 - The Musashi Dijkstra CDDL is a **moving target**; the parse is fail-soft on unknown relay arms, but
   a future era that reshapes the `pool_params` layout around `relays` would still need the Conway/
   Dijkstra cert decoder updated (it already drains trailing fields defensively — ADR-0012).

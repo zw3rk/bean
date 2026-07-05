@@ -14,6 +14,16 @@ by landing the forge-latency + tip-currency lever stack, each with +/− + regre
   (the lever stack); the db-lock bundle (`42ad32206`) is **built into master but NOT yet deployed**.
 - Not pushed to origin. preview/preprod producers unaffected + landing normally.
 
+**2026-07-05 current-state addendum:** this handoff's landing state is historical. Current local
+`master` has advanced to `59ab02f23`, and the darwin-2 lockstep bundle is
+`cardano-bean-5252b24d3`. Later source/test-backed landings now include #110 upstream diversity
+floor (`d5df8e24c`), #141 announce-first (`48091f381`), #142 monitor guard preservation
+(`9b37fff0d`), #143 VRF-aware forge gate (`21f0803f0`), #144 slow churn (`bbafdaa17`), #147 wider
+relay fan-out (`3c5a913b2`), #146 body-fetch latency (`5252b24d3`), and #148 sub-ms forge metrics
+(`53552c6f7`). Treat any older #110 pickup wording below as superseded by this addendum. This
+does **not** close σ-credit-all-20 (#167/#126), EB-body persistence/follow, or a measured 90%+
+adoption claim.
+
 ## Accepted (artifact-backed) state
 All landed RED→GREEN with +/− + regression, integrated by ff, and (except the db lock) deployed:
 - **L1 #129** skip `isLeader` on VRF-cache hit · **L2 #133** single tip read · **L5 #136** parallel
