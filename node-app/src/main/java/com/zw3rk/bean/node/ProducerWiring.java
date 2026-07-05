@@ -467,38 +467,50 @@ final class ProducerWiring {
         new java.util.concurrent.atomic.AtomicLong(Long.MIN_VALUE);
     java.util.function.BooleanSupplier mayForge =
         () -> {
-          // #137: the stale-tip + fork-choice vetoes live HERE only in the LEGACY path (veto OFF).
-          // When the event-driven veto is active (MONITOR/ENFORCE) they move into the leader-only
-          // forgeable gate (ForgeLoop.forgeSlot via the LateForgeSpinner) — so the producer reaches
-          // the slot even on a momentarily-stale tip and can wait briefly for a fresh one and forge
-          // LATE on recovery, rather than hard-skip here before it even knows it leads. mayForge
-          // then keeps only the always-on guards (hard-fork refuse, header divergence) below.
-          if (forgeVetoMode == NodeConfig.ForgeVetoMode.OFF) {
-            // Caught-up gate (make forging always up-to-date): lead only when bean's adopted tip is
-            // level with the network. networkTipSlot is the best a peer announced; clamp it to the
-            // wall-clock slot so a future-slot lie can't suppress us, and an unknown tip never
-            // blocks (fail-open). Forging on a lagging tip is a born-orphan that loses fork choice
-            // — the re-fold catch-up orphans. Policy + cases in ForgeSyncGate / ForgeSyncGateTest.
+          // #142/#137: the legacy CHAIN-LEVEL skips (the caught-up gate + the #101 fork-choice
+          // gate) apply whenever ForgeSyncGate.legacySkipsActive(mode) holds — i.e. in OFF AND
+          // MONITOR (see ForgeSyncGate#legacyForgeSkip / #legacySkipsActive for the mode contract).
+          // Only ENFORCE moves the stale-tip / fork-choice decision OFF mayForge into the leader-
+          // only event-driven veto (ForgeLoop.forgeSlot via the LateForgeSpinner) — so the producer
+          // reaches the slot even on a momentarily-stale tip and can wait briefly for a fresh one
+          // and forge LATE on recovery, rather than hard-skip here before it even knows it leads. In
+          // MONITOR the event-driven veto decision is still LOGGED (as enforce-calibration
+          // telemetry) by the forgeableGate below — but this guard MUST stay live, or MONITOR would
+          // be strictly WEAKER than OFF (forging born-orphans on stale/worse forks with no guard).
+          // mayForge then keeps only the always-on guards (hard-fork refuse, header divergence)
+          // below.
+          //
+          // #104: this stays a PURE IN-MEMORY check (chainDb tip + the best validated candidate) —
+          // never an adopt/BlockFetch on the forge thread. Adoption runs continuously on the
+          // MultiPeerFollower selection ticker; an inline adoptBestNow() here stalled the forge loop
+          // past a slot boundary under 20-pool contention (the JAVA8 miss).
+          if (ForgeSyncGate.legacySkipsActive(forgeVetoMode)) {
             long wallClockSlot = forgeSlotClock.currentSlot(Clock.systemUTC());
-            long netTip = Math.min(networkTipSlot.getAsLong(), wallClockSlot);
             long beanTip = chainDb.tip().map(b -> b.slotNo()).orElse(Long.MIN_VALUE);
             // #68 liveness signal: the announced tip is a running max that FREEZES when the follow
             // stalls — a frozen max looks identical to "caught up". Treat the announcement as fresh
             // only if a peer was observed within NETWORK_TIP_FRESH_MILLIS; a never-observed source
             // (Long.MIN_VALUE, i.e. the single-peer/sole-producer path) is also "fresh" so the
-            // wall-clock backstop does NOT suppress a devnet's only forger. A real-but-old stamp ⇒
-            // blind multi-peer follow ⇒ the backstop falls back to wall-clock (see ForgeSyncGate).
+            // wall-clock backstop does NOT suppress a devnet's only forger.
             long observedAt = networkTipObservedAtMillis.getAsLong();
             boolean netFresh =
                 observedAt == Long.MIN_VALUE
                     || System.currentTimeMillis() - observedAt < NETWORK_TIP_FRESH_MILLIS;
-            if (!ForgeSyncGate.caughtUp(
-                beanTip,
-                netTip,
-                wallClockSlot,
-                netFresh,
-                ForgeSyncGate.MAX_SLOTS_BEHIND,
-                ForgeSyncGate.MAX_SLOTS_BEHIND_WALLCLOCK)) {
+            long ourBlockNo = chainDb.tip().map(b -> b.blockNo()).orElse(Long.MIN_VALUE);
+            long bestCand = bestCandidateBlockNo.getAsLong();
+            // The composite clamps the announced tip to wall-clock, then applies the caught-up gate
+            // and the #101 validated-candidate height gate (first that fires wins); both fail open.
+            ForgeSyncGate.LegacySkip skip =
+                ForgeSyncGate.legacyForgeSkip(
+                    forgeVetoMode,
+                    beanTip,
+                    networkTipSlot.getAsLong(),
+                    wallClockSlot,
+                    netFresh,
+                    ourBlockNo,
+                    bestCand);
+            if (skip == ForgeSyncGate.LegacySkip.BEHIND_NETWORK) {
+              long netTip = Math.min(networkTipSlot.getAsLong(), wallClockSlot);
               long w = lastSyncWarnSlot.get();
               if (dueForSyncWarn(w, wallClockSlot)
                   && lastSyncWarnSlot.compareAndSet(w, wallClockSlot)) {
@@ -509,24 +521,7 @@ final class ProducerWiring {
               }
               return false;
             }
-            // #101 fork-choice gate (the validated-candidate refinement the slot gate's doc
-            // promised): the slot check above compares tip SLOT vs the announced tip and PASSES
-            // when bean sits a block or two behind on a fork (the running-max netTip goes
-            // stale-high after a reorg, so "network 0" lies). Compare block HEIGHT against the
-            // highest validated candidate: if a peer's validated chain is strictly higher, we are
-            // on a worse fork — skip rather than forge a born-orphan (the height-battle orphans
-            // root-caused in #100/#101). bestCand is Long.MIN_VALUE on the single-peer path ⇒
-            // fail-open.
-            //
-            // #104: this is a PURE IN-MEMORY check (chainDb tip + candidateTips) — NO chain-adopt
-            // here. Adoption (the BlockFetch + reorg) runs continuously on MultiPeerFollower's
-            // selection ticker, OFF this forge thread; the #101 version called adoptBestNow() →
-            // selectAndMaybeSwitch() (a BlockFetch under selectionMonitor) inline, which under
-            // 20-pool contention stalled the forge loop past a slot boundary and silently dropped
-            // leader slots (the JAVA8 miss). Keeping mayForge non-blocking is the fix.
-            long ourBlockNo = chainDb.tip().map(b -> b.blockNo()).orElse(Long.MIN_VALUE);
-            long bestCand = bestCandidateBlockNo.getAsLong();
-            if (!ForgeSyncGate.onBestValidatedChain(ourBlockNo, bestCand)) {
+            if (skip == ForgeSyncGate.LegacySkip.ON_WORSE_FORK) {
               long w = lastSyncWarnSlot.get();
               if (dueForSyncWarn(w, wallClockSlot)
                   && lastSyncWarnSlot.compareAndSet(w, wallClockSlot)) {

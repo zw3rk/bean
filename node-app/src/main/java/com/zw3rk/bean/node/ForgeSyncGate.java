@@ -119,6 +119,90 @@ public final class ForgeSyncGate {
   }
 
   /**
+   * #142: whether the producer's <em>legacy chain-level skips</em> (the {@link #caughtUp} caught-up
+   * gate and the {@link #onBestValidatedChain} #101 fork-choice gate) still govern this slot for the
+   * given veto mode. Extracted verbatim from the mode gate that used to sit inline in {@code
+   * ProducerWiring.mayForge}.
+   *
+   * <p>NOTE: this reproduces the historical {@code mode == OFF} condition. It is corrected in the
+   * follow-up commit so that OFF <b>and</b> MONITOR keep the guard (only ENFORCE hands the stale-tip
+   * / fork-choice decision to the event-driven {@link LateForgeSpinner}). See {@code
+   * Regression_142_forge_veto_monitor_keeps_guard}.
+   *
+   * @param mode the configured {@code --forge-veto} rollout mode
+   * @return true if this slot is subject to the legacy caught-up + fork-choice skips
+   */
+  public static boolean legacySkipsActive(NodeConfig.ForgeVetoMode mode) {
+    return mode == NodeConfig.ForgeVetoMode.OFF;
+  }
+
+  /** #142: which legacy chain-level skip (if any) fires for a slot — see {@link #legacyForgeSkip}. */
+  public enum LegacySkip {
+    /** Forge: not behind the network, on the best validated chain (or the mode defers this gate). */
+    NONE,
+    /** The caught-up gate fired: bean's tip lags the network tip / wall-clock. */
+    BEHIND_NETWORK,
+    /** The #101 fork-choice gate fired: a validated peer chain is strictly higher (a worse fork). */
+    ON_WORSE_FORK
+  }
+
+  /**
+   * #142: the producer's legacy chain-level forge gate, as one pure decision — the exact composite
+   * {@code ProducerWiring.mayForge} evaluates each slot before any pool forges. When {@link
+   * #legacySkipsActive} holds it clamps the announced network tip to wall-clock (a future-slot lie
+   * cannot suppress us), applies the {@link #caughtUp} caught-up gate, then the {@link
+   * #onBestValidatedChain} #101 validated-candidate height gate — returning the FIRST that fires, or
+   * {@link LegacySkip#NONE} if bean is level with the network and on the best chain. Both sub-gates
+   * <b>fail open</b> (an unknown network tip / no validated candidate never blocks), preserving
+   * sole-producer / single-peer liveness. When the mode does not rely on this gate (ENFORCE) it
+   * returns {@link LegacySkip#NONE} — the event-driven bounded spin owns the stale-tip / fork-choice
+   * decision there instead.
+   *
+   * <p>Extracted so the mode-gating is unit-testable from the regression suite: a prior bug ran the
+   * skips only in OFF, making {@code --forge-veto monitor} STRICTLY WEAKER than OFF (the live
+   * preview/preprod producers forged born-orphans on stale/worse forks with the guard switched off,
+   * exactly during the enforce-calibration window).
+   *
+   * @param mode the configured {@code --forge-veto} rollout mode
+   * @param beanTipSlot bean's adopted ChainDb tip slot, or a negative value if no tip yet
+   * @param networkTipSlot the best peer-announced tip slot (RAW — clamped to wall-clock here), or a
+   *     negative value if no peer has announced a tip yet
+   * @param wallClockSlot the current wall-clock slot
+   * @param networkTipFresh whether a peer announcement was observed recently enough to trust
+   * @param ourBlockNo bean's adopted ChainDb tip block number, or a negative value if no tip yet
+   * @param bestCandidateBlockNo the highest validated cross-peer candidate block, or {@code
+   *     Long.MIN_VALUE} if none is known
+   */
+  public static LegacySkip legacyForgeSkip(
+      NodeConfig.ForgeVetoMode mode,
+      long beanTipSlot,
+      long networkTipSlot,
+      long wallClockSlot,
+      boolean networkTipFresh,
+      long ourBlockNo,
+      long bestCandidateBlockNo) {
+    if (!legacySkipsActive(mode)) {
+      // ENFORCE: the event-driven veto (LateForgeSpinner) owns the stale-tip / fork-choice decision.
+      return LegacySkip.NONE;
+    }
+    // Clamp the announced tip to wall-clock so a future-slot lie can't suppress forging.
+    long netTip = Math.min(networkTipSlot, wallClockSlot);
+    if (!caughtUp(
+        beanTipSlot,
+        netTip,
+        wallClockSlot,
+        networkTipFresh,
+        MAX_SLOTS_BEHIND,
+        MAX_SLOTS_BEHIND_WALLCLOCK)) {
+      return LegacySkip.BEHIND_NETWORK;
+    }
+    if (!onBestValidatedChain(ourBlockNo, bestCandidateBlockNo)) {
+      return LegacySkip.ON_WORSE_FORK;
+    }
+    return LegacySkip.NONE;
+  }
+
+  /**
    * #137: the producer's wall-clock floor — a tip more than {@code maxSlotsBehind} slots behind
    * wall-clock is provably NOT the real chain tip on an active network (the honest tip trails
    * wall-clock by ~1 block interval), so forging on it is a guaranteed orphan. Unlike {@link
