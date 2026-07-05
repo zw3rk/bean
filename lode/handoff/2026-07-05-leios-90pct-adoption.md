@@ -36,6 +36,16 @@ preview/preprod untouched, wiped the corrupted db, clean single-writer restart).
 itself is healthy: bean caught up 2.57M→3.21M and **now holds the live tip** (~1 slot/s Musashi),
 single writer, `NoSuchFile=0`.
 
+## THE definitive 90% blocker (measured 2026-07-05, post-recovery)
+bean is current + single-writer + **diffusing well** (block 133963 got **1120 pulls**), yet its 3
+post-recovery forges (133948/133950/133963) **all ORPHANED — hash-proven NON-canonical** (bean's hash
+≠ KleioScan canonical at each height). Smoking gun: bean **reorgs right after each forge** (rollback
+depth 14/60/34) to the canonical heavier chain. **bean forges on a minority FORK** (diverged 14-60
+blocks back) — "current" in slot number but on the WRONG BRANCH. Diffusion is NOT the blocker;
+**chain-selection / fork-choice** is. Likely the σ-undercount (2/20 pools → wrong Praos chain-weight →
+prefers a fork) or a multi-peer follow that locks onto a fork. RCA a9cd5e67 in flight; candidate fixes:
+σ-credit-all-20 (EB bodies #167/#126), a chain-selection fix, or adopt-best-canonical-then-forge (#101).
+
 ## Blockers / pickup points
 1. **σ credits only 2/20 bean pools** — caps how *often* bean forges (not the win *rate*). Root cause:
    the from-genesis fold lacks the **EB *bodies*** carrying the 18 EB-standalone-tx delegations (#173
