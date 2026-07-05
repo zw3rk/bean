@@ -72,6 +72,13 @@ public final class RelayUpstreamClient {
   private static final long BACKHAUL_KEEPALIVE_DEADLINE_MILLIS = 1_000;
   private static final long BACKHAUL_KEEPALIVE_INTERVAL_MILLIS = 1_000;
   private static final int KEEP_ALIVE_COOKIE = 0x1234;
+  // P3.2 (6.3): cadence of the relay-egress health heartbeat (📤), and the downtime past which a
+  // sustained DOWN egress raises a named ALARM (so a dead egress — e.g. the P0.2 v1-cert reject —
+  // is
+  // a self-announcing log line, not a netstat hunt). Only emitted when a RelayEgressStatus is
+  // wired.
+  private static final long EGRESS_HEARTBEAT_MILLIS = 30_000;
+  private static final long EGRESS_DOWN_ALARM_MILLIS = 60_000;
 
   /**
    * Back-compat overload with no diffusion tracking (the egress serves through the bare reader, as
@@ -126,10 +133,47 @@ public final class RelayUpstreamClient {
       BooleanSupplier running,
       long reconnectBackoffMillis,
       DiffusionObserver diffusion) {
+    // Back-compat: no relay-egress health status wired ⇒ no 📤 heartbeats (tests / legacy callers).
+    serve(
+        relayHost,
+        relayPort,
+        networkMagic,
+        authSecret,
+        cert,
+        chainToServe,
+        mempool,
+        running,
+        reconnectBackoffMillis,
+        diffusion,
+        null);
+  }
+
+  /**
+   * As {@link #serve(String, int, long, byte[], RelayAuthCert, ChainReader, Mempool,
+   * BooleanSupplier, long, DiffusionObserver)} but with P3.2 (6.3) relay-egress health wired:
+   * {@code status} (nullable) is the shared {@link RelayEgressStatus} the serve loop updates — UP
+   * on a live session, the served tip as it advances, DOWN on drop — and off which a 📤 heartbeat
+   * is emitted every {@value #EGRESS_HEARTBEAT_MILLIS} ms (with a named ALARM once the egress has
+   * been DOWN longer than {@value #EGRESS_DOWN_ALARM_MILLIS} ms). A {@code null} status keeps the
+   * legacy behaviour exactly (no status tracking, no heartbeat).
+   */
+  public static void serve(
+      String relayHost,
+      int relayPort,
+      long networkMagic,
+      byte[] authSecret,
+      RelayAuthCert cert,
+      ChainReader chainToServe,
+      Mempool mempool,
+      BooleanSupplier running,
+      long reconnectBackoffMillis,
+      DiffusionObserver diffusion,
+      RelayEgressStatus status) {
     // A2: wrap the served reader so the relay egress feeds RELAY_EGRESS announce/pull timings. NOOP
     // diffusion ⇒ the wrap is inert (no recording) but still transparent, so the legacy overload is
     // byte-for-byte unchanged behaviour.
     ChainReader served = egressReader(chainToServe, relayHost, relayPort, diffusion);
+    long lastBeatNanos = System.nanoTime();
     while (running.getAsBoolean()) {
       Mux mux = null;
       try {
@@ -159,6 +203,7 @@ public final class RelayUpstreamClient {
           // the
           // relay-side #90 prober; belt-and-suspenders with READ_TIMEOUT_MILLIS.
           startBackhaulProber(mux, running);
+          markUp(status, chainToServe);
           System.out.printf(
               "🔗 producer: connected to relay %s:%d — serving our chain%n", relayHost, relayPort);
           // Park until the connection drops (the relay drives the follow + KeepAlive, and our
@@ -166,6 +211,8 @@ public final class RelayUpstreamClient {
           // reaps a stall), then reconnect.
           while (running.getAsBoolean() && !mux.isClosed()) {
             Thread.sleep(DROP_POLL_MILLIS);
+            markServed(status, chainToServe);
+            lastBeatNanos = maybeHeartbeat(status, lastBeatNanos);
           }
         }
       } catch (InterruptedException interrupted) {
@@ -174,12 +221,67 @@ public final class RelayUpstreamClient {
         return;
       } catch (RuntimeException dropped) {
         // connect failed or the connection dropped — fall through to the backoff + reconnect
+        markDown(status, dropped.toString());
       } finally {
         closeQuietly(mux);
       }
+      // The session ended (dropped, or the park loop exited): reflect DOWN and keep the heartbeat
+      // beating through the downtime so a sustained-dead egress crosses into ALARM in the log.
+      markDown(status, "egress session ended");
+      lastBeatNanos = maybeHeartbeat(status, lastBeatNanos);
       if (!sleep(running, reconnectBackoffMillis)) {
         return; // interrupted during backoff
       }
+    }
+  }
+
+  /** P3.2 (6.3): mark the egress UP and seed the served tip (no-op when no status is wired). */
+  private static void markUp(RelayEgressStatus status, ChainReader chainToServe) {
+    if (status == null) {
+      return;
+    }
+    long now = System.nanoTime();
+    status.markUp(now);
+    status.markServed(servedTipBlockNo(chainToServe), now);
+  }
+
+  /** P3.2 (6.3): refresh the served tip block number from the chain we are serving the relay. */
+  private static void markServed(RelayEgressStatus status, ChainReader chainToServe) {
+    if (status != null) {
+      status.markServed(servedTipBlockNo(chainToServe), System.nanoTime());
+    }
+  }
+
+  /** P3.2 (6.3): record the egress DOWN (no-op when no status is wired). */
+  private static void markDown(RelayEgressStatus status, String reason) {
+    if (status != null) {
+      status.markDown(reason, System.nanoTime());
+    }
+  }
+
+  /**
+   * P3.2 (6.3): emit the 📤 relay-egress heartbeat if at least {@value #EGRESS_HEARTBEAT_MILLIS} ms
+   * have elapsed since the previous one; returns the (possibly advanced) last-beat timestamp. No-op
+   * when no status is wired.
+   */
+  private static long maybeHeartbeat(RelayEgressStatus status, long lastBeatNanos) {
+    if (status == null) {
+      return lastBeatNanos;
+    }
+    long now = System.nanoTime();
+    if (now - lastBeatNanos >= EGRESS_HEARTBEAT_MILLIS * 1_000_000L) {
+      System.out.println(status.heartbeatLine(now, EGRESS_DOWN_ALARM_MILLIS));
+      return now;
+    }
+    return lastBeatNanos;
+  }
+
+  /** The block number of the tip we are currently serving the relay ({@code -1} on any failure). */
+  private static long servedTipBlockNo(ChainReader chainToServe) {
+    try {
+      return chainToServe.tip().blockNo();
+    } catch (RuntimeException e) {
+      return -1;
     }
   }
 

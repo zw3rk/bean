@@ -64,6 +64,7 @@ import com.zw3rk.bean.node.relay.ChainDbChainReader;
 import com.zw3rk.bean.node.relay.LoggingChainReader;
 import com.zw3rk.bean.node.relay.MempoolTxConsumer;
 import com.zw3rk.bean.node.relay.RelayAuthCert;
+import com.zw3rk.bean.node.relay.RelayEgressStatus;
 import com.zw3rk.bean.node.relay.RelayHealthCheck;
 import com.zw3rk.bean.node.relay.RelayProducerHealthGate;
 import com.zw3rk.bean.node.relay.RelayUpstreamClient;
@@ -219,6 +220,20 @@ public final class FullNodeMain {
     RelayAuthCert cert =
         RelayAuthCert.decode(HexFormat.of().parseHex(Files.readString(cfg.relayAuthCert()).trim()));
     long magic = target.magic();
+    // P3.2 (6.5): name the relay-auth cert version + magic + expiry at boot, so a v1/v2 or
+    // wrong-net
+    // mismatch is a greppable startup line rather than a netstat hunt. decode() rejects the legacy
+    // v1 (arity-3) cert outright, so a cert we hold here is always the v2 (arity-5) wire form; the
+    // load-bearing check is that its networkMagic matches the net we are dialing for.
+    System.out.printf(
+        "🔐 [relay-auth] cert v2 (arity-5) magic=%d expiresAt=%s counter=%d%n",
+        cert.networkMagic(), Instant.ofEpochSecond(cert.expiresAtEpochSecond()), cert.counter());
+    if (cert.networkMagic() != magic) {
+      System.err.printf(
+          "🔐 [relay-auth] ⚠ cert magic %d != this node's network magic %d — the relay will REJECT"
+              + " this cert; re-mint a v2 cert for magic %d%n",
+          cert.networkMagic(), magic, magic);
+    }
     for (String relay : cfg.relays()) {
       int c = relay.lastIndexOf(':');
       if (c <= 0) {
@@ -230,6 +245,9 @@ public final class FullNodeMain {
       }
       int port = Integer.parseInt(relay.substring(c + 1));
       final String dialHost = host;
+      // P3.2 (6.3): a per-relay egress-health status the serve loop updates (UP/served/DOWN); the
+      // loop emits a 📤 heartbeat + a sustained-DOWN ALARM off it, making a dead egress visible.
+      RelayEgressStatus egressStatus = new RelayEgressStatus(dialHost, port, System.nanoTime());
       Thread.ofVirtual()
           .name("relay-client-" + relay)
           .start(
@@ -246,7 +264,9 @@ public final class FullNodeMain {
                       5_000,
                       // A2: instrument the relay egress so a relay pulling our forged block records
                       // RELAY_EGRESS announce/pull timings (forge-diffusion relay_* columns).
-                      diffusion));
+                      diffusion,
+                      // P3.2 (6.3): the egress-health status this serve loop keeps current.
+                      egressStatus));
       System.out.printf("📤 topology (i): dialing relay %s — serving our chain%n", relay);
     }
   }
