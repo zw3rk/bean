@@ -443,7 +443,7 @@ public final class ForgeLoop {
     //    epochNonce, VRF key) — the schedule computed the identical prove when it decided this
     //    slot's leadership, so re-proving here is pure waste on the announce path. Any miss (no
     //    schedule / η rolled / cache disabled) falls back to a fresh evaluateVrf: byte-identical,
-    //    never wrong. isLeader is recomputed live regardless (cheap), so the verdict is unchanged.
+    //    never wrong.
     byte[] vrfSecretKey = vrf.secretKey();
     java.util.Optional<BlockForge.VrfCert> cached =
         leaderVrfCache.lookup(slot, epochNonce, vrfSecretKey);
@@ -454,13 +454,32 @@ public final class ForgeLoop {
     // to say WHY it fell back to a fresh prove (the preprod diagnostic). A probe that now reports
     // HIT on a real miss is a benign η-settled race — record UNKNOWN rather than claim a false hit.
     VrfCacheStatus vrfCacheStatus;
+    boolean led;
     if (cached.isPresent()) {
       vrfCacheStatus = VrfCacheStatus.HIT;
+      // #129 (L1): a cache HIT is PROOF of leadership, so skip the redundant isLeader recompute.
+      // The
+      // leader-VRF cache (the #75 LeadershipScheduleProvider) hands back this pool's cert for
+      // exactly
+      // this (slot, epochNonce, vrfKey) ONLY because the schedule ELECTED the pool at this slot —
+      // and
+      // it decided that with the identical isLeader(evaluateVrf(...)) over the SAME frozen σ + f
+      // the
+      // forge passes here. So isLeader(cert, sigma, activeSlotCoeff) is provably true; recomputing
+      // it
+      // (the fixed-point leader-value comparison — the residual vrf-stage cost once the native
+      // prove
+      // is already cache-skipped) on ~100 % of live forges is pure waste. The forged header is
+      // byte-identical either way (Regression_129_isleader_skip_on_cache_hit).
+      led = true;
     } else {
       VrfCacheStatus probed = leaderVrfCache.status(slot, epochNonce, vrfSecretKey);
       vrfCacheStatus = probed == VrfCacheStatus.HIT ? VrfCacheStatus.UNKNOWN : probed;
+      // Miss / cache disabled: recompute leadership live from the freshly-proved cert (the
+      // pre-cache
+      // behaviour) — byte-identical, never wrong.
+      led = BlockForge.isLeader(cert, sigma, activeSlotCoeff);
     }
-    boolean led = BlockForge.isLeader(cert, sigma, activeSlotCoeff);
     if (LOG_DECISIONS) {
       // Verbose, every slot (gated): the live σ + VRF draw + verdict. σ=0 ⇒ never leads (preprod
       // no-forge suspect); a led=false at a scheduled leader slot ⇒ live σ/η disagrees with the

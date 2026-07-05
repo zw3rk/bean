@@ -42,13 +42,13 @@ import org.junit.jupiter.api.io.TempDir;
 
 /**
  * #129 forge speed lever L1: on a leader-VRF cache <b>HIT</b> {@link ForgeLoop#forgeSlot} must set
- * {@code led=true} and <b>skip</b> the live {@link BlockForge#isLeader} recompute. A hit is proof of
- * leadership: the #75 leadership schedule returns this pool's cert for a {@code (slot, epochNonce,
- * vrfKey)} <em>only</em> because it ELECTED the pool there, and it decided that with the identical
- * {@code isLeader(evaluateVrf(...))} over the <em>same frozen</em> σ + f the forge passes — so
- * {@code isLeader(cert, sigma, f)} is provably true on a hit. Recomputing it on every forge (~100 %
- * hit rate live) is pure waste on the announce-critical path (the residual vrf-stage fixed-point
- * leader-value comparison, after the native prove is already cache-skipped).
+ * {@code led=true} and <b>skip</b> the live {@link BlockForge#isLeader} recompute. A hit is proof
+ * of leadership: the #75 leadership schedule returns this pool's cert for a {@code (slot,
+ * epochNonce, vrfKey)} <em>only</em> because it ELECTED the pool there, and it decided that with
+ * the identical {@code isLeader(evaluateVrf(...))} over the <em>same frozen</em> σ + f the forge
+ * passes — so {@code isLeader(cert, sigma, f)} is provably true on a hit. Recomputing it on every
+ * forge (~100 % hit rate live) is pure waste on the announce-critical path (the residual vrf-stage
+ * fixed-point leader-value comparison, after the native prove is already cache-skipped).
  *
  * <p>Synthetic ground truth (no oracle): a <em>poison</em> cert whose leader value is (certainly)
  * above a tiny threshold is NOT a leader by construction — {@code isLeader(poison, σ, f)} is
@@ -68,7 +68,9 @@ final class Regression_129_isleader_skip_on_cache_hit {
     return a;
   }
 
-  /** The deterministic VRF secret key of {@link #freshLoop} (same seed), for a genuine-cert prove. */
+  /**
+   * The deterministic VRF secret key of {@link #freshLoop} (same seed), for a genuine-cert prove.
+   */
   private static byte[] vrfSecretKey() {
     return SodiumVrf.keypairFromSeed(bytes(3, SodiumVrf.SEED_SIZE)).secretKey();
   }
@@ -108,7 +110,8 @@ final class Regression_129_isleader_skip_on_cache_hit {
   void cacheHitForgesWithoutRecomputingIsLeader(@TempDir Path dir) throws IOException {
     // The discriminating case (RED before #129, GREEN after). A "poison" cert whose leader value is
     // astronomically certainly above a tiny threshold does NOT lead — isLeader is provably false —
-    // so before #129 the forge recomputed isLeader(poison)=false on the HIT and VETOED (empty). With
+    // so before #129 the forge recomputed isLeader(poison)=false on the HIT and VETOED (empty).
+    // With
     // #129 the hit short-circuits led=true and the block is forged carrying the cached cert.
     ForgeLoop loop = freshLoop(dir);
     byte[] nonce = bytes(4, 32);
@@ -140,7 +143,8 @@ final class Regression_129_isleader_skip_on_cache_hit {
   void cacheHitOutputIsByteIdenticalToTheRecomputePath(@TempDir Path dir) throws IOException {
     // Zero behaviour change: at f=σ=1 both paths lead + forge, and the HIT path (cache serves the
     // GENUINE cert) must yield a block byte-identical to the recompute path (LeaderVrfCache.NONE
-    // re-proves the VRF + recomputes isLeader). #129 changes only WHETHER isLeader runs, never bytes.
+    // re-proves the VRF + recomputes isLeader). #129 changes only WHETHER isLeader runs, never
+    // bytes.
     byte[] nonce = bytes(4, 32);
     Ratio f = Ratio.of(1, 1);
     Ratio sigma = Ratio.of(1, 1);
@@ -150,10 +154,12 @@ final class Regression_129_isleader_skip_on_cache_hit {
     hit.setLeaderVrfCache((s, n, k) -> Optional.of(genuine)); // the schedule's genuine cert ⇒ HIT
     ForgeLoop.Forged a = hit.forgeSlot(100, nonce, sigma, f).orElseThrow();
 
-    ForgeLoop recompute = freshLoop(dir.resolve("recompute")); // NONE ⇒ re-prove + recompute isLeader
+    ForgeLoop recompute =
+        freshLoop(dir.resolve("recompute")); // NONE ⇒ re-prove + recompute isLeader
     ForgeLoop.Forged b = recompute.forgeSlot(100, nonce, sigma, f).orElseThrow();
 
-    assertArrayEquals(b.header(), a.header(), "the cache-hit header is byte-identical to recompute");
+    assertArrayEquals(
+        b.header(), a.header(), "the cache-hit header is byte-identical to recompute");
     assertArrayEquals(b.block(), a.block(), "…the whole block is byte-identical");
     assertArrayEquals(b.hash(), a.hash(), "…and the block hash");
   }
