@@ -16,10 +16,13 @@
  */
 package com.zw3rk.bean.node;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.node.LateForgeSpinner.Result;
+import com.zw3rk.bean.node.LateForgeSpinner.TipView;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -49,11 +52,36 @@ final class LateForgeSpinnerTest {
         windowMillis,
         () -> WALL,
         System::currentTimeMillis,
-        tipSlot::get,
-        tipBlockNo::get,
+        () -> new LateForgeSpinner.TipView(tipSlot.get(), tipBlockNo.get()),
         () -> bestCand,
         following,
         bus);
+  }
+
+  @Test
+  @Timeout(10)
+  void readsTheTipSnapshotOncePerDecisionIteration() {
+    // #133: the spin reads the adopted tip ONCE per iteration (a single TipView supplier call), not
+    // twice (once for the slot, once for the block number). A fresh, on-best tip forges on the
+    // FIRST
+    // iteration, so the supplier is called exactly once. RED before the fix (2 reads/iteration).
+    AtomicInteger reads = new AtomicInteger();
+    Result r =
+        LateForgeSpinner.awaitForgeableTip(
+            S,
+            K,
+            2_000,
+            () -> WALL,
+            System::currentTimeMillis,
+            () -> {
+              reads.incrementAndGet();
+              return new TipView(S - 5, 500);
+            },
+            () -> 500,
+            true,
+            new TipEvents());
+    assertTrue(r.shouldForge(), "fresh + on-best ⇒ forge now");
+    assertEquals(1, reads.get(), "the tip is read exactly once for the single forge-decision");
   }
 
   @Test

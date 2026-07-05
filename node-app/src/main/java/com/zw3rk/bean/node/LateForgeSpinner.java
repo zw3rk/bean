@@ -18,6 +18,7 @@ package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.node.ForgeSyncGate.ForgeAction;
 import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 
 /**
  * #137 (T5): the event-driven bounded late-spin. At a leader slot whose adopted tip is momentarily
@@ -40,6 +41,17 @@ final class LateForgeSpinner {
   record Result(boolean shouldForge, long waitedMillis) {}
 
   /**
+   * #133: a single adopted-tip snapshot — the {@code slotNo}/{@code blockNo} pair the spin decision
+   * needs. Read ONCE per iteration via one {@link Supplier} call (the producer's supplier does one
+   * {@code chainDb.tip()}), so the spin no longer reads the tip twice (once for the slot, once for
+   * the block number) per iteration. {@link #NONE} is the no-tip sentinel (both {@code MIN_VALUE}),
+   * matching the old {@code orElse(Long.MIN_VALUE)} on an empty tip.
+   */
+  record TipView(long slotNo, long blockNo) {
+    static final TipView NONE = new TipView(Long.MIN_VALUE, Long.MIN_VALUE);
+  }
+
+  /**
    * Decide whether to forge {@code leaderSlot} now, after a brief event-driven wait, or not at all.
    *
    * @param leaderSlot the slot bean was elected to lead (the block will be stamped this)
@@ -47,8 +59,7 @@ final class LateForgeSpinner {
    * @param windowMillis {@code W} — how long past the slot to wait for a fresh tip before skipping
    * @param wallClockSlot current wall-clock slot
    * @param nowMillis current wall-clock millis (e.g. {@code System::currentTimeMillis})
-   * @param tipSlot bean's adopted ChainDb tip slot (authoritative)
-   * @param tipBlockNo bean's adopted ChainDb tip block number (authoritative)
+   * @param tip bean's adopted ChainDb tip snapshot (slot + block number), read ONCE per iteration
    * @param bestCandidateBlockNo the highest validated cross-peer candidate, or {@code MIN_VALUE}
    * @param followingNetwork false ⇒ sole producer / devnet ⇒ the wall-clock veto is disabled
    * @param tipEvents the bus the follow publishes adoptions on (the wake signal)
@@ -60,8 +71,7 @@ final class LateForgeSpinner {
       long windowMillis,
       LongSupplier wallClockSlot,
       LongSupplier nowMillis,
-      LongSupplier tipSlot,
-      LongSupplier tipBlockNo,
+      Supplier<TipView> tip,
       LongSupplier bestCandidateBlockNo,
       boolean followingNetwork,
       TipEvents tipEvents) {
@@ -70,10 +80,14 @@ final class LateForgeSpinner {
     while (true) {
       long generation =
           tipEvents.generation(); // capture BEFORE inspecting the tip (no lost wakeup)
+      // NAIVE (commit A, #133 RED): the tip is read TWICE per iteration — once for the slot, once
+      // for the block number. The read-once fix (commit B) captures one TipView and uses both.
+      long tipSlotNo = tip.get().slotNo();
+      long tipBlockNo = tip.get().blockNo();
       ForgeAction action =
           ForgeSyncGate.forgeAction(
-              tipSlot.getAsLong(),
-              tipBlockNo.getAsLong(),
+              tipSlotNo,
+              tipBlockNo,
               leaderSlot,
               wallClockSlot.getAsLong(),
               nowMillis.getAsLong(),

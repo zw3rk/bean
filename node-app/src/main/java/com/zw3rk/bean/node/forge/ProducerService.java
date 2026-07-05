@@ -689,7 +689,7 @@ public final class ProducerService {
       LongFunction<Ratio> sigmaForEpoch,
       BlockProducer.FollowEpochNonce followEpochNonce,
       BooleanSupplier mayForge,
-      java.util.function.LongPredicate forgeableGate,
+      ForgeLoop.ForgeableGate forgeableGate,
       java.util.function.LongFunction<Optional<byte[]>> leiosCertSource,
       boolean spinToBoundary,
       long spinPreBoundaryMillis,
@@ -792,7 +792,7 @@ public final class ProducerService {
       Consumer<ForgeLoop.Forged> onForged,
       LongFunction<Ratio> sigmaForEpoch,
       BlockProducer.FollowEpochNonce followEpochNonce,
-      java.util.function.LongPredicate forgeableGate,
+      ForgeLoop.ForgeableGate forgeableGate,
       java.util.function.LongFunction<Optional<byte[]>> leiosCertSource,
       IntSupplier protocolMajorForForge,
       java.util.function.LongSupplier maxBlockBodySize) {

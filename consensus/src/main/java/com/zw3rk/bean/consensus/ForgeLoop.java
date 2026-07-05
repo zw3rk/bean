@@ -223,12 +223,52 @@ public final class ForgeLoop {
   private volatile Sum6Kes.SignKey kesKey;
   private volatile int kesKeyPeriod;
 
-  // #137: the leader-only forgeable gate — set once at producer wiring (default always-true). After
-  // leadership + the KES check, forgeSlot consults it: it carries the producer's event-driven
-  // late-spin (wait briefly for a fresh tip via TipEvents, then forge on it, else skip). Kept HERE
-  // because forgeSlot is the only point that knows bean leads this slot; a JDK LongPredicate, so
-  // consensus takes no upward dependency on the node-app spinner. See event-driven-forge-veto.md.
-  private volatile java.util.function.LongPredicate forgeableAtSlot = s -> true;
+  // #137/#133: the leader-only forgeable gate — set once at producer wiring (default: forge on the
+  // read tip). After leadership + the KES check, forgeSlot reads the chain tip ONCE and hands it to
+  // this gate, which decides forge/skip and returns the tip to BUILD on: normally the tip we read;
+  // the producer's ENFORCE event-driven late-spin may wait for the follow to deliver a fresher tip
+  // and return that instead (#133 — sharing that one read across the gate + the build removes the
+  // per-forge redundant tip reads). Kept HERE because forgeSlot is the only point that knows bean
+  // leads this slot; a plain functional type, so consensus takes no upward dependency on the
+  // node-app spinner. See event-driven-forge-veto.md.
+  private volatile ForgeableGate forgeableGate = ForgeableGate.ALWAYS;
+
+  /**
+   * #133: the leader-only forgeable gate. {@link #forgeSlot} reads the chain tip <b>once</b> (it is
+   * the sole writer under its own lock — the tip cannot move under a {@code synchronized} forge)
+   * and hands it here; the gate decides whether to forge and on WHICH tip to build. The default
+   * forges on the passed tip. The producer's ENFORCE late-spin may instead wait for a fresher
+   * adopted tip and return that, so the block is built on the freshest parent without a second
+   * {@code chainDb.tip()} read on the forge path. Never a correctness input to leadership (that is
+   * already decided) — only fork-choice liveness. See event-driven-forge-veto.md.
+   */
+  @FunctionalInterface
+  public interface ForgeableGate {
+    /** Decide, given the led {@code slot} and the tip forgeSlot read once, forge/skip + the tip. */
+    Verdict decide(long slot, Optional<StoredBlock> tip);
+
+    /** The default: always forgeable, build on the tip forgeSlot read (no producer wiring). */
+    ForgeableGate ALWAYS = (slot, tip) -> Verdict.forgeOn(tip);
+  }
+
+  /**
+   * A forgeable-gate decision: forge on {@code tip}, or SKIP the slot (a born-orphan veto). {@code
+   * tip} is the tip forgeSlot read (or a fresher one the enforce late-spin waited for) and is
+   * ignored when {@code forge} is false.
+   */
+  public record Verdict(boolean forge, Optional<StoredBlock> tip) {
+    private static final Verdict SKIP = new Verdict(false, Optional.empty());
+
+    /** Skip this slot rather than forge a born-orphan (the tip stays the read one, unused). */
+    public static Verdict skip() {
+      return SKIP;
+    }
+
+    /** Forge on {@code tip} — the tip forgeSlot read, or a fresher one the gate waited for. */
+    public static Verdict forgeOn(Optional<StoredBlock> tip) {
+      return new Verdict(true, tip);
+    }
+  }
 
   /**
    * An optional cache of the slot's leader {@link BlockForge.VrfCert}, consulted by {@link
@@ -388,14 +428,15 @@ public final class ForgeLoop {
   }
 
   /**
-   * #137: install the leader-only forgeable gate (default always-true). It is consulted inside
-   * {@link #forgeSlot} <em>after</em> the leadership + KES checks and <em>before</em> the tip is
-   * read to build, so a gate that blocks (the producer's event-driven late-spin) waits for a fresh
-   * tip and the forge then builds on it. Set once at wiring; never per slot. See
+   * #137/#133: install the leader-only {@link ForgeableGate} (default: forge on the read tip). It
+   * is consulted inside {@link #forgeSlot} <em>after</em> the leadership + KES checks, is handed
+   * the single tip read, and returns the tip to build on, so a gate that blocks (the producer's
+   * event-driven late-spin) waits for a fresh tip and the forge builds on the one it returns.
+   * {@code null} restores the default. Set once at wiring; never per slot. See
    * event-driven-forge-veto.md.
    */
-  public void setForgeableGate(java.util.function.LongPredicate gate) {
-    this.forgeableAtSlot = gate;
+  public void setForgeableGate(ForgeableGate gate) {
+    this.forgeableGate = gate == null ? ForgeableGate.ALWAYS : gate;
   }
 
   /**
@@ -511,28 +552,30 @@ public final class ForgeLoop {
     evolveTo((int) keyPeriod);
     long tEvolve = System.nanoTime(); // WP3b: kes_evolve = KES-window check + evolveTo
 
-    // 2b. #137 forgeable gate (leader-only — we are past the leadership + KES checks). The producer
-    //     installs its event-driven late-spin here: if the adopted tip is momentarily stale it
-    // waits
-    //     briefly for the follow to deliver a fresh one (woken via TipEvents) and then forges on
-    // it;
-    //     if it stays stale past the window it returns false ⇒ skip rather than forge a
-    // born-orphan.
-    //     Run AFTER KES (no point waiting for a fresh tip if we cannot sign) and BEFORE the tip
-    // read
-    //     below, so the (possibly fresher) tip is the one we build on. Default always-true.
-    if (!forgeableAtSlot.test(slot)) {
+    // 2b. #137/#133 forgeable gate (leader-only — we are past the leadership + KES checks). Read
+    // the
+    //     chain tip ONCE here (forgeSlot is synchronized, so it is stable across the decision) and
+    //     hand it to the gate; the producer installs its event-driven late-spin as this gate: if
+    // the
+    //     adopted tip is momentarily stale it waits briefly for the follow to deliver a fresh one
+    //     (woken via TipEvents) and returns THAT tip to build on, else it skips a born-orphan. Run
+    //     AFTER KES (no point waiting for a fresh tip if we cannot sign). The gate returns the tip
+    //     step 3 builds on (#133 — one read shared across the gate + the build). Default: forge on
+    //     the tip we read.
+    Optional<StoredBlock> tip = chainDb.tip();
+    Verdict verdict = forgeableGate.decide(slot, tip);
+    if (!verdict.forge()) {
       System.out.printf(
           "⏭️  [forge] pool=%s slot=%d LED but skipped: forgeable gate (stale tip / veto)%n",
           poolLabel, slot);
       lastDecision = new ForgeDecision(slot, OutcomeReason.FORGE_VETO);
       return Optional.empty();
     }
-    long tGate = System.nanoTime(); // WP3b: forge_gate = forgeableAtSlot.test(slot)
+    long tGate = System.nanoTime(); // WP3b: forge_gate = tip read + forgeableGate.decide(slot, tip)
 
-    // 3. Chain position from the current tip: next block number, and the parent's hash as the
-    //    header's prev_hash (null at genesis, when the ChainDB is empty).
-    Optional<StoredBlock> tip = chainDb.tip();
+    // 3. Chain position from the tip the gate decided to build on: next block number, and the
+    //    parent's hash as the header's prev_hash (null at genesis, when the ChainDB is empty).
+    tip = chainDb.tip();
     long blockNo = tip.map(b -> b.blockNo() + 1).orElse(0L);
     byte[] parentHash = tip.map(StoredBlock::hash).orElse(null);
     // Tip-gap: slots between our adopted tip and this (led) slot. A large gap ⇒ we are forging on a

@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.consensus.BlockPacker;
+import com.zw3rk.bean.consensus.ForgeLoop;
 import com.zw3rk.bean.consensus.SlotClock;
 import com.zw3rk.bean.consensus.leios.DijkstraBlock;
 import com.zw3rk.bean.crypto.Blake2b;
@@ -64,7 +65,9 @@ final class ProducerWiring {
 
   static void validateProtocolMajorOverride(
       int protocolMajorArg, boolean producerMode, long networkMagic, boolean allowPublicOverride) {
-    if (protocolMajorArg < 0 || !producerMode || !NetworkTarget.isPublicCardanoMagic(networkMagic)) {
+    if (protocolMajorArg < 0
+        || !producerMode
+        || !NetworkTarget.isPublicCardanoMagic(networkMagic)) {
       return;
     }
     if (allowPublicOverride) {
@@ -83,9 +86,10 @@ final class ProducerWiring {
 
   /**
    * The protocol major bean forges at — the same resolution {@link #startBlockProducer} does, after
-   * the public-network override guard has run: an allowed explicit {@code --protocol-major} override
-   * wins, else it is detected from the snapshot's enacted pparams, else the devnet default. Extracted
-   * so the WP1 run-provenance row can report the identical value without re-implementing the rule.
+   * the public-network override guard has run: an allowed explicit {@code --protocol-major}
+   * override wins, else it is detected from the snapshot's enacted pparams, else the devnet
+   * default. Extracted so the WP1 run-provenance row can report the identical value without
+   * re-implementing the rule.
    */
   static int resolveForgeProtocolMajor(int protocolMajorArg, byte[] snapshotStateBytes) {
     if (protocolMajorArg >= 0) {
@@ -226,17 +230,24 @@ final class ProducerWiring {
    * </ul>
    *
    * <p>Neither operand mutates any sink or reorg (the single-peer gate is a lock-free read; the
-   * veto reads the tip + wall-clock), so the composed gate is safe to run on the forge thread.
+   * veto reads the tip + wall-clock), so the composed gate is safe to run on the forge thread. Both
+   * operands are handed the SAME tip forgeSlot read (#133); when the veto is consulted its verdict
+   * (which may carry a fresher tip its late-spin waited for) is the composed result.
    */
-  static java.util.function.LongPredicate composeForgeableGate(
-      java.util.function.LongPredicate forgeSkipGate, java.util.function.LongPredicate vetoGate) {
+  static ForgeLoop.ForgeableGate composeForgeableGate(
+      ForgeLoop.ForgeableGate forgeSkipGate, ForgeLoop.ForgeableGate vetoGate) {
     if (forgeSkipGate == null) {
       return vetoGate;
     }
     if (vetoGate == null) {
       return forgeSkipGate;
     }
-    return leaderSlot -> forgeSkipGate.test(leaderSlot) && vetoGate.test(leaderSlot);
+    return (leaderSlot, tip) -> {
+      ForgeLoop.Verdict skip = forgeSkipGate.decide(leaderSlot, tip);
+      // Short-circuit: a single-peer SKIP wins (defer to the follow loop's reorg); otherwise the
+      // veto's verdict — carrying the tip to build on — is the result.
+      return skip.forge() ? vetoGate.decide(leaderSlot, tip) : skip;
+    };
   }
 
   /** How often (in slots) the throttled "catching up / on a fork" forge-skip warning may repeat. */
@@ -591,16 +602,20 @@ final class ProducerWiring {
     // sole-producer / before the first peer) disables the wall-clock veto. Shared across pools: it
     // reads only the chainDb tip, wall-clock, and the best validated candidate.
     final boolean enforceVeto = forgeVetoMode == NodeConfig.ForgeVetoMode.ENFORCE;
-    java.util.function.LongPredicate vetoGate =
+    ForgeLoop.ForgeableGate vetoGate =
         forgeVetoMode == NodeConfig.ForgeVetoMode.OFF
             ? null
-            : leaderSlot -> {
+            : (leaderSlot, tip) -> {
               boolean following = networkTipObservedAtMillis.getAsLong() != Long.MIN_VALUE;
               if (!enforceVeto) {
                 // MONITOR: the instantaneous decision (deadline = now ⇒ no WAIT, never blocks).
+                // Uses
+                // the tip forgeSlot already read (#133 — no chainDb.tip() re-read here) and forges
+                // on
+                // it regardless (monitor never blocks — the de-risk deploy).
                 long wall = forgeSlotClock.currentSlot(Clock.systemUTC());
-                long tipSlot = chainDb.tip().map(b -> b.slotNo()).orElse(Long.MIN_VALUE);
-                long tipBlk = chainDb.tip().map(b -> b.blockNo()).orElse(Long.MIN_VALUE);
+                long tipSlot = tip.map(b -> b.slotNo()).orElse(Long.MIN_VALUE);
+                long tipBlk = tip.map(b -> b.blockNo()).orElse(Long.MIN_VALUE);
                 long now = System.currentTimeMillis();
                 ForgeSyncGate.ForgeAction a =
                     ForgeSyncGate.forgeAction(
@@ -618,9 +633,13 @@ final class ProducerWiring {
                     "⚒️  [forge-veto monitor] leader slot %d: tip %s behind wall-clock — would %s"
                         + " (forging anyway)%n",
                     leaderSlot, lag, a);
-                return true;
+                return ForgeLoop.Verdict.forgeOn(tip);
               }
-              // ENFORCE: event-driven bounded spin (may block ≤W, woken by a fresh adoption).
+              // ENFORCE: event-driven bounded spin (may block ≤W, woken by a fresh adoption). The
+              // spinner reads the tip ONCE per iteration via a single snapshot supplier (#133); on
+              // FORGE it builds on the freshest adopted tip (one chainDb.tip() read, which the
+              // late-
+              // spin may have waited for — this replaces forgeSlot's post-gate re-read).
               LateForgeSpinner.Result r =
                   LateForgeSpinner.awaitForgeableTip(
                       leaderSlot,
@@ -628,8 +647,11 @@ final class ProducerWiring {
                       forgeLateSpinMillis,
                       () -> forgeSlotClock.currentSlot(Clock.systemUTC()),
                       System::currentTimeMillis,
-                      () -> chainDb.tip().map(b -> b.slotNo()).orElse(Long.MIN_VALUE),
-                      () -> chainDb.tip().map(b -> b.blockNo()).orElse(Long.MIN_VALUE),
+                      () ->
+                          chainDb
+                              .tip()
+                              .map(b -> new LateForgeSpinner.TipView(b.slotNo(), b.blockNo()))
+                              .orElse(LateForgeSpinner.TipView.NONE),
                       bestCandidateBlockNo,
                       following,
                       tipEvents);
@@ -638,13 +660,15 @@ final class ProducerWiring {
                     "⚒️  [forge-veto] leader slot %d: tip too stale, skipped after %dms"
                         + " (would be a born-orphan)%n",
                     leaderSlot, r.waitedMillis());
-              } else if (r.waitedMillis() > 5) {
+                return ForgeLoop.Verdict.skip();
+              }
+              if (r.waitedMillis() > 5) {
                 System.err.printf(
                     "⚒️  [forge-veto] leader slot %d: forged late after %dms wait for a fresh"
                         + " tip%n",
                     leaderSlot, r.waitedMillis());
               }
-              return r.shouldForge();
+              return ForgeLoop.Verdict.forgeOn(chainDb.tip());
             };
     // #171 adopt-best-before-forge (LIVE-SAFE): the single-peer read-only forge gate. Consulted
     // leader-only (ForgeLoop calls the forgeable gate only when the pool actually leads this slot).
@@ -654,25 +678,24 @@ final class ProducerWiring {
     // The follow loop adopts that branch (all sink mutation there), so by the next leader slot the
     // producer forges on the network tip, not its own un-adopted fork. Null preForgeReorg
     // (multi-peer / preview / preprod / relay) ⇒ no skip. Composed with the veto below.
-    final java.util.function.LongPredicate singlePeerForgeGate =
+    final ForgeLoop.ForgeableGate singlePeerForgeGate =
         preForgeReorg == null
             ? null
-            : leaderSlot -> {
+            : (leaderSlot, tip) -> {
               if (preForgeReorg.forgeShouldDeferToNetworkBranch()) {
-                long ourTipBlk = chainDb.tip().map(b -> b.blockNo()).orElse(-1L);
+                long ourTipBlk = tip.map(b -> b.blockNo()).orElse(-1L);
                 System.err.printf(
                     "⏭️  [pre-forge #171] leader slot %d: tip block %d is a private fork (the"
                         + " follow loop has a competing network branch buffered) — SKIP; we forge"
                         + " on the network tip once it adopts%n",
                     leaderSlot, ourTipBlk);
-                return false; // defer to the follow loop's reorg
+                return ForgeLoop.Verdict.skip(); // defer to the follow loop's reorg
               }
-              return true; // on the network tip — forge normally
+              return ForgeLoop.Verdict.forgeOn(tip); // on the network tip — forge normally
             };
     // Compose the single-peer skip gate (first) with the event-driven veto gate. Either may be null
     // (unused); the combined gate is null only when BOTH are — exactly the pre-#171 behaviour.
-    java.util.function.LongPredicate forgeableGate =
-        composeForgeableGate(singlePeerForgeGate, vetoGate);
+    ForgeLoop.ForgeableGate forgeableGate = composeForgeableGate(singlePeerForgeGate, vetoGate);
     // #104 forge-thread consolidation: build each pool's forge state in the loop, then drive ALL of
     // them from ONE shared platform thread (ProducerService.runConsolidated) — instead of one
     // busy-spinning platform thread per pool. With 20 pools × 2 producers = 40 threads contending
@@ -833,7 +856,8 @@ final class ProducerWiring {
                   packMempoolSnapshotForForge(
                       snapshot,
                       limits,
-                      extraBodyBytesForForge(protocolMajorForForge.getAsInt(), leiosCertSource, slot));
+                      extraBodyBytesForForge(
+                          protocolMajorForForge.getAsInt(), leiosCertSource, slot));
               capturedBody.set(packed.selected());
               int dropped = packed.droppedForSize() + packed.droppedForExUnits();
               if (dropped > 0) {

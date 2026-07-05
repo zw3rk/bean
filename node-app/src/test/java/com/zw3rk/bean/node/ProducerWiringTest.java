@@ -27,10 +27,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.consensus.BlockForge;
 import com.zw3rk.bean.consensus.BlockPacker;
+import com.zw3rk.bean.consensus.ForgeLoop;
 import com.zw3rk.bean.consensus.leios.DijkstraBlock;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
-import com.zw3rk.bean.ledger.conway.RawTx;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
@@ -174,8 +174,10 @@ final class ProducerWiringTest {
 
   @Test
   void composeForgeableGate_oneNull_isTheOtherVerbatim() {
-    java.util.function.LongPredicate skip = s -> s != 7; // "skip slot 7"
-    java.util.function.LongPredicate veto = s -> s != 9; // "veto slot 9"
+    ForgeLoop.ForgeableGate skip =
+        (s, tip) -> s != 7 ? ForgeLoop.Verdict.forgeOn(tip) : ForgeLoop.Verdict.skip(); // skip 7
+    ForgeLoop.ForgeableGate veto =
+        (s, tip) -> s != 9 ? ForgeLoop.Verdict.forgeOn(tip) : ForgeLoop.Verdict.skip(); // veto 9
     assertSame(
         veto, ProducerWiring.composeForgeableGate(null, veto), "no skip ⇒ the veto verbatim");
     assertSame(
@@ -185,30 +187,30 @@ final class ProducerWiringTest {
   @Test
   void composeForgeableGate_both_isSkipAndVeto_shortCircuit() {
     // The composed gate forges only when BOTH allow it; a SKIP (single-peer defer) short-circuits
-    // so
-    // the veto is never consulted (there is nothing to forge on our losing fork).
+    // so the veto is never consulted (there is nothing to forge on our losing fork).
     java.util.concurrent.atomic.AtomicBoolean vetoConsulted =
         new java.util.concurrent.atomic.AtomicBoolean(false);
-    java.util.function.LongPredicate skip = s -> s != 7; // false (skip) only for slot 7
-    java.util.function.LongPredicate veto =
-        s -> {
+    ForgeLoop.ForgeableGate skip =
+        (s, tip) -> s != 7 ? ForgeLoop.Verdict.forgeOn(tip) : ForgeLoop.Verdict.skip(); // skip 7
+    ForgeLoop.ForgeableGate veto =
+        (s, tip) -> {
           vetoConsulted.set(true);
-          return s != 9; // false (veto) only for slot 9
+          return s != 9 ? ForgeLoop.Verdict.forgeOn(tip) : ForgeLoop.Verdict.skip(); // veto 9
         };
-    java.util.function.LongPredicate gate = ProducerWiring.composeForgeableGate(skip, veto);
+    ForgeLoop.ForgeableGate gate = ProducerWiring.composeForgeableGate(skip, veto);
 
     // Slot 7: single-peer says SKIP ⇒ gate false, and the veto is NOT consulted (short-circuit).
     vetoConsulted.set(false);
-    assertFalse(gate.test(7), "skip ⇒ do not forge");
+    assertFalse(gate.decide(7, Optional.empty()).forge(), "skip ⇒ do not forge");
     assertFalse(vetoConsulted.get(), "a skip must short-circuit before the veto");
 
     // Slot 9: single-peer allows, veto says SKIP ⇒ gate false (veto consulted).
     vetoConsulted.set(false);
-    assertFalse(gate.test(9), "veto ⇒ do not forge");
+    assertFalse(gate.decide(9, Optional.empty()).forge(), "veto ⇒ do not forge");
     assertTrue(vetoConsulted.get(), "the veto is consulted when the single-peer gate allows");
 
     // Slot 5: both allow ⇒ forge.
-    assertTrue(gate.test(5), "both allow ⇒ forge");
+    assertTrue(gate.decide(5, Optional.empty()).forge(), "both allow ⇒ forge");
   }
 
   @Test
@@ -219,14 +221,12 @@ final class ProducerWiringTest {
     long extraBodyBytes = 7;
     long limit =
         BlockForge.body(List.of(first.toRawTx().orElseThrow(), later.toRawTx().orElseThrow()))
-            .size()
+                .size()
             + extraBodyBytes;
 
     BlockPacker.Packed<Mempool.Tx> packed =
         ProducerWiring.packMempoolSnapshotForForge(
-            List.of(first, oversized, later),
-            new BlockPacker.Limits(limit, 0, 0),
-            extraBodyBytes);
+            List.of(first, oversized, later), new BlockPacker.Limits(limit, 0, 0), extraBodyBytes);
 
     assertEquals(List.of(first, later), packed.selected());
     assertEquals(2, packed.rawTxs().size());

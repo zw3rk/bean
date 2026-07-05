@@ -290,10 +290,11 @@ final class ForgeLoopTest {
     // leads)
     // and inside the KES window. The gate is consulted after leadership + KES, before building.
     ForgeLoop loop = freshLoop(dir);
-    loop.setForgeableGate(s -> false);
+    loop.setForgeableGate((slot, tip) -> ForgeLoop.Verdict.skip());
     assertFalse(
         loop.forgeSlot(100, bytes(4, 32), Ratio.of(1, 1), Ratio.of(1, 1)).isPresent(),
-        "a false forgeable gate skips the slot even though the pool leads and can KES-sign it");
+        "a skip-verdict forgeable gate skips the slot even though the pool leads and can KES-sign"
+            + " it");
     assertTrue(loop.chainDb().tip().isEmpty(), "no block appended");
   }
 
