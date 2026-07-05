@@ -65,4 +65,67 @@ final class PublicAddressFilterTest {
     assertFalse(PublicAddressFilter.isPublic(PeerAddress.of(ip("127.0.0.1"), 3001)));
     assertFalse(PublicAddressFilter.isPublic((PeerAddress) null));
   }
+
+  // ---- #163: CGNAT (RFC 6598) shared address space ------------------------------------------
+
+  @Test
+  void cgnatSharedAddressSpaceIsRejected() {
+    // #163: RFC 6598 CGNAT / carrier-grade-NAT shared range (100.64.0.0/10) — an ISP-internal
+    // address a remote peer can NEVER dial. NOT covered by isSiteLocalAddress, so it leaked through
+    // the base gate before #163 (the same undialable class the relay-side fix #156 caught). The /10
+    // is exactly 100.64.0.0 .. 100.127.255.255.
+    assertFalse(PublicAddressFilter.isPublic(ip("100.64.0.0")), "CGNAT /10 lower bound");
+    assertFalse(PublicAddressFilter.isPublic(ip("100.64.0.1")), "CGNAT /10 just inside lower");
+    assertFalse(PublicAddressFilter.isPublic(ip("100.100.50.50")), "CGNAT /10 interior");
+    assertFalse(PublicAddressFilter.isPublic(ip("100.127.255.255")), "CGNAT /10 upper bound");
+    // Boundaries: 100.0-100.63 and 100.128-100.255 in the first-octet-100 block are genuinely
+    // public.
+    assertTrue(PublicAddressFilter.isPublic(ip("100.63.255.255")), "just below the CGNAT /10");
+    assertTrue(PublicAddressFilter.isPublic(ip("100.128.0.0")), "just above the CGNAT /10");
+    assertTrue(PublicAddressFilter.isPublic(ip("99.64.0.1")), "different first octet is public");
+    assertTrue(PublicAddressFilter.isPublic(ip("101.64.0.1")), "different first octet is public");
+  }
+
+  // ---- #163: port plausibility (reject ephemeral / implausible source ports) ----------------
+
+  @Test
+  void plausibleListeningPortsAreAccepted() {
+    assertTrue(PublicAddressFilter.isPlausibleListeningPort(3001), "a real relay listening port");
+    assertTrue(PublicAddressFilter.isPlausibleListeningPort(6001), "a real relay listening port");
+    assertTrue(PublicAddressFilter.isPlausibleListeningPort(3010), "a real relay listening port");
+    assertTrue(PublicAddressFilter.isPlausibleListeningPort(1), "the lowest usable port");
+    assertTrue(
+        PublicAddressFilter.isPlausibleListeningPort(PublicAddressFilter.EPHEMERAL_PORT_FLOOR - 1),
+        "just below the ephemeral floor is still a plausible listening port");
+  }
+
+  @Test
+  void ephemeralAndImplausiblePortsAreRejected() {
+    assertFalse(PublicAddressFilter.isPlausibleListeningPort(0), "port 0 is never a listener");
+    assertFalse(
+        PublicAddressFilter.isPlausibleListeningPort(PublicAddressFilter.EPHEMERAL_PORT_FLOOR),
+        "the ephemeral floor itself is an OS-assigned source port");
+    assertFalse(PublicAddressFilter.isPlausibleListeningPort(40000), "an ephemeral source port");
+    assertFalse(PublicAddressFilter.isPlausibleListeningPort(49152), "IANA dynamic-range start");
+    assertFalse(PublicAddressFilter.isPlausibleListeningPort(65535), "the top ephemeral port");
+  }
+
+  // ---- #163: isDialablePeer — address public AND port plausible -----------------------------
+
+  @Test
+  void dialablePeerRequiresBothPublicAddressAndPlausiblePort() {
+    assertTrue(
+        PublicAddressFilter.isDialablePeer(PeerAddress.of(ip("8.8.8.8"), 3001)),
+        "public address + listening port is dialable");
+    assertFalse(
+        PublicAddressFilter.isDialablePeer(PeerAddress.of(ip("100.64.0.1"), 3001)),
+        "a CGNAT address is not dialable even on a listening port");
+    assertFalse(
+        PublicAddressFilter.isDialablePeer(PeerAddress.of(ip("8.8.8.8"), 51000)),
+        "a public address on an ephemeral source port is not dialable");
+    assertFalse(
+        PublicAddressFilter.isDialablePeer(PeerAddress.of(ip("10.0.0.1"), 3001)),
+        "an RFC1918 address is not dialable");
+    assertFalse(PublicAddressFilter.isDialablePeer(null), "null is never dialable");
+  }
 }

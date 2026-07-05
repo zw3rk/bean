@@ -50,9 +50,10 @@ import java.util.function.Supplier;
  *   <li><b>recently-failed</b> — an address whose dial recently failed is held out for a cool-off,
  *       so discovery does not immediately re-surface a dead endpoint (cf. {@link
  *       PeerSelectionLoop}'s cool-off);
- *   <li><b>non-public</b> — only routable public addresses are admitted ({@link
- *       PublicAddressFilter}, PS-1), so a peer cannot steer us at loopback / an internal host / a
- *       multicast group;
+ *   <li><b>non-dialable</b> — only genuinely <em>dialable</em> peers are admitted ({@link
+ *       PublicAddressFilter#isDialablePeer}, PS-1 + #163): a routable public address (so a peer
+ *       cannot steer us at loopback / an internal host / a multicast group / the CGNAT range) on a
+ *       plausible stable LISTENING port (never an ephemeral inbound SOURCE port);
  *   <li><b>willingness</b> — a peer that did not enable PeerSharing in the handshake is never asked
  *       (an unexpected request makes many peers reset the connection), via {@link
  *       PeerSharingQuerier#isWilling}.
@@ -149,8 +150,9 @@ public final class PeerSharingDiscovery {
   }
 
   /**
-   * Decide whether a peer-shared address is admissible: routable public (PS-1), not ourselves, not
-   * already in the dialed set, and not currently cooling off after a recent dial failure.
+   * Decide whether a peer-shared address is admissible: genuinely dialable (routable public address
+   * on a plausible listening port — PS-1 + #163), not ourselves, not already in the dialed set, and
+   * not currently cooling off after a recent dial failure.
    */
   private boolean admit(
       PeerAddress peer, Set<PeerAddress> knownNow, Set<PeerAddress> selfNow, long now) {
@@ -160,7 +162,9 @@ public final class PeerSharingDiscovery {
     if (selfNow.contains(peer) || knownNow.contains(peer)) {
       return false;
     }
-    if (!PublicAddressFilter.isPublic(peer)) {
+    // #163: reject the whole undialable class up front — CGNAT (100.64/10) / RFC1918 / loopback
+    // source addresses and ephemeral SOURCE ports the producer would otherwise audition + evict.
+    if (!PublicAddressFilter.isDialablePeer(peer)) {
       return false;
     }
     return !coolingOff(peer, now);
