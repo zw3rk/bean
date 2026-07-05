@@ -63,9 +63,34 @@ import java.util.function.IntFunction;
  * — each getting the identical serve-only + advertise + KeepAlive treatment as a bootstrap peer
  * (they reuse the same reconnecting {@link #dialLoop}). This is what turns a passive advertiser
  * into an active participant in the gossip graph: bean joins, then grows outward. The total dialled
- * set (bootstrap + discovered) is hard-capped at {@link #MAX_DIALLED_PEERS} to respect the
+ * set (bootstrap + discovered) is hard-capped at {@link #maxDialledPeers} to respect the
  * 256&nbsp;MB box — each connection costs an ingress thread + per-protocol serving threads +
  * reassembly buffers.
+ *
+ * <p><b>Wider fan-out (#147, P2.1).</b> The old cap of 10 fanned a forged block out to a narrow,
+ * arbitrary slice of the network (the {@code ext_pulls = 0} / hot-peer-promotion gap in the
+ * relay-diffusion CSVs — external peers connect warm but never get promoted to BlockFetch-hot). The
+ * cap now defaults to {@link #DEFAULT_MAX_DIALLED_PEERS} (20, the ouroboros-network relay
+ * <em>active</em> target; {@code Diffusion/Configuration.hs} active&nbsp;20 / established&nbsp;30 /
+ * known&nbsp;150) and is tunable via {@code -Dbean.relay.maxDialledPeers} — raise it on a box with
+ * proven RSS headroom, lower it back to 10 on a memory-constrained tier (256&nbsp;MB stays the
+ * default; do NOT bump to 512&nbsp;MB without a proven OOM). Every dialled downstream is served the
+ * FULL responder bundle ({@link N2nResponders} = ChainSync + <b>BlockFetch</b> + KeepAlive), so a
+ * warm connection is promoted to hot the instant the downstream runs its BlockFetch initiator
+ * against our responder — a wider dialled set is simply more warm connections eligible for that
+ * peer-driven promotion.
+ *
+ * <p><b>Reach, not stake-weighting.</b> This widens + actively serves the fan-out set; it does NOT
+ * yet order it by stake. Stake-weighted sampling ({@code LedgerPeers.selectBig} / {@code
+ * LedgerPeerDiscovery} in {@code network-protocols}, both crypto-free) needs the per-pool stake as
+ * {@code (stake, relays)} data — sourced today only from the ledger's {@code PoolDistribution} via
+ * {@code LedgerPeerSource}, a ledger-conway dependency a crypto-free {@code --relay-mode} relay
+ * must not fold. The lightweight source that would unblock it is a <em>producer-written</em>
+ * peer-snapshot (a {@code LedgerPeerSnapshot} analog: {@code [[accumulatedStake, [relays]], …]})
+ * the relay parses to {@code List<PoolRelays>} and feeds to the already-crypto-free {@code
+ * LedgerPeers.selectBig} — no ledger fold on the relay. bean has no such writer yet, so the
+ * stake-weighted ordering is deferred; PeerSharing gossip + this raised cap give the reach in the
+ * meantime.
  *
  * <p><b>Efficacy is empirical.</b> Whether gossip actually yields inbound dials is emergent
  * ouroboros-network behaviour — validate live via the fly external-peer count (#88) and the Δ&gt;5
@@ -82,17 +107,22 @@ public final class RelayBootstrapDialer implements AutoCloseable {
   private static final int KEEP_ALIVE_COOKIE = 0x4250; // "BP" — a bootstrap-peer discriminator
 
   /**
-   * #97: hard cap on concurrently-dialled endpoints (bootstrap + PeerSharing-discovered). The relay
-   * runs on a 256&nbsp;MB box, so the outbound set is kept small — each connection costs an ingress
-   * thread + per-protocol serving threads + reassembly buffers. Bootstrap peers are always dialled;
-   * discovered peers fill the remaining slots up to this cap and no further.
+   * #147 (P2.1): the DEFAULT hard cap on concurrently-dialled endpoints (bootstrap +
+   * PeerSharing-discovered) — raised from the old 10 to 20, the ouroboros-network relay
+   * <em>active</em> target ({@code Diffusion/Configuration.hs} active&nbsp;20). The old 10 fanned a
+   * forged block out to a narrow slice of the network; a wider set reaches more downstreams within
+   * the diffusion window. Tunable via {@code -Dbean.relay.maxDialledPeers}: keep 256&nbsp;MB the
+   * default tier and watch RSS (each connection costs an ingress thread + per-protocol serving
+   * threads + reassembly buffers) — raise only on a box with proven headroom, lower back toward 10
+   * on a constrained tier. Floored at 1.
    */
-  private static final int MAX_DIALLED_PEERS = 10;
+  public static final int DEFAULT_MAX_DIALLED_PEERS =
+      Math.max(1, Integer.getInteger("bean.relay.maxDialledPeers", 20));
 
   /**
    * #97: how many peers to request per PeerSharing round (a word8, 0..255). A small batch — we only
-   * need enough to fill the discovered slots under {@link #MAX_DIALLED_PEERS}, and the governor
-   * never needs more from a single round.
+   * need enough to fill the discovered slots under {@link #maxDialledPeers}, and the governor never
+   * needs more from a single round.
    */
   private static final int PEER_SHARE_REQUEST_AMOUNT = 10;
 
@@ -108,28 +138,54 @@ public final class RelayBootstrapDialer implements AutoCloseable {
   private final BooleanSupplier running;
 
   /**
+   * #147: the effective cap on concurrently-dialled endpoints for THIS dialer — {@link
+   * #DEFAULT_MAX_DIALLED_PEERS} on the production path, overridable via the constructor for tests /
+   * a per-relay tune. Bootstrap peers are always dialled (seeded into {@link #dialled} at
+   * construction); discovered peers fill the remaining slots up to this cap and no further.
+   */
+  private final int maxDialledPeers;
+
+  /**
    * #97: every endpoint we currently have a (reconnecting) {@link #dialLoop} for — seeded with the
    * configured bootstrap peers, then GROWN by peers learned over PeerSharing. It is BOTH the de-dup
    * key (we never start a second dial loop for an endpoint already here) AND the cap ledger (its
-   * size never exceeds {@link #MAX_DIALLED_PEERS}). This is the dialer's one piece of mutable
-   * shared state — several bootstrap connections may learn peers concurrently — so every read/write
-   * is guarded by {@code synchronized (dialled)}. The synchronized surface is deliberately tiny: a
+   * size never exceeds {@link #maxDialledPeers}). This is the dialer's one piece of mutable shared
+   * state — several bootstrap connections may learn peers concurrently — so every read/write is
+   * guarded by {@code synchronized (dialled)}. The synchronized surface is deliberately tiny: a
    * bounded {@code Set} of {@code host:port} records, touched only when a PeerSharing round
    * returns.
    */
   private final Set<Peer> dialled;
 
+  /** Production constructor: the fan-out cap defaults to {@link #DEFAULT_MAX_DIALLED_PEERS}. */
   public RelayBootstrapDialer(
       List<Peer> bootstrap,
       long networkMagic,
       WindowedChainReader window,
       IntFunction<List<PeerAddress>> advertise,
       BooleanSupplier running) {
+    this(bootstrap, networkMagic, window, advertise, running, DEFAULT_MAX_DIALLED_PEERS);
+  }
+
+  /**
+   * As above, with an explicit fan-out cap {@code maxDialledPeers} (#147) — the total dialled set
+   * (bootstrap + PeerSharing-discovered) never exceeds it. Floored at 1 so a mis-set 0/negative can
+   * never silence the outbound serve entirely (the always-dialled bootstrap set may still exceed a
+   * tiny cap; the cap only bounds DISCOVERED growth).
+   */
+  public RelayBootstrapDialer(
+      List<Peer> bootstrap,
+      long networkMagic,
+      WindowedChainReader window,
+      IntFunction<List<PeerAddress>> advertise,
+      BooleanSupplier running,
+      int maxDialledPeers) {
     this.bootstrap = List.copyOf(bootstrap);
     this.networkMagic = networkMagic;
     this.window = window;
     this.advertise = advertise;
     this.running = running;
+    this.maxDialledPeers = Math.max(1, maxDialledPeers);
     // Seed the cap ledger with the bootstrap peers: they are always dialled, and a
     // PeerSharing-discovered peer that duplicates one must not open a second dial loop.
     this.dialled = new HashSet<>(this.bootstrap);
@@ -314,7 +370,7 @@ public final class RelayBootstrapDialer implements AutoCloseable {
    * Atomically reserve the peers to newly dial from a PeerSharing reply: convert each learned
    * {@link PeerAddress} to a {@link Peer}, select the new ones under the cap ({@link
    * #selectNewPeers}), and record them in {@link #dialled}. Guarded so concurrent PeerSharing
-   * rounds (one per bootstrap connection) can never race past {@link #MAX_DIALLED_PEERS} nor
+   * rounds (one per bootstrap connection) can never race past {@link #maxDialledPeers} nor
    * double-dial the same endpoint.
    */
   private List<Peer> reserveNewPeers(List<PeerAddress> learned) {
@@ -323,7 +379,7 @@ public final class RelayBootstrapDialer implements AutoCloseable {
       candidates.add(toPeer(address));
     }
     synchronized (dialled) {
-      List<Peer> accepted = selectNewPeers(candidates, dialled, MAX_DIALLED_PEERS);
+      List<Peer> accepted = selectNewPeers(candidates, dialled, maxDialledPeers);
       dialled.addAll(accepted);
       return accepted;
     }
