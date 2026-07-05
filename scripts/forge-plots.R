@@ -261,6 +261,9 @@ forge_prepare <- function(csv, dcsv = NULL, ocsv = NULL, rcsv = NULL, rdcsv = NU
   # columns block_no,verdict,slot,our_hash,canonical_hash — verdict ADOPTED (our_hash == canonical)
   # or ORPHANED (a competing block won that height). Optional + data-driven, a metrics sibling.
   adcsv <- sub("forge-metrics", "forge-adoption-decided", csv)
+  # #152: the AUTHORITATIVE on-chain verdicts (headline win-rate truth) + the SUPERSEDED follow-back.
+  authcsv <- sub("forge-metrics", "forge-adoption-authoritative", csv)
+  flcsv   <- sub("forge-metrics", "forge-adoption-ledger", csv)
   net_label <- sub("^forge-metrics-", "", sub("\\.csv$", "", basename(csv)))
   # Prefer the Koios outcomes CSV (richer — it carries loss_kind for the VRF-vs-propagation split).
   # Only when it is absent do we fall back to the KleioScan decided verdicts (leios), mapping them
@@ -281,6 +284,34 @@ forge_prepare <- function(csv, dcsv = NULL, ocsv = NULL, rcsv = NULL, rdcsv = NU
         nrow(outcomes), basename(adcsv), sum(v == "ADOPTED"), sum(v != "ADOPTED")))
     }
   }
+
+  # #152: PREFER the authoritative on-chain verdicts as the landed/orphaned fate (the headline win
+  # rate). forge-outcomes stays the loss_kind source: the `outcome` is OVERRIDDEN from the
+  # authoritative status, but each orphan's loss_kind (vrf/propagation) is JOINED from the
+  # forge-outcomes we just read, so the inherent/fixable split is preserved. Absent authoritative
+  # CSV ⇒ exactly the old behaviour (forge-outcomes → KleioScan-decided), so old PDFs are unchanged.
+  authoritative <- forge_load_authoritative(authcsv)
+  if (!is.null(authoritative)) {
+    lk <- NULL
+    if (!is.null(outcomes) && all(c("loss_kind", "hash") %in% names(outcomes))) {
+      lk <- setNames(as.character(outcomes$loss_kind), as.character(outcomes$hash))
+    }
+    # Default a missing loss_kind to "" (the forge-outcomes.sh convention), NOT NA: refine_fate()
+    # treats an "unknown" outcome with an NA loss_kind as NA → the raw-fallback then mislabels it
+    # "orphaned". "" keeps a pending (UNKNOWN) forge pending and an unclassified orphan an orphan.
+    joined <- if (is.null(lk)) rep("", nrow(authoritative)) else unname(lk[as.character(authoritative$hash)])
+    joined[is.na(joined)] <- ""
+    authoritative$loss_kind <- joined
+    outcomes <- authoritative
+    if (verbose) cat(sprintf(paste0(
+      "authoritative on-chain verdicts: %d from %s → %d landed, %d orphaned, %d pending ",
+      "(Koios/KleioScan via #150/#152 — HEADLINE source of truth)\n"),
+      nrow(authoritative), basename(authcsv), sum(authoritative$outcome == "landed"),
+      sum(authoritative$outcome == "orphaned"), sum(authoritative$outcome == "unknown")))
+  }
+  # #152: the superseded follow-back adoption rate — shown but labelled unreliable so it is never
+  # trusted (it is the proven-broken tracker that reported ~0%). NULL when the ledger CSV is absent.
+  followback_rate <- forge_followback_rate(flcsv)
 
   if (!file.exists(csv)) stop(sprintf("no such file: %s (run a forge first)", csv))
   f <- read.csv(csv, stringsAsFactors = FALSE)
@@ -406,9 +437,31 @@ forge_prepare <- function(csv, dcsv = NULL, ocsv = NULL, rcsv = NULL, rdcsv = NU
     spark_lvls <- c("▁", "▂", "▃", "▄", "▅", "▆", "▇", "█")
     spark <- if (length(roll_frac))
       paste(spark_lvls[pmin(8L, pmax(1L, ceiling(roll_frac * 8)))], collapse = "") else ""
-    land_rate <- sprintf(
-      "on-chain: %d/%d landed  ·  all-time %.0f%%  ·  recent-%d %.0f%%  ·  ewma %.0f%%",
-      nl, nfo, 100 * nl / nfo, RECENT_N, recent_rate, ewma_rate)
+    # #152: when the AUTHORITATIVE on-chain verdicts drive the fate, the HEADLINE is the win rate over
+    # DECIDED blocks (landed / (landed + orphaned)) — pending is a separate bucket, NOT folded into the
+    # denominator (the exact defect that let the follow-back report ~0%). We also surface the source
+    # and, when present, the superseded follow-back number LABELLED unreliable. Absent authoritative
+    # CSV ⇒ the original "N/M landed · all-time%…" subtitle, byte-identical (old PDFs unchanged).
+    n_orph <- sum(fate_all %in% c("orphaned", "vrf_lost", "prop_lost"))
+    decided <- nl + n_orph
+    win_decided <- if (decided > 0) 100 * nl / decided else 0
+    if (!is.null(authoritative)) {
+      land_rate <- sprintf(paste0(
+        "on-chain win rate: %.0f%% (landed %d / decided %d)  ·  pending %d  ·  all-time %.0f%%  ·  ",
+        "ewma %.0f%%  ·  source: authoritative oracle (#150/#152)"),
+        win_decided, nl, decided, nfo - decided, 100 * nl / nfo, ewma_rate)
+      if (!is.null(followback_rate)) land_rate <- paste0(
+        land_rate, "  ·  follow-back ", followback_rate, " (unreliable — superseded)")
+    } else {
+      land_rate <- sprintf(
+        "on-chain: %d/%d landed  ·  all-time %.0f%%  ·  recent-%d %.0f%%  ·  ewma %.0f%%",
+        nl, nfo, 100 * nl / nfo, RECENT_N, recent_rate, ewma_rate)
+    }
+    if (verbose && !is.null(authoritative)) cat(sprintf(paste0(
+      "\nforge win rate (authoritative): %.0f%% (landed %d / decided %d)  ·  pending %d",
+      "%s\n"),
+      win_decided, nl, decided, nfo - decided,
+      if (!is.null(followback_rate)) sprintf("  ·  follow-back %s (unreliable — superseded)", followback_rate) else ""))
     if (verbose) cat(sprintf(
       paste0("\nforge landed-rate: all-time %.0f%% (%d/%d)  ·  recent-%d %.0f%%  ·  ",
              "ewma(hl=%d) %.0f%%\n  trend %s\n"),
