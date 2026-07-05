@@ -85,9 +85,11 @@ public record NodeConfig(
     // leios supervisor sets it); preview/preprod leave it off. See abandonOwnForkAtEqualHeight().
     boolean abandonEqualHeightFork,
     // #144 follow stability: the base interval (seconds) between proactive follow-set churns — the
-    // slow, meritocratic peer rotation of PeerSelection/Churn.hs (deadline 3300 s + jitter), instead
+    // slow, meritocratic peer rotation of PeerSelection/Churn.hs (deadline 3300 s + jitter),
+    // instead
     // of re-rolling 25 % of the set every ~60 s reconcile. Per-net tuning knob; 0 reverts to the
-    // legacy per-reconcile fast churn. Settable via --churn-interval-seconds / BEAN_CHURN_INTERVAL_SECONDS.
+    // legacy per-reconcile fast churn. Settable via --churn-interval-seconds /
+    // BEAN_CHURN_INTERVAL_SECONDS.
     int churnIntervalSeconds) {
 
   /**
@@ -393,7 +395,8 @@ public record NodeConfig(
     boolean abandonEqualHeightFork = isEnvTrue(System.getenv("BEAN_ABANDON_EQUAL_HEIGHT_FORK"));
     // #144 --churn-interval-seconds <N> (env BEAN_CHURN_INTERVAL_SECONDS): the base gap between
     // proactive follow-set churns. Default 3300 (the PeerSelection/Churn.hs deadline cadence) ⇒ the
-    // follow set is fully sticky between churns and rotates only a small reference fraction (coldest
+    // follow set is fully sticky between churns and rotates only a small reference fraction
+    // (coldest
     // deliverers first) once per ~55 min, so the peer serving the current tip is not thrashed out.
     // 0 ⇒ revert to the legacy 25 %-every-reconcile fast churn (instant rollback). DEAD peers are
     // still evicted fast by PeerHealth regardless — this knob governs only the proactive rotation.

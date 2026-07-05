@@ -21,18 +21,18 @@ import java.util.function.LongSupplier;
 
 /**
  * A boolean churn-cadence gate: {@link #churnDue()} returns {@code true} at most once per churn
- * interval (base interval + per-cycle jitter), and holds it {@code false} in between. It carries the
- * reference {@code PeerSelection/Churn.hs} timing (deadline {@code 3300 s + U[0,600]}, bulk-sync
- * {@code 900 s + U[0,60]}) into a form the {@code StickyPeers} follow-set churn can consult, without
- * pulling in the full {@link ChurnScheduler} reduce/restore-with-window machinery — which is coupled
- * to {@link PeerSelectionTargets} and the governor's above/below-target guards, and does not fit the
- * poll-a-supplier model of the production multi-peer follow.
+ * interval (base interval + per-cycle jitter), and holds it {@code false} in between. It carries
+ * the reference {@code PeerSelection/Churn.hs} timing (deadline {@code 3300 s + U[0,600]},
+ * bulk-sync {@code 900 s + U[0,60]}) into a form the {@code StickyPeers} follow-set churn can
+ * consult, without pulling in the full {@link ChurnScheduler} reduce/restore-with-window machinery
+ * — which is coupled to {@link PeerSelectionTargets} and the governor's above/below-target guards,
+ * and does not fit the poll-a-supplier model of the production multi-peer follow.
  *
  * <p><b>Why this exists (task #144).</b> The production follow set was re-rolling a fixed fraction
  * (25 %) of its peers on <em>every</em> reconcile (~60 s), thrashing the peer set so the peer that
  * would have delivered the current tip was perpetually just-evicted or not-yet-hot — keeping the
- * adopted tip stale. The reference churns <em>slowly</em>: it rotates a small fraction only once per
- * ~55 min (caught-up) or ~15 min (bulk sync). This gate drives that cadence.
+ * adopted tip stale. The reference churns <em>slowly</em>: it rotates a small fraction only once
+ * per ~55 min (caught-up) or ~15 min (bulk sync). This gate drives that cadence.
  *
  * <p><b>Time + jitter are injected</b> (a wall-clock-millis {@link LongSupplier} and a {@link
  * Random}) exactly like {@link ChurnScheduler}, so the live loop wires {@code
@@ -90,7 +90,8 @@ public final class ChurnCadence {
    * exactly the reference {@code 600 s} fuzz; at any other interval it yields a bounded,
    * proportional jitter.
    */
-  public static ChurnCadence forInterval(long baseIntervalMillis, LongSupplier nowMillis, Random rng) {
+  public static ChurnCadence forInterval(
+      long baseIntervalMillis, LongSupplier nowMillis, Random rng) {
     return new ChurnCadence(baseIntervalMillis, baseIntervalMillis * 6 / 33, nowMillis, rng);
   }
 
@@ -108,7 +109,12 @@ public final class ChurnCadence {
    * eviction). Idempotent-returning-{@code false} between edges.
    */
   public boolean churnDue() {
-    return true; // RED-STUB
+    long now = nowMillis.getAsLong();
+    if (now < nextChurnAtMillis) {
+      return false;
+    }
+    nextChurnAtMillis = now + scheduleGap();
+    return true;
   }
 
   public long baseIntervalMillis() {

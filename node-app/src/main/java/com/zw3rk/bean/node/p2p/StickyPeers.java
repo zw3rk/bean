@@ -104,24 +104,26 @@ public final class StickyPeers {
 
   /**
    * <b>#144 follow stability — cadence-gated churn.</b> Like {@link #wrap(Supplier, int, double,
-   * ToLongFunction, long)} but the proactive churn fires <em>only on the slow reference cadence</em>
-   * ({@link ChurnCadence}: deadline {@code 3300 s + jitter} / bulk {@code 900 s + jitter}) instead of
-   * re-rolling a fixed fraction on every poll. Between cadence ticks the connected set is fully
-   * sticky — no healthy peer is proactively dropped; on a tick it rotates out the reference {@code
-   * 20 %-decrease-floored-at-1} amount, coldest (least-recently-delivering) first.
+   * ToLongFunction, long)} but the proactive churn fires <em>only on the slow reference
+   * cadence</em> ({@link ChurnCadence}: deadline {@code 3300 s + jitter} / bulk {@code 900 s +
+   * jitter}) instead of re-rolling a fixed fraction on every poll. Between cadence ticks the
+   * connected set is fully sticky — no healthy peer is proactively dropped; on a tick it rotates
+   * out the reference {@code 20 %-decrease-floored-at-1} amount, coldest
+   * (least-recently-delivering) first.
    *
    * <p><b>Retention is seeded from the live connected set</b> ({@code liveSet}), not this wrapper's
-   * own last proposal: a peer the {@link PeerHealth} fast path has evicted is no longer connected, so
-   * it drops out of the retained base and its slot is refilled from {@code fresh} on the very next
-   * poll. That keeps DEAD-peer eviction latency unchanged (the health monitor still closes the
-   * session fast) while ensuring a dead peer never lingers in the proposed set holding a slot that a
-   * healthy peer could take. A peer proposed-but-not-yet-connected keeps its slot via the {@code
+   * own last proposal: a peer the {@link PeerHealth} fast path has evicted is no longer connected,
+   * so it drops out of the retained base and its slot is refilled from {@code fresh} on the very
+   * next poll. That keeps DEAD-peer eviction latency unchanged (the health monitor still closes the
+   * session fast) while ensuring a dead peer never lingers in the proposed set holding a slot that
+   * a healthy peer could take. A peer proposed-but-not-yet-connected keeps its slot via the {@code
    * fresh} top-up (the ledger sampler keeps offering it) until it connects.
    *
    * <p><b>Fail-safe on a tiny set (leios's ~1 upstream).</b> The per-tick drop is floored so at
-   * least one connected peer is always kept: {@code keepCount = max(1, decreaseWithMin(1, target))}.
-   * On a single-upstream net the proactive churn is therefore a no-op — it never drops the only
-   * peer, so it cannot strand the follow (the never-strand guarantee stays with {@link PeerHealth}).
+   * least one connected peer is always kept: {@code keepCount = max(1, decreaseWithMin(1,
+   * target))}. On a single-upstream net the proactive churn is therefore a no-op — it never drops
+   * the only peer, so it cannot strand the follow (the never-strand guarantee stays with {@link
+   * PeerHealth}).
    *
    * @param base the underlying ledger-peer sampler (the fresh candidate pool)
    * @param target the desired follow-set size
@@ -144,8 +146,10 @@ public final class StickyPeers {
     return () -> {
       List<String> fresh = base.get();
       Set<String> live = liveSet.get();
-      // Retention base = peers ACTUALLY connected right now, ordered by the last proposal so a fresh
-      // peer keeps its position; a health-evicted (no-longer-connected) peer drops out and frees its
+      // Retention base = peers ACTUALLY connected right now, ordered by the last proposal so a
+      // fresh
+      // peer keeps its position; a health-evicted (no-longer-connected) peer drops out and frees
+      // its
       // slot for the fresh top-up below (DEAD peers never linger; eviction latency is unchanged).
       List<String> retained = new ArrayList<>();
       for (String p : prev.get()) {
@@ -161,11 +165,15 @@ public final class StickyPeers {
       // Proactive rotation fires ONLY on the slow reference cadence. Between ticks keepCount=target
       // ⇒ keep every connected peer (fully sticky, just refill freed slots). On a tick, drop the
       // reference 20 %-decrease amount, cold-first — but never below 1 kept (the leios fail-safe).
-      int keepCount =
-          cadence.churnDue() ? Math.max(1, Churn.decreaseWithMin(1, target)) : target;
+      int keepCount = cadence.churnDue() ? Math.max(1, Churn.decreaseWithMin(1, target)) : target;
       List<String> out =
           churnStep(
-              retained, fresh, target, keepCount, servedAtMillis, hotWindowMillis,
+              retained,
+              fresh,
+              target,
+              keepCount,
+              servedAtMillis,
+              hotWindowMillis,
               nowMillis.getAsLong());
       prev.set(out);
       return out;
@@ -174,10 +182,10 @@ public final class StickyPeers {
 
   /**
    * One churn step (pure): keep at most {@code keepCount} of {@code previous}, protecting the peers
-   * that delivered the tip within {@code hotWindowMillis} (floated to the kept tail) and dropping the
-   * cold ones first, then top up to {@code target} from {@code fresh} (deduped). Returns a new list;
-   * mutates nothing. {@code keepCount == target} ⇒ fully sticky (keep all of {@code previous}, just
-   * top up); {@code keepCount == 0} ⇒ a full re-roll from {@code fresh}.
+   * that delivered the tip within {@code hotWindowMillis} (floated to the kept tail) and dropping
+   * the cold ones first, then top up to {@code target} from {@code fresh} (deduped). Returns a new
+   * list; mutates nothing. {@code keepCount == target} ⇒ fully sticky (keep all of {@code
+   * previous}, just top up); {@code keepCount == 0} ⇒ a full re-roll from {@code fresh}.
    */
   static List<String> churnStep(
       List<String> previous,

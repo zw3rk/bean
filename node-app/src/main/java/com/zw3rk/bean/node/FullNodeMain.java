@@ -1460,9 +1460,12 @@ public final class FullNodeMain {
             }
             return rankByTipDelivery ? f.tipDeliveryServedAtMillis(p) : f.servedAtMillis(p);
           };
-      // #144 follow stability: the peers actually connected right now are the retention base for the
-      // proactive churn — a peer PeerHealth just evicted is no longer connected, so it frees its slot
-      // for a fresh top-up on the next poll (DEAD-eviction latency unchanged; no dead peer lingers).
+      // #144 follow stability: the peers actually connected right now are the retention base for
+      // the
+      // proactive churn — a peer PeerHealth just evicted is no longer connected, so it frees its
+      // slot
+      // for a fresh top-up on the next poll (DEAD-eviction latency unchanged; no dead peer
+      // lingers).
       final java.util.function.Supplier<java.util.Set<String>> liveConnectedPeers =
           () -> {
             MultiPeerFollower f = followerRef.get();
@@ -1472,7 +1475,8 @@ public final class FullNodeMain {
       // (deadline 3300 s + jitter, configurable) instead of re-rolling 25 % of the set every ~60 s
       // reconcile — the every-few-slots peer thrash that kept the adopted tip stale. Retention is
       // keyed on real tip-delivery (peerServedAt); DEAD peers are still evicted fast by PeerHealth.
-      // --churn-interval-seconds 0 reverts to the legacy per-reconcile fast churn (instant rollback).
+      // --churn-interval-seconds 0 reverts to the legacy per-reconcile fast churn (instant
+      // rollback).
       final int churnIntervalSeconds = cfg.churnIntervalSeconds();
       final java.util.function.Supplier<List<String>> ledgerStickyPeers;
       if (ledgerPeerSupplier == null) {
@@ -1482,7 +1486,8 @@ public final class FullNodeMain {
             com.zw3rk.bean.node.p2p.StickyPeers.wrap(
                 ledgerPeerSupplier, ledgerPeerTarget, 0.25, peerServedAt, stickyHotWindowMillis);
         System.out.printf(
-            "🌀 follow-set churn: LEGACY 25%%-per-reconcile fast churn (--churn-interval-seconds 0)%n");
+            "🌀 follow-set churn: LEGACY 25%%-per-reconcile fast churn (--churn-interval-seconds"
+                + " 0)%n");
       } else {
         var churnCadence =
             com.zw3rk.bean.network.protocols.peerselection.ChurnCadence.forInterval(

@@ -46,9 +46,9 @@ import org.junit.jupiter.api.Test;
  * MultiPeerFollower.follow(..., reconcileMillis = 60_000)} calling the {@code StickyPeers} supplier
  * each cycle (and after every fast eviction). That thrashed ~5 of 20 peers per minute, so the peer
  * that would have delivered the <em>current</em> tip was perpetually just-evicted or not-yet-hot —
- * keeping bean's adopted tip stale and driving the {@code [multipeer]} STALL storm (233 events). The
- * faithful slow-churn cadence existed ({@code Churn.java}: deadline {@code 3300 s + U[0,600]}) but
- * nothing drove it in prod.
+ * keeping bean's adopted tip stale and driving the {@code [multipeer]} STALL storm (233 events).
+ * The faithful slow-churn cadence existed ({@code Churn.java}: deadline {@code 3300 s + U[0,600]})
+ * but nothing drove it in prod.
  *
  * <p><b>The fix.</b> Gate the proactive churn behind {@link ChurnCadence} (the reference deadline
  * cadence), key retention on real tip-delivery, and seed the retained set from the peers actually
@@ -62,8 +62,8 @@ import org.junit.jupiter.api.Test;
  *   <li>the base churn cadence matches the reference (slow + jittered);
  *   <li>within one interval, a live-delivering set is <b>retained</b> across many reconciles (not
  *       rotated) — this is the assertion the pre-fix per-reconcile churn FAILS;
- *   <li>on a churn tick, a peer that <b>stopped delivering</b> the tip is demoted (dropped) ahead of
- *       the still-delivering ones;
+ *   <li>on a churn tick, a peer that <b>stopped delivering</b> the tip is demoted (dropped) ahead
+ *       of the still-delivering ones;
  *   <li>a genuinely-DEAD peer is still evicted fast, and the never-strand floor keeps ≥1 peer — the
  *       cadenced churn also fails safe on a tiny (leios ~1-upstream) set.
  * </ol>
@@ -99,7 +99,8 @@ final class Regression_144_follow_stability_slow_churn {
     ChurnCadence c = ChurnCadence.deadline(() -> 0L, new Random(1));
     assertEquals(
         3_300_000L, c.baseIntervalMillis(), "reference PeerSelection/Churn.hs deadline = 3300 s");
-    assertEquals(600_000L, c.maxFuzzMillis(), "with U[0,600 s] jitter so peers don't churn in lockstep");
+    assertEquals(
+        600_000L, c.maxFuzzMillis(), "with U[0,600 s] jitter so peers don't churn in lockstep");
     // The per-tick drop is the reference 20 %-decrease-floored-at-1, keeping the rest.
     assertEquals(16, Churn.decreaseWithMin(1, 20), "20 → keep 16 (drop 4 = 20 %)");
     assertEquals(7, Churn.decreaseWithMin(1, 8), "8 → keep 7 (drop 1)");
@@ -146,10 +147,13 @@ final class Regression_144_follow_stability_slow_churn {
       assertEquals(
           seededSet,
           asSet(now),
-          "within one churn interval the live follow set is fully retained (reconcile #" + reconciles + ")");
+          "within one churn interval the live follow set is fully retained (reconcile #"
+              + reconciles
+              + ")");
       reconciles++;
     }
-    assertTrue(reconciles >= 50, "exercised many reconciles inside one interval; was " + reconciles);
+    assertTrue(
+        reconciles >= 50, "exercised many reconciles inside one interval; was " + reconciles);
   }
 
   // ---- property 3: on a churn tick, a peer that STOPPED delivering is demoted -------------------
@@ -205,7 +209,10 @@ final class Regression_144_follow_stability_slow_churn {
     // once — the cadence change does not slow this down.
     PeerHealth.Thresholds t =
         new PeerHealth.Thresholds(
-            /* lagBlocks= */ 3, /* lagGraceMillis= */ 10_000, /* silentMillis= */ 30_000, /* minKeep= */ 1);
+            /* lagBlocks= */ 3,
+            /* lagGraceMillis= */ 10_000,
+            /* silentMillis= */ 30_000,
+            /* minKeep= */ 1);
     long now = 1_000_000;
     PeerHealth.Observation dead =
         new PeerHealth.Observation("dead", OptionalLong.empty(), 0, now - 60_000); // silent 60 s
@@ -213,7 +220,8 @@ final class Regression_144_follow_stability_slow_churn {
         new PeerHealth.Observation("good", OptionalLong.of(100), now, now);
 
     Set<String> evict = PeerHealth.evictions(List.of(dead, good), 100, now, t);
-    assertEquals(Set.of("dead"), evict, "the dead/silent peer is evicted fast, the healthy one kept");
+    assertEquals(
+        Set.of("dead"), evict, "the dead/silent peer is evicted fast, the healthy one kept");
 
     // never-strand floor: even a single dead peer is NOT evicted — dropping the only path forward
     // strands the follow (the leios/magic-164 single-upstream case).
@@ -236,7 +244,13 @@ final class Regression_144_follow_stability_slow_churn {
 
     Supplier<List<String>> follow =
         StickyPeers.cadenced(
-            oneHub, leiosTarget, cadence, () -> new LinkedHashSet<>(live), served(serveMap), HOT, clock::get);
+            oneHub,
+            leiosTarget,
+            cadence,
+            () -> new LinkedHashSet<>(live),
+            served(serveMap),
+            HOT,
+            clock::get);
 
     List<String> seed = follow.get();
     assertEquals(List.of("hub:3001"), seed, "the sole upstream is followed");
@@ -265,7 +279,9 @@ final class Regression_144_follow_stability_slow_churn {
     long overlap = c2.stream().filter(a::contains).count();
     assertTrue(
         overlap <= 16,
-        "the pre-fix wrap rotates ~25 % of the set on a single reconcile poll; overlap was " + overlap);
-    assertFalse(asSet(c2).equals(a), "the follow set is NOT stable across a single reconcile (the bug)");
+        "the pre-fix wrap rotates ~25 % of the set on a single reconcile poll; overlap was "
+            + overlap);
+    assertFalse(
+        asSet(c2).equals(a), "the follow set is NOT stable across a single reconcile (the bug)");
   }
 }
