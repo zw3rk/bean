@@ -81,6 +81,11 @@ case "$NET" in
     BUNDLE=$BASE/cardano-bean-f7ee355ad-darwin-arm64                    # tip-currency: multi-peer Dijkstra + exact-tip fast-evict fix + --relay + watchdog
     cd "$BASE/leios" || exit 1                                          # db → ~/bean/leios/db/leios
     rm -f "$BASE/leios/db/leios/node.socket" 2>/dev/null || true
+    # SINGLE-WRITER GUARD (multi-writer db corruption RCA a09faa6f): reap any orphaned leios JVM
+    # still holding db/leios before we exec, so two writers never race to wipe each other's LSM
+    # run-* files. The :164 --target is UNIQUE to leios (preview/preprod have none) → never hits them.
+    pkill -f 'leios-node.play.dev.cardano.org:3001:164' 2>/dev/null || true
+    sleep 3
     KEYS=$BASE/keys-leios; NODELOG=$BASE/leios/node.log
     # MULTI-PEER FOLLOW: --peers routes the follow through MultiPeerFollower (stall watchdog + fast
     # eviction + pipelined ChainSync + #171 no-relay equal-height self-abandon) so a single-upstream

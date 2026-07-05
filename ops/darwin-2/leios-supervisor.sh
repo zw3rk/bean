@@ -59,6 +59,16 @@ while true; do
   fi
   [ -f "$GEN" ] || { echo "[supervisor $(ts)] no genesis; retry 60s" >> "$LOG"; sleep 60; continue; }
 
+  # SINGLE-WRITER GUARD (multi-writer db corruption RCA a09faa6f). A redeploy/restart did NOT
+  # reliably reap the PREVIOUS bundle's JVM, so up to THREE leios producers wrote one db/leios at
+  # once — and each store-open wipes stray LSM runs (LsmUtxoStore.deleteRunFilesNotIn), so the
+  # writers raced to unlink each other's live run-*.idx → a 190× NoSuchFileException crash-loop and
+  # nobody could own :3003. Reap any orphan holding this db BEFORE we launch (the storage FileLock
+  # now also refuses a second writer fast, so this reaps the orphan → the fresh start gets the lock
+  # instead of crash-looping against it). $MARK is the UNIQUE magic-164 --target, so this can never
+  # touch the co-located preview/preprod JVMs.
+  pkill -f "$MARK" 2>/dev/null
+  sleep 3
   rm -f "$LEIOS/db/leios/node.socket" 2>/dev/null
   echo "[supervisor $(ts)] starting leios producer :3003 (load: $(uptime | sed 's/.*load/load/'))" >> "$LOG"
   # -Xmx5g + free-ratio/periodic-GC mirror the preprod node so 3 JVMs coexist on 16 GB.
