@@ -83,18 +83,34 @@ JVM="-XX:+UseContainerSupport -Xmx64m -XX:+UseSerialGC \
  -XX:MaxMetaspaceSize=96m -XX:ReservedCodeCacheSize=32m -XX:MaxDirectMemorySize=32m -Xss512k \
  -XX:NativeMemoryTracking=summary -XX:+ExitOnOutOfMemoryError"
 
+# I1 (audit M-3 / SEN-09 / KSW-07): keep the bearer tokens OFF the JVM command line. A `-D…=<token>`
+# sysprop lands in argv — readable via /proc/<pid>/cmdline, `ps`, `jcmd`, and crash dumps, defeating
+# `fly secrets`. Write them instead to the 0600 properties file the agent already loads (SentryMain
+# reads the file, THEN overlays -Dsentry.* on top), using the UNPREFIXED keys SentryConfig reads
+# (`coordinator.token` / `collector.token`). Only non-secret config (URLs, peers, tuning) stays on argv.
+umask 077
+: > /data/sentry.properties
+[ -n "${SENTRY_COORDINATOR_TOKEN:-}" ] && printf 'coordinator.token=%s\n' "$SENTRY_COORDINATOR_TOKEN" >> /data/sentry.properties
+[ -n "${SENTRY_COLLECTOR_TOKEN:-}" ] && printf 'collector.token=%s\n' "$SENTRY_COLLECTOR_TOKEN" >> /data/sentry.properties
+# I2: the peer-id HMAC secret is likewise a secret (from `fly secrets`), NOT argv — same rationale as the
+# tokens. It replaces the hardcoded `bean-sentry-default-secret` default (SentryConfig), which is a known
+# literal that defeats peer-id anonymisation. It MUST be identical across the fleet (so a given peer hashes
+# the same everywhere → cross-sentry dedup). hmac.key.id is a non-secret label for the current key.
+[ -n "${SENTRY_HMAC_SECRET:-}" ] && printf 'hmac.secret=%s\n' "$SENTRY_HMAC_SECRET" >> /data/sentry.properties
+[ -n "${SENTRY_HMAC_KEY_ID:-}" ] && printf 'hmac.key.id=%s\n' "$SENTRY_HMAC_KEY_ID" >> /data/sentry.properties
+chmod 600 /data/sentry.properties
+
 export SENTRY_AGENT_OPTS="$JVM \
  -Dsentry.sensor.id=${SENTRY_SENSOR_ID} \
  -Dsentry.profile=${SENTRY_PROFILE} -Dsentry.target.peers=${SENTRY_TARGET_PEERS} \
  ${NET_OPTS} \
  -Dsentry.coordinator.url=${SENTRY_COORDINATOR_URL:-} \
- -Dsentry.coordinator.token=${SENTRY_COORDINATOR_TOKEN:-} \
  ${SENTRY_ADVERTISE_V4:+-Dsentry.advertise.v4=${SENTRY_ADVERTISE_V4}} \
  ${SENTRY_ADVERTISE_V6:+-Dsentry.advertise.v6=${SENTRY_ADVERTISE_V6}} \
  ${SENTRY_OUTBOUND_PEERSELECTION:+-Dsentry.outbound.peerselection=${SENTRY_OUTBOUND_PEERSELECTION}} \
  ${SENTRY_COLLECTOR_URL:+-Dsentry.collector.url=${SENTRY_COLLECTOR_URL}} \
- ${SENTRY_COLLECTOR_TOKEN:+-Dsentry.collector.token=${SENTRY_COLLECTOR_TOKEN}} \
  -Dsentry.spool.dir=/data/spool -Dsentry.out.dir=/data/out"
 
-# A missing properties file is fine — the agent takes all config from -Dsentry.* above.
+# The agent loads /data/sentry.properties (the secret tokens, 0600) and overlays the non-secret
+# -Dsentry.* from SENTRY_AGENT_OPTS on top. A missing file is still fine (all config can come from -D).
 exec /opt/sentry-agent/bin/sentry-agent /data/sentry.properties

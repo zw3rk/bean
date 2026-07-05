@@ -8,12 +8,30 @@
 # (allocate: `fly ips allocate-v6` free; `fly ips allocate-v4` $2/mo). Watch `make sentry-fly-logs` —
 # the heartbeat shows in=<inbound peers>.
 #
-# ⚠ APP RENAMED bean-sentry-preview → bean-sentry (the old name was preview-only; it serves all nets).
-# fly has NO in-place rename, and the LIVE app is still `bean-sentry-preview` (its dedicated IPv4 is in
-# the mainnet `relays.zw3rkpool.com:3000` DNS round-robin). Run the migration runbook
-# (lode/runbooks/bean-sentry-rename-migration.md) BEFORE the first `make sentry-fly-deploy` with this
-# name, or the deploy targets a non-existent app.
-app = "bean-sentry"
+# APP NAME — deliberately `bean-sentry-preview`, NOT `bean-sentry`. The name is cosmetically stale (this
+# app serves preview+preprod+mainnet+leios, no longer just preview), but it STAYS on purpose. Why: the
+# fly app name is INTERNAL ONLY — sentries are reached via the `zw3rkpool.com` relay DNS (see below),
+# never `<app>.fly.dev` — so a rename buys ZERO functional benefit, while this app's DEDICATED IPs are
+# load-bearing infrastructure.
+#
+# This app's dedicated IPs — v4 137.66.56.242, v6 2a09:8280:1::12f:d029:0 — sit in the A+AAAA records of
+# BOTH `relays.zw3rkpool.com` (mainnet :3000) and `x.zw3rkpool.com` (preprod :3002), as 1-of-3 relays in
+# each round-robin (verified via dig, 2026-07-04). fly has NO in-place rename, so renaming = a NEW app =
+# NEW dedicated IPs (you canNOT self-serve keep .242). BLAST RADIUS if you ever DO rename:
+#   1. `fly apps create bean-sentry` + `fly ips allocate-v4`($2/mo)/`-v6` — fresh IPs.
+#   2. Migrate all ~12 machines' config + every `fly secrets` value to the new app; deploy; verify the
+#      heartbeat's in=<n> inbound capture recovers.
+#   3. Update ALL FOUR zw3rkpool.com DNS records (Cloudflare zone, lex/shaz.ns.cloudflare.com): swap the
+#      old v4+v6 in `relays.zw3rkpool.com` (A+AAAA) AND `x.zw3rkpool.com` (A+AAAA) → the new IPs.
+#   4. `fly apps destroy bean-sentry-preview` — only AFTER DNS has fully propagated.
+#   Mitigations that lower the risk: mainnet is registered ON-CHAIN by the HOSTNAME (relays.zw3rkpool.com),
+#   not the IP, so a DNS swap keeps the pool registration valid — NO ADA re-spend; and being 1-of-3 means
+#   the pool relay survives the cutover — only THIS sentry's inbound mempool-capture share dips during the
+#   DNS TTL. Decision (2026-07-04): not worth it for a cosmetic name — keep `bean-sentry-preview`.
+#
+# NOTE: `make sentry-fly-deploy` runs a bare `fly deploy`, which reads THIS `app`. Keep it matching the
+# live app or the deploy 404s "app not found" (that mismatch was the symptom that surfaced all the above).
+app = "bean-sentry-preview"
 primary_region = "ams" # fly compute price is uniform across regions — pick one near your peers
 
 [build]
