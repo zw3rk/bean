@@ -94,29 +94,35 @@ public final class ProducerService {
   private static final Object LED_SLOT_CSV_LOCK = new Object();
 
   /**
-   * Build one CSV row (sub-ms stages as fractional ms from nanos). Pure so the exact R-loadable
-   * format is unit-testable without touching the filesystem; {@code tsIso} is injected for
-   * determinism. Public so the regression that pins the stable header can also pin the row shape.
+   * Build one CSV row (all timing columns as fractional ms from nanos). Pure so the exact
+   * R-loadable format is unit-testable without touching the filesystem; {@code tsIso} is injected
+   * for determinism. Public so the regression that pins the stable header can also pin the row
+   * shape.
+   *
+   * <p>{@code totalNanos}/{@code wakeNanos} are threaded (and formatted) exactly like the stage
+   * columns — {@code %.3f} over nanos/1e6 — so the announce/total split keeps its sub-ms precision
+   * (issue #148: they were previously {@code %d} over whole ms, so the forge PDF only ever showed
+   * 1ms/2ms/3ms buckets and truncated genuinely sub-ms timing).
    */
   public static String forgeCsvRow(
       String tsIso,
       String poolId,
       ForgeLoop.Forged b,
-      long totalMs,
-      long wakeMs,
+      long totalNanos,
+      long wakeNanos,
       long produceNanos,
       long sigmaNanos,
       ForgeLoop.StageTiming st,
       long residualNanos) {
     return String.format(
         Locale.ROOT,
-        "%s,%d,%d,%s,%d,%d,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%s\n",
+        "%s,%d,%d,%s,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%s\n",
         tsIso,
         b.slot(),
         b.blockNo(),
         poolId.substring(0, Math.min(16, poolId.length())),
-        totalMs,
-        wakeMs,
+        totalNanos / 1e6,
+        wakeNanos / 1e6,
         produceNanos / 1e6,
         sigmaNanos / 1e6,
         st.vrfNanos() / 1e6,
@@ -135,8 +141,8 @@ public final class ProducerService {
       Path forgeCsv,
       String poolId,
       ForgeLoop.Forged b,
-      long totalMs,
-      long wakeMs,
+      long totalNanos,
+      long wakeNanos,
       long produceNanos,
       long sigmaNanos,
       ForgeLoop.StageTiming st,
@@ -146,8 +152,8 @@ public final class ProducerService {
             Instant.now().toString(),
             poolId,
             b,
-            totalMs,
-            wakeMs,
+            totalNanos,
+            wakeNanos,
             produceNanos,
             sigmaNanos,
             st,
@@ -1336,11 +1342,16 @@ public final class ProducerService {
       long maxBlockBodySize,
       ForgeTelemetrySink telemetry) {
     long produceMs = produceNanos / 1_000_000;
-    long totalMs = emitForged(b, slotClock); // slot start → bytes ready
+    // Total + wake are kept in NANOS (issue #148) so the forge-metrics CSV total_ms/wake_ms columns
+    // carry sub-ms precision like every other timing column; the coarse ms locals below feed only
+    // LatencyStats (a whole-ms summary) and the human-readable ⚒️ forged-block log line.
+    long totalNanos = emitForged(b, slotClock); // slot start → bytes ready
+    long totalMs = totalNanos / 1_000_000;
     // Split the total: `wake` = how late the producer thread woke after the slot boundary (the
     // scheduling/jitter term); `work` = produce() itself (leadership VRF + KES sign + encode +
     // append, further broken down by ForgeLoop's per-stage line).
-    long wakeMs = Math.max(0, Duration.between(slotClock.startOf(b.slot()), now).toMillis());
+    long wakeNanos = Math.max(0, Duration.between(slotClock.startOf(b.slot()), now).toNanos());
+    long wakeMs = wakeNanos / 1_000_000;
     // Attribute `work` (produceNanos): σ-lookup (timedSigma) + forgeSlot stages (ForgeLoop
     // side-channel) + a residual (nonce advance, mempool snapshot, dispatch). All from nanos so
     // sub-ms stages survive in the CSV; LatencyStats keeps the coarse ms summary.
@@ -1384,8 +1395,8 @@ public final class ProducerService {
               forgeCsv,
               pp.poolId(),
               b,
-              totalMs,
-              wakeMs,
+              totalNanos,
+              wakeNanos,
               produceNanos,
               sigmaNanos,
               st,
@@ -1444,16 +1455,21 @@ public final class ProducerService {
     }
   }
 
-  /** Emit the JFR event and return how late after the slot's start the forged bytes were ready. */
+  /**
+   * Emit the JFR event and return how late after the slot's start the forged bytes were ready, in
+   * NANOS (issue #148 — so the forge-metrics {@code total_ms} column keeps its sub-ms precision;
+   * the JFR event field stays whole ms as its schema requires).
+   */
   private static long emitForged(ForgeLoop.Forged b, SlotClock slotClock) {
-    long firstByteDelayMs = Duration.between(slotClock.startOf(b.slot()), Instant.now()).toMillis();
+    long firstByteDelayNanos =
+        Duration.between(slotClock.startOf(b.slot()), Instant.now()).toNanos();
     ForgeEvents.Forged ev = new ForgeEvents.Forged();
     if (ev.shouldCommit()) {
       ev.slot = b.slot();
       ev.blockNo = b.blockNo();
-      ev.firstByteDelayMs = firstByteDelayMs; // timeliness
+      ev.firstByteDelayMs = firstByteDelayNanos / 1_000_000; // timeliness (JFR schema is whole ms)
       ev.commit();
     }
-    return firstByteDelayMs;
+    return firstByteDelayNanos;
   }
 }
