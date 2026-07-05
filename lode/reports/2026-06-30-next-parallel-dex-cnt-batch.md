@@ -308,8 +308,7 @@ bash scripts/public-mempool-recheck.sh \
   --run-id="$RUN" \
   --out-dir="$OUT/public-mempool" \
   --require-rows \
-  --require-body \
-  --max-age-seconds=120
+  --require-body
 
 timeout 600 curl -Ns "https://sentry-api.kalxas.com/v1/stream?network=mainnet" \
   > "$OUT/stream-frames.txt" || true
@@ -357,9 +356,10 @@ for tx in "$PENDING_TX" "$SPENDING_TX"; do
 done
 ```
 
-Note: `scripts/public-mempool-recheck.sh` has `--require-rows`, `--require-body`, and
-`--max-age-seconds` gates for the public route sample. Freshness must still also be cross-checked
-against stream frame timestamps, ClickHouse `max(observed_at)`, and archived browser evidence.
+Source refresh, 2026-07-05: `scripts/public-mempool-recheck.sh` has `--require-rows` and
+`--require-body` gates for the public route sample, but no `--max-age-seconds` flag. Freshness must be
+cross-checked against stream frame timestamps, ClickHouse `max(observed_at)`, and archived browser
+evidence.
 
 Acceptance evidence:
 

@@ -9,7 +9,7 @@ title: "Preview LSM remote direct-after smoke 20260626T020706Z"
 - network: `preview`
 - LSM dir: `/srv/bean-index/lsm/preview/current`
 - ImmutableDB: `/srv/bean-index/fg/preview-fg.db`
-- report dir: `/Users/angerman/Projects/iohk/cardano-bean/lode/reports/preview-lsm-smoke/20260625T202241Z/tmp-remote-direct-after`
+- report dir: `lode/reports/preview-lsm-smoke/20260625T202241Z/tmp-remote-direct-after`
 
 ## Artifacts
 

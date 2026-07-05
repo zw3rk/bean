@@ -32,17 +32,20 @@ make sentry-release
 SENTRY_RELEASE_TARBALL=build/bean-sentry-dist-fbb64de1d.tar.gz \
 SENTRY_RELEASE_HASH='sha256-FWY9Lb2oKfsrZ1+8JsEcdlDblUHHH4GAZ4r4+rTlW6M=' \
   scripts/cnt-dex-gate-preflight.sh \
-    --require-lane=minswap-v2-package \
-    --out=lode/reports/cnt-dex-gate-preflight-20260630T012000Z.properties
+    --require-lane=minswap-v2 \
+    --out-dir=lode/reports/cnt-dex-gate-preflight-20260630T012000Z
 ```
+
+2026-07-05 source refresh: this report's historical artifact used the old package/runtime split. The
+current preflight helper has one `minswap-v2` lane and directory output via `--out-dir`.
 
 Result:
 
 - `make sentry-release`: passed after the GNU tar portability fix.
 - Tarball: `build/bean-sentry-dist-fbb64de1d.tar.gz` (ignored build artifact; not committed).
 - SRI hash: `sha256-FWY9Lb2oKfsrZ1+8JsEcdlDblUHHH4GAZ4r4+rTlW6M=`.
-- `lane_minswap_v2_package_ready=true`.
-- `lane_minswap_v2_runtime_ready=false`.
+- Historical artifact: `lane_minswap_v2_package_ready=true` and
+  `lane_minswap_v2_runtime_ready=false`. Current source reports the unified `minswap-v2` lane.
 - Runtime blockers remain:
   `minswap_v2_pool_pairs_url controlled_topology cardano_node cardano_socket clickhouse worker_version`.
 
@@ -70,8 +73,8 @@ Result:
 
 ## Todo Reconciliation
 
-- [x] Local Minswap V2 package preflight now has a tarball/hash artifact and a green
-  `minswap-v2-package` lane.
+- [x] Local Minswap V2 package preflight historically had a tarball/hash artifact and a green
+  `minswap-v2-package` lane; current source supersedes that with the unified `minswap-v2` lane.
 - [x] The release packaging portability regression is fixed and guarded by
   `scripts/test/bean-sentry-package-test.sh`.
 - [x] The next parallel backlog batch has been refreshed by read-only agents for WingRiders,

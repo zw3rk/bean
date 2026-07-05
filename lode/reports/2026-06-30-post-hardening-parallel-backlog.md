@@ -85,7 +85,7 @@ bash scripts/test/pending-order-local-evidence-test.sh
 bash scripts/test/cnt-dex-gate-preflight-test.sh
 scripts/cnt-dex-gate-preflight.sh --require-lane=full-index
 scripts/cnt-dex-gate-preflight.sh --require-lane=mempool
-scripts/cnt-dex-gate-preflight.sh --require-lane=minswap-v2-runtime
+scripts/cnt-dex-gate-preflight.sh --require-lane=minswap-v2
 ```
 
 The shell tests passed. The preflight gates failed closed for the expected missing production inputs.

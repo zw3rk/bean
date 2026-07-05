@@ -48,15 +48,19 @@ Per CLAUDE.md (§"Synthesize soaks", §"Synthetic ground truth"): **do not defau
 - **EB→UTxO** → replay a magic-164 segment (RB+EB) through `applyBlock` and assert UTxO parity offline;
   reserve the live mux-19 fetch for the real-net residue.
 
-## Current state — the blocker stack (verified on leios-m8)
+## Current state — the blocker stack
+
+**2026-07-05 source refresh:** the older leios-m8 blocker snapshot below is now reconciled with
+current `master`. EB fetch/fold and mempool drain are source/test-backed offline landings; live
+adoption on the deployed magic-164 net remains owner-gated.
 
 | # | Blocker | Status | Evidence |
 |---|---|---|---|
 | 6-8 | RB forge (Dijkstra arm-8, protocol-major **12**), N2N handshake v14 + follow magic-164 | **DONE** | #47/#48; `testnet-wire.md`; `ForgeLoop` |
 | 3 | From-genesis **σ + η + CertState** (leader election) | **PARTIAL** — built, magic-42-proven, **not stock-verified** | `FromGenesisCertStateReplay` / `FromGenesisEpochNonce` / `GenesisStakeDistribution` |
 | 1 | **Stock/prototype node adopts** a bean Dijkstra RB (M3.5-inverse) | **OPEN** — only bean↔bean proven | `multi-bean-devnet-recipe.md:118-119` |
-| 4 | **EB→UTxO live fetch** (apply-layer done; mux-19 fetch **not wired**; `--leios-wire none` fetches nothing) | **PARTIAL/OPEN** | `from-genesis-utxo-eb-gap.md` §Remaining |
-| 9 | **Mempool drain on adopted blocks** — the multi-peer follow path prunes the mempool **only on bean's own forge**, never on adopting others' blocks, so a non-empty forge dumps already-confirmed txs (e.g. 177 vs the net's 2) → double-spend inputs → **invalid block → every bean block orphaned** | **IN PROGRESS** | `fix/leios-mempool-drain` (WIP) → `MempoolPruneBlockSink` (drop-confirmed + revalidate on every adopted block, mirroring `NodeFollower`) |
+| 4 | **EB→UTxO fetch/fold for adopted RBs** — non-`none` Leios wires resolve EB tx bodies by slot and fold them through the UTxO/ledger-state sinks | **DONE (offline)**; live tx-carrying adoption remains owner-gated | `EbFoldingBlockSink`; `FullNodeMain` by-slot EB source; `Regression_leios_eb_fetch_folded_at_adoption`; `EbFoldingBlockSinkTest` |
+| 9 | **Mempool drain on adopted blocks** — adopted RB txs and referenced EB txs are pruned from the shared mempool before future forge attempts | **DONE (offline)**; live non-empty adoption remains owner-gated | `NodeBootstrap.composeFollowSink` wires `MempoolPruneBlockSink`; `MempoolPruneBlockSinkTest`; `Regression_133_dijkstra_followed_block_drains_mempool` |
 | 5 | **EB/vote/cert interop** (bean has Fait-Accompli **and** demo wire; live prototype = everyone-votes + `trustNoVerify`) | **PARTIAL** | `testnet-wire.md`; `bls-vote.md` |
 | 2 | **Operator gating** — faucet stake, pool registration, peering on the real net | **OPEN** (owner-gated, not code) | `leios-participation.md:120-135` |
 
@@ -107,16 +111,15 @@ Dijkstra RBs, open no Leios mini-protocol — the #115 mux-teardown fix).
 The moment bean forges a **non-empty** RB, two independent ways exist to forge an **invalid** block that
 the network orphans. Both must close before a tx-carrying bean block is adopted:
 
-- **B3.4a · Mempool drain on adopted blocks — *closes #9*.** The multi-peer follow path prunes the
-  mempool only on bean's own forge, so between leader slots the mempool accumulates txs other pools
-  already confirmed on-chain; the forge dumps them → already-spent inputs → invalid block → orphan.
-  **Fix (in progress on `fix/leios-mempool-drain`):** `MempoolPruneBlockSink` drops each adopted block's
-  confirmed txs and revalidates the rest against the current UTxO, mirroring the single-peer
-  `NodeFollower` prune. **Accept (offline):** replay a follow trace where peers confirm a subset of the
-  mempool; after each adopted block the mempool contains only still-unconfirmed, still-valid txs (a bean
-  forge then carries ≈ the network's block size, not the whole backlog). **Regression:** the
-  177-txs-dumped orphan. *(Coordinate with `fix/leios-mempool-drain`; cite its commit once it lands —
-  do not duplicate the work.)*
+- **B3.4a · Mempool drain on adopted blocks — *closes #9 offline*.** The original defect was that the
+  multi-peer follow path pruned the mempool only on bean's own forge, so between leader slots it could
+  accumulate txs other pools already confirmed on-chain; the forge then dumped already-spent inputs and
+  produced an invalid block. **Status: DONE (offline).** `NodeBootstrap.composeFollowSink` now inserts
+  `MempoolPruneBlockSink` after the UTxO sink, so every adopted block drops confirmed tx ids and
+  revalidates the rest; the Leios path uses the same by-slot EB tx-body source that
+  `EbFoldingBlockSink` folds into UTxO. Tests: `MempoolPruneBlockSinkTest` and
+  `Regression_133_dijkstra_followed_block_drains_mempool`. Residue: a **live non-empty** RB adopted on
+  the deployed net (owner-gated).
 - **B3.4b · EB→UTxO live fetch — *closes #4*.** Even a drained mempool double-spends if the producer's
   UTxO misses **EB-carried** spends. Apply-layer is done (`UtxoBlockDiff`/`applyBlock(rb, ebTxBodies)`);
   the **fetch** (announced/certified EB bodies over the Leios fetch protocol — demo mux 19 / CIP mux 18 —
@@ -153,7 +156,7 @@ teammate-coordinated pieces are the residue.
 | B3.1a σ | `SyntheticLeiosSigmaExactnessTest` (node-app) — distinct multi-pool σ (7/10, 3/10) by construction from a magic-164 genesis; undelegated + enterprise funds excluded | stock-node σ cross-check (owner-gated — needs a leios node) |
 | B3.1b η | `SyntheticLeiosEtaReorgFoldTest` (node-app) — η exact under duplicate/out-of-order redelivery + rollback, with forward progress across a 2nd boundary (adds to the comprehensive `FromGenesisEpochNonceTest`, #119) | — |
 | B3.2 RB adoption | `DijkstraRbAdoptionProxyTest` (self-consistency: `HeaderValidator.verify` accepts a forged Dijkstra header; rejects wrong-η/wrong-era) **+ `BeanAdoptsForgedDijkstraRbTest`** — automated **bean↔bean adoption**: bean A forges a Dijkstra RB chain, bean B validates (header + body-hash + chain link) and extends its own ChainDb, converging on A's tip; adversarial blocks rejected | **Tier-1** (an *external* leios prototype node adopts) owner-gated (see decision below) |
-| B3.4a mempool drain (#9) | `MempoolPruneBlockSink` + `MempoolPruneBlockSinkTest` (+/- + drop-on-adopt) on leios-m8; refined on `fix/leios-mempool-drain` | teammate-owned — verified, not duplicated |
+| B3.4a mempool drain (#9) | **DONE (offline):** `NodeBootstrap.composeFollowSink` wires `MempoolPruneBlockSink` after the UTxO sink; `MempoolPruneBlockSinkTest` covers drop-on-adopt and revalidation; `Regression_133_dijkstra_followed_block_drains_mempool` pins Dijkstra block pruning | a **live non-empty** RB adopted on the deployed net (owner-gated) |
 | B3.4b EB→UTxO (#4) | **DONE (offline, BOTH wires)**: `EbFoldingBlockSink` folds fetched EB txs at RB adoption (BlockSink 3-arg → `SnapshotUtxoLsm` + `MultiForkUtxoSink`), sourced by `LeiosProducerService.ebTxsForSlot` (CIP wire) **or** `LeiosRelayStore.txsForSlot` fed by the `NodeFollower` demo-wire EB consumer (demo wire); wired into `FullNodeMain` (`--leios-wire != none`). Tests: `EbFoldingBlockSinkTest`, `Regression_leios_eb_fetch_folded_at_adoption`, `LeiosProducerServiceEbCaptureTest`, `LeiosRelayStoreTxsForSlotTest` | a **live tx-carrying** RB adopted on the deployed net (owner-gated) |
 | B3.5 vote/cert | `LeiosEbCertProducerGateTest` (consensus) — producer path EB.id()→quorum votes→cert→verify + sub-quorum/tampered negatives (adds to `EbCertVerifierTest`/`FaEbCertifierTest`/`BlsCertFaTest`) | live-prototype interop (demo wire), owner-gated |
 | B3.3 real-net RB | — | **owner-gated headline**: faucet stake + registration + peering, then forge on the deployed net |
@@ -186,10 +189,9 @@ B3.1 (σ/η verified) ──▶ B3.2 (local prototype adopts empty RB) ──▶
 ```
 - **Minimal "adopted"** = B3.1 → B3.2 → B3.3 with **empty RB-only** blocks. Ship this first.
 - B3.4 and B3.5 are **enhancements** (tx throughput, then EB participation), not prerequisites for the
-  empty-block headline. B3.4a (mempool drain #9) is **already in flight** (`fix/leios-mempool-drain`) and
-  is the nearest-term of the two — it is what stops bean's *current* non-empty forges from being orphaned;
-  B3.4b is now **wired offline** (fetch→fold via `EbFoldingBlockSink`) — only a live tx-carrying adoption
-  remains owner-gated. B3.5 is the hardest and gated on the live prototype.
+  empty-block headline. B3.4a (mempool drain #9) and B3.4b (EB fetch→fold via `EbFoldingBlockSink`) are
+  now **wired offline**; only a live tx-carrying adoption remains owner-gated. B3.5 is the hardest and
+  gated on the live prototype.
 
 ## Risks & unknowns
 

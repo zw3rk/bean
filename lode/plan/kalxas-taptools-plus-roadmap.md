@@ -1042,8 +1042,9 @@ for this plan and re-run the capability inventory before each major launch.
 
 1. Land this research and roadmap in lode.
 2. Open an ADR for canonical market facts, provenance, decoder versioning, and finality states.
-3. Reconcile docs to the current public set `MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3`; keep WingRiders
-   public-row rollout open in the current `bean-cnt-dex-analytics` plan.
+3. Reconcile docs to the current public set
+   `MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3,WINGRIDERS_V2`; keep WingRiders stableswap/unproven variants
+   and future reload evidence open in the current `bean-cnt-dex-analytics` plan.
 4. Design and migrate `dex_trade_fact`, `dex_liquidity_event_fact`, and durable candle/price tables.
 5. Build the first token terminal slice around top mainnet CNT assets using public routes and source
    drilldowns.

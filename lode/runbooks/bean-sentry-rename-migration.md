@@ -69,11 +69,13 @@ If capture regresses on `bean-sentry`, the old app is still running until step 6
 (`app`, `SENTRY_ADVERTISE_*`) and `make sentry-fly-deploy` targets `bean-sentry-preview` again. Remove
 the new IPs from DNS.
 
-## Docs already updated (config+docs landed ahead of the migration)
+## Historical migration notes
 
-`cloud/sentry-fly/fly.toml` (`app = "bean-sentry"`, migration banner), `cloud/sentry-fly/README.md`
-(create-app flow), the repo `CLAUDE.md` port map, and
-[relay-sentry-leios-extension.md](../plan/relay-sentry-leios-extension.md) all use `bean-sentry`.
+The earlier config/docs attempt to move to `bean-sentry` has been superseded. Current
+`cloud/sentry-fly/fly.toml` uses `app = "bean-sentry-preview"`, and
+[relay-sentry-leios-extension.md](../plan/relay-sentry-leios-extension.md) records the keep-name
+decision. Treat the steps above as a future migration procedure only if the 2026-07-04 decision is
+reopened.
 
 **Intentionally left as `bean-sentry-preview`** (they reference the *current live* app, which does not
 rename until this runbook runs): operational `fly … -a bean-sentry-preview` commands against the running

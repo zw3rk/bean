@@ -447,8 +447,9 @@ Acceptance:
 
 - The reconciliation report links every accepted CNT/DEX claim to an artifact.
 - Remaining TapTools-plus gaps are explicit and not duplicated across lode todo surfaces.
-- Current public DEX rows remain stated exactly; `WINGRIDERS_V2`, MuesliSwap, GeniusYield,
-  Splash/Spectrum, and VyFinance are not marked public unless their package gates passed.
+- Current public DEX rows remain stated exactly; WingRiders V2 constant-product rows are accepted, but
+  WingRiders stableswap/unproven variants, MuesliSwap, GeniusYield, Splash/Spectrum, and VyFinance are
+  not marked public unless their package gates passed.
 - The roadmap still distinguishes read-only analytics from swaps/trading and wallet-secret handling.
 
 ## Package 10 - final linear landing

@@ -16,6 +16,11 @@ schemas.
 this historical ledger should not be read as current evidence that the sentry UI branch remains
 unrebased or unmerged locally.
 
+**2026-07-05 CNT/DEX source refresh:** current Worker source and tests include
+`WINGRIDERS_V2` in `public_row_dexes`, and the accepted CNT/DEX operator bundle archives WingRiders V2
+constant-product route evidence. Older WingRiders public-coverage todos below are superseded except
+for future reloads, stableswap/unproven variants, and unrelated protocol breadth.
+
 ## Todos
 
 - [x] Make the click-to-expand block detail panel wider so the selected block summary and tx details fit.
@@ -292,23 +297,25 @@ unrebased or unmerged locally.
   [CIP-26 registry refresh smoke - 2026-06-29](../reports/2026-06-29-cip26-registry-refresh-smoke.md)
   records a public token-registry refresh with deterministic `mappings_sha256` provenance while
   leaving the recurring production CNT reload gate unchecked.
-- [ ] Additional DEX visibility beyond Minswap V1/V2 + SundaeSwap V3 remains missing by design until
-  each protocol decoder is researched, implemented, tested, registered, exported, loaded, and reflected
-  in `/v1/dex/coverage`.
+- [ ] Additional DEX visibility beyond Minswap V1/V2, SundaeSwap V3, and WingRiders V2
+  constant-product rows remains missing by design until each protocol decoder is researched,
+  implemented, tested, registered, exported, loaded, and reflected in `/v1/dex/coverage`.
 - [x] The local MuesliSwap AMM hash-only pool-datum blocker is closed in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md): pool folding can resolve hash-only datum
   outputs through `QueryIndex` when an index is available. Muesli public coverage still remains open
   until remaining `OneSideDeposit`/oracle evidence, registration, backfill/load, `/v1/dex/coverage`,
   and public UI evidence land.
-- [ ] WingRiders specifically is not public DEX coverage yet: source identifiers, datum bytes,
+- [x] WingRiders V2 constant-product rows are public DEX coverage now: source identifiers, datum bytes,
   WRT-to-ADA and ADA-to-WRT swap fixtures, add-liquidity and withdraw-liquidity non-swap fixtures,
-  real request-address detection, the local constant-product decoder, and real treasury/reward
-  evidence are complete, but any still-missing variant vectors, production backfill/load,
-  `public_row_dexes`, label evidence, dashboard evidence, and public route evidence remain open in
-  [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md).
-- [x] WingRiders production-enablement hardening is mirrored in the analytics ledger:
+  real request-address detection, the local decoder, production backfill/load, `public_row_dexes`,
+  label evidence, dashboard evidence, and public route evidence are accepted in
+  [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md). Still-missing variant vectors remain future
+  work, not part of the current public claim.
+- [x] WingRiders production-enablement hardening and accepted V2 public coverage are mirrored in the
+  analytics ledger:
   the future filtered backfill/load helper now rejects orphan `dex_swap` rows without matching
-  `dex_pool_state` rows before ClickHouse staging. This does not close public WingRiders coverage.
+  `dex_pool_state` rows before ClickHouse staging; the later accepted operator bundle closes the V2
+  constant-product public coverage gate.
 - [x] The "only Minswap rows are visible" report is closed for SundaeSwap V3: public non-Minswap rows
   are deployed, `/v1/dex/coverage` names the protocol set, and the observatory copy no longer implies
   broader coverage than the loaded decoder set.
@@ -643,13 +650,13 @@ unrebased or unmerged locally.
   deterministic mempool body capture, post-deploy evidence, and linear-only integration.
 - [x] Latest follow-up missing-item sync is mirrored in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#latest-missing-item-todo-refresh-2026-06-28-follow-up):
-  WingRiders public coverage, remaining DEX protocols, pair-label quality, recurring CIP-26 health,
-  top-CNT display quality, deterministic mempool proof, deployment evidence, and linear-only
+  WingRiders variant/reload evidence, remaining DEX protocols, pair-label quality, recurring CIP-26
+  health, top-CNT display quality, deterministic mempool proof, deployment evidence, and linear-only
   integration remain explicit unchecked todos there.
 - [x] Latest "track all missing items" follow-up was re-audited against
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#latest-missing-item-todo-refresh-2026-06-28-follow-up):
-  the ledger now also records the local WingRiders exporter JSONL gate separately from the still-open
-  WingRiders production backfill/public-coverage gate.
+  the ledger now records the accepted WingRiders V2 public-coverage gate separately from still-open
+  future reload and variant evidence.
 - [x] Next-protocol local gate progress is mirrored in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#latest-missing-item-todo-refresh-2026-06-28-follow-up):
   WingRiders now has native-asset treasury overflow fail-closed coverage, and MuesliSwap order-book has
@@ -657,7 +664,7 @@ unrebased or unmerged locally.
 - [x] WingRiders local route-readiness progress is mirrored in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#latest-missing-item-todo-refresh-2026-06-28-follow-up):
   the local rich DEX API read model now has fixture coverage for WingRiders pools, pairs, volumes, and
-  trades, while the public backfill/deploy evidence gate remains open.
+  trades; later accepted operator evidence closes the V2 constant-product public backfill/deploy gate.
 - [x] MuesliSwap order-book modeling progress is mirrored in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#latest-missing-item-todo-refresh-2026-06-28-follow-up):
   the legacy V1/V1.1 order-book row mapping is documented for future `dex_orderbook_fill` decoder work,
@@ -681,9 +688,10 @@ unrebased or unmerged locally.
   remaining real `OneSideDeposit` vector is explicitly tracked as an open public-coverage gate.
 - [x] Latest open missing-item re-audit is mirrored in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#latest-open-missing-item-todo-ledger-2026-06-28-re-audit):
-  WingRiders production coverage, MuesliSwap/GeniusYield order-book coverage, MuesliSwap AMM coverage,
-  Splash/Spectrum, VyFinance, DEX label quality, recurring CIP-26 health, deterministic mempool proof,
-  public deployment/status evidence, and linear-only integration remain explicit unchecked todos there.
+  WingRiders variant/reload evidence, MuesliSwap/GeniusYield order-book coverage, MuesliSwap AMM
+  coverage, Splash/Spectrum, VyFinance, DEX label quality, recurring CIP-26 health, deterministic
+  mempool proof, public deployment/status evidence, and linear-only integration remain explicit
+  unchecked todos there.
 - [x] Latest follow-up missing-item tracking is mirrored in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#latest-open-missing-item-todo-ledger-2026-06-28-re-audit):
   the CIP-26 registry metadata-load question and public DEX endpoint/deploy-evidence question are
@@ -895,14 +903,14 @@ unrebased or unmerged locally.
   or source-authority evidence to accept.
 - [x] Local gate preflight helper is mirrored in the analytics ledger:
   [CNT/DEX gate preflight helper](../reports/2026-06-30-gate-preflight-helper.md) adds the repeatable
-  `scripts/cnt-dex-gate-preflight.sh` command, records current missing local inputs, and fixes the
-  stale mempool freshness handoff so `--max-age-seconds` is part of the deterministic proof command.
+  `scripts/cnt-dex-gate-preflight.sh` command and records current missing local inputs. Current source
+  has no `--max-age-seconds` public-mempool flag; use `--require-rows` / `--require-body` plus
+  collector/ClickHouse/UI evidence for freshness.
 - [x] Minswap V2 production pending-intent preflight is mirrored in the analytics ledger:
-  [CNT/DEX gate preflight helper](../reports/2026-06-30-gate-preflight-helper.md) now tracks the
-  `minswap-v2-package` and `minswap-v2-runtime` lanes so release-bundle, pool-pair URL,
-  controlled-node, cardano-node socket, ClickHouse, and Worker-version blockers are visible before
-  future live pending/filled browser evidence can close. The later package preflight supersedes only
-  the local release-bundle blocker; runtime/live evidence remains unchecked.
+  [CNT/DEX gate preflight helper](../reports/2026-06-30-gate-preflight-helper.md) now maps to the
+  current unified `minswap-v2` lane so pool-pair URL, runtime evidence, ClickHouse, public evidence,
+  and pending-order blockers are visible before future live pending/filled browser evidence can close.
+  Runtime/live evidence remains unchecked.
 - [x] Post-hardening parallel backlog reconciliation is mirrored in the analytics ledger:
   [Post-hardening parallel backlog reconciliation](../reports/2026-06-30-post-hardening-parallel-backlog.md)
   records the current operator/deploy, full-index, deterministic mempool/live pending, and todo-ledger
@@ -917,8 +925,9 @@ unrebased or unmerged locally.
 - [x] Current local preflight refresh is mirrored in the analytics ledger:
   [Local CNT/DEX preflight refresh - 2026-06-30](../reports/2026-06-30-local-preflight-refresh.md)
   records the local start-readiness probe after the rebase. In that baseline artifact every remaining
-  production/evidence lane reported `ready=false`; the later package preflight supersedes only
-  `minswap-v2-package`, so no UI production gate is accepted from this local check.
+  production/evidence lane reported `ready=false`; the later historical package preflight supersedes
+  only the old package-readiness probe, while current source has one `minswap-v2` lane, so no UI
+  production gate is accepted from this local check.
 - [x] Post-pending next-batch planning is mirrored in the analytics ledger:
   [Post-pending DEX worker batch - 2026-06-30](../reports/2026-06-30-post-pending-worker-batch.md)
   records the successor worker split from `965790ebb`. This UI plan only mirrors the request; live
@@ -1167,8 +1176,9 @@ unrebased or unmerged locally.
 - [x] Worker coverage public-row semantics are mirrored in the analytics plan:
   `/v1/dex/coverage` and `/v1/status` now distinguish `public_row_dexes` from `implemented_dexes`;
   the observatory copy names only current public rows, and public/operational evidence gates reject a
-  required future protocol unless it appears in `public_row_dexes`. This does not close WingRiders or
-  order-book public coverage.
+  required future protocol unless it appears in `public_row_dexes`. This now closes WingRiders V2
+  constant-product coverage via the accepted operator bundle, but not order-book public coverage or
+  unclaimed WingRiders variants.
 - [x] Order-book exporter filter hardening is mirrored in the analytics plan: future public evidence
   can require protocol-specific `GENIUSYIELD` or `MUESLISWAP_ORDERBOOK` fill exports without leaking
   pool/swap rows or relying only on an unmatched-filter negative. Public UI/status acceptance remains
@@ -1184,8 +1194,9 @@ unrebased or unmerged locally.
 - [x] Minswap V2 package preflight and the latest parallel backlog audit are mirrored in the
   analytics plan:
   [Minswap V2 package preflight and backlog audit - 2026-06-30](../reports/2026-06-30-minswap-v2-package-preflight-and-backlog-audit.md)
-  records the local release packaging portability fix, a green `minswap-v2-package` preflight lane,
-  and read-only WingRiders, CNT/CIP-26, deterministic mempool/live proof, and Worker/static
+  records the local release packaging portability fix, a green historical package-preflight artifact
+  that current source supersedes with one `minswap-v2` lane, and read-only WingRiders, CNT/CIP-26,
+  deterministic mempool/live proof, and Worker/static
   deploy/linear-landing audits. This does not close any public UI/status acceptance gate; Minswap V2
   runtime evidence, future protocol coverage, mempool proof, deploy evidence, and linear-only landing
   remain unchecked.

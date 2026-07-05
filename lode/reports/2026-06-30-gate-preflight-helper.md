@@ -10,6 +10,11 @@ mempool handoff note, and keep the Minswap V2 production pending-intent package/
 This does not close any production, full-index, mempool, source-authority, Minswap V2 live-proof, or
 landing gate.
 
+**2026-07-05 source refresh:** the current helper uses `--out-dir=<dir>` for evidence directories and
+has one `minswap-v2` lane. The separate `minswap-v2-package` / `minswap-v2-runtime` lane names and the
+`--max-age-seconds` mempool freshness flag below are historical notes from this report, not current
+CLI.
+
 ## Helper
 
 New command:
@@ -27,7 +32,6 @@ The command is read-only and emits machine-readable properties for:
 - Full-index audit readiness.
 - Splash/Spectrum source-authority readiness.
 - VyFinance source-authority readiness.
-- Minswap V2 package/release readiness for the `packages.bean-sentry` deployment path.
 - Minswap V2 runtime/live-proof readiness for production pending-intent decoding.
 
 It also supports fail-closed lane checks such as:
@@ -35,7 +39,7 @@ It also supports fail-closed lane checks such as:
 ```sh
 scripts/cnt-dex-gate-preflight.sh --require-lane=full-index
 scripts/cnt-dex-gate-preflight.sh --require-lane=wingriders
-scripts/cnt-dex-gate-preflight.sh --require-lane=minswap-v2-runtime
+scripts/cnt-dex-gate-preflight.sh --require-lane=minswap-v2
 ```
 
 The helper checks only local paths, tools, and explicit environment markers. It never contacts
@@ -56,8 +60,9 @@ Current lane state:
 - `lane_full_index_ready=false`
 - `lane_splash_authority_ready=false`
 - `lane_vyfinance_authority_ready=false`
-- `lane_minswap_v2_package_ready=false`
-- `lane_minswap_v2_runtime_ready=false`
+- historical artifact only: earlier helper versions split `lane_minswap_v2_package_ready=false` and
+  `lane_minswap_v2_runtime_ready=false`; current helper reports the unified `minswap-v2` lane in
+  `missing-input-matrix.tsv` / `preflight-summary.properties`.
 
 Current blockers include missing mainnet index, missing `/srv/bean-index` inputs, missing ClickHouse
 access, missing `WORKER_VERSION`, missing controlled-node indicators, and missing source-authority
@@ -74,7 +79,7 @@ manifests. The Minswap V2-specific blockers are:
 
 ## Minswap V2 Lane Extension
 
-The helper now has explicit lanes for the two open production pending-intent items in
+The helper originally had explicit lanes for the two open production pending-intent items in
 [`bean-cnt-dex-analytics.md`](../plan/bean-cnt-dex-analytics.md):
 
 - `minswap-v2-package`: checks for a built `make sentry-release` tarball and SRI hash before the
@@ -83,16 +88,17 @@ The helper now has explicit lanes for the two open production pending-intent ite
   Unix socket, ClickHouse, and Worker-version markers needed to capture live mainnet pending/filled
   proof.
 
-Both lanes are read-only marker checks. They do not contact production services and do not claim that
-the release was published, deployed, fresh on mainnet, or observed in live pending/filled stream data.
+Current source supersedes that split with one read-only `minswap-v2` lane. It does not contact
+production services and does not claim that the release was published, deployed, fresh on mainnet, or
+observed in live pending/filled stream data.
 
 ## Mempool Handoff Fix
 
 [Next parallel DEX/CNT worker batch](2026-06-30-next-parallel-dex-cnt-batch.md) previously said
-`scripts/public-mempool-recheck.sh` did not have `--max-age-seconds`. That is stale. The deterministic
-mempool proof command now includes `--max-age-seconds=120`, and the note correctly treats the flag as
-part of the public route freshness gate while still requiring stream, ClickHouse, and browser
-cross-checks.
+`scripts/public-mempool-recheck.sh` did not have `--max-age-seconds`. That statement is again true in
+current source: the script accepts `--timeout`, `--require-rows`, and `--require-body`, but no
+freshness-age flag. Use route/body evidence from this script and pair it with collector/ClickHouse/UI
+evidence for freshness.
 
 ## Verification
 
@@ -102,10 +108,6 @@ nix develop --accept-flake-config -c shellcheck \
   scripts/cnt-dex-gate-preflight.sh \
   scripts/test/cnt-dex-gate-preflight-test.sh
 bash scripts/test/public-mempool-recheck-test.sh
-rg -n --fixed-strings -- '--max-age-seconds' \
-  scripts/public-mempool-recheck.sh \
-  scripts/test/public-mempool-recheck-test.sh \
-  lode/reports/2026-06-30-next-parallel-dex-cnt-batch.md
 ```
 
 The helper test covers the current missing-input state, invalid arguments, unknown lanes,

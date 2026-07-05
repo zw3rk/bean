@@ -42,16 +42,21 @@ SQL is injection-guarded by anchored regexes applied inside the query builders; 
 separated in code; the 256 MB edge VMs are memory-governed and stable. Several controls **exceed** the
 imported PRD's baseline.
 
-**The perimeter and cost-control plane is effectively greenfield, and that is the headline risk.**
+> **2026-07-05 source refresh:** this report is a pre-hardening snapshot. Later source/tests fixed
+> coordinator fail-closed auth and request bounds, stream admission, cache-key param rejects, pair
+> self-guards, sanitized errors, coordinator fetch timeouts, scoped write CORS, XSS/CSP, KV degrade flags,
+> and tokens-off-argv. The remaining code integrity gap is D3 beyond the enricher: no `hash_verified`
+> propagation to ClickHouse/public API and no coordinator verify-on-write.
+
+**At snapshot time, the perimeter and cost-control plane was effectively greenfield, and that was the headline risk.**
 There is no origin lockdown (the two Hetzner boxes answer `:80/:443` — and `:9100` node-exporter — to
 the whole internet), no WAF, no rate-limiting anywhere in code or edge config, no API quotas, and **zero
 of the six operator kill switches** the PRD requires. A public, unauthenticated *expensive-analytics*
 surface (the Worker `/v1/*` + `/mcp`, plus Box B's `*.idx.kalxas.com` Kupo/Ogmios) is the concrete
 denial-of-wallet exposure. On security, no new committed secret and no new active SQL injection were
-found, but the previously-catalogued **coordinator fail-open auth + unverified content-address** pair is
-**still live in the current tree** and now demonstrably chains into **persistent, edge-cached XSS** on
-`sentry.kalxas.com` — which is *also* triggerable with no poisoning at all, via a maliciously-named
-on-chain asset, because the observatory's tx/block renderers remain unescaped and there is no CSP.
+found. The then-current **coordinator fail-open auth + unverified content-address** pair and XSS/CSP gap
+are partly superseded by later hardening: fail-open auth and XSS/CSP are fixed; content-address
+verification remains partial as described in the 2026-07-05 note above.
 
 **The five highest-leverage fixes are all config-only, no app deploy:** (1) firewall the Hetzner origins
 to Cloudflare IP ranges + bind node-exporter to the VLAN; (2) Cloudflare rate-limit rules on `/mcp` and
@@ -202,8 +207,9 @@ connection alive while its tx-submission drives txs into the capturing consumer.
 `CapturingTxConsumer` emits `tx_id_seen` on every announcement and `tx_body_seen` on each body, and
 **never throws** (an exception would tear down the mux bearer and lose the adversarial sample).
 
-**Deployment.** App declared `bean-sentry` (`fly.toml:16`) but the **live app is still
-`bean-sentry-preview`** — an incomplete rename (fly has no in-place rename; migration runbook pending).
+**Deployment.** Source refresh, 2026-07-05: `cloud/sentry-fly/fly.toml` deliberately declares
+`app = "bean-sentry-preview"` to match the live app. The earlier rename concern is superseded by the
+2026-07-04 decision to keep the existing app name unless product requirements change.
 One 256 MB VM per region × 12 regions, one JVM capturing all four networks. Ports 3000/3001/3002/3003
 (mainnet on 3000 to join the ZW3RK registered relay round-robin without a re-registration ADA spend).
 Memory is the whole game on a 256 MB Firecracker VM (~207 MiB real): `-Xmx64m`, SerialGC, aggressive
@@ -424,19 +430,19 @@ PUT** (an *integrity*/cache-poisoning risk, which the DoW-framed PRD treats only
 
 | # | Risk | Class | Severity | Anchor |
 |---|---|---|---|---|
-| 1 | Coordinator fail-open unauth R2 write | Security | Critical | C-1 |
-| 2 | Uploaded body not content-address-verified → cache poisoning | Security/Integrity | Critical | C-2 |
-| 3 | Persistent XSS (no CSP; malicious asset name) | Security | High | H-3 |
+| 1 | Coordinator fail-open unauth R2 write | Security | Critical | C-1 — fixed after this snapshot |
+| 2 | Uploaded body not content-address-verified → cache poisoning | Security/Integrity | Critical | C-2 — partial; still open beyond enricher |
+| 3 | Persistent XSS (no CSP; malicious asset name) | Security | High | H-3 — fixed after this snapshot |
 | 4 | Both Hetzner boxes are single machines (no HA); ClickHouse has no replica | Availability | High | §3.1; follow-up [kalxas-ha-standby-r2-restore-drill.md](../plan/kalxas-ha-standby-r2-restore-drill.md) |
 | 5 | World-open Hetzner origins + node-exporter; no WAF/rate-limit/quota | DoW/DDoS | High | R1/R6/R7 |
-| 6 | `/v1/stream` + expensive analytics unauthenticated, uncapped | DoW | High | H-1 / cost-class |
+| 6 | `/v1/stream` + expensive analytics unauthenticated, uncapped | DoW | High | H-1 fixed in repo; edge quotas still open |
 | 7 | Public arbitrary-SQL `/clickhouse` passthrough; missing CH `max_*` limits | Security/DoW | Medium-High | M-1 / R9 |
 | 8 | App bundles hand-`scp`'d out-of-band, not reproducible from `colmena apply` | Ops fragility | Medium | §8 |
 | 9 | Fleet-wide token SPOFs (`AUTH_TOKEN`, collector token reused 3 ways, single R2 bucket) | Security/Ops | Medium | §5, §4.2 |
 | 10 | RocksDB projection-repair is manual; `BEAN_BACKEND=lsm` drop-in reverts on reboot | Ops fragility | Medium | §4.4 |
-| 11 | 0/6 operator kill switches; can't degrade without a deploy | Ops/DoW | Medium | §6 |
+| 11 | 0/6 operator kill switches; can't degrade without a deploy | Ops/DoW | Medium | §6 — repo KV flags landed; edge switches operator-gated |
 | 12 | Body ref published before storage confirmed (phantom R2 misses) | Data integrity | Medium | SEN-02 |
-| 13 | `bean-sentry` app rename incomplete (live = `bean-sentry-preview`) | Ops | Low | §4.1 |
+| 13 | `bean-sentry` app rename incomplete (live = `bean-sentry-preview`) | Ops | Low | decided: keep app name |
 | 14 | No cost/egress observability or alerts | Ops | Medium | R10 |
 
 ---
@@ -461,13 +467,12 @@ PUT** (an *integrity*/cache-poisoning risk, which the DoW-framed PRD treats only
    front of the Box B Kupo/Ogmios vhosts. (R8.)
 
 **Tier 1 — code (must-fix security):**
-6. Coordinator: **fail closed** when `AUTH_TOKEN` unset; **verify `blake2b256(body)==idHex`** on PUT;
-   hard byte + item-count caps on claim/put. (C-1, C-2, H-2.)
-7. Observatory: **escape every dynamic field** in `index.html`/`renderTxDetail`, escape quotes in
-   `escapeHtml`, move inline JS to an asset, add a strict **CSP**. (H-3.)
-8. `/v1/stream`: per-DO max-clients + per-IP cap; cache the panel bundle. (H-1.)
-9. Self-guard `pair` inside `dexOhlcSql`/`dexOrderbookFillsSql`; wrap coordinator fetches in timeouts;
-   generic error responses; move sentry tokens off argv. (M-6/M-5/M-4/M-3.)
+6. Coordinator: fail-closed auth and byte/item caps are done; **verify-on-write / verified-status
+   propagation remains open**. (C-2/D3.)
+7. Observatory XSS/CSP hardening is done; keep regression tests live. (H-3.)
+8. `/v1/stream` repo admission control is done; edge per-IP rate limits remain operator-gated. (H-1/B1.)
+9. Pair self-guards, coordinator timeouts, generic errors, and tokens-off-argv are done; keep deploy
+   preflight/regressions live. (M-6/M-5/M-4/M-3.)
 
 **Tier 2 — resilience/ops:**
 10. Add the **6 kill switches** as in-band env/flag toggles (cache-only, analytics-degraded,
@@ -476,7 +481,8 @@ PUT** (an *integrity*/cache-poisoning risk, which the DoW-framed PRD treats only
 11. Stand up **Prometheus + a "Public Traffic Risk" dashboard** + Cloudflare/Hetzner cost-and-traffic
     alerts (Caddy `metrics{per_host}` first). (R10.)
 12. Make app-bundle deploys **reproducible** (bring bean-index/sentry bundles under a declarative
-    build+publish so `colmena apply` reproduces the running version); finish the `bean-sentry` rename.
+    build+publish so `colmena apply` reproduces the running version). The `bean-sentry` rename is no
+    longer a recommendation; current source keeps `bean-sentry-preview`.
 13. Consider **HA for ClickHouse / Box A** (the sole analytics store + public-API backend) — even a warm
     standby + R2 restore drill; document the RPO. **→ tracked in the follow-up plan
     [kalxas-ha-standby-r2-restore-drill.md](../plan/kalxas-ha-standby-r2-restore-drill.md)** (protect the
@@ -502,7 +508,8 @@ PUT** (an *integrity*/cache-poisoning risk, which the DoW-framed PRD treats only
 - **Backend default:** `configurable-backend-bean-index.md` calls LSM "production-complete"; prod moved to
   RocksDB (lower RSS). README still says serving is "Conway-only" while from-genesis all-era indexing is
   implemented + tested.
-- **fly app name:** `fly.toml` says `bean-sentry`; the live app is `bean-sentry-preview`.
+- **fly app name:** current source deliberately keeps `bean-sentry-preview`; rename is not pending unless
+  product requirements change.
 - **`SENTRY_COLLECTOR_URL`:** declared in `fly.toml [env]` but live machines still read a shadowing fly
   *secret* — deploy `[env]` first, then unset the secret, or the live URL is lost.
 - **Infra repo** was last seen on a teammate's dirty WIP branch (`wg-userspace-darwin2`) — a `colmena

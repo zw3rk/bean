@@ -12,6 +12,10 @@ Scope: I read the full `src/` of both workers (no node_modules/test/.wrangler). 
 `wrangler.toml` for auth/CORS/secret wiring. Focus: authz on write paths, R2 key injection, ClickHouse
 injection, SSRF, DoS/unbounded bodies, CORS, and claim/upload contract replay/spoof.
 
+> **2026-07-05 source refresh:** `COORD-1` remains open beyond the enricher-side mitigation. `COORD-2`,
+> `COORD-3`, `API-1`, and `API-2` are fixed/superseded in current source and tests; their sections below
+> are historical.
+
 ---
 
 ### [HIGH] Uploaded body bytes are never verified to hash to the claimed content-address id
@@ -42,6 +46,8 @@ injection, SSRF, DoS/unbounded bodies, CORS, and claim/upload contract replay/sp
 
 ### [MEDIUM] PUT capability check is entirely skipped when AUTH_TOKEN is unset (fail-open)
 - **ID:** COORD-2
+- **Current status (2026-07-05):** **FIXED/SUPERSEDED** by fail-closed `authGate` and
+  `coordinator-cf/test/auth-bounds.test.ts`.
 - **Location:** cloud/coordinator-cf/src/worker.ts:129-133 (`putBody`), 51-59 (`claim`), 205-206 (`sign`)
 - **Category:** auth/trust-boundary
 - **Confidence:** high
@@ -61,6 +67,8 @@ injection, SSRF, DoS/unbounded bodies, CORS, and claim/upload contract replay/sp
 
 ### [MEDIUM] Unbounded request bodies on claim + put (no size/count limit → DoS / R2 disk-fill)
 - **ID:** COORD-3
+- **Current status (2026-07-05):** **FIXED/SUPERSEDED** by claim/PUT byte caps, item cap, and
+  `coordinator-cf/test/auth-bounds.test.ts`.
 - **Location:** cloud/coordinator-cf/src/worker.ts:104 (`await req.arrayBuffer()`), 135 (`BUCKET.put(parsed.key, req.body)`); cloud/coordinator-cf/src/claim.ts:31-42 (`decodeClaimRequest` loop over attacker `n`)
 - **Category:** wire-parsing/DoS | resource-exhaustion
 - **Confidence:** high
@@ -112,6 +120,8 @@ injection, SSRF, DoS/unbounded bodies, CORS, and claim/upload contract replay/sp
 
 ### [MEDIUM] SQL builders interpolate `pair` with no in-builder guard (defense-in-depth gap)
 - **ID:** API-1
+- **Current status (2026-07-05):** **FIXED/SUPERSEDED** by in-builder pair validation and
+  `sentry-api-cf/test/panels.test.ts`.
 - **Location:** cloud/sentry-api-cf/src/panels.ts:272 (`dexOrderbookFillsSql` — `pairClause = \` AND pair = '${pair}'\``), 296 (`dexOhlcSql` — `WHERE pair = '${pair}'`)
 - **Category:** injection
 - **Confidence:** high (that the guard is only at the callsite), low (that it is currently exploitable)
@@ -133,6 +143,8 @@ injection, SSRF, DoS/unbounded bodies, CORS, and claim/upload contract replay/sp
 
 ### [MEDIUM] `Access-Control-Allow-Origin: *` on every REST response, incl. authenticated ingest errors
 - **ID:** API-2
+- **Current status (2026-07-05):** **FIXED/SUPERSEDED** for write routes by scoped CORS and
+  `sentry-api-cf/test/write-route-cors.test.ts`; public GET routes intentionally remain wildcard.
 - **Location:** cloud/sentry-api-cf/src/rest.ts:61-65 (`CORS`), 358-368 (`json` merges `...CORS`), 260-263/291-294 (block/tx-detail hardcode `*`); worker.ts:68 (OPTIONS → `CORS`)
 - **Category:** auth/trust-boundary
 - **Confidence:** medium

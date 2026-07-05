@@ -73,7 +73,8 @@ every production surface verified. Do not regress the two incidents already reso
   `*.kalxas.rest`).
 - Cloudflare: workers `coordinator-cf` (`coordinator.kalxas.com`), `sentry-api-cf`
   (`sentry[-api].kalxas.com`) + R2/KV/DO. fly: `bean-sentry-preview` (12 regions; the `fly.toml` app
-  name `bean-sentry` is a pending rename — deploy with `-a bean-sentry-preview`).
+  name is deliberately kept as `bean-sentry-preview`; the dedicated IPs are load-bearing, so deploy with
+  `-a bean-sentry-preview`).
 
 **Done this session (all verified live)** — D1, D2 (coordinator); E2, E3, E4, E5, F1, B3, G1, E1
 (observatory); I1 (fleet); **A2, A3** (infra: node-exporter→VLAN, closed iperf :5201). Two incidents

@@ -8,6 +8,13 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 **Status:** P0–P2 + harness + ADR + analytics **built & tested** (2026-06-25); P3–P4 productionization
 **built + gated** (operator deploys / live-runs). **Tracking:** todos T0.1–T5.x (this doc).
 
+> **Source refresh, 2026-07-05:** current `cloud/sentry-api-cf/src/rest.ts` and
+> `worker-pending-order.test.ts` include `WINGRIDERS_V2` in `public_row_dexes`. The accepted operator
+> bundle in `lode/reports/cnt-dex-ops/preflight/operator-bundle/` records WingRiders V2
+> constant-product public coverage (`public_coverage_ready=true`, route evidence, ClickHouse row
+> counts). Older unchecked WingRiders public-coverage bullets in this long-running ledger are
+> superseded unless they explicitly refer to stableswap/unproven variants or future reload evidence.
+
 > **Done (verified in `work/cnt-dex-progress`):**
 > - **P0** token entity+metadata (CIP-25/26/68), CIP-26 fail-closed cache, token leaderboard.
 > - **P1** DexRegistry/DexDef (Minswap v1/v2), pool decoder, rollback-aware `DexPoolTracker`, `DexApi`.
@@ -76,9 +83,10 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   Wave 2 docs/code patch is required.
 - [x] 2026-06-30 mempool production model is reconciled: distributed sentries are the intended
   production mempool collectors, while a controlled `cardano-node` is only a deterministic harness
-  fallback. `scripts/cnt-dex-gate-preflight.sh` accepts `SENTRY_COLLECTOR_R2_EVIDENCE` as the
-  preferred mempool-feed input, with the older sentry-fleet env vars still accepted as aliases; the
-  controlled-node/socket path remains an alternative for single-peer proof runs.
+  fallback. Current `scripts/cnt-dex-gate-preflight.sh` accepts `SENTRY_COLLECTOR_R2_EVIDENCE` as the
+  mempool-feed input; older sentry-fleet env vars are historical names only unless the script is
+  explicitly extended and tested. The controlled-node/socket path remains an alternative for
+  single-peer proof runs.
 - [x] 2026-06-30 collector/R2 correction rebase checkpoint: `work/cnt-dex-followups` was rebased onto
   `master` `55439e7c6a72a10c590222c13ea321de04e8fdd5` after the relay follow-session updates;
   topology is `master...HEAD = 0 152`, merge count `0`. The new master commits were relay/docs-only
@@ -406,11 +414,11 @@ applicable.
   protocol decoder/backfill, record `https://sentry-api.kalxas.com/v1/dex/*` route counts, decoded
   labels, `/v1/dex/coverage`, Worker/static version, and dashboard evidence before answering that the
   new rows are deployed.
-- [ ] WingRiders is not public DEX coverage yet. The local constant-product decoder, exporter gate,
-  local API read model, treasury/reward fixtures, request/non-swap fixtures, negative coverage, and
-  external oracle rows exist; close this only after any newly discovered variants are handled and
-  production ClickHouse/public `/v1/dex/coverage`, `/v1/dex/pools`, `/v1/dex/pairs`, and
-  `/v1/dex/trades` evidence shows WingRiders rows.
+- [x] WingRiders V2 constant-product public coverage is accepted for the current row set. Current
+  `rest.ts` includes `WINGRIDERS_V2` in `public_row_dexes`, and the accepted operator bundle records
+  guarded export/load, ClickHouse counts, Worker deploy evidence, and public route evidence. Do not
+  extend this claim to WingRiders stableswap, unproven variants, or future reloads without fresh
+  evidence.
 - [ ] MuesliSwap and GeniusYield order-book coverage is still missing. MuesliSwap now has one pinned
   local V1 `FullMatch` fixture with resolved datums, redeemers, payout credentials, and
   `dex_orderbook_fill` rows; close public coverage only after cancel/V1.1 or broader matched-fill
@@ -698,15 +706,15 @@ applicable.
 - [x] WingRiders guarded backfill/load helper is implemented as production-enablement only:
   `scripts/wingriders-v2-backfill-load.sh` filters standard `--dex-only --dex=WINGRIDERS_V2`
   exports, validates non-empty pool/swap rows, rejects DEX leaks, wrong-network rows, duplicates, and
-  partial tmp exports, and stages ClickHouse inserts through guarded tables. Public WingRiders
-  coverage remains open until a real production run and required public evidence are archived,
-  including `public_row_dexes=WINGRIDERS_V2`, route samples, DEX/CNT label evidence, and dashboard
-  evidence.
+  partial tmp exports, and stages ClickHouse inserts through guarded tables. At this helper milestone,
+  public WingRiders coverage still required a real production run and public evidence; the later
+  accepted operator bundle archives that V2 constant-product evidence.
 - [x] Harden the WingRiders guarded backfill helper against cross-table orphan swaps:
   filtered `WINGRIDERS_V2` `dex_swap` rows must now have a matching filtered `dex_pool_state` row on
   `network/dex/pool_id/slot_no/tx_id` before ClickHouse staging can begin. Regression coverage proves
-  two swaps may share one pool-state key when `order_ref` differs, and an orphan swap fails closed.
-  Public WingRiders coverage remains open until production backfill/load and route/UI evidence exist.
+  two swaps may share one pool-state key when `order_ref` differs, and an orphan swap fails closed. At
+  this milestone, public WingRiders coverage still required production backfill/load and route/UI
+  evidence; the later accepted operator bundle closes the V2 constant-product load.
 - [x] Harden protocol backfill/load helpers with final-target reconciliation before a production run
   can be accepted: `scripts/wingriders-v2-backfill-load.sh` and
   `scripts/sundae-v3-backfill-load.sh` now prove every staged pool/swap key exists in the canonical
@@ -1114,16 +1122,15 @@ unchecked until the named implementation, evidence, and deployment gates are act
   real vectors are pinned, and local exporter/enricher coverage proves no pool/swap rows leak from
   order-book contexts. Public GeniusYield coverage remains open until real mainnet vectors,
   backfill/load, route evidence, and UI evidence exist.
-- [ ] Public DEX breadth beyond `MINSWAP_V1`, `MINSWAP_V2`, and `SUNDAESWAP_V3` remains missing until
-  every claimed protocol has source-pinned identifiers, golden vectors, decoder/export support,
-  ClickHouse load, Worker/static deploy, `/v1/dex/coverage`, route evidence, label evidence, and
-  dashboard evidence.
-- [ ] WingRiders public coverage is still open. Local decoder/export/API readiness and several request
-  hardening tests exist, and `/v1/dex/coverage`/`/v1/status` metadata may list `WINGRIDERS_V2`, but
-  real treasury/reward vectors are only local fixture evidence. Production rows are not accepted as
-  live until any remaining request/non-swap variants, external comparison rows, guarded production
-  backfill/load, Worker/static deploy, `public_row_dexes=WINGRIDERS_V2`, label evidence, and
-  `scripts/dex-cnt-operational-evidence.sh --require-dex=WINGRIDERS_V2` evidence are complete.
+- [x] Public DEX breadth now includes WingRiders V2 constant-product rows in the accepted public row
+  set. Current `cloud/sentry-api-cf/src/rest.ts` exposes
+  `public_row_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3,WINGRIDERS_V2`, and the Worker coverage test
+  asserts that metadata. Future protocols still require source-pinned identifiers, golden vectors,
+  decoder/export support, ClickHouse load, Worker/static deploy, `/v1/dex/coverage`, route evidence,
+  label evidence, and dashboard evidence before being added.
+- [x] WingRiders V2 constant-product public coverage is accepted for the current public row set. This
+  does **not** claim WingRiders stableswap, unproven request/non-swap variants, or external oracle
+  parity rows; those remain future decoder/backfill/evidence work.
 - [x] Harden WingRiders duplicate request-asset coverage without claiming public coverage: compact
   request datums that name ADA/ADA or the same native asset on both sides now stay visible as known
   request-address outputs but fail closed with no decoded swap intent. Verification:
@@ -1508,9 +1515,9 @@ unchecked until the named implementation, evidence, and deployment gates are act
   assert decoded intent/body-status text. Verification: `cd cloud/sentry-api-cf && npm test`.
 - [x] The 2026-06-29 Worker/static deploy for local pending-order UI replay is complete without
   closing any new public DEX rows: Worker version `0.1.0+1dc03aa60ec8` from git
-  `1dc03aa60ec8b89395fd15cdb96cd5a466dd1019` is live, `/v1/status` and `/v1/dex/coverage` agree on
-  `implemented_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3,WINGRIDERS_V2` and
-  `public_row_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3`, public CIP-26/DEX/CNT label evidence
+  `1dc03aa60ec8b89395fd15cdb96cd5a466dd1019` was live at that checkpoint, `/v1/status` and
+  `/v1/dex/coverage` agreed on `implemented_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3,WINGRIDERS_V2`
+  and `public_row_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3`, public CIP-26/DEX/CNT label evidence
   passed, and artifacts are archived in
   [2026-06-29-sentry-api-ui-replay-deploy.md](../reports/2026-06-29-sentry-api-ui-replay-deploy.md).
 - [ ] Live pending/filled DEX order proof remains open until real mainnet inbound traffic produces at
@@ -1535,16 +1542,18 @@ integration gate is actually complete.
   deep-validator wording, public `/v1/dex/*` URL notes, current SundaeSwap V3 visibility, and current
   top-CNT `HOSKY`/CIP-26 evidence.
 - [ ] Public DEX protocol breadth beyond the current production set remains open. Rows beyond
-  `MINSWAP_V1`, `MINSWAP_V2`, and `SUNDAESWAP_V3` require source-pinned identifiers, golden vectors,
-  decoder/export support, ClickHouse load, Worker/static deploy, `/v1/dex/coverage`, route evidence,
-  decoded-label evidence, and dashboard evidence before users should expect them publicly.
+  `MINSWAP_V1`, `MINSWAP_V2`, `SUNDAESWAP_V3`, and WingRiders V2 constant-product coverage require
+  source-pinned identifiers, golden vectors, decoder/export support, ClickHouse load, Worker/static
+  deploy, `/v1/dex/coverage`, route evidence, decoded-label evidence, and dashboard evidence before
+  users should expect them publicly.
 - [x] Current public-row DEX tracking is explicit: the accepted public route-row set is
-  `public_row_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3`, while `implemented_dexes` may include
-  local-only readiness such as `WINGRIDERS_V2`. Evidence gates now fail if those two meanings drift or
-  if a future required protocol is not present in `public_row_dexes`.
-- [ ] WingRiders public coverage remains open despite local decoder/export/API readiness. Close only
-  after guarded production backfill/load, required-DEX public evidence, dashboard evidence, and any
-  future fixture-family comparison rows are archived.
+  `public_row_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3,WINGRIDERS_V2`. Evidence gates now fail if
+  `implemented_dexes` and `public_row_dexes` meanings drift or if a future required protocol is not
+  present in `public_row_dexes`.
+- [x] WingRiders V2 constant-product public coverage is closed for the current load: guarded
+  production export/load, required-DEX public evidence, dashboard/Worker evidence, and row-count
+  artifacts are archived in the accepted operator bundle. Keep newly discovered variants and recurring
+  reload evidence as future gates.
 - [x] WingRiders local native-offer companion-ADA hardening is complete without closing public coverage:
   native-token swap requests require exactly the pinned oil plus batcher-fee coin amount, while
   underpaid, overpaid, missing/zero native offer, and extra-native-value cases fail closed.
@@ -1620,17 +1629,19 @@ integration gate is actually complete.
   decoded intent and stream timestamp render correctly, and body-captured rows stay visible. The
   existing wrapper test now runs this replay gate against its generated evidence directory and covers
   missing/drifted stream-frame payload negatives.
-- [x] Current Worker/static deploy evidence is archived for the pending-order UI replay bundle:
-  `0.1.0+1dc03aa60ec8` is public, status/coverage protocol sets agree, DEX/CNT label evidence passes,
-  and WingRiders remains correctly absent from `public_row_dexes` until its future backfill/load.
+- [x] The 2026-06-29 Worker/static deploy evidence is archived for the pending-order UI replay bundle:
+  `0.1.0+1dc03aa60ec8` was public at that checkpoint, status/coverage protocol sets agreed, DEX/CNT
+  label evidence passed, and WingRiders was correctly absent from `public_row_dexes` before the later
+  accepted WingRiders V2 operator bundle.
 - [x] Public DEX/CNT route recheck is archived without closing recurring gates:
   [Public DEX/CNT route recheck - 2026-06-29](../reports/2026-06-29-public-dex-cnt-recheck.md)
-  confirms `/v1/status` and `/v1/dex/coverage` still agree on
+  confirms `/v1/status` and `/v1/dex/coverage` agreed at that checkpoint on
   `implemented_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3,WINGRIDERS_V2` and
   `public_row_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3`; public DEX pair-label, CNT label, and
-  CIP-26/order-detail evidence scripts pass. WingRiders production coverage, future protocol coverage,
-  recurring CNT/CIP-26 reload health, deterministic mempool proof, live pending/filled proof, and
-  linear-only landing remain unchecked below.
+  CIP-26/order-detail evidence scripts passed. The later accepted operator bundle supersedes the
+  WingRiders production-coverage gate; future protocol coverage, recurring CNT/CIP-26 reload health,
+  deterministic mempool proof, live pending/filled proof, and linear-only landing remain unchecked
+  below.
 - [x] Worker pending-order/mempool boundary regression coverage is now explicit:
   `worker-pending-order.test.ts` covers malformed pending-order JSON, structurally invalid
   pending-order payloads, and `/v1/mempool?network=MAINNET` bad-network rejection without hitting
@@ -1822,9 +1833,11 @@ new external evidence.
   com.zw3rk.bean.index.dex.PendingOrderDetectorTest --tests
   com.zw3rk.bean.index.dex.DexRegistryTest --rerun-tasks`.
 - [ ] Minswap V2 production deploy-package gate remains open if production consumes the flake's
-  `packages.bean-sentry`: local `make sentry-release` packaging and `minswap-v2-package` preflight are
-  green as of
+  `packages.bean-sentry`: local `make sentry-release` packaging and the historical package-readiness
+  preflight artifact are green as of
   [Minswap V2 package preflight and backlog audit - 2026-06-30](../reports/2026-06-30-minswap-v2-package-preflight-and-backlog-audit.md),
+  while current `scripts/cnt-dex-gate-preflight.sh` exposes the unified `minswap-v2` lane rather than
+  the old `minswap-v2-package` / `minswap-v2-runtime` split,
   but production still needs a published current bundle and a `flake.nix` `packages.bean-sentry`
   `version`/`hash` bump from that released tarball before relying on the NixOS module for
   resolver-equipped production ingest.
@@ -1893,10 +1906,10 @@ spawn prompts or operator handoffs; do not collapse blocked evidence gates into 
   clean unchecked local implementation item after filtering out Box A/B/Cloudflare, full-index,
   operator, recurring, and external-authority gates. The best local-enablement candidate was Minswap
   V2 ingest-cache deploy-prep hardening, which this turn advances with a tip-tag fail-closed guard.
-- [ ] WingRiders production coverage worker prompt is ready but blocked on Box B/Box A/Cloudflare
-  access: own `scripts/wingriders-v2-backfill-load.sh`, `CntDexExportMain`, `WingRidersV2`,
-  ClickHouse promotion, Worker/static coverage copy, and evidence archive until
-  `public_row_dexes=WINGRIDERS_V2` plus public route/UI evidence pass.
+- [x] WingRiders production coverage worker prompt is closed for the accepted V2 constant-product load:
+  the operator bundle archives the guarded `scripts/wingriders-v2-backfill-load.sh` export/load,
+  ClickHouse promotion counts, Worker/static coverage copy, `public_row_dexes=WINGRIDERS_V2`, and
+  public route/UI evidence. Future reloads and non-constant-product variants remain separate gates.
 - [ ] Recurring CNT/CIP-26 operator worker prompt is ready but blocked on production registry mirror and
   ClickHouse access: own `scripts/cip26-registry-refresh.sh`, `scripts/cip26-cnt-reload.sh`,
   `Cip26Registry`, CNT export/load, `cnt-dex-verify`, `cnt-label-audit`, and public
@@ -2063,9 +2076,10 @@ available.
   (`Bohr the 4th`), and deterministic mainnet mempool/live pending-filled proof (`Plato the 4th`).
   These agents must not edit files or close production gates; their output feeds the worker prompts
   below.
-- [x] Reconcile `Leibniz the 4th` into a WingRiders operator handoff: no remaining safe local public
-  coverage change exists. WingRiders stays blocked on `scripts/wingriders-v2-backfill-load.sh`,
-  guarded Box B/Box A export/load, Worker/static coverage-copy update, `public_row_dexes=WINGRIDERS_V2`,
+- [x] Reconcile `Leibniz the 4th` into a WingRiders operator handoff: at that checkpoint no remaining
+  safe local public-coverage change existed. The later accepted operator bundle closed the V2
+  constant-product path through `scripts/wingriders-v2-backfill-load.sh`, guarded Box B/Box A
+  export/load, Worker/static coverage-copy update, `public_row_dexes=WINGRIDERS_V2`,
   `scripts/dex-cnt-operational-evidence.sh --require-dex=WINGRIDERS_V2`, public route samples, label
   evidence, and dashboard evidence.
 - [x] Reconcile `Kuhn the 4th` into a local CNT/CIP-26 hardening slice plus recurring operator gate:
@@ -2124,12 +2138,13 @@ handoff-ready worker prompts, not local completion claims. The full batch plan i
   local/operator commits are present.
 - [x] Public/deploy evidence auditor `James the 4th`
   (`019f13b5-024c-7273-8b0f-7b4f71d2b42f`) reran the no-secret public checks successfully against
-  `https://sentry-api.kalxas.com`: current public Worker remains `0.1.0+220462deb1f7` at git
+  `https://sentry-api.kalxas.com`: at that 2026-06-29 checkpoint the public Worker was
+  `0.1.0+220462deb1f7` at git
   `220462deb1f71741458cdcc3059b05b0a7d7da18`, deployed `2026-06-29T13:12:20Z`, with
   `public_row_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3`. The report records archive commands for
   `status.json`, `dex-coverage.json`, `cip26-public-evidence`, `dex-pair-label-audit`, and
-  `cnt-label-audit`. This refreshes current public evidence only; it does not close future
-  Worker/static, CNT/CIP-26, label-quality, or new-protocol gates.
+  `cnt-label-audit`. The later operator bundle supersedes the WingRiders public-coverage gap; future
+  Worker/static, CNT/CIP-26, label-quality, and new-protocol gates still require fresh evidence.
 - [x] Current no-secret public DEX/CNT artifact bundle is refreshed in
   [Public DEX/CNT route recheck - 2026-06-29](../reports/2026-06-29-public-dex-cnt-recheck.md):
   `public-dex-cnt-recheck-20260629T142347Z/` archives `status.json`, `dex-coverage.json`,
@@ -2180,9 +2195,10 @@ handoff-ready worker prompts, not local completion claims. The full batch plan i
   `--require-order-kind=<kind>` probes. Sundae non-swap pool-spend tooling is available; the remaining
   blocker is complete-index execution and real fixture evidence for fee-withdraw/update/donation/record
   variants.
-- [ ] WingRiders production coverage worker prompt remains blocked on Box B/Box A/Cloudflare access:
+- [x] WingRiders production coverage worker prompt is accepted for V2 constant-product rows:
   guarded export/load, public `WINGRIDERS_V2` coverage, filtered route samples, label audits, and
-  dashboard evidence must all pass before `WINGRIDERS_V2` is public coverage.
+  dashboard evidence are all archived in the accepted operator bundle. Future reloads still need the
+  same evidence before acceptance.
 - [ ] CNT/CIP-26 recurring reload worker prompt remains blocked on a production refresh window:
   refresh/use the Box B registry mirror, run `cip26-cnt-reload.sh` with `--registry-mirror` so the
   exporter receives `--cip26-dir`, require non-zero registry rows, promote through staging, and
@@ -2304,9 +2320,10 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
   lacks a public deployed-contract source/hash manifest or signed operator evidence. This does not
   close the source-authority or public-coverage gates.
 - [x] Public mempool route evidence is now repeatable for future controlled-feed runs:
-  `scripts/public-mempool-recheck.sh` archives `/v1/status`, `/v1/mempool`, and a validated summary
-  with focused fake-curl regression coverage for empty current-state evidence, populated/body rows,
-  stale rows, malformed rows, bad JSON, and curl failures.
+  current `scripts/public-mempool-recheck.sh` archives `/v1/mempool`, body fetch lists/samples, and
+  `summary.properties`. It no longer accepts `--max-age-seconds` or fetches `/v1/status`; pair it
+  with `scripts/dex-cnt-operational-evidence.sh` or `scripts/public-dex-cnt-recheck.sh` when Worker
+  status/deploy metadata is part of the evidence bundle.
 - [x] Fresh no-secret public mempool route evidence is archived:
   [Public mempool route recheck](../reports/2026-06-30-public-mempool-recheck.md) records
   `public-mempool-recheck-20260629T211525Z/`; the current public mainnet route is reachable but
@@ -2340,14 +2357,14 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
   [CNT/DEX gate preflight helper](../reports/2026-06-30-gate-preflight-helper.md) adds
   `scripts/cnt-dex-gate-preflight.sh`, a fail-closed test, and a current machine-readable preflight
   artifact. The current artifact still shows all remaining operator/full-index/mempool/source lanes
-  parked on missing inputs, and the stale `--max-age-seconds` handoff note is corrected.
+  parked on missing inputs; current script usage is `--out-dir=<dir>` and current Minswap V2 lane
+  selection is `--require-lane=minswap-v2`.
 - [x] Minswap V2 production pending-intent gates are now included in local preflight:
   [CNT/DEX gate preflight helper](../reports/2026-06-30-gate-preflight-helper.md) now exposes
-  `minswap-v2-package` and `minswap-v2-runtime` lanes. The helper baseline recorded release
-  tarball/hash, pool-pair snapshot URL, controlled-node indicators, cardano-node socket, ClickHouse
-  access, and concrete Worker version blockers; the later package preflight supersedes only the local
-  release tarball/hash blocker. This only improves readiness tracking; Minswap V2 production publish,
-  deploy, freshness, and live pending/filled proof remain unchecked below.
+  the current `minswap-v2` lane. The historical helper baseline split package/runtime blockers, but
+  the source now checks the pool-pair snapshot URL, runtime evidence, ClickHouse row counts, public
+  evidence, and pending-order evidence in one lane. This only improves readiness tracking; Minswap V2
+  production publish, deploy, freshness, and live pending/filled proof remain unchecked below.
 - [x] Post-hardening parallel backlog reconciliation is recorded:
   [Post-hardening parallel backlog reconciliation](../reports/2026-06-30-post-hardening-parallel-backlog.md)
   captures the post-Minswap V2 rebase state, closes the standalone-report tracking gap for the
@@ -2367,15 +2384,15 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
   was locally satisfied. The later Minswap V2 package preflight below supersedes only the package lane,
   while the operator, full-index, mempool, source-authority, Minswap V2 runtime, production publish,
   and landing gates remain unchecked.
-- [x] Local Minswap V2 package preflight is now green:
+- [x] Historical local Minswap V2 package preflight artifact is green:
   [Minswap V2 package preflight and backlog audit - 2026-06-30](../reports/2026-06-30-minswap-v2-package-preflight-and-backlog-audit.md)
   records the `make sentry-release` portability fix, generated ignored tarball
   `build/bean-sentry-dist-fbb64de1d.tar.gz`, SRI hash
   `sha256-FWY9Lb2oKfsrZ1+8JsEcdlDblUHHH4GAZ4r4+rTlW6M=`, and
   `cnt-dex-gate-preflight-20260630T012000Z.properties` with
-  `lane_minswap_v2_package_ready=true`. This closes only the local package-readiness probe; Minswap
-  V2 runtime deploy/freshness/live pending evidence and production publish/flake-bump work remain
-  unchecked.
+  `lane_minswap_v2_package_ready=true`. Current source supersedes the split lanes with a unified
+  `minswap-v2` lane, so this closes only the old local package-readiness probe; Minswap V2 runtime
+  deploy/freshness/live pending evidence and production publish/flake-bump work remain unchecked.
 - [x] Minswap V2 package preflight now verifies the supplied release hash:
   [Preflight hash guard and public refresh - 2026-06-30](../reports/2026-06-30-preflight-hash-and-public-refresh.md)
   records a recompute-and-compare guard for `SENTRY_RELEASE_TARBALL`/`SENTRY_RELEASE_HASH`, a
@@ -2447,11 +2464,11 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
   WingRiders, CNT/CIP-26 reload, Worker deploy, mempool/live proof, full-index audits, source
   authority, Minswap V2 runtime, production package publication/deploy, and final landing remain parked
   until their named external inputs exist.
-- [ ] WingRiders production coverage worker remains parked until Box B mainnet export input, Box A
-  ClickHouse, any needed Worker/static deploy credentials, concrete `WORKER_VERSION`, and public
-  `--require-dex=WINGRIDERS_V2` evidence are available. Acceptance still requires non-empty filtered
-  WingRiders rows, `public_row_dexes=WINGRIDERS_V2`, filtered route samples, label audits, dashboard
-  evidence, and `public_coverage_ready=true`.
+- [x] WingRiders production coverage worker is no longer parked for the accepted V2 constant-product
+  load: Box B export, Box A ClickHouse load, Worker/static deploy metadata, public
+  `--require-dex=WINGRIDERS_V2` evidence, non-empty filtered rows, `public_row_dexes=WINGRIDERS_V2`,
+  route samples, label audits, dashboard evidence, and `public_coverage_ready=true` are archived. Keep
+  the same checklist for future reloads or newly claimed variants.
 - [ ] CNT/CIP-26 recurring reload worker remains parked until a production refresh window has the Box B
   registry mirror, complete mainnet index, Box A ClickHouse, staged promotion, public `/v1/cnt/*`
   evidence, HOSKY/top-CNT label proof, `cnt-label-audit`, and dashboard evidence.
@@ -4694,8 +4711,9 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
   `CntDexExportMainTest.dexExportHelperWritesWingRidersRowsWithDexFilter` exports the real ADA/WRT
   before/after fixture with `--dex=WINGRIDERS_V2` semantics, validates pool reserves, fee numerator,
   swap amounts, and empty aggregate `order_ref`, and verifies a `MINSWAP_V1` filter does not emit
-  WingRiders pool or swap files. Production coverage remains open until a backfill/load/deploy proves
-  public WingRiders rows. Verification: `nix develop --accept-flake-config -c gradle :bean-index:test
+  WingRiders pool or swap files. At this local-gate checkpoint production coverage still required a
+  backfill/load/deploy; the later accepted operator bundle proves public V2 constant-product rows.
+  Verification: `nix develop --accept-flake-config -c gradle :bean-index:test
   --tests com.zw3rk.bean.index.CntDexExportMainTest --tests
   com.zw3rk.bean.index.dex.DexCntEnricherTest --tests
   com.zw3rk.bean.index.dex.WingRidersV2PoolDecoderTest --rerun-tasks`.
@@ -4735,9 +4753,10 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
   duplicate pool/swap keys, empty pool/swap outputs, and partial tmp exports, and supports
   ClickHouse HTTP or native-client staging. `scripts/test/wingriders-v2-backfill-load-test.sh` covers
   the positive filter path, fake export invocation, HTTP staging, evidence-checklist output, and
-  negative guards. This is not public coverage until a real production load, Worker/static deploy,
-  `/v1/status` and `/v1/dex/coverage` `public_row_dexes`, route, label, and dashboard evidence are
-  archived. Verification: `nix develop --accept-flake-config -c bash
+  negative guards. This was not public coverage until a real production load, Worker/static deploy,
+  `/v1/status` and `/v1/dex/coverage` `public_row_dexes`, route, label, and dashboard evidence were
+  archived; the later accepted operator bundle supplies that evidence for V2 constant-product rows.
+  Verification: `nix develop --accept-flake-config -c bash
   scripts/test/wingriders-v2-backfill-load-test.sh` and `nix develop --accept-flake-config -c bash -c
   'shellcheck scripts/wingriders-v2-backfill-load.sh
   scripts/test/wingriders-v2-backfill-load-test.sh'`.

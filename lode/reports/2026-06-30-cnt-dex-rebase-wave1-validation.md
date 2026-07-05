@@ -28,6 +28,10 @@ claim WingRiders public coverage.
 
 ## Local Preflight
 
+Source refresh, 2026-07-05: current `scripts/cnt-dex-gate-preflight.sh` now exposes one
+`minswap-v2` lane. The split `minswap-v2-package` / `minswap-v2-runtime` rows below are the historical
+artifact from this Wave 1 validation.
+
 `scripts/cnt-dex-gate-preflight.sh` reported every local/operator lane blocked:
 
 - `wingriders`: blocked

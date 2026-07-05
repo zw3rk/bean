@@ -1,7 +1,7 @@
 ---
 type: Plan
 title: "Kalxas infra hardening blueprint — perimeter, cost, integrity, resilience (no new Hetzner boxes)"
-status: proposed
+status: partially-implemented
 created: 2026-07-04
 ---
 
@@ -24,11 +24,26 @@ the adversarial + prior security audits into a **dependency-ordered, quality-gat
 - Each task has a stable **ID** (e.g. `A2`), a **Surface** (where the change lands), an **Owner class**
   (who can do it), a **Depends** list (blocking task IDs), a **critical review** (why it's right + what
   can go wrong), and a **Quality gate** (the mechanical check that closes it).
-- §11 is a flat **task table** — seed a todo list directly from it (ID → `blockedBy`).
+- §11 is the original flat **task table** with current status. Do not seed a fresh todo list from the old
+  dependency plan without reading the status column.
 - §10 is the **dependency DAG + wave plan** — a subagent picks any task whose `Depends` are all done.
 - §12 proposes `make verify-infra` — a probe harness that encodes the acceptance gates as CI-able checks.
 - Security fixes follow the repo's **rule 9**: write the failing regression test *first* (red), then fix
   (green). Gates below name the test to add.
+
+## Current status refresh (2026-07-05)
+
+This blueprint is no longer a pure proposal. Source/test-backed repo tasks landed for D1/D2/D4,
+E1-E5, F1-F3, B3, G1/G2, I1, K1/K2/K3, and the local/query-cost pieces C2/C3/H4. Infra work recorded
+as live in the completion handoff covers A1/A2/A3/C1/H3 plus the incident fixes.
+
+Still open:
+- **D3 is partial:** the enricher verifies before emitting rows, but `hash_verified` is not propagated
+  into `block_contents`/`tx_identity`, and public raw-body decode does not independently reject a
+  mismatched block hash.
+- **Operator-gated perimeter/DR/secrets:** A4/B1/B2/B4/H1/H2/I2/I3/J2/J3, plus any R2 restore drill.
+- **I4 is decided, not pending:** keep `bean-sentry-preview` unless product requirements justify a
+  disruptive new-app/IP/DNS migration.
 
 ## Guiding principles (and why)
 
@@ -274,6 +289,8 @@ Terraform**, with a documented dashboard runbook as fallback.
 
 ### D3 — Content-address verification (phased; verify-on-read at the enricher)
 - **Surface:** repo · **Owner:** subagent · **Depends:** D2 · **Severity:** Critical (C-2)
+- **Current status (2026-07-05):** **PARTIAL.** Enricher-side verification landed; `hash_verified`
+  propagation and public API refusal/labeling are still open.
 - **Why:** the PUT capability HMACs only `key\nexp`, never the body, and nothing checks the body hashes to
   its content-address key (`worker.ts:135`) → a capability holder stores arbitrary CBOR under a legit
   hash, served `immutable` for a year and trusted by the API/observatory (root of the H-3 XSS chain).
@@ -282,14 +299,13 @@ Terraform**, with a documented dashboard runbook as fallback.
   hash of the whole uploaded object. Verifying in the coordinator Worker therefore needs a CBOR decoder to
   extract the tx body / header (the logic already exists in `sentry-api-cf/src/block-contents.ts` and in
   `sentry-enricher`, not in the coordinator). So:
-  - **D3a (now):** the **enricher** (`sentry-enricher`, which already decodes) verifies the hash on read,
-    marks `hash_verified` (OK/MISMATCH) on the CH row / an R2 metadata tag, and **quarantines mismatches**;
-    the API/observatory refuse-or-label unverified bodies. This closes the *exploit* path without touching
-    the hot PUT path.
-  - **D3b (follow-up):** port the minimal txid/header-hash into the coordinator (or a verify-on-write step)
+  - **D3a (landed):** the **enricher** (`sentry-enricher`, which already decodes) verifies the hash on read
+    and refuses to emit mismatched enriched rows.
+  - **D3b (open):** propagate `hash_verified` / mismatch state into ClickHouse rows or equivalent metadata,
+    and make the public API/observatory refuse-or-label mismatches.
+  - **D3c (follow-up):** port the minimal txid/header-hash into the coordinator (or a verify-on-write step)
     to reject at ingest. Larger; can wait behind D3a.
-- **Change:** implement D3a first (enricher verify + `hash_verified` propagation + API refuses
-  `hash_verified='MISMATCH'`).
+- **Change:** D3a is implemented; complete D3b/D3c before closing the blueprint acceptance criterion.
 - **Gate:** `test/` (enricher): a body that doesn't hash to its key → marked MISMATCH + not served as
   verified; a valid body → OK. Regression `Regression_<issue>_coordinator_content_address`.
 
@@ -484,16 +500,14 @@ Terraform**, with a documented dashboard runbook as fallback.
   coordinator. Coordinate the rotation window (edge + ingest must flip together).
 - **Gate:** post-rotation, capture + ingest + chainhub still work; the old token is rejected.
 
-### I4 — Finish the `bean-sentry` fly rename + split the capture IP
+### I4 — Fly app name decision
 - **Surface:** owner · **Owner:** operator · **Depends:** — · **Severity:** Low
-- **Why:** live app is still `bean-sentry-preview` (`fly.toml:16` vs reality); and the mainnet capture IP
-  (`137.66.56.242`, `fly.toml:41`) is in the ZW3RK **production relay** DNS round-robin, so a capture OOM
-  degrades the pool's relay health.
-- **Change:** run the rename migration runbook; allocate a **separate** dedicated IP for mainnet capture so
-  it isn't in the registered-relay round-robin.
-- **Critical review:** owner-gated (DNS + fly IPs + a re-registration consideration). Sequence carefully to
-  avoid a capture gap. Lower priority than the security/perimeter waves.
-- **Gate:** `fly status` shows the renamed app; the capture IP is no longer in `relays.zw3rkpool.com`.
+- **Status:** **DECIDED: keep `bean-sentry-preview`.**
+- **Why:** the name is cosmetically stale, but the app's dedicated IPs are load-bearing in registered relay
+  DNS. fly has no in-place rename, so renaming means a new app, new dedicated IPs, secret migration, and DNS
+  churn for no functional gain.
+- **Gate:** no action unless product requirements change. If they do, write a new migration plan that treats
+  IP/DNS continuity as the risk.
 
 ---
 
@@ -597,54 +611,54 @@ CF migration.
 
 ---
 
-## 11. Flat task table (seed the todo list from this)
+## 11. Flat task table (current status annotated)
 
-| ID | Task | Surface | Owner | Depends | Sev |
-|---|---|---|---|---|---|
-| A1 | Caddy CF-allowlist on `/clickhouse` | infra | sub→op | — | High |
-| A2 | node-exporter → VLAN-only | infra | sub→op | — | Med |
-| A3 | Close public `:5201`; review SSH scope | infra | sub→op | — | Med |
-| A4a | CF DNS-edit API token | owner | op | — | High |
-| A4b | Box B Caddy ACME → DNS-01/Origin CA | infra | sub→op | A4a | High |
-| A4c | Orange-cloud `*.idx`/`*.kalxas.rest` | owner | op | A4b | High |
-| A4d | Firewall Box B :443 → CF ranges + AOP | infra | sub→op | A4c | High |
-| A5 | Ingest CF-Tunnel decision note | repo | sub | — | Low |
-| A6 | Audit `default`/`sentry_anchor` grants | infra | sub→op | — | Med |
-| B1 | CF rate-limits: Worker `/v1`+`/mcp` | cf-edge | op | — (measure) | High |
-| B2 | CF rate-limit+WAF: Box B APIs | cf-edge | op | A4 | High |
-| B3 | Cache-key-on-path + reject unknown params | cf-edge+repo | op+sub | — | High |
-| B4 | Edge-cache Box B read APIs | cf-edge | op | A4 | Med |
-| C1 | CH `max_*` limits + real quota | infra | sub→op | C2,C3 | High |
-| C2 | Measure per-route query cost | repo | sub | — | High |
-| C3 | Time-window unbounded panels | repo | sub | C2 | Med |
-| D1 | Coordinator fail-closed on missing token | repo | sub | — | Crit |
-| D2 | Bound claim/put size + item count | repo | sub | — | High |
-| D3 | Content-address verify (enricher-first) | repo | sub | D2 | Crit |
-| D4 | Deploy preflight (coordinator+API) | repo | sub | D1 | Med |
-| E1 | `/v1/stream` admission control | repo | sub | — | High |
-| E2 | Self-guard `pair` in 2 SQL builders | repo | sub | — | Med |
-| E3 | Sanitize public error responses | repo | sub | — | Med |
-| E4 | Timeouts on coordinator fetch + cron | repo | sub | — | Med |
-| E5 | Scope write-route CORS | repo | sub | — | Med |
-| F1 | Escape dynamic fields in observatory | repo | sub | — | High |
-| F2 | Extract inline scripts to assets | repo | sub | — | Med |
-| F3 | Strict CSP | repo | sub | F2 | Med |
-| G1 | KV-backed degrade flags in Worker | repo+owner | sub+op | — | Med |
-| G2 | Kill-switch incident runbook | repo | sub | G1,B1,C1 | Low |
-| H1 | CF analytics + Logpush + notifications | cf-edge | op | — | Med |
-| H2 | Hetzner Robot traffic warnings | owner | op | — | Low |
-| H3 | Caddy metrics + Prometheus on Box B | infra | sub→op | A2 | Med |
-| H4 | CH query-cost panel | infra/repo | sub | H3 | Low |
-| I1 | Tokens off JVM argv | repo | sub | — | Med |
-| I2 | Real sentry HMAC secret | owner | op | — | Low |
-| I3 | Rotate + split fleet tokens | owner | op | D1 | Med |
-| I4 | Finish fly rename + split capture IP | owner | op | — | Low |
-| J1 | Verify CH/event backup exists today | infra/owner | sub+op | — | High |
-| J2 | Continuous `events.cbor.log` → R2 | infra/repo | sub→op | J1 | High |
-| J3 | Restore script + first drill | repo/infra | sub+op | J2 | High |
-| K1 | Codify bean-index backend | infra | sub→op | — | Med |
-| K2 | Deploy integrity gate for bundles | repo | sub | — | Med |
-| K3 | Fix `SENTRY_COLLECTOR_URL` drift | owner | op | — | Low |
+| ID | Task | Surface | Owner | Depends | Sev | Status |
+|---|---|---|---|---|---|---|
+| A1 | Caddy CF-allowlist on `/clickhouse` | infra | sub→op | — | High | done/live |
+| A2 | node-exporter → VLAN-only | infra | sub→op | — | Med | done/live |
+| A3 | Close public `:5201`; review SSH scope | infra | sub→op | — | Med | done/live |
+| A4a | CF DNS-edit API token | owner | op | — | High | operator-gated |
+| A4b | Box B Caddy ACME → DNS-01/Origin CA | infra | sub→op | A4a | High | blocked by A4a |
+| A4c | Orange-cloud `*.idx`/`*.kalxas.rest` | owner | op | A4b | High | operator-gated |
+| A4d | Firewall Box B :443 → CF ranges + AOP | infra | sub→op | A4c | High | blocked by A4c |
+| A5 | Ingest CF-Tunnel decision note | repo | sub | — | Low | done/deferred |
+| A6 | Audit `default`/`sentry_anchor` grants | infra | sub→op | — | Med | done; deeper default-user change parked |
+| B1 | CF rate-limits: Worker `/v1`+`/mcp` | cf-edge | op | — (measure) | High | operator-gated |
+| B2 | CF rate-limit+WAF: Box B APIs | cf-edge | op | A4 | High | operator-gated |
+| B3 | Cache-key-on-path + reject unknown params | cf-edge+repo | op+sub | — | High | repo half done/tested; edge rule operator-gated |
+| B4 | Edge-cache Box B read APIs | cf-edge | op | A4 | Med | operator-gated |
+| C1 | CH `max_*` limits + real quota | infra | sub→op | C2,C3 | High | done/live for `sentry_readonly` |
+| C2 | Measure per-route query cost | repo | sub | — | High | done |
+| C3 | Time-window unbounded panels | repo | sub | C2 | Med | done |
+| D1 | Coordinator fail-closed on missing token | repo | sub | — | Crit | done/tested |
+| D2 | Bound claim/put size + item count | repo | sub | — | High | done/tested |
+| D3 | Content-address verify (enricher-first) | repo | sub | D2 | Crit | partial: D3a done, propagation/API refusal open |
+| D4 | Deploy preflight (coordinator+API) | repo | sub | D1 | Med | done |
+| E1 | `/v1/stream` admission control | repo | sub | — | High | done/tested |
+| E2 | Self-guard `pair` in 2 SQL builders | repo | sub | — | Med | done/tested |
+| E3 | Sanitize public error responses | repo | sub | — | Med | done/tested |
+| E4 | Timeouts on coordinator fetch + cron | repo | sub | — | Med | done/tested |
+| E5 | Scope write-route CORS | repo | sub | — | Med | done/tested |
+| F1 | Escape dynamic fields in observatory | repo | sub | — | High | done/tested |
+| F2 | Extract inline scripts to assets | repo | sub | — | Med | done |
+| F3 | Strict CSP | repo | sub | F2 | Med | done/live-verified |
+| G1 | KV-backed degrade flags in Worker | repo+owner | sub+op | — | Med | done/tested |
+| G2 | Kill-switch incident runbook | repo | sub | G1,B1,C1 | Low | done; edge switches still operator-gated |
+| H1 | CF analytics + Logpush + notifications | cf-edge | op | — | Med | operator-gated |
+| H2 | Hetzner Robot traffic warnings | owner | op | — | Low | operator-gated |
+| H3 | Caddy metrics + Prometheus on Box B | infra | sub→op | A2 | Med | done/live |
+| H4 | CH query-cost panel | infra/repo | sub | H3 | Low | done; UI spot-check requested |
+| I1 | Tokens off JVM argv | repo | sub | — | Med | done/tested |
+| I2 | Real sentry HMAC secret | owner | op | — | Low | operator-gated |
+| I3 | Rotate + split fleet tokens | owner | op | D1 | Med | operator-gated |
+| I4 | Fly app name decision | owner | op | — | Low | decided: keep `bean-sentry-preview` |
+| J1 | Verify CH/event backup exists today | infra/owner | sub+op | — | High | done: no off-box backup found |
+| J2 | Continuous `events.cbor.log` → R2 | infra/repo | sub→op | J1 | High | operator-gated on R2/write token |
+| J3 | Restore script + first drill | repo/infra | sub+op | J2 | High | blocked by J2 |
+| K1 | Codify bean-index backend | infra | sub→op | — | Med | done |
+| K2 | Deploy integrity gate for bundles | repo | sub | — | Med | done |
+| K3 | Fix `SENTRY_COLLECTOR_URL` drift | owner | op | — | Low | done/verified no drift |
 
 ---
 
@@ -680,7 +694,7 @@ missing token (D1); each kill-switch flag flips behavior (G1). Each task's **Gat
 - [ ] ClickHouse rejects unbounded queries via server-side `max_*` + a real quota, with **no** measured
       panel regression (C1, C2, C3).
 - [ ] The coordinator fails closed on a missing token, bounds claim/put, and mismatched-hash bodies are
-      not served as verified (D1, D2, D3).
+      not served as verified (D1 and D2 are done; D3 propagation/API refusal remains open).
 - [ ] The observatory escapes all dynamic fields and ships a strict CSP (F1, F2, F3).
 - [ ] An operator can enable cache-only / analytics-degraded / live-feed-degraded / clickhouse-protection
       **without a deploy**, per a tested runbook (G1, G2).

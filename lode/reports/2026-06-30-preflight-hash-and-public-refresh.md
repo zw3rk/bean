@@ -10,9 +10,13 @@ release tarball, refresh no-secret public evidence, and reconcile the next paral
 not claim production publish, Minswap V2 runtime readiness, new public DEX coverage, deterministic
 mainnet mempool proof, source-authority closure, deploy/status evidence, or final landing.
 
+Source refresh, 2026-07-05: current `scripts/cnt-dex-gate-preflight.sh` uses `--out-dir=<dir>` and a
+single `minswap-v2` lane. The `--out` flag and `minswap-v2-package` lane below are preserved as the
+historical artifact captured by this report, not current CLI syntax.
+
 ## Hash-Checked Package Preflight
 
-`scripts/cnt-dex-gate-preflight.sh` now recomputes
+At the time of this report, `scripts/cnt-dex-gate-preflight.sh` recomputed
 `nix hash file --sri --type sha256 "$SENTRY_RELEASE_TARBALL"` when both package inputs are supplied.
 The `minswap-v2-package` lane is ready only when the recomputed hash equals `SENTRY_RELEASE_HASH`;
 mismatches fail closed as `sentry_release_hash_mismatch`.
@@ -27,6 +31,16 @@ SENTRY_RELEASE_HASH='sha256-FWY9Lb2oKfsrZ1+8JsEcdlDblUHHH4GAZ4r4+rTlW6M=' \
   scripts/cnt-dex-gate-preflight.sh \
     --require-lane=minswap-v2-package \
     --out=lode/reports/cnt-dex-gate-preflight-20260630T015500Z.properties
+```
+
+Current equivalent shape:
+
+```sh
+SENTRY_RELEASE_TARBALL=build/bean-sentry-dist-fbb64de1d.tar.gz \
+SENTRY_RELEASE_HASH='sha256-FWY9Lb2oKfsrZ1+8JsEcdlDblUHHH4GAZ4r4+rTlW6M=' \
+  scripts/cnt-dex-gate-preflight.sh \
+    --require-lane=minswap-v2 \
+    --out-dir=lode/reports/cnt-dex-gate-preflight-current
 ```
 
 Result:

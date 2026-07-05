@@ -87,22 +87,21 @@ Fail action:
 
 ## FAD-11 Leios topology
 
-The Fly Leios relay now has an explicit `LEIOS_MODE`:
+The active Fly `leios` process is the producer-dial-in light relay:
+`cloud/relay-fly/fly.toml` runs `/entrypoint-leios-relay.sh`, the NAT'd bean Leios producer dials
+`:4003`, and the relay fans that RB chain out on `:3003`. The older `entrypoint-leios.sh`
+`public-upstream` / `producer-fanout` modes are still test-covered, but they are not the active Fly
+Leios process.
 
-- `public-upstream`: `:3003` fans out `leios-node.play.dev.cardano.org`.
-- `producer-fanout`: `:3003` fans out the bean producer named by `LEIOS_UPSTREAM_HOST/PORT`.
+Producer-dial-in acceptance:
 
-`entrypoint-leios.sh` refuses `LEIOS_MODE=producer-fanout` when the upstream is still the public IOG
-relay. This prevents a public-upstream relay from being counted as bean's Leios diffusion route.
-
-Producer-fanout acceptance:
-
-- set `LEIOS_MODE=producer-fanout`,
-- set `LEIOS_UPSTREAM_HOST/PORT` to the bean producer or a private producer endpoint,
+- keep `fly.toml` process `leios = "/entrypoint-leios-relay.sh"`,
+- set `LEIOS_UPSTREAM_LISTEN=4003`, `LEIOS_LISTEN=3003`, `LEIOS_MAGIC=164`, and
+  `LEIOS_POOL_COLD_VKEY` for the producer's relay-auth gate,
 - run `scripts/test/leios-relay-topology-test.sh` after changing the entrypoint or Fly env,
-- capture relay startup logs showing `mode=producer-fanout`,
-- capture a relay health sample proving `:3003` follows the bean producer tip, not the public
-  upstream:
+- capture dry-run/startup logs showing `LEIOS_MODE=producer-dial-in` and a spec containing
+  `leios:listen=3003,upstream-listen=4003`,
+- capture a relay health sample proving `:3003` follows the bean producer tip:
   `RELAY_HEALTH_TARGETS=leios:localhost:3003:164 RELAY_HEALTH_TIP=<slot>:<hash> make relay-fly-health`,
 - keep at least one independent non-Fly topology path for Leios before claiming 90%+ adoption.
 

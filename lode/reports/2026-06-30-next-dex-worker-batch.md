@@ -203,8 +203,9 @@ real-vector work resume-only until a complete mainnet index exists.
 
 - [ ] Deterministic mainnet mempool and live pending/filled proof worker.
   - Inputs needed: either a dated redacted distributed-sentry Cloudflare collector/R2 evidence bundle
-    (`SENTRY_COLLECTOR_R2_EVIDENCE`, with `SENTRY_MEMPOOL_FLEET_EVIDENCE` still accepted as a legacy
-    alias) or a controlled, well-connected mainnet `cardano-node` dialing the sentry as a `localRoots`
+    (`SENTRY_COLLECTOR_R2_EVIDENCE`; older notes used `SENTRY_MEMPOOL_FLEET_EVIDENCE`, but current
+    `scripts/cnt-dex-gate-preflight.sh` no longer reads that legacy alias) or a controlled,
+    well-connected mainnet `cardano-node` dialing the sentry as a `localRoots`
     peer; current mainnet sentry inbound endpoint such as `137.66.56.242:3000`; production
     sentry/ingest logs; ClickHouse read access; matching Worker `STREAM_INGEST_TOKEN` and ingest
     `chainhub.token`; coordinator URL/token; and, for Minswap V2 decoded intent proof, a production

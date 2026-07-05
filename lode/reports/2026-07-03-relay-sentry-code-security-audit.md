@@ -661,6 +661,10 @@ Tests:
 
 Severity: Critical.
 
+Current status (2026-07-05): **FIXED/SUPERSEDED** by the coordinator fail-closed `authGate` and
+`cloud/coordinator-cf/test/auth-bounds.test.ts`. The content-address verification note in this section
+remains covered by open `COORD-1`/D3 follow-up.
+
 Evidence:
 
 - `cloud/coordinator-cf/src/worker.ts:50` through `worker.ts:58` protects `/v1/bodies/claim` only
@@ -938,6 +942,10 @@ Tests:
 ### SEN-10: Public API coordinator URL is hard-coded and coordinator fetches have no timeout
 
 Severity: Medium.
+
+Current status (2026-07-05): **PARTIAL.** Public coordinator fetch timeout handling landed in `rest.ts`
+via `fetchWithTimeout` and `http-timeout.test.ts`; `COORDINATOR_URL` is still a hard-coded production
+constant.
 
 Evidence:
 

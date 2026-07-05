@@ -18,24 +18,22 @@ title: "Ouroboros Leios (Linear, CIP-0164) — implementation plan"
 > (blst-backed); Leios adds only the *signature scheme* over them.
 > **Decision:** [ADR-0035](../decisions/0035-leios-architecture.md) (Leios architecture).
 >
-> **Status:** **M9.0 done; the freeze-independent logic + wire codecs of M9.1–M9.5 all
-> landed.** Built + tested (real blst), all governance gates green: the `BlsVote` scheme;
-> the wire value types + codecs; the four N2N mini-protocol codecs (`LeiosAnnounce`,
-> `LeiosVotes`, `LeiosBlockNotify`, `LeiosFetch`) + RB-field codec; the Fait-Accompli
-> `LeiosCommittee` + quorum; `EbCertVerifier` (cert verify), `LeiosVoter` (vote),
-> `EbCertifier` (vote→cert); `LeiosParams` (timing); `FreshestFirstFetchPolicy` +
-> `LeiosEquivocationGuard` (M9.5) + `LeiosSeenTxSet` (M9.2 reuse set). **What remains is
-> the LIVE integration, gated not skipped:** the mux Client/Server drivers + follow-loop
-> wiring, the Dijkstra header/block + `ledger-dijkstra` dual-state + mempool resize, the
-> forge/vote loops, on-chain key registration, and the devnet/byte-for-byte interop + soak
-> gates. These depend on the **CIP-0164/Dijkstra CDDL freeze**, **mux-ID assignment in
-> `ouroboros-network`**, and **`ledger-dijkstra` (M7.1+, itself CDDL-gated)** — and on a real
-> Leios peer to talk to. **That peer is now imminent:** the **Leios public testnet launches
-> ~2026-06-23**, run by a **`cardano-node` 11.x+ Leios release** (IOG) with **Amaru** (PRAGMA)
-> tracking (cip-0164.md §11). So the live wiring is gated on *pinning the testnet's published
-> wire/CDDL*, not on a peer that doesn't exist — the interop target lands mid-2026; the **mainnet
-> fork** is ~Q1–Q2 2027. All wire/ledger byte formats are **pin-at-build** (round-trip-tested
-> only) until then; re-pin against the testnet node + golden vectors.
+> **Status (2026-07-05 source refresh):** **M9.0 is done and the CI-able M9.1–M9.5
+> implementation is source/test-backed.** Landed pieces include the `BlsVote` scheme; Leios value
+> types/codecs; provisional N2N mini-protocol ids and drivers (`LeiosAnnounce`, `LeiosVotes`,
+> `LeiosBlockNotify`, `LeiosFetch`); RB-field/body codec support; Fait-Accompli committee/quorum;
+> cert verify/vote/certify paths; timing/fetch/equivocation helpers; follow/fetch wiring;
+> EB→UTxO/ledger-state fold; mempool drain on adopted RB/EB txs; and the offline EB→vote→cert→RB
+> production gate. Current anchors include `MiniProtocolId`, `LeiosFollowMain`, `LeiosFollow`,
+> `EbFoldingBlockSink`, `MempoolPruneBlockSink`, `LeiosT2ProductionIT`, and
+> `LeiosDriverLoopbackTest`.
+>
+> **Remaining gates are live/operator gates, not unimplemented local scaffolding:** re-pin any
+> provisional mux ids or byte formats when upstream publishes frozen assignments/golden vectors;
+> run byte-for-byte interop against a real Leios prototype/cardano-node; perform deployed magic-164
+> peering/stake/registration; prove a bean RB is adopted and extended on the deployed net; and then
+> prove live EB/vote/cert interop plus soak/DoS behavior. Until those runs exist, do not claim live
+> testnet or mainnet Leios adoption from offline tests alone.
 
 ---
 

@@ -9,7 +9,10 @@ title: "Preview LSM smoke evidence bundle 20260626T022021Z"
 - network: `preview`
 - LSM dir: `/srv/bean-index/lsm/preview/current`
 - ImmutableDB: `/srv/bean-index/fg/preview-fg.db`
-- report dir: `/Users/angerman/Projects/iohk/cardano-bean/lode/reports/preview-lsm-smoke/20260625T202241Z`
+- report dir: `lode/reports/preview-lsm-smoke/20260625T202241Z`
+
+Source refresh, 2026-07-05: this is a generated smoke snapshot. Host-local paths are report payload
+data where they appear under artifacts, not current repo layout claims.
 
 ## Artifacts
 

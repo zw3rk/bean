@@ -7,9 +7,16 @@ date: 2026-07-04
 # Kalxas hardening — completion hand-off
 
 Close-out of the `/goal` run ([2026-07-04-kalxas-hardening-goal.md](2026-07-04-kalxas-hardening-goal.md)).
-Every **autonomously-doable** blueprint task is landed, deployed, and verified; the remainder is
-**operator-gated** on credentials I don't hold (CF write token, Hetzner Robot, secret material, R2).
-All code/infra commits are **local (unpushed)** — you push/merge.
+Most repo-local/autonomously-doable blueprint tasks are landed, deployed, and verified; the remaining
+items are either **operator-gated** on credentials I don't hold (CF write token, Hetzner Robot, secret
+material, R2) or explicitly listed below as source-level follow-up. All code/infra commits are
+**local (unpushed)** — you push/merge.
+
+**2026-07-05 source refresh:** D3 is **not fully closed**. The enricher verifies body/key consistency
+before emitting enriched rows, but current ClickHouse schema has no `hash_verified` field and public
+`/v1/block-contents` / `/v1/tx-detail` still decode raw coordinator bytes without independently
+checking the requested hash. Treat D3 as **D3a landed, D3b/D3c open** until verified-status
+propagation and public refusal/labeling exist.
 
 ## Done + deployed + verified this run
 
@@ -54,9 +61,9 @@ G2 (kill-switch runbook), K3 (verified — no `SENTRY_COLLECTOR_URL` secret drif
 4. **An R2 bucket + write token** (**J2/J3**): for the `events.cbor.log → R2` backup (J1 confirmed NO
    off-box backup exists — `events.cbor.log`/`sentry.events` are RAID1-only). Then I build the continuous
    ship + first restore drill.
-5. **Decision on I4** (fly app rename `bean-sentry-preview` → `bean-sentry`): fly has no in-place rename —
-   it's a new-app migration (IPs, secrets, machines), disruptive. Keep the current name, or schedule a
-   window. Parked as high-risk.
+5. **I4 decision is no longer pending:** keep the current fly app name `bean-sentry-preview`. The name is
+   cosmetically stale, but the dedicated IPs are load-bearing in relay DNS and fly has no in-place rename.
+   Revisit only if product requirements justify a new-app/IP/DNS migration.
 
 ## Follow-ups filed (non-blocking)
 - **#57** — root-cause the events.jsonl region the CH parser chokes on (ingest-side; loader is now
@@ -67,6 +74,8 @@ G2 (kill-switch runbook), K3 (verified — no `SENTRY_COLLECTOR_URL` secret drif
 - **#59 mechanism** — the enricher offset file (`.enricher-replay-offset`) persists on first-pass
   completion; the incremental delta-only passes + memory drop follow. Tested by the equivalence
   regression; watch that `block_contents` stays fresh.
+- **D3b/D3c** — propagate verified/mismatch state out of the enricher and make public raw-body decode
+  refuse or label mismatches. Enricher-only verification is not the same as coordinator verify-on-write.
 
 ## Verify / spot-checks
 - `make verify-cf-workers` (D4) — coordinator auth + observatory stamp/CSP.

@@ -24,10 +24,10 @@ current substrate does not have). **Date:** 2026-06-29.
 
 ## What this covers
 
-The post-implementation parity backlog is **0** (75/102 served). These six remain `feasible: no` —
-they are **not silent gaps**, they are deliberate "build the dedicated index only on a concrete
-product need" deferrals. This plan makes each one an actionable, independently-shippable increment
-with a step-by-step checklist, so any one can be picked up and finished without re-discovery.
+The post-implementation parity backlog is **0** (75/102 served in the original scorecard, then 81/102
+after these six). These six **no longer remain `feasible: no`**: they were built as dedicated
+index/iterator increments and flipped to served/partial in the manifest. The checklist below is the
+as-built record of what landed, not an open work queue.
 
 | # | Koios endpoint(s) | Increment | Effort |
 |---|---|---|---|
@@ -37,8 +37,8 @@ with a step-by-step checklist, so any one can be picked up and finished without 
 | D | `epoch_block_protocols` | **Header proto-version index** + per-epoch aggregation | L |
 | E | `tx_outs_epoch` | **By-slot output index** + epoch→slot range scan | M |
 
-A and B are coupled (B needs A); C/D/E are independent. Each increment, when it lands, flips its
-manifest entries from `feasible: "no"` → served and ratchets the `make koios-parity` floor.
+A and B were coupled (B needed A); C/D/E were independent. Each increment landed with manifest entries
+flipped from `feasible: "no"` to served/partial and a ratcheted `make koios-parity` floor.
 
 ## Shared patterns (learned from WS-1..WS-4 — reuse verbatim)
 
@@ -75,13 +75,13 @@ page is the last). Cursor paging (not offset) because it is O(1)-resumable and s
 ingest, and the key order is already sorted.
 
 ### Steps
-- [ ] **A.1** Add a small `Page` helper in `bean-index/.../http/` (parse `limit`/`after` from the
+- [x] **A.1** Add a small `Page` helper in `bean-index/.../http/` (parse `limit`/`after` from the
   `HttpExchange`; clamp `limit`; hex-decode `after`). Mirror the existing `RichHttpServer` query-param
   helpers (`longQuery`, `intQuery`, `queryParam`).
-- [ ] **A.2** Decide the envelope shape and document it (a `lode/research/` note or inline Javadoc) so
+- [x] **A.2** Decide the envelope shape and document it (a `lode/research/` note or inline Javadoc) so
   every list route is consistent. Add it to ADR-0032's "Koios field names" convention (Koios uses the
   `Range` header + `limit`/`offset`; we expose cursor params but keep Koios-recognisable field names).
-- [ ] **A.3** Unit test the `Page` helper (limit clamping, bad `after` → 400, empty/last-page cursor).
+- [x] **A.3** Unit test the `Page` helper (limit clamping, bad `after` → 400, empty/last-page cursor).
 
 **Done when:** the helper exists + is tested; no route yet (B/E consume it).
 
@@ -98,12 +98,12 @@ multimaps. Whole-chain `allMatches()` would OOM; a **paged distinct-key iterator
 InMemory needs a sorted view of the keyset.
 
 ### Steps
-- [ ] **B.1** Add to `QueryIndex` (default-empty, like `forEachMetadata`):
+- [x] **B.1** Add to `QueryIndex` (default-empty, like `forEachMetadata`):
   `List<byte[]> distinctAddresses(byte[] afterOrNull, int limit)` and
   `List<Credential> distinctStakeCredentials(byte[] afterOrNull, int limit)` — or a single generic
   `pageDistinctKeys(Store store, after, limit)`; return the page of keys (caller derives the cursor
   from the last key). Keep it on the read interface only.
-- [ ] **B.2** Implement in the four backends:
+- [x] **B.2** Implement in the four backends:
   - `InMemoryIndex`: a `TreeMap`/sorted view over `byAddress.keySet()` (or sort-on-demand); seek past
     `after`, take `limit`.
   - `OffHeapIndex`: iterate `byAddress.entries()`, skip-while `key <= after`, collect distinct keys
@@ -112,13 +112,13 @@ InMemory needs a sorted view of the keyset.
   - `RocksDbIndex`: `RocksIterator.seek(after)` on `Cf.BY_ADDRESS`, walk distinct `variablePrefix`
     keys until `limit`.
   Add the same for `byStakeCred` (account_list).
-- [ ] **B.3** `EntityApi.addressList(after, limit)` / `accountList(after, limit)`: map keys → bech32
+- [x] **B.3** `EntityApi.addressList(after, limit)` / `accountList(after, limit)`: map keys → bech32
   (address / `stake1…` via `Addresses`/`CardanoAddress`), wrap in the **A** envelope.
-- [ ] **B.4** `RichHttpServer` routes `GET /addresses`, `GET /accounts` (using the `Page` helper).
-- [ ] **B.5** Tests: a route test (seed N addresses across 2 blocks; assert page size, `next_cursor`
+- [x] **B.4** `RichHttpServer` routes `GET /addresses`, `GET /accounts` (using the `Page` helper).
+- [x] **B.5** Tests: a route test (seed N addresses across 2 blocks; assert page size, `next_cursor`
   resumes without overlap/gap, last page `next_cursor: null`); a backend-equivalence assertion
   (InMemory vs OffHeap same page for the same cursor); negative (bad `after` 400).
-- [ ] **B.6** Manifest: flip `/address_list`, `/account_list` to `rich` `partial` (paged), ratchet the
+- [x] **B.6** Manifest: flip `/address_list`, `/account_list` to `rich` `partial` (paged), ratchet the
   floor.
 
 **Effort:** M (read-only, no new store; the distinct-key iteration across 4 backends is the work).
@@ -138,29 +138,29 @@ key `stakeCredKey ++ slot ++ seq`, value `(type, slot, txId, poolId?/drep?)` whe
 note it.)
 
 ### Steps
-- [ ] **C.1** `IndexMutation.PutAccountUpdate(Credential stake, byte type, long slot, byte[] txId, byte[] target)`
+- [x] **C.1** `IndexMutation.PutAccountUpdate(Credential stake, byte type, long slot, byte[] txId, byte[] target)`
   (`target` = pool id for delegation, empty otherwise). Defensive-copy byte[]s (compact ctor), as
   `ApplyMint` does.
-- [ ] **C.2** `BlockProjector`: in the valid-tx branch, walk `tx` certificates and emit a
+- [x] **C.2** `BlockProjector`: in the valid-tx branch, walk `tx` certificates and emit a
   `PutAccountUpdate` for each `Cert.RegStaking` / `Cert.UnRegStaking` / `Cert.DelegStaking` /
   `Cert.RegDeleg`. **Note:** `BlockProjector` currently does not read `tx.certs()` — confirm the
   `Transaction` cert accessor and thread it (this is the one genuinely new ingest hook).
-- [ ] **C.3** New store across the four backends (WS-3 template):
+- [x] **C.3** New store across the four backends (WS-3 template):
   - `InMemoryIndex`: `Map<Credential, List<AccountUpdate>>` + undo (pop last on rollback).
   - `OffHeapIndex`: `LsmSortedStore accountUpdates` (`MergePolicy.KeepAll`), keyed by `credKey(stake)`.
   - `RocksDbIndex`: `Cf.ACCOUNT_UPDATES` (**bump `SCHEMA_VERSION` 2→3 + add to the test `CF_NAMES`**),
     keyed by `variablePrefix(credKey) ++ slot ++ txId`.
   - `LayeredLsmIndex`: base∪overlay merge, sorted by slot.
-- [ ] **C.4** `IndexCodecs.encodeAccountUpdate/decodeAccountUpdate` (mirror `encodeMintEvent`).
-- [ ] **C.5** `QueryIndex.accountUpdates(Credential)` (default empty + 4 overrides).
-- [ ] **C.6** `LedgerEntityApi` (Tier-2, but the data is index-side here) or `EntityApi`:
+- [x] **C.4** `IndexCodecs.encodeAccountUpdate/decodeAccountUpdate` (mirror `encodeMintEvent`).
+- [x] **C.5** `QueryIndex.accountUpdates(Credential)` (default empty + 4 overrides).
+- [x] **C.6** `LedgerEntityApi` (Tier-2, but the data is index-side here) or `EntityApi`:
   `accountUpdates(stakeCred)` → JSON array (action, slot, tx_hash, target). `account_update_history`
   is the same data (Koios's non-deprecated alias) — one method, two manifest entries.
-- [ ] **C.7** `RichHttpServer` route `GET /account/{stake}/updates`.
-- [ ] **C.8** Tests: seed reg→deleg→dereg across slots; assert ordered events + a **rollback
+- [x] **C.7** `RichHttpServer` route `GET /account/{stake}/updates`.
+- [x] **C.8** Tests: seed reg→deleg→dereg across slots; assert ordered events + a **rollback
   regression** (roll back the dereg → event drops); backend equivalence; negative (unknown account →
   empty).
-- [ ] **C.9** Manifest: `/account_updates`, `/account_update_history` → `rich` `partial` (events;
+- [x] **C.9** Manifest: `/account_updates`, `/account_update_history` → `rich` `partial` (events;
   withdrawals still need reward state), ratchet the floor.
 
 **Effort:** L (new store across 4 backends + the new cert ingest hook + schema bump).
@@ -178,26 +178,26 @@ carries decoded transactions, not the header proto version.
 `EpochBoundaries.epochOf(slot)`.
 
 ### Steps
-- [ ] **D.1** Thread the header protocol version into ingest: add `int protocolMajor, int protocolMinor`
+- [x] **D.1** Thread the header protocol version into ingest: add `int protocolMajor, int protocolMinor`
   (or a `ProtocolVersion`) to `IngestBlock` (or a sibling per-block fact), populated where blocks are
   decoded for the index (the N2N follow / from-genesis fold path that builds `IngestBlock`). Confirm
   the header decode (`network-protocols` block-fetch `BlockHeader` / the Conway header_body) exposes
   the version.
-- [ ] **D.2** `IndexMutation.PutBlockProtocol(long slot, int major, int minor)` (or fold into a
+- [x] **D.2** `IndexMutation.PutBlockProtocol(long slot, int major, int minor)` (or fold into a
   block-level fact) + `BlockProjector` emits it once per block.
-- [ ] **D.3** Store: a compact per-(major,minor) counter is cheap, but per-epoch needs the slot→epoch
+- [x] **D.3** Store: a compact per-(major,minor) counter is cheap, but per-epoch needs the slot→epoch
   map. Simplest heap-safe store: `LsmSortedStore blockProto` keyed by `epoch(8B) ++ major ++ minor`,
   `MergePolicy.Accumulate(SUM)` (a count). Compute `epoch = EpochBoundaries.epochOf(slot)` at apply
   time — **but the index has no `EpochBoundaries`** (it doesn't know the network); inject the
   slot→epoch function (from genesis) into the index, or key by slot and aggregate at query time.
   Prefer **inject `LongUnaryOperator slotToEpoch`** into the index at construction (from `BeanIndexMain`
   genesis), keep the store keyed by epoch. 4-backend store + codec as usual.
-- [ ] **D.4** `QueryIndex.blockProtocols(long epoch)` (default empty + 4 overrides) → list of
+- [x] **D.4** `QueryIndex.blockProtocols(long epoch)` (default empty + 4 overrides) → list of
   `(major, minor, count)`.
-- [ ] **D.5** `EntityApi`/route `GET /epoch/{epoch}/block-protocols`.
-- [ ] **D.6** Tests: seed blocks across an epoch boundary with two proto versions; assert per-epoch
+- [x] **D.5** `EntityApi`/route `GET /epoch/{epoch}/block-protocols`.
+- [x] **D.6** Tests: seed blocks across an epoch boundary with two proto versions; assert per-epoch
   counts; rollback regression; backend equivalence. Negative: an epoch with no blocks → empty.
-- [ ] **D.7** Manifest: `/epoch_block_protocols` → `rich` `covered`, ratchet the floor.
+- [x] **D.7** Manifest: `/epoch_block_protocols` → `rich` `covered`, ratchet the floor.
 
 **Effort:** L (the header-version ingest threading is the hard part — it touches the follow/fold paths,
 not just the index).
@@ -212,24 +212,24 @@ unbounded. Use `EpochBoundaries.firstSlotOf(epoch)..firstSlotOf(epoch+1)` for th
 output index + the **A** paging.
 
 ### Steps
-- [ ] **E.1** Decide the index: outputs are keyed by `OutputRef` (tx-id+index); add a `bySlot` index
+- [x] **E.1** Decide the index: outputs are keyed by `OutputRef` (tx-id+index); add a `bySlot` index
   `slot → refKey*` (`MergePolicy.KeepAll`), emitted in `BlockProjector.projectCreateOutput`. (Or:
   reuse the existing `IndexPoint`/`createdAt` on `Match` + a slot→ref secondary index.) 4-backend
   store + codec.
-- [ ] **E.2** `QueryIndex.outputsBySlotRange(long fromSlot, long toSlot, byte[] after, int limit)` —
+- [x] **E.2** `QueryIndex.outputsBySlotRange(long fromSlot, long toSlot, byte[] after, int limit)` —
   page the refs in the slot range, resolve to `Match`. (Cap heap by streaming + the A page.)
-- [ ] **E.3** Inject `slotToEpoch`/`firstSlotOf` (genesis) so the route accepts an `epoch` and maps to
+- [x] **E.3** Inject `slotToEpoch`/`firstSlotOf` (genesis) so the route accepts an `epoch` and maps to
   the slot range (shares D.3's injected epoch function — do D and E together).
-- [ ] **E.4** `EntityApi`/route `GET /epoch/{epoch}/tx-outs` (paged via **A**).
-- [ ] **E.5** Tests: seed outputs across an epoch boundary; assert only the epoch's outputs, paged;
+- [x] **E.4** `EntityApi`/route `GET /epoch/{epoch}/tx-outs` (paged via **A**).
+- [x] **E.5** Tests: seed outputs across an epoch boundary; assert only the epoch's outputs, paged;
   backend equivalence; rollback regression; negative (empty epoch).
-- [ ] **E.6** Manifest: `/tx_outs_epoch` → `rich` `partial` (paged), ratchet the floor.
+- [x] **E.6** Manifest: `/tx_outs_epoch` → `rich` `partial` (paged), ratchet the floor.
 
 **Effort:** M–L (new by-slot store; shares the genesis epoch-map plumbing with D).
 
 ---
 
-## Sequencing & shared plumbing
+## Sequencing & shared plumbing (historical)
 
 1. **A** first (paging contract) — B and E consume it.
 2. **B** (address_list/account_list) — pure read-only, lowest risk; good first real increment.
@@ -238,15 +238,11 @@ output index + the **A** paging.
    index; build that plumbing once (a `LongUnaryOperator`/`EpochBoundaries` handle passed to the index
    constructor in `BeanIndexMain`), then D and E layer on it.
 
-**Cross-cutting for every increment:** each new `QueryIndex` method gets a default + 4 overrides; each
-new store bumps `RocksDbIndex.SCHEMA_VERSION` and the test `CF_NAMES`; each ships +/- and regression
-tests; each flips its manifest entry from `feasible: "no"` → served and bumps the
-`koios-parity-stack.test.ts` floor (`served >= N`, `trueBacklog === 0` stays). Land each on its own
-worktree, rebase + ff into master per the checkpoint flow.
+**Cross-cutting as-built rule:** each new `QueryIndex` method got a default + backend overrides; new
+stores bumped RocksDB schema/CF expectations where needed; +/- and regression tests landed; manifest
+entries moved from `feasible: "no"` to served/partial and kept `trueBacklog === 0`.
 
 ## Decision gate (per ADR-0031 addendum)
 
-These are **opt-in increments**, built only on a concrete product need. Order of likely value:
-**C** (account activity — real wallet/explorer use) > **B** (address/account directories) > **D/E**
-(epoch analytics — niche). Reassess before starting each; none blocks the 75/102 + 0-backlog parity
-status already achieved.
+These were originally **opt-in increments**. They are now complete; the remaining Koios decisions live
+in [koios-parity-roadmap.md](koios-parity-roadmap.md) Phase 4/5 and ADR-0031/0032.

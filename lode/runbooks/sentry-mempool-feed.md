@@ -98,8 +98,9 @@ Most durable chain/index inputs are expected on the existing boxes; verify befor
 
 1. **Prefer collector/R2 fleet evidence when it exists.** For the production path, archive a dated,
    redacted sentry-fleet plus Cloudflare collector/R2 evidence bundle and set
-   `SENTRY_COLLECTOR_R2_EVIDENCE=<bundle>`. Legacy aliases
-   `SENTRY_MEMPOOL_FLEET_EVIDENCE` and `SENTRY_FLEET_MEMPOOL_EVIDENCE` remain accepted. The bundle
+   `SENTRY_COLLECTOR_R2_EVIDENCE=<bundle>`. Older names such as
+   `SENTRY_MEMPOOL_FLEET_EVIDENCE` and `SENTRY_FLEET_MEMPOOL_EVIDENCE` appear in historical notes, but
+   current `scripts/cnt-dex-gate-preflight.sh` does not read them. The bundle
    should prove which sentries were running, their network/region, inbound TxSubmission2 counters,
    body upload counters, ClickHouse/public-route agreement, R2 body-route availability, and stream/UI
    artifacts. This satisfies the preflight mempool-feed marker without requiring a local stock node.

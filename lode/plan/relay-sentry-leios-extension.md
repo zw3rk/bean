@@ -1,21 +1,22 @@
 ---
 type: Plan
-title: "Relay + sentry cleanup and leios extension (app rename, 256 MB, per-network hot keys, :3003 leios)"
+title: "Relay + sentry cleanup and leios extension (app-name decision, 256 MB, per-network hot keys, :3003 leios)"
 ---
 
 # Relay + sentry cleanup and leios extension
 
-> Historical note, 2026-07-04: the Leios relay topology described below predates the FAD-11
-> hardening in [the forge adoption defect fixes report](../reports/2026-07-04-forge-adoption-defect-fixes.md).
-> Current Fly Leios relay mode is explicit `LEIOS_MODE=public-upstream|producer-fanout`; the `leios`
-> process group fans out on `:3003` and dials `LEIOS_UPSTREAM_HOST/PORT`. There is no deployed Leios
-> producer dial-in `:4003` service in the current `cloud/relay-fly/fly.toml`. Treat the `:3003/:4003`
-> topology notes below as superseded unless a future design deliberately restores producer dial-in.
+> Source refresh, 2026-07-05: the active Fly `leios` process group now runs
+> `/entrypoint-leios-relay.sh`, not the older public-hub follower. `cloud/relay-fly/fly.toml` sets
+> `LEIOS_LISTEN=3003` and `LEIOS_UPSTREAM_LISTEN=4003`, and the script's dry-run/test path emits
+> `LEIOS_MODE=producer-dial-in`. The older `entrypoint-leios.sh`
+> `public-upstream`/`producer-fanout` modes are historical/test-covered only.
 
 Four owner-requested changes to the fly relay (`cloud/relay-fly`, app `bean-relays`) and sentry
-(`cloud/sentry-fly`, app `bean-sentry`), plus the adoption context that reframes the leios piece.
+(`cloud/sentry-fly`, current app `bean-sentry-preview`), plus the adoption context that reframes the
+leios piece.
 
-1. Rename the sentry fly app `bean-sentry-preview` → `bean-sentry`.
+1. Keep the sentry Fly app name `bean-sentry-preview` unless product requirements change; current
+   source and handoffs no longer treat `bean-sentry` as a pending rename.
 2. Lock the deploy tier to **256 MB** (kill the doc mismatch that claimed 512 MB).
 3. Keys policy: testnets **share cold + VRF keys**, but each network gets its **own hot keys**.
 4. Extend the relay **and** sentry to **leios (magic 164)** on port **3003** (not 3004 — see the map).
@@ -72,10 +73,9 @@ Do on a feature branch off master (all files are byte-identical to master today)
   512 if OOM" lines in `relay-fly/README.md` + `relay-fly/fly.toml` demoted to a *proven-OOM last
   resort*. **Untouched:** the unrelated block-store `512MB` default (`SealPolicy`/`HistoryRetention`/
   ADR-0020/0024 — different concept).
-- **A2 · Sentry rename** *(item 1, config+docs; live migration deferred)* — DONE (config+docs).
-  `cloud/sentry-fly/fly.toml` `app = "bean-sentry"` + a banner; `README` + `lode/` docs updated; the
-  owner-gated live migration (IPs, secrets, `relays.zw3rkpool.com` DNS, destroy-old) is
-  [bean-sentry-rename-migration.md](../runbooks/bean-sentry-rename-migration.md).
+- **A2 · Sentry Fly app name** *(item 1, superseded)* — DECIDED: keep `bean-sentry-preview`.
+  Current `cloud/sentry-fly/fly.toml` and the hardening handoffs target the existing app name; the old
+  rename migration runbook is historical and owner-gated only if product requirements change.
 - **A3 · Keys policy** *(item 3)* — DONE (docs). Testnets share cold + VRF keys; each network gets its
   own **relay-auth** hot credential (distinct `counter`) **and** its own **KES + opcert** (own
   key-period counter). Encoded in `keys/README.md` (local), `multi-network-relay.md`, and `CLAUDE.md`.
@@ -109,12 +109,14 @@ Do on a feature branch off master (all files are byte-identical to master today)
 
 ## Sequencing
 
-A1 → A2 → A3 done (docs/config). A4 next (code + TDD, master). Then rebase A4 into `leios-m8` and add
-B1/B2 there. B3 is a separate adoption milestone.
+A1/A3 are done (docs/config) and A2 is superseded by the keep-current-name decision. A4 next (code +
+TDD, master). Then rebase A4 into `leios-m8` and add B1/B2 there. B3 is a separate adoption
+milestone.
 
 ## Commits
 
 `docs(claude): document handoff-document convention` (pre-existing staged) · `docs: encode relay/sentry
-fly port map (leios=3003)` · `docs(relay): lock 256mb tier, demote 512 fallback` · `docs(sentry): rename
-fly app to bean-sentry + migration runbook` · `docs(keys): per-network hot keys over shared cold keys` ·
+fly port map (leios=3003)` · `docs(relay): lock 256mb tier, demote 512 fallback` · historical
+`docs(sentry): rename fly app to bean-sentry + migration runbook` superseded by the keep-name decision ·
+`docs(keys): per-network hot keys over shared cold keys` ·
 `docs(plan): relay/sentry cleanup + leios extension` · (A4) `relay: allow explicit magic= in --net spec`.

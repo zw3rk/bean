@@ -15,6 +15,10 @@ This top-level report is the **index + synthesis**. Every finding's full
 Description / Impact / Recommendation lives in the per-area file under
 [`findings/`](findings/). IDs here match the IDs there exactly.
 
+> **2026-07-05 source refresh:** this audit is a historical snapshot. Keep `COORD-1` open beyond the
+> enricher-only mitigation, but the following cloud/fleet rows are fixed/superseded in current source:
+> `COORD-2`, `COORD-3`, `API-1`, `API-2`, and `INFRA-1`.
+
 ---
 
 ## 1. Method & coverage
@@ -201,11 +205,11 @@ vault/argv/keygen-stdout exposure `KEYS-3`/`INFRA-1`/`RELAY-12`).
 | RELAY-5 | relay | `SwarmBodyFetcher` caches an unverified body against the requested hash | `SwarmBodyFetcher.java:57-75` |
 | RELAY-6 | relay | PeerSharing-discovered peers dialed without `PublicPeerFilter` (internal-scan vector) | `RelayBootstrapDialer.java:288-357` |
 | RELAY-7 | relay | `RelayTxForwarder` bounds tx count (1024) but not tx size → inbound-tx memory DoS | `RelayTxForwarder.java:77-98` |
-| COORD-2 | cloud | Claim/PUT/bloom auth skipped entirely when `AUTH_TOKEN` unset (fail-open) **[verified]** | `coordinator-cf/worker.ts:51-59,129-133,205-206` |
-| COORD-3 | cloud | Unbounded claim/put bodies + attacker item count → DoS / R2 disk-fill, no rate limit | `coordinator-cf/worker.ts:104,135` |
-| API-1 | cloud | `dexOrderbookFillsSql`/`dexOhlcSql` interpolate `pair` (injection-safe only via callsite regex) | `sentry-api-cf/panels.ts:272,296` |
-| API-2 | cloud | `CORS: *` + POST + `authorization` on a worker that also has write (ingest) routes | `sentry-api-cf/rest.ts:61-65,358-368` |
-| INFRA-1 | infra | Coordinator/collector bearer tokens placed on the JVM command line (`ps`/`/proc`) | `sentry-fly/entrypoint.sh:86-97` |
+| COORD-2 | cloud | **FIXED after audit:** claim/PUT/bloom auth skipped entirely when `AUTH_TOKEN` unset (fail-open) | `coordinator-cf/test/auth-bounds.test.ts` |
+| COORD-3 | cloud | **FIXED after audit:** unbounded claim/put bodies + attacker item count → DoS / R2 disk-fill | `coordinator-cf/test/auth-bounds.test.ts` |
+| API-1 | cloud | **FIXED after audit:** `dexOrderbookFillsSql`/`dexOhlcSql` pair self-guards | `sentry-api-cf/test/panels.test.ts` |
+| API-2 | cloud | **FIXED after audit:** write-route CORS scoped away from wildcard public GET CORS | `sentry-api-cf/test/write-route-cors.test.ts` |
+| INFRA-1 | infra | **FIXED after audit:** coordinator/collector bearer tokens removed from JVM command line | `cloud/sentry-fly/entrypoint.sh:86-99` |
 | CRYPTO-1 | crypto | Hand-rolled BIP340 Schnorr verification is the wired production verifier | `SchnorrBip340.java:39-96` (wired `BuiltinCrypto.java:169`) |
 | FFM-1 | crypto | `SchnorrBip340Native` passes raw 32-byte x-only key where a parsed 64-byte struct is expected (OOB; latent) | `SchnorrBip340Native.java:56-96` |
 | KEYS-1 | keys | `PoolKeys` record holds hot KES/VRF secret keys without defensive copy | `PoolKeys.java:43-48` |

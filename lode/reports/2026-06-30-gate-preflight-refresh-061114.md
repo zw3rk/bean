@@ -11,6 +11,10 @@ source-authority, or final landing gates.
 
 Run id: `20260630T061114Z`
 
+**2026-07-05 source refresh:** the archived files below are historical output. Current
+`scripts/cnt-dex-gate-preflight.sh` writes an evidence directory via `--out-dir=<dir>` and uses the
+unified lane name `minswap-v2`; it no longer accepts `--out` or `minswap-v2-package`.
+
 Artifacts:
 
 - Baseline:
@@ -22,13 +26,13 @@ Command:
 
 ```sh
 scripts/cnt-dex-gate-preflight.sh \
-  --out=lode/reports/cnt-dex-gate-preflight-20260630T061114Z/preflight.properties
+  --out-dir=lode/reports/cnt-dex-gate-preflight-20260630T061114Z
 
 SENTRY_RELEASE_TARBALL=build/bean-sentry-dist-fbb64de1d.tar.gz \
 SENTRY_RELEASE_HASH=sha256-FWY9Lb2oKfsrZ1+8JsEcdlDblUHHH4GAZ4r4+rTlW6M= \
   scripts/cnt-dex-gate-preflight.sh \
-  --require-lane=minswap-v2-package \
-  --out=lode/reports/cnt-dex-gate-preflight-20260630T061114Z/preflight-with-sentry-release.properties
+  --require-lane=minswap-v2 \
+  --out-dir=lode/reports/cnt-dex-gate-preflight-20260630T061114Z
 ```
 
 ## Result

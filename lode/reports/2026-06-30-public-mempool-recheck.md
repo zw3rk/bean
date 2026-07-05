@@ -25,9 +25,12 @@ bash scripts/public-mempool-recheck.sh \
   --run-id=20260629T211525Z
 ```
 
-The wrapper archives `/v1/status`, `/v1/mempool`, and a validated summary. It accepts an empty route
-by default for drift checks, and has future fail-closed flags for controlled-feed proof:
-`--require-rows`, `--require-body`, and `--max-age-seconds=<seconds>`.
+The archived 2026-06-29 evidence contains `status.json`, `public-mempool.json`, and
+`public-mempool-summary.json`. Current `scripts/public-mempool-recheck.sh` archives `/v1/mempool`,
+body fetch lists/samples, and `summary.properties`; it accepts an empty route by default for drift
+checks and has fail-closed flags `--require-rows` and `--require-body`. It does **not** accept
+`--max-age-seconds` and does not fetch `/v1/status`; use the public DEX/CNT or operational evidence
+scripts when Worker status metadata is needed.
 
 ## Public status
 
