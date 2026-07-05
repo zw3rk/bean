@@ -207,7 +207,7 @@ public record NodeConfig(
    * source of truth for the flag {@code FullNodeMain} passes to {@code followMultiPeer}.
    */
   public boolean abandonOwnForkAtEqualHeight() {
-    return producerMode && relays.isEmpty();
+    return producerMode && (relays.isEmpty() || abandonEqualHeightFork);
   }
 
   /** Parse the command-line arguments into a {@link NodeConfig}. */
