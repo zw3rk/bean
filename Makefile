@@ -93,7 +93,7 @@ C_CY  := \033[36m
         bean-index-query-profile-graph \
         sentry sentry-ingest sentry-enricher sentry-forktracker sentry-coordinator sentry-dist sentry-release \
         coordinator-cf-test coordinator-cf-dev coordinator-cf-smoke coordinator-cf-secret coordinator-cf-deploy \
-        sentry-api-cf-test sentry-api-cf-dev sentry-api-cf-deploy sentry-api-cf-smoke \
+        sentry-api-cf-test sentry-api-cf-dev observatory-dev sentry-api-cf-deploy sentry-api-cf-smoke \
         koios-parity koios-parity-live koios-parity-bean-index-live \
         sentry-fly-deploy sentry-fly-logs sentry-fly-mem sentry-fly-events sentry-fly-scale sentry-fly-status \
         dist-relay relay-fly-deploy relay-fly-logs relay-fly-mem relay-fly-scale relay-fly-status relay-fly-health
@@ -294,6 +294,9 @@ sentry-api-cf-test: ## 🧪 Test the observatory API/stream pure modules (chain-
 
 sentry-api-cf-dev: ## 🌩  Run the observatory Worker locally (miniflare; SSE stream + REST)
 	$(NIX_CF) sh -c 'cd cloud/sentry-api-cf && wrangler dev'
+
+observatory-dev: ## 🔭 Fast-iteration SPA dev server (real prod data, live-reload, zero Cloudflare deps)
+	$(NIX_CF) node scripts/observatory-dev.mjs
 
 sentry-api-cf-deploy: ## 🚀 Publish the observatory Worker (needs wrangler login + secrets)
 	$(NIX_CF) bash scripts/sentry-api-cf-deploy.sh

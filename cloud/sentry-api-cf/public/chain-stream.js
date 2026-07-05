@@ -214,7 +214,13 @@ export function connectChainStream(apiBase, network, mountEl, opts = {}) {
   // WebSocket (Hibernation) so the server can PUSH in real time: a WS survives DO eviction (it lives in
   // getWebSockets()), unlike an SSE writer — so the 2 s alarm poll's `update` reaches us as the block
   // lands, with NO client-side polling. (The DO persists its network so the alarm can poll post-eviction.)
-  const wsUrl = apiBase.replace(/^http/, "ws") + "/v1/stream?network=" + encodeURIComponent(network);
+  //
+  // Dev override: the local observatory-dev.mjs server injects window.__OBSERVATORY_WS_BASE so the
+  // SPA connects the WebSocket directly to prod (sentry-api.kalxas.com) rather than to localhost —
+  // the /v1/stream endpoint is stealth-gate-exempt and does not need auth. In prod this property is
+  // absent so the same-origin apiBase (the Worker host) is used unchanged.
+  const wsBase = (typeof window !== "undefined" && window.__OBSERVATORY_WS_BASE) || apiBase;
+  const wsUrl = wsBase.replace(/^http/, "ws") + "/v1/stream?network=" + encodeURIComponent(network);
 
   /** @type {ChainLayout|null} the last layout we rendered — the FLIP's `prev`. */
   let lastLayout = null;

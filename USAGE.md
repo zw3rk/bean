@@ -481,3 +481,31 @@ nix develop -c bash scripts/offload-db-to-cardano.sh /path/to/other/worktree
   to clobber an existing destination — so it won't step on another worktree that
   is mid-offload or running a node. Run it per-worktree (each session offloads its
   own); it leaves active worktrees untouched.
+
+## Observatory SPA dev server (`make observatory-dev`)
+
+Fast-iteration dev harness for the `sentry.kalxas.com` SPA (`cloud/sentry-api-cf/public/`).
+No bundler, no Cloudflare deps, zero external npm packages — pure Node 18+ built-ins.
+
+```sh
+make observatory-dev              # serves http://localhost:8788/ (default port)
+PORT=9000 make observatory-dev    # custom port
+```
+
+What it does:
+
+- **SPA static files** from `cloud/sentry-api-cf/public/` on PORT (default `8788`).
+- **REST proxy** `/v1/*` → `https://sentry-api.kalxas.com/v1/*` with `Authorization: Basic kalxas:beta`
+  injected. The browser sees same-origin JSON (no CORS friction); the SPA's `/v1/networks`, `/v1/blocks`,
+  `/v1/pools`, etc. all work transparently against real prod data.
+- **WebSocket straight to prod**: the dev server injects `window.__OBSERVATORY_WS_BASE = 'wss://sentry-api.kalxas.com'`
+  into `index.html`. `chain-stream.js` uses that override (or falls back to `apiBase` = `location.origin`
+  in prod). The `/v1/stream` WebSocket is stealth-gate-exempt — no auth required.
+- **Live-reload** via SSE at `/__livereload` + `fs.watch(public/, {recursive:true})`:
+    - `.css` changes → hot-swap the matching `<link>` href (cache-bust query, NO full reload — preserves
+      scroll position, open panels, selected network chip, etc.)
+    - `.js` / `.html` changes → `location.reload()`
+  Changes are debounced 50 ms so a single save doesn't trigger two reloads.
+
+For fullstack work (Worker logic changes or SQL queries against ClickHouse) use `make sentry-api-cf-dev`
+(wrangler miniflare) together with an SSH tunnel to the ClickHouse instance on the intelligence box.
