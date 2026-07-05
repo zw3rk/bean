@@ -107,6 +107,91 @@ final class AnchorResolverTest {
     assertArrayEquals(responseBody, r.bytes(), "the verified bytes are returned");
   }
 
+  // ── ADR-0036 FailReason: each resolver return site maps 1:1 to a FailReason (+ status/final_url) ──
+
+  @Test
+  void okCarriesNoneReasonStatus200AndFinalUrl() {
+    responseBody = "pool metadata".getBytes(StandardCharsets.UTF_8);
+    responseCode = 200;
+    AnchorResolver.Result r = allowAll(1 << 20).resolve(url(), Blake2b.hash256(responseBody));
+    assertEquals(AnchorResolver.FailReason.NONE, r.reason(), "OK ⇒ NONE");
+    assertEquals(200, r.httpStatus(), "OK carries the 200 status");
+    assertEquals(url(), r.finalUrl(), "OK reports the (final) URL reached");
+  }
+
+  @Test
+  void mismatchCarriesHashMismatchReason() {
+    responseBody = "tampered".getBytes(StandardCharsets.UTF_8);
+    responseCode = 200;
+    byte[] wrong = Blake2b.hash256("the registered document".getBytes(StandardCharsets.UTF_8));
+    AnchorResolver.Result r = allowAll(1 << 20).resolve(url(), wrong);
+    assertEquals(AnchorResolver.Verdict.MISMATCH, r.verdict());
+    assertEquals(AnchorResolver.FailReason.HASH_MISMATCH, r.reason());
+    assertEquals(200, r.httpStatus(), "the 200 that produced the mismatched body");
+  }
+
+  @Test
+  void httpErrorCarriesReasonAndTerminalStatus() {
+    responseBody = new byte[0];
+    responseCode = 404;
+    AnchorResolver.Result r = allowAll(1 << 20).resolve(url(), new byte[32]);
+    assertEquals(AnchorResolver.Verdict.UNFETCHABLE, r.verdict());
+    assertEquals(AnchorResolver.FailReason.HTTP_ERROR, r.reason());
+    assertEquals(404, r.httpStatus(), "the terminal 4xx status is carried");
+  }
+
+  @Test
+  void oversizeCarriesOversizeReason() {
+    responseBody = new byte[100];
+    responseCode = 200;
+    AnchorResolver.Result r = allowAll(16).resolve(url(), Blake2b.hash256(responseBody));
+    assertEquals(AnchorResolver.Verdict.UNFETCHABLE, r.verdict());
+    assertEquals(AnchorResolver.FailReason.OVERSIZE, r.reason());
+  }
+
+  @Test
+  void timeoutCarriesTimeoutReason() {
+    stallBody = true;
+    AnchorResolver.Result r =
+        assertTimeoutPreemptively(
+            Duration.ofSeconds(2),
+            () -> allowAll(1 << 20, Duration.ofMillis(150)).resolve(url(), new byte[32]));
+    assertEquals(AnchorResolver.Verdict.UNFETCHABLE, r.verdict());
+    assertEquals(AnchorResolver.FailReason.TIMEOUT, r.reason());
+  }
+
+  @Test
+  void badSchemeCarriesBadSchemeReason() {
+    AnchorResolver.Result r = allowAll(1 << 20).resolve("file:///etc/passwd", new byte[32]);
+    assertEquals(AnchorResolver.Verdict.BLOCKED, r.verdict());
+    assertEquals(AnchorResolver.FailReason.BAD_SCHEME, r.reason());
+  }
+
+  @Test
+  void ssrfBlockedCarriesSsrfReason() {
+    // Default policy blocks loopback — the SSRF guard fires with SSRF_BLOCKED.
+    AnchorResolver.Result r = new AnchorResolver().resolve(url(), new byte[32]);
+    assertEquals(AnchorResolver.Verdict.BLOCKED, r.verdict());
+    assertEquals(AnchorResolver.FailReason.SSRF_BLOCKED, r.reason());
+  }
+
+  @Test
+  void dnsFailureCarriesDnsReason() {
+    // The reserved .invalid TLD never resolves (RFC 2606) — the guard's getAllByName throws.
+    AnchorResolver.Result r =
+        allowAll(1 << 20).resolve("http://this-host-does-not-exist.invalid/meta", new byte[32]);
+    assertEquals(AnchorResolver.Verdict.UNFETCHABLE, r.verdict());
+    assertEquals(AnchorResolver.FailReason.DNS_FAILURE, r.reason());
+  }
+
+  @Test
+  void unparseableUrlCarriesBadUrlReason() {
+    // A space makes the URI unparseable — URI.create throws before any fetch.
+    AnchorResolver.Result r = allowAll(1 << 20).resolve("http://exa mple/meta", new byte[32]);
+    assertEquals(AnchorResolver.Verdict.BLOCKED, r.verdict());
+    assertEquals(AnchorResolver.FailReason.BAD_URL, r.reason());
+  }
+
   @Test
   void mismatchWhenHashDiffers() {
     responseBody = "tampered".getBytes(StandardCharsets.UTF_8);

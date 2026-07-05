@@ -44,6 +44,10 @@ final class MetadataArchiveTest {
     return (url, hash) -> new AnchorResolver.Result(verdict, bytes);
   }
 
+  private static AnchorFetcher fixed(AnchorResolver.Result result) {
+    return (url, hash) -> result;
+  }
+
   private static AnchorRecord pool(byte[] hash) {
     return new AnchorRecord("preview", "pool", "pool1abc", "https://pool.example/meta.json", hash);
   }
@@ -98,5 +102,91 @@ final class MetadataArchiveTest {
     ArchiveRow row = archive.archive(pool(new byte[32]), 1L);
     assertEquals(
         "UNFETCHABLE", row.hashVerified(), "BLOCKED collapses to the schema's UNFETCHABLE");
+  }
+
+  // ── ADR-0036: the FailReason (+ http_status/final_url) is persisted on the row ──────────────────
+
+  @Test
+  void okRowCarriesReasonStatusAndFinalUrl() {
+    byte[] doc = "{\"ticker\":\"BEAN\"}".getBytes(StandardCharsets.UTF_8);
+    byte[] hash = Blake2b.hash256(doc);
+    AnchorResolver.Result ok =
+        new AnchorResolver.Result(
+            AnchorResolver.Verdict.OK, doc, AnchorResolver.FailReason.NONE, 200, "https://final/x");
+    MetadataArchive archive = new MetadataArchive(fixed(ok), store);
+
+    ArchiveRow row = archive.archive(pool(hash), 1000L);
+
+    assertEquals("NONE", row.reason());
+    assertEquals(200, row.httpStatus());
+    assertEquals("https://final/x", row.finalUrl());
+    assertTrue(row.toJson().contains("\"reason\":\"NONE\""));
+    assertTrue(row.toJson().contains("\"http_status\":200"));
+    assertTrue(row.toJson().contains("\"final_url\":\"https://final/x\""));
+  }
+
+  @Test
+  void httpErrorRowCarriesReasonAndTerminalStatus() {
+    AnchorResolver.Result err =
+        new AnchorResolver.Result(
+            AnchorResolver.Verdict.UNFETCHABLE,
+            null,
+            AnchorResolver.FailReason.HTTP_ERROR,
+            404,
+            "https://gone/meta");
+    MetadataArchive archive = new MetadataArchive(fixed(err), store);
+
+    ArchiveRow row = archive.archive(pool(new byte[32]), 1000L);
+
+    assertEquals("UNFETCHABLE", row.hashVerified(), "bucket stays UNFETCHABLE");
+    assertEquals("HTTP_ERROR", row.reason(), "the finer sub-cause is recorded");
+    assertEquals(404, row.httpStatus());
+    assertEquals("https://gone/meta", row.finalUrl());
+  }
+
+  @Test
+  void blockedRowKeepsUnfetchableBucketButRecordsSsrfReason() {
+    AnchorResolver.Result blocked =
+        new AnchorResolver.Result(
+            AnchorResolver.Verdict.BLOCKED,
+            null,
+            AnchorResolver.FailReason.SSRF_BLOCKED,
+            0,
+            "http://169.254.169.254/");
+    MetadataArchive archive = new MetadataArchive(fixed(blocked), store);
+
+    ArchiveRow row = archive.archive(pool(new byte[32]), 1000L);
+
+    assertEquals("UNFETCHABLE", row.hashVerified());
+    assertEquals(
+        "SSRF_BLOCKED", row.reason(), "the BLOCKED sub-cause is now recoverable beneath UNFETCHABLE");
+  }
+
+  // ── ADR-0036 caveat: a retry must preserve the prior first_seen_onchain, not stamp it as now ────
+
+  @Test
+  void defaultArchiveStampsFirstSeenAsNow() {
+    MetadataArchive archive =
+        new MetadataArchive(fixed(AnchorResolver.Verdict.UNFETCHABLE, null), store);
+    ArchiveRow row = archive.archive(pool(new byte[32]), 5000L);
+    assertEquals(5000L, row.firstSeenOnchain(), "the per-block path stamps first-seen = now");
+    assertEquals(5000L, row.updatedAt());
+  }
+
+  @Test
+  void retryOverloadPreservesPriorFirstSeenOnchain() {
+    byte[] doc = "{\"ticker\":\"BEAN\"}".getBytes(StandardCharsets.UTF_8);
+    byte[] hash = Blake2b.hash256(doc);
+    AnchorResolver.Result ok =
+        new AnchorResolver.Result(
+            AnchorResolver.Verdict.OK, doc, AnchorResolver.FailReason.NONE, 200, "https://x/meta");
+    MetadataArchive archive = new MetadataArchive(fixed(ok), store);
+
+    // A retry at now=9000 of an anchor first seen at 100 must NOT regress first_seen to 9000.
+    ArchiveRow row = archive.archive(pool(hash), 9000L, 100L);
+
+    assertEquals(100L, row.firstSeenOnchain(), "the true first-sight is carried forward on a retry");
+    assertEquals(9000L, row.updatedAt(), "updated_at advances so the fresh OK supersedes on merge");
+    assertEquals(Long.valueOf(9000L), row.fetchedAt(), "fetched_at is the retry fetch time");
   }
 }
