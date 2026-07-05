@@ -11,6 +11,7 @@ title: "plan/ index"
 - [Producer adoption latency — keep the forge tip fresh](adoption-latency.md)
 - [bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mempool](bean-cnt-dex-analytics.md)
 - [bean-index — scaling to 100k req/s](bean-index-100k-scaling.md)
+- [bean-index backfill infrastructure (task #72)](bean-index-backfill-infrastructure.md)
 - [bean-index Datalog interface - guarded rule queries for power users](bean-index-datalog-interface-prd.md)
 - [bean-index — full-era indexing](bean-index-from-genesis.md)
 - [WP8: Leios index-view dimensions](bean-index-leios-index-view-adr.md)

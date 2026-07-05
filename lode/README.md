@@ -110,6 +110,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/adoption-latency.md](plan/adoption-latency.md) — Producer adoption latency — keep the forge tip fresh
 - [plan/bean-cnt-dex-analytics.md](plan/bean-cnt-dex-analytics.md) — bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mempool
 - [plan/bean-index-100k-scaling.md](plan/bean-index-100k-scaling.md) — bean-index — scaling to 100k req/s
+- [plan/bean-index-backfill-infrastructure.md](plan/bean-index-backfill-infrastructure.md) — bean-index backfill infrastructure (task #72)
 - [plan/bean-index-datalog-interface-prd.md](plan/bean-index-datalog-interface-prd.md) — bean-index Datalog interface - guarded rule queries for power users
 - [plan/bean-index-from-genesis.md](plan/bean-index-from-genesis.md) — bean-index — full-era indexing
 - [plan/bean-index-leios-index-view-adr.md](plan/bean-index-leios-index-view-adr.md) — WP8: Leios index-view dimensions
