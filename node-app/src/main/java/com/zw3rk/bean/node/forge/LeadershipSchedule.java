@@ -24,6 +24,12 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * A pool set's <b>precomputed per-epoch leadership schedule</b>: for one epoch, which of our pools
@@ -57,6 +63,22 @@ import java.util.Optional;
 public final class LeadershipSchedule {
 
   private static final int[] NONE = new int[0];
+
+  /**
+   * The hard cap on the parallel-sweep worker pool (forge lever L5, #136). Kept deliberately
+   * <b>small</b>: the build runs off the forge path, but the darwin-2 host also runs two other
+   * producer JVMs on 16 GB / 8 cores, so an unbounded sweep would starve the co-tenant producers'
+   * live forge/follow threads. {@link #defaultParallelism()} never exceeds this (nor the core
+   * count).
+   */
+  static final int MAX_SWEEP_THREADS = 4;
+
+  /**
+   * Ops override for the sweep worker count (bounded escape hatch): {@code
+   * -Dcardano.bean.forge.scheduleBuildThreads=N}. Still clamped to {@code [1, availableProcessors]}
+   * so it can tune, never oversubscribe, the shared box.
+   */
+  private static final String THREADS_PROP = "cardano.bean.forge.scheduleBuildThreads";
 
   private final long epoch;
   private final long fromSlot; // inclusive — the epoch's first slot
@@ -115,6 +137,15 @@ public final class LeadershipSchedule {
    * test. A pool with σ=0 leads nothing and its slot sweep is skipped. The VRF cert each leader
    * slot was proved from is retained ({@link #certFor}) so the forge can reuse it rather than
    * re-prove it.
+   *
+   * <p><b>Parallel (forge lever L5, #136).</b> The {@code pool × slot} VRF sweep is embarrassingly
+   * parallel, so it is split across a <b>bounded</b> worker pool ({@link #defaultParallelism()}) —
+   * preprod's ~24.6 min single-threaded build shrinks to ~3–4 min, cutting the per-epoch cold
+   * window where forges fall back to the full live VRF-prove path. The result is
+   * <b>byte-identical</b> to the single-threaded build: the range is partitioned into disjoint
+   * contiguous slot chunks, so their leader-slot maps never share a key (a conflict-free merge),
+   * and within each chunk the pool loop stays pool-ascending, so every slot's index list is
+   * assembled in the same ascending order regardless of how chunks are scheduled.
    */
   public static LeadershipSchedule compute(
       long epoch,
@@ -123,9 +154,130 @@ public final class LeadershipSchedule {
       byte[] epochNonce,
       Ratio activeSlotCoeff,
       List<PoolLeadershipInputs> pools) {
-    // Accumulate per slot in pool order (outer loop is pool-ascending) so each slot's index list is
-    // already sorted ascending — no post-sort needed. certAcc mirrors acc: same slot key, same push
-    // order, so certAcc[slot][k] is the cert of the pool at acc[slot][k].
+    return compute(
+        epoch, fromSlot, toSlot, epochNonce, activeSlotCoeff, pools, defaultParallelism());
+  }
+
+  /**
+   * As {@link #compute(long, long, long, byte[], Ratio, List)} but with an explicit worker count —
+   * the seam that pins the single-threaded reference ({@code parallelism=1}) against the parallel
+   * build. Production goes through {@link #defaultParallelism()}; this overload lets a caller (or
+   * regression) fix the worker count for a deterministic build.
+   */
+  public static LeadershipSchedule compute(
+      long epoch,
+      long fromSlot,
+      long toSlot,
+      byte[] epochNonce,
+      Ratio activeSlotCoeff,
+      List<PoolLeadershipInputs> pools,
+      int parallelism) {
+    return compute(
+        epoch,
+        fromSlot,
+        toSlot,
+        epochNonce,
+        activeSlotCoeff,
+        pools,
+        parallelism,
+        sweepThreadFactory());
+  }
+
+  /**
+   * As above but with an injectable {@link ThreadFactory} — the seam the bounded-pool regression
+   * uses to assert the sweep never spawns more workers than the work allows.
+   */
+  static LeadershipSchedule compute(
+      long epoch,
+      long fromSlot,
+      long toSlot,
+      byte[] epochNonce,
+      Ratio activeSlotCoeff,
+      List<PoolLeadershipInputs> pools,
+      int parallelism,
+      ThreadFactory threadFactory) {
+    Map<Long, int[]> leadersBySlot = new HashMap<>();
+    Map<Long, BlockForge.VrfCert[]> certsBySlot = new HashMap<>();
+
+    // Partition [fromSlot, toSlot) into at most `parallelism` contiguous chunks (never more than
+    // there are slots). Disjoint slot ranges ⇒ disjoint leader-slot keys ⇒ the per-chunk maps merge
+    // with no key conflict, and each chunk assembles its slots pool-ascending — so the merged
+    // result
+    // is bit-identical to the single-threaded build no matter how the chunks are scheduled.
+    long[][] chunks = partitionSlots(fromSlot, toSlot, parallelism);
+    if (chunks.length <= 1) {
+      // 0 slots or a single chunk ⇒ sweep inline on the caller thread (no pool). This IS the
+      // deterministic single-threaded reference and skips executor overhead for tiny epochs.
+      if (chunks.length == 1) {
+        sweepRange(
+            chunks[0][0],
+            chunks[0][1],
+            epochNonce,
+            activeSlotCoeff,
+            pools,
+            leadersBySlot,
+            certsBySlot);
+      }
+      return new LeadershipSchedule(
+          epoch, fromSlot, toSlot, pools.size(), epochNonce, leadersBySlot, certsBySlot);
+    }
+
+    // A fixed-size pool sized to the chunk count (≤ parallelism ≤ slot count): the sweep is a
+    // CPU-bound platform-thread job, so it must never run on virtual threads (a multi-second sweep
+    // would pin carriers) and never exceed the bound (co-tenant producers share the box).
+    try (ExecutorService pool = Executors.newFixedThreadPool(chunks.length, threadFactory)) {
+      List<Future<ChunkResult>> futures = new ArrayList<>(chunks.length);
+      for (long[] chunk : chunks) {
+        long lo = chunk[0];
+        long hi = chunk[1];
+        futures.add(
+            pool.submit(
+                () -> {
+                  Map<Long, int[]> l = new HashMap<>();
+                  Map<Long, BlockForge.VrfCert[]> c = new HashMap<>();
+                  sweepRange(lo, hi, epochNonce, activeSlotCoeff, pools, l, c);
+                  return new ChunkResult(l, c);
+                }));
+      }
+      for (Future<ChunkResult> f : futures) {
+        ChunkResult r = f.get(); // disjoint keys ⇒ putAll cannot clobber another chunk's entry
+        leadersBySlot.putAll(r.leaders());
+        certsBySlot.putAll(r.certs());
+      }
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException(
+          "leadership schedule sweep interrupted for epoch " + epoch, e);
+    } catch (ExecutionException e) {
+      Throwable cause = e.getCause();
+      if (cause instanceof RuntimeException re) {
+        throw re;
+      }
+      throw new IllegalStateException("leadership schedule sweep failed for epoch " + epoch, cause);
+    }
+    return new LeadershipSchedule(
+        epoch, fromSlot, toSlot, pools.size(), epochNonce, leadersBySlot, certsBySlot);
+  }
+
+  /** One chunk's finalized leader/cert maps for its (disjoint) slot sub-range. */
+  private record ChunkResult(Map<Long, int[]> leaders, Map<Long, BlockForge.VrfCert[]> certs) {}
+
+  /**
+   * Sweep {@code [fromSlot, toSlot)} for every non-σ=0 pool and write the finalized {@code slot →
+   * ascending pool indices} / {@code slot → certs} entries into {@code outLeaders}/{@code
+   * outCerts}. The outer loop is pool-ascending so each slot's index list is already sorted; {@code
+   * certAcc} mirrors {@code acc} (same slot key, same push order) so {@code certs[slot][k]} is the
+   * cert of the pool at {@code leaders[slot][k]}. This is the exact single-threaded body — a chunk
+   * of it.
+   */
+  private static void sweepRange(
+      long fromSlot,
+      long toSlot,
+      byte[] epochNonce,
+      Ratio activeSlotCoeff,
+      List<PoolLeadershipInputs> pools,
+      Map<Long, int[]> outLeaders,
+      Map<Long, BlockForge.VrfCert[]> outCerts) {
     Map<Long, List<Integer>> acc = new HashMap<>();
     Map<Long, List<BlockForge.VrfCert>> certAcc = new HashMap<>();
     for (int p = 0; p < pools.size(); p++) {
@@ -147,19 +299,72 @@ public final class LeadershipSchedule {
         }
       }
     }
-    Map<Long, int[]> leadersBySlot = new HashMap<>(Math.max(16, acc.size() * 2));
-    Map<Long, BlockForge.VrfCert[]> certsBySlot = new HashMap<>(Math.max(16, acc.size() * 2));
     for (Map.Entry<Long, List<Integer>> e : acc.entrySet()) {
       List<Integer> l = e.getValue();
       int[] a = new int[l.size()];
       for (int i = 0; i < a.length; i++) {
         a[i] = l.get(i);
       }
-      leadersBySlot.put(e.getKey(), a);
-      certsBySlot.put(e.getKey(), certAcc.get(e.getKey()).toArray(new BlockForge.VrfCert[0]));
+      outLeaders.put(e.getKey(), a);
+      outCerts.put(e.getKey(), certAcc.get(e.getKey()).toArray(new BlockForge.VrfCert[0]));
     }
-    return new LeadershipSchedule(
-        epoch, fromSlot, toSlot, pools.size(), epochNonce, leadersBySlot, certsBySlot);
+  }
+
+  /**
+   * Split {@code [fromSlot, toSlot)} into {@code min(max(1, parts), slotCount)} contiguous,
+   * disjoint {@code [start, end)} ranges covering the whole span (the first {@code slotCount % n}
+   * ranges get one extra slot). The chunk count is <b>bounded by both {@code parts} and the slot
+   * count</b>, so a huge {@code parts} can never explode the task/thread count. Returns an empty
+   * array for an empty range. Pure and deterministic.
+   */
+  static long[][] partitionSlots(long fromSlot, long toSlot, int parts) {
+    long slotCount = toSlot - fromSlot;
+    if (slotCount <= 0) {
+      return new long[0][];
+    }
+    int n = (int) Math.min(Math.max(1, parts), slotCount);
+    long base = slotCount / n;
+    long rem = slotCount % n; // spread the remainder over the first `rem` chunks
+    long[][] ranges = new long[n][2];
+    long cur = fromSlot;
+    for (int i = 0; i < n; i++) {
+      long len = base + (i < rem ? 1 : 0);
+      ranges[i][0] = cur;
+      ranges[i][1] = cur + len;
+      cur += len;
+    }
+    return ranges;
+  }
+
+  /**
+   * The bounded default worker count for the off-forge-path sweep (forge lever L5, #136): an ops
+   * override ({@code -Dcardano.bean.forge.scheduleBuildThreads}) clamped to {@code [1,
+   * availableProcessors]}, else at most half the cores hard-capped at {@link #MAX_SWEEP_THREADS}.
+   * Deliberately small — the darwin-2 host runs two other producer JVMs on 8 cores, so a build must
+   * never saturate the box and starve their live forge/follow threads.
+   */
+  static int defaultParallelism() {
+    int cores = Runtime.getRuntime().availableProcessors();
+    String override = System.getProperty(THREADS_PROP);
+    if (override != null && !override.isBlank()) {
+      try {
+        int req = Integer.parseInt(override.trim());
+        return Math.max(1, Math.min(req, cores)); // bounded escape hatch — never oversubscribe
+      } catch (NumberFormatException ignored) {
+        // fall through to the computed default
+      }
+    }
+    return Math.max(1, Math.min(cores / 2, MAX_SWEEP_THREADS));
+  }
+
+  /** A bounded, daemon, named platform-thread factory for the sweep pool (never virtual). */
+  private static ThreadFactory sweepThreadFactory() {
+    AtomicInteger n = new AtomicInteger();
+    return r -> {
+      Thread t = new Thread(r, "leadership-sweep-" + n.incrementAndGet());
+      t.setDaemon(true);
+      return t;
+    };
   }
 
   /**
