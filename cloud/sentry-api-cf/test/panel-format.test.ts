@@ -11,6 +11,7 @@ import {
   assetNameFromHex,
   cntTokenDisplayName,
   cntEmptyMessage,
+  computeDexPrice,
   dexCoverageMessage,
   dexEmptyMessage,
   dexPairKey,
@@ -18,6 +19,7 @@ import {
   formatCntSupply,
   formatDexOrderDetailHtml,
   formatDexPoolFee,
+  formatDexPrice,
   formatDexReserve,
   formatMempoolBodyHtml,
   formatMempoolSize,
@@ -334,4 +336,64 @@ test("DEX/CNT empty states name the production data gate", () => {
   assert.match(dexCoverageMessage(), /Danogo\/Dano Finance/);
   assert.match(dexCoverageMessage(), /future decoder\/backfill work/);
   assert.match(cntEmptyMessage("preview"), /preview: no token rows yet/);
+});
+
+// ── DEX pair price computation and display ────────────────────────────────────────────────────────
+
+test("computeDexPrice returns decimal-adjusted prices both ways (known-vector)", () => {
+  // ADA (dec=6) / MIN-like token (dec=6): 1 ADA vs 10 MIN in base units
+  // reserve_a = 1_000_000 lovelace = 1.0 ADA; reserve_b = 10_000_000 MIN-units = 10.0 MIN
+  // price_ab (MIN per ADA) = 10.0 / 1.0 = 10
+  // price_ba (ADA per MIN) = 1.0 / 10.0 = 0.1
+  const { price_ab, price_ba } = computeDexPrice("1000000", 6, "10000000", 6);
+  assert.equal(price_ab, 10);
+  assert.equal(price_ba, 0.1);
+
+  // Asymmetric decimals: asset_a has dec=0 (raw), asset_b has dec=6
+  // reserve_a = 100 units; reserve_b = 1_000_000 units → 1.0 after dec-adjust
+  // price_ab = (1_000_000 / 1e6) / (100 / 1) = 1.0 / 100 = 0.01
+  // price_ba = 100 / 1.0 = 100
+  const { price_ab: p2, price_ba: p2b } = computeDexPrice("100", 0, "1000000", 6);
+  assert.ok(Math.abs(p2 - 0.01) < 1e-12, `price_ab ≈ 0.01, got ${p2}`);
+  assert.ok(Math.abs(p2b - 100) < 1e-9, `price_ba ≈ 100, got ${p2b}`);
+
+  // Zero reserve_a → price_ab = 0 (guard, no divide-by-zero)
+  const { price_ab: pz } = computeDexPrice("0", 6, "10000000", 6);
+  assert.equal(pz, 0);
+
+  // Zero reserve_b → price_ba = 0
+  const { price_ba: pzb } = computeDexPrice("1000000", 6, "0", 6);
+  assert.equal(pzb, 0);
+});
+
+test("formatDexPrice formats decimal prices with approximate marker when needed", () => {
+  // Exact prices (approx = false, the default)
+  assert.equal(formatDexPrice(10), "10");
+  assert.equal(formatDexPrice(0.1), "0.1");
+  assert.equal(formatDexPrice(11.4138), "11.4138");
+  // Zero / invalid → dash
+  assert.equal(formatDexPrice(0), "-");
+  assert.equal(formatDexPrice(-1), "-");
+  assert.equal(formatDexPrice(NaN), "-");
+  // Approximate prices (dec was unknown → approx=true) get a visible marker
+  const approxStr = formatDexPrice(10, true);
+  assert.ok(approxStr.includes("*") || approxStr.includes("≈"), `approx marker missing in: ${approxStr}`);
+  assert.ok(approxStr.includes("10"), `price value missing in: ${approxStr}`);
+  // Very small price → exponential notation (no silent 0.000000)
+  const small = formatDexPrice(0.0000001);
+  assert.match(small, /e[-+]\d+/);
+});
+
+test("observatory DEX pairs-volume panel uses formatDexPrice and renders #dexpairvol table", () => {
+  // app.js must import and use formatDexPrice for the new panel
+  const src = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  assert.match(src, /formatDexPrice/);
+  assert.match(src, /price_ab/);
+  assert.match(src, /price_ba/);
+  // The panel fetches volume data to merge with pairs
+  assert.match(src, /\/v1\/dex\/volume/);
+  // index.html must have the new panel element
+  const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
+  assert.match(html, /id="dexpairvol"/);
+  assert.match(html, /[Pp]airs.*[Vv]olume|[Vv]olume.*[Pp]rice/);
 });

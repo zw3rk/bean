@@ -550,3 +550,52 @@ test("cntTokenSql selects one asset by policy + name", () => {
   assert.match(sql, /WHERE policy_id = 'a{56}' AND asset_name = '4d494e'/);
   assert.match(sql, /LIMIT 1/);
 });
+
+// ── DEX pair price (decimal-adjusted) ────────────────────────────────────────────────────────────
+
+test("dexPairsSql includes decimal-adjusted price_ab and price_ba via cnt_asset LEFT JOIN", () => {
+  const sql = dexPairsSql("preview");
+  // Both price directions present
+  assert.match(sql, /AS price_ab/);
+  assert.match(sql, /AS price_ba/);
+  // Per-side decimal columns
+  assert.match(sql, /AS dec_a/);
+  assert.match(sql, /AS dec_b/);
+  // Summary approx flag
+  assert.match(sql, /AS price_approx/);
+  // CNT registry JOIN for decimals (two LEFT JOINs — one per asset side)
+  assert.match(sql, /sentry\.cnt_asset FINAL/);
+  assert.match(sql, /LEFT JOIN/);
+  // ADA/lovelace hardcoded to 6 decimals — never looked up in the registry
+  assert.match(sql, /IN \('lovelace', 'ada'\)/);
+  // Zero-reserve guard so we never divide by zero
+  assert.match(sql, /reserve_a_raw > 0/);
+  assert.match(sql, /reserve_b_raw > 0/);
+  // Float64 for numeric stability across large reserve values
+  assert.match(sql, /toFloat64/);
+  // Decimal factor via pow(10, ...)
+  assert.match(sql, /pow\(10/);
+});
+
+test("dexPairsSql approx flag detects LEFT JOIN miss (unknown token decimals)", () => {
+  const sql = dexPairsSql("mainnet");
+  // The approx flag checks for an unmatched LEFT JOIN (ta.asset_id = '' is the default for no-match)
+  assert.match(sql, /ta\.asset_id = ''/);
+  assert.match(sql, /tb\.asset_id = ''/);
+  assert.match(sql, /dec_a_approx/);
+  assert.match(sql, /dec_b_approx/);
+});
+
+test("dexPairsSql still passes existing structural checks after adding price columns", () => {
+  const sql = dexPairsSql("preview");
+  assert.match(sql, /FROM sentry\.dex_pool_state FINAL/);
+  assert.match(sql, /GROUP BY network, asset_a, asset_b/);
+  assert.match(sql, /WHERE network = 'preview'/);
+
+  const withDex = dexPairsSql("mainnet", "WINGRIDERS_V2");
+  assert.match(withDex, /'WINGRIDERS_V2' AS dex/);
+  assert.doesNotMatch(withDex, /any\(dex\) AS dex/);
+  assert.match(withDex, /WHERE network = 'mainnet' AND dex = 'WINGRIDERS_V2'/);
+  assert.match(withDex, /GROUP BY network, asset_a, asset_b/);
+  assert.doesNotMatch(withDex, /GROUP BY network, asset_a, asset_b, dex/);
+});

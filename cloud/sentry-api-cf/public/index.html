@@ -104,8 +104,9 @@
       .panel .value-lines { display:flex; flex-direction:column; gap:1px; line-height:1.35; white-space:normal; }
       .panel .value-lines .as { color:var(--warn); }
       .panel-note { margin:-4px 0 10px; color:var(--dim); font-size:12px; max-width:980px; overflow-wrap:anywhere; }
-      #dexpools, #dextrades { table-layout:fixed; }
+      #dexpools, #dextrades, #dexpairvol { table-layout:fixed; }
       #dexpools th, #dexpools td, #dextrades th, #dextrades td { white-space:normal; overflow-wrap:anywhere; vertical-align:top; }
+      #dexpairvol th, #dexpairvol td { white-space:normal; overflow-wrap:anywhere; vertical-align:top; }
       #dextrades .value-lines { align-items:flex-start; }
       .meta { color:var(--dim); }
       .hash { color:var(--dim); }
@@ -160,6 +161,11 @@
       <section class="panel wide"><h2>deep validator — captured txs a correct node would reject at the tip</h2><div id="txvalidation"><span class="l">loading…</span></div></section>
       <section class="panel wide"><h2>observed unconfirmed mempool — seen flowing, not in captured recent blocks</h2><table id="mempool"><tbody><tr><td class="l">loading…</td></tr></tbody></table></section>
       <section class="panel wide"><h2>DEX pools — reserves &amp; fee (latest)</h2><p class="panel-note" id="dexcoverage"></p><table id="dexpools"><tbody><tr><td>loading…</td></tr></tbody></table></section>
+      <section class="panel wide">
+        <h2>Pairs — Volume &amp; Price (7-day ADA volume + spot price both ways)</h2>
+        <p class="panel-note">Prices are decimal-adjusted (ADA = 6 decimals; token decimals from the CIP-26 registry). Prices marked <strong>*</strong> use 0 decimals as a fallback — token not in registry.</p>
+        <table id="dexpairvol"><thead><tr><th>pair</th><th style="text-align:right">7d ADA volume</th><th style="text-align:right">price A→B</th><th style="text-align:right">price B→A</th></tr></thead><tbody><tr><td>loading…</td></tr></tbody></table>
+      </section>
       <section class="panel wide"><h2>DEX trades — recent fills for top pair</h2><table id="dextrades"><tbody><tr><td>loading…</td></tr></tbody></table></section>
       <section class="panel wide"><h2>top tokens (CNT) — by holders</h2><table id="cnttokens"><tbody><tr><td>loading…</td></tr></tbody></table></section>
       <section class="panel wide"><h2>sensor world-map — the global capture fleet (dot size = activity)</h2>

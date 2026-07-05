@@ -291,6 +291,43 @@ export function formatOutputValueHtml(output, adaOf, esc = escapeHtml) {
   return `<span class="value-lines">${lines.join("")}</span>`;
 }
 
+/**
+ * Compute decimal-adjusted spot prices for a DEX pair, both directions.
+ * Mirrors the SQL formula in `dexPairsSql`:
+ *   price_ab = (reserve_b / 10^dec_b) / (reserve_a / 10^dec_a)  — asset_b per unit of asset_a
+ *   price_ba = inverse of price_ab                               — asset_a per unit of asset_b
+ *
+ * Returns { price_ab: 0, price_ba: 0 } when either reserve is zero to avoid dividing by zero.
+ * `reserveA`/`reserveB` may be strings (as returned by the API's toString(UInt256)) or numbers.
+ */
+export function computeDexPrice(reserveA, decA, reserveB, decB) {
+  const ra = Number(reserveA);
+  const rb = Number(reserveB);
+  if (!isFinite(ra) || !isFinite(rb) || ra <= 0 || rb <= 0) return { price_ab: 0, price_ba: 0 };
+  // Decimal-adjusted amounts: divide raw reserves by 10^decimals for each side.
+  const adjA = ra / Math.pow(10, decA);
+  const adjB = rb / Math.pow(10, decB);
+  if (adjA <= 0 || adjB <= 0) return { price_ab: 0, price_ba: 0 };
+  return { price_ab: adjB / adjA, price_ba: adjA / adjB };
+}
+
+/**
+ * Format a DEX spot price for display: 6 significant digits, exponential for extreme values.
+ * Pass `approx = true` when the underlying decimal precision is unknown (price_approx=1 from the
+ * API) — appends " *" so readers know the scaling may be off.
+ *
+ * Returns "-" for non-finite or non-positive inputs (zero reserve, null, NaN).
+ */
+export function formatDexPrice(price, approx = false) {
+  const n = Number(price);
+  if (!isFinite(n) || n <= 0) return "-";
+  const suffix = approx ? " *" : "";
+  // Very small or very large values: use exponential notation to avoid misleading 0.000000.
+  if (n < 0.0001 || n >= 1e9) return n.toExponential(4) + suffix;
+  // Normal range: 6 significant digits, strip trailing zeros.
+  return parseFloat(n.toPrecision(6)).toString() + suffix;
+}
+
 export function dexCoverageMessage() {
   return "Public DEX rows currently include Minswap V1/V2, SundaeSwap V3, and WingRiders V2 constant-product rows. WingRiders stableswap and unproven variants are not claimed; MuesliSwap, GeniusYield, Splash/Spectrum, VyFinance, and Danogo/Dano Finance remain future decoder/backfill work.";
 }

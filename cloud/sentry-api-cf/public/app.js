@@ -18,6 +18,7 @@ import {
   formatCntSupply,
   formatDexOrderDetailHtml,
   formatDexPoolFee,
+  formatDexPrice,
   formatDexReserve,
   formatOutputValueHtml,
   escapeHtml,
@@ -273,6 +274,42 @@ async function loadDex(n) {
         `<td style="text-align:right">${esc(formatDexPoolFee(p))}</td></tr>`).join(""),
       dexEmptyMessage(n));
   };
+  // Pairs — Volume & Price: fetch /v1/dex/pairs (reserves + computed spot prices) and
+  // /v1/dex/volume (7-day ADA volume per pair) concurrently, then join them by canonical pair key.
+  const pairsVolJob = async () => {
+    const [pairs, volumes] = await Promise.all([
+      getJson("/v1/dex/pairs?network=" + networkParam),
+      getJson("/v1/dex/volume?network=" + networkParam),
+    ]);
+    // Build a lookup from canonical pair key → volume row for the merge.
+    const volByPair = new Map(
+      (Array.isArray(volumes) ? volumes : []).map((v) => [String(v.pair ?? ""), v]),
+    );
+    fill(
+      "dexpairvol",
+      (Array.isArray(pairs) ? pairs : []).slice(0, 25).map((p) => {
+        // The volume table uses the canonical sorted pair key (non-ADA asset first).
+        const pk = dexPairKey(p.asset_a, p.asset_b);
+        const vol = volByPair.get(pk);
+        const adaVol = vol ? Number(vol.ada_volume) / 1e6 : null;
+        const volStr = adaVol !== null
+          ? adaVol.toLocaleString(undefined, { maximumFractionDigits: 0 }) + " ₳"
+          : "-";
+        // Prices come pre-computed from the API (decimal-adjusted via cnt_asset JOIN in SQL).
+        // price_approx=1 means at least one side used 0 decimals as a fallback (unknown token).
+        const approx = Number(p.price_approx) === 1;
+        const priceFwd = formatDexPrice(p.price_ab, approx);
+        const priceBck = formatDexPrice(p.price_ba, approx);
+        const label = esc(p.pair_label || `${sideName(p.asset_a, p.asset_a_label)}/${sideName(p.asset_b, p.asset_b_label)}`);
+        return `<tr><td>${label}</td>` +
+               `<td style="text-align:right">${esc(volStr)}</td>` +
+               `<td style="text-align:right">${esc(priceFwd)}</td>` +
+               `<td style="text-align:right">${esc(priceBck)}</td></tr>`;
+      }).join(""),
+      dexEmptyMessage(n),
+    );
+  };
+
   const tradesJob = async () => {
     const pairs = await getJson("/v1/dex/pairs?network=" + networkParam);
     const top = Array.isArray(pairs) ? pairs[0] : null;
@@ -303,6 +340,7 @@ async function loadDex(n) {
   };
   await Promise.allSettled([
     poolsJob().catch(reportUnavailable("dexpools")),
+    pairsVolJob().catch(reportUnavailable("dexpairvol")),
     tradesJob().catch(reportUnavailable("dextrades")),
     tokensJob().catch(reportUnavailable("cnttokens")),
   ]);

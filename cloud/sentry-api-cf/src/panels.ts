@@ -258,18 +258,54 @@ export function dexVolumeSql(net?: string, dex?: string): string {
   );
 }
 
-/** Latest DEX pairs aggregated from pool state (the `/v1/dex/pairs` endpoint). */
+/**
+ * Latest DEX pairs aggregated from pool state, enriched with decimal-adjusted prices (the
+ * `/v1/dex/pairs` endpoint). ADA/lovelace is hardcoded to 6 decimals; all other assets are
+ * looked up in `sentry.cnt_asset` (CIP-26 registry). When a token's decimals are absent from
+ * the registry the price is still computed (falling back to 0 decimals = raw units) and flagged
+ * `price_approx = 1` so callers can warn rather than silently display a wrong price.
+ *
+ * Price formula (both directions):
+ *   price_ab = (reserve_b / 10^dec_b) / (reserve_a / 10^dec_a)   — asset_b per unit of asset_a
+ *   price_ba = (reserve_a / 10^dec_a) / (reserve_b / 10^dec_b)   — asset_a per unit of asset_b
+ */
 export function dexPairsSql(net?: string, dex?: string): string {
-  const dexSelect = dex ? `, '${validateDex(dex)}' AS dex` : "";
+  const dexConst = dex ? `, '${validateDex(dex)}' AS dex` : "";
+  const where = dexWhereClause(net, dex);
   return (
-    `SELECT network, asset_a, asset_b, pool_count,
-            toString(reserve_a_raw) AS reserve_a, toString(reserve_b_raw) AS reserve_b${dexSelect}
+    `SELECT p.network, p.asset_a, p.asset_b, p.pool_count,
+            toString(p.reserve_a_raw) AS reserve_a, toString(p.reserve_b_raw) AS reserve_b${dexConst},
+            if(p.asset_a IN ('lovelace', 'ada'), 6, ta.decimals) AS dec_a,
+            if(p.asset_b IN ('lovelace', 'ada'), 6, tb.decimals) AS dec_b,
+            if(p.asset_a NOT IN ('lovelace', 'ada') AND ta.asset_id = '', 1, 0) AS dec_a_approx,
+            if(p.asset_b NOT IN ('lovelace', 'ada') AND tb.asset_id = '', 1, 0) AS dec_b_approx,
+            if(p.reserve_a_raw > 0,
+               (toFloat64(p.reserve_b_raw) / pow(10.0, if(p.asset_b IN ('lovelace', 'ada'), 6.0, toFloat64(tb.decimals)))) /
+               (toFloat64(p.reserve_a_raw) / pow(10.0, if(p.asset_a IN ('lovelace', 'ada'), 6.0, toFloat64(ta.decimals)))),
+               0.0) AS price_ab,
+            if(p.reserve_b_raw > 0,
+               (toFloat64(p.reserve_a_raw) / pow(10.0, if(p.asset_a IN ('lovelace', 'ada'), 6.0, toFloat64(ta.decimals)))) /
+               (toFloat64(p.reserve_b_raw) / pow(10.0, if(p.asset_b IN ('lovelace', 'ada'), 6.0, toFloat64(tb.decimals)))),
+               0.0) AS price_ba,
+            if((p.asset_a NOT IN ('lovelace', 'ada') AND ta.asset_id = '') OR
+               (p.asset_b NOT IN ('lovelace', 'ada') AND tb.asset_id = ''), 1, 0) AS price_approx
      FROM (
        SELECT network, asset_a, asset_b, count() AS pool_count,
-              sum(reserve_a) AS reserve_a_raw, sum(reserve_b) AS reserve_b_raw${dexSelect}
-       FROM sentry.dex_pool_state FINAL${dexWhereClause(net, dex)}
+              sum(reserve_a) AS reserve_a_raw, sum(reserve_b) AS reserve_b_raw
+       FROM sentry.dex_pool_state FINAL${where}
        GROUP BY network, asset_a, asset_b
-     ) ORDER BY pool_count DESC, reserve_a_raw DESC LIMIT 200`
+     ) p
+     LEFT JOIN (
+       SELECT network, concat(policy_id, '.', asset_name) AS asset_id, any(decimals) AS decimals
+       FROM sentry.cnt_asset FINAL
+       GROUP BY network, asset_id
+     ) ta ON ta.network = p.network AND ta.asset_id = p.asset_a
+     LEFT JOIN (
+       SELECT network, concat(policy_id, '.', asset_name) AS asset_id, any(decimals) AS decimals
+       FROM sentry.cnt_asset FINAL
+       GROUP BY network, asset_id
+     ) tb ON tb.network = p.network AND tb.asset_id = p.asset_b
+     ORDER BY pool_count DESC, reserve_a_raw DESC LIMIT 200`
   );
 }
 
