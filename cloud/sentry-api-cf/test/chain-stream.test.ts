@@ -16,7 +16,13 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { planTransitions, baselineGeom, dispatchChainStreamMessage, isFollowingTip } from "../public/chain-stream.js";
+import {
+  planTransitions,
+  baselineGeom,
+  dispatchChainStreamMessage,
+  isFollowingTip,
+  layoutRenderSignature,
+} from "../public/chain-stream.js";
 import { blockX, laneY } from "../public/chain-render.js";
 import type { ChainLayout, PlacedBlock } from "../src/chain-types.ts";
 
@@ -36,6 +42,7 @@ function placed(
     pool: opts.pool ?? "POOL",
     firstSeenNs: opts.firstSeenNs ?? String(blockNo * 1000),
     sensors: opts.sensors ?? 1,
+    bodySize: opts.bodySize ?? 0,
     lane: opts.lane ?? 0,
     role: opts.role ?? "spine",
   };
@@ -209,6 +216,21 @@ test("to-coordinates match blockX/laneY on the next layout (shared baseline)", (
   // lane +1 is ABOVE centre → smaller y than a spine block at the same height.
   const a = moveFor(moves, "a");
   assert.ok(c.toY! < a.toY!, "lane +1 sits above the spine (smaller y)");
+});
+
+test("layoutRenderSignature changes for same-tip SVG-visible block updates", () => {
+  const base = layout([placed("a", "g", 10), placed("b", "a", 11)]);
+  const same = layout([placed("a", "g", 10), placed("b", "a", 11)]);
+  assert.equal(layoutRenderSignature(base), layoutRenderSignature(same));
+
+  const richerSensor = layout([placed("a", "g", 10), placed("b", "a", 11, { sensors: 4 })]);
+  assert.notEqual(layoutRenderSignature(base), layoutRenderSignature(richerSensor));
+
+  const reclassified = layout([placed("a", "g", 10), placed("b", "a", 11, { lane: -1, role: "loser" })]);
+  assert.notEqual(layoutRenderSignature(base), layoutRenderSignature(reclassified));
+
+  const withBody = layout([placed("a", "g", 10), placed("b", "a", 11, { bodySize: 42_000 })]);
+  assert.notEqual(layoutRenderSignature(base), layoutRenderSignature(withBody));
 });
 
 // ── #64: isFollowingTip — the "snap to newest vs hold the viewport" decision (pure scroll geometry) ─

@@ -296,7 +296,7 @@ export function dexCoverageMessage() {
 }
 
 export function dexEmptyMessage(network) {
-  return `${network || "selected network"}: no DEX rows yet - waiting for the CNT/DEX ClickHouse export/load. ${dexCoverageMessage()}`;
+  return `${network || "selected network"}: no DEX rows yet - waiting for the CNT/DEX ClickHouse export/load`;
 }
 
 export function cntEmptyMessage(network) {

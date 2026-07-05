@@ -87,6 +87,8 @@ test("observatory static markup pins the block detail width and validator copy/a
 
   assert.match(html, /#blockdetail\s*\{[^}]*width:min\(100%, 980px\);/s);
   assert.match(html, /#blockdetail \.bd-tx-detail \.value-lines\s*\{[^}]*align-items:flex-end;/s);
+  assert.match(html, /#dexpools th, #dexpools td, #dextrades th, #dextrades td \{[^}]*white-space:normal;/s);
+  assert.doesNotMatch(html, /raw bodies on/);
   assert.match(html, /#validation th, #validation td \{ text-align:left; \}/);
   assert.match(html, /#validation td\.metric \{ font-variant-numeric:tabular-nums; \}/);
   assert.match(html, /quarantined validator — UTXO-rule verdicts/);
@@ -111,6 +113,8 @@ test("observatory DEX/CNT availability messages are wired through shared helpers
 
   assert.match(html, /const dexCoverageEl = document\.getElementById\("dexcoverage"\)/);
   assert.match(html, /dexCoverageEl\.textContent = dexCoverageMessage\(\)/);
+  assert.match(html, /const stale = \(\) => signal\.aborted \|\| seq !== dexLoadSeq \|\| n !== net/);
+  assert.match(html, /Promise\.allSettled\(/);
   assert.match(html, /fill\(\s*"dexpools",[\s\S]*?dexEmptyMessage\(n\)\);/);
   assert.match(html, /fill\("dextrades", "", dexEmptyMessage\(n\)\)/);
   assert.match(html, /no trade rows yet for \$\{pairLabel\}/);
@@ -316,7 +320,7 @@ test("CNT token panel helpers prefer registry labels and show decimal-adjusted s
 test("DEX/CNT empty states name the production data gate", () => {
   assert.match(dexEmptyMessage("mainnet"), /mainnet: no DEX rows yet/);
   assert.match(dexEmptyMessage("mainnet"), /ClickHouse export\/load/);
-  assert.match(dexEmptyMessage("mainnet"), /Minswap V1\/V2, SundaeSwap V3, and WingRiders V2/);
+  assert.doesNotMatch(dexEmptyMessage("mainnet"), /Minswap V1\/V2, SundaeSwap V3, and WingRiders V2/);
   assert.match(dexCoverageMessage(), /constant-product rows/);
   assert.match(dexCoverageMessage(), /stableswap and unproven variants are not claimed/);
   assert.match(dexCoverageMessage(), /Danogo\/Dano Finance/);

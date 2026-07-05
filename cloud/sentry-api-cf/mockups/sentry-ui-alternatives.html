@@ -1,0 +1,439 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>sentry.kalxas.com UI alternatives</title>
+    <style>
+      :root {
+        --bg: #10120f;
+        --band: #161a17;
+        --panel: #1c211d;
+        --panel2: #222820;
+        --line: #344038;
+        --ink: #edf3ec;
+        --muted: #9aa79e;
+        --green: #53d797;
+        --cyan: #66c6dd;
+        --amber: #e6bf5a;
+        --red: #ef7a6b;
+        --violet: #b99cff;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--ink);
+        font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      }
+      header {
+        position: sticky;
+        top: 0;
+        z-index: 5;
+        display: flex;
+        align-items: center;
+        gap: 16px;
+        padding: 14px 20px;
+        background: rgba(16, 18, 15, .94);
+        border-bottom: 1px solid var(--line);
+      }
+      h1 { margin: 0; font-size: 17px; letter-spacing: 0; }
+      .status { margin-left: auto; color: var(--muted); }
+      .tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+      button {
+        font: inherit;
+        color: var(--muted);
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 999px;
+        padding: 5px 11px;
+        cursor: pointer;
+      }
+      button[aria-selected="true"] {
+        color: #08110b;
+        background: var(--green);
+        border-color: var(--green);
+        font-weight: 700;
+      }
+      main { padding: 18px 20px 28px; }
+      .view { display: none; }
+      .view.active { display: block; }
+      .band {
+        width: 100%;
+        border-top: 1px solid var(--line);
+        border-bottom: 1px solid var(--line);
+        background: var(--band);
+        padding: 18px;
+      }
+      .grid { display: grid; gap: 14px; }
+      .cols-2 { grid-template-columns: minmax(0, 1.2fr) minmax(320px, .8fr); }
+      .cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .panel {
+        min-width: 0;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 14px;
+      }
+      h2, h3 { margin: 0 0 10px; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 1px; }
+      table { width: 100%; border-collapse: collapse; }
+      th, td { text-align: left; padding: 6px 7px; border-bottom: 1px solid var(--line); vertical-align: top; }
+      th { color: var(--muted); font-weight: 600; }
+      .num { text-align: right; font-variant-numeric: tabular-nums; }
+      .hash, .muted { color: var(--muted); overflow-wrap: anywhere; }
+      .good { color: var(--green); }
+      .warn { color: var(--amber); }
+      .bad { color: var(--red); }
+      .cyan { color: var(--cyan); }
+      .violet { color: var(--violet); }
+      .metric-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+      .metric {
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 10px;
+        background: var(--panel2);
+      }
+      .metric .v { font-size: 22px; color: var(--green); font-variant-numeric: tabular-nums; }
+      .metric .l { color: var(--muted); font-size: 11px; }
+      .chain-strip { overflow-x: auto; padding: 22px 2px 12px; }
+      .blocks { display: grid; grid-auto-flow: column; grid-auto-columns: 104px; align-items: center; min-width: 820px; }
+      .block {
+        position: relative;
+        border: 1px solid var(--line);
+        border-radius: 7px;
+        padding: 8px;
+        min-height: 72px;
+        background: var(--panel2);
+      }
+      .block:after {
+        content: "";
+        position: absolute;
+        top: 34px;
+        right: -58px;
+        width: 58px;
+        border-top: 2px solid var(--line);
+      }
+      .block:last-child:after { display: none; }
+      .block .n { color: var(--green); font-size: 16px; }
+      .block .tk { color: var(--cyan); }
+      .block.fork { transform: translateY(-28px); border-color: var(--amber); }
+      .block.orphan { transform: translateY(32px); border-color: var(--red); opacity: .82; }
+      .priority { display: flex; flex-direction: column; gap: 8px; }
+      .priority-row {
+        display: grid;
+        grid-template-columns: 74px 1fr auto;
+        gap: 10px;
+        align-items: center;
+        border-bottom: 1px solid var(--line);
+        padding-bottom: 8px;
+      }
+      .pill { display: inline-block; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
+      .pill.good { color: var(--green); border-color: rgba(83, 215, 151, .45); }
+      .pill.warn { color: var(--amber); border-color: rgba(230, 191, 90, .45); }
+      .split { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 14px; }
+      .block-list { display: flex; flex-direction: column; gap: 8px; }
+      .block-item {
+        display: grid;
+        grid-template-columns: 72px 1fr;
+        gap: 8px;
+        padding: 8px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: var(--panel2);
+      }
+      .tx-flow {
+        position: relative;
+        display: grid;
+        grid-template-columns: minmax(180px, 1fr) 150px minmax(220px, 1.25fr);
+        gap: 26px;
+        min-height: 280px;
+        align-items: center;
+      }
+      .flow-col { display: flex; flex-direction: column; gap: 10px; }
+      .flow-node {
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: var(--panel2);
+        padding: 9px;
+        min-height: 54px;
+      }
+      .flow-node.input { border-style: dashed; }
+      .tx-core {
+        text-align: center;
+        border: 2px solid var(--green);
+        border-radius: 8px;
+        padding: 18px 10px;
+        background: #102116;
+      }
+      .tx-core .id { color: var(--green); font-size: 18px; }
+      .flow-lines {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        pointer-events: none;
+      }
+      .flow-lines path { fill: none; stroke: var(--line); stroke-width: 2; }
+      .flow-lines path.main { stroke: var(--green); stroke-width: 3; }
+      .timeline {
+        display: grid;
+        grid-template-columns: 128px minmax(0, 1fr);
+        gap: 14px;
+      }
+      .time-axis {
+        border-right: 2px solid var(--line);
+        display: flex;
+        flex-direction: column;
+        gap: 18px;
+        color: var(--muted);
+      }
+      .event-row {
+        display: grid;
+        grid-template-columns: 128px 1fr 110px;
+        gap: 12px;
+        align-items: start;
+        border-bottom: 1px solid var(--line);
+        padding: 8px 0;
+      }
+      .reserve-grid {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        gap: 10px;
+      }
+      .reserve {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        gap: 6px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 9px;
+        background: var(--panel2);
+      }
+      .bar {
+        grid-column: 1 / -1;
+        height: 7px;
+        background: #293229;
+        border-radius: 999px;
+        overflow: hidden;
+      }
+      .bar span { display: block; height: 100%; background: var(--cyan); }
+      .map-wrap {
+        position: relative;
+        min-height: 410px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        overflow: hidden;
+        background: #121614;
+      }
+      .map-grid {
+        position: absolute;
+        inset: 0;
+        background-image:
+          linear-gradient(to right, rgba(102,198,221,.08) 1px, transparent 1px),
+          linear-gradient(to bottom, rgba(102,198,221,.08) 1px, transparent 1px);
+        background-size: 8.33% 16.66%;
+      }
+      .sensor {
+        position: absolute;
+        transform: translate(-50%, -50%);
+        border-radius: 50%;
+        background: var(--green);
+        box-shadow: 0 0 18px rgba(83,215,151,.55);
+      }
+      .sensor-label {
+        position: absolute;
+        transform: translate(-50%, 12px);
+        color: var(--ink);
+        font-size: 11px;
+        text-shadow: 0 0 4px var(--bg);
+      }
+      .map-side {
+        position: absolute;
+        top: 16px;
+        right: 16px;
+        width: min(360px, calc(100% - 32px));
+        background: rgba(28, 33, 29, .94);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 12px;
+      }
+      @media (max-width: 880px) {
+        header { align-items: flex-start; flex-direction: column; }
+        .status { margin-left: 0; }
+        .cols-2, .cols-3, .split, .tx-flow, .timeline, .reserve-grid { grid-template-columns: 1fr; }
+        .metric-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .flow-lines { display: none; }
+        .map-side { position: static; width: auto; margin: 12px; }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>sentry.kalxas.com mockups</h1>
+      <nav class="tabs" aria-label="mockup alternatives">
+        <button type="button" aria-selected="true" data-view="ops">Ops Rail</button>
+        <button type="button" aria-selected="false" data-view="lens">Block Lens</button>
+        <button type="button" aria-selected="false" data-view="flow">Tx Flow</button>
+        <button type="button" aria-selected="false" data-view="dex">DEX Desk</button>
+        <button type="button" aria-selected="false" data-view="fleet">Fleet Map</button>
+      </nav>
+      <div class="status">mainnet live snapshot 14:28:09 UTC</div>
+    </header>
+
+    <main>
+      <section class="view active" id="view-ops">
+        <div class="band grid cols-2">
+          <section class="panel">
+            <h2>live chain</h2>
+            <div class="metric-row">
+              <div class="metric"><div class="v">2.1s</div><div class="l">p90 propagation</div></div>
+              <div class="metric"><div class="v">28</div><div class="l">sensors active</div></div>
+              <div class="metric"><div class="v">0</div><div class="l">orphan tips 24h</div></div>
+              <div class="metric"><div class="v">99%</div><div class="l">body capture</div></div>
+            </div>
+            <div class="chain-strip">
+              <div class="blocks">
+                <div class="block"><div class="n">114287</div><div class="tk">TICKR</div><div class="muted">24 sensors</div></div>
+                <div class="block"><div class="n">114288</div><div class="tk">AHL</div><div class="muted">25 sensors</div></div>
+                <div class="block fork"><div class="n">114289</div><div class="warn">POND</div><div class="muted">unsettled</div></div>
+                <div class="block"><div class="n">114289</div><div class="tk">BCSH</div><div class="muted">26 sensors</div></div>
+                <div class="block"><div class="n">114290</div><div class="tk">NORTH</div><div class="muted">28 sensors</div></div>
+                <div class="block"><div class="n">114291</div><div class="tk">KALX</div><div class="muted">27 sensors</div></div>
+                <div class="block"><div class="n">114292</div><div class="tk">WAVE</div><div class="muted">25 sensors</div></div>
+              </div>
+            </div>
+          </section>
+          <section class="panel priority">
+            <h2>priority stream</h2>
+            <div class="priority-row"><span class="pill good">stored</span><span>block 114292 body landed</span><span class="muted">0.4s</span></div>
+            <div class="priority-row"><span class="pill warn">pending</span><span>Minswap V2 order 8b9c3f...#0</span><span class="muted">1.1s</span></div>
+            <div class="priority-row"><span class="pill">label</span><span>pool ticker KALX matched from window</span><span class="muted">2.8s</span></div>
+            <div class="priority-row"><span class="pill good">verdict</span><span>tx 9bf0ca... accepted at tip</span><span class="muted">5.4s</span></div>
+            <div class="priority-row"><span class="pill warn">gap</span><span>preview DEX export waiting</span><span class="muted">12s</span></div>
+          </section>
+        </div>
+      </section>
+
+      <section class="view" id="view-lens">
+        <div class="split">
+          <aside class="panel">
+            <h2>blocks</h2>
+            <div class="block-list">
+              <div class="block-item"><span class="good">114292</span><span><b>WAVE</b><br><span class="muted">25 sensors · 72 KB</span></span></div>
+              <div class="block-item"><span class="good">114291</span><span><b>KALX</b><br><span class="muted">27 sensors · 69 KB</span></span></div>
+              <div class="block-item"><span class="warn">114289</span><span><b>POND</b><br><span class="muted">fork branch · 3 sensors</span></span></div>
+              <div class="block-item"><span class="bad">114284</span><span><b>unknown</b><br><span class="muted">ticker missing · issuer 4ed1...</span></span></div>
+            </div>
+          </aside>
+          <section class="panel">
+            <h2>block 114292</h2>
+            <div class="grid cols-3">
+              <div class="metric"><div class="v">212</div><div class="l">txs</div></div>
+              <div class="metric"><div class="v">80%</div><div class="l">body fullness</div></div>
+              <div class="metric"><div class="v">58.4</div><div class="l">ADA fees</div></div>
+            </div>
+            <table>
+              <thead><tr><th>tx</th><th>shape</th><th>witnesses</th><th class="num">fee</th></tr></thead>
+              <tbody>
+                <tr><td class="hash">f74a13...9b80</td><td>3 in -&gt; 4 out</td><td><span class="warn">2 redeemers</span></td><td class="num">0.83 ADA</td></tr>
+                <tr><td class="hash">8b9c3f...211a</td><td>1 in -&gt; 2 out</td><td>Minswap V2</td><td class="num">0.19 ADA</td></tr>
+                <tr><td class="hash">3315aa...7e2d</td><td>6 in -&gt; 8 out</td><td>native script</td><td class="num">1.42 ADA</td></tr>
+              </tbody>
+            </table>
+          </section>
+        </div>
+      </section>
+
+      <section class="view" id="view-flow">
+        <div class="panel">
+          <h2>transaction flow</h2>
+          <div class="tx-flow">
+            <svg class="flow-lines" viewBox="0 0 900 300" preserveAspectRatio="none" aria-hidden="true">
+              <path d="M165 55 C260 55 300 130 395 130" />
+              <path d="M165 150 C260 150 300 150 395 150" class="main" />
+              <path d="M165 245 C260 245 300 170 395 170" />
+              <path d="M505 150 C600 80 650 58 742 58" class="main" />
+              <path d="M505 150 C600 150 650 150 742 150" />
+              <path d="M505 150 C600 220 650 242 742 242" />
+            </svg>
+            <div class="flow-col">
+              <div class="flow-node input"><b>input ref</b><br><span class="hash">c2d1...a901#0</span><br><span class="muted">amount unresolved</span></div>
+              <div class="flow-node input"><b>input ref</b><br><span class="hash">7ba0...de33#1</span><br><span class="muted">same-block candidate</span></div>
+              <div class="flow-node input"><b>input ref</b><br><span class="hash">991c...0f22#2</span><br><span class="muted">external UTxO</span></div>
+            </div>
+            <div class="tx-core">
+              <div class="id">8b9c3f...211a</div>
+              <div class="muted">3 in / 3 out</div>
+              <div class="warn">2 redeemers</div>
+            </div>
+            <div class="flow-col">
+              <div class="flow-node"><b>addr1q9...t4h</b><br><span class="good">15.4 ADA</span><br><span class="cyan">+ 32,000,000 PAW</span></div>
+              <div class="flow-node"><b>stake-linked change</b><br><span class="good">48.2 ADA</span></div>
+              <div class="flow-node"><b>script output</b><br><span class="good">2.0 ADA</span><br><span class="violet">datum + reference script</span></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="view" id="view-dex">
+        <div class="grid cols-2">
+          <section class="panel">
+            <h2>liquidity pools</h2>
+            <div class="reserve-grid">
+              <div class="reserve"><span>Minswap V2 ADA/USDM</span><span class="good">30/10000</span><div class="bar"><span style="width:76%"></span></div></div>
+              <div class="reserve"><span>Sundae V3 ADA/HOSKY</span><span class="good">20/10000</span><div class="bar"><span style="width:61%"></span></div></div>
+              <div class="reserve"><span>WingRiders V2 ADA/NIGHT</span><span class="warn">bid/ask</span><div class="bar"><span style="width:48%"></span></div></div>
+              <div class="reserve"><span>preview</span><span class="muted">waiting</span><div class="bar"><span style="width:8%"></span></div></div>
+            </div>
+          </section>
+          <section class="panel">
+            <h2>recent fills</h2>
+            <div class="timeline">
+              <div class="time-axis"><span>14:28</span><span>14:27</span><span>14:26</span><span>14:25</span></div>
+              <div>
+                <div class="event-row"><span class="good">Minswap V2</span><span>7.2 ADA -&gt; 148 USDM<br><span class="hash">order 8b9c3f...#0</span></span><span class="num">0.19 ADA</span></div>
+                <div class="event-row"><span class="cyan">Sundae V3</span><span>42,000,000 HOSKY -&gt; 12 ADA<br><span class="hash">order 3315aa...#1</span></span><span class="num">0.21 ADA</span></div>
+                <div class="event-row"><span class="warn">WingRiders</span><span>aggregate pool delta<br><span class="hash">tx f74a13...</span></span><span class="num">0.31 ADA</span></div>
+              </div>
+            </div>
+          </section>
+        </div>
+      </section>
+
+      <section class="view" id="view-fleet">
+        <div class="map-wrap">
+          <div class="map-grid"></div>
+          <div class="sensor" style="left:21%;top:41%;width:22px;height:22px"></div><div class="sensor-label" style="left:21%;top:41%">sjc</div>
+          <div class="sensor" style="left:29%;top:39%;width:17px;height:17px"></div><div class="sensor-label" style="left:29%;top:39%">iad</div>
+          <div class="sensor" style="left:52%;top:29%;width:24px;height:24px"></div><div class="sensor-label" style="left:52%;top:29%">fra</div>
+          <div class="sensor" style="left:79%;top:51%;width:19px;height:19px"></div><div class="sensor-label" style="left:79%;top:51%">sin</div>
+          <div class="sensor" style="left:88%;top:73%;width:13px;height:13px"></div><div class="sensor-label" style="left:88%;top:73%">syd</div>
+          <div class="sensor" style="left:37%;top:70%;width:16px;height:16px"></div><div class="sensor-label" style="left:37%;top:70%">gru</div>
+          <aside class="map-side">
+            <h2>fleet propagation</h2>
+            <table>
+              <tbody>
+                <tr><td>block 114292</td><td class="num good">25/28 sensors</td></tr>
+                <tr><td>fastest region</td><td class="num cyan">fra 188ms</td></tr>
+                <tr><td>slowest region</td><td class="num warn">syd 2.6s</td></tr>
+                <tr><td>body uploads</td><td class="num good">24 stored</td></tr>
+                <tr><td>ticker gaps</td><td class="num bad">3 issuers</td></tr>
+              </tbody>
+            </table>
+          </aside>
+        </div>
+      </section>
+    </main>
+
+    <script>
+      const buttons = document.querySelectorAll("button[data-view]");
+      const views = document.querySelectorAll(".view");
+      for (const button of buttons) {
+        button.addEventListener("click", () => {
+          for (const b of buttons) b.setAttribute("aria-selected", String(b === button));
+          for (const view of views) view.classList.toggle("active", view.id === "view-" + button.dataset.view);
+        });
+      }
+    </script>
+  </body>
+</html>

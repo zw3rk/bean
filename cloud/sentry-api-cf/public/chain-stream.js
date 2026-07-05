@@ -142,6 +142,36 @@ export function planTransitions(prev, next, geom) {
   return moves;
 }
 
+/**
+ * Signature of the ChainLayout fields that affect renderChainSvg output. Same-tip updates can change
+ * labels, lanes, roles, sensors, or fullness without changing `tip` or block count.
+ *
+ * @param {ChainLayout|null} layout
+ * @returns {string}
+ */
+export function layoutRenderSignature(layout) {
+  if (!layout) return "";
+  const blocks = Array.isArray(layout.blocks) ? layout.blocks : [];
+  return [
+    layout.network ?? "",
+    layout.tip ?? "",
+    layout.minBlockNo ?? "",
+    layout.maxBlockNo ?? "",
+    ...blocks.map((b) => [
+      b.hash ?? "",
+      b.prevHash ?? "",
+      b.slot ?? "",
+      b.blockNo ?? "",
+      b.pool ?? "",
+      b.firstSeenNs ?? "",
+      b.sensors ?? "",
+      b.bodySize ?? "",
+      b.lane ?? "",
+      b.role ?? "",
+    ].join("\x1f")),
+  ].join("\x1e");
+}
+
 // ── the stream client / animator (browser-only) ──────────────────────────────────────────────────────
 
 /** Default animation timings (CSS). Block slide is the marquee; opacity/highlight are quicker. */
@@ -187,6 +217,7 @@ export function connectChainStream(apiBase, network, mountEl, opts = {}) {
 
   /** @type {ChainLayout|null} the last layout we rendered — the FLIP's `prev`. */
   let lastLayout = null;
+  let lastRenderSignature = "";
   let firstRender = true;
   /** @type {WebSocket|null} */
   let ws = null;
@@ -208,12 +239,15 @@ export function connectChainStream(apiBase, network, mountEl, opts = {}) {
     // blocks are appended on the right, so the older blocks under inspection stay at the same x.
     const following = isFollowingTip(mountEl.scrollWidth, mountEl.scrollLeft, mountEl.clientWidth);
     const keepLeft = mountEl.scrollLeft;
+    const nextRenderSignature = layoutRenderSignature(layout);
     if (firstRender || !lastLayout) {
       mountEl.innerHTML = renderChainSvg(layout, { tickerOf });
       firstRender = false;
-    } else if (layout.tip !== lastLayout.tip || layout.blocks.length !== lastLayout.blocks.length) {
+      lastRenderSignature = nextRenderSignature;
+    } else if (nextRenderSignature !== lastRenderSignature) {
       // Something changed → smooth FLIP. (Skip a no-op so the panel doesn't flicker.)
       animateUpdate(mountEl, lastLayout, layout, diff || clientDiff(lastLayout, layout), tickerOf);
+      lastRenderSignature = nextRenderSignature;
     }
     lastLayout = layout;
     if (following) scrollToNewest();
@@ -243,7 +277,7 @@ export function connectChainStream(apiBase, network, mountEl, opts = {}) {
         onUpdate: (data) => applyLayout(data.layout, data.diff || null),
         onPanels: onPanels ? (data) => onPanels(data) : undefined,
         onPendingOrder: onPendingOrder ? (data) => onPendingOrder(data) : undefined,
-        onReset: () => { lastLayout = null; firstRender = true; },
+        onReset: () => { lastLayout = null; lastRenderSignature = ""; firstRender = true; },
       });
     });
     ws.addEventListener("close", () => {
@@ -273,6 +307,7 @@ export function connectChainStream(apiBase, network, mountEl, opts = {}) {
         const following = isFollowingTip(mountEl.scrollWidth, mountEl.scrollLeft, mountEl.clientWidth);
         const keepLeft = mountEl.scrollLeft;
         mountEl.innerHTML = renderChainSvg(lastLayout, { tickerOf });
+        lastRenderSignature = layoutRenderSignature(lastLayout);
         if (following) scrollToNewest();
         else mountEl.scrollLeft = keepLeft;
       }

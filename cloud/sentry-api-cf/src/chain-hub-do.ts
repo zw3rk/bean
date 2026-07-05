@@ -378,28 +378,33 @@ export class ChainHubDO {
    * reconnects periodically to stay live (the alarm can't push), each connect must serve fresh data;
    * the window means concurrent reconnecting viewers still share ONE fetch per network. */
   private async sendInit(writer: WritableStreamDefaultWriter<Uint8Array>): Promise<void> {
-    if (!this.layout || Date.now() - this.lastLayoutAt > REFRESH_WINDOW_MS) {
-      try {
-        const { layout, settleDepth } = await this.fetchLayout();
-        this.layout = layout;
-        this.settleDepth = settleDepth;
-        this.lastLayoutAt = Date.now();
-      } catch {
-        // ClickHouse unreachable → keep the last layout, or an empty one so the stream still works.
-        if (!this.layout) {
-          this.layout = emptyLayout(this.network);
-          this.settleDepth = DEFAULT_SETTLE_DEPTH;
-        }
-      }
-    }
+    await this.ensureFreshLayout();
     await this.writeTo(
       writer,
       sseFrame(
         "init",
-        { network: this.network, settleDepth: this.settleDepth, layout: this.layout },
+        { network: this.network, settleDepth: this.settleDepth, layout: this.layout ?? emptyLayout(this.network) },
         this.seq,
       ),
     );
+  }
+
+  /** Refresh and adopt the current layout before an init frame. Shared by SSE and WS connects. */
+  private async ensureFreshLayout(): Promise<void> {
+    if (this.layout && Date.now() - this.lastLayoutAt <= REFRESH_WINDOW_MS) return;
+    try {
+      const { layout, settleDepth } = await this.fetchLayout();
+      this.layout = layout;
+      this.settleDepth = settleDepth;
+      this.lastLayoutAt = Date.now();
+    } catch {
+      // ClickHouse unreachable → keep the last layout, or an empty one so the stream still works.
+      if (!this.layout) {
+        this.layout = emptyLayout(this.network);
+        this.settleDepth = DEFAULT_SETTLE_DEPTH;
+        this.lastLayoutAt = Date.now();
+      }
+    }
   }
 
   /**
@@ -591,16 +596,13 @@ export class ChainHubDO {
     const server = pair[1];
     this.state.acceptWebSocket(server); // Hibernation: the runtime owns the socket's lifecycle
 
-    if (!this.layout) {
-      try {
-        await this.fetchLayout(); // seed the window/layout (also reconciles rawByHash)
-      } catch {
-        this.layout = emptyLayout(this.network); // ClickHouse unreachable → empty init, stream still works
-        this.settleDepth = DEFAULT_SETTLE_DEPTH;
-      }
-    }
+    await this.ensureFreshLayout();
     server.send(
-      wsMessage("init", { network: this.network, settleDepth: this.settleDepth, layout: this.layout }, this.seq),
+      wsMessage(
+        "init",
+        { network: this.network, settleDepth: this.settleDepth, layout: this.layout ?? emptyLayout(this.network) },
+        this.seq,
+      ),
     );
     void this.ensurePanels().then((b) => {
       if (b) try { server.send(wsMessage("panels", b)); } catch { /* socket gone */ }
