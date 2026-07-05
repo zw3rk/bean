@@ -40,6 +40,8 @@ function placed(
     slot: opts.slot ?? blockNo,
     blockNo,
     pool: opts.pool ?? "POOL",
+    ticker: opts.ticker ?? "",
+    poolName: opts.poolName ?? "",
     firstSeenNs: opts.firstSeenNs ?? String(blockNo * 1000),
     sensors: opts.sensors ?? 1,
     bodySize: opts.bodySize ?? 0,
@@ -231,6 +233,11 @@ test("layoutRenderSignature changes for same-tip SVG-visible block updates", () 
 
   const withBody = layout([placed("a", "g", 10), placed("b", "a", 11, { bodySize: 42_000 })]);
   assert.notEqual(layoutRenderSignature(base), layoutRenderSignature(withBody));
+
+  // #2a: a newly-resolved ticker (e.g. a pushed block's ticker filled in by the next poll) is an
+  // SVG-visible change — the signature must move so the FLIP re-renders and the label appears.
+  const withTicker = layout([placed("a", "g", 10), placed("b", "a", 11, { ticker: "BEAN" })]);
+  assert.notEqual(layoutRenderSignature(base), layoutRenderSignature(withTicker));
 });
 
 // ── #64: isFollowingTip — the "snap to newest vs hold the viewport" decision (pure scroll geometry) ─

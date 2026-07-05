@@ -101,6 +101,10 @@ export function buildLayout(resp: ChainResponse): ChainLayout {
       slot: b.slot_no,
       blockNo: b.block_no,
       pool: b.pool_id,
+      // #2a: carry the window-resolved producer attribution straight through to the renderer. Absent on
+      // a raw ingest-PUSH header (reconciled by the next poll) → default '' so it is never undefined.
+      ticker: b.ticker ?? "",
+      poolName: b.pool_name ?? "",
       firstSeenNs: b.first_seen_ns,
       sensors: b.sensors,
       bodySize: Number(b.body_size) || 0,

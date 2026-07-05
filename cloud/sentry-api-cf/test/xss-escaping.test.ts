@@ -71,10 +71,13 @@ test("panels-render.js wraps reject_reason and sensor_id in esc()", () => {
 });
 
 test("app.js wraps the four flagged fields (asset name, pool name, block hash, pool ticker) in esc()", () => {
+  // #2a moved block attribution from the top-100 `pinfo` (window.__poolBy) to the block's own resolved
+  // ticker/pool_name (local `ticker`/`poolName`, from data-ticker/data-pool-name). Both are still
+  // attacker-influenceable (a pool sets its own metadata) and MUST stay escaped — only the var changed.
   assert.ok(APP_JS.includes("esc(t.name || t.policy.slice(0, 10)"), "mint asset name escaped");
-  assert.ok(APP_JS.includes("esc(pinfo.pool_name)"), "pool_name escaped");
+  assert.ok(APP_JS.includes("esc(poolName)"), "pool_name escaped");
   assert.ok(APP_JS.includes("esc(d.hash)"), "block hash escaped");
-  assert.ok(APP_JS.includes("esc(pinfo.ticker)"), "pool ticker escaped");
+  assert.ok(APP_JS.includes("esc(ticker)"), "pool ticker escaped");
 });
 
 test("app.js escapes sibling on-chain/DB strings in block-detail + tx-detail renderers", () => {

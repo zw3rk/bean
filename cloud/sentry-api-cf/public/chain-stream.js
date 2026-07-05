@@ -163,6 +163,7 @@ export function layoutRenderSignature(layout) {
       b.slot ?? "",
       b.blockNo ?? "",
       b.pool ?? "",
+      b.ticker ?? "", // #2a: a newly-resolved producer ticker is SVG-visible → must move the signature
       b.firstSeenNs ?? "",
       b.sensors ?? "",
       b.bodySize ?? "",

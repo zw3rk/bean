@@ -83,22 +83,31 @@ function connect() {
       if (window.renderPanels(bundle) && handle) handle.rerender();
     },
     onPendingOrder(order) { if (window.renderPendingOrder) window.renderPendingOrder(order); },
+    // #2a: the ticker rides each block now (b.ticker from the chain-window query). This top-100 map
+    // (window.__poolBy) is only a LEGACY fallback the renderer consults when a block carries no ticker
+    // of its own (e.g. a just-pushed header before the next poll reconciles it from ClickHouse).
     tickerOf: (pool) => ((window.__poolBy && window.__poolBy.get(pool)) || {}).ticker || "",
   });
   loadDex(net); // DEX/CNT panels: direct fetch, refreshed on every (re)connect / network switch
 }
 
 // ── click a block → expand its details ───────────────────────────────────────────────────────
-// Each block <g> carries data-* (chain-render.js); the maker's ticker is enriched from the pools
-// bundle (window.__poolBy). The sensors capture HEADERS, so we surface header-level facts (no body).
+// Each block <g> carries data-* (chain-render.js). #2a: the maker's ticker/pool_name ride the block
+// itself (data-ticker/data-pool-name, resolved in the chain-window query), so labeling no longer
+// depends on the top-100 /v1/pools panel (window.__poolBy) — a producer outside the top 100 is named.
+// window.__poolBy is kept only as a last-resort fallback for a just-pushed block not yet reconciled.
+// The sensors capture HEADERS, so we surface header-level facts (no body).
 const detailEl = document.getElementById("blockdetail");
 const shortH = (h) => (h && h.length > 16 ? h.slice(0, 10) + "…" + h.slice(-8) : h || "—");
 function showBlock(g) {
   const d = g.dataset;
   const pool = d.pool || "";
-  const pinfo = (window.__poolBy && window.__poolBy.get(pool)) || null;
-  const maker = pinfo && pinfo.ticker
-    ? `<span class="tk">${esc(pinfo.ticker)}</span>${pinfo.pool_name ? " · " + esc(pinfo.pool_name) : ""}`
+  // Prefer the block's OWN resolved attribution; fall back to the legacy top-100 map only if absent.
+  const fallback = (window.__poolBy && window.__poolBy.get(pool)) || null;
+  const ticker = d.ticker || (fallback && fallback.ticker) || "";
+  const poolName = d.poolName || (fallback && fallback.pool_name) || "";
+  const maker = ticker
+    ? `<span class="tk">${esc(ticker)}</span>${poolName ? " · " + esc(poolName) : ""}`
     : (pool ? `<span class="hash">${esc(shortH(pool))}</span>` : "—");
   const ns = d.firstSeen && /^\d+$/.test(d.firstSeen) ? Number(BigInt(d.firstSeen) / 1000000n) : null;
   const seen = ns ? new Date(ns).toLocaleTimeString() : "—";

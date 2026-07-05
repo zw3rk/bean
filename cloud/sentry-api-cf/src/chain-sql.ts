@@ -43,6 +43,16 @@ export function clampMinutes(raw: string | null): number {
  * straight onto the type contract. `first_seen_ns` is the earliest sighting (the diffusion front) as
  * a string — ClickHouse returns uint64 as a string in JSON, and we toString() it to keep that
  * explicit. `minutes` is already an integer; `network` is guarded by validateNetwork.
+ *
+ * #2a — producer attribution IN the window. Each block carries its resolved `ticker`/`pool_name` via a
+ * NETWORK-SCOPED LEFT JOIN of the block's `issuer_vkey_hash` (== `pool_dim.pool_id`, same key-space)
+ * against a per-(network,pool) collapse of `sentry.pool_dim`, with the SAME `metadata_anchor` fallback
+ * the schema's `block_header_attributed` view uses (`coalesce(nullIf(d.ticker,''), a.ticker, '')`). This
+ * RETIRES the top-100 labeling hack: block labeling no longer depends on the `poolsSql` panel (which is
+ * `ORDER BY blocks DESC LIMIT 100`), so a producer outside the top 100 is still named. The pool_dim /
+ * metadata_anchor collapses are one small row per pool (argMax on the ReplacingMergeTree version keys),
+ * so the join is 1:1 per header row and `any(...)` over the block's group is deterministic. Both joined
+ * tables are tiny dimension tables — no window/time predicate needed on them.
  */
 export function chainBlocksSql(network: string, minutes: number): string {
   const net = validateNetwork(network);
@@ -51,8 +61,20 @@ export function chainBlocksSql(network: string, minutes: number): string {
     `any(h.block_no) AS block_no, any(h.issuer_vkey_hash) AS pool_id, ` +
     `toString(min(h.observed_at_unix_nanos)) AS first_seen_ns, ` +
     `toUInt32(uniqExact(h.sensor_id)) AS sensors, ` +
-    `toUInt32(max(h.block_body_size)) AS body_size ` + // header-declared body bytes → fullness (0 if absent)
+    `toUInt32(max(h.block_body_size)) AS body_size, ` + // header-declared body bytes → fullness (0 if absent)
+    // Prefer a non-empty pool_dim ticker; else the verified metadata_anchor ticker; else '' (unresolved →
+    // the SPA renders the short pool id). Same coalesce order + fallback as block_header_attributed.
+    `any(coalesce(nullIf(d.ticker, ''), nullIf(a.ticker, ''), '')) AS ticker, ` +
+    `any(coalesce(nullIf(d.pool_name, ''), nullIf(a.name, ''), '')) AS pool_name ` +
     `FROM sentry.block_header_seen h ` +
+    // Collapse pool_dim to one row per (network, pool): the latest parameter set by valid_from_epoch.
+    `LEFT JOIN (SELECT network, pool_id, argMax(ticker, valid_from_epoch) AS ticker, ` +
+    `argMax(pool_name, valid_from_epoch) AS pool_name FROM sentry.pool_dim GROUP BY network, pool_id) d ` +
+    `ON d.network = h.network AND d.pool_id = h.issuer_vkey_hash ` +
+    // Collapse the verified pool metadata_anchor to one row per (network, subject) — the ticker/name source.
+    `LEFT JOIN (SELECT network, subject_id, argMax(ticker, updated_at) AS ticker, ` +
+    `argMax(name, updated_at) AS name FROM sentry.metadata_anchor WHERE anchor_kind = 'pool' ` +
+    `GROUP BY network, subject_id) a ON a.network = h.network AND a.subject_id = h.issuer_vkey_hash ` +
     `WHERE h.network = '${net}' AND h.observed_at > now() - INTERVAL ${minutes} MINUTE ` +
     `GROUP BY h.block_hash ORDER BY block_no ASC, slot_no ASC`
   );

@@ -19,7 +19,14 @@ export interface ChainBlockRow {
   prev_hash: string;
   slot_no: number;
   block_no: number;
-  pool_id: string; // issuer_vkey_hash (hex Blake2b-224 cold-key hash); ticker resolved separately
+  pool_id: string; // issuer_vkey_hash (hex Blake2b-224 cold-key hash); == pool_dim.pool_id (same key-space)
+  // ticker/pool_name are resolved IN the window query (#2a): a network-scoped LEFT JOIN of the block's
+  // pool_id against sentry.pool_dim, with the metadata_anchor fallback the schema's block_header_attributed
+  // view uses. They ride the row so a producer OUTSIDE the top-100 /v1/pools panel is still labeled. Both
+  // are OPTIONAL: an ingest-PUSH header (chain-hub-do handlePush) carries no attribution — the next alarm
+  // poll reconciles the row from ClickHouse and fills them in. Absent ⇒ '' downstream (never blank).
+  ticker?: string; // resolved pool ticker ('' when pool_dim + metadata_anchor both lack one)
+  pool_name?: string; // resolved human pool name ('' when unresolved)
   first_seen_ns: string; // min(observed_at_unix_nanos) across sensors — uint64 as a string
   sensors: number; // uniqExact(sensor_id) — confidence
   body_size?: number; // header-declared block_body_size (bytes) → fullness; 0/absent for pre-capture blocks
@@ -55,7 +62,9 @@ export interface PlacedBlock {
   prevHash: string;
   slot: number;
   blockNo: number;
-  pool: string;
+  pool: string; // issuer_vkey_hash (the raw producer id); render short when no ticker (#2a, item 3)
+  ticker: string; // window-resolved pool ticker ('' when unresolved — the renderer falls back to `pool`)
+  poolName: string; // window-resolved human pool name ('' when unresolved)
   firstSeenNs: string;
   sensors: number;
   bodySize: number; // block_body_size (bytes) → fullness; 0 when the capturing sensor predates the field

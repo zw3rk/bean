@@ -31,6 +31,31 @@ test("chainBlocksSql targets block_header_seen with the network literal and the 
   }
 });
 
+test("chainBlocksSql resolves the producer ticker/pool_name IN the window (pool_dim, network-scoped)", () => {
+  // #2a: the chain window carries each block's ticker directly, so a producer OUTSIDE the top-100
+  // /v1/pools panel still gets its ticker. The join is on the block's issuer_vkey_hash == pool_dim.pool_id
+  // and is NETWORK-SCOPED (d.network = h.network), matching the schema's block_header_attributed view.
+  const sql = chainBlocksSql("mainnet", 30);
+  assert.match(sql, /LEFT JOIN/); // the window now joins the pool dimension
+  assert.match(sql, /sentry\.pool_dim/);
+  assert.match(sql, /d\.pool_id = h\.issuer_vkey_hash/); // key-space: issuer_vkey_hash == pool_dim.pool_id
+  assert.match(sql, /d\.network = h\.network/); // network-scoped join
+  assert.ok(sql.includes("AS ticker"), "selects the resolved ticker column");
+  assert.ok(sql.includes("AS pool_name"), "selects the resolved pool_name column");
+});
+
+test("chainBlocksSql falls back to metadata_anchor for the ticker (schema/view fallback)", () => {
+  // pool_dim.ticker is often '' (it is filled by the metadata_anchor join — see the schema comment +
+  // block_header_attributed view). The window mirrors that fallback so coverage matches the view, not
+  // the ticker-poorer top-100 /v1/pools panel (which joins pool_dim only).
+  const sql = chainBlocksSql("mainnet", 30);
+  assert.match(sql, /sentry\.metadata_anchor/);
+  assert.match(sql, /anchor_kind = 'pool'/);
+  assert.match(sql, /a\.subject_id = h\.issuer_vkey_hash/);
+  // coalesce order: prefer a non-empty pool_dim ticker, else the metadata_anchor ticker, else ''.
+  assert.match(sql, /coalesce\(nullIf\(d\.ticker, ''\), nullIf\(a\.ticker, ''\), ''\)/);
+});
+
 test("chainForksSql reads fork_branch roles for the network, bounded", () => {
   const sql = chainForksSql("preprod");
   assert.match(sql, /FROM sentry\.fork_branch/);

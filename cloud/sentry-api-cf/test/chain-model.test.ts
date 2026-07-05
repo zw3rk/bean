@@ -32,6 +32,8 @@ function blk(
     slot_no: opts.slot_no ?? blockNo, // slot defaults to height; override for slot battles
     block_no: blockNo,
     pool_id: opts.pool_id ?? "pool",
+    ticker: opts.ticker,
+    pool_name: opts.pool_name,
     first_seen_ns: opts.first_seen_ns ?? String(blockNo * 1000),
     sensors: opts.sensors ?? 1,
     body_size: opts.body_size,
@@ -61,6 +63,36 @@ test("buildLayout carries block_body_size → PlacedBlock.bodySize (0 when the r
   const b = layout.blocks.find((x) => x.hash === "B")!;
   assert.equal(a.bodySize, 16427);
   assert.equal(b.bodySize, 0); // a row with no body_size → 0 (graceful for pre-capture blocks)
+});
+
+test("buildLayout carries the window-resolved ticker/pool_name → PlacedBlock (default '' when absent)", () => {
+  // #2a: the chain-window query resolves the producer ticker/pool_name (pool_dim + metadata_anchor),
+  // so a block carries them directly — no dependency on the top-100 /v1/pools panel. buildLayout must
+  // thread them onto PlacedBlock so the renderer can label the producer straight from the layout.
+  const layout = buildLayout(
+    resp([
+      blk("A", "ROOT", 1, { pool_id: "issuerhashA", ticker: "BEAN", pool_name: "Bean Pool" }),
+      blk("B", "A", 2, { pool_id: "issuerhashB" }), // no ticker resolved → '' (render short pool id)
+    ]),
+  );
+  const a = layout.blocks.find((x) => x.hash === "A")!;
+  const b = layout.blocks.find((x) => x.hash === "B")!;
+  assert.equal(a.ticker, "BEAN");
+  assert.equal(a.poolName, "Bean Pool");
+  assert.equal(a.pool, "issuerhashA");
+  assert.equal(b.ticker, ""); // unresolved → empty, never undefined (renderer shows the short pool id)
+  assert.equal(b.poolName, "");
+});
+
+test("regression #2a: a producer beyond the top-100 still carries its ticker through the layout", () => {
+  // The bug: block labeling read window.__poolBy (the top-100-by-block-count /v1/pools panel), so a
+  // producer outside the top 100 rendered blank. The fix carries the ticker in the window row itself,
+  // so buildLayout surfaces it regardless of any block-count ranking. A low-count producer resolves.
+  const layout = buildLayout(
+    resp([blk("LOW", "ROOT", 7, { pool_id: "rareissuer", ticker: "RARE", sensors: 1 })]),
+  );
+  const low = layout.blocks.find((x) => x.hash === "LOW")!;
+  assert.equal(low.ticker, "RARE", "a rarely-forging pool's ticker survives — no top-100 gate");
 });
 
 // ── 2. DEPTH-1 TIP FLIP / reorg — the marquee, written FIRST (red→green) ─────────────────────────

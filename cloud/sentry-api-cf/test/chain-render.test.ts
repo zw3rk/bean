@@ -33,6 +33,8 @@ function placed(
     slot: opts.slot ?? blockNo,
     blockNo,
     pool: opts.pool ?? "POOL",
+    ticker: opts.ticker ?? "",
+    poolName: opts.poolName ?? "",
     firstSeenNs: opts.firstSeenNs ?? String(blockNo * 1000),
     sensors: opts.sensors ?? 1,
     bodySize: opts.bodySize ?? 0,
@@ -196,7 +198,7 @@ test("the under-block label is the SLANTED block number, inside the <g> so it an
   assert.match(g![1], />4413207<\/text>/); // the label is the block number, not the pool hash
 });
 
-test("a pool ticker is drawn ABOVE a block when tickerOf resolves its pool (else nothing)", () => {
+test("a pool ticker is drawn ABOVE a block when tickerOf resolves its pool", () => {
   const named = renderChainSvg(layout([placed("h1", "h0", 5, { pool: "POOLX" })]), {
     tickerOf: (p) => (p === "POOLX" ? "BEAN" : ""),
   });
@@ -204,7 +206,38 @@ test("a pool ticker is drawn ABOVE a block when tickerOf resolves its pool (else
   assert.ok(g, "block <g> present");
   assert.match(g![1], />BEAN<\/text>/); // ticker label present, inside the <g> (animates with the node)
   const bare = renderChainSvg(layout([placed("h2", "h0", 6, { pool: "POOLY" })]), { tickerOf: () => "" });
-  assert.ok(!/BEAN/.test(bare), "no ticker label when tickerOf returns empty");
+  assert.ok(!/BEAN/.test(bare), "an unresolved pool never borrows another pool's ticker");
+});
+
+test("#2a: a block's own resolved ticker labels it — even when tickerOf (top-100 map) is empty", () => {
+  // The durable fix carries the ticker IN the layout (b.ticker), so a producer OUTSIDE the top-100
+  // /v1/pools panel — tickerOf returns "" for it — is still labeled from the chain-window row itself.
+  const svg = renderChainSvg(layout([placed("h1", "h0", 5, { pool: "rareissuer", ticker: "RARE" })]), {
+    tickerOf: () => "", // the top-100 map does NOT know this producer
+  });
+  const g = svg.match(/<g data-hash="h1"[^>]*>(.*?)<\/g>/);
+  assert.ok(g, "block <g> present");
+  assert.match(g![1], />RARE<\/text>/, "the layout-carried ticker labels the block, no top-100 needed");
+  // The resolved ticker + pool name are also exposed as data-* so the click-detail reads them directly.
+  assert.match(g![0], /data-ticker="RARE"/);
+});
+
+test("#2a: an unresolved producer renders as the short pool id, never blank", () => {
+  // Item 3: residual '' tickers (pool_dim under-coverage) must still identify the producer — we draw
+  // the shortened issuer hash instead of nothing, so no block in the hero is anonymously blank.
+  const pool = "0123456789abcdef0123456789abcdef0123456789abcdef01234567"; // 56-hex issuer key hash
+  const svg = renderChainSvg(layout([placed("h1", "h0", 5, { pool })]), { tickerOf: () => "" });
+  const g = svg.match(/<g data-hash="h1"[^>]*>(.*?)<\/g>/);
+  assert.ok(g, "block <g> present");
+  assert.match(g![1], />01234567…234567<\/text>/, "short pool id (head…tail) shown above the block");
+});
+
+test("#2a: a block with neither a ticker nor a pool id draws no producer label (no empty text)", () => {
+  const svg = renderChainSvg(layout([placed("h1", "h0", 5, { pool: "" })]), { tickerOf: () => "" });
+  const g = svg.match(/<g data-hash="h1"[^>]*>(.*?)<\/g>/);
+  assert.ok(g, "block <g> present");
+  // The only <text> in the <g> is the block-number label; no empty/whitespace producer label.
+  assert.ok(!/font-weight="600"/.test(g![1]), "no ticker label when there is nothing to name");
 });
 
 test("a block draws a fullness fill (capacity rect + solid fill ∝ bodySize) and reports % in the tooltip", () => {

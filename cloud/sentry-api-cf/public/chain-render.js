@@ -115,8 +115,9 @@ function esc(s) {
  */
 export function renderChainSvg(layout, opts = {}) {
   const cfg = { ...DEFAULTS, ...opts };
-  // Optional pool→ticker accessor (the SPA enriches issuer-vkey-hash → ticker from the pools bundle).
-  // When it returns a non-empty string for a block's pool, the ticker is drawn ABOVE that block.
+  // Optional pool→ticker accessor — a LEGACY fallback (the old top-100 /v1/pools map, window.__poolBy).
+  // Since #2a the ticker rides the layout (b.ticker, resolved in the chain-window query), so this is only
+  // consulted when a block has no resolved ticker of its own (e.g. a just-pushed header pre-reconcile).
   const tickerOf = typeof opts.tickerOf === "function" ? opts.tickerOf : null;
 
   // Defensive: an absent/empty layout must render a harmless placeholder, never crash. This is the
@@ -230,19 +231,28 @@ export function renderChainSvg(layout, opts = {}) {
       `transform="rotate(-40 ${cx.toFixed(1)} ${labelY.toFixed(1)})" fill="var(--dim)" ` +
       `font-family="ui-monospace,Menlo,monospace" font-size="11">${esc(b.blockNo)}</text>`;
 
-    // The maker's ticker ABOVE the block, for blocks whose pool we can name (else nothing — the issuer
-    // hash is in the tooltip / click detail). Inside the <g> so it slides with the node during a FLIP.
-    const ticker = tickerOf ? tickerOf(b.pool) : "";
+    // The maker's identity ABOVE the block (inside the <g> so it slides with the node during a FLIP).
+    // #2a: prefer the block's OWN window-resolved ticker (b.ticker); fall back to the legacy top-100 map
+    // (tickerOf) only if the layout didn't carry one. A resolved ticker is drawn bold-accent. When the
+    // producer can't be named (residual pool_dim under-coverage — item 3), we still draw the SHORT pool
+    // id (dim) rather than nothing, so every producer in the hero is identifiable, never anonymously blank.
+    const ticker = (b.ticker && String(b.ticker)) || (tickerOf ? tickerOf(b.pool) : "");
     const tickerLabel = ticker
       ? `<text x="${cx.toFixed(1)}" y="${(ry - 9).toFixed(1)}" text-anchor="middle" fill="var(--accent)" ` +
         `font-family="ui-monospace,Menlo,monospace" font-size="11" font-weight="600">${esc(ticker)}</text>`
-      : "";
+      : b.pool
+        ? `<text x="${cx.toFixed(1)}" y="${(ry - 9).toFixed(1)}" text-anchor="middle" fill="var(--dim)" ` +
+          `font-family="ui-monospace,Menlo,monospace" font-size="10">${esc(shortHash(b.pool))}</text>`
+        : "";
 
     // The node. <title> is a child element (SVG native tooltip). data-* carry identity (ADR-0026 deltas
     // address blocks by hash) AND the facts the click-to-expand detail reads without another fetch.
     nodeParts.push(
       `<g data-hash="${esc(b.hash)}" data-role="${esc(b.role)}" data-block-no="${esc(b.blockNo)}" ` +
         `data-slot="${esc(b.slot)}" data-pool="${esc(b.pool)}" data-sensors="${esc(b.sensors)}" ` +
+        // #2a: the resolved producer attribution rides the node so the click-detail names the maker
+        // straight from the layout — no window.__poolBy (top-100 panel) lookup.
+        `data-ticker="${esc(b.ticker || "")}" data-pool-name="${esc(b.poolName || "")}" ` +
         `data-first-seen="${esc(b.firstSeenNs)}" data-prev="${esc(b.prevHash)}" data-body-size="${esc(b.bodySize)}">` +
         // capacity (faint) + fullness fill (solid, from the bottom)
         `<rect x="${rx.toFixed(1)}" y="${ry.toFixed(1)}" ` +
