@@ -47,12 +47,24 @@ authoritative.
      canonical chain from `kleioscan.com/api/leios`, compares by block_no, and writes decided verdicts
      to `forge-adoption-decided-leios.csv` (which `regen-forge-pdfs.sh` already consumes).
 
-   These poll the **same authoritative oracles** (Koios / KleioScan) as `make forge-winrate`, so they
-   broadly AGREE with it — they are a fast heartbeat, not a rival truth. They are only *provisional*
-   because they classify off a greppable `node.log` tail (rotatable/truncatable) with an ad-hoc
-   `now`-slot and a coarser grace, and have no idempotent cache — so at the margins (fresh/rotated
-   forges) they can differ from the authoritative CSV. Treat their ✅/orphan events as a live signal;
-   trust `make forge-winrate` for the number.
+   Both poll the same authoritative oracles (Koios / KleioScan) as `make forge-winrate`, but they are
+   only a heartbeat, NOT a rival truth -- and one is currently **broken**, which a live cross-check
+   made concrete:
+
+   - **leios watcher -- AGREES.** Its running tally (`forge-adoption-leios.log`) reads
+     `ADOPTED=22 ORPHANED=294 adoption_rate=6%` over 316 forges; `make forge-winrate` independently
+     scores leios at **7% (21/315)**. Same KleioScan truth, same number.
+   - **preview watcher -- BROKEN, false 0%.** Its tally reads `ADOPTED=0 orphaned=98 adoption_rate=0%`
+     while `make forge-winrate` scores preview at **57% (199/349)** against the same Koios. RCA: it
+     greps the ~98 most-recent forge lines from a rotated `node.log` (their hashes ARE valid -- present
+     in `forge-metrics-preview.csv`), then POSTs **all 98 hashes in one** `block_info` request; Koios
+     rejects/truncates the oversized batch, the watcher's malformed error-guard
+     (`[ -z "$resp" ] || [ "$resp" = "[]" ] && ... grep error`, wrong precedence) fails to catch it,
+     and every block falls through to "orphaned" -> a false 0%.
+
+   So the loops are provisional at best (grep off a rotatable `node.log`, ad-hoc `now`-slot, no settle
+   window, no idempotent cache) and demonstrably capable of a false 0% (preview). Treat their
+   check/orphan events as a live signal only; trust `make forge-winrate` for the number.
 
 3. **BROKEN (already fixed) — the in-node follow-back ledger.** `ForgeAdoptionTracker` (the
    `📥 [adoption] … ADOPTED/ORPHANED` log) is the "follow-back" monitor that reported ~0%. This was
@@ -70,7 +82,29 @@ reconciliation so an operator running it can never mistake the loops for the aut
 
 ## Sample run
 
-<!-- SAMPLE_RUN -->
+Real `make forge-winrate` run (2026-07-06, live darwin-2 pull + Koios/KleioScan, exit 0):
+
+```
+== cardano-bean AUTHORITATIVE on-chain win rate . window=all forges . settle=120 slots ==
+source: #150 oracle -- Koios (preview/preprod) + KleioScan (leios)
+
+network=preview  authoritative on-chain win rate: 57% (landed 199 / decided 349)
+  landed=199  orphaned=150  pending=1  (total forged 350)
+  losses: inherent(VRF slot-battle/dominant-run)=29  fixable(propagation forge-on-fork)=121  unclassified=0
+
+network=preprod  authoritative on-chain win rate: 61% (landed 121 / decided 200)
+  landed=121  orphaned=79  pending=1  (total forged 201)
+  losses: inherent(VRF slot-battle/dominant-run)=29  fixable(propagation forge-on-fork)=50  unclassified=0
+
+network=leios  authoritative on-chain win rate: 7% (landed 21 / decided 315)
+  landed=21  orphaned=294  pending=1  (total forged 316)
+  losses: inherent=0  fixable=0  unclassified=294   (run make forge-graphs for the leios loss split)
+```
+
+None is ~0% (the broken-follow-back symptom) and each matches the oracle. Recent-window rates
+(`WINDOW=30`): preprod 62%, preview 41%, leios 18%. The task's rough estimates (preprod ~80%,
+leios ~50%) predate this measurement -- the numbers above are what Koios/KleioScan say today, and the
+leios 7% is confirmed by the on-box KleioScan watcher's own 6% tally.
 
 ## Verification
 

@@ -33,6 +33,9 @@ THROTTLE_MS="${THROTTLE_MS:-250}"  # pause after each oracle hit (public rate-li
 FETCH="${FETCH:-1}"                # 0 ⇒ skip the darwin-2 pull, score whatever is cached
 CSVD="$REPO/reports/forge-csv"     # the SAME cache dir regen-forge-pdfs.sh maintains — reuse it
 mkdir -p "$CSVD"
+# Run from the repo root so `nix develop` finds flake.nix and gradle resolves the project, no
+# matter which directory the monitor is invoked from (all CSV paths below are absolute anyway).
+cd "$REPO" || { echo "forge-winrate: cannot cd to repo root $REPO" >&2; exit 1; }
 
 # The generator runs gradle, which needs the nix dev shell. If we are already inside one, call gradle
 # directly; otherwise wrap each call in `nix develop -c` (matches regen-forge-pdfs.sh). A bare PATH is
