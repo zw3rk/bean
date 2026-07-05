@@ -29,20 +29,20 @@ import org.junit.jupiter.api.Test;
  * Regression for #142: {@code --forge-veto monitor} must KEEP the forge-on-fork guard live.
  *
  * <p>The producer's {@code mayForge} chain-level gate (in {@code ProducerWiring}) wrapped BOTH the
- * caught-up skip and the #101 {@code onBestValidatedChain} fork-choice skip in {@code
- * if (forgeVetoMode == OFF)}. The event-driven veto's MONITOR branch, meanwhile, only LOGS its
- * FORGE/SKIP decision and then forges anyway (the de-risk telemetry deploy). So {@code
- * --forge-veto monitor} — the LIVE default on preview+preprod — was STRICTLY WEAKER than OFF: the
- * fork-on-fork guard was switched off in production, so bean forged born-orphans on stale/worse
- * forks with no guard, exactly during the enforce-calibration window.
+ * caught-up skip and the #101 {@code onBestValidatedChain} fork-choice skip in {@code if
+ * (forgeVetoMode == OFF)}. The event-driven veto's MONITOR branch, meanwhile, only LOGS its
+ * FORGE/SKIP decision and then forges anyway (the de-risk telemetry deploy). So {@code --forge-veto
+ * monitor} — the LIVE default on preview+preprod — was STRICTLY WEAKER than OFF: the fork-on-fork
+ * guard was switched off in production, so bean forged born-orphans on stale/worse forks with no
+ * guard, exactly during the enforce-calibration window.
  *
  * <p>The fix makes the three modes: OFF = the legacy caught-up + fork-choice skips only; MONITOR =
  * those SAME legacy skips <b>plus</b> logging the event-driven decision as calibration telemetry;
  * ENFORCE = the event-driven bounded-spin veto (which owns the stale-tip / fork-choice decision, so
  * the legacy chain-level skips step aside there). This pins that {@code
- * ForgeSyncGate.legacyForgeSkip} / {@code legacySkipsActive} applies the guard in MONITOR — matching
- * OFF and differing from the pre-fix MONITOR (which returned {@link LegacySkip#NONE} = forged
- * through).
+ * ForgeSyncGate.legacyForgeSkip} / {@code legacySkipsActive} applies the guard in MONITOR —
+ * matching OFF and differing from the pre-fix MONITOR (which returned {@link LegacySkip#NONE} =
+ * forged through).
  *
  * <p>RED against the shipped code (MONITOR forged through: {@code legacySkipsActive(MONITOR)} was
  * false ⇒ {@code legacyForgeSkip} returned {@link LegacySkip#NONE}); GREEN after the fix.
@@ -66,7 +66,8 @@ final class Regression_142_forge_veto_monitor_keeps_guard {
         mode, beanTipSlot, NET_TIP, WALL, FRESH, ourBlockNo, bestCandidateBlockNo);
   }
 
-  // ---- the mode contract (the exact bug locus) ---------------------------------------------------
+  // ---- the mode contract (the exact bug locus)
+  // ---------------------------------------------------
 
   @Test
   void legacySkipsAreActiveInOffAndMonitor_butNotEnforce() {
@@ -81,7 +82,8 @@ final class Regression_142_forge_veto_monitor_keeps_guard {
         "ENFORCE hands the stale-tip / fork-choice decision to the event-driven veto");
   }
 
-  // ---- caught-up guard: negative (behind ⇒ skip) --------------------------------------------------
+  // ---- caught-up guard: negative (behind ⇒ skip)
+  // --------------------------------------------------
 
   @Test
   void monitorSkipsWhenBehindNetwork_matchingOff() {
@@ -110,14 +112,16 @@ final class Regression_142_forge_veto_monitor_keeps_guard {
         "the fixed MONITOR skips (does NOT return NONE / forge through) when behind");
   }
 
-  // ---- fork-choice guard: negative (worse fork ⇒ skip) --------------------------------------------
+  // ---- fork-choice guard: negative (worse fork ⇒ skip)
+  // --------------------------------------------
 
   @Test
   void monitorSkipsOnWorseValidatedFork_matchingOff() {
     // Level on slot (caught-up passes) but a validated peer chain is one block higher (501 > 500):
     // bean is on a worse fork. OFF and MONITOR must both skip (ON_WORSE_FORK) rather than forge a
     // height-battle born-orphan.
-    LegacySkip off = skip(ForgeVetoMode.OFF, BEAN_LEVEL_SLOT, /* ourBlk= */ 500, /* bestCand= */ 501);
+    LegacySkip off =
+        skip(ForgeVetoMode.OFF, BEAN_LEVEL_SLOT, /* ourBlk= */ 500, /* bestCand= */ 501);
     LegacySkip monitor =
         skip(ForgeVetoMode.MONITOR, BEAN_LEVEL_SLOT, /* ourBlk= */ 500, /* bestCand= */ 501);
     assertEquals(LegacySkip.ON_WORSE_FORK, off, "OFF skips when a validated peer chain is higher");
@@ -128,20 +132,24 @@ final class Regression_142_forge_veto_monitor_keeps_guard {
     assertEquals(monitor, off, "MONITOR now matches OFF's fork-choice skip behaviour");
   }
 
-  // ---- positive: forge when caught up + on the best chain -----------------------------------------
+  // ---- positive: forge when caught up + on the best chain
+  // -----------------------------------------
 
   @Test
   void monitorForgesWhenLevelAndOnBestChain_matchingOff() {
     // The happy path: bean is level (5 behind ≪ 50) and on the best validated chain (501 >= 501).
     // No skip in either mode — the guard must not spuriously suppress a legitimate forge.
-    LegacySkip off = skip(ForgeVetoMode.OFF, BEAN_LEVEL_SLOT, /* ourBlk= */ 501, /* bestCand= */ 501);
+    LegacySkip off =
+        skip(ForgeVetoMode.OFF, BEAN_LEVEL_SLOT, /* ourBlk= */ 501, /* bestCand= */ 501);
     LegacySkip monitor =
         skip(ForgeVetoMode.MONITOR, BEAN_LEVEL_SLOT, /* ourBlk= */ 501, /* bestCand= */ 501);
     assertEquals(LegacySkip.NONE, off, "OFF forges a level, on-best tip");
-    assertEquals(LegacySkip.NONE, monitor, "MONITOR forges a level, on-best tip (no spurious skip)");
+    assertEquals(
+        LegacySkip.NONE, monitor, "MONITOR forges a level, on-best tip (no spurious skip)");
   }
 
-  // ---- ENFORCE defers, and fail-open liveness holds in every mode ---------------------------------
+  // ---- ENFORCE defers, and fail-open liveness holds in every mode
+  // ---------------------------------
 
   @Test
   void enforceNeverSkipsHere_theEventDrivenVetoOwnsIt() {
@@ -167,6 +175,7 @@ final class Regression_142_forge_veto_monitor_keeps_guard {
             /* networkTipFresh= */ true,
             /* ourBlockNo= */ 500,
             /* bestCandidateBlockNo= */ Long.MIN_VALUE);
-    assertEquals(LegacySkip.NONE, monitor, "sole producer fails open — MONITOR forges (M3.5 liveness)");
+    assertEquals(
+        LegacySkip.NONE, monitor, "sole producer fails open — MONITOR forges (M3.5 liveness)");
   }
 }

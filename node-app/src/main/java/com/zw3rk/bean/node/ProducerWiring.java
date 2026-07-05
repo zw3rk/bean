@@ -473,7 +473,8 @@ final class ProducerWiring {
           // Only ENFORCE moves the stale-tip / fork-choice decision OFF mayForge into the leader-
           // only event-driven veto (ForgeLoop.forgeSlot via the LateForgeSpinner) — so the producer
           // reaches the slot even on a momentarily-stale tip and can wait briefly for a fresh one
-          // and forge LATE on recovery, rather than hard-skip here before it even knows it leads. In
+          // and forge LATE on recovery, rather than hard-skip here before it even knows it leads.
+          // In
           // MONITOR the event-driven veto decision is still LOGGED (as enforce-calibration
           // telemetry) by the forgeableGate below — but this guard MUST stay live, or MONITOR would
           // be strictly WEAKER than OFF (forging born-orphans on stale/worse forks with no guard).
@@ -482,7 +483,8 @@ final class ProducerWiring {
           //
           // #104: this stays a PURE IN-MEMORY check (chainDb tip + the best validated candidate) —
           // never an adopt/BlockFetch on the forge thread. Adoption runs continuously on the
-          // MultiPeerFollower selection ticker; an inline adoptBestNow() here stalled the forge loop
+          // MultiPeerFollower selection ticker; an inline adoptBestNow() here stalled the forge
+          // loop
           // past a slot boundary under 20-pool contention (the JAVA8 miss).
           if (ForgeSyncGate.legacySkipsActive(forgeVetoMode)) {
             long wallClockSlot = forgeSlotClock.currentSlot(Clock.systemUTC());

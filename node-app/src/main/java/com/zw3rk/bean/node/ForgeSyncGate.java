@@ -120,29 +120,38 @@ public final class ForgeSyncGate {
 
   /**
    * #142: whether the producer's <em>legacy chain-level skips</em> (the {@link #caughtUp} caught-up
-   * gate and the {@link #onBestValidatedChain} #101 fork-choice gate) still govern this slot for the
-   * given veto mode. Extracted verbatim from the mode gate that used to sit inline in {@code
-   * ProducerWiring.mayForge}.
+   * gate and the {@link #onBestValidatedChain} #101 fork-choice gate) govern this slot for the
+   * given veto mode.
    *
-   * <p>NOTE: this reproduces the historical {@code mode == OFF} condition. It is corrected in the
-   * follow-up commit so that OFF <b>and</b> MONITOR keep the guard (only ENFORCE hands the stale-tip
-   * / fork-choice decision to the event-driven {@link LateForgeSpinner}). See {@code
+   * <p>They apply in <b>OFF</b> and <b>MONITOR</b>: OFF runs them as the sole forge-on-fork guard;
+   * MONITOR runs them <em>and</em> additionally logs the event-driven veto decision as
+   * enforce-calibration telemetry (never blocking on that log). Only <b>ENFORCE</b> hands the
+   * stale-tip / fork-choice decision to the event-driven bounded spin ({@link LateForgeSpinner}),
+   * so there the legacy chain-level skips step aside (this returns {@code false}). A prior bug
+   * gated this on {@code mode == OFF}, so MONITOR — the live preview/preprod default — forged
+   * born-orphans on stale/worse forks with the guard switched off. See {@code
    * Regression_142_forge_veto_monitor_keeps_guard}.
    *
    * @param mode the configured {@code --forge-veto} rollout mode
-   * @return true if this slot is subject to the legacy caught-up + fork-choice skips
+   * @return true if this slot is subject to the legacy caught-up + fork-choice skips (OFF/MONITOR)
    */
   public static boolean legacySkipsActive(NodeConfig.ForgeVetoMode mode) {
-    return mode == NodeConfig.ForgeVetoMode.OFF;
+    return mode != NodeConfig.ForgeVetoMode.ENFORCE;
   }
 
-  /** #142: which legacy chain-level skip (if any) fires for a slot — see {@link #legacyForgeSkip}. */
+  /**
+   * #142: which legacy chain-level skip (if any) fires for a slot — see {@link #legacyForgeSkip}.
+   */
   public enum LegacySkip {
-    /** Forge: not behind the network, on the best validated chain (or the mode defers this gate). */
+    /**
+     * Forge: not behind the network, on the best validated chain (or the mode defers this gate).
+     */
     NONE,
     /** The caught-up gate fired: bean's tip lags the network tip / wall-clock. */
     BEHIND_NETWORK,
-    /** The #101 fork-choice gate fired: a validated peer chain is strictly higher (a worse fork). */
+    /**
+     * The #101 fork-choice gate fired: a validated peer chain is strictly higher (a worse fork).
+     */
     ON_WORSE_FORK
   }
 
@@ -151,12 +160,12 @@ public final class ForgeSyncGate {
    * {@code ProducerWiring.mayForge} evaluates each slot before any pool forges. When {@link
    * #legacySkipsActive} holds it clamps the announced network tip to wall-clock (a future-slot lie
    * cannot suppress us), applies the {@link #caughtUp} caught-up gate, then the {@link
-   * #onBestValidatedChain} #101 validated-candidate height gate — returning the FIRST that fires, or
-   * {@link LegacySkip#NONE} if bean is level with the network and on the best chain. Both sub-gates
-   * <b>fail open</b> (an unknown network tip / no validated candidate never blocks), preserving
-   * sole-producer / single-peer liveness. When the mode does not rely on this gate (ENFORCE) it
-   * returns {@link LegacySkip#NONE} — the event-driven bounded spin owns the stale-tip / fork-choice
-   * decision there instead.
+   * #onBestValidatedChain} #101 validated-candidate height gate — returning the FIRST that fires,
+   * or {@link LegacySkip#NONE} if bean is level with the network and on the best chain. Both
+   * sub-gates <b>fail open</b> (an unknown network tip / no validated candidate never blocks),
+   * preserving sole-producer / single-peer liveness. When the mode does not rely on this gate
+   * (ENFORCE) it returns {@link LegacySkip#NONE} — the event-driven bounded spin owns the stale-tip
+   * / fork-choice decision there instead.
    *
    * <p>Extracted so the mode-gating is unit-testable from the regression suite: a prior bug ran the
    * skips only in OFF, making {@code --forge-veto monitor} STRICTLY WEAKER than OFF (the live
@@ -182,7 +191,8 @@ public final class ForgeSyncGate {
       long ourBlockNo,
       long bestCandidateBlockNo) {
     if (!legacySkipsActive(mode)) {
-      // ENFORCE: the event-driven veto (LateForgeSpinner) owns the stale-tip / fork-choice decision.
+      // ENFORCE: the event-driven veto (LateForgeSpinner) owns the stale-tip / fork-choice
+      // decision.
       return LegacySkip.NONE;
     }
     // Clamp the announced tip to wall-clock so a future-slot lie can't suppress forging.
@@ -300,10 +310,13 @@ public final class ForgeSyncGate {
     }
     if (beanTipSlot < 0) {
       // No adopted tip yet. We are "behind" only if a network tip is actually KNOWN (a chain exists
-      // to catch up to) — then wait. With NO known network tip (networkTipSlot < 0: the sole-producer
-      // / from-genesis bootstrap), bean IS the genesis producer; there is nothing to catch up to, so
+      // to catch up to) — then wait. With NO known network tip (networkTipSlot < 0: the
+      // sole-producer
+      // / from-genesis bootstrap), bean IS the genesis producer; there is nothing to catch up to,
+      // so
       // forge (fail-open). The old unconditional `false` deadlocked a snapshot-less devnet whose
-      // systemStart is in the past (wall-clock > 0, so the all-unknown fail-open above does not fire):
+      // systemStart is in the past (wall-clock > 0, so the all-unknown fail-open above does not
+      // fire):
       // no tip ⇒ "behind" ⇒ never forge ⇒ no tip. Once bean forges, beanTipSlot ≥ 0 and this branch
       // no longer applies (the running-max/stale-tip backstops below take over).
       return networkTipSlot < 0;
