@@ -438,4 +438,50 @@ final class NodeConfigTest {
         () -> NodeConfig.parse(new String[] {"--db-dir"}),
         "--db-dir without a path argument fails fast");
   }
+
+  // --- #171 Lever 2: --abandon-equal-height-fork + abandonOwnForkAtEqualHeight() resolution ---
+  // (RCA a9cd5e67; the full selection-level pin is
+  // Regression_leios_abandon_own_fork_at_equal_height)
+
+  @Test
+  void abandonEqualHeightForkDefaultsOff() {
+    NodeConfig c = NodeConfig.parse(new String[] {"--network", "leios", "--producer"});
+    assertFalse(c.abandonEqualHeightFork(), "the raw flag is off unless asked");
+  }
+
+  @Test
+  void parsesTheAbandonEqualHeightForkFlag() {
+    NodeConfig c = NodeConfig.parse(new String[] {"--abandon-equal-height-fork"});
+    assertTrue(c.abandonEqualHeightFork(), "--abandon-equal-height-fork sets the raw flag");
+  }
+
+  @Test
+  void relayedProducerAbandonsOnlyWithTheFlag() {
+    // The exact leios wiring: a producer that owns a --relay. Without the flag the default gate
+    // (producerMode && relays.isEmpty()) disables abandon (the ~99% orphan bug); the flag forces
+    // it.
+    String[] relayed = {"--producer", "--relay", "149.248.207.219:4003"};
+    assertFalse(
+        NodeConfig.parse(relayed).abandonOwnForkAtEqualHeight(),
+        "a relayed producer without the flag keeps the strict tiebreak (preview/preprod)");
+    String[] relayedWithFlag = {
+      "--producer", "--relay", "149.248.207.219:4003", "--abandon-equal-height-fork"
+    };
+    assertTrue(
+        NodeConfig.parse(relayedWithFlag).abandonOwnForkAtEqualHeight(),
+        "the flag forces abandon ON for a relayed leios producer");
+  }
+
+  @Test
+  void abandonResolutionPreservesTheNoRelayAndFollowerGates() {
+    // A no-relay producer still abandons (the historical NAT'd-edge gate); a pure follower never
+    // does — it does not forge — even with the flag set.
+    assertTrue(
+        NodeConfig.parse(new String[] {"--producer"}).abandonOwnForkAtEqualHeight(),
+        "a producer with no relay abandons (historical gate, unchanged)");
+    assertFalse(
+        NodeConfig.parse(new String[] {"--abandon-equal-height-fork"})
+            .abandonOwnForkAtEqualHeight(),
+        "a follower never abandons even with the flag");
+  }
 }
