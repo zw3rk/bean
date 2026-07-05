@@ -17,7 +17,9 @@
 package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.consensus.BlockPacker;
+import com.zw3rk.bean.consensus.ChainOrder;
 import com.zw3rk.bean.consensus.ForgeLoop;
+import com.zw3rk.bean.consensus.SelectView;
 import com.zw3rk.bean.consensus.SlotClock;
 import com.zw3rk.bean.consensus.leios.DijkstraBlock;
 import com.zw3rk.bean.crypto.Blake2b;
@@ -28,6 +30,7 @@ import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.RawTx;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
+import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.node.forge.BlockProducer;
 import com.zw3rk.bean.node.forge.ForgeServeMain;
@@ -267,6 +270,25 @@ final class ProducerWiring {
   }
 
   /**
+   * P1.1 (#143): bean's own adopted ChainDb tip projected into a Praos {@link SelectView} for the
+   * VRF-aware forge gate, or {@code null} when there is no tip. Decodes bean's OWN forged/adopted
+   * tip header (always era-valid) once per slot on the chain-level gate — negligible. Defensive: a
+   * decode hiccup returns {@code null} so the fork sub-gate fails open (the caught-up gate still
+   * governs the stale-tip axis) rather than throwing on the forge thread.
+   */
+  private static SelectView safeTipView(ChainDb chainDb) {
+    var tip = chainDb.tip();
+    if (tip.isEmpty()) {
+      return null;
+    }
+    try {
+      return SelectView.from(BlockHeader.decode(tip.get().header()));
+    } catch (RuntimeException e) {
+      return null; // never break the forge thread on a tip-decode edge case ⇒ fail open
+    }
+  }
+
+  /**
    * The producer's epoch-nonce (η) source, by follow topology. The three cases — and why a
    * snapshot-less devnet MUST self-maintain:
    *
@@ -344,6 +366,15 @@ final class ProducerWiring {
       // the single-peer path ⇒ fail-open. #104: the gate reads this in-memory only; adoption runs
       // on MultiPeerFollower's continuous selection ticker, never on this forge thread.
       java.util.function.LongSupplier bestCandidateBlockNo,
+      // P1.1 (#143): the VRF-aware fork-gate snapshot — the best validated candidate's tip view +
+      // hash, published TOGETHER by the follower (never a torn pair). mayForge VRF-tiebreaks bean's
+      // own tip against it at equal height, so it does not forge a same-height sibling the selector
+      // would reject on the VRF. Null on the single-peer path ⇒ the gate fails open.
+      java.util.function.Supplier<ForgeSyncGate.BestCandidateTip> bestCandidateView,
+      // P1.1 (#143): the NodeConfig.abandonOwnForkAtEqualHeight() policy — only under it does the
+      // gate's equal-height VRF tiebreak arm (the no-relay multi-peer producer, e.g. leios). A
+      // relayed producer (preview/preprod) keeps the strict height-only equal-height forge it wins.
+      boolean abandonOwnForkAtEqualHeight,
       // #171 adopt-best-before-forge (LIVE-SAFE redesign): the single-peer reorg engine SHARED with
       // the --target follow loop. The producer NEVER reorgs here — it only reads the engine's
       // lock-free forgeShouldDeferToNetworkBranch snapshot to decide whether to SKIP this forge
@@ -465,6 +496,10 @@ final class ProducerWiring {
         new java.util.concurrent.atomic.AtomicBoolean(false);
     java.util.concurrent.atomic.AtomicLong lastSyncWarnSlot =
         new java.util.concurrent.atomic.AtomicLong(Long.MIN_VALUE);
+    // P1.1 (#143): the SAME Praos comparator the cross-peer selector folds (FullNodeMain wires
+    // MultiPeerSelection with ChainOrder.conway()), so the forge gate's equal-height VRF tiebreak
+    // and fork choice can never disagree. Immutable — shared freely across the forge threads.
+    final ChainOrder forgeChainOrder = ChainOrder.conway();
     java.util.function.BooleanSupplier mayForge =
         () -> {
           // #142/#137: the legacy CHAIN-LEVEL skips (the caught-up gate + the #101 fork-choice
@@ -499,9 +534,17 @@ final class ProducerWiring {
                 observedAt == Long.MIN_VALUE
                     || System.currentTimeMillis() - observedAt < NETWORK_TIP_FRESH_MILLIS;
             long ourBlockNo = chainDb.tip().map(b -> b.blockNo()).orElse(Long.MIN_VALUE);
-            long bestCand = bestCandidateBlockNo.getAsLong();
+            // P1.1 (#143): project bean's own adopted tip into a Praos SelectView (once per slot —
+            // mayForge is a chain-level check evaluated once/slot, so the header decode is
+            // negligible), and read the follower's torn-free best-candidate snapshot. The VRF-aware
+            // composite tiebreaks an equal-height fork with the shipped ChainOrder — under the
+            // abandon policy — instead of the height-only compare. A decode hiccup on bean's own
+            // (always-valid) tip falls back to null ⇒ the fork sub-gate fails open (the caught-up
+            // gate still governs the stale-tip axis).
+            SelectView ourTipView = safeTipView(chainDb);
+            ForgeSyncGate.BestCandidateTip bestCand = bestCandidateView.get();
             // The composite clamps the announced tip to wall-clock, then applies the caught-up gate
-            // and the #101 validated-candidate height gate (first that fires wins); both fail open.
+            // and the #101 validated-candidate gate (first that fires wins); both fail open.
             ForgeSyncGate.LegacySkip skip =
                 ForgeSyncGate.legacyForgeSkip(
                     forgeVetoMode,
@@ -509,8 +552,10 @@ final class ProducerWiring {
                     networkTipSlot.getAsLong(),
                     wallClockSlot,
                     netFresh,
-                    ourBlockNo,
-                    bestCand);
+                    ourTipView,
+                    bestCand,
+                    abandonOwnForkAtEqualHeight,
+                    forgeChainOrder);
             if (skip == ForgeSyncGate.LegacySkip.BEHIND_NETWORK) {
               long netTip = Math.min(networkTipSlot.getAsLong(), wallClockSlot);
               long w = lastSyncWarnSlot.get();
@@ -527,10 +572,23 @@ final class ProducerWiring {
               long w = lastSyncWarnSlot.get();
               if (dueForSyncWarn(w, wallClockSlot)
                   && lastSyncWarnSlot.compareAndSet(w, wallClockSlot)) {
+                // bestCand is non-null here (a null candidate fails the gate open). Distinguish a
+                // strict height loss from an equal-height VRF-tiebreak loss (P1.1 #143) so the log
+                // says WHY the fork lost.
+                long candBlk = bestCand.view().blockNo();
+                String hx = HexFormat.of().formatHex(bestCand.tipHash());
+                String why =
+                    candBlk == ourBlockNo
+                        ? "equal-height sibling wins the Praos VRF tiebreak"
+                        : "a validated peer chain is higher";
                 System.err.printf(
-                    "⚒️  not leading slot %d: bean tip block %d is behind a validated peer chain"
-                        + " (block %d) — on a fork, skipping rather than forging a born-orphan%n",
-                    wallClockSlot, ourBlockNo, bestCand);
+                    "⚒️  not leading slot %d: bean tip block %d loses to candidate block %d (%s…) —"
+                        + " %s, skipping rather than forging a born-orphan%n",
+                    wallClockSlot,
+                    ourBlockNo,
+                    candBlk,
+                    hx.substring(0, Math.min(16, hx.length())),
+                    why);
               }
               return false;
             }

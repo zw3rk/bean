@@ -643,6 +643,18 @@ public final class MultiPeerFollower {
   // fresh at the live forging edge. Long.MIN_VALUE until the first selection (no candidate known ⇒
   // ForgeSyncGate.onBestValidatedChain fails open, exactly as an empty scan did).
   private volatile long bestCandidateBlockNoCache = Long.MIN_VALUE;
+  // P1.1 (#143): beside the height cache above, the best validated candidate's FULL Praos view +
+  // its
+  // tip hash, published TOGETHER as one immutable snapshot in a single volatile reference (never a
+  // torn (view, hash) pair). The producer's forge gate (ForgeSyncGate.onBestValidatedChain) reads
+  // it
+  // O(1) to VRF-tiebreak an equal-height fork against bean's own tip — so the forge gate cannot
+  // pass
+  // on a sibling the cross-peer selector would reject on the VRF. Refreshed on the same follow path
+  // as bestCandidateBlockNoCache (selectAndMaybeSwitch, under selectionMonitor). null until the
+  // first
+  // selection (no candidate ⇒ the gate fails open, exactly as an empty scan did).
+  private volatile ForgeSyncGate.BestCandidateTip bestCandidateViewCache;
   // SHADOW-stage governor: last wall-clock at which a "quiescent" shadow summary was logged.
   // Touched only by the single reconcile-loop thread (like lastReconcileAtMillis), so a plain long
   // is safe — no cross-thread sharing.
@@ -2498,6 +2510,11 @@ public final class MultiPeerFollower {
       // #133: refresh the producer's best-validated-candidate cache from THIS snapshot (off the
       // forge path), so the forge gate reads a volatile instead of re-scanning candidateTips.
       bestCandidateBlockNoCache = maxBlockNo(tips);
+      // P1.1 (#143): also publish the best validated candidate's FULL view + tip hash together as
+      // one
+      // consistent snapshot, so the forge gate can VRF-tiebreak an equal-height fork (not just
+      // compare heights). Read on this same follow path, off the forge thread.
+      bestCandidateViewCache = bestCandidateSnapshot(tips);
       Optional<String> winner = selection.bestPeer(ourTip, tips);
       if (winner.isEmpty()) {
         return; // our chain is preferred
@@ -2699,6 +2716,43 @@ public final class MultiPeerFollower {
     // #133: O(1) volatile read — the value is maintained on the follow path (selectAndMaybeSwitch),
     // never re-scanned here on the announce-critical forge path.
     return bestCandidateBlockNoCache;
+  }
+
+  /**
+   * P1.1 (#143): the best validated cross-peer candidate as a torn-free (view, hash) snapshot, or
+   * {@code null} if no candidate is known yet. The producer's VRF-aware forge gate ({@link
+   * ForgeSyncGate#onBestValidatedChain(com.zw3rk.bean.consensus.SelectView,
+   * ForgeSyncGate.BestCandidateTip, boolean, com.zw3rk.bean.consensus.ChainOrder)}) compares
+   * bean's own tip against this to resolve an equal-height fork by the Praos tiebreak — so it never
+   * forges a sibling the selector would reject on the VRF. O(1) volatile read; the value is
+   * maintained on the follow path (selectAndMaybeSwitch), never recomputed on the forge thread.
+   */
+  public ForgeSyncGate.BestCandidateTip bestCandidateView() {
+    return bestCandidateViewCache;
+  }
+
+  /**
+   * P1.1 (#143): the best validated candidate as a consistent (view, hash) snapshot — the
+   * strict-best peer's tip per the Praos {@link MultiPeerSelection#strictBestCandidate} fold, read
+   * with its identity hash under the fragment's own monitor so the pair is never torn. {@code null}
+   * when there is no candidate (⇒ the forge gate fails open). Called only from {@code
+   * selectAndMaybeSwitch} under {@code selectionMonitor}.
+   */
+  private ForgeSyncGate.BestCandidateTip bestCandidateSnapshot(Map<String, SelectView> tips) {
+    Optional<String> best = selection.strictBestCandidate(tips);
+    if (best.isEmpty()) {
+      return null; // no candidate ⇒ the gate fails open (single-peer / sole-producer)
+    }
+    CandidateFragment fragment = registry.fragment(best.get()).orElse(null);
+    if (fragment == null) {
+      return null; // the peer vanished between the tips snapshot and here
+    }
+    Optional<SelectView> view = fragment.tip();
+    Optional<byte[]> hash = fragment.tipHash();
+    if (view.isEmpty() || hash.isEmpty()) {
+      return null; // the fragment emptied (a rollback) between the snapshot and here
+    }
+    return new ForgeSyncGate.BestCandidateTip(view.get(), hash.get());
   }
 
   /**

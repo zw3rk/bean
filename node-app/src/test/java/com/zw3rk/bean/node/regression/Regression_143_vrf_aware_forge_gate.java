@@ -37,9 +37,9 @@ import org.junit.jupiter.api.Test;
  * bestCandidateBlockNo}) — decoupled from the VRF-correct cross-peer selector ({@code
  * MultiPeerFollower.selectAndMaybeSwitch}, which folds the Praos {@link ChainOrder}). At equal
  * height the gate therefore PASSED on a sibling fork the selector would (correctly) reject on the
- * VRF tiebreak, so bean forged a same-height sibling that loses fork choice the instant the selector
- * runs — a born-orphan at reorg-depth 1–3 (the "465–1301 BlockFetch pulls, still orphaned" class:
- * the block diffused fine, it was on the losing side of the tie).
+ * VRF tiebreak, so bean forged a same-height sibling that loses fork choice the instant the
+ * selector runs — a born-orphan at reorg-depth 1–3 (the "465–1301 BlockFetch pulls, still orphaned"
+ * class: the block diffused fine, it was on the losing side of the tie).
  *
  * <p>The fix adds a VRF-aware overload whose equal-height branch consults the SAME shipped {@link
  * ChainOrder#preferCandidate} the selector uses — gated behind the {@code
@@ -69,7 +69,8 @@ final class Regression_143_vrf_aware_forge_gate {
   }
 
   /** A tip view whose 64-byte VRF output is a single byte value repeated (for easy ordering). */
-  private static SelectView view(long blockNo, long slot, byte[] issuer, long issueNo, int vrfByte) {
+  private static SelectView view(
+      long blockNo, long slot, byte[] issuer, long issueNo, int vrfByte) {
     return new SelectView(blockNo, slot, issuer, issueNo, filled(64, vrfByte));
   }
 
@@ -81,11 +82,13 @@ final class Regression_143_vrf_aware_forge_gate {
     return ForgeSyncGate.onBestValidatedChain(ourTip, cand(candidate), abandon, ORDER);
   }
 
-  // ── the crux: at equal height the gate must match ChainOrder.preferCandidate byte-exact ─────────
+  // ── the crux: at equal height the gate must match ChainOrder.preferCandidate byte-exact
+  // ─────────
 
   @Test
   void equalHeight_beanVrfLoses_skips() {
-    // Same height, same-slot different-issuer fork; the candidate has the SMALLER VRF (0x40 < 0x80),
+    // Same height, same-slot different-issuer fork; the candidate has the SMALLER VRF (0x40 <
+    // 0x80),
     // so the candidate wins the Praos tiebreak → bean is on the LOSING fork → the gate must SKIP.
     // The height-only gate forged through here (100 >= 100) — a born-orphan. This is the RED locus.
     SelectView ours = view(100, 50, ISSUER_A, 0, 0x80);
@@ -144,7 +147,8 @@ final class Regression_143_vrf_aware_forge_gate {
     assertFalse(forge(ours, candidate, ABANDON), "a higher-opcert equal-height candidate ⇒ SKIP");
   }
 
-  // ── the policy gate: OFF keeps the strict height-only forge (relayed producer / preview+preprod) ─
+  // ── the policy gate: OFF keeps the strict height-only forge (relayed producer / preview+preprod)
+  // ─
 
   @Test
   void equalHeight_policyOff_forgesEvenWhenBeanVrfLoses() {
@@ -159,7 +163,8 @@ final class Regression_143_vrf_aware_forge_gate {
         "policy OFF ⇒ equal-height stays height-only (relayed producer keeps forging the tie)");
   }
 
-  // ── height clauses unchanged (independent of the VRF branch + the policy) ────────────────────────
+  // ── height clauses unchanged (independent of the VRF branch + the policy)
+  // ────────────────────────
 
   @Test
   void higherCandidateSkips_lowerCandidateForges() {
@@ -172,7 +177,8 @@ final class Regression_143_vrf_aware_forge_gate {
     }
   }
 
-  // ── fail-open liveness (single-peer / sole-producer / no tip) ────────────────────────────────────
+  // ── fail-open liveness (single-peer / sole-producer / no tip)
+  // ────────────────────────────────────
 
   @Test
   void noCandidateSnapshot_failsOpen() {
@@ -190,7 +196,8 @@ final class Regression_143_vrf_aware_forge_gate {
         "no adopted tip (bootstrap) ⇒ fail-open (the caught-up gate governs the no-tip case)");
   }
 
-  // ── the composite mayForge gate (legacyForgeSkip) is VRF-aware in OFF + MONITOR ──────────────────
+  // ── the composite mayForge gate (legacyForgeSkip) is VRF-aware in OFF + MONITOR
+  // ──────────────────
 
   private static final long WALL = 1_000_000L;
 

@@ -146,8 +146,8 @@ public final class ForgeSyncGate {
    * Unlike the height-only {@link #onBestValidatedChain(long, long)} (which passes at equal height
    * on <em>any</em> sibling fork the selector would reject on the VRF tiebreak — the "465–1301
    * pulls, still orphaned" born-orphan class), this consults the same Praos {@link ChainOrder} the
-   * cross-peer selector ({@code MultiPeerFollower.selectAndMaybeSwitch}) uses, so the forge gate and
-   * fork choice can never disagree at equal height.
+   * cross-peer selector ({@code MultiPeerFollower.selectAndMaybeSwitch}) uses, so the forge gate
+   * and fork choice can never disagree at equal height.
    *
    * <ul>
    *   <li><b>Different height</b> — longest chain decides (byte-identical to the height-only gate):
@@ -159,8 +159,8 @@ public final class ForgeSyncGate {
    *       VRF <em>loses</em> the same-slot tie / a peer's opcert outranks ours). When our VRF
    *       <em>wins</em> — or a peer is merely serving our own block back — {@code preferCandidate}
    *       is false, so we keep forging: a legitimately-won tie is never surrendered. This refines
-   *       the blunt {@code --abandon-equal-height-fork} ({@code MultiPeerSelection}), which abandons
-   *       every equal-height sibling regardless of the VRF.
+   *       the blunt {@code --abandon-equal-height-fork} ({@code MultiPeerSelection}), which
+   *       abandons every equal-height sibling regardless of the VRF.
    * </ul>
    *
    * <p><b>Fail-open.</b> A {@code null} candidate snapshot (single-peer / sole-producer, before the
@@ -168,8 +168,8 @@ public final class ForgeSyncGate {
    *
    * @param ourTip bean's adopted ChainDb tip view, or {@code null} if there is no tip yet
    * @param best the torn-free best-validated-candidate snapshot, or {@code null} if none is known
-   * @param abandonOwnForkAtEqualHeight the {@code NodeConfig.abandonOwnForkAtEqualHeight()} policy —
-   *     only under it does the equal-height VRF tiebreak arm (the no-relay multi-peer producer)
+   * @param abandonOwnForkAtEqualHeight the {@code NodeConfig.abandonOwnForkAtEqualHeight()} policy
+   *     — only under it does the equal-height VRF tiebreak arm (the no-relay multi-peer producer)
    * @param order the Praos chain order (reuse the shipped comparator — never re-implement)
    * @return true if bean may lead (on/ahead of, or the VRF-winner at, the best validated chain);
    *     false if a validated peer chain strictly wins (forging now would build a born-orphan)
@@ -182,10 +182,28 @@ public final class ForgeSyncGate {
     if (best == null || ourTip == null) {
       return true; // fail-open: no candidate / no tip ⇒ never block (single-peer / sole-producer)
     }
-    // RED (#143): this is still HEIGHT-ONLY — it ignores the VRF tiebreak + the policy, so an
-    // equal-height sibling that LOSES the VRF tie still forges (a born-orphan). GREEN consults
-    // ChainOrder.preferCandidate at equal height under the abandon policy.
-    return ourTip.blockNo() >= best.view().blockNo();
+    SelectView cand = best.view();
+    if (cand.blockNo() != ourTip.blockNo()) {
+      // Longest chain decides — byte-identical to the height-only gate for the non-tie cases: forge
+      // iff we are not STRICTLY behind a validated candidate.
+      return ourTip.blockNo() >= cand.blockNo();
+    }
+    // Equal height. Off the abandon policy the gate stays height-only (forge) — a relayed producer
+    // whose forge reaches the network keeps the equal-height tie it legitimately holds. This is
+    // byte-identical to the old gate at equal height (ourBlockNo >= bestCandidateBlockNo ⇒ true).
+    if (!abandonOwnForkAtEqualHeight) {
+      return true;
+    }
+    // The VRF-aware abandon (refines the blunt --abandon-equal-height-fork): SKIP only when the
+    // best
+    // candidate is STRICTLY preferred to our own tip by the shipped Praos ChainOrder — i.e. our VRF
+    // LOSES the same-slot tie (or a peer's opcert outranks ours). When preferCandidate is false —
+    // our
+    // VRF WINS, or a peer is merely serving our own block back — we keep forging: a
+    // legitimately-won
+    // tie is never surrendered. Reuses the exact comparator the cross-peer selector folds, so the
+    // forge gate and fork choice can never disagree at equal height.
+    return !order.preferCandidate(ourTip, cand);
   }
 
   /**
@@ -197,7 +215,8 @@ public final class ForgeSyncGate {
    *
    * @param ourTipView bean's adopted ChainDb tip view, or {@code null} if no tip yet
    * @param bestCandidate the torn-free best-validated-candidate snapshot, or {@code null} if none
-   * @param abandonOwnForkAtEqualHeight the equal-height self-abandon policy (see the overload above)
+   * @param abandonOwnForkAtEqualHeight the equal-height self-abandon policy (see the overload
+   *     above)
    * @param order the Praos chain order (reuse the shipped comparator)
    */
   public static LegacySkip legacyForgeSkip(

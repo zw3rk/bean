@@ -99,19 +99,13 @@ public final class MultiPeerSelection {
       return Optional.ofNullable(winner);
     }
     // #171 producer abandon.
-    // Phase 1 — the strict-best candidate among peers (ignores ours). Same sorted, deterministic
-    // fold, candidate-vs-candidate only.
-    String bestCand = null;
-    SelectView bestView = null;
-    for (Map.Entry<String, SelectView> e : new TreeMap<>(candidateTips).entrySet()) {
-      if (bestView == null || order.preferCandidate(bestView, e.getValue())) {
-        bestView = e.getValue();
-        bestCand = e.getKey();
-      }
-    }
-    if (bestCand == null) {
+    // Phase 1 — the strict-best candidate among peers (ignores ours), candidate-vs-candidate only.
+    Optional<String> best = strictBestCandidate(candidateTips);
+    if (best.isEmpty()) {
       return Optional.empty(); // no peers
     }
+    String bestCand = best.get();
+    SelectView bestView = candidateTips.get(bestCand);
     // Phase 2 — leave our chain for the best candidate? Strict first: a strictly-longer chain (or
     // one
     // that wins the equal-height VRF tiebreak) is always adopted, exactly as strict Praos would.
@@ -126,6 +120,28 @@ public final class MultiPeerSelection {
       return Optional.of(bestCand);
     }
     return Optional.empty();
+  }
+
+  /**
+   * P1.1 (#143): the strict-best CANDIDATE among peers by the Praos {@link ChainOrder} — a
+   * candidate-vs-candidate fold that ignores our own chain AND the abandon policy — or empty when
+   * there are no candidates. This is the "network's best validated chain, tie-broken exactly as
+   * fork choice would" that the producer's VRF-aware forge gate ({@code ForgeSyncGate}) compares
+   * bean's own tip against. Deterministic under the non-transitive restricted-VRF order via the
+   * sorted fold, so the winner is reproducible; the strictly-longest candidate (the common case)
+   * wins regardless of order. Shared with {@link #bestPeer}'s abandon phase-1 (one source of
+   * truth).
+   */
+  public Optional<String> strictBestCandidate(Map<String, SelectView> candidateTips) {
+    String best = null;
+    SelectView bestView = null;
+    for (Map.Entry<String, SelectView> e : new TreeMap<>(candidateTips).entrySet()) {
+      if (bestView == null || order.preferCandidate(bestView, e.getValue())) {
+        bestView = e.getValue();
+        best = e.getKey();
+      }
+    }
+    return Optional.ofNullable(best);
   }
 
   /**

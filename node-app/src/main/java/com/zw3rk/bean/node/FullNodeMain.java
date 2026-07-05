@@ -1971,6 +1971,20 @@ public final class FullNodeMain {
               MultiPeerFollower f = followerRef.get();
               return f != null ? f.bestCandidateBlockNo() : Long.MIN_VALUE;
             },
+            // P1.1 (#143): the VRF-aware fork-gate snapshot — the best validated candidate's tip
+            // view
+            // + hash, published TOGETHER by the follower (torn-free) so the gate can VRF-tiebreak
+            // an
+            // equal-height fork. Null on the single-peer path (no follower) ⇒ the gate fails open.
+            () -> {
+              MultiPeerFollower f = followerRef.get();
+              return f != null ? f.bestCandidateView() : null;
+            },
+            // P1.1 (#143): the equal-height self-abandon policy
+            // (NodeConfig#abandonOwnForkAtEqualHeight
+            // — the no-relay multi-peer producer, e.g. leios). Only under it does the gate's
+            // equal-height VRF tiebreak arm; a relayed producer keeps the strict height-only forge.
+            cfg.abandonOwnForkAtEqualHeight(),
             // #171: the single-peer reorg shared with the --target follow (null on multi-peer). The
             // producer only READS it (forgeShouldDeferToNetworkBranch) to skip a forge onto a
             // known-losing private fork — it never reorgs (the follow loop owns all sink mutation).
