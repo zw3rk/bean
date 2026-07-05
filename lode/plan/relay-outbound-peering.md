@@ -194,7 +194,7 @@ Fix (landed, branch off master `bfd091527`; **not** ff'd/deployed — fly deploy
 - **Hard limit (residual, not a bug):** a builder that fronts ONLY on a CGNAT address is unreachable by
   ANYONE — declining the dial is correct; that reach gap is the builder's NAT, not ours.
 
-### Producer-side note (the bigger potential win — scoped follow-up, NOT done here)
+### Producer-side note (the bigger potential win — scoped follow-up) — DONE as B5 (#163)
 
 The load-bearing PRODUCER diffusion path has the **same gossip class** but is only PARTIALLY guarded:
 
@@ -207,7 +207,22 @@ The load-bearing PRODUCER diffusion path has the **same gossip class** but is on
   RFC1918/loopback/link-local/ULA but **NOT** CGNAT `100.64.0.0/10` and **NOT** ephemeral source
   ports. So the producer still auditions CGNAT + ephemeral-port peers until `PeerHealthMonitor` evicts
   them — wasting audition slots on the same undialable class.
-- **Recommended follow-up:** extend `PublicAddressFilter` symmetrically (CGNAT `100.64/10` in
-  `isPublic(InetAddress)`, + a port-plausibility check at `PeerSharingDiscovery.admit`, which already
-  holds the `PeerAddress`). Bounded, in `network-protocols`, with its own tests — kept out of this
-  relay-scoped change deliberately.
+- **Recommended follow-up — LANDED as B5 (#163)** (branch `b5/producer-dial-filter-163` off master
+  `057d99978`; **not** ff'd/deployed — ships in the next lockstep bundle). `PublicAddressFilter`
+  extended symmetrically in `network-protocols`: `isPublic(InetAddress)` now rejects CGNAT
+  `100.64.0.0/10` (`isCgnatV4`, RFC 6598), plus a new `EPHEMERAL_PORT_FLOOR` (32768) /
+  `isPlausibleListeningPort(int)` / `isDialablePeer(PeerAddress)` (public address AND plausible
+  listening port). `PeerSharingDiscovery.admit` now gates on `isDialablePeer`, so the undialable
+  class never enters the discovered pool / follow set. The `--ledger-peers` path is untouched
+  (on-chain relays are dialable by construction). Tests: CGNAT `/10` boundary + port-plausibility
+  cases in `PublicAddressFilterTest`; regression `Regression_163_producer_dial_filter` drives
+  `PeerSharingDiscovery` and asserts a CGNAT peer + a public-address-on-ephemeral-port peer are both
+  dropped while a genuine public listener is admitted.
+- **Honest impact:** this is likely **mostly efficiency**, not a large mover of the fixable
+  propagation losses. The producer already reaches the dominant-stake canonical builders via
+  `--ledger-peers` (on-chain relays) + the seed; those are dialable and unaffected. This fix stops
+  wasting the bounded discovery/audition slots (max `ledgerPeerTarget/4` blended newcomers) on
+  gossip that always DIAL-FAILs, so the auditioned-newcomer slots convert to *reachable* peers
+  faster — a second-order reach gain on the discovered tail, not the ledger-peer core. Whether it
+  materially moves the D1 `make forge-winrate` fixable-orphan split is an empirical question the
+  post-deploy measurement will answer; the prior is a small positive, not a step change.
