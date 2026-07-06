@@ -10,6 +10,7 @@
 #
 #   Manual one-shot (always regenerate):  make forge-graphs   (sets FORCE=1)
 #   Change-detected (launchd default):     scripts/regen-forge-pdfs.sh
+#   Fast marker+timings render (no oracle): SKIP_ORACLE=1 FORCE=1 bash scripts/regen-forge-pdfs.sh
 #   CSV inputs on darwin-2:  ~/bean/forge-metrics-preview.csv (+diffusion), ~/forge-metrics-preprod.csv (+diffusion)
 #   Outputs:  cardano-bean/reports/bean-<net>-forges.pdf(+png) — LOCAL ONLY, never pushed to darwin-2.
 #   The ONLY darwin-2 interaction is the scp below that PULLS the raw CSVs (this is what a local
@@ -28,12 +29,24 @@ fi
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"        # this worktree (committed forge-metrics.R)
 OUT="${FORGE_PDF_OUT:-/Users/angerman/Projects/iohk/cardano-bean/reports}"  # where the PDFs are viewed
-CSVD="$REPO/reports/forge-csv"; STG="$CSVD/staging"
+# The verdict/metrics cache. Overridable (FORGE_CSV_DIR) so a run from ANY worktree can REUSE the one
+# warm cache: the authoritative win-rate CSV caches terminal ADOPTED/ORPHANED verdicts, so pointing a
+# fresh worktree at the warm cache keeps the oracle sweep a cheap incremental delta (FT3/#166) instead
+# of re-deciding every settled block against Koios/KleioScan from an empty cache.
+CSVD="${FORGE_CSV_DIR:-$REPO/reports/forge-csv}"; STG="$CSVD/staging"
 HOST="${FORGE_PRODUCER_HOST:-darwin-2}"
 FORCE="${FORCE:-}"
+# FT3 (#166): skip the slow on-chain oracle sweep (A4/#152's per-net gradle win-rate generator + the
+# per-net forge-outcomes Koios fate step) and render the marker + stage-timing PDFs straight from
+# forge-metrics + forge-restarts, in seconds. The win-rate headline then reflects the LAST-CACHED
+# authoritative verdicts (refresh them deliberately with `make forge-winrate`). WINRATE=0 is an alias.
+SKIP_ORACLE="${SKIP_ORACLE:-}"
+[ "${WINRATE:-}" = 0 ] && SKIP_ORACLE=1
 mkdir -p "$STG" "$OUT"
-# launchd runs with a bare PATH — make nix + ssh reachable. id_rsa (no 1Password prompt) so it runs unattended.
-export PATH="/nix/var/nix/profiles/default/bin:$HOME/.nix-profile/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+# launchd runs with a bare PATH — make nix + ssh reachable. id_rsa (no 1Password prompt) so it runs
+# unattended. FORGE_PATH_PREPEND (empty by default) lets an offline test inject stub tools ahead of the
+# real ones without altering the unattended path.
+export PATH="${FORGE_PATH_PREPEND:+$FORGE_PATH_PREPEND:}/nix/var/nix/profiles/default/bin:$HOME/.nix-profile/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 SCP=(scp -q -o IdentityAgent=none -o ConnectTimeout=8)
 
 # Fetch the CSVs into staging: two scp calls (one per remote dir) to keep ssh handshakes down.
@@ -45,17 +58,24 @@ SCP=(scp -q -o IdentityAgent=none -o ConnectTimeout=8)
 # forge-run-<net>.csv (WP1 run provenance) + forge-stage-detail-<net>.csv (WP3b body+KES split) are
 # OPTIONAL producer v2 artifacts: they do not exist until the Java side deploys them, so a missing
 # source is expected — scp fetches whatever is present and the trailing `|| true` swallows the rest.
-# forge-adoption-ledger-<net>.csv (the SUPERSEDED follow-back tracker) rides along too: #152 shows it
-# in the report LABELLED unreliable so the old ~0% number is visible but never trusted (a missing file
-# simply omits the note). The AUTHORITATIVE CSV is generated locally below (it needs the #150 oracle).
-"${SCP[@]}" "$HOST:bean/forge-metrics-preview.csv" "$HOST:bean/forge-diffusion-preview.csv" "$HOST:bean/forge-restarts-preview.csv" "$HOST:bean/forge-run-preview.csv" "$HOST:bean/forge-stage-detail-preview.csv" "$HOST:bean/forge-adoption-ledger-preview.csv" "$STG/" 2>/dev/null || true
-"${SCP[@]}" "$HOST:forge-metrics-preprod.csv"      "$HOST:forge-diffusion-preprod.csv"      "$HOST:forge-restarts-preprod.csv"      "$HOST:forge-run-preprod.csv"      "$HOST:forge-stage-detail-preprod.csv"      "$HOST:forge-adoption-ledger-preprod.csv"      "$STG/" 2>/dev/null || true
-# leios CSVs live in ~/bean/leios/ (the 3rd producer, magic-164). There is no leios.koios.rest — its
-# on-chain fate is tracked separately via kleioscan. FIX 3: the adoption watcher writes DECIDED
-# verdicts to forge-adoption-decided-leios.csv (block_no,verdict,slot,our_hash,canonical_hash), which
-# forge_prepare reads so leios blocks map to the SAME landed/orphaned outcomes as preview/preprod —
-# fetched here next to the other leios CSVs (a missing file skips cleanly via the trailing `|| true`).
-"${SCP[@]}" "$HOST:bean/leios/forge-metrics-leios.csv" "$HOST:bean/leios/forge-diffusion-leios.csv" "$HOST:bean/leios/forge-restarts-leios.csv" "$HOST:bean/leios/forge-run-leios.csv" "$HOST:bean/leios/forge-stage-detail-leios.csv" "$HOST:bean/leios/forge-adoption-decided-leios.csv" "$HOST:bean/leios/forge-adoption-ledger-leios.csv" "$STG/" 2>/dev/null || true
+# These are all SMALL (tens–hundreds of KB) render-critical inputs — always fetched.
+"${SCP[@]}" "$HOST:bean/forge-metrics-preview.csv" "$HOST:bean/forge-diffusion-preview.csv" "$HOST:bean/forge-restarts-preview.csv" "$HOST:bean/forge-run-preview.csv" "$HOST:bean/forge-stage-detail-preview.csv" "$STG/" 2>/dev/null || true
+"${SCP[@]}" "$HOST:forge-metrics-preprod.csv"      "$HOST:forge-diffusion-preprod.csv"      "$HOST:forge-restarts-preprod.csv"      "$HOST:forge-run-preprod.csv"      "$HOST:forge-stage-detail-preprod.csv"      "$STG/" 2>/dev/null || true
+# leios CSVs live in ~/bean/leios/ (the 3rd producer, magic-164).
+"${SCP[@]}" "$HOST:bean/leios/forge-metrics-leios.csv" "$HOST:bean/leios/forge-diffusion-leios.csv" "$HOST:bean/leios/forge-restarts-leios.csv" "$HOST:bean/leios/forge-run-leios.csv" "$HOST:bean/leios/forge-stage-detail-leios.csv" "$STG/" 2>/dev/null || true
+
+# The LARGE oracle-input CSVs — forge-adoption-ledger-<net>.csv (the SUPERSEDED follow-back tracker,
+# #152 shows it LABELLED unreliable so the old ~0% number is visible but never trusted) and, for leios,
+# forge-adoption-decided-leios.csv (the KleioScan DECIDED verdicts forge_prepare reads so leios blocks
+# map to the SAME landed/orphaned outcomes as preview/preprod). These grow to tens of MB and dominate
+# the fetch. FT3 (#166): under SKIP_ORACLE we do NOT re-pull them — the render falls back to their
+# CACHED copies (consistent with the last-cached win-rate headline), keeping the fast path lean. A
+# missing source (or a skipped fetch) simply omits the note / uses the cache, via the trailing `|| true`.
+if [ -z "$SKIP_ORACLE" ]; then
+  "${SCP[@]}" "$HOST:bean/forge-adoption-ledger-preview.csv" "$STG/" 2>/dev/null || true
+  "${SCP[@]}" "$HOST:forge-adoption-ledger-preprod.csv"      "$STG/" 2>/dev/null || true
+  "${SCP[@]}" "$HOST:bean/leios/forge-adoption-decided-leios.csv" "$HOST:bean/leios/forge-adoption-ledger-leios.csv" "$STG/" 2>/dev/null || true
+fi
 
 cd "$REPO" || exit 1
 # WP5.1 (aggregate freshness): track whether ANY copied CSV changed this run — independent of whether
@@ -93,30 +113,40 @@ for NET in preview preprod leios; do
   # #152: the superseded follow-back ledger (shown, labelled unreliable). A change is a real change.
   [ -s "$sLED" ] && { cmp -s "$sLED" "$LED" 2>/dev/null || { changed=1; csv_changed=1; }; cp "$sLED" "$LED"; }
   [ -n "$changed" ] || continue
-  # On-chain fate via that network's Koios (block hash canonical? → landed; else who won the height →
-  # lost VRF tiebreak / lost propagation race). INCREMENTAL: settled fates are cached, only new/"unknown"
-  # forges are queried. Needs jq+curl, so run inside the nix dev shell. forge-metrics.R colours each
-  # forge by forge-outcomes-<net>.csv (the metrics sibling). (Our own idx.kalxas.com is not publicly
-  # reachable, so Koios is the fate source until an internal endpoint exists.)
-  # leios has no Koios instance (leios.koios.rest doesn't resolve); its on-chain fate is tracked via
-  # kleioscan in forge-adoption-leios.log, so skip the Koios fate step for it (PDF renders timing+diffusion).
-  if [ "$NET" != leios ]; then
+  # FT3 (#166): the on-chain fate + authoritative win-rate steps below are the ONLY slow parts of a
+  # regen — each is a per-net oracle sweep (Koios/KleioScan) over the forged blocks, and A4's win-rate
+  # generator additionally spins gradle. SKIP_ORACLE bypasses BOTH so the render (make forge-graph,
+  # oracle-free) always produces a fast marker + stage-timing PDF; the win-rate headline then reflects
+  # whatever verdicts are already cached in $A (refresh with `make forge-winrate`).
+  if [ -n "$SKIP_ORACLE" ]; then
+    [ -s "$A" ] || echo "  ($NET win-rate headline: no cached authoritative verdicts — run make forge-winrate)" >&2
+  else
+    # On-chain fate via that network's Koios (block hash canonical? → landed; else who won the height →
+    # lost VRF tiebreak / lost propagation race). INCREMENTAL: settled fates are cached, only new/"unknown"
+    # forges are queried. Needs jq+curl, so run inside the nix dev shell. forge-metrics.R colours each
+    # forge by forge-outcomes-<net>.csv (the metrics sibling). (Our own idx.kalxas.com is not publicly
+    # reachable, so Koios is the fate source until an internal endpoint exists.)
+    # leios has no Koios instance (leios.koios.rest doesn't resolve); its on-chain fate is tracked via
+    # kleioscan in forge-adoption-leios.log, so skip the Koios fate step for it (PDF renders timing+diffusion).
+    if [ "$NET" != leios ]; then
+      nix develop --accept-flake-config -c \
+        bash scripts/forge-outcomes.sh "$M" "$O" "https://$NET.koios.rest/api/v1" >/dev/null 2>&1 \
+        || echo "  ($NET fate step skipped — Koios/jq unavailable)" >&2
+    fi
+    # #152: the AUTHORITATIVE on-chain win rate — the HEADLINE. The Java generator (reusing the #150
+    # ForgeAdoptionOracle) asks the real chain the fate of every SETTLED forged block, idempotently
+    # (terminal ADOPTED/ORPHANED verdicts are cached in $A and REUSED — only new/undecided blocks hit
+    # the oracle) and rate-limit-friendly, writing forge-adoption-authoritative-<net>.csv next to the
+    # metrics. Works for ALL nets incl leios (KleioScan), unifying its fate path. forge-metrics.R
+    # prefers $A for the landed/orphaned verdict; forge-outcomes ($O) stays the loss_kind source for
+    # the inherent(VRF)/fixable(propagation) split. Best-effort: a missing build or an unreachable
+    # oracle simply leaves $A as-is (report falls back to forge-outcomes).
     nix develop --accept-flake-config -c \
-      bash scripts/forge-outcomes.sh "$M" "$O" "https://$NET.koios.rest/api/v1" >/dev/null 2>&1 \
-      || echo "  ($NET fate step skipped — Koios/jq unavailable)" >&2
+      gradle -q :node-app:forgeAdoptionAuthoritative \
+        -PadoptionArgs="--network $NET --metrics $M --out $A --outcomes $O --settle-slots 120" \
+        >/dev/null 2>&1 \
+      || echo "  ($NET authoritative win-rate step skipped — build/oracle unavailable)" >&2
   fi
-  # #152: the AUTHORITATIVE on-chain win rate — the HEADLINE. The Java generator (reusing the #150
-  # ForgeAdoptionOracle) asks the real chain the fate of every SETTLED forged block, idempotently
-  # (terminal verdicts cached in $A) and rate-limit-friendly, writing forge-adoption-authoritative-
-  # <net>.csv next to the metrics. Works for ALL nets incl leios (KleioScan), unifying its fate path.
-  # forge-metrics.R prefers $A for the landed/orphaned verdict; forge-outcomes ($O) stays the
-  # loss_kind source for the inherent(VRF)/fixable(propagation) split. Best-effort: a missing build
-  # or an unreachable oracle simply leaves $A as-is (report falls back to forge-outcomes).
-  nix develop --accept-flake-config -c \
-    gradle -q :node-app:forgeAdoptionAuthoritative \
-      -PadoptionArgs="--network $NET --metrics $M --out $A --outcomes $O --settle-slots 120" \
-      >/dev/null 2>&1 \
-    || echo "  ($NET authoritative win-rate step skipped — build/oracle unavailable)" >&2
   # Generation is LOCAL and the PDFs STAY local — never pushed back to the producer (darwin-2 owns only
   # the raw CSV data; render + artifacts live here on the dev box with R). OUTCOMES=0 so `make` does
   # not re-run its own (preview-only) fate step — we classified above, network-scoped.
