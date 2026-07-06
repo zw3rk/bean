@@ -694,6 +694,10 @@ public final class MultiPeerFollower {
   // #137: the event-driven forge seam — publish each adopted tip so the producer's late-spin is
   // woken the instant a fresh tip lands (event-driven-forge-veto.md). Nullable ⇒ no consumer.
   private volatile TipEvents tipEvents;
+  // #168 (LX2): the network header-format detector. After each committed cross-peer switch the new
+  // canonical tip's Dijkstra Leios header format is fed here, so a producer in --leios-header-mode
+  // auto auto-switches its forge when the network definitively moves 10→12-field. Nullable ⇒ off.
+  private volatile com.zw3rk.bean.consensus.LeiosHeaderFormatDetector leiosHeaderDetector;
   // Pipelined-ChainSync window depth per peer (adoption-latency.md). 1 ⇒ the legacy synchronous
   // consume loop (one request per RTT), byte-identical to before this change and the DEFAULT so a
   // deploy is an explicit operator opt-in (the #136-wedge de-risk pattern). >1 ⇒ keep up to this
@@ -835,6 +839,16 @@ public final class MultiPeerFollower {
    */
   void setTipEvents(TipEvents bus) {
     this.tipEvents = bus;
+  }
+
+  /**
+   * #168 (LX2): wire the shared Dijkstra Leios header-format detector. After each committed
+   * cross-peer switch the new canonical tip's format (10- vs 12-field) is fed to it, so a producer
+   * in {@code --leios-header-mode auto} auto-switches its forge when the network definitively
+   * moves. No-op when never set (a non-producing follow).
+   */
+  void setLeiosHeaderDetector(com.zw3rk.bean.consensus.LeiosHeaderFormatDetector detector) {
+    this.leiosHeaderDetector = detector;
   }
 
   /**
@@ -2640,6 +2654,12 @@ public final class MultiPeerFollower {
         System.err.printf("[multipeer] peer %s BANNED — fork deeper than k%n", peer);
       } else if (outcome == ChainSelection.Outcome.SWITCHED) {
         adopted++;
+        // #168 (LX2): the fragment's last header is now bean's canonical tip. Feed its Dijkstra
+        // Leios header format (10- vs 12-field) to the detector so a producer in AUTO mode
+        // auto-switches its forge once the network definitively moves. Only canonical adopts are
+        // observed (a losing fork never reaches here), so a 10-field block a 12-field network
+        // rejects never pollutes the window.
+        observeAdoptedHeaderFormat(fragment.headers());
         // A3: adopt the winner's already-built fork as the live view — an O(1) handle swap (the
         // reorg payoff), prune the losing candidates, and settle the common prefix to bound memory.
         // The committed chain store + A1 sink already switched via the coordinator above; this
@@ -2686,6 +2706,22 @@ public final class MultiPeerFollower {
                 });
       }
     }
+  }
+
+  /**
+   * #168 (LX2): feed the detector the format of the just-adopted canonical tip — the last header of
+   * the switched-to fragment. {@code twelveField} is {@code true} iff it is a 12-field Dijkstra
+   * Leios header (a 10-field Dijkstra / Conway / other adopt is {@code false}, keeping a producer
+   * conservatively on the 10-field forge). One observation per committed switch = the current
+   * canonical format. No-op when no detector is wired (a non-producing follow) or the run is empty.
+   */
+  private void observeAdoptedHeaderFormat(java.util.List<BlockHeader> adoptedHeaders) {
+    var detector = leiosHeaderDetector;
+    if (detector == null || adoptedHeaders.isEmpty()) {
+      return;
+    }
+    BlockHeader tip = adoptedHeaders.get(adoptedHeaders.size() - 1);
+    detector.observe(tip.isDijkstra() && tip.hasLeiosHeaderExtension());
   }
 
   /**

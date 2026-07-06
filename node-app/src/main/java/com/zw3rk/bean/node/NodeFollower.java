@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.consensus.LeiosHeaderFormatDetector;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.Mempool;
@@ -419,6 +420,50 @@ public final class NodeFollower {
       LeiosRelayStore demoLeiosStore,
       ForgeAdoptionTracker forgeAdoption,
       SinglePeerForkReorg sharedForkReorg) {
+    follow(
+        host,
+        port,
+        networkMagic,
+        chainDb,
+        running,
+        reconnectBackoffMillis,
+        mempool,
+        fallbackStart,
+        ledger,
+        blockValidator,
+        headerMonitor,
+        leiosSink,
+        leiosStore,
+        demoLeiosStore,
+        forgeAdoption,
+        sharedForkReorg,
+        null); // #168: no header-format detector on this legacy path
+  }
+
+  /**
+   * As above, with the #168 (LX2) {@link LeiosHeaderFormatDetector}: each header this follow adopts
+   * into bean's canonical chain is fed to the detector (its 10-vs-12-field Dijkstra Leios format),
+   * so a producer in {@code --leios-header-mode auto} auto-switches its forge when the network
+   * moves. {@code null} ⇒ no observation (a pure follower / the legacy overload above).
+   */
+  public static void follow(
+      String host,
+      int port,
+      long networkMagic,
+      ChainDb chainDb,
+      BooleanSupplier running,
+      long reconnectBackoffMillis,
+      Mempool mempool,
+      Point fallbackStart,
+      BlockSink ledger,
+      BlockValidator blockValidator,
+      HeaderMonitor headerMonitor,
+      LeiosFollowSink leiosSink,
+      LeiosProducerStore leiosStore,
+      LeiosRelayStore demoLeiosStore,
+      ForgeAdoptionTracker forgeAdoption,
+      SinglePeerForkReorg sharedForkReorg,
+      LeiosHeaderFormatDetector leiosHeaderDetector) {
     // Per-peer KeepAlive RTT, smoothed across reconnects (one upstream peer for this follower). The
     // upstream we dial is OUTBOUND from our point of view, though that dial may itself traverse the
     // operator's reverse SSH forward to reach a tunnelled relay (#49).
@@ -737,7 +782,8 @@ public final class NodeFollower {
                     blockValidator,
                     headerMonitor,
                     forgeAdoption,
-                    forkReorg);
+                    forkReorg,
+                    leiosHeaderDetector);
             batch.clear();
             continue;
           }
@@ -764,7 +810,8 @@ public final class NodeFollower {
                       blockValidator,
                       headerMonitor,
                       forgeAdoption,
-                      forkReorg);
+                      forkReorg,
+                      leiosHeaderDetector);
               batch.clear();
               continue;
             }
@@ -782,7 +829,8 @@ public final class NodeFollower {
                       blockValidator,
                       headerMonitor,
                       forgeAdoption,
-                      forkReorg);
+                      forkReorg,
+                      leiosHeaderDetector);
               batch.clear();
             }
           } else if (update instanceof ChainSyncMessage.RollBackward rollBackward) {
@@ -827,7 +875,8 @@ public final class NodeFollower {
                     blockValidator,
                     headerMonitor,
                     forgeAdoption,
-                    forkReorg);
+                    forkReorg,
+                    leiosHeaderDetector);
             batch.clear();
             break; // server terminated ChainSync cleanly — leave the loop and reconnect
           }
@@ -898,7 +947,10 @@ public final class NodeFollower {
       // #170: single-peer fork-choice. Null off the --target path (multi-peer follow is untouched);
       // when present, a followed block that forks below our tip is buffered + reorged onto once the
       // network branch is strictly longer, instead of being skipped (the #114 orphan strand).
-      SinglePeerForkReorg forkReorg) {
+      SinglePeerForkReorg forkReorg,
+      // #168 (LX2): the network header-format detector, fed each canonical adopt below (null ⇒
+      // off).
+      LeiosHeaderFormatDetector leiosHeaderDetector) {
     if (batch.isEmpty()) {
       return 0;
     }
@@ -988,6 +1040,10 @@ public final class NodeFollower {
             storedHeaderBytes,
             decoded.get(i),
             StageTimer.NOOP);
+        // #168 (LX2): this block just became bean's canonical tip — record its Dijkstra Leios
+        // header format so a producer in AUTO mode can auto-switch its forge once the network
+        // moves.
+        observeAdoptedHeaderFormat(leiosHeaderDetector, hdr);
         if (forkReorg != null) {
           forkReorg.reset(); // forward progress on our own chain — drop any competing branch
         }
@@ -1008,6 +1064,9 @@ public final class NodeFollower {
             mempool.revalidate();
           }
           emitAdopted(hdr);
+          // #168 (LX2): the reorg made this network block canonical — observe its header format
+          // too.
+          observeAdoptedHeaderFormat(leiosHeaderDetector, hdr);
           System.out.printf(
               "⤳  reorg: adopted network block %d at slot %d off our forked tip (#170)%n",
               hdr.blockNo(), hdr.slot());
@@ -1023,6 +1082,19 @@ public final class NodeFollower {
       }
     }
     return batch.size();
+  }
+
+  /**
+   * #168 (LX2): feed the network header-format detector one canonical adopt. {@code twelveField} is
+   * {@code true} iff {@code hdr} is a 12-field Dijkstra Leios header — a 10-field Dijkstra header,
+   * a Conway header, or any other adopt is {@code false} (keeping a producer conservatively on the
+   * 10-field forge). No-op when no detector is wired (a pure follower / the legacy overload).
+   */
+  private static void observeAdoptedHeaderFormat(
+      LeiosHeaderFormatDetector detector, BlockHeader hdr) {
+    if (detector != null) {
+      detector.observe(hdr.isDijkstra() && hdr.hasLeiosHeaderExtension());
+    }
   }
 
   /** Whether {@code prevHash} names our current tip (or the store is empty — any block extends). */

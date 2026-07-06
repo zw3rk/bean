@@ -99,16 +99,16 @@ public record NodeConfig(
     // stake-weighted path is byte-identical (preview/preprod leave it off). See
     // GovernorPeerProvider.
     int ledgerPeerMinDistinct,
-    // #167 (LX1) --leios-header-v2 (env BEAN_LEIOS_HEADER_V2): forge the 12-field Dijkstra Leios
-    // header_body (protocol_version + leios_certified + leios_announcement, per cardano-ledger
-    // #5889
-    // + ouroboros-consensus #2102) instead of the 10-field one. DEFAULT OFF ⇒ the forged header is
-    // byte-identical to today's 10-field header — deploy-safe. Flip ON only after Musashi's node
-    // adopts the new format (the two extra fields are KES-signed, so a 12-field forge is rejected
-    // by
-    // a still-10-field node). Only affects a Dijkstra/Leios producer. See
-    // ForgeLoop.setLeiosHeaderV2.
-    boolean leiosHeaderV2) {
+    // #168 (LX2) --leios-header-mode auto|v1|v2 (env BEAN_LEIOS_HEADER_MODE): how a Dijkstra/Leios
+    // producer chooses between the 10-field and 12-field Leios header_body (protocol_version +
+    // leios_certified + leios_announcement, per cardano-ledger #5889 + ouroboros-consensus #2102).
+    // DEFAULT auto ⇒ the producer AUTO-DETECTS the network's format from the headers it adopts and
+    // switches its own forge with no redeploy: it stays on the 10-field header (byte-identical to
+    // today, deploy-safe) until the network definitively moves to 12-field, then switches. v1/v2
+    // force the 10-/12-field forge (test/override). The legacy --leios-header-v2 maps to v2. Only
+    // affects a Dijkstra/Leios producer. See ForgeLoop.setLeiosHeaderMode +
+    // LeiosHeaderFormatDetector.
+    com.zw3rk.bean.consensus.LeiosHeaderMode leiosHeaderMode) {
 
   /**
    * The Leios wire bean opens on a follow link. {@code NONE} = open no Leios mini-protocols (forge
@@ -423,9 +423,16 @@ public record NodeConfig(
     // 0 ⇒ revert to the legacy 25 %-every-reconcile fast churn (instant rollback). DEAD peers are
     // still evicted fast by PeerHealth regardless — this knob governs only the proactive rotation.
     int churnIntervalSeconds = parseIntEnv(System.getenv("BEAN_CHURN_INTERVAL_SECONDS"), 3300);
-    // #167 (LX1) --leios-header-v2 (env BEAN_LEIOS_HEADER_V2): DEFAULT OFF so the deployed forge is
-    // byte-identical to today (10-field header). See the record-field comment above.
-    boolean leiosHeaderV2 = isEnvTrue(System.getenv("BEAN_LEIOS_HEADER_V2"));
+    // #168 (LX2) --leios-header-mode auto|v1|v2 (env BEAN_LEIOS_HEADER_MODE): DEFAULT auto ⇒ the
+    // deployed forge auto-detects the network format and stays byte-identical to today (10-field)
+    // until the network moves. The legacy --leios-header-v2 / BEAN_LEIOS_HEADER_V2 maps to v2. See
+    // the record-field comment above.
+    com.zw3rk.bean.consensus.LeiosHeaderMode leiosHeaderMode =
+        com.zw3rk.bean.consensus.LeiosHeaderMode.parse(
+            System.getenv("BEAN_LEIOS_HEADER_MODE"));
+    if (isEnvTrue(System.getenv("BEAN_LEIOS_HEADER_V2"))) {
+      leiosHeaderMode = com.zw3rk.bean.consensus.LeiosHeaderMode.V2; // legacy env → v2
+    }
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--network" -> network = args[++i];
@@ -486,7 +493,11 @@ public record NodeConfig(
         case "--leios-wire" -> leiosWire = LeiosWire.valueOf(args[++i].trim().toUpperCase());
         case "--abandon-equal-height-fork" -> abandonEqualHeightFork = true;
         case "--churn-interval-seconds" -> churnIntervalSeconds = Integer.parseInt(args[++i]);
-        case "--leios-header-v2" -> leiosHeaderV2 = true;
+        case "--leios-header-mode" ->
+            leiosHeaderMode = com.zw3rk.bean.consensus.LeiosHeaderMode.parse(args[++i]);
+        // #167 legacy alias: --leios-header-v2 == --leios-header-mode v2.
+        case "--leios-header-v2" ->
+            leiosHeaderMode = com.zw3rk.bean.consensus.LeiosHeaderMode.V2;
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
@@ -532,7 +543,7 @@ public record NodeConfig(
         abandonEqualHeightFork,
         churnIntervalSeconds,
         ledgerPeerMinDistinct,
-        leiosHeaderV2);
+        leiosHeaderMode);
   }
 
   /** Whether an env-var value is set to a truthy token (1 / true / yes, case-insensitive). */

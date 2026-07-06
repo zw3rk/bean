@@ -398,11 +398,14 @@ final class ProducerWiring {
       // off. When present, each forged RB also forges + publishes an EB (onForgeTick), and the
       // forge embeds a ready quorum certificate (leiosCertSource → ForgeLoop.setLeiosCertSource).
       com.zw3rk.bean.node.leios.LeiosProducerService leios,
-      // #167 (LX1): forge the 12-field Dijkstra Leios header_body (--leios-header-v2). DEFAULT
-      // false
-      // ⇒ the 10-field header, byte-identical to today's live forge (deploy-safe). Threaded to each
-      // pool's ForgeLoop via buildPoolProducer → setLeiosHeaderV2.
-      boolean leiosHeaderV2,
+      // #168 (LX2): the Dijkstra Leios header-format mode (--leios-header-mode auto|v1|v2). AUTO
+      // (default) follows the shared detector below; v1/v2 force 10-/12-field. Threaded to each
+      // pool's ForgeLoop via buildPoolProducer → setLeiosHeaderMode.
+      com.zw3rk.bean.consensus.LeiosHeaderMode leiosHeaderMode,
+      // #168 (LX2): the shared network-format detector the follow path feeds with the format of
+      // each canonical adopt; in AUTO mode each pool's ForgeLoop reads its shouldForgeV2 verdict so
+      // the forge auto-switches 10→12-field when the network definitively moves — no redeploy.
+      com.zw3rk.bean.consensus.LeiosHeaderFormatDetector leiosHeaderDetector,
       java.util.function.BooleanSupplier running) {
     java.util.List<Path> keyDirs =
         poolKeysDirs.isEmpty() ? List.of(Path.of("wallet", network)) : poolKeysDirs;
@@ -1016,7 +1019,8 @@ final class ProducerWiring {
                 leiosCertSource,
                 protocolMajorForForge,
                 () -> liveMaxBlockBodySize(servedPParams),
-                leiosHeaderV2));
+                leiosHeaderMode,
+                leiosHeaderDetector));
         // #75: capture this pool's leadership-schedule inputs (same VRF key + the raw null-on-miss
         // σ
         // the producer's leadership uses) in producer order, so the schedule's verdict is

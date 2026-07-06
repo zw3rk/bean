@@ -1469,6 +1469,14 @@ public final class FullNodeMain {
       // follower doesn't exist yet here, so read its metric through a holder set once it's created.
       final java.util.concurrent.atomic.AtomicReference<MultiPeerFollower> followerRef =
           new java.util.concurrent.atomic.AtomicReference<>();
+      // #168 (LX2): the shared Dijkstra Leios header-format detector. The follow path (single- or
+      // multi-peer) feeds it the format of every header adopted into bean's canonical chain; in
+      // --leios-header-mode auto each producing pool's ForgeLoop reads its verdict, so the forge
+      // auto-switches 10→12-field the instant the network definitively moves — no flag flip, no
+      // redeploy. Created unconditionally (observing is harmless); only a producer in AUTO reads
+      // it.
+      final com.zw3rk.bean.consensus.LeiosHeaderFormatDetector leiosHeaderDetector =
+          new com.zw3rk.bean.consensus.LeiosHeaderFormatDetector();
       // adoption-latency.md Part B / Increment 3: which per-peer signal StickyPeers protects by.
       // ADOPTION (default): last adopted-run delivery (#76) with a 180 s hot window —
       // byte-identical.
@@ -2072,9 +2080,11 @@ public final class FullNodeMain {
             cfg.forgeLateSpinMillis(),
             relayHealthReady::get,
             leiosProducer, // M9 T2: EB forge on each RB + the on-chain cert source (null ⇒ off)
-            // #167 (LX1): --leios-header-v2 gate — DEFAULT OFF ⇒ 10-field header, byte-identical
-            // to today's forge. ON only after Musashi adopts the 12-field format.
-            cfg.leiosHeaderV2(),
+            // #168 (LX2): --leios-header-mode (auto|v1|v2) + the shared network-format detector.
+            // AUTO (default) ⇒ the forge auto-switches 10→12-field once the detector confirms the
+            // network moved (byte-identical to today until then); v1/v2 force it.
+            cfg.leiosHeaderMode(),
+            leiosHeaderDetector,
             running::get);
       }
 
@@ -2367,7 +2377,9 @@ public final class FullNodeMain {
             // validators seed from the producer's own #119 nonce fold + #117 live distribution.
             // Non-null only when producing from genesis; on the snapshot path both are ignored.
             fromGenesisEpochNonce,
-            shelleyGenesis);
+            shelleyGenesis,
+            // #168 (LX2): observe canonical adopts for the auto-detect forge switch (multi-peer).
+            leiosHeaderDetector);
       } else {
         NodeFollower.follow(
             target.host(),
@@ -2405,7 +2417,10 @@ public final class FullNodeMain {
             // #171: the reorg engine shared with the producer. This loop accumulates the network
             // branch + reorgs onto it (all sink mutation here); the producer only reads its defer
             // snapshot. Null (loop uses its own strict-Praos instance) for a pure follower.
-            singlePeerForkReorg);
+            singlePeerForkReorg,
+            // #168 (LX2): observe each canonical adopt's Dijkstra Leios header format for the
+            // auto-detect forge switch (single-peer --target path — the live magic-164 follow).
+            leiosHeaderDetector);
       }
     }
   }
@@ -2500,7 +2515,11 @@ public final class FullNodeMain {
       // the SAME state the producer forges over, so the validators accept exactly the chain it
       // builds on. Non-null only on the snapshot-less producer path; null on the snapshot path.
       FromGenesisEpochNonce fromGenesisSeed,
-      Optional<ShelleyGenesis> shelleyGenesis) {
+      Optional<ShelleyGenesis> shelleyGenesis,
+      // #168 (LX2): the shared network header-format detector, fed each committed switch's
+      // canonical
+      // tip format so a producer in --leios-header-mode auto auto-switches its forge (null ⇒ off).
+      com.zw3rk.bean.consensus.LeiosHeaderFormatDetector leiosHeaderDetector) {
     // The per-peer validator seed — from the snapshot (the common case) or, on a snapshot-less net
     // (magic-164/leios), from the producer's own from-genesis nonce fold + live distribution.
     final PraosNonces seedNonces;
@@ -2736,6 +2755,9 @@ public final class FullNodeMain {
     // woken the instant the follow recovers — and can forge late on a fresh tip rather than skip.
     // Harmless when not producing (no awaiter). The bus is shared with ProducerWiring via main.
     follower.setTipEvents(tipEvents);
+    // #168 (LX2): observe each committed switch's canonical-tip header format for the auto-detect
+    // forge switch (the #110 multi-peer follow path). Harmless when not producing.
+    follower.setLeiosHeaderDetector(leiosHeaderDetector);
     // Producer η feed: publish the selected chain's η to the producer after each adoption (the
     // multi-peer equivalent of NodeFollower feeding the HeaderMonitor). No-op when not producing.
     if (liveEpochNonce != null) {

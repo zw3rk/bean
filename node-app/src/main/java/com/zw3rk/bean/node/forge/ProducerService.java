@@ -751,9 +751,11 @@ public final class ProducerService {
             leiosCertSource,
             () -> protocolMajor,
             () -> com.zw3rk.bean.node.localclient.ConwayDefaults.MAX_BLOCK_BODY_SIZE,
-            // #167 (LX1): this single-pool convenience wrapper always forges the 10-field header
-            // (the multi-pool live node threads --leios-header-v2 via ProducerWiring instead).
-            false);
+            // #168 (LX2): this single-pool convenience wrapper always forges the 10-field header
+            // (V1, no detector) — the multi-pool live node threads the auto-detect mode + detector
+            // via ProducerWiring instead.
+            com.zw3rk.bean.consensus.LeiosHeaderMode.V1,
+            null);
     // A single pool never pays the multi-pool serial-VRF batch, so it needs no precomputed schedule
     // (null ⇒ the live per-slot path). The schedule optimization is wired only for the multi-pool
     // node (ProducerWiring), where the ~7-20 ms batch of 20 pools' VRF checks was the announce lag.
@@ -831,10 +833,12 @@ public final class ProducerService {
       java.util.function.LongFunction<Optional<byte[]>> leiosCertSource,
       IntSupplier protocolMajorForForge,
       java.util.function.LongSupplier maxBlockBodySize,
-      // #167 (LX1): forge the 12-field Dijkstra Leios header_body (--leios-header-v2). DEFAULT
-      // false
-      // ⇒ the 10-field header, byte-identical to today's forge. See ForgeLoop.setLeiosHeaderV2.
-      boolean leiosHeaderV2) {
+      // #168 (LX2): the Dijkstra Leios header-format mode (--leios-header-mode). AUTO (default)
+      // follows the detector below; v1/v2 force 10-/12-field. See ForgeLoop.setLeiosHeaderMode.
+      com.zw3rk.bean.consensus.LeiosHeaderMode leiosHeaderMode,
+      // #168 (LX2): the shared network-format detector; its shouldForgeV2 is the AUTO-mode verdict
+      // for this pool's ForgeLoop, so the forge auto-switches 10→12-field with no operator action.
+      com.zw3rk.bean.consensus.LeiosHeaderFormatDetector leiosHeaderDetector) {
     SodiumVrf.KeyPair vrf = new SodiumVrf.KeyPair(keys.vrfVerificationKey(), keys.vrfSecretKey());
     ForgeLoop loop =
         new ForgeLoop(
@@ -861,9 +865,13 @@ public final class ProducerService {
     }
     loop.setProtocolMajorSupplier(protocolMajorForForge);
     loop.setMaxBlockBodySizeSupplier(maxBlockBodySize);
-    // #167 (LX1): the --leios-header-v2 gate. Default false ⇒ the ForgeLoop keeps its 10-field
-    // header_body encoder, so the forged bytes are byte-identical to today's live forge.
-    loop.setLeiosHeaderV2(leiosHeaderV2);
+    // #168 (LX2): the --leios-header-mode gate. AUTO (default) reads the shared detector's live
+    // verdict (10-field until the network definitively moves to 12-field, then auto-switch); v1/v2
+    // force it. Default (AUTO + empty detector) ⇒ the 10-field forge, byte-identical to today.
+    loop.setLeiosHeaderMode(leiosHeaderMode);
+    if (leiosHeaderDetector != null) {
+      loop.setLeiosHeaderAutoVerdict(leiosHeaderDetector::shouldForgeV2);
+    }
     // logLeaps=false (#104): the consolidated runner logs slot leaps once for the shared thread, so
     // each per-pool service stays quiet (else N pools would print the same line) but still COUNTS.
     ForgeService service = new ForgeService(loop, slotClock, pendingTxs, false);
