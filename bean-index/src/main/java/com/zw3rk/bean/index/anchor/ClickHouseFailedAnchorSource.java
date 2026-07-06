@@ -43,16 +43,21 @@ public final class ClickHouseFailedAnchorSource implements AnchorRetryJob.Failed
 
   private String sql() {
     String networkFilter = network.isEmpty() ? "" : " AND network = '" + network + "'";
-    return "SELECT network, anchor_kind, subject_id, anchor_url, anchor_hash, first_seen FROM ("
-        + "SELECT network, anchor_kind, subject_id, anchor_hash,"
+    // Filter the aggregated hash_verified via HAVING — NOT an outer WHERE over a subquery's
+    // argMax alias, which ClickHouse 24.3's analyzer rejects (Code 184 ILLEGAL_AGGREGATION:
+    // "Aggregate function argMax(...) is found in WHERE"). HAVING evaluates against the
+    // GROUP BY aggregates, which is the correct, portable form. (JSONEachRow is keyed by
+    // column name, so dropping the wrapper doesn't change the parsed fields.)
+    return "SELECT network, anchor_kind, subject_id,"
         + " argMax(anchor_url, updated_at) AS anchor_url,"
-        + " argMax(hash_verified, updated_at) AS hash_verified,"
+        + " anchor_hash,"
         + " toUnixTimestamp(min(first_seen_onchain)) AS first_seen"
         + " FROM sentry.metadata_anchor"
         + " WHERE anchor_url != ''"
         + networkFilter
         + " GROUP BY network, anchor_kind, subject_id, anchor_hash"
-        + ") WHERE hash_verified IN ('UNFETCHABLE','MISMATCH') FORMAT JSONEachRow";
+        + " HAVING argMax(hash_verified, updated_at) IN ('UNFETCHABLE','MISMATCH')"
+        + " FORMAT JSONEachRow";
   }
 
   @Override
