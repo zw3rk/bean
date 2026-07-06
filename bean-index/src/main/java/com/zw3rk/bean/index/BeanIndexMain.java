@@ -2604,7 +2604,7 @@ public final class BeanIndexMain {
     Path blobDir = Path.of(opts.getOrDefault("--anchor-blob-dir", "anchor-blobs"));
     AnchorArchiveJob archiveJob =
         new AnchorArchiveJob(
-            new AnchorResolver(),
+            new AnchorResolver(AnchorResolver.IpfsConfig.fromOptions(opts)),
             new FsBlobStore(blobDir),
             anchorSink,
             AnchorMetadataParser.standard());
@@ -2673,7 +2673,9 @@ public final class BeanIndexMain {
     Path blobDir = Path.of(opts.getOrDefault("--anchor-blob-dir", "anchor-blobs"));
     MetadataArchive archive =
         new MetadataArchive(
-            new AnchorResolver(), new FsBlobStore(blobDir), AnchorMetadataParser.standard());
+            new AnchorResolver(AnchorResolver.IpfsConfig.fromOptions(opts)),
+            new FsBlobStore(blobDir),
+            AnchorMetadataParser.standard());
     ClickHouseClient chReader =
         new ClickHouseClient(
             clickhouse,
