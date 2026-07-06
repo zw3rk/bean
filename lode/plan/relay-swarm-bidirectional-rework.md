@@ -347,7 +347,66 @@ per-machine addressing).
 
 ---
 
-## 5. Hazards
+## 5. Observability — the tip-diffusion wavefront (TW-1 log-parse; TW-2 ClickHouse-push follow-up)
+
+The per-machine tip **snapshot** (the #157 `relay-fly-telemetry` heartbeat) shows *where each machine's
+tip sits*, but not *how a block propagates through the swarm*. The **tip-diffusion wavefront** (task
+**#173 / TW-1**) is the observability half of this rework: it measures whether SW-1's re-anchor keeps
+the wavefront tight, and (later) whether SW-2's push tightens the first hop.
+
+### 5.1 TW-1 — log-parse wavefront (LANDED)
+
+- **Relay emit.** `WindowedChainReader` emits ONE structured line the instant a NEW block enters the
+  served window, from **every** ingest path (so all are measured + distinguishable): `📥 [tip-arrival]
+  net=<net> blk=<n> slot=<slot> hash=<hex8> via=<pull|push|swarm-hdr|reanchor> tms=<epoch_ms>`. The emit
+  is at the single `addBlock`/`addHeader`/`reanchorAhead` adopt point (so both the `RelayFollower`
+  **pull** and the SW-2 `RelayBlockPushServer` **push** are covered — the push tags `via=push`). It is
+  cheap for the 256 MB box: one small record + one line per adopted block, built only when a sink is
+  wired, emitted outside the window lock. Mirrors the `RelayHeartbeat.Sample.logLine` pattern.
+- **Collection reuses the existing pull.** `scripts/relay-tip-wavefront.sh` scrapes each machine's
+  `📥 [tip-arrival]` lines via the **same** `fly logs --no-tail -j --machine <id>` parallel pull as
+  `relay-fly-telemetry.sh` (`fetch_logs`) — no new infra — and streams them as `OBS`-tagged TSV.
+- **Renderer.** `TipWavefrontMain --aggregate` (`TipWavefront.align`) aligns the observations by block
+  hash across all machines and renders, per recent block: arrival time per machine (region), the
+  inter-machine delta behind the first (leader) machine, and the **slowest hop** (largest consecutive
+  gap). Driven by `make relay-tip-wavefront` (one-shot; `WAVEFRONT_INTERVAL=<sec>` makes it a periodic
+  monitor-loop). Align logic is unit-tested against synthetic multi-machine observations
+  (`TipWavefrontTest`); the collector's scrape/format has an offline fixture test
+  (`scripts/test/relay-tip-wavefront-test.sh`).
+- **Honest-staleness carry (gap a, LANDED).** `relay-fly-telemetry.sh`'s CARRY column now reads SW-1a's
+  honest `⚠ STALE (behind fleet max N)` verdict + the `FLEET-MAX` reference instead of the old blind
+  `Δ<=0 ⇒ PARKED`, so a caught-up-idle / fleet-leading machine is no longer false-flagged (`STALE` only
+  when genuinely below the gossiped fleet-max; the coarse `PARK` remains only for a standalone non-swarm
+  relay with no fleet-max reference).
+
+### 5.2 TW-2 — persistent history via a ClickHouse push (FOLLOW-UP; documented, not built)
+
+The log-parse (TW-1) only sees the **recent fly-logs buffer** — a bounded ring per machine. It cannot
+trend diffusion over **hours/days**, it is lost across a machine restart, and on a 256 MB box we do not
+want to retain arrival history on the relay itself. The follow-up is to **push the arrival events to the
+existing sentry ClickHouse** for durable, queryable diffusion history:
+
+- **Source of events:** the same `📥 [tip-arrival]` events already emitted for TW-1 (no new relay
+  signal) — the relay additionally ships each as a structured row (net, blockNo, slot, hash, via,
+  machine/region, tms) to the ingest side, best-effort/fire-and-forget so it never blocks the fan-out.
+- **Sink — reuse the sentry ingest pipeline, do not build a new one.** The bean-sentry fleet already
+  runs a production ClickHouse ingest on the collector box: the `sentry-ch-load` loader
+  (`infra/modules/sentry-ingest.nix`) reads the captured JSONL event stream and loads it into
+  ClickHouse, from which the public surfaces read (see the ingest RCA/discipline in
+  [sentry-mempool-feed.md](../runbooks/sentry-mempool-feed.md) and the `SentryInbound` →
+  `BodyCaptureCoordinator` → R2/ClickHouse path in CLAUDE.md). A `tip_arrivals` table (one row per
+  `(machine, block-hash)` arrival) fed through that same loader gives durable history for free; the
+  wavefront renderer then has a **ClickHouse mode** (align over a time-range query) in addition to the
+  log-parse mode, so trends survive restarts and the bounded log buffer.
+- **Why a follow-up, not part of TW-1:** it needs a schema + a relay→ingest transport decision (direct
+  ClickHouse insert vs the existing coordinator/JSONL path) and touches the sentry infra; TW-1 stands
+  alone on the zero-infra log pull and is enough to measure a single wavefront in real time. Land TW-1
+  first (it is self-contained and CI-able); add the ClickHouse push when hours/days-scale trending is
+  wanted.
+
+---
+
+## 6. Hazards
 
 ### ⚠ #52 (cross-network / wrong-chain adoption) — the dominant hazard of this rework
 
@@ -381,7 +440,7 @@ until the validated pull-back exists, external bytes have nowhere to become cano
 
 ---
 
-## 6. Sources
+## 7. Sources
 
 - **Live evidence:** `fly logs --app bean-relays --no-tail`, captured 2026-07-06 07:04-07:05Z (frozen
   `sjc/iad/nrt` ~1165 behind fed `fra`; `fra` preprod leading-tip false-PARKED).
@@ -392,6 +451,14 @@ until the validated pull-back exists, external bytes have nowhere to become cano
   signal), `CarryStallDetector` (#155), `RelayBootstrapDialer` (serve-only, never reads chain —
   `:346-348`), `RelayService` (the one window at `:327`), `SwarmPeers` (fly-6PN DNS discovery),
   `SwarmBodyFetcher`/`SwarmConnectionPool`, `RelayPeerRegistry`/`PublicPeerFilter` (ext-vs-6PN split).
+- **Code (TW-1 wavefront, #173):** `TipArrival` (the `📥 [tip-arrival]` emit record + parse),
+  `TipWavefront` (align + slowest-hop + render), `TipWavefrontMain` (the `--aggregate` CLI), the
+  `WindowedChainReader` per-adopt emit (all ingest paths), `FollowSink.addBlock(block, via)` +
+  `RelayBlockPushServer` (`via=push`), `scripts/relay-tip-wavefront.sh` (log-parse collector), the
+  `relay-tip-wavefront` make target + `:node-app:relayTipWavefront` gradle task, and the honest-STALE
+  carry fix in `scripts/relay-fly-telemetry.sh` (reads SW-1a's fleet-max verdict). Tests:
+  `TipArrivalTest`, `TipWavefrontTest`, `TipWavefrontMainTest`, `WindowedChainReaderArrivalTest`,
+  `scripts/test/relay-tip-wavefront-test.sh`, + the SW-1a sub-test in `relay-fly-telemetry-test.sh`.
 - **Code (follow engine), `node-app/.../node/follow/`:** `N2nFollowEngine` (the extend-only / re-anchor
   policy, `EGRESS_REANCHOR_DEPTH`), `FollowPolicy` (`ingress`/`swarm`/`egress`), `FollowSession`,
   `FollowDial`.
