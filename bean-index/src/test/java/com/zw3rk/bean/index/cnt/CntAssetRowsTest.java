@@ -16,14 +16,17 @@
  */
 package com.zw3rk.bean.index.cnt;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.ledger.conway.AssetId;
+import java.math.BigInteger;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.OptionalLong;
 import org.junit.jupiter.api.Test;
 
 /** CNT ClickHouse row rendering for {@code sentry.cnt_asset}. */
@@ -72,6 +75,32 @@ final class CntAssetRowsTest {
     assertTrue(row.contains("\"ticker\":\"BEAN\""), row);
     assertTrue(row.contains("\"decimals\":6"), row);
     assertTrue(row.contains("\"name\":\"Bean \\\"Token\\\"\""), row);
+  }
+
+  @Test
+  void doesNotOverloadCntAssetWithUnmodeledMetadataPayloads() {
+    AssetId bean = Fixtures.asset(0x0A, "BEAN");
+    Cip26Registry cip26 =
+        new Cip26Registry()
+            .register(
+                new Cip26Entry(
+                    Cip26Registry.subjectOf(bean),
+                    "Bean Token",
+                    "BEAN",
+                    6,
+                    "ignored description",
+                    "https://bean.example",
+                    "iVBORw0KGgo="));
+
+    String row = CntAssetRows.row("mainnet", bean, BigInteger.ONE, 1, OptionalLong.of(1), cip26);
+
+    assertTrue(row.contains("\"ticker\":\"BEAN\""), row);
+    assertTrue(row.contains("\"decimals\":6"), row);
+    assertTrue(row.contains("\"name\":\"Bean Token\""), row);
+    for (String unsupported :
+        List.of("description", "url", "logo", "metadata_source", "cip25", "cip68")) {
+      assertFalse(row.contains("\"" + unsupported + "\""), row);
+    }
   }
 
   @Test

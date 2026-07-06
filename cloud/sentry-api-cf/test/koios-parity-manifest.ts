@@ -337,7 +337,7 @@ export const KOIOS_ENDPOINTS: readonly KoiosEndpoint[] = [
   {
     category: "Asset", method: "GET", koios: "/asset_token_registry", status: "partial",
     kalxas: "/v1/cnt/token", sample: `/v1/cnt/token?network=mainnet&policy=${POLICY56}&name=abcd`, feasible: "yes",
-    note: "cnt_asset carries CIP-26 registry fields (ticker, decimals, name, logo); /v1/cnt/token serves the per-asset row.",
+    note: "cnt_asset carries the CIP-26 registry fields currently exported for public CNT rows (ticker, decimals, name); /v1/cnt/token serves the per-asset row.",
   },
   {
     category: "Asset", method: "POST", koios: "/asset_info", status: "partial",

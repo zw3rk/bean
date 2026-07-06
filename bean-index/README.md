@@ -72,10 +72,11 @@ Folds every **Conway** block from the start of the Conway era, with real provena
 
 ### Production CIP-26 mirror
 
-Production CNT exports must use a local Cardano Token Registry mirror. The exporter is fail-closed:
-if `--cip26-dir` is omitted, `cnt_asset` rows are still written, but registry-backed `ticker` and
-`name` are empty and `decimals` falls back to `0`; treat that as degraded output, not a production
-CNT export.
+Production CNT exports must use a local Cardano Token Registry mirror. If `--cip26-dir` is omitted,
+the raw exporter still writes `cnt_asset` rows, but registry-backed `ticker` and `name` are empty
+and `decimals` falls back to `0`; treat that as degraded output, not a production CNT export. The
+staged reload wrapper below is the fail-closed production path: it requires a registry mirror before
+promoting rows into ClickHouse.
 
 ```sh
 REGISTRY_MIRROR=/srv/bean-index/cip26-registry

@@ -347,6 +347,35 @@ test("fetchPanels is fail-soft when a panel query fails", async () => {
   }
 });
 
+test("fetchPanels live bundle avoids DEX/CNT metadata hot-path queries", async () => {
+  const origFetch = globalThis.fetch;
+  const sqlBodies: string[] = [];
+  globalThis.fetch = async (_input, init) => {
+    sqlBodies.push(String(init?.body ?? ""));
+    return new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  try {
+    const bundle = await fetchPanels(ENV, "mainnet");
+    for (const gone of ["dexPairs", "dexTrades", "dexVolume", "orderbook", "cntTokens"]) {
+      assert.ok(!(gone in bundle), `stream panels bundle does not carry ${gone}`);
+    }
+    assert.ok(sqlBodies.length > 0, "captures ClickHouse panel SQL");
+    for (const sql of sqlBodies) {
+      assert.doesNotMatch(
+        sql,
+        /sentry\.(dex_pool_state|dex_swap|dex_orderbook_fill|cnt_asset|cnt_asset_metadata|asset_metadata|metadata_anchor)\b/,
+        "stream bundle must not run DEX/CNT/metadata table queries",
+      );
+      assert.doesNotMatch(sql, /\b(oracle_metadata|logo|cip25|cip68)\b/i);
+    }
+    for (const sql of sqlBodies.filter((s) => !s.includes("GROUP BY network ORDER BY events DESC"))) {
+      assert.match(sql, /network = 'mainnet'/, "network-scoped panel SQL stays per-network");
+    }
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
 test("mempoolRows falls back to recent observed txs when precise filtering fails", async () => {
   const origFetch = globalThis.fetch;
   const calls: string[] = [];
@@ -528,6 +557,20 @@ test("dexOrderbookFillsSql can scope by DEX", () => {
   assert.match(sql, /AND dex = 'GENIUSYIELD'/);
 });
 
+test("recent DEX SQL stays off request-time token metadata joins", () => {
+  for (const [name, sql] of [
+    ["dexVolumeSql", dexVolumeSql("mainnet", "WINGRIDERS_V2")],
+    ["dexTradesSql", dexTradesSql("ada|cc.4d494e", 25, "mainnet", "WINGRIDERS_V2")],
+    ["dexOrderbookFillsSql", dexOrderbookFillsSql(50, "mainnet", "aa.4d494e|bb.55534441", "GENIUSYIELD")],
+  ] as const) {
+    assert.doesNotMatch(
+      sql,
+      /sentry\.(cnt_asset|cnt_asset_metadata|asset_metadata|metadata_anchor)\b/,
+      `${name} must not join token metadata tables on the hot recent-fill path`,
+    );
+  }
+});
+
 test("dexOhlcSql buckets dex_swap into OHLC candles with a float price", () => {
   const sql = dexOhlcSql("ada|cc.4d494e", 3600, "preview");
   assert.match(sql, /intDiv\(slot_no, 3600\) \* 3600 AS bucket/);
@@ -556,11 +599,18 @@ test("cntTokensSql ranks the token registry by holders then supply", () => {
   assert.match(sql, /FROM sentry\.cnt_asset FINAL/);
   assert.match(sql, /toString\(supply\) AS supply/);
   for (const col of ["holder_count", "ticker", "decimals", "name"]) assert.ok(sql.includes(col), col);
+  for (const col of ["description", "url", "logo", "metadata_source", "cip25", "cip68"]) {
+    assert.doesNotMatch(sql, new RegExp(`\\b${col}\\b`), `${col} is not part of the public cnt_asset route`);
+  }
   assert.match(sql, /ORDER BY holder_count DESC, supply DESC/);
 });
 
 test("cntTokenSql selects one asset by policy + name", () => {
   const sql = cntTokenSql("a".repeat(56), "4d494e");
+  for (const col of ["ticker", "decimals", "name"]) assert.ok(sql.includes(col), col);
+  for (const col of ["description", "url", "logo", "metadata_source", "cip25", "cip68"]) {
+    assert.doesNotMatch(sql, new RegExp(`\\b${col}\\b`), `${col} is not part of the public cnt_asset route`);
+  }
   assert.match(sql, /WHERE policy_id = 'a{56}' AND asset_name = '4d494e'/);
   assert.match(sql, /LIMIT 1/);
 });
@@ -581,8 +631,11 @@ test("dexPairsSql includes decimal-adjusted price_ab and price_ba via cnt_asset 
   // (network,policy_id,asset_name) primary key (a whole-table cnt_asset FINAL GROUP BY over the ~10M-row
   // registry blew the Worker's ClickHouse timeout → 502). Two LEFT JOINs on the `dec` CTE, one per side.
   assert.match(sql, /FROM sentry\.cnt_asset\b/);
+  assert.doesNotMatch(sql, /FROM sentry\.cnt_asset\s+FINAL\b/);
+  assert.doesNotMatch(sql, /sentry\.(cnt_asset_metadata|asset_metadata|metadata_anchor)\b/);
   assert.match(sql, /WHERE \(network, policy_id, asset_name\) IN/);
-  assert.match(sql, /LEFT JOIN dec t[ab]/);
+  assert.match(sql, /LEFT JOIN dec ta ON ta\.network = p\.network AND ta\.asset_id = p\.asset_a/);
+  assert.match(sql, /LEFT JOIN dec tb ON tb\.network = p\.network AND tb\.asset_id = p\.asset_b/);
   // ADA/lovelace hardcoded to 6 decimals — never looked up in the registry
   assert.match(sql, /IN \('lovelace', 'ada'\)/);
   // Zero-reserve guard so we never divide by zero

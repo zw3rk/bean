@@ -489,7 +489,7 @@ CREATE TABLE IF NOT EXISTS sentry.cnt_asset
     first_mint_slot UInt64,
     ticker          String,                   -- CIP-26 ('' if none)
     decimals        UInt32,                   -- CIP-26 (0 default)
-    name            String,                   -- CIP-25 / CIP-26 / CIP-68
+    name            String,                   -- CIP-26 registry name ('' if none)
     updated_at      DateTime DEFAULT now()
 )
 ENGINE = ReplacingMergeTree(updated_at)
