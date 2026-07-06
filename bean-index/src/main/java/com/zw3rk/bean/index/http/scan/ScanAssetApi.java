@@ -22,11 +22,9 @@ import com.zw3rk.bean.index.Match;
 import com.zw3rk.bean.index.QueryIndex;
 import com.zw3rk.bean.index.cnt.AssetFingerprint;
 import com.zw3rk.bean.index.cnt.CardanoAddress;
-import com.zw3rk.bean.index.cnt.Cip25Metadata;
-import com.zw3rk.bean.index.cnt.Cip68;
-import com.zw3rk.bean.index.cnt.Cip68Metadata;
-import com.zw3rk.bean.index.cnt.OffChainTokenMetadata;
 import com.zw3rk.bean.index.cnt.OffChainTokenMetadataSource;
+import com.zw3rk.bean.index.cnt.TokenMetadata;
+import com.zw3rk.bean.index.cnt.TokenMetadataResolver;
 import com.zw3rk.bean.index.http.Json;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import java.math.BigInteger;
@@ -123,100 +121,29 @@ public final class ScanAssetApi {
    * (ticker/decimals/logo/url and any missing name/description).
    */
   private String metadataJson(AssetId id) {
-    Optional<Cip25Metadata> cip25 =
-        assetMetadata == null ? Optional.empty() : assetMetadata.cip25(id);
-    // CIP-68 is mutable (lives at the current reference-NFT UTxO) → resolved live, not snapshotted.
-    Optional<Cip68Metadata> cip68 = cip25.isPresent() ? Optional.empty() : Cip68.resolve(index, id);
-    Optional<OffChainTokenMetadata> offc = offChain.lookup(id);
-    if (cip25.isEmpty() && cip68.isEmpty() && offc.isEmpty()) {
-      return null; // no on-chain and no off-chain metadata for this asset
+    Optional<TokenMetadata> resolved =
+        new TokenMetadataResolver(index, assetMetadata, offChain).resolve(id);
+    if (resolved.isEmpty()) {
+      return null;
     }
-
-    // On-chain first; off-chain (CIP-26) fills each field only when the on-chain value is absent.
-    String name =
-        firstNonNull(
-            cip25.map(Cip25Metadata::name).orElse(null),
-            cip68.map(Cip68Metadata::name).orElse(null),
-            offc.map(OffChainTokenMetadata::name).orElse(null));
-    String description =
-        firstNonNull(
-            cip25.map(Cip25Metadata::description).orElse(null),
-            cip68.map(Cip68Metadata::description).orElse(null),
-            offc.map(OffChainTokenMetadata::description).orElse(null));
-    String image =
-        firstNonNull(
-            cip25.map(Cip25Metadata::image).orElse(null),
-            cip68.map(Cip68Metadata::image).orElse(null));
-    String mediaType =
-        firstNonNull(
-            cip25.map(Cip25Metadata::mediaType).orElse(null),
-            cip68.map(Cip68Metadata::mediaType).orElse(null));
-    // ticker/decimals may be carried inline by CIP-25 (rare) or by the CIP-26 off-chain registry.
-    String ticker =
-        firstNonNull(
-            cip25.map(m -> asString(m.properties().get("ticker"))).orElse(null),
-            offc.map(OffChainTokenMetadata::ticker).orElse(null));
-    BigInteger decimals =
-        firstNonNull(
-            cip25.map(m -> asBigInteger(m.properties().get("decimals"))).orElse(null),
-            offc.flatMap(m -> m.decimalsOpt().stream().boxed().findFirst())
-                .map(BigInteger::valueOf)
-                .orElse(null));
-    String url =
-        firstNonNull(
-            cip25.map(m -> asString(m.properties().get("url"))).orElse(null),
-            offc.map(OffChainTokenMetadata::url).orElse(null));
-    String logo = offc.map(OffChainTokenMetadata::logo).orElse(null); // CIP-26 only (base64 PNG)
+    TokenMetadata metadata = resolved.get();
 
     Json.Obj o =
         Json.obj()
-            .str("name", name)
-            .str("description", description)
-            .str("ticker", ticker)
-            .str("url", url)
-            .str("logo", logo)
-            .str("image", image)
-            .str("mediaType", mediaType);
-    if (decimals == null) {
+            .str("name", metadata.name())
+            .str("description", metadata.description())
+            .str("ticker", metadata.ticker())
+            .str("url", metadata.url())
+            .str("logo", metadata.logo())
+            .str("image", metadata.image())
+            .str("mediaType", metadata.mediaType());
+    if (metadata.decimals() == null) {
       o.nul("decimals");
     } else {
-      o.num("decimals", decimals);
+      o.num("decimals", metadata.decimals());
     }
-    o.str("source", source(cip25.isPresent(), cip68.isPresent(), offc.isPresent()));
+    o.str("source", metadata.source());
     return o.build();
-  }
-
-  /** A compact provenance tag: which on/off-chain standards contributed to the merged metadata. */
-  private static String source(boolean cip25, boolean cip68, boolean cip26) {
-    StringBuilder sb = new StringBuilder();
-    if (cip25) {
-      sb.append("cip25");
-    }
-    if (cip68) {
-      sb.append(sb.isEmpty() ? "" : "+").append("cip68");
-    }
-    if (cip26) {
-      sb.append(sb.isEmpty() ? "" : "+").append("cip26");
-    }
-    return sb.toString();
-  }
-
-  @SafeVarargs
-  private static <T> T firstNonNull(T... values) {
-    for (T v : values) {
-      if (v != null) {
-        return v;
-      }
-    }
-    return null;
-  }
-
-  private static String asString(Object o) {
-    return o instanceof String s ? s : null;
-  }
-
-  private static BigInteger asBigInteger(Object o) {
-    return o instanceof BigInteger b ? b : null;
   }
 
   /**
