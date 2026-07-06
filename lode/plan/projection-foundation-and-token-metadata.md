@@ -57,13 +57,13 @@ small contracts, then migrate DEX/CNT/metadata/presentation one slice at a time.
   ([ScanAssetApi.java:118](../../bean-index/src/main/java/com/zw3rk/bean/index/http/scan/ScanAssetApi.java#L118),
   [CntAssetRows.java:54](../../bean-index/src/main/java/com/zw3rk/bean/index/cnt/CntAssetRows.java#L54)).
 
-### 1.3 Critical mismatches to close before expansion
+### 1.3 Critical mismatches fixed or still open
 
-| ID | Mismatch | Evidence | Required action |
+| ID | State | Evidence | Required action |
 |---|---|---|---|
-| M1 | `cnt_asset.name` is documented as CIP-25/CIP-26/CIP-68, but code writes CIP-26 only. | [schema.sql:492](../../config/sentry-clickhouse/schema.sql#L492), [CntAssetRows.java:54](../../bean-index/src/main/java/com/zw3rk/bean/index/cnt/CntAssetRows.java#L54) | Correct comments/docs immediately, or add source-bearing metadata rows before broader claims. |
-| M2 | Koios manifest says `cnt_asset` carries `logo`; schema and Worker do not. | [koios-parity-manifest.ts:338](../../cloud/sentry-api-cf/test/koios-parity-manifest.ts#L338), [panels.ts:402](../../cloud/sentry-api-cf/src/panels.ts#L402) | Fix manifest claim or add `logo` in explicit metadata table/view. |
-| M3 | Raw CNT exporter is degraded-with-warning when `--cip26-dir` is absent; fail-closed behavior is reload-wrapper level. | [CntDexExportMain.java:541](../../bean-index/src/main/java/com/zw3rk/bean/index/CntDexExportMain.java#L541), [CntDexExportMainTest.java:96](../../bean-index/src/test/java/com/zw3rk/bean/index/CntDexExportMainTest.java#L96) | Name the behavior correctly in docs/tests and keep reload wrapper as the production guard. |
+| M1 | Fixed in branch: `cnt_asset.name` is documented as CIP-26-only, matching current row rendering. | [schema.sql:492](../../config/sentry-clickhouse/schema.sql#L492), [CntAssetRows.java:54](../../bean-index/src/main/java/com/zw3rk/bean/index/cnt/CntAssetRows.java#L54) | Keep broader CIP-25/CIP-68 claims behind explicit source-bearing metadata rows. |
+| M2 | Fixed in branch: Koios manifest no longer says `cnt_asset` carries `logo`; schema and Worker still do not. | [koios-parity-manifest.ts:338](../../cloud/sentry-api-cf/test/koios-parity-manifest.ts#L338), [panels.ts:402](../../cloud/sentry-api-cf/src/panels.ts#L402) | Add `logo` only in an explicit metadata table/view with tests, not by overloading `cnt_asset`. |
+| M3 | Fixed in branch: docs distinguish raw CNT exporter degraded rows from reload-wrapper fail-closed promotion. | [CntDexExportMain.java:541](../../bean-index/src/main/java/com/zw3rk/bean/index/CntDexExportMain.java#L541), [CntDexExportMainTest.java:96](../../bean-index/src/test/java/com/zw3rk/bean/index/CntDexExportMainTest.java#L96) | Keep reload wrapper as the production guard. |
 | M4 | CIP-25 and CIP-68 are query-time API features, not public sentry ClickHouse rows. | [AssetMetadataProjection.java:49](../../bean-index/src/main/java/com/zw3rk/bean/index/AssetMetadataProjection.java#L49), [Cip68.java:83](../../bean-index/src/main/java/com/zw3rk/bean/index/cnt/Cip68.java#L83), [panels.ts:399](../../cloud/sentry-api-cf/src/panels.ts#L399) | Add metadata projection/table before sentry UI/API claims on-chain metadata coverage. |
 | M5 | DEX order-book fill table/row renderer exists, but exporter wires order-book fill decoders to `none()`. | [DexCntEnricher.java:221](../../bean-index/src/main/java/com/zw3rk/bean/index/dex/DexCntEnricher.java#L221), [CntDexExportMain.java:99](../../bean-index/src/main/java/com/zw3rk/bean/index/CntDexExportMain.java#L99) | Track as decoder/backfill work, not completed projection capability. |
 | M6 | Worker responsiveness depends on bounded query patterns that must not regress. | [panels.ts:285](../../cloud/sentry-api-cf/src/panels.ts#L285), [chain-sql.ts:47](../../cloud/sentry-api-cf/src/chain-sql.ts#L47) | Include SQL shape tests before adding metadata joins. |
@@ -91,7 +91,7 @@ Parallelizable lanes after PF-13:
 
 ### PF-00 - Ratify the requirements baseline
 
-Status: proposed.
+Status: partially complete in branch.
 
 Depends on: none.
 
@@ -125,12 +125,12 @@ Source anchors:
 
 Todos:
 
-- [ ] Add a small schema/row contract test utility for projection tables.
-- [ ] Pin current `dex_pool_state`, `dex_swap`, `dex_orderbook_fill`, and
+- [x] Add a small schema/row contract test utility for projection tables.
+- [x] Pin current `dex_pool_state`, `dex_swap`, `dex_orderbook_fill`, and
   `cnt_asset` JSONEachRow output before refactoring.
-- [ ] Add negative tests for missing token registry metadata: rows are degraded,
+- [x] Add negative tests for missing token registry metadata: rows are degraded,
   not absent, unless production reload wrapper blocks publication.
-- [ ] Add a Worker SQL shape test that fails if DEX pair pricing scans all of
+- [x] Add a Worker SQL shape test that fails if DEX pair pricing scans all of
   `cnt_asset` instead of joining only pair assets.
 
 Acceptance:
@@ -140,20 +140,20 @@ Acceptance:
 
 ### PF-02 - Correct source claims before adding capabilities
 
-Status: proposed.
+Status: complete for claim-correction slice; broader metadata rows remain PF-40/PF-43.
 
 Depends on: PF-01.
 
 Todos:
 
-- [ ] Correct `config/sentry-clickhouse/schema.sql` comment for
+- [x] Correct `config/sentry-clickhouse/schema.sql` comment for
   `cnt_asset.name`: current code is CIP-26-only unless/until metadata rows land.
-- [ ] Correct `cloud/sentry-api-cf/test/koios-parity-manifest.ts` so it does not
+- [x] Correct `cloud/sentry-api-cf/test/koios-parity-manifest.ts` so it does not
   claim `logo` in `cnt_asset` before schema support.
-- [ ] Audit `bean-index/README.md` and related runbooks for "fail-closed"
+- [x] Audit `bean-index/README.md` and related runbooks for "fail-closed"
   wording. Distinguish raw exporter warning behavior from production reload
   wrapper refusal.
-- [ ] Add a short note near the DEX public-coverage docs that order-book fill
+- [x] Add a short note near the DEX public-coverage docs that order-book fill
   rows are modeled but decoders are currently not wired by the exporter.
 
 Acceptance:
@@ -163,18 +163,18 @@ Acceptance:
 
 ### PF-10 - Introduce minimal projection contracts
 
-Status: proposed.
+Status: partially complete in branch.
 
 Depends on: PF-01.
 
 Todos:
 
-- [ ] Create a `projection` package with minimal value types:
+- [x] Create a `projection` package with minimal value types:
   `ProjectionRow`, `TableSpec`, `ReplayMode`, and `ProjectionContext`.
-- [ ] Add `ProjectionSink` adapters over existing `JsonEachRowSinks.RowSink`.
-- [ ] Keep JSONEachRow rendering compatible with current output. No behavior
+- [x] Add `ProjectionSink` adapters over existing `JsonEachRowSinks.RowSink`.
+- [x] Keep JSONEachRow rendering compatible with current output. No behavior
   changes in this task.
-- [ ] Add unit tests for table name routing, field preservation, escaping, and
+- [x] Add unit tests for table name routing, field preservation, escaping, and
   replay mode metadata.
 
 Acceptance:
@@ -184,7 +184,7 @@ Acceptance:
 
 ### PF-11 - Add projection runners for block fold and snapshot projections
 
-Status: proposed.
+Status: partially complete in branch.
 
 Depends on: PF-10.
 
@@ -210,12 +210,12 @@ Depends on: PF-10.
 
 Todos:
 
-- [ ] Define `TableSpec` for `dex_pool_state` as replacing/latest-per-pool.
-- [ ] Define `TableSpec` for `dex_swap` as append-only, with replay/dedupe
+- [x] Define `TableSpec` for `dex_pool_state` as replacing/latest-per-pool.
+- [x] Define `TableSpec` for `dex_swap` as append-only, with replay/dedupe
   requirements called out.
-- [ ] Define `TableSpec` for `dex_orderbook_fill` as append-only fills.
-- [ ] Define `TableSpec` for `cnt_asset` as replacing/latest-per-asset.
-- [ ] Add tests comparing specs to `config/sentry-clickhouse/schema.sql` enough
+- [x] Define `TableSpec` for `dex_orderbook_fill` as append-only fills.
+- [x] Define `TableSpec` for `cnt_asset` as replacing/latest-per-asset.
+- [x] Add tests comparing specs to `config/sentry-clickhouse/schema.sql` enough
   to catch missing required columns.
 
 Acceptance:
@@ -225,7 +225,7 @@ Acceptance:
 
 ### PF-13 - Wire existing exporters through the sink abstraction only
 
-Status: proposed.
+Status: partially complete in branch; enriched metadata fields remain blocked on PF-43.
 
 Depends on: PF-10, PF-11, PF-12.
 
@@ -466,10 +466,10 @@ Todos:
   fields with source/provenance.
 - [ ] Keep `cntTokenLabel` fallback behavior stable unless tests intentionally
   change it.
-- [ ] Keep DEX pair pricing as pair-asset-bounded metadata lookup or use a
+- [x] Keep DEX pair pricing as pair-asset-bounded metadata lookup or use a
   precomputed view.
-- [ ] Do not add heavy token metadata to ChainHub stream bundles.
-- [ ] Add tests for cacheable, network-scoped, bounded SQL shape.
+- [x] Do not add heavy token metadata to ChainHub stream bundles.
+- [x] Add tests for cacheable, network-scoped, bounded SQL shape.
 
 Acceptance:
 

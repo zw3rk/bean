@@ -54,8 +54,9 @@ The CNT/DEX/sentry surface now has several partially common shapes:
   CIP-26 registry fields
   ([ScanAssetApi.java:118](../../bean-index/src/main/java/com/zw3rk/bean/index/http/scan/ScanAssetApi.java#L118),
   [CntAssetRows.java:54](../../bean-index/src/main/java/com/zw3rk/bean/index/cnt/CntAssetRows.java#L54)).
-- The ClickHouse schema comment says `cnt_asset.name` is
-  `CIP-25 / CIP-26 / CIP-68`, but the renderer only fills it from CIP-26
+- The ClickHouse schema and renderer now agree that public `cnt_asset.name` is
+  a CIP-26 registry field; CIP-25/CIP-68 public sentry claims require explicit
+  source-bearing metadata rows
   ([schema.sql:492](../../config/sentry-clickhouse/schema.sql#L492),
   [CntAssetRows.java:54](../../bean-index/src/main/java/com/zw3rk/bean/index/cnt/CntAssetRows.java#L54)).
 - The public Worker must stay responsive by keeping queries bounded, scoped, and
@@ -314,13 +315,13 @@ The Worker should remain a presentation layer over precomputed rows. It should:
   separate decision. They represent different proof models today
   ([schema.sql:446](../../config/sentry-clickhouse/schema.sql#L446)).
 
-## 7. Critical mismatches to fix first
+## 7. Critical mismatches fixed or still open
 
-1. `cnt_asset.name` comment overclaims CIP-25/CIP-68 coverage. Code writes
-   CIP-26 only. Fix schema comments and docs, or add explicit metadata fields
-   before claiming broader coverage.
-2. The Koios parity manifest says `cnt_asset` carries CIP-26 `logo`, but the
-   schema and Worker SQL do not include `logo`
+1. Fixed in this branch: `cnt_asset.name` no longer overclaims CIP-25/CIP-68
+   coverage. Code writes CIP-26 only; future broader coverage still needs
+   explicit metadata fields before public claims.
+2. Fixed in this branch: the Koios parity manifest no longer says `cnt_asset`
+   carries CIP-26 `logo`; schema and Worker SQL still do not include `logo`
    ([koios-parity-manifest.ts:338](../../cloud/sentry-api-cf/test/koios-parity-manifest.ts#L338),
    [panels.ts:402](../../cloud/sentry-api-cf/src/panels.ts#L402)).
 3. Raw `CntDexExportMain` warns when `--cip26-dir` is missing and writes

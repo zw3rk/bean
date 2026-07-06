@@ -176,8 +176,9 @@ Rich CNT = implement the metadata stack + the on-chain analytics derivation.
 - **Analytics derivation (on-chain):** total supply = Σ signed `mint` quantity over history (positive mint,
   negative burn); circulating = minted − burned (the only spec-defined notion — "minus locked" is an indexer
   policy choice); holders + distribution = group the **current UTxO set** by address/stake-cred (eUTxO ⇒ no
-  separate balance ledger); decimals = registry/CIP-68, **default 0**; first-mint = lowest (slot, tx-index) with a
-  positive mint.
+  separate balance ledger); decimals come from the registry-backed projection today (**default 0**);
+  CIP-68 decimals are not claimed until parser/export code extracts and tests a decimals field; first-mint =
+  lowest (slot, tx-index) with a positive mint.
 - **ADA Handle (`$handle`) resolution — implemented (`AdaHandle` + `HandleResolver`).** A handle is an NFT under
   the ADA Handle policy (mainnet `f0ff48bb…`); resolution is pure index lookup, no off-chain registry. Two on-chain
   shapes, both verified live (epoch 638): **classic** (CIP-25) asset name = raw UTF-8 of the handle (`$cardano` →

@@ -5136,7 +5136,9 @@ layer** plus aggregation and serving.
 
 **In scope (on-chain / ADA-denominated, derivable from what we capture):**
 - **Token discovery & identity** — every `(policyId, assetName)` seen, supply (mint/burn),
-  holders/concentration, first-seen, fingerprint, ticker/decimals/logo (CIP-25/26/68).
+  holders/concentration, first-seen, fingerprint, and current public `cnt_asset` CIP-26
+  `ticker`/`decimals`/`name`; CIP-25/CIP-68 provenance and CIP-26
+  logo/description/url require the metadata projection work before public claims.
 - **Price** — AMM spot price = pool reserve ratio (read straight from the pool UTxO value),
   plus OHLC candles from the block-by-block pool/trade series. ADA-denominated.
 - **Trades** — per-swap: pair, side, amount-in/out, trader, slot, DEX (decode the batcher

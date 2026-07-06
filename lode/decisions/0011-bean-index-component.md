@@ -138,7 +138,9 @@ Tier 0  ingest + storage substrate        (rollback-aware mmap KV segments + cha
 - **CIP-68** *current* metadata by following the reference-NFT(100)'s **live UTxO inline datum**
   (reuses the Tier-1 output-ref index + the M5 `Data` decoder; mutable → re-resolve on each move).
 - **CIP-26** optional off-chain registry overlay (ticker/decimals/logo, signed-property verified).
-- Derived: total/circulating supply, holder count + distribution, decimals (registry/CIP-68, **default 0**).
+- Derived: total/circulating supply, holder count + distribution, decimals from the registry-backed
+  projection (**default 0**). Do not claim CIP-68 decimals until parser/export code extracts and
+  tests a decimals field.
 - This is "rich CNT": it powers the asset pages and resolves `$adahandle` (handle policy → asset → holder).
 
 #### Tier 2 — ledger-accounting projection
