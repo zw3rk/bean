@@ -23,7 +23,6 @@ import com.zw3rk.bean.index.QueryIndex;
 import com.zw3rk.bean.index.ingest.ChainEvent;
 import com.zw3rk.bean.index.ingest.ChainEventBus;
 import com.zw3rk.bean.ledger.conway.AssetId;
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
 import java.math.BigInteger;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -37,7 +36,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.stream.Collectors;
 
 /**
  * Derives {@link DexTrade}s from the pool stream and aggregates them per trading pair — a
@@ -86,10 +84,7 @@ public final class DexTradeTracker {
     }
   }
 
-  private final DexRegistry registry;
-  private final QueryIndex contextIndex;
-  private final List<DexTransactionContextTradeDecoder> contextTradeDecoders;
-  private final Set<Dex> contextOnlyDexes;
+  private final DexBlockStep blockStep;
   private final int maxRollbackDepth;
   private final Map<String, PoolState> prevPool = new HashMap<>(); // DEX:poolId -> last seen state
   private final Map<String, Stats> byPair = new HashMap<>(); // pairKey -> volume + count
@@ -110,20 +105,15 @@ public final class DexTradeTracker {
       int maxRollbackDepth,
       QueryIndex contextIndex,
       List<DexTransactionContextTradeDecoder> contextTradeDecoders) {
-    this.registry = Objects.requireNonNull(registry, "registry");
     if (maxRollbackDepth < 1) {
       throw new IllegalArgumentException("maxRollbackDepth must be >= 1");
     }
-    this.contextTradeDecoders = List.copyOf(contextTradeDecoders);
-    this.contextOnlyDexes =
-        registry.defs().stream()
-            .filter(DexDef::requiresContextTradeDecoder)
-            .map(DexDef::dex)
-            .collect(Collectors.toUnmodifiableSet());
-    if (!this.contextTradeDecoders.isEmpty() && contextIndex == null) {
-      throw new IllegalArgumentException("contextIndex is required with context trade decoders");
-    }
-    this.contextIndex = contextIndex;
+    this.blockStep =
+        new DexBlockStep(
+            Objects.requireNonNull(registry, "registry"),
+            contextIndex,
+            contextTradeDecoders,
+            DexTransactionContextOrderBookFillDecoders.none());
     this.maxRollbackDepth = maxRollbackDepth;
   }
 
@@ -146,65 +136,29 @@ public final class DexTradeTracker {
       throw new IllegalArgumentException(
           "non-monotonic apply: " + block.point() + " <= tip " + tip);
     }
-    Map<String, PoolState> blockPools = Pools.latestPerPool(block, registry, contextIndex);
-
     Undo undo = new Undo(tip);
-    Set<String> recordedTrades = new HashSet<>();
-    recordContextTrades(block, undo, recordedTrades);
-    blockPools.forEach(
-        (poolId, current) -> {
-          PoolState previous = prevPool.put(poolId, current);
-          undo.add(
-              () -> {
-                if (previous == null) {
-                  prevPool.remove(poolId);
-                } else {
-                  prevPool.put(poolId, previous);
-                }
-              });
-          if (previous != null) {
-            recordReserveDeltaTrade(previous, current, undo, recordedTrades);
-          }
-        });
+    DexBlockStep.Result rows = blockStep.apply(block, prevPool);
+    rows.poolTransitions()
+        .forEach(
+            transition -> {
+              PoolState previous = transition.previous();
+              String poolId = transition.poolId();
+              undo.add(
+                  () -> {
+                    if (previous == null) {
+                      prevPool.remove(poolId);
+                    } else {
+                      prevPool.put(poolId, previous);
+                    }
+                  });
+            });
+    rows.swaps().forEach(trade -> recordTrade(trade, undo));
 
     undoLog.addLast(undo);
     while (undoLog.size() > maxRollbackDepth) {
       undoLog.removeFirst();
     }
     tip = block.point();
-  }
-
-  private void recordContextTrades(IngestBlock block, Undo undo, Set<String> recordedTrades) {
-    if (contextIndex == null || contextTradeDecoders.isEmpty()) {
-      return;
-    }
-    for (BlockTransaction btx : block.transactions()) {
-      if (!btx.valid()) {
-        continue;
-      }
-      for (DexTransactionContextTradeDecoder decoder : contextTradeDecoders) {
-        try {
-          for (DexTrade trade :
-              decoder.decode(block.slot(), block.blockNo(), btx.tx(), contextIndex)) {
-            if (recordedTrades.add(tradeKey(trade))) {
-              recordTrade(trade, undo);
-            }
-          }
-        } catch (RuntimeException ignored) {
-          // Optional context decoders are additive; malformed protocol context must fail closed.
-        }
-      }
-    }
-  }
-
-  private void recordReserveDeltaTrade(
-      PoolState previous, PoolState current, Undo undo, Set<String> recordedTrades) {
-    if (contextOnlyDexes.contains(current.dex())) {
-      return;
-    }
-    Swaps.fromDelta(previous, current)
-        .filter(trade -> recordedTrades.add(tradeKey(trade)))
-        .ifPresent(trade -> recordTrade(trade, undo));
   }
 
   private void recordTrade(DexTrade trade, Undo undo) {

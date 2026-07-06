@@ -19,18 +19,13 @@ package com.zw3rk.bean.index.dex;
 import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.QueryIndex;
 import com.zw3rk.bean.ledger.conway.AssetId;
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
 import java.math.BigInteger;
-import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
-import java.util.stream.Collectors;
 
 /**
  * Folds captured blocks into the rows the public ClickHouse cache wants (ADR-0028 P3.T3.2): per
@@ -46,11 +41,7 @@ import java.util.stream.Collectors;
  */
 public final class DexCntEnricher {
 
-  private final DexRegistry registry;
-  private final QueryIndex contextIndex;
-  private final List<DexTransactionContextTradeDecoder> contextTradeDecoders;
-  private final List<DexTransactionContextOrderBookFillDecoder> contextOrderBookFillDecoders;
-  private final Set<Dex> contextOnlyDexes;
+  private final DexBlockStep blockStep;
   private final Map<String, PoolState> prevPool =
       new HashMap<>(); // DEX:poolId -> last state (for swaps)
 
@@ -82,19 +73,12 @@ public final class DexCntEnricher {
       QueryIndex contextIndex,
       List<DexTransactionContextTradeDecoder> contextTradeDecoders,
       List<DexTransactionContextOrderBookFillDecoder> contextOrderBookFillDecoders) {
-    this.registry = Objects.requireNonNull(registry, "registry");
-    this.contextTradeDecoders = List.copyOf(contextTradeDecoders);
-    this.contextOrderBookFillDecoders = List.copyOf(contextOrderBookFillDecoders);
-    this.contextOnlyDexes =
-        registry.defs().stream()
-            .filter(DexDef::requiresContextTradeDecoder)
-            .map(DexDef::dex)
-            .collect(Collectors.toUnmodifiableSet());
-    if ((!this.contextTradeDecoders.isEmpty() || !this.contextOrderBookFillDecoders.isEmpty())
-        && contextIndex == null) {
-      throw new IllegalArgumentException("contextIndex is required with context decoders");
-    }
-    this.contextIndex = contextIndex;
+    this.blockStep =
+        new DexBlockStep(
+            Objects.requireNonNull(registry, "registry"),
+            contextIndex,
+            contextTradeDecoders,
+            contextOrderBookFillDecoders);
   }
 
   /** A block's DEX rows: every touched pool's state + each net swap. */
@@ -103,71 +87,8 @@ public final class DexCntEnricher {
 
   /** Fold one block into its pool-state + swap rows. */
   public BlockDexRows enrich(IngestBlock block) {
-    Map<String, PoolState> pools = Pools.latestPerPool(block, registry, contextIndex);
-    List<PoolState> poolRows = new ArrayList<>(pools.values());
-    List<DexTrade> swaps = new ArrayList<>();
-    HashSet<String> swapKeys = new HashSet<>();
-    contextTrades(block).stream()
-        .filter(t -> swapKeys.add(DexTradeTracker.tradeKey(t)))
-        .forEach(swaps::add);
-    List<DexOrderBookFill> orderBookFills = contextOrderBookFills(block);
-    pools.forEach(
-        (poolId, current) -> {
-          PoolState previous = prevPool.put(poolId, current);
-          if (previous != null) {
-            reserveDeltaTrade(previous, current)
-                .filter(t -> swapKeys.add(DexTradeTracker.tradeKey(t)))
-                .ifPresent(swaps::add);
-          }
-        });
-    return new BlockDexRows(poolRows, swaps, orderBookFills);
-  }
-
-  private Optional<DexTrade> reserveDeltaTrade(PoolState previous, PoolState current) {
-    if (contextOnlyDexes.contains(current.dex())) {
-      return Optional.empty();
-    }
-    return Swaps.fromDelta(previous, current);
-  }
-
-  private List<DexTrade> contextTrades(IngestBlock block) {
-    if (contextIndex == null || contextTradeDecoders.isEmpty()) {
-      return List.of();
-    }
-    List<DexTrade> out = new ArrayList<>();
-    for (BlockTransaction btx : block.transactions()) {
-      if (!btx.valid()) {
-        continue;
-      }
-      for (DexTransactionContextTradeDecoder decoder : contextTradeDecoders) {
-        try {
-          out.addAll(decoder.decode(block.slot(), block.blockNo(), btx.tx(), contextIndex));
-        } catch (RuntimeException ignored) {
-          // Optional context decoders are additive; malformed protocol context must fail closed.
-        }
-      }
-    }
-    return out;
-  }
-
-  private List<DexOrderBookFill> contextOrderBookFills(IngestBlock block) {
-    if (contextIndex == null || contextOrderBookFillDecoders.isEmpty()) {
-      return List.of();
-    }
-    List<DexOrderBookFill> out = new ArrayList<>();
-    for (BlockTransaction btx : block.transactions()) {
-      if (!btx.valid()) {
-        continue;
-      }
-      for (DexTransactionContextOrderBookFillDecoder decoder : contextOrderBookFillDecoders) {
-        try {
-          out.addAll(decoder.decode(block.slot(), block.blockNo(), btx.tx(), contextIndex));
-        } catch (RuntimeException ignored) {
-          // Optional context decoders are additive; malformed protocol context must fail closed.
-        }
-      }
-    }
-    return out;
+    DexBlockStep.Result rows = blockStep.apply(block, prevPool);
+    return new BlockDexRows(rows.pools(), rows.swaps(), rows.orderBookFills());
   }
 
   /** A {@code sentry.dex_pool_state} JSONEachRow line. */
