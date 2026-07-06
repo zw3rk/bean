@@ -6,13 +6,17 @@ date: 2026-07-06
 
 # Projection foundation remaining work handoff
 
-This handoff records the accepted local state for the remaining projection-foundation goal. It is not
-staging or production evidence.
+This handoff records the accepted local state for the projection public-metadata follow-up goal. It
+is not staging or production evidence.
 
 ## Landing State
 
-- Branch: `feat/projection-foundation-remaining`.
-- Baseline: local `master` already contained `9516535a0`.
+- Branch: `feat/projection-public-metadata`.
+- Baseline: local `master` was `0491f5e03` when this worktree was created. Earlier projection
+  foundation work through `850355505` was already in local `master`.
+- New local commits:
+  - `1d97ff0a8` `sentry-api-cf: bound CNT metadata joins`
+  - `9e4b5953b` `bean-index: add projection JSONEachRow goldens`
 - Final local gate: rebase on the most recent local `master`, then fast-forward merge into local
   `master`; do not push unless explicitly instructed.
 - Operator access: unavailable in this session, so PF-62/PF-63 remain blocked on external evidence.
@@ -43,37 +47,39 @@ staging or production evidence.
   and tx provenance when that fold is available.
 - CIP-68 export resolves current reference NFT UTxOs and includes reference tx/index provenance for
   parsed common fields. CIP-68 decimals are intentionally not claimed.
-- Worker presentation adds compact provenance/missing-data affordances when rows already carry
-  source fields, and tests guard against broad metadata scans. Public routes do not yet join
-  `sentry.cnt_asset_metadata`.
-- Public `cnt_asset` metadata claims remain CIP-26-only until staged metadata rows, a bounded Worker
-  route/view, and public smoke evidence exist.
+- Worker `/v1/cnt/tokens` ranks the bounded CNT page first, then joins
+  `sentry.cnt_asset_metadata` only for those `(network, policy_id, asset_name)` keys. Worker
+  `/v1/cnt/token` joins metadata by exact network/policy/name. Tests guard DEX routes and ChainHub
+  live bundles against request-time metadata scans or heavy metadata payloads.
+- Deterministic projection fixtures and JSONEachRow goldens cover CNT asset rows, CIP-25 metadata
+  provenance, CIP-68 reference provenance, Minswap V1 DEX pool/swap rows, and a fresh replay
+  append-only swap fixture.
+- Public `cnt_asset` table metadata claims remain CIP-26-only. Public API CIP-25/CIP-68 claims remain
+  blocked until `sentry.cnt_asset_metadata` is staged in operator ClickHouse, the Worker change is
+  deployed, and staging/public smoke evidence exists.
 
 ## Blockers And Pickup Points
 
-- PF-50 table-backed `/v1/cnt/tokens` and `/v1/cnt/token` enrichment is still open. The current
-  Worker slice adds affordances and guard tests, not the metadata-table join.
-- PF-60 deterministic JSONEachRow golden fixtures are still open. Unit tests cover behavior, but
-  there is not yet a reusable projection fixture corpus.
+- PF-50 is locally complete but not production-proven. The bounded SQL/API contract is in
+  `cloud/sentry-api-cf/src/panels.ts` and tested in `cloud/sentry-api-cf/test/panels.test.ts` plus
+  `cloud/sentry-api-cf/test/worker-cnt-dex-label.test.ts`.
+- PF-60 is locally complete. The reusable fixture corpus and goldens live under
+  `bean-index/src/test/java/com/zw3rk/bean/index/ProjectionFixtureCorpus.java` and
+  `bean-index/src/test/resources/projection-golden/`.
 - PF-62 staging proof is blocked until an operator runs the guard against staging ClickHouse or
   staged production tables and archives the output.
 - PF-63 production release is blocked until production public routes pass after deployment.
 
 ## Verification
 
-Local verification run in this session:
+Local verification run in this follow-up session:
 
-- `nix develop -c gradle :bean-index:test` passed in an isolated rerun.
-- Focused projection/CNT/DEX/metadata Java tests passed after the first full-suite run exposed a
-  load-sensitive `ConcurrentReadBenchmark` failure while other suites were running concurrently.
-- `make sentry-api-cf-test` passed: 358 tests, 334 passed, 24 skipped.
-- `bash scripts/test/projection-foundation-guard-test.sh` passed.
-- `nix develop -c bash scripts/test/projection-foundation-guard-test.sh` passed.
-- `make shellcheck-check` passed.
-- `bash scripts/lode-index.sh` passed.
-- `bash scripts/lode-index.sh --check` passed.
-- `make docs-check` passed.
-- `git diff --check` passed.
+- `make` from the feature worktree printed the project target menu.
+- `nix develop --accept-flake-config .#coordinator-cf -c sh -c 'cd cloud/sentry-api-cf && node --test --experimental-transform-types test/panels.test.ts test/asset-label.test.ts test/worker-cnt-dex-label.test.ts'`
+  passed: 96 tests.
+- `nix develop -c gradle :bean-index:test --tests '*Projection*Golden*' --tests com.zw3rk.bean.index.CntAssetSnapshotProjectionTest --tests com.zw3rk.bean.index.CntAssetMetadataSnapshotProjectionTest --tests com.zw3rk.bean.index.dex.DexBlockFoldProjectionTest`
+  passed.
+- Full final gates are recorded in the final response for the merge commit.
 
 ## Next Safe Move
 

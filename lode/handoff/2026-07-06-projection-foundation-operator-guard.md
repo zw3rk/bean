@@ -32,10 +32,11 @@ happened.
 
 ## Accepted state
 
-- Current public `cnt_asset` metadata claims remain CIP-26-only. Local code can export opt-in merged
-  metadata rows to `sentry.cnt_asset_metadata`, but CIP-25/CIP-68 public sentry metadata remains
-  blocked until those rows are staged in operator ClickHouse, a bounded Worker route/view exposes
-  them, and staging/public smoke proof exists.
+- Current public `cnt_asset` table metadata claims remain CIP-26-only. Local code can export opt-in
+  merged metadata rows to `sentry.cnt_asset_metadata`, and the follow-up Worker slice has bounded
+  CNT routes for those rows. CIP-25/CIP-68 public sentry metadata remains blocked until metadata rows
+  are staged in operator ClickHouse, the Worker change is deployed, and staging/public smoke proof
+  exists.
 - Raw CNT exporter degraded output remains distinct from production reload behavior. Degraded output
   may be used for local diagnosis; public reloads go through `scripts/cip26-cnt-reload.sh` and the
   new projection guard.
@@ -50,14 +51,14 @@ happened.
 
 ## Blockers and pickup points
 
-- PF-60 projection fixtures are still missing. The shell fake-endpoint test is not a JSONEachRow or
-  block-fixture replacement.
+- PF-60 projection fixtures are complete in the follow-up branch. The shell fake-endpoint test
+  remains separate guard-script coverage, not a replacement for the JSONEachRow/block fixtures.
 - PF-62 is blocked until an operator runs the guard against staging ClickHouse or staged production
   tables and archives the output directory under `lode/reports/` or an operator bundle.
 - PF-63 is blocked until production routes pass after deployment. Do not mark production release done
   from local script tests.
 - CIP-25/CIP-68 metadata publication is blocked until `sentry.cnt_asset_metadata` is staged, the
-  Worker exposes a bounded route/view over it, and public route evidence exists. Do not pass
+  Worker change is deployed, and public route evidence exists. Do not pass
   `--require-decimals-source=cip68` until CIP-68 decimals are parsed/exported and tested.
 
 ## Verification already run

@@ -64,7 +64,7 @@ small contracts, then migrate DEX/CNT/metadata/presentation one slice at a time.
 | M1 | Fixed in branch: `cnt_asset.name` is documented as CIP-26-only, matching current row rendering. | [schema.sql:492](../../config/sentry-clickhouse/schema.sql#L492), [CntAssetRows.java:54](../../bean-index/src/main/java/com/zw3rk/bean/index/cnt/CntAssetRows.java#L54) | Keep broader CIP-25/CIP-68 claims behind explicit source-bearing metadata rows. |
 | M2 | Fixed in branch: Koios manifest no longer says `cnt_asset` carries `logo`; schema and Worker still do not. | [koios-parity-manifest.ts:338](../../cloud/sentry-api-cf/test/koios-parity-manifest.ts#L338), [panels.ts:402](../../cloud/sentry-api-cf/src/panels.ts#L402) | Add `logo` only in an explicit metadata table/view with tests, not by overloading `cnt_asset`. |
 | M3 | Fixed in branch: docs distinguish raw CNT exporter degraded rows from reload-wrapper fail-closed promotion. | [CntDexExportMain.java:541](../../bean-index/src/main/java/com/zw3rk/bean/index/CntDexExportMain.java#L541), [CntDexExportMainTest.java:96](../../bean-index/src/test/java/com/zw3rk/bean/index/CntDexExportMainTest.java#L96) | Keep reload wrapper as the production guard. |
-| M4 | CIP-25 and CIP-68 are query-time API features, not public sentry ClickHouse rows. | [AssetMetadataProjection.java:49](../../bean-index/src/main/java/com/zw3rk/bean/index/AssetMetadataProjection.java#L49), [Cip68.java:83](../../bean-index/src/main/java/com/zw3rk/bean/index/cnt/Cip68.java#L83), [panels.ts:399](../../cloud/sentry-api-cf/src/panels.ts#L399) | Add metadata projection/table before sentry UI/API claims on-chain metadata coverage. |
+| M4 | Fixed locally: CIP-25/CIP-68 metadata can be exported to `sentry.cnt_asset_metadata` and bounded CNT routes can read it, but public claims still need staged rows plus deployed-route smoke evidence. | [AssetMetadataProjection.java:49](../../bean-index/src/main/java/com/zw3rk/bean/index/AssetMetadataProjection.java#L49), [Cip68.java:83](../../bean-index/src/main/java/com/zw3rk/bean/index/cnt/Cip68.java#L83), [panels.ts:400](../../cloud/sentry-api-cf/src/panels.ts#L400) | Keep production claims blocked until PF-62/PF-63 evidence exists. |
 | M5 | DEX order-book fill table/row renderer exists, but exporter wires order-book fill decoders to `none()`. | [DexCntEnricher.java:221](../../bean-index/src/main/java/com/zw3rk/bean/index/dex/DexCntEnricher.java#L221), [CntDexExportMain.java:99](../../bean-index/src/main/java/com/zw3rk/bean/index/CntDexExportMain.java#L99) | Track as decoder/backfill work, not completed projection capability. |
 | M6 | Worker responsiveness depends on bounded query patterns that must not regress. | [panels.ts:285](../../cloud/sentry-api-cf/src/panels.ts#L285), [chain-sql.ts:47](../../cloud/sentry-api-cf/src/chain-sql.ts#L47) | Include SQL shape tests before adding metadata joins. |
 
@@ -85,7 +85,8 @@ Parallelizable lanes after PF-13:
 - DEX migration: PF-20 to PF-22.
 - CNT snapshot projection: PF-30 to PF-31.
 - Metadata resolver/schema design: PF-40 to PF-43.
-- Worker presentation: PF-50 to PF-51, blocked on metadata schema decisions.
+- Worker presentation: PF-50 to PF-51 is locally complete; public acceptance
+  remains gated by PF-62/PF-63 evidence.
 
 ## 3. Work packages
 
@@ -225,8 +226,9 @@ Acceptance:
 
 ### PF-13 - Wire existing exporters through the sink abstraction only
 
-Status: complete for `CntDexExportMain` compatibility wiring; enriched metadata
-fields remain blocked on PF-43.
+Status: complete for `CntDexExportMain` compatibility wiring and local
+source-bearing metadata output; public enriched metadata acceptance is tracked
+by PF-43/PF-50 plus PF-62/PF-63 evidence.
 
 Depends on: PF-10, PF-11, PF-12.
 
@@ -402,8 +404,9 @@ Acceptance:
 
 ### PF-41 - Add CIP-25 metadata export
 
-Status: local code/schema/tests complete; public sentry claim remains blocked on
-staged rows, bounded Worker route/view integration, and public smoke evidence.
+Status: local code/schema/tests/golden fixture complete; public sentry claim
+remains blocked on staged rows, deployed Worker route evidence, and public smoke
+evidence.
 
 Depends on: PF-40.
 
@@ -415,7 +418,7 @@ Todos:
 - [x] Ensure snapshot-bootstrap limitations are documented if a from-genesis
   metadata fold is not available.
 - [x] Add row tests for local JSONEachRow projection output.
-- [ ] Add a small fixture backfill/golden file.
+- [x] Add a small fixture backfill/golden file.
 
 Acceptance:
 
@@ -424,9 +427,9 @@ Acceptance:
 
 ### PF-42 - Add CIP-68 current-reference metadata export
 
-Status: local code/schema/tests complete for parsed common fields and reference
-UTxO provenance; public sentry claim remains blocked on staged rows, bounded
-Worker route/view integration, and public smoke evidence.
+Status: local code/schema/tests/golden fixture complete for parsed common fields
+and reference UTxO provenance; public sentry claim remains blocked on staged
+rows, deployed Worker route evidence, and public smoke evidence.
 
 Depends on: PF-40.
 
@@ -448,23 +451,24 @@ Acceptance:
 
 ### PF-43 - Add explicit metadata table/view
 
-Status: table/schema/export slice complete; bounded enriched Worker route/view
-is still pending before public metadata claims.
+Status: local table/schema/export and bounded Worker query slice complete;
+public metadata claims remain blocked on staged ClickHouse rows, deployment, and
+smoke evidence.
 
 Depends on: PF-41, PF-42.
 
 Todos:
 
 - [x] Add ClickHouse schema for `sentry.cnt_asset_metadata`.
-- [ ] Add a bounded enriched view or Worker query that merges `cnt_asset` facts
+- [x] Add a bounded enriched view or Worker query that merges `cnt_asset` facts
   with metadata rows.
 - [x] Include source fields such as `source`, `metadata_sources`,
   `name_source`, `ticker_source`, `decimals_source`, `logo_source`, and
   provenance columns.
 - [x] Keep `cnt_asset` compatible for existing clients during migration.
 - [x] Add schema/table-spec tests for the new projection table.
-- [x] Add Worker SQL tests proving the current routes still avoid metadata-table
-  scans until a bounded view/query is intentionally introduced.
+- [x] Add Worker SQL tests proving CNT metadata joins are page/key-bounded and
+  DEX/live-stream routes do not scan metadata tables.
 
 Acceptance:
 
@@ -473,8 +477,8 @@ Acceptance:
 
 ### PF-50 - Update Worker CNT/DEX presentation without broad scans
 
-Status: provenance affordance and responsiveness guard slice complete; metadata
-table-backed CNT route enrichment remains pending.
+Status: local metadata table-backed CNT route enrichment, provenance affordance,
+and responsiveness guard slice complete.
 
 Depends on: PF-43.
 
@@ -486,7 +490,7 @@ Source anchors:
 
 Todos:
 
-- [ ] Update `/v1/cnt/tokens` and `/v1/cnt/token` to return enriched metadata
+- [x] Update `/v1/cnt/tokens` and `/v1/cnt/token` to return enriched metadata
   fields from `sentry.cnt_asset_metadata` with source/provenance.
 - [x] Keep `cntTokenLabel` fallback behavior stable unless tests intentionally
   change it.
@@ -502,8 +506,8 @@ Acceptance:
 
 ### PF-51 - Add UI affordances for provenance and missing data
 
-Status: compact API/presentation affordances complete for rows that already
-carry source fields; table-backed CNT route enrichment remains pending.
+Status: compact API/presentation affordances complete for rows that carry source
+fields, including the table-backed CNT route enrichment.
 
 Depends on: PF-50.
 
@@ -524,19 +528,19 @@ Acceptance:
 
 ### PF-60 - Add verification and backfill fixtures
 
-Status: proposed; projection fixtures are still open. The shell-level guard
-fixture in `scripts/test/projection-foundation-guard-test.sh` does not satisfy
-the JSONEachRow/block-fixture acceptance below.
+Status: local deterministic projection fixture and JSONEachRow golden slice
+complete. The shell-level guard fixture remains separate operator-script
+coverage.
 
 Depends on: PF-20, PF-30, PF-43, PF-50.
 
 Todos:
 
-- [ ] Add a small deterministic block fixture that emits DEX rows, CNT rows,
+- [x] Add a small deterministic block fixture that emits DEX rows, CNT rows,
   CIP-25 metadata, and CIP-68 metadata where possible.
-- [ ] Add JSONEachRow golden files for projection outputs.
-- [ ] Add Worker fixture rows for metadata-enriched CNT responses.
-- [ ] Add a replay/idempotency fixture for DEX append-only rows.
+- [x] Add JSONEachRow golden files for projection outputs.
+- [x] Add inline Worker route fixture rows for metadata-enriched CNT responses.
+- [x] Add a replay/idempotency fixture for DEX append-only rows.
 
 Acceptance:
 
@@ -544,9 +548,9 @@ Acceptance:
 
 ### PF-61 - Add staging/backfill runbooks
 
-Status: operator runbook slice complete for current DEX/CNT paths and local
-metadata export checks; full PF-61 acceptance remains blocked on PF-60 fixtures
-and operator/public evidence.
+Status: local operator runbook slice complete for current DEX/CNT paths,
+metadata export checks, and projection fixtures. PF-62/PF-63 evidence remains
+external.
 
 Depends on: PF-60.
 
@@ -558,7 +562,8 @@ Todos:
   the staging/load checks required before public claims.
 - [x] Document staging load, public swap, rollback, and post-load checks for the
   current DEX/CNT paths, with metadata promotion explicitly blocked until the
-  metadata table is staged and Worker route/view integration exists.
+  metadata table is staged, the Worker route change is deployed, and smoke
+  evidence exists.
 - [x] Include exact ClickHouse checks for row counts, key coverage, metadata
   source counts, missing decimals, route cost/timeout checks, and public route
   smoke probes in

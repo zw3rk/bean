@@ -158,8 +158,11 @@ The target shape should either:
   `source`, `metadata_sources`, `name_source`, `ticker_source`,
   `decimals_source`, and `logo_source`.
 
-The implemented first step is a separate `sentry.cnt_asset_metadata` table; the
-bounded enriched Worker view/query remains the public-presentation follow-up.
+The implemented shape is a separate `sentry.cnt_asset_metadata` table plus
+bounded Worker CNT routes that join metadata only for the selected token/page.
+Public CIP-25/CIP-68 claims still require the table to be staged in operator
+ClickHouse, the Worker change to be deployed, and public smoke evidence to be
+archived.
 
 ### R6. Reuse Bean's existing merge policy where possible
 

@@ -7,10 +7,10 @@ title: "Projection foundation reload guard"
 
 This is the operator runbook for PF-31/PF-61 through PF-63 evidence. It does not create a new public
 metadata claim by itself. Local code can export opt-in merged metadata rows to
-`sentry.cnt_asset_metadata`, but current public sentry CNT metadata is still the CIP-26 fields in
-`sentry.cnt_asset`. CIP-25/CIP-68 public coverage stays blocked until those rows are loaded into the
-operator ClickHouse, a bounded Worker route/view exposes them, and staging plus public smoke
-evidence exists.
+`sentry.cnt_asset_metadata`, and local Worker routes have bounded queries that can expose compact
+metadata/provenance fields from that table. CIP-25/CIP-68 public coverage stays blocked until those
+rows are loaded into the operator ClickHouse, the Worker change is deployed, and staging plus public
+smoke evidence exists.
 
 Read first:
 
@@ -32,7 +32,8 @@ Current accepted operator shape:
 - Raw `CntDexExportMain` degraded output is allowed for deterministic local diagnosis. Production
   publication remains fail-closed at the reload wrapper and evidence-guard layer.
 - Public `cnt_asset.ticker`, `cnt_asset.decimals`, and `cnt_asset.name` are CIP-26 registry fields
-  only. Do not claim CIP-25 or CIP-68 public sentry metadata until the metadata section below passes.
+  only. The public API may expose merged CNT metadata from `sentry.cnt_asset_metadata` only after the
+  metadata section below passes.
 - Opt-in `CntDexExportMain --token-metadata` writes merged rows for `sentry.cnt_asset_metadata`.
   That table is local projection output, not a public route claim by itself.
 
@@ -332,8 +333,8 @@ nix develop -c gradle :bean-index:cntDexExport \
 ```
 
 Do not treat a successful local metadata export as public sentry support. Public acceptance still
-requires staged ClickHouse load evidence, bounded Worker route/view integration, and public route
-smoke evidence.
+requires staged ClickHouse load evidence, deployed Worker route evidence, and public route smoke
+evidence.
 
 Once `sentry.cnt_asset_metadata` has been staged, use the same guard with the table name and required
 source set:
@@ -403,7 +404,7 @@ Metadata publication blockers:
 - missing `source`, `policy_id`, `asset_name`, `decimals`, or `decimals_source` fields;
 - zero expanded source rows for a source being claimed;
 - key coverage mismatch for `(network, policy_id, asset_name)`;
-- public Worker route does not expose and bound the new metadata fields;
+- public Worker route does not expose and bound the new metadata fields after deployment;
 - staging guard output is absent.
 
 ## 7. Public Smoke And Cost Checks
