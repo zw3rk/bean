@@ -10,7 +10,7 @@
 # is byte-identical to the genesis). Process is managed by the UNIQUE --target ...:164 marker (NOT
 # --network, which the preview node no longer shares — but --target is unambiguous regardless).
 #
-# Bundle is cardano-bean-9f9f57d74 — the TIP-CURRENCY build. Root cause of the 100% orphan (RCA
+# Bundle is cardano-bean-9833235b6 — the TIP-CURRENCY build. Root cause of the 100% orphan (RCA
 # 2026-07-04): bean forged on a STALE tip (median 52-slot gap) → self-reorg → orphan; and the multi-peer
 # follow (--peers) that would keep the tip current was CONWAY-ONLY (4 gates: MultiPeerFollower RollForward
 # + ns8Wrap, PeerHeaderValidator, SelectView) so on Dijkstra/pv-12 Musashi it adopted NOTHING (tip froze,
@@ -22,7 +22,7 @@
 set -u
 BASE=/Users/angerman/bean
 LEIOS=$BASE/leios
-BUNDLE=$BASE/cardano-bean-9f9f57d74-darwin-arm64
+BUNDLE=$BASE/cardano-bean-9833235b6-darwin-arm64
 JAVA=$BUNDLE/jdk/bin/java
 LIBN=$BUNDLE/lib-native
 KEYS=$BASE/keys-leios
