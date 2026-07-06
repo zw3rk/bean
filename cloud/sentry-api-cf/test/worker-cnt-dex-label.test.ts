@@ -494,6 +494,42 @@ test("GET /v1/dex/pairs strips valid CIP-67 prefixes from pair labels", async ()
   ]);
 });
 
+test("GET /v1/dex/pairs exposes approximate raw-unit price status when decimals are unknown", async () => {
+  const rows = await routeJson("/v1/dex/pairs?network=mainnet", [
+    {
+      network: "mainnet",
+      asset_a: "lovelace",
+      asset_b: "aa.4e49474854",
+      pool_count: 1,
+      reserve_a: "5000000",
+      reserve_b: "42000000",
+      dec_a_approx: 0,
+      dec_b_approx: 1,
+      price_approx: 1,
+    },
+  ]);
+
+  assert.deepEqual(rows, [
+    {
+      network: "mainnet",
+      asset_a: "lovelace",
+      asset_b: "aa.4e49474854",
+      pool_count: 1,
+      reserve_a: "5000000",
+      reserve_b: "42000000",
+      dec_a_approx: 0,
+      dec_b_approx: 1,
+      price_approx: 1,
+      asset_a_label: "ADA",
+      asset_b_label: "NIGHT",
+      pair_label: "ADA/NIGHT",
+      dec_a_known: true,
+      dec_b_known: false,
+      price_status: "approx_raw_units",
+    },
+  ]);
+});
+
 test("GET /v1/cnt/tokens keeps the top HOSKY row readable before registry metadata reload", async () => {
   const rows = await routeJson("/v1/cnt/tokens?network=mainnet", [
     {
@@ -522,6 +558,11 @@ test("GET /v1/cnt/tokens keeps the top HOSKY row readable before registry metada
       name: "",
       asset_name_label: "HOSKY",
       label: "HOSKY",
+      display_name_source: "asset_name",
+      metadata_sources: [],
+      metadata_status: "unknown",
+      decimals_source: "unknown",
+      decimals_known: false,
     },
   ]);
 });
@@ -557,6 +598,11 @@ test("GET /v1/cnt/token prefers registry ticker and decimals once CIP-26 is load
       name: "Hosky Token",
       asset_name_label: "HOSKY",
       label: "HOSKY",
+      display_name_source: "cip26_ticker",
+      metadata_sources: ["cip26"],
+      metadata_status: "available",
+      decimals_source: "cip26",
+      decimals_known: true,
     },
   ]);
 });
@@ -589,6 +635,11 @@ test("GET /v1/cnt/tokens keeps raw supply while registry metadata drives the pri
       name: "Hosky Token",
       asset_name_label: "HOSKY",
       label: "HOSKY",
+      display_name_source: "cip26_ticker",
+      metadata_sources: ["cip26"],
+      metadata_status: "available",
+      decimals_source: "cip26",
+      decimals_known: true,
     },
   ]);
 });

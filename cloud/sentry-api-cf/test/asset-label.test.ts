@@ -76,6 +76,107 @@ test("CNT labels prefer registry fields, then decoded asset name, then fingerpri
   );
 });
 
+test("CNT enrichment exposes unknown metadata and decimal provenance without changing label fallback", () => {
+  assert.deepEqual(enrichCntRows([{ policy_id: "aa", asset_name: "484f534b59", fingerprint: "asset17q7", decimals: 0 }]), [
+    {
+      policy_id: "aa",
+      asset_name: "484f534b59",
+      fingerprint: "asset17q7",
+      decimals: 0,
+      asset_name_label: "HOSKY",
+      label: "HOSKY",
+      display_name_source: "asset_name",
+      metadata_sources: [],
+      metadata_status: "unknown",
+      decimals_source: "unknown",
+      decimals_known: false,
+    },
+  ]);
+});
+
+test("CNT enrichment marks current registry metadata as CIP-26 provenance", () => {
+  assert.deepEqual(
+    enrichCntRows([{ policy_id: "aa", asset_name: "484f534b59", ticker: "HOSKY", name: "Hosky Token", decimals: 6 }]),
+    [
+      {
+        policy_id: "aa",
+        asset_name: "484f534b59",
+        ticker: "HOSKY",
+        name: "Hosky Token",
+        decimals: 6,
+        asset_name_label: "HOSKY",
+        label: "HOSKY",
+        display_name_source: "cip26_ticker",
+        metadata_sources: ["cip26"],
+        metadata_status: "available",
+        decimals_source: "cip26",
+        decimals_known: true,
+      },
+    ],
+  );
+});
+
+test("CNT enrichment accepts compact plus-delimited metadata source tags", () => {
+  assert.deepEqual(
+    enrichCntRows([
+      {
+        policy_id: "aa",
+        asset_name: "484f534b59",
+        name: "Reference Hosky",
+        name_source: "cip68",
+        metadata_sources: "cip68+cip26",
+        decimals: 6,
+        decimals_source: "cip26",
+      },
+    ]),
+    [
+      {
+        policy_id: "aa",
+        asset_name: "484f534b59",
+        name: "Reference Hosky",
+        name_source: "cip68",
+        metadata_sources: ["cip68", "cip26"],
+        decimals: 6,
+        decimals_source: "cip26",
+        asset_name_label: "HOSKY",
+        label: "Reference Hosky",
+        display_name_source: "cip68",
+        metadata_status: "available",
+        decimals_known: true,
+      },
+    ],
+  );
+});
+
+test("DEX enrichment exposes approximate raw-unit price status from bounded decimal lookup flags", () => {
+  assert.deepEqual(
+    enrichDexRows([
+      {
+        asset_a: "lovelace",
+        asset_b: "aa.4e49474854",
+        price_approx: 1,
+        dec_a_approx: 0,
+        dec_b_approx: 1,
+      },
+    ]),
+    [
+      {
+        asset_a: "lovelace",
+        asset_b: "aa.4e49474854",
+        price_approx: 1,
+        dec_a_approx: 0,
+        dec_b_approx: 1,
+        asset_a_label: "ADA",
+        asset_b_label: "NIGHT",
+        pair_label: "ADA/NIGHT",
+        dec_a_known: true,
+        dec_b_known: false,
+        price_status: "approx_raw_units",
+      },
+    ],
+  );
+});
+
 test("API enrichers add readable labels without dropping raw fields", () => {
   assert.deepEqual(enrichDexRows([{ asset_a: "lovelace", asset_b: "aa.4e49474854" }]), [
     {
@@ -94,6 +195,11 @@ test("API enrichers add readable labels without dropping raw fields", () => {
       fingerprint: "asset17q7",
       asset_name_label: "HOSKY",
       label: "HOSKY",
+      display_name_source: "asset_name",
+      metadata_sources: [],
+      metadata_status: "unknown",
+      decimals_source: "unknown",
+      decimals_known: false,
     },
   ]);
 });

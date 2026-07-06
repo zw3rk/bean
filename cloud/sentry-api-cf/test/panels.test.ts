@@ -615,6 +615,26 @@ test("cntTokenSql selects one asset by policy + name", () => {
   assert.match(sql, /LIMIT 1/);
 });
 
+test("CNT routes stay metadata-table-free until PF-43 supplies a bounded table/view contract", () => {
+  const listSql = cntTokensSql("mainnet");
+  const entitySql = cntTokenSql("a".repeat(56), "4d494e", "mainnet");
+  for (const [name, sql] of [
+    ["cntTokensSql", listSql],
+    ["cntTokenSql", entitySql],
+  ] as const) {
+    assert.match(sql, /FROM sentry\.cnt_asset FINAL/, `${name} still reads the current CNT registry row`);
+    assert.doesNotMatch(sql, /\bJOIN\b/i, `${name} must not invent a request-time metadata join`);
+    assert.doesNotMatch(
+      sql,
+      /sentry\.(cnt_asset_metadata|asset_metadata|metadata_anchor)\b/,
+      `${name} waits for PF-43 metadata schema/view`,
+    );
+    assert.doesNotMatch(sql, /\b(logo|description|url|cip25|cip68|oracle_metadata)\b/i);
+  }
+  assert.match(listSql, /WHERE network = 'mainnet'/);
+  assert.match(entitySql, /AND network = 'mainnet'/);
+});
+
 // ── DEX pair price (decimal-adjusted) ────────────────────────────────────────────────────────────
 
 test("dexPairsSql includes decimal-adjusted price_ab and price_ba via cnt_asset LEFT JOIN", () => {
