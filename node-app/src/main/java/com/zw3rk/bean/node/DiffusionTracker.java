@@ -33,6 +33,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.IntSupplier;
 import java.util.function.LongSupplier;
+import java.util.function.ToDoubleFunction;
 
 /**
  * Measures how fast a block we forge reaches the network. The producer {@link #register}s each
@@ -99,6 +100,21 @@ public final class DiffusionTracker implements DiffusionObserver {
           + "pull6_ms,pull7_ms,pull8_ms,pull9_ms,pull10_ms,ready_consumers,"
           + "relay_announce_ms,relay_n_pulls,distinct_pulls,first_external_pull_ms\n";
 
+  // #170 (Lat-2): the per-PULL detail sibling. The block-per-row forge-diffusion CSV records WHEN
+  // pulls landed (pull1_ms..pull10_ms) but not WHO pulled or the RTT to them, so a ~70–200 ms
+  // announce→first-pull gap couldn't be attributed (fly relay egress vs a direct SPO vs an outbound
+  // swarm peer) or decomposed into network RTT vs the peer's fetch-decision latency. This is a
+  // SEPARATE file (many rows per block, one per pull), so every existing forge-diffusion column and
+  // consumer is byte-for-byte unchanged. Columns per pull: the block anchor (forged_iso/slot/
+  // block_no/hash), the forge-relative pull_ms, the puller identity (peer label), rtt_ms (from the
+  // shared per-peer RttTracker, #49 — blank when that peer has no probed sample, e.g. an inbound
+  // responder-side peer we never dial), and the classified path (relay|ext|swarm|internal|unknown,
+  // see classifyPullPath). See lode/plan/relay-metrics-tracking.md + task #170.
+  static final String PULL_DETAIL_CSV_BASE = "forge-pull-detail.csv";
+
+  static final String PULL_DETAIL_CSV_HEADER =
+      "forged_iso,slot,block_no,hash,pull_ms,peer,rtt_ms,path\n";
+
   private final Map<String, Entry> entries = new ConcurrentHashMap<>();
   // #102: announce times that arrived BEFORE register() — the append→serve race (ForgeLoop appends
   // the block, making it servable, before the producer registers it here). Keyed by hash,
@@ -115,10 +131,23 @@ public final class DiffusionTracker implements DiffusionObserver {
   private final Map<String, PendingPulls> pendingRelayPull = new ConcurrentHashMap<>();
   private final LongSupplier nowNanos;
   private final Consumer<String> csvSink;
+  // #170: the per-pull detail row sink (its own file, forge-pull-detail-<net>.csv) and the RTT
+  // lookup. rttMillisForPeer maps a puller's LABEL (e.g. "outbound:1.2.3.4:3001") to its RTT in
+  // millis, sourced from the shared KeepAlive RttTracker (#49) — returning Double.NaN when that
+  // peer
+  // has no probed sample. The tracker never MEASURES an RTT itself (it has no probe channel); it
+  // only reads the value the follower's KeepAlive prover already recorded, so the value decomposes
+  // the announce→pull gap without adding any network I/O. Default is "always unknown" (NaN), so an
+  // un-wired tracker leaves rtt_ms blank rather than fabricating one.
+  private final Consumer<String> pullDetailSink;
+  private final ToDoubleFunction<String> rttMillisForPeer;
   private final long flushAfterMillis;
   // The resolved CSV path this tracker's default file-appender writes to (network-scoped unless a
   // -D override is set). Unused when an explicit csvSink is injected (the test seam).
   private final Path csvPath;
+  // #170: the per-pull detail file (sibling of csvPath in the same directory,
+  // forge-pull-detail-<net>.csv). Unused when an explicit pullDetailSink is injected.
+  private final Path pullDetailPath;
   private final boolean autoFlush;
   // #48: samples the count of consumers parked at our tip, read at the forge instant (register) so
   // ready_consumers reflects readiness WHEN we forged, not seconds later at flush. Default returns
@@ -131,7 +160,7 @@ public final class DiffusionTracker implements DiffusionObserver {
    * (overridable with {@code -Dbean.diffusion.csv}), 30s settle window.
    */
   public DiffusionTracker(String network) {
-    this(System::nanoTime, null, DEFAULT_FLUSH_MS, true, () -> -1, network);
+    this(System::nanoTime, null, DEFAULT_FLUSH_MS, true, () -> -1, network, null, null);
   }
 
   /**
@@ -140,7 +169,28 @@ public final class DiffusionTracker implements DiffusionObserver {
    * the {@code ready_consumers} column (#48).
    */
   public DiffusionTracker(IntSupplier readyConsumers, String network) {
-    this(System::nanoTime, null, DEFAULT_FLUSH_MS, true, readyConsumers, network);
+    this(System::nanoTime, null, DEFAULT_FLUSH_MS, true, readyConsumers, network, null, null);
+  }
+
+  /**
+   * Production with consumer-readiness AND the per-peer RTT view wired (#170). {@code
+   * rttMillisForPeer} maps a puller's connection label to its RTT in millis (from the shared
+   * KeepAlive {@link com.zw3rk.bean.network.protocols.keepalive.RttTracker}, #49), returning
+   * {@link Double#NaN} for a peer with no probed sample. It is read at each pull to populate the
+   * {@code rtt_ms} column of {@code forge-pull-detail-<net>.csv} — the tracker never measures an
+   * RTT itself, so this decomposes the announce→pull gap without any extra network I/O.
+   */
+  public DiffusionTracker(
+      IntSupplier readyConsumers, ToDoubleFunction<String> rttMillisForPeer, String network) {
+    this(
+        System::nanoTime,
+        null,
+        DEFAULT_FLUSH_MS,
+        true,
+        readyConsumers,
+        network,
+        null,
+        rttMillisForPeer);
   }
 
   /**
@@ -150,7 +200,7 @@ public final class DiffusionTracker implements DiffusionObserver {
    */
   DiffusionTracker(
       LongSupplier nowNanos, Consumer<String> csvSink, long flushAfterMillis, boolean autoFlush) {
-    this(nowNanos, csvSink, flushAfterMillis, autoFlush, () -> -1, null);
+    this(nowNanos, csvSink, flushAfterMillis, autoFlush, () -> -1, null, null, null);
   }
 
   /** As above, plus the readiness sampler (for the {@code ready_consumers} column, #48). */
@@ -160,20 +210,60 @@ public final class DiffusionTracker implements DiffusionObserver {
       long flushAfterMillis,
       boolean autoFlush,
       IntSupplier readyConsumers) {
-    this(nowNanos, csvSink, flushAfterMillis, autoFlush, readyConsumers, null);
+    this(nowNanos, csvSink, flushAfterMillis, autoFlush, readyConsumers, null, null, null);
   }
 
-  /** Full constructor: as above plus the {@code --network} used to scope the default CSV path. */
+  /**
+   * Test seam for the #170 per-pull detail: inject the clock, the main-row sink, the pull-detail
+   * sink, and the RTT view. Auto-flush off (explicit flushes). No file is ever touched. The RTT
+   * view stands in for the shared {@link
+   * com.zw3rk.bean.network.protocols.keepalive.RttTracker}.
+   */
+  static DiffusionTracker forTest(
+      LongSupplier nowNanos,
+      Consumer<String> csvSink,
+      Consumer<String> pullDetailSink,
+      long flushAfterMillis,
+      boolean autoFlush,
+      ToDoubleFunction<String> rttMillisForPeer) {
+    return new DiffusionTracker(
+        nowNanos,
+        csvSink,
+        flushAfterMillis,
+        autoFlush,
+        () -> -1,
+        null,
+        pullDetailSink,
+        rttMillisForPeer);
+  }
+
+  /**
+   * Full constructor: as above plus the {@code --network} used to scope the default CSV path, the
+   * per-pull detail sink (#170) and the per-peer RTT view (#170). A {@code null} {@code
+   * pullDetailSink} means: use the file appender when this is a production tracker (no injected
+   * {@code csvSink}), else a no-op (so a test injecting only a main-row sink never writes a detail
+   * file). A {@code null} {@code rttMillisForPeer} means "RTT always unknown" (blank column).
+   */
   DiffusionTracker(
       LongSupplier nowNanos,
       Consumer<String> csvSink,
       long flushAfterMillis,
       boolean autoFlush,
       IntSupplier readyConsumers,
-      String network) {
+      String network,
+      Consumer<String> pullDetailSink,
+      ToDoubleFunction<String> rttMillisForPeer) {
     this.nowNanos = nowNanos;
     this.csvPath = MetricsCsvPath.fromProperty(DIFFUSION_CSV_PROPERTY, network, DIFFUSION_CSV_BASE);
+    // The detail file is a sibling of the (network-scoped) diffusion CSV, in the same directory, so
+    // R derives it the same way it derives the other siblings (forge-*-<net>.csv).
+    this.pullDetailPath = MetricsCsvPath.sibling(csvPath, network, PULL_DETAIL_CSV_BASE);
     this.csvSink = csvSink != null ? csvSink : this::appendToFile;
+    this.pullDetailSink =
+        pullDetailSink != null
+            ? pullDetailSink
+            : (csvSink != null ? row -> {} : this::appendPullDetailToFile);
+    this.rttMillisForPeer = rttMillisForPeer != null ? rttMillisForPeer : peer -> Double.NaN;
     this.flushAfterMillis = flushAfterMillis;
     this.autoFlush = autoFlush;
     this.readyConsumers = readyConsumers;
@@ -282,16 +372,20 @@ public final class DiffusionTracker implements DiffusionObserver {
   private void recordPull(String key, boolean relay, String peer) {
     long t = nowNanos.getAsLong();
     boolean external = isExternalPeer(peer, relay);
+    // #170: read the RTT the KeepAlive prover already recorded for this peer (NaN when unknown) and
+    // classify the serve path, so the pull carries WHO pulled + the network RTT + the path bucket
+    // for the forge-pull-detail file. Reading, not measuring — no extra network I/O.
+    double rttMillis = rttMillisForPeer.applyAsDouble(peer);
+    PullDetail detail = new PullDetail(t, peer, rttMillis, classifyPullPath(peer, relay));
     Entry e = entries.get(key);
     if (e == null) {
-      recordPendingPull(key, relay, t, peer, external);
+      recordPendingPull(key, relay, detail, external);
       return;
     }
-    e.addPull(relay, t, peer, external);
+    e.addPull(relay, detail, external);
   }
 
-  private void recordPendingPull(
-      String key, boolean relay, long nanos, String peer, boolean external) {
+  private void recordPendingPull(String key, boolean relay, PullDetail detail, boolean external) {
     Map<String, PendingPulls> stash = relay ? pendingRelayPull : pendingPull;
     if (!stash.containsKey(key) && stash.size() >= MAX_PENDING_PULL) {
       var it = stash.keySet().iterator();
@@ -300,7 +394,39 @@ public final class DiffusionTracker implements DiffusionObserver {
         it.remove();
       }
     }
-    stash.computeIfAbsent(key, ignored -> new PendingPulls()).add(nanos, peer, external);
+    stash.computeIfAbsent(key, ignored -> new PendingPulls()).add(detail, external);
+  }
+
+  /**
+   * #170: classify the serve path of a pull for the detail file, from the puller's label and the
+   * relay-egress flag. Mirrors the {@link #isExternalPeer} taxonomy (relay/internal are OUR own
+   * links, ext/swarm are real network peers) and the {@code ConsumerSummaryLogger} label prefixes:
+   *
+   * <ul>
+   *   <li>{@code relay} — the fly relay egress (a {@code relay-egress:} label or the {@link
+   *       DiffusionPath#RELAY_EGRESS} path);
+   *   <li>{@code internal} — the {@code 10.2.0.1} WG producer↔relay tunnel (our own link);
+   *   <li>{@code swarm} — an outbound duplex peer we dialed (an {@code outbound:} label): our own
+   *       extension into the network;
+   *   <li>{@code ext} — any other peer, i.e. a direct external SPO (an {@code inbound:}/{@code
+   *       socat:} label);
+   *   <li>{@code unknown} — a {@code null}/untagged label.
+   * </ul>
+   */
+  static String classifyPullPath(String peer, boolean relay) {
+    if (relay || (peer != null && peer.startsWith("relay-egress:"))) {
+      return "relay";
+    }
+    if (peer == null) {
+      return "unknown";
+    }
+    if (peer.contains("10.2.0.1")) {
+      return "internal";
+    }
+    if (peer.startsWith("outbound:")) {
+      return "swarm";
+    }
+    return "ext";
   }
 
   /**
@@ -376,6 +502,77 @@ public final class DiffusionTracker implements DiffusionObserver {
             relayPulls,
             distinctPulls,
             firstExternalPullMs));
+    // #170: emit the per-pull detail rows (who pulled + RTT + path) to the sibling file, after the
+    // block-per-row diffusion row so the two files stay in lockstep per flushed block.
+    emitPullDetails(e);
+  }
+
+  /**
+   * #170: emit the per-pull detail rows for a flushed entry — one row per recorded pull across BOTH
+   * the direct and relay buckets, forge-relative {@code pull_ms} ascending, carrying the puller
+   * identity, the RTT read from the shared tracker at pull time, and the classified path. A
+   * separate file, so the block-per-row diffusion CSV is untouched.
+   */
+  private void emitPullDetails(Entry e) {
+    List<PullDetail> all = new ArrayList<>();
+    synchronized (e.pullDetails) {
+      all.addAll(e.pullDetails);
+    }
+    synchronized (e.relayPullDetails) {
+      all.addAll(e.relayPullDetails);
+    }
+    if (all.isEmpty()) {
+      return;
+    }
+    all.sort((x, y) -> Long.compare(x.nanos(), y.nanos())); // ascending arrival order
+    for (PullDetail d : all) {
+      // A backfilled pre-register pull can predate the forge baseline by microseconds; clamp ≥0.
+      double pullMs = Math.max(0.0, (d.nanos() - e.forgeNanos) / 1e6);
+      pullDetailSink.accept(
+          pullDetailCsvRow(
+              e.forgedAt.toString(),
+              e.slot,
+              e.blockNo,
+              e.hashHex,
+              pullMs,
+              d.peer(),
+              d.rttMillis(),
+              d.path()));
+    }
+  }
+
+  /**
+   * Build one per-pull detail CSV row (#170). Pure + package-private so the R-loadable format is
+   * unit-testable. {@code rtt_ms} is blank when {@code NaN} (that peer had no probed RTT sample — R
+   * reads it as NA); {@code pull_ms} is forge-relative with 3 decimals; {@code peer} + {@code path}
+   * are written verbatim (connection labels never carry a comma).
+   */
+  static String pullDetailCsvRow(
+      String forgedIso,
+      long slot,
+      long blockNo,
+      String hashHex,
+      double pullMs,
+      String peer,
+      double rttMillis,
+      String path) {
+    StringBuilder sb = new StringBuilder(96);
+    sb.append(forgedIso)
+        .append(',')
+        .append(slot)
+        .append(',')
+        .append(blockNo)
+        .append(',')
+        .append(hashHex)
+        .append(',')
+        .append(String.format(Locale.ROOT, "%.3f", pullMs))
+        .append(',')
+        .append(peer == null ? "" : peer)
+        .append(',');
+    if (!Double.isNaN(rttMillis)) {
+      sb.append(String.format(Locale.ROOT, "%.3f", rttMillis));
+    }
+    return sb.append(',').append(path).append('\n').toString();
   }
 
   /**
@@ -459,6 +656,24 @@ public final class DiffusionTracker implements DiffusionObserver {
     }
   }
 
+  // #170: the per-pull detail file appender. Instance-scoped + synchronized (like appendToFile);
+  // flushes are serialized per tracker. Best-effort — a write failure is logged and swallowed so
+  // telemetry never breaks diffusion.
+  private synchronized void appendPullDetailToFile(String row) {
+    try {
+      if (!Files.exists(pullDetailPath) || Files.size(pullDetailPath) == 0) {
+        Files.writeString(
+            pullDetailPath,
+            PULL_DETAIL_CSV_HEADER,
+            StandardOpenOption.CREATE,
+            StandardOpenOption.APPEND);
+      }
+      Files.writeString(pullDetailPath, row, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+    } catch (IOException e) {
+      System.err.println("forge-pull-detail csv: append failed: " + e);
+    }
+  }
+
   private static final class Entry {
     final long slot;
     final long blockNo;
@@ -484,6 +699,11 @@ public final class DiffusionTracker implements DiffusionObserver {
     // pulls arrive on many peer-serving virtual threads; it is naturally tiny (a handful of peers).
     final java.util.Set<String> distinctExternalPeers = ConcurrentHashMap.newKeySet();
     final AtomicLong firstExternalPullNanos = new AtomicLong(Long.MIN_VALUE);
+    // #170: the per-pull detail (who/rtt/path) for each bucket, capped at MAX_PULLS exactly like
+    // the
+    // pull*_ms samples so the detail file is bounded identically. Guarded by itself.
+    final List<PullDetail> pullDetails = new ArrayList<>();
+    final List<PullDetail> relayPullDetails = new ArrayList<>();
 
     Entry(
         long slot,
@@ -500,26 +720,34 @@ public final class DiffusionTracker implements DiffusionObserver {
       this.readyConsumers = readyConsumers;
     }
 
-    void addPull(boolean relay, long nanos, String peer, boolean external) {
+    void addPull(boolean relay, PullDetail detail, boolean external) {
       AtomicInteger count = relay ? relayPullCount : pullCount;
       List<Long> samples = relay ? relayPullNanos : pullNanos;
+      List<PullDetail> details = relay ? relayPullDetails : pullDetails;
       count.incrementAndGet();
       synchronized (samples) {
         if (samples.size() < MAX_PULLS) {
-          samples.add(nanos);
+          samples.add(detail.nanos());
+        }
+      }
+      // #170: keep the matching capped per-pull detail (peer/rtt/path).
+      synchronized (details) {
+        if (details.size() < MAX_PULLS) {
+          details.add(detail);
         }
       }
       // P3.2 (6.1): fold an external pull into the per-block reach — distinct external peer +
       // earliest external pull time. Non-external (relay egress / WG tunnel / untagged) is skipped.
       if (external) {
-        distinctExternalPeers.add(peer);
-        firstExternalPullNanos.accumulateAndGet(nanos, DiffusionTracker::earlier);
+        distinctExternalPeers.add(detail.peer());
+        firstExternalPullNanos.accumulateAndGet(detail.nanos(), DiffusionTracker::earlier);
       }
     }
 
     void addPulls(boolean relay, PullSnapshot snapshot) {
       AtomicInteger count = relay ? relayPullCount : pullCount;
       List<Long> samples = relay ? relayPullNanos : pullNanos;
+      List<PullDetail> details = relay ? relayPullDetails : pullDetails;
       count.addAndGet(snapshot.count());
       synchronized (samples) {
         for (long nanos : snapshot.samples()) {
@@ -527,6 +755,15 @@ public final class DiffusionTracker implements DiffusionObserver {
             break;
           }
           samples.add(nanos);
+        }
+      }
+      // #170: backfill the pre-register per-pull details too.
+      synchronized (details) {
+        for (PullDetail d : snapshot.details()) {
+          if (details.size() >= MAX_PULLS) {
+            break;
+          }
+          details.add(d);
         }
       }
       // P3.2 (6.1): merge the pre-register external reach a stash accumulated (backfill on
@@ -539,8 +776,17 @@ public final class DiffusionTracker implements DiffusionObserver {
     }
   }
 
+  /**
+   * One pull's #170 detail: the pull {@link System#nanoTime()}, the puller's connection label, the
+   * RTT to it in millis ({@code NaN} when the shared tracker has no probed sample for that peer),
+   * and the classified path bucket (see {@link #classifyPullPath}).
+   */
+  private record PullDetail(long nanos, String peer, double rttMillis, String path) {}
+
   private static final class PendingPulls {
     private final List<Long> samples = new ArrayList<>();
+    // #170: the matching capped per-pull details, backfilled onto the Entry on register.
+    private final List<PullDetail> details = new ArrayList<>();
     private int count;
     // P3.2 (6.1): pre-register reach, backfilled onto the Entry on register. externalPeers is
     // uncapped (tiny — a handful of racing pulls); firstExternalNanos is the earliest external
@@ -548,25 +794,36 @@ public final class DiffusionTracker implements DiffusionObserver {
     private final java.util.Set<String> externalPeers = new java.util.LinkedHashSet<>();
     private long firstExternalNanos = Long.MIN_VALUE;
 
-    synchronized void add(long nanos, String peer, boolean external) {
+    synchronized void add(PullDetail detail, boolean external) {
       count++;
       if (samples.size() < MAX_PULLS) {
-        samples.add(nanos);
+        samples.add(detail.nanos());
+      }
+      if (details.size() < MAX_PULLS) {
+        details.add(detail);
       }
       if (external) {
-        externalPeers.add(peer);
-        if (firstExternalNanos == Long.MIN_VALUE || nanos < firstExternalNanos) {
-          firstExternalNanos = nanos;
+        externalPeers.add(detail.peer());
+        if (firstExternalNanos == Long.MIN_VALUE || detail.nanos() < firstExternalNanos) {
+          firstExternalNanos = detail.nanos();
         }
       }
     }
 
     synchronized PullSnapshot snapshot() {
       return new PullSnapshot(
-          new ArrayList<>(samples), count, new ArrayList<>(externalPeers), firstExternalNanos);
+          new ArrayList<>(samples),
+          new ArrayList<>(details),
+          count,
+          new ArrayList<>(externalPeers),
+          firstExternalNanos);
     }
   }
 
   private record PullSnapshot(
-      List<Long> samples, int count, List<String> externalPeers, long firstExternalNanos) {}
+      List<Long> samples,
+      List<PullDetail> details,
+      int count,
+      List<String> externalPeers,
+      long firstExternalNanos) {}
 }

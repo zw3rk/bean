@@ -251,6 +251,11 @@ forge_prepare <- function(csv, dcsv = NULL, ocsv = NULL, rcsv = NULL, rdcsv = NU
   # #99: the RELAY fan-out diffusion CSV (relay-diffusion-<net>.csv), written by the fly relay's
   # RelayDiffusionRecorder. Optional + data-driven — absent ⇒ the timeline is exactly as before.
   if (is.null(rdcsv)) rdcsv <- sub("forge-metrics", "relay-diffusion", csv)
+  # #170 (Lat-2): the per-PULL detail sibling (forge-pull-detail-<net>.csv) — who pulled each forged
+  # block, the RTT to them (from the shared KeepAlive tracker), and the path (relay|ext|swarm).
+  # Optional + data-driven: absent ⇒ the timeline is exactly as before (we simply don't annotate the
+  # first-pull identity), so an old producer's CSV set still renders unchanged.
+  pdcsv <- sub("forge-metrics", "forge-pull-detail", csv)
   # WP1 run provenance (forge-run-<net>.csv) + WP3b stage detail (forge-stage-detail-<net>.csv):
   # both OPTIONAL producer v2 artifacts. Absent ⇒ the figure is exactly as before; present ⇒ they
   # add the provenance block + the body+KES split. Derived as siblings of the metrics CSV.
@@ -611,6 +616,7 @@ forge_prepare <- function(csv, dcsv = NULL, ocsv = NULL, rcsv = NULL, rdcsv = NU
   prop_pts <- NULL
   prop_line <- NULL
   relay_pts <- NULL     # #99: the relay fan-out announce + external/swarm pulls, on the SAME axis
+  pull_first <- NULL    # #170: per-block FIRST-pull identity annotation (who + RTT + path)
   xmax_data <- max(stage_dur$end)
   if (file.exists(dcsv)) {
     d_raw <- read.csv(dcsv, stringsAsFactors = FALSE, fill = TRUE)
@@ -651,6 +657,41 @@ forge_prepare <- function(csv, dcsv = NULL, ocsv = NULL, rcsv = NULL, rdcsv = NU
         summarise(xmax = max(x), .groups = "drop") %>%
         left_join(distinct(d, row, total_ms), by = "row")
       if (nrow(prop_pts) > 0) xmax_data <- max(xmax_data, max(prop_pts$x))
+
+      # ── #170: annotate the FIRST pull of each forged block with WHO pulled + the RTT + the path ──
+      # forge-pull-detail-<net>.csv carries one row per pull (peer,pull_ms,rtt_ms,path). We attach
+      # each pull to its forge row by HASH (same axis as the pull dots above), take the earliest pull
+      # per block, and label it "<path> <peer> @ <rtt>ms" — so the eye reads who reached the network
+      # first (the fly relay egress vs a direct SPO vs an outbound swarm peer) and the network RTT to
+      # them, decomposing the announce→first-pull gap. Optional-safe: absent/short file ⇒ no change.
+      if (file.exists(pdcsv)) {
+        pdraw <- tryCatch(read.csv(pdcsv, stringsAsFactors = FALSE, fill = TRUE),
+                          error = function(e) NULL)
+        if (!is.null(pdraw) && nrow(pdraw) > 0 &&
+            all(c("hash", "pull_ms", "peer", "path") %in% names(pdraw))) {
+          hj <- d %>% select(hash, row, total_ms) %>% distinct(hash, .keep_all = TRUE)
+          pj <- merge(pdraw, hj, by = "hash")
+          pj$pull_ms <- suppressWarnings(as.numeric(pj$pull_ms))
+          pj$rtt_ms  <- if ("rtt_ms" %in% names(pj)) suppressWarnings(as.numeric(pj$rtt_ms)) else NA_real_
+          pj <- pj[is.finite(pj$pull_ms), , drop = FALSE]
+          if (nrow(pj) > 0) {
+            pj$x <- pmax(FLOOR, pj$total_ms + pj$pull_ms)
+            pj <- pj[order(pj$row, pj$x), , drop = FALSE]
+            first <- pj[!duplicated(pj$row), , drop = FALSE]     # earliest pull per block
+            short <- sub("^[a-z-]+:/?", "", as.character(first$peer))  # drop the scheme prefix
+            rtt_lab <- ifelse(is.finite(first$rtt_ms), sprintf("%.0fms", first$rtt_ms), "?")
+            first$label <- sprintf("%s %s @ %s", first$path, short, rtt_lab)
+            pull_first <- first[, c("row", "x", "label", "path")]
+            if (verbose) {
+              nrelay <- sum(first$path == "relay")
+              cat(sprintf(paste0("\nfirst-pull identity: %d forged block(s) annotated — %d relay-egress ",
+                                 "first, %d direct/swarm first (median first-pull %.0f ms)\n"),
+                          nrow(first), nrelay, nrow(first) - nrelay,
+                          median(first$pull_ms, na.rm = TRUE)))
+            }
+          }
+        }
+      }
       if (verbose && "ready_consumers" %in% names(d)) {
         rc <- suppressWarnings(as.integer(d$ready_consumers))
         ok_rdy <- !is.na(rc)
@@ -864,7 +905,7 @@ forge_prepare <- function(csv, dcsv = NULL, ocsv = NULL, rcsv = NULL, rdcsv = NU
     land_rate = land_rate, roll_frac = roll_frac,
     restarts = restarts, running_version = running_version,
     outc = outc, stage_dur = stage_dur, prop_pts = prop_pts, prop_line = prop_line,
-    relay_pts = relay_pts,
+    relay_pts = relay_pts, pull_first = pull_first,
     pool_lab = pool_lab, row_ylab = row_ylab, fullness_headline = fullness_headline,
     fill_lab = fill_lab,
     xmax_data = xmax_data, x_breaks = x_breaks, x_labels = x_labels,
@@ -1038,6 +1079,14 @@ forge_timeline_plot <- function(P, title, subtitle = P$land_rate, legends = TRUE
       scale_shape_manual(
         values = all_vals[lvls], breaks = lvls, drop = FALSE, name = "propagation",
         labels = all_labs[lvls])
+  }
+  # #170: annotate the first pull of each forged block with WHO pulled it + the RTT + the path
+  # ("<path> <peer> @ <rtt>ms"), sitting just above the first pull dot. Optional-safe: present only
+  # when forge-pull-detail-<net>.csv was read, so a relay-free / old figure is unchanged.
+  if (!is.null(P$pull_first) && nrow(P$pull_first) > 0) {
+    pA <- pA + geom_text(
+      data = P$pull_first, aes(x = x, y = row, label = label),
+      inherit.aes = FALSE, hjust = 0, vjust = -0.8, size = 1.9, colour = "grey30")
   }
   if (!is.null(P$restarts)) {
     rlab <- P$restarts %>%

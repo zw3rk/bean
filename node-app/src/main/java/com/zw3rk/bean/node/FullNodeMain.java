@@ -330,6 +330,23 @@ public final class FullNodeMain {
     return GenesisUtxo.fromShelleyInitialFunds(initialFunds);
   }
 
+  /**
+   * #170: map a consumer/serve-path LABEL to the {@code RttTracker} key. The serve paths tag a peer
+   * as {@code "<scheme>:<address>"} (e.g. {@code "outbound:1.2.3.4:3001"}, {@code
+   * "relay-egress:1.2.3.4:4001"}, {@code "inbound:/127.0.0.1:40001"}), while the multi-peer
+   * follower records each outbound dial's KeepAlive RTT keyed by the raw {@code host:port} address.
+   * The scheme is the token before the first colon (an address's own colons come later), so
+   * dropping it yields the tracker key — an exact match for {@code outbound:} peers; other schemes
+   * have no recorded RTT and simply miss (blank rtt_ms), which is the honest result.
+   */
+  static String stripPeerScheme(String label) {
+    if (label == null) {
+      return "";
+    }
+    int colon = label.indexOf(':');
+    return colon < 0 ? label : label.substring(colon + 1);
+  }
+
   public static void main(String[] args) throws Exception {
     // F1 backstop: no thread should die silently. Per-protocol responders end cleanly on their own
     // (see Responders.endOnViolation), but a default handler guarantees that ANY unexpected
@@ -457,7 +474,24 @@ public final class FullNodeMain {
     // forge
     // for the ready_consumers column. Both are shared instances used by every serve path below.
     ConsumerRegistry consumers = new ConsumerRegistry();
-    DiffusionTracker diffusion = new DiffusionTracker(consumers::parkedAtTipCount, network);
+    // #170 (Lat-2): ONE shared per-peer KeepAlive RttTracker (#49), constructed HERE so the
+    // DiffusionTracker can READ the RTT the multi-peer follower records on each outbound dial —
+    // decomposing the forge→pull gap into network RTT vs the peer's fetch-decision latency without
+    // any new measurement. The RTT view maps a puller's connection LABEL (e.g.
+    // "outbound:1.2.3.4:3001") to the tracker key (the raw host:port the prover recorded under) by
+    // dropping the scheme prefix; a peer with no probed sample (an inbound responder-side peer, or
+    // the relay egress) yields Double.NaN ⇒ a blank rtt_ms in forge-pull-detail-<net>.csv.
+    com.zw3rk.bean.network.protocols.keepalive.RttTracker sharedRtt =
+        new com.zw3rk.bean.network.protocols.keepalive.RttTracker();
+    DiffusionTracker diffusion =
+        new DiffusionTracker(
+            consumers::parkedAtTipCount,
+            label ->
+                sharedRtt
+                    .smoothed(stripPeerScheme(label))
+                    .map(d -> d.toNanos() / 1e6)
+                    .orElse(Double.NaN),
+            network);
     MithrilSnapshotVerification.VerificationPolicy snapshotVerificationPolicy =
         NodeBootstrap.snapshotVerificationPolicy(
             producerMode,
@@ -2358,6 +2392,7 @@ public final class FullNodeMain {
             followerRef, // #76: holder the sticky wrapper reads servedAtMillis through
             diffusion,
             consumers, // #48: track each peer consuming our chain (keyed by connection id)
+            sharedRtt, // #170: the shared RttTracker the DiffusionTracker reads for per-pull RTT
             peerGovernorMode, // peer-governor rollout: OFF (default) / SHADOW (compute + log only)
             configuredRoots, // the --peers roots the SHADOW governor treats as local roots
             bigLedgerView, // #59: the big-ledger backbone the FLAG/ENFORCE trim must never shed
@@ -2493,6 +2528,10 @@ public final class FullNodeMain {
       java.util.concurrent.atomic.AtomicReference<MultiPeerFollower> followerRef,
       DiffusionObserver diffusion,
       ConsumerRegistry consumers,
+      // #170: the shared per-peer RttTracker (built in main so the DiffusionTracker reads the same
+      // instance the follower records into). Replaces the tracker this method used to construct
+      // locally, so the RTT signal is now visible to the forge-pull-detail telemetry too.
+      com.zw3rk.bean.network.protocols.keepalive.RttTracker rttTracker,
       NodeConfig.PeerGovernorMode peerGovernorMode,
       List<String> configuredRoots,
       java.util.function.Supplier<java.util.Set<String>> bigLedgerView,
@@ -2671,11 +2710,9 @@ public final class FullNodeMain {
     // bound (reaping frees a retired peer's slot, so the steady state stays ~peers.size()).
     int maxPeers = dynamicPeers != null ? peers.size() * 2 : peers.size();
     // Share ONE RttTracker between the factory (which records per-peer KeepAlive RTT on each
-    // outbound connection) and the SHADOW-stage governor (which reads the smoothed EWMA to rank
-    // peer quality). The tracker otherwise lives only inside the factory closure; sharing it
-    // surfaces the RTT signal to the shadow without exposing the tracker more broadly.
-    com.zw3rk.bean.network.protocols.keepalive.RttTracker rttTracker =
-        new com.zw3rk.bean.network.protocols.keepalive.RttTracker();
+    // outbound connection), the SHADOW-stage governor (which reads the smoothed EWMA to rank peer
+    // quality), and — since #170 — the DiffusionTracker's per-pull RTT view. It is now passed IN
+    // (constructed in main) rather than built here, so all three read the same measurements.
     MultiPeerFollower follower =
         new MultiPeerFollower(
             chainDb,
