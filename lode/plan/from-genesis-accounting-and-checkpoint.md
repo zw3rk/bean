@@ -247,6 +247,36 @@ Tests: `Regression_73_from_genesis_accounting_checkpoint_delta` (restore+delta =
 byte-exact, delta-only; the old incomplete checkpoint drifts), plus the store `v2` round-trip and the
 wiring restore/realign/fallback cases in `AccountingCheckpointRestoreWiringTest`.
 
+### W2c-followup — #81: the periodic/shutdown write must not downgrade the complete checkpoint
+
+**Gap #73 left open.** #73 made only the *bootstrap* fold (`AccountingBootstrapCatchup` /
+`AccountingRelayCatchup`) write a complete (v2) checkpoint. The **periodic + shutdown** write
+(`BeanIndexMain.persistAccountingCheckpoint`) and the **offline LSM build** kept the incomplete (v1)
+`AccountingCheckpointStore.write(dir, tip, snapshot)` form. So the first live-follow checkpoint (every
+`--rocksdb-projection-checkpoint-sec`, default 60 s) **overwrote** the complete bootstrap checkpoint
+with a v1 one — and a `DIVERGED` relay catch-up that hands off to the live follow writes **no**
+bootstrap checkpoint at all, so its first (v1) periodic write is the only one. A next boundary-crossing
+restart then found only a lagging **v1** checkpoint → the wiring fell back to a full genesis re-fold
+(~90 min mainnet), re-manifesting #81 despite #73.
+
+**Fix.** Carry `holdsCompleteStake` on `LedgerAccountingProjection`, set by the wiring (pure
+`BeanIndexMain.holdsCompleteFromGenesisStake`) for exactly the two states that hold the full
+from-genesis index — a **from-genesis seed** or a **complete-checkpoint restore** — matching #73's own
+`captureCompleteStake` claim (so no new completeness claim, no new corruption risk).
+`persistAccountingCheckpoint` (periodic, shutdown, LSM build) now routes through
+`AccountingCheckpointWriter` and writes a **complete** (v2) checkpoint when the flag is set; a snapshot
+seed / v1 restore keeps the v1 write (stake re-derived), unchanged. Tests:
+`Regression_81_periodic_checkpoint_preserves_complete_stake` (periodic-write checkpoint carries the
+complete stake; restore+delta == continuous fold byte-exact; an unmarked projection stays v1) + an
+end-to-end wiring assertion and the pure decision matrix in `AccountingCheckpointRestoreWiringTest`.
+
+**Residual (needs operator review before mainnet):** the v2 write adds the full incremental-stake
+index (≈ the staked UTxO) to *every* periodic checkpoint, roughly doubling an already-heavy write
+(~400–500 MB σ snapshot) at the 60 s cadence. Correct and crash-safe, but the I/O cost warrants either
+tuning `--rocksdb-projection-checkpoint-sec/slots` or a follow-up two-tier cadence (frequent cheap v1 +
+a coarser, e.g. per-epoch-boundary, complete v2 — a within-epoch v1 gap is already restorable by
+re-derivation, so only boundary-straddling gaps strictly need the fresh complete stake).
+
 ## Related
 - [staking-ledger-from-genesis.md](staking-ledger-from-genesis.md) — the *validating* from-genesis
   staking ledger (#42 reward correctness, #46 wire-up, #47 certify). This plan is the *queryable*
