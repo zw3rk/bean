@@ -24,6 +24,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.OptionalLong;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -87,6 +88,17 @@ final class RelaySwarm implements AutoCloseable {
   static final long LAG_MARGIN_BLOCKS = 3;
   static final long GOSSIP_TTL_MILLIS = 120_000;
   static final long WATCHDOG_POLL_MILLIS = 15_000;
+
+  /**
+   * SW-1L (#175) per-follow chain-progress deadline: how long a swarm peer-follow's OBSERVED tip may
+   * stay frozen before {@link SwarmFollowStallGuard} tears that follow down and the loop reconnects.
+   * Set BELOW the gossip TTL ({@link #GOSSIP_TTL_MILLIS}) so a keepalive-masked ChainSync stall never
+   * lets the SW-1 fleet-max reference fully lapse (which blinds the {@link SwarmBackhaulWatchdog}),
+   * yet generously above the network block interval so a merely-quiet chain is not a false teardown —
+   * a false one only costs a cheap extend-only reconnect to the same tip. Sampled at {@link
+   * #WATCHDOG_POLL_MILLIS}.
+   */
+  static final long FOLLOW_STALL_DEADLINE_MILLIS = 90_000;
 
   private final SwarmPeers peers;
   private final int peerPort; // the peers' relay fan-out port (they serve ChainSync there)
@@ -192,6 +204,19 @@ final class RelaySwarm implements AutoCloseable {
     return tip -> gossip.observe(host, tip.blockNo(), tip.point(), System.nanoTime());
   }
 
+  /**
+   * As {@link #tipObserver(String)} but ALSO stamping the observed tip's block number into {@code
+   * observedTip} (SW-1L, #175), so a follow whose ChainSync freezes — no more observations arrive,
+   * even though keepalives keep the mux alive — is detected by {@link SwarmFollowStallGuard} and
+   * reconnected. Same gossip write; the extra stamp is the per-follow chain-progress signal.
+   */
+  private Consumer<Tip> tipObserver(String host, AtomicLong observedTip) {
+    return tip -> {
+      gossip.observe(host, tip.blockNo(), tip.point(), System.nanoTime());
+      observedTip.set(tip.blockNo());
+    };
+  }
+
   @Override
   public void close() {
     // running goes false in the owner (RelayService); the follow loops then drain on their next
@@ -227,7 +252,26 @@ final class RelaySwarm implements AutoCloseable {
         .name("swarm-follow-" + host)
         .start(
             () -> {
+              Thread self = Thread.currentThread();
               while (running.getAsBoolean() && peers.peers().contains(host)) {
+                // SW-1L (#175): a per-connection chain-progress guard. It samples the tip THIS follow
+                // OBSERVES from `host`; if that tip freezes past FOLLOW_STALL_DEADLINE_MILLIS — a
+                // keepalive-masked ChainSync stall the bearer read timeout cannot catch (keepalives
+                // keep the mux busy while roll-forwards stop) — it interrupts this follow thread,
+                // unblocking the wedged socket read so followOnce returns and we reconnect below. A
+                // fresh connection is unaffected by the wedge, so the reconnect BOTH catches up AND
+                // re-fills the SW-1 fleet-max gossip (which the stall had let TTL-expire, blinding
+                // the SwarmBackhaulWatchdog). A fresh holder + guard per attempt.
+                AtomicLong observedTip = new AtomicLong(Long.MIN_VALUE);
+                SwarmFollowStallGuard guard =
+                    new SwarmFollowStallGuard(
+                        observedTip::get,
+                        FOLLOW_STALL_DEADLINE_MILLIS * 1_000_000L,
+                        WATCHDOG_POLL_MILLIS,
+                        self::interrupt,
+                        running,
+                        System::nanoTime);
+                Thread guardThread = guard.start();
                 try {
                   // Hot-window follow (#32): the recent HOT_WINDOW_BLOCKS are BlockFetched in FULL
                   // (this non-ingress relay HOLDS and re-serves their bodies, not slow on-demand
@@ -246,12 +290,16 @@ final class RelaySwarm implements AutoCloseable {
                       FollowPolicy.swarm(HOT_WINDOW_BLOCKS),
                       /* txForward= */ null,
                       running,
-                      // SW-1b: gossip this sibling's advertised tip into the fleet-max tracker, so
-                      // a
-                      // maybe-stale machine can find + re-anchor to the leader (no extra dials).
-                      tipObserver(host));
+                      // SW-1b/SW-1L: gossip this sibling's advertised tip into the fleet-max tracker
+                      // (so a maybe-stale machine can re-anchor) AND stamp it for the stall guard.
+                      tipObserver(host, observedTip));
                 } catch (RuntimeException dropped) {
-                  // connection dropped / handshake refused — fall through to the backoff
+                  // connection dropped / handshake refused / guard-interrupted stall — back off + retry
+                } finally {
+                  guardThread.interrupt(); // stop this attempt's guard
+                  // Clear any guard-set interrupt so the backoff sleep + next attempt run cleanly
+                  // (the guard interrupts THIS thread to break a wedged read; the flag is spent).
+                  Thread.interrupted();
                 }
                 // ALWAYS back off before reconnecting — not only after an exception. A peer with no
                 // chain yet (a freshly-deployed swarm before any producer connects) makes the
