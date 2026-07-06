@@ -28,6 +28,8 @@ import com.zw3rk.bean.index.dex.DexTransactionContextTradeDecoder;
 import com.zw3rk.bean.index.dex.DexTransactionContextTradeDecoders;
 import com.zw3rk.bean.index.ingest.ImmutableDbBackfill;
 import com.zw3rk.bean.index.ingest.MultiEraBlockDecoder;
+import com.zw3rk.bean.index.projection.ProjectionSink;
+import com.zw3rk.bean.index.projection.ProjectionTableSpecs;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.storage.ImmutableDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
@@ -99,7 +101,8 @@ public final class CntDexExportMain {
     List<DexTransactionContextOrderBookFillDecoder> contextOrderBookFillDecoders =
         DexTransactionContextOrderBookFillDecoders.none();
 
-    try (JsonEachRowSinks.RowSink sink = sink(opts)) {
+    try (JsonEachRowSinks.RowSink rowSink = sink(opts)) {
+      ProjectionSink projectionSink = ProjectionSink.rowSink(rowSink);
       InMemoryIndex memoryIndex = null;
       long applied = 0;
       if (!cntOnly) {
@@ -123,7 +126,7 @@ public final class CntDexExportMain {
                   }
                 };
             SundaeV3FastBackfill.Result result =
-                SundaeV3FastBackfill.export(network, index, blocks, sink);
+                SundaeV3FastBackfill.export(network, index, blocks, rowSink);
             writeSundaeFastBackfillSummary(opts, result);
             applied = result.decodedBlocks();
             System.out.println(
@@ -177,7 +180,7 @@ public final class CntDexExportMain {
                       if (replayMemoryIndex != null) {
                         replayMemoryIndex.apply(block);
                       }
-                      writeDexRows(network, dex, block, sink, dexFilter);
+                      writeDexRows(network, dex, block, projectionSink, dexFilter);
                     },
                     blockRange);
             if (rangeDiagnostic) {
@@ -193,8 +196,8 @@ public final class CntDexExportMain {
       if (!dexOnly) {
         cntRows =
             offHeapIndex == null
-                ? writeCntRows(network, memoryIndex, cip26, sink)
-                : writeCntRowsFromOffHeap(network, offHeapIndex, cip26, sink, opts);
+                ? writeCntRows(network, memoryIndex, cip26, projectionSink)
+                : writeCntRowsFromOffHeap(network, offHeapIndex, cip26, projectionSink, opts);
         warnMissingCip26(cip26Dir, cntRows);
       }
       System.out.println(
@@ -298,6 +301,16 @@ public final class CntDexExportMain {
       List<DexTransactionContextTradeDecoder> contextTradeDecoders,
       JsonEachRowSinks.RowSink sink) {
     return exportDexRows(
+        network, blocks, contextIndex, contextTradeDecoders, ProjectionSink.rowSink(sink));
+  }
+
+  static long exportDexRows(
+      String network,
+      Iterable<IngestBlock> blocks,
+      QueryIndex contextIndex,
+      List<DexTransactionContextTradeDecoder> contextTradeDecoders,
+      ProjectionSink sink) {
+    return exportDexRows(
         network,
         blocks,
         contextIndex,
@@ -319,6 +332,22 @@ public final class CntDexExportMain {
         blocks,
         contextIndex,
         contextTradeDecoders,
+        ProjectionSink.rowSink(sink),
+        dexFilter);
+  }
+
+  static long exportDexRows(
+      String network,
+      Iterable<IngestBlock> blocks,
+      QueryIndex contextIndex,
+      List<DexTransactionContextTradeDecoder> contextTradeDecoders,
+      ProjectionSink sink,
+      Optional<Dex> dexFilter) {
+    return exportDexRows(
+        network,
+        blocks,
+        contextIndex,
+        contextTradeDecoders,
         DexTransactionContextOrderBookFillDecoders.none(),
         sink,
         dexFilter);
@@ -331,6 +360,24 @@ public final class CntDexExportMain {
       List<DexTransactionContextTradeDecoder> contextTradeDecoders,
       List<DexTransactionContextOrderBookFillDecoder> contextOrderBookFillDecoders,
       JsonEachRowSinks.RowSink sink,
+      Optional<Dex> dexFilter) {
+    return exportDexRows(
+        network,
+        blocks,
+        contextIndex,
+        contextTradeDecoders,
+        contextOrderBookFillDecoders,
+        ProjectionSink.rowSink(sink),
+        dexFilter);
+  }
+
+  static long exportDexRows(
+      String network,
+      Iterable<IngestBlock> blocks,
+      QueryIndex contextIndex,
+      List<DexTransactionContextTradeDecoder> contextTradeDecoders,
+      List<DexTransactionContextOrderBookFillDecoder> contextOrderBookFillDecoders,
+      ProjectionSink sink,
       Optional<Dex> dexFilter) {
     return exportDexRows(
         network,
@@ -352,6 +399,26 @@ public final class CntDexExportMain {
       List<DexTransactionContextOrderBookFillDecoder> contextOrderBookFillDecoders,
       JsonEachRowSinks.RowSink sink,
       Optional<Dex> dexFilter) {
+    return exportDexRows(
+        network,
+        blocks,
+        contextIndex,
+        registry,
+        contextTradeDecoders,
+        contextOrderBookFillDecoders,
+        ProjectionSink.rowSink(sink),
+        dexFilter);
+  }
+
+  static long exportDexRows(
+      String network,
+      Iterable<IngestBlock> blocks,
+      QueryIndex contextIndex,
+      DexRegistry registry,
+      List<DexTransactionContextTradeDecoder> contextTradeDecoders,
+      List<DexTransactionContextOrderBookFillDecoder> contextOrderBookFillDecoders,
+      ProjectionSink sink,
+      Optional<Dex> dexFilter) {
     DexCntEnricher dex =
         new DexCntEnricher(
             registry, contextIndex, contextTradeDecoders, contextOrderBookFillDecoders);
@@ -367,19 +434,27 @@ public final class CntDexExportMain {
       String network,
       DexCntEnricher dex,
       IngestBlock block,
-      JsonEachRowSinks.RowSink sink,
+      ProjectionSink sink,
       Optional<Dex> dexFilter) {
     DexCntEnricher.BlockDexRows rows = dex.enrich(block);
     rows.pools().stream()
         .filter(p -> matchesDexFilter(p.dex(), dexFilter))
-        .forEach(p -> sink.accept("dex_pool_state", DexCntEnricher.poolStateRow(network, p)));
+        .forEach(
+            p ->
+                sink.accept(
+                    ProjectionTableSpecs.DEX_POOL_STATE,
+                    DexCntEnricher.poolStateRow(network, p)));
     rows.swaps().stream()
         .filter(s -> matchesDexFilter(s.dex(), dexFilter))
-        .forEach(s -> sink.accept("dex_swap", DexCntEnricher.swapRow(network, s)));
+        .forEach(
+            s -> sink.accept(ProjectionTableSpecs.DEX_SWAP, DexCntEnricher.swapRow(network, s)));
     rows.orderBookFills().stream()
         .filter(f -> matchesDexFilter(f.dex(), dexFilter))
         .forEach(
-            f -> sink.accept("dex_orderbook_fill", DexCntEnricher.orderBookFillRow(network, f)));
+            f ->
+                sink.accept(
+                    ProjectionTableSpecs.DEX_ORDERBOOK_FILL,
+                    DexCntEnricher.orderBookFillRow(network, f)));
   }
 
   private static boolean matchesDexFilter(Dex dex, Optional<Dex> dexFilter) {
@@ -553,7 +628,7 @@ public final class CntDexExportMain {
       String network,
       Path indexDir,
       Cip26Registry cip26,
-      JsonEachRowSinks.RowSink sink,
+      ProjectionSink sink,
       Map<String, String> opts)
       throws IOException {
     try (OffHeapIndex index = OffHeapIndex.openExisting(indexDir)) {
@@ -573,7 +648,7 @@ public final class CntDexExportMain {
       String network,
       OffHeapIndex index,
       Cip26Registry cip26,
-      JsonEachRowSinks.RowSink sink,
+      ProjectionSink sink,
       Path workDir)
       throws IOException {
     Map<AssetId, AssetSeed> assets = positiveAssets(index);
@@ -583,7 +658,7 @@ public final class CntDexExportMain {
     for (Map.Entry<AssetId, AssetSeed> e : assets.entrySet()) {
       AssetSeed seed = e.getValue();
       sink.accept(
-          "cnt_asset",
+          ProjectionTableSpecs.CNT_ASSET,
           CntAssetRows.row(
               network,
               e.getKey(),
@@ -737,11 +812,11 @@ public final class CntDexExportMain {
   }
 
   private static int writeCntRows(
-      String network, QueryIndex index, Cip26Registry cip26, JsonEachRowSinks.RowSink sink) {
+      String network, QueryIndex index, Cip26Registry cip26, ProjectionSink sink) {
     int cntRows = 0;
     for (AssetId asset : index.mintedAssets()) {
       if (index.assetSupply(asset).compareTo(BigInteger.ZERO) > 0) {
-        sink.accept("cnt_asset", CntAssetRows.row(network, index, asset, cip26));
+        sink.accept(ProjectionTableSpecs.CNT_ASSET, CntAssetRows.row(network, index, asset, cip26));
         cntRows++;
       }
     }
