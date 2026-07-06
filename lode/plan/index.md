@@ -81,6 +81,7 @@ title: "plan/ index"
 - [Expose the staking / pool / delegation / reward ledger state over N2C LSQ](n2c-staking-queries.md)
 - [N2N multi-peer + block/mempool diffusion — scope, design, plan](n2n-multipeer-diffusion.md)
 - [Ogmios conformance remediation](ogmios-conformance.md)
+- [Opportunistic announce (#169 / Lat-1)](opportunistic-announce-169.md)
 - [P2P go-live handoff — ledger-peer source + node wiring](p2p-node-wiring-handoff.md)
 - [Plan — parallel phase-2 soak evaluation](parallel-phase2-soak.md)
 - [Fast peer-quality eviction + scoring (where #76 left off)](peer-fast-eviction.md)

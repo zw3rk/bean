@@ -187,6 +187,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/n2c-staking-queries.md](plan/n2c-staking-queries.md) — Expose the staking / pool / delegation / reward ledger state over N2C LSQ
 - [plan/n2n-multipeer-diffusion.md](plan/n2n-multipeer-diffusion.md) — N2N multi-peer + block/mempool diffusion — scope, design, plan
 - [plan/ogmios-conformance.md](plan/ogmios-conformance.md) — Ogmios conformance remediation
+- [plan/opportunistic-announce-169.md](plan/opportunistic-announce-169.md) — Opportunistic announce (#169 / Lat-1)
 - [plan/p2p-node-wiring-handoff.md](plan/p2p-node-wiring-handoff.md) — P2P go-live handoff — ledger-peer source + node wiring
 - [plan/parallel-phase2-soak.md](plan/parallel-phase2-soak.md) — Plan — parallel phase-2 soak evaluation
 - [plan/peer-fast-eviction.md](plan/peer-fast-eviction.md) — Fast peer-quality eviction + scoring (where #76 left off)
