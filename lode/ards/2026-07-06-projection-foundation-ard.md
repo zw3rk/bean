@@ -155,11 +155,11 @@ The target shape should either:
 
 - correct `cnt_asset` to document it as CIP-26 registry metadata only; or
 - add explicit metadata rows/columns with source/provenance, such as
-  `metadata_source`, `metadata_sources`, `display_name_source`,
+  `source`, `metadata_sources`, `name_source`, `ticker_source`,
   `decimals_source`, and `logo_source`.
 
-The preferred direction is a separate `sentry.cnt_asset_metadata` or
-`sentry.asset_metadata` table plus a small enriched view used by the Worker.
+The implemented first step is a separate `sentry.cnt_asset_metadata` table; the
+bounded enriched Worker view/query remains the public-presentation follow-up.
 
 ### R6. Reuse Bean's existing merge policy where possible
 
@@ -276,7 +276,8 @@ Add a metadata projection/table for provenance-bearing fields:
 - `network`;
 - `policy_id`;
 - `asset_name`;
-- `source`: `cip25`, `cip68`, `cip26`, or future source names;
+- `source`: compact contributing tags such as `cip25`, `cip68`, `cip26`, or
+  `cip68+cip26`;
 - `name`, `ticker`, `decimals`, `description`, `image`, `media_type`, `url`,
   `logo`, and raw/source-specific JSON when needed;
 - `slot_no`/`block_no`/`tx_id` for on-chain provenance where available;
@@ -328,10 +329,10 @@ The Worker should remain a presentation layer over precomputed rows. It should:
    degraded rows; the stricter fail-closed behavior lives in the reload wrapper,
    not the exporter itself
    ([CntDexExportMain.java:541](../../bean-index/src/main/java/com/zw3rk/bean/index/CntDexExportMain.java#L541)).
-4. `ScanAssetApi` flat metadata treats CIP-25 and CIP-68 as mutually exclusive,
-   while `EntityApi` exposes nested source objects and has different CIP-25
-   lookup behavior. The public sentry metadata shape must choose and document
-   one policy.
+4. The first sentry metadata row shape now follows the flat `ScanAssetApi`
+   policy: CIP-25 and CIP-68 are mutually exclusive on-chain sources, CIP-26
+   fills gaps, and compact source tags plus per-field source columns preserve
+   provenance. Nested per-source public rows remain a future design option.
 5. Order-book fill decoders are modeled in `DexCntEnricher`, but
    `CntDexExportMain` currently wires `contextOrderBookFillDecoders` to `none()`
    ([CntDexExportMain.java:99](../../bean-index/src/main/java/com/zw3rk/bean/index/CntDexExportMain.java#L99)).
@@ -339,7 +340,23 @@ The Worker should remain a presentation layer over precomputed rows. It should:
    It must either be wrapped as a specialized projection runner or documented as
    an exception.
 
-## 8. Acceptance criteria
+## 8. Operator guard status
+
+The PF-31/PF-61 operator-documentation slice now has a dedicated runbook and a
+read-only guard script:
+
+- [projection-foundation-reload-guard.md](../runbooks/projection-foundation-reload-guard.md)
+  lists the current DEX backfill, CNT snapshot reload, opt-in metadata export
+  checks, route timing checks, public smoke probes, and rollback steps.
+- `scripts/projection-foundation-guard.sh` executes the row-count, key-coverage,
+  duplicate append-only row, optional metadata source-count, missing-decimals,
+  route cost, and public smoke checks without mutating ClickHouse or Worker
+  state.
+- [2026-07-06-projection-foundation-operator-guard.md](../handoff/2026-07-06-projection-foundation-operator-guard.md)
+  records that PF-62/PF-63 remain blocked because no staging/operator evidence
+  was available in this session.
+
+## 9. Acceptance criteria
 
 This ARD is satisfied when:
 

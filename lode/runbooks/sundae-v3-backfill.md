@@ -37,6 +37,9 @@ production `dex_swap` data.
 Use this checklist for every production DEX/CNT reload or protocol backfill. It is a gate sequence,
 not a deployment record: do not write "deployed" in lode until the matching command below has passed
 and the listed artifacts are archived.
+For the PF-31/PF-61 projection-foundation evidence layer, also run
+[Projection foundation reload guard](projection-foundation-reload-guard.md) before changing accepted
+public metadata or projection claims.
 
 Set the run variables once and keep the resulting directory with the production note:
 

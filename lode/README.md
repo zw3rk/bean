@@ -111,6 +111,8 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [handoff/2026-07-05-leios-follow-fork-convergence.md](handoff/2026-07-05-leios-follow-fork-convergence.md) — Leios follow / fork-convergence (#175)
 - [handoff/2026-07-05-sentry-ui-review.md](handoff/2026-07-05-sentry-ui-review.md) — Sentry UI responsiveness review handoff
 - [handoff/2026-07-06-projection-foundation-goal.md](handoff/2026-07-06-projection-foundation-goal.md) — /goal - Implement projection foundation and token metadata provenance
+- [handoff/2026-07-06-projection-foundation-operator-guard.md](handoff/2026-07-06-projection-foundation-operator-guard.md) — Projection foundation operator guard handoff
+- [handoff/2026-07-06-projection-foundation-remaining.md](handoff/2026-07-06-projection-foundation-remaining.md) — Projection foundation remaining work handoff
 - [plan/adoption-latency.md](plan/adoption-latency.md) — Producer adoption latency — keep the forge tip fresh
 - [plan/anchor-reresolution-reasons.md](plan/anchor-reresolution-reasons.md) — Anchor re-resolution + UNFETCHABLE reasons — plan
 - [plan/bean-cnt-dex-analytics.md](plan/bean-cnt-dex-analytics.md) — bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mempool
@@ -515,6 +517,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [runbooks/preview-lsm-rollback-driver.md](runbooks/preview-lsm-rollback-driver.md) — Preview LSM rollback driver
 - [runbooks/preview-pool-registry.md](runbooks/preview-pool-registry.md) — Preview pool & wallet registry
 - [runbooks/preview-spo-production.md](runbooks/preview-spo-production.md) — Runbook — register a Preview stake pool → hand off to the forge
+- [runbooks/projection-foundation-reload-guard.md](runbooks/projection-foundation-reload-guard.md) — Projection foundation reload guard
 - [runbooks/relay-auth-keygen.md](runbooks/relay-auth-keygen.md) — Runbook — create the relay-auth key + cert (#58)
 - [runbooks/relay-fly-deploy.md](runbooks/relay-fly-deploy.md) — Runbook — deploy the multi-network relay to fly.io (256 MB) (#58)
 - [runbooks/sbc-deployment.md](runbooks/sbc-deployment.md) — Runbook — deploy bean to a single-board computer (Raspberry Pi / RockPi)

@@ -28,6 +28,7 @@ title: "runbooks/ index"
 - [Preview LSM rollback driver](preview-lsm-rollback-driver.md)
 - [Preview pool & wallet registry](preview-pool-registry.md)
 - [Runbook — register a Preview stake pool → hand off to the forge](preview-spo-production.md)
+- [Projection foundation reload guard](projection-foundation-reload-guard.md)
 - [Runbook — create the relay-auth key + cert (#58)](relay-auth-keygen.md)
 - [Runbook — deploy the multi-network relay to fly.io (256 MB) (#58)](relay-fly-deploy.md)
 - [Runbook — deploy bean to a single-board computer (Raspberry Pi / RockPi)](sbc-deployment.md)

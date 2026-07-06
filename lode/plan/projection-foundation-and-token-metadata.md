@@ -341,17 +341,28 @@ Acceptance:
 
 ### PF-31 - Strengthen CNT operational guards
 
-Status: proposed.
+Status: operator runbook/script guard slice complete; full PF-31 still depends
+on PF-30 naming CNT as a snapshot projection.
 
 Depends on: PF-30.
 
 Todos:
 
-- [ ] Move production "fail closed on zero registry metadata" language to the
-  reload wrapper/runbook level, where that behavior exists.
-- [ ] Add tests or script checks for staged `cnt_asset` reload invariants:
+- [x] Move production "fail closed on zero registry metadata" language to the
+  reload wrapper/runbook level, where that behavior exists. The current public
+  path is `scripts/cip26-cnt-reload.sh`; raw/degraded export is documented as a
+  local-only mode in
+  [projection-foundation-reload-guard.md](../runbooks/projection-foundation-reload-guard.md).
+- [x] Add tests or script checks for staged `cnt_asset` reload invariants:
   nonzero metadata where expected, no core-field mismatch, public label audit.
-- [ ] Keep raw exporter usable for deterministic local/degraded exports.
+  Existing reload checks cover stage row/key/core-field invariants, and
+  `scripts/projection-foundation-guard.sh` adds read-only row-count, key
+  coverage, duplicate append-only row, public route timing, and optional
+  metadata-source guards.
+- [x] Keep raw exporter usable for deterministic local/degraded exports. The
+  runbook keeps `REQUIRE_CIP26_METADATA=0` scoped to `--export-only` local
+  diagnosis and explicitly forbids copying degraded output into public
+  `sentry.cnt_asset`.
 
 Acceptance:
 
@@ -360,7 +371,8 @@ Acceptance:
 
 ### PF-40 - Extract token metadata resolver policy
 
-Status: partially complete in branch.
+Status: complete for the flat merged-row policy used by local projection rows;
+nested per-source public rows remain a future design if needed.
 
 Depends on: PF-02, PF-10, PF-30.
 
@@ -375,13 +387,13 @@ Todos:
 
 - [x] Extract the merge/provenance policy from `ScanAssetApi.metadataJson` into
   a reusable resolver/value model.
-- [ ] Decide whether public sentry exposes flat merged metadata, nested
-  per-source metadata, or both.
-- [x] Add tests for CIP-25+CIP-26, CIP-26 only, and CIP-68 without decimals
-  claims. CIP-25 only, CIP-68+CIP-26, and no-metadata resolver tests remain
-  useful before adding public rows.
-- [ ] Add a specific test for the current CIP-25/CIP-68 mutual exclusion policy,
-  then decide whether to keep or change it.
+- [x] Decide the first public-projection row shape: `sentry.cnt_asset_metadata`
+  is a flat merged row keyed by `(network, policy_id, asset_name)` with compact
+  source tags such as `cip25+cip26` and per-field source columns. Nested
+  per-source rows are not implemented.
+- [x] Add tests for CIP-25+CIP-26, CIP-26 only, CIP-25 only, CIP-68+CIP-26,
+  no metadata, and CIP-68 without decimals claims.
+- [x] Add a specific test for the current CIP-25/CIP-68 mutual exclusion policy.
 
 Acceptance:
 
@@ -390,18 +402,20 @@ Acceptance:
 
 ### PF-41 - Add CIP-25 metadata export
 
-Status: proposed.
+Status: local code/schema/tests complete; public sentry claim remains blocked on
+staged rows, bounded Worker route/view integration, and public smoke evidence.
 
 Depends on: PF-40.
 
 Todos:
 
-- [ ] Export CIP-25 metadata from a from-genesis fold using
+- [x] Export CIP-25 metadata from a from-genesis fold using
   `AssetMetadataProjection` latest-positive-mint-wins semantics.
-- [ ] Include slot/block/tx provenance for the mint that supplied the metadata.
-- [ ] Ensure snapshot-bootstrap limitations are documented if a from-genesis
+- [x] Include slot/block/tx provenance for the mint that supplied the metadata.
+- [x] Ensure snapshot-bootstrap limitations are documented if a from-genesis
   metadata fold is not available.
-- [ ] Add row tests and a small fixture backfill.
+- [x] Add row tests for local JSONEachRow projection output.
+- [ ] Add a small fixture backfill/golden file.
 
 Acceptance:
 
@@ -410,19 +424,22 @@ Acceptance:
 
 ### PF-42 - Add CIP-68 current-reference metadata export
 
-Status: proposed.
+Status: local code/schema/tests complete for parsed common fields and reference
+UTxO provenance; public sentry claim remains blocked on staged rows, bounded
+Worker route/view integration, and public smoke evidence.
 
 Depends on: PF-40.
 
 Todos:
 
-- [ ] Implement a snapshot projection that finds current reference NFT UTxOs for
+- [x] Implement a snapshot projection that finds current reference NFT UTxOs for
   CIP-67 labelled user tokens.
-- [ ] Export current CIP-68 metadata with reference UTxO provenance.
-- [ ] Decide how to expose raw properties, since `Cip68Metadata` currently only
-  has first-class accessors for common string fields.
-- [ ] Do not claim CIP-68 decimals until parser/resolver code extracts and tests
-  that field.
+- [x] Export current CIP-68 metadata with reference UTxO provenance.
+- [x] Decide current raw-property exposure: local rows record
+  `properties_sources`; raw source-specific JSON is not first-class in this
+  slice.
+- [x] Do not claim CIP-68 decimals; tests prove the resolver leaves decimals
+  unknown unless another source such as CIP-26 supplies them.
 
 Acceptance:
 
@@ -431,20 +448,23 @@ Acceptance:
 
 ### PF-43 - Add explicit metadata table/view
 
-Status: proposed.
+Status: table/schema/export slice complete; bounded enriched Worker route/view
+is still pending before public metadata claims.
 
 Depends on: PF-41, PF-42.
 
 Todos:
 
-- [ ] Add ClickHouse schema for `sentry.cnt_asset_metadata` or
-  `sentry.asset_metadata`.
+- [x] Add ClickHouse schema for `sentry.cnt_asset_metadata`.
 - [ ] Add a bounded enriched view or Worker query that merges `cnt_asset` facts
   with metadata rows.
-- [ ] Include source fields such as `source`, `metadata_sources`,
-  `display_name_source`, `decimals_source`, and/or `logo_source`.
-- [ ] Keep `cnt_asset` compatible for existing clients during migration.
-- [ ] Add schema and Worker SQL tests.
+- [x] Include source fields such as `source`, `metadata_sources`,
+  `name_source`, `ticker_source`, `decimals_source`, `logo_source`, and
+  provenance columns.
+- [x] Keep `cnt_asset` compatible for existing clients during migration.
+- [x] Add schema/table-spec tests for the new projection table.
+- [x] Add Worker SQL tests proving the current routes still avoid metadata-table
+  scans until a bounded view/query is intentionally introduced.
 
 Acceptance:
 
@@ -453,7 +473,8 @@ Acceptance:
 
 ### PF-50 - Update Worker CNT/DEX presentation without broad scans
 
-Status: proposed.
+Status: provenance affordance and responsiveness guard slice complete; metadata
+table-backed CNT route enrichment remains pending.
 
 Depends on: PF-43.
 
@@ -466,8 +487,8 @@ Source anchors:
 Todos:
 
 - [ ] Update `/v1/cnt/tokens` and `/v1/cnt/token` to return enriched metadata
-  fields with source/provenance.
-- [ ] Keep `cntTokenLabel` fallback behavior stable unless tests intentionally
+  fields from `sentry.cnt_asset_metadata` with source/provenance.
+- [x] Keep `cntTokenLabel` fallback behavior stable unless tests intentionally
   change it.
 - [x] Keep DEX pair pricing as pair-asset-bounded metadata lookup or use a
   precomputed view.
@@ -481,17 +502,19 @@ Acceptance:
 
 ### PF-51 - Add UI affordances for provenance and missing data
 
-Status: proposed.
+Status: compact API/presentation affordances complete for rows that already
+carry source fields; table-backed CNT route enrichment remains pending.
 
 Depends on: PF-50.
 
 Todos:
 
-- [ ] In CNT token rows, expose display name/ticker/decimals with source fields
-  so missing registry/on-chain metadata is diagnosable.
-- [ ] Preserve DEX asset labels derived from raw asset ids unless a bounded
+- [x] In CNT token rows, expose display name/ticker/decimals with source fields
+  when the query row carries them, so missing registry/on-chain metadata is
+  diagnosable.
+- [x] Preserve DEX asset labels derived from raw asset ids unless a bounded
   metadata enrichment is explicitly added.
-- [ ] Add compact UI handling for unknown decimals/approx prices rather than
+- [x] Add compact UI handling for unknown decimals/approx prices rather than
   pretending raw-unit prices are exact.
 
 Acceptance:
@@ -501,7 +524,9 @@ Acceptance:
 
 ### PF-60 - Add verification and backfill fixtures
 
-Status: proposed.
+Status: proposed; projection fixtures are still open. The shell-level guard
+fixture in `scripts/test/projection-foundation-guard-test.sh` does not satisfy
+the JSONEachRow/block-fixture acceptance below.
 
 Depends on: PF-20, PF-30, PF-43, PF-50.
 
@@ -519,18 +544,26 @@ Acceptance:
 
 ### PF-61 - Add staging/backfill runbooks
 
-Status: proposed.
+Status: operator runbook slice complete for current DEX/CNT paths and local
+metadata export checks; full PF-61 acceptance remains blocked on PF-60 fixtures
+and operator/public evidence.
 
 Depends on: PF-60.
 
 Todos:
 
-- [ ] Document how to run DEX projection backfill.
-- [ ] Document how to run CNT snapshot export.
-- [ ] Document how to run CIP-25/CIP-68 metadata export.
-- [ ] Document staging load, public swap, rollback, and post-load checks.
-- [ ] Include exact ClickHouse checks for row counts, metadata source counts,
-  missing decimals, and public route smoke probes.
+- [x] Document how to run DEX projection backfill.
+- [x] Document how to run CNT snapshot export.
+- [x] Document CIP-25/CIP-68 metadata export through `--token-metadata`, plus
+  the staging/load checks required before public claims.
+- [x] Document staging load, public swap, rollback, and post-load checks for the
+  current DEX/CNT paths, with metadata promotion explicitly blocked until the
+  metadata table is staged and Worker route/view integration exists.
+- [x] Include exact ClickHouse checks for row counts, key coverage, metadata
+  source counts, missing decimals, route cost/timeout checks, and public route
+  smoke probes in
+  [projection-foundation-reload-guard.md](../runbooks/projection-foundation-reload-guard.md)
+  and executable form in `scripts/projection-foundation-guard.sh`.
 
 Acceptance:
 
@@ -539,7 +572,9 @@ Acceptance:
 
 ### PF-62 - Run staging proof
 
-Status: proposed.
+Status: blocked in this session: no staging/operator ClickHouse or public
+deployment access was available. Do not mark complete without an archived guard
+output directory.
 
 Depends on: PF-61.
 
@@ -556,7 +591,8 @@ Acceptance:
 
 ### PF-63 - Production release and handoff
 
-Status: proposed.
+Status: blocked in this session: no production release or post-release smoke
+was run. A handoff records the next safe operator move.
 
 Depends on: PF-62.
 
@@ -566,7 +602,7 @@ Todos:
 - [ ] Run public route smoke tests for `/v1/cnt/token`, `/v1/cnt/tokens`,
   `/v1/dex/pairs`, `/v1/dex/pools`, and `/v1/dex/trades`.
 - [ ] Update lode docs with accepted state and evidence.
-- [ ] Create/update a handoff under `lode/handoff/` for any remaining operator
+- [x] Create/update a handoff under `lode/handoff/` for any remaining operator
   work.
 
 Acceptance:

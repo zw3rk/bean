@@ -24,3 +24,5 @@ title: "handoff/ index"
 - [Leios follow / fork-convergence (#175)](2026-07-05-leios-follow-fork-convergence.md)
 - [Sentry UI responsiveness review handoff](2026-07-05-sentry-ui-review.md)
 - [/goal - Implement projection foundation and token metadata provenance](2026-07-06-projection-foundation-goal.md)
+- [Projection foundation operator guard handoff](2026-07-06-projection-foundation-operator-guard.md)
+- [Projection foundation remaining work handoff](2026-07-06-projection-foundation-remaining.md)
