@@ -85,6 +85,11 @@ tasks.register<JavaExec>("cntDexExport") {
     mainClass.set("com.zw3rk.bean.index.CntDexExportMain")
     classpath = sourceSets["main"].runtimeClasspath
     workingDir = rootProject.projectDir
+    // Bound the export heap so it fits alongside a running mainnet bean-index node (~26g) on the
+    // 62g box. --token-metadata now spills CIP-25 mint metadata to disk (OnDiskCip25Records), so a
+    // from-genesis mainnet fold of ~10M assets stays well under this cap. Override with
+    // -PcntDexExportHeap=<size> when a run genuinely needs more.
+    maxHeapSize = (project.findProperty("cntDexExportHeap")?.toString() ?: "16g")
     if (project.hasProperty("cntDexExportArgs")) {
         args((project.property("cntDexExportArgs") as String).split(" "))
     }

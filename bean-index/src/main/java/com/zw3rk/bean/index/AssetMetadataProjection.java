@@ -27,6 +27,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.BiConsumer;
 
 /**
  * The <b>per-asset on-chain metadata index</b> backing the cardanoscan {@code /asset} / {@code
@@ -63,7 +64,7 @@ import java.util.Optional;
  *
  * @see <a href="https://cips.cardano.org/cip/CIP-25">CIP-25</a>
  */
-public final class AssetMetadataProjection {
+public final class AssetMetadataProjection implements Cip25RecordSource {
 
   /** AssetId → the asset's most recent positive-mint CIP-25 metadata snapshot. */
   private final Map<AssetId, Cip25Record> byAsset = new HashMap<>();
@@ -110,6 +111,23 @@ public final class AssetMetadataProjection {
           "non-monotonic apply: " + block.point() + " <= tip " + tip);
     }
     Undo undo = new Undo(tip);
+    forEachMintedCip25(block, (id, record) -> put(undo, id, record));
+    undoLog.addLast(undo);
+    while (undoLog.size() > maxRollbackDepth) {
+      undoLog.removeFirst();
+    }
+    tip = block.point();
+  }
+
+  /**
+   * Emit each {@code (assetId, Cip25Record)} this block <em>mints</em> with a positive quantity, in
+   * fold order (tx order, then the tx's label-721 asset-map order) — the exact sequence {@link
+   * #apply} overwrites in, so a consumer that keeps the last record per asset reproduces the
+   * latest-mint-wins snapshot. Shared with the on-disk spill ({@link OnDiskCip25Records}) so both
+   * the heap and the export paths extract byte-identically. Malformed aux is skipped, never fatal.
+   */
+  public static void forEachMintedCip25(IngestBlock block, BiConsumer<AssetId, Cip25Record> sink) {
+    Objects.requireNonNull(block, "block");
     for (BlockTransaction btx : block.transactions()) {
       byte[] aux = btx.auxBytes();
       if (aux == null) {
@@ -125,19 +143,13 @@ public final class AssetMetadataProjection {
         // Only record metadata for an asset this tx actually mints (positive quantity) — the
         // latest-mint-wins rule, and the anti-spoofing guard (no metadata for un-minted assets).
         if (qty != null && qty.signum() > 0) {
-          put(
-              undo,
+          sink.accept(
               e.getKey(),
               new Cip25Record(
                   e.getValue(), block.point().slot(), block.blockNo(), btx.tx().txId()));
         }
       }
     }
-    undoLog.addLast(undo);
-    while (undoLog.size() > maxRollbackDepth) {
-      undoLog.removeFirst();
-    }
-    tip = block.point();
   }
 
   /** Store {@code record} under {@code id}, recording the prior mapping to invert on rollback. */

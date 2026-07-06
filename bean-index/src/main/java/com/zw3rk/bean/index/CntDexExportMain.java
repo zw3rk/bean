@@ -95,11 +95,16 @@ public final class CntDexExportMain {
     List<DexTransactionContextOrderBookFillDecoder> contextOrderBookFillDecoders =
         DexTransactionContextOrderBookFillDecoders.none();
 
-    try (JsonEachRowSinks.RowSink rowSink = sink(opts)) {
+    // The CIP-25 mint metadata is spilled to an on-disk LSM store instead of an on-heap map, so a
+    // from-genesis fold of ~10M assets' rich metadata stays in bounded heap (see
+    // OnDiskCip25Records).
+    boolean wantMetadata = tokenMetadata && !cntOnly && !sundaeFastBackfill;
+    Path metadataWorkDir = wantMetadata ? metadataWorkDir(opts, offHeapIndex, immutableDb) : null;
+    try (JsonEachRowSinks.RowSink rowSink = sink(opts);
+        OnDiskCip25Records assetMetadata =
+            wantMetadata ? OnDiskCip25Records.create(metadataWorkDir) : null) {
       ProjectionSink projectionSink = ProjectionSink.rowSink(rowSink);
       InMemoryIndex memoryIndex = null;
-      AssetMetadataProjection assetMetadata =
-          tokenMetadata && !cntOnly && !sundaeFastBackfill ? new AssetMetadataProjection() : null;
       long applied = 0;
       if (!cntOnly) {
         if (sundaeFastBackfill) {
@@ -191,6 +196,11 @@ public final class CntDexExportMain {
         }
       } else if (offHeapIndex == null) {
         throw new IllegalArgumentException("--cnt-only requires --off-heap-index=<dir>");
+      }
+
+      // Compact the CIP-25 spill to one run before the emit does per-asset point lookups.
+      if (assetMetadata != null) {
+        assetMetadata.seal();
       }
 
       int cntRows = 0;
@@ -646,17 +656,36 @@ public final class CntDexExportMain {
   private static int writeMetadataRows(
       String network,
       QueryIndex index,
-      AssetMetadataProjection assetMetadata,
+      Cip25RecordSource assetMetadata,
       Cip26Registry cip26,
       ProjectionSink sink) {
     return CntAssetMetadataSnapshotProjection.emitFromQueryIndex(
         ProjectionContext.of(network, index), assetMetadata, cip26, sink);
   }
 
+  /**
+   * The scratch directory for the CIP-25 metadata spill: {@code --cnt-metadata-work-dir} when set,
+   * else a sibling of the off-heap index (or the ImmutableDB) on the same big disk, else the temp
+   * dir. It is created + removed by {@link OnDiskCip25Records}, scoped to this export run.
+   */
+  private static Path metadataWorkDir(
+      Map<String, String> opts, Path offHeapIndex, Path immutableDb) {
+    Path configured = optionalPath(opts.get("--cnt-metadata-work-dir"));
+    if (configured != null) {
+      return configured;
+    }
+    String suffix = "cnt-cip25-metadata-" + ProcessHandle.current().pid();
+    Path base = offHeapIndex != null ? offHeapIndex : immutableDb;
+    if (base != null) {
+      return base.resolveSibling(base.getFileName() + "-" + suffix);
+    }
+    return Path.of(System.getProperty("java.io.tmpdir"), suffix);
+  }
+
   private static int writeMetadataRowsFromOffHeap(
       String network,
       Path offHeapIndex,
-      AssetMetadataProjection assetMetadata,
+      Cip25RecordSource assetMetadata,
       Cip26Registry cip26,
       ProjectionSink sink)
       throws IOException {

@@ -17,6 +17,7 @@
 package com.zw3rk.bean.index.cnt;
 
 import com.zw3rk.bean.index.AssetMetadataProjection;
+import com.zw3rk.bean.index.Cip25RecordSource;
 import com.zw3rk.bean.index.QueryIndex;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import java.math.BigInteger;
@@ -38,13 +39,11 @@ public final class TokenMetadataResolver {
   private static final HexFormat HEX = HexFormat.of();
 
   private final QueryIndex index;
-  private final AssetMetadataProjection assetMetadata;
+  private final Cip25RecordSource assetMetadata;
   private final OffChainTokenMetadataSource offChain;
 
   public TokenMetadataResolver(
-      QueryIndex index,
-      AssetMetadataProjection assetMetadata,
-      OffChainTokenMetadataSource offChain) {
+      QueryIndex index, Cip25RecordSource assetMetadata, OffChainTokenMetadataSource offChain) {
     this.index = index;
     this.assetMetadata = assetMetadata;
     this.offChain = offChain == null ? OffChainTokenMetadataSource.NONE : offChain;

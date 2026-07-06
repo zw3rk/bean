@@ -33,11 +33,11 @@ import java.util.Objects;
 /** Snapshot projection for source-bearing CNT metadata in {@code sentry.cnt_asset_metadata}. */
 public final class CntAssetMetadataSnapshotProjection implements SnapshotProjection {
 
-  private final AssetMetadataProjection assetMetadata;
+  private final Cip25RecordSource assetMetadata;
   private final OffChainTokenMetadataSource offChain;
 
   public CntAssetMetadataSnapshotProjection(
-      AssetMetadataProjection assetMetadata, OffChainTokenMetadataSource offChain) {
+      Cip25RecordSource assetMetadata, OffChainTokenMetadataSource offChain) {
     this.assetMetadata = assetMetadata;
     this.offChain = offChain == null ? OffChainTokenMetadataSource.NONE : offChain;
   }
@@ -49,7 +49,7 @@ public final class CntAssetMetadataSnapshotProjection implements SnapshotProject
 
   public static int emitFromQueryIndex(
       ProjectionContext context,
-      AssetMetadataProjection assetMetadata,
+      Cip25RecordSource assetMetadata,
       Cip26Registry cip26,
       ProjectionSink sink) {
     return emitFromQueryIndex(context, assetMetadata, cip26Source(cip26), sink);
@@ -57,7 +57,7 @@ public final class CntAssetMetadataSnapshotProjection implements SnapshotProject
 
   public static int emitFromQueryIndex(
       ProjectionContext context,
-      AssetMetadataProjection assetMetadata,
+      Cip25RecordSource assetMetadata,
       OffChainTokenMetadataSource offChain,
       ProjectionSink sink) {
     Objects.requireNonNull(context, "context");
@@ -75,7 +75,7 @@ public final class CntAssetMetadataSnapshotProjection implements SnapshotProject
   public static int emitFromOffHeap(
       String network,
       OffHeapIndex index,
-      AssetMetadataProjection assetMetadata,
+      Cip25RecordSource assetMetadata,
       Cip26Registry cip26,
       ProjectionSink sink) {
     Objects.requireNonNull(network, "network");
@@ -87,7 +87,7 @@ public final class CntAssetMetadataSnapshotProjection implements SnapshotProject
   private static int emitRows(
       String network,
       QueryIndex index,
-      AssetMetadataProjection assetMetadata,
+      Cip25RecordSource assetMetadata,
       OffChainTokenMetadataSource offChain,
       ProjectionSink sink) {
     TokenMetadataResolver resolver = new TokenMetadataResolver(index, assetMetadata, offChain);
