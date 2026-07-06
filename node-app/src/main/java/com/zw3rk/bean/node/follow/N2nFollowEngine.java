@@ -19,6 +19,7 @@ package com.zw3rk.bean.node.follow;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.ProtocolException;
+import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchClient;
 import com.zw3rk.bean.network.protocols.blockfetch.FetchedBlockVerifier;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
@@ -30,6 +31,7 @@ import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 
 /**
  * The shared single-upstream N2N follow ENGINE: pipelined ChainSync &rarr; batched BlockFetch
@@ -94,6 +96,9 @@ public final class N2nFollowEngine {
     }
   }
 
+  /** A no-op tip observer — the default when a caller does not gossip the upstream's tip. */
+  private static final Consumer<Tip> IGNORE_TIP = tip -> {};
+
   /**
    * Follow {@code chainSync}/{@code blockFetch} into {@code sink} under {@code policy} until the
    * upstream says Done, the connection drops (the channel ops throw), or {@code running} goes
@@ -105,6 +110,25 @@ public final class N2nFollowEngine {
       FollowSink sink,
       FollowPolicy policy,
       BooleanSupplier running) {
+    return run(chainSync, blockFetch, sink, policy, running, IGNORE_TIP);
+  }
+
+  /**
+   * As {@link #run(ChainSyncClient, BlockFetchClient, FollowSink, FollowPolicy, BooleanSupplier)},
+   * additionally reporting the upstream's advertised {@link Tip} (on intersect, no-intersect, and
+   * every roll-forward) to {@code tipObserver}. The swarm uses this to gossip each sibling's
+   * leading tip into a {@link com.zw3rk.bean.node.relay.SwarmTipGossip fleet-max tracker}
+   * (SW-1b) without any extra dials — it learns from the follows it already runs. The observer must
+   * be cheap and non-throwing (a throw would drop the follow); {@code null} is treated as no-op.
+   */
+  public static int run(
+      ChainSyncClient chainSync,
+      BlockFetchClient blockFetch,
+      FollowSink sink,
+      FollowPolicy policy,
+      BooleanSupplier running,
+      Consumer<Tip> tipObserver) {
+    Consumer<Tip> observeTip = tipObserver == null ? IGNORE_TIP : tipObserver;
     int hotWindowBlocks = policy.hotWindowBlocks();
     boolean sharedWindow = policy.sharedWindow();
 
@@ -126,6 +150,7 @@ public final class N2nFollowEngine {
     boolean reanchoring = false;
     ChainSyncMessage intersect = chainSync.findIntersect(checkpoints);
     if (intersect instanceof ChainSyncMessage.IntersectNotFound notFound) {
+      observeTip.accept(notFound.tip()); // gossip the sibling's tip even when we share no point
       if (sharedWindow && sink.headerCount() > 0) {
         // EXTEND-ONLY swarm invariant (#33 RCA): a swarm follower is NEVER a rollback/clear
         // authority over the shared, producer-filled window. A sibling that shares no resume point
@@ -242,6 +267,7 @@ public final class N2nFollowEngine {
     if (!(intersect instanceof ChainSyncMessage.IntersectFound found)) {
       throw new ProtocolException("upstream offered no usable intersection: " + intersect);
     }
+    observeTip.accept(found.tip()); // gossip the resolved upstream's leading tip (SW-1b fleet-max)
 
     long received = received(sink);
     long tip = found.tip().blockNo();
@@ -270,6 +296,7 @@ public final class N2nFollowEngine {
       switch (update) {
         case ChainSyncMessage.RollForward rollForward -> {
           cursorPositioned = true;
+          observeTip.accept(rollForward.tip()); // gossip the sibling's advancing tip (SW-1b)
           BlockHeader header = BlockHeader.decode(rollForward.header());
           if (!header.isParsed()) {
             // The relay can only window an era whose header codec is implemented. Fail loudly at a

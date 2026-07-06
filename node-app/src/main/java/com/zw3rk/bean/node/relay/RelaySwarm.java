@@ -16,12 +16,17 @@
  */
 package com.zw3rk.bean.node.relay;
 
+import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.node.follow.FollowDial;
 import com.zw3rk.bean.node.follow.FollowPolicy;
 import com.zw3rk.bean.node.follow.FollowSession;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.OptionalLong;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * The fly.io diffusion swarm (#58 W8): each relay machine follows every other machine in the app
@@ -59,11 +64,45 @@ final class RelaySwarm implements AutoCloseable {
   private static final long DISCOVERY_POLL_MILLIS = 15_000;
   private static final int KEEP_ALIVE_COOKIE = 0x5357; // "SW"
 
+  /**
+   * SW-1 backhaul-watchdog knobs (task #171). The swarm followers redistribute the single anycast
+   * feed but — unlike the fed ingress ({@code #90}/{@code #155}) — carried no wall-clock backstop,
+   * so a feed freeze stranded non-fed regions ~1165 blocks behind with no absolute-lag signal.
+   *
+   * <ul>
+   *   <li>{@code STALL_DEADLINE_MILLIS} — how long the served tip may stay frozen before the
+   *       machine declares itself maybe-stale. Matches the ingress {@code #155} carry-watchdog (180
+   *       s): generous by design so a genuinely quiet chain is never a false teardown (a false one
+   *       only costs a cheap extend-only re-anchor), yet far below the manual-restart-only outage
+   *       it cures.
+   *   <li>{@code LAG_MARGIN_BLOCKS} — re-anchor only when a sibling leads by more than this, so a
+   *       one/two-block momentary gap on a live chain never trips a directed re-anchor.
+   *   <li>{@code GOSSIP_TTL_MILLIS} — how long a sibling's last-observed tip stays eligible to be
+   *       the fleet-max; well above the discovery/reconnect cadence so a briefly-quiet live sibling
+   *       is not dropped, but bounded so a departed sibling's stale max cannot pin a ghost leader.
+   * </ul>
+   */
+  static final long STALL_DEADLINE_MILLIS = 180_000;
+
+  static final long LAG_MARGIN_BLOCKS = 3;
+  static final long GOSSIP_TTL_MILLIS = 120_000;
+  static final long WATCHDOG_POLL_MILLIS = 15_000;
+
   private final SwarmPeers peers;
   private final int peerPort; // the peers' relay fan-out port (they serve ChainSync there)
   private final long networkMagic;
   private final WindowedChainReader window;
   private final BooleanSupplier running;
+  // SW-1b leading-tip gossip (fleet-max learned from our own sibling follows) + the SW-1a
+  // wall-clock
+  // staleness watchdog that drives a directed extend-only re-anchor to the leader when maybe-stale.
+  private final SwarmTipGossip gossip;
+  private final SwarmBackhaulWatchdog watchdog;
+  // At most one directed re-anchor follow in flight at a time: the watchdog poll fires repeatedly
+  // while a machine stays stale, but the recovery follow parks at the leader tip, so without this
+  // guard each poll would spawn another concurrent follow to the same leader — thrash. Reset when
+  // the follow ends, so a later poll can retry if the machine is still stale.
+  private final AtomicBoolean reanchorInFlight = new AtomicBoolean(false);
 
   RelaySwarm(
       SwarmPeers peers,
@@ -76,12 +115,81 @@ final class RelaySwarm implements AutoCloseable {
     this.networkMagic = networkMagic;
     this.window = window;
     this.running = running;
+    this.gossip = new SwarmTipGossip(GOSSIP_TTL_MILLIS * 1_000_000L);
+    this.watchdog =
+        new SwarmBackhaulWatchdog(
+            () -> window.tip().blockNo(),
+            gossip,
+            LAG_MARGIN_BLOCKS,
+            STALL_DEADLINE_MILLIS * 1_000_000L,
+            WATCHDOG_POLL_MILLIS,
+            this::reanchorToLeader,
+            running,
+            System::nanoTime);
   }
 
-  /** Start discovery + the per-peer header-follow manager (both on virtual threads). */
+  /** Start discovery + the per-peer header-follow manager + the SW-1 backhaul watchdog. */
   void start() {
     peers.start(DISCOVERY_POLL_MILLIS, running);
     Thread.ofVirtual().name("swarm-manager").start(this::manage);
+    watchdog.start();
+  }
+
+  /**
+   * The fleet-max block-number supplier for the heartbeat's absolute-lag (SW-1a) signal — so a
+   * quiet machine at the fleet-leading tip is not falsely flagged, and one frozen behind a
+   * known-higher tip is. Empty until a sibling tip is observed.
+   */
+  Supplier<OptionalLong> fleetMaxBlockSupplier() {
+    return () -> gossip.fleetMaxBlockNo(System.nanoTime());
+  }
+
+  /**
+   * SW-1b directed re-anchor: a maybe-stale machine actively follows the sibling holding the
+   * fleet-max tip (rather than waiting to happen to be following it and hit {@code
+   * IntersectNotFound}). It runs the ordinary <b>shared-window</b> swarm follow against the leader,
+   * which is extend-only by construction ({@code N2nFollowEngine} advances the window forward — a
+   * normal roll-forward, or the extend-only {@code reanchorAhead} when the leader's floor is above
+   * us — and never {@code rollbackTo(ORIGIN)}), so it cannot re-open the #33 wipe cascade nor
+   * thrash under reconnects. A dropped dial is swallowed; the watchdog retries next poll.
+   */
+  private void reanchorToLeader(SwarmTipGossip.Leader leader) {
+    // Non-blocking from the watchdog poll: spawn the recovery follow (it parks at the leader tip)
+    // on its own thread, guarded so only ONE runs at a time (no thrash under repeated staleness).
+    if (!reanchorInFlight.compareAndSet(false, true)) {
+      return; // a directed re-anchor is already catching us up — let it finish
+    }
+    Thread.ofVirtual()
+        .name("swarm-reanchor-" + leader.host())
+        .start(
+            () -> {
+              FollowDial dial =
+                  new FollowDial(
+                      networkMagic,
+                      CONNECT_TIMEOUT_MILLIS,
+                      KEEP_ALIVE_COOKIE,
+                      /* initialProbe= */ false);
+              try {
+                FollowSession.followOnce(
+                    leader.host(),
+                    peerPort,
+                    dial,
+                    window,
+                    FollowPolicy.swarm(HOT_WINDOW_BLOCKS),
+                    /* txForward= */ null,
+                    running,
+                    tipObserver(leader.host()));
+              } catch (RuntimeException dropped) {
+                // leader dial/handshake failed or dropped — the watchdog retries on its next poll
+              } finally {
+                reanchorInFlight.set(false);
+              }
+            });
+  }
+
+  /** Report a followed sibling's advertised tip into the fleet-max gossip (SW-1b). */
+  private Consumer<Tip> tipObserver(String host) {
+    return tip -> gossip.observe(host, tip.blockNo(), tip.point(), System.nanoTime());
   }
 
   @Override
@@ -137,7 +245,11 @@ final class RelaySwarm implements AutoCloseable {
                       window,
                       FollowPolicy.swarm(HOT_WINDOW_BLOCKS),
                       /* txForward= */ null,
-                      running);
+                      running,
+                      // SW-1b: gossip this sibling's advertised tip into the fleet-max tracker, so
+                      // a
+                      // maybe-stale machine can find + re-anchor to the leader (no extra dials).
+                      tipObserver(host));
                 } catch (RuntimeException dropped) {
                   // connection dropped / handshake refused — fall through to the backoff
                 }

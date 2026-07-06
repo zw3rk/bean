@@ -371,10 +371,18 @@ public final class RelayService implements AutoCloseable {
             // for the shared fly-proxy socket source, as a WG/SSH forwarder does). Off ⇒ unchanged.
             config.expectProxyHeader());
     // The relay-fleet heartbeat reads the peer registry + the served window tip (no new upstream
-    // plumbing) and emits one scrapable line per interval; started/stopped with the service.
+    // plumbing) and emits one scrapable line per interval; started/stopped with the service. When
+    // the swarm is joined, it also reads the swarm's fleet-max leading-tip gossip so the stall
+    // signal is SW-1a absolute-lag (a machine at the leading tip is not falsely flagged, one frozen
+    // behind a known-higher tip is); without a swarm it falls back to coarse forward-progress.
     this.heartbeat =
         new RelayHeartbeat(
-            peerRegistry, window::tip, config.networkMagic(), HEARTBEAT_INTERVAL_MILLIS);
+            peerRegistry,
+            window::tip,
+            config.networkMagic(),
+            HEARTBEAT_INTERVAL_MILLIS,
+            System.out::println,
+            swarm != null ? swarm.fleetMaxBlockSupplier() : java.util.OptionalLong::empty);
     // PeerSharing self-advertisement (#131 pattern): when an advertise address is configured, the
     // relay advertises PeerSharingEnabled (willingness 1) and serves the responder, returning ITS
     // OWN public address — typically the fly anycast IPv4 + this network's fan-out port. Peers then

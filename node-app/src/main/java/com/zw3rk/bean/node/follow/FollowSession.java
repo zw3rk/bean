@@ -19,6 +19,7 @@ package com.zw3rk.bean.node.follow;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.protocols.ProtocolException;
+import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchClient;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
@@ -28,6 +29,7 @@ import com.zw3rk.bean.network.protocols.keepalive.KeepAliveRunner;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxProvider;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Client;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 
 /**
  * The shared DIAL-side follow shell (#58 W2.3): bring up ONE initiator follow connection — dial,
@@ -59,6 +61,24 @@ public final class FollowSession {
       FollowPolicy policy,
       TxProvider txForward,
       BooleanSupplier running) {
+    return followOnce(host, port, dial, sink, policy, txForward, running, null);
+  }
+
+  /**
+   * As {@link #followOnce(String, int, FollowDial, FollowSink, FollowPolicy, TxProvider,
+   * BooleanSupplier)}, additionally gossiping the upstream's advertised {@link Tip} to {@code
+   * tipObserver} (SW-1b — the swarm learns each sibling's leading tip from the follows it already
+   * runs). {@code null} ⇒ no gossip.
+   */
+  public static int followOnce(
+      String host,
+      int port,
+      FollowDial dial,
+      FollowSink sink,
+      FollowPolicy policy,
+      TxProvider txForward,
+      BooleanSupplier running,
+      Consumer<Tip> tipObserver) {
     try (Mux mux = Mux.connectTcp(host, port, dial.handshakeTimeoutMillis())) {
       HandshakeResult handshake =
           HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), dial.networkMagic());
@@ -96,7 +116,7 @@ public final class FollowSession {
       }
       ChainSyncClient chainSync = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
       BlockFetchClient blockFetch = new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH));
-      return N2nFollowEngine.run(chainSync, blockFetch, sink, policy, running);
+      return N2nFollowEngine.run(chainSync, blockFetch, sink, policy, running, tipObserver);
     }
   }
 }
