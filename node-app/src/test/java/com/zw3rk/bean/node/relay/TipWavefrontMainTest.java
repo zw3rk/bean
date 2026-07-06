@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.relay;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
@@ -39,6 +40,24 @@ final class TipWavefrontMainTest {
   void emptyInputRendersAHelpfulEmptyLine() {
     String out = TipWavefrontMain.run(List.of("noise", "more noise"), 12);
     assertTrue(out.contains("no [tip-arrival] lines"), out);
+  }
+
+  @Test
+  void isCsvDetectsTheFlag() {
+    assertTrue(TipWavefrontMain.isCsv(new String[] {"--csv"}));
+    assertTrue(TipWavefrontMain.isCsv(new String[] {"--recent", "5", "--csv"}));
+    assertFalse(TipWavefrontMain.isCsv(new String[] {"--aggregate"}));
+    assertFalse(TipWavefrontMain.isCsv(new String[] {}));
+  }
+
+  @Test
+  void runCsvEmitsTheAlignedWavefrontAsCsv() {
+    String a = TipWavefront.toObsTsv("framachine0", "fra", tip(50000, 1000, "aabbccdd"));
+    String b = TipWavefront.toObsTsv("iadmachine0", "iad", tip(50000, 1400, "aabbccdd"));
+    String csv = TipWavefrontMain.runCsv(List.of("fly banner noise", a, b));
+    assertTrue(csv.startsWith(TipWavefront.CSV_HEADER + "\n"), csv);
+    assertTrue(csv.contains("fra,framachine0,pull,1000,0,true"), csv);
+    assertTrue(csv.contains("iad,iadmachine0,pull,1400,400,false"), csv);
   }
 
   @Test

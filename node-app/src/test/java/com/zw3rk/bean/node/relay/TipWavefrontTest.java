@@ -133,6 +133,81 @@ final class TipWavefrontTest {
   }
 
   @Test
+  void alignExposesThePerMachineIngestPath() {
+    // The via each machine FIRST saw the block by is carried into the aligned arrival
+    // (leader-first),
+    // so the render can split direct/anycast-fed (pull) vs swarm-fed (push/swarm-hdr) hops.
+    List<Observation> input =
+        List.of(
+            arriveVia("framachine0", "fra", 50000, 1000, "aabbccdd", "pull"),
+            arriveVia("iadmachine0", "iad", 50000, 1300, "aabbccdd", "push"),
+            arriveVia("grumachine0", "gru", 50000, 1900, "aabbccdd", "swarm-hdr"));
+    List<Arrival> arr = TipWavefront.align(input).get(0).arrivals();
+    assertEquals("pull", arr.get(0).via()); // leader fed directly from the anycast/upstream
+    assertEquals("push", arr.get(1).via());
+    assertEquals("swarm-hdr", arr.get(2).via());
+  }
+
+  @Test
+  void toCsvEmitsHeaderThenARowPerRegionWithDeltaLeaderAndSlowestHop() {
+    // fra leads @1000; iad +300; gru +900 (hops 300, 600 → slowest 600). Known by construction.
+    List<Observation> input =
+        List.of(
+            arriveVia("framachine0", "fra", 50000, 1000, "aabbccdd", "pull"),
+            arriveVia("iadmachine0", "iad", 50000, 1300, "aabbccdd", "push"),
+            arriveVia("grumachine0", "gru", 50000, 1900, "aabbccdd", "swarm-hdr"));
+    String csv = TipWavefront.toCsv(TipWavefront.align(input));
+    String[] rows = csv.stripTrailing().split("\n");
+
+    assertEquals(TipWavefront.CSV_HEADER, rows[0]);
+    assertEquals(4, rows.length); // header + 3 arrivals
+
+    // Leader row: delta 0, is_leader true, via pull, slowest_hop 600, spread 900.
+    assertEquals(
+        "preview,50000,1000000,aabbccdd,fra,framachine0,pull,1000,0,true,600,900", rows[1]);
+    // Laggards: is_leader false, monotone delta, per-block slowest_hop/spread repeated.
+    assertEquals(
+        "preview,50000,1000000,aabbccdd,iad,iadmachine0,push,1300,300,false,600,900", rows[2]);
+    assertEquals(
+        "preview,50000,1000000,aabbccdd,gru,grumachine0,swarm-hdr,1900,900,false,600,900", rows[3]);
+  }
+
+  @Test
+  void toCsvOrdersMostRecentBlockFirstAndTiedLeadersAreBothLeader() {
+    // Two blocks (most-recent first) + a tie at the leader instant on block 50000.
+    List<Observation> input =
+        List.of(
+            arriveVia("framachine0", "fra", 50000, 1000, "aaaa1111", "pull"),
+            arriveVia("iadmachine0", "iad", 50000, 1000, "aaaa1111", "pull"), // tie → both leaders
+            arriveVia("framachine0", "fra", 50001, 3000, "bbbb2222", "push"));
+    String csv = TipWavefront.toCsv(TipWavefront.align(input));
+    String[] rows = csv.stripTrailing().split("\n");
+
+    assertEquals(4, rows.length); // header + 1 (blk 50001) + 2 (blk 50000)
+    assertTrue(rows[1].startsWith("preview,50001,"), rows[1]); // most-recent block first
+    assertTrue(rows[2].contains(",0,true,"), rows[2]); // tied leaders both delta 0 / is_leader true
+    assertTrue(rows[3].contains(",0,true,"), rows[3]);
+  }
+
+  @Test
+  void csvOnNoObservationsIsHeaderOnly() {
+    // Optional-safe: no arrivals ⇒ a header-only CSV (the R renderer then draws the empty-note
+    // PDF).
+    String csv = TipWavefront.csv(List.of("fly banner noise", "not an OBS line"));
+    assertEquals(TipWavefront.CSV_HEADER + "\n", csv);
+  }
+
+  @Test
+  void csvFromObsLinesAlignsAcrossMachines() {
+    String a = TipWavefront.toObsTsv("framachine0", "fra", tip(50000, 1000, "aabbccdd"));
+    String b = TipWavefront.toObsTsv("iadmachine0", "iad", tip(50000, 1400, "aabbccdd"));
+    String csv = TipWavefront.csv(List.of("noise", a, b));
+    assertTrue(csv.startsWith(TipWavefront.CSV_HEADER + "\n"), csv);
+    assertTrue(csv.contains("fra,framachine0,pull,1000,0,true"), csv);
+    assertTrue(csv.contains("iad,iadmachine0,pull,1400,400,false"), csv);
+  }
+
+  @Test
   void aggregateRendersRecentBlocksWithSlowestHop() {
     String obs1 = TipWavefront.toObsTsv("framachine0", "fra", tip(50000, 1000, "aabbccdd"));
     String obs2 = TipWavefront.toObsTsv("gpumachine0", "gru", tip(50000, 1900, "aabbccdd"));
@@ -146,5 +221,10 @@ final class TipWavefrontTest {
 
   private static TipArrival tip(long blk, long tms, String hash8) {
     return new TipArrival("preview", blk, blk * 20, hash8, "pull", tms);
+  }
+
+  private static Observation arriveVia(
+      String mach, String region, long blk, long tms, String hash8, String via) {
+    return new Observation(mach, region, new TipArrival("preview", blk, blk * 20, hash8, via, tms));
   }
 }

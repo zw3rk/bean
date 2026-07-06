@@ -37,6 +37,14 @@ import java.util.List;
  * <pre>
  *   … OBS-line collector … | gradle -q :node-app:relayTipWavefront -PwavefrontArgs="--aggregate [--recent N]"
  * </pre>
+ *
+ * <p>The {@code --csv} mode emits the SAME aligned wavefront (TW-1b / task #174) as CSV instead of
+ * the console table, so the R renderer ({@code scripts/relay-wavefront-plot.R}) can draw the
+ * diffusion front, the per-region convergence, and the per-region slowness as a PDF:
+ *
+ * <pre>
+ *   … OBS-line collector … | gradle -q :node-app:relayTipWavefront -PwavefrontArgs="--csv"
+ * </pre>
  */
 public final class TipWavefrontMain {
 
@@ -51,6 +59,27 @@ public final class TipWavefrontMain {
    */
   public static String run(List<String> obsLines, int recentBlocks) {
     return TipWavefront.aggregate(obsLines, Math.max(1, recentBlocks));
+  }
+
+  /**
+   * The pure CSV projection: parse the collected {@code OBS} lines, align, emit the whole aligned
+   * wavefront as CSV (one row per block×region). Emits ALL aligned blocks — the R renderer windows
+   * Panel A itself and needs the full history for the convergence panel. Testable without stdin.
+   */
+  public static String runCsv(List<String> obsLines) {
+    return TipWavefront.csv(obsLines);
+  }
+
+  /**
+   * Whether the args select the {@code --csv} projection (else the default {@code --aggregate}).
+   */
+  static boolean isCsv(String[] args) {
+    for (String a : args) {
+      if ("--csv".equals(a)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /** Parse {@code [--recent N]} out of the args, defaulting to {@link #DEFAULT_RECENT}. */
@@ -76,6 +105,6 @@ public final class TipWavefrontMain {
         lines.add(line);
       }
     }
-    System.out.print(run(lines, recent));
+    System.out.print(isCsv(args) ? runCsv(lines) : run(lines, recent));
   }
 }
