@@ -344,7 +344,17 @@ public final class ForgeLoop {
   // leadership schedule. The LED-but-skipped reasons (KES / forgeable-gate / tip-moved) and the
   // tip-gap on a forged slot are logged unconditionally — they fire only on led slots (rare), and
   // the tip-gap surfaces forge-on-stale-tip orphans (a large gap ⇒ we forged on a stale tip).
-  private static final boolean LOG_DECISIONS = Boolean.getBoolean("bean.forge.log.decisions");
+  //
+  // #164: this is an INSTANCE field (default from the system property), not a static constant, so a
+  // single loop — e.g. the never-forging preprod producer under investigation — can flip it on
+  // independently, and tests can drive the routing. When on, forgeSlot emits the 🎲 verdict via the
+  // async telemetry drain AFTER tVrf is sampled (see forgeSlot), so the verbose sigmaStr/
+  // leaderFraction formatting + synchronized printf never inflate the measured vrf stage (the
+  // observer effect that made preprod/preview vrf_ms read ~0.4–2.7 ms) nor sit on the announce
+  // path.
+  private static final boolean LOG_DECISIONS_DEFAULT =
+      Boolean.getBoolean("bean.forge.log.decisions");
+  private volatile boolean logDecisions = LOG_DECISIONS_DEFAULT;
 
   /** Short pool-id label (Blake2b-224(issuerColdVkey) hex prefix) for the forge-decision logs. */
   private final String poolLabel;
@@ -459,6 +469,18 @@ public final class ForgeLoop {
   }
 
   /**
+   * #164: enable/disable the per-slot 🎲 forge-decision log for THIS loop (default: the {@code
+   * -Dbean.forge.log.decisions} system property). Diagnostic only — never a correctness input; the
+   * emit is routed through the {@link ForgeTelemetrySink} off the forge critical path and is
+   * sampled AFTER the vrf-stage timing, so enabling it perturbs neither the forged bytes nor the
+   * measured {@code vrf_ms}. Kept per-loop so a single never-forging producer can be traced without
+   * turning the verbose log on fleet-wide.
+   */
+  public void setLogDecisions(boolean enabled) {
+    this.logDecisions = enabled;
+  }
+
+  /**
    * Install the optional {@link LeaderVrfCache} the forge consults for the slot's leader VRF cert
    * before recomputing it (the #75 leadership schedule's already-proved cert). Set once at wiring;
    * null restores the default (never cached ⇒ always recompute), so the forge is unchanged when no
@@ -562,19 +584,32 @@ public final class ForgeLoop {
       // behaviour) — byte-identical, never wrong.
       led = BlockForge.isLeader(cert, sigma, activeSlotCoeff);
     }
-    if (LOG_DECISIONS) {
+    // The vrf stage ENDS here — sampled BEFORE the (optional) decision log so vrf_ms is the true
+    // leadership cost (a #129 cache hit is ~0.03 ms), never the sigmaStr (BigDecimal divide) +
+    // leaderFraction (BigInteger→double over the 64-byte VRF output) + synchronized printf the
+    // decision log runs. Those were MEASURED inside t0→tVrf when -Dbean.forge.log.decisions=true,
+    // inflating preprod/preview vrf_ms to ~0.4–2.7 ms — an observer effect, not a cache miss
+    // (#164).
+    long tVrf = System.nanoTime();
+    if (logDecisions) {
       // Verbose, every slot (gated): the live σ + VRF draw + verdict. σ=0 ⇒ never leads (preprod
       // no-forge suspect); a led=false at a scheduled leader slot ⇒ live σ/η disagrees with the
-      // schedule emitter.
-      System.out.printf(
-          "🎲 [forge] pool=%s slot=%d σ=%s leaderFrac=%.4f led=%b%n",
-          poolLabel, slot, sigmaStr(sigma), leaderFraction(cert.output()), led);
+      // schedule emitter. #164: route it through the async telemetry drain (like the ⚒️ forge log
+      // below) and compute sigmaStr/leaderFraction INSIDE the task, so both the
+      // BigDecimal/BigInteger
+      // formatting and the synchronized printf leave the forge critical path entirely — tVrf is
+      // already sampled, so none of this counts against the vrf stage.
+      final boolean ledForLog = led;
+      telemetrySink.submit(
+          () ->
+              System.out.printf(
+                  "🎲 [forge] pool=%s slot=%d σ=%s leaderFrac=%.4f led=%b%n",
+                  poolLabel, slot, sigmaStr(sigma), leaderFraction(cert.output()), ledForLog));
     }
     if (!led) {
       lastDecision = new ForgeDecision(slot, OutcomeReason.NOT_LED);
       return Optional.empty();
     }
-    long tVrf = System.nanoTime();
 
     // 2. KES window: the slot's period must lie within the opcert's evolution window — [0,
     //    maxKesEvolutions), the genesis bound the network enforces (CONS-7), not the KES scheme's
@@ -669,7 +704,8 @@ public final class ForgeLoop {
             : DijkstraBlock.absentLeiosCertSegment();
     if (forgeDijkstra) {
       // Dijkstra arm-8 ranking block: the four Conway body segments + two certificate segments
-      // (leios_cert, peras_cert). A no-cert block carries the canonical nil (0xf6) for leios_cert; a
+      // (leios_cert, peras_cert). A no-cert block carries the canonical nil (0xf6) for leios_cert;
+      // a
       // CertRB carries the encoded LeiosCertificate. peras_cert is always nil here. The
       // block_body_hash binds over all six segments (DijkstraBlock.bodyHash).
       List<byte[]> segments =
