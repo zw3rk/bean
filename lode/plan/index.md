@@ -22,6 +22,7 @@ title: "plan/ index"
 - [bean-index — Leios/Dijkstra support](bean-index-leios.md)
 - [bean-index R interface - tidy analytics client for indexer and sentry data](bean-index-r-interface-prd.md)
 - [bean-index — remaining-work roadmap](bean-index-roadmap.md)
+- [Zero-downtime bean-index restart — serve-during-bootstrap](bean-index-zero-downtime-restart.md)
 - [bean-sentry — componentize onto master](bean-sentry-componentize.md)
 - [bean-sentry-coordinator — body-dedup + R2 write broker](bean-sentry-coordinator.md)
 - [bean-sentry — deploy-agent handoff](bean-sentry-deploy-handoff.md)

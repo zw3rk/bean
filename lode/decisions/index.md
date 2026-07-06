@@ -45,3 +45,4 @@ title: "decisions/ index"
 - [ADR-0034: Coalesced settlement fsync on the async settler](0034-coalesced-settlement-fsync.md)
 - [ADR-0035: Ouroboros Leios (Linear, CIP-0164) architecture](0035-leios-architecture.md)
 - [ADR-0036: Anchor re-resolution and UNFETCHABLE reasons — decision](0036-anchor-reresolution-and-unfetchable-reasons.md)
+- [ADR-0037: Zero-downtime bean-index restart — serve-during-bootstrap](0037-bean-index-zero-downtime-restart.md)

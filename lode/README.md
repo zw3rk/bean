@@ -94,6 +94,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [decisions/0034-coalesced-settlement-fsync.md](decisions/0034-coalesced-settlement-fsync.md) — ADR-0034: Coalesced settlement fsync on the async settler
 - [decisions/0035-leios-architecture.md](decisions/0035-leios-architecture.md) — ADR-0035: Ouroboros Leios (Linear, CIP-0164) architecture
 - [decisions/0036-anchor-reresolution-and-unfetchable-reasons.md](decisions/0036-anchor-reresolution-and-unfetchable-reasons.md) — ADR-0036: Anchor re-resolution and UNFETCHABLE reasons — decision
+- [decisions/0037-bean-index-zero-downtime-restart.md](decisions/0037-bean-index-zero-downtime-restart.md) — ADR-0037: Zero-downtime bean-index restart — serve-during-bootstrap
 - [glossary.md](glossary.md) — Glossary
 - [handoff/2026-07-02-cardanoscan-surface-infra-followups.md](handoff/2026-07-02-cardanoscan-surface-infra-followups.md) — Handoff — cardanoscan-surface infra follow-ups
 - [handoff/2026-07-02-cnt-dex.md](handoff/2026-07-02-cnt-dex.md) — CNT/DEX review-fix handoff
@@ -127,6 +128,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/bean-index-leios.md](plan/bean-index-leios.md) — bean-index — Leios/Dijkstra support
 - [plan/bean-index-r-interface-prd.md](plan/bean-index-r-interface-prd.md) — bean-index R interface - tidy analytics client for indexer and sentry data
 - [plan/bean-index-roadmap.md](plan/bean-index-roadmap.md) — bean-index — remaining-work roadmap
+- [plan/bean-index-zero-downtime-restart.md](plan/bean-index-zero-downtime-restart.md) — Zero-downtime bean-index restart — serve-during-bootstrap
 - [plan/bean-sentry-componentize.md](plan/bean-sentry-componentize.md) — bean-sentry — componentize onto master
 - [plan/bean-sentry-coordinator.md](plan/bean-sentry-coordinator.md) — bean-sentry-coordinator — body-dedup + R2 write broker
 - [plan/bean-sentry-deploy-handoff.md](plan/bean-sentry-deploy-handoff.md) — bean-sentry — deploy-agent handoff
