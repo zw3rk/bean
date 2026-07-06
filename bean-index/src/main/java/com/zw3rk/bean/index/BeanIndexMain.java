@@ -20,7 +20,9 @@ import com.zw3rk.bean.index.anchor.AnchorArchiveJob;
 import com.zw3rk.bean.index.anchor.AnchorFeed;
 import com.zw3rk.bean.index.anchor.AnchorMetadataParser;
 import com.zw3rk.bean.index.anchor.AnchorResolver;
+import com.zw3rk.bean.index.anchor.AnchorRetryJob;
 import com.zw3rk.bean.index.anchor.ClickHouseAnchorSink;
+import com.zw3rk.bean.index.anchor.ClickHouseFailedAnchorSource;
 import com.zw3rk.bean.index.anchor.FsBlobStore;
 import com.zw3rk.bean.index.anchor.JsonlAnchorSink;
 import com.zw3rk.bean.index.anchor.MetadataAnchorSink;
@@ -34,6 +36,7 @@ import com.zw3rk.bean.index.backend.ProjectionSeed;
 import com.zw3rk.bean.index.backend.ProjectionSnapshot;
 import com.zw3rk.bean.index.backend.RocksDbBackendFactory;
 import com.zw3rk.bean.index.backend.SnapshotBackendFactory;
+import com.zw3rk.bean.index.backfill.ClickHouseClient;
 import com.zw3rk.bean.index.cnt.Cip26TokenRegistrySource;
 import com.zw3rk.bean.index.cnt.OffChainTokenMetadataSource;
 import com.zw3rk.bean.index.dex.DexPoolTracker;
@@ -260,6 +263,11 @@ public final class BeanIndexMain {
       leios.startFollower();
 
       Thread follow = liveFollow(opts, ingestor, tipBlocks);
+      // ADR-0036: the bounded, non-destructive UNFETCHABLE/MISMATCH re-resolution pass(es) —
+      // a one-shot recovery trigger and/or a periodic low-cadence self-heal. Reads the failed set
+      // from ClickHouse (not the projection) and re-archives through the same sink. No-op unless a
+      // retry flag is set.
+      startAnchorRetry(opts, network);
       ImmutableDb dbToClose = db;
       AutoCloseable tipBlockRollbackSubscriptionToClose = tipBlockRollbackSubscription;
       AutoCloseable projectionCheckpointSubscriptionToClose = projectionCheckpointSubscription;
@@ -2560,6 +2568,98 @@ public final class BeanIndexMain {
   }
 
   record AnchorArchiveState(AnchorArchiveJob job, ExecutorService executor) {}
+
+  /**
+   * Wire the ADR-0036 anchor re-resolution passes. Fires background virtual threads for the
+   * requested modes and returns immediately (a no-op if neither is requested):
+   *
+   * <ul>
+   *   <li><b>one-shot</b> — {@code --anchor-refetch-unfetchable} runs a single immediate pass on
+   *       startup (the coverage-recovery trigger);
+   *   <li><b>periodic</b> — {@code --anchor-retry-interval-sec=<n>} (0/absent = disabled) fires a
+   *       low-cadence pass every {@code n} seconds (steady-state self-heal over a shrinking set).
+   * </ul>
+   *
+   * <p>Both read the failed set from ClickHouse ({@code --anchor-archive-clickhouse}) — required,
+   * as the retry reads the failure set from CH, not the (possibly-empty) projection (ADR-0036 §2).
+   * The pass is bounded/rate-limited by {@code --anchor-retry-concurrency} (default 6) and {@code
+   * --anchor-retry-jitter-ms} (default 250). By default only the node's own {@code --network} is
+   * retried; {@code --anchor-retry-all-networks} widens it.
+   */
+  private static void startAnchorRetry(Map<String, String> opts, String network) {
+    boolean oneShot = opts.containsKey("--anchor-refetch-unfetchable");
+    long intervalSec = longOption(opts, "--anchor-retry-interval-sec", 0);
+    if (!oneShot && intervalSec <= 0) {
+      return; // nothing requested
+    }
+    String clickhouse = opts.get("--anchor-archive-clickhouse");
+    if (clickhouse == null) {
+      System.err.println(
+          "[bean-index] anchor retry requires --anchor-archive-clickhouse"
+              + " (it reads the failed set from ClickHouse); skipped");
+      return;
+    }
+    MetadataAnchorSink sink = anchorSink(opts);
+    Path blobDir = Path.of(opts.getOrDefault("--anchor-blob-dir", "anchor-blobs"));
+    MetadataArchive archive =
+        new MetadataArchive(
+            new AnchorResolver(), new FsBlobStore(blobDir), AnchorMetadataParser.standard());
+    ClickHouseClient chReader =
+        new ClickHouseClient(
+            clickhouse,
+            opts.getOrDefault("--anchor-archive-db", "sentry"),
+            opts.getOrDefault("--anchor-archive-user", ""),
+            opts.getOrDefault("--anchor-archive-password", ""));
+    String retryNetwork = opts.containsKey("--anchor-retry-all-networks") ? "" : network;
+    AnchorRetryJob.FailedAnchorSource source =
+        new ClickHouseFailedAnchorSource(chReader, retryNetwork);
+    int concurrency = (int) longOption(opts, "--anchor-retry-concurrency", 6);
+    long jitterMs = longOption(opts, "--anchor-retry-jitter-ms", 250);
+    AnchorRetryJob job = new AnchorRetryJob(source, archive, sink, concurrency, jitterMs);
+
+    if (oneShot) {
+      Thread.ofVirtual()
+          .name("anchor-retry-oneshot")
+          .start(
+              () -> {
+                System.out.println(
+                    "[bean-index] anchor retry (one-shot) starting on ("
+                        + (retryNetwork.isEmpty() ? "all networks" : retryNetwork)
+                        + ")…");
+                try {
+                  AnchorRetryJob.Summary s = job.runOnce(Instant.now().getEpochSecond());
+                  System.out.println("[bean-index] anchor retry (one-shot) done: " + s);
+                } catch (RuntimeException e) {
+                  System.err.println(
+                      "[bean-index] anchor retry (one-shot) failed: " + e.getMessage());
+                }
+              });
+    }
+    if (intervalSec > 0) {
+      Thread.ofVirtual()
+          .name("anchor-retry-timer")
+          .start(
+              () -> {
+                while (!Thread.currentThread().isInterrupted()) {
+                  try {
+                    Thread.sleep(intervalSec * 1000L);
+                  } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                  }
+                  try {
+                    AnchorRetryJob.Summary s = job.runOnce(Instant.now().getEpochSecond());
+                    System.out.println("[bean-index] anchor retry (periodic) done: " + s);
+                  } catch (RuntimeException e) {
+                    System.err.println(
+                        "[bean-index] anchor retry (periodic) failed (retry next cycle): "
+                            + e.getMessage());
+                  }
+                }
+              });
+      System.out.println("[bean-index] anchor retry (periodic) every " + intervalSec + "s enabled");
+    }
+  }
 
   record AnchorArchiveRuntime(Runnable enabler) {
     void enable() {

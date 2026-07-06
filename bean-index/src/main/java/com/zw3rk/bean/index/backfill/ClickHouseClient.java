@@ -81,6 +81,14 @@ public final class ClickHouseClient implements AutoCloseable {
   }
 
   /**
+   * Run a read query ({@code SELECT … FORMAT …}) and return the response body verbatim; body-less
+   * POST. 2xx-or-throw — a non-success surfaces rather than yielding a partial/empty read.
+   */
+  public String query(String sql) {
+    return post(uri(sql), HttpRequest.BodyPublishers.noBody(), "query [" + sql + "]");
+  }
+
+  /**
    * Insert {@code body} (newline-delimited JSON objects) into {@code <database>.<table>} as {@code
    * FORMAT JSONEachRow}. {@code table} may already be qualified ({@code db.name}) or bare
    * (qualified with {@link #database()}).
@@ -106,7 +114,7 @@ public final class ClickHouseClient implements AutoCloseable {
             + "&input_format_json_read_objects_as_strings=1");
   }
 
-  private void post(URI uri, HttpRequest.BodyPublisher body, String what) {
+  private String post(URI uri, HttpRequest.BodyPublisher body, String what) {
     HttpRequest.Builder req =
         HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(60)).POST(body);
     if (!user.isEmpty()) {
@@ -126,6 +134,7 @@ public final class ClickHouseClient implements AutoCloseable {
           new IOException(
               "clickhouse " + what + " HTTP " + resp.statusCode() + ": " + resp.body()));
     }
+    return resp.body();
   }
 
   @Override

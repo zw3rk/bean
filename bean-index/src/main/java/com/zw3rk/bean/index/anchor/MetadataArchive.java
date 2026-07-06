@@ -62,6 +62,11 @@ public final class MetadataArchive {
       String anchorHash,
       String r2ObjectKey,
       String hashVerified,
+      // ADR-0036: the FailReason sub-cause beneath hash_verified, the terminal HTTP status, and the
+      // last URL reached after redirects. Additive/back-compatible with the metadata_anchor schema.
+      String reason,
+      int httpStatus,
+      String finalUrl,
       String ticker,
       String name,
       String homepage,
@@ -78,6 +83,9 @@ public final class MetadataArchive {
       field(b, "anchor_hash", anchorHash).append(',');
       field(b, "r2_object_key", r2ObjectKey).append(',');
       field(b, "hash_verified", hashVerified).append(',');
+      field(b, "reason", reason).append(',');
+      b.append("\"http_status\":").append(httpStatus).append(',');
+      field(b, "final_url", finalUrl).append(',');
       field(b, "ticker", ticker).append(',');
       field(b, "name", name).append(',');
       field(b, "homepage", homepage).append(',');
@@ -132,16 +140,43 @@ public final class MetadataArchive {
     this.parser = Objects.requireNonNull(parser, "parser");
   }
 
-  /** Fetch + verify {@code rec}; on OK store the blob; return the row to load into ClickHouse. */
+  /**
+   * Fetch + verify {@code rec}; on OK store the blob; return the row to load into ClickHouse. The
+   * per-block path stamps {@code first_seen_onchain = now}.
+   */
   public ArchiveRow archive(AnchorRecord rec, long nowEpochSec) {
+    return archive(rec, nowEpochSec, nowEpochSec);
+  }
+
+  /**
+   * As {@link #archive(AnchorRecord, long)} but with an explicit {@code firstSeenOnchain} — used by
+   * the {@link AnchorRetryJob} to <b>preserve</b> the prior row's first-sight on a re-emit rather
+   * than regressing it to the retry time (ADR-0036 caveat). {@code updatedAt} is still {@code now}
+   * so a fresher OK supersedes the stale row on ReplacingMergeTree merge.
+   */
+  public ArchiveRow archive(AnchorRecord rec, long nowEpochSec, long firstSeenOnchain) {
     String hashHex = HexFormat.of().formatHex(rec.hash());
     String key = "raw/" + rec.network() + "/meta/" + hashHex;
     AnchorResolver.Result res = fetcher.resolve(rec.url(), rec.hash());
+    String reason = res.reason().name();
+    int httpStatus = res.httpStatus();
+    String finalUrl = res.finalUrl();
     return switch (res.verdict()) {
       case OK -> {
         store.put(key, res.bytes());
         AnchorMetadataParser.Parsed labels = parser.parse(rec.kind(), res.bytes());
-        yield row(rec, hashHex, key, "OK", nowEpochSec, nowEpochSec, labels);
+        yield row(
+            rec,
+            hashHex,
+            key,
+            "OK",
+            reason,
+            httpStatus,
+            finalUrl,
+            nowEpochSec,
+            firstSeenOnchain,
+            nowEpochSec,
+            labels);
       }
       case MISMATCH ->
           row(
@@ -149,7 +184,11 @@ public final class MetadataArchive {
               hashHex,
               "",
               "MISMATCH",
+              reason,
+              httpStatus,
+              finalUrl,
               nowEpochSec,
+              firstSeenOnchain,
               nowEpochSec,
               AnchorMetadataParser.Parsed.EMPTY);
       case UNFETCHABLE, BLOCKED ->
@@ -158,7 +197,11 @@ public final class MetadataArchive {
               hashHex,
               "",
               "UNFETCHABLE",
+              reason,
+              httpStatus,
+              finalUrl,
               null,
+              firstSeenOnchain,
               nowEpochSec,
               AnchorMetadataParser.Parsed.EMPTY);
     };
@@ -169,7 +212,11 @@ public final class MetadataArchive {
       String hashHex,
       String objectKey,
       String verdict,
+      String reason,
+      int httpStatus,
+      String finalUrl,
       Long fetchedAt,
+      long firstSeenOnchain,
       long now,
       AnchorMetadataParser.Parsed labels) {
     return new ArchiveRow(
@@ -180,10 +227,13 @@ public final class MetadataArchive {
         hashHex,
         objectKey,
         verdict,
+        reason,
+        httpStatus,
+        orEmpty(finalUrl),
         orEmpty(labels.ticker()),
         orEmpty(labels.name()),
         orEmpty(labels.homepage()),
-        now,
+        firstSeenOnchain,
         fetchedAt,
         now);
   }

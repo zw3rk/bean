@@ -105,6 +105,9 @@ CREATE TABLE IF NOT EXISTS sentry.metadata_anchor
     anchor_hash        String,                   -- Blake2b-256 hex == the R2 content key
     r2_object_key      String,                   -- '' until fetched+verified
     hash_verified      LowCardinality(String),   -- OK | MISMATCH | UNFETCHABLE
+    reason             LowCardinality(String) DEFAULT '', -- FailReason sub-cause beneath hash_verified (ADR-0036); '' = legacy
+    http_status        UInt16 DEFAULT 0,         -- terminal HTTP status (2xx on OK, 4xx/5xx on HTTP_ERROR); 0 otherwise
+    final_url          String DEFAULT '',        -- last URL reached after redirects (shortener target); '' if unknown
     ticker             String,                   -- parsed convenience fields (per kind; '' if none)
     name               String,
     homepage           String,
@@ -114,6 +117,14 @@ CREATE TABLE IF NOT EXISTS sentry.metadata_anchor
 )
 ENGINE = ReplacingMergeTree(updated_at)
 ORDER BY (network, anchor_kind, subject_id, anchor_hash);
+
+-- ADR-0036: record WHY an anchor is unfetchable (additive, back-compatible; idempotent for an
+-- already-created table). reason is the finer axis beneath hash_verified — the OK|MISMATCH|
+-- UNFETCHABLE domain is unchanged (pool-dim/panels/views depend on it). Mirrors the dex_pool_state
+-- ADD COLUMN precedent below.
+ALTER TABLE sentry.metadata_anchor ADD COLUMN IF NOT EXISTS reason      LowCardinality(String) DEFAULT '' AFTER hash_verified;
+ALTER TABLE sentry.metadata_anchor ADD COLUMN IF NOT EXISTS http_status UInt16 DEFAULT 0 AFTER reason;
+ALTER TABLE sentry.metadata_anchor ADD COLUMN IF NOT EXISTS final_url   String DEFAULT '' AFTER http_status;
 
 -- ── enriched: pool dimension (Workstream A; bean-sentry-enrichment-design.md §A) ────────────────
 -- One row per registered pool per epoch it was dumped at — the issuer→pool attribution dimension.

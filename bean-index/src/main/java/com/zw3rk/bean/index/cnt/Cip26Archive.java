@@ -17,6 +17,7 @@
 package com.zw3rk.bean.index.cnt;
 
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.index.anchor.AnchorResolver;
 import com.zw3rk.bean.index.anchor.BlobStore;
 import com.zw3rk.bean.index.anchor.MetadataArchive;
 import java.nio.charset.StandardCharsets;
@@ -52,6 +53,10 @@ public final class Cip26Archive {
         hashHex,
         key,
         "OK",
+        // A CIP-26 registry entry is self-archived, not HTTP-fetched: no fetch reason/status/URL.
+        AnchorResolver.FailReason.NONE.name(),
+        0,
+        "",
         orEmpty(entry.ticker()),
         orEmpty(entry.name()),
         "",
