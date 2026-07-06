@@ -1540,6 +1540,18 @@ public final class BeanIndexMain {
           restoredAccumulators.lifetimeBlocks(),
           restoredAccumulators.lifetimePoolRewards());
     }
+    // Task #81: mark the projection as holding the COMPLETE from-genesis incremental stake when it
+    // was genesis-seeded (folded forward) or restored from a complete (v2) checkpoint, so the
+    // PERIODIC / SHUTDOWN checkpoint write (persistAccountingCheckpoint) keeps the checkpoint
+    // complete instead of downgrading it to the incomplete (v1) form on every tick — which would
+    // re-introduce the boundary-crossing genesis re-fold #73 fixed only for the bootstrap write.
+    if (holdsCompleteFromGenesisStake(
+        checkpointRestoreComplete,
+        seededFromGenesisOrSnapshot,
+        accountingSeedResumeAfter,
+        restoredFromCheckpoint)) {
+      accounting.markHoldsCompleteStake();
+    }
     // Per-epoch history retention for the cardanoscan HISTORICAL pages: the projection snapshots
     // each settled epoch at the boundary tick into this bounded store. Two bounds: --history-epochs
     // for the cheap aggregate snapshots (deep) and --history-reward-epochs for the heavy
@@ -2123,13 +2135,20 @@ public final class BeanIndexMain {
     System.out.println(
         "[bean-index] LSM build folds ledger-accounting from genesis at epoch "
             + ls.currentEpoch());
-    return new LedgerAccountingProjection(
-        ls,
-        EpochSlots.epochOfNetwork(network),
-        shelley.maxLovelaceSupply(),
-        InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH,
-        shelley.slotCoeffInverse(),
-        shelley.epochLength());
+    LedgerAccountingProjection accounting =
+        new LedgerAccountingProjection(
+            ls,
+            EpochSlots.epochOfNetwork(network),
+            shelley.maxLovelaceSupply(),
+            InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH,
+            shelley.slotCoeffInverse(),
+            shelley.epochLength());
+    // Task #81: the LSM build folds the whole chain from genesis into this projection, so its
+    // checkpoint (written by the caller via persistAccountingCheckpoint) must carry the complete
+    // incremental stake — otherwise the first runtime restart off the LSM would re-fold from
+    // genesis.
+    accounting.markHoldsCompleteStake();
+    return accounting;
   }
 
   private static void runRocksDbProjectionRepair(Map<String, String> opts) throws Exception {
@@ -2230,14 +2249,22 @@ public final class BeanIndexMain {
   }
 
   /**
-   * Write the settled ledger-accounting checkpoint (σ / rewards / pots) beside the projection
-   * bundle (plan §W2c) so the next restart restores it rather than re-folding from genesis. Off the
-   * hot path (persist points only). Written only when the accounting ledger is <b>seeded</b>
-   * ({@code currentEpoch ≥ 0}), <b>not degraded</b> (BUG-1: a projection frozen after a short
-   * catch-up must never be checkpointed — its state is stale/incomplete), and its fold tip equals
-   * {@code tip} — so W2b's incremental-stake re-derivation from the persisted UTxO is consistent on
-   * restore; otherwise skipped. Public as a test seam (like {@link #catchUpAccounting}), so the
-   * regression coverage can pin that a degraded projection is not persisted.
+   * Write the settled ledger-accounting checkpoint beside the projection bundle (plan §W2c) so the
+   * next restart restores it rather than re-folding from genesis. Off the hot path (persist points
+   * only — the periodic checkpoint + the shutdown flush + the offline LSM build). Written only when
+   * the accounting ledger is <b>seeded</b> ({@code currentEpoch ≥ 0}), <b>not degraded</b> (BUG-1:
+   * a projection frozen after a short catch-up must never be checkpointed — its state is
+   * stale/incomplete), and its fold tip equals {@code tip}; otherwise skipped.
+   *
+   * <p><b>Task&nbsp;#81.</b> When the projection holds the complete from-genesis incremental stake
+   * ({@link LedgerAccountingProjection#holdsCompleteStake()}) this writes a COMPLETE (v2)
+   * checkpoint — the σ / rewards / pots snapshot <em>plus</em> the full incremental stake +
+   * accumulators — so a boundary-crossing restart folds only the settled delta. Otherwise (a
+   * snapshot seed / v1 restore) it writes the snapshot-style (v1) checkpoint whose incremental
+   * stake the restore re-derives from the persisted UTxO (W2b). Before #81 this <em>always</em>
+   * wrote v1, silently downgrading the complete checkpoint the bootstrap fold (#73) produced on
+   * every periodic tick. Public as a test seam (like {@link #catchUpAccounting}), so the regression
+   * coverage can pin the complete-write + that a degraded projection is not persisted.
    */
   public static void persistAccountingCheckpoint(
       Path projectionsDir, IndexPoint tip, LedgerAccountingProjection accounting)
@@ -2253,10 +2280,19 @@ public final class BeanIndexMain {
     if (accounting.currentEpoch() < 0 || !accounting.tip().map(tip::equals).orElse(false)) {
       return;
     }
+    // Task #81: write a COMPLETE (v2) checkpoint when the projection holds the full from-genesis
+    // incremental stake, so a next restart folds only the settled delta rather than re-folding from
+    // genesis. A snapshot-seeded / v1-restored projection stays on the snapshot-style (v1) write
+    // (stake re-derived from the index on restore). Routed through AccountingCheckpointWriter — the
+    // single assembler the bootstrap + relay catch-up stages share — so the periodic/shutdown write
+    // cannot drift from them.
+    boolean complete = accounting.holdsCompleteStake();
     ProjectionSnapshot checkpoint =
-        AccountingCheckpointStore.write(projectionsDir, tip, accounting.ledger().snapshot());
+        AccountingCheckpointWriter.write(projectionsDir, tip, accounting, complete);
     System.out.println(
-        "[bean-index] persisted ledger-accounting checkpoint at epoch "
+        "[bean-index] persisted "
+            + (complete ? "complete " : "")
+            + "ledger-accounting checkpoint at epoch "
             + accounting.currentEpoch()
             + "; tip="
             + checkpoint.tip());
