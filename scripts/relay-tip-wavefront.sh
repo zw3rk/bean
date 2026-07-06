@@ -37,11 +37,17 @@ fetch_machines() {
     fly machines list --json
   fi
 }
-fetch_logs() { # $1 = machine id → its buffered structured logs on stdout (best-effort; empty on error)
+fetch_logs() { # $1 = machine id → its live structured logs on stdout (best-effort; empty on error)
   if [ -n "$FIXTURE" ]; then
     cat "$FIXTURE/$1.json" 2>/dev/null || true
   else
-    fly logs --no-tail -j --machine "$1" 2>/dev/null || true
+    # STREAM a bounded window — NOT `--no-tail`. The 📥 [tip-arrival] lines are SPARSE (one per adopted
+    # block), and `fly logs --no-tail` returns only a tiny sampled buffer that misses them: verified
+    # live, --no-tail caught 0 arrivals while a live stream caught 34 in 75s. `timeout` bounds the
+    # stream (all machines stream in PARALLEL, so wall-clock ≈ WAVEFRONT_STREAM_SECS, not ×N); the
+    # 124 exit on timeout is the normal path, swallowed by `|| true`.
+    # -k 10: `fly logs` ignores SIGTERM, so force SIGKILL 10s after the deadline (else timeout hangs).
+    timeout -k 10 "${WAVEFRONT_STREAM_SECS:-45}" fly logs -j --machine "$1" 2>/dev/null || true
   fi
 }
 
