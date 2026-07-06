@@ -184,7 +184,7 @@ Acceptance:
 
 ### PF-11 - Add projection runners for block fold and snapshot projections
 
-Status: partially complete in branch.
+Status: proposed.
 
 Depends on: PF-10.
 
@@ -204,7 +204,7 @@ Acceptance:
 
 ### PF-12 - Add table specs for existing public analytics tables
 
-Status: proposed.
+Status: complete in branch.
 
 Depends on: PF-10.
 
@@ -225,17 +225,19 @@ Acceptance:
 
 ### PF-13 - Wire existing exporters through the sink abstraction only
 
-Status: partially complete in branch; enriched metadata fields remain blocked on PF-43.
+Status: complete for `CntDexExportMain` compatibility wiring; enriched metadata
+fields remain blocked on PF-43.
 
 Depends on: PF-10, PF-11, PF-12.
 
 Todos:
 
-- [ ] Route `CntDexExportMain` writes through `ProjectionSink` while preserving
+- [x] Route `CntDexExportMain` writes through `ProjectionSink` while preserving
   current CLI behavior.
-- [ ] Do not yet extract DEX/CNT logic; this is a mechanical compatibility step.
-- [ ] Verify directory and direct ClickHouse sink behavior still match current
-  tests.
+- [x] Do not yet extract DEX/CNT logic; this is a mechanical compatibility step.
+- [x] Verify directory behavior and the `ProjectionSink.rowSink` adapter path
+  against current tests. Direct ClickHouse behavior remains unchanged through
+  the same `JsonEachRowSinks.RowSink` adapter boundary.
 
 Acceptance:
 
