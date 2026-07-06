@@ -57,17 +57,18 @@ import org.junit.jupiter.api.io.TempDir;
  * <p>Pins:
  *
  * <ol>
- *   <li><b>Served at forge-time, no thread hop</b> — the buffer is populated synchronously by {@code
- *       forgeSlot}, and a reader consults it FIRST: a reader over an <em>empty</em> ChainDB that
- *       shares the buffer still serves the forged header immediately (so it was the fast path, not
- *       the ChainDB, that served it), and {@code awaitNextHeader} returns it with a zero timeout (no
- *       wakeup wait).
+ *   <li><b>Served at forge-time, no thread hop</b> — the buffer is populated synchronously by
+ *       {@code forgeSlot}, and a reader consults it FIRST: a reader over an <em>empty</em> ChainDB
+ *       that shares the buffer still serves the forged header immediately (so it was the fast path,
+ *       not the ChainDB, that served it), and {@code awaitNextHeader} returns it with a zero
+ *       timeout (no wakeup wait).
  *   <li><b>Byte-identical</b> — the fast-path header is byte-for-byte the header the ChainDB serve
  *       path produces.
  *   <li><b>BlockFetch answerable</b> — the subsequent {@code block(point)} returns the forged body,
  *       byte-identical to the ChainDB body.
- *   <li><b>Reorg-safe</b> — after a competing fork orphans the forged block, the reader retracts the
- *       buffer so the abandoned header is not re-served; the canonical competitor is served instead.
+ *   <li><b>Reorg-safe</b> — after a competing fork orphans the forged block, the reader retracts
+ *       the buffer so the abandoned header is not re-served; the canonical competitor is served
+ *       instead.
  * </ol>
  */
 final class Regression_169_opportunistic_announce {
@@ -122,8 +123,7 @@ final class Regression_169_opportunistic_announce {
           forged.hash(), viaBuffer.point().hash(), "the buffer (not the empty ChainDB) served it");
 
       // ...and awaitNextHeader returns it with a ZERO timeout: no tip-change wakeup is waited on.
-      ServedHeader awaited =
-          fastOnly.awaitNextHeader(Point.ORIGIN, Duration.ZERO).orElseThrow();
+      ServedHeader awaited = fastOnly.awaitNextHeader(Point.ORIGIN, Duration.ZERO).orElseThrow();
       assertArrayEquals(
           forged.hash(), awaited.point().hash(), "awaitNextHeader serves the forge without a wait");
     }
@@ -144,7 +144,8 @@ final class Regression_169_opportunistic_announce {
     Point forgedPoint = Point.at(forged.slot(), forged.hash());
 
     ChainDbChainReader fast = new ChainDbChainReader(chainDb, false, buffer);
-    ChainDbChainReader plain = new ChainDbChainReader(chainDb); // no buffer ⇒ the ChainDB serve path
+    ChainDbChainReader plain =
+        new ChainDbChainReader(chainDb); // no buffer ⇒ the ChainDB serve path
 
     assertArrayEquals(
         plain.nextHeader(Point.ORIGIN).orElseThrow().header(),
@@ -153,7 +154,8 @@ final class Regression_169_opportunistic_announce {
 
     byte[] plainBody = plain.block(forgedPoint).orElseThrow();
     byte[] fastBody = fast.block(forgedPoint).orElseThrow();
-    assertArrayEquals(plainBody, fastBody, "the fast-path block equals the ChainDB body byte-for-byte");
+    assertArrayEquals(
+        plainBody, fastBody, "the fast-path block equals the ChainDB body byte-for-byte");
     assertTrue(fastBody.length > 0, "the BlockFetch body is non-empty");
     chainDb.close();
   }
@@ -167,9 +169,12 @@ final class Regression_169_opportunistic_announce {
   void reorgRetractsTheBufferSoTheOrphanIsNotReserved(@TempDir Path dir) {
     try (ChainDb chainDb = open(dir.resolve("chain"))) {
       // Seed 0,1; then "forge" block 2 on tip 1 and publish it to the buffer (as forgeSlot does).
-      chainDb.addBlock(new ChainDb.Block(0, 0, hash(0), new byte[0], new byte[] {100}, new byte[] {0}));
-      chainDb.addBlock(new ChainDb.Block(1, 100, hash(1), hash(0), new byte[] {101}, new byte[] {1}));
-      ChainDb.Block ours = new ChainDb.Block(2, 200, hash(2), hash(1), new byte[] {102}, new byte[] {2});
+      chainDb.addBlock(
+          new ChainDb.Block(0, 0, hash(0), new byte[0], new byte[] {100}, new byte[] {0}));
+      chainDb.addBlock(
+          new ChainDb.Block(1, 100, hash(1), hash(0), new byte[] {101}, new byte[] {1}));
+      ChainDb.Block ours =
+          new ChainDb.Block(2, 200, hash(2), hash(1), new byte[] {102}, new byte[] {2});
       assertTrue(chainDb.addBlock(ours), "our block extends the tip");
       PendingHeaderBuffer buffer = new PendingHeaderBuffer();
       buffer.publish(hash(1), 200, hash(2), new byte[] {102}, new byte[] {2});
@@ -197,11 +202,14 @@ final class Regression_169_opportunistic_announce {
       assertArrayEquals(
           hash(22),
           reader.nextHeader(atParent).orElseThrow().point().hash(),
-          "post-reorg: the canonical competitor is served, never the orphan (no re-serve livelock)");
+          "post-reorg: the canonical competitor is served, never the orphan (no re-serve"
+              + " livelock)");
     }
   }
 
-  /** A slot that did not forge (non-leader) publishes nothing, so the reader serves the tip only. */
+  /**
+   * A slot that did not forge (non-leader) publishes nothing, so the reader serves the tip only.
+   */
   @Test
   void nonLeaderForgePublishesNothing(@TempDir Path dir) throws IOException {
     ChainDb chainDb = open(dir.resolve("chain"));

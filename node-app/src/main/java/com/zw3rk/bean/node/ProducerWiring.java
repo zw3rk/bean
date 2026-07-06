@@ -406,6 +406,12 @@ final class ProducerWiring {
       // each canonical adopt; in AUTO mode each pool's ForgeLoop reads its shouldForgeV2 verdict so
       // the forge auto-switches 10→12-field when the network definitively moves — no redeploy.
       com.zw3rk.bean.consensus.LeiosHeaderFormatDetector leiosHeaderDetector,
+      // #169 (Lat-1) opportunistic announce: the shared fast-path buffer each pool's ForgeLoop
+      // publishes its just-forged block into, and the serve-path ChainDbChainReader consults FIRST,
+      // so a peer parked at our tip is rolled the header forward at forge-time. Null ⇒ the fast
+      // path
+      // is off (behaviour byte-for-byte unchanged).
+      com.zw3rk.bean.network.protocols.PendingHeaderBuffer announceBuffer,
       java.util.function.BooleanSupplier running) {
     java.util.List<Path> keyDirs =
         poolKeysDirs.isEmpty() ? List.of(Path.of("wallet", network)) : poolKeysDirs;
@@ -1098,6 +1104,16 @@ final class ProducerWiring {
                       return sp.statusFor(poolIndex, slot, nonce, sk);
                     }
                   });
+        }
+      }
+      // #169 (Lat-1): install the shared opportunistic-announce buffer on every pool's ForgeLoop,
+      // so
+      // whichever pool wins a slot publishes its just-forged block into the SAME buffer the serve
+      // path consults first (only one pool wins each slot on the shared chain). Null ⇒ fast path
+      // off.
+      if (announceBuffer != null) {
+        for (ProducerService.PoolProducer pp : poolProducers) {
+          pp.loop().setAnnounceBuffer(announceBuffer);
         }
       }
       // ONE shared platform thread for every pool (#104) — the consolidation that removes the

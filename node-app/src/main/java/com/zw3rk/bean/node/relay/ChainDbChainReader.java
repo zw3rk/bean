@@ -183,10 +183,12 @@ public final class ChainDbChainReader implements ChainReader {
     }
     // #169 (Lat-1): a reorg dropped this cursor from our chain — the moment to retract a stale
     // opportunistic-announce entry. Our own just-forged block can itself be the block a competing
-    // fork orphaned; left in the buffer it would keep re-serving the abandoned header to a peer that
+    // fork orphaned; left in the buffer it would keep re-serving the abandoned header to a peer
+    // that
     // rolls back to its parent (a diffusion livelock). Drop it iff it is no longer on our chain.
     // This runs only on the cold reorg branch (the hot no-reorg path returned above), so the extra
-    // ChainDB lookup never touches the steady-state serve. A live block stays (a benign duplicate of
+    // ChainDB lookup never touches the steady-state serve. A live block stays (a benign duplicate
+    // of
     // the ChainDB serve).
     announceBuffer.ifPresent(b -> b.retractIfAbsent(hash -> chainDb.get(hash).isEmpty()));
     return chainDb
@@ -207,7 +209,8 @@ public final class ChainDbChainReader implements ChainReader {
   public Optional<ServedHeader> awaitNextHeader(Point cursor, Duration timeout) {
     long deadlineNanos = System.nanoTime() + timeout.toNanos();
     while (true) {
-      // #169 (Lat-1): check the opportunistic-announce fast path BEFORE the ChainDB tip-version read
+      // #169 (Lat-1): check the opportunistic-announce fast path BEFORE the ChainDB tip-version
+      // read
       // (which takes the ChainDB monitor). When a forge published a header past this cursor, the
       // parked responder returns it here with a single lock-free volatile read — never queuing
       // behind the settler/backpressure herd the ChainDB append's notifyAll woke.

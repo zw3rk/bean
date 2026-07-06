@@ -21,32 +21,117 @@ import java.util.Optional;
 import java.util.function.Predicate;
 
 /**
- * Skeleton (task #169 / Lat-1). Real implementation follows the failing-test commit.
+ * The opportunistic-announce fast path (task #169 / Lat-1): a lock-free, single-slot buffer holding
+ * the <b>latest forged block</b>, so a ChainSync responder can roll its header forward to a peer
+ * parked at our tip <em>at forge-time</em> — without waiting for the ChainDB append's {@code
+ * notifyAll} → serving-thread wakeup to queue behind the settler/backpressure herd on the ChainDB
+ * monitor. The producer's {@code ForgeLoop} {@link #publish}es a block the instant it is confirmed
+ * on-chain; the relay's {@code ChainDbChainReader} consults {@link #headerAfter} / {@link #blockAt}
+ * <em>before</em> its ChainDB read.
+ *
+ * <p><b>Byte-exact.</b> The buffer stores the very bytes the ChainDB stored — the era-wrapped
+ * {@code ns8Header} and the {@code cardanoBlock} union arm — so a peer served from the fast path
+ * receives exactly what the ChainDB serve path would send (preserving the CBOR tag-24
+ * original-bytes-for- hashing invariant; there is no re-encoding here). Inputs are defensively
+ * copied on {@link #publish} and the block is copied out of {@link #blockAt}, so a caller can never
+ * mutate the buffered bytes.
+ *
+ * <p><b>Single slot, matched by parent.</b> Only the latest forge is held (a newer {@link #publish}
+ * supersedes the older one). {@link #headerAfter} serves it <em>only</em> to a cursor that names
+ * its <em>parent</em> (by hash; the origin for a genesis successor), so a peer at any other point
+ * falls through to the ChainDB catch-up path, and a peer already at the forged block is never
+ * re-served (no announce loop).
+ *
+ * <p><b>Reorg safety.</b> The forge publishes only after the block is confirmed on-chain (variant a
+ * — nothing is announced for a block bean abandoned, so there is no header to retract), but bean's
+ * own forged block can later be orphaned by a competing fork. {@link #retractIfAbsent} lets the
+ * reader drop such a stale entry the moment it detects the block left our chain, so it is never
+ * re-served (which would otherwise livelock a peer that rolls back to the orphan's parent).
+ *
+ * <p><b>Thread-safety.</b> A single {@code volatile} reference to an immutable {@link Pending}
+ * carrier: {@link #publish}/{@link #retractIfAbsent} are volatile writes, {@link #headerAfter}/
+ * {@link #blockAt}/{@link #pendingPoint} are volatile reads — no lock, no monitor. The producer
+ * publishes; many peer-serving virtual threads read concurrently. A read observes either the whole
+ * previous entry or the whole new one, never a torn mix (the carrier is immutable and swapped
+ * atomically). See lode/plan/opportunistic-announce-169.md.
  */
 public final class PendingHeaderBuffer {
 
+  /**
+   * The bytes the ChainDB stored for the forged block; {@code parentHash} null ⇒ genesis parent.
+   */
+  private record Pending(byte[] parentHash, Point point, byte[] header, byte[] block) {}
+
+  // The latest forged block, or null when nothing is pending / it was retracted. Volatile: the
+  // producer writes it, peer-serving threads read it lock-free.
+  private volatile Pending pending;
+
+  /**
+   * Publish a freshly forged block (called by the producer the instant the block is confirmed
+   * on-chain). {@code parentHash} is the block's real predecessor, or {@code null} for a genesis
+   * successor. {@code header} is the era-wrapped {@code ns8Header}; {@code block} is the {@code
+   * cardanoBlock} union arm — the exact bytes the ChainDB stored. All arrays are defensively
+   * copied. Supersedes any earlier pending entry (single slot).
+   */
   public void publish(byte[] parentHash, long slot, byte[] hash, byte[] header, byte[] block) {
-    // skeleton: no-op
+    this.pending =
+        new Pending(
+            parentHash == null ? null : parentHash.clone(),
+            Point.at(slot, hash), // Point.at defensively copies the hash
+            header.clone(),
+            block.clone());
   }
 
+  /**
+   * The forged header, if the pending block extends {@code cursor} — i.e. {@code cursor} names the
+   * pending block's parent (by hash; the {@linkplain Point#ORIGIN origin} for a genesis successor).
+   * Empty otherwise (nothing pending, or the cursor is not the parent), so the caller falls through
+   * to its ChainDB read. A lock-free volatile read.
+   */
   public Optional<ChainReader.ServedHeader> headerAfter(Point cursor) {
-    return Optional.empty();
+    Pending p = pending;
+    if (p == null) {
+      return Optional.empty();
+    }
+    boolean extendsCursor =
+        cursor.isOrigin()
+            ? p.parentHash() == null
+            : p.parentHash() != null && Arrays.equals(cursor.hash(), p.parentHash());
+    return extendsCursor
+        ? Optional.of(new ChainReader.ServedHeader(p.point(), p.header()))
+        : Optional.empty();
   }
 
+  /**
+   * The forged block bytes, if {@code point} is exactly the pending block's point (for the
+   * subsequent BlockFetch). Returns a copy so the buffered bytes cannot be mutated. Empty otherwise
+   * (nothing pending, or a different point). A lock-free volatile read.
+   */
   public Optional<byte[]> blockAt(Point point) {
-    return Optional.empty();
+    Pending p = pending;
+    return p != null && p.point().equals(point) ? Optional.of(p.block().clone()) : Optional.empty();
   }
 
+  /**
+   * Drop the pending entry when {@code absentFromChain} reports its block is no longer on our chain
+   * — i.e. a reorg orphaned it. Called by the reader on the (cold) rollback path, so a stale entry
+   * is never re-served after a fork drops bean's own forged block. A no-op when nothing is pending
+   * or the block is still on chain.
+   */
   public void retractIfAbsent(Predicate<byte[]> absentFromChain) {
-    // skeleton: no-op
+    Pending p = pending;
+    if (p != null && absentFromChain.test(p.point().hash())) {
+      // Compare-and-clear on the exact carrier we tested, so a concurrent publish of a NEWER forge
+      // (a legitimate, on-chain entry) is not clobbered by a retract that examined the old one.
+      if (pending == p) {
+        pending = null;
+      }
+    }
   }
 
+  /** The point of the pending forged block, or empty when nothing is pending (test/inspection). */
   public Optional<Point> pendingPoint() {
-    return Optional.empty();
-  }
-
-  @SuppressWarnings("unused")
-  private static boolean sameHash(byte[] a, byte[] b) {
-    return Arrays.equals(a, b);
+    Pending p = pending;
+    return p == null ? Optional.empty() : Optional.of(p.point());
   }
 }

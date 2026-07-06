@@ -79,19 +79,22 @@ final class ForgeLoopAnnounceBufferTest {
 
     ForgeLoop.Forged forged = loop.forgeSlot(100, bytes(4, 32), one, one).orElseThrow();
 
-    // The forged block is block 0 (a genesis successor: parent = origin), so the buffer serves it to
+    // The forged block is block 0 (a genesis successor: parent = origin), so the buffer serves it
+    // to
     // a cursor at the origin — synchronously, right after forgeSlot returned (no thread hop).
     ServedHeader served = buffer.headerAfter(Point.ORIGIN).orElseThrow();
-    assertArrayEquals(forged.hash(), served.point().hash(), "the buffered point is the forged block");
+    assertArrayEquals(
+        forged.hash(), served.point().hash(), "the buffered point is the forged block");
 
     // Byte-identity with what the ChainDB serves: the buffer holds the ns8Header + cardanoBlock the
     // ChainDB stored (NOT the bare Forged.header()/block(), which are the un-wrapped forms).
     byte[] chainDbHeader = loop.chainDb().next(null).orElseThrow().header();
     byte[] chainDbBody = loop.chainDb().get(forged.hash()).orElseThrow().body();
     assertArrayEquals(
-        chainDbHeader, served.header(), "the fast-path header is byte-identical to the ChainDB one");
-    byte[] fastBlock =
-        buffer.blockAt(Point.at(forged.slot(), forged.hash())).orElseThrow();
+        chainDbHeader,
+        served.header(),
+        "the fast-path header is byte-identical to the ChainDB one");
+    byte[] fastBlock = buffer.blockAt(Point.at(forged.slot(), forged.hash())).orElseThrow();
     assertArrayEquals(
         chainDbBody, fastBlock, "the fast-path block is byte-identical to the ChainDB one");
   }

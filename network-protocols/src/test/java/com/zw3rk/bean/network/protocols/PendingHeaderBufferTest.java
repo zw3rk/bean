@@ -81,11 +81,13 @@ final class PendingHeaderBufferTest {
     buf.publish(hash(10), 1100L, hash(11), bytes(100, 40), bytes(200, 80));
     assertTrue(
         buf.headerAfter(Point.at(900L, hash(9))).isEmpty(),
-        "a cursor before the forged block's parent is not served (it must catch up via the ChainDB)");
+        "a cursor before the forged block's parent is not served (it must catch up via the"
+            + " ChainDB)");
     assertTrue(
         buf.headerAfter(Point.at(1100L, hash(11))).isEmpty(),
         "a cursor already AT the forged block is not re-served (no announce loop)");
-    assertTrue(buf.headerAfter(Point.ORIGIN).isEmpty(), "a non-genesis forge is not served to origin");
+    assertTrue(
+        buf.headerAfter(Point.ORIGIN).isEmpty(), "a non-genesis forge is not served to origin");
   }
 
   /** Negative: an empty buffer serves nothing. */

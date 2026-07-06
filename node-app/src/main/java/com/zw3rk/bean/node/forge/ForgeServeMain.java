@@ -155,6 +155,12 @@ public final class ForgeServeMain {
             // BlockForge.BEAN_PROTOCOL_MINOR.
             forgeProtocolMajor(),
             BlockForge.BEAN_PROTOCOL_MINOR);
+    // #169 (Lat-1) opportunistic announce: publish each forged block into a lock-free fast-path
+    // buffer the RelayServer's reader consults FIRST, so a peer parked at our tip is rolled the
+    // header forward at forge-time (byte-identical to the ChainDB serve).
+    com.zw3rk.bean.network.protocols.PendingHeaderBuffer announceBuffer =
+        new com.zw3rk.bean.network.protocols.PendingHeaderBuffer();
+    loop.setAnnounceBuffer(announceBuffer);
 
     // Wall-clock slot timing from the chain's genesis (a fresh relay peer derives the same nonce
     // and timing), 1-second slots (Shelley onward).
@@ -178,7 +184,8 @@ public final class ForgeServeMain {
     MempoolTxConsumer txConsumer = new MempoolTxConsumer(mempool);
     Files.createDirectories(n2cSocket.toAbsolutePath().getParent());
     try (RelayServer relay =
-            new RelayServer(port, magic, new ChainDbChainReader(chainDb), txConsumer);
+            new RelayServer(
+                port, magic, new ChainDbChainReader(chainDb, false, announceBuffer), txConsumer);
         NodeToClientServer localClient = new NodeToClientServer(n2cSocket, magic, mempool)) {
       relay.start();
       localClient.start();

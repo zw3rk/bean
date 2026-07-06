@@ -38,6 +38,7 @@ import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.TxObserver;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
+import com.zw3rk.bean.network.protocols.PendingHeaderBuffer;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.era.Era;
@@ -198,7 +199,11 @@ public final class FullNodeMain {
       NetworkTarget target,
       ChainDb chainDb,
       Mempool mempool,
-      DiffusionObserver diffusion)
+      DiffusionObserver diffusion,
+      // #169 (Lat-1): the shared opportunistic-announce buffer, consulted by the backfill reader
+      // served over our authenticated relay-egress link (the fly relay is a key puller of our
+      // forged blocks). Null ⇒ fast path off.
+      PendingHeaderBuffer announceBuffer)
       throws java.io.IOException {
     if (cfg.relays().isEmpty()) {
       return;
@@ -210,7 +215,8 @@ public final class FullNodeMain {
     // window
     // immediately. This is OUR authenticated link only — the public RelayServer / N2C path keep the
     // ADR-0020-strict reader.
-    ChainDbChainReader backfillReader = new ChainDbChainReader(chainDb, /* relayBackfill= */ true);
+    ChainDbChainReader backfillReader =
+        new ChainDbChainReader(chainDb, /* relayBackfill= */ true, announceBuffer);
     if (cfg.relayAuthSkey() == null || cfg.relayAuthCert() == null) {
       throw new IllegalArgumentException(
           "--relay requires --relay-auth-skey <file> and --relay-auth-cert <file> (hex from"
@@ -464,7 +470,14 @@ public final class FullNodeMain {
           "ℹ️  mempool admission mode = LENIENT (sentry): invalid txs are logged, not dropped; "
               + "still never admitted to the forge/diffuse set");
     }
-    ChainDbChainReader reader = new ChainDbChainReader(chainDb);
+    // #169 (Lat-1) opportunistic announce: ONE shared fast-path buffer. The producer's ForgeLoops
+    // publish each just-forged block into it; every serve-path reader below (public/N2C, the
+    // authenticated relay-egress backfill, the inbound RelayServer) consults it FIRST, so a peer
+    // parked at our tip is rolled the forged header forward at forge-time — without queuing behind
+    // the ChainDB append's notifyAll herd. A pure diffusion accelerator; the served bytes are
+    // byte-identical to the ChainDB serve. See lode/plan/opportunistic-announce-169.md.
+    PendingHeaderBuffer announceBuffer = new PendingHeaderBuffer();
+    ChainDbChainReader reader = new ChainDbChainReader(chainDb, false, announceBuffer);
     // Consumer observability (#48) + diffusion timing (perf D10): construct the shared registry and
     // tracker HERE — BEFORE startRelayClients (A2 ordering fix). The tracker implements
     // DiffusionObserver; wiring it into the relay-egress serve path closes the measured blind spot
@@ -512,7 +525,7 @@ public final class FullNodeMain {
     // strict `reader` above stays the public-serving / N2C reader (ADR-0020). A2: the tracker
     // instruments the egress so the relay's announce/pull of our forged blocks lands in
     // forge-diffusion's relay_* columns.
-    startRelayClients(cfg, target, chainDb, mempool, diffusion);
+    startRelayClients(cfg, target, chainDb, mempool, diffusion, announceBuffer);
     int networkId = target.magic() == 764824073L ? 1 : 0; // mainnet = 1, testnets = 0
     // Build (or reuse) the off-heap UTxO from the snapshot table once: a sorted mmap index over the
     // raw Conway TxOut bytes (ADR-0010). It backs both full validation and query utxo without
@@ -2119,6 +2132,10 @@ public final class FullNodeMain {
             // network moved (byte-identical to today until then); v1/v2 force it.
             cfg.leiosHeaderMode(),
             leiosHeaderDetector,
+            // #169 (Lat-1): the shared opportunistic-announce buffer each pool's ForgeLoop
+            // publishes
+            // its forged block into, so the serve path rolls the header forward at forge-time.
+            announceBuffer,
             running::get);
       }
 
@@ -2414,7 +2431,9 @@ public final class FullNodeMain {
             fromGenesisEpochNonce,
             shelleyGenesis,
             // #168 (LX2): observe canonical adopts for the auto-detect forge switch (multi-peer).
-            leiosHeaderDetector);
+            leiosHeaderDetector,
+            // #169 (Lat-1): the shared opportunistic-announce buffer for the outbound-duplex serve.
+            announceBuffer);
       } else {
         NodeFollower.follow(
             target.host(),
@@ -2558,7 +2577,10 @@ public final class FullNodeMain {
       // #168 (LX2): the shared network header-format detector, fed each committed switch's
       // canonical
       // tip format so a producer in --leios-header-mode auto auto-switches its forge (null ⇒ off).
-      com.zw3rk.bean.consensus.LeiosHeaderFormatDetector leiosHeaderDetector) {
+      com.zw3rk.bean.consensus.LeiosHeaderFormatDetector leiosHeaderDetector,
+      // #169 (Lat-1): the shared opportunistic-announce buffer, so the chain we serve to each
+      // outbound-duplex peer rolls a forged header forward at forge-time (null ⇒ fast path off).
+      PendingHeaderBuffer announceBuffer) {
     // The per-peer validator seed — from the snapshot (the common case) or, on a snapshot-less net
     // (magic-164/leios), from the producer's own from-genesis nonce fold + live distribution.
     final PraosNonces seedNonces;
@@ -2726,7 +2748,9 @@ public final class FullNodeMain {
             // and pushes/pulls the shared mempool over the same mux (N2nDuplex via the factory).
             MultiPeerFollower.tcpFactory(
                 target.magic(),
-                new ChainDbChainReader(chainDb),
+                // #169 (Lat-1): serve outbound-duplex peers from the fast path too, so a multi-peer
+                // producer (e.g. leios) rolls its forged header forward at forge-time.
+                new ChainDbChainReader(chainDb, false, announceBuffer),
                 mempool,
                 diffusion,
                 consumers,
