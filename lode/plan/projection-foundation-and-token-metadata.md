@@ -360,7 +360,7 @@ Acceptance:
 
 ### PF-40 - Extract token metadata resolver policy
 
-Status: proposed.
+Status: partially complete in branch.
 
 Depends on: PF-02, PF-10, PF-30.
 
@@ -373,12 +373,13 @@ Source anchors:
 
 Todos:
 
-- [ ] Extract the merge/provenance policy from `ScanAssetApi.metadataJson` into
+- [x] Extract the merge/provenance policy from `ScanAssetApi.metadataJson` into
   a reusable resolver/value model.
 - [ ] Decide whether public sentry exposes flat merged metadata, nested
   per-source metadata, or both.
-- [ ] Add tests for CIP-25 only, CIP-68 only, CIP-26 only, CIP-25+CIP-26,
-  CIP-68+CIP-26, and no metadata.
+- [x] Add tests for CIP-25+CIP-26, CIP-26 only, and CIP-68 without decimals
+  claims. CIP-25 only, CIP-68+CIP-26, and no-metadata resolver tests remain
+  useful before adding public rows.
 - [ ] Add a specific test for the current CIP-25/CIP-68 mutual exclusion policy,
   then decide whether to keep or change it.
 
