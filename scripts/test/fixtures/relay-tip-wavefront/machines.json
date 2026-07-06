@@ -1,0 +1,6 @@
+[
+  {"id":"framachine0001","region":"fra","state":"started","config":{"metadata":{"fly_process_group":"relays"}}},
+  {"id":"iadmachine0002","region":"iad","state":"started","config":{"metadata":{"fly_process_group":"relays"}}},
+  {"id":"grumachine0003","region":"gru","state":"started","config":{"metadata":{"fly_process_group":"relays"}}},
+  {"id":"stopmachine004","region":"sjc","state":"stopped","config":{"metadata":{"fly_process_group":"relays"}}}
+]

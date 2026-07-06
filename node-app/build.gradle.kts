@@ -605,6 +605,24 @@ tasks.register<JavaExec>("relayFleetHealth") {
     }
 }
 
+// Tip-diffusion wavefront aggregator (TW-1 / #173). The `relay-tip-wavefront` make target's shell
+// collector (scripts/relay-tip-wavefront.sh, reusing the #157 fly-logs pull) scrapes each machine's
+// `📥 [tip-arrival]` lines into OBS-tagged TSV and pipes them here on stdin; `--aggregate` aligns them
+// by block hash across the fleet and renders the recent-block wavefront (per-machine arrival Δ +
+// slowest hop). Mirrors relayFleetHealth's collect/aggregate split. standardInput = System.in.
+//   … OBS-line collector … | gradle -q :node-app:relayTipWavefront -PwavefrontArgs="--aggregate [--recent N]"
+tasks.register<JavaExec>("relayTipWavefront") {
+    group = "verification"
+    description = "Aggregate scraped [tip-arrival] lines into the per-block diffusion wavefront."
+    mainClass.set("com.zw3rk.bean.node.relay.TipWavefrontMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    standardInput = System.`in`
+    if (project.hasProperty("wavefrontArgs")) {
+        args((project.property("wavefrontArgs") as String).trim().split(Regex("\\s+")).filter { it.isNotEmpty() })
+    }
+}
+
 // Witness-verify A/B microbench (#21): libsodium per-verify vs ed25519-dalek batch, on a real
 // witness-dense window. Run:
 //   gradle :node-app:witnessBench -PwitnessArgs="<immutable-dir> <startChunk> <nChunks> <passes>"

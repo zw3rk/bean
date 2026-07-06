@@ -118,6 +118,9 @@ public final class RelayBlockPushServer {
           "relay cannot window a pushed unparsed header (era codecs pending): "
               + header.era().map(e -> e.displayName()).orElse("unknown era"));
     }
+    // via="push": tag the TW-1 (#173) arrival line so a block delivered by the SW-2 fast-path is
+    // distinguishable from a pulled one in the tip-diffusion wavefront (WindowedChainReader honors
+    // the label; any other FollowSink ignores it).
     return window.addBlock(
         new ChainDb.Block(
             header.blockNo(),
@@ -125,6 +128,7 @@ public final class RelayBlockPushServer {
             header.headerHash(),
             header.prevHash(),
             ns8Header,
-            cardanoBlock));
+            cardanoBlock),
+        "push");
   }
 }

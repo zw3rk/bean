@@ -324,7 +324,20 @@ public final class RelayService implements AutoCloseable {
         swarmPeers == null
             ? null
             : new SwarmBodyFetcher(swarmPeers::peers, config.listenPort(), config.networkMagic());
-    this.window = new WindowedChainReader(config.windowHeaders(), bodyStore, swarmBodyFetcher);
+    // TW-1 (#173): emit one 📥 [tip-arrival] line per NEW block adopted into the served window (any
+    // ingest path — pull-follow, SW-2 push, swarm header-gossip, re-anchor). The wavefront tooling
+    // (relay-tip-wavefront) scrapes these from the fly logs and aligns them by hash across the
+    // fleet
+    // to measure block diffusion. One cheap line per block; off unless a network name is wired
+    // here.
+    String arrivalNet = RelayHeartbeat.networkName(config.networkMagic());
+    this.window =
+        new WindowedChainReader(
+            config.windowHeaders(),
+            bodyStore,
+            swarmBodyFetcher,
+            arrivalNet,
+            arrival -> System.out.println(arrival.logLine()));
     this.swarm =
         swarmPeers == null
             ? null

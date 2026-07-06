@@ -32,6 +32,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Consumer;
 
 /**
  * The light relay's chain view (the M58 light-relay window): a bounded, <b>ledger-free</b> {@link
@@ -99,8 +100,21 @@ public final class WindowedChainReader implements ChainReader, FollowSink, AutoC
 
   private static final HexFormat HEX = HexFormat.of();
 
+  // TW-1 (#173): the ingest-path label carried by each per-block arrival line, so the wavefront
+  // tooling can tell HOW a block entered the served window. Both full-block paths (pull-follow +
+  // the SW-2 producer push) and both header-only swarm paths are distinguished.
+  private static final String VIA_PULL = "pull"; // full block via the RelayFollower pull-follow
+  private static final String VIA_HEADER = "swarm-hdr"; // header-only intra-swarm gossip (#32 cold)
+  private static final String VIA_REANCHOR =
+      "reanchor"; // swarm re-anchor jump to a leading sibling
+
   private final int maxHeaders;
   private final BodyFetcher refetch; // nullable — no upstream refetch wired (then a miss is a miss)
+  // TW-1 (#173): the per-block tip-arrival emit. arrivalSink is nullable ⇒ no arrival emit (the
+  // default for non-relay / test windows), so the line is paid for ONLY where wired (the fly
+  // relay).
+  private final String arrivalNet;
+  private final Consumer<TipArrival> arrivalSink;
 
   // The header ring (oldest first) + hash/number indices, all guarded by `this`.
   private final Deque<Entry> window = new ArrayDeque<>();
@@ -131,12 +145,33 @@ public final class WindowedChainReader implements ChainReader, FollowSink, AutoC
    * @param refetch on-demand upstream body fetch on a cache miss (may be {@code null})
    */
   public WindowedChainReader(int maxHeaders, BodyStore bodies, BodyFetcher refetch) {
+    this(maxHeaders, bodies, refetch, "?", null);
+  }
+
+  /**
+   * As above, plus the TW-1 (#173) tip-diffusion arrival emit: on each NEW block adopted into the
+   * served window (any ingest path), {@code arrivalSink} receives one {@link TipArrival} tagged
+   * with {@code arrivalNet}. A {@code null} sink (every constructor above) means no arrival emit —
+   * the line is paid for only where the relay wires it (production fan-out machines).
+   *
+   * @param arrivalNet the short network name stamped on each arrival line (e.g. {@code preview})
+   * @param arrivalSink where each arrival is emitted (typically {@code a -> println(a.logLine())});
+   *     {@code null} ⇒ arrival emit off
+   */
+  public WindowedChainReader(
+      int maxHeaders,
+      BodyStore bodies,
+      BodyFetcher refetch,
+      String arrivalNet,
+      Consumer<TipArrival> arrivalSink) {
     if (maxHeaders < 1) {
       throw new IllegalArgumentException("maxHeaders must be >= 1");
     }
     this.maxHeaders = maxHeaders;
     this.bodies = bodies;
     this.refetch = refetch;
+    this.arrivalNet = arrivalNet == null ? "?" : arrivalNet;
+    this.arrivalSink = arrivalSink;
   }
 
   // ---- ingest (relaxed: trust the single upstream, keep only linkage) ---------------------------
@@ -147,27 +182,45 @@ public final class WindowedChainReader implements ChainReader, FollowSink, AutoC
    * header(s) (and their bodies) beyond {@code maxHeaders}. Returns {@code false} if the block does
    * not extend our chain (then the follow loop should roll back first).
    */
-  public synchronized boolean addBlock(ChainDb.Block block) {
-    Entry tip = window.peekLast();
-    if (tip != null && !java.util.Arrays.equals(tip.hash(), block.prevHash())) {
-      return false; // does not extend our chain
+  @Override
+  public boolean addBlock(ChainDb.Block block) {
+    return addBlock(block, VIA_PULL);
+  }
+
+  /**
+   * As {@link #addBlock(ChainDb.Block)} but tagging the TW-1 (#173) arrival line with {@code via} —
+   * the ingest path the block arrived by. The RelayFollower pull path uses the default {@code
+   * "pull"}; the SW-2 producer push ({@link RelayBlockPushServer}) passes {@code "push"}, so both
+   * full-block ingest paths are measured in the wavefront and distinguishable.
+   */
+  @Override
+  public boolean addBlock(ChainDb.Block block, String via) {
+    TipArrival arrival;
+    synchronized (this) {
+      Entry tip = window.peekLast();
+      if (tip != null && !java.util.Arrays.equals(tip.hash(), block.prevHash())) {
+        return false; // does not extend our chain
+      }
+      // The Entry compact constructor clones the byte[] fields, so we pass the block's arrays
+      // directly.
+      Entry entry =
+          new Entry(
+              block.blockNo(), block.slotNo(), block.hash(), block.prevHash(), block.header());
+      window.addLast(entry);
+      byHash.put(key(entry.hash()), entry);
+      byNumber.put(entry.blockNo(), entry);
+      bodies.put(
+          entry.hash(), block.body()); // the store copies; bounds itself / is bounded by remove
+      while (window.size() > maxHeaders) {
+        Entry old = window.removeFirst();
+        byHash.remove(key(old.hash()));
+        byNumber.remove(old.blockNo());
+        bodies.remove(old.hash());
+      }
+      bumpTip();
+      arrival = buildArrival(block.blockNo(), block.slotNo(), block.hash(), via);
     }
-    // The Entry compact constructor clones the byte[] fields, so we pass the block's arrays
-    // directly.
-    Entry entry =
-        new Entry(block.blockNo(), block.slotNo(), block.hash(), block.prevHash(), block.header());
-    window.addLast(entry);
-    byHash.put(key(entry.hash()), entry);
-    byNumber.put(entry.blockNo(), entry);
-    bodies.put(
-        entry.hash(), block.body()); // the store copies; bounds itself / is bounded by remove
-    while (window.size() > maxHeaders) {
-      Entry old = window.removeFirst();
-      byHash.remove(key(old.hash()));
-      byNumber.remove(old.blockNo());
-      bodies.remove(old.hash());
-    }
-    bumpTip();
+    emitArrival(arrival); // outside the lock — a stdout line must never stall a concurrent addBlock
     return true;
   }
 
@@ -179,24 +232,28 @@ public final class WindowedChainReader implements ChainReader, FollowSink, AutoC
    * returns {@code false} if it does not extend our chain. Requires a {@code refetch} be wired
    * (else a body request for this header is an unrecoverable miss).
    */
-  public synchronized boolean addHeader(
-      long blockNo, long slotNo, byte[] hash, byte[] prevHash, byte[] header) {
-    Entry tip = window.peekLast();
-    if (tip != null && !java.util.Arrays.equals(tip.hash(), prevHash)) {
-      return false; // does not extend our chain
+  public boolean addHeader(long blockNo, long slotNo, byte[] hash, byte[] prevHash, byte[] header) {
+    TipArrival arrival;
+    synchronized (this) {
+      Entry tip = window.peekLast();
+      if (tip != null && !java.util.Arrays.equals(tip.hash(), prevHash)) {
+        return false; // does not extend our chain
+      }
+      Entry entry = new Entry(blockNo, slotNo, hash, prevHash, header);
+      window.addLast(entry);
+      byHash.put(key(entry.hash()), entry);
+      byNumber.put(entry.blockNo(), entry);
+      // No bodies.put — the body is pulled on demand (block()) from a peer and cached then.
+      while (window.size() > maxHeaders) {
+        Entry old = window.removeFirst();
+        byHash.remove(key(old.hash()));
+        byNumber.remove(old.blockNo());
+        bodies.remove(old.hash());
+      }
+      bumpTip();
+      arrival = buildArrival(blockNo, slotNo, hash, VIA_HEADER); // header-only swarm gossip path
     }
-    Entry entry = new Entry(blockNo, slotNo, hash, prevHash, header);
-    window.addLast(entry);
-    byHash.put(key(entry.hash()), entry);
-    byNumber.put(entry.blockNo(), entry);
-    // No bodies.put — the body is pulled on demand (block()) from a peer and cached then.
-    while (window.size() > maxHeaders) {
-      Entry old = window.removeFirst();
-      byHash.remove(key(old.hash()));
-      byNumber.remove(old.blockNo());
-      bodies.remove(old.hash());
-    }
-    bumpTip();
+    emitArrival(arrival);
     return true;
   }
 
@@ -217,28 +274,35 @@ public final class WindowedChainReader implements ChainReader, FollowSink, AutoC
    * higher advertised tip. Returns {@code false} (a no-op) when {@code blockNo} is not strictly
    * greater than the current tip — so it can never be driven by an equal / behind sibling.
    */
-  public synchronized boolean reanchorAhead(
+  public boolean reanchorAhead(
       long blockNo, long slotNo, byte[] hash, byte[] prevHash, byte[] header) {
-    Entry tip = window.peekLast();
-    if (tip != null && blockNo <= tip.blockNo()) {
-      return false; // advance-only: never rewrite the tail, never drive off an equal/behind sibling
+    TipArrival arrival;
+    synchronized (this) {
+      Entry tip = window.peekLast();
+      if (tip != null && blockNo <= tip.blockNo()) {
+        return false; // advance-only: never rewrite the tail, never drive off an equal/behind
+                      // sibling
+      }
+      window.clear();
+      byHash.clear();
+      byNumber.clear();
+      bodies.clear();
+      Entry entry = new Entry(blockNo, slotNo, hash, prevHash, header);
+      window.addLast(entry);
+      byHash.put(key(entry.hash()), entry);
+      byNumber.put(entry.blockNo(), entry);
+      // No bodies.put — like addHeader, the body is pulled on demand (block()) once a consumer
+      // asks.
+      while (window.size() > maxHeaders) {
+        Entry old = window.removeFirst();
+        byHash.remove(key(old.hash()));
+        byNumber.remove(old.blockNo());
+        bodies.remove(old.hash());
+      }
+      bumpTip();
+      arrival = buildArrival(blockNo, slotNo, hash, VIA_REANCHOR); // swarm re-anchor jump forward
     }
-    window.clear();
-    byHash.clear();
-    byNumber.clear();
-    bodies.clear();
-    Entry entry = new Entry(blockNo, slotNo, hash, prevHash, header);
-    window.addLast(entry);
-    byHash.put(key(entry.hash()), entry);
-    byNumber.put(entry.blockNo(), entry);
-    // No bodies.put — like addHeader, the body is pulled on demand (block()) once a consumer asks.
-    while (window.size() > maxHeaders) {
-      Entry old = window.removeFirst();
-      byHash.remove(key(old.hash()));
-      byNumber.remove(old.blockNo());
-      bodies.remove(old.hash());
-    }
-    bumpTip();
+    emitArrival(arrival);
     return true;
   }
 
@@ -530,6 +594,26 @@ public final class WindowedChainReader implements ChainReader, FollowSink, AutoC
   private void bumpTip() {
     tipVersion++;
     notifyAll();
+  }
+
+  /**
+   * TW-1 (#173): build the arrival event for a just-adopted block, or {@code null} when no sink is
+   * wired (so no work — not even the hash8 slice — is done off the relay). Called under {@code
+   * this}; emitted by {@link #emitArrival} OUTSIDE the lock.
+   */
+  private TipArrival buildArrival(long blockNo, long slotNo, byte[] hash, String via) {
+    if (arrivalSink == null) {
+      return null;
+    }
+    return new TipArrival(
+        arrivalNet, blockNo, slotNo, TipArrival.hash8(hash), via, System.currentTimeMillis());
+  }
+
+  /** Emit a built arrival (no-op when the sink is off / nothing was built). */
+  private void emitArrival(TipArrival arrival) {
+    if (arrival != null && arrivalSink != null) {
+      arrivalSink.accept(arrival);
+    }
   }
 
   private static Optional<BlockHeader> parsedHeader(Entry entry) {

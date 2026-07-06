@@ -40,6 +40,17 @@ public interface FollowSink {
   boolean addBlock(ChainDb.Block block);
 
   /**
+   * As {@link #addBlock(ChainDb.Block)} but carrying a {@code via} provenance label (the ingest
+   * path the block arrived by — e.g. {@code "pull"} / {@code "push"}) for TW-1 (#173) tip-diffusion
+   * telemetry. The default ignores the label (a non-windowed sink emits no arrival line); {@code
+   * WindowedChainReader} stamps it on the emitted {@code [tip-arrival]} line so the SW-2 producer
+   * push and the pull-follow are distinguishable in the wavefront.
+   */
+  default boolean addBlock(ChainDb.Block block, String via) {
+    return addBlock(block);
+  }
+
+  /**
    * Append a header-only entry (the #32 cold tail — the body is pulled on demand); returns false if
    * it does not link the current tip.
    */
