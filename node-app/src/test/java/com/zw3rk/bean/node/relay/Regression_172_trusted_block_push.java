@@ -176,7 +176,11 @@ final class Regression_172_trusted_block_push {
     // the clean forge cadence).
     for (Blk blk : chain) {
       feed.offer(blk.ns8Header(), blk.body());
-      awaitTip(relayWindow, blk.blockNo());
+      // Await this block's ingest BEFORE offering the next — pace by the tip POINT (an empty window
+      // reports tip blockNo 0, so a blockNo await would not actually wait for block 0). This drives
+      // the clean forge cadence; rapid-fire offers are a legitimate latest-wins skip (pull
+      // backstop).
+      awaitTipPoint(relayWindow, blk.point());
     }
     assertEquals(chain.get(2).point(), relayWindow.tip().point(), "the feed drove the full chain");
     feed.close();
@@ -257,12 +261,26 @@ final class Regression_172_trusted_block_push {
    */
   private static void awaitTip(WindowedChainReader window, long blockNo) {
     while (window.tip().blockNo() < blockNo) {
-      try {
-        Thread.sleep(2);
-      } catch (InterruptedException interrupted) {
-        Thread.currentThread().interrupt();
-        return;
-      }
+      sleep2();
+    }
+  }
+
+  /**
+   * Poll the window until its tip point equals {@code point} (bounded by the test {@code @Timeout})
+   * — unlike {@link #awaitTip}, this actually waits for block 0 (an empty window reports tip
+   * blockNo 0).
+   */
+  private static void awaitTipPoint(WindowedChainReader window, Point point) {
+    while (!window.tip().point().equals(point)) {
+      sleep2();
+    }
+  }
+
+  private static void sleep2() {
+    try {
+      Thread.sleep(2);
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
     }
   }
 }

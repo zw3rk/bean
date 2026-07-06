@@ -66,7 +66,13 @@ public final class RelayBlockPushClient {
    * starts a fresh push client that resumes from the source's latest forge.
    */
   public void run() {
-    long cursor = source.currentVersion();
+    // Start from version 0, not the current one: on a fresh/reconnecting client this immediately
+    // (re)pushes bean's LATEST forged block so a relay that just (re)connected re-anchors to bean's
+    // tip at once, then follows each subsequent forge. The feed is single-slot (only the latest is
+    // held), so this pushes ONE block, never a backlog; a re-push of a block the relay already
+    // holds
+    // simply does not link its tip and is a harmless accepted=false.
+    long cursor = 0;
     try {
       while (running.getAsBoolean()) {
         Optional<BlockSource.Next> next = source.awaitNext(cursor, NEXT_BLOCK_POLL);

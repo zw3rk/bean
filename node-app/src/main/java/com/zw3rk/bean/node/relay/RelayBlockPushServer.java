@@ -118,16 +118,13 @@ public final class RelayBlockPushServer {
           "relay cannot window a pushed unparsed header (era codecs pending): "
               + header.era().map(e -> e.displayName()).orElse("unknown era"));
     }
-    // SW-2 (#172): ingest not yet wired — the failing-test placeholder (rule 9). Constructs the
-    // block the pull path would (so the decode + reconstruction is exercised) but does NOT yet add
-    // it to the window; the next commit replaces this with the extend-only window.addBlock.
-    new ChainDb.Block(
-        header.blockNo(),
-        header.slot(),
-        header.headerHash(),
-        header.prevHash(),
-        ns8Header,
-        cardanoBlock);
-    return false;
+    return window.addBlock(
+        new ChainDb.Block(
+            header.blockNo(),
+            header.slot(),
+            header.headerHash(),
+            header.prevHash(),
+            ns8Header,
+            cardanoBlock));
   }
 }
