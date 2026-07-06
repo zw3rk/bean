@@ -33,6 +33,7 @@ import java.math.RoundingMode;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.BooleanSupplier;
 import java.util.function.IntSupplier;
 import java.util.function.Supplier;
 
@@ -370,15 +371,26 @@ public final class ForgeLoop {
   private volatile java.util.function.LongFunction<Optional<byte[]>> leiosCertForSlot =
       slot -> Optional.empty();
 
-  // #167 (LX1): emit the 12-field Dijkstra Leios header_body (protocol_version + leios_certified +
-  // leios_announcement) instead of the 10-field one. DEFAULT FALSE ⇒ the forged header is
-  // BYTE-IDENTICAL to today's 10-field header — no live-forge change. Flipped on (via
-  // setLeiosHeaderV2, wired from --leios-header-v2) only after Musashi's node adopts the new
-  // format:
-  // the two extra fields are part of the KES-signed bytes, so a 12-field forge is REJECTED by a
-  // still-10-field node and vice-versa. Only consulted on the Dijkstra (arm-8) forge path. See
-  // cardano-ledger #5889 + ouroboros-consensus #2102.
-  private volatile boolean leiosHeaderV2 = false;
+  // #167 (LX1) / #168 (LX2): how the Dijkstra (arm-8) forge chooses between the 10-field and
+  // 12-field Leios header_body (protocol_version + leios_certified + leios_announcement). The two
+  // extra fields are part of the KES-signed bytes, so a 12-field forge is REJECTED by a still-10-
+  // field network and vice-versa. See cardano-ledger #5889 + ouroboros-consensus #2102.
+  //
+  //   AUTO (default) — follow leiosHeaderAutoVerdict (the network-format detector fed by the
+  // headers
+  //                    bean adopts into its canonical chain). Safe: the verdict is false (10-field)
+  //                    until the network has definitively moved to 12-field, so a fresh producer
+  //                    forges the current 10-field header, byte-identical to today's live forge.
+  //   V1 / V2        — force 10-field / 12-field, ignoring the detector (a deliberate
+  // pin/override).
+  //
+  // Only consulted on the Dijkstra forge path; Conway forges are never 12-field either way.
+  private volatile LeiosHeaderMode leiosHeaderMode = LeiosHeaderMode.AUTO;
+
+  // The AUTO-mode verdict source: true ⇒ forge the 12-field header. Default () -> false is the
+  // deploy-safe 10-field verdict (a producer with no detector wired never auto-switches). Wired at
+  // producer setup to the shared LeiosHeaderFormatDetector::shouldForgeV2.
+  private volatile BooleanSupplier leiosHeaderAutoVerdict = () -> false;
 
   /**
    * @param initialKesKey the hot KES key at its first period (internal period 0, i.e. absolute
@@ -512,17 +524,55 @@ public final class ForgeLoop {
   }
 
   /**
-   * #167 (LX1): enable the 12-field Dijkstra Leios {@code header_body} on the forge path (the
-   * {@code --leios-header-v2} flag). Default OFF ⇒ bean forges the current 10-field header,
-   * BYTE-IDENTICAL to today. When ON, a forged Dijkstra RB carries the two trailing Leios fields
-   * ({@code leios_certified = false}, {@code leios_announcement = nil} for bean's no-EB,
-   * non-certifying RBs), folded into the KES-signed bytes + the header hash. Only affects the
-   * Dijkstra (arm-8) path; Conway forges are unchanged either way. Set once at wiring; must stay
-   * OFF until Musashi's node adopts the new format (a 12-field forge is rejected by a 10-field
-   * node).
+   * #168 (LX2): set the Dijkstra Leios header-format mode ({@code --leios-header-mode}). {@link
+   * LeiosHeaderMode#AUTO} (the default) follows the network-format detector wired via {@link
+   * #setLeiosHeaderAutoVerdict}; {@link LeiosHeaderMode#V1}/{@link LeiosHeaderMode#V2} force the
+   * 10-/12-field {@code header_body}. Only affects the Dijkstra (arm-8) path; Conway forges are
+   * unchanged either way. Set once at wiring. {@code null} restores {@code AUTO}.
    */
+  public void setLeiosHeaderMode(LeiosHeaderMode mode) {
+    this.leiosHeaderMode = mode == null ? LeiosHeaderMode.AUTO : mode;
+  }
+
+  /**
+   * #168 (LX2): install the {@link LeiosHeaderMode#AUTO}-mode verdict source — {@code true} ⇒ forge
+   * the 12-field header. Wired to the shared {@link LeiosHeaderFormatDetector}'s {@code
+   * shouldForgeV2} (which the follow path feeds with the format of each canonical adopt), so bean
+   * auto-switches its forge the instant the detector confirms the network is on the 12-field
+   * format, with no operator action. Consulted only in {@code AUTO} mode. {@code null} restores the
+   * deploy-safe default {@code () -> false} (never auto-switch ⇒ the 10-field header). Set once at
+   * wiring.
+   */
+  public void setLeiosHeaderAutoVerdict(BooleanSupplier verdict) {
+    this.leiosHeaderAutoVerdict = verdict == null ? () -> false : verdict;
+  }
+
+  /**
+   * #167 (LX1) back-compat: the legacy {@code --leios-header-v2} boolean gate, expressed over the
+   * #168 mode. {@code true} maps to {@link LeiosHeaderMode#V2} (force 12-field); {@code false} maps
+   * to {@link LeiosHeaderMode#AUTO} (the deploy-safe default — the detector, which yields 10-field
+   * until the network definitively moves), NOT a hard 10-field pin. Prefer {@link
+   * #setLeiosHeaderMode}.
+   *
+   * @deprecated use {@link #setLeiosHeaderMode(LeiosHeaderMode)} — {@code auto|v1|v2}.
+   */
+  @Deprecated
   public void setLeiosHeaderV2(boolean enabled) {
-    this.leiosHeaderV2 = enabled;
+    setLeiosHeaderMode(enabled ? LeiosHeaderMode.V2 : LeiosHeaderMode.AUTO);
+  }
+
+  /**
+   * The live per-forge verdict: whether the next Dijkstra forge emits the 12-field Leios {@code
+   * header_body}. In {@link LeiosHeaderMode#AUTO} this reads the detector verdict; {@code
+   * V1}/{@code V2} force it. Read once per Dijkstra forge (a volatile read of the mode + a supplier
+   * call), so a mid-run auto-switch or an override takes effect on the very next forged block.
+   */
+  private boolean forgeLeiosHeaderV2() {
+    return switch (leiosHeaderMode) {
+      case V1 -> false;
+      case V2 -> true;
+      case AUTO -> leiosHeaderAutoVerdict.getAsBoolean();
+    };
   }
 
   /** Install the live block-body size limit used as a final fail-closed forge guard. */
@@ -762,12 +812,14 @@ public final class ForgeLoop {
         System.nanoTime(); // WP3b: body_hash_or_cert = body hash + Dijkstra/cert select
 
     // 6. Assemble and KES-sign the header_body at the key's (now evolved) period, then the block.
-    //    #167 (LX1): on the Dijkstra path, --leios-header-v2 (leiosHeaderV2) selects the 12-field
+    //    #167 (LX1) / #168 (LX2): on the Dijkstra path, the leios-header-mode selects the 12-field
     //    Leios header_body (protocol_version + leios_certified=false + leios_announcement=nil for
-    //    bean's no-EB, non-certifying RBs); the two extra fields are folded into these KES-signed
-    //    bytes, so the header hash changes accordingly. DEFAULT OFF ⇒ headerBody (10-field), so the
-    //    forged bytes are byte-identical to today's live forge (Conway forges are never 12-field).
-    boolean forgeLeiosHeader = forgeDijkstra && leiosHeaderV2;
+    //    bean's no-EB, non-certifying RBs) vs the 10-field one; the two extra fields are folded
+    // into
+    //    these KES-signed bytes, so the header hash changes accordingly. In AUTO the network-format
+    //    detector drives it (false=10-field until the network definitively moves to 12-field), so
+    //    the deployed default forges byte-identical to today (Conway forges are never 12-field).
+    boolean forgeLeiosHeader = forgeDijkstra && forgeLeiosHeaderV2();
     byte[] headerBody =
         forgeLeiosHeader
             ? BlockForge.headerBodyV2(

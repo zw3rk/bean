@@ -83,6 +83,31 @@ public record BlockHeader(
   }
 
   /**
+   * The field count of a Leios-extended Dijkstra {@code header_body} (cardano-ledger #5889 +
+   * ouroboros-consensus #2102) — the 10 pre-Leios fields plus {@code leios_certified} and {@code
+   * leios_announcement}. Mirrors {@code PraosHeader.HEADER_BODY_FIELDS_LEIOS} in the consensus
+   * module (which network-protocols must not depend on).
+   */
+  private static final int LEIOS_HEADER_BODY_FIELDS = 12;
+
+  /**
+   * Whether this (parsed Praos) header carries the 12-field Dijkstra Leios {@code header_body}
+   * extension — i.e. the upstream 10→12-field change is present on the wire (task #168 / LX2). Read
+   * on demand from the verbatim {@link #rawHeader} (a cheap re-read of the two leading CBOR array
+   * headers), so it needs no extra record field. An un-parsed era (Byron near origin, etc.) — whose
+   * {@code rawHeader} is the era-tagged outer bytes, not a {@code [header_body, sig]} — is {@code
+   * false}. Used by the auto-detector to track the format bean adopts into its canonical chain.
+   */
+  public boolean hasLeiosHeaderExtension() {
+    if (!isParsed()) {
+      return false;
+    }
+    CborReader h = new CborReader(MemorySegment.ofArray(rawHeader));
+    h.readArrayHeader(); // [header_body, body_signature]
+    return h.readArrayHeader() == LEIOS_HEADER_BODY_FIELDS;
+  }
+
+  /**
    * A header bean fully parses — Conway <em>or</em> Dijkstra (both carry the 10-field Praos
    * header_body). The follower must adopt every parsed block; skipping a Dijkstra header would
    * silently wedge a follower at the Conway→Dijkstra hard fork. Headers of un-parsed eras (Byron

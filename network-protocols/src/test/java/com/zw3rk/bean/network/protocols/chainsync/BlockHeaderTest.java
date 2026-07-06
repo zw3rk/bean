@@ -159,6 +159,8 @@ final class BlockHeaderTest {
     assertArrayEquals(bodyHash, decoded.bodyHash());
     assertEquals(Optional.of(Era.DIJKSTRA), decoded.era());
     assertEquals(32, decoded.headerHash().length); // hashable now (Praos header bytes)
+    // #168: a 10-field Dijkstra header_body carries no Leios extension (the auto-detector input).
+    assertFalse(decoded.hasLeiosHeaderExtension());
     IllegalStateException ex = assertThrows(IllegalStateException.class, decoded::requireConway);
     assertTrue(ex.getMessage().contains("Dijkstra"), ex.getMessage());
   }
