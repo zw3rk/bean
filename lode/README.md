@@ -95,6 +95,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [decisions/0035-leios-architecture.md](decisions/0035-leios-architecture.md) — ADR-0035: Ouroboros Leios (Linear, CIP-0164) architecture
 - [decisions/0036-anchor-reresolution-and-unfetchable-reasons.md](decisions/0036-anchor-reresolution-and-unfetchable-reasons.md) — ADR-0036: Anchor re-resolution and UNFETCHABLE reasons — decision
 - [decisions/0037-bean-index-zero-downtime-restart.md](decisions/0037-bean-index-zero-downtime-restart.md) — ADR-0037: Zero-downtime bean-index restart — serve-during-bootstrap
+- [decisions/0038-relay-swarm-bidirectional-network-window.md](decisions/0038-relay-swarm-bidirectional-network-window.md) — ADR-0038: Relay swarm is a bidirectional network window, not a one-way fan-out
 - [glossary.md](glossary.md) — Glossary
 - [handoff/2026-07-02-cardanoscan-surface-infra-followups.md](handoff/2026-07-02-cardanoscan-surface-infra-followups.md) — Handoff — cardanoscan-surface infra follow-ups
 - [handoff/2026-07-02-cnt-dex.md](handoff/2026-07-02-cnt-dex.md) — CNT/DEX review-fix handoff
@@ -202,6 +203,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/relay-metrics-tracking.md](plan/relay-metrics-tracking.md) — Relay metrics tracking — plan
 - [plan/relay-outbound-peering.md](plan/relay-outbound-peering.md) — Relay outbound peering (#89) — design + build plan
 - [plan/relay-sentry-leios-extension.md](plan/relay-sentry-leios-extension.md) — Relay + sentry cleanup and leios extension
+- [plan/relay-swarm-bidirectional-rework.md](plan/relay-swarm-bidirectional-rework.md) — Relay swarm — bidirectional network-window rework (task #93 umbrella)
 - [plan/rocksdb-operational-performance.md](plan/rocksdb-operational-performance.md) — RocksDB operational performance work plan
 - [plan/sentry-observatory-ui-polish.md](plan/sentry-observatory-ui-polish.md) — bean-sentry observatory UI polish
 - [plan/sentry-outbound-on-peerselection.md](plan/sentry-outbound-on-peerselection.md) — bean-sentry outbound on the peer-selection framework
