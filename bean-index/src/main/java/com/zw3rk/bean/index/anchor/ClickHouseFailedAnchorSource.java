@@ -43,21 +43,22 @@ public final class ClickHouseFailedAnchorSource implements AnchorRetryJob.Failed
 
   private String sql() {
     String networkFilter = network.isEmpty() ? "" : " AND network = '" + network + "'";
-    // Filter the aggregated hash_verified via HAVING — NOT an outer WHERE over a subquery's
-    // argMax alias, which ClickHouse 24.3's analyzer rejects (Code 184 ILLEGAL_AGGREGATION:
-    // "Aggregate function argMax(...) is found in WHERE"). HAVING evaluates against the
-    // GROUP BY aggregates, which is the correct, portable form. (JSONEachRow is keyed by
-    // column name, so dropping the wrapper doesn't change the parsed fields.)
-    return "SELECT network, anchor_kind, subject_id,"
-        + " argMax(anchor_url, updated_at) AS anchor_url,"
-        + " anchor_hash,"
+    // ClickHouse 24.3's analyzer rejects BOTH (a) an outer WHERE over a subquery's argMax alias
+    // and (b) a SELECT alias that shadows a raw column named in WHERE/HAVING (Code 184
+    // ILLEGAL_AGGREGATION). So: the INNER query aliases argMax(anchor_url) AS `url` (distinct from
+    // the raw `anchor_url` filtered in WHERE) and applies the verdict filter as a HAVING on the
+    // GROUP BY aggregate; the OUTER query is a plain rename (url -> anchor_url, no aggregation) so
+    // the JSONEachRow field the parser reads stays `anchor_url`. Validated live (4997 mainnet rows).
+    return "SELECT network, anchor_kind, subject_id, url AS anchor_url, anchor_hash, first_seen FROM ("
+        + "SELECT network, anchor_kind, subject_id, anchor_hash,"
+        + " argMax(anchor_url, updated_at) AS url,"
         + " toUnixTimestamp(min(first_seen_onchain)) AS first_seen"
         + " FROM sentry.metadata_anchor"
         + " WHERE anchor_url != ''"
         + networkFilter
         + " GROUP BY network, anchor_kind, subject_id, anchor_hash"
         + " HAVING argMax(hash_verified, updated_at) IN ('UNFETCHABLE','MISMATCH')"
-        + " FORMAT JSONEachRow";
+        + ") FORMAT JSONEachRow";
   }
 
   @Override
