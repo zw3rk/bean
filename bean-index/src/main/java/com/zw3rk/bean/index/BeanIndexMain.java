@@ -1137,6 +1137,40 @@ public final class BeanIndexMain {
   }
 
   /**
+   * Whether an accounting projection wired with these seed/restore flags holds the COMPLETE
+   * from-genesis live incremental stake (task&nbsp;#81) — the full per-output index — so a
+   * checkpoint written from it (including the PERIODIC / SHUTDOWN write, {@link
+   * #persistAccountingCheckpoint}) can carry the complete stake (v2) and a restart folds only the
+   * settled delta rather than re-folding from genesis. True in exactly the two states {@code #73}
+   * treats as complete:
+   *
+   * <ul>
+   *   <li>a restore of a complete (v2) checkpoint ({@code checkpointRestoreComplete}) — the exact,
+   *       lagging, or ahead restore all reinstate the full incremental stake; or
+   *   <li>a from-genesis seed ({@code seededFromGenesisOrSnapshot} with a {@code null} resume-after
+   *       ⇒ genesis) that was <em>not</em> itself restored from a (v1) checkpoint — the bootstrap
+   *       fold builds the full index from origin.
+   * </ul>
+   *
+   * <p>A snapshot seed (non-null resume-after) or a v1-checkpoint restore is <b>incomplete</b> (a
+   * partial / re-derived index): it keeps the snapshot-style checkpoint and the restore re-derives
+   * the incremental stake from the persisted index (the pre-#73 behaviour, unchanged). Pure and
+   * side-effect-free, so the decision matrix is unit-tested directly.
+   */
+  static boolean holdsCompleteFromGenesisStake(
+      boolean checkpointRestoreComplete,
+      boolean seededFromGenesisOrSnapshot,
+      IndexPoint accountingSeedResumeAfter,
+      boolean restoredFromCheckpoint) {
+    if (checkpointRestoreComplete) {
+      return true;
+    }
+    return seededFromGenesisOrSnapshot
+        && accountingSeedResumeAfter == null
+        && !restoredFromCheckpoint;
+  }
+
+  /**
    * Build the ledger-accounting projection: seed a {@link LedgerState} from the bootstrap snapshot
    * (best-effort — unseeded ⇒ accounting-derived fields stay stubbed), wrap it, and subscribe it to
    * the ingest bus (both the live-follow and backfill paths publish there). A fold/rollback error

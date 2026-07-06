@@ -400,4 +400,68 @@ final class AccountingCheckpointRestoreWiringTest {
           restart.accountingCatchup().resumeAfter(), "genesis re-fold (resumeAfter == null)");
     }
   }
+
+  /**
+   * Task&nbsp;#81 (the gap #73 left open): a from-genesis-seeded projection must be marked as
+   * holding the complete incremental stake, and the <em>periodic / shutdown</em> checkpoint write
+   * ({@link BeanIndexMain#persistAccountingCheckpoint}) must then keep the checkpoint COMPLETE (v2)
+   * — before the fix that write hard-coded the incomplete (v1) form, silently downgrading the
+   * complete checkpoint the bootstrap fold wrote, so a boundary-crossing restart re-folded from
+   * genesis.
+   */
+  @Test
+  void genesisSeededProjectionMarksCompleteAndThePeriodicWriteStaysComplete() throws Exception {
+    List<IngestBlock> chain = List.of(block0, block1);
+    Path rocksDir = dir.resolve("rocksdb");
+    Path projDir = rocksDir.resolve(RocksDbBackendFactory.PROJECTIONS_DIR);
+    Map<String, String> opts = opts(rocksDir);
+
+    try (ImmutableDb db = new ImmutableDb(dir.resolve("imm.dat"));
+        IndexBackend backend = new RocksDbBackendFactory().open(opts)) {
+      for (IngestBlock b : chain) {
+        db.append(b.blockNo(), b.point().slot(), b.point().hash(), new byte[] {1}, new byte[] {2});
+      }
+      ImmutableDbBackfill.BlockDecoder decoder = sb -> Optional.of(chain.get((int) sb.blockNo()));
+      IndexIngestor ingestor = new IndexIngestor(backend.liveIndex());
+      chain.forEach(ingestor::ingestBackfill);
+      ingestor.finishBackfill();
+
+      // From-genesis wiring: the projection holds the complete incremental stake.
+      BeanIndexMain.RuntimeProjections proj = wire(opts, backend);
+      assertTrue(
+          proj.accounting().holdsCompleteStake(),
+          "a from-genesis-seeded projection holds the complete incremental stake (#81)");
+
+      // Bootstrap catch-up folds genesis→tip and writes the first (complete) checkpoint.
+      BeanIndexMain.catchUpAccounting(opts, db, backend.liveIndex(), proj, decoder);
+
+      // Now the PERIODIC / SHUTDOWN write (the path pre-#81 downgraded to an incomplete v1).
+      LedgerAccountingProjection acc = proj.accounting();
+      BeanIndexMain.persistAccountingCheckpoint(projDir, acc.tip().orElseThrow(), acc);
+
+      assertTrue(
+          AccountingCheckpointStore.read(projDir).orElseThrow().hasCompleteStake(),
+          "the periodic/shutdown checkpoint preserves the complete stake — no v1 downgrade (#81)");
+    }
+  }
+
+  /**
+   * The pure completeness decision (task&nbsp;#81): the two complete states (a complete-checkpoint
+   * restore, or a from-genesis seed not itself restored) vs the incomplete ones (a snapshot seed, a
+   * v1 restore, or nothing seeded).
+   */
+  @Test
+  void completeStakeDecisionMatrix() {
+    IndexPoint snapshotPoint = block1.point();
+    // complete-checkpoint restore ⇒ complete (regardless of the seed flags).
+    assertTrue(BeanIndexMain.holdsCompleteFromGenesisStake(true, false, null, true));
+    // from-genesis seed, not restored ⇒ complete.
+    assertTrue(BeanIndexMain.holdsCompleteFromGenesisStake(false, true, null, false));
+    // snapshot seed (non-null resume-after) ⇒ incomplete.
+    assertFalse(BeanIndexMain.holdsCompleteFromGenesisStake(false, true, snapshotPoint, false));
+    // v1 restore (restored but not complete) ⇒ incomplete.
+    assertFalse(BeanIndexMain.holdsCompleteFromGenesisStake(false, true, null, true));
+    // nothing seeded ⇒ incomplete.
+    assertFalse(BeanIndexMain.holdsCompleteFromGenesisStake(false, false, null, false));
+  }
 }

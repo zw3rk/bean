@@ -182,6 +182,18 @@ public final class LedgerAccountingProjection {
   // forward. This lets an ahead checkpoint realign without re-folding from genesis (never a reset).
   private boolean skipReDeliveredBelowTip;
 
+  // holdsCompleteStake (task #81): whether this projection carries the COMPLETE from-genesis live
+  // incremental stake — the full per-output index, not just a post-snapshot tail. Set by the wiring
+  // for the two states #73 treats as complete: a from-genesis seed folded forward to the tip, or a
+  // restore of a complete (v2) checkpoint. It governs the PERIODIC / SHUTDOWN checkpoint write
+  // (BeanIndexMain#persistAccountingCheckpoint): a complete projection writes a complete (v2)
+  // checkpoint so the next restart folds only the settled delta; otherwise the write stays the
+  // snapshot-style (v1) checkpoint whose incremental stake the restore re-derives from the index.
+  // Before #81 the periodic/shutdown write ALWAYS wrote v1, silently downgrading the complete
+  // checkpoint #73's bootstrap fold produced — so a boundary-crossing restart re-folded from
+  // genesis. Writer/catch-up-thread only (never mutated during the concurrent live-follow fold).
+  private boolean holdsCompleteStake;
+
   // degraded: once a gap is detected (or the wiring marks a short catch-up) the projection FREEZES
   // at its last consistent tip T' — it folds no further block, applies no rollback, and is NEVER
   // checkpointed. Its accounting fields keep serving AS-OF T' (correct there, merely stale — we do
@@ -1139,6 +1151,28 @@ public final class LedgerAccountingProjection {
     this.lifetimeBlocks.putAll(lifetimeBlocks);
     this.lifetimePoolRewards.clear();
     this.lifetimePoolRewards.putAll(lifetimePoolRewards);
+  }
+
+  /**
+   * Mark that this projection holds the COMPLETE from-genesis live incremental stake
+   * (task&nbsp;#81) — the full per-output index. Called by the wiring for a from-genesis seed
+   * folded forward, or a restore of a complete (v2) checkpoint. It makes the periodic / shutdown
+   * checkpoint write a complete (v2) checkpoint (see {@link #holdsCompleteStake} and {@code
+   * BeanIndexMain#persistAccountingCheckpoint}), so a next restart folds only the settled delta
+   * rather than re-folding from genesis. Idempotent; writer/catch-up-thread only.
+   */
+  public void markHoldsCompleteStake() {
+    this.holdsCompleteStake = true;
+  }
+
+  /**
+   * Whether this projection holds the complete from-genesis live incremental stake (task&nbsp;#81),
+   * so a checkpoint written from it can carry the complete stake (v2). {@code false} for a
+   * snapshot-seeded projection (partial index) or a v1-checkpoint restore, whose checkpoint stays
+   * snapshot-style (the restore re-derives the incremental stake from the persisted index).
+   */
+  public boolean holdsCompleteStake() {
+    return holdsCompleteStake;
   }
 
   /**
