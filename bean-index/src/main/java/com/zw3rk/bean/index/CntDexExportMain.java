@@ -18,7 +18,6 @@ package com.zw3rk.bean.index;
 
 import com.zw3rk.bean.index.analytics.JsonEachRowSinks;
 import com.zw3rk.bean.index.cnt.Cip26Registry;
-import com.zw3rk.bean.index.cnt.CntAssetRows;
 import com.zw3rk.bean.index.dex.Dex;
 import com.zw3rk.bean.index.dex.DexCntEnricher;
 import com.zw3rk.bean.index.dex.DexRegistry;
@@ -31,22 +30,14 @@ import com.zw3rk.bean.index.ingest.MultiEraBlockDecoder;
 import com.zw3rk.bean.index.projection.ProjectionContext;
 import com.zw3rk.bean.index.projection.ProjectionSink;
 import com.zw3rk.bean.index.projection.ProjectionTableSpecs;
-import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.storage.ImmutableDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
-import com.zw3rk.bean.storage.LsmSortedStore;
-import com.zw3rk.bean.storage.MergePolicy;
-import com.zw3rk.bean.storage.SortedRun;
 import java.io.IOException;
-import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
-import java.util.Comparator;
 import java.util.HashMap;
-import java.util.Iterator;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -643,8 +634,6 @@ public final class CntDexExportMain {
     }
   }
 
-  private record AssetSeed(BigInteger supply, OptionalLong firstMintSlot) {}
-
   private static int writeCntRowsFromOffHeap(
       String network,
       OffHeapIndex index,
@@ -652,164 +641,7 @@ public final class CntDexExportMain {
       ProjectionSink sink,
       Path workDir)
       throws IOException {
-    Map<AssetId, AssetSeed> assets = positiveAssets(index);
-    System.out.println("[cnt-dex-export] cnt positive_assets=" + assets.size());
-    Map<AssetId, Integer> holderCounts = holderCounts(index, assets.keySet(), workDir);
-    int rows = 0;
-    for (Map.Entry<AssetId, AssetSeed> e : assets.entrySet()) {
-      AssetSeed seed = e.getValue();
-      sink.accept(
-          ProjectionTableSpecs.CNT_ASSET,
-          CntAssetRows.row(
-              network,
-              e.getKey(),
-              seed.supply(),
-              holderCounts.getOrDefault(e.getKey(), 0),
-              seed.firstMintSlot(),
-              cip26));
-      rows++;
-      if (rows % 100_000 == 0) {
-        System.out.println("[cnt-dex-export] cnt rows=" + rows + "/" + assets.size());
-      }
-    }
-    return rows;
-  }
-
-  private static Map<AssetId, AssetSeed> positiveAssets(OffHeapIndex index) {
-    Map<AssetId, AssetSeed> out = new LinkedHashMap<>();
-    index.forEachAssetSupply(
-        (key, value) -> {
-          AssetId asset = IndexCodecs.assetIdFromKey(key);
-          BigInteger supply = new BigInteger(value);
-          if (supply.signum() > 0) {
-            out.put(asset, new AssetSeed(supply, index.assetFirstMintSlot(asset)));
-          }
-        });
-    return out;
-  }
-
-  private static Map<AssetId, Integer> holderCounts(
-      OffHeapIndex index, Set<AssetId> positiveAssets, Path workDir) throws IOException {
-    deleteRecursively(workDir);
-    long flushBudget = 128L << 20;
-    int bloomBits = 10;
-    try (LsmSortedStore holders =
-        LsmSortedStore.create(
-            workDir, "cntHolders", new MergePolicy.KeepFirst(), flushBudget, bloomBits)) {
-      long liveMatches = 0;
-      long assetAddressPairs = 0;
-      Iterator<SortedRun.Entry> matches = index.matchEntries();
-      Iterator<SortedRun.Entry> spent = index.spentEntries();
-      SortedRun.Entry spentHead = next(spent);
-      while (matches.hasNext()) {
-        SortedRun.Entry matchEntry = matches.next();
-        byte[] refKey = matchEntry.key();
-        while (spentHead != null && Arrays.compareUnsigned(spentHead.key(), refKey) < 0) {
-          spentHead = next(spent);
-        }
-        if (spentHead != null && Arrays.equals(spentHead.key(), refKey)) {
-          continue;
-        }
-        Match match = MatchCodec.decode(matchEntry.value());
-        if (!match.assets().quantities().isEmpty()) {
-          byte[] address = match.address();
-          for (Map.Entry<AssetId, BigInteger> e : match.assets().quantities().entrySet()) {
-            if (e.getValue().signum() > 0 && positiveAssets.contains(e.getKey())) {
-              holders.put(holderKey(e.getKey(), address), EMPTY);
-              assetAddressPairs++;
-            }
-          }
-        }
-        liveMatches++;
-        if (liveMatches % 1_000_000 == 0) {
-          System.out.println(
-              "[cnt-dex-export] cnt live_matches="
-                  + liveMatches
-                  + " asset_address_pairs="
-                  + assetAddressPairs);
-        }
-      }
-      System.out.println(
-          "[cnt-dex-export] cnt compact holder pairs="
-              + assetAddressPairs
-              + " work_dir="
-              + workDir);
-      holders.compact();
-      Map<AssetId, Integer> counts = countHolders(holders);
-      System.out.println("[cnt-dex-export] cnt holder_count_assets=" + counts.size());
-      return counts;
-    } finally {
-      deleteRecursively(workDir);
-    }
-  }
-
-  private static SortedRun.Entry next(Iterator<SortedRun.Entry> it) {
-    return it.hasNext() ? it.next() : null;
-  }
-
-  private static final byte[] EMPTY = new byte[0];
-
-  private static byte[] holderKey(AssetId asset, byte[] address) {
-    byte[] assetKey = IndexCodecs.assetKey(asset);
-    if (assetKey.length > 255) {
-      throw new IllegalArgumentException("asset key too long: " + assetKey.length);
-    }
-    byte[] key = new byte[1 + assetKey.length + address.length];
-    key[0] = (byte) assetKey.length;
-    System.arraycopy(assetKey, 0, key, 1, assetKey.length);
-    System.arraycopy(address, 0, key, 1 + assetKey.length, address.length);
-    return key;
-  }
-
-  private static byte[] holderAssetKey(byte[] holderKey) {
-    int assetKeyLength = holderKey[0] & 0xff;
-    return Arrays.copyOfRange(holderKey, 1, 1 + assetKeyLength);
-  }
-
-  private static Map<AssetId, Integer> countHolders(LsmSortedStore holders) {
-    Map<AssetId, Integer> counts = new HashMap<>();
-    class Counter {
-      byte[] key;
-      int count;
-
-      void accept(byte[] nextKey) {
-        if (key == null) {
-          key = nextKey;
-          count = 0;
-          return;
-        }
-        if (!Arrays.equals(key, nextKey)) {
-          flush();
-          key = nextKey;
-          count = 0;
-        }
-      }
-
-      void flush() {
-        if (key != null) {
-          counts.put(IndexCodecs.assetIdFromKey(key), count);
-        }
-      }
-    }
-    Counter counter = new Counter();
-    holders.forEach(
-        (key, ignored) -> {
-          counter.accept(holderAssetKey(key));
-          counter.count++;
-        });
-    counter.flush();
-    return counts;
-  }
-
-  private static void deleteRecursively(Path root) throws IOException {
-    if (root == null || !Files.exists(root)) {
-      return;
-    }
-    try (var paths = Files.walk(root)) {
-      for (Path p : paths.sorted(Comparator.reverseOrder()).toList()) {
-        Files.deleteIfExists(p);
-      }
-    }
+    return CntAssetSnapshotProjection.emitFromOffHeap(network, index, cip26, sink, workDir);
   }
 
   private static int writeCntRows(
