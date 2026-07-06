@@ -25,6 +25,7 @@ import com.zw3rk.bean.crypto.sodium.SodiumVrf;
 import com.zw3rk.bean.ledger.conway.BlockBody;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.RawTx;
+import com.zw3rk.bean.network.protocols.PendingHeaderBuffer;
 import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
@@ -242,6 +243,16 @@ public final class ForgeLoop {
   // ChainDB append + notifyAll, never a synchronized PrintStream write. See
   // lode/plan/forge-adoption-diffusion-improvement-plan.md §P0.3.
   private volatile ForgeTelemetrySink telemetrySink = ForgeTelemetrySink.DIRECT;
+
+  // #169 (Lat-1) opportunistic announce: an optional lock-free fast-path buffer the ChainSync
+  // responders consult FIRST. The instant a forged block is confirmed on-chain (addBlock linked it
+  // to our tip), forgeSlot publishes its header + block bytes here, so a peer parked at our tip
+  // rolls the header forward reading the volatile buffer — without waiting on the ChainDB
+  // notifyAll → serving-thread wakeup to queue behind the settler/backpressure herd on the ChainDB
+  // monitor. Default null ⇒ no publish (the sole-producer / test path is byte-for-byte unchanged).
+  // Set once at wiring. Purely a diffusion accelerator — the forged bytes are identical whatever
+  // this is. See lode/plan/opportunistic-announce-169.md.
+  private volatile PendingHeaderBuffer announceBuffer;
 
   /**
    * #133: the leader-only forgeable gate. {@link #forgeSlot} reads the chain tip <b>once</b> (it is
@@ -488,6 +499,18 @@ public final class ForgeLoop {
    */
   public void setTelemetrySink(ForgeTelemetrySink sink) {
     this.telemetrySink = sink == null ? ForgeTelemetrySink.DIRECT : sink;
+  }
+
+  /**
+   * #169 (Lat-1): install the opportunistic-announce {@link PendingHeaderBuffer}. Once installed,
+   * {@link #forgeSlot} publishes each forged block's {@code ns8Header} + {@code cardanoBlock} bytes
+   * to it right after the block is confirmed on-chain, so the ChainSync responders serve the header
+   * to a parked peer at forge-time via the lock-free fast path. {@code null} disables it (the
+   * default — behaviour byte-for-byte unchanged). Set once at wiring; never per slot. Purely a
+   * diffusion accelerator — never a correctness input to the forged bytes.
+   */
+  public void setAnnounceBuffer(PendingHeaderBuffer buffer) {
+    this.announceBuffer = buffer;
   }
 
   /**
@@ -918,6 +941,18 @@ public final class ForgeLoop {
     // ChainDB add. Rare (one per led slot), so recorded in full. The vrf-cache status is set in the
     // SAME breath (twin side-channel) so it pairs with this forged block.
     long tAppend = System.nanoTime();
+    // #169 (Lat-1) opportunistic announce: the block is now confirmed on-chain (addBlock linked it
+    // to our tip above and returned true, else we returned empty), so publish the SAME ns8Header +
+    // cardanoBlock bytes the ChainDB stored into the lock-free fast-path buffer. A ChainSync
+    // responder parked at our tip then rolls this header forward reading the volatile buffer,
+    // skipping the queue behind the ChainDB append's notifyAll herd. Byte-identical to the
+    // ChainDB-served header/body (same bytes). Publish AFTER the append (variant a) so nothing is
+    // ever announced for a block we abandoned — there is no tip-moved retract. A few microseconds
+    // off the forge thread; measured OUTSIDE the append stage so append_ms keeps its meaning.
+    PendingHeaderBuffer buf = announceBuffer;
+    if (buf != null) {
+      buf.publish(parentHash, slot, hash, ns8Header, cardanoBlock);
+    }
     lastStageTiming =
         new StageTiming(
             tVrf - t0,

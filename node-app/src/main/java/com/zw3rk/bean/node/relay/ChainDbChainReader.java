@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.relay;
 
 import com.zw3rk.bean.network.protocols.ChainReader;
+import com.zw3rk.bean.network.protocols.PendingHeaderBuffer;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.storage.ChainDb;
@@ -45,8 +46,17 @@ public final class ChainDbChainReader implements ChainReader {
    */
   private final boolean relayBackfill;
 
+  /**
+   * #169 (Lat-1): the optional opportunistic-announce fast path. When present, {@link #nextHeader},
+   * {@link #awaitNextHeader} and {@link #block} consult it FIRST (a lock-free volatile read), so a
+   * peer parked at our tip is served a freshly forged header/body without the ChainDB append's
+   * {@code notifyAll} → serving-thread wakeup queuing behind the settler/backpressure herd on the
+   * ChainDB monitor. {@code null} (the default) is the pre-#169 path, byte-for-byte unchanged.
+   */
+  private final Optional<PendingHeaderBuffer> announceBuffer;
+
   public ChainDbChainReader(ChainDb chainDb) {
-    this(chainDb, false);
+    this(chainDb, false, null);
   }
 
   /**
@@ -56,8 +66,19 @@ public final class ChainDbChainReader implements ChainReader {
    *     #relayBackfill}.
    */
   public ChainDbChainReader(ChainDb chainDb, boolean relayBackfill) {
+    this(chainDb, relayBackfill, null);
+  }
+
+  /**
+   * @param announceBuffer the opportunistic-announce fast path (#169), or {@code null} to disable
+   *     it (the pre-#169 behaviour). Shared with the producer's {@code ForgeLoop.setAnnounceBuffer}
+   *     so a forged header is servable at forge-time via the lock-free buffer.
+   */
+  public ChainDbChainReader(
+      ChainDb chainDb, boolean relayBackfill, PendingHeaderBuffer announceBuffer) {
     this.chainDb = chainDb;
     this.relayBackfill = relayBackfill;
+    this.announceBuffer = Optional.ofNullable(announceBuffer);
   }
 
   private static Point pointOf(StoredBlock block) {
@@ -100,6 +121,17 @@ public final class ChainDbChainReader implements ChainReader {
 
   @Override
   public Optional<ServedHeader> nextHeader(Point cursor) {
+    // #169 (Lat-1): consult the opportunistic-announce fast path FIRST. A hit means a block we just
+    // forged extends this cursor — serve its header from the lock-free buffer, skipping the ChainDB
+    // read. Byte-identical to the ChainDB-served header (the buffer holds the SAME ns8Header bytes
+    // addBlock stored), and only ever the just-forged successor (matched by parent hash), so a peer
+    // at any earlier cursor falls through to the ChainDB catch-up path below.
+    if (announceBuffer.isPresent()) {
+      Optional<ServedHeader> fast = announceBuffer.get().headerAfter(cursor);
+      if (fast.isPresent()) {
+        return fast;
+      }
+    }
     // Honest backfill for our authenticated relay (relayBackfill) when the peer's cursor is at the
     // origin but we do NOT hold genesis: serve our settled TIP — or, before anything has settled,
     // our oldest retained block — as the block-after-origin. The relay then anchors there and
@@ -122,6 +154,15 @@ public final class ChainDbChainReader implements ChainReader {
 
   @Override
   public Optional<byte[]> block(Point point) {
+    // #169 (Lat-1): answer the BlockFetch of a just-forged block from the fast path so the pull is
+    // servable at forge-time, before/without a ChainDB read. Byte-identical to the ChainDB body
+    // (the buffer holds the SAME cardanoBlock bytes). Any other point falls through to the ChainDB.
+    if (announceBuffer.isPresent()) {
+      Optional<byte[]> fast = announceBuffer.get().blockAt(point);
+      if (fast.isPresent()) {
+        return fast;
+      }
+    }
     return chainDb.get(point.hash()).map(StoredBlock::body);
   }
 
@@ -140,6 +181,14 @@ public final class ChainDbChainReader implements ChainReader {
     if (cursor.isOrigin() || chainDb.get(cursor.hash()).isPresent()) {
       return Optional.empty(); // origin is always on chain; a retained cursor was not reorged away
     }
+    // #169 (Lat-1): a reorg dropped this cursor from our chain — the moment to retract a stale
+    // opportunistic-announce entry. Our own just-forged block can itself be the block a competing
+    // fork orphaned; left in the buffer it would keep re-serving the abandoned header to a peer that
+    // rolls back to its parent (a diffusion livelock). Drop it iff it is no longer on our chain.
+    // This runs only on the cold reorg branch (the hot no-reorg path returned above), so the extra
+    // ChainDB lookup never touches the steady-state serve. A live block stays (a benign duplicate of
+    // the ChainDB serve).
+    announceBuffer.ifPresent(b -> b.retractIfAbsent(hash -> chainDb.get(hash).isEmpty()));
     return chainDb
         .immutable()
         .tip()
@@ -158,6 +207,16 @@ public final class ChainDbChainReader implements ChainReader {
   public Optional<ServedHeader> awaitNextHeader(Point cursor, Duration timeout) {
     long deadlineNanos = System.nanoTime() + timeout.toNanos();
     while (true) {
+      // #169 (Lat-1): check the opportunistic-announce fast path BEFORE the ChainDB tip-version read
+      // (which takes the ChainDB monitor). When a forge published a header past this cursor, the
+      // parked responder returns it here with a single lock-free volatile read — never queuing
+      // behind the settler/backpressure herd the ChainDB append's notifyAll woke.
+      if (announceBuffer.isPresent()) {
+        Optional<ServedHeader> fast = announceBuffer.get().headerAfter(cursor);
+        if (fast.isPresent()) {
+          return fast;
+        }
+      }
       long version = chainDb.tipVersion();
       Optional<ServedHeader> header = nextHeader(cursor);
       if (header.isPresent()) {
