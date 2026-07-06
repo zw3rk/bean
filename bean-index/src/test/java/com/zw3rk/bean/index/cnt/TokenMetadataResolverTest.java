@@ -152,7 +152,9 @@ final class TokenMetadataResolverTest {
     InMemoryIndex index = new InMemoryIndex();
     index.apply(
         new IngestBlock(
-            Fixtures.point(100, 0xA1), 1, List.of(Fixtures.btx(tx, Fixtures.emptyWits(), null, true))));
+            Fixtures.point(100, 0xA1),
+            1,
+            List.of(Fixtures.btx(tx, Fixtures.emptyWits(), null, true))));
 
     TokenMetadata md =
         new TokenMetadataResolver(index, null, OffChainTokenMetadataSource.NONE)
@@ -239,6 +241,43 @@ final class TokenMetadataResolverTest {
   }
 
   @Test
+  void cip68ReferenceGateMatchesUngatedWhenPredicateReflectsPresence() {
+    byte[] policy = Fixtures.hash28(0xDD);
+    byte[] inner = "Bean".getBytes(StandardCharsets.UTF_8);
+    AssetId refNft = new AssetId(policy, Cip67.withLabel(Cip67.LABEL_REFERENCE_NFT, inner));
+    AssetId userToken = new AssetId(policy, Cip67.withLabel(Cip67.LABEL_NFT, inner));
+    InMemoryIndex index = new InMemoryIndex();
+    index.apply(cip68ReferenceBlock(refNft, "Reference Bean", "ipfs://QmRef"));
+
+    // Ungated resolves CIP-68 from the reference NFT's datum.
+    TokenMetadata ungated =
+        new TokenMetadataResolver(index, null, OffChainTokenMetadataSource.NONE)
+            .resolve(userToken)
+            .orElseThrow();
+    assertEquals("Reference Bean", ungated.name());
+    assertEquals("cip68", ungated.nameSource());
+
+    // A gate that reports the reference NFT present yields the byte-identical result — the gate
+    // only
+    // short-circuits the disk read, it never changes what is resolved.
+    TokenMetadata gatedPresent =
+        new TokenMetadataResolver(index, null, OffChainTokenMetadataSource.NONE, refNft::equals)
+            .resolve(userToken)
+            .orElseThrow();
+    assertEquals(ungated.name(), gatedPresent.name());
+    assertEquals(ungated.nameSource(), gatedPresent.nameSource());
+    assertEquals(ungated.image(), gatedPresent.image());
+    assertEquals(ungated.source(), gatedPresent.source());
+
+    // A gate that reports the reference NFT absent skips the lookup: with no other source, empty —
+    // identical to what the ungated resolver returns when the reference NFT truly is not minted.
+    assertTrue(
+        new TokenMetadataResolver(index, null, OffChainTokenMetadataSource.NONE, asset -> false)
+            .resolve(userToken)
+            .isEmpty());
+  }
+
+  @Test
   void missingMetadataReturnsEmpty() {
     assertTrue(
         new TokenMetadataResolver(new InMemoryIndex(), null, OffChainTokenMetadataSource.NONE)
@@ -284,8 +323,7 @@ final class TokenMetadataResolverTest {
         List.of(Fixtures.btx(tx, Fixtures.emptyWits(), null, true)));
   }
 
-  private static byte[] aux721(
-      AssetId id, String name, String ticker, int decimals, String image) {
+  private static byte[] aux721(AssetId id, String name, String ticker, int decimals, String image) {
     return new CborWriter()
         .writeTag(259)
         .writeMapHeader(1)

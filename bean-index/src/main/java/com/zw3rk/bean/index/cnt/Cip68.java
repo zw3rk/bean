@@ -107,10 +107,32 @@ public final class Cip68 {
 
   /** The current CIP-68 metadata plus reference-NFT UTxO provenance. */
   public static Optional<Resolved> resolveWithProvenance(QueryIndex index, AssetId userToken) {
+    return resolveWithProvenance(index, userToken, null);
+  }
+
+  /**
+   * As {@link #resolveWithProvenance(QueryIndex, AssetId)}, but when {@code referencePresent} is
+   * non-null the potentially disk-bound {@link QueryIndex#matchesByAsset} lookup is skipped for a
+   * reference NFT the predicate reports absent from the index.
+   *
+   * <p>This is a <em>result-preserving</em> gate: {@code matchesByAsset} on an asset the index
+   * never minted returns no matches, so short-circuiting to {@link Optional#empty()} is
+   * byte-identical to running the lookup — but it avoids a random point read into a hundreds-of-GB
+   * off-heap index for every asset. A bulk export builds {@code referencePresent} once, in memory,
+   * from the minted reference NFTs (CIP-67 label 100) and reuses it across every asset (see {@code
+   * CntAssetMetadataSnapshotProjection}).
+   */
+  public static Optional<Resolved> resolveWithProvenance(
+      QueryIndex index, AssetId userToken, java.util.function.Predicate<AssetId> referencePresent) {
     AssetId reference;
     try {
       reference = referenceAsset(userToken);
     } catch (IllegalArgumentException notLabelled) {
+      return Optional.empty();
+    }
+    // The reference NFT was never minted ⇒ matchesByAsset is empty ⇒ result is unchanged; skip the
+    // off-heap lookup entirely rather than fault its bloom/index pages for nothing.
+    if (referencePresent != null && !referencePresent.test(reference)) {
       return Optional.empty();
     }
     for (Match m : index.matchesByAsset(reference)) {

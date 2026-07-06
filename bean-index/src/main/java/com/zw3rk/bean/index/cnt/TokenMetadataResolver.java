@@ -41,12 +41,31 @@ public final class TokenMetadataResolver {
   private final QueryIndex index;
   private final Cip25RecordSource assetMetadata;
   private final OffChainTokenMetadataSource offChain;
+  private final java.util.function.Predicate<AssetId> cip68ReferencePresent;
 
   public TokenMetadataResolver(
       QueryIndex index, Cip25RecordSource assetMetadata, OffChainTokenMetadataSource offChain) {
+    this(index, assetMetadata, offChain, null);
+  }
+
+  /**
+   * As the three-argument constructor, but gates the CIP-68 reference-NFT lookup on {@code
+   * cip68ReferencePresent}: when non-null, {@link Cip68#resolveWithProvenance} skips the (possibly
+   * disk-bound) {@code matchesByAsset} read for a reference NFT the predicate reports absent from
+   * the index. The predicate must report {@code true} for exactly the minted reference NFTs, so the
+   * emitted metadata is byte-identical to the ungated resolver (see {@link
+   * Cip68#resolveWithProvenance(QueryIndex, AssetId, java.util.function.Predicate)}). {@code null}
+   * restores the ungated behaviour.
+   */
+  public TokenMetadataResolver(
+      QueryIndex index,
+      Cip25RecordSource assetMetadata,
+      OffChainTokenMetadataSource offChain,
+      java.util.function.Predicate<AssetId> cip68ReferencePresent) {
     this.index = index;
     this.assetMetadata = assetMetadata;
     this.offChain = offChain == null ? OffChainTokenMetadataSource.NONE : offChain;
+    this.cip68ReferencePresent = cip68ReferencePresent;
   }
 
   public Optional<TokenMetadata> resolve(AssetId id) {
@@ -56,7 +75,7 @@ public final class TokenMetadataResolver {
     Optional<Cip68.Resolved> cip68Resolved =
         cip25.isPresent() || index == null
             ? Optional.empty()
-            : Cip68.resolveWithProvenance(index, id);
+            : Cip68.resolveWithProvenance(index, id, cip68ReferencePresent);
     Optional<Cip68Metadata> cip68 = cip68Resolved.map(Cip68.Resolved::metadata);
     Optional<OffChainTokenMetadata> cip26 = offChain.lookup(id);
     if (cip25.isEmpty() && cip68.isEmpty() && cip26.isEmpty()) {

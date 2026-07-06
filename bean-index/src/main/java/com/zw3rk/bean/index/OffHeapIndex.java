@@ -19,8 +19,8 @@ package com.zw3rk.bean.index;
 import static com.zw3rk.bean.index.IndexCodecs.assetIdFromKey;
 import static com.zw3rk.bean.index.IndexCodecs.assetKey;
 import static com.zw3rk.bean.index.IndexCodecs.credKey;
-import static com.zw3rk.bean.index.IndexCodecs.decodeMetadata;
 import static com.zw3rk.bean.index.IndexCodecs.decodeAccountUpdate;
+import static com.zw3rk.bean.index.IndexCodecs.decodeMetadata;
 import static com.zw3rk.bean.index.IndexCodecs.decodeMintEvent;
 import static com.zw3rk.bean.index.IndexCodecs.encodeAccountUpdate;
 import static com.zw3rk.bean.index.IndexCodecs.encodeMetadata;
@@ -57,8 +57,8 @@ import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
 import java.util.TreeSet;
-import java.util.function.BinaryOperator;
 import java.util.function.BiConsumer;
+import java.util.function.BinaryOperator;
 import java.util.function.Consumer;
 
 /**
@@ -98,7 +98,8 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
   private final LsmSortedStore mintHistory; // assetKey -> MintEvent* (multimap, oldest first)
   private final LsmSortedStore accountUpdates; // credKey -> AccountUpdate* (multimap, oldest first)
   private final LsmSortedStore bySlot; // slotRefKey(slot, ref) -> (empty) — outputs ordered by slot
-  private final LsmSortedStore blockProto; // slotKey(slot) -> protoValue(major, minor) — one per block
+  private final LsmSortedStore
+      blockProto; // slotKey(slot) -> protoValue(major, minor) — one per block
 
   private static final byte[] EMPTY = new byte[0];
   private final List<LsmSortedStore> all = new ArrayList<>();
@@ -383,8 +384,7 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
   /** Stream asset matches whose encoded asset key starts with {@code assetKeyPrefix}. */
   public void forEachMatchByAssetPrefix(byte[] assetKeyPrefix, Consumer<Match> consumer) {
     Set<byte[]> refs = new TreeSet<>(Arrays::compareUnsigned);
-    byAsset.forEachEntryWithKeyPrefix(
-        assetKeyPrefix, (assetKey, rk) -> refs.add(rk.clone()));
+    byAsset.forEachEntryWithKeyPrefix(assetKeyPrefix, (assetKey, rk) -> refs.add(rk.clone()));
     forEachMatchBySortedRefKeys(refs, consumer);
   }
 
@@ -414,7 +414,9 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
   }
 
   private static void forEachEntryBySortedKeys(
-      Iterator<SortedRun.Entry> entries, Iterable<byte[]> sortedKeys, BiConsumer<byte[], byte[]> f) {
+      Iterator<SortedRun.Entry> entries,
+      Iterable<byte[]> sortedKeys,
+      BiConsumer<byte[], byte[]> f) {
     Iterator<byte[]> keys = sortedKeys.iterator();
     if (!keys.hasNext()) {
       return;
@@ -449,7 +451,9 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
     return resolve(bySpendingTx.getAll(txId));
   }
 
-  /** Stream outputs consumed by {@code txId} without materializing the secondary-key result list. */
+  /**
+   * Stream outputs consumed by {@code txId} without materializing the secondary-key result list.
+   */
   public void forEachSpentBy(byte[] txId, Consumer<Match> consumer) {
     bySpendingTx.forEachValue(
         txId, rk -> matches.get(rk).ifPresent(b -> consumer.accept(decodeMatch(rk, b))));
@@ -568,6 +572,25 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
     Set<AssetId> assets = new LinkedHashSet<>();
     assetSupply.forEach((k, v) -> assets.add(assetIdFromKey(k)));
     return new ArrayList<>(assets);
+  }
+
+  /**
+   * Assets with strictly-positive supply, in ascending asset-key order, from a <b>single</b>
+   * policy-reduced {@code assetSupply} scan. This folds {@link #mintedAssets} and the per-asset
+   * {@link #assetSupply} zero-supply filter into one pass, so a bulk export (e.g. {@code
+   * CntAssetMetadataSnapshotProjection}) does not re-read the supply store ~10M times. The scan is
+   * merged (one entry per asset with the full accumulated supply), so the set and order are
+   * identical to {@code mintedAssets()} filtered by {@code assetSupply(asset) > 0}.
+   */
+  public List<AssetId> positiveSupplyAssets() {
+    List<AssetId> out = new ArrayList<>();
+    assetSupply.forEach(
+        (k, v) -> {
+          if (new BigInteger(v).signum() > 0) {
+            out.add(assetIdFromKey(k));
+          }
+        });
+    return out;
   }
 
   @Override
