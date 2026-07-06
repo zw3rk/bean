@@ -67,7 +67,13 @@ final class RelayUpstreamListener implements AutoCloseable {
           MiniProtocolId.BLOCK_FETCH.number(),
           MiniProtocolId.TX_SUBMISSION2.number(),
           MiniProtocolId.KEEP_ALIVE.number(),
-          MiniProtocolId.RELAY_UPSTREAM_AUTH.number());
+          MiniProtocolId.RELAY_UPSTREAM_AUTH.number(),
+          // SW-2 (#172): the trusted forge-time block PUSH id is always ADMISSIBLE on the
+          // authenticated duplex (both ends are bean, upgraded in lockstep), but a handler is only
+          // started when the push is enabled (below). Allowing the id when off is inert — nothing
+          // is
+          // ever sent on it — so it never changes the wire on the default pull path.
+          MiniProtocolId.RELAY_BLOCK_PUSH.number());
 
   /** Pre-auth, the dialer may only negotiate N2N and answer the relay-auth challenge. */
   static final Set<Integer> UPSTREAM_PRE_AUTH_PROTOCOLS =
@@ -126,6 +132,13 @@ final class RelayUpstreamListener implements AutoCloseable {
       new ConcurrentHashMap<>();
   private volatile boolean accepting = true;
   private volatile int handshakeAuthTimeoutMillis = DEFAULT_HANDSHAKE_AUTH_TIMEOUT_MILLIS;
+  // SW-2 (#172): whether to run the trusted block-push responder on an authenticated producer
+  // dial-in — the fast-path ingest that lets the producer PUSH a forged block straight into this
+  // relay's served window (extend-only), instead of the relay having to RollForward-announce +
+  // BlockFetch-pull it. Default from the bean.relay.blockPush flag (OFF ⇒ pure pull, byte-for-byte
+  // as before). Volatile: set on the main thread, read by the accept/serve threads; package-private
+  // setter lets tests drive it without the process flag.
+  private volatile boolean blockPushEnabled = RelayBlockPush.enabled();
   // #155 carry-progress watchdog knobs (volatile: set on the main thread, read by the watchdog
   // thread). Package-private setters let tests drive the reap fast without a real-time wait.
   private volatile long producerFollowStallDeadlineMillis =
@@ -259,6 +272,11 @@ final class RelayUpstreamListener implements AutoCloseable {
     this.handshakeAuthTimeoutMillis = ms;
   }
 
+  /** SW-2 (#172): enable/disable the trusted block-push responder — package-private, for tests. */
+  void blockPushEnabled(boolean enabled) {
+    this.blockPushEnabled = enabled;
+  }
+
   /** #155: shorten the carry-stall deadline (ms) — package-private, for tests. */
   void producerFollowStallDeadlineMillis(long ms) {
     this.producerFollowStallDeadlineMillis = ms;
@@ -366,6 +384,25 @@ final class RelayUpstreamListener implements AutoCloseable {
           socket.getRemoteSocketAddress());
 
       final Mux liveMux = mux; // effectively-final capture for the responder threads
+      // SW-2 (#172): when the trusted block-push is enabled, run its responder so the producer can
+      // PUSH each forged block straight into our served window (extend-only ingest), the instant it
+      // forges — instead of us having to RollForward-announce + BlockFetch-pull it. It rides this
+      // SAME authenticated duplex (the dialer already passed the RelayAuth challenge above), so it
+      // adds no trust root; the RelayFollower pull below stays the correctness backstop for every
+      // block the push missed / that arrived before we linked its parent. OFF ⇒ never started, so
+      // the duplex behaves byte-for-byte as the pure pull path.
+      if (blockPushEnabled) {
+        Thread.ofVirtual()
+            .name("relay-upstream-block-push")
+            .start(
+                () ->
+                    new RelayBlockPushServer(
+                            liveMux.responderChannel(MiniProtocolId.RELAY_BLOCK_PUSH),
+                            window,
+                            "upstream " + socket.getRemoteSocketAddress(),
+                            com.zw3rk.bean.network.protocols.ProtocolViolationLog.shared())
+                        .run());
+      }
       // Keep the connection alive while we park at the tip (the producer answers KeepAlive).
       // MUX-W2:
       // the keepalive prober CLOSES the mux on ANY exit — a probe that throws (the backhaul

@@ -1,0 +1,117 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.relay;
+
+import com.zw3rk.bean.consensus.ForgeLoop;
+import com.zw3rk.bean.network.mux.MuxChannel;
+import com.zw3rk.bean.network.mux.MuxException;
+import java.time.Duration;
+import java.util.Optional;
+import java.util.function.BooleanSupplier;
+
+/**
+ * The <b>producer side</b> of the trusted block-push (SW-2 / #172): the initiator that PUSHES each
+ * freshly forged block down the authenticated {@code :400x} duplex to the relay, the instant the
+ * forge is confirmed on-chain, so the relay ingests it into its served window without the pull's
+ * {@code RollForward}-announce + {@code BlockFetch} round trips.
+ *
+ * <p>It is the block-diffusion mirror of {@link RelayTxForwarder} (the reverse push — the relay
+ * forwarding its inbound-tx buffer UP to bean over the same duplex): where {@code RelayTxForwarder}
+ * is a {@code TxProvider} the relay drains upstream, this is a {@link BlockSource} the producer
+ * drains downstream. Both ride the one authenticated connection ({@link RelayUpstreamClient}); the
+ * producer still knows exactly one opaque anycast endpoint and never learns the fleet exists.
+ *
+ * <p>Run {@link #run} on its own virtual thread, started by {@link RelayUpstreamClient} after auth.
+ * It returns (letting the outer serve loop reconnect) when {@code running} goes false or the mux
+ * closes — it never reconnects itself. Each push awaits a {@code msgAck} both as confirmation and
+ * as a per-push liveness signal, but the block is already ingested + fannable on the relay before
+ * the ack returns, so the ack is off the fan-out critical path.
+ */
+public final class RelayBlockPushClient {
+
+  /** How long a push waits for the relay's {@code msgAck} before treating the backhaul as dead. */
+  private static final long ACK_DEADLINE_MILLIS = 5_000;
+
+  /** Poll cadence for the next forged block (re-checks {@code running} so shutdown is prompt). */
+  private static final Duration NEXT_BLOCK_POLL = Duration.ofMillis(1_000);
+
+  private final MuxChannel channel;
+  private final BlockSource source;
+  private final BooleanSupplier running;
+
+  public RelayBlockPushClient(MuxChannel channel, BlockSource source, BooleanSupplier running) {
+    this.channel = channel;
+    this.source = source;
+    this.running = running;
+  }
+
+  /**
+   * Push forged blocks to the relay until {@code running} goes false or the connection drops. On a
+   * drop (a {@code send}/{@code receive} throws {@link MuxException}) this returns quietly — the
+   * {@link RelayUpstreamClient} serve loop reaps the mux and re-dials, and the next connection
+   * starts a fresh push client that resumes from the source's latest forge.
+   */
+  public void run() {
+    long cursor = source.currentVersion();
+    try {
+      while (running.getAsBoolean()) {
+        Optional<BlockSource.Next> next = source.awaitNext(cursor, NEXT_BLOCK_POLL);
+        if (next.isEmpty()) {
+          continue; // timeout with no newer forge — loop to re-check running
+        }
+        BlockSource.Next n = next.get();
+        cursor = n.version();
+        channel.send(RelayBlockPush.pushBlock(n.header(), n.block()));
+        // Await the relay's verdict, bounded — a relay that accepts the push but never acks (a
+        // black-holed backhaul) must not pin this thread. A miss throws MuxException → we return
+        // and
+        // the serve loop re-dials. The block is already ingested + fannable on the relay by now.
+        channel.receive(RelayBlockPush::decodeAck, ACK_DEADLINE_MILLIS * 1_000_000L);
+      }
+    } catch (MuxException dropped) {
+      // connection dropped / ack timed out — end quietly; RelayUpstreamClient re-dials.
+    }
+  }
+
+  /**
+   * The producer-side source of forged blocks to push — the seam between the forge and the push
+   * client. {@link RelayBlockPushFeed} is the production implementation (fed by {@link
+   * ForgeLoop.BlockPushSink} at the #169 publish site); a test drives a fake.
+   */
+  public interface BlockSource {
+
+    /** One forged block to push, versioned so the client only ever pushes strictly-newer forges. */
+    record Next(long version, byte[] header, byte[] block) {
+      public Next {
+        header = header.clone();
+        block = block.clone();
+      }
+    }
+
+    /**
+     * The current publish version — the cursor a fresh push client starts from (skip the backlog).
+     */
+    long currentVersion();
+
+    /**
+     * Block up to {@code timeout} for a forged block with a version strictly greater than {@code
+     * lastVersion}; return the latest such block (older, superseded forges are skipped — the
+     * relay's pull follow is the backstop for any the push missed), or empty on timeout / shutdown.
+     */
+    Optional<Next> awaitNext(long lastVersion, Duration timeout);
+  }
+}

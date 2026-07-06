@@ -254,6 +254,18 @@ public final class ForgeLoop {
   // this is. See lode/plan/opportunistic-announce-169.md.
   private volatile PendingHeaderBuffer announceBuffer;
 
+  // #172 (SW-2) trusted block PUSH: an optional sink the same confirmed-on-chain forge publishes
+  // to,
+  // alongside the #169 announce buffer, so the producer can PUSH the block's ns8Header +
+  // cardanoBlock
+  // bytes down its authenticated relay duplex (RelayBlockPushClient) the instant it forges —
+  // cutting
+  // the producer→relay first hop from a RollForward-announce + BlockFetch pull to ~one-way. Default
+  // NONE (no-op) ⇒ the forge path is byte-for-byte unchanged when the SW-2 flag is off / no push is
+  // wired. A plain functional type so consensus takes no upward dependency on the node's relay push
+  // feed. See lode/plan/relay-swarm-bidirectional-rework.md §3.3.
+  private volatile BlockPushSink blockPushSink = BlockPushSink.NONE;
+
   /**
    * #133: the leader-only forgeable gate. {@link #forgeSlot} reads the chain tip <b>once</b> (it is
    * the sole writer under its own lock — the tip cannot move under a {@code synchronized} forge)
@@ -511,6 +523,33 @@ public final class ForgeLoop {
    */
   public void setAnnounceBuffer(PendingHeaderBuffer buffer) {
     this.announceBuffer = buffer;
+  }
+
+  /**
+   * #172 (SW-2): the trusted-block-PUSH sink — where the confirmed-on-chain forge offers each
+   * block's era-wrapped {@code ns8Header} + {@code cardanoBlock} union-arm bytes (the same bytes
+   * the ChainDB stored and {@link #setAnnounceBuffer the #169 buffer} publishes), so the producer's
+   * relay-push initiator can push it downstream at forge-time. A plain functional type, so
+   * consensus stays free of the node's relay wiring. {@link #NONE} (the default) is a no-op.
+   */
+  @FunctionalInterface
+  public interface BlockPushSink {
+    /** Offer a forged block's ns8Header + cardanoBlock bytes for the forge-time relay push. */
+    void offer(byte[] ns8Header, byte[] cardanoBlock);
+
+    /** The default: nothing is pushed (the forge path is byte-for-byte unchanged). */
+    BlockPushSink NONE = (ns8Header, cardanoBlock) -> {};
+  }
+
+  /**
+   * #172 (SW-2): install the {@link BlockPushSink} the forge offers each confirmed-on-chain block
+   * to (the forge-time source for the producer→relay block PUSH). {@code null} restores {@link
+   * BlockPushSink#NONE}, so the forge is byte-for-byte unchanged when no push is wired (the
+   * default, and whenever the SW-2 flag is off). Set once at wiring; never per slot. Purely a
+   * diffusion accelerator — never a correctness input to the forged bytes.
+   */
+  public void setBlockPushSink(BlockPushSink sink) {
+    this.blockPushSink = sink == null ? BlockPushSink.NONE : sink;
   }
 
   /**
@@ -953,6 +992,12 @@ public final class ForgeLoop {
     if (buf != null) {
       buf.publish(parentHash, slot, hash, ns8Header, cardanoBlock);
     }
+    // #172 (SW-2) trusted block PUSH: offer the SAME confirmed-on-chain bytes to the push sink, so
+    // the producer's relay-push initiator sends this forged block down its authenticated relay
+    // duplex at forge-time (cutting the first hop to ~one-way). Default NONE ⇒ no-op (byte-for-byte
+    // unchanged). A few microseconds off the forge thread, outside the append stage — like the #169
+    // publish just above.
+    blockPushSink.offer(ns8Header, cardanoBlock);
     lastStageTiming =
         new StageTiming(
             tVrf - t0,

@@ -203,7 +203,12 @@ public final class FullNodeMain {
       // #169 (Lat-1): the shared opportunistic-announce buffer, consulted by the backfill reader
       // served over our authenticated relay-egress link (the fly relay is a key puller of our
       // forged blocks). Null ⇒ fast path off.
-      PendingHeaderBuffer announceBuffer)
+      PendingHeaderBuffer announceBuffer,
+      // #172 (SW-2): the trusted block-push source drained by each relay's RelayBlockPushClient
+      // over
+      // the SAME authenticated duplex — pushing each forged block the instant it forges. Null (or
+      // the bean.relay.blockPush flag off) ⇒ no push, the pure pull path byte-for-byte.
+      com.zw3rk.bean.node.relay.RelayBlockPushClient.BlockSource pushSource)
       throws java.io.IOException {
     if (cfg.relays().isEmpty()) {
       return;
@@ -272,7 +277,10 @@ public final class FullNodeMain {
                       // RELAY_EGRESS announce/pull timings (forge-diffusion relay_* columns).
                       diffusion,
                       // P3.2 (6.3): the egress-health status this serve loop keeps current.
-                      egressStatus));
+                      egressStatus,
+                      // SW-2 (#172): push each forged block over this authenticated duplex
+                      // (flag-gated).
+                      pushSource));
       System.out.printf("📤 topology (i): dialing relay %s — serving our chain%n", relay);
     }
   }
@@ -478,6 +486,13 @@ public final class FullNodeMain {
     // byte-identical to the ChainDB serve. See lode/plan/opportunistic-announce-169.md.
     PendingHeaderBuffer announceBuffer = new PendingHeaderBuffer();
     ChainDbChainReader reader = new ChainDbChainReader(chainDb, false, announceBuffer);
+    // #172 (SW-2) trusted block PUSH: the forge-time bridge from every pool's ForgeLoop (which
+    // offers each confirmed-on-chain block here, alongside the #169 announce publish) to the
+    // authenticated relay-push clients. Cheap + always constructed; the bean.relay.blockPush flag
+    // (default OFF) gates whether the push server/client threads actually run, so a flag-off node
+    // behaves byte-for-byte as the pure pull path.
+    com.zw3rk.bean.node.relay.RelayBlockPushFeed blockPushFeed =
+        new com.zw3rk.bean.node.relay.RelayBlockPushFeed();
     // Consumer observability (#48) + diffusion timing (perf D10): construct the shared registry and
     // tracker HERE — BEFORE startRelayClients (A2 ordering fix). The tracker implements
     // DiffusionObserver; wiring it into the relay-egress serve path closes the measured blind spot
@@ -525,7 +540,7 @@ public final class FullNodeMain {
     // strict `reader` above stays the public-serving / N2C reader (ADR-0020). A2: the tracker
     // instruments the egress so the relay's announce/pull of our forged blocks lands in
     // forge-diffusion's relay_* columns.
-    startRelayClients(cfg, target, chainDb, mempool, diffusion, announceBuffer);
+    startRelayClients(cfg, target, chainDb, mempool, diffusion, announceBuffer, blockPushFeed);
     int networkId = target.magic() == 764824073L ? 1 : 0; // mainnet = 1, testnets = 0
     // Build (or reuse) the off-heap UTxO from the snapshot table once: a sorted mmap index over the
     // raw Conway TxOut bytes (ADR-0010). It backs both full validation and query utxo without
@@ -2136,6 +2151,10 @@ public final class FullNodeMain {
             // publishes
             // its forged block into, so the serve path rolls the header forward at forge-time.
             announceBuffer,
+            // #172 (SW-2): the trusted block-push sink each pool's ForgeLoop offers its forged
+            // block
+            // to, so the authenticated relay-push client diffuses it at forge-time (flag-gated).
+            blockPushFeed,
             running::get);
       }
 

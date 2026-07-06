@@ -169,6 +169,46 @@ public final class RelayUpstreamClient {
       long reconnectBackoffMillis,
       DiffusionObserver diffusion,
       RelayEgressStatus status) {
+    // Back-compat: no block-push source wired ⇒ no SW-2 push (legacy callers / tests).
+    serve(
+        relayHost,
+        relayPort,
+        networkMagic,
+        authSecret,
+        cert,
+        chainToServe,
+        mempool,
+        running,
+        reconnectBackoffMillis,
+        diffusion,
+        status,
+        null);
+  }
+
+  /**
+   * As {@link #serve(String, int, long, byte[], RelayAuthCert, ChainReader, Mempool,
+   * BooleanSupplier, long, DiffusionObserver, RelayEgressStatus)} plus the SW-2 (#172) trusted
+   * forge-time block PUSH: when {@code pushSource} is non-null AND the {@code bean.relay.blockPush}
+   * flag is on, a {@link RelayBlockPushClient} runs on this <em>authenticated</em> duplex and
+   * pushes each forged block to the relay the instant it is forged — cutting the producer→relay
+   * first hop from a RollForward-announce + BlockFetch pull to ~one-way. The push rides the same
+   * one opaque anycast connection (no fleet knowledge), and the relay's pull follow stays the
+   * correctness backstop. A {@code null} source (or the flag off) keeps the pure pull behaviour
+   * byte-for-byte.
+   */
+  public static void serve(
+      String relayHost,
+      int relayPort,
+      long networkMagic,
+      byte[] authSecret,
+      RelayAuthCert cert,
+      ChainReader chainToServe,
+      Mempool mempool,
+      BooleanSupplier running,
+      long reconnectBackoffMillis,
+      DiffusionObserver diffusion,
+      RelayEgressStatus status,
+      RelayBlockPushClient.BlockSource pushSource) {
     // A2: wrap the served reader so the relay egress feeds RELAY_EGRESS announce/pull timings. NOOP
     // diffusion ⇒ the wrap is inert (no recording) but still transparent, so the legacy overload is
     // byte-for-byte unchanged behaviour.
@@ -203,6 +243,24 @@ public final class RelayUpstreamClient {
           // the
           // relay-side #90 prober; belt-and-suspenders with READ_TIMEOUT_MILLIS.
           startBackhaulProber(mux, running);
+          // SW-2 (#172): when a push source is wired AND the flag is on, PUSH each forged block
+          // down
+          // this authenticated duplex the instant it forges, so the relay ingests it without a pull
+          // round trip. Its own virtual thread; it returns on a drop (send/receive throws) and the
+          // serve loop below re-dials, starting a fresh push client that resumes from the latest
+          // forge. Never closes the mux itself (the serve loop owns teardown).
+          if (pushSource != null && RelayBlockPush.enabled()) {
+            final Mux pushMux = mux;
+            Thread.ofVirtual()
+                .name("producer-block-push")
+                .start(
+                    () ->
+                        new RelayBlockPushClient(
+                                pushMux.channel(MiniProtocolId.RELAY_BLOCK_PUSH),
+                                pushSource,
+                                running)
+                            .run());
+          }
           markUp(status, chainToServe);
           System.out.printf(
               "🔗 producer: connected to relay %s:%d — serving our chain%n", relayHost, relayPort);

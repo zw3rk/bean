@@ -412,6 +412,14 @@ final class ProducerWiring {
       // path
       // is off (behaviour byte-for-byte unchanged).
       com.zw3rk.bean.network.protocols.PendingHeaderBuffer announceBuffer,
+      // #172 (SW-2) trusted block PUSH: the shared sink each pool's ForgeLoop offers its
+      // just-forged
+      // block's ns8Header + cardanoBlock bytes to, so the producer's authenticated relay-push
+      // client (RelayUpstreamClient → RelayBlockPushClient) pushes it downstream at forge-time.
+      // Null
+      // ⇒ no push wired (behaviour byte-for-byte unchanged); the SW-2 flag also gates the client
+      // end.
+      com.zw3rk.bean.consensus.ForgeLoop.BlockPushSink blockPushSink,
       java.util.function.BooleanSupplier running) {
     java.util.List<Path> keyDirs =
         poolKeysDirs.isEmpty() ? List.of(Path.of("wallet", network)) : poolKeysDirs;
@@ -1114,6 +1122,14 @@ final class ProducerWiring {
       if (announceBuffer != null) {
         for (ProducerService.PoolProducer pp : poolProducers) {
           pp.loop().setAnnounceBuffer(announceBuffer);
+        }
+      }
+      // #172 (SW-2): install the trusted block-push sink on every pool's ForgeLoop, so whichever
+      // pool wins a slot offers its just-forged block to the SAME feed the producer's relay-push
+      // client drains (only one pool wins each slot on the shared chain). Null ⇒ no push wired.
+      if (blockPushSink != null) {
+        for (ProducerService.PoolProducer pp : poolProducers) {
+          pp.loop().setBlockPushSink(blockPushSink);
         }
       }
       // ONE shared platform thread for every pool (#104) — the consolidation that removes the

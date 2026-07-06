@@ -44,7 +44,16 @@ public enum MiniProtocolId {
   // bean-custom (NOT a standard N2N id): the light relay's upstream-auth challenge-response (#58),
   // run ONLY on the authenticated producer↔relay duplex link (both ends are bean). 0x5241 = "RA"
   // (Relay Auth), a high id well clear of the standard N2N range (and within the 15-bit SDU limit).
-  RELAY_UPSTREAM_AUTH(0x5241);
+  RELAY_UPSTREAM_AUTH(0x5241),
+
+  // bean-custom (NOT a standard N2N id): the trusted forge-time block PUSH (SW-2 / #172), run ONLY
+  // on the same authenticated producer↔relay duplex link (both ends are bean, gated by the
+  // RELAY_UPSTREAM_AUTH challenge). The producer is the initiator (pushes a forged block's
+  // header+body the instant it is confirmed on-chain); the relay is the responder (ingests it into
+  // its served window, extend-only). 0x5250 = "RP" (Relay Push), a high id clear of the standard
+  // N2N range and the RA id, within the 15-bit SDU limit. See
+  // lode/plan/relay-swarm-bidirectional-rework.md §3.3.
+  RELAY_BLOCK_PUSH(0x5250);
 
   private final int number;
 
