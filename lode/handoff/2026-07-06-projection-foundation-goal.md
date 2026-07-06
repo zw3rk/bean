@@ -13,11 +13,13 @@ date: 2026-07-06
 ## Landing state
 
 - Repo: `cardano-bean`.
-- Starting branch for this document: `docs/projection-foundation`.
+- Implementation branch: `docs/projection-foundation`.
+- Post-rebase base before final verification: local `master` at `d4b824443`.
+- Implementation head before final verification: `ac4bde7b0`.
 - Scope: implementation of the projection foundation and metadata provenance
   plan, not a redesign of the base ledger/index fold.
-- Merge/push status at document creation: documentation only, no production
-  deployment.
+- Merge/push status: feature branch only at this handoff update; no production
+  deployment. Fast-forward to local `master` is intended after final gates pass.
 
 ## Required reading
 
@@ -43,15 +45,33 @@ Read these first, in order:
 - The base chain/index fold already exists and must be preserved:
   `BlockProjector.project` emits storage-neutral mutations and the live/off-heap
   indexes consume them.
-- DEX has shared recognizer/extraction helpers today, but live trackers and
-  export rows still duplicate state packaging.
+- Projection table contracts now exist for the current public analytics tables:
+  `dex_pool_state`, `dex_swap`, `dex_orderbook_fill`, and `cnt_asset`.
+  `ProjectionTableSpecsTest` checks replay modes, keys, required schema
+  columns, and `ProjectionSink.rowSink` table routing.
+- `CntDexExportMain` now routes normal DEX and CNT row writes through
+  `ProjectionSink`/`ProjectionTableSpecs` while preserving the existing
+  `JsonEachRowSinks.RowSink` API for directory and ClickHouse sinks. The
+  specialized `SundaeV3FastBackfill` path remains a direct `RowSink` path and
+  should be treated as a documented optimized exception until PF-22 reviews it.
+- DEX still has shared recognizer/extraction helpers, but PF-20/PF-21 live/export
+  step extraction is not done in this branch.
 - CNT public sentry rows are snapshot output from `CntDexExportMain`, not live
   sentry ingest.
-- Public sentry `cnt_asset` metadata fields are CIP-26-only today. CIP-25 and
-  CIP-68 are available in Bean asset APIs but are not public sentry ClickHouse
-  metadata rows.
-- Worker responsiveness depends on bounded, network-scoped ClickHouse queries
-  and must not regress.
+- Public sentry `cnt_asset` metadata fields are explicitly CIP-26
+  `ticker`/`decimals`/`name` today. Schema comments, Koios manifest text, and
+  active lode docs were corrected to stop claiming `logo` or CIP-25/CIP-68
+  fields in `cnt_asset`.
+- `TokenMetadataResolver` / `TokenMetadata` now hold the reusable Bean metadata
+  merge policy with per-field provenance. `ScanAssetApi` delegates to that
+  resolver, so the current public Bean API JSON stays unchanged while future
+  sentry metadata rows can reuse the same policy.
+- CIP-68 decimals are still not claimed. `Cip68Metadata` exposes common strings
+  plus raw properties; no first-class decimals export exists.
+- Worker responsiveness is pinned by SQL-shape tests: DEX recent-fill queries do
+  not join token metadata tables, DEX pair pricing stays pair-asset bounded and
+  avoids `cnt_asset FINAL`, and `fetchPanels` live stream bundles do not query
+  DEX/CNT/metadata tables.
 
 ## Mission prompt
 
@@ -126,9 +146,20 @@ Definition of done:
 
 ## Blockers and pickup points
 
-- Operator/staging ClickHouse access may be needed for PF-62/PF-63.
+- PF-20/PF-21/PF-22 remain open: extract/adapt the shared DEX block step for
+  live trackers and export, then review replay/idempotency paths. This branch
+  deliberately stopped at sink/table contract wiring.
+- PF-30/PF-31 remain open: wrap CNT export as a named snapshot projection and
+  strengthen staged reload invariants. Current CNT behavior is unchanged.
+- PF-41/PF-42/PF-43 remain open: no public sentry CIP-25/CIP-68 metadata
+  table/view was added. Do not claim public sentry CIP-25/CIP-68 support until
+  rows, schema, tests, and Worker presentation prove it.
+- PF-50 enriched metadata fields remain blocked on PF-43. The branch only adds
+  responsiveness guards and preserves current public route shape.
+- Operator/staging ClickHouse access is still needed for PF-62/PF-63 production
+  proof if future metadata tables/routes are added.
 - Production publication must wait for table/view presence and route smoke
-  evidence.
+  evidence for any new public metadata surface.
 - If the implementation discovers that CIP-68 decimals or other properties
   cannot be safely normalized, keep them as raw/source-specific properties and
   do not claim first-class decimal support.
@@ -136,17 +167,28 @@ Definition of done:
   runner too broad, document it as a specialized projection path and keep its
   tests separate.
 
-## Verification already run for this handoff
+## Verification run on the implementation branch
 
-This document is a prompt/handoff, not an implementation. Its creation should be
-verified with:
-
+- `nix develop -c gradle :bean-index:test --tests com.zw3rk.bean.index.projection.ProjectionTableSpecsTest`
+- `nix develop -c gradle :bean-index:test --tests com.zw3rk.bean.index.cnt.CntAssetRowsTest`
+- `nix develop -c gradle :bean-index:test --tests com.zw3rk.bean.index.CntDexExportMainTest`
+- `nix develop -c gradle :bean-index:test --tests com.zw3rk.bean.index.cnt.TokenMetadataResolverTest --tests com.zw3rk.bean.index.http.ScanAssetMetadataTest`
+- `nix develop -c sh -c 'cd cloud/sentry-api-cf && node --test --experimental-transform-types test/panels.test.ts'`
+- `nix develop --accept-flake-config .#coordinator-cf -c sh -c 'cd cloud/sentry-api-cf && npm ci'`
+- `make sentry-api-cf-test`
 - `bash scripts/lode-index.sh`
 - `bash scripts/lode-index.sh --check`
-- `make docs-check NIX=`
+- `make docs-check`
+
+Note: the first `make sentry-api-cf-test` attempt failed before `npm ci` because
+`cloud/sentry-api-cf/node_modules` was absent and tests importing `src/mcp.ts`
+could not resolve `@modelcontextprotocol/sdk`. After `npm ci` from the lockfile,
+the full Worker suite passed.
 
 ## Next safe move
 
-Start PF-00/PF-01 on a feature worktree. Correct claim mismatches before adding
-new projection code, then introduce the smallest contracts needed to wrap
-existing DEX/CNT row output without changing public behavior.
+Run final verification after this handoff edit, then fast-forward merge the
+feature branch into local `master` if green. The next implementation slice after
+merge should be PF-20/PF-21 (shared DEX step) or PF-30 (CNT snapshot projection);
+PF-41/PF-42/PF-43 should wait until the operator is ready to add and prove a new
+public metadata table/view.
