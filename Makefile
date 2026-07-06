@@ -93,7 +93,7 @@ C_CY  := \033[36m
         bean-index-query-profile-graph \
         sentry sentry-ingest sentry-enricher sentry-forktracker sentry-coordinator sentry-dist sentry-release \
         coordinator-cf-test coordinator-cf-dev coordinator-cf-smoke coordinator-cf-secret coordinator-cf-deploy \
-        sentry-api-cf-test sentry-api-cf-dev observatory-dev observatory-dev-test sentry-api-cf-deploy sentry-api-cf-smoke \
+        sentry-api-cf-test sentry-api-cf-dev observatory-dev observatory-dev-test sentry-api-cf-deploy sentry-api-cf-smoke sentry-api-cf-live-smoke \
         koios-parity koios-parity-live koios-parity-bean-index-live \
         sentry-fly-deploy sentry-fly-logs sentry-fly-mem sentry-fly-events sentry-fly-scale sentry-fly-status \
         dist-relay relay-fly-deploy relay-fly-logs relay-fly-mem relay-fly-scale relay-fly-status relay-fly-health relay-fly-telemetry
@@ -308,6 +308,9 @@ sentry-api-cf-deploy: ## 🚀 Publish the observatory Worker (needs wrangler log
 
 sentry-api-cf-smoke: ## 🌩  Live smoke of the streaming hub (wrangler dev: SSE init + push→update + WS)
 	$(NIX_CF) sh -c 'cd cloud/sentry-api-cf && bash test/stream-smoke.sh'
+
+sentry-api-cf-live-smoke: ## 🔥 Live-CH smoke: HTTP 200 + JSON + no error envelope + latency budget against the deployed Worker (SMOKE_NET=mainnet)
+	$(NIX) bash scripts/sentry-api-cf-smoke.sh
 
 koios-parity: ## 🧭 Koios parity conformance — Worker + bean-index stack scorecards (offline)
 	$(NIX_CF) sh -c 'cd cloud/sentry-api-cf && node --test --experimental-transform-types test/koios-parity*.test.ts'
