@@ -24,7 +24,7 @@ public final class ProjectionRunners {
 
   private ProjectionRunners() {}
 
-  public static void runBlockFold(
+  public static long runBlockFold(
       ProjectionContext context,
       Iterable<IngestBlock> blocks,
       ProjectionSink sink,
@@ -33,9 +33,12 @@ public final class ProjectionRunners {
     Objects.requireNonNull(blocks, "blocks");
     Objects.requireNonNull(sink, "sink");
     Objects.requireNonNull(projection, "projection");
+    long applied = 0;
     for (IngestBlock block : blocks) {
       projection.apply(context, Objects.requireNonNull(block, "block"), sink);
+      applied++;
     }
+    return applied;
   }
 
   public static void runSnapshot(

@@ -44,7 +44,16 @@ final class ProjectionTableSpecsTest {
         ProjectionTableSpecs.DEX_SWAP.replayMode(),
         "swap rows are append-only and need explicit replay handling");
     assertEquals(
-        List.of("network", "pair", "slot_no", "tx_id"),
+        List.of(
+            "network",
+            "dex",
+            "pool_id",
+            "tx_id",
+            "asset_in",
+            "amount_in",
+            "asset_out",
+            "amount_out",
+            "order_ref"),
         ProjectionTableSpecs.DEX_SWAP.keyColumns());
 
     assertEquals(ReplayMode.APPEND_ONLY, ProjectionTableSpecs.DEX_ORDERBOOK_FILL.replayMode());

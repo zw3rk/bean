@@ -50,6 +50,11 @@ import java.util.function.Consumer;
  * outputs, emits current pool rows directly, then decodes only the blocks that spent decoded
  * Sundae swap-order outputs and runs the existing transaction-context trade decoder against those
  * candidate scoop transactions.
+ *
+ * <p>This is a documented optimized projection exception: it writes the same public DEX row shapes
+ * as the general block-fold export, but its input is a narrowed off-heap candidate scan rather than
+ * the full ordered block stream. Keep replay/staging rules aligned with the append-only
+ * {@code dex_swap} table contract.
  */
 final class SundaeV3FastBackfill {
 

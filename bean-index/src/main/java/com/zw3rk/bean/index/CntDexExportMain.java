@@ -19,7 +19,7 @@ package com.zw3rk.bean.index;
 import com.zw3rk.bean.index.analytics.JsonEachRowSinks;
 import com.zw3rk.bean.index.cnt.Cip26Registry;
 import com.zw3rk.bean.index.dex.Dex;
-import com.zw3rk.bean.index.dex.DexCntEnricher;
+import com.zw3rk.bean.index.dex.DexBlockFoldProjection;
 import com.zw3rk.bean.index.dex.DexRegistry;
 import com.zw3rk.bean.index.dex.DexTransactionContextOrderBookFillDecoder;
 import com.zw3rk.bean.index.dex.DexTransactionContextOrderBookFillDecoders;
@@ -28,8 +28,8 @@ import com.zw3rk.bean.index.dex.DexTransactionContextTradeDecoders;
 import com.zw3rk.bean.index.ingest.ImmutableDbBackfill;
 import com.zw3rk.bean.index.ingest.MultiEraBlockDecoder;
 import com.zw3rk.bean.index.projection.ProjectionContext;
+import com.zw3rk.bean.index.projection.ProjectionRunners;
 import com.zw3rk.bean.index.projection.ProjectionSink;
-import com.zw3rk.bean.index.projection.ProjectionTableSpecs;
 import com.zw3rk.bean.storage.ImmutableDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import java.io.IOException;
@@ -159,12 +159,14 @@ public final class CntDexExportMain {
                     : null;
             memoryIndex = replayMemoryIndex;
             QueryIndex contextIndex = contextOffHeap != null ? contextOffHeap : replayMemoryIndex;
-            DexCntEnricher dex =
-                new DexCntEnricher(
+            DexBlockFoldProjection dexProjection =
+                new DexBlockFoldProjection(
                     DexRegistry.forNetwork(network),
                     contextIndex,
                     contextTradeDecoders,
-                    contextOrderBookFillDecoders);
+                    contextOrderBookFillDecoders,
+                    dexFilter);
+            ProjectionContext dexContext = projectionContext(network, contextIndex);
             applied =
                 runDexBackfill(
                     db,
@@ -172,7 +174,7 @@ public final class CntDexExportMain {
                       if (replayMemoryIndex != null) {
                         replayMemoryIndex.apply(block);
                       }
-                      writeDexRows(network, dex, block, projectionSink, dexFilter);
+                      dexProjection.apply(dexContext, block, projectionSink);
                     },
                     blockRange);
             if (rangeDiagnostic) {
@@ -411,46 +413,17 @@ public final class CntDexExportMain {
       List<DexTransactionContextOrderBookFillDecoder> contextOrderBookFillDecoders,
       ProjectionSink sink,
       Optional<Dex> dexFilter) {
-    DexCntEnricher dex =
-        new DexCntEnricher(
-            registry, contextIndex, contextTradeDecoders, contextOrderBookFillDecoders);
-    long applied = 0;
-    for (IngestBlock block : blocks) {
-      writeDexRows(network, dex, block, sink, dexFilter);
-      applied++;
-    }
-    return applied;
+    DexBlockFoldProjection projection =
+        new DexBlockFoldProjection(
+            registry, contextIndex, contextTradeDecoders, contextOrderBookFillDecoders, dexFilter);
+    return ProjectionRunners.runBlockFold(
+        projectionContext(network, contextIndex), blocks, sink, projection);
   }
 
-  private static void writeDexRows(
-      String network,
-      DexCntEnricher dex,
-      IngestBlock block,
-      ProjectionSink sink,
-      Optional<Dex> dexFilter) {
-    DexCntEnricher.BlockDexRows rows = dex.enrich(block);
-    rows.pools().stream()
-        .filter(p -> matchesDexFilter(p.dex(), dexFilter))
-        .forEach(
-            p ->
-                sink.accept(
-                    ProjectionTableSpecs.DEX_POOL_STATE,
-                    DexCntEnricher.poolStateRow(network, p)));
-    rows.swaps().stream()
-        .filter(s -> matchesDexFilter(s.dex(), dexFilter))
-        .forEach(
-            s -> sink.accept(ProjectionTableSpecs.DEX_SWAP, DexCntEnricher.swapRow(network, s)));
-    rows.orderBookFills().stream()
-        .filter(f -> matchesDexFilter(f.dex(), dexFilter))
-        .forEach(
-            f ->
-                sink.accept(
-                    ProjectionTableSpecs.DEX_ORDERBOOK_FILL,
-                    DexCntEnricher.orderBookFillRow(network, f)));
-  }
-
-  private static boolean matchesDexFilter(Dex dex, Optional<Dex> dexFilter) {
-    return dexFilter.isEmpty() || dexFilter.get() == dex;
+  private static ProjectionContext projectionContext(String network, QueryIndex contextIndex) {
+    return contextIndex == null
+        ? ProjectionContext.of(network)
+        : ProjectionContext.of(network, contextIndex);
   }
 
   private static boolean needsPoolDatumIndex(Optional<Dex> dexFilter) {

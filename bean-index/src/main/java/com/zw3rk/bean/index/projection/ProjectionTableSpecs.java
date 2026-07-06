@@ -50,7 +50,16 @@ public final class ProjectionTableSpecs {
       new TableSpec(
           "dex_swap",
           ReplayMode.APPEND_ONLY,
-          List.of("network", "pair", "slot_no", "tx_id"),
+          List.of(
+              "network",
+              "dex",
+              "pool_id",
+              "tx_id",
+              "asset_in",
+              "amount_in",
+              "asset_out",
+              "amount_out",
+              "order_ref"),
           List.of(
               "network",
               "dex",

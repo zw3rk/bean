@@ -168,6 +168,23 @@ final class CntDexExportMainTest {
   }
 
   @Test
+  void clickHouseAppendRequiresExplicitReplayAcknowledgement(@TempDir Path dir) {
+    IllegalArgumentException ex =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                CntDexExportMain.main(
+                    new String[] {
+                      "--network=mainnet",
+                      "--cnt-only",
+                      "--off-heap-index=" + dir.resolve("index"),
+                      "--clickhouse=http://127.0.0.1:8123"
+                    }));
+
+    assertTrue(ex.getMessage().contains("--clickhouse-append"), ex.getMessage());
+  }
+
+  @Test
   void dexOnlyRequiresExplicitDex(@TempDir Path dir) {
     IllegalArgumentException ex =
         assertThrows(
