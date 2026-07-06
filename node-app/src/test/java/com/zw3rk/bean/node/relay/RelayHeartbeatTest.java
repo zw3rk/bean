@@ -24,7 +24,9 @@ import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.Tip;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.OptionalLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -160,6 +162,57 @@ final class RelayHeartbeatTest {
     assertTrue(lines.get(0).contains("ext-parked=1"), "the line carries the ext-parked gauge");
     assertTrue(lines.get(0).contains("ext=1"), "and still the external-peer count");
     assertTrue(RelayHeartbeat.csvHeader().contains("external_parked_peers"));
+  }
+
+  /** A heartbeat with a SW-1a fleet-max reference (the swarm's leading-tip gossip). */
+  private static RelayHeartbeat heartbeat(
+      RelayPeerRegistry reg,
+      AtomicReference<Tip> tip,
+      List<String> lines,
+      Supplier<OptionalLong> fleetMax) {
+    return new RelayHeartbeat(reg, tip::get, 2L /* preview */, 30_000L, lines::add, fleetMax);
+  }
+
+  // ---- SW-1a: the absolute-lag STALE signal replaces the blind PARKED forward-progress flag
+  // ------
+
+  @Test
+  void aMachineAtTheFleetLeadingTipIsNotFlaggedStaleEvenWhenQuiet() {
+    // The live false-positive: fra sat at the LEADING preprod tip (fleet-max == our own block) yet
+    // was flagged ⚠ PARKED because preprod blocks arrive slower than one heartbeat. With a
+    // fleet-max
+    // reference the machine is quiet, NOT stale — no warning.
+    RelayPeerRegistry reg = new RelayPeerRegistry();
+    AtomicReference<Tip> tip = new AtomicReference<>(tipAt(1000, 4904257));
+    List<String> lines = new ArrayList<>();
+    RelayHeartbeat hb = heartbeat(reg, tip, lines, () -> OptionalLong.of(4904257));
+
+    hb.tick(); // baseline
+    RelayHeartbeat.Sample s = hb.tick(); // tip unchanged (a slow-block quiet interval)
+
+    assertFalse(s.stale(), "a machine AT the fleet-leading tip is quiet, not stale");
+    assertEquals(4904257, s.fleetMaxBlock(), "the sample carries the fleet-max reference");
+    assertFalse(lines.get(1).contains("STALE"), "no STALE warning at the leading tip");
+    assertFalse(lines.get(1).contains("PARKED"), "the blind PARKED flag is superseded by SW-1a");
+  }
+
+  @Test
+  void aMachineFrozenBehindTheFleetMaxIsFlaggedStale() {
+    // The frozen-stale bug: a laggard pinned ~1200 blocks behind the fleet-max. It MUST be flagged
+    // (no false-negative), distinctly from a quiet leading-tip machine.
+    RelayPeerRegistry reg = new RelayPeerRegistry();
+    AtomicReference<Tip> tip = new AtomicReference<>(tipAt(1000, 4903054));
+    List<String> lines = new ArrayList<>();
+    RelayHeartbeat hb = heartbeat(reg, tip, lines, () -> OptionalLong.of(4904257));
+
+    hb.tick(); // baseline
+    RelayHeartbeat.Sample s = hb.tick(); // still frozen ~1200 behind
+
+    assertTrue(s.stale(), "frozen well below the fleet-max ⇒ STALE (a genuine backhaul stall)");
+    assertTrue(lines.get(1).contains("STALE"), "the STALE line is human-flagged for scraping");
+    assertTrue(lines.get(1).contains("4904257"), "the STALE line names the fleet-max it is behind");
+    assertTrue(RelayHeartbeat.csvHeader().contains("stale"), "the CSV carries the SW-1a signal");
+    assertTrue(RelayHeartbeat.csvHeader().contains("fleet_max_block"));
   }
 
   @Test
