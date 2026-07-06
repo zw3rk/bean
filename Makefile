@@ -90,7 +90,7 @@ C_CY  := \033[36m
         wallet wallet-cli wallet-test soak \
         corpus-export bench-replay bench bench-compare sync-master prune-branches offload-db \
         genesis-replay genesis-ratify genesis-ratify-compare genesis-phase2 ed25519-batch-lib forge-graph forge-graph-aggregate forge-graph-watch forge-winrate forge-attribution-test forge-hardening-test forge-authoritative-test \
-        bean-index-query-profile-graph \
+        bean-index-query-profile-graph relay-wavefront-pdf relay-wavefront-plot-test \
         sentry sentry-ingest sentry-enricher sentry-forktracker sentry-coordinator sentry-dist sentry-release \
         coordinator-cf-test coordinator-cf-dev coordinator-cf-smoke coordinator-cf-secret coordinator-cf-deploy \
         sentry-api-cf-test sentry-api-cf-dev observatory-dev observatory-dev-test sentry-api-cf-deploy sentry-api-cf-smoke sentry-api-cf-live-smoke \
@@ -230,6 +230,7 @@ lint: shellcheck-check ## 🔎 shellcheck + nix fmt --check + test-pairing (rule
 	$(NIX) bash scripts/test/relay-fly-health-test.sh
 	$(NIX) bash scripts/test/relay-fly-telemetry-test.sh
 	$(NIX) bash scripts/test/relay-tip-wavefront-test.sh
+	$(NIX) bash scripts/test/relay-wavefront-pdf-test.sh
 	$(NIX) bash scripts/test/bean-index-preview-smoke-test.sh
 	$(NIX) bash scripts/test/bean-index-backend-profile-test.sh
 
@@ -383,6 +384,9 @@ relay-tip-wavefront: ## ✈  Tip-diffusion wavefront: how each block propagates 
 	  sleep "$(WAVEFRONT_INTERVAL)"; \
 	done
 
+relay-wavefront-pdf: ## ✈  VISUAL wavefront → reports/bean-relay-wavefront.pdf (collect → --csv → R render; #174). Run BARE (manages its own nix), like `make forge-graphs`
+	@bash scripts/relay-wavefront-pdf.sh
+
 # One machine PER PROCESS GROUP (relays+leios) per region; the anycast IP routes each peer to its nearest.
 # Default = the deployed "lean global 6" (2026-07-03). MUST be re-run after any rebuild (deploy ≠ scale).
 RELAY_REGIONS ?= fra,iad,sjc,sin,nrt,gru
@@ -513,6 +517,11 @@ forge-authoritative-test: ## 🧪 Golden test: authoritative on-chain win rate i
 	@printf "$(C_B)🧪 forge authoritative win-rate wiring (#152)$(C_RST)\n"
 	@nix shell --impure --expr 'let p = (builtins.getFlake "nixpkgs").legacyPackages.$${builtins.currentSystem}; in p.rWrapper.override { packages = with p.rPackages; [ ggplot2 dplyr tidyr scales patchwork ]; }' \
 	   --command Rscript ./scripts/test/forge-authoritative-winrate.R
+
+relay-wavefront-plot-test: ## 🧪 Golden smoke test: the relay wavefront renderer draws a valid non-empty PDF (fixture + empty + old-CSV; #174)
+	@printf "$(C_B)🧪 relay wavefront renderer (TW-1b, #174)$(C_RST)\n"
+	@nix shell --impure --expr 'let p = (builtins.getFlake "nixpkgs").legacyPackages.$${builtins.currentSystem}; in p.rWrapper.override { packages = with p.rPackages; [ ggplot2 dplyr tidyr scales patchwork ]; }' \
+	   --command Rscript ./scripts/test/relay-wavefront-plot-test.R
 
 ed25519-batch-lib: ## 🦀 Build the in-repo ed25519-dalek batch cdylib (settled-history replay witness fast path, #21)
 	@printf "$(C_B)🦀 building libed25519batch (ed25519-dalek verify_batch)…$(C_RST)\n"
