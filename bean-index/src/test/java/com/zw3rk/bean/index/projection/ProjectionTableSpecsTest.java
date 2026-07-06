@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.index.analytics.JsonEachRowSinks;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -59,7 +60,7 @@ final class ProjectionTableSpecsTest {
 
   @Test
   void tableSpecsMatchClickHouseSchemaColumns() throws Exception {
-    String schema = Files.readString(Path.of("config/sentry-clickhouse/schema.sql"));
+    String schema = schema();
     for (TableSpec spec : ProjectionTableSpecs.publicAnalyticsTables()) {
       String createTable = createTableBlock(schema, spec.table());
       for (String column : spec.requiredColumns()) {
@@ -88,6 +89,18 @@ final class ProjectionTableSpecsTest {
     sink.accept(ProjectionRow.of(ProjectionTableSpecs.CNT_ASSET, "{\"network\":\"mainnet\"}"));
 
     assertEquals(List.of("cnt_asset:{\"network\":\"mainnet\"}"), accepted);
+  }
+
+  private static String schema() throws IOException {
+    for (Path p :
+        List.of(
+            Path.of("config/sentry-clickhouse/schema.sql"),
+            Path.of("../config/sentry-clickhouse/schema.sql"))) {
+      if (Files.exists(p)) {
+        return Files.readString(p);
+      }
+    }
+    throw new IllegalStateException("config/sentry-clickhouse/schema.sql not found from cwd");
   }
 
   private static String createTableBlock(String schema, String table) {
