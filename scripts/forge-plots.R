@@ -635,6 +635,12 @@ forge_prepare <- function(csv, dcsv = NULL, ocsv = NULL, rcsv = NULL, rdcsv = NU
         select(row, total_ms, all_of(pull_cols)) %>%
         pivot_longer(all_of(pull_cols), names_to = "which", values_to = "rel", values_drop_na = TRUE) %>%
         transmute(row, x = total_ms + rel, event = "pull")
+      # The announce dot is plotted at total_ms + announce_ms. announce_ms is ~0 (the block is
+      # served in the append stage, announce-first #141); total_ms is the slot-start→bytes-ready
+      # delay. Since #165 (FT2) total_ms is anchored at the announce instant (produce() completion)
+      # rather than the later metrics-emit point — the ~0.8 ms led-slot disk write moved off the
+      # forge thread — so this dot no longer sits ~0.8 ms late relative to when peers actually saw
+      # the block. No change here: the fix is upstream in the total_ms the CSV now carries.
       ann <- d %>%
         filter(!is.na(announce_ms)) %>%
         transmute(row, x = total_ms + announce_ms, event = "announce")

@@ -227,6 +227,30 @@ public final class ProducerService {
     }
   }
 
+  /**
+   * #165 (FT2): route the per-slot led-slot denominator row through the SAME async {@link
+   * ForgeTelemetrySink} drain the forge-metrics/stage-detail CSVs use, so the {@code synchronized}
+   * open-append-close disk write in {@link #appendLedSlotCsv} leaves the block-producer thread. It
+   * was the ~0.8 ms of post-work bookkeeping that ran (still on the forge thread) BEFORE {@code
+   * total_ms} was sampled, so it both stole time from the forge thread every led slot and made
+   * {@code total_ms} read late. The cheap {@link #shouldWriteLedSlotRow} gate stays inline so the
+   * ~19/20 non-led pools submit nothing — only slots that actually produce a denominator row hand a
+   * task to the drain, and in submission (forge) order (before this block's forge-metrics rows,
+   * matching the prior on-disk order).
+   */
+  public static void submitLedSlotRow(
+      ForgeTelemetrySink telemetry,
+      Path ledSlotCsv,
+      String network,
+      long slot,
+      PoolForge pf,
+      String tsIso) {
+    if (!shouldWriteLedSlotRow(pf)) {
+      return;
+    }
+    telemetry.submit(() -> appendLedSlotCsv(ledSlotCsv, network, slot, pf, tsIso));
+  }
+
   private static boolean shouldWriteLedSlotRow(PoolForge pf) {
     return Boolean.TRUE.equals(pf.eligibleLed())
         || pf.reason() != BlockProducer.OutcomeReason.NOT_LED;
@@ -1106,6 +1130,13 @@ public final class ProducerService {
                         scheduled.isPresent()
                             ? produceScheduled(pools, scheduled.get(), clock, mayForge)
                             : produceAll(pools, clock, mayForge);
+                    // #165 (FT2): the ANNOUNCE instant — sampled the moment produce() (which
+                    // announces first, #141) returns, BEFORE the per-outcome bookkeeping below.
+                    // This
+                    // anchors total_ms at "slot start → block bytes ready", not at the later
+                    // metrics-emit point after emitLeadership + the led-slot write +
+                    // adoptionLedger.
+                    Instant producedAt = Instant.now();
                     for (PoolForge pf : outcomes) {
                       // bean.forge.* (live-perf D9): a per-slot, per-pool leadership outcome (the
                       // same
@@ -1113,7 +1144,9 @@ public final class ProducerService {
                       // led.
                       emitLeadership(slot, pf);
                       String tsIso = now.toString();
-                      appendLedSlotCsv(ledSlotCsv, network, slot, pf, tsIso);
+                      // #165 (FT2): off the forge thread — the synchronized led-slot disk write no
+                      // longer runs before total_ms is sampled (routed through the shared drain).
+                      submitLedSlotRow(telemetry, ledSlotCsv, network, slot, pf, tsIso);
                       if (adoptionLedger != null) {
                         adoptionLedger.onLedSlot(
                             network,
@@ -1132,6 +1165,7 @@ public final class ProducerService {
                                       b,
                                       pf.produceNanos(),
                                       now,
+                                      producedAt,
                                       slotClock,
                                       latency,
                                       forgeCsv,
@@ -1327,13 +1361,16 @@ public final class ProducerService {
    * com.zw3rk.bean.node.LatencyStats} samples, the forge-metrics CSV row, the {@code ⚒️
    * forged block …} line, and the post-forge {@code onForged} hook (e.g. the mempool drain). {@code
    * now} is the slot's sampled wall-clock instant (for the {@code wake} split); {@code
-   * produceNanos} is how long this pool's {@code produce()} took (the {@code work} split).
+   * produceNanos} is how long this pool's {@code produce()} took (the {@code work} split). {@code
+   * producedAt} is the announce instant (produce() completion) that anchors {@code total_ms}
+   * (#165).
    */
   private static void emitForgedMetrics(
       PoolProducer pp,
       ForgeLoop.Forged b,
       long produceNanos,
       Instant now,
+      Instant producedAt,
       SlotClock slotClock,
       com.zw3rk.bean.node.LatencyStats latency,
       Path forgeCsv,
@@ -1345,7 +1382,7 @@ public final class ProducerService {
     // Total + wake are kept in NANOS (issue #148) so the forge-metrics CSV total_ms/wake_ms columns
     // carry sub-ms precision like every other timing column; the coarse ms locals below feed only
     // LatencyStats (a whole-ms summary) and the human-readable ⚒️ forged-block log line.
-    long totalNanos = emitForged(b, slotClock); // slot start → bytes ready
+    long totalNanos = emitForged(b, slotClock, producedAt); // slot start → bytes ready (announce)
     long totalMs = totalNanos / 1_000_000;
     // Split the total: `wake` = how late the producer thread woke after the slot boundary (the
     // scheduling/jitter term); `work` = produce() itself (leadership VRF + KES sign + encode +
@@ -1459,10 +1496,16 @@ public final class ProducerService {
    * Emit the JFR event and return how late after the slot's start the forged bytes were ready, in
    * NANOS (issue #148 — so the forge-metrics {@code total_ms} column keeps its sub-ms precision;
    * the JFR event field stays whole ms as its schema requires).
+   *
+   * <p>#165 (FT2): the delay is measured to {@code producedAt} — the announce instant sampled when
+   * {@code produce()} returned — NOT a fresh {@code Instant.now()} at the metrics-emit point. The
+   * emit point runs after ~0.8 ms of post-work bookkeeping (emitLeadership, the led-slot CSV write,
+   * adoptionLedger), so anchoring here made {@code total_ms} read late; the block was already
+   * served during the append stage (announce-first, #141), so the announce instant is the honest
+   * anchor.
    */
-  private static long emitForged(ForgeLoop.Forged b, SlotClock slotClock) {
-    long firstByteDelayNanos =
-        Duration.between(slotClock.startOf(b.slot()), Instant.now()).toNanos();
+  public static long emitForged(ForgeLoop.Forged b, SlotClock slotClock, Instant producedAt) {
+    long firstByteDelayNanos = Duration.between(slotClock.startOf(b.slot()), producedAt).toNanos();
     ForgeEvents.Forged ev = new ForgeEvents.Forged();
     if (ev.shouldCommit()) {
       ev.slot = b.slot();
