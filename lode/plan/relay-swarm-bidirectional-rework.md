@@ -285,6 +285,17 @@ for every non-forged/catch-up block, so PUSH is a *fast-path addition*, not a re
   relay falls back to the pull path to close the gap, then the push lands. Push is best-effort-fast,
   pull is the correctness backstop.
 
+> **SW-2 LANDED (default-OFF).** Implemented as the bean-custom `RELAY_BLOCK_PUSH` (id `0x5250`)
+> mini-protocol on the authenticated `:400x` duplex: codec `RelayBlockPush`, producer initiator
+> `RelayBlockPushClient` + forge-time feed `RelayBlockPushFeed` (fed by the new
+> `ForgeLoop.BlockPushSink` at the #169 confirmed-on-chain publish site), relay responder
+> `RelayBlockPushServer` (extend-only `window.addBlock`, header re-decoded so the ingest is
+> byte-identical to the pull; a non-linking push is refused and left to the pull backstop). Wired
+> through `RelayUpstreamClient`/`RelayUpstreamListener` + `FullNodeMain`/`ProducerWiring`, gated by
+> the default-OFF flag **`bean.relay.blockPush`** (`BEAN_RELAY_BLOCK_PUSH=true`) — flag-off is the
+> pure pull path byte-for-byte. Tests: `RelayBlockPushTest` + `Regression_172_trusted_block_push`.
+> Not yet deployed.
+
 ### 3.4 (iv) Firewall/NAT support — already mostly present, completed by (i)
 
 Topology-(i) (producer dials out via `RelayUpstreamClient`, `RelayUpstreamListener` accepts, relay
