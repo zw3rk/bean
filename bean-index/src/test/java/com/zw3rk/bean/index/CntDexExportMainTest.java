@@ -36,6 +36,9 @@ import com.zw3rk.bean.index.dex.SpectrumLegacyCfmmFixtureSupport;
 import com.zw3rk.bean.index.dex.SundaeSwapV3;
 import com.zw3rk.bean.index.dex.SundaeSwapV3FixtureSupport;
 import com.zw3rk.bean.index.dex.WingRidersV2FixtureSupport;
+import com.zw3rk.bean.index.projection.ProjectionSink;
+import com.zw3rk.bean.index.projection.ProjectionTableSpecs;
+import com.zw3rk.bean.index.projection.TableSpec;
 import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.Credential;
@@ -525,6 +528,30 @@ final class CntDexExportMainTest {
     assertTrue(swap.contains("\"order_min_output\":" + c.order().minimumReceiveAmount()), swap);
     assertTrue(swap.contains("\"order_payout\":" + c.scoop().expectedDeltaB().negate()), swap);
     assertTrue(swap.contains("\"order_fee_side\":\"symmetric\""), swap);
+  }
+
+  @Test
+  void dexExportHelperCanRouteRowsThroughProjectionSink() {
+    SundaeSwapV3FixtureSupport.Case c = SundaeSwapV3FixtureSupport.nightUsdm();
+    List<TableSpec> tables = new ArrayList<>();
+    ProjectionSink sink =
+        row -> {
+          tables.add(row.table());
+          assertTrue(row.jsonLine().contains("\"network\":\"mainnet\""), row.jsonLine());
+        };
+
+    long applied =
+        CntDexExportMain.exportDexRows(
+            "mainnet",
+            List.of(c.block()),
+            c.index(),
+            DexTransactionContextTradeDecoders.sundaeSwapV3(),
+            sink);
+
+    assertEquals(1, applied);
+    assertTrue(tables.contains(ProjectionTableSpecs.DEX_POOL_STATE), tables.toString());
+    assertTrue(tables.contains(ProjectionTableSpecs.DEX_SWAP), tables.toString());
+    assertFalse(tables.contains(ProjectionTableSpecs.CNT_ASSET), tables.toString());
   }
 
   @Test
