@@ -196,6 +196,103 @@ public final class BlockForge {
       int protocolMinor) {
     CborWriter w = new CborWriter();
     w.writeArrayHeader(10);
+    writeHeaderBodyPrefix(
+        w,
+        blockNumber,
+        slot,
+        prevHash,
+        issuerVkey,
+        vrfVkey,
+        vrf,
+        blockBodySize,
+        blockBodyHash,
+        opcert,
+        protocolMajor,
+        protocolMinor);
+    return w.toByteArray();
+  }
+
+  /**
+   * Encode the <b>12-field</b> Dijkstra Leios {@code header_body} (task #167 / LX1) — the 10 Conway
+   * fields plus the two trailing Leios-extension fields introduced by cardano-ledger #5889 +
+   * ouroboros-consensus #2102:
+   *
+   * <pre>
+   *   … , protocol_version=[major, minor]
+   *     , leios_certified     : bool
+   *     , leios_announcement  : [announced_eb(hash32), announced_eb_size(uint32)] / nil
+   * </pre>
+   *
+   * <p>These bytes are what the KES key signs, so a 12-field header hashes differently from the
+   * 10-field one — an upgraded network node <em>rejects</em> a 10-field forge, and bean cannot
+   * forge a 12-field header a still-10-field node would accept. This encoder is therefore gated
+   * behind {@code --leios-header-v2} ({@link ForgeLoop#setLeiosHeaderV2}), OFF by default, until
+   * Musashi's node adopts the new format. Byte-exact against the #2102 {@code Header_Dijkstra}
+   * golden.
+   *
+   * <p>{@code leiosAnnouncement} is the <b>raw CBOR</b> of a present {@code [announced_eb, size]}
+   * array, or {@code empty} for the {@code / nil} arm — spliced verbatim (no re-encode), matching
+   * {@code encodeNullStrictMaybe encodeEbAnnouncement} upstream. bean's no-EB, non-certifying RBs
+   * pass {@code leiosCertified = false} and {@code Optional.empty()} (⇒ trailing {@code 0xf4
+   * 0xf6}).
+   */
+  public static byte[] headerBodyV2(
+      long blockNumber,
+      long slot,
+      byte[] prevHash,
+      byte[] issuerVkey,
+      byte[] vrfVkey,
+      VrfCert vrf,
+      long blockBodySize,
+      byte[] blockBodyHash,
+      OperationalCert opcert,
+      int protocolMajor,
+      int protocolMinor,
+      boolean leiosCertified,
+      java.util.Optional<byte[]> leiosAnnouncement) {
+    CborWriter w = new CborWriter();
+    w.writeArrayHeader(12);
+    writeHeaderBodyPrefix(
+        w,
+        blockNumber,
+        slot,
+        prevHash,
+        issuerVkey,
+        vrfVkey,
+        vrf,
+        blockBodySize,
+        blockBodyHash,
+        opcert,
+        protocolMajor,
+        protocolMinor);
+    // leios_certified (bool) then leios_announcement ([announced_eb, size] / nil).
+    w.writeBool(leiosCertified);
+    if (leiosAnnouncement.isEmpty()) {
+      w.writeNull(); // the / nil arm — bean's no-EB RBs
+    } else {
+      w.writeEncoded(leiosAnnouncement.get()); // present announcement, verbatim
+    }
+    return w.toByteArray();
+  }
+
+  /**
+   * Write the 10 shared {@code header_body} fields (block_no … protocol_version) into {@code w}
+   * after its array header has been written. Shared by {@link #headerBody} (10-field) and {@link
+   * #headerBodyV2} (12-field), so the two encoders can never drift on the common prefix.
+   */
+  private static void writeHeaderBodyPrefix(
+      CborWriter w,
+      long blockNumber,
+      long slot,
+      byte[] prevHash,
+      byte[] issuerVkey,
+      byte[] vrfVkey,
+      VrfCert vrf,
+      long blockBodySize,
+      byte[] blockBodyHash,
+      OperationalCert opcert,
+      int protocolMajor,
+      int protocolMinor) {
     w.writeUInt(blockNumber);
     w.writeUInt(slot);
     if (prevHash == null || prevHash.length == 0) {
@@ -214,7 +311,6 @@ public final class BlockForge {
         .writeUInt(opcert.kesPeriod())
         .writeBytes(opcert.coldSignature());
     w.writeArrayHeader(2).writeUInt(protocolMajor).writeUInt(protocolMinor); // [protocol_version]
-    return w.toByteArray();
   }
 
   /**

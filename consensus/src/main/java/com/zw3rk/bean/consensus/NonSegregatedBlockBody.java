@@ -35,11 +35,21 @@ import java.util.Optional;
  *   block      = [header, block_body]
  *   block_body = [ invalid_transactions : invalid_transactions / nil
  *                , transactions         : [* transaction]
- *                , peras_certificate    : peras_certificate ]
+ *                , leios_certificate    : leios_certificate / nil
+ *                , peras_certificate    : peras_certificate / nil ]
  *   transaction = [transaction_body, transaction_witness_set, auxiliary_data / nil]
  * </pre>
  *
- * The transactions are <b>not segregated</b> into parallel witness arrays — each {@code
+ * <p><b>4-field body (task #167 / #5889).</b> The current leios-prototype {@code dijkstra.cddl}
+ * {@code block_body} is a <b>4-element</b> array — a {@code leios_certificate / nil} slot sits
+ * between {@code transactions} and {@code peras_certificate} (both cert slots are {@code
+ * StrictMaybe}, absent ⇒ CBOR {@code nil}). An earlier bean model omitted {@code leios_certificate}
+ * (a 3-field body); this now matches upstream so a non-segregated Dijkstra body round-trips its
+ * trailing {@code peras_certificate : nil}. NB: this is the forward non-segregated shape; the live
+ * Musashi forge still emits the segregated 6-segment ranking block ({@link
+ * com.zw3rk.bean.consensus.leios.DijkstraBlock}), which already carries both cert slots.
+ *
+ * <p>The transactions are <b>not segregated</b> into parallel witness arrays — each {@code
  * transaction} keeps its body+witness+aux together (CIP-176). Crucially, the {@code
  * block_body_hash} the header commits to is therefore <b>NOT</b> the Conway/Leios-prototype
  * merkle-of-segments hash. Upstream ({@code
@@ -73,10 +83,11 @@ public record NonSegregatedBlockBody(
     byte[] rawBody,
     Optional<byte[]> invalidTransactions,
     List<byte[]> transactions,
+    Optional<byte[]> leiosCertificate,
     Optional<byte[]> perasCertificate) {
 
-  /** The number of top-level fields in a Dijkstra {@code block_body} array. */
-  private static final int BODY_FIELDS = 3;
+  /** The number of top-level fields in a Dijkstra {@code block_body} array (#167: was 3). */
+  private static final int BODY_FIELDS = 4;
 
   /** CBOR major type 4 — an array (the {@code transactions} field). */
   private static final int MAJOR_ARRAY = 4;
@@ -88,6 +99,7 @@ public record NonSegregatedBlockBody(
     rawBody = rawBody.clone();
     invalidTransactions = invalidTransactions.map(byte[]::clone);
     transactions = transactions.stream().map(byte[]::clone).toList();
+    leiosCertificate = leiosCertificate.map(byte[]::clone);
     perasCertificate = perasCertificate.map(byte[]::clone);
   }
 
@@ -135,9 +147,10 @@ public record NonSegregatedBlockBody(
         txs.add(r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
       }
 
+      Optional<byte[]> leiosCert = readStrictMaybe(r);
       Optional<byte[]> peras = readStrictMaybe(r);
 
-      return new NonSegregatedBlockBody(blockBody, invalid, txs, peras);
+      return new NonSegregatedBlockBody(blockBody, invalid, txs, leiosCert, peras);
     } catch (IllegalArgumentException e) {
       throw e;
     } catch (RuntimeException e) {
@@ -154,6 +167,7 @@ public record NonSegregatedBlockBody(
   public static byte[] assemble(
       Optional<byte[]> invalidTransactions,
       List<byte[]> transactions,
+      Optional<byte[]> leiosCertificate,
       Optional<byte[]> perasCertificate) {
     CborWriter w = new CborWriter().writeArrayHeader(BODY_FIELDS);
     writeStrictMaybe(w, invalidTransactions);
@@ -161,6 +175,7 @@ public record NonSegregatedBlockBody(
     for (byte[] tx : transactions) {
       w.writeEncoded(tx);
     }
+    writeStrictMaybe(w, leiosCertificate);
     writeStrictMaybe(w, perasCertificate);
     return w.toByteArray();
   }

@@ -398,6 +398,11 @@ final class ProducerWiring {
       // off. When present, each forged RB also forges + publishes an EB (onForgeTick), and the
       // forge embeds a ready quorum certificate (leiosCertSource → ForgeLoop.setLeiosCertSource).
       com.zw3rk.bean.node.leios.LeiosProducerService leios,
+      // #167 (LX1): forge the 12-field Dijkstra Leios header_body (--leios-header-v2). DEFAULT
+      // false
+      // ⇒ the 10-field header, byte-identical to today's live forge (deploy-safe). Threaded to each
+      // pool's ForgeLoop via buildPoolProducer → setLeiosHeaderV2.
+      boolean leiosHeaderV2,
       java.util.function.BooleanSupplier running) {
     java.util.List<Path> keyDirs =
         poolKeysDirs.isEmpty() ? List.of(Path.of("wallet", network)) : poolKeysDirs;
@@ -1010,7 +1015,8 @@ final class ProducerWiring {
                 forgeableGate,
                 leiosCertSource,
                 protocolMajorForForge,
-                () -> liveMaxBlockBodySize(servedPParams)));
+                () -> liveMaxBlockBodySize(servedPParams),
+                leiosHeaderV2));
         // #75: capture this pool's leadership-schedule inputs (same VRF key + the raw null-on-miss
         // σ
         // the producer's leadership uses) in producer order, so the schedule's verdict is

@@ -98,7 +98,17 @@ public record NodeConfig(
     // the sample to one hub (the leios / magic-164 single-upstream degeneration). 0 ⇒ off: the
     // stake-weighted path is byte-identical (preview/preprod leave it off). See
     // GovernorPeerProvider.
-    int ledgerPeerMinDistinct) {
+    int ledgerPeerMinDistinct,
+    // #167 (LX1) --leios-header-v2 (env BEAN_LEIOS_HEADER_V2): forge the 12-field Dijkstra Leios
+    // header_body (protocol_version + leios_certified + leios_announcement, per cardano-ledger
+    // #5889
+    // + ouroboros-consensus #2102) instead of the 10-field one. DEFAULT OFF ⇒ the forged header is
+    // byte-identical to today's 10-field header — deploy-safe. Flip ON only after Musashi's node
+    // adopts the new format (the two extra fields are KES-signed, so a 12-field forge is rejected
+    // by
+    // a still-10-field node). Only affects a Dijkstra/Leios producer. See
+    // ForgeLoop.setLeiosHeaderV2.
+    boolean leiosHeaderV2) {
 
   /**
    * The Leios wire bean opens on a follow link. {@code NONE} = open no Leios mini-protocols (forge
@@ -413,6 +423,9 @@ public record NodeConfig(
     // 0 ⇒ revert to the legacy 25 %-every-reconcile fast churn (instant rollback). DEAD peers are
     // still evicted fast by PeerHealth regardless — this knob governs only the proactive rotation.
     int churnIntervalSeconds = parseIntEnv(System.getenv("BEAN_CHURN_INTERVAL_SECONDS"), 3300);
+    // #167 (LX1) --leios-header-v2 (env BEAN_LEIOS_HEADER_V2): DEFAULT OFF so the deployed forge is
+    // byte-identical to today (10-field header). See the record-field comment above.
+    boolean leiosHeaderV2 = isEnvTrue(System.getenv("BEAN_LEIOS_HEADER_V2"));
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--network" -> network = args[++i];
@@ -473,6 +486,7 @@ public record NodeConfig(
         case "--leios-wire" -> leiosWire = LeiosWire.valueOf(args[++i].trim().toUpperCase());
         case "--abandon-equal-height-fork" -> abandonEqualHeightFork = true;
         case "--churn-interval-seconds" -> churnIntervalSeconds = Integer.parseInt(args[++i]);
+        case "--leios-header-v2" -> leiosHeaderV2 = true;
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
@@ -517,7 +531,8 @@ public record NodeConfig(
         leiosWire,
         abandonEqualHeightFork,
         churnIntervalSeconds,
-        ledgerPeerMinDistinct);
+        ledgerPeerMinDistinct,
+        leiosHeaderV2);
   }
 
   /** Whether an env-var value is set to a truthy token (1 / true / yes, case-insensitive). */

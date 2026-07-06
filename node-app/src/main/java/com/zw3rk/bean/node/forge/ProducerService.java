@@ -750,7 +750,10 @@ public final class ProducerService {
             forgeableGate,
             leiosCertSource,
             () -> protocolMajor,
-            () -> com.zw3rk.bean.node.localclient.ConwayDefaults.MAX_BLOCK_BODY_SIZE);
+            () -> com.zw3rk.bean.node.localclient.ConwayDefaults.MAX_BLOCK_BODY_SIZE,
+            // #167 (LX1): this single-pool convenience wrapper always forges the 10-field header
+            // (the multi-pool live node threads --leios-header-v2 via ProducerWiring instead).
+            false);
     // A single pool never pays the multi-pool serial-VRF batch, so it needs no precomputed schedule
     // (null ⇒ the live per-slot path). The schedule optimization is wired only for the multi-pool
     // node (ProducerWiring), where the ~7-20 ms batch of 20 pools' VRF checks was the announce lag.
@@ -827,7 +830,11 @@ public final class ProducerService {
       ForgeLoop.ForgeableGate forgeableGate,
       java.util.function.LongFunction<Optional<byte[]>> leiosCertSource,
       IntSupplier protocolMajorForForge,
-      java.util.function.LongSupplier maxBlockBodySize) {
+      java.util.function.LongSupplier maxBlockBodySize,
+      // #167 (LX1): forge the 12-field Dijkstra Leios header_body (--leios-header-v2). DEFAULT
+      // false
+      // ⇒ the 10-field header, byte-identical to today's forge. See ForgeLoop.setLeiosHeaderV2.
+      boolean leiosHeaderV2) {
     SodiumVrf.KeyPair vrf = new SodiumVrf.KeyPair(keys.vrfVerificationKey(), keys.vrfSecretKey());
     ForgeLoop loop =
         new ForgeLoop(
@@ -854,6 +861,9 @@ public final class ProducerService {
     }
     loop.setProtocolMajorSupplier(protocolMajorForForge);
     loop.setMaxBlockBodySizeSupplier(maxBlockBodySize);
+    // #167 (LX1): the --leios-header-v2 gate. Default false ⇒ the ForgeLoop keeps its 10-field
+    // header_body encoder, so the forged bytes are byte-identical to today's live forge.
+    loop.setLeiosHeaderV2(leiosHeaderV2);
     // logLeaps=false (#104): the consolidated runner logs slot leaps once for the shared thread, so
     // each per-pool service stays quiet (else N pools would print the same line) but still COUNTS.
     ForgeService service = new ForgeService(loop, slotClock, pendingTxs, false);

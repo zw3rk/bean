@@ -370,6 +370,16 @@ public final class ForgeLoop {
   private volatile java.util.function.LongFunction<Optional<byte[]>> leiosCertForSlot =
       slot -> Optional.empty();
 
+  // #167 (LX1): emit the 12-field Dijkstra Leios header_body (protocol_version + leios_certified +
+  // leios_announcement) instead of the 10-field one. DEFAULT FALSE ⇒ the forged header is
+  // BYTE-IDENTICAL to today's 10-field header — no live-forge change. Flipped on (via
+  // setLeiosHeaderV2, wired from --leios-header-v2) only after Musashi's node adopts the new
+  // format:
+  // the two extra fields are part of the KES-signed bytes, so a 12-field forge is REJECTED by a
+  // still-10-field node and vice-versa. Only consulted on the Dijkstra (arm-8) forge path. See
+  // cardano-ledger #5889 + ouroboros-consensus #2102.
+  private volatile boolean leiosHeaderV2 = false;
+
   /**
    * @param initialKesKey the hot KES key at its first period (internal period 0, i.e. absolute
    *     {@code opcert.kesPeriod()}), as freshly generated for {@code opcert}.
@@ -499,6 +509,20 @@ public final class ForgeLoop {
    */
   public void setLeiosCertSource(java.util.function.LongFunction<Optional<byte[]>> source) {
     this.leiosCertForSlot = source;
+  }
+
+  /**
+   * #167 (LX1): enable the 12-field Dijkstra Leios {@code header_body} on the forge path (the
+   * {@code --leios-header-v2} flag). Default OFF ⇒ bean forges the current 10-field header,
+   * BYTE-IDENTICAL to today. When ON, a forged Dijkstra RB carries the two trailing Leios fields
+   * ({@code leios_certified = false}, {@code leios_announcement = nil} for bean's no-EB,
+   * non-certifying RBs), folded into the KES-signed bytes + the header hash. Only affects the
+   * Dijkstra (arm-8) path; Conway forges are unchanged either way. Set once at wiring; must stay
+   * OFF until Musashi's node adopts the new format (a 12-field forge is rejected by a 10-field
+   * node).
+   */
+  public void setLeiosHeaderV2(boolean enabled) {
+    this.leiosHeaderV2 = enabled;
   }
 
   /** Install the live block-body size limit used as a final fail-closed forge guard. */
@@ -738,19 +762,40 @@ public final class ForgeLoop {
         System.nanoTime(); // WP3b: body_hash_or_cert = body hash + Dijkstra/cert select
 
     // 6. Assemble and KES-sign the header_body at the key's (now evolved) period, then the block.
+    //    #167 (LX1): on the Dijkstra path, --leios-header-v2 (leiosHeaderV2) selects the 12-field
+    //    Leios header_body (protocol_version + leios_certified=false + leios_announcement=nil for
+    //    bean's no-EB, non-certifying RBs); the two extra fields are folded into these KES-signed
+    //    bytes, so the header hash changes accordingly. DEFAULT OFF ⇒ headerBody (10-field), so the
+    //    forged bytes are byte-identical to today's live forge (Conway forges are never 12-field).
+    boolean forgeLeiosHeader = forgeDijkstra && leiosHeaderV2;
     byte[] headerBody =
-        BlockForge.headerBody(
-            blockNo,
-            slot,
-            parentHash,
-            issuerColdVkey,
-            vrf.verificationKey(),
-            cert,
-            bodySize,
-            bodyHash,
-            opcert,
-            protocolMajor,
-            protocolMinor);
+        forgeLeiosHeader
+            ? BlockForge.headerBodyV2(
+                blockNo,
+                slot,
+                parentHash,
+                issuerColdVkey,
+                vrf.verificationKey(),
+                cert,
+                bodySize,
+                bodyHash,
+                opcert,
+                protocolMajor,
+                protocolMinor,
+                false, // leios_certified: bean does not yet certify a previous EB
+                Optional.empty()) // leios_announcement: nil — bean announces no EB (pre-#115)
+            : BlockForge.headerBody(
+                blockNo,
+                slot,
+                parentHash,
+                issuerColdVkey,
+                vrf.verificationKey(),
+                cert,
+                bodySize,
+                bodyHash,
+                opcert,
+                protocolMajor,
+                protocolMinor);
     long tHeaderBody = System.nanoTime(); // WP3b: header_body = BlockForge.headerBody(...)
     byte[] header = BlockForge.forgeHeader(headerBody, kesKey, kesKeyPeriod);
     long tSign = System.nanoTime(); // WP3b: kes_sign = BlockForge.forgeHeader / Sum6Kes.sign

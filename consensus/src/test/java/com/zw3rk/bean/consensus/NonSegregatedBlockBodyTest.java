@@ -49,13 +49,14 @@ import org.junit.jupiter.api.Test;
 final class NonSegregatedBlockBodyTest {
 
   /**
-   * The empty body: {@code [nil, [], nil]} — no invalid-transaction list, no transactions, no peras
-   * certificate. CBOR is {@code 0x83 f6 80 f6} (array(3), null, array(0), null). Fully
-   * hand-checkable.
+   * The empty body: {@code [nil, [], nil, nil]} — no invalid-transaction list, no transactions, no
+   * leios certificate, no peras certificate. CBOR is {@code 0x84 f6 80 f6 f6} (array(4), null,
+   * array(0), null, null). Fully hand-checkable. #167: the 4-field body (a {@code leios_certificate
+   * / nil} slot now sits before {@code peras_certificate}).
    */
   @Test
   void emptyBodyHashIsBlake2bOfTheFlatArrayBytes() {
-    byte[] body = {(byte) 0x83, (byte) 0xf6, (byte) 0x80, (byte) 0xf6};
+    byte[] body = {(byte) 0x84, (byte) 0xf6, (byte) 0x80, (byte) 0xf6, (byte) 0xf6};
 
     NonSegregatedBlockBody decoded = NonSegregatedBlockBody.decode(body);
 
@@ -66,28 +67,31 @@ final class NonSegregatedBlockBodyTest {
     assertArrayEquals(Blake2b.hash256(body), decoded.bodyHash());
     assertEquals(0, decoded.transactions().size());
     assertTrue(decoded.invalidTransactions().isEmpty(), "nil invalid_transactions");
+    assertTrue(decoded.leiosCertificate().isEmpty(), "nil leios_certificate");
     assertTrue(decoded.perasCertificate().isEmpty(), "nil peras_certificate");
   }
 
   /**
-   * A populated body: one (opaque) transaction and a present peras certificate. The transactions
-   * are preserved as raw CBOR items (robust to the in-flux Dijkstra tx-body novelties — this hash
-   * code is independent of tx-body decoding). The hash is Blake2b256 over the exact serialized
-   * body.
+   * A populated body: one (opaque) transaction, a present leios certificate and a present peras
+   * certificate. The transactions are preserved as raw CBOR items (robust to the in-flux Dijkstra
+   * tx-body novelties — this hash code is independent of tx-body decoding). The hash is Blake2b256
+   * over the exact serialized body.
    */
   @Test
   void populatedBodyHashIsBlake2bOfTheFlatArrayBytes() {
-    // An opaque "transaction" item and an opaque "peras cert" — their inner shape is irrelevant to
+    // Opaque "transaction" / "leios cert" / "peras cert" items — their inner shape is irrelevant to
     // the body hash, which is over the whole serialized body array.
     byte[] tx = {0x01}; // CBOR uint 1, standing in for a transaction item
+    byte[] leios = {0x03}; // CBOR uint 3, standing in for a leios_certificate
     byte[] peras = {0x02}; // CBOR uint 2, standing in for a peras_certificate
 
     byte[] expectedBody =
         new CborWriter()
-            .writeArrayHeader(3)
+            .writeArrayHeader(4)
             .writeNull() // invalid_transactions = nil
             .writeArrayHeader(1)
             .writeEncoded(tx) // [tx]
+            .writeEncoded(leios) // leios_certificate (present)
             .writeEncoded(peras) // peras_certificate (present)
             .toByteArray();
 
@@ -97,6 +101,8 @@ final class NonSegregatedBlockBodyTest {
     assertArrayEquals(Blake2b.hash256(expectedBody), decoded.bodyHash());
     assertEquals(1, decoded.transactions().size());
     assertArrayEquals(tx, decoded.transactions().get(0));
+    assertTrue(decoded.leiosCertificate().isPresent());
+    assertArrayEquals(leios, decoded.leiosCertificate().get());
     assertTrue(decoded.perasCertificate().isPresent());
     assertArrayEquals(peras, decoded.perasCertificate().get());
   }
@@ -105,27 +111,35 @@ final class NonSegregatedBlockBodyTest {
    * {@code assemble} is the inverse of {@code decode}: it splices the parts verbatim (no
    * re-encode), so a round-trip reproduces the original body bytes and therefore the same body
    * hash. This is the forge-path direction (a producer must commit the header's {@code
-   * block_body_hash} to exactly this value).
+   * block_body_hash} to exactly this value). #167: a no-cert block carries {@code leios_certificate
+   * : nil} and {@code peras_certificate : nil}.
    */
   @Test
   void assembleIsTheInverseOfDecodeAndProducesTheSameHash() {
     byte[] tx0 = {0x0a};
     byte[] tx1 = {0x0b};
     byte[] invalid = {(byte) 0x81, 0x00}; // [0] — one invalid-transaction index
-    byte[] peras = {0x0c};
 
+    // A no-cert body: leios_certificate = nil AND peras_certificate = nil — bean's forged RB body
+    // shape. The whole body ends with the trailing peras_certificate : nil (#167 point-3
+    // assertion).
     byte[] body =
         NonSegregatedBlockBody.assemble(
-            Optional.of(invalid), List.of(tx0, tx1), Optional.of(peras));
+            Optional.of(invalid), List.of(tx0, tx1), Optional.empty(), Optional.empty());
 
     NonSegregatedBlockBody decoded = NonSegregatedBlockBody.decode(body);
     assertArrayEquals(body, decoded.rawBody());
     assertArrayEquals(Blake2b.hash256(body), decoded.bodyHash());
     assertArrayEquals(invalid, decoded.invalidTransactions().get());
-    assertEquals(List.of(), List.of()); // sanity
     assertArrayEquals(tx0, decoded.transactions().get(0));
     assertArrayEquals(tx1, decoded.transactions().get(1));
-    assertArrayEquals(peras, decoded.perasCertificate().get());
+    assertTrue(decoded.leiosCertificate().isEmpty(), "nil leios_certificate");
+    assertTrue(decoded.perasCertificate().isEmpty(), "nil peras_certificate");
+    // The body is a 4-element array (0x84) ending in leios_certificate : nil, peras_certificate :
+    // nil.
+    assertEquals(0x84, body[0] & 0xFF, "4-field body array header");
+    assertEquals((byte) 0xf6, body[body.length - 1], "trailing peras_certificate is nil");
+    assertEquals((byte) 0xf6, body[body.length - 2], "leios_certificate is nil (before peras)");
   }
 
   /**
@@ -135,7 +149,7 @@ final class NonSegregatedBlockBodyTest {
    */
   @Test
   void dijkstraFlatHashDiffersFromMerkleOfSegments() {
-    byte[] body = {(byte) 0x83, (byte) 0xf6, (byte) 0x80, (byte) 0xf6};
+    byte[] body = {(byte) 0x84, (byte) 0xf6, (byte) 0x80, (byte) 0xf6, (byte) 0xf6};
     byte[] flat = NonSegregatedBlockBody.decode(body).bodyHash();
 
     // The (wrong-for-Dijkstra) merkle-of-segments hash of the same body, treated as a single
@@ -144,17 +158,22 @@ final class NonSegregatedBlockBodyTest {
     assertFalse(java.util.Arrays.equals(flat, merkleOfOneSegment));
   }
 
-  /** Negative: a body that is not a 3-element array is rejected (fail-loud, not silent). */
+  /**
+   * Negative: a body that is not a 4-element array is rejected (fail-loud, not silent). #167: the
+   * former 3-element body {@code [nil, [], nil]} is now too short.
+   */
   @Test
-  void rejectsNonThreeElementBody() {
-    byte[] twoElem = {(byte) 0x82, (byte) 0xf6, (byte) 0x80}; // [nil, []]
-    assertThrows(IllegalArgumentException.class, () -> NonSegregatedBlockBody.decode(twoElem));
+  void rejectsWrongArityBody() {
+    byte[] threeElem = {(byte) 0x83, (byte) 0xf6, (byte) 0x80, (byte) 0xf6}; // [nil, [], nil]
+    assertThrows(IllegalArgumentException.class, () -> NonSegregatedBlockBody.decode(threeElem));
   }
 
   /** Negative: a body where the transactions field is not an array is rejected. */
   @Test
   void rejectsNonArrayTransactionsField() {
-    byte[] txsNotArray = {(byte) 0x83, (byte) 0xf6, 0x00, (byte) 0xf6}; // [nil, 0, nil]
+    byte[] txsNotArray = {
+      (byte) 0x84, (byte) 0xf6, 0x00, (byte) 0xf6, (byte) 0xf6
+    }; // [nil,0,nil,nil]
     assertThrows(IllegalArgumentException.class, () -> NonSegregatedBlockBody.decode(txsNotArray));
   }
 }

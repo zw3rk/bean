@@ -2072,6 +2072,9 @@ public final class FullNodeMain {
             cfg.forgeLateSpinMillis(),
             relayHealthReady::get,
             leiosProducer, // M9 T2: EB forge on each RB + the on-chain cert source (null ⇒ off)
+            // #167 (LX1): --leios-header-v2 gate — DEFAULT OFF ⇒ 10-field header, byte-identical
+            // to today's forge. ON only after Musashi adopts the 12-field format.
+            cfg.leiosHeaderV2(),
             running::get);
       }
 
