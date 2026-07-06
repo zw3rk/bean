@@ -108,6 +108,32 @@ final class TokenMetadataResolverTest {
   }
 
   @Test
+  void cip25OnlyMetadataCarriesCip25Provenance() {
+    InMemoryIndex index = new InMemoryIndex();
+    AssetMetadataProjection cip25 = new AssetMetadataProjection();
+    IngestBlock block = beanMintBlock("On-chain Bean", "CHAIN", 8, "ipfs://QmChain");
+    index.apply(block);
+    cip25.apply(block);
+
+    TokenMetadata md =
+        new TokenMetadataResolver(index, cip25, OffChainTokenMetadataSource.NONE)
+            .resolve(bean)
+            .orElseThrow();
+
+    assertEquals("On-chain Bean", md.name());
+    assertEquals("cip25", md.nameSource());
+    assertEquals("CHAIN", md.ticker());
+    assertEquals("cip25", md.tickerSource());
+    assertEquals(BigInteger.valueOf(8), md.decimals());
+    assertEquals("cip25", md.decimalsSource());
+    assertEquals("ipfs://QmChain", md.image());
+    assertEquals("cip25", md.imageSource());
+    assertNull(md.logo());
+    assertEquals("", md.logoSource());
+    assertEquals("cip25", md.source());
+  }
+
+  @Test
   void cip68DoesNotClaimDecimalsUntilAParserExists() {
     byte[] policy = Fixtures.hash28(0xAA);
     byte[] inner = "Bean".getBytes(StandardCharsets.UTF_8);
@@ -143,16 +169,119 @@ final class TokenMetadataResolverTest {
     assertEquals("cip68", md.source());
   }
 
+  @Test
+  void cip68UsesCip26OnlyForGaps() {
+    byte[] policy = Fixtures.hash28(0xBB);
+    byte[] inner = "Bean".getBytes(StandardCharsets.UTF_8);
+    AssetId refNft = new AssetId(policy, Cip67.withLabel(Cip67.LABEL_REFERENCE_NFT, inner));
+    AssetId userToken = new AssetId(policy, Cip67.withLabel(Cip67.LABEL_NFT, inner));
+    InMemoryIndex index = new InMemoryIndex();
+    index.apply(cip68ReferenceBlock(refNft, "Reference Bean", "ipfs://QmRef"));
+
+    TokenMetadata md =
+        new TokenMetadataResolver(
+                index,
+                null,
+                asset ->
+                    asset.equals(userToken)
+                        ? java.util.Optional.of(
+                            new OffChainTokenMetadata(
+                                "Registry Bean",
+                                "REG",
+                                "registry description",
+                                6,
+                                "https://bean.example",
+                                "iVBORw0"))
+                        : java.util.Optional.empty())
+            .resolve(userToken)
+            .orElseThrow();
+
+    assertEquals("Reference Bean", md.name());
+    assertEquals("cip68", md.nameSource());
+    assertEquals("registry description", md.description());
+    assertEquals("cip26", md.descriptionSource());
+    assertEquals("REG", md.ticker());
+    assertEquals("cip26", md.tickerSource());
+    assertEquals(BigInteger.valueOf(6), md.decimals());
+    assertEquals("cip26", md.decimalsSource());
+    assertEquals("iVBORw0", md.logo());
+    assertEquals("cip26", md.logoSource());
+    assertEquals("ipfs://QmRef", md.image());
+    assertEquals("cip68", md.imageSource());
+    assertEquals("cip68+cip26", md.source());
+  }
+
+  @Test
+  void cip25AndCip68AreMutuallyExclusiveInTheCurrentMergePolicy() {
+    byte[] policy = Fixtures.hash28(0xCC);
+    byte[] inner = "Bean".getBytes(StandardCharsets.UTF_8);
+    AssetId refNft = new AssetId(policy, Cip67.withLabel(Cip67.LABEL_REFERENCE_NFT, inner));
+    AssetId userToken = new AssetId(policy, Cip67.withLabel(Cip67.LABEL_NFT, inner));
+    InMemoryIndex index = new InMemoryIndex();
+    AssetMetadataProjection cip25 = new AssetMetadataProjection();
+    IngestBlock cip25Block = mintBlock(userToken, "CIP-25 Bean", "C25", 4, "ipfs://QmCip25");
+    index.apply(cip25Block);
+    cip25.apply(cip25Block);
+    index.apply(cip68ReferenceBlock(refNft, "CIP-68 Bean", "ipfs://QmCip68", 200, 0xA2, 2));
+
+    TokenMetadata md =
+        new TokenMetadataResolver(index, cip25, OffChainTokenMetadataSource.NONE)
+            .resolve(userToken)
+            .orElseThrow();
+
+    assertEquals("CIP-25 Bean", md.name());
+    assertEquals("cip25", md.nameSource());
+    assertEquals("ipfs://QmCip25", md.image());
+    assertEquals("cip25", md.imageSource());
+    assertEquals(BigInteger.valueOf(4), md.decimals());
+    assertEquals("cip25", md.decimalsSource());
+    assertEquals("cip25", md.source());
+  }
+
+  @Test
+  void missingMetadataReturnsEmpty() {
+    assertTrue(
+        new TokenMetadataResolver(new InMemoryIndex(), null, OffChainTokenMetadataSource.NONE)
+            .resolve(bean)
+            .isEmpty());
+  }
+
   private IngestBlock beanMintBlock(String name, String ticker, int decimals, String image) {
+    return mintBlock(bean, name, ticker, decimals, image);
+  }
+
+  private IngestBlock mintBlock(
+      AssetId asset, String name, String ticker, int decimals, String image) {
     Transaction tx =
         Fixtures.txMint(
             0x10,
             List.of(),
-            List.of(Fixtures.assetOut(addr, 2_000_000L, Fixtures.oneAsset(bean, 7))),
-            Fixtures.oneAsset(bean, 7));
+            List.of(Fixtures.assetOut(addr, 2_000_000L, Fixtures.oneAsset(asset, 7))),
+            Fixtures.oneAsset(asset, 7));
     BlockTransaction btx =
-        Fixtures.btx(tx, Fixtures.emptyWits(), aux721(bean, name, ticker, decimals, image), true);
+        Fixtures.btx(tx, Fixtures.emptyWits(), aux721(asset, name, ticker, decimals, image), true);
     return new IngestBlock(Fixtures.point(100, 0xA1), 1, List.of(btx));
+  }
+
+  private static IngestBlock cip68ReferenceBlock(AssetId refNft, String name, String image) {
+    return cip68ReferenceBlock(refNft, name, image, 100, 0xA1, 1);
+  }
+
+  private static IngestBlock cip68ReferenceBlock(
+      AssetId refNft, String name, String image, long slot, int hash, long blockNo) {
+    Transaction.Output out =
+        new Transaction.Output(
+            Fixtures.baseAddress(0x10, 0x11),
+            new Transaction.Value(2_000_000L, new MultiAsset(Map.of(refNft, BigInteger.ONE))),
+            0,
+            0,
+            null,
+            new Transaction.Output.OutputDatum(null, cip68Datum(name, image)));
+    Transaction tx = new Transaction(Fixtures.txId(0x21), List.of(), List.of(out), 0L);
+    return new IngestBlock(
+        Fixtures.point(slot, hash),
+        blockNo,
+        List.of(Fixtures.btx(tx, Fixtures.emptyWits(), null, true)));
   }
 
   private static byte[] aux721(
