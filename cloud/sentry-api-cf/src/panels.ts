@@ -399,20 +399,66 @@ export function dexOhlcSql(pair: string, intervalSlots: number, net?: string, wi
 /** Top tokens by holders then supply (the `/v1/cnt/tokens` leaderboard). */
 export function cntTokensSql(net?: string): string {
   return (
-    `SELECT network, policy_id, asset_name, fingerprint, toString(supply) AS supply,
-            holder_count, first_mint_slot, ticker, decimals, name
-     FROM sentry.cnt_asset FINAL${netClause(net, "WHERE")}
-     ORDER BY holder_count DESC, supply DESC LIMIT 100`
+    `WITH top AS (
+       SELECT network, policy_id, asset_name, fingerprint, supply,
+              holder_count, first_mint_slot, ticker, decimals, name
+       FROM sentry.cnt_asset FINAL${netClause(net, "WHERE")}
+       ORDER BY holder_count DESC, supply DESC LIMIT 100
+     ),
+     md AS (
+       SELECT network, policy_id, asset_name, metadata_sources, name, name_source,
+              ticker, ticker_source, decimals, decimals_source, slot_no, block_no,
+              tx_id, reference_tx_id, reference_index
+       FROM sentry.cnt_asset_metadata FINAL
+       WHERE (network, policy_id, asset_name) IN (SELECT network, policy_id, asset_name FROM top)
+     )
+     SELECT a.network AS network, a.policy_id AS policy_id, a.asset_name AS asset_name,
+            a.fingerprint AS fingerprint, toString(a.supply) AS supply,
+            a.holder_count AS holder_count, a.first_mint_slot AS first_mint_slot,
+            if(m.policy_id = '', a.ticker, ifNull(nullIf(m.ticker, ''), a.ticker)) AS ticker,
+            if(m.policy_id = '', a.decimals, ifNull(m.decimals, a.decimals)) AS decimals,
+            if(m.policy_id = '', a.name, ifNull(nullIf(m.name, ''), a.name)) AS name,
+            nullIf(m.metadata_sources, '') AS metadata_sources,
+            nullIf(m.name_source, '') AS name_source, nullIf(m.ticker_source, '') AS ticker_source,
+            nullIf(m.decimals_source, '') AS decimals_source, m.slot_no AS slot_no, m.block_no AS block_no,
+            nullIf(m.tx_id, '') AS tx_id, nullIf(m.reference_tx_id, '') AS reference_tx_id,
+            m.reference_index AS reference_index
+     FROM top a
+     LEFT JOIN md m ON m.network = a.network AND m.policy_id = a.policy_id AND m.asset_name = a.asset_name
+     ORDER BY a.holder_count DESC, a.supply DESC LIMIT 100`
   );
 }
 
 /** One token's registry row (the `/v1/cnt/token` entity); policyId + assetName validated upstream. */
 export function cntTokenSql(policyId: string, assetName: string, net?: string): string {
   return (
-    `SELECT network, policy_id, asset_name, fingerprint, toString(supply) AS supply,
-            holder_count, first_mint_slot, ticker, decimals, name
-     FROM sentry.cnt_asset FINAL
-     WHERE policy_id = '${policyId}' AND asset_name = '${assetName}'${netClause(net, "AND")}
+    `WITH asset AS (
+       SELECT network, policy_id, asset_name, fingerprint, supply,
+              holder_count, first_mint_slot, ticker, decimals, name
+       FROM sentry.cnt_asset FINAL
+       WHERE policy_id = '${policyId}' AND asset_name = '${assetName}'${netClause(net, "AND")}
+       LIMIT 1
+     ),
+     md AS (
+       SELECT network, policy_id, asset_name, metadata_sources, name, name_source,
+              ticker, ticker_source, decimals, decimals_source, slot_no, block_no,
+              tx_id, reference_tx_id, reference_index
+       FROM sentry.cnt_asset_metadata FINAL
+       WHERE policy_id = '${policyId}' AND asset_name = '${assetName}'${netClause(net, "AND")}
+     )
+     SELECT a.network AS network, a.policy_id AS policy_id, a.asset_name AS asset_name,
+            a.fingerprint AS fingerprint, toString(a.supply) AS supply,
+            a.holder_count AS holder_count, a.first_mint_slot AS first_mint_slot,
+            if(m.policy_id = '', a.ticker, ifNull(nullIf(m.ticker, ''), a.ticker)) AS ticker,
+            if(m.policy_id = '', a.decimals, ifNull(m.decimals, a.decimals)) AS decimals,
+            if(m.policy_id = '', a.name, ifNull(nullIf(m.name, ''), a.name)) AS name,
+            nullIf(m.metadata_sources, '') AS metadata_sources,
+            nullIf(m.name_source, '') AS name_source, nullIf(m.ticker_source, '') AS ticker_source,
+            nullIf(m.decimals_source, '') AS decimals_source, m.slot_no AS slot_no, m.block_no AS block_no,
+            nullIf(m.tx_id, '') AS tx_id, nullIf(m.reference_tx_id, '') AS reference_tx_id,
+            m.reference_index AS reference_index
+     FROM asset a
+     LEFT JOIN md m ON m.network = a.network AND m.policy_id = a.policy_id AND m.asset_name = a.asset_name
      LIMIT 1`
   );
 }

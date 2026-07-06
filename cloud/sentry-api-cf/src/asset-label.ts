@@ -129,8 +129,9 @@ function enrichCntRow(row: unknown): unknown {
   const metadataSources = cntMetadataSources(row);
   const decimalsSource = cntDecimalsSource(row, metadataSources);
   const displayNameSource = cntDisplayNameSource(row, label.source);
+  const out = compactCntRow(row);
   return {
-    ...row,
+    ...out,
     asset_name_label: assetNameFromHex(row.asset_name),
     label: label.label,
     display_name_source: displayNameSource,
@@ -139,6 +140,20 @@ function enrichCntRow(row: unknown): unknown {
     decimals_source: decimalsSource,
     decimals_known: cntDecimalsKnown(row, decimalsSource),
   };
+}
+
+function compactCntRow(row: Row): Row {
+  const out: Row = { ...row };
+  for (const field of ["name_source", "ticker_source"]) {
+    if (!nonEmpty(out[field])) delete out[field];
+  }
+  for (const field of ["tx_id", "reference_tx_id"]) {
+    if (!nonEmpty(out[field])) delete out[field];
+  }
+  for (const field of ["slot_no", "block_no", "reference_index"]) {
+    if (out[field] === null || out[field] === undefined || out[field] === "") delete out[field];
+  }
+  return out;
 }
 
 function isRow(row: unknown): row is Row {

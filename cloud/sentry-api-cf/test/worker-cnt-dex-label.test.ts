@@ -643,3 +643,137 @@ test("GET /v1/cnt/tokens keeps raw supply while registry metadata drives the pri
     },
   ]);
 });
+
+test("GET /v1/cnt/tokens uses a bounded metadata join after ranking the token page", async () => {
+  const result = await routeSql("/v1/cnt/tokens?network=mainnet");
+  assert.equal(result.status, 200);
+  assert.match(result.sql, /WITH top AS \(/);
+  assert.match(result.sql, /FROM sentry\.cnt_asset FINAL\s+WHERE network = 'mainnet'/);
+  assert.match(result.sql, /ORDER BY holder_count DESC, supply DESC LIMIT 100/);
+  assert.match(
+    result.sql,
+    /FROM sentry\.cnt_asset_metadata FINAL\s+WHERE \(network, policy_id, asset_name\) IN \(SELECT network, policy_id, asset_name FROM top\)/,
+  );
+  assert.match(
+    result.sql,
+    /LEFT JOIN md m ON m\.network = a\.network AND m\.policy_id = a\.policy_id AND m\.asset_name = a\.asset_name/,
+  );
+  assert.equal(result.queries, 1);
+});
+
+test("GET /v1/cnt/token joins metadata by exact network/policy/name", async () => {
+  const result = await routeSql(
+    "/v1/cnt/token?network=mainnet&policy=a0028f350aaabe0545fdcb56b039bfb08e4bb4d8c4d7c3c7d481c235&name=484f534b59",
+  );
+  assert.equal(result.status, 200);
+  assert.match(result.sql, /FROM sentry\.cnt_asset FINAL/);
+  assert.match(result.sql, /FROM sentry\.cnt_asset_metadata FINAL/);
+  assert.match(
+    result.sql,
+    /WHERE policy_id = 'a0028f350aaabe0545fdcb56b039bfb08e4bb4d8c4d7c3c7d481c235' AND asset_name = '484f534b59' AND network = 'mainnet'/,
+  );
+  assert.match(
+    result.sql,
+    /ON m\.network = a\.network AND m\.policy_id = a\.policy_id AND m\.asset_name = a\.asset_name/,
+  );
+  assert.equal(result.queries, 1);
+});
+
+test("GET /v1/cnt/token exposes CIP-68 provenance without inventing decimals", async () => {
+  const rows = await routeJson(
+    "/v1/cnt/token?network=mainnet&policy=a0028f350aaabe0545fdcb56b039bfb08e4bb4d8c4d7c3c7d481c235&name=4245414e",
+    [
+      {
+        network: "mainnet",
+        policy_id: "a0028f350aaabe0545fdcb56b039bfb08e4bb4d8c4d7c3c7d481c235",
+        asset_name: "4245414e",
+        fingerprint: "asset1bean",
+        supply: "42",
+        holder_count: "7",
+        ticker: "",
+        decimals: 0,
+        name: "Reference Bean",
+        metadata_sources: "cip68",
+        name_source: "cip68",
+        decimals_source: "",
+        slot_no: 100,
+        reference_tx_id: "21".repeat(32),
+        reference_index: 0,
+      },
+    ],
+  );
+
+  assert.deepEqual(rows, [
+    {
+      network: "mainnet",
+      policy_id: "a0028f350aaabe0545fdcb56b039bfb08e4bb4d8c4d7c3c7d481c235",
+      asset_name: "4245414e",
+      fingerprint: "asset1bean",
+      supply: "42",
+      holder_count: "7",
+      ticker: "",
+      decimals: 0,
+      name: "Reference Bean",
+      name_source: "cip68",
+      decimals_source: "unknown",
+      slot_no: 100,
+      reference_tx_id: "21".repeat(32),
+      reference_index: 0,
+      asset_name_label: "BEAN",
+      label: "Reference Bean",
+      display_name_source: "cip68",
+      metadata_sources: ["cip68"],
+      metadata_status: "available",
+      decimals_known: false,
+    },
+  ]);
+});
+
+test("GET /v1/cnt/token exposes CIP-25 mint provenance only when the row provides it", async () => {
+  const rows = await routeJson(
+    "/v1/cnt/token?network=mainnet&policy=a0028f350aaabe0545fdcb56b039bfb08e4bb4d8c4d7c3c7d481c235&name=4d494e54",
+    [
+      {
+        network: "mainnet",
+        policy_id: "a0028f350aaabe0545fdcb56b039bfb08e4bb4d8c4d7c3c7d481c235",
+        asset_name: "4d494e54",
+        fingerprint: "asset1mint",
+        supply: "1",
+        holder_count: "1",
+        ticker: "",
+        decimals: 0,
+        name: "Minted Token",
+        metadata_sources: "cip25",
+        name_source: "cip25",
+        slot_no: 99,
+        block_no: 11,
+        tx_id: "ab".repeat(32),
+      },
+    ],
+  );
+
+  assert.deepEqual(rows, [
+    {
+      network: "mainnet",
+      policy_id: "a0028f350aaabe0545fdcb56b039bfb08e4bb4d8c4d7c3c7d481c235",
+      asset_name: "4d494e54",
+      fingerprint: "asset1mint",
+      supply: "1",
+      holder_count: "1",
+      ticker: "",
+      decimals: 0,
+      name: "Minted Token",
+      metadata_sources: ["cip25"],
+      name_source: "cip25",
+      slot_no: 99,
+      block_no: 11,
+      tx_id: "ab".repeat(32),
+      asset_name_label: "MINT",
+      label: "Minted Token",
+      display_name_source: "cip25",
+      metadata_status: "available",
+      decimals_source: "unknown",
+      decimals_known: false,
+    },
+  ]);
+});

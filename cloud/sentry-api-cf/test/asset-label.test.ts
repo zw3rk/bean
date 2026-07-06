@@ -148,6 +148,40 @@ test("CNT enrichment accepts compact plus-delimited metadata source tags", () =>
   );
 });
 
+test("CNT enrichment omits empty CIP-25/CIP-68 evidence fields", () => {
+  assert.deepEqual(
+    enrichCntRows([
+      {
+        policy_id: "aa",
+        asset_name: "4245414e",
+        fingerprint: "asset1bean",
+        metadata_sources: "",
+        name_source: "",
+        ticker_source: "",
+        slot_no: null,
+        block_no: null,
+        tx_id: "",
+        reference_tx_id: "",
+        reference_index: null,
+      },
+    ]),
+    [
+      {
+        policy_id: "aa",
+        asset_name: "4245414e",
+        fingerprint: "asset1bean",
+        asset_name_label: "BEAN",
+        label: "BEAN",
+        display_name_source: "asset_name",
+        metadata_sources: [],
+        metadata_status: "unknown",
+        decimals_source: "unknown",
+        decimals_known: false,
+      },
+    ],
+  );
+});
+
 test("DEX enrichment exposes approximate raw-unit price status from bounded decimal lookup flags", () => {
   assert.deepEqual(
     enrichDexRows([

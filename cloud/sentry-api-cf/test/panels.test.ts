@@ -596,43 +596,90 @@ test("dexOrderbookFillsSql self-guards the pair (throws on injection, never emit
 
 test("cntTokensSql ranks the token registry by holders then supply", () => {
   const sql = cntTokensSql();
+  assert.match(sql, /top AS \(/);
   assert.match(sql, /FROM sentry\.cnt_asset FINAL/);
-  assert.match(sql, /toString\(supply\) AS supply/);
+  assert.match(sql, /toString\(a\.supply\) AS supply/);
   for (const col of ["holder_count", "ticker", "decimals", "name"]) assert.ok(sql.includes(col), col);
-  for (const col of ["description", "url", "logo", "metadata_source", "cip25", "cip68"]) {
-    assert.doesNotMatch(sql, new RegExp(`\\b${col}\\b`), `${col} is not part of the public cnt_asset route`);
+  for (const col of ["metadata_sources", "name_source", "ticker_source", "decimals_source"]) {
+    assert.ok(sql.includes(col), `selects compact provenance field ${col}`);
   }
-  assert.match(sql, /ORDER BY holder_count DESC, supply DESC/);
+  for (const col of ["description", "url", "logo", "image", "media_type", "properties_sources"]) {
+    assert.doesNotMatch(sql, new RegExp(`\\b${col}\\b`), `${col} stays out of the public CNT list route`);
+  }
+  assert.match(sql, /ORDER BY holder_count DESC, supply DESC LIMIT 100/);
 });
 
 test("cntTokenSql selects one asset by policy + name", () => {
   const sql = cntTokenSql("a".repeat(56), "4d494e");
   for (const col of ["ticker", "decimals", "name"]) assert.ok(sql.includes(col), col);
-  for (const col of ["description", "url", "logo", "metadata_source", "cip25", "cip68"]) {
-    assert.doesNotMatch(sql, new RegExp(`\\b${col}\\b`), `${col} is not part of the public cnt_asset route`);
+  for (const col of ["metadata_sources", "name_source", "ticker_source", "decimals_source"]) {
+    assert.ok(sql.includes(col), `selects compact provenance field ${col}`);
   }
+  assert.match(sql, /FROM sentry\.cnt_asset_metadata FINAL/);
   assert.match(sql, /WHERE policy_id = 'a{56}' AND asset_name = '4d494e'/);
+  assert.match(sql, /ON m\.network = a\.network AND m\.policy_id = a\.policy_id AND m\.asset_name = a\.asset_name/);
   assert.match(sql, /LIMIT 1/);
 });
 
-test("CNT routes stay metadata-table-free until PF-43 supplies a bounded table/view contract", () => {
+test("cntTokensSql ranks the bounded token page before joining metadata for only those keys", () => {
   const listSql = cntTokensSql("mainnet");
+  assert.match(listSql, /WITH top AS \(/);
+  assert.match(listSql, /FROM sentry\.cnt_asset FINAL\s+WHERE network = 'mainnet'/);
+  assert.match(listSql, /ORDER BY holder_count DESC, supply DESC LIMIT 100/);
+  assert.match(
+    listSql,
+    /FROM sentry\.cnt_asset_metadata FINAL\s+WHERE \(network, policy_id, asset_name\) IN \(SELECT network, policy_id, asset_name FROM top\)/,
+  );
+  assert.match(listSql, /LEFT JOIN md m ON m\.network = a\.network AND m\.policy_id = a\.policy_id AND m\.asset_name = a\.asset_name/);
+  assert.match(listSql, /ORDER BY a\.holder_count DESC, a\.supply DESC/);
+  assert.doesNotMatch(listSql, /FROM sentry\.cnt_asset_metadata FINAL\s*\)/, "metadata CTE must have a key-bounded WHERE");
+});
+
+test("cntTokenSql joins metadata by exact network/policy/name and avoids cross-network bleed", () => {
   const entitySql = cntTokenSql("a".repeat(56), "4d494e", "mainnet");
+  assert.match(entitySql, /asset AS \(/);
+  assert.match(entitySql, /FROM sentry\.cnt_asset FINAL/);
+  assert.match(entitySql, /FROM sentry\.cnt_asset_metadata FINAL/);
+  assert.match(entitySql, /WHERE policy_id = 'a{56}' AND asset_name = '4d494e' AND network = 'mainnet'/);
+  assert.match(entitySql, /ON m\.network = a\.network AND m\.policy_id = a\.policy_id AND m\.asset_name = a\.asset_name/);
+  assert.doesNotMatch(entitySql, /ON m\.policy_id = a\.policy_id AND m\.asset_name = a\.asset_name(?! AND m\.network)/);
+});
+
+test("CNT metadata joins expose only compact provenance fields, not heavy/raw payloads", () => {
   for (const [name, sql] of [
-    ["cntTokensSql", listSql],
-    ["cntTokenSql", entitySql],
+    ["cntTokensSql", cntTokensSql("mainnet")],
+    ["cntTokenSql", cntTokenSql("a".repeat(56), "4d494e", "mainnet")],
   ] as const) {
-    assert.match(sql, /FROM sentry\.cnt_asset FINAL/, `${name} still reads the current CNT registry row`);
-    assert.doesNotMatch(sql, /\bJOIN\b/i, `${name} must not invent a request-time metadata join`);
-    assert.doesNotMatch(
-      sql,
-      /sentry\.(cnt_asset_metadata|asset_metadata|metadata_anchor)\b/,
-      `${name} waits for PF-43 metadata schema/view`,
-    );
-    assert.doesNotMatch(sql, /\b(logo|description|url|cip25|cip68|oracle_metadata)\b/i);
+    assert.match(sql, /sentry\.cnt_asset_metadata\b/, `${name} reads the bounded PF-43 metadata table`);
+    for (const col of [
+      "metadata_sources",
+      "name_source",
+      "ticker_source",
+      "decimals_source",
+      "slot_no",
+      "block_no",
+      "tx_id",
+      "reference_tx_id",
+      "reference_index",
+    ]) {
+      assert.ok(sql.includes(col), `${name} selects compact metadata/provenance field ${col}`);
+    }
+    for (const raw of ["description", "url", "logo", "image", "media_type", "properties_sources", "oracle_metadata"]) {
+      assert.doesNotMatch(sql, new RegExp(`\\b${raw}\\b`, "i"), `${name} must not serve heavy/raw metadata ${raw}`);
+    }
   }
-  assert.match(listSql, /WHERE network = 'mainnet'/);
-  assert.match(entitySql, /AND network = 'mainnet'/);
+});
+
+test("CNT metadata joins preserve cnt_asset registry fields when no metadata row matches", () => {
+  for (const [name, sql] of [
+    ["cntTokensSql", cntTokensSql("mainnet")],
+    ["cntTokenSql", cntTokenSql("a".repeat(56), "4d494e", "mainnet")],
+  ] as const) {
+    assert.match(sql, /if\(m\.policy_id = '', a\.ticker,/, `${name} falls back to cnt_asset ticker`);
+    assert.match(sql, /if\(m\.policy_id = '', a\.decimals,/, `${name} falls back to cnt_asset decimals`);
+    assert.match(sql, /if\(m\.policy_id = '', a\.name,/, `${name} falls back to cnt_asset name`);
+    assert.doesNotMatch(sql, /coalesce\(m\.(ticker|decimals|name), a\./, `${name} avoids ClickHouse LEFT JOIN defaults`);
+  }
 });
 
 // ── DEX pair price (decimal-adjusted) ────────────────────────────────────────────────────────────
