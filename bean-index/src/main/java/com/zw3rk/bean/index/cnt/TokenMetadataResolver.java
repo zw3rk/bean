@@ -20,6 +20,7 @@ import com.zw3rk.bean.index.AssetMetadataProjection;
 import com.zw3rk.bean.index.QueryIndex;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import java.math.BigInteger;
+import java.util.HexFormat;
 import java.util.LinkedHashSet;
 import java.util.Optional;
 import java.util.Set;
@@ -34,22 +35,30 @@ import java.util.Set;
  */
 public final class TokenMetadataResolver {
 
+  private static final HexFormat HEX = HexFormat.of();
+
   private final QueryIndex index;
   private final AssetMetadataProjection assetMetadata;
   private final OffChainTokenMetadataSource offChain;
 
   public TokenMetadataResolver(
-      QueryIndex index, AssetMetadataProjection assetMetadata, OffChainTokenMetadataSource offChain) {
+      QueryIndex index,
+      AssetMetadataProjection assetMetadata,
+      OffChainTokenMetadataSource offChain) {
     this.index = index;
     this.assetMetadata = assetMetadata;
     this.offChain = offChain == null ? OffChainTokenMetadataSource.NONE : offChain;
   }
 
   public Optional<TokenMetadata> resolve(AssetId id) {
-    Optional<Cip25Metadata> cip25 =
-        assetMetadata == null ? Optional.empty() : assetMetadata.cip25(id);
-    Optional<Cip68Metadata> cip68 =
-        cip25.isPresent() || index == null ? Optional.empty() : Cip68.resolve(index, id);
+    Optional<AssetMetadataProjection.Cip25Record> cip25Record =
+        assetMetadata == null ? Optional.empty() : assetMetadata.cip25Record(id);
+    Optional<Cip25Metadata> cip25 = cip25Record.map(AssetMetadataProjection.Cip25Record::metadata);
+    Optional<Cip68.Resolved> cip68Resolved =
+        cip25.isPresent() || index == null
+            ? Optional.empty()
+            : Cip68.resolveWithProvenance(index, id);
+    Optional<Cip68Metadata> cip68 = cip68Resolved.map(Cip68.Resolved::metadata);
     Optional<OffChainTokenMetadata> cip26 = offChain.lookup(id);
     if (cip25.isEmpty() && cip68.isEmpty() && cip26.isEmpty()) {
       return Optional.empty();
@@ -72,8 +81,7 @@ public final class TokenMetadataResolver {
     SourceValue<BigInteger> decimals =
         first(
             source(
-                "cip25",
-                cip25.map(m -> asBigInteger(m.properties().get("decimals"))).orElse(null)),
+                "cip25", cip25.map(m -> asBigInteger(m.properties().get("decimals"))).orElse(null)),
             source(
                 "cip26",
                 cip26
@@ -117,7 +125,15 @@ public final class TokenMetadataResolver {
             mediaType.value(),
             mediaType.source(),
             source(cip25.isPresent(), cip68.isPresent(), cip26.isPresent()),
-            propertySources));
+            propertySources,
+            cip25Record
+                .<Long>map(AssetMetadataProjection.Cip25Record::slotNo)
+                .or(() -> cip68Resolved.map(Cip68.Resolved::referenceSlot))
+                .orElse(null),
+            cip25Record.<Long>map(AssetMetadataProjection.Cip25Record::blockNo).orElse(null),
+            cip25Record.map(r -> HEX.formatHex(r.txId())).orElse(""),
+            cip68Resolved.map(r -> HEX.formatHex(r.referenceTxId())).orElse(""),
+            cip68Resolved.<Long>map(Cip68.Resolved::referenceIndex).orElse(null)));
   }
 
   private record SourceValue<T>(String source, T value) {}

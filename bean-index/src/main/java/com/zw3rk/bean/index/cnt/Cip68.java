@@ -37,6 +37,26 @@ public final class Cip68 {
 
   private Cip68() {}
 
+  /** CIP-68 metadata plus the live reference-NFT UTxO that supplied it. */
+  public record Resolved(
+      Cip68Metadata metadata, long referenceSlot, byte[] referenceTxId, long referenceIndex) {
+
+    public Resolved {
+      if (metadata == null) {
+        throw new IllegalArgumentException("metadata must be non-null");
+      }
+      if (referenceTxId == null) {
+        throw new IllegalArgumentException("referenceTxId must be non-null");
+      }
+      referenceTxId = referenceTxId.clone();
+    }
+
+    @Override
+    public byte[] referenceTxId() {
+      return referenceTxId.clone();
+    }
+  }
+
   /** The reference-NFT (label 100) asset name for a CIP-67-labelled user-token asset name. */
   public static byte[] referenceAssetName(byte[] userTokenAssetName) {
     byte[] inner = Cip67.nameWithoutLabel(userTokenAssetName); // throws if not labelled
@@ -82,6 +102,11 @@ public final class Cip68 {
 
   /** The current CIP-68 metadata for {@code userToken}, via the reference NFT's live UTxO datum. */
   public static Optional<Cip68Metadata> resolve(QueryIndex index, AssetId userToken) {
+    return resolveWithProvenance(index, userToken).map(Resolved::metadata);
+  }
+
+  /** The current CIP-68 metadata plus reference-NFT UTxO provenance. */
+  public static Optional<Resolved> resolveWithProvenance(QueryIndex index, AssetId userToken) {
     AssetId reference;
     try {
       reference = referenceAsset(userToken);
@@ -92,7 +117,8 @@ public final class Cip68 {
       if (m.isUnspent() && m.datum().kind() == Match.DatumRef.Kind.INLINE) {
         Optional<Cip68Metadata> md = parseDatum(m.datum().inline());
         if (md.isPresent()) {
-          return md;
+          return Optional.of(
+              new Resolved(md.get(), m.createdAt().slot(), m.ref().txId(), m.ref().index()));
         }
       }
     }

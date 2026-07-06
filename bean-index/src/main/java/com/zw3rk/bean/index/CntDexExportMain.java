@@ -61,6 +61,7 @@ public final class CntDexExportMain {
     Optional<Dex> dexFilter = dexFilter(opts);
     boolean sundaeContextTrades = opts.containsKey("--experimental-sundae-v3-context-trades");
     boolean sundaeFastBackfill = opts.containsKey("--sundae-v3-fast-backfill");
+    boolean tokenMetadata = opts.containsKey("--token-metadata");
     BlockRange blockRange = blockRange(opts);
     boolean rangeDiagnostic = opts.containsKey("--range-diagnostic");
     validateMode(
@@ -70,6 +71,7 @@ public final class CntDexExportMain {
         dexFilter,
         sundaeContextTrades,
         sundaeFastBackfill,
+        tokenMetadata,
         blockRange,
         rangeDiagnostic);
 
@@ -96,6 +98,8 @@ public final class CntDexExportMain {
     try (JsonEachRowSinks.RowSink rowSink = sink(opts)) {
       ProjectionSink projectionSink = ProjectionSink.rowSink(rowSink);
       InMemoryIndex memoryIndex = null;
+      AssetMetadataProjection assetMetadata =
+          tokenMetadata && !cntOnly && !sundaeFastBackfill ? new AssetMetadataProjection() : null;
       long applied = 0;
       if (!cntOnly) {
         if (sundaeFastBackfill) {
@@ -174,6 +178,9 @@ public final class CntDexExportMain {
                       if (replayMemoryIndex != null) {
                         replayMemoryIndex.apply(block);
                       }
+                      if (assetMetadata != null) {
+                        assetMetadata.apply(block);
+                      }
                       dexProjection.apply(dexContext, block, projectionSink);
                     },
                     blockRange);
@@ -187,11 +194,19 @@ public final class CntDexExportMain {
       }
 
       int cntRows = 0;
+      int metadataRows = 0;
       if (!dexOnly) {
         cntRows =
             offHeapIndex == null
                 ? writeCntRows(network, memoryIndex, cip26, projectionSink)
                 : writeCntRowsFromOffHeap(network, offHeapIndex, cip26, projectionSink, opts);
+        if (tokenMetadata) {
+          metadataRows =
+              offHeapIndex == null
+                  ? writeMetadataRows(network, memoryIndex, assetMetadata, cip26, projectionSink)
+                  : writeMetadataRowsFromOffHeap(
+                      network, offHeapIndex, assetMetadata, cip26, projectionSink);
+        }
         warnMissingCip26(cip26Dir, cntRows);
       }
       System.out.println(
@@ -201,7 +216,9 @@ public final class CntDexExportMain {
               + " blocks="
               + applied
               + " cnt_asset_rows="
-              + cntRows);
+              + cntRows
+              + " cnt_asset_metadata_rows="
+              + metadataRows);
     }
   }
 
@@ -437,6 +454,7 @@ public final class CntDexExportMain {
       Optional<Dex> dexFilter,
       boolean sundaeContextTrades,
       boolean sundaeFastBackfill,
+      boolean tokenMetadata,
       BlockRange blockRange,
       boolean rangeDiagnostic) {
     if (cntOnly && dexOnly) {
@@ -444,6 +462,10 @@ public final class CntDexExportMain {
     }
     if (dexOnly && dexFilter.isEmpty()) {
       throw new IllegalArgumentException("--dex-only requires --dex=<DEX>");
+    }
+    if (dexOnly && tokenMetadata) {
+      throw new IllegalArgumentException(
+          "--token-metadata requires CNT output; it cannot be combined with --dex-only");
     }
     if (dexFilter.isPresent() && !dexOnly) {
       throw new IllegalArgumentException("--dex=<DEX> requires --dex-only");
@@ -459,11 +481,13 @@ public final class CntDexExportMain {
     }
     if (!blockRange.isEmpty() && !dexOnly) {
       throw new IllegalArgumentException(
-          "--from-block-no/--to-block-no require --dex-only --dex=<DEX>; ranged CNT output is not supported");
+          "--from-block-no/--to-block-no require --dex-only --dex=<DEX>; ranged CNT output is not"
+              + " supported");
     }
     if (!blockRange.isEmpty() && !rangeDiagnostic) {
       throw new IllegalArgumentException(
-          "--from-block-no/--to-block-no require explicit --range-diagnostic for unseeded diagnostic ranges");
+          "--from-block-no/--to-block-no require explicit --range-diagnostic for unseeded"
+              + " diagnostic ranges");
     }
     if (!blockRange.isEmpty() && sundaeFastBackfill) {
       throw new IllegalArgumentException(
@@ -608,11 +632,7 @@ public final class CntDexExportMain {
   }
 
   private static int writeCntRowsFromOffHeap(
-      String network,
-      OffHeapIndex index,
-      Cip26Registry cip26,
-      ProjectionSink sink,
-      Path workDir)
+      String network, OffHeapIndex index, Cip26Registry cip26, ProjectionSink sink, Path workDir)
       throws IOException {
     return CntAssetSnapshotProjection.emitFromOffHeap(network, index, cip26, sink, workDir);
   }
@@ -621,6 +641,29 @@ public final class CntDexExportMain {
       String network, QueryIndex index, Cip26Registry cip26, ProjectionSink sink) {
     return CntAssetSnapshotProjection.emitFromQueryIndex(
         ProjectionContext.of(network, index), cip26, sink);
+  }
+
+  private static int writeMetadataRows(
+      String network,
+      QueryIndex index,
+      AssetMetadataProjection assetMetadata,
+      Cip26Registry cip26,
+      ProjectionSink sink) {
+    return CntAssetMetadataSnapshotProjection.emitFromQueryIndex(
+        ProjectionContext.of(network, index), assetMetadata, cip26, sink);
+  }
+
+  private static int writeMetadataRowsFromOffHeap(
+      String network,
+      Path offHeapIndex,
+      AssetMetadataProjection assetMetadata,
+      Cip26Registry cip26,
+      ProjectionSink sink)
+      throws IOException {
+    try (OffHeapIndex index = OffHeapIndex.openExisting(offHeapIndex)) {
+      return CntAssetMetadataSnapshotProjection.emitFromOffHeap(
+          network, index, assetMetadata, cip26, sink);
+    }
   }
 
   private static JsonEachRowSinks.RowSink sink(Map<String, String> opts) {

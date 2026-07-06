@@ -495,6 +495,41 @@ CREATE TABLE IF NOT EXISTS sentry.cnt_asset
 ENGINE = ReplacingMergeTree(updated_at)
 ORDER BY (network, policy_id, asset_name);
 
+-- Per-token (CNT) metadata with explicit source/provenance; cnt_asset stays CIP-26-compatible.
+CREATE TABLE IF NOT EXISTS sentry.cnt_asset_metadata
+(
+    network              LowCardinality(String),
+    policy_id            String,                   -- hex
+    asset_name           String,                   -- hex
+    source               LowCardinality(String),   -- compact contributing sources: cip25 | cip68 | cip26 | ...
+    metadata_sources     String,                   -- same compact source tag, stable JSONEachRow field
+    name                 Nullable(String),
+    name_source          LowCardinality(String),   -- '' | cip25 | cip68 | cip26
+    description          Nullable(String),
+    description_source   LowCardinality(String),
+    ticker               Nullable(String),
+    ticker_source        LowCardinality(String),
+    decimals             Nullable(UInt32),         -- null when unknown; no CIP-68 decimals until parsed/tested
+    decimals_source      LowCardinality(String),
+    url                  Nullable(String),
+    url_source           LowCardinality(String),
+    logo                 Nullable(String),
+    logo_source          LowCardinality(String),
+    image                Nullable(String),
+    image_source         LowCardinality(String),
+    media_type           Nullable(String),
+    media_type_source    LowCardinality(String),
+    properties_sources   String,                   -- compact sources with raw/unmodelled properties
+    slot_no              Nullable(UInt64),         -- CIP-25 mint slot or CIP-68 reference UTxO slot when known
+    block_no             Nullable(UInt64),         -- CIP-25 mint block when known
+    tx_id                String DEFAULT '',        -- CIP-25 mint tx when known
+    reference_tx_id      String DEFAULT '',        -- CIP-68 reference UTxO tx when known
+    reference_index      Nullable(UInt64),
+    updated_at           DateTime DEFAULT now()
+)
+ENGINE = ReplacingMergeTree(updated_at)
+ORDER BY (network, policy_id, asset_name);
+
 -- Daily volume rollup per pair (the windowed /dex/volume view; OHLC is computed from dex_swap).
 CREATE MATERIALIZED VIEW IF NOT EXISTS sentry.dex_volume_daily
 ENGINE = SummingMergeTree

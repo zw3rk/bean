@@ -66,7 +66,7 @@ import java.util.Optional;
 public final class AssetMetadataProjection {
 
   /** AssetId → the asset's most recent positive-mint CIP-25 metadata snapshot. */
-  private final Map<AssetId, Cip25Metadata> byAsset = new HashMap<>();
+  private final Map<AssetId, Cip25Record> byAsset = new HashMap<>();
 
   private final Deque<Undo> undoLog = new ArrayDeque<>();
   private final int maxRollbackDepth;
@@ -81,6 +81,21 @@ public final class AssetMetadataProjection {
       throw new IllegalArgumentException("maxRollbackDepth must be >= 1");
     }
     this.maxRollbackDepth = maxRollbackDepth;
+  }
+
+  /** CIP-25 metadata plus the mint transaction that supplied the current snapshot. */
+  public record Cip25Record(Cip25Metadata metadata, long slotNo, long blockNo, byte[] txId) {
+
+    public Cip25Record {
+      Objects.requireNonNull(metadata, "metadata");
+      Objects.requireNonNull(txId, "txId");
+      txId = txId.clone();
+    }
+
+    @Override
+    public byte[] txId() {
+      return txId.clone();
+    }
   }
 
   // ================================ ingest ======================================================
@@ -110,7 +125,11 @@ public final class AssetMetadataProjection {
         // Only record metadata for an asset this tx actually mints (positive quantity) — the
         // latest-mint-wins rule, and the anti-spoofing guard (no metadata for un-minted assets).
         if (qty != null && qty.signum() > 0) {
-          put(undo, e.getKey(), e.getValue());
+          put(
+              undo,
+              e.getKey(),
+              new Cip25Record(
+                  e.getValue(), block.point().slot(), block.blockNo(), btx.tx().txId()));
         }
       }
     }
@@ -121,9 +140,9 @@ public final class AssetMetadataProjection {
     tip = block.point();
   }
 
-  /** Store {@code md} under {@code id}, recording the prior mapping to invert on rollback. */
-  private void put(Undo undo, AssetId id, Cip25Metadata md) {
-    Cip25Metadata prev = byAsset.put(id, md);
+  /** Store {@code record} under {@code id}, recording the prior mapping to invert on rollback. */
+  private void put(Undo undo, AssetId id, Cip25Record record) {
+    Cip25Record prev = byAsset.put(id, record);
     undo.add(
         () -> {
           if (prev == null) {
@@ -167,6 +186,11 @@ public final class AssetMetadataProjection {
    * The asset's mint-time CIP-25 metadata snapshot, or empty when the asset carries none/unindexed.
    */
   public Optional<Cip25Metadata> cip25(AssetId id) {
+    return cip25Record(id).map(Cip25Record::metadata);
+  }
+
+  /** The asset's mint-time CIP-25 metadata snapshot plus its supplying mint provenance. */
+  public Optional<Cip25Record> cip25Record(AssetId id) {
     return Optional.ofNullable(byAsset.get(id));
   }
 

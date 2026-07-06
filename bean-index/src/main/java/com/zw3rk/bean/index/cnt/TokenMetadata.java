@@ -38,7 +38,12 @@ public record TokenMetadata(
     String mediaType,
     String mediaTypeSource,
     String source,
-    Set<String> propertiesSource) {
+    Set<String> propertiesSource,
+    Long slotNo,
+    Long blockNo,
+    String txId,
+    String referenceTxId,
+    Long referenceIndex) {
 
   public TokenMetadata {
     nameSource = emptyIfNull(nameSource);
@@ -51,6 +56,8 @@ public record TokenMetadata(
     mediaTypeSource = emptyIfNull(mediaTypeSource);
     source = emptyIfNull(source);
     propertiesSource = propertiesSource == null ? Set.of() : Set.copyOf(propertiesSource);
+    txId = emptyIfNull(txId);
+    referenceTxId = emptyIfNull(referenceTxId);
   }
 
   private static String emptyIfNull(String value) {

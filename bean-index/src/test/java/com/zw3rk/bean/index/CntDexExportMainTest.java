@@ -97,6 +97,28 @@ final class CntDexExportMainTest {
   }
 
   @Test
+  void tokenMetadataFlagWritesExplicitMetadataRows(@TempDir Path dir) throws Exception {
+    AssetId bean = Fixtures.asset(0x0A, "BEAN");
+    Path indexDir = dir.resolve("index");
+    buildOneAssetIndex(indexDir, bean);
+
+    Path cip26Dir = dir.resolve("cip26");
+    Files.createDirectories(cip26Dir);
+    Files.writeString(cip26Dir.resolve("bean.json"), cip26Mapping(bean), StandardCharsets.UTF_8);
+
+    Path outDir = dir.resolve("out");
+    CntDexExportMain.main(
+        args(indexDir, outDir, dir.resolve("work"), "--cip26-dir=" + cip26Dir, "--token-metadata"));
+
+    String row =
+        Files.readString(outDir.resolve("cnt_asset_metadata.jsonl"), StandardCharsets.UTF_8);
+    assertTrue(row.contains("\"source\":\"cip26\""), row);
+    assertTrue(row.contains("\"ticker\":\"BEAN\""), row);
+    assertTrue(row.contains("\"decimals\":6"), row);
+    assertTrue(row.contains("\"tx_id\":\"\""), row);
+  }
+
+  @Test
   void missingCip26DirWarnsAndLeavesRegistryFieldsEmpty(@TempDir Path dir) throws Exception {
     AssetId bean = Fixtures.asset(0x0A, "BEAN");
     Path indexDir = dir.resolve("index");
@@ -201,6 +223,24 @@ final class CntDexExportMainTest {
   }
 
   @Test
+  void tokenMetadataRequiresCntOutput(@TempDir Path dir) {
+    IllegalArgumentException ex =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                CntDexExportMain.main(
+                    new String[] {
+                      "--network=mainnet",
+                      "--dex-only",
+                      "--dex=MINSWAP_V1",
+                      "--token-metadata",
+                      "--immutabledb=" + dir.resolve("immutable"),
+                      "--out-dir=" + dir.resolve("out")
+                    }));
+    assertTrue(ex.getMessage().contains("--token-metadata requires CNT output"), ex.getMessage());
+  }
+
+  @Test
   void dexFilterRequiresDexOnly(@TempDir Path dir) {
     IllegalArgumentException ex =
         assertThrows(
@@ -284,7 +324,8 @@ final class CntDexExportMainTest {
                       "--immutabledb=" + dir.resolve("immutable"),
                       "--out-dir=" + dir.resolve("out")
                     }));
-    assertTrue(ex.getMessage().contains("--dex=WINGRIDERS_V2 requires --off-heap-index"), ex.getMessage());
+    assertTrue(
+        ex.getMessage().contains("--dex=WINGRIDERS_V2 requires --off-heap-index"), ex.getMessage());
     assertFalse(
         ex.getMessage().contains("--experimental-sundae-v3-context-trades"), ex.getMessage());
   }
@@ -444,7 +485,8 @@ final class CntDexExportMainTest {
       throws Exception {
     Path immutable = dir.resolve("immutable");
     try (ImmutableDb ignored = new ImmutableDb(immutable)) {
-      // Empty test store; this exercises CLI/report semantics without pretending the range is complete.
+      // Empty test store; this exercises CLI/report semantics without pretending the range is
+      // complete.
     }
 
     Path out = dir.resolve("out");
@@ -470,7 +512,8 @@ final class CntDexExportMainTest {
     assertTrue(summary.contains("dex=MINSWAP_V1"), summary);
     assertTrue(summary.contains("from_block_no=10"), summary);
     assertTrue(summary.contains("to_block_no=20"), summary);
-    assertFalse(Files.exists(out.resolve("cnt_asset.jsonl")), "ranged diagnostic must not emit CNT");
+    assertFalse(
+        Files.exists(out.resolve("cnt_asset.jsonl")), "ranged diagnostic must not emit CNT");
   }
 
   @Test
@@ -658,8 +701,7 @@ final class CntDexExportMainTest {
   @Test
   void dexExportHelperKeepsWingRidersLiquidityMovementsOutOfSwapRows(@TempDir Path dir)
       throws Exception {
-    WingRidersV2FixtureSupport.Case addLiquidity =
-        WingRidersV2FixtureSupport.adaWrtAddLiquidity();
+    WingRidersV2FixtureSupport.Case addLiquidity = WingRidersV2FixtureSupport.adaWrtAddLiquidity();
     WingRidersV2FixtureSupport.Case withdrawLiquidity =
         WingRidersV2FixtureSupport.adaWrtWithdrawLiquidity();
     Path outDir = dir.resolve("wingriders-non-swap-out");
@@ -684,10 +726,14 @@ final class CntDexExportMainTest {
     String pool = Files.readString(outDir.resolve("dex_pool_state.jsonl"), StandardCharsets.UTF_8);
     assertTrue(pool.contains("\"dex\":\"WINGRIDERS_V2\""), pool);
     assertTrue(
-        pool.contains("\"pool_id\":\"" + HEX.formatHex(addLiquidity.after().lpToken().assetName()) + "\""),
+        pool.contains(
+            "\"pool_id\":\"" + HEX.formatHex(addLiquidity.after().lpToken().assetName()) + "\""),
         pool);
     assertTrue(
-        pool.contains("\"pool_id\":\"" + HEX.formatHex(withdrawLiquidity.after().lpToken().assetName()) + "\""),
+        pool.contains(
+            "\"pool_id\":\""
+                + HEX.formatHex(withdrawLiquidity.after().lpToken().assetName())
+                + "\""),
         pool);
     assertFalse(
         Files.exists(outDir.resolve("dex_swap.jsonl")),
@@ -814,10 +860,12 @@ final class CntDexExportMainTest {
   void dexExportHelperWritesSplashCurrentCfmmRowsWithExplicitLocalRegistry(@TempDir Path dir)
       throws Exception {
     for (SpectrumLegacyCfmmFixtureSupport.PoolFixture c :
-        List.of(SpectrumLegacyCfmmFixtureSupport.cfmmV5(), SpectrumLegacyCfmmFixtureSupport.cfmmV6())) {
+        List.of(
+            SpectrumLegacyCfmmFixtureSupport.cfmmV5(), SpectrumLegacyCfmmFixtureSupport.cfmmV6())) {
       SpectrumLegacyCfmmFixtureSupport.PoolFixture changed =
           c.withBalances(c.coin() + 10_000_000L, c.assetYQuantity().subtract(BigInteger.TEN));
-      Path outDir = dir.resolve("splash-current-out-" + c.surface().replaceAll("[^A-Za-z0-9_-]", "_"));
+      Path outDir =
+          dir.resolve("splash-current-out-" + c.surface().replaceAll("[^A-Za-z0-9_-]", "_"));
 
       long applied;
       try (JsonEachRowSinks.DirectorySink sink = new JsonEachRowSinks.DirectorySink(outDir)) {
@@ -854,7 +902,9 @@ final class CntDexExportMainTest {
           "AMM pool export must not write order-book fills");
 
       Path defaultRegistryOut =
-          dir.resolve("splash-current-default-registry-out-" + c.surface().replaceAll("[^A-Za-z0-9_-]", "_"));
+          dir.resolve(
+              "splash-current-default-registry-out-"
+                  + c.surface().replaceAll("[^A-Za-z0-9_-]", "_"));
       try (JsonEachRowSinks.DirectorySink sink =
           new JsonEachRowSinks.DirectorySink(defaultRegistryOut)) {
         CntDexExportMain.exportDexRows(
@@ -1190,14 +1240,12 @@ final class CntDexExportMainTest {
   }
 
   @Test
-  void dexFilterIncludesMatchingGeniusYieldOrderBookFillRows(@TempDir Path dir)
-      throws Exception {
+  void dexFilterIncludesMatchingGeniusYieldOrderBookFillRows(@TempDir Path dir) throws Exception {
     assertDexFilterIncludesOnlyOrderBookFill(dir, Dex.GENIUSYIELD);
   }
 
   @Test
-  void dexFilterIncludesMatchingMuesliSwapOrderBookFillRows(@TempDir Path dir)
-      throws Exception {
+  void dexFilterIncludesMatchingMuesliSwapOrderBookFillRows(@TempDir Path dir) throws Exception {
     assertDexFilterIncludesOnlyOrderBookFill(dir, Dex.MUESLISWAP_ORDERBOOK);
   }
 
@@ -1794,6 +1842,10 @@ final class CntDexExportMainTest {
   private static void assertCntOnlyOutput(Path outDir) throws IOException {
     assertTrue(Files.exists(outDir.resolve("cnt_asset.jsonl")), "CNT output is written");
     assertFalse(Files.exists(outDir.resolve("cnt_asset.jsonl.tmp")), "CNT tmp is finalized");
+    assertFalse(
+        Files.exists(outDir.resolve("cnt_asset_metadata.jsonl")), "metadata export is opt-in");
+    assertFalse(
+        Files.exists(outDir.resolve("cnt_asset_metadata.jsonl.tmp")), "metadata tmp is opt-in");
     assertFalse(Files.exists(outDir.resolve("dex_pool_state.jsonl")), "no pool-state export");
     assertFalse(Files.exists(outDir.resolve("dex_pool_state.jsonl.tmp")), "no pool-state tmp");
     assertFalse(Files.exists(outDir.resolve("dex_swap.jsonl")), "no swap export");

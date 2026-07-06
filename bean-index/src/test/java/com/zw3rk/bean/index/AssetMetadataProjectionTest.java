@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.index;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -86,6 +87,20 @@ final class AssetMetadataProjectionTest {
     assertEquals("Bean #1", md.name());
     assertEquals("ipfs://Q", md.image());
     assertTrue(meta.cip25(ghost).isEmpty(), "an asset never minted has no metadata");
+  }
+
+  @Test
+  void indexedCip25MetadataCarriesMintProvenance() {
+    AssetMetadataProjection meta = new AssetMetadataProjection();
+    BlockTransaction btx =
+        mintTx(0x10, Fixtures.oneAsset(bean, 1), aux721(bean, "Bean #1", "ipfs://Q"));
+    meta.apply(new IngestBlock(Fixtures.point(100, 0xA1), 7, List.of(btx)));
+
+    AssetMetadataProjection.Cip25Record record = meta.cip25Record(bean).orElseThrow();
+    assertEquals("Bean #1", record.metadata().name());
+    assertEquals(100L, record.slotNo());
+    assertEquals(7L, record.blockNo());
+    assertArrayEquals(btx.tx().txId(), record.txId());
   }
 
   @Test

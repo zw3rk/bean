@@ -22,9 +22,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.IngestBlock;
-import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
@@ -72,7 +72,8 @@ final class Cip68Test {
   void referenceAssetNameSwapsLabelTo100() {
     byte[] inner = "Bean".getBytes(StandardCharsets.UTF_8);
     byte[] userName = Cip67.withLabel(Cip67.LABEL_NFT, inner); // 222
-    assertArrayEquals(Cip67.withLabel(Cip67.LABEL_REFERENCE_NFT, inner), Cip68.referenceAssetName(userName));
+    assertArrayEquals(
+        Cip67.withLabel(Cip67.LABEL_REFERENCE_NFT, inner), Cip68.referenceAssetName(userName));
   }
 
   @Test
@@ -102,6 +103,34 @@ final class Cip68Test {
     assertEquals("Bean #1", md.name());
   }
 
+  @Test
+  void resolvesCurrentMetadataWithReferenceUtxoProvenance() {
+    byte[] policy = fill(28, 0xBB);
+    byte[] inner = "Bean".getBytes(StandardCharsets.UTF_8);
+    AssetId refNft = new AssetId(policy, Cip67.withLabel(Cip67.LABEL_REFERENCE_NFT, inner));
+    AssetId userToken = new AssetId(policy, Cip67.withLabel(Cip67.LABEL_NFT, inner));
+
+    Transaction.Output out =
+        new Transaction.Output(
+            fill(57, 0x10),
+            new Transaction.Value(2_000_000L, new MultiAsset(Map.of(refNft, BigInteger.ONE))),
+            0,
+            0,
+            null,
+            new Transaction.Output.OutputDatum(null, cip68Datum("Bean #1", "ipfs://QmHash")));
+    Transaction tx = new Transaction(fill(32, 0x21), List.of(), List.of(out), 0L);
+    BlockTransaction btx =
+        new BlockTransaction(tx, tx.txId(), new WitnessSet(List.of()), new byte[0], null, true);
+    InMemoryIndex index = new InMemoryIndex();
+    index.apply(new IngestBlock(new IndexPoint(200, fill(32, 0xB1)), 2, List.of(btx)));
+
+    Cip68.Resolved resolved = Cip68.resolveWithProvenance(index, userToken).orElseThrow();
+    assertEquals("Bean #1", resolved.metadata().name());
+    assertEquals(200L, resolved.referenceSlot());
+    assertArrayEquals(tx.txId(), resolved.referenceTxId());
+    assertEquals(0L, resolved.referenceIndex());
+  }
+
   // ---- negative --------------------------------------------------------------------------------
 
   @Test
@@ -112,7 +141,9 @@ final class Cip68Test {
 
   @Test
   void resolveAbsentReferenceNftYieldsEmpty() {
-    AssetId userToken = new AssetId(fill(28, 0x01), Cip67.withLabel(Cip67.LABEL_NFT, "X".getBytes(StandardCharsets.UTF_8)));
+    AssetId userToken =
+        new AssetId(
+            fill(28, 0x01), Cip67.withLabel(Cip67.LABEL_NFT, "X".getBytes(StandardCharsets.UTF_8)));
     assertTrue(Cip68.resolve(new InMemoryIndex(), userToken).isEmpty());
   }
 

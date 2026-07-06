@@ -127,7 +127,41 @@ public final class ProjectionTableSpecs {
               "decimals",
               "name"));
 
+  public static final TableSpec CNT_ASSET_METADATA =
+      new TableSpec(
+          "cnt_asset_metadata",
+          ReplayMode.REPLACING,
+          List.of("network", "policy_id", "asset_name"),
+          List.of(
+              "network",
+              "policy_id",
+              "asset_name",
+              "source",
+              "metadata_sources",
+              "name",
+              "name_source",
+              "description",
+              "description_source",
+              "ticker",
+              "ticker_source",
+              "decimals",
+              "decimals_source",
+              "url",
+              "url_source",
+              "logo",
+              "logo_source",
+              "image",
+              "image_source",
+              "media_type",
+              "media_type_source",
+              "properties_sources",
+              "slot_no",
+              "block_no",
+              "tx_id",
+              "reference_tx_id",
+              "reference_index"));
+
   public static List<TableSpec> publicAnalyticsTables() {
-    return List.of(DEX_POOL_STATE, DEX_SWAP, DEX_ORDERBOOK_FILL, CNT_ASSET);
+    return List.of(DEX_POOL_STATE, DEX_SWAP, DEX_ORDERBOOK_FILL, CNT_ASSET, CNT_ASSET_METADATA);
   }
 }

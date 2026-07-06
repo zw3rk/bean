@@ -63,8 +63,12 @@ final class ProjectionTableSpecsTest {
 
     assertEquals(ReplayMode.REPLACING, ProjectionTableSpecs.CNT_ASSET.replayMode());
     assertEquals(
+        List.of("network", "policy_id", "asset_name"), ProjectionTableSpecs.CNT_ASSET.keyColumns());
+
+    assertEquals(ReplayMode.REPLACING, ProjectionTableSpecs.CNT_ASSET_METADATA.replayMode());
+    assertEquals(
         List.of("network", "policy_id", "asset_name"),
-        ProjectionTableSpecs.CNT_ASSET.keyColumns());
+        ProjectionTableSpecs.CNT_ASSET_METADATA.keyColumns());
   }
 
   @Test
