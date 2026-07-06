@@ -28,6 +28,7 @@ import com.zw3rk.bean.index.dex.DexTransactionContextTradeDecoder;
 import com.zw3rk.bean.index.dex.DexTransactionContextTradeDecoders;
 import com.zw3rk.bean.index.ingest.ImmutableDbBackfill;
 import com.zw3rk.bean.index.ingest.MultiEraBlockDecoder;
+import com.zw3rk.bean.index.projection.ProjectionContext;
 import com.zw3rk.bean.index.projection.ProjectionSink;
 import com.zw3rk.bean.index.projection.ProjectionTableSpecs;
 import com.zw3rk.bean.ledger.conway.AssetId;
@@ -813,14 +814,8 @@ public final class CntDexExportMain {
 
   private static int writeCntRows(
       String network, QueryIndex index, Cip26Registry cip26, ProjectionSink sink) {
-    int cntRows = 0;
-    for (AssetId asset : index.mintedAssets()) {
-      if (index.assetSupply(asset).compareTo(BigInteger.ZERO) > 0) {
-        sink.accept(ProjectionTableSpecs.CNT_ASSET, CntAssetRows.row(network, index, asset, cip26));
-        cntRows++;
-      }
-    }
-    return cntRows;
+    return CntAssetSnapshotProjection.emitFromQueryIndex(
+        ProjectionContext.of(network, index), cip26, sink);
   }
 
   private static JsonEachRowSinks.RowSink sink(Map<String, String> opts) {
