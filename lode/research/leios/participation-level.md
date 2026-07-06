@@ -37,7 +37,7 @@ Per CIP-0164 ([cip-0164.md](cip-0164.md) §2–§3) a Linear-Leios block cycle h
 A cert-less RB is not a degenerate case — CIP-0164 keeps the Praos RB chain unchanged and makes EB
 inclusion **opportunistic**, so "an RB that announces an EB but carries no certificate is a plain
 transactions RB." KleioScan over a 2,000-block Musashi window reports **~14.9% cert blocks** ⇒ **~85% of
-the canonical chain is cert-less** ([../plan/leios-full-node-roadmap.md](../plan/leios-full-node-roadmap.md)
+the canonical chain is cert-less** ([../../plan/leios-full-node-roadmap.md](../../plan/leios-full-node-roadmap.md)
 §2). bean forges only into that cert-less 85%.
 
 ## What bean actually forges (the RB path, source-anchored)
@@ -64,7 +64,7 @@ The distinction that resolves the owner's question is **capability-in-code (off 
 - **EB production is OFF.** `LeiosProducerService` (EB forge from the mempool, announce + serve over the
   demo LeiosNotify/LeiosFetch mux 18/19) exists and is IT-proven, but the live producer runs **without
   `--leios-produce`**, so no EB is ever forged on-chain. This is the later Leios full-node endgame,
-  tracked as **#115** ([../plan/leios-full-node-roadmap.md](../plan/leios-full-node-roadmap.md) §3
+  tracked as **#115** ([../../plan/leios-full-node-roadmap.md](../../plan/leios-full-node-roadmap.md) §3
   Phase D).
 - **Certificate aggregation is OFF.** The CIP Fait-Accompli committee/vote/cert machinery
   (`LeiosCommittee`, `FaEbCertifier`, `EbCertVerifier`, `BlsVote.genCertFa/verifyCertFa`) is
@@ -72,7 +72,7 @@ The distinction that resolves the owner's question is **capability-in-code (off 
   `trustNoVerify`, everyone-votes, cold-key-derived vote key) and freeze-gated, not code-blocked.
 - Following (RB chain + EB bodies + EB txs), relaying the Leios layer, and casting/diffusing votes are
   all **bean code** already, but again separate from *producing* EBs/certs. See the four-level taxonomy
-  in [../plan/leios-participation.md](../plan/leios-participation.md).
+  in [../../plan/leios-participation.md](../../plan/leios-participation.md).
 
 Mapping bean's **live** standing onto that taxonomy (which is capability-based, not live-based): bean
 does Level 1 (relay, code) and Level 2 vote-*casting* (code, membership-gated), and on the live net it
@@ -89,8 +89,8 @@ forges EBs live" — they mean the code exists and is gated.
   `consensus/.../leios/FaEbCertifier.java` + `EbCertVerifier` (cert path, off).
 - Tests: `Regression_158_leios_nil_cert`, `DijkstraBlockTest`, `LeiosEbCertProducerGateTest`.
 - Docs: [testnet-wire.md](testnet-wire.md) ("On-chain Ranking Block", #158 correction),
-  [cip-0164.md](cip-0164.md) (§2–§3 RB/EB/cert), [../plan/leios-participation.md](../plan/leios-participation.md)
-  (the four participation levels), [../plan/leios-full-node-roadmap.md](../plan/leios-full-node-roadmap.md)
+  [cip-0164.md](cip-0164.md) (§2–§3 RB/EB/cert), [../../plan/leios-participation.md](../../plan/leios-participation.md)
+  (the four participation levels), [../../plan/leios-full-node-roadmap.md](../../plan/leios-full-node-roadmap.md)
   (#115 EB-production endgame; the cert-less 85% figure).
 </content>
 </invoke>

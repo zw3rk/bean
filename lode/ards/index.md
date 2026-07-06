@@ -9,4 +9,5 @@ title: "ards/ index"
      Human prose for this directory belongs in README.md, not here. -->
 
 - [Kalxas Developer Intelligence Layer PRD](2026-07-05-kalxas-developer-intelligence-layer-prd.md)
+- [Common projection foundation for CNT, DEX, token metadata, and sentry presentation](2026-07-06-projection-foundation-ard.md)
 - [Architecture requirements and product requirements documents](README.md)

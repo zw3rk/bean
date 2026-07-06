@@ -87,6 +87,7 @@ title: "plan/ index"
 - [Peer-selection-governor rollout (shadow → flag → flip)](peer-governor-rollout.md)
 - [Peer stickiness by delivery speed — keep the fastest-serving peers across churn (#76)](peer-stickiness-by-delivery.md)
 - [M5 phase-2 Plutus enforcement — staged plan](phase-2-enforcement.md)
+- [Projection foundation and token metadata implementation plan](projection-foundation-and-token-metadata.md)
 - [Relay backhaul stability and sentry health follow-ups](relay-backhaul-and-sentry-health-followups.md)
 - [Relay/sentry/node follow-path dedup — tech-debt backlog (#58)](relay-follow-dedup.md)
 - [Relay metrics tracking — discrete work packages](relay-metrics-tracking-todos.md)

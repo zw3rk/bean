@@ -23,3 +23,4 @@ title: "handoff/ index"
 - [Leios 90%+ block-adoption — landing state & pickup](2026-07-05-leios-90pct-adoption.md)
 - [Leios follow / fork-convergence (#175)](2026-07-05-leios-follow-fork-convergence.md)
 - [Sentry UI responsiveness review handoff](2026-07-05-sentry-ui-review.md)
+- [/goal - Implement projection foundation and token metadata provenance](2026-07-06-projection-foundation-goal.md)

@@ -51,6 +51,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 <!-- INDEX:BEGIN -->
 
 - [ards/2026-07-05-kalxas-developer-intelligence-layer-prd.md](ards/2026-07-05-kalxas-developer-intelligence-layer-prd.md) — Kalxas Developer Intelligence Layer PRD
+- [ards/2026-07-06-projection-foundation-ard.md](ards/2026-07-06-projection-foundation-ard.md) — Common projection foundation for CNT, DEX, token metadata, and sentry presentation
 - [ards/README.md](ards/README.md) — Architecture requirements and product requirements documents
 - [audit-2026-06-10.md](audit-2026-06-10.md) — Codebase Audit Report — cardano-bean
 - [audit-2026-06-12-security.md](audit-2026-06-12-security.md) — Deep Security Audit — cardano-bean (2026-06-12)
@@ -109,6 +110,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [handoff/2026-07-05-leios-90pct-adoption.md](handoff/2026-07-05-leios-90pct-adoption.md) — Leios 90%+ block-adoption — landing state & pickup
 - [handoff/2026-07-05-leios-follow-fork-convergence.md](handoff/2026-07-05-leios-follow-fork-convergence.md) — Leios follow / fork-convergence (#175)
 - [handoff/2026-07-05-sentry-ui-review.md](handoff/2026-07-05-sentry-ui-review.md) — Sentry UI responsiveness review handoff
+- [handoff/2026-07-06-projection-foundation-goal.md](handoff/2026-07-06-projection-foundation-goal.md) — /goal - Implement projection foundation and token metadata provenance
 - [plan/adoption-latency.md](plan/adoption-latency.md) — Producer adoption latency — keep the forge tip fresh
 - [plan/anchor-reresolution-reasons.md](plan/anchor-reresolution-reasons.md) — Anchor re-resolution + UNFETCHABLE reasons — plan
 - [plan/bean-cnt-dex-analytics.md](plan/bean-cnt-dex-analytics.md) — bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mempool
@@ -188,6 +190,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/peer-governor-rollout.md](plan/peer-governor-rollout.md) — Peer-selection-governor rollout (shadow → flag → flip)
 - [plan/peer-stickiness-by-delivery.md](plan/peer-stickiness-by-delivery.md) — Peer stickiness by delivery speed — keep the fastest-serving peers across churn (#76)
 - [plan/phase-2-enforcement.md](plan/phase-2-enforcement.md) — M5 phase-2 Plutus enforcement — staged plan
+- [plan/projection-foundation-and-token-metadata.md](plan/projection-foundation-and-token-metadata.md) — Projection foundation and token metadata implementation plan
 - [plan/relay-backhaul-and-sentry-health-followups.md](plan/relay-backhaul-and-sentry-health-followups.md) — Relay backhaul stability and sentry health follow-ups
 - [plan/relay-follow-dedup.md](plan/relay-follow-dedup.md) — Relay/sentry/node follow-path dedup — tech-debt backlog (#58)
 - [plan/relay-metrics-tracking-todos.md](plan/relay-metrics-tracking-todos.md) — Relay metrics tracking — discrete work packages

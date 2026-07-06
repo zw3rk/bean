@@ -1,0 +1,618 @@
+---
+type: Plan
+title: "Projection foundation and token metadata implementation plan"
+status: "proposed"
+created: "2026-07-06"
+owner: "bean-index / kalxas sentry analytics"
+depends_on:
+  - "../ards/2026-07-06-projection-foundation-ard.md"
+---
+
+# Projection foundation and token metadata implementation plan
+
+This plan implements the architecture requirements in
+[2026-07-06-projection-foundation-ard.md](../ards/2026-07-06-projection-foundation-ard.md).
+It is intentionally stepwise: first correct claims and tests, then introduce
+small contracts, then migrate DEX/CNT/metadata/presentation one slice at a time.
+
+## 1. Current-state review
+
+### 1.1 What is already common
+
+- Base chain indexing already has the standard fold shape:
+  `IngestBlock -> IndexMutation* -> index backend`
+  ([BlockProjector.java:40](../../bean-index/src/main/java/com/zw3rk/bean/index/BlockProjector.java#L40),
+  [InMemoryIndex.java:121](../../bean-index/src/main/java/com/zw3rk/bean/index/InMemoryIndex.java#L121),
+  [OffHeapIndex.java:241](../../bean-index/src/main/java/com/zw3rk/bean/index/OffHeapIndex.java#L241)).
+- `IndexIngestor` is the common live/backfill entrypoint and publishes events to
+  projection subscribers only after the index mutation has applied
+  ([IndexIngestor.java:50](../../bean-index/src/main/java/com/zw3rk/bean/index/ingest/IndexIngestor.java#L50)).
+- DEX recognizers are stateless and registry driven
+  ([DexDef.java:28](../../bean-index/src/main/java/com/zw3rk/bean/index/dex/DexDef.java#L28),
+  [DexRegistry.java:37](../../bean-index/src/main/java/com/zw3rk/bean/index/dex/DexRegistry.java#L37)).
+- DEX pool extraction and AMM swap inference are shared helpers today
+  ([Pools.java:48](../../bean-index/src/main/java/com/zw3rk/bean/index/dex/Pools.java#L48),
+  [Swaps.java:33](../../bean-index/src/main/java/com/zw3rk/bean/index/dex/Swaps.java#L33)).
+
+### 1.2 What is not common yet
+
+- `DexTradeTracker` and `DexCntEnricher` both perform "context trades first,
+  reserve-delta trades second, dedupe per block", but one is rollback-aware and
+  one is forward-only export
+  ([DexTradeTracker.java:149](../../bean-index/src/main/java/com/zw3rk/bean/index/dex/DexTradeTracker.java#L149),
+  [DexCntEnricher.java:105](../../bean-index/src/main/java/com/zw3rk/bean/index/dex/DexCntEnricher.java#L105)).
+- `CntDexExportMain` mixes DEX block backfill, CNT snapshot export, direct
+  ClickHouse/JSONEachRow sink selection, and CIP-26 registry loading in one
+  command
+  ([CntDexExportMain.java:102](../../bean-index/src/main/java/com/zw3rk/bean/index/CntDexExportMain.java#L102),
+  [CntDexExportMain.java:751](../../bean-index/src/main/java/com/zw3rk/bean/index/CntDexExportMain.java#L751)).
+- CNT rows are snapshot output, not block fold output. Off-heap export enumerates
+  positive supplies, recomputes holder counts, and emits one row per current
+  asset
+  ([CntDexExportMain.java:572](../../bean-index/src/main/java/com/zw3rk/bean/index/CntDexExportMain.java#L572),
+  [CntDexExportMain.java:615](../../bean-index/src/main/java/com/zw3rk/bean/index/CntDexExportMain.java#L615)).
+- Bean-index asset metadata and public sentry CNT metadata are different
+  products today. Bean-index can merge CIP-25/CIP-68/CIP-26 for asset pages;
+  sentry `cnt_asset` rows use CIP-26 only
+  ([ScanAssetApi.java:118](../../bean-index/src/main/java/com/zw3rk/bean/index/http/scan/ScanAssetApi.java#L118),
+  [CntAssetRows.java:54](../../bean-index/src/main/java/com/zw3rk/bean/index/cnt/CntAssetRows.java#L54)).
+
+### 1.3 Critical mismatches to close before expansion
+
+| ID | Mismatch | Evidence | Required action |
+|---|---|---|---|
+| M1 | `cnt_asset.name` is documented as CIP-25/CIP-26/CIP-68, but code writes CIP-26 only. | [schema.sql:492](../../config/sentry-clickhouse/schema.sql#L492), [CntAssetRows.java:54](../../bean-index/src/main/java/com/zw3rk/bean/index/cnt/CntAssetRows.java#L54) | Correct comments/docs immediately, or add source-bearing metadata rows before broader claims. |
+| M2 | Koios manifest says `cnt_asset` carries `logo`; schema and Worker do not. | [koios-parity-manifest.ts:338](../../cloud/sentry-api-cf/test/koios-parity-manifest.ts#L338), [panels.ts:402](../../cloud/sentry-api-cf/src/panels.ts#L402) | Fix manifest claim or add `logo` in explicit metadata table/view. |
+| M3 | Raw CNT exporter is degraded-with-warning when `--cip26-dir` is absent; fail-closed behavior is reload-wrapper level. | [CntDexExportMain.java:541](../../bean-index/src/main/java/com/zw3rk/bean/index/CntDexExportMain.java#L541), [CntDexExportMainTest.java:96](../../bean-index/src/test/java/com/zw3rk/bean/index/CntDexExportMainTest.java#L96) | Name the behavior correctly in docs/tests and keep reload wrapper as the production guard. |
+| M4 | CIP-25 and CIP-68 are query-time API features, not public sentry ClickHouse rows. | [AssetMetadataProjection.java:49](../../bean-index/src/main/java/com/zw3rk/bean/index/AssetMetadataProjection.java#L49), [Cip68.java:83](../../bean-index/src/main/java/com/zw3rk/bean/index/cnt/Cip68.java#L83), [panels.ts:399](../../cloud/sentry-api-cf/src/panels.ts#L399) | Add metadata projection/table before sentry UI/API claims on-chain metadata coverage. |
+| M5 | DEX order-book fill table/row renderer exists, but exporter wires order-book fill decoders to `none()`. | [DexCntEnricher.java:221](../../bean-index/src/main/java/com/zw3rk/bean/index/dex/DexCntEnricher.java#L221), [CntDexExportMain.java:99](../../bean-index/src/main/java/com/zw3rk/bean/index/CntDexExportMain.java#L99) | Track as decoder/backfill work, not completed projection capability. |
+| M6 | Worker responsiveness depends on bounded query patterns that must not regress. | [panels.ts:285](../../cloud/sentry-api-cf/src/panels.ts#L285), [chain-sql.ts:47](../../cloud/sentry-api-cf/src/chain-sql.ts#L47) | Include SQL shape tests before adding metadata joins. |
+
+## 2. Dependency graph
+
+```
+PF-00 -> PF-01 -> PF-02
+PF-01 -> PF-10 -> PF-11 -> PF-12 -> PF-13
+PF-10/PF-11/PF-12 -> PF-20 -> PF-21 -> PF-22
+PF-10/PF-11/PF-12 -> PF-30 -> PF-31
+PF-02/PF-10/PF-30 -> PF-40 -> PF-41 -> PF-42 -> PF-43
+PF-43 -> PF-50 -> PF-51
+PF-20/PF-30/PF-43/PF-50 -> PF-60 -> PF-61 -> PF-62 -> PF-63
+```
+
+Parallelizable lanes after PF-13:
+
+- DEX migration: PF-20 to PF-22.
+- CNT snapshot projection: PF-30 to PF-31.
+- Metadata resolver/schema design: PF-40 to PF-43.
+- Worker presentation: PF-50 to PF-51, blocked on metadata schema decisions.
+
+## 3. Work packages
+
+### PF-00 - Ratify the requirements baseline
+
+Status: proposed.
+
+Depends on: none.
+
+Todos:
+
+- [ ] Read the ARD and this plan before implementation.
+- [ ] Confirm branch/worktree state and run `make` for the menu per repo
+  guidance.
+- [ ] Confirm no implementation starts on `master`; use a feature worktree.
+- [ ] Record any scope change in the ARD before changing code.
+
+Acceptance:
+
+- The implementation branch links to this plan.
+- Any rejected requirement is explicitly amended, not silently ignored.
+
+### PF-01 - Add projection contract tests before framework code
+
+Status: proposed.
+
+Depends on: PF-00.
+
+Source anchors:
+
+- Existing row tests:
+  [CntAssetRowsTest.java:32](../../bean-index/src/test/java/com/zw3rk/bean/index/cnt/CntAssetRowsTest.java#L32).
+- Existing Scan metadata tests:
+  [ScanAssetMetadataTest.java:111](../../bean-index/src/test/java/com/zw3rk/bean/index/http/ScanAssetMetadataTest.java#L111).
+- Existing Worker SQL/label tests:
+  [worker-cnt-dex-label.test.ts:497](../../cloud/sentry-api-cf/test/worker-cnt-dex-label.test.ts#L497).
+
+Todos:
+
+- [ ] Add a small schema/row contract test utility for projection tables.
+- [ ] Pin current `dex_pool_state`, `dex_swap`, `dex_orderbook_fill`, and
+  `cnt_asset` JSONEachRow output before refactoring.
+- [ ] Add negative tests for missing token registry metadata: rows are degraded,
+  not absent, unless production reload wrapper blocks publication.
+- [ ] Add a Worker SQL shape test that fails if DEX pair pricing scans all of
+  `cnt_asset` instead of joining only pair assets.
+
+Acceptance:
+
+- Tests fail if a row drops a column, changes a default, or makes broad metadata
+  claims without row support.
+
+### PF-02 - Correct source claims before adding capabilities
+
+Status: proposed.
+
+Depends on: PF-01.
+
+Todos:
+
+- [ ] Correct `config/sentry-clickhouse/schema.sql` comment for
+  `cnt_asset.name`: current code is CIP-26-only unless/until metadata rows land.
+- [ ] Correct `cloud/sentry-api-cf/test/koios-parity-manifest.ts` so it does not
+  claim `logo` in `cnt_asset` before schema support.
+- [ ] Audit `bean-index/README.md` and related runbooks for "fail-closed"
+  wording. Distinguish raw exporter warning behavior from production reload
+  wrapper refusal.
+- [ ] Add a short note near the DEX public-coverage docs that order-book fill
+  rows are modeled but decoders are currently not wired by the exporter.
+
+Acceptance:
+
+- Documentation/test manifests no longer overclaim public sentry metadata or
+  DEX fill support.
+
+### PF-10 - Introduce minimal projection contracts
+
+Status: proposed.
+
+Depends on: PF-01.
+
+Todos:
+
+- [ ] Create a `projection` package with minimal value types:
+  `ProjectionRow`, `TableSpec`, `ReplayMode`, and `ProjectionContext`.
+- [ ] Add `ProjectionSink` adapters over existing `JsonEachRowSinks.RowSink`.
+- [ ] Keep JSONEachRow rendering compatible with current output. No behavior
+  changes in this task.
+- [ ] Add unit tests for table name routing, field preservation, escaping, and
+  replay mode metadata.
+
+Acceptance:
+
+- Existing exporter tests still pass.
+- New contracts do not require DEX/CNT code to inherit from a large base class.
+
+### PF-11 - Add projection runners for block fold and snapshot projections
+
+Status: proposed.
+
+Depends on: PF-10.
+
+Todos:
+
+- [ ] Add a `BlockFoldProjection` runner for ordered `IngestBlock` streams.
+- [ ] Add a `SnapshotProjection` runner for `QueryIndex`/off-heap read passes.
+- [ ] Model rollback support explicitly instead of assuming every projection has
+  undo logs.
+- [ ] Add tests showing a block-fold projection and snapshot projection can
+  write rows to the same sink abstraction.
+
+Acceptance:
+
+- DEX can be represented as block-fold output.
+- CNT can be represented as snapshot output without fake per-block state.
+
+### PF-12 - Add table specs for existing public analytics tables
+
+Status: proposed.
+
+Depends on: PF-10.
+
+Todos:
+
+- [ ] Define `TableSpec` for `dex_pool_state` as replacing/latest-per-pool.
+- [ ] Define `TableSpec` for `dex_swap` as append-only, with replay/dedupe
+  requirements called out.
+- [ ] Define `TableSpec` for `dex_orderbook_fill` as append-only fills.
+- [ ] Define `TableSpec` for `cnt_asset` as replacing/latest-per-asset.
+- [ ] Add tests comparing specs to `config/sentry-clickhouse/schema.sql` enough
+  to catch missing required columns.
+
+Acceptance:
+
+- A future projection cannot emit to a public table without naming its replay
+  semantics.
+
+### PF-13 - Wire existing exporters through the sink abstraction only
+
+Status: proposed.
+
+Depends on: PF-10, PF-11, PF-12.
+
+Todos:
+
+- [ ] Route `CntDexExportMain` writes through `ProjectionSink` while preserving
+  current CLI behavior.
+- [ ] Do not yet extract DEX/CNT logic; this is a mechanical compatibility step.
+- [ ] Verify directory and direct ClickHouse sink behavior still match current
+  tests.
+
+Acceptance:
+
+- No JSONEachRow output change.
+- Existing `--out-dir`, `--clickhouse`, and `--clickhouse-append` behavior is
+  unchanged.
+
+### PF-20 - Extract the shared DEX block step
+
+Status: proposed.
+
+Depends on: PF-13.
+
+Source anchors:
+
+- [Pools.java:48](../../bean-index/src/main/java/com/zw3rk/bean/index/dex/Pools.java#L48)
+- [DexTradeTracker.java:149](../../bean-index/src/main/java/com/zw3rk/bean/index/dex/DexTradeTracker.java#L149)
+- [DexCntEnricher.java:105](../../bean-index/src/main/java/com/zw3rk/bean/index/dex/DexCntEnricher.java#L105)
+
+Todos:
+
+- [ ] Extract a tested DEX step that returns touched pools, context trades,
+  reserve-delta trades, order-book fills, and state updates.
+- [ ] Preserve context-only DEX behavior: no reserve-delta fallback for those
+  DEXes.
+- [ ] Preserve fail-closed context decoder behavior.
+- [ ] Add a regression test proving live and export paths dedupe the same trade
+  key for a block.
+
+Acceptance:
+
+- `DexTradeTracker` and `DexCntEnricher` use the same DEX step for trade
+  derivation or document a deliberate, tested divergence.
+
+### PF-21 - Adapt DEX live trackers and export to projection contracts
+
+Status: proposed.
+
+Depends on: PF-20.
+
+Todos:
+
+- [ ] Wrap `DexCntEnricher` as a `BlockFoldProjection`.
+- [ ] Keep `DexPoolTracker` rollback-aware with the same snapshot/restore
+  behavior.
+- [ ] Keep `DexTradeTracker` rollback-aware and bounded recent-trade behavior.
+- [ ] Add tests for rollback semantics distinct from forward-only export.
+
+Acceptance:
+
+- Live state and export state are not conflated.
+- Snapshot restore still starts a fresh undo journal.
+
+### PF-22 - Normalize DEX replay/idempotency paths
+
+Status: proposed.
+
+Depends on: PF-21.
+
+Todos:
+
+- [ ] Define stable row keys for pool state, swaps, and order-book fills in the
+  table specs.
+- [ ] Review `SundaeV3FastBackfill` as an optimized projection runner or
+  documented exception.
+- [ ] Review DEX-specific load scripts so staged load/dedupe behavior matches
+  table specs.
+- [ ] Add a test or documented guard for append-only replay duplication in
+  `dex_swap`.
+
+Acceptance:
+
+- Backfill/reload operators can tell whether a table is safe to replay directly,
+  needs staging, or needs truncation/replacement.
+
+### PF-30 - Wrap CNT export as a snapshot projection
+
+Status: proposed.
+
+Depends on: PF-13.
+
+Source anchors:
+
+- [CntDexExportMain.java:572](../../bean-index/src/main/java/com/zw3rk/bean/index/CntDexExportMain.java#L572)
+- [CntDexExportMain.java:615](../../bean-index/src/main/java/com/zw3rk/bean/index/CntDexExportMain.java#L615)
+- [CntAssetRows.java:47](../../bean-index/src/main/java/com/zw3rk/bean/index/cnt/CntAssetRows.java#L47)
+
+Todos:
+
+- [ ] Create `CntAssetSnapshotProjection` or equivalent.
+- [ ] Move positive-supply enumeration and holder-count computation behind the
+  snapshot projection boundary.
+- [ ] Keep holder-count work-dir lifecycle and cleanup behavior.
+- [ ] Keep CIP-26 registry lookup behavior unchanged until metadata projection
+  lands.
+
+Acceptance:
+
+- CNT rows are explicitly documented and tested as snapshot output.
+- Current public row shape remains compatible.
+
+### PF-31 - Strengthen CNT operational guards
+
+Status: proposed.
+
+Depends on: PF-30.
+
+Todos:
+
+- [ ] Move production "fail closed on zero registry metadata" language to the
+  reload wrapper/runbook level, where that behavior exists.
+- [ ] Add tests or script checks for staged `cnt_asset` reload invariants:
+  nonzero metadata where expected, no core-field mismatch, public label audit.
+- [ ] Keep raw exporter usable for deterministic local/degraded exports.
+
+Acceptance:
+
+- Operators can run degraded exports deliberately, but public reloads keep their
+  existing guardrails.
+
+### PF-40 - Extract token metadata resolver policy
+
+Status: proposed.
+
+Depends on: PF-02, PF-10, PF-30.
+
+Source anchors:
+
+- [ScanAssetApi.java:118](../../bean-index/src/main/java/com/zw3rk/bean/index/http/scan/ScanAssetApi.java#L118)
+- [AssetMetadataProjection.java:31](../../bean-index/src/main/java/com/zw3rk/bean/index/AssetMetadataProjection.java#L31)
+- [Cip68.java:83](../../bean-index/src/main/java/com/zw3rk/bean/index/cnt/Cip68.java#L83)
+- [OffChainTokenMetadataSource.java:22](../../bean-index/src/main/java/com/zw3rk/bean/index/cnt/OffChainTokenMetadataSource.java#L22)
+
+Todos:
+
+- [ ] Extract the merge/provenance policy from `ScanAssetApi.metadataJson` into
+  a reusable resolver/value model.
+- [ ] Decide whether public sentry exposes flat merged metadata, nested
+  per-source metadata, or both.
+- [ ] Add tests for CIP-25 only, CIP-68 only, CIP-26 only, CIP-25+CIP-26,
+  CIP-68+CIP-26, and no metadata.
+- [ ] Add a specific test for the current CIP-25/CIP-68 mutual exclusion policy,
+  then decide whether to keep or change it.
+
+Acceptance:
+
+- Bean API and sentry projection can reuse one documented merge policy.
+- Metadata rows include enough provenance to debug source disagreements.
+
+### PF-41 - Add CIP-25 metadata export
+
+Status: proposed.
+
+Depends on: PF-40.
+
+Todos:
+
+- [ ] Export CIP-25 metadata from a from-genesis fold using
+  `AssetMetadataProjection` latest-positive-mint-wins semantics.
+- [ ] Include slot/block/tx provenance for the mint that supplied the metadata.
+- [ ] Ensure snapshot-bootstrap limitations are documented if a from-genesis
+  metadata fold is not available.
+- [ ] Add row tests and a small fixture backfill.
+
+Acceptance:
+
+- Public sentry can claim CIP-25 metadata only after rows exist and tests prove
+  source/provenance fields.
+
+### PF-42 - Add CIP-68 current-reference metadata export
+
+Status: proposed.
+
+Depends on: PF-40.
+
+Todos:
+
+- [ ] Implement a snapshot projection that finds current reference NFT UTxOs for
+  CIP-67 labelled user tokens.
+- [ ] Export current CIP-68 metadata with reference UTxO provenance.
+- [ ] Decide how to expose raw properties, since `Cip68Metadata` currently only
+  has first-class accessors for common string fields.
+- [ ] Do not claim CIP-68 decimals until parser/resolver code extracts and tests
+  that field.
+
+Acceptance:
+
+- Public sentry can claim CIP-68 metadata only for fields actually parsed and
+  exported.
+
+### PF-43 - Add explicit metadata table/view
+
+Status: proposed.
+
+Depends on: PF-41, PF-42.
+
+Todos:
+
+- [ ] Add ClickHouse schema for `sentry.cnt_asset_metadata` or
+  `sentry.asset_metadata`.
+- [ ] Add a bounded enriched view or Worker query that merges `cnt_asset` facts
+  with metadata rows.
+- [ ] Include source fields such as `source`, `metadata_sources`,
+  `display_name_source`, `decimals_source`, and/or `logo_source`.
+- [ ] Keep `cnt_asset` compatible for existing clients during migration.
+- [ ] Add schema and Worker SQL tests.
+
+Acceptance:
+
+- `cnt_asset.name` no longer carries ambiguous unstated provenance.
+- Public routes can expose metadata without full-table scans.
+
+### PF-50 - Update Worker CNT/DEX presentation without broad scans
+
+Status: proposed.
+
+Depends on: PF-43.
+
+Source anchors:
+
+- [panels.ts:264](../../cloud/sentry-api-cf/src/panels.ts#L264)
+- [asset-label.ts:84](../../cloud/sentry-api-cf/src/asset-label.ts#L84)
+- [chain-sql.ts:47](../../cloud/sentry-api-cf/src/chain-sql.ts#L47)
+
+Todos:
+
+- [ ] Update `/v1/cnt/tokens` and `/v1/cnt/token` to return enriched metadata
+  fields with source/provenance.
+- [ ] Keep `cntTokenLabel` fallback behavior stable unless tests intentionally
+  change it.
+- [ ] Keep DEX pair pricing as pair-asset-bounded metadata lookup or use a
+  precomputed view.
+- [ ] Do not add heavy token metadata to ChainHub stream bundles.
+- [ ] Add tests for cacheable, network-scoped, bounded SQL shape.
+
+Acceptance:
+
+- Worker tests prove no broad `cnt_asset FINAL` or metadata full scan was added
+  to DEX pair/trade routes.
+
+### PF-51 - Add UI affordances for provenance and missing data
+
+Status: proposed.
+
+Depends on: PF-50.
+
+Todos:
+
+- [ ] In CNT token rows, expose display name/ticker/decimals with source fields
+  so missing registry/on-chain metadata is diagnosable.
+- [ ] Preserve DEX asset labels derived from raw asset ids unless a bounded
+  metadata enrichment is explicitly added.
+- [ ] Add compact UI handling for unknown decimals/approx prices rather than
+  pretending raw-unit prices are exact.
+
+Acceptance:
+
+- The UI can show why a token label is present or missing.
+- Existing responsive DEX/CNT panel behavior does not regress.
+
+### PF-60 - Add verification and backfill fixtures
+
+Status: proposed.
+
+Depends on: PF-20, PF-30, PF-43, PF-50.
+
+Todos:
+
+- [ ] Add a small deterministic block fixture that emits DEX rows, CNT rows,
+  CIP-25 metadata, and CIP-68 metadata where possible.
+- [ ] Add JSONEachRow golden files for projection outputs.
+- [ ] Add Worker fixture rows for metadata-enriched CNT responses.
+- [ ] Add a replay/idempotency fixture for DEX append-only rows.
+
+Acceptance:
+
+- A future refactor can diff expected rows without running a full chain export.
+
+### PF-61 - Add staging/backfill runbooks
+
+Status: proposed.
+
+Depends on: PF-60.
+
+Todos:
+
+- [ ] Document how to run DEX projection backfill.
+- [ ] Document how to run CNT snapshot export.
+- [ ] Document how to run CIP-25/CIP-68 metadata export.
+- [ ] Document staging load, public swap, rollback, and post-load checks.
+- [ ] Include exact ClickHouse checks for row counts, metadata source counts,
+  missing decimals, and public route smoke probes.
+
+Acceptance:
+
+- Operator can load data without reading code.
+- Public claims are tied to row-count and smoke-test evidence.
+
+### PF-62 - Run staging proof
+
+Status: proposed.
+
+Depends on: PF-61.
+
+Todos:
+
+- [ ] Run exports into a staging ClickHouse database or staged tables.
+- [ ] Compare row counts and key coverage against current public tables.
+- [ ] Verify no Worker route exceeds existing timeout/cost expectations.
+- [ ] Verify metadata source counts are plausible before public route changes.
+
+Acceptance:
+
+- The implementation has staging evidence before production publication.
+
+### PF-63 - Production release and handoff
+
+Status: proposed.
+
+Depends on: PF-62.
+
+Todos:
+
+- [ ] Deploy Worker changes only after ClickHouse tables/views are present.
+- [ ] Run public route smoke tests for `/v1/cnt/token`, `/v1/cnt/tokens`,
+  `/v1/dex/pairs`, `/v1/dex/pools`, and `/v1/dex/trades`.
+- [ ] Update lode docs with accepted state and evidence.
+- [ ] Create/update a handoff under `lode/handoff/` for any remaining operator
+  work.
+
+Acceptance:
+
+- The public sentry website/API reflects source-grounded metadata claims.
+- Remaining work is explicitly listed, not implied done.
+
+## 4. Subagent strategy for implementation
+
+Use subagents only for bounded lanes with clear ownership and source anchors.
+The main agent owns integration and final critical review.
+
+- High-complexity worker: projection contracts, DEX shared step, token metadata
+  source/provenance policy.
+- Medium-complexity worker: Worker SQL and presentation tests, ClickHouse schema
+  tests, reload-script guardrails.
+- Low/medium explorer: docs/source-claim audit, generated index verification,
+  row/table inventory.
+
+Rules for all subagents:
+
+- cite source file:line anchors for every finding;
+- do not revert edits made by other agents;
+- do not claim public capability until row/schema/test evidence exists;
+- keep write scopes disjoint when editing in parallel;
+- return changed files and verification run.
+
+## 5. Verification gates
+
+Minimum local gates per phase:
+
+- Documentation only: `bash scripts/lode-index.sh`, then
+  `bash scripts/lode-index.sh --check`, then `make docs-check NIX=`.
+- Java projection changes: focused `:bean-index:test` tests first, then
+  `make index-test NIX=` or the nix equivalent if available.
+- Worker changes: `make sentry-api-cf-test NIX=`.
+- Script/runbook changes: `make shellcheck-check NIX=` when shell scripts
+  change.
+- Production-affecting changes: staging ClickHouse load and public route smoke
+  evidence before accepted-state docs are updated.
+
+## 6. Done definition
+
+This plan is done when:
+
+- source claims for current CNT/DEX metadata are corrected;
+- projection contracts exist and are used by DEX/CNT export paths;
+- token metadata has explicit provenance rows or fields;
+- Worker routes expose enriched metadata through bounded queries;
+- regression tests pin row contracts and SQL shape;
+- operator runbooks describe staging, release, rollback, and smoke checks;
+- lode handoff records accepted state and any remaining gaps.
