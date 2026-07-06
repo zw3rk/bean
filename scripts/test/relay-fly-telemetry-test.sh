@@ -84,6 +84,45 @@ eq "aaaa dial-ok=1"   "$ok_aaaa"   "1"
 eq "aaaa dial-fail=3" "$fail_aaaa" "3"
 eq "bbbb dial-fail=5" "$fail_bbbb" "5"
 
+# --- SW-1a honest-staleness sub-test (gap a) --------------------------------------------------------
+# A THROWAWAY fixture (keeps the primary one untouched): one machine genuinely STALE (below the
+# gossiped fleet-max, so the heartbeat emits "⚠ STALE (behind fleet max N)") and one caught-up /
+# fleet-leading machine that is quiet (Δ=0, NO warning). The old blind heuristic would flag the quiet
+# leader PARKED; the fix must show it `idle` and flag ONLY the stale one, surfacing the FLEET-MAX ref.
+stalefix="$tmp/stalefix"
+mkdir -p "$stalefix"
+cat >"$stalefix/machines.json" <<'JSON'
+[
+  {"id":"stalemachine1","region":"sjc","state":"started","config":{"metadata":{"fly_process_group":"relays"}}},
+  {"id":"leadermach002","region":"fra","state":"started","config":{"metadata":{"fly_process_group":"relays"}}}
+]
+JSON
+# stale machine: served tip 48000, quiet AND genuinely below fleet-max 49165 ⇒ ⚠ STALE.
+printf '%s\n' \
+  '{"message":"💓 [relay preview] tip slot=1000000 blk=48000 Δ=0 | peers ext-parked=1 ext=2 int=5 conns=7 ⚠ STALE (behind fleet max 49165)"}' \
+  >"$stalefix/stalemachine1.json"
+# leading machine: AT the fleet-leading tip 49165, quiet (Δ=0) but NO warning ⇒ must be idle, not PARK.
+printf '%s\n' \
+  '{"message":"💓 [relay preview] tip slot=1000000 blk=49165 Δ=0 | peers ext-parked=1 ext=2 int=5 conns=7"}' \
+  >"$stalefix/leadermach002.json"
+
+stale_out="$tmp/stale.out"
+env RELAY_TELEMETRY_FIXTURE="$stalefix" RELAY_TELEMETRY_NOW="$now" \
+  bash "$repo_root/scripts/relay-fly-telemetry.sh" >"$stale_out"
+
+# The stale machine (short id stalemachi) is flagged STALE with the fleet-max reference shown.
+if grep -F "stalemachi" "$stale_out" | grep -Fq "STALE" \
+   && grep -F "stalemachi" "$stale_out" | grep -Fq "49165"; then
+  echo "  ✓ stale machine flagged STALE + FLEET-MAX 49165"
+else echo "  ✗ stale machine flagged STALE + FLEET-MAX 49165" >&2; fail=1; fi
+
+# The caught-up leading machine is NOT false-flagged: its preview row is idle (no PARK, no STALE).
+lead_carry="$(grep -F "leadermach" "$stale_out" | grep -F "49165" | awk '{print $7}' | head -1)"
+eq "leading quiet machine carry=idle (not PARK)" "$lead_carry" "idle"
+if grep -F "leadermach" "$stale_out" | grep -F "49165" | grep -Eq 'PARK|STALE'; then
+  echo "  ✗ leading machine must NOT be PARK/STALE" >&2; fail=1
+else echo "  ✓ leading machine not false-flagged PARK/STALE"; fi
+
 if [ "$fail" -ne 0 ]; then
   echo "relay-fly-telemetry-test: FAIL" >&2
   echo "----- captured output -----" >&2

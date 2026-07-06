@@ -16,9 +16,13 @@
 #     fans out a fresh tip; ≤0 = ⚠ PARKED backhaul stall), and the peer gauges ext / ext-parked / int
 #     / conns. `ext` (external peers currently BlockFetch-pulling) is the hot-peer-promotion signal;
 #     `ext-parked` is real pools sitting at our served tip.
-#   • CARRY: inferred from the heartbeat — `adv` (Δ>0, carrying a live tip) vs `PARK` (stalled). The
-#     authoritative producer-side carry gate (ChainSync intersect: reachable/carriesOurChain) is a
-#     separate probe — `make relay-fly-health`; this is the cheap log-derived proxy.
+#   • CARRY: read from the heartbeat's HONEST staleness verdict (SW-1a). `adv` (Δ>0, carrying a live
+#     tip) / `idle` (quiet but caught up) / `STALE` (genuinely below the gossiped FLEET-MAX — a real
+#     backhaul stall) / `PARK` (only a standalone non-swarm relay's coarse no-forward-progress signal).
+#     A caught-up-idle or fleet-leading machine is NEVER false-flagged now (the old blind PARKED fix).
+#     FLEET-MAX shows the swarm leading-tip block ref when this machine reports STALE. The authoritative
+#     producer-side carry gate (ChainSync intersect: reachable/carriesOurChain) is a separate probe —
+#     `make relay-fly-health`; this is the cheap log-derived proxy.
 #   • LAG: best-effort tip-vs-wall-clock, computed from the tip slot via the 1s-slot genesis anchor
 #     (mirrors FullNodeMain.networkSystemStart: preview 2022-10-25, preprod the Byron-offset 2022-06-20;
 #     leios/magic-164 has no known anchor here → shown as "-").
@@ -85,12 +89,16 @@ fetch_logs() { # $1 = machine id → its buffered structured logs on stdout (bes
   fi
 }
 
-# Parse ONE heartbeat message into "slot blk delta parked extp ext int conns". Field extraction is
-# token-based (no multibyte in patterns): Δ is the token right after blk=, read positionally.
+# Parse ONE heartbeat message into "slot blk delta parked stale fmax extp ext int conns". Field
+# extraction is token-based (no multibyte in patterns): Δ is the token right after blk=, read
+# positionally. SW-1a: the heartbeat now emits an HONEST staleness signal — "⚠ STALE (behind fleet max
+# N)" when the served tip is genuinely below the gossiped fleet-max, and NOTHING when caught-up /
+# fleet-leading (only a standalone non-swarm relay still emits the coarse "⚠ PARKED"). We read that
+# STALE verdict + the fleet-max N (the ASCII "fleet max <n>" substring — robust to the emoji elsewhere).
 parse_hb() {
   printf '%s\n' "$1" | awk '
     {
-      slot = blk = delta = extp = ext = intr = conns = 0; parked = 0
+      slot = blk = delta = extp = ext = intr = conns = 0; parked = 0; stale = 0; fmax = "-"
       for (i = 1; i <= NF; i++) {
         t = $i
         if (t ~ /^slot=/)             { sub(/^slot=/, "", t); slot = t }
@@ -102,7 +110,11 @@ parse_hb() {
         else if (t ~ /^conns=/)       { sub(/^conns=/, "", t); conns = t }
       }
       if ($0 ~ /PARKED/) parked = 1
-      print slot, blk, delta, parked, extp, ext, intr, conns
+      if ($0 ~ /STALE/) {
+        stale = 1
+        if (match($0, /fleet max [0-9]+/)) { fm = substr($0, RSTART, RLENGTH); gsub(/[^0-9]/, "", fm); fmax = fm }
+      }
+      print slot, blk, delta, parked, stale, fmax, extp, ext, intr, conns
     }'
 }
 
@@ -156,15 +168,18 @@ while IFS="$(printf '\t')" read -r id region state group; do
     hb="$(printf '%s\n' "$msgs" | grep -F "[relay $net]" | tail -1 || true)"
     if [ -z "$hb" ]; then
       # No heartbeat in the buffer — machine may be freshly (re)started or the net not yet live.
-      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-        "$net" "$region" "$short" "$state" "-" "-" "-" "no-hb" "-" "-" "-" "-" "-" >>"$rows"
+      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+        "$net" "$region" "$short" "$state" "-" "-" "-" "no-hb" "-" "-" "-" "-" "-" "-" >>"$rows"
       continue
     fi
-    read -r slot blk delta parked extp ext intr conns <<<"$(parse_hb "$hb")"
+    read -r slot blk delta parked stale fmax extp ext intr conns <<<"$(parse_hb "$hb")"
 
-    # Δ display + carry verdict.
+    # Δ display + carry verdict. SW-1a: prefer the HONEST staleness signal — a machine is flagged
+    # STALE only when genuinely below the gossiped fleet-max (not merely quiet). A caught-up-idle or
+    # fleet-leading machine emits neither STALE nor PARKED, so it stays adv/idle and is NEVER
+    # false-flagged. The coarse PARK remains only for a standalone (non-swarm) relay with no fleet-max.
     if [ "$delta" -gt 0 ] 2>/dev/null; then adv="+$delta"; carry="adv"; else adv="$delta"; carry="idle"; fi
-    [ "$parked" = "1" ] && carry="PARK"
+    if [ "$stale" = "1" ]; then carry="STALE"; elif [ "$parked" = "1" ]; then carry="PARK"; fi
 
     # Best-effort wall-clock lag from the tip slot.
     anchor="$(net_anchor "$net")"
@@ -174,9 +189,9 @@ while IFS="$(printf '\t')" read -r id region state group; do
       lag="-"
     fi
 
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
       "$net" "$region" "$short" "$state" "$slot" "$blk" "$adv" "$carry" "$lag" \
-      "$ext" "$extp" "$intr" "$conns" >>"$rows"
+      "$ext" "$extp" "$intr" "$conns" "$fmax" >>"$rows"
   done
 
   # Machine-level peering counts over the current buffer (bootstrap dials carry no net label). Each
@@ -199,11 +214,11 @@ echo
 for net in $NETS_ORDER; do
   grep -q "^$net	" "$rows" || continue
   printf '━━ %s  (magic %s · fan-out :%s) ━━\n' "$net" "$(net_magic "$net")" "$(net_port "$net")"
-  printf '  %-4s %-11s %-8s %-11s %-9s %-6s %-6s %-6s %-4s %-5s %-4s %-6s\n' \
-    REGION MACHINE STATE TIP-SLOT BLK ADV CARRY LAG EXT PARK INT CONNS
+  printf '  %-4s %-11s %-8s %-11s %-9s %-6s %-6s %-6s %-4s %-5s %-4s %-6s %-10s\n' \
+    REGION MACHINE STATE TIP-SLOT BLK ADV CARRY LAG EXT PARK INT CONNS FLEET-MAX
   awk -F'\t' -v n="$net" '$1==n {
-      printf "  %-4s %-11s %-8s %-11s %-9s %-6s %-6s %-6s %-4s %-5s %-4s %-6s\n", \
-        $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13 }' "$rows" | sort
+      printf "  %-4s %-11s %-8s %-11s %-9s %-6s %-6s %-6s %-4s %-5s %-4s %-6s %-10s\n", \
+        $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14 }' "$rows" | sort
   echo
 done
 
@@ -214,6 +229,8 @@ printf '  %-4s %-11s %-7s %-8s %-7s %-8s %-7s %-8s\n' \
 sort "$peering" | awk -F'\t' '{
     printf "  %-4s %-11s %-7s %-8s %-7s %-8s %-7s %-8s\n", $1, $2, $3, $4, $5, $6, $7, $8 }'
 echo
-echo "legend: ADV=Δ tip-slots/30s tick (>0 carrying a live tip)  CARRY: adv=advancing PARK=backhaul stall"
-echo "        LAG=est. tip-behind-wall-clock (preview/preprod only; leios '-')  EXT=ext peers pulling  PARK=ext parked at tip"
+echo "legend: ADV=Δ tip-slots/30s tick (>0 carrying a live tip)  CARRY: adv=advancing  idle=quiet (caught up)"
+echo "        STALE=honestly below the gossiped FLEET-MAX (SW-1a)  PARK=standalone relay backhaul stall (no fleet-max)"
+echo "        FLEET-MAX=swarm leading-tip block ref ('-' unless this machine reports STALE)  LAG=est. tip-behind-wall-clock"
+echo "        (preview/preprod only; leios '-')  EXT=ext peers pulling  PARK(col)=ext parked at tip"
 echo "        DIAL-*/INBOUND are buffer-window counts; authoritative carry gate = make relay-fly-health"
