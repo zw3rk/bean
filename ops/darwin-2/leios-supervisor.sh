@@ -27,7 +27,7 @@ JAVA=$BUNDLE/jdk/bin/java
 LIBN=$BUNDLE/lib-native
 KEYS=$BASE/keys-leios
 GEN=$LEIOS/shelley-genesis.json
-GEN_URL="https://raw.githubusercontent.com/input-output-hk/ouroboros-leios/main/testnet/config/shelley-genesis.json"
+GEN_URL="https://book.play.dev.cardano.org/environments-pre/leios/shelley-genesis.json"
 LOG=$LEIOS/node.log
 MARK='leios-node.play.dev.cardano.org:3001:164'   # unique to THIS node (preview/preprod have no --target)
 cd "$LEIOS" || { echo "supervisor: cannot cd $LEIOS"; exit 1; }
