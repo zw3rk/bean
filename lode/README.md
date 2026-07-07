@@ -145,6 +145,10 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/certstate.md](plan/certstate.md) — Authoritative live CertState (HE-B2)
 - [plan/chain-selection-multi-peer.md](plan/chain-selection-multi-peer.md) — Phase 5 — Chain selection + multi-peer: step-by-step plan
 - [plan/cluster-perf-harness.md](plan/cluster-perf-harness.md) — Local multi-node cluster perf harness (sketch)
+- [plan/cntdex-emit-side-index-plan.md](plan/cntdex-emit-side-index-plan.md) — CntDexExport `--token-metadata` CIP-68 side-index — implementation plan
+- [plan/cntdex-emit-side-index-prd.md](plan/cntdex-emit-side-index-prd.md) — CntDexExport `--token-metadata` — CIP-68 reference-NFT side-index (PRD)
+- [plan/cntdex-emit-sort-merge-plan.md](plan/cntdex-emit-sort-merge-plan.md) — CntDexExport `--token-metadata` sort-merge emit — implementation plan
+- [plan/cntdex-emit-sort-merge-prd.md](plan/cntdex-emit-sort-merge-prd.md) — CntDexExport `--token-metadata` metadata emit — sort-merge join PRD
 - [plan/configurable-backend-bean-index-remaining.md](plan/configurable-backend-bean-index-remaining.md) — Configurable Backend Bean Index Remaining Work
 - [plan/configurable-backend-bean-index-todos.md](plan/configurable-backend-bean-index-todos.md) — Configurable Backend Bean Index Todos
 - [plan/configurable-backend-bean-index.md](plan/configurable-backend-bean-index.md) — Configurable Backend Plan For One Fully Capable Bean Index
