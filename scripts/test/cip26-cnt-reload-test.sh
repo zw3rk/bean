@@ -27,11 +27,16 @@ for arg in "$@"; do
   case "$arg" in
     --out-dir=*) out="${arg#--out-dir=}" ;;
     --cnt-only|--network=*|--off-heap-index=*|--cip26-dir=*|--cnt-work-dir=*) ;;
+    --rocksdb-index=*|--rocksdb-read-mode=*|--rocksdb-secondary-dir=*) ;;
     *) echo "unexpected arg: $arg" >&2; exit 2 ;;
   esac
 done
 [ -n "$out" ] || { echo "missing out dir" >&2; exit 2; }
 mkdir -p "$out"
+# Record the resolved export args + the block-cache env so the wrapper's source selection can be
+# asserted (B4 RocksDB-primary flip).
+printf '%s\n' "$@" >"$out/export-args.txt"
+printf '%s\n' "${BEAN_INDEX_ROCKSDB_BLOCK_CACHE_MB:-}" >"$out/block-cache.txt"
 case "$mode" in
   metadata)
     printf '{"network":"mainnet","policy_id":"aa","asset_name":"bb","fingerprint":"asset1x","supply":1,"holder_count":1,"first_mint_slot":1,"ticker":"ABCD","decimals":0,"name":"ABCD Token"}\n' >"$out/cnt_asset.jsonl"
@@ -557,5 +562,122 @@ if "$ROOT/scripts/cip26-cnt-reload.sh" --network='mainnet;drop' --dry-run >/dev/
   echo "expected bad network to fail" >&2
   exit 1
 fi
+
+# --- B4: RocksDB-primary source selection (ADR-0039) ---
+
+# Default (no source signal) resolves to the live node's RocksDB store, network-aware primary dir,
+# secondary read-mode, and a network-scoped scratch dir.
+"$ROOT/scripts/cip26-cnt-reload.sh" \
+  --network=mainnet \
+  --registry-mirror="$TMP/mirror" \
+  --skip-registry-refresh \
+  --out-dir="$TMP/dry-default" \
+  --run-id=dry_default \
+  --dry-run >"$TMP/dry-default.out"
+grep -F 'export_source=rocksdb' "$TMP/dry-default.out" >/dev/null
+grep -F 'rocksdb_index=/srv/bean-index/rocksdb/mainnet/current' "$TMP/dry-default.out" >/dev/null
+grep -F 'rocksdb_read_mode=secondary' "$TMP/dry-default.out" >/dev/null
+grep -F 'rocksdb_secondary_dir=/srv/bean-index/scratch/rocks-secondary-mainnet' "$TMP/dry-default.out" >/dev/null
+grep -F 'rocksdb_block_cache_mb=256' "$TMP/dry-default.out" >/dev/null
+
+# Escape hatch 1: BEAN_EXPORT_SOURCE=lsm reverts to the LSM oracle/fallback.
+BEAN_EXPORT_SOURCE=lsm "$ROOT/scripts/cip26-cnt-reload.sh" \
+  --network=mainnet \
+  --registry-mirror="$TMP/mirror" \
+  --skip-registry-refresh \
+  --out-dir="$TMP/dry-lsm-env" \
+  --run-id=dry_lsm_env \
+  --dry-run >"$TMP/dry-lsm-env.out"
+grep -F 'export_source=lsm' "$TMP/dry-lsm-env.out" >/dev/null
+grep -F 'off_heap_index=/srv/bean-index/fg/mainnet-lsm-idx' "$TMP/dry-lsm-env.out" >/dev/null
+
+# Escape hatch 2: an explicit --off-heap-index selects the LSM with no env.
+"$ROOT/scripts/cip26-cnt-reload.sh" \
+  --network=mainnet \
+  --registry-mirror="$TMP/mirror" \
+  --skip-registry-refresh \
+  --off-heap-index="$off_heap" \
+  --out-dir="$TMP/dry-lsm-flag" \
+  --run-id=dry_lsm_flag \
+  --dry-run >"$TMP/dry-lsm-flag.out"
+grep -F 'export_source=lsm' "$TMP/dry-lsm-flag.out" >/dev/null
+grep -F "off_heap_index=$off_heap" "$TMP/dry-lsm-flag.out" >/dev/null
+
+# --source=rocksdb is network-aware for a non-mainnet network.
+"$ROOT/scripts/cip26-cnt-reload.sh" \
+  --network=preview \
+  --registry-mirror="$TMP/mirror" \
+  --skip-registry-refresh \
+  --source=rocksdb \
+  --out-dir="$TMP/dry-preview" \
+  --run-id=dry_preview \
+  --dry-run >"$TMP/dry-preview.out"
+grep -F 'export_source=rocksdb' "$TMP/dry-preview.out" >/dev/null
+grep -F 'rocksdb_index=/srv/bean-index/rocksdb/preview/current' "$TMP/dry-preview.out" >/dev/null
+grep -F 'rocksdb_secondary_dir=/srv/bean-index/scratch/rocks-secondary-preview' "$TMP/dry-preview.out" >/dev/null
+
+# Ambiguous: both --off-heap-index and --rocksdb-index without --source must fail.
+if "$ROOT/scripts/cip26-cnt-reload.sh" \
+    --network=mainnet \
+    --registry-mirror="$TMP/mirror" \
+    --skip-registry-refresh \
+    --off-heap-index="$off_heap" \
+    --rocksdb-index="$TMP/rocks" \
+    --out-dir="$TMP/dry-ambig" \
+    --run-id=dry_ambig \
+    --dry-run >/dev/null 2>"$TMP/dry-ambig.err"; then
+  echo "expected ambiguous source (both indexes) to fail" >&2
+  exit 1
+fi
+grep -F 'ambiguous source' "$TMP/dry-ambig.err" >/dev/null
+
+# Invalid --source rejected.
+if "$ROOT/scripts/cip26-cnt-reload.sh" \
+    --network=mainnet --source=bogus --dry-run >/dev/null 2>"$TMP/dry-bad-source.err"; then
+  echo "expected invalid --source to fail" >&2
+  exit 1
+fi
+grep -F "source must be 'rocksdb' or 'lsm'" "$TMP/dry-bad-source.err" >/dev/null
+
+# Real RocksDB export-only run: the wrapper passes the RocksDB flags, caps the block cache, records
+# the source in the evidence, and never emits --off-heap-index.
+rocks_dir="$TMP/rocks-primary"
+mkdir -p "$rocks_dir"
+BEAN_INDEX_BIN="$fake_bin" \
+EXPECTED_CNT_ROWS=1 \
+  "$ROOT/scripts/cip26-cnt-reload.sh" \
+  --network=mainnet \
+  --registry-mirror="$TMP/mirror" \
+  --skip-registry-refresh \
+  --rocksdb-index="$rocks_dir" \
+  --rocksdb-secondary-dir="$TMP/rocks-secondary" \
+  --out-dir="$TMP/out-rocks" \
+  --run-id=test_rocks \
+  --export-only >"$TMP/rocks.out"
+grep -F 'CNT export validated: rows=1 cip26_rows=1' "$TMP/rocks.out" >/dev/null
+grep -F -- "--rocksdb-index=$rocks_dir" "$TMP/out-rocks/export-args.txt" >/dev/null
+grep -F -- '--rocksdb-read-mode=secondary' "$TMP/out-rocks/export-args.txt" >/dev/null
+grep -F -- "--rocksdb-secondary-dir=$TMP/rocks-secondary" "$TMP/out-rocks/export-args.txt" >/dev/null
+if grep -F -- '--off-heap-index=' "$TMP/out-rocks/export-args.txt" >/dev/null; then
+  echo "expected RocksDB export to omit --off-heap-index" >&2
+  exit 1
+fi
+grep -Fx '256' "$TMP/out-rocks/block-cache.txt" >/dev/null
+grep -F 'export_source=rocksdb' "$TMP/out-rocks/cnt-reload-evidence.properties" >/dev/null
+
+# Missing RocksDB primary dir fails loudly.
+if BEAN_INDEX_BIN="$fake_bin" \
+  "$ROOT/scripts/cip26-cnt-reload.sh" \
+    --network=mainnet \
+    --registry-mirror="$TMP/mirror" \
+    --skip-registry-refresh \
+    --rocksdb-index="$TMP/no-such-rocks" \
+    --out-dir="$TMP/out-rocks-missing" \
+    --run-id=test_rocks_missing \
+    --export-only >/dev/null 2>"$TMP/rocks-missing.err"; then
+  echo "expected missing rocksdb index dir to fail" >&2
+  exit 1
+fi
+grep -F 'missing rocksdb index dir' "$TMP/rocks-missing.err" >/dev/null
 
 echo "✓ cip26-cnt-reload smoke"

@@ -347,9 +347,12 @@ nix develop -c make sentry-enricher ENRICHER_DATA=sentry-ingest-data ENRICHER_OU
 
 ```bash
 # Materializes sentry.cnt_asset (+ cnt_asset_metadata, DEX pool/swap rows) as ClickHouse JSONEachRow.
-# Source selection (ADR-0039): RocksDB is the primary index source; the LSM (--off-heap-index) is the
-# fallback/oracle. The two are mutually exclusive. Flip to RocksDB-default is a later gated step; for
-# now --rocksdb-index is OPT-IN alongside the still-default --off-heap-index.
+# Source selection (ADR-0039, Track B4 flipped): RocksDB is the PRIMARY, DEFAULT index source; the LSM
+# (--off-heap-index) is the explicit, reversible FALLBACK + byte-identical oracle. The two are mutually
+# exclusive. The production wrapper scripts/cip26-cnt-reload.sh DEFAULTS to RocksDB and reverts to the
+# LSM with one signal (BEAN_EXPORT_SOURCE=lsm, --source=lsm, or passing --off-heap-index). The binary
+# keeps both flags neutral (no guessed default RocksDB dir — it is deployment-specific; the ops scripts
+# own the default). --sundae-v3-fast-backfill stays LSM-only (see the DEX backfill helpers).
 #
 #   --rocksdb-index=<primary current dir>   read the live serving node's RocksDB store, e.g.
 #                                           /srv/bean-index/rocksdb/<net>/current

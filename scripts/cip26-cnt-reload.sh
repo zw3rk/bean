@@ -9,12 +9,23 @@ usage() {
   cat >&2 <<'EOF'
 usage: scripts/cip26-cnt-reload.sh [options] [-- clickhouse-client args...]
 
+Source selection (ADR-0039 / Track B4): the CNT export reads the live serving node's RocksDB store
+by DEFAULT (its ASSET_HOLDER_COUNT / ASSET_SUPPLY / ASSET_FIRST_MINT projections are precomputed, so
+there is no holder sort-merge and no 487 GB LSM). The LSM (--off-heap-index) stays as the explicit,
+reversible FALLBACK + byte-identical oracle. Revert to it with one signal: BEAN_EXPORT_SOURCE=lsm,
+--source=lsm, or simply passing --off-heap-index=<dir>.
+
 Options:
   --network=<net>              Network to refresh (default: $NETWORK or mainnet)
   --registry-mirror=<dir>      CIP-26 mirror root (default: /srv/bean-index/cip26-registry)
   --registry-repo=<url>        Registry git repo passed to cip26-registry-refresh.sh
   --registry-ref=<ref>         Registry git ref passed to cip26-registry-refresh.sh
-  --off-heap-index=<dir>       Existing bean off-heap/LSM index (default: /srv/bean-index/fg/<net>-lsm-idx)
+  --source=<rocksdb|lsm>       Export source (default: rocksdb; ADR-0039 B4). lsm = fallback/oracle.
+  --rocksdb-index=<dir>        Live node RocksDB store (default: /srv/bean-index/rocksdb/<net>/current)
+  --rocksdb-read-mode=<mode>   secondary (default; no writer-lock contention) | readonly | checkpoint
+  --rocksdb-secondary-dir=<d>  Secondary info-log scratch (default: /srv/bean-index/scratch/rocks-secondary-<net>)
+  --off-heap-index=<dir>       LSM fallback/oracle index (default: /srv/bean-index/fg/<net>-lsm-idx);
+                               passing it selects the LSM source
   --out-dir=<dir>              Export directory (default: sentry-cnt-<net>-cip26-<run-id>)
   --cnt-work-dir=<dir>         Export work directory (default: <out-dir>.work)
   --run-id=<id>                SQL-safe run id (default: UTC timestamp)
@@ -29,6 +40,12 @@ Environment:
   BEAN_INDEX_BIN               Optional installed bean-index launcher. When unset, uses Gradle.
   EXPECTED_CNT_ROWS            Optional exact cnt_asset.jsonl row count guard.
   REQUIRE_CIP26_METADATA       Require non-zero ticker/name/decimals rows (default: 1).
+  BEAN_EXPORT_SOURCE           rocksdb (default) | lsm. The one-env fallback to the LSM oracle.
+  ROCKSDB_INDEX                Override the RocksDB primary dir (default /srv/bean-index/rocksdb/<net>/current).
+  ROCKSDB_READ_MODE            Override the RocksDB read mode (default secondary).
+  ROCKSDB_SECONDARY_DIR        Override the secondary scratch dir.
+  BEAN_INDEX_ROCKSDB_BLOCK_CACHE_MB  Secondary block cache cap in MB (default: 256; keeps the export
+                               from pressuring the live node's heap on the shared box).
 
 Default operator cadence: run weekly after refreshing the registry mirror, and also after any
 urgent token-registry metadata fix that needs public observatory correction.
@@ -46,6 +63,11 @@ REGISTRY_MIRROR="${REGISTRY_MIRROR:-/srv/bean-index/cip26-registry}"
 REGISTRY_REPO="${REGISTRY_REPO:-}"
 REGISTRY_REF="${REGISTRY_REF:-}"
 OFF_HEAP_INDEX="${OFF_HEAP_INDEX:-}"
+EXPORT_SOURCE="${BEAN_EXPORT_SOURCE:-}"
+ROCKSDB_INDEX="${ROCKSDB_INDEX:-}"
+ROCKSDB_READ_MODE="${ROCKSDB_READ_MODE:-}"
+ROCKSDB_SECONDARY_DIR="${ROCKSDB_SECONDARY_DIR:-}"
+ROCKSDB_BLOCK_CACHE_MB="${BEAN_INDEX_ROCKSDB_BLOCK_CACHE_MB:-256}"
 OUT_DIR="${OUT_DIR:-}"
 CNT_WORK_DIR="${CNT_WORK_DIR:-}"
 REQUIRE_CIP26_METADATA="${REQUIRE_CIP26_METADATA:-1}"
@@ -73,6 +95,10 @@ while [ "$#" -gt 0 ]; do
     --registry-mirror=*) REGISTRY_MIRROR="${1#--registry-mirror=}" ;;
     --registry-repo=*) REGISTRY_REPO="${1#--registry-repo=}" ;;
     --registry-ref=*) REGISTRY_REF="${1#--registry-ref=}" ;;
+    --source=*) EXPORT_SOURCE="${1#--source=}" ;;
+    --rocksdb-index=*) ROCKSDB_INDEX="${1#--rocksdb-index=}" ;;
+    --rocksdb-read-mode=*) ROCKSDB_READ_MODE="${1#--rocksdb-read-mode=}" ;;
+    --rocksdb-secondary-dir=*) ROCKSDB_SECONDARY_DIR="${1#--rocksdb-secondary-dir=}" ;;
     --off-heap-index=*) OFF_HEAP_INDEX="${1#--off-heap-index=}" ;;
     --out-dir=*) OUT_DIR="${1#--out-dir=}" ;;
     --cnt-work-dir=*) CNT_WORK_DIR="${1#--cnt-work-dir=}" ;;
@@ -110,8 +136,38 @@ case "$REQUIRE_CIP26_METADATA" in
   *) fail "REQUIRE_CIP26_METADATA must be 0 or 1" ;;
 esac
 
-if [ -z "$OFF_HEAP_INDEX" ]; then
-  OFF_HEAP_INDEX="/srv/bean-index/fg/${NETWORK}-lsm-idx"
+# Source selection (ADR-0039 / Track B4). RocksDB is the DEFAULT; the LSM is the reversible fallback.
+# Precedence: (1) --source / BEAN_EXPORT_SOURCE (explicit) wins; (2) otherwise an LSM signal
+# (--off-heap-index or OFF_HEAP_INDEX) => lsm; (3) otherwise => rocksdb. Passing both index flags
+# without --source is ambiguous and rejected. Reverting to the LSM is one flag/env change.
+if [ -z "$EXPORT_SOURCE" ]; then
+  if [ -n "$OFF_HEAP_INDEX" ] && [ -n "$ROCKSDB_INDEX" ]; then
+    fail "ambiguous source: set only one of --off-heap-index / --rocksdb-index, or pass --source=<rocksdb|lsm>"
+  elif [ -n "$OFF_HEAP_INDEX" ]; then
+    EXPORT_SOURCE="lsm"
+  else
+    EXPORT_SOURCE="rocksdb"
+  fi
+fi
+case "$EXPORT_SOURCE" in
+  rocksdb|lsm) ;;
+  *) fail "source must be 'rocksdb' or 'lsm', got: $EXPORT_SOURCE" ;;
+esac
+
+if [ "$EXPORT_SOURCE" = "rocksdb" ]; then
+  if [ -z "$ROCKSDB_INDEX" ]; then
+    ROCKSDB_INDEX="/srv/bean-index/rocksdb/${NETWORK}/current"
+  fi
+  if [ -z "$ROCKSDB_READ_MODE" ]; then
+    ROCKSDB_READ_MODE="secondary"
+  fi
+  if [ -z "$ROCKSDB_SECONDARY_DIR" ]; then
+    ROCKSDB_SECONDARY_DIR="/srv/bean-index/scratch/rocks-secondary-${NETWORK}"
+  fi
+else
+  if [ -z "$OFF_HEAP_INDEX" ]; then
+    OFF_HEAP_INDEX="/srv/bean-index/fg/${NETWORK}-lsm-idx"
+  fi
 fi
 if [ -z "$OUT_DIR" ]; then
   OUT_DIR="sentry-cnt-${NETWORK}-cip26-${RUN_ID}"
@@ -156,6 +212,11 @@ network=$NETWORK
 run_id=$RUN_ID
 registry_mirror=$REGISTRY_MIRROR
 cip26_mappings_dir=$CIP26_MAPPINGS_DIR
+export_source=$EXPORT_SOURCE
+rocksdb_index=$ROCKSDB_INDEX
+rocksdb_read_mode=$ROCKSDB_READ_MODE
+rocksdb_secondary_dir=$ROCKSDB_SECONDARY_DIR
+rocksdb_block_cache_mb=$ROCKSDB_BLOCK_CACHE_MB
 off_heap_index=$OFF_HEAP_INDEX
 out_dir=$OUT_DIR
 cnt_work_dir=$CNT_WORK_DIR
@@ -217,6 +278,14 @@ write_cnt_reload_evidence() {
     printf 'network=%s\n' "$NETWORK"
     printf 'run_id=%s\n' "$RUN_ID"
     printf 'mode=%s\n' "$mode"
+    printf 'export_source=%s\n' "$EXPORT_SOURCE"
+    if [ "$EXPORT_SOURCE" = "rocksdb" ]; then
+      printf 'rocksdb_index=%s\n' "$ROCKSDB_INDEX"
+      printf 'rocksdb_read_mode=%s\n' "$ROCKSDB_READ_MODE"
+      printf 'rocksdb_block_cache_mb=%s\n' "$ROCKSDB_BLOCK_CACHE_MB"
+    else
+      printf 'off_heap_index=%s\n' "$OFF_HEAP_INDEX"
+    fi
     printf 'registry_mirror=%s\n' "$REGISTRY_MIRROR"
     printf 'cip26_source_file=%s\n' "$OUT_DIR/cip26-source.properties"
     printf 'output_file_path=%s\n' "$cnt_file"
@@ -360,12 +429,27 @@ fi
 [ -d "$CIP26_MAPPINGS_DIR" ] || fail "missing CIP-26 mappings dir: $CIP26_MAPPINGS_DIR"
 command -v node >/dev/null || fail "node is required for CIP-26 mirror validation"
 validate_cip26_mirror_source
-[ -d "$OFF_HEAP_INDEX" ] || fail "missing off-heap index dir: $OFF_HEAP_INDEX"
-
 export_args=(
   "--network=$NETWORK"
   "--cnt-only"
-  "--off-heap-index=$OFF_HEAP_INDEX"
+)
+if [ "$EXPORT_SOURCE" = "rocksdb" ]; then
+  # RocksDB primary (ADR-0039): read the live serving node's store as a secondary follower — no
+  # writer-lock contention, near-zero extra disk. Cap the block cache so the export never pressures
+  # the node's heap on the shared indexer box.
+  [ -d "$ROCKSDB_INDEX" ] || fail "missing rocksdb index dir: $ROCKSDB_INDEX"
+  export BEAN_INDEX_ROCKSDB_BLOCK_CACHE_MB="$ROCKSDB_BLOCK_CACHE_MB"
+  export_args+=(
+    "--rocksdb-index=$ROCKSDB_INDEX"
+    "--rocksdb-read-mode=$ROCKSDB_READ_MODE"
+    "--rocksdb-secondary-dir=$ROCKSDB_SECONDARY_DIR"
+  )
+else
+  # LSM fallback/oracle (ADR-0030): the 487 GB from-genesis off-heap index.
+  [ -d "$OFF_HEAP_INDEX" ] || fail "missing off-heap index dir: $OFF_HEAP_INDEX"
+  export_args+=("--off-heap-index=$OFF_HEAP_INDEX")
+fi
+export_args+=(
   "--cip26-dir=$CIP26_MAPPINGS_DIR"
   "--cnt-work-dir=$CNT_WORK_DIR"
   "--out-dir=$OUT_DIR"

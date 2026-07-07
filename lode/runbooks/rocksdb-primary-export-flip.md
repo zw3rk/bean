@@ -232,6 +232,46 @@ whichever in `USAGE.md`.
   rename promotes it (`projection-foundation-reload-guard.md` §"atomic table rename").
 - `nix develop -c make verify-rules` (license/header/shellcheck/dep-direction gates) if scripts changed.
 
+### 3.4 B4 ops flip — LANDED (branch `feat/cntdex-b4-flip-rocksdb-default`)
+
+The ops-layer flip (§3.1) is done; the in-binary default (§3.2) was deliberately **not** taken — the
+scripts own the default, the binary flags stay neutral (no guessed deployment-specific RocksDB path).
+
+**What changed:**
+
+- **`scripts/cip26-cnt-reload.sh`** — the production CNT reload now DEFAULTS to RocksDB. Source
+  selection precedence: `--source`/`BEAN_EXPORT_SOURCE` (explicit) → an LSM signal (`--off-heap-index`
+  / `OFF_HEAP_INDEX`) ⇒ `lsm` → default `rocksdb`. On the RocksDB path it resolves
+  `--rocksdb-index=/srv/bean-index/rocksdb/<net>/current --rocksdb-read-mode=secondary
+  --rocksdb-secondary-dir=/srv/bean-index/scratch/rocks-secondary-<net>` and exports
+  `BEAN_INDEX_ROCKSDB_BLOCK_CACHE_MB=256`. The resolved source is recorded in
+  `cnt-reload-evidence.properties` (`export_source=…`) and printed by `--dry-run`.
+- **`scripts/test/cip26-cnt-reload-test.sh`** — new coverage for the default→RocksDB resolution, both
+  escape hatches, the ambiguous-both-indexes / invalid-`--source` rejections, a real RocksDB
+  export-only run (asserts the emitted flags + the 256 MB block-cache env), and the missing-primary-dir
+  failure. The pre-existing LSM assertions stay green (they pass `--off-heap-index`, which now selects
+  the fallback).
+- **`projection-foundation-reload-guard.md`** §3 (CNT reload) + §6 (metadata export) show RocksDB
+  primary + the LSM fallback; §2 SundaeSwap V3 is annotated LSM-only.
+- **`CntDexExportMain.java`** / **`USAGE.md`** — docs/help reframed to RocksDB-primary; no behavior
+  change (both flags stay, mutually exclusive).
+
+**Reversibility:** one flag/env reverts the whole thing to the LSM oracle — `BEAN_EXPORT_SOURCE=lsm`,
+`--source=lsm`, or passing `--off-heap-index=<dir>`. Nothing is removed; the LSM engine + oracle test
+are untouched.
+
+**Box-capacity caveat — the `--cnt-only` reload is fold-free, but the `--token-metadata` export is
+NOT.** The flipped CNT reload (`--cnt-only`) reads only the precomputed `ASSET_SUPPLY` /
+`ASSET_FIRST_MINT` / `ASSET_HOLDER_COUNT` projections and folds **nothing** — that is the genuine
+emit-speed + 46 GB-vs-487 GB disk win. The **metadata** export (`--token-metadata`, guide §6),
+however, STILL folds `--immutabledb` for CIP-25 via `AssetMetadataProjection` on **either** source, so
+pointing it at `--rocksdb-index` does **not** reduce the from-genesis fold/heap footprint that
+swap-thrashed `idx`; there the RocksDB win is only emit-speed + disk. Making the metadata export truly
+light — sourcing CIP-25 from the RocksDB `mintHistory`/`asset_history` CF instead of folding
+`--immutabledb` — is a **separate future task**, explicitly out of scope for the B4 CNT flip
+([fold-free CIP-25-as-CF export PRD](../plan/cip25-metadata-cf-foldfree-export-prd.md) +
+[plan](../plan/cip25-metadata-cf-foldfree-export-plan.md), #96). Do not conflate the two.
+
 ---
 
 ## 4. B5 — retire the 487 GB LSM from the export default (disk win; gated on B4 + soak)

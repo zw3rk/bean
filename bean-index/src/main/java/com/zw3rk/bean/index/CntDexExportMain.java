@@ -84,9 +84,15 @@ public final class CntDexExportMain {
     Path cip26Dir = optionalPath(opts.get("--cip26-dir"));
     Cip26Registry cip26 = dexOnly ? new Cip26Registry() : cip26(cip26Dir);
     Path offHeapIndex = optionalPath(opts.get("--off-heap-index"));
-    // RocksDB is the primary index source (ADR-0039); the LSM (--off-heap-index) is the fallback.
-    // Opt-in for now: passing --rocksdb-index selects the RocksDB read view (secondary/read-only)
-    // instead of the LSM. The two are mutually exclusive to keep source selection unambiguous.
+    // Source selection (ADR-0039, Track B4 flipped): --rocksdb-index is the PRIMARY CNT source (the
+    // live serving node's precomputed ASSET_HOLDER_COUNT / ASSET_SUPPLY / ASSET_FIRST_MINT
+    // projections — no holder sort-merge, no 487 GB LSM); --off-heap-index is the explicit LSM
+    // FALLBACK + byte-identical oracle. The two are mutually exclusive to keep selection
+    // unambiguous.
+    // The binary keeps both flags neutral (no guessed default RocksDB path — it is
+    // deployment-specific); the ops wrapper (scripts/cip26-cnt-reload.sh) owns the RocksDB default,
+    // so the fallback is a pure flag/env swap. --sundae-v3-fast-backfill stays LSM-only (see
+    // below).
     Path rocksDbIndex = optionalPath(opts.get("--rocksdb-index"));
     RocksDbReadView.Mode rocksReadMode = rocksReadMode(opts);
     Path rocksCheckpointDir = optionalPath(opts.get("--rocksdb-checkpoint-dir"));

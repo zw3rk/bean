@@ -42,7 +42,10 @@ Current accepted operator shape:
 For the current specialized DEX paths, use the protocol helper that filters and validates rows before
 ClickHouse promotion.
 
-SundaeSwap V3:
+SundaeSwap V3 — **LSM-only** (the RocksDB B4 flip does NOT apply here). This path runs
+`--sundae-v3-fast-backfill`, a specialized block-scan backfill that requires `--off-heap-index`
+(`CntDexExportMain` guards it explicitly); the RocksDB projection view cannot serve it. Keep
+`--off-heap-index`:
 
 ```sh
 NETWORK=mainnet
@@ -60,7 +63,10 @@ scripts/sundae-v3-backfill-load.sh \
   --filter-only
 ```
 
-WingRiders V2:
+WingRiders V2 — datum-hash pool resolution. `CntDexExportMain --dex=WINGRIDERS_V2` accepts **either**
+`--off-heap-index` or `--rocksdb-index` for the pre-built context index; the `wingriders-v2-backfill-load.sh`
+helper currently wires the LSM (`--off-heap-index`). Keep the LSM here until the helper is taught the
+RocksDB flag (out of scope for the CNT B4 flip):
 
 ```sh
 NETWORK=mainnet
@@ -104,28 +110,37 @@ For WingRiders, replace the helper name with `scripts/wingriders-v2-backfill-loa
 
 ## 3. CNT Snapshot Export And Reload
 
-Use the production wrapper for public CNT reloads:
+Use the production wrapper for public CNT reloads. Since Track B4 (ADR-0039), the wrapper reads the
+live serving node's RocksDB store by **default** (`--rocksdb-index=/srv/bean-index/rocksdb/<net>/current
+--rocksdb-read-mode=secondary`, block cache capped at 256 MB) — the holder/supply/first-mint
+projections are precomputed, so there is no holder sort-merge and no 487 GB LSM read. The LSM stays as
+the explicit, reversible fallback + byte-identical oracle:
 
 ```sh
 NETWORK=mainnet
 RUN_ID=$(date -u +%Y%m%dT%H%M%SZ)
 OUT_DIR="/srv/bean-index/reload/sentry-cnt-${NETWORK}-cip26-${RUN_ID}"
 
+# Primary (RocksDB, default — no source flag needed):
 scripts/cip26-cnt-reload.sh \
   --network="$NETWORK" \
   --registry-mirror=/srv/bean-index/cip26-registry \
-  --off-heap-index=/srv/bean-index/fg/mainnet-lsm-idx \
   --out-dir="$OUT_DIR" \
   --run-id="$(printf '%s' "$RUN_ID" | tr -cd 'A-Za-z0-9_')" \
   --public-api-base=https://sentry-api.kalxas.com \
   -- --host 10.0.40.1
+
+# Fallback / oracle (LSM) — one signal reverts: BEAN_EXPORT_SOURCE=lsm, --source=lsm, or pass
+# --off-heap-index=/srv/bean-index/fg/mainnet-lsm-idx explicitly.
 ```
 
 For a deterministic local/degraded export, stop at export-only and deliberately opt out of metadata
-publication checks only when the result is not going public:
+publication checks only when the result is not going public (shown on the LSM fallback here for a
+node-independent local run):
 
 ```sh
 REQUIRE_CIP26_METADATA=0 \
+BEAN_EXPORT_SOURCE=lsm \
 scripts/cip26-cnt-reload.sh \
   --network=mainnet \
   --registry-mirror=/srv/bean-index/cip26-registry \
@@ -299,7 +314,8 @@ anti-join. Do not promote metadata rows by ad hoc `INSERT SELECT` from an unchec
 
 `CntDexExportMain --token-metadata` writes `cnt_asset_metadata.jsonl` in the same export directory as
 the CNT files. A full replay can include CIP-25 mint-time metadata because the exporter folds
-`AssetMetadataProjection` over the replayed blocks before the snapshot emits rows:
+`AssetMetadataProjection` over the replayed blocks before the snapshot emits rows. The index source
+follows the B4 flip — `--rocksdb-index` primary (secondary mode), `--off-heap-index` fallback:
 
 ```sh
 NETWORK=mainnet
@@ -307,28 +323,42 @@ RUN_ID=$(date -u +%Y%m%dT%H%M%SZ)
 OUT_DIR="/srv/bean-index/backfill/sentry-cnt-metadata-${NETWORK}-${RUN_ID}"
 CNT_DEX_ARGS="--network=$NETWORK"
 CNT_DEX_ARGS="$CNT_DEX_ARGS --immutabledb=/srv/bean-index/fg/mainnet-fg.db"
-CNT_DEX_ARGS="$CNT_DEX_ARGS --off-heap-index=/srv/bean-index/fg/mainnet-lsm-idx"
+CNT_DEX_ARGS="$CNT_DEX_ARGS --rocksdb-index=/srv/bean-index/rocksdb/mainnet/current --rocksdb-read-mode=secondary"
 CNT_DEX_ARGS="$CNT_DEX_ARGS --cip26-dir=/srv/bean-index/cip26-registry/mappings"
 CNT_DEX_ARGS="$CNT_DEX_ARGS --out-dir=$OUT_DIR --token-metadata"
+# Fallback / oracle: swap the --rocksdb-index line for
+#   --off-heap-index=/srv/bean-index/fg/mainnet-lsm-idx
 
-nix develop -c gradle :bean-index:cntDexExport \
+BEAN_INDEX_ROCKSDB_BLOCK_CACHE_MB=256 nix develop -c gradle :bean-index:cntDexExport \
   -PcntDexExportArgs="$CNT_DEX_ARGS"
 
 test -s "$OUT_DIR/cnt_asset_metadata.jsonl"
 ```
 
-For a current-state/off-heap CNT-only export, the metadata snapshot can include CIP-68 reference-UTxO
-metadata and CIP-26 fields, but it cannot reconstruct CIP-25 mint metadata unless the from-genesis
+> **Box-capacity caveat (metadata export only).** Unlike the `--cnt-only` CNT reload (which reads only
+> the precomputed projections and folds nothing), this `--token-metadata` export STILL folds
+> `--immutabledb` for CIP-25 via `AssetMetadataProjection` — on **either** source. So switching this
+> path to `--rocksdb-index` does **not** reduce the from-genesis fold/heap footprint that swap-thrashed
+> `idx`; the RocksDB win here is emit-speed + 46 GB-vs-487 GB disk for the holder/supply/first-mint
+> projections, not fold avoidance. Making the metadata export truly light (sourcing CIP-25 from the
+> RocksDB `mintHistory`/`asset_history` CF instead of folding `--immutabledb`) is a **separate future
+> task** ([fold-free CIP-25-as-CF export PRD](../plan/cip25-metadata-cf-foldfree-export-prd.md), #96) —
+> do not conflate it with the B4 CNT flip.
+
+For a current-state CNT-only export, the metadata snapshot can include CIP-68 reference-UTxO metadata
+and CIP-26 fields, but it cannot reconstruct CIP-25 mint metadata unless the from-genesis
 `AssetMetadataProjection` fold is also available:
 
 ```sh
 CNT_DEX_ARGS="--network=$NETWORK"
 CNT_DEX_ARGS="$CNT_DEX_ARGS --immutabledb=/srv/bean-index/fg/mainnet-fg.db --cnt-only"
-CNT_DEX_ARGS="$CNT_DEX_ARGS --off-heap-index=/srv/bean-index/fg/mainnet-lsm-idx"
+CNT_DEX_ARGS="$CNT_DEX_ARGS --rocksdb-index=/srv/bean-index/rocksdb/mainnet/current --rocksdb-read-mode=secondary"
 CNT_DEX_ARGS="$CNT_DEX_ARGS --cip26-dir=/srv/bean-index/cip26-registry/mappings"
 CNT_DEX_ARGS="$CNT_DEX_ARGS --out-dir=$OUT_DIR --token-metadata"
+# Fallback / oracle: swap the --rocksdb-index line for
+#   --off-heap-index=/srv/bean-index/fg/mainnet-lsm-idx
 
-nix develop -c gradle :bean-index:cntDexExport \
+BEAN_INDEX_ROCKSDB_BLOCK_CACHE_MB=256 nix develop -c gradle :bean-index:cntDexExport \
   -PcntDexExportArgs="$CNT_DEX_ARGS"
 ```
 
