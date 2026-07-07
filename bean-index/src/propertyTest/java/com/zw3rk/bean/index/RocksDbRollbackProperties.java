@@ -16,8 +16,10 @@
  */
 package com.zw3rk.bean.index;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.Certificates;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
@@ -37,6 +39,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import net.jqwik.api.Arbitraries;
 import net.jqwik.api.Arbitrary;
@@ -88,10 +91,14 @@ class RocksDbRollbackProperties {
     int n = chain.size();
     int k = Math.min(s.rollbackTo(), n - 1);
 
-    // Ground truth: a fresh InMemory fold over the SURVIVING prefix (blocks 0..k).
+    // Ground truth: a fresh InMemory fold over the SURVIVING prefix (blocks 0..k), plus a from-
+    // scratch AssetMetadataProjection over the same prefix as the CIP-25 reference (independent of
+    // RocksDB) - the ASSET_CIP25 CF must equal it after the random rollback (#96).
     InMemoryIndex oracle = new InMemoryIndex();
+    AssetMetadataProjection cip25Oracle = new AssetMetadataProjection();
     for (int i = 0; i <= k; i++) {
       oracle.apply(chain.get(i));
+      cip25Oracle.apply(chain.get(i));
     }
 
     Path dir = Files.createTempDirectory("bean-rocks-rollback-prop");
@@ -109,8 +116,30 @@ class RocksDbRollbackProperties {
       }
       rocks.rollbackTo(point(k));
       assertEquivalent(oracle, rocks);
+      assertCip25Equivalent(cip25Oracle, rocks);
     } finally {
       deleteRecursively(dir);
+    }
+  }
+
+  /**
+   * The ASSET_CIP25 CF, after the random rollback, must equal a from-scratch {@link
+   * AssetMetadataProjection} recompute over the surviving prefix for every asset - latest positive
+   * mint survives undo, a rolled-back first-mint is gone, a burn never wrote (#96).
+   */
+  private static void assertCip25Equivalent(AssetMetadataProjection expected, RocksDbIndex actual) {
+    for (AssetId asset : ASSETS) {
+      Optional<AssetMetadataProjection.Cip25Record> exp = expected.cip25Record(asset);
+      Optional<AssetMetadataProjection.Cip25Record> act = actual.cip25Record(asset);
+      assertEquals(
+          exp.isPresent(), act.isPresent(), "ASSET_CIP25 presence for " + hex(asset.policyId()));
+      if (exp.isPresent()) {
+        assertEquals(exp.get().metadata().name(), act.get().metadata().name(), "cip25 name");
+        assertEquals(exp.get().metadata().image(), act.get().metadata().image(), "cip25 image");
+        assertEquals(exp.get().slotNo(), act.get().slotNo(), "cip25 slot");
+        assertEquals(exp.get().blockNo(), act.get().blockNo(), "cip25 block");
+        assertArrayEquals(exp.get().txId(), act.get().txId(), "cip25 txId");
+      }
     }
   }
 
@@ -192,14 +221,17 @@ class RocksDbRollbackProperties {
         bundle.merge(a, BigInteger.valueOf(op.qty()), BigInteger::add);
         bundle.merge(b, BigInteger.valueOf(op.qty() + 1L), BigInteger::add);
         MultiAsset multi = new MultiAsset(bundle);
-        byte[] txid = txId(txCounter[0]++);
+        int n = txCounter[0]++;
+        byte[] txid = txId(n);
         Transaction tx =
             transaction(
                 txid,
                 List.of(),
                 List.of(new Transaction.Output(addr, new Transaction.Value(2_000_000L, multi))),
                 multi);
-        txs.add(btx(tx));
+        // CIP-25 aux for the distinct minted assets, name varying per tx so re-mints change the
+        // latest-mint-wins snapshot (the CF-rollback drift class under test).
+        txs.add(btx(tx, aux721(multi, n)));
         live.addLast(new LiveUtxo(new OutputRef(txid, 0), addr, multi));
       }
       default -> mint(op, live, txCounter, txs); // single-asset mint
@@ -209,14 +241,15 @@ class RocksDbRollbackProperties {
   private void mint(Op op, Deque<LiveUtxo> live, int[] txCounter, List<BlockTransaction> txs) {
     byte[] addr = address(op.addr());
     MultiAsset multi = oneAsset(ASSETS[op.assetA()], op.qty());
-    byte[] txid = txId(txCounter[0]++);
+    int n = txCounter[0]++;
+    byte[] txid = txId(n);
     Transaction tx =
         transaction(
             txid,
             List.of(),
             List.of(new Transaction.Output(addr, new Transaction.Value(2_000_000L, multi))),
             multi);
-    txs.add(btx(tx));
+    txs.add(btx(tx, aux721(multi, n)));
     live.addLast(new LiveUtxo(new OutputRef(txid, 0), addr, multi));
   }
 
@@ -312,6 +345,37 @@ class RocksDbRollbackProperties {
 
   private static BlockTransaction btx(Transaction tx) {
     return new BlockTransaction(tx, tx.txId(), new WitnessSet(List.of()), new byte[0], null, true);
+  }
+
+  private static BlockTransaction btx(Transaction tx, byte[] aux) {
+    return new BlockTransaction(tx, tx.txId(), new WitnessSet(List.of()), new byte[0], aux, true);
+  }
+
+  /**
+   * A #6.259 auxiliary blob carrying a CIP-25 (label 721) v2 map for each positively-minted asset
+   * in {@code bundle}, with {@code name = "m" + n} (varying per tx). Every ASSET has a distinct
+   * policy, so one policy-map per asset is unambiguous.
+   */
+  private static byte[] aux721(MultiAsset bundle, int n) {
+    List<Map.Entry<AssetId, BigInteger>> minted =
+        bundle.quantities().entrySet().stream().filter(e -> e.getValue().signum() > 0).toList();
+    CborWriter w =
+        new CborWriter()
+            .writeTag(259)
+            .writeMapHeader(1)
+            .writeUInt(0) // key 0 => transaction metadata
+            .writeMapHeader(1)
+            .writeUInt(721) // CIP-25 label
+            .writeMapHeader(minted.size());
+    for (Map.Entry<AssetId, BigInteger> e : minted) {
+      w.writeBytes(e.getKey().policyId())
+          .writeMapHeader(1)
+          .writeBytes(e.getKey().assetName())
+          .writeMapHeader(1)
+          .writeText("name")
+          .writeText("m" + n);
+    }
+    return w.toByteArray();
   }
 
   private static AssetId asset(int policyFill, String name) {
