@@ -134,6 +134,10 @@ public final class ReorgCoordinator {
               newBranch.size(),
               backPoint != null ? backPoint.slot() : -1L,
               applyFailed);
+          // The message alone hides WHERE a sink threw (e.g. an era-shape codec that indexes a
+          // segment past a non-segregated body). Emit the full stack trace so a live apply failure
+          // pins the exact file:line without a rebuild (#184).
+          applyFailed.printStackTrace(System.err);
           throw applyFailed;
         }
       }

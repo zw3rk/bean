@@ -190,7 +190,11 @@ public final class LedgerStateTracker implements BlockSink, PoolDistributionSour
     // Count this block toward its producer's per-epoch tally (nesBcur), after any boundary tick so
     // it lands in the epoch it belongs to. The producer's pool id is hash224(issuer cold vkey).
     ledgerState.recordBlock(HexFormat.of().formatHex(BlockHeader.issuerPoolId(block.headerCbor())));
-    ConwayBlockBody body = ConwayBlockBody.decode(block.bodySegments());
+    // Conway, a legacy segregated Dijkstra ranking block, or a CIP-176 non-segregated Dijkstra body
+    // (a single block_body element) — ConwayShapedBody dispatches on the shape. A raw bodySegments()
+    // decode indexed segment [1] on the one-element non-segregated body and threw AIOOBE, re-wedging
+    // catch-up at the Conway→Dijkstra fork (#184).
+    ConwayBlockBody body = ConwayShapedBody.of(block);
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
       if (bt.valid()) {
         applyTxBody(bt.bodyBytes());
