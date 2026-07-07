@@ -69,6 +69,19 @@ elif [[ "$query" == *"missing_decimals"* ]]; then
       printf 'cip68\t0\n'
       ;;
   esac
+elif [[ "$query" == *"orphan_decimals"* ]]; then
+  case "$mode" in
+    orphan_decimals) printf '2\n' ;;
+    *) printf '0\n' ;;
+  esac
+elif [[ "$query" == *"decimals_source AS source"* ]]; then
+  case "$mode" in
+    no_cip68_decimals_source) printf 'cip26\t3\n' ;;
+    *)
+      printf 'cip26\t3\n'
+      printf 'cip68\t4\n'
+      ;;
+  esac
 else
   echo "unexpected query: $query" >&2
   exit 2
@@ -169,15 +182,36 @@ grep -F 'FROM sentry.cnt_asset_metadata' "$TMP/queries.log" >/dev/null
 grep -F "splitByChar('+', source)" "$TMP/queries.log" >/dev/null
 grep -F 'uniqExact(tuple(network, policy_id, asset_name)) AS keys' "$TMP/queries.log" >/dev/null
 grep -F 'countIf(decimals_source = ' "$TMP/queries.log" >/dev/null
+grep -F 'AS orphan_decimals' "$TMP/queries.log" >/dev/null
+grep -F 'decimals_source AS source' "$TMP/queries.log" >/dev/null
 
-if FAKE_PF_CH_MODE=missing_cip68_decimals run_guard --network=mainnet \
-  --api-base=https://example.test --out-dir="$TMP/missing-decimals" \
+# Optional decimals (a source-tagged row with NULL decimals) is CIP-faithful and must NOT fail:
+# missing_cip68_decimals reports cip68 rows lacking decimals, yet cip26 decimals_source rows exist
+# and there are no orphan decimals, so --require-decimals-source=cip26 passes.
+FAKE_PF_CH_MODE=missing_cip68_decimals run_guard --network=mainnet \
+  --api-base=https://example.test --out-dir="$TMP/optional-decimals" \
+  --metadata-table=sentry.cnt_asset_metadata --require-decimals-source=cip26 \
+  >/dev/null 2>"$TMP/optional-decimals.err"
+
+# Capture proof: requiring a decimals source that never appears as a decimals_source must fail.
+if FAKE_PF_CH_MODE=no_cip68_decimals_source run_guard --network=mainnet \
+  --api-base=https://example.test --out-dir="$TMP/no-decimals-source" \
   --metadata-table=sentry.cnt_asset_metadata --require-decimals-source=cip68 \
-  >/dev/null 2>"$TMP/missing-decimals.err"; then
-  echo "expected missing CIP-68 decimals source to fail" >&2
+  >/dev/null 2>"$TMP/no-decimals-source.err"; then
+  echo "expected absent CIP-68 decimals_source to fail" >&2
   exit 1
 fi
-grep -F 'metadata source cip68 has rows without decimals_source: 2' "$TMP/missing-decimals.err" >/dev/null
+grep -F 'no rows with decimals_source=cip68' "$TMP/no-decimals-source.err" >/dev/null
+
+# Integrity: a decimals value with no provenance must fail.
+if FAKE_PF_CH_MODE=orphan_decimals run_guard --network=mainnet \
+  --api-base=https://example.test --out-dir="$TMP/orphan-decimals" \
+  --metadata-table=sentry.cnt_asset_metadata --require-decimals-source=cip26 \
+  >/dev/null 2>"$TMP/orphan-decimals.err"; then
+  echo "expected orphan decimals value to fail" >&2
+  exit 1
+fi
+grep -F 'rows with a decimals value but no decimals_source' "$TMP/orphan-decimals.err" >/dev/null
 
 if FAKE_PF_CH_MODE=duplicate_swaps run_guard --network=mainnet \
   --api-base=https://example.test --out-dir="$TMP/duplicate-swaps" \

@@ -360,9 +360,24 @@ GROUP BY expanded_source
 ORDER BY expanded_source
 FORMAT TSV"
 
+  metadata_decimals_source_counts_query="
+SELECT decimals_source AS source, count() AS rows
+FROM ${METADATA_TABLE}
+WHERE network = '${NETWORK}' AND decimals_source != ''
+GROUP BY decimals_source
+ORDER BY decimals_source
+FORMAT TSV"
+  metadata_orphan_decimals_query="
+SELECT countIf(decimals IS NOT NULL AND (decimals_source = '' OR decimals_source IS NULL)) AS orphan_decimals
+FROM ${METADATA_TABLE}
+WHERE network = '${NETWORK}'
+FORMAT TSV"
+
   run_ch_query metadata-source-counts "$metadata_source_counts_query"
   run_ch_query metadata-key-coverage "$metadata_key_coverage_query"
   run_ch_query metadata-missing-decimals "$metadata_missing_decimals_query"
+  run_ch_query metadata-decimals-source-counts "$metadata_decimals_source_counts_query"
+  run_ch_query metadata-orphan-decimals "$metadata_orphan_decimals_query"
 
   while IFS=$'\t' read -r metric rows keys; do
     [ -n "$metric" ] || continue
@@ -382,22 +397,30 @@ FORMAT TSV"
     local source="$1"
     awk -F '\t' -v source="$source" '$1 == source { print $2 }' "$OUT_DIR/clickhouse-metadata-missing-decimals.tsv" | tail -n 1
   }
+  decimals_source_rows() {
+    local source="$1"
+    awk -F '\t' -v source="$source" '$1 == source { print $2 }' "$OUT_DIR/clickhouse-metadata-decimals-source-counts.tsv" | tail -n 1
+  }
   for source in "${REQUIRED_SOURCES[@]}"; do
     rows="$(source_rows "$source")"
     case "$rows" in
       ""|*[!0-9]*|0) fail "metadata source $source has no rows in $METADATA_TABLE for $NETWORK" ;;
     esac
   done
+  # Integrity: a decimals VALUE must always carry a provenance. Absent decimals (CIP-26 leaves the
+  # field optional; CIP-68 not yet parsed) are legitimately NULL with an empty decimals_source and are
+  # NOT a failure — requiring every source-tagged row to have decimals would contradict the CIP.
+  orphan_decimals="$(tail -n 1 "$OUT_DIR/clickhouse-metadata-orphan-decimals.tsv" 2>/dev/null)"
+  case "${orphan_decimals:-0}" in
+    ""|*[!0-9]*) fail "metadata orphan-decimals metric must be numeric: ${orphan_decimals:-<missing>}" ;;
+    0) ;;
+    *) fail "metadata table $METADATA_TABLE has $orphan_decimals rows with a decimals value but no decimals_source for $NETWORK" ;;
+  esac
+  # Capture proof: the claimed decimals source must actually appear as a decimals_source somewhere.
   for source in "${REQUIRED_DECIMALS_SOURCES[@]}"; do
-    rows="$(source_rows "$source")"
-    missing="$(source_missing_decimals "$source")"
-    case "$rows" in
-      ""|*[!0-9]*|0) fail "metadata decimals source $source has no rows in $METADATA_TABLE for $NETWORK" ;;
-    esac
-    case "${missing:-0}" in
-      *[!0-9]*) fail "metadata missing decimals metric for $source must be numeric: $missing" ;;
-      0) ;;
-      *) fail "metadata source $source has rows without decimals_source: $missing" ;;
+    dec_rows="$(decimals_source_rows "$source")"
+    case "$dec_rows" in
+      ""|*[!0-9]*|0) fail "metadata table $METADATA_TABLE has no rows with decimals_source=$source for $NETWORK (decimals from this source not captured)" ;;
     esac
   done
 fi

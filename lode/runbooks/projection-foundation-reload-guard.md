@@ -398,6 +398,14 @@ ORDER BY expanded_source
 FORMAT TSV;
 ```
 
+`--require-decimals-source=<src>` does **not** require every `<src>`-tagged row to carry decimals —
+CIP-26 leaves `decimals` optional and CIP-68 decimals are not yet parsed, so a source-tagged row with a
+NULL `decimals` and empty `decimals_source` is CIP-faithful, not a defect. The guard enforces two
+invariants instead: (a) **capture** — at least one row has `decimals_source = <src>` (from
+`clickhouse-metadata-decimals-source-counts.tsv`), so the source's decimals are actually represented;
+and (b) **integrity** — no row has a non-NULL `decimals` value with an empty `decimals_source`
+(`orphan_decimals = 0`). The `missing_decimals` metric above is retained as evidence only, not a gate.
+
 Metadata publication blockers:
 
 - no staged `sentry.cnt_asset_metadata` table in the operator ClickHouse;
