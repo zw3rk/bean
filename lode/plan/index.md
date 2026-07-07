@@ -37,6 +37,8 @@ title: "plan/ index"
 - [Block-producer readiness — what's missing, and the plan to get there](block-producer-readiness.md)
 - [Authoritative live CertState (HE-B2)](certstate.md)
 - [Phase 5 — Chain selection + multi-peer: step-by-step plan](chain-selection-multi-peer.md)
+- [Fold-free CNT export — CIP-25 metadata CF — implementation & test plan](cip25-metadata-cf-foldfree-export-plan.md)
+- [Fold-free CNT export — CIP-25 mint metadata as a maintained RocksDB CF — PRD](cip25-metadata-cf-foldfree-export-prd.md)
 - [Local multi-node cluster perf harness (sketch)](cluster-perf-harness.md)
 - [CntDexExport `--token-metadata` CIP-68 side-index — implementation plan](cntdex-emit-side-index-plan.md)
 - [CntDexExport `--token-metadata` — CIP-68 reference-NFT side-index (PRD)](cntdex-emit-side-index-prd.md)

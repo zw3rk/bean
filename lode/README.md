@@ -145,6 +145,8 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/block-producer-readiness.md](plan/block-producer-readiness.md) — Block-producer readiness — what's missing, and the plan to get there
 - [plan/certstate.md](plan/certstate.md) — Authoritative live CertState (HE-B2)
 - [plan/chain-selection-multi-peer.md](plan/chain-selection-multi-peer.md) — Phase 5 — Chain selection + multi-peer: step-by-step plan
+- [plan/cip25-metadata-cf-foldfree-export-plan.md](plan/cip25-metadata-cf-foldfree-export-plan.md) — Fold-free CNT export — CIP-25 metadata CF — implementation & test plan
+- [plan/cip25-metadata-cf-foldfree-export-prd.md](plan/cip25-metadata-cf-foldfree-export-prd.md) — Fold-free CNT export — CIP-25 mint metadata as a maintained RocksDB CF — PRD
 - [plan/cluster-perf-harness.md](plan/cluster-perf-harness.md) — Local multi-node cluster perf harness (sketch)
 - [plan/cntdex-emit-side-index-plan.md](plan/cntdex-emit-side-index-plan.md) — CntDexExport `--token-metadata` CIP-68 side-index — implementation plan
 - [plan/cntdex-emit-side-index-prd.md](plan/cntdex-emit-side-index-prd.md) — CntDexExport `--token-metadata` — CIP-68 reference-NFT side-index (PRD)
