@@ -134,9 +134,13 @@ public final class CntDexExportMain {
     List<DexTransactionContextOrderBookFillDecoder> contextOrderBookFillDecoders =
         DexTransactionContextOrderBookFillDecoders.none();
 
-    // The CIP-25 mint metadata is spilled to an on-disk LSM store instead of an on-heap map, so a
-    // from-genesis fold of ~10M assets' rich metadata stays in bounded heap (see
-    // OnDiskCip25Records).
+    // The CIP-25 fold spill (OnDiskCip25Records) is built ONLY when we actually fold the
+    // ImmutableDB
+    // for metadata - i.e. the DEX(+metadata) path (`!cntOnly`). With --rocksdb-index the
+    // CNT+metadata
+    // emit instead reads CIP-25 straight from the maintained ASSET_CIP25 CF (fold-free, #96), so
+    // `--cnt-only --token-metadata --rocksdb-index` opens no ImmutableDB at all; see the emit's
+    // selectRocksMetadataSource. The spill stays in bounded heap for the fold path (~10M assets).
     boolean wantMetadata = tokenMetadata && !cntOnly && !sundaeFastBackfill;
     Path metadataWorkDir = wantMetadata ? metadataWorkDir(opts, offHeapIndex, immutableDb) : null;
     try (JsonEachRowSinks.RowSink rowSink = sink(opts);
@@ -259,8 +263,11 @@ public final class CntDexExportMain {
           // ASSET_SUPPLY / ASSET_FIRST_MINT projections directly — no holder-count sort-merge.
           cntRows = writeCntRowsFromRocksDb(network, rocksView, cip26, projectionSink);
           if (tokenMetadata) {
+            // Fold-free (#96): CIP-25 from the ASSET_CIP25 CF when it is current, else the folded
+            // spill (DEX+metadata path), else fail fast (--cnt-only with an un-backfilled CF).
+            Cip25RecordSource metadataSource = selectRocksMetadataSource(rocksView, assetMetadata);
             metadataRows =
-                writeMetadataRows(network, rocksView, assetMetadata, cip26, projectionSink);
+                writeMetadataRows(network, rocksView, metadataSource, cip26, projectionSink);
           }
         } else if (offHeapIndex == null) {
           cntRows = writeCntRows(network, memoryIndex, cip26, projectionSink);
@@ -785,6 +792,32 @@ public final class CntDexExportMain {
       ProjectionSink sink) {
     return CntAssetMetadataSnapshotProjection.emitFromQueryIndex(
         ProjectionContext.of(network, index), assetMetadata, cip26, sink);
+  }
+
+  /**
+   * Choose the CIP-25 source for a RocksDB-primary metadata emit (#96). When the {@code
+   * ASSET_CIP25} projection is current the read view <em>is</em> the source - CIP-25 comes straight
+   * from the CF and no ImmutableDB is opened (fold-free); {@code --cnt-only --token-metadata
+   * --rocksdb-index} therefore needs no {@code --immutabledb}. If the CF is not current we fall
+   * back to the folded spill when the DEX(+metadata) path already built one ({@code --immutabledb}
+   * present), degraded; otherwise (e.g. {@code --cnt-only} against an un-backfilled store) fail
+   * fast with an actionable message - mirroring the {@code holderProjectionReady} gate.
+   */
+  private static Cip25RecordSource selectRocksMetadataSource(
+      RocksDbReadView rocksView, OnDiskCip25Records foldedSpill) {
+    if (rocksView.cip25ProjectionReady()) {
+      return rocksView; // fold-free: the ASSET_CIP25 CF
+    }
+    if (foldedSpill != null) {
+      System.err.println(
+          "[cnt-dex-export] WARNING: RocksDB ASSET_CIP25 projection is not current; folding the"
+              + " ImmutableDB for CIP-25 (degraded - run the one-time CIP-25 backfill to make"
+              + " CNT+metadata exports fold-free).");
+      return foldedSpill;
+    }
+    throw new IllegalStateException(
+        "RocksDB ASSET_CIP25 projection is not current and no ImmutableDB fold is available; run"
+            + " the one-time CIP-25 backfill (Cip25BackfillMain) or pass --immutabledb to fold");
   }
 
   /**
