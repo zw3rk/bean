@@ -406,9 +406,24 @@ public final class ChainDb implements AutoCloseable {
    * behaviour.
    */
   public synchronized boolean rollbackTo(byte[] hash) {
+    return rollbackTo(hash, false);
+  }
+
+  /**
+   * As {@link #rollbackTo(byte[])} but, when {@code allowDeepRollback}, bypass the {@code k}
+   * depth-bound (#183 LF-2): roll back to a stored (volatile) target even when it is deeper than
+   * {@code k} below the tip. This is <b>only</b> for a re-anchor onto an <em>operator-trusted</em>
+   * bootstrap/seed peer's authoritative chain — the seed defines canonical, so a {@code >k}
+   * divergence means bean is on the wrong fork and must roll back to converge. The target must
+   * still be a real stored block (a volatile-fragment block or the settled tip); this never
+   * truncates the <em>settled</em> store (an ancestor below the volatile fragment is still
+   * unreachable — that needs a full re-sync, not a rollback). Untrusted peers pass {@code false}
+   * and keep the long-range-attack defense.
+   */
+  public synchronized boolean rollbackTo(byte[] hash, boolean allowDeepRollback) {
     StoredBlock inFragment = recentByHash.get(key(hash));
     if (inFragment != null) {
-      if (rollbackDepthExceedsK(inFragment.blockNo())) {
+      if (!allowDeepRollback && rollbackDepthExceedsK(inFragment.blockNo())) {
         return false; // a beyond-k (logically immutable) fragment block during a settle backlog
       }
       while (!recent.isEmpty() && !java.util.Arrays.equals(recent.peekLast().hash(), hash)) {
@@ -420,11 +435,13 @@ public final class ChainDb implements AutoCloseable {
     }
     // Not in the fragment: the only other valid target is the settled tip, and only when it is
     // within k of our tip. During a settle backlog the settled tip is itself >k deep, so the same
-    // depth bound refuses the whole-fragment clear (this subsumes any in-flight-settle race).
+    // depth bound refuses the whole-fragment clear (this subsumes any in-flight-settle race). A
+    // trusted deep re-anchor (allowDeepRollback) may clear the whole volatile fragment back to the
+    // settled tip regardless of its depth.
     Optional<StoredBlock> settledTip = immutable.tip();
     if (settledTip.isPresent()
         && java.util.Arrays.equals(settledTip.get().hash(), hash)
-        && !rollbackDepthExceedsK(settledTip.get().blockNo())) {
+        && (allowDeepRollback || !rollbackDepthExceedsK(settledTip.get().blockNo()))) {
       recent.clear();
       recentByHash.clear();
       recentByNumber.clear();
@@ -470,6 +487,22 @@ public final class ChainDb implements AutoCloseable {
    * failed switch never leaves a truncated chain.
    */
   public synchronized boolean switchToFork(byte[] commonAncestorHash, List<Block> newBlocks) {
+    return switchToFork(commonAncestorHash, newBlocks, false);
+  }
+
+  /**
+   * As {@link #switchToFork(byte[], List)} but, when {@code allowDeepRollback}, bypass the {@code
+   * k} depth-bound so a reorg may fork <em>deeper than k</em> below the tip (#183 LF-2). This is
+   * <b>only</b> for re-anchoring onto an <em>operator-trusted</em> bootstrap/seed peer's
+   * authoritative chain: the seed defines canonical, so a {@code >k} divergence means bean adopted
+   * the wrong fork and must roll back to converge (banning the seed instead wedges the node). Every
+   * other safety check is preserved — the common ancestor must still be a real stored block (this
+   * never fabricates history or truncates the settled store below the volatile fragment) and the
+   * branch must still link. Untrusted callers use the 2-arg form ({@code allowDeepRollback=false})
+   * and keep the long-range-attack defense.
+   */
+  public synchronized boolean switchToFork(
+      byte[] commonAncestorHash, List<Block> newBlocks, boolean allowDeepRollback) {
     // Bootstrap: an empty chain store (a fresh start from a snapshot) has no stored block to anchor
     // to — the ancestor is the chain's anchor point (e.g. the snapshot point), and the branch is
     // the
@@ -485,7 +518,8 @@ public final class ChainDb implements AutoCloseable {
     // is itself within k (no beyond-k backlog above it — which also subsumes any in-flight race).
     StoredBlock ancestorInFragment = recentByHash.get(key(commonAncestorHash));
     boolean ancestorInVolatile =
-        ancestorInFragment != null && !rollbackDepthExceedsK(ancestorInFragment.blockNo());
+        ancestorInFragment != null
+            && (allowDeepRollback || !rollbackDepthExceedsK(ancestorInFragment.blockNo()));
     boolean ancestorIsSettledTip =
         ancestorInFragment == null
             && immutable
@@ -493,7 +527,7 @@ public final class ChainDb implements AutoCloseable {
                 .map(
                     t ->
                         java.util.Arrays.equals(t.hash(), commonAncestorHash)
-                            && !rollbackDepthExceedsK(t.blockNo()))
+                            && (allowDeepRollback || !rollbackDepthExceedsK(t.blockNo())))
                 .orElse(false);
     if (!empty && !ancestorInVolatile && !ancestorIsSettledTip) {
       return false;
@@ -514,7 +548,7 @@ public final class ChainDb implements AutoCloseable {
         empty ? List.of() : suffixAfter(commonAncestorHash, ancestorIsSettledTip);
 
     try {
-      if (!empty && !rollbackTo(commonAncestorHash)) {
+      if (!empty && !rollbackTo(commonAncestorHash, allowDeepRollback)) {
         // The depth bound refused the roll (unreachable after the ancestor check above, but never
         // re-append onto a chain that was NOT rolled back). rollbackTo refusing means it mutated
         // nothing, so the chain is already intact — no restore needed.
@@ -528,7 +562,7 @@ public final class ChainDb implements AutoCloseable {
       }
       return true;
     } catch (RuntimeException failure) {
-      restoreVolatileSuffix(commonAncestorHash, displaced);
+      restoreVolatileSuffix(commonAncestorHash, displaced, allowDeepRollback);
       return false;
     }
   }
@@ -554,9 +588,13 @@ public final class ChainDb implements AutoCloseable {
 
   /**
    * Restore a previously-displaced suffix after a failed switch: rewind to the ancestor, re-append.
+   * {@code allowDeepRollback} mirrors the switch that failed so a deep (trusted) re-anchor's
+   * restore can rewind to the same {@code >k} ancestor rather than spuriously clearing the fragment
+   * (#183).
    */
-  private void restoreVolatileSuffix(byte[] ancestorHash, List<StoredBlock> suffix) {
-    if (!rollbackTo(ancestorHash)) {
+  private void restoreVolatileSuffix(
+      byte[] ancestorHash, List<StoredBlock> suffix, boolean allowDeepRollback) {
+    if (!rollbackTo(ancestorHash, allowDeepRollback)) {
       // The ancestor is not a stored block (a bootstrap switch into an empty store) — clear the
       // volatile fragment back to empty so a failed bootstrap leaves no partial chain.
       recent.clear();

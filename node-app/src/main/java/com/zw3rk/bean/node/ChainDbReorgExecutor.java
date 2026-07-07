@@ -49,11 +49,32 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
   private final ReorgCoordinator coordinator;
   private final BranchBuilder branchBuilder;
 
+  /**
+   * #183 (LF-2): permit a fork deeper than {@code k} — for re-anchoring onto an operator-trusted
+   * seed's authoritative chain <b>only</b>. An untrusted executor is built with {@code false} and
+   * keeps the long-range-attack defense. See {@link TrustedPeerReanchorPolicy}.
+   */
+  private final boolean allowDeepRollback;
+
   public ChainDbReorgExecutor(
       ChainDb chainDb, ReorgCoordinator coordinator, BranchBuilder branchBuilder) {
+    this(chainDb, coordinator, branchBuilder, false);
+  }
+
+  /**
+   * @param allowDeepRollback bypass the {@code k} depth-bound so the reorg may fork deeper than
+   *     {@code k} — a trusted re-anchor (#183) only. The common ancestor must still be a real
+   *     stored block; this never fabricates history.
+   */
+  public ChainDbReorgExecutor(
+      ChainDb chainDb,
+      ReorgCoordinator coordinator,
+      BranchBuilder branchBuilder,
+      boolean allowDeepRollback) {
     this.chainDb = chainDb;
     this.coordinator = coordinator;
     this.branchBuilder = branchBuilder;
+    this.allowDeepRollback = allowDeepRollback;
   }
 
   @Override
@@ -100,7 +121,8 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
     if (built.isEmpty()) {
       return ChainSelection.Outcome.CANNOT_FETCH; // bodies unavailable; leave the chain as-is
     }
-    boolean switched = coordinator.reorg(ancestorHash, ancestorPoint, built.get());
+    boolean switched =
+        coordinator.reorg(ancestorHash, ancestorPoint, built.get(), allowDeepRollback);
     return switched ? ChainSelection.Outcome.SWITCHED : ChainSelection.Outcome.REJECTED_TOO_DEEP;
   }
 }

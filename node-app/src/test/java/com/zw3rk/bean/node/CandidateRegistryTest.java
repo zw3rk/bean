@@ -84,12 +84,45 @@ final class CandidateRegistryTest {
   void banDropsTheCandidateAndRefusesReregistration() {
     CandidateRegistry registry = new CandidateRegistry(8);
     registry.register("bad", fragmentWithTip(10));
-    registry.ban("bad");
+    assertTrue(registry.ban("bad"), "an untrusted peer is banned");
     assertTrue(registry.isBanned("bad"));
     assertFalse(
         registry.candidateTips().containsKey("bad"), "the banned peer's candidate is dropped");
     assertFalse(registry.register("bad", fragmentWithTip(20)), "a banned peer cannot re-register");
     assertEquals(0, registry.peerCount());
+  }
+
+  // #183 (LF-2), test (c): an operator-trusted anchor is NEVER added to the ban set, even when
+  // ban() is called on it — so a >k deep-fork can never strand bean by banning the seed. Its
+  // candidate is left intact so the follow can re-anchor onto the trusted canonical chain.
+  @Test
+  void aTrustedPeerIsNeverBanned() {
+    CandidateRegistry registry = new CandidateRegistry(8);
+    registry.setTrustedPeers(java.util.Set.of("seed:3001"));
+    registry.register("seed:3001", fragmentWithTip(10));
+
+    assertFalse(registry.ban("seed:3001"), "ban() is a no-op for a trusted anchor");
+    assertFalse(registry.isBanned("seed:3001"), "the trusted seed is NOT in the ban set (#183)");
+    assertTrue(registry.isTrusted("seed:3001"), "the seed is recognised as a trust anchor");
+    assertTrue(
+        registry.candidateTips().containsKey("seed:3001"),
+        "the trusted seed's candidate is retained so bean can re-anchor to it");
+    assertTrue(
+        registry.register("seed:3001", fragmentWithTip(20)),
+        "the trusted seed can always (re-)register — it is never refused");
+  }
+
+  // The trusted exemption is scoped: an untrusted peer is still banned when a trusted set is set.
+  @Test
+  void untrustedPeersStillBannableAlongsideTrustedAnchors() {
+    CandidateRegistry registry = new CandidateRegistry(8);
+    registry.setTrustedPeers(java.util.Set.of("seed:3001"));
+    registry.register("adversary:3001", fragmentWithTip(9));
+
+    assertTrue(
+        registry.ban("adversary:3001"), "an untrusted peer is still banned (attack defense)");
+    assertTrue(registry.isBanned("adversary:3001"));
+    assertFalse(registry.isTrusted("adversary:3001"));
   }
 
   @Test

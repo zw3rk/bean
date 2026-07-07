@@ -42,11 +42,34 @@ public final class CandidateRegistry {
   private final Map<String, CandidateFragment> fragments = new HashMap<>();
   private final Set<String> banned = new HashSet<>();
 
+  /**
+   * #183 (LF-2): the operator-configured trust anchors ({@code --peers} / {@code --target} /
+   * bootstrap peers). A trusted peer is <b>never</b> added to the ban set — {@link #ban} is a no-op
+   * for it — so a {@code >k} deep-fork (or any other adversary reason) can never remove bean's path
+   * back to the canonical chain the seed defines and wedge the node. Default empty (no anchors ⇒
+   * every peer is bannable, byte-identical to before this fix). An immutable copy.
+   */
+  private Set<String> trusted = Set.of();
+
   public CandidateRegistry(int maxPeers) {
     if (maxPeers < 1) {
       throw new IllegalArgumentException("maxPeers must be positive: " + maxPeers);
     }
     this.maxPeers = maxPeers;
+  }
+
+  /**
+   * #183: declare the operator-trusted peers that must never be banned (the central guarantee that
+   * a configured seed is exempt from every adversary ban). Called before the follow starts; an
+   * immutable copy is taken.
+   */
+  public synchronized void setTrustedPeers(Set<String> trustedPeers) {
+    this.trusted = trustedPeers == null ? Set.of() : Set.copyOf(trustedPeers);
+  }
+
+  /** #183: whether {@code peerId} is an operator-configured trust anchor (never bannable). */
+  public synchronized boolean isTrusted(String peerId) {
+    return trusted.contains(peerId);
   }
 
   /**
@@ -70,10 +93,20 @@ public final class CandidateRegistry {
     fragments.remove(peerId);
   }
 
-  /** Ban a misbehaving peer: drop its candidate and refuse any future registration. */
-  public synchronized void ban(String peerId) {
+  /**
+   * Ban a misbehaving peer: drop its candidate and refuse any future registration. Returns whether
+   * the peer was actually banned — {@code false} when it is an operator-trusted anchor ({@link
+   * #setTrustedPeers}), which is <b>never</b> banned (#183): the seed defines the canonical chain,
+   * so banning it on a {@code >k} fork would strand bean on its wrong fork and wedge the node. A
+   * trusted peer's candidate is left intact so the follow can re-anchor onto its chain.
+   */
+  public synchronized boolean ban(String peerId) {
+    if (trusted.contains(peerId)) {
+      return false; // operator-trusted anchor — never banned (#183)
+    }
     banned.add(peerId);
     fragments.remove(peerId);
+    return true;
   }
 
   public synchronized boolean isBanned(String peerId) {

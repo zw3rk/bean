@@ -65,12 +65,29 @@ public final class ReorgCoordinator {
    */
   public synchronized boolean reorg(
       byte[] commonAncestorHash, LedgerPoint commonAncestorPoint, List<ForkBlock> newBranch) {
+    return reorg(commonAncestorHash, commonAncestorPoint, newBranch, false);
+  }
+
+  /**
+   * As {@link #reorg(byte[], LedgerPoint, List)} but, when {@code allowDeepRollback}, permit a fork
+   * deeper than {@code k} (#183 LF-2). This is <b>only</b> for re-anchoring onto an
+   * <em>operator-trusted</em> seed's authoritative chain (the seed defines canonical, so a {@code
+   * >k} divergence means bean is on the wrong fork and must roll back to converge — banning the
+   * seed wedges the node). The storage half's other safety checks (real stored ancestor, linking
+   * branch) are unchanged; only the depth bound is relaxed, and only here. The sinks then roll and
+   * re-apply exactly as for a normal reorg.
+   */
+  public synchronized boolean reorg(
+      byte[] commonAncestorHash,
+      LedgerPoint commonAncestorPoint,
+      List<ForkBlock> newBranch,
+      boolean allowDeepRollback) {
     // σ-drift instrumentation (#35): a real rollback (the prior tip leads the common ancestor) is
     // the only follow-path event that can drop derived state. Log its depth so a watched-pool stake
     // drop can be correlated with the exact reorg that caused it. Extensions (depth 0) are silent.
     long priorTipSlot = chainDb.tip().map(b -> b.slotNo()).orElse(-1L);
     List<ChainDb.Block> stored = newBranch.stream().map(ForkBlock::stored).toList();
-    if (!chainDb.switchToFork(commonAncestorHash, stored)) {
+    if (!chainDb.switchToFork(commonAncestorHash, stored, allowDeepRollback)) {
       return false; // refused: chain (and therefore derived state) untouched
     }
     if (commonAncestorPoint != null && priorTipSlot > commonAncestorPoint.slot()) {
