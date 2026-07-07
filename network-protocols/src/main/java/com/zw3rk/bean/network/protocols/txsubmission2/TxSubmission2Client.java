@@ -119,35 +119,47 @@ public final class TxSubmission2Client {
 
   /** Announce + serve our mempool until the peer is done or the channel closes. */
   public void run() {
-    channel.send(TxSubmission2.encode(new TxSubmission2Message.Init()));
-    while (true) {
-      TxSubmission2Message request;
-      try {
-        request = channel.receive(TxSubmission2::decode);
-      } catch (MuxException closed) {
-        return; // peer disconnected
-      }
-      switch (request) {
-        case TxSubmission2Message.RequestTxIds r -> {
-          if (!announce(r)) {
-            return; // we answered Done
+    // TD-1 (#181): treat a MuxException from EITHER direction as "this peer's bearer/mux is gone"
+    // and end only THIS peer's diffusion loop — never let it propagate and kill the tx-diffuse
+    // thread. The receive side was already guarded; the three channel.send(...) calls (Init below,
+    // ReplyTxIds in announce, ReplyTxs in serve) were not, so a bearer-WRITE failure — a peer's
+    // link
+    // flapping mid-write (e.g. the WG forwarder dropping) — escaped uncaught and killed diffusion.
+    // On the single-peer (--target) follow that one thread IS the whole mempool-diffusion path, so
+    // a
+    // tx admitted over N2C then never reached the network. Every other peer runs its own run() on
+    // its own thread and keeps being served. A deliberate ProtocolException teardown (POOLCRY-2
+    // amplification guards) is NOT a MuxException and still propagates, as before.
+    try {
+      channel.send(TxSubmission2.encode(new TxSubmission2Message.Init()));
+      while (true) {
+        TxSubmission2Message request = channel.receive(TxSubmission2::decode);
+        switch (request) {
+          case TxSubmission2Message.RequestTxIds r -> {
+            if (!announce(r)) {
+              return; // we answered Done
+            }
+          }
+          case TxSubmission2Message.RequestTxs r -> serve(r);
+          // The consumer never sends these to us; treat as end-of-conversation.
+          case TxSubmission2Message.Init ignored -> {
+            return;
+          }
+          case TxSubmission2Message.ReplyTxIds ignored -> {
+            return;
+          }
+          case TxSubmission2Message.ReplyTxs ignored -> {
+            return;
+          }
+          case TxSubmission2Message.Done ignored -> {
+            return;
           }
         }
-        case TxSubmission2Message.RequestTxs r -> serve(r);
-        // The consumer never sends these to us; treat as end-of-conversation.
-        case TxSubmission2Message.Init ignored -> {
-          return;
-        }
-        case TxSubmission2Message.ReplyTxIds ignored -> {
-          return;
-        }
-        case TxSubmission2Message.ReplyTxs ignored -> {
-          return;
-        }
-        case TxSubmission2Message.Done ignored -> {
-          return;
-        }
       }
+    } catch (MuxException peerGone) {
+      // The peer disconnected (receive) or its bearer write failed (send). Drop just this peer's
+      // diffusion; log low-volume via the diffusion trace so a live relay can see the link end.
+      trace("[txsub] peer link gone (" + peerGone.getMessage() + ") — ending diffusion to it");
     }
   }
 

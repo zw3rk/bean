@@ -72,14 +72,27 @@ public final class N2nDuplex {
     // Provider (initiator): push our mempool to the peer so an N2C-submitted tx reaches the
     // network.
     if (mempool != null) {
+      TxSubmission2Client client =
+          new TxSubmission2Client(
+              mux.channel(MiniProtocolId.TX_SUBMISSION2), new MempoolTxProvider(mempool), eraIndex);
       Thread.ofVirtual()
           .name("tx-diffuse")
           .start(
-              new TxSubmission2Client(
-                      mux.channel(MiniProtocolId.TX_SUBMISSION2),
-                      new MempoolTxProvider(mempool),
-                      eraIndex)
-                  ::run);
+              () -> {
+                // TD-1 (#181): per-peer isolation — a failure diffusing to THIS peer must never
+                // kill the tx-diffuse thread and silently stop mempool diffusion for the node.
+                // run()
+                // already ends cleanly on a MuxException (peer bearer gone); this backstop isolates
+                // any other RuntimeException too (e.g. a deliberate ProtocolException teardown),
+                // matching the sibling call sites FollowSession + RelayUpstreamListener. Every peer
+                // gets its own tx-diffuse thread, so the remaining peers keep being served.
+                try {
+                  client.run();
+                } catch (RuntimeException ended) {
+                  // Connection dropped / peer misbehaved — the follow loop reconnects and restarts
+                  // this bundle. Isolated here so it is not an uncaught "tx-diffuse died".
+                }
+              });
     }
     // Responder bundle: serve our chain (forged blocks diffuse) + consume the peer's txs.
     N2nResponders.start(mux, reader, mempool);
