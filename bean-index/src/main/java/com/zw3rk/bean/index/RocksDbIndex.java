@@ -538,6 +538,13 @@ public final class RocksDbIndex
       // NEWEST full-CF rescan in particular is skipped, and an ADA-only block rebuilds nothing.
       // Runs
       // under the index write lock (one writer), so the unsynchronized volatile nulls are safe.
+      //
+      // A holder-count change invalidates ALL THREE caches, not just MOST_HOLDERS: every ranking's
+      // RankedToken carries the asset's holderCount (materialized at cache-build time via {@code
+      // rankedToken}/{@code assetHolderCount}), so a spend/transfer that moves a holder count
+      // without
+      // touching supply/first-mint — the common case — would otherwise leave the TOP_SUPPLY/NEWEST
+      // rows serving a stale holderCount. (Regression_leaderboard_holdercount_stale_after_spend.)
       if (deltas.supplyChanged()) {
         topSupplyCache = null;
       }
@@ -546,6 +553,8 @@ public final class RocksDbIndex
       }
       if (deltas.holderCountChanged()) {
         mostHoldersCache = null;
+        topSupplyCache = null;
+        newestCache = null;
       }
     } catch (RocksDBException | IOException e) {
       throw new IllegalStateException("failed to apply block to RocksDB index", e);
