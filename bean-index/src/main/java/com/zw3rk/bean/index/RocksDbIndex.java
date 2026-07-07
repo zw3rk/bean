@@ -121,7 +121,11 @@ public final class RocksDbIndex
   private static final int SUPPLY_PROJECTION_VERSION = 1;
   private static final int MIGRATION_BATCH_OPS = 10_000;
 
-  private enum Cf {
+  // Package-private (not private) so the read-only export view ({@link RocksDbReadView}) and the
+  // shared schema helper ({@link RocksDbSchema}) pin to the exact same column-family enum + order
+  // as
+  // the writer — a secondary/read-only open must pass byte-identical CF descriptors (ADR-0039).
+  enum Cf {
     META("meta"),
     MATCHES("matches"),
     SPENT_AT("spentAt"),
@@ -150,6 +154,11 @@ public final class RocksDbIndex
 
     Cf(String name) {
       this.name = utf8(name);
+    }
+
+    /** The column-family name bytes. Returns a copy so the shared array is never mutated. */
+    byte[] bytes() {
+      return name.clone();
     }
   }
 
