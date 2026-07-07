@@ -21,8 +21,16 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.ForgeLoop;
+import com.zw3rk.bean.crypto.Ed25519;
+import com.zw3rk.bean.crypto.OperationalCert;
+import com.zw3rk.bean.crypto.Sum6Kes;
+import com.zw3rk.bean.crypto.sodium.SodiumVrf;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.node.EpochSchedule;
+import com.zw3rk.bean.storage.ChainDb;
+import com.zw3rk.bean.storage.ImmutableDb;
+import java.io.IOException;
+import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -32,6 +40,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongFunction;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 /**
  * #71 spin-to-boundary: how long the producer sleeps before busy-spinning the last stretch to the
@@ -267,5 +276,73 @@ final class ProducerServiceTest {
   @Test
   void largerPreBoundaryStartsTheSpinEarlier() {
     assertEquals(950, ProducerService.sleepBeforeSpinMillis(0, 1000, 50), "more spin margin");
+  }
+
+  // --- KE-1 (#179): pre-produce KES warm keeps the from-base catch-up off the forge path ---
+
+  private static final long SLOTS_PER_KES_PERIOD = 129_600;
+
+  private static byte[] seedBytes(int b, int n) {
+    byte[] a = new byte[n];
+    for (int i = 0; i < n; i++) {
+      a[i] = (byte) (b + i);
+    }
+    return a;
+  }
+
+  /**
+   * A PoolProducer over a REAL ForgeLoop (opcert at KES period 0); producer/onForged unused here.
+   */
+  private static ProducerService.PoolProducer realLoopPool(Path dir, int kesSeedByte)
+      throws IOException {
+    Sum6Kes.SignKey kes = Sum6Kes.genKey(seedBytes(kesSeedByte, Sum6Kes.SEED_SIZE));
+    byte[] kesVkey = Sum6Kes.verificationKey(kes);
+    byte[] coldSecret = seedBytes(2, Ed25519.SECRET_KEY_SIZE);
+    byte[] coldVkey = Ed25519.derivePublicKey(coldSecret);
+    SodiumVrf.KeyPair vrf = SodiumVrf.keypairFromSeed(seedBytes(3, SodiumVrf.SEED_SIZE));
+    OperationalCert opcert = OperationalCert.issue(coldSecret, kesVkey, 0, 0);
+    ChainDb chainDb = new ChainDb(new ImmutableDb(dir.resolve("immutable" + kesSeedByte)), 2160);
+    ForgeLoop loop =
+        new ForgeLoop(chainDb, vrf, coldVkey, opcert, kes, SLOTS_PER_KES_PERIOD, 10, 0);
+    return new ProducerService.PoolProducer(null, loop, "real-pool", new AtomicLong(), null);
+  }
+
+  @Test
+  void warmPoolsEvolvesEveryPoolToTheSlotPeriodOffTheForgePath(@TempDir Path dir)
+      throws IOException {
+    // The consolidated loop calls warmPools BEFORE the produce pass, so the ~30 ms from-base
+    // catch-up (0 → currentPeriod) is paid off the forge-timing window and never races the first
+    // forge after a (re)start. Two pools start fresh at period 0; warming to a period-4 slot leaves
+    // each cache at period 4 with exactly 4 forward steps — so the subsequent forge evolves
+    // nothing.
+    ProducerService.PoolProducer a = realLoopPool(dir, 1);
+    ProducerService.PoolProducer b = realLoopPool(dir, 5);
+    List<ProducerService.PoolProducer> pools = List.of(a, b);
+    long slot = 4 * SLOTS_PER_KES_PERIOD + 10;
+
+    for (ProducerService.PoolProducer pp : pools) {
+      assertEquals(0, pp.loop().kesKeyPeriod(), "each pool starts fresh at period 0");
+      assertEquals(0L, pp.loop().kesEvolutions(), "…with no evolution yet");
+    }
+
+    ProducerService.warmPools(pools, slot);
+
+    for (ProducerService.PoolProducer pp : pools) {
+      assertEquals(4, pp.loop().kesKeyPeriod(), "warmed forward to the slot's KES period 4");
+      assertEquals(4L, pp.loop().kesEvolutions(), "exactly 4 forward steps, off the forge path");
+    }
+
+    // Idempotent: a second warm at the same slot does nothing (the boundary is already crossed).
+    ProducerService.warmPools(pools, slot);
+    for (ProducerService.PoolProducer pp : pools) {
+      assertEquals(4L, pp.loop().kesEvolutions(), "re-warming the same period is a no-op");
+    }
+
+    // The payoff: a forge at that already-warmed slot performs ZERO forge-path evolution.
+    ForgeLoop led = a.loop();
+    long before = led.kesEvolutions();
+    led.forgeSlot(slot, seedBytes(4, 32), Ratio.of(1, 1), Ratio.of(1, 1)).orElseThrow();
+    assertEquals(
+        before, led.kesEvolutions(), "the forge after a warm evolves nothing (kes_evolve ~0)");
   }
 }

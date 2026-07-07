@@ -1114,6 +1114,16 @@ public final class ProducerService {
                           lastSlot, slot, leaped, lastSlot + 1, slot - 1);
                     }
                     lastSlot = slot;
+                    // KE-1 (#179): warm every pool's KES key to THIS slot's period BEFORE the
+                    // produce pass, so the forge path's evolveTo is always a no-op (kes_evolve ~0).
+                    // The per-period evolved-key cache lives in ForgeLoop, but the one-time
+                    // from-base catch-up (0 → currentPeriod, ~30 ms — #73) could still land on the
+                    // forge path if the background warm virtual thread races the first forge after
+                    // a (re)start. Pre-warming here on the producer thread removes that race and
+                    // pre-pays each ~hourly period boundary OFF the forge-timing window. It is a
+                    // synchronized, forward-only, window-clamped no-op on all but the rare boundary
+                    // slot, so it is a cheap arithmetic check per pool the rest of the time.
+                    warmPools(pools, slot);
                     if (slot >= nextKesCheck) {
                       nextKesCheck = slot + 3600; // ~hourly
                       for (PoolProducer pp : pools) {
@@ -1232,6 +1242,21 @@ public final class ProducerService {
                 telemetry.close();
               }
             });
+  }
+
+  /**
+   * KE-1 (#179): warm every pool's KES key forward to {@code slot}'s period, so a subsequent {@code
+   * produce()} for the same slot signs the already-evolved cached key with zero forge-path
+   * evolution ({@code kes_evolve} → ~0). Each call is {@link ForgeLoop#warmKesKey}, which is
+   * synchronized with the forge, forward-only, idempotent, and clamped to the opcert window — a
+   * pure arithmetic no-op on every slot except the rare period boundary (and the first slot after a
+   * cold start, whose one-time catch-up it moves off the forge-timing window and out of the
+   * background-warm race). Pure (no I/O), so the invariant is unit-testable with stub pools.
+   */
+  static void warmPools(List<PoolProducer> pools, long slot) {
+    for (PoolProducer pp : pools) {
+      pp.loop().warmKesKey(slot);
+    }
   }
 
   /**
