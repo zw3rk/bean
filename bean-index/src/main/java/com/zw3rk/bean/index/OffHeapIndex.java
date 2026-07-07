@@ -49,6 +49,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -60,6 +61,7 @@ import java.util.TreeSet;
 import java.util.function.BiConsumer;
 import java.util.function.BinaryOperator;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 /**
  * A <b>forward-only, off-heap</b> projection of the chain — the genesis-scale backing for the
@@ -395,6 +397,84 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
     Set<byte[]> refKeys = new TreeSet<>(Arrays::compareUnsigned);
     refs.forEach(ref -> refKeys.add(refKey(ref)));
     forEachMatchBySortedRefKeys(refKeys, consumer);
+  }
+
+  /**
+   * The CIP-68 reference join, executed as a single sort-merge pass instead of a random point join
+   * per user token. For each reference NFT (CIP-67 label 100) in {@code referenceAssets}, invoke
+   * {@code firstQualifying} exactly once with the <b>first</b> {@link Match} — in ascending {@code
+   * refKey} order — for which {@code qualifies} holds. That is byte-for-byte the Match {@link
+   * #matchesByAsset}{@code (reference)} + {@code Cip68.resolveWithProvenance} would select, but
+   * read monotonically rather than by ~N random point faults into the (hundreds-of-GB) LSM.
+   *
+   * <ul>
+   *   <li><b>Level A</b> — one ascending-{@code assetKey} pass over the {@code byAsset} multimap
+   *       (via {@link LsmSortedStore#forEachValue} in sorted reference-key order) gathers every
+   *       {@code (referenceAsset → refKey)} holder — the whole holder set, historical and current,
+   *       exactly as {@link #matchesByAsset} → {@code byAsset.getAll} yields. {@link
+   *       LsmSortedStore#forEachValueBySortedKeys} is deliberately <em>not</em> used here: it
+   *       returns only one value per key and would silently drop every reference NFT held by more
+   *       than one UTxO (the adversarial two-holder case).
+   *   <li><b>Level B</b> — one ordered pass over {@code matches ⋈ spentAt} ({@link
+   *       #forEachMatchBySortedRefKeys}) yields fully-formed {@link Match}es (spend joined) in
+   *       ascending {@code refKey} order, so the first that satisfies {@code qualifies} is the
+   *       ascending-first winner {@code matchesByAsset} would return. This is where the random
+   *       (hash-keyed) point reads become one monotonic sweep — the whole point of the transform.
+   * </ul>
+   *
+   * <p>{@code qualifies} is supplied by the caller so this stays free of CIP-68 datum parsing (the
+   * projection passes {@code m -> Cip68.resolvedFrom(m).isPresent()} — unspent + INLINE +
+   * parseable, the identical accept test {@code resolveWithProvenance}'s loop applies). Heap use is
+   * bounded by the reference set (a {@code refKey → references} map + the sorted {@code refKey}
+   * set), not by the whole index.
+   */
+  void forEachCip68ReferenceMatch(
+      List<AssetId> referenceAssets,
+      Predicate<Match> qualifies,
+      BiConsumer<AssetId, Match> firstQualifying) {
+    if (referenceAssets.isEmpty()) {
+      return;
+    }
+    // Sort the reference assets into index (assetKey) order so Level A sweeps byAsset forward-only.
+    List<AssetId> sorted = new ArrayList<>(referenceAssets);
+    sorted.sort(Comparator.comparing(IndexCodecs::assetKey, Arrays::compareUnsigned));
+
+    // Level A: gather every (reference → refKey). A single output can (rarely) hold two distinct
+    // label-100 NFTs, so one refKey may map to several references — keep them all to match the
+    // point
+    // path, which resolves each reference independently from that shared output's datum.
+    Map<ByteArrayKey, List<AssetId>> referencesByRefKey = new HashMap<>();
+    TreeSet<byte[]> sortedRefKeys = new TreeSet<>(Arrays::compareUnsigned);
+    for (AssetId reference : sorted) {
+      byAsset.forEachValue(
+          assetKey(reference),
+          rk -> {
+            byte[] key = rk.clone();
+            referencesByRefKey
+                .computeIfAbsent(new ByteArrayKey(key), k -> new ArrayList<>(1))
+                .add(reference);
+            sortedRefKeys.add(key);
+          });
+    }
+
+    // Level B: one ordered matches ⋈ spentAt pass; keep the first qualifying Match per reference.
+    Set<AssetId> resolvedRefs = new HashSet<>();
+    forEachMatchBySortedRefKeys(
+        sortedRefKeys,
+        match -> {
+          List<AssetId> references = referencesByRefKey.get(new ByteArrayKey(refKey(match.ref())));
+          if (references == null || !qualifies.test(match)) {
+            return;
+          }
+          for (AssetId reference : references) {
+            // Level B visits refKeys ascending, so the first qualifying Match per reference is the
+            // same one matchesByAsset(reference) → Cip68's loop would pick (ascending-refKey
+            // first).
+            if (resolvedRefs.add(reference)) {
+              firstQualifying.accept(reference, match);
+            }
+          }
+        });
   }
 
   private void forEachMatchBySortedRefKeys(Iterable<byte[]> refKeys, Consumer<Match> consumer) {

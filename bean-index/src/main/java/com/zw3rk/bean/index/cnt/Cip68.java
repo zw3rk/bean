@@ -135,16 +135,56 @@ public final class Cip68 {
     if (referencePresent != null && !referencePresent.test(reference)) {
       return Optional.empty();
     }
+    // matchesByAsset returns the reference NFT's UTxOs in ascending refKey order (OffHeapIndex →
+    // byAsset.getAll's TreeSet); the first that resolves wins — "first unspent inline datum wins".
     for (Match m : index.matchesByAsset(reference)) {
-      if (m.isUnspent() && m.datum().kind() == Match.DatumRef.Kind.INLINE) {
-        Optional<Cip68Metadata> md = parseDatum(m.datum().inline());
-        if (md.isPresent()) {
-          return Optional.of(
-              new Resolved(md.get(), m.createdAt().slot(), m.ref().txId(), m.ref().index()));
-        }
+      Optional<Resolved> resolved = resolvedFrom(m);
+      if (resolved.isPresent()) {
+        return resolved;
       }
     }
     return Optional.empty();
+  }
+
+  /**
+   * Build a {@link Resolved} from a reference-NFT UTxO match, if it is an <b>unspent</b> output
+   * carrying an <b>inline</b> datum that <b>parses</b> — the exact accept test {@link
+   * #resolveWithProvenance}'s loop applies per match. Extracted so the sort-merge export path
+   * (which walks {@code matches ⋈ spentAt} once, in ascending {@code refKey} order) selects the
+   * identical winner as the random per-asset point join, keeping the emitted rows byte-for-byte the
+   * same. See {@code OffHeapIndex.forEachCip68ReferenceMatch} and {@code
+   * CntAssetMetadataSnapshotProjection}.
+   */
+  public static Optional<Resolved> resolvedFrom(Match m) {
+    if (m.isUnspent() && m.datum().kind() == Match.DatumRef.Kind.INLINE) {
+      Optional<Cip68Metadata> md = parseDatum(m.datum().inline());
+      if (md.isPresent()) {
+        return Optional.of(
+            new Resolved(md.get(), m.createdAt().slot(), m.ref().txId(), m.ref().index()));
+      }
+    }
+    return Optional.empty();
+  }
+
+  /**
+   * As {@link #resolveWithProvenance(QueryIndex, AssetId)}, but reads the current reference-NFT
+   * metadata from a <b>precomputed</b> {@code referenceAsset → Resolved} table (built once by a
+   * batched sort-merge over the index) instead of a random {@link QueryIndex#matchesByAsset} point
+   * read. For a table that already holds every present reference NFT's ascending-refKey winner (as
+   * {@code OffHeapIndex.forEachCip68ReferenceMatch} produces), this is byte-identical to {@code
+   * resolveWithProvenance} for the same reference set: the derived reference asset is looked up,
+   * and an absent entry (never minted, or no live unspent-inline-parseable UTxO) yields empty
+   * exactly as the point path would.
+   */
+  public static Optional<Resolved> resolveFromPrecomputed(
+      AssetId userToken, Map<AssetId, Resolved> byReferenceAsset) {
+    AssetId reference;
+    try {
+      reference = referenceAsset(userToken);
+    } catch (IllegalArgumentException notLabelled) {
+      return Optional.empty();
+    }
+    return Optional.ofNullable(byReferenceAsset.get(reference));
   }
 
   private static String utf8(PlutusData value) {

@@ -16,10 +16,14 @@
  */
 package com.zw3rk.bean.index;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.index.cnt.Cip67;
+import com.zw3rk.bean.index.cnt.Cip68;
 import com.zw3rk.bean.index.ingest.MultiEraBlockDecoder;
 import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.ledger.conway.AssetId;
@@ -32,8 +36,10 @@ import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.io.IOException;
 import java.io.InputStream;
 import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -152,7 +158,8 @@ final class OffHeapIndexTest {
             addr, new AssetId(policy, bytes("pool-a")), new AssetId(policy, bytes("pool-aa")));
     Transaction.Output wrongSamePolicy = assetOutput(addr, new AssetId(policy, bytes("other")));
     Transaction.Output matchingB = assetOutput(addr, new AssetId(policy, bytes("pool-b")));
-    Transaction.Output wrongAdjacentPrefix = assetOutput(addr, new AssetId(policy, bytes("poolish")));
+    Transaction.Output wrongAdjacentPrefix =
+        assetOutput(addr, new AssetId(policy, bytes("poolish")));
     Transaction tx =
         new Transaction(
             txId,
@@ -366,7 +373,129 @@ final class OffHeapIndexTest {
     }
   }
 
+  @Test
+  void forEachCip68ReferenceMatchSelectsSameWinnerAsMatchesByAsset(@TempDir Path dir)
+      throws IOException {
+    // The sort-merge CIP-68 join must select the identical winner as the random matchesByAsset →
+    // Cip68 point path. Adversarial fixture: the reference NFT is held by TWO live UTxOs in one tx
+    // —
+    // output 0 (lower refKey) has an UNPARSEABLE inline datum, output 1 (higher refKey) a parseable
+    // one. The point path skips output 0 (parse fails) and resolves output 1; the sort-merge must
+    // too — which requires Level A to gather BOTH holders (forEachValueBySortedKeys would drop one)
+    // and Level B's accept test to include parseability (first-unspent-INLINE alone would pick 0).
+    byte[] policy = fill28(0xAB);
+    byte[] inner = "Bean".getBytes(StandardCharsets.UTF_8);
+    AssetId refNft = new AssetId(policy, Cip67.withLabel(Cip67.LABEL_REFERENCE_NFT, inner));
+    Transaction tx =
+        Fixtures.txMint(
+            0x50,
+            List.of(),
+            List.of(
+                refOutput(refNft, new byte[] {0x00}, 0x12), // out 0: garbage datum ⇒ unparseable
+                refOutput(refNft, cip68Datum("Bean Real", "ipfs://Q"), 0x14)), // out 1: parseable
+            Fixtures.oneAsset(refNft, 2));
+
+    try (OffHeapIndex off = new OffHeapIndex(dir, 4096)) {
+      off.apply(new IngestBlock(new IndexPoint(100, hashOf(100)), 1, List.of(btx(tx, true))));
+      off.compact();
+
+      // Oracle: matchesByAsset (ascending refKey) → first Cip68.resolvedFrom that is present.
+      Cip68.Resolved oracle =
+          off.matchesByAsset(refNft).stream()
+              .map(Cip68::resolvedFrom)
+              .filter(java.util.Optional::isPresent)
+              .map(java.util.Optional::get)
+              .findFirst()
+              .orElseThrow();
+      assertEquals("Bean Real", oracle.metadata().name());
+      assertEquals(1L, oracle.referenceIndex(), "output 1 (higher refKey, parseable) wins");
+
+      // Sort-merge join must produce the identical winner + provenance.
+      Map<AssetId, Cip68.Resolved> table = new HashMap<>();
+      off.forEachCip68ReferenceMatch(
+          List.of(refNft),
+          m -> Cip68.resolvedFrom(m).isPresent(),
+          (ref, match) -> table.put(ref, Cip68.resolvedFrom(match).orElseThrow()));
+      assertEquals(1, table.size(), "one reference resolved");
+      assertEquals("Bean Real", table.get(refNft).metadata().name());
+      assertEquals(oracle.referenceIndex(), table.get(refNft).referenceIndex());
+      assertArrayEquals(oracle.referenceTxId(), table.get(refNft).referenceTxId());
+    }
+  }
+
+  @Test
+  void forEachCip68ReferenceMatchSkipsSpentOnlyAndAbsentReferences(@TempDir Path dir)
+      throws IOException {
+    // A reference NFT whose only live UTxO has been SPENT resolves to nothing (the point path skips
+    // spent matches), and an absent reference NFT is simply not found — both yield no table entry.
+    byte[] policy = fill28(0xCD);
+    AssetId spentRef =
+        new AssetId(
+            policy,
+            Cip67.withLabel(Cip67.LABEL_REFERENCE_NFT, "Spent".getBytes(StandardCharsets.UTF_8)));
+    AssetId absentRef =
+        new AssetId(
+            policy,
+            Cip67.withLabel(Cip67.LABEL_REFERENCE_NFT, "Absent".getBytes(StandardCharsets.UTF_8)));
+    Transaction mint =
+        Fixtures.txMint(
+            0x60,
+            List.of(),
+            List.of(refOutput(spentRef, cip68Datum("Spent Name", "ipfs://Q"), 0x16)),
+            Fixtures.oneAsset(spentRef, 1));
+    Transaction spend =
+        Fixtures.tx(0x61, List.of(new Transaction.Input(Fixtures.txId(0x60), 0)), List.of());
+
+    try (OffHeapIndex off = new OffHeapIndex(dir, 4096)) {
+      off.apply(new IngestBlock(new IndexPoint(100, hashOf(100)), 1, List.of(btx(mint, true))));
+      off.apply(new IngestBlock(new IndexPoint(200, hashOf(200)), 2, List.of(btx(spend, true))));
+      off.compact();
+
+      // Oracle: matchesByAsset(spentRef) is now spent ⇒ no resolvable metadata.
+      assertTrue(
+          off.matchesByAsset(spentRef).stream().noneMatch(m -> Cip68.resolvedFrom(m).isPresent()),
+          "the only holder is spent");
+
+      Map<AssetId, Cip68.Resolved> table = new HashMap<>();
+      off.forEachCip68ReferenceMatch(
+          List.of(absentRef, spentRef), // deliberately unsorted — the method sorts internally
+          m -> Cip68.resolvedFrom(m).isPresent(),
+          (ref, match) -> table.put(ref, Cip68.resolvedFrom(match).orElseThrow()));
+      assertTrue(table.isEmpty(), "spent-only + absent references resolve to nothing");
+    }
+  }
+
   // -------------------------------------------------------------------- helpers
+
+  private static byte[] fill28(int b) {
+    byte[] x = new byte[28];
+    java.util.Arrays.fill(x, (byte) b);
+    return x;
+  }
+
+  private static Transaction.Output refOutput(AssetId refNft, byte[] datum, int addrFill) {
+    return new Transaction.Output(
+        Fixtures.baseAddress(addrFill, addrFill + 1),
+        new Transaction.Value(2_000_000L, new MultiAsset(Map.of(refNft, BigInteger.ONE))),
+        0,
+        0,
+        null,
+        new Transaction.Output.OutputDatum(null, datum));
+  }
+
+  private static byte[] cip68Datum(String name, String image) {
+    return new CborWriter()
+        .writeTag(121)
+        .writeArrayHeader(3)
+        .writeMapHeader(2)
+        .writeBytes("name".getBytes(StandardCharsets.UTF_8))
+        .writeBytes(name.getBytes(StandardCharsets.UTF_8))
+        .writeBytes("image".getBytes(StandardCharsets.UTF_8))
+        .writeBytes(image.getBytes(StandardCharsets.UTF_8))
+        .writeUInt(1)
+        .writeArrayHeader(0)
+        .toByteArray();
+  }
 
   private static void apply(
       InMemoryIndex heap, OffHeapIndex off, long slot, long blockNo, List<BlockTransaction> txs) {
@@ -450,8 +579,7 @@ final class OffHeapIndexTest {
       quantities.put(asset, BigInteger.ONE);
     }
     return new Transaction.Output(
-        address,
-        new Transaction.Value(2_000_000L, new MultiAsset(quantities)));
+        address, new Transaction.Value(2_000_000L, new MultiAsset(quantities)));
   }
 
   private static byte[] hashOf(long slot) {

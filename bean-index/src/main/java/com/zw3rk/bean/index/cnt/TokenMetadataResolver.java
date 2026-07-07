@@ -38,14 +38,13 @@ public final class TokenMetadataResolver {
 
   private static final HexFormat HEX = HexFormat.of();
 
-  private final QueryIndex index;
   private final Cip25RecordSource assetMetadata;
   private final OffChainTokenMetadataSource offChain;
-  private final java.util.function.Predicate<AssetId> cip68ReferencePresent;
+  private final java.util.function.Function<AssetId, Optional<Cip68.Resolved>> cip68Resolver;
 
   public TokenMetadataResolver(
       QueryIndex index, Cip25RecordSource assetMetadata, OffChainTokenMetadataSource offChain) {
-    this(index, assetMetadata, offChain, null);
+    this(index, assetMetadata, offChain, (java.util.function.Predicate<AssetId>) null);
   }
 
   /**
@@ -62,20 +61,52 @@ public final class TokenMetadataResolver {
       Cip25RecordSource assetMetadata,
       OffChainTokenMetadataSource offChain,
       java.util.function.Predicate<AssetId> cip68ReferencePresent) {
-    this.index = index;
+    // Funnel CIP-68 through the point-read resolver; index == null (unit fixtures) ⇒ no CIP-68.
+    this(
+        assetMetadata,
+        offChain,
+        index == null
+            ? id -> Optional.empty()
+            : id -> Cip68.resolveWithProvenance(index, id, cip68ReferencePresent));
+  }
+
+  // The canonical constructor: CIP-68 resolution is fully expressed by cip68Resolver (a Function, a
+  // distinct signature from the public predicate constructor — overloading two functional-interface
+  // params would be ambiguous for lambda arguments). Reached via the public constructors + the
+  // withReferenceResolver factory.
+  private TokenMetadataResolver(
+      Cip25RecordSource assetMetadata,
+      OffChainTokenMetadataSource offChain,
+      java.util.function.Function<AssetId, Optional<Cip68.Resolved>> cip68Resolver) {
     this.assetMetadata = assetMetadata;
     this.offChain = offChain == null ? OffChainTokenMetadataSource.NONE : offChain;
-    this.cip68ReferencePresent = cip68ReferencePresent;
+    this.cip68Resolver = cip68Resolver;
+  }
+
+  /**
+   * A resolver that reads the CIP-68 reference NFT through {@code cip68Resolver} instead of a
+   * per-asset {@code matchesByAsset} point read. The sort-merge export passes {@code id ->
+   * Cip68.resolveFromPrecomputed(id, table)} (a table built once by a batched sort-merge over the
+   * index), so the emitted rows are byte-identical to the point-read resolver while turning ~N
+   * random joins into one monotonic pass (see {@code CntAssetMetadataSnapshotProjection}). The
+   * resolver is consulted only when the asset carries no CIP-25 record (CIP-25 precedence is
+   * unchanged).
+   */
+  public static TokenMetadataResolver withReferenceResolver(
+      Cip25RecordSource assetMetadata,
+      OffChainTokenMetadataSource offChain,
+      java.util.function.Function<AssetId, Optional<Cip68.Resolved>> cip68Resolver) {
+    return new TokenMetadataResolver(assetMetadata, offChain, cip68Resolver);
   }
 
   public Optional<TokenMetadata> resolve(AssetId id) {
     Optional<AssetMetadataProjection.Cip25Record> cip25Record =
         assetMetadata == null ? Optional.empty() : assetMetadata.cip25Record(id);
     Optional<Cip25Metadata> cip25 = cip25Record.map(AssetMetadataProjection.Cip25Record::metadata);
+    // CIP-25 precedence: CIP-68 is consulted only when no CIP-25 record exists (the resolver bakes
+    // in the index == null / reference-gate short-circuits, so this stays byte-identical).
     Optional<Cip68.Resolved> cip68Resolved =
-        cip25.isPresent() || index == null
-            ? Optional.empty()
-            : Cip68.resolveWithProvenance(index, id, cip68ReferencePresent);
+        cip25.isPresent() ? Optional.empty() : cip68Resolver.apply(id);
     Optional<Cip68Metadata> cip68 = cip68Resolved.map(Cip68.Resolved::metadata);
     Optional<OffChainTokenMetadata> cip26 = offChain.lookup(id);
     if (cip25.isEmpty() && cip68.isEmpty() && cip26.isEmpty()) {
