@@ -29,8 +29,8 @@ import java.util.Set;
  * The TxSubmission2 provider (initiator) source backed by the node's {@link Mempool}: announces and
  * serves our mempool's transactions to a peer in arrival order, so a transaction submitted to this
  * node (over N2C or N2N) diffuses to peers once admission is backed by full UTxO + pparams
- * validation. The mirror of {@link MempoolTxConsumer}; together they make the mempool the single hub
- * for both directions of N2N tx-submission.
+ * validation. The mirror of {@link MempoolTxConsumer}; together they make the mempool the single
+ * hub for both directions of N2N tx-submission.
  *
  * <p><b>Announce by txid, not by position.</b> The mempool snapshot RE-INDEXES whenever a tx drains
  * (lands in a block), so a positional cursor would skip a tx submitted <em>after</em> a drain: e.g.
@@ -42,16 +42,36 @@ import java.util.Set;
  * tracks the set of txids it has already announced and serves any snapshot entry not yet announced,
  * regardless of position. Instance state is per connection (a fresh provider per peer), so a
  * reconnect re-announces the whole mempool.
+ *
+ * <p><b>LF-7 (#186) — relaxed-mode local diffusion.</b> The production guard used to withhold the
+ * <em>entire</em> mempool until full validation was wired ({@code requireFullValidation}). But the
+ * from-genesis leios producer runs a <em>relaxed</em> (witness-only) mempool as its steady state
+ * (it never loads a snapshot), so that blanket guard silently withheld even the operator's own
+ * pool-registration tx — it was accepted and retained, yet never announced, so no network SPO could
+ * pull and forge it (the {@code [txsub] … mempool empty} log was a false "empty"). Relaxed mode's
+ * documented purpose is precisely "a local client can get its transactions accepted <em>and
+ * diffused</em>" ({@code Mempool} javadoc). So while relaxed we now diffuse <em>local-origin</em>
+ * (N2C-submitted) txs, keeping <em>relayed</em> (merely-witness-checked) txs gated on full
+ * validation — the anti-spam intent, unchanged.
  */
 public final class MempoolTxProvider implements TxProvider {
 
   private static final HexFormat HEX = HexFormat.of();
+
+  // LF-7 (#186): one-shot diffusion trace, sharing the mempool trace toggle
+  // (-Dcardano.bean.mempool.trace=false to silence). Logs once per provider (per peer connection)
+  // when a relaxed mempool withholds relayed txs, so the [txsub] "mempool empty" is disambiguated.
+  private static final boolean TRACE =
+      !"false".equalsIgnoreCase(System.getProperty("cardano.bean.mempool.trace", "true"));
 
   private final Mempool mempool;
   private final boolean requireFullValidation;
   // Txids already announced to this peer (by this provider instance) — never re-announced, and
   // immune to snapshot re-indexing when the mempool drains. Iteration order = announce order.
   private final Set<String> announced = new LinkedHashSet<>();
+  // LF-7 (#186): whether this provider has already logged that it is withholding relayed txs from a
+  // relaxed mempool (log once per connection, not per RequestTxIds round).
+  private boolean warnedWithheld;
 
   public MempoolTxProvider(Mempool mempool) {
     this(mempool, true);
@@ -69,13 +89,16 @@ public final class MempoolTxProvider implements TxProvider {
 
   @Override
   public List<Entry> entriesFrom(int fromIndex, int max) {
-    if (requireFullValidation && !mempool.isFullValidationEnabled()) {
-      return List.of();
-    }
+    // LF-7 (#186): once full validation is on, diffuse everything (a snapshot-backed producer).
+    // While
+    // relaxed, diffuse only local-origin (N2C-submitted) txs; relayed txs stay gated on full
+    // validation. unsafeAllowRelaxed (requireFullValidation=false) diffuses everything (tests/dev).
+    boolean relaxedLocalOnly = requireFullValidation && !mempool.isFullValidationEnabled();
     // fromIndex (the consumer's positional cursor) is intentionally ignored — see the class doc: we
     // de-duplicate by txid so a drain cannot make us skip a freshly-submitted tx.
     List<Mempool.Tx> snapshot = mempool.snapshot();
     List<Entry> out = new ArrayList<>();
+    int withheld = 0;
     for (Mempool.Tx tx : snapshot) {
       if (out.size() >= max) {
         break;
@@ -83,6 +106,10 @@ public final class MempoolTxProvider implements TxProvider {
       byte[] txId = tx.transaction().txId();
       String key = HEX.formatHex(txId);
       if (announced.contains(key)) {
+        continue;
+      }
+      if (relaxedLocalOnly && !mempool.isLocalOrigin(txId)) {
+        withheld++; // relayed tx in a relaxed mempool — not safe to re-diffuse
         continue;
       }
       var cbor = tx.standaloneCbor();
@@ -96,6 +123,15 @@ public final class MempoolTxProvider implements TxProvider {
         // counts by 3–7 bytes (#127) — within the peer's 32-byte tolerance, but still wrong.
         out.add(new Entry(txId, TxSubmission2.txWireSize(cbor.get().length), cbor.get()));
       }
+    }
+    if (TRACE && out.isEmpty() && withheld > 0 && !warnedWithheld) {
+      warnedWithheld = true;
+      System.err.println(
+          "[mempool-diffuse] withholding "
+              + withheld
+              + " relayed tx(s): relaxed mempool (no full validation) — only local-origin (N2C) txs"
+              + " diffuse; a [txsub] \"mempool empty\" here means \"nothing diffusible\", not"
+              + " empty");
     }
     return out;
   }

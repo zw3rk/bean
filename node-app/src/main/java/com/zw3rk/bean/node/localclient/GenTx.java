@@ -80,4 +80,45 @@ public final class GenTx {
     }
     return genTx;
   }
+
+  /**
+   * LF-7 (#186) diagnostics: the era name of a submitted GenTx from its {@code [eraIndex, innerTx]}
+   * envelope — {@code "conway"} (6), {@code "dijkstra"} (7), {@code "era<n>"} for another index, or
+   * {@code "bare"} when the value is already a standalone tx (no envelope). Never throws.
+   */
+  public static String eraName(byte[] genTx) {
+    try {
+      CborReader r = new CborReader(MemorySegment.ofArray(genTx));
+      if (r.peekMajorType() == 4 && r.readArrayHeader() == 2) {
+        long era = r.readUInt();
+        if (era == CONWAY_ERA_INDEX) {
+          return "conway";
+        }
+        if (era == Era.DIJKSTRA.telescopeIndex()) {
+          return "dijkstra";
+        }
+        return "era" + era;
+      }
+    } catch (RuntimeException ignored) {
+      // fall through to "bare" — a diagnostic must never break the submit path
+    }
+    return "bare";
+  }
+
+  /**
+   * LF-7 (#186) diagnostics: the CBOR array arity of a standalone transaction — {@code 4} for the
+   * Conway mempool form {@code [body, wits, is_valid, aux]}, {@code 3} for the Dijkstra form {@code
+   * [body, wits, aux]}, or {@code -1} if it is not a definite array. Never throws.
+   */
+  public static int standaloneArity(byte[] standaloneTx) {
+    try {
+      CborReader r = new CborReader(MemorySegment.ofArray(standaloneTx));
+      if (r.peekMajorType() == 4) {
+        return (int) r.readArrayHeader();
+      }
+    } catch (RuntimeException ignored) {
+      // fall through — diagnostics only
+    }
+    return -1;
+  }
 }

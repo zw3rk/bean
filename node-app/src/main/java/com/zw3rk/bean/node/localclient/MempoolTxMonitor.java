@@ -33,6 +33,11 @@ public final class MempoolTxMonitor implements LocalTxMonitorHandler {
 
   private static final int CONWAY_ERA_INDEX = Era.CONWAY.telescopeIndex();
 
+  // LF-7 (#186): shares the mempool trace toggle (-Dcardano.bean.mempool.trace=false to silence).
+  // A LocalTxMonitor read is per `cardano-cli query tx-mempool` invocation — low volume.
+  private static final boolean TRACE =
+      !"false".equalsIgnoreCase(System.getProperty("cardano.bean.mempool.trace", "true"));
+
   private final Mempool mempool;
 
   public MempoolTxMonitor(Mempool mempool) {
@@ -60,6 +65,16 @@ public final class MempoolTxMonitor implements LocalTxMonitorHandler {
     // Report the followed tip slot as the acquire slot (POOL-8), matching a synced node; -1 (no tip
     // known yet) is reported as origin (0).
     long slot = Math.max(0L, mempool.currentSlot());
+    if (TRACE) {
+      // LF-7 (#186): pin whether LocalTxMonitor (query tx-mempool) sees the mempool. `held` is the
+      // mempool's own count; `visible` is what we report (a validation-only tx with no standalone
+      // bytes is skipped) — a mismatch would explain "numberOfTxs=0" despite a held tx.
+      System.err.println(
+          "[mempool-monitor] query tx-mempool read: held="
+              + txs.size()
+              + " visible="
+              + genTxs.size());
+    }
     return new Snapshot(slot, genTxs, genTxIds, mempool.capacityBytes(), mempool.byteSize());
   }
 }

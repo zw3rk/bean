@@ -300,10 +300,21 @@ public final class NodeToClientServer implements AutoCloseable {
       return LocalTxSubmitHandler.Verdict.reject(
           new CborWriter().writeText("malformed GenTx: " + malformed.getMessage()).toByteArray());
     }
-    Mempool.Result result = mempool.admit(standaloneTx);
+    // LF-7 (#186): mark this as a LOCAL-origin submission (the operator's own cardano-cli) so it
+    // diffuses over N2N even while the mempool is relaxed (witness-only) — the from-genesis leios
+    // producer's steady state. Relayed (N2N-pulled) txs still require full validation to
+    // re-diffuse.
+    Mempool.Result result = mempool.admit(standaloneTx, true);
     if (result instanceof Mempool.Accepted accepted) {
+      // LF-7 (#186): log the mempool size AFTER admit + the GenTx era + the standalone arity, so a
+      // single run shows the tx was actually inserted (size>0), what era arm the client sent, and
+      // whether the Conway→Dijkstra re-wrap fired — pinning "never inserted" vs a later drop/wipe.
       System.out.printf(
-          "📥 [n2c-submit] ACCEPTED txid %s%n", HexFormat.of().formatHex(accepted.txId()));
+          "📥 [n2c-submit] ACCEPTED txid %s era=%s inWireArity=%d mempoolSize=%d%n",
+          HexFormat.of().formatHex(accepted.txId()),
+          GenTx.eraName(genTx),
+          GenTx.standaloneArity(standaloneTx),
+          mempool.size());
       return LocalTxSubmitHandler.Verdict.accept();
     }
     Mempool.Rejected rejected =
