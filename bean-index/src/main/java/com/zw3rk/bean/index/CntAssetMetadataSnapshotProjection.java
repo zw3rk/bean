@@ -19,6 +19,7 @@ package com.zw3rk.bean.index;
 import com.zw3rk.bean.index.cnt.Cip26Entry;
 import com.zw3rk.bean.index.cnt.Cip26Registry;
 import com.zw3rk.bean.index.cnt.Cip67;
+import com.zw3rk.bean.index.cnt.Cip68;
 import com.zw3rk.bean.index.cnt.CntAssetMetadataRows;
 import com.zw3rk.bean.index.cnt.OffChainTokenMetadata;
 import com.zw3rk.bean.index.cnt.OffChainTokenMetadataSource;
@@ -30,9 +31,13 @@ import com.zw3rk.bean.index.projection.SnapshotProjection;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import java.math.BigInteger;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -127,27 +132,118 @@ public final class CntAssetMetadataSnapshotProjection implements SnapshotProject
   }
 
   // ---------------------------------------------------------------------------------------------
-  // Fast off-heap path. Two result-preserving optimisations over emitRows, for a from-genesis
-  // mainnet export where the off-heap index is hundreds of GB and cache-cold:
+  // Fast off-heap path. Both modes share the CIP-68 reference gate (only a CIP-68 asset whose
+  // reference NFT — CIP-67 label 100 — was minted can carry datum metadata; every other asset's
+  // metadata is CIP-25 (already spilled) + CIP-26 (in-memory registry), so the random
+  // matchesByAsset
+  // read is skipped for an absent reference NFT — byte-identically, the read would find nothing).
   //
-  //   1. Gate the CIP-68 lookup. Only a CIP-68 user token whose reference NFT (CIP-67 label 100)
-  //      was minted can carry CIP-68 datum metadata; every other asset's metadata is CIP-25
-  //      (already spilled) + CIP-26 (in-memory registry). The minted reference NFTs are collected
-  //      once, in memory, from the single positive-supply scan; the resolver then skips the random
-  //      matchesByAsset read for any asset whose reference NFT is absent — the read would find
-  //      nothing anyway, so the emitted row is byte-identical.
+  // Two modes, byte-identical output, selected by `bean.index.cnt.metadata.emit.mode`:
   //
-  //   2. Parallelise the residual lookups. The surviving reference reads are independent random
-  //      reads whose cost is page-fault latency, not CPU; a bounded platform-thread pool keeps
-  //      many outstanding so the disk stays busy. Output stays deterministic: assets are submitted
-  //      in the (ascending asset-key) scan order and drained through a bounded in-order window, so
-  //      rows are emitted in exactly the sequential order — only the sink-owning thread emits.
+  //   * sort-merge (DEFAULT) — the CIP-68 reference join is executed as ONE monotonic sort-merge
+  //     pass over byAsset + matches ⋈ spentAt, instead of ~N random point faults into the
+  //     hundreds-of-GB LSM. Random HDD seeks (where 97% util buys ~0 useful throughput) become
+  //     forward-only sweeps (where the same util buys full bandwidth + readahead). This is a
+  //     *pattern* fix, not a constant-factor tune. See CntDexExport sort-merge PRD/plan.
+  //
+  //   * parallel — the earlier fix: keep the per-asset random reads but issue many in flight from a
+  //     bounded platform-thread pool so the disk stays busy. It saturates the disk but cannot make
+  //     random reads sequential. Retained as a fallback + differential oracle for the sort-merge
+  //     path.
+  //
+  // Both emit in ascending asset-key scan order, so the output is deterministic and identical.
   // ---------------------------------------------------------------------------------------------
 
   private static final String EMIT_THREADS_PROPERTY = "bean.index.cnt.metadata.emit.threads";
+  private static final String EMIT_MODE_PROPERTY = "bean.index.cnt.metadata.emit.mode";
   private static final int WINDOW_PER_THREAD = 8; // bounded look-ahead ⇒ bounded heap
 
   private static int emitRowsFast(
+      String network,
+      OffHeapIndex index,
+      Cip25RecordSource assetMetadata,
+      OffChainTokenMetadataSource offChain,
+      ProjectionSink sink) {
+    if (parallelModeSelected()) {
+      return emitRowsParallel(network, index, assetMetadata, offChain, sink);
+    }
+    return emitRowsSortMerge(network, index, assetMetadata, offChain, sink);
+  }
+
+  /**
+   * {@code true} iff the operator pinned the legacy parallel path; default is {@code sort-merge}.
+   */
+  private static boolean parallelModeSelected() {
+    return "parallel".equalsIgnoreCase(System.getProperty(EMIT_MODE_PROPERTY, "sort-merge").trim());
+  }
+
+  // ------------------------------------------------------------------------ sort-merge (default)
+
+  /**
+   * The sort-merge emit (PRD §3, Stages 1-4): collect the needed CIP-68 reference NFTs, resolve
+   * them all in one monotonic index pass, then re-scan the assets in output order resolving CIP-68
+   * from the precomputed table (no index reads). Byte-identical to {@link #emitRowsParallel} /
+   * {@link #emitRows} — same rows, same ascending asset-key order, same CIP-25 precedence and
+   * first-unspent-inline-parseable-in-ascending-refKey-order tie-break — but the CIP-68 join reads
+   * the store forward-only instead of by ~N random point faults.
+   */
+  private static int emitRowsSortMerge(
+      String network,
+      OffHeapIndex index,
+      Cip25RecordSource assetMetadata,
+      OffChainTokenMetadataSource offChain,
+      ProjectionSink sink) {
+    List<AssetId> assets = index.positiveSupplyAssets(); // one scan, ascending asset-key order
+
+    // Stage 1: the distinct reference NFTs the point path would actually query — an asset with no
+    // CIP-25 record (CIP-25 precedence), CIP-67-labelled (so a reference NFT is derivable), whose
+    // derived reference NFT is present (minted). This mirrors resolveWithProvenance's gating
+    // exactly,
+    // so a reference NFT is added iff the point path would read it (incl. a label-100 NFT that
+    // self-resolves and any other CIP-67 label — not just 222/333/444).
+    Predicate<AssetId> referencePresent = referenceNftGate(assets);
+    Set<AssetId> neededReferences = new LinkedHashSet<>();
+    for (AssetId asset : assets) {
+      if (assetMetadata != null && assetMetadata.cip25Record(asset).isPresent()) {
+        continue; // CIP-25 present ⇒ CIP-68 never consulted
+      }
+      AssetId reference;
+      try {
+        reference = Cip68.referenceAsset(asset);
+      } catch (IllegalArgumentException notLabelled) {
+        continue; // not CIP-67 labelled ⇒ no CIP-68 reference (point path returns empty)
+      }
+      if (referencePresent.test(reference)) {
+        neededReferences.add(reference);
+      }
+    }
+
+    // Stages 2+3: one sort-merge pass resolves every needed reference NFT to its current metadata.
+    // The accept test (unspent + INLINE + parseable) and provenance funnel through
+    // Cip68.resolvedFrom
+    // — the identical logic the point path applies — so the winner is byte-identical.
+    Map<AssetId, Cip68.Resolved> table = new HashMap<>();
+    index.forEachCip68ReferenceMatch(
+        new ArrayList<>(neededReferences),
+        m -> Cip68.resolvedFrom(m).isPresent(),
+        (reference, match) -> Cip68.resolvedFrom(match).ifPresent(r -> table.put(reference, r)));
+
+    // Stage 4: emit in the same ascending asset-key scan order, resolving CIP-68 from the
+    // precomputed
+    // table (no index reads) but otherwise via the identical TokenMetadataResolver merge policy.
+    TokenMetadataResolver resolver =
+        TokenMetadataResolver.withReferenceResolver(
+            assetMetadata, offChain, id -> Cip68.resolveFromPrecomputed(id, table));
+    int rows = 0;
+    for (AssetId asset : assets) {
+      rows += emit(sink, resolveRow(network, asset, resolver));
+    }
+    return rows;
+  }
+
+  // ------------------------------------------------------------------------ parallel (fallback)
+
+  private static int emitRowsParallel(
       String network,
       OffHeapIndex index,
       Cip25RecordSource assetMetadata,

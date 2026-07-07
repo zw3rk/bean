@@ -18,6 +18,36 @@ Base directory: `bean-index/src/main/java/com/zw3rk/bean/index/`.
 
 ---
 
+## Implementation status — landed on `feat/cntdex-emit-sortmerge`
+
+Phases 0-3 are implemented and green (Phase 4's CntDexExport wiring is satisfied by routing
+`emitFromOffHeap` through the default; the optional run-count log and the Phase-5 spill are
+deferred as scale/diagnostic residue, and Phase-6 live validation stays the non-synthesizable
+residue). **One correctness-critical deviation from Phase 1's suggested primitive:**
+
+- **Level A uses `byAsset.forEachValue(assetKey, …)` per reference key in sorted order — NOT
+  `forEachValueBySortedKeys`.** `LsmSortedStore.forEachValueBySortedKeys` /
+  `SortedRun.forEachValueBySortedKeys` emit **one value per key** (they are written for *unique-key*
+  side tables such as `matches`, per their Javadoc), so on the **multimap** `byAsset` they would
+  return only the smallest `refKey` per reference NFT and silently drop every reference held by
+  more than one UTxO — exactly the adversarial two-holder case the corpus now pins. `forEachValue`
+  streams **all** holders, and iterating the reference keys in ascending `assetKey` order keeps the
+  access monotonic. The random-access wall the PRD targets is **Level B** (hash-keyed `refKey`
+  point reads into the 487 GB `matches`/`spentAt`); that is what becomes one sequential
+  `forEachMatchBySortedRefKeys` sweep, and `byAsset` reads were already near-sequential.
+- **The accept test includes datum parseability.** `OffHeapIndex.forEachCip68ReferenceMatch` takes
+  a caller `Predicate<Match>` and keeps the first Match per reference for which it holds; the
+  projection passes `m -> Cip68.resolvedFrom(m).isPresent()` (unspent + INLINE + parseable). Both
+  the point path and the sort-merge path funnel their winner selection through the shared
+  `Cip68.resolvedFrom`, so a datum that is INLINE-but-unparseable is skipped identically (a
+  "first-unspent-inline" test alone would diverge on the two-holder case).
+- **TokenMetadataResolver uses a named factory, not an overloaded constructor.** Two 4-arg
+  constructors differing only by functional-interface type (`Predicate` vs `Function`) are
+  ambiguous for lambda arguments, so the precomputed-table variant is
+  `TokenMetadataResolver.withReferenceResolver(assetMetadata, offChain, cip68Resolver)`.
+
+---
+
 ## Guiding invariants (do not break)
 
 - Output = the same rows in the same **ascending `assetKey` scan order** as

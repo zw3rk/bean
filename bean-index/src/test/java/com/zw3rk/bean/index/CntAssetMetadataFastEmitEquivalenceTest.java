@@ -74,6 +74,35 @@ final class CntAssetMetadataFastEmitEquivalenceTest {
 
   private static final AssetId GAMMA = Fixtures.asset(0x0E, "GAMMA"); // minted then burned
 
+  // Adversarial CIP-68 sort-merge cases (PRD §6):
+  //  * TWIN  — one reference NFT held by TWO live UTxOs; only the higher-refKey UTxO carries a
+  //            parseable datum (first-unspent-inline-parseable in ascending refKey wins). Also
+  //            exercises label-100 self-resolution. Level A must gather BOTH holders.
+  //  * SPENT — a reference NFT whose only live UTxO is spent ⇒ CIP-68 empty ⇒ CIP-26 fallback.
+  //  * SHARE — one reference NFT shared by two user tokens (222 + 333): one join entry, two rows.
+  private static final byte[] TWIN_POLICY = Fixtures.hash28(0xDD);
+  private static final byte[] TWIN_INNER = "Twin".getBytes(StandardCharsets.UTF_8);
+  private static final AssetId TWIN_REF =
+      new AssetId(TWIN_POLICY, Cip67.withLabel(Cip67.LABEL_REFERENCE_NFT, TWIN_INNER));
+  private static final AssetId TWIN_USER =
+      new AssetId(TWIN_POLICY, Cip67.withLabel(Cip67.LABEL_NFT, TWIN_INNER));
+
+  private static final byte[] SPENT_POLICY = Fixtures.hash28(0xEE);
+  private static final byte[] SPENT_INNER = "Spend".getBytes(StandardCharsets.UTF_8);
+  private static final AssetId SPENT_REF =
+      new AssetId(SPENT_POLICY, Cip67.withLabel(Cip67.LABEL_REFERENCE_NFT, SPENT_INNER));
+  private static final AssetId SPENT_USER =
+      new AssetId(SPENT_POLICY, Cip67.withLabel(Cip67.LABEL_NFT, SPENT_INNER));
+
+  private static final byte[] SHARE_POLICY = Fixtures.hash28(0xF0);
+  private static final byte[] SHARE_INNER = "Share".getBytes(StandardCharsets.UTF_8);
+  private static final AssetId SHARE_REF =
+      new AssetId(SHARE_POLICY, Cip67.withLabel(Cip67.LABEL_REFERENCE_NFT, SHARE_INNER));
+  private static final AssetId SHARE_USER222 =
+      new AssetId(SHARE_POLICY, Cip67.withLabel(Cip67.LABEL_NFT, SHARE_INNER));
+  private static final AssetId SHARE_USER333 =
+      new AssetId(SHARE_POLICY, Cip67.withLabel(Cip67.LABEL_FUNGIBLE, SHARE_INNER));
+
   @Test
   void fastEmitMatchesSequentialAcrossCip25Cip26AndCip68(@TempDir Path dir) throws Exception {
     Cip26Registry cip26 =
@@ -95,6 +124,15 @@ final class CntAssetMetadataFastEmitEquivalenceTest {
                     2,
                     "https://ghost.example",
                     "ghost description",
+                    null))
+            .register(
+                new Cip26Entry(
+                    Cip26Registry.subjectOf(SPENT_USER),
+                    "Registry Spent",
+                    "SPT",
+                    3,
+                    "https://spent.example",
+                    "spent description",
                     null));
 
     try (OffHeapIndex index = new OffHeapIndex(dir.resolve("index"), 4096, 10);
@@ -111,12 +149,19 @@ final class CntAssetMetadataFastEmitEquivalenceTest {
       CntAssetMetadataSnapshotProjection.emitFromQueryIndex(
           ProjectionContext.of("mainnet", index), spill, cip26, reference::add);
 
-      // Fast: gated + parallel (emitFromOffHeap → emitRowsFast) — exercise the sequential-fast
-      // branch (threads=1), the parallel branch (threads=4), and the default worker count.
+      // Fast off-heap emit must match the reference under BOTH modes, byte-for-byte:
+      //  * sort-merge (default) — the CIP-68 join as one monotonic sort-merge pass;
+      //  * parallel (fallback) — the earlier per-asset random reads, threads=1/4/default.
       for (String threads : new String[] {"1", "4", null}) {
-        List<ProjectionRow> fast = emitFast(index, spill, cip26, threads);
-        assertEquals(lines(reference), lines(fast), "threads=" + threads);
+        List<ProjectionRow> fast = emitFast(index, spill, cip26, threads, "parallel");
+        assertEquals(lines(reference), lines(fast), "parallel threads=" + threads);
       }
+      assertEquals(
+          lines(reference), lines(emitFast(index, spill, cip26, null, "sort-merge")), "sort-merge");
+      assertEquals(
+          lines(reference),
+          lines(emitFast(index, spill, cip26, null, null)),
+          "default mode is sort-merge");
 
       // The corpus must actually exercise each source class (else the equivalence proves nothing).
       List<String> ref = lines(reference);
@@ -135,28 +180,71 @@ final class CntAssetMetadataFastEmitEquivalenceTest {
           "" + ref);
       // Burned asset (supply 0) is skipped by both paths.
       assertFalse(ref.stream().anyMatch(l -> policy(l, GAMMA)), "burned asset skipped: " + ref);
+
+      // CIP-68 first-wins across two live UTxOs: only the higher-refKey UTxO's datum parses, so the
+      // user token (and the self-resolving reference NFT) carry "Twin Real", not the garbage datum.
+      assertTrue(
+          ref.stream()
+              .anyMatch(
+                  l ->
+                      policy(l, TWIN_USER)
+                          && l.contains("\"name_source\":\"cip68\"")
+                          && l.contains(nameField("Twin Real"))),
+          "" + ref);
+      // Reference NFT whose only UTxO is spent ⇒ CIP-68 empty ⇒ falls through to CIP-26, no leak.
+      assertTrue(
+          ref.stream().anyMatch(l -> policy(l, SPENT_USER) && l.contains("\"source\":\"cip26\"")),
+          "" + ref);
+      assertFalse(
+          ref.stream().anyMatch(l -> policy(l, SPENT_USER) && l.contains("cip68")),
+          "spent reference must not leak cip68: " + ref);
+      // One reference NFT shared by two user tokens (222 + 333) ⇒ two cip68 rows from one entry.
+      assertTrue(
+          ref.stream()
+              .anyMatch(
+                  l ->
+                      policy(l, SHARE_USER222)
+                          && l.contains("\"name_source\":\"cip68\"")
+                          && l.contains(nameField("Shared Name"))),
+          "" + ref);
+      assertTrue(
+          ref.stream()
+              .anyMatch(
+                  l ->
+                      policy(l, SHARE_USER333)
+                          && l.contains("\"name_source\":\"cip68\"")
+                          && l.contains(nameField("Shared Name"))),
+          "" + ref);
     }
   }
 
   private static List<ProjectionRow> emitFast(
-      OffHeapIndex index, OnDiskCip25Records spill, Cip26Registry cip26, String threads) {
-    String key = "bean.index.cnt.metadata.emit.threads";
-    String prev = System.getProperty(key);
-    if (threads == null) {
-      System.clearProperty(key);
-    } else {
-      System.setProperty(key, threads);
-    }
+      OffHeapIndex index,
+      OnDiskCip25Records spill,
+      Cip26Registry cip26,
+      String threads,
+      String mode) {
+    String threadsKey = "bean.index.cnt.metadata.emit.threads";
+    String modeKey = "bean.index.cnt.metadata.emit.mode";
+    String prevThreads = System.getProperty(threadsKey);
+    String prevMode = System.getProperty(modeKey);
+    setOrClear(threadsKey, threads);
+    setOrClear(modeKey, mode);
     try {
       List<ProjectionRow> rows = new ArrayList<>();
       CntAssetMetadataSnapshotProjection.emitFromOffHeap("mainnet", index, spill, cip26, rows::add);
       return rows;
     } finally {
-      if (prev == null) {
-        System.clearProperty(key);
-      } else {
-        System.setProperty(key, prev);
-      }
+      setOrClear(threadsKey, prevThreads);
+      setOrClear(modeKey, prevMode);
+    }
+  }
+
+  private static void setOrClear(String key, String value) {
+    if (value == null) {
+      System.clearProperty(key);
+    } else {
+      System.setProperty(key, value);
     }
   }
 
@@ -167,11 +255,74 @@ final class CntAssetMetadataFastEmitEquivalenceTest {
         cip25MintBlock(100, 0xA1, 1, ALPHA, 7, "Alpha", "AAA", 6),
         plainMintBlock(
             200, 0xA2, 2, DELTA, 9), // CIP-26-only (registry entry, no on-chain metadata)
-        cip68ReferenceBlock(300, 0xA3, 3, BEAN_REF, "Reference Bean", "ipfs://QmRef"),
+        cip68ReferenceBlock(300, 0xA3, 3, BEAN_REF, 0x21, "Reference Bean", "ipfs://QmRef"),
         plainMintBlock(400, 0xA4, 4, BEAN_USER, 1), // CIP-68 user token — reference present
         plainMintBlock(500, 0xA5, 5, GHOST_USER, 1), // labelled orphan — reference absent
         plainMintBlock(600, 0xA6, 6, GAMMA, 5),
-        burnBlock(700, 0xA7, 7, GAMMA, -5));
+        burnBlock(700, 0xA7, 7, GAMMA, -5),
+        // TWIN: reference held by two live UTxOs (out 0 garbage datum, out 1 parseable) + user
+        // token.
+        twinReferenceBlock(800, 0xB1, 8, TWIN_REF, 0x50, "Twin Real"),
+        plainMintBlock(900, 0xB2, 9, TWIN_USER, 1),
+        // SPENT: reference minted with a parseable datum, then that UTxO spent ⇒ CIP-68 empty.
+        cip68ReferenceBlock(1000, 0xB3, 10, SPENT_REF, 0x62, "Spent Name", "ipfs://QmSpent"),
+        spendBlock(1100, 0xB4, 11, 0x63, 0x62, 0),
+        plainMintBlock(1200, 0xB5, 12, SPENT_USER, 1),
+        // SHARE: one reference NFT shared by two user tokens (222 + 333).
+        cip68ReferenceBlock(1300, 0xB6, 13, SHARE_REF, 0x70, "Shared Name", "ipfs://QmShare"),
+        plainMintBlock(1400, 0xB7, 14, SHARE_USER222, 1),
+        plainMintBlock(1500, 0xB8, 15, SHARE_USER333, 1));
+  }
+
+  /** A reference NFT minted into TWO live outputs of one tx: out 0 unparseable, out 1 parseable. */
+  private static IngestBlock twinReferenceBlock(
+      long slot, int hash, long blockNo, AssetId refNft, int txFill, String parseableName) {
+    Transaction.Output garbage = // out 0 (lower refKey): an INLINE datum that fails to parse
+        new Transaction.Output(
+            Fixtures.baseAddress(0x12, 0x13),
+            new Transaction.Value(2_000_000L, new MultiAsset(Map.of(refNft, BigInteger.ONE))),
+            0,
+            0,
+            null,
+            new Transaction.Output.OutputDatum(null, new byte[] {0x00}));
+    Transaction.Output
+        real = // out 1 (higher refKey): the parseable datum ⇒ the ascending-first win
+        new Transaction.Output(
+                Fixtures.baseAddress(0x14, 0x15),
+                new Transaction.Value(2_000_000L, new MultiAsset(Map.of(refNft, BigInteger.ONE))),
+                0,
+                0,
+                null,
+                new Transaction.Output.OutputDatum(
+                    null, cip68Datum(parseableName, "ipfs://QmTwin")));
+    Transaction tx =
+        new Transaction(
+            Fixtures.txId(txFill),
+            List.of(),
+            List.of(garbage, real),
+            0L,
+            0L,
+            0L,
+            Certificates.NONE,
+            Transaction.Collateral.NONE,
+            List.of(),
+            Transaction.ValidityInterval.ALWAYS,
+            Fixtures.oneAsset(refNft, 2));
+    return new IngestBlock(
+        Fixtures.point(slot, hash),
+        blockNo,
+        List.of(Fixtures.btx(tx, Fixtures.emptyWits(), null, true)));
+  }
+
+  /** A tx that spends output {@code createdIndex} of tx {@code createdTxFill}. */
+  private static IngestBlock spendBlock(
+      long slot, int hash, long blockNo, int spendTxFill, int createdTxFill, long createdIndex) {
+    Transaction tx =
+        Fixtures.tx(
+            spendTxFill,
+            List.of(new Transaction.Input(Fixtures.txId(createdTxFill), createdIndex)),
+            List.of());
+    return new IngestBlock(Fixtures.point(slot, hash), blockNo, List.of(Fixtures.btx(tx)));
   }
 
   private static IngestBlock plainMintBlock(
@@ -241,7 +392,7 @@ final class CntAssetMetadataFastEmitEquivalenceTest {
    * always minted.
    */
   private static IngestBlock cip68ReferenceBlock(
-      long slot, int hash, long blockNo, AssetId refNft, String name, String image) {
+      long slot, int hash, long blockNo, AssetId refNft, int txFill, String name, String image) {
     Transaction.Output out =
         new Transaction.Output(
             Fixtures.baseAddress(0x10, 0x11),
@@ -252,7 +403,7 @@ final class CntAssetMetadataFastEmitEquivalenceTest {
             new Transaction.Output.OutputDatum(null, cip68Datum(name, image)));
     Transaction tx =
         new Transaction(
-            Fixtures.txId(0x21),
+            Fixtures.txId(txFill),
             List.of(),
             List.of(out),
             0L,
