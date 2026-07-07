@@ -79,7 +79,7 @@ case "$NET" in
   leios)
     # leios-supervisor.sh is the LIVE launcher (it owns the Musashi genesis-refresh); keep this case in
     # SYNC with it (bundle + --protocol-major) so a bean-node.sh-launched leios never reverts the config.
-    BUNDLE=$BASE/cardano-bean-e3a7887cc-darwin-arm64                    # tip-currency: 12-field Dijkstra + FG-1/KE-1 + TD-1 + LF-2 no-ban + LF-3 fragment + LF-4 adopt-chunk + LF-5 CIP-176 non-segregated Dijkstra body (verify+apply) at the Conway→Dijkstra HF block + --relay + watchdog
+    BUNDLE=$BASE/cardano-bean-bda267d30-darwin-arm64                    # tip-currency: 12-field Dijkstra + FG-1/KE-1 + TD-1 + LF-2 no-ban + LF-3 fragment + LF-4 adopt-chunk + LF-5 CIP-176 non-segregated Dijkstra body (verify + follow-sinks + staking-ledger reorg apply) at the Conway→Dijkstra HF block + --relay + watchdog
     cd "$BASE/leios" || exit 1                                          # db → ~/bean/leios/db/leios
     rm -f "$BASE/leios/db/leios/node.socket" 2>/dev/null || true
     # SINGLE-WRITER GUARD (multi-writer db corruption RCA a09faa6f): reap any orphaned leios JVM
