@@ -101,7 +101,20 @@ final class Regression_184_leios_catchup_reanchor {
    * A BranchBuilder that turns the fragment's headers into fork blocks (bodies always "fetched").
    */
   private static ChainDbReorgExecutor.BranchBuilder branchBuilder() {
+    return budgetedBranchBuilder(Integer.MAX_VALUE);
+  }
+
+  /**
+   * A BranchBuilder that models the live all-or-nothing fetch budget: a request for MORE than
+   * {@code maxPerFetch} headers "times out" and returns empty — exactly as {@code branchBuilderFor}
+   * does when {@code bodies.size() != headers.size()} within {@code REORG_FETCH_BUDGET_MILLIS} (4
+   * s). A bounded request succeeds.
+   */
+  private static ChainDbReorgExecutor.BranchBuilder budgetedBranchBuilder(int maxPerFetch) {
     return headers -> {
+      if (headers.size() > maxPerFetch) {
+        return Optional.empty(); // the bulk fetch exceeds the budget — never completes
+      }
       List<ReorgCoordinator.ForkBlock> out = new ArrayList<>(headers.size());
       for (BlockHeader h : headers) {
         out.add(
@@ -179,6 +192,64 @@ final class Regression_184_leios_catchup_reanchor {
         "the fix: bean adopts the trusted seed's >k-ahead canonical chain and converges");
     assertEquals(
         13, db.tip().orElseThrow().blockNo(), "bean's committed tip caught up to the peer");
+  }
+
+  // ---- LF-3 follow-up: a bulk >k-ahead catch-up must COMMIT in bounded chunks ----
+
+  // THE RESIDUAL BUG (deployed LF-3 exposed it): the anchor-hold keeps the whole >k gap in one
+  // fragment, so execute tries to fetch the ENTIRE suffix in one all-or-nothing budget window —
+  // which
+  // never completes for a large gap → CANNOT_FETCH → the tip never advances (bean pulled 1 GB
+  // frozen
+  // at one block). Modelled by a builder that fails for a bulk (> budget) request.
+  @Test
+  void aBulkCatchUpExceedingTheFetchBudgetNeverCommitsWithoutChunking(
+      @TempDir java.nio.file.Path dir) {
+    List<BlockHeader> full = chain(103); // tip 3, peer 100 blocks ahead — a bulk catch-up
+    ChainDb db = storeThrough(dir, full, 3);
+    List<BlockHeader> branch = full.subList(4, full.size());
+    // DEFAULT chunk (512) > 100, so the whole 100-block suffix is fetched at once — and the budget
+    // only serves 10, so the all-or-nothing build returns empty.
+    ChainDbReorgExecutor executor =
+        new ChainDbReorgExecutor(db, new ReorgCoordinator(db, null), budgetedBranchBuilder(10));
+    ChainSelection.Outcome outcome = executor.execute(full.get(3).headerHash(), branch);
+    assertEquals(
+        ChainSelection.Outcome.CANNOT_FETCH,
+        outcome,
+        "the bug: one all-or-nothing fetch of the whole gap exceeds the budget and never"
+            + " completes");
+    assertEquals(3, db.tip().orElseThrow().blockNo(), "so the tip never advances — wedged");
+  }
+
+  // THE FIX: cap the forward-catch-up suffix to a fetchable chunk. Each execute commits one chunk
+  // and
+  // advances the tip; repeated calls converge onto the far-ahead canonical chain.
+  @Test
+  void aBulkCatchUpCommitsInBoundedChunksAndConverges(@TempDir java.nio.file.Path dir) {
+    List<BlockHeader> full = chain(103);
+    ChainDb db = storeThrough(dir, full, 3);
+    List<BlockHeader> branch = full.subList(4, full.size());
+    // The budget serves up to 10 per fetch; cap the adopt chunk at 8 (≤ budget) so every chunk
+    // build
+    // completes. A genuine reorg is never chunked — this is a pure forward extend of our tip.
+    ChainDbReorgExecutor executor =
+        new ChainDbReorgExecutor(
+            db,
+            new ReorgCoordinator(db, null),
+            budgetedBranchBuilder(10),
+            /* allowDeepRollback= */ false,
+            /* maxAdoptChunk= */ 8);
+    int guard = 0;
+    while (db.tip().orElseThrow().blockNo() < 103 && guard++ < 1000) {
+      ChainSelection.Outcome outcome = executor.execute(full.get(3).headerHash(), branch);
+      assertEquals(
+          ChainSelection.Outcome.SWITCHED, outcome, "each bounded chunk fetches + commits");
+    }
+    assertEquals(
+        103,
+        db.tip().orElseThrow().blockNo(),
+        "the tip advanced chunk-by-chunk all the way to the far-ahead canonical tip");
+    assertTrue(guard <= 15, "converged in ~ceil(100/8) chunks, not thrashing: " + guard);
   }
 
   // ---- Facet B: prefer the trusted seed's chain at an equal-height divergence ----

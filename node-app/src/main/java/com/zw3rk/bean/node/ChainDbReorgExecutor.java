@@ -45,6 +45,17 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
     Optional<List<ReorgCoordinator.ForkBlock>> build(List<BlockHeader> headers);
   }
 
+  /**
+   * #184 (LF-3 follow-up): the largest forward CATCH-UP suffix adopted in a single {@link #execute}
+   * — sized to fetch comfortably within the follow's {@code REORG_FETCH_BUDGET_MILLIS} (4 s)
+   * all-or-nothing body fetch. The LF-3 anchor-hold keeps the whole {@code >k}-ahead gap in the
+   * candidate fragment, so without a cap a linear catch-up would try to fetch THOUSANDS of bodies
+   * in one budget window — which never completes, so the tip never advances (the live LF-3 wedge:
+   * bean pulled 1 GB re-fetching the same range while frozen at one block). Adopting a bounded
+   * leading chunk commits progress each call; the remainder is adopted on the next call.
+   */
+  static final int DEFAULT_MAX_ADOPT_CHUNK = 512;
+
   private final ChainDb chainDb;
   private final ReorgCoordinator coordinator;
   private final BranchBuilder branchBuilder;
@@ -55,6 +66,9 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
    * keeps the long-range-attack defense. See {@link TrustedPeerReanchorPolicy}.
    */
   private final boolean allowDeepRollback;
+
+  /** #184 (LF-3): the forward-catch-up chunk bound (see {@link #DEFAULT_MAX_ADOPT_CHUNK}). */
+  private final int maxAdoptChunk;
 
   public ChainDbReorgExecutor(
       ChainDb chainDb, ReorgCoordinator coordinator, BranchBuilder branchBuilder) {
@@ -71,10 +85,28 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
       ReorgCoordinator coordinator,
       BranchBuilder branchBuilder,
       boolean allowDeepRollback) {
+    this(chainDb, coordinator, branchBuilder, allowDeepRollback, DEFAULT_MAX_ADOPT_CHUNK);
+  }
+
+  /**
+   * @param maxAdoptChunk the largest forward catch-up suffix adopted in one {@link #execute}
+   *     (#184); a genuine rollback-reorg is never chunked. Injectable so a test can pin a small
+   *     bound.
+   */
+  public ChainDbReorgExecutor(
+      ChainDb chainDb,
+      ReorgCoordinator coordinator,
+      BranchBuilder branchBuilder,
+      boolean allowDeepRollback,
+      int maxAdoptChunk) {
+    if (maxAdoptChunk < 1) {
+      throw new IllegalArgumentException("maxAdoptChunk must be positive: " + maxAdoptChunk);
+    }
     this.chainDb = chainDb;
     this.coordinator = coordinator;
     this.branchBuilder = branchBuilder;
     this.allowDeepRollback = allowDeepRollback;
+    this.maxAdoptChunk = maxAdoptChunk;
   }
 
   @Override
@@ -115,6 +147,29 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
     List<BlockHeader> suffix = branch.subList(firstNew, branch.size());
     if (suffix.isEmpty()) {
       return ChainSelection.Outcome.SWITCHED; // the candidate is already fully on our chain (no-op)
+    }
+
+    // #184 (LF-3 follow-up): bound a forward CATCH-UP to a fetchable chunk. When the branch simply
+    // EXTENDS our current tip (a linear catch-up — no rollback), the LF-3 anchor-hold keeps the
+    // whole
+    // >k-ahead gap in the candidate fragment, so this suffix can be THOUSANDS of headers. Building
+    // them all in ONE all-or-nothing body fetch never completes within the follow's fetch budget,
+    // so
+    // the tip never advances and the peer-ahead watchdog re-fetches the same range forever (the
+    // live
+    // LF-3 wedge: 1 GB pulled while frozen). Adopt the leading chunk and let the next call resume
+    // (its ancestor is the just-committed chunk tip) — each chunk is a valid forward extension of
+    // the
+    // SAME branch, so chunking never fabricates or reorders history. A genuine REORG (the ancestor
+    // is
+    // BELOW our tip) is NOT chunked: a partial rollback could strand us on a shorter prefix a
+    // competing peer then out-scores, churning; those suffixes are bounded by k anyway.
+    byte[] ancestor = ancestorHash; // effectively-final copy for the lambda
+    boolean rollbackReorg =
+        ancestorPoint != null
+            && chainDb.tip().map(t -> !java.util.Arrays.equals(t.hash(), ancestor)).orElse(false);
+    if (!rollbackReorg && suffix.size() > maxAdoptChunk) {
+      suffix = suffix.subList(0, maxAdoptChunk);
     }
 
     Optional<List<ReorgCoordinator.ForkBlock>> built = branchBuilder.build(suffix);
