@@ -155,4 +155,65 @@ final class Regression_184b_forward_catchup_byte_chunk {
           15, db.tip().orElseThrow().blockNo(), "byte-chunked catch-up converged to the tip");
     }
   }
+
+  /**
+   * The ACTUAL live signature (LF-4 follow-up ground truth): the network's Leios ranking-block
+   * headers declare {@code block_body_size = 0} (the RB tx body is empty — Leios txs live in
+   * Endorser Blocks — while the fetched RB payload is large). A pure declared-byte cap is then
+   * INERT (the deployed instrumentation showed {@code chunk=512 blk / 0.0 MB bodiesFetched=false} —
+   * still wedged, one block advanced then frozen). Charging an under-declaring (0-byte) header a
+   * conservative nominal instead bounds the chunk to a small fetchable COUNT regardless of the
+   * missing size, so the frozen tip converges.
+   */
+  @Test
+  void zeroDeclaredLeiosBodySizeStillChunksAndConverges(@TempDir java.nio.file.Path dir) {
+    try (ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), K)) {
+      List<BlockHeader> base = branch(new byte[0], 0, 3, 1L);
+      for (BlockHeader h : base) {
+        assertTrue(
+            db.addBlock(
+                new ChainDb.Block(
+                    h.blockNo(),
+                    h.slot(),
+                    h.headerHash(),
+                    h.prevHash(),
+                    h.rawHeader(),
+                    new byte[] {1})));
+      }
+      // 30 blocks ahead, every one declaring bodySize=0 (the exact live Leios RB case).
+      List<BlockHeader> candidate = new ArrayList<>(base);
+      candidate.addAll(branch(base.get(3).headerHash(), 4, 33, 0L));
+
+      // nominal=1 MB, budget=8 MB ⇒ 8 blocks/chunk even though every declared size is 0 (a pure
+      // byte
+      // cap would leave all 30 in one chunk — the wedge).
+      ChainDbReorgExecutor executor =
+          new ChainDbReorgExecutor(
+              db,
+              new ReorgCoordinator(db, null),
+              BUILDER,
+              /* allowDeepRollback= */ false,
+              /* maxAdoptChunk= */ 512,
+              /* maxAdoptBytes= */ 8 * ONE_MB,
+              /* unknownBodyNominalBytes= */ ONE_MB);
+
+      ChainDbReorgExecutor.ExecReport r1 =
+          executor.executeReport(base.get(0).headerHash(), candidate);
+      assertEquals(ChainSelection.Outcome.SWITCHED, r1.outcome());
+      assertEquals(30, r1.suffixBlocks(), "30 blocks ahead");
+      assertEquals(
+          8, r1.chunkBlocks(), "0-declared blocks chunked to the nominal count (8), not 512");
+      assertEquals(
+          0L, r1.chunkBytes(), "the report still shows the real declared bytes (0) — the tell");
+      assertEquals(11, db.tip().orElseThrow().blockNo());
+
+      for (int i = 0; i < 6 && db.tip().orElseThrow().blockNo() < 33; i++) {
+        executor.executeReport(base.get(0).headerHash(), candidate);
+      }
+      assertEquals(
+          33,
+          db.tip().orElseThrow().blockNo(),
+          "the 0-declared Leios catch-up converged (unwedged)");
+    }
+  }
 }

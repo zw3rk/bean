@@ -209,6 +209,63 @@ final class ChainDbReorgExecutorTest {
   }
 
   /**
+   * #184b follow-up (live ground truth): a network Leios ranking-block header declares {@code
+   * block_body_size = 0} (its tx body is empty — Leios txs live in Endorser Blocks — while the
+   * fetched RB payload is large). A pure declared-byte cap is then INERT (summed declared bytes
+   * over a 512-block chunk = 0.0 MB &lt; the budget), so the chunk stayed 512 and the fetch timed
+   * out forever. Charging an under-declaring (0-byte) header a conservative nominal instead bounds
+   * the chunk to a small fetchable COUNT regardless of the missing size. Here nominal=1 MB,
+   * budget=4 MB ⇒ 4 blocks even though every declared size is 0.
+   */
+  @Test
+  void zeroDeclaredBodySizeStillChunksToAFetchableCount(@TempDir java.nio.file.Path dir) {
+    try (ChainDb db = open(dir, 2160)) {
+      RecordingSink sink = new RecordingSink();
+      List<BlockHeader> chain = sizedBranch(0, new byte[0], 0, 3, 1L);
+      for (BlockHeader h : chain) {
+        db.addBlock(
+            new ChainDb.Block(
+                h.blockNo(),
+                h.slot(),
+                h.headerHash(),
+                h.prevHash(),
+                h.rawHeader(),
+                new byte[] {1}));
+        sink.applyBlock(new LedgerPoint(h.slot(), h.headerHash()), new byte[0]);
+      }
+      // 20 blocks ahead, each declaring bodySize=0 (the Leios RB case) — a pure byte cap can't
+      // bound
+      // them, only the per-block nominal charge can.
+      List<BlockHeader> extended = new ArrayList<>(chain);
+      extended.addAll(sizedBranch(0, chain.get(3).headerHash(), 4, 23, 0L));
+
+      ChainDbReorgExecutor executor =
+          new ChainDbReorgExecutor(
+              db,
+              new ReorgCoordinator(db, sink),
+              REAL_BUILDER,
+              /* allowDeepRollback= */ false,
+              /* maxAdoptChunk= */ 512,
+              /* maxAdoptBytes= */ 4L * 1024 * 1024,
+              /* unknownBodyNominalBytes= */ 1024L * 1024);
+
+      ChainDbReorgExecutor.ExecReport r =
+          executor.executeReport(chain.get(0).headerHash(), extended);
+      assertEquals(ChainSelection.Outcome.SWITCHED, r.outcome());
+      assertEquals(
+          4, r.chunkBlocks(), "0-declared blocks are chunked to nominal count (4), not 512");
+      assertEquals(
+          0L, r.chunkBytes(), "the REPORT still shows the real declared bytes (0) — the tell");
+      assertEquals(7, db.tip().orElseThrow().blockNo());
+
+      for (int i = 0; i < 6 && db.tip().orElseThrow().blockNo() < 23; i++) {
+        executor.executeReport(chain.get(0).headerHash(), extended);
+      }
+      assertEquals(23, db.tip().orElseThrow().blockNo(), "0-declared catch-up converged");
+    }
+  }
+
+  /**
    * #184b: the block-COUNT cap still bounds a small-block chunk (the fast path). With tiny blocks
    * the byte budget admits thousands, so the count cap keeps the chunk sane.
    */

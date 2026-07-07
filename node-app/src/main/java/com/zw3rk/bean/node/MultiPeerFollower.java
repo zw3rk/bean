@@ -679,6 +679,12 @@ public final class MultiPeerFollower {
   // per-tick "why is the tip not advancing" line is throttled (selectAndMaybeSwitch runs every
   // SELECTION_TICK_MILLIS = 200 ms). Guarded by selectionMonitor.
   private long lastStuckDiagMillis;
+  // #184b (LF-4, follow-up): throttle for the body-fetch FAILURE reason (timeout / short / verify),
+  // so that if a chunk still can't be fetched the log says which — separately from
+  // lastStuckDiagMillis
+  // (a fetch attempt happens inside the executor's build, before the stuck line). Guarded by
+  // selectionMonitor (branchBuilderFor's fetch runs inside selectAndMaybeSwitch / reAnchor).
+  private long lastFetchFailDiagMillis;
   // #133: the highest validated cross-peer candidate block number, cached as a volatile long the
   // producer's forge gate reads O(1) — instead of scanning registry.candidateTips() on every (rare,
   // announce-critical) led slot. Refreshed on the FOLLOW path in selectAndMaybeSwitch (which
@@ -2983,6 +2989,28 @@ public final class MultiPeerFollower {
   }
 
   /**
+   * #184b (LF-4, follow-up): one throttled line pinning WHY a chunk's body fetch failed — TIMEOUT
+   * (the wedge signature: the chunk is too big to fetch in the {@code REORG_FETCH_BUDGET_MILLIS}
+   * window), SHORT (the peer served fewer bodies than requested), or VERIFY-FAIL (a body did not
+   * bind to its header). Distinguishes the fetch failure modes {@link
+   * ChainSelection.Outcome#CANNOT_FETCH} conflates, so a chunk that STILL can't be adopted after
+   * the byte/count bound says which. Called on the fetch path (inside the executor's build under
+   * {@code selectionMonitor}).
+   */
+  private void logFetchFailure(List<BlockHeader> headers, String reason) {
+    long now = System.currentTimeMillis();
+    if (now - lastFetchFailDiagMillis < STUCK_DIAG_THROTTLE_MILLIS) {
+      return;
+    }
+    lastFetchFailDiagMillis = now;
+    long fromBlk = headers.get(0).blockNo();
+    long toBlk = headers.get(headers.size() - 1).blockNo();
+    System.err.printf(
+        "[multipeer] body-fetch FAILED for %d-block chunk (block %d..%d): %s%n",
+        headers.size(), fromBlk, toBlk, reason);
+  }
+
+  /**
    * #168 (LX2): feed the detector the format of the just-adopted canonical tip — the last header of
    * the switched-to fragment. {@code twelveField} is {@code true} iff it is a 12-field Dijkstra
    * Leios header (a 10-field Dijkstra / Conway / other adopt is {@code false}, keeping a producer
@@ -3040,27 +3068,42 @@ public final class MultiPeerFollower {
       // mux
       // timeout (which froze the adopted tip → forge-on-fork orphans + deep reorgs). On budget
       // expiry the read is abandoned to its own vthread and we fall through to CANNOT_FETCH below.
-      List<byte[]> bodies =
+      Optional<List<byte[]>> fetched =
           withinBudget(
-                  () ->
-                      Optional.ofNullable(
-                          session.fetchRange(
-                              Point.at(first.slot(), first.headerHash()),
-                              Point.at(last.slot(), last.headerHash()))),
-                  REORG_FETCH_BUDGET_MILLIS,
-                  REORG_FETCH_POOL)
-              .orElse(List.of());
+              () ->
+                  Optional.ofNullable(
+                      session.fetchRange(
+                          Point.at(first.slot(), first.headerHash()),
+                          Point.at(last.slot(), last.headerHash()))),
+              REORG_FETCH_BUDGET_MILLIS,
+              REORG_FETCH_POOL);
+      if (fetched.isEmpty()) {
+        // #184b: no bodies at all in the budget window — a TIMEOUT/abandoned or a null fetch. This
+        // is
+        // the wedge signature; say so (throttled) so a chunk that STILL can't be fetched is pinned.
+        logFetchFailure(
+            headers, String.format("TIMEOUT/abandoned (>%dms)", REORG_FETCH_BUDGET_MILLIS));
+        return Optional.empty();
+      }
+      List<byte[]> bodies = fetched.get();
       if (bodies.size() != headers.size()) {
+        logFetchFailure(
+            headers,
+            String.format("SHORT fetch — got %d/%d bodies", bodies.size(), headers.size()));
         return Optional.empty(); // short/failed/timed-out fetch — leave the chain, retry next tick
       }
       List<ReorgCoordinator.ForkBlock> out = new ArrayList<>(headers.size());
       for (int i = 0; i < headers.size(); i++) {
         BlockHeader h = headers.get(i);
-        byte[] fetched = bodies.get(i);
+        byte[] fetchedBody = bodies.get(i);
         FetchedBlockVerifier.VerifiedBlock verified;
         try {
-          verified = FetchedBlockVerifier.verify(fetched, h, Point.at(h.slot(), h.headerHash()));
+          verified =
+              FetchedBlockVerifier.verify(fetchedBody, h, Point.at(h.slot(), h.headerHash()));
         } catch (RuntimeException corrupt) {
+          logFetchFailure(
+              headers,
+              String.format("VERIFY-FAIL at block %d slot %d: %s", h.blockNo(), h.slot(), corrupt));
           return Optional.empty();
         }
         // Store the BARE cardanoBlock arm — the verifier accepts BlockFetch's #6.24(...) wrapper

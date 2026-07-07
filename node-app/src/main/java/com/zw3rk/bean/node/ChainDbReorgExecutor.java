@@ -63,16 +63,33 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
    * ({@code MultiPeerFollower.REORG_FETCH_BUDGET_MILLIS}, 4&nbsp;s) regardless of block size.
    *
    * <p><b>Why a byte cap, not just a count cap.</b> The count cap alone assumes small blocks. On a
-   * heavy Leios range the canonical blocks are ≈0.7&nbsp;MB each, so a 512-block <em>count</em>
-   * chunk is ≈350&nbsp;MB — far over the 4&nbsp;s budget. The all-or-nothing fetch then times out
-   * every tick ({@link ChainSelection.Outcome#CANNOT_FETCH}), the tip never advances past the
-   * frozen block, and the abandoned fetches re-pull hundreds of MB each tick (the live #184b
+   * heavy Leios range the canonical blocks are large, so a 512-block <em>count</em> chunk is
+   * hundreds of MB — far over the 4&nbsp;s budget. The all-or-nothing fetch then times out every
+   * tick ({@link ChainSelection.Outcome#CANNOT_FETCH}), the tip never advances past the frozen
+   * block, and the abandoned fetches re-pull hundreds of MB each tick (the live #184b
    * forward-catch-up wedge: tip frozen at 17240 while a peer held a validated chain 10k blocks
-   * ahead; 354&nbsp;MB re-fetched per attempt). Bounding by declared body bytes keeps every chunk
-   * fetchable; the tip then advances a byte-bounded chunk each tick and converges. Sized
-   * conservatively so even a slow peer completes the fetch well inside the budget.
+   * ahead; 354&nbsp;MB re-fetched per attempt). Bounding by fetchable size keeps every chunk
+   * fetchable; the tip then advances a bounded chunk each tick and converges. Sized conservatively
+   * so even a slow peer completes the fetch well inside the budget.
    */
-  static final long DEFAULT_MAX_ADOPT_BYTES = 8L * 1024 * 1024; // 8 MiB of declared body bytes
+  static final long DEFAULT_MAX_ADOPT_BYTES = 8L * 1024 * 1024; // 8 MiB of charged body bytes
+
+  /**
+   * #184b (LF-4, follow-up): the conservative per-block size <em>charged</em> to the byte budget
+   * when a header <em>under-declares</em> its body — i.e. {@link BlockHeader#bodySize()} is {@code
+   * 0}. Live ground truth (the instrumentation deployed with the first LF-4 pass): the network's
+   * Leios <b>ranking-block (RB)</b> headers declare {@code block_body_size ≈ 0} — the field counts
+   * only the RB's own transaction body, which is empty because Leios transactions live in Endorser
+   * Blocks, <em>not</em> the actual fetched RB payload — so the summed declared bytes over a 512-RB
+   * chunk was {@code 0.0 MB} and the pure declared-byte cap was <b>inert</b> (still 512 RBs → the
+   * fetch timed out, {@code bodiesFetched=false}). Charging an under-declaring block this nominal
+   * instead bounds the chunk to a small, fetchable <em>count</em> ({@code maxAdoptBytes / nominal},
+   * ≈16 with the defaults) regardless of the missing declared size — the robust floor. A header
+   * that declares a real (nonzero) size is charged that real size, so a net that declares correctly
+   * (Conway Preview/Preprod, small blocks) is unaffected and keeps the fast count-capped path.
+   */
+  static final long DEFAULT_UNKNOWN_BODY_NOMINAL_BYTES =
+      512L * 1024; // 512 KiB per under-declared block
 
   private final ChainDb chainDb;
   private final ReorgCoordinator coordinator;
@@ -96,6 +113,12 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
    * #DEFAULT_MAX_ADOPT_BYTES}).
    */
   private final long maxAdoptBytes;
+
+  /**
+   * #184b (LF-4, follow-up): the nominal size charged to the byte budget for an under-declaring
+   * (0-byte) header (see {@link #DEFAULT_UNKNOWN_BODY_NOMINAL_BYTES}).
+   */
+  private final long unknownBodyNominalBytes;
 
   /**
    * #184b (LF-4): the classification of the common ancestor relative to our tip — enough for the
@@ -160,7 +183,7 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
 
   /**
    * @param maxAdoptBytes the largest forward catch-up suffix adopted in one {@link #execute} by
-   *     declared body bytes (#184b) — the fetchability bound. Injectable so a test can pin a small
+   *     charged body bytes (#184b) — the fetchability bound. Injectable so a test can pin a small
    *     value.
    */
   public ChainDbReorgExecutor(
@@ -170,11 +193,39 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
       boolean allowDeepRollback,
       int maxAdoptChunk,
       long maxAdoptBytes) {
+    this(
+        chainDb,
+        coordinator,
+        branchBuilder,
+        allowDeepRollback,
+        maxAdoptChunk,
+        maxAdoptBytes,
+        DEFAULT_UNKNOWN_BODY_NOMINAL_BYTES);
+  }
+
+  /**
+   * @param unknownBodyNominalBytes the size charged to the byte budget for an under-declaring
+   *     (0-byte) header (#184b follow-up) — the robust floor that bounds a chunk of Leios RBs
+   *     (which declare {@code block_body_size ≈ 0}) to a fetchable count. Injectable so a test can
+   *     pin a small value.
+   */
+  public ChainDbReorgExecutor(
+      ChainDb chainDb,
+      ReorgCoordinator coordinator,
+      BranchBuilder branchBuilder,
+      boolean allowDeepRollback,
+      int maxAdoptChunk,
+      long maxAdoptBytes,
+      long unknownBodyNominalBytes) {
     if (maxAdoptChunk < 1) {
       throw new IllegalArgumentException("maxAdoptChunk must be positive: " + maxAdoptChunk);
     }
     if (maxAdoptBytes < 1) {
       throw new IllegalArgumentException("maxAdoptBytes must be positive: " + maxAdoptBytes);
+    }
+    if (unknownBodyNominalBytes < 1) {
+      throw new IllegalArgumentException(
+          "unknownBodyNominalBytes must be positive: " + unknownBodyNominalBytes);
     }
     this.chainDb = chainDb;
     this.coordinator = coordinator;
@@ -182,6 +233,7 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
     this.allowDeepRollback = allowDeepRollback;
     this.maxAdoptChunk = maxAdoptChunk;
     this.maxAdoptBytes = maxAdoptBytes;
+    this.unknownBodyNominalBytes = unknownBodyNominalBytes;
   }
 
   @Override
@@ -268,17 +320,26 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
             : 0;
 
     // #184 / #184b: bound the adopted suffix to a FETCHABLE chunk — by BOTH a block-count cap and a
-    // declared-body-BYTE cap (always at least one block). The LF-3 anchor-hold keeps the whole
-    // >k-ahead gap in the fragment, so this suffix can be THOUSANDS of headers; and on a heavy
-    // Leios
-    // range each body is ≈0.7 MB, so a 512-block COUNT chunk alone is ≈350 MB — far over the
-    // follow's
+    // charged-body-BYTE cap (always at least one block). The LF-3 anchor-hold keeps the whole
+    // >k-ahead gap in the fragment, so this suffix can be THOUSANDS of headers; and the Leios
+    // blocks
+    // ahead are large, so a 512-block COUNT chunk alone is hundreds of MB — far over the follow's
     // 4 s all-or-nothing fetch budget, so the fetch times out every tick and the tip never advances
-    // (the live #184b wedge). Byte-bounding keeps every chunk fetchable regardless of block size;
-    // adopting the leading chunk commits progress each call and the next call resumes (its ancestor
-    // is the just-committed chunk tip) — each chunk is a valid forward extension of the SAME
-    // branch,
-    // so chunking never fabricates or reorders history.
+    // (the live #184b wedge). Bounding by fetchable size keeps every chunk fetchable; adopting the
+    // leading chunk commits progress each call and the next call resumes (its ancestor is the
+    // just-committed chunk tip) — each chunk is a valid forward extension of the SAME branch, so
+    // chunking never fabricates or reorders history.
+    //
+    // CHARGE, not raw declared bytes: a Leios ranking-block header declares block_body_size ≈ 0
+    // (its
+    // tx body is empty — Leios txs live in Endorser Blocks — while the fetched RB payload is
+    // large),
+    // so a pure declared-byte cap is INERT (the live follow-up finding: chunk=512 blk / 0.0 MB,
+    // bodiesFetched=false — still wedged). So charge an under-declaring (0-byte) header a
+    // conservative nominal (unknownBodyNominalBytes) — this bounds the chunk to a small fetchable
+    // COUNT (maxAdoptBytes / nominal, ≈16 with the defaults) regardless of the missing declared
+    // size. A header that declares a real (nonzero) size is charged that real size, so a net that
+    // declares correctly (Conway Preview/Preprod, small blocks) keeps the fast count-capped path.
     //
     // Applies to a forward EXTEND (always) and to a TRUSTED DEEP re-anchor's post-fork catch-up
     // (allowDeepRollback) — so the deep reorg to a trusted seed actually completes rather than
@@ -288,13 +349,13 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
     boolean chunkable = !rollbackReorg || allowDeepRollback;
     if (chunkable && suffix.size() > 1) {
       int end = 0;
-      long bytes = 0;
+      long charged = 0;
       for (BlockHeader h : suffix) {
-        long body = Math.max(0L, h.bodySize());
-        if (end >= 1 && (end >= maxAdoptChunk || bytes + body > maxAdoptBytes)) {
+        long body = h.bodySize() > 0 ? h.bodySize() : unknownBodyNominalBytes;
+        if (end >= 1 && (end >= maxAdoptChunk || charged + body > maxAdoptBytes)) {
           break; // keep the chunk fetchable; always admit at least one block (progress guarantee)
         }
-        bytes += body;
+        charged += body;
         end++;
       }
       if (end < suffix.size()) {
