@@ -46,15 +46,15 @@ import java.util.function.Consumer;
  * Targeted SundaeSwap V3 settled export.
  *
  * <p>The regular DEX export replays every block from genesis. For Sundae mainnet backfill that path
- * is operationally too slow. This exporter uses the off-heap policy index to stream only Sundae pool
- * outputs, emits current pool rows directly, then decodes only the blocks that spent decoded
+ * is operationally too slow. This exporter uses the off-heap policy index to stream only Sundae
+ * pool outputs, emits current pool rows directly, then decodes only the blocks that spent decoded
  * Sundae swap-order outputs and runs the existing transaction-context trade decoder against those
  * candidate scoop transactions.
  *
  * <p>This is a documented optimized projection exception: it writes the same public DEX row shapes
  * as the general block-fold export, but its input is a narrowed off-heap candidate scan rather than
- * the full ordered block stream. Keep replay/staging rules aligned with the append-only
- * {@code dex_swap} table contract.
+ * the full ordered block stream. Keep replay/staging rules aligned with the append-only {@code
+ * dex_swap} table contract.
  */
 final class SundaeV3FastBackfill {
 
@@ -92,10 +92,7 @@ final class SundaeV3FastBackfill {
   static Result export(
       String network, QueryIndex index, BlockLookup blocks, JsonEachRowSinks.RowSink sink) {
     Objects.requireNonNull(index, "index");
-    MatchSource source =
-        index instanceof OffHeapIndex off
-            ? consumer -> off.forEachMatchByAssetPrefix(SundaeSwapV3.poolNftAssetPrefix(), consumer)
-            : consumer -> index.matchesByPolicy(SundaeSwapV3.poolPolicy()).forEach(consumer);
+    MatchSource source = poolCandidateSource(index);
     return export(network, index, source, blocks, sink);
   }
 
@@ -405,6 +402,28 @@ final class SundaeV3FastBackfill {
         counters.swapRows);
   }
 
+  /**
+   * The narrowed pool-candidate stream for {@code index}. Both off-heap backends stream only the
+   * SundaeSwap V3 pool outputs (never a full-genesis replay), byte-identically:
+   *
+   * <ul>
+   *   <li>{@link OffHeapIndex} — a by-pool-NFT-prefix scan over {@code byAsset}.
+   *   <li>{@link RocksDbReadView} — a by-policy scan over {@code BY_POLICY} (secondary mode). The
+   *       pool policy mints only pool NFTs, so this yields the same candidate set + rows; any
+   *       non-pool asset under the policy is dropped by {@code poolIdOf} downstream.
+   *   <li>any other {@link QueryIndex} — the generic materialized {@code matchesByPolicy} fallback.
+   * </ul>
+   */
+  private static MatchSource poolCandidateSource(QueryIndex index) {
+    if (index instanceof OffHeapIndex off) {
+      return consumer -> off.forEachMatchByAssetPrefix(SundaeSwapV3.poolNftAssetPrefix(), consumer);
+    }
+    if (index instanceof RocksDbReadView rocks) {
+      return consumer -> rocks.forEachMatchByPolicy(SundaeSwapV3.poolPolicy(), consumer);
+    }
+    return consumer -> index.matchesByPolicy(SundaeSwapV3.poolPolicy()).forEach(consumer);
+  }
+
   private static Optional<byte[]> datum(Match match, QueryIndex index) {
     byte[] inline = match.datum().inline();
     if (inline != null) {
@@ -421,6 +440,10 @@ final class SundaeV3FastBackfill {
     }
     if (index instanceof OffHeapIndex off) {
       off.forEachMatchByRefs(refs, consumer);
+      return;
+    }
+    if (index instanceof RocksDbReadView rocks) {
+      rocks.forEachMatchByRefs(refs, consumer);
       return;
     }
     refs.forEach(ref -> index.getMatch(ref).ifPresent(consumer));
@@ -523,7 +546,8 @@ final class SundaeV3FastBackfill {
     List<Transaction.Input> sortedInputs = ScriptContextBuilder.sortedInputs(btx.tx().inputs());
     List<Transaction.Input> out = new ArrayList<>();
     for (WitnessSet.Redeemer redeemer : btx.witnessSet().redeemers()) {
-      if (redeemer.tag() == WitnessSet.Redeemer.Tag.SPEND && redeemer.index() < sortedInputs.size()) {
+      if (redeemer.tag() == WitnessSet.Redeemer.Tag.SPEND
+          && redeemer.index() < sortedInputs.size()) {
         out.add(sortedInputs.get(redeemer.index()));
       }
     }

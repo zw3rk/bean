@@ -45,6 +45,10 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.Set;
+import java.util.SortedSet;
+import java.util.TreeSet;
+import java.util.function.Consumer;
 import org.rocksdb.ColumnFamilyHandle;
 import org.rocksdb.ReadOptions;
 import org.rocksdb.RocksDB;
@@ -586,6 +590,92 @@ final class RocksDbReadView implements QueryIndex, Cip25RecordSource, AutoClosea
       return db.multiGetAsList(cfs, keys);
     } catch (RocksDBException e) {
       throw new IllegalStateException("failed RocksDB multiGet on " + c, e);
+    }
+  }
+
+  // ------------------------------------------------- streaming candidate scans (fast-backfill)
+
+  /**
+   * Stream every match holding an asset under {@code policyId} — a {@code BY_POLICY} prefix scan
+   * joined to {@code MATCHES ⋈ SPENT_AT} — in ascending {@code refKey} order, without materializing
+   * the whole {@link #matchesByPolicy} list on heap. This is the RocksDB equivalent of {@link
+   * OffHeapIndex#forEachMatchByAssetPrefix} used by the SundaeSwap V3 fast backfill: it narrows the
+   * candidate stream to one policy (the pool-NFT policy) instead of replaying every settled block,
+   * and it is byte-identical to the LSM path because the {@code BY_POLICY} CF is naturally deduped
+   * per {@code (policy, ref)} and ordered by {@code refKey} — exactly the sorted, spend-joined set
+   * {@code forEachMatchByAssetPrefix} yields over the same chain. (For SundaeSwap the pool policy
+   * mints only pool NFTs, so the by-policy candidate set coincides with the by-pool-NFT-prefix set;
+   * any non-pool-NFT under the policy is dropped downstream by {@code poolIdOf}, so the emitted
+   * rows are identical regardless.)
+   */
+  synchronized void forEachMatchByPolicy(byte[] policyId, Consumer<Match> consumer) {
+    ensureOpen();
+    Objects.requireNonNull(policyId, "policyId");
+    Objects.requireNonNull(consumer, "consumer");
+    SortedSet<byte[]> refKeys = new TreeSet<>(Arrays::compareUnsigned);
+    collectCompositeRefKeys(Cf.BY_POLICY, policyId, refKeys);
+    emitMatchesByRefKeys(refKeys, consumer);
+  }
+
+  /**
+   * Stream the matches for {@code refs} as fully-formed {@link Match}es ({@code MATCHES ⋈
+   * SPENT_AT}), in ascending {@code refKey} order — the RocksDB equivalent of {@link
+   * OffHeapIndex#forEachMatchByRefs}. Absent refs are skipped. Ascending-refKey iteration keeps the
+   * emitted order byte-identical to the LSM sort-merge over the same ref set.
+   */
+  synchronized void forEachMatchByRefs(Set<OutputRef> refs, Consumer<Match> consumer) {
+    ensureOpen();
+    Objects.requireNonNull(refs, "refs");
+    Objects.requireNonNull(consumer, "consumer");
+    if (refs.isEmpty()) {
+      return;
+    }
+    SortedSet<byte[]> refKeys = new TreeSet<>(Arrays::compareUnsigned);
+    for (OutputRef ref : refs) {
+      refKeys.add(refKey(ref));
+    }
+    emitMatchesByRefKeys(refKeys, consumer);
+  }
+
+  /**
+   * Collect the trailing {@code refKey}s of a composite secondary-index CF whose keys start with
+   * {@code prefix} (e.g. {@code BY_POLICY = policyId ‖ refKey}) into {@code out}, deduped + sorted
+   * by the caller's {@link SortedSet}. Bounded by an iterate-upper-bound prefix slice, so it never
+   * scans past the prefix range.
+   */
+  private void collectCompositeRefKeys(Cf c, byte[] prefix, SortedSet<byte[]> out) {
+    Slice upper = prefixUpperBoundSlice(prefix);
+    try (ReadOptions readOptions = new ReadOptions().setFillCache(false);
+        RocksIterator it = seekIterator(c, prefix, upper, readOptions)) {
+      for (it.seek(prefix); it.isValid() && startsWith(it.key(), prefix); it.next()) {
+        byte[] key = it.key();
+        out.add(Arrays.copyOfRange(key, key.length - OUTPUT_REF_KEY_BYTES, key.length));
+      }
+      it.status();
+    } catch (RocksDBException e) {
+      throw new IllegalStateException("failed to scan RocksDB secondary index " + c, e);
+    } finally {
+      if (upper != null) {
+        upper.close();
+      }
+    }
+  }
+
+  /**
+   * Emit the {@link Match} for each {@code refKey} (skipping absent ones), joining {@code SPENT_AT}
+   * via {@link #decodeMatch}. Visited in the {@link SortedSet}'s ascending-refKey order, mirroring
+   * {@link OffHeapIndex}'s {@code forEachMatchBySortedRefKeys}.
+   */
+  private void emitMatchesByRefKeys(SortedSet<byte[]> refKeys, Consumer<Match> consumer) {
+    for (byte[] rk : refKeys) {
+      try {
+        byte[] create = get(Cf.MATCHES, rk);
+        if (create != null) {
+          consumer.accept(decodeMatch(rk, create));
+        }
+      } catch (RocksDBException e) {
+        throw new IllegalStateException("failed to stream RocksDB match", e);
+      }
     }
   }
 

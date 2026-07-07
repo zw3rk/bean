@@ -90,9 +90,13 @@ public final class CntDexExportMain {
     // FALLBACK + byte-identical oracle. The two are mutually exclusive to keep selection
     // unambiguous.
     // The binary keeps both flags neutral (no guessed default RocksDB path — it is
-    // deployment-specific); the ops wrapper (scripts/cip26-cnt-reload.sh) owns the RocksDB default,
-    // so the fallback is a pure flag/env swap. --sundae-v3-fast-backfill stays LSM-only (see
-    // below).
+    // deployment-specific); the ops wrappers (scripts/cip26-cnt-reload.sh,
+    // scripts/sundae-v3-backfill-load.sh, scripts/wingriders-v2-backfill-load.sh) own the RocksDB
+    // default, so the fallback is a pure flag/env swap. --sundae-v3-fast-backfill now accepts
+    // EITHER
+    // --rocksdb-index (a by-policy candidate scan over the live node's BY_POLICY CF, secondary
+    // mode)
+    // OR --off-heap-index (the LSM equivalent); see the fast-backfill branch below.
     Path rocksDbIndex = optionalPath(opts.get("--rocksdb-index"));
     RocksDbReadView.Mode rocksReadMode = rocksReadMode(opts);
     Path rocksCheckpointDir = optionalPath(opts.get("--rocksdb-checkpoint-dir"));
@@ -152,12 +156,19 @@ public final class CntDexExportMain {
       long applied = 0;
       if (!cntOnly) {
         if (sundaeFastBackfill) {
-          if (offHeapIndex == null) {
+          // The candidate index may be the LSM (--off-heap-index) OR the live node's RocksDB store
+          // (--rocksdb-index, already opened as rocksView): SundaeV3FastBackfill narrows the pool
+          // scan to the pool policy on either backend, byte-identically. The ImmutableDB is still
+          // required for the block/slot lookups (the spend/scoop blocks it decodes).
+          if (offHeapIndex == null && rocksView == null) {
             throw new IllegalArgumentException(
-                "--sundae-v3-fast-backfill requires --off-heap-index=<dir>");
+                "--sundae-v3-fast-backfill requires a pre-built candidate index:"
+                    + " --rocksdb-index=<dir> (secondary) or --off-heap-index=<dir> (LSM)");
           }
           try (ImmutableDb db = new ImmutableDb(immutableDb);
-              OffHeapIndex index = OffHeapIndex.openExisting(offHeapIndex)) {
+              OffHeapIndex offHeap =
+                  offHeapIndex != null ? OffHeapIndex.openExisting(offHeapIndex) : null) {
+            QueryIndex index = offHeap != null ? offHeap : rocksView;
             SundaeV3FastBackfill.BlockLookup blocks =
                 new SundaeV3FastBackfill.BlockLookup() {
                   @Override

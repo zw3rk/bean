@@ -533,7 +533,9 @@ final class CntDexExportMainTest {
   }
 
   @Test
-  void sundaeFastBackfillRequiresOffHeapIndex(@TempDir Path dir) {
+  void sundaeFastBackfillRequiresACandidateIndex(@TempDir Path dir) {
+    // With neither --off-heap-index (LSM) nor --rocksdb-index (secondary) the fast backfill has no
+    // pre-built candidate index to narrow the pool scan, so it fails fast pointing at both options.
     IllegalArgumentException ex =
         assertThrows(
             IllegalArgumentException.class,
@@ -549,8 +551,10 @@ final class CntDexExportMainTest {
                       "--experimental-sundae-v3-context-trades"
                     }));
     assertTrue(
-        ex.getMessage().contains("--sundae-v3-fast-backfill requires --off-heap-index"),
+        ex.getMessage().contains("--sundae-v3-fast-backfill requires a pre-built candidate index"),
         ex.getMessage());
+    assertTrue(ex.getMessage().contains("--rocksdb-index"), ex.getMessage());
+    assertTrue(ex.getMessage().contains("--off-heap-index"), ex.getMessage());
   }
 
   @Test
