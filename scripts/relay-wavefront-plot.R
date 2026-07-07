@@ -243,9 +243,17 @@ cat(sprintf("wavefront: rendered %d net section(s): %s\n", length(nets), paste(n
 PAGE_W <- 15
 PAGE_H_PER_NET <- 8.0
 if (have_patchwork) {
-  fig <- if (length(sections) == 1) sections[[1]] else wrap_plots(sections, ncol = 1)
-  save_pdf(out, fig, width = PAGE_W, height = PAGE_H_PER_NET * length(sections), limitsize = FALSE)
-  save_png(sub("\\.pdf$", ".png", out), fig, width = PAGE_W,
+  # ONE NET PER PAGE (multi-page PDF). A single tall stacked page (height = PAGE_H_PER_NET × nnets)
+  # made PDF viewers fit-to-width and show only the TOP net, so all three nets looked like just one.
+  # A multi-page PDF renders preview on page 1, preprod on page 2, leios on page 3; each net's section
+  # is a self-contained patchwork (with its own title), so one print() per section = one page.
+  dev <- pdf_dev_fn
+  dev(out, width = PAGE_W, height = PAGE_H_PER_NET, onefile = TRUE)
+  for (s in sections) print(s)
+  dev.off()
+  # PNG cannot be multi-page: keep the vertically-stacked single image for a one-glance all-nets view.
+  stacked <- if (length(sections) == 1) sections[[1]] else wrap_plots(sections, ncol = 1)
+  save_png(sub("\\.pdf$", ".png", out), stacked, width = PAGE_W,
            height = PAGE_H_PER_NET * length(sections), limitsize = FALSE)
 } else {
   # patchwork absent: a plain multi-page PDF (one page per panel), still valid + non-empty.
