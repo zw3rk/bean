@@ -190,6 +190,71 @@ final class CntDexExportMainTest {
   }
 
   @Test
+  void rocksDbIndexSelectsRocksDbCntPath(@TempDir Path dir) throws Exception {
+    AssetId bean = Fixtures.asset(0x0A, "BEAN");
+    Path indexDir = dir.resolve("rocks");
+    buildOneAssetRocksIndex(indexDir, bean);
+
+    Path cip26Dir = dir.resolve("cip26");
+    Files.createDirectories(cip26Dir);
+    Files.writeString(cip26Dir.resolve("bean.json"), cip26Mapping(bean), StandardCharsets.UTF_8);
+
+    Path outDir = dir.resolve("out");
+    CntDexExportMain.main(
+        new String[] {
+          "--network=mainnet",
+          "--cnt-only",
+          "--rocksdb-index=" + indexDir,
+          "--rocksdb-read-mode=readonly",
+          "--cip26-dir=" + cip26Dir,
+          "--out-dir=" + outDir
+        });
+
+    String row = Files.readString(outDir.resolve("cnt_asset.jsonl"), StandardCharsets.UTF_8);
+    assertTrue(row.contains("\"ticker\":\"BEAN\""), row);
+    // Read straight from the maintained ASSET_HOLDER_COUNT projection: BEAN sits in one output.
+    assertTrue(row.contains("\"holder_count\":1"), row);
+    assertCntOnlyOutput(outDir);
+  }
+
+  @Test
+  void rocksDbAndOffHeapIndexAreMutuallyExclusive(@TempDir Path dir) {
+    IllegalArgumentException ex =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                CntDexExportMain.main(
+                    new String[] {
+                      "--network=mainnet",
+                      "--cnt-only",
+                      "--rocksdb-index=" + dir.resolve("rocks"),
+                      "--off-heap-index=" + dir.resolve("lsm"),
+                      "--out-dir=" + dir.resolve("out")
+                    }));
+    assertTrue(ex.getMessage().contains("only one of --rocksdb-index"), ex.getMessage());
+  }
+
+  @Test
+  void rocksDbReadModeRejectsUnknownValue(@TempDir Path dir) throws Exception {
+    AssetId bean = Fixtures.asset(0x0A, "BEAN");
+    Path indexDir = dir.resolve("rocks");
+    buildOneAssetRocksIndex(indexDir, bean);
+    IllegalArgumentException ex =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                CntDexExportMain.main(
+                    new String[] {
+                      "--network=mainnet",
+                      "--cnt-only",
+                      "--rocksdb-index=" + indexDir,
+                      "--rocksdb-read-mode=bogus",
+                      "--out-dir=" + dir.resolve("out")
+                    }));
+    assertTrue(ex.getMessage().contains("--rocksdb-read-mode must be"), ex.getMessage());
+  }
+
+  @Test
   void clickHouseAppendRequiresExplicitReplayAcknowledgement(@TempDir Path dir) {
     IllegalArgumentException ex =
         assertThrows(
@@ -1836,6 +1901,26 @@ final class CntDexExportMainTest {
                                   Fixtures.oneAsset(asset, 7))),
                           Fixtures.oneAsset(asset, 7))))));
       index.compact();
+    }
+  }
+
+  private static void buildOneAssetRocksIndex(Path indexDir, AssetId asset) throws IOException {
+    try (RocksDbIndex index = RocksDbIndex.open(indexDir)) {
+      index.apply(
+          new IngestBlock(
+              Fixtures.point(100, 0xA1),
+              1,
+              List.of(
+                  Fixtures.btx(
+                      Fixtures.txMint(
+                          0x10,
+                          List.of(),
+                          List.of(
+                              Fixtures.assetOut(
+                                  Fixtures.baseAddress(0x01, 0x02),
+                                  2_000_000L,
+                                  Fixtures.oneAsset(asset, 7))),
+                          Fixtures.oneAsset(asset, 7))))));
     }
   }
 

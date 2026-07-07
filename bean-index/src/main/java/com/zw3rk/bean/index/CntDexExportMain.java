@@ -18,6 +18,7 @@ package com.zw3rk.bean.index;
 
 import com.zw3rk.bean.index.analytics.JsonEachRowSinks;
 import com.zw3rk.bean.index.cnt.Cip26Registry;
+import com.zw3rk.bean.index.cnt.CntAssetRows;
 import com.zw3rk.bean.index.dex.Dex;
 import com.zw3rk.bean.index.dex.DexBlockFoldProjection;
 import com.zw3rk.bean.index.dex.DexRegistry;
@@ -30,6 +31,7 @@ import com.zw3rk.bean.index.ingest.MultiEraBlockDecoder;
 import com.zw3rk.bean.index.projection.ProjectionContext;
 import com.zw3rk.bean.index.projection.ProjectionRunners;
 import com.zw3rk.bean.index.projection.ProjectionSink;
+import com.zw3rk.bean.index.projection.ProjectionTableSpecs;
 import com.zw3rk.bean.storage.ImmutableDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import java.io.IOException;
@@ -82,11 +84,23 @@ public final class CntDexExportMain {
     Path cip26Dir = optionalPath(opts.get("--cip26-dir"));
     Cip26Registry cip26 = dexOnly ? new Cip26Registry() : cip26(cip26Dir);
     Path offHeapIndex = optionalPath(opts.get("--off-heap-index"));
+    // RocksDB is the primary index source (ADR-0039); the LSM (--off-heap-index) is the fallback.
+    // Opt-in for now: passing --rocksdb-index selects the RocksDB read view (secondary/read-only)
+    // instead of the LSM. The two are mutually exclusive to keep source selection unambiguous.
+    Path rocksDbIndex = optionalPath(opts.get("--rocksdb-index"));
+    if (rocksDbIndex != null && offHeapIndex != null) {
+      throw new IllegalArgumentException(
+          "set only one of --rocksdb-index (primary) or --off-heap-index (LSM fallback)");
+    }
+    RocksDbReadView.Mode rocksReadMode = rocksReadMode(opts);
+    Path rocksSecondaryDir = optionalPath(opts.get("--rocksdb-secondary-dir"));
     if (dexOnly
         && dexFilter.filter(Dex.WINGRIDERS_V2::equals).isPresent()
-        && offHeapIndex == null) {
+        && offHeapIndex == null
+        && rocksDbIndex == null) {
       throw new IllegalArgumentException(
-          "--dex=WINGRIDERS_V2 requires --off-heap-index=<dir> to resolve datum-hash pool outputs");
+          "--dex=WINGRIDERS_V2 requires --off-heap-index=<dir> or --rocksdb-index=<dir> to resolve"
+              + " datum-hash pool outputs");
     }
     List<DexTransactionContextTradeDecoder> contextTradeDecoders =
         sundaeContextTrades
@@ -102,7 +116,8 @@ public final class CntDexExportMain {
     Path metadataWorkDir = wantMetadata ? metadataWorkDir(opts, offHeapIndex, immutableDb) : null;
     try (JsonEachRowSinks.RowSink rowSink = sink(opts);
         OnDiskCip25Records assetMetadata =
-            wantMetadata ? OnDiskCip25Records.create(metadataWorkDir) : null) {
+            wantMetadata ? OnDiskCip25Records.create(metadataWorkDir) : null;
+        RocksDbReadView rocksView = openRocksView(rocksDbIndex, rocksReadMode, rocksSecondaryDir)) {
       ProjectionSink projectionSink = ProjectionSink.rowSink(rowSink);
       InMemoryIndex memoryIndex = null;
       long applied = 0;
@@ -161,13 +176,20 @@ public final class CntDexExportMain {
                       : null) {
             boolean hasContextDecoders =
                 !contextTradeDecoders.isEmpty() || !contextOrderBookFillDecoders.isEmpty();
+            // When --rocksdb-index is set, the RocksDB read view is the pre-built context index for
+            // datum-hash pool / context-trade resolution; no in-fold InMemoryIndex replay is
+            // needed.
             InMemoryIndex replayMemoryIndex =
-                offHeapIndex == null
+                rocksView == null
+                        && offHeapIndex == null
                         && (!dexOnly || hasContextDecoders || needsPoolDatumIndex(dexFilter))
                     ? new InMemoryIndex()
                     : null;
             memoryIndex = replayMemoryIndex;
-            QueryIndex contextIndex = contextOffHeap != null ? contextOffHeap : replayMemoryIndex;
+            QueryIndex contextIndex =
+                rocksView != null
+                    ? rocksView
+                    : (contextOffHeap != null ? contextOffHeap : replayMemoryIndex);
             DexBlockFoldProjection dexProjection =
                 new DexBlockFoldProjection(
                     DexRegistry.forNetwork(network),
@@ -194,8 +216,9 @@ public final class CntDexExportMain {
             }
           }
         }
-      } else if (offHeapIndex == null) {
-        throw new IllegalArgumentException("--cnt-only requires --off-heap-index=<dir>");
+      } else if (offHeapIndex == null && rocksView == null) {
+        throw new IllegalArgumentException(
+            "--cnt-only requires --off-heap-index=<dir> or --rocksdb-index=<dir>");
       }
 
       // Compact the CIP-25 spill to one run before the emit does per-asset point lookups.
@@ -206,16 +229,27 @@ public final class CntDexExportMain {
       int cntRows = 0;
       int metadataRows = 0;
       if (!dexOnly) {
-        cntRows =
-            offHeapIndex == null
-                ? writeCntRows(network, memoryIndex, cip26, projectionSink)
-                : writeCntRowsFromOffHeap(network, offHeapIndex, cip26, projectionSink, opts);
-        if (tokenMetadata) {
-          metadataRows =
-              offHeapIndex == null
-                  ? writeMetadataRows(network, memoryIndex, assetMetadata, cip26, projectionSink)
-                  : writeMetadataRowsFromOffHeap(
-                      network, offHeapIndex, assetMetadata, cip26, projectionSink);
+        if (rocksView != null) {
+          // RocksDB primary (ADR-0039): the CNT emit reads the maintained ASSET_HOLDER_COUNT /
+          // ASSET_SUPPLY / ASSET_FIRST_MINT projections directly — no holder-count sort-merge.
+          cntRows = writeCntRowsFromRocksDb(network, rocksView, cip26, projectionSink);
+          if (tokenMetadata) {
+            metadataRows =
+                writeMetadataRows(network, rocksView, assetMetadata, cip26, projectionSink);
+          }
+        } else if (offHeapIndex == null) {
+          cntRows = writeCntRows(network, memoryIndex, cip26, projectionSink);
+          if (tokenMetadata) {
+            metadataRows =
+                writeMetadataRows(network, memoryIndex, assetMetadata, cip26, projectionSink);
+          }
+        } else {
+          cntRows = writeCntRowsFromOffHeap(network, offHeapIndex, cip26, projectionSink, opts);
+          if (tokenMetadata) {
+            metadataRows =
+                writeMetadataRowsFromOffHeap(
+                    network, offHeapIndex, assetMetadata, cip26, projectionSink);
+          }
         }
         warnMissingCip26(cip26Dir, cntRows);
       }
@@ -651,6 +685,62 @@ public final class CntDexExportMain {
       String network, QueryIndex index, Cip26Registry cip26, ProjectionSink sink) {
     return CntAssetSnapshotProjection.emitFromQueryIndex(
         ProjectionContext.of(network, index), cip26, sink);
+  }
+
+  /**
+   * RocksDB-primary CNT emit (ADR-0039 §Decision point 5): co-scan the maintained {@code
+   * ASSET_SUPPLY} / {@code ASSET_FIRST_MINT} / {@code ASSET_HOLDER_COUNT} projections and render
+   * one {@code cnt_asset} row per positive-supply asset from the <em>precomputed</em> holder count.
+   * It never routes holder counts through {@code AssetAnalytics.stats} → {@code matchesByAsset} (an
+   * O(refs) rescan) and runs no sort-merge — that is the LSM fallback's job.
+   */
+  static int writeCntRowsFromRocksDb(
+      String network, RocksDbReadView view, Cip26Registry cip26, ProjectionSink sink) {
+    if (!view.holderProjectionReady()) {
+      throw new IllegalStateException(
+          "RocksDB index holder projection is not current (store built without"
+              + " finishSettledBackfill); re-run with --off-heap-index=<dir> as the LSM fallback");
+    }
+    Cip26Registry registry = cip26 == null ? new Cip26Registry() : cip26;
+    int[] rows = {0};
+    view.forEachPositiveAsset(
+        (asset, supply, holderCount, firstMintSlot) -> {
+          sink.accept(
+              ProjectionTableSpecs.CNT_ASSET,
+              CntAssetRows.row(
+                  network, asset, supply, Math.toIntExact(holderCount), firstMintSlot, registry));
+          rows[0]++;
+          if (rows[0] % 100_000 == 0) {
+            System.out.println("[cnt-dex-export] cnt rows=" + rows[0]);
+          }
+        });
+    return rows[0];
+  }
+
+  /** Open the RocksDB read view (secondary/read-only) and catch it up, or {@code null} if unset. */
+  private static RocksDbReadView openRocksView(
+      Path rocksDbIndex, RocksDbReadView.Mode mode, Path secondaryDir) throws IOException {
+    if (rocksDbIndex == null) {
+      return null;
+    }
+    RocksDbReadView view =
+        mode == RocksDbReadView.Mode.READ_ONLY
+            ? RocksDbReadView.openReadOnly(rocksDbIndex)
+            : RocksDbReadView.openSecondary(rocksDbIndex, secondaryDir);
+    view.catchUp();
+    return view;
+  }
+
+  private static RocksDbReadView.Mode rocksReadMode(Map<String, String> opts) {
+    String raw = opts.get("--rocksdb-read-mode");
+    if (raw == null || raw.isBlank() || raw.equalsIgnoreCase("secondary")) {
+      return RocksDbReadView.Mode.SECONDARY;
+    }
+    if (raw.equalsIgnoreCase("readonly") || raw.equalsIgnoreCase("read-only")) {
+      return RocksDbReadView.Mode.READ_ONLY;
+    }
+    throw new IllegalArgumentException(
+        "--rocksdb-read-mode must be 'secondary' or 'readonly', got " + raw);
   }
 
   private static int writeMetadataRows(
