@@ -344,3 +344,90 @@ relying on B3 option (a) or the "checkpoint" read-mode:
    `dexPoolAndSwapRowsAreByteIdenticalAcrossContextIndex` (`:150-186`) covers a WINGRIDERS_V2 fixture,
    but ADR-0039 / PRD §6 make real-data DEX-context parity an explicit **B5 gate** — do not drop the LSM
    fallback for the DEX path on the synthetic test alone.
+
+---
+
+## Appendix — checkpoint trigger + frozen-tip diff harness landed (B3 option (a) now executable)
+
+> **Branch `feat/cntdex-rocksdb-checkpoint`** (off `master`). This closes Gaps 1–3 above: the on-demand
+> checkpoint mode is now wired end-to-end. Source `file:line` anchors below are as they exist on this
+> branch. Anchors in §1–§6 above still reference `master`; reconcile when integrating.
+
+### The node-lock crux — resolved empirically (the whole point of option (a))
+
+`Checkpoint.createCheckpoint` needs an **open** RocksDB handle, and the live serving node holds the
+exclusive single-writer lock on `current` (ADR-0037), so the export cannot open the primary read-write
+to snapshot it. The question was: can a **follower** (secondary / read-only) checkpoint instead? Pinned
+empirically against `rocksdbjni:10.10.1` in `RocksDbCheckpointTriggerTest.onlyTheLivePrimaryFreezesTheCurrentTip`:
+
+- **(a) Secondary / read-only `createCheckpoint` does NOT throw** — a follower *can* create a checkpoint
+  in this version. But it is **not viable for a tip-aligned freeze**: a secondary snapshot is
+  **flush-bounded** — it freezes the primary's *last-flushed* manifest, and the primary's unflushed
+  memtable tip is **invisible** (the test asserts the freshly-applied `SECOND` mint is absent from a
+  secondary checkpoint but present via the primary). Read-only additionally races primary compaction
+  file-deletion (ADR-0039 §Consequences). So neither follower freezes a *comparable, current* tip.
+- **(b) The live primary is the viable path (WIRED).** `RocksDbIndex.checkpoint(Path)`
+  (`RocksDbIndex.java:1862`) runs under the same monitor as `apply`, **flushes WAL + memtable into SSTs
+  first**, then `Checkpoint.create(db).createCheckpoint(...)` — so it captures the *current, consistent*
+  tip atomically. The node exposes it via a small admin hook; the export opens the resulting dir
+  read-only. This is what landed.
+- **(c) Operator-run** stays available as the manual fallback (a filesystem/LVM snapshot of `current`
+  while quiesced), but is no longer required — the node-side trigger makes it a one-call operation.
+
+### What landed
+
+- **Read mode.** `RocksDbReadView.Mode.CHECKPOINT` + `RocksDbReadView.openCheckpoint(Path)`
+  (`RocksDbReadView.java:100,160`) — a read-only open (`case READ_ONLY, CHECKPOINT ->`,
+  `RocksDbReadView.java:183`) of an **independent** checkpoint dir: no live primary, no compaction race,
+  no lock; `catchUp()` is a no-op (frozen tip). Reuses the whole existing read-view query surface.
+- **Export flag.** `CntDexExportMain` accepts `--rocksdb-read-mode=checkpoint`
+  (`CntDexExportMain.java:767`) + `--rocksdb-checkpoint-dir=<snapshot>` (`:92`); in checkpoint mode the
+  checkpoint dir **is** the source (`:96–110` — requires `--rocksdb-checkpoint-dir`, rejects a
+  co-passed `--rocksdb-index`), opened via `openRocksView` → `openCheckpoint`.
+- **Node-side trigger.** `RocksDbIndex.checkpoint(Path)` (`RocksDbIndex.java:1862`) is the core;
+  `RocksDbCheckpointAdmin` (`RocksDbCheckpointAdmin.java` — `PATH` `:65`, `create` `:98`, `route` `:116`)
+  wraps it as `POST /admin/rocksdb/checkpoint` (dedicated per-tip subdir, single-flight/`409`, sanitized
+  `?name=`, logged). `BeanIndexMain` binds it **only** when `--backend=rocksdb` **and**
+  `--rocksdb-checkpoint-admin-port=<port>` is set — **off by default** (`maybeStartCheckpointAdmin`,
+  `BeanIndexMain.java:363`; closed in the shutdown hook).
+- **Diff harness.** `scripts/cntdex-rocksdb-vs-lsm-diff.sh` — given a frozen checkpoint dir + the LSM dir
+  at the same tip, runs the export against each, sorts each emitted table by key, diffs, and for
+  `cnt_asset` splits any RocksDB-only rows into **SETTLED** (`first_mint_slot ≤ --lsm-tip-slot`, a real
+  divergence) vs **TAIL** (benign catch-up). Shellcheck-clean; documented, not in CI (needs the real
+  stores).
+- **Gate.** `RocksDbVsLsmCntExportTest.cntAssetRowsAreByteIdenticalViaCheckpoint` proves the
+  checkpoint-mode CNT emit is **byte-identical to the LSM oracle**; `RocksDbReadViewTest` +
+  `CntDexExportMainTest` + `RocksDbCheckpointTriggerTest` cover the open mode, flag parsing, and the
+  crux/admin. `:bean-index:test` green.
+
+### Operator recipe (B3 option (a), exact frozen-tip diff)
+
+```bash
+# 1. On the serving node (started with --backend=rocksdb --rocksdb-checkpoint-admin-port=9099
+#    --rocksdb-checkpoint-dir=/srv/bean-index/scratch/checkpoints), freeze the current tip:
+curl -sS -XPOST 'http://127.0.0.1:9099/admin/rocksdb/checkpoint?name=b3-diff'
+#    → {"status":"created","dir":"/srv/bean-index/scratch/checkpoints/checkpoint-slot<..>-..-b3-diff",...}
+
+# 2. Diff the frozen checkpoint against the LSM at the same tip:
+scripts/cntdex-rocksdb-vs-lsm-diff.sh \
+  --network=mainnet \
+  --checkpoint-dir=/srv/bean-index/scratch/checkpoints/checkpoint-slot<..>-..-b3-diff \
+  --off-heap-index=/srv/bean-index/fg/mainnet-lsm-idx \
+  --cip26-dir=/srv/bean-index/cip26-registry/mappings \
+  --lsm-tip-slot=<LSM build tip slot>
+```
+
+### A diff is a CONSISTENCY check, not a correctness proof
+
+A RocksDB-vs-LSM byte-diff confirms the **two backends agree** — but **both are our own
+implementations**, so identity does not by itself prove either is *right* (a shared bug would agree with
+itself). The correctness anchors stay:
+
+- **Synthetic ground truth** — `RocksDbVsLsmCntExportTest` folds a hand-computable corpus (supply /
+  first-mint / distinct-holder counts known by construction) through both paths; correctness is proven
+  *by construction*, no external oracle.
+- **Node self-check** — `ASSET_HOLDER_COUNT` (the projection the CNT emit reads) can be cross-checked
+  against a **direct distinct-holder count from the live UTxO set** for a sampled asset, in-node.
+- **External oracle** — **Koios / cardanoscan** adjudicate any *settled* divergence the harness surfaces
+  (the SETTLED bucket). Use them to decide which side is wrong; never treat a green diff alone as a
+  correctness certificate.

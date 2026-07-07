@@ -353,10 +353,15 @@ nix develop -c make sentry-enricher ENRICHER_DATA=sentry-ingest-data ENRICHER_OU
 #
 #   --rocksdb-index=<primary current dir>   read the live serving node's RocksDB store, e.g.
 #                                           /srv/bean-index/rocksdb/<net>/current
-#   --rocksdb-read-mode=secondary|readonly  secondary (default) tails the live writer with NO lock
+#   --rocksdb-read-mode=secondary|readonly|checkpoint
+#                                           secondary (default) tails the live writer with NO lock
 #                                           contention (openAsSecondary + tryCatchUpWithPrimary),
-#                                           near-zero extra disk; readonly is a one-shot static snapshot
+#                                           near-zero extra disk; readonly is a one-shot static snapshot;
+#                                           checkpoint opens a FROZEN Checkpoint snapshot dir read-only
 #   --rocksdb-secondary-dir=<scratch>       secondary info-log dir (default: a temp dir, auto-removed)
+#   --rocksdb-checkpoint-dir=<snapshot>     with --rocksdb-read-mode=checkpoint: the frozen checkpoint
+#                                           dir to read (created by the node's POST /admin/rocksdb/
+#                                           checkpoint trigger); do not also pass --rocksdb-index
 #   --off-heap-index=<dir>                  the LSM fallback (default /srv/bean-index/fg/<net>-lsm-idx)
 #
 # The RocksDB CNT emit reads the maintained ASSET_HOLDER_COUNT / ASSET_SUPPLY / ASSET_FIRST_MINT
@@ -369,6 +374,20 @@ BEAN_INDEX_ROCKSDB_BLOCK_CACHE_MB=256 nix develop -c gradle :bean-index:cntDexEx
     --rocksdb-index=/srv/bean-index/rocksdb/mainnet/current --rocksdb-read-mode=secondary \
     --cip26-dir=<registry> --out-dir=<out>"
 # Fallback (LSM oracle): swap --rocksdb-index... for --off-heap-index=/srv/bean-index/fg/mainnet-lsm-idx
+
+# Tip-aligned frozen-tip diff (ADR-0039 §5.2, B3 option (a)). The node freezes a checkpoint on its
+# LIVE writer handle (only the primary can capture the current tip — a secondary snapshot is
+# flush-bounded); the export opens the frozen dir read-only and diffs it against the LSM at that tip.
+# Enable the trigger by starting the node with --backend=rocksdb --rocksdb-checkpoint-admin-port=<port>
+# (off by default) and optionally --rocksdb-checkpoint-dir=<base>. Then:
+curl -sS -XPOST 'http://127.0.0.1:9099/admin/rocksdb/checkpoint?name=b3-diff'   # → {"dir":"<checkpoint>",...}
+scripts/cntdex-rocksdb-vs-lsm-diff.sh --network=mainnet \
+  --checkpoint-dir=<checkpoint dir from the POST> \
+  --off-heap-index=/srv/bean-index/fg/mainnet-lsm-idx \
+  --cip26-dir=<registry> --lsm-tip-slot=<LSM build tip>
+# Reports per-table IDENTICAL/DIVERGED; for cnt_asset splits rocks-only rows into SETTLED (real
+# divergence) vs TAIL (benign catch-up). A diff is a CONSISTENCY check (both are our own backends),
+# not a correctness proof — adjudicate any SETTLED divergence with a node self-check / Koios / cardanoscan.
 ```
 
 ## bean-sentry analytics (ClickHouse)
