@@ -66,9 +66,19 @@ is not staging or production evidence.
 - PF-60 is locally complete. The reusable fixture corpus and goldens live under
   `bean-index/src/test/java/com/zw3rk/bean/index/ProjectionFixtureCorpus.java` and
   `bean-index/src/test/resources/projection-golden/`.
-- PF-62 staging proof is blocked until an operator runs the guard against staging ClickHouse or
-  staged production tables and archives the output.
-- PF-63 production release is blocked until production public routes pass after deployment.
+- PF-62 staging proof — **RESOLVED 2026-07-07.** `sentry.cnt_asset_metadata` staged via a run-id table
+  and promoted (9,561,718 mainnet rows); `projection-foundation-guard.sh` green — source counts
+  cip25=9,325,359 / cip68=232,826 / cip26=7,450, key coverage exact (9,561,718 rows == keys),
+  orphan_decimals=0, decimals_source cip26=6,300. Evidence:
+  `lode/reports/projection-foundation-metadata-20260707T020120Z/`. The export used the LSM sort-merge
+  emit path (from-genesis, ~1h20m). Two guard corrections landed: `--require-decimals-source` now checks
+  capture+integrity (not per-row presence — CIP-26 leaves decimals optional; `855d6b038`), and
+  `PUBLIC_API_AUTH` was added for the beta-gated smoke (`74b4c9547`).
+- PF-63 production release — **RESOLVED 2026-07-07.** `bean-sentry-api` Worker deployed (wrangler,
+  `WORKER_BUILD_ID=sentry-api-cf-20260707…`); all five public routes 200 under budget and the merged
+  metadata is live with provenance — e.g. `/v1/cnt/token` for a cip68 token returns
+  `name_source:cip68`, HOSKY returns `metadata_sources:[cip25,cip26]`. Follow-up: RocksDB-primary export
+  path (ADR-0039) implemented opt-in on `feat/cntdex-export-rocksdb` (Track B), not yet flipped/deployed.
 
 ## Verification
 

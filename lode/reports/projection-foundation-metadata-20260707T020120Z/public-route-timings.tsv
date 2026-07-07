@@ -1,0 +1,6 @@
+route	http_code	time_ms	bytes	url
+cnt-tokens	200	1317	60481	https://sentry-api.kalxas.com/v1/cnt/tokens?network=mainnet&limit=5
+dex-pairs	200	974	95506	https://sentry-api.kalxas.com/v1/dex/pairs?network=mainnet&limit=5
+dex-pools	200	124	122925	https://sentry-api.kalxas.com/v1/dex/pools?network=mainnet&limit=5
+dex-trades	200	452	3505	https://sentry-api.kalxas.com/v1/dex/trades?network=mainnet&limit=5
+cnt-token	200	420	664	https://sentry-api.kalxas.com/v1/cnt/token?network=mainnet&policy=a0028f350aaabe0545fdcb56b039bfb08e4bb4d8c4d7c3c7d481c235&name=484f534b59
