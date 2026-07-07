@@ -13,13 +13,25 @@ usage() {
   cat >&2 <<'EOF'
 usage: scripts/wingriders-v2-backfill-load.sh [options] [-- clickhouse-client args...]
 
+Source selection (ADR-0039 / Track B4, #97): WingRiders V2 pool outputs carry datum hashes, so the
+export needs a pre-built context index to resolve them. It reads the live serving node's RocksDB
+store by DEFAULT (--rocksdb-index=/srv/bean-index/rocksdb/<net>/current --rocksdb-read-mode=secondary,
+block cache capped at 256 MB — no 487 GB LSM, no writer-lock contention). The LSM (--off-heap-index)
+stays as the explicit, reversible FALLBACK + byte-identical oracle. Revert to it with one signal:
+BEAN_EXPORT_SOURCE=lsm, --source=lsm, or simply passing --off-heap-index=<dir>.
+
 Options:
   --network=<net>              Network to backfill (default: $NETWORK or mainnet)
   --export-dir=<dir>           Existing raw cntDexExport output to filter
   --raw-out-dir=<dir>          Raw export dir when this script runs cntDexExport
   --filtered-dir=<dir>         Filtered WingRiders-only output dir (default: <export-dir>-wingriders-v2)
   --immutabledb=<dir>          ImmutableDB path for running cntDexExport when --export-dir is absent
-  --off-heap-index=<dir>       Off-heap index path for datum-hash pool outputs when running export
+  --source=<rocksdb|lsm>       Context index source (default: rocksdb; ADR-0039 B4). lsm = fallback.
+  --rocksdb-index=<dir>        Live node RocksDB store (default: /srv/bean-index/rocksdb/<net>/current)
+  --rocksdb-read-mode=<mode>   secondary (default; no writer-lock contention) | readonly | checkpoint
+  --rocksdb-secondary-dir=<d>  Secondary info-log scratch (default: /srv/bean-index/scratch/rocks-secondary-<net>)
+  --off-heap-index=<dir>       LSM fallback/oracle index for datum-hash pool outputs;
+                               passing it selects the LSM source
   --run-id=<id>                SQL-safe run id (default: UTC timestamp)
   --filter-only                Stop after writing and validating the filtered files
   --apply-schema               Apply config/sentry-clickhouse/schema.sql before staging
@@ -32,7 +44,13 @@ Options:
 
 Environment:
   BEAN_INDEX_BIN               Optional installed bean-index launcher. When unset, uses Gradle.
-  OFF_HEAP_INDEX               Optional default for --off-heap-index.
+  BEAN_EXPORT_SOURCE           rocksdb (default) | lsm. The one-env fallback to the LSM oracle.
+  ROCKSDB_INDEX                Override the RocksDB primary dir (default /srv/bean-index/rocksdb/<net>/current).
+  ROCKSDB_READ_MODE            Override the RocksDB read mode (default secondary).
+  ROCKSDB_SECONDARY_DIR        Override the secondary scratch dir.
+  BEAN_INDEX_ROCKSDB_BLOCK_CACHE_MB  Secondary block cache cap in MB (default: 256; keeps the export
+                               from pressuring the live node's heap on the shared box).
+  OFF_HEAP_INDEX               Optional default for --off-heap-index (selects the LSM source).
   CLICKHOUSE_CLIENT_BIN        Optional clickhouse-client path (default: clickhouse-client).
   CLICKHOUSE_HTTP_URL          Optional ClickHouse HTTP endpoint. When set, curl is used instead of
                                clickhouse-client and clickhouse-client args after -- are rejected.
@@ -40,10 +58,10 @@ Environment:
   CURL_BIN                     Optional curl path for CLICKHOUSE_HTTP_URL mode (default: curl).
   PUBLIC_ROUTE_EVIDENCE_FILE   Optional default for --public-route-evidence.
 
-When this script runs cntDexExport, it uses --dex-only --dex=WINGRIDERS_V2 and requires
---off-heap-index because live WingRiders pool outputs carry datum hashes. The filtered export must
-contain at least one pool-state row and one swap row. Public coverage is only marked ready when the
-guarded ClickHouse load succeeds, Worker/static deployment evidence exists, and
+When this script runs cntDexExport, it uses --dex-only --dex=WINGRIDERS_V2 with a pre-built context
+index (RocksDB by default, LSM fallback) because live WingRiders pool outputs carry datum hashes. The
+filtered export must contain at least one pool-state row and one swap row. Public coverage is only
+marked ready when the guarded ClickHouse load succeeds, Worker/static deployment evidence exists, and
 --public-route-evidence proves WINGRIDERS_V2 in public_row_dexes plus filtered WingRiders route rows,
 required DEX/CNT label evidence, and dashboard evidence.
 EOF
@@ -61,6 +79,11 @@ RAW_OUT_DIR="${RAW_OUT_DIR:-}"
 FILTERED_DIR="${FILTERED_DIR:-}"
 IMMUTABLEDB="${IMMUTABLEDB:-}"
 OFF_HEAP_INDEX="${OFF_HEAP_INDEX:-}"
+EXPORT_SOURCE="${BEAN_EXPORT_SOURCE:-}"
+ROCKSDB_INDEX="${ROCKSDB_INDEX:-}"
+ROCKSDB_READ_MODE="${ROCKSDB_READ_MODE:-}"
+ROCKSDB_SECONDARY_DIR="${ROCKSDB_SECONDARY_DIR:-}"
+ROCKSDB_BLOCK_CACHE_MB="${BEAN_INDEX_ROCKSDB_BLOCK_CACHE_MB:-256}"
 PUBLIC_ROUTE_EVIDENCE_FILE="${PUBLIC_ROUTE_EVIDENCE_FILE:-}"
 FILTER_ONLY=0
 APPLY_SCHEMA=0
@@ -75,6 +98,10 @@ while [ "$#" -gt 0 ]; do
     --raw-out-dir=*) RAW_OUT_DIR="${1#--raw-out-dir=}" ;;
     --filtered-dir=*) FILTERED_DIR="${1#--filtered-dir=}" ;;
     --immutabledb=*) IMMUTABLEDB="${1#--immutabledb=}" ;;
+    --source=*) EXPORT_SOURCE="${1#--source=}" ;;
+    --rocksdb-index=*) ROCKSDB_INDEX="${1#--rocksdb-index=}" ;;
+    --rocksdb-read-mode=*) ROCKSDB_READ_MODE="${1#--rocksdb-read-mode=}" ;;
+    --rocksdb-secondary-dir=*) ROCKSDB_SECONDARY_DIR="${1#--rocksdb-secondary-dir=}" ;;
     --off-heap-index=*) OFF_HEAP_INDEX="${1#--off-heap-index=}" ;;
     --run-id=*) RUN_ID="${1#--run-id=}" ;;
     --filter-only) FILTER_ONLY=1 ;;
@@ -106,6 +133,39 @@ case "$RUN_ID" in
   ""|*[!A-Za-z0-9_]*) fail "run id must contain only letters, digits, and underscores" ;;
 esac
 
+# Source selection (ADR-0039 / Track B4, #97). RocksDB is the DEFAULT; the LSM is the reversible
+# fallback + byte-identical oracle. Precedence: (1) --source / BEAN_EXPORT_SOURCE (explicit) wins;
+# (2) otherwise an LSM signal (--off-heap-index or OFF_HEAP_INDEX) => lsm; (3) otherwise => rocksdb.
+# Passing both index flags without --source is ambiguous and rejected.
+if [ -z "$EXPORT_SOURCE" ]; then
+  if [ -n "$OFF_HEAP_INDEX" ] && [ -n "$ROCKSDB_INDEX" ]; then
+    fail "ambiguous source: set only one of --off-heap-index / --rocksdb-index, or pass --source=<rocksdb|lsm>"
+  elif [ -n "$OFF_HEAP_INDEX" ]; then
+    EXPORT_SOURCE="lsm"
+  else
+    EXPORT_SOURCE="rocksdb"
+  fi
+fi
+case "$EXPORT_SOURCE" in
+  rocksdb|lsm) ;;
+  *) fail "source must be 'rocksdb' or 'lsm', got: $EXPORT_SOURCE" ;;
+esac
+if [ "$EXPORT_SOURCE" = "rocksdb" ]; then
+  if [ -z "$ROCKSDB_INDEX" ]; then
+    ROCKSDB_INDEX="/srv/bean-index/rocksdb/${NETWORK}/current"
+  fi
+  if [ -z "$ROCKSDB_READ_MODE" ]; then
+    ROCKSDB_READ_MODE="secondary"
+  fi
+  if [ -z "$ROCKSDB_SECONDARY_DIR" ]; then
+    ROCKSDB_SECONDARY_DIR="/srv/bean-index/scratch/rocks-secondary-${NETWORK}"
+  fi
+else
+  if [ -z "$OFF_HEAP_INDEX" ]; then
+    OFF_HEAP_INDEX="/srv/bean-index/fg/${NETWORK}-lsm-idx"
+  fi
+fi
+
 if [ -n "$EXPORT_DIR" ] && [ -n "$RAW_OUT_DIR" ]; then
   fail "set only one of --export-dir or --raw-out-dir"
 fi
@@ -133,6 +193,11 @@ dex=$DEX
 export_dir=$EXPORT_DIR
 filtered_dir=$FILTERED_DIR
 immutabledb=$IMMUTABLEDB
+export_source=$EXPORT_SOURCE
+rocksdb_index=$ROCKSDB_INDEX
+rocksdb_read_mode=$ROCKSDB_READ_MODE
+rocksdb_secondary_dir=$ROCKSDB_SECONDARY_DIR
+rocksdb_block_cache_mb=$ROCKSDB_BLOCK_CACHE_MB
 off_heap_index=$OFF_HEAP_INDEX
 filter_only=$FILTER_ONLY
 apply_schema=$APPLY_SCHEMA
@@ -160,17 +225,30 @@ run_export_if_needed() {
   fi
   [ -n "$IMMUTABLEDB" ] || fail "missing --immutabledb for raw export"
   [ -d "$IMMUTABLEDB" ] || fail "missing ImmutableDB dir: $IMMUTABLEDB"
-  [ -n "$OFF_HEAP_INDEX" ] || fail "missing --off-heap-index for WingRiders datum-hash export"
-  [ -d "$OFF_HEAP_INDEX" ] || fail "missing off-heap index dir: $OFF_HEAP_INDEX"
 
   export_args=(
     "--network=$NETWORK"
     "--dex-only"
     "--dex=$DEX"
     "--immutabledb=$IMMUTABLEDB"
-    "--off-heap-index=$OFF_HEAP_INDEX"
     "--out-dir=$EXPORT_DIR"
   )
+  if [ "$EXPORT_SOURCE" = "rocksdb" ]; then
+    # RocksDB primary (ADR-0039 B4, #97): resolve datum-hash pool outputs from the live node's store
+    # as a secondary follower — no writer-lock contention. Cap the block cache so the export never
+    # pressures the node's heap on the shared indexer box.
+    [ -d "$ROCKSDB_INDEX" ] || fail "missing rocksdb index dir: $ROCKSDB_INDEX"
+    export BEAN_INDEX_ROCKSDB_BLOCK_CACHE_MB="$ROCKSDB_BLOCK_CACHE_MB"
+    export_args+=(
+      "--rocksdb-index=$ROCKSDB_INDEX"
+      "--rocksdb-read-mode=$ROCKSDB_READ_MODE"
+      "--rocksdb-secondary-dir=$ROCKSDB_SECONDARY_DIR"
+    )
+  else
+    # LSM fallback/oracle (ADR-0030): the 487 GB from-genesis off-heap index.
+    [ -d "$OFF_HEAP_INDEX" ] || fail "missing off-heap index dir: $OFF_HEAP_INDEX"
+    export_args+=("--off-heap-index=$OFF_HEAP_INDEX")
+  fi
 
   if [ -n "${BEAN_INDEX_BIN:-}" ]; then
     BEAN_MAIN=com.zw3rk.bean.index.CntDexExportMain "$BEAN_INDEX_BIN" "${export_args[@]}"

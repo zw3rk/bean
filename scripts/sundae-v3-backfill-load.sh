@@ -14,13 +14,24 @@ usage() {
   cat >&2 <<'EOF'
 usage: scripts/sundae-v3-backfill-load.sh [options] [-- clickhouse-client args...]
 
+Source selection (ADR-0039 / Track B4, #97): the fast backfill reads the live serving node's RocksDB
+store by DEFAULT (a by-policy candidate scan over its BY_POLICY column family, secondary mode — no
+487 GB LSM, no writer-lock contention). The LSM (--off-heap-index) stays as the explicit, reversible
+FALLBACK + byte-identical oracle. Revert to it with one signal: BEAN_EXPORT_SOURCE=lsm, --source=lsm,
+or simply passing --off-heap-index=<dir>.
+
 Options:
   --network=<net>              Network to backfill (default: $NETWORK or mainnet)
   --export-dir=<dir>           Existing raw cntDexExport output to filter
   --raw-out-dir=<dir>          Raw export dir when this script runs cntDexExport
   --filtered-dir=<dir>         Filtered Sundae-only output dir (default: <export-dir>-sundae-v3)
   --immutabledb=<dir>          ImmutableDB path for running cntDexExport when --export-dir is absent
-  --off-heap-index=<dir>       Context index for spent pool/order lookup
+  --source=<rocksdb|lsm>       Candidate index source (default: rocksdb; ADR-0039 B4). lsm = fallback.
+  --rocksdb-index=<dir>        Live node RocksDB store (default: /srv/bean-index/rocksdb/<net>/current)
+  --rocksdb-read-mode=<mode>   secondary (default; no writer-lock contention) | readonly | checkpoint
+  --rocksdb-secondary-dir=<d>  Secondary info-log scratch (default: /srv/bean-index/scratch/rocks-secondary-<net>)
+  --off-heap-index=<dir>       LSM fallback/oracle context index for spent pool/order lookup;
+                               passing it selects the LSM source
   --cip26-dir=<dir>            Optional CIP-26 mappings dir passed through to cntDexExport
   --run-id=<id>                SQL-safe run id (default: UTC timestamp)
   --filter-only                Stop after writing and validating the filtered files
@@ -31,6 +42,12 @@ Options:
 
 Environment:
   BEAN_INDEX_BIN               Optional installed bean-index launcher. When unset, uses Gradle.
+  BEAN_EXPORT_SOURCE           rocksdb (default) | lsm. The one-env fallback to the LSM oracle.
+  ROCKSDB_INDEX                Override the RocksDB primary dir (default /srv/bean-index/rocksdb/<net>/current).
+  ROCKSDB_READ_MODE            Override the RocksDB read mode (default secondary).
+  ROCKSDB_SECONDARY_DIR        Override the secondary scratch dir.
+  BEAN_INDEX_ROCKSDB_BLOCK_CACHE_MB  Secondary block cache cap in MB (default: 256; keeps the export
+                               from pressuring the live node's heap on the shared box).
   CLICKHOUSE_CLIENT_BIN        Optional clickhouse-client path (default: clickhouse-client).
   CLICKHOUSE_HTTP_URL          Optional ClickHouse HTTP endpoint. When set, curl is used instead of
                                clickhouse-client and clickhouse-client args after -- are rejected.
@@ -58,6 +75,11 @@ RAW_OUT_DIR="${RAW_OUT_DIR:-}"
 FILTERED_DIR="${FILTERED_DIR:-}"
 IMMUTABLEDB="${IMMUTABLEDB:-}"
 OFF_HEAP_INDEX="${OFF_HEAP_INDEX:-}"
+EXPORT_SOURCE="${BEAN_EXPORT_SOURCE:-}"
+ROCKSDB_INDEX="${ROCKSDB_INDEX:-}"
+ROCKSDB_READ_MODE="${ROCKSDB_READ_MODE:-}"
+ROCKSDB_SECONDARY_DIR="${ROCKSDB_SECONDARY_DIR:-}"
+ROCKSDB_BLOCK_CACHE_MB="${BEAN_INDEX_ROCKSDB_BLOCK_CACHE_MB:-256}"
 CIP26_DIR="${CIP26_DIR:-}"
 FILTER_ONLY=0
 ALLOW_EMPTY_POOLS=0
@@ -72,6 +94,10 @@ while [ "$#" -gt 0 ]; do
     --raw-out-dir=*) RAW_OUT_DIR="${1#--raw-out-dir=}" ;;
     --filtered-dir=*) FILTERED_DIR="${1#--filtered-dir=}" ;;
     --immutabledb=*) IMMUTABLEDB="${1#--immutabledb=}" ;;
+    --source=*) EXPORT_SOURCE="${1#--source=}" ;;
+    --rocksdb-index=*) ROCKSDB_INDEX="${1#--rocksdb-index=}" ;;
+    --rocksdb-read-mode=*) ROCKSDB_READ_MODE="${1#--rocksdb-read-mode=}" ;;
+    --rocksdb-secondary-dir=*) ROCKSDB_SECONDARY_DIR="${1#--rocksdb-secondary-dir=}" ;;
     --off-heap-index=*) OFF_HEAP_INDEX="${1#--off-heap-index=}" ;;
     --cip26-dir=*) CIP26_DIR="${1#--cip26-dir=}" ;;
     --run-id=*) RUN_ID="${1#--run-id=}" ;;
@@ -103,6 +129,39 @@ case "$RUN_ID" in
   ""|*[!A-Za-z0-9_]*) fail "run id must contain only letters, digits, and underscores" ;;
 esac
 
+# Source selection (ADR-0039 / Track B4, #97). RocksDB is the DEFAULT; the LSM is the reversible
+# fallback + byte-identical oracle. Precedence: (1) --source / BEAN_EXPORT_SOURCE (explicit) wins;
+# (2) otherwise an LSM signal (--off-heap-index or OFF_HEAP_INDEX) => lsm; (3) otherwise => rocksdb.
+# Passing both index flags without --source is ambiguous and rejected.
+if [ -z "$EXPORT_SOURCE" ]; then
+  if [ -n "$OFF_HEAP_INDEX" ] && [ -n "$ROCKSDB_INDEX" ]; then
+    fail "ambiguous source: set only one of --off-heap-index / --rocksdb-index, or pass --source=<rocksdb|lsm>"
+  elif [ -n "$OFF_HEAP_INDEX" ]; then
+    EXPORT_SOURCE="lsm"
+  else
+    EXPORT_SOURCE="rocksdb"
+  fi
+fi
+case "$EXPORT_SOURCE" in
+  rocksdb|lsm) ;;
+  *) fail "source must be 'rocksdb' or 'lsm', got: $EXPORT_SOURCE" ;;
+esac
+if [ "$EXPORT_SOURCE" = "rocksdb" ]; then
+  if [ -z "$ROCKSDB_INDEX" ]; then
+    ROCKSDB_INDEX="/srv/bean-index/rocksdb/${NETWORK}/current"
+  fi
+  if [ -z "$ROCKSDB_READ_MODE" ]; then
+    ROCKSDB_READ_MODE="secondary"
+  fi
+  if [ -z "$ROCKSDB_SECONDARY_DIR" ]; then
+    ROCKSDB_SECONDARY_DIR="/srv/bean-index/scratch/rocks-secondary-${NETWORK}"
+  fi
+else
+  if [ -z "$OFF_HEAP_INDEX" ]; then
+    OFF_HEAP_INDEX="/srv/bean-index/fg/${NETWORK}-lsm-idx"
+  fi
+fi
+
 if [ -n "$EXPORT_DIR" ] && [ -n "$RAW_OUT_DIR" ]; then
   fail "set only one of --export-dir or --raw-out-dir"
 fi
@@ -124,6 +183,11 @@ dex=$DEX
 export_dir=$EXPORT_DIR
 filtered_dir=$FILTERED_DIR
 immutabledb=$IMMUTABLEDB
+export_source=$EXPORT_SOURCE
+rocksdb_index=$ROCKSDB_INDEX
+rocksdb_read_mode=$ROCKSDB_READ_MODE
+rocksdb_secondary_dir=$ROCKSDB_SECONDARY_DIR
+rocksdb_block_cache_mb=$ROCKSDB_BLOCK_CACHE_MB
 off_heap_index=$OFF_HEAP_INDEX
 cip26_dir=$CIP26_DIR
 filter_only=$FILTER_ONLY
@@ -146,9 +210,7 @@ run_export_if_needed() {
     return
   fi
   [ -n "$IMMUTABLEDB" ] || fail "missing --immutabledb for raw export"
-  [ -n "$OFF_HEAP_INDEX" ] || fail "missing --off-heap-index for raw export context"
   [ -d "$IMMUTABLEDB" ] || fail "missing ImmutableDB dir: $IMMUTABLEDB"
-  [ -d "$OFF_HEAP_INDEX" ] || fail "missing off-heap index dir: $OFF_HEAP_INDEX"
   if [ -n "$CIP26_DIR" ]; then
     [ -d "$CIP26_DIR" ] || fail "missing CIP-26 dir: $CIP26_DIR"
   fi
@@ -158,11 +220,26 @@ run_export_if_needed() {
     "--dex-only"
     "--dex=$DEX"
     "--immutabledb=$IMMUTABLEDB"
-    "--off-heap-index=$OFF_HEAP_INDEX"
     "--out-dir=$EXPORT_DIR"
     "--experimental-sundae-v3-context-trades"
     "--sundae-v3-fast-backfill"
   )
+  if [ "$EXPORT_SOURCE" = "rocksdb" ]; then
+    # RocksDB primary (ADR-0039 B4, #97): a by-policy candidate scan over the live node's store as a
+    # secondary follower — no writer-lock contention. Cap the block cache so the export never
+    # pressures the node's heap on the shared indexer box.
+    [ -d "$ROCKSDB_INDEX" ] || fail "missing rocksdb index dir: $ROCKSDB_INDEX"
+    export BEAN_INDEX_ROCKSDB_BLOCK_CACHE_MB="$ROCKSDB_BLOCK_CACHE_MB"
+    export_args+=(
+      "--rocksdb-index=$ROCKSDB_INDEX"
+      "--rocksdb-read-mode=$ROCKSDB_READ_MODE"
+      "--rocksdb-secondary-dir=$ROCKSDB_SECONDARY_DIR"
+    )
+  else
+    # LSM fallback/oracle (ADR-0030): the 487 GB from-genesis off-heap index.
+    [ -d "$OFF_HEAP_INDEX" ] || fail "missing off-heap index dir: $OFF_HEAP_INDEX"
+    export_args+=("--off-heap-index=$OFF_HEAP_INDEX")
+  fi
   if [ -n "$CIP26_DIR" ]; then
     export_args+=("--cip26-dir=$CIP26_DIR")
   fi

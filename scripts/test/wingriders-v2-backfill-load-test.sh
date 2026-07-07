@@ -149,24 +149,106 @@ FAKE_ARGS_FILE="$TMP/fake.args" BEAN_INDEX_BIN="$fake_bin" "$ROOT/scripts/wingri
   --filter-only >"$TMP/fake-filter.out"
 grep -Fx -- '--dex-only' "$TMP/fake.args" >/dev/null
 grep -Fx -- '--dex=WINGRIDERS_V2' "$TMP/fake.args" >/dev/null
+# Passing --off-heap-index selects the LSM source and passes it through, no RocksDB flags.
 grep -Fx -- "--off-heap-index=$TMP/offheap-index" "$TMP/fake.args" >/dev/null
+if grep -F -- '--rocksdb-index=' "$TMP/fake.args" >/dev/null; then
+  echo "expected the LSM source to omit --rocksdb-index" >&2
+  exit 1
+fi
 grep -F 'OK filtered WingRiders rows: pools=1 swaps=1' "$TMP/fake-filter.out" >/dev/null
 grep -F 'raw_pool_other_dex_rows=0' "$fake_filtered/wingriders-v2-backfill.properties" >/dev/null
 grep -F 'raw_swap_other_dex_rows=0' "$fake_filtered/wingriders-v2-backfill.properties" >/dev/null
 
-if FAKE_ARGS_FILE="$TMP/missing-offheap.args" BEAN_INDEX_BIN="$fake_bin" \
+# B4 (#97) default: no source flags => RocksDB primary, network-aware dir, secondary mode, capped
+# cache — the export gets the RocksDB flags and never --off-heap-index.
+fake_rocks="$TMP/rocks-primary"
+mkdir -p "$fake_rocks"
+FAKE_ARGS_FILE="$TMP/fake-rocks.args" BEAN_INDEX_BIN="$fake_bin" \
   "$ROOT/scripts/wingriders-v2-backfill-load.sh" \
   --network=mainnet \
-  --raw-out-dir="$TMP/raw-missing-offheap" \
-  --filtered-dir="$TMP/filtered-missing-offheap" \
+  --raw-out-dir="$TMP/raw-rocks" \
+  --filtered-dir="$TMP/filtered-rocks" \
   --immutabledb="$TMP/immutable" \
-  --run-id=test_missing_offheap \
-  --filter-only >"$TMP/missing-offheap.out" 2>"$TMP/missing-offheap.err"; then
-  echo "expected WingRiders export without off-heap index to fail" >&2
+  --rocksdb-index="$fake_rocks" \
+  --rocksdb-secondary-dir="$TMP/rocks-secondary" \
+  --run-id=test_rocks \
+  --filter-only >"$TMP/fake-rocks.out"
+grep -Fx -- "--rocksdb-index=$fake_rocks" "$TMP/fake-rocks.args" >/dev/null
+grep -Fx -- '--rocksdb-read-mode=secondary' "$TMP/fake-rocks.args" >/dev/null
+grep -Fx -- "--rocksdb-secondary-dir=$TMP/rocks-secondary" "$TMP/fake-rocks.args" >/dev/null
+if grep -F -- '--off-heap-index=' "$TMP/fake-rocks.args" >/dev/null; then
+  echo "expected the RocksDB source to omit --off-heap-index" >&2
   exit 1
 fi
-grep -F 'missing --off-heap-index for WingRiders datum-hash export' \
-  "$TMP/missing-offheap.err" >/dev/null
+
+# A missing RocksDB primary dir fails loudly (default source).
+if BEAN_INDEX_BIN="$fake_bin" "$ROOT/scripts/wingriders-v2-backfill-load.sh" \
+  --network=mainnet \
+  --raw-out-dir="$TMP/raw-rocks-missing" \
+  --filtered-dir="$TMP/filtered-rocks-missing" \
+  --immutabledb="$TMP/immutable" \
+  --rocksdb-index="$TMP/no-such-rocks" \
+  --run-id=test_rocks_missing \
+  --filter-only >/dev/null 2>"$TMP/rocks-missing.err"; then
+  echo "expected missing rocksdb index dir to fail" >&2
+  exit 1
+fi
+grep -F 'missing rocksdb index dir' "$TMP/rocks-missing.err" >/dev/null
+
+# The LSM fallback still validates its dir.
+if BEAN_INDEX_BIN="$fake_bin" "$ROOT/scripts/wingriders-v2-backfill-load.sh" \
+  --network=mainnet \
+  --raw-out-dir="$TMP/raw-lsm-missing" \
+  --filtered-dir="$TMP/filtered-lsm-missing" \
+  --immutabledb="$TMP/immutable" \
+  --source=lsm \
+  --off-heap-index="$TMP/no-such-lsm" \
+  --run-id=test_lsm_missing \
+  --filter-only >/dev/null 2>"$TMP/lsm-missing.err"; then
+  echo "expected missing off-heap index dir to fail" >&2
+  exit 1
+fi
+grep -F 'missing off-heap index dir' "$TMP/lsm-missing.err" >/dev/null
+
+# Source-selection plan (dry-run): default => rocksdb, network-aware; --off-heap-index => lsm;
+# --source=lsm => lsm; both indexes without --source => ambiguous; invalid --source rejected.
+"$ROOT/scripts/wingriders-v2-backfill-load.sh" \
+  --network=mainnet --dry-run >"$TMP/wr-dry-default.out"
+grep -F 'export_source=rocksdb' "$TMP/wr-dry-default.out" >/dev/null
+grep -F 'rocksdb_index=/srv/bean-index/rocksdb/mainnet/current' "$TMP/wr-dry-default.out" >/dev/null
+grep -F 'rocksdb_read_mode=secondary' "$TMP/wr-dry-default.out" >/dev/null
+grep -F 'rocksdb_secondary_dir=/srv/bean-index/scratch/rocks-secondary-mainnet' "$TMP/wr-dry-default.out" >/dev/null
+grep -F 'rocksdb_block_cache_mb=256' "$TMP/wr-dry-default.out" >/dev/null
+
+"$ROOT/scripts/wingriders-v2-backfill-load.sh" \
+  --network=preview --source=rocksdb --dry-run >"$TMP/wr-dry-preview.out"
+grep -F 'rocksdb_index=/srv/bean-index/rocksdb/preview/current' "$TMP/wr-dry-preview.out" >/dev/null
+grep -F 'rocksdb_secondary_dir=/srv/bean-index/scratch/rocks-secondary-preview' "$TMP/wr-dry-preview.out" >/dev/null
+
+BEAN_EXPORT_SOURCE=lsm "$ROOT/scripts/wingriders-v2-backfill-load.sh" \
+  --network=mainnet --dry-run >"$TMP/wr-dry-lsm-env.out"
+grep -F 'export_source=lsm' "$TMP/wr-dry-lsm-env.out" >/dev/null
+grep -F 'off_heap_index=/srv/bean-index/fg/mainnet-lsm-idx' "$TMP/wr-dry-lsm-env.out" >/dev/null
+
+"$ROOT/scripts/wingriders-v2-backfill-load.sh" \
+  --network=mainnet --off-heap-index="$TMP/offheap-index" --dry-run >"$TMP/wr-dry-lsm-flag.out"
+grep -F 'export_source=lsm' "$TMP/wr-dry-lsm-flag.out" >/dev/null
+grep -F "off_heap_index=$TMP/offheap-index" "$TMP/wr-dry-lsm-flag.out" >/dev/null
+
+if "$ROOT/scripts/wingriders-v2-backfill-load.sh" \
+  --network=mainnet --off-heap-index="$TMP/offheap-index" --rocksdb-index="$fake_rocks" \
+  --dry-run >/dev/null 2>"$TMP/wr-dry-ambig.err"; then
+  echo "expected ambiguous source (both indexes) to fail" >&2
+  exit 1
+fi
+grep -F 'ambiguous source' "$TMP/wr-dry-ambig.err" >/dev/null
+
+if "$ROOT/scripts/wingriders-v2-backfill-load.sh" \
+  --network=mainnet --source=bogus --dry-run >/dev/null 2>"$TMP/wr-dry-bad-source.err"; then
+  echo "expected invalid --source to fail" >&2
+  exit 1
+fi
+grep -F "source must be 'rocksdb' or 'lsm'" "$TMP/wr-dry-bad-source.err" >/dev/null
 
 fake_curl_dir="$TMP/fake-curl"
 mkdir -p "$fake_curl_dir"

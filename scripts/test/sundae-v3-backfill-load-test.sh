@@ -114,6 +114,12 @@ grep -Fx -- '--dex-only' "$TMP/fake.args" >/dev/null
 grep -Fx -- '--dex=SUNDAESWAP_V3' "$TMP/fake.args" >/dev/null
 grep -Fx -- '--experimental-sundae-v3-context-trades' "$TMP/fake.args" >/dev/null
 grep -Fx -- '--sundae-v3-fast-backfill' "$TMP/fake.args" >/dev/null
+# Passing --off-heap-index selects the LSM source and passes it through, no RocksDB flags.
+grep -Fx -- "--off-heap-index=$TMP/offheap" "$TMP/fake.args" >/dev/null
+if grep -F -- '--rocksdb-index=' "$TMP/fake.args" >/dev/null; then
+  echo "expected the LSM source to omit --rocksdb-index" >&2
+  exit 1
+fi
 grep -F 'OK filtered Sundae rows: pools=0 swaps=1' "$TMP/fake-filter.out" >/dev/null
 [ -f "$fake_filtered/dex_pool_state.jsonl" ] || {
   echo "expected empty filtered pool file" >&2
@@ -315,5 +321,100 @@ if "$ROOT/scripts/sundae-v3-backfill-load.sh" --network='mainnet;drop' --dry-run
   echo "expected bad network to fail" >&2
   exit 1
 fi
+
+# --- B4 (#97): RocksDB-primary source selection for the Sundae fast backfill ---
+
+# Default (no source signal) => RocksDB by-policy scan, network-aware primary dir, secondary mode,
+# capped block cache: the export gets the RocksDB flags and never --off-heap-index.
+fake_rocks="$TMP/rocks-primary"
+mkdir -p "$fake_rocks"
+FAKE_ARGS_FILE="$TMP/fake-rocks.args" BEAN_INDEX_BIN="$fake_bin" \
+  "$ROOT/scripts/sundae-v3-backfill-load.sh" \
+  --network=mainnet \
+  --raw-out-dir="$TMP/raw-rocks" \
+  --filtered-dir="$TMP/filtered-rocks" \
+  --immutabledb="$TMP/immutable" \
+  --rocksdb-index="$fake_rocks" \
+  --rocksdb-secondary-dir="$TMP/rocks-secondary" \
+  --allow-empty-pools \
+  --run-id=test_rocks \
+  --filter-only >"$TMP/fake-rocks.out"
+grep -Fx -- "--rocksdb-index=$fake_rocks" "$TMP/fake-rocks.args" >/dev/null
+grep -Fx -- '--rocksdb-read-mode=secondary' "$TMP/fake-rocks.args" >/dev/null
+grep -Fx -- "--rocksdb-secondary-dir=$TMP/rocks-secondary" "$TMP/fake-rocks.args" >/dev/null
+grep -Fx -- '--sundae-v3-fast-backfill' "$TMP/fake-rocks.args" >/dev/null
+if grep -F -- '--off-heap-index=' "$TMP/fake-rocks.args" >/dev/null; then
+  echo "expected the RocksDB source to omit --off-heap-index" >&2
+  exit 1
+fi
+
+# A missing RocksDB primary dir fails loudly (default source).
+if BEAN_INDEX_BIN="$fake_bin" "$ROOT/scripts/sundae-v3-backfill-load.sh" \
+  --network=mainnet \
+  --raw-out-dir="$TMP/raw-rocks-missing" \
+  --filtered-dir="$TMP/filtered-rocks-missing" \
+  --immutabledb="$TMP/immutable" \
+  --rocksdb-index="$TMP/no-such-rocks" \
+  --run-id=test_rocks_missing \
+  --filter-only >/dev/null 2>"$TMP/rocks-missing.err"; then
+  echo "expected missing rocksdb index dir to fail" >&2
+  exit 1
+fi
+grep -F 'missing rocksdb index dir' "$TMP/rocks-missing.err" >/dev/null
+
+# The LSM fallback still validates its dir.
+if BEAN_INDEX_BIN="$fake_bin" "$ROOT/scripts/sundae-v3-backfill-load.sh" \
+  --network=mainnet \
+  --raw-out-dir="$TMP/raw-lsm-missing" \
+  --filtered-dir="$TMP/filtered-lsm-missing" \
+  --immutabledb="$TMP/immutable" \
+  --source=lsm \
+  --off-heap-index="$TMP/no-such-lsm" \
+  --run-id=test_lsm_missing \
+  --filter-only >/dev/null 2>"$TMP/lsm-missing.err"; then
+  echo "expected missing off-heap index dir to fail" >&2
+  exit 1
+fi
+grep -F 'missing off-heap index dir' "$TMP/lsm-missing.err" >/dev/null
+
+# Source-selection plan (dry-run): default => rocksdb, network-aware; env / flag => lsm; both =>
+# ambiguous; invalid => rejected.
+"$ROOT/scripts/sundae-v3-backfill-load.sh" \
+  --network=mainnet --dry-run >"$TMP/sun-dry-default.out"
+grep -F 'export_source=rocksdb' "$TMP/sun-dry-default.out" >/dev/null
+grep -F 'rocksdb_index=/srv/bean-index/rocksdb/mainnet/current' "$TMP/sun-dry-default.out" >/dev/null
+grep -F 'rocksdb_read_mode=secondary' "$TMP/sun-dry-default.out" >/dev/null
+grep -F 'rocksdb_secondary_dir=/srv/bean-index/scratch/rocks-secondary-mainnet' "$TMP/sun-dry-default.out" >/dev/null
+grep -F 'rocksdb_block_cache_mb=256' "$TMP/sun-dry-default.out" >/dev/null
+
+"$ROOT/scripts/sundae-v3-backfill-load.sh" \
+  --network=preview --source=rocksdb --dry-run >"$TMP/sun-dry-preview.out"
+grep -F 'rocksdb_index=/srv/bean-index/rocksdb/preview/current' "$TMP/sun-dry-preview.out" >/dev/null
+grep -F 'rocksdb_secondary_dir=/srv/bean-index/scratch/rocks-secondary-preview' "$TMP/sun-dry-preview.out" >/dev/null
+
+BEAN_EXPORT_SOURCE=lsm "$ROOT/scripts/sundae-v3-backfill-load.sh" \
+  --network=mainnet --dry-run >"$TMP/sun-dry-lsm-env.out"
+grep -F 'export_source=lsm' "$TMP/sun-dry-lsm-env.out" >/dev/null
+grep -F 'off_heap_index=/srv/bean-index/fg/mainnet-lsm-idx' "$TMP/sun-dry-lsm-env.out" >/dev/null
+
+"$ROOT/scripts/sundae-v3-backfill-load.sh" \
+  --network=mainnet --off-heap-index="$TMP/offheap" --dry-run >"$TMP/sun-dry-lsm-flag.out"
+grep -F 'export_source=lsm' "$TMP/sun-dry-lsm-flag.out" >/dev/null
+grep -F "off_heap_index=$TMP/offheap" "$TMP/sun-dry-lsm-flag.out" >/dev/null
+
+if "$ROOT/scripts/sundae-v3-backfill-load.sh" \
+  --network=mainnet --off-heap-index="$TMP/offheap" --rocksdb-index="$fake_rocks" \
+  --dry-run >/dev/null 2>"$TMP/sun-dry-ambig.err"; then
+  echo "expected ambiguous source (both indexes) to fail" >&2
+  exit 1
+fi
+grep -F 'ambiguous source' "$TMP/sun-dry-ambig.err" >/dev/null
+
+if "$ROOT/scripts/sundae-v3-backfill-load.sh" \
+  --network=mainnet --source=bogus --dry-run >/dev/null 2>"$TMP/sun-dry-bad-source.err"; then
+  echo "expected invalid --source to fail" >&2
+  exit 1
+fi
+grep -F "source must be 'rocksdb' or 'lsm'" "$TMP/sun-dry-bad-source.err" >/dev/null
 
 echo "OK sundae-v3-backfill-load smoke"
