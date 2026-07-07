@@ -12,7 +12,11 @@ Apache-2.0.
 
 # Fold-free CNT export — CIP-25 mint metadata as a maintained RocksDB CF — PRD
 
-**Status:** Proposed (design/planning only; no production code in this change).
+**Status:** Implemented on `feat/cip25-metadata-cf` (schema v6, `Cf.ASSET_CIP25` +
+`Cip25RecordCodec` shared codec + `RocksDbReadView implements Cip25RecordSource` + fold-free export
+wiring + `Cip25BackfillMain`). Byte-identical gate (`Cip25CfVsFoldEquivalenceTest`), re-mint-rollback
+regression (`Regression_96_cip25_cf_stale_after_remint_rollback`), and jqwik
+equivalence-after-rollback (`RocksDbRollbackProperties`) green. Not deployed.
 **Companion:** [cip25-metadata-cf-foldfree-export-plan.md](cip25-metadata-cf-foldfree-export-plan.md)
 (phased implementation + tests).
 **Related:** [ADR-0039](../decisions/0039-rocksdb-primary-index-backend.md) (RocksDB is the primary

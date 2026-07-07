@@ -28,7 +28,11 @@ title: "ADR-0039: RocksDB is the primary index backend everywhere feasible; the 
 nodes on `idx` run `--backend=rocksdb` folded from genesis** — the persistent store at
 `/srv/bean-index/rocksdb/<net>/current` (46 GB Snappy-compressed on mainnet) carries every column
 family: `matches`, `spentAt`, `byAsset`, `byPolicy`, `byAddress`, `txById`, `assetSupply`,
-`assetFirstMint`, `assetHolderCount`, and more (`RocksDbIndex.java:124-147`).
+`assetFirstMint`, `assetHolderCount`, and more (`RocksDbIndex.java:124-152`). At **schema v6** the
+inventory added `assetMetadata` (`Cf.ASSET_CIP25`) — the per-asset latest positive-mint CIP-25
+(label-721) metadata, maintained incrementally on `apply`/`applySettled` so the CNT+metadata export
+reads it fold-free instead of re-folding the ImmutableDB
+([cip25-metadata-cf-foldfree-export-prd.md](../plan/cip25-metadata-cf-foldfree-export-prd.md), #96).
 
 The offline analytics **export** (`CntDexExportMain`) does **not** use that store. Its CNT path opens a
 *separate* LSM — `OffHeapIndex.openExisting(--off-heap-index)`, defaulting to

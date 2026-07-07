@@ -377,6 +377,21 @@ BEAN_INDEX_ROCKSDB_BLOCK_CACHE_MB=256 nix develop -c gradle :bean-index:cntDexEx
     --rocksdb-index=/srv/bean-index/rocksdb/mainnet/current --rocksdb-read-mode=secondary \
     --cip26-dir=<registry> --out-dir=<out>"
 # Fallback (LSM oracle): swap --rocksdb-index... for --off-heap-index=/srv/bean-index/fg/mainnet-lsm-idx
+#
+# FOLD-FREE CNT+metadata export (#96): with --cnt-only --token-metadata against a RocksDB store built
+# with CIP-25 capture (schema v6 ASSET_CIP25 CF; any from-genesis --backend=rocksdb node), CIP-25 is
+# read straight from the CF and NO --immutabledb is needed — the ~2h swap-inducing metadata fold is
+# gone. (DEX still needs --immutabledb; "fold-free" is scoped to CNT+metadata.)
+BEAN_INDEX_ROCKSDB_BLOCK_CACHE_MB=256 nix develop -c gradle :bean-index:cntDexExport \
+  -PcntDexExportArgs="--network=mainnet --cnt-only --token-metadata \
+    --rocksdb-index=/srv/bean-index/rocksdb/mainnet/current --rocksdb-read-mode=secondary \
+    --cip26-dir=<registry> --out-dir=<out>"
+# If the store predates CIP-25 capture (ASSET_CIP25 not current), the run fails fast with an actionable
+# message. Populate the CF once (one ImmutableDB fold, not a full 46 GB rebuild) via Cip25BackfillMain —
+# run it as a maintenance step on the PRIMARY (it writes; not concurrent with live follow):
+nix develop -c gradle :bean-index:cip25Backfill \
+  -Pcip25BackfillArgs="--rocksdb-index=/srv/bean-index/rocksdb/mainnet/current \
+    --immutabledb=/srv/bean-index/immutable/mainnet"
 
 # Tip-aligned frozen-tip diff (ADR-0039 §5.2, B3 option (a)). The node freezes a checkpoint on its
 # LIVE writer handle (only the primary can capture the current tip — a secondary snapshot is
