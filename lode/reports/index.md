@@ -116,3 +116,4 @@ title: "reports/ index"
 - [Forge adoption defect catalogue - fix status](2026-07-04-forge-adoption-defect-fixes.md)
 - [sentry-api ClickHouse query-cost profile (C2)](2026-07-04-sentry-api-query-cost-profile.md)
 - [Authoritative win-rate monitor + fate-source reconciliation (#161)](2026-07-06-forge-winrate-monitor.md)
+- [Sentry API performance profile and Cloudflare Workers Cache assessment](2026-07-07-sentry-api-performance-profile.md)

@@ -342,6 +342,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-07-04-forge-adoption-defect-fixes.md](reports/2026-07-04-forge-adoption-defect-fixes.md) — Forge adoption defect catalogue - fix status
 - [reports/2026-07-04-sentry-api-query-cost-profile.md](reports/2026-07-04-sentry-api-query-cost-profile.md) — sentry-api ClickHouse query-cost profile (C2)
 - [reports/2026-07-06-forge-winrate-monitor.md](reports/2026-07-06-forge-winrate-monitor.md) — Authoritative win-rate monitor + fate-source reconciliation (#161)
+- [reports/2026-07-07-sentry-api-performance-profile.md](reports/2026-07-07-sentry-api-performance-profile.md) — Sentry API performance profile and Cloudflare Workers Cache assessment
 - [reports/bean-index-query-profile/20260629T213932Z-query2/README.md](reports/bean-index-query-profile/20260629T213932Z-query2/README.md) — bean-index query profile 20260629T213932Z-query2
 - [reports/bean-index-query-profile/20260630Treadfix-final/README.md](reports/bean-index-query-profile/20260630Treadfix-final/README.md) — bean-index query profile 20260630Treadfix-final
 - [reports/bean-index-query-profile/20260630Trocksdb-promotion-8a9743336-query-s50-w10/README.md](reports/bean-index-query-profile/20260630Trocksdb-promotion-8a9743336-query-s50-w10/README.md) — bean-index query profile 20260630Trocksdb-promotion-8a9743336-query-s50-w10
