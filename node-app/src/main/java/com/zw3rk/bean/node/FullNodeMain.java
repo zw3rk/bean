@@ -2793,13 +2793,24 @@ public final class FullNodeMain {
         peerGovernorMode,
         rttView,
         configuredRoots == null ? java.util.Set.of() : java.util.Set.copyOf(configuredRoots));
-    // #77 follow-path fail-open: tell the follower which peers are the configured --peers seeds, so
-    // a
-    // header-validation false-reject served by the seed (or a quorum of distinct peers) fails OPEN
-    // —
-    // alert + hold, never ban-all-and-wedge (the tonight-outage amplifier). See FailOpenDecision.
-    follower.setSeedPeers(
-        configuredRoots == null ? java.util.Set.of() : java.util.Set.copyOf(configuredRoots));
+    // #77 follow-path fail-open + #183 trusted-peer re-anchor: tell the follower which peers are
+    // the
+    // operator's trust anchors. A header-validation false-reject served by a seed (or a quorum of
+    // distinct peers) fails OPEN — alert + hold, never ban-all-and-wedge (the tonight-outage
+    // amplifier; FailOpenDecision) — and a >k deep-fork from a trusted seed RE-ANCHORS onto its
+    // authoritative chain instead of banning it and wedging (TrustedPeerReanchorPolicy). The trust
+    // anchors are the configured --peers roots AND the single --target relay (both are operator-
+    // chosen), keyed by the host:port the multi-peer follow uses.
+    java.util.Set<String> trustAnchors = new java.util.LinkedHashSet<>();
+    if (configuredRoots != null) {
+      trustAnchors.addAll(configuredRoots);
+    }
+    // The single --target relay bean dials is also an operator-chosen trust anchor (keyed by the
+    // host:port the multi-peer follow uses). Inert when it is not in the peer set.
+    if (target != null && target.host() != null) {
+      trustAnchors.add(target.host() + ":" + target.port());
+    }
+    follower.setSeedPeers(java.util.Set.copyOf(trustAnchors));
     // #64: enable the warm/hot follow-loop split when --warm-pool is set. OFF (default) is a no-op
     // —
     // every connected peer stays hot (consumes), byte-identical to the flat connect-all follow.

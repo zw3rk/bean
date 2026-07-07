@@ -427,6 +427,16 @@ public final class MultiPeerFollower {
   static final long STALL_PEER_AHEAD_RECOVERY_MILLIS = 45_000;
 
   /**
+   * #183 (LF-2): the minimum gap between two RE-ANCHOR attempts onto the same trusted peer's chain.
+   * A trusted seed offering a {@code >k} fork is re-anchored to rather than banned, but if the
+   * re-anchor cannot yet complete (its common ancestor is not a stored block — a full re-sync is
+   * needed) we must not re-run the deep reorg on every selection tick. Backed off so the follow
+   * keeps making progress (reconnect/re-intersect re-anchors the fragment shallower over time)
+   * without thrashing the chain store.
+   */
+  static final long RE_ANCHOR_BACKOFF_MILLIS = 30_000;
+
+  /**
    * #88 fast peer-quality eviction. The producer orphans a forged block when it is behind / on a
    * stale tip at its leader slot; the parallel-follower study (#84) traced that to slow
    * ledger-peers not evicted fast enough — the 150 s {@link #STALL_RECOVERY_MILLIS} backstop is far
@@ -658,6 +668,13 @@ public final class MultiPeerFollower {
   private final Map<String, PeerSession> sessions = new ConcurrentHashMap<>();
   private final Object selectionMonitor = new Object();
   private long adopted; // guarded by selectionMonitor; for throttled progress logging
+  // #183 (LF-2): the last wall-clock time a trusted-peer deep-fork RE-ANCHOR was attempted, per
+  // peer. A trusted seed offering a chain that forks >k below our (wrong-fork) tip is re-anchored
+  // to — never banned — but the re-anchor is BOUNDED/backed off (RE_ANCHOR_BACKOFF_MILLIS) so a
+  // peer
+  // that can't yet be adopted (its common ancestor is not a stored block) does not thrash the reorg
+  // every selection tick. Guarded by selectionMonitor (only touched inside selectAndMaybeSwitch).
+  private final Map<String, Long> lastReanchorAttemptMillis = new HashMap<>();
   // #133: the highest validated cross-peer candidate block number, cached as a volatile long the
   // producer's forge gate reads O(1) — instead of scanning registry.candidateTips() on every (rare,
   // announce-critical) led slot. Refreshed on the FOLLOW path in selectAndMaybeSwitch (which
@@ -929,6 +946,12 @@ public final class MultiPeerFollower {
    */
   public void setSeedPeers(Set<String> seedPeers) {
     this.seedPeers = seedPeers == null ? Set.of() : Set.copyOf(seedPeers);
+    // #183 (LF-2): the configured seeds are the operator's trust anchors. Push them into the
+    // registry so a >k deep-fork (or any other adversary reason) can NEVER ban the seed and strand
+    // bean on its wrong fork — the seed defines canonical, so a deep divergence means bean must
+    // re-anchor onto the seed's chain, not ban the one peer that holds it. See
+    // TrustedPeerReanchorPolicy + selectAndMaybeSwitch's REJECTED_TOO_DEEP handling.
+    registry.setTrustedPeers(this.seedPeers);
   }
 
   /**
@@ -2497,6 +2520,21 @@ public final class MultiPeerFollower {
           // that
           // also stops us re-following a peer that keeps offering the bad fork.
           if (rollbackDeeperThanK(rollBackward.point())) {
+            // #183 (LF-2): an UNTRUSTED peer's k+-deep RollBackward is dropped + banned (as
+            // before).
+            // But a TRUSTED seed's deep RollBackward is a re-anchor request onto its authoritative
+            // chain, not an attack — never ban it (that would strand bean + wedge it). We still
+            // roll
+            // NOTHING here (this ChainSync gate never truncates settled history); the committed
+            // re-anchor happens in selectAndMaybeSwitch's REJECTED_TOO_DEEP path once the seed's
+            // fragment out-scores our wrong-fork tip. Drop this peer's cursor so it re-intersects.
+            if (TrustedPeerReanchorPolicy.isTrusted(peer, seedPeers)) {
+              System.err.printf(
+                  "[multipeer] trusted seed %s requested a rollback to %s deeper than k=%d — NOT"
+                      + " banning (it is authoritative); re-intersecting to re-anchor (#183)%n",
+                  peer, rollBackward.point(), securityParamK);
+              return false;
+            }
             registry.ban(peer);
             System.err.printf(
                 "[multipeer] peer %s BANNED — rollback to %s is deeper than k=%d below our tip;"
@@ -2650,9 +2688,26 @@ public final class MultiPeerFollower {
           new ChainDbReorgExecutor(chainDb, coordinator, branchBuilderFor(session));
       ChainSelection.Outcome outcome = executor.execute(fragment.anchorHash(), fragment.headers());
       if (outcome == ChainSelection.Outcome.REJECTED_TOO_DEEP) {
-        registry.ban(peer); // a >k fork honest Praos never requires
-        System.err.printf("[multipeer] peer %s BANNED — fork deeper than k%n", peer);
-      } else if (outcome == ChainSelection.Outcome.SWITCHED) {
+        // #183 (LF-2): a candidate whose preferred chain forks DEEPER THAN k below our tip. The ban
+        // here is a long-range-attack defense for UNTRUSTED peers — honest Praos never needs a >k
+        // fork. But when the peer is an operator-configured TRUSTED seed/bootstrap, that same
+        // divergence means BEAN adopted the wrong fork (a minority fork after a fast resync, or a
+        // testnet respin), NOT that the seed is attacking: the seed is authoritative. Banning it
+        // strands bean on its wrong fork with no path back to canonical and WEDGES the node (the
+        // live symptom: frozen at block N while the seed held a validated chain ahead). So a
+        // trusted
+        // peer is NEVER banned — instead we RE-ANCHOR onto its chain via a bounded deep rollback.
+        switch (TrustedPeerReanchorPolicy.onDeepFork(peer, seedPeers)) {
+          case BAN -> {
+            registry.ban(
+                peer); // a >k fork honest Praos never requires (untrusted → attack defense)
+            System.err.printf("[multipeer] peer %s BANNED — fork deeper than k%n", peer);
+          }
+          case REANCHOR ->
+              outcome = reAnchorToTrustedPeer(peer, fragment, session); // never ban the seed
+        }
+      }
+      if (outcome == ChainSelection.Outcome.SWITCHED) {
         adopted++;
         // #168 (LX2): the fragment's last header is now bean's canonical tip. Feed its Dijkstra
         // Leios header format (10- vs 12-field) to the detector so a producer in AUTO mode
@@ -2706,6 +2761,68 @@ public final class MultiPeerFollower {
                 });
       }
     }
+  }
+
+  /**
+   * #183 (LF-2): re-anchor onto an operator-trusted seed's authoritative chain after our reorg was
+   * refused as a {@code >k} fork. The seed defines canonical, so a deep divergence means bean is on
+   * the wrong fork (a minority fork after a fast resync, or a testnet respin) and must roll back
+   * past {@code k} to converge — the alternative (banning the seed) removes the only peer holding
+   * canonical and wedges the node. This retries the reorg with the depth bound bypassed ({@link
+   * ChainDbReorgExecutor} {@code allowDeepRollback=true}), which is safe <em>only</em> because the
+   * peer is trusted; every other check (the common ancestor must be a real stored block; the branch
+   * must link) is unchanged, so it never fabricates history.
+   *
+   * <p><b>Bounded, non-thrashing.</b> The re-anchor runs at most once per {@link
+   * #RE_ANCHOR_BACKOFF_MILLIS} per peer: when the deep reorg can complete (the common ancestor is
+   * still a stored block, the usual case within the retained volatile fragment) it adopts and
+   * returns {@link ChainSelection.Outcome#SWITCHED}; when it cannot yet (the ancestor settled off
+   * the store — a full re-sync is needed) it holds without banning, letting the reconnect /
+   * multi-point re-intersect (#67) re-anchor the fragment shallower over the following ticks.
+   * Called under {@code selectionMonitor}.
+   *
+   * @return {@link ChainSelection.Outcome#SWITCHED} if the re-anchor adopted the trusted chain,
+   *     else {@link ChainSelection.Outcome#REJECTED_TOO_DEEP} (held, never banned)
+   */
+  private ChainSelection.Outcome reAnchorToTrustedPeer(
+      String peer, CandidateFragment fragment, PeerSession session) {
+    long now = System.currentTimeMillis();
+    Long last = lastReanchorAttemptMillis.get(peer);
+    if (last != null && now - last < RE_ANCHOR_BACKOFF_MILLIS) {
+      // Backing off: a very recent re-anchor attempt did not stick. Do NOT re-run the deep reorg
+      // this tick (the seed stays followed + unbanned; the fragment re-anchors on reconnect).
+      return ChainSelection.Outcome.REJECTED_TOO_DEEP;
+    }
+    lastReanchorAttemptMillis.put(peer, now);
+    long ourBlockNo = chainDbTipView().map(SelectView::blockNo).orElse(Long.MIN_VALUE);
+    long trustedBlockNo = fragment.tip().map(SelectView::blockNo).orElse(Long.MIN_VALUE);
+    System.err.printf(
+        "[multipeer] trusted seed %s offers a chain forked deeper than k below our tip (our block"
+            + " %d, seed block %d) — RE-ANCHORING onto the trusted canonical chain instead of"
+            + " banning (bean was on the wrong fork; #183)%n",
+        peer, ourBlockNo, trustedBlockNo);
+    // Retry the reorg with the depth bound bypassed — trusted-only. Reuses the exact same branch
+    // builder (BlockFetch of the fragment's validated headers) as the normal path.
+    ChainDbReorgExecutor deepExecutor =
+        new ChainDbReorgExecutor(
+            chainDb, coordinator, branchBuilderFor(session), /* allowDeepRollback= */ true);
+    ChainSelection.Outcome outcome =
+        deepExecutor.execute(fragment.anchorHash(), fragment.headers());
+    if (outcome == ChainSelection.Outcome.SWITCHED) {
+      lastReanchorAttemptMillis.remove(peer); // converged — clear the backoff
+      System.err.printf(
+          "[multipeer] RE-ANCHORED onto trusted seed %s → adopted its chain (deep rollback past"
+              + " k)%n",
+          peer);
+    } else {
+      System.err.printf(
+          "[multipeer] trusted seed %s re-anchor pending (outcome=%s) — common ancestor not yet a"
+              + " stored block; holding (NOT banned), awaiting a shallower re-intersect%n",
+          peer, outcome);
+      // Normalise a non-switch to REJECTED_TOO_DEEP so the caller neither adopts nor bans.
+      outcome = ChainSelection.Outcome.REJECTED_TOO_DEEP;
+    }
+    return outcome;
   }
 
   /**

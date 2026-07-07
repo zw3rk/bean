@@ -952,4 +952,53 @@ final class MultiPeerFollowerTest {
         db.tip().orElseThrow().blockNo(),
         "the settled chain is untouched — no destructive truncation");
   }
+
+  /**
+   * #183 (LF-2), test (a)/(c). The SAME k+-deep RollBackward from an operator-TRUSTED seed
+   * (configured via {@code --peers} / {@code --target}) must NOT ban it — the seed is
+   * authoritative, so a deep divergence means bean is on the wrong fork and must re-anchor, not
+   * remove the one peer holding canonical (which wedged the live leios follow: seed banned "fork
+   * deeper than k", frozen at block 17246 while the seed held block 18431). The settled chain is
+   * still never truncated at this ChainSync gate; the committed re-anchor happens in
+   * selectAndMaybeSwitch.
+   */
+  @Test
+  @Timeout(10)
+  void deepRollbackFromATrustedSeedIsNeverBanned(@TempDir java.nio.file.Path dir) {
+    ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2160);
+    byte[] prev = new byte[0];
+    byte[] block1 = null;
+    byte[] tip = null;
+    for (int n = 0; n <= 5; n++) {
+      byte[] h = hdr(n, 100L * n, prev, 0x40);
+      db.addBlock(toBlock(h));
+      prev = hashOf(h);
+      if (n == 1) {
+        block1 = hashOf(h);
+      }
+      if (n == 5) {
+        tip = hashOf(h);
+      }
+    }
+    ScriptedPeer peer =
+        new ScriptedPeer(
+            Point.at(500, tip),
+            List.of(
+                new ChainSyncMessage.RollBackward(Point.at(500, tip), ANY_TIP),
+                new ChainSyncMessage.RollBackward(Point.at(100, block1), ANY_TIP))); // depth 4 > k
+    MultiPeerFollower f = follower(db, true, peer);
+    f.setSecurityParam(2); // k=2 — rolling to block 1 is depth 4 > k
+    f.setSeedPeers(Set.of("trustedSeed")); // the operator's trust anchor (#183)
+
+    f.runPeer("trustedSeed", () -> !peer.exhausted());
+
+    assertFalse(
+        f.registry().isBanned("trustedSeed"),
+        "an operator-trusted seed is NEVER banned on a >k rollback (#183)");
+    assertTrue(f.registry().isTrusted("trustedSeed"), "the seed is recognised as a trust anchor");
+    assertEquals(
+        5,
+        db.tip().orElseThrow().blockNo(),
+        "the settled chain is still untouched at the ChainSync gate — no destructive truncation");
+  }
 }
