@@ -45,6 +45,16 @@ import java.util.List;
  * <pre>
  *   … OBS-line collector … | gradle -q :node-app:relayTipWavefront -PwavefrontArgs="--csv"
  * </pre>
+ *
+ * <p>The {@code --hb-csv} mode (TW-1d / task #180) projects the {@code 💓 [relay …]} heartbeat
+ * lines the collector ALSO scrapes into the per-region convergence series ({@link
+ * HeartbeatWavefront}) — the REGULAR, all-6-regions source for Panel&nbsp;B, complementing the
+ * sparse arrivals of {@code --csv}. Both read the same interleaved {@code OBS}+{@code HB} collector
+ * stream:
+ *
+ * <pre>
+ *   … collector … | gradle -q :node-app:relayTipWavefront -PwavefrontArgs="--hb-csv"
+ * </pre>
  */
 public final class TipWavefrontMain {
 
@@ -66,16 +76,37 @@ public final class TipWavefrontMain {
    * wavefront as CSV (one row per block×region). Emits ALL aligned blocks — the R renderer windows
    * Panel A itself and needs the full history for the convergence panel. Testable without stdin.
    */
-  public static String runCsv(List<String> obsLines) {
-    return TipWavefront.csv(obsLines);
+  public static String runCsv(List<String> lines) {
+    return TipWavefront.csv(lines);
   }
 
   /**
-   * Whether the args select the {@code --csv} projection (else the default {@code --aggregate}).
+   * The pure heartbeat CSV projection (TW-1d / #180): parse the collected {@code HB} lines and emit
+   * the per-region convergence series as CSV. The collector interleaves {@code OBS} (arrivals) and
+   * {@code HB} (heartbeats) on one stream; each projection parses only its own tag, so the same
+   * collected lines drive both {@code --csv} and {@code --hb-csv}. Testable without stdin.
+   */
+  public static String runHbCsv(List<String> lines) {
+    return HeartbeatWavefront.hbCsv(lines);
+  }
+
+  /**
+   * Whether the args select the {@code --csv} (arrival wavefront) projection — the default is the
+   * {@code --aggregate} console table.
    */
   static boolean isCsv(String[] args) {
     for (String a : args) {
       if ("--csv".equals(a)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Whether the args select the {@code --hb-csv} (heartbeat convergence series) projection. */
+  static boolean isHbCsv(String[] args) {
+    for (String a : args) {
+      if ("--hb-csv".equals(a)) {
         return true;
       }
     }
@@ -105,6 +136,14 @@ public final class TipWavefrontMain {
         lines.add(line);
       }
     }
-    System.out.print(isCsv(args) ? runCsv(lines) : run(lines, recent));
+    String out;
+    if (isHbCsv(args)) {
+      out = runHbCsv(lines);
+    } else if (isCsv(args)) {
+      out = runCsv(lines);
+    } else {
+      out = run(lines, recent);
+    }
+    System.out.print(out);
   }
 }

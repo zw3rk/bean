@@ -48,6 +48,46 @@ final class TipWavefrontMainTest {
     assertTrue(TipWavefrontMain.isCsv(new String[] {"--recent", "5", "--csv"}));
     assertFalse(TipWavefrontMain.isCsv(new String[] {"--aggregate"}));
     assertFalse(TipWavefrontMain.isCsv(new String[] {}));
+    // --hb-csv is a distinct flag, not matched by isCsv (they route to different projections).
+    assertFalse(TipWavefrontMain.isCsv(new String[] {"--hb-csv"}));
+  }
+
+  @Test
+  void isHbCsvDetectsTheFlag() {
+    assertTrue(TipWavefrontMain.isHbCsv(new String[] {"--hb-csv"}));
+    assertFalse(TipWavefrontMain.isHbCsv(new String[] {"--csv"}));
+    assertFalse(TipWavefrontMain.isHbCsv(new String[] {"--aggregate"}));
+    assertFalse(TipWavefrontMain.isHbCsv(new String[] {}));
+  }
+
+  @Test
+  void runHbCsvProjectsTheHeartbeatSeriesFromTheInterleavedStream() {
+    // The collector interleaves OBS (arrivals) + HB (heartbeats); --hb-csv parses only the HB
+    // lines.
+    String arrival = TipWavefront.toObsTsv("framachine0", "fra", tip(50000, 1000, "aabbccdd"));
+    String beat =
+        HeartbeatWavefront.toHbTsv(
+            "framachine0",
+            "fra",
+            "2022-11-05T12:00:00Z",
+            new RelayHeartbeat.Sample(
+                    0L,
+                    "preview",
+                    1000000,
+                    50000,
+                    5L,
+                    false,
+                    false,
+                    RelayHeartbeat.FLEET_MAX_UNKNOWN,
+                    1,
+                    2,
+                    5,
+                    7)
+                .logLine());
+    String csv = TipWavefrontMain.runHbCsv(List.of("noise", arrival, beat));
+    assertTrue(csv.startsWith(HeartbeatWavefront.HB_CSV_HEADER + "\n"), csv);
+    assertTrue(csv.contains("preview,fra,framachine0,"), csv);
+    assertTrue(csv.contains(",50000,1000000"), csv); // blk,slot from the heartbeat
   }
 
   @Test

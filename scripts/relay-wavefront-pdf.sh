@@ -34,6 +34,9 @@ fi
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="${RELAY_WAVEFRONT_PDF_OUT:-$REPO/reports/bean-relay-wavefront.pdf}"
 CSV="${RELAY_WAVEFRONT_CSV:-$REPO/reports/relay-wavefront/bean-relay-wavefront.csv}"
+# The companion heartbeat CSV (TW-1d / #180) is the convergence source for Panel B. The renderer
+# derives this exact `<csv>-hb.csv` path automatically, so keep the naming in lockstep with the R.
+HB_CSV="${CSV%.csv}-hb.csv"
 mkdir -p "$(dirname "$OUT")" "$(dirname "$CSV")"
 
 # Make nix reachable even from a bare PATH (a launchd/cron caller has a minimal PATH).
@@ -45,26 +48,32 @@ export PATH="/nix/var/nix/profiles/default/bin:$HOME/.nix-profile/bin:/opt/homeb
 FLY=(nix develop --accept-flake-config .#sentry-fly -c)
 GRADLE=(nix develop --accept-flake-config -c gradle)
 
-# --- 1. collect + align → CSV (best-effort; empty-safe) ---------------------------------------------
-# Unless a ready CSV is supplied (RELAY_WAVEFRONT_CSV_PROVIDED, e.g. a test), scrape [tip-arrival]
-# lines off the fleet and pipe them through the aggregator's --csv projection. The nix dev shell's
-# shellHook echoes a one-line banner to stdout ahead of the CSV, so we keep only the header row
-# onward (sed from the `net,block_no` header). A collect/aggregate failure or an empty scrape yields
-# an empty CSV → the renderer draws the phase-2 "no arrival data" note.
+# --- 1. collect ONCE → align twice → arrival CSV + heartbeat CSV (best-effort; empty-safe) ----------
+# Unless ready CSVs are supplied (RELAY_WAVEFRONT_CSV_PROVIDED, e.g. a test), scrape the fleet ONCE
+# (the collector emits interleaved OBS arrivals + HB heartbeats) into a temp file, then run the
+# aggregator TWICE over it — `--csv` → the arrival wavefront (Panels A/C + the ideal-frontier column),
+# `--hb-csv` → the per-region heartbeat convergence series (Panel B). Collecting once avoids a second
+# 45 s fly-logs stream. The nix dev shell's shellHook echoes a one-line banner to stdout ahead of the
+# CSV, so each projection keeps only the real header row onward. Any failure/empty scrape leaves the
+# CSV empty → the renderer draws the phase-2 "no arrival data" note.
 if [ -z "${RELAY_WAVEFRONT_CSV_PROVIDED:-}" ]; then
-  raw="$CSV.raw"
+  raw="$CSV.collected"
   if RELAY_WAVEFRONT_FIXTURE="${RELAY_WAVEFRONT_FIXTURE:-}" \
      "${FLY[@]}" sh -c "cd '$REPO/cloud/relay-fly' && bash '$REPO/scripts/relay-tip-wavefront.sh'" 2>/dev/null \
-       | "${GRADLE[@]}" -q --console=plain :node-app:relayTipWavefront -PwavefrontArgs="--csv" 2>/dev/null \
        > "$raw"; then
-    sed -n '/^net,block_no/,$p' "$raw" > "$CSV"
+    # arrival wavefront CSV (OBS lines → aligned per-block rows + forge_ms_abs reference column)
+    if "${GRADLE[@]}" -q --console=plain :node-app:relayTipWavefront -PwavefrontArgs="--csv" \
+         < "$raw" 2>/dev/null | sed -n '/^net,block_no/,$p' > "$CSV"; then :; else : > "$CSV"; fi
+    # heartbeat convergence CSV (HB lines → per-region tip-over-time rows)
+    if "${GRADLE[@]}" -q --console=plain :node-app:relayTipWavefront -PwavefrontArgs="--hb-csv" \
+         < "$raw" 2>/dev/null | sed -n '/^net,region,machine/,$p' > "$HB_CSV"; then :; else : > "$HB_CSV"; fi
   else
-    : > "$CSV"  # collect/aggregate failed (no fly, no data, or the emit isn't deployed) — empty-safe
+    : > "$CSV"; : > "$HB_CSV"  # collect failed (no fly, no data, or the emit isn't deployed) — empty-safe
   fi
   rm -f "$raw"
-  if [ ! -s "$CSV" ]; then
-    echo "relay-wavefront-pdf.sh: no arrival data collected (fly/gradle unavailable or the relay" >&2
-    echo "  arrival-emit is not deployed yet — phase 2) → rendering the empty-safe PDF" >&2
+  if [ ! -s "$CSV" ] && [ ! -s "$HB_CSV" ]; then
+    echo "relay-wavefront-pdf.sh: no arrival/heartbeat data collected (fly/gradle unavailable or the" >&2
+    echo "  relay emit is not deployed yet — phase 2) → rendering the empty-safe PDF" >&2
   fi
 fi
 

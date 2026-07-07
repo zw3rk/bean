@@ -16,12 +16,14 @@
  */
 package com.zw3rk.bean.node.relay;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalLong;
 
 /**
  * The align/render half of the tip-diffusion wavefront (TW-1 / task #173). It takes the {@link
@@ -216,10 +218,78 @@ public final class TipWavefront {
    * The header of the wavefront CSV the R renderer ({@code scripts/relay-wavefront-plot.R}) reads.
    * One row per {@code (block, region-arrival)}. The renderer tolerates missing columns, so the
    * schema is forward/backward compatible — an older CSV without a trailing column still plots.
+   *
+   * <p>{@code forge_ms_abs} (TW-1d / #180) is the block's IDEAL forge wall-clock (epoch ms) =
+   * {@link #slotAnchorMillis slot-0 anchor} + {@code slot × 1s}; it is the same for every
+   * region-row of a block. The renderer draws it as the dashed "ideal frontier" reference on the
+   * convergence panel — where a fully-caught-up region's tip would sit — so each region's lag is
+   * visible.
    */
   public static final String CSV_HEADER =
       "net,block_no,slot,hash,region,machine,via,arrival_ms_abs,delta_ms,is_leader,"
-          + "slowest_hop_ms,spread_ms";
+          + "slowest_hop_ms,spread_ms,forge_ms_abs";
+
+  // ---- expected (ideal-frontier) slot↔wall-clock map (TW-1d / #180) ----------------------------
+
+  /** Shelley-onward slots are exactly 1&nbsp;second — the linear slot↔wall-clock step. */
+  static final long SLOT_LENGTH_MS = 1000L;
+
+  /**
+   * Verified slot-0 wall-clock anchors (epoch ms) for a 1&nbsp;s-slot linear map on the nets bean
+   * forges on, matching {@code FullNodeMain.networkSystemStart} / {@code
+   * Regression_preprod_byron_slot_offset}:
+   *
+   * <ul>
+   *   <li><b>preview</b> = {@code 2022-10-25T00:00:00Z} — Shelley-from-genesis, so the genesis
+   *       {@code systemStart} IS slot 0.
+   *   <li><b>preprod</b> = {@code 2022-06-20T00:00:00Z} — the <b>Byron-corrected</b> virtual
+   *       anchor, NOT the genesis {@code systemStart} {@code 2022-06-01}. Preprod (like mainnet)
+   *       has a 4-Byron-epoch / 86,400-slot prefix at 20&nbsp;s, so a naive {@code systemStart ×
+   *       1s} is ~19 days off; anchoring 86,400&nbsp;s (= the prefix slots × 1s) earlier makes
+   *       {@code slotAt(2022-06-21) == 86,400}, the true absolute slot for every Shelley-era slot.
+   * </ul>
+   *
+   * <p>Other nets (leios/Musashi magic-164, unknown) have no constant here and fall back to the
+   * data-derived fit in {@link #slotAnchorMillis} — robust to their own (moving) genesis + to
+   * Byron.
+   */
+  static final Map<String, Long> SLOT0_ANCHOR_MS =
+      Map.of(
+          "preview", Instant.parse("2022-10-25T00:00:00Z").toEpochMilli(),
+          "preprod", Instant.parse("2022-06-20T00:00:00Z").toEpochMilli());
+
+  /** The ideal forge wall-clock (epoch ms) of a block: {@code anchor + slot × 1s}. */
+  static long forgeMillis(long anchorMillis, long slot) {
+    return anchorMillis + slot * SLOT_LENGTH_MS;
+  }
+
+  /**
+   * The slot-0 wall-clock anchor (epoch ms) for {@code net}, used to draw the ideal-frontier
+   * reference line. A verified 1&nbsp;s-slot constant when the net is known ({@link
+   * #SLOT0_ANCHOR_MS}); otherwise a <b>data-derived fit</b>: the median over the net's blocks of
+   * {@code (leaderArrival − slot × 1s)}, since the leader (earliest) adoption ≈ the block's forge
+   * time. This self-calibrates per net with no genesis dependency — sidestepping the Byron-slot
+   * gotcha and any moving testnet genesis (Synthetic ground truth — CLAUDE.md). Empty when the net
+   * is unknown and no block carries a positive slot (nothing to fit).
+   */
+  public static OptionalLong slotAnchorMillis(String net, List<BlockWavefront> netWaves) {
+    Long known = SLOT0_ANCHOR_MS.get(net);
+    if (known != null) {
+      return OptionalLong.of(known);
+    }
+    long[] fits =
+        netWaves.stream()
+            .filter(w -> w.slot() > 0)
+            .mapToLong(w -> w.firstMillis() - w.slot() * SLOT_LENGTH_MS)
+            .sorted()
+            .toArray();
+    if (fits.length == 0) {
+      return OptionalLong.empty();
+    }
+    int n = fits.length;
+    long median = (n % 2 == 1) ? fits[n / 2] : (fits[n / 2 - 1] + fits[n / 2]) / 2;
+    return OptionalLong.of(median);
+  }
 
   /**
    * The full CSV pipeline: parse the collected {@code OBS} lines, align by block hash across the
@@ -241,9 +311,23 @@ public final class TipWavefront {
    * trivial). Always emits the header — an empty set yields a header-only CSV (never a crash).
    */
   public static String toCsv(List<BlockWavefront> waves) {
+    // The ideal-frontier anchor is PER NET (a CSV can carry preview+preprod+leios); compute each
+    // net's slot-0 anchor once from all its blocks, then emit forge_ms_abs = anchor + slot×1s.
+    Map<String, List<BlockWavefront>> byNet = new LinkedHashMap<>();
+    for (BlockWavefront w : waves) {
+      byNet.computeIfAbsent(w.net(), k -> new ArrayList<>()).add(w);
+    }
+    Map<String, OptionalLong> anchorByNet = new LinkedHashMap<>();
+    byNet.forEach((net, ws) -> anchorByNet.put(net, slotAnchorMillis(net, ws)));
+
     StringBuilder sb = new StringBuilder();
     sb.append(CSV_HEADER).append('\n');
     for (BlockWavefront w : waves) {
+      OptionalLong anchor = anchorByNet.getOrDefault(w.net(), OptionalLong.empty());
+      // Empty (unknown net, no slot to fit) ⇒ a blank cell → R reads it as NA and simply omits the
+      // reference line for that net, never crashing (schema-optional-safe).
+      String forge =
+          anchor.isPresent() ? Long.toString(forgeMillis(anchor.getAsLong(), w.slot())) : "";
       for (Arrival a : w.arrivals()) {
         sb.append(
             String.join(
@@ -259,7 +343,8 @@ public final class TipWavefront {
                 Long.toString(a.deltaMillis()),
                 a.deltaMillis() == 0 ? "true" : "false",
                 Long.toString(w.slowestHopMillis()),
-                Long.toString(w.spreadMillis())));
+                Long.toString(w.spreadMillis()),
+                forge));
         sb.append('\n');
       }
     }

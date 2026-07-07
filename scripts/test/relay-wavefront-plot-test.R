@@ -42,6 +42,10 @@ run <- function(args) {
 }
 nonempty_pdf <- function(path) file.exists(path) && file.size(path) > 1000
 
+# Write large epoch-ms (heartbeat ts_ms / forge_ms_abs) as FULL integers, not scientific — faithful
+# to the Java aggregator's Long.toString output (which the real renderer parses).
+options(scipen = 999)
+
 tmp <- tempfile("relay-wf-"); dir.create(tmp)
 p <- function(name) file.path(tmp, name)
 
@@ -94,11 +98,75 @@ r <- run(c(p("wavefront.csv"), p("out.pdf")))
 check("populated: renders, exit 0", r$status == 0L)
 check("populated: non-empty PDF written", nonempty_pdf(p("out.pdf")))
 check("populated: all 3 net sections rendered", has(r$text, "rendered 3 net section(s): preview preprod leios"))
-check("populated: preview per-net marker (2 blocks, 3 regions)", has(r$text, "net preview: 2 block(s), 3 region(s)"))
-check("populated: leios per-net marker (7 blocks, 4 regions)", has(r$text, "net leios: 7 block(s), 4 region(s)"))
+# No heartbeat CSV here ⇒ 0 heartbeat-region(s), and Panel B FALLS BACK to the arrival series
+# (still a valid render). The heartbeat path is exercised in (a2)/(b2) below.
+check("populated: preview per-net marker (2 blocks, 3 arrival-regions, 0 heartbeat)",
+      has(r$text, "net preview: 2 block(s), 3 arrival-region(s), 0 heartbeat-region(s)"))
+check("populated: leios per-net marker (7 blocks, 4 arrival-regions, 0 heartbeat)",
+      has(r$text, "net leios: 7 block(s), 4 arrival-region(s), 0 heartbeat-region(s)"))
 # The direct/anycast-fed vs swarm-fed feed split is derived from `via` and surfaces in the marker.
 check("populated: leios feed split reported (Panel C signal)", has(r$text, "hops direct/anycast="))
 check("populated: leios slowest hop surfaced", has(r$text, "max slowest-hop"))
+
+# ══════════════════════════════════════════════════════════════════════════════
+# (a2) HEARTBEAT CONVERGENCE (TW-1d / #180) — Panel B from 💓 heartbeats: ALL 6 regions +
+#      the dashed ideal-frontier reference line. A coherent preview scenario in REAL epoch-ms so
+#      the heartbeat series (ts_ms) and the arrival reference (forge_ms_abs) share one wall-clock.
+# ══════════════════════════════════════════════════════════════════════════════
+cat("(a2) HEARTBEAT CONVERGENCE — Panel B all-6-regions + ideal-frontier line:\n")
+
+HB_COLS <- c("net", "region", "machine", "ts_ms", "iso_ts", "blk", "slot")  # HeartbeatWavefront.HB_CSV_HEADER
+T0 <- 1667649600000                                    # 2022-11-05T12:00:00Z, epoch ms
+# Arrival CSV with forge_ms_abs (the ideal forge wall-clock per block = anchor + slot×1s), coherent
+# with the heartbeat timestamps: three preview blocks ~20 s apart, fra leader + iad/gru laggards.
+mk_block_forge <- function(blk, slot, forge_ms, base_ms, regions, deltas, vias) {
+  ord <- order(deltas); regions <- regions[ord]; deltas <- deltas[ord]; vias <- vias[ord]
+  gaps <- diff(deltas); slowest <- if (length(gaps)) max(gaps) else 0
+  data.frame(net = "preview", block_no = blk, slot = slot, hash = sprintf("%08x", blk),
+             region = regions, machine = sprintf("%smachine0", regions), via = vias,
+             arrival_ms_abs = base_ms + deltas, delta_ms = deltas,
+             is_leader = ifelse(deltas == 0, "true", "false"),
+             slowest_hop_ms = slowest, spread_ms = max(deltas),
+             forge_ms_abs = forge_ms, stringsAsFactors = FALSE)
+}
+arr <- do.call(rbind, lapply(0:2, function(k)
+  mk_block_forge(50000 + k, 1000000 + k * 20, T0 + k * 20000, T0 + k * 20000,
+                 c("fra", "iad", "gru"), c(0, 300, 900), c("pull", "push", "swarm-hdr"))))
+write.csv(arr, p("wf2.csv"), row.names = FALSE)
+
+# Heartbeat CSV covering ALL 6 regions (fra/iad/sjc/sin/nrt/gru), 3 ticks each; gru lags 1 block.
+mk_hb <- function(region, blks, lag = 0) {
+  ticks <- 0:(length(blks) - 1)
+  data.frame(net = "preview", region = region, machine = sprintf("%smachine0", region),
+             ts_ms = T0 + ticks * 15000,
+             iso_ts = format(as.POSIXct((T0 + ticks * 15000) / 1000, origin = "1970-01-01", tz = "UTC"),
+                             "%Y-%m-%dT%H:%M:%SZ"),
+             blk = blks - lag, slot = 1000000 + ticks * 15, stringsAsFactors = FALSE)
+}
+base_blks <- c(50000, 50001, 50002)
+hb <- do.call(rbind, c(
+  lapply(c("fra", "iad", "sjc", "sin", "nrt"), function(r) mk_hb(r, base_blks)),
+  list(mk_hb("gru", base_blks, lag = 1))))                # gru trails by 1 block every tick
+stopifnot(all(HB_COLS %in% names(hb)))
+write.csv(hb, p("wf2-hb.csv"), row.names = FALSE)         # the DERIVED companion path (<csv>-hb.csv)
+
+r2 <- run(c(p("wf2.csv"), p("out2.pdf")))                 # hb auto-discovered next to the arrival CSV
+check("heartbeat: renders, exit 0", r2$status == 0L)
+check("heartbeat: non-empty PDF written", nonempty_pdf(p("out2.pdf")))
+# The whole point of #180: Panel B covers ALL 6 heartbeat regions, even though arrivals sampled 3.
+check("heartbeat: marker reports 3 arrival- but 6 HEARTBEAT-region(s)",
+      has(r2$text, "net preview: 3 block(s), 3 arrival-region(s), 6 heartbeat-region(s)"))
+
+# Same arrival CSV but with NO forge_ms_abs column (older emitter): Panel B still renders from the
+# heartbeats, just without the reference line — no crash.
+arr_noforge <- arr[, setdiff(names(arr), "forge_ms_abs")]
+write.csv(arr_noforge, p("wf2b.csv"), row.names = FALSE)
+write.csv(hb, p("wf2b-hb.csv"), row.names = FALSE)
+r2b <- run(c(p("wf2b.csv"), p("out2b.pdf")))
+check("heartbeat w/o forge_ms_abs: renders, exit 0 (no reference line, no crash)", r2b$status == 0L)
+check("heartbeat w/o forge_ms_abs: non-empty PDF", nonempty_pdf(p("out2b.pdf")))
+check("heartbeat w/o forge_ms_abs: still all 6 heartbeat-region(s)",
+      has(r2b$text, "3 arrival-region(s), 6 heartbeat-region(s)"))
 
 # ══════════════════════════════════════════════════════════════════════════════
 # (b) EMPTY — header-only CSV + a missing file both render the empty-safe PDF
@@ -116,6 +184,18 @@ r_miss <- run(c(p("does-not-exist.csv"), p("out-missing.pdf")))
 check("missing file: renders, exit 0", r_miss$status == 0L)
 check("missing file: non-empty PDF written", nonempty_pdf(p("out-missing.pdf")))
 check("missing file: carries the phase-2 note", has(r_miss$text, "no arrival data"))
+
+# ── (b2) HEARTBEAT-ONLY — arrivals empty but heartbeats present ⇒ still render (Panel B), NOT empty ──
+cat("(b2) HEARTBEAT-ONLY — header-only arrival CSV + a heartbeat CSV → renders Panel B:\n")
+writeLines(paste(CSV_COLS, collapse = ","), p("empty2.csv"))   # header-only arrivals
+write.csv(hb, p("hb-only.csv"), row.names = FALSE)             # but a full 6-region heartbeat CSV
+# 3rd CLI arg overrides the derived companion path — points the renderer at the heartbeat CSV.
+r_hbonly <- run(c(p("empty2.csv"), p("out-hbonly.pdf"), p("hb-only.csv")))
+check("hb-only: renders, exit 0", r_hbonly$status == 0L)
+check("hb-only: non-empty PDF written", nonempty_pdf(p("out-hbonly.pdf")))
+check("hb-only: does NOT fall through to the empty note", !has(r_hbonly$text, "no arrival data"))
+check("hb-only: marker reports 0 arrival- but 6 heartbeat-region(s)",
+      has(r_hbonly$text, "net preview: 0 block(s), 0 arrival-region(s), 6 heartbeat-region(s)"))
 
 # ══════════════════════════════════════════════════════════════════════════════
 # (c) SCHEMA-OPTIONAL-SAFE — an older CSV missing `via` + `slowest_hop_ms` still plots

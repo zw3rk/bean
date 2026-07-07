@@ -19,6 +19,17 @@
 # swarm, which the tip-snapshot heartbeat (#157) cannot show. Split collect/aggregate mirrors
 # relay-fly-health.sh exactly (a shell collector → a pure-Java aggregate over stdin).
 #
+# It ALSO scrapes the relay's periodic `💓 [relay <net>]` heartbeats (TW-1d / #180) as `HB`-tagged TSV:
+#
+#   HB<TAB><machine-id><TAB><region><TAB><fly-log .timestamp><TAB><the 💓 [relay …] message>
+#
+# Unlike the sparse per-block arrivals, heartbeats are REGULAR (~15 s) and cover ALL machines, so they
+# are the right source for the CONVERGENCE panel (tip block-height per region over wall-clock, all 6
+# regions). They carry no block hash, so we also capture the fly-log `.timestamp` as the x-axis. The
+# two tags interleave on one stream; `TipWavefrontMain --csv` reads the OBS arrivals, `--hb-csv` reads
+# the HB heartbeats, `--aggregate` (the console path) ignores HB. Emitting both costs nothing extra —
+# it is the SAME already-pulled per-machine log buffer.
+#
 # Run from cloud/relay-fly (so fly resolves the app from fly.toml) inside the sentry-fly nix fly
 # wrapper, exactly like relay-fly-telemetry.sh. Progress/deps notes go to stderr; only OBS lines go to
 # stdout so the aggregator consumes a clean stream.
@@ -86,5 +97,21 @@ while IFS="$(printf '\t')" read -r id region; do
     | while IFS= read -r msg; do
         [ -n "$msg" ] || continue
         printf 'OBS\t%s\t%s\t%s\n' "$short" "$region" "$msg"
+      done
+done <<<"$machines_tsv"
+
+# --- 4. scrape 💓 [relay <net>] heartbeats → HB TSV (regular, all machines — the convergence source) ---
+# Heartbeats have no block hash, so we ALSO capture the fly-log .timestamp (the convergence x-axis).
+# jq emits `<timestamp>\t<message>` (@tsv, tab-safe); the HB tag + short id + region are prepended.
+# Match "[relay " (ASCII, unique to the heartbeat line — tip-arrival is "[tip-arrival]", bootstrap is
+# "relay bootstrap:" with no bracket), so the scrape never depends on matching the 💓 emoji.
+while IFS="$(printf '\t')" read -r id region; do
+  [ -n "$id" ] || continue
+  short="${id:0:10}"
+  jq -r 'select(.message != null) | select(.message | contains("[relay ")) | [.timestamp, .message] | @tsv' \
+    "$tmp/$id.json" 2>/dev/null \
+    | while IFS="$(printf '\t')" read -r ts msg; do
+        [ -n "$msg" ] || continue
+        printf 'HB\t%s\t%s\t%s\t%s\n' "$short" "$region" "$ts" "$msg"
       done
 done <<<"$machines_tsv"

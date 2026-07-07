@@ -1,2 +1,4 @@
+{"level":"info","instance":"iadmachine0002","region":"iad","message":"💓 [relay preview] tip slot=1000000 blk=50000 Δ=15 | peers ext-parked=1 ext=3 int=5 conns=8","timestamp":"2022-11-05T12:00:00Z"}
 {"level":"info","instance":"iadmachine0002","region":"iad","message":"📥 [tip-arrival] net=preview blk=50000 slot=1000000 hash=aabbccdd via=pull tms=1300","timestamp":"2022-11-05T12:00:01Z"}
 {"level":"info","instance":"iadmachine0002","region":"iad","message":"📥 [tip-arrival] net=preview blk=50001 slot=1000020 hash=bbccddee via=pull tms=3100","timestamp":"2022-11-05T12:00:03Z"}
+{"level":"info","instance":"iadmachine0002","region":"iad","message":"💓 [relay preview] tip slot=1000015 blk=50001 Δ=15 | peers ext-parked=1 ext=3 int=5 conns=8","timestamp":"2022-11-05T12:00:15Z"}

@@ -11,8 +11,14 @@
 #             front spreads left→right — the leader sits at 0, laggards trail, a slow
 #             hop is a visible gap. Coloured by region.
 #   Panel B — CONVERGENCE over time: tip block-height per region vs wall-clock (one
-#             line per region). A region stuck behind fleet-max (e.g. the live leios
-#             44-block lag) pulls away as a line dropping below the leaders.
+#             line per region). Built from the REGULAR 💓 heartbeat series (TW-1d /
+#             #180 — a companion `<csv>-hb.csv` written by `--hb-csv`), which covers
+#             ALL 6 relay machines every ~15 s, so every region is drawn cleanly (the
+#             sparse per-block arrivals only sample a subset). A dashed IDEAL-FRONTIER
+#             reference line (block-height a fully-caught-up region would show) is
+#             overlaid from the arrival CSV's `forge_ms_abs` = slot→wall-clock, so each
+#             region's lag behind the ideal is visible. Falls back to the arrival series
+#             when no heartbeat CSV is present (older runs stay valid).
 #   Panel C — per-region SLOWNESS: the distribution of arrival Δ per region (which
 #             region is the consistent slow hop), split by whether the hop was
 #             direct/anycast-fed (via=pull) or swarm-fed (push / swarm-hdr / reanchor).
@@ -129,6 +135,10 @@ read_wavefront <- function(path) {
   d$delta_ms  <- suppressWarnings(as.numeric(col_or(d, "delta_ms", 0)))
   d$arrival_ms_abs <- suppressWarnings(as.numeric(col_or(d, "arrival_ms_abs", NA)))
   d$slowest_hop_ms <- suppressWarnings(as.numeric(col_or(d, "slowest_hop_ms", NA)))
+  # forge_ms_abs (TW-1d / #180): the block's IDEAL forge wall-clock (epoch ms) = slot-0 anchor +
+  # slot×1s, per block. Panel B draws it as the dashed ideal-frontier reference. Absent/blank in an
+  # older CSV (or an unfittable net) ⇒ NA, and the reference line is simply omitted (schema-safe).
+  d$forge_ms_abs <- suppressWarnings(as.numeric(col_or(d, "forge_ms_abs", NA)))
   il <- tolower(trimws(as.character(col_or(d, "is_leader", "false"))))
   d$is_leader <- il %in% c("true", "t", "1")
   via <- tolower(trimws(as.character(col_or(d, "via", "unknown"))))
@@ -139,9 +149,44 @@ read_wavefront <- function(path) {
   d
 }
 
+# ── read + normalise the companion HEARTBEAT CSV (TW-1d / #180; NULL ⇒ Panel B falls back) ────────
+# One row per (machine, ~15 s tick): net,region,machine,ts_ms,iso_ts,blk,slot (HeartbeatWavefront.
+# HB_CSV_HEADER). This is the regular, ALL-region convergence source for Panel B. Same banner-tolerant
+# leading-line skip as read_wavefront. NULL when the file is missing/empty/header-only (older runs).
+read_heartbeats <- function(path) {
+  if (is.null(path) || !file.exists(path)) return(NULL)
+  lines <- tryCatch(readLines(path, warn = FALSE), error = function(e) character(0))
+  hdr <- which(grepl('^"?net"?,\\s*"?region"?,\\s*"?machine', lines))
+  if (length(hdr) == 0) return(NULL)
+  h <- tryCatch(read.csv(text = paste(lines[hdr[1]:length(lines)], collapse = "\n"),
+                         stringsAsFactors = FALSE),
+                error = function(e) NULL)
+  if (is.null(h) || nrow(h) == 0 || !all(c("net", "region", "blk", "ts_ms") %in% names(h))) return(NULL)
+  h$net    <- as.character(h$net)
+  h$region <- as.character(h$region)
+  h$blk    <- suppressWarnings(as.numeric(h$blk))
+  h$ts_ms  <- suppressWarnings(as.numeric(h$ts_ms))
+  h <- h[is.finite(h$blk) & is.finite(h$ts_ms), , drop = FALSE]
+  if (nrow(h) == 0) return(NULL)
+  h
+}
+
+# An empty-but-typed arrival frame, so a heartbeat-only render (no arrival CSV) still flows through
+# net_section uniformly (Panel A/C then show their own "no arrivals" notes, Panel B uses heartbeats).
+empty_arrival_df <- function() {
+  data.frame(net = character(0), region = character(0), block_no = numeric(0),
+             delta_ms = numeric(0), arrival_ms_abs = numeric(0), slowest_hop_ms = numeric(0),
+             is_leader = logical(0), feed = character(0), forge_ms_abs = numeric(0),
+             stringsAsFactors = FALSE)
+}
+
 # ── Panel A — the wavefront: region arrivals along x = Δms, one row per recent block ──
 RECENT_BLOCKS <- 25L
 panel_wavefront <- function(dn, pal) {
+  if (nrow(dn) == 0) {
+    return(ggplot() + annotate("text", x = 0, y = 0, label = "no [tip-arrival] observations", colour = "grey50") +
+             theme_void() + labs(title = "Panel A - diffusion wavefront"))
+  }
   blocks <- sort(unique(dn$block_no))
   keep <- tail(blocks, RECENT_BLOCKS)
   d <- dn[dn$block_no %in% keep, , drop = FALSE]
@@ -162,21 +207,50 @@ panel_wavefront <- function(dn, pal) {
 }
 
 # ── Panel B — convergence: block-height per region vs wall-clock (a laggard pulls away) ──
-panel_convergence <- function(dn, pal) {
-  if (all(is.na(dn$arrival_ms_abs))) {
-    return(ggplot() + annotate("text", x = 0, y = 0, label = "no arrival timestamps", colour = "grey50") +
+# TW-1d / #180: prefer the REGULAR 💓 heartbeat series (hbn: all 6 regions, ~15 s ticks) so every
+# region is drawn; fall back to the sparse per-block arrivals only when no heartbeat CSV was
+# collected (older runs / arrival-only). A dashed IDEAL-FRONTIER reference (block-height a fully
+# caught-up region would show) is overlaid from the arrival CSV's forge_ms_abs = slot→wall-clock.
+panel_convergence <- function(dn, hbn, pal) {
+  use_hb <- !is.null(hbn) && nrow(hbn) > 0
+  if (use_hb) {
+    d <- data.frame(region = as.character(hbn$region), blk = hbn$blk, ts_ms = hbn$ts_ms,
+                    stringsAsFactors = FALSE)
+    src <- "heartbeats (all regions, ~15s)"
+  } else if (any(is.finite(dn$arrival_ms_abs))) {
+    a <- dn[is.finite(dn$arrival_ms_abs), , drop = FALSE]
+    d <- data.frame(region = as.character(a$region), blk = a$block_no, ts_ms = a$arrival_ms_abs,
+                    stringsAsFactors = FALSE)
+    src <- "arrivals (sparse — no heartbeat CSV)"
+  } else {
+    return(ggplot() + annotate("text", x = 0, y = 0, label = "no heartbeat / arrival timestamps", colour = "grey50") +
              theme_void() + labs(title = "Panel B - convergence over time"))
   }
-  d <- dn[is.finite(dn$arrival_ms_abs), , drop = FALSE]
-  t0 <- min(d$arrival_ms_abs, na.rm = TRUE)
-  d$t_s <- (d$arrival_ms_abs - t0) / 1000                     # seconds since the first observation
+
+  # The ideal-frontier reference: one (block_no, forge_ms_abs) per block from the arrival CSV.
+  ref <- NULL
+  if ("forge_ms_abs" %in% names(dn) && nrow(dn) > 0) {
+    ref <- unique(dn[is.finite(dn$forge_ms_abs), c("block_no", "forge_ms_abs")])
+    if (nrow(ref) < 2) ref <- NULL     # need ≥2 points to draw a frontier line
+  }
+
+  # Common t0 across the plotted series AND the reference line, so both axes align.
+  t0 <- min(c(d$ts_ms, if (!is.null(ref)) ref$forge_ms_abs), na.rm = TRUE)
+  d$t_s <- (d$ts_ms - t0) / 1000                              # seconds since the first observation
   d <- d %>% arrange(region, t_s)
-  ggplot(d, aes(x = t_s, y = block_no, colour = region, group = region)) +
-    geom_line(linewidth = 0.6) + geom_point(size = 1.6) +
-    scale_colour_manual(values = pal, name = "region") +
-    labs(title = "Panel B - convergence: tip height per region over time",
-         subtitle = "a region trailing fleet-max pulls away below the leaders (SW-1 should keep them converged)",
-         x = "seconds since first observation", y = "tip block-height") +
+
+  g <- ggplot(d, aes(x = t_s, y = blk, colour = region, group = region)) +
+    geom_line(linewidth = 0.6) + geom_point(size = 1.4) +
+    scale_colour_manual(values = pal, name = "region")
+  if (!is.null(ref)) {
+    ref$t_s <- (ref$forge_ms_abs - t0) / 1000
+    ref <- ref[order(ref$t_s), , drop = FALSE]
+    g <- g + geom_line(data = ref, aes(x = t_s, y = block_no), inherit.aes = FALSE,
+                       linetype = "dashed", colour = "grey25", linewidth = 0.7)
+  }
+  g + labs(title = "Panel B - convergence: tip height per region over time",
+           subtitle = sprintf("lines = per-region served tip (%s); dashed = ideal forge frontier (slot->wall-clock)", src),
+           x = "seconds since first observation", y = "tip block-height") +
     theme_wavefront()
 }
 
@@ -201,21 +275,25 @@ panel_slowness <- function(dn, pal) {
 }
 
 # ── compose one network's section (A on top, B | C below) ─────────────────────────
-net_section <- function(dn, net) {
-  pal <- mk_region_pal(dn$region)
+net_section <- function(dn, hbn, net) {
+  # The palette must cover BOTH the arrival regions (Panels A/C) and the heartbeat regions (Panel B),
+  # since heartbeats reach ALL 6 regions where arrivals sample only a few (TW-1d / #180).
+  hb_regions <- if (!is.null(hbn)) as.character(hbn$region) else character(0)
+  pal <- mk_region_pal(c(dn$region, hb_regions))
   nblocks  <- length(unique(dn$block_no))
   nregions <- length(unique(dn$region))
+  nhb_regions <- length(unique(hb_regions))
   nfeed_direct <- sum(dn$feed == "direct/anycast-fed" & !dn$is_leader)
   nfeed_swarm  <- sum(dn$feed == "swarm-fed")
   slow <- if (all(is.na(dn$slowest_hop_ms))) NA else max(dn$slowest_hop_ms, na.rm = TRUE)
-  cat(sprintf("net %s: %d block(s), %d region(s); hops direct/anycast=%d swarm=%d; max slowest-hop %s ms\n",
-              net, nblocks, nregions, nfeed_direct, nfeed_swarm,
+  cat(sprintf("net %s: %d block(s), %d arrival-region(s), %d heartbeat-region(s); hops direct/anycast=%d swarm=%d; max slowest-hop %s ms\n",
+              net, nblocks, nregions, nhb_regions, nfeed_direct, nfeed_swarm,
               if (is.na(slow)) "?" else format(slow)))
   pA <- panel_wavefront(dn, pal)
-  pB <- panel_convergence(dn, pal)
+  pB <- panel_convergence(dn, hbn, pal)
   pC <- panel_slowness(dn, pal)
-  title <- sprintf("%s - tip-diffusion wavefront across the relay swarm (%d block(s), %d region(s))",
-                   net, nblocks, nregions)
+  title <- sprintf("%s - tip-diffusion wavefront across the relay swarm (%d block(s), %d arrival- / %d heartbeat-region(s))",
+                   net, nblocks, nregions, nhb_regions)
   if (have_patchwork) {
     (pA / (pB | pC)) +
       plot_layout(heights = c(1.3, 1)) +
@@ -227,17 +305,31 @@ net_section <- function(dn, net) {
 }
 
 # ══════════════════════════════════════════════════════════════════════════════
-d <- read_wavefront(csv)
-if (is.null(d)) {
+d  <- read_wavefront(csv)
+# The companion heartbeat CSV (TW-1d / #180) lives next to the arrival CSV as `<csv>-hb.csv`, or is
+# named by a 3rd arg. Panel B prefers it (all-region convergence); NULL ⇒ Panel B falls back to
+# arrivals. An optional 3rd CLI arg overrides the derived path (used by the renderer test).
+hb_csv <- if (length(args) >= 3) args[[3]] else sub("\\.csv$", "-hb.csv", csv)
+hb <- read_heartbeats(hb_csv)
+
+# Render when EITHER source has data. Only the truly-empty case (no arrivals AND no heartbeats) draws
+# the empty-but-valid note. A heartbeat-only run still renders Panel B (arrivals coalesce to 0 rows).
+if (is.null(d) && is.null(hb)) {
   render_empty(out, "no arrival data - deploy the relay arrival-emit (phase 2)")
   quit(status = 0)
 }
+if (is.null(d)) d <- empty_arrival_df()
 
-nets <- intersect(net_order, unique(d$net))
-nets <- c(nets, setdiff(unique(d$net), nets))     # known nets first, then any extra, all rendered
+# Union the nets across both sources (a net may heartbeat without a scraped arrival, and vice versa),
+# known nets first for a consistent page order.
+all_nets <- unique(c(d$net, if (!is.null(hb)) hb$net else character(0)))
+nets <- intersect(net_order, all_nets)
+nets <- c(nets, setdiff(all_nets, nets))          # known nets first, then any extra, all rendered
 dir.create(dirname(out), showWarnings = FALSE, recursive = TRUE)
 
-sections <- lapply(nets, function(n) net_section(d[d$net == n, , drop = FALSE], n))
+sections <- lapply(nets, function(n)
+  net_section(d[d$net == n, , drop = FALSE],
+              if (!is.null(hb)) hb[hb$net == n, , drop = FALSE] else NULL, n))
 cat(sprintf("wavefront: rendered %d net section(s): %s\n", length(nets), paste(nets, collapse = " ")))
 
 PAGE_W <- 15

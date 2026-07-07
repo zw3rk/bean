@@ -2,3 +2,4 @@
 {"level":"info","instance":"framachine0001","region":"fra","message":"📥 [tip-arrival] net=preview blk=50000 slot=1000000 hash=aabbccdd via=pull tms=1000","timestamp":"2022-11-05T12:00:00Z"}
 {"level":"info","instance":"framachine0001","region":"fra","message":"📥 [tip-arrival] net=preview blk=50001 slot=1000020 hash=bbccddee via=push tms=3000","timestamp":"2022-11-05T12:00:03Z"}
 {"level":"info","instance":"framachine0001","region":"fra","message":"🌐 relay bootstrap: 1.2.3.4:3001 dial failed (java.net.ConnectException) — retry in 20s","timestamp":"2022-11-05T12:00:01Z"}
+{"level":"info","instance":"framachine0001","region":"fra","message":"💓 [relay preview] tip slot=1000015 blk=50001 Δ=15 | peers ext-parked=1 ext=2 int=5 conns=7","timestamp":"2022-11-05T12:00:15Z"}

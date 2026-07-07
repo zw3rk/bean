@@ -2,5 +2,8 @@
   {"id":"framachine0001","region":"fra","state":"started","config":{"metadata":{"fly_process_group":"relays"}}},
   {"id":"iadmachine0002","region":"iad","state":"started","config":{"metadata":{"fly_process_group":"relays"}}},
   {"id":"grumachine0003","region":"gru","state":"started","config":{"metadata":{"fly_process_group":"relays"}}},
+  {"id":"sjcmachine0005","region":"sjc","state":"started","config":{"metadata":{"fly_process_group":"relays"}}},
+  {"id":"sinmachine0006","region":"sin","state":"started","config":{"metadata":{"fly_process_group":"relays"}}},
+  {"id":"nrtmachine0007","region":"nrt","state":"started","config":{"metadata":{"fly_process_group":"relays"}}},
   {"id":"stopmachine004","region":"sjc","state":"stopped","config":{"metadata":{"fly_process_group":"relays"}}}
 ]

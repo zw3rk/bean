@@ -162,14 +162,22 @@ final class TipWavefrontTest {
     assertEquals(TipWavefront.CSV_HEADER, rows[0]);
     assertEquals(4, rows.length); // header + 3 arrivals
 
-    // Leader row: delta 0, is_leader true, via pull, slowest_hop 600, spread 900.
+    // forge_ms_abs (TW-1d) is the block's ideal forge wall-clock = preview anchor + slot×1s. The
+    // preview anchor is the verified 2022-10-25T00:00:00Z = 1666656000000 ms; slot 1000000 ⇒
+    // 1666656000000 + 1000000×1000 = 1667656000000 (hand-computed ground truth, identical on every
+    // region-row of the block).
+    long forge = 1667656000000L;
+    // Leader row: delta 0, is_leader true, via pull, slowest_hop 600, spread 900, + forge_ms_abs.
     assertEquals(
-        "preview,50000,1000000,aabbccdd,fra,framachine0,pull,1000,0,true,600,900", rows[1]);
-    // Laggards: is_leader false, monotone delta, per-block slowest_hop/spread repeated.
+        "preview,50000,1000000,aabbccdd,fra,framachine0,pull,1000,0,true,600,900," + forge,
+        rows[1]);
+    // Laggards: is_leader false, monotone delta, per-block slowest_hop/spread/forge repeated.
     assertEquals(
-        "preview,50000,1000000,aabbccdd,iad,iadmachine0,push,1300,300,false,600,900", rows[2]);
+        "preview,50000,1000000,aabbccdd,iad,iadmachine0,push,1300,300,false,600,900," + forge,
+        rows[2]);
     assertEquals(
-        "preview,50000,1000000,aabbccdd,gru,grumachine0,swarm-hdr,1900,900,false,600,900", rows[3]);
+        "preview,50000,1000000,aabbccdd,gru,grumachine0,swarm-hdr,1900,900,false,600,900," + forge,
+        rows[3]);
   }
 
   @Test
@@ -219,8 +227,69 @@ final class TipWavefrontTest {
     assertTrue(rendered.contains("gru"), rendered);
   }
 
+  @Test
+  void slotAnchorForAKnownNetIsTheVerifiedConstant() {
+    // preview is Shelley-from-genesis, so its slot-0 anchor is the genesis systemStart
+    // 2022-10-25T00:00:00Z = 1666656000000 ms (matches FullNodeMain.networkSystemStart). The
+    // constant wins regardless of the observed arrival times (they don't fit it away).
+    List<BlockWavefront> waves =
+        TipWavefront.align(
+            List.of(obsSlot("framachine0", "fra", 50000, 1000000, 999, "aa", "preview")));
+    assertEquals(1666656000000L, TipWavefront.slotAnchorMillis("preview", waves).getAsLong());
+    // preprod is the BYRON-CORRECTED virtual anchor 2022-06-20T00:00:00Z = 1655683200000 ms — NOT
+    // the genesis systemStart 2022-06-01 (a naive systemStart×1s would be ~19 days off).
+    assertEquals(1655683200000L, TipWavefront.slotAnchorMillis("preprod", List.of()).getAsLong());
+  }
+
+  @Test
+  void slotAnchorForAnUnknownNetIsTheDataDerivedMedianFit() {
+    // leios/Musashi has no verified constant → fit anchor = median over blocks of
+    // (leaderArrival − slot×1s). Each block here is single-machine, so firstMillis = the arrival
+    // ms.
+    //   blk100 slot200 @1200000 → fit 1000000; blk101 slot210 @1210500 → fit 1000500;
+    //   blk102 slot220 @1219000 → fit  999000. sorted fits [999000,1000000,1000500] → median
+    // 1000000.
+    List<BlockWavefront> waves =
+        TipWavefront.align(
+            List.of(
+                obsSlot("m0", "fra", 100, 200, 1200000, "a1", "leios"),
+                obsSlot("m1", "iad", 101, 210, 1210500, "a2", "leios"),
+                obsSlot("m2", "gru", 102, 220, 1219000, "a3", "leios")));
+    assertEquals(1000000L, TipWavefront.slotAnchorMillis("leios", waves).getAsLong());
+    // …and forge_ms_abs(slot) = anchor + slot×1s.
+    assertEquals(1000000L + 215 * 1000, TipWavefront.forgeMillis(1000000L, 215));
+  }
+
+  @Test
+  void slotAnchorIsEmptyForAnUnknownNetWithNoFittableSlot() {
+    // Unknown net + no positive slot ⇒ nothing to fit ⇒ empty (R then omits the reference line).
+    List<BlockWavefront> waves =
+        TipWavefront.align(List.of(obsSlot("m0", "fra", 5, 0, 1000, "a1", "magic-999")));
+    assertTrue(TipWavefront.slotAnchorMillis("magic-999", waves).isEmpty());
+  }
+
+  @Test
+  void csvForgeColumnIsBlankForAnUnfittableNet() {
+    // A blank forge cell (unknown net, no slot) keeps the CSV schema intact — R reads NA and omits
+    // the line rather than crashing.
+    String csv = TipWavefront.csv(List.of(obsLine("m0", "fra", 5, 0, "a1", "magic-999")));
+    String[] rows = csv.stripTrailing().split("\n");
+    assertEquals(TipWavefront.CSV_HEADER, rows[0]);
+    assertTrue(rows[1].endsWith(","), rows[1]); // trailing forge_ms_abs cell is empty
+  }
+
   private static TipArrival tip(long blk, long tms, String hash8) {
     return new TipArrival("preview", blk, blk * 20, hash8, "pull", tms);
+  }
+
+  private static Observation obsSlot(
+      String mach, String region, long blk, long slot, long tms, String hash8, String net) {
+    return new Observation(mach, region, new TipArrival(net, blk, slot, hash8, "pull", tms));
+  }
+
+  private static String obsLine(
+      String mach, String region, long blk, long slot, String hash8, String net) {
+    return TipWavefront.toObsTsv(mach, region, new TipArrival(net, blk, slot, hash8, "pull", 1000));
   }
 
   private static Observation arriveVia(
