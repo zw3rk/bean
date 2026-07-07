@@ -69,6 +69,19 @@ final class ProjectionTableSpecsTest {
     assertEquals(
         List.of("network", "policy_id", "asset_name"),
         ProjectionTableSpecs.CNT_ASSET_METADATA.keyColumns());
+
+    assertEquals(ReplayMode.REPLACING, ProjectionTableSpecs.CNT_ASSET_PUBLIC_TOP.replayMode());
+    assertEquals(
+        List.of("network", "rank"), ProjectionTableSpecs.CNT_ASSET_PUBLIC_TOP.keyColumns());
+
+    assertEquals(ReplayMode.REPLACING, ProjectionTableSpecs.DEX_PAIR_SUMMARY.replayMode());
+    assertEquals(
+        List.of("network", "dex", "rank"), ProjectionTableSpecs.DEX_PAIR_SUMMARY.keyColumns());
+
+    assertEquals(ReplayMode.REPLACING, ProjectionTableSpecs.DEX_POOL_PUBLIC_TOP.replayMode());
+    assertEquals(
+        List.of("network", "dex_filter", "rank"),
+        ProjectionTableSpecs.DEX_POOL_PUBLIC_TOP.keyColumns());
   }
 
   @Test

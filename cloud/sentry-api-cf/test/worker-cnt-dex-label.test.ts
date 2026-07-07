@@ -217,13 +217,13 @@ test("GET /v1/dex/volume decodes printable asset names with trailing control byt
 test("DEX routes accept a dex filter and pass it into ClickHouse SQL", async () => {
   const pools = await routeSql("/v1/dex/pools?network=mainnet&dex=WINGRIDERS_V2");
   assert.equal(pools.status, 200);
-  assert.match(pools.sql, /FROM sentry\.dex_pool_state FINAL/);
-  assert.match(pools.sql, /WHERE network = 'mainnet' AND dex = 'WINGRIDERS_V2'/);
+  assert.match(pools.sql, /FROM sentry\.dex_pool_public_top FINAL/);
+  assert.match(pools.sql, /WHERE network = 'mainnet' AND dex_filter = 'WINGRIDERS_V2'/);
 
   const pairs = await routeSql("/v1/dex/pairs?network=mainnet&dex=WINGRIDERS_V2");
   assert.equal(pairs.status, 200);
-  assert.match(pairs.sql, /'WINGRIDERS_V2' AS dex/);
-  assert.doesNotMatch(pairs.sql, /any\(dex\) AS dex/);
+  assert.match(pairs.sql, /FROM sentry\.dex_pair_summary FINAL/);
+  assert.match(pairs.sql, /dex AS dex/);
   assert.match(pairs.sql, /WHERE network = 'mainnet' AND dex = 'WINGRIDERS_V2'/);
 
   const volume = await routeSql("/v1/dex/volume?network=mainnet&dex=WINGRIDERS_V2");
@@ -645,20 +645,33 @@ test("GET /v1/cnt/tokens keeps raw supply while registry metadata drives the pri
 });
 
 test("GET /v1/cnt/tokens uses a bounded metadata join after ranking the token page", async () => {
-  const result = await routeSql("/v1/cnt/tokens?network=mainnet");
+  const result = await routeSql("/v1/cnt/tokens?network=mainnet&limit=5");
   assert.equal(result.status, 200);
-  assert.match(result.sql, /WITH top AS \(/);
-  assert.match(result.sql, /FROM sentry\.cnt_asset FINAL\s+WHERE network = 'mainnet'/);
-  assert.match(result.sql, /ORDER BY holder_count DESC, supply DESC LIMIT 100/);
-  assert.match(
-    result.sql,
-    /FROM sentry\.cnt_asset_metadata FINAL\s+WHERE \(network, policy_id, asset_name\) IN \(SELECT network, policy_id, asset_name FROM top\)/,
-  );
-  assert.match(
-    result.sql,
-    /LEFT JOIN md m ON m\.network = a\.network AND m\.policy_id = a\.policy_id AND m\.asset_name = a\.asset_name/,
-  );
+  assert.match(result.sql, /FROM sentry\.cnt_asset_public_top FINAL\s+WHERE network = 'mainnet'/);
+  assert.match(result.sql, /ORDER BY rank ASC LIMIT 5/);
+  assert.doesNotMatch(result.sql, /FROM sentry\.cnt_asset FINAL/);
+  assert.doesNotMatch(result.sql, /FROM sentry\.cnt_asset_metadata/);
   assert.equal(result.queries, 1);
+});
+
+test("expensive public list routes honor the limit parameter", async () => {
+  const cntTokens = await routeSql("/v1/cnt/tokens?network=mainnet&limit=5");
+  assert.equal(cntTokens.status, 200);
+  assert.match(cntTokens.sql, /ORDER BY rank ASC LIMIT 5/);
+
+  const pairs = await routeSql("/v1/dex/pairs?network=mainnet&limit=5");
+  assert.equal(pairs.status, 200);
+  assert.match(pairs.sql, /ORDER BY rank ASC LIMIT 5/);
+
+  const pools = await routeSql("/v1/dex/pools?network=mainnet&limit=5");
+  assert.equal(pools.status, 200);
+  assert.match(pools.sql, /ORDER BY rank ASC LIMIT 5/);
+});
+
+test("public list route limits are clamped before reaching SQL", async () => {
+  const cntTokens = await routeSql("/v1/cnt/tokens?network=mainnet&limit=100000");
+  assert.equal(cntTokens.status, 200);
+  assert.match(cntTokens.sql, /ORDER BY rank ASC LIMIT 100/);
 });
 
 test("GET /v1/cnt/token joins metadata by exact network/policy/name", async () => {

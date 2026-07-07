@@ -424,13 +424,13 @@ test("mempoolRows falls back to recent observed txs when precise filtering fails
 
 // ── DEX / CNT analytics builders (ADR-0028) ───────────────────────────────────────────────────────
 
-test("dexPoolsSql reads the latest pool state (FINAL) from dex_pool_state", () => {
+test("dexPoolsSql reads the precomputed public pool top table", () => {
   const sql = dexPoolsSql();
-  assert.match(sql, /FROM sentry\.dex_pool_state FINAL/);
+  assert.match(sql, /FROM sentry\.dex_pool_public_top FINAL/);
   assert.match(sql, /toString\(reserve_a\) AS reserve_a/);
   assert.match(sql, /bid_fee_numerator/);
   assert.match(sql, /ask_fee_numerator/);
-  assert.match(sql, /ORDER BY reserve_a DESC/);
+  assert.match(sql, /ORDER BY rank ASC LIMIT 25/);
 });
 
 test("dexPoolsSql scopes by network when given", () => {
@@ -439,7 +439,11 @@ test("dexPoolsSql scopes by network when given", () => {
 
 test("dexPoolsSql can scope by a validated DEX", () => {
   const sql = dexPoolsSql("mainnet", "WINGRIDERS_V2");
-  assert.match(sql, /WHERE network = 'mainnet' AND dex = 'WINGRIDERS_V2'/);
+  assert.match(sql, /WHERE network = 'mainnet' AND dex_filter = 'WINGRIDERS_V2'/);
+});
+
+test("dexPoolsSql honors a caller-provided limit", () => {
+  assert.match(dexPoolsSql("mainnet", undefined, 5), /ORDER BY rank ASC LIMIT 5/);
 });
 
 test("dexVolumeSql sums 7-day ADA volume + trades per pair", () => {
@@ -469,18 +473,20 @@ test("dexVolumeSql uses dex_swap when scoped by DEX because the daily MV is pair
 
 test("dexPairsSql aggregates latest pool states per pair", () => {
   const sql = dexPairsSql("preview");
-  assert.match(sql, /FROM sentry\.dex_pool_state FINAL/);
-  assert.match(sql, /GROUP BY network, asset_a, asset_b/);
-  assert.match(sql, /AND network = 'preview'|WHERE network = 'preview'/);
+  assert.match(sql, /FROM sentry\.dex_pair_summary FINAL/);
+  assert.match(sql, /WHERE network = 'preview' AND dex = ''/);
+  assert.match(sql, /ORDER BY rank ASC LIMIT 25/);
 });
 
 test("dexPairsSql can scope by DEX and expose the filtered protocol", () => {
   const sql = dexPairsSql("mainnet", "WINGRIDERS_V2");
-  assert.match(sql, /'WINGRIDERS_V2' AS dex/);
-  assert.doesNotMatch(sql, /any\(dex\) AS dex/);
+  assert.match(sql, /dex AS dex/);
   assert.match(sql, /WHERE network = 'mainnet' AND dex = 'WINGRIDERS_V2'/);
-  assert.match(sql, /GROUP BY network, asset_a, asset_b/);
-  assert.doesNotMatch(sql, /GROUP BY network, asset_a, asset_b, dex/);
+  assert.doesNotMatch(sql, /FROM sentry\.dex_pool_state/);
+});
+
+test("dexPairsSql honors a caller-provided limit", () => {
+  assert.match(dexPairsSql("mainnet", undefined, 5), /ORDER BY rank ASC LIMIT 5/);
 });
 
 test("dexTradesSql returns recent swaps for a validated pair", () => {
@@ -596,17 +602,28 @@ test("dexOrderbookFillsSql self-guards the pair (throws on injection, never emit
 
 test("cntTokensSql ranks the token registry by holders then supply", () => {
   const sql = cntTokensSql();
-  assert.match(sql, /top AS \(/);
-  assert.match(sql, /FROM sentry\.cnt_asset FINAL/);
-  assert.match(sql, /toString\(a\.supply\) AS supply/);
+  assert.match(sql, /FROM sentry\.cnt_asset_public_top FINAL/);
+  assert.match(sql, /toString\(supply\) AS supply/);
   for (const col of ["holder_count", "ticker", "decimals", "name"]) assert.ok(sql.includes(col), col);
   for (const col of ["metadata_sources", "name_source", "ticker_source", "decimals_source"]) {
     assert.ok(sql.includes(col), `selects compact provenance field ${col}`);
   }
-  for (const col of ["description", "url", "logo", "image", "media_type", "properties_sources"]) {
+  for (const col of [
+    "description",
+    "url",
+    "logo",
+    "image",
+    "media_type",
+    "properties_sources",
+    "slot_no",
+    "block_no",
+    "tx_id",
+    "reference_tx_id",
+    "reference_index",
+  ]) {
     assert.doesNotMatch(sql, new RegExp(`\\b${col}\\b`), `${col} stays out of the public CNT list route`);
   }
-  assert.match(sql, /ORDER BY holder_count DESC, supply DESC LIMIT 100/);
+  assert.match(sql, /ORDER BY rank ASC LIMIT 25/);
 });
 
 test("cntTokenSql selects one asset by policy + name", () => {
@@ -622,17 +639,11 @@ test("cntTokenSql selects one asset by policy + name", () => {
 });
 
 test("cntTokensSql ranks the bounded token page before joining metadata for only those keys", () => {
-  const listSql = cntTokensSql("mainnet");
-  assert.match(listSql, /WITH top AS \(/);
-  assert.match(listSql, /FROM sentry\.cnt_asset FINAL\s+WHERE network = 'mainnet'/);
-  assert.match(listSql, /ORDER BY holder_count DESC, supply DESC LIMIT 100/);
-  assert.match(
-    listSql,
-    /FROM sentry\.cnt_asset_metadata FINAL\s+WHERE \(network, policy_id, asset_name\) IN \(SELECT network, policy_id, asset_name FROM top\)/,
-  );
-  assert.match(listSql, /LEFT JOIN md m ON m\.network = a\.network AND m\.policy_id = a\.policy_id AND m\.asset_name = a\.asset_name/);
-  assert.match(listSql, /ORDER BY a\.holder_count DESC, a\.supply DESC/);
-  assert.doesNotMatch(listSql, /FROM sentry\.cnt_asset_metadata FINAL\s*\)/, "metadata CTE must have a key-bounded WHERE");
+  const listSql = cntTokensSql("mainnet", 5);
+  assert.match(listSql, /FROM sentry\.cnt_asset_public_top FINAL\s+WHERE network = 'mainnet'/);
+  assert.match(listSql, /ORDER BY rank ASC LIMIT 5/);
+  assert.doesNotMatch(listSql, /FROM sentry\.cnt_asset_metadata/, "list route reads the precomputed compact public table");
+  assert.doesNotMatch(listSql, /FROM sentry\.cnt_asset FINAL/, "list route avoids the broad registry leaderboard scan");
 });
 
 test("cntTokenSql joins metadata by exact network/policy/name and avoids cross-network bleed", () => {
@@ -646,10 +657,7 @@ test("cntTokenSql joins metadata by exact network/policy/name and avoids cross-n
 });
 
 test("CNT metadata joins expose only compact provenance fields, not heavy/raw payloads", () => {
-  for (const [name, sql] of [
-    ["cntTokensSql", cntTokensSql("mainnet")],
-    ["cntTokenSql", cntTokenSql("a".repeat(56), "4d494e", "mainnet")],
-  ] as const) {
+  for (const [name, sql] of [["cntTokenSql", cntTokenSql("a".repeat(56), "4d494e", "mainnet")]] as const) {
     assert.match(sql, /sentry\.cnt_asset_metadata\b/, `${name} reads the bounded PF-43 metadata table`);
     for (const col of [
       "metadata_sources",
@@ -668,13 +676,15 @@ test("CNT metadata joins expose only compact provenance fields, not heavy/raw pa
       assert.doesNotMatch(sql, new RegExp(`\\b${raw}\\b`, "i"), `${name} must not serve heavy/raw metadata ${raw}`);
     }
   }
+  const listSql = cntTokensSql("mainnet");
+  assert.match(listSql, /sentry\.cnt_asset_public_top\b/);
+  for (const raw of ["description", "url", "logo", "image", "media_type", "properties_sources", "oracle_metadata"]) {
+    assert.doesNotMatch(listSql, new RegExp(`\\b${raw}\\b`, "i"), `cntTokensSql must not serve heavy/raw metadata ${raw}`);
+  }
 });
 
 test("CNT metadata joins preserve cnt_asset registry fields when no metadata row matches", () => {
-  for (const [name, sql] of [
-    ["cntTokensSql", cntTokensSql("mainnet")],
-    ["cntTokenSql", cntTokenSql("a".repeat(56), "4d494e", "mainnet")],
-  ] as const) {
+  for (const [name, sql] of [["cntTokenSql", cntTokenSql("a".repeat(56), "4d494e", "mainnet")]] as const) {
     assert.match(sql, /if\(m\.policy_id = '', a\.ticker,/, `${name} falls back to cnt_asset ticker`);
     assert.match(sql, /if\(m\.policy_id = '', a\.decimals,/, `${name} falls back to cnt_asset decimals`);
     assert.match(sql, /if\(m\.policy_id = '', a\.name,/, `${name} falls back to cnt_asset name`);
@@ -684,57 +694,37 @@ test("CNT metadata joins preserve cnt_asset registry fields when no metadata row
 
 // ── DEX pair price (decimal-adjusted) ────────────────────────────────────────────────────────────
 
-test("dexPairsSql includes decimal-adjusted price_ab and price_ba via cnt_asset LEFT JOIN", () => {
+test("dexPairsSql reads precomputed decimal-adjusted price fields", () => {
   const sql = dexPairsSql("preview");
   // Both price directions present
-  assert.match(sql, /AS price_ab/);
-  assert.match(sql, /AS price_ba/);
+  assert.match(sql, /\bprice_ab\b/);
+  assert.match(sql, /\bprice_ba\b/);
   // Per-side decimal columns
-  assert.match(sql, /AS dec_a/);
-  assert.match(sql, /AS dec_b/);
+  assert.match(sql, /\bdec_a\b/);
+  assert.match(sql, /\bdec_b\b/);
   // Summary approx flag
-  assert.match(sql, /AS price_approx/);
-  // CNT registry lookup for decimals — index-scoped to ONLY the pair assets via the
-  // (network,policy_id,asset_name) primary key (a whole-table cnt_asset FINAL GROUP BY over the ~10M-row
-  // registry blew the Worker's ClickHouse timeout → 502). Two LEFT JOINs on the `dec` CTE, one per side.
-  assert.match(sql, /FROM sentry\.cnt_asset\b/);
-  assert.doesNotMatch(sql, /FROM sentry\.cnt_asset\s+FINAL\b/);
-  assert.doesNotMatch(sql, /sentry\.(cnt_asset_metadata|asset_metadata|metadata_anchor)\b/);
-  assert.match(sql, /WHERE \(network, policy_id, asset_name\) IN/);
-  assert.match(sql, /LEFT JOIN dec ta ON ta\.network = p\.network AND ta\.asset_id = p\.asset_a/);
-  assert.match(sql, /LEFT JOIN dec tb ON tb\.network = p\.network AND tb\.asset_id = p\.asset_b/);
-  // ADA/lovelace hardcoded to 6 decimals — never looked up in the registry
-  assert.match(sql, /IN \('lovelace', 'ada'\)/);
-  // Zero-reserve guard so we never divide by zero
-  assert.match(sql, /reserve_a_raw > 0/);
-  assert.match(sql, /reserve_b_raw > 0/);
-  // Float64 for numeric stability across large reserve values
-  assert.match(sql, /toFloat64/);
-  // Decimal factor via pow(10, ...)
-  assert.match(sql, /pow\(10/);
+  assert.match(sql, /\bprice_approx\b/);
+  assert.match(sql, /FROM sentry\.dex_pair_summary FINAL/);
+  assert.doesNotMatch(sql, /sentry\.(cnt_asset|cnt_asset_metadata|asset_metadata|metadata_anchor)\b/);
+  assert.doesNotMatch(sql, /JOIN dec/);
 });
 
 test("dexPairsSql approx flag detects LEFT JOIN miss (unknown token decimals)", () => {
   const sql = dexPairsSql("mainnet");
-  // The approx flag checks for an unmatched LEFT JOIN (ta.asset_id = '' is the default for no-match)
-  assert.match(sql, /ta\.asset_id = ''/);
-  assert.match(sql, /tb\.asset_id = ''/);
   assert.match(sql, /dec_a_approx/);
   assert.match(sql, /dec_b_approx/);
+  assert.match(sql, /price_approx/);
 });
 
 test("dexPairsSql still passes existing structural checks after adding price columns", () => {
   const sql = dexPairsSql("preview");
-  assert.match(sql, /FROM sentry\.dex_pool_state FINAL/);
-  assert.match(sql, /GROUP BY network, asset_a, asset_b/);
-  assert.match(sql, /WHERE network = 'preview'/);
+  assert.match(sql, /FROM sentry\.dex_pair_summary FINAL/);
+  assert.match(sql, /WHERE network = 'preview' AND dex = ''/);
 
   const withDex = dexPairsSql("mainnet", "WINGRIDERS_V2");
-  assert.match(withDex, /'WINGRIDERS_V2' AS dex/);
-  assert.doesNotMatch(withDex, /any\(dex\) AS dex/);
+  assert.match(withDex, /dex AS dex/);
   assert.match(withDex, /WHERE network = 'mainnet' AND dex = 'WINGRIDERS_V2'/);
-  assert.match(withDex, /GROUP BY network, asset_a, asset_b/);
-  assert.doesNotMatch(withDex, /GROUP BY network, asset_a, asset_b, dex/);
+  assert.doesNotMatch(withDex, /FROM sentry\.dex_pool_state/);
 });
 
 // ── node-implementation fingerprinting (task #69) ─────────────────────────────────────────────────

@@ -59,7 +59,10 @@ load tx_double_spend         "$VALID/tx_double_spend.jsonl"
 # JSONL files atomically; operators should still avoid re-loading the same dex_swap file into an
 # already-populated ClickHouse table because sentry.dex_swap is append-only.
 load dex_pool_state "$CNTDEX/dex_pool_state.jsonl" "$JSON_DEFAULTS"
+load dex_pair_summary "$CNTDEX/dex_pair_summary.jsonl" "$JSON_DEFAULTS"
+load dex_pool_public_top "$CNTDEX/dex_pool_public_top.jsonl" "$JSON_DEFAULTS"
 load dex_swap       "$CNTDEX/dex_swap.jsonl" "$JSON_DEFAULTS"
 load dex_orderbook_fill "$CNTDEX/dex_orderbook_fill.jsonl" "$JSON_DEFAULTS"
 load cnt_asset      "$CNTDEX/cnt_asset.jsonl" "$JSON_DEFAULTS"
+load cnt_asset_public_top "$CNTDEX/cnt_asset_public_top.jsonl" "$JSON_DEFAULTS"
 echo "✓ loaded. Try the queries in $HERE/queries.sql"

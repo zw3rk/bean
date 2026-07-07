@@ -161,7 +161,84 @@ public final class ProjectionTableSpecs {
               "reference_tx_id",
               "reference_index"));
 
+  public static final TableSpec CNT_ASSET_PUBLIC_TOP =
+      new TableSpec(
+          "cnt_asset_public_top",
+          ReplayMode.REPLACING,
+          List.of("network", "rank"),
+          List.of(
+              "network",
+              "rank",
+              "policy_id",
+              "asset_name",
+              "fingerprint",
+              "supply",
+              "holder_count",
+              "first_mint_slot",
+              "ticker",
+              "decimals",
+              "name",
+              "metadata_sources",
+              "name_source",
+              "ticker_source",
+              "decimals_source"));
+
+  public static final TableSpec DEX_PAIR_SUMMARY =
+      new TableSpec(
+          "dex_pair_summary",
+          ReplayMode.REPLACING,
+          List.of("network", "dex", "rank"),
+          List.of(
+              "network",
+              "dex",
+              "rank",
+              "asset_a",
+              "asset_b",
+              "pool_count",
+              "reserve_a",
+              "reserve_b",
+              "dec_a",
+              "dec_b",
+              "dec_a_approx",
+              "dec_b_approx",
+              "price_ab",
+              "price_ba",
+              "price_approx"));
+
+  public static final TableSpec DEX_POOL_PUBLIC_TOP =
+      new TableSpec(
+          "dex_pool_public_top",
+          ReplayMode.REPLACING,
+          List.of("network", "dex_filter", "rank"),
+          List.of(
+              "network",
+              "dex_filter",
+              "rank",
+              "dex",
+              "pool_id",
+              "asset_a",
+              "reserve_a",
+              "asset_b",
+              "reserve_b",
+              "fee_numerator",
+              "fee_denominator",
+              "bid_fee_numerator",
+              "bid_fee_denominator",
+              "ask_fee_numerator",
+              "ask_fee_denominator",
+              "slot_no",
+              "block_no",
+              "tx_id"));
+
   public static List<TableSpec> publicAnalyticsTables() {
-    return List.of(DEX_POOL_STATE, DEX_SWAP, DEX_ORDERBOOK_FILL, CNT_ASSET, CNT_ASSET_METADATA);
+    return List.of(
+        DEX_POOL_STATE,
+        DEX_SWAP,
+        DEX_ORDERBOOK_FILL,
+        CNT_ASSET,
+        CNT_ASSET_METADATA,
+        CNT_ASSET_PUBLIC_TOP,
+        DEX_PAIR_SUMMARY,
+        DEX_POOL_PUBLIC_TOP);
   }
 }

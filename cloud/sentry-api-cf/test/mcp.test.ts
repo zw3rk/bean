@@ -158,7 +158,7 @@ test("MCP tools/call returns structuredContent and compact JSON text for status,
 
     const dex = await callTool("kalxas_dex_pools", { network: "mainnet", dex: "WINGRIDERS_V2" });
     assert.deepEqual(dex.structuredContent.data, []);
-    assert.match(queries.at(-1) ?? "", /WHERE network = 'mainnet' AND dex = 'WINGRIDERS_V2'/);
+    assert.match(queries.at(-1) ?? "", /WHERE network = 'mainnet' AND dex_filter = 'WINGRIDERS_V2'/);
 
     const cnt = await callTool("kalxas_cnt_token", { policy: "ab".repeat(28), name: "" });
     assert.deepEqual(cnt.structuredContent.data, []);

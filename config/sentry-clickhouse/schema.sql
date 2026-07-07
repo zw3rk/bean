@@ -477,6 +477,57 @@ ENGINE = MergeTree
 PARTITION BY (network, toYYYYMM(observed_at))
 ORDER BY (network, dex, pair, slot_no, tx_id, order_ref, fill_index);
 
+-- Small public DEX pair summary table used by sentry-api list routes. Rows are refreshed from
+-- dex_pool_state FINAL + bounded CNT decimal lookups outside the request path.
+CREATE TABLE IF NOT EXISTS sentry.dex_pair_summary
+(
+    network      LowCardinality(String),
+    dex          LowCardinality(String),       -- '' for all-DEX aggregate, protocol id for filtered views
+    rank         UInt32,
+    asset_a      String,
+    asset_b      String,
+    pool_count   UInt64,
+    reserve_a    UInt256,
+    reserve_b    UInt256,
+    dec_a        Nullable(UInt32),
+    dec_b        Nullable(UInt32),
+    dec_a_approx UInt8,
+    dec_b_approx UInt8,
+    price_ab     Float64,
+    price_ba     Float64,
+    price_approx UInt8,
+    updated_at   DateTime DEFAULT now()
+)
+ENGINE = ReplacingMergeTree(updated_at)
+ORDER BY (network, dex, rank);
+
+-- Small public DEX pool leaderboard. dex_filter is '' for the all-DEX list and a protocol id for the
+-- per-DEX list; dex remains the actual protocol of the returned pool.
+CREATE TABLE IF NOT EXISTS sentry.dex_pool_public_top
+(
+    network             LowCardinality(String),
+    dex_filter          LowCardinality(String),
+    rank                UInt32,
+    dex                 LowCardinality(String),
+    pool_id             String,
+    asset_a             String,
+    reserve_a           UInt256,
+    asset_b             String,
+    reserve_b           UInt256,
+    fee_numerator       UInt32,
+    fee_denominator     UInt32,
+    bid_fee_numerator   UInt32 DEFAULT fee_numerator,
+    bid_fee_denominator UInt32 DEFAULT fee_denominator,
+    ask_fee_numerator   UInt32 DEFAULT fee_numerator,
+    ask_fee_denominator UInt32 DEFAULT fee_denominator,
+    slot_no             UInt64,
+    block_no            UInt64,
+    tx_id               String,
+    updated_at          DateTime DEFAULT now()
+)
+ENGINE = ReplacingMergeTree(updated_at)
+ORDER BY (network, dex_filter, rank);
+
 -- Per-token (CNT) registry + analytics (ReplacingMergeTree keeps the latest by updated_at).
 CREATE TABLE IF NOT EXISTS sentry.cnt_asset
 (
@@ -529,6 +580,30 @@ CREATE TABLE IF NOT EXISTS sentry.cnt_asset_metadata
 )
 ENGINE = ReplacingMergeTree(updated_at)
 ORDER BY (network, policy_id, asset_name);
+
+-- Small public CNT leaderboard table used by /v1/cnt/tokens. It is refreshed after cnt_asset and
+-- cnt_asset_metadata loads so request-time traffic never ranks the full cnt_asset table or joins metadata.
+CREATE TABLE IF NOT EXISTS sentry.cnt_asset_public_top
+(
+    network          LowCardinality(String),
+    rank             UInt32,
+    policy_id        String,
+    asset_name       String,
+    fingerprint      String,
+    supply           UInt256,
+    holder_count     UInt64,
+    first_mint_slot  UInt64,
+    ticker           Nullable(String),
+    decimals         Nullable(UInt32),
+    name             Nullable(String),
+    metadata_sources String,
+    name_source      LowCardinality(String),
+    ticker_source    LowCardinality(String),
+    decimals_source  LowCardinality(String),
+    updated_at       DateTime DEFAULT now()
+)
+ENGINE = ReplacingMergeTree(updated_at)
+ORDER BY (network, rank);
 
 -- Daily volume rollup per pair (the windowed /dex/volume view; OHLC is computed from dex_swap).
 CREATE MATERIALIZED VIEW IF NOT EXISTS sentry.dex_volume_daily

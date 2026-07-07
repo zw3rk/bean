@@ -47,6 +47,8 @@ export const DEX_COVERAGE = Object.freeze({
 });
 
 const CNT_TOKEN_QUERY_TIMEOUT_MS = 28000;
+const PUBLIC_LIST_DEFAULT_LIMIT = 25;
+const PUBLIC_LIST_MAX_LIMIT = 100;
 const SERVICE_NAME = "bean-sentry-api";
 const APP_VERSION = "0.1.0";
 
@@ -76,6 +78,11 @@ function validateBodyNetwork(network: string): string {
     throw new Error(`invalid body network: ${JSON.stringify(network)}`);
   }
   return network;
+}
+
+function parseLimit(url: URL, fallback: number, max: number): number {
+  const raw = parseInt(url.searchParams.get("limit") ?? String(fallback), 10);
+  return Math.max(1, Math.min(max, Number.isFinite(raw) ? raw : fallback));
 }
 
 export async function handleRest(req: Request, env: RestEnv): Promise<Response> {
@@ -179,8 +186,9 @@ export async function handleRest(req: Request, env: RestEnv): Promise<Response> 
       } catch {
         return json({ error: "bad dex" }, 400);
       }
-      if (p === "/v1/dex/pools") return json(enrichDexRows(await query(env, dexPoolsSql(net, dex))));
-      if (p === "/v1/dex/pairs") return json(enrichDexRows(await query(env, dexPairsSql(net, dex))));
+      const limit = parseLimit(url, PUBLIC_LIST_DEFAULT_LIMIT, PUBLIC_LIST_MAX_LIMIT);
+      if (p === "/v1/dex/pools") return json(enrichDexRows(await query(env, dexPoolsSql(net, dex, limit))));
+      if (p === "/v1/dex/pairs") return json(enrichDexRows(await query(env, dexPairsSql(net, dex, limit))));
       return json(enrichDexRows(await query(env, dexVolumeSql(net, dex))));
     }
     if (p === "/v1/dex/trades") {
@@ -232,7 +240,8 @@ export async function handleRest(req: Request, env: RestEnv): Promise<Response> 
       return json(await query(env, dexOhlcSql(pair, interval, net, windowDays)));
     }
     if (p === "/v1/cnt/tokens") {
-      return json(enrichCntRows(await query(env, cntTokensSql(net), CNT_TOKEN_QUERY_TIMEOUT_MS)));
+      const limit = parseLimit(url, PUBLIC_LIST_DEFAULT_LIMIT, PUBLIC_LIST_MAX_LIMIT);
+      return json(enrichCntRows(await query(env, cntTokensSql(net, limit), CNT_TOKEN_QUERY_TIMEOUT_MS)));
     }
     if (p === "/v1/cnt/token") {
       const policy = (url.searchParams.get("policy") ?? "").toLowerCase();

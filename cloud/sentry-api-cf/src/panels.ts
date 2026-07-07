@@ -44,6 +44,13 @@ function dexWhereClause(net?: string, dex?: string): string {
   return clauses.length === 0 ? "" : ` WHERE ${clauses.join(" AND ")}`;
 }
 
+function publicSummaryLimit(limit: number): number {
+  if (!Number.isInteger(limit) || limit < 1 || limit > 1000) {
+    throw new Error(`invalid public summary limit: ${JSON.stringify(limit)}`);
+  }
+  return limit;
+}
+
 function validateDexPair(pair: string): string {
   if (!/^[0-9a-f.|]+$/.test(pair)) {
     throw new Error(`invalid dex pair: ${JSON.stringify(pair)}`);
@@ -225,15 +232,19 @@ export function doubleSpendsSql(net?: string): string {
 // Read the enricher-fed derived cache (UInt256 reserves/amounts → toString for safe JSON). The pair /
 // policy / name params are validated in worker.ts (hex + the pair separators) before they reach SQL.
 
-/** Latest state of every DEX pool (FINAL dedups the ReplacingMergeTree); the `/v1/dex/pools` panel. */
-export function dexPoolsSql(net?: string, dex?: string): string {
+/** Ranked public DEX pool summary; the refresh script keeps request-time work bounded. */
+export function dexPoolsSql(net?: string, dex?: string, limit: number = 25): string {
+  const clauses: string[] = [];
+  if (net) clauses.push(`network = '${validateNetwork(net)}'`);
+  clauses.push(`dex_filter = '${dex ? validateDex(dex) : ""}'`);
+  const where = ` WHERE ${clauses.join(" AND ")}`;
   return (
     `SELECT network, dex, pool_id, asset_a, toString(reserve_a) AS reserve_a,
             asset_b, toString(reserve_b) AS reserve_b, fee_numerator, fee_denominator,
             bid_fee_numerator, bid_fee_denominator, ask_fee_numerator, ask_fee_denominator,
             slot_no, block_no, tx_id
-     FROM sentry.dex_pool_state FINAL${dexWhereClause(net, dex)}
-     ORDER BY reserve_a DESC LIMIT 200`
+     FROM sentry.dex_pool_public_top FINAL${where}
+     ORDER BY rank ASC LIMIT ${publicSummaryLimit(limit)}`
   );
 }
 
@@ -261,61 +272,19 @@ export function dexVolumeSql(net?: string, dex?: string): string {
   );
 }
 
-/**
- * Latest DEX pairs aggregated from pool state, enriched with decimal-adjusted prices (the
- * `/v1/dex/pairs` endpoint). ADA/lovelace is hardcoded to 6 decimals; all other assets are
- * looked up in `sentry.cnt_asset` (CIP-26 registry). When a token's decimals are absent from
- * the registry the price is still computed (falling back to 0 decimals = raw units) and flagged
- * `price_approx = 1` so callers can warn rather than silently display a wrong price.
- *
- * Price formula (both directions):
- *   price_ab = (reserve_b / 10^dec_b) / (reserve_a / 10^dec_a)   — asset_b per unit of asset_a
- *   price_ba = (reserve_a / 10^dec_a) / (reserve_b / 10^dec_b)   — asset_a per unit of asset_b
- */
-export function dexPairsSql(net?: string, dex?: string): string {
-  const dexConst = dex ? `, '${validateDex(dex)}' AS dex` : "";
-  const where = dexWhereClause(net, dex);
+/** Precomputed DEX pair summary with decimal-adjusted prices and explicit approx flags. */
+export function dexPairsSql(net?: string, dex?: string, limit: number = 25): string {
+  const dexSelect = dex ? ", dex AS dex" : "";
+  const clauses: string[] = [];
+  if (net) clauses.push(`network = '${validateNetwork(net)}'`);
+  clauses.push(`dex = '${dex ? validateDex(dex) : ""}'`);
+  const where = ` WHERE ${clauses.join(" AND ")}`;
   return (
-    `WITH pairs AS (
-       SELECT network, asset_a, asset_b, count() AS pool_count,
-              sum(reserve_a) AS reserve_a_raw, sum(reserve_b) AS reserve_b_raw
-       FROM sentry.dex_pool_state FINAL${where}
-       GROUP BY network, asset_a, asset_b
-     ),
-     dec AS (
-       -- Decimals for ONLY the assets present in the pairs, via the (network,policy_id,asset_name)
-       -- primary key — a point lookup per asset (~9ms), NOT a GROUP BY over the whole ~10M-row
-       -- registry (that scan blew the Worker's ClickHouse timeout → 502; also no FINAL needed, the
-       -- GROUP BY + any(decimals) already collapses the ReplacingMergeTree).
-       SELECT network, concat(policy_id, '.', asset_name) AS asset_id, any(decimals) AS decimals
-       FROM sentry.cnt_asset
-       WHERE (network, policy_id, asset_name) IN (
-         SELECT network, substring(a, 1, 56), substring(a, 58)
-         FROM (SELECT network, asset_a AS a FROM pairs UNION ALL SELECT network, asset_b FROM pairs)
-         WHERE a NOT IN ('lovelace', 'ada') AND position(a, '.') > 0
-       )
-       GROUP BY network, asset_id
-     )
-     SELECT p.network AS network, p.asset_a AS asset_a, p.asset_b AS asset_b, p.pool_count AS pool_count,
-            toString(p.reserve_a_raw) AS reserve_a, toString(p.reserve_b_raw) AS reserve_b${dexConst},
-            if(p.asset_a IN ('lovelace', 'ada'), 6, ta.decimals) AS dec_a,
-            if(p.asset_b IN ('lovelace', 'ada'), 6, tb.decimals) AS dec_b,
-            if(p.asset_a NOT IN ('lovelace', 'ada') AND ta.asset_id = '', 1, 0) AS dec_a_approx,
-            if(p.asset_b NOT IN ('lovelace', 'ada') AND tb.asset_id = '', 1, 0) AS dec_b_approx,
-            if(p.reserve_a_raw > 0,
-               (toFloat64(p.reserve_b_raw) / pow(10.0, if(p.asset_b IN ('lovelace', 'ada'), 6.0, toFloat64(tb.decimals)))) /
-               (toFloat64(p.reserve_a_raw) / pow(10.0, if(p.asset_a IN ('lovelace', 'ada'), 6.0, toFloat64(ta.decimals)))),
-               0.0) AS price_ab,
-            if(p.reserve_b_raw > 0,
-               (toFloat64(p.reserve_a_raw) / pow(10.0, if(p.asset_a IN ('lovelace', 'ada'), 6.0, toFloat64(ta.decimals)))) /
-               (toFloat64(p.reserve_b_raw) / pow(10.0, if(p.asset_b IN ('lovelace', 'ada'), 6.0, toFloat64(tb.decimals)))),
-               0.0) AS price_ba,
-            if((p.asset_a NOT IN ('lovelace', 'ada') AND ta.asset_id = '') OR
-               (p.asset_b NOT IN ('lovelace', 'ada') AND tb.asset_id = ''), 1, 0) AS price_approx
-     FROM pairs p
-     LEFT JOIN dec ta ON ta.network = p.network AND ta.asset_id = p.asset_a
-     LEFT JOIN dec tb ON tb.network = p.network AND tb.asset_id = p.asset_b
-     ORDER BY pool_count DESC, reserve_a_raw DESC LIMIT 200`
+    `SELECT network, asset_a, asset_b, pool_count,
+            toString(reserve_a) AS reserve_a, toString(reserve_b) AS reserve_b${dexSelect},
+            dec_a, dec_b, dec_a_approx, dec_b_approx, price_ab, price_ba, price_approx
+     FROM sentry.dex_pair_summary FINAL${where}
+     ORDER BY rank ASC LIMIT ${publicSummaryLimit(limit)}`
   );
 }
 
@@ -397,35 +366,16 @@ export function dexOhlcSql(pair: string, intervalSlots: number, net?: string, wi
 }
 
 /** Top tokens by holders then supply (the `/v1/cnt/tokens` leaderboard). */
-export function cntTokensSql(net?: string): string {
+export function cntTokensSql(net?: string, limit: number = 25): string {
   return (
-    `WITH top AS (
-       SELECT network, policy_id, asset_name, fingerprint, supply,
-              holder_count, first_mint_slot, ticker, decimals, name
-       FROM sentry.cnt_asset FINAL${netClause(net, "WHERE")}
-       ORDER BY holder_count DESC, supply DESC LIMIT 100
-     ),
-     md AS (
-       SELECT network, policy_id, asset_name, metadata_sources, name, name_source,
-              ticker, ticker_source, decimals, decimals_source, slot_no, block_no,
-              tx_id, reference_tx_id, reference_index
-       FROM sentry.cnt_asset_metadata FINAL
-       WHERE (network, policy_id, asset_name) IN (SELECT network, policy_id, asset_name FROM top)
-     )
-     SELECT a.network AS network, a.policy_id AS policy_id, a.asset_name AS asset_name,
-            a.fingerprint AS fingerprint, toString(a.supply) AS supply,
-            a.holder_count AS holder_count, a.first_mint_slot AS first_mint_slot,
-            if(m.policy_id = '', a.ticker, ifNull(nullIf(m.ticker, ''), a.ticker)) AS ticker,
-            if(m.policy_id = '', a.decimals, ifNull(m.decimals, a.decimals)) AS decimals,
-            if(m.policy_id = '', a.name, ifNull(nullIf(m.name, ''), a.name)) AS name,
-            nullIf(m.metadata_sources, '') AS metadata_sources,
-            nullIf(m.name_source, '') AS name_source, nullIf(m.ticker_source, '') AS ticker_source,
-            nullIf(m.decimals_source, '') AS decimals_source, m.slot_no AS slot_no, m.block_no AS block_no,
-            nullIf(m.tx_id, '') AS tx_id, nullIf(m.reference_tx_id, '') AS reference_tx_id,
-            m.reference_index AS reference_index
-     FROM top a
-     LEFT JOIN md m ON m.network = a.network AND m.policy_id = a.policy_id AND m.asset_name = a.asset_name
-     ORDER BY a.holder_count DESC, a.supply DESC LIMIT 100`
+    `SELECT network, policy_id, asset_name, fingerprint, toString(supply) AS supply,
+            holder_count, first_mint_slot, ticker, decimals, name,
+            nullIf(metadata_sources, '') AS metadata_sources,
+            nullIf(name_source, '') AS name_source,
+            nullIf(ticker_source, '') AS ticker_source,
+            nullIf(decimals_source, '') AS decimals_source
+     FROM sentry.cnt_asset_public_top FINAL${netClause(net, "WHERE")}
+     ORDER BY rank ASC LIMIT ${publicSummaryLimit(limit)}`
   );
 }
 
