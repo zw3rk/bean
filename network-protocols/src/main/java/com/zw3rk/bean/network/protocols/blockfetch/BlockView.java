@@ -23,6 +23,7 @@ import com.zw3rk.bean.network.protocols.era.Era;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
 
@@ -58,6 +59,22 @@ public record BlockView(
   /** A Dijkstra (Leios) ranking block — a Praos header + four Conway + two Leios body segments. */
   public boolean isDijkstra() {
     return eraIndex == DIJKSTRA_BLOCK;
+  }
+
+  /**
+   * A Dijkstra block whose body is the <b>CIP-176 non-segregated</b> {@code block_body} — a
+   * <em>single</em> element after the header ({@code [header, block_body]}), where {@code block_body
+   * = [invalid_transactions/nil, [*transaction], leios_certificate/nil, peras_certificate/nil]}.
+   * This is the shape the respun magic-164 (Musashi) net forges after the Conway→Dijkstra fork.
+   *
+   * <p>Distinguished from the legacy segregated Leios ranking block ({@code [header, seg₀ … seg₅]},
+   * six segwit segments) purely by the element count: a segregated block always has ≥3 parallel
+   * segments, a non-segregated body is exactly one. The two commit their {@code block_body_hash}
+   * differently — a flat {@code Blake2b256(block_body)} vs the merkle {@code Blake2b256(‖
+   * Blake2b256(segᵢ))} — so {@link #computedBodyHash()} must branch on this (task #184, LF-5).
+   */
+  public boolean isNonSegregatedDijkstra() {
+    return isDijkstra() && bodySegments.size() == 1;
   }
 
   /**
@@ -159,12 +176,29 @@ public record BlockView(
   }
 
   /**
-   * Recompute the {@code block_body_hash}: Blake2b-256 of the concatenation of the Blake2b-256
-   * hashes of each body segment (tx_bodies, tx_witness_sets, auxiliary_data_set,
-   * invalid_transactions), in order. Must equal the header's declared body hash.
+   * Recompute the {@code block_body_hash} the header commits to.
+   *
+   * <ul>
+   *   <li><b>Non-segregated Dijkstra (CIP-176):</b> {@code Blake2b256(block_body_bytes)} — a single
+   *       Blake2b-256 over the whole {@code block_body} array's original CBOR bytes (the {@code
+   *       MemoBytes} hash upstream {@code Dijkstra/BlockBody/Internal.hs} computes). See {@link
+   *       #isNonSegregatedDijkstra()}.
+   *   <li><b>Alonzo→Conway and the legacy segregated Leios ranking block:</b> {@code Blake2b256(‖
+   *       Blake2b256(segmentᵢ))} — each parallel segwit segment (tx_bodies, tx_witness_sets,
+   *       auxiliary_data_set, invalid_transactions, …) hashed, concatenated, hashed again.
+   * </ul>
+   *
+   * Must equal the header's declared body hash; the block-fetch verifier rejects a block whose body
+   * does not hash to what its header committed.
    */
   public byte[] computedBodyHash() {
     requireParsed(); // an un-parsed era has no body segments — refuse to fabricate a body hash
+    if (isNonSegregatedDijkstra()) {
+      // The header commits to a flat Blake2b256 of the single block_body element — hashing it once,
+      // not the merkle-of-segments below (which would double-hash a one-element body and mismatch
+      // every post-fork Musashi block, wedging the follower — task #184, LF-5).
+      return Blake2b.hash256(bodySegments.get(0));
+    }
     byte[] concat = new byte[bodySegments.size() * 32];
     int offset = 0;
     for (byte[] segment : bodySegments) {
@@ -173,5 +207,46 @@ public record BlockView(
       offset += 32;
     }
     return Blake2b.hash256(concat);
+  }
+
+  /**
+   * A compact, human-readable structural dump of the body-hash computation — for diagnosing a live
+   * {@code block-fetch body hash mismatch} (which body construction / which segment diverges from
+   * the header's committed hash). Names the era arm, the body shape, each segment's size + major
+   * type + Blake2b-256, and <b>both</b> candidate constructions (flat single-hash and
+   * merkle-of-segments) so an operator can see at a glance which one the header expects.
+   */
+  public String bodyHashDiagnostics() {
+    StringBuilder sb = new StringBuilder();
+    sb.append("arm=").append(eraIndex);
+    sb.append(isConway() ? " (Conway)" : isDijkstra() ? " (Dijkstra)" : " (unparsed)");
+    sb.append(" bodyShape=").append(isNonSegregatedDijkstra() ? "non-segregated" : "segregated");
+    sb.append(" segments=").append(bodySegments.size());
+    HexFormat hex = HexFormat.of();
+    byte[] concat = new byte[bodySegments.size() * 32];
+    for (int i = 0; i < bodySegments.size(); i++) {
+      byte[] seg = bodySegments.get(i);
+      byte[] h = Blake2b.hash256(seg);
+      System.arraycopy(h, 0, concat, i * 32, 32);
+      sb.append("\n  seg[")
+          .append(i)
+          .append("] len=")
+          .append(seg.length)
+          .append(" major=")
+          .append(seg.length == 0 ? -1 : (seg[0] & 0xFF) >>> 5)
+          .append(" H=")
+          .append(hex.formatHex(h));
+    }
+    if (isParsed()) {
+      sb.append("\n  DECLARED header.bodyHash = ").append(hex.formatHex(header.bodyHash()));
+      sb.append(" (size ").append(header.bodySize()).append(')');
+    }
+    if (!bodySegments.isEmpty()) {
+      sb.append("\n  candidate flat  Blake2b256(seg[0])        = ")
+          .append(hex.formatHex(Blake2b.hash256(bodySegments.get(0))));
+    }
+    sb.append("\n  candidate merkle Blake2b256(‖ Blake2b256(segᵢ)) = ")
+        .append(hex.formatHex(Blake2b.hash256(concat)));
+    return sb.toString();
   }
 }

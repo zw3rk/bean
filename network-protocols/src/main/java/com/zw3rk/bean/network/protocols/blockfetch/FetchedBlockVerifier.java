@@ -21,6 +21,7 @@ import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.era.Era;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.Objects;
 
 /**
@@ -153,7 +154,18 @@ public final class FetchedBlockVerifier {
 
   private static void verifyBodyHash(Point point, BlockHeader expectedHeader, BlockView view) {
     if (!Arrays.equals(view.computedBodyHash(), expectedHeader.bodyHash())) {
-      throw new ProtocolException("block-fetch body hash mismatch at " + point);
+      // Instrumentation (#184): dump the declared vs computed hash and the full body structure so a
+      // live divergence pins WHICH construction/segment differs (e.g. a codec that missed the
+      // Conway→Dijkstra non-segregated body reshaping) instead of just "mismatch".
+      throw new ProtocolException(
+          "block-fetch body hash mismatch at "
+              + point
+              + " — computed="
+              + HexFormat.of().formatHex(view.computedBodyHash())
+              + " declared="
+              + HexFormat.of().formatHex(expectedHeader.bodyHash())
+              + "\n"
+              + view.bodyHashDiagnostics());
     }
   }
 }
