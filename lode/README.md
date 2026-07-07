@@ -96,6 +96,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [decisions/0036-anchor-reresolution-and-unfetchable-reasons.md](decisions/0036-anchor-reresolution-and-unfetchable-reasons.md) — ADR-0036: Anchor re-resolution and UNFETCHABLE reasons — decision
 - [decisions/0037-bean-index-zero-downtime-restart.md](decisions/0037-bean-index-zero-downtime-restart.md) — ADR-0037: Zero-downtime bean-index restart — serve-during-bootstrap
 - [decisions/0038-relay-swarm-bidirectional-network-window.md](decisions/0038-relay-swarm-bidirectional-network-window.md) — ADR-0038: Relay swarm is a bidirectional network window, not a one-way fan-out
+- [decisions/0039-rocksdb-primary-index-backend.md](decisions/0039-rocksdb-primary-index-backend.md) — ADR-0039: RocksDB is the primary index backend everywhere feasible; the LSM is the fallback
 - [glossary.md](glossary.md) — Glossary
 - [handoff/2026-07-02-cardanoscan-surface-infra-followups.md](handoff/2026-07-02-cardanoscan-surface-infra-followups.md) — Handoff — cardanoscan-surface infra follow-ups
 - [handoff/2026-07-02-cnt-dex.md](handoff/2026-07-02-cnt-dex.md) — CNT/DEX review-fix handoff
@@ -149,6 +150,8 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/cntdex-emit-side-index-prd.md](plan/cntdex-emit-side-index-prd.md) — CntDexExport `--token-metadata` — CIP-68 reference-NFT side-index (PRD)
 - [plan/cntdex-emit-sort-merge-plan.md](plan/cntdex-emit-sort-merge-plan.md) — CntDexExport `--token-metadata` sort-merge emit — implementation plan
 - [plan/cntdex-emit-sort-merge-prd.md](plan/cntdex-emit-sort-merge-prd.md) — CntDexExport `--token-metadata` metadata emit — sort-merge join PRD
+- [plan/cntdex-export-rocksdb-primary-plan.md](plan/cntdex-export-rocksdb-primary-plan.md) — cntDexExport RocksDB-primary — implementation plan
+- [plan/cntdex-export-rocksdb-primary-prd.md](plan/cntdex-export-rocksdb-primary-prd.md) — cntDexExport on RocksDB-primary — PRD
 - [plan/configurable-backend-bean-index-remaining.md](plan/configurable-backend-bean-index-remaining.md) — Configurable Backend Bean Index Remaining Work
 - [plan/configurable-backend-bean-index-todos.md](plan/configurable-backend-bean-index-todos.md) — Configurable Backend Bean Index Todos
 - [plan/configurable-backend-bean-index.md](plan/configurable-backend-bean-index.md) — Configurable Backend Plan For One Fully Capable Bean Index

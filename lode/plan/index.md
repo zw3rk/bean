@@ -42,6 +42,8 @@ title: "plan/ index"
 - [CntDexExport `--token-metadata` — CIP-68 reference-NFT side-index (PRD)](cntdex-emit-side-index-prd.md)
 - [CntDexExport `--token-metadata` sort-merge emit — implementation plan](cntdex-emit-sort-merge-plan.md)
 - [CntDexExport `--token-metadata` metadata emit — sort-merge join PRD](cntdex-emit-sort-merge-prd.md)
+- [cntDexExport RocksDB-primary — implementation plan](cntdex-export-rocksdb-primary-plan.md)
+- [cntDexExport on RocksDB-primary — PRD](cntdex-export-rocksdb-primary-prd.md)
 - [Configurable Backend Bean Index Remaining Work](configurable-backend-bean-index-remaining.md)
 - [Configurable Backend Bean Index Todos](configurable-backend-bean-index-todos.md)
 - [Configurable Backend Plan For One Fully Capable Bean Index](configurable-backend-bean-index.md)
