@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -243,6 +244,88 @@ final class LedgerStateTrackerTest {
     assertTrue(
         t.isPoolRegistered(HexFormat.of().formatHex(poolId)),
         "a Dijkstra block's pool-registration cert must register the pool (VRF-electable)");
+  }
+
+  /**
+   * Build a Dijkstra ranking block in the CIP-176 <b>non-segregated</b> form (task #184) — arm 8
+   * with a SINGLE {@code block_body} element {@code [invalid_transactions/nil, [*transaction],
+   * leios_certificate/nil, peras_certificate/nil]}, {@code transaction = [body, witness_set,
+   * aux/nil]}. This is the shape the respun magic-164 net forges after the Conway→Dijkstra fork; its
+   * {@code block_body_hash} is a flat hash (verified upstream in block-fetch), not the merkle form.
+   */
+  private static byte[] dijkstraNonSegregatedBlock(
+      long slot, byte[] issuerVkey, byte[]... txBodies) {
+    byte[] header =
+        new CborWriter()
+            .writeArrayHeader(2) // header = [header_body, body_signature]
+            .writeArrayHeader(10) // 10-field Praos header_body (issuerPoolId/decodeDijkstra parse it)
+            .writeUInt(1) // 0 block_number
+            .writeUInt(slot) // 1 slot
+            .writeNull() // 2 prev_hash
+            .writeBytes(issuerVkey) // 3 issuer_vkey
+            .writeBytes(filled(32, 0x22)) // 4 vrf_vkey
+            .writeArrayHeader(2)
+            .writeBytes(filled(32, 0x33)) // 5 vrf_cert = [output, proof]
+            .writeBytes(filled(80, 0x44))
+            .writeUInt(0) // 6 block_body_size
+            .writeBytes(filled(32, 0x00)) // 7 block_body_hash
+            .writeArrayHeader(4)
+            .writeBytes(filled(32, 0x55))
+            .writeUInt(0) // 8 operational_cert = [hot_vkey, counter, kes_period, sigma]
+            .writeUInt(0)
+            .writeBytes(filled(64, 0x66))
+            .writeArrayHeader(2)
+            .writeUInt(9)
+            .writeUInt(0) // 9 protocol_version = [major, minor]
+            .writeBytes(filled(448, 0x77)) // body_signature (kes_signature)
+            .toByteArray();
+    CborWriter txs = new CborWriter().writeArrayHeader(txBodies.length);
+    for (byte[] b : txBodies) {
+      txs.writeArrayHeader(3).writeEncoded(b).writeMapHeader(0).writeNull(); // [body, {} wits, nil]
+    }
+    byte[] blockBody =
+        new CborWriter()
+            .writeArrayHeader(4)
+            .writeNull() // invalid_transactions
+            .writeEncoded(txs.toByteArray()) // transactions
+            .writeNull() // leios_certificate
+            .writeNull() // peras_certificate
+            .toByteArray();
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeUInt(8) // Dijkstra cardanoBlock union arm
+        .writeArrayHeader(2) // header + the SINGLE non-segregated block_body element
+        .writeEncoded(header)
+        .writeEncoded(blockBody)
+        .toByteArray();
+  }
+
+  @Test
+  void foldsCertsFromNonSegregatedDijkstraBlock() {
+    // Task #184 (LF-5 apply path): the respun magic-164 net's Dijkstra RBs use the CIP-176
+    // NON-SEGREGATED body — a single block_body element. ConwayBlockBody.decode(bodySegments()) then
+    // indexed segments.get(1) on the one-element body → ArrayIndexOutOfBoundsException, which the
+    // rethrowing reorg sink turned back into a wedge at the fork boundary. The fold must route
+    // through ConwayShapedBody (non-segregated aware) and still fold the certs.
+    LedgerStateTracker t = new LedgerStateTracker();
+    byte[] staker = filled(28, 0xB1);
+    byte[] poolId = filled(28, 0xAA);
+    byte[] block =
+        dijkstraNonSegregatedBlock(100L, filled(32, 0xC0), delegationBody(staker, poolId));
+    assertDoesNotThrow(() -> t.applyBlock(new LedgerPoint(100L, filled(32, 0xD0)), block));
+    assertEquals(
+        Optional.of(HexFormat.of().formatHex(poolId)),
+        t.ledgerState().delegatedPool(Credential.keyHash(staker)),
+        "a non-segregated Dijkstra block's delegation cert must fold, not AIOOBE");
+  }
+
+  @Test
+  void emptyNonSegregatedDijkstraBlockAppliesWithoutThrow() {
+    // The exact fork-boundary block 17247 shape: [8,[header,[nil,[],nil,nil]]] — zero transactions.
+    // The pre-fix apply path indexed segments.get(1) on the one-element body and threw.
+    LedgerStateTracker t = new LedgerStateTracker();
+    byte[] block = dijkstraNonSegregatedBlock(345621L, filled(32, 0xC0));
+    assertDoesNotThrow(() -> t.applyBlock(new LedgerPoint(345621L, filled(32, 0xE7)), block));
   }
 
   @Test
