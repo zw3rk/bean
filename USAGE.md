@@ -343,6 +343,34 @@ nix develop -c make sentry-enricher ENRICHER_DATA=sentry-ingest-data ENRICHER_OU
   ENRICHER_INTERVAL=0
 ```
 
+## CNT/DEX export (`CntDexExportMain` → Kalxas ClickHouse)
+
+```bash
+# Materializes sentry.cnt_asset (+ cnt_asset_metadata, DEX pool/swap rows) as ClickHouse JSONEachRow.
+# Source selection (ADR-0039): RocksDB is the primary index source; the LSM (--off-heap-index) is the
+# fallback/oracle. The two are mutually exclusive. Flip to RocksDB-default is a later gated step; for
+# now --rocksdb-index is OPT-IN alongside the still-default --off-heap-index.
+#
+#   --rocksdb-index=<primary current dir>   read the live serving node's RocksDB store, e.g.
+#                                           /srv/bean-index/rocksdb/<net>/current
+#   --rocksdb-read-mode=secondary|readonly  secondary (default) tails the live writer with NO lock
+#                                           contention (openAsSecondary + tryCatchUpWithPrimary),
+#                                           near-zero extra disk; readonly is a one-shot static snapshot
+#   --rocksdb-secondary-dir=<scratch>       secondary info-log dir (default: a temp dir, auto-removed)
+#   --off-heap-index=<dir>                  the LSM fallback (default /srv/bean-index/fg/<net>-lsm-idx)
+#
+# The RocksDB CNT emit reads the maintained ASSET_HOLDER_COUNT / ASSET_SUPPLY / ASSET_FIRST_MINT
+# projections directly — no holder-count sort-merge, no 487 GB LSM. Requires a store built through
+# finishSettledBackfill (a from-genesis --backend=rocksdb node); it refuses (falls back) otherwise.
+#
+# CNT-only export from the live node's RocksDB store (secondary mode, capped block cache):
+BEAN_INDEX_ROCKSDB_BLOCK_CACHE_MB=256 nix develop -c gradle :bean-index:cntDexExport \
+  -PcntDexExportArgs="--network=mainnet --cnt-only \
+    --rocksdb-index=/srv/bean-index/rocksdb/mainnet/current --rocksdb-read-mode=secondary \
+    --cip26-dir=<registry> --out-dir=<out>"
+# Fallback (LSM oracle): swap --rocksdb-index... for --off-heap-index=/srv/bean-index/fg/mainnet-lsm-idx
+```
+
 ## bean-sentry analytics (ClickHouse)
 
 ```bash
