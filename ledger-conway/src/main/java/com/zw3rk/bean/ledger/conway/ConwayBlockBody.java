@@ -140,14 +140,22 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
     Set<Integer> invalid =
         isNull(invalidRaw) ? Set.of() : ConwayTx.decodeInvalidTransactions(invalidRaw);
 
-    long txCount = r.readArrayHeader(); // [*transaction]
-    List<BlockTransaction> transactions = new ArrayList<>((int) txCount);
-    for (int i = 0; i < txCount; i++) {
-      long parts = r.readArrayHeader(); // [transaction_body, transaction_witness_set, aux/nil]
+    // The transactions element — and each transaction — may be a CBOR indefinite-length array
+    // (0x9F … 0xFF), in which case readArrayHeader returns -1. The empty HF-boundary block (#184)
+    // used a definite `[]` (fine), but a POPULATED live Dijkstra block uses the indefinite form,
+    // which made `new ArrayList<>(-1)` throw `Illegal Capacity: -1` and the count-bounded loop skip
+    // every tx — wedging the follow at slot 571184 / block 28356. Drive both loops off tryReadBreak()
+    // when the length is indefinite.
+    long txCount = r.readArrayHeader(); // [*transaction]; -1 ⇒ indefinite-length
+    boolean txIndefinite = txCount < 0;
+    List<BlockTransaction> transactions = new ArrayList<>(txIndefinite ? 8 : (int) txCount);
+    for (int i = 0; txIndefinite ? !r.tryReadBreak() : i < txCount; i++) {
+      long parts = r.readArrayHeader(); // [transaction_body, transaction_witness_set, aux/nil]; -1 ⇒ indefinite
+      boolean partsIndefinite = parts < 0;
       byte[] bodyBytes = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
       byte[] witnessBytes = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
       byte[] auxBytes = null;
-      for (long p = 2; p < parts; p++) {
+      for (long p = 2; partsIndefinite ? !r.tryReadBreak() : p < parts; p++) {
         byte[] item = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
         if (p == 2 && !isNull(item)) {
           auxBytes = item; // auxiliary_data (present); a nil aux slot stays null
