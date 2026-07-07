@@ -42,10 +42,15 @@ Current accepted operator shape:
 For the current specialized DEX paths, use the protocol helper that filters and validates rows before
 ClickHouse promotion.
 
-SundaeSwap V3 — **LSM-only** (the RocksDB B4 flip does NOT apply here). This path runs
-`--sundae-v3-fast-backfill`, a specialized block-scan backfill that requires `--off-heap-index`
-(`CntDexExportMain` guards it explicitly); the RocksDB projection view cannot serve it. Keep
-`--off-heap-index`:
+Both specialized DEX paths now follow the **B4 RocksDB-primary flip (#97)** — `--rocksdb-index`
+(secondary mode) is the default candidate/context source, `--off-heap-index` (LSM) is the explicit,
+reversible fallback + byte-identical oracle. No production DEX export path requires `--off-heap-index`
+anymore.
+
+SundaeSwap V3 — `--sundae-v3-fast-backfill` narrows the pool scan to the pool policy. It now accepts a
+**by-policy candidate scan over the live node's RocksDB `BY_POLICY` CF** (`CntDexExportMain` no longer
+guards it to the LSM); `RocksDbReadView.forEachMatchByPolicy` yields byte-identically to the LSM's
+by-pool-NFT-prefix scan (`SundaeV3FastBackfillRocksDbVsLsmTest`). The helper defaults to RocksDB:
 
 ```sh
 NETWORK=mainnet
@@ -53,20 +58,22 @@ RUN_ID=$(date -u +%Y%m%dT%H%M%SZ)
 RAW_DIR="/srv/bean-index/backfill/sentry-dex-${NETWORK}-sundae-v3-raw-${RUN_ID}"
 FILTERED_DIR="/srv/bean-index/backfill/sentry-dex-${NETWORK}-sundae-v3-only-${RUN_ID}"
 
+# Primary (RocksDB, default — no source flag needed; --rocksdb-index defaults to
+# /srv/bean-index/rocksdb/<net>/current, secondary mode, block cache capped at 256 MB):
 scripts/sundae-v3-backfill-load.sh \
   --network="$NETWORK" \
   --raw-out-dir="$RAW_DIR" \
   --filtered-dir="$FILTERED_DIR" \
   --immutabledb=/srv/bean-index/fg/mainnet-fg.db \
-  --off-heap-index=/srv/bean-index/fg/mainnet-lsm-idx \
   --cip26-dir=/srv/bean-index/cip26-registry/mappings \
   --filter-only
+
+# Fallback / oracle (LSM) — one signal reverts: BEAN_EXPORT_SOURCE=lsm, --source=lsm, or pass
+# --off-heap-index=/srv/bean-index/fg/mainnet-lsm-idx explicitly.
 ```
 
-WingRiders V2 — datum-hash pool resolution. `CntDexExportMain --dex=WINGRIDERS_V2` accepts **either**
-`--off-heap-index` or `--rocksdb-index` for the pre-built context index; the `wingriders-v2-backfill-load.sh`
-helper currently wires the LSM (`--off-heap-index`). Keep the LSM here until the helper is taught the
-RocksDB flag (out of scope for the CNT B4 flip):
+WingRiders V2 — datum-hash pool resolution. `CntDexExportMain --dex=WINGRIDERS_V2` resolves the
+datum-hash pool from the pre-built context index, RocksDB or LSM. The helper defaults to RocksDB:
 
 ```sh
 NETWORK=mainnet
@@ -74,13 +81,16 @@ RUN_ID=$(date -u +%Y%m%dT%H%M%SZ)
 RAW_DIR="/srv/bean-index/backfill/sentry-dex-${NETWORK}-wingriders-v2-raw-${RUN_ID}"
 FILTERED_DIR="/srv/bean-index/backfill/sentry-dex-${NETWORK}-wingriders-v2-only-${RUN_ID}"
 
+# Primary (RocksDB, default):
 scripts/wingriders-v2-backfill-load.sh \
   --network="$NETWORK" \
   --raw-out-dir="$RAW_DIR" \
   --filtered-dir="$FILTERED_DIR" \
   --immutabledb=/srv/bean-index/fg/mainnet-fg.db \
-  --off-heap-index=/srv/bean-index/fg/mainnet-lsm-idx \
   --filter-only
+
+# Fallback / oracle (LSM): BEAN_EXPORT_SOURCE=lsm, --source=lsm, or
+# --off-heap-index=/srv/bean-index/fg/mainnet-lsm-idx.
 ```
 
 Before promotion, require the helper summary and filtered JSONL files:
