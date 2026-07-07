@@ -379,6 +379,37 @@ the wavefront tight, and (later) whether SW-2's push tightens the first hop.
   when genuinely below the gossiped fleet-max; the coarse `PARK` remains only for a standalone non-swarm
   relay with no fleet-max reference).
 
+#### 5.1b TW-1b/TW-1d — visual PDF renderer + heartbeat convergence (LANDED)
+
+- **TW-1b (#174) — the PDF.** `make relay-wavefront-pdf` (`scripts/relay-wavefront-pdf.sh`) collects
+  once, pipes the aligned wavefront through `TipWavefrontMain --csv`, and renders
+  `reports/bean-relay-wavefront.pdf` (one page per net) via `scripts/relay-wavefront-plot.R`: **Panel A**
+  the per-block arrival wavefront, **Panel B** convergence-over-time, **Panel C** per-region slowness.
+  Dev-box render only (nix R), never on the 256 MB relay. Renderer smoke test:
+  `scripts/test/relay-wavefront-plot-test.R`.
+- **TW-1d (#180) — Panel B from 💓 heartbeats + an ideal-frontier line.** Panel A/C stay on the sparse
+  `[tip-arrival]` arrivals (their purpose — leios still shows few regions there, correctly, since 5 are
+  genuinely frozen in SW-1L-b). But Panel B was **under-sampling** (preview showed 4/6 regions, preprod
+  2/6) because arrivals are sparse. Fix: the collector ALSO scrapes the relay's **regular** `💓 [relay
+  <net>]` heartbeats (every machine, ~15 s) as `HB`-tagged TSV carrying the fly-log `.timestamp`;
+  `TipWavefrontMain --hb-csv` (`HeartbeatWavefront`) projects them to a companion
+  `bean-relay-wavefront-hb.csv` (`net,region,machine,ts_ms,iso_ts,blk,slot`); Panel B now plots tip
+  block-height per region over wall-clock from that series — **all 6 regions** cleanly. A dashed
+  **ideal-frontier** reference (block-height a fully-caught-up region would show) is overlaid from the
+  arrival CSV's new `forge_ms_abs` column = **slot→wall-clock**: `anchor + slot × 1s`.
+  - **Anchor provenance (`TipWavefront.slotAnchorMillis`).** A verified 1 s-slot constant for known nets,
+    else a **data-derived fit** = median over blocks of `(leaderArrival − slot × 1s)` (the leader
+    adoption ≈ forge time; self-calibrating, no genesis dependency — robust to a moving testnet genesis
+    and to Byron). The constants match `FullNodeMain.networkSystemStart` /
+    `Regression_preprod_byron_slot_offset`: **preview** `2022-10-25T00:00:00Z` (Shelley-from-genesis =
+    slot 0); **preprod** `2022-06-20T00:00:00Z` — the **Byron-corrected** virtual anchor, NOT the genesis
+    `systemStart` `2022-06-01` (preprod has a 4-Byron-epoch / 86,400-slot 20 s prefix, so a naive
+    `systemStart × 1s` is ~19 days off). leios/Musashi (magic-164) has no constant → the data-derived fit.
+  - **Tests.** Heartbeat projection + the anchor/forge math are unit-tested (`HeartbeatWavefrontTest`,
+    `TipWavefrontTest`, hand-computed ground truth); the collector's HB scrape across all 6 regions has an
+    offline fixture (`scripts/test/relay-tip-wavefront-test.sh`); the renderer draws Panel B for all 6 +
+    the ideal-frontier line and stays empty-safe (`scripts/test/relay-wavefront-plot-test.R`).
+
 ### 5.2 TW-2 — persistent history via a ClickHouse push (FOLLOW-UP; documented, not built)
 
 The log-parse (TW-1) only sees the **recent fly-logs buffer** — a bounded ring per machine. It cannot
