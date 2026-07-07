@@ -532,6 +532,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [runbooks/projection-foundation-reload-guard.md](runbooks/projection-foundation-reload-guard.md) — Projection foundation reload guard
 - [runbooks/relay-auth-keygen.md](runbooks/relay-auth-keygen.md) — Runbook — create the relay-auth key + cert (#58)
 - [runbooks/relay-fly-deploy.md](runbooks/relay-fly-deploy.md) — Runbook — deploy the multi-network relay to fly.io (256 MB) (#58)
+- [runbooks/rocksdb-primary-export-flip.md](runbooks/rocksdb-primary-export-flip.md) — RocksDB-primary export flip runbook
 - [runbooks/sbc-deployment.md](runbooks/sbc-deployment.md) — Runbook — deploy bean to a single-board computer (Raspberry Pi / RockPi)
 - [runbooks/sentry-mempool-feed.md](runbooks/sentry-mempool-feed.md) — Feed the bean-sentry mempool
 - [runbooks/staking-crosscheck.md](runbooks/staking-crosscheck.md) — N2C staking-query byte-exact cross-check (I6)

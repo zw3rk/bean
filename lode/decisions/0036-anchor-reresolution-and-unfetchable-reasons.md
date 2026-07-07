@@ -5,7 +5,12 @@ title: "ADR-0036: Re-resolve UNFETCHABLE anchors non-destructively + record why 
 
 # ADR-0036: Anchor re-resolution and UNFETCHABLE reasons — decision
 
-- **Status:** **Proposed** (2026-07-06). Read-only investigation; no code/schema/prod change in this ADR.
+- **Status:** **Accepted — implemented** (implemented 2026-07-07). The 2026-07-06 entry was the
+  read-only decision; the implementation has since landed on master: the `AnchorResolver` `FailReason`
+  set + non-destructive re-resolution (`AnchorRetryJob`/`AnchorRetryMain` + tests) and `ipfs://` gateway
+  resolution with a hybrid self-hosted (co-located kubo `127.0.0.1:8080`, fronted by `ipfs.kalxas.net`)
+  + public-fallback path (`cdf761be9`; `AnchorResolverIpfsTest`, 16 tests). Remaining is operational:
+  a live `AnchorRetryMain` verification artifact + codifying the kubo daemon in ops (task #85).
 - **Date:** 2026-07-06.
 - **Grounding (read + cited in-source):**
   - `bean-index/.../anchor/AnchorResolver.java` — the fetch/verify state machine and its distinct

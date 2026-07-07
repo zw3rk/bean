@@ -31,6 +31,7 @@ title: "runbooks/ index"
 - [Projection foundation reload guard](projection-foundation-reload-guard.md)
 - [Runbook — create the relay-auth key + cert (#58)](relay-auth-keygen.md)
 - [Runbook — deploy the multi-network relay to fly.io (256 MB) (#58)](relay-fly-deploy.md)
+- [RocksDB-primary export flip runbook](rocksdb-primary-export-flip.md)
 - [Runbook — deploy bean to a single-board computer (Raspberry Pi / RockPi)](sbc-deployment.md)
 - [Feed the bean-sentry mempool](sentry-mempool-feed.md)
 - [N2C staking-query byte-exact cross-check (I6)](staking-crosscheck.md)
