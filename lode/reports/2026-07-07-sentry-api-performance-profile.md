@@ -10,8 +10,33 @@ date: 2026-07-07
 
 - Branch: `sentry-api-performance-profile`
 - Worktree: `/Users/angerman/Projects/iohk/bean-sentry-api-performance-profile`
-- Scope: source-grounded investigation only. No runtime behavior was changed.
+- Scope: source-grounded investigation plus local implementation of P0-P2/P1 guard primitives.
 - User SLO from 2026-07-07: no public route should be above 100 ms ideally; below 200 ms is mandatory.
+
+## Local implementation status
+
+This branch now implements the first four follow-up items from the investigation:
+
+- `/v1/cnt/tokens`, `/v1/dex/pairs`, and `/v1/dex/pools` parse and clamp `limit`, defaulting to 25 and
+  clamping at 100 in `cloud/sentry-api-cf/src/rest.ts`.
+- CNT list responses read `sentry.cnt_asset_public_top` and no longer select per-token slot/block/tx or
+  reference-UTxO provenance fields. `/v1/cnt/token` keeps exact metadata/provenance detail.
+- DEX pair/pool list responses read `sentry.dex_pair_summary` and `sentry.dex_pool_public_top`, so request
+  traffic no longer groups/ranks broad `dex_pool_state FINAL` or joins CNT decimals.
+- ClickHouse schema/table contracts were added for `cnt_asset_public_top`, `dex_pair_summary`, and
+  `dex_pool_public_top`.
+- `scripts/sentry-public-summary-refresh.sh` materializes those tables from current ClickHouse state.
+- `scripts/sentry-api-performance-guard.sh` records first/second request timings, cache headers, bytes, and
+  enforces 100 ms TTFB / 200 ms total on the reused second pass by default.
+
+Operator/deploy residue:
+
+- Apply `config/sentry-clickhouse/schema.sql` to production/staging ClickHouse.
+- Run `scripts/sentry-public-summary-refresh.sh --network=mainnet --top-limit=1000`.
+- Deploy the Worker after the tables are populated.
+- Run `scripts/sentry-api-performance-guard.sh` with `PUBLIC_API_AUTH=kalxas:beta` while stealth is enabled,
+  then unauthenticated after launch.
+- This branch does not enable Cloudflare Workers Cache; the beta-stealth caveat still applies.
 
 ## Summary
 
@@ -41,6 +66,19 @@ Interpretation:
   `caches.default` design rather than Cloudflare Workers Cache.
 
 ## Source-grounded findings
+
+The latency findings below describe the live/pre-implementation baseline investigated from this worktree's
+first commit, `96c9f6f7b`. The current branch has already changed the source shape for the three list
+routes; the current source anchors are:
+
+- list limit constants and parsing: `cloud/sentry-api-cf/src/rest.ts:49`, `cloud/sentry-api-cf/src/rest.ts:83`.
+- DEX pair/pool limit threading: `cloud/sentry-api-cf/src/rest.ts:189`.
+- CNT token list limit threading: `cloud/sentry-api-cf/src/rest.ts:242`.
+- DEX pool list summary read: `cloud/sentry-api-cf/src/panels.ts:236`.
+- DEX pair summary read: `cloud/sentry-api-cf/src/panels.ts:286`.
+- CNT public-top read: `cloud/sentry-api-cf/src/panels.ts:379`.
+- summary table schema: `config/sentry-clickhouse/schema.sql:480`,
+  `config/sentry-clickhouse/schema.sql:506`, and `config/sentry-clickhouse/schema.sql:586`.
 
 ### Current cache layer still runs the Worker
 
@@ -73,12 +111,12 @@ Most JSON responses use `cache-control: public, max-age=5` from
 Five seconds is useful for live polling, but too short for expensive leaderboard and DEX summary routes
 unless those routes are made cheap on miss.
 
-### `limit=5` is ignored by major list routes
+### Baseline `limit=5` was ignored by major list routes
 
 `/v1/dex/trades` and `/v1/dex/orderbook/fills` parse and clamp `limit` at
 `cloud/sentry-api-cf/src/rest.ts:196` and `cloud/sentry-api-cf/src/rest.ts:212`.
 
-The expensive routes do not:
+Before this branch, the expensive routes did not:
 
 - `/v1/dex/pools` calls `dexPoolsSql(net, dex)` with no limit at `cloud/sentry-api-cf/src/rest.ts:182`.
 - `/v1/dex/pairs` calls `dexPairsSql(net, dex)` with no limit at `cloud/sentry-api-cf/src/rest.ts:183`.
@@ -90,37 +128,38 @@ Their builders hardcode:
 - `dexPairsSql`: `LIMIT 200` at `cloud/sentry-api-cf/src/panels.ts:275`.
 - `cntTokensSql`: `LIMIT 100` at `cloud/sentry-api-cf/src/panels.ts:400`.
 
-The archived PF route proof requested `limit=5` but received large payloads:
+The archived PF route proof requested `limit=5` but received large payloads before this branch:
 `lode/reports/projection-foundation-metadata-20260707T020120Z/public-route-timings.tsv`.
 
-### CNT leaderboard query shape is structurally expensive
+### Baseline CNT leaderboard query shape was structurally expensive
 
-`cntTokensSql` ranks the whole `sentry.cnt_asset FINAL` set by `holder_count DESC, supply DESC`, then joins
-metadata for the selected keys: `cloud/sentry-api-cf/src/panels.ts:402`.
+Before this branch, `cntTokensSql` ranked the whole `sentry.cnt_asset FINAL` set by
+`holder_count DESC, supply DESC`, then joined metadata for the selected keys.
 
 The table is a `ReplacingMergeTree(updated_at)` ordered by `(network, policy_id, asset_name)`, not by
 holder rank: `config/sentry-clickhouse/schema.sql:481`. This means the public leaderboard query cannot
-use the table order for the requested top-N ranking.
+use the table order for the requested top-N ranking. The branch changes `/v1/cnt/tokens` to read
+`sentry.cnt_asset_public_top FINAL` ordered by precomputed `rank`.
 
-### DEX pair/pool summaries are also miss-expensive
+### Baseline DEX pair/pool summaries were also miss-expensive
 
-`dexPoolsSql` reads `sentry.dex_pool_state FINAL`, orders by `reserve_a DESC`, and hard-limits to 200:
-`cloud/sentry-api-cf/src/panels.ts:229`.
+Before this branch, `dexPoolsSql` read `sentry.dex_pool_state FINAL`, ordered by `reserve_a DESC`, and
+hard-limited to 200.
 
-`dexPairsSql` scans `sentry.dex_pool_state FINAL`, groups by `(network, asset_a, asset_b)`, then does
-bounded decimal lookup against `sentry.cnt_asset`: `cloud/sentry-api-cf/src/panels.ts:279`.
+Before this branch, `dexPairsSql` scanned `sentry.dex_pool_state FINAL`, grouped by
+`(network, asset_a, asset_b)`, then did bounded decimal lookup against `sentry.cnt_asset`.
 
 `sentry.dex_pool_state` is a `ReplacingMergeTree(slot_no)` ordered by `(network, dex, pool_id)`:
 `config/sentry-clickhouse/schema.sql:384`. It is not ordered for public top pairs or reserve leaderboard
-queries.
+queries. The branch changes `/v1/dex/pairs` and `/v1/dex/pools` to read precomputed summary tables.
 
 ### Current guard budget is not the new SLO
 
 The reload guard defaults to a 5000 ms route budget:
 `scripts/projection-foundation-guard.sh:16`.
 
-It probes the same `limit=5` list routes at `scripts/projection-foundation-guard.sh:458`, but those limits
-are not honored by the current public SQL route path.
+It probes the same `limit=5` list routes at `scripts/projection-foundation-guard.sh:458`; this branch adds a
+separate performance guard with 100 ms / 200 ms defaults instead of changing the correctness guard budget.
 
 ## Cloudflare Workers Cache assessment
 
@@ -148,36 +187,41 @@ Findings:
   only inside Worker code, so random unknown query strings can bypass Workers Cache unless we reject unknown
   query params or move normalization in front of the cached entrypoint.
 
-## Recommended implementation order
+## Implementation order
 
 ### P0: Make probes honest and shrink payloads
 
-1. Add shared `parseLimit(url, default, max)` in the Worker route layer.
-2. Thread limit through `cntTokensSql`, `dexPairsSql`, and `dexPoolsSql`.
-3. Add tests proving `limit=5` reaches SQL and response fixtures return 5 rows where data exists.
-4. Lower default list size where acceptable, likely 25 or 50 rather than 100/200.
-5. Consider list/detail split for CNT metadata: list responses should not carry per-token slot/block/tx
-   provenance unless explicitly requested; detail can.
+Done locally:
+
+1. Added shared list-limit parsing in the Worker route layer.
+2. Threaded limit through `cntTokensSql`, `dexPairsSql`, and `dexPoolsSql`.
+3. Added tests proving `limit=5` reaches SQL and `limit=100000` clamps to 100.
+4. Lowered default public list size to 25.
+5. Split CNT list/detail metadata: list stays compact, detail keeps provenance.
 
 ### P1: Add performance instrumentation and a real route SLO guard
 
-1. Add generic `Server-Timing` on Worker misses for ClickHouse elapsed time, without exposing SQL text.
-2. Extend `scripts/projection-foundation-guard.sh` or add a dedicated route performance guard that records:
-   HTTP code, bytes, `cache-control`, `cf-cache-status`, `age`, DNS/connect/TLS/TTFB/total, and first/second
-   request on a reused connection.
-3. Add a strict performance budget gate after P0/P2: target 100 ms, fail above 200 ms.
-4. Keep the current correctness/deployment guard separate from the stricter performance guard until the
-   route shapes are fixed.
+Done locally:
+
+1. Added a dedicated performance guard, keeping the PF correctness/deployment guard separate.
+2. The guard records HTTP code, bytes, `cache-control`, `cf-cache-status`, `age`, DNS/connect/TLS/TTFB/total,
+   and first/second requests in one curl process.
+3. The guard defaults to 100 ms TTFB and 200 ms total on the reused second pass.
+
+Still open:
+
+1. Add optional generic `Server-Timing` on Worker misses for ClickHouse elapsed time, without exposing SQL
+   text.
 
 ### P2: Precompute expensive public summaries
 
-1. Create a `sentry.cnt_asset_public_top` or `sentry.cnt_token_leaderboard` projection/table populated by
-   the metadata/CNT reload path. It should be ordered by `(network, rank)` and include only list fields.
-2. Keep `/v1/cnt/token` as an exact key lookup, but avoid broad `FINAL` scans where possible.
-3. Create a `sentry.dex_pair_summary` projection/table for public pair summaries, including decimals/status
-   needed for display. Avoid request-time grouping over all `dex_pool_state FINAL`.
-4. Consider a `sentry.dex_pool_public_top` table if `/v1/dex/pools` remains miss-expensive after honoring
-   limit.
+Done locally:
+
+1. Added `sentry.cnt_asset_public_top` ordered by `(network, rank)`.
+2. Kept `/v1/cnt/token` as the exact metadata/provenance lookup.
+3. Added `sentry.dex_pair_summary` for pair summaries and decimal-adjusted price fields.
+4. Added `sentry.dex_pool_public_top` for ranked pool list responses.
+5. Added `scripts/sentry-public-summary-refresh.sh` as the operator refresh entrypoint.
 
 ### P3: Roll out Workers Cache safely
 
@@ -203,10 +247,13 @@ Workers Cache is not a substitute for the P0/P2 fixes. It helps hot repeat traff
 
 ## Next safe move
 
-Open a new implementation worktree from current local `master` and implement P0 test-first:
+Operator/deploy sequence:
 
-1. Worker/panel tests proving `limit` is honored for `/v1/cnt/tokens`, `/v1/dex/pairs`, and `/v1/dex/pools`.
-2. Minimal route and SQL builder changes.
-3. Re-run `make sentry-api-cf-test`.
-4. Re-profile public routes and update this report or a follow-up handoff with measured bytes/TTFB/total.
-
+1. Apply `config/sentry-clickhouse/schema.sql`.
+2. Refresh public summaries:
+   `scripts/sentry-public-summary-refresh.sh --network=mainnet --top-limit=1000 --apply-schema -- <clickhouse-client args>`.
+3. Deploy the Worker.
+4. Run the performance guard:
+   `PUBLIC_API_AUTH=kalxas:beta scripts/sentry-api-performance-guard.sh --network=mainnet --api-base=https://sentry-api.kalxas.com`.
+5. Archive the performance guard output under `lode/reports/` and compare first/second TTFB/total/bytes
+   against the 100 ms / 200 ms SLO.
