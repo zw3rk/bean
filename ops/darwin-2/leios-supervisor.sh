@@ -41,7 +41,7 @@ while true; do
   # Genesis refresh (reset-aware). Musashi resets every couple of weeks (new systemStart) — on a
   # change, wipe THIS node's chain data only (never touches preview/preprod) and re-sync.
   if [ ! -f "$GEN" ] || [ -z "$(find "$GEN" -mmin -30 2>/dev/null)" ]; then
-    if curl -fsSL -m 30 -o "$GEN.new" "$GEN_URL" 2>/dev/null \
+    if curl -fsSL -m 30 --retry 4 --retry-delay 5 --retry-connrefused -o "$GEN.new" "$GEN_URL" 2>/dev/null \
        && python3 -c "import json; json.load(open('$GEN.new'))" 2>/dev/null; then
       newstart=$(python3 -c "import json;print(json.load(open('$GEN.new'))['systemStart'])" 2>/dev/null)
       oldstart=$(cat "$LEIOS/.genesis-systemstart" 2>/dev/null || true)
