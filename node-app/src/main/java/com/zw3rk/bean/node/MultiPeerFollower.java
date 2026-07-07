@@ -65,6 +65,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
+import java.util.function.IntSupplier;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -197,6 +198,40 @@ public final class MultiPeerFollower {
       DiffusionObserver diffusion,
       ConsumerRegistry consumers,
       RttTracker rttTracker) {
+    // Back-compat: no live-tip era supplier ⇒ diffuse under the Conway arm — correct for a pre-fork
+    // (Conway) chain and the initiator-only / test factories. A producer past the Conway→Dijkstra
+    // fork MUST pass the live-tip era supplier (the overload below), else it tags a Dijkstra-shaped
+    // (3-element) tx with the Conway era arm and every full-validation peer DeserialiseFailure-s
+    // it.
+    return tcpFactory(
+        networkMagic,
+        reader,
+        mempool,
+        diffusion,
+        consumers,
+        rttTracker,
+        () -> com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2.CONWAY_ERA);
+  }
+
+  /**
+   * As above, but tagging the diffused mempool txids/txs with the live tip era arm {@code
+   * diffuseEraIndex} (LF-8, #187). The N2N {@code TxSubmission2} tx envelope is {@code [eraIndex,
+   * #6.24(tx)]}: the arm names which era's {@code GenTx} decoder the peer routes the body to. On a
+   * chain past the Conway→Dijkstra fork the mempool reshapes a submitted Conway 4-element tx to the
+   * native Dijkstra 3-element form; the diffuse arm must move to Dijkstra in lockstep, or the peer
+   * decodes the 3-element body with its 4-element-requiring Conway decoder, hits a {@code
+   * DeserialiseFailure}, and tears down the mini-protocol (the leios pool-reg re-serve loop). This
+   * mirrors the single-peer {@code NodeFollower} path, which already threads {@code () ->
+   * currentEraIndex(chainDb)}. Pass {@code () -> TxSubmission2.CONWAY_ERA} for a Conway-only chain.
+   */
+  public static PeerSessionFactory tcpFactory(
+      long networkMagic,
+      com.zw3rk.bean.network.protocols.ChainReader reader,
+      com.zw3rk.bean.ledger.conway.Mempool mempool,
+      DiffusionObserver diffusion,
+      ConsumerRegistry consumers,
+      RttTracker rttTracker,
+      IntSupplier diffuseEraIndex) {
     return address -> {
       int colon = address.lastIndexOf(':');
       String host = address.substring(0, colon);
@@ -242,7 +277,7 @@ public final class MultiPeerFollower {
                 ? new com.zw3rk.bean.node.relay.LoggingChainReader(
                     reader, peerId, diffusion, consumers)
                 : new com.zw3rk.bean.node.relay.LoggingChainReader(reader, peerId, diffusion);
-        com.zw3rk.bean.node.relay.N2nDuplex.start(mux, served, mempool);
+        com.zw3rk.bean.node.relay.N2nDuplex.start(mux, served, mempool, diffuseEraIndex);
       }
       ChainSyncClient chainSync = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
       BlockFetchClient blockFetch = new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH));

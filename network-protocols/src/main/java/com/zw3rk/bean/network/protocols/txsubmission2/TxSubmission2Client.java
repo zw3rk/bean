@@ -59,10 +59,29 @@ public final class TxSubmission2Client {
   private static final boolean TXSUB_TRACE =
       !"false".equalsIgnoreCase(System.getProperty("cardano.bean.txsub.trace", "true"));
 
+  // LF-8 (#187) diffusion diagnostics: when enabled, log the EXACT bytes + structural decode of
+  // each
+  // tx we hand off in a ReplyTxs — the diffused inner-tx hex, its CBOR arity (4 = Conway [body,
+  // wits, is_valid, aux]; 3 = Dijkstra [body, wits, aux]), and the HardFork ERA ARM we tag it with.
+  // This is the definitive confirmation that a Dijkstra-tip producer diffuses a 3-element tx under
+  // the Dijkstra arm (7), not the Conway arm (6) — the pairing the network's GenTx decoder needs.
+  // OFF by default (a reg tx is ~600 B of hex per pull); enable with -Dcardano.bean.txdiffuse.hex.
+  private static final boolean DIFFUSE_HEX =
+      "true".equalsIgnoreCase(System.getProperty("cardano.bean.txdiffuse.hex", "false"));
+
   private static void trace(String message) {
     if (TXSUB_TRACE) {
       System.out.println(message);
     }
+  }
+
+  /**
+   * The top-level CBOR array arity of a standalone tx (its {@code 0x8N} header), or {@code -1} when
+   * it is not a small definite array — a standalone tx is always a 3/4-element array, so this reads
+   * the low 5 bits of the first byte directly (no full decode). Diagnostics only; never throws.
+   */
+  private static int standaloneArity(byte[] tx) {
+    return (tx.length > 0 && (tx[0] & 0xe0) == 0x80) ? (tx[0] & 0x1f) : -1;
   }
 
   /**
@@ -270,6 +289,7 @@ public final class TxSubmission2Client {
       }
     }
     // Debug: the peer requested the full transaction bytes — the definitive diffusion hand-off.
+    int arm = eraIndex.getAsInt();
     trace(
         "[txsub] peer RequestTxs("
             + request.txIds().size()
@@ -277,7 +297,25 @@ public final class TxSubmission2Client {
             + txs.size()
             + ":"
             + idList(request.txIds()));
-    channel.send(TxSubmission2.encode(new TxSubmission2Message.ReplyTxs(txs), eraIndex.getAsInt()));
+    // LF-8 (#187): confirm the exact diffused wire form — inner-tx arity + the era arm we tag it
+    // with + the raw hex — so a live capture proves a Dijkstra-tip producer serves a 3-element tx
+    // under the Dijkstra arm (7), not Conway (6). Gated (off by default) to avoid per-pull hex
+    // spam.
+    if (DIFFUSE_HEX) {
+      HexFormat hex = HexFormat.of();
+      for (byte[] tx : txs) {
+        System.out.println(
+            "[txdiffuse-hex] eraArm="
+                + arm
+                + " arity="
+                + standaloneArity(tx)
+                + " len="
+                + tx.length
+                + " tx="
+                + hex.formatHex(tx));
+      }
+    }
+    channel.send(TxSubmission2.encode(new TxSubmission2Message.ReplyTxs(txs), arm));
   }
 
   /** Render a list of tx ids as space-separated hex, for the diffusion debug log. */

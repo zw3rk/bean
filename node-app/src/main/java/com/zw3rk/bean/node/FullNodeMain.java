@@ -2773,7 +2773,15 @@ public final class FullNodeMain {
                 mempool,
                 diffusion,
                 consumers,
-                rttTracker),
+                rttTracker,
+                // LF-8 (#187): tag diffused txids/txs with the LIVE tip era arm, so a leios
+                // producer
+                // past the Conway→Dijkstra fork diffuses its (reshaped, 3-element) mempool txs
+                // under
+                // the Dijkstra arm — else the peer routes the 3-element body to its Conway GenTx
+                // decoder, DeserialiseFailure-s, and the pool-reg tx never lands. Mirrors the
+                // single-peer NodeFollower path's () -> currentEraIndex(chainDb).
+                () -> NodeFollower.currentEraIndex(chainDb)),
             seedPoint, // #78: the fold's seed point — the nonce checkpoint's settled tip, or the
             // snapshot base — so a resume never re-derives η across a stale-db gap
             5_000);

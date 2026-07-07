@@ -1354,8 +1354,12 @@ public final class NodeFollower {
    * after — read from the chain store's verbatim ns8 header. Drives the era arm tx diffusion tags
    * its txids/txs with, so a tx pushed to an upstream past the fork is accepted rather than
    * rejected as a Conway-era mismatch. An empty chain ⇒ Conway (the chain starts in Conway).
+   *
+   * <p>Package-visible so the multi-peer follow path ({@code FullNodeMain} → {@code
+   * MultiPeerFollower.tcpFactory}) threads the identical live-tip era arm (LF-8, #187) — a leios
+   * producer under {@code --peers} diffuses through {@code MultiPeerFollower}, not this class.
    */
-  private static int currentEraIndex(ChainDb chainDb) {
+  static int currentEraIndex(ChainDb chainDb) {
     return chainDb
         .tip()
         .flatMap(b -> BlockHeader.decode(b.header()).era())
