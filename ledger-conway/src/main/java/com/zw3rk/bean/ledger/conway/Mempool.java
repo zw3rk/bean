@@ -77,6 +77,18 @@ public final class Mempool {
   private static final int MAX_WITNESSES = 1024;
 
   /**
+   * LF-7 (#186): mempool-lifecycle tracing — one concise {@code [mempool]} line per
+   * <em>mutation</em> (admit/insert, drop-on-revalidate, remove, rebuild/clear), so a single
+   * deployed run pins exactly where a submitted transaction is lost (never-inserted vs
+   * inserted-then-dropped vs wiped by a restart — the last shows as an INSERT with no matching DROP
+   * before the next boot banner). On by default (mutations are infrequent — bounded by tx
+   * throughput, not a hot read path); silence with {@code -Dcardano.bean.mempool.trace=false}.
+   * Reads (snapshot/txIds/size) are never traced.
+   */
+  private static final boolean TRACE =
+      !"false".equalsIgnoreCase(System.getProperty("cardano.bean.mempool.trace", "true"));
+
+  /**
    * A mempool transaction: the decoded body + witnesses (for validation), the raw CBOR of each part
    * (so the forge can splice it into a block body byte-for-byte) and the <em>original</em>
    * standalone transaction CBOR exactly as submitted/decoded (so it can be re-served over
@@ -288,6 +300,26 @@ public final class Mempool {
   private final List<Tx> accepted = new ArrayList<>();
   private final Set<String> acceptedIds = new LinkedHashSet<>(); // tx-id hexes, for dedup / hasTx
   private final Map<String, Tx> acceptedById = new HashMap<>(); // tx-id hex -> Tx, for O(1) removal
+
+  /**
+   * LF-7 (#186): tx-id hexes of transactions that entered the mempool by a <b>local</b> submission
+   * (N2C {@code LocalTxSubmission} — the operator's own {@code cardano-cli transaction submit}), as
+   * opposed to a transaction pulled from a peer over N2N {@code TxSubmission2}. A subset of {@code
+   * acceptedIds}, kept aligned with it (marked in {@link #store}, dropped in {@link #remove}/{@link
+   * #evictToFit}, cleared/rebuilt with the mempool).
+   *
+   * <p>Relaxed (witness-only) mode is the steady state of the from-genesis leios producer (it never
+   * loads a snapshot, so full validation is never wired). {@link com.zw3rk.bean.ledger.conway
+   * package doc / Mempool doc} states relaxed mode is "enough for a <em>local client</em> to get
+   * transactions accepted <em>and diffused</em>" — but the production TxSubmission2 provider
+   * withholds the whole relaxed mempool (an anti-spam guard so we never re-diffuse a
+   * merely-witness-checked <em>relayed</em> tx). That guard also silently withheld the operator's
+   * own pool-registration tx, so it never diffused and never landed. This set lets the provider
+   * diffuse <em>local-origin</em> txs even while relaxed (the documented purpose) while still
+   * gating relayed txs on full validation.
+   */
+  private final Set<String> localOriginIds = new LinkedHashSet<>();
+
   private Map<Transaction.Input, UtxoEntry> working;
   private LedgerValidator validator;
   private long bytes;
@@ -308,6 +340,12 @@ public final class Mempool {
   // awaitChange() wake TxSubmission2 / N2C waiters the instant the mempool grows, with no poll
   // latency (mirrors storage ChainDb.tipVersion/awaitTipChange for chain growth).
   private long changeVersion;
+
+  // LF-7 (#186): true only while a rebuild (revalidate/setFullValidation) re-adds survivors, so
+  // store() suppresses its per-tx INSERT trace (a single summary line is emitted instead). Under
+  // the
+  // synchronized monitor; never observed outside a rebuild.
+  private boolean rebuilding;
 
   // Admission policy (STRICT by default) and the optional observer the admit path notifies on every
   // submission. Orthogonal to full/relaxed validation: the forge/diffuse set holds only valid txs
@@ -389,7 +427,9 @@ public final class Mempool {
     return new Mempool(maxBytes);
   }
 
-  /** Whether admission is backed by a live UTxO and protocol parameters, making contents forge-safe. */
+  /**
+   * Whether admission is backed by a live UTxO and protocol parameters, making contents forge-safe.
+   */
   public synchronized boolean isFullValidationEnabled() {
     return fullValidation && pparams != null;
   }
@@ -430,13 +470,34 @@ public final class Mempool {
     // validated via applyTransaction (which doesn't use beginBlock/endBlock).
     this.fullValidation = true;
     List<Tx> previous = List.copyOf(accepted);
+    Set<String> priorLocal = Set.copyOf(localOriginIds); // LF-7 (#186): survive the upgrade
     accepted.clear();
     acceptedIds.clear();
+    localOriginIds.clear();
     acceptedById.clear();
     admittedAtSlot.clear();
     bytes = 0;
-    for (Tx tx : previous) {
-      add(tx);
+    rebuilding = true;
+    int kept = 0;
+    try {
+      for (Tx tx : previous) {
+        if (readd(tx, priorLocal.contains(HEX.formatHex(tx.transaction().txId())))) {
+          kept++;
+        }
+      }
+    } finally {
+      rebuilding = false;
+    }
+    if (TRACE && !previous.isEmpty()) {
+      trace(
+          "setFullValidation: re-validated "
+              + previous.size()
+              + " held tx(s) under full Conway phase-1 — kept="
+              + kept
+              + " dropped="
+              + (previous.size() - kept)
+              + " size→"
+              + accepted.size());
     }
   }
 
@@ -489,8 +550,26 @@ public final class Mempool {
    * AdmissionMode} — is reported to the registered {@link TxObserver} before it is returned, so a
    * passive listener records even rejected transactions instead of dropping them silently. A
    * rejected transaction is never stored, regardless of mode.
+   *
+   * <p>This overload marks the transaction as <b>relayed</b> (pulled from a peer) — the default,
+   * used by the N2N {@code TxSubmission2} consumer. A local {@code cardano-cli} submission must use
+   * {@link #admit(byte[], boolean)} with {@code localOrigin=true} so it diffuses even in relaxed
+   * mode (LF-7 / #186; see {@link #localOriginIds}).
    */
   public synchronized Result admit(byte[] standaloneTxCbor) {
+    return admit(standaloneTxCbor, false);
+  }
+
+  /**
+   * As {@link #admit(byte[])}, tagging whether the transaction originated from a <b>local</b> N2C
+   * submission ({@code localOrigin=true} — the operator's own {@code cardano-cli}) or was
+   * <b>relayed</b> from a peer ({@code false}). The tag only affects diffusion of a relaxed
+   * mempool: a local-origin tx is diffused even without full validation (relaxed mode's documented
+   * purpose), whereas a relayed tx stays gated on full validation. Validation/admission is
+   * otherwise identical. Re-submitting a already-held relayed tx locally upgrades it to
+   * local-origin.
+   */
+  public synchronized Result admit(byte[] standaloneTxCbor, boolean localOrigin) {
     // POOL-6: reject an oversized blob before spending decode/validation effort on it. The mux caps
     // a single message at 16 MiB; a valid Conway tx is at most maxTxSize (tens of KB), so a 1 MiB
     // ceiling is far above any real tx yet bounds wasted work on a hostile submission.
@@ -532,7 +611,12 @@ public final class Mempool {
     }
     byte[] txId = tx.transaction().txId();
     if (acceptedIds.contains(HEX.formatHex(txId))) {
-      // already held — accept idempotently
+      // already held — accept idempotently. A local re-submission upgrades a previously-relayed tx
+      // to local-origin so it starts diffusing in relaxed mode (LF-7 / #186).
+      if (localOrigin && localOriginIds.add(HEX.formatHex(txId))) {
+        changeVersion++; // its diffusion eligibility changed — wake TxSubmission2 waiters
+        notifyAll();
+      }
       return observed(standaloneTxCbor, txId, new Accepted(txId), TxObserver.Verdict.ACCEPTED);
     }
     if (!evictToFit(tx.size())) {
@@ -559,7 +643,7 @@ public final class Mempool {
           new Rejected("internal validation error: " + e.getMessage()),
           TxObserver.Verdict.INVALID);
     }
-    store(tx, txId);
+    store(tx, txId, localOrigin);
     return observed(standaloneTxCbor, txId, new Accepted(txId), TxObserver.Verdict.ACCEPTED);
   }
 
@@ -688,10 +772,22 @@ public final class Mempool {
     // rebuild clears them; disabled (keeps all) when maxAgeSlots <= 0 (the default).
     long now = effectiveSlot();
     Map<String, Long> priorSlots = Map.copyOf(admittedAtSlot);
+    Set<String> priorLocal = Set.copyOf(localOriginIds); // LF-7 (#186): survive the rebuild
     List<Tx> previous = new ArrayList<>(accepted.size());
+    int aged = 0;
     for (Tx tx : accepted) {
       if (!isStale(tx, priorSlots, now)) {
         previous.add(tx);
+      } else {
+        aged++;
+        if (TRACE) {
+          trace(
+              "DROP-ON-REVALIDATE txid="
+                  + shortId(HEX.formatHex(tx.transaction().txId()))
+                  + " reason=stale (age > "
+                  + maxAgeSlots
+                  + " slots)");
+        }
       }
     }
     if (fullValidation) {
@@ -700,13 +796,23 @@ public final class Mempool {
       accepted.clear();
       acceptedIds.clear();
       acceptedById.clear();
+      localOriginIds.clear();
       admittedAtSlot.clear();
       bytes = 0;
     }
-    for (Tx tx : previous) {
-      add(tx);
+    rebuilding = true;
+    int kept = 0;
+    try {
+      for (Tx tx : previous) {
+        if (readd(tx, priorLocal.contains(HEX.formatHex(tx.transaction().txId())))) {
+          kept++;
+        }
+      }
+    } finally {
+      rebuilding = false;
     }
-    // add() -> store() re-stamped each survivor's admission slot to `now`; restore the ORIGINAL so
+    // readd() -> store() re-stamped each survivor's admission slot to `now`; restore the ORIGINAL
+    // so
     // age accrues from first admission (a survivor still ages out on a LATER revalidate).
     for (Tx tx : previous) {
       String idHex = HEX.formatHex(tx.transaction().txId());
@@ -715,6 +821,54 @@ public final class Mempool {
         admittedAtSlot.put(idHex, orig);
       }
     }
+    if (TRACE && (kept > 0 || previous.size() + aged > 0)) {
+      trace(
+          "REVALIDATE kept="
+              + kept
+              + " dropped="
+              + (previous.size() - kept + aged)
+              + " (full="
+              + (fullValidation && pparams != null)
+              + ") size→"
+              + accepted.size());
+    }
+  }
+
+  /**
+   * Re-add a survivor during a rebuild ({@link #revalidate}/{@link #setFullValidation}), preserving
+   * its local-origin flag and — unlike {@link #add} — LOGGING (LF-7/#186) exactly why it is dropped
+   * (duplicate, capacity, or the validation reject reason). Until this, an accepted tx that failed
+   * re-validation on the next block/tick vanished with no log line, so an operator saw "accepted
+   * then gone" with nothing to explain it. Returns true if re-stored. Runs under the monitor with
+   * {@link #rebuilding} set (so {@link #store} emits no per-tx INSERT line).
+   */
+  private boolean readd(Tx tx, boolean localOrigin) {
+    byte[] txId = tx.transaction().txId();
+    String idHex = HEX.formatHex(txId);
+    if (acceptedIds.contains(idHex)) {
+      return false; // duplicate within the survivor set — not a loss, skip quietly
+    }
+    if (bytes + tx.size() > maxBytes) {
+      if (TRACE) {
+        trace("DROP-ON-REVALIDATE txid=" + shortId(idHex) + " reason=mempool byte budget exceeded");
+      }
+      return false;
+    }
+    Optional<Reject> reject = validate(tx);
+    if (reject.isPresent()) {
+      if (TRACE) {
+        trace(
+            "DROP-ON-REVALIDATE txid="
+                + shortId(idHex)
+                + " origin="
+                + (localOrigin ? "local" : "relayed")
+                + " reason="
+                + reject.get().message());
+      }
+      return false;
+    }
+    store(tx, txId, localOrigin);
+    return true;
   }
 
   /**
@@ -733,15 +887,21 @@ public final class Mempool {
   /** Drop the given transactions (e.g. once they have landed in an adopted block). */
   public synchronized void remove(Collection<byte[]> ids) {
     HexFormat hex = HEX;
+    int removed = 0;
     for (byte[] id : ids) {
       String idHex = hex.formatHex(id);
       Tx tx = acceptedById.remove(idHex);
       if (tx != null) {
         accepted.remove(tx);
         acceptedIds.remove(idHex);
+        localOriginIds.remove(idHex);
         admittedAtSlot.remove(idHex);
         bytes -= tx.size();
+        removed++;
       }
+    }
+    if (TRACE && removed > 0) {
+      trace("REMOVE n=" + removed + " (drained/landed) size→" + accepted.size());
     }
   }
 
@@ -987,9 +1147,13 @@ public final class Mempool {
       String idHex = HEX.formatHex(oldest.transaction().txId());
       acceptedIds.remove(idHex);
       acceptedById.remove(idHex);
+      localOriginIds.remove(idHex);
       admittedAtSlot.remove(idHex);
       bytes -= oldest.size();
       evicted++;
+      if (TRACE) {
+        trace("EVICT txid=" + shortId(idHex) + " (capacity pressure) size→" + accepted.size());
+      }
     }
     return bytes + incoming <= maxBytes;
   }
@@ -1008,14 +1172,69 @@ public final class Mempool {
   }
 
   private void store(Tx tx, byte[] txId) {
+    store(tx, txId, false);
+  }
+
+  private void store(Tx tx, byte[] txId, boolean localOrigin) {
+    int before = accepted.size();
     accepted.add(tx);
     String idHex = HEX.formatHex(txId);
     acceptedIds.add(idHex);
     acceptedById.put(idHex, tx);
     admittedAtSlot.put(idHex, effectiveSlot()); // TTL clock: first-admission slot (#135)
+    if (localOrigin) {
+      localOriginIds.add(idHex); // LF-7 (#186): diffusible even while relaxed
+    }
     bytes += tx.size();
     changeVersion++;
     notifyAll(); // release awaitChange() waiters — a new tx is available to announce/diffuse
+    if (TRACE && !rebuilding) { // during a rebuild a single summary line replaces per-survivor spam
+      trace(
+          "INSERT txid="
+              + shortId(idHex)
+              + " origin="
+              + (localOrigin ? "local" : "relayed")
+              + " shape="
+              + shape(tx)
+              + " full="
+              + (fullValidation && pparams != null)
+              + " size "
+              + before
+              + "→"
+              + accepted.size()
+              + " bytes="
+              + bytes);
+    }
+  }
+
+  /**
+   * LF-7 (#186): whether the tx entered by a local N2C submission (diffusible even while relaxed).
+   */
+  public synchronized boolean isLocalOrigin(byte[] txId) {
+    return localOriginIds.contains(HEX.formatHex(txId));
+  }
+
+  private void trace(String message) {
+    System.err.println("[mempool] " + message);
+  }
+
+  /** First 8 hex chars of a tx-id, for concise trace lines. */
+  private static String shortId(String idHex) {
+    return idHex.length() <= 8 ? idHex : idHex.substring(0, 8);
+  }
+
+  /**
+   * The stored standalone tx's wire arity — {@code "4el"} (Conway {@code [body, wits, is_valid,
+   * aux]}) or {@code "3el"} (Dijkstra {@code [body, wits, aux]}, reshaped at admission on a
+   * Dijkstra tip) — read from the CBOR array header, so a trace shows whether the Conway→Dijkstra
+   * re-wrap fired.
+   */
+  private static String shape(Tx tx) {
+    byte[] s = tx.standalone();
+    if (s == null || s.length == 0 || (s[0] & 0xe0) != 0x80) {
+      return "n/a";
+    }
+    return (s[0] & 0x1f) + "el";
   }
 
   private void setTip(Map<Transaction.Input, UtxoEntry> tipUtxo) {
@@ -1029,10 +1248,15 @@ public final class Mempool {
             : new LedgerValidator(working, pparams, networkId, slotTime);
     // Individual transactions are validated via applyTransaction which does not use the
     // block-diff recorder, so beginBlock/endBlock are unnecessary for the setTip path.
+    int before = this.accepted.size();
     this.accepted.clear();
     this.acceptedIds.clear();
     this.acceptedById.clear();
+    this.localOriginIds.clear();
     this.admittedAtSlot.clear();
     this.bytes = 0;
+    if (TRACE && before > 0) {
+      trace("setTip: cleared " + before + " tx(s) for re-validation against the new tip UTxO");
+    }
   }
 }
