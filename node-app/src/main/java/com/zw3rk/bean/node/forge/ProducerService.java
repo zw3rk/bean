@@ -772,7 +772,10 @@ public final class ProducerService {
         protocolMajor,
         com.zw3rk.bean.node.localclient.ConwayDefaults.MAX_BLOCK_BODY_SIZE,
         null,
-        running);
+        running,
+        // Single-pool convenience path (sole-producer / devnet): no shared monitor-veto telemetry
+        // holder is wired, so the gate (if any) keeps its inline DIRECT default — unchanged.
+        null);
   }
 
   /**
@@ -1050,7 +1053,12 @@ public final class ProducerService {
       int protocolMajor,
       long maxBlockBodySize,
       ForgeAdoptionLedger adoptionLedger,
-      BooleanSupplier running) {
+      BooleanSupplier running,
+      // #178 (FG-1): a holder the MONITOR forge-veto gate reads for its async log sink. Published
+      // with this run's shared drain below (before the producer thread starts), so the gate's
+      // per-forge log leaves the forge critical path. Null (older callers / tests) ⇒ not published,
+      // and the gate keeps its safe inline DIRECT default.
+      java.util.concurrent.atomic.AtomicReference<ForgeTelemetrySink> monitorForgeVetoTelemetry) {
     Path ledSlotCsv = ledSlotCsvPath(network);
     // Wake-jitter fix (#65): a DEDICATED PLATFORM thread (not a virtual one). The loop sleeps to
     // each
@@ -1072,6 +1080,16 @@ public final class ProducerService {
     final AsyncForgeTelemetry telemetry = new AsyncForgeTelemetry();
     for (PoolProducer pp : pools) {
       pp.loop().setTelemetrySink(telemetry);
+    }
+    // #178 (FG-1): publish this shared drain to the MONITOR forge-veto gate (built in
+    // ProducerWiring
+    // before this drain existed), so its per-forge log routes here — off the forge critical path —
+    // instead of an inline synchronized System.err.printf. Set BEFORE the producer thread starts,
+    // so
+    // the gate (which only runs on that thread) always sees the async drain, never the DIRECT
+    // fallback.
+    if (monitorForgeVetoTelemetry != null) {
+      monitorForgeVetoTelemetry.set(telemetry);
     }
     return Thread.ofPlatform()
         .name("block-producer")

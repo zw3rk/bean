@@ -19,6 +19,7 @@ package com.zw3rk.bean.node;
 import com.zw3rk.bean.consensus.BlockPacker;
 import com.zw3rk.bean.consensus.ChainOrder;
 import com.zw3rk.bean.consensus.ForgeLoop;
+import com.zw3rk.bean.consensus.ForgeTelemetrySink;
 import com.zw3rk.bean.consensus.SelectView;
 import com.zw3rk.bean.consensus.SlotClock;
 import com.zw3rk.bean.consensus.leios.DijkstraBlock;
@@ -39,6 +40,7 @@ import com.zw3rk.bean.node.forge.PoolKeys;
 import com.zw3rk.bean.node.forge.ProducerService;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import com.zw3rk.bean.storage.ChainDb;
+import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
@@ -46,6 +48,7 @@ import java.time.Instant;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Block-production wiring for {@link FullNodeMain}: starts one {@link ProducerService} per pool
@@ -251,6 +254,72 @@ final class ProducerWiring {
       // veto's verdict — carrying the tip to build on — is the result.
       return skip.forge() ? vetoGate.decide(leaderSlot, tip) : skip;
     };
+  }
+
+  /**
+   * #178 (FG-1): the MONITOR-mode forge-veto verdict for a led slot, with its per-forge diagnostic
+   * log routed through {@code telemetry} (the shared async drain) instead of an inline synchronized
+   * {@code System.err.printf} on the forge critical path.
+   *
+   * <p><b>RCA.</b> On preview/preprod ({@code --forge-veto monitor}) this gate is the whole {@code
+   * forge_gate} StageTiming stage, and its inline {@code System.err.printf} — a synchronized,
+   * auto-flushed {@code PrintStream} write, contended by ~40 forge/serve threads and redirected to
+   * a file — cost ~0.4 ms <em>on every led slot</em>, inside {@code forgeSlot}'s {@code
+   * synchronized} block. Leios ({@code --abandon-equal-height-fork}, veto OFF) does only a
+   * lock-free snapshot read here, hence its ~0.01 ms. The stage does <b>no</b> VRF prove (that is
+   * the earlier {@code vrf} stage, already served from the #75/#82 leader-VRF cache) and no {@code
+   * preferCandidate} tiebreak (that is {@code mayForge}, upstream of {@code forgeSlot} and outside
+   * every StageTiming bucket) — the cost was purely this telemetry write.
+   *
+   * <p><b>Fix.</b> MONITOR never blocks — it <em>always</em> forges on the tip {@code forgeSlot}
+   * read; only <em>where/when</em> the "would FORGE/SKIP" line is written changes, never the
+   * decision. The {@link ForgeSyncGate#forgeAction height-only ForgeAction} it logs (the same the
+   * inline gate computed) and the {@code lag} string are built <em>inside</em> the submitted task,
+   * so neither the formatting nor the flush sits in the {@code forge_gate} stage. This mirrors #164
+   * (the 🎲 decision log) and #141 (the ⚒️ forge log), which moved their writes off the forge
+   * thread the same way.
+   *
+   * <p>Extracted (and sink-parameterised) from the vetoGate lambda so it is unit-testable: a test
+   * drives it with a recording {@link ForgeTelemetrySink}, asserts the verdict is the
+   * byte-identical {@code forgeOn(tip)} and that the log is <em>submitted</em> (deferred off the
+   * forge path), never run inline. The live drain is {@link ForgeTelemetrySink#DIRECT} until {@code
+   * runConsolidated} publishes the async one — but the gate only runs on the producer thread,
+   * started after that publish, so a live forge always routes through the async drain.
+   */
+  static ForgeLoop.Verdict monitorForgeVetoVerdict(
+      long leaderSlot,
+      Optional<StoredBlock> tip,
+      long wallClockSlot,
+      long nowMillis,
+      long forgeMaxSlotsBehind,
+      long bestCandidateBlockNo,
+      boolean following,
+      ForgeTelemetrySink telemetry) {
+    long tipSlot = tip.map(StoredBlock::slotNo).orElse(Long.MIN_VALUE);
+    long tipBlk = tip.map(StoredBlock::blockNo).orElse(Long.MIN_VALUE);
+    // Defer the ForgeAction compute + the synchronized System.err.printf (format + flush) to the
+    // async drain, so the forge_gate stage carries none of it. The captured primitives make the
+    // logged decision reflect the forge-time state; monitor never blocks (always forgeOn(tip)).
+    telemetry.submit(
+        () -> {
+          ForgeSyncGate.ForgeAction action =
+              ForgeSyncGate.forgeAction(
+                  tipSlot,
+                  tipBlk,
+                  leaderSlot,
+                  wallClockSlot,
+                  nowMillis,
+                  nowMillis,
+                  forgeMaxSlotsBehind,
+                  bestCandidateBlockNo,
+                  following);
+          String lag = tipSlot == Long.MIN_VALUE ? "no-tip" : (wallClockSlot - tipSlot) + " slots";
+          System.err.printf(
+              "⚒️  [forge-veto monitor] leader slot %d: tip %s behind wall-clock — would %s"
+                  + " (forging anyway)%n",
+              leaderSlot, lag, action);
+        });
+    return ForgeLoop.Verdict.forgeOn(tip);
   }
 
   /** How often (in slots) the throttled "catching up / on a fork" forge-skip warning may repeat. */
@@ -701,6 +770,16 @@ final class ProducerWiring {
     // orphan. "following" mirrors mayForge's fail-open — an unobserved network tip (single-peer /
     // sole-producer / before the first peer) disables the wall-clock veto. Shared across pools: it
     // reads only the chainDb tip, wall-clock, and the best validated candidate.
+    // #178 (FG-1): the shared async drain the MONITOR forge-veto gate routes its per-forge log
+    // through, so the synchronized System.err.printf leaves the forge critical path (it was ~0.4 ms
+    // in the forge_gate StageTiming stage on preview/preprod). runConsolidated publishes its drain
+    // into this holder once it is built — before the producer thread (and thus the gate) runs — so
+    // a
+    // live forge always uses the async drain; until then the safe inline DIRECT default stands
+    // (byte-for-byte today's behaviour). One volatile holder: the gate reads it, runConsolidated
+    // writes it.
+    final AtomicReference<ForgeTelemetrySink> monitorForgeVetoTelemetry =
+        new AtomicReference<>(ForgeTelemetrySink.DIRECT);
     final boolean enforceVeto = forgeVetoMode == NodeConfig.ForgeVetoMode.ENFORCE;
     ForgeLoop.ForgeableGate vetoGate =
         forgeVetoMode == NodeConfig.ForgeVetoMode.OFF
@@ -709,31 +788,21 @@ final class ProducerWiring {
               boolean following = networkTipObservedAtMillis.getAsLong() != Long.MIN_VALUE;
               if (!enforceVeto) {
                 // MONITOR: the instantaneous decision (deadline = now ⇒ no WAIT, never blocks).
-                // Uses
-                // the tip forgeSlot already read (#133 — no chainDb.tip() re-read here) and forges
-                // on
-                // it regardless (monitor never blocks — the de-risk deploy).
+                // Uses the tip forgeSlot already read (#133 — no chainDb.tip() re-read here) and
+                // forges on it regardless (monitor never blocks — the de-risk deploy). #178 (FG-1):
+                // the ForgeAction compute + the synchronized log write are deferred to the async
+                // drain by monitorForgeVetoVerdict, so the forge_gate stage carries none of it. The
+                // forge/skip verdict is byte-identical (always forgeOn(tip)).
                 long wall = forgeSlotClock.currentSlot(Clock.systemUTC());
-                long tipSlot = tip.map(b -> b.slotNo()).orElse(Long.MIN_VALUE);
-                long tipBlk = tip.map(b -> b.blockNo()).orElse(Long.MIN_VALUE);
-                long now = System.currentTimeMillis();
-                ForgeSyncGate.ForgeAction a =
-                    ForgeSyncGate.forgeAction(
-                        tipSlot,
-                        tipBlk,
-                        leaderSlot,
-                        wall,
-                        now,
-                        now,
-                        forgeMaxSlotsBehind,
-                        bestCandidateBlockNo.getAsLong(),
-                        following);
-                String lag = tipSlot == Long.MIN_VALUE ? "no-tip" : (wall - tipSlot) + " slots";
-                System.err.printf(
-                    "⚒️  [forge-veto monitor] leader slot %d: tip %s behind wall-clock — would %s"
-                        + " (forging anyway)%n",
-                    leaderSlot, lag, a);
-                return ForgeLoop.Verdict.forgeOn(tip);
+                return monitorForgeVetoVerdict(
+                    leaderSlot,
+                    tip,
+                    wall,
+                    System.currentTimeMillis(),
+                    forgeMaxSlotsBehind,
+                    bestCandidateBlockNo.getAsLong(),
+                    following,
+                    monitorForgeVetoTelemetry.get());
               }
               // ENFORCE: event-driven bounded spin (may block ≤W, woken by a fresh adoption). The
               // spinner reads the tip ONCE per iteration via a single snapshot supplier (#133); on
@@ -1147,7 +1216,11 @@ final class ProducerWiring {
           protocolMajor,
           com.zw3rk.bean.node.localclient.ConwayDefaults.MAX_BLOCK_BODY_SIZE,
           forgeAdoptionLedger,
-          running);
+          running,
+          // #178 (FG-1): publish the shared async telemetry drain into this holder so the MONITOR
+          // forge-veto gate routes its per-forge log off the forge critical path (built above,
+          // before the drain existed).
+          monitorForgeVetoTelemetry);
     }
     startSigmaDriftMonitor(tracker, chainDb, watchedPools, running);
   }
