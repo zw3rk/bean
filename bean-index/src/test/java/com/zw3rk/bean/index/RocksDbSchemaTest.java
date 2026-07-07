@@ -54,10 +54,11 @@ final class RocksDbSchemaTest {
   void firstAndLastColumnFamiliesAreTheExpectedNames() {
     List<byte[]> names = RocksDbSchema.columnFamilyNames();
     // Sanity anchors so a reorder that still counts right is still caught: matches CF is index 2
-    // (after DEFAULT + meta), and the last CF is the holder-count projection the CNT emit reads.
+    // (after DEFAULT + meta), and the last CF is the CIP-25 metadata projection the CNT+metadata
+    // export reads fold-free (#96, appended after assetHolderCount at schema v6).
     assertEquals("meta", str(names.get(1)));
     assertEquals("matches", str(names.get(2)));
-    assertEquals("assetHolderCount", str(names.get(names.size() - 1)));
+    assertEquals("assetMetadata", str(names.get(names.size() - 1)));
   }
 
   @Test

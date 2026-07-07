@@ -92,8 +92,8 @@ public final class RocksDbIndex
   // 2: + mintHistory CF (asset_history, WS-3); 3: + accountUpdates CF (account_updates, increment
   // C);
   // 4: + bySlot CF (tx_outs_epoch, increment E); 5: + blockProto CF (epoch_block_protocols,
-  // increment D)
-  public static final int SCHEMA_VERSION = 5;
+  // increment D); 6: + assetMetadata CF (ASSET_CIP25, fold-free CNT metadata export, #96)
+  public static final int SCHEMA_VERSION = 6;
   public static final long DEFAULT_BLOCK_CACHE_BYTES = 1024L << 20;
 
   private static final byte[] EMPTY = new byte[0];
@@ -107,6 +107,8 @@ public final class RocksDbIndex
   private static final byte[] META_HOLDER_PROJECTION_MATCH_COUNT =
       utf8("holderProjectionMatchCount");
   private static final byte[] META_SUPPLY_PROJECTION_VERSION = utf8("supplyProjectionVersion");
+  private static final byte[] META_CIP25_PROJECTION_VERSION = utf8("cip25ProjectionVersion");
+  private static final byte[] META_CIP25_PROJECTION_STATE = utf8("cip25ProjectionState");
   private static final byte[] META_MAX_ROLLBACK_DEPTH = utf8("maxRollbackDepth");
   private static final byte[] META_ROLLBACK_ORDER_HEAD = utf8("rollbackOrderHead");
   private static final byte[] META_ROLLBACK_ORDER_NEXT = utf8("rollbackOrderNext");
@@ -120,6 +122,7 @@ public final class RocksDbIndex
   private static final int DEFAULT_LEADERBOARD_CACHE_LIMIT = 100;
   private static final int HOLDER_PROJECTION_VERSION = 2;
   private static final int SUPPLY_PROJECTION_VERSION = 1;
+  private static final int CIP25_PROJECTION_VERSION = 1;
   private static final int MIGRATION_BATCH_OPS = 10_000;
 
   // Package-private (not private) so the read-only export view ({@link RocksDbReadView}) and the
@@ -149,7 +152,12 @@ public final class RocksDbIndex
     BLOCK_PROTO("blockProto"),
     ROLLBACK_JOURNAL("rollbackJournal"),
     ASSET_ADDRESS_QTY("assetAddressQty"),
-    ASSET_HOLDER_COUNT("assetHolderCount");
+    ASSET_HOLDER_COUNT("assetHolderCount"),
+    // Per-asset latest positive-mint CIP-25 metadata (label 721), keyed by assetKey(asset) and
+    // valued by the shared Cip25RecordCodec. Maintained incrementally on apply/applySettled so the
+    // CNT+metadata export reads it instead of re-folding the ImmutableDB (#96). Appended LAST so
+    // every existing CF keeps its ordinal (the handle<->Cf mapping is by declaration order).
+    ASSET_CIP25("assetMetadata");
 
     private final byte[] name;
 
@@ -370,6 +378,10 @@ public final class RocksDbIndex
         putHolderProjectionMetadata(batch, null, 0L);
         batch.put(
             handle(Cf.META), META_SUPPLY_PROJECTION_VERSION, intBytes(SUPPLY_PROJECTION_VERSION));
+        // A fresh store's ASSET_CIP25 CF is trivially current (empty at tip=null); capture keeps it
+        // current on every subsequent apply/applySettled, so no rebuild-on-open (unlike supply/
+        // holder, the CF cannot be re-derived from other CFs - MINT_HISTORY holds no aux metadata).
+        putCip25ProjectionMetadata(batch);
         batch.put(handle(Cf.META), META_MAX_ROLLBACK_DEPTH, intBytes(maxRollbackDepth));
         putRollbackOrderMetadata(batch, 0L, 0L, 0);
         db.write(writeOptions, batch);
@@ -488,6 +500,25 @@ public final class RocksDbIndex
     batch.put(handle(Cf.META), META_HOLDER_PROJECTION_MATCH_COUNT, longBytes(count));
   }
 
+  /**
+   * Stamp the {@code ASSET_CIP25} projection as {@code current}. Unlike the holder/supply markers
+   * there is no tip/matchCount interlock: the CF is maintained incrementally on every apply and is
+   * never per-block deleted, so "current" simply records that this store was built with CIP-25
+   * capture (a store never re-derives it - {@code MINT_HISTORY} holds no aux). The export's {@link
+   * RocksDbReadView#cip25ProjectionReady()} gate reads it before choosing the fold-free path.
+   */
+  private void putCip25ProjectionMetadata(WriteBatch batch) throws RocksDBException {
+    batch.put(handle(Cf.META), META_CIP25_PROJECTION_VERSION, intBytes(CIP25_PROJECTION_VERSION));
+    batch.put(handle(Cf.META), META_CIP25_PROJECTION_STATE, PROJECTION_CURRENT);
+  }
+
+  private void markCip25ProjectionRebuilding() throws RocksDBException {
+    try (WriteBatch batch = new WriteBatch()) {
+      batch.put(handle(Cf.META), META_CIP25_PROJECTION_STATE, PROJECTION_REBUILDING);
+      db.write(writeOptions, batch);
+    }
+  }
+
   private boolean initializeSupplyProjection() throws RocksDBException {
     byte[] projection = get(Cf.META, META_SUPPLY_PROJECTION_VERSION);
     boolean needsProjection =
@@ -522,6 +553,7 @@ public final class RocksDbIndex
           newMatchCount += applyMutation(ctx, deltas, mutation);
         }
         deltas.flush(ctx);
+        captureCip25(ctx, block);
         byte[] journalKey = pointKey(block.point());
         batch.put(handle(Cf.ROLLBACK_JOURNAL), journalKey, encodeUndo(undo));
         batch.put(handle(Cf.META), META_TIP, encodeNullablePoint(block.point()));
@@ -577,6 +609,7 @@ public final class RocksDbIndex
           newMatchCount += applyMutation(ctx, deltas, mutation);
         }
         deltas.flush(ctx);
+        captureCip25(ctx, block);
         batch.put(handle(Cf.META), META_TIP, encodeNullablePoint(block.point()));
         batch.put(handle(Cf.META), META_MATCH_COUNT, longBytes(newMatchCount));
         batch.delete(handle(Cf.META), META_HOLDER_PROJECTION_VERSION);
@@ -596,9 +629,51 @@ public final class RocksDbIndex
   public synchronized void finishSettledBackfill() {
     try {
       initializeHolderProjection();
+      // The ASSET_CIP25 CF was populated incrementally by applySettled; (re)stamp it current so a
+      // store built from genesis reports cip25ProjectionReady() (idempotent).
+      try (WriteBatch batch = new WriteBatch()) {
+        putCip25ProjectionMetadata(batch);
+        db.write(writeOptions, batch);
+      }
       warmLeaderboardCaches();
     } catch (RocksDBException e) {
       throw new IllegalStateException("failed to finish RocksDB settled backfill", e);
+    }
+  }
+
+  /**
+   * Backfill one settled block's CIP-25 metadata into the {@code ASSET_CIP25} CF <em>only</em> -
+   * used by {@link Cip25BackfillMain} to populate the CF for an existing store one-time from the
+   * ImmutableDB, without re-running the whole block projection (which would double-count matches).
+   * Idempotent: {@code ctx.put} is last-write-wins in fold order and no journal is written. Bracket
+   * a run with {@link #markCip25ProjectionRebuilding()} / {@link #markCip25ProjectionCurrent()}.
+   */
+  public synchronized void backfillCip25(IngestBlock block) {
+    Objects.requireNonNull(block, "block");
+    try (WriteBatch batch = new WriteBatch()) {
+      captureCip25(new BatchContext(batch, null), block);
+      db.write(writeOptions, batch);
+    } catch (RocksDBException e) {
+      throw new IllegalStateException("failed to backfill CIP-25 metadata", e);
+    }
+  }
+
+  /** Mark the {@code ASSET_CIP25} projection {@code rebuilding} (a backfill is in progress). */
+  public synchronized void markCip25ProjectionRebuildingPublic() {
+    try {
+      markCip25ProjectionRebuilding();
+    } catch (RocksDBException e) {
+      throw new IllegalStateException("failed to mark CIP-25 projection rebuilding", e);
+    }
+  }
+
+  /** Mark the {@code ASSET_CIP25} projection {@code current} (a backfill completed). */
+  public synchronized void markCip25ProjectionCurrent() {
+    try (WriteBatch batch = new WriteBatch()) {
+      putCip25ProjectionMetadata(batch);
+      db.write(writeOptions, batch);
+    } catch (RocksDBException e) {
+      throw new IllegalStateException("failed to mark CIP-25 projection current", e);
     }
   }
 
@@ -725,6 +800,33 @@ public final class RocksDbIndex
         Cf.MINT_HISTORY,
         mintHistoryKey(asset, slot, txId),
         encodeMintEvent(new MintEvent(slot, txId, qty)));
+  }
+
+  /**
+   * Capture this block's positive-mint CIP-25 (label-721) metadata into the {@code ASSET_CIP25} CF,
+   * byte-identically to the export's fold oracle: it runs the <em>same</em> {@link
+   * AssetMetadataProjection#forEachMintedCip25} extractor and the <em>same</em> {@link
+   * Cip25RecordCodec}. It writes through {@code ctx.put} - inside the block's single {@link
+   * WriteBatch} - so (a) the CF commits atomically with the tip, and (b) on the volatile {@code
+   * apply} path the generic value-restoring journal ({@code UndoOp}) inverts every overwrite on
+   * rollback, restoring the prior latest-mint-wins snapshot byte-for-byte (a re-mint that is later
+   * rolled back leaves the earlier metadata). {@code ctx.put} (not {@code putIfAbsent}) because
+   * CIP-25 is mutable (latest positive mint wins); burns emit nothing (never write). On the settled
+   * path {@code ctx} carries no journal ({@code undo == null}), so this writes without journaling -
+   * correct, settled history never rolls back per-block.
+   *
+   * <p>Records are collected in fold order first because {@code forEachMintedCip25}'s consumer
+   * cannot propagate the checked {@link RocksDBException} that {@code ctx.put} declares; applying
+   * them in that same order preserves the prior-value chain the journal depends on when one block
+   * mints the same asset twice.
+   */
+  private void captureCip25(BatchContext ctx, IngestBlock block) throws RocksDBException {
+    List<Map.Entry<AssetId, AssetMetadataProjection.Cip25Record>> mints = new ArrayList<>();
+    AssetMetadataProjection.forEachMintedCip25(
+        block, (id, record) -> mints.add(Map.entry(id, record)));
+    for (Map.Entry<AssetId, AssetMetadataProjection.Cip25Record> e : mints) {
+      ctx.put(Cf.ASSET_CIP25, assetKey(e.getKey()), Cip25RecordCodec.encode(e.getValue()));
+    }
   }
 
   @Override
@@ -1136,6 +1238,20 @@ public final class RocksDbIndex
       return bytes == null ? OptionalLong.empty() : OptionalLong.of(readLong(bytes, 0));
     } catch (RocksDBException e) {
       throw new IllegalStateException("failed to query RocksDB first mint", e);
+    }
+  }
+
+  /**
+   * The asset's latest positive-mint CIP-25 record from the maintained {@code ASSET_CIP25} CF, or
+   * empty if unindexed - the live-writer read of the same CF {@link RocksDbReadView#cip25Record}
+   * serves the export. Decoded via the shared {@link Cip25RecordCodec}.
+   */
+  public synchronized Optional<AssetMetadataProjection.Cip25Record> cip25Record(AssetId asset) {
+    try {
+      byte[] bytes = get(Cf.ASSET_CIP25, assetKey(asset));
+      return bytes == null ? Optional.empty() : Optional.of(Cip25RecordCodec.decode(bytes));
+    } catch (RocksDBException e) {
+      throw new IllegalStateException("failed to query RocksDB CIP-25 record", e);
     }
   }
 

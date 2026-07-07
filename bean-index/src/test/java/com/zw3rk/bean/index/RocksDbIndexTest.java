@@ -198,8 +198,7 @@ final class RocksDbIndexTest {
   }
 
   @Test
-  void settledBackfillReopensAndLiveRollbackStopsAtSettledTip(@TempDir Path dir)
-      throws Exception {
+  void settledBackfillReopensAndLiveRollbackStopsAtSettledTip(@TempDir Path dir) throws Exception {
     InMemoryIndex settled = new InMemoryIndex();
     settled.apply(blockA());
     settled.apply(blockB());
@@ -653,8 +652,7 @@ final class RocksDbIndexTest {
   }
 
   @Test
-  void settledTipWithoutJournalEntryReopensAsRollbackBoundary(@TempDir Path dir)
-      throws Exception {
+  void settledTipWithoutJournalEntryReopensAsRollbackBoundary(@TempDir Path dir) throws Exception {
     try (RocksDbIndex rocks = RocksDbIndex.open(dir)) {
       rocks.applySettled(blockA());
       rocks.finishSettledBackfill();
@@ -1132,5 +1130,6 @@ final class RocksDbIndexTest {
           "blockProto",
           "rollbackJournal",
           "assetAddressQty",
-          "assetHolderCount");
+          "assetHolderCount",
+          "assetMetadata");
 }

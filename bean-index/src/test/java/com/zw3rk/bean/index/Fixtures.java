@@ -228,6 +228,75 @@ public final class Fixtures {
     return btx(tx, emptyWits(), null, true);
   }
 
+  // ---- CIP-25 (label 721) auxiliary-data builders ----------------------------------------------
+
+  /**
+   * Alonzo+ (#6.259) auxiliary data carrying a CIP-25 v2 (byte-string keys) label-721 map for
+   * {@code id -> {name, image}} — the minimal fixture the AssetMetadataProjection tests use.
+   */
+  public static byte[] aux721(AssetId id, String name, String image) {
+    Map<String, Object> props = new LinkedHashMap<>();
+    props.put("name", name);
+    props.put("image", image);
+    return aux721(id, props, false);
+  }
+
+  /**
+   * Alonzo+ (#6.259) auxiliary data carrying a CIP-25 label-721 map for one asset with the given
+   * properties. Values may be {@link String} (text), {@link List} (a chunked / array metadatum),
+   * {@link BigInteger} (e.g. {@code decimals}) or nested {@link Map} (e.g. a {@code files} entry).
+   * {@code hexKeys=true} writes v1 (hex-text) policy/asset keys; {@code false} writes v2
+   * (byte-string) keys.
+   */
+  public static byte[] aux721(AssetId id, Map<String, Object> props, boolean hexKeys) {
+    CborWriter w =
+        new CborWriter()
+            .writeTag(259)
+            .writeMapHeader(1)
+            .writeUInt(0) // key 0 => transaction metadata
+            .writeMapHeader(1)
+            .writeUInt(721) // CIP-25 label
+            .writeMapHeader(1);
+    writeKey(w, id.policyId(), hexKeys);
+    w.writeMapHeader(1);
+    writeKey(w, id.assetName(), hexKeys);
+    w.writeMapHeader(props.size());
+    for (Map.Entry<String, Object> e : props.entrySet()) {
+      w.writeText(e.getKey());
+      writeMetadatum(w, e.getValue());
+    }
+    return w.toByteArray();
+  }
+
+  private static void writeKey(CborWriter w, byte[] raw, boolean hexKeys) {
+    if (hexKeys) {
+      w.writeText(java.util.HexFormat.of().formatHex(raw)); // v1: hex-text, Cip25.toBytes decodes
+    } else {
+      w.writeBytes(raw); // v2: raw byte string
+    }
+  }
+
+  private static void writeMetadatum(CborWriter w, Object v) {
+    switch (v) {
+      case String s -> w.writeText(s);
+      case BigInteger b -> w.writeInteger(b);
+      case List<?> list -> {
+        w.writeArrayHeader(list.size());
+        for (Object o : list) {
+          writeMetadatum(w, o);
+        }
+      }
+      case Map<?, ?> m -> {
+        w.writeMapHeader(m.size());
+        for (Map.Entry<?, ?> en : m.entrySet()) {
+          writeMetadatum(w, en.getKey());
+          writeMetadatum(w, en.getValue());
+        }
+      }
+      default -> throw new IllegalArgumentException("unsupported metadatum: " + v);
+    }
+  }
+
   // ---- Dijkstra (Leios) ranking-block builders -------------------------------------------------
   //
   // A Dijkstra arm-8 ranking block is [8, [praos_header, tx_bodies, tx_witness_sets,

@@ -82,7 +82,7 @@ import org.rocksdb.Slice;
  * ASSET_FIRST_MINT} projections directly ({@link #assetHolderCount} / {@link
  * #forEachPositiveAsset}) — never the {@code matchesByAsset} rescan the sort-merge fallback avoids.
  */
-final class RocksDbReadView implements QueryIndex, AutoCloseable {
+final class RocksDbReadView implements QueryIndex, Cip25RecordSource, AutoCloseable {
 
   /** Coexistence read-mode. */
   enum Mode {
@@ -110,9 +110,12 @@ final class RocksDbReadView implements QueryIndex, AutoCloseable {
   private static final byte[] META_MATCH_COUNT = utf8("matchCount");
   private static final byte[] META_HOLDER_PROJECTION_VERSION = utf8("holderProjectionVersion");
   private static final byte[] META_HOLDER_PROJECTION_STATE = utf8("holderProjectionState");
+  private static final byte[] META_CIP25_PROJECTION_VERSION = utf8("cip25ProjectionVersion");
+  private static final byte[] META_CIP25_PROJECTION_STATE = utf8("cip25ProjectionState");
   private static final byte[] BACKEND_NAME = utf8("rocksdb");
   private static final byte[] PROJECTION_CURRENT = utf8("current");
   private static final int HOLDER_PROJECTION_VERSION = 2;
+  private static final int CIP25_PROJECTION_VERSION = 1;
 
   private static final Comparator<Match> MATCH_ORDER =
       Comparator.comparing(Match::createdAt).thenComparing(Match::ref);
@@ -127,6 +130,7 @@ final class RocksDbReadView implements QueryIndex, AutoCloseable {
   private volatile IndexPoint tip;
   private volatile long matchCount;
   private volatile boolean holderProjectionReady;
+  private volatile boolean cip25ProjectionReady;
   private volatile boolean closed;
 
   /**
@@ -254,6 +258,7 @@ final class RocksDbReadView implements QueryIndex, AutoCloseable {
     byte[] mc = get(Cf.META, META_MATCH_COUNT);
     this.matchCount = mc == null ? 0L : ByteBuffer.wrap(mc).getLong();
     this.holderProjectionReady = readHolderProjectionReady();
+    this.cip25ProjectionReady = readCip25ProjectionReady();
   }
 
   private boolean readHolderProjectionReady() throws RocksDBException {
@@ -265,6 +270,15 @@ final class RocksDbReadView implements QueryIndex, AutoCloseable {
     return state != null && Arrays.equals(state, PROJECTION_CURRENT);
   }
 
+  private boolean readCip25ProjectionReady() throws RocksDBException {
+    byte[] version = get(Cf.META, META_CIP25_PROJECTION_VERSION);
+    if (version == null || ByteBuffer.wrap(version).getInt() != CIP25_PROJECTION_VERSION) {
+      return false;
+    }
+    byte[] state = get(Cf.META, META_CIP25_PROJECTION_STATE);
+    return state != null && Arrays.equals(state, PROJECTION_CURRENT);
+  }
+
   /**
    * {@code true} iff the maintained {@code ASSET_HOLDER_COUNT} projection is current — i.e. the
    * store was built through {@code finishSettledBackfill} / live {@code apply}. When {@code false}
@@ -273,6 +287,17 @@ final class RocksDbReadView implements QueryIndex, AutoCloseable {
    */
   synchronized boolean holderProjectionReady() {
     return holderProjectionReady;
+  }
+
+  /**
+   * {@code true} iff the maintained {@code ASSET_CIP25} projection is current - i.e. the store was
+   * built with CIP-25 capture on the ingest path (a from-genesis {@code applySettled} fold or live
+   * {@code apply}, or a {@code Cip25BackfillMain} run). When {@code true} the CNT+metadata export
+   * reads CIP-25 straight from the CF and opens no ImmutableDB (fold-free, #96); when {@code false}
+   * it must fall back to folding the ImmutableDB ({@code --immutabledb}) or fail fast.
+   */
+  synchronized boolean cip25ProjectionReady() {
+    return cip25ProjectionReady;
   }
 
   Mode mode() {
@@ -395,6 +420,23 @@ final class RocksDbReadView implements QueryIndex, AutoCloseable {
       return bytes == null ? BigInteger.ZERO : new BigInteger(bytes);
     } catch (RocksDBException e) {
       throw new IllegalStateException("failed to query RocksDB asset supply", e);
+    }
+  }
+
+  /**
+   * The asset's latest positive-mint CIP-25 record - one {@code ASSET_CIP25} point get decoded via
+   * the shared {@link Cip25RecordCodec} (mirror of {@link #assetSupply}). This makes the read view
+   * a {@link Cip25RecordSource}, so the CNT metadata emit ({@code
+   * CntAssetMetadataSnapshotProjection.emitFromQueryIndex}) resolves CIP-25 straight from the CF -
+   * byte-identically to the {@link OnDiskCip25Records} fold oracle (same codec, same extractor).
+   */
+  @Override
+  public synchronized Optional<AssetMetadataProjection.Cip25Record> cip25Record(AssetId asset) {
+    try {
+      byte[] bytes = get(Cf.ASSET_CIP25, assetKey(asset));
+      return bytes == null ? Optional.empty() : Optional.of(Cip25RecordCodec.decode(bytes));
+    } catch (RocksDBException e) {
+      throw new IllegalStateException("failed to query RocksDB CIP-25 record", e);
     }
   }
 
