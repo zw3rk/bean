@@ -39,6 +39,17 @@ import java.util.Optional;
  * reorg is bounded by {@code k}, so headers older than that are never needed; when the window
  * overflows the oldest header is dropped and the anchor advances to it.
  *
+ * <p><b>#184 forward-catch-up anchor hold.</b> When a {@link CommittedChain} oracle is injected
+ * (the 4-arg constructor) the window will <em>not</em> advance its anchor past a header we have not
+ * yet committed. Without this, a chain merely {@code >k} <em>ahead</em> of us (a linear catch-up,
+ * or the true fork point after a testnet respin) races the anchor above our committed tip, the
+ * reorg executor loses its stored common ancestor, and bean misreads the catch-up as an
+ * unrecoverable {@code >k} fork and wedges. Holding the anchor at the last committed header keeps a
+ * stored ancestor for the reorg so bean adopts the ahead chain and converges; the anchor slides
+ * again the instant we adopt. Memory stays bounded by a hard ceiling for the rare un-adopted
+ * runaway fork. The 3-arg constructor keeps the pure k-bounded window, byte-identical to before
+ * this fix.
+ *
  * <p>Not thread-safe across peers by sharing — each peer owns its own fragment on its own virtual
  * thread; methods are {@code synchronized} so a reader (selection) sees a consistent snapshot.
  */
@@ -50,13 +61,45 @@ public final class CandidateFragment {
     boolean verify(BlockHeader header);
   }
 
+  /**
+   * #184: tells the fragment whether a header hash is already on <em>our</em> committed chain (a
+   * stored block). Injected — not a hard dependency on {@code storage} — so the fragment stays in
+   * {@code consensus}. Used to keep the sliding-window anchor at our committed tip during a forward
+   * catch-up (see {@link #extend}).
+   */
+  @FunctionalInterface
+  public interface CommittedChain {
+    boolean contains(byte[] headerHash);
+  }
+
   /** A fragment entry: the header plus its cached identity hash (so we don't re-hash on scans). */
   private record Entry(BlockHeader header, byte[] hash) {}
+
+  /**
+   * #184 forward-catch-up anchor hold — how far the un-committed prefix may grow beyond {@code
+   * maxLength} before the hard ceiling forces the window to slide anyway (a defensive memory bound
+   * a healthy catch-up never approaches, since selection adopts each flush and drops the committed
+   * prefix). Only consulted when a {@link CommittedChain} oracle is injected (the 4-arg
+   * constructor); the pure k-bounded window (3-arg) is byte-identical to before this fix.
+   */
+  private static final int CATCHUP_RETENTION_MULTIPLIER = 64;
 
   private final HeaderVerifier verifier;
   private final int maxLength;
   private final Deque<Entry> entries = new ArrayDeque<>();
   private byte[] anchorHash;
+
+  /**
+   * #184: our committed-chain oracle. When present ({@link #holdAnchorForCatchUp}) the window will
+   * not slide its anchor past a header we have not yet committed — otherwise a chain merely {@code
+   * >k} AHEAD of us (a linear catch-up, or the true fork point after a testnet respin) races its
+   * anchor above our tip and the reorg executor loses its stored common ancestor, misreading the
+   * catch-up as an unrecoverable {@code >k} fork and wedging the node.
+   */
+  private final CommittedChain committed;
+
+  private final boolean holdAnchorForCatchUp;
+  private final int maxRetained;
 
   // #124: the tip, published LOCK-FREE for the hot read path. The producer's mayForge reads every
   // peer's tip each slot (CandidateRegistry.candidateTips → frag.tip, ×20 pools) — it must never
@@ -68,13 +111,37 @@ public final class CandidateFragment {
   // lode/research/consensus/forge-on-fork-stall.md.
   private volatile SelectView tipSnapshot; // null ⇒ no headers yet
 
+  /**
+   * A pure k-bounded sliding window — the anchor always advances when the window overflows {@code
+   * maxLength} (byte-identical to before #184). Use the 4-arg constructor to enable the
+   * forward-catch-up anchor hold.
+   */
   public CandidateFragment(byte[] anchorHash, HeaderVerifier verifier, int maxLength) {
+    this(anchorHash, verifier, maxLength, null);
+  }
+
+  /**
+   * #184: as {@link #CandidateFragment(byte[], HeaderVerifier, int)} but with a {@link
+   * CommittedChain} oracle so the window holds its anchor at our committed tip during a forward
+   * catch-up. When {@code committed} is {@code null} this is exactly the pure k-bounded window.
+   *
+   * @param committed our committed-chain membership test (a stored-block check), or {@code null}
+   *     for the pure k-bounded window
+   */
+  public CandidateFragment(
+      byte[] anchorHash, HeaderVerifier verifier, int maxLength, CommittedChain committed) {
     if (maxLength < 1) {
       throw new IllegalArgumentException("maxLength must be positive: " + maxLength);
     }
     this.anchorHash = anchorHash.clone();
     this.verifier = verifier;
     this.maxLength = maxLength;
+    this.holdAnchorForCatchUp = committed != null;
+    this.committed = committed;
+    this.maxRetained =
+        holdAnchorForCatchUp
+            ? Math.max(maxLength, Math.multiplyExact(maxLength, CATCHUP_RETENTION_MULTIPLIER))
+            : maxLength;
   }
 
   /**
@@ -93,6 +160,24 @@ public final class CandidateFragment {
     }
     entries.addLast(new Entry(header, header.headerHash()));
     while (entries.size() > maxLength) {
+      // #184 forward-catch-up anchor hold. Normally the k-bounded window drops its oldest header
+      // and
+      // advances the anchor. But if that oldest header is NOT yet on OUR committed chain, dropping
+      // it
+      // pushes the anchor ABOVE our committed tip — and the reorg executor then finds no stored
+      // common ancestor, so a chain merely >k AHEAD of us (a linear catch-up, or the true fork
+      // point
+      // of a testnet respin) is misread as an unrecoverable ">k fork" and the node WEDGES (the live
+      // leios #184 symptom: tip frozen at block N while the trusted seed held a validated chain far
+      // ahead, every adopt reported "fork deeper than k"). So hold the anchor at the last header we
+      // have committed; it slides again the moment we adopt (that header becomes committed). A hard
+      // ceiling (maxRetained) still bounds memory against an un-adopted runaway fork — which
+      // selection bans/adopts long before it is reached.
+      if (holdAnchorForCatchUp
+          && entries.size() <= maxRetained
+          && !committed.contains(entries.peekFirst().hash())) {
+        break;
+      }
       anchorHash = entries.removeFirst().hash();
     }
     tipSnapshot = SelectView.from(header); // #124: publish the new tip lock-free for readers

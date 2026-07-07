@@ -16,6 +16,9 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.consensus.SelectView;
+import java.util.Arrays;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -76,5 +79,57 @@ public final class TrustedPeerReanchorPolicy {
    */
   public static Action onDeepFork(String peer, Set<String> trustedPeers) {
     return isTrusted(peer, trustedPeers) ? Action.REANCHOR : Action.BAN;
+  }
+
+  /**
+   * #184 (LF-3): prefer an operator-trusted seed's chain at an equal-height <em>divergence</em>.
+   * Given the strict-Praos selection {@code winner}, when it is an <em>untrusted</em> peer whose
+   * tip is the SAME height as a trusted seed's but a DIFFERENT block (a genuine competing fork —
+   * e.g. an untrusted {@code --ledger-peers} peer that forked from the seed's canonical), the
+   * trusted seed's peer id is returned instead: the seed is authoritative, so building on the
+   * untrusted sibling strands bean on a minority fork it must then reorg back off (the live LF-3
+   * symptom — bean's recent chain was built via an untrusted peer that diverged from the trusted
+   * seed). Otherwise {@code winner} is returned unchanged — a strictly-longer chain (from either
+   * peer) already won by length, so an untrusted peer on the seed's own chain keeps serving fast
+   * catch-up (the seed is not a throughput gate). Pure: depends only on its arguments.
+   *
+   * @param winner the strict-Praos selection winner's peer id
+   * @param candidateTips each peer's current candidate tip {@link SelectView}
+   * @param trustedPeers the operator-configured trust anchors
+   * @return the trusted seed's peer id at an equal-height divergence, else {@code winner}
+   */
+  public static String preferTrustedSeedAtEqualHeight(
+      String winner, Map<String, SelectView> candidateTips, Set<String> trustedPeers) {
+    if (winner == null
+        || trustedPeers == null
+        || trustedPeers.isEmpty()
+        || isTrusted(winner, trustedPeers)) {
+      return winner; // no trust anchors, or the winner is already the trusted chain
+    }
+    SelectView winnerView = candidateTips.get(winner);
+    if (winnerView == null) {
+      return winner;
+    }
+    for (Map.Entry<String, SelectView> e : candidateTips.entrySet()) {
+      SelectView view = e.getValue();
+      if (isTrusted(e.getKey(), trustedPeers)
+          && view.blockNo() == winnerView.blockNo()
+          && !sameBlock(view, winnerView)) {
+        return e.getKey();
+      }
+    }
+    return winner;
+  }
+
+  /**
+   * Whether two {@link SelectView}s are the same block (not a competing fork) — equal height, slot,
+   * issuer and certified VRF output. A genuine equal-height fork differs in the VRF (a different
+   * leader / a self-issued double-forge), so this excludes only identity.
+   */
+  private static boolean sameBlock(SelectView a, SelectView b) {
+    return a.blockNo() == b.blockNo()
+        && a.slot() == b.slot()
+        && Arrays.equals(a.issuer(), b.issuer())
+        && Arrays.equals(a.tieBreakVRF(), b.tieBreakVRF());
   }
 }

@@ -169,4 +169,71 @@ final class CandidateFragmentTest {
     assertEquals(4, frag.tip().orElseThrow().blockNo());
     assertArrayEquals(hashOf(h1), frag.anchorHash(), "the anchor advanced to the dropped header");
   }
+
+  // #184: with a CommittedChain oracle the window HOLDS its anchor at our committed tip during a
+  // forward catch-up — it must NOT slide the anchor above a header we have not committed. Otherwise
+  // a
+  // chain merely >k AHEAD of us races the anchor past our tip and the reorg executor loses its
+  // stored
+  // common ancestor, misreading the catch-up as an unrecoverable ">k fork" (the live leios wedge).
+  @Test
+  void holdsAnchorAtTheCommittedTipDuringAForwardCatchUp() {
+    // The anchor (our committed tip) is on our chain; the streamed suffix is NOT yet committed.
+    CandidateFragment frag =
+        new CandidateFragment(
+            ANCHOR, h -> true, /* maxLength= */ 3, hash -> Arrays.equals(hash, ANCHOR));
+    BlockHeader h1 = header(1, 10, ANCHOR, 1);
+    BlockHeader h2 = header(2, 11, hashOf(h1), 2);
+    BlockHeader h3 = header(3, 12, hashOf(h2), 3);
+    BlockHeader h4 = header(4, 13, hashOf(h3), 4); // the 4th would slide a pure k=3 window
+    BlockHeader h5 = header(5, 14, hashOf(h4), 5);
+    assertTrue(frag.extend(h1));
+    assertTrue(frag.extend(h2));
+    assertTrue(frag.extend(h3));
+    assertTrue(frag.extend(h4));
+    assertTrue(frag.extend(h5));
+
+    // The window exceeds maxLength (5 > 3) BUT the anchor is held at our committed tip, so the
+    // reorg
+    // executor still sees a stored common ancestor (ANCHOR) and every uncommitted header is
+    // retained.
+    assertEquals(5, frag.size(), "un-committed suffix is held, not dropped");
+    assertArrayEquals(ANCHOR, frag.anchorHash(), "the anchor stays at our committed tip");
+    assertEquals(5, frag.tip().orElseThrow().blockNo());
+  }
+
+  // #184: the held anchor slides forward again the moment we ADOPT — a header that becomes
+  // committed
+  // is safe to drop, so the window shrinks back toward maxLength as catch-up progresses.
+  @Test
+  void anchorSlidesForwardAsHeadersAreCommitted() {
+    BlockHeader h1 = header(1, 10, ANCHOR, 1);
+    BlockHeader h2 = header(2, 11, hashOf(h1), 2);
+    BlockHeader h3 = header(3, 12, hashOf(h2), 3);
+    BlockHeader h4 = header(4, 13, hashOf(h3), 4);
+    // A mutable "committed set": ANCHOR, then we adopt h1 and h2.
+    java.util.Set<String> committedHex = new java.util.HashSet<>();
+    committedHex.add(hex(ANCHOR));
+    CandidateFragment frag =
+        new CandidateFragment(
+            ANCHOR, h -> true, /* maxLength= */ 2, hash -> committedHex.contains(hex(hash)));
+    frag.extend(h1);
+    frag.extend(h2);
+    frag.extend(h3); // size 3 > 2, but h1 not committed yet → held, anchor stays ANCHOR
+    assertArrayEquals(ANCHOR, frag.anchorHash(), "held while the oldest is un-committed");
+    assertEquals(3, frag.size());
+
+    // Adopt h1 and h2 (they land on our committed chain); the next extension may now slide off
+    // them.
+    committedHex.add(hex(hashOf(h1)));
+    committedHex.add(hex(hashOf(h2)));
+    frag.extend(h4); // drops h1 then h2 (both committed), holds at h3 (un-committed)
+    assertArrayEquals(
+        hashOf(h2), frag.anchorHash(), "anchor advanced to the last committed header");
+    assertEquals(2, frag.size(), "the committed prefix slid off, back to the window bound");
+  }
+
+  private static String hex(byte[] b) {
+    return java.util.HexFormat.of().formatHex(b);
+  }
 }

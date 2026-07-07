@@ -2258,7 +2258,21 @@ public final class MultiPeerFollower {
           peer, anchorPoint);
       return null;
     }
-    CandidateFragment fragment = new CandidateFragment(anchor, validator, securityParamK);
+    // #184: inject our committed-chain oracle so the k-bounded window HOLDS its anchor at our
+    // committed tip during a forward catch-up — the trusted seed's canonical (or any peer's chain)
+    // can be far more than k blocks AHEAD of us on a respin / after we fell behind, and without
+    // this
+    // the window slides its anchor above our tip, the reorg executor loses its stored common
+    // ancestor
+    // and misreads the pure linear catch-up as an unrecoverable ">k fork", wedging the node (the
+    // leios LF-3 symptom: tip frozen while the seed held a validated chain far ahead). chainDb.get
+    // is
+    // an O(1) stored-block check; the fragment lock never nests under chainDb's the other way, so
+    // the
+    // fragment→chainDb order here is deadlock-free.
+    CandidateFragment fragment =
+        new CandidateFragment(
+            anchor, validator, securityParamK, hash -> chainDb.get(hash).isPresent());
     if (!registry.register(peer, fragment)) {
       return null;
     }
@@ -2678,7 +2692,19 @@ public final class MultiPeerFollower {
       if (winner.isEmpty()) {
         return; // our chain is preferred
       }
-      String peer = winner.get();
+      // #184 (LF-3): prefer the operator-trusted seed's chain at an equal-height DIVERGENCE. When
+      // the
+      // strict-Praos winner is an UNTRUSTED peer whose tip is the same height as a trusted seed's
+      // but
+      // a DIFFERENT block (a genuine competing fork — e.g. an untrusted --ledger-peers peer that
+      // forked from the seed's canonical), adopt the TRUSTED seed's block instead: the seed is
+      // authoritative, so building on the untrusted sibling strands bean on a minority fork it must
+      // then reorg back off. This only redirects the knife-edge equal-height tie — a
+      // strictly-longer
+      // chain (from either) still wins by length, so an untrusted peer on the SAME chain as the
+      // seed
+      // keeps serving fast catch-up unchanged (the seed is not a throughput gate).
+      String peer = preferTrustedSeedAtEqualHeight(winner.get(), tips);
       CandidateFragment fragment = registry.fragment(peer).orElse(null);
       PeerSession session = sessions.get(peer);
       if (fragment == null || session == null) {
@@ -2761,6 +2787,28 @@ public final class MultiPeerFollower {
                 });
       }
     }
+  }
+
+  /**
+   * #184 (LF-3): given the strict-Praos selection winner, prefer an operator-trusted seed's block
+   * at an equal-height <em>divergence</em>. If {@code winner} is an untrusted peer and some trusted
+   * seed offers a candidate at the SAME block height but a DIFFERENT block (a genuine competing
+   * fork), the trusted seed's peer id is returned instead — the seed is authoritative, so bean
+   * converges on its canonical rather than stranding on the untrusted sibling. Otherwise {@code
+   * winner} is returned unchanged: a strictly-longer chain (from either) already won by length in
+   * {@link MultiPeerSelection}, so an untrusted peer on the seed's own chain keeps serving fast
+   * catch-up. Called under {@code selectionMonitor}.
+   */
+  private String preferTrustedSeedAtEqualHeight(String winner, Map<String, SelectView> tips) {
+    String chosen =
+        TrustedPeerReanchorPolicy.preferTrustedSeedAtEqualHeight(winner, tips, seedPeers);
+    if (!chosen.equals(winner)) {
+      System.err.printf(
+          "[multipeer] equal-height divergence at block %d: preferring trusted seed %s over"
+              + " untrusted %s (converge on canonical, not a minority fork; #184)%n",
+          tips.get(winner).blockNo(), chosen, winner);
+    }
+    return chosen;
   }
 
   /**
