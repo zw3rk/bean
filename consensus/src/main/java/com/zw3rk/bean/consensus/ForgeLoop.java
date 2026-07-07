@@ -221,10 +221,27 @@ public final class ForgeLoop {
   private final int protocolMajor;
   private final int protocolMinor;
 
-  // Forward-secure KES state: the key currently signs at internal period `kesKeyPeriod`, where
-  // internal period 0 corresponds to the absolute opcert.kesPeriod(). Evolution is monotonic.
+  // Forward-secure KES state — this IS the per-period evolved-key cache (task #179 / KE-1). The
+  // key currently signs at internal period `kesKeyPeriod`, where internal period 0 corresponds to
+  // the absolute opcert.kesPeriod(). `kesKey` is the LAST-EVOLVED key held AT that period, not a
+  // pristine base key: {@link #evolveTo} advances it forward in place and {@link #kesKeyPeriod}
+  // tracks where it stands. So a forge whose slot maps to the already-cached period signs with the
+  // cached key and does ZERO Sum6Kes.update steps (kes_evolve → ~0); a forge in a later period
+  // evolves FORWARD from the cached key by exactly the delta (never re-derived from a base seed —
+  // that would be period-many hash-chain steps, the ~30 ms startup catch-up #73 pre-pays off the
+  // forge path). Evolution is monotonic and forward-secure: a spent period's material is zeroized
+  // by Sum6Kes.update, so an earlier period can never be re-signed.
   private volatile Sum6Kes.SignKey kesKey;
   private volatile int kesKeyPeriod;
+
+  // Total number of Sum6Kes.update (forward evolution) steps this loop has ever performed, across
+  // both the forge path ({@link #forgeSlot} → {@link #evolveTo}) and the off-path warm ({@link
+  // #warmKesKey}). Pure telemetry / test observability: it makes the "no from-base re-evolution"
+  // property of the cache DETERMINISTICALLY checkable — two forges in the same KES period leave it
+  // unchanged (0 steps), and a forge one period later increments it by exactly one. It equals the
+  // cached relative period `kesKeyPeriod` in steady state (each period is reached by one step from
+  // its predecessor). Never a correctness input; the forged bytes are identical whatever it reads.
+  private volatile long kesEvolutions;
 
   // #137/#133: the leader-only forgeable gate — set once at producer wiring (default: forge on the
   // read tip). After leadership + the KES check, forgeSlot reads the chain tip ONCE and hands it to
@@ -1072,12 +1089,47 @@ public final class ForgeLoop {
         / LeaderElection.CERT_NAT_MAX.doubleValue();
   }
 
-  /** Evolve the KES key forward to {@code targetPeriod} (no-op if already there). */
+  /**
+   * Evolve the cached KES key <em>forward</em> from its current period to {@code targetPeriod},
+   * updating the cache — the read half of the per-period evolved-key cache (KE-1).
+   *
+   * <p>This is a genuine no-op when {@code targetPeriod <= kesKeyPeriod}: the loop retains the
+   * last-evolved key ({@link #kesKey} at {@link #kesKeyPeriod}), so a forge in the same period
+   * REUSES it and performs zero {@link Sum6Kes#update} steps. When the period has advanced it steps
+   * forward by exactly the delta from the cached key — never re-deriving from a base seed (which
+   * would be period-many hash-chain steps). Each step forward zeroizes the spent period's secret
+   * material (Sum6Kes.update), so evolution is monotonic and forward-secure; a spent (earlier)
+   * period can never be re-signed. Callers must guard against {@code targetPeriod} outside the
+   * opcert window BEFORE calling (a backward target would loop zero times, but the KES-window check
+   * in {@link #forgeSlot}/{@link #warmKesKey} already rejects it).
+   */
   private void evolveTo(int targetPeriod) {
     while (kesKeyPeriod < targetPeriod) {
       kesKey = Sum6Kes.update(kesKey, kesKeyPeriod);
       kesKeyPeriod++;
+      kesEvolutions++; // telemetry: one forward hash-chain step (never a from-base re-derivation)
     }
+  }
+
+  /**
+   * The cached KES key's current internal (relative) period — 0 at the opcert's issue period,
+   * advancing monotonically as the loop evolves the key forward. A forge whose slot maps to this
+   * period signs the cached key with no evolution. Exposed for telemetry and tests (not a secret;
+   * it is the position, not the key material).
+   */
+  public int kesKeyPeriod() {
+    return kesKeyPeriod;
+  }
+
+  /**
+   * The total number of forward KES-evolution ({@link Sum6Kes#update}) steps this loop has
+   * performed — telemetry that makes the cache's "no from-base re-evolution" property observable:
+   * it stays constant across forges within one KES period and rises by exactly one per period
+   * boundary crossed. A production node reading a non-trivial jump on the forge path would know the
+   * key was not pre-warmed; a test asserts it is unchanged across same-period forges (KE-1).
+   */
+  public long kesEvolutions() {
+    return kesEvolutions;
   }
 
   /**
