@@ -29,6 +29,7 @@ Environment:
                                      clickhouse-client args after -- are rejected.
   CLICKHOUSE_HTTP_TIMEOUT            HTTP ClickHouse query timeout seconds (default: 120)
   CURL_BIN                           Optional curl path (default: curl)
+  PUBLIC_API_AUTH                    Optional HTTP basic auth (user:password) for the public API smoke
 
 The guard is read-only. It checks current CNT/DEX table counts, key coverage, duplicate append-only
 rows, optional merged source-bearing metadata rows, missing decimals-source counts, bounded route
@@ -128,6 +129,8 @@ if [ -z "$OUT_DIR" ]; then
   OUT_DIR="$ROOT/lode/reports/projection-foundation-$RUN_ID"
 fi
 CURL_BIN="${CURL_BIN:-curl}"
+# Optional HTTP basic auth for the public API smoke (the beta surface is gated). Format: user:password.
+PUBLIC_API_AUTH="${PUBLIC_API_AUTH:-}"
 CLICKHOUSE_CLIENT_BIN="${CLICKHOUSE_CLIENT_BIN:-clickhouse-client}"
 CLICKHOUSE_HTTP_TIMEOUT="${CLICKHOUSE_HTTP_TIMEOUT:-120}"
 case "$CLICKHOUSE_HTTP_TIMEOUT" in
@@ -431,8 +434,11 @@ fetch_route() {
   local out="$OUT_DIR/public-$label.json"
   local stats="$OUT_DIR/public-$label.curl.tsv"
   local status http_code seconds bytes ms
+  local auth_args=()
+  [ -n "$PUBLIC_API_AUTH" ] && auth_args=(--user "$PUBLIC_API_AUTH")
   set +e
-  "$CURL_BIN" -sS --max-time "$TIMEOUT" -w '%{http_code}\t%{time_total}\t%{size_download}\n' \
+  "$CURL_BIN" -sS --max-time "$TIMEOUT" ${auth_args[@]+"${auth_args[@]}"} \
+    -w '%{http_code}\t%{time_total}\t%{size_download}\n' \
     -o "$out" "$url" >"$stats"
   status=$?
   set -e
