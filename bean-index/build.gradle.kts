@@ -95,6 +95,19 @@ tasks.register<JavaExec>("cntDexExport") {
     }
 }
 
+tasks.register<JavaExec>("cip25Backfill") {
+    group = "application"
+    description = "One-time populate the ASSET_CIP25 CF for an existing RocksDB index (#96)."
+    mainClass.set("com.zw3rk.bean.index.Cip25BackfillMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    workingDir = rootProject.projectDir
+    // One ImmutableDB fold writing only the ASSET_CIP25 CF — bounded heap, no full index rebuild.
+    maxHeapSize = (project.findProperty("cip25BackfillHeap")?.toString() ?: "8g")
+    if (project.hasProperty("cip25BackfillArgs")) {
+        args((project.property("cip25BackfillArgs") as String).split(" "))
+    }
+}
+
 tasks.register<JavaExec>("sundaeV3PoolAudit") {
     group = "application"
     description = "Audit unregistered SundaeSwap V3 pool candidates in an off-heap index."
