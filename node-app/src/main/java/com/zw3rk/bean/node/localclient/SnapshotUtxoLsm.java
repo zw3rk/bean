@@ -25,6 +25,7 @@ import com.zw3rk.bean.ledger.conway.MemPackTxOut;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import com.zw3rk.bean.node.ConwayShapedBody;
 import com.zw3rk.bean.storage.LedgerHandle;
 import com.zw3rk.bean.storage.LsmUtxoStore;
 import com.zw3rk.bean.storage.RawUtxoStore;
@@ -335,17 +336,13 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
   @Override
   public void applyBlock(LedgerPoint point, byte[] rawBlock, List<byte[]> endorserBlockTxBodies) {
     BlockView block = BlockView.decode(rawBlock);
-    if (block.isConway()) {
-      apply(point, ConwayBlockBody.decode(block.bodySegments()), endorserBlockTxBodies);
-    } else if (block.isDijkstra()) {
-      // Dijkstra arm-8 ranking block: the first four segregated-witness segments are the
-      // Conway-shaped body (tx_bodies, tx_witness_sets, auxiliary_data, invalid_transactions);
-      // segments 4/5 are the leios_cert/peras_cert and carry no UTxO. Applying only Conway here
-      // (the prior behaviour) left the overlay empty on a Dijkstra net (e.g. magic-164), so query
-      // utxo served nothing — mirror CardanoBlockDecode and fold the Conway-shaped prefix. The
-      // ranking block's OWN txs live here; the Endorser Block's txs arrive via the parameter above.
-      apply(
-          point, ConwayBlockBody.decode(block.bodySegments().subList(0, 4)), endorserBlockTxBodies);
+    if (block.isConway() || block.isDijkstra()) {
+      // Fold the block's Conway-shaped transactions. A Dijkstra arm-8 block is either the legacy
+      // segregated ranking block (four Conway segments + two cert segments that carry no UTxO) or
+      // the CIP-176 non-segregated body — ConwayShapedBody handles both, so query utxo is served on
+      // a Dijkstra net (e.g. magic-164). The ranking block's OWN txs live here; the Endorser Block's
+      // txs arrive via the parameter above.
+      apply(point, ConwayShapedBody.of(block), endorserBlockTxBodies);
     }
     // else: pre-Conway / unknown era — nothing to apply.
   }

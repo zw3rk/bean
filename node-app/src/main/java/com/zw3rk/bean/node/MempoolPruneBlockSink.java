@@ -80,11 +80,10 @@ public final class MempoolPruneBlockSink implements BlockSink {
     if (!block.isParsed()) { // parsed == Conway or Dijkstra; other eras carry no Conway body here
       return List.of();
     }
-    // Both eras carry the four Conway segwit body segments first; Dijkstra appends two Leios
-    // StrictMaybe segments (announced EB + certificate) that hold no transactions. subList(0, 4) is
-    // the whole list for a Conway block (exactly four segments) and the Conway body for a Dijkstra
-    // one — matching NodeFollower's single-peer prune path.
-    ConwayBlockBody body = ConwayBlockBody.decode(block.bodySegments().subList(0, 4));
+    // Conway's four segwit segments, a legacy segregated Dijkstra ranking block (the cert segments
+    // carry no txs), or a CIP-176 non-segregated Dijkstra body — ConwayShapedBody yields the
+    // transactions for all three (task #184), matching NodeFollower's single-peer prune path.
+    ConwayBlockBody body = ConwayShapedBody.of(block);
     List<byte[]> ids = new ArrayList<>(body.transactions().size());
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
       ids.add(bt.tx().txId());

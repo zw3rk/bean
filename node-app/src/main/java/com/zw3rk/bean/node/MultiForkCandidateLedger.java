@@ -16,7 +16,6 @@
  */
 package com.zw3rk.bean.node;
 
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.node.localclient.UtxoBlockDiff;
 import com.zw3rk.bean.storage.LedgerHandle;
@@ -202,11 +201,10 @@ public final class MultiForkCandidateLedger {
   private static Map<UtxoKey, UtxoLookup> diffOf(byte[] rawBlock) {
     try {
       BlockView block = BlockView.decode(rawBlock);
-      if (block.isConway()) {
-        return UtxoBlockDiff.of(ConwayBlockBody.decode(block.bodySegments()));
-      }
-      if (block.isDijkstra()) {
-        return UtxoBlockDiff.of(ConwayBlockBody.decode(block.bodySegments().subList(0, 4)));
+      if (block.isConway() || block.isDijkstra()) {
+        // Conway-shaped transactions — legacy segregated segments or the CIP-176 non-segregated
+        // Dijkstra body (task #184), via ConwayShapedBody.
+        return UtxoBlockDiff.of(ConwayShapedBody.of(block));
       }
       return null; // pre-Conway / unknown era — nothing to apply
     } catch (RuntimeException malformed) {

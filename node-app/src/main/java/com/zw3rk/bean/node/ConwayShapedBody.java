@@ -1,0 +1,57 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node;
+
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import java.util.List;
+
+/**
+ * Decode the transaction-bearing body of a followed block into the era-stable {@link
+ * ConwayBlockBody}, transparently handling all three shapes bean adopts. One seam so every follow
+ * sink (UTxO overlay, candidate ledgers, mempool prune) treats the Conway→Dijkstra fork identically
+ * — matching the body-hash branch in {@code BlockView#computedBodyHash()} (task #184):
+ *
+ * <ul>
+ *   <li><b>Conway</b> (arm 7, four segregated-witness segments) → {@link ConwayBlockBody#decode}.
+ *   <li><b>Legacy segregated Leios ranking block</b> (arm 8, six segments) → the first four
+ *       Conway-shaped segments; the trailing leios/peras cert segments carry no transactions.
+ *   <li><b>CIP-176 non-segregated Dijkstra body</b> (arm 8, a single {@code block_body} element) →
+ *       {@link ConwayBlockBody#decodeNonSegregated} — the shape the respun magic-164 (Musashi) net
+ *       forges after the fork. Decoding it as segregated segments {@code subList(0, 4)} threw
+ *       {@code IndexOutOfBounds} (one element), which — once the fork-boundary block finally
+ *       verified — would have re-wedged catch-up in the (rethrowing) reorg sink.
+ * </ul>
+ *
+ * <p>Caller contract: only invoke for a parsed (Conway or Dijkstra) block; a pre-Conway / unknown
+ * era carries no Conway-shaped body here and must be filtered by the caller first.
+ */
+public final class ConwayShapedBody {
+
+  private ConwayShapedBody() {}
+
+  /** The Conway-shaped transactions of {@code view}. See the class doc for the shape dispatch. */
+  public static ConwayBlockBody of(BlockView view) {
+    List<byte[]> segments = view.bodySegments();
+    if (view.isNonSegregatedDijkstra()) {
+      return ConwayBlockBody.decodeNonSegregated(segments.get(0));
+    }
+    // Conway keeps exactly four segments; a legacy segregated ranking block has six — take the
+    // Conway-shaped prefix in that case, and the whole list otherwise.
+    return ConwayBlockBody.decode(segments.size() > 4 ? segments.subList(0, 4) : segments);
+  }
+}

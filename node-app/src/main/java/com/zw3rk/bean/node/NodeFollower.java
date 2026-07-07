@@ -1314,10 +1314,21 @@ public final class NodeFollower {
       throw new ProtocolException("block-fetch returned the wrong block at " + point);
     }
     // The body must match the header's committed block_body_hash, so a peer cannot substitute a
-    // different body under the announced header. For Dijkstra this covers all six segments (four
-    // Conway + the two Leios StrictMaybe segments), exactly what the header commits to.
+    // different body under the announced header. Conway/legacy Leios RBs commit the merkle-of-
+    // segments hash; a CIP-176 non-segregated Dijkstra body commits a flat Blake2b256 of the whole
+    // block_body — BlockView.computedBodyHash() branches on the shape (task #184).
     if (!Arrays.equals(view.computedBodyHash(), view.header().bodyHash())) {
-      throw new ProtocolException("block-fetch body hash mismatch at " + point);
+      // Instrumentation (#184): dump computed vs declared + the body structure so a live divergence
+      // pins WHICH construction/segment differs instead of just reporting "mismatch".
+      throw new ProtocolException(
+          "block-fetch body hash mismatch at "
+              + point
+              + " — computed="
+              + java.util.HexFormat.of().formatHex(view.computedBodyHash())
+              + " declared="
+              + java.util.HexFormat.of().formatHex(view.header().bodyHash())
+              + "\n"
+              + view.bodyHashDiagnostics());
     }
     return decodedVerifiedFetchedBlock(view, raw.length);
   }
@@ -1329,9 +1340,11 @@ public final class NodeFollower {
   }
 
   private static DecodedBlock decodedVerifiedFetchedBlock(BlockView view, int fetchedBytes) {
-    // Decode the transaction-bearing body — the FIRST FOUR segwit segments (tx_bodies,
-    // tx_witness_sets, auxiliary_data_set, invalid_transactions) for both Conway and Dijkstra.
-    ConwayBlockBody body = ConwayBlockBody.decode(view.bodySegments().subList(0, 4));
+    // Decode the transaction-bearing body — a Conway block, a legacy segregated Leios ranking block
+    // (first four segwit segments), or a CIP-176 non-segregated Dijkstra body (a single block_body
+    // element). ConwayShapedBody dispatches on the shape so a non-segregated body no longer throws
+    // IndexOutOfBounds here (task #184).
+    ConwayBlockBody body = ConwayShapedBody.of(view);
     emitFetched(view, fetchedBytes); // bean.block.Fetched (bytes received + integrity-checked)
     return new DecodedBlock(view, body);
   }

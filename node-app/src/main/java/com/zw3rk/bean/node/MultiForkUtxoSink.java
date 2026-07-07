@@ -16,7 +16,6 @@
  */
 package com.zw3rk.bean.node;
 
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.node.localclient.SnapshotUtxoLsm;
@@ -259,17 +258,13 @@ public final class MultiForkUtxoSink implements BlockSink {
   /**
    * The forward UTxO diff of a raw block, or {@code null} for a pre-Conway / unknown era. Mirrors
    * {@link SnapshotUtxoLsm#applyBlock}'s era handling exactly: a Conway block folds its whole body;
-   * a Dijkstra arm-8 ranking block folds only its Conway-shaped first four segments (the leios/peras
-   * cert segments carry no UTxO).
+   * a Dijkstra arm-8 ranking block folds its Conway-shaped transactions — the legacy segregated
+   * first four segments, or the CIP-176 non-segregated body (task #184) via {@link ConwayShapedBody}.
    */
   private static Map<UtxoKey, UtxoLookup> diffOf(byte[] rawBlock, java.util.List<byte[]> ebTxBodies) {
     BlockView block = BlockView.decode(rawBlock);
-    if (block.isConway()) {
-      return UtxoBlockDiff.of(ConwayBlockBody.decode(block.bodySegments()), ebTxBodies);
-    }
-    if (block.isDijkstra()) {
-      return UtxoBlockDiff.of(
-          ConwayBlockBody.decode(block.bodySegments().subList(0, 4)), ebTxBodies);
+    if (block.isConway() || block.isDijkstra()) {
+      return UtxoBlockDiff.of(ConwayShapedBody.of(block), ebTxBodies);
     }
     return null;
   }

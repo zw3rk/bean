@@ -16,7 +16,10 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -106,5 +109,60 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
               tx, bodies.get(i), witnessSet, rawWitness, auxByIndex.get(i), !invalid.contains(i)));
     }
     return new ConwayBlockBody(transactions);
+  }
+
+  /** CBOR {@code null} ({@code 0xf6}) — a {@code StrictMaybe} that is absent. */
+  private static final byte CBOR_NULL = (byte) 0xF6;
+
+  /**
+   * Decode a Dijkstra-era <b>non-segregated</b> {@code block_body} (CIP-176) into the same
+   * validity-tagged transactions this record models. Unlike the Alonzo→Conway segregated form (four
+   * parallel witness arrays), a non-segregated body keeps each transaction's parts together:
+   *
+   * <pre>
+   *   block_body  = [ invalid_transactions/nil, [*transaction], leios_certificate/nil,
+   *                   peras_certificate/nil ]
+   *   transaction = [ transaction_body, transaction_witness_set, auxiliary_data/nil ]
+   * </pre>
+   *
+   * The two trailing certificate slots carry no transactions and are ignored here (they are bound
+   * by the header's {@code block_body_hash}, not by the ledger tx application). This is the
+   * tx-decode counterpart to the non-segregated body-hash in {@code BlockView#computedBodyHash()}
+   * (task #184): once the fork-boundary block verifies, the follow sinks must decode its (currently
+   * empty, but potentially populated) transactions rather than crash on the missing segregated
+   * segments.
+   */
+  public static ConwayBlockBody decodeNonSegregated(byte[] blockBody) {
+    CborReader r = new CborReader(MemorySegment.ofArray(blockBody));
+    r.readArrayHeader(); // [invalid_transactions/nil, transactions, leios_cert/nil, peras_cert/nil]
+
+    byte[] invalidRaw = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+    Set<Integer> invalid =
+        isNull(invalidRaw) ? Set.of() : ConwayTx.decodeInvalidTransactions(invalidRaw);
+
+    long txCount = r.readArrayHeader(); // [*transaction]
+    List<BlockTransaction> transactions = new ArrayList<>((int) txCount);
+    for (int i = 0; i < txCount; i++) {
+      long parts = r.readArrayHeader(); // [transaction_body, transaction_witness_set, aux/nil]
+      byte[] bodyBytes = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+      byte[] witnessBytes = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+      byte[] auxBytes = null;
+      for (long p = 2; p < parts; p++) {
+        byte[] item = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+        if (p == 2 && !isNull(item)) {
+          auxBytes = item; // auxiliary_data (present); a nil aux slot stays null
+        }
+      }
+      Transaction tx = ConwayTx.decodeBody(bodyBytes);
+      WitnessSet witnessSet = ConwayTx.decodeWitnessSet(witnessBytes);
+      transactions.add(
+          new BlockTransaction(
+              tx, bodyBytes, witnessSet, witnessBytes, auxBytes, !invalid.contains(i)));
+    }
+    return new ConwayBlockBody(transactions);
+  }
+
+  private static boolean isNull(byte[] rawItem) {
+    return rawItem.length == 1 && rawItem[0] == CBOR_NULL;
   }
 }
