@@ -235,6 +235,84 @@ final class CntDexExportMainTest {
   }
 
   @Test
+  void checkpointModeReadsAFrozenSnapshotDir(@TempDir Path dir) throws Exception {
+    AssetId bean = Fixtures.asset(0x0A, "BEAN");
+    Path checkpointDir = dir.resolve("frozen");
+    buildOneAssetRocksCheckpoint(dir.resolve("rocks"), checkpointDir, bean);
+
+    Path cip26Dir = dir.resolve("cip26");
+    Files.createDirectories(cip26Dir);
+    Files.writeString(cip26Dir.resolve("bean.json"), cip26Mapping(bean), StandardCharsets.UTF_8);
+
+    Path outDir = dir.resolve("out");
+    CntDexExportMain.main(
+        new String[] {
+          "--network=mainnet",
+          "--cnt-only",
+          "--rocksdb-read-mode=checkpoint",
+          "--rocksdb-checkpoint-dir=" + checkpointDir,
+          "--cip26-dir=" + cip26Dir,
+          "--out-dir=" + outDir
+        });
+
+    String row = Files.readString(outDir.resolve("cnt_asset.jsonl"), StandardCharsets.UTF_8);
+    assertTrue(row.contains("\"ticker\":\"BEAN\""), row);
+    assertTrue(row.contains("\"holder_count\":1"), row);
+    assertCntOnlyOutput(outDir);
+  }
+
+  @Test
+  void checkpointModeRequiresCheckpointDir(@TempDir Path dir) {
+    IllegalArgumentException ex =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                CntDexExportMain.main(
+                    new String[] {
+                      "--network=mainnet",
+                      "--cnt-only",
+                      "--rocksdb-read-mode=checkpoint",
+                      "--out-dir=" + dir.resolve("out")
+                    }));
+    assertTrue(ex.getMessage().contains("requires --rocksdb-checkpoint-dir"), ex.getMessage());
+  }
+
+  @Test
+  void checkpointDirRequiresCheckpointMode(@TempDir Path dir) {
+    IllegalArgumentException ex =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                CntDexExportMain.main(
+                    new String[] {
+                      "--network=mainnet",
+                      "--cnt-only",
+                      "--rocksdb-checkpoint-dir=" + dir.resolve("frozen"),
+                      "--out-dir=" + dir.resolve("out")
+                    }));
+    assertTrue(
+        ex.getMessage().contains("requires --rocksdb-read-mode=checkpoint"), ex.getMessage());
+  }
+
+  @Test
+  void checkpointModeRejectsAlsoPassingRocksdbIndex(@TempDir Path dir) {
+    IllegalArgumentException ex =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                CntDexExportMain.main(
+                    new String[] {
+                      "--network=mainnet",
+                      "--cnt-only",
+                      "--rocksdb-read-mode=checkpoint",
+                      "--rocksdb-checkpoint-dir=" + dir.resolve("frozen"),
+                      "--rocksdb-index=" + dir.resolve("rocks"),
+                      "--out-dir=" + dir.resolve("out")
+                    }));
+    assertTrue(ex.getMessage().contains("do not also pass"), ex.getMessage());
+  }
+
+  @Test
   void rocksDbReadModeRejectsUnknownValue(@TempDir Path dir) throws Exception {
     AssetId bean = Fixtures.asset(0x0A, "BEAN");
     Path indexDir = dir.resolve("rocks");
@@ -1921,6 +1999,29 @@ final class CntDexExportMainTest {
                                   2_000_000L,
                                   Fixtures.oneAsset(asset, 7))),
                           Fixtures.oneAsset(asset, 7))))));
+    }
+  }
+
+  private static void buildOneAssetRocksCheckpoint(Path indexDir, Path checkpointDir, AssetId asset)
+      throws IOException {
+    try (RocksDbIndex index = RocksDbIndex.open(indexDir)) {
+      index.apply(
+          new IngestBlock(
+              Fixtures.point(100, 0xA1),
+              1,
+              List.of(
+                  Fixtures.btx(
+                      Fixtures.txMint(
+                          0x10,
+                          List.of(),
+                          List.of(
+                              Fixtures.assetOut(
+                                  Fixtures.baseAddress(0x01, 0x02),
+                                  2_000_000L,
+                                  Fixtures.oneAsset(asset, 7))),
+                          Fixtures.oneAsset(asset, 7))))));
+      // Freeze the tip on the live writer, then let the export open the checkpoint read-only.
+      index.checkpoint(checkpointDir);
     }
   }
 

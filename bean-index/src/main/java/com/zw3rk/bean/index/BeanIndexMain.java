@@ -46,6 +46,8 @@ import com.zw3rk.bean.index.dex.DexTransactionContextTradeDecoder;
 import com.zw3rk.bean.index.dex.DexTransactionContextTradeDecoders;
 import com.zw3rk.bean.index.http.CardanoscanHttpServer;
 import com.zw3rk.bean.index.http.DexApi;
+import com.zw3rk.bean.index.http.HttpReply;
+import com.zw3rk.bean.index.http.JdkHttpTransport;
 import com.zw3rk.bean.index.http.KupoHttpServer;
 import com.zw3rk.bean.index.http.OgmiosServer;
 import com.zw3rk.bean.index.http.OgmiosWebSocketServer;
@@ -268,14 +270,27 @@ public final class BeanIndexMain {
       // from ClickHouse (not the projection) and re-archives through the same sink. No-op unless a
       // retry flag is set.
       startAnchorRetry(opts, network);
+      // ADR-0039 §5.2: the node-side RocksDB checkpoint trigger (off by default). Only bound when
+      // --backend=rocksdb (index is a RocksDbIndex) and --rocksdb-checkpoint-admin-port is set — it
+      // lets the offline export freeze a tip-aligned snapshot to diff byte-for-byte against the
+      // LSM.
+      AutoCloseable checkpointAdmin = maybeStartCheckpointAdmin(opts, index);
       ImmutableDb dbToClose = db;
       AutoCloseable tipBlockRollbackSubscriptionToClose = tipBlockRollbackSubscription;
       AutoCloseable projectionCheckpointSubscriptionToClose = projectionCheckpointSubscription;
+      AutoCloseable checkpointAdminToClose = checkpointAdmin;
       Runtime.getRuntime()
           .addShutdownHook(
               new Thread(
                   () -> {
                     stopIngest(follow, ingestor);
+                    if (checkpointAdminToClose != null) {
+                      try {
+                        checkpointAdminToClose.close();
+                      } catch (Exception ignored) {
+                        // shutting down
+                      }
+                    }
                     if (projectionCheckpointSubscriptionToClose != null) {
                       try {
                         projectionCheckpointSubscriptionToClose.close();
@@ -336,6 +351,44 @@ public final class BeanIndexMain {
               + (follow == null ? "off (set --relay-host=… to enable)" : "on"));
       Thread.currentThread().join();
     }
+  }
+
+  /**
+   * Optionally bind the node-side RocksDB checkpoint admin (ADR-0039 §5.2). It is bound <b>only</b>
+   * when the live index is a {@link RocksDbIndex} <em>and</em> {@code
+   * --rocksdb-checkpoint-admin-port=<port>} is set — off by default. The snapshot base dir is
+   * {@code --rocksdb-checkpoint-dir} (else a temp subdir). Returns an {@link AutoCloseable} that
+   * stops the transport, or {@code null} when unbound.
+   */
+  private static AutoCloseable maybeStartCheckpointAdmin(
+      Map<String, String> opts, LiveIndex index) {
+    if (!opts.containsKey("--rocksdb-checkpoint-admin-port")
+        || !(index instanceof RocksDbIndex rocks)) {
+      return null;
+    }
+    int adminPort = port(opts, "--rocksdb-checkpoint-admin-port", 0);
+    Path baseDir =
+        Path.of(
+            opts.getOrDefault(
+                "--rocksdb-checkpoint-dir",
+                System.getProperty("java.io.tmpdir") + "/bean-index-checkpoints"));
+    RocksDbCheckpointAdmin admin = new RocksDbCheckpointAdmin(rocks, baseDir);
+    JdkHttpTransport transport = new JdkHttpTransport();
+    int bound =
+        transport.start(
+            adminPort,
+            opts.getOrDefault("--bind-host", ""),
+            admin.route(),
+            t -> HttpReply.json(500, "{\"error\":\"checkpoint admin failure\"}"));
+    System.out.println(
+        "[bean-index] RocksDB checkpoint admin on :"
+            + bound
+            + " (POST "
+            + RocksDbCheckpointAdmin.PATH
+            + "; snapshots → "
+            + baseDir
+            + ")");
+    return transport;
   }
 
   /** A per-submit N2C connection (the client is single-use per worker; submits are infrequent). */

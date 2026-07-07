@@ -110,6 +110,36 @@ final class RocksDbVsLsmCntExportTest {
   }
 
   @Test
+  void cntAssetRowsAreByteIdenticalViaCheckpoint(@TempDir Path dir) throws Exception {
+    // ADR-0039 §5.2 B3 option (a): the export reads a FROZEN Checkpoint.createCheckpoint snapshot
+    // (created on the live writer, opened read-only) — the tip-aligned exact-diff path. It must
+    // emit the same rows as the LSM oracle at the same tip.
+    Cip26Registry cip26 = registry();
+    List<IngestBlock> corpus = corpus();
+
+    List<String> rocksRows;
+    try (RocksDbReadView view =
+        foldRocksCheckpointView(dir.resolve("rocks"), dir.resolve("frozen"), corpus)) {
+      assertTrue(view.mode() == RocksDbReadView.Mode.CHECKPOINT, "checkpoint mode");
+      assertTrue(view.holderProjectionReady(), "checkpoint carries a current holder projection");
+      List<ProjectionRow> rows = new ArrayList<>();
+      CntDexExportMain.writeCntRowsFromRocksDb(NETWORK, view, cip26, rows::add);
+      rocksRows = sortedLines(rows);
+    }
+
+    List<String> lsmRows;
+    try (OffHeapIndex offHeap = foldOffHeap(dir.resolve("lsm"), corpus)) {
+      List<ProjectionRow> rows = new ArrayList<>();
+      CntAssetSnapshotProjection.emitFromOffHeap(
+          NETWORK, offHeap, cip26, rows::add, dir.resolve("lsm-cnt-work"));
+      lsmRows = sortedLines(rows);
+    }
+
+    assertEquals(
+        lsmRows, rocksRows, "checkpoint-mode cnt_asset rows must be byte-identical (LSM oracle)");
+  }
+
+  @Test
   void cntAssetMetadataRowsAreByteIdenticalRocksDbVsLsm(@TempDir Path dir) throws Exception {
     Cip26Registry cip26 = registry();
     List<IngestBlock> corpus = corpus();
@@ -199,6 +229,18 @@ final class RocksDbVsLsmCntExportTest {
       }
     }
     return RocksDbReadView.openReadOnly(dir);
+  }
+
+  private static RocksDbReadView foldRocksCheckpointView(
+      Path storeDir, Path checkpointDir, List<IngestBlock> blocks) throws java.io.IOException {
+    try (RocksDbIndex rocks = RocksDbIndex.open(storeDir)) {
+      for (IngestBlock block : blocks) {
+        rocks.apply(block);
+      }
+      // Freeze the tip on the live writer handle (the node-side trigger), then open it read-only.
+      rocks.checkpoint(checkpointDir);
+    }
+    return RocksDbReadView.openCheckpoint(checkpointDir);
   }
 
   private static OffHeapIndex foldOffHeap(Path dir, List<IngestBlock> blocks)

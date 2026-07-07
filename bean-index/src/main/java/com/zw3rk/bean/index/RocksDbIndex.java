@@ -67,6 +67,7 @@ import java.util.PriorityQueue;
 import org.rocksdb.BlockBasedTableConfig;
 import org.rocksdb.BloomFilter;
 import org.rocksdb.Cache;
+import org.rocksdb.Checkpoint;
 import org.rocksdb.ColumnFamilyDescriptor;
 import org.rocksdb.ColumnFamilyHandle;
 import org.rocksdb.ColumnFamilyOptions;
@@ -1834,6 +1835,52 @@ public final class RocksDbIndex
       flushOptions.setAllowWriteStall(true);
       db.flush(flushOptions, handles);
     }
+  }
+
+  /**
+   * Create a frozen, independently-openable RocksDB <em>checkpoint</em> of this live store at
+   * {@code targetDir} (ADR-0039 §5.2, the frozen-tip diff path). A checkpoint is a cheap
+   * hard-linked snapshot ({@link org.rocksdb.Checkpoint#createCheckpoint}). Only the live primary
+   * handle can freeze the store's <b>current, consistent</b> tip: it flushes the WAL + memtable
+   * into SSTs first, then snapshots, under the same monitor as {@link #apply}. A {@code
+   * openAsSecondary} / {@code openReadOnly} follower can <em>also</em> call {@code
+   * createCheckpoint} in {@code rocksdbjni:10.10.1}, but its snapshot is flush-bounded (a secondary
+   * cannot see the primary's unflushed tip) or races primary compaction (read-only), so it cannot
+   * capture a comparable tip — verified by {@code RocksDbCheckpointTriggerTest}. Because the
+   * serving node holds the exclusive single-writer lock (ADR-0037 §Forces), the export process
+   * cannot snapshot the current tip itself; this is the <b>node-side trigger</b> that lets it: the
+   * node freezes a comparable tip here, then the export opens the checkpoint dir read-only via
+   * {@link RocksDbReadView#openCheckpoint} with no lock conflict.
+   *
+   * <p>Guarded to be safe on a live writer: it runs under the same monitor as {@link #apply} (no
+   * concurrent write races the snapshot), flushes the WAL + memtables into SSTs first so the
+   * checkpoint captures a <em>current, consistent</em> tip, and is bounded (a single flush + a
+   * hard-link pass, no full copy when {@code targetDir} is on the store's filesystem). {@code
+   * targetDir} must NOT already exist — RocksDB creates the checkpoint directory atomically — and
+   * its parent is created if missing. Returns {@code targetDir}.
+   */
+  public synchronized Path checkpoint(Path targetDir) throws IOException {
+    ensureOpen();
+    Objects.requireNonNull(targetDir, "targetDir");
+    if (Files.exists(targetDir)) {
+      throw new IOException("RocksDB checkpoint target already exists: " + targetDir);
+    }
+    Path parent = targetDir.toAbsolutePath().getParent();
+    if (parent != null) {
+      Files.createDirectories(parent);
+    }
+    try {
+      // Fold the WAL + memtables into SSTs so the snapshot is a consistent, current frozen tip
+      // (not a stale flushed-manifest view). Bounded: waitForFlush, then a hard-link pass.
+      finalizeRocksDb();
+      try (Checkpoint checkpoint = Checkpoint.create(db)) {
+        checkpoint.createCheckpoint(targetDir.toString());
+      }
+    } catch (RocksDBException e) {
+      throw new IOException("failed to create RocksDB checkpoint at " + targetDir, e);
+    }
+    System.out.println("[bean-index] RocksDB checkpoint created at " + targetDir + " tip=" + tip);
+    return targetDir;
   }
 
   private void ensureOpen() {

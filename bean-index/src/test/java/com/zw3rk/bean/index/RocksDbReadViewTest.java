@@ -130,6 +130,29 @@ final class RocksDbReadViewTest {
   }
 
   @Test
+  void checkpointOpensAFrozenReadOnlySnapshot(@TempDir Path dir) throws IOException {
+    InMemoryIndex heap = new InMemoryIndex();
+    applyCanonicalChain(heap);
+
+    Path store = dir.resolve("store");
+    Path checkpoint = dir.resolve("frozen");
+    try (RocksDbIndex rocks = RocksDbIndex.open(store)) {
+      applyCanonicalChain(rocks);
+      // Freeze the tip on the live writer (ADR-0039 §5.2) — the independent snapshot the export
+      // opens read-only with no writer-lock conflict.
+      rocks.checkpoint(checkpoint);
+    }
+
+    try (RocksDbReadView view = RocksDbReadView.openCheckpoint(checkpoint)) {
+      assertEquals(RocksDbReadView.Mode.CHECKPOINT, view.mode());
+      view.catchUp(); // frozen tip ⇒ no-op; must not throw
+      assertReadViewMatches(heap, view);
+      assertTrue(view.holderProjectionReady(), "checkpoint carries a current holder projection");
+      assertEquals(2L, view.assetHolderCount(BEAN), "precomputed holder count from the frozen tip");
+    }
+  }
+
+  @Test
   void secondaryCoexistsWithALiveWriterHoldingTheExclusiveLock(@TempDir Path dir)
       throws IOException {
     Path store = dir.resolve("store");

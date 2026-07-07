@@ -54,9 +54,9 @@ import org.rocksdb.Slice;
 
 /**
  * A read-only {@link QueryIndex} view over a {@link RocksDbIndex}-written store, opened in RocksDB
- * <em>secondary</em> or <em>read-only</em> mode so the offline analytics export can read the live
- * serving node's store <em>without</em> contending for its exclusive single-writer lock (ADR-0037,
- * ADR-0039).
+ * <em>secondary</em>, <em>read-only</em>, or <em>checkpoint</em> mode so the offline analytics
+ * export can read the live serving node's store <em>without</em> contending for its exclusive
+ * single-writer lock (ADR-0037, ADR-0039).
  *
  * <ul>
  *   <li><b>SECONDARY</b> ({@link RocksDB#openAsSecondary}) — a read follower that tails a live
@@ -68,6 +68,10 @@ import org.rocksdb.Slice;
  *   <li><b>READ_ONLY</b> ({@link RocksDB#openReadOnly}) — a one-shot static snapshot at open.
  *       Simpler, but carries a compaction-file-deletion race under an active primary; {@link
  *       #catchUp()} is a no-op (reopen to refresh).
+ *   <li><b>CHECKPOINT</b> ({@link RocksDB#openReadOnly} of an independent {@link
+ *       org.rocksdb.Checkpoint} dir) — a frozen, tip-aligned snapshot the node created on its live
+ *       primary via {@link RocksDbIndex#checkpoint(Path)}. No live primary, no compaction race, no
+ *       lock: the exact-diff source for the tip-aligned RocksDB-vs-LSM comparison (ADR-0039 §5.2).
  * </ul>
  *
  * <p>This is <b>not</b> a {@link RocksDbIndex}: that constructor rebuilds projections and assumes a
@@ -83,7 +87,17 @@ final class RocksDbReadView implements QueryIndex, AutoCloseable {
   /** Coexistence read-mode. */
   enum Mode {
     SECONDARY,
-    READ_ONLY
+    READ_ONLY,
+    /**
+     * A frozen {@link org.rocksdb.Checkpoint} directory opened read-only (ADR-0039 §5.2). It is
+     * functionally a {@link #READ_ONLY} open of an <em>independent</em>, complete snapshot dir (its
+     * own MANIFEST + SSTs, no live primary), so it carries no compaction-file-deletion race and
+     * {@link #catchUp()} is a no-op — the tip is frozen by construction. This is the exact-diff
+     * path: the node freezes the store at the LSM's build tip via {@link
+     * RocksDbIndex#checkpoint(java.nio.file.Path)}, and the export opens the checkpoint here with
+     * no writer-lock conflict, so a full-export diff against the LSM at the same tip is byte-exact.
+     */
+    CHECKPOINT
   }
 
   // Meta keys + projection markers — replicated from RocksDbIndex (they are stable UTF-8 keys).
@@ -137,6 +151,16 @@ final class RocksDbReadView implements QueryIndex, AutoCloseable {
     return new RocksDbReadView(Mode.READ_ONLY, primaryDir, null, false);
   }
 
+  /**
+   * Open a frozen {@link org.rocksdb.Checkpoint} snapshot dir read-only (ADR-0039 §5.2). The {@code
+   * checkpointDir} is an independent, complete store created by {@link
+   * RocksDbIndex#checkpoint(Path)} on the live primary; opening it here needs no writer lock and
+   * sees a tip frozen at checkpoint time.
+   */
+  static RocksDbReadView openCheckpoint(Path checkpointDir) throws IOException {
+    return new RocksDbReadView(Mode.CHECKPOINT, checkpointDir, null, false);
+  }
+
   private RocksDbReadView(Mode mode, Path primaryDir, Path secondaryDir, boolean secondaryDirIsTemp)
       throws IOException {
     this.mode = Objects.requireNonNull(mode, "mode");
@@ -156,7 +180,7 @@ final class RocksDbReadView implements QueryIndex, AutoCloseable {
                     secondaryDir.toString(),
                     options.descriptors(),
                     handles);
-            case READ_ONLY ->
+            case READ_ONLY, CHECKPOINT ->
                 RocksDB.openReadOnly(
                     options.dbOptions(), primaryDir.toString(), options.descriptors(), handles);
           };
@@ -207,7 +231,7 @@ final class RocksDbReadView implements QueryIndex, AutoCloseable {
   /**
    * Refresh the on-demand secondary from the live primary ({@code tryCatchUpWithPrimary} replays
    * the primary's MANIFEST + WAL) and re-read tip / matchCount / projection readiness. No-op in
-   * read-only mode (a static snapshot; reopen to refresh).
+   * read-only and checkpoint modes (a static/frozen snapshot; reopen to refresh).
    */
   synchronized void catchUp() {
     ensureOpen();

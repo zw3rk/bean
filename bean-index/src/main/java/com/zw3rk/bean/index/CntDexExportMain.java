@@ -88,11 +88,30 @@ public final class CntDexExportMain {
     // Opt-in for now: passing --rocksdb-index selects the RocksDB read view (secondary/read-only)
     // instead of the LSM. The two are mutually exclusive to keep source selection unambiguous.
     Path rocksDbIndex = optionalPath(opts.get("--rocksdb-index"));
+    RocksDbReadView.Mode rocksReadMode = rocksReadMode(opts);
+    Path rocksCheckpointDir = optionalPath(opts.get("--rocksdb-checkpoint-dir"));
+    // Checkpoint mode (ADR-0039 §5.2, B3 option (a)): read a frozen Checkpoint.createCheckpoint
+    // snapshot dir opened read-only — the tip-aligned, byte-exact diff source. The checkpoint is an
+    // independent store, so it IS the RocksDB source; --rocksdb-index must NOT also be given.
+    if (rocksReadMode == RocksDbReadView.Mode.CHECKPOINT) {
+      if (rocksCheckpointDir == null) {
+        throw new IllegalArgumentException(
+            "--rocksdb-read-mode=checkpoint requires --rocksdb-checkpoint-dir=<snapshot dir>");
+      }
+      if (rocksDbIndex != null) {
+        throw new IllegalArgumentException(
+            "--rocksdb-read-mode=checkpoint reads --rocksdb-checkpoint-dir; do not also pass"
+                + " --rocksdb-index");
+      }
+      rocksDbIndex = rocksCheckpointDir;
+    } else if (rocksCheckpointDir != null) {
+      throw new IllegalArgumentException(
+          "--rocksdb-checkpoint-dir requires --rocksdb-read-mode=checkpoint");
+    }
     if (rocksDbIndex != null && offHeapIndex != null) {
       throw new IllegalArgumentException(
           "set only one of --rocksdb-index (primary) or --off-heap-index (LSM fallback)");
     }
-    RocksDbReadView.Mode rocksReadMode = rocksReadMode(opts);
     Path rocksSecondaryDir = optionalPath(opts.get("--rocksdb-secondary-dir"));
     if (dexOnly
         && dexFilter.filter(Dex.WINGRIDERS_V2::equals).isPresent()
@@ -717,16 +736,22 @@ public final class CntDexExportMain {
     return rows[0];
   }
 
-  /** Open the RocksDB read view (secondary/read-only) and catch it up, or {@code null} if unset. */
+  /**
+   * Open the RocksDB read view (secondary / read-only / checkpoint) and catch it up, or {@code
+   * null} if unset. In checkpoint mode {@code rocksDbIndex} is the frozen checkpoint dir opened
+   * read-only ({@code catchUp} is a no-op — the tip is frozen).
+   */
   private static RocksDbReadView openRocksView(
       Path rocksDbIndex, RocksDbReadView.Mode mode, Path secondaryDir) throws IOException {
     if (rocksDbIndex == null) {
       return null;
     }
     RocksDbReadView view =
-        mode == RocksDbReadView.Mode.READ_ONLY
-            ? RocksDbReadView.openReadOnly(rocksDbIndex)
-            : RocksDbReadView.openSecondary(rocksDbIndex, secondaryDir);
+        switch (mode) {
+          case READ_ONLY -> RocksDbReadView.openReadOnly(rocksDbIndex);
+          case CHECKPOINT -> RocksDbReadView.openCheckpoint(rocksDbIndex);
+          case SECONDARY -> RocksDbReadView.openSecondary(rocksDbIndex, secondaryDir);
+        };
     view.catchUp();
     return view;
   }
@@ -739,8 +764,11 @@ public final class CntDexExportMain {
     if (raw.equalsIgnoreCase("readonly") || raw.equalsIgnoreCase("read-only")) {
       return RocksDbReadView.Mode.READ_ONLY;
     }
+    if (raw.equalsIgnoreCase("checkpoint")) {
+      return RocksDbReadView.Mode.CHECKPOINT;
+    }
     throw new IllegalArgumentException(
-        "--rocksdb-read-mode must be 'secondary' or 'readonly', got " + raw);
+        "--rocksdb-read-mode must be 'secondary', 'readonly', or 'checkpoint', got " + raw);
   }
 
   private static int writeMetadataRows(
