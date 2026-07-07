@@ -675,6 +675,10 @@ public final class MultiPeerFollower {
   // that can't yet be adopted (its common ancestor is not a stored block) does not thrash the reorg
   // every selection tick. Guarded by selectionMonitor (only touched inside selectAndMaybeSwitch).
   private final Map<String, Long> lastReanchorAttemptMillis = new HashMap<>();
+  // #184b (LF-4): the last wall-clock time a STUCK-adopt diagnostic was printed, so the precise
+  // per-tick "why is the tip not advancing" line is throttled (selectAndMaybeSwitch runs every
+  // SELECTION_TICK_MILLIS = 200 ms). Guarded by selectionMonitor.
+  private long lastStuckDiagMillis;
   // #133: the highest validated cross-peer candidate block number, cached as a volatile long the
   // producer's forge gate reads O(1) — instead of scanning registry.candidateTips() on every (rare,
   // announce-critical) led slot. Refreshed on the FOLLOW path in selectAndMaybeSwitch (which
@@ -2712,7 +2716,9 @@ public final class MultiPeerFollower {
       }
       ChainDbReorgExecutor executor =
           new ChainDbReorgExecutor(chainDb, coordinator, branchBuilderFor(session));
-      ChainSelection.Outcome outcome = executor.execute(fragment.anchorHash(), fragment.headers());
+      ChainDbReorgExecutor.ExecReport report =
+          executor.executeReport(fragment.anchorHash(), fragment.headers());
+      ChainSelection.Outcome outcome = report.outcome();
       if (outcome == ChainSelection.Outcome.REJECTED_TOO_DEEP) {
         // #183 (LF-2): a candidate whose preferred chain forks DEEPER THAN k below our tip. The ban
         // here is a long-range-attack defense for UNTRUSTED peers — honest Praos never needs a >k
@@ -2730,8 +2736,17 @@ public final class MultiPeerFollower {
             System.err.printf("[multipeer] peer %s BANNED — fork deeper than k%n", peer);
           }
           case REANCHOR ->
-              outcome = reAnchorToTrustedPeer(peer, fragment, session); // never ban the seed
+              outcome =
+                  reAnchorToTrustedPeer(peer, fragment, session, report); // never ban the seed
         }
+      }
+      // #184b (LF-4): the tip did NOT advance this tick while a candidate out-scored us — pin WHY,
+      // precisely and throttled, so a live run says the death point (a forward catch-up whose byte-
+      // chunked body fetch still timed out vs a genuine deep fork the coordinator refused) instead
+      // of
+      // guessing. This is the instrumentation the prior LF passes lacked.
+      if (outcome != ChainSelection.Outcome.SWITCHED) {
+        logStuckAdopt(peer, report, outcome);
       }
       if (outcome == ChainSelection.Outcome.SWITCHED) {
         adopted++;
@@ -2833,7 +2848,10 @@ public final class MultiPeerFollower {
    *     else {@link ChainSelection.Outcome#REJECTED_TOO_DEEP} (held, never banned)
    */
   private ChainSelection.Outcome reAnchorToTrustedPeer(
-      String peer, CandidateFragment fragment, PeerSession session) {
+      String peer,
+      CandidateFragment fragment,
+      PeerSession session,
+      ChainDbReorgExecutor.ExecReport shallowReport) {
     long now = System.currentTimeMillis();
     Long last = lastReanchorAttemptMillis.get(peer);
     if (last != null && now - last < RE_ANCHOR_BACKOFF_MILLIS) {
@@ -2846,31 +2864,122 @@ public final class MultiPeerFollower {
     long trustedBlockNo = fragment.tip().map(SelectView::blockNo).orElse(Long.MIN_VALUE);
     System.err.printf(
         "[multipeer] trusted seed %s offers a chain forked deeper than k below our tip (our block"
-            + " %d, seed block %d) — RE-ANCHORING onto the trusted canonical chain instead of"
-            + " banning (bean was on the wrong fork; #183)%n",
-        peer, ourBlockNo, trustedBlockNo);
-    // Retry the reorg with the depth bound bypassed — trusted-only. Reuses the exact same branch
-    // builder (BlockFetch of the fragment's validated headers) as the normal path.
+            + " %d, seed block %d, ancestor block %d depth %d vs k=%d) — RE-ANCHORING onto the"
+            + " trusted canonical chain instead of banning (bean was on the wrong fork; #183)%n",
+        peer,
+        ourBlockNo,
+        trustedBlockNo,
+        shallowReport.ancestorBlockNo(),
+        shallowReport.rollbackDepth(),
+        securityParamK);
+    // Retry the reorg with the depth bound bypassed — trusted-only. #184b: the byte-bounded
+    // chunking
+    // (default, via the 4-arg ctor) also chunks THIS deep re-anchor's post-fork forward catch-up,
+    // so
+    // the reorg to the trusted seed actually completes in fetchable steps rather than dying on one
+    // unfetchable all-or-nothing fetch. Reuses the exact same branch builder as the normal path.
     ChainDbReorgExecutor deepExecutor =
         new ChainDbReorgExecutor(
             chainDb, coordinator, branchBuilderFor(session), /* allowDeepRollback= */ true);
-    ChainSelection.Outcome outcome =
-        deepExecutor.execute(fragment.anchorHash(), fragment.headers());
+    ChainDbReorgExecutor.ExecReport report =
+        deepExecutor.executeReport(fragment.anchorHash(), fragment.headers());
+    ChainSelection.Outcome outcome = report.outcome();
     if (outcome == ChainSelection.Outcome.SWITCHED) {
-      lastReanchorAttemptMillis.remove(peer); // converged — clear the backoff
+      lastReanchorAttemptMillis.remove(peer); // converged (a chunk landed) — clear the backoff
       System.err.printf(
-          "[multipeer] RE-ANCHORED onto trusted seed %s → adopted its chain (deep rollback past"
-              + " k)%n",
-          peer);
+          "[multipeer] RE-ANCHORED onto trusted seed %s → adopted a chunk of its chain (deep"
+              + " rollback past k; +%d blk / %.1f MB, %d ahead remaining)%n",
+          peer,
+          report.chunkBlocks(),
+          report.chunkBytes() / (1024.0 * 1024.0),
+          Math.max(0, report.suffixBlocks() - report.chunkBlocks()));
     } else {
+      // #184b: say the REAL reason precisely — the old blanket "common ancestor not yet a stored
+      // block" lied (it printed for ANY non-switch, incl. a refused deep rollback or an unfetchable
+      // chunk). Now the report disambiguates: ancestor absent from the store (settled off it →
+      // needs
+      // a shallower re-intersect / re-sync) vs a fetched-but-refused deep rollback (the fork point
+      // is
+      // settled BELOW the volatile window → a bounded rollback cannot reach it) vs an unfetchable
+      // chunk (bodies did not arrive in budget → retry).
+      String reason;
+      if (!report.ancestorStored()) {
+        reason =
+            "common ancestor is not a stored block (settled off the store) — awaiting a shallower"
+                + " re-intersect";
+      } else if (outcome == ChainSelection.Outcome.CANNOT_FETCH || !report.bodiesFetched()) {
+        reason =
+            String.format(
+                "chunk bodies did not arrive in budget (%d blk / %.1f MB) — retrying",
+                report.chunkBlocks(), report.chunkBytes() / (1024.0 * 1024.0));
+      } else {
+        reason =
+            String.format(
+                "deep rollback REFUSED — the fork point (block %d, depth %d > k=%d) is settled"
+                    + " BELOW the volatile window; a bounded rollback cannot reach it (needs a"
+                    + " re-sync)",
+                report.ancestorBlockNo(), report.rollbackDepth(), securityParamK);
+      }
       System.err.printf(
-          "[multipeer] trusted seed %s re-anchor pending (outcome=%s) — common ancestor not yet a"
-              + " stored block; holding (NOT banned), awaiting a shallower re-intersect%n",
-          peer, outcome);
+          "[multipeer] trusted seed %s re-anchor pending (outcome=%s): %s; holding (NOT banned)%n",
+          peer, outcome, reason);
       // Normalise a non-switch to REJECTED_TOO_DEEP so the caller neither adopts nor bans.
       outcome = ChainSelection.Outcome.REJECTED_TOO_DEEP;
     }
     return outcome;
+  }
+
+  /** #184b (LF-4): throttle for {@link #logStuckAdopt} (once per this window). */
+  private static final long STUCK_DIAG_THROTTLE_MILLIS = 15_000;
+
+  /**
+   * #184b (LF-4): the targeted, low-noise instrumentation the prior LF passes lacked — when a
+   * candidate out-scores our tip but the tip did NOT advance this tick, print ONE precise line
+   * (throttled) that pins the death point, so a live run <em>tells</em> us the cause instead of us
+   * guessing A-vs-B:
+   *
+   * <ul>
+   *   <li><b>forward-catch-up</b> ({@code rollbackDepth == 0}) with {@code outcome=CANNOT_FETCH}
+   *       and {@code bodiesFetched=false} ⇒ the byte-bounded chunk still did not fetch in budget (a
+   *       slow peer, or a single body larger than the byte cap) — the chunk size shown says how
+   *       big.
+   *   <li><b>deep-fork(&gt;k)</b> ({@code rollbackDepth > k}) with {@code
+   *       outcome=REJECTED_TOO_DEEP} and {@code bodiesFetched=true} ⇒ the coordinator refused the
+   *       deep rollback: the fork point is settled BELOW the volatile window (a bounded rollback
+   *       can't reach it — needs a re-sync).
+   *   <li>{@code ancestorStored=false} ⇒ the common ancestor has settled off the store entirely.
+   * </ul>
+   *
+   * Called under {@code selectionMonitor}.
+   */
+  private void logStuckAdopt(
+      String peer, ChainDbReorgExecutor.ExecReport r, ChainSelection.Outcome outcome) {
+    long now = System.currentTimeMillis();
+    if (now - lastStuckDiagMillis < STUCK_DIAG_THROTTLE_MILLIS) {
+      return;
+    }
+    lastStuckDiagMillis = now;
+    String shape =
+        r.rollbackDepth() == 0
+            ? "forward-catch-up"
+            : (r.rollbackDepth() > securityParamK ? "deep-fork(>k)" : "reorg");
+    System.err.printf(
+        "[multipeer] adopt STUCK via %s (trusted=%b): outcome=%s shape=%s ourTip=%d ancestor=%d"
+            + " stored=%b rollbackDepth=%d vs k=%d ahead=%d blk chunk=%d blk / %.1f MB"
+            + " bodiesFetched=%b%n",
+        peer,
+        registry.isTrusted(peer),
+        outcome,
+        shape,
+        r.tipBlockNo(),
+        r.ancestorBlockNo(),
+        r.ancestorStored(),
+        r.rollbackDepth(),
+        securityParamK,
+        r.suffixBlocks(),
+        r.chunkBlocks(),
+        r.chunkBytes() / (1024.0 * 1024.0),
+        r.bodiesFetched());
   }
 
   /**

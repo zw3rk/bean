@@ -73,6 +73,11 @@ final class ChainDbReorgExecutorTest {
    * headerHash is content-derived, so we read it back to chain the branch and build the ForkBlocks.
    */
   private static BlockHeader forkHeader(int n, int variant, byte[] prev) {
+    return forkHeader(n, variant, prev, 1L);
+  }
+
+  /** As {@link #forkHeader(int, int, byte[])} but with an explicit declared {@code bodySize}. */
+  private static BlockHeader forkHeader(int n, int variant, byte[] prev, long bodySize) {
     byte[] raw = new byte[] {(byte) n, (byte) variant, 0x5A};
     return new BlockHeader(
         BlockHeader.CONWAY_ERA,
@@ -81,7 +86,7 @@ final class ChainDbReorgExecutorTest {
         prev,
         new byte[28],
         new byte[64],
-        1L,
+        bodySize,
         new byte[32],
         0L,
         9L,
@@ -118,6 +123,180 @@ final class ChainDbReorgExecutorTest {
       prev = h.headerHash();
     }
     return branch;
+  }
+
+  /**
+   * A linear branch [{@code fromHeight}..{@code toHeight}] off {@code anchorHash}, each block a
+   * uniform declared {@code bodySize} — for exercising the #184b byte-bounded chunking.
+   */
+  private List<BlockHeader> sizedBranch(
+      int variant, byte[] anchorHash, int fromHeight, int toHeight, long bodySize) {
+    List<BlockHeader> branch = new ArrayList<>();
+    byte[] prev = anchorHash;
+    for (int n = fromHeight; n <= toHeight; n++) {
+      BlockHeader h = forkHeader(n, variant, prev, bodySize);
+      branch.add(h);
+      prev = h.headerHash();
+    }
+    return branch;
+  }
+
+  /** A builder that records the size (block count) of each chunk it is asked to fetch. */
+  private static final class RecordingBuilder implements ChainDbReorgExecutor.BranchBuilder {
+    final List<Integer> chunkSizes = new ArrayList<>();
+
+    @Override
+    public Optional<List<ReorgCoordinator.ForkBlock>> build(List<BlockHeader> headers) {
+      chunkSizes.add(headers.size());
+      return REAL_BUILDER.build(headers);
+    }
+  }
+
+  /**
+   * #184b (LF-4): the forward catch-up chunk is bounded by DECLARED BODY BYTES, not just block
+   * count. With ~1 MB blocks and a 4 MB byte budget, each execute adopts only 4 blocks even though
+   * the count cap (512) would admit far more — so the all-or-nothing body fetch stays inside the 4
+   * s budget instead of pulling ~350 MB and timing out forever (the live #184b forward-catch-up
+   * wedge). Repeated executes converge to the candidate tip.
+   */
+  @Test
+  void forwardCatchUpIsBoundedByDeclaredBodyBytes(@TempDir java.nio.file.Path dir) {
+    try (ChainDb db = open(dir, 2160)) {
+      RecordingSink sink = new RecordingSink();
+      List<BlockHeader> chain = sizedBranch(0, new byte[0], 0, 3, 1L);
+      for (BlockHeader h : chain) {
+        db.addBlock(
+            new ChainDb.Block(
+                h.blockNo(),
+                h.slot(),
+                h.headerHash(),
+                h.prevHash(),
+                h.rawHeader(),
+                new byte[] {1}));
+        sink.applyBlock(new LedgerPoint(h.slot(), h.headerHash()), new byte[0]);
+      }
+      // The candidate is our chain (0..3) extended by 12 LARGE blocks (4..15), ~1 MB each.
+      List<BlockHeader> extended = new ArrayList<>(chain);
+      extended.addAll(sizedBranch(0, chain.get(3).headerHash(), 4, 15, 1024 * 1024));
+
+      RecordingBuilder builder = new RecordingBuilder();
+      ChainDbReorgExecutor executor =
+          new ChainDbReorgExecutor(
+              db,
+              new ReorgCoordinator(db, sink),
+              builder,
+              /* allowDeepRollback= */ false,
+              /* maxAdoptChunk= */ 512,
+              /* maxAdoptBytes= */ 4L * 1024 * 1024);
+
+      // First adopt: only 4 blocks (4 MB) fit the byte budget — NOT the 12-block whole suffix.
+      ChainDbReorgExecutor.ExecReport r1 =
+          executor.executeReport(chain.get(0).headerHash(), extended);
+      assertEquals(ChainSelection.Outcome.SWITCHED, r1.outcome());
+      assertEquals(
+          4, r1.chunkBlocks(), "chunk is byte-bounded to 4 blocks (4 MB), not the count cap");
+      assertEquals(12, r1.suffixBlocks(), "the candidate is 12 blocks ahead");
+      assertEquals(7, db.tip().orElseThrow().blockNo(), "tip advanced by exactly the byte chunk");
+      assertEquals(List.of(4), builder.chunkSizes, "only a 4-block body fetch was attempted");
+
+      // Subsequent executes resume from the just-committed chunk tip and converge.
+      for (int i = 0; i < 5 && db.tip().orElseThrow().blockNo() < 15; i++) {
+        executor.executeReport(chain.get(0).headerHash(), extended);
+      }
+      assertEquals(
+          15, db.tip().orElseThrow().blockNo(), "byte-chunked catch-up converged to the tip");
+    }
+  }
+
+  /**
+   * #184b: the block-COUNT cap still bounds a small-block chunk (the fast path). With tiny blocks
+   * the byte budget admits thousands, so the count cap keeps the chunk sane.
+   */
+  @Test
+  void smallBlockCatchUpIsBoundedByTheCountCap(@TempDir java.nio.file.Path dir) {
+    try (ChainDb db = open(dir, 2160)) {
+      RecordingSink sink = new RecordingSink();
+      List<BlockHeader> chain = sizedBranch(0, new byte[0], 0, 3, 1L);
+      for (BlockHeader h : chain) {
+        db.addBlock(
+            new ChainDb.Block(
+                h.blockNo(),
+                h.slot(),
+                h.headerHash(),
+                h.prevHash(),
+                h.rawHeader(),
+                new byte[] {1}));
+        sink.applyBlock(new LedgerPoint(h.slot(), h.headerHash()), new byte[0]);
+      }
+      List<BlockHeader> extended = new ArrayList<>(chain);
+      extended.addAll(sizedBranch(0, chain.get(3).headerHash(), 4, 25, 2L)); // 22 tiny blocks
+
+      RecordingBuilder builder = new RecordingBuilder();
+      ChainDbReorgExecutor executor =
+          new ChainDbReorgExecutor(
+              db,
+              new ReorgCoordinator(db, sink),
+              builder,
+              /* allowDeepRollback= */ false,
+              /* maxAdoptChunk= */ 8,
+              /* maxAdoptBytes= */ 64L * 1024 * 1024);
+
+      ChainDbReorgExecutor.ExecReport r =
+          executor.executeReport(chain.get(0).headerHash(), extended);
+      assertEquals(ChainSelection.Outcome.SWITCHED, r.outcome());
+      assertEquals(8, r.chunkBlocks(), "chunk bounded by the count cap when bodies are tiny");
+      assertEquals(11, db.tip().orElseThrow().blockNo());
+    }
+  }
+
+  /**
+   * #184b: a TRUSTED deep re-anchor (allowDeepRollback) chunks the post-fork forward catch-up too —
+   * so the deep reorg to a trusted seed actually completes instead of dying on one unfetchable
+   * all-or-nothing fetch. A rollback reorg (ancestor below our tip) is normally NOT chunked, but
+   * with allowDeepRollback the huge forward suffix is chunked and converges.
+   */
+  @Test
+  void trustedDeepReanchorChunksTheForwardCatchUp(@TempDir java.nio.file.Path dir) {
+    try (ChainDb db = open(dir, 2160)) {
+      RecordingSink sink = new RecordingSink();
+      // Our chain 0..8 (tip 8). The trusted seed forks at block 3 with a longer, LARGE-block chain.
+      List<BlockHeader> ours = sizedBranch(0, new byte[0], 0, 8, 1L);
+      for (BlockHeader h : ours) {
+        db.addBlock(
+            new ChainDb.Block(
+                h.blockNo(),
+                h.slot(),
+                h.headerHash(),
+                h.prevHash(),
+                h.rawHeader(),
+                new byte[] {1}));
+        sink.applyBlock(new LedgerPoint(h.slot(), h.headerHash()), new byte[0]);
+      }
+      // Seed branch: forks at OUR block 3, variant 1, extends 4..18 with ~1 MB blocks.
+      List<BlockHeader> seed = sizedBranch(1, ours.get(3).headerHash(), 4, 18, 1024 * 1024);
+
+      RecordingBuilder builder = new RecordingBuilder();
+      ChainDbReorgExecutor deep =
+          new ChainDbReorgExecutor(
+              db,
+              new ReorgCoordinator(db, sink),
+              builder,
+              /* allowDeepRollback= */ true,
+              /* maxAdoptChunk= */ 512,
+              /* maxAdoptBytes= */ 4L * 1024 * 1024);
+
+      // First execute: rolls back to block 3 and adopts only the 4-block (4 MB) leading chunk.
+      ChainDbReorgExecutor.ExecReport r1 = deep.executeReport(ours.get(3).headerHash(), seed);
+      assertEquals(ChainSelection.Outcome.SWITCHED, r1.outcome());
+      assertEquals(5, r1.rollbackDepth(), "rolled back from tip 8 to the fork point (block 3)");
+      assertEquals(4, r1.chunkBlocks(), "the deep re-anchor's forward catch-up is byte-chunked");
+      assertEquals(7, db.tip().orElseThrow().blockNo());
+
+      for (int i = 0; i < 6 && db.tip().orElseThrow().blockNo() < 18; i++) {
+        deep.executeReport(ours.get(3).headerHash(), seed);
+      }
+      assertEquals(18, db.tip().orElseThrow().blockNo(), "converged onto the trusted seed's chain");
+    }
   }
 
   @Test

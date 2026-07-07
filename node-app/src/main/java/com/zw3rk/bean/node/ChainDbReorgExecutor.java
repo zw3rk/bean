@@ -46,15 +46,33 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
   }
 
   /**
-   * #184 (LF-3 follow-up): the largest forward CATCH-UP suffix adopted in a single {@link #execute}
-   * — sized to fetch comfortably within the follow's {@code REORG_FETCH_BUDGET_MILLIS} (4 s)
-   * all-or-nothing body fetch. The LF-3 anchor-hold keeps the whole {@code >k}-ahead gap in the
-   * candidate fragment, so without a cap a linear catch-up would try to fetch THOUSANDS of bodies
-   * in one budget window — which never completes, so the tip never advances (the live LF-3 wedge:
-   * bean pulled 1 GB re-fetching the same range while frozen at one block). Adopting a bounded
-   * leading chunk commits progress each call; the remainder is adopted on the next call.
+   * #184 (LF-3): the largest forward CATCH-UP suffix adopted in a single {@link #execute} <em>by
+   * block count</em> — the coarse cap that keeps the small-block fast path from adopting an
+   * unbounded run. The byte cap ({@link #DEFAULT_MAX_ADOPT_BYTES}) is the one that actually bounds
+   * the fetch; for tiny blocks (≈2&nbsp;KB) the byte cap admits thousands, so this count cap keeps
+   * the chunk sane. The LF-3 anchor-hold keeps the whole {@code >k}-ahead gap in the candidate
+   * fragment, so without a cap a linear catch-up would try to fetch THOUSANDS of bodies in one
+   * budget window — which never completes, so the tip never advances (the live LF-3 wedge).
    */
   static final int DEFAULT_MAX_ADOPT_CHUNK = 512;
+
+  /**
+   * #184b (LF-4): the largest forward CATCH-UP suffix adopted in a single {@link #execute} <em>by
+   * declared body bytes</em> (the sum of each header's {@link BlockHeader#bodySize()}). This is the
+   * cap that keeps a chunk <em>fetchable within the follow's all-or-nothing body-fetch budget</em>
+   * ({@code MultiPeerFollower.REORG_FETCH_BUDGET_MILLIS}, 4&nbsp;s) regardless of block size.
+   *
+   * <p><b>Why a byte cap, not just a count cap.</b> The count cap alone assumes small blocks. On a
+   * heavy Leios range the canonical blocks are ≈0.7&nbsp;MB each, so a 512-block <em>count</em>
+   * chunk is ≈350&nbsp;MB — far over the 4&nbsp;s budget. The all-or-nothing fetch then times out
+   * every tick ({@link ChainSelection.Outcome#CANNOT_FETCH}), the tip never advances past the
+   * frozen block, and the abandoned fetches re-pull hundreds of MB each tick (the live #184b
+   * forward-catch-up wedge: tip frozen at 17240 while a peer held a validated chain 10k blocks
+   * ahead; 354&nbsp;MB re-fetched per attempt). Bounding by declared body bytes keeps every chunk
+   * fetchable; the tip then advances a byte-bounded chunk each tick and converges. Sized
+   * conservatively so even a slow peer completes the fetch well inside the budget.
+   */
+  static final long DEFAULT_MAX_ADOPT_BYTES = 8L * 1024 * 1024; // 8 MiB of declared body bytes
 
   private final ChainDb chainDb;
   private final ReorgCoordinator coordinator;
@@ -67,8 +85,40 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
    */
   private final boolean allowDeepRollback;
 
-  /** #184 (LF-3): the forward-catch-up chunk bound (see {@link #DEFAULT_MAX_ADOPT_CHUNK}). */
+  /**
+   * #184 (LF-3): the forward-catch-up chunk bound by block count (see {@link
+   * #DEFAULT_MAX_ADOPT_CHUNK}).
+   */
   private final int maxAdoptChunk;
+
+  /**
+   * #184b (LF-4): the forward-catch-up chunk bound by declared body bytes (see {@link
+   * #DEFAULT_MAX_ADOPT_BYTES}).
+   */
+  private final long maxAdoptBytes;
+
+  /**
+   * #184b (LF-4): the classification of the common ancestor relative to our tip — enough for the
+   * follow to log <em>exactly</em> where a stuck adopt dies (a forward catch-up whose chunk fetch
+   * times out vs a genuine deep fork whose deep rollback the coordinator refuses) instead of the
+   * old misleading blanket message. A pure value carried out of {@link #executeReport}.
+   */
+  public record ExecReport(
+      ChainSelection.Outcome outcome,
+      long tipBlockNo,
+      long ancestorBlockNo,
+      boolean ancestorStored,
+      long rollbackDepth,
+      int suffixBlocks,
+      int chunkBlocks,
+      long chunkBytes,
+      boolean bodiesFetched) {
+
+    /** A forward extension (no rollback): the common ancestor is our current tip. */
+    public boolean isForwardExtend() {
+      return ancestorStored && rollbackDepth == 0;
+    }
+  }
 
   public ChainDbReorgExecutor(
       ChainDb chainDb, ReorgCoordinator coordinator, BranchBuilder branchBuilder) {
@@ -89,9 +139,9 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
   }
 
   /**
-   * @param maxAdoptChunk the largest forward catch-up suffix adopted in one {@link #execute}
-   *     (#184); a genuine rollback-reorg is never chunked. Injectable so a test can pin a small
-   *     bound.
+   * @param maxAdoptChunk the largest forward catch-up suffix adopted in one {@link #execute} by
+   *     block count (#184); a genuine (untrusted) rollback-reorg is never chunked. Injectable so a
+   *     test can pin a small bound.
    */
   public ChainDbReorgExecutor(
       ChainDb chainDb,
@@ -99,18 +149,53 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
       BranchBuilder branchBuilder,
       boolean allowDeepRollback,
       int maxAdoptChunk) {
+    this(
+        chainDb,
+        coordinator,
+        branchBuilder,
+        allowDeepRollback,
+        maxAdoptChunk,
+        DEFAULT_MAX_ADOPT_BYTES);
+  }
+
+  /**
+   * @param maxAdoptBytes the largest forward catch-up suffix adopted in one {@link #execute} by
+   *     declared body bytes (#184b) — the fetchability bound. Injectable so a test can pin a small
+   *     value.
+   */
+  public ChainDbReorgExecutor(
+      ChainDb chainDb,
+      ReorgCoordinator coordinator,
+      BranchBuilder branchBuilder,
+      boolean allowDeepRollback,
+      int maxAdoptChunk,
+      long maxAdoptBytes) {
     if (maxAdoptChunk < 1) {
       throw new IllegalArgumentException("maxAdoptChunk must be positive: " + maxAdoptChunk);
+    }
+    if (maxAdoptBytes < 1) {
+      throw new IllegalArgumentException("maxAdoptBytes must be positive: " + maxAdoptBytes);
     }
     this.chainDb = chainDb;
     this.coordinator = coordinator;
     this.branchBuilder = branchBuilder;
     this.allowDeepRollback = allowDeepRollback;
     this.maxAdoptChunk = maxAdoptChunk;
+    this.maxAdoptBytes = maxAdoptBytes;
   }
 
   @Override
   public ChainSelection.Outcome execute(byte[] anchorFallbackHash, List<BlockHeader> branch) {
+    return executeReport(anchorFallbackHash, branch).outcome();
+  }
+
+  /**
+   * As {@link #execute} but returns the full {@link ExecReport} so the caller can log exactly what
+   * happened (the ancestor tier, the rollback depth, the chunk size, whether the bodies fetched).
+   */
+  public ExecReport executeReport(byte[] anchorFallbackHash, List<BlockHeader> branch) {
+    long tipBlockNo = chainDb.tip().map(StoredBlock::blockNo).orElse(Long.MIN_VALUE);
+
     // Bootstrap: an empty chain store (fresh from a snapshot) has no stored ancestor — the branch
     // is
     // the initial chain extending the snapshot anchor (anchorFallbackHash). Add it all, with no
@@ -128,6 +213,7 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
     byte[] ancestorHash = anchorFallbackHash;
     int firstNew = 0;
     LedgerPoint ancestorPoint = null; // null ⇒ bootstrap (no sink rollback)
+    long ancestorBlockNo = Long.MIN_VALUE;
     if (!bootstrap) {
       for (int i = branch.size() - 1; i >= 0; i--) {
         if (chainDb.get(branch.get(i).headerHash()).isPresent()) {
@@ -139,45 +225,114 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
       Optional<StoredBlock> ancestor = chainDb.get(ancestorHash);
       if (ancestor.isEmpty()) {
         // The common ancestor is no longer in our store — it settled past k; too deep.
-        return ChainSelection.Outcome.REJECTED_TOO_DEEP;
+        return new ExecReport(
+            ChainSelection.Outcome.REJECTED_TOO_DEEP,
+            tipBlockNo,
+            Long.MIN_VALUE,
+            false,
+            0,
+            branch.size() - firstNew,
+            0,
+            0,
+            false);
       }
       ancestorPoint = new LedgerPoint(ancestor.get().slotNo(), ancestorHash);
+      ancestorBlockNo = ancestor.get().blockNo();
     }
 
     List<BlockHeader> suffix = branch.subList(firstNew, branch.size());
+    int suffixBlocks = suffix.size();
     if (suffix.isEmpty()) {
-      return ChainSelection.Outcome.SWITCHED; // the candidate is already fully on our chain (no-op)
+      // The candidate is already fully on our chain (no-op) — a "switch" to where we already are.
+      return new ExecReport(
+          ChainSelection.Outcome.SWITCHED,
+          tipBlockNo,
+          ancestorBlockNo,
+          !bootstrap,
+          0,
+          0,
+          0,
+          0,
+          true);
     }
 
-    // #184 (LF-3 follow-up): bound a forward CATCH-UP to a fetchable chunk. When the branch simply
-    // EXTENDS our current tip (a linear catch-up — no rollback), the LF-3 anchor-hold keeps the
-    // whole
-    // >k-ahead gap in the candidate fragment, so this suffix can be THOUSANDS of headers. Building
-    // them all in ONE all-or-nothing body fetch never completes within the follow's fetch budget,
-    // so
-    // the tip never advances and the peer-ahead watchdog re-fetches the same range forever (the
-    // live
-    // LF-3 wedge: 1 GB pulled while frozen). Adopt the leading chunk and let the next call resume
-    // (its ancestor is the just-committed chunk tip) — each chunk is a valid forward extension of
-    // the
-    // SAME branch, so chunking never fabricates or reorders history. A genuine REORG (the ancestor
-    // is
-    // BELOW our tip) is NOT chunked: a partial rollback could strand us on a shorter prefix a
-    // competing peer then out-scores, churning; those suffixes are bounded by k anyway.
+    // A genuine ROLLBACK reorg (the ancestor is BELOW our tip) vs a linear forward EXTEND (the
+    // ancestor IS our tip). The distinction gates chunking below.
     byte[] ancestor = ancestorHash; // effectively-final copy for the lambda
     boolean rollbackReorg =
         ancestorPoint != null
             && chainDb.tip().map(t -> !java.util.Arrays.equals(t.hash(), ancestor)).orElse(false);
-    if (!rollbackReorg && suffix.size() > maxAdoptChunk) {
-      suffix = suffix.subList(0, maxAdoptChunk);
+    long rollbackDepth =
+        rollbackReorg && ancestorBlockNo != Long.MIN_VALUE && tipBlockNo != Long.MIN_VALUE
+            ? tipBlockNo - ancestorBlockNo
+            : 0;
+
+    // #184 / #184b: bound the adopted suffix to a FETCHABLE chunk — by BOTH a block-count cap and a
+    // declared-body-BYTE cap (always at least one block). The LF-3 anchor-hold keeps the whole
+    // >k-ahead gap in the fragment, so this suffix can be THOUSANDS of headers; and on a heavy
+    // Leios
+    // range each body is ≈0.7 MB, so a 512-block COUNT chunk alone is ≈350 MB — far over the
+    // follow's
+    // 4 s all-or-nothing fetch budget, so the fetch times out every tick and the tip never advances
+    // (the live #184b wedge). Byte-bounding keeps every chunk fetchable regardless of block size;
+    // adopting the leading chunk commits progress each call and the next call resumes (its ancestor
+    // is the just-committed chunk tip) — each chunk is a valid forward extension of the SAME
+    // branch,
+    // so chunking never fabricates or reorders history.
+    //
+    // Applies to a forward EXTEND (always) and to a TRUSTED DEEP re-anchor's post-fork catch-up
+    // (allowDeepRollback) — so the deep reorg to a trusted seed actually completes rather than
+    // dying on one unfetchable all-or-nothing fetch. An UNTRUSTED <k rollback reorg stays unchunked
+    // (bounded by k anyway; #184 keeps it whole so a partial rollback can't strand us on a shorter
+    // prefix a competing peer then out-scores, churning).
+    boolean chunkable = !rollbackReorg || allowDeepRollback;
+    if (chunkable && suffix.size() > 1) {
+      int end = 0;
+      long bytes = 0;
+      for (BlockHeader h : suffix) {
+        long body = Math.max(0L, h.bodySize());
+        if (end >= 1 && (end >= maxAdoptChunk || bytes + body > maxAdoptBytes)) {
+          break; // keep the chunk fetchable; always admit at least one block (progress guarantee)
+        }
+        bytes += body;
+        end++;
+      }
+      if (end < suffix.size()) {
+        suffix = suffix.subList(0, end);
+      }
+    }
+
+    int chunkBlocks = suffix.size();
+    long chunkBytes = 0;
+    for (BlockHeader h : suffix) {
+      chunkBytes += Math.max(0L, h.bodySize());
     }
 
     Optional<List<ReorgCoordinator.ForkBlock>> built = branchBuilder.build(suffix);
     if (built.isEmpty()) {
-      return ChainSelection.Outcome.CANNOT_FETCH; // bodies unavailable; leave the chain as-is
+      // Bodies unavailable (short/slow/timed-out fetch); leave the chain as-is, retry next tick.
+      return new ExecReport(
+          ChainSelection.Outcome.CANNOT_FETCH,
+          tipBlockNo,
+          ancestorBlockNo,
+          !bootstrap,
+          rollbackDepth,
+          suffixBlocks,
+          chunkBlocks,
+          chunkBytes,
+          false);
     }
     boolean switched =
         coordinator.reorg(ancestorHash, ancestorPoint, built.get(), allowDeepRollback);
-    return switched ? ChainSelection.Outcome.SWITCHED : ChainSelection.Outcome.REJECTED_TOO_DEEP;
+    return new ExecReport(
+        switched ? ChainSelection.Outcome.SWITCHED : ChainSelection.Outcome.REJECTED_TOO_DEEP,
+        tipBlockNo,
+        ancestorBlockNo,
+        !bootstrap,
+        rollbackDepth,
+        suffixBlocks,
+        chunkBlocks,
+        chunkBytes,
+        true);
   }
 }
