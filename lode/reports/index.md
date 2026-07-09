@@ -117,3 +117,4 @@ title: "reports/ index"
 - [sentry-api ClickHouse query-cost profile (C2)](2026-07-04-sentry-api-query-cost-profile.md)
 - [Authoritative win-rate monitor + fate-source reconciliation (#161)](2026-07-06-forge-winrate-monitor.md)
 - [Sentry API performance profile and Cloudflare Workers Cache assessment](2026-07-07-sentry-api-performance-profile.md)
+- [Sentry API performance optimization session report](2026-07-09-sentry-api-performance-session.md)

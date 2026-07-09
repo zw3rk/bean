@@ -26,3 +26,4 @@ title: "handoff/ index"
 - [/goal - Implement projection foundation and token metadata provenance](2026-07-06-projection-foundation-goal.md)
 - [Projection foundation operator guard handoff](2026-07-06-projection-foundation-operator-guard.md)
 - [Projection foundation remaining work handoff](2026-07-06-projection-foundation-remaining.md)
+- [Sentry API performance deployment handoff](2026-07-09-sentry-api-performance-handoff.md)
