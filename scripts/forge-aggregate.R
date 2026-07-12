@@ -9,6 +9,10 @@
 #   Row 1 — the forge TIMELINE (landing log) per network, side by side, ONE shared
 #           on-chain / propagation legend; the column header names the network and
 #           carries that network's landed-rate headline + ggplot sparkline.
+#   Row 1b — the DIRECT/RELAY diffusion attribution per network (relay-vs-direct share
+#           of landed blocks — the same panel the single-network sheet carries, Package
+#           D / #88), side by side, ONE shared "diffusion path" legend. A network with no
+#           relay_* CSV columns renders a graceful note.
 #   Row 2 — the recency-weighted mean-time-per-stage as ONE cross-network GRID
 #           (rows = the seven stages in fixed execution order, columns = networks,
 #           each cell a horizontal bar on a SHARED x-scale) so a stage reads straight
@@ -102,7 +106,7 @@ cat(sprintf("forge-aggregate: %d network(s) → %s\n", length(labels), paste(lab
 # ── prepare each network (quiet) + build its per-column plots ─────────────────
 # Row 1 is per-network (pA_list); Row 2 is ONE cross-network grid built AFTER the loop from
 # `prepared`, so there is no per-network Row-2 panel list any more (CHANGE 1).
-prepared <- list(); pA_list <- list()
+prepared <- list(); pA_list <- list(); pShare_list <- list()
 for (i in seq_along(metrics_paths)) {
   m <- metrics_paths[[i]]; net <- labels[[i]]
   P <- forge_prepare(m, verbose = FALSE)      # diffusion/outcomes/restarts derived from m's siblings
@@ -126,6 +130,11 @@ for (i in seq_along(metrics_paths)) {
   pA_list[[i]] <- forge_attach_sparkline(
     pA, forge_sparkline_plot(P),
     left = 0.28, bottom = 0.976, right = 0.46, top = 0.996, align = "full")
+  # Direct/relay diffusion attribution — the SAME per-network panel the single-network sheet carries
+  # (relay-vs-direct share of landed blocks, Package D / #88). Self-contained per network (its own
+  # title + "diffusion path" legend); a network without relay_* CSV columns (pre-A1 / no landed
+  # forges) renders a graceful note instead, so leios slots in cleanly the moment it has data.
+  pShare_list[[i]] <- forge_relay_share_plot(P)
   cat(sprintf("  %-8s %4d forge(s) from %s\n", net, P$n_forges, basename(m)))
 }
 
@@ -133,6 +142,11 @@ for (i in seq_along(metrics_paths)) {
 # stage legend — only the Row-3 share bar emits it (Row-2 panels carry none), so exactly ONE stage
 # legend is drawn, at the bottom, serving both rows (deterministic — no fuzzy legend merging). ─────
 row1 <- wrap_plots(pA_list, nrow = 1, guides = "collect") & theme(legend.position = "bottom")
+# Direct/relay diffusion row: the per-network relay-share panels side by side, ONE shared "diffusion
+# path" legend collected to the bottom (guides="collect"), mirroring Row 1's timeline layout. Sits
+# directly under the timelines so the per-network panels (WHEN a block landed · HOW it diffused) read
+# together, above the cross-network stage-timing analysis.
+rowShare <- wrap_plots(pShare_list, nrow = 1, guides = "collect") & theme(legend.position = "bottom")
 # CHANGE 1: Row 2 is ONE cross-network mean-time grid (rows = stages in fixed order, cols = networks,
 # shared LOG x-scale), replacing the per-network side-by-side ranked bars. Legend-free (Row 3 owns it).
 # FIX 4: it uses the finer body+KES sub-stage rows when every network has stage-detail (13 rows) and
@@ -162,12 +176,15 @@ provRow <- forge_provenance_plot(lapply(prepared, function(P) P$provenance), lab
 # fine grid isn't squished — but far less aggressively than before.
 row2_h <- 1.1 + 0.05 * max(0, grid_rows - 7L)
 cat(sprintf("row-2 grid height alloc=%.2f (baseline 2.00) · %d rows · compact\n", row2_h, grid_rows))
+# The direct/relay diffusion row sits between the timelines (row1) and the cross-network stage
+# analysis (row2/row3); ~1.6 gives its per-network line charts + the shared bottom legend room.
+share_h <- 1.6
 if (!is.null(provRow)) {
-  fig <- provRow / row1 / row2 / row3 +
-    plot_layout(heights = c(0.5, 3.0, row2_h, 0.65)) + anno
+  fig <- provRow / row1 / rowShare / row2 / row3 +
+    plot_layout(heights = c(0.5, 3.0, share_h, row2_h, 0.65)) + anno
 } else {
-  fig <- row1 / row2 / row3 +
-    plot_layout(heights = c(3.0, row2_h, 0.65)) + anno
+  fig <- row1 / rowShare / row2 / row3 +
+    plot_layout(heights = c(3.0, share_h, row2_h, 0.65)) + anno
 }
 
 # ── save (PDF + PNG, LOCAL only) ──────────────────────────────────────────────
@@ -176,7 +193,7 @@ max_rows <- max(vapply(prepared, function(P) nrow(P$ord), integer(1)))
 PAGE_W <- max(12, 8.6 * n_net)                       # ~one column-width per network
 # FIX 1 (compaction): the grid is now dense, so the per-extra-row page term is small (0.12, was 0.30) —
 # just enough headroom for the fine 13-row body+KES split without re-inflating the page.
-PAGE_H <- max(15, 0.18 * max_rows + 11.0 + 0.12 * max(0, grid_rows - 7L))
+PAGE_H <- max(18, 0.18 * max_rows + 14.5 + 0.12 * max(0, grid_rows - 7L))  # +3.5 for the direct/relay row
 png_out <- sub("\\.pdf$", ".png", out)
 dir.create(dirname(out), showWarnings = FALSE, recursive = TRUE)
 ggsave(out, fig, width = PAGE_W, height = PAGE_H, device = forge_pdf_device(), limitsize = FALSE)
