@@ -111,8 +111,6 @@ while true; do
     --relay 149.248.207.219:4003 \
     --relay-auth-skey "$BASE/relay-creds/leios/relay-auth.skey" \
     --relay-auth-cert "$BASE/relay-creds/leios/relay-auth.cert" \
-    --relay-health 149.248.207.219:3003 \
-    --relay-health-timeout-seconds "${BEAN_LEIOS_RELAY_HEALTH_TIMEOUT_SECONDS:-86400}" \
     --shelley-genesis "$GEN" \
     --producer --pool-keys "$PK" \
     --leios-wire demo --protocol-major 12 --listen 3003 \
