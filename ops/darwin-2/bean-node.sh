@@ -37,7 +37,7 @@ poolkeys() { local d=$1 n; local out=""
 
 case "$NET" in
   preview)
-    BUNDLE=$BASE/cardano-bean-b4f121ac5-darwin-arm64
+    BUNDLE=$BASE/cardano-bean-d90de536f-darwin-arm64        # lockstep w/ leios (master); emits A1 relay-attribution diffusion cols (relay_n_pulls/relay_announce_ms) → direct/relay PDF panel for preview+preprod
     export JAVA_TOOL_OPTIONS="-Dcardano.bean.peer.leadership.off=true"  # #158 σ-undercount mitigation (hidden from ps)
     PEER_RANK="${BEAN_PREVIEW_PEER_RANK:-adoption}"                     # A5 #153: tip-delivery regressed preview to 41% (vs preprod adoption 67%); rolled back to adoption (uniform w/ preprod)
     FORGE_VETO="${BEAN_PREVIEW_FORGE_VETO:-monitor}"                    # FAD-08: owner-gated enforce flip; default monitor
@@ -57,7 +57,7 @@ case "$NET" in
       --forge-late-spin-ms "$FORGE_LATE_SPIN_MS"
       --leadership-ical "$BASE/leadership-next.ics") ;;
   preprod)
-    BUNDLE=$BASE/cardano-bean-b4f121ac5-darwin-arm64
+    BUNDLE=$BASE/cardano-bean-d90de536f-darwin-arm64        # lockstep w/ leios (master); emits A1 relay-attribution diffusion cols (relay_n_pulls/relay_announce_ms) → direct/relay PDF panel for preview+preprod
     cd "$PREPROD_CWD" || exit 1                                         # db → /Users/angerman/db/preprod
     ulimit -n 8192 2>/dev/null || true
     PEER_RANK="${BEAN_PREPROD_PEER_RANK:-adoption}"                     # proven; preview now uniform on adoption (A5 #153 rolled back tip-delivery)
