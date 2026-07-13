@@ -120,11 +120,18 @@ final class SwarmPeers {
   }
 
   /**
-   * The fly 6PN internal DNS name whose AAAA records are this machine's swarm peers. TODO(RELAY-5):
-   * scope to the caller's own process group.
+   * The fly 6PN internal DNS name whose AAAA records are this machine's swarm peers (RELAY-5). When
+   * a {@code processGroup} is known ({@code FLY_PROCESS_GROUP}) the caller scopes discovery to its
+   * OWN process group via fly's per-group name {@code <group>.process.<app>.internal} — so a leios
+   * machine never dials {@code relays}-group machines on its :3003 port (nothing listens there → a
+   * permanent refused-dial loop + dead body-fetch fan-out), and vice versa. Absent a group (a
+   * single-group app, or off fly), it falls back to the app-wide {@code <app>.internal}, unchanged.
    */
   static String internalDnsName(String appName, String processGroup) {
-    return appName + ".internal";
+    if (processGroup == null || processGroup.isBlank()) {
+      return appName + ".internal";
+    }
+    return processGroup.strip() + ".process." + appName + ".internal";
   }
 
   /** System DNS AAAA resolution: all IPv6 addresses {@code name} resolves to. */
