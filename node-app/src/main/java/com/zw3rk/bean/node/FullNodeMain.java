@@ -50,10 +50,8 @@ import com.zw3rk.bean.node.forge.ProducerService;
 import com.zw3rk.bean.node.genesis.GenesisStakeDistribution;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import com.zw3rk.bean.node.leios.LeiosProducerService;
-import com.zw3rk.bean.node.localclient.ChainNodeQueryState;
 import com.zw3rk.bean.node.localclient.LiveUtxo;
 import com.zw3rk.bean.node.localclient.LocalStateQueryDispatcher;
-import com.zw3rk.bean.node.localclient.NodeQueryState;
 import com.zw3rk.bean.node.localclient.NodeToClientServer;
 import com.zw3rk.bean.node.localclient.SnapshotNodeQueryState;
 import com.zw3rk.bean.node.localclient.SnapshotUtxoLsm;
@@ -610,31 +608,14 @@ public final class FullNodeMain {
         System.out.println(health.message());
       }
     }
-    SnapshotNodeQueryState snapshotQueryState =
-        snapshotStateBytes != null
-            ? new SnapshotNodeQueryState(snapshotStateBytes, snapshotUtxo, reader)
-            : null;
-    // From-genesis (snapshot-less, magic-164) path: there is no snapshot state to re-serve real
-    // protocol parameters from, but the off-heap UTxO overlay IS populated by the follow loop — so
-    // serve `query utxo` from that same live `snapshotUtxo` instance (not a second one), instead of
-    // the empty default a bare ChainNodeQueryState used to return. tip/era stay chain-derived.
-    NodeQueryState queryState =
-        snapshotQueryState != null
-            ? snapshotQueryState
-            : new ChainNodeQueryState(reader, snapshotUtxo);
-    LocalStateQueryDispatcher queries =
-        new LocalStateQueryDispatcher(
-            target.magic(),
-            queryState,
-            // The served era follows the chain tip — Dijkstra after the Conway→Dijkstra fork — so a
-            // cardano-cli builds its tx (and its pparams/utxo queries) in the current era, which
-            // the
-            // post-fork ledger accepts (a Conway-era tx would be rejected as a mismatch).
-            () ->
-                chainDb
-                    .tip()
-                    .flatMap(b -> BlockHeader.decode(b.header()).era())
-                    .orElse(Era.CONWAY));
+    // N2C query surface a cardano-cli talks to over the socket. See N2cWiring; the
+    // NodeToClientServer
+    // socket lifecycle stays below in the try-with-resources.
+    N2cWiring.QueryDispatch n2c =
+        N2cWiring.buildQueryDispatch(
+            snapshotStateBytes, snapshotUtxo, reader, target.magic(), chainDb);
+    SnapshotNodeQueryState snapshotQueryState = n2c.snapshotQueryState();
+    LocalStateQueryDispatcher queries = n2c.queries();
 
     AtomicBoolean running = new AtomicBoolean(true);
     AtomicBoolean relayHealthReady =

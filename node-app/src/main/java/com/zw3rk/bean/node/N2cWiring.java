@@ -1,0 +1,89 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node;
+
+import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
+import com.zw3rk.bean.network.protocols.era.Era;
+import com.zw3rk.bean.node.localclient.ChainNodeQueryState;
+import com.zw3rk.bean.node.localclient.LiveUtxo;
+import com.zw3rk.bean.node.localclient.LocalStateQueryDispatcher;
+import com.zw3rk.bean.node.localclient.NodeQueryState;
+import com.zw3rk.bean.node.localclient.SnapshotNodeQueryState;
+import com.zw3rk.bean.node.relay.ChainDbChainReader;
+import com.zw3rk.bean.storage.ChainDb;
+
+/**
+ * Node-to-client (N2C) query-dispatch wiring for {@link FullNodeMain}: the {@link
+ * LocalStateQueryDispatcher} a {@code cardano-cli} talks to over the Unix socket, backed by the
+ * snapshot-derived query state (real pparams + kept-current UTxO) or, on a snapshot-less net, the
+ * chain-derived state serving {@code query utxo} from the same live overlay. Extracted verbatim
+ * from the composition root (REUSE-3, 2026-07-13 deep review). The {@link
+ * com.zw3rk.bean.node.localclient.NodeToClientServer} socket lifecycle stays in {@code
+ * main()}'s try-with-resources; this builds only the query surface it serves.
+ */
+final class N2cWiring {
+  private N2cWiring() {}
+
+  /**
+   * The N2C query surface. {@code snapshotQueryState} is non-null only with a loaded snapshot (it
+   * also feeds the governance enactor + protocol-version enactor in {@code main()}, hence its
+   * concrete type); {@code queries} is the dispatcher handed to the NodeToClientServer.
+   */
+  record QueryDispatch(
+      SnapshotNodeQueryState snapshotQueryState, LocalStateQueryDispatcher queries) {}
+
+  /**
+   * Build the N2C query dispatcher. With a snapshot: serve tip/era/pparams/UTxO from the snapshot
+   * state kept current by the follow loop. Snapshot-less (from-genesis, magic-164): serve {@code
+   * query utxo} from the same live {@code snapshotUtxo} overlay the follow loop populates, with
+   * tip/era chain-derived. The served era follows the chain tip (Dijkstra after the Conway→Dijkstra
+   * fork) so a cardano-cli builds its tx in the current era the post-fork ledger accepts.
+   */
+  static QueryDispatch buildQueryDispatch(
+      byte[] snapshotStateBytes,
+      LiveUtxo snapshotUtxo,
+      ChainDbChainReader reader,
+      long magic,
+      ChainDb chainDb) {
+    SnapshotNodeQueryState snapshotQueryState =
+        snapshotStateBytes != null
+            ? new SnapshotNodeQueryState(snapshotStateBytes, snapshotUtxo, reader)
+            : null;
+    // From-genesis (snapshot-less, magic-164) path: there is no snapshot state to re-serve real
+    // protocol parameters from, but the off-heap UTxO overlay IS populated by the follow loop — so
+    // serve `query utxo` from that same live `snapshotUtxo` instance (not a second one), instead of
+    // the empty default a bare ChainNodeQueryState used to return. tip/era stay chain-derived.
+    NodeQueryState queryState =
+        snapshotQueryState != null
+            ? snapshotQueryState
+            : new ChainNodeQueryState(reader, snapshotUtxo);
+    LocalStateQueryDispatcher queries =
+        new LocalStateQueryDispatcher(
+            magic,
+            queryState,
+            // The served era follows the chain tip — Dijkstra after the Conway→Dijkstra fork — so a
+            // cardano-cli builds its tx (and its pparams/utxo queries) in the current era, which
+            // the
+            // post-fork ledger accepts (a Conway-era tx would be rejected as a mismatch).
+            () ->
+                chainDb
+                    .tip()
+                    .flatMap(b -> BlockHeader.decode(b.header()).era())
+                    .orElse(Era.CONWAY));
+    return new QueryDispatch(snapshotQueryState, queries);
+  }
+}
