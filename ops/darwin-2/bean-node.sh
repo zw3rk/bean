@@ -65,7 +65,7 @@ case "$NET" in
     FORGE_MAX_SLOTS_BEHIND="${BEAN_PREPROD_FORGE_MAX_SLOTS_BEHIND:-45}"
     FORGE_LATE_SPIN_MS="${BEAN_PREPROD_FORGE_LATE_SPIN_MS:-2000}"
     KEYS=$BASE/keys-preprod; NODELOG=$BASE/preprod/node.log
-    ARGS=(--network preprod --snapshot "$BASE/preprod-dlnew/ledger/126705142"
+    ARGS=(--network preprod --snapshot "$BASE/preprod-fresh/db/ledger/128193229"
       --producer --relay 149.248.207.219:4002
       --relay-auth-skey "$BASE/relay-creds/preprod/relay-auth.skey"
       --relay-auth-cert "$BASE/relay-creds/preprod/relay-auth.cert"
