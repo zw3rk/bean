@@ -852,7 +852,14 @@ public final class NodeFollower {
             received = header.blockNo();
             batch.add(new BufferedHeader(rollForward, header));
             emitNoticed(header, rollForward.header().length); // bean.block.Noticed (live timeline)
-            if (batch.size() >= FETCH_BATCH_BLOCKS) {
+            // PERF-1: flush the moment this header reaches the peer's advertised tip, not on the
+            // NEXT reply. At the live edge there is no batching benefit, and deferring the fetch to
+            // the following AwaitReply costs a full extra RTT (50-250 ms to a fly anycast) before
+            // the tip block is even fetched — so every block adopted at tip would pay it. This
+            // mirrors MultiPeerFollower's reachedPeerTip flush (requestNext absorbs AwaitReply, so
+            // the RollForward's advertised tip is the only "caught up" signal this loop gets).
+            long peerTipSlot = rollForward.tip().point().slotNo();
+            if (shouldFlushAfterRollForward(batch.size(), header.slot(), peerTipSlot)) {
               blocksThisConnection +=
                   flushBatch(
                       chainDb,
@@ -952,6 +959,21 @@ public final class NodeFollower {
     Point point() {
       return Point.at(header.slot(), header.headerHash());
     }
+  }
+
+  /**
+   * PERF-1: whether the buffered run should be fetched + adopted <b>immediately</b> after buffering
+   * this header, rather than deferred to the next chain-sync reply. True when the run is full (the
+   * {@link #FETCH_BATCH_BLOCKS} throughput cap, the bulk-catch-up lever) OR the header has reached
+   * the peer's advertised tip ({@code headerSlot >= peerTipSlot}).
+   *
+   * <p>At the tip there is no batching benefit and deferring the flush to the following {@code
+   * AwaitReply} adds a full RTT before the tip block is fetched — the dormant-fallback latency this
+   * fixes. Mirrors {@code MultiPeerFollower}'s {@code reachedPeerTip} flush so the single-peer
+   * fallback tracks the live edge block-by-block, exactly like the multi-peer path.
+   */
+  static boolean shouldFlushAfterRollForward(int bufferedCount, long headerSlot, long peerTipSlot) {
+    return bufferedCount >= FETCH_BATCH_BLOCKS || headerSlot >= peerTipSlot;
   }
 
   /**
