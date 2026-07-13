@@ -121,67 +121,104 @@ public final class BlockFetchServer {
   }
 
   private void serveRange(BlockFetchRequest.RequestRange range) {
-    Optional<List<Point>> points = contiguousAvailablePoints(range);
-    if (points.isEmpty()) {
-      channel.send(BlockFetch.noBlocks());
-      return;
+    switch (preflight(range)) {
+      case RangePreflight.NotOnChain ignored -> channel.send(BlockFetch.noBlocks());
+      case RangePreflight.CapExceeded cap -> {
+        // DIFF-9: we HOLD this range but it exceeds a responder cap (block count / byte budget), so
+        // per spec we still answer MsgNoBlocks — one batch cannot carry it — yet we log it DISTINCTLY
+        // from a genuine don't-have, so an over-large bulk-sync request is not silently conflated
+        // with "not on our chain". Honest ouroboros clients stay well within the caps; a client that
+        // trips this must split its request into smaller ranges.
+        System.out.printf(
+            "📦 block-fetch: %s requested a held range over the responder cap (%s) — replying"
+                + " MsgNoBlocks; the client must split it into smaller ranges%n",
+            peer, cap.detail());
+        channel.send(BlockFetch.noBlocks());
+      }
+      case RangePreflight.Serve serve -> {
+        channel.send(BlockFetch.startBatch());
+        for (Point point : serve.points()) {
+          byte[] block =
+              reader
+                  .block(point)
+                  .orElseThrow(
+                      () ->
+                          new IllegalStateException(
+                              "block-fetch range body disappeared after preflight at " + point));
+          channel.send(BlockFetch.block(block));
+        }
+        channel.send(BlockFetch.batchDone());
+      }
     }
-    channel.send(BlockFetch.startBatch());
-    for (Point point : points.get()) {
-      byte[] block =
-          reader
-              .block(point)
-              .orElseThrow(
-                  () ->
-                      new IllegalStateException(
-                          "block-fetch range body disappeared after preflight at " + point));
-      channel.send(BlockFetch.block(block));
-    }
-    channel.send(BlockFetch.batchDone());
   }
 
-  private Optional<List<Point>> contiguousAvailablePoints(BlockFetchRequest.RequestRange range) {
+  /**
+   * DIFF-9: preflight a range request, distinguishing a range we cannot serve because it is not
+   * (fully) on our chain from one we HOLD but that exceeds a responder cap. Both still go on the
+   * wire as MsgNoBlocks (see {@link #serveRange}); the distinction exists so an over-large request
+   * can be logged rather than silently conflated with a genuine don't-have. Package-private so the
+   * classification is unit-tested directly.
+   */
+  RangePreflight preflight(BlockFetchRequest.RequestRange range) {
     if (range.from().isOrigin()
         || range.to().isOrigin()
         || range.to().slotNo() < range.from().slotNo()) {
-      return Optional.empty();
+      return new RangePreflight.NotOnChain();
     }
     List<Point> points = new ArrayList<>();
     Point cursor = range.from();
     Optional<byte[]> first = reader.peekBlock(cursor);
     if (first.isEmpty()) {
-      return Optional.empty();
+      return new RangePreflight.NotOnChain();
     }
     long bodyBytes = first.get().length;
     if (bodyBytes > maxRangeBytes) {
-      return Optional.empty();
+      return new RangePreflight.CapExceeded(
+          "first block " + bodyBytes + "B exceeds the " + maxRangeBytes + "B batch byte budget");
     }
     if (!cursor.equals(range.to()) && reader.peekBlock(range.to()).isEmpty()) {
-      return Optional.empty();
+      return new RangePreflight.NotOnChain();
     }
     points.add(cursor);
     while (!cursor.equals(range.to())) {
       if (points.size() >= maxRangeBlocks) {
-        return Optional.empty();
+        return new RangePreflight.CapExceeded("range exceeds the " + maxRangeBlocks + "-block cap");
       }
       Optional<ChainReader.ServedHeader> next = reader.nextHeader(cursor);
       if (next.isEmpty()) {
-        return Optional.empty();
+        return new RangePreflight.NotOnChain();
       }
       cursor = next.get().point();
       if (cursor.slotNo() > range.to().slotNo()) {
-        return Optional.empty();
+        return new RangePreflight.NotOnChain();
       }
       Optional<byte[]> body = reader.peekBlock(cursor);
       if (body.isEmpty()) {
-        return Optional.empty();
+        return new RangePreflight.NotOnChain();
       }
       bodyBytes += body.get().length;
       if (bodyBytes > maxRangeBytes) {
-        return Optional.empty();
+        return new RangePreflight.CapExceeded(
+            "range body total " + bodyBytes + "B exceeds the " + maxRangeBytes + "B batch budget");
       }
       points.add(cursor);
     }
-    return Optional.of(points);
+    return new RangePreflight.Serve(List.copyOf(points));
+  }
+
+  /**
+   * DIFF-9: the classified outcome of preflighting a BlockFetch range. {@link Serve} streams; both
+   * {@link NotOnChain} and {@link CapExceeded} answer MsgNoBlocks on the wire, but the latter is
+   * logged distinctly (we hold the blocks; the range is merely too big for one batch).
+   */
+  sealed interface RangePreflight {
+    /** The full contiguous range is held and within caps — stream these points. */
+    record Serve(List<Point> points) implements RangePreflight {}
+
+    /** The range (or a body within it) is not on our chain — a genuine MsgNoBlocks. */
+    record NotOnChain() implements RangePreflight {}
+
+    /** We hold the range but it exceeds a responder cap — MsgNoBlocks plus a distinct log. */
+    record CapExceeded(String detail) implements RangePreflight {}
   }
 }

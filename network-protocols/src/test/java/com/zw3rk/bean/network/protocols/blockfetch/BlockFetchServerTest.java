@@ -152,6 +152,38 @@ final class BlockFetchServerTest {
         "default blockRange must not return a sparse range with a missing interior body");
   }
 
+  @Test
+  void preflightDistinguishesCapExceededFromNotOnChain() {
+    FakeChain chain = new FakeChain(5);
+    var violations = com.zw3rk.bean.network.protocols.ProtocolViolationLog.shared();
+
+    // DIFF-9: a range we HOLD but which exceeds the 1-block cap classifies as CapExceeded — a held-
+    // but-too-long range that must be logged distinctly, not conflated with a genuine don't-have.
+    BlockFetchServer capped = new BlockFetchServer(null, chain, "peer", violations, 1);
+    assertTrue(
+        capped.preflight(new BlockFetchRequest.RequestRange(chain.point(1), chain.point(3)))
+            instanceof BlockFetchServer.RangePreflight.CapExceeded,
+        "a held range over the block cap classifies as CapExceeded");
+
+    BlockFetchServer server = new BlockFetchServer(null, chain, "peer", violations, 4096);
+
+    // A range not on our chain classifies as NotOnChain (a genuine MsgNoBlocks).
+    assertTrue(
+        server.preflight(
+                new BlockFetchRequest.RequestRange(
+                    Point.at(999, new byte[] {(byte) 0xAB}), Point.at(1000, new byte[] {1})))
+            instanceof BlockFetchServer.RangePreflight.NotOnChain,
+        "a range not on our chain classifies as NotOnChain");
+
+    // A held range within caps classifies as Serve with the contiguous inclusive points.
+    var served = server.preflight(new BlockFetchRequest.RequestRange(chain.point(1), chain.point(3)));
+    assertTrue(served instanceof BlockFetchServer.RangePreflight.Serve, "a held in-cap range serves");
+    assertEquals(
+        3,
+        ((BlockFetchServer.RangePreflight.Serve) served).points().size(),
+        "inclusive range [1,3] preflights to three points");
+  }
+
   /** A small in-memory chain of {@code n} blocks for the server to serve. */
   private static final class FakeChain implements ChainReader {
     private final List<Point> points = new ArrayList<>();
