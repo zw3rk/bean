@@ -121,14 +121,8 @@ public final class Main {
         HistoryRetention.policy(historyRetention, target), chainDb, running::get);
     System.out.println("  following the tip continuously (Ctrl-C to stop)…");
     NodeFollower.follow(
-        target.host(),
-        target.port(),
-        target.magic(),
-        chainDb,
-        running::get,
-        5_000,
-        null,
-        null,
-        null);
+        FollowParams.builder(
+                target.host(), target.port(), target.magic(), chainDb, running::get, 5_000)
+            .build());
   }
 }

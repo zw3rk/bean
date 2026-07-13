@@ -2262,45 +2262,50 @@ public final class FullNodeMain {
             announceBuffer);
       } else {
         NodeFollower.follow(
-            target.host(),
-            target.port(),
-            target.magic(),
-            chainDb,
-            running::get,
-            5_000,
-            mempool,
-            snapshotPoint,
-            followSink,
-            // CONS-2: the phase-1 block monitor (logs divergences; does not block adoption).
-            blockValidator,
-            // CONS-1: the Praos header monitor (logs header-validation divergences; never rejects).
-            headerMonitor,
-            // M9 T2: when Leios production is on, consume peers' EBs + votes (the sink feeds our
-            // voting loop + aggregator) and serve OUR EBs/votes to the peer over the same mux (the
-            // producer store backs the Leios responder bundle). Both null ⇒ no Leios on this link.
-            shouldOpenCipLeios(cfg.leiosWire(), leiosProducer != null)
-                ? leiosProducer.sink()
-                : null,
-            shouldOpenCipLeios(cfg.leiosWire(), leiosProducer != null)
-                ? leiosProducer.store()
-                : null,
-            // #116 demo wire (mux 18/19): threaded through, but #165 keeps this OUTBOUND
-            // chain-sync bearer from opening it — the live relay resets a chain-syncing connection
-            // that also runs LeiosNotify (NodeFollower.followBearerOpensDemoLeios). The demo EB
-            // layer rides its own dedicated connection (leios-eb-fetch / LeiosEbFollower.follow,
-            // started above) + the inbound --listen serve (relay.leiosRelay), never this link.
-            demoLeiosStore,
-            // #114: observe EVERY followed (fetched) network block — even ones that don't link to
-            // our tip because we forged onto our own fork — so the per-forge adoption verdict can
-            // see the network racing past our orphaned blocks. Null off the producer path.
-            forgeAdoption,
-            // #171: the reorg engine shared with the producer. This loop accumulates the network
-            // branch + reorgs onto it (all sink mutation here); the producer only reads its defer
-            // snapshot. Null (loop uses its own strict-Praos instance) for a pure follower.
-            singlePeerForkReorg,
-            // #168 (LX2): observe each canonical adopt's Dijkstra Leios header format for the
-            // auto-detect forge switch (single-peer --target path — the live magic-164 follow).
-            leiosHeaderDetector);
+            FollowParams.builder(
+                    target.host(), target.port(), target.magic(), chainDb, running::get, 5_000)
+                .withMempool(mempool)
+                .withFallbackStart(snapshotPoint)
+                .withLedger(followSink)
+                // CONS-2: the phase-1 block monitor (logs divergences; does not block adoption).
+                .withBlockValidator(blockValidator)
+                // CONS-1: the Praos header monitor (logs header-validation divergences; never
+                // rejects).
+                .withHeaderMonitor(headerMonitor)
+                // M9 T2: when Leios production is on, consume peers' EBs + votes (the sink feeds
+                // our
+                // voting loop + aggregator) and serve OUR EBs/votes to the peer over the same mux
+                // (the producer store backs the Leios responder bundle). Both null ⇒ no Leios here.
+                .withLeiosSink(
+                    shouldOpenCipLeios(cfg.leiosWire(), leiosProducer != null)
+                        ? leiosProducer.sink()
+                        : null)
+                .withLeiosStore(
+                    shouldOpenCipLeios(cfg.leiosWire(), leiosProducer != null)
+                        ? leiosProducer.store()
+                        : null)
+                // #116 demo wire (mux 18/19): threaded through, but #165 keeps this OUTBOUND
+                // chain-sync bearer from opening it — the live relay resets a chain-syncing
+                // connection that also runs LeiosNotify (NodeFollower.followBearerOpensDemoLeios).
+                // The demo EB layer rides its own dedicated connection (leios-eb-fetch /
+                // LeiosEbFollower.follow, started above) + the inbound --listen serve
+                // (relay.leiosRelay), never this link.
+                .withDemoLeiosStore(demoLeiosStore)
+                // #114: observe EVERY followed (fetched) network block — even ones that don't link
+                // to our tip because we forged onto our own fork — so the per-forge adoption
+                // verdict
+                // can see the network racing past our orphaned blocks. Null off the producer path.
+                .withForgeAdoption(forgeAdoption)
+                // #171: the reorg engine shared with the producer. This loop accumulates the
+                // network
+                // branch + reorgs onto it (all sink mutation here); the producer only reads its
+                // defer snapshot. Null (loop uses its own strict-Praos instance) for a pure
+                // follower.
+                .withSharedForkReorg(singlePeerForkReorg)
+                // #168 (LX2): observe each canonical adopt's Dijkstra Leios header format for the
+                // auto-detect forge switch (single-peer --target path — the live magic-164 follow).
+                .withLeiosHeaderDetector(leiosHeaderDetector)
+                .build());
       }
     }
   }

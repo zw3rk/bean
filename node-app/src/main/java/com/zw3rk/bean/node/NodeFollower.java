@@ -200,149 +200,6 @@ public final class NodeFollower {
   }
 
   /**
-   * Follow the chain forward indefinitely into {@code chainDb}: resume from our stored tip, persist
-   * every block the peer rolls forward (fetched by its point), and roll the store back on a real
-   * RollBackward. On a disconnect or protocol error it reconnects after {@code
-   * reconnectBackoffMillis} — unless {@code running} has gone false, in which case it returns. The
-   * caller flips {@code running} from a shutdown hook for a graceful stop (H-6 — the durable
-   * replacement for the one-shot {@link #followOnce}).
-   */
-  public static void follow(
-      String host,
-      int port,
-      long networkMagic,
-      ChainDb chainDb,
-      BooleanSupplier running,
-      long reconnectBackoffMillis,
-      Mempool mempool,
-      Point fallbackStart,
-      BlockSink ledger) {
-    follow(
-        host,
-        port,
-        networkMagic,
-        chainDb,
-        running,
-        reconnectBackoffMillis,
-        mempool,
-        fallbackStart,
-        ledger,
-        null,
-        null);
-  }
-
-  /**
-   * As above, with an optional {@link BlockValidator} that phase-1-validates each adopted block
-   * against the live UTxO before it is applied (CONS-2), and an optional {@link HeaderMonitor} that
-   * Praos-validates each followed header in monitor mode (CONS-1). The block validator logs
-   * divergences in monitor mode, or throws in enforce mode (the block is not persisted and the
-   * follower re-fetches); the header monitor only ever logs.
-   */
-  public static void follow(
-      String host,
-      int port,
-      long networkMagic,
-      ChainDb chainDb,
-      BooleanSupplier running,
-      long reconnectBackoffMillis,
-      Mempool mempool,
-      Point fallbackStart,
-      BlockSink ledger,
-      BlockValidator blockValidator,
-      HeaderMonitor headerMonitor) {
-    follow(
-        host,
-        port,
-        networkMagic,
-        chainDb,
-        running,
-        reconnectBackoffMillis,
-        mempool,
-        fallbackStart,
-        ledger,
-        blockValidator,
-        headerMonitor,
-        null);
-  }
-
-  /**
-   * As above, plus an optional {@link LeiosFollowSink}: when non-null, layer the Ouroboros Leios
-   * consumer mini-protocols (CIP-0164; M8.1) onto the same connection, so the node also pulls
-   * Endorser Blocks + their transactions and receives committee votes. <b>Only pass a sink when the
-   * peer speaks Leios</b> (the Leios testnet's {@code cardano-node} 11.x+) — against a non-Leios
-   * relay the Leios mini-protocol ids would trip the peer's unassigned-protocol guard and drop the
-   * connection, so it stays {@code null} (off) for today's Preview/mainnet follow.
-   */
-  public static void follow(
-      String host,
-      int port,
-      long networkMagic,
-      ChainDb chainDb,
-      BooleanSupplier running,
-      long reconnectBackoffMillis,
-      Mempool mempool,
-      Point fallbackStart,
-      BlockSink ledger,
-      BlockValidator blockValidator,
-      HeaderMonitor headerMonitor,
-      LeiosFollowSink leiosSink) {
-    follow(
-        host,
-        port,
-        networkMagic,
-        chainDb,
-        running,
-        reconnectBackoffMillis,
-        mempool,
-        fallbackStart,
-        ledger,
-        blockValidator,
-        headerMonitor,
-        leiosSink,
-        null);
-  }
-
-  /**
-   * As above, plus an optional {@link LeiosProducerStore} (M9 T2 {@code --leios-produce}): when
-   * non-null, also serve OUR Leios layer back to the peer over this same connection — announce our
-   * forged EBs (LeiosBlockNotify), serve their bodies (LeiosFetch), and diffuse our committee votes
-   * (LeiosVotes), all from the producer store. Paired with {@code leiosSink} this makes the link a
-   * full-duplex Leios participant: we consume the peer's EBs/votes (sink) and they pull ours
-   * (store). Both null ⇒ no Leios on this connection (today's Preview/mainnet follow).
-   */
-  public static void follow(
-      String host,
-      int port,
-      long networkMagic,
-      ChainDb chainDb,
-      BooleanSupplier running,
-      long reconnectBackoffMillis,
-      Mempool mempool,
-      Point fallbackStart,
-      BlockSink ledger,
-      BlockValidator blockValidator,
-      HeaderMonitor headerMonitor,
-      LeiosFollowSink leiosSink,
-      LeiosProducerStore leiosStore) {
-    follow(
-        host,
-        port,
-        networkMagic,
-        chainDb,
-        running,
-        reconnectBackoffMillis,
-        mempool,
-        fallbackStart,
-        ledger,
-        blockValidator,
-        headerMonitor,
-        leiosSink,
-        leiosStore,
-        null,
-        null);
-  }
-
-  /**
    * #165: whether the OUTBOUND chain-sync/diffusion follow bearer opens the demo Leios EB wire
    * (DemoLeiosNotify mux 18 / DemoLeiosFetch mux 19) — the single seam that gates {@link #follow}'s
    * demo block. <b>Always {@code false}.</b>
@@ -362,123 +219,39 @@ public final class NodeFollower {
   }
 
   /**
-   * As above, plus an optional demo-wire {@link LeiosRelayStore} (#116, {@code --leios-wire demo}).
-   * <b>#165:</b> the demo EB wire (DemoLeiosNotify mux 18 / DemoLeiosFetch mux 19) is <b>not</b>
-   * opened on this bearer — see {@link #followBearerOpensDemoLeios}. The store may still be
-   * threaded through here (it backs the dedicated {@code leios-eb-fetch} follow + the inbound
-   * serve), but this chain-syncing connection never opens the wire. Null ⇒ no demo store at all.
+   * Durable single-peer follow: over one reconnecting connection, resume from our stored tip,
+   * persist every block the peer rolls forward, reorg on a RollBackward, and reconnect after {@link
+   * FollowParams#reconnectBackoffMillis()} until {@link FollowParams#running()} goes false (H-6 —
+   * the durable replacement for the one-shot {@link #followOnce}). Every optional behaviour — the
+   * phase-1 {@link BlockValidator} + Praos {@link HeaderMonitor} monitors (CONS-2/CONS-1), the
+   * Leios consumer/producer seams (M8.1/M9), the #116/#165 demo-wire store, the #114 {@link
+   * ForgeAdoptionTracker}, the #171 shared {@link SinglePeerForkReorg}, and the #168 {@link
+   * LeiosHeaderFormatDetector} — is carried by {@link FollowParams}; an absent seam behaves exactly
+   * as the old overload's {@code null} default.
+   *
+   * <p><b>REUSE-1 step (3)</b> (2026-07-13 deep review §G): this single entry point replaces the
+   * former telescoping {@code follow(...)} overloads. Behaviour-preserving parameter-object
+   * refactor only — the follow-loop migration (step (2)) stays owner-gated behind the
+   * synthetic-soak gate.
    */
-  public static void follow(
-      String host,
-      int port,
-      long networkMagic,
-      ChainDb chainDb,
-      BooleanSupplier running,
-      long reconnectBackoffMillis,
-      Mempool mempool,
-      Point fallbackStart,
-      BlockSink ledger,
-      BlockValidator blockValidator,
-      HeaderMonitor headerMonitor,
-      LeiosFollowSink leiosSink,
-      LeiosProducerStore leiosStore,
-      LeiosRelayStore demoLeiosStore,
-      // #114: optional per-forge network-adoption observer. Notified of EVERY followed (fetched)
-      // network block — including ones that don't link to our tip (we forged onto our own fork) —
-      // so
-      // the adoption verdict sees the network outrun our orphaned blocks. Null ⇒ no adoption
-      // verdict.
-      ForgeAdoptionTracker forgeAdoption) {
-    follow(
-        host,
-        port,
-        networkMagic,
-        chainDb,
-        running,
-        reconnectBackoffMillis,
-        mempool,
-        fallbackStart,
-        ledger,
-        blockValidator,
-        headerMonitor,
-        leiosSink,
-        leiosStore,
-        demoLeiosStore,
-        forgeAdoption,
-        null);
-  }
-
-  /**
-   * As above, plus an optional SHARED {@link SinglePeerForkReorg} (#171). On the single-peer
-   * <em>producer</em> path {@link FullNodeMain} passes one instance shared with the producer: this
-   * loop accumulates the network's competing branch and reorgs onto it (all sink mutation here, on
-   * this one thread), while the producer only reads its lock-free {@link
-   * SinglePeerForkReorg#forgeShouldDeferToNetworkBranch} snapshot to decide whether to skip a
-   * forge. A shared instance is built with the equal-height abandon policy on. Null (a pure
-   * follower / the delegating overloads) ⇒ this loop creates its own private instance with strict
-   * Praos, so preview/preprod (--peers) and relays are untouched.
-   */
-  public static void follow(
-      String host,
-      int port,
-      long networkMagic,
-      ChainDb chainDb,
-      BooleanSupplier running,
-      long reconnectBackoffMillis,
-      Mempool mempool,
-      Point fallbackStart,
-      BlockSink ledger,
-      BlockValidator blockValidator,
-      HeaderMonitor headerMonitor,
-      LeiosFollowSink leiosSink,
-      LeiosProducerStore leiosStore,
-      LeiosRelayStore demoLeiosStore,
-      ForgeAdoptionTracker forgeAdoption,
-      SinglePeerForkReorg sharedForkReorg) {
-    follow(
-        host,
-        port,
-        networkMagic,
-        chainDb,
-        running,
-        reconnectBackoffMillis,
-        mempool,
-        fallbackStart,
-        ledger,
-        blockValidator,
-        headerMonitor,
-        leiosSink,
-        leiosStore,
-        demoLeiosStore,
-        forgeAdoption,
-        sharedForkReorg,
-        null); // #168: no header-format detector on this legacy path
-  }
-
-  /**
-   * As above, with the #168 (LX2) {@link LeiosHeaderFormatDetector}: each header this follow adopts
-   * into bean's canonical chain is fed to the detector (its 10-vs-12-field Dijkstra Leios format),
-   * so a producer in {@code --leios-header-mode auto} auto-switches its forge when the network
-   * moves. {@code null} ⇒ no observation (a pure follower / the legacy overload above).
-   */
-  public static void follow(
-      String host,
-      int port,
-      long networkMagic,
-      ChainDb chainDb,
-      BooleanSupplier running,
-      long reconnectBackoffMillis,
-      Mempool mempool,
-      Point fallbackStart,
-      BlockSink ledger,
-      BlockValidator blockValidator,
-      HeaderMonitor headerMonitor,
-      LeiosFollowSink leiosSink,
-      LeiosProducerStore leiosStore,
-      LeiosRelayStore demoLeiosStore,
-      ForgeAdoptionTracker forgeAdoption,
-      SinglePeerForkReorg sharedForkReorg,
-      LeiosHeaderFormatDetector leiosHeaderDetector) {
+  public static void follow(FollowParams p) {
+    String host = p.host();
+    int port = p.port();
+    long networkMagic = p.networkMagic();
+    ChainDb chainDb = p.chainDb();
+    BooleanSupplier running = p.running();
+    long reconnectBackoffMillis = p.reconnectBackoffMillis();
+    Mempool mempool = p.mempool().orElse(null);
+    Point fallbackStart = p.fallbackStart().orElse(null);
+    BlockSink ledger = p.ledger().orElse(null);
+    BlockValidator blockValidator = p.blockValidator().orElse(null);
+    HeaderMonitor headerMonitor = p.headerMonitor().orElse(null);
+    LeiosFollowSink leiosSink = p.leiosSink().orElse(null);
+    LeiosProducerStore leiosStore = p.leiosStore().orElse(null);
+    LeiosRelayStore demoLeiosStore = p.demoLeiosStore().orElse(null);
+    ForgeAdoptionTracker forgeAdoption = p.forgeAdoption().orElse(null);
+    SinglePeerForkReorg sharedForkReorg = p.sharedForkReorg().orElse(null);
+    LeiosHeaderFormatDetector leiosHeaderDetector = p.leiosHeaderDetector().orElse(null);
     // Per-peer KeepAlive RTT, smoothed across reconnects (one upstream peer for this follower). The
     // upstream we dial is OUTBOUND from our point of view, though that dial may itself traverse the
     // operator's reverse SSH forward to reach a tunnelled relay (#49).

@@ -27,6 +27,7 @@ import com.zw3rk.bean.network.protocols.chainsync.ChainSyncServer;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeServer;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveServer;
+import com.zw3rk.bean.node.FollowParams;
 import com.zw3rk.bean.node.NodeFollower;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
 import com.zw3rk.bean.storage.ChainDb;
@@ -197,17 +198,15 @@ final class Regression_single_peer_follow_stall_forces_reconnect {
               .start(
                   () ->
                       NodeFollower.follow(
-                          "localhost",
-                          upstream.port(),
-                          MAGIC,
-                          clientChain,
-                          running::get,
-                          200, // short reconnect backoff so the re-dial is prompt
-                          /* mempool */ null,
-                          Point.ORIGIN,
-                          /* ledger */ null,
-                          /* blockValidator */ null,
-                          /* headerMonitor */ null));
+                          FollowParams.builder(
+                                  "localhost",
+                                  upstream.port(),
+                                  MAGIC,
+                                  clientChain,
+                                  running::get,
+                                  200) // short reconnect backoff so the re-dial is prompt
+                              .withFallbackStart(Point.ORIGIN)
+                              .build()));
 
       // First dial: the follow connected + handshaked (the upstream counted it).
       await(() -> upstream.accepts() >= 1, 15_000);
