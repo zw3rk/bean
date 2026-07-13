@@ -18,6 +18,7 @@ package com.zw3rk.bean.network.protocols;
 
 import java.util.Arrays;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 
 /**
@@ -62,9 +63,11 @@ public final class PendingHeaderBuffer {
    */
   private record Pending(byte[] parentHash, Point point, byte[] header, byte[] block) {}
 
-  // The latest forged block, or null when nothing is pending / it was retracted. Volatile: the
-  // producer writes it, peer-serving threads read it lock-free.
-  private volatile Pending pending;
+  // The latest forged block, or null when nothing is pending / it was retracted. An AtomicReference:
+  // the producer writes it (set), peer-serving threads read it lock-free (get), and the reorg
+  // retract clears it with an atomic compare-and-set (FOLLOW-12) so a concurrent publish is never
+  // clobbered by a stale clear.
+  private final AtomicReference<Pending> pending = new AtomicReference<>();
 
   /**
    * Publish a freshly forged block (called by the producer the instant the block is confirmed
@@ -74,12 +77,12 @@ public final class PendingHeaderBuffer {
    * copied. Supersedes any earlier pending entry (single slot).
    */
   public void publish(byte[] parentHash, long slot, byte[] hash, byte[] header, byte[] block) {
-    this.pending =
+    this.pending.set(
         new Pending(
             parentHash == null ? null : parentHash.clone(),
             Point.at(slot, hash), // Point.at defensively copies the hash
             header.clone(),
-            block.clone());
+            block.clone()));
   }
 
   /**
@@ -89,7 +92,7 @@ public final class PendingHeaderBuffer {
    * to its ChainDB read. A lock-free volatile read.
    */
   public Optional<ChainReader.ServedHeader> headerAfter(Point cursor) {
-    Pending p = pending;
+    Pending p = pending.get();
     if (p == null) {
       return Optional.empty();
     }
@@ -108,7 +111,7 @@ public final class PendingHeaderBuffer {
    * (nothing pending, or a different point). A lock-free volatile read.
    */
   public Optional<byte[]> blockAt(Point point) {
-    Pending p = pending;
+    Pending p = pending.get();
     return p != null && p.point().equals(point) ? Optional.of(p.block().clone()) : Optional.empty();
   }
 
@@ -119,19 +122,20 @@ public final class PendingHeaderBuffer {
    * or the block is still on chain.
    */
   public void retractIfAbsent(Predicate<byte[]> absentFromChain) {
-    Pending p = pending;
+    Pending p = pending.get();
     if (p != null && absentFromChain.test(p.point().hash())) {
-      // Compare-and-clear on the exact carrier we tested, so a concurrent publish of a NEWER forge
-      // (a legitimate, on-chain entry) is not clobbered by a retract that examined the old one.
-      if (pending == p) {
-        pending = null;
-      }
+      // FOLLOW-12: ATOMIC compare-and-clear on the exact carrier we tested. The previous {@code if
+      // (pending == p) pending = null;} was a check-then-act on a plain volatile: a publish of a
+      // NEWER forge landing between the check and the null write would be silently clobbered (the
+      // block loses its fast-path announce). compareAndSet clears only if the reference is still the
+      // carrier we examined — a concurrent publish makes the CAS fail, leaving the newer entry intact.
+      pending.compareAndSet(p, null);
     }
   }
 
   /** The point of the pending forged block, or empty when nothing is pending (test/inspection). */
   public Optional<Point> pendingPoint() {
-    Pending p = pending;
+    Pending p = pending.get();
     return p == null ? Optional.empty() : Optional.of(p.point());
   }
 }
