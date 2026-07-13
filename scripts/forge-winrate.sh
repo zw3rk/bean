@@ -38,12 +38,18 @@ mkdir -p "$CSVD"
 cd "$REPO" || { echo "forge-winrate: cannot cd to repo root $REPO" >&2; exit 1; }
 
 # The generator runs gradle, which needs the nix dev shell. If we are already inside one, call gradle
-# directly; otherwise wrap each call in `nix develop -c` (matches regen-forge-pdfs.sh). A bare PATH is
-# set so this also runs unattended from a timer.
-export PATH="/nix/var/nix/profiles/default/bin:$HOME/.nix-profile/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+# directly; otherwise wrap each call in `nix develop -c` (matches regen-forge-pdfs.sh).
+#
+# A bare PATH lets the script run unattended from a timer — BUT only set it when we are NOT already
+# inside a nix dev shell. The prescribed invocation `nix develop -c make forge-winrate` sets
+# IN_NIX_SHELL and puts gradle at a /nix/store/…-gradle/bin path that the restricted PATH below does
+# NOT contain; clobbering PATH there makes bare `gradle` unresolvable, so every generator call fails
+# with a misleading "generator/oracle unavailable (build or network)" — the authoritative monitor
+# looked dead. Preserve the dev-shell PATH when inside one; only impose the timer PATH when outside.
 if [ -n "${IN_NIX_SHELL:-}" ]; then
-  GRADLE=(gradle)
+  GRADLE=(gradle)                        # dev-shell gradle is already on PATH — do not touch PATH
 else
+  export PATH="/nix/var/nix/profiles/default/bin:$HOME/.nix-profile/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
   GRADLE=(nix develop --accept-flake-config -c gradle)
 fi
 SCP=(scp -q -o IdentityAgent=none -o ConnectTimeout=8)
