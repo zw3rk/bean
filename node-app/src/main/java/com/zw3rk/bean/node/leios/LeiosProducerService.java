@@ -23,6 +23,7 @@ import com.zw3rk.bean.consensus.leios.LeiosVotingLoop;
 import com.zw3rk.bean.consensus.leios.PoolStake;
 import com.zw3rk.bean.crypto.BlsVote;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.network.protocols.leios.EbTxSlotObserver;
 import com.zw3rk.bean.network.protocols.leios.EndorserBlock;
 import com.zw3rk.bean.network.protocols.leios.LeiosAnnounce;
 import com.zw3rk.bean.network.protocols.leios.LeiosCertificate;
@@ -142,6 +143,13 @@ public final class LeiosProducerService {
   private final ConcurrentHashMap<String, List<byte[]>> ebTxsByHash = new ConcurrentHashMap<>();
 
   private final ConcurrentHashMap<Long, List<byte[]>> ebTxsBySlot = new ConcurrentHashMap<>();
+
+  /**
+   * #193 (RCA #189): notified with each fetched EB's (announce slot, tx bodies) so an owner
+   * persists them durably at observe-time, independent of RB-adoption fold timing. Volatile: set
+   * once at wiring time, read by follow threads in {@link #sink}. Defaults to the no-op.
+   */
+  private volatile EbTxSlotObserver ebTxObserver = EbTxSlotObserver.NONE;
 
   /** Counters for the live log (visible in the devnet gate). */
   private final AtomicLong ebsForged = new AtomicLong();
@@ -348,6 +356,19 @@ public final class LeiosProducerService {
     return demoStore;
   }
 
+  /**
+   * Attach the durable EB-tx observer (#193). Called once at wiring time; each subsequently fetched
+   * EB (CIP wire) notifies it with the EB's announce slot + its referenced tx bodies, so the owner
+   * persists them at observe-time. Also forwards it to the demo-wire store when that is enabled, so
+   * demo-fetched EBs are persisted at their populate point too.
+   */
+  public synchronized void setEbTxObserver(EbTxSlotObserver observer) {
+    this.ebTxObserver = observer == null ? EbTxSlotObserver.NONE : observer;
+    if (demoStore != null) {
+      demoStore.setEbTxObserver(this.ebTxObserver);
+    }
+  }
+
   /** Current committee size (members covering σ_c of stake). Reflects the latest refresh. */
   public int committeeSize() {
     return committeeState.committee().size();
@@ -383,10 +404,10 @@ public final class LeiosProducerService {
   }
 
   /**
-   * B3.4b: the referenced transaction bodies of the fetched EB with the given hash, if fetched — for
-   * folding its EB-carried spends into the producer UTxO at RB adoption. Empty if the EB was never
-   * fetched (or arrived with no prior announcement, so its slot — and thus its election id — is
-   * unknown). The returned list is immutable; its byte[] bodies must not be mutated.
+   * B3.4b: the referenced transaction bodies of the fetched EB with the given hash, if fetched —
+   * for folding its EB-carried spends into the producer UTxO at RB adoption. Empty if the EB was
+   * never fetched (or arrived with no prior announcement, so its slot — and thus its election id —
+   * is unknown). The returned list is immutable; its byte[] bodies must not be mutated.
    */
   public Optional<List<byte[]>> ebTxsForEbHash(byte[] ebHash) {
     return Optional.ofNullable(ebTxsByHash.get(hex(ebHash)));
@@ -419,12 +440,18 @@ public final class LeiosProducerService {
           return;
         }
         ebsReceived.incrementAndGet();
-        // B3.4b: RETAIN the fetched EB's referenced tx bodies (they were previously discarded — used
+        // B3.4b: RETAIN the fetched EB's referenced tx bodies (they were previously discarded —
+        // used
         // only for voting) so the RB-adoption path can fold this EB's carried spends into the
         // producer UTxO. Keyed by EB hash + announce slot; the list is snapshotted immutable.
         List<byte[]> captured = List.copyOf(referencedTxs);
         ebTxsByHash.put(hex(eb.id()), captured);
         ebTxsBySlot.put(slot, captured);
+        // #193: persist this EB's tx bodies durably at observe-time, keyed by its announce slot, so
+        // a
+        // from-genesis restart replays its EB-carried certs (independent of RB-adoption fold
+        // timing).
+        ebTxObserver.onEbTxs(slot, captured);
         // T2.4: register the EB's voting context now; the actual vote is deferred to the producer's
         // next forge tick (our wall-clock pulse) once the 3·L_hdr equivocation window has opened —
         // see tryVotePending. This callback runs on a follow virtual thread with no slot clock, so

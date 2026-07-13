@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.network.protocols.leios.demo;
 
+import com.zw3rk.bean.network.protocols.leios.EbTxSlotObserver;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -57,6 +58,23 @@ public final class LeiosRelayStore implements DemoLeiosFetchServer.Store {
   /** One queue per connected downstream peer; notifications fan out to all of them. */
   private final List<BlockingQueue<DemoLeiosNotify>> subscribers = new CopyOnWriteArrayList<>();
 
+  /**
+   * #193 (RCA #189): invoked with each stored EB's (announce slot, tx bodies) so an owner can
+   * persist them durably at observe-time — independent of RB-adoption fold timing (the demo EB
+   * layer is fetched on a dedicated connection, so an EB can arrive after its RB was already
+   * adopted RB-only). Volatile: set once at wiring time, read by follower threads that call {@link
+   * #putTxs}. Defaults to the no-op.
+   */
+  private volatile EbTxSlotObserver ebTxObserver = EbTxSlotObserver.NONE;
+
+  /**
+   * Attach the durable EB-tx observer (#193). Called once at wiring time before the follow starts;
+   * every subsequent {@link #putTxs} notifies it with the EB's announce slot + its tx bodies.
+   */
+  public void setEbTxObserver(EbTxSlotObserver observer) {
+    this.ebTxObserver = observer == null ? EbTxSlotObserver.NONE : observer;
+  }
+
   /** Store an EB body and offer it to downstream peers. */
   public synchronized void putEb(DemoPoint point, DemoLeiosFetch.Block eb) {
     if (ebs.put(point, eb) == null) {
@@ -74,9 +92,14 @@ public final class LeiosRelayStore implements DemoLeiosFetchServer.Store {
     for (byte[] t : txsInReferenceOrder) {
       copy.add(t.clone());
     }
-    ebTxs.put(point, List.copyOf(copy));
+    List<byte[]> stored = List.copyOf(copy);
+    ebTxs.put(point, stored);
     haveTxs.add(point);
     broadcast(new DemoLeiosNotify.BlockTxsOffer(point));
+    // #193: persist this EB's tx bodies durably at observe-time (keyed by the EB's announce slot),
+    // so a from-genesis restart's boot re-fold can replay its EB-carried certs — even though the EB
+    // arrived on the dedicated fetch connection, decoupled from RB-adoption fold timing.
+    ebTxObserver.onEbTxs(point.slot(), stored);
   }
 
   /** Forward committee votes to all downstream peers. */
@@ -109,9 +132,10 @@ public final class LeiosRelayStore implements DemoLeiosFetchServer.Store {
 
   /**
    * B3.4b (lode/plan/leios-block-adoption-milestone.md): the stored transaction bodies of the EB
-   * fetched at {@code slot} (the demo point's slot), if any — the source an {@code EbFoldingBlockSink}
-   * uses to fold a demo-wire producer's fetched EB spends into the UTxO at RB adoption. Empty if no
-   * EB was fetched for that slot. Returns the bodies in reference order (all chunks).
+   * fetched at {@code slot} (the demo point's slot), if any — the source an {@code
+   * EbFoldingBlockSink} uses to fold a demo-wire producer's fetched EB spends into the UTxO at RB
+   * adoption. Empty if no EB was fetched for that slot. Returns the bodies in reference order (all
+   * chunks).
    */
   public Optional<List<byte[]>> txsForSlot(long slot) {
     for (DemoPoint p : ebOrder) {

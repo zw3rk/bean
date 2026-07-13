@@ -2078,6 +2078,36 @@ public final class FullNodeMain {
       // deposits
       // the relay's EBs into it, and EbFoldingBlockSink folds them (by slot) at RB adoption.
       demoLeiosStoreRef.set(demoLeiosStore);
+      // #193 (RCA #189): persist every observed EB's tx bodies durably at their POPULATE point —
+      // the
+      // demo EB fetch (LeiosRelayStore.putTxs, line ~167 of LeiosEbFollower) and the CIP fetch
+      // (LeiosProducerService.sink().ebFetched) — so a from-genesis restart's boot re-fold replays
+      // EB-carried delegations regardless of RB-adoption fold timing. The EB layer is fetched on a
+      // DEDICATED connection, so an EB routinely lands in memory AFTER its RB was already adopted
+      // RB-only; the resolve-at-fold-time persist (ebTxsForSlot wrap) therefore missed those EBs,
+      // leaving eb-txs.dat empty despite thousands of live folds. Observing at the populate point
+      // captures every fetched EB. First-writer-wins per slot; a persist error is swallowed so it
+      // can
+      // never wedge the fetch loop. Inert when the sidecar is off (ebTxStore == null / non-Leios).
+      if (ebTxStore != null) {
+        com.zw3rk.bean.network.protocols.leios.EbTxSlotObserver ebPersist =
+            (slot, txs) -> {
+              try {
+                if (!txs.isEmpty() && !ebTxStore.contains(slot)) {
+                  ebTxStore.put(slot, txs);
+                }
+              } catch (RuntimeException persistFailed) {
+                System.err.println(
+                    "⚠️ #193 EB tx-body persist failed at slot " + slot + ": " + persistFailed);
+              }
+            };
+        if (demoLeiosStore != null) {
+          demoLeiosStore.setEbTxObserver(ebPersist);
+        }
+        if (leiosProducer != null) {
+          leiosProducer.setEbTxObserver(ebPersist);
+        }
+      }
       if (demoLeiosStore != null) {
         System.out.println(
             "🌿 --leios-wire demo: diffusing forged EBs over the demo wire (mux 18/19)");
