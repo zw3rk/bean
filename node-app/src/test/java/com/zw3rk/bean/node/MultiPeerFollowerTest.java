@@ -442,9 +442,16 @@ final class MultiPeerFollowerTest {
             + " bug)");
     assertArrayEquals(
         winner.epochNonce(), published, "published η == the winning validator's selected-chain η");
-    assertNull(
+    // FOLLOW-6: the IMMEDIATE next epoch is served from the winner's nextNonce (η(E+1) is finalized a
+    // randomness-stability window before the boundary), so the producer does not forfeit the first
+    // slots of E+1; two epochs ahead is still genuinely unreached ⇒ null.
+    assertArrayEquals(
+        winner.nextEpochNonce(),
         producerEta.forEpoch(winner.currentEpoch() + 1),
-        "η is epoch-gated: null for an epoch the selected chain has not reached");
+        "nextNonce is served for the immediate next epoch (FOLLOW-6)");
+    assertNull(
+        producerEta.forEpoch(winner.currentEpoch() + 2),
+        "η is epoch-gated: null two epochs ahead — that η is not yet knowable");
   }
 
   /**
