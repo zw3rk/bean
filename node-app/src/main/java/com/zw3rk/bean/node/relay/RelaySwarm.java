@@ -318,13 +318,29 @@ final class RelaySwarm implements AutoCloseable {
   private void manage() {
     Map<String, Thread> followers = new HashMap<>();
     while (running.getAsBoolean()) {
-      for (String host : peers.peers()) {
+      var current = peers.peers();
+      for (String host : current) {
         Thread existing = followers.get(host);
         if (existing == null || !existing.isAlive()) {
           followers.put(host, startFollower(host));
         }
       }
-      followers.values().removeIf(t -> !t.isAlive()); // let a departed-then-returned peer restart
+      // RELAY-14: reap dead followers. When a follower died because its peer DEPARTED the discovery
+      // set, forget that sibling's last-observed tip at once — otherwise its stale (possibly higher)
+      // reading lingers in the fleet-max gossip until GOSSIP_TTL and can pin a phantom leader. A
+      // follower that died transiently for a still-current peer is just restarted next tick.
+      followers
+          .entrySet()
+          .removeIf(
+              entry -> {
+                if (entry.getValue().isAlive()) {
+                  return false;
+                }
+                if (!current.contains(entry.getKey())) {
+                  gossip.forget(entry.getKey());
+                }
+                return true;
+              });
       try {
         Thread.sleep(RECONCILE_INTERVAL_MILLIS);
       } catch (InterruptedException interrupted) {
