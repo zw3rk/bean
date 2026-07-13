@@ -119,4 +119,4 @@ title: "reports/ index"
 - [Sentry API performance profile and Cloudflare Workers Cache assessment](2026-07-07-sentry-api-performance-profile.md)
 - [Observatory SPA fast-iteration harness session report](2026-07-09-observatory-dev-harness.md)
 - [Sentry API performance optimization session report](2026-07-09-sentry-api-performance-session.md)
-- [2026-07-13-node-relay-sentry-deep-review.md](2026-07-13-node-relay-sentry-deep-review.md)
+- [Deep code review — node, relay, sentry](2026-07-13-node-relay-sentry-deep-review.md)

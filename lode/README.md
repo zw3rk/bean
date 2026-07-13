@@ -117,6 +117,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [handoff/2026-07-06-projection-foundation-operator-guard.md](handoff/2026-07-06-projection-foundation-operator-guard.md) — Projection foundation operator guard handoff
 - [handoff/2026-07-06-projection-foundation-remaining.md](handoff/2026-07-06-projection-foundation-remaining.md) — Projection foundation remaining work handoff
 - [handoff/2026-07-09-sentry-api-performance-handoff.md](handoff/2026-07-09-sentry-api-performance-handoff.md) — Sentry API performance deployment handoff
+- [handoff/2026-07-13-preview-adoption-diffusion-reach.md](handoff/2026-07-13-preview-adoption-diffusion-reach.md) — Preview adoption RCA — diffusion-reach, not a code/nonce defect
 - [plan/adoption-latency.md](plan/adoption-latency.md) — Producer adoption latency — keep the forge tip fresh
 - [plan/anchor-reresolution-reasons.md](plan/anchor-reresolution-reasons.md) — Anchor re-resolution + UNFETCHABLE reasons — plan
 - [plan/bean-cnt-dex-analytics.md](plan/bean-cnt-dex-analytics.md) — bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mempool
@@ -346,7 +347,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-07-07-sentry-api-performance-profile.md](reports/2026-07-07-sentry-api-performance-profile.md) — Sentry API performance profile and Cloudflare Workers Cache assessment
 - [reports/2026-07-09-observatory-dev-harness.md](reports/2026-07-09-observatory-dev-harness.md) — Observatory SPA fast-iteration harness session report
 - [reports/2026-07-09-sentry-api-performance-session.md](reports/2026-07-09-sentry-api-performance-session.md) — Sentry API performance optimization session report
-- [reports/2026-07-13-node-relay-sentry-deep-review.md](reports/2026-07-13-node-relay-sentry-deep-review.md) — 2026-07-13-node-relay-sentry-deep-review.md
+- [reports/2026-07-13-node-relay-sentry-deep-review.md](reports/2026-07-13-node-relay-sentry-deep-review.md) — Deep code review — node, relay, sentry
 - [reports/bean-index-query-profile/20260629T213932Z-query2/README.md](reports/bean-index-query-profile/20260629T213932Z-query2/README.md) — bean-index query profile 20260629T213932Z-query2
 - [reports/bean-index-query-profile/20260630Treadfix-final/README.md](reports/bean-index-query-profile/20260630Treadfix-final/README.md) — bean-index query profile 20260630Treadfix-final
 - [reports/bean-index-query-profile/20260630Trocksdb-promotion-8a9743336-query-s50-w10/README.md](reports/bean-index-query-profile/20260630Trocksdb-promotion-8a9743336-query-s50-w10/README.md) — bean-index query profile 20260630Trocksdb-promotion-8a9743336-query-s50-w10
