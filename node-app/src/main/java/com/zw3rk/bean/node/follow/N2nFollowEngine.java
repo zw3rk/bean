@@ -17,10 +17,12 @@
 package com.zw3rk.bean.node.follow;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchClient;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.blockfetch.FetchedBlockVerifier;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
@@ -29,6 +31,7 @@ import com.zw3rk.bean.storage.ChainDb;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -250,8 +253,13 @@ public final class N2nFollowEngine {
         reanchor = found.tip().blockNo() - resumeBlockNo > EGRESS_REANCHOR_DEPTH;
       }
       if (reanchor) {
-        sink.rollbackTo(Point.ORIGIN);
-        intersect = chainSync.findIntersect(List.of(found.tip().point()));
+        // RELAY-1: re-anchor to the producer's leading tip WITHOUT serving an empty window. The old
+        // rollbackTo(ORIGIN) + findIntersect(tip) left the window empty — tip()=ORIGIN,
+        // holdsGenesis()=false, findIntersect=empty — until the producer's NEXT roll-forward, which
+        // on sparse leios is minutes: carriesOurChain=false the whole gap, every parked downstream
+        // peer stranded, and siblings hitting IntersectNotFound clearing THEIR windows too (the
+        // fleet-wide relayTipSlot=-1 collapse). Install the producer tip BLOCK now instead.
+        intersect = installReanchorTip(chainSync, blockFetch, sink, found.tip().point());
       }
     }
     if (intersect instanceof ChainSyncMessage.IntersectFound found
@@ -540,6 +548,83 @@ public final class N2nFollowEngine {
       }
     }
     return added;
+  }
+
+  /**
+   * RELAY-1: re-anchor the EGRESS to the producer's leading tip WITHOUT serving an empty window.
+   * Re-intersect the cursor at {@code producerTip}, BlockFetch that tip block, and install it as
+   * the new anchor via {@link FollowSink#reanchorTo} (atomic clear+install WITH body — the served
+   * window is never observably empty, so parked downstream peers are not stranded and siblings do
+   * not collapse). Returns the re-intersect message to drive the loop. Falls back to a full {@code
+   * rollbackTo(ORIGIN)} only when the tip block cannot be fetched/verified or the producer no
+   * longer offers a concrete intersection — so a stale tail is never re-served as canonical.
+   */
+  static ChainSyncMessage installReanchorTip(
+      ChainSyncClient chainSync, BlockFetchClient blockFetch, FollowSink sink, Point producerTip) {
+    ChainSyncMessage reanchored = chainSync.findIntersect(List.of(producerTip));
+    Point anchor =
+        reanchored instanceof ChainSyncMessage.IntersectFound found && !found.point().isOrigin()
+            ? found.point()
+            : null;
+    ChainDb.Block tipBlock = anchor == null ? null : fetchTipBlock(blockFetch, anchor);
+    if (tipBlock != null) {
+      sink.reanchorTo(tipBlock); // atomic, never-empty install of the leading tip
+    } else {
+      // Could not materialise the tip (short/undecodable fetch, hash mismatch, or the producer
+      // moved off this point): fall back to the old wipe so we never serve a stale tail as
+      // canonical; the loop refills forward from the re-intersect.
+      sink.rollbackTo(Point.ORIGIN);
+    }
+    return reanchored;
+  }
+
+  /**
+   * BlockFetch the single block at {@code point}, verify its identity matches the point, and build
+   * a stored {@link ChainDb.Block} (the ns8 ChainSync header rebuilt from the block's own header
+   * bytes, the body unwrapped from BlockFetch's tag-24). Returns {@code null} on any failure so the
+   * caller falls back rather than installing a wrong/undecodable block.
+   */
+  private static ChainDb.Block fetchTipBlock(BlockFetchClient blockFetch, Point point) {
+    List<byte[]> fetched;
+    try {
+      fetched = blockFetch.fetchRange(point, point);
+    } catch (RuntimeException fetchFailed) {
+      return null;
+    }
+    if (fetched.size() != 1) {
+      return null;
+    }
+    BlockView view;
+    try {
+      view = BlockView.decode(fetched.get(0));
+    } catch (RuntimeException undecodable) {
+      return null;
+    }
+    if (!view.isParsed() || !Arrays.equals(view.headerHash(), point.hash())) {
+      return null; // not the block we asked for, or an era whose header we cannot re-serve
+    }
+    BlockHeader header = view.header();
+    return new ChainDb.Block(
+        header.blockNo(),
+        header.slot(),
+        view.headerHash(),
+        header.prevHash(),
+        ns8Header(view),
+        BlockView.unwrapFetchedBlock(fetched.get(0)));
+  }
+
+  /**
+   * Rebuild the {@code ns8} ChainSync header — {@code [eraTelescopeIndex, header]} — from a fetched
+   * block, so a re-anchored tip is served exactly as ChainSync delivers headers (a bare era-tagged
+   * array; the inner header bytes are preserved verbatim so its Blake2b-256 identity is unchanged).
+   * Mirrors the wire form {@code BlockHeader.decode} reads back.
+   */
+  private static byte[] ns8Header(BlockView view) {
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeUInt(view.header().eraIndex())
+        .writeEncoded(view.headerCbor())
+        .toByteArray();
   }
 
   /** Strip the BlockFetch {@code #6.24(bstr ...)} tag-24 wrapper, yielding the verbatim block. */

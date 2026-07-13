@@ -155,12 +155,16 @@ final class Regression_relay_egress_reanchors_to_leading_tip {
 
       await(() -> egress.tip().blockNo() >= 102, 30_000);
 
-      // GATE: the egress tracks the LEADING tip and holds ONLY the recent post-reanchor blocks
-      // {101,102} — it did NOT re-sync the deep history from genesis (which would fill the whole
-      // 32-block window {71..102}).
+      // GATE: the egress tracks the LEADING tip and holds ONLY the installed re-anchor tip {100}
+      // plus the post-reanchor blocks {101,102} — it did NOT re-sync the deep history from genesis
+      // (which would fill the whole 32-block window {71..102}). RELAY-1: the re-anchor now installs
+      // the producer tip BLOCK immediately (so the window is never empty), so headerCount is 3
+      // (tip + the two forged) rather than the pre-fix 2 (empty until the first forward).
       assertEquals(102, egress.tip().blockNo(), "the egress tracks bean's forge tip");
       assertEquals(
-          2, egress.headerCount(), "holds only the recent tip blocks, not a genesis re-sync");
+          3,
+          egress.headerCount(),
+          "installed tip + the recent forged blocks, not a genesis re-sync");
       assertFalse(egress.holdsGenesis(), "never re-synced from genesis");
       assertTrue(
           egress.findIntersect(List.of(producerChain.get(0).point())).isEmpty(),
@@ -204,7 +208,10 @@ final class Regression_relay_egress_reanchors_to_leading_tip {
       await(() -> egress.tip().blockNo() >= 102, 30_000);
 
       assertEquals(102, egress.tip().blockNo(), "the egress jumped forward to bean's tip");
-      assertEquals(2, egress.headerCount(), "dropped the stale tail; holds only the tip blocks");
+      // RELAY-1: the re-anchor installs the producer tip block {100} up front, so headerCount is 3
+      // (installed tip + the two forged) — the stale tail [10..20] is still dropped (not ground).
+      assertEquals(
+          3, egress.headerCount(), "dropped the stale tail; holds the installed tip + tip blocks");
       assertTrue(
           egress.findIntersect(List.of(staleTailMid.point())).isEmpty(),
           "the stale far-behind tail is dropped, not ground through forward");

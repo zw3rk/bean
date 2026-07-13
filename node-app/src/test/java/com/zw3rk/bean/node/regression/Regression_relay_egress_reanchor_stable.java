@@ -205,11 +205,16 @@ final class Regression_relay_egress_reanchor_stable {
 
       await(() -> egress.tip().blockNo() >= TIP + 2, 30_000);
 
-      // GATE: the egress tracks the LEADING tip and holds ONLY the two post-reanchor blocks — it
-      // did
-      // NOT grind the deep divergent span forward from the resolved intersection.
+      // GATE: the egress tracks the LEADING tip and holds ONLY the installed re-anchor tip plus the
+      // two post-reanchor blocks — it did NOT grind the deep divergent span forward from the
+      // resolved intersection. RELAY-1: the re-anchor now installs the producer tip BLOCK up front
+      // (so the window is never empty), so headerCount is 3 (installed tip + the two forged) rather
+      // than the pre-fix 2; the deep divergent span is still never ground-pulled.
       assertEquals(TIP + 2, egress.tip().blockNo(), "the egress tracks the producer's forge tip");
-      assertEquals(2, egress.headerCount(), "re-anchored: holds only the post-reanchor tip blocks");
+      assertEquals(
+          3,
+          egress.headerCount(),
+          "re-anchored: holds the installed tip + the post-reanchor blocks");
       assertTrue(
           egress.findIntersect(List.of(producerFork.get(TIP - 40).point())).isEmpty(),
           "a deep divergent block was NEVER ground-pulled forward");

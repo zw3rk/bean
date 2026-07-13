@@ -78,6 +78,26 @@ public interface FollowSink {
     return false;
   }
 
+  /**
+   * RELAY-1: re-anchor the window at {@code block} as the sole new anchor — the EGRESS bounded-tip
+   * re-anchor ({@link FollowPolicy#boundedTipReanchor}). When a resume sits too deep below the
+   * producer tip, the egress jumps to the producer's leading tip; this installs that tip BLOCK
+   * (with body) so the served window carries the chain <b>immediately</b> ({@code tip() != ORIGIN})
+   * rather than sitting empty until the producer's next roll-forward — which stranded every parked
+   * downstream peer and cascaded a fleet-wide {@code relayTipSlot=-1} wipe. Unlike {@link
+   * #reanchorAhead} (the swarm laggard's advance-only, body-on-demand header install), this is the
+   * sole-upstream authority's install: it carries a body and does not require the block to be
+   * strictly ahead (a producer reorg may re-anchor at an equal/lower height on a different fork).
+   *
+   * <p>The default composes {@code rollbackTo(ORIGIN)} + {@code addBlock} — correct for a sink not
+   * concurrently served; {@code WindowedChainReader} overrides it with an ATOMIC clear+install so a
+   * concurrent serving thread never observes the window momentarily empty.
+   */
+  default boolean reanchorTo(ChainDb.Block block) {
+    rollbackTo(Point.ORIGIN);
+    return addBlock(block);
+  }
+
   /** The current tip (origin / blockNo 0 when empty). */
   Tip tip();
 

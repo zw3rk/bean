@@ -307,6 +307,44 @@ public final class WindowedChainReader implements ChainReader, FollowSink, AutoC
   }
 
   /**
+   * RELAY-1: atomically re-anchor the (egress) window at {@code block} as the sole new anchor —
+   * clear the stale tail and install this FULL block (with body) in ONE synchronized step, so the
+   * served window is NEVER observably empty. This is the EGRESS bounded-tip re-anchor's install
+   * ({@link com.zw3rk.bean.node.follow.FollowPolicy#boundedTipReanchor}): when a resume sits
+   * too deep below the producer tip, the egress jumps to the producer's leading tip and installs
+   * that tip block here, so {@code tip() != ORIGIN} and downstream peers carry the chain
+   * immediately.
+   *
+   * <p>Unlike {@link #reanchorAhead} (the swarm laggard's advance-only, body-on-demand header
+   * install), this is the sole-upstream authority's re-anchor: it stores a body and does not
+   * require the block to be strictly ahead (a producer reorg may re-anchor at an equal/lower height
+   * on a different fork). Because it replaces the window atomically and never leaves it empty, it
+   * cannot open the #33 {@code relayTipSlot=-1} cascade nor strand parked downstream peers on a
+   * momentarily empty window (the RELAY-1 fleet-collapse the old {@code rollbackTo(ORIGIN)} wipe
+   * caused). Returns {@code true} (it always installs).
+   */
+  public boolean reanchorTo(ChainDb.Block block) {
+    TipArrival arrival;
+    synchronized (this) {
+      window.clear();
+      byHash.clear();
+      byNumber.clear();
+      bodies.clear();
+      Entry entry =
+          new Entry(
+              block.blockNo(), block.slotNo(), block.hash(), block.prevHash(), block.header());
+      window.addLast(entry);
+      byHash.put(key(entry.hash()), entry);
+      byNumber.put(entry.blockNo(), entry);
+      bodies.put(entry.hash(), block.body()); // the store copies
+      bumpTip();
+      arrival = buildArrival(block.blockNo(), block.slotNo(), block.hash(), VIA_REANCHOR);
+    }
+    emitArrival(arrival);
+    return true;
+  }
+
+  /**
    * Roll the window back so {@code point} becomes the tip, dropping every later block (and its
    * body). {@link Point#ORIGIN} clears the window. Returns {@code false} when {@code point} is not
    * a (non-origin) block we still hold.
