@@ -24,6 +24,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * The chain database: the most recent {@code k} blocks live in an in-memory, rollback-able
@@ -127,15 +129,29 @@ public final class ChainDb implements AutoCloseable {
   private final Thread syncer;
 
   // Tip-change event source. A monotone counter, bumped under the instance monitor on every forward
-  // append, lets a reader BLOCK until the chain grows instead of polling: ChainSync serves a forged
-  // block to every parked peer the instant addBlock fires notifyAll, with no poll latency. Guarded
-  // by `this` — the same monitor that already serialises every mutation and volatile-fragment read.
-  private long tipVersion;
-  private boolean closed;
+  // append/rollback, lets a reader BLOCK until the chain grows instead of polling: ChainSync serves
+  // a forged/followed block to every parked peer the instant it changes, with no poll latency.
+  // Written only under `this` (so ++ is a safe single-writer read-modify-write); volatile so the
+  // dedicated tip-change waiters below can read it WITHOUT the `this` monitor. `closed` is likewise
+  // written once under `this` and read volatile off it.
+  private volatile long tipVersion;
+  private volatile boolean closed;
+
+  // PERF-15 — a DEDICATED tip-change condition, separate from the `this` monitor. Parked ChainSync
+  // responders wait here (awaitTipChange); a forward append/rollback signals it (signalTipChanged),
+  // published after the volatile tipVersion bump. This decouples the responder wake herd from the
+  // block-adoption/settle monitor: waking responders no longer contends on `this`, and settle /
+  // backpressure activity on `this` (whose notifyAll used to wake the whole herd) never touches this
+  // condition, so it can no longer spuriously wake a parked responder. Lock order is always
+  // this → tipLock (the signalers hold `this`); awaitTipChange takes ONLY tipLock, so no cycle.
+  private final ReentrantLock tipLock = new ReentrantLock();
+  private final Condition tipChanged = tipLock.newCondition();
 
   // Count of producers parked in addBlock on the backlog high-watermark; the settler only fires its
-  // post-settle notifyAll when this is > 0, so heavy settling never spuriously wakes ChainSync
-  // waiters (they key on tipVersion, which the settler does not change). Guarded by `this`.
+  // post-settle notifyAll when this is > 0, so heavy settling does not needlessly wake the settler /
+  // awaitSettled waiters. ChainSync responders are, since PERF-15, parked on the dedicated
+  // tip-change condition rather than `this`, so a settle notifyAll can never reach them at all
+  // (the settler does not change the tip). Guarded by `this`.
   private int backpressureWaiters;
 
   public ChainDb(ImmutableDb immutable, int k) {
@@ -200,10 +216,13 @@ public final class ChainDb implements AutoCloseable {
     recentByHash.put(key(stored.hash()), stored);
     recentByNumber.put(stored.blockNo(), stored);
     tipVersion++;
-    // Wake (a) ChainSync servers parked in awaitTipChange — announce the new tip at once — and (b)
-    // the settler, in case this push took the fragment past k. NOT settling inline is the whole
-    // point: the announce above does not wait on the ~ms disk append.
+    // Wake the settler (in case this push took the fragment past k) and any backpressure waiter on
+    // the `this` monitor. NOT settling inline is the whole point: the announce does not wait on the
+    // ~ms disk append.
     notifyAll();
+    // Announce the new tip to parked ChainSync responders on the DEDICATED condition (PERF-15), not
+    // the `this` herd — so responders wake without contending on the block-adoption/settle monitor.
+    signalTipChanged();
     return true;
   }
 
@@ -232,8 +251,8 @@ public final class ChainDb implements AutoCloseable {
    * <em>before</em> a {@link #nextHeader} check, then pass it to {@link #awaitTipChange} so a block
    * that lands in between is not missed.
    */
-  public synchronized long tipVersion() {
-    return tipVersion;
+  public long tipVersion() {
+    return tipVersion; // volatile read — no monitor needed (PERF-15)
   }
 
   /**
@@ -243,8 +262,8 @@ public final class ChainDb implements AutoCloseable {
    * turning the wait into a CPU-bound busy-spin that pins a virtual-thread carrier. Mirrors {@code
    * WindowedChainReader.isClosed()}.
    */
-  public synchronized boolean isClosed() {
-    return closed;
+  public boolean isClosed() {
+    return closed; // volatile read — no monitor needed (PERF-15)
   }
 
   /**
@@ -254,19 +273,39 @@ public final class ChainDb implements AutoCloseable {
    * replacement for a poll loop: the {@code notifyAll} in {@link #addBlock} releases waiters the
    * instant a block is adopted/forged.
    */
-  public synchronized void awaitTipChange(long lastSeenVersion, java.time.Duration timeout) {
+  public void awaitTipChange(long lastSeenVersion, java.time.Duration timeout) {
     long deadlineNanos = System.nanoTime() + timeout.toNanos();
-    while (tipVersion == lastSeenVersion && !closed) {
-      long remainingMillis = (deadlineNanos - System.nanoTime()) / 1_000_000L;
-      if (remainingMillis <= 0) {
-        return; // timed out
+    // Park on the DEDICATED tip-change condition, not the instance monitor (PERF-15): a
+    // forged/followed block signals this condition alone, so the responder wake does not contend on
+    // `this` and settle/backpressure activity on `this` never wakes us. tipVersion/closed are
+    // volatile and published before the signal, so this is the textbook missed-wakeup-free condition
+    // pairing (the signaller can only run signalAll once we have released tipLock inside awaitNanos).
+    tipLock.lock();
+    try {
+      while (tipVersion == lastSeenVersion && !closed) {
+        long remainingNanos = deadlineNanos - System.nanoTime();
+        if (remainingNanos <= 0) {
+          return; // timed out
+        }
+        try {
+          tipChanged.awaitNanos(remainingNanos);
+        } catch (InterruptedException interrupted) {
+          Thread.currentThread().interrupt();
+          return;
+        }
       }
-      try {
-        wait(remainingMillis);
-      } catch (InterruptedException interrupted) {
-        Thread.currentThread().interrupt();
-        return;
-      }
+    } finally {
+      tipLock.unlock();
+    }
+  }
+
+  /** Wake every ChainSync responder parked in {@link #awaitTipChange} (PERF-15). */
+  private void signalTipChanged() {
+    tipLock.lock();
+    try {
+      tipChanged.signalAll();
+    } finally {
+      tipLock.unlock();
     }
   }
 
@@ -477,7 +516,8 @@ public final class ChainDb implements AutoCloseable {
    */
   private void signalTipRolledBack() {
     tipVersion++;
-    notifyAll();
+    notifyAll(); // wake `this`-monitor waiters (settler/backpressure), preserving prior behaviour
+    signalTipChanged(); // and the dedicated tip-change condition, so responders emit RollBackward now
   }
 
   /**
@@ -845,8 +885,9 @@ public final class ChainDb implements AutoCloseable {
   public void close() {
     synchronized (this) {
       closed = true;
-      notifyAll();
+      notifyAll(); // release the settler / backpressure waiters parked on `this`
     }
+    signalTipChanged(); // and any ChainSync responder parked on the dedicated tip-change condition
     try {
       settler.join();
     } catch (InterruptedException interrupted) {
