@@ -115,7 +115,16 @@ final class SwarmPeers {
     if (appName == null || appName.isBlank()) {
       return null;
     }
-    return new SwarmPeers(appName + ".internal", localIpv6Addresses(), SwarmPeers::resolveAaaa);
+    String internalName = internalDnsName(appName, System.getenv("FLY_PROCESS_GROUP"));
+    return new SwarmPeers(internalName, localIpv6Addresses(), SwarmPeers::resolveAaaa);
+  }
+
+  /**
+   * The fly 6PN internal DNS name whose AAAA records are this machine's swarm peers. TODO(RELAY-5):
+   * scope to the caller's own process group.
+   */
+  static String internalDnsName(String appName, String processGroup) {
+    return appName + ".internal";
   }
 
   /** System DNS AAAA resolution: all IPv6 addresses {@code name} resolves to. */
