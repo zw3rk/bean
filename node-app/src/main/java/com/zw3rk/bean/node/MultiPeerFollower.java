@@ -701,6 +701,13 @@ public final class MultiPeerFollower {
   private final Point fallbackStart;
   private final long reconnectBackoffMillis;
   private final Map<String, PeerSession> sessions = new ConcurrentHashMap<>();
+  // FOLLOW-1 (2026-07-13 review §A): the sessions with a reorg body fetch currently in flight — a
+  // live BlockFetch reader on the channel, possibly one a budget expiry abandoned but could NOT
+  // interrupt (MuxChannel.receive parks in awaitUninterruptibly). Single-flighted so a second
+  // fetchRange never runs concurrently on the same session and poisons the channel (two readers
+  // stealing each other's messages). Keyed by session identity; the slot is released only when the
+  // fetch TRULY completes (budgetedSessionFetch's whenComplete), never on the mere budget timeout.
+  private final Set<PeerSession> fetchInFlight = ConcurrentHashMap.newKeySet();
   private final Object selectionMonitor = new Object();
   private long adopted; // guarded by selectionMonitor; for throttled progress logging
   // #183 (LF-2): the last wall-clock time a trusted-peer deep-fork RE-ANCHOR was attempted, per
@@ -3098,30 +3105,79 @@ public final class MultiPeerFollower {
   }
 
   /**
+   * FOLLOW-1 (2026-07-13 review §A): run a session body fetch under the reorg budget, releasing the
+   * session's single-flight slot ({@link #fetchInFlight}) only when the fetch TRULY completes —
+   * success, failure, OR the eventual return of a reader a budget timeout abandoned (a mux read
+   * parked in {@code awaitUninterruptibly} cannot be interrupted, so it stays live on the channel).
+   * On budget expiry we return empty but KEEP the slot held, so the next tick single-flights instead
+   * of issuing a second concurrent {@code fetchRange} on the same still-live channel. The caller
+   * must already hold the slot ({@code fetchInFlight.add(session)} returned true). Unlike {@link
+   * #withinBudget} this tracks true completion via a {@link java.util.concurrent.CompletableFuture}
+   * — a plain {@code Future.cancel(true)} cannot, which is exactly why the abandoned reader lingers.
+   */
+  private Optional<List<byte[]>> budgetedSessionFetch(
+      PeerSession session, java.util.concurrent.Callable<Optional<List<byte[]>>> fetch) {
+    java.util.concurrent.CompletableFuture<Optional<List<byte[]>>> cf =
+        java.util.concurrent.CompletableFuture.supplyAsync(
+            () -> {
+              try {
+                return fetch.call();
+              } catch (Exception e) {
+                return Optional.<List<byte[]>>empty(); // a throwing fetch is a failed fetch
+              }
+            },
+            REORG_FETCH_POOL);
+    // Release the single-flight slot exactly when the underlying read finishes — NOT on timeout: the
+    // abandoned reader is what still holds the channel, so the slot must outlive the budget wait.
+    cf.whenComplete((r, e) -> fetchInFlight.remove(session));
+    try {
+      return cf.get(REORG_FETCH_BUDGET_MILLIS, java.util.concurrent.TimeUnit.MILLISECONDS);
+    } catch (java.util.concurrent.TimeoutException te) {
+      return Optional.empty(); // abandoned to its vthread; the slot stays held until whenComplete
+    } catch (InterruptedException ie) {
+      Thread.currentThread().interrupt();
+      return Optional.empty();
+    } catch (java.util.concurrent.ExecutionException ee) {
+      return Optional.empty(); // the fetch threw — a failed fetch, retried next tick
+    }
+  }
+
+  /**
    * Fetch the whole run's bodies from this peer in ONE batched BlockFetch (fetch-on-select), then
    * bundle them with their validated headers. Empty (→ retry on reconnect) if the fetch came up
    * short — e.g. the relay dropped mid-batch — or a body does not match the header that names it.
    */
-  private ChainDbReorgExecutor.BranchBuilder branchBuilderFor(PeerSession session) {
+  ChainDbReorgExecutor.BranchBuilder branchBuilderFor(PeerSession session) {
     return headers -> {
       if (headers.isEmpty()) {
         return Optional.of(List.of());
       }
       BlockHeader first = headers.get(0);
       BlockHeader last = headers.get(headers.size() - 1);
+      // FOLLOW-1 (2026-07-13 review §A): single-flight the fetch per SESSION. On budget expiry the
+      // read below is abandoned to its vthread — but MuxChannel.receive parks in
+      // awaitUninterruptibly, so f.cancel(true) cannot interrupt it and the reader stays LIVE on the
+      // channel. A second fetchRange on the SAME session (the next tick re-picking the same winner,
+      // or the eager path which also routes through here) then runs two concurrent BlockFetch
+      // readers that steal each other's messages — a poisoned channel until forceReconnectAll. So
+      // while a fetch is in flight, skip this one and retry next tick; the slot is released only when
+      // the read TRULY completes (budgetedSessionFetch's whenComplete), never on the mere timeout.
+      if (!fetchInFlight.add(session)) {
+        logFetchFailure(headers, "single-flight — a prior body fetch is still in flight on the session");
+        return Optional.empty();
+      }
       // #125: bound the fetch so a hung/slow peer cannot hold selectionMonitor for the full 60 s
       // mux
       // timeout (which froze the adopted tip → forge-on-fork orphans + deep reorgs). On budget
       // expiry the read is abandoned to its own vthread and we fall through to CANNOT_FETCH below.
       Optional<List<byte[]>> fetched =
-          withinBudget(
+          budgetedSessionFetch(
+              session,
               () ->
                   Optional.ofNullable(
                       session.fetchRange(
                           Point.at(first.slot(), first.headerHash()),
-                          Point.at(last.slot(), last.headerHash()))),
-              REORG_FETCH_BUDGET_MILLIS,
-              REORG_FETCH_POOL);
+                          Point.at(last.slot(), last.headerHash()))));
       if (fetched.isEmpty()) {
         // #184b: no bodies at all in the budget window — a TIMEOUT/abandoned or a null fetch. This
         // is
