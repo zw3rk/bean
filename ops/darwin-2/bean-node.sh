@@ -79,7 +79,7 @@ case "$NET" in
   leios)
     # leios-supervisor.sh is the LIVE launcher (it owns the Musashi genesis-refresh); keep this case in
     # SYNC with it (bundle + --protocol-major) so a bean-node.sh-launched leios never reverts the config.
-    BUNDLE=$BASE/cardano-bean-958885d53-darwin-arm64                    # tip-currency: LF-1..9 + σ-4 #193 persist EB tx bodies (EbTxStore) + EB-aware boot CertState re-fold → EB-carried delegations survive a restart (fixes the σ-fold delegation-drop) + --relay + watchdog. NEEDS a one-time refold-from-genesis to re-credit the already-dropped delegations.
+    BUNDLE=$BASE/cardano-bean-0f407fc5d-darwin-arm64                    # tip-currency: LF-1..9 + σ-4 #193 EbTxStore persist EB tx bodies at OBSERVE-time (LeiosRelayStore.putTxs, not fold-time — the demo-wire EB arrives async after RB adoption) + EB-aware boot CertState re-fold → EB-carried delegations survive a restart. + --relay + watchdog.
     cd "$BASE/leios" || exit 1                                          # db → ~/bean/leios/db/leios
     rm -f "$BASE/leios/db/leios/node.socket" 2>/dev/null || true
     # SINGLE-WRITER GUARD (multi-writer db corruption RCA a09faa6f): reap any orphaned leios JVM
