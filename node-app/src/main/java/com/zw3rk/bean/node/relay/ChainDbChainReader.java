@@ -165,8 +165,12 @@ public final class ChainDbChainReader implements ChainReader {
     // #169 (Lat-1): answer the BlockFetch of a just-forged block from the fast path so the pull is
     // servable at forge-time, before/without a ChainDB read. Byte-identical to the ChainDB body
     // (the buffer holds the SAME cardanoBlock bytes). Any other point falls through to the ChainDB.
+    // PERF-13: borrow the buffered bytes (no per-hit clone) — the BlockFetch serve path only
+    // serialises them to the wire (read-only), exactly as the ChainDB fall-through below already
+    // hands out the settled block's body by reference; N peers pulling the just-forged block no
+    // longer each pay a full-body copy at the latency-critical instant.
     if (announceBuffer.isPresent()) {
-      Optional<byte[]> fast = announceBuffer.get().blockAt(point);
+      Optional<byte[]> fast = announceBuffer.get().blockAtBorrowed(point);
       if (fast.isPresent()) {
         return fast;
       }

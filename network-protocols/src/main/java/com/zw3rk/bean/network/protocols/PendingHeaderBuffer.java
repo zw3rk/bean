@@ -109,10 +109,35 @@ public final class PendingHeaderBuffer {
    * The forged block bytes, if {@code point} is exactly the pending block's point (for the
    * subsequent BlockFetch). Returns a copy so the buffered bytes cannot be mutated. Empty otherwise
    * (nothing pending, or a different point). A lock-free volatile read.
+   *
+   * <p>Prefer {@link #blockAtBorrowed} on the hot BlockFetch serve path, where the caller only
+   * serialises the bytes to the wire (read-only) and the per-hit clone this method pays is pure
+   * waste — see PERF-13.
    */
   public Optional<byte[]> blockAt(Point point) {
     Pending p = pending.get();
     return p != null && p.point().equals(point) ? Optional.of(p.block().clone()) : Optional.empty();
+  }
+
+  /**
+   * PERF-13: the forged block bytes for the subsequent BlockFetch, <b>borrowed — not copied</b>. If
+   * {@code point} is exactly the pending block's point, returns the buffer's own array by reference;
+   * empty otherwise. A lock-free volatile read.
+   *
+   * <p><b>Borrow contract (trust boundary).</b> The returned array is the live buffered reference,
+   * so the caller MUST treat it as strictly read-only — serialise it to the wire, never mutate it.
+   * This is safe by construction: {@link #publish} stores defensively-copied bytes and the single
+   * producer only ever <em>supersedes the whole immutable carrier atomically</em> (never mutates a
+   * published array in place), so a borrowed array is never rewritten under a reader. At the tip N
+   * peers pull the just-forged block at the most latency-critical instant; each per-hit clone
+   * (which {@link #blockAt} pays) is a full-body copy off the serve path here. The relay's serve
+   * boundary already hands out the settled store's block bytes by reference on the fall-through
+   * path, so borrowing here is consistent with it. A caller that cannot honour read-only must use
+   * {@link #blockAt}.
+   */
+  public Optional<byte[]> blockAtBorrowed(Point point) {
+    Pending p = pending.get();
+    return p != null && p.point().equals(point) ? Optional.of(p.block()) : Optional.empty();
   }
 
   /**
