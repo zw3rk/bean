@@ -28,6 +28,7 @@ import com.zw3rk.bean.storage.ImmutableDb;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -226,6 +227,52 @@ final class FromGenesisCertStateReplayTest {
           100L,
           tracker.liveDelegatedStake(poolHex),
           "the funded+delegated UTxO stake (σ numerator) must reflect the replayed history");
+    }
+  }
+
+  @Test
+  void ebCarriedDelegationIsCreditedByTheEbAwareReplay(@TempDir Path dir) {
+    // #193 (RCA #189): on a Linear-Leios net the stake_delegation cert lands in an ENDORSER BLOCK,
+    // not the ranking block. The RB registers the pool + funds the delegator; the delegation lives
+    // only in the EB. The 2-arg RB-only replay therefore DROPS it (σ=0 — the bug), while the 3-arg
+    // EB-aware overload — fed the EB tx bodies keyed by the RB's slot (what EbTxStore persists) —
+    // credits it. This is the replay-level seam; Regression_193 pins the full persist-and-restart.
+    byte[] poolId = filled(28, 0xAA);
+    String poolHex = HEX.formatHex(poolId);
+    byte[] cred = filled(28, 0x55);
+    byte[] delegation = delegationBody(cred, poolId); // the EB-carried cert
+    try (ChainDb db = open(dir)) {
+      // block 0 (stored slot 100): register P + fund C in the RANKING block — no delegation here.
+      addStored(
+          db,
+          0,
+          dijkstraBlock(
+              100L,
+              filled(32, 0xC0),
+              poolRegBody(poolId, filled(32, 0x01)),
+              bodyWithOutput(baseAddress(0x55), 100L)));
+      addStored(db, 1, dijkstraBlock(200L, filled(32, 0xC0), plainBody()));
+
+      // RB-only (2-arg): the delegation is invisible — the #189 drop.
+      LedgerStateTracker rbOnly = new LedgerStateTracker();
+      FromGenesisCertStateReplay.rebuild(db, rbOnly);
+      assertTrue(rbOnly.isPoolRegistered(poolHex), "the RB-carried pool-reg is folded either way");
+      assertEquals(
+          0L, rbOnly.liveDelegatedStake(poolHex), "RB-only replay drops the EB-carried delegation");
+
+      // EB-aware (3-arg): the EB delegation for the RB's slot (100) is folded → the pool is
+      // credited.
+      LedgerStateTracker ebAware = new LedgerStateTracker();
+      FromGenesisCertStateReplay.rebuild(
+          db, ebAware, slot -> slot == 100L ? Optional.of(List.of(delegation)) : Optional.empty());
+      assertEquals(
+          Optional.of(poolHex),
+          ebAware.ledgerState().delegatedPool(Credential.keyHash(cred)),
+          "the EB-aware replay rebuilds the EB-carried delegation");
+      assertEquals(
+          100L,
+          ebAware.liveDelegatedStake(poolHex),
+          "the funded+delegated stake (σ numerator) reflects the EB-carried delegation");
     }
   }
 
