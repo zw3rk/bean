@@ -51,7 +51,13 @@ final class Segment implements AutoCloseable {
       long bodyOffset,
       int bodyLen) {}
 
-  /** Materialised header + body bytes read back from the segment. */
+  /**
+   * Materialised header + body bytes read back from the segment. A zero-copy owned-array carrier
+   * (PERF-4/5): the arrays are freshly allocated per {@link #read} ({@code ByteBuffer.allocate}) and
+   * exclusively owned by the returned instance, so the caller ({@link ImmutableDb#read}) borrows
+   * them straight into a {@code StoredBlock} without a further clone. No defensive copy on
+   * construction or accessor — treat the arrays as read-only after handoff.
+   */
   record HeaderBody(byte[] header, byte[] body) {}
 
   private static final int RECORD_PREFIX =
@@ -221,6 +227,10 @@ final class Segment implements AutoCloseable {
         channel.force(false); // fsync the settled block so a crash cannot lose it (C-2)
       }
       observe(blockNo, slotNo);
+      // Clone the hash into the Located (→ the long-lived heap index Entry). This IS a true trust
+      // boundary (PERF-4/5): `hash` is the caller's transient array, but the Entry it seeds lives
+      // for the block's entire retained lifetime, so the index must own an independent copy — the
+      // header/body are written to disk here, not retained, so they are never copied on append.
       return new Located(
           blockNo, slotNo, hash.clone(), headerOffset, header.length, bodyOffset, body.length);
     } catch (IOException e) {

@@ -184,6 +184,12 @@ public final class ChainDb implements AutoCloseable {
     if (tipHash != null && !java.util.Arrays.equals(tipHash, block.prevHash())) {
       return false; // does not extend our chain
     }
+    // Borrow the Block's arrays into the StoredBlock rather than re-cloning them (PERF-4/5): the
+    // Block record already cloned hash/header/body at its own trust boundary (a public-API caller
+    // may retain/mutate the originals it passed to `new Block(...)`), so these are private, immutable
+    // arrays for this block's lifetime — a second copy here, inside the synchronized announce path,
+    // was pure young-gen waste. The StoredBlock never outlives the invariant that Block's arrays are
+    // never mutated after construction.
     StoredBlock stored =
         new StoredBlock(
             block.blockNo(), block.slotNo(), block.hash(), block.header(), block.body());

@@ -61,14 +61,30 @@ public final class ImmutableDb implements AutoCloseable {
    * A stored block together with its chain position. {@code header} is the verbatim ns8-tagged
    * header (as ChainSync delivered it) and {@code body} the whole block, so the relay re-serves
    * both byte-for-byte. Materialised on demand from an {@link Entry} by reading the owning segment.
+   *
+   * <p><b>Owned-array borrow (PERF-4/5).</b> Unlike the codebase's default record convention, this
+   * compact constructor deliberately does <em>not</em> defensively clone {@code hash}/{@code
+   * header}/{@code body}: it <em>borrows</em> them. A block body can be up to ~90 KB and a settled
+   * block is materialised on every relay serve, so re-cloning here — on top of the fresh arrays the
+   * source already allocated — was the dominant steady young-gen feeder behind the leios GC tail
+   * (the 2026-07-13 deep review, PERF-4/5). The borrow is sound because {@code StoredBlock} is only
+   * ever constructed from arrays the caller <em>exclusively owns and never mutates after handoff</em>:
+   *
+   * <ul>
+   *   <li>{@link #read} passes bytes freshly read from the segment ({@link Segment.HeaderBody},
+   *       backed by private {@code ByteBuffer.allocate} arrays) — nothing else references them; the
+   *       long-lived index {@link Entry#hash()} it also passes is cloned by the caller first, so the
+   *       returned block never aliases the heap index.
+   *   <li>{@code ChainDb.addBlock} passes a {@code ChainDb.Block}'s arrays, which that record already
+   *       cloned at its own trust boundary (a public API caller may retain/mutate the originals) —
+   *       so they are private and immutable for this block's lifetime.
+   * </ul>
+   *
+   * <p><b>Contract:</b> arrays handed to this constructor become owned by the block and MUST NOT be
+   * mutated thereafter; the accessors return the internal references (read-only, per the codebase
+   * convention). Callers holding a caller-mutable array must clone before constructing.
    */
-  public record StoredBlock(long blockNo, long slotNo, byte[] hash, byte[] header, byte[] body) {
-    public StoredBlock {
-      hash = hash.clone();
-      header = header.clone();
-      body = body.clone();
-    }
-  }
+  public record StoredBlock(long blockNo, long slotNo, byte[] hash, byte[] header, byte[] body) {}
 
   /** The heap-resident index entry: chain position, owning segment id, and offsets — no bytes. */
   private record Entry(
@@ -322,7 +338,12 @@ public final class ImmutableDb implements AutoCloseable {
     if (hb == null) {
       return Optional.empty(); // segment retired mid-read (being pruned) — treat as absent
     }
-    return Optional.of(new StoredBlock(e.blockNo(), e.slotNo(), e.hash(), hb.header(), hb.body()));
+    // Borrow the freshly-read header/body (Segment allocates them per read; nothing else holds
+    // them — PERF-4/5). But CLONE the hash: e.hash() is the long-lived heap index Entry's array, so
+    // handing it out raw would alias every returned block to the index — the one non-owned array on
+    // this path. The 32-byte clone is negligible against the eliminated header+body copies.
+    return Optional.of(
+        new StoredBlock(e.blockNo(), e.slotNo(), e.hash().clone(), hb.header(), hb.body()));
   }
 
   /** Publish a located record into both indices and advance the tip. */
