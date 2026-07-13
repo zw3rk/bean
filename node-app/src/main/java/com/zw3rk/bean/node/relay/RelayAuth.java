@@ -48,6 +48,15 @@ import java.util.Set;
  * Fresh nonce per connection ⇒ no replay; the {@code DOMAIN} tag separates the signed challenge
  * from anything else the relay-auth key signs. The relay holds only the public cold vkey (no
  * secret), and the producer never exposes its cold key (that signed the cert offline, once).
+ *
+ * <p><b>Known limitation — no channel binding (RELAY-8).</b> The signature covers {@code DOMAIN ‖
+ * magic ‖ nonce} only, not the underlying transport. An <em>on-path</em> attacker could therefore
+ * proxy our challenge to the real producer, relay the producer's valid response, and then inject
+ * its own bytes on the (plaintext) mux — a diffusion-DoS window, though peers still validate every
+ * header/block so no unvalidated chain is ever adopted. Practical risk is low (it needs an on-path
+ * position on the 6PN/anycast link), and this is consistent with the design note. A future
+ * hardening binds the auth to the channel — a transcript hash over the negotiated bearer, or a MAC
+ * key derived from the response — or runs the producer↔relay link over a private overlay.
  */
 public final class RelayAuth {
 
