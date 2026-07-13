@@ -98,14 +98,21 @@ public final class MempoolTxProvider implements TxProvider {
     // de-duplicate by txid so a drain cannot make us skip a freshly-submitted tx.
     List<Mempool.Tx> snapshot = mempool.snapshot();
     List<Entry> out = new ArrayList<>();
+    // DIFF-7 (#PERF-10): the txids LIVE in this snapshot. We retain `announced` to exactly this set
+    // at the end of the round, so the dedup memory stays O(mempool size) instead of accumulating
+    // one 64-char String per tx EVER announced on a long-lived duplex (tens of MB/day at mainnet
+    // rates — a slow OOM on the 256 MB fly tier). A drained tx drops out of `announced` because it
+    // is gone from the snapshot and can never be re-served; the only consequence is that a tx which
+    // drains and is later RE-ADMITTED (a rare rollback) is announced a second time — harmless.
+    Set<String> live = new LinkedHashSet<>(Math.max(16, snapshot.size() * 2));
     int withheld = 0;
     for (Mempool.Tx tx : snapshot) {
-      if (out.size() >= max) {
-        break;
-      }
       byte[] txId = tx.transaction().txId();
       String key = HEX.formatHex(txId);
-      if (announced.contains(key)) {
+      live.add(key);
+      // Keep scanning past `max` (to complete `live` for the retain below), but do no more announce
+      // work once this round is full, and never re-announce a txid already sent to this peer.
+      if (out.size() >= max || announced.contains(key)) {
         continue;
       }
       if (relaxedLocalOnly && !mempool.isLocalOrigin(txId)) {
@@ -124,6 +131,9 @@ public final class MempoolTxProvider implements TxProvider {
         out.add(new Entry(txId, TxSubmission2.txWireSize(cbor.get().length), cbor.get()));
       }
     }
+    // DIFF-7: drop every announced txid no longer in the live snapshot — this is what bounds the
+    // set to the mempool size across a days-long connection (see the `live` comment above).
+    announced.retainAll(live);
     if (TRACE && out.isEmpty() && withheld > 0 && !warnedWithheld) {
       warnedWithheld = true;
       System.err.println(
