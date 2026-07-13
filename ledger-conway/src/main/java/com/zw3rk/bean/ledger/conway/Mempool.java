@@ -24,6 +24,7 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -297,16 +298,24 @@ public final class Mempool {
   private SlotTime slotTime;
   private final long maxBytes;
   private boolean fullValidation; // false => relaxed (witnesses only, no tip UTxO)
-  private final List<Tx> accepted = new ArrayList<>();
-  private final Set<String> acceptedIds = new LinkedHashSet<>(); // tx-id hexes, for dedup / hasTx
-  private final Map<String, Tx> acceptedById = new HashMap<>(); // tx-id hex -> Tx, for O(1) removal
+
+  /**
+   * The held transactions, keyed by tx-id hex (PERF-8). A {@link LinkedHashMap} gives O(1)
+   * membership/removal — a confirmed tx is dropped by key when its block is adopted, without the
+   * O(n) list scan+shift the former {@code List<Tx>} paid per id — while iterating in <b>arrival
+   * order</b> ({@code values()}), the order block inclusion, TxSubmission2 announcement and forge
+   * input all rely on. Replaces the former {@code List<Tx> accepted} + {@code LinkedHashSet<String>
+   * acceptedIds} (dedup/hasTx) + {@code HashMap<String,Tx> acceptedById} triple with one structure
+   * that serves all three roles. The key is {@code HEX.formatHex(txId)}.
+   */
+  private final LinkedHashMap<String, Tx> accepted = new LinkedHashMap<>();
 
   /**
    * LF-7 (#186): tx-id hexes of transactions that entered the mempool by a <b>local</b> submission
    * (N2C {@code LocalTxSubmission} — the operator's own {@code cardano-cli transaction submit}), as
    * opposed to a transaction pulled from a peer over N2N {@code TxSubmission2}. A subset of {@code
-   * acceptedIds}, kept aligned with it (marked in {@link #store}, dropped in {@link #remove}/{@link
-   * #evictToFit}, cleared/rebuilt with the mempool).
+   * accepted}'s keys, kept aligned with it (marked in {@link #store}, dropped in {@link
+   * #remove}/{@link #evictToFit}, cleared/rebuilt with the mempool).
    *
    * <p>Relaxed (witness-only) mode is the steady state of the from-genesis leios producer (it never
    * loads a snapshot, so full validation is never wired). {@link com.zw3rk.bean.ledger.conway
@@ -332,8 +341,8 @@ public final class Mempool {
   // TTL/age backstop (0 => disabled, the default). Age is measured in slots from FIRST admission.
   private long maxAgeSlots = 0;
   // tx-id hex -> the effective slot at which the tx was first admitted (the TTL clock). Kept
-  // aligned
-  // with acceptedById; cleared wherever the mempool is rebuilt, pruned in remove()/evictToFit().
+  // aligned with `accepted`; cleared wherever the mempool is rebuilt, pruned in
+  // remove()/evictToFit().
   private final Map<String, Long> admittedAtSlot = new HashMap<>();
 
   // Monotone version bumped (under the synchronized monitor) whenever a tx is accepted; lets
@@ -469,12 +478,10 @@ public final class Mempool {
     // Block-level diff recording is not needed — individual transactions are each
     // validated via applyTransaction (which doesn't use beginBlock/endBlock).
     this.fullValidation = true;
-    List<Tx> previous = List.copyOf(accepted);
+    List<Tx> previous = List.copyOf(accepted.values());
     Set<String> priorLocal = Set.copyOf(localOriginIds); // LF-7 (#186): survive the upgrade
     accepted.clear();
-    acceptedIds.clear();
     localOriginIds.clear();
-    acceptedById.clear();
     admittedAtSlot.clear();
     bytes = 0;
     rebuilding = true;
@@ -610,7 +617,7 @@ public final class Mempool {
       tx = tx.asDijkstraShape();
     }
     byte[] txId = tx.transaction().txId();
-    if (acceptedIds.contains(HEX.formatHex(txId))) {
+    if (accepted.containsKey(HEX.formatHex(txId))) {
       // already held — accept idempotently. A local re-submission upgrades a previously-relayed tx
       // to local-origin so it starts diffusing in relaxed mode (LF-7 / #186).
       if (localOrigin && localOriginIds.add(HEX.formatHex(txId))) {
@@ -692,7 +699,7 @@ public final class Mempool {
    */
   public synchronized boolean add(Tx tx) {
     byte[] txId = tx.transaction().txId();
-    if (acceptedIds.contains(HEX.formatHex(txId)) || bytes + tx.size() > maxBytes) {
+    if (accepted.containsKey(HEX.formatHex(txId)) || bytes + tx.size() > maxBytes) {
       return false;
     }
     if (validate(tx).isPresent()) {
@@ -704,7 +711,7 @@ public final class Mempool {
 
   /** Whether a transaction with this id (Blake2b-256 of the body) is already held. */
   public synchronized boolean hasTx(byte[] txId) {
-    return acceptedIds.contains(HEX.formatHex(txId));
+    return accepted.containsKey(HEX.formatHex(txId));
   }
 
   /**
@@ -775,7 +782,7 @@ public final class Mempool {
     Set<String> priorLocal = Set.copyOf(localOriginIds); // LF-7 (#186): survive the rebuild
     List<Tx> previous = new ArrayList<>(accepted.size());
     int aged = 0;
-    for (Tx tx : accepted) {
+    for (Tx tx : accepted.values()) {
       if (!isStale(tx, priorSlots, now)) {
         previous.add(tx);
       } else {
@@ -794,8 +801,6 @@ public final class Mempool {
       setTip(newTipUtxo);
     } else {
       accepted.clear();
-      acceptedIds.clear();
-      acceptedById.clear();
       localOriginIds.clear();
       admittedAtSlot.clear();
       bytes = 0;
@@ -845,7 +850,7 @@ public final class Mempool {
   private boolean readd(Tx tx, boolean localOrigin) {
     byte[] txId = tx.transaction().txId();
     String idHex = HEX.formatHex(txId);
-    if (acceptedIds.contains(idHex)) {
+    if (accepted.containsKey(idHex)) {
       return false; // duplicate within the survivor set — not a loss, skip quietly
     }
     if (bytes + tx.size() > maxBytes) {
@@ -890,10 +895,8 @@ public final class Mempool {
     int removed = 0;
     for (byte[] id : ids) {
       String idHex = hex.formatHex(id);
-      Tx tx = acceptedById.remove(idHex);
+      Tx tx = accepted.remove(idHex); // O(1) keyed removal (PERF-8), was an O(n) list scan+shift
       if (tx != null) {
-        accepted.remove(tx);
-        acceptedIds.remove(idHex);
         localOriginIds.remove(idHex);
         admittedAtSlot.remove(idHex);
         bytes -= tx.size();
@@ -907,7 +910,7 @@ public final class Mempool {
 
   /** The accepted transactions, in arrival order (for block inclusion / serving). */
   public synchronized List<Tx> snapshot() {
-    return List.copyOf(accepted);
+    return List.copyOf(accepted.values());
   }
 
   /**
@@ -917,7 +920,7 @@ public final class Mempool {
    */
   public synchronized List<RawTx> bodyTxs() {
     List<RawTx> out = new ArrayList<>();
-    for (Tx tx : accepted) {
+    for (Tx tx : accepted.values()) {
       tx.toRawTx().ifPresent(out::add);
     }
     return out;
@@ -934,7 +937,7 @@ public final class Mempool {
    */
   public synchronized List<EndorserBlock.TxRef> ebTxRefs() {
     List<EndorserBlock.TxRef> out = new ArrayList<>(accepted.size());
-    for (Tx tx : accepted) {
+    for (Tx tx : accepted.values()) {
       byte[] rawBody = tx.rawBody(); // cloned by the accessor; null for validation-only txs
       if (rawBody != null) {
         out.add(new EndorserBlock.TxRef(Blake2b.hash256(rawBody), tx.size()));
@@ -948,7 +951,7 @@ public final class Mempool {
    */
   public synchronized List<byte[]> txIds() {
     List<byte[]> out = new ArrayList<>(accepted.size());
-    for (Tx tx : accepted) {
+    for (Tx tx : accepted.values()) {
       out.add(tx.transaction().txId());
     }
     return out;
@@ -1129,12 +1132,12 @@ public final class Mempool {
 
   /**
    * Capacity-pressure anti-wedge backstop (#135): make room for an {@code incoming}-byte tx by
-   * evicting the OLDEST held transactions (arrival order, {@code accepted.get(0)}), so a full
-   * mempool can never permanently reject new submits. Bounded by {@link #MAX_EVICTIONS} and by the
-   * mempool emptying; returns true once there is room. A single tx larger than {@code maxBytes} can
-   * never fit and returns false (the caller then rejects it, unchanged). Runs under the caller's
-   * monitor (invoked only from the synchronized {@link #admit}). Like {@link #remove}, it does not
-   * rebuild the working overlay — the next {@link #revalidate} reconciles it.
+   * evicting the OLDEST held transactions (arrival order, the first {@code accepted} entry), so a
+   * full mempool can never permanently reject new submits. Bounded by {@link #MAX_EVICTIONS} and by
+   * the mempool emptying; returns true once there is room. A single tx larger than {@code maxBytes}
+   * can never fit and returns false (the caller then rejects it, unchanged). Runs under the
+   * caller's monitor (invoked only from the synchronized {@link #admit}). Like {@link #remove}, it
+   * does not rebuild the working overlay — the next {@link #revalidate} reconciles it.
    *
    * <p>This deliberately deviates from cardano-node (which hard-rejects when full): it is a
    * defensive safety net, secondary to the follow-path drain ({@code MempoolPruneBlockSink}, #133)
@@ -1143,10 +1146,10 @@ public final class Mempool {
   private boolean evictToFit(long incoming) {
     int evicted = 0;
     while (bytes + incoming > maxBytes && !accepted.isEmpty() && evicted < MAX_EVICTIONS) {
-      Tx oldest = accepted.remove(0);
-      String idHex = HEX.formatHex(oldest.transaction().txId());
-      acceptedIds.remove(idHex);
-      acceptedById.remove(idHex);
+      // The eldest held tx is the first entry in insertion (arrival) order; remove it by key
+      // (O(1)).
+      String idHex = accepted.keySet().iterator().next();
+      Tx oldest = accepted.remove(idHex);
       localOriginIds.remove(idHex);
       admittedAtSlot.remove(idHex);
       bytes -= oldest.size();
@@ -1177,10 +1180,8 @@ public final class Mempool {
 
   private void store(Tx tx, byte[] txId, boolean localOrigin) {
     int before = accepted.size();
-    accepted.add(tx);
     String idHex = HEX.formatHex(txId);
-    acceptedIds.add(idHex);
-    acceptedById.put(idHex, tx);
+    accepted.put(idHex, tx); // id-keyed store (PERF-8); insertion order == arrival order
     admittedAtSlot.put(idHex, effectiveSlot()); // TTL clock: first-admission slot (#135)
     if (localOrigin) {
       localOriginIds.add(idHex); // LF-7 (#186): diffusible even while relaxed
@@ -1250,8 +1251,6 @@ public final class Mempool {
     // block-diff recorder, so beginBlock/endBlock are unnecessary for the setTip path.
     int before = this.accepted.size();
     this.accepted.clear();
-    this.acceptedIds.clear();
-    this.acceptedById.clear();
     this.localOriginIds.clear();
     this.admittedAtSlot.clear();
     this.bytes = 0;
