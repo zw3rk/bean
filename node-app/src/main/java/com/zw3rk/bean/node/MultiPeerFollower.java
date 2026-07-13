@@ -707,6 +707,11 @@ public final class MultiPeerFollower {
   // 0 ⇒ absent. The static --peers overload now routes through the same loop, so its heartbeat
   // advances too — the observable the FOLLOW-9 regression asserts (an operator can read it as well).
   private final AtomicLong reconcileTicks = new AtomicLong();
+  // FOLLOW-11: how many selection ticks threw a RuntimeException. The ticker MUST survive a transient
+  // selection failure (a decode error at the tip, a momentarily-closed ChainDb), but a PERSISTENT
+  // failure — the fork choice silently dead while the node looks alive — must be diagnosable, not
+  // swallowed. This counter + a throttled stderr line surface it. 0 ⇒ no selection tick has failed.
+  private final AtomicLong selectionTickErrors = new AtomicLong();
   private final Map<String, PeerSession> sessions = new ConcurrentHashMap<>();
   // FOLLOW-1 (2026-07-13 review §A): the sessions with a reorg body fetch currently in flight — a
   // live BlockFetch reader on the channel, possibly one a budget expiry abandoned but could NOT
@@ -1195,7 +1200,8 @@ public final class MultiPeerFollower {
    * if it beats ours. The BlockFetch + reorg happen HERE (and on peer flushes), never on the forge
    * thread, so the producer's mayForge stays a pure in-memory check and can never be stalled past a
    * slot boundary by a chain switch. Cheap no-op when already on the best chain. Exits when {@code
-   * running} goes false. Best-effort: a transient selection error never kills the ticker.
+   * running} goes false. Best-effort: a transient selection error never kills the ticker — but
+   * FOLLOW-11 makes such an error visible (counted + a throttled stderr line) instead of swallowed.
    */
   private Thread startSelectionTicker(BooleanSupplier running) {
     return Thread.ofVirtual()
@@ -1203,11 +1209,7 @@ public final class MultiPeerFollower {
         .start(
             () -> {
               while (running.getAsBoolean()) {
-                try {
-                  selectAndMaybeSwitch();
-                } catch (RuntimeException ignored) {
-                  // a transient selection failure must not stop the ticker
-                }
+                runSelectionTick(this::selectAndMaybeSwitch);
                 try {
                   Thread.sleep(SELECTION_TICK_MILLIS);
                 } catch (InterruptedException ie) {
@@ -1216,6 +1218,40 @@ public final class MultiPeerFollower {
                 }
               }
             });
+  }
+
+  /**
+   * FOLLOW-11: run one selection tick and, on a {@link RuntimeException}, <b>surface it</b> — bump
+   * {@link #selectionTickErrors} and emit one throttled stderr line — rather than swallowing it
+   * silently. A persistently-failing {@code selectAndMaybeSwitch} (a decode error at the tip, a
+   * closed {@link ChainDb}) previously left the cross-peer fork choice dead while the node still
+   * looked alive; now it is diagnosable. The tick's exception is never propagated, so the caller's
+   * loop always survives (a transient failure must not stop the ticker). Package-visible + action-
+   * injected so the swallow-vs-surface behaviour is unit-testable without a live selection.
+   *
+   * @param tick the tick action (normally {@code this::selectAndMaybeSwitch})
+   * @return {@code true} iff the tick threw (for tests/diagnostics); the loop continues either way
+   */
+  boolean runSelectionTick(Runnable tick) {
+    try {
+      tick.run();
+      return false;
+    } catch (RuntimeException ex) {
+      long n = selectionTickErrors.incrementAndGet();
+      // Throttle to powers of two (1, 2, 4, 8, …) so a hot failure loop cannot flood stderr, while
+      // the first failure — and a growing count — is always visible. A dead ticker is never silent.
+      if ((n & (n - 1)) == 0) {
+        System.err.printf(
+            "⚠ [chain-select] selection tick failed (%d total) — ticker survives, retrying: %s%n",
+            n, ex);
+      }
+      return true;
+    }
+  }
+
+  /** FOLLOW-11: how many selection ticks have thrown (0 ⇒ the fork choice has never failed). */
+  long selectionTickErrors() {
+    return selectionTickErrors.get();
   }
 
   /**
