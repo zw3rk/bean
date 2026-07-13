@@ -53,6 +53,14 @@ import com.zw3rk.bean.consensus.SelectView;
  * trails <em>wall-clock</em> by more than {@link #MAX_SLOTS_BEHIND_WALLCLOCK}, we refuse to lead. A
  * <em>fresh</em> signal at the same tip means the network genuinely is there (a real quiet stretch,
  * follow alive) and we still lead — so the backstop only fires when we are provably blind.
+ *
+ * <p><b>FORGE-3.</b> That wall-clock backstop is additionally gated on the validated
+ * peer-ahead-by-height signal ({@link #behindNetworkByHeight}): on a low-density net
+ * (leios/Musashi: f=0.05, 70-180 s gaps) the signal legitimately goes stale between blocks and a
+ * current head is legitimately far behind wall-clock even when it IS the true tip, so a stale
+ * signal + wall-clock lag with <em>no peer ahead</em> is a normal gap, not a blind follow — bean
+ * must still forge. The backstop fires only when a validated peer really is higher, mirroring the
+ * #177 recalibration of the {@link LegacySkip#TIP_TOO_STALE} floor.
  */
 public final class ForgeSyncGate {
 
@@ -288,16 +296,22 @@ public final class ForgeSyncGate {
       return LegacySkip.NONE; // ENFORCE: the event-driven veto owns the decision.
     }
     long netTip = Math.min(networkTipSlot, wallClockSlot);
+    // FORGE-3: the peer-ahead-by-height signal (#177) also gates the caught-up wall-clock backstop,
+    // not just the TIP_TOO_STALE floor. Computed once and threaded into caughtUp so a stale signal
+    // + a tip trailing wall-clock is treated as evidence of a blind/stalled follow ONLY when a
+    // validated peer really is ahead — never on a normal low-density gap where bean IS the head.
+    boolean behindByHeight = behindNetworkByHeight(ourTipView, bestCandidate, followingNetwork);
     if (!caughtUp(
         beanTipSlot,
         netTip,
         wallClockSlot,
         networkTipFresh,
         MAX_SLOTS_BEHIND,
-        MAX_SLOTS_BEHIND_WALLCLOCK)) {
+        MAX_SLOTS_BEHIND_WALLCLOCK,
+        behindByHeight)) {
       return LegacySkip.BEHIND_NETWORK;
     }
-    if (behindNetworkByHeight(ourTipView, bestCandidate, followingNetwork)) {
+    if (behindByHeight) {
       return LegacySkip.TIP_TOO_STALE;
     }
     if (!onBestValidatedChain(ourTipView, bestCandidate, abandonOwnForkAtEqualHeight, order)) {
@@ -531,6 +545,48 @@ public final class ForgeSyncGate {
       boolean networkTipFresh,
       long maxSlotsBehind,
       long maxSlotsBehindWallClock) {
+    // The height-less form: the wall-clock backstop is UNCONDITIONALLY active (no validated
+    // peer-height signal to gate it), preserving the pre-FORGE-3 behaviour for callers without a
+    // candidate chain (the height-less legacyForgeSkip overload and the direct unit tests).
+    return caughtUp(
+        beanTipSlot,
+        networkTipSlot,
+        wallClockSlot,
+        networkTipFresh,
+        maxSlotsBehind,
+        maxSlotsBehindWallClock,
+        /* behindNetworkByHeight= */ true);
+  }
+
+  /**
+   * FORGE-3: {@link #caughtUp} with the wall-clock backstop <b>gated on the validated
+   * peer-ahead-by-height signal</b>. The announced-tip axis (a peer's tip slot &gt; {@code
+   * maxSlotsBehind} ahead of ours) is unchanged — a peer that positively announces a higher slot is
+   * always trusted evidence bean is behind. But the second, wall-clock axis (a stale signal + a tip
+   * trailing wall-clock) now fires only when {@code behindNetworkByHeight} also holds.
+   *
+   * <p><b>Why.</b> On a low-density net (leios/Musashi: f=0.05, 1 s slots ⇒ 70-180 s block gaps)
+   * the signal legitimately goes stale between blocks (peers sit silent in {@code await-reply}) and
+   * a <em>current head</em> is legitimately far behind wall-clock — even when it IS the true tip.
+   * So the wall-clock axis alone is not evidence of a blind/stalled follow: a stale signal with no
+   * peer ahead is a normal inter-block gap, and bean MUST forge on the current head. The correct
+   * "we are behind" signal is the network, not the clock — {@link #behindNetworkByHeight} (a
+   * validated cross-peer candidate strictly higher, which a liar cannot inflate). This mirrors the
+   * exact #177 recalibration of the {@link LegacySkip#TIP_TOO_STALE} floor, applied here to the
+   * backstop too.
+   *
+   * @param behindNetworkByHeight whether a validated cross-peer candidate chain is strictly higher
+   *     than bean's tip (gates the wall-clock backstop; false ⇒ backstop suppressed, so a normal
+   *     low-density gap forges)
+   */
+  static boolean caughtUp(
+      long beanTipSlot,
+      long networkTipSlot,
+      long wallClockSlot,
+      boolean networkTipFresh,
+      long maxSlotsBehind,
+      long maxSlotsBehindWallClock,
+      boolean behindNetworkByHeight) {
     if (networkTipSlot < 0 && wallClockSlot < 0) {
       return true; // nothing known at all ⇒ no evidence we are behind (fail-open)
     }
@@ -550,10 +606,15 @@ public final class ForgeSyncGate {
     if (networkTipSlot >= 0 && networkTipSlot - beanTipSlot > maxSlotsBehind) {
       return false; // behind the best announced network tip (both ≥ 0: no overflow)
     }
-    if (!networkTipFresh
+    if (behindNetworkByHeight
+        && !networkTipFresh
         && wallClockSlot >= 0
         && wallClockSlot - beanTipSlot > maxSlotsBehindWallClock) {
-      return false; // stale signal + trailing wall-clock ⇒ blind/stalled follow, do not forge
+      // FORGE-3: a stale signal + trailing wall-clock is a blind/stalled follow ONLY when a
+      // validated peer is actually ahead by height. On a normal low-density gap (no peer ahead)
+      // this
+      // does not fire, so the current head forges rather than mis-skipping a winnable slot.
+      return false;
     }
     return true;
   }
