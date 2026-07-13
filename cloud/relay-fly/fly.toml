@@ -88,6 +88,9 @@ LEIOS_UPSTREAM_LISTEN = "4003"     # the darwin-2 leios producer DIALS IN here (
 # upstream-listen instance verifies the dialing producer's relay-auth cert against it.
 LEIOS_POOL_COLD_VKEY = "271e1e538b13987664e30c176fbcdc30e36986197f275085f095277cb3182f03"
 LEIOS_MAGIC = "164"                # RelayMain takes the magic directly (leios is not a built-in net)
+LEIOS_PROXY_PROTO = "1"            # RELAY-9: :3003 fan-out has handlers=["proxy_proto"] (below) → the relay
+                                   # must read the PROXY header at accept to classify ext vs swarm peers
+                                   # (fdaa: else). Flip with the :3003 handler in ONE deploy (see the port).
 # PeerSharing discovery seeds — a |-list of DIALABLE canonical-builder magic-164 relays (#156). The
 # relay always-dials each (bootstrap peers bypass the discovered-peer dial filter), advertises its own
 # PUBLIC_IP:3003, and expands the peer set from them. Widened past the single IOG hub because
@@ -199,6 +202,12 @@ auto_start_machines = false
 min_machines_running = 1
 [[services.ports]]
 port = 3003
+# RELAY-9 (deep review 2026-07-13): proxy_proto so the fly edge prepends the real client IP on external
+# magic-164 peers — without it they arrive from fdaa: sources and get misclassified as swarm siblings, so
+# the leios ext/int gauge reads a false ext=0/ext-parked=0 (the adoption-critical net's diffusion numbers
+# are then blind). MUST flip together with LEIOS_PROXY_PROTO below (handler w/o proxy-proto breaks external
+# peers; proxy-proto w/o handler rejects them) — same lockstep already used for 3001/3002.
+handlers = ["proxy_proto"]
 
 # 256 MB VM — applies to BOTH process groups (no `processes` key ⇒ all groups). Each group runs on its
 # OWN machine, so the relays JVM (preview+preprod) and the leios relay JVM never share a box: each

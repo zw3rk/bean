@@ -20,8 +20,16 @@ adv=""
 [ -n "${PUBLIC_IP:-}" ] && adv=",advertise=${PUBLIC_IP}:${LEIOS_LISTEN}"
 boot=""
 [ -n "${LEIOS_BOOTSTRAP:-}" ] && boot=",bootstrap=${LEIOS_BOOTSTRAP}"
+# RELAY-9 (deep review 2026-07-13): when LEIOS_PROXY_PROTO is set, the :3003 fan-out [[services.ports]]
+# has `handlers = ["proxy_proto"]` in fly.toml, so the fly edge prepends the real client IP — append
+# `proxy-proto` so the relay reads it at accept and classifies ext vs swarm peers (else fdaa:-source ext
+# peers read as siblings → false ext=0 gauge). Same lockstep entrypoint.sh does for preview/preprod; the
+# two MUST be flipped together (handler w/o proxy-proto breaks external peers; proxy-proto w/o handler
+# rejects them). Unset ⇒ off.
+pp=""
+[ -n "${LEIOS_PROXY_PROTO:-}" ] && [ "${LEIOS_PROXY_PROTO}" != "0" ] && pp=",proxy-proto"
 
-SPEC="leios:listen=${LEIOS_LISTEN},upstream-listen=${LEIOS_UPSTREAM_LISTEN},pool-cold-vkey=${LEIOS_POOL_COLD_VKEY},magic=${LEIOS_MAGIC},swarm,body-store=disk,body-dir=/data/leios,tx-buffer-max-bytes=${LEIOS_TX_BUFFER_MAX_BYTES}${adv}${boot}"
+SPEC="leios:listen=${LEIOS_LISTEN},upstream-listen=${LEIOS_UPSTREAM_LISTEN},pool-cold-vkey=${LEIOS_POOL_COLD_VKEY},magic=${LEIOS_MAGIC},swarm,body-store=disk,body-dir=/data/leios,tx-buffer-max-bytes=${LEIOS_TX_BUFFER_MAX_BYTES}${pp}${adv}${boot}"
 
 # native-heap hygiene + heap (identical to entrypoint.sh's small-VM RCA config)
 export MALLOC_ARENA_MAX=1
