@@ -27,6 +27,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.LongConsumer;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
 /**
@@ -90,13 +92,13 @@ final class RelaySwarm implements AutoCloseable {
   static final long WATCHDOG_POLL_MILLIS = 15_000;
 
   /**
-   * SW-1L (#175) per-follow chain-progress deadline: how long a swarm peer-follow's OBSERVED tip may
-   * stay frozen before {@link SwarmFollowStallGuard} tears that follow down and the loop reconnects.
-   * Set BELOW the gossip TTL ({@link #GOSSIP_TTL_MILLIS}) so a keepalive-masked ChainSync stall never
-   * lets the SW-1 fleet-max reference fully lapse (which blinds the {@link SwarmBackhaulWatchdog}),
-   * yet generously above the network block interval so a merely-quiet chain is not a false teardown —
-   * a false one only costs a cheap extend-only reconnect to the same tip. Sampled at {@link
-   * #WATCHDOG_POLL_MILLIS}.
+   * SW-1L (#175) per-follow chain-progress deadline: how long a swarm peer-follow's OBSERVED tip
+   * may stay frozen before {@link SwarmFollowStallGuard} tears that follow down and the loop
+   * reconnects. Set BELOW the gossip TTL ({@link #GOSSIP_TTL_MILLIS}) so a keepalive-masked
+   * ChainSync stall never lets the SW-1 fleet-max reference fully lapse (which blinds the {@link
+   * SwarmBackhaulWatchdog}), yet generously above the network block interval so a merely-quiet
+   * chain is not a false teardown — a false one only costs a cheap extend-only reconnect to the
+   * same tip. Sampled at {@link #WATCHDOG_POLL_MILLIS}.
    */
   static final long FOLLOW_STALL_DEADLINE_MILLIS = 90_000;
 
@@ -174,41 +176,113 @@ final class RelaySwarm implements AutoCloseable {
     Thread.ofVirtual()
         .name("swarm-reanchor-" + leader.host())
         .start(
-            () -> {
-              FollowDial dial =
-                  new FollowDial(
-                      networkMagic,
-                      CONNECT_TIMEOUT_MILLIS,
-                      KEEP_ALIVE_COOKIE,
-                      /* initialProbe= */ false);
-              try {
-                FollowSession.followOnce(
-                    leader.host(),
-                    peerPort,
-                    dial,
-                    window,
-                    FollowPolicy.swarm(HOT_WINDOW_BLOCKS),
-                    /* txForward= */ null,
+            () ->
+                guardedBoundedReanchor(
+                    leader.blockNo(),
+                    () -> window.tip().blockNo(),
+                    LAG_MARGIN_BLOCKS,
+                    FOLLOW_STALL_DEADLINE_MILLIS * 1_000_000L,
+                    WATCHDOG_POLL_MILLIS,
                     running,
-                    tipObserver(leader.host()));
-              } catch (RuntimeException dropped) {
-                // leader dial/handshake failed or dropped — the watchdog retries on its next poll
-              } finally {
-                reanchorInFlight.set(false);
-              }
-            });
-  }
-
-  /** Report a followed sibling's advertised tip into the fleet-max gossip (SW-1b). */
-  private Consumer<Tip> tipObserver(String host) {
-    return tip -> gossip.observe(host, tip.blockNo(), tip.point(), System.nanoTime());
+                    System::nanoTime,
+                    reanchorInFlight,
+                    (boundedRunning, observeTip) -> {
+                      FollowDial dial =
+                          new FollowDial(
+                              networkMagic,
+                              CONNECT_TIMEOUT_MILLIS,
+                              KEEP_ALIVE_COOKIE,
+                              /* initialProbe= */ false);
+                      FollowSession.followOnce(
+                          leader.host(),
+                          peerPort,
+                          dial,
+                          window,
+                          FollowPolicy.swarm(HOT_WINDOW_BLOCKS),
+                          /* txForward= */ null,
+                          boundedRunning,
+                          tip -> {
+                            gossip.observe(
+                                leader.host(), tip.blockNo(), tip.point(), System.nanoTime());
+                            observeTip.accept(
+                                tip.blockNo()); // SW-1L: feed the recovery stall guard
+                          });
+                    }));
   }
 
   /**
-   * As {@link #tipObserver(String)} but ALSO stamping the observed tip's block number into {@code
-   * observedTip} (SW-1L, #175), so a follow whose ChainSync freezes — no more observations arrive,
-   * even though keepalives keep the mux alive — is detected by {@link SwarmFollowStallGuard} and
-   * reconnected. Same gossip write; the extra stamp is the per-follow chain-progress signal.
+   * One directed recovery follow, run under a bounded running gate that also stamps observed tips.
+   */
+  @FunctionalInterface
+  interface DirectedFollow {
+    void run(BooleanSupplier boundedRunning, LongConsumer observeTip);
+  }
+
+  /**
+   * RELAY-2: run ONE directed recovery follow to the fleet leader — GUARDED (the same SW-1L {@link
+   * SwarmFollowStallGuard} the normal per-peer follow uses) and BOUNDED (it returns once our window
+   * is within {@code lagMargin} of {@code leaderBlockNo}) — then release {@code inFlight}. The
+   * unguarded, unbounded original wedged the machine: if the recovery follow froze keepalive-alive
+   * (the exact SW-1b freeze class), it never returned, so {@code reanchorInFlight} stayed set and
+   * every later watchdog tick bailed at the CAS — the machine frozen stale with its only
+   * self-recovery lever disabled (recoverable only by a {@code fly machine restart}); and a healthy
+   * recovery follow parked at the leader tip forever, duplicating the reconciled follower.
+   *
+   * <p>The stall guard interrupts THIS thread on a chain-progress freeze, which unblocks the wedged
+   * socket read so {@code follow} returns; the bounded gate returns a healthy follow once caught
+   * up. Either way {@code inFlight} is released so a later poll can retry. Package-private + fully
+   * dependency-injected so the guard+bound is unit-testable without real sockets.
+   */
+  static void guardedBoundedReanchor(
+      long leaderBlockNo,
+      LongSupplier windowTipBlockNo,
+      long lagMargin,
+      long stallDeadlineNanos,
+      long guardPollMillis,
+      BooleanSupplier running,
+      LongSupplier nanoClock,
+      AtomicBoolean inFlight,
+      DirectedFollow follow) {
+    Thread self = Thread.currentThread();
+    // SW-1L chain-progress signal: stamped by the follow's tip observer, watched by the guard so a
+    // keepalive-masked ChainSync freeze is detected (Long.MIN_VALUE until the first observation, so
+    // a connect-before-intersect wedge still tears down).
+    AtomicLong observedTip = new AtomicLong(Long.MIN_VALUE);
+    // Bounded lifetime: stop once our window is within lagMargin of the leader's fleet-max tip — a
+    // healthy recovery follow must not park at the leader tip forever (the reconciled follower
+    // keeps
+    // us current after). Also honours the swarm liveness gate.
+    BooleanSupplier boundedRunning =
+        () -> running.getAsBoolean() && leaderBlockNo - windowTipBlockNo.getAsLong() > lagMargin;
+    SwarmFollowStallGuard guard =
+        new SwarmFollowStallGuard(
+            observedTip::get,
+            stallDeadlineNanos,
+            guardPollMillis,
+            self::interrupt,
+            running,
+            nanoClock);
+    Thread guardThread = guard.start();
+    try {
+      follow.run(boundedRunning, observedTip::set);
+    } catch (RuntimeException dropped) {
+      // leader dial/handshake failed, dropped, or the guard interrupted a wedged read — the
+      // watchdog retries on its next poll
+    } finally {
+      guardThread.interrupt(); // stop this attempt's guard
+      // Clear any guard-set interrupt so it does not leak past this follow (the guard interrupts
+      // THIS thread to break a wedged read; the flag is spent once the follow has returned).
+      Thread.interrupted();
+      inFlight.set(false);
+    }
+  }
+
+  /**
+   * Report a followed sibling's advertised tip into the fleet-max gossip (SW-1b) AND stamp the
+   * observed tip's block number into {@code observedTip} (SW-1L, #175), so a follow whose ChainSync
+   * freezes — no more observations arrive, even though keepalives keep the mux alive — is detected
+   * by {@link SwarmFollowStallGuard} and reconnected. Same gossip write; the extra stamp is the
+   * per-follow chain-progress signal.
    */
   private Consumer<Tip> tipObserver(String host, AtomicLong observedTip) {
     return tip -> {
@@ -254,7 +328,8 @@ final class RelaySwarm implements AutoCloseable {
             () -> {
               Thread self = Thread.currentThread();
               while (running.getAsBoolean() && peers.peers().contains(host)) {
-                // SW-1L (#175): a per-connection chain-progress guard. It samples the tip THIS follow
+                // SW-1L (#175): a per-connection chain-progress guard. It samples the tip THIS
+                // follow
                 // OBSERVES from `host`; if that tip freezes past FOLLOW_STALL_DEADLINE_MILLIS — a
                 // keepalive-masked ChainSync stall the bearer read timeout cannot catch (keepalives
                 // keep the mux busy while roll-forwards stop) — it interrupts this follow thread,
@@ -290,11 +365,13 @@ final class RelaySwarm implements AutoCloseable {
                       FollowPolicy.swarm(HOT_WINDOW_BLOCKS),
                       /* txForward= */ null,
                       running,
-                      // SW-1b/SW-1L: gossip this sibling's advertised tip into the fleet-max tracker
+                      // SW-1b/SW-1L: gossip this sibling's advertised tip into the fleet-max
+                      // tracker
                       // (so a maybe-stale machine can re-anchor) AND stamp it for the stall guard.
                       tipObserver(host, observedTip));
                 } catch (RuntimeException dropped) {
-                  // connection dropped / handshake refused / guard-interrupted stall — back off + retry
+                  // connection dropped / handshake refused / guard-interrupted stall — back off +
+                  // retry
                 } finally {
                   guardThread.interrupt(); // stop this attempt's guard
                   // Clear any guard-set interrupt so the backoff sleep + next attempt run cleanly
