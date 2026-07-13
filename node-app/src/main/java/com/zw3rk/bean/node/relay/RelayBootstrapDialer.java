@@ -381,15 +381,32 @@ public final class RelayBootstrapDialer implements AutoCloseable {
       }
       if (connected[0]) {
         consecutiveFailures = 0; // reachable this round — a later drop just reconnects, never evicts
-      } else if (evictable) {
-        // RED-CHECK: eviction temporarily disabled (peer never retired) to confirm the test fails.
-        consecutiveFailures++;
+      } else if (evictable && ++consecutiveFailures >= maxConsecutiveDialFailures) {
+        // RELAY-13: a discovered peer we could not reach N times running — free its cap slot and end
+        // this loop so discovery can dial a fresh peer in its place (the #110 lever).
+        evict(peer, consecutiveFailures);
+        return;
       }
       if (!running.getAsBoolean()) {
         return;
       }
       sleep(reconnectBackoffMillis);
     }
+  }
+
+  /**
+   * RELAY-13: retire a discovered peer that has become permanently unreachable — remove it from the
+   * cap ledger (freeing a slot for a fresh discovery) under the {@code dialled} lock. The caller
+   * then returns from the dial loop, so the peer's reconnect thread also ends. Never called for a
+   * bootstrap peer.
+   */
+  private void evict(Peer peer, int failures) {
+    synchronized (dialled) {
+      dialled.remove(peer);
+    }
+    System.out.printf(
+        "🌐 relay bootstrap: evicting %s:%d after %d consecutive dial failures — freeing its slot%n",
+        peer.host(), peer.port(), failures);
   }
 
   /** Dial, handshake, serve the responder bundle + PeerSharing, and hold with KeepAlive probes. */
