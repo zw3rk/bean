@@ -361,6 +361,23 @@ public final class Mempool {
   // latency (mirrors storage ChainDb.tipVersion/awaitTipChange for chain growth).
   private long changeVersion;
 
+  /**
+   * PERF-8: the cached immutable snapshot and the {@link #contentVersion} it reflects. {@link
+   * #snapshot()} is called once per TxSubmission2 {@code RequestTxIds} round per peer; on an idle
+   * mempool that was a full {@code List.copyOf} every round. {@code List.copyOf} is already an
+   * unmodifiable list (safe to share across callers/threads under the monitor), so caching it and
+   * returning the same instance while the contents are unchanged collapses those repeated rounds
+   * into one copy. Keyed on {@code contentVersion} — a dedicated counter bumped on <em>every</em>
+   * structural mutation (add, remove, drop, evict, clear), NOT on {@link #changeVersion} (which
+   * bumps only on accept to wake {@link #awaitChange} on growth) — so the cache also invalidates on
+   * removes/drops/evictions.
+   */
+  private long contentVersion;
+
+  private List<Tx>
+      cachedSnapshot; // immutable view for cachedSnapshotVersion; null until first read
+  private long cachedSnapshotVersion = -1; // contentVersion the cache reflects (-1 => none yet)
+
   // LF-7 (#186): true only while a rebuild (revalidate/setFullValidation) re-adds survivors, so
   // store() suppresses its per-tx INSERT trace (a single summary line is emitted instead). Under
   // the
@@ -493,7 +510,7 @@ public final class Mempool {
     this.fullValidation = true;
     List<Tx> previous = List.copyOf(accepted.values());
     Set<String> priorLocal = Set.copyOf(localOriginIds); // LF-7 (#186): survive the upgrade
-    accepted.clear();
+    clearAccepted();
     localOriginIds.clear();
     admittedAtSlot.clear();
     bytes = 0;
@@ -820,7 +837,7 @@ public final class Mempool {
     if (fullValidation) {
       setTip(newTipUtxo);
     } else {
-      accepted.clear();
+      clearAccepted();
       localOriginIds.clear();
       admittedAtSlot.clear();
       bytes = 0;
@@ -980,7 +997,7 @@ public final class Mempool {
       }
     }
     for (String idHex : toDrop) {
-      Tx removed = accepted.remove(idHex);
+      Tx removed = removeAccepted(idHex);
       if (removed != null) {
         localOriginIds.remove(idHex);
         admittedAtSlot.remove(idHex);
@@ -1051,7 +1068,7 @@ public final class Mempool {
     int removed = 0;
     for (byte[] id : ids) {
       String idHex = hex.formatHex(id);
-      Tx tx = accepted.remove(idHex); // O(1) keyed removal (PERF-8), was an O(n) list scan+shift
+      Tx tx = removeAccepted(idHex);
       if (tx != null) {
         localOriginIds.remove(idHex);
         admittedAtSlot.remove(idHex);
@@ -1064,9 +1081,19 @@ public final class Mempool {
     }
   }
 
-  /** The accepted transactions, in arrival order (for block inclusion / serving). */
+  /**
+   * The accepted transactions, in arrival order (for block inclusion / serving). PERF-8: returns
+   * the cached immutable view while the held set is unchanged (keyed on {@link #contentVersion}),
+   * so repeated TxSubmission2 {@code RequestTxIds} rounds on an idle mempool share one copy instead
+   * of a fresh {@code List.copyOf} each. The returned list is unmodifiable; callers must not rely
+   * on getting a distinct instance.
+   */
   public synchronized List<Tx> snapshot() {
-    return List.copyOf(accepted.values());
+    if (cachedSnapshot == null || cachedSnapshotVersion != contentVersion) {
+      cachedSnapshot = List.copyOf(accepted.values());
+      cachedSnapshotVersion = contentVersion;
+    }
+    return cachedSnapshot;
   }
 
   /**
@@ -1305,7 +1332,7 @@ public final class Mempool {
       // The eldest held tx is the first entry in insertion (arrival) order; remove it by key
       // (O(1)).
       String idHex = accepted.keySet().iterator().next();
-      Tx oldest = accepted.remove(idHex);
+      Tx oldest = removeAccepted(idHex);
       localOriginIds.remove(idHex);
       admittedAtSlot.remove(idHex);
       bytes -= oldest.size();
@@ -1330,6 +1357,35 @@ public final class Mempool {
     return admitted != null && now - admitted > maxAgeSlots;
   }
 
+  // ----- id-keyed store mutations (PERF-8) — the sole funnels that keep contentVersion (the
+  // snapshot-cache key) in step with the held set. Every add/remove/clear of `accepted` goes
+  // through one of these so the cached snapshot can never go stale.
+
+  /**
+   * Add a newly-accepted tx to the store (caller has dedup-checked {@code idHex}); bump version.
+   */
+  private void putAccepted(String idHex, Tx tx) {
+    accepted.put(idHex, tx); // id-keyed store; insertion order == arrival order
+    contentVersion++;
+  }
+
+  /** Remove the tx with this id; bump the version when one was present. Returns the removed Tx. */
+  private Tx removeAccepted(String idHex) {
+    Tx removed = accepted.remove(idHex); // O(1) keyed removal, was an O(n) list scan+shift
+    if (removed != null) {
+      contentVersion++;
+    }
+    return removed;
+  }
+
+  /** Clear the whole store; bump the version when it held anything. */
+  private void clearAccepted() {
+    if (!accepted.isEmpty()) {
+      accepted.clear();
+      contentVersion++;
+    }
+  }
+
   private void store(Tx tx, byte[] txId) {
     store(tx, txId, false);
   }
@@ -1337,7 +1393,7 @@ public final class Mempool {
   private void store(Tx tx, byte[] txId, boolean localOrigin) {
     int before = accepted.size();
     String idHex = HEX.formatHex(txId);
-    accepted.put(idHex, tx); // id-keyed store (PERF-8); insertion order == arrival order
+    putAccepted(idHex, tx);
     admittedAtSlot.put(idHex, effectiveSlot()); // TTL clock: first-admission slot (#135)
     if (localOrigin) {
       localOriginIds.add(idHex); // LF-7 (#186): diffusible even while relaxed
@@ -1406,7 +1462,7 @@ public final class Mempool {
     // Individual transactions are validated via applyTransaction which does not use the
     // block-diff recorder, so beginBlock/endBlock are unnecessary for the setTip path.
     int before = this.accepted.size();
-    this.accepted.clear();
+    clearAccepted();
     this.localOriginIds.clear();
     this.admittedAtSlot.clear();
     this.bytes = 0;
