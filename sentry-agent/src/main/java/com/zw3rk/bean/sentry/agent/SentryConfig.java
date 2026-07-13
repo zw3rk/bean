@@ -24,6 +24,7 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.OptionalLong;
@@ -159,8 +160,7 @@ public record SentryConfig(
     String profile = p.getProperty("profile", "light-body");
     Path spoolDir = Path.of(p.getProperty("spool.dir", "sentry-data/spool"));
     Path outDir = Path.of(p.getProperty("out.dir", "sentry-data/out"));
-    byte[] hmac =
-        p.getProperty("hmac.secret", "bean-sentry-default-secret").getBytes(StandardCharsets.UTF_8);
+    byte[] hmac = resolveHmacSecret(p);
     String hmacKeyId = p.getProperty("hmac.key.id", "default");
     int defaultTarget = (int) longProp(p, "target.peers", 10);
 
@@ -219,6 +219,33 @@ public record SentryConfig(
     }
     String env = System.getenv("SENTRY_REGION");
     return env == null ? "" : env.trim();
+  }
+
+  /** The publicly-known literal the agent used to fall back to — never use it (SENTRY-5). */
+  private static final String KNOWN_INSECURE_HMAC = "bean-sentry-default-secret";
+
+  /**
+   * Resolve the peer-id HMAC secret (SENTRY-5). Never fall back to a publicly-known literal: anyone
+   * who knows it can HMAC any IP and de-anonymise the published {@code peer_id_hmac}, defeating
+   * peer-id anonymisation fleet-wide. When {@code hmac.secret} is unset, blank, or the old public
+   * default, generate a random per-boot secret instead and warn loudly — privacy is preserved (the
+   * secret is unknown to attackers), degrading gracefully to no cross-sensor/-boot correlation until
+   * a shared {@code hmac.secret} is set fleet-wide (the fly entrypoint injects {@code
+   * SENTRY_HMAC_SECRET} from {@code fly secrets}). An explicitly configured secret flows through
+   * verbatim.
+   */
+  private static byte[] resolveHmacSecret(Properties p) {
+    String configured = p.getProperty("hmac.secret");
+    if (configured != null && !configured.isBlank() && !configured.equals(KNOWN_INSECURE_HMAC)) {
+      return configured.getBytes(StandardCharsets.UTF_8);
+    }
+    byte[] random = new byte[32];
+    new SecureRandom().nextBytes(random);
+    System.err.println(
+        "bean-sentry: hmac.secret unset — using a random per-boot secret; peer-id correlation across"
+            + " sensors/reboots is DISABLED until SENTRY_HMAC_SECRET is set fleet-wide (SENTRY-5:"
+            + " refusing the publicly-known default that would defeat anonymisation)");
+    return random;
   }
 
   /**
