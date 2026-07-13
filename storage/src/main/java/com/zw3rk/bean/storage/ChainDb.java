@@ -426,10 +426,15 @@ public final class ChainDb implements AutoCloseable {
       if (!allowDeepRollback && rollbackDepthExceedsK(inFragment.blockNo())) {
         return false; // a beyond-k (logically immutable) fragment block during a settle backlog
       }
+      boolean changed = false;
       while (!recent.isEmpty() && !java.util.Arrays.equals(recent.peekLast().hash(), hash)) {
         StoredBlock dropped = recent.removeLast();
         recentByHash.remove(key(dropped.hash()));
         recentByNumber.remove(dropped.blockNo());
+        changed = true;
+      }
+      if (changed) {
+        signalTipRolledBack(); // FOLLOW-13: a pure rollback moved the tip — wake awaitTipChange
       }
       return true;
     }
@@ -442,12 +447,28 @@ public final class ChainDb implements AutoCloseable {
     if (settledTip.isPresent()
         && java.util.Arrays.equals(settledTip.get().hash(), hash)
         && (allowDeepRollback || !rollbackDepthExceedsK(settledTip.get().blockNo()))) {
+      boolean changed = !recent.isEmpty();
       recent.clear();
       recentByHash.clear();
       recentByNumber.clear();
+      if (changed) {
+        signalTipRolledBack(); // FOLLOW-13: cleared the volatile fragment back to the settled tip
+      }
       return true;
     }
     return false;
+  }
+
+  /**
+   * FOLLOW-13: a rollback moved the tip <em>without a subsequent append</em> (e.g. the {@code
+   * ReorgCoordinator} mid-apply-failure recovery, which rolls chain+sinks back and rethrows). Bump
+   * {@link #tipVersion} and wake {@link #awaitTipChange} waiters so a parked ChainSync responder
+   * emits the RollBackward at once, instead of stalling until the next append or its poll timeout.
+   * Mirrors the {@code addBlock} tip-changed signal; caller holds {@code this}.
+   */
+  private void signalTipRolledBack() {
+    tipVersion++;
+    notifyAll();
   }
 
   /**
