@@ -220,26 +220,56 @@ final class RelayUpstreamListenerTest {
   }
 
   @Test
-  @Timeout(20)
-  void overCapUpstreamDialInIsClosedBeforeItCanOccupyASecondServeSlot() throws Exception {
+  @Timeout(30)
+  void anUnauthenticatedOverCapDialInDoesNotPreemptTheAuthenticatedIncumbent(@TempDir Path dir)
+      throws Exception {
+    // RELAY-7 (newest-wins) makes preemption AUTH-GATED: only a newly AUTHENTICATED dial-in may
+    // displace the incumbent that holds the sole serve slot. This asserts the security half — an
+    // over-cap dial-in that never authenticates is dropped WITHOUT displacing the followed
+    // incumbent, so preemption is never a hijack lever. (It replaces the pre-RELAY-7 assertion that
+    // every over-cap dial-in is instant-closed at accept: a genuine re-dial must now be allowed to
+    // authenticate, so it can no longer be closed before it has a chance to prove itself — the
+    // companion Regression_relay7_authenticated_redial_preempts_frozen_holder covers that path.)
+    int k = 5;
+    ChainDb producerDb = new ChainDb(new ImmutableDb(dir.resolve("up")), 2160);
+    List<Blk> chain = RelayChainFixtures.chain(k);
+    RelayChainFixtures.seed(producerDb, chain);
+
     WindowedChainReader window = new WindowedChainReader(1000, 1000);
     AtomicBoolean running = new AtomicBoolean(true);
     try (RelayUpstreamListener listener =
         new RelayUpstreamListener(0, MAGIC, coldVKey, window, null, running::get, 1)) {
+      listener.handshakeAuthTimeoutMillis(1_000); // a silent challenger times out fast
       listener.start();
 
-      try (Socket first = new Socket("localhost", listener.port())) {
-        await(() -> listener.activeUpstreamConnections() == 1, 5_000);
-        try (Socket second = new Socket("localhost", listener.port())) {
-          second.setSoTimeout(5_000);
-          assertEquals(
-              -1,
-              second.getInputStream().read(),
-              "over-cap upstream dial-in must be closed immediately");
-        }
-        running.set(false);
+      // The authenticated incumbent holds the single serve slot and is followed to its tip.
+      Mux incumbent = dialAndServe(listener.port(), authSecret, cert, producerDb);
+      await(() -> window.headerCount() == k, 20_000);
+      await(() -> listener.availableAdmissionPermits() == 0, 5_000);
+
+      // A raw over-cap dial-in becomes a challenger but never authenticates ⇒ dropped without
+      // preempting the incumbent (it must not even reach the preemption path).
+      try (Socket silent = new Socket("localhost", listener.port())) {
+        silent.setSoTimeout(5_000);
+        assertEquals(
+            -1,
+            silent.getInputStream().read(),
+            "an over-cap dial-in that never authenticates is dropped, not admitted");
       }
+
+      // The incumbent still owns the slot and its followed chain is intact — never displaced.
+      await(() -> listener.activeUpstreamConnections() == 1, 5_000);
+      assertEquals(
+          0, listener.availableAdmissionPermits(), "the incumbent still holds the sole serve slot");
+      assertEquals(
+          chain.get(k - 1).blockNo(),
+          window.tip().blockNo(),
+          "the authenticated incumbent was never preempted by the unauthenticated dial-in");
+
+      running.set(false);
+      incumbent.close();
     }
+    producerDb.close();
   }
 
   @Test

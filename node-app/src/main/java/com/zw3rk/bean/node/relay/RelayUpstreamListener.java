@@ -35,6 +35,7 @@ import java.util.Arrays;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -82,6 +83,11 @@ final class RelayUpstreamListener implements AutoCloseable {
   private static final int DEFAULT_MAX_ACTIVE_UPSTREAM_CONNECTIONS = 1;
   private static final int DEFAULT_MAX_ACTIVE_UPSTREAM_CONNECTIONS_PER_SOURCE = 1;
   private static final int DEFAULT_HANDSHAKE_AUTH_TIMEOUT_MILLIS = 10_000;
+  // RELAY-7: how long a newly-authenticated challenger waits for the preempted incumbent to yield
+  // the single serve slot after its mux is closed. The incumbent's parked follow unblocks and its
+  // finally releases the permit sub-second once the mux closes, so this is only a safety bound
+  // against a wedged teardown — generous, but never unbounded (that would hang the challenger).
+  private static final long PREEMPTION_ADMISSION_ACQUIRE_TIMEOUT_MILLIS = 10_000;
   private static final int KEEP_ALIVE_COOKIE = 0x1234;
   // #90: sub-second stall detection on the producer backhaul. The nearest relay answers a KeepAlive
   // in <100ms, so a 1s response deadline is a 10x margin; a 1s probe interval detects a silently
@@ -129,6 +135,10 @@ final class RelayUpstreamListener implements AutoCloseable {
   private final RelayTxForwarder txForwarder; // nullable ⇒ chain follow only
   private final BooleanSupplier running;
   private final Semaphore admission;
+  // RELAY-7 newest-wins: at most ONE challenger authenticates-then-preempts at a time. Bounds
+  // pre-auth concurrency to the incumbent + one challenger; a further dial-in while a challenger is
+  // in flight is dropped at accept. Distinct from `admission` (the serve slot the winner holds).
+  private final Semaphore preemption = new Semaphore(1);
   private final int maxActiveUpstreamConnectionsPerSource;
   private final RelayAuth.Policy authPolicy;
   private final ConcurrentHashMap<InetAddress, Integer> connectionsPerSource =
@@ -318,32 +328,48 @@ final class RelayUpstreamListener implements AutoCloseable {
     while (accepting && running.getAsBoolean()) {
       try {
         Socket socket = serverSocket.accept();
-        if (!admission.tryAcquire()) {
-          try {
-            socket.close();
-          } catch (IOException ignored) {
-            // best-effort close of an over-cap producer dial-in
+        if (admission.tryAcquire()) {
+          // The single serve slot was free — the normal path (it enters holding admission + a
+          // source slot).
+          if (!tryAcquireSource(socket.getInetAddress())) {
+            admission.release();
+            closeQuietly(socket); // over the per-source cap
+            continue;
           }
-          continue;
+          Thread.ofVirtual().name("relay-upstream-serve").start(() -> serve(socket, false));
+        } else if (preemption.tryAcquire()) {
+          // RELAY-7 newest-wins: the serve slot is held by an existing session, but this dial-in
+          // may
+          // be the genuine producer re-dialing after its prior session froze keepalive-alive (which
+          // held the permit, locking out re-dials until the slow watchdog fired). Let it
+          // AUTHENTICATE
+          // first — holding only the single preemption slot, not the admission permit — and on auth
+          // success it preempts the incumbent and claims the freed slot. An impostor that cannot
+          // authenticate is dropped WITHOUT displacing the incumbent, so preemption is never a
+          // hijack lever. At most one challenger runs at a time, bounding pre-auth concurrency to
+          // the
+          // incumbent + one challenger.
+          Thread.ofVirtual().name("relay-upstream-challenger").start(() -> serve(socket, true));
+        } else {
+          // Serve slot AND the single preemption slot both taken — a challenger is already racing
+          // to
+          // preempt. Drop the rest rather than pile up unauthenticated dial-ins.
+          closeQuietly(socket);
         }
-        if (!tryAcquireSource(socket.getInetAddress())) {
-          admission.release();
-          try {
-            socket.close();
-          } catch (IOException ignored) {
-            // best-effort close of an over-source-cap producer dial-in
-          }
-          continue;
-        }
-        Thread.ofVirtual().name("relay-upstream-serve").start(() -> serve(socket));
       } catch (IOException closed) {
         return; // server socket closed — stop accepting
       }
     }
   }
 
-  private void serve(Socket socket) {
+  private void serve(Socket socket, boolean challenger) {
     Mux mux = null;
+    // RELAY-7: which admission resources THIS invocation currently holds, so the finally releases
+    // exactly what was acquired. The normal path enters holding the admission + source slots; a
+    // challenger holds only the preemption slot until it authenticates and preempts (below).
+    boolean admissionHeld = !challenger;
+    boolean sourceHeld = !challenger;
+    boolean preemptionHeld = challenger;
     try {
       socket.setTcpNoDelay(true);
       socket.setKeepAlive(true);
@@ -377,6 +403,51 @@ final class RelayUpstreamListener implements AutoCloseable {
             "🛑 relay: upstream %s failed auth (not our pool's producer) — dropped%n",
             socket.getRemoteSocketAddress());
         return;
+      }
+      // RELAY-7 newest-wins: an authenticated challenger preempts the frozen incumbent and claims
+      // the single serve slot. The dialer just re-proved it is our genuine producer (an impostor
+      // never reaches here), so a prior session — keepalive-alive but carry-frozen, holding the
+      // permit — must yield to this fresher one instead of locking it out until the slow watchdog.
+      if (challenger) {
+        final Mux self = mux;
+        // Tear down every OTHER live producer session (serve slot = 1 ⇒ the one incumbent). Closing
+        // its mux unblocks its parked follow so its own finally releases the admission + source
+        // slots — the same self-recovery teardown the carry watchdog uses.
+        activeMuxes.forEach(
+            other -> {
+              if (other != self) {
+                other.close();
+              }
+            });
+        // Claim the freed serve slot. Bounded: the incumbent releases promptly once its mux closes,
+        // so never wait unbounded — if it does not yield in time, keep the incumbent and drop this
+        // dial-in rather than end up serving neither.
+        boolean claimed;
+        try {
+          claimed =
+              admission.tryAcquire(
+                  PREEMPTION_ADMISSION_ACQUIRE_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException interrupted) {
+          Thread.currentThread().interrupt();
+          return;
+        }
+        if (!claimed) {
+          return; // incumbent did not yield in time — the finally frees only the preemption slot
+        }
+        admissionHeld = true;
+        // The incumbent releases its source slot before its admission permit (finally order below),
+        // so by the time we hold admission the slot for this dialer's /64 is already free.
+        if (!tryAcquireSource(socket.getInetAddress())) {
+          return; // finally releases the admission permit we just took
+        }
+        sourceHeld = true;
+        // This newest authenticated session now owns the slot; hand back the preemption slot so a
+        // LATER re-dial can in turn preempt THIS session — newest-wins is transitive.
+        preemption.release();
+        preemptionHeld = false;
+        System.out.printf(
+            "♻️ relay: newer authenticated producer (%s) preempted the prior dial-in%n",
+            socket.getRemoteSocketAddress());
       }
       mux.allowedProtocols(UPSTREAM_PROTOCOLS);
       // Steady-state: the follow parks at the tip. A bounded read timeout (not the prior 0 =
@@ -533,13 +604,27 @@ final class RelayUpstreamListener implements AutoCloseable {
         activeMuxes.remove(mux);
         mux.close();
       }
-      try {
-        socket.close();
-      } catch (IOException ignored) {
-        // best-effort
+      closeQuietly(socket);
+      // RELAY-7: release exactly the admission resources this invocation still holds. A challenger
+      // that failed auth / lost the race never took the admission or source permits, and one that
+      // became the session already handed its preemption slot back above.
+      if (sourceHeld) {
+        releaseSource(socket.getInetAddress());
       }
-      releaseSource(socket.getInetAddress());
-      admission.release();
+      if (admissionHeld) {
+        admission.release();
+      }
+      if (preemptionHeld) {
+        preemption.release();
+      }
+    }
+  }
+
+  private static void closeQuietly(Socket socket) {
+    try {
+      socket.close();
+    } catch (IOException ignored) {
+      // best-effort
     }
   }
 
