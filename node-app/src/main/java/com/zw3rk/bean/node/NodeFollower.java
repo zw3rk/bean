@@ -16,6 +16,8 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.consensus.AsyncForgeTelemetry;
+import com.zw3rk.bean.consensus.ForgeTelemetrySink;
 import com.zw3rk.bean.consensus.LeiosHeaderFormatDetector;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
@@ -505,6 +507,13 @@ public final class NodeFollower {
     // sink mutation happens here, on this one follow thread.
     SinglePeerForkReorg forkReorg =
         sharedForkReorg != null ? sharedForkReorg : new SinglePeerForkReorg(chainDb, ledger);
+    // PERF-14: one bounded, single-consumer FIFO drain (a virtual thread) carries the
+    // per-adopted-block follow log for this follow's whole lifetime, so the follow thread never
+    // blocks on a synchronized System.out.printf per block — the forge path moved the identical
+    // pattern off-thread in #141. Closed in the finally below: a deterministic final flush + join on
+    // every exit path, including the graceful-shutdown return inside the loop.
+    AsyncForgeTelemetry followLog = new AsyncForgeTelemetry();
+    try {
     while (running.getAsBoolean()) {
       forkReorg.reset();
       // Per-connection progress, logged on disconnect: how long this connection lived and how many
@@ -815,7 +824,8 @@ public final class NodeFollower {
                     headerMonitor,
                     forgeAdoption,
                     forkReorg,
-                    leiosHeaderDetector);
+                    leiosHeaderDetector,
+                    followLog);
             batch.clear();
             continue;
           }
@@ -845,7 +855,8 @@ public final class NodeFollower {
                       headerMonitor,
                       forgeAdoption,
                       forkReorg,
-                      leiosHeaderDetector);
+                      leiosHeaderDetector,
+                      followLog);
               batch.clear();
               continue;
             }
@@ -871,7 +882,8 @@ public final class NodeFollower {
                       headerMonitor,
                       forgeAdoption,
                       forkReorg,
-                      leiosHeaderDetector);
+                      leiosHeaderDetector,
+                      followLog);
               batch.clear();
             }
           } else if (update instanceof ChainSyncMessage.RollBackward rollBackward) {
@@ -917,7 +929,8 @@ public final class NodeFollower {
                     headerMonitor,
                     forgeAdoption,
                     forkReorg,
-                    leiosHeaderDetector);
+                    leiosHeaderDetector,
+                    followLog);
             batch.clear();
             break; // server terminated ChainSync cleanly — leave the loop and reconnect
           }
@@ -950,6 +963,10 @@ public final class NodeFollower {
         }
       }
     }
+    } finally {
+      // PERF-14: deterministic final flush + join of the follow-log drain on any exit path.
+      followLog.close();
+    }
   }
 
   /**
@@ -974,6 +991,30 @@ public final class NodeFollower {
    */
   static boolean shouldFlushAfterRollForward(int bufferedCount, long headerSlot, long peerTipSlot) {
     return bufferedCount >= FETCH_BATCH_BLOCKS || headerSlot >= peerTipSlot;
+  }
+
+  /**
+   * PERF-14: emit the per-adopted-block "followed block" line through {@code followLog} instead of a
+   * synchronous {@code System.out.printf} on the follow thread. The primitives are captured on the
+   * follow thread (cheap); only the format + flush I/O runs in the submitted task — the same
+   * off-thread routing the forge path uses for its ⚒️/🎲 logs (#141/#165/#178). The drain is FIFO
+   * single-consumer, so lines land in adoption order; {@link ForgeTelemetrySink#DIRECT} keeps the
+   * exact synchronous behaviour for un-wired / test callers.
+   */
+  static void emitFollowedBlockLog(
+      ForgeTelemetrySink followLog, long blockNo, long slot, int bytes) {
+    followLog.submit(
+        () ->
+            System.out.printf("⛓  followed block %d at slot %d (%d bytes)%n", blockNo, slot, bytes));
+  }
+
+  /** PERF-14: as {@link #emitFollowedBlockLog}, for the #170 single-peer reorg-adopt line. */
+  static void emitReorgAdoptedLog(ForgeTelemetrySink followLog, long blockNo, long slot) {
+    followLog.submit(
+        () ->
+            System.out.printf(
+                "⤳  reorg: adopted network block %d at slot %d off our forked tip (#170)%n",
+                blockNo, slot));
   }
 
   /**
@@ -1006,7 +1047,10 @@ public final class NodeFollower {
       SinglePeerForkReorg forkReorg,
       // #168 (LX2): the network header-format detector, fed each canonical adopt below (null ⇒
       // off).
-      LeiosHeaderFormatDetector leiosHeaderDetector) {
+      LeiosHeaderFormatDetector leiosHeaderDetector,
+      // PERF-14: the async drain the per-adopted-block follow log is routed through, off the follow
+      // thread (never a synchronous System.out.printf per block). DIRECT for un-wired/test callers.
+      ForgeTelemetrySink followLog) {
     if (batch.isEmpty()) {
       return 0;
     }
@@ -1103,9 +1147,10 @@ public final class NodeFollower {
         if (forkReorg != null) {
           forkReorg.reset(); // forward progress on our own chain — drop any competing branch
         }
-        System.out.printf(
-            "⛓  followed block %d at slot %d (%d bytes)%n",
-            hdr.blockNo(), hdr.slot(), decoded.get(i).view().raw().length);
+        // PERF-14: route the per-block follow log off the follow thread. The primitives are read
+        // here (cheap); only the format+flush I/O runs in the drain, in adoption order (FIFO).
+        emitFollowedBlockLog(
+            followLog, hdr.blockNo(), hdr.slot(), decoded.get(i).view().raw().length);
       } else {
         // Fork below our tip: buffer it and reorg onto the longer network branch (#170).
         SinglePeerForkReorg.Result r =
@@ -1123,9 +1168,8 @@ public final class NodeFollower {
           // #168 (LX2): the reorg made this network block canonical — observe its header format
           // too.
           observeAdoptedHeaderFormat(leiosHeaderDetector, hdr);
-          System.out.printf(
-              "⤳  reorg: adopted network block %d at slot %d off our forked tip (#170)%n",
-              hdr.blockNo(), hdr.slot());
+          // PERF-14: the #170 reorg-adopt line also goes through the async drain, off-thread.
+          emitReorgAdoptedLog(followLog, hdr.blockNo(), hdr.slot());
         }
       }
       // #114: feed the per-forge adoption verdict with this followed (network) block, matched by
