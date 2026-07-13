@@ -148,7 +148,8 @@ public final class TxSubmission2Server {
         }
         // FAD-13/N2N-5: enforce the returned-tx anti-spoof binding for consumers that want it (the
         // mempool). A CAPTURE consumer opts out (enforceReturnedTxBinding()=false) so it can RECORD
-        // adversarial / malformed / spoofed-txid bodies — its whole purpose — instead of the binding
+        // adversarial / malformed / spoofed-txid bodies — its whole purpose — instead of the
+        // binding
         // ending the responder before those bodies ever reach receive().
         boolean enforceBinding = consumer.enforceReturnedTxBinding();
         for (int i = 0; i < txs.txs().size(); i++) {

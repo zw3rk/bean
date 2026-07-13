@@ -26,12 +26,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * DIFF-3 — {@link ChainDbChainReader#nextHeader} must mirror the {@code findIntersect} origin guard.
- * On a snapshot-bootstrapped / front-pruned (ADR-0020) store that does NOT hold genesis, a strict
- * public / N2C reader that refuses an origin intersect must ALSO refuse to serve its oldest retained
- * block (the Mithril snapshot base) as the block-after-origin: that header's prevHash is unlinkable,
- * so handing it to an origin-cursor peer gives it a broken chain. Only the authenticated
- * relay-follow link ({@code relayBackfill=true}) backfills from origin.
+ * DIFF-3 — {@link ChainDbChainReader#nextHeader} must mirror the {@code findIntersect} origin
+ * guard. On a snapshot-bootstrapped / front-pruned (ADR-0020) store that does NOT hold genesis, a
+ * strict public / N2C reader that refuses an origin intersect must ALSO refuse to serve its oldest
+ * retained block (the Mithril snapshot base) as the block-after-origin: that header's prevHash is
+ * unlinkable, so handing it to an origin-cursor peer gives it a broken chain. Only the
+ * authenticated relay-follow link ({@code relayBackfill=true}) backfills from origin.
  */
 final class Regression_diff3_public_origin_successor_refused {
 

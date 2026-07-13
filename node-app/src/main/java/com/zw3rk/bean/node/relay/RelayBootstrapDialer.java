@@ -380,9 +380,11 @@ public final class RelayBootstrapDialer implements AutoCloseable {
             peer.host(), peer.port(), dropped, reconnectBackoffMillis / 1000);
       }
       if (connected[0]) {
-        consecutiveFailures = 0; // reachable this round — a later drop just reconnects, never evicts
+        consecutiveFailures =
+            0; // reachable this round — a later drop just reconnects, never evicts
       } else if (evictable && ++consecutiveFailures >= maxConsecutiveDialFailures) {
-        // RELAY-13: a discovered peer we could not reach N times running — free its cap slot and end
+        // RELAY-13: a discovered peer we could not reach N times running — free its cap slot and
+        // end
         // this loop so discovery can dial a fresh peer in its place (the #110 lever).
         evict(peer, consecutiveFailures);
         return;
@@ -405,7 +407,8 @@ public final class RelayBootstrapDialer implements AutoCloseable {
       dialled.remove(peer);
     }
     System.out.printf(
-        "🌐 relay bootstrap: evicting %s:%d after %d consecutive dial failures — freeing its slot%n",
+        "🌐 relay bootstrap: evicting %s:%d after %d consecutive dial failures — freeing its"
+            + " slot%n",
         peer.host(), peer.port(), failures);
   }
 
@@ -425,7 +428,8 @@ public final class RelayBootstrapDialer implements AutoCloseable {
             peer.host(), peer.port(), handshake);
         return; // refused (wrong magic/version) — backoff + retry (counts as a dial failure)
       }
-      // RELAY-13: the peer answered our handshake — it is reachable, so reset its failure count even
+      // RELAY-13: the peer answered our handshake — it is reachable, so reset its failure count
+      // even
       // if the connection later drops (which throws out of the KeepAlive hold below).
       onConnected.run();
       mux.peerLabel("bootstrap-out:" + peer.host() + ":" + peer.port());
@@ -578,7 +582,9 @@ public final class RelayBootstrapDialer implements AutoCloseable {
     }
   }
 
-  /** The number of endpoints currently holding a dial slot (visible for the eviction regression). */
+  /**
+   * The number of endpoints currently holding a dial slot (visible for the eviction regression).
+   */
   int dialledCount() {
     synchronized (dialled) {
       return dialled.size();

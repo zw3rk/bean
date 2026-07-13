@@ -43,8 +43,9 @@ public final class BlockFetchServer {
   /**
    * FAD-14 responder egress guardrail: a single BlockFetch batch must fit inside this body-byte
    * budget. Mux now frames large messages one SDU at a time, but a public peer can still multiply
-   * large range replies across slow connections; keeping one response below this cap limits per-peer
-   * in-flight block body pressure while still allowing clients to catch up through multiple ranges.
+   * large range replies across slow connections; keeping one response below this cap limits
+   * per-peer in-flight block body pressure while still allowing clients to catch up through
+   * multiple ranges.
    */
   public static final long DEFAULT_MAX_RANGE_BYTES = 8L * 1024L * 1024L;
 
@@ -125,9 +126,11 @@ public final class BlockFetchServer {
       case RangePreflight.NotOnChain ignored -> channel.send(BlockFetch.noBlocks());
       case RangePreflight.CapExceeded cap -> {
         // DIFF-9: we HOLD this range but it exceeds a responder cap (block count / byte budget), so
-        // per spec we still answer MsgNoBlocks — one batch cannot carry it — yet we log it DISTINCTLY
+        // per spec we still answer MsgNoBlocks — one batch cannot carry it — yet we log it
+        // DISTINCTLY
         // from a genuine don't-have, so an over-large bulk-sync request is not silently conflated
-        // with "not on our chain". Honest ouroboros clients stay well within the caps; a client that
+        // with "not on our chain". Honest ouroboros clients stay well within the caps; a client
+        // that
         // trips this must split its request into smaller ranges.
         System.out.printf(
             "📦 block-fetch: %s requested a held range over the responder cap (%s) — replying"

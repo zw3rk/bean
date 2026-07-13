@@ -146,9 +146,7 @@ final class BlockFetchServerTest {
         missingTail.blockRange(missingTail.point(1), missingTail.point(3)).isEmpty(),
         "default blockRange must not return a sparse range with a missing tail body");
     assertTrue(
-        missingInterior
-            .blockRange(missingInterior.point(1), missingInterior.point(3))
-            .isEmpty(),
+        missingInterior.blockRange(missingInterior.point(1), missingInterior.point(3)).isEmpty(),
         "default blockRange must not return a sparse range with a missing interior body");
   }
 
@@ -176,8 +174,10 @@ final class BlockFetchServerTest {
         "a range not on our chain classifies as NotOnChain");
 
     // A held range within caps classifies as Serve with the contiguous inclusive points.
-    var served = server.preflight(new BlockFetchRequest.RequestRange(chain.point(1), chain.point(3)));
-    assertTrue(served instanceof BlockFetchServer.RangePreflight.Serve, "a held in-cap range serves");
+    var served =
+        server.preflight(new BlockFetchRequest.RequestRange(chain.point(1), chain.point(3)));
+    assertTrue(
+        served instanceof BlockFetchServer.RangePreflight.Serve, "a held in-cap range serves");
     assertEquals(
         3,
         ((BlockFetchServer.RangePreflight.Serve) served).points().size(),

@@ -71,7 +71,9 @@ final class Regression_diff7_announced_set_bounded {
     return id;
   }
 
-  /** A minimal standalone Conway tx (1 input, 1 output, empty witness set) — mirrors the fixtures. */
+  /**
+   * A minimal standalone Conway tx (1 input, 1 output, empty witness set) — mirrors the fixtures.
+   */
   private static byte[] standaloneTx(byte[] inputId) {
     byte[] body =
         new CborWriter()

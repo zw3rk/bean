@@ -326,7 +326,8 @@ final class RelaySwarm implements AutoCloseable {
         }
       }
       // RELAY-14: reap dead followers. When a follower died because its peer DEPARTED the discovery
-      // set, forget that sibling's last-observed tip at once — otherwise its stale (possibly higher)
+      // set, forget that sibling's last-observed tip at once — otherwise its stale (possibly
+      // higher)
       // reading lingers in the fleet-max gossip until GOSSIP_TTL and can pin a phantom leader. A
       // follower that died transiently for a still-current peer is just restarted next tick.
       followers
