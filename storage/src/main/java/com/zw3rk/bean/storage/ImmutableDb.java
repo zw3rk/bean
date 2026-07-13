@@ -120,6 +120,14 @@ public final class ImmutableDb implements AutoCloseable {
   private final java.util.concurrent.atomic.AtomicLong fsyncs =
       new java.util.concurrent.atomic.AtomicLong();
 
+  // Count of block-body materialisations (a segment disk read via read()) — observability + the test
+  // seam that pins the index-only cursor paths (PERF-6): next()/findIntersect resolve blockNos from
+  // the heap index and must NOT bump this, unlike a full get()/atNumber(). A single lock-free
+  // increment against two positional file reads + two ByteBuffer allocations is noise on the hot
+  // serve path.
+  private final java.util.concurrent.atomic.AtomicLong bodyReads =
+      new java.util.concurrent.atomic.AtomicLong();
+
   /** Open with no seal policy — the whole chain stays in one segment (behaviour-preserving). */
   public ImmutableDb(Path dir) {
     this(dir, SealPolicy.unlimited());
@@ -196,6 +204,16 @@ public final class ImmutableDb implements AutoCloseable {
    */
   public long fsyncCount() {
     return fsyncs.get();
+  }
+
+  /**
+   * Count of block-body materialisations (a segment disk read) this store has served — the test seam
+   * that pins the index-only cursor paths (PERF-6). {@link #blockNo}, and the {@link ChainDb} cursor
+   * resolution built on it, answer from the heap index without bumping this; {@link #get}/{@link
+   * #atNumber}/{@link #next}/{@link #tip} each read a body and bump it by one.
+   */
+  public long bodyReadCount() {
+    return bodyReads.get();
   }
 
   /** Look a block up by its header hash, reading its bytes back from disk. */
@@ -334,6 +352,7 @@ public final class ImmutableDb implements AutoCloseable {
     if (seg == null) {
       return Optional.empty(); // the owning segment was pruned concurrently
     }
+    bodyReads.incrementAndGet(); // observability (PERF-6): an actual body materialisation from disk
     Segment.HeaderBody hb = seg.read(e.headerOffset(), e.headerLen(), e.bodyOffset(), e.bodyLen());
     if (hb == null) {
       return Optional.empty(); // segment retired mid-read (being pruned) — treat as absent

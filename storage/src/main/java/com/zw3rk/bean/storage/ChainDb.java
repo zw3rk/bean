@@ -694,7 +694,25 @@ public final class ChainDb implements AutoCloseable {
         return Optional.ofNullable(recent.peekFirst());
       }
     }
-    return get(afterHash).flatMap(from -> atNumber(from.blockNo() + 1));
+    // Resolve afterHash's block number from the index alone — never materialise its body just to
+    // learn its number (PERF-6). Only the successor (which we actually return) is read from disk.
+    java.util.OptionalLong fromNo = blockNumberOf(afterHash);
+    return fromNo.isEmpty() ? Optional.empty() : atNumber(fromNo.getAsLong() + 1);
+  }
+
+  /**
+   * The chain number of the block with header hash {@code hash}, resolved from the in-memory indices
+   * alone — the volatile fragment's {@code recentByHash} then the settled store's heap index ({@link
+   * ImmutableDb#blockNo}) — <em>without</em> reading any block body from disk (PERF-6). Same
+   * recent-first membership as {@link #get}, so it agrees with {@code get(hash).map(blockNo)} on
+   * which block a hash names, at zero I/O.
+   */
+  private java.util.OptionalLong blockNumberOf(byte[] hash) {
+    StoredBlock v;
+    synchronized (this) {
+      v = recentByHash.get(key(hash));
+    }
+    return v != null ? java.util.OptionalLong.of(v.blockNo()) : immutable.blockNo(hash);
   }
 
   /**
@@ -729,16 +747,24 @@ public final class ChainDb implements AutoCloseable {
     return checkpoints;
   }
 
-  /** The latest of {@code candidates} present on our chain — the best intersection. */
+  /**
+   * The latest of {@code candidates} present on our chain — the best intersection. Each candidate is
+   * resolved from the index alone ({@link #blockNumberOf}); no block body is materialised (PERF-6),
+   * so a peer (re)connect's find-intersect over up to ~16 checkpoints costs zero disk body reads
+   * instead of one full block read per candidate. The returned bytes are the winning candidate
+   * itself — byte-identical to the stored block's hash it matched.
+   */
   public Optional<byte[]> findIntersect(List<byte[]> candidates) {
-    StoredBlock best = null;
+    byte[] bestHash = null;
+    long bestNo = Long.MIN_VALUE;
     for (byte[] candidate : candidates) {
-      StoredBlock block = get(candidate).orElse(null);
-      if (block != null && (best == null || block.blockNo() > best.blockNo())) {
-        best = block;
+      java.util.OptionalLong no = blockNumberOf(candidate);
+      if (no.isPresent() && (bestHash == null || no.getAsLong() > bestNo)) {
+        bestNo = no.getAsLong();
+        bestHash = candidate;
       }
     }
-    return best == null ? Optional.empty() : Optional.of(best.hash());
+    return Optional.ofNullable(bestHash);
   }
 
   /**
