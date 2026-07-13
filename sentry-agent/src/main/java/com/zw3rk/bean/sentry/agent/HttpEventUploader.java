@@ -67,31 +67,15 @@ public final class HttpEventUploader implements EventUploader {
     ReentrantLock lock = sink.lock();
     List<byte[]> events = new ArrayList<>();
     List<byte[]> raws = new ArrayList<>();
-    long[] maxEventSeq = {-1};
-    long[] maxRawSeq = {-1};
     long[] budget = {maxBatchBytes};
+    long maxEventSeq;
+    long maxRawSeq;
 
     // Snapshot a byte-capped run of unacked records under the lock; ship + ack outside it.
     lock.lock();
     try {
-      sink.eventSpool()
-          .replayUnacked(
-              (seq, r) -> {
-                if (budget[0] - r.length >= 0) {
-                  events.add(r);
-                  budget[0] -= r.length;
-                  maxEventSeq[0] = seq;
-                }
-              });
-      sink.rawSpool()
-          .replayUnacked(
-              (seq, r) -> {
-                if (budget[0] - r.length >= 0) {
-                  raws.add(r);
-                  budget[0] -= r.length;
-                  maxRawSeq[0] = seq;
-                }
-              });
+      maxEventSeq = fillContiguous(sink.eventSpool(), events, budget);
+      maxRawSeq = fillContiguous(sink.rawSpool(), raws, budget);
     } finally {
       lock.unlock();
     }
@@ -111,12 +95,47 @@ public final class HttpEventUploader implements EventUploader {
 
     lock.lock();
     try {
-      ackThrough(sink.eventSpool(), maxEventSeq[0]);
-      ackThrough(sink.rawSpool(), maxRawSeq[0]);
+      ackThrough(sink.eventSpool(), maxEventSeq);
+      ackThrough(sink.rawSpool(), maxRawSeq);
     } finally {
       lock.unlock();
     }
     return events.size() + raws.size();
+  }
+
+  /**
+   * Add {@code spool}'s unacked records to {@code out} in sequence order until one does not fit the
+   * remaining {@code budget}, and return the highest seq actually added ({@code -1} if none).
+   *
+   * <p><b>Contiguity (SENTRY-1).</b> The drain <em>stops</em> at the first record that does not fit
+   * (the {@code full} latch); it never skips a too-big record and keeps admitting later smaller
+   * ones. So the returned seq is always the end of a contiguous <em>shipped</em> prefix, and the
+   * caller's {@link #ackThrough} can never advance past a record we did not ship. The earlier
+   * per-record filter skipped an over-budget record while a later smaller one advanced the seq past
+   * it — the 200-ack then reclaimed the skipped record's segment, silently and permanently losing it
+   * under exactly the backlog the spool exists to survive.
+   *
+   * <p>Head-of-line: a single record larger than {@code maxBatchBytes} can never ship and would wedge
+   * the spool. Production sizes {@code maxBatchBytes} at 16 MiB, above the largest capturable object
+   * (a block body), so this cannot arise on the fleet; a smaller cap must exceed the largest record.
+   */
+  private static long fillContiguous(Spool spool, List<byte[]> out, long[] budget) {
+    long[] maxSeq = {-1};
+    boolean[] full = {false};
+    spool.replayUnacked(
+        (seq, r) -> {
+          if (full[0]) {
+            return; // already stopped at an earlier record — never advance past it
+          }
+          if (budget[0] - r.length >= 0) {
+            out.add(r);
+            budget[0] -= r.length;
+            maxSeq[0] = seq;
+          } else {
+            full[0] = true; // stop: the ack must reflect only the contiguous shipped prefix
+          }
+        });
+    return maxSeq[0];
   }
 
   /** POST the batch; returns true on a 200 (durable accept), false on anything else (retry). */
