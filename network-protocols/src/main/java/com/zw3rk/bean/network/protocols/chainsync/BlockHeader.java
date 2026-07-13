@@ -196,6 +196,23 @@ public record BlockHeader(
   }
 
   /**
+   * Decode-tolerant variant of {@link #decode} (SENTRY-9): returns empty when the header CBOR is
+   * <em>malformed</em> rather than throwing. An unparsed <em>era</em> is <b>not</b> malformed — it
+   * decodes to the era sentinel and is returned present (the caller skips it via {@link #isParsed}).
+   * A follow loop must call this and {@code continue} on empty, so a single garbage header does not
+   * throw out of the loop and tear the connection down — mirroring the exhaustively tolerant tx path.
+   */
+  public static Optional<BlockHeader> tryDecode(byte[] ns8HeaderBytes) {
+    try {
+      return Optional.of(decode(ns8HeaderBytes));
+    } catch (RuntimeException malformed) {
+      // Truncated frame, non-array CBOR, a header_body that isn't the expected shape, etc. Swallow
+      // and let the caller skip this header (it stays undecodable; central decodes raw bytes anyway).
+      return Optional.empty();
+    }
+  }
+
+  /**
    * Decode a raw Conway header — {@code [header_body, body_signature]} — as it appears inside a
    * fetched block (already era-resolved, not era-tagged).
    */

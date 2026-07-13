@@ -43,6 +43,7 @@ import com.zw3rk.bean.sentry.event.SentryPayload.VerifyStatus;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -245,7 +246,13 @@ final class CapturePeerConnection implements PeerConnection {
         if (metrics != null) {
           metrics.markServed(peer); // upstreamyness: this peer just fed us a fresh header
         }
-        BlockHeader header = BlockHeader.decode(forward.header());
+        // SENTRY-9: tolerate a malformed header like the tx path — skip it, don't throw out of the
+        // follow loop and tear down the connection (a full reconnect per bad header).
+        Optional<BlockHeader> decoded = BlockHeader.tryDecode(forward.header());
+        if (decoded.isEmpty()) {
+          continue; // undecodable header CBOR — skip, stay connected
+        }
+        BlockHeader header = decoded.get();
         if (!header.isParsed()) {
           continue; // an un-parsed era (Byron near origin, etc.) — Conway AND Dijkstra are current
         }
