@@ -18,6 +18,7 @@ package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.consensus.BlockForge;
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import com.zw3rk.bean.ledger.conway.PoolDistributionSource;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.node.forge.PoolKeys;
@@ -29,6 +30,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * Computes <b>our pools' leadership schedule</b> for an epoch from the <em>live</em> node state —
@@ -62,7 +64,12 @@ public final class LeadershipScheduleEmitter {
     /** The schedule was computed and written. */
     EMITTED,
     /** Refused: the target epoch's η has not yet frozen, so no schedule was computed or written. */
-    WITHHELD_UNSTABLE
+    WITHHELD_UNSTABLE,
+    /**
+     * Refused: the target epoch's stake distribution (σ) is not yet available from the live fold,
+     * so every pool's σ would spuriously coalesce to 0. Nothing was computed or written (FORGE-10).
+     */
+    WITHHELD_SIGMA_UNAVAILABLE
   }
 
   /**
@@ -152,17 +159,40 @@ public final class LeadershipScheduleEmitter {
       return Result.WITHHELD_UNSTABLE;
     }
 
+    // FORGE-10: refuse to bake a transient σ=0. The PoolDistributionSource contract is explicit —
+    // Optional.empty() means "I cannot derive leadership for this epoch yet", NEVER "no pools". The
+    // old code coalesced that to Ratio.ZERO (sigmaFor's orElse), so an unavailable distribution
+    // printed a false "σ=0 → 0 leader slots" for every pool and wrote an empty schedule — and the
+    // 📅
+    // log is the team's designated schedule source of truth. So when there ARE pools to schedule
+    // but
+    // the distribution is unavailable, DEFER exactly like the producer's provider
+    // (LeadershipScheduleProvider.attemptBuild → SIGMA_NOT_READY): compute nothing, write nothing.
+    // A
+    // pool ABSENT from an AVAILABLE distribution is a genuine σ=0 (no active stake) and is still
+    // reported below. Pool dirs are resolved first so the zero-pool case still emits an empty
+    // calendar (matching the provider's zero-pool INSTALLED and the existing emit contract).
+    List<Path> poolDirs = keyDirs.stream().filter(Files::isDirectory).toList();
+    Optional<PoolDistribution> distribution = sigmaSource.poolDistributionForEpoch(targetEpoch);
+    if (!poolDirs.isEmpty() && distribution.isEmpty()) {
+      System.out.printf(
+          "📅 epoch %d: leadership schedule withheld — σ not yet available"
+              + " (stake distribution unavailable for this epoch)%n",
+          targetEpoch);
+      return Result.WITHHELD_SIGMA_UNAVAILABLE;
+    }
+    PoolDistribution pd = distribution.orElse(null); // non-null whenever poolDirs is non-empty
+
     List<PoolLeaders> leaders = new ArrayList<>();
     int totalSlots = 0;
-    for (Path dir : keyDirs) {
-      if (!Files.isDirectory(dir)) {
-        continue;
-      }
+    for (Path dir : poolDirs) {
       String pool = dir.getFileName().toString();
       PoolKeys keys = PoolKeys.loadFrom(dir);
       String poolId = HEX.formatHex(Blake2b.hash224(keys.coldVerificationKey()));
-      Ratio sigma = sigmaFor(sigmaSource, targetEpoch, poolId);
+      Ratio sigma = sigmaFor(pd, poolId);
       if (sigma.numerator().signum() == 0) {
+        // Genuine σ=0: the pool is absent from an AVAILABLE distribution (no active stake), so it
+        // leads no slots. Distinct from the unavailable-distribution case, which deferred above.
         System.out.printf(
             "📅 epoch %d: %s (%s…) σ=0 → 0 leader slots%n",
             targetEpoch, pool, poolId.substring(0, 12));
@@ -191,15 +221,16 @@ public final class LeadershipScheduleEmitter {
     return Result.EMITTED;
   }
 
-  /** This pool's relative stake σ for {@code epoch} — identical to the producer's sigmaForEpoch. */
-  private static Ratio sigmaFor(PoolDistributionSource source, long epoch, String poolIdHex) {
-    return source
-        .poolDistributionForEpoch(epoch)
-        .flatMap(
-            pd ->
-                pd.pools().stream()
-                    .filter(p -> HEX.formatHex(p.poolId()).equals(poolIdHex))
-                    .findFirst())
+  /**
+   * This pool's relative stake σ within an <em>available</em> distribution — identical to the
+   * producer's sigmaForEpoch. {@link Ratio#ZERO} iff the pool is absent from the distribution (a
+   * genuine σ=0: no active stake). Callers MUST gate on distribution availability first (FORGE-10);
+   * an unavailable distribution is a DEFER, never a coalesced σ=0.
+   */
+  private static Ratio sigmaFor(PoolDistribution pd, String poolIdHex) {
+    return pd.pools().stream()
+        .filter(p -> HEX.formatHex(p.poolId()).equals(poolIdHex))
+        .findFirst()
         .map(p -> Ratio.of(p.stakeNumerator(), p.stakeDenominator()))
         .orElse(Ratio.ZERO);
   }
