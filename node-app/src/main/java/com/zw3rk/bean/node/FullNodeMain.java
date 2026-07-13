@@ -2842,6 +2842,87 @@ public final class FullNodeMain {
     // outbound connection), the SHADOW-stage governor (which reads the smoothed EWMA to rank peer
     // quality), and — since #170 — the DiffusionTracker's per-pull RTT view. It is now passed IN
     // (constructed in main) rather than built here, so all three read the same measurements.
+    // Peer-selection-governor rollout (peer-governor-rollout.md): in SHADOW mode the follow loop
+    // computes + logs the governor's would-be peer decision each reconcile cycle, reading the
+    // shared RTT tracker for the latency signal and treating the configured --peers roots as local
+    // roots. OFF (the default) is a complete no-op — zero change to live peer selection.
+    final var rttTrackerFinal = rttTracker;
+    MultiPeerFollower.RttView rttView =
+        peer -> {
+          Optional<Duration> s = rttTrackerFinal.smoothed(peer);
+          return s.isPresent()
+              ? java.util.OptionalDouble.of((double) s.get().toNanos())
+              : java.util.OptionalDouble.empty();
+        };
+    // #77 follow-path fail-open + #183 trusted-peer re-anchor: tell the follower which peers are
+    // the
+    // operator's trust anchors. A header-validation false-reject served by a seed (or a quorum of
+    // distinct peers) fails OPEN — alert + hold, never ban-all-and-wedge (the tonight-outage
+    // amplifier; FailOpenDecision) — and a >k deep-fork from a trusted seed RE-ANCHORS onto its
+    // authoritative chain instead of banning it and wedging (TrustedPeerReanchorPolicy). The trust
+    // anchors are the configured --peers roots AND the single --target relay (both are operator-
+    // chosen), keyed by the host:port the multi-peer follow uses.
+    java.util.Set<String> trustAnchors = new java.util.LinkedHashSet<>();
+    if (configuredRoots != null) {
+      trustAnchors.addAll(configuredRoots);
+    }
+    // The single --target relay bean dials is also an operator-chosen trust anchor (keyed by the
+    // host:port the multi-peer follow uses). Inert when it is not in the peer set.
+    if (target != null && target.host() != null) {
+      trustAnchors.add(target.host() + ":" + target.port());
+    }
+    // REUSE-4 (2026-07-13 review §REUSE-4): all follow wiring is now supplied ONCE at
+    // construction as an immutable MultiPeerConfig instead of nine post-construction setters —
+    // each builder call below is the exact former follower.setXxx(...), behaviour-preserving. The
+    // nullable feeds (bigLedgerView / tipEvents / leiosHeaderDetector / liveEpochNonce) normalise
+    // to
+    // their no-op default inside the config, so the former "if (x != null) setX(x)" guards are
+    // gone.
+    MultiPeerConfig followConfig =
+        MultiPeerConfig.builder()
+            // Peer-selection-governor SHADOW rollout: reads the shared RTT tracker; the configured
+            // --peers roots are the governor's protected local roots. OFF (default) is a no-op.
+            .peerGovernor(
+                peerGovernorMode,
+                rttView,
+                configuredRoots == null
+                    ? java.util.Set.of()
+                    : java.util.Set.copyOf(configuredRoots))
+            .seedPeers(java.util.Set.copyOf(trustAnchors))
+            // #64: warm/hot follow-loop split (--warm-pool). OFF (default) keeps every connected
+            // peer
+            // hot — byte-identical to the flat connect-all follow.
+            .warmPool(warmPool, hotTarget)
+            // adoption-latency.md: pipelined ChainSync depth. 1 (default) is the legacy synchronous
+            // consume (byte-identical); >1 keeps that many MsgRequestNext in flight per peer,
+            // cutting
+            // the recovery lag that makes the producer forge on a stale, orphaned tip.
+            .pipelineDepth(followPipelineDepth)
+            // #110: keep the deep-rollback guard (and each candidate fragment's window) in
+            // lock-step
+            // with the committed store's k. Matches the ChainDb constructed with SECURITY_PARAM_K.
+            .securityParamK(SECURITY_PARAM_K)
+            // adoption-latency.md Part B / Increment 3: tip-delivery-ranked retention + slow-tip
+            // eviction. ADOPTION (default) is byte-identical; TIP_DELIVERY anchors to the fastest
+            // tip
+            // deliverers. Never touches chain adoption.
+            .peerRank(peerRank)
+            // #59: live big-ledger backbone the FLAG/ENFORCE trim never sheds (null -> Set::of
+            // no-op).
+            .bigLedgerView(bigLedgerView)
+            // #137: publish adopted tips so the producer's event-driven late-spin is woken the
+            // instant
+            // the follow recovers. Harmless (no awaiter) when not producing.
+            .tipEvents(tipEvents)
+            // #168 (LX2): observe each committed switch's canonical-tip header format for the
+            // auto-detect forge switch. Harmless when not producing.
+            .leiosHeaderDetector(leiosHeaderDetector)
+            // Producer η feed: publish the selected chain's η after each adoption (the
+            // multi-peer equivalent of NodeFollower feeding the HeaderMonitor). No-op (null ->
+            // empty)
+            // when not producing.
+            .liveEpochNonce(liveEpochNonce)
+            .build();
     MultiPeerFollower follower =
         new MultiPeerFollower(
             chainDb,
@@ -2872,83 +2953,12 @@ public final class FullNodeMain {
                 () -> NodeFollower.currentEraIndex(chainDb)),
             seedPoint, // #78: the fold's seed point — the nonce checkpoint's settled tip, or the
             // snapshot base — so a resume never re-derives η across a stale-db gap
-            5_000);
-    // Peer-selection-governor rollout (peer-governor-rollout.md): in SHADOW mode the follow loop
-    // computes + logs the governor's would-be peer decision each reconcile cycle, reading the
-    // shared RTT tracker for the latency signal and treating the configured --peers roots as local
-    // roots. OFF (the default) is a complete no-op — zero change to live peer selection.
-    final var rttTrackerFinal = rttTracker;
-    MultiPeerFollower.RttView rttView =
-        peer -> {
-          Optional<Duration> s = rttTrackerFinal.smoothed(peer);
-          return s.isPresent()
-              ? java.util.OptionalDouble.of((double) s.get().toNanos())
-              : java.util.OptionalDouble.empty();
-        };
-    follower.setPeerGovernor(
-        peerGovernorMode,
-        rttView,
-        configuredRoots == null ? java.util.Set.of() : java.util.Set.copyOf(configuredRoots));
-    // #77 follow-path fail-open + #183 trusted-peer re-anchor: tell the follower which peers are
-    // the
-    // operator's trust anchors. A header-validation false-reject served by a seed (or a quorum of
-    // distinct peers) fails OPEN — alert + hold, never ban-all-and-wedge (the tonight-outage
-    // amplifier; FailOpenDecision) — and a >k deep-fork from a trusted seed RE-ANCHORS onto its
-    // authoritative chain instead of banning it and wedging (TrustedPeerReanchorPolicy). The trust
-    // anchors are the configured --peers roots AND the single --target relay (both are operator-
-    // chosen), keyed by the host:port the multi-peer follow uses.
-    java.util.Set<String> trustAnchors = new java.util.LinkedHashSet<>();
-    if (configuredRoots != null) {
-      trustAnchors.addAll(configuredRoots);
-    }
-    // The single --target relay bean dials is also an operator-chosen trust anchor (keyed by the
-    // host:port the multi-peer follow uses). Inert when it is not in the peer set.
-    if (target != null && target.host() != null) {
-      trustAnchors.add(target.host() + ":" + target.port());
-    }
-    follower.setSeedPeers(java.util.Set.copyOf(trustAnchors));
-    // #64: enable the warm/hot follow-loop split when --warm-pool is set. OFF (default) is a no-op
-    // —
-    // every connected peer stays hot (consumes), byte-identical to the flat connect-all follow.
-    follower.setWarmPool(warmPool, hotTarget);
-    // adoption-latency.md: pipelined ChainSync in the follow loop. depth 1 (default) is the legacy
-    // synchronous consume (byte-identical); >1 keeps that many MsgRequestNext in flight per peer so
-    // a header backlog drains in ~one RTT per window — cutting the recovery lag that makes the
-    // producer forge on a stale, orphaned tip (its dominant on-chain loss). Set before follow().
-    follower.setPipelineDepth(followPipelineDepth);
-    // #110: keep the follow's deep-rollback guard (and each candidate fragment's window) in
-    // lock-step
-    // with the committed store's k, so a peer offering a rollback deeper than the common-prefix
-    // bound
-    // is dropped rather than allowed to destructively truncate settled history (the leios 32 h
-    // tip-rollback). Matches the ChainDb constructed with SECURITY_PARAM_K above.
-    follower.setSecurityParam(SECURITY_PARAM_K);
-    // adoption-latency.md Part B / Increment 3: tip-delivery-ranked retention + slow-tip eviction.
-    // ADOPTION (default) is byte-identical; TIP_DELIVERY anchors the follow to the fastest tip
-    // deliverers (matches the StickyPeers signal swap in the caller). Never touches chain adoption.
-    follower.setPeerRank(peerRank);
-    // #59: wire the live big-ledger backbone so the FLAG/ENFORCE trim never sheds it (no-op default
-    // Set::of when there is no governor peer set). Set before follow() so the first reconcile sees
-    // it.
-    if (bigLedgerView != null) {
-      follower.setBigLedgerView(bigLedgerView);
-    }
+            5_000,
+            followConfig);
     // #76: publish the follower so the sticky wrapper (built before the follower existed) can read
     // per-peer tip-delivery recency through followerRef. Null when --peers is static (no wrapper).
     if (followerRef != null) {
       followerRef.set(follower);
-    }
-    // #137: publish adopted tips so the producer's event-driven late-spin (LateForgeSpinner) is
-    // woken the instant the follow recovers — and can forge late on a fresh tip rather than skip.
-    // Harmless when not producing (no awaiter). The bus is shared with ProducerWiring via main.
-    follower.setTipEvents(tipEvents);
-    // #168 (LX2): observe each committed switch's canonical-tip header format for the auto-detect
-    // forge switch (the #110 multi-peer follow path). Harmless when not producing.
-    follower.setLeiosHeaderDetector(leiosHeaderDetector);
-    // Producer η feed: publish the selected chain's η to the producer after each adoption (the
-    // multi-peer equivalent of NodeFollower feeding the HeaderMonitor). No-op when not producing.
-    if (liveEpochNonce != null) {
-      follower.setLiveEpochNonce(liveEpochNonce);
     }
     // #177 (recalibrated to peer-ahead-by-height): the follow loop's FAST stall watchdog now keys
     // on a peer being ahead BY HEIGHT (a validated candidate chain higher than our frozen tip) —
@@ -2965,7 +2975,8 @@ public final class FullNodeMain {
       follower.follow(dynamicPeers, running, reconcileMillis);
     } else {
       // FOLLOW-9 (2026-07-13 review §A): the static --peers overload now routes through the same
-      // dynamic reconcile loop as --ledger-peers (a constant supplier), so it carries the full stall-
+      // dynamic reconcile loop as --ledger-peers (a constant supplier), so it carries the full
+      // stall-
       // watchdog + health-tick + reconnect recovery machinery — no longer the watchdog-less join.
       System.out.printf(
           "⛓⛓ multi-peer follow over %d peer(s) with bean's own Praos fork choice "

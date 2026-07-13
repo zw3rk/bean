@@ -259,6 +259,15 @@ final class MultiPeerFollowerTest {
 
   private static MultiPeerFollower follower(
       ChainDb db, boolean cryptoAccept, MultiPeerFollower.PeerSession peer) {
+    return follower(db, cryptoAccept, peer, MultiPeerConfig.defaults());
+  }
+
+  /** As above but with an explicit {@link MultiPeerConfig} (REUSE-4 construction-time wiring). */
+  private static MultiPeerFollower follower(
+      ChainDb db,
+      boolean cryptoAccept,
+      MultiPeerFollower.PeerSession peer,
+      MultiPeerConfig config) {
     return new MultiPeerFollower(
         db,
         new ReorgCoordinator(db, new NoopSink()),
@@ -267,7 +276,8 @@ final class MultiPeerFollowerTest {
         8,
         address -> peer,
         Point.ORIGIN,
-        0L);
+        0L,
+        config);
   }
 
   @Test
@@ -309,9 +319,9 @@ final class MultiPeerFollowerTest {
                 new ChainSyncMessage.RollForward(h4, ANY_TIP),
                 new ChainSyncMessage.RollForward(h5, ANY_TIP),
                 new ChainSyncMessage.AwaitReply()));
-    MultiPeerFollower f = follower(db, true, peer);
     TipEvents bus = new TipEvents();
-    f.setTipEvents(bus);
+    MultiPeerFollower f =
+        follower(db, true, peer, MultiPeerConfig.builder().tipEvents(bus).build());
 
     f.runPeer("peerA", () -> !peer.exhausted());
 
@@ -333,9 +343,9 @@ final class MultiPeerFollowerTest {
             List.of( // peer offers nothing past our tip ⇒ no switch ⇒ no publish
                 new ChainSyncMessage.RollBackward(Point.at(300, tip), ANY_TIP),
                 new ChainSyncMessage.AwaitReply()));
-    MultiPeerFollower f = follower(db, true, peer);
     TipEvents bus = new TipEvents();
-    f.setTipEvents(bus);
+    MultiPeerFollower f =
+        follower(db, true, peer, MultiPeerConfig.builder().tipEvents(bus).build());
 
     f.runPeer("peerA", () -> !peer.exhausted());
 
@@ -428,8 +438,8 @@ final class MultiPeerFollowerTest {
             8,
             address -> peer,
             Point.ORIGIN,
-            0L);
-    follower.setLiveEpochNonce(producerEta);
+            0L,
+            MultiPeerConfig.builder().liveEpochNonce(producerEta).build());
 
     follower.runPeer("peerA", () -> !peer.exhausted());
 
@@ -442,7 +452,8 @@ final class MultiPeerFollowerTest {
             + " bug)");
     assertArrayEquals(
         winner.epochNonce(), published, "published η == the winning validator's selected-chain η");
-    // FOLLOW-6: the IMMEDIATE next epoch is served from the winner's nextNonce (η(E+1) is finalized a
+    // FOLLOW-6: the IMMEDIATE next epoch is served from the winner's nextNonce (η(E+1) is finalized
+    // a
     // randomness-stability window before the boundary), so the producer does not forfeit the first
     // slots of E+1; two epochs ahead is still genuinely unreached ⇒ null.
     assertArrayEquals(
@@ -911,8 +922,8 @@ final class MultiPeerFollowerTest {
                     Point.at(500, tip), ANY_TIP), // cursor positioning
                 new ChainSyncMessage.RollBackward(
                     Point.at(100, block1), ANY_TIP))); // deep roll to block 1 (depth 4)
-    MultiPeerFollower f = follower(db, true, peer);
-    f.setSecurityParam(2); // k=2 — rolling to block 1 is depth 4 > k
+    MultiPeerFollower f =
+        follower(db, true, peer, MultiPeerConfig.builder().securityParamK(2).build());
 
     f.runPeer("deepPeer", () -> !peer.exhausted());
 
@@ -956,9 +967,12 @@ final class MultiPeerFollowerTest {
             List.of(
                 new ChainSyncMessage.RollBackward(Point.at(500, tip), ANY_TIP),
                 new ChainSyncMessage.RollBackward(Point.at(100, block1), ANY_TIP))); // depth 4 > k
-    MultiPeerFollower f = follower(db, true, peer);
-    f.setSecurityParam(2); // k=2 — rolling to block 1 is depth 4 > k
-    f.setSeedPeers(Set.of("trustedSeed")); // the operator's trust anchor (#183)
+    MultiPeerFollower f =
+        follower(
+            db,
+            true,
+            peer,
+            MultiPeerConfig.builder().securityParamK(2).seedPeers(Set.of("trustedSeed")).build());
 
     f.runPeer("trustedSeed", () -> !peer.exhausted());
 

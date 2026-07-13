@@ -51,9 +51,9 @@ import org.junit.jupiter.api.io.TempDir;
  * strangles the follow — the exact durability hole #77 set out to close.
  *
  * <p>The fix lifts every earlier ban on the hash the moment it flips to FAIL_OPEN. This test drives
- * the real {@link MultiPeerFollower#runPeer} path: two peers reject a canonical header first (each a
- * sub-quorum ban), then a third rejects the SAME header and trips the default quorum of 3 — and the
- * two earlier rejectors must be un-banned (followable again). In-package to reach {@code
+ * the real {@link MultiPeerFollower#runPeer} path: two peers reject a canonical header first (each
+ * a sub-quorum ban), then a third rejects the SAME header and trips the default quorum of 3 — and
+ * the two earlier rejectors must be un-banned (followable again). In-package to reach {@code
  * runPeer}/{@code registry()} and the crypto-stubbed {@link PeerHeaderValidator}, mirroring {@link
  * Regression_77_follow_fail_open_no_ban_all_wedge}.
  */
@@ -87,7 +87,8 @@ final class Regression_follow7_failopen_unbans_earlier_rejectors {
     assertTrue(follower.registry().isBanned("p2"), "the second sub-quorum rejector is banned");
 
     // p3 rejects the same header — distinct=3 reaches the quorum ⇒ the hash flips to FAIL_OPEN. The
-    // crux: the two earlier bans (p1, p2) must now be LIFTED — they were honest peers wrongly banned.
+    // crux: the two earlier bans (p1, p2) must now be LIFTED — they were honest peers wrongly
+    // banned.
     follower.runPeer("p3", () -> !peers.get("p3").exhausted());
 
     assertFalse(
@@ -113,8 +114,8 @@ final class Regression_follow7_failopen_unbans_earlier_rejectors {
             16,
             peers::get, // address → its scripted peer session
             Point.ORIGIN,
-            0L);
-    f.setSeedPeers(seeds);
+            0L,
+            MultiPeerConfig.builder().seedPeers(seeds).build());
     return f;
   }
 

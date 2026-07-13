@@ -194,8 +194,8 @@ final class Regression_77_follow_fail_open_no_ban_all_wedge {
             16,
             peers::get, // address → its scripted peer
             Point.ORIGIN,
-            0L);
-    f.setSeedPeers(seeds);
+            0L,
+            MultiPeerConfig.builder().seedPeers(seeds).build());
     return f;
   }
 

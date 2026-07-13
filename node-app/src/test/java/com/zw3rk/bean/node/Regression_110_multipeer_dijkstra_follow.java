@@ -250,8 +250,8 @@ final class Regression_110_multipeer_dijkstra_follow {
             8,
             address -> peer,
             fallbackStart,
-            0L);
-    f.setSecurityParam(K);
+            0L,
+            MultiPeerConfig.builder().securityParamK(K).build());
     return f;
   }
 

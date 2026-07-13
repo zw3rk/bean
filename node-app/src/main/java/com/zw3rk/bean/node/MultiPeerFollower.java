@@ -190,7 +190,8 @@ public final class MultiPeerFollower {
    * records is also readable by the SHADOW-stage governor ({@link RttView}) — the tracker otherwise
    * lives only in this closure. Behaviour is identical to the 5-arg form (the connections still
    * record into it the same way); the caller can build a {@code rttTracker::smoothed}-backed {@link
-   * RttView} for {@link #setPeerGovernor}. Pass a fresh tracker when no sharing is needed.
+   * RttView} for {@link MultiPeerConfig#peerGovernor}. Pass a fresh tracker when no sharing is
+   * needed.
    */
   public static PeerSessionFactory tcpFactory(
       long networkMagic,
@@ -591,16 +592,16 @@ public final class MultiPeerFollower {
    * #peer-governor SHADOW stage: the rollout mode (default {@link PeerGovernorMode#OFF}). SHADOW ⇒
    * each reconcile cycle computes + logs the {@code PeerSelectionGovernor}'s would-be action beside
    * what the live path did; it changes NOTHING about live peer selection (the flag/flip stages are
-   * reserved). Volatile so a wiring call before the loop starts is visible to it; never mutated by
-   * the loop.
+   * reserved). Wired once at construction ({@link MultiPeerConfig}), never mutated by the loop; a
+   * {@code final} field is safely published to the reconcile-loop thread.
    */
-  private volatile PeerGovernorMode peerGovernorMode = PeerGovernorMode.OFF;
+  private final PeerGovernorMode peerGovernorMode;
 
   /**
    * The SHADOW-stage RTT signal source (default {@link RttView#NONE}). See {@link
-   * #setPeerGovernor}.
+   * MultiPeerConfig#peerGovernor}.
    */
-  private volatile RttView rttView = RttView.NONE;
+  private final RttView rttView;
 
   /**
    * The configured root/seed peers ({@code --peers}) the SHADOW-stage governor treats as local
@@ -608,7 +609,7 @@ public final class MultiPeerFollower {
    * so they are supplied to the governor wiring. Default empty (no roots ⇒ the shadow protects
    * none). An immutable copy.
    */
-  private volatile Set<String> shadowLocalRoots = Set.of();
+  private final Set<String> shadowLocalRoots;
 
   /**
    * #77: the configured {@code --peers} seed/bootstrap peers — the operator's trust anchors. A
@@ -617,7 +618,7 @@ public final class MultiPeerFollower {
    * ⇒ only the distinct-peer quorum can trigger the fail-open). Wired by the node from {@code
    * cfg.peers()}; an immutable copy. See {@link FailOpenDecision}.
    */
-  private volatile Set<String> seedPeers = Set.of();
+  private final Set<String> seedPeers;
 
   /**
    * Bean-scaled SHADOW-stage governor targets (documented constants; no CLI knob this stage). The
@@ -705,9 +706,11 @@ public final class MultiPeerFollower {
   // once per tick. It is the monotonic proof that the loop carrying ALL the recovery machinery
   // (the #69/#88/#136/#177 stall watchdogs + health-tick eviction + reconnect) is actually running;
   // 0 ⇒ absent. The static --peers overload now routes through the same loop, so its heartbeat
-  // advances too — the observable the FOLLOW-9 regression asserts (an operator can read it as well).
+  // advances too — the observable the FOLLOW-9 regression asserts (an operator can read it as
+  // well).
   private final AtomicLong reconcileTicks = new AtomicLong();
-  // FOLLOW-11: how many selection ticks threw a RuntimeException. The ticker MUST survive a transient
+  // FOLLOW-11: how many selection ticks threw a RuntimeException. The ticker MUST survive a
+  // transient
   // selection failure (a decode error at the tip, a momentarily-closed ChainDb), but a PERSISTENT
   // failure — the fork choice silently dead while the node looks alive — must be diagnosable, not
   // swallowed. This counter + a throttled stderr line surface it. 0 ⇒ no selection tick has failed.
@@ -771,20 +774,22 @@ public final class MultiPeerFollower {
   // captures its own validator's η in its OWN thread (nonceByPeer), so the cross-peer publish in
   // the
   // selection monitor never races a peer thread mutating its validator.
-  private volatile LiveEpochNonce liveEpochNonce; // nullable ⇒ no producer ⇒ no feed
+  // Wired once at construction (MultiPeerConfig); final ⇒ safely published. nullable ⇒ no producer
+  // ⇒ no feed (a non-producing follow supplies Optional.empty()).
+  private final LiveEpochNonce liveEpochNonce;
   // #137: the event-driven forge seam — publish each adopted tip so the producer's late-spin is
   // woken the instant a fresh tip lands (event-driven-forge-veto.md). Nullable ⇒ no consumer.
-  private volatile TipEvents tipEvents;
+  private final TipEvents tipEvents;
   // #168 (LX2): the network header-format detector. After each committed cross-peer switch the new
   // canonical tip's Dijkstra Leios header format is fed here, so a producer in --leios-header-mode
   // auto auto-switches its forge when the network definitively moves 10→12-field. Nullable ⇒ off.
-  private volatile com.zw3rk.bean.consensus.LeiosHeaderFormatDetector leiosHeaderDetector;
+  private final com.zw3rk.bean.consensus.LeiosHeaderFormatDetector leiosHeaderDetector;
   // Pipelined-ChainSync window depth per peer (adoption-latency.md). 1 ⇒ the legacy synchronous
   // consume loop (one request per RTT), byte-identical to before this change and the DEFAULT so a
   // deploy is an explicit operator opt-in (the #136-wedge de-risk pattern). >1 ⇒ keep up to this
   // many MsgRequestNext in flight so a header backlog drains in ~one RTT per window — cutting the
   // recovery lag that makes the producer forge on a stale tip. Read once per fragment open.
-  private volatile int pipelineDepth = 1;
+  private final int pipelineDepth;
   private final Map<String, EpochNonceSnapshot> nonceByPeer = new ConcurrentHashMap<>();
 
   /**
@@ -793,16 +798,16 @@ public final class MultiPeerFollower {
    * dropped/banned), so the follow can NEVER destructively truncate settled history to a k+-deep
    * fork. Honest Praos never rolls back more than k, so a k+-deep roll is wrong-network /
    * adversarial / a stale intersect (the leios multi-peer 32 h tip-rollback: a from-genesis
-   * producer rolled 117 000 slots / ≫k below its tip). Defaults to {@code SECURITY_PARAM_K} and
-   * also bounds each candidate fragment's window; the node wiring keeps it in lock-step with the
-   * ChainDb's k. Tests inject a small value so the guard is exercised without building a k-deep
-   * chain.
+   * producer rolled 117 000 slots / ≫k below its tip). Defaults to {@link
+   * MultiPeerConfig#DEFAULT_SECURITY_PARAM_K} and also bounds each candidate fragment's window; the
+   * node wiring keeps it in lock-step with the ChainDb's k. Tests inject a small value so the guard
+   * is exercised without building a k-deep chain. Wired once at construction ({@link
+   * MultiPeerConfig}).
    */
-  private static final int SECURITY_PARAM_K = 2160;
+  private final int securityParamK;
 
-  private volatile int securityParamK = SECURITY_PARAM_K;
-
-  // FOLLOW-10: the OPT-IN eager per-candidate ledger seam (ADR-0023 L2.3 A2/A3, #65/#66) was removed.
+  // FOLLOW-10: the OPT-IN eager per-candidate ledger seam (ADR-0023 L2.3 A2/A3, #65/#66) was
+  // removed.
   // It was never wired into any production follow — only a single follower test enabled it — self-
   // documented as "net-negative for honest Praos", and duplicated the reorg body-fetch path. The
   // proven single-selected-chain A1 path (the MultiForkUtxoSink in the composite sink drives the
@@ -830,8 +835,8 @@ public final class MultiPeerFollower {
   // ADOPTION (default) is byte-identical to before (StickyPeers by lastServedAtMillis, PeerHealth
   // by
   // the coarse 3-block/30-s gates only); TIP_DELIVERY ranks + evicts by the tipDelivery EWMA so the
-  // producer stays anchored to the fastest deliverers. Set once at wiring, before follow().
-  private volatile NodeConfig.PeerRankMode peerRank = NodeConfig.PeerRankMode.ADOPTION;
+  // producer stays anchored to the fastest deliverers. Set once at wiring (MultiPeerConfig).
+  private final NodeConfig.PeerRankMode peerRank;
   // The last wall-clock at which the periodic tip-delivery p50/p95 summary was logged (single
   // reconcile-loop thread only, like lastQuiescentShadowLogMillis — no cross-thread sharing).
   private long lastTipLagLogMillis;
@@ -851,19 +856,18 @@ public final class MultiPeerFollower {
   // #59/#64: the current big-ledger backbone (top-90%-stake pools' relays) the FLAG/ENFORCE trim
   // must NEVER shed — they are the fast-propagating core a forged block must reach. Supplied by the
   // node wiring (FullNodeMain caches the per-cycle GovernorPeers.bigLedger()); folded into the
-  // governor's protected localRoots in governorAct. Volatile holder, default empty (no protection
-  // beyond the configured roots). Irrelevant on the OFF/SHADOW path (no trim).
-  private volatile Supplier<Set<String>> bigLedgerView = Set::of;
+  // governor's protected localRoots in governorAct. Final holder wired at construction, default
+  // empty (no protection beyond the configured roots). Irrelevant on the OFF/SHADOW path (no trim).
+  private final Supplier<Set<String>> bigLedgerView;
 
   // #64 warm/hot split (Stage 2, --warm-pool). OFF (default): every connected peer is hot
   // (consumes)
   // → the flat connect-all follow is byte-identical, and `hotFlags` stay true. ON: the follow loop
   // oversamples the ledger-peer set and promotes only the best `hotTarget` connected peers to HOT;
   // the rest hold their session WARM (diffusing our chain, not consuming theirs). Set once by the
-  // node wiring before follow().
-  private volatile boolean warmPool = false;
-  private volatile int hotTarget =
-      Integer.MAX_VALUE; // the hot ceiling when warmPool (≈ ledgerPeers)
+  // node wiring at construction (MultiPeerConfig).
+  private final boolean warmPool;
+  private final int hotTarget; // the hot ceiling when warmPool (≈ ledgerPeers)
 
   // Per-peer hot flag, parallel to the follow loop's local `wanted` map: a peer's runPeer thread
   // reads it (h::get) to gate the consume loop. Created true (hot) so the OFF path consumes every
@@ -883,57 +887,6 @@ public final class MultiPeerFollower {
       nonce = nonce.clone();
       nextNonce = nextNonce.clone();
     }
-  }
-
-  /**
-   * Wire the producer's live epoch-nonce holder: after each adoption the selected chain's η (the
-   * winning validator's) is published here, so the block producer forges with the network η under
-   * the multi-peer path. No-op feed when never set (a non-producing follow).
-   */
-  public void setLiveEpochNonce(LiveEpochNonce holder) {
-    this.liveEpochNonce = holder;
-  }
-
-  /**
-   * #137: wire the tip-event bus. After each adopted run the new tip is published so the producer's
-   * event-driven late-spin ({@code LateForgeSpinner}) is woken the instant a fresh tip lands —
-   * letting a leader slot whose tip was momentarily stale still forge on the recovered tip rather
-   * than poll. No-op when never set (a non-producing follow). See event-driven-forge-veto.md.
-   */
-  void setTipEvents(TipEvents bus) {
-    this.tipEvents = bus;
-  }
-
-  /**
-   * #168 (LX2): wire the shared Dijkstra Leios header-format detector. After each committed
-   * cross-peer switch the new canonical tip's format (10- vs 12-field) is fed to it, so a producer
-   * in {@code --leios-header-mode auto} auto-switches its forge when the network definitively
-   * moves. No-op when never set (a non-producing follow).
-   */
-  void setLeiosHeaderDetector(com.zw3rk.bean.consensus.LeiosHeaderFormatDetector detector) {
-    this.leiosHeaderDetector = detector;
-  }
-
-  /**
-   * Set the pipelined-ChainSync window depth (adoption-latency.md). {@code depth ≤ 1} keeps the
-   * legacy synchronous consume loop (one request per RTT — byte-identical to before); {@code depth
-   * > 1} keeps up to that many {@code MsgRequestNext} in flight per peer, so a header backlog
-   * drains in ~one RTT per window instead of one RTT per header. That cut in recovery lag is what
-   * stops the producer forging on a stale tip (its dominant on-chain loss). Set once at wiring,
-   * before {@code follow()}.
-   */
-  public void setPipelineDepth(int depth) {
-    this.pipelineDepth = Math.max(1, depth);
-  }
-
-  /**
-   * #110: set the security parameter k used to reject destructive deep rollbacks (see {@link
-   * #securityParamK}). The node wiring keeps this in lock-step with the ChainDb's k so the follow's
-   * accept/reject depth matches the store's. {@code k < 1} is clamped to 1. Set once at wiring,
-   * before {@code follow()}.
-   */
-  public void setSecurityParam(int k) {
-    this.securityParamK = Math.max(1, k);
   }
 
   /**
@@ -969,69 +922,11 @@ public final class MultiPeerFollower {
   }
 
   /**
-   * Wire the SHADOW-stage peer-selection governor (peer-governor-rollout.md). In {@link
-   * PeerGovernorMode#SHADOW} the reconcile cycle computes + logs the governor's would-be action
-   * beside the live decision; it never changes which peers are followed. {@code rttView} supplies
-   * the per-peer RTT signal (the {@link RttTracker}'s smoothed reading, surfaced read-only); pass
-   * {@link RttView#NONE} when no RTT source is available. OFF (the default) is a complete no-op.
-   * Must be called before {@code follow(...)}.
-   */
-  public void setPeerGovernor(PeerGovernorMode mode, RttView rttView, Set<String> localRoots) {
-    this.peerGovernorMode = mode == null ? PeerGovernorMode.OFF : mode;
-    this.rttView = rttView == null ? RttView.NONE : rttView;
-    this.shadowLocalRoots = localRoots == null ? Set.of() : Set.copyOf(localRoots);
-  }
-
-  /**
-   * #77: wire the configured {@code --peers} seed/bootstrap peers (the operator's trust anchors),
-   * so a follow-path header-validation reject served by a seed — or by a quorum of distinct peers —
-   * is treated as a likely bean bug and fails OPEN (alert + hold, never ban-all-and-wedge) rather
-   * than banning the peer that served a canonical header. Empty (the default) leaves only the
-   * distinct-peer quorum path active. See {@link FailOpenDecision}. Call before {@code
-   * follow(...)}.
-   */
-  public void setSeedPeers(Set<String> seedPeers) {
-    this.seedPeers = seedPeers == null ? Set.of() : Set.copyOf(seedPeers);
-    // #183 (LF-2): the configured seeds are the operator's trust anchors. Push them into the
-    // registry so a >k deep-fork (or any other adversary reason) can NEVER ban the seed and strand
-    // bean on its wrong fork — the seed defines canonical, so a deep divergence means bean must
-    // re-anchor onto the seed's chain, not ban the one peer that holds it. See
-    // TrustedPeerReanchorPolicy + selectAndMaybeSwitch's REJECTED_TOO_DEEP handling.
-    registry.setTrustedPeers(this.seedPeers);
-  }
-
-  /**
-   * #64: enable the warm/hot follow-loop split ({@code --warm-pool}). When on, the dynamic follow
-   * loop oversamples the ledger-peer set (the node wiring grows the supplier target to {@link
-   * #warmTarget(int)}) and promotes only the best {@code hotTarget} connected peers to HOT —
-   * running the ChainSync/BlockFetch consume + fork-choice candidate; the rest hold their session
-   * WARM (KeepAlive + N2nDuplex keep diffusing our chain, no consume). OFF (the default) is
-   * byte-identical to the flat connect-all follow: every connected peer is hot. Roots + the
-   * big-ledger backbone are always pinned hot. Must be called before {@code follow(...)}; no effect
-   * on the static {@code follow(List, …)} path (that has no churn loop to drive the split).
+   * Convenience constructor wiring the follower with {@link MultiPeerConfig#defaults()} — every
+   * config value at its documented default, byte-identical to constructing the follower and calling
+   * none of the (retired) setters. Used by the follow tests that wire nothing beyond the
+   * constructor arguments.
    *
-   * @param hotTarget the hot ceiling (≈ {@code --ledger-peers}); never reduced below it (warm peers
-   *     don't ChainSync, so shrinking the consume/fork-choice breadth is deferred, soak-gated).
-   */
-  public void setWarmPool(boolean enabled, int hotTarget) {
-    this.warmPool = enabled;
-    this.hotTarget = Math.max(1, hotTarget);
-  }
-
-  /**
-   * #59/#64: wire the live big-ledger backbone view — the top-90%-stake pools' relays the
-   * FLAG/ENFORCE trim must never shed (they are the fast-propagating core a forged block must
-   * reach). {@code governorAct} folds {@code view.get()} into the governor's protected local roots
-   * each cycle, so the over-active demotion can never pick a backbone peer even when it ranks
-   * lowest. The supplier is read fresh each cycle so the protected set tracks the current sample;
-   * pass {@link java.util.Set#of()} (the default) for no extra protection. Irrelevant while the
-   * governor is OFF/SHADOW (no trim). Must be called before {@code follow(...)}.
-   */
-  public void setBigLedgerView(Supplier<Set<String>> view) {
-    this.bigLedgerView = view == null ? Set::of : view;
-  }
-
-  /**
    * @param validatorFactory builds a fresh per-peer {@link PeerHeaderValidator} (each peer evolves
    *     its own nonce/opcert state along its candidate chain — see that class).
    * @param fallbackStart where to begin when our chain store is empty — the snapshot point (the
@@ -1046,6 +941,43 @@ public final class MultiPeerFollower {
       PeerSessionFactory factory,
       Point fallbackStart,
       long reconnectBackoffMillis) {
+    this(
+        chainDb,
+        coordinator,
+        selection,
+        validatorFactory,
+        maxPeers,
+        factory,
+        fallbackStart,
+        reconnectBackoffMillis,
+        MultiPeerConfig.defaults());
+  }
+
+  /**
+   * REUSE-4: the immutable-wiring constructor. All of the follower's post-construction wiring is
+   * supplied once here as a {@link MultiPeerConfig}, replacing the nine mutable {@code setXxx}
+   * setters — so the follow-carrying fields are {@code final}, safely published, and never observed
+   * half-wired. Behaviour-preserving: each field is initialised exactly as its retired setter set
+   * it, including {@code setSeedPeers}'s side effect of registering the seeds as the registry's
+   * trust anchors (#183).
+   *
+   * @param validatorFactory builds a fresh per-peer {@link PeerHeaderValidator} (each peer evolves
+   *     its own nonce/opcert state along its candidate chain — see that class).
+   * @param fallbackStart where to begin when our chain store is empty — the snapshot point (the
+   *     validators are seeded at the snapshot epoch, so following must begin there, not at origin).
+   * @param config the immutable follow wiring (producer feeds, pipeline depth, k, governor, seeds,
+   *     warm/hot split, big-ledger view, peer-rank mode).
+   */
+  public MultiPeerFollower(
+      ChainDb chainDb,
+      ReorgCoordinator coordinator,
+      MultiPeerSelection selection,
+      Supplier<PeerHeaderValidator> validatorFactory,
+      int maxPeers,
+      PeerSessionFactory factory,
+      Point fallbackStart,
+      long reconnectBackoffMillis,
+      MultiPeerConfig config) {
     this.chainDb = chainDb;
     this.coordinator = coordinator;
     this.selection = selection;
@@ -1054,6 +986,27 @@ public final class MultiPeerFollower {
     this.factory = factory;
     this.fallbackStart = fallbackStart;
     this.reconnectBackoffMillis = reconnectBackoffMillis;
+    // Config-wired fields — initialised exactly as the retired setters did (the config's compact
+    // constructor already normalised/clamped/copied each value). Optional producer feeds keep the
+    // follower's internal nullable no-op semantics via orElse(null).
+    this.liveEpochNonce = config.liveEpochNonce().orElse(null);
+    this.tipEvents = config.tipEvents().orElse(null);
+    this.leiosHeaderDetector = config.leiosHeaderDetector().orElse(null);
+    this.pipelineDepth = config.pipelineDepth();
+    this.securityParamK = config.securityParamK();
+    this.peerGovernorMode = config.peerGovernorMode();
+    this.rttView = config.rttView();
+    this.shadowLocalRoots = config.shadowLocalRoots();
+    this.seedPeers = config.seedPeers();
+    this.warmPool = config.warmPool();
+    this.hotTarget = config.hotTarget();
+    this.bigLedgerView = config.bigLedgerView();
+    this.peerRank = config.peerRank();
+    // #183 side effect formerly in setSeedPeers: the operator's trust anchors can NEVER be banned,
+    // so a >k deep-fork from a seed re-anchors onto its authoritative chain rather than stranding
+    // bean on its wrong fork (TrustedPeerReanchorPolicy + selectAndMaybeSwitch's
+    // REJECTED_TOO_DEEP).
+    registry.setTrustedPeers(this.seedPeers);
   }
 
   /** The peer/candidate registry (for inspection + tests). */
@@ -1095,15 +1048,6 @@ public final class MultiPeerFollower {
       return Long.MIN_VALUE;
     }
     return System.currentTimeMillis() - Math.round(Math.max(0.0, lag.getAsDouble()));
-  }
-
-  /**
-   * adoption-latency.md Part B / Increment 3: set the peer-ranking mode. ADOPTION (default) keeps
-   * the legacy retention/eviction signals (byte-identical); TIP_DELIVERY ranks + evicts by the
-   * tip-delivery EWMA. Must be called before {@code follow(...)}.
-   */
-  public void setPeerRank(NodeConfig.PeerRankMode mode) {
-    this.peerRank = mode == null ? NodeConfig.PeerRankMode.ADOPTION : mode;
   }
 
   /**
@@ -1237,10 +1181,10 @@ public final class MultiPeerFollower {
   }
 
   /**
-   * The reconcile cadence a static {@code --peers} list follows at. A constant supplier never churns
-   * on the periodic re-select, so this only paces the after-eviction re-dial (a health-evicted peer
-   * re-appears in the constant desired set and is reconnected). 60&nbsp;s matches the {@code
-   * --ledger-peers} default.
+   * The reconcile cadence a static {@code --peers} list follows at. A constant supplier never
+   * churns on the periodic re-select, so this only paces the after-eviction re-dial (a
+   * health-evicted peer re-appears in the constant desired set and is reconnected). 60&nbsp;s
+   * matches the {@code --ledger-peers} default.
    */
   static final long STATIC_PEERS_RECONCILE_MILLIS = 60_000L;
 
@@ -1331,7 +1275,8 @@ public final class MultiPeerFollower {
     long quietStallTipVersion = Long.MIN_VALUE;
     int consecutiveQuietStalls = 0;
     // FOLLOW-4: the previous tick's raw peer-ahead sample. The fast watchdog fires only when a peer
-    // is ahead on TWO consecutive ticks (peerAheadPersisted), so a one-tick transient — a header that
+    // is ahead on TWO consecutive ticks (peerAheadPersisted), so a one-tick transient — a header
+    // that
     // arrived but is not yet adopted — can never trigger the blunt forceReconnectAll during the
     // height race. Loop-thread-only (like quietStallTipVersion), so a plain local is safe.
     boolean prevFastPeerAhead = false;
@@ -1461,12 +1406,14 @@ public final class MultiPeerFollower {
       long beanTipBlockNoNow = chainDbTipView().map(SelectView::blockNo).orElse(Long.MIN_VALUE);
       long bestPeerBlockNoNow = maxBlockNo(registry.candidateTips());
       boolean peerAhead = peerAheadByHeight(beanTipBlockNoNow, bestPeerBlockNoNow);
-      // FOLLOW-4: require the peer-ahead signal to PERSIST across two consecutive ticks — a one-tick
+      // FOLLOW-4: require the peer-ahead signal to PERSIST across two consecutive ticks — a
+      // one-tick
       // transient (a header arrived but is not yet adopted, ~0.1-1 s) must not fire the blunt
       // forceReconnectAll and tear down every follow + diffusion session during the height race.
       boolean fastPeerAhead = peerAheadPersisted(peerAhead, prevFastPeerAhead);
       prevFastPeerAhead = peerAhead;
-      if (fastPeerAheadWatchdog.stalled(stallTipVersion, !threads.isEmpty() && fastPeerAhead, now)) {
+      if (fastPeerAheadWatchdog.stalled(
+          stallTipVersion, !threads.isEmpty() && fastPeerAhead, now)) {
         System.err.printf(
             "[multipeer] STALL(peer-ahead): tip block %d frozen >=%ds while a peer holds a"
                 + " validated chain at block %d — the network moved past us; forcing reconnect to"
@@ -2151,15 +2098,16 @@ public final class MultiPeerFollower {
   }
 
   /**
-   * FOLLOW-4 (2026-07-13 review §A): whether the fast peer-ahead watchdog may fire this tick — a peer
-   * is ahead BY HEIGHT ({@link #peerAheadByHeight}) NOW <em>and was also ahead on the previous
+   * FOLLOW-4 (2026-07-13 review §A): whether the fast peer-ahead watchdog may fire this tick — a
+   * peer is ahead BY HEIGHT ({@link #peerAheadByHeight}) NOW <em>and was also ahead on the previous
    * tick</em>. The #177 watchdog measured the frozen window over time but sampled peer-ahead
    * instantaneously, so once the window had elapsed a single tick landing in the
-   * header-arrived-but-not-yet-adopted gap (~0.1-1 s, far shorter than the {@link #HEALTH_TICK_MILLIS}
-   * tick) fired the blunt {@link #forceReconnectAll()} — tearing down every follow + diffusion
-   * session exactly during the height race. Requiring peer-ahead on two consecutive ticks means the
-   * peer must be ahead for ≥ one tick period, filtering the transient while a genuine sustained
-   * peer-ahead still fires (~one tick later). Pure, so the fast-stall decision is unit-testable.
+   * header-arrived-but-not-yet-adopted gap (~0.1-1 s, far shorter than the {@link
+   * #HEALTH_TICK_MILLIS} tick) fired the blunt {@link #forceReconnectAll()} — tearing down every
+   * follow + diffusion session exactly during the height race. Requiring peer-ahead on two
+   * consecutive ticks means the peer must be ahead for ≥ one tick period, filtering the transient
+   * while a genuine sustained peer-ahead still fires (~one tick later). Pure, so the fast-stall
+   * decision is unit-testable.
    */
   static boolean peerAheadPersisted(boolean peerAheadNow, boolean peerAheadPrev) {
     return peerAheadNow && peerAheadPrev;
@@ -2718,13 +2666,16 @@ public final class MultiPeerFollower {
     FailOpenDecision.Result decision =
         FailOpenDecision.classify(evidence.rejectors(), seedPeers, FAIL_OPEN_QUORUM);
     if (FAIL_OPEN_ENABLED && decision.failOpen()) {
-      // FOLLOW-7: reverse the earlier sub-quorum bans on this same header. Before the quorum tripped,
-      // each rejector of this hash was a lone / sub-quorum reject and so was BANNED (the else branch
+      // FOLLOW-7: reverse the earlier sub-quorum bans on this same header. Before the quorum
+      // tripped,
+      // each rejector of this hash was a lone / sub-quorum reject and so was BANNED (the else
+      // branch
       // below). Now that the hash has flipped to FAIL_OPEN — a likely bean bug, not adversaries —
       // those honest peers were banned by mistake; lift the bans so they become followable again on
       // their next reconnect + re-register. Without this each false-rejected canonical header
       // permanently costs up to quorum-1 honest peers (the ban set only ever grew), the exact
-      // durability hole #77 set out to close. Idempotent: a later rejector re-enters this branch but
+      // durability hole #77 set out to close. Idempotent: a later rejector re-enters this branch
+      // but
       // unban() no-ops for the already-lifted peers, so nothing is re-logged.
       List<String> lifted = new ArrayList<>();
       for (String rejector : evidence.rejectors()) {
@@ -2776,8 +2727,10 @@ public final class MultiPeerFollower {
               state.validator.epochNonce(),
               state.validator.nextEpochNonce()));
     }
-    // FOLLOW-10: the eager per-candidate body application (setEagerCandidateLedger) was removed — it
-    // was a no-op on every production follow. The committed single-selected-chain A1 path drives the
+    // FOLLOW-10: the eager per-candidate body application (setEagerCandidateLedger) was removed —
+    // it
+    // was a no-op on every production follow. The committed single-selected-chain A1 path drives
+    // the
     // UTxO; the cross-peer fork choice runs next.
     selectAndMaybeSwitch();
   }
@@ -2821,23 +2774,27 @@ public final class MultiPeerFollower {
       if (fragment == null || session == null) {
         return; // the peer vanished mid-decision
       }
-      // FOLLOW-3 (2026-07-13 review §A): take the (anchorHash, headers) pair ATOMICALLY. Reading the
-      // two separately can straddle a concurrent extend() at maxLength — the window slides the anchor
-      // past the headers between the reads, the executor's linkage fails, and an honest catch-up peer
+      // FOLLOW-3 (2026-07-13 review §A): take the (anchorHash, headers) pair ATOMICALLY. Reading
+      // the
+      // two separately can straddle a concurrent extend() at maxLength — the window slides the
+      // anchor
+      // past the headers between the reads, the executor's linkage fails, and an honest catch-up
+      // peer
       // is banned for the torn read. The snapshot guarantees the anchor links to headers[0]. Reused
       // below for the header-format observation + fetch metric so the whole pass sees one view.
       CandidateFragment.Snapshot fragSnap = fragment.snapshot();
       ChainDbReorgExecutor executor =
           new ChainDbReorgExecutor(chainDb, coordinator, branchBuilderFor(session));
-      // FOLLOW-5 (2026-07-13 review §A): the candidate tip this switch adopts. The reorg re-checks it
-      // against the LIVE tip immediately before committing (stillPreferredAtCommit), so a forge that
-      // lands on our tip during the body fetch (ForgeLoop.addBlock runs off selectionMonitor) is not
+      // FOLLOW-5 (2026-07-13 review §A): the candidate tip this switch adopts. The reorg re-checks
+      // it
+      // against the LIVE tip immediately before committing (stillPreferredAtCommit), so a forge
+      // that
+      // lands on our tip during the body fetch (ForgeLoop.addBlock runs off selectionMonitor) is
+      // not
       // rolled off without the equal-height VRF tie-break.
       List<BlockHeader> snapHeaders = fragSnap.headers();
       SelectView candidateTip =
-          snapHeaders.isEmpty()
-              ? ourTip
-              : SelectView.from(snapHeaders.get(snapHeaders.size() - 1));
+          snapHeaders.isEmpty() ? ourTip : SelectView.from(snapHeaders.get(snapHeaders.size() - 1));
       ChainDbReorgExecutor.ExecReport report =
           executor.executeReport(
               fragSnap.anchorHash(), snapHeaders, () -> stillPreferredAtCommit(candidateTip));
@@ -2926,11 +2883,11 @@ public final class MultiPeerFollower {
    * FOLLOW-5 (2026-07-13 review §A): re-read the LIVE chain tip and decide whether {@code
    * candidateTip} is still Praos-preferred over it — the commit guard the reorg executor evaluates
    * immediately before switching. Between the selection snapshot and the commit, the forge (off
-   * {@code selectionMonitor}) can land a competing block on our tip; if that block ties or beats the
-   * candidate under the same {@link com.zw3rk.bean.consensus.ChainOrder} the selection folds,
-   * the switch aborts (KEPT) rather than roll the fresh forge off without the equal-height VRF
-   * tie-break. Uses the selection's own order, never a re-invented comparator. Called under {@code
-   * selectionMonitor}.
+   * {@code selectionMonitor}) can land a competing block on our tip; if that block ties or beats
+   * the candidate under the same {@link com.zw3rk.bean.consensus.ChainOrder} the selection
+   * folds, the switch aborts (KEPT) rather than roll the fresh forge off without the equal-height
+   * VRF tie-break. Uses the selection's own order, never a re-invented comparator. Called under
+   * {@code selectionMonitor}.
    */
   private boolean stillPreferredAtCommit(SelectView candidateTip) {
     SelectView currentTip = chainDbTipView().orElse(GENESIS_FLOOR);
@@ -3160,11 +3117,12 @@ public final class MultiPeerFollower {
    * session's single-flight slot ({@link #fetchInFlight}) only when the fetch TRULY completes —
    * success, failure, OR the eventual return of a reader a budget timeout abandoned (a mux read
    * parked in {@code awaitUninterruptibly} cannot be interrupted, so it stays live on the channel).
-   * On budget expiry we return empty but KEEP the slot held, so the next tick single-flights instead
-   * of issuing a second concurrent {@code fetchRange} on the same still-live channel. The caller
-   * must already hold the slot ({@code fetchInFlight.add(session)} returned true). Unlike {@link
-   * #withinBudget} this tracks true completion via a {@link java.util.concurrent.CompletableFuture}
-   * — a plain {@code Future.cancel(true)} cannot, which is exactly why the abandoned reader lingers.
+   * On budget expiry we return empty but KEEP the slot held, so the next tick single-flights
+   * instead of issuing a second concurrent {@code fetchRange} on the same still-live channel. The
+   * caller must already hold the slot ({@code fetchInFlight.add(session)} returned true). Unlike
+   * {@link #withinBudget} this tracks true completion via a {@link
+   * java.util.concurrent.CompletableFuture} — a plain {@code Future.cancel(true)} cannot, which is
+   * exactly why the abandoned reader lingers.
    */
   private Optional<List<byte[]>> budgetedSessionFetch(
       PeerSession session, java.util.concurrent.Callable<Optional<List<byte[]>>> fetch) {
@@ -3178,7 +3136,8 @@ public final class MultiPeerFollower {
               }
             },
             REORG_FETCH_POOL);
-    // Release the single-flight slot exactly when the underlying read finishes — NOT on timeout: the
+    // Release the single-flight slot exactly when the underlying read finishes — NOT on timeout:
+    // the
     // abandoned reader is what still holds the channel, so the slot must outlive the budget wait.
     cf.whenComplete((r, e) -> fetchInFlight.remove(session));
     try {
@@ -3207,14 +3166,17 @@ public final class MultiPeerFollower {
       BlockHeader last = headers.get(headers.size() - 1);
       // FOLLOW-1 (2026-07-13 review §A): single-flight the fetch per SESSION. On budget expiry the
       // read below is abandoned to its vthread — but MuxChannel.receive parks in
-      // awaitUninterruptibly, so f.cancel(true) cannot interrupt it and the reader stays LIVE on the
+      // awaitUninterruptibly, so f.cancel(true) cannot interrupt it and the reader stays LIVE on
+      // the
       // channel. A second fetchRange on the SAME session (the next tick re-picking the same winner,
       // or the eager path which also routes through here) then runs two concurrent BlockFetch
       // readers that steal each other's messages — a poisoned channel until forceReconnectAll. So
-      // while a fetch is in flight, skip this one and retry next tick; the slot is released only when
+      // while a fetch is in flight, skip this one and retry next tick; the slot is released only
+      // when
       // the read TRULY completes (budgetedSessionFetch's whenComplete), never on the mere timeout.
       if (!fetchInFlight.add(session)) {
-        logFetchFailure(headers, "single-flight — a prior body fetch is still in flight on the session");
+        logFetchFailure(
+            headers, "single-flight — a prior body fetch is still in flight on the session");
         return Optional.empty();
       }
       // #125: bound the fetch so a hung/slow peer cannot hold selectionMonitor for the full 60 s
