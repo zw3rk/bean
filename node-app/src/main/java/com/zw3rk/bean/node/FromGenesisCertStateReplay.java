@@ -58,20 +58,22 @@ import java.util.function.LongFunction;
  * blocks ({@code LedgerState#enableJournal}), so a {@code ~10^5}-block replay retains only the last
  * {@code k} undo frames, not all of them.
  *
- * <p><b>#167 KNOWN RESIDUE — Endorser-Block certs are NOT replayed on boot.</b> This replay reads
- * only the ranking-block bytes from the {@link ChainDb} ({@code StoredBlock#body}) and folds them
- * through the 2-arg {@code applyBlock}. On a Linear Leios net a stake / pool / delegation cert that
- * landed in an <em>Endorser Block</em> (not the RB) is therefore NOT rebuilt here — the live
- * follow's 3-arg EB fold (#167, {@code EbFoldingBlockSink} over the tracker) applies it, but that
- * path is not available to the boot replay: the EB tx bodies are retained only in memory (the live
- * {@code LeiosProducerService#ebTxsBySlot} / {@code LeiosRelayStore#ebTxs} maps), keyed by slot,
- * and are <b>not persisted across a restart</b> — the ChainDb stores the RB (whose Leios cert
- * segments hold no txs), never the fetched EB payloads. So on a from-genesis restart an EB-carried
- * cert is lost until the live follow re-observes it (or the pool re-registers/re-delegates in a
- * later RB). A real fix requires persisting the fetched EB tx bodies alongside the chain (a larger
- * M8.x item, the same EB-retention gap the UTxO boot-resume has); until then this is a documented
- * residue, not a fold this driver can perform. Preview/Preprod (Conway, non-Leios) are unaffected —
- * no EBs.
+ * <p><b>#193 (RCA #189) — Endorser-Block certs ARE now replayed on boot.</b> The 2-arg {@link
+ * #rebuild(ChainDb, LedgerStateTracker)} reads only the ranking-block bytes from the {@link
+ * ChainDb} ({@code StoredBlock#body}), so on a Linear Leios net a stake / pool / delegation cert
+ * that landed in an <em>Endorser Block</em> (not the RB) is NOT rebuilt by it — the EB tx bodies
+ * are not in the ChainDb (whose Leios cert segments hold no txs). This was the #189 defect: because
+ * the EB tx bodies were retained only in memory (the live {@code LeiosProducerService#ebTxsBySlot}
+ * / {@code LeiosRelayStore#ebTxs} maps), every from-genesis restart dropped all EB-carried
+ * delegations → pools read {@code delegators=0 / σ=0} → the node would not VRF-elect them → ~45% of
+ * leios forging capacity non-deterministically disabled between restarts. The fix persists those EB
+ * tx bodies to a durable, keyed-by-slot sidecar ({@code com.zw3rk.bean.storage.EbTxStore})
+ * alongside the ChainDb as the live fold adopts each RB, and the boot path passes {@code
+ * ebTxStore::get} to the 3-arg {@link #rebuild(ChainDb, LedgerStateTracker, LongFunction)} below —
+ * so an EB-carried cert is rebuilt deterministically on every restart, exactly as the live follow's
+ * 3-arg EB fold (#167, {@code EbFoldingBlockSink} over the tracker) applies it. Preview/Preprod
+ * (Conway, non-Leios) are unaffected — no EBs, so the sidecar is off and the boot path stays
+ * RB-only.
  */
 public final class FromGenesisCertStateReplay {
 
@@ -92,8 +94,10 @@ public final class FromGenesisCertStateReplay {
    * concurrent writer touches the tracker.
    */
   public static long rebuild(ChainDb chainDb, LedgerStateTracker tracker) {
-    // No EB source: RB-only fold (a non-Leios net, or EB bodies not available at boot — see the
-    // #167 KNOWN RESIDUE in the class doc). Behaviour-identical to the historical 2-arg rebuild.
+    // No EB source: RB-only fold (a non-Leios net; the Leios boot path passes EbTxStore::get to the
+    // 3-arg overload — see the #193 note in the class doc). This drops EB-carried certs by design
+    // and
+    // is only used where there are none (Conway) or in tests pinning the RB-only baseline.
     return rebuild(chainDb, tracker, slot -> Optional.empty());
   }
 
@@ -111,11 +115,12 @@ public final class FromGenesisCertStateReplay {
    * no σ" symptom). Folding the anchored EB txs here closes that: a pool whose only delegation
    * landed in an EB is credited on boot, exactly as the live follow credits it.
    *
-   * <p><b>Production caveat.</b> This folds the EB txs the resolver can supply. The in-node EB
-   * store is retained in memory and not yet persisted across a restart (#167 residue — a larger
-   * item), so at a fresh boot the resolver is typically empty and this reduces to the RB-only fold;
-   * a <em>cold</em> from-genesis sync folds EB certs live as it passes them (#173). This is the
-   * boot-path seam that EB persistence plugs into with no further change here.
+   * <p><b>Boot wiring (#193).</b> This folds the EB txs the resolver supplies. {@code FullNodeMain}
+   * backs {@code ebTxsForSlot} with {@code EbTxStore::get} — the durable, keyed-by-slot sidecar the
+   * live fold writes each adopted RB's EB tx bodies into — so a warm from-genesis restart replays
+   * every EB-carried cert from disk (the #193 fix). A <em>cold</em> from-genesis sync (empty
+   * sidecar) folds EB certs live as it passes them (#173); a non-Leios net supplies no EB txs, so
+   * this reduces to the RB-only fold. This is the boot-path seam EB persistence plugs into.
    */
   public static long rebuild(
       ChainDb chainDb,

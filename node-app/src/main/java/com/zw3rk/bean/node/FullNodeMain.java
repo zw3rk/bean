@@ -72,6 +72,7 @@ import com.zw3rk.bean.node.relay.RelayUpstreamClient;
 import com.zw3rk.bean.node.replay.GenesisUtxo;
 import com.zw3rk.bean.storage.BloomFilter;
 import com.zw3rk.bean.storage.ChainDb;
+import com.zw3rk.bean.storage.EbTxStore;
 import com.zw3rk.bean.storage.ImmutableDb;
 import com.zw3rk.bean.storage.LsmUtxoStore;
 import com.zw3rk.bean.storage.RawUtxoStore;
@@ -453,6 +454,22 @@ public final class FullNodeMain {
                 dbDir.resolve("immutable"),
                 HistoryRetention.sealPolicy(cfg.immutableChunk(), target)),
             SECURITY_PARAM_K);
+    // #193 (RCA #189): the durable Endorser-Block tx-body sidecar. On a Linear-Leios net an
+    // EB-carried stake / pool / delegation cert lives only in an Endorser Block, whose tx bodies
+    // are
+    // otherwise held in memory only (LeiosProducerService.ebTxsForSlot /
+    // LeiosRelayStore.txsForSlot)
+    // — so every from-genesis restart dropped them and each affected pool read delegators=0 / σ=0
+    // (never VRF-elected). This sidecar persists each adopted RB's EB tx bodies (keyed by the RB
+    // slot) alongside the ChainDb, so the boot CertState re-fold below folds them and they survive
+    // a
+    // restart. Opened only on a Leios net (leios-wire != NONE) — null off it, so preview/preprod
+    // and
+    // the snapshot path see byte-for-byte no change. Honors --db-dir (lives at db/<net>/eb-txs).
+    final EbTxStore ebTxStore =
+        cfg.leiosWire() != NodeConfig.LeiosWire.NONE
+            ? new EbTxStore(dbDir.resolve("eb-txs"))
+            : null;
     // Relaxed mempool (witness-only) — admits a self-contained signed tx with no ledger loaded, so
     // a
     // client can submit and have us diffuse it; full Conway phase-1 follows a loaded snapshot.
@@ -1039,6 +1056,9 @@ public final class FullNodeMain {
                     if (rawUtxo != null) {
                       rawUtxo.close(); // release the mmap'd off-heap UTxO segments
                     }
+                    if (ebTxStore != null) {
+                      ebTxStore.close(); // #193: flush + close the EB tx-body sidecar
+                    }
                     chainDb.close();
                   },
                   "node-shutdown"));
@@ -1197,7 +1217,13 @@ public final class FullNodeMain {
       // the
       // from-genesis path only — a snapshot-bootstrapped tracker is seeded near the tip already.
       if (snapshotStateBytes == null && shelleyGenesis.isPresent() && ledgerStateTracker != null) {
-        FromGenesisCertStateReplay.rebuild(chainDb, ledgerStateTracker);
+        // #193: fold EB-carried certs the RB-only replay would miss, resolved from the durable
+        // sidecar (populated by the live persist-through below on prior runs). Empty on a cold boot
+        // or a non-Leios net (ebTxStore == null) ⇒ behaviour-identical to the historical RB-only
+        // 2-arg rebuild. This is the boot-path seam FromGenesisCertStateReplay documents.
+        java.util.function.LongFunction<Optional<List<byte[]>>> bootEbTxs =
+            ebTxStore != null ? ebTxStore::get : slot -> Optional.empty();
+        FromGenesisCertStateReplay.rebuild(chainDb, ledgerStateTracker, bootEbTxs);
       }
 
       // #119 from-genesis network epoch nonce η. Without a snapshot there is no HeaderMonitor, so a
@@ -1836,7 +1862,7 @@ public final class FullNodeMain {
       // Feeds BOTH (a) the UTxO fold (EbFoldingBlockSink, #129) and (b) the mempool EB-tx drain
       // (MempoolPruneBlockSink, MW4/#131). Empty (a no-op) on --leios-wire none.
       final java.util.function.LongFunction<java.util.Optional<java.util.List<byte[]>>>
-          ebTxsForSlot =
+          ebTxsInMemory =
               slot -> {
                 java.util.Optional<java.util.List<byte[]>> cip =
                     java.util.Optional.ofNullable(leiosProducerRef.get())
@@ -1847,6 +1873,28 @@ public final class FullNodeMain {
                 return java.util.Optional.ofNullable(demoLeiosStoreRef.get())
                     .flatMap(s -> s.txsForSlot(slot));
               };
+      // #193 (RCA #189) persist-through: when the live fold resolves an adopted RB's anchored EB tx
+      // bodies (below, at RB adoption), write them to the durable sidecar keyed by the RB slot — so
+      // the from-genesis boot re-fold can replay them after a restart instead of dropping the
+      // EB-carried delegations. First-writer-wins per slot (an EB at a slot is immutable), so the
+      // two
+      // fold sinks that share this resolver (UTxO + CertState, wrapped just below) never double
+      // write. Inert when the sidecar is off (non-Leios ⇒ ebTxStore == null ⇒ the bare in-memory
+      // resolver). This is the write half; ebTxStore::get above is the boot read half.
+      final java.util.function.LongFunction<java.util.Optional<java.util.List<byte[]>>>
+          ebTxsForSlot =
+              ebTxStore == null
+                  ? ebTxsInMemory
+                  : slot -> {
+                    java.util.Optional<java.util.List<byte[]>> resolved = ebTxsInMemory.apply(slot);
+                    resolved.ifPresent(
+                        txs -> {
+                          if (!txs.isEmpty() && !ebTxStore.contains(slot)) {
+                            ebTxStore.put(slot, txs);
+                          }
+                        });
+                    return resolved;
+                  };
       BlockSink foldedUtxoSink = utxoSink;
       // #167: the CertState/σ tracker needs the SAME EB fold as the UTxO sink — else an EB-carried
       // delegation / pool-reg / stake cert never counts for leadership σ (blocking #114, the σ twin
