@@ -44,13 +44,27 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public final class LiveEpochNonce implements BlockProducer.FollowEpochNonce, EpochNonceView {
 
-  // Published together: `nonce` is written before `epoch`, and read after `epoch`, so a reader that
-  // sees a given epoch sees the matching nonce (volatile establishes the happens-before). Reads of
-  // a
-  // stale (epoch, nonce) pair are harmless — forEpoch only returns when epoch matches the query.
-  private volatile long epoch = Long.MIN_VALUE;
-  private volatile byte[] nonce = null;
-  private volatile byte[] nextNonce = null;
+  /**
+   * The (epoch, η, next-epoch η) triple, published atomically as one immutable value behind a single
+   * volatile reference (the same torn-free pattern as {@link ForgeSyncGate.BestCandidateTip}). One
+   * volatile read in {@link #forEpoch} therefore sees a consistent triple — critical now that
+   * forEpoch reads <em>two</em> of the three fields ({@code epoch} to gate, then {@code nonce} or
+   * {@code nextNonce}): with the former three-separate-volatiles layout a concurrent {@link #set}
+   * could interleave a stale {@code epoch} with a fresh {@code nextNonce}, so a boundary query could
+   * return the wrong epoch's η. {@code null} until the first publish.
+   */
+  private record Published(long epoch, byte[] nonce, byte[] nextNonce) {
+    // Defensive copy on INPUT so the set() caller's arrays never leak into the holder. The accessors
+    // return the stored reference directly (no per-read clone) — forEpoch hands the array back
+    // read-only per the class contract (matching HeaderMonitor.liveEpochNonce()), so callers must
+    // NOT mutate what forEpoch/nextEpochNonce return.
+    private Published {
+      nonce = nonce.clone();
+      nextNonce = nextNonce.clone();
+    }
+  }
+
+  private volatile Published published = null;
 
   // The best (highest) tip slot any peer has announced over ChainSync — the network's best-known
   // tip. Multi-writer (one virtual thread per peer), so a running max under an atomic.
@@ -95,9 +109,9 @@ public final class LiveEpochNonce implements BlockProducer.FollowEpochNonce, Epo
    * leadership-schedule emitter). The bytes are defensively copied.
    */
   public void set(long epoch, byte[] nonce, byte[] nextNonce) {
-    this.nonce = nonce.clone();
-    this.nextNonce = nextNonce.clone();
-    this.epoch = epoch; // publish last: a reader seeing this epoch sees the nonces written above
+    // One atomic publish of the whole triple (the record's constructor defensively copies the
+    // arrays); a single volatile store, so a reader never sees a torn (epoch, η, next-η).
+    this.published = new Published(epoch, nonce, nextNonce);
   }
 
   /**
@@ -121,7 +135,7 @@ public final class LiveEpochNonce implements BlockProducer.FollowEpochNonce, Epo
    * defensively copied.
    */
   public synchronized boolean seedIfUnset(long epoch, byte[] nonce, byte[] nextNonce) {
-    if (this.epoch != Long.MIN_VALUE) {
+    if (this.published != null) {
       return false; // a real (or earlier) publish already governs; never clobber it
     }
     set(epoch, nonce, nextNonce);
@@ -129,18 +143,46 @@ public final class LiveEpochNonce implements BlockProducer.FollowEpochNonce, Epo
   }
 
   /**
-   * The selected chain's η for {@code epoch}, or {@code null} when the selected chain has not yet
-   * reached it (the producer then skips the slot). The returned array is the internal reference —
-   * callers must not mutate it (matches {@code HeaderMonitor.liveEpochNonce()}'s contract).
+   * The selected chain's η for {@code epoch}. Returns η for the published epoch, and — the FOLLOW-6
+   * fix — {@code nextNonce} for the <b>immediate next</b> epoch; otherwise {@code null} (the producer
+   * then skips the slot). The returned array is the internal reference — callers must not mutate it
+   * (matches {@code HeaderMonitor.liveEpochNonce()}'s contract).
+   *
+   * <p><b>Why serve the next epoch (FOLLOW-6).</b> η is published only on the <em>adoption</em> of a
+   * block in an epoch, so at an epoch boundary {@code forEpoch(E+1)} used to be {@code null} for the
+   * first slots of E+1 — no E+1 block is adopted yet (bean itself may lead the first slot) — and the
+   * producer forfeited those leader slots (~{@code 20·f·σ}/epoch). But η(E+1) = candidate ⭒
+   * lastEpochBlock is <em>frozen a randomness-stability window before the boundary</em>, so once the
+   * follow's tip is in epoch E the holder's {@code nextNonce} already carries the network-correct
+   * η(E+1). Serving it lets the producer forge the first slots of the new epoch.
+   *
+   * <p>Two conditions from the review are honoured by construction: <em>wall-clock has crossed the
+   * boundary</em> — the producer only queries {@code forEpoch(E+1)} when the wall-clock slot is in
+   * E+1; and <em>the tip is caught up to the last pre-boundary block</em> — the producer's
+   * independent caught-up gate ({@link ForgeSyncGate}, via {@code mayForge}) blocks forging while the
+   * follow lags, so a lagging follow whose {@code nextNonce} is not yet the finalized projection can
+   * never forge a stale η here. Epochs two or more ahead stay {@code null}: their η is not yet
+   * knowable.
    */
   @Override
   public byte[] forEpoch(long epoch) {
-    return this.epoch == epoch ? nonce : null;
+    Published p = published; // one volatile read ⇒ a consistent (epoch, η, next-η) triple
+    if (p == null) {
+      return null; // nothing published yet
+    }
+    if (p.epoch() == epoch) {
+      return p.nonce();
+    }
+    if (epoch == p.epoch() + 1) {
+      return p.nextNonce(); // FOLLOW-6: the finalized η of the immediate next epoch
+    }
+    return null;
   }
 
   /** The epoch the selected chain is in, or {@code Long.MIN_VALUE} before the first publish. */
   public long currentEpoch() {
-    return epoch;
+    Published p = published;
+    return p == null ? Long.MIN_VALUE : p.epoch();
   }
 
   /**
@@ -148,6 +190,7 @@ public final class LiveEpochNonce implements BlockProducer.FollowEpochNonce, Epo
    * leadership schedule), or {@code null} before the first publish. Internal reference — read-only.
    */
   public byte[] nextEpochNonce() {
-    return nextNonce;
+    Published p = published;
+    return p == null ? null : p.nextNonce();
   }
 }

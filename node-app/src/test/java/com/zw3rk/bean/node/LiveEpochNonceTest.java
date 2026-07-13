@@ -53,7 +53,11 @@ final class LiveEpochNonceTest {
 
     assertArrayEquals(eta, holder.forEpoch(1331), "η for the published epoch");
     assertNull(holder.forEpoch(1330), "null for an earlier epoch");
-    assertNull(holder.forEpoch(1332), "null for a not-yet-reached epoch");
+    // FOLLOW-6: the IMMEDIATE next epoch is served from nextNonce (its η is finalized before the
+    // boundary), so the producer does not forfeit the first slots of E+1; two epochs ahead is still
+    // genuinely unreached ⇒ null.
+    assertArrayEquals(next, holder.forEpoch(1332), "nextNonce for the immediate next epoch");
+    assertNull(holder.forEpoch(1333), "null two epochs ahead — that η is not yet knowable");
     assertEquals(1331, holder.currentEpoch(), "the published current epoch");
     assertArrayEquals(
         next, holder.nextEpochNonce(), "the next epoch's η (for the schedule emitter)");
