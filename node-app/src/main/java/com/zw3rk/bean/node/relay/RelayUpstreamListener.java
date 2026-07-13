@@ -98,8 +98,11 @@ final class RelayUpstreamListener implements AutoCloseable {
   // false teardown on a genuinely quiet chain only costs a cheap reconnect that re-anchors to the
   // same tip, whereas a missed stall costs unbounded carry loss (the observed :4003 outage that
   // only
-  // a manual `fly machine restart` cleared). Comfortably above the observed inter-block gap on the
-  // slowest served network (sparse leios ~100-200 s) yet far below that manual-restart-only outage.
+  // a manual `fly machine restart` cleared). This 180 s is the FAST-CHAIN base; RELAY-6 scales it
+  // per network via RelayFollowDeadlines in the constructor, because on leios (~100-600 s gaps)
+  // even 180 s can false-fire on the quietest stretches (cheap — a re-anchor to the same tip, no
+  // window wipe — but still wasteful churn), so leios lifts the deadline generously above its worst
+  // gap. Fast Praos nets keep this 180 s unchanged.
   private static final long DEFAULT_PRODUCER_FOLLOW_STALL_DEADLINE_MILLIS = 180_000;
   private static final long DEFAULT_CARRY_WATCHDOG_INTERVAL_MILLIS = 15_000;
 
@@ -241,6 +244,12 @@ final class RelayUpstreamListener implements AutoCloseable {
     this.admission = new Semaphore(maxActiveUpstreamConnections);
     this.maxActiveUpstreamConnectionsPerSource = maxActiveUpstreamConnectionsPerSource;
     this.authPolicy = authPolicy;
+    // RELAY-6: scale the ingress carry-stall deadline for THIS network — leios lifts it above its
+    // ~600 s gap so a routine quiet stretch does not false-fire the carry watchdog. A test setter
+    // (producerFollowStallDeadlineMillis) still overrides this for deterministic reaping tests.
+    this.producerFollowStallDeadlineMillis =
+        RelayFollowDeadlines.followStallDeadlineMillis(
+            networkMagic, DEFAULT_PRODUCER_FOLLOW_STALL_DEADLINE_MILLIS);
   }
 
   /** The bound port (useful when constructed with port 0). */

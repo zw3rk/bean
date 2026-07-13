@@ -92,19 +92,33 @@ final class RelaySwarm implements AutoCloseable {
   static final long WATCHDOG_POLL_MILLIS = 15_000;
 
   /**
-   * SW-1L (#175) per-follow chain-progress deadline: how long a swarm peer-follow's OBSERVED tip
-   * may stay frozen before {@link SwarmFollowStallGuard} tears that follow down and the loop
-   * reconnects. Set BELOW the gossip TTL ({@link #GOSSIP_TTL_MILLIS}) so a keepalive-masked
-   * ChainSync stall never lets the SW-1 fleet-max reference fully lapse (which blinds the {@link
-   * SwarmBackhaulWatchdog}), yet generously above the network block interval so a merely-quiet
-   * chain is not a false teardown — a false one only costs a cheap extend-only reconnect to the
-   * same tip. Sampled at {@link #WATCHDOG_POLL_MILLIS}.
+   * SW-1L (#175) per-follow chain-progress deadline — the <b>fast-chain base</b> (RELAY-6 scales it
+   * per network via {@link RelayFollowDeadlines}): how long a swarm peer-follow's OBSERVED tip may
+   * stay frozen before {@link SwarmFollowStallGuard} tears that follow down and the loop
+   * reconnects. Sampled at {@link #WATCHDOG_POLL_MILLIS}.
+   *
+   * <p>On fast Praos chains (~20 s block cadence) this sits below the gossip TTL ({@link
+   * #GOSSIP_TTL_MILLIS}) so a keepalive-masked ChainSync stall reconnects — re-observing the tip —
+   * before the SW-1 fleet-max reference can lapse (which would blind the {@link
+   * SwarmBackhaulWatchdog}), yet generously above the block interval so a merely-quiet chain is not
+   * a false teardown (a false one only costs a cheap extend-only reconnect to the same tip).
+   *
+   * <p>On leios (~100–600 s gaps) a fixed 90 s deadline is <em>below</em> the routine inter-block
+   * gap, so every quiet-but-alive follow was torn down and re-dialed every ~90 s by design — pure
+   * churn (RELAY-6). There {@link RelayFollowDeadlines#followStallDeadlineMillis} lifts the actual
+   * deadline generously above the worst gap; see that class for why exceeding the gossip TTL on a
+   * slow net is harmless. The scaled value lives in {@link #followStallDeadlineNanos}.
    */
   static final long FOLLOW_STALL_DEADLINE_MILLIS = 90_000;
 
   private final SwarmPeers peers;
   private final int peerPort; // the peers' relay fan-out port (they serve ChainSync there)
   private final long networkMagic;
+  // RELAY-6: the SW-1L follow-stall deadline scaled for THIS network (leios lifts it above its
+  // ~600 s gap so a routine quiet-but-alive follow is not torn down every ~90 s). Nanos, so the
+  // guard's CarryStallDetector consumes it directly. Shared by the reconciled per-peer follow and
+  // the SW-1b directed re-anchor so both agree on the network's cadence.
+  private final long followStallDeadlineNanos;
   private final WindowedChainReader window;
   private final BooleanSupplier running;
   // SW-1b leading-tip gossip (fleet-max learned from our own sibling follows) + the SW-1a
@@ -127,6 +141,9 @@ final class RelaySwarm implements AutoCloseable {
     this.peers = peers;
     this.peerPort = peerPort;
     this.networkMagic = networkMagic;
+    this.followStallDeadlineNanos =
+        RelayFollowDeadlines.followStallDeadlineMillis(networkMagic, FOLLOW_STALL_DEADLINE_MILLIS)
+            * 1_000_000L;
     this.window = window;
     this.running = running;
     this.gossip = new SwarmTipGossip(GOSSIP_TTL_MILLIS * 1_000_000L);
@@ -181,7 +198,7 @@ final class RelaySwarm implements AutoCloseable {
                     leader.blockNo(),
                     () -> window.tip().blockNo(),
                     LAG_MARGIN_BLOCKS,
-                    FOLLOW_STALL_DEADLINE_MILLIS * 1_000_000L,
+                    followStallDeadlineNanos, // RELAY-6: per-network (leios ≫ 90 s)
                     WATCHDOG_POLL_MILLIS,
                     running,
                     System::nanoTime,
@@ -341,7 +358,7 @@ final class RelaySwarm implements AutoCloseable {
                 SwarmFollowStallGuard guard =
                     new SwarmFollowStallGuard(
                         observedTip::get,
-                        FOLLOW_STALL_DEADLINE_MILLIS * 1_000_000L,
+                        followStallDeadlineNanos, // RELAY-6: per-network (leios ≫ 90 s)
                         WATCHDOG_POLL_MILLIS,
                         self::interrupt,
                         running,
