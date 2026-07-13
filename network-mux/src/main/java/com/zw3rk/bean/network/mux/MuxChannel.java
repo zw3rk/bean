@@ -32,10 +32,8 @@ import java.util.concurrent.locks.ReentrantLock;
  * until enough bytes have arrived (a message may span several SDUs, and one SDU may hold several
  * messages).
  *
- * <p>Reassembly and locating/copying one message out of the buffer happen under a single lock so
- * the ingress thread and the protocol thread never see a torn buffer; the CBOR decode then runs on
- * that private copy <b>outside</b> the lock (PERF-12), so a large-body decode never stalls the
- * mux-ingress thread (and, through it, every other channel on the connection).
+ * <p>The reassembly buffer and decode happen under a single lock so the ingress thread and the
+ * protocol thread never see a torn buffer.
  */
 public final class MuxChannel {
 
@@ -167,16 +165,6 @@ public final class MuxChannel {
   }
 
   /**
-   * Test seam (package-private): whether the calling thread currently holds this channel's lock. A
-   * regression asserts that the CBOR decode in {@link #receive} runs OUTSIDE the lock (PERF-12) — a
-   * large-body decode must not hold the lock and stall the single mux-ingress thread (and thus
-   * every other channel on the connection). Not part of the public channel API.
-   */
-  boolean lockHeldByCurrentThreadForTest() {
-    return lock.isHeldByCurrentThread();
-  }
-
-  /**
    * Send one message payload, tagged with this channel's direction (the SDU M-bit: set for the
    * responder side); the mux splits into SDUs.
    */
@@ -227,11 +215,28 @@ public final class MuxChannel {
    * item. Throws {@link MuxException} if the channel closes first.
    */
   public <T> T receive(CborDecoder<T> decoder) {
-    // PERF-12: locate + copy the framed message bytes under the lock, then decode them OFF the
-    // lock.
-    // A large-body decode must not hold the lock and stall the single mux-ingress thread — that
-    // would starve every other channel on the connection (e.g. ChainSync headers).
-    return decodeMessage(decoder, awaitNextMessage());
+    lock.lock();
+    try {
+      while (true) {
+        if (writePos > readPos) {
+          CborReader reader = new CborReader(MemorySegment.ofArray(buf), readPos, writePos);
+          try {
+            T message = decoder.decode(reader);
+            readPos = (int) reader.position();
+            compact();
+            return message;
+          } catch (CborUnderflowException needMoreBytes) {
+            // Incomplete prefix: fall through and wait for more SDUs.
+          }
+        }
+        if (closed) {
+          throw new MuxException("mux channel " + protocolId + " closed");
+        }
+        more.awaitUninterruptibly();
+      }
+    } finally {
+      lock.unlock();
+    }
   }
 
   /**
@@ -249,9 +254,53 @@ public final class MuxChannel {
     if (timeoutNanos <= 0) {
       return receive(decoder);
     }
-    // PERF-12: as receive(decoder), but the boundary-find/copy is bounded by the response deadline;
-    // the strict decode still runs off the lock.
-    return decodeMessage(decoder, awaitNextMessage(timeoutNanos));
+    boolean interrupted = false;
+    lock.lock();
+    try {
+      // Absolute deadline against the monotonic clock: re-arm the wait with the remaining budget on
+      // every spurious wakeup / partial delivery, so the total wait is bounded by timeoutNanos.
+      long deadline = System.nanoTime() + timeoutNanos;
+      while (true) {
+        if (writePos > readPos) {
+          CborReader reader = new CborReader(MemorySegment.ofArray(buf), readPos, writePos);
+          try {
+            T message = decoder.decode(reader);
+            readPos = (int) reader.position();
+            compact();
+            return message;
+          } catch (CborUnderflowException needMoreBytes) {
+            // Incomplete prefix: fall through and wait for more SDUs (subject to the deadline).
+          }
+        }
+        if (closed) {
+          throw new MuxException("mux channel " + protocolId + " closed");
+        }
+        long remaining = deadline - System.nanoTime();
+        if (remaining <= 0) {
+          throw new MuxException(
+              "mux channel "
+                  + protocolId
+                  + " receive timed out after "
+                  + (timeoutNanos / 1_000_000L)
+                  + "ms with no complete inbound message (unresponsive peer)");
+        }
+        // Wait up to the remaining budget. We recompute the remaining time from the absolute
+        // deadline on the next loop iteration, so this tolerates both spurious wakeups and a short
+        // interrupted wait — the deadline check above is the sole exit. The blocking receive() is
+        // uninterruptible by contract; we preserve that here by remembering an interrupt and
+        // restoring it once on return (clearing it for the wait keeps awaitNanos from spinning).
+        try {
+          more.awaitNanos(remaining);
+        } catch (InterruptedException ignored) {
+          interrupted = true;
+        }
+      }
+    } finally {
+      lock.unlock();
+      if (interrupted) {
+        Thread.currentThread().interrupt();
+      }
+    }
   }
 
   // Called by the mux ingress thread.
@@ -286,24 +335,17 @@ public final class MuxChannel {
    * its own lenient codec. Throws {@link MuxException} if the channel closes first.
    */
   public byte[] receiveItem() {
-    // The lenient item bytes are already found + copied under the lock (PERF-12); the caller's own
-    // lenient codec then decodes them off the lock.
-    return awaitNextMessage();
-  }
-
-  /**
-   * Wait (uninterruptibly) until a complete framed message is buffered, then remove and return a
-   * copy of its bytes; throws {@link MuxException} if the channel closes first. The lock is held
-   * only for the boundary-find + copy (PERF-12) — the caller decodes the returned copy off the
-   * lock.
-   */
-  private byte[] awaitNextMessage() {
     lock.lock();
     try {
       while (true) {
-        byte[] message = takeNextMessageBytes();
-        if (message != null) {
-          return message;
+        if (writePos > readPos) {
+          int len = cborItemLength(buf, readPos, writePos);
+          if (len > 0) {
+            byte[] out = Arrays.copyOfRange(buf, readPos, readPos + len);
+            readPos += len;
+            compact();
+            return out;
+          }
         }
         if (closed) {
           throw new MuxException("mux channel " + protocolId + " closed");
@@ -313,100 +355,6 @@ public final class MuxChannel {
     } finally {
       lock.unlock();
     }
-  }
-
-  /**
-   * As {@link #awaitNextMessage()} but bounded by {@code timeoutNanos} (assumed positive): throws a
-   * {@link MuxException} naming the timeout if no complete message arrives in time.
-   */
-  private byte[] awaitNextMessage(long timeoutNanos) {
-    boolean interrupted = false;
-    lock.lock();
-    try {
-      // Absolute deadline against the monotonic clock: re-arm the wait with the remaining budget on
-      // every spurious wakeup / partial delivery, so the total wait is bounded by timeoutNanos.
-      long deadline = System.nanoTime() + timeoutNanos;
-      while (true) {
-        byte[] message = takeNextMessageBytes();
-        if (message != null) {
-          return message;
-        }
-        if (closed) {
-          throw new MuxException("mux channel " + protocolId + " closed");
-        }
-        long remaining = deadline - System.nanoTime();
-        if (remaining <= 0) {
-          throw new MuxException(
-              "mux channel "
-                  + protocolId
-                  + " receive timed out after "
-                  + (timeoutNanos / 1_000_000L)
-                  + "ms with no complete inbound message (unresponsive peer)");
-        }
-        // We recompute the remaining time from the absolute deadline on the next loop iteration, so
-        // this tolerates both spurious wakeups and a short interrupted wait — the deadline check
-        // above is the sole exit. The blocking receive() is uninterruptible by contract; we
-        // preserve
-        // that by remembering an interrupt and restoring it once on return (clearing it for the
-        // wait
-        // keeps awaitNanos from spinning).
-        try {
-          more.awaitNanos(remaining);
-        } catch (InterruptedException ignored) {
-          interrupted = true;
-        }
-      }
-    } finally {
-      lock.unlock();
-      if (interrupted) {
-        Thread.currentThread().interrupt();
-      }
-    }
-  }
-
-  /**
-   * Locate the next complete CBOR item in the reassembly buffer and, if present, copy its bytes out
-   * and advance the read cursor past it (compacting the buffer); returns {@code null} if the
-   * buffered bytes do not yet contain a complete item. The lenient structural scan finds the item
-   * boundary without copying payload, so only the exact framed message is copied. Advancing the
-   * read cursor here — under the lock, before the copy is handed to the off-lock decode — is what
-   * lets {@link #deliver} reclaim/grow the buffer safely while a decode runs (PERF-12). Must be
-   * called with {@link #lock} held.
-   */
-  private byte[] takeNextMessageBytes() {
-    if (writePos > readPos) {
-      int len = cborItemLength(buf, readPos, writePos);
-      if (len > 0) {
-        byte[] message = Arrays.copyOfRange(buf, readPos, readPos + len);
-        readPos += len;
-        compact();
-        return message;
-      }
-    }
-    return null;
-  }
-
-  /**
-   * Decode one framed message from its own byte range, OUTSIDE the channel lock (PERF-12). The
-   * decoder must consume exactly the framed bytes (the {@link CborDecoder} contract: one item); we
-   * verify that, so a peer whose non-canonical encoding the lenient boundary scan accepted but the
-   * strict decoder frames differently is torn down (fail-closed) rather than silently mis-framed. A
-   * {@link CborUnderflowException} here would mean the boundary scan and the strict decoder
-   * disagree on completeness — impossible for a well-formed item — and surfaces as a decode failure
-   * (the channel is going down regardless).
-   */
-  private static <T> T decodeMessage(CborDecoder<T> decoder, byte[] message) {
-    CborReader reader = new CborReader(MemorySegment.ofArray(message), 0, message.length);
-    T decoded = decoder.decode(reader);
-    if (reader.position() != message.length) {
-      throw new MuxException(
-          "mux channel decode consumed "
-              + reader.position()
-              + " of "
-              + message.length
-              + " framed bytes (non-canonical or trailing data)");
-    }
-    return decoded;
   }
 
   /** Byte length of the first complete CBOR item in {@code b[off,limit)}, or -1 if incomplete. */
