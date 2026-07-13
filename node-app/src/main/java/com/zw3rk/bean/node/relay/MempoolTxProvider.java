@@ -136,6 +136,15 @@ public final class MempoolTxProvider implements TxProvider {
     return out;
   }
 
+  /**
+   * Visible for testing (DIFF-7): the current size of the announced-txid dedup set. A leak-guard
+   * assertion reads this to prove the set stays bounded to the live snapshot rather than growing
+   * one entry per tx ever announced.
+   */
+  int announcedCount() {
+    return announced.size();
+  }
+
   @Override
   public long changeVersion() {
     return mempool.changeVersion();
