@@ -1290,6 +1290,11 @@ public final class MultiPeerFollower {
     // the tip advances (a new frozen tip version ⇒ the prior streak recovered).
     long quietStallTipVersion = Long.MIN_VALUE;
     int consecutiveQuietStalls = 0;
+    // FOLLOW-4: the previous tick's raw peer-ahead sample. The fast watchdog fires only when a peer
+    // is ahead on TWO consecutive ticks (peerAheadPersisted), so a one-tick transient — a header that
+    // arrived but is not yet adopted — can never trigger the blunt forceReconnectAll during the
+    // height race. Loop-thread-only (like quietStallTipVersion), so a plain local is safe.
+    boolean prevFastPeerAhead = false;
     while (running.getAsBoolean()) {
       long now = System.currentTimeMillis();
       // adoption-latency.md Part B / Increment 1: emit the field's tip-delivery p50/p95 at most
@@ -1415,7 +1420,12 @@ public final class MultiPeerFollower {
       long beanTipBlockNoNow = chainDbTipView().map(SelectView::blockNo).orElse(Long.MIN_VALUE);
       long bestPeerBlockNoNow = maxBlockNo(registry.candidateTips());
       boolean peerAhead = peerAheadByHeight(beanTipBlockNoNow, bestPeerBlockNoNow);
-      if (fastPeerAheadWatchdog.stalled(stallTipVersion, !threads.isEmpty() && peerAhead, now)) {
+      // FOLLOW-4: require the peer-ahead signal to PERSIST across two consecutive ticks — a one-tick
+      // transient (a header arrived but is not yet adopted, ~0.1-1 s) must not fire the blunt
+      // forceReconnectAll and tear down every follow + diffusion session during the height race.
+      boolean fastPeerAhead = peerAheadPersisted(peerAhead, prevFastPeerAhead);
+      prevFastPeerAhead = peerAhead;
+      if (fastPeerAheadWatchdog.stalled(stallTipVersion, !threads.isEmpty() && fastPeerAhead, now)) {
         System.err.printf(
             "[multipeer] STALL(peer-ahead): tip block %d frozen >=%ds while a peer holds a"
                 + " validated chain at block %d — the network moved past us; forcing reconnect to"
@@ -2097,6 +2107,21 @@ public final class MultiPeerFollower {
       return false;
     }
     return bestPeerBlockNo > beanTipBlockNo;
+  }
+
+  /**
+   * FOLLOW-4 (2026-07-13 review §A): whether the fast peer-ahead watchdog may fire this tick — a peer
+   * is ahead BY HEIGHT ({@link #peerAheadByHeight}) NOW <em>and was also ahead on the previous
+   * tick</em>. The #177 watchdog measured the frozen window over time but sampled peer-ahead
+   * instantaneously, so once the window had elapsed a single tick landing in the
+   * header-arrived-but-not-yet-adopted gap (~0.1-1 s, far shorter than the {@link #HEALTH_TICK_MILLIS}
+   * tick) fired the blunt {@link #forceReconnectAll()} — tearing down every follow + diffusion
+   * session exactly during the height race. Requiring peer-ahead on two consecutive ticks means the
+   * peer must be ahead for ≥ one tick period, filtering the transient while a genuine sustained
+   * peer-ahead still fires (~one tick later). Pure, so the fast-stall decision is unit-testable.
+   */
+  static boolean peerAheadPersisted(boolean peerAheadNow, boolean peerAheadPrev) {
+    return peerAheadNow && peerAheadPrev;
   }
 
   private static void joinQuietly(Thread t) {
