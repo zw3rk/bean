@@ -212,23 +212,6 @@ public final class FullNodeMain {
     return GenesisUtxo.fromShelleyInitialFunds(initialFunds);
   }
 
-  /**
-   * #170: map a consumer/serve-path LABEL to the {@code RttTracker} key. The serve paths tag a peer
-   * as {@code "<scheme>:<address>"} (e.g. {@code "outbound:1.2.3.4:3001"}, {@code
-   * "relay-egress:1.2.3.4:4001"}, {@code "inbound:/127.0.0.1:40001"}), while the multi-peer
-   * follower records each outbound dial's KeepAlive RTT keyed by the raw {@code host:port} address.
-   * The scheme is the token before the first colon (an address's own colons come later), so
-   * dropping it yields the tracker key — an exact match for {@code outbound:} peers; other schemes
-   * have no recorded RTT and simply miss (blank rtt_ms), which is the honest result.
-   */
-  static String stripPeerScheme(String label) {
-    if (label == null) {
-      return "";
-    }
-    int colon = label.indexOf(':');
-    return colon < 0 ? label : label.substring(colon + 1);
-  }
-
   public static void main(String[] args) throws Exception {
     // F1 backstop: no thread should die silently. Per-protocol responders end cleanly on their own
     // (see Responders.endOnViolation), but a default handler guarantees that ANY unexpected
@@ -377,33 +360,18 @@ public final class FullNodeMain {
     // behaves byte-for-byte as the pure pull path.
     com.zw3rk.bean.node.relay.RelayBlockPushFeed blockPushFeed =
         new com.zw3rk.bean.node.relay.RelayBlockPushFeed();
-    // Consumer observability (#48) + diffusion timing (perf D10): construct the shared registry and
-    // tracker HERE — BEFORE startRelayClients (A2 ordering fix). The tracker implements
-    // DiffusionObserver; wiring it into the relay-egress serve path closes the measured blind spot
-    // where a relay-only forge logged announce=blank,n_pulls=0 while the block LANDED. The registry
-    // keys every consumer by connection/session id (never the source IP: the reverse-SSH tunnel
-    // makes every inbound peer 127.0.0.1); the tracker samples its parked-at-tip count at each
-    // forge
-    // for the ready_consumers column. Both are shared instances used by every serve path below.
-    ConsumerRegistry consumers = new ConsumerRegistry();
-    // #170 (Lat-2): ONE shared per-peer KeepAlive RttTracker (#49), constructed HERE so the
-    // DiffusionTracker can READ the RTT the multi-peer follower records on each outbound dial —
-    // decomposing the forge→pull gap into network RTT vs the peer's fetch-decision latency without
-    // any new measurement. The RTT view maps a puller's connection LABEL (e.g.
-    // "outbound:1.2.3.4:3001") to the tracker key (the raw host:port the prover recorded under) by
-    // dropping the scheme prefix; a peer with no probed sample (an inbound responder-side peer, or
-    // the relay egress) yields Double.NaN ⇒ a blank rtt_ms in forge-pull-detail-<net>.csv.
-    com.zw3rk.bean.network.protocols.keepalive.RttTracker sharedRtt =
-        new com.zw3rk.bean.network.protocols.keepalive.RttTracker();
-    DiffusionTracker diffusion =
-        new DiffusionTracker(
-            consumers::parkedAtTipCount,
-            label ->
-                sharedRtt
-                    .smoothed(stripPeerScheme(label))
-                    .map(d -> d.toNanos() / 1e6)
-                    .orElse(Double.NaN),
-            network);
+    // Consumer observability (#48) + diffusion timing (perf D10): construct the shared registry,
+    // RTT
+    // tracker and DiffusionTracker HERE — BEFORE startRelayClients (A2 ordering fix) — so the
+    // tracker
+    // (a DiffusionObserver) instruments the relay-egress serve path too, closing the measured blind
+    // spot where a relay-only forge logged announce=blank,n_pulls=0 while the block LANDED. All
+    // three
+    // are shared instances used by every serve path below. See DiffusionWiring.
+    DiffusionWiring.Telemetry telemetry = DiffusionWiring.build(network);
+    ConsumerRegistry consumers = telemetry.consumers();
+    com.zw3rk.bean.network.protocols.keepalive.RttTracker sharedRtt = telemetry.rtt();
+    DiffusionTracker diffusion = telemetry.tracker();
     MithrilSnapshotVerification.VerificationPolicy snapshotVerificationPolicy =
         NodeBootstrap.snapshotVerificationPolicy(
             producerMode,
