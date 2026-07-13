@@ -116,6 +116,7 @@ final class FollowStallWatchdogWiringTest {
     NodeFollower.runFollowStallWatchdog(
         () -> 42L, // frozen tip version — no ChainSync progress
         () -> !clientMux.isClosed(), // "connection alive"
+        () -> true, // FOLLOW-8: peer-ahead — this isolates the force-close MECHANISM (a real stall)
         /* stallMillis */ 300L,
         /* sampleMillis */ 30L,
         clientMux::close); // force-close on the detected stall
@@ -155,6 +156,7 @@ final class FollowStallWatchdogWiringTest {
                           return tip[0];
                         },
                         alive::get,
+                        () -> true, // peer-ahead: even so, an advancing tip resets the window → no fire
                         /* stallMillis */ 200L,
                         /* sampleMillis */ 20L,
                         clientMux::close));

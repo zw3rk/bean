@@ -63,6 +63,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 
@@ -106,10 +107,22 @@ public final class NodeFollower {
    *
    * <p>12&nbsp;s sits in the producer 10–15&nbsp;s band — deliberately <b>not</b> the multi-peer
    * 150&nbsp;s {@code STALL_RECOVERY_MILLIS} backstop, which {@code
-   * Regression_slow_peer_keeps_follow_behind} documents is far too slow for a producer. A genuine
-   * network-quiet stretch longer than the window also fires, costing one cheap reconnect +
-   * re-anchor — acceptable, and it keeps the producer's tip fresh. Overridable per-process via
-   * {@code -Dcardano.bean.follow.stall.millis} (window) and {@code
+   * Regression_slow_peer_keeps_follow_behind} documents is far too slow for a producer.
+   *
+   * <p><b>FOLLOW-8 (2026-07-13 deep review §A) — gate on peer-ahead, not wall-clock.</b> A bare
+   * 12&nbsp;s window fires on <em>ordinary</em> low-density inter-block gaps: on an f=0.05 net the
+   * mean gap is ~20&nbsp;s, so most gaps overrun the window (essentially every block on the 1&nbsp;s-slot
+   * leios net), and each fire needlessly closes the mux — tearing down that connection's diffusion
+   * bundle — then re-anchors, exactly the wall-clock miscalibration the reverted #177 multi-peer
+   * watchdog had. The fix mirrors the multi-peer path: the watchdog fires only when the frozen tip
+   * is <em>also behind the peer</em> — the peer advertised (via the intersect / a {@link
+   * ChainSyncMessage.RollForward#tip() RollForward} tip) a block number strictly greater than our
+   * adopted tip, so a block exists we are not fetching (a genuine keepalive-masked fetch-stall).
+   * When the peer is level with us (a normal quiet gap, nothing to fetch) a reconnect would get
+   * nothing new, so it does NOT fire — the tip stays fresh at disk cost, not a reconnect storm.
+   * Until the first peer tip is learned the gate is open (assume-ahead), so a peer that anchors then
+   * goes silent from the start is still recovered. Overridable per-process via {@code
+   * -Dcardano.bean.follow.stall.millis} (window) and {@code
    * -Dcardano.bean.follow.stall.sample.millis} (sample cadence).
    */
   private static final long DEFAULT_FOLLOW_STALL_MILLIS = 12_000L;
@@ -503,6 +516,12 @@ public final class NodeFollower {
       // below). The flag + interrupt in the finally end the watchdog with the connection so it can
       // never force-close the NEXT connection's mux.
       AtomicBoolean connectionAlive = new AtomicBoolean(true);
+      // FOLLOW-8: the peer's best-known tip block number, mirrored out of the follow loop's `tip`
+      // local so the stall watchdog (a side thread) can gate on peer-ahead. Initialised to MAX_VALUE
+      // ("assume ahead") so a peer that anchors then goes silent before advertising any tip is still
+      // recovered; overwritten with the peer's real advertised tip on the intersect + every
+      // RollForward. peerAhead ≡ peerBestBlockNo > our adopted tip blockNo.
+      AtomicLong peerBestBlockNo = new AtomicLong(Long.MAX_VALUE);
       Thread followWatchdog = null;
       try (Mux mux = Mux.connectTcp(host, port, 10_000)) {
         HandshakeResult handshake =
@@ -543,6 +562,12 @@ public final class NodeFollower {
                             chainDb::tipVersion,
                             () ->
                                 connectionAlive.get() && running.getAsBoolean() && !mux.isClosed(),
+                            // FOLLOW-8: peer-ahead gate — only a frozen tip that is ALSO behind the
+                            // peer's advertised tip is a real fetch-stall worth a reconnect; a quiet
+                            // gap where we are level with the peer is not (a reconnect gets nothing).
+                            () ->
+                                peerBestBlockNo.get()
+                                    > chainDb.tip().map(b -> b.blockNo()).orElse(-1L),
                             followStallMillis(),
                             followStallSampleMillis(),
                             mux::close));
@@ -756,6 +781,13 @@ public final class NodeFollower {
         long received = chainDb.tip().map(b -> b.blockNo()).orElse(-1L);
         long tip =
             intersect instanceof ChainSyncMessage.IntersectFound f ? f.tip().blockNo() : received;
+        // FOLLOW-8: record the peer's advertised tip for the stall watchdog's peer-ahead gate — but
+        // ONLY from a genuine peer tip (IntersectFound). An IntersectNotFound carries no peer tip we
+        // can trust here, so leave the "assume ahead" sentinel intact rather than pinning to
+        // `received` (our own tip) — a peer that can't anchor us is exactly one to reconnect from.
+        if (intersect instanceof ChainSyncMessage.IntersectFound found) {
+          peerBestBlockNo.set(found.tip().blockNo());
+        }
         int inFlight = 0;
         boolean cursorPositioned = false;
         List<BufferedHeader> batch = new ArrayList<>();
@@ -792,6 +824,8 @@ public final class NodeFollower {
             cursorPositioned = true;
             BlockHeader header = BlockHeader.decode(rollForward.header());
             tip = Math.max(tip, rollForward.tip().blockNo());
+            // FOLLOW-8: keep the watchdog's peer-ahead gate current with the peer's advertised tip.
+            peerBestBlockNo.set(tip);
             if (!header.isParsed()) {
               // An era bean does not parse (a legacy header near origin; never on a Conway-snapshot
               // follow). Flush the parsed run we have and skip it. Conway AND Dijkstra (Leios
@@ -1618,12 +1652,15 @@ public final class NodeFollower {
    *
    * <p>Uses the pure {@link FollowStallWatchdog} state machine (shared with the multi-peer path): a
    * tip change resets the window, so this only fires on a genuine freeze — never during a catch-up
-   * where the tip is advancing. On the single-peer path the connection <em>is</em> the peer, so
-   * {@code hasPeers} is simply "the connection is up". Package-private for the wiring test.
+   * where the tip is advancing. FOLLOW-8: {@code peerAhead} is the {@code hasPeers} gate — the
+   * watchdog fires only when the frozen tip is ALSO strictly behind the peer's advertised tip (a
+   * real fetch-stall), never on an ordinary quiet inter-block gap where we are level with the peer
+   * and a reconnect would get nothing new. Package-private for the wiring test.
    */
   static void runFollowStallWatchdog(
       LongSupplier tipVersion,
       BooleanSupplier connectionAlive,
+      BooleanSupplier peerAhead,
       long stallMillis,
       long sampleMillis,
       Runnable forceClose) {
@@ -1641,7 +1678,11 @@ public final class NodeFollower {
       if (!connectionAlive.getAsBoolean()) {
         return;
       }
-      if (watchdog.stalled(tipVersion.getAsLong(), true, System.currentTimeMillis())) {
+      // FOLLOW-8: sample peer-ahead FRESH each tick — a tip that is frozen but level with the peer
+      // is a normal quiet gap (peerAhead false ⇒ no fire); only a frozen tip a peer has moved past
+      // is the keepalive-masked fetch-stall this watchdog exists to break.
+      if (watchdog.stalled(
+          tipVersion.getAsLong(), peerAhead.getAsBoolean(), System.currentTimeMillis())) {
         forceClose.run(); // break the blocked receiveNext → follow catch → reconnect + re-anchor
         return; // one force-close per connection; the reconnect starts a fresh watchdog
       }
