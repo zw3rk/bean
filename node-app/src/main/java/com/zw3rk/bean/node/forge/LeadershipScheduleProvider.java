@@ -160,6 +160,25 @@ public final class LeadershipScheduleProvider {
   }
 
   /**
+   * FORGE-4: the active-slot coefficient f this provider elects leadership with. Exposed so the
+   * producer can assert (in code, not a comment) that it equals the forge's f — a HIT skips the
+   * live {@code isLeader} re-check, so a divergent f would KES-sign an invalid-leadership block.
+   */
+  public Ratio activeSlotCoeff() {
+    return activeSlotCoeff;
+  }
+
+  /** FORGE-4: the randomness-stabilisation window this provider uses (must match the forge's). */
+  public long stabilityWindow() {
+    return stabilityWindow;
+  }
+
+  /** FORGE-4: the epoch schedule this provider uses (must match the forge's). */
+  public EpochSchedule epochs() {
+    return epochs;
+  }
+
+  /**
    * The pool indices leading {@code slot} per the precomputed schedule, or {@link Optional#empty()}
    * if no schedule for its epoch is ready yet — in which case the caller must fall back to the live
    * per-slot check. Kicks a background build for the epoch when one is missing and its inputs are

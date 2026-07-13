@@ -69,6 +69,44 @@ final class ProducerWiring {
     return enactedMajor > Era.highestForgeableProtocolMajor();
   }
 
+  /**
+   * FORGE-4: enforce, <b>in code</b>, that the {@link LeadershipScheduleProvider} elects leadership
+   * with the exact consensus parameters the forge signs with. The #129 optimization treats a
+   * schedule cache HIT as proof of leadership and skips the live {@code isLeader} re-check, so if
+   * the provider's f / epoch-schedule / stability-window diverge from the forge's, a HIT would
+   * authorise a KES-signature over a block the pool did not actually lead (a network reject, a
+   * burned slot). The ":MUST match exactly" contract used to be only a comment; this makes it a
+   * startup assertion, so a future edit that reintroduces the per-magic divergence fails loudly
+   * instead of silently mis-electing on a from-genesis devnet with {@code f != 1/20}.
+   *
+   * @throws IllegalStateException if any of f / stability-window / epoch-schedule differ
+   */
+  public static void assertLeadershipScheduleMatchesForge(
+      LeadershipScheduleProvider provider,
+      Ratio forgeActiveSlotCoeff,
+      long forgeStabilityWindow,
+      EpochSchedule forgeEpochs) {
+    if (!provider.activeSlotCoeff().equals(forgeActiveSlotCoeff)
+        || provider.stabilityWindow() != forgeStabilityWindow
+        || !provider.epochs().equals(forgeEpochs)) {
+      throw new IllegalStateException(
+          "leadership-schedule / forge consensus-parameter mismatch — a cache HIT would KES-sign an"
+              + " invalid-leadership block. schedule(f="
+              + provider.activeSlotCoeff()
+              + ", stabilityWindow="
+              + provider.stabilityWindow()
+              + ", epochs="
+              + provider.epochs()
+              + ") vs forge(f="
+              + forgeActiveSlotCoeff
+              + ", stabilityWindow="
+              + forgeStabilityWindow
+              + ", epochs="
+              + forgeEpochs
+              + ")");
+    }
+  }
+
   static void validateProtocolMajorOverride(
       int protocolMajorArg, boolean producerMode, long networkMagic, boolean allowPublicOverride) {
     if (protocolMajorArg < 0
@@ -1137,18 +1175,34 @@ final class ProducerWiring {
       Path scheduleBuildCsv = ProducerService.scheduleBuildPath(network);
       java.util.function.Consumer<LeadershipScheduleProvider.ScheduleBuild> buildTelemetry =
           rec -> ProducerService.appendScheduleBuildCsv(scheduleBuildCsv, rec);
+      // FORGE-4: build the schedule provider from the EXACT genesis-derived consensus parameters
+      // the
+      // forge uses (forgeEpochs / forgeActiveSlotCoeff / forgeStabilityWindow) — NOT the per-magic
+      // constants (EpochSchedule.forNetwork, MAINNET_ACTIVE_SLOT_COEFF, ⌈4k/f⌉ from securityParam).
+      // A #129 cache HIT skips the live isLeader re-check on the identical σ+f, so the schedule
+      // MUST
+      // decide leadership with the same f/epochs/stabilityWindow the forge signs with; a
+      // from-genesis
+      // devnet with f != 1/20 would otherwise elect with the wrong f and KES-sign an invalid block.
+      // The former per-magic derivation also threw on forNetwork(<unknown>), wedging a from-genesis
+      // producer once.
       LeadershipScheduleProvider scheduleProvider =
           followEpochNonce == null
               ? null
               : new LeadershipScheduleProvider(
-                  EpochSchedule.forNetwork(network),
-                  HeaderMonitor.MAINNET_ACTIVE_SLOT_COEFF,
-                  HeaderMonitor.randomnessStabilisationWindow(
-                      HeaderMonitor.securityParam(target.magic())),
+                  forgeEpochs,
+                  forgeActiveSlotCoeff,
+                  forgeStabilityWindow,
                   followEpochNonce::forEpoch,
                   scheduleVrfSecretKeys,
                   scheduleSigmas,
                   buildTelemetry);
+      // FORGE-4: enforce the ":MUST match exactly" invariant in code, not a comment — a future edit
+      // that reintroduces the divergence fails loudly at startup rather than mis-electing silently.
+      if (scheduleProvider != null) {
+        assertLeadershipScheduleMatchesForge(
+            scheduleProvider, forgeActiveSlotCoeff, forgeStabilityWindow, forgeEpochs);
+      }
       // Reuse the schedule's already-proved leader VRF cert on the forge path: install, on each
       // pool's ForgeLoop, a cache bound to that pool's index → the schedule proved the cert once
       // when it decided leadership, so forgeSlot need not re-prove the identical VRF on the
