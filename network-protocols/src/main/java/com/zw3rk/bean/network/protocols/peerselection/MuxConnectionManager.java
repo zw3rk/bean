@@ -53,12 +53,19 @@ public final class MuxConnectionManager implements ConnectionManager {
     Mux mux = null;
     try {
       InetSocketAddress sa = peer.socketAddress();
+      // DIFF-10: Mux.connectTcp already starts the ingress loop, and start() is idempotent — the
+      // prior explicit mux.start() here was a redundant no-op.
       mux = Mux.connectTcp(sa.getHostString(), sa.getPort(), connectTimeoutMillis);
-      mux.start();
       HandshakeResult result =
           HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), networkMagic);
-      if (result instanceof HandshakeResult.Accepted) {
-        return Optional.of(new MuxPeerConnection(peer, mux));
+      if (result instanceof HandshakeResult.Accepted accepted) {
+        // DIFF-10: honour the NEGOTIATED PeerSharing willingness. The default
+        // isPeerSharingCapable()=true would let the selection loop ask a peer that did NOT enable
+        // PeerSharing, and many peers reset the whole connection on an unexpected PeerSharing
+        // request — the exact hazard PeerConnection's javadoc warns about. Reflect the accepted
+        // flag so only a consenting peer is ever asked.
+        boolean peerSharingCapable = accepted.data().peerSharing() == 1;
+        return Optional.of(new MuxPeerConnection(peer, mux, peerSharingCapable));
       }
       mux.close(); // refused — not a usable peer
       return Optional.empty();
@@ -74,15 +81,22 @@ public final class MuxConnectionManager implements ConnectionManager {
   private static final class MuxPeerConnection implements PeerConnection {
     private final PeerAddress peer;
     private final Mux mux;
+    private final boolean peerSharingCapable; // DIFF-10: the peer's negotiated PeerSharing consent
 
-    MuxPeerConnection(PeerAddress peer, Mux mux) {
+    MuxPeerConnection(PeerAddress peer, Mux mux, boolean peerSharingCapable) {
       this.peer = peer;
       this.mux = mux;
+      this.peerSharingCapable = peerSharingCapable;
     }
 
     @Override
     public PeerAddress peer() {
       return peer;
+    }
+
+    @Override
+    public boolean isPeerSharingCapable() {
+      return peerSharingCapable; // DIFF-10: never ask a peer that did not enable PeerSharing
     }
 
     @Override

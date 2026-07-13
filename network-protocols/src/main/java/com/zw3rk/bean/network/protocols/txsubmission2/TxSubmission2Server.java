@@ -25,10 +25,8 @@ import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
 import com.zw3rk.bean.network.protocols.Responders;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Deque;
 import java.util.List;
 
 /**
@@ -55,8 +53,6 @@ public final class TxSubmission2Server {
   private final TxConsumer consumer;
   private final String peer; // the connection label, for attributing a violation
   private final ProtocolViolationLog violations;
-  private final Deque<byte[]> outstanding =
-      new ArrayDeque<>(); // announced txids not yet acknowledged
 
   public TxSubmission2Server(MuxChannel channel, TxConsumer consumer) {
     this(channel, consumer, "?", ProtocolViolationLog.shared());
@@ -103,9 +99,6 @@ public final class TxSubmission2Server {
       // everything acked, nothing is outstanding, so the request is blocking.
       channel.send(
           TxSubmission2.encode(new TxSubmission2Message.RequestTxIds(true, ackNext, MAX_UNACKED)));
-      for (int i = 0; i < ackNext; i++) {
-        outstanding.poll();
-      }
       ackNext = 0;
 
       TxSubmission2Message reply = channel.receive(TxSubmission2::decode);
@@ -130,7 +123,6 @@ public final class TxSubmission2Server {
 
       List<TxSubmission2Message.TxIdAndSize> toRequest = new ArrayList<>();
       for (TxSubmission2Message.TxIdAndSize e : ids.txIds()) {
-        outstanding.add(e.txId());
         if (!consumer.hasTx(e.txId())) {
           toRequest.add(e);
         }
