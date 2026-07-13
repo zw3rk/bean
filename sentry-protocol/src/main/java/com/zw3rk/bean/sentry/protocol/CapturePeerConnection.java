@@ -19,15 +19,7 @@ package com.zw3rk.bean.sentry.protocol;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.protocols.ChainReader;
-import com.zw3rk.bean.network.protocols.Point;
-import com.zw3rk.bean.network.protocols.ProtocolException;
-import com.zw3rk.bean.network.protocols.Tip;
-import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchClient;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchServer;
-import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
-import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
-import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
-import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncServer;
 import com.zw3rk.bean.network.protocols.handshake.Handshake;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
@@ -37,13 +29,8 @@ import com.zw3rk.bean.network.protocols.peerselection.PeerConnection;
 import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
 import com.zw3rk.bean.network.protocols.peersharing.PeerSharingClient;
 import com.zw3rk.bean.network.protocols.peersharing.PeerSharingServer;
-import com.zw3rk.bean.sentry.event.RawObject;
 import com.zw3rk.bean.sentry.event.SentryPayload;
-import com.zw3rk.bean.sentry.event.SentryPayload.VerifyStatus;
-import java.util.Arrays;
-import java.util.HexFormat;
 import java.util.List;
-import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -69,9 +56,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 final class CapturePeerConnection implements PeerConnection {
 
-  private static final int KEEP_ALIVE_COOKIE = 0x5E0; // "SEntry"
-  private static final long KEEP_ALIVE_INTERVAL_MILLIS = 20_000;
-
   private final PeerAddress peer;
   private final Mux mux;
   private final PeerContext ctx;
@@ -85,6 +69,11 @@ final class CapturePeerConnection implements PeerConnection {
   private final int negotiatedPeerSharing;
   private final MutablePeerMetrics metrics; // nullable — feeds the loop's delivery (upstreamyness)
   private final ChainReader emptyReader = new EmptyChainReader();
+
+  // The shared capture core (REUSE-2): the chain-follow / header+body capture / keepalive prober is
+  // identical to the legacy SentryFollower, so both delegate to CaptureFollow. knownSet is retained
+  // for constructor symmetry but is not used by the chain follow, so it stays out of the core.
+  private final CaptureFollow capture;
 
   private final AtomicBoolean running = new AtomicBoolean(false);
   private final AtomicBoolean closed =
@@ -115,6 +104,7 @@ final class CapturePeerConnection implements PeerConnection {
     this.advertisedSelf = List.copyOf(advertisedSelf);
     this.negotiatedPeerSharing = negotiatedPeerSharing;
     this.metrics = metrics;
+    this.capture = new CaptureFollow(network, sink, state, config, bodyCoordinator);
   }
 
   @Override
@@ -148,16 +138,31 @@ final class CapturePeerConnection implements PeerConnection {
               ::run);
     }
     // KeepAlive client on its own thread (probe immediately then periodically) — so activate()
-    // returns promptly and the capture follow starts without waiting on a round-trip.
+    // returns promptly and the capture follow starts without waiting on a round-trip. probeImmediately
+    // = true here (no separate eager probe as in SentryFollower); onClose is our lifecycle close().
     startThread(
         "sentry-keepalive",
-        () -> periodicKeepAlive(new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE))));
-    // The capture follow itself (header + selected bodies) — self-closes on a drop.
+        () ->
+            capture.periodicKeepAlive(
+                new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE)),
+                /* probeImmediately= */ true,
+                running::get,
+                this::close));
+    // The capture follow itself (header + selected bodies) — self-closes on a drop. The roll-forward
+    // hook marks upstream delivery on the loop's shared metrics (upstreamyness signal).
     startThread(
         "sentry-capture-follow",
         () -> {
           try {
-            followChain();
+            capture.followChain(
+                mux,
+                ctx,
+                running::get,
+                () -> {
+                  if (metrics != null) {
+                    metrics.markServed(peer); // this peer just fed us a fresh header
+                  }
+                });
           } finally {
             if (running.get()) {
               close(); // the peer dropped (not a deactivate) — free the slot
@@ -225,134 +230,5 @@ final class CapturePeerConnection implements PeerConnection {
                 // the connection dropped — the follow's finally (or close) tears it down
               }
             });
-  }
-
-  // ---- capture (lifted from SentryFollower) -----------------------------------------------
-
-  private void followChain() {
-    ChainSyncClient chainSync = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
-    BlockFetchClient blockFetch = new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH));
-
-    Point start = peerTip(chainSync).point();
-    if (!(chainSync.findIntersect(List.of(start)) instanceof ChainSyncMessage.IntersectFound)) {
-      start = peerTip(chainSync).point(); // tip advanced between calls — re-anchor
-      chainSync.findIntersect(List.of(start));
-    }
-    boolean positioned = false; // the first reply is the cursor RollBackward to our start point
-    while (running.get()) {
-      ChainSyncMessage update = chainSync.requestNext();
-      if (update instanceof ChainSyncMessage.RollForward forward) {
-        positioned = true;
-        if (metrics != null) {
-          metrics.markServed(peer); // upstreamyness: this peer just fed us a fresh header
-        }
-        // SENTRY-9: tolerate a malformed header like the tx path — skip it, don't throw out of the
-        // follow loop and tear down the connection (a full reconnect per bad header).
-        Optional<BlockHeader> decoded = BlockHeader.tryDecode(forward.header());
-        if (decoded.isEmpty()) {
-          continue; // undecodable header CBOR — skip, stay connected
-        }
-        BlockHeader header = decoded.get();
-        if (!header.isParsed()) {
-          continue; // an un-parsed era (Byron near origin, etc.) — Conway AND Dijkstra are current
-        }
-        emitHeaderSeen(header);
-        if (config.blockPolicy().fetchBody(header.headerHash(), state.seenBlocks())) {
-          fetchAndEmitBody(blockFetch, header);
-        }
-      } else if (update instanceof ChainSyncMessage.RollBackward rollback) {
-        if (positioned) {
-          emitRollback(rollback); // a real reorg
-        } else {
-          positioned = true; // initial cursor positioning at our start point, not a reorg
-        }
-      } else if (update instanceof ChainSyncMessage.Done) {
-        return; // the peer terminated ChainSync cleanly
-      }
-    }
-  }
-
-  private static Tip peerTip(ChainSyncClient chainSync) {
-    ChainSyncMessage atOrigin = chainSync.findIntersect(List.of(Point.ORIGIN));
-    if (atOrigin instanceof ChainSyncMessage.IntersectFound found) {
-      return found.tip();
-    }
-    if (atOrigin instanceof ChainSyncMessage.IntersectNotFound notFound) {
-      return notFound.tip();
-    }
-    throw new ProtocolException("expected an intersect reply, got " + atOrigin);
-  }
-
-  private void emitHeaderSeen(BlockHeader header) {
-    // Task #69: surface protocol_major and protocol_minor from the Praos header_body[9]=[major,minor].
-    // The minor is a node-implementation fingerprint: 0=cardano-node, 67=bean, 69=dingo (see
-    // consensus/BlockForge.java BEAN_PROTOCOL_MINOR). Both values come directly from the decoded
-    // header, so no extra I/O or network call is required.
-    sink.publish(
-        new SentryPayload.BlockHeaderSeen(
-            header.headerHash(),
-            header.prevHash(),
-            header.slot(),
-            header.blockNo(),
-            header.bodyHash(),
-            header.issuerVkeyHash(),
-            header.bodySize(),
-            (int) header.protocolMajor(),
-            (int) header.protocolMinor()),
-        ctx);
-  }
-
-  private void emitRollback(ChainSyncMessage.RollBackward rollback) {
-    Point to = rollback.point();
-    sink.publish(
-        new SentryPayload.ChainRollback(
-            to.hash(), to.slotNo(), rollback.tip().point().hash(), rollback.tip().point().slotNo()),
-        ctx);
-  }
-
-  /** Fetch a single block body and emit {@code block_body_seen} (edge body-hash verified). */
-  private void fetchAndEmitBody(BlockFetchClient blockFetch, BlockHeader header) {
-    try {
-      Point point = Point.at(header.slot(), header.headerHash());
-      List<byte[]> blocks = blockFetch.fetchRange(point, point);
-      if (blocks.isEmpty()) {
-        return;
-      }
-      byte[] raw = blocks.get(0);
-      VerifyStatus bodyHashOk = VerifyStatus.UNKNOWN;
-      try {
-        BlockView view = BlockView.decode(raw);
-        bodyHashOk =
-            Arrays.equals(view.computedBodyHash(), view.header().bodyHash())
-                ? VerifyStatus.OK
-                : VerifyStatus.MISMATCH;
-      } catch (RuntimeException undecodable) {
-        bodyHashOk = VerifyStatus.MISMATCH; // captured anyway; central decodes the raw bytes
-      }
-      byte[] sha = Sha256.of(raw);
-      String ref;
-      if (bodyCoordinator != null) {
-        bodyCoordinator.submit(network.tag(), RawObject.Kind.BLOCK, header.headerHash(), raw);
-        ref = "raw/" + network.tag() + "/block/" + HexFormat.of().formatHex(header.headerHash());
-      } else {
-        ref = sink.publishRawObject(new RawObject(RawObject.Kind.BLOCK, sha, raw));
-      }
-      sink.publish(
-          new SentryPayload.BlockBodySeen(
-              header.headerHash(), sha, header.slot(), header.blockNo(), 0, ref, bodyHashOk),
-          ctx);
-    } catch (RuntimeException captureFailed) {
-      // Best-effort body capture: a fetch error must not abort the header follow.
-    }
-  }
-
-  private void periodicKeepAlive(KeepAliveClient keepAlive) {
-    SentryKeepAliveLoop.run(
-        KEEP_ALIVE_COOKIE,
-        /* probeImmediately= */ true,
-        KEEP_ALIVE_INTERVAL_MILLIS,
-        running::get,
-        keepAlive::probe,
-        this::close);
   }
 }
