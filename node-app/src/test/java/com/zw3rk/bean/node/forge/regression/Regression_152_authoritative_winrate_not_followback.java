@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.node.forge.AdoptionStatus;
+import com.zw3rk.bean.node.forge.AuthoritativeVerdictCsv;
 import com.zw3rk.bean.node.forge.AuthoritativeVerdictCsv.Verdict;
 import com.zw3rk.bean.node.forge.ForgeAdoptionAuthoritative;
 import com.zw3rk.bean.node.forge.ForgeAdoptionOracle;
@@ -27,6 +28,7 @@ import com.zw3rk.bean.node.forge.ForgeMetricsCsv;
 import com.zw3rk.bean.node.forge.ForgeMetricsCsv.ForgedBlock;
 import com.zw3rk.bean.node.forge.ForgeWinRateSummary;
 import com.zw3rk.bean.node.forge.ForgeWinRateSummary.Summary;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -90,14 +92,37 @@ final class Regression_152_authoritative_winrate_not_followback {
     List<ForgedBlock> forged = ForgeMetricsCsv.parse(lines);
     assertEquals(10, forged.size());
 
-    List<Verdict> verdicts =
+    // FORGE-2 (task #196): an ORPHANED verdict is confirmed only by a SECOND empty Koios answer a
+    // gap later (the first is provisional/pending, guarding against indexer lag). So the periodic
+    // generator reaches the terminal orphan verdict over two runs — exactly as the deployed
+    // pipeline
+    // does. The two-strike guard defers the orphan verdict past lag; it does NOT change the
+    // eventual
+    // rate, which is still the 80% this regression pins.
+    Duration gap = Duration.ofMinutes(10);
+    List<Verdict> run1 =
         ForgeAdoptionAuthoritative.refresh(
             forged,
             Map.of(),
             slot -> true,
             preprodLikeOracle(),
             () -> "2026-07-06T00:00:00Z",
-            () -> {});
+            () -> {},
+            gap);
+    // Persist + read back through the real CSV codec (the offline #152 pipeline's cache
+    // round-trip).
+    Map<String, Verdict> prior =
+        AuthoritativeVerdictCsv.parseByHash(
+            List.of(AuthoritativeVerdictCsv.render(run1).split("\n", -1)));
+    List<Verdict> verdicts =
+        ForgeAdoptionAuthoritative.refresh(
+            forged,
+            prior,
+            slot -> true,
+            preprodLikeOracle(),
+            () -> "2026-07-06T00:11:00Z",
+            () -> {},
+            gap);
 
     // Loss classification for the two orphans: one VRF (inherent), one propagation (fixable).
     Map<String, String> loss = Map.of(h(8), "vrf", h(9), "propagation");

@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.node.forge.AuthoritativeVerdictCsv.Verdict;
 import com.zw3rk.bean.node.forge.ForgeAdoptionAuthoritative.SettlePredicate;
 import com.zw3rk.bean.node.forge.ForgeMetricsCsv.ForgedBlock;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -47,6 +48,9 @@ final class ForgeAdoptionAuthoritativeTest {
 
   private static final SettlePredicate ALL_SETTLED = slot -> true;
   private static final Runnable NO_THROTTLE = () -> {};
+  // FORGE-2: the two-strike ORPHANED-confirm gap. These unit tests exercise a single run each (no
+  // provisional-orphan prior), so the gap value is immaterial to their assertions.
+  private static final Duration GAP = Duration.ofMinutes(10);
 
   /** A map-backed oracle that counts calls and records which hashes it was asked about. */
   private static final class MapOracle implements ForgeAdoptionOracle {
@@ -83,10 +87,20 @@ final class ForgeAdoptionAuthoritativeTest {
             ALL_SETTLED,
             oracle,
             () -> "2026-07-06T00:00:00Z",
-            throttles::incrementAndGet);
+            throttles::incrementAndGet,
+            GAP);
     assertEquals(2, v.size());
     assertEquals(AdoptionStatus.ADOPTED, v.get(0).status());
-    assertEquals(AdoptionStatus.ORPHANED, v.get(1).status());
+    // FORGE-2 (task #196): a single empty (ORPHANED) oracle answer is PROVISIONAL, not a terminal
+    // ORPHANED — Koios indexer lag manifests as an empty result. It is surfaced as pending
+    // (UNKNOWN)
+    // with the first-orphan-sighting recorded in checked_at, and re-queried next run; only a
+    // confirming second empty answer a gap later makes it terminal (see
+    // Regression_forge2_koios_orphan_lag_two_strike). ADOPTED stays first-sight-terminal.
+    assertEquals(AdoptionStatus.UNKNOWN, v.get(1).status(), "first ORPHANED answer is provisional");
+    assertTrue(
+        v.get(1).checkedAt().startsWith("orphan-since:"),
+        "provisional orphan records its first sighting: " + v.get(1).checkedAt());
     assertEquals("2026-07-06T00:00:00Z", v.get(0).checkedAt());
     assertEquals(2, oracle.calls.get(), "both settled, undecided blocks queried");
     assertEquals(2, throttles.get(), "throttle called once per oracle hit");
@@ -107,7 +121,8 @@ final class ForgeAdoptionAuthoritativeTest {
             ALL_SETTLED,
             oracle,
             () -> "2026-07-06T00:00:00Z",
-            NO_THROTTLE);
+            NO_THROTTLE,
+            GAP);
     assertEquals(3, v.size());
     assertEquals(AdoptionStatus.ADOPTED, v.get(0).status());
     assertEquals("2026-07-01T00:00:00Z", v.get(0).checkedAt(), "terminal verdict reused verbatim");
@@ -129,7 +144,8 @@ final class ForgeAdoptionAuthoritativeTest {
             settled,
             oracle,
             () -> "2026-07-06T00:00:00Z",
-            NO_THROTTLE);
+            NO_THROTTLE,
+            GAP);
     assertEquals(AdoptionStatus.ADOPTED, v.get(0).status());
     assertEquals(AdoptionStatus.UNKNOWN, v.get(1).status(), "unsettled block is pending");
     assertEquals("", v.get(1).checkedAt(), "pending block has a blank checked_at (never queried)");
@@ -150,7 +166,8 @@ final class ForgeAdoptionAuthoritativeTest {
             ALL_SETTLED,
             oracle,
             () -> "2026-07-06T00:00:00Z",
-            NO_THROTTLE);
+            NO_THROTTLE,
+            GAP);
     assertEquals(
         AdoptionStatus.ADOPTED, v.get(0).status(), "prior UNKNOWN re-queried, now decided");
     assertEquals(1, oracle.calls.get());
@@ -168,7 +185,8 @@ final class ForgeAdoptionAuthoritativeTest {
             ALL_SETTLED,
             oracle,
             () -> "2026-07-06T00:00:00Z",
-            NO_THROTTLE);
+            NO_THROTTLE,
+            GAP);
     assertEquals(AdoptionStatus.UNKNOWN, v.get(0).status());
     assertEquals("2026-07-06T00:00:00Z", v.get(0).checkedAt(), "queried, so stamped");
     assertEquals(1, oracle.calls.get());
@@ -192,7 +210,8 @@ final class ForgeAdoptionAuthoritativeTest {
             ALL_SETTLED,
             oracle,
             () -> "t",
-            NO_THROTTLE);
+            NO_THROTTLE,
+            GAP);
     assertEquals(List.of(5002L, 5000L, 5001L), v.stream().map(Verdict::blockNo).toList());
   }
 }

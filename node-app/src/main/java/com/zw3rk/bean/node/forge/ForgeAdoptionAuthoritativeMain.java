@@ -43,8 +43,10 @@ import java.util.Map;
  *   --metrics  &lt;path&gt;    forge-metrics CSV       (default forge-metrics-&lt;net&gt;.csv)
  *   --out      &lt;path&gt;    authoritative CSV       (default forge-adoption-authoritative-&lt;net&gt;.csv)
  *   --outcomes &lt;path&gt;    forge-outcomes CSV      (default forge-outcomes-&lt;net&gt;.csv, for the loss split)
- *   --settle-slots N     settle window in slots  (default 120)
+ *   --settle-slots N     settle window in slots  (default 1800 ≈ 30 min on a 1 s net; past Koios lag)
  *   --now-slot     N     "tip" slot for settling (default = max slot in the metrics CSV)
+ *   --orphan-confirm-gap-minutes N  min wall-clock gap between the two empty Koios answers that
+ *                        confirm a terminal ORPHANED (default 10; guards against indexer lag)
  *   --throttle-ms  N     pause after each oracle hit (default 250)
  *   --attempts     N     oracle retry budget       (default 3)
  *   --window       N     score only the last N forged blocks in the printed summary (0 = all;
@@ -65,14 +67,25 @@ public final class ForgeAdoptionAuthoritativeMain {
       System.err.println(
           "usage: ForgeAdoptionAuthoritativeMain --network <preview|preprod|mainnet|leios>"
               + " [--metrics f] [--out f] [--outcomes f] [--settle-slots N] [--now-slot N]"
-              + " [--throttle-ms N] [--attempts N] [--window N] [--dry-run] [--verbose]");
+              + " [--orphan-confirm-gap-minutes N] [--throttle-ms N] [--attempts N] [--window N]"
+              + " [--dry-run] [--verbose]");
       System.exit(2);
       return;
     }
     Path metrics = Path.of(opt.getOrDefault("metrics", "forge-metrics-" + network + ".csv"));
     Path out = Path.of(opt.getOrDefault("out", "forge-adoption-authoritative-" + network + ".csv"));
     Path outcomes = Path.of(opt.getOrDefault("outcomes", "forge-outcomes-" + network + ".csv"));
-    long settleSlots = Long.parseLong(opt.getOrDefault("settle-slots", "120"));
+    // FORGE-2: the settle window must sit well past worst-case Koios indexer lag, or a genuinely
+    // adopted block whose hash Koios has simply not indexed yet is queried too early, gets an empty
+    // (ORPHANED) answer, and — before the two-strike guard below — was recorded orphaned forever.
+    // 1800 slots ≈ 30 min on a 1 s net (was 120 ≈ 2 min, inside Koios lag). Overridable.
+    long settleSlots = Long.parseLong(opt.getOrDefault("settle-slots", "1800"));
+    // FORGE-2: a single empty Koios answer is provisional, never a terminal ORPHANED. ORPHANED
+    // becomes terminal only after a SECOND empty answer at least this many minutes later (so lag,
+    // which clears within minutes, cannot lock a false ORPHANED). Overridable.
+    long orphanConfirmGapMinutes =
+        Long.parseLong(opt.getOrDefault("orphan-confirm-gap-minutes", "10"));
+    Duration orphanConfirmGap = Duration.ofMinutes(orphanConfirmGapMinutes);
     long throttleMs = Long.parseLong(opt.getOrDefault("throttle-ms", "250"));
     int attempts = Integer.parseInt(opt.getOrDefault("attempts", "3"));
     int window = Integer.parseInt(opt.getOrDefault("window", "0"));
@@ -117,7 +130,8 @@ public final class ForgeAdoptionAuthoritativeMain {
             slot -> slot <= settleFloor,
             oracle,
             () -> Instant.now().truncatedTo(ChronoUnit.SECONDS).toString(),
-            throttle);
+            throttle,
+            orphanConfirmGap);
 
     if (verbose) {
       for (Verdict v : verdicts) {
