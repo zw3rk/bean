@@ -334,6 +334,17 @@ public final class Mempool {
   private long bytes;
 
   /**
+   * PERF-8: true when the protocol parameters changed (governance enactment via {@link
+   * #setProtocolParams}) since the last full rebuild. The incremental {@link #revalidate()} fast
+   * path re-checks only the block-/slot-dependent rules (input availability + validity interval)
+   * and re-uses the outcome of every parameter-dependent rule (fee, size, min-UTxO, exec-units,
+   * governance deposit) — sound only while the pparams are stable. When they change, those rules
+   * can flip a held tx, so the next revalidate falls back to a full rebuild (which re-runs the
+   * whole check suite against the new pparams) and clears this flag.
+   */
+  private boolean pparamsChangedSinceRebuild;
+
+  /**
    * Safety cap on capacity-pressure evictions per admit — bounds worst-case work under the lock.
    */
   private static final int MAX_EVICTIONS = 4096;
@@ -467,6 +478,8 @@ public final class Mempool {
     this.networkId = networkId;
     this.slotTime = slotTime;
     this.validationBase = tipUtxo;
+    // Full rebuild (re-checks every rule below), so the PERF-8 incremental fast path is safe again.
+    this.pparamsChangedSinceRebuild = false;
     // Layer a heap overlay over the tip UTxO instead of copying it (the validator mutates the
     // overlay; the base is never written). The base may be an off-heap, decode-on-demand view of
     // the snapshot UTxO, so the resident set does not scale with the UTxO size.
@@ -524,6 +537,9 @@ public final class Mempool {
         updated == null
             ? new LedgerValidator(working)
             : new LedgerValidator(working, updated, networkId, slotTime);
+    // PERF-8: the parameter-dependent rules may now differ from what the held txs were admitted
+    // under; force the next revalidate onto the full-rebuild path so they are re-checked.
+    this.pparamsChangedSinceRebuild = true;
   }
 
   /** The current admission mode ({@link AdmissionMode#STRICT} by default). */
@@ -774,6 +790,10 @@ public final class Mempool {
    * witness validation.
    */
   public synchronized void revalidate(Map<Transaction.Input, UtxoEntry> newTipUtxo) {
+    // This is the full rebuild (clear + re-run full Conway phase-1 on every survivor). It re-checks
+    // every rule against the current pparams, so it clears the PERF-8 fallback flag: subsequent
+    // no-arg revalidate()s may take the incremental fast path again.
+    pparamsChangedSinceRebuild = false;
     // TTL/age backstop (#135): carry forward only txs within maxAgeSlots of their FIRST admission,
     // so a stale tx cannot linger and wedge capacity. Snapshot the admission slots before the
     // rebuild clears them; disabled (keeps all) when maxAgeSlots <= 0 (the default).
@@ -884,9 +904,145 @@ public final class Mempool {
    * a post-snapshot output validate, and (c) rebuilds the working overlay from scratch so it stays
    * bounded by the current mempool rather than growing with every tx ever admitted. A no-op in
    * relaxed mode beyond re-running witness checks.
+   *
+   * <p>In full-validation mode over a live base this takes the PERF-8 <b>incremental</b> fast path
+   * ({@link #revalidateIncremental}) — re-checking only what an adopted block can change for an
+   * already-admitted tx — instead of clearing the whole mempool and re-running full Conway phase-1
+   * on every held tx. It falls back to the full rebuild when the pparams changed since the last
+   * rebuild (see {@link #pparamsChangedSinceRebuild}).
    */
   public synchronized void revalidate() {
-    revalidate(fullValidation && validationBase != null ? validationBase : Map.of());
+    if (fullValidation && validationBase != null && !pparamsChangedSinceRebuild) {
+      revalidateIncremental();
+    } else {
+      // Relaxed mode (witness re-check), no base yet, or pparams changed: full rebuild.
+      revalidate(fullValidation && validationBase != null ? validationBase : Map.of());
+    }
+  }
+
+  /**
+   * PERF-8 incremental revalidation — the fast path for the no-arg {@link #revalidate()} in
+   * full-validation mode after an adopted block. Instead of clearing the whole mempool and
+   * re-running full Conway phase-1 on every held tx (Ed25519 witness verification, value
+   * conservation, the whole UTXO/UTXOW suite), it re-checks only what an adopted block can actually
+   * change for a tx that was <em>already admitted</em>:
+   *
+   * <ol>
+   *   <li>whether each input still resolves against the (now block-updated) live base plus the
+   *       outputs of still-held mempool ancestors — an input the block spent, or an ancestor that
+   *       was itself dropped, means {@code BadInputsUTxO}; and
+   *   <li>whether the advanced slot still falls inside the tx's validity interval (TX-4).
+   * </ol>
+   *
+   * <p><b>Why the other rules need not re-run — byte-identical to the full rebuild.</b> Every held
+   * tx passed {@link #validate} when it was admitted (or on the previous rebuild). Of those checks,
+   * the vkey/native witnessing, value conservation, min-UTxO, value/collateral size, exec-units,
+   * network, and governance rules depend only on the transaction bytes, the protocol parameters,
+   * and the <em>immutable</em> resolved-input entries. An adopted block never mutates an existing
+   * UTxO entry in place — it only removes spent inputs and adds new outputs — so any input that
+   * still resolves resolves to the identical entry, and every one of those rules yields the
+   * identical verdict it did at admission. Only input-availability and the validity interval can
+   * flip, and both are re-checked here. Thus a tx survives here iff it would survive the full
+   * rebuild, and the survivors keep their arrival order (the overlay is replayed in that order, so
+   * a chained descendant resolves against a kept ancestor and cascades out with a dropped one) —
+   * the accept/reject outcome is preserved exactly. (A pparams change is the one thing that can
+   * flip a parameter-dependent rule; the no-arg {@link #revalidate()} routes around this path in
+   * that case.)
+   */
+  private void revalidateIncremental() {
+    long now = effectiveSlot();
+    // Fresh overlay over the live base (already carrying this block's spends/produces) and a
+    // matching validator — exactly the reset setTip() performs, but WITHOUT clearing the held set.
+    this.working = new OverlayUtxoMap(validationBase);
+    this.validator =
+        pparams == null
+            ? new LedgerValidator(working)
+            : new LedgerValidator(working, pparams, networkId, slotTime);
+    // Single pass in arrival order. A LinkedHashMap.values() iterator can't structurally remove a
+    // keyed entry, so collect the ids to drop and apply the removals after the pass.
+    List<String> toDrop = new ArrayList<>();
+    int kept = 0;
+    for (Map.Entry<String, Tx> entry : accepted.entrySet()) {
+      String idHex = entry.getKey();
+      Tx tx = entry.getValue();
+      String dropReason = incrementalDropReason(tx, now);
+      if (dropReason == null) {
+        // Still valid: replay its UTXO delta onto the progressive overlay so a chained descendant
+        // resolves against it (mirrors applyTransaction's spendAndProduce), and so the working view
+        // is correct for subsequent admissions.
+        applyDelta(tx.transaction());
+        kept++;
+      } else {
+        toDrop.add(idHex);
+        if (TRACE) {
+          trace("DROP-ON-REVALIDATE txid=" + shortId(idHex) + " reason=" + dropReason);
+        }
+      }
+    }
+    for (String idHex : toDrop) {
+      Tx removed = accepted.remove(idHex);
+      if (removed != null) {
+        localOriginIds.remove(idHex);
+        admittedAtSlot.remove(idHex);
+        bytes -= removed.size();
+      }
+    }
+    if (TRACE && (kept > 0 || !toDrop.isEmpty())) {
+      trace(
+          "REVALIDATE(incremental) kept="
+              + kept
+              + " dropped="
+              + toDrop.size()
+              + " (full="
+              + (fullValidation && pparams != null)
+              + ") size→"
+              + accepted.size());
+    }
+  }
+
+  /**
+   * PERF-8: why an already-admitted tx must drop on an incremental revalidate, or {@code null} if
+   * it survives. Only the block-/slot-dependent reasons are possible for a previously-valid tx (see
+   * {@link #revalidateIncremental}): it aged out (TTL), an input is no longer resolvable, or the
+   * advanced slot left its validity interval. Consulted in arrival order against the progressive
+   * {@link #working} overlay, so a descendant of a dropped ancestor sees the ancestor's output
+   * missing and cascades out.
+   */
+  private String incrementalDropReason(Tx tx, long now) {
+    // TTL/age backstop (#135) — the same predicate the full rebuild applies.
+    if (isStale(tx, admittedAtSlot, now)) {
+      return "stale (age > " + maxAgeSlots + " slots)";
+    }
+    // BadInputsUTxO: an input the block spent (or a dropped mempool ancestor produced) is gone.
+    for (Transaction.Input input : tx.transaction().inputs()) {
+      if (!working.containsKey(input)) {
+        return "input spent on-chain: " + input;
+      }
+    }
+    // TX-4: the advanced slot may now fall outside the validity interval. Reuse the ledger's own
+    // check so the predicate is byte-identical to the full path's applyTransaction.
+    try {
+      validator.requireValidityInterval(tx.transaction(), now);
+    } catch (ValidationException expired) {
+      return expired.getMessage();
+    }
+    return null;
+  }
+
+  /**
+   * PERF-8: replay a kept tx's UTXO state transition onto the working overlay — spend its inputs,
+   * produce its outputs — <b>without</b> re-running validation (it already passed). Identical to
+   * {@link LedgerValidator}'s {@code spendAndProduce}; reuses {@link LedgerValidator#entryOf} so
+   * the produced entries match the block path byte-for-byte.
+   */
+  private void applyDelta(Transaction tx) {
+    for (Transaction.Input input : tx.inputs()) {
+      working.remove(input);
+    }
+    List<Transaction.Output> outputs = tx.outputs();
+    for (int i = 0; i < outputs.size(); i++) {
+      working.put(new Transaction.Input(tx.txId(), i), LedgerValidator.entryOf(outputs.get(i)));
+    }
   }
 
   /** Drop the given transactions (e.g. once they have landed in an adopted block). */
