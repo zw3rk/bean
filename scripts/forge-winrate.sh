@@ -28,7 +28,7 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 HOST="${FORGE_PRODUCER_HOST:-darwin-2}"
 NETS="${NETS:-preview preprod leios}"
 WINDOW="${WINDOW:-0}"              # score only the most recent N forges (0 = every forge in the CSV)
-SETTLE_SLOTS="${SETTLE_SLOTS:-120}"  # a forge younger than this many slots from tip is PENDING, not orphaned
+SETTLE_SLOTS="${SETTLE_SLOTS:-1800}" # FORGE-2 (deep review 2026-07-13): 1800 (~30min on 1s nets), well past Koios/KleioScan indexer lag, so a genuinely-adopted-but-not-yet-indexed forge reads PENDING, not a false ORPHANED. Was 120 (~2min, inside lag). The generator additionally requires a 2nd empty answer ≥--orphan-confirm-gap-minutes (default 10) before ORPHANED is terminal.
 THROTTLE_MS="${THROTTLE_MS:-250}"  # pause after each oracle hit (public rate-limit courtesy)
 FETCH="${FETCH:-1}"                # 0 ⇒ skip the darwin-2 pull, score whatever is cached
 CSVD="$REPO/reports/forge-csv"     # the SAME cache dir regen-forge-pdfs.sh maintains — reuse it
