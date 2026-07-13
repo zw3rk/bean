@@ -1,0 +1,107 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.relay;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.HexFormat;
+import java.util.Optional;
+
+/**
+ * The producer's relay-egress auth material — the online relay-auth secret plus its cold-signed
+ * {@link RelayAuthCert} (v2, arity-5) — loaded fail-open from the {@code --relay-auth-skey}/{@code
+ * --relay-auth-cert} hex files.
+ *
+ * <p><b>RELAY-4 (robustness).</b> The relay-auth cert gates <em>only</em> relay egress: the
+ * producer dialing its fly relays to serve its chain ({@link RelayUpstreamClient}). It is
+ * orthogonal to forging, chain-follow and the N2C surface. So a stale / garbage / legacy-v1 cert —
+ * the documented lockstep-deploy footgun, a bundle that needs a v2 cert meeting a v1 cert on disk —
+ * must never take the whole producer down. Yet {@link RelayAuthCert#decode} throws on such a cert,
+ * and if that escapes {@code startRelayClients} on the boot path it kills forging + follow + N2C,
+ * whereupon the crash supervisor crash-loops the node.
+ *
+ * <p>{@link #load} therefore catches every load/decode/hex/config failure, emits a loud 🔐 ALARM
+ * naming the reason, and returns {@link Optional#empty()} rather than throwing — so the caller
+ * skips egress and keeps the node up. This mirrors the relay side, which already
+ * rejects-and-continues on a bad cert (making the producer side symmetric). See {@code
+ * lode/reports/2026-07-13-node-relay-sentry-deep-review.md} (RELAY-4).
+ *
+ * <p>Note: {@code authSecret()} returns the internal array (defensively cloned on construction but
+ * not on read); callers must not mutate it. This holds a secret key, so it is passed straight to
+ * the egress serve path and never logged.
+ */
+public record RelayEgressAuth(byte[] authSecret, RelayAuthCert cert) {
+
+  /** Defensively copy the secret on the way in (the cert is already an immutable value type). */
+  public RelayEgressAuth {
+    authSecret = authSecret.clone();
+  }
+
+  /**
+   * Load + decode the relay-egress auth material, fail-open.
+   *
+   * <p>Returns {@link Optional#empty()} (after a 🔐 ALARM) on a missing {@code --relay-auth-*}
+   * flag, an unreadable file, malformed hex, or a stale / garbage / legacy-v1 cert — it never
+   * throws for those, so the producer keeps forging, following and serving N2C with relay egress
+   * simply skipped (RELAY-4). On success it logs the cert's version + magic + expiry + counter boot
+   * line, and — if the cert's magic does not match {@code networkMagic} — a non-fatal warning that
+   * the relay will reject it (the relay will refuse a wrong-net cert; the node still stays up).
+   *
+   * @param skeyPath the {@code --relay-auth-skey} file (hex of the online relay-auth secret)
+   * @param certPath the {@code --relay-auth-cert} file (hex of the cold-signed v2 cert)
+   * @param networkMagic the magic of the network this node dials for
+   */
+  public static Optional<RelayEgressAuth> load(Path skeyPath, Path certPath, long networkMagic) {
+    if (skeyPath == null || certPath == null) {
+      System.err.println(
+          "🔐 [relay-auth] ALARM: --relay set but --relay-auth-skey/--relay-auth-cert missing —"
+              + " SKIPPING all relay egress; forging + follow + N2C stay up (RELAY-4)");
+      return Optional.empty();
+    }
+    final byte[] authSecret;
+    final RelayAuthCert cert;
+    try {
+      authSecret = HexFormat.of().parseHex(Files.readString(skeyPath).trim());
+      cert = RelayAuthCert.decode(HexFormat.of().parseHex(Files.readString(certPath).trim()));
+    } catch (Exception failed) {
+      // Broad by design: an unreadable/mis-hex file (checked IOException) or a stale/garbage/v1
+      // cert
+      // (unchecked, from decode()) must ALL fail open here — the cert gates only relay egress, so
+      // none of them may crash-loop the whole producer. Name the reason, skip egress, stay up.
+      System.err.printf(
+          "🔐 [relay-auth] ALARM: cannot load relay egress auth (skey=%s cert=%s): %s — SKIPPING"
+              + " all relay egress; forging + follow + N2C stay up (RELAY-4)%n",
+          skeyPath, certPath, failed);
+      return Optional.empty();
+    }
+    // Happy path: name the cert version + magic + expiry at boot, so a v1/v2 or wrong-net mismatch
+    // is a greppable startup line rather than a netstat hunt. decode() rejected the legacy v1
+    // (arity-3) cert above, so a cert here is always the v2 (arity-5) wire form; the load-bearing
+    // check is that its networkMagic matches the net we are dialing for.
+    System.out.printf(
+        "🔐 [relay-auth] cert v2 (arity-5) magic=%d expiresAt=%s counter=%d%n",
+        cert.networkMagic(), Instant.ofEpochSecond(cert.expiresAtEpochSecond()), cert.counter());
+    if (cert.networkMagic() != networkMagic) {
+      System.err.printf(
+          "🔐 [relay-auth] ⚠ cert magic %d != this node's network magic %d — the relay will REJECT"
+              + " this cert; re-mint a v2 cert for magic %d%n",
+          cert.networkMagic(), networkMagic, networkMagic);
+    }
+    return Optional.of(new RelayEgressAuth(authSecret, cert));
+  }
+}
