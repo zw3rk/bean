@@ -246,6 +246,23 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
    * happened (the ancestor tier, the rollback depth, the chunk size, whether the bodies fetched).
    */
   public ExecReport executeReport(byte[] anchorFallbackHash, List<BlockHeader> branch) {
+    return executeReport(anchorFallbackHash, branch, () -> true);
+  }
+
+  /**
+   * FOLLOW-5 (2026-07-13 review §A): as {@link #executeReport(byte[], List)} but re-checks {@code
+   * commitGuard} immediately before the reorg COMMIT — after the (up to 4 s) body fetch. The follow
+   * decides a switch against a SNAPSHOT of our tip, but the forge (not under {@code selectionMonitor})
+   * can land a competing block on our tip while the bodies fetch; committing then rolls that fresh
+   * forge off <b>without</b> the equal-height VRF tie-break. The caller passes a guard that re-reads
+   * the live tip and asserts the candidate is still Praos-preferred; a false guard aborts to a benign
+   * {@link ChainSelection.Outcome#KEPT} (no switch, no ban, retried next tick). Empty/short/timeout
+   * fetches short-circuit before the guard, exactly as before.
+   */
+  public ExecReport executeReport(
+      byte[] anchorFallbackHash,
+      List<BlockHeader> branch,
+      java.util.function.BooleanSupplier commitGuard) {
     long tipBlockNo = chainDb.tip().map(StoredBlock::blockNo).orElse(Long.MIN_VALUE);
 
     // Bootstrap: an empty chain store (fresh from a snapshot) has no stored ancestor — the branch
@@ -404,6 +421,23 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
           chunkBlocks,
           chunkBytes,
           false);
+    }
+    // FOLLOW-5: re-validate against the tip AT COMMIT — the forge may have landed a competing block
+    // on our tip during the (up to 4 s) body fetch. If the candidate is no longer Praos-preferred,
+    // abort to a benign KEPT rather than roll the fresh forge off without the equal-height VRF
+    // tie-break. Checked here, immediately before the commit, so the window between it and the
+    // synchronized reorg is as small as possible.
+    if (!commitGuard.getAsBoolean()) {
+      return new ExecReport(
+          ChainSelection.Outcome.KEPT,
+          tipBlockNo,
+          ancestorBlockNo,
+          !bootstrap,
+          rollbackDepth,
+          suffixBlocks,
+          chunkBlocks,
+          chunkBytes,
+          true);
     }
     boolean switched =
         coordinator.reorg(ancestorHash, ancestorPoint, built.get(), allowDeepRollback);

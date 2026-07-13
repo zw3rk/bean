@@ -76,6 +76,14 @@ public final class MultiPeerSelection {
   }
 
   /**
+   * The Praos {@link ChainOrder} this selection folds. Exposed so a caller re-validates a decided
+   * switch against the SAME order at commit time (FOLLOW-5) — never a re-invented comparator.
+   */
+  public ChainOrder order() {
+    return order;
+  }
+
+  /**
    * The peer whose candidate tip is preferred over our chain and every other peer's, or empty when
    * our chain remains preferred. {@code candidateTips} maps a peer id to that peer's candidate tip.
    *

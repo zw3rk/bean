@@ -2805,8 +2805,18 @@ public final class MultiPeerFollower {
       CandidateFragment.Snapshot fragSnap = fragment.snapshot();
       ChainDbReorgExecutor executor =
           new ChainDbReorgExecutor(chainDb, coordinator, branchBuilderFor(session));
+      // FOLLOW-5 (2026-07-13 review §A): the candidate tip this switch adopts. The reorg re-checks it
+      // against the LIVE tip immediately before committing (stillPreferredAtCommit), so a forge that
+      // lands on our tip during the body fetch (ForgeLoop.addBlock runs off selectionMonitor) is not
+      // rolled off without the equal-height VRF tie-break.
+      List<BlockHeader> snapHeaders = fragSnap.headers();
+      SelectView candidateTip =
+          snapHeaders.isEmpty()
+              ? ourTip
+              : SelectView.from(snapHeaders.get(snapHeaders.size() - 1));
       ChainDbReorgExecutor.ExecReport report =
-          executor.executeReport(fragSnap.anchorHash(), fragSnap.headers());
+          executor.executeReport(
+              fragSnap.anchorHash(), snapHeaders, () -> stillPreferredAtCommit(candidateTip));
       ChainSelection.Outcome outcome = report.outcome();
       if (outcome == ChainSelection.Outcome.REJECTED_TOO_DEEP) {
         // #183 (LF-2): a candidate whose preferred chain forks DEEPER THAN k below our tip. The ban
@@ -2891,6 +2901,21 @@ public final class MultiPeerFollower {
                 });
       }
     }
+  }
+
+  /**
+   * FOLLOW-5 (2026-07-13 review §A): re-read the LIVE chain tip and decide whether {@code
+   * candidateTip} is still Praos-preferred over it — the commit guard the reorg executor evaluates
+   * immediately before switching. Between the selection snapshot and the commit, the forge (off
+   * {@code selectionMonitor}) can land a competing block on our tip; if that block ties or beats the
+   * candidate under the same {@link com.zw3rk.bean.consensus.ChainOrder} the selection folds,
+   * the switch aborts (KEPT) rather than roll the fresh forge off without the equal-height VRF
+   * tie-break. Uses the selection's own order, never a re-invented comparator. Called under {@code
+   * selectionMonitor}.
+   */
+  private boolean stillPreferredAtCommit(SelectView candidateTip) {
+    SelectView currentTip = chainDbTipView().orElse(GENESIS_FLOOR);
+    return selection.order().preferCandidate(currentTip, candidateTip);
   }
 
   /**
