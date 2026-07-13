@@ -64,12 +64,7 @@ import com.zw3rk.bean.node.perf.MetricsServer;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
 import com.zw3rk.bean.node.relay.LoggingChainReader;
 import com.zw3rk.bean.node.relay.MempoolTxConsumer;
-import com.zw3rk.bean.node.relay.RelayAuthCert;
-import com.zw3rk.bean.node.relay.RelayEgressAuth;
-import com.zw3rk.bean.node.relay.RelayEgressStatus;
 import com.zw3rk.bean.node.relay.RelayHealthCheck;
-import com.zw3rk.bean.node.relay.RelayProducerHealthGate;
-import com.zw3rk.bean.node.relay.RelayUpstreamClient;
 import com.zw3rk.bean.node.replay.GenesisUtxo;
 import com.zw3rk.bean.storage.BloomFilter;
 import com.zw3rk.bean.storage.ChainDb;
@@ -196,137 +191,6 @@ public final class FullNodeMain {
    * hex from the {@code --relay-auth-skey}/{@code --relay-auth-cert} files. No-op when no relay is
    * configured.
    */
-  private static void startRelayClients(
-      NodeConfig cfg,
-      NetworkTarget target,
-      ChainDb chainDb,
-      Mempool mempool,
-      DiffusionObserver diffusion,
-      // #169 (Lat-1): the shared opportunistic-announce buffer, consulted by the backfill reader
-      // served over our authenticated relay-egress link (the fly relay is a key puller of our
-      // forged blocks). Null ⇒ fast path off.
-      PendingHeaderBuffer announceBuffer,
-      // #172 (SW-2): the trusted block-push source drained by each relay's RelayBlockPushClient
-      // over
-      // the SAME authenticated duplex — pushing each forged block the instant it forges. Null (or
-      // the bean.relay.blockPush flag off) ⇒ no push, the pure pull path byte-for-byte.
-      com.zw3rk.bean.node.relay.RelayBlockPushClient.BlockSource pushSource)
-      throws java.io.IOException {
-    if (cfg.relays().isEmpty()) {
-      return;
-    }
-    // The reader served over our AUTHENTICATED relay-follow link backfills: a snapshot-based
-    // producer does not hold genesis, so a strict reader would refuse the relay's origin intersect
-    // and leave the relay's window empty until our next forged block (#33). The backfill reader
-    // honestly serves our recent settled chain as the origin-successor so the relay fills its
-    // window
-    // immediately. This is OUR authenticated link only — the public RelayServer / N2C path keep the
-    // ADR-0020-strict reader.
-    ChainDbChainReader backfillReader =
-        new ChainDbChainReader(chainDb, /* relayBackfill= */ true, announceBuffer);
-    long magic = target.magic();
-    // RELAY-4: the relay-auth cert gates ONLY relay egress, so a stale/garbage/legacy-v1 cert must
-    // never crash the whole producer. RelayEgressAuth.load is fail-open — it decodes + magic-checks
-    // the cert and, on ANY failure (missing flag, unreadable file, bad hex, v1/garbage cert), logs
-    // a
-    // 🔐 ALARM and returns empty instead of throwing. An empty result ⇒ we skip ALL egress here and
-    // keep the node up (forging + follow + N2C all continue), the symmetric of the relay's own
-    // reject-and-continue — and the fix for the documented lockstep-deploy crash-loop footgun.
-    Optional<RelayEgressAuth> egressAuth =
-        RelayEgressAuth.load(cfg.relayAuthSkey(), cfg.relayAuthCert(), magic);
-    if (egressAuth.isEmpty()) {
-      return; // ALARM already logged by load(); no valid egress cert ⇒ serve no relay, stay up.
-    }
-    byte[] authSecret = egressAuth.get().authSecret();
-    RelayAuthCert cert = egressAuth.get().cert();
-    for (String relay : cfg.relays()) {
-      // RELAY-4 (per-relay, symmetric): a single malformed --relay entry (or a dial-setup failure)
-      // must not take down the other relays or the node. Name it, skip it, keep serving the rest.
-      try {
-        int c = relay.lastIndexOf(':');
-        if (c <= 0) {
-          throw new IllegalArgumentException("--relay must be host:port, got: " + relay);
-        }
-        String host = relay.substring(0, c);
-        if (host.startsWith("[") && host.endsWith("]")) {
-          host = host.substring(1, host.length() - 1); // bracketed IPv6
-        }
-        int port = Integer.parseInt(relay.substring(c + 1));
-        final String dialHost = host;
-        // P3.2 (6.3): a per-relay egress-health status the serve loop updates (UP/served/DOWN); the
-        // loop emits a 📤 heartbeat + a sustained-DOWN ALARM off it, making a dead egress visible.
-        RelayEgressStatus egressStatus = new RelayEgressStatus(dialHost, port, System.nanoTime());
-        Thread.ofVirtual()
-            .name("relay-client-" + relay)
-            .start(
-                () ->
-                    RelayUpstreamClient.serve(
-                        dialHost,
-                        port,
-                        magic,
-                        authSecret,
-                        cert,
-                        backfillReader,
-                        mempool,
-                        () -> true,
-                        5_000,
-                        // A2: instrument the relay egress so a relay pulling our forged block
-                        // records
-                        // RELAY_EGRESS announce/pull timings (forge-diffusion relay_* columns).
-                        diffusion,
-                        // P3.2 (6.3): the egress-health status this serve loop keeps current.
-                        egressStatus,
-                        // SW-2 (#172): push each forged block over this authenticated duplex
-                        // (flag-gated).
-                        pushSource));
-        System.out.printf("📤 topology (i): dialing relay %s — serving our chain%n", relay);
-      } catch (RuntimeException badRelay) {
-        System.err.printf(
-            "🔐 [relay-auth] ALARM: skipping relay egress to %s: %s — other relays + the node stay"
-                + " up (RELAY-4)%n",
-            relay, badRelay);
-      }
-    }
-  }
-
-  private static AtomicBoolean startRelayProducerHealthGate(
-      NodeConfig cfg, NetworkTarget target, ChainDbChainReader reader, AtomicBoolean running) {
-    AtomicBoolean ready = new AtomicBoolean(!cfg.producerMode() || cfg.relayHealth().isEmpty());
-    if (!cfg.producerMode() || cfg.relayHealth().isEmpty()) {
-      return ready;
-    }
-    long timeoutSeconds = Math.max(1L, cfg.relayHealthTimeoutSeconds());
-    Duration startupTimeout = Duration.ofSeconds(timeoutSeconds);
-    Duration probeTimeout = Duration.ofSeconds(Math.min(8L, timeoutSeconds));
-    Thread.ofVirtual()
-        .name("relay-producer-health-gate")
-        .start(
-            () -> {
-              System.out.printf(
-                  "🩺 [relay-gate] waiting up to %ds for relay fan-out(s) %s to carry the producer"
-                      + " tip%n",
-                  timeoutSeconds, cfg.relayHealth());
-              RelayProducerHealthGate.Verdict verdict =
-                  RelayProducerHealthGate.waitForHealthy(
-                      cfg.relayHealth(),
-                      target.magic(),
-                      () -> reader.tip().point(),
-                      startupTimeout,
-                      probeTimeout,
-                      Duration.ofSeconds(2),
-                      detail -> System.err.println("🩺 [relay-gate] pending: " + detail));
-              if (verdict.healthy()) {
-                ready.set(true);
-                System.out.println("🩺 [relay-gate] PASS: " + verdict.detail());
-                return;
-              }
-              running.set(false);
-              System.err.println("🩺 [relay-gate] FAIL: " + verdict.detail());
-              System.exit(1);
-            });
-    return ready;
-  }
-
   /**
    * The snapshot artefacts loaded once at boot: the ledger-state bytes, its chain point/base, and
    * the UTxO-HD tables path. All null when no {@code --snapshot} was given.
@@ -560,7 +424,8 @@ public final class FullNodeMain {
     // strict `reader` above stays the public-serving / N2C reader (ADR-0020). A2: the tracker
     // instruments the egress so the relay's announce/pull of our forged blocks lands in
     // forge-diffusion's relay_* columns.
-    startRelayClients(cfg, target, chainDb, mempool, diffusion, announceBuffer, blockPushFeed);
+    RelayClientWiring.startRelayClients(
+        cfg, target, chainDb, mempool, diffusion, announceBuffer, blockPushFeed);
     int networkId = target.magic() == 764824073L ? 1 : 0; // mainnet = 1, testnets = 0
     // Build (or reuse) the off-heap UTxO from the snapshot table once: a sorted mmap index over the
     // raw Conway TxOut bytes (ADR-0010). It backs both full validation and query utxo without
@@ -900,7 +765,8 @@ public final class FullNodeMain {
                     .orElse(Era.CONWAY));
 
     AtomicBoolean running = new AtomicBoolean(true);
-    AtomicBoolean relayHealthReady = startRelayProducerHealthGate(cfg, target, reader, running);
+    AtomicBoolean relayHealthReady =
+        RelayClientWiring.startRelayProducerHealthGate(cfg, target, reader, running);
 
     // Periodic memory self-report for the off-heap-UTxO footprint soak (ADR-0013): a process can
     // always read its own RSS/heap, even where `ps -o rss`/`jcmd` are blocked. The soak greps these
