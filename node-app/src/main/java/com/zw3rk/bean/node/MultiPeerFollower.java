@@ -2146,6 +2146,16 @@ public final class MultiPeerFollower {
         }
       } finally {
         sessions.remove(peer);
+        // FOLLOW-2 (2026-07-13 review §A): drop this peer's candidate fragment too. Without this,
+        // selection.bestPeer folds over registry.candidateTips() which still held the disconnected
+        // peer's STALE tip — and while that ghost won the fold, selectAndMaybeSwitch hit
+        // `fragment == null || session == null → return` and abandoned the WHOLE pass every tick
+        // (never trying the next-best CONNECTED peer), so bean adopted nothing; the same stale tip
+        // fed bestCandidateBlockNoCache and suppressed forging. The reconcile reap (registry.remove
+        // when the THREAD exits) fired only on ban/retire, so a reconnecting or gone-for-good peer
+        // left the fragment stranded. Dropping it here means a gone peer can neither win nor abort
+        // the fold; a reconnect rebuilds the fragment via openFragment.
+        registry.remove(peer);
         // Drop this connection's η snapshot; a disconnected peer (no session) is never a select
         // winner, so a stale entry would never be read — removing it just keeps the map bounded.
         nonceByPeer.remove(peer);
