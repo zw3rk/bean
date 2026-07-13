@@ -109,6 +109,20 @@ public final class CandidateRegistry {
     return true;
   }
 
+  /**
+   * FOLLOW-7: lift a ban, so {@code peerId} may register + be followed again. Returns whether the
+   * peer was actually un-banned ({@code false} if it was not banned). This is the counterpart the
+   * {@code banned} set previously lacked: the #77 follow-path fail-open bans each sub-quorum rejector
+   * of a header <em>before</em> the quorum trips, then — when the same header flips to FAIL_OPEN (a
+   * likely bean bug, not adversaries) — those earlier bans must be reversed, or each false-rejected
+   * canonical header permanently costs up to {@code quorum-1} honest peers (a monotonically-growing
+   * {@code banned} set that slowly strangles the follow). See {@link MultiPeerFollower}'s
+   * {@code failOpenOrBan}.
+   */
+  public synchronized boolean unban(String peerId) {
+    return banned.remove(peerId);
+  }
+
   public synchronized boolean isBanned(String peerId) {
     return banned.contains(peerId);
   }

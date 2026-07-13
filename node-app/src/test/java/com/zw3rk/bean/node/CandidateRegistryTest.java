@@ -92,6 +92,24 @@ final class CandidateRegistryTest {
     assertEquals(0, registry.peerCount());
   }
 
+  // FOLLOW-7: a ban must be reversible — the #77 follow-path fail-open bans each sub-quorum rejector
+  // before the quorum trips, then must lift those bans when the header flips to FAIL_OPEN (a likely
+  // bean bug, not adversaries). unban() is the counterpart the ban set previously lacked.
+  @Test
+  void unbanLiftsTheBanAndAllowsReregistration() {
+    CandidateRegistry registry = new CandidateRegistry(8);
+    registry.register("honest", fragmentWithTip(10));
+    assertTrue(registry.ban("honest"));
+    assertTrue(registry.isBanned("honest"));
+
+    assertTrue(registry.unban("honest"), "unban reports it actually lifted a ban");
+    assertFalse(registry.isBanned("honest"), "the peer is no longer banned");
+    assertTrue(
+        registry.register("honest", fragmentWithTip(20)),
+        "an un-banned peer is followable again — it can re-register");
+    assertFalse(registry.unban("honest"), "unban is a no-op (false) when the peer was not banned");
+  }
+
   // #183 (LF-2), test (c): an operator-trusted anchor is NEVER added to the ban set, even when
   // ban() is called on it — so a >k deep-fork can never strand bean by banning the seed. Its
   // candidate is left intact so the follow can re-anchor onto the trusted canonical chain.

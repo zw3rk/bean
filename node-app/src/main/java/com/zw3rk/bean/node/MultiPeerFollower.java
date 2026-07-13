@@ -2700,6 +2700,20 @@ public final class MultiPeerFollower {
     FailOpenDecision.Result decision =
         FailOpenDecision.classify(evidence.rejectors(), seedPeers, FAIL_OPEN_QUORUM);
     if (FAIL_OPEN_ENABLED && decision.failOpen()) {
+      // FOLLOW-7: reverse the earlier sub-quorum bans on this same header. Before the quorum tripped,
+      // each rejector of this hash was a lone / sub-quorum reject and so was BANNED (the else branch
+      // below). Now that the hash has flipped to FAIL_OPEN — a likely bean bug, not adversaries —
+      // those honest peers were banned by mistake; lift the bans so they become followable again on
+      // their next reconnect + re-register. Without this each false-rejected canonical header
+      // permanently costs up to quorum-1 honest peers (the ban set only ever grew), the exact
+      // durability hole #77 set out to close. Idempotent: a later rejector re-enters this branch but
+      // unban() no-ops for the already-lifted peers, so nothing is re-logged.
+      List<String> lifted = new ArrayList<>();
+      for (String rejector : evidence.rejectors()) {
+        if (registry.unban(rejector)) {
+          lifted.add(rejector);
+        }
+      }
       // Alert only when a NEW distinct peer joins the rejector set — so the reconnect-poll re-offer
       // of the same header from the same peer never spams the log, but a growing agreement does.
       if (evidence.added()) {
@@ -2712,6 +2726,11 @@ public final class MultiPeerFollower {
             hashHex.substring(0, Math.min(16, hashHex.length())),
             header.slot(),
             evidence.rejectors());
+      }
+      if (!lifted.isEmpty()) {
+        System.err.printf(
+            "⚠ [follow-fail-open] lifted %d earlier ban(s) on the now-fail-open header %s…: %s%n",
+            lifted.size(), hashHex.substring(0, Math.min(16, hashHex.length())), lifted);
       }
       return; // failed open — the peer is NOT banned; the follow does not wedge
     }
