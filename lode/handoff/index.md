@@ -27,3 +27,4 @@ title: "handoff/ index"
 - [Projection foundation operator guard handoff](2026-07-06-projection-foundation-operator-guard.md)
 - [Projection foundation remaining work handoff](2026-07-06-projection-foundation-remaining.md)
 - [Sentry API performance deployment handoff](2026-07-09-sentry-api-performance-handoff.md)
+- [Preview adoption RCA — diffusion-reach, not a code/nonce defect](2026-07-13-preview-adoption-diffusion-reach.md)

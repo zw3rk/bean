@@ -213,7 +213,14 @@ handlers = ["proxy_proto"]
 # OWN machine, so the relays JVM (preview+preprod) and the leios relay JVM never share a box: each
 # gets a full 256 MB. Bodies spill to /data via `body-store=disk` (relays and leios) — the container's
 # EPHEMERAL fs (fine to lose on restart — re-synced), so no
-# volume/mount is needed. STAY ON 256 MB — bump to 512mb only as a last resort on a proven OOM.
+# volume/mount is needed. STAY ON 256 MB (owner directive 2026-07-13 — do NOT upgrade to 512mb).
+#
+# NOTE (2026-07-13): the relays group restart-loops on a native/RSS OOM (`exit 137, oom_killed=false`)
+# every ~45-90 min — a KERNEL SIGKILL, NOT a heap OOM (the JVM is capped at -Xmx160m with
+# +ExitOnOutOfMemoryError, which would exit cleanly). Every restart drops the group's peering and
+# stalls the preview fan-out (the diffusion half of the preview adoption gap). The fix stays ON 256 MB:
+# shrink the relay's native footprint / fix the growth in code, never bump the tier. See
+# lode/handoff/2026-07-13-preview-adoption-diffusion-reach.md.
 [[vm]]
 size = "shared-cpu-1x"
 memory = "256mb"

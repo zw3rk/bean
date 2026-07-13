@@ -137,18 +137,32 @@ for jem in /usr/lib/x86_64-linux-gnu/libjemalloc.so.2 /usr/lib/libjemalloc.so.2;
   fi
 done
 
-# --- heap (see the sentry entrypoint's RCA) --------------------------------
+# --- heap + native right-sizing (see the sentry entrypoint's RCA + the 2026-07-13 relay OOM RCA) ------
 # A fly "256mb" microVM exposes only ~207 MiB (MemTotal) and the kernel OOM-kills the JVM around ~150
-# MiB RSS (page cache + fly init + the raw-TCP proxies eat the rest). Cap the heap with an EXPLICIT -Xmx
-# and make SerialGC give empty heap BACK (Min/MaxHeapFreeRatio) so committed tracks the live set. With
-# body-store=disk every network's bodies are off-heap on /data, so the heap is just the per-network
-# header windows + offset indices — a few MB even across preview + preprod; JVM_XMX=160m leaves a wide
-# margin under the kill line. NativeMemoryTracking=summary lets a manual `jcmd … VM.native_memory` show
-# the off-heap breakdown if RSS climbs.
-: "${JVM_XMX:=160m}"
+# MiB RSS (page cache + fly init + the raw-TCP proxies eat the rest). The relays group restart-looped
+# every ~45-90 min with `exit 137, oom_killed=false` — a KERNEL SIGKILL on a page-commit fault (NOT a
+# heap-full OOM, which would exit cleanly via +ExitOnOutOfMemoryError). Root cause (audit
+# 2026-07-13, lode/handoff/2026-07-13-preview-adoption-diffusion-reach.md): the JVM ceilings were
+# OVERSUBSCRIBED — 160m heap + 96m meta + 32m code + 64m direct = ~352m of reservation whose committed
+# SUM crosses the ~150 MiB kill line under load. There is NO code leak (all relay maps/buffers are
+# bounded + evicted; the path is all virtual threads; no mmap). Two right-sizing levers, chosen to NOT
+# reduce MAX_CONNECTIONS (that would throttle the fan-out this box exists for):
+#   1. -Djdk.nio.maxCachedBufferSize=16384 — the dominant NATIVE lever. StreamBearer's Socket
+#      InputStream/OutputStream I/O borrows per-virtual-thread cached DIRECT ByteBuffers (sun.nio.ch);
+#      each of the up-to-2×MAX_CONNECTIONS serving vthreads caches buffers sized to its peak SDU
+#      (≤64 KB) → tens of MB of off-heap RSS that scales with the concurrent-peer high-water. Capping
+#      the cache at 16 KB drops that to a few MB (larger reads just allocate+free per call — a tiny
+#      throughput cost a fan-out relay easily absorbs), and holds direct memory well under the cap.
+#   2. Tighter ceilings so committed cannot balloon: heap 160→128m (live set is only a few MB with
+#      body-store=disk, so 128m is still >30× headroom + room for transient BlockFetch reassembly),
+#      direct 64→32m, metaspace 96→72m. Keeps +ExitOnOutOfMemoryError so a genuine heap-full now exits
+#      CLEANLY + visibly instead of a mid-commit SIGKILL. NativeMemoryTracking=summary stays on for
+#      `jcmd … VM.native_memory` once fly-ssh access is restored (to confirm which region was climbing).
+: "${JVM_XMX:=128m}"
 JVM="-XX:+UseContainerSupport -Xmx${JVM_XMX} -XX:+UseSerialGC \
  -XX:MinHeapFreeRatio=5 -XX:MaxHeapFreeRatio=20 \
- -XX:MaxMetaspaceSize=96m -XX:ReservedCodeCacheSize=32m -XX:MaxDirectMemorySize=64m -Xss512k \
+ -XX:MaxMetaspaceSize=72m -XX:ReservedCodeCacheSize=32m -XX:MaxDirectMemorySize=32m -Xss512k \
+ -Djdk.nio.maxCachedBufferSize=16384 \
  -XX:NativeMemoryTracking=summary -XX:+ExitOnOutOfMemoryError"
 
 # The Gradle application launcher (bin/node-app) layers JAVA_OPTS on top of its baked-in default args.
