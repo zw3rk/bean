@@ -802,17 +802,12 @@ public final class MultiPeerFollower {
 
   private volatile int securityParamK = SECURITY_PARAM_K;
 
-  // ADR-0023 L2.3 A2/A3 (#65/#66): the OPT-IN eager per-candidate ledger. When set, on each peer
-  // flush the follower eagerly fetches that candidate's new bodies and applies them to the
-  // candidate's own fork in this shared MultiForkUtxo (so every live candidate's UTxO state is kept
-  // current, not only the winning chain's), and on a selection switch it adopts the winner's
-  // already-built fork — an O(1) handle swap — publishing it to the live view via `eagerPublish`.
-  // Null by default: the follow then keeps the proven single-selected-chain A1 path (the
-  // MultiForkUtxoSink in the composite sink drives the committed UTxO). Eager all-candidate is
-  // net-negative for honest Praos and is gated on the fork-choice soak (A4) — see the handoff.
-  private volatile MultiForkCandidateLedger eagerLedger;
-  private volatile java.util.function.Consumer<com.zw3rk.bean.storage.LedgerHandle>
-      eagerPublish;
+  // FOLLOW-10: the OPT-IN eager per-candidate ledger seam (ADR-0023 L2.3 A2/A3, #65/#66) was removed.
+  // It was never wired into any production follow — only a single follower test enabled it — self-
+  // documented as "net-negative for honest Praos", and duplicated the reorg body-fetch path. The
+  // proven single-selected-chain A1 path (the MultiForkUtxoSink in the composite sink drives the
+  // committed UTxO) is the sole live path. The standalone MultiForkCandidateLedger component (with
+  // its own unit test + SyntheticMultiForkSoakIT) is retained; only the dead follower seam is gone.
 
   // #76 delivery-recency: wall-clock millis of the last adopted run fetched via each peer — the
   // signal the peer-stickiness governor (StickyPeers) uses to keep the peers actually serving us
@@ -897,19 +892,6 @@ public final class MultiPeerFollower {
    */
   public void setLiveEpochNonce(LiveEpochNonce holder) {
     this.liveEpochNonce = holder;
-  }
-
-  /**
-   * ADR-0023 A2/A3: enable the eager per-candidate ledger. {@code ledger} maintains a fork per
-   * candidate over the shared settled backing; {@code publish} receives the selected fork's handle
-   * after each adoption (e.g. {@code SnapshotUtxoLsm::adoptHandle}) so the live view reflects the
-   * O(1) winner switch. Off by default — see {@link #eagerLedger}. Both must be non-null to enable.
-   */
-  public void setEagerCandidateLedger(
-      MultiForkCandidateLedger ledger,
-      java.util.function.Consumer<com.zw3rk.bean.storage.LedgerHandle> publish) {
-    this.eagerLedger = ledger;
-    this.eagerPublish = publish;
   }
 
   /**
@@ -2794,46 +2776,10 @@ public final class MultiPeerFollower {
               state.validator.epochNonce(),
               state.validator.nextEpochNonce()));
     }
-    // A2: eagerly apply THIS candidate's validated suffix to its own fork (not only the winner's),
-    // so every live candidate's UTxO state is kept current. A best-effort fetch under a few-second
-    // budget; a short/failed fetch just leaves the candidate to be filled on the next flush. Runs
-    // on the peer's own thread; MultiForkCandidateLedger confines the fork-set mutation internally.
-    eagerlyApplyCandidate(peer, state);
+    // FOLLOW-10: the eager per-candidate body application (setEagerCandidateLedger) was removed — it
+    // was a no-op on every production follow. The committed single-selected-chain A1 path drives the
+    // UTxO; the cross-peer fork choice runs next.
     selectAndMaybeSwitch();
-  }
-
-  /**
-   * A2 — eager per-candidate body application. Fetch the bodies for the peer's current validated
-   * fragment suffix (CONS-3 body↔header checked) and apply each block to this candidate's fork in
-   * {@link #eagerLedger}, keyed by the peer address. No-op when the eager ledger is not enabled.
-   */
-  private void eagerlyApplyCandidate(String peer, PeerState state) {
-    MultiForkCandidateLedger ledger = eagerLedger;
-    if (ledger == null) {
-      return;
-    }
-    PeerSession session = sessions.get(peer);
-    if (session == null) {
-      return; // the peer disconnected mid-flush — fill the candidate on the next connection
-    }
-    List<BlockHeader> headers = state.fragment.headers();
-    if (headers.isEmpty()) {
-      return;
-    }
-    Optional<List<ReorgCoordinator.ForkBlock>> built = branchBuilderFor(session).build(headers);
-    if (built.isEmpty()) {
-      return; // short/failed/timed-out fetch — retry on the next flush (chain untouched)
-    }
-    List<MultiForkCandidateLedger.RawBlockAt> blocks = new ArrayList<>(built.get().size());
-    for (ReorgCoordinator.ForkBlock fb : built.get()) {
-      blocks.add(new MultiForkCandidateLedger.RawBlockAt(fb.point().slot(), fb.rawBlock()));
-    }
-    try {
-      ledger.applyCandidate(peer, blocks, headers.get(0).slot());
-    } catch (RuntimeException ignored) {
-      // A transient apply failure (e.g. a parent fork pruned mid-fetch) must not kill the peer
-      // thread; the candidate is refilled on the next flush. The committed A1 path is unaffected.
-    }
   }
 
   /**
@@ -2933,14 +2879,9 @@ public final class MultiPeerFollower {
         // observed (a losing fork never reaches here), so a 10-field block a 12-field network
         // rejects never pollutes the window.
         observeAdoptedHeaderFormat(fragSnap.headers());
-        // A3: adopt the winner's already-built fork as the live view — an O(1) handle swap (the
-        // reorg payoff), prune the losing candidates, and settle the common prefix to bound memory.
-        // The committed chain store + A1 sink already switched via the coordinator above; this
-        // keeps
-        // the eager live view in lock-step and reclaims the loser forks. Best-effort: a
-        // publish/prune
-        // hiccup never blocks the committed switch.
-        adoptEagerWinner(peer);
+        // FOLLOW-10: the eager winner-adopt (adoptEagerWinner) was removed — the committed chain
+        // store + A1 sink already switched via the coordinator above, and the eager live-view swap
+        // was never wired in production.
         // #76: this peer just delivered the freshest chain (its fragment won + we fetched the run
         // from it) — record it as a tip-server so the stickiness governor protects it from churn.
         lastServedAtMillis.put(peer, System.currentTimeMillis());
@@ -3212,32 +3153,6 @@ public final class MultiPeerFollower {
     }
     BlockHeader tip = adoptedHeaders.get(adoptedHeaders.size() - 1);
     detector.observe(tip.isDijkstra() && tip.hasLeiosHeaderExtension());
-  }
-
-  /**
-   * A3 — adopt the winning peer's eager candidate fork as the live view (O(1)), prune the losing
-   * candidates, and bound memory. No-op when the eager ledger is not enabled. Called inside {@code
-   * selectionMonitor} (so it serializes with eager applies via the ledger's own monitor).
-   */
-  private void adoptEagerWinner(String winnerPeer) {
-    MultiForkCandidateLedger ledger = eagerLedger;
-    var publish = eagerPublish;
-    if (ledger == null) {
-      return;
-    }
-    try {
-      com.zw3rk.bean.storage.LedgerHandle selected = ledger.adoptCandidate(winnerPeer);
-      if (publish != null) {
-        publish.accept(selected); // O(1) live-view switch (e.g. SnapshotUtxoLsm.adoptHandle)
-      }
-      // Keep only the currently-live candidates' forks (plus the base + selected, which prune
-      // skips); abandoned peers' forks are reclaimed.
-      ledger.pruneExcept(registry.candidateTips().keySet());
-      ledger.boundMemory(); // settle the common prefix — bounded layers, not chain length
-    } catch (RuntimeException ignored) {
-      // A best-effort eager publish/prune must never block the committed switch (the coordinator +
-      // A1 sink already advanced the chain store and the committed UTxO).
-    }
   }
 
   /**
