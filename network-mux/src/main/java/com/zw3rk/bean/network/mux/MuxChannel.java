@@ -84,6 +84,24 @@ public final class MuxChannel {
   private static final int COMPACT_THRESHOLD = 65536;
 
   /**
+   * Baseline capacity of the reassembly buffer — its initial size and the size {@link #compact()}
+   * shrinks an over-grown, fully-drained buffer back down to (PERF-9). A single catch-up burst
+   * grows {@link #buf} by doubling (up to the per-protocol {@link #ingressCapFor} cap, e.g. 23 MB
+   * for BlockFetch); without a shrink it would stay multi-MB for the whole connection lifetime.
+   */
+  private static final int BASELINE_BUF_BYTES = 4096;
+
+  /**
+   * Only reclaim a fully-drained backing array once it has grown past this (PERF-9). Set above the
+   * largest <b>bounded</b> Node-to-Node ingress cap (TxSubmission2 = 721 KB, ChainSync = 462 KB) so
+   * the bounded protocols never thrash (allocate + free their backing array on every drain); only a
+   * BlockFetch catch-up burst (cap 23 MB) or the generous N2C/Leios channels ratchet past it — and
+   * those multi-MB arrays are exactly the G1 humongous allocations (old-gen fragmentation, mixed-GC
+   * pressure) this shrink targets on the shared -Xmx3g box.
+   */
+  private static final int SHRINK_THRESHOLD = 1024 * 1024;
+
+  /**
    * Lenient receiveItem() scanner nesting guard. It accepts non-canonical widths for Leios peers,
    * but it must still reject depth bombs before recursive scanning consumes unbounded stack/CPU.
    */
@@ -91,7 +109,7 @@ public final class MuxChannel {
 
   private final ReentrantLock lock = new ReentrantLock();
   private final Condition more = lock.newCondition();
-  private byte[] buf = new byte[4096];
+  private byte[] buf = new byte[BASELINE_BUF_BYTES];
   private int readPos;
   private int writePos;
   private boolean closed;
@@ -127,6 +145,20 @@ public final class MuxChannel {
     lock.lock();
     try {
       return !closed;
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  /**
+   * Test seam (package-private): the current capacity of the reassembly backing array. A regression
+   * asserts the PERF-9 shrink-to-baseline behaviour — grow on a catch-up burst, then shrink back
+   * once the buffer fully drains — without reflection. Not part of the public channel API.
+   */
+  int reassemblyCapacityForTest() {
+    lock.lock();
+    try {
+      return buf.length;
     } finally {
       lock.unlock();
     }
@@ -471,6 +503,15 @@ public final class MuxChannel {
     if (readPos == writePos) {
       readPos = 0;
       writePos = 0;
+      // PERF-9: the buffer is now fully drained, so we can safely release an over-grown backing
+      // array back to the baseline. A catch-up burst can ratchet buf to multi-MB (BlockFetch cap
+      // 23 MB); at -Xmx3g those are G1 humongous allocations that fragment old-gen for the whole
+      // connection lifetime. Shrinking only when empty means we never move the bytes of a
+      // partially-buffered message; the bounded protocols (caps < SHRINK_THRESHOLD) never trip it,
+      // so there is no allocate/free thrash on the steady-state small-message path.
+      if (buf.length > SHRINK_THRESHOLD) {
+        buf = new byte[BASELINE_BUF_BYTES];
+      }
     } else if (readPos >= COMPACT_THRESHOLD) {
       System.arraycopy(buf, readPos, buf, 0, writePos - readPos);
       writePos -= readPos;
