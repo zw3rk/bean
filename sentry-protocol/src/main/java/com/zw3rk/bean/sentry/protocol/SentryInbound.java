@@ -38,19 +38,20 @@ import java.io.IOException;
  */
 public final class SentryInbound implements AutoCloseable {
 
+  /**
+   * The default inbound connection cap (SENTRY-3): far below the {@link RelayServer} node-sized 256.
+   * The sentry runs on a memory-shed microVM (a 256 MB tier ≈ 207 MiB real, {@code -Xmx64m}); 256
+   * inbound peers each with mux/CBOR buffers is an OOM-precursor on the uncovered inbound half. The
+   * outbound half is already shed by the MemoryGovernor; this bounds the inbound half statically.
+   */
+  public static final int DEFAULT_MAX_INBOUND_CONNECTIONS = 64;
+
   private final Network network;
   private final RelayServer relay;
 
   /**
-   * @param network the network this listener speaks (fixes the handshake magic)
-   * @param port the TCP port to listen on (0 ⇒ an ephemeral port, useful for tests)
-   * @param sink where captured events/objects go
-   * @param hmacSecret daily secret for the (network-level) inbound peer-id HMAC
-   * @param hmacKeyId identifier of the current HMAC key
-   * @param captureConfig the capture policy + txid-compute flag
-   * @param seenTx the network's recent-txid cache (shared with its outbound followers)
-   * @param knownSet the fleet bloom for global-dedup, or {@code null}
-   * @param bodyCoordinator the body coordinator for global-dedup, or {@code null}
+   * As the full constructor, with the inbound connection cap defaulted to {@link
+   * #DEFAULT_MAX_INBOUND_CONNECTIONS} (tier-appropriate — never the node-sized 256).
    */
   public SentryInbound(
       Network network,
@@ -62,6 +63,44 @@ public final class SentryInbound implements AutoCloseable {
       SeenCache seenTx,
       KnownSet knownSet,
       BodyCaptureCoordinator bodyCoordinator)
+      throws IOException {
+    this(
+        network,
+        port,
+        sink,
+        hmacSecret,
+        hmacKeyId,
+        captureConfig,
+        seenTx,
+        knownSet,
+        bodyCoordinator,
+        DEFAULT_MAX_INBOUND_CONNECTIONS);
+  }
+
+  /**
+   * @param network the network this listener speaks (fixes the handshake magic)
+   * @param port the TCP port to listen on (0 ⇒ an ephemeral port, useful for tests)
+   * @param sink where captured events/objects go
+   * @param hmacSecret daily secret for the (network-level) inbound peer-id HMAC
+   * @param hmacKeyId identifier of the current HMAC key
+   * @param captureConfig the capture policy + txid-compute flag
+   * @param seenTx the network's recent-txid cache (shared with its outbound followers)
+   * @param knownSet the fleet bloom for global-dedup, or {@code null}
+   * @param bodyCoordinator the body coordinator for global-dedup, or {@code null}
+   * @param maxConnections the global inbound connection cap (SENTRY-3 — tier-appropriate, {@code <}
+   *     the node-sized 256, so the un-shed inbound path cannot OOM the microVM)
+   */
+  public SentryInbound(
+      Network network,
+      int port,
+      SentryEventSink sink,
+      byte[] hmacSecret,
+      String hmacKeyId,
+      CaptureConfig captureConfig,
+      SeenCache seenTx,
+      KnownSet knownSet,
+      BodyCaptureCoordinator bodyCoordinator,
+      int maxConnections)
       throws IOException {
     this.network = network;
     PeerContext ctx =
@@ -76,7 +115,17 @@ public final class SentryInbound implements AutoCloseable {
             network.tag(),
             knownSet,
             bodyCoordinator);
-    this.relay = new RelayServer(port, network.magic(), new EmptyChainReader(), consumer);
+    this.relay =
+        new RelayServer(
+            port,
+            network.magic(),
+            new EmptyChainReader(),
+            consumer,
+            (base, peer) -> base, // no per-peer reader decoration (we serve an empty chain)
+            peer -> {}, // no connection-lifecycle hooks
+            peer -> {},
+            maxConnections,
+            false); // not behind a forwarder — the socket address is the peer identity
   }
 
   /** Begin accepting inbound peers (on a virtual thread). Returns immediately. */

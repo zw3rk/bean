@@ -192,7 +192,8 @@ public final class SentryAgent implements AutoCloseable {
                   config.captureConfig(),
                   state.seenTx(),
                   knownSet,
-                  bodyCoordinator);
+                  bodyCoordinator,
+                  config.inboundMaxConnections()); // SENTRY-3: tier-appropriate inbound cap
         } catch (IOException e) {
           throw new UncheckedIOException(
               "bean-sentry: cannot bind inbound port "

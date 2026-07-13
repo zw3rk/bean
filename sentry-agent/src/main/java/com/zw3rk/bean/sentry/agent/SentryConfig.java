@@ -19,6 +19,7 @@ package com.zw3rk.bean.sentry.agent;
 import com.zw3rk.bean.sentry.protocol.CaptureConfig;
 import com.zw3rk.bean.sentry.protocol.Network;
 import com.zw3rk.bean.sentry.protocol.PeerAddress;
+import com.zw3rk.bean.sentry.protocol.SentryInbound;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
@@ -72,6 +73,9 @@ import java.util.Properties;
  * @param outboundPeerselection drive outbound capture through master's PeerSelectionLoop
  *     (PeerSelectionOutbound) instead of the SentryFollower/PeerPool/governor (default off; the
  *     staged cutover for sentry-outbound-on-peerselection.md)
+ * @param inboundMaxConnections global inbound connection cap per network (SENTRY-3) — tier-
+ *     appropriate, far below the node-sized 256, so the un-shed inbound capture path cannot OOM the
+ *     memory-shed microVM; default {@link SentryInbound#DEFAULT_MAX_INBOUND_CONNECTIONS}
  * @param region the sensor's own coarse region label (e.g. a fly.io region) emitted as {@code
  *     sensor_region} on peer_handshake_complete (Workstream B); from the {@code region} property or
  *     the {@code SENTRY_REGION} env, "" if unset (privacy-safe — coarse region only)
@@ -113,6 +117,7 @@ public record SentryConfig(
     String advertiseV4,
     String advertiseV6,
     boolean outboundPeerselection,
+    int inboundMaxConnections,
     String region,
     List<NetworkUnit> networks) {
 
@@ -203,6 +208,9 @@ public record SentryConfig(
         p.getProperty("advertise.v4", "").trim(),
         p.getProperty("advertise.v6", "").trim(),
         Boolean.parseBoolean(p.getProperty("outbound.peerselection", "false")),
+        (int)
+            longProp(
+                p, "inbound.max.connections", SentryInbound.DEFAULT_MAX_INBOUND_CONNECTIONS),
         regionFrom(p),
         networks);
   }
