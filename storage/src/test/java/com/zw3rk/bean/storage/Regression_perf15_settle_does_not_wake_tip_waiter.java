@@ -63,7 +63,8 @@ final class Regression_perf15_settle_does_not_wake_tip_waiter {
   }
 
   private static ChainDb.Block block(int n) {
-    return new ChainDb.Block(n, 100L * n, hash(n), n == 0 ? new byte[0] : hash(n - 1), header(n), body(n));
+    return new ChainDb.Block(
+        n, 100L * n, hash(n), n == 0 ? new byte[0] : hash(n - 1), header(n), body(n));
   }
 
   @Test
@@ -73,7 +74,8 @@ final class Regression_perf15_settle_does_not_wake_tip_waiter {
     ImmutableDb immutable = new ImmutableDb(dir.resolve("immutable"));
     CountDownLatch enteredAppend = new CountDownLatch(1);
     CountDownLatch releaseAppend = new CountDownLatch(1);
-    // The settler blocks INSIDE the disk write of the oldest block, so a settle is provably mid-flight
+    // The settler blocks INSIDE the disk write of the oldest block, so a settle is provably
+    // mid-flight
     // (with a backlog held) while a responder is parked. After release it drains the rest fast.
     ChainDb.SettleAppender latched =
         (bn, sl, h, hd, bd) -> {

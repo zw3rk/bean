@@ -141,14 +141,16 @@ public final class ChainDb implements AutoCloseable {
   // responders wait here (awaitTipChange); a forward append/rollback signals it (signalTipChanged),
   // published after the volatile tipVersion bump. This decouples the responder wake herd from the
   // block-adoption/settle monitor: waking responders no longer contends on `this`, and settle /
-  // backpressure activity on `this` (whose notifyAll used to wake the whole herd) never touches this
+  // backpressure activity on `this` (whose notifyAll used to wake the whole herd) never touches
+  // this
   // condition, so it can no longer spuriously wake a parked responder. Lock order is always
   // this → tipLock (the signalers hold `this`); awaitTipChange takes ONLY tipLock, so no cycle.
   private final ReentrantLock tipLock = new ReentrantLock();
   private final Condition tipChanged = tipLock.newCondition();
 
   // Count of producers parked in addBlock on the backlog high-watermark; the settler only fires its
-  // post-settle notifyAll when this is > 0, so heavy settling does not needlessly wake the settler /
+  // post-settle notifyAll when this is > 0, so heavy settling does not needlessly wake the settler
+  // /
   // awaitSettled waiters. ChainSync responders are, since PERF-15, parked on the dedicated
   // tip-change condition rather than `this`, so a settle notifyAll can never reach them at all
   // (the settler does not change the tip). Guarded by `this`.
@@ -205,9 +207,11 @@ public final class ChainDb implements AutoCloseable {
     }
     // Borrow the Block's arrays into the StoredBlock rather than re-cloning them (PERF-4/5): the
     // Block record already cloned hash/header/body at its own trust boundary (a public-API caller
-    // may retain/mutate the originals it passed to `new Block(...)`), so these are private, immutable
+    // may retain/mutate the originals it passed to `new Block(...)`), so these are private,
+    // immutable
     // arrays for this block's lifetime — a second copy here, inside the synchronized announce path,
-    // was pure young-gen waste. The StoredBlock never outlives the invariant that Block's arrays are
+    // was pure young-gen waste. The StoredBlock never outlives the invariant that Block's arrays
+    // are
     // never mutated after construction.
     StoredBlock stored =
         new StoredBlock(
@@ -278,8 +282,10 @@ public final class ChainDb implements AutoCloseable {
     // Park on the DEDICATED tip-change condition, not the instance monitor (PERF-15): a
     // forged/followed block signals this condition alone, so the responder wake does not contend on
     // `this` and settle/backpressure activity on `this` never wakes us. tipVersion/closed are
-    // volatile and published before the signal, so this is the textbook missed-wakeup-free condition
-    // pairing (the signaller can only run signalAll once we have released tipLock inside awaitNanos).
+    // volatile and published before the signal, so this is the textbook missed-wakeup-free
+    // condition
+    // pairing (the signaller can only run signalAll once we have released tipLock inside
+    // awaitNanos).
     tipLock.lock();
     try {
       while (tipVersion == lastSeenVersion && !closed) {
@@ -517,7 +523,7 @@ public final class ChainDb implements AutoCloseable {
   private void signalTipRolledBack() {
     tipVersion++;
     notifyAll(); // wake `this`-monitor waiters (settler/backpressure), preserving prior behaviour
-    signalTipChanged(); // and the dedicated tip-change condition, so responders emit RollBackward now
+    signalTipChanged(); // and the dedicated condition, so responders emit the RollBackward at once
   }
 
   /**
@@ -741,11 +747,11 @@ public final class ChainDb implements AutoCloseable {
   }
 
   /**
-   * The chain number of the block with header hash {@code hash}, resolved from the in-memory indices
-   * alone — the volatile fragment's {@code recentByHash} then the settled store's heap index ({@link
-   * ImmutableDb#blockNo}) — <em>without</em> reading any block body from disk (PERF-6). Same
-   * recent-first membership as {@link #get}, so it agrees with {@code get(hash).map(blockNo)} on
-   * which block a hash names, at zero I/O.
+   * The chain number of the block with header hash {@code hash}, resolved from the in-memory
+   * indices alone — the volatile fragment's {@code recentByHash} then the settled store's heap
+   * index ({@link ImmutableDb#blockNo}) — <em>without</em> reading any block body from disk
+   * (PERF-6). Same recent-first membership as {@link #get}, so it agrees with {@code
+   * get(hash).map(blockNo)} on which block a hash names, at zero I/O.
    */
   private java.util.OptionalLong blockNumberOf(byte[] hash) {
     StoredBlock v;
@@ -788,11 +794,11 @@ public final class ChainDb implements AutoCloseable {
   }
 
   /**
-   * The latest of {@code candidates} present on our chain — the best intersection. Each candidate is
-   * resolved from the index alone ({@link #blockNumberOf}); no block body is materialised (PERF-6),
-   * so a peer (re)connect's find-intersect over up to ~16 checkpoints costs zero disk body reads
-   * instead of one full block read per candidate. The returned bytes are the winning candidate
-   * itself — byte-identical to the stored block's hash it matched.
+   * The latest of {@code candidates} present on our chain — the best intersection. Each candidate
+   * is resolved from the index alone ({@link #blockNumberOf}); no block body is materialised
+   * (PERF-6), so a peer (re)connect's find-intersect over up to ~16 checkpoints costs zero disk
+   * body reads instead of one full block read per candidate. The returned bytes are the winning
+   * candidate itself — byte-identical to the stored block's hash it matched.
    */
   public Optional<byte[]> findIntersect(List<byte[]> candidates) {
     byte[] bestHash = null;
@@ -941,9 +947,9 @@ public final class ChainDb implements AutoCloseable {
   }
 
   /**
-   * The content-addressed key for the volatile-fragment maps. Borrows the hash bytes (never cloned):
-   * every hash keyed here comes from an immutable {@code StoredBlock}/{@code Block}, so the key's
-   * identity is stable (PERF-11 + the PERF-4/5 borrow convention).
+   * The content-addressed key for the volatile-fragment maps. Borrows the hash bytes (never
+   * cloned): every hash keyed here comes from an immutable {@code StoredBlock}/{@code Block}, so
+   * the key's identity is stable (PERF-11 + the PERF-4/5 borrow convention).
    */
   private static HashKey key(byte[] hash) {
     return new HashKey(hash);

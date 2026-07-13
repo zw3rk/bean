@@ -53,9 +53,9 @@ final class Segment implements AutoCloseable {
 
   /**
    * Materialised header + body bytes read back from the segment. A zero-copy owned-array carrier
-   * (PERF-4/5): the arrays are freshly allocated per {@link #read} ({@code ByteBuffer.allocate}) and
-   * exclusively owned by the returned instance, so the caller ({@link ImmutableDb#read}) borrows
-   * them straight into a {@code StoredBlock} without a further clone. No defensive copy on
+   * (PERF-4/5): the arrays are freshly allocated per {@link #read} ({@code ByteBuffer.allocate})
+   * and exclusively owned by the returned instance, so the caller ({@link ImmutableDb#read})
+   * borrows them straight into a {@code StoredBlock} without a further clone. No defensive copy on
    * construction or accessor — treat the arrays as read-only after handoff.
    */
   record HeaderBody(byte[] header, byte[] body) {}

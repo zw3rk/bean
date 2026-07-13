@@ -23,24 +23,25 @@ import java.util.HexFormat;
  * A content-addressed map key over a raw hash {@code byte[]} — the allocation-free replacement for
  * {@code HexFormat.formatHex(hash)} on hot lookup paths (2026-07-13 deep review, PERF-11).
  *
- * <p>Keying the block/body indices by a 64-char hex {@link String} allocated a fresh String on every
- * probe — several per adopted block, two-to-four per served header/body per peer — one of the
+ * <p>Keying the block/body indices by a 64-char hex {@link String} allocated a fresh String on
+ * every probe — several per adopted block, two-to-four per served header/body per peer — one of the
  * steadiest small-allocation streams in the process. A {@code HashKey} instead wraps the 32-byte
  * hash directly: {@link #equals} compares by content ({@link Arrays#equals}) and {@link #hashCode}
  * returns a value cached at construction ({@link Arrays#hashCode}), so a lookup allocates only this
- * tiny wrapper (a reference + an int) instead of a 64-char String, and hex is computed only for logs
- * ({@link #toHex}).
+ * tiny wrapper (a reference + an int) instead of a 64-char String, and hex is computed only for
+ * logs ({@link #toHex}).
  *
- * <p><b>Why a class, not a record:</b> a record cannot hold the cached-hash field — every construction
- * would otherwise recompute {@link Arrays#hashCode} over the bytes — so this is a minimal final class
- * with an explicit content-based {@code equals}/{@code hashCode} (a {@code byte[]} record component
- * would default to identity semantics anyway, which is wrong for a map key).
+ * <p><b>Why a class, not a record:</b> a record cannot hold the cached-hash field — every
+ * construction would otherwise recompute {@link Arrays#hashCode} over the bytes — so this is a
+ * minimal final class with an explicit content-based {@code equals}/{@code hashCode} (a {@code
+ * byte[]} record component would default to identity semantics anyway, which is wrong for a map
+ * key).
  *
- * <p><b>Owned-array borrow (PERF-4/5 convention):</b> the constructor <em>borrows</em> the hash array
- * — it is not defensively cloned. Every hash used as a key in this codebase is immutable for its
- * lifetime (a settled index {@code Entry.hash()}, a {@code StoredBlock.hash()}, a {@code
- * DiskBodyStore} body hash), so the key's identity is stable. Callers MUST NOT mutate an array after
- * handing it to a {@code HashKey} that is (or may become) a live map key.
+ * <p><b>Owned-array borrow (PERF-4/5 convention):</b> the constructor <em>borrows</em> the hash
+ * array — it is not defensively cloned. Every hash used as a key in this codebase is immutable for
+ * its lifetime (a settled index {@code Entry.hash()}, a {@code StoredBlock.hash()}, a {@code
+ * DiskBodyStore} body hash), so the key's identity is stable. Callers MUST NOT mutate an array
+ * after handing it to a {@code HashKey} that is (or may become) a live map key.
  */
 public final class HashKey {
 

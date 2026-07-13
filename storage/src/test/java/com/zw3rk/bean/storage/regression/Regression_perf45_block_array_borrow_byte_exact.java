@@ -31,11 +31,11 @@ import org.junit.jupiter.api.io.TempDir;
 
 /**
  * Regression (2026-07-13 deep review, PERF-4/5): the settled block-copy pipeline re-cloned every
- * block's hash/header/body a second time. {@code Segment.read} allocates fresh arrays from disk, then
- * {@code StoredBlock}'s compact constructor cloned them <em>again</em>; on append, {@code
- * ChainDb.Block} cloned all arrays and {@code addBlock} then built a {@code StoredBlock} that cloned
- * them once more — inside the synchronized announce path. For a ~90 KB body served on every relay
- * read this was the dominant steady young-gen feeder behind the leios GC tail.
+ * block's hash/header/body a second time. {@code Segment.read} allocates fresh arrays from disk,
+ * then {@code StoredBlock}'s compact constructor cloned them <em>again</em>; on append, {@code
+ * ChainDb.Block} cloned all arrays and {@code addBlock} then built a {@code StoredBlock} that
+ * cloned them once more — inside the synchronized announce path. For a ~90 KB body served on every
+ * relay read this was the dominant steady young-gen feeder behind the leios GC tail.
  *
  * <p>The fix replaces the redundant copy with a documented <b>owned-array borrow</b>: {@code
  * StoredBlock} borrows arrays the caller exclusively owns (fresh disk reads; a {@code Block}'s
@@ -84,7 +84,8 @@ final class Regression_perf45_block_array_borrow_byte_exact {
       // The read path clones the long-lived heap-index hash, so two independent reads never share
       // (and thus can never alias) the index's array — a raw hand-out of Entry.hash() would fail.
       StoredBlock again = db.get(hash(1)).orElseThrow();
-      assertNotSame(got.hash(), again.hash(), "each read owns an independent hash (index not aliased)");
+      assertNotSame(
+          got.hash(), again.hash(), "each read owns an independent hash (index not aliased)");
     }
   }
 

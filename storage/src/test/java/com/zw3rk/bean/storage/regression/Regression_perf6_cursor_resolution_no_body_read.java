@@ -30,11 +30,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * Regression (2026-07-13 deep review, PERF-6): {@code ChainDb.next}/{@code findIntersect} used {@code
- * get(hash)} to learn a block's number, materialising the <em>whole</em> block (body from disk) just
- * to read {@code blockNo()}. Serving one catch-up header cost two full materialisations (parent +
- * successor); every peer (re)connect's find-intersect cost up to 16 full block reads — multiplied by
- * peers on the fan-out.
+ * Regression (2026-07-13 deep review, PERF-6): {@code ChainDb.next}/{@code findIntersect} used
+ * {@code get(hash)} to learn a block's number, materialising the <em>whole</em> block (body from
+ * disk) just to read {@code blockNo()}. Serving one catch-up header cost two full materialisations
+ * (parent + successor); every peer (re)connect's find-intersect cost up to 16 full block reads —
+ * multiplied by peers on the fan-out.
  *
  * <p>The fix resolves cursors from the in-memory indices ({@code recentByHash} then {@code
  * ImmutableDb.blockNo}, both index-only) and materialises only the successor {@code next} actually
@@ -131,7 +131,8 @@ final class Regression_perf6_cursor_resolution_no_body_read {
       long delta = immutable.bodyReadCount() - before;
 
       assertTrue(intersect.isPresent());
-      assertArrayEquals(hash(9), intersect.orElseThrow(), "best intersection is the highest on-chain");
+      assertArrayEquals(
+          hash(9), intersect.orElseThrow(), "best intersection is the highest on-chain");
       assertEquals(0, delta, "find-intersect resolves from the index — zero body reads");
 
       // Unknown-only list ⇒ no intersection, still zero body reads.

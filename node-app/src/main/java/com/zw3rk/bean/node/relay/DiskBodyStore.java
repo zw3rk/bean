@@ -120,7 +120,8 @@ final class DiskBodyStore implements BodyStore {
       // segment;
       // decrement that segment's live count so it can still be GC'd.
       // The stored key must own its bytes independently of the caller's array (the original hex
-      // String did): clone the hash here (the trust boundary), borrow it on the transient get/remove
+      // String did): clone the hash here (the trust boundary), borrow it on the transient
+      // get/remove
       // lookups. A 32-byte clone per put is negligible; the eliminated 64-char String is on the hot
       // serve get path.
       Loc prior = index.put(new HashKey(hash.clone()), new Loc(active.id, offset, body.length));

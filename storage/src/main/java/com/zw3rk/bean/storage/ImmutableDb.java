@@ -67,16 +67,17 @@ public final class ImmutableDb implements AutoCloseable {
    * block is materialised on every relay serve, so re-cloning here — on top of the fresh arrays the
    * source already allocated — was the dominant steady young-gen feeder behind the leios GC tail
    * (the 2026-07-13 deep review, PERF-4/5). The borrow is sound because {@code StoredBlock} is only
-   * ever constructed from arrays the caller <em>exclusively owns and never mutates after handoff</em>:
+   * ever constructed from arrays the caller <em>exclusively owns and never mutates after
+   * handoff</em>:
    *
    * <ul>
    *   <li>{@link #read} passes bytes freshly read from the segment ({@link Segment.HeaderBody},
    *       backed by private {@code ByteBuffer.allocate} arrays) — nothing else references them; the
-   *       long-lived index {@link Entry#hash()} it also passes is cloned by the caller first, so the
-   *       returned block never aliases the heap index.
-   *   <li>{@code ChainDb.addBlock} passes a {@code ChainDb.Block}'s arrays, which that record already
-   *       cloned at its own trust boundary (a public API caller may retain/mutate the originals) —
-   *       so they are private and immutable for this block's lifetime.
+   *       long-lived index {@link Entry#hash()} it also passes is cloned by the caller first, so
+   *       the returned block never aliases the heap index.
+   *   <li>{@code ChainDb.addBlock} passes a {@code ChainDb.Block}'s arrays, which that record
+   *       already cloned at its own trust boundary (a public API caller may retain/mutate the
+   *       originals) — so they are private and immutable for this block's lifetime.
    * </ul>
    *
    * <p><b>Contract:</b> arrays handed to this constructor become owned by the block and MUST NOT be
@@ -120,7 +121,8 @@ public final class ImmutableDb implements AutoCloseable {
   private final java.util.concurrent.atomic.AtomicLong fsyncs =
       new java.util.concurrent.atomic.AtomicLong();
 
-  // Count of block-body materialisations (a segment disk read via read()) — observability + the test
+  // Count of block-body materialisations (a segment disk read via read()) — observability + the
+  // test
   // seam that pins the index-only cursor paths (PERF-6): next()/findIntersect resolve blockNos from
   // the heap index and must NOT bump this, unlike a full get()/atNumber(). A single lock-free
   // increment against two positional file reads + two ByteBuffer allocations is noise on the hot
@@ -207,10 +209,10 @@ public final class ImmutableDb implements AutoCloseable {
   }
 
   /**
-   * Count of block-body materialisations (a segment disk read) this store has served — the test seam
-   * that pins the index-only cursor paths (PERF-6). {@link #blockNo}, and the {@link ChainDb} cursor
-   * resolution built on it, answer from the heap index without bumping this; {@link #get}/{@link
-   * #atNumber}/{@link #next}/{@link #tip} each read a body and bump it by one.
+   * Count of block-body materialisations (a segment disk read) this store has served — the test
+   * seam that pins the index-only cursor paths (PERF-6). {@link #blockNo}, and the {@link ChainDb}
+   * cursor resolution built on it, answer from the heap index without bumping this; {@link
+   * #get}/{@link #atNumber}/{@link #next}/{@link #tip} each read a body and bump it by one.
    */
   public long bodyReadCount() {
     return bodyReads.get();

@@ -33,14 +33,14 @@ import org.junit.jupiter.api.io.TempDir;
 /**
  * Regression (2026-07-13 deep review, PERF-11): the block/body indices were keyed by {@code
  * HexFormat.formatHex(hash)} — a fresh 64-char String allocated on every probe (several per adopted
- * block, two-to-four per served header/body per peer), one of the steadiest small-allocation streams
- * in the process. The fix keys them by {@link HashKey}, a content-addressed wrapper over the raw
- * bytes with a cached {@code Arrays.hashCode}.
+ * block, two-to-four per served header/body per peer), one of the steadiest small-allocation
+ * streams in the process. The fix keys them by {@link HashKey}, a content-addressed wrapper over
+ * the raw bytes with a cached {@code Arrays.hashCode}.
  *
  * <p>These tests pin the two guarantees a map key must have: {@link HashKey#equals}/{@link
  * HashKey#hashCode} are <b>content-based</b> (equal content ⇒ equal key + equal hash, distinct
- * content ⇒ unequal), and the store's map lookups still <b>behave identically</b> to the old hex keys
- * (a lookup with a distinct-instance but equal-content hash hits the same entry).
+ * content ⇒ unequal), and the store's map lookups still <b>behave identically</b> to the old hex
+ * keys (a lookup with a distinct-instance but equal-content hash hits the same entry).
  */
 final class Regression_perf11_hashkey_content_addressed {
 
@@ -95,7 +95,8 @@ final class Regression_perf11_hashkey_content_addressed {
       assertArrayEquals(new byte[] {20, 21}, db.get(hash(1)).orElseThrow().body());
       assertEquals(1, db.blockNo(hash(1)).orElseThrow());
       assertTrue(db.get(hash(9)).isEmpty(), "unknown hash ⇒ empty");
-      assertArrayEquals(hash(1), db.findIntersect(java.util.List.of(hash(1), hash(9))).orElseThrow());
+      assertArrayEquals(
+          hash(1), db.findIntersect(java.util.List.of(hash(1), hash(9))).orElseThrow());
     }
   }
 }
