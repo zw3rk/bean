@@ -2772,10 +2772,16 @@ public final class MultiPeerFollower {
       if (fragment == null || session == null) {
         return; // the peer vanished mid-decision
       }
+      // FOLLOW-3 (2026-07-13 review §A): take the (anchorHash, headers) pair ATOMICALLY. Reading the
+      // two separately can straddle a concurrent extend() at maxLength — the window slides the anchor
+      // past the headers between the reads, the executor's linkage fails, and an honest catch-up peer
+      // is banned for the torn read. The snapshot guarantees the anchor links to headers[0]. Reused
+      // below for the header-format observation + fetch metric so the whole pass sees one view.
+      CandidateFragment.Snapshot fragSnap = fragment.snapshot();
       ChainDbReorgExecutor executor =
           new ChainDbReorgExecutor(chainDb, coordinator, branchBuilderFor(session));
       ChainDbReorgExecutor.ExecReport report =
-          executor.executeReport(fragment.anchorHash(), fragment.headers());
+          executor.executeReport(fragSnap.anchorHash(), fragSnap.headers());
       ChainSelection.Outcome outcome = report.outcome();
       if (outcome == ChainSelection.Outcome.REJECTED_TOO_DEEP) {
         // #183 (LF-2): a candidate whose preferred chain forks DEEPER THAN k below our tip. The ban
@@ -2813,7 +2819,7 @@ public final class MultiPeerFollower {
         // auto-switches its forge once the network definitively moves. Only canonical adopts are
         // observed (a losing fork never reaches here), so a 10-field block a 12-field network
         // rejects never pollutes the window.
-        observeAdoptedHeaderFormat(fragment.headers());
+        observeAdoptedHeaderFormat(fragSnap.headers());
         // A3: adopt the winner's already-built fork as the live view — an O(1) handle swap (the
         // reorg payoff), prune the losing candidates, and settle the common prefix to bound memory.
         // The committed chain store + A1 sink already switched via the coordinator above; this
@@ -2831,7 +2837,7 @@ public final class MultiPeerFollower {
         // content-addressed identity the governor's forward map uses (ShadowGovernor.addressFor).
         PeerAddress qualityId = ShadowGovernor.addressFor(peer);
         peerMetrics.markServed(qualityId);
-        peerMetrics.markFetched(qualityId, fragment.headers().size());
+        peerMetrics.markFetched(qualityId, fragSnap.headers().size());
         // Publish the selected chain's η to the producer (multi-peer η feed): the winner's
         // validator
         // — captured in its own thread — folded every block of the now-selected chain, so its η IS
@@ -2939,8 +2945,10 @@ public final class MultiPeerFollower {
     ChainDbReorgExecutor deepExecutor =
         new ChainDbReorgExecutor(
             chainDb, coordinator, branchBuilderFor(session), /* allowDeepRollback= */ true);
+    // FOLLOW-3: atomic (anchorHash, headers) — never a torn pair (see selectAndMaybeSwitch).
+    CandidateFragment.Snapshot fragSnap = fragment.snapshot();
     ChainDbReorgExecutor.ExecReport report =
-        deepExecutor.executeReport(fragment.anchorHash(), fragment.headers());
+        deepExecutor.executeReport(fragSnap.anchorHash(), fragSnap.headers());
     ChainSelection.Outcome outcome = report.outcome();
     if (outcome == ChainSelection.Outcome.SWITCHED) {
       lastReanchorAttemptMillis.remove(peer); // converged (a chunk landed) — clear the backoff

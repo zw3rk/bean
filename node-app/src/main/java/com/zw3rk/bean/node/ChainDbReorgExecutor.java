@@ -308,6 +308,28 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
           true);
     }
 
+    // FOLLOW-3 (2026-07-13 review §A): the suffix head must LINK to the common ancestor. On a normal
+    // reorg it does by construction (ancestorHash is a branch header, or the fragment's anchor its
+    // headers descend from). But a TORN (anchorHash, headers) read — the anchor slid ahead of the
+    // headers between two un-atomic reads — yields a fallback anchor the suffix does not descend
+    // from. Left to switchToFork this fails its linkage pre-check → reorg false → REJECTED_TOO_DEEP →
+    // an honest catch-up peer PERMANENTLY banned for a race. A non-linking anchor is never a real
+    // >k long-range fork (the offered-points/provenance gate already rejects a foreign chain at
+    // openFragment), so treat it as RETRYABLE: no bodies fetched, no ban, retried next tick once the
+    // atomic snapshot re-reads a consistent pair.
+    if (!bootstrap && !java.util.Arrays.equals(suffix.get(0).prevHash(), ancestorHash)) {
+      return new ExecReport(
+          ChainSelection.Outcome.CANNOT_FETCH,
+          tipBlockNo,
+          ancestorBlockNo,
+          true,
+          0,
+          suffixBlocks,
+          0,
+          0,
+          false);
+    }
+
     // A genuine ROLLBACK reorg (the ancestor is BELOW our tip) vs a linear forward EXTEND (the
     // ancestor IS our tip). The distinction gates chunking below.
     byte[] ancestor = ancestorHash; // effectively-final copy for the lambda

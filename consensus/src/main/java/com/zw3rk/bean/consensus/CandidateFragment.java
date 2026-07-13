@@ -231,6 +231,39 @@ public final class CandidateFragment {
     return out;
   }
 
+  /**
+   * FOLLOW-3 (2026-07-13 review §A): an <b>atomic</b> {@code (anchorHash, headers)} snapshot taken
+   * under this fragment's monitor. Reading {@link #anchorHash()} and {@link #headers()} as two
+   * separate synchronized calls can straddle a concurrent {@link #extend} at {@code maxLength}: the
+   * window slides its anchor forward between the two reads, so the returned anchor no longer links to
+   * the returned headers. The reorg executor then finds no linking ancestor, {@code
+   * switchToFork}'s linkage pre-check fails, {@code reorg} returns false → the follow misreads it as
+   * a {@code >k} fork and <b>permanently bans an honest catch-up peer</b>. Taking both under one
+   * synchronized block guarantees a consistent pair (the anchor links to {@code headers[0]}).
+   */
+  public synchronized Snapshot snapshot() {
+    List<BlockHeader> out = new ArrayList<>(entries.size());
+    for (Entry e : entries) {
+      out.add(e.header());
+    }
+    return new Snapshot(anchorHash, out); // the record defensively copies both
+  }
+
+  /**
+   * An atomic {@code (anchorHash, headers)} pair from {@link #snapshot()} — a consistent view the
+   * reorg executor consumes so it can never see a torn anchor/headers straddling an {@link #extend}.
+   *
+   * <p><b>Defensive-copy contract:</b> the compact constructor copies both; {@link #anchorHash()}
+   * returns the internal array <em>by reference</em> (do not mutate it), matching {@link
+   * CandidateFragment#anchorHash()}.
+   */
+  public record Snapshot(byte[] anchorHash, List<BlockHeader> headers) {
+    public Snapshot {
+      anchorHash = anchorHash.clone();
+      headers = List.copyOf(headers);
+    }
+  }
+
   /** The hash the fragment currently hangs off (a reference; do not mutate). */
   public synchronized byte[] anchorHash() {
     return anchorHash;
