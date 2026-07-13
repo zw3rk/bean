@@ -2964,9 +2964,12 @@ public final class FullNodeMain {
           reconcileMillis / 1000, peers.size(), peers);
       follower.follow(dynamicPeers, running, reconcileMillis);
     } else {
+      // FOLLOW-9 (2026-07-13 review §A): the static --peers overload now routes through the same
+      // dynamic reconcile loop as --ledger-peers (a constant supplier), so it carries the full stall-
+      // watchdog + health-tick + reconnect recovery machinery — no longer the watchdog-less join.
       System.out.printf(
           "⛓⛓ multi-peer follow over %d peer(s) with bean's own Praos fork choice "
-              + "+ N2N block/mempool diffusion (experimental --peers): %s%n",
+              + "+ N2N block/mempool diffusion + stall-watchdog/health recovery (--peers): %s%n",
           peers.size(), peers);
       follower.follow(peers, running);
     }

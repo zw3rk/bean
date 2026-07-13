@@ -63,6 +63,7 @@ import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.IntSupplier;
@@ -700,6 +701,12 @@ public final class MultiPeerFollower {
   private final PeerSessionFactory factory;
   private final Point fallbackStart;
   private final long reconnectBackoffMillis;
+  // FOLLOW-9 (2026-07-13 review §A): the dynamic reconcile loop's liveness heartbeat — incremented
+  // once per tick. It is the monotonic proof that the loop carrying ALL the recovery machinery
+  // (the #69/#88/#136/#177 stall watchdogs + health-tick eviction + reconnect) is actually running;
+  // 0 ⇒ absent. The static --peers overload now routes through the same loop, so its heartbeat
+  // advances too — the observable the FOLLOW-9 regression asserts (an operator can read it as well).
+  private final AtomicLong reconcileTicks = new AtomicLong();
   private final Map<String, PeerSession> sessions = new ConcurrentHashMap<>();
   // FOLLOW-1 (2026-07-13 review §A): the sessions with a reorg body fetch currently in flight — a
   // live BlockFetch reader on the channel, possibly one a budget expiry abandoned but could NOT
@@ -1211,23 +1218,38 @@ public final class MultiPeerFollower {
             });
   }
 
-  /** Run the follow against the configured {@code peers} until {@code running} goes false. */
+  /**
+   * The reconcile cadence a static {@code --peers} list follows at. A constant supplier never churns
+   * on the periodic re-select, so this only paces the after-eviction re-dial (a health-evicted peer
+   * re-appears in the constant desired set and is reconnected). 60&nbsp;s matches the {@code
+   * --ledger-peers} default.
+   */
+  static final long STATIC_PEERS_RECONCILE_MILLIS = 60_000L;
+
+  /**
+   * The reconcile-loop liveness heartbeat (FOLLOW-9): a monotonic count of dynamic-follow ticks,
+   * {@code 0} until the loop that houses the stall watchdogs + health-tick eviction + reconnect has
+   * run. Package-visible so the regression can prove the static {@code --peers} overload now routes
+   * through that recovery loop rather than the old watchdog-less join.
+   */
+  long reconcileTicks() {
+    return reconcileTicks.get();
+  }
+
+  /**
+   * Run the follow against the configured static {@code peers} until {@code running} goes false.
+   *
+   * <p>FOLLOW-9 (2026-07-13 review §A): a static list is just a CONSTANT peer supplier — route it
+   * through the SAME dynamic reconcile loop that carries the #69/#88/#136/#177 recovery machinery
+   * (stall watchdogs, health-tick eviction, reconnect). The old bare "start a thread per peer and
+   * join" path had none of it, so a {@code --peers}-only node kept the historical keepalive-masked-
+   * stall wedge exposure — the very failure the watchdogs exist to break. Snapshot the list so a
+   * later caller mutation can't change the followed set mid-run (the dynamic overload re-reads the
+   * supplier every cycle).
+   */
   public void follow(List<String> peers, BooleanSupplier running) {
-    Thread selectTicker = startSelectionTicker(running);
-    List<Thread> threads = new ArrayList<>();
-    for (String peer : peers) {
-      threads.add(Thread.ofVirtual().name("peer-" + peer).start(() -> runPeer(peer, running)));
-    }
-    for (Thread t : threads) {
-      try {
-        t.join();
-      } catch (InterruptedException e) {
-        Thread.currentThread().interrupt();
-        selectTicker.interrupt();
-        return;
-      }
-    }
-    selectTicker.interrupt(); // running went false ⇒ stop the ticker promptly
+    List<String> fixed = List.copyOf(peers);
+    follow(() -> fixed, running, STATIC_PEERS_RECONCILE_MILLIS);
   }
 
   /**
@@ -1296,6 +1318,7 @@ public final class MultiPeerFollower {
     // height race. Loop-thread-only (like quietStallTipVersion), so a plain local is safe.
     boolean prevFastPeerAhead = false;
     while (running.getAsBoolean()) {
+      reconcileTicks.incrementAndGet(); // FOLLOW-9: recovery-loop liveness heartbeat
       long now = System.currentTimeMillis();
       // adoption-latency.md Part B / Increment 1: emit the field's tip-delivery p50/p95 at most
       // once
