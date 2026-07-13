@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node.relay;
 
+import com.zw3rk.bean.storage.HashKey;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
@@ -24,7 +25,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.HashMap;
-import java.util.HexFormat;
 import java.util.Map;
 import java.util.Optional;
 
@@ -57,8 +57,6 @@ final class DiskBodyStore implements BodyStore {
   /** Default segment size: a handful of segments span even a mainnet (k=2160) body window. */
   static final long DEFAULT_SEGMENT_BYTES = 64L * 1024 * 1024;
 
-  private static final HexFormat HEX = HexFormat.of();
-
   /** Heap index entry — segment + offset + length, never the bytes. */
   private record Loc(int segId, long offset, int len) {}
 
@@ -80,7 +78,9 @@ final class DiskBodyStore implements BodyStore {
 
   private final Path dir;
   private final long segmentBytes;
-  private final Map<String, Loc> index = new HashMap<>();
+  // Keyed by HashKey (content-addressed over the raw hash bytes), not a hex String, so a get/put/
+  // remove allocates only a tiny wrapper per probe instead of a 64-char String (PERF-11).
+  private final Map<HashKey, Loc> index = new HashMap<>();
   private final Map<Integer, Segment> segments = new HashMap<>();
   private int nextSegId;
   private Segment active;
@@ -119,7 +119,11 @@ final class DiskBodyStore implements BodyStore {
       // A re-put of the same hash (e.g. refetch) leaves the prior copy as dead bytes in its
       // segment;
       // decrement that segment's live count so it can still be GC'd.
-      Loc prior = index.put(HEX.formatHex(hash), new Loc(active.id, offset, body.length));
+      // The stored key must own its bytes independently of the caller's array (the original hex
+      // String did): clone the hash here (the trust boundary), borrow it on the transient get/remove
+      // lookups. A 32-byte clone per put is negligible; the eliminated 64-char String is on the hot
+      // serve get path.
+      Loc prior = index.put(new HashKey(hash.clone()), new Loc(active.id, offset, body.length));
       if (prior != null) {
         releaseFrom(prior.segId());
       }
@@ -130,7 +134,7 @@ final class DiskBodyStore implements BodyStore {
 
   @Override
   public Optional<byte[]> get(byte[] hash) {
-    Loc loc = index.get(HEX.formatHex(hash));
+    Loc loc = index.get(new HashKey(hash)); // transient lookup key — borrows (never stored)
     if (loc == null) {
       return Optional.empty();
     }
@@ -149,7 +153,7 @@ final class DiskBodyStore implements BodyStore {
 
   @Override
   public void remove(byte[] hash) {
-    Loc loc = index.remove(HEX.formatHex(hash));
+    Loc loc = index.remove(new HashKey(hash)); // transient lookup key — borrows (never stored)
     if (loc != null) {
       releaseFrom(loc.segId());
     }

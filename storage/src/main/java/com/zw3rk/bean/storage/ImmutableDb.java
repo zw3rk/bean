@@ -27,7 +27,6 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.NavigableMap;
 import java.util.Optional;
@@ -97,7 +96,6 @@ public final class ImmutableDb implements AutoCloseable {
       long bodyOffset,
       int bodyLen) {}
 
-  private static final HexFormat HEX = HexFormat.of();
   private static final String SEG_PREFIX = "seg-";
   private static final String SEG_SUFFIX = ".dat";
   private static final String INDEX_NAME = "index";
@@ -107,7 +105,9 @@ public final class ImmutableDb implements AutoCloseable {
 
   private final Path dir;
   private final SealPolicy sealPolicy;
-  private final ConcurrentHashMap<String, Entry> byHash = new ConcurrentHashMap<>();
+  // Keyed by HashKey (content-addressed over the raw hash bytes) rather than a hex String, so a
+  // lookup allocates only a tiny wrapper instead of a 64-char String on every probe (PERF-11).
+  private final ConcurrentHashMap<HashKey, Entry> byHash = new ConcurrentHashMap<>();
   private final ConcurrentHashMap<Long, Entry> byNumber = new ConcurrentHashMap<>();
   private final NavigableMap<Integer, Segment> segments = new ConcurrentSkipListMap<>();
   private Segment active; // the tail segment, the only one appended to (guarded by `this`)
@@ -200,12 +200,12 @@ public final class ImmutableDb implements AutoCloseable {
 
   /** Look a block up by its header hash, reading its bytes back from disk. */
   public Optional<StoredBlock> get(byte[] hash) {
-    return read(byHash.get(HEX.formatHex(hash)));
+    return read(byHash.get(new HashKey(hash)));
   }
 
   /** Look a block number up by header hash without reading block bytes from disk. */
   public OptionalLong blockNo(byte[] hash) {
-    Entry e = byHash.get(HEX.formatHex(hash));
+    Entry e = byHash.get(new HashKey(hash));
     return e == null ? OptionalLong.empty() : OptionalLong.of(e.blockNo());
   }
 
@@ -218,7 +218,7 @@ public final class ImmutableDb implements AutoCloseable {
     if (afterHash == null) {
       return tip == null ? Optional.empty() : read(byNumber.get(firstNumber));
     }
-    Entry from = byHash.get(HEX.formatHex(afterHash));
+    Entry from = byHash.get(new HashKey(afterHash));
     return from == null ? Optional.empty() : read(byNumber.get(from.blockNo() + 1));
   }
 
@@ -226,7 +226,7 @@ public final class ImmutableDb implements AutoCloseable {
   public Optional<byte[]> findIntersect(List<byte[]> candidates) {
     Entry best = null;
     for (byte[] candidate : candidates) {
-      Entry block = byHash.get(HEX.formatHex(candidate));
+      Entry block = byHash.get(new HashKey(candidate));
       if (block != null && (best == null || block.blockNo() > best.blockNo())) {
         best = block;
       }
@@ -361,7 +361,7 @@ public final class ImmutableDb implements AutoCloseable {
     if (tip == null) {
       firstNumber = entry.blockNo();
     }
-    if (byHash.put(HEX.formatHex(entry.hash()), entry) == null) {
+    if (byHash.put(new HashKey(entry.hash()), entry) == null) {
       blockCount++;
     }
     byNumber.put(entry.blockNo(), entry);
@@ -374,7 +374,7 @@ public final class ImmutableDb implements AutoCloseable {
     for (long b = seg.firstBlock(); b <= seg.lastBlock(); b++) {
       Entry e = byNumber.remove(b);
       if (e != null) {
-        byHash.remove(HEX.formatHex(e.hash()));
+        byHash.remove(new HashKey(e.hash()));
         count++;
       }
     }
@@ -524,7 +524,7 @@ public final class ImmutableDb implements AutoCloseable {
         Entry e =
             new Entry(
                 blockNo, slotNo, hash, segmentId, headerOffset, headerLen, bodyOffset, bodyLen);
-        byHash.put(HEX.formatHex(hash), e);
+        byHash.put(new HashKey(hash), e);
         byNumber.put(blockNo, e);
         if (blockNo == tipBlockNo) {
           tipEntry = e;

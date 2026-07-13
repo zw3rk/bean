@@ -105,7 +105,10 @@ public final class ChainDb implements AutoCloseable {
   private final ImmutableDb immutable;
   private final int k;
   private final Deque<StoredBlock> recent = new ArrayDeque<>();
-  private final Map<String, StoredBlock> recentByHash = new HashMap<>();
+  // Keyed by HashKey (content-addressed over the raw hash bytes), not a hex String, so a
+  // volatile-fragment lookup allocates only a tiny wrapper per probe instead of a 64-char String
+  // (PERF-11) — several per adopted block on the follow/serve hot paths.
+  private final Map<HashKey, StoredBlock> recentByHash = new HashMap<>();
   private final Map<Long, StoredBlock> recentByNumber = new HashMap<>();
 
   // How a settled block reaches the immutable store. Production: immutable::append. Guarded only by
@@ -870,9 +873,12 @@ public final class ChainDb implements AutoCloseable {
     return settler.isAlive();
   }
 
-  private static final java.util.HexFormat HEX = java.util.HexFormat.of();
-
-  private static String key(byte[] hash) {
-    return HEX.formatHex(hash);
+  /**
+   * The content-addressed key for the volatile-fragment maps. Borrows the hash bytes (never cloned):
+   * every hash keyed here comes from an immutable {@code StoredBlock}/{@code Block}, so the key's
+   * identity is stable (PERF-11 + the PERF-4/5 borrow convention).
+   */
+  private static HashKey key(byte[] hash) {
+    return new HashKey(hash);
   }
 }
