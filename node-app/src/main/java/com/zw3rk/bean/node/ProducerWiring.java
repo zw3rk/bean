@@ -439,6 +439,32 @@ final class ProducerWiring {
    */
   private static final long NETWORK_TIP_FRESH_MILLIS = 90_000;
 
+  /**
+   * FORGE-6: the loud startup warning for a producer running with its network-sync gates
+   * <b>inert</b> — no network-tip signal source is wired, so {@code netFresh=true} / {@code
+   * following=false} and the caught-up gate, the #177 peer-ahead-by-height floor, {@code
+   * tipTooStaleToForge} and the fork-choice gate all fail open. This is deliberate for a
+   * sole-producer devnet (its own tip IS the chain), but the identical single-{@code --target}
+   * wiring also covers a real-network producer following one relay — where forging on a stale tip
+   * is the #68/#137 orphan class. Announcing it at startup means an operator on a single-target
+   * real-network producer is never silently gate-open.
+   *
+   * @param networkTipSignalsWired whether a real network-tip signal source (the multi-peer {@code
+   *     LiveEpochNonce}) is wired — {@code true} ⇒ the gates are live and no warning is needed
+   * @return the warning to log, or empty when the tip signals are wired
+   */
+  public static Optional<String> gateOpenStartupWarning(boolean networkTipSignalsWired) {
+    if (networkTipSignalsWired) {
+      return Optional.empty();
+    }
+    return Optional.of(
+        "⚠️  --producer: no network-tip signal source (single --target / sole-producer path) —"
+            + " the caught-up, peer-ahead-by-height, tip-too-stale and fork-choice sync gates are"
+            + " ALL running GATE-OPEN (fail-open). Fine for a sole-producer devnet, but a"
+            + " real-network producer following one relay can forge on a stale tip (the #68/#137"
+            + " orphan class). Use --peers for multi-peer follow to arm the gates.");
+  }
+
   static void startBlockProducer(
       java.util.List<Path> poolKeysDirs,
       int protocolMajorArg,

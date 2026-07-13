@@ -2147,6 +2147,13 @@ public final class FullNodeMain {
       }
 
       if (producerMode) {
+        // FORGE-6: the single --target path wires () -> Long.MIN_VALUE tip signals, so every
+        // network-sync gate fails open (netFresh=true, following=false). Announce it loudly at
+        // startup so a real-network single-target producer is never silently gate-open (deliberate
+        // for a sole-producer devnet; a hazard when following one relay — the #68/#137 orphan
+        // class).
+        ProducerWiring.gateOpenStartupWarning(/* networkTipSignalsWired= */ liveEpochNonce != null)
+            .ifPresent(System.err::println);
         ProducerWiring.startBlockProducer(
             poolKeysDirs,
             producerProtocolMajor,
