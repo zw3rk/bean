@@ -86,11 +86,23 @@ public final class ForgeAdoptionTracker implements BlockSink {
 
   /**
    * How far past our block's slot the network must settle before we read the local-canonical
-   * verdict.
+   * verdict (the FIRST, provisional read).
    */
   static final long DEFAULT_GRACE_SLOTS = 120;
 
-  /** Backstop cap on tracked pending forges (normally each leaves on its verdict). */
+  /**
+   * FORGE-5: how many <b>followed blocks</b> the network must build past our slot before a verdict
+   * is <em>finalized</em> (the entry stops tracking, no further revision). A density-independent
+   * settle measure: the slot-based {@link #DEFAULT_GRACE_SLOTS} is ~6 blocks on preview/preprod but
+   * only 1-2 on leios (f=0.05), so a same-height fork battle could still be live at the first
+   * resolution — the verdict stays PROVISIONAL and is revised on a reorg until the network is this
+   * many blocks past, out of the reorg window. ~10 clears the volatile window on every net;
+   * counting blocks (not slots) means a low-density net's large inter-block gaps never finalize
+   * prematurely.
+   */
+  static final int DEFAULT_FINALIZE_BLOCKS = 10;
+
+  /** Backstop cap on tracked pending forges (normally each leaves once its verdict finalizes). */
   private static final int MAX_PENDING = 256;
 
   private static final HexFormat HEX = HexFormat.of();
@@ -179,6 +191,8 @@ public final class ForgeAdoptionTracker implements BlockSink {
   }
 
   private final long graceSlots;
+  // FORGE-5: the block-count finalization threshold (see DEFAULT_FINALIZE_BLOCKS).
+  private final int finalizeBlocks;
   private final Consumer<String> log;
   private final Consumer<AdoptionVerdict> verdictSink;
   // bean's own local-canonical chain: block-number N -> the hash it carries (empty if N absent).
@@ -198,6 +212,7 @@ public final class ForgeAdoptionTracker implements BlockSink {
       LongSupplier beanTipSlot) {
     this(
         DEFAULT_GRACE_SLOTS,
+        DEFAULT_FINALIZE_BLOCKS,
         System.out::println,
         ledger == null ? null : ledger::onAdoptionVerdict,
         localChainHashAtNumber,
@@ -210,13 +225,14 @@ public final class ForgeAdoptionTracker implements BlockSink {
       Consumer<String> log,
       LongFunction<Optional<byte[]>> localChainHashAtNumber,
       LongSupplier beanTipSlot) {
-    this(graceSlots, log, null, localChainHashAtNumber, beanTipSlot);
+    this(graceSlots, DEFAULT_FINALIZE_BLOCKS, log, null, localChainHashAtNumber, beanTipSlot);
   }
 
   /**
    * Full dependency-injection seam: injectable grace, log sink, structured verdict sink,
    * local-chain oracle and tip-slot source. Public so out-of-package tests (the #151 regression)
-   * can drive the verdict off a controlled local-canonical chain.
+   * can drive the verdict off a controlled local-canonical chain. Uses the {@link
+   * #DEFAULT_FINALIZE_BLOCKS} finalization threshold.
    */
   public ForgeAdoptionTracker(
       long graceSlots,
@@ -224,7 +240,25 @@ public final class ForgeAdoptionTracker implements BlockSink {
       Consumer<AdoptionVerdict> verdictSink,
       LongFunction<Optional<byte[]>> localChainHashAtNumber,
       LongSupplier beanTipSlot) {
+    this(
+        graceSlots, DEFAULT_FINALIZE_BLOCKS, log, verdictSink, localChainHashAtNumber, beanTipSlot);
+  }
+
+  /**
+   * FORGE-5 full DI seam: as above, but with an injectable {@code finalizeBlocks} threshold — the
+   * number of followed blocks past our slot after which the verdict is finalized (no further
+   * revision). Public so the FORGE-5 regression can drive the provisional/revise/finalize flow with
+   * a controlled block count.
+   */
+  public ForgeAdoptionTracker(
+      long graceSlots,
+      int finalizeBlocks,
+      Consumer<String> log,
+      Consumer<AdoptionVerdict> verdictSink,
+      LongFunction<Optional<byte[]>> localChainHashAtNumber,
+      LongSupplier beanTipSlot) {
     this.graceSlots = graceSlots;
+    this.finalizeBlocks = finalizeBlocks;
     this.log = log;
     this.verdictSink = verdictSink != null ? verdictSink : ignored -> {};
     this.localChainHashAtNumber = localChainHashAtNumber;
@@ -289,13 +323,19 @@ public final class ForgeAdoptionTracker implements BlockSink {
 
   @Override
   public void rollbackTo(LedgerPoint point) {
-    // A follow-side reorg is exactly when bean rolls back off an orphaned block; the
-    // local-canonical
-    // oracle re-reads the chain on the next sweep and reflects it. No state to unwind here.
+    // FORGE-5: a follow-side reorg is exactly when bean rolls back off an orphaned block. The
+    // local-canonical oracle re-reads the chain on the next sweep and reflects it — and because a
+    // verdict is now PROVISIONAL until finalized, a reorg that flips a resolved block's fate
+    // REVISES
+    // its verdict rather than being ignored (the old first-writer-wins terminal verdict). No state
+    // to
+    // unwind here; the sweep does the re-read.
   }
 
   /**
-   * Resolve every pending forge the network has now settled past, per the local-canonical chain.
+   * FORGE-5: resolve every pending forge the network has now settled past, per the local-canonical
+   * chain — emitting the first verdict and <b>revising</b> it if a later reorg flips the answer,
+   * until the network has built {@link #finalizeBlocks} blocks past our slot (finalization).
    */
   private void sweep() {
     long tip = networkTipSlot.get();
@@ -306,8 +346,22 @@ public final class ForgeAdoptionTracker implements BlockSink {
     for (Pending p : pending.values()) {
       boolean pastGrace = tip - graceSlots > p.slot; // tip > p.slot + grace, overflow-safe
       Verdict v = decide(pastGrace, live, classifyLocal(p));
-      if (v != Verdict.PENDING) {
-        resolve(p, v);
+      if (v == Verdict.PENDING) {
+        continue; // inside the volatile window / wedged follow / our chain lacks N — nothing yet
+      }
+      // Emit on the FIRST non-PENDING verdict and on any later CHANGE (a reorg flipped the
+      // local-canonical answer). The lastVerdict CAS makes each transition emit exactly once even
+      // under concurrent sweeps (applyBlock/onFollowed on the follow thread, onForged on a forge
+      // thread) — it replaces the old `pending.remove(...) == null` first-writer guard.
+      Verdict prev = p.lastVerdict.get();
+      if (prev != v && p.lastVerdict.compareAndSet(prev, v)) {
+        emit(p, v, /* revised= */ prev != Verdict.PENDING);
+      }
+      // Finalize once the network is finalizeBlocks blocks past our slot — the fork is out of the
+      // reorg window, so the verdict settles and the entry stops tracking (bounds memory). Counting
+      // FOLLOWED BLOCKS (competing), not slots, keeps this density-independent.
+      if (p.competing.get() >= finalizeBlocks) {
+        pending.remove(p.hashHex);
       }
     }
   }
@@ -323,25 +377,28 @@ public final class ForgeAdoptionTracker implements BlockSink {
         : LocalChainMatch.DIFFERS;
   }
 
-  /** Emit the verdict line for {@code p} and stop tracking it. First writer wins (idempotent). */
-  private void resolve(Pending p, Verdict verdict) {
-    if (pending.remove(p.hashHex) == null) {
-      return; // already resolved on another thread
-    }
+  /**
+   * FORGE-5: emit the verdict line + structured event for {@code p}. Called by {@link #sweep} once
+   * per verdict <em>transition</em> (guarded by the lastVerdict CAS), so a stable verdict never
+   * re-emits and a reorg emits a {@code [revised]} correction. Does NOT remove the entry —
+   * finalization (block-count) owns tracking lifecycle.
+   */
+  private void emit(Pending p, Verdict verdict, boolean revised) {
     long tip = networkTipSlot.get();
+    String suffix = revised ? " [revised]" : "";
     if (verdict == Verdict.ADOPTED) {
       long latency = Math.max(0, tip - p.slot);
       log.accept(
           String.format(
-              "📥 [adoption] our block %d slot %d %s ADOPTED (latency %ds)",
-              p.blockNo, p.slot, p.hashHex, latency));
+              "📥 [adoption] our block %d slot %d %s ADOPTED (latency %ds)%s",
+              p.blockNo, p.slot, p.hashHex, latency, suffix));
       emitVerdict(new AdoptionVerdict(p.blockNo, p.slot, p.hashHex, verdict, latency, 0L));
     } else {
       long reorgDepth = p.competing.get();
       log.accept(
           String.format(
-              "📥 [adoption] our block %d slot %d %s ORPHANED (reorg depth %d)",
-              p.blockNo, p.slot, p.hashHex, reorgDepth));
+              "📥 [adoption] our block %d slot %d %s ORPHANED (reorg depth %d)%s",
+              p.blockNo, p.slot, p.hashHex, reorgDepth, suffix));
       emitVerdict(new AdoptionVerdict(p.blockNo, p.slot, p.hashHex, verdict, 0L, reorgDepth));
     }
   }
@@ -368,6 +425,11 @@ public final class ForgeAdoptionTracker implements BlockSink {
     final long slot;
     final String hashHex;
     final AtomicLong competing = new AtomicLong(0);
+    // FORGE-5: the last verdict emitted for this forge (PENDING = none yet). A sweep emits only on
+    // a
+    // transition (CAS), so a stable verdict never re-emits and a reorg emits one [revised] line.
+    final java.util.concurrent.atomic.AtomicReference<Verdict> lastVerdict =
+        new java.util.concurrent.atomic.AtomicReference<>(Verdict.PENDING);
 
     Pending(long blockNo, long slot, String hashHex) {
       this.blockNo = blockNo;
