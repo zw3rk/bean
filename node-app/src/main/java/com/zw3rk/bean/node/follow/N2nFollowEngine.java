@@ -72,6 +72,20 @@ public final class N2nFollowEngine {
   public static final int CHECKPOINT_LADDER = 16;
 
   /**
+   * RELAY-3 non-landing bail-out: how many CONSECUTIVE fetched appends may fail to land (a false
+   * {@code addBlock}/{@code addHeader}/{@code reanchorAhead}) before the engine RETURNS so the
+   * caller's shell reconnects with a fresh intersect. A follow session whose cursor fell BESIDE the
+   * shared window tip (a concurrent writer moved the tip) keeps consuming RollForwards,
+   * BlockFetches every body, and drops them ALL — {@code received} advancing as if healthy while
+   * nothing lands. Left unbounded it holds the single upstream-admission permit forever, locking
+   * the producer's re-dials out (the leios "producer egress high, relay not carrying" signature).
+   * One full batch's worth of consecutive non-landing appends is the natural "this session is a
+   * zombie" threshold — far above any benign single-block non-link at a reorg boundary (which a
+   * RollBackward resolves).
+   */
+  public static final int MAX_CONSECUTIVE_NON_LANDING = FETCH_BATCH_BLOCKS;
+
+  /**
    * EGRESS re-anchor depth (#138 leios win-rate lever): the producer-dial-in EGRESS ({@link
    * FollowPolicy#boundedTipReanchor}) re-anchors to the producer's LEADING TIP whenever the
    * resolved resume point sits MORE than this many blocks below the producer's advertised tip —
@@ -275,6 +289,12 @@ public final class N2nFollowEngine {
     boolean cursorPositioned = false;
     List<BufferedHeader> batch = new ArrayList<>();
     int added = 0;
+    // RELAY-3: consecutive appends that did NOT land (a false addBlock/addHeader/reanchorAhead). A
+    // one-element holder so the flush helper can advance it. A landing resets it; reaching {@link
+    // #MAX_CONSECUTIVE_NON_LANDING} returns so the caller's shell reconnects with a fresh intersect
+    // — a session whose cursor fell beside the shared window tip must not fetch-and-drop forever
+    // while holding the single upstream-admission permit.
+    int[] nonLanding = {0};
 
     while (running.getAsBoolean()) {
       // Top up the pipeline: one request per available pre-tip block, capped at PIPELINE_DEPTH and
@@ -288,8 +308,10 @@ public final class N2nFollowEngine {
       if (update instanceof ChainSyncMessage.AwaitReply) {
         // A request reached the tip; its final Roll* still follows. Flush the run and wait — do NOT
         // count this as a reply (the request stays in flight). This is the load-bearing accounting.
-        added += flushBatch(sink, blockFetch, batch);
-        batch.clear();
+        added += flushTracking(sink, blockFetch, batch, nonLanding);
+        if (nonLanding[0] >= MAX_CONSECUTIVE_NON_LANDING) {
+          return added; // RELAY-3: appends never land — reconnect rather than fetch-and-drop
+        }
         continue;
       }
       inFlight--; // a final reply (Roll* / Done) for one in-flight request
@@ -313,8 +335,7 @@ public final class N2nFollowEngine {
             // NOT link our (behind) tail — anchor it AHEAD (kept, not linked), preserving the tail.
             // Every subsequent block links normally onto this new tip via the hot/cold split below.
             // Flush first so ordering is respected (a no-op here — batch is empty at re-anchor).
-            added += flushBatch(sink, blockFetch, batch);
-            batch.clear();
+            added += flushTracking(sink, blockFetch, batch, nonLanding);
             if (sink.reanchorAhead(
                 header.blockNo(),
                 header.slot(),
@@ -322,6 +343,9 @@ public final class N2nFollowEngine {
                 header.prevHash(),
                 rollForward.header())) {
               added++;
+              nonLanding[0] = 0;
+            } else if (++nonLanding[0] >= MAX_CONSECUTIVE_NON_LANDING) {
+              return added; // RELAY-3: re-anchor never lands — reconnect
             }
             reanchoring = false;
             continue; // never fall through to the link-checked hot/cold append for this block
@@ -336,8 +360,10 @@ public final class N2nFollowEngine {
             // the hot suffix, so `batch` is already empty and the flush is a no-op; it only bites
             // if
             // the upstream tip jumps forward mid-catch-up and reclassifies a just-buffered block.)
-            added += flushBatch(sink, blockFetch, batch);
-            batch.clear();
+            added += flushTracking(sink, blockFetch, batch, nonLanding);
+            if (nonLanding[0] >= MAX_CONSECUTIVE_NON_LANDING) {
+              return added; // RELAY-3: buffered appends never land — reconnect
+            }
             if (sink.addHeader(
                 header.blockNo(),
                 header.slot(),
@@ -345,6 +371,9 @@ public final class N2nFollowEngine {
                 header.prevHash(),
                 rollForward.header())) {
               added++;
+              nonLanding[0] = 0;
+            } else if (++nonLanding[0] >= MAX_CONSECUTIVE_NON_LANDING) {
+              return added; // RELAY-3: header appends never land — reconnect
             }
           } else {
             // HOT window: a recent block — buffer it for a ranged BlockFetch so the relay holds
@@ -352,8 +381,10 @@ public final class N2nFollowEngine {
             // re-serves) its FULL body without a per-consumer on-demand round-trip.
             batch.add(new BufferedHeader(rollForward.header(), header));
             if (flushHotBatchNow(batch.size(), target)) {
-              added += flushBatch(sink, blockFetch, batch);
-              batch.clear();
+              added += flushTracking(sink, blockFetch, batch, nonLanding);
+              if (nonLanding[0] >= MAX_CONSECUTIVE_NON_LANDING) {
+                return added; // RELAY-3: fetched bodies never land — reconnect
+              }
             }
           }
         }
@@ -424,6 +455,27 @@ public final class N2nFollowEngine {
    */
   public static boolean flushHotBatchNow(int bufferedBlocks, int pipelineTarget) {
     return bufferedBlocks >= FETCH_BATCH_BLOCKS || pipelineTarget == 1;
+  }
+
+  /**
+   * RELAY-3: {@link #flushBatch} the buffered hot-window bodies (clearing {@code batch}) AND track
+   * whether they LANDED. {@code nonLanding[0]} carries the running count of consecutive appends
+   * that did not land: a flush that lands at least one block resets it to 0 (the window is
+   * accepting our appends — a healthy session); an all-dropped flush advances it by the number
+   * attempted. The caller returns once it reaches {@link #MAX_CONSECUTIVE_NON_LANDING}. Returns the
+   * number landed.
+   */
+  static int flushTracking(
+      FollowSink sink, BlockFetchClient blockFetch, List<BufferedHeader> batch, int[] nonLanding) {
+    int attempted = batch.size();
+    int landed = flushBatch(sink, blockFetch, batch);
+    batch.clear();
+    if (landed > 0) {
+      nonLanding[0] = 0;
+    } else {
+      nonLanding[0] += attempted;
+    }
+    return landed;
   }
 
   /**
