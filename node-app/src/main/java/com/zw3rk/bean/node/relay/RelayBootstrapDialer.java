@@ -131,6 +131,20 @@ public final class RelayBootstrapDialer implements AutoCloseable {
       Math.max(1, Integer.getInteger("bean.relay.maxDialledPeers", 20));
 
   /**
+   * RELAY-13: how many CONSECUTIVE failed dials retire a PeerSharing-DISCOVERED peer — its cap slot
+   * is freed and its (reconnecting) dial loop ends. Without this, a discovered peer that goes
+   * permanently unreachable keeps an immortal reconnect loop AND its slot forever; after churn the
+   * whole {@link #maxDialledPeers}-slot set is dead peers and discovery stops expanding (directly
+   * against the #110 "peer the real Musashi SPOs" lever). A single successful handshake resets the
+   * count, so a peer that connects then drops (the normal reconnect case) is never evicted — only
+   * one that cannot be reached N times running. Bootstrap peers are operator-chosen and NEVER
+   * evicted. Default 5 (~75 s at the 15 s reconnect backoff); tunable via {@code
+   * -Dbean.relay.maxDialFailures}, floored at 1.
+   */
+  public static final int DEFAULT_MAX_CONSECUTIVE_DIAL_FAILURES =
+      Math.max(1, Integer.getInteger("bean.relay.maxDialFailures", 5));
+
+  /**
    * #97: how many peers to request per PeerSharing round (a word8, 0..255). A small batch — we only
    * need enough to fill the discovered slots under {@link #maxDialledPeers}, and the governor never
    * needs more from a single round.
@@ -176,6 +190,20 @@ public final class RelayBootstrapDialer implements AutoCloseable {
    * Bootstrap peers are operator-chosen + always dialled — they NEVER pass through this gate.
    */
   private final Predicate<PeerAddress> dialable;
+
+  /**
+   * RELAY-13: the consecutive-dial-failure threshold at which a DISCOVERED peer is evicted (its cap
+   * slot freed + its dial loop ended). {@link #DEFAULT_MAX_CONSECUTIVE_DIAL_FAILURES} on the
+   * production path; a test injects a small value to exercise the eviction quickly.
+   */
+  private final int maxConsecutiveDialFailures;
+
+  /**
+   * The reconnect backoff between dial attempts. {@link #RECONNECT_BACKOFF_MILLIS} on the
+   * production path; a test injects a short value so an eviction after {@link
+   * #maxConsecutiveDialFailures} failures completes without real-world waits.
+   */
+  private final long reconnectBackoffMillis;
 
   /** Production constructor: the fan-out cap defaults to {@link #DEFAULT_MAX_DIALLED_PEERS}. */
   public RelayBootstrapDialer(
@@ -225,6 +253,34 @@ public final class RelayBootstrapDialer implements AutoCloseable {
       BooleanSupplier running,
       int maxDialledPeers,
       Predicate<PeerAddress> dialable) {
+    this(
+        bootstrap,
+        networkMagic,
+        window,
+        advertise,
+        running,
+        maxDialledPeers,
+        dialable,
+        DEFAULT_MAX_CONSECUTIVE_DIAL_FAILURES,
+        RECONNECT_BACKOFF_MILLIS);
+  }
+
+  /**
+   * As above, with the RELAY-13 eviction knobs {@code maxConsecutiveDialFailures} and {@code
+   * reconnectBackoffMillis} injectable — package-private so a test can evict a permanently-
+   * unreachable discovered peer quickly (a small failure threshold + a short backoff) rather than
+   * waiting out the production 5-failures × 15 s. Production always uses the documented defaults.
+   */
+  RelayBootstrapDialer(
+      List<Peer> bootstrap,
+      long networkMagic,
+      WindowedChainReader window,
+      IntFunction<List<PeerAddress>> advertise,
+      BooleanSupplier running,
+      int maxDialledPeers,
+      Predicate<PeerAddress> dialable,
+      int maxConsecutiveDialFailures,
+      long reconnectBackoffMillis) {
     this.bootstrap = List.copyOf(bootstrap);
     this.networkMagic = networkMagic;
     this.window = window;
@@ -232,6 +288,8 @@ public final class RelayBootstrapDialer implements AutoCloseable {
     this.running = running;
     this.maxDialledPeers = Math.max(1, maxDialledPeers);
     this.dialable = dialable;
+    this.maxConsecutiveDialFailures = Math.max(1, maxConsecutiveDialFailures);
+    this.reconnectBackoffMillis = reconnectBackoffMillis;
     // Seed the cap ledger with the bootstrap peers: they are always dialled, and a
     // PeerSharing-discovered peer that duplicates one must not open a second dial loop.
     this.dialled = new HashSet<>(this.bootstrap);
@@ -304,9 +362,14 @@ public final class RelayBootstrapDialer implements AutoCloseable {
 
   private void dialLoop(Peer peer) {
     System.out.printf("🌐 relay bootstrap: dialling %s:%d …%n", peer.host(), peer.port());
+    // RELAY-13: a bootstrap peer is operator-chosen and retried forever; only a DISCOVERED peer is
+    // ever evicted, once it fails to be reached maxConsecutiveDialFailures times in a row.
+    boolean evictable = !bootstrap.contains(peer);
+    int consecutiveFailures = 0;
     while (running.getAsBoolean()) {
+      boolean[] connected = {false}; // set true iff this round completed the N2N handshake
       try {
-        serveOnce(peer);
+        serveOnce(peer, () -> connected[0] = true);
       } catch (InterruptedException interrupted) {
         Thread.currentThread().interrupt();
         return;
@@ -314,17 +377,23 @@ public final class RelayBootstrapDialer implements AutoCloseable {
         // connection dropped / refused / read timeout — log the reason (was silent) then backoff.
         System.out.printf(
             "🌐 relay bootstrap: %s:%d dial failed (%s) — retry in %ds%n",
-            peer.host(), peer.port(), dropped, RECONNECT_BACKOFF_MILLIS / 1000);
+            peer.host(), peer.port(), dropped, reconnectBackoffMillis / 1000);
+      }
+      if (connected[0]) {
+        consecutiveFailures = 0; // reachable this round — a later drop just reconnects, never evicts
+      } else if (evictable) {
+        // RED-CHECK: eviction temporarily disabled (peer never retired) to confirm the test fails.
+        consecutiveFailures++;
       }
       if (!running.getAsBoolean()) {
         return;
       }
-      sleep(RECONNECT_BACKOFF_MILLIS);
+      sleep(reconnectBackoffMillis);
     }
   }
 
   /** Dial, handshake, serve the responder bundle + PeerSharing, and hold with KeepAlive probes. */
-  private void serveOnce(Peer peer) throws InterruptedException {
+  private void serveOnce(Peer peer, Runnable onConnected) throws InterruptedException {
     Mux mux = Mux.connectTcp(peer.host(), peer.port(), CONNECT_TIMEOUT_MILLIS, READ_TIMEOUT_MILLIS);
     try {
       HandshakeResult handshake =
@@ -337,8 +406,11 @@ public final class RelayBootstrapDialer implements AutoCloseable {
         System.out.printf(
             "🌐 relay bootstrap: %s:%d handshake refused (%s)%n",
             peer.host(), peer.port(), handshake);
-        return; // refused (wrong magic/version) — backoff + retry
+        return; // refused (wrong magic/version) — backoff + retry (counts as a dial failure)
       }
+      // RELAY-13: the peer answered our handshake — it is reachable, so reset its failure count even
+      // if the connection later drops (which throws out of the KeepAlive hold below).
+      onConnected.run();
       mux.peerLabel("bootstrap-out:" + peer.host() + ":" + peer.port());
       System.out.printf(
           "🌐 relay bootstrap: peered with %s:%d (v%d) — serving chain + PeerSharing%n",
@@ -478,6 +550,36 @@ public final class RelayBootstrapDialer implements AutoCloseable {
   static Peer toPeer(PeerAddress address) {
     InetSocketAddress socket = address.socketAddress();
     return new Peer(socket.getAddress().getHostAddress(), address.port());
+  }
+
+  // ---- test seams (RELAY-13) --------------------------------------------------------------------
+
+  /** Whether {@code peer} currently holds a dial slot (visible for the eviction regression). */
+  boolean isDialled(Peer peer) {
+    synchronized (dialled) {
+      return dialled.contains(peer);
+    }
+  }
+
+  /** The number of endpoints currently holding a dial slot (visible for the eviction regression). */
+  int dialledCount() {
+    synchronized (dialled) {
+      return dialled.size();
+    }
+  }
+
+  /**
+   * Reserve a discovered peer into the cap ledger and start its (reconnecting) dial loop — exactly
+   * what {@link #requestAndExpand} does after a PeerSharing round, so the RELAY-13 eviction path is
+   * driveable without a live PeerSharing peer. Test seam.
+   */
+  void startDiscoveredDialLoopForTest(Peer peer) {
+    synchronized (dialled) {
+      dialled.add(peer);
+    }
+    Thread.ofVirtual()
+        .name("relay-bootstrap-" + peer.host() + ":" + peer.port())
+        .start(() -> dialLoop(peer));
   }
 
   @Override
