@@ -148,6 +148,14 @@ public final class ChainDbChainReader implements ChainReader {
           .or(() -> chainDb.next(null))
           .map(b -> new ServedHeader(pointOf(b), b.header()));
     }
+    // DIFF-3: mirror the findIntersect origin guard. A strict (non-backfill) reader on a
+    // snapshot-bootstrapped / front-pruned store must NOT serve its oldest retained block (the
+    // snapshot base) as the block-after-origin — that header's prevHash is unlinkable, so an
+    // origin-cursor peer would get a broken chain. The relayBackfill origin case was handled above;
+    // a genesis-holding store falls through (next(null) = block 0, a genuine origin successor).
+    if (cursor.isOrigin() && !chainDb.holdsGenesis()) {
+      return Optional.empty();
+    }
     byte[] afterHash = cursor.isOrigin() ? null : cursor.hash();
     return chainDb.next(afterHash).map(b -> new ServedHeader(pointOf(b), b.header()));
   }
