@@ -175,6 +175,14 @@ forge_followback_rate <- function(path) {
   if (is.null(path) || !file.exists(path)) return(NULL)
   f <- tryCatch(read.csv(path, stringsAsFactors = FALSE, strip.white = TRUE), error = function(e) NULL)
   if (is.null(f) || nrow(f) == 0 || !all(c("eligible_led", "adopted") %in% names(f))) return(NULL)
+  # FORGE-7: a forged slot now emits a pending row on the forge AND a resolved row on the verdict,
+  # both keyed by the same hash. Dedupe by hash keeping the LAST occurrence (the verdict supersedes
+  # the pending), else a resolved slot would double-count the eligible-led denominator. Rows with no
+  # hash (non-forged skips) are never deduped.
+  if ("hash" %in% names(f)) {
+    h <- trimws(as.character(f$hash))
+    f <- f[h == "" | !duplicated(h, fromLast = TRUE), , drop = FALSE]
+  }
   elig <- tolower(trimws(as.character(f$eligible_led))) == "true"
   if (!any(elig)) return(NULL)
   adopted <- sum(tolower(trimws(as.character(f$adopted[elig]))) == "true")

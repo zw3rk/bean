@@ -38,8 +38,13 @@ import java.util.function.Consumer;
  * led slot, with {@code eligible_led=true} as the denominator and {@code adopted=true} as the
  * numerator.
  *
- * <p>Forged slots are held pending until the adoption tracker resolves ADOPTED/ORPHANED. Led slots
- * that never produced a block are terminal immediately and carry the producer skip reason.
+ * <p>Forged slots are recorded twice (FORGE-7): a durable {@code adoption_status=pending} row the
+ * instant the block is forged (so the led slot survives a restart / wedged follow — it stays in the
+ * eligible-led denominator even if the verdict never arrives), then a final ADOPTED/ORPHANED row
+ * once the adoption tracker resolves it. Both rows carry the same hash, so the offline #152
+ * pipeline dedupes by hash and the verdict row supersedes the pending one; the pending row's {@code
+ * adopted=""} keeps it out of the win-rate numerator. Led slots that never produced a block are
+ * terminal immediately and carry the producer skip reason.
  */
 public final class ForgeAdoptionLedger {
 
@@ -63,8 +68,12 @@ public final class ForgeAdoptionLedger {
     this(network, null);
   }
 
-  /** Test seam: rows are sent directly to {@code rowSink}, with no header/file I/O. */
-  ForgeAdoptionLedger(Consumer<String> rowSink) {
+  /**
+   * Test/DI seam: rows are sent directly to {@code rowSink}, with no header/file I/O. Public so
+   * out-of-package regression tests (e.g. the FORGE-7 restart-durability pin) can capture the exact
+   * rows written, mirroring {@link ForgeAdoptionTracker}'s public verdict-sink seam.
+   */
+  public ForgeAdoptionLedger(Consumer<String> rowSink) {
     this(null, rowSink);
   }
 
@@ -108,6 +117,34 @@ public final class ForgeAdoptionLedger {
       if (pendingByHash.size() > MAX_PENDING) {
         evictOldest();
       }
+      // FORGE-7: write a DURABLE pending row the instant the block is forged, BEFORE the network
+      // verdict resolves. The old path wrote the KPI row only on the verdict, so a restart (deploys
+      // are frequent + lockstep) or a wedged follow dropped every in-flight forge — the led slot
+      // vanished from the CSV entirely (neither denominator nor numerator), biasing the KPI exactly
+      // when adoption is worst. The pending row carries hash + slot so the offline #152 pipeline
+      // dedupes by hash and the later verdict row supersedes it; it carries eligible_led so a
+      // forged-but-unresolved slot still counts in the denominator; and its adopted="" keeps it out
+      // of the win-rate numerator (only an ADOPTED verdict row counts). onAdoptionVerdict later
+      // appends the resolved row for the same hash.
+      writeRow(
+          csvRow(
+              tsIso,
+              network,
+              slot,
+              shortPool,
+              eligibleLed,
+              reasonName(reason),
+              true,
+              Long.toString(b.blockNo()),
+              hashHex,
+              "pending",
+              "pending",
+              "",
+              "",
+              "",
+              "",
+              "",
+              ""));
       return;
     }
 

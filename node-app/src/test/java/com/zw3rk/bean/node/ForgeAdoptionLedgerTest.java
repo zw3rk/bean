@@ -45,7 +45,7 @@ final class ForgeAdoptionLedgerTest {
   }
 
   @Test
-  void adoptedForgeFinalizesOneEligibleLedSlotRow() {
+  void adoptedForgeWritesPendingRowThenFinalizesEligibleLedSlot() {
     List<String> rows = new ArrayList<>();
     ForgeAdoptionLedger ledger = new ForgeAdoptionLedger(rows::add);
     byte[] hash = hash(1);
@@ -58,15 +58,29 @@ final class ForgeAdoptionLedgerTest {
         Boolean.TRUE,
         Optional.of(forged(4398374L, 115230955L, hash)),
         "2026-07-04T00:00:00Z");
-    assertTrue(rows.isEmpty(), "a forged slot is finalized only once the network verdict arrives");
+    // FORGE-7: a DURABLE pending row lands the instant the block is forged — before any verdict —
+    // so
+    // the led slot survives a restart / wedged follow and stays in the eligible-led denominator.
+    assertEquals(1, rows.size(), "a pending row is written the instant the block is forged");
+    String[] pend = rows.get(0).trim().split(",", -1);
+    assertEquals(17, pend.length, rows.get(0));
+    assertEquals("115230955", pend[2], "pending row carries the slot (dedupe/join key)");
+    assertEquals("true", pend[4], "pending row counts in the eligible-led denominator");
+    assertEquals("true", pend[6], "forged");
+    assertEquals(
+        HexFormat.of().formatHex(hash), pend[8], "pending row carries the hash (dedupe key)");
+    assertEquals("pending", pend[10], "adoption_status=pending");
+    assertEquals(
+        "", pend[11], "pending is NEVER counted in the win-rate numerator (adopted != true)");
 
     ledger.onAdoptionVerdict(
         new ForgeAdoptionTracker.AdoptionVerdict(
             4398374L, 115230955L, HexFormat.of().formatHex(hash), Verdict.ADOPTED, 4L, 0L));
 
-    assertEquals(1, rows.size());
-    String[] c = rows.get(0).trim().split(",", -1);
-    assertEquals(17, c.length, rows.get(0));
+    assertEquals(
+        2, rows.size(), "the verdict appends a resolved row for the same hash (#152 dedupes)");
+    String[] c = rows.get(1).trim().split(",", -1);
+    assertEquals(17, c.length, rows.get(1));
     assertEquals("preview", c[1]);
     assertEquals("115230955", c[2]);
     assertEquals("deadbeefcafef00d", c[3]);
@@ -170,12 +184,16 @@ final class ForgeAdoptionLedgerTest {
         Boolean.TRUE,
         Optional.of(forged(88L, 200L, hash)),
         "T");
+    // FORGE-7: the pending row is written first (durable denominator), then the verdict row.
+    assertEquals(1, rows.size(), "pending row written on forge");
+    assertEquals("pending", rows.get(0).trim().split(",", -1)[10]);
+
     ledger.onAdoptionVerdict(
         new ForgeAdoptionTracker.AdoptionVerdict(
             88L, 200L, HexFormat.of().formatHex(hash), Verdict.ORPHANED, 0L, 5L));
 
-    assertEquals(1, rows.size());
-    String[] c = rows.get(0).trim().split(",", -1);
+    assertEquals(2, rows.size(), "the verdict appends the resolved row");
+    String[] c = rows.get(1).trim().split(",", -1);
     assertEquals("local-canonical", c[9]);
     assertEquals("orphaned", c[10]);
     assertEquals("false", c[11], "orphaned led slot stays denominator-only");
