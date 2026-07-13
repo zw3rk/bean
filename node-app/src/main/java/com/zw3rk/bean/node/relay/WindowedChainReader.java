@@ -281,7 +281,7 @@ public final class WindowedChainReader implements ChainReader, FollowSink, AutoC
       Entry tip = window.peekLast();
       if (tip != null && blockNo <= tip.blockNo()) {
         return false; // advance-only: never rewrite the tail, never drive off an equal/behind
-                      // sibling
+        // sibling
       }
       window.clear();
       byHash.clear();
@@ -491,6 +491,22 @@ public final class WindowedChainReader implements ChainReader, FollowSink, AutoC
       }
     }
     return Optional.of(body);
+  }
+
+  /**
+   * DIFF-1: whether {@code cursor} is still on the served window — the disambiguator the {@code
+   * ChainSyncResponder} needs to tell an at-tip park from an un-serveable cursor when {@link
+   * #nextHeader} is empty. A cursor is serveable iff we can resolve it to a held point (the tip, or
+   * an interior block whose successor simply has not arrived), which is exactly {@link
+   * #findIntersect} on the single cursor: it also encodes ADR-0020 (origin serveable only while we
+   * hold genesis). The three un-serveable cases collapse to an empty intersection: an origin cursor
+   * on a non-archival window, a cursor that fell off the back, and a cursor the window was
+   * re-anchored past — for all three the responder ends so the peer reconnects and re-intersects,
+   * rather than wedging in an unbounded MustReply park.
+   */
+  @Override
+  public synchronized boolean servesCursor(Point cursor) {
+    return findIntersect(List.of(cursor)).isPresent();
   }
 
   @Override

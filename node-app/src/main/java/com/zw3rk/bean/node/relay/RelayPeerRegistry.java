@@ -78,6 +78,14 @@ public final class RelayPeerRegistry {
   // merely mid-catch-up), so `ext-parked` is the sharpest retire-socat readiness number. Fed by the
   // per-peer reader's onAwaitTip/onTipAvailable hooks; a label is also dropped on disconnect.
   private final Set<String> parkedLabels = new HashSet<>();
+  // DIFF-1: a monotonic count of connections ENDED because their ChainSync cursor became
+  // un-serveable (off our chain, no rollback we could offer) — the responder collapsed the mux so
+  // the peer reconnects and re-intersects. Split OUT of `parkedLabels` so an off-chain wedge never
+  // inflates the parked-at-tip readiness gauge: such a peer is not "following us at the tip", it is
+  // churning through a reconnect. A lifetime counter (not a live gauge) because, with the DIFF-1
+  // fix, an un-serveable peer no longer lingers — it ends at once — so the meaningful signal is the
+  // RATE of these ends (window churn / non-archival re-anchor pressure), not a standing count.
+  private long parkedUnserveable;
   // Total live connections (counts every connection, including duplicates from one host).
   private int activeConnections;
 
@@ -138,6 +146,18 @@ public final class RelayPeerRegistry {
     }
   }
 
+  /**
+   * DIFF-1: this connection is ENDING because its ChainSync cursor is un-serveable (off our chain,
+   * no rollback). Drop any parked-at-tip mark (it is not following us in real time) and count it in
+   * the distinct parked-unserveable total, so the readiness gauge stays honest.
+   */
+  public void onUnserveable(String peerLabel) {
+    synchronized (lock) {
+      parkedLabels.remove(peerLabel);
+      parkedUnserveable++;
+    }
+  }
+
   /** An immutable, point-in-time count of the inbound surface for one heartbeat. */
   public Snapshot snapshot() {
     synchronized (lock) {
@@ -161,7 +181,8 @@ public final class RelayPeerRegistry {
           externalParkedHosts.add(hostKey(label));
         }
       }
-      return new Snapshot(externalParkedHosts.size(), external, internal, activeConnections);
+      return new Snapshot(
+          externalParkedHosts.size(), external, internal, activeConnections, parkedUnserveable);
     }
   }
 
@@ -204,9 +225,16 @@ public final class RelayPeerRegistry {
    *     retire-socat readiness number
    * @param internalPeers distinct fly-6PN swarm siblings ({@code fdaa:}) currently connected
    * @param activeConnections total live inbound connections (duplicates from one host counted)
+   * @param parkedUnserveable lifetime count of connections ended for an un-serveable cursor
+   *     (DIFF-1) — split out of {@code externalParkedPeers} so an off-chain wedge never inflates
+   *     the parked-at-tip readiness signal
    */
   public record Snapshot(
-      int externalParkedPeers, int externalPeers, int internalPeers, int activeConnections) {}
+      int externalParkedPeers,
+      int externalPeers,
+      int internalPeers,
+      int activeConnections,
+      long parkedUnserveable) {}
 
   /**
    * Classify a peer label as an internal fly-6PN swarm sibling. True iff the address is in the fly

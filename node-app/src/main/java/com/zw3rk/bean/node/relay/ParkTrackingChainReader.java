@@ -61,6 +61,23 @@ final class ParkTrackingChainReader implements ChainReader {
     delegate.onTipAvailable();
   }
 
+  @Override
+  public boolean servesCursor(Point cursor) {
+    // DIFF-1: forward the on-chain check so the responder ends (not parks) on an un-serveable
+    // cursor. Without this override the ChainReader identity default (true) would dispatch on THIS
+    // decorator, hiding the window's real off-chain / non-archival state and re-opening the wedge.
+    return delegate.servesCursor(cursor);
+  }
+
+  @Override
+  public void onUnserveableCursor(Point cursor) {
+    // DIFF-1 gauge split: this peer is ending on an un-serveable cursor — move it OUT of the
+    // parked-at-tip set into a distinct parked-unserveable count, so a wedged-off-chain peer never
+    // inflates the retire-socat readiness signal (`ext-parked`).
+    registry.onUnserveable(peer);
+    delegate.onUnserveableCursor(cursor);
+  }
+
   // ---- everything else: forward verbatim so the window's behaviour is preserved ---------------
 
   @Override

@@ -81,6 +81,37 @@ public interface ChainReader {
   }
 
   /**
+   * Whether {@code cursor} is still a point on our <em>current</em> chain — the disambiguator the
+   * {@code ChainSyncResponder} needs when {@link #nextHeader} returns empty (DIFF-1). An empty
+   * {@code nextHeader} has two very different meanings that {@code nextHeader} alone cannot tell
+   * apart: (a) the cursor is <b>at our tip</b> (on chain, its successor simply has not been
+   * produced yet) — a legitimate MustReply park, hold the reply open; or (b) the cursor is
+   * <b>un-serveable</b> — off our chain with no rollback we can offer (an origin cursor on a
+   * non-archival window that no longer holds genesis, or a cursor that fell off the back of / was
+   * re-anchored past the window). Case (b) has no protocol exit: a ChainSync client never
+   * re-intersects mid-stream, so parking there wedges the peer forever, holding its slot and
+   * poisoning the parked-at-tip gauge. The responder consults this to END on case (b) instead — the
+   * mux collapse forces an honest peer to reconnect and re-intersect.
+   *
+   * <p>The default returns {@code true} (serveable — park), which is correct for an append-only /
+   * static reader that never strands a cursor (it retains all served history and never re-anchors
+   * past a peer). A bounded, non-archival reader (the relay's {@code WindowedChainReader})
+   * overrides it to report {@code false} for the three off-chain cases above.
+   */
+  default boolean servesCursor(Point cursor) {
+    return true;
+  }
+
+  /**
+   * Notification that {@link #servesCursor} was {@code false} for {@code cursor} and the responder
+   * is ENDING for that peer (DIFF-1) — an un-serveable cursor the peer must reconnect to recover
+   * from. The default is a no-op; the relay's park-tracking decorator overrides it to move the peer
+   * out of the parked-at-tip gauge into a distinct parked-unserveable count, so a wedged-off-chain
+   * peer never inflates the retire-socat readiness signal.
+   */
+  default void onUnserveableCursor(Point cursor) {}
+
+  /**
    * Notification that the header at {@code point} was just rolled forward to a peer over ChainSync
    * (an <em>announce</em>). Called only by the ChainSync server when it sends a {@code
    * MsgRollForward} — never by BlockFetch's internal cursor walk — so it is an unambiguous announce

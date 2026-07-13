@@ -99,7 +99,14 @@ public final class ChainSyncResponder {
             return;
           }
           case ChainSyncRequest.FindIntersect find -> handleIntersect(find);
-          case ChainSyncRequest.RequestNext ignored -> handleNext();
+          case ChainSyncRequest.RequestNext ignored -> {
+            if (!handleNext()) {
+              // DIFF-1: the peer's cursor is un-serveable (off our chain, no rollback we can
+              // offer). END the responder — MUX-W2 collapses the connection, forcing the peer to
+              // reconnect and re-intersect, rather than wedging it in an unbounded MustReply park.
+              return;
+            }
+          }
         }
       }
     } catch (MuxException disconnected) {
@@ -123,14 +130,19 @@ public final class ChainSyncResponder {
     channel.send(ChainSync.intersectFound(intersection, reader.tip()));
   }
 
-  private void handleNext() {
+  /**
+   * Serve one RequestNext. Returns {@code true} to keep serving, or {@code false} to END the
+   * responder (DIFF-1: the peer's cursor is un-serveable — off our chain with no rollback we can
+   * offer — so parking would wedge it forever; ending collapses the mux and forces a reconnect).
+   */
+  private boolean handleNext() {
     // Consumer observability (#48): record the peer's poll cadence on every RequestNext, before we
     // answer — covers the rollback request below (which serves no header) too. A no-op by default.
     reader.onRequestNext();
     if (rollbackPending) {
       rollbackPending = false;
       channel.send(ChainSync.rollBackward(cursor, reader.tip()));
-      return;
+      return true;
     }
     // Reorg detection: if our chain rolled back past the peer's cursor (a fork dropped the block it
     // was synced to), a RollBackward to the common ancestor must precede any further roll forward
@@ -141,26 +153,41 @@ public final class ChainSyncResponder {
     if (reorg.isPresent()) {
       cursor = reorg.get();
       channel.send(ChainSync.rollBackward(cursor, reader.tip()));
-      return;
+      return true;
     }
     ChainReader.ServedHeader header = reader.nextHeader(cursor).orElse(null);
     if (header == null) {
+      // DIFF-1: an empty nextHeader is either AT OUR TIP (serveable — park) or UN-SERVEABLE (the
+      // cursor is off our chain and rollbackPoint above gave us nothing to roll it back to: an
+      // origin cursor on a non-archival window, or a cursor that fell off the back / was
+      // re-anchored past). A ChainSync client never re-intersects mid-stream, so parking on an
+      // un-serveable cursor wedges it forever. End instead — the mux collapse forces a reconnect.
+      if (!reader.servesCursor(cursor)) {
+        reader.onUnserveableCursor(cursor);
+        return false;
+      }
       // The peer has caught up to our tip. Enter MustReply: send AwaitReply, then hold the reply
       // open until our chain grows and roll forward. We keep agency here and must NOT loop back to
       // receive — the client is already blocked waiting for our roll, so receiving would deadlock
-      // both sides (review H-3). awaitNextHeader returns null on peer disconnect OR a reorg that
-      // dropped our cursor while we were parked — the latter we answer with a RollBackward.
+      // both sides (review H-3). awaitNextHeader returns null on peer disconnect OR a reorg / a
+      // re-anchor that dropped our cursor while we were parked.
       channel.send(ChainSync.awaitReply());
       header = awaitNextHeader();
       if (header == null) {
-        // Distinguish a reorg-while-parked (roll the peer back) from a real disconnect (return).
+        // The wait ended without a header. Distinguish a reorg-while-parked (roll the peer back and
+        // keep serving) from an un-serveable cursor or a real disconnect (END — DIFF-1: the peer is
+        // now off our chain with no rollback we can offer, and cannot re-intersect mid-stream).
         Optional<Point> parkedReorg =
             channel.isOpen() ? reader.rollbackPoint(cursor) : Optional.empty();
         if (parkedReorg.isPresent()) {
           cursor = parkedReorg.get();
           channel.send(ChainSync.rollBackward(cursor, reader.tip()));
+          return true;
         }
-        return;
+        if (channel.isOpen() && !reader.servesCursor(cursor)) {
+          reader.onUnserveableCursor(cursor); // parked, then the tail dropped past our cursor
+        }
+        return false;
       }
     }
     cursor = header.point();
@@ -169,6 +196,7 @@ public final class ChainSyncResponder {
     // times forge→announce here. Unambiguous (only ChainSync sends RollForward) and covers both the
     // catch-up (nextHeader) and tip-follow (awaitNextHeader) paths, which both reach this send.
     reader.onServedForward(header.point());
+    return true;
   }
 
   /**
@@ -190,6 +218,15 @@ public final class ChainSyncResponder {
         // peer back (awaitNextHeader would otherwise wait forever for a header past a vanished
         // cursor). Checked each LIVENESS_RECHECK tick — adds no latency to the roll-forward path.
         if (reader.rollbackPoint(cursor).isPresent()) {
+          return null;
+        }
+        // DIFF-1: a re-anchor may have dropped the whole tail PAST our cursor while we were parked
+        // —
+        // then rollbackPoint is also empty (nothing to roll back to) yet nextHeader will never
+        // yield. Bail so handleNext ENDS the responder rather than parking forever for a header
+        // past
+        // a cursor that is no longer on our chain.
+        if (!reader.servesCursor(cursor)) {
           return null;
         }
         Optional<ChainReader.ServedHeader> header =

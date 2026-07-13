@@ -182,6 +182,18 @@ public final class LoggingChainReader implements ChainReader {
   }
 
   @Override
+  public boolean servesCursor(Point cursor) {
+    // DIFF-1: forward so the responder consults the real window's on-chain check (not the identity
+    // default) to distinguish an at-tip park from an un-serveable cursor.
+    return delegate.servesCursor(cursor);
+  }
+
+  @Override
+  public void onUnserveableCursor(Point cursor) {
+    delegate.onUnserveableCursor(cursor);
+  }
+
+  @Override
   public void onServedForward(Point point) {
     // Diffusion announce (#59): the ChainSync server calls this for every RollForward — tip-follow
     // AND catch-up — and never BlockFetch's cursor walk, so it captures the forge→announce for any
