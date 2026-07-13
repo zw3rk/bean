@@ -96,6 +96,16 @@ final class ParkTrackingChainReader implements ChainReader {
   }
 
   @Override
+  public Optional<byte[]> peekBlock(Point point) {
+    // DIFF-2: forward the BlockFetch preflight probe to the delegate's non-observing peek. Without
+    // this override the ChainReader default (peekBlock -> block) dispatches on THIS decorator, so
+    // the preflight would route ParkTrackingChainReader.block -> LoggingChainReader.block ->
+    // diffusion.onPull — double-counting every served block and recording phantom pulls for ranges
+    // refused mid-preflight, inflating the relay-diffusion CSV.
+    return delegate.peekBlock(point);
+  }
+
+  @Override
   public List<byte[]> blockRange(Point from, Point to) {
     return delegate.blockRange(from, to);
   }
