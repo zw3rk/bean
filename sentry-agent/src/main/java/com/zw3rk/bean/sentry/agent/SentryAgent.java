@@ -57,6 +57,13 @@ public final class SentryAgent implements AutoCloseable {
   /** How often the governor tops up a network's follow set toward its target. */
   private static final long GOVERNOR_INTERVAL_MILLIS = 2_000;
 
+  /**
+   * How often the governor re-resolves the seed DNS names (SENTRY-7), so a long-running sentry
+   * recovers a rotated backbone DNS without a restart. Far coarser than the top-up tick — DNS TTLs
+   * are minutes and re-resolution does blocking lookups.
+   */
+  private static final long SEED_RERESOLVE_INTERVAL_MILLIS = 300_000; // 5 min
+
   /** How often to print a one-line activity heartbeat to stderr (visible in `fly logs`). */
   private static final long HEARTBEAT_INTERVAL_MILLIS = 30_000;
 
@@ -264,6 +271,17 @@ public final class SentryAgent implements AutoCloseable {
     return expandSeeds(seeds, java.net.InetAddress::getAllByName);
   }
 
+  /**
+   * Re-resolve {@code seeds} and offer the freshly-resolved addresses to {@code pool} (SENTRY-7).
+   * The pool dedups, so already-known IPs are ignored and only a rotated / new backbone IP is
+   * queued — letting a long-running sentry recover a DNS rotation without a restart. Does blocking
+   * DNS, so it is called only from the governor's coarse re-resolve tick, never a hot path. (The
+   * PeerSelectionOutbound path manages its own roots; this covers the deployed legacy PeerPool path.)
+   */
+  static void reResolveInto(PeerPool pool, List<PeerAddress> seeds, HostResolver resolver) {
+    pool.discovered(expandSeeds(seeds, resolver));
+  }
+
   static List<PeerAddress> expandSeeds(List<PeerAddress> seeds, HostResolver resolver) {
     java.util.LinkedHashSet<PeerAddress> out = new java.util.LinkedHashSet<>();
     for (PeerAddress seed : seeds) {
@@ -372,7 +390,14 @@ public final class SentryAgent implements AutoCloseable {
    * fresh peer.
    */
   private void governorLoop(FollowGroup g) {
+    long nextReResolve = System.currentTimeMillis() + SEED_RERESOLVE_INTERVAL_MILLIS;
     while (running.get()) {
+      // SENTRY-7: periodically re-resolve the seed DNS names and offer any rotated/new backbone IPs
+      // to the pool, so a DNS rotation is recovered without a restart (the pool dedups the rest).
+      if (System.currentTimeMillis() >= nextReResolve) {
+        reResolveInto(g.pool, g.unit.peers(), java.net.InetAddress::getAllByName);
+        nextReResolve = System.currentTimeMillis() + SEED_RERESOLVE_INTERVAL_MILLIS;
+      }
       while (g.activeFollowers.get() < g.unit.targetPeers()) {
         Optional<PeerAddress> next = g.pool.claim();
         if (next.isEmpty()) {
