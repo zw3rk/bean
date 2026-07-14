@@ -1,0 +1,99 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.network.protocols.regression;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.network.protocols.handshake.Handshake;
+import com.zw3rk.bean.network.protocols.handshake.HandshakeException;
+import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
+import java.lang.foreign.MemorySegment;
+import org.junit.jupiter.api.Test;
+
+/**
+ * Live Musashi (magic-164) nodes — and any newer leios-era cardano-node — propose N2N versionData
+ * with a fifth trailing element. Bean's serve path rejected the WHOLE handshake with
+ * "versionData: expected arity 2 or 4, got 5", so no modern node could ever connect, fetch our
+ * chain, or adopt our forged blocks (observed fleet-wide on the relay fan-outs and the leios
+ * producer, 2026-07-14). Postel: read the four known fields, skip trailing extension fields; a
+ * later trailing field must never poison the entries that follow it in the proposal map.
+ */
+final class Regression_handshake_versiondata_arity5_rejected {
+
+  /** Propose map {14 => arity-5 data, 15 => arity-4 data}: both entries must decode. */
+  @Test
+  void arity5VersionDataIsAcceptedAndTrailingFieldSkipped() {
+    CborWriter w = new CborWriter();
+    w.writeArrayHeader(2).writeUInt(0); // MsgProposeVersions
+    w.writeMapHeader(2);
+    w.writeUInt(14); // v14 with a trailing 5th element (leios flag)
+    w.writeArrayHeader(5).writeUInt(164).writeBool(false).writeUInt(1).writeBool(false)
+        .writeBool(true);
+    w.writeUInt(15); // v15 with the plain 4-element shape — must survive the skip above
+    w.writeArrayHeader(4).writeUInt(164).writeBool(false).writeUInt(2).writeBool(false);
+
+    var versions =
+        Handshake.decodeProposal(new CborReader(MemorySegment.ofArray(w.toByteArray())));
+
+    assertEquals(2, versions.size());
+    assertEquals(164, versions.get(14).networkMagic());
+    assertEquals(1, versions.get(14).peerSharing());
+    assertFalse(versions.get(14).query());
+    assertEquals(164, versions.get(15).networkMagic()); // positional integrity after the skip
+    assertEquals(2, versions.get(15).peerSharing());
+  }
+
+  /** The client path hits the same decoder: an accept reply with arity-5 data must parse. */
+  @Test
+  void acceptVersionWithArity5DataIsAccepted() {
+    CborWriter w = new CborWriter();
+    w.writeArrayHeader(3).writeUInt(1).writeUInt(14); // MsgAcceptVersion v14
+    w.writeArrayHeader(5).writeUInt(164).writeBool(false).writeUInt(1).writeBool(false)
+        .writeBool(true);
+
+    HandshakeResult result =
+        Handshake.decodeResponse(new CborReader(MemorySegment.ofArray(w.toByteArray())));
+
+    var accepted = assertInstanceOf(HandshakeResult.Accepted.class, result);
+    assertEquals(14, accepted.version());
+    assertEquals(164, accepted.data().networkMagic());
+  }
+
+  /** Truly malformed shapes (arity 3, arity 1) must still be rejected loudly. */
+  @Test
+  void arity3And1VersionDataStillRejected() {
+    for (int arity : new int[] {1, 3}) {
+      CborWriter w = new CborWriter();
+      w.writeArrayHeader(2).writeUInt(0);
+      w.writeMapHeader(1);
+      w.writeUInt(14);
+      w.writeArrayHeader(arity).writeUInt(164);
+      if (arity == 3) {
+        w.writeBool(false).writeUInt(1);
+      }
+      byte[] bytes = w.toByteArray();
+      assertThrows(
+          HandshakeException.class,
+          () -> Handshake.decodeProposal(new CborReader(MemorySegment.ofArray(bytes))));
+    }
+  }
+}

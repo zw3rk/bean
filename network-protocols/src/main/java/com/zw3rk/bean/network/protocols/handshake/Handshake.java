@@ -207,8 +207,12 @@ public final class Handshake {
 
   private static VersionData decodeVersionData(CborReader r) {
     long arity = r.readArrayHeader();
-    if (arity != 2 && arity != 4) {
-      throw new HandshakeException("versionData: expected arity 2 or 4, got " + arity);
+    // Postel: arity 2 (pre-v11) and 4 (v11+) are the known shapes; newer leios-era nodes append
+    // extension fields (live Musashi peers send arity 5). Read the four fields we understand and
+    // skip the rest — rejecting the whole handshake over a trailing field locks every modern node
+    // out of fetching our chain. Arity 3 (and <2) stays a loud malformed-shape error.
+    if (arity != 2 && arity < 4) {
+      throw new HandshakeException("versionData: expected arity 2 or 4+, got " + arity);
     }
     long magic = r.readUInt();
     boolean initiatorOnly = r.readBool();
@@ -217,6 +221,9 @@ public final class Handshake {
     if (arity >= 4) {
       peerSharing = (int) r.readUInt();
       query = r.readBool();
+      for (long i = 4; i < arity; i++) {
+        r.skipValue(); // unknown trailing extension field
+      }
     }
     return new VersionData(magic, initiatorOnly, peerSharing, query);
   }
