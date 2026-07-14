@@ -2780,18 +2780,19 @@ public final class FullNodeMain {
   }
 
   /**
-   * The Linear Leios parameters in force on the devnet (CIP-0164 §10). {@code L_hdr=2} ⇒ a 6-slot
-   * equivocation window (votes start ~6 s after an EB on the 1-second slots of the magic-42
-   * devnet), with {@code L_vote=20 / L_diff=40} ⇒ a {@code 3·2+20+40 = 66}-slot
-   * certificate-inclusion window. The wide inclusion window is deliberate: blocks arrive ~every 1/f
-   * = 20 slots (f=0.05, two pools), so a cert finalized on the forge tick after the one that
-   * announced the EB must still be embeddable — 66 slots comfortably spans a couple of inter-block
-   * gaps, where the offline gate's tight 14-slot window (a single synchronous forge) would not.
-   * σ_c=1/1 (the whole stake is on the committee) + τ=3/4 quorum. PIN-AT-BUILD: the values are
-   * governance-tunable; the arithmetic is stable. Used only when {@code --leios-produce} is set.
+   * The Linear Leios parameters in force on the live magic-164 <b>Musashi respin</b> net
+   * (prototype-2026w27; {@code lode/research/leios/respin-wire-2026-07.md}): {@code L_hdr=1} ⇒ a
+   * <b>3-slot</b> post-announcement wait ({@code lHdrWaitSlots=3} upstream — voting opens at
+   * {@code announce+3}) and {@code L_vote=4} ⇒ the vote window closes at {@code announce+7}
+   * (upstream {@code lVoteWindowSlots=4}); τ=3/4 quorum by weight; σ_c=1/1 — the whole staked set
+   * is the committee (the upstream "everyone votes" scheme, one seat per {@code nesPd} pool). The
+   * forge-side {@code minCertificationGap=10} is the {@link LeiosParams#MIN_CERTIFICATION_GAP}
+   * constant, not a field. {@code L_diff=40} keeps a wide legacy cert-inclusion window (only the
+   * pre-respin slot-keyed cert path reads it). PIN-AT-BUILD: the values follow the upstream
+   * prototype constants; the arithmetic is stable. Used only when {@code --leios-produce} is set.
    */
   private static LeiosParams devnetLeiosParams() {
-    return new LeiosParams(2, 20, 40, 90_000, 65_536, 10_000_000, 1, 1, 3, 4);
+    return new LeiosParams(1, 4, 40, 90_000, 65_536, 10_000_000, 1, 1, 3, 4);
   }
 
   /**

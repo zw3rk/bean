@@ -79,9 +79,10 @@ final class EbCertifierTest {
     byte[] ebHash = new byte[32];
     EbCertifier certifier = new EbCertifier(c, pks, EID, ebHash, TAU_NUM, TAU_DEN);
 
-    // voters 0 (100) + 1 (80) = 180 < 225 → not yet a quorum.
-    assertTrue(certifier.addVote(vote(c, sks, 0, ebHash)));
-    assertTrue(certifier.addVote(vote(c, sks, 1, ebHash)));
+    // Respin seat order is stake-ASCENDING: seats {0..4} carry stakes {20,40,60,80,100}.
+    // voters 4 (100) + 3 (80) = 180 < 225 → not yet a quorum.
+    assertTrue(certifier.addVote(vote(c, sks, 4, ebHash)));
+    assertTrue(certifier.addVote(vote(c, sks, 3, ebHash)));
     assertFalse(certifier.hasQuorum());
     assertTrue(certifier.certificate().isEmpty());
 
