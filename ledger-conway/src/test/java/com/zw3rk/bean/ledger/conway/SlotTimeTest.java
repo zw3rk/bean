@@ -51,4 +51,14 @@ final class SlotTimeTest {
     // A Plutus-era slot past the transition: 100 Byron (20s) + 50 Shelley (1s).
     assertEquals(1000 + 100L * 20_000 + 50L * 1_000, t.posixMillis(150));
   }
+
+  @org.junit.jupiter.api.Test
+  void leiosIsTheRespunChainStart() {
+    // The Musashi respin restarted magic-164 at 2026-07-01T00:00:00Z (1s slots, no Byron prefix);
+    // the old 2026-05-29 chain is dead — a stale epoch here shifts every phase-2 validRange by 33
+    // days. lode/research/leios/respin-wire-2026-07.md.
+    SlotTime leios = SlotTime.forNetwork("leios");
+    org.junit.jupiter.api.Assertions.assertEquals(1_782_864_000_000L, leios.posixMillis(0));
+    org.junit.jupiter.api.Assertions.assertEquals(1_782_864_001_000L, leios.posixMillis(1));
+  }
 }

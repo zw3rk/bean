@@ -134,6 +134,43 @@ public record ShelleyGenesis(
   }
 
   /**
+   * The genesis-seeded {@link com.zw3rk.bean.ledger.conway.ProtocolParams} — the ONLY
+   * authoritative pparams a snapshot-less from-genesis node has before an on-chain update is folded
+   * (bean does not yet fold pparam-update governance live; the Shelley scalars are the deployed
+   * values on a fresh {@code create-testnet-data} net like magic-164). Populates what {@code
+   * Mempool.setFullValidation}'s {@code LedgerValidator} + the forge's {@code BlockPacker} consume:
+   * min-fee A/B, deposits, maxTxSize and maxBlockBodySize. The Babbage/Conway-era additions
+   * (coinsPerUtxoByte, collateral, exUnits, govActionDeposit, cost models, prices) are ABSENT from
+   * a shelley-genesis and left 0/empty — those checks pass trivially (the same posture the relaxed
+   * mempool had for them), never falsely reject. NOTE (Dijkstra pv12): bean decodes no on-chain
+   * Dijkstra pparams here — this is a genesis seed, flagged as such.
+   */
+  public com.zw3rk.bean.ledger.conway.ProtocolParams protocolParams() {
+    java.util.function.ToLongFunction<String> scalar =
+        key -> pparamScalars.getOrDefault(key, 0L);
+    return new com.zw3rk.bean.ledger.conway.ProtocolParams(
+        scalar.applyAsLong("txFeePerByte"),
+        scalar.applyAsLong("txFeeFixed"),
+        scalar.applyAsLong("stakeAddressDeposit"),
+        scalar.applyAsLong("stakePoolDeposit"),
+        scalar.applyAsLong("maxTxSize"),
+        0, // coinsPerUtxoByte — Babbage-era, absent from shelley-genesis ⇒ min-UTxO check inert
+        Ratio.ZERO, // minFeeRefScriptCostPerByte — Conway-era, absent
+        0, // collateralPercentage — Alonzo-era, absent
+        0, // maxValSize
+        0, // maxCollateralInputs
+        0, // maxTxExUnitsMem
+        0, // maxTxExUnitsSteps
+        0, // govActionDeposit — Conway-genesis, absent
+        com.zw3rk.bean.ledger.conway.CostModels.EMPTY,
+        Ratio.ZERO, // priceMem
+        Ratio.ZERO, // priceSteps
+        scalar.applyAsLong("maxBlockBodySize"),
+        0, // maxBlockExUnitsMem
+        0); // maxBlockExUnitsSteps
+  }
+
+  /**
    * The epoch reward parameters as the ledger's <em>exact</em> rationals: rho/tau/a0/nOpt and the
    * genesis decentralization {@code d}. (The reward formula is unchanged Shelley→Conway, so these
    * Shelley-genesis values seed {@link com.zw3rk.bean.node.replay.GenesisStakingReplay} from
