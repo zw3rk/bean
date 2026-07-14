@@ -167,6 +167,33 @@ public final class LeiosProducerService {
 
   private final AtomicLong certsFinalized = new AtomicLong();
 
+  /** WP5: announcing RBs observed (RbContexts created) — the vote pipeline's intake gauge. */
+  private final AtomicLong rbAnnounced = new AtomicLong();
+
+  /** WP5 per-gate skip counters, classified once per announcing RB at vote-deadline passage. */
+  private final AtomicLong skipTipNotAnnouncer = new AtomicLong();
+
+  private final AtomicLong skipNoClosure = new AtomicLong();
+
+  private final AtomicLong skipWindowMissed = new AtomicLong();
+
+  /** The vote-pulse sweep's last swept slot (sweep once per slot, not per poll). */
+  private final AtomicLong lastSweptSlot = new AtomicLong(Long.MIN_VALUE);
+
+  /** Idempotence guard for {@link #startVotePulse}. */
+  private final java.util.concurrent.atomic.AtomicBoolean votePulseStarted =
+      new java.util.concurrent.atomic.AtomicBoolean();
+
+  /**
+   * How long an announcing-RB context is retained past its announce slot before pruning (slots).
+   * Long past the vote window AND any plausible one-shot certification (the announcer must still
+   * be bean's tip to certify); keeps {@code byRbHash} bounded on a long-running producer.
+   */
+  private static final long CONTEXT_RETENTION_SLOTS = 600;
+
+  /** Vote-pulse poll period — well under the 1-second live slot length. */
+  private static final long VOTE_PULSE_MILLIS = 250;
+
   /** This bean's own pool: its id and its derived BLS voting secret key. */
   private record LocalPool(byte[] poolId, BigInteger votingSecretKey) {}
 
@@ -195,6 +222,16 @@ public final class LeiosProducerService {
     final LeiosVoteTally tally;
     final Set<String> localVoted = ConcurrentHashMap.newKeySet();
     volatile byte[] certificate; // encoded [signers_bitfield, aggregate]; null until quorum
+
+    // WP5 observability: what the vote gate saw during this RB's window, so a missed window is
+    // classified ONCE at deadline passage (tip-not-announcer / no-closure / window-missed) and the
+    // live 🌿 status is never blind. Volatile flags written by the pulse/forge threads; the
+    // classification itself is a compare-and-set so concurrent sweeps never double-count.
+    volatile boolean sawTipMatchInWindow;
+    volatile boolean sawClosureInWindow;
+    volatile boolean votedLocally;
+    final java.util.concurrent.atomic.AtomicBoolean classified =
+        new java.util.concurrent.atomic.AtomicBoolean();
 
     RbContext(
         long announceSlot,
@@ -471,10 +508,9 @@ public final class LeiosProducerService {
    * is empty.
    */
   public Optional<EndorserBlock> onForgeTick(long slot) {
-    // The producer tick is our wall-clock pulse: cast any due respin vote — bean votes when its
-    // selected tip IS an announcing RB, inside the [announce+3, announce+7] window, with the EB
-    // closure held — judged against this slot.
-    tryVoteRespin(slot);
+    // Also run the vote gate on the forge tick (the dedicated startVotePulse thread is the primary
+    // pulse — WP5: a forge-only pulse fires far too rarely on a minority-forger net).
+    onVoteTick(slot);
 
     Optional<EndorserBlock> forged = notifier.onForgeTick(slot);
     forged.ifPresent(
@@ -513,14 +549,118 @@ public final class LeiosProducerService {
     CommitteeState state = committeeState; // snapshot once — a concurrent refresh stays consistent
     byRbHash.computeIfAbsent(
         hex(rbHash),
-        k ->
-            new RbContext(
-                rbSlot,
-                rbHash.clone(),
-                announcedEbHash.clone(),
-                state,
-                params.tauNum(),
-                params.tauDen()));
+        k -> {
+          rbAnnounced.incrementAndGet();
+          return new RbContext(
+              rbSlot,
+              rbHash.clone(),
+              announcedEbHash.clone(),
+              state,
+              params.tauNum(),
+              params.tauDen());
+        });
+  }
+
+  /**
+   * The per-slot vote pulse (WP5): run the respin vote gate against {@code now} AND sweep every
+   * live announcing-RB context whose vote deadline has passed, classifying a missed window ONCE —
+   * tip-not-announcer / announced-but-no-closure / closure-but-window-missed — into the 🌿 status
+   * counters, then pruning stale contexts. Called every ~{@value #VOTE_PULSE_MILLIS} ms by {@link
+   * #startVotePulse} (and on each forge tick); idempotent within a slot for the sweep half.
+   */
+  public void onVoteTick(long now) {
+    tryVoteRespin(now);
+    long previous = lastSweptSlot.getAndAccumulate(now, Math::max);
+    if (now > previous) {
+      sweepMissedWindows(now);
+    }
+  }
+
+  /**
+   * Start the dedicated <b>vote pulse</b> — a virtual thread driving {@link #onVoteTick} with the
+   * wall-clock slot every {@value #VOTE_PULSE_MILLIS} ms until {@code running} goes false. This is
+   * the WP5 root-cause fix: the only prior pulse was the FORGE tick, which fires only when bean
+   * itself forges — on a net where bean forges a small minority of blocks, the {@code [announce+3,
+   * announce+7]} window essentially never coincided with a forge, so no vote was ever cast. The
+   * upstream voter is likewise slot-clock-driven, independent of forging ({@code LeiosVoting.hs}).
+   * Idempotent (a second call is a no-op); defensive — a tick failure is logged and never stops
+   * the pulse.
+   */
+  public void startVotePulse(
+      java.util.function.LongSupplier currentSlot, java.util.function.BooleanSupplier running) {
+    if (!votePulseStarted.compareAndSet(false, true)) {
+      return; // already pulsing
+    }
+    Thread.ofVirtual()
+        .name("leios-vote-pulse")
+        .start(
+            () -> {
+              while (running.getAsBoolean()) {
+                try {
+                  long slot = currentSlot.getAsLong();
+                  if (slot >= 0) {
+                    onVoteTick(slot);
+                  }
+                } catch (RuntimeException e) {
+                  System.err.println("🗳 vote pulse tick failed (continuing): " + e);
+                }
+                try {
+                  Thread.sleep(VOTE_PULSE_MILLIS);
+                } catch (InterruptedException interrupted) {
+                  Thread.currentThread().interrupt();
+                  return;
+                }
+              }
+            });
+  }
+
+  /**
+   * Classify (once) every context whose vote window has closed without a local vote, and prune
+   * contexts older than {@link #CONTEXT_RETENTION_SLOTS}. Priority mirrors the gate order: the tip
+   * never being the announcer masks everything else; then a closure that never arrived in-window —
+   * still absent now ⇒ <b>no-closure</b>, present now (it landed late) or seen only in-window
+   * without a cast ⇒ <b>window-missed</b>.
+   */
+  private void sweepMissedWindows(long now) {
+    byRbHash
+        .values()
+        .forEach(
+            ctx -> {
+              if (now > params.voteDeadlineSlot(ctx.announceSlot)
+                  && !ctx.votedLocally
+                  && ctx.classified.compareAndSet(false, true)) {
+                if (!ctx.sawTipMatchInWindow) {
+                  skipTipNotAnnouncer.incrementAndGet();
+                } else if (!ctx.sawClosureInWindow && !closureHeld(ctx)) {
+                  skipNoClosure.incrementAndGet();
+                } else {
+                  skipWindowMissed.incrementAndGet();
+                }
+              }
+            });
+    byRbHash
+        .entrySet()
+        .removeIf(e -> now > e.getValue().announceSlot + CONTEXT_RETENTION_SLOTS);
+  }
+
+  /** WP5 gauges (also on the 🌿 status line): announcing RBs whose context was created. */
+  public long rbAnnouncementsObserved() {
+    return rbAnnounced.get();
+  }
+
+  /** Windows missed because the selected tip was never the announcing RB in-window. */
+  public long voteSkipTipNotAnnouncer() {
+    return skipTipNotAnnouncer.get();
+  }
+
+  /** Windows missed because the announced EB's closure never arrived (still absent). */
+  public long voteSkipNoClosure() {
+    return skipNoClosure.get();
+  }
+
+  /** Windows where the gates aligned too late (e.g. the closure landed after the deadline). */
+  public long voteSkipWindowMissed() {
+    return skipWindowMissed.get();
   }
 
   /**
@@ -580,14 +720,16 @@ public final class LeiosProducerService {
     }
     RbContext ctx = byRbHash.get(hex(tip.get()));
     if (ctx == null) {
-      return; // the selected tip announces no EB
+      return; // the selected tip announces no EB (per-RB misses are classified by the sweep)
     }
     if (!params.withinVoteWindow(ctx.announceSlot, now)) {
       return; // before the 3-slot wait, or past the +7 deadline (TooLate)
     }
+    ctx.sawTipMatchInWindow = true; // WP5: the tip gate passed at least once in-window
     if (!closureHeld(ctx)) {
       return; // the announced EB's txs are not all here yet (AcquiredEbTxs pending)
     }
+    ctx.sawClosureInWindow = true; // WP5: the closure gate passed in-window too
     // Vote under the COMMITTEE THE CONTEXT WAS OBSERVED UNDER (ctx.state), so the voter_id, the
     // tally seat and the cert bitfield bit always agree even across a concurrent refresh.
     for (LocalPool pool : ctx.state.localPools()) {
@@ -600,14 +742,15 @@ public final class LeiosProducerService {
       DemoLeiosNotify.Vote vote =
           new DemoLeiosNotify.Vote(ctx.rbHash, voterId.getAsInt(), signature);
       votesCast.incrementAndGet();
+      ctx.votedLocally = true;
       boolean ready = ctx.offer(vote); // feed our own vote; finalizes the cert on quorum
       LeiosRelayStore ds = this.demoStore;
       if (ds != null) {
         ds.putVotes(List.of(vote)); // diffuse over the demo wire (MsgLeiosVotes singleton)
       }
       System.out.printf(
-          "🌿 voted for announcing RB %s (announce slot %d, now %d, voter %d)%n",
-          shortHex(ctx.rbHash), ctx.announceSlot, now, voterId.getAsInt());
+          "🗳 vote cast pool=%s seat=%d rb=%s (announce slot %d, now %d)%n",
+          shortHex(pool.poolId()), voterId.getAsInt(), shortHex(ctx.rbHash), ctx.announceSlot, now);
       if (ready) {
         long n = certsFinalized.incrementAndGet();
         System.out.printf(
@@ -674,12 +817,17 @@ public final class LeiosProducerService {
   /** Live one-line status for the devnet log. */
   public String status() {
     return String.format(
-        "leios: EBs forged=%d received=%d | votes cast=%d received=%d | certs ready=%d",
+        "leios: EBs forged=%d received=%d | RBs announced=%d | votes cast=%d received=%d | certs"
+            + " ready=%d | vote-skips: tip-not-announcer=%d no-closure=%d window-missed=%d",
         ebsForged.get(),
         ebsReceived.get(),
+        rbAnnounced.get(),
         votesCast.get(),
         votesReceived.get(),
-        byRbHash.values().stream().filter(c -> c.certificate != null).count());
+        byRbHash.values().stream().filter(c -> c.certificate != null).count(),
+        skipTipNotAnnouncer.get(),
+        skipNoClosure.get(),
+        skipWindowMissed.get());
   }
 
   private static String hex(byte[] b) {
