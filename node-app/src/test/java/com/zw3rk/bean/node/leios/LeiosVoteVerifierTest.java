@@ -42,7 +42,7 @@ final class LeiosVoteVerifierTest {
     return b;
   }
 
-  private static byte[] ebHash(int seed) {
+  private static byte[] rbHash(int seed) {
     byte[] b = new byte[32];
     for (int i = 0; i < 32; i++) {
       b[i] = (byte) (seed * 7 + i);
@@ -59,8 +59,8 @@ final class LeiosVoteVerifierTest {
 
     // A vote cast as `mine` (key derived from mine's pool id) must resolve to `mine`.
     DemoLeiosNotify.Vote vote =
-        LeiosVoteCaster.fromPoolId(mine, 5).castFor(4242, ebHash(1)).orElseThrow();
-    Optional<byte[]> who = verifier.whichPool(vote.slot(), vote.ebHash(), vote.signature());
+        LeiosVoteCaster.fromPoolId(mine, 5).castFor(rbHash(1)).orElseThrow();
+    Optional<byte[]> who = verifier.whichPool(vote.rbHash(), vote.signature());
     assertTrue(who.isPresent(), "the vote must verify under some candidate");
     assertArrayEquals(mine, who.get(), "and resolve to the pool that cast it");
   }
@@ -70,9 +70,8 @@ final class LeiosVoteVerifierTest {
     LeiosVoteVerifier verifier = LeiosVoteVerifier.of(List.of(poolId(1)));
     // A vote cast by a pool NOT among the candidates verifies under none.
     DemoLeiosNotify.Vote stranger =
-        LeiosVoteCaster.fromPoolId(poolId(99), 0).castFor(10, ebHash(2)).orElseThrow();
-    assertFalse(
-        verifier.whichPool(stranger.slot(), stranger.ebHash(), stranger.signature()).isPresent());
+        LeiosVoteCaster.fromPoolId(poolId(99), 0).castFor(rbHash(2)).orElseThrow();
+    assertFalse(verifier.whichPool(stranger.rbHash(), stranger.signature()).isPresent());
   }
 
   @Test
@@ -80,10 +79,9 @@ final class LeiosVoteVerifierTest {
     byte[] mine = poolId(3);
     LeiosVoteVerifier verifier = LeiosVoteVerifier.of(List.of(mine));
     DemoLeiosNotify.Vote vote =
-        LeiosVoteCaster.fromPoolId(mine, 1).castFor(500, ebHash(3)).orElseThrow();
-    // Same signature, wrong eb_hash/slot ⇒ no match (the message changes).
-    assertFalse(verifier.whichPool(vote.slot(), ebHash(4), vote.signature()).isPresent());
-    assertFalse(verifier.whichPool(vote.slot() + 1, vote.ebHash(), vote.signature()).isPresent());
+        LeiosVoteCaster.fromPoolId(mine, 1).castFor(rbHash(3)).orElseThrow();
+    // Same signature, wrong announcing-RB hash ⇒ no match (the 34-byte preimage changes).
+    assertFalse(verifier.whichPool(rbHash(4), vote.signature()).isPresent());
   }
 
   @Test
@@ -91,7 +89,7 @@ final class LeiosVoteVerifierTest {
     LeiosVoteVerifier verifier = LeiosVoteVerifier.of(List.of());
     assertTrue(verifier.isEmpty());
     DemoLeiosNotify.Vote vote =
-        LeiosVoteCaster.fromPoolId(poolId(1), 0).castFor(1, ebHash(1)).orElseThrow();
-    assertFalse(verifier.whichPool(vote.slot(), vote.ebHash(), vote.signature()).isPresent());
+        LeiosVoteCaster.fromPoolId(poolId(1), 0).castFor(rbHash(1)).orElseThrow();
+    assertFalse(verifier.whichPool(vote.rbHash(), vote.signature()).isPresent());
   }
 }

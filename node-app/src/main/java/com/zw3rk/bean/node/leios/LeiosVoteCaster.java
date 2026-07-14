@@ -26,10 +26,10 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Casts this node's <b>Leios committee votes</b> on the live magic-164 prototype wire
- * (participation Level 2). Pinned byte-exact to {@code
- * intersectmbo/ouroboros-consensus@leios-prototype} ({@code LeiosDemoTypes.hs}, {@code
- * Shelley/Ledger/Ledger.hs}; see {@code lode/research/leios/testnet-wire.md} §CONFIRMED):
+ * Casts this node's <b>Leios committee votes</b> on the live magic-164 respin wire (participation
+ * Level 2). Pinned byte-exact to {@code intersectmbo/ouroboros-consensus@leios-prototype} at the
+ * Musashi respin ({@code LeiosDemoTypes.hs}, PR #2086; see {@code
+ * lode/research/leios/respin-wire-2026-07.md}):
  *
  * <ul>
  *   <li><b>Key derivation.</b> The prototype derives a pool's BLS voting key from its <b>pool
@@ -37,37 +37,43 @@ import java.util.concurrent.ConcurrentHashMap;
  *       BlsVote#demoVoteSecretKeyFromPoolId}. Use {@link #fromPoolId} so bean votes as that pool
  *       with no extra credential (the cold key <em>is</em> the vote key). The standalone {@code
  *       LeiosVotingKey}/{@code make leios-keygen} is the CIP-0164 end state, not the prototype.
- *   <li><b>Signing.</b> {@code sk · H_DST(CBOR(slot) ‖ CBOR_bytes(ebHash))} in G1 under the IETF
- *       POP DST, no augmentation ({@link BlsVote#signDemoVote}) — the prototype's {@code signDSIGN
- *       minSigPoPDST point sk}. The signable message is {@link #signableMessage}.
- *   <li><b>Wire.</b> a {@link DemoLeiosNotify.Vote} {@code [slot, eb_hash, word16 voter_id, 48-byte
- *       G1 sig]} for diffusion over {@code LeiosNotify} (inject into a {@code LeiosRelayStore}).
+ *   <li><b>Signing.</b> {@code sk · H_DST(0x58 0x20 ‖ rb_header_hash)} in G1 under the IETF POP
+ *       DST, no augmentation ({@link BlsVote#signDemoVote}) — the prototype's {@code signDSIGN
+ *       leiosSignContext announcingRbHash sk}. The 34-byte preimage is {@link #signableMessage}:
+ *       the CBOR bytes-encoding of the 32-byte <b>announcing RB header hash</b> ({@code
+ *       SignableRepresentation RbHash}). No slot, no EB hash.
+ *   <li><b>Wire.</b> a {@link DemoLeiosNotify.Vote} {@code [rb_hash, word16 voter_id, 48-byte G1
+ *       sig]} for diffusion over {@code LeiosNotify} (inject into a {@code LeiosRelayStore}).
  * </ul>
  *
- * <p><b>At most one vote per EB.</b> A committee member equivocates if it signs two different votes
- * for the same EB; this caster votes once per {@code eb_hash} (a concurrent dedup set).
+ * <p><b>At most one vote per announcing RB.</b> A committee member equivocates if it signs two
+ * different votes for the same RB; this caster votes once per {@code rb_hash} (a concurrent dedup
+ * set). The surrounding policy — vote only when bean's selected tip IS the announcing RB, inside
+ * the {@code [announce+3, announce+7]} window, after the EB closure is acquired — is the caller's
+ * ({@code LeiosProducerService} / {@code LeiosVoting.hs} semantics), not this caster's.
  *
- * <p><b>Still gated:</b> the {@code voter_id} is this pool's index in the stake-weight-sorted
- * committee ({@code mkCommitteeEveryoneVotes} over {@code nesPd}), which needs the magic-164 stake
- * distribution bean does not yet track — so it is supplied explicitly here. A cast vote is accepted
- * by the live relay iff the derived key matches the committee entry (it does, by construction) and
- * the pool is in {@code nesPd} (i.e. registered with stake).
+ * <p>The {@code voter_id} is this pool's index in the epoch's weight-ascending everyone-votes
+ * committee ({@code mkCommitteeEveryoneVotes} over {@code nesPd}) — see {@code
+ * LeiosCommittee.select}.
  */
 public final class LeiosVoteCaster {
 
   /** The live wire encodes {@code voter_id} as a CBOR word16 — keep it in range. */
   private static final int MAX_VOTER_ID = 0xFFFF;
 
+  /** The announcing RB header hash is a Blake2b-256 — exactly 32 bytes. */
+  private static final int RB_HASH_SIZE = 32;
+
   private final BigInteger secretKey;
   private final int voterId;
 
-  /** Endorser-block hashes (hex) this caster has already voted for — at most one vote per EB. */
+  /** Announcing-RB hashes (hex) this caster has already voted for — at most one vote per RB. */
   private final Set<String> voted = ConcurrentHashMap.newKeySet();
 
   /**
    * @param secretKey this pool's demo-wire BLS voting secret key — normally {@link
    *     BlsVote#demoVoteSecretKeyFromPoolId} of the pool id (prefer {@link #fromPoolId}).
-   * @param voterId this pool's index in the epoch's stake-weight-sorted committee (word16).
+   * @param voterId this pool's index in the epoch's weight-ascending committee (word16).
    */
   public LeiosVoteCaster(BigInteger secretKey, int voterId) {
     if (voterId < 0 || voterId > MAX_VOTER_ID) {
@@ -87,28 +93,32 @@ public final class LeiosVoteCaster {
   }
 
   /**
-   * Cast a committee vote for the Endorser Block {@code ebHash} (at {@code slot}), at most once per
-   * EB. Returns empty when this caster has already voted for that {@code ebHash} (no equivocation).
-   * The returned vote's signature verifies under {@link #publicKey()} via {@link
-   * BlsVote#verifyDemoVote}{@code (pk, signableMessage(slot, ebHash), sig)}.
+   * Cast a committee vote binding the announcing RB header hash {@code rbHash}, at most once per
+   * RB. Returns empty when this caster has already voted for that {@code rbHash} (no
+   * equivocation). The returned vote's signature verifies under {@link #publicKey()} via {@link
+   * BlsVote#verifyDemoVote}{@code (pk, signableMessage(rbHash), sig)}.
    */
-  public Optional<DemoLeiosNotify.Vote> castFor(long slot, byte[] ebHash) {
-    if (!voted.add(HexFormat.of().formatHex(ebHash))) {
-      return Optional.empty(); // already voted for this EB — do not equivocate
+  public Optional<DemoLeiosNotify.Vote> castFor(byte[] rbHash) {
+    if (rbHash.length != RB_HASH_SIZE) {
+      throw new IllegalArgumentException(
+          "announcing_rb_hash must be " + RB_HASH_SIZE + " bytes, got " + rbHash.length);
     }
-    byte[] signature = BlsVote.signDemoVote(secretKey, signableMessage(slot, ebHash));
-    return Optional.of(new DemoLeiosNotify.Vote(slot, ebHash, voterId, signature));
+    if (!voted.add(HexFormat.of().formatHex(rbHash))) {
+      return Optional.empty(); // already voted for this announcing RB — do not equivocate
+    }
+    byte[] signature = BlsVote.signDemoVote(secretKey, signableMessage(rbHash));
+    return Optional.of(new DemoLeiosNotify.Vote(rbHash, voterId, signature));
   }
 
   /**
-   * The prototype's signable representation of a vote's point: {@code CBOR(slot) ‖
-   * CBOR_bytes(ebHash)} — a flat concatenation of the canonical CBOR uint of the slot and the CBOR
-   * byte string of the EB hash (the Haskell {@code getSignableRepresentation = encode slotNo <>
-   * encodeBytes ebHash}). <b>Not</b> a CBOR array (no list header) and <b>not</b> a fixed-width
-   * slot.
+   * The respin signable representation of a vote: exactly <b>34 bytes</b> {@code 0x58 0x20 ‖
+   * rb_header_hash(32)} — the CBOR byte-string encoding of the 32-byte announcing-RB header hash
+   * (the Haskell {@code getSignableRepresentation (MkRbHash bytes) = toStrictByteString
+   * (encodeBytes bytes)}, {@code LeiosDemoTypes.hs:161-164}). <b>Not</b> a CBOR array, no slot, no
+   * EB hash.
    */
-  public static byte[] signableMessage(long slot, byte[] ebHash) {
-    return new CborWriter().writeUInt(slot).writeBytes(ebHash).toByteArray();
+  public static byte[] signableMessage(byte[] rbHash) {
+    return new CborWriter().writeBytes(rbHash).toByteArray();
   }
 
   /**

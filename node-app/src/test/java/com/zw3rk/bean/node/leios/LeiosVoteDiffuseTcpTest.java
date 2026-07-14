@@ -101,8 +101,10 @@ final class LeiosVoteDiffuseTcpTest {
         assertInstanceOf(
             DemoLeiosNotify.BlockOffer.class, DemoLeiosNotify.decode(notify.receiveItem()));
 
-        // bean casts its committee vote for the EB and diffuses it to subscribers.
-        DemoLeiosNotify.Vote cast = caster.castFor(point.slot(), point.ebHash()).orElseThrow();
+        // bean casts its committee vote binding the announcing RB header hash (respin) and
+        // diffuses it to subscribers.
+        byte[] announcingRb = h(9);
+        DemoLeiosNotify.Vote cast = caster.castFor(announcingRb).orElseThrow();
         store.putVotes(List.of(cast));
 
         // The peer receives bean's vote on its live notification stream.
@@ -112,9 +114,8 @@ final class LeiosVoteDiffuseTcpTest {
                 DemoLeiosNotify.Votes.class, DemoLeiosNotify.decode(notify.receiveItem()));
         assertEquals(1, votes.votes().size());
         DemoLeiosNotify.Vote received = votes.votes().get(0);
-        assertEquals(point.slot(), received.slot());
         assertEquals(11, received.voterId());
-        assertArrayEquals(point.ebHash(), received.ebHash());
+        assertArrayEquals(announcingRb, received.rbHash());
 
         // (a) The live-relay structural check: the signature is a valid prime-order G1 point.
         assertEquals(48, received.signature().length);
@@ -124,7 +125,7 @@ final class LeiosVoteDiffuseTcpTest {
         assertTrue(
             BlsVote.verifyDemoVote(
                 caster.publicKey(),
-                LeiosVoteCaster.signableMessage(received.slot(), received.ebHash()),
+                LeiosVoteCaster.signableMessage(received.rbHash()),
                 received.signature()),
             "the diffused vote must verify under bean's voting public key");
         mux.close();

@@ -253,10 +253,18 @@ public final class LeiosFollowMain {
         start.slotNo(), tip.blockNo());
     cs.requestNext(); // initial RollBackward to the intersection
 
+    // Respin vote binding: a vote signs the ANNOUNCING RB header hash, and an EB's announce slot
+    // is the announcing RB's slot — so the followed chain's slot → header-hash map resolves an EB
+    // offer back to the RB the vote must bind. Populated by the RollForward loop below, read by
+    // the EB-layer vote cast (bounded: entries for old slots are never read again; the tool is a
+    // diagnostic follower, so the map's growth over a session is acceptable).
+    java.util.concurrent.ConcurrentHashMap<Long, byte[]> rbHashBySlot =
+        new java.util.concurrent.ConcurrentHashMap<>();
+
     // Now that chain-sync is established, start the EB-layer consumers (LeiosNotify/Fetch),
     // depositing each verified EB/txs/vote into the relay store for onward serving (Level 1) and,
     // when a voting key is configured, casting + diffusing our own committee vote (Level 2).
-    startEbLayer(mux, relayStore, voteCaster, voteVerifier, running);
+    startEbLayer(mux, relayStore, voteCaster, voteVerifier, rbHashBySlot, running);
 
     while (running.get()) {
       ChainSyncMessage msg = cs.requestNext();
@@ -266,6 +274,7 @@ public final class LeiosFollowMain {
           System.out.println("  · skipping unparsed era " + h.eraIndex());
           continue;
         }
+        rbHashBySlot.put(h.slot(), h.headerHash());
         Point point = Point.at(h.slot(), h.headerHash());
         List<byte[]> blocks = bf.fetchRange(point, point);
         if (blocks.size() != 1) {
@@ -320,12 +329,12 @@ public final class LeiosFollowMain {
       LeiosRelayStore relayStore,
       LeiosVoteCaster voteCaster,
       LeiosVoteVerifier voteVerifier,
+      java.util.concurrent.ConcurrentHashMap<Long, byte[]> rbHashBySlot,
       AtomicBoolean running) {
     LinkedBlockingQueue<FetchJob> toFetch = new LinkedBlockingQueue<>();
-    // Tally committee votes per EB hash (the testnet's votes are real BLS12-381 G1; here we only
-    // track + forward — quorum/cert verification is gated on the committee key registry + cert
-    // format freeze).
-    java.util.concurrent.ConcurrentHashMap<String, Integer> votesByEb =
+    // Tally committee votes per announcing-RB hash (the respin vote binding; real BLS12-381 G1 —
+    // here we only track + forward, quorum/cert assembly is the producer service's job).
+    java.util.concurrent.ConcurrentHashMap<String, Integer> votesByRb =
         new java.util.concurrent.ConcurrentHashMap<>();
 
     Thread.ofVirtual()
@@ -349,13 +358,14 @@ public final class LeiosFollowMain {
                     }
                     case DemoLeiosNotify.Votes v -> {
                       for (DemoLeiosNotify.Vote vote : v.votes()) {
-                        votesByEb.merge(hex(vote.ebHash()), 1, Integer::sum);
+                        votesByRb.merge(hex(vote.rbHash()), 1, Integer::sum);
                         // (a) Confirm the scheme against the live wire: a candidate pool whose
-                        // DERIVED voting key verifies this vote proves bean signs exactly as the
-                        // network does (and reveals which pool owns this voter_id).
+                        // DERIVED voting key verifies this vote (over the respin 34-byte
+                        // 0x5820‖rbHash preimage) proves bean signs exactly as the network does
+                        // (and reveals which pool owns this voter_id).
                         if (!voteVerifier.isEmpty()) {
                           voteVerifier
-                              .whichPool(vote.slot(), vote.ebHash(), vote.signature())
+                              .whichPool(vote.rbHash(), vote.signature())
                               .ifPresentOrElse(
                                   pool ->
                                       System.out.printf(
@@ -371,7 +381,7 @@ public final class LeiosFollowMain {
                       }
                       relayStore.putVotes(v.votes()); // forward to downstream peers (relay)
                       System.out.printf(
-                          "  ✎ %d vote(s) over %d EB(s)%n", v.votes().size(), votesByEb.size());
+                          "  ✎ %d vote(s) over %d RB(s)%n", v.votes().size(), votesByRb.size());
                     }
                     case DemoLeiosNotify.Done ignored -> {
                       System.out.println("  · EB-layer: LeiosNotify producer sent Done");
@@ -419,20 +429,27 @@ public final class LeiosFollowMain {
                   // the offered point) — never propagate a corrupt body downstream.
                   if (hashOk) {
                     relayStore.putEb(p, eb);
-                    // Level 2: an available, byte-exact EB (verified just above) is a valid voting
-                    // target. Cast our committee vote (at most once per EB) and diffuse it over
-                    // LeiosNotify. NB: full tx-content validation before voting needs the Dijkstra
-                    // ledger (Level 4); here EB availability + byte-exactness is the precondition.
-                    if (voteCaster != null) {
+                    // Level 2 (respin): a vote binds the ANNOUNCING RB header hash — the RB at the
+                    // EB's announce slot on the followed chain (pointSlotNo IS the announcer's
+                    // slot upstream). Cast our committee vote (at most once per RB) and diffuse it
+                    // over LeiosNotify once the RB is known; skipped when the follow has not yet
+                    // delivered that header. NB: the full tip==announcer/window policy lives in
+                    // the producer service; this diagnostic follower votes on availability.
+                    byte[] announcingRb = rbHashBySlot.get(p.slot());
+                    if (voteCaster != null && announcingRb != null) {
                       voteCaster
-                          .castFor(p.slot(), p.ebHash())
+                          .castFor(announcingRb)
                           .ifPresent(
                               v -> {
                                 relayStore.putVotes(List.of(v));
                                 System.out.printf(
-                                    "  🗳 cast + diffused vote for EB slot=%d voterId=%d%n",
+                                    "  🗳 cast + diffused vote for RB slot=%d voterId=%d%n",
                                     p.slot(), voteCaster.voterId());
                               });
+                    } else if (voteCaster != null) {
+                      System.out.printf(
+                          "  🗳 · vote skipped: announcing RB for slot %d not yet followed%n",
+                          p.slot());
                     }
                   }
                   // For a tx-offered EB, pull the actual tx bodies for (up to) the first 64 refs.

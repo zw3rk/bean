@@ -111,7 +111,7 @@ final class RelayLeiosTcpTest {
 
         // The subscription now exists (we received its seeded offers), so a vote forwarded onward
         // reaches this live peer.
-        store.putVotes(List.of(new DemoLeiosNotify.Vote(4242, point.ebHash(), 7, new byte[48])));
+        store.putVotes(List.of(new DemoLeiosNotify.Vote(point.ebHash(), 7, new byte[48])));
         notify.send(new DemoLeiosNotify.RequestNext().encode());
         DemoLeiosNotify.Votes votes =
             assertInstanceOf(

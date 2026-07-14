@@ -118,7 +118,7 @@ final class LeiosFollowTestnetIT {
             // 48 bytes — BLS12-381 G1 compressed (min-sig), NOT the 64-byte Ed25519 the older
             // LeiosDemoTypes snapshot suggested. The live testnet uses BLS votes.
             for (DemoLeiosNotify.Vote v : vs.votes()) {
-              assertEquals(32, v.ebHash().length, "vote ebHash is a 32-byte Blake2b-256");
+              assertEquals(32, v.rbHash().length, "vote rbHash is a 32-byte Blake2b-256");
               assertEquals(
                   48, v.signature().length, "vote signature is a 48-byte BLS12-381 G1 (min-sig)");
               assertTrue(v.voterId() >= 0, "voterId is a word16 seat index");

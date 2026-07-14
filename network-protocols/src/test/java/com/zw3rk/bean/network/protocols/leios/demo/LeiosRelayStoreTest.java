@@ -113,7 +113,7 @@ final class LeiosRelayStoreTest {
     DemoPoint point = new DemoPoint(9, eb.computeEbHash());
     store.putEb(point, eb);
     store.putTxs(point, List.of(new byte[] {1}));
-    store.putVotes(List.of(new DemoLeiosNotify.Vote(9, point.ebHash(), 0, new byte[48])));
+    store.putVotes(List.of(new DemoLeiosNotify.Vote(point.ebHash(), 0, new byte[48])));
 
     for (DemoLeiosNotifyServer.Source s : List.of(a, b)) {
       assertEquals(DemoLeiosNotify.BlockOffer.class, s.next().getClass());

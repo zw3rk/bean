@@ -39,6 +39,15 @@ final class DemoLeiosNotifyTest {
     return b;
   }
 
+  /** A 48-byte signature-shaped filler (the respin vote signature is a fixed 48-byte G1 point). */
+  private static byte[] sig(int seed) {
+    byte[] b = new byte[48];
+    for (int i = 0; i < 48; i++) {
+      b[i] = (byte) (seed * 7 + i);
+    }
+    return b;
+  }
+
   @Test
   void requestNextAndDoneRoundTrip() {
     assertInstanceOf(
@@ -75,28 +84,64 @@ final class DemoLeiosNotifyTest {
 
   @Test
   void votesRoundTrip() {
+    // Respin (PR #2086): leios_vote = [announcing_rb_hash(32), word16 voter_id, sig48].
     var msg =
         new DemoLeiosNotify.Votes(
             List.of(
-                new DemoLeiosNotify.Vote(50, h(4), 1, new byte[] {1, 2, 3}),
-                new DemoLeiosNotify.Vote(50, h(5), 65535, new byte[] {9})));
+                new DemoLeiosNotify.Vote(h(4), 1, sig(1)),
+                new DemoLeiosNotify.Vote(h(5), 65535, sig(9))));
     var back = assertInstanceOf(DemoLeiosNotify.Votes.class, DemoLeiosNotify.decode(msg.encode()));
     assertEquals(2, back.votes().size());
     assertEquals(65535, back.votes().get(1).voterId()); // word16 max
-    assertArrayEquals(h(4), back.votes().get(0).ebHash());
+    assertArrayEquals(h(4), back.votes().get(0).rbHash());
+    assertArrayEquals(sig(9), back.votes().get(1).signature());
   }
 
   @Test
   void singleVoteEncodeIsSelfDescribingArray() {
-    // Vote.encode() writes the verbatim per-vote array [slot, ebHash, word16 voterId, dsig] — the
-    // same per-vote shape carried inside a Votes message; the index keeps it as rawBytes (#164).
-    var vote = new DemoLeiosNotify.Vote(4242, h(7), 65535, new byte[] {7, 8, 9});
+    // Vote.encode() writes the verbatim per-vote array [rbHash, word16 voterId, sig48] — the same
+    // per-vote shape carried inside a Votes message; the index keeps it as rawBytes (#164).
+    var vote = new DemoLeiosNotify.Vote(h(7), 65535, sig(3));
     DemoCbor r = new DemoCbor(vote.encode());
-    assertEquals(4L, r.readArrayLen());
-    assertEquals(4242L, r.readUInt());
+    assertEquals(3L, r.readArrayLen());
     assertArrayEquals(h(7), r.readBytes());
     assertEquals(65535L, r.readUInt());
-    assertArrayEquals(new byte[] {7, 8, 9}, r.readBytes());
+    assertArrayEquals(sig(3), r.readBytes());
+  }
+
+  @Test
+  void voteEncodingMatchesHandComputedGoldenBytes() {
+    // Hand-computed CBOR golden for the respin vote wire: rbHash = 32×0xAB, voterId = 7, sig =
+    // 48×0x01. leios_vote = [bytes32, uint, bytes48]:
+    //   83                       array(3)
+    //   58 20 AB×32              bytes(32)  announcing_rb_hash
+    //   07                       uint 7     voter_id
+    //   58 30 01×48              bytes(48)  signature
+    byte[] rb = new byte[32];
+    java.util.Arrays.fill(rb, (byte) 0xAB);
+    byte[] sg = new byte[48];
+    java.util.Arrays.fill(sg, (byte) 0x01);
+    byte[] expectedVote = new byte[1 + 2 + 32 + 1 + 2 + 48];
+    int i = 0;
+    expectedVote[i++] = (byte) 0x83;
+    expectedVote[i++] = (byte) 0x58;
+    expectedVote[i++] = (byte) 0x20;
+    System.arraycopy(rb, 0, expectedVote, i, 32);
+    i += 32;
+    expectedVote[i++] = 0x07;
+    expectedVote[i++] = (byte) 0x58;
+    expectedVote[i++] = (byte) 0x30;
+    System.arraycopy(sg, 0, expectedVote, i, 48);
+    var vote = new DemoLeiosNotify.Vote(rb, 7, sg);
+    assertArrayEquals(expectedVote, vote.encode());
+
+    // And the enclosing MsgLeiosVotes singleton: [4, [vote]] = 82 04 81 ‖ vote.
+    byte[] expectedMsg = new byte[3 + expectedVote.length];
+    expectedMsg[0] = (byte) 0x82;
+    expectedMsg[1] = 0x04;
+    expectedMsg[2] = (byte) 0x81;
+    System.arraycopy(expectedVote, 0, expectedMsg, 3, expectedVote.length);
+    assertArrayEquals(expectedMsg, new DemoLeiosNotify.Votes(List.of(vote)).encode());
   }
 
   @Test
