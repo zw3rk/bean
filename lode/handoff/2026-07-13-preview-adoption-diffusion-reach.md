@@ -80,16 +80,33 @@ does not). The dominant NATIVE contributor is per-virtual-thread cached **direct
 (`StreamBearer` → `sun.nio.ch`), unbounded by `jdk.nio.maxCachedBufferSize`, scaling with the
 concurrent-peer count (up to 2×MAX_CONNECTIONS serving vthreads × ≤64KB).
 
-**Fix applied on this branch (`cloud/relay-fly/entrypoint.sh`, relays group, stays on 256mb, does NOT
-touch MAX_CONNECTIONS so fan-out/diffusion is unchanged):**
-- `-Djdk.nio.maxCachedBufferSize=16384` — caps the per-vthread direct cache (tens of MB → a few MB).
-- ceilings tightened so committed can't balloon: heap 160→128m, direct 64→32m, metaspace 96→72m;
-  `+ExitOnOutOfMemoryError` kept so a genuine heap-full now exits CLEANLY/visibly, not a SIGKILL.
-Dry-run (`RELAY_DRY_RUN=1 sh entrypoint.sh`) ✓ + `fly config validate` ✓.
+**Attempt 1 — config right-sizing (`entrypoint.sh`): DEPLOYED (v32, a0c42b49e) + FAILED.**
+`-Djdk.nio.maxCachedBufferSize=16384` + heap 160→128m / direct 64→32m / meta 96→72m, keeping
+MAX_CONNECTIONS. A 37-min live watch of all 6 relays machines saw `exit_code=137, oom_killed=true`
+recur ~14min post-deploy then every ~15-20min: config alone can't fit two nets × 256 conns under the
+~150 MiB line reliably (base JVM+meta+code+heap+native ≈ >150m). The config changes are KEPT (they
+lower the baseline, complementing the governor) but were insufficient alone.
+
+**Attempt 2 — the MemoryGovernor port (owner-chosen): IMPLEMENTED, TDD-green.**
+The sentry only fits 256 MB via an active `MemoryGovernor` that SHEDS load. Ported to the relay's
+inbound actuator (the sentry sheds outbound; the relay's driver is inbound fan-out):
+- `LoadSheddable` (network-protocols) — `RelayServer implements` it: a `volatile effectiveMaxConnections`
+  soft cap (accept-loop gate) + `shedExcess(target)` (closes excess live muxes NOW → frees the
+  per-connection native buffers on vthread exit). Backward-compatible (defaults to the hard ceiling ⇒
+  no behaviour change until the governor drives it).
+- `RelayMemoryGovernor` (node-app) — reuses `ProcessMemory.residentBytes()` + the sentry's verbatim
+  shed math (`targetForRss` 62%→70% linear, `next` down-fast/up-slow hysteresis), polling every 5s; on
+  a spike it lowers each net's inbound cap toward a 24/net floor + sheds, restoring toward 256 once RSS
+  falls under 56%. Auto-enabled in `RelayMain` only when MemTotal is readable and < 1 GiB (the fly
+  256mb box); inert on big hosts / macOS. Does NOT touch the hard ceiling, so peak fan-out is unchanged
+  when there's no pressure.
+- Tests (TDD, all green): `RelayMemoryGovernorTest` (RSS→target mapping, hysteresis, tick actuation via
+  a fake) + `RelayServerSheddingTest` (real loopback peers: `shedExcess` closes to target, effective
+  cap clamps). `:network-protocols:test` + `:node-app:test` green.
 
 ## Next safe move
-1. Deploy this branch (`make relay-fly-deploy` — the fly deploy/API path, which does NOT need the
-   fly-ssh console that is currently EOF-blocked), tag `deploy/relay-fly/<UTC>`.
+1. Build + deploy the governor bundle: `make relay-fly-deploy` (fly API path, no ssh needed) from this
+   branch, then `make relay-fly-scale`, tag `deploy/relay-fly/<UTC>`.
 2. VERIFY (no ssh needed): watch the relays-group restart cadence via `fly machine status` — the
    ~45-90min exit-137 loop should STOP. Then `make forge-winrate NETS=preview` on the following
    multi-hour window should rise. That soak IS the DoD verification — it cannot be shortcut in-session.

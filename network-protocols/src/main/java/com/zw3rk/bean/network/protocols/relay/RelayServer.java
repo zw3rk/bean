@@ -64,7 +64,7 @@ import java.util.function.IntFunction;
  * responds route correctly by mini-protocol id; full bidirectional (M-bit) operation on a single
  * connection is a later refinement.
  */
-public final class RelayServer implements AutoCloseable {
+public final class RelayServer implements AutoCloseable, LoadSheddable {
 
   /**
    * Default maximum simultaneous inbound connections (MUX-7). The accept loop refuses (and closes)
@@ -158,6 +158,20 @@ public final class RelayServer implements AutoCloseable {
   // holding a ChainSync reply open at the tip sees channel.isOpen()==false and exits at once.
   private final Set<Mux> activeMuxes = ConcurrentHashMap.newKeySet();
   private volatile boolean running = true;
+
+  // Memory-governor soft cap (RelayMemoryGovernor, node-app) on FUTURE accepts: defaults to the
+  // hard
+  // {@link #maxConnections} ceiling and is driven DOWN under RSS pressure, back up when it eases.
+  // It
+  // sits ABOVE the hard {@link #connectionSlots} semaphore (so it can only ever throttle inbound,
+  // never
+  // admit past the ceiling): the accept loop refuses a peer once activeConnections() would exceed
+  // this,
+  // holding the fan-out under a 256 MB microVM's kernel kill line. Paired with {@link
+  // #shedExcess(int)}
+  // (which closes CURRENT connections) so a governor cut takes effect immediately, not only on new
+  // accepts. Volatile-immutable int, not a lock.
+  private volatile int effectiveMaxConnections;
 
   // #131: when set, advertise PeerSharingEnabled in our handshake AND serve the PeerSharing
   // responder. Advertising makes peers willing to share OUR address (so more nodes discover and
@@ -360,6 +374,8 @@ public final class RelayServer implements AutoCloseable {
     this.forwardedInbound = forwardedInbound;
     this.expectProxyHeader = expectProxyHeader;
     this.connectionSlots = new Semaphore(this.maxConnections);
+    this.effectiveMaxConnections =
+        this.maxConnections; // no shedding until the governor drives it down
   }
 
   /** The bound port (useful when constructed with port 0 for an ephemeral port). */
@@ -372,9 +388,49 @@ public final class RelayServer implements AutoCloseable {
     return maxConnections - connectionSlots.availablePermits();
   }
 
-  /** The effective global inbound cap (#63) — {@link #MAX_CONNECTIONS} unless scaled up. */
-  int maxConnections() {
+  /** The hard global inbound ceiling (#63) — {@link #MAX_CONNECTIONS} unless scaled up. */
+  @Override
+  public int maxConnections() {
     return maxConnections;
+  }
+
+  /** The memory governor's current soft cap on future accepts (defaults to the hard ceiling). */
+  public int effectiveMaxConnections() {
+    return effectiveMaxConnections;
+  }
+
+  /**
+   * Set the soft cap on future accepts (memory governor). Clamped to {@code [1, maxConnections]} —
+   * it can throttle inbound but never admit past the hard ceiling.
+   */
+  @Override
+  public void setEffectiveMaxConnections(int n) {
+    this.effectiveMaxConnections = Math.max(1, Math.min(n, maxConnections));
+  }
+
+  /**
+   * Close live connections until at most {@code target} remain, so their per-connection native
+   * socket + mux buffers are reclaimed immediately (the memory governor's active shed under RSS
+   * pressure). A no-op at/below {@code target}. Closing a mux makes every responder on it observe
+   * {@code channel.isOpen()==false} and exit, and serve()'s finally unregisters it + releases its
+   * slot — so the drop is asynchronous; {@link #activeConnections()} settles to the target shortly
+   * after. Returns the number of connections closed.
+   */
+  @Override
+  public int shedExcess(int target) {
+    int toClose = activeConnections() - Math.max(0, target);
+    if (toClose <= 0) {
+      return 0;
+    }
+    int closed = 0;
+    for (Mux mux : activeMuxes) { // weakly-consistent iteration; mux.close() is idempotent
+      if (closed >= toClose) {
+        break;
+      }
+      mux.close();
+      closed++;
+    }
+    return closed;
   }
 
   /** Begin accepting connections on a virtual thread. */
@@ -399,6 +455,16 @@ public final class RelayServer implements AutoCloseable {
       // spawning unbounded per-connection threads/buffers.
       if (!connectionSlots.tryAcquire()) {
         System.err.println("relay: at connection cap (" + maxConnections + "), refusing peer");
+        closeQuietly(socket);
+        continue;
+      }
+      // Memory-governor soft cap: even with a free hard slot, refuse if serving this peer would
+      // push
+      // us past the governor's current effective cap (lowered under RSS pressure to hold the
+      // fan-out
+      // under the kill line). activeConnections() already counts the slot just acquired.
+      if (activeConnections() > effectiveMaxConnections) {
+        connectionSlots.release();
         closeQuietly(socket);
         continue;
       }

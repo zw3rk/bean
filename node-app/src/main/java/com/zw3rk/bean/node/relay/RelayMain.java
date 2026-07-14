@@ -16,11 +16,15 @@
  */
 package com.zw3rk.bean.node.relay;
 
+import com.zw3rk.bean.network.protocols.relay.LoadSheddable;
 import com.zw3rk.bean.node.NetworkTarget;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 
@@ -102,7 +106,63 @@ public final class RelayMain {
             cfg.swarm() ? " (swarm)" : "");
       }
     }
+
+    // Memory governor: on a constrained host (a fly 256 MB microVM) actively CAP + SHED the inbound
+    // fan-out so the JVM's RSS stays under the kernel kill line — the sentry's proven 256 MB
+    // approach
+    // ported to the relay's inbound surface (its dominant off-heap driver is per-connection native
+    // socket/mux buffers, not the heap). Inert on a large host (MemTotal high ⇒ targetForRss never
+    // sheds) and when MemTotal is unreadable (macOS dev): enabled only when MemTotal is detectable
+    // and
+    // small. Poll-driven, so it never touches the serving hot path.
+    long memTotal = readMemTotalBytes();
+    if (memTotal > 0 && memTotal < GOVERNOR_MAX_MEMTOTAL_BYTES) {
+      List<LoadSheddable> surfaces =
+          services.stream()
+              .map(RelayService::relayServer)
+              .filter(Objects::nonNull)
+              .map(r -> (LoadSheddable) r)
+              .toList();
+      if (!surfaces.isEmpty()) {
+        new RelayMemoryGovernor(memTotal, GOVERNOR_FLOOR_PER_NET, surfaces).start();
+        System.out.printf(
+            "🧮 relay: memory governor active — MemTotal %dMiB, inbound floor %d/net (%d net%s)%n",
+            memTotal / (1024 * 1024),
+            GOVERNOR_FLOOR_PER_NET,
+            surfaces.size(),
+            surfaces.size() == 1 ? "" : "s");
+      }
+    }
     shutdown.await();
+  }
+
+  // Only govern on a constrained host: above this MemTotal the relay has ample headroom and the
+  // governor would never shed, so skip the poll thread entirely. 1 GiB comfortably includes the fly
+  // 256 MB microVM (~207 MiB MemTotal) and excludes real servers.
+  private static final long GOVERNOR_MAX_MEMTOTAL_BYTES = 1L << 30;
+  // Per-network inbound floor under peak RSS pressure. Below the ceiling but generous enough to
+  // keep
+  // the swarm + producer egress + a few external pullers connected while the spike rides out; the
+  // governor restores toward the ceiling once RSS recovers.
+  private static final int GOVERNOR_FLOOR_PER_NET = 24;
+
+  /**
+   * This host's total memory in bytes from {@code /proc/meminfo} (Linux), or {@code -1} where it is
+   * unreadable (e.g. macOS dev) — matching the sentry governor's MemTotal basis for the shed
+   * fractions. Fail-safe: never throws.
+   */
+  private static long readMemTotalBytes() {
+    try {
+      for (String line : Files.readAllLines(Path.of("/proc/meminfo"))) {
+        if (line.startsWith("MemTotal:")) {
+          String[] parts = line.trim().split("\\s+");
+          return Long.parseLong(parts[1]) * 1024; // value is in kB
+        }
+      }
+    } catch (Exception ignored) {
+      // /proc absent or unreadable — the governor stays disabled
+    }
+    return -1;
   }
 
   /** Single-network mode (the legacy {@code --network}/{@code --upstream} path), unchanged. */
@@ -384,14 +444,14 @@ public final class RelayMain {
    * Parse one {@code --net} spec — {@code <network>:listen=<port>,upstream-listen=<port>,
    * pool-cold-vkey=<hex>[,upstream=<host:port>][,swarm][,proxy-proto][,advertise=<host:port>]
    * [,window-headers=<n>][,body-store=mem|disk][,body-dir=<path>][,tx-buffer=<n>]
-   * [,tx-buffer-max-bytes=<n>][,magic=<n>]} —
-   * into a {@link RelayService.Config}. {@code magic=<n>} sets the network magic explicitly for a
-   * custom network (e.g. {@code leios}, magic 164) that {@link NetworkTarget} does not know;
-   * otherwise the magic is resolved from the {@code <network>} name. {@code listen} is required;
-   * exactly one of {@code upstream-listen} / {@code upstream} is required; {@code pool-cold-vkey}
-   * (64 hex chars) is required iff {@code upstream-listen}; {@code advertise} is the public {@code
-   * host:port} this relay advertises about itself via PeerSharing; {@code swarm} is a valueless
-   * flag; the rest are optional and default to the single-network defaults.
+   * [,tx-buffer-max-bytes=<n>][,magic=<n>]} — into a {@link RelayService.Config}. {@code magic=<n>}
+   * sets the network magic explicitly for a custom network (e.g. {@code leios}, magic 164) that
+   * {@link NetworkTarget} does not know; otherwise the magic is resolved from the {@code <network>}
+   * name. {@code listen} is required; exactly one of {@code upstream-listen} / {@code upstream} is
+   * required; {@code pool-cold-vkey} (64 hex chars) is required iff {@code upstream-listen}; {@code
+   * advertise} is the public {@code host:port} this relay advertises about itself via PeerSharing;
+   * {@code swarm} is a valueless flag; the rest are optional and default to the single-network
+   * defaults.
    */
   static RelayService.Config parseNetSpec(String spec) {
     int colon = spec.indexOf(':'); // network name has no colon (host:port lives in a value)

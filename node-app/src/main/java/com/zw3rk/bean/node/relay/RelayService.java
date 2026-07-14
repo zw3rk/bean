@@ -461,6 +461,15 @@ public final class RelayService implements AutoCloseable {
     }
   }
 
+  /**
+   * The inbound fan-out surface ({@link RelayServer} implements {@link
+   * com.zw3rk.bean.network.protocols.relay.LoadSheddable}) — the memory governor's actuator
+   * for capping/shedding inbound connections under RSS pressure.
+   */
+  public RelayServer relayServer() {
+    return relay;
+  }
+
   /** Start following the upstream (on a virtual thread) and accepting public peers. */
   public void start() {
     if (swarm != null) {
