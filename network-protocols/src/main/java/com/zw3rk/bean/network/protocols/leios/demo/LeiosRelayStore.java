@@ -102,9 +102,28 @@ public final class LeiosRelayStore implements DemoLeiosFetchServer.Store {
     ebTxObserver.onEbTxs(point.slot(), stored);
   }
 
-  /** Forward committee votes to all downstream peers. */
+  /**
+   * Respin vote tap: invoked with every batch of committee votes deposited via {@link #putVotes} —
+   * both votes received off the wire (the dedicated EB-layer follow forwards them here) and bean's
+   * own cast votes (diffused through this store) — so the producer's per-announcing-RB tally
+   * ({@code LeiosProducerService.onDemoVotes}) sees them at their single choke point. Volatile: set
+   * once at wiring time, read by follower/forge threads. Defaults to the no-op.
+   */
+  private volatile java.util.function.Consumer<List<DemoLeiosNotify.Vote>> voteObserver =
+      votes -> {};
+
+  /**
+   * Attach the respin vote observer. Called once at wiring time before the follow starts; every
+   * subsequent {@link #putVotes} batch notifies it. {@code null} restores the no-op.
+   */
+  public void setVoteObserver(java.util.function.Consumer<List<DemoLeiosNotify.Vote>> observer) {
+    this.voteObserver = observer == null ? votes -> {} : observer;
+  }
+
+  /** Forward committee votes to all downstream peers (and the local vote observer). */
   public synchronized void putVotes(List<DemoLeiosNotify.Vote> votes) {
     broadcast(new DemoLeiosNotify.Votes(votes));
+    voteObserver.accept(votes);
   }
 
   private void broadcast(DemoLeiosNotify notification) {

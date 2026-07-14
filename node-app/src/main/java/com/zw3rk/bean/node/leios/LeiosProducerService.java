@@ -18,18 +18,18 @@ package com.zw3rk.bean.node.leios;
 
 import com.zw3rk.bean.consensus.leios.LeiosCommittee;
 import com.zw3rk.bean.consensus.leios.LeiosParams;
-import com.zw3rk.bean.consensus.leios.LeiosStakeLoader;
-import com.zw3rk.bean.consensus.leios.LeiosVotingLoop;
+import com.zw3rk.bean.consensus.leios.LeiosVoteTally;
 import com.zw3rk.bean.consensus.leios.PoolStake;
 import com.zw3rk.bean.crypto.BlsVote;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.network.protocols.leios.EbTxSlotObserver;
 import com.zw3rk.bean.network.protocols.leios.EndorserBlock;
 import com.zw3rk.bean.network.protocols.leios.LeiosAnnounce;
-import com.zw3rk.bean.network.protocols.leios.LeiosCertificate;
+import com.zw3rk.bean.network.protocols.leios.LeiosCert;
 import com.zw3rk.bean.network.protocols.leios.LeiosProducerStore;
 import com.zw3rk.bean.network.protocols.leios.LeiosVote;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch;
+import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoPoint;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
 import java.math.BigInteger;
@@ -37,54 +37,51 @@ import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalInt;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * The <b>live producer-side Leios service</b> (M9 T2 → live wiring): owns the collaborators that
- * turn a forging bean into a full Leios participant — EB forge, committee vote, vote aggregation,
- * and on-chain certificate embedding — and exposes the two hooks {@link FullNodeMain}'s forge path
- * needs: {@link #onForgeTick(long)} (forge + publish an EB, then locally vote for it) and {@link
- * #certForSlot(long)} (the {@link com.zw3rk.bean.consensus.ForgeLoop} certificate source).
+ * The <b>live producer-side Leios service</b> (M9 T2 → live wiring, reworked to the Musashi respin
+ * — {@code lode/research/leios/respin-wire-2026-07.md}): owns the collaborators that turn a
+ * forging bean into a full Leios participant — EB forge, committee vote, vote tallying, and
+ * on-chain certificate embedding — and exposes the hooks {@link FullNodeMain}'s forge path needs:
+ * {@link #onForgeTick(long)} (forge + publish an EB, then try any due respin votes) and {@link
+ * #certifyFor} (the {@link com.zw3rk.bean.consensus.ForgeLoop.LeiosCertifySource} one-shot
+ * certify decision).
  *
- * <p>This is the composition that {@link LeiosT2ProductionIT}'s offline gate proved, run live:
+ * <p><b>The respin vote flow.</b> A vote binds the <b>announcing RB header hash</b>, not a
+ * slot/EB pair. The adoption path reports every adopted 12-field Dijkstra header carrying an EB
+ * announcement via {@link #onRbAnnouncement}; a per-RB {@link RbContext} (with its {@link
+ * LeiosVoteTally}) is created under the committee in force at observation. On each producer tick
+ * ({@link #onForgeTick} → {@code tryVoteRespin}) this bean casts its committee pools' votes for
+ * the announcing RB iff ALL hold ({@code LeiosVoting.hs}):
  *
  * <ol>
- *   <li><b>T2.2</b> the committee + BLS key registry are built once from the devnet's active pool
- *       stake ({@link LeiosStakeLoader} / {@link LeiosCommittee}); each pool's voting key is
- *       derived deterministically from its pool id (the prototype scheme, {@link
- *       BlsVote#secretKeyFromSeed}), so every bean computes every member's public key without a key
- *       exchange.
- *   <li><b>T2.1/T2.3</b> {@link #onForgeTick} forges an EB from the live mempool ({@link
- *       LeiosProducerNotifier}) and publishes it to the shared {@link LeiosProducerStore}, which
- *       announces it (LeiosBlockNotify) and serves its body (LeiosFetch) to peers.
- *   <li><b>T2.4</b> on each EB (its own just-forged one, and each peer's, delivered via {@link
- *       #sink()}) every committee bean votes after the {@code 3·L_hdr} equivocation window ({@link
- *       LeiosVotingLoop}); the vote is published to the store for diffusion (LeiosVotes) AND fed to
- *       the local aggregator.
- *   <li><b>T2.5</b> per-EB {@link LeiosCertificateAggregator}s collect votes (local + received over
- *       {@link #sink()}); on quorum (τ) they finalize a {@link LeiosCertificate}.
- *   <li><b>T2.6</b> {@link #certForSlot} hands the {@code ForgeLoop} a ready quorum certificate
- *       that is still within its inclusion deadline, so the forged Dijkstra RB embeds it in body
- *       segment 4 and the body hash binds it.
+ *   <li>bean's <b>currently selected tip IS the announcing RB</b> ({@link
+ *       #setSelectedTipSupplier});
+ *   <li>the slot is inside the vote window {@code [announce+3, announce+7]} ({@link
+ *       LeiosParams#withinVoteWindow});
+ *   <li>the announced EB's <b>closure is held</b> (its tx bodies were fetched — the CIP sink
+ *       retention or the demo-wire relay store);
+ *   <li>at most once per (pool, announcing RB).
  * </ol>
  *
- * <p><b>Election id.</b> The 8-byte election id a vote BLS-signs ({@link BlsVote#signVoteMessage})
- * has no on-wire carrier in the announcement — every bean must derive the <em>same</em> id for an
- * EB or its votes will not aggregate. We derive it deterministically from the announcing slot
- * ({@link #electionId}: the big-endian uint of the slot, padded to 8 bytes), which every bean
- * learns from the {@code BlockOffer(slot, ebHash, …)} it receives. Producer, voter, aggregator and
- * verifier all use this one derivation.
+ * Each cast vote is offered to the local tally and diffused over the demo wire ({@link
+ * #enableDemoWire}); received votes ({@link #onDemoVotes}, fed by the relay store's vote observer)
+ * are verified against the seat's pool-id-derived key over the 34-byte {@code 0x5820‖rbHash}
+ * preimage and tallied. At τ=3/4 of committee weight the tally assembles the real {@code
+ * [signers_bitfield, 48B aggregate]} {@code LeiosCert}, which {@link #certifyFor} hands the forge
+ * under the one-shot rule (parent announced ∧ gap > {@link LeiosParams#MIN_CERTIFICATION_GAP} ∧
+ * closure held ∧ cert assembled).
  *
- * <p><b>Concurrency.</b> The follow loop's virtual threads call {@link #sink()} callbacks while the
- * forge platform thread calls {@link #onForgeTick}/{@link #certForSlot} — all concurrently. The
- * mutable surface is confined to two concurrent maps: {@code byEbHash} (an {@link EbContext} per
- * announced EB, created at most once via {@code computeIfAbsent}) and {@code announceSlotByEbHash}
- * (learned from {@link LeiosFollowSink#announced}). Each {@link LeiosVotingLoop} is itself
- * thread-safe (dedup via a concurrent set) and each {@link LeiosCertificateAggregator} is confined
- * by being driven only through {@code synchronized vote(...)} on its owning {@code EbContext}. The
- * latest ready certificate is published to an {@link java.util.concurrent.atomic.AtomicReference}
- * the forge thread reads lock-free.
+ * <p><b>Concurrency.</b> The follow/adoption virtual threads call {@link #sink()} callbacks,
+ * {@link #onRbAnnouncement} and {@link #onDemoVotes} while the forge platform thread calls {@link
+ * #onForgeTick}/{@link #certifyFor} — all concurrently. The mutable surface is confined to
+ * concurrent maps ({@code byRbHash}, {@code announceSlotByEbHash}, the EB-tx retention maps); each
+ * {@link RbContext} serializes its tally behind {@code synchronized offer(...)} and publishes the
+ * ready certificate through a {@code volatile} field the forge thread reads lock-free.
  */
 public final class LeiosProducerService {
 
@@ -124,8 +121,16 @@ public final class LeiosProducerService {
    */
   private volatile LeiosRelayStore demoStore;
 
-  /** Per-EB context: announce slot, election id, aggregator. Created at most once per EB hash. */
-  private final ConcurrentHashMap<String, EbContext> byEbHash = new ConcurrentHashMap<>();
+  /** Per-announcing-RB respin context (tally + cert). Created at most once per RB hash. */
+  private final ConcurrentHashMap<String, RbContext> byRbHash = new ConcurrentHashMap<>();
+
+  /**
+   * Bean's currently selected tip header hash — the respin vote gate ("vote only when the selected
+   * tip IS the announcing RB"). Wired once at start-up to the ChainDb tip; empty (the default)
+   * means the tip is unknown and no vote is cast.
+   */
+  private volatile java.util.function.Supplier<Optional<byte[]>> selectedTipHash =
+      Optional::empty;
 
   /** EB hash → announce slot, learned from peers' announcements (the fetch sink lacks the slot). */
   private final ConcurrentHashMap<String, Long> announceSlotByEbHash = new ConcurrentHashMap<>();
@@ -167,48 +172,56 @@ public final class LeiosProducerService {
 
   /**
    * One epoch's committee snapshot: the selected {@link LeiosCommittee}, the public key of each
-   * member (indexed by voter_id, the order the cert verifier expects), this bean's own pools that
-   * are on the committee, and one {@link LeiosVotingLoop} per local pool. Immutable — a {@link
+   * member (indexed by voter_id — the pool-id-derived demo scheme, the seat order the respin cert
+   * bitfield names), and this bean's own pools that are on the committee. Immutable — a {@link
    * #refreshCommittee} builds a whole new instance and swaps the {@code volatile} reference, so a
    * reader either sees the entire old or entire new committee, never a torn mix.
    */
   private record CommitteeState(
-      LeiosCommittee committee,
-      List<byte[]> committeeKeys,
-      List<LocalPool> localPools,
-      List<LeiosVotingLoop> votingLoops) {}
+      LeiosCommittee committee, List<byte[]> committeeKeys, List<LocalPool> localPools) {}
 
   /**
-   * One announced EB's voting context: the slot it was announced at, the derived election id, and
-   * the aggregator collecting its votes (local + received). The aggregator + finalized certificate
-   * are mutated only under {@link #vote}'s monitor; the certificate is also stashed lock-free for
-   * the forge thread.
+   * One announcing RB's respin voting context: the announcing RB header hash (the vote binding),
+   * its slot, the announced EB, the committee snapshot it was observed under, and the {@link
+   * LeiosVoteTally} collecting its votes (local + received). The tally + finalized certificate are
+   * mutated only under {@link #offer}'s monitor; the encoded certificate is also stashed lock-free
+   * for the forge thread. {@code localVoted} enforces at-most-one cast per (local pool, RB).
    */
-  private static final class EbContext {
+  private static final class RbContext {
     final long announceSlot;
-    final byte[] electionId;
+    final byte[] rbHash;
     final byte[] ebHash;
-    final LeiosCertificateAggregator aggregator;
-    volatile LeiosCertificate certificate; // null until quorum
+    final CommitteeState state;
+    final LeiosVoteTally tally;
+    final Set<String> localVoted = ConcurrentHashMap.newKeySet();
+    volatile byte[] certificate; // encoded [signers_bitfield, aggregate]; null until quorum
 
-    EbContext(long announceSlot, byte[] electionId, byte[] ebHash, LeiosCertificateAggregator agg) {
+    RbContext(
+        long announceSlot,
+        byte[] rbHash,
+        byte[] ebHash,
+        CommitteeState state,
+        long tauNum,
+        long tauDen) {
       this.announceSlot = announceSlot;
-      this.electionId = electionId;
+      this.rbHash = rbHash;
       this.ebHash = ebHash;
-      this.aggregator = agg;
+      this.state = state;
+      this.tally =
+          new LeiosVoteTally(state.committee(), state.committeeKeys(), rbHash, tauNum, tauDen);
     }
 
     /**
-     * Offer a vote to the aggregator and, on quorum, finalize the certificate. Serialized so the
-     * aggregator (not itself thread-safe) is driven by one thread at a time. Returns {@code true}
+     * Offer a vote to the tally and, on quorum, finalize + encode the certificate. Serialized so
+     * the tally (not itself thread-safe) is driven by one thread at a time. Returns {@code true}
      * iff this offer is the one that <em>newly</em> finalized the quorum certificate.
      */
-    synchronized boolean offer(LeiosVote vote) {
-      boolean accepted = aggregator.offer(vote);
-      if (accepted && certificate == null && aggregator.hasQuorum()) {
-        Optional<LeiosCertificate> c = aggregator.certificate();
+    synchronized boolean offer(DemoLeiosNotify.Vote vote) {
+      boolean accepted = tally.offer(vote);
+      if (accepted && certificate == null && tally.hasQuorum()) {
+        Optional<LeiosCert> c = tally.certificate();
         if (c.isPresent()) {
-          certificate = c.get();
+          certificate = c.get().encode();
           return true; // newly reached quorum
         }
       }
@@ -274,48 +287,35 @@ public final class LeiosProducerService {
   /**
    * Build one epoch's {@link CommitteeState} from a stake distribution and this bean's pool ids.
    * Factored out of {@link #build} so the same construction backs {@link #refreshCommittee}.
-   * Returns empty for an empty distribution (no committee). The committee covers σ_c of stake; the
-   * registry build ({@link LeiosStakeLoader}) is the same Fait-Accompli construction the cert
-   * verifier expects, exercised here so a malformed key/stake is caught early rather than mid-vote.
-   * Each pool's voting key is derived deterministically from its pool id (the prototype scheme), so
-   * every bean computes every member's public key with no key exchange.
+   * Returns empty for an empty distribution (no committee). The committee covers σ_c of stake
+   * (σ_c=1/1 on the respin net — everyone votes); each pool's voting key is derived
+   * deterministically from its pool id with the <b>prototype demo scheme</b> ({@link
+   * BlsVote#demoVoteSecretKeyFromPoolId} — the pool id zero-padded to 32 bytes, read big-endian,
+   * mod r; the scheme the live wire verifies against), so every bean computes every member's
+   * public key with no key exchange.
    */
   private static Optional<CommitteeState> buildCommitteeState(
       List<PoolStake> distribution, List<byte[]> localPoolIds, LeiosParams params) {
     if (distribution.isEmpty()) {
       return Optional.empty();
     }
-    List<LeiosStakeLoader.PoolEntry> loaderEntries = new ArrayList<>(distribution.size());
-    for (PoolStake p : distribution) {
-      BigInteger sk = BlsVote.secretKeyFromSeed(p.poolId());
-      loaderEntries.add(
-          new LeiosStakeLoader.PoolEntry(p.poolId(), p.stake(), BlsVote.publicKey(sk)));
-    }
-    LeiosStakeLoader.load(loaderEntries, distribution.size()); // registry build (fail-fast)
     LeiosCommittee committee =
         LeiosCommittee.select(distribution, params.sigmaCNum(), params.sigmaCDen());
-    // The committee's public keys, indexed by voter_id (the order EbCertifier/EbCertVerifier
-    // expect).
+    // The committee's public keys, indexed by voter_id (the seat order the respin cert bitfield
+    // names).
     List<byte[]> committeeKeys = new ArrayList<>(committee.size());
     for (LeiosCommittee.Member m : committee.members()) {
-      committeeKeys.add(BlsVote.publicKey(BlsVote.secretKeyFromSeed(m.poolId())));
+      committeeKeys.add(BlsVote.publicKey(BlsVote.demoVoteSecretKeyFromPoolId(m.poolId())));
     }
     // This bean's own pools that actually sit on the committee — only those can vote.
     List<LocalPool> locals = new ArrayList<>();
     for (byte[] poolId : localPoolIds) {
       if (committee.voterId(poolId).isPresent()) {
-        locals.add(new LocalPool(poolId.clone(), BlsVote.secretKeyFromSeed(poolId)));
+        locals.add(new LocalPool(poolId.clone(), BlsVote.demoVoteSecretKeyFromPoolId(poolId)));
       }
     }
-    // One vote-eligibility loop per local committee pool (dedup + window gating are per (loop,
-    // EB)).
-    List<LeiosVotingLoop> loops = new ArrayList<>(locals.size());
-    for (int i = 0; i < locals.size(); i++) {
-      loops.add(new LeiosVotingLoop(committee, params));
-    }
     return Optional.of(
-        new CommitteeState(
-            committee, List.copyOf(committeeKeys), List.copyOf(locals), List.copyOf(loops)));
+        new CommitteeState(committee, List.copyOf(committeeKeys), List.copyOf(locals)));
   }
 
   /**
@@ -452,27 +452,13 @@ public final class LeiosProducerService {
         // from-genesis restart replays its EB-carried certs (independent of RB-adoption fold
         // timing).
         ebTxObserver.onEbTxs(slot, captured);
-        // T2.4: register the EB's voting context now; the actual vote is deferred to the producer's
-        // next forge tick (our wall-clock pulse) once the 3·L_hdr equivocation window has opened —
-        // see tryVotePending. This callback runs on a follow virtual thread with no slot clock, so
-        // it must not judge the window itself.
-        context(eb.id(), slot);
       }
 
       @Override
       public void voteReceived(LeiosVote vote) {
+        // Pre-respin CIP-wire votes: counted for observability but never tallied — the live respin
+        // votes are [rbHash, voterId, sig48] demo-wire messages delivered via onDemoVotes.
         votesReceived.incrementAndGet();
-        EbContext ctx = byEbHash.get(hex(vote.ebHash()));
-        if (ctx != null && ctx.offer(vote)) {
-          // a peer's vote was the one that completed the quorum
-          long n = certsFinalized.incrementAndGet();
-          System.out.printf(
-              "🌿 Leios quorum cert #%d ready for EB %s (peer vote completed quorum, announce slot"
-                  + " %d)%n",
-              n, shortHex(vote.ebHash()), ctx.announceSlot);
-        }
-        // A vote for an EB we have not yet seen announced is dropped — when we fetch that EB the
-        // window-gated re-vote will populate the aggregator from our own + later received votes.
       }
     };
   }
@@ -485,126 +471,164 @@ public final class LeiosProducerService {
    * is empty.
    */
   public Optional<EndorserBlock> onForgeTick(long slot) {
-    // The producer tick is our wall-clock pulse: cast any deferred vote whose equivocation window
-    // has now opened (ours and peers'), judged against this slot.
-    tryVotePending(slot);
+    // The producer tick is our wall-clock pulse: cast any due respin vote — bean votes when its
+    // selected tip IS an announcing RB, inside the [announce+3, announce+7] window, with the EB
+    // closure held — judged against this slot.
+    tryVoteRespin(slot);
 
     Optional<EndorserBlock> forged = notifier.onForgeTick(slot);
     forged.ifPresent(
         eb -> {
           ebsForged.incrementAndGet();
           announceSlotByEbHash.put(hex(eb.id()), slot);
-          context(eb.id(), slot); // register the aggregator now (a fresh EB cannot be voted yet)
           System.out.printf(
               "🌿 forged Leios EB %s at slot %d: %d tx ref(s), %d B%n",
               shortHex(eb.id()), slot, eb.referenceCount(), eb.totalTxBytes());
           // #116: when the demo wire is on (magic-164), mirror the forged EB into the demo store so
-          // a prototype peer can pull it over DemoLeiosNotify(18)/DemoLeiosFetch(19).
+          // a prototype peer can pull it over DemoLeiosNotify(18)/DemoLeiosFetch(19). A vote for
+          // our own EB must wait for OUR announcing RB to be adopted (onRbAnnouncement) — bean does
+          // not announce yet (pre-#115), so no self-vote is attempted here.
           mirrorForgedEbToDemo(eb, slot);
-          // Vote for our own EB the moment its window opens too (no-op now — slot <
-          // announce+window).
-          voteFor(eb.id(), slot, slot);
         });
     return forged;
   }
 
   /**
-   * The {@code ForgeLoop} Leios-certificate source (T2.6): the encoded {@link LeiosCertificate} for
-   * an EB whose quorum cert is ready AND still within its inclusion deadline at {@code forgeSlot},
-   * else empty (⇒ a CBOR-null body segment). Picks the freshest deadline-eligible ready cert. Read
-   * lock-free from the forge thread.
+   * Install bean's selected-tip source (the ChainDb tip header hash) — the respin vote gate reads
+   * it on each producer tick. Call once at wiring; {@code null} restores the unknown-tip default
+   * (no votes are cast then).
    */
-  public Optional<byte[]> certForSlot(long forgeSlot) {
-    EbContext best = null;
-    for (EbContext ctx : byEbHash.values()) {
-      if (ctx.certificate == null) {
-        continue;
-      }
-      if (!params.withinCertDeadline(ctx.announceSlot, forgeSlot)) {
-        continue; // past its inclusion window — a stale cert must not be embedded
-      }
-      if (best == null || ctx.announceSlot > best.announceSlot) {
-        best = ctx; // freshest eligible cert
-      }
-    }
-    if (best == null) {
-      return Optional.empty();
-    }
-    return Optional.of(best.certificate.encode());
+  public void setSelectedTipSupplier(java.util.function.Supplier<Optional<byte[]>> tipHash) {
+    this.selectedTipHash = tipHash == null ? Optional::empty : tipHash;
   }
 
   /**
-   * Re-attempt voting for every tracked EB whose equivocation window has opened. {@code now} is the
-   * producer's current wall-clock slot — the pulse that drives the deferred votes (a vote is gated
-   * "not before {@code announceSlot + 3·L_hdr}", and is cast the first tick at/after that).
-   * Iterates a snapshot of the announced set so a concurrent {@code announced} callback never
-   * disturbs it.
+   * An adopted 12-field Dijkstra header carried an EB announcement: register the announcing RB's
+   * respin voting context (at most once per RB hash) under the committee currently in force, and
+   * remember the EB's announce slot for the closure-retention path. Called from the adoption path
+   * (every adopted header whose {@code leios_announcement} is present); idempotent on re-delivery.
    */
-  private void tryVotePending(long now) {
-    for (var e : List.copyOf(announceSlotByEbHash.entrySet())) {
-      long announceSlot = e.getValue();
-      if (now >= announceSlot + params.equivocationWindow()) {
-        voteFor(HexFormat.of().parseHex(e.getKey()), announceSlot, now);
-      }
-    }
-  }
-
-  /**
-   * Cast this bean's committee votes for {@code ebHash} (announced at {@code announceSlot}), judged
-   * against the producer wall-clock slot {@code now}: at most once per (pool, EB), and only once
-   * the {@code 3·L_hdr} equivocation window has opened ({@link LeiosVotingLoop#maybeVote} enforces
-   * the gate). Each cast vote is fed to the local aggregator (counts toward quorum) and diffused
-   * over the store (LeiosVotes). A no-op for a pool not on the committee, or before the window.
-   */
-  private void voteFor(byte[] ebHash, long announceSlot, long now) {
-    EbContext ctx = context(ebHash, announceSlot);
-    // Snapshot the committee state once: the local pools + their voting loops move together across
-    // a refresh, so index i is always a consistent (pool, loop) pair within one snapshot.
-    CommitteeState state = committeeState;
-    List<LocalPool> localPools = state.localPools();
-    List<LeiosVotingLoop> votingLoops = state.votingLoops();
-    for (int i = 0; i < localPools.size(); i++) {
-      LocalPool pool = localPools.get(i);
-      LeiosVotingLoop loop = votingLoops.get(i);
-      Optional<LeiosVote> v =
-          loop.maybeVote(
-              pool.poolId(), pool.votingSecretKey(), ctx.electionId, ebHash, announceSlot, now);
-      v.ifPresent(
-          vote -> {
-            votesCast.incrementAndGet();
-            boolean ready = ctx.offer(vote); // feed our own vote; finalizes the cert on quorum
-            store.publishVote(vote); // diffuse it over LeiosVotes
-            System.out.printf(
-                "🌿 voted for Leios EB %s (slot %d, now %d)%n",
-                shortHex(ebHash), announceSlot, now);
-            if (ready) {
-              long n = certsFinalized.incrementAndGet();
-              System.out.printf(
-                  "🌿 Leios quorum cert #%d ready for EB %s (our vote completed quorum, announce"
-                      + " slot %d)%n",
-                  n, shortHex(ebHash), announceSlot);
-            }
-          });
-    }
-  }
-
-  /** The {@link EbContext} for {@code ebHash}, created (with its aggregator) at most once. */
-  private EbContext context(byte[] ebHash, long announceSlot) {
+  public void onRbAnnouncement(byte[] rbHash, long rbSlot, byte[] announcedEbHash) {
+    announceSlotByEbHash.put(hex(announcedEbHash), rbSlot);
     CommitteeState state = committeeState; // snapshot once — a concurrent refresh stays consistent
-    return byEbHash.computeIfAbsent(
-        hex(ebHash),
-        k -> {
-          byte[] electionId = electionId(announceSlot);
-          LeiosCertificateAggregator agg =
-              LeiosCertificateAggregator.forCommittee(
-                  state.committee(),
-                  state.committeeKeys(),
-                  electionId,
-                  ebHash,
-                  params.tauNum(),
-                  params.tauDen());
-          return new EbContext(announceSlot, electionId, ebHash.clone(), agg);
-        });
+    byRbHash.computeIfAbsent(
+        hex(rbHash),
+        k ->
+            new RbContext(
+                rbSlot,
+                rbHash.clone(),
+                announcedEbHash.clone(),
+                state,
+                params.tauNum(),
+                params.tauDen()));
+  }
+
+  /**
+   * Respin votes received off the wire (the demo relay store's vote observer): each is verified
+   * against its seat's pool-id-derived key over the 34-byte {@code 0x5820‖rbHash} preimage and
+   * tallied on the matching announcing-RB context. A vote for an RB we have not seen announce is
+   * dropped (traced by count only) — never fatal, the upstream receipt rule.
+   */
+  public void onDemoVotes(List<DemoLeiosNotify.Vote> votes) {
+    for (DemoLeiosNotify.Vote vote : votes) {
+      votesReceived.incrementAndGet();
+      RbContext ctx = byRbHash.get(hex(vote.rbHash()));
+      if (ctx != null && ctx.offer(vote)) {
+        long n = certsFinalized.incrementAndGet();
+        System.out.printf(
+            "🌿 Leios quorum cert #%d ready for RB %s (peer vote completed quorum, announce slot"
+                + " %d)%n",
+            n, shortHex(vote.rbHash()), ctx.announceSlot);
+      }
+    }
+  }
+
+  /**
+   * The {@code ForgeLoop.LeiosCertifySource} — the respin <b>one-shot certify</b> decision for a
+   * v2 Dijkstra forge extending {@code parentHash} at {@code slot}: the encoded {@code
+   * [signers_bitfield, aggregate]} cert iff (a) the parent IS an announcing RB we observed, (b)
+   * {@code slot − parentSlot > } {@link LeiosParams#MIN_CERTIFICATION_GAP}, (c) the announced EB's
+   * closure is held, and (d) the τ-weight cert is assembled; else empty (⇒ a nil cert slot, a
+   * plain RB). Read lock-free from the forge thread.
+   */
+  public Optional<byte[]> certifyFor(long slot, byte[] parentHash, long parentSlot) {
+    RbContext ctx = byRbHash.get(hex(parentHash));
+    if (ctx == null) {
+      return Optional.empty(); // the parent carries no EB announcement — nothing to certify
+    }
+    if (slot - parentSlot <= LeiosParams.MIN_CERTIFICATION_GAP) {
+      return Optional.empty(); // the announcement is too fresh (gap must EXCEED the minimum)
+    }
+    if (!closureHeld(ctx)) {
+      return Optional.empty(); // EB not (fully) downloaded — upstream refuses to certify blind
+    }
+    byte[] cert = ctx.certificate;
+    return cert == null ? Optional.empty() : Optional.of(cert.clone());
+  }
+
+  /**
+   * Cast this bean's committee votes judged against the producer wall-clock slot {@code now} —
+   * the respin rule: only when bean's <b>currently selected tip IS an announcing RB</b>, inside
+   * the {@code [announce+3, announce+7]} window, with the announced EB's closure held; at most
+   * once per (pool, RB). Each cast vote is offered to the local tally (counts toward quorum) and
+   * diffused over the demo wire.
+   */
+  private void tryVoteRespin(long now) {
+    Optional<byte[]> tip = selectedTipHash.get();
+    if (tip.isEmpty()) {
+      return; // tip unknown — cannot establish "tip IS the announcer"
+    }
+    RbContext ctx = byRbHash.get(hex(tip.get()));
+    if (ctx == null) {
+      return; // the selected tip announces no EB
+    }
+    if (!params.withinVoteWindow(ctx.announceSlot, now)) {
+      return; // before the 3-slot wait, or past the +7 deadline (TooLate)
+    }
+    if (!closureHeld(ctx)) {
+      return; // the announced EB's txs are not all here yet (AcquiredEbTxs pending)
+    }
+    // Vote under the COMMITTEE THE CONTEXT WAS OBSERVED UNDER (ctx.state), so the voter_id, the
+    // tally seat and the cert bitfield bit always agree even across a concurrent refresh.
+    for (LocalPool pool : ctx.state.localPools()) {
+      OptionalInt voterId = ctx.state.committee().voterId(pool.poolId());
+      if (voterId.isEmpty() || !ctx.localVoted.add(hex(pool.poolId()))) {
+        continue; // not on that committee, or already voted for this RB
+      }
+      byte[] signature =
+          BlsVote.signDemoVote(pool.votingSecretKey(), LeiosVoteTally.preimage(ctx.rbHash));
+      DemoLeiosNotify.Vote vote =
+          new DemoLeiosNotify.Vote(ctx.rbHash, voterId.getAsInt(), signature);
+      votesCast.incrementAndGet();
+      boolean ready = ctx.offer(vote); // feed our own vote; finalizes the cert on quorum
+      LeiosRelayStore ds = this.demoStore;
+      if (ds != null) {
+        ds.putVotes(List.of(vote)); // diffuse over the demo wire (MsgLeiosVotes singleton)
+      }
+      System.out.printf(
+          "🌿 voted for announcing RB %s (announce slot %d, now %d, voter %d)%n",
+          shortHex(ctx.rbHash), ctx.announceSlot, now, voterId.getAsInt());
+      if (ready) {
+        long n = certsFinalized.incrementAndGet();
+        System.out.printf(
+            "🌿 Leios quorum cert #%d ready for RB %s (our vote completed quorum)%n",
+            n, shortHex(ctx.rbHash));
+      }
+    }
+  }
+
+  /**
+   * Whether the announced EB's transaction closure is held locally: its tx bodies were retained by
+   * the CIP fetch sink (keyed by EB hash) or fetched into the demo-wire relay store (keyed by the
+   * announce slot — the {@code DemoPoint} slot IS the announcing RB's slot). An upstream node only
+   * votes/certifies after {@code AcquiredEbTxs}.
+   */
+  private boolean closureHeld(RbContext ctx) {
+    if (ebTxsByHash.containsKey(hex(ctx.ebHash))) {
+      return true;
+    }
+    LeiosRelayStore ds = this.demoStore;
+    return ds != null && ds.txsForSlot(ctx.announceSlot).isPresent();
   }
 
   /**
@@ -647,20 +671,6 @@ public final class LeiosProducerService {
     return new DemoLeiosFetch.Block(refs);
   }
 
-  /**
-   * Derive the 8-byte election id from the announcing slot: the slot as a big-endian unsigned
-   * 64-bit value (right-aligned in the 8-byte buffer). Deterministic, so producer + every voter +
-   * the aggregator + the verifier agree on the same id for an EB. (The vote signature binds
-   * election_id ‖ eb_hash, so this consistency is what lets votes aggregate into one certificate.)
-   */
-  static byte[] electionId(long slot) {
-    byte[] out = new byte[LeiosVote.ELECTION_ID_SIZE];
-    for (int i = 0; i < 8; i++) {
-      out[7 - i] = (byte) (slot >>> (8 * i));
-    }
-    return out;
-  }
-
   /** Live one-line status for the devnet log. */
   public String status() {
     return String.format(
@@ -669,7 +679,7 @@ public final class LeiosProducerService {
         ebsReceived.get(),
         votesCast.get(),
         votesReceived.get(),
-        byEbHash.values().stream().filter(c -> c.certificate != null).count());
+        byRbHash.values().stream().filter(c -> c.certificate != null).count());
   }
 
   private static String hex(byte[] b) {

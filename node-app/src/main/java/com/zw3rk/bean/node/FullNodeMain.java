@@ -1645,6 +1645,14 @@ public final class FullNodeMain {
               mempool,
               ratifyMonitor,
               ebTxsForSlot);
+      // Musashi respin: observe every adopted Dijkstra RB whose 12-field header carries a
+      // leios_announcement and register its announcing-RB voting context with the producer
+      // (onRbAnnouncement) — announcements ride ChainSync headers on the respun net, so adoption
+      // is where "RB X announced EB Y" is learned. Lazy producer ref (built below); inert on a
+      // non-producing follower or off the Leios wire.
+      if (cfg.leiosWire() != NodeConfig.LeiosWire.NONE && followSink != null) {
+        followSink = new LeiosAnnouncementBlockSink(followSink, leiosProducerRef::get);
+      }
       // #119: fan the followed blocks into the from-genesis nonce engine too, so its epoch nonce η
       // stays current with the chain (a passive observer — empty appliedPoint, so it never
       // constrains the follow's resume point; idempotent on re-delivery). Both follow topologies
@@ -1775,6 +1783,10 @@ public final class FullNodeMain {
       // inert).
       leiosProducerRef.set(leiosProducer);
       if (leiosProducer != null) {
+        // Musashi respin vote gate: bean votes only when its currently SELECTED TIP is the
+        // announcing RB — wire the ChainDb tip hash as the selected-tip source.
+        leiosProducer.setSelectedTipSupplier(
+            () -> chainDb.tip().map(com.zw3rk.bean.storage.ImmutableDb.StoredBlock::hash));
         System.out.println(
             "🌿 --leios-produce: live Leios EB/vote/cert production ENABLED — "
                 + leiosProducer.status());
@@ -1800,6 +1812,13 @@ public final class FullNodeMain {
       // deposits
       // the relay's EBs into it, and EbFoldingBlockSink folds them (by slot) at RB adoption.
       demoLeiosStoreRef.set(demoLeiosStore);
+      // Musashi respin: tap every vote batch deposited into the demo store — votes received off
+      // the wire (the dedicated EB-layer follow forwards them via putVotes) AND bean's own cast
+      // votes (diffused through the same store) — into the producer's per-announcing-RB tally.
+      // Own votes were already offered at cast time; the tally dedups them.
+      if (demoLeiosStore != null && leiosProducer != null) {
+        demoLeiosStore.setVoteObserver(leiosProducer::onDemoVotes);
+      }
       // #193 (RCA #189): persist every observed EB's tx bodies durably at their POPULATE point —
       // the
       // demo EB fetch (LeiosRelayStore.putTxs, line ~167 of LeiosEbFollower) and the CIP fetch

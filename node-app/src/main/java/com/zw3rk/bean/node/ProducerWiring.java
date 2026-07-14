@@ -1020,11 +1020,13 @@ final class ProducerWiring {
         }
       }
     }
-    // M9 T2.6: the shared Leios certificate source consulted on every Dijkstra forge (across all
-    // pools). null when --leios-produce is off ⇒ ProducerService leaves the ForgeLoop's default
-    // always-empty source (a CBOR-null leios_cert — the pre-Leios behaviour).
-    java.util.function.LongFunction<java.util.Optional<byte[]>> leiosCertSource =
-        leios != null ? leios::certForSlot : null;
+    // Musashi respin: the slot-keyed legacy cert source is retired — the producer's certificates
+    // ride the one-shot certify decision below (LeiosProducerService.certifyFor, consulted with
+    // the PARENT block on the v2 non-segwit forge path). The legacy segwit path keeps its
+    // always-nil leios_cert (the deployed pre-respin behaviour).
+    java.util.function.LongFunction<java.util.Optional<byte[]>> leiosCertSource = null;
+    com.zw3rk.bean.consensus.ForgeLoop.LeiosCertifySource leiosCertifySource =
+        leios != null ? leios::certifyFor : null;
     int started = 0;
     java.util.List<String> watchedPools = new java.util.ArrayList<>(); // σ-drift monitor (#35)
     for (Path keysDir : keyDirs) {
@@ -1118,7 +1120,11 @@ final class ProducerWiring {
                 forgeAdoption.onForged(forged.blockNo(), forged.slot(), forged.hash());
               }
               List<Mempool.Tx> included = capturedBody.get();
-              if (!included.isEmpty()) {
+              // Respin: a CERTIFYING RB carries an EMPTY tx list on the wire — its body supplier
+              // was never consulted, so capturedBody still holds the PREVIOUS forge's snapshot.
+              // Guard on the forged tx count so those already-drained (or still-pending) txs are
+              // not spuriously removed from the mempool.
+              if (forged.txCount() > 0 && !included.isEmpty()) {
                 mempool.remove(included.stream().map(t -> t.transaction().txId()).toList());
                 System.out.printf(
                     "⚒️  block %d carried %d tx(s)%n", forged.blockNo(), included.size());
@@ -1145,7 +1151,7 @@ final class ProducerWiring {
         // above). Either way the pool is driven by the ONE shared ProducerService.runConsolidated.
         // The M9 T2.6 leiosCertSource is installed on the pool's ForgeLoop so a forged Dijkstra RB
         // embeds a ready quorum cert (null ⇒ CBOR-null leios_cert; pre-Leios behaviour, flag off).
-        poolProducers.add(
+        ProducerService.PoolProducer poolProducer =
             ProducerService.buildPoolProducer(
                 chainDb,
                 keys,
@@ -1167,7 +1173,15 @@ final class ProducerWiring {
                 protocolMajorForForge,
                 () -> liveMaxBlockBodySize(servedPParams),
                 leiosHeaderMode,
-                leiosHeaderDetector));
+                leiosHeaderDetector);
+        // Musashi respin (one-shot certify): a v2 (12-field-header) Dijkstra forge extending an
+        // announcing RB embeds the assembled [bitfield, aggregate] cert per the one-shot rule —
+        // parent announced ∧ gap > 10 ∧ closure held ∧ 3/4 cert ready (certifyFor). Absent (no
+        // --leios-produce) the loop keeps its never-certify default.
+        if (leiosCertifySource != null) {
+          poolProducer.loop().setLeiosCertifySource(leiosCertifySource);
+        }
+        poolProducers.add(poolProducer);
         // #75: capture this pool's leadership-schedule inputs (same VRF key + the raw null-on-miss
         // σ
         // the producer's leadership uses) in producer order, so the schedule's verdict is

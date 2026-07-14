@@ -17,14 +17,15 @@
 package com.zw3rk.bean.node.leios;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.ForgeLoop;
-import com.zw3rk.bean.consensus.leios.DijkstraBlock;
-import com.zw3rk.bean.consensus.leios.EbCertVerifier;
+import com.zw3rk.bean.consensus.NonSegregatedBlockBody;
+import com.zw3rk.bean.consensus.PraosHeader;
 import com.zw3rk.bean.consensus.leios.LeiosCommittee;
 import com.zw3rk.bean.consensus.leios.LeiosParams;
+import com.zw3rk.bean.consensus.leios.LeiosVoteTally;
 import com.zw3rk.bean.consensus.leios.PoolStake;
 import com.zw3rk.bean.crypto.BlsVote;
 import com.zw3rk.bean.crypto.Ed25519;
@@ -35,11 +36,12 @@ import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.network.protocols.leios.EndorserBlock;
-import com.zw3rk.bean.network.protocols.leios.LeiosCertificate;
+import com.zw3rk.bean.network.protocols.leios.LeiosAnnounce;
+import com.zw3rk.bean.network.protocols.leios.LeiosCert;
 import com.zw3rk.bean.network.protocols.leios.LeiosProducerStore;
-import com.zw3rk.bean.network.protocols.leios.LeiosVote;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.io.IOException;
@@ -52,33 +54,19 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * The <b>M9 T2 live-wiring gate</b> — proves the {@link LeiosProducerService} composition that
- * {@link FullNodeMain}'s {@code --leios-produce} path runs end to end: one bean's
- * <em>live-wired</em> forge tick produces a quorum certificate that another bean validates and that
- * a real {@link ForgeLoop} embeds on-chain. Where {@link LeiosT2ProductionIT} exercises the raw
- * collaborators directly, this drives them <b>through {@code LeiosProducerService}</b> exactly as
- * the node does — {@link LeiosProducerService#build}, {@link LeiosProducerService#onForgeTick}, the
- * {@link com.zw3rk.bean.node.leios.LeiosFollowSink} returned by {@link
- * LeiosProducerService#sink}, the votes diffused through each store, and {@link
- * LeiosProducerService#certForSlot} fed to {@link ForgeLoop#setLeiosCertSource}.
- *
- * <p>The peer-to-peer exchange the N2N mux performs live (announce → fetch → vote diffuse) is
- * driven here directly through the producer services' public API — the same method calls {@code
- * LeiosFollow} (consumer) and the {@code Leios*Server} responders (producer) make over a real mux,
- * which {@link LeiosT2ProductionIT} and {@code LeiosFollowLoopbackTest} already prove
- * byte-identical over a real loopback bearer. This gate's job is the <em>wiring</em>: that the live
- * composition forges, votes, aggregates, finalizes, and embeds a verifiable cert.
- *
- * <p>The live magic-42 {@code db/dev2bean-run.sh --leios-produce} run is the residual operational
- * confirmation (it additionally needs transaction flow into the mempool for an EB to be forged — an
- * empty mempool yields no EB), and is owner-gated.
+ * The <b>Musashi-respin live-wiring gate</b> — proves the {@link LeiosProducerService} composition
+ * that {@link FullNodeMain}'s {@code --leios-produce} path runs end to end on the respin rules:
+ * the adoption path registers an announcing RB ({@link LeiosProducerService#onRbAnnouncement}),
+ * each committee bean votes on its producer tick <em>only</em> when its selected tip IS the
+ * announcing RB inside the {@code [announce+3, announce+7]} window with the EB closure held, the
+ * votes ({@code [rbHash, voterId, sig48]}) tally to the real {@code [signers_bitfield, 48B
+ * aggregate]} certificate at τ=3/4, and a real {@link ForgeLoop} (v2, 12-field header) embeds it
+ * under the one-shot rule — parent-is-announcer ∧ gap > 10 ∧ EMPTY tx list ∧ header {@code
+ * leios_certified=true} — in the non-segwit body a peer then verifies.
  */
 final class LeiosLiveProduceIT {
 
   private static final long SLOTS_PER_KES_PERIOD = 129_600;
-
-  /** Three equal-stake beans — the whole committee (σ_c=1). */
-  private record Bean(byte[] poolId, long stake) {}
 
   private static byte[] bytes(int b, int n) {
     byte[] a = new byte[n];
@@ -135,13 +123,17 @@ final class LeiosLiveProduceIT {
     for (byte[] in : inputs) {
       tip.put(new Transaction.Input(in, 0), UtxoEntry.ofCoin(5000));
     }
-    Mempool mempool = new Mempool(tip, null, -1, 1 << 20);
+    // Full validation armed (non-null ProtocolParams): a relaxed mempool forges no EB bodies
+    // (the 89d778c8c gate), which would leave this gate voting on nothing.
+    Mempool mempool =
+        new Mempool(tip, new com.zw3rk.bean.ledger.conway.ProtocolParams(0, 0), -1, 1 << 20);
     for (byte[] in : inputs) {
       mempool.add(Mempool.Tx.decode(standaloneTx(in)));
     }
     return mempool;
   }
 
+  /** A v2 (12-field-header, non-segwit-body) Dijkstra forge loop with deterministic keys. */
   private static ForgeLoop dijkstraLoop(Path dir) throws IOException {
     Sum6Kes.SignKey kes = Sum6Kes.genKey(bytes(1, Sum6Kes.SEED_SIZE));
     byte[] kesVkey = Sum6Kes.verificationKey(kes);
@@ -150,145 +142,124 @@ final class LeiosLiveProduceIT {
     SodiumVrf.KeyPair vrf = SodiumVrf.keypairFromSeed(bytes(3, SodiumVrf.SEED_SIZE));
     OperationalCert opcert = OperationalCert.issue(coldSecret, kesVkey, 0, 0);
     ChainDb chainDb = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2160);
-    return new ForgeLoop(
-        chainDb,
-        vrf,
-        coldVkey,
-        opcert,
-        kes,
-        SLOTS_PER_KES_PERIOD,
-        Era.DIJKSTRA.protocolMajorLow(),
-        0);
+    ForgeLoop loop =
+        new ForgeLoop(
+            chainDb,
+            vrf,
+            coldVkey,
+            opcert,
+            kes,
+            SLOTS_PER_KES_PERIOD,
+            Era.DIJKSTRA.protocolMajorLow(),
+            0);
+    loop.setLeiosHeaderMode(com.zw3rk.bean.consensus.LeiosHeaderMode.V2);
+    return loop;
   }
 
   @Test
   @Timeout(60)
-  void liveWiredForgeEmbedsAQuorumCertAPeerValidates(@TempDir Path dir) throws IOException {
-    // Three equal-stake beans = the whole committee. Bean A is the EB forger; B and C are peers.
-    List<Bean> beans = List.of(new Bean(pid(0), 100), new Bean(pid(1), 100), new Bean(pid(2), 100));
-    List<PoolStake> dist = new ArrayList<>();
-    for (Bean b : beans) {
-      dist.add(new PoolStake(b.poolId(), b.stake()));
-    }
+  void respinVotesTallyAndTheOneShotCertifyForgeEmbedsTheCert(@TempDir Path dir)
+      throws IOException {
+    // Three equal-stake beans = the whole committee (σ_c = 1/1, everyone votes; τ = 3/4 needs
+    // ALL THREE equal-stake votes: 2/3 < 3/4).
+    // NB: pool ids start at 1 — an all-zero pool id derives the zero scalar, which the demo key
+    // derivation rejects (as cardano-base does).
+    List<PoolStake> dist =
+        List.of(
+            new PoolStake(pid(1), 100), new PoolStake(pid(2), 100), new PoolStake(pid(3), 100));
     LeiosParams params = devnetParams();
 
-    long announceSlot = 100;
-
-    // ---- T2.2 + T2.1: bean A is built via the LIVE wiring (LeiosProducerService.build) and forges
-    //      its EB through onForgeTick — the exact call the node makes in onForged. ----
-    Mempool mempoolA = producerMempool(filled(32, 0x0A), filled(32, 0x0B));
-    LeiosProducerService svcA =
-        LeiosProducerService.build(
-                dist, List.of(beans.get(0).poolId()), params, mempoolA, new LeiosProducerStore())
-            .orElseThrow();
-    Optional<EndorserBlock> forged = svcA.onForgeTick(announceSlot);
-    assertTrue(forged.isPresent(), "bean A's live forge tick produced an EB from its mempool");
-    EndorserBlock eb = forged.get();
-    byte[] ebHash = eb.id();
-
-    // The store announced it (LeiosBlockNotify) and serves its body (LeiosFetch) — what a peer
-    // pulls.
-    LeiosProducerStore storeA = svcA.store();
-    assertTrue(
-        storeA.poll(8).stream()
-            .anyMatch(
-                o ->
-                    o
-                            instanceof
-                            com.zw3rk.bean.network.protocols.leios.LeiosBlockNotify.BlockOffer
-                                bo
-                        && java.util.Arrays.equals(bo.ebHash(), ebHash)),
-        "the producer store announced the EB over LeiosBlockNotify");
-    EndorserBlock servedBody = storeA.block(ebHash).orElseThrow().eb();
-    assertArrayEquals(
-        eb.encode(), servedBody.encode(), "store serves the EB body byte-identically");
-
-    // ---- T2.3 + T2.4: each peer (B, C) is also a live-wired LeiosProducerService. Its sink
-    // receives
-    //      A's announcement + EB (the LeiosFollow consumer's exact callbacks), and its forge tick
-    // at
-    //      a slot past the equivocation window casts + diffuses its committee vote. ----
-    List<LeiosProducerService> peers = new ArrayList<>();
-    for (int i = 1; i < beans.size(); i++) {
-      peers.add(
+    List<LeiosProducerService> beans = new ArrayList<>();
+    for (int i = 0; i < 3; i++) {
+      Mempool mempool = i == 0 ? producerMempool(filled(32, 0x0A)) : producerMempool();
+      beans.add(
           LeiosProducerService.build(
-                  dist,
-                  List.of(beans.get(i).poolId()),
-                  params,
-                  producerMempool(),
-                  new LeiosProducerStore())
+                  dist, List.of(pid(i + 1)), params, mempool, new LeiosProducerStore())
               .orElseThrow());
     }
+    LeiosProducerService svcA = beans.get(0);
 
-    // A also votes for its own EB. Drive every bean's vote at a slot past the window. Feed each
-    // diffused vote into A's aggregator (the store is where votes land for diffusion; A's sink is
-    // where a received vote is offered to the aggregator).
-    long voteSlot = announceSlot + params.equivocationWindow() + 1;
+    // ---- the ANNOUNCING RB: a real v2 Dijkstra forge — its header hash is what votes bind. ----
+    long announceSlot = 100;
+    ForgeLoop forge = dijkstraLoop(dir);
+    ForgeLoop.Forged announcer =
+        forge.forgeSlot(announceSlot, bytes(4, 32), Ratio.of(1, 1), Ratio.of(1, 1)).orElseThrow();
+    byte[] rbHash = announcer.hash();
 
-    // A votes for its own EB on a later forge tick (empty mempool now ⇒ no new EB, just the vote).
-    svcA.onForgeTick(voteSlot);
+    // Bean A forges + publishes the EB the RB (conceptually) announced.
+    EndorserBlock eb = svcA.onForgeTick(announceSlot).orElseThrow();
+    byte[] ebHash = eb.id();
+    LeiosProducerStore storeA = svcA.store();
+    EndorserBlock servedBody = storeA.block(ebHash).orElseThrow().eb();
 
-    // Each peer learns the EB (announce + fetch via its sink) then votes on its forge tick.
-    for (LeiosProducerService peer : peers) {
-      peer.sink()
-          .announced(
-              new com.zw3rk.bean.network.protocols.leios.LeiosAnnounce.BlockAnnouncement(
-                  announceSlot, ebHash, 0));
-      peer.sink().ebFetched(servedBody, storeA.txs(ebHash, allIndices(eb)));
-      peer.onForgeTick(voteSlot); // casts the peer's committee vote (window now open)
-      // Diffuse the peer's vote(s) to A: drain the peer's store and offer each to A's sink (the
-      // LeiosVotes path). This is exactly what the mux LeiosVotes server→client delivers live.
-      for (LeiosVote v : peer.store().pollVotes(16)) {
-        svcA.sink().voteReceived(v);
-      }
+    // ---- adoption: every bean observes the announcement (the LeiosAnnouncementBlockSink seam),
+    //      fetches the EB closure (sink retention), and selects the announcing RB as its tip. ----
+    for (LeiosProducerService bean : beans) {
+      bean.onRbAnnouncement(rbHash, announceSlot, ebHash);
+      bean.sink().announced(new LeiosAnnounce.BlockAnnouncement(announceSlot, ebHash, 0));
+      bean.sink().ebFetched(servedBody, storeA.txs(ebHash, allIndices(eb)));
+      bean.setSelectedTipSupplier(() -> Optional.of(rbHash));
     }
 
-    // ---- T2.5 + T2.6: A now holds a quorum certificate (its own vote + the two peers'). The live
-    //      cert source returns it within the inclusion deadline; a real ForgeLoop embeds it. ----
-    long forgeSlot = voteSlot + 1; // within the 66-slot inclusion window
-    Optional<byte[]> certBytes = svcA.certForSlot(forgeSlot);
-    assertTrue(certBytes.isPresent(), "bean A's live cert source has a ready quorum cert to embed");
+    // ---- votes: each bean's producer tick inside the [announce+3, announce+7] window casts its
+    //      [rbHash, voterId, sig48] vote; the demo store's vote observer cross-feeds them (the
+    //      exact live wiring: putVotes → observer → every bean's onDemoVotes). ----
+    for (LeiosProducerService bean : beans) {
+      bean.enableDemoWire()
+          .setVoteObserver(votes -> beans.forEach(b -> b.onDemoVotes(votes)));
+    }
+    long voteSlot = announceSlot + 3; // the window opens at announce+3 (lHdrWaitSlots)
+    for (LeiosProducerService bean : beans) {
+      bean.onForgeTick(voteSlot);
+    }
 
-    ForgeLoop forge = dijkstraLoop(dir);
-    forge.setLeiosCertSource(svcA::certForSlot); // THE live wiring: ProducerService → ForgeLoop
-    ForgeLoop.Forged rb =
-        forge.forgeSlot(forgeSlot, bytes(4, 32), Ratio.of(1, 1), Ratio.of(1, 1)).orElseThrow();
+    // ---- the one-shot certify: gap 11 > minCertificationGap 10, parent IS the announcer. ----
+    long certSlot = announceSlot + 11;
+    assertTrue(
+        svcA.certifyFor(certSlot, rbHash, announceSlot).isPresent(),
+        "3/3 equal-stake votes = 100% ≥ τ=3/4 — the cert is assembled and eligible");
+    assertTrue(
+        svcA.certifyFor(announceSlot + 10, rbHash, announceSlot).isEmpty(),
+        "gap ≤ 10 must NOT certify (the gap must EXCEED minCertificationGap)");
 
-    DijkstraBlock block = DijkstraBlock.decode(rb.block());
-    assertTrue(block.bodyHashValid(), "the RB body hash binds the embedded leios_cert");
-    assertTrue(block.carriesLeiosCert(), "the forged Dijkstra RB carries a leios_cert");
-    assertFalse(block.carriesPerasCert(), "no peras_cert");
+    forge.setLeiosCertifySource(svcA::certifyFor); // THE live wiring: ProducerService → ForgeLoop
+    ForgeLoop.Forged certRb =
+        forge.forgeSlot(certSlot, bytes(4, 32), Ratio.of(1, 1), Ratio.of(1, 1)).orElseThrow();
 
-    // ---- the peer validates the on-chain cert under the same committee + derived keys ----
-    LeiosCertificate onChain = LeiosCertificate.decode(block.leiosCert().orElseThrow());
+    // ---- the CertRB: non-segwit body, EMPTY tx list, cert in element 3, header flag set. ----
+    BlockView view = BlockView.decode(certRb.block());
+    assertTrue(view.isNonSegregatedDijkstra(), "the v2 forge emits the respin non-segwit body");
+    NonSegregatedBlockBody body = NonSegregatedBlockBody.decode(view.bodySegments().get(0));
+    assertEquals(0, body.transactions().size(), "a certifying RB carries an EMPTY tx list");
+    assertTrue(body.leiosCertificate().isPresent(), "the cert rides body element 3");
+    PraosHeader header = PraosHeader.decode(certRb.header());
+    assertTrue(header.leiosCertified(), "header field 10 leios_certified = true");
+    assertArrayEquals(view.computedBodyHash(), header.blockBodyHash(), "body hash binds the cert");
+
+    // ---- a peer validates the on-chain [bitfield, aggregate] cert under the derived keys. ----
+    LeiosCert onChain = LeiosCert.decode(body.leiosCertificate().orElseThrow());
     LeiosCommittee committee = LeiosCommittee.select(dist, params.sigmaCNum(), params.sigmaCDen());
     List<byte[]> committeeKeys = new ArrayList<>();
     for (LeiosCommittee.Member m : committee.members()) {
-      committeeKeys.add(BlsVote.publicKey(BlsVote.secretKeyFromSeed(m.poolId())));
+      committeeKeys.add(BlsVote.publicKey(BlsVote.demoVoteSecretKeyFromPoolId(m.poolId())));
     }
-    byte[] electionId = LeiosProducerService.electionId(announceSlot); // the live derivation
-    EbCertVerifier.Result verdict =
-        EbCertVerifier.verify(
-            committee,
-            committeeKeys,
-            onChain,
-            ebHash,
-            electionId,
-            params.tauNum(),
-            params.tauDen());
-    assertTrue(verdict.valid(), "a peer validates the on-chain Leios cert: " + verdict.reason());
-    assertArrayEquals(ebHash, onChain.ebHash());
+    assertEquals(List.of(0, 1, 2), onChain.voterIds(committee.size()), "all three seats signed");
+    assertTrue(
+        LeiosVoteTally.verify(committee, committeeKeys, rbHash, onChain, 3, 4),
+        "a peer verifies the on-chain cert: aggregate keys + one pairing + τ weight");
 
     System.out.printf(
-        "[LeiosLiveProduceIT] live-wired bean A forged EB %s, 3 beans voted via"
-            + " LeiosProducerService, quorum cert embedded in Dijkstra RB blockNo=%d slot=%d,"
-            + " peer-verified%n",
-        java.util.HexFormat.of().formatHex(ebHash).substring(0, 12), rb.blockNo(), rb.slot());
+        "[LeiosLiveProduceIT] respin live wiring: RB %s announced, 3 beans voted in-window, "
+            + "quorum cert embedded one-shot in CertRB blockNo=%d slot=%d (empty txs), "
+            + "peer-verified%n",
+        java.util.HexFormat.of().formatHex(rbHash).substring(0, 12),
+        certRb.blockNo(),
+        certRb.slot());
   }
 
-  /** The same Linear Leios params the node's --leios-produce devnet path uses (FullNodeMain). */
+  /** The same respin Leios params the node's --leios-produce path uses (FullNodeMain). */
   private static LeiosParams devnetParams() {
-    return new LeiosParams(2, 20, 40, 90_000, 65_536, 10_000_000, 1, 1, 3, 4);
+    return new LeiosParams(1, 4, 40, 90_000, 65_536, 10_000_000, 1, 1, 3, 4);
   }
 
   private static List<Integer> allIndices(EndorserBlock eb) {

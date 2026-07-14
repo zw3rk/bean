@@ -1,0 +1,209 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.leios;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.consensus.leios.LeiosParams;
+import com.zw3rk.bean.consensus.leios.LeiosVoteTally;
+import com.zw3rk.bean.consensus.leios.PoolStake;
+import com.zw3rk.bean.crypto.BlsVote;
+import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.network.protocols.leios.EndorserBlock;
+import com.zw3rk.bean.network.protocols.leios.LeiosAnnounce;
+import com.zw3rk.bean.network.protocols.leios.LeiosProducerStore;
+import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
+import org.junit.jupiter.api.Test;
+
+/**
+ * The {@link LeiosProducerService} <b>respin vote trigger</b> ({@code LeiosVoting.hs} semantics):
+ * a committee vote is cast on the producer tick <em>only</em> when (a) bean's currently selected
+ * tip IS the announcing RB, (b) the tick lies inside the vote window {@code [announce+3,
+ * announce+7]}, (c) the announced EB's closure is held, and (d) this pool has not voted for that
+ * RB yet. Plus the {@link LeiosProducerService#certifyFor} one-shot decision: parent-not-announcer
+ * ⇒ no cert, gap ≤ 10 ⇒ no cert, closure/quorum missing ⇒ no cert.
+ */
+final class LeiosProducerServiceRespinVoteTest {
+
+  /** The respin params the live magic-164 path uses: window [announce+3, announce+7], τ=3/4. */
+  private static final LeiosParams PARAMS =
+      new LeiosParams(1, 4, 40, 90_000, 65_536, 10_000_000, 1, 1, 3, 4);
+
+  private static byte[] pool(int n) {
+    byte[] b = new byte[28];
+    for (int i = 0; i < 28; i++) {
+      b[i] = (byte) (n + i);
+    }
+    return b;
+  }
+
+  private static byte[] rb(int seed) {
+    byte[] b = new byte[32];
+    for (int i = 0; i < 32; i++) {
+      b[i] = (byte) (seed * 3 + i);
+    }
+    return b;
+  }
+
+  private static Mempool emptyMempool() {
+    return new Mempool(new HashMap<>(), null, -1, 1 << 20);
+  }
+
+  /** A harness: one local pool p0 (stake 100) + a remote p1 (stake 300); votes collected. */
+  private static final class Harness {
+    final byte[] p0 = pool(0);
+    final byte[] p1 = pool(40);
+    final LeiosProducerService svc;
+    final List<DemoLeiosNotify.Vote> diffused = new CopyOnWriteArrayList<>();
+    Optional<byte[]> tip = Optional.empty();
+
+    Harness() {
+      List<PoolStake> dist = List.of(new PoolStake(p0, 100), new PoolStake(p1, 300));
+      svc =
+          LeiosProducerService.build(
+                  dist, List.of(p0), PARAMS, emptyMempool(), new LeiosProducerStore())
+              .orElseThrow();
+      svc.setSelectedTipSupplier(() -> tip);
+      svc.enableDemoWire().setVoteObserver(diffused::addAll);
+    }
+
+    /** Announce {@code rbHash} at {@code slot} and hold its EB closure (the sink retention). */
+    void announceWithClosure(byte[] rbHash, long slot) {
+      EndorserBlock eb =
+          new EndorserBlock(List.of(new EndorserBlock.TxRef(rb(90), 48)));
+      svc.onRbAnnouncement(rbHash, slot, eb.id());
+      svc.sink().announced(new LeiosAnnounce.BlockAnnouncement(slot, eb.id(), 0));
+      svc.sink().ebFetched(eb, List.of(new byte[48]));
+    }
+
+    /** The remote pool p1's valid vote for {@code rbHash} (signed with its derived key). */
+    DemoLeiosNotify.Vote remoteVote(byte[] rbHash, int voterId) {
+      byte[] sig =
+          BlsVote.signDemoVote(
+              BlsVote.demoVoteSecretKeyFromPoolId(p1), LeiosVoteTally.preimage(rbHash));
+      return new DemoLeiosNotify.Vote(rbHash, voterId, sig);
+    }
+  }
+
+  @Test
+  void votesOnlyWhenTheSelectedTipIsTheAnnouncingRb() {
+    Harness h = new Harness();
+    byte[] rbHash = rb(1);
+    h.announceWithClosure(rbHash, 1000);
+
+    // Tip unknown ⇒ no vote; tip elsewhere ⇒ no vote; tip == the announcer ⇒ the vote is cast.
+    h.svc.onForgeTick(1003);
+    assertEquals(0, h.diffused.size(), "tip unknown — no vote");
+    h.tip = Optional.of(rb(2));
+    h.svc.onForgeTick(1003);
+    assertEquals(0, h.diffused.size(), "tip is not the announcing RB — no vote");
+    h.tip = Optional.of(rbHash);
+    h.svc.onForgeTick(1003);
+    assertEquals(1, h.diffused.size(), "tip IS the announcer — the vote is cast + diffused");
+    assertArrayEquals(rbHash, h.diffused.get(0).rbHash(), "the vote binds the announcing RB hash");
+  }
+
+  @Test
+  void votesOnlyInsideTheWindowAnnouncePlus3ToPlus7() {
+    Harness h = new Harness();
+    byte[] rbHash = rb(3);
+    h.announceWithClosure(rbHash, 1000);
+    h.tip = Optional.of(rbHash);
+
+    h.svc.onForgeTick(1002);
+    assertEquals(0, h.diffused.size(), "announce+2 is before the window");
+    h.svc.onForgeTick(1008);
+    assertEquals(0, h.diffused.size(), "announce+8 is TooLate");
+    h.svc.onForgeTick(1007);
+    assertEquals(1, h.diffused.size(), "announce+7 (the deadline) still votes");
+  }
+
+  @Test
+  void votesOnlyOnceTheEbClosureIsHeld() {
+    Harness h = new Harness();
+    byte[] rbHash = rb(4);
+    // Announce WITHOUT fetching the closure: no vote even at tip+window.
+    EndorserBlock eb = new EndorserBlock(List.of(new EndorserBlock.TxRef(rb(91), 48)));
+    h.svc.onRbAnnouncement(rbHash, 1000, eb.id());
+    h.tip = Optional.of(rbHash);
+    h.svc.onForgeTick(1003);
+    assertEquals(0, h.diffused.size(), "closure not held (AcquiredEbTxs pending) — no vote");
+    // The closure arrives (the sink retention path) — the next tick votes.
+    h.svc.sink().announced(new LeiosAnnounce.BlockAnnouncement(1000, eb.id(), 0));
+    h.svc.sink().ebFetched(eb, List.of(new byte[48]));
+    h.svc.onForgeTick(1004);
+    assertEquals(1, h.diffused.size(), "closure held — the vote is cast");
+  }
+
+  @Test
+  void atMostOneVotePerAnnouncingRbPerPool() {
+    Harness h = new Harness();
+    byte[] rbHash = rb(5);
+    h.announceWithClosure(rbHash, 1000);
+    h.tip = Optional.of(rbHash);
+    h.svc.onForgeTick(1003);
+    h.svc.onForgeTick(1004);
+    h.svc.onForgeTick(1005);
+    assertEquals(1, h.diffused.size(), "re-ticks inside the window never re-cast");
+  }
+
+  @Test
+  void certifyForFollowsTheOneShotRule() {
+    Harness h = new Harness();
+    byte[] rbHash = rb(6);
+    h.announceWithClosure(rbHash, 1000);
+    h.tip = Optional.of(rbHash);
+    h.svc.onForgeTick(1003); // our own vote: 100/400 < 3/4 — no cert yet.
+
+    assertTrue(
+        h.svc.certifyFor(1011, rbHash, 1000).isEmpty(),
+        "no quorum yet (100/400 < 3/4) — no cert");
+
+    // The remote 300-stake seat's vote completes the quorum (400/400). Its voter_id is its seat in
+    // the ascending-weight committee: p0 (100) → 0, p1 (300) → 1.
+    h.svc.onDemoVotes(List.of(h.remoteVote(rbHash, 1)));
+
+    assertTrue(
+        h.svc.certifyFor(1010, rbHash, 1000).isEmpty(),
+        "gap 10 ≤ minCertificationGap — must NOT certify (the gap must EXCEED 10)");
+    assertTrue(
+        h.svc.certifyFor(1011, rb(7), 1000).isEmpty(),
+        "a parent that announced nothing must NOT certify");
+    Optional<byte[]> cert = h.svc.certifyFor(1011, rbHash, 1000);
+    assertTrue(cert.isPresent(), "announcer parent + gap 11 + closure + quorum ⇒ the cert");
+
+    // The embedded bytes are the real [signers_bitfield, aggregate] cert and verify.
+    com.zw3rk.bean.network.protocols.leios.LeiosCert onChain =
+        com.zw3rk.bean.network.protocols.leios.LeiosCert.decode(cert.get());
+    com.zw3rk.bean.consensus.leios.LeiosCommittee committee =
+        com.zw3rk.bean.consensus.leios.LeiosCommittee.select(
+            List.of(new PoolStake(h.p0, 100), new PoolStake(h.p1, 300)), 1, 1);
+    List<byte[]> keys = new ArrayList<>();
+    for (com.zw3rk.bean.consensus.leios.LeiosCommittee.Member m : committee.members()) {
+      keys.add(BlsVote.publicKey(BlsVote.demoVoteSecretKeyFromPoolId(m.poolId())));
+    }
+    assertEquals(List.of(0, 1), onChain.voterIds(2), "both seats signed");
+    assertTrue(LeiosVoteTally.verify(committee, keys, rbHash, onChain, 3, 4));
+  }
+}
