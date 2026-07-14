@@ -62,9 +62,11 @@ public record SlotTime(
    *   <li>mainnet — 2017-09-23T21:44:51Z; Shelley from slot 4492800 (208 Byron epochs).
    *   <li>preprod — 2022-06-01T00:00:00Z (grounded from byron/shelley genesis); Shelley from 86400.
    *   <li>preview — 2022-10-25T00:00:00Z; no Byron prefix (Shelley from slot 0).
-   *   <li>leios — the magic-164 Leios devnet, 2026-05-29T00:00:00Z; no Byron prefix (Shelley/Conway
-   *       from slot 0, 1 s slots), per its shelley-genesis {@code systemStart} (genesis_time_unix
-   *       1780012800). A {@code create-testnet-data} net — re-pin if the deployment's start moves.
+   *   <li>leios — the magic-164 Leios <b>Musashi respin</b> net, 2026-07-01T00:00:00Z; no Byron
+   *       prefix (Shelley/Conway from slot 0, 1 s slots), per the respun shelley-genesis {@code
+   *       systemStart} (lode/research/leios/respin-wire-2026-07.md; the pre-respin 2026-05-29 chain
+   *       was abandoned). A {@code create-testnet-data} net — re-pin if the deployment's start
+   *       moves; prefer deriving from the loaded shelley-genesis where one is available.
    * </ul>
    */
   public static SlotTime forNetwork(String network) {
@@ -72,7 +74,7 @@ public record SlotTime(
       case "mainnet" -> of(1_506_203_091_000L, 4_492_800L);
       case "preprod" -> of(1_654_041_600_000L, 86_400L);
       case "preview" -> of(1_666_656_000_000L, 0L);
-      case "leios" -> of(1_780_012_800_000L, 0L);
+      case "leios" -> of(1_782_864_000_000L, 0L);
       default -> throw new IllegalArgumentException("unknown network: " + network);
     };
   }

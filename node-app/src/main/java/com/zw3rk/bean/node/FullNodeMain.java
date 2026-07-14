@@ -459,6 +459,21 @@ public final class FullNodeMain {
           System.err.println("Praos header monitor disabled: " + e);
         }
       }
+    } else if (cfg.leiosWire() != NodeConfig.LeiosWire.NONE
+        && snapshotUtxo != null
+        && shelleyGenesis.isPresent()) {
+      // WP6 — the snapshot-less from-genesis Leios path: arm full Conway/Dijkstra phase-1
+      // validation from the GENESIS-seeded pparams + the live folded UTxO view, mirroring the
+      // snapshot path above. Without this the mempool stays relaxed forever and the EB producer
+      // refuses to forge (LeiosProducerNotifier gates on isFullValidationEnabled). The pparams are
+      // the shelley-genesis scalars (the deployed values on a fresh create-testnet-data net;
+      // Babbage/Conway-era additions absent ⇒ those checks inert — see
+      // ShelleyGenesis.protocolParams). The UTxO view is the SAME live folded view query-utxo
+      // serves, which keeps folding as the node catches up — admission validates against the view
+      // at submit time, exactly like the snapshot path. SlotTime derives from the LOADED genesis
+      // systemStart (never the name-keyed constant), so a respin/restart cannot skew phase-2
+      // validRange conversion.
+      armFromGenesisMempool(mempool, snapshotUtxo.liveView(), shelleyGenesis.get(), networkId);
     }
 
     // (The experimental mmap-backed LedgerDb / MmappedUtxo has been retired per ADR-0010 / STOR-9 —
@@ -2810,6 +2825,37 @@ public final class FullNodeMain {
    * pre-respin slot-keyed cert path reads it). PIN-AT-BUILD: the values follow the upstream
    * prototype constants; the arithmetic is stable. Used only when {@code --leios-produce} is set.
    */
+  /**
+   * WP6: arm a snapshot-less (from-genesis) node's mempool with full phase-1 validation — the
+   * genesis-seeded {@link com.zw3rk.bean.ledger.conway.ProtocolParams} over the live folded
+   * UTxO view, with {@link SlotTime} anchored at the loaded genesis {@code systemStart} (1 s
+   * slots, no Byron prefix — the Leios-net shape). Public for the regression test (the regression package sits outside this one); a
+   * no-op returning {@code false} when any collaborator is missing.
+   */
+  public static boolean armFromGenesisMempool(
+      Mempool mempool,
+      java.util.Map<
+          com.zw3rk.bean.ledger.conway.Transaction.Input,
+          com.zw3rk.bean.ledger.conway.UtxoEntry>
+          liveUtxoView,
+      ShelleyGenesis genesis,
+      int networkId) {
+    if (mempool == null || liveUtxoView == null || genesis == null) {
+      return false;
+    }
+    com.zw3rk.bean.ledger.conway.ProtocolParams pparams = genesis.protocolParams();
+    mempool.setFullValidation(
+        liveUtxoView,
+        pparams,
+        networkId,
+        SlotTime.of(genesis.systemStartInstant().toEpochMilli(), 0));
+    System.out.printf(
+        "🌿 from-genesis mempool ARMED: full phase-1 validation with genesis pparams (minFee %d/%d,"
+            + " maxTxSize %d, maxBlockBodySize %d) over the live UTxO view%n",
+        pparams.minFeeA(), pparams.minFeeB(), pparams.maxTxSize(), pparams.maxBlockBodySize());
+    return true;
+  }
+
   private static LeiosParams devnetLeiosParams() {
     return new LeiosParams(1, 4, 40, 90_000, 65_536, 10_000_000, 1, 1, 3, 4);
   }
