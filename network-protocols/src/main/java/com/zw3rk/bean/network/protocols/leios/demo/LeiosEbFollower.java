@@ -35,8 +35,18 @@ import java.util.function.BooleanSupplier;
  * a {@link LeiosRelayStore} is what lets bean <em>re-serve</em> what it followed (follow → store →
  * serve).
  *
- * <p>The fetch contract matches the live relay (verified): tx bodies are requested only after a
- * {@code BlockTxsOffer}, and only after fetching the EB body to learn the tx count.
+ * <p><b>Proactive closure pull (Musashi respin, WP4).</b> On w27+ a peer sends {@code
+ * MsgLeiosBlockTxsOffer} downstream ONLY once its own DB completed that EB's closure ({@code
+ * AcquiredEbTxs}); consumers are expected to PULL missing txs via {@code MsgLeiosBlockTxsRequest}
+ * (MSB-first tx bitmaps) and ingest the reply — on a degraded net where nobody completes closures
+ * an offer-driven follower starves forever (eb-txs.dat stayed 0 bytes; votes cast=0). So after
+ * fetching + hash-verifying an EB body this follower immediately pulls the EB's <em>entire</em>
+ * closure (or the missing subset), in ≤{@link #MAX_REQUEST_BYTES} sub-requests, hash-verifying
+ * every tx against its EB reference and re-requesting a partially-answered subset up to {@link
+ * #MAX_CLOSURE_ATTEMPTS} rounds — then deposits the COMPLETE closure at the same populate point
+ * ({@link LeiosRelayStore#putTxs} → the #193 persist + downstream {@code BlockTxsOffer}). An EB
+ * whose closure the store already holds is skipped; an unresponsive peer costs a bounded number of
+ * requests, never a wedge.
  */
 public final class LeiosEbFollower {
 
@@ -49,6 +59,19 @@ public final class LeiosEbFollower {
 
   /** How many LeiosNotify notifications to drain per {@link #followInto} batch before re-arming. */
   private static final int NOTIFICATIONS_PER_BATCH = 256;
+
+  /**
+   * Per-request byte budget for a closure pull — the upstream {@code maxRequestBytesSize} (500 KB,
+   * {@code demoLeiosFetchStaticEnv}); a bigger closure is pulled in multiple requests.
+   */
+  private static final long MAX_REQUEST_BYTES = 500_000;
+
+  /**
+   * Bounded retry rounds for a partially-answered closure pull: the missing subset is re-requested
+   * at most this many times in total, then the EB is left incomplete (a later offer/reconnect
+   * retries) — a flaky peer never wedges the connection.
+   */
+  private static final int MAX_CLOSURE_ATTEMPTS = 3;
 
   /** Result of a follow run: how much was acquired + verified. */
   public record Stats(int ebsStored, int txBatchesStored, int votesStored, int verifiedTxs) {}
@@ -120,7 +143,8 @@ public final class LeiosEbFollower {
 
   /**
    * Drain up to {@code maxNotifications} notifications, fetching + verifying + storing each offer.
-   * Caps tx fetches at the first 64 of an EB (one TxBitmaps chunk).
+   * Every EB whose closure the store does not yet hold is pulled to COMPLETION proactively (see
+   * the class doc — offers for txs are not required and, on w27+, may never come).
    */
   public static Stats followInto(
       MuxChannel notify, MuxChannel fetch, LeiosRelayStore store, int maxNotifications) {
@@ -136,6 +160,13 @@ public final class LeiosEbFollower {
           if (Arrays.equals(eb.computeEbHash(), offer.point().ebHash())) {
             store.putEb(offer.point(), eb);
             ebs++;
+            // WP4: pull the FULL closure NOW — do not wait for a BlockTxsOffer that a w27+ peer
+            // sends only once its own closure completed (never, on a degraded net).
+            int pulled = pullClosure(fetch, offer.point(), eb, store);
+            verifiedTxs += pulled;
+            if (pulled > 0 && store.hasTxs(offer.point())) {
+              txBatches++;
+            }
           }
         }
         case DemoLeiosNotify.BlockTxsOffer txOffer -> {
@@ -151,20 +182,13 @@ public final class LeiosEbFollower {
               && Arrays.equals(eb.computeEbHash(), txOffer.point().ebHash())) {
             store.putEb(txOffer.point(), eb);
           }
-          int want = Math.min(eb.references().size(), 64);
-          if (want > 0) {
-            fetch.send(
-                new DemoLeiosFetch.BlockTxsRequest(
-                        txOffer.point(), DemoLeiosFetch.selectFirst(want))
-                    .encode());
-            if (DemoLeiosFetch.decode(fetch.receiveItem()) instanceof DemoLeiosFetch.BlockTxs txs) {
-              for (int t = 0; t < txs.txs().size(); t++) {
-                if (Arrays.equals(
-                    Blake2b.hash256(txs.txs().get(t)), eb.references().get(t).txHash())) {
-                  verifiedTxs++;
-                }
-              }
-              store.putTxs(txOffer.point(), txs.txs());
+          if (Arrays.equals(eb.computeEbHash(), txOffer.point().ebHash())) {
+            // WP4: the same complete-closure pull as the BlockOffer path (the old path fetched at
+            // most the first 64 txs and stored a possibly-PARTIAL list — a silent truncation for
+            // bigger EBs).
+            int pulled = pullClosure(fetch, txOffer.point(), eb, store);
+            verifiedTxs += pulled;
+            if (pulled > 0 && store.hasTxs(txOffer.point())) {
               txBatches++;
             }
           }
@@ -182,6 +206,94 @@ public final class LeiosEbFollower {
       }
     }
     return new Stats(ebs, txBatches, votes, verifiedTxs);
+  }
+
+  /**
+   * Pull the entire tx closure of {@code eb} (addressed by {@code point}) via {@code
+   * MsgLeiosBlockTxsRequest}, hash-verifying every returned body against its EB reference, and
+   * deposit the COMPLETE closure via {@link LeiosRelayStore#putTxs} (the fold/serve/persist
+   * populate point). Missing txs are re-requested (the still-missing subset only) for up to {@link
+   * #MAX_CLOSURE_ATTEMPTS} rounds; each request stays under {@link #MAX_REQUEST_BYTES} of
+   * referenced tx bytes (the upstream per-request cap), with at least one tx per request. Replies
+   * are paired with the requested indices ascending (the upstream streaming order); a mispaired or
+   * corrupt body simply fails its hash check and stays missing. A closure the store already holds
+   * is skipped. Returns the number of newly hash-verified bodies; an incomplete closure deposits
+   * nothing (partial lists must never reach {@code putTxs} — its list is by reference order).
+   */
+  static int pullClosure(
+      MuxChannel fetch, DemoPoint point, DemoLeiosFetch.Block eb, LeiosRelayStore store) {
+    int n = eb.references().size();
+    if (n == 0 || store.hasTxs(point)) {
+      return 0; // nothing to pull, or the closure is already complete — never re-request
+    }
+    byte[][] bodies = new byte[n][];
+    int missing = n;
+    int verified = 0;
+    for (int attempt = 0; attempt < MAX_CLOSURE_ATTEMPTS && missing > 0; attempt++) {
+      // The still-missing indices, batched under the per-request byte budget.
+      java.util.List<Integer> want = new java.util.ArrayList<>(missing);
+      for (int idx = 0; idx < n; idx++) {
+        if (bodies[idx] == null) {
+          want.add(idx);
+        }
+      }
+      for (java.util.List<Integer> batch : byteBudgetBatches(want, eb)) {
+        fetch.send(
+            new DemoLeiosFetch.BlockTxsRequest(point, DemoLeiosFetch.selectIndices(batch))
+                .encode());
+        if (!(DemoLeiosFetch.decode(fetch.receiveItem())
+            instanceof DemoLeiosFetch.BlockTxs reply)) {
+          return verified; // the peer broke the protocol shape — bail out, never wedge
+        }
+        // Pair the returned bodies with the indices the reply's bitmaps select, ascending — the
+        // upstream server streams them in that order (popLeftmostOffset ascending). Verify each
+        // by hash; anything mispaired/corrupt fails the check and stays missing for the retry.
+        java.util.List<Integer> replyIndices = DemoLeiosFetch.selectedIndices(reply.bitmaps());
+        int pairs = Math.min(replyIndices.size(), reply.txs().size());
+        for (int k = 0; k < pairs; k++) {
+          int idx = replyIndices.get(k);
+          byte[] tx = reply.txs().get(k);
+          if (idx >= 0
+              && idx < n
+              && bodies[idx] == null
+              && Arrays.equals(Blake2b.hash256(tx), eb.references().get(idx).txHash())) {
+            bodies[idx] = tx;
+            verified++;
+            missing--;
+          }
+        }
+      }
+    }
+    if (missing == 0) {
+      store.putTxs(point, java.util.List.of(bodies));
+    }
+    return verified;
+  }
+
+  /**
+   * Split {@code indices} (ascending) into request batches whose referenced tx bytes stay under
+   * {@link #MAX_REQUEST_BYTES}, always taking at least one tx per batch (a single oversize tx
+   * still gets its own request).
+   */
+  private static java.util.List<java.util.List<Integer>> byteBudgetBatches(
+      java.util.List<Integer> indices, DemoLeiosFetch.Block eb) {
+    java.util.List<java.util.List<Integer>> batches = new java.util.ArrayList<>();
+    java.util.List<Integer> current = new java.util.ArrayList<>();
+    long bytes = 0;
+    for (int idx : indices) {
+      long size = eb.references().get(idx).txSize();
+      if (!current.isEmpty() && bytes + size > MAX_REQUEST_BYTES) {
+        batches.add(current);
+        current = new java.util.ArrayList<>();
+        bytes = 0;
+      }
+      current.add(idx);
+      bytes += size;
+    }
+    if (!current.isEmpty()) {
+      batches.add(current);
+    }
+    return batches;
   }
 
   private static DemoLeiosFetch.Block fetchBlock(MuxChannel fetch, DemoPoint point) {

@@ -62,14 +62,36 @@ final class DemoLeiosFetchTest {
   }
 
   @Test
-  void selectFirstCoversIndices() {
-    // 70 txs → chunk 0 (all 64 bits) + chunk 1 (low 6 bits).
+  void selectFirstCoversIndicesMsbFirst() {
+    // 70 txs → chunk 0 (all 64 bits) + chunk 1 (the TOP 6 bits — tx index chunk*64+j is bit 63-j,
+    // the upstream LeiosDemoLogic.hs `Bits.bit (63 - r)` / popLeftmostOffset convention).
     List<DemoLeiosFetch.ChunkBitmap> sel = DemoLeiosFetch.selectFirst(70);
     assertEquals(2, sel.size());
     assertEquals(0, sel.get(0).chunk());
     assertEquals(-1L, sel.get(0).bitmap()); // all 64 bits set
     assertEquals(1, sel.get(1).chunk());
-    assertEquals((1L << 6) - 1, sel.get(1).bitmap());
+    assertEquals(0xFC00_0000_0000_0000L, sel.get(1).bitmap()); // indices 64..69 = bits 63..58
+    // And the smallest case: index 0 alone is the MSB, not the LSB.
+    assertEquals(
+        0x8000_0000_0000_0000L,
+        DemoLeiosFetch.selectFirst(1).get(0).bitmap(),
+        "tx index 0 is bit 63 (MSB-first)");
+  }
+
+  @Test
+  void selectIndicesAndSelectedIndicesRoundTripMsbFirst() {
+    // An arbitrary subset across two chunks: {1, 2, 65}.
+    List<DemoLeiosFetch.ChunkBitmap> sel = DemoLeiosFetch.selectIndices(List.of(65, 2, 1));
+    assertEquals(2, sel.size());
+    assertEquals(0, sel.get(0).chunk());
+    assertEquals((1L << 62) | (1L << 61), sel.get(0).bitmap(), "indices 1,2 = bits 62,61");
+    assertEquals(1, sel.get(1).chunk());
+    assertEquals(1L << 62, sel.get(1).bitmap(), "index 65 = chunk 1 bit 62");
+    // The decode side inverts it, ascending.
+    assertEquals(List.of(1, 2, 65), DemoLeiosFetch.selectedIndices(sel));
+    // And a full 64-tx chunk round-trips through the all-bits bitmap.
+    assertEquals(64, DemoLeiosFetch.selectedIndices(DemoLeiosFetch.selectFirst(64)).size());
+    assertEquals(0, (int) DemoLeiosFetch.selectedIndices(DemoLeiosFetch.selectFirst(64)).get(0));
   }
 
   @Test
@@ -81,6 +103,86 @@ final class DemoLeiosFetchTest {
     assertEquals(9, back.point().slot());
     assertEquals(2, back.bitmaps().size());
     assertEquals(-1L, back.bitmaps().get(0).bitmap());
+  }
+
+  @Test
+  void blockTxsRequestGoldenBytesFullBitmap() {
+    // MsgLeiosBlockTxsRequest = [2, point, bitmaps] (LeiosDemoOnlyTestFetch.hs:271-275); bitmaps
+    // is an INDEFINITE map { chunk => bitmap } (encodeMapLenIndef … encodeBreak, :398-404). The
+    // full bitmap of a 3-tx EB selects indices {0,1,2} = bits 63,62,61 = 0xE000000000000000.
+    byte[] hash = new byte[32];
+    java.util.Arrays.fill(hash, (byte) 0xAB);
+    byte[] encoded =
+        new DemoLeiosFetch.BlockTxsRequest(
+                new DemoPoint(9, hash), DemoLeiosFetch.selectFirst(3))
+            .encode();
+    byte[] expected = new byte[2 + 2 + 2 + 32 + 1 + 1 + 9 + 1];
+    int i = 0;
+    expected[i++] = (byte) 0x83; // array(3)
+    expected[i++] = 0x02; // key 2 = MsgLeiosBlockTxsRequest
+    expected[i++] = (byte) 0x82; // point = [slot, ebHash]
+    expected[i++] = 0x09; // slot 9
+    expected[i++] = 0x58; // bytes(32)
+    expected[i++] = 0x20;
+    java.util.Arrays.fill(expected, i, i + 32, (byte) 0xAB);
+    i += 32;
+    expected[i++] = (byte) 0xBF; // map, indefinite length
+    expected[i++] = 0x00; // chunk 0
+    expected[i++] = 0x1B; // uint64 bitmap
+    expected[i++] = (byte) 0xE0; // bits 63,62,61 = indices 0,1,2
+    i += 7; // 00×7
+    expected[i] = (byte) 0xFF; // break
+    assertArrayEquals(expected, encoded);
+  }
+
+  @Test
+  void blockTxsRequestGoldenBytesPartialBitmapAcrossChunks() {
+    // A partial selection {1, 64}: chunk 0 bit 62 (0x4000…) + chunk 1 bit 63 (0x8000…).
+    byte[] hash = new byte[32];
+    java.util.Arrays.fill(hash, (byte) 0xCD);
+    byte[] encoded =
+        new DemoLeiosFetch.BlockTxsRequest(
+                new DemoPoint(0, hash), DemoLeiosFetch.selectIndices(List.of(1, 64)))
+            .encode();
+    byte[] expected = new byte[2 + 2 + 2 + 32 + 1 + (1 + 9) + (1 + 9) + 1];
+    int i = 0;
+    expected[i++] = (byte) 0x83; // array(3)
+    expected[i++] = 0x02; // key 2
+    expected[i++] = (byte) 0x82; // point
+    expected[i++] = 0x00; // slot 0
+    expected[i++] = 0x58;
+    expected[i++] = 0x20;
+    java.util.Arrays.fill(expected, i, i + 32, (byte) 0xCD);
+    i += 32;
+    expected[i++] = (byte) 0xBF; // indefinite map
+    expected[i++] = 0x00; // chunk 0
+    expected[i++] = 0x1B; // uint64
+    expected[i++] = 0x40; // bit 62 = index 1
+    i += 7;
+    expected[i++] = 0x01; // chunk 1
+    expected[i++] = 0x1B; // uint64
+    expected[i++] = (byte) 0x80; // bit 63 = index 64
+    i += 7;
+    expected[i] = (byte) 0xFF; // break
+    assertArrayEquals(expected, encoded);
+  }
+
+  @Test
+  void blockTxsRequestDecodesTheUpstreamFixedWidthInts() {
+    // cborg encodes the chunk as a fixed word16 (0x19) and the bitmap as word64 (0x1b) even for
+    // small values; the lenient DemoCbor must accept that non-canonical form.
+    com.zw3rk.bean.cbor.CborWriter w = new com.zw3rk.bean.cbor.CborWriter();
+    w.writeArrayHeader(3).writeUInt(2);
+    new DemoPoint(1, h(6)).encode(w);
+    w.beginIndefiniteMap();
+    w.writeEncoded(new byte[] {0x19, 0x00, 0x00}); // word16 chunk 0
+    w.writeEncoded(
+        new byte[] {0x1B, (byte) 0x80, 0, 0, 0, 0, 0, 0, 0}); // word64 bitmap: index 0
+    w.writeBreak();
+    var back =
+        assertInstanceOf(
+            DemoLeiosFetch.BlockTxsRequest.class, DemoLeiosFetch.decode(w.toByteArray()));
+    assertEquals(List.of(0), DemoLeiosFetch.selectedIndices(back.bitmaps()));
   }
 
   @Test

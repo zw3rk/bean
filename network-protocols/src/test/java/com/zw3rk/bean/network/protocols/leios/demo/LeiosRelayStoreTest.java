@@ -40,13 +40,14 @@ final class LeiosRelayStoreTest {
   }
 
   @Test
-  void selectedIndicesAreLsbFirstAcrossChunks() {
-    // chunk 0 bits {0,2} → indices 0,2; chunk 1 bit {2} → index 66. Sorted ascending.
+  void selectedIndicesAreMsbFirstAcrossChunks() {
+    // MSB-first (upstream LeiosDemoLogic.hs Bits.bit (63-r) / popLeftmostOffset): tx index
+    // chunk*64+j is bit 63-j. chunk 0 bits {63,61} → indices 0,2; chunk 1 bit {61} → index 66.
     List<Integer> idx =
-        LeiosRelayStore.selectedIndices(
+        DemoLeiosFetch.selectedIndices(
             List.of(
-                new DemoLeiosFetch.ChunkBitmap(0, 0b101L),
-                new DemoLeiosFetch.ChunkBitmap(1, 1L << 2)));
+                new DemoLeiosFetch.ChunkBitmap(0, (1L << 63) | (1L << 61)),
+                new DemoLeiosFetch.ChunkBitmap(1, 1L << 61)));
     assertEquals(List.of(0, 2, 66), idx);
   }
 
@@ -75,7 +76,8 @@ final class LeiosRelayStoreTest {
     assertArrayEquals(t0, first2.get(0));
     assertArrayEquals(t1, first2.get(1));
 
-    List<byte[]> justThird = store.txs(point, List.of(new DemoLeiosFetch.ChunkBitmap(0, 1L << 2)));
+    List<byte[]> justThird =
+        store.txs(point, List.of(new DemoLeiosFetch.ChunkBitmap(0, 1L << 61))); // bit 61 = index 2
     assertEquals(1, justThird.size());
     assertArrayEquals(t2, justThird.get(0));
   }

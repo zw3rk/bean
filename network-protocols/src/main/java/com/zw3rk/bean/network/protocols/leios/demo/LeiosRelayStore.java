@@ -141,12 +141,20 @@ public final class LeiosRelayStore implements DemoLeiosFetchServer.Store {
   public List<byte[]> txs(DemoPoint point, List<DemoLeiosFetch.ChunkBitmap> bitmaps) {
     List<byte[]> all = ebTxs.getOrDefault(point, List.of());
     List<byte[]> out = new ArrayList<>();
-    for (int idx : selectedIndices(bitmaps)) {
+    for (int idx : DemoLeiosFetch.selectedIndices(bitmaps)) {
       if (idx >= 0 && idx < all.size()) {
         out.add(all.get(idx));
       }
     }
     return out;
+  }
+
+  /**
+   * Whether this store already holds the full tx closure for {@code point} — the
+   * proactive-closure-pull "skip EBs already complete" gate (WP4).
+   */
+  public boolean hasTxs(DemoPoint point) {
+    return haveTxs.contains(point);
   }
 
   /**
@@ -212,20 +220,4 @@ public final class LeiosRelayStore implements DemoLeiosFetchServer.Store {
     }
   }
 
-  /**
-   * The transaction indices a {@code TxBitmaps} selects: bit {@code j} of chunk {@code c} ⇒ {@code
-   * c*64+j}, ascending.
-   */
-  static List<Integer> selectedIndices(List<DemoLeiosFetch.ChunkBitmap> bitmaps) {
-    List<Integer> indices = new ArrayList<>();
-    for (DemoLeiosFetch.ChunkBitmap cb : bitmaps) {
-      for (int j = 0; j < 64; j++) {
-        if (((cb.bitmap() >>> j) & 1L) != 0) {
-          indices.add(cb.chunk() * 64 + j);
-        }
-      }
-    }
-    indices.sort(Integer::compareTo);
-    return indices;
-  }
 }
