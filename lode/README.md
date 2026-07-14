@@ -346,7 +346,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-07-07-sentry-api-performance-profile.md](reports/2026-07-07-sentry-api-performance-profile.md) — Sentry API performance profile and Cloudflare Workers Cache assessment
 - [reports/2026-07-09-observatory-dev-harness.md](reports/2026-07-09-observatory-dev-harness.md) — Observatory SPA fast-iteration harness session report
 - [reports/2026-07-09-sentry-api-performance-session.md](reports/2026-07-09-sentry-api-performance-session.md) — Sentry API performance optimization session report
-- [reports/2026-07-13-node-relay-sentry-deep-review.md](reports/2026-07-13-node-relay-sentry-deep-review.md) — 2026-07-13-node-relay-sentry-deep-review.md
+- [reports/2026-07-13-node-relay-sentry-deep-review.md](reports/2026-07-13-node-relay-sentry-deep-review.md) — Deep code review — node, relay, sentry
 - [reports/bean-index-query-profile/20260629T213932Z-query2/README.md](reports/bean-index-query-profile/20260629T213932Z-query2/README.md) — bean-index query profile 20260629T213932Z-query2
 - [reports/bean-index-query-profile/20260630Treadfix-final/README.md](reports/bean-index-query-profile/20260630Treadfix-final/README.md) — bean-index query profile 20260630Treadfix-final
 - [reports/bean-index-query-profile/20260630Trocksdb-promotion-8a9743336-query-s50-w10/README.md](reports/bean-index-query-profile/20260630Trocksdb-promotion-8a9743336-query-s50-w10/README.md) — bean-index query profile 20260630Trocksdb-promotion-8a9743336-query-s50-w10
@@ -445,6 +445,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/leios/leios-index-design-synthesis.md](research/leios/leios-index-design-synthesis.md) — bean-index leios-index: two designs, reconciled into a learned design
 - [research/leios/participation-level.md](research/leios/participation-level.md) — Leios participation level — bean forges RBs, not EBs or certificates
 - [research/leios/pool-relay-discovery.md](research/leios/pool-relay-discovery.md) — Leios upstream diversity — Dijkstra pool-relay record format + the discovery floor (#110 / P1.3)
+- [research/leios/respin-wire-2026-07.md](research/leios/respin-wire-2026-07.md) — Musashi respin wire (prototype-2026w27/w28) — what changed and what bean must emit
 - [research/leios/sigma-undercount-header-false-reject.md](research/leios/sigma-undercount-header-false-reject.md) — Leios σ under-count → HEADER_CRYPTO leadership false-reject (#114/#158)
 - [research/leios/testnet-wire.md](research/leios/testnet-wire.md) — Leios testnet wire — the live prototype (vs the CIP / bean)
 - [research/mithril/native-mithril-support.md](research/mithril/native-mithril-support.md) — Native Mithril support for cardano-bean — research
