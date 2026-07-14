@@ -406,12 +406,23 @@ public final class MuxChannel {
       arg = beLong(b, p, 8);
       p += 8;
     }
+    // Value-only majors: the argument IS the value, not a length — any unsigned 64-bit argument
+    // is legal CBOR and consumes no further bytes. The live Leios wire carries exactly this: a
+    // full 64-tx chunk bitmap encodes as word64 2^64-1 (top bit set ⇒ negative as a signed long);
+    // rejecting it as an "argument bound" killed the receiving channel (WP4 regression). A tag
+    // number is likewise value-only; one tagged item follows.
+    if (major == 0 || major == 1 || major == 7) {
+      return p; // integer / simple+float (arg bytes already consumed)
+    }
+    if (major == 6) {
+      return scanItem(b, p, limit, depth + 1); // tag, then one tagged item
+    }
+    // Majors 2..5 use the argument as a LENGTH/COUNT: a value ≥ 2^63 can never be satisfied — an
+    // unsatisfiable protocol bomb, rejected rather than parked forever waiting for more bytes.
     if (arg < 0) {
-      throw new MuxException("CBOR argument exceeds signed 64-bit scanner bound");
+      throw new MuxException("CBOR length/count exceeds signed 64-bit scanner bound");
     }
     switch (major) {
-      case 0, 1, 7:
-        return p; // integer / simple+float (arg bytes already consumed)
       case 2, 3:
         { // byte/text string
           if (arg > limit - p) return -1;
@@ -436,8 +447,6 @@ public final class MuxChannel {
           }
           return p;
         }
-      case 6: // tag, then one tagged item
-        return scanItem(b, p, limit, depth + 1);
       default:
         throw new MuxException("invalid CBOR major " + major + " in lenient scan");
     }
