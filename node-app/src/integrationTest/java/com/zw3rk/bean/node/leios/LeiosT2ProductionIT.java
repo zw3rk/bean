@@ -157,7 +157,10 @@ final class LeiosT2ProductionIT {
     for (byte[] in : inputs) {
       tip.put(new Transaction.Input(in, 0), UtxoEntry.ofCoin(5000));
     }
-    Mempool mempool = new Mempool(tip, null, -1, 1 << 20);
+    // Full validation armed (non-null ProtocolParams): a relaxed mempool forges no EB bodies (the
+    // 89d778c8c gate refuses to pack an un-validated snapshot), which starved this gate's EB forge.
+    Mempool mempool =
+        new Mempool(tip, new com.zw3rk.bean.ledger.conway.ProtocolParams(0, 0), -1, 1 << 20);
     for (byte[] in : inputs) {
       mempool.add(Mempool.Tx.decode(standaloneTx(in)));
     }
