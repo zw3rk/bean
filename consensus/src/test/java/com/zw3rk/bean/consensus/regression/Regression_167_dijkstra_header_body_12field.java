@@ -235,18 +235,28 @@ final class Regression_167_dijkstra_header_body_12field {
     assertFalse(h.leiosCertified(), "bean's RB does not certify a previous EB");
     assertTrue(h.leiosAnnouncement().isEmpty(), "bean's RB announces no EB (pre-#115)");
 
-    // The two new fields are inside the KES-signed header_body: the 12-field body is exactly the
-    // 10-field body with the array header 0x8a→0x8c and 0xf4 0xf6 appended, so it DIFFERS from the
-    // flag-OFF body and the header hash differs accordingly.
+    // The two new fields are inside the KES-signed header_body, so it DIFFERS from the flag-OFF
+    // body and the header hash differs accordingly.
     assertFalse(
         Arrays.equals(hbOn, hbOff), "the 12-field header_body differs from the 10-field one");
     assertEquals(0x8a, hbOff[0] & 0xFF);
-    // fields 0..9 are byte-identical (same forge inputs); only the array header + trailing 2
-    // differ.
-    assertArrayEquals(
-        Arrays.copyOfRange(hbOff, 1, hbOff.length),
-        Arrays.copyOfRange(hbOn, 1, hbOn.length - 2),
-        "the 10 base header_body fields are unchanged by the Leios extension");
+    // The shared identity fields are unchanged (same forge inputs). NB (Musashi respin,
+    // lode/research/leios/respin-wire-2026-07.md): the 12-field header now PAIRS with the
+    // 4-element non-segwit block_body — so block_body_size and block_body_hash legitimately
+    // differ from the flag-OFF (segwit) forge; compare the remaining fields structurally.
+    PraosHeader hOff = PraosHeader.decode(off.header());
+    assertEquals(hOff.blockNo(), h.blockNo());
+    assertEquals(hOff.slot(), h.slot());
+    assertArrayEquals(hOff.issuerVkey(), h.issuerVkey());
+    assertArrayEquals(hOff.vrfVkey(), h.vrfVkey());
+    assertArrayEquals(hOff.vrfResult().output(), h.vrfResult().output());
+    assertArrayEquals(hOff.vrfResult().proof(), h.vrfResult().proof());
+    assertArrayEquals(hOff.ocertHotVkey(), h.ocertHotVkey());
+    assertEquals(hOff.protocolMajor(), h.protocolMajor());
+    assertEquals(hOff.protocolMinor(), h.protocolMinor());
+    assertFalse(
+        Arrays.equals(hOff.blockBodyHash(), h.blockBodyHash()),
+        "v2 commits to the non-segwit flat body hash — not the segwit merkle (respin pairing)");
     assertFalse(
         Arrays.equals(Blake2b.hash256(on.header()), Blake2b.hash256(off.header())),
         "the header hash changes because the 2 new fields are in the signed bytes");

@@ -411,6 +411,32 @@ public final class ForgeLoop {
   private volatile java.util.function.LongFunction<Optional<byte[]>> leiosCertForSlot =
       slot -> Optional.empty();
 
+  /**
+   * Musashi respin (prototype-2026w27) — the <b>one-shot certify</b> decision consulted on every v2
+   * (12-field-header) Dijkstra forge. Only the direct child of the announcing RB can certify: the
+   * forge hands over the parent (the block being extended — its hash and slot) and the slot being
+   * forged; the decision returns the encoded {@code leios_certificate = [signers_bitfield, 48B
+   * aggregate]} bytes iff the respin rule holds — the parent carries an EB announcement, {@code
+   * slot − parentSlot > minCertificationGap (10)}, the EB closure is held, and the 3/4-weight cert
+   * is assembled. When present, the forge embeds the cert as body element 3, sets header field 10
+   * {@code leios_certified = true}, and forges an <b>EMPTY</b> tx list; when empty, the cert slot
+   * is nil and the block carries mempool txs as usual. A plain functional type so consensus takes
+   * no upward dependency on the node's vote tally. See
+   * lode/research/leios/respin-wire-2026-07.md §"The certify rule".
+   */
+  @FunctionalInterface
+  public interface LeiosCertifySource {
+    /** The encoded respin cert to embed when extending {@code parentHash}, or empty. */
+    Optional<byte[]> certFor(long slot, byte[] parentHash, long parentSlot);
+
+    /** The default: never certify (cert slot = nil; the plain-RB forge). */
+    LeiosCertifySource NONE = (slot, parentHash, parentSlot) -> Optional.empty();
+  }
+
+  // The respin certify decision (v2 path only). Default NONE ⇒ never certify. Set once at
+  // producer wiring (LeiosProducerService.certifyFor); never per slot.
+  private volatile LeiosCertifySource leiosCertifySource = LeiosCertifySource.NONE;
+
   // #167 (LX1) / #168 (LX2): how the Dijkstra (arm-8) forge chooses between the 10-field and
   // 12-field Leios header_body (protocol_version + leios_certified + leios_announcement). The two
   // extra fields are part of the KES-signed bytes, so a 12-field forge is REJECTED by a still-10-
@@ -600,6 +626,16 @@ public final class ForgeLoop {
    */
   public void setLeiosCertSource(java.util.function.LongFunction<Optional<byte[]>> source) {
     this.leiosCertForSlot = source;
+  }
+
+  /**
+   * Install the respin {@link LeiosCertifySource} consulted on each v2 (12-field-header) Dijkstra
+   * forge — the one-shot certify rule (see the interface doc). {@code null} restores {@link
+   * LeiosCertifySource#NONE} (never certify). Set once at wiring; never per slot. Only the v2 path
+   * consults it; the legacy segwit path keeps {@link #setLeiosCertSource} unchanged.
+   */
+  public void setLeiosCertifySource(LeiosCertifySource source) {
+    this.leiosCertifySource = source == null ? LeiosCertifySource.NONE : source;
   }
 
   /**
@@ -816,51 +852,82 @@ public final class ForgeLoop {
     long tipGap = tipSlot < 0 ? slot : slot - tipSlot;
     long tTip = System.nanoTime(); // WP3b: tip_read = chainDb.tip() + chain-position extraction
 
-    // 4. Body from the supplied transactions (empty list ⇒ empty block); BlockForge.body assembles
-    //    the four parallel Conway segments byte-exactly from each tx's preserved raw CBOR. These
-    //    four segments are shared by both eras — Dijkstra's arm-8 ranking block is the same four
-    //    Conway body segments plus two cert segments (see step 5).
-    //    #141 (P0.3): materialise the body snapshot HERE — only now that leadership + KES + the
-    //    forgeable gate have all passed (we are certainly forging), never on a non-leader slot.
-    List<RawTx> bodyTxs = bodyTxsSupplier.get();
-    BlockBody body = BlockForge.body(bodyTxs);
-    long tBody = System.nanoTime(); // WP3b: body_build = supplier snapshot + BlockForge.body
-
     // Which era do we forge? Resolve the ENACTED protocol major through the Era registry (never a
     // hard-coded major), so a Dijkstra major (12) forges the arm-8 Leios ranking block while every
     // Conway major (9..11) keeps the unchanged arm-7 path. The producer-spine refuse gate
     // (ProducerWiring) has already ensured the enacted major is one bean can forge, but we resolve
     // here independently so the forged bytes always match the major we stamp into the header.
+    // Resolved BEFORE the body build because the Musashi-respin (prototype-2026w27) ties the BODY
+    // format to the same verdict as the header: a 12-field (v2) Leios header pairs with the
+    // 4-element NON-SEGWIT block_body, a 10-field header keeps the deployed 6-segment segwit body.
     int protocolMajor = protocolMajorForForge.getAsInt();
     boolean forgeDijkstra =
         Era.forProtocolMajor(protocolMajor).map(e -> e == Era.DIJKSTRA).orElse(false);
+    boolean forgeLeiosHeader = forgeDijkstra && forgeLeiosHeaderV2();
 
-    // 5. Body hash + block assembly, era-specific. The header_body (step 6) is identical for both
-    //    eras — it just commits to whichever block_body_hash this era computes.
+    // 4. Body from the supplied transactions (empty list ⇒ empty block). On the legacy paths
+    //    BlockForge.body assembles the four parallel Conway segwit segments byte-exactly from each
+    //    tx's preserved raw CBOR (shared by Conway arm-7 and the pre-respin Dijkstra arm-8); on the
+    //    respin v2 path the txs are carried WHOLE (non-segregated), so no segwit split is built.
+    //    #141 (P0.3): materialise the body snapshot HERE — only now that leadership + KES + the
+    //    forgeable gate have all passed (we are certainly forging), never on a non-leader slot.
+    //    Respin certify rule (one-shot): consult the certify source BEFORE the snapshot — a
+    //    certifying RB carries an EMPTY tx list on the wire (its txs come from the certified EB's
+    //    closure at apply time), so the mempool is not even snapshotted then.
+    Optional<byte[]> respinCert =
+        (forgeLeiosHeader && parentHash != null)
+            ? leiosCertifySource.certFor(slot, parentHash, tipSlot)
+            : Optional.empty();
+    List<RawTx> bodyTxs = respinCert.isPresent() ? List.of() : bodyTxsSupplier.get();
+    BlockBody body = forgeLeiosHeader ? null : BlockForge.body(bodyTxs);
+    long tBody = System.nanoTime(); // WP3b: body_build = supplier snapshot + BlockForge.body
+
+    // 5. Body hash + block assembly, era-specific. The header_body (step 6) is identical for all
+    //    paths — it just commits to whichever block_body_hash this path computes.
     byte[] bodyHash;
     long bodySize;
-    // M9 T2.6: the leios_cert body segment (4) — a quorum LeiosCertificate when one is ready for an
-    // earlier EB (and within its inclusion deadline), else CBOR null. Resolved once so the
-    // body-hash
-    // and the assembled block (below) commit to the identical segment bytes. peras_cert (5) stays
-    // null (Peras is separate; not part of T2).
-    // The no-cert leios_cert form is the dijkstra.cddl `leios_certificate/ nil`: CBOR null (0xf6),
-    // the form every real magic-164 (Musashi) SPO emits (encodeNullStrictMaybe) and KleioScan reads
-    // as has_leios_cert=false. Emitting the empty array [] (0x80) is a wire divergence (#158) —
-    // explorers mis-flag it as a present cert, and a decodeNullStrictMaybe decoder rejects [] as an
-    // invalid leios_certificate. peras_cert (5) stays nil (0xf6), as on every magic-164 RB. Both
-    // absent forms come from DijkstraBlock so the forge and the decoder agree on the shape.
-    byte[] absentPerasCert = DijkstraBlock.absentPerasCertSegment();
-    byte[] leiosCertSegment =
-        forgeDijkstra
-            ? leiosCertForSlot.apply(slot).orElse(DijkstraBlock.absentLeiosCertSegment())
-            : DijkstraBlock.absentLeiosCertSegment();
-    if (forgeDijkstra) {
-      // Dijkstra arm-8 ranking block: the four Conway body segments + two certificate segments
-      // (leios_cert, peras_cert). A no-cert block carries the canonical nil (0xf6) for leios_cert;
-      // a
-      // CertRB carries the encoded LeiosCertificate. peras_cert is always nil here. The
-      // block_body_hash binds over all six segments (DijkstraBlock.bodyHash).
+    // Respin v2 (12-field header ⟺ non-segwit body): block_body = [invalid_transactions/ nil,
+    // transactions, leios_certificate/ nil, peras_certificate/ nil] with each transaction carried
+    // whole as [body, wits, aux/ nil] (is_valid dropped; an invalid tx is indexed instead), and
+    // block_body_hash = Blake2b256(raw body bytes) — the MemoBytes hash, NOT the segwit merkle.
+    // See lode/research/leios/respin-wire-2026-07.md.
+    byte[] nonSegBody = null;
+    // The legacy segwit path's resolved leios_cert segment — retained so the assembled block
+    // (step 7) splices the SAME bytes the body hash committed to.
+    byte[] legacyLeiosCertSegment = null;
+    if (forgeLeiosHeader) {
+      List<byte[]> wholeTxs = new java.util.ArrayList<>(bodyTxs.size());
+      List<Integer> invalidIndices = new java.util.ArrayList<>();
+      for (int i = 0; i < bodyTxs.size(); i++) {
+        RawTx tx = bodyTxs.get(i);
+        wholeTxs.add(
+            NonSegregatedBlockBody.transaction(tx.body(), tx.witnessSet(), tx.auxiliaryData()));
+        if (!tx.valid()) {
+          invalidIndices.add(i);
+        }
+      }
+      nonSegBody =
+          NonSegregatedBlockBody.assemble(
+              NonSegregatedBlockBody.invalidTransactionsSet(invalidIndices),
+              wholeTxs,
+              respinCert,
+              Optional.empty()); // peras_certificate stays nil
+      bodyHash = Blake2b.hash256(nonSegBody);
+      bodySize = nonSegBody.length;
+    } else if (forgeDijkstra) {
+      // Pre-respin Dijkstra arm-8 ranking block (paired with the 10-field header — the deployed
+      // default until the format detector flips): the four Conway segwit body segments + two
+      // certificate segments (leios_cert, peras_cert). A no-cert block carries the canonical nil
+      // (0xf6) for leios_cert; a CertRB carries the encoded LeiosCertificate. peras_cert is always
+      // nil here. The block_body_hash binds over all six segments (DijkstraBlock.bodyHash).
+      // The no-cert leios_cert form is the dijkstra.cddl `leios_certificate/ nil`: CBOR null
+      // (0xf6), the form every real magic-164 (Musashi) SPO emits (encodeNullStrictMaybe) and
+      // KleioScan reads as has_leios_cert=false. Emitting the empty array [] (0x80) is a wire
+      // divergence (#158) — explorers mis-flag it as a present cert, and a decodeNullStrictMaybe
+      // decoder rejects [] as an invalid leios_certificate. Both absent forms come from
+      // DijkstraBlock so the forge and the decoder agree on the shape.
+      byte[] leiosCertSegment =
+          leiosCertForSlot.apply(slot).orElse(DijkstraBlock.absentLeiosCertSegment());
       List<byte[]> segments =
           List.of(
               body.transactionBodies(),
@@ -868,12 +935,13 @@ public final class ForgeLoop {
               body.auxiliaryDataSet(),
               body.invalidTransactions(),
               leiosCertSegment,
-              absentPerasCert);
+              DijkstraBlock.absentPerasCertSegment());
       bodyHash = DijkstraBlock.bodyHash(segments);
       bodySize = 0;
       for (byte[] seg : segments) {
         bodySize += seg.length;
       }
+      legacyLeiosCertSegment = leiosCertSegment;
     } else {
       // Conway arm-7 block: the four-segment hashAlonzoTxSeq over the body's own segments.
       bodyHash = BlockForge.bodyHash(body);
@@ -892,13 +960,14 @@ public final class ForgeLoop {
 
     // 6. Assemble and KES-sign the header_body at the key's (now evolved) period, then the block.
     //    #167 (LX1) / #168 (LX2): on the Dijkstra path, the leios-header-mode selects the 12-field
-    //    Leios header_body (protocol_version + leios_certified=false + leios_announcement=nil for
-    //    bean's no-EB, non-certifying RBs) vs the 10-field one; the two extra fields are folded
-    // into
-    //    these KES-signed bytes, so the header hash changes accordingly. In AUTO the network-format
-    //    detector drives it (false=10-field until the network definitively moves to 12-field), so
-    //    the deployed default forges byte-identical to today (Conway forges are never 12-field).
-    boolean forgeLeiosHeader = forgeDijkstra && forgeLeiosHeaderV2();
+    //    Leios header_body (protocol_version + leios_certified + leios_announcement) vs the
+    //    10-field one; the two extra fields are folded into these KES-signed bytes, so the header
+    //    hash changes accordingly. In AUTO the network-format detector drives it (false=10-field
+    //    until the network definitively moves to 12-field), so the deployed default forges
+    //    byte-identical to today (Conway forges are never 12-field). Respin: leios_certified is
+    //    true exactly when this block embeds the respin certificate (body element 3); the
+    //    announcement stays nil — bean announces no EB (pre-#115), so a certifying block trivially
+    //    never announces+certifies together (the w28 cert-XOR-announce rule).
     byte[] headerBody =
         forgeLeiosHeader
             ? BlockForge.headerBodyV2(
@@ -913,7 +982,7 @@ public final class ForgeLoop {
                 opcert,
                 protocolMajor,
                 protocolMinor,
-                false, // leios_certified: bean does not yet certify a previous EB
+                respinCert.isPresent(), // leios_certified ⟺ the body carries the respin cert
                 Optional.empty()) // leios_announcement: nil — bean announces no EB (pre-#115)
             : BlockForge.headerBody(
                 blockNo,
@@ -948,11 +1017,25 @@ public final class ForgeLoop {
     // On the wire the block is the cardanoBlock union arm — the HardFork era envelope a peer's
     // decoder expects around the era block; BlockFetch then wraps this in tag-24. For Conway it is
     // [7, conway_block] (BlockView.CONWAY_BLOCK), the bare conway_block in forged.block(). For
-    // Dijkstra it is the arm-8 [8, [praos_header, 6 segments]] DijkstraBlock.encode already builds
-    // (decodable straight back by DijkstraBlock.decode), so forged.block() carries that same form.
+    // pre-respin Dijkstra it is the arm-8 [8, [praos_header, 6 segments]] DijkstraBlock.encode
+    // builds (decodable straight back by DijkstraBlock.decode); for the respin v2 forge it is
+    // [8, [praos_header, block_body]] — the header + ONE nested 4-element body (the dijkstra.cddl
+    // `block = [header, block_body]` shape BlockView.isNonSegregatedDijkstra decodes). Either way
+    // forged.block() carries the bare arm-8 form.
     byte[] cardanoBlock;
     byte[] block;
-    if (forgeDijkstra) {
+    if (forgeLeiosHeader) {
+      // Respin non-segwit block: splice the SAME raw body bytes the block_body_hash committed to.
+      cardanoBlock =
+          new CborWriter()
+              .writeArrayHeader(2)
+              .writeUInt(Era.DIJKSTRA.blockArm())
+              .writeArrayHeader(2)
+              .writeEncoded(header)
+              .writeEncoded(nonSegBody)
+              .toByteArray();
+      block = cardanoBlock; // the arm-8 block is its own bare form
+    } else if (forgeDijkstra) {
       // Splice the SAME leios_cert segment the body-hash committed to above (T2.6), so the
       // assembled
       // block's recomputed body hash matches the forged header byte-for-byte.
@@ -963,8 +1046,8 @@ public final class ForgeLoop {
               body.transactionWitnessSets(),
               body.auxiliaryDataSet(),
               body.invalidTransactions(),
-              leiosCertSegment,
-              absentPerasCert);
+              legacyLeiosCertSegment,
+              DijkstraBlock.absentPerasCertSegment());
       block =
           cardanoBlock; // the arm-8 block is its own bare form (DijkstraBlock.decode accepts it)
     } else {

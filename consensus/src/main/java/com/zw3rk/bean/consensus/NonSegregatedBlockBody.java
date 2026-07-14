@@ -181,6 +181,47 @@ public record NonSegregatedBlockBody(
   }
 
   /**
+   * Encode one non-segregated {@code transaction = [transaction_body, transaction_witness_set,
+   * auxiliary_data / nil]} from its Conway-shaped raw parts — the respin (prototype-2026w27) whole-tx
+   * form the {@code transactions} field carries. The parts are spliced in <b>verbatim</b> (never
+   * re-serialized), so a mempool tx's body/witness/aux bytes are preserved exactly; only the framing
+   * changes: the Conway 4-element {@code [body, wits, is_valid, aux]} drops its {@code is_valid}
+   * element (Dijkstra txs cannot carry {@code is_valid=false} on the wire — invalid txs are indexed
+   * by the body's {@code invalid_transactions} field instead). {@code auxiliaryData} may be {@code
+   * null} (⇒ the {@code / nil} arm), matching {@code RawTx.auxiliaryData()}.
+   */
+  public static byte[] transaction(byte[] body, byte[] witnessSet, byte[] auxiliaryData) {
+    CborWriter w = new CborWriter().writeArrayHeader(3).writeEncoded(body).writeEncoded(witnessSet);
+    if (auxiliaryData == null) {
+      w.writeNull();
+    } else {
+      w.writeEncoded(auxiliaryData);
+    }
+    return w.toByteArray();
+  }
+
+  /**
+   * Encode the {@code invalid_transactions} field for the given phase-2-invalid transaction indices:
+   * empty ⇒ {@link Optional#empty()} (the {@code / nil} arm — the normal all-valid forge), else the
+   * CDDL {@code nonempty_set<transaction_index>} in its preferred tagged form {@code #6.258([+ uint
+   * .size 2])} (the cardano-ledger set encoding). Indices must be ascending {@code word16}s (the
+   * caller supplies them in block order).
+   */
+  public static Optional<byte[]> invalidTransactionsSet(List<Integer> invalidIndices) {
+    if (invalidIndices.isEmpty()) {
+      return Optional.empty();
+    }
+    CborWriter w = new CborWriter().writeTag(258).writeArrayHeader(invalidIndices.size());
+    for (int index : invalidIndices) {
+      if (index < 0 || index > 0xFFFF) {
+        throw new IllegalArgumentException("transaction_index must be a word16: " + index);
+      }
+      w.writeUInt(index);
+    }
+    return Optional.of(w.toByteArray());
+  }
+
+  /**
    * Read a {@code StrictMaybe}: CBOR {@code null} (0xF6) → {@link Optional#empty()}; any other item
    * → its raw CBOR bytes. Reading the whole raw item (rather than peeking a fixed byte) handles
    * multi-byte present values correctly.
