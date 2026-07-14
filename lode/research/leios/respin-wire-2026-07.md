@@ -89,8 +89,21 @@ title: "Musashi respin (2026-07-01) — the w27/w28 prototype wire: votes, certs
 2. Forge-time `decideCertify`: parent announced ∧ `currentSlot − parentSlot > 10`
    (`minCertificationGap`, forge-side policy) ∧ EB closure held ∧ 3/4 cert assembled →
    **embed cert + set header flag + suppress own announcement + EMPTY tx list** (a certifying RB
-   carries no txs on the wire). Else: no cert; announce a fresh EB if the mempool has txs
-   (cert XOR announce as of w28; open PR #2105 will allow both).
+   carries no txs on the wire). Else: no cert; **announce only when the mempool OVERFLOWS the RB
+   body capacity** (`mkAndStoreEb` forges iff `fbEbTxs` non-empty). Cert XOR announce as of w28;
+   open PR #2105 (draft, active 07-14) will allow both.
+   **Packing (2026-07-15 delta pass, NodeKernel.hs:885-931 + Forge.hs:129-253):** an ANNOUNCING
+   RB carries a FULL normal tx body — `rbTxs = take(rbCap)` of the mempool snapshot; the EB
+   carries ONLY the overflow `drop(len rbTxs)(take(rbCap⊕ebCap))` — disjoint sets, same snapshot,
+   mempool order; ebCap = 12,000,000-byte closure / 13,888 txs (`maxTxsPerEb`); the EB
+   point/body/closure persist locally BEFORE the header diffuses. Only a CERTIFYING RB is empty
+   — this resolves the ~87KB/436-tx announcing blocks on the explorer as normal behavior.
+   **Apply timing:** an announcing RB's body txs validate/apply normally; the EB's txs enter the
+   ledger ONLY when the direct-child CertRB applies — closure applied WITHOUT validation
+   (`ValidateNone`) onto the UNTICKED parent state, then the empty CertRB `tickThenApply`s
+   (Forker.hs:707-718; Dijkstra Leios.hs:84-168). A never-certified EB never reaches the ledger.
+   A CertRB whose closure is missing PARKS (apply-as-empty was upstream bug #2114, fixed at pin).
+   Prototype leios mempool capacity: `leiosMempoolSize = 24,090,112` B.
 3. **A cert-less RB is ALWAYS VALID** — no ledger/consensus rule rejects a block for not
    certifying. Certification is opportunistic throughput, not validity. (`next_has_cert` on the
    explorer is descriptive.)
