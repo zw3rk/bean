@@ -113,7 +113,7 @@ while true; do
     --relay-auth-cert "$BASE/relay-creds/leios/relay-auth.cert" \
     --shelley-genesis "$GEN" \
     --producer --pool-keys "$PK" \
-    --leios-wire demo --protocol-major 12 --listen 3003 \
+    --leios-wire demo --leios-produce --protocol-major 12 --listen 3003 \
     --forge-spin-to-boundary --forge-spin-pre-boundary-ms 25 \
     --leadership-ical db/leios/leadership \
     --socket db/leios/node.socket >> "$LOG" 2>&1
