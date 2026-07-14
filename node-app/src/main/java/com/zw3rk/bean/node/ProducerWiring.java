@@ -1027,6 +1027,14 @@ final class ProducerWiring {
     java.util.function.LongFunction<java.util.Optional<byte[]>> leiosCertSource = null;
     com.zw3rk.bean.consensus.ForgeLoop.LeiosCertifySource leiosCertifySource =
         leios != null ? leios::certifyFor : null;
+    // WP5: the dedicated per-slot VOTE PULSE. The forge tick (onForged → onVoteTick) fires only
+    // when BEAN forges — on a minority-forger net the [announce+3, announce+7] window essentially
+    // never coincides with a forge, so votes were never cast (live: closures complete, votes
+    // cast=0). The upstream voter is slot-clock-driven, independent of forging (LeiosVoting.hs);
+    // pulse the vote gate off the shared wall-clock slot until the producer stops.
+    if (leios != null) {
+      leios.startVotePulse(() -> forgeSlotClock.currentSlot(Clock.systemUTC()), running);
+    }
     int started = 0;
     java.util.List<String> watchedPools = new java.util.ArrayList<>(); // σ-drift monitor (#35)
     for (Path keysDir : keyDirs) {

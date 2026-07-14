@@ -169,6 +169,105 @@ final class LeiosProducerServiceRespinVoteTest {
   }
 
   @Test
+  void demoWireClosureSatisfiesTheVoteGateWithoutCipRetention() {
+    // WP5: the LIVE closure path is the WP4 demo-wire pull (LeiosRelayStore.putEb/putTxs on the
+    // dedicated fetch connection) — sink().ebFetched (the CIP retention) never fires there. The
+    // vote gate must accept a closure that exists ONLY in the demo relay store.
+    Harness h = new Harness();
+    byte[] rbHash = rb(10);
+    EndorserBlock eb = new EndorserBlock(List.of(new EndorserBlock.TxRef(rb(92), 48)));
+    h.svc.onRbAnnouncement(rbHash, 2000, eb.id());
+    h.tip = Optional.of(rbHash);
+    h.svc.onVoteTick(2003);
+    assertEquals(0, h.diffused.size(), "no closure anywhere yet — no vote");
+
+    // The WP4 pull deposits the EB + its txs into the demo store at the ANNOUNCE slot.
+    com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore ds =
+        h.svc.enableDemoWire(); // idempotent — the same store the harness wired
+    var demoEb =
+        new com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch.Block(
+            List.of(
+                new com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch.TxRef(
+                    rb(93), 3)));
+    var point =
+        new com.zw3rk.bean.network.protocols.leios.demo.DemoPoint(
+            2000, demoEb.computeEbHash());
+    ds.putEb(point, demoEb);
+    ds.putTxs(point, List.of(new byte[] {1, 2, 3}));
+
+    h.svc.onVoteTick(2004);
+    assertEquals(1, h.diffused.size(), "the demo-pull populate point satisfies the vote gate");
+    assertArrayEquals(rbHash, h.diffused.get(0).rbHash());
+  }
+
+  @Test
+  void votePulseCastsWithoutAnyForgeTick() throws Exception {
+    // WP5 root cause: onForgeTick (the only pulse) fires only when BEAN forges — on a net where
+    // bean forges a small minority, the 4-slot window never coincides. The dedicated vote pulse
+    // must cast with NO forge involved.
+    Harness h = new Harness();
+    byte[] rbHash = rb(11);
+    h.announceWithClosure(rbHash, 3000);
+    h.tip = Optional.of(rbHash);
+    java.util.concurrent.atomic.AtomicLong slot = new java.util.concurrent.atomic.AtomicLong(3000);
+    java.util.concurrent.atomic.AtomicBoolean running =
+        new java.util.concurrent.atomic.AtomicBoolean(true);
+    try {
+      h.svc.startVotePulse(slot::get, running::get);
+      slot.set(3003); // the window opens — the pulse alone must cast
+      long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+      while (h.diffused.isEmpty() && System.nanoTime() < deadline) {
+        Thread.sleep(20);
+      }
+      assertEquals(1, h.diffused.size(), "the per-slot vote pulse casts with no forge involved");
+    } finally {
+      running.set(false);
+    }
+  }
+
+  @Test
+  void skipCountersClassifyMissedWindowsOncePerAnnouncement() {
+    Harness h = new Harness();
+
+    // (a) tip never the announcer during the window → tip-not-announcer, counted ONCE.
+    byte[] a = rb(12);
+    h.announceWithClosure(a, 4000);
+    h.tip = Optional.of(rb(13)); // somewhere else
+    h.svc.onVoteTick(4003);
+    h.svc.onVoteTick(4008); // the window [4003,4007] has passed
+    assertEquals(1, h.svc.voteSkipTipNotAnnouncer());
+    h.svc.onVoteTick(4009);
+    assertEquals(1, h.svc.voteSkipTipNotAnnouncer(), "classified once, never re-counted");
+
+    // (b) tip matched in-window but the closure never arrived → announced-but-no-closure.
+    byte[] b = rb(14);
+    EndorserBlock ebB = new EndorserBlock(List.of(new EndorserBlock.TxRef(rb(94), 48)));
+    h.svc.onRbAnnouncement(b, 4100, ebB.id());
+    h.tip = Optional.of(b);
+    h.svc.onVoteTick(4103);
+    h.svc.onVoteTick(4108);
+    assertEquals(1, h.svc.voteSkipNoClosure());
+
+    // (c) tip matched in-window, the closure landed only AFTER the deadline → window-missed.
+    byte[] c = rb(16);
+    EndorserBlock ebC = new EndorserBlock(List.of(new EndorserBlock.TxRef(rb(95), 48)));
+    h.svc.onRbAnnouncement(c, 4200, ebC.id());
+    h.tip = Optional.of(c);
+    h.svc.onVoteTick(4203); // in-window, closure missing
+    h.svc.sink().announced(new LeiosAnnounce.BlockAnnouncement(4200, ebC.id(), 0));
+    h.svc.sink().ebFetched(ebC, List.of(new byte[48])); // closure arrives late
+    h.svc.onVoteTick(4208); // past the deadline
+    assertEquals(1, h.svc.voteSkipWindowMissed());
+
+    // The observed announcements + counters ride the 🌿 status line for live verification.
+    assertEquals(3, h.svc.rbAnnouncementsObserved());
+    String status = h.svc.status();
+    assertTrue(status.contains("tip-not-announcer=1"), status);
+    assertTrue(status.contains("no-closure=1"), status);
+    assertTrue(status.contains("window-missed=1"), status);
+  }
+
+  @Test
   void certifyForFollowsTheOneShotRule() {
     Harness h = new Harness();
     byte[] rbHash = rb(6);
