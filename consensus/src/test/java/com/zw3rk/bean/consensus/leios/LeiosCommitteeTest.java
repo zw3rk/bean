@@ -25,8 +25,10 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /**
- * Tests for {@link LeiosCommittee} — Fait-Accompli stake-truncation selection + the quorum check.
- * Pure, freeze-independent; covers the happy path, deterministic ordering, and adversarial inputs.
+ * Tests for {@link LeiosCommittee} — σ_c coverage selection + the quorum check, with the Musashi
+ * respin {@code voter_id} order (stake ASCENDING, ties in ascending pool-id byte order, duplicates
+ * dropped keeping the first — the upstream {@code mkCommitteeEveryoneVotes}). Pure,
+ * freeze-independent; covers the happy path, deterministic ordering, and adversarial inputs.
  */
 final class LeiosCommitteeTest {
 
@@ -41,33 +43,63 @@ final class LeiosCommitteeTest {
 
   @Test
   void truncatesToCoverageTarget() {
-    // Stakes 100,80,60,40,20 (total 300); σ_c = 0.6 → threshold 180. Cumulative 100, then 180 ≥
-    // 180.
+    // Stakes 100,80,60,40,20 (total 300); σ_c = 0.6 → threshold 180: the LARGEST pools are taken
+    // until cumulative 100, then 180 ≥ 180 — the committee SET is {100, 80}. voter_ids are then
+    // assigned in the respin ASCENDING-stake order: 80 → 0, 100 → 1.
     LeiosCommittee c =
         LeiosCommittee.select(
             List.of(pool(1, 100), pool(2, 80), pool(3, 60), pool(4, 40), pool(5, 20)), 60, 100);
     assertEquals(2, c.size());
     assertEquals(300, c.totalActiveStake());
     assertEquals(180, c.committeeStake());
-    assertEquals(0, c.voterId(pid(1)).orElseThrow());
-    assertEquals(1, c.voterId(pid(2)).orElseThrow());
+    assertEquals(0, c.voterId(pid(2)).orElseThrow(), "smaller stake (80) sorts first");
+    assertEquals(1, c.voterId(pid(1)).orElseThrow(), "larger stake (100) sorts last");
     assertTrue(c.voterId(pid(3)).isEmpty());
   }
 
   @Test
   void fullCoverageTakesEveryStakedPool() {
+    // σ_c = 1/1 is the live respin setting — the "everyone votes" committee over nesPd.
     LeiosCommittee c = LeiosCommittee.select(List.of(pool(1, 10), pool(2, 5), pool(3, 1)), 1, 1);
     assertEquals(3, c.size());
     assertEquals(16, c.committeeStake());
+    // Ascending-stake order: 1 → 0, 5 → 1, 10 → 2.
+    assertEquals(0, c.voterId(pid(3)).orElseThrow());
+    assertEquals(1, c.voterId(pid(2)).orElseThrow());
+    assertEquals(2, c.voterId(pid(1)).orElseThrow());
   }
 
   @Test
-  void ordersByStakeDescendingTieBrokenByPoolId() {
-    // Equal stakes: pool id ascending breaks the tie, so pid(1) gets voter_id 0, pid(2) gets 1.
+  void voterIdsAscendByStakeWeight() {
+    // The respin order (mkCommitteeEveryoneVotes sortOn voterWeight): ascending stake — voter 0 is
+    // the SMALLEST-stake member; normalized weight orders exactly as raw stake.
+    LeiosCommittee c =
+        LeiosCommittee.select(
+            List.of(pool(7, 400), pool(3, 25), pool(9, 100), pool(1, 50)), 1, 1);
+    assertEquals(0, c.voterId(pid(3)).orElseThrow(), "stake 25 → seat 0");
+    assertEquals(1, c.voterId(pid(1)).orElseThrow(), "stake 50 → seat 1");
+    assertEquals(2, c.voterId(pid(9)).orElseThrow(), "stake 100 → seat 2");
+    assertEquals(3, c.voterId(pid(7)).orElseThrow(), "stake 400 → seat 3");
+    assertEquals(25, c.member(0).orElseThrow().stake());
+    assertEquals(400, c.member(3).orElseThrow().stake());
+  }
+
+  @Test
+  void ordersByStakeAscendingTieBrokenByAscendingPoolId() {
+    // Equal stakes: ascending pool-id byte order breaks the tie (the upstream stable sortOn over
+    // the Map.toList pool-id-ascending input), so pid(1) gets voter_id 0, pid(2) gets 1 — however
+    // the input was ordered.
     LeiosCommittee c = LeiosCommittee.select(List.of(pool(2, 50), pool(1, 50)), 1, 1);
     assertEquals(0, c.voterId(pid(1)).orElseThrow());
     assertEquals(1, c.voterId(pid(2)).orElseThrow());
     assertEquals(50, c.member(0).orElseThrow().stake());
+    // And a tie in the middle of unequal stakes keeps ascending id order between the tied pair.
+    LeiosCommittee c2 =
+        LeiosCommittee.select(List.of(pool(5, 60), pool(4, 30), pool(2, 30), pool(3, 10)), 1, 1);
+    assertEquals(0, c2.voterId(pid(3)).orElseThrow(), "10 → seat 0");
+    assertEquals(1, c2.voterId(pid(2)).orElseThrow(), "30-tie: lower id first");
+    assertEquals(2, c2.voterId(pid(4)).orElseThrow(), "30-tie: higher id second");
+    assertEquals(3, c2.voterId(pid(5)).orElseThrow(), "60 → seat 3");
   }
 
   @Test
@@ -79,16 +111,17 @@ final class LeiosCommitteeTest {
 
   @Test
   void quorumMetAndNotMet() {
-    // total 300; committee = top 4 (σ_c 0.9 → threshold 270; cumulative 100,180,240,280).
+    // total 300; committee = top 4 by coverage (σ_c 0.9 → threshold 270; cumulative
+    // 100,180,240,280) = stakes {40,60,80,100} — seated ASCENDING: 40→0, 60→1, 80→2, 100→3.
     LeiosCommittee c =
         LeiosCommittee.select(
             List.of(pool(1, 100), pool(2, 80), pool(3, 60), pool(4, 40), pool(5, 20)), 90, 100);
     assertEquals(4, c.size());
-    assertTrue(c.allMembers(List.of(0, 1, 2)));
-    // signers {0,1,2} = 240 ≥ 0.75·300 = 225 → quorum; {0,1} = 180 < 225 → no quorum.
-    assertEquals(240, c.signedStake(List.of(0, 1, 2)));
-    assertTrue(c.reachesQuorum(List.of(0, 1, 2), 3, 4));
-    assertFalse(c.reachesQuorum(List.of(0, 1), 3, 4));
+    assertTrue(c.allMembers(List.of(1, 2, 3)));
+    // signers {1,2,3} = 60+80+100 = 240 ≥ 0.75·300 = 225 → quorum; {2,3} = 180 < 225 → no quorum.
+    assertEquals(240, c.signedStake(List.of(1, 2, 3)));
+    assertTrue(c.reachesQuorum(List.of(1, 2, 3), 3, 4));
+    assertFalse(c.reachesQuorum(List.of(2, 3), 3, 4));
   }
 
   @Test
@@ -99,10 +132,14 @@ final class LeiosCommitteeTest {
   }
 
   @Test
-  void duplicatePoolIdRejected() {
-    assertThrows(
-        IllegalArgumentException.class,
-        () -> LeiosCommittee.select(List.of(pool(1, 100), pool(1, 50)), 1, 1));
+  void duplicatePoolIdsDroppedKeepingTheFirst() {
+    // A duplicate pool id derives a duplicate voting vkey (the vote key is a pure function of the
+    // pool id): the upstream nubBy drops it keeping the FIRST occurrence — never a hard error.
+    LeiosCommittee c =
+        LeiosCommittee.select(List.of(pool(2, 30), pool(1, 100), pool(1, 50)), 1, 1);
+    assertEquals(2, c.size(), "the duplicate entry is dropped");
+    assertEquals(100, c.member(c.voterId(pid(1)).orElseThrow()).orElseThrow().stake());
+    assertEquals(130, c.totalActiveStake(), "the dropped duplicate's stake is not counted");
   }
 
   @Test

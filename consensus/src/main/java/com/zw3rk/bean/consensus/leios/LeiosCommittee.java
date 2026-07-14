@@ -26,20 +26,27 @@ import java.util.Optional;
 import java.util.OptionalInt;
 
 /**
- * The Leios voting committee for an epoch — selected by <b>Fait-Accompli</b> stake truncation
- * (CIP-0164 §4): pools are ordered by active stake descending and taken, in order, until their
- * cumulative stake first reaches the coverage target {@code σ_c}. That truncated set is the
- * committee; every member may vote on every EB in the epoch, and a member's {@code voter_id} is its
- * index in the descending-stake order. There is <b>no per-EB lottery</b> — selection is
- * deterministic from the epoch-boundary stake distribution.
+ * The Leios voting committee for an epoch. Selection covers the coverage target {@code σ_c} by
+ * cumulative stake (the Fait-Accompli truncation — with {@code σ_c = 1/1}, the live Musashi respin
+ * setting, <b>every</b> staked pool is on the committee: the upstream "everyone votes" scheme,
+ * {@code mkCommitteeEveryoneVotes} over {@code nesPd}). There is <b>no per-EB lottery</b> —
+ * selection is deterministic from the epoch-boundary stake distribution.
  *
- * <p>The committee is the basis for verifying a {@link
- * com.zw3rk.bean.network.protocols.leios.LeiosCertificate}: each signer index must be a
+ * <p><b>voter_id order (Musashi respin, prototype-2026w27).</b> A member's {@code voter_id} is its
+ * index in the committee sorted <b>ASCENDING by stake weight</b> (normalized weight orders exactly
+ * as raw stake), ties in ascending unsigned pool-id byte order — the upstream {@code sortOn
+ * voterWeight} over the {@code Map.toList} (pool-id-ascending) input, which is a stable sort
+ * ({@code LeiosDemoTypes.hs mkCommitteeEveryoneVotes}). Duplicate entries (which would derive
+ * duplicate voting vkeys — the vote key is a pure function of the pool id) are <b>dropped keeping
+ * the first occurrence</b> ({@code nubBy}, first wins), never rejected. This index is the seat the
+ * wire {@code voter_id} names and the certificate bitfield bit each voter occupies.
+ *
+ * <p>The committee is the basis for verifying a Leios certificate: each signer index must be a
  * member (bounds), and the signers' cumulative stake must meet the quorum threshold {@code τ} of
- * the <em>total active</em> stake (not the committee stake) — see {@link #reachesQuorum}.
+ * the <em>total active</em> stake — see {@link #reachesQuorum} (τ = 3/4 on the respin net).
  *
  * <p>Pure and freeze-independent: this is an algorithm over a stake map, not a wire format. See
- * {@code lode/plan/leios-implementation.md} (M8.0/M8.1/M8.3) and {@code
+ * {@code lode/research/leios/respin-wire-2026-07.md} §"Committee + quorum" and {@code
  * lode/decisions/0020-leios-architecture.md}.
  */
 public final class LeiosCommittee {
@@ -82,8 +89,15 @@ public final class LeiosCommittee {
 
   /**
    * Select the committee covering at least the fraction {@code sigmaNum/sigmaDen} of total active
-   * stake. {@code distribution} need not be sorted and must not contain duplicate pool ids; pools
-   * with zero stake never enter the committee. The coverage fraction must lie in {@code (0, 1]}.
+   * stake — with {@code σ_c = 1/1} (the live respin setting) that is <em>every</em> staked pool
+   * ("everyone votes"). {@code distribution} need not be sorted; duplicate pool ids (⇒ duplicate
+   * derived voting vkeys) are dropped keeping the <b>first occurrence</b> (upstream {@code nubBy},
+   * first wins); pools with zero stake never enter the committee ({@code nesPd} carries none). The
+   * coverage fraction must lie in {@code (0, 1]}.
+   *
+   * <p>Coverage still selects the <em>largest</em>-stake pools first (the Fait-Accompli
+   * truncation), but the selected members' {@code voter_id}s are assigned in the respin order:
+   * stake <b>ascending</b>, ties in ascending unsigned pool-id byte order (see the class doc).
    */
   public static LeiosCommittee select(
       Collection<PoolStake> distribution, long sigmaNum, long sigmaDen) {
@@ -91,37 +105,53 @@ public final class LeiosCommittee {
       throw new IllegalArgumentException(
           "committee coverage σ_c must be in (0,1], got " + sigmaNum + "/" + sigmaDen);
     }
-    // Deterministic order: stake descending, then pool id ascending (unsigned) as the tie-break.
-    List<PoolStake> sorted = new ArrayList<>(distribution);
-    sorted.sort(
+    // Duplicate pool ids would derive duplicate voting vkeys (the demo vote key is a pure function
+    // of the pool id): drop them keeping the FIRST occurrence in input order — the upstream
+    // mkCommitteeEveryoneVotes `nubBy ((==) `on` fst)` over its input list. (Upstream inputs come
+    // from a Map, so a real duplicate is impossible; bean mirrors the rule rather than rejecting.)
+    List<PoolStake> deduped = dropDuplicatesKeepingFirst(distribution);
+
+    long total = 0;
+    for (PoolStake p : deduped) {
+      total = Math.addExact(total, p.stake());
+    }
+
+    // Coverage: take the LARGEST pools until cumulative stake first reaches σ_c·total (with
+    // σ_c = 1/1 this takes every staked pool). Deterministic: stake descending, pool id ascending.
+    List<PoolStake> byStakeDescending = new ArrayList<>(deduped);
+    byStakeDescending.sort(
         Comparator.comparingLong(PoolStake::stake)
             .reversed()
             .thenComparing(PoolStake::poolId, Arrays::compareUnsigned));
-
-    long total = 0;
-    for (PoolStake p : sorted) {
-      total = Math.addExact(total, p.stake());
-    }
-    rejectDuplicates(sorted);
-
-    List<Member> committee = new ArrayList<>();
+    List<PoolStake> selected = new ArrayList<>();
     long cumulative = 0;
     if (total > 0) {
-      for (PoolStake p : sorted) {
+      for (PoolStake p : byStakeDescending) {
         if (p.stake() == 0) {
           break; // sorted descending: nothing past here contributes stake
         }
-        committee.add(new Member(p.poolId(), p.stake(), committee.size()));
+        selected.add(p);
         cumulative += p.stake();
         if (atLeastRatio(cumulative, total, sigmaNum, sigmaDen)) {
           break;
         }
       }
     }
+
+    // voter_id order (respin): stake ASCENDING, ties ascending pool id — the upstream stable
+    // `sortOn voterWeight` over the pool-id-ascending Map.toList (normalized weight orders exactly
+    // as raw stake, the denominator being common).
+    selected.sort(
+        Comparator.comparingLong(PoolStake::stake)
+            .thenComparing(PoolStake::poolId, Arrays::compareUnsigned));
+    List<Member> committee = new ArrayList<>(selected.size());
+    for (PoolStake p : selected) {
+      committee.add(new Member(p.poolId(), p.stake(), committee.size()));
+    }
     return new LeiosCommittee(List.copyOf(committee), total, cumulative);
   }
 
-  /** The committee members, in descending-stake (voter_id) order. */
+  /** The committee members, in ascending-stake (voter_id) order. */
   public List<Member> members() {
     return members;
   }
@@ -207,18 +237,19 @@ public final class LeiosCommittee {
         >= 0;
   }
 
-  private static void rejectDuplicates(List<PoolStake> distribution) {
-    // Detect on a pool-id-sorted copy, so duplicates are caught regardless of their stake values
-    // (a stake-sorted order would separate two entries that share an id but differ in stake).
-    List<byte[]> ids = new ArrayList<>(distribution.size());
+  /**
+   * Drop duplicate pool ids keeping the <b>first occurrence</b> in input iteration order — the
+   * upstream {@code nubBy} rule ("duplicate vkeys dropped, first wins"). Comparison is by the full
+   * pool-id bytes (a duplicate id derives a duplicate voting vkey).
+   */
+  private static List<PoolStake> dropDuplicatesKeepingFirst(Collection<PoolStake> distribution) {
+    List<PoolStake> out = new ArrayList<>(distribution.size());
+    java.util.Set<String> seen = new java.util.HashSet<>(distribution.size() * 2);
     for (PoolStake p : distribution) {
-      ids.add(p.poolId());
-    }
-    ids.sort(Arrays::compareUnsigned);
-    for (int i = 1; i < ids.size(); i++) {
-      if (Arrays.equals(ids.get(i), ids.get(i - 1))) {
-        throw new IllegalArgumentException("duplicate pool id in the stake distribution");
+      if (seen.add(java.util.HexFormat.of().formatHex(p.poolId()))) {
+        out.add(p);
       }
     }
+    return out;
   }
 }

@@ -69,4 +69,29 @@ final class LeiosParamsTest {
         IllegalArgumentException.class,
         () -> new LeiosParams(2, 5, 4, 1, 1, 1, 60, 100, 0, 4)); // τ = 0
   }
+
+  @Test
+  void respinVoteWindowIsAnnouncePlus3ToPlus7Inclusive() {
+    // The live Musashi respin parameters (lode/research/leios/respin-wire-2026-07.md): L_hdr=1 ⇒
+    // voting opens at announce+3 (lHdrWaitSlots=3), L_vote=4 ⇒ the deadline is announce+7 —
+    // upstream LeiosVoting.hs: deadlineSlot = aw + lHdrWaitSlots + lVoteWindowSlots, TooLate when
+    // currentSlot > deadlineSlot (i.e. +7 is still IN the window).
+    LeiosParams p = new LeiosParams(1, 4, 40, 90_000, 65_536, 10_000_000, 1, 1, 3, 4);
+    long announce = 1000;
+    org.junit.jupiter.api.Assertions.assertEquals(1003, p.votingOpensAt(announce));
+    org.junit.jupiter.api.Assertions.assertEquals(1007, p.voteDeadlineSlot(announce));
+    org.junit.jupiter.api.Assertions.assertFalse(
+        p.withinVoteWindow(announce, 1002), "announce+2 is before the window");
+    org.junit.jupiter.api.Assertions.assertTrue(
+        p.withinVoteWindow(announce, 1003), "announce+3 opens the window");
+    org.junit.jupiter.api.Assertions.assertTrue(
+        p.withinVoteWindow(announce, 1007), "announce+7 (the deadline) is still in the window");
+    org.junit.jupiter.api.Assertions.assertFalse(
+        p.withinVoteWindow(announce, 1008), "announce+8 is TooLate");
+  }
+
+  @Test
+  void minCertificationGapIsTheUpstreamConstantTen() {
+    org.junit.jupiter.api.Assertions.assertEquals(10, LeiosParams.MIN_CERTIFICATION_GAP);
+  }
 }

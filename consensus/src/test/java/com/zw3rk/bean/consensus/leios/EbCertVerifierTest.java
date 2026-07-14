@@ -95,7 +95,7 @@ final class EbCertVerifierTest {
     byte[] eid = eid(42);
     byte[] ebHash = new byte[32];
     // signers {0,1,2} = 240 ≥ 0.75·300 = 225.
-    LeiosCertificate cert = certify(c, sks, List.of(0, 1, 2), eid, ebHash);
+    LeiosCertificate cert = certify(c, sks, List.of(2, 3, 4), eid, ebHash);
     EbCertVerifier.Result r =
         EbCertVerifier.verify(c, publicKeys(sks), cert, ebHash, eid, TAU_NUM, TAU_DEN);
     assertTrue(r.valid(), r.reason());
@@ -107,8 +107,8 @@ final class EbCertVerifierTest {
     List<BigInteger> sks = secretKeys(c);
     byte[] eid = eid(1);
     byte[] ebHash = new byte[32];
-    // signers {0,1} = 180 < 225.
-    LeiosCertificate cert = certify(c, sks, List.of(0, 1), eid, ebHash);
+    // signers {3,4} = 80+100 = 180 < 225 (respin ascending seats).
+    LeiosCertificate cert = certify(c, sks, List.of(3, 4), eid, ebHash);
     EbCertVerifier.Result r =
         EbCertVerifier.verify(c, publicKeys(sks), cert, ebHash, eid, TAU_NUM, TAU_DEN);
     assertFalse(r.valid());
@@ -121,10 +121,10 @@ final class EbCertVerifierTest {
     List<BigInteger> sks = secretKeys(c);
     byte[] eid = eid(7);
     byte[] ebHash = new byte[32];
-    LeiosCertificate good = certify(c, sks, List.of(0, 1, 2), eid, ebHash);
+    LeiosCertificate good = certify(c, sks, List.of(2, 3, 4), eid, ebHash);
     byte[] sig = good.aggregatedVoteSig();
     sig[0] ^= 0x01; // flip a bit
-    LeiosCertificate tampered = new LeiosCertificate(eid, ebHash, List.of(0, 1, 2), List.of(), sig);
+    LeiosCertificate tampered = new LeiosCertificate(eid, ebHash, List.of(2, 3, 4), List.of(), sig);
     EbCertVerifier.Result r =
         EbCertVerifier.verify(c, publicKeys(sks), tampered, ebHash, eid, TAU_NUM, TAU_DEN);
     assertFalse(r.valid());
@@ -137,7 +137,7 @@ final class EbCertVerifierTest {
     List<BigInteger> sks = secretKeys(c);
     byte[] eid = eid(9);
     byte[] ebHash = new byte[32];
-    LeiosCertificate cert = certify(c, sks, List.of(0, 1, 2), eid, ebHash);
+    LeiosCertificate cert = certify(c, sks, List.of(2, 3, 4), eid, ebHash);
     byte[] otherHash = new byte[32];
     otherHash[31] = 1;
     EbCertVerifier.Result r =
@@ -150,7 +150,7 @@ final class EbCertVerifierTest {
     LeiosCommittee c = committee();
     List<BigInteger> sks = secretKeys(c);
     byte[] ebHash = new byte[32];
-    LeiosCertificate cert = certify(c, sks, List.of(0, 1, 2), eid(9), ebHash);
+    LeiosCertificate cert = certify(c, sks, List.of(2, 3, 4), eid(9), ebHash);
     EbCertVerifier.Result r =
         EbCertVerifier.verify(c, publicKeys(sks), cert, ebHash, eid(10), TAU_NUM, TAU_DEN);
     assertFalse(r.valid());
@@ -178,7 +178,7 @@ final class EbCertVerifierTest {
     List<BigInteger> sks = secretKeys(c);
     byte[] eid = eid(1);
     byte[] ebHash = new byte[32];
-    LeiosCertificate cert = certify(c, sks, List.of(0, 1, 2), eid, ebHash);
+    LeiosCertificate cert = certify(c, sks, List.of(2, 3, 4), eid, ebHash);
     List<byte[]> tooFewKeys = publicKeys(sks).subList(0, 3);
     EbCertVerifier.Result r =
         EbCertVerifier.verify(c, tooFewKeys, cert, ebHash, eid, TAU_NUM, TAU_DEN);

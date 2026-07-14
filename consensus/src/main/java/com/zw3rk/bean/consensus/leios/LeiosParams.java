@@ -58,6 +58,15 @@ public record LeiosParams(
     requireFraction(tauNum, tauDen, "τ");
   }
 
+  /**
+   * The forge-side minimum announcement→certification slot gap of the Musashi respin
+   * (prototype-2026w27): a block may certify its parent's EB announcement only when {@code
+   * currentSlot − parentSlot > 10} ({@code LeiosDemoTypes.hs minCertificationGap} — an upstream
+   * constant, not a governance parameter, hence a constant here too). See {@code
+   * lode/research/leios/respin-wire-2026-07.md} §"The certify rule".
+   */
+  public static final long MIN_CERTIFICATION_GAP = 10;
+
   /** The equivocation-detection window in slots: voting must not start before {@code 3·L_hdr}. */
   public long equivocationWindow() {
     return 3 * lHdr;
@@ -71,6 +80,25 @@ public record LeiosParams(
   /** Whether voting is open at {@code now} for an EB announced at {@code announceSlot}. */
   public boolean votingOpen(long announceSlot, long now) {
     return now >= votingOpensAt(announceSlot);
+  }
+
+  /**
+   * The LAST slot at which a vote may still be cast for an EB announced at {@code announceSlot}:
+   * {@code announceSlot + 3·L_hdr + L_vote} (inclusive) — the upstream {@code LeiosVoting.hs}
+   * {@code deadlineSlot = aw + lHdrWaitSlots + lVoteWindowSlots}, past which a pending vote is
+   * dropped as {@code TooLate}. On the respin net ({@code L_hdr=1, L_vote=4}) the window is {@code
+   * [announce+3, announce+7]}.
+   */
+  public long voteDeadlineSlot(long announceSlot) {
+    return votingOpensAt(announceSlot) + lVote;
+  }
+
+  /**
+   * Whether {@code now} lies inside the vote window {@code [announceSlot + 3·L_hdr, announceSlot +
+   * 3·L_hdr + L_vote]} (both ends inclusive) for an EB announced at {@code announceSlot}.
+   */
+  public boolean withinVoteWindow(long announceSlot, long now) {
+    return votingOpen(announceSlot, now) && now <= voteDeadlineSlot(announceSlot);
   }
 
   /**
