@@ -146,4 +146,26 @@ final class RelayMemoryGovernorTest {
     assertEquals(256, s.effectiveCap, "no limit → never sheds");
     assertEquals(256, s.active);
   }
+
+  @Test
+  void reclaimsHeapOnlyOnAShedNotOnRestoreOrNoOp() {
+    long limit = 200_000_000L;
+    FakeSheddable s = new FakeSheddable(256, 256);
+    AtomicLong rss = new AtomicLong((long) (limit * 0.40)); // comfortable
+    AtomicInteger reclaims = new AtomicInteger();
+    RelayMemoryGovernor gov =
+        new RelayMemoryGovernor(limit, 24, List.of(s), rss::get, () -> reclaims.incrementAndGet());
+
+    gov.tick(); // no change → no reclaim
+    assertEquals(0, reclaims.get());
+
+    rss.set((long) (limit * 0.72)); // spike above the floor → shed → force one heap-return
+    gov.tick();
+    assertEquals(1, reclaims.get(), "a shed forces exactly one heap-return so RSS actually drops");
+
+    rss.set((long) (limit * 0.50)); // recover → cap RESTORED (raised) → no GC on the way up
+    gov.tick();
+    assertEquals(256, s.effectiveCap, "cap restored");
+    assertEquals(1, reclaims.get(), "restoring the cap must not force a GC (down-fast, up-slow)");
+  }
 }
