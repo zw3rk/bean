@@ -112,7 +112,7 @@ case "$NET" in
       --relay-auth-skey "$BASE/relay-creds/leios/relay-auth.skey"
       --relay-auth-cert "$BASE/relay-creds/leios/relay-auth.cert"
       --shelley-genesis "$BASE/leios/shelley-genesis.json" --producer
-      --leios-wire demo --protocol-major 12 --listen 3003
+      --leios-wire demo --leios-produce --protocol-major 12 --listen 3003
       --forge-spin-to-boundary --forge-spin-pre-boundary-ms 25
       --leadership-ical db/leios/leadership --socket db/leios/node.socket) ;;
   *) echo "unknown net: $NET (want preview|preprod|leios)" >&2; exit 2 ;;
