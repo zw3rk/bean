@@ -36,9 +36,16 @@ import java.util.List;
  * </pre>
  *
  * <b>TxBitmaps</b> select transactions by index: an indefinite CBOR map {@code { word16 chunk =>
- * word64 bitmap }} where bit {@code j} of a chunk's bitmap selects tx index {@code chunk*64 + j}.
- * Decoded with the lenient {@link DemoCbor}; encoded with bean's canonical {@code CborWriter}.
- * PIN-AT-BUILD prototype wire; see {@code lode/research/leios/testnet-wire.md}.
+ * word64 bitmap }} (upstream {@code encodeMapLenIndef … encodeBreak},
+ * LeiosDemoOnlyTestFetch.hs:398-413) where — <b>MSB-first</b> — bit {@code 63-j} of a chunk's
+ * bitmap selects tx index {@code chunk*64 + j}: the builder sets {@code Bits.bit (63 - r)} for
+ * offset {@code r} and the reader pops {@code countLeadingZeros} ({@code popLeftmostOffset}),
+ * LeiosDemoLogic.hs:202-208,478-486. (An earlier bean reading was LSB-first — self-consistent
+ * bean↔bean and masked by full-chunk requests, but wrong against a stock peer for any partial
+ * bitmap.) A zero bitmap is a protocol error upstream — never emit an empty chunk. Decoded with
+ * the lenient {@link DemoCbor}; encoded with bean's canonical {@code CborWriter} (cborg's
+ * word16/word64 decoders accept canonical shorter ints). See {@code
+ * lode/research/leios/respin-wire-2026-07.md}.
  */
 public sealed interface DemoLeiosFetch {
 
@@ -68,7 +75,8 @@ public sealed interface DemoLeiosFetch {
   }
 
   /**
-   * A TxBitmaps entry: a chunk index and its 64-bit selection bitmap (bit j ⇒ tx index chunk*64+j).
+   * A TxBitmaps entry: a chunk index and its 64-bit selection bitmap — MSB-first, bit {@code 63-j}
+   * ⇒ tx index {@code chunk*64+j} (see the class doc).
    */
   record ChunkBitmap(int chunk, long bitmap) {}
 
@@ -159,18 +167,57 @@ public sealed interface DemoLeiosFetch {
   /** {@code [9]} — end the protocol. */
   record Done() implements DemoLeiosFetch {}
 
-  /** Select transaction indices {@code 0 .. count-1} for download (LSB-first within each chunk). */
+  /** Select transaction indices {@code 0 .. count-1} for download (MSB-first within each chunk). */
   static List<ChunkBitmap> selectFirst(int count) {
     List<ChunkBitmap> out = new ArrayList<>();
     for (int chunk = 0; chunk * 64 < count; chunk++) {
       int base = chunk * 64;
       long bitmap = 0;
       for (int j = 0; j < 64 && base + j < count; j++) {
-        bitmap |= 1L << j;
+        bitmap |= 1L << (63 - j); // MSB-first: index base+j is bit 63-j
       }
       out.add(new ChunkBitmap(chunk, bitmap));
     }
     return out;
+  }
+
+  /**
+   * Select an arbitrary set of transaction indices — the proactive-closure-pull form (request
+   * exactly the still-missing txs). Chunks ascend; only non-empty chunks are emitted (a zero
+   * bitmap is a protocol error upstream). Indices must be non-negative.
+   */
+  static List<ChunkBitmap> selectIndices(java.util.Collection<Integer> indices) {
+    java.util.TreeMap<Integer, Long> chunks = new java.util.TreeMap<>();
+    for (int index : indices) {
+      if (index < 0) {
+        throw new IllegalArgumentException("tx index must be non-negative: " + index);
+      }
+      chunks.merge(index >>> 6, 1L << (63 - (index & 63)), (a, b) -> a | b);
+    }
+    List<ChunkBitmap> out = new ArrayList<>(chunks.size());
+    for (var e : chunks.entrySet()) {
+      out.add(new ChunkBitmap(e.getKey(), e.getValue()));
+    }
+    return out;
+  }
+
+  /**
+   * The transaction indices a {@code TxBitmaps} selects, ascending (per ascending-chunk input):
+   * bit {@code 63-j} of chunk {@code c} ⇒ index {@code c*64+j} — the inverse of {@link
+   * #selectIndices} and the order an upstream peer streams the selected txs in ({@code
+   * popLeftmostOffset} pops offsets ascending within each chunk).
+   */
+  static List<Integer> selectedIndices(List<ChunkBitmap> bitmaps) {
+    List<Integer> indices = new ArrayList<>();
+    for (ChunkBitmap cb : bitmaps) {
+      for (int j = 0; j < 64; j++) {
+        if (((cb.bitmap() >>> (63 - j)) & 1L) != 0) {
+          indices.add(cb.chunk() * 64 + j);
+        }
+      }
+    }
+    indices.sort(Integer::compareTo);
+    return indices;
   }
 
   default byte[] encode() {

@@ -60,12 +60,19 @@ final class LeiosEbFetchDedicatedTcpTest {
   @Test
   @Timeout(30)
   void dedicatedFollowFetchesAndStoresTheEbLayer(@TempDir Path dir) throws Exception {
-    // A relay holding one EB (2 tx refs) + the raw tx bodies — what a peer serves us.
+    // A relay holding one EB (2 tx refs) + the raw tx bodies — what a peer serves us. The refs
+    // carry the REAL Blake2b-256 of each body (IOG's full-tx-hash convention): the follower
+    // verifies-as-it-goes and (since the WP4 proactive closure pull) only a hash-verified closure
+    // reaches the store — a fixture with fabricated hashes would (rightly) never complete.
+    List<byte[]> txBodies = List.of(new byte[] {1, 2, 3}, new byte[] {4, 5});
     DemoLeiosFetch.Block eb =
         new DemoLeiosFetch.Block(
-            List.of(new DemoLeiosFetch.TxRef(h(1), 3), new DemoLeiosFetch.TxRef(h(2), 2)));
+            List.of(
+                new DemoLeiosFetch.TxRef(
+                    com.zw3rk.bean.crypto.Blake2b.hash256(txBodies.get(0)), 3),
+                new DemoLeiosFetch.TxRef(
+                    com.zw3rk.bean.crypto.Blake2b.hash256(txBodies.get(1)), 2)));
     DemoPoint point = new DemoPoint(4242, eb.computeEbHash());
-    List<byte[]> txBodies = List.of(new byte[] {1, 2, 3}, new byte[] {4, 5});
 
     LeiosRelayStore serverStore = new LeiosRelayStore();
     serverStore.putEb(point, eb); // → a BlockOffer for each subscriber
@@ -88,9 +95,9 @@ final class LeiosEbFetchDedicatedTcpTest {
                       LeiosEbFollower.follow(
                           "localhost", relay.port(), MAGIC, clientStore, running::get));
 
-      // Poll until the dedicated follow has fetched + hash-verified + stored the EB (bounded by the
-      // @Timeout). followInto blocks on the relay's next notification after the two seeded offers.
-      for (int i = 0; i < 200 && clientStore.block(point).isEmpty(); i++) {
+      // Poll until the dedicated follow has fetched + hash-verified + stored the EB AND its full
+      // tx closure (the WP4 proactive pull lands them via putTxs), bounded by the @Timeout.
+      for (int i = 0; i < 200 && !clientStore.hasTxs(point); i++) {
         Thread.sleep(50);
       }
 
