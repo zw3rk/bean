@@ -58,6 +58,7 @@ public final class RelayMemoryGovernor {
   private final List<LoadSheddable> servers;
   private final LongSupplier rss;
   private final long restoreBytes;
+  private final Runnable memoryReclaim;
   private volatile int applied;
   private volatile boolean running = true;
 
@@ -72,9 +73,24 @@ public final class RelayMemoryGovernor {
    */
   public RelayMemoryGovernor(
       long limitBytes, int minTarget, List<LoadSheddable> servers, LongSupplier rss) {
+    this(limitBytes, minTarget, servers, rss, System::gc);
+  }
+
+  /**
+   * As above, with an injectable {@code memoryReclaim} hook run once after each SHED to return the
+   * freed heap to the OS (production passes {@link System#gc()}; tests inject a probe).
+   * Package-private.
+   */
+  RelayMemoryGovernor(
+      long limitBytes,
+      int minTarget,
+      List<LoadSheddable> servers,
+      LongSupplier rss,
+      Runnable memoryReclaim) {
     this.limitBytes = limitBytes;
     this.servers = List.copyOf(servers);
     this.rss = rss;
+    this.memoryReclaim = memoryReclaim;
     this.maxTarget = this.servers.stream().mapToInt(LoadSheddable::maxConnections).max().orElse(1);
     this.minTarget = Math.max(1, Math.min(minTarget, maxTarget));
     this.restoreBytes = (long) (limitBytes * RESTORE_FRAC);
@@ -136,9 +152,21 @@ public final class RelayMemoryGovernor {
     if (nextTarget == applied) {
       return;
     }
+    boolean shedding = nextTarget < applied; // pressure rising (vs a restore toward the ceiling)
     for (LoadSheddable s : servers) {
       s.setEffectiveMaxConnections(nextTarget); // bound future accepts
-      s.shedExcess(nextTarget); // reclaim the excess native buffers now (no-op when raising)
+      s.shedExcess(
+          nextTarget); // close the excess connections now (frees their native + heap objects)
+    }
+    if (shedding) {
+      // Return the freed heap to the OS. shedExcess drops the connections' per-mux buffers/objects,
+      // but SerialGC only hands committed heap back on a FULL collection — so without forcing one
+      // the
+      // RSS would not actually fall despite the shed (the objects are dead but the pages stay
+      // committed). Only on a SHED (never a restore), so this stop-the-world pass is paid solely
+      // when
+      // it is cheaper than the kernel OOM-kill it prevents.
+      memoryReclaim.run();
     }
     System.err.printf(
         "🧮 relay: memory governor RSS=%dMiB → inbound cap %d/net (was %d)%n",
