@@ -29,17 +29,20 @@ import java.util.List;
  *
  * <pre>
  *   [0]                              MsgLeiosNotificationRequestNext   (consumer)
- *   [1, [ebHash, ebSize]]            MsgLeiosBlockAnnouncement
+ *   [1, [ebHash, ebSize]]            MsgLeiosBlockAnnouncement   (legacy; never sent post-respin)
  *   [2, point, word32 size]          MsgLeiosBlockOffer
  *   [3, point]                       MsgLeiosBlockTxsOffer
- *   [4, [* vote]]                    MsgLeiosVotes   (vote = [slot, ebHash, word16 voterId, dsig])
+ *   [4, [* vote]]                    MsgLeiosVotes   (vote = [rbHash, word16 voterId, sig48])
  *   [5]                              MsgDone
  * </pre>
  *
  * Decoded with the lenient {@link DemoCbor} (the testnet emits fixed-width ints); encoded with
- * bean's canonical {@code CborWriter} (cborg accepts canonical). See {@code
- * lode/research/leios/testnet-wire.md}. PIN-AT-BUILD: prototype wire with <b>mocked DSIGN
- * votes</b>.
+ * bean's canonical {@code CborWriter} (cborg accepts canonical). Musashi respin
+ * (prototype-2026w27, PR #2086): a vote is {@code leios_vote = [announcing_rb_hash: bytes32,
+ * voter_id: word16, signature: bytes48]} — no slot, no eb_hash; it binds the <b>announcing RB
+ * header hash</b>. The server sends singleton vote lists; the codec permits longer lists. See
+ * {@code lode/research/leios/respin-wire-2026-07.md} (supersedes the pre-respin vote shape in
+ * testnet-wire.md).
  */
 public sealed interface DemoLeiosNotify {
 
@@ -73,16 +76,22 @@ public sealed interface DemoLeiosNotify {
     }
   }
 
-  /** A committee vote: {@code [slot, ebHash, word16 voterId, dsig]} (mocked DSIGN signature). */
-  record Vote(long slot, byte[] ebHash, int voterId, byte[] signature) {
+  /**
+   * A committee vote (Musashi respin, PR #2086): {@code leios_vote = [announcing_rb_hash: bytes32,
+   * voter_id: word16, signature: bytes48]}. The vote binds the <b>announcing RB header hash</b> —
+   * the Blake2b-256 of the ranking-block header that announced the EB being endorsed — not a
+   * slot/EB pair; the BLS preimage is the CBOR bytes-encoding of that hash ({@code 0x58 0x20 ‖
+   * rbHash}, {@code LeiosDemoTypes.hs} {@code SignableRepresentation RbHash}).
+   */
+  record Vote(byte[] rbHash, int voterId, byte[] signature) {
     public Vote {
-      ebHash = ebHash.clone();
+      rbHash = rbHash.clone();
       signature = signature.clone();
     }
 
     @Override
-    public byte[] ebHash() {
-      return ebHash;
+    public byte[] rbHash() {
+      return rbHash;
     }
 
     @Override
@@ -93,33 +102,27 @@ public sealed interface DemoLeiosNotify {
     @Override
     public boolean equals(Object o) {
       return o instanceof Vote v
-          && v.slot == slot
           && v.voterId == voterId
-          && Arrays.equals(v.ebHash, ebHash)
+          && Arrays.equals(v.rbHash, rbHash)
           && Arrays.equals(v.signature, signature);
     }
 
     @Override
     public int hashCode() {
-      int h = Long.hashCode(slot);
-      h = 31 * h + voterId;
-      h = 31 * h + Arrays.hashCode(ebHash);
+      int h = voterId;
+      h = 31 * h + Arrays.hashCode(rbHash);
       return 31 * h + Arrays.hashCode(signature);
     }
 
     /**
-     * The verbatim single-vote CBOR array {@code [slot, ebHash, word16 voterId, dsig]} — the same
+     * The verbatim single-vote CBOR array {@code [rbHash, word16 voterId, sig48]} — the same
      * per-vote shape emitted inside a {@link Votes} message. Used as the {@code rawBytes}
      * traceability bytes when this demo-wire vote is normalized into the index (forward-graft
      * #164).
      */
     public byte[] encode() {
       CborWriter w = new CborWriter();
-      w.writeArrayHeader(4)
-          .writeUInt(slot)
-          .writeBytes(ebHash)
-          .writeUInt(voterId)
-          .writeBytes(signature);
+      w.writeArrayHeader(3).writeBytes(rbHash).writeUInt(voterId).writeBytes(signature);
       return w.toByteArray();
     }
   }
@@ -163,11 +166,8 @@ public sealed interface DemoLeiosNotify {
         w.writeArrayHeader(2).writeUInt(4);
         w.writeArrayHeader(m.votes().size());
         for (Vote v : m.votes()) {
-          w.writeArrayHeader(4)
-              .writeUInt(v.slot())
-              .writeBytes(v.ebHash())
-              .writeUInt(v.voterId())
-              .writeBytes(v.signature());
+          w.writeArrayHeader(3).writeBytes(v.rbHash()).writeUInt(v.voterId()).writeBytes(
+              v.signature());
         }
       }
       case Done ignored -> w.writeArrayHeader(1).writeUInt(5);
@@ -200,12 +200,11 @@ public sealed interface DemoLeiosNotify {
         long n = r.readArrayLen();
         List<Vote> votes = new ArrayList<>((int) Math.min(n, 1 << 16));
         for (long i = 0; i < n; i++) {
-          r.readArrayLen(); // 4
-          long slot = r.readUInt();
-          byte[] ebHash = r.readBytes();
+          r.readArrayLen(); // 3: [rbHash, voterId, signature]
+          byte[] rbHash = r.readBytes();
           int voterId = Math.toIntExact(r.readUInt());
           byte[] sig = r.readBytes();
-          votes.add(new Vote(slot, ebHash, voterId, sig));
+          votes.add(new Vote(rbHash, voterId, sig));
         }
         yield new Votes(votes);
       }

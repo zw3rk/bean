@@ -62,7 +62,7 @@ final class LeiosRelayChainLoopbackTest {
     LeiosRelayStore upstream = new LeiosRelayStore();
     upstream.putEb(point, eb);
     upstream.putTxs(point, List.of(tx0, tx1));
-    upstream.putVotes(List.of(new DemoLeiosNotify.Vote(99, point.ebHash(), 3, new byte[48])));
+    upstream.putVotes(List.of(new DemoLeiosNotify.Vote(point.ebHash(), 3, new byte[48])));
 
     LeiosRelayStore relay = new LeiosRelayStore(); // bean B's store, populated by following A
     AtomicBoolean running = new AtomicBoolean(true);

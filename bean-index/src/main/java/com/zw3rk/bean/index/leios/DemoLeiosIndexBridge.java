@@ -70,11 +70,15 @@ public final class DemoLeiosIndexBridge {
    * Map a demo committee vote into the normalized {@link LeiosVote}. The demo wire's {@code word16}
    * voter id is expanded to the index's opaque voter key via {@link LeiosWireAdapter#voterKey}; the
    * verbatim single-vote CBOR ({@link DemoLeiosNotify.Vote#encode()}) is kept as {@code rawBytes}.
+   *
+   * <p>Musashi respin: the wire vote binds the <b>announcing RB header hash</b> and carries no
+   * slot/EB hash — the RB hash fills the index's hash column and the slot column is {@code 0}
+   * (unknown at observation; the announcing RB's slot is resolvable by joining on the RB index).
    */
   public static LeiosVote toVote(DemoLeiosNotify.Vote v) {
     Objects.requireNonNull(v, "vote");
     return new LeiosVote(
-        v.ebHash(), LeiosWireAdapter.voterKey(v.voterId()), v.slot(), v.signature(), v.encode());
+        v.rbHash(), LeiosWireAdapter.voterKey(v.voterId()), 0L, v.signature(), v.encode());
   }
 
   /** Index a demo EB body: its normalized record plus its ordered tx-hash references. */

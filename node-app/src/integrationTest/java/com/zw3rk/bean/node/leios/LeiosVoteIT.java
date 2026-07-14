@@ -104,8 +104,8 @@ final class LeiosVoteIT {
               }
               verified++;
               System.out.printf(
-                  "[LeiosVoteIT] vote slot=%d voterId=%d sig is a valid BLS12-381 G1 point%n",
-                  v.slot(), v.voterId());
+                  "[LeiosVoteIT] vote rb=%s voterId=%d sig is a valid BLS12-381 G1 point%n",
+                  java.util.HexFormat.of().formatHex(v.rbHash()).substring(0, 12), v.voterId());
             }
           }
         }

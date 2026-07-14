@@ -77,7 +77,7 @@ final class DemoLeiosRelayLoopbackTest {
       // Subscribe this peer (seeded with offers for the held EB) before forwarding the vote, so the
       // vote arrives on its live stream after the seeded offers.
       DemoLeiosNotifyServer.Source notifySource = store.notificationSource();
-      store.putVotes(List.of(new DemoLeiosNotify.Vote(4242, point.ebHash(), 7, new byte[48])));
+      store.putVotes(List.of(new DemoLeiosNotify.Vote(point.ebHash(), 7, new byte[48])));
       Thread.ofVirtual()
           .start(() -> new DemoLeiosFetchServer(fetchResponder, store).serve(running::get));
       Thread.ofVirtual()

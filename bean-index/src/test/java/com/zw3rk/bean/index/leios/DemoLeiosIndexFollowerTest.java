@@ -82,7 +82,7 @@ final class DemoLeiosIndexFollowerTest {
       DemoPoint livePoint = new DemoPoint(200L, liveEb.computeEbHash());
       store.putEb(livePoint, liveEb);
       store.putVotes(
-          List.of(new DemoLeiosNotify.Vote(200L, livePoint.ebHash(), 5, new byte[] {1, 2})));
+          List.of(new DemoLeiosNotify.Vote(livePoint.ebHash(), 5, new byte[] {1, 2})));
 
       awaitTrue(
           () ->
@@ -107,7 +107,7 @@ final class DemoLeiosIndexFollowerTest {
       // Live vote indexed, keyed to the live EB with the derived voter key.
       List<LeiosVote> votes = index.votesByEb(livePoint.ebHash());
       assertEquals(1, votes.size());
-      assertEquals(200L, votes.get(0).slot());
+      assertEquals(0L, votes.get(0).slot()); // respin: the wire vote carries no slot
       assertArrayEquals(LeiosWireAdapter.voterKey(5), votes.get(0).voter());
     }
   }

@@ -60,7 +60,7 @@ final class DemoLeiosIndexBridgeTest {
 
     // The vote references the same EB at the same slot; voterId 7 → opaque 8-byte voter key.
     DemoLeiosNotify.Vote vote =
-        new DemoLeiosNotify.Vote(4242L, point.ebHash(), 7, new byte[] {9, 8, 7});
+        new DemoLeiosNotify.Vote(point.ebHash(), 7, new byte[] {9, 8, 7});
     DemoLeiosIndexBridge.indexVotes(index, List.of(vote));
 
     // ebByHash: slot, txRefCount=2, totalTxBytes = 100 + 250.
@@ -82,7 +82,7 @@ final class DemoLeiosIndexBridgeTest {
     List<LeiosVote> votes = index.votesByEb(point.ebHash());
     assertEquals(1, votes.size());
     LeiosVote storedVote = votes.get(0);
-    assertEquals(4242L, storedVote.slot());
+    assertEquals(0L, storedVote.slot()); // respin: the wire vote carries no slot
     assertArrayEquals(point.ebHash(), storedVote.ebHash());
     assertArrayEquals(LeiosWireAdapter.voterKey(7), storedVote.voter());
     assertArrayEquals(vote.encode(), storedVote.rawBytes());
@@ -116,7 +116,7 @@ final class DemoLeiosIndexBridgeTest {
   void malformedVoteEbHashIsRejected() {
     // A vote whose ebHash is not 32 bytes cannot become a LeiosVote — malformed input fails closed.
     DemoLeiosNotify.Vote badVote =
-        new DemoLeiosNotify.Vote(1L, new byte[16], 3, new byte[] {1, 2, 3});
+        new DemoLeiosNotify.Vote(new byte[16], 3, new byte[] {1, 2, 3});
     assertThrows(IllegalArgumentException.class, () -> DemoLeiosIndexBridge.toVote(badVote));
   }
 }

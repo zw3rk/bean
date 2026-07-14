@@ -122,12 +122,10 @@ final class LeiosNotifyTestnetIT {
               System.out.println(
                   "[LeiosNotifyIT] votes: "
                       + v.votes().size()
-                      + " (slot="
-                      + first.slot()
-                      + " voter="
+                      + " (voter="
                       + first.voterId()
-                      + " eb="
-                      + HexFormat.of().formatHex(first.ebHash())
+                      + " rb="
+                      + HexFormat.of().formatHex(first.rbHash())
                       + ")");
             }
           }

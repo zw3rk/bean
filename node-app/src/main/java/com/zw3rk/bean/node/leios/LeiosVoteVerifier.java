@@ -68,12 +68,12 @@ public final class LeiosVoteVerifier {
   }
 
   /**
-   * The candidate pool id whose derived voting key verifies this vote (over {@code (slot,
-   * ebHash)}), or empty if none does. A match confirms the demo-wire vote scheme against the live
-   * network.
+   * The candidate pool id whose derived voting key verifies this vote — over the respin 34-byte
+   * preimage {@code 0x58 0x20 ‖ rbHash} ({@link LeiosVoteCaster#signableMessage}) — or empty if
+   * none does. A match confirms the demo-wire vote scheme against the live network.
    */
-  public Optional<byte[]> whichPool(long slot, byte[] ebHash, byte[] signature) {
-    byte[] message = LeiosVoteCaster.signableMessage(slot, ebHash);
+  public Optional<byte[]> whichPool(byte[] rbHash, byte[] signature) {
+    byte[] message = LeiosVoteCaster.signableMessage(rbHash);
     for (Candidate c : candidates) {
       if (BlsVote.verifyDemoVote(c.votingKey(), message, signature)) {
         return Optional.of(c.poolId().clone());
