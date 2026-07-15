@@ -54,10 +54,41 @@ public final class Blake2b {
   private static volatile Backend backend = BOUNCY_CASTLE;
 
   /**
+   * Latch (LOWLVL-11), mirroring {@link Ed25519}: set {@code true} on first hash. Blake2b backends
+   * are byte-identical, so a swap is not itself a consensus hazard, but the same set-once
+   * discipline is enforced for consistency — once hashing has begun, {@link #setBackend} refuses to
+   * swap the backend for a different implementation. Written write-once behind a volatile read.
+   */
+  private static volatile boolean hasherUsed = false;
+
+  /**
    * Install the hashing backend (e.g. the libsodium one). Must be byte-identical to BouncyCastle.
+   * Call once at startup, before any hashing. Re-installing the same implementation is an
+   * idempotent no-op; swapping to a different implementation after the first hash throws {@link
+   * IllegalStateException} (the backend is latched).
    */
   public static void setBackend(Backend newBackend) {
-    backend = Objects.requireNonNull(newBackend, "backend must not be null");
+    Objects.requireNonNull(newBackend, "backend must not be null");
+    Backend current = backend;
+    if (hasherUsed && newBackend.getClass() != current.getClass()) {
+      throw new IllegalStateException(
+          "Blake2b backend is latched after first use: install once at startup, before any hashing."
+              + " Refusing to swap "
+              + current.getClass().getName()
+              + " for "
+              + newBackend.getClass().getName()
+              + " mid-run.");
+    }
+    backend = newBackend;
+  }
+
+  /**
+   * Reset the backend to the {@link #BOUNCY_CASTLE} default and release the latch. Package-private:
+   * for tests only; never call from production code.
+   */
+  static void resetBackendForTesting() {
+    backend = BOUNCY_CASTLE;
+    hasherUsed = false;
   }
 
   /** Blake2b-256 (32-byte) digest. */
@@ -103,6 +134,9 @@ public final class Blake2b {
   }
 
   private static byte[] hash(byte[] data, int bits) {
+    if (!hasherUsed) {
+      hasherUsed = true; // latch: the backend is now in use (LOWLVL-11); write-once
+    }
     return backend.hash(data, bits);
   }
 }

@@ -66,11 +66,44 @@ public final class Ed25519 {
   private static volatile Backend backend = BOUNCY_CASTLE;
 
   /**
+   * Latch (LOWLVL-11 / CRY-1): set {@code true} the first time a signature is verified. Once the
+   * verifier has been relied upon, {@link #setBackend} refuses to swap it for a <em>different</em>
+   * implementation — BouncyCastle (cofactored) and libsodium (cofactorless) disagree on adversarial
+   * torsion signatures, so a mid-run swap could split bean's accept set from the network's. The
+   * contract stays "install once at startup, before any verification"; this just makes a violation
+   * fail loudly instead of silently changing consensus behaviour. Written write-once behind a
+   * volatile read so the hot verify path pays no repeated store.
+   */
+  private static volatile boolean verifierUsed = false;
+
+  /**
    * Install the verification backend (e.g. the libsodium-backed one, to match cardano-node's accept
-   * set — CRY-1). Call once at node startup before any verification runs.
+   * set — CRY-1). Call once at node startup, before any verification runs. Re-installing the same
+   * backend implementation is an idempotent no-op; swapping to a different implementation after the
+   * verifier has already been used throws {@link IllegalStateException} (the backend is latched).
    */
   public static void setBackend(Backend newBackend) {
-    backend = java.util.Objects.requireNonNull(newBackend, "backend must not be null");
+    java.util.Objects.requireNonNull(newBackend, "backend must not be null");
+    Backend current = backend;
+    if (verifierUsed && newBackend.getClass() != current.getClass()) {
+      throw new IllegalStateException(
+          "Ed25519 verification backend is latched after first use (CRY-1): the consensus verifier"
+              + " must be installed once at startup, before any verification. Refusing to swap "
+              + current.getClass().getName()
+              + " for "
+              + newBackend.getClass().getName()
+              + " mid-run.");
+    }
+    backend = newBackend;
+  }
+
+  /**
+   * Reset the backend to the {@link #BOUNCY_CASTLE} default and release the latch. Package-private:
+   * for tests that legitimately swap the verifier; never call from production code.
+   */
+  static void resetBackendForTesting() {
+    backend = BOUNCY_CASTLE;
+    verifierUsed = false;
   }
 
   private Ed25519() {}
@@ -109,6 +142,9 @@ public final class Ed25519 {
     }
     if (publicKey.length != PUBLIC_KEY_SIZE || signature.length != SIGNATURE_SIZE) {
       return false;
+    }
+    if (!verifierUsed) {
+      verifierUsed = true; // latch: the verifier is now relied upon (LOWLVL-11); write-once
     }
     return backend.verify(publicKey, message, signature);
   }
