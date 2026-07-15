@@ -98,6 +98,17 @@ public final class LedgerValidator {
   // so this is safe to ship before the CertState seed (B2.6) + the cardano-node cross-check land.
   private CertState certState;
 
+  // B11 (LED-5): phase-2 is MONITOR-ONLY on the followed block path (§M5). For a followed block the
+  // chain's is_valid flag is authoritative for the state transition; bean's own phase-2 verdict
+  // must
+  // never override it. We still evaluate phase-2 and count any disagreement (phase2.valid() !=
+  // blockTx.valid()) as a monitor signal so a bean-side phase-2 desync (e.g. a flat-decode
+  // divergence) is observable — WITHOUT letting it change which inputs are spent. Never enforced.
+  // Accessed under the same external synchronisation as the rest of this validator's per-block
+  // state
+  // (see the class Javadoc's thread-safety note), so a plain long suffices.
+  private long phase2Divergences = 0;
+
   /** Wrap a (mutable) UTxO map — typically loaded from a snapshot. */
   public LedgerValidator(Map<Transaction.Input, UtxoEntry> utxo) {
     this(utxo, null);
@@ -192,6 +203,16 @@ public final class LedgerValidator {
     this.certState = certState;
   }
 
+  /**
+   * B11 (LED-5): the number of followed block transactions whose bean phase-2 verdict disagreed
+   * with the chain's {@code is_valid} flag. This is a <b>monitor-only</b> signal (§M5) — such a
+   * disagreement never changes which inputs are spent (the chain flag is authoritative); it only
+   * surfaces a bean-side phase-2 desync. Counted per validator instance over its lifetime.
+   */
+  public long phase2DivergenceCount() {
+    return phase2Divergences;
+  }
+
   /** Finish recording and return the block's net diff (empty if recording was not started). */
   public LedgerDiff endBlock() {
     if (recorder == null) {
@@ -226,8 +247,31 @@ public final class LedgerValidator {
     // M5: evaluate Plutus phase-2 scripts. Deferred-authorized for now — all scripts
     // pass until full ScriptContext construction and per-redeemer evaluation is wired.
     Phase2Validator.Result phase2 = evaluatePhase2(tx, blockTx.witnessSet());
-    if (!blockTx.valid() || !phase2.valid()) {
-      applyInvalid(blockTx); // phase-2-failed: collateral is consumed, not the inputs
+    // B11 (LED-5): for a FOLLOWED block the chain's is_valid flag is authoritative; live phase-2 is
+    // MONITOR-ONLY (§M5). Record a disagreement between bean's phase-2 verdict and the chain flag
+    // as
+    // a monitor signal — a bean-side phase-2 desync (e.g. a flat-decode divergence) — but NEVER let
+    // it change the state transition. Only meaningful when the tx actually carries phase-2
+    // artefacts
+    // (a redeemer/Plutus script), matching BlockValidator.phase2Divergences; a non-plutus tx has a
+    // trivially-valid phase-2 result and is not a real disagreement.
+    if (blockTx.witnessSet().hasPlutus() && phase2.valid() != blockTx.valid()) {
+      phase2Divergences++;
+      System.err.println(
+          "[ledger] ⚠ phase-2 divergence tx "
+              + id(tx)
+              + ": chain is_valid="
+              + blockTx.valid()
+              + " bean phase-2 valid="
+              + phase2.valid()
+              + " (monitor-only, not enforced — LED-5)");
+    }
+    // Honour the CHAIN's is_valid ALONE for the apply-valid/apply-invalid decision. A chain-invalid
+    // tx consumes its collateral (not its inputs); a chain-valid tx applies normally even when
+    // bean's
+    // phase-2 disagreed (the divergence above is the only signal it raises).
+    if (!blockTx.valid()) {
+      applyInvalid(blockTx); // chain-invalid: collateral is consumed, not the inputs
       return;
     }
     requireInputs(tx);
