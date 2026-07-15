@@ -1874,9 +1874,22 @@ public final class LedgerState {
    * Open a new block's undo frame; all mutations until {@link #commitBlock} record their inverse
    * into it. A no-op when journaling is disabled. The caller (the follow loop) brackets each
    * block's mutations — including the epoch tick — with begin/commit.
+   *
+   * <p><b>A1/STATE-01:</b> a still-open frame here means a prior block's mutations were neither
+   * committed nor rolled back — a decode/sink throw between {@code beginBlock} and {@link
+   * #commitBlock} on the single-peer follow path. Silently overwriting it (the old behaviour) would
+   * discard its inverse ops and make the partially-applied block impossible to undo. Reject it so
+   * an abandoned frame is <em>unrepresentable</em>: the caller must {@link #commitBlock} or {@link
+   * #rollbackTo} before opening the next block.
    */
   public void beginBlock(LedgerPoint point) {
     if (journalK > 0) {
+      if (current != null) {
+        throw new IllegalStateException(
+            "beginBlock: an undo frame at "
+                + current.point
+                + " is still open (missing commitBlock/rollbackTo) — refusing to overwrite it");
+      }
       current = new BlockUndo(point);
     }
   }
