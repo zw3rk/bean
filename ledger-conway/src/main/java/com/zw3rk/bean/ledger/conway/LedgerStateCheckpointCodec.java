@@ -68,11 +68,18 @@ public final class LedgerStateCheckpointCodec {
   private static final String MAGIC = "bean-ledger-checkpoint";
 
   /**
-   * Bump when the wire layout changes incompatibly; decode rejects any other version. v2 adds the
-   * six previously-omitted payload fields (stakeDeposits, bootstrapStakeDeposits,
-   * currentPoolParams, poolDeposit, govActionLifetime, proposalDeposits) — a completeness fix.
+   * Bump when the wire layout changes incompatibly; decode rejects any other version — except v2,
+   * which v3 still reads (see below). v2 added the six previously-omitted payload fields
+   * (stakeDeposits, bootstrapStakeDeposits, currentPoolParams, poolDeposit, govActionLifetime,
+   * proposalDeposits) — a completeness fix. v3 (WP12) extends each stake snapshot with its frozen
+   * pool set ({@code StakeSnapshot.poolVrfs} — cardano-ledger's {@code ssStakePoolsSnapShot}), the
+   * set {@code nesPd}/the Leios committee filter by; a v2 checkpoint decodes with {@code null}
+   * pool sets (legacy fallback to the live registration map) until the next self-frozen boundary.
    */
-  public static final int FORMAT_VERSION = 2;
+  public static final int FORMAT_VERSION = 3;
+
+  /** The prior version v3 still decodes (snapshots then carry no frozen pool set). */
+  private static final int FORMAT_VERSION_V2 = 2;
 
   /** Top-level array arity: {@code [magic, version, <17 payload fields>]}. */
   private static final int TOP_ARITY = 19;
@@ -130,9 +137,15 @@ public final class LedgerStateCheckpointCodec {
   }
 
   private static void writeStakeSnapshot(CborWriter w, StakeSnapshot s) {
-    w.writeArrayHeader(2);
+    // v3: [stake, delegations, poolVrfs/null] — the frozen pool set travels with the snapshot.
+    w.writeArrayHeader(3);
     writeCredLongMap(w, s.stake());
     writeCredBytesMap(w, s.delegations());
+    if (s.poolVrfs() == null) {
+      w.writeNull();
+    } else {
+      writeStrBytesMap(w, s.poolVrfs());
+    }
   }
 
   private static void writeOptionalPots(CborWriter w, Optional<Pots> pots) {
@@ -297,10 +310,10 @@ public final class LedgerStateCheckpointCodec {
       throw new IllegalStateException("unsupported ledger checkpoint magic: " + magic);
     }
     int version = Math.toIntExact(r.readUInt());
-    if (version != FORMAT_VERSION) {
+    if (version != FORMAT_VERSION && version != FORMAT_VERSION_V2) {
       throw new IllegalStateException("unsupported ledger checkpoint version: " + version);
     }
-    Optional<LedgerState.Snapshot.Snapshots> snapshots = readSnapshots(r);
+    Optional<LedgerState.Snapshot.Snapshots> snapshots = readSnapshots(r, version);
     Map<Credential, Long> rewardBalances = readCredLongMap(r);
     Optional<Pots> pots = readOptionalPots(r);
     Optional<RewardParams> rewardParams = readOptionalRewardParams(r);
@@ -340,23 +353,32 @@ public final class LedgerStateCheckpointCodec {
         proposalDeposits);
   }
 
-  private static Optional<LedgerState.Snapshot.Snapshots> readSnapshots(CborReader r) {
+  private static Optional<LedgerState.Snapshot.Snapshots> readSnapshots(CborReader r, int version) {
     if (readNullIfPresent(r)) {
       return Optional.empty();
     }
     requireArray(r, 4, "stake snapshots");
-    StakeSnapshot mark = readStakeSnapshot(r);
-    StakeSnapshot set = readStakeSnapshot(r);
-    StakeSnapshot go = readStakeSnapshot(r);
+    StakeSnapshot mark = readStakeSnapshot(r, version);
+    StakeSnapshot set = readStakeSnapshot(r, version);
+    StakeSnapshot go = readStakeSnapshot(r, version);
     long currentEpoch = r.readUInt();
     return Optional.of(new LedgerState.Snapshot.Snapshots(mark, set, go, currentEpoch));
   }
 
-  private static StakeSnapshot readStakeSnapshot(CborReader r) {
-    requireArray(r, 2, "stake snapshot");
+  private static StakeSnapshot readStakeSnapshot(CborReader r, int version) {
+    if (version == FORMAT_VERSION_V2) {
+      // v2: [stake, delegations] — no frozen pool set (legacy fallback semantics apply).
+      requireArray(r, 2, "stake snapshot");
+      Map<Credential, Long> stake = readCredLongMap(r);
+      Map<Credential, byte[]> delegations = readCredBytesMap(r);
+      return new StakeSnapshot(stake, delegations);
+    }
+    // v3 (WP12): [stake, delegations, poolVrfs/null] — the snapshot's frozen pool set.
+    requireArray(r, 3, "stake snapshot");
     Map<Credential, Long> stake = readCredLongMap(r);
     Map<Credential, byte[]> delegations = readCredBytesMap(r);
-    return new StakeSnapshot(stake, delegations);
+    Map<String, byte[]> poolVrfs = readNullIfPresent(r) ? null : readStrBytesMap(r);
+    return new StakeSnapshot(stake, delegations, poolVrfs);
   }
 
   private static Optional<Pots> readOptionalPots(CborReader r) {

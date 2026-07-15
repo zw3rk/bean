@@ -545,10 +545,16 @@ final class LedgerStateTest {
 
   @Test
   void poolRetirementAtBoundaryDropsPoolFromDistribution() {
-    // A pool-retirement certificate naming epoch e removes the pool when the chain crosses INTO
-    // epoch e (cardano-ledger's POOLREAP at the EPOCH rule). Until then the pool keeps leading; at
-    // the boundary it drops out of the leader-election distribution. Required for from-genesis σ
-    // correctness — a retired pool that lingered in `registeredPools` would keep a stale σ.
+    // A pool-retirement certificate naming epoch e removes the pool from the LIVE registry when
+    // the chain crosses INTO epoch e (cardano-ledger's POOLREAP at the EPOCH rule). But nesPd —
+    // the leader-election (and Leios committee) distribution — is computed from a FROZEN snapshot
+    // whose own pool set was captured at the freeze, and the EPOCH rule runs SNAP BEFORE POOLREAP:
+    // the retired pool therefore keeps its nesPd entry (keeps leading, keeps its committee seat)
+    // for the epochs its frozen snapshots still govern, and drops out ~2 boundaries later — the
+    // same activation delay new stake has (WP12; cl-leios Rules/NewEpoch.hs + State/SnapShots.hs
+    // calculatePoolDistr'). Dropping it immediately was a false-reject class (bean would refuse a
+    // canonical block from a just-retired pool the network still elects) and unseated Leios
+    // committee members the network still seats.
     byte[] poolA = filled(28, 0xAA);
     Credential c = key(0x55); // == Addresses.stakeCredentialOf(baseAddress(0x55))
     LedgerState s = new LedgerState();
@@ -576,13 +582,28 @@ final class LedgerStateTest {
             List.of(), List.of(), List.of(), List.of(), List.of(new PoolRetirement(poolA, 303L))));
     assertTrue(s.isPoolRegistered(hex(poolA)), "still registered until the retirement epoch");
 
-    s.tickEpoch(); // cross into epoch 303 → reap pools retiring at ≤ 303
+    s.tickEpoch(); // cross into epoch 303 → reap pools retiring at ≤ 303 (AFTER the freeze)
     assertFalse(s.isPoolRegistered(hex(poolA)), "pool A retired at the epoch boundary");
     assertEquals(0, s.registeredPoolCount());
     assertEquals(0, s.poolParameterCount());
+    assertEquals(
+        100L,
+        s.poolDistributionForEpoch(303L).orElseThrow().pools().get(0).stakeNumerator(),
+        "nesPd keeps the retired pool while its pre-retirement frozen set governs (WP12)");
+
+    // The mark frozen at the 302→303 boundary was captured BEFORE the reap (SNAP precedes
+    // POOLREAP), so it too still carries A — it governs epoch 304.
+    s.tickEpoch(); // epoch 304
+    assertEquals(
+        100L,
+        s.poolDistributionForEpoch(304L).orElseThrow().pools().get(0).stakeNumerator(),
+        "the pre-reap mark governs epoch 304 with A still seated");
+
+    // The first snapshot frozen AFTER the reap (303→304 boundary) governs epoch 305: A is gone.
+    s.tickEpoch(); // epoch 305
     assertTrue(
-        s.poolDistributionForEpoch(303L).orElseThrow().pools().isEmpty(),
-        "a retired pool drops out of the leader-election distribution");
+        s.poolDistributionForEpoch(305L).orElseThrow().pools().isEmpty(),
+        "a retired pool drops out once a post-retirement frozen set governs (~2 boundaries)");
   }
 
   @Test

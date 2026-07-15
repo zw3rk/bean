@@ -109,24 +109,36 @@ public final class StakeSnapshots {
   }
 
   /**
-   * Aggregate a stake snapshot into the per-pool {@link PoolDistribution} the VRF leader check
-   * uses: sum each pool's delegated stake, and attach the pool's VRF key hash from {@code
-   * vrfByPool} (pool id hex → VRF key hash). The relative stake is the exact rational {@code
-   * poolStake / totalActiveStake}, where the denominator is the sum over <em>all</em> pools'
-   * delegated stake (so each pool's σ is correct even if a pool with no known VRF key is dropped —
-   * it cannot be leader-validated, but its stake still counts toward the denominator, matching the
-   * ledger's {@code nesPd} total).
+   * Aggregate a stake snapshot into the per-pool {@link PoolDistribution} — cardano-ledger's
+   * {@code calculatePoolDistr} over the snapshot, the {@code nesPd} the VRF leader check AND the
+   * Leios committee consume: sum each pool's delegated stake, and attach the pool's VRF key hash.
+   *
+   * <p><b>WP12 — the pool set is the snapshot's own.</b> Upstream filters by the snapshot's frozen
+   * {@code ssStakePoolsSnapShot} (the pools registered at the freeze instant), never by the
+   * current registration state — so a pool that retired after the freeze keeps its entry for the
+   * epochs the snapshot governs, and a zero-stake pool with a delegator in the snapshot keeps a
+   * {@code 0} entry ({@code spssNumDelegators > 0}). When the snapshot carries its frozen pool set
+   * ({@link StakeSnapshot#poolVrfs}), that set is authoritative; {@code vrfByPool} (the live
+   * registration map) is only the legacy fallback for snapshots that predate the frozen set
+   * (bootstrap-loaded, old checkpoints). Dropping a member from the distribution shifts every
+   * positional Leios {@code voter_id} above it (the live 38-vs-41 committee divergence).
+   *
+   * <p>The relative stake is the exact rational {@code poolStake / totalActiveStake}, where the
+   * denominator is the sum over <em>all</em> pools' delegated stake (so each pool's σ is correct
+   * even if a pool absent from the pool set is dropped — its stake still counts toward the
+   * denominator, matching the ledger's {@code nesPd} total).
    */
   public static PoolDistribution distributionOf(
       StakeSnapshot snapshot, Map<String, byte[]> vrfByPool) {
+    Map<String, byte[]> poolSet = snapshot.poolVrfs() != null ? snapshot.poolVrfs() : vrfByPool;
     Map<String, Long> byPool = snapshot.stakeByPool();
     long totalActiveStake = byPool.values().stream().mapToLong(Long::longValue).sum();
     List<PoolDistribution.PoolStake> pools = new ArrayList<>();
     HexFormat hex = HexFormat.of();
     for (Map.Entry<String, Long> e : byPool.entrySet()) {
-      byte[] vrf = vrfByPool.get(e.getKey());
+      byte[] vrf = poolSet.get(e.getKey());
       if (vrf == null) {
-        continue; // a pool whose VRF key we don't know cannot be leader-validated
+        continue; // not registered at the freeze (or, legacy fallback: VRF unknown) — no nesPd entry
       }
       pools.add(
           new PoolDistribution.PoolStake(

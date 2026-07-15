@@ -103,10 +103,18 @@ final class LeiosCommitteeTest {
   }
 
   @Test
-  void zeroStakePoolsNeverEnterCommittee() {
+  void zeroStakePoolsAreSeatedUnderEveryoneVotesButNotUnderTruncation() {
+    // WP12: under σ_c = 1/1 (everyone votes) EVERY nesPd entry is seated — nesPd DOES carry
+    // zero-stake entries (calculatePoolDistr' seats any snapshot pool with numDelegators > 0;
+    // the live Musashi committee's seat 0 has active_stake = 0). Weight 0 sorts first.
     LeiosCommittee c = LeiosCommittee.select(List.of(pool(1, 100), pool(2, 0)), 1, 1);
-    assertEquals(1, c.size());
-    assertTrue(c.voterId(pid(2)).isEmpty());
+    assertEquals(2, c.size());
+    assertEquals(0, c.voterId(pid(2)).orElseThrow(), "the zero-stake pool takes the lowest seat");
+    assertEquals(1, c.voterId(pid(1)).orElseThrow());
+    // Under a real truncation (σ_c < 1) a zero-stake pool contributes no coverage and is not
+    // seated (no upstream counterpart exists for this mode yet).
+    LeiosCommittee t = LeiosCommittee.select(List.of(pool(1, 100), pool(2, 0)), 1, 2);
+    assertTrue(t.voterId(pid(2)).isEmpty());
   }
 
   @Test

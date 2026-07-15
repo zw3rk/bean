@@ -1541,7 +1541,11 @@ public final class LedgerState {
       System.err.printf(
           "[pool-watch] epoch %d pool %s delegators=%d σ=%d%s%n", epoch, POOL_WATCH, n, tot, sb);
     }
-    return new StakeSnapshot(frozenStake, frozenDelegations);
+    // WP12: freeze the pool set (pool id → VRF) WITH the stake — cardano-ledger's per-snapshot
+    // ssStakePoolsSnapShot. nesPd (and thus the Leios committee) filters by THIS set, never by the
+    // live registration map: a pool retiring after this freeze keeps its entry for the epochs this
+    // snapshot governs.
+    return new StakeSnapshot(frozenStake, frozenDelegations, Map.copyOf(registeredPools));
   }
 
   /** The epoch this state operates in, or {@code -1} if the snapshots have not been seeded. */
@@ -1839,10 +1843,13 @@ public final class LedgerState {
 
   /**
    * Deep-copy a {@link StakeSnapshot} into unmodifiable maps (its {@code byte[]} delegations
-   * cloned).
+   * cloned; the frozen pool set — when present — carried along, WP12).
    */
   private static StakeSnapshot copyStakeSnapshot(StakeSnapshot s) {
-    return new StakeSnapshot(Map.copyOf(s.stake()), copyBytesMap(s.delegations()));
+    return new StakeSnapshot(
+        Map.copyOf(s.stake()),
+        copyBytesMap(s.delegations()),
+        s.poolVrfs() == null ? null : copyBytesMap(s.poolVrfs()));
   }
 
   /** An unmodifiable copy of a {@code byte[]}-valued map with each value cloned. */
