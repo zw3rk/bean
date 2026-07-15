@@ -28,10 +28,21 @@ import org.bouncycastle.jce.spec.ECNamedCurveParameterSpec;
 import org.bouncycastle.math.ec.ECPoint;
 
 /**
- * secp256k1 ECDSA verification using BouncyCastle.
+ * secp256k1 ECDSA verification using BouncyCastle (a composition over a vetted library — rule 10;
+ * no primitive re-implemented).
  *
- * <p>Used by the Plutus V2 builtin {@code VERIFY_ECDSA_SECP256K1_SIGNATURE}. Accepts compressed
- * (33B) or uncompressed (65B) public keys and DER-encoded or compact (64B r‖s) signatures.
+ * <p><strong>Two verification surfaces, different strictness:</strong>
+ *
+ * <ul>
+ *   <li>{@link #verifyCanonical} enforces <em>Cardano's canonical rules</em> — 32-byte message,
+ *       64-byte compact low-S signature — the exact strictness the Plutus builtin {@code
+ *       VERIFY_ECDSA_SECP256K1_SIGNATURE} and libsecp256k1 require. <b>Consensus/ledger callers
+ *       must use this.</b>
+ *   <li>{@link #verify} / {@link #verifyOrThrow} are a <em>general, permissive</em> BouncyCastle
+ *       verify: they accept compressed (33B) or uncompressed (65B) public keys, DER-encoded
+ *       <em>or</em> compact (64B r‖s) signatures, high-S values, and any message length. They do
+ *       NOT enforce Cardano canonicality — a footgun for a caller that assumes they do.
+ * </ul>
  */
 public final class Secp256k1 {
 
@@ -44,13 +55,75 @@ public final class Secp256k1 {
     DOMAIN = new ECDomainParameters(spec.getCurve(), spec.getG(), spec.getN(), spec.getH());
   }
 
+  /** Half the curve order N — the BIP-62 low-S boundary (canonical iff {@code s ≤ N/2}). */
+  private static final BigInteger N_HALF = DOMAIN.getN().shiftRight(1);
+
   /**
-   * Verify a secp256k1 ECDSA signature.
+   * Verify a secp256k1 ECDSA signature under <strong>Cardano's canonical rules</strong> — the exact
+   * strictness the Plutus builtin {@code VERIFY_ECDSA_SECP256K1_SIGNATURE} and libsecp256k1
+   * require, which {@link #verify}/{@link #verifyOrThrow} deliberately do NOT enforce. Prefer this
+   * from any consensus/ledger caller.
+   *
+   * <p>Returns {@code true} only when ALL hold:
+   *
+   * <ul>
+   *   <li>{@code message} is exactly 32 bytes;
+   *   <li>{@code signature} is exactly 64 bytes — compact {@code r‖s}; DER is rejected;
+   *   <li>{@code r, s ∈ [0, N)} (the compact-parse range libsecp256k1 enforces);
+   *   <li>{@code s ≤ N/2} (BIP-62 low-S — a malleated high-S counterpart is rejected);
+   *   <li>the signature verifies against {@code publicKey} for {@code message}.
+   * </ul>
+   *
+   * <p>This is a total, fail-closed boolean predicate: any malformed or non-canonical input returns
+   * {@code false} (it never throws). It does not distinguish "malformed" from "well-formed but not
+   * verifying" — a caller that needs the Plutus error-vs-False distinction (a script ERROR on a bad
+   * length/range vs the boolean False on a high-S / non-verifying sig) layers that on top, as
+   * {@code BuiltinCrypto.verifyEcdsaSecp256k1} does (and so its consensus accept set is unaffected
+   * by this method's existence).
    *
    * @param publicKey 33-byte compressed or 65-byte uncompressed public key
-   * @param message 32-byte message hash
+   * @param message the 32-byte message hash (any other length is non-canonical → false)
+   * @param signature the 64-byte compact {@code r‖s} signature (DER is non-canonical → false)
+   * @return true iff the signature is valid AND canonical
+   */
+  public static boolean verifyCanonical(byte[] publicKey, byte[] message, byte[] signature) {
+    if (publicKey == null || message == null || signature == null) {
+      return false;
+    }
+    // Cardano requires a 32-byte message hash and a 64-byte compact signature; DER (70-72B) and any
+    // other length are non-canonical.
+    if (message.length != 32 || signature.length != 64) {
+      return false;
+    }
+    BigInteger r = new BigInteger(1, Arrays.copyOfRange(signature, 0, 32));
+    BigInteger s = new BigInteger(1, Arrays.copyOfRange(signature, 32, 64));
+    BigInteger n = DOMAIN.getN();
+    // Compact-parse range: r, s ∈ [0, N) — libsecp256k1's parse_compact rejects r,s ≥ N.
+    if (r.compareTo(n) >= 0 || s.compareTo(n) >= 0) {
+      return false;
+    }
+    // BIP-62 low-S canonicality: reject s > N/2.
+    if (s.compareTo(N_HALF) > 0) {
+      return false;
+    }
+    // Delegate the EC verification to the vetted BouncyCastle path (verify() is fail-closed on a
+    // malformed public key).
+    return verify(publicKey, message, signature);
+  }
+
+  /**
+   * Verify a secp256k1 ECDSA signature with <strong>general (non-Cardano) semantics</strong>.
+   *
+   * <p><b>Accepts high-S and DER.</b> This is a plain BouncyCastle ECDSA verify; it does NOT
+   * enforce Cardano/libsecp256k1 canonicality (64-byte compact only, low-S, exact 32-byte message).
+   * A consensus/ledger caller MUST use {@link #verifyCanonical} instead. This raw method is for
+   * callers that intentionally want the permissive behaviour.
+   *
+   * @param publicKey 33-byte compressed or 65-byte uncompressed public key
+   * @param message message hash (any length; BouncyCastle truncates over-long input to the curve
+   *     order)
    * @param signature DER-encoded (70-72 bytes) or compact (64 bytes r‖s) signature
-   * @return true if the signature is valid
+   * @return true if the signature is valid (high-S accepted)
    */
   public static boolean verify(byte[] publicKey, byte[] message, byte[] signature) {
     try {
@@ -60,7 +133,12 @@ public final class Secp256k1 {
     }
   }
 
-  /** Verify with full validation — throws on malformed inputs. */
+  /**
+   * Verify with full validation — throws on malformed inputs.
+   *
+   * <p><b>Non-Cardano semantics:</b> like {@link #verify}, this accepts high-S and DER and does not
+   * check the message length. Use {@link #verifyCanonical} for the Cardano/Plutus accept set.
+   */
   public static boolean verifyOrThrow(byte[] publicKey, byte[] message, byte[] signature)
       throws java.io.IOException {
     // Parse public key
