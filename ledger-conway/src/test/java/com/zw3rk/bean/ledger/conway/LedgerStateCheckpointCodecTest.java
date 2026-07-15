@@ -295,7 +295,10 @@ final class LedgerStateCheckpointCodecTest {
     PoolParameters pp =
         new PoolParameters(0L, 340L, Ratio.of(1, 100), poolReward, List.of(), List.of());
     s.seedPoolParams(new HashMap<>(Map.of(hex(poolA), pp)));
-    s.seedDelegations(new HashMap<>(Map.of(poolReward, poolA))); // registers poolReward as a staker
+    // Register both reward accounts as stakers: LED-6/B7 routes a refund/return for a DEREGISTERED
+    // account to the treasury, so govReturn must be registered for the gov-action deposit to credit
+    // its reward balance (as poolReward's must be for the POOLREAP refund).
+    s.seedDelegations(new HashMap<>(Map.of(poolReward, poolA, govReturn, poolA)));
     s.seedPoolDeposit(500L);
     s.applyStakeCerts(
         new TxStakeCerts(

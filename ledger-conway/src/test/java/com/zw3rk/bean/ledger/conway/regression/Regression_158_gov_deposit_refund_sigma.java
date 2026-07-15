@@ -309,6 +309,12 @@ final class Regression_158_gov_deposit_refund_sigma {
   @Test
   void aScriptCredentialReturnAccountIsCredited() {
     LedgerState s = scenario();
+    Credential scriptCred = Credential.scriptHash(filled(28, 0x22));
+    // A return credential must be a REGISTERED stake account to be credited — a return to a
+    // deregistered account now routes to the treasury (LED-6/B7). Register the script credential so
+    // this test still exercises that a type-15 (script) reward account is credited like a key one.
+    s.applyStakeCerts(
+        new TxStakeCerts(List.of(), List.of(scriptCred), List.of(), List.of(), List.of()));
     var id = new Governance.GovActionId(filled(32, 0x09), 0);
     s.seedProposalDeposits(
         Map.of(
@@ -316,7 +322,6 @@ final class Regression_158_gov_deposit_refund_sigma {
             new Governance.ProposalProcedure(
                 7000L, rewardAccountScript(0x22), new Governance.GovAction.InfoAction())),
         Map.of(id, 100L));
-    Credential scriptCred = Credential.scriptHash(filled(28, 0x22));
     assertEquals(0L, s.rewardBalanceOf(scriptCred), "script cred starts with no reward");
     s.tickEpoch(); // enter 101 — return to the script credential
     assertEquals(

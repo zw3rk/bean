@@ -445,6 +445,11 @@ final class LedgerStateTest {
   void applyRewardUpdateMovesPotsAndCreditsRewards() {
     LedgerState s = new LedgerState();
     s.seedPots(new Pots(100L, 1000L, 50L)); // treasury, reserves, fees
+    // The rewarded credential must be a REGISTERED stake account for its reward to be credited —
+    // applyRewardUpdate now routes rewards for deregistered accounts to the treasury (LED-6/B7,
+    // matching cardano-ledger applyRUpd). Register key(0x11) so the credit path is exercised.
+    s.applyStakeCerts(
+        new TxStakeCerts(List.of(), List.of(key(0x11)), List.of(), List.of(), List.of()));
     // nesRu convention: ΔTreasury is a positive INFLOW (+10), ΔReserves a positive OUTFLOW (+30).
     // poolRewards (last arg) is inert to applyRewardUpdate — only rewards/pots deltas are applied.
     s.applyRewardUpdate(new RewardsCalculator.Result(Map.of(key(0x11), 7L), 10L, 30L, Map.of()));

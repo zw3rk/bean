@@ -1300,9 +1300,35 @@ public final class LedgerState {
               pots.reserves() - update.deltaReserves(),
               0));
     }
+    // A credential that DE-registered between the go-snapshot freeze and this boundary has no
+    // reward account to credit — cardano-ledger's applyRUpd folds its reward into the treasury
+    // (deltaT), not into the (absent) account (a delegator deregistering mid-epoch is common).
+    // Crediting it unconditionally drifts treasury low vs the node and leaves a phantom balance
+    // that would resurrect on re-registration. Route registered-else-treasury, exactly as
+    // reapRetiredPools does for the POOLREAP deposit refund. Conservation still holds:
+    // deltaReserves + fees == deltaTreasury + Σ rewards regardless of routing, so the amount
+    // that would have gone to an absent account now lands in the treasury instead of vanishing.
     for (Map.Entry<Credential, Long> e : update.rewards().entrySet()) {
-      mergeReward(e.getKey(), e.getValue());
+      creditRewardOrTreasury(e.getKey(), e.getValue());
     }
+  }
+
+  /**
+   * Credit {@code amount} to {@code c}'s reward balance if it is a registered stake credential;
+   * otherwise route it to the treasury (unclaimed) when the pots are tracked, or drop it when they
+   * are not. This is the registered-else-treasury branch cardano-ledger applies to rewards and
+   * removed-gov-action / retired-pool deposits (applyRUpd, Epoch.hs {@code
+   * returnProposalDepositsUMap}, PoolReap.hs) — shared by {@link #applyRewardUpdate} and both
+   * proposal-deposit return paths ({@link #refundExpiredProposalDeposits}, {@link
+   * #returnEnactedProposalDeposits}) so they cannot diverge; mirrors {@link #reapRetiredPools}.
+   */
+  private void creditRewardOrTreasury(Credential c, long amount) {
+    if (registeredStake.contains(c)) {
+      mergeReward(c, amount); // still registered → the credential's σ reward half
+    } else if (pots != null) {
+      setPots(new Pots(pots.treasury() + amount, pots.reserves(), pots.fees())); // unclaimed
+    }
+    // else: pots not tracked → the unclaimed amount is dropped (matches reapRetiredPools).
   }
 
   /** The pots (treasury/reserves/fees), or empty if not seeded. */
@@ -1397,7 +1423,10 @@ public final class LedgerState {
       ProposalDeposit pd = proposalDeposits.get(id);
       recordUndo(() -> proposalDeposits.put(id, pd)); // reversible: re-table on rollback
       proposalDeposits.remove(id);
-      mergeReward(pd.returnCredential(), pd.deposit()); // return the deposit (reward half of σ)
+      // Return to the credential's reward half of σ if still registered, else to the treasury —
+      // Epoch.hs returnProposalDepositsUMap unions the deposit only onto the registered-accounts
+      // RewDepUView, so a deregistered return account receives no spendable reward.
+      creditRewardOrTreasury(pd.returnCredential(), pd.deposit());
     }
   }
 
@@ -1430,7 +1459,9 @@ public final class LedgerState {
       }
       recordUndo(() -> proposalDeposits.put(id, pd)); // reversible: re-table on rollback
       proposalDeposits.remove(id);
-      mergeReward(pd.returnCredential(), pd.deposit()); // return the deposit (reward half of σ)
+      // Same registered-else-treasury routing as the expiry path (creditRewardOrTreasury): an
+      // enacted action's deposit credits its return account's reward half only if still registered.
+      creditRewardOrTreasury(pd.returnCredential(), pd.deposit());
     }
   }
 
