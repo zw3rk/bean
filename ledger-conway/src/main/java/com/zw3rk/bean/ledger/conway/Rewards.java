@@ -122,6 +122,9 @@ public final class Rewards {
     if (poolStake == 0) {
       return Ratio.ZERO; // sigma == 0 ⇒ 0, regardless of d (mkApparentPerformance's first guard)
     }
+    if (d.compareTo(D_CAP) >= 0) {
+      return Ratio.ONE; // d ≥ 0.8: apparent performance forced to 1 (the decentralization cap)
+    }
     return blocksRatio.multiply(Ratio.ofLong(activeStake)).divide(Ratio.ofLong(poolStake));
   }
 
