@@ -349,6 +349,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-07-09-observatory-dev-harness.md](reports/2026-07-09-observatory-dev-harness.md) — Observatory SPA fast-iteration harness session report
 - [reports/2026-07-09-sentry-api-performance-session.md](reports/2026-07-09-sentry-api-performance-session.md) — Sentry API performance optimization session report
 - [reports/2026-07-13-node-relay-sentry-deep-review.md](reports/2026-07-13-node-relay-sentry-deep-review.md) — Deep code review — node, relay, sentry
+- [reports/2026-07-15-unified-relay-intra-fleet-churn.md](reports/2026-07-15-unified-relay-intra-fleet-churn.md) — #101 unified relay (v39): intra-fleet BlockFetch churn → preview fan-out starvation
 - [reports/bean-index-query-profile/20260629T213932Z-query2/README.md](reports/bean-index-query-profile/20260629T213932Z-query2/README.md) — bean-index query profile 20260629T213932Z-query2
 - [reports/bean-index-query-profile/20260630Treadfix-final/README.md](reports/bean-index-query-profile/20260630Treadfix-final/README.md) — bean-index query profile 20260630Treadfix-final
 - [reports/bean-index-query-profile/20260630Trocksdb-promotion-8a9743336-query-s50-w10/README.md](reports/bean-index-query-profile/20260630Trocksdb-promotion-8a9743336-query-s50-w10/README.md) — bean-index query profile 20260630Trocksdb-promotion-8a9743336-query-s50-w10

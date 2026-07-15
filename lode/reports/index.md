@@ -120,3 +120,4 @@ title: "reports/ index"
 - [Observatory SPA fast-iteration harness session report](2026-07-09-observatory-dev-harness.md)
 - [Sentry API performance optimization session report](2026-07-09-sentry-api-performance-session.md)
 - [Deep code review — node, relay, sentry](2026-07-13-node-relay-sentry-deep-review.md)
+- [#101 unified relay (v39): intra-fleet BlockFetch churn → preview fan-out starvation](2026-07-15-unified-relay-intra-fleet-churn.md)
