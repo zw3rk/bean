@@ -215,6 +215,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/relay-outbound-peering.md](plan/relay-outbound-peering.md) — Relay outbound peering (#89) — design + build plan
 - [plan/relay-sentry-leios-extension.md](plan/relay-sentry-leios-extension.md) — Relay + sentry cleanup and leios extension
 - [plan/relay-swarm-bidirectional-rework.md](plan/relay-swarm-bidirectional-rework.md) — Relay swarm — bidirectional network-window rework (task #93 umbrella)
+- [plan/relay-unified-single-jvm.md](plan/relay-unified-single-jvm.md) — One relay JVM for all three networks (#101) — implementation handoff
 - [plan/rocksdb-operational-performance.md](plan/rocksdb-operational-performance.md) — RocksDB operational performance work plan
 - [plan/sentry-observatory-ui-polish.md](plan/sentry-observatory-ui-polish.md) — bean-sentry observatory UI polish
 - [plan/sentry-outbound-on-peerselection.md](plan/sentry-outbound-on-peerselection.md) — bean-sentry outbound on the peer-selection framework

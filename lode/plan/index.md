@@ -105,6 +105,7 @@ title: "plan/ index"
 - [Relay outbound peering (#89) — design + build plan](relay-outbound-peering.md)
 - [Relay + sentry cleanup and leios extension](relay-sentry-leios-extension.md)
 - [Relay swarm — bidirectional network-window rework (task #93 umbrella)](relay-swarm-bidirectional-rework.md)
+- [One relay JVM for all three networks (#101) — implementation handoff](relay-unified-single-jvm.md)
 - [RocksDB operational performance work plan](rocksdb-operational-performance.md)
 - [bean-sentry observatory UI polish](sentry-observatory-ui-polish.md)
 - [bean-sentry outbound on the peer-selection framework](sentry-outbound-on-peerselection.md)
