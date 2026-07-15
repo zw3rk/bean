@@ -24,8 +24,10 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
 /**
@@ -57,6 +59,21 @@ final class SwarmBodyFetcher implements WindowedChainReader.BodyFetcher, AutoClo
   private static final long FETCH_DEADLINE_MILLIS = 900L;
 
   /**
+   * #101 intra-fleet churn: after a body pull returns EMPTY (no current peer holds it), remember the
+   * point as unavailable for this window and short-circuit repeat pulls for it — so a body no peer
+   * holds (a stale window whose producer is wedged, the #184b refetch-storm class) is fanned out at
+   * most ~once per window instead of on every consumer request/retry. Without this, a re-requested
+   * unavailable body re-dials every sibling per attempt, a self-sustaining 6PN dial storm that
+   * saturates the accept path and starves EXTERNAL serving (defect note
+   * {@code lode/reports/2026-07-15-unified-relay-intra-fleet-churn.md}). Kept SHORT so a body that
+   * becomes available (the window catches up) is re-probed within a slot or two.
+   */
+  private static final long DEFAULT_NEGATIVE_CACHE_TTL_MILLIS = 1_000L;
+
+  /** Hard cap on the negative cache so a wide unavailable range cannot grow it unbounded. */
+  private static final int NEGATIVE_CACHE_MAX_ENTRIES = 8_192;
+
+  /**
    * Fetch one block body from ONE peer host — a single per-peer transport attempt. The production
    * impl ({@link SwarmConnectionPool}) reuses a pooled, pre-authenticated mux; a test may inject a
    * fake. Returns empty (never throws) when that peer is down / lacks the body / times out.
@@ -68,6 +85,11 @@ final class SwarmBodyFetcher implements WindowedChainReader.BodyFetcher, AutoClo
 
   private final Supplier<List<String>> peerHosts; // current peer hosts (6PN IPv6), from discovery
   private final PeerBodyFetch peerFetch;
+  private final long negativeCacheTtlNanos;
+  private final LongSupplier nanoClock;
+  // #101 negative cache: point -> nanoClock expiry after which the point may be re-probed. A pull
+  // that finds the body clears any entry; one that finds none sets/refreshes it.
+  private final ConcurrentHashMap<Point, Long> unavailableUntil = new ConcurrentHashMap<>();
 
   /** Production wiring: pooled, pre-authenticated per-peer muxes over the peer's fan-out port. */
   SwarmBodyFetcher(Supplier<List<String>> peerHosts, int peerPort, long networkMagic) {
@@ -76,12 +98,56 @@ final class SwarmBodyFetcher implements WindowedChainReader.BodyFetcher, AutoClo
 
   /** Test/injection seam: drive the fan-out over a supplied per-peer transport. */
   SwarmBodyFetcher(Supplier<List<String>> peerHosts, PeerBodyFetch peerFetch) {
+    this(peerHosts, peerFetch, DEFAULT_NEGATIVE_CACHE_TTL_MILLIS, System::nanoTime);
+  }
+
+  /** Test seam: also inject the negative-cache TTL and a nano clock for deterministic timing. */
+  SwarmBodyFetcher(
+      Supplier<List<String>> peerHosts,
+      PeerBodyFetch peerFetch,
+      long negativeCacheTtlMillis,
+      LongSupplier nanoClock) {
     this.peerHosts = peerHosts;
     this.peerFetch = peerFetch;
+    this.negativeCacheTtlNanos = negativeCacheTtlMillis * 1_000_000L;
+    this.nanoClock = nanoClock;
   }
 
   @Override
   public Optional<byte[]> fetch(Point point) {
+    long now = nanoClock.getAsLong();
+    Long until = unavailableUntil.get(point);
+    if (until != null && now < until) {
+      // #101 intra-fleet churn: this body was unavailable across the fleet very recently — do NOT
+      // re-fan-out (which re-dials every sibling). Short-circuit until the TTL elapses; a later pull
+      // re-probes, so a body that becomes available (the window catches up) is not lost, only
+      // deferred a slot or two. This collapses the self-sustaining :3001 dial storm.
+      return Optional.empty();
+    }
+    Optional<byte[]> body = fanOut(point);
+    if (body.isEmpty()) {
+      rememberUnavailable(point, now);
+    } else {
+      unavailableUntil.remove(point); // available again — clear any stale negative entry
+    }
+    return body;
+  }
+
+  /** Record {@code point} as unavailable until {@code now + TTL}, bounding the cache. */
+  private void rememberUnavailable(Point point, long now) {
+    if (unavailableUntil.size() >= NEGATIVE_CACHE_MAX_ENTRIES) {
+      // Opportunistically drop expired entries before growing past the cap; if the cap is still
+      // full of LIVE entries, skip caching this one rather than growing unbounded.
+      unavailableUntil.values().removeIf(expiry -> now >= expiry);
+      if (unavailableUntil.size() >= NEGATIVE_CACHE_MAX_ENTRIES) {
+        return;
+      }
+    }
+    unavailableUntil.put(point, now + negativeCacheTtlNanos);
+  }
+
+  /** The parallel per-peer fan-out (#146): first peer to answer within the deadline wins. */
+  private Optional<byte[]> fanOut(Point point) {
     List<String> hosts = peerHosts.get();
     if (hosts.isEmpty()) {
       return Optional.empty();
