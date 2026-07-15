@@ -131,7 +131,9 @@ public final class RewardsCalculator {
       // ledger and keeps a zero-block epoch from dividing by zero. The same guard strategy is used
       // consistently across the calculator.
       Ratio blocksRatio = Ratio.of(blocksByPool.getOrDefault(poolId, 0L), Math.max(1, blocksCount));
-      Ratio apparent = Rewards.apparentPerformance(blocksRatio, activeStake, stake);
+      // Thread d so the ledger's d ≥ 0.8 ⇒ apparent-performance = 1 cap applies (early-Shelley
+      // from-genesis; inert on the d = 0 Praos nets bean runs today). mkApparentPerformance.
+      Ratio apparent = Rewards.apparentPerformance(blocksRatio, activeStake, stake, rp.d());
       BigInteger optimal =
           Rewards.optimalRewardExact(
               availableRewards, rp.a0(), rp.nOpt(), pp.pledge(), stake, totalStake);

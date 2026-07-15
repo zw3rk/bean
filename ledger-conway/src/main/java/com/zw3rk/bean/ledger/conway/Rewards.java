@@ -92,12 +92,35 @@ public final class Rewards {
   }
 
   /**
-   * Apparent performance = (n_pool / n_total) · activeStake / poolStake; 0 if the pool has no
-   * stake.
+   * Apparent performance for Conway ({@code d = 0}): {@code (n_pool / n_total) · activeStake /
+   * poolStake}; 0 if the pool has no stake. Delegates to the d-aware form below — the common call
+   * shape for the post-decentralisation eras.
    */
   public static Ratio apparentPerformance(Ratio blocksRatio, long activeStake, long poolStake) {
+    return apparentPerformance(blocksRatio, activeStake, poolStake, Ratio.ZERO);
+  }
+
+  /**
+   * Apparent performance with the decentralization parameter {@code d} (cardano-ledger {@code
+   * Cardano.Ledger.Shelley.Rewards.mkApparentPerformance}):
+   *
+   * <pre>{@code
+   * mkApparentPerformance d sigma blocksN blocksTotal
+   *   | sigma == 0            = 0
+   *   | unboundRational d<0.8 = beta / sigma
+   *   | otherwise             = 1
+   * }</pre>
+   *
+   * where {@code beta = blocksN / max(1, blocksTotal)} (the {@code blocksRatio} passed in) and
+   * {@code sigma = poolStake / activeStake}, so {@code beta / sigma = blocksRatio · activeStake /
+   * poolStake}. The guard order matters: {@code sigma == 0} (bean's {@code poolStake == 0}) returns
+   * 0 <em>before</em> the {@code d} cap, so a stakeless pool is 0 even at {@code d ≥ 0.8}. Conway
+   * passes {@code d = 0}, recovering {@code blocksRatio · activeStake / poolStake} exactly.
+   */
+  public static Ratio apparentPerformance(
+      Ratio blocksRatio, long activeStake, long poolStake, Ratio d) {
     if (poolStake == 0) {
-      return Ratio.ZERO;
+      return Ratio.ZERO; // sigma == 0 ⇒ 0, regardless of d (mkApparentPerformance's first guard)
     }
     return blocksRatio.multiply(Ratio.ofLong(activeStake)).divide(Ratio.ofLong(poolStake));
   }
