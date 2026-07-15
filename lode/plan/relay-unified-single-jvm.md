@@ -2,11 +2,14 @@
 type: Plan
 title: "#101 — One relay JVM serving preview+preprod+leios, with per-network fault isolation"
 date: 2026-07-15
-status: LANDED — Phase A (A1–A6) + B1–B4 on master; unified relay deployed (6 machines, 12→6), all three
-  nets in one JVM verified live (-Xmx48m confirmed via /proc; preprod+leios carrying), 45-min zero-restart
-  watch running post-deploy (then tag deploy/relay-fly/<UTC>). (Preview diffusion is a separate,
-  pre-existing producer-follow stall — "no fresh peers" — NOT caused by this change: preprod+leios carry on
-  the same JVM, and the producer's relay-egress trouble began ~30 min before the deploy.)
+status: DONE — Phase A (A1–A6) + B1–B4 on master; unified relay deployed + live-verified + tagged
+  (deploy/relay-fly/20260715T060926Z on a5173397b, image
+  registry.fly.io/bean-relays:deployment-01KXJ2GZRSGX1Y5FFAWGQGXBJV). 6 machines (12→6), ALL THREE nets in
+  one JVM carrying (-Xmx48m confirmed via /proc; preview blk≈4468918, preprod≈4937889, leios≈52035), leios
+  producer dial-in authenticated, JVM RSS 100.9 MiB (<120), 45-min zero-restart watch CLEAN (all 6 machines
+  updated_at unchanged, no exit-137/OOM). Preview was PARKED ~20 min post-deploy while its producer
+  re-established its follow after the rolling restart (preprod+leios recovered faster) then SELF-HEALED — a
+  producer-side transient, not a relay regression. Rollback: git revert the B2 commit → deploy+scale.
 ---
 
 # One relay JVM for all three networks (#101) — implementation handoff
