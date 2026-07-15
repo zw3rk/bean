@@ -36,7 +36,7 @@ import java.math.BigInteger;
  * optimal-ate pairing.
  *
  * <p>Native access is confined to {@code crypto-ffi-sodium} (ADR-0008), alongside {@link
- * com.zw3rk.bean.crypto.sodium.SodiumVrf} and {@link SchnorrBip340Native}.
+ * com.zw3rk.bean.crypto.sodium.SodiumVrf}.
  *
  * <p>Encodings follow CIP-0381 / the Plutus value representation:
  *
