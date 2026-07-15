@@ -177,6 +177,15 @@ public final class LeiosProducerService {
 
   private final AtomicLong skipWindowMissed = new AtomicLong();
 
+  /** WP8: windows where every earlier gate passed but bean held NO local committee seat. */
+  private final AtomicLong skipNoLocalSeat = new AtomicLong();
+
+  /** WP8: received votes naming an announcing RB bean never observed (the receipt blind spot). */
+  private final AtomicLong votesForUnknownRb = new AtomicLong();
+
+  /** WP8: pulse liveness — the wall-clock millis of the last vote-pulse tick (0 = never). */
+  private volatile long lastPulseTickMillis;
+
   /** The vote-pulse sweep's last swept slot (sweep once per slot, not per poll). */
   private final AtomicLong lastSweptSlot = new AtomicLong(Long.MIN_VALUE);
 
@@ -218,17 +227,28 @@ public final class LeiosProducerService {
     final long announceSlot;
     final byte[] rbHash;
     final byte[] ebHash;
-    final CommitteeState state;
-    final LeiosVoteTally tally;
+    final long tauNum;
+    final long tauDen;
+    // WP8: the tally is bound to the committee IN FORCE — the upstream rule recomputes the
+    // committee from the CURRENT ledger state at vote time AND at receipt, so an epoch rotation
+    // mid-window re-binds this context to the refreshed committee (previously the creation-time
+    // snapshot was pinned: a boundary-straddling context signed STALE seat numbers peers reject,
+    // and dropped every peer vote carrying the NEW numbering — the live epoch-14 freeze shape).
+    // Guarded by this context's monitor; votes collected under a superseded committee are dropped
+    // on re-bind (the upstream LeiosVoteState acknowledges the same epoch-boundary caveat).
+    CommitteeState boundState;
+    LeiosVoteTally tally;
     final Set<String> localVoted = ConcurrentHashMap.newKeySet();
     volatile byte[] certificate; // encoded [signers_bitfield, aggregate]; null until quorum
 
-    // WP5 observability: what the vote gate saw during this RB's window, so a missed window is
-    // classified ONCE at deadline passage (tip-not-announcer / no-closure / window-missed) and the
-    // live 🌿 status is never blind. Volatile flags written by the pulse/forge threads; the
-    // classification itself is a compare-and-set so concurrent sweeps never double-count.
+    // WP5/WP8 observability: what the vote gate saw during this RB's window, so a missed window
+    // is classified ONCE at deadline passage (tip-not-announcer / no-closure / window-missed /
+    // no-local-seat) and the live 🌿 status is never blind. Volatile flags written by the
+    // pulse/forge threads; the classification itself is a compare-and-set so concurrent sweeps
+    // never double-count.
     volatile boolean sawTipMatchInWindow;
     volatile boolean sawClosureInWindow;
+    volatile boolean noLocalSeatObserved;
     volatile boolean votedLocally;
     final java.util.concurrent.atomic.AtomicBoolean classified =
         new java.util.concurrent.atomic.AtomicBoolean();
@@ -243,17 +263,31 @@ public final class LeiosProducerService {
       this.announceSlot = announceSlot;
       this.rbHash = rbHash;
       this.ebHash = ebHash;
-      this.state = state;
+      this.tauNum = tauNum;
+      this.tauDen = tauDen;
+      this.boundState = state;
       this.tally =
           new LeiosVoteTally(state.committee(), state.committeeKeys(), rbHash, tauNum, tauDen);
     }
 
+    /** Re-bind the tally to the committee in force (a no-op while it is unchanged). */
+    private synchronized void rebindTo(CommitteeState current) {
+      if (boundState != current && certificate == null) {
+        boundState = current;
+        tally =
+            new LeiosVoteTally(
+                current.committee(), current.committeeKeys(), rbHash, tauNum, tauDen);
+      }
+    }
+
     /**
-     * Offer a vote to the tally and, on quorum, finalize + encode the certificate. Serialized so
-     * the tally (not itself thread-safe) is driven by one thread at a time. Returns {@code true}
-     * iff this offer is the one that <em>newly</em> finalized the quorum certificate.
+     * Offer a vote to the tally (re-bound to the committee in force first) and, on quorum,
+     * finalize + encode the certificate. Serialized so the tally (not itself thread-safe) is
+     * driven by one thread at a time. Returns {@code true} iff this offer is the one that
+     * <em>newly</em> finalized the quorum certificate.
      */
-    synchronized boolean offer(DemoLeiosNotify.Vote vote) {
+    synchronized boolean offer(DemoLeiosNotify.Vote vote, CommitteeState current) {
+      rebindTo(current);
       boolean accepted = tally.offer(vote);
       if (accepted && certificate == null && tally.hasQuorum()) {
         Optional<LeiosCert> c = tally.certificate();
@@ -597,12 +631,16 @@ public final class LeiosProducerService {
             () -> {
               while (running.getAsBoolean()) {
                 try {
+                  lastPulseTickMillis = System.currentTimeMillis(); // WP8: liveness gauge
                   long slot = currentSlot.getAsLong();
                   if (slot >= 0) {
                     onVoteTick(slot);
                   }
-                } catch (RuntimeException e) {
-                  System.err.println("🗳 vote pulse tick failed (continuing): " + e);
+                } catch (Throwable t) {
+                  // WP8: NOTHING may kill the pulse silently — a dead pulse froze all voting on
+                  // the live node while every other counter kept moving. Log and keep pulsing
+                  // (a VM-level Error will take down more than this thread anyway).
+                  System.err.println("🗳 vote pulse tick failed (continuing): " + t);
                 }
                 try {
                   Thread.sleep(VOTE_PULSE_MILLIS);
@@ -611,6 +649,7 @@ public final class LeiosProducerService {
                   return;
                 }
               }
+              System.err.println("🗳 vote pulse STOPPED (producer no longer running)");
             });
   }
 
@@ -629,8 +668,26 @@ public final class LeiosProducerService {
               if (now > params.voteDeadlineSlot(ctx.announceSlot)
                   && !ctx.votedLocally
                   && ctx.classified.compareAndSet(false, true)) {
-                if (!ctx.sawTipMatchInWindow) {
-                  skipTipNotAnnouncer.incrementAndGet();
+                if (ctx.noLocalSeatObserved) {
+                  // WP8: every earlier gate passed — name the REAL gate, never mislabel it as a
+                  // tip miss.
+                  skipNoLocalSeat.incrementAndGet();
+                } else if (!ctx.sawTipMatchInWindow) {
+                  long n = skipTipNotAnnouncer.incrementAndGet();
+                  if (n <= 3) {
+                    // WP8 diagnostics: the first few misses carry enough to pinpoint a live
+                    // freeze (which RB, when, and what the tip was at classification).
+                    System.err.printf(
+                        "🗳 skip[tip-not-announcer #%d]: rb=%s announceSlot=%d now=%d tip=%s%n",
+                        n,
+                        shortHex(ctx.rbHash),
+                        ctx.announceSlot,
+                        now,
+                        selectedTipHash
+                            .get()
+                            .map(LeiosProducerService::shortHex)
+                            .orElse("unknown"));
+                  }
                 } else if (!ctx.sawClosureInWindow && !closureHeld(ctx)) {
                   skipNoClosure.incrementAndGet();
                 } else {
@@ -663,6 +720,16 @@ public final class LeiosProducerService {
     return skipWindowMissed.get();
   }
 
+  /** Windows where every earlier gate passed but bean held no seat on the current committee. */
+  public long voteSkipNoLocalSeat() {
+    return skipNoLocalSeat.get();
+  }
+
+  /** Received votes naming an announcing RB bean never observed. */
+  public long votesForUnknownRbObserved() {
+    return votesForUnknownRb.get();
+  }
+
   /**
    * Respin votes received off the wire (the demo relay store's vote observer): each is verified
    * against its seat's pool-id-derived key over the 34-byte {@code 0x5820‖rbHash} preimage and
@@ -670,10 +737,15 @@ public final class LeiosProducerService {
    * dropped (traced by count only) — never fatal, the upstream receipt rule.
    */
   public void onDemoVotes(List<DemoLeiosNotify.Vote> votes) {
+    CommitteeState current = committeeState; // WP8: verify against the committee in force
     for (DemoLeiosNotify.Vote vote : votes) {
       votesReceived.incrementAndGet();
       RbContext ctx = byRbHash.get(hex(vote.rbHash()));
-      if (ctx != null && ctx.offer(vote)) {
+      if (ctx == null) {
+        votesForUnknownRb.incrementAndGet();
+        continue;
+      }
+      if (ctx.offer(vote, current)) {
         long n = certsFinalized.incrementAndGet();
         System.out.printf(
             "🌿 Leios quorum cert #%d ready for RB %s (peer vote completed quorum, announce slot"
@@ -772,12 +844,19 @@ public final class LeiosProducerService {
       return; // the announced EB's txs are not all here yet (AcquiredEbTxs pending)
     }
     ctx.sawClosureInWindow = true; // WP5: the closure gate passed in-window too
-    // Vote under the COMMITTEE THE CONTEXT WAS OBSERVED UNDER (ctx.state), so the voter_id, the
-    // tally seat and the cert bitfield bit always agree even across a concurrent refresh.
-    for (LocalPool pool : ctx.state.localPools()) {
-      OptionalInt voterId = ctx.state.committee().voterId(pool.poolId());
+    // WP8: vote under the committee IN FORCE (the upstream rule — recomputed from the current
+    // ledger state at vote time), so an epoch rotation mid-window signs the seats peers expect.
+    CommitteeState current = committeeState;
+    if (current.localPools().isEmpty()
+        || current.localPools().stream()
+            .noneMatch(pool -> current.committee().voterId(pool.poolId()).isPresent())) {
+      ctx.noLocalSeatObserved = true; // truthful classification — every earlier gate passed
+      return;
+    }
+    for (LocalPool pool : current.localPools()) {
+      OptionalInt voterId = current.committee().voterId(pool.poolId());
       if (voterId.isEmpty() || !ctx.localVoted.add(hex(pool.poolId()))) {
-        continue; // not on that committee, or already voted for this RB
+        continue; // not on the current committee, or already voted for this RB
       }
       byte[] signature =
           BlsVote.signDemoVote(pool.votingSecretKey(), LeiosVoteTally.preimage(ctx.rbHash));
@@ -785,7 +864,7 @@ public final class LeiosProducerService {
           new DemoLeiosNotify.Vote(ctx.rbHash, voterId.getAsInt(), signature);
       votesCast.incrementAndGet();
       ctx.votedLocally = true;
-      boolean ready = ctx.offer(vote); // feed our own vote; finalizes the cert on quorum
+      boolean ready = ctx.offer(vote, current); // feed our own vote; finalizes on quorum
       LeiosRelayStore ds = this.demoStore;
       if (ds != null) {
         ds.putVotes(List.of(vote)); // diffuse over the demo wire (MsgLeiosVotes singleton)
@@ -858,18 +937,24 @@ public final class LeiosProducerService {
 
   /** Live one-line status for the devnet log. */
   public String status() {
+    long pulseAge =
+        lastPulseTickMillis == 0 ? -1 : System.currentTimeMillis() - lastPulseTickMillis;
     return String.format(
-        "leios: EBs forged=%d received=%d | RBs announced=%d | votes cast=%d received=%d | certs"
-            + " ready=%d | vote-skips: tip-not-announcer=%d no-closure=%d window-missed=%d",
+        "leios: EBs forged=%d received=%d | RBs announced=%d | votes cast=%d received=%d"
+            + " (unknown-rb=%d) | certs ready=%d | vote-skips: tip-not-announcer=%d no-closure=%d"
+            + " window-missed=%d no-local-seat=%d | pulse-age=%dms",
         ebsForged.get(),
         ebsReceived.get(),
         rbAnnounced.get(),
         votesCast.get(),
         votesReceived.get(),
+        votesForUnknownRb.get(),
         byRbHash.values().stream().filter(c -> c.certificate != null).count(),
         skipTipNotAnnouncer.get(),
         skipNoClosure.get(),
-        skipWindowMissed.get());
+        skipWindowMissed.get(),
+        skipNoLocalSeat.get(),
+        pulseAge);
   }
 
   private static String hex(byte[] b) {
