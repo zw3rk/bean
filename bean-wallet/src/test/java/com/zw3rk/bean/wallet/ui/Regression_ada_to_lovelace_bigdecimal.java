@@ -27,9 +27,9 @@ import org.junit.jupiter.api.Test;
  * representation, the product is {@code 4_099_999.999…} and the {@code (long)} cast truncated it to
  * {@code 4_099_999} — silently short-changing the user by a lovelace on ordinary inputs.
  *
- * <p>The fix parses through {@link java.math.BigDecimal} ({@code movePointRight(6).longValueExact}),
- * which is exact for any decimal input and rejects a sub-lovelace amount cleanly instead of
- * truncating.
+ * <p>The fix parses through {@link java.math.BigDecimal} ({@code
+ * movePointRight(6).longValueExact}), which is exact for any decimal input and rejects a
+ * sub-lovelace amount cleanly instead of truncating.
  */
 final class Regression_ada_to_lovelace_bigdecimal {
 

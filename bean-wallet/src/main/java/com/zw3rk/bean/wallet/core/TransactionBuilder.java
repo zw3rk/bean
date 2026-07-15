@@ -42,8 +42,8 @@ public final class TransactionBuilder {
     // Iterate coin selection to a fixpoint against the EXACT CBOR fee. CoinSelector sizes the fee
     // from an estimate, so it can under-select a wallet of many small UTxOs (too few inputs); the
     // exact fee over that set then exceeds what it covers. Rather than fail spuriously, re-select
-    // with target = recipientAmount + fee so largestFirst pulls in more inputs, until the chosen set
-    // both covers amount + fee and is stable. Bounded so a pathological wallet cannot loop forever.
+    // with target = recipientAmount + fee so largestFirst adds more inputs, until the set both
+    // covers amount + fee and is stable. Bounded so a pathological wallet cannot loop forever.
     long feeTarget = minFeeB; // initial fee lower bound; refined to the exact fee each round
     for (int selRound = 0; selRound < 16; selRound++) {
       var maybeSelection = CoinSelector.largestFirst(utxos, recipientAmount + feeTarget, minFeeA);

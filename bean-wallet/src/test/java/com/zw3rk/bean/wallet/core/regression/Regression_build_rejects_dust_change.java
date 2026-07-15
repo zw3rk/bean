@@ -32,8 +32,8 @@ import org.junit.jupiter.api.Test;
  * rejected it. A change output below the 1-ADA min-UTxO floor is rejected on-chain, so the wallet
  * built transactions the network would refuse.
  *
- * <p>The fix applies the same dust check in {@code build}: a change in {@code (0, MIN_UTXO)} returns
- * {@link BuildResult.DustChange}, matching {@code buildExplicit}.
+ * <p>The fix applies the same dust check in {@code build}: a change in {@code (0, MIN_UTXO)}
+ * returns {@link BuildResult.DustChange}, matching {@code buildExplicit}.
  */
 final class Regression_build_rejects_dust_change {
 

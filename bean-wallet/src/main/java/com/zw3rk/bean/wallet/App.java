@@ -299,7 +299,8 @@ public final class App {
       // The TTL is a SLOT: derive it from the node's current tip (tip + ~2h of slots). The old code
       // passed System.currentTimeMillis()/1000 here — epoch-seconds ~1.78e9 — so the TTL sat ~1.7
       // billion slots ahead of the tip and the 2h expiry was a no-op.
-      long ttlSlot = ttlForTip(parseTipSlot(qClient.query(LocalStateQueryClient.getChainPointQuery())));
+      long ttlSlot =
+          ttlForTip(parseTipSlot(qClient.query(LocalStateQueryClient.getChainPointQuery())));
 
       CborWriter addrSet = new CborWriter();
       addrSet.writeArrayHeader(20);

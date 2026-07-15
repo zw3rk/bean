@@ -61,7 +61,10 @@ final class Regression_send_magic_and_slot_ttl {
   void parseTipSlotReadsTheChainPoint() {
     // point = [slot, hash]
     byte[] point =
-        new CborWriter().writeArrayHeader(2).writeUInt(50_000_000L).writeBytes(new byte[32])
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(50_000_000L)
+            .writeBytes(new byte[32])
             .toByteArray();
     assertEquals(50_000_000L, App.parseTipSlot(point), "slot is read from a [slot, hash] point");
 

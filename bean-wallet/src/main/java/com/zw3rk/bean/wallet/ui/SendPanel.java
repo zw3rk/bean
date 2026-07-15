@@ -569,10 +569,11 @@ final class SendPanel {
 
   /**
    * Convert an ADA amount (decimal text) to an exact lovelace count. Uses {@link BigDecimal} so no
-   * lovelace is lost to binary floating point — {@code (long)(Double.parseDouble("4.10")*1_000_000)}
-   * truncates to {@code 4_099_999} because {@code 4.10} has no exact {@code double} — whereas
-   * {@code "4.10"} here is exactly {@code 4_100_000}. Rejects an amount finer than one lovelace
-   * (more than 6 fractional digits) rather than silently truncating it.
+   * lovelace is lost to binary floating point — {@code
+   * (long)(Double.parseDouble("4.10")*1_000_000)} truncates to {@code 4_099_999} because {@code
+   * 4.10} has no exact {@code double} — whereas {@code "4.10"} here is exactly {@code 4_100_000}.
+   * Rejects an amount finer than one lovelace (more than 6 fractional digits) rather than silently
+   * truncating it.
    *
    * @throws NumberFormatException if the text is not a valid decimal, or is not a whole number of
    *     lovelace / is out of {@code long} range (the {@link BigDecimal} {@link ArithmeticException}

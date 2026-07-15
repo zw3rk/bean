@@ -92,8 +92,8 @@ final class Regression_build_reselects_for_exact_fee {
   @Test
   void reselectFundsASendThatConsumesManyInputsAndLeavesHealthyChange() {
     // A wallet whose UTxOs are large enough that the marginal (last-selected) input leaves >1 ADA
-    // change, so the fundable outcome is a real Built tx — exercising the same exact-fee sizing over
-    // many inputs. This guards that the re-select does not over- or under-shoot a healthy send.
+    // change, so the fundable outcome is a real Built tx (the same exact-fee sizing over many
+    // inputs). This guards that the re-select does not over- or under-shoot a healthy send.
     List<CoinSelector.Utxo> utxos = new ArrayList<>();
     for (int i = 0; i < 12; i++) {
       utxos.add(new CoinSelector.Utxo(txId(i), 0, 3_000_000L, addr(0x11)));
