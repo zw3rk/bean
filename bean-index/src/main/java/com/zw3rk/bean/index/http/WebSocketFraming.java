@@ -128,6 +128,12 @@ final class WebSocketFraming {
       if (cont == null) {
         return null;
       }
+      // Bound the REASSEMBLED total, not just each frame (C4/INDEX-1): each continuation is already
+      // <= MAX_PAYLOAD, but without an aggregate cap an unauthenticated peer streams FIN=0 fragments
+      // indefinitely and OOMs the shared JVM. Close 1009 ("message too big", RFC 6455 §7.4.1).
+      if ((long) buf.size() + cont.length > MAX_PAYLOAD) {
+        throw new ProtocolViolation(1009, "reassembled WebSocket message exceeds " + MAX_PAYLOAD);
+      }
       buf.write(cont);
       if (cfin) {
         return new Frame(opcode, buf.toByteArray());
