@@ -606,6 +606,19 @@ public final class ImmutableDb implements AutoCloseable {
       this.active = segments.isEmpty() ? openSegment(0) : segments.lastEntry().getValue();
       return true;
     } catch (IOException corrupt) {
+      // A corrupt sidecar is discarded and the caller rebuilds by scanning — but openSegment(...)
+      // above already put a FileChannel-backed Segment into `segments` for every recorded id, so we
+      // MUST close them before clearing the map, else each leaks its fd and openAndScanSegments()
+      // then opens a SECOND channel per file (DEEP LOWLVL-5). Each segment is closed exactly once
+      // here (then cleared), so there is no double-close. Best-effort: a secondary close failure
+      // must not abort the fall-back to a full scan, which would re-surface the same I/O fault.
+      for (Segment seg : segments.values()) {
+        try {
+          seg.close();
+        } catch (RuntimeException ignored) {
+          // already recovering from a corrupt sidecar; drop this fd on a best-effort basis
+        }
+      }
       byHash.clear();
       byNumber.clear();
       segments.clear();
