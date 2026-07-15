@@ -90,9 +90,16 @@ final class BuiltinBitwise {
     Builtins.checkArgCount(Builtins.builtinName("readBit"), args, 2);
     byte[] s = Builtins.getByteString(args, 0, "readBit");
     BigInteger idx = Builtins.getInteger(args, 1, "readBit");
-    long bitIndex = idx.longValue();
-    if (bitIndex < 0 || s.length == 0 || bitIndex / 8 >= s.length)
-      throw new CekMachine.CekException("readBit: position " + bitIndex + " out of bounds");
+    // CIP-122: the bit index is counted from the end of the string; valid indices are exactly
+    // [0, 8·len). Compare the FULL BigInteger against that range BEFORE narrowing — a prior
+    // idx.longValue() kept only the low 64 bits, so an index >=2^64 wrapped into range and read a
+    // bit where the reference/node errors (a constant-cost builtin, so the budget never intervenes:
+    // a silent accept<->reject flip on a live V3 chain). Mirrors shift/rotateByteString's
+    // longValueExact() discipline. See lode PLUTUS-2 / review C3.
+    BigInteger totalBits = BigInteger.valueOf((long) s.length * 8);
+    if (idx.signum() < 0 || s.length == 0 || idx.compareTo(totalBits) >= 0)
+      throw new CekMachine.CekException("readBit: position " + idx + " out of bounds");
+    long bitIndex = idx.longValueExact(); // now provably in [0, 8·len), fits a long
     int byteIndex = s.length - 1 - (int) (bitIndex / 8);
     int bitPos = (int) (bitIndex % 8);
     boolean bit = ((s[byteIndex] >> bitPos) & 1) == 1;
@@ -109,9 +116,15 @@ final class BuiltinBitwise {
     for (var elem : positions.elements()) {
       if (!(elem instanceof UplcAst.Const.IntegerValue iv))
         throw new IllegalArgumentException("writeBits: position list must contain integers");
-      long pos = iv.value().longValue();
-      if (pos < 0 || s.length == 0 || pos / 8 >= s.length)
-        throw new CekMachine.CekException("writeBits: bit position out of bounds");
+      // CIP-122: valid bit positions are exactly [0, 8·len). Bounds-check the FULL BigInteger
+      // before narrowing — a prior iv.value().longValue() truncated to the low 64 bits, so a
+      // position >=2^64 wrapped into range and wrote a bit where the reference/node errors (see
+      // readBit above and PLUTUS-2 / review C3).
+      BigInteger posBig = iv.value();
+      BigInteger totalBits = BigInteger.valueOf((long) s.length * 8);
+      if (posBig.signum() < 0 || s.length == 0 || posBig.compareTo(totalBits) >= 0)
+        throw new CekMachine.CekException("writeBits: bit position " + posBig + " out of bounds");
+      long pos = posBig.longValueExact(); // now provably in [0, 8·len), fits a long
       int byteIdx = result.length - 1 - (int) (pos / 8);
       int bitPos = (int) (pos % 8);
       if (bitValue) {
