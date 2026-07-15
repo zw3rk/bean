@@ -42,6 +42,15 @@ public final class ScanAddressApi {
 
   private static final HexFormat HEX = HexFormat.of();
 
+  /**
+   * The hard ceiling on rows a single list response emits (INDEX-5 / finding C5). Bounds hostile
+   * heap growth from a whale address (10^5–10^6 UTxOs) whose full match set would otherwise fold
+   * into one in-heap JSON string. Kept equal to {@code Page.MAX_LIMIT} (1000, that package-private
+   * type is not visible from this sub-package). Over the cap the response carries {@code
+   * "truncated":true}.
+   */
+  private static final int MAX_LIST_ITEMS = 1000;
+
   private final QueryIndex index;
 
   public ScanAddressApi(QueryIndex index) {
@@ -61,6 +70,11 @@ public final class ScanAddressApi {
 
   /**
    * {@code /address/:x}: balance (lovelace + tokens), UTxO/tx counts, stake address, UTxOs, tx ids.
+   *
+   * <p>Bounded at {@code MAX_LIST_ITEMS} matches (INDEX-5): a whale address's full match set is
+   * never folded into one in-heap response. When the cap is hit the response carries {@code
+   * "truncated":true} and its balance/counts/arrays reflect only the processed prefix — the flag
+   * tells the client the figures are partial (the by-cursor Rich routes serve exhaustive paging).
    */
   public String address(byte[] address) {
     long coin = 0;
@@ -68,7 +82,14 @@ public final class ScanAddressApi {
     Map<AssetId, BigInteger> assets = new LinkedHashMap<>();
     Set<String> txs = new LinkedHashSet<>();
     Json.Arr utxos = Json.arr();
+    boolean truncated = false;
+    int processed = 0;
     for (Match m : index.matchesByAddress(address)) {
+      if (processed >= MAX_LIST_ITEMS) {
+        truncated = true;
+        break;
+      }
+      processed++;
       txs.add(m.ref().txIdHex());
       if (m.isUnspent()) {
         coin += m.coin();
@@ -89,7 +110,8 @@ public final class ScanAddressApi {
             .num("utxoCount", utxoCount)
             .num("txCount", txs.size())
             .raw("transactions", txArr.build())
-            .raw("utxos", utxos.build());
+            .raw("utxos", utxos.build())
+            .bool("truncated", truncated);
     Credential stake = Addresses.stakeCredentialOf(address);
     return (stake == null
             ? o.nul("stakeAddress")
@@ -97,17 +119,29 @@ public final class ScanAddressApi {
         .build();
   }
 
-  /** {@code /api/v1/utxo/list?paymentAddress}: the address's unspent outputs. */
+  /**
+   * {@code /api/v1/utxo/list?paymentAddress}: the address's unspent outputs, hard-capped at {@code
+   * MAX_LIST_ITEMS} (INDEX-5). {@code "truncated":true} signals a whale address whose full UTxO set
+   * did not fit the page.
+   */
   public String utxoList(byte[] address) {
     Json.Arr arr = Json.arr();
+    int emitted = 0;
+    boolean truncated = false;
     for (Match m : index.matchesByAddress(address)) {
       if (m.isUnspent()) {
+        if (emitted >= MAX_LIST_ITEMS) {
+          truncated = true;
+          break;
+        }
         arr.raw(utxo(m));
+        emitted++;
       }
     }
     return Json.obj()
         .str("address", CardanoAddress.toBech32(address))
         .raw("utxos", arr.build())
+        .bool("truncated", truncated)
         .build();
   }
 

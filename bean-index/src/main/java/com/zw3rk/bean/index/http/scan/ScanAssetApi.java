@@ -54,6 +54,15 @@ public final class ScanAssetApi {
 
   private static final HexFormat HEX = HexFormat.of();
 
+  /**
+   * The hard ceiling on rows a single list response emits (INDEX-5 / finding C5). Bounds hostile
+   * heap growth from a widely-held token whose full holder set would otherwise fold into one in-heap
+   * JSON string. Kept equal to {@code Page.MAX_LIMIT} (1000; that package-private type is not
+   * visible from this sub-package). Over the cap the response carries {@code "truncated":true} while
+   * {@code holderCount} still reports the true total.
+   */
+  private static final int MAX_LIST_ITEMS = 1000;
+
   private final QueryIndex index;
   private final AssetMetadataProjection assetMetadata; // nullable — CIP-25 mint-time snapshots
   private final OffChainTokenMetadataSource offChain; // never null (NONE when unwired)
@@ -152,17 +161,25 @@ public final class ScanAssetApi {
   public String holdersByAsset(AssetId id) {
     Map<String, BigInteger> holders = AssetAnalytics.holders(index, id);
     Json.Arr arr = Json.arr();
-    holders.forEach(
-        (addressHex, qty) ->
-            arr.raw(
-                Json.obj()
-                    .str("address", CardanoAddress.toBech32(HEX.parseHex(addressHex)))
-                    .num("quantity", qty)
-                    .build()));
+    int emitted = 0;
+    boolean truncated = false;
+    for (Map.Entry<String, BigInteger> e : holders.entrySet()) {
+      if (emitted >= MAX_LIST_ITEMS) {
+        truncated = true;
+        break;
+      }
+      arr.raw(
+          Json.obj()
+              .str("address", CardanoAddress.toBech32(HEX.parseHex(e.getKey())))
+              .num("quantity", e.getValue())
+              .build());
+      emitted++;
+    }
     return Json.obj()
         .str("assetId", assetId(id))
         .num("holderCount", holders.size())
         .raw("holders", arr.build())
+        .bool("truncated", truncated)
         .build();
   }
 
