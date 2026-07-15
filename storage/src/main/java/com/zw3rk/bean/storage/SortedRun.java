@@ -192,8 +192,19 @@ public final class SortedRun implements AutoCloseable {
             "SortedRun index " + idxPath + " bad header (magic/version): " + magic + "/" + version);
       }
       long count = idx.get(LONG_BE, idx.byteSize() - 8); // footer
-      long expect = HEADER_BYTES + count * 8L + 8L; // magic+version ‖ offsets ‖ count
-      if (count < 0 || idx.byteSize() != expect) {
+      // count is disk-derived: reject a negative count and compute the expected size with checked
+      // arithmetic so an overflowing count cannot wrap the equality check (STORE-01).
+      if (count < 0) {
+        throw new StorageException("SortedRun index " + idxPath + " has negative count: " + count);
+      }
+      long expect; // magic+version ‖ offsets ‖ count-footer
+      try {
+        expect =
+            Math.addExact(Math.addExact((long) HEADER_BYTES, Math.multiplyExact(count, 8L)), 8L);
+      } catch (ArithmeticException overflow) {
+        throw new StorageException("SortedRun index " + idxPath + " count too large: " + count);
+      }
+      if (idx.byteSize() != expect) {
         throw new StorageException(
             "SortedRun index " + idxPath + " size " + idx.byteSize() + " != " + expect);
       }
@@ -240,7 +251,9 @@ public final class SortedRun implements AutoCloseable {
     return out;
   }
 
-  /** Values stored exactly under {@code key}, streamed without materializing the full value list. */
+  /**
+   * Values stored exactly under {@code key}, streamed without materializing the full value list.
+   */
   public Iterator<byte[]> values(byte[] key) {
     if (!bloom.mightContain(h1(key), h2(key))) {
       return Collections.emptyIterator();
@@ -286,7 +299,8 @@ public final class SortedRun implements AutoCloseable {
   }
 
   /** Values for sorted exact keys, read by moving monotonically through the run. */
-  public void forEachValueBySortedKeys(List<byte[]> sortedKeys, BiConsumer<byte[], byte[]> consumer) {
+  public void forEachValueBySortedKeys(
+      List<byte[]> sortedKeys, BiConsumer<byte[], byte[]> consumer) {
     long i = 0;
     boolean positioned = false;
     for (byte[] key : sortedKeys) {
@@ -343,9 +357,35 @@ public final class SortedRun implements AutoCloseable {
     return idx.get(LONG_BE, HEADER_BYTES + i * 8);
   }
 
+  /**
+   * Read the 4-byte length prefix at {@code pos} in the data segment, validating that both the
+   * prefix and the {@code len} bytes that follow lie within the mapped data. Record offsets and
+   * key/value lengths are disk-derived, so a corrupt run must fail closed here rather than
+   * over-allocate a huge {@code byte[]} or read out of bounds via the FFM API (STORE-01).
+   */
+  private int lenAt(long pos) {
+    long datSize = (dat == MemorySegment.NULL) ? 0 : dat.byteSize();
+    if (pos < 0 || pos > datSize - 4) {
+      throw new StorageException(
+          "SortedRun "
+              + name
+              + " record offset out of range: "
+              + pos
+              + " (dataSize "
+              + datSize
+              + ")");
+    }
+    int len = dat.get(INT_BE, pos);
+    if (len < 0 || len > datSize - pos - 4) {
+      throw new StorageException(
+          "SortedRun " + name + " record length out of range: " + len + " at " + pos);
+    }
+    return len;
+  }
+
   private byte[] keyAt(long i) {
     long o = offsetAt(i);
-    int keyLen = dat.get(INT_BE, o);
+    int keyLen = lenAt(o);
     byte[] k = new byte[keyLen];
     MemorySegment.copy(dat, BYTE, o + 4, k, 0, keyLen);
     return k;
@@ -353,9 +393,9 @@ public final class SortedRun implements AutoCloseable {
 
   private byte[] valueAt(long i) {
     long o = offsetAt(i);
-    int keyLen = dat.get(INT_BE, o);
-    long vo = o + 4 + keyLen;
-    int valLen = dat.get(INT_BE, vo);
+    int keyLen = lenAt(o);
+    long vo = o + 4L + keyLen;
+    int valLen = lenAt(vo);
     byte[] v = new byte[valLen];
     MemorySegment.copy(dat, BYTE, vo + 4, v, 0, valLen);
     return v;
@@ -370,7 +410,7 @@ public final class SortedRun implements AutoCloseable {
    */
   private int compareKeyToTarget(long i, byte[] target) {
     long o = offsetAt(i);
-    int keyLen = dat.get(INT_BE, o);
+    int keyLen = lenAt(o);
     long kbase = o + 4;
     int min = Math.min(keyLen, target.length);
     for (int j = 0; j < min; j++) {
@@ -385,7 +425,7 @@ public final class SortedRun implements AutoCloseable {
 
   private boolean startsWithAt(long i, byte[] prefix) {
     long o = offsetAt(i);
-    int keyLen = dat.get(INT_BE, o);
+    int keyLen = lenAt(o);
     if (keyLen < prefix.length) {
       return false;
     }
