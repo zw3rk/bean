@@ -50,7 +50,7 @@ public final class CborDiagnostic {
         return "h'" + HEX.formatHex(r.readByteString().toArray(ValueLayout.JAVA_BYTE)) + "'";
       }
       case 3 -> {
-        return '"' + r.readTextString() + '"';
+        return '"' + escape(r.readTextString()) + '"';
       }
       case 4 -> {
         long n = r.readArrayHeader();
@@ -81,5 +81,32 @@ public final class CborDiagnostic {
         return "0x" + HEX.formatHex(r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
       }
     }
+  }
+
+  /**
+   * Escape a decoded text string for the wrapped diagnostic rendering. An on-chain string is
+   * attacker-controlled, so a raw {@code "}, {@code \} or control character would let it forge
+   * structure (extra quotes, fake fields) or inject newlines/terminal escapes into a
+   * diagnostic/error log (log spoofing). We escape {@code "} → {@code \"}, {@code \} → {@code \\},
+   * and every C0 control (&lt; 0x20) → {@code \\uXXXX}. Printable multi-byte Unicode passes through
+   * unchanged. Diagnostic-only: this text never feeds the wire or a hash.
+   */
+  private static String escape(String s) {
+    StringBuilder sb = new StringBuilder(s.length() + 8);
+    for (int i = 0; i < s.length(); i++) {
+      char c = s.charAt(i);
+      switch (c) {
+        case '"' -> sb.append("\\\"");
+        case '\\' -> sb.append("\\\\");
+        default -> {
+          if (c < 0x20) {
+            sb.append(String.format("\\u%04x", (int) c));
+          } else {
+            sb.append(c);
+          }
+        }
+      }
+    }
+    return sb.toString();
   }
 }
