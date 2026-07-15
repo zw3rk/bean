@@ -37,7 +37,7 @@ poolkeys() { local d=$1 n; local out=""
 
 case "$NET" in
   preview)
-    BUNDLE=$BASE/cardano-bean-a1f6385f3-darwin-arm64        # lockstep (master+handshake-arity5): 7dd711669 + N2N versionData arity-5 tolerance — modern/leios-era peers can connect and fetch again
+    BUNDLE=$BASE/cardano-bean-2d2cf7f99-darwin-arm64        # lockstep (master+handshake-arity5): 7dd711669 + N2N versionData arity-5 tolerance — modern/leios-era peers can connect and fetch again
     export JAVA_TOOL_OPTIONS="-Dcardano.bean.peer.leadership.off=true"  # #158 σ-undercount mitigation (hidden from ps)
     PEER_RANK="${BEAN_PREVIEW_PEER_RANK:-adoption}"                     # A5 #153: tip-delivery regressed preview to 41% (vs preprod adoption 67%); rolled back to adoption (uniform w/ preprod)
     FORGE_VETO="${BEAN_PREVIEW_FORGE_VETO:-monitor}"                    # FAD-08: owner-gated enforce flip; default monitor
@@ -57,7 +57,7 @@ case "$NET" in
       --forge-late-spin-ms "$FORGE_LATE_SPIN_MS"
       --leadership-ical "$BASE/leadership-next.ics") ;;
   preprod)
-    BUNDLE=$BASE/cardano-bean-a1f6385f3-darwin-arm64        # lockstep (master+handshake-arity5): 7dd711669 + N2N versionData arity-5 tolerance — modern/leios-era peers can connect and fetch again
+    BUNDLE=$BASE/cardano-bean-2d2cf7f99-darwin-arm64        # lockstep (master+handshake-arity5): 7dd711669 + N2N versionData arity-5 tolerance — modern/leios-era peers can connect and fetch again
     cd "$PREPROD_CWD" || exit 1                                         # db → /Users/angerman/db/preprod
     ulimit -n 8192 2>/dev/null || true
     PEER_RANK="${BEAN_PREPROD_PEER_RANK:-adoption}"                     # proven; preview now uniform on adoption (A5 #153 rolled back tip-delivery)
@@ -79,7 +79,7 @@ case "$NET" in
   leios)
     # leios-supervisor.sh is the LIVE launcher (it owns the Musashi genesis-refresh); keep this case in
     # SYNC with it (bundle + --protocol-major) so a bean-node.sh-launched leios never reverts the config.
-    BUNDLE=$BASE/cardano-bean-a1f6385f3-darwin-arm64                    # lockstep (master+handshake-arity5): 7dd711669 + arity-5 tolerance (was 0f407fc5d): all LF-1..9 + σ-4 EbTxStore + EB-aware boot re-fold + Dijkstra codecs (0f407fc5d ⊆ this) PLUS the 2026-07-13 deep-review RV0 (FORGE-2/7/10, DIFF-2, RELAY-9) + RV1 (FOLLOW-1..5, DIFF-1, RELAY-1..4). All 3 producers now lockstep on ONE bundle.
+    BUNDLE=$BASE/cardano-bean-2d2cf7f99-darwin-arm64                    # lockstep (master+handshake-arity5): 7dd711669 + arity-5 tolerance (was 0f407fc5d): all LF-1..9 + σ-4 EbTxStore + EB-aware boot re-fold + Dijkstra codecs (0f407fc5d ⊆ this) PLUS the 2026-07-13 deep-review RV0 (FORGE-2/7/10, DIFF-2, RELAY-9) + RV1 (FOLLOW-1..5, DIFF-1, RELAY-1..4). All 3 producers now lockstep on ONE bundle.
     cd "$BASE/leios" || exit 1                                          # db → ~/bean/leios/db/leios
     rm -f "$BASE/leios/db/leios/node.socket" 2>/dev/null || true
     # SINGLE-WRITER GUARD (multi-writer db corruption RCA a09faa6f): reap any orphaned leios JVM
