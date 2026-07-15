@@ -104,6 +104,17 @@ public final class ChainDb implements AutoCloseable {
   /** Cadence of the coalescing durability syncer (ADR-0034): one immutable.sync() per interval. */
   static final long SYNC_INTERVAL_MS = 1000;
 
+  /**
+   * Bounded backoff (min/max, doubling) the settler parks for after a settle append throws, before
+   * retrying the SAME (still-volatile) front block — LOWLVL-3 (E5). A settle failure must never kill
+   * the daemon (that wedges the node); a transient I/O error clears on retry, and a persistent one
+   * stays surfaced (a log line ≤ once per {@code MAX} ms) while the node keeps serving rather than
+   * silently wedging.
+   */
+  static final long SETTLE_RETRY_BACKOFF_MIN_MS = 50;
+
+  static final long SETTLE_RETRY_BACKOFF_MAX_MS = 1000;
+
   private final ImmutableDb immutable;
   private final int k;
   private final Deque<StoredBlock> recent = new ArrayDeque<>();
@@ -155,6 +166,23 @@ public final class ChainDb implements AutoCloseable {
   // tip-change condition rather than `this`, so a settle notifyAll can never reach them at all
   // (the settler does not change the tip). Guarded by `this`.
   private int backpressureWaiters;
+
+  // LOWLVL-3 (E5): true while the settler is mid-settle of the fragment front — set under the
+  // monitor at the peek BEFORE the off-monitor append, cleared under the monitor after the (durable)
+  // removal. A TRUSTED DEEP re-anchor (rollbackTo/switchToFork with allowDeepRollback) can clear the
+  // whole volatile fragment back to the settled tip; doing so WHILE this settle is in flight would
+  // durably settle the abandoned fork's front (the #52 hazard) and later throw `out-of-order append`
+  // out of the settler, killing it (a silent node wedge). So a deep re-anchor first waits for this
+  // to clear (awaitSettleQuiescent), making the whole peek→append→remove atomic against it. The
+  // STRUCTURAL (allowDeepRollback=false) path is unaffected — it is already fenced by the depth
+  // bound (rollbackDepthExceedsK) and never waits here. Guarded by `this`.
+  private boolean settleInFlight;
+
+  // Count of deep re-anchors parked in awaitSettleQuiescent; like backpressureWaiters, it keeps the
+  // settler's post-settle notifyAll off the hot path — a deep re-anchor is rare (only the #183
+  // operator-trusted seed re-anchor), so this is almost always 0 and the settler never notifies.
+  // Guarded by `this`.
+  private int deepRollbackWaiters;
 
   public ChainDb(ImmutableDb immutable, int k) {
     this(immutable, k, null);
@@ -324,6 +352,7 @@ public final class ChainDb implements AutoCloseable {
    * fragment is intentionally left volatile (re-folded from the snapshot on restart).
    */
   private void settleLoop() {
+    long backoffMs = 0; // grows (bounded) on consecutive settle failures; reset on progress
     while (true) {
       synchronized (this) {
         while (recent.size() <= k && !closed) {
@@ -338,11 +367,43 @@ public final class ChainDb implements AutoCloseable {
           break; // fall through to the close drain below, off the monitor
         }
       }
-      settleOldestBeyondK();
+      // LOWLVL-3 (E5) DEFENSE-IN-DEPTH: never let an appender exception escape and kill this daemon.
+      // A dead settler wedges the node — recent grows unbounded until every addBlock parks forever
+      // on the backlog high-watermark. Log, back off (bounded), and retry the same front block.
+      try {
+        settleOldestBeyondK();
+        backoffMs = 0; // made progress (or nothing to do) — clear the backoff
+      } catch (RuntimeException settleFailed) {
+        System.err.println("chaindb-settler: settle failed (retrying, node stays alive): "
+            + settleFailed);
+        backoffMs =
+            Math.min(
+                backoffMs == 0 ? SETTLE_RETRY_BACKOFF_MIN_MS : backoffMs * 2,
+                SETTLE_RETRY_BACKOFF_MAX_MS);
+        parkQuietly(backoffMs);
+      }
     }
-    // Close drain: settle every block past k so it is durable on disk, then the thread exits.
-    while (settleOldestBeyondK()) {
-      // keep draining until recent.size() <= k
+    // Close drain: settle every block past k so it is durable on disk, then the thread exits. A late
+    // settle failure here must NOT abort the JVM (this runs on the settler thread) — stop draining
+    // and let close() proceed; immutable.close()'s force is the durability backstop.
+    try {
+      while (settleOldestBeyondK()) {
+        // keep draining until recent.size() <= k
+      }
+    } catch (RuntimeException settleFailed) {
+      System.err.println("chaindb-settler: close-drain settle failed: " + settleFailed);
+    }
+  }
+
+  /** Park the settler for {@code millis} on a retry backoff, restoring the interrupt on wakeup. */
+  private static void parkQuietly(long millis) {
+    if (millis <= 0) {
+      return;
+    }
+    try {
+      Thread.sleep(millis);
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
     }
   }
 
@@ -359,6 +420,14 @@ public final class ChainDb implements AutoCloseable {
    * whenever {@code recent.size() > k} — which is exactly when the settler is running — and an
    * in-window rollback only trims the fragment's tail, never the (deepest) front. So {@code front
    * == oldest} below effectively always holds; it is kept as defence-in-depth.
+   *
+   * <p><b>Deep re-anchor (LOWLVL-3 / E5).</b> The depth bound does NOT fence a <em>trusted deep</em>
+   * re-anchor ({@code allowDeepRollback}), which can clear the whole volatile fragment back to the
+   * settled tip. To keep that from clearing the front mid-append, this whole peek→append→remove runs
+   * under the {@link #settleInFlight} flag (set here at the peek, cleared in the {@code finally}); a
+   * deep re-anchor waits for it to clear ({@link #awaitSettleQuiescent}). The flag is cleared even on
+   * an append failure — and the block is removed <em>only</em> on success (APPEND-THEN-REMOVE), so a
+   * failed settle leaves the block volatile for the settler to retry.
    */
   private boolean settleOldestBeyondK() {
     StoredBlock oldest;
@@ -367,24 +436,60 @@ public final class ChainDb implements AutoCloseable {
         return false;
       }
       oldest = recent.peekFirst();
+      settleInFlight = true; // fence a trusted deep re-anchor for the whole peek→append→remove
     }
-    // OFF the monitor: the disk write (fsync=false in production). addBlock, reads and rollbacks
-    // proceed unblocked meanwhile.
-    settleAppender.append(
-        oldest.blockNo(), oldest.slotNo(), oldest.hash(), oldest.header(), oldest.body());
-    pendingSync = true; // a durability fsync is now owed; the syncer coalesces it off this thread
-    synchronized (this) {
-      StoredBlock front = recent.peekFirst();
-      if (front != null && java.util.Arrays.equals(front.hash(), oldest.hash())) {
-        recent.removeFirst();
-        recentByHash.remove(key(oldest.hash()));
-        recentByNumber.remove(oldest.blockNo());
-      }
-      if (backpressureWaiters > 0) {
-        notifyAll(); // release a producer parked on the backlog high-watermark
+    boolean appended = false;
+    try {
+      // OFF the monitor: the disk write (fsync=false in production). addBlock, reads and rollbacks
+      // proceed unblocked meanwhile.
+      settleAppender.append(
+          oldest.blockNo(), oldest.slotNo(), oldest.hash(), oldest.header(), oldest.body());
+      pendingSync = true; // a durability fsync is now owed; the syncer coalesces it off this thread
+      appended = true;
+    } finally {
+      synchronized (this) {
+        // APPEND-THEN-REMOVE: drop the block from the volatile fragment ONLY once it is durable, so
+        // a failed append leaves it in `recent` (retried next loop) and never opens a read gap.
+        if (appended) {
+          StoredBlock front = recent.peekFirst();
+          if (front != null && java.util.Arrays.equals(front.hash(), oldest.hash())) {
+            recent.removeFirst();
+            recentByHash.remove(key(oldest.hash()));
+            recentByNumber.remove(oldest.blockNo());
+          }
+        }
+        // Clear the fence whether or not the append succeeded, then wake a deep re-anchor parked in
+        // awaitSettleQuiescent and any backpressure producer. Gated so the settler stays off the hot
+        // path when neither waits (the common case).
+        settleInFlight = false;
+        if (backpressureWaiters > 0 || deepRollbackWaiters > 0) {
+          notifyAll();
+        }
       }
     }
     return true;
+  }
+
+  /**
+   * Wait, under {@code this}, until no settle is in flight — the fence a <em>trusted deep</em>
+   * re-anchor ({@code allowDeepRollback}) takes so it cannot clear the volatile fragment while the
+   * settler is mid-append of the front (LOWLVL-3 / E5). Caller holds {@code this}; {@link #wait}
+   * releases it so the in-flight settle can complete, then re-acquires it — so on return the caller
+   * again holds the monitor with {@code settleInFlight == false}. Bails on {@code close} so a
+   * shutdown never hangs here.
+   */
+  private void awaitSettleQuiescent() {
+    while (settleInFlight && !closed) {
+      deepRollbackWaiters++;
+      try {
+        wait();
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        deepRollbackWaiters--;
+        return;
+      }
+      deepRollbackWaiters--;
+    }
   }
 
   /**
@@ -475,6 +580,12 @@ public final class ChainDb implements AutoCloseable {
    * and keep the long-range-attack defense.
    */
   public synchronized boolean rollbackTo(byte[] hash, boolean allowDeepRollback) {
+    if (allowDeepRollback) {
+      // LOWLVL-3 (E5): a deep re-anchor may clear the fragment front; serialize it against an
+      // in-flight settle so the settler's peek→append→remove is never torn. No-op (returns at once)
+      // when no settle is running — which is always the case for the structural path below.
+      awaitSettleQuiescent();
+    }
     StoredBlock inFragment = recentByHash.get(key(hash));
     if (inFragment != null) {
       if (!allowDeepRollback && rollbackDepthExceedsK(inFragment.blockNo())) {
@@ -579,6 +690,14 @@ public final class ChainDb implements AutoCloseable {
    */
   public synchronized boolean switchToFork(
       byte[] commonAncestorHash, List<Block> newBlocks, boolean allowDeepRollback) {
+    if (allowDeepRollback) {
+      // LOWLVL-3 (E5): wait for any in-flight settle to complete BEFORE reading the ancestor /
+      // settled-tip state below — a deep re-anchor clears the fragment front, so both its decision
+      // inputs and its mutation must see a state the settler is not concurrently mutating. When this
+      // returns we again hold `this` with no settle in flight, and (holding it continuously) the
+      // settler cannot start a new one until this switch releases the monitor.
+      awaitSettleQuiescent();
+    }
     // Bootstrap: an empty chain store (a fresh start from a snapshot) has no stored block to anchor
     // to — the ancestor is the chain's anchor point (e.g. the snapshot point), and the branch is
     // the
