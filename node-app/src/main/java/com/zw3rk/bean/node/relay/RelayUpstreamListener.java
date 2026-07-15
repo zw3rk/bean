@@ -236,6 +236,36 @@ final class RelayUpstreamListener implements AutoCloseable {
       RelayAuth.Policy authPolicy,
       int maxActiveUpstreamConnectionsPerSource)
       throws IOException {
+    this(
+        new ServerSocket(port),
+        networkMagic,
+        coldVKey,
+        window,
+        txForwarder,
+        running,
+        maxActiveUpstreamConnections,
+        authPolicy,
+        maxActiveUpstreamConnectionsPerSource);
+  }
+
+  /**
+   * Canonical constructor — package-private {@link ServerSocket}-injecting overload. A test supplies
+   * a ServerSocket whose {@code accept()} can be made to throw a transient {@link IOException}
+   * ({@code Regression_101_upstream_accept_transient_ioe}) to prove {@link #acceptLoop} treats a
+   * transient accept error as recoverable — log + brief back-off + keep listening — rather than as
+   * shutdown. A sibling network's FD exhaustion (EMFILE) in the same multi-net JVM must never
+   * permanently kill this net's producer dial-in (#101 A1).
+   */
+  RelayUpstreamListener(
+      ServerSocket serverSocket,
+      long networkMagic,
+      byte[] coldVKey,
+      WindowedChainReader window,
+      RelayTxForwarder txForwarder,
+      BooleanSupplier running,
+      int maxActiveUpstreamConnections,
+      RelayAuth.Policy authPolicy,
+      int maxActiveUpstreamConnectionsPerSource) {
     if (coldVKey == null || coldVKey.length != 32) {
       throw new IllegalArgumentException("pool cold vkey must be 32 bytes");
     }
@@ -245,7 +275,7 @@ final class RelayUpstreamListener implements AutoCloseable {
     if (maxActiveUpstreamConnectionsPerSource < 1) {
       throw new IllegalArgumentException("max active upstream connections per source must be >= 1");
     }
-    this.serverSocket = new ServerSocket(port);
+    this.serverSocket = serverSocket;
     this.networkMagic = networkMagic;
     this.coldVKey = coldVKey.clone();
     this.window = window;
@@ -356,8 +386,25 @@ final class RelayUpstreamListener implements AutoCloseable {
           // preempt. Drop the rest rather than pile up unauthenticated dial-ins.
           closeQuietly(socket);
         }
-      } catch (IOException closed) {
-        return; // server socket closed — stop accepting
+      } catch (IOException e) {
+        if (!accepting || serverSocket.isClosed()) {
+          return; // intentional shutdown — close() set accepting=false and closed the socket
+        }
+        // A1 (#101): a transient accept() error — most plausibly FD exhaustion (EMFILE) caused by a
+        // SIBLING net's connection churn in the same multi-net JVM — must NOT be treated as
+        // shutdown. Returning here permanently kills THIS net's producer dial-in (the socket stays
+        // bound) — a real cross-net take-down vector. Mirror RelayServer.acceptLoop: log, back off
+        // briefly so a persistent EMFILE cannot hot-spin the 1-vCPU box, and keep listening. Only
+        // the closed flag ends the loop.
+        System.err.printf(
+            "relay: upstream accept failed on :%d (magic %d), continuing to listen: %s%n",
+            serverSocket.getLocalPort(), networkMagic, e);
+        try {
+          Thread.sleep(100);
+        } catch (InterruptedException ie) {
+          Thread.currentThread().interrupt();
+          return; // interrupted while backing off — treat as shutdown
+        }
       }
     }
   }
