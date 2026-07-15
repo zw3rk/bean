@@ -696,9 +696,29 @@ public final class CekMachine {
     // The "special" builtins below may return non-constant values (a branch,
     // a function, the second argument), so they bypass the generic
     // const-argument path that charges builtin cost. Each is constant_cost in
-    // the cost model, so charge it here from an empty argument-size vector.
+    // the cost model, so its cost is independent of argument sizes and is safe to
+    // charge here from an EMPTY argument-size vector.
+    //
+    // PLUTUS-5 — make that constant_cost assumption explicit and fail LOUDLY. A
+    // non-constant cost function evaluated on an empty size vector indexes sizes[i]
+    // out of range, which would otherwise surface as an opaque
+    // ArrayIndexOutOfBoundsException deep in the cost model. If a future model
+    // change (or a new entry added to isSpecialBuiltin) makes a special builtin
+    // size-dependent, convert that into a clear invariant violation here instead.
+    // The try/catch is free on the happy path (constant_cost never throws), so the
+    // hot path stays cheap.
     if (costModel != null && isSpecialBuiltin(builtin)) {
-      costModel.addBuiltinCost(builtin, List.of());
+      try {
+        costModel.addBuiltinCost(builtin, List.of());
+      } catch (IndexOutOfBoundsException e) {
+        throw new IllegalStateException(
+            "special builtin "
+                + builtin
+                + " has a size-dependent cost function but is charged with an empty size vector;"
+                + " the constant_cost invariant for the special-builtin set (isSpecialBuiltin) is"
+                + " violated — route it through the generic const-argument cost path instead",
+            e);
+      }
     }
     switch (builtin) {
       // ifThenElse: select branch (returns Delayed, caller forces it)
