@@ -487,6 +487,12 @@ this is the canonical reference:
 | preprod | 1 | **3002** | 3002 | 4002 |
 | leios | 164 | **3003** | 3003 | 4003 |
 
+- **#101 — one relay JVM, one process group:** `bean-relays` now serves preview+preprod+**leios** in the
+  ONE `relays` process group's JVM (6 machines, 1/region). The old separate `leios` process group +
+  `entrypoint-leios-relay.sh` (a 2nd machine/region, 12 total) are retired. **Ports are unchanged** (leios
+  fan-out 3003, dial-in 4003), so the darwin-2 producers + external peers need no change. Per-net fault
+  isolation (A1–A6) keeps one net's failure from taking the others down; `[env] JVM_XMX=48m` is the
+  effective heap. See [lode/plan/relay-unified-single-jvm.md](lode/plan/relay-unified-single-jvm.md).
 - **Scheme:** fan-out / sentry-inbound = **300x**, relay upstream-listen = **400x**, last digit matched
   (preview 1, preprod 2, leios 3). **mainnet is pinned to 3000** because the sentry IPs join the ZW3RK
   pool's registered relay `relays.zw3rkpool.com:3000` (avoids a mainnet re-registration / ADA spend).

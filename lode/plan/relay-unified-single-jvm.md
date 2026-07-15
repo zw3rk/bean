@@ -2,7 +2,11 @@
 type: Plan
 title: "#101 — One relay JVM serving preview+preprod+leios, with per-network fault isolation"
 date: 2026-07-15
-status: READY (gate met — the -Xmx48m OOM fix HELD a 45-min live watch, deploy/relay-fly/20260715T021428Z)
+status: LANDED — Phase A (A1–A6) + B1–B4 on master; unified relay deployed (6 machines, 12→6), all three
+  nets in one JVM verified live (-Xmx48m confirmed via /proc; preprod+leios carrying), 45-min zero-restart
+  watch running post-deploy (then tag deploy/relay-fly/<UTC>). (Preview diffusion is a separate,
+  pre-existing producer-follow stall — "no fresh peers" — NOT caused by this change: preprod+leios carry on
+  the same JVM, and the producer's relay-egress trouble began ~30 min before the deploy.)
 ---
 
 # One relay JVM for all three networks (#101) — implementation handoff

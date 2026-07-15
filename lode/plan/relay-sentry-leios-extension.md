@@ -10,6 +10,13 @@ title: "Relay + sentry cleanup and leios extension (app-name decision, 256 MB, p
 > `LEIOS_LISTEN=3003` and `LEIOS_UPSTREAM_LISTEN=4003`, and the script's dry-run/test path emits
 > `LEIOS_MODE=producer-dial-in`. The older `entrypoint-leios.sh`
 > `public-upstream`/`producer-fanout` modes are historical/test-covered only.
+>
+> **Source refresh, 2026-07-15 (#101 LANDED):** the separate `leios` process group is **retired** — leios
+> is now the third `RELAY_NETWORKS` entry in the ONE `relays` JVM (preview+preprod+leios), so `bean-relays`
+> is **6 machines (1/region), not 12**. `entrypoint-leios-relay.sh` is deleted; its `:3003`/`:4003`
+> services + `LEIOS_*` env moved into the `relays` group (ports unchanged). Per-network fault isolation
+> (A1–A6) + `[env] JVM_XMX=48m`. Full plan + landing:
+> [relay-unified-single-jvm.md](relay-unified-single-jvm.md).
 
 Four owner-requested changes to the fly relay (`cloud/relay-fly`, app `bean-relays`) and sentry
 (`cloud/sentry-fly`, current app `bean-sentry-preview`), plus the adoption context that reframes the
