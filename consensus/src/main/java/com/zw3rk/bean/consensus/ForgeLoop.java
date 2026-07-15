@@ -437,6 +437,29 @@ public final class ForgeLoop {
   // producer wiring (LeiosProducerService.certifyFor); never per slot.
   private volatile LeiosCertifySource leiosCertifySource = LeiosCertifySource.NONE;
 
+  /**
+   * Musashi respin — the <b>EB announcement</b> source consulted on every v2 (12-field-header)
+   * Dijkstra forge that is NOT certifying (cert XOR announce, w28). Consulted AFTER the body
+   * snapshot: the announcing RB carries a full normal tx body (rbCap); the EB carries only the
+   * mempool OVERFLOW beyond it (NodeKernel.hs:885-931 at the pin) — so the provider forges the EB
+   * from that overflow (persisting it into the local store BEFORE this header diffuses) and
+   * returns the raw CBOR {@code leios_announcement = [announced_eb(hash32),
+   * announced_eb_size(uint32)]} to embed as header field 11, or empty when there is no overflow
+   * (no EB ⇒ nil announcement — the upstream mkAndStoreEb rule). A plain functional type so
+   * consensus takes no upward dependency on the node's EB producer.
+   */
+  @FunctionalInterface
+  public interface LeiosAnnounceSource {
+    /** The encoded announcement for the RB being forged at {@code slot}, or empty (nil). */
+    Optional<byte[]> announcementFor(long slot);
+
+    /** The default: never announce (announcement = nil; the plain-RB forge). */
+    LeiosAnnounceSource NONE = slot -> Optional.empty();
+  }
+
+  // The respin announce decision (v2 non-certifying path only). Default NONE ⇒ nil announcement.
+  private volatile LeiosAnnounceSource leiosAnnounceSource = LeiosAnnounceSource.NONE;
+
   // #167 (LX1) / #168 (LX2): how the Dijkstra (arm-8) forge chooses between the 10-field and
   // 12-field Leios header_body (protocol_version + leios_certified + leios_announcement). The two
   // extra fields are part of the KES-signed bytes, so a 12-field forge is REJECTED by a still-10-
@@ -636,6 +659,15 @@ public final class ForgeLoop {
    */
   public void setLeiosCertifySource(LeiosCertifySource source) {
     this.leiosCertifySource = source == null ? LeiosCertifySource.NONE : source;
+  }
+
+  /**
+   * Install the respin {@link LeiosAnnounceSource} consulted on each v2 non-certifying Dijkstra
+   * forge (see the interface doc). {@code null} restores {@link LeiosAnnounceSource#NONE} (never
+   * announce). Set once at wiring; never per slot. Only the v2 path consults it.
+   */
+  public void setLeiosAnnounceSource(LeiosAnnounceSource source) {
+    this.leiosAnnounceSource = source == null ? LeiosAnnounceSource.NONE : source;
   }
 
   /**
@@ -880,6 +912,15 @@ public final class ForgeLoop {
             : Optional.empty();
     List<RawTx> bodyTxs = respinCert.isPresent() ? List.of() : bodyTxsSupplier.get();
     BlockBody body = forgeLeiosHeader ? null : BlockForge.body(bodyTxs);
+    // Respin announce (cert XOR announce): a NON-certifying v2 forge asks the announce source for
+    // this slot's EB announcement — consulted AFTER the body snapshot, because the announcing RB
+    // carries a FULL body and the EB carries only the mempool overflow the body packing left
+    // behind (the wiring computes that split in the body supplier). Present ⇒ header field 11
+    // carries [announced_eb, announced_eb_size]; empty (no overflow / not wired) ⇒ nil.
+    Optional<byte[]> leiosAnnouncement =
+        (forgeLeiosHeader && respinCert.isEmpty())
+            ? leiosAnnounceSource.announcementFor(slot)
+            : Optional.empty();
     long tBody = System.nanoTime(); // WP3b: body_build = supplier snapshot + BlockForge.body
 
     // 5. Body hash + block assembly, era-specific. The header_body (step 6) is identical for all
@@ -983,7 +1024,7 @@ public final class ForgeLoop {
                 protocolMajor,
                 protocolMinor,
                 respinCert.isPresent(), // leios_certified ⟺ the body carries the respin cert
-                Optional.empty()) // leios_announcement: nil — bean announces no EB (pre-#115)
+                leiosAnnouncement) // [announced_eb, size] when this RB announces an EB, else nil
             : BlockForge.headerBody(
                 blockNo,
                 slot,

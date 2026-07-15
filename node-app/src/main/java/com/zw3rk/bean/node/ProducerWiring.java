@@ -177,6 +177,22 @@ final class ProducerWiring {
   static BlockPacker.Limits blockPackingLimits(
       java.util.function.Supplier<byte[]> servedPParams,
       java.util.concurrent.atomic.AtomicBoolean warnedUnavailable) {
+    return blockPackingLimits(servedPParams, null, warnedUnavailable);
+  }
+
+  /**
+   * As above with a <b>genesis fallback</b> (WP6): a snapshot-less from-genesis producer has no
+   * served-pparams CBOR, but its shelley-genesis scalars carry the deployed maxBlockBodySize —
+   * without the fallback the packer fail-closed to empty bodies forever (the respin announcing RB
+   * must carry a FULL normal body; only CertRBs are empty).
+   */
+  static BlockPacker.Limits blockPackingLimits(
+      java.util.function.Supplier<byte[]> servedPParams,
+      com.zw3rk.bean.ledger.conway.ProtocolParams genesisFallback,
+      java.util.concurrent.atomic.AtomicBoolean warnedUnavailable) {
+    if (servedPParams == null && genesisFallback != null) {
+      return BlockPacker.Limits.from(genesisFallback);
+    }
     if (servedPParams == null) {
       warnBlockPackingFailClosed(warnedUnavailable, "no live pparams supplier");
       return BlockPacker.Limits.emptyBlockOnly();
@@ -198,6 +214,33 @@ final class ProducerWiring {
   static BlockPacker.Packed<Mempool.Tx> packMempoolSnapshotForForge(
       List<Mempool.Tx> snapshot, BlockPacker.Limits limits) {
     return packMempoolSnapshotForForge(snapshot, limits, 0);
+  }
+
+  /**
+   * WP6 — <b>THE tx-packing split seam</b> for an announcing ({@code --leios-produce}) forge:
+   * given one mempool snapshot and the body txs the packer selected, the EB share is the DISJOINT
+   * OVERFLOW — every snapshot tx the body did NOT take, in mempool order (research pin,
+   * NodeKernel.hs:885-931 at e013c2003: {@code rbTxs = take rbCap; ebTxs = drop (len rbTxs)
+   * (take (rbCap⊕ebCap))} — the announcing RB carries a full normal body; the EB carries only the
+   * overflow; the EB-side caps (12 MB closure / 13,888 refs) are applied by the EB forge itself).
+   * The single decision point: change THIS method if the upstream split ever moves again.
+   */
+  static List<Mempool.Tx> ebOverflowShare(
+      List<Mempool.Tx> snapshot, List<Mempool.Tx> bodySelected) {
+    if (bodySelected.isEmpty()) {
+      return snapshot; // nothing body-packed ⇒ everything overflows to the EB
+    }
+    java.util.Set<String> taken = new java.util.HashSet<>(bodySelected.size() * 2);
+    for (Mempool.Tx tx : bodySelected) {
+      taken.add(java.util.HexFormat.of().formatHex(tx.transaction().txId()));
+    }
+    List<Mempool.Tx> overflow = new java.util.ArrayList<>();
+    for (Mempool.Tx tx : snapshot) {
+      if (!taken.contains(java.util.HexFormat.of().formatHex(tx.transaction().txId()))) {
+        overflow.add(tx);
+      }
+    }
+    return overflow;
   }
 
   static BlockPacker.Packed<Mempool.Tx> packMempoolSnapshotForForge(
@@ -238,6 +281,16 @@ final class ProducerWiring {
   }
 
   static long liveMaxBlockBodySize(java.util.function.Supplier<byte[]> servedPParams) {
+    return liveMaxBlockBodySize(servedPParams, null);
+  }
+
+  /** As above with the WP6 genesis fallback (see {@link #blockPackingLimits}). */
+  static long liveMaxBlockBodySize(
+      java.util.function.Supplier<byte[]> servedPParams,
+      com.zw3rk.bean.ledger.conway.ProtocolParams genesisFallback) {
+    if (servedPParams == null && genesisFallback != null) {
+      return genesisFallback.maxBlockBodySize();
+    }
     if (servedPParams == null) {
       return 0;
     }
@@ -1035,6 +1088,11 @@ final class ProducerWiring {
     if (leios != null) {
       leios.startVotePulse(() -> forgeSlotClock.currentSlot(Clock.systemUTC()), running);
     }
+    // WP6: the from-genesis producer's packing limits come from the shelley-genesis scalars when
+    // no served-pparams CBOR exists (the respin announcing RB carries a FULL normal body).
+    com.zw3rk.bean.ledger.conway.ProtocolParams genesisPParams =
+        shelleyGenesis.map(com.zw3rk.bean.node.genesis.ShelleyGenesis::protocolParams)
+            .orElse(null);
     int started = 0;
     java.util.List<String> watchedPools = new java.util.ArrayList<>(); // σ-drift monitor (#35)
     for (Path keysDir : keyDirs) {
@@ -1085,13 +1143,20 @@ final class ProducerWiring {
         java.util.concurrent.atomic.AtomicBoolean warnedBlockPackingUnavailable =
             new java.util.concurrent.atomic.AtomicBoolean(false);
         java.util.function.Supplier<BlockPacker.Limits> liveBlockPackingLimits =
-            () -> blockPackingLimits(servedPParams, warnedBlockPackingUnavailable);
+            () -> blockPackingLimits(servedPParams, genesisPParams, warnedBlockPackingUnavailable);
+        // WP6: the EB share of THIS forge tick's snapshot — the disjoint overflow the body packing
+        // left behind (ebOverflowShare, the packing-split seam). Captured per pool per tick; the
+        // announce source below consumes it exactly once (getAndSet), so a forge that never
+        // consults the announce path (cert block / v1) leaves nothing stale.
+        java.util.concurrent.atomic.AtomicReference<List<Mempool.Tx>> capturedEbOverflow =
+            new java.util.concurrent.atomic.AtomicReference<>(List.of());
         java.util.function.LongFunction<List<RawTx>> pendingTxs =
             slot -> {
               List<Mempool.Tx> snapshot =
                   forgeableMempoolSnapshot(mempool, warnedRelaxedMempoolForge);
               if (snapshot.isEmpty()) {
                 capturedBody.set(List.of());
+                capturedEbOverflow.set(List.of());
                 return List.of();
               }
               BlockPacker.Limits limits = liveBlockPackingLimits.get();
@@ -1102,6 +1167,7 @@ final class ProducerWiring {
                       extraBodyBytesForForge(
                           protocolMajorForForge.getAsInt(), leiosCertSource, slot));
               capturedBody.set(packed.selected());
+              capturedEbOverflow.set(ebOverflowShare(snapshot, packed.selected()));
               int dropped = packed.droppedForSize() + packed.droppedForExUnits();
               if (dropped > 0) {
                 System.out.printf(
@@ -1137,20 +1203,10 @@ final class ProducerWiring {
                 System.out.printf(
                     "⚒️  block %d carried %d tx(s)%n", forged.blockNo(), included.size());
               }
-              // M9 T2.1/T2.3: now that we have forged an RB for this slot, forge + publish the
-              // Endorser Block that this RB announces (from the live mempool), and cast/diffuse our
-              // committee vote for any EB whose equivocation window has opened. Best-effort: a
-              // Leios
-              // hiccup must never disturb the RB forge. Done once per forged RB (NB: with N local
-              // pools forging the shared chain only one wins each slot, so onForged fires once per
-              // landed RB — exactly one EB per RB).
-              if (leios != null) {
-                try {
-                  leios.onForgeTick(forged.slot());
-                } catch (RuntimeException e) {
-                  System.err.println("leios: EB forge/vote skipped on error: " + e);
-                }
-              }
+              // WP6: the EB is now forged + announced INSIDE the RB forge (the ForgeLoop's
+              // announce source, from the tick's mempool overflow) — the old post-forge
+              // onForgeTick EB forge would double-forge, so it is gone; votes ride the dedicated
+              // slot pulse (WP5).
             };
         // #104 consolidated driver with the T1.5 (#51) from-genesis-aware consensus seed: on the
         // snapshot path forgeEpochs/seedNonces/seedEpoch/forgeStabilityWindow/forgeActiveSlotCoeff
@@ -1179,7 +1235,7 @@ final class ProducerWiring {
                 forgeableGate,
                 leiosCertSource,
                 protocolMajorForForge,
-                () -> liveMaxBlockBodySize(servedPParams),
+                () -> liveMaxBlockBodySize(servedPParams, genesisPParams),
                 leiosHeaderMode,
                 leiosHeaderDetector);
         // Musashi respin (one-shot certify): a v2 (12-field-header) Dijkstra forge extending an
@@ -1188,6 +1244,19 @@ final class ProducerWiring {
         // --leios-produce) the loop keeps its never-certify default.
         if (leiosCertifySource != null) {
           poolProducer.loop().setLeiosCertifySource(leiosCertifySource);
+        }
+        // WP6 announce arm: a non-certifying v2 forge asks for this slot's EB announcement — the
+        // service forges the EB from the tick's captured overflow (consumed once), persists it
+        // into the producer + demo stores BEFORE the header diffuses, and returns the header
+        // field 11 [announced_eb, announced_eb_size]; empty overflow ⇒ nil (no EB).
+        if (leios != null) {
+          final com.zw3rk.bean.node.leios.LeiosProducerService leiosService = leios;
+          poolProducer
+              .loop()
+              .setLeiosAnnounceSource(
+                  slot ->
+                      leiosService.announceOverflow(
+                          slot, capturedEbOverflow.getAndSet(List.of())));
         }
         poolProducers.add(poolProducer);
         // #75: capture this pool's leadership-schedule inputs (same VRF key + the raw null-on-miss

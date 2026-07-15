@@ -1,0 +1,154 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.consensus.regression;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.consensus.ForgeLoop;
+import com.zw3rk.bean.consensus.LeiosHeaderMode;
+import com.zw3rk.bean.consensus.PraosHeader;
+import com.zw3rk.bean.crypto.Ed25519;
+import com.zw3rk.bean.crypto.OperationalCert;
+import com.zw3rk.bean.crypto.Sum6Kes;
+import com.zw3rk.bean.crypto.sodium.SodiumVrf;
+import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.network.protocols.leios.LeiosCert;
+import java.io.IOException;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/**
+ * Regression (Musashi respin, WP6) — the <b>EB announce arm</b>: header field 11 {@code
+ * leios_announcement = [announced_eb(hash32), announced_eb_size(uint32)] / nil} was hard-coded nil
+ * (pre-#115), so bean could never put an EB on-chain. A v2 (12-field-header) NON-certifying forge
+ * now consults the {@link ForgeLoop.LeiosAnnounceSource} — which forges the EB from the mempool
+ * overflow and persists it before the header diffuses — and embeds its {@code [hash, size]}
+ * verbatim; cert XOR announce (a certifying forge never consults it), the v1 legacy path never
+ * consults it, and no overflow ⇒ nil.
+ */
+final class Regression_respin_announce_arm {
+
+  private static final long SLOTS_PER_KES_PERIOD = 129_600;
+  private static final int DIJKSTRA_MAJOR = 12;
+  private static final byte[] NONCE = bytes(4, 32);
+
+  @Test
+  void v2NonCertifyingForgeEmbedsTheAnnouncement(@TempDir Path dir) throws IOException {
+    ForgeLoop loop = dijkstraLoop(dir, LeiosHeaderMode.V2);
+    byte[] ebHash = bytes(0x70, 32);
+    byte[] announcement =
+        new CborWriter().writeArrayHeader(2).writeBytes(ebHash).writeUInt(1082).toByteArray();
+    loop.setLeiosAnnounceSource(slot -> Optional.of(announcement));
+
+    ForgeLoop.Forged rb =
+        loop.forgeSlot(100, NONCE, Ratio.of(1, 1), Ratio.of(1, 1)).orElseThrow();
+    PraosHeader header = PraosHeader.decode(rb.header());
+    assertFalse(header.leiosCertified(), "announcing, not certifying");
+    assertArrayEquals(
+        announcement,
+        header.leiosAnnouncement().orElseThrow(),
+        "header field 11 carries the announcement verbatim");
+    // And it decodes as [announced_eb(32), announced_eb_size].
+    CborReader r = new CborReader(MemorySegment.ofArray(header.leiosAnnouncement().get()));
+    assertEquals(2, r.readArrayHeader());
+    assertArrayEquals(ebHash, r.readByteString().toArray(ValueLayout.JAVA_BYTE));
+    assertEquals(1082, r.readUInt());
+  }
+
+  @Test
+  void certifyingForgeNeverConsultsTheAnnounceSource(@TempDir Path dir) throws IOException {
+    // cert XOR announce (w28): when the one-shot certify fires, the announce source must not even
+    // be consulted — never announce+certify in one block.
+    ForgeLoop loop = dijkstraLoop(dir, LeiosHeaderMode.V2);
+    loop.forgeSlot(100, NONCE, Ratio.of(1, 1), Ratio.of(1, 1)).orElseThrow(); // the parent
+    byte[] certBytes =
+        new LeiosCert(LeiosCert.bitfield(3, List.of(0, 1, 2)), bytes(9, 48)).encode();
+    loop.setLeiosCertifySource((slot, parentHash, parentSlot) -> Optional.of(certBytes));
+    AtomicInteger announceConsults = new AtomicInteger();
+    loop.setLeiosAnnounceSource(
+        slot -> {
+          announceConsults.incrementAndGet();
+          return Optional.of(new CborWriter().writeArrayHeader(2).writeBytes(bytes(1, 32))
+              .writeUInt(1).toByteArray());
+        });
+
+    ForgeLoop.Forged certRb =
+        loop.forgeSlot(120, NONCE, Ratio.of(1, 1), Ratio.of(1, 1)).orElseThrow();
+    PraosHeader header = PraosHeader.decode(certRb.header());
+    assertTrue(header.leiosCertified());
+    assertTrue(header.leiosAnnouncement().isEmpty(), "a certifying RB announces nothing");
+    assertEquals(0, announceConsults.get(), "the announce source was never consulted");
+  }
+
+  @Test
+  void noOverflowAndLegacyV1StayNil(@TempDir Path dir) throws IOException {
+    // Empty source (no overflow) ⇒ nil announcement.
+    ForgeLoop v2 = dijkstraLoop(dir.resolve("v2"), LeiosHeaderMode.V2);
+    v2.setLeiosAnnounceSource(slot -> Optional.empty());
+    ForgeLoop.Forged plain =
+        v2.forgeSlot(100, NONCE, Ratio.of(1, 1), Ratio.of(1, 1)).orElseThrow();
+    assertTrue(PraosHeader.decode(plain.header()).leiosAnnouncement().isEmpty());
+
+    // The v1 (10-field) legacy path never consults the source at all.
+    AtomicInteger consults = new AtomicInteger();
+    ForgeLoop v1 = dijkstraLoop(dir.resolve("v1"), LeiosHeaderMode.V1);
+    v1.setLeiosAnnounceSource(
+        slot -> {
+          consults.incrementAndGet();
+          return Optional.empty();
+        });
+    v1.forgeSlot(100, NONCE, Ratio.of(1, 1), Ratio.of(1, 1)).orElseThrow();
+    assertEquals(0, consults.get(), "the v1 legacy path never consults the announce source");
+  }
+
+  // ---- helpers ---------------------------------------------------------------------------------
+
+  private static ForgeLoop dijkstraLoop(Path dir, LeiosHeaderMode mode) throws IOException {
+    Sum6Kes.SignKey kes = Sum6Kes.genKey(bytes(1, Sum6Kes.SEED_SIZE));
+    byte[] kesVkey = Sum6Kes.verificationKey(kes);
+    byte[] coldSecret = bytes(2, Ed25519.SECRET_KEY_SIZE);
+    byte[] coldVkey = Ed25519.derivePublicKey(coldSecret);
+    SodiumVrf.KeyPair vrf = SodiumVrf.keypairFromSeed(bytes(3, SodiumVrf.SEED_SIZE));
+    OperationalCert opcert = OperationalCert.issue(coldSecret, kesVkey, 0, 0);
+    com.zw3rk.bean.storage.ChainDb chainDb =
+        new com.zw3rk.bean.storage.ChainDb(
+            new com.zw3rk.bean.storage.ImmutableDb(dir.resolve("immutable")), 2160);
+    ForgeLoop loop =
+        new ForgeLoop(chainDb, vrf, coldVkey, opcert, kes, SLOTS_PER_KES_PERIOD, DIJKSTRA_MAJOR, 0);
+    loop.setLeiosHeaderMode(mode);
+    return loop;
+  }
+
+  private static byte[] bytes(int b, int n) {
+    byte[] a = new byte[n];
+    for (int i = 0; i < n; i++) {
+      a[i] = (byte) (b + i);
+    }
+    return a;
+  }
+}

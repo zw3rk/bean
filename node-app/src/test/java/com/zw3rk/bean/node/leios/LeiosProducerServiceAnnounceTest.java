@@ -1,0 +1,171 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.leios;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.consensus.leios.LeiosParams;
+import com.zw3rk.bean.consensus.leios.PoolStake;
+import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.ProtocolParams;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.UtxoEntry;
+import com.zw3rk.bean.network.protocols.leios.LeiosProducerStore;
+import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch;
+import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import org.junit.jupiter.api.Test;
+
+/**
+ * WP6 — {@link LeiosProducerService#announceOverflow}: the EB is forged from the mempool
+ * <b>overflow</b> the RB body left behind, persisted (producer store + demo relay store) BEFORE the
+ * announcing header diffuses, and the returned header field 11 carries {@code [announced_eb =
+ * Blake2b256(fixed-width demo EB bytes), announced_eb_size = the structured leiosEbBytesSize]}. No
+ * overflow ⇒ empty (no EB, nil announcement — the upstream {@code mkAndStoreEb} rule).
+ */
+final class LeiosProducerServiceAnnounceTest {
+
+  private static final LeiosParams PARAMS =
+      new LeiosParams(1, 4, 40, 90_000, 65_536, 12_000_000, 1, 1, 3, 4);
+
+  private static byte[] pool(int n) {
+    byte[] b = new byte[28];
+    for (int i = 0; i < 28; i++) {
+      b[i] = (byte) (n + i);
+    }
+    return b;
+  }
+
+  private static byte[] filled(int n, int b) {
+    byte[] a = new byte[n];
+    java.util.Arrays.fill(a, (byte) b);
+    return a;
+  }
+
+  private static byte[] standaloneTx(byte[] inputId) {
+    byte[] body =
+        new com.zw3rk.bean.cbor.CborWriter()
+            .writeMapHeader(3)
+            .writeUInt(0)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(inputId)
+            .writeUInt(0)
+            .writeUInt(1)
+            .writeArrayHeader(1)
+            .writeMapHeader(2)
+            .writeUInt(0)
+            .writeBytes(filled(29, 0x10))
+            .writeUInt(1)
+            .writeUInt(5000)
+            .writeUInt(2)
+            .writeUInt(0)
+            .toByteArray();
+    byte[] wits = new com.zw3rk.bean.cbor.CborWriter().writeMapHeader(0).toByteArray();
+    return new com.zw3rk.bean.cbor.CborWriter()
+        .writeArrayHeader(4)
+        .writeEncoded(body)
+        .writeEncoded(wits)
+        .writeBool(true)
+        .writeNull()
+        .toByteArray();
+  }
+
+  /** An armed (full-validation) mempool holding one spendable tx per given input id. */
+  private static Mempool armedMempool(byte[]... inputs) {
+    Map<Transaction.Input, UtxoEntry> tip = new HashMap<>();
+    for (byte[] in : inputs) {
+      tip.put(new Transaction.Input(in, 0), UtxoEntry.ofCoin(5000));
+    }
+    Mempool mempool = new Mempool(tip, new ProtocolParams(0, 0), -1, 1 << 20);
+    for (byte[] in : inputs) {
+      mempool.add(Mempool.Tx.decode(standaloneTx(in)));
+    }
+    return mempool;
+  }
+
+  @Test
+  void overflowForgesStoresAndAnnouncesTheEb() {
+    byte[] p0 = pool(1);
+    Mempool mempool = armedMempool(filled(32, 0x0A), filled(32, 0x0B));
+    LeiosProducerService svc =
+        LeiosProducerService.build(
+                List.of(new PoolStake(p0, 100)),
+                List.of(p0),
+                PARAMS,
+                mempool,
+                new LeiosProducerStore())
+            .orElseThrow();
+    LeiosRelayStore demo = svc.enableDemoWire();
+
+    List<Mempool.Tx> overflow = mempool.snapshot();
+    assertEquals(2, overflow.size());
+    long slot = 500;
+    byte[] announcement = svc.announceOverflow(slot, overflow).orElseThrow();
+
+    // [announced_eb(32), announced_eb_size] — the announced hash is the DEMO wire hash and the
+    // size is the structured formula, both recomputable from the demo store's own EB.
+    CborReader r = new CborReader(MemorySegment.ofArray(announcement));
+    assertEquals(2, r.readArrayHeader());
+    byte[] announcedHash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    long announcedSize = r.readUInt();
+    var point =
+        new com.zw3rk.bean.network.protocols.leios.demo.DemoPoint(slot, announcedHash);
+    DemoLeiosFetch.Block served = demo.block(point).orElseThrow();
+    assertArrayEquals(
+        announcedHash, served.computeEbHash(), "announced_eb = Blake2b256(demo EB bytes)");
+    assertEquals(
+        DemoLeiosFetch.announcedEbSize(served.references()),
+        announcedSize,
+        "announced_eb_size = the structured leiosEbBytesSize, not the wire-body length");
+    assertEquals(2, served.references().size(), "the EB carries the whole overflow");
+    // Persisted BEFORE the header diffuses: the closure is pullable from the demo store already.
+    assertTrue(demo.hasTxs(point), "the EB tx closure is stored + offerable");
+    assertEquals(2, demo.txsForSlot(slot).orElseThrow().size());
+    // The overflow txs left the mempool (the forge-drain rule).
+    assertEquals(0, mempool.snapshot().size(), "the EB forge drained the packed overflow");
+  }
+
+  @Test
+  void emptyOverflowAnnouncesNothing() {
+    byte[] p0 = pool(1);
+    Mempool mempool = armedMempool(filled(32, 0x0C));
+    LeiosProducerService svc =
+        LeiosProducerService.build(
+                List.of(new PoolStake(p0, 100)),
+                List.of(p0),
+                PARAMS,
+                mempool,
+                new LeiosProducerStore())
+            .orElseThrow();
+    svc.enableDemoWire();
+
+    // The body took everything — no overflow ⇒ no EB, nil announcement (mkAndStoreEb), and the
+    // mempool is left untouched (those txs are the RB body's).
+    Optional<byte[]> announcement = svc.announceOverflow(700, List.of());
+    assertTrue(announcement.isEmpty(), "no overflow ⇒ no announcement");
+    assertEquals(1, mempool.snapshot().size(), "the body-bound tx stays for the RB packer");
+  }
+}

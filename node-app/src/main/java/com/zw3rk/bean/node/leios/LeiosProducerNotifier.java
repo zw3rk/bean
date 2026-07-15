@@ -48,6 +48,12 @@ public final class LeiosProducerNotifier {
   private final java.util.concurrent.atomic.AtomicBoolean warnedRelaxedMempool =
       new java.util.concurrent.atomic.AtomicBoolean(false);
 
+  /**
+   * The maximum tx references per EB — upstream {@code maxTxsPerEb} (the 500 KB {@code
+   * maxMsgLeiosBlockBytesSize} EB-structure ceiling over the minimal 36-byte item; ≈13,888).
+   */
+  static final int MAX_TXS_PER_EB = 13_888;
+
   public LeiosProducerNotifier(Mempool mempool, LeiosProducerStore store, long maxEbTxBytes) {
     if (maxEbTxBytes < 0) {
       throw new IllegalArgumentException("maxEbTxBytes must be non-negative: " + maxEbTxBytes);
@@ -64,6 +70,18 @@ public final class LeiosProducerNotifier {
    * @param slot the slot of the RB announcing this EB (rides the announcement)
    */
   public Optional<EndorserBlock> onForgeTick(long slot) {
+    // Snapshot once so references and raw bodies stay index-aligned (the mempool is concurrent).
+    return forgeFrom(slot, mempool.snapshot());
+  }
+
+  /**
+   * Forge and publish the EB for the RB being forged at {@code slot}, from the given
+   * <b>candidate</b> txs — on the respin packing rule the candidates are the mempool OVERFLOW the
+   * RB-body packing left behind (disjoint from the body txs, same snapshot, mempool order;
+   * NodeKernel.hs:885-931). No candidates ⇒ no EB ⇒ no announcement. Caps the EB at {@link
+   * #MAX_TXS_PER_EB} references (the 500 KB EB-structure ceiling) on top of the byte budget.
+   */
+  public Optional<EndorserBlock> forgeFrom(long slot, List<Mempool.Tx> candidates) {
     if (!mempool.isFullValidationEnabled()) {
       if (warnedRelaxedMempool.compareAndSet(false, true)) {
         System.err.println(
@@ -72,8 +90,8 @@ public final class LeiosProducerNotifier {
       }
       return Optional.empty();
     }
-    // Snapshot once so references and raw bodies stay index-aligned (the mempool is concurrent).
-    List<Mempool.Tx> snapshot = mempool.snapshot();
+    List<Mempool.Tx> snapshot =
+        candidates.size() > MAX_TXS_PER_EB ? candidates.subList(0, MAX_TXS_PER_EB) : candidates;
     List<EndorserBlock.TxRef> refs = new ArrayList<>(snapshot.size());
     List<byte[]> bodies = new ArrayList<>(snapshot.size());
     List<byte[]> ids =

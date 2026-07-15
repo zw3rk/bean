@@ -2821,7 +2821,9 @@ public final class FullNodeMain {
    * (upstream {@code lVoteWindowSlots=4}); τ=3/4 quorum by weight; σ_c=1/1 — the whole staked set
    * is the committee (the upstream "everyone votes" scheme, one seat per {@code nesPd} pool). The
    * forge-side {@code minCertificationGap=10} is the {@link LeiosParams#MIN_CERTIFICATION_GAP}
-   * constant, not a field. {@code L_diff=40} keeps a wide legacy cert-inclusion window (only the
+   * constant, not a field. {@code S_EB-tx = 12,000,000} is the upstream {@code
+   * leiosEBMaxClosureSize} (the EB-side overflow budget; the 13,888-ref structure cap rides the
+   * EB forge). {@code L_diff=40} keeps a wide legacy cert-inclusion window (only the
    * pre-respin slot-keyed cert path reads it). PIN-AT-BUILD: the values follow the upstream
    * prototype constants; the arithmetic is stable. Used only when {@code --leios-produce} is set.
    */
@@ -2857,7 +2859,7 @@ public final class FullNodeMain {
   }
 
   private static LeiosParams devnetLeiosParams() {
-    return new LeiosParams(1, 4, 40, 90_000, 65_536, 10_000_000, 1, 1, 3, 4);
+    return new LeiosParams(1, 4, 40, 90_000, 65_536, 12_000_000, 1, 1, 3, 4);
   }
 
   /**

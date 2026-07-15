@@ -144,6 +144,35 @@ public sealed interface DemoLeiosFetch {
     return w.toByteArray();
   }
 
+  /**
+   * The <b>announced</b> {@code announced_eb_size} of an EB (header field 11's second element) —
+   * upstream's structured {@code leiosEbBytesSize} (LeiosDemoTypes.hs:634-649), NOT the byte
+   * length of the (fixed-width) wire body: {@code cborIntBytesSize(n) + Σ(34 +
+   * cborIntBytesSize(txSize))} where {@code cborIntBytesSize} is the MINIMAL uint head width
+   * (1/2/3/5 bytes) and 34 = a 32-byte hash's bytestring encoding (2-byte head + 32).
+   */
+  public static long announcedEbSize(List<TxRef> references) {
+    long size = cborIntBytesSize(references.size());
+    for (TxRef r : references) {
+      size += 34 + cborIntBytesSize(r.txSize());
+    }
+    return size;
+  }
+
+  /** Upstream {@code cborIntBytesSize}: the minimal CBOR uint encoding width incl. the head. */
+  private static long cborIntBytesSize(long n) {
+    if (n < 24) {
+      return 1;
+    }
+    if (n < 0x100) {
+      return 2;
+    }
+    if (n < 0x10000) {
+      return 3;
+    }
+    return 5;
+  }
+
   /** {@code [2, point, bitmaps]} — request the EB's transactions selected by {@code bitmaps}. */
   record BlockTxsRequest(DemoPoint point, List<ChunkBitmap> bitmaps) implements DemoLeiosFetch {
     public BlockTxsRequest {
