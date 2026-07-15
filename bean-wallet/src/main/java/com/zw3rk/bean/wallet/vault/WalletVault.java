@@ -22,6 +22,8 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -182,11 +184,37 @@ public final class WalletVault {
   // ---- internals -----------------------------------------------------------
 
   private static byte[] deriveKey(char[] passphrase, byte[] salt) {
-    byte[] pw = new String(passphrase).getBytes(StandardCharsets.UTF_8);
+    // Encode the passphrase into a wipeable byte[] rather than `new String(passphrase)`: a String
+    // is
+    // immutable and cannot be zeroized, leaving the passphrase recoverable from the heap until GC
+    // (finding D5 / KEY-02). The intermediate buffer is wiped in the finally.
+    byte[] pw = encodeUtf8(passphrase);
     try {
       return SCrypt.generate(pw, salt, SCRYPT_N, SCRYPT_R, SCRYPT_P, KEY_LEN);
     } finally {
       Arrays.fill(pw, (byte) 0);
+    }
+  }
+
+  /**
+   * Encode {@code chars} to UTF-8 in a byte[] without ever constructing an immutable {@code String}
+   * (finding D5 / KEY-02). The encoder's backing buffer is wiped before returning, so the only live
+   * copy of the encoded secret is the returned array — which the caller wipes after use.
+   *
+   * <p>Package-private for test visibility.
+   */
+  static byte[] encodeUtf8(char[] chars) {
+    CharBuffer cb = CharBuffer.wrap(chars);
+    ByteBuffer bb = StandardCharsets.UTF_8.encode(cb);
+    try {
+      byte[] out = new byte[bb.remaining()];
+      bb.get(out);
+      return out;
+    } finally {
+      // Zero the encoder's (possibly over-allocated) heap buffer that transiently held the bytes.
+      if (bb.hasArray()) {
+        Arrays.fill(bb.array(), (byte) 0);
+      }
     }
   }
 
@@ -198,7 +226,11 @@ public final class WalletVault {
   }
 
   private static byte[] serialize(List<StoredWallet> wallets) throws IOException {
-    ByteArrayOutputStream bos = new ByteArrayOutputStream();
+    // The serializer's backing buffer holds every wallet secret (mnemonics) in plaintext. Use a
+    // wipeable buffer and zero it once we've copied out the plaintext, so the secrets don't linger
+    // in a dead ByteArrayOutputStream on the heap (finding D5 / KEY-02). The returned copy is the
+    // plaintext the caller (save) wipes after encryption.
+    WipeableByteArrayOutputStream bos = new WipeableByteArrayOutputStream();
     try (DataOutputStream out = new DataOutputStream(bos)) {
       out.writeInt(wallets.size());
       for (StoredWallet w : wallets) {
@@ -206,8 +238,28 @@ public final class WalletVault {
         out.writeUTF(w.kind().name());
         out.writeUTF(w.secret());
       }
+      out.flush();
+      return bos.toByteArray();
+    } finally {
+      bos.wipe();
     }
-    return bos.toByteArray();
+  }
+
+  /**
+   * A {@link ByteArrayOutputStream} whose backing buffer can be zeroed after use, so plaintext
+   * secrets it held do not survive on the heap (finding D5 / KEY-02). Package-private for tests.
+   */
+  static final class WipeableByteArrayOutputStream extends ByteArrayOutputStream {
+    /** Zero the backing buffer and reset the count. */
+    void wipe() {
+      Arrays.fill(buf, (byte) 0);
+      count = 0;
+    }
+
+    /** Test-only view of the backing array (to assert it was zeroed). */
+    byte[] internalBuffer() {
+      return buf;
+    }
   }
 
   private static List<StoredWallet> deserialize(byte[] plaintext) throws IOException {

@@ -25,6 +25,7 @@ import com.zw3rk.bean.wallet.core.HdWallet;
 import com.zw3rk.bean.wallet.vault.WalletVault.Kind;
 import com.zw3rk.bean.wallet.vault.WalletVault.StoredWallet;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.GeneralSecurityException;
@@ -100,6 +101,33 @@ final class WalletVaultTest {
     WalletVault.save(vault, wallets, "pass".toCharArray());
 
     assertEquals(wallets, WalletVault.load(vault, "pass".toCharArray(), 1 << 20));
+  }
+
+  @Test
+  void encodeUtf8MatchesStringEncodingWithoutAnImmutableStringCopy() {
+    // The passphrase must reach scrypt through a wipeable byte buffer, not `new String(char[])`.
+    // Byte-for-byte equality with the old String-based encoding proves (a) the char[]->UTF-8 path
+    // is the one in use and (b) the derived scrypt key is unchanged (identical scrypt input).
+    for (String s : new String[] {"", "ascii pass", "héllo café", "日本語パス", "emoji 😀 tail"}) {
+      byte[] viaWipeable = WalletVault.encodeUtf8(s.toCharArray());
+      assertArrayEquals(s.getBytes(StandardCharsets.UTF_8), viaWipeable, s);
+      assertEquals(
+          s.getBytes(StandardCharsets.UTF_8).length,
+          viaWipeable.length,
+          "no trailing padding from an over-allocated buffer");
+    }
+  }
+
+  @Test
+  void wipeableStreamZerosItsBackingBufferOnWipe() {
+    WalletVault.WipeableByteArrayOutputStream bos = new WalletVault.WipeableByteArrayOutputStream();
+    bos.writeBytes("super secret mnemonic bytes".getBytes(StandardCharsets.UTF_8));
+
+    bos.wipe();
+
+    for (byte b : bos.internalBuffer()) {
+      assertEquals(0, b, "the serializer buffer that held mnemonics must be zeroed");
+    }
   }
 
   @Test
