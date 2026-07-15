@@ -63,8 +63,29 @@ public final class LeiosVoteTally {
   private final long tauNum;
   private final long tauDen;
 
-  /** Accepted votes: seat → 48-byte signature, kept sorted so the aggregate is deterministic. */
-  private final TreeMap<Integer, byte[]> signatures = new TreeMap<>();
+  /**
+   * Accepted votes: <b>network</b> seat (the {@code voter_id} the vote asserts, used for the cert
+   * bitfield) → the accepted vote, kept sorted so the aggregate is deterministic.
+   */
+  private final TreeMap<Integer, Accepted> signatures = new TreeMap<>();
+
+  /**
+   * The <b>local</b> committee seats already credited (WP16 dedup by signer identity): a pool that
+   * signs cannot be counted twice even if it (maliciously) claims two different network seats.
+   */
+  private final java.util.Set<Integer> countedSigners = new java.util.HashSet<>();
+
+  /**
+   * WP16 — one accepted vote: the 48-byte signature, plus the <b>local</b> committee seat of the
+   * pool that actually signed it ({@code signerSeat}), recovered by which committee key verified
+   * the signature. This is separate from the map key (the network {@code voter_id}): when bean's
+   * committee ordering differs from the network's — a small per-pool σ drift permutes adjacent
+   * near-equal-weight seats — the pool that signed at network seat {@code voter_id} sits at a
+   * DIFFERENT local seat. The weight is charged to {@code signerSeat} (the true signer), while the
+   * cert bitfield bit is the network {@code voter_id} the verifier will resolve against ITS
+   * committee. See {@link #offer}.
+   */
+  private record Accepted(int signerSeat, byte[] signature) {}
 
   /**
    * @param committee the epoch committee the announcing RB was observed under
@@ -107,10 +128,24 @@ public final class LeiosVoteTally {
   }
 
   /**
-   * Offer a received vote: accepted iff it targets this RB, its seat resolves on the committee,
-   * its signature verifies over the 34-byte preimage under that seat's key, and the seat has not
-   * voted yet. Invalid votes are dropped (returning {@code false}), never fatal — the upstream
-   * receipt rule.
+   * Offer a received vote: accepted iff it targets this RB, its {@code voter_id} is in committee
+   * range, its signature verifies under <b>some</b> committee key, and neither its network seat nor
+   * the pool that signed it has been counted yet. Invalid votes are dropped (returning {@code
+   * false}), never fatal — the upstream receipt rule.
+   *
+   * <p><b>WP16 — signer-identity recovery.</b> The wire vote is {@code [rbHash, voter_id, sig]}
+   * where {@code voter_id} is the signer's seat in the <b>network's</b> committee. Bean derives its
+   * committee from the same {@code nesPd} but its per-pool active stake (the frozen {@code set}
+   * snapshot) drifts slightly from the network's — enough to permute a handful of adjacent
+   * near-equal-weight seats (live magic-164: 9 of 42 seats mis-ordered, so ~12% of signer weight
+   * was dropped and the tally plateaued at ~64% &lt; τ=75% even when bean tracked the exact
+   * certified RB). The committee MEMBERSHIP is identical, only the order differs, so the signer is
+   * always ON bean's committee — at some local seat. Recover it: verify against {@code
+   * committeeKeys[voter_id]} first (the fast path, correct for the majority of seats); on failure,
+   * find the local seat whose key verifies the signature (BLS is unforgeable, so at most one does).
+   * Charge the weight to that recovered signer, but keep the network {@code voter_id} as the cert
+   * bitfield bit — a verifier resolves that bit against ITS committee, where {@code voter_id} maps
+   * back to this same pool, so the cert stays network-valid ({@code verifyLeiosCert}).
    */
   public boolean offer(DemoLeiosNotify.Vote vote) {
     if (!Arrays.equals(vote.rbHash(), rbHash)) {
@@ -118,16 +153,61 @@ public final class LeiosVoteTally {
     }
     int voterId = vote.voterId();
     if (voterId < 0 || voterId >= committee.size()) {
-      return false; // SignerNotInCommittee
+      return false; // SignerNotInCommittee (voter_id past the committee bound)
     }
     if (signatures.containsKey(voterId)) {
-      return false; // AlreadyKnown — one vote per seat
+      return false; // AlreadyKnown — one vote per network seat
     }
-    if (!BlsVote.verifyDemoVote(committeeKeys.get(voterId), preimage, vote.signature())) {
-      return false; // InvalidSignature
+    int signerSeat = resolveSignerSeat(voterId, vote.signature());
+    if (signerSeat < 0) {
+      return false; // InvalidSignature — no committee key verifies it (forged or wrong message)
     }
-    signatures.put(voterId, vote.signature());
+    if (!countedSigners.add(signerSeat)) {
+      return false; // this pool already signed (under another claimed seat) — count it once
+    }
+    signatures.put(voterId, new Accepted(signerSeat, vote.signature()));
     return true;
+  }
+
+  /**
+   * WP16 — the local committee seat of the pool that signed {@code signature}, or {@code -1} if no
+   * committee key verifies it (or only an implausibly-distant one does). Tries {@code
+   * committeeKeys[voterId]} first (the fast path, correct whenever bean's seat order agrees with the
+   * network's here), then the remaining seats. BLS makes the verifying key unique.
+   *
+   * <p><b>Bounded recovery.</b> A σ-drift permutation only ever reorders pools of <em>near-equal
+   * weight</em> (the reward drift that permutes them is a fraction of a percent; live magic-164
+   * gaps were &lt; 0.15%). So a recovered seat is accepted only when its stake is within {@link
+   * #DRIFT_STAKE_TOLERANCE_PPM} of the claimed seat's stake. A signature that verifies against a
+   * distant-weight seat is an inconsistent (voter_id ≠ signer) vote — a replay under a foreign
+   * seat — and is rejected as malformed, so recovery never accepts a vote that would poison the
+   * assembled cert.
+   */
+  private int resolveSignerSeat(int voterId, byte[] signature) {
+    if (BlsVote.verifyDemoVote(committeeKeys.get(voterId), preimage, signature)) {
+      return voterId; // fast path: bean's seat order agrees with the network here
+    }
+    long claimedStake = committee.member(voterId).map(LeiosCommittee.Member::stake).orElse(0L);
+    for (int seat = 0; seat < committeeKeys.size(); seat++) {
+      if (seat != voterId
+          && BlsVote.verifyDemoVote(committeeKeys.get(seat), preimage, signature)) {
+        long signerStake = committee.member(seat).map(LeiosCommittee.Member::stake).orElse(0L);
+        return withinDriftTolerance(claimedStake, signerStake)
+            ? seat // recovered: a near-equal-weight σ-drift permutation of this seat
+            : -1; // verified but implausibly distant in weight — inconsistent/malformed, reject
+      }
+    }
+    return -1;
+  }
+
+  /** Max relative stake gap a σ-drift permutation can span (parts-per-million of the stake). */
+  private static final long DRIFT_STAKE_TOLERANCE_PPM = 10_000; // 1%
+
+  /** Whether two seats' stakes are close enough to be a plausible σ-drift permutation. */
+  private static boolean withinDriftTolerance(long claimedStake, long signerStake) {
+    long gap = Math.abs(signerStake - claimedStake);
+    long bound = Math.max(claimedStake, signerStake) / 1_000_000L * DRIFT_STAKE_TOLERANCE_PPM;
+    return gap <= bound;
   }
 
   /** Number of accepted votes so far. */
@@ -145,13 +225,27 @@ public final class LeiosVoteTally {
     if (signatures.isEmpty() || committee.totalActiveStake() == 0) {
       return 0.0;
     }
-    return (double) committee.signedStake(signatures.keySet()) / committee.totalActiveStake();
+    return (double) committee.signedStake(signerSeats()) / committee.totalActiveStake();
   }
 
   /** Whether the accepted seats' cumulative stake weight has reached τ ({@code ≥ τ·total}). */
   public boolean hasQuorum() {
-    return !signatures.isEmpty()
-        && committee.reachesQuorum(signatures.keySet(), tauNum, tauDen);
+    return !signatures.isEmpty() && committee.reachesQuorum(signerSeats(), tauNum, tauDen);
+  }
+
+  /**
+   * WP16 — the <b>local</b> seats of the pools that actually signed (the recovered signer seats),
+   * for the weight/quorum sum. Distinct from the network {@code voter_id}s the cert bitfield uses:
+   * a σ-drift-permuted signer contributes its true pool's weight (its local seat), while the cert
+   * still names the network seat the vote asserted. Equal to the keys on the correctly-ordered
+   * majority.
+   */
+  private java.util.List<Integer> signerSeats() {
+    java.util.List<Integer> seats = new java.util.ArrayList<>(signatures.size());
+    for (Accepted a : signatures.values()) {
+      seats.add(a.signerSeat());
+    }
+    return seats;
   }
 
   /**
@@ -162,8 +256,15 @@ public final class LeiosVoteTally {
     if (!hasQuorum()) {
       return Optional.empty();
     }
+    // The bitfield names the NETWORK seats (the voter_ids the votes asserted), so a verifier
+    // resolves each bit against ITS committee back to the signing pool (WP16). The aggregate is the
+    // G1 point-sum of the accepted signatures.
     byte[] bitfield = LeiosCert.bitfield(committee.size(), signatures.keySet());
-    byte[] aggregate = BlsVote.aggregateSignatures(new ArrayList<>(signatures.values()));
+    List<byte[]> sigs = new ArrayList<>(signatures.size());
+    for (Accepted a : signatures.values()) {
+      sigs.add(a.signature());
+    }
+    byte[] aggregate = BlsVote.aggregateSignatures(sigs);
     return Optional.of(new LeiosCert(bitfield, aggregate));
   }
 
