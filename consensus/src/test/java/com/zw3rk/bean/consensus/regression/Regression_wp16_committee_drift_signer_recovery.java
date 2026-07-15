@@ -205,6 +205,11 @@ final class Regression_wp16_committee_drift_signer_recovery {
         SIGNER_NETWORK_SEATS.length,
         accepted,
         "every on-chain signer is recovered by identity despite the seat permutation");
+    // WP16-instr: exactly the 5 signed-but-permuted seats (26,33,35,36,37) needed recovery; the
+    // other 25 took the fast path; none was too weight-distant to place.
+    assertEquals(5, tally.recoveredCount(), "the 5 signed permuted seats recovered by identity");
+    assertEquals(0, tally.unrecoverableCount(), "no signer was too weight-distant to place");
+    assertEquals(0, tally.invalidCount(), "every offered vote verified against a committee key");
     assertTrue(tally.hasQuorum(), "recovered weight crosses τ=3/4 (was 63.95% without recovery)");
     assertTrue(
         tally.signedWeightFraction() >= 0.75,

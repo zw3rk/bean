@@ -244,6 +244,10 @@ public final class LeiosProducerService {
    * mutated only under {@link #offer}'s monitor; the encoded certificate is also stashed lock-free
    * for the forge thread. {@code localVoted} enforces at-most-one cast per (local pool, RB).
    */
+  /** WP16-instr: a per-RB tally snapshot for the status line + the why-not-quorum breakdown. */
+  private record TallyStat(
+      int signers, int recovered, int unrecoverable, int invalid, double fraction) {}
+
   private static final class RbContext {
     final long announceSlot;
     final byte[] rbHash;
@@ -298,6 +302,18 @@ public final class LeiosProducerService {
      */
     synchronized double tallyFraction() {
       return tally == null ? 0.0 : tally.signedWeightFraction();
+    }
+
+    /** WP16-instr: a torn-free snapshot of this RB's tally counters (read under the monitor). */
+    synchronized TallyStat tallyStat() {
+      return tally == null
+          ? new TallyStat(0, 0, 0, 0, 0.0)
+          : new TallyStat(
+              tally.collectedCount(),
+              tally.recoveredCount(),
+              tally.unrecoverableCount(),
+              tally.invalidCount(),
+              tally.signedWeightFraction());
     }
 
     /** Re-bind the tally to the committee in force (a no-op while it is unchanged). */
@@ -685,6 +701,9 @@ public final class LeiosProducerService {
                   // repeatedly costing live debugging time. Print it periodically off the pulse.
                   if (statusLogDue(lastPulseTickMillis)) {
                     System.out.println("🌿 leios status (periodic) — " + status());
+                    // WP16-instr: the per-RB tally dump — so an operator can grep an on-chain
+                    // cert's announcer hash and see whether bean tallies it, and at what %.
+                    System.out.println(tallyDump());
                   }
                 } catch (Throwable t) {
                   // WP8: NOTHING may kill the pulse silently — a dead pulse froze all voting on
@@ -1017,26 +1036,47 @@ public final class LeiosProducerService {
   public String status() {
     long pulseAge =
         lastPulseTickMillis == 0 ? -1 : System.currentTimeMillis() - lastPulseTickMillis;
-    // WP15 introspection: the closest-to-quorum tally among live contexts — so a near-miss
-    // (e.g. 72% < τ=75%) is measurable from the log instead of an opaque "certs ready=0".
+    // WP15/WP16 introspection: the closest-to-quorum tally among live contexts + its recovery
+    // breakdown — so a near-miss (e.g. 72% < τ=75%) AND whether identity-recovery is firing are
+    // both measurable from the log instead of an opaque "certs ready=0".
     RbContext best = null;
     double bestFraction = 0.0;
+    long recoveredTotal = 0;
+    long unrecoverableTotal = 0;
     for (RbContext ctx : byRbHash.values()) {
-      double f = ctx.tallyFraction();
-      if (f > bestFraction) {
-        bestFraction = f;
+      TallyStat s = ctx.tallyStat();
+      recoveredTotal += s.recovered();
+      unrecoverableTotal += s.unrecoverable();
+      if (s.fraction() > bestFraction) {
+        bestFraction = s.fraction();
         best = ctx;
       }
     }
-    String bestTally =
-        best == null
-            ? "none"
-            : String.format("rb %s %.1f%%", shortHex(best.rbHash), bestFraction * 100.0);
+    String bestTally = "none";
+    if (best != null) {
+      final RbContext bestRb = best;
+      TallyStat s = bestRb.tallyStat();
+      // WP16 why-not-quorum: the best RB's hash + %, its signers-counted, its recovered/dropped
+      // split, AND whether bean's SELECTED TIP is this RB's announcer (the vote-gate condition) —
+      // so a fork/latency fragmentation (best RB ≠ bean's tip's announcer ≠ the cohort's target)
+      // is distinguishable from a recovery shortfall on the RIGHT RB.
+      boolean isTip =
+          selectedTipHash.get().map(t -> java.util.Arrays.equals(t, bestRb.rbHash)).orElse(false);
+      bestTally =
+          String.format(
+              "rb %s %.1f%% (signers=%d recovered=%d dropped=%d %s)",
+              shortHex(bestRb.rbHash),
+              s.fraction() * 100.0,
+              s.signers(),
+              s.recovered(),
+              s.unrecoverable(),
+              isTip ? "is-bean-tip" : "NOT-bean-tip");
+    }
     return String.format(
         "leios: EBs forged=%d received=%d | RBs announced=%d | votes cast=%d received=%d"
-            + " (unknown-rb=%d) | certs ready=%d | best-tally=%s | vote-skips:"
-            + " tip-not-announcer=%d no-closure=%d window-missed=%d no-local-seat=%d"
-            + " expired-backlog=%d | pulse-age=%dms",
+            + " (unknown-rb=%d) | certs ready=%d | best-tally=%s | recovered=%d"
+            + " dropped-unrecoverable=%d | vote-skips: tip-not-announcer=%d no-closure=%d"
+            + " window-missed=%d no-local-seat=%d expired-backlog=%d | pulse-age=%dms",
         ebsForged.get(),
         ebsReceived.get(),
         rbAnnounced.get(),
@@ -1045,12 +1085,49 @@ public final class LeiosProducerService {
         votesForUnknownRb.get(),
         byRbHash.values().stream().filter(c -> c.certificate != null).count(),
         bestTally,
+        recoveredTotal,
+        unrecoverableTotal,
         skipTipNotAnnouncer.get(),
         skipNoClosure.get(),
         skipWindowMissed.get(),
         skipNoLocalSeat.get(),
         skipExpiredBacklog.get(),
         pulseAge);
+  }
+
+  /**
+   * WP16-instr: a per-RB tally dump for the periodic status — every live announcing RB with a
+   * non-empty tally, its hash + %, signers-counted, recovered/dropped split, and whether it is
+   * bean's selected tip's announcer. The DECISIVE cross-check: an operator polls KleioScan for an
+   * on-chain cert's announcer (its parent RB hash) and greps this dump for THAT hash — if bean
+   * never lists it, bean is not tallying the canonical announcer (fragmentation, case A); if bean
+   * lists it below 75%, recovery is under-counting on the right RB (case B).
+   */
+  public String tallyDump() {
+    java.util.List<RbContext> live = new java.util.ArrayList<>(byRbHash.values());
+    live.sort((a, b) -> Double.compare(b.tallyFraction(), a.tallyFraction()));
+    StringBuilder sb = new StringBuilder("🔎 leios tallies (top by weight):");
+    int shown = 0;
+    for (RbContext ctx : live) {
+      TallyStat s = ctx.tallyStat();
+      if (s.signers() == 0) {
+        continue; // no votes yet — nothing to discriminate
+      }
+      boolean isTip =
+          selectedTipHash.get().map(t -> java.util.Arrays.equals(t, ctx.rbHash)).orElse(false);
+      sb.append(
+          String.format(
+              "%n  rb=%s slot=%d %.1f%% signers=%d recovered=%d dropped=%d%s",
+              hex(ctx.rbHash), ctx.announceSlot, s.fraction() * 100.0, s.signers(),
+              s.recovered(), s.unrecoverable(), isTip ? " [bean-tip]" : ""));
+      if (++shown >= 12) {
+        break; // bound the dump
+      }
+    }
+    if (shown == 0) {
+      sb.append(" (none with votes yet)");
+    }
+    return sb.toString();
   }
 
   private static String hex(byte[] b) {

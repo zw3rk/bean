@@ -75,6 +75,23 @@ public final class LeiosVoteTally {
    */
   private final java.util.Set<Integer> countedSigners = new java.util.HashSet<>();
 
+  /** WP16-instr: votes counted only because identity-recovery placed them at a permuted seat. */
+  private int recoveredVotes;
+
+  /**
+   * WP16-instr: votes whose signature verified against a committee key but at a weight too distant
+   * to be a plausible σ-drift permutation — dropped, uncounted. A rising count means the
+   * tolerance is too tight for the live drift (or the votes are genuinely inconsistent).
+   */
+  private int unrecoverableVotes;
+
+  /** WP16-instr: votes no committee key verified at all (forged / wrong message / foreign RB). */
+  private int invalidVotes;
+
+  /** WP16-instr: whether to emit the per-hit recovery lines (loud by default; off in tests). */
+  private static final boolean LOG_RECOVERY =
+      !"false".equalsIgnoreCase(System.getProperty("cardano.bean.leios.recovery.log", "true"));
+
   /**
    * WP16 — one accepted vote: the 48-byte signature, plus the <b>local</b> committee seat of the
    * pool that actually signed it ({@code signerSeat}), recovered by which committee key verified
@@ -159,29 +176,47 @@ public final class LeiosVoteTally {
       return false; // AlreadyKnown — one vote per network seat
     }
     int signerSeat = resolveSignerSeat(voterId, vote.signature());
-    if (signerSeat < 0) {
-      return false; // InvalidSignature — no committee key verifies it (forged or wrong message)
+    if (signerSeat == RESOLVE_INVALID) {
+      invalidVotes++;
+      return false; // no committee key verifies it (forged, wrong message, or a foreign RB's vote)
+    }
+    if (signerSeat == RESOLVE_UNRECOVERABLE) {
+      // WP16-instr: a real committee member signed, but at a seat whose weight is too far from
+      // seat[voterId] to be a plausible σ-drift permutation. This is the counter to watch — a
+      // rising unrecoverable count means the drift permutes seats by MORE than the tolerance
+      // (widen it) or the vote is genuinely inconsistent.
+      unrecoverableVotes++;
+      logRecovery("UNRECOVERABLE", voterId, -1);
+      return false;
     }
     if (!countedSigners.add(signerSeat)) {
       return false; // this pool already signed (under another claimed seat) — count it once
+    }
+    if (signerSeat != voterId) {
+      recoveredVotes++; // WP16-instr: counted only because identity-recovery placed it
+      logRecovery("recovered", voterId, signerSeat);
     }
     signatures.put(voterId, new Accepted(signerSeat, vote.signature()));
     return true;
   }
 
+  /** {@link #resolveSignerSeat} sentinels: no key verifies, or verified-but-too-distant. */
+  private static final int RESOLVE_INVALID = -1;
+
+  private static final int RESOLVE_UNRECOVERABLE = -2;
+
   /**
-   * WP16 — the local committee seat of the pool that signed {@code signature}, or {@code -1} if no
-   * committee key verifies it (or only an implausibly-distant one does). Tries {@code
-   * committeeKeys[voterId]} first (the fast path, correct whenever bean's seat order agrees with the
-   * network's here), then the remaining seats. BLS makes the verifying key unique.
+   * WP16 — the local committee seat of the pool that signed {@code signature}: {@code voterId} on
+   * the fast path (bean's order agrees with the network here); a recovered seat when a
+   * near-equal-weight permutation placed the signer elsewhere; {@link #RESOLVE_UNRECOVERABLE} when
+   * a committee key DOES verify but at an implausibly-distant weight (an inconsistent / replayed
+   * vote — never folded into a cert); {@link #RESOLVE_INVALID} when no committee key verifies at
+   * all. BLS makes the verifying key unique.
    *
    * <p><b>Bounded recovery.</b> A σ-drift permutation only ever reorders pools of <em>near-equal
    * weight</em> (the reward drift that permutes them is a fraction of a percent; live magic-164
    * gaps were &lt; 0.15%). So a recovered seat is accepted only when its stake is within {@link
-   * #DRIFT_STAKE_TOLERANCE_PPM} of the claimed seat's stake. A signature that verifies against a
-   * distant-weight seat is an inconsistent (voter_id ≠ signer) vote — a replay under a foreign
-   * seat — and is rejected as malformed, so recovery never accepts a vote that would poison the
-   * assembled cert.
+   * #DRIFT_STAKE_TOLERANCE_PPM} of the claimed seat's stake.
    */
   private int resolveSignerSeat(int voterId, byte[] signature) {
     if (BlsVote.verifyDemoVote(committeeKeys.get(voterId), preimage, signature)) {
@@ -194,10 +229,10 @@ public final class LeiosVoteTally {
         long signerStake = committee.member(seat).map(LeiosCommittee.Member::stake).orElse(0L);
         return withinDriftTolerance(claimedStake, signerStake)
             ? seat // recovered: a near-equal-weight σ-drift permutation of this seat
-            : -1; // verified but implausibly distant in weight — inconsistent/malformed, reject
+            : RESOLVE_UNRECOVERABLE; // verified but implausibly distant — inconsistent, reject
       }
     }
-    return -1;
+    return RESOLVE_INVALID;
   }
 
   /** Max relative stake gap a σ-drift permutation can span (parts-per-million of the stake). */
@@ -208,6 +243,52 @@ public final class LeiosVoteTally {
     long gap = Math.abs(signerStake - claimedStake);
     long bound = Math.max(claimedStake, signerStake) / 1_000_000L * DRIFT_STAKE_TOLERANCE_PPM;
     return gap <= bound;
+  }
+
+  /**
+   * WP16-instr: one line per recovery decision — {@code voterId=N seat[N]=poolX → verified as
+   * poolY (seat M, weight w)} — so a live log discriminates "recovery is firing" from "recovery
+   * isn't lifting the tally". {@code signerSeat < 0} marks the unrecoverable (distant-weight)
+   * drop; there the fields describe what bean expected at the claimed seat.
+   */
+  private void logRecovery(String kind, int voterId, int signerSeat) {
+    if (!LOG_RECOVERY) {
+      return;
+    }
+    String poolX =
+        committee.member(voterId).map(m -> shortHex(m.poolId())).orElse("?"); // bean's seat[voterId]
+    if (signerSeat >= 0) {
+      LeiosCommittee.Member signer = committee.member(signerSeat).orElseThrow();
+      System.out.printf(
+          "🔎 vote %s: rb=%s voterId=%d seat[%d]=%s → verified as %s (seat %d, weight %d)%n",
+          kind, shortHex(rbHash), voterId, voterId, poolX,
+          shortHex(signer.poolId()), signerSeat, signer.stake());
+    } else {
+      System.out.printf(
+          "🔎 vote %s: rb=%s voterId=%d seat[%d]=%s — a committee member signed but at a"
+              + " weight-distant seat (beyond the σ-drift tolerance)%n",
+          kind, shortHex(rbHash), voterId, voterId, poolX);
+    }
+  }
+
+  private static String shortHex(byte[] b) {
+    String h = java.util.HexFormat.of().formatHex(b);
+    return h.substring(0, Math.min(12, h.length()));
+  }
+
+  /** WP16-instr: votes counted only via identity-recovery (a σ-drift-permuted seat). */
+  public int recoveredCount() {
+    return recoveredVotes;
+  }
+
+  /** WP16-instr: votes a committee member signed but too weight-distant to place (dropped). */
+  public int unrecoverableCount() {
+    return unrecoverableVotes;
+  }
+
+  /** WP16-instr: votes no committee key verified (forged / wrong message / a foreign RB's vote). */
+  public int invalidCount() {
+    return invalidVotes;
   }
 
   /** Number of accepted votes so far. */
