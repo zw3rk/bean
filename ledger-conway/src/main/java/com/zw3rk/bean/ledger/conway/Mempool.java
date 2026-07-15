@@ -778,6 +778,17 @@ public final class Mempool {
   }
 
   /**
+   * POOL-01 test seam (package-private): whether {@code input} resolves against the working overlay
+   * — the live base plus the UTxO deltas of the currently-held transactions. The mempool invariant
+   * tests use it to assert the POOL-01 postcondition {@code working == replay(held)} and that an
+   * evicted transaction's outputs do not linger in the overlay (so a later child cannot spend a
+   * dropped parent's output). Returns {@code false} in relaxed mode (no UTxO overlay). Read-only.
+   */
+  synchronized boolean resolvesInWorking(Transaction.Input input) {
+    return working != null && working.containsKey(input);
+  }
+
+  /**
    * Advance the slot used for validity-interval admission (TX-4) — called by the follow loop as the
    * chain tip moves. Until set, the interval check is skipped (no tip known).
    */
