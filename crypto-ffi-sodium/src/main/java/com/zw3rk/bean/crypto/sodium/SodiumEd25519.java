@@ -65,20 +65,26 @@ public final class SodiumEd25519 implements Ed25519.Backend {
   public SodiumEd25519() {}
 
   /**
-   * Per-thread reusable native buffers. Creating a confined {@link Arena} and allocating three
-   * segments <em>per verify</em> dominated the call cost (≈1.2× over BouncyCastle — the native
-   * speed was lost to allocation), which matters because witness verification is the from-genesis
-   * replay's hot path and runs across the fork/join pool. A thread-local scratch reuses one
-   * confined arena and fixed {@code sig}/{@code pk} buffers (the message buffer grows on demand)
-   * for the life of the thread, so a verify is just three small copies + the downcall — restoring
-   * libsodium's throughput.
+   * Per-thread reusable native buffers for the bounded <em>platform</em>-thread pools that dominate
+   * the from-genesis replay (the fork/join witness-verify workers). Creating a confined {@link
+   * Arena} and allocating three segments <em>per verify</em> dominated the call cost (≈1.2× over
+   * BouncyCastle — the native speed was lost to allocation), so each pool thread reuses one arena
+   * and fixed {@code sig}/{@code pk} buffers (the message buffer grows on demand) for the life of
+   * the thread; a verify is then just three small copies + the downcall.
    *
-   * <p>The arena is confined to the owning thread (each pool thread gets its own via the {@link
-   * ThreadLocal}), so no synchronization is needed and the buffers are never shared. It is never
-   * closed — it lives as long as its thread, a handful of small allocations across the worker pool.
+   * <p>The arena is {@link Arena#ofAuto() automatic} (GC-reclaimed), <b>not</b> confined: a
+   * confined arena frees its native memory only on {@code close()}, so a per-thread confined
+   * scratch that is never closed leaks its segments on every thread death — a steady native leak
+   * under thread churn (LOWLVL-2). An automatic arena is reclaimed once its owning thread — hence
+   * its {@link ThreadLocal} {@code Scratch} — becomes unreachable. Confined to the owning thread,
+   * so no synchronization is needed and the buffers are never shared.
+   *
+   * <p>Per-connection <em>virtual</em> threads (the churning relay/sentry path) do <b>not</b> use
+   * this scratch — see {@link #verify}: they allocate a fresh confined arena per call and free it
+   * deterministically, so a flood of short-lived connections cannot accumulate native scratch.
    */
   private static final class Scratch {
-    final Arena arena = Arena.ofConfined();
+    final Arena arena = Arena.ofAuto();
     final MemorySegment sig = arena.allocate(Ed25519.SIGNATURE_SIZE);
     final MemorySegment pk = arena.allocate(Ed25519.PUBLIC_KEY_SIZE);
     MemorySegment msg = arena.allocate(64);
@@ -99,20 +105,50 @@ public final class SodiumEd25519 implements Ed25519.Backend {
   /**
    * Verify with libsodium. Inputs are length-checked by {@link Ed25519#verify} before reaching here
    * (pk = 32, sig = 64). Returns {@code true} iff {@code crypto_sign_verify_detached} returns 0;
-   * any native error fails closed (not verified). Uses the per-thread {@link Scratch} buffers.
+   * any native error fails closed (not verified).
+   *
+   * <p>Platform threads (the bounded fork/join replay pool) reuse the per-thread {@link Scratch}
+   * buffers — the allocation-light hot path. Per-connection <em>virtual</em> threads instead
+   * allocate a fresh confined arena for the call and free it on return via try-with-resources, so
+   * churning short-lived connections cannot leak native scratch (LOWLVL-2). Both paths run the
+   * identical copies + downcall (see {@link #invokeVerify}), so the result is byte-identical.
    */
   @Override
   public boolean verify(byte[] publicKey, byte[] message, byte[] signature) {
     try {
+      if (Thread.currentThread().isVirtual()) {
+        try (Arena arena = Arena.ofConfined()) {
+          MemorySegment sig = arena.allocate(Ed25519.SIGNATURE_SIZE);
+          MemorySegment pk = arena.allocate(Ed25519.PUBLIC_KEY_SIZE);
+          MemorySegment msg = arena.allocate(Math.max(1, message.length)); // valid ptr for mlen 0
+          return invokeVerify(sig, pk, msg, publicKey, message, signature);
+        }
+      }
       Scratch s = SCRATCH.get();
-      MemorySegment.copy(signature, 0, s.sig, ValueLayout.JAVA_BYTE, 0, signature.length);
-      MemorySegment.copy(publicKey, 0, s.pk, ValueLayout.JAVA_BYTE, 0, publicKey.length);
-      MemorySegment msg = s.message(message.length);
-      MemorySegment.copy(message, 0, msg, ValueLayout.JAVA_BYTE, 0, message.length);
-      int rc = (int) VERIFY_DETACHED.invoke(s.sig, msg, (long) message.length, s.pk);
-      return rc == 0;
+      return invokeVerify(s.sig, s.pk, s.message(message.length), publicKey, message, signature);
     } catch (Throwable t) {
       return false; // a native failure means "not verified" — fail closed
     }
+  }
+
+  /**
+   * Copy the inputs into the supplied native buffers and run the libsodium downcall. Shared by the
+   * pooled-scratch (platform-thread) and fresh-arena (virtual-thread) paths so both produce the
+   * identical result; {@code sig}/{@code pk}/{@code msg} must hold at least 64/32/{@code
+   * message.length} bytes.
+   */
+  private static boolean invokeVerify(
+      MemorySegment sig,
+      MemorySegment pk,
+      MemorySegment msg,
+      byte[] publicKey,
+      byte[] message,
+      byte[] signature)
+      throws Throwable {
+    MemorySegment.copy(signature, 0, sig, ValueLayout.JAVA_BYTE, 0, signature.length);
+    MemorySegment.copy(publicKey, 0, pk, ValueLayout.JAVA_BYTE, 0, publicKey.length);
+    MemorySegment.copy(message, 0, msg, ValueLayout.JAVA_BYTE, 0, message.length);
+    int rc = (int) VERIFY_DETACHED.invoke(sig, msg, (long) message.length, pk);
+    return rc == 0;
   }
 }

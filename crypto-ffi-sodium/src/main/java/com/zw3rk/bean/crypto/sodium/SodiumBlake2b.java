@@ -58,14 +58,20 @@ public final class SodiumBlake2b implements Blake2b.Backend {
   public SodiumBlake2b() {}
 
   /**
-   * Per-thread reusable native buffers (the replay hashes a txid per transaction across the
-   * fork/join pool; a fresh {@link Arena} per call would dominate the cost — see {@code
-   * SodiumEd25519}). One confined arena per thread, a fixed 64-byte output buffer, and an input
-   * buffer that grows on demand. Confined to the owning thread; never closed (lives with the
-   * thread).
+   * Per-thread reusable native buffers for the bounded <em>platform</em>-thread pools that dominate
+   * the from-genesis replay (a txid hashed per transaction across the fork/join pool; a fresh
+   * {@link Arena} per call would dominate the cost — see {@code SodiumEd25519}). One arena per
+   * thread, a fixed 64-byte output buffer, and an input buffer that grows on demand.
+   *
+   * <p>The arena is {@link Arena#ofAuto() automatic} (GC-reclaimed), <b>not</b> confined: a
+   * confined per-thread scratch that is never closed leaks its native memory on every thread death
+   * — a steady leak under thread churn (LOWLVL-2). An automatic arena is reclaimed once its owning
+   * thread — hence its {@link ThreadLocal} {@code Scratch} — becomes unreachable. Confined to the
+   * owning thread. Per-connection <em>virtual</em> threads use a fresh confined arena per call
+   * instead — see {@link #hash}.
    */
   private static final class Scratch {
-    final Arena arena = Arena.ofConfined();
+    final Arena arena = Arena.ofAuto();
     final MemorySegment out = arena.allocate(64); // Blake2b-512 is the largest digest
     MemorySegment in = arena.allocate(1024);
     long inCapacity = 1024;
@@ -82,25 +88,47 @@ public final class SodiumBlake2b implements Blake2b.Backend {
 
   private static final ThreadLocal<Scratch> SCRATCH = ThreadLocal.withInitial(Scratch::new);
 
+  /**
+   * Platform threads (the bounded fork/join replay pool) reuse the per-thread {@link Scratch}
+   * buffers; per-connection <em>virtual</em> threads allocate a fresh confined arena for the call
+   * and free it on return via try-with-resources, so churning connections cannot leak native
+   * scratch (LOWLVL-2). Both paths run the identical copy + downcall (see {@link #computeHash}), so
+   * the digest is byte-identical.
+   */
   @Override
   public byte[] hash(byte[] data, int bits) {
     int outLen = bits / 8;
     try {
-      Scratch s = SCRATCH.get();
-      MemorySegment in = s.input(Math.max(1, data.length));
-      MemorySegment.copy(data, 0, in, ValueLayout.JAVA_BYTE, 0, data.length);
-      int rc =
-          (int)
-              GENERICHASH.invoke(
-                  s.out, (long) outLen, in, (long) data.length, MemorySegment.NULL, 0L);
-      if (rc != 0) {
-        throw new IllegalStateException("crypto_generichash failed: " + rc);
+      if (Thread.currentThread().isVirtual()) {
+        try (Arena arena = Arena.ofConfined()) {
+          MemorySegment out = arena.allocate(64);
+          MemorySegment in = arena.allocate(Math.max(1, data.length)); // valid ptr for empty input
+          return computeHash(out, in, data, outLen);
+        }
       }
-      byte[] out = new byte[outLen];
-      MemorySegment.copy(s.out, ValueLayout.JAVA_BYTE, 0, out, 0, outLen);
-      return out;
+      Scratch s = SCRATCH.get();
+      return computeHash(s.out, s.input(Math.max(1, data.length)), data, outLen);
     } catch (Throwable t) {
       throw new IllegalStateException("libsodium Blake2b failed", t);
     }
+  }
+
+  /**
+   * Copy {@code data} into {@code in}, run {@code crypto_generichash} into {@code out}, and return
+   * the {@code outLen}-byte digest. Shared by the pooled-scratch (platform-thread) and fresh-arena
+   * (virtual-thread) paths so both produce the identical digest.
+   */
+  private static byte[] computeHash(MemorySegment out, MemorySegment in, byte[] data, int outLen)
+      throws Throwable {
+    MemorySegment.copy(data, 0, in, ValueLayout.JAVA_BYTE, 0, data.length);
+    int rc =
+        (int)
+            GENERICHASH.invoke(out, (long) outLen, in, (long) data.length, MemorySegment.NULL, 0L);
+    if (rc != 0) {
+      throw new IllegalStateException("crypto_generichash failed: " + rc);
+    }
+    byte[] result = new byte[outLen];
+    MemorySegment.copy(out, ValueLayout.JAVA_BYTE, 0, result, 0, outLen);
+    return result;
   }
 }
