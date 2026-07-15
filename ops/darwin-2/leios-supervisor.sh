@@ -22,7 +22,7 @@
 set -u
 BASE=/Users/angerman/bean
 LEIOS=$BASE/leios
-BUNDLE=$BASE/cardano-bean-be06f3736-darwin-arm64        # master+handshake-arity5 (7dd711669 ⊆ this); keep in SYNC with bean-node.sh leios
+BUNDLE=$BASE/cardano-bean-59402e4af-darwin-arm64        # master+handshake-arity5 (7dd711669 ⊆ this); keep in SYNC with bean-node.sh leios
 JAVA=$BUNDLE/jdk/bin/java
 LIBN=$BUNDLE/lib-native
 KEYS=$BASE/keys-leios
