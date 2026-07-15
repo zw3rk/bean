@@ -56,6 +56,11 @@ public final class BloomFilter {
   /** Default bits per key (~1% false-positive rate at the derived k); ≈ the UTxO-HD budget. */
   public static final int DEFAULT_BITS_PER_KEY = 10;
 
+  // An upper bound on a sane hash count. The optimal k for realistic bits-per-key stays well under
+  // this (k ≈ round(ln2 · bits/key)); a header claiming more is corrupt. Bounding it rejects a
+  // negative/absurd k that would otherwise make every query a runaway loop.
+  private static final int MAX_HASHES = 256;
+
   private static final ValueLayout.OfLong LONG_BE =
       ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.BIG_ENDIAN);
   private static final ValueLayout.OfInt INT_BE =
@@ -175,11 +180,31 @@ public final class BloomFilter {
     long mBits = file.get(LONG_BE, 8);
     int kHashes = file.get(INT_BE, 16);
     long expectedCount = file.get(LONG_BE, 20);
-    long expect = (long) HEADER_BYTES + mBits / 8;
+    // mBits/kHashes/expectedCount are disk-derived and feed a modulo (remainderUnsigned(_, mBits)),
+    // a slice length (mBits/8) and a per-query loop bound. Validate them before slicing/querying so
+    // a corrupt header fails closed rather than dividing by zero, slicing a negative/oversized
+    // length, or looping unboundedly (STORE-01). create() always emits mBits ≥ 64 (a multiple of 8)
+    // and k ≥ 1, so these bounds never reject a well-formed filter.
+    if (mBits <= 0 || (mBits & 7L) != 0) {
+      throw new StorageException("bloom filter bad mBits: " + mBits);
+    }
+    if (kHashes < 1 || kHashes > MAX_HASHES) {
+      throw new StorageException("bloom filter bad hash count: " + kHashes);
+    }
+    if (expectedCount < 0) {
+      throw new StorageException("bloom filter bad expected count: " + expectedCount);
+    }
+    long byteLen = mBits / 8; // exact: mBits is a positive multiple of 8
+    long expect;
+    try {
+      expect = Math.addExact((long) HEADER_BYTES, byteLen);
+    } catch (ArithmeticException overflow) {
+      throw new StorageException("bloom filter mBits too large: " + mBits);
+    }
     if (file.byteSize() < expect) {
       throw new StorageException("bloom filter is short: " + file.byteSize() + " < " + expect);
     }
-    MemorySegment bits = file.asSlice(HEADER_BYTES, mBits / 8);
+    MemorySegment bits = file.asSlice(HEADER_BYTES, byteLen);
     return new BloomFilter(mBits, kHashes, expectedCount, bits);
   }
 }
