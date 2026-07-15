@@ -53,7 +53,8 @@ final class Regression_101_intra_fleet_body_refetch_storm {
         };
     long[] nowNanos = {0L};
     SwarmBodyFetcher fetcher =
-        new SwarmBodyFetcher(() -> List.of("a", "b", "c"), noneHold, 1_000L, () -> nowNanos[0]);
+        new SwarmBodyFetcher(
+            () -> List.of("a", "b", "c"), noneHold, 1_000L, 30_000L, () -> nowNanos[0]);
     Point p = Point.at(1L, new byte[] {7});
 
     // The first pull fans out to all 3 peers (finds nothing) and negatively caches the point.
@@ -87,7 +88,7 @@ final class Regression_101_intra_fleet_body_refetch_storm {
         (host, point) -> held[0] ? Optional.of(body) : Optional.empty();
     long[] nowNanos = {0L};
     SwarmBodyFetcher fetcher =
-        new SwarmBodyFetcher(() -> List.of("a"), maybe, 1_000L, () -> nowNanos[0]);
+        new SwarmBodyFetcher(() -> List.of("a"), maybe, 1_000L, 30_000L, () -> nowNanos[0]);
     Point p = Point.at(1L, new byte[] {7});
 
     assertTrue(fetcher.fetch(p).isEmpty(), "unavailable at first — negatively cached");
@@ -99,6 +100,42 @@ final class Regression_101_intra_fleet_body_refetch_storm {
     nowNanos[0] = 2_000_000_000L;
     assertArrayEquals(body, fetcher.fetch(p).orElseThrow(), "served after the TTL when available");
     assertArrayEquals(body, fetcher.fetch(p).orElseThrow(), "served again — no lingering suppression");
+
+    fetcher.close();
+  }
+
+  @Test
+  @Timeout(15)
+  void theNegativeCacheTtlEscalatesForAPersistentlyUnavailableBody() {
+    // A fixed short TTL still storms on a WIDE stale range (every distinct missing body re-probed
+    // once per base TTL). The TTL must ESCALATE per consecutive miss so a persistently-unavailable
+    // body is re-probed ever more rarely — a re-probe interval that worked at the base TTL no longer
+    // re-probes once the TTL has doubled.
+    AtomicInteger fanOuts = new AtomicInteger();
+    SwarmBodyFetcher.PeerBodyFetch noneHold =
+        (host, point) -> {
+          fanOuts.incrementAndGet();
+          return Optional.empty();
+        };
+    long[] nowNanos = {0L};
+    SwarmBodyFetcher fetcher =
+        new SwarmBodyFetcher(() -> List.of("a"), noneHold, 1_000L, 8_000L, () -> nowNanos[0]);
+    Point p = Point.at(1L, new byte[] {9});
+
+    fetcher.fetch(p); // t=0: miss #1 → TTL 1s → expiry 1s
+    assertEquals(1, fanOuts.get());
+
+    nowNanos[0] = 1_000_000_000L; // +1s: past the base TTL → re-probe → miss #2 → TTL 2s → expiry 3s
+    fetcher.fetch(p);
+    assertEquals(2, fanOuts.get(), "re-probed after the base 1s TTL");
+
+    nowNanos[0] = 2_000_000_000L; // +1s more: WITHIN the escalated 2s window (expiry 3s) → skip
+    fetcher.fetch(p);
+    assertEquals(2, fanOuts.get(), "a 1s gap no longer re-probes — the TTL escalated to 2s");
+
+    nowNanos[0] = 3_000_000_000L; // past the 2s expiry → re-probe → miss #3 → TTL 4s
+    fetcher.fetch(p);
+    assertEquals(3, fanOuts.get(), "re-probed only after the escalated 2s TTL");
 
     fetcher.close();
   }

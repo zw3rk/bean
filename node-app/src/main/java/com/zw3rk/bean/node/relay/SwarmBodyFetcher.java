@@ -65,10 +65,20 @@ final class SwarmBodyFetcher implements WindowedChainReader.BodyFetcher, AutoClo
    * most ~once per window instead of on every consumer request/retry. Without this, a re-requested
    * unavailable body re-dials every sibling per attempt, a self-sustaining 6PN dial storm that
    * saturates the accept path and starves EXTERNAL serving (defect note
-   * {@code lode/reports/2026-07-15-unified-relay-intra-fleet-churn.md}). Kept SHORT so a body that
-   * becomes available (the window catches up) is re-probed within a slot or two.
+   * {@code lode/reports/2026-07-15-unified-relay-intra-fleet-churn.md}). The BASE TTL is short so a
+   * body that becomes available (the window catches up) is re-probed within a slot or two.
    */
   private static final long DEFAULT_NEGATIVE_CACHE_TTL_MILLIS = 1_000L;
+
+  /**
+   * Escalation cap. A fixed short TTL still storms when the stale range is WIDE (a wedged producer:
+   * every distinct missing body re-probed once per base TTL sums to a high aggregate dial rate). So
+   * the TTL DOUBLES from the base per CONSECUTIVE miss, up to this cap — a persistently-unavailable
+   * body backs off to a ~30 s re-probe within a handful of misses, collapsing the aggregate rate,
+   * while a transient miss (available on the next probe) is still served within a second or two. A
+   * pull that finds the body resets the escalation.
+   */
+  private static final long MAX_NEGATIVE_CACHE_TTL_MILLIS = 30_000L;
 
   /** Hard cap on the negative cache so a wide unavailable range cannot grow it unbounded. */
   private static final int NEGATIVE_CACHE_MAX_ENTRIES = 8_192;
@@ -85,11 +95,16 @@ final class SwarmBodyFetcher implements WindowedChainReader.BodyFetcher, AutoClo
 
   private final Supplier<List<String>> peerHosts; // current peer hosts (6PN IPv6), from discovery
   private final PeerBodyFetch peerFetch;
-  private final long negativeCacheTtlNanos;
+  private final long baseNegativeCacheTtlNanos;
+  private final long maxNegativeCacheTtlNanos;
   private final LongSupplier nanoClock;
-  // #101 negative cache: point -> nanoClock expiry after which the point may be re-probed. A pull
-  // that finds the body clears any entry; one that finds none sets/refreshes it.
-  private final ConcurrentHashMap<Point, Long> unavailableUntil = new ConcurrentHashMap<>();
+  // #101 negative cache: point -> (nanoClock expiry, consecutive-miss count). A pull that finds the
+  // body clears the entry; one that finds none sets/refreshes it with an ESCALATING TTL.
+  private final ConcurrentHashMap<Point, Miss> unavailable = new ConcurrentHashMap<>();
+
+  /** A negatively-cached point: re-probeable once {@code nanoClock >= expiryNanos}; {@code misses}
+   *  drives the escalating back-off so a persistently-unavailable point is re-probed ever more rarely. */
+  private record Miss(long expiryNanos, int misses) {}
 
   /** Production wiring: pooled, pre-authenticated per-peer muxes over the peer's fan-out port. */
   SwarmBodyFetcher(Supplier<List<String>> peerHosts, int peerPort, long networkMagic) {
@@ -98,52 +113,71 @@ final class SwarmBodyFetcher implements WindowedChainReader.BodyFetcher, AutoClo
 
   /** Test/injection seam: drive the fan-out over a supplied per-peer transport. */
   SwarmBodyFetcher(Supplier<List<String>> peerHosts, PeerBodyFetch peerFetch) {
-    this(peerHosts, peerFetch, DEFAULT_NEGATIVE_CACHE_TTL_MILLIS, System::nanoTime);
+    this(
+        peerHosts,
+        peerFetch,
+        DEFAULT_NEGATIVE_CACHE_TTL_MILLIS,
+        MAX_NEGATIVE_CACHE_TTL_MILLIS,
+        System::nanoTime);
   }
 
-  /** Test seam: also inject the negative-cache TTL and a nano clock for deterministic timing. */
+  /** Test seam: also inject the base + max negative-cache TTL and a nano clock for determinism. */
   SwarmBodyFetcher(
       Supplier<List<String>> peerHosts,
       PeerBodyFetch peerFetch,
-      long negativeCacheTtlMillis,
+      long baseNegativeCacheTtlMillis,
+      long maxNegativeCacheTtlMillis,
       LongSupplier nanoClock) {
     this.peerHosts = peerHosts;
     this.peerFetch = peerFetch;
-    this.negativeCacheTtlNanos = negativeCacheTtlMillis * 1_000_000L;
+    this.baseNegativeCacheTtlNanos = baseNegativeCacheTtlMillis * 1_000_000L;
+    this.maxNegativeCacheTtlNanos = maxNegativeCacheTtlMillis * 1_000_000L;
     this.nanoClock = nanoClock;
   }
 
   @Override
   public Optional<byte[]> fetch(Point point) {
     long now = nanoClock.getAsLong();
-    Long until = unavailableUntil.get(point);
-    if (until != null && now < until) {
+    Miss cached = unavailable.get(point);
+    if (cached != null && now < cached.expiryNanos) {
       // #101 intra-fleet churn: this body was unavailable across the fleet very recently — do NOT
-      // re-fan-out (which re-dials every sibling). Short-circuit until the TTL elapses; a later pull
-      // re-probes, so a body that becomes available (the window catches up) is not lost, only
-      // deferred a slot or two. This collapses the self-sustaining :3001 dial storm.
+      // re-fan-out (which re-dials every sibling). Short-circuit until the (escalating) TTL elapses;
+      // a later pull re-probes, so a body that becomes available (the window catches up) is not
+      // lost, only deferred. This collapses the self-sustaining :3001 dial storm.
       return Optional.empty();
     }
     Optional<byte[]> body = fanOut(point);
     if (body.isEmpty()) {
-      rememberUnavailable(point, now);
+      // Carry the prior consecutive-miss count forward so the back-off keeps escalating.
+      rememberUnavailable(point, now, cached == null ? 0 : cached.misses);
     } else {
-      unavailableUntil.remove(point); // available again — clear any stale negative entry
+      unavailable.remove(point); // available again — clear the negative entry + its escalation
     }
     return body;
   }
 
-  /** Record {@code point} as unavailable until {@code now + TTL}, bounding the cache. */
-  private void rememberUnavailable(Point point, long now) {
-    if (unavailableUntil.size() >= NEGATIVE_CACHE_MAX_ENTRIES) {
+  /** Record {@code point} unavailable with an ESCALATING TTL (base doubled per consecutive miss up
+   *  to the cap), bounding the cache. */
+  private void rememberUnavailable(Point point, long now, int priorMisses) {
+    if (unavailable.size() >= NEGATIVE_CACHE_MAX_ENTRIES) {
       // Opportunistically drop expired entries before growing past the cap; if the cap is still
       // full of LIVE entries, skip caching this one rather than growing unbounded.
-      unavailableUntil.values().removeIf(expiry -> now >= expiry);
-      if (unavailableUntil.size() >= NEGATIVE_CACHE_MAX_ENTRIES) {
+      unavailable.values().removeIf(m -> now >= m.expiryNanos());
+      if (unavailable.size() >= NEGATIVE_CACHE_MAX_ENTRIES) {
         return;
       }
     }
-    unavailableUntil.put(point, now + negativeCacheTtlNanos);
+    int misses = priorMisses + 1;
+    unavailable.put(point, new Miss(now + negativeTtlNanos(misses), misses));
+  }
+
+  /** Base TTL doubled per consecutive miss, capped — a persistently-unavailable point backs off. */
+  private long negativeTtlNanos(int misses) {
+    long ttl = baseNegativeCacheTtlNanos;
+    for (int i = 1; i < misses && ttl < maxNegativeCacheTtlNanos; i++) {
+      ttl *= 2; // overflow-safe: the loop stops once ttl reaches the (small) cap
+    }
+    return Math.min(ttl, maxNegativeCacheTtlNanos);
   }
 
   /** The parallel per-peer fan-out (#146): first peer to answer within the deadline wins. */
