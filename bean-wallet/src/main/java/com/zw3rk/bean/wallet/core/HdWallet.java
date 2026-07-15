@@ -136,10 +136,6 @@ public final class HdWallet {
     return cache;
   }
 
-  public ExtendedKey rootKey() {
-    return rootKey;
-  }
-
   private static ExtendedKey derive(ExtendedKey root, int account, int role, int index) {
     ExtendedKey purpose = Bip32Ed25519.deriveHardened(root, PURPOSE);
     ExtendedKey coinType = Bip32Ed25519.deriveHardened(purpose, COIN_TYPE);
@@ -148,8 +144,18 @@ public final class HdWallet {
     return Bip32Ed25519.deriveNonHardened(roleKey, index);
   }
 
+  /**
+   * A redacted, stable, non-secret wallet id — never the private key (D1 / KEY-01). We derive the
+   * root <em>public</em> key from the root private scalar and render a short Blake2b-224 hash of it,
+   * so a stray {@code log.debug(wallet)} (directly, or via a record that embeds this wallet — {@code
+   * WalletState.WalletInfo}, {@code WalletAction.AddWallet}) cannot leak the seed. The id is
+   * deterministic per key (logs stay correlatable) yet reveals nothing usable.
+   */
   @Override
   public String toString() {
-    return "HdWallet[root=" + HEX.formatHex(rootKey.key()) + "]";
+    byte[] rootPublicKey = Ed25519.derivePublicKey(rootKey.key());
+    byte[] id = Blake2b.hash224(rootPublicKey);
+    // First 8 bytes (16 hex chars) of the public-key hash: enough to disambiguate wallets in logs.
+    return "HdWallet[pkh=" + HEX.formatHex(id, 0, 8) + "]";
   }
 }
