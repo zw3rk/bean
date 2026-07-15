@@ -167,6 +167,15 @@ public final class LeiosProducerService {
 
   private final AtomicLong certsFinalized = new AtomicLong();
 
+  /** WP17-instr: certify decisions consulted at forge time (one per v2 forge with a parent). */
+  private final AtomicLong certifyDecisions = new AtomicLong();
+
+  /** WP17-instr: certify decisions that EMBEDDED a cert (the on-chain-cert proof, when >0). */
+  private final AtomicLong certifyEmbeds = new AtomicLong();
+
+  /** WP17-instr: the most recent certify SKIP reason — which of the four gates blocked. */
+  private volatile String lastCertifySkipReason = "none-yet";
+
   /** WP5: announcing RBs observed (RbContexts created) — the vote pipeline's intake gauge. */
   private final AtomicLong rbAnnounced = new AtomicLong();
 
@@ -886,18 +895,48 @@ public final class LeiosProducerService {
    * plain RB). Read lock-free from the forge thread.
    */
   public Optional<byte[]> certifyFor(long slot, byte[] parentHash, long parentSlot) {
+    long gap = slot - parentSlot;
     RbContext ctx = byRbHash.get(hex(parentHash));
-    if (ctx == null) {
-      return Optional.empty(); // the parent carries no EB announcement — nothing to certify
+    boolean announcer = ctx != null;
+    boolean gapOk = gap > LeiosParams.MIN_CERTIFICATION_GAP;
+    boolean closure = announcer && closureHeld(ctx);
+    boolean certReady = announcer && ctx.certificate != null;
+
+    String reason;
+    Optional<byte[]> result;
+    if (!announcer) {
+      reason = "parent-not-announcer"; // the tip carries no EB announcement — nothing to certify
+      result = Optional.empty();
+    } else if (!gapOk) {
+      reason = "gap<=" + LeiosParams.MIN_CERTIFICATION_GAP; // announcement too fresh
+      result = Optional.empty();
+    } else if (!closure) {
+      reason = "no-closure"; // EB not (fully) downloaded — upstream refuses to certify blind
+      result = Optional.empty();
+    } else if (!certReady) {
+      reason = "no-cert-ready"; // no assembled ≥τ quorum cert for this announcer's EB yet
+      result = Optional.empty();
+    } else {
+      reason = "EMBED";
+      result = Optional.of(ctx.certificate.clone());
     }
-    if (slot - parentSlot <= LeiosParams.MIN_CERTIFICATION_GAP) {
-      return Optional.empty(); // the announcement is too fresh (gap must EXCEED the minimum)
+
+    // WP17-instr: one line on EVERY v2 forge's certify decision, so a live miss is self-explaining
+    // (which of the four gates blocked, and the exact gap). The embed/skip counters ride the 🌿
+    // status line. Certification is rare BY CONSTRUCTION (the parent must stay bean's un-extended
+    // tip for >10 slots AND bean must hold its quorum cert), so this log is the proof the gate WILL
+    // fire when the alignment occurs.
+    certifyDecisions.incrementAndGet();
+    if (result.isPresent()) {
+      certifyEmbeds.incrementAndGet();
+    } else {
+      lastCertifySkipReason = reason;
     }
-    if (!closureHeld(ctx)) {
-      return Optional.empty(); // EB not (fully) downloaded — upstream refuses to certify blind
-    }
-    byte[] cert = ctx.certificate;
-    return cert == null ? Optional.empty() : Optional.of(cert.clone());
+    System.out.printf(
+        "🏅 certify-decision: slot=%d parent=%s parentSlot=%d gap=%d announcer=%s closure=%s"
+            + " cert-ready=%s → %s%n",
+        slot, shortHex(parentHash), parentSlot, gap, announcer, closure, certReady, reason);
+    return result;
   }
 
   /**
@@ -1075,8 +1114,9 @@ public final class LeiosProducerService {
     return String.format(
         "leios: EBs forged=%d received=%d | RBs announced=%d | votes cast=%d received=%d"
             + " (unknown-rb=%d) | certs ready=%d | best-tally=%s | recovered=%d"
-            + " dropped-unrecoverable=%d | vote-skips: tip-not-announcer=%d no-closure=%d"
-            + " window-missed=%d no-local-seat=%d expired-backlog=%d | pulse-age=%dms",
+            + " dropped-unrecoverable=%d | certify: decisions=%d embeds=%d last-skip=%s |"
+            + " vote-skips: tip-not-announcer=%d no-closure=%d window-missed=%d no-local-seat=%d"
+            + " expired-backlog=%d | pulse-age=%dms",
         ebsForged.get(),
         ebsReceived.get(),
         rbAnnounced.get(),
@@ -1087,6 +1127,9 @@ public final class LeiosProducerService {
         bestTally,
         recoveredTotal,
         unrecoverableTotal,
+        certifyDecisions.get(),
+        certifyEmbeds.get(),
+        lastCertifySkipReason,
         skipTipNotAnnouncer.get(),
         skipNoClosure.get(),
         skipWindowMissed.get(),
