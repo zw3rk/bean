@@ -251,7 +251,28 @@ final class FromGenesisCertStateReplayTest {
               filled(32, 0xC0),
               poolRegBody(poolId, filled(32, 0x01)),
               bodyWithOutput(baseAddress(0x55), 100L)));
-      addStored(db, 1, dijkstraBlock(200L, filled(32, 0xC0), plainBody()));
+      // WP7 (cert-gated): the delegation enters the state only via an ANNOUNCING RB (slot 200)
+      // whose direct child CERTIFIES (slot 300) — the EB source is keyed by the announcer's slot.
+      var announcer =
+          SyntheticLeiosBlocks.v2Block(
+              1,
+              200L,
+              db.tip().orElseThrow().hash(),
+              SyntheticLeiosBlocks.announcement(new byte[32], 1082),
+              false,
+              null,
+              List.of());
+      db.addBlock(
+          new ChainDb.Block(
+              1, 200L, announcer.headerHash(), db.tip().orElseThrow().hash(), new byte[] {1},
+              announcer.block()));
+      var certRb =
+          SyntheticLeiosBlocks.v2Block(
+              2, 300L, announcer.headerHash(), null, true, new byte[50], List.of());
+      db.addBlock(
+          new ChainDb.Block(
+              2, 300L, certRb.headerHash(), announcer.headerHash(), new byte[] {2},
+              certRb.block()));
 
       // RB-only (2-arg): the delegation is invisible — the #189 drop.
       LedgerStateTracker rbOnly = new LedgerStateTracker();
@@ -260,11 +281,10 @@ final class FromGenesisCertStateReplayTest {
       assertEquals(
           0L, rbOnly.liveDelegatedStake(poolHex), "RB-only replay drops the EB-carried delegation");
 
-      // EB-aware (3-arg): the EB delegation for the RB's slot (100) is folded → the pool is
-      // credited.
+      // EB-aware (3-arg): the announced EB's delegation folds at the CERT block (WP7).
       LedgerStateTracker ebAware = new LedgerStateTracker();
       FromGenesisCertStateReplay.rebuild(
-          db, ebAware, slot -> slot == 100L ? Optional.of(List.of(delegation)) : Optional.empty());
+          db, ebAware, slot -> slot == 200L ? Optional.of(List.of(delegation)) : Optional.empty());
       assertEquals(
           Optional.of(poolHex),
           ebAware.ledgerState().delegatedPool(Credential.keyHash(cred)),

@@ -1633,18 +1633,48 @@ public final class FullNodeMain {
                     return resolved;
                   };
       BlockSink foldedUtxoSink = utxoSink;
-      // #167: the CertState/σ tracker needs the SAME EB fold as the UTxO sink — else an EB-carried
-      // delegation / pool-reg / stake cert never counts for leadership σ (blocking #114, the σ twin
-      // of the UTxO gap #129/#131). Wrap it in the same by-slot EB-fold decorator so the
-      // composite's
-      // 2-arg apply resolves the anchored EB txs and dispatches the tracker's 3-arg override. Only
-      // wraps on a Leios net; the plain ledgerStateTracker still flows to the producer / σ-watch /
-      // header monitor unchanged, and off the Leios path the fold stays exactly RB-only.
+      // #167/WP7: the CertState/σ tracker needs the SAME EB fold as the UTxO sink — else an
+      // EB-carried delegation / pool-reg / stake cert never counts for leadership σ. WP7: the fold
+      // is CERTIFICATION-GATED (the upstream rule): an announced EB's txs apply only when the
+      // direct-child CertRB is adopted (closure THEN the empty cert block, unvalidated); an EB
+      // never certified never reaches the ledger; a cert block whose closure is missing PARKS
+      // (throws — the follow retries; never apply-as-empty, upstream bug #2114). The parent
+      // announcement resolves from the sink's own registry, else the ChainDb header lookup (a
+      // resume right at a cert block).
+      java.util.function.Function<byte[], java.util.Optional<Long>> parentAnnounceSlot =
+          hash ->
+              chainDb
+                  .get(hash)
+                  .filter(
+                      b -> {
+                        try {
+                          BlockHeader bh = BlockHeader.decode(b.header());
+                          return bh.isDijkstra()
+                              && com.zw3rk.bean.consensus.PraosHeader.decode(bh.rawHeader())
+                                  .leiosAnnouncement()
+                                  .isPresent();
+                        } catch (RuntimeException undecodable) {
+                          return false;
+                        }
+                      })
+                  .map(ImmutableDb.StoredBlock::slotNo);
       BlockSink foldedLedgerStateSink = ledgerStateTracker;
       if (cfg.leiosWire() != NodeConfig.LeiosWire.NONE) {
-        foldedUtxoSink = new EbFoldingBlockSink(utxoSink, ebTxsForSlot);
+        foldedUtxoSink =
+            new EbFoldingBlockSink(
+                utxoSink,
+                ebTxsForSlot,
+                parentAnnounceSlot,
+                30_000,
+                EbFoldingBlockSink.MissingClosurePolicy.PARK_THROW);
         if (ledgerStateTracker != null) {
-          foldedLedgerStateSink = new EbFoldingBlockSink(ledgerStateTracker, ebTxsForSlot);
+          foldedLedgerStateSink =
+              new EbFoldingBlockSink(
+                  ledgerStateTracker,
+                  ebTxsForSlot,
+                  parentAnnounceSlot,
+                  30_000,
+                  EbFoldingBlockSink.MissingClosurePolicy.PARK_THROW);
         }
       }
 

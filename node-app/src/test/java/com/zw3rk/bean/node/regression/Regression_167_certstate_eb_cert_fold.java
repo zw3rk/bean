@@ -226,14 +226,44 @@ final class Regression_167_certstate_eb_cert_fold {
 
   @Test
   void ebFoldingSinkWiresEbCertsIntoTheTracker() {
-    // POSITIVE (wiring): the follow path wraps the tracker in an EbFoldingBlockSink whose by-slot
-    // source resolves the anchored EB tx bodies. The composite's 2-arg apply then resolves the EB
-    // and dispatches the tracker's 3-arg — the same fold as above, end-to-end through the decorator.
+    // POSITIVE (wiring, WP7 cert-gated): the follow path wraps the tracker in an
+    // EbFoldingBlockSink whose by-slot source resolves the anchored EB tx bodies. The RB's own
+    // pool-reg folds at the RB; the EB certs fold ONLY when the direct-child CertRB is adopted
+    // (the upstream rule) — the sink resolves the parent's announce slot and dispatches the
+    // tracker's 3-arg apply at the CERT block.
     LedgerStateTracker tracker = new LedgerStateTracker();
     LongFunction<Optional<List<byte[]>>> ebForSlot =
         slot -> slot == SLOT ? Optional.of(endorserBlockTxBodies()) : Optional.empty();
     BlockSink folding = new EbFoldingBlockSink(tracker, ebForSlot);
+    // The RB registering the pool folds first (body-only, a plain block).
     folding.applyBlock(point(), rankingBlock());
+    // An announcing v2 RB at SLOT+10 announces the EB; its direct child certifies at SLOT+21 —
+    // that is where the EB certs enter the tracker. (Keyed by the ANNOUNCER's slot; the fixture's
+    // source keys SLOT, so announce at SLOT... use a fresh announcer at SLOT? SLOT already used
+    // by the plain RB — announce keyed the same source slot via a same-slot announcer is not
+    // possible on one chain, so re-key the source through the announcer's own slot.)
+    LongFunction<Optional<List<byte[]>>> ebForAnnounceSlot =
+        slot -> slot == SLOT + 10 ? Optional.of(endorserBlockTxBodies()) : Optional.empty();
+    BlockSink certGated = new EbFoldingBlockSink(tracker, ebForAnnounceSlot);
+    com.zw3rk.bean.node.SyntheticLeiosBlocks.Built announcer =
+        com.zw3rk.bean.node.SyntheticLeiosBlocks.v2Block(
+            2,
+            SLOT + 10,
+            new byte[32],
+            com.zw3rk.bean.node.SyntheticLeiosBlocks.announcement(filled(32, 0x0E), 1082),
+            false,
+            null,
+            List.of());
+    certGated.applyBlock(
+        new LedgerPoint(SLOT + 10, announcer.headerHash()), announcer.block());
+    assertEquals(
+        0,
+        tracker.liveDelegatorCount(POOL_HEX),
+        "the ANNOUNCING RB itself must not fold the EB (cert-gated, WP7)");
+    com.zw3rk.bean.node.SyntheticLeiosBlocks.Built certRb =
+        com.zw3rk.bean.node.SyntheticLeiosBlocks.v2Block(
+            3, SLOT + 21, announcer.headerHash(), null, true, filled(50, 0x77), List.of());
+    certGated.applyBlock(new LedgerPoint(SLOT + 21, certRb.headerHash()), certRb.block());
     assertEbCertsFolded(tracker);
   }
 

@@ -135,8 +135,8 @@ final class Regression_leios_eb_fetch_folded_at_adoption {
             TARGET_TXID, TARGET_IX, conwayTxOut(enterpriseAddr(0x2a), 9_800_000_000L), 200_000_000L);
     SnapshotUtxoLsm utxo = withTargetPresent(dir);
 
-    // The producer fetched the EB anchored at RB_SLOT and retained its tx body (the capture half);
-    // the decorator resolves it by slot.
+    // The producer fetched the EB announced at RB_SLOT and retained its tx body (the capture
+    // half); WP7: the decorator folds it ONLY when the direct-child CertRB is adopted.
     BlockSink followSink =
         new EbFoldingBlockSink(
             utxo, slot -> slot == RB_SLOT ? Optional.of(List.of(ebSpend)) : Optional.empty());
@@ -144,14 +144,34 @@ final class Regression_leios_eb_fetch_folded_at_adoption {
     assertEquals(
         1, mapSize(utxo.byTxIn(txInQuery(TARGET_TXID, TARGET_IX))), "target present before adoption");
 
-    // THE FOLLOW LOOP'S CALL: the ordinary 2-arg apply. The decorator injects the EB fold.
-    followSink.applyBlock(new LedgerPoint(RB_SLOT, new byte[32]), rb);
+    // The historical RB (a plain body) applies body-only; then the announcing v2 RB at RB_SLOT
+    // and its certifying child — the EB spend folds at the CERT block (the upstream rule), still
+    // through the follow loop's ordinary 2-arg apply.
+    followSink.applyBlock(new LedgerPoint(RB_SLOT - 10, new byte[32]), rb);
+    var announcer =
+        com.zw3rk.bean.node.SyntheticLeiosBlocks.v2Block(
+            2,
+            RB_SLOT,
+            new byte[32],
+            com.zw3rk.bean.node.SyntheticLeiosBlocks.announcement(new byte[32], 1082),
+            false,
+            null,
+            java.util.List.of());
+    followSink.applyBlock(new LedgerPoint(RB_SLOT, announcer.headerHash()), announcer.block());
+    assertEquals(
+        1,
+        mapSize(utxo.byTxIn(txInQuery(TARGET_TXID, TARGET_IX))),
+        "WP7: the ANNOUNCING RB must not fold the (uncertified) EB spend");
+    var certRb =
+        com.zw3rk.bean.node.SyntheticLeiosBlocks.v2Block(
+            3, RB_SLOT + 11, announcer.headerHash(), null, true, new byte[50], java.util.List.of());
+    followSink.applyBlock(new LedgerPoint(RB_SLOT + 11, certRb.headerHash()), certRb.block());
 
-    assertEquals(RB_SLOT, utxo.currentPoint().slot(), "the ranking block was applied");
+    assertEquals(RB_SLOT + 11, utxo.currentPoint().slot(), "the cert block was applied");
     assertEquals(
         0,
         mapSize(utxo.byTxIn(txInQuery(TARGET_TXID, TARGET_IX))),
-        "the fetched EB spend was folded at adoption — the input is tombstoned (no double-spend)");
+        "the certified EB spend folded at the CertRB — the input is tombstoned (no double-spend)");
   }
 
   @Test
