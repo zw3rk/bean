@@ -144,6 +144,14 @@ safe once these are shut.
   this plan and close the task. If no: add a flush-at-4-MiB byte budget per batch, TDD-first
   (unit test: a synthetic stream of 1 MiB bodies flushes every ≤4 MiB rather than accumulating).
 - **Depends on:** nothing. Must complete (either outcome) before B3 (deploy).
+- **OUTCOME (concluded):** NO explicit byte bound existed — the only flush trigger was the
+  `FETCH_BATCH_BLOCKS = 32` *count* (`flushHotBatchNow`, `N2nFollowEngine.java:474`), which bounds
+  in-flight bytes only if every block is small (`32 × ~88 KB ≈ 2.75 MiB` on Praos). Added the byte
+  budget per the plan: `FETCH_BATCH_MAX_BYTES = 4 MiB` (`N2nFollowEngine.java:71`) as a second flush
+  trigger — the batch now flushes at `min(32 blocks, 4 MiB declared body bytes)`, so a large-block
+  catch-up burst cannot materialise an unbounded body set on the shared `-Xmx48m` heap. Byte-aware
+  overload `flushHotBatchNow(int, long, int)` (`:466`); declared-size sum via `header.bodySize()`;
+  wired at the hot-window buffer flush (`:398`). Regression: `Regression_101_catchup_byte_bound`.
 
 ---
 

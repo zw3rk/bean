@@ -68,6 +68,16 @@ public final class N2nFollowEngine {
   /** Headers buffered before one BlockFetch range request. */
   public static final int FETCH_BATCH_BLOCKS = 32;
 
+  /**
+   * A6 (#101): explicit per-net in-flight BYTE bound on a catch-up BlockFetch burst. The batch is
+   * also flushed once the buffered blocks' declared body bytes reach this budget — BEFORE the
+   * 32-block count — so a burst of large blocks cannot materialise an unbounded body set on the
+   * shared {@code -Xmx48m} heap when preview+preprod+leios catch up at once. The 32-block count
+   * alone only bounds bytes if every block is small ({@code 32 × ~88 KB ≈ 2.75 MiB} on Praos); this
+   * caps the worst case regardless of per-block size (a single block ≥ the budget flushes alone).
+   */
+  public static final long FETCH_BATCH_MAX_BYTES = 4L * 1024 * 1024; // 4 MiB
+
   /** Retry budget for a short/empty BlockFetch reply before reconnecting. */
   public static final int BLOCK_FETCH_ATTEMPTS = 3;
 
@@ -388,7 +398,7 @@ public final class N2nFollowEngine {
             // (and
             // re-serves) its FULL body without a per-consumer on-demand round-trip.
             batch.add(new BufferedHeader(rollForward.header(), header));
-            if (flushHotBatchNow(batch.size(), target)) {
+            if (flushHotBatchNow(batch.size(), bufferedBodyBytes(batch), target)) {
               added += flushTracking(sink, blockFetch, batch, nonLanding);
               if (nonLanding[0] >= MAX_CONSECUTIVE_NON_LANDING) {
                 return added; // RELAY-3: fetched bodies never land — reconnect
@@ -460,9 +470,34 @@ public final class N2nFollowEngine {
    * which fetches a new tip's body immediately rather than batching. A real backlog keeps {@code
    * target > 1}, so this never thrashes BlockFetch under bulk catch-up. Extracted as one pure
    * decision so the flush policy is testable in isolation (rule 0).
+   *
+   * <p>Count/target-only overload (no byte budget) — retained for the pure count/target policy
+   * tests; production uses the byte-aware {@link #flushHotBatchNow(int, long, int)} below.
    */
   public static boolean flushHotBatchNow(int bufferedBlocks, int pipelineTarget) {
-    return bufferedBlocks >= FETCH_BATCH_BLOCKS || pipelineTarget == 1;
+    return flushHotBatchNow(bufferedBlocks, 0L, pipelineTarget);
+  }
+
+  /**
+   * As {@link #flushHotBatchNow(int, int)}, additionally flushing when the buffered blocks' declared
+   * body bytes reach {@link #FETCH_BATCH_MAX_BYTES} — the A6 (#101) in-flight byte bound that caps a
+   * catch-up BlockFetch burst regardless of per-block size, so a large-block backlog cannot
+   * materialise an unbounded body set on the shared heap.
+   */
+  public static boolean flushHotBatchNow(
+      int bufferedBlocks, long bufferedBodyBytes, int pipelineTarget) {
+    return bufferedBlocks >= FETCH_BATCH_BLOCKS
+        || bufferedBodyBytes >= FETCH_BATCH_MAX_BYTES
+        || pipelineTarget == 1;
+  }
+
+  /** Sum of the declared block-body sizes buffered for the next ranged BlockFetch (the A6 budget). */
+  private static long bufferedBodyBytes(List<BufferedHeader> batch) {
+    long sum = 0;
+    for (BufferedHeader buffered : batch) {
+      sum += buffered.header().bodySize();
+    }
+    return sum;
   }
 
   /**
