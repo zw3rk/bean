@@ -94,7 +94,12 @@ public final class CoinSelector {
   }
 
   private static long estimateFee(int inputCount, int outputCount, long feePerByte) {
-    long txSize = 200 + inputCount * 42L + outputCount * 57L;
+    // Per-input byte cost: the input in the body (txid 32B + index, ~40B) PLUS the vkey witness
+    // Signer emits for it (vkey 32B + signature 64B + map/array framing, ~100B) — ~145B in all. The
+    // old estimate charged only 42B/input (body only, no witness), under-counting ~3.4× so that a
+    // wallet of many small UTxOs selected too few inputs; TransactionBuilder.build then re-selects
+    // against the exact CBOR fee, but a closer estimate here keeps that fixpoint to one round.
+    long txSize = 200 + inputCount * 145L + outputCount * 57L;
     return txSize * feePerByte;
   }
 }
