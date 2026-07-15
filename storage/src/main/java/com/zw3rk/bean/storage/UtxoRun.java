@@ -223,7 +223,18 @@ public final class UtxoRun implements AutoCloseable {
         throw new StorageException(
             "run index " + idxPath + " bad header (magic/version): " + magic + "/" + version);
       }
-      long expect = (long) HEADER_BYTES + count * RECORD_BYTES;
+      // count is disk-derived: a negative or overflowing count must not wrap the size check (which
+      // would let a bogus count through and drive out-of-bounds mmap reads). Compute with checked
+      // arithmetic so any implausible count fails closed here (STORE-01).
+      if (count < 0) {
+        throw new StorageException("run index " + idxPath + " has negative count: " + count);
+      }
+      long expect;
+      try {
+        expect = Math.addExact((long) HEADER_BYTES, Math.multiplyExact(count, (long) RECORD_BYTES));
+      } catch (ArithmeticException overflow) {
+        throw new StorageException("run index " + idxPath + " count too large: " + count);
+      }
       if (idx.byteSize() < expect) {
         throw new StorageException(
             "run index " + idxPath + " is short: " + idx.byteSize() + " < " + expect);
@@ -297,6 +308,26 @@ public final class UtxoRun implements AutoCloseable {
       return new UtxoLookup.Present(EMPTY);
     }
     long offset = index.get(LONG_BE, base + KEY_BYTES);
+    // len and offset are disk-derived: validate the whole [offset, offset+len) slice lies inside
+    // the
+    // mapped data segment before allocating or copying, so a corrupt record fails closed rather
+    // than
+    // over-allocating (huge len) or reading out of bounds (STORE-01). len == -1 (tombstone) and
+    // len == 0 are handled above; any other negative len is corruption.
+    long dataSize = (data == MemorySegment.NULL) ? 0 : data.byteSize();
+    if (len < 0 || offset < 0 || offset > dataSize - len) {
+      throw new StorageException(
+          "run "
+              + name
+              + " record "
+              + i
+              + " value out of range: offset="
+              + offset
+              + " len="
+              + len
+              + " dataSize="
+              + dataSize);
+    }
     byte[] out = new byte[len];
     MemorySegment.copy(data, ValueLayout.JAVA_BYTE, offset, out, 0, len);
     return new UtxoLookup.Present(out);
