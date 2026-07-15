@@ -96,7 +96,15 @@ public final class WalletVault {
     return Files.isRegularFile(file);
   }
 
-  /** Encrypt {@code wallets} under {@code passphrase} and write the vault to {@code file}. */
+  /**
+   * Encrypt {@code wallets} under {@code passphrase} and write the vault to {@code file}.
+   *
+   * <p>The write is crash-safe (finding D5 / KEY-02): the payload lands in an owner-only ({@code
+   * 0600}) sibling temp file that is fsync'd and atomically renamed over {@code file}, keeping the
+   * previous vault as a recoverable {@code .bak}. A crash or disk error mid-write therefore never
+   * destroys the only copy — an observer always sees either the whole old vault or the whole new
+   * one.
+   */
   public static void save(Path file, List<StoredWallet> wallets, char[] passphrase)
       throws IOException, GeneralSecurityException {
     byte[] plaintext = serialize(wallets);
@@ -105,13 +113,15 @@ public final class WalletVault {
     byte[] key = deriveKey(passphrase, salt);
     try {
       byte[] ciphertext = cipher(Cipher.ENCRYPT_MODE, key, iv, plaintext);
-      try (DataOutputStream out = new DataOutputStream(Files.newOutputStream(ensureParent(file)))) {
-        out.write(MAGIC);
-        out.writeByte(VERSION);
-        out.write(salt);
-        out.write(iv);
-        out.write(ciphertext);
-      }
+      AtomicFiles.writeAtomic(
+          file,
+          out -> {
+            out.write(MAGIC);
+            out.write(VERSION);
+            out.write(salt);
+            out.write(iv);
+            out.write(ciphertext);
+          });
     } finally {
       Arrays.fill(key, (byte) 0);
       Arrays.fill(plaintext, (byte) 0);
@@ -203,13 +213,5 @@ public final class WalletVault {
     byte[] b = new byte[n];
     RNG.nextBytes(b);
     return b;
-  }
-
-  private static Path ensureParent(Path file) throws IOException {
-    Path parent = file.toAbsolutePath().getParent();
-    if (parent != null) {
-      Files.createDirectories(parent);
-    }
-    return file;
   }
 }
