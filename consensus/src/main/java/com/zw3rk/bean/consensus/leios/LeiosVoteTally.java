@@ -135,6 +135,19 @@ public final class LeiosVoteTally {
     return signatures.size();
   }
 
+  /**
+   * WP15 introspection: the accepted seats' cumulative stake as a fraction of total active stake
+   * ({@code 0.0 – 1.0}) — how close this tally is to the τ quorum. Not synchronized here; callers
+   * must read it under the same monitor that guards {@link #offer} (the producer's per-RB
+   * context).
+   */
+  public double signedWeightFraction() {
+    if (signatures.isEmpty() || committee.totalActiveStake() == 0) {
+      return 0.0;
+    }
+    return (double) committee.signedStake(signatures.keySet()) / committee.totalActiveStake();
+  }
+
   /** Whether the accepted seats' cumulative stake weight has reached τ ({@code ≥ τ·total}). */
   public boolean hasQuorum() {
     return !signatures.isEmpty()

@@ -291,6 +291,15 @@ public final class LeiosProducerService {
           new LeiosVoteTally(state.committee(), state.committeeKeys(), rbHash, tauNum, tauDen);
     }
 
+    /**
+     * WP15 introspection: this RB's tally weight fraction (0.0–1.0), read under the context
+     * monitor (the same one {@link #offer} mutates under) so the periodic status never tears a
+     * mid-mutation tally read.
+     */
+    synchronized double tallyFraction() {
+      return tally == null ? 0.0 : tally.signedWeightFraction();
+    }
+
     /** Re-bind the tally to the committee in force (a no-op while it is unchanged). */
     private synchronized void rebindTo(CommitteeState current) {
       if (boundState != current && certificate == null) {
@@ -1008,10 +1017,26 @@ public final class LeiosProducerService {
   public String status() {
     long pulseAge =
         lastPulseTickMillis == 0 ? -1 : System.currentTimeMillis() - lastPulseTickMillis;
+    // WP15 introspection: the closest-to-quorum tally among live contexts — so a near-miss
+    // (e.g. 72% < τ=75%) is measurable from the log instead of an opaque "certs ready=0".
+    RbContext best = null;
+    double bestFraction = 0.0;
+    for (RbContext ctx : byRbHash.values()) {
+      double f = ctx.tallyFraction();
+      if (f > bestFraction) {
+        bestFraction = f;
+        best = ctx;
+      }
+    }
+    String bestTally =
+        best == null
+            ? "none"
+            : String.format("rb %s %.1f%%", shortHex(best.rbHash), bestFraction * 100.0);
     return String.format(
         "leios: EBs forged=%d received=%d | RBs announced=%d | votes cast=%d received=%d"
-            + " (unknown-rb=%d) | certs ready=%d | vote-skips: tip-not-announcer=%d no-closure=%d"
-            + " window-missed=%d no-local-seat=%d expired-backlog=%d | pulse-age=%dms",
+            + " (unknown-rb=%d) | certs ready=%d | best-tally=%s | vote-skips:"
+            + " tip-not-announcer=%d no-closure=%d window-missed=%d no-local-seat=%d"
+            + " expired-backlog=%d | pulse-age=%dms",
         ebsForged.get(),
         ebsReceived.get(),
         rbAnnounced.get(),
@@ -1019,6 +1044,7 @@ public final class LeiosProducerService {
         votesReceived.get(),
         votesForUnknownRb.get(),
         byRbHash.values().stream().filter(c -> c.certificate != null).count(),
+        bestTally,
         skipTipNotAnnouncer.get(),
         skipNoClosure.get(),
         skipWindowMissed.get(),
