@@ -78,6 +78,31 @@ if [ -z "$SKIP_ORACLE" ]; then
 fi
 
 cd "$REPO" || exit 1
+
+# Normalize a producer CSV whose HEADER is narrower than its widest DATA row — a real drift on
+# long-lived files: the header is written once at file creation (old bundle) and never rewritten as
+# the producer grows trailing columns (e.g. leios stage-detail's EB timings, forge-diffusion's A1
+# relay cols). R's read.csv fatally halts on data-wider-than-header ("more columns than column
+# names"), which silently killed the leios render for weeks — so the aggregate kept showing the LAST
+# successful leios PDF (stale old-chain data). We pad the header with generic trailing names to the
+# widest data row's column count; forge-plots.R selects columns by NAME and ignores the extras, so no
+# plotted value changes. Idempotent (a header already ≥ widest data is left untouched). Data is never
+# modified. Applied to every fetched CSV below so future drift can't re-freeze a render.
+normalize_header() {
+  f="$1"; [ -s "$f" ] || return 0
+  awk -F, '
+    NR==1 { hcols=NF; header=$0; max=NF; next }
+    { if (NF>max) max=NF }
+    END {
+      if (max>hcols) { for (i=hcols+1;i<=max;i++) header=header ",x" i }
+      print header
+    }' "$f" > "$f.hdr" 2>/dev/null || return 0
+  # Rebuild only if the header actually grew (avoid needless churn / mtime bumps).
+  newh=$(cat "$f.hdr"); oldh=$(head -1 "$f")
+  if [ "$newh" != "$oldh" ]; then { printf '%s\n' "$newh"; tail -n +2 "$f"; } > "$f.norm" && mv "$f.norm" "$f"; fi
+  rm -f "$f.hdr"
+}
+
 # WP5.1 (aggregate freshness): track whether ANY copied CSV changed this run — independent of whether
 # a per-network render succeeded (`did`). The aggregate reads $CSVD, so a changed input must re-render
 # it even if that network's own per-net PDF render was skipped or failed. Seeded from FORCE.
@@ -109,6 +134,9 @@ for NET in preview preprod leios; do
   [ -s "$STG/forge-restarts-$NET.csv" ] && cp "$STG/forge-restarts-$NET.csv" "$CSVD/forge-restarts-$NET.csv"
   [ -s "$sRUN" ] && cp "$sRUN" "$RUN"
   [ -s "$sDET" ] && cp "$sDET" "$DET"
+  # Repair any header-narrower-than-data drift on the render inputs (see normalize_header above) so a
+  # stale short header can't halt R and re-freeze this network's PDF at old data.
+  for _nf in "$M" "$D" "$RUN" "$DET" "$CSVD/forge-restarts-$NET.csv"; do normalize_header "$_nf"; done
   [ -s "$sADEC" ] && cp "$sADEC" "$ADEC"
   # #152: the superseded follow-back ledger (shown, labelled unreliable). A change is a real change.
   [ -s "$sLED" ] && { cmp -s "$sLED" "$LED" 2>/dev/null || { changed=1; csv_changed=1; }; cp "$sLED" "$LED"; }
