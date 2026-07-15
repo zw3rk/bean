@@ -349,6 +349,16 @@ public final class ImmutableDb implements AutoCloseable {
     }
   }
 
+  /**
+   * Test seam (LOWLVL-12): the open segment with this id, or {@code null} — lets a test pin a
+   * to-be-pruned segment's in-flight count (a wedged reader) and assert that {@link #pruneBelow}'s
+   * drop-segment drain is bounded rather than an unbounded monitor-held spin. Never used in
+   * production.
+   */
+  Segment segmentForTest(int id) {
+    return segments.get(id);
+  }
+
   // ---- internals --------------------------------------------------------------------------------
 
   /**

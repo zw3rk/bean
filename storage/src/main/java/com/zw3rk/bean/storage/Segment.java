@@ -281,6 +281,15 @@ final class Segment implements AutoCloseable {
     retired = true;
   }
 
+  /**
+   * Test seam (LOWLVL-12): simulate a read wedged mid-access (e.g. on a sick disk) by leaving one
+   * in-flight count permanently un-drained, so {@link ImmutableDb}'s drop-segment drain wait must
+   * bound itself instead of spinning forever under the store monitor. Never called in production.
+   */
+  void pinInflightForTest() {
+    inflight.incrementAndGet();
+  }
+
   /** Unlink the file. On POSIX an open fd stays valid, so an in-flight read still completes. */
   void delete() {
     try {
