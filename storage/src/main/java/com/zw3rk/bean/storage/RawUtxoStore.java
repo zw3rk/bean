@@ -143,7 +143,19 @@ public final class RawUtxoStore implements AutoCloseable {
         out.writeInt(r.len);
       }
     }
+
+    // Durability: both files must be on disk before build returns, so a crash right after build
+    // cannot leave a torn/unflushed store (closing the streams above only reaches the OS page
+    // cache). Mirrors UtxoRun.build, whose runs the manifest commits to (LOWLVL-14).
+    fsync(datPath);
+    fsync(idxPath);
     return open(dir);
+  }
+
+  private static void fsync(Path file) throws IOException {
+    try (FileChannel ch = FileChannel.open(file, StandardOpenOption.WRITE)) {
+      ch.force(true);
+    }
   }
 
   /** A heap-side index record during build: the 40-byte key and the value's slice in utxo.dat. */
