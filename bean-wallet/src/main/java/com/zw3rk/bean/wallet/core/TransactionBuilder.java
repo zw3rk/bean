@@ -93,6 +93,11 @@ public final class TransactionBuilder {
       fee = minFeeB + signedSize * minFeeA;
       if (fee == prevFee) {
         change = selection.totalLovelace() - recipientAmount - fee;
+        // A non-zero change below the min-UTxO floor is dust the node rejects (min-UTxO), so it must
+        // never be emitted as an output — match the sibling buildExplicit and report DustChange.
+        if (change > 0 && change < MIN_UTXO_LOVELACE) {
+          return new BuildResult.DustChange(change, MIN_UTXO_LOVELACE);
+        }
         byte[] finalBody =
             TxCborEncoder.encodeTxBody(
                 txIns,
