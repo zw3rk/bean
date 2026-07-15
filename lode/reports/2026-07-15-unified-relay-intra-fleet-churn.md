@@ -55,3 +55,34 @@ handshake fix IS in this build (zero `versionData` violations) — this is a dif
   signature (handshake-dead, 1-CS-message churn) — see
   [2026-07-13-node-relay-sentry-deep-review.md](2026-07-13-node-relay-sentry-deep-review.md)
   RELAY-1/2/3 for the seam catalogue.
+
+## Resolution (2026-07-15, relay workstream — FIXED + deployed)
+
+Root cause **confirmed from the signature** (`hs.i` + `bf.i`, no `cs.i` ⇒ an on-demand BODY pull,
+NOT a follow) + code trace: it is the **`#184b` refetch-storm inside the swarm's body-fetch path**.
+`SwarmBodyFetcher` (the `WindowedChainReader.BodyFetcher`) had **no negative cache**, so a body no
+peer holds — a stale window whose producer is wedged, or one whose recent bodies were never ingested
+— was **re-fanned-out to EVERY sibling on every consumer request/retry** (`SwarmConnectionPool`,
+`READ_TIMEOUT_MILLIS=0`). Self-sustaining: the dials saturate CPU/accept, handshakes slow past the
+900 ms fan-out deadline, every pull fails, consumers retry harder → the storm feeds itself and
+starves external serving (hence `reachable=false`). It is preview-only because preview's producer is
+wedged (the separate node-side forge bug) → stale bodies; preprod/leios advance → bodies cached →
+no storm. **Not** the A6 4 MiB bound / A5 backoff (those are the follow path).
+
+**Fix** (`171e4388f`, master): a short-TTL (1 s) **negative cache** in `SwarmBodyFetcher` — a point
+that comes back empty is short-circuited until the TTL, so an unheld body is fanned out ~once per
+window instead of per request; a body that becomes available is re-probed after the TTL and a
+success clears the entry. Cache bounded (8192 entries, expired-first eviction). Failing-first:
+`Regression_101_intra_fleet_body_refetch_storm`; `Regression_146` + full relay suite green.
+
+**Deployed + verified live** (`deploy/relay-fly/20260715T115601Z`, image
+`deployment-01KXJSS0G0V5VPW0TGG3EX2C6W`, 6 machines rolled): `:3001` intra-fleet churn **3171 → 173
+per 30 s (~18×)**; external anycast probe **`reachable=true`** (was false), handshake **79 ms** (was
+~4 s); preview carrying, all three nets up. The WP15 bounded-receive (`READ_TIMEOUT_MILLIS=0` on the
+pooled mux) remains a sensible follow-up hardening but was not needed to break the storm — the
+negative cache caps the fan-out RATE, which is what starved serving.
+
+> Note: the `:4001` producer dial-in churn (short `terminated PEER` connections) is a **separate**
+> matter and NOT a relay bug — the relay's admission=1 + newest-wins correctly drops the producer's
+> *surplus* concurrent `:4001` dials while the one serve connection stays UP (egress advances). The
+> churn source is the producer opening excess dials (node `RelayClientWiring`).
