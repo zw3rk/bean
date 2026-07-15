@@ -21,6 +21,7 @@ import com.zw3rk.bean.node.follow.FollowDial;
 import com.zw3rk.bean.node.follow.FollowPolicy;
 import com.zw3rk.bean.node.follow.FollowSession;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.OptionalLong;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -318,7 +319,31 @@ final class RelaySwarm implements AutoCloseable {
   private void manage() {
     Map<String, Thread> followers = new HashMap<>();
     while (running.getAsBoolean()) {
-      var current = peers.peers();
+      reconcileOnce(peers::peers, followers);
+      try {
+        Thread.sleep(RECONCILE_INTERVAL_MILLIS);
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        return;
+      }
+    }
+  }
+
+  /**
+   * One reconcile tick: start a follower for each currently-discovered peer that is not already
+   * being followed, then reap the dead. Package-private + peer-source-injected so a regression can
+   * step it deterministically (and inject a throwing discovery) without racing the background
+   * swarm-manager thread — the same seam pattern as {@link SwarmBackhaulWatchdog#tickOnce()}.
+   */
+  void reconcileOnce(Supplier<List<String>> peerSource, Map<String, Thread> followers) {
+    // A2 (#101): the reconcile body must never take the swarm reconciler down. A RuntimeException
+    // from a discovery refresh or startFollower would otherwise silently kill THIS net's
+    // follower-reconciler: existing follows keep self-reconnecting, but dead ones are never
+    // restarted and newly-discovered siblings are never followed — carry decays until a process
+    // restart. In the unified preview+preprod+leios JVM one net's discovery hiccup must not blind
+    // another net's swarm. Mirror SwarmBackhaulWatchdog.tickOnce's catch: log and keep reconciling.
+    try {
+      var current = peerSource.get();
       for (String host : current) {
         Thread existing = followers.get(host);
         if (existing == null || !existing.isAlive()) {
@@ -326,8 +351,7 @@ final class RelaySwarm implements AutoCloseable {
         }
       }
       // RELAY-14: reap dead followers. When a follower died because its peer DEPARTED the discovery
-      // set, forget that sibling's last-observed tip at once — otherwise its stale (possibly
-      // higher)
+      // set, forget that sibling's last-observed tip at once — otherwise its stale (possibly higher)
       // reading lingers in the fleet-max gossip until GOSSIP_TTL and can pin a phantom leader. A
       // follower that died transiently for a still-current peer is just restarted next tick.
       followers
@@ -342,12 +366,9 @@ final class RelaySwarm implements AutoCloseable {
                 }
                 return true;
               });
-      try {
-        Thread.sleep(RECONCILE_INTERVAL_MILLIS);
-      } catch (InterruptedException interrupted) {
-        Thread.currentThread().interrupt();
-        return;
-      }
+    } catch (RuntimeException e) {
+      System.err.printf(
+          "relay: swarm reconcile failed (magic %d), continuing: %s%n", networkMagic, e);
     }
   }
 
