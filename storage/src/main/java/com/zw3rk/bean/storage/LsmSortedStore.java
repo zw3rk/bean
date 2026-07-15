@@ -34,9 +34,9 @@ import java.util.function.Consumer;
 /**
  * One LSM-backed map of the analytics index (ADR-0025): an in-RAM {@link SortedMemtable} that
  * flushes to immutable {@link SortedRun}s, with a {@link MergePolicy} that says how same-key
- * entries combine at compaction. It replaces an {@link OffHeapHashMap} for the from-genesis build —
- * writes are buffered + flushed <b>sequentially</b> (no random page faults ≫ RAM, no rehashes), so
- * the fold stays CPU-bound and the files sit on the big HDD.
+ * entries combine at compaction. It replaces an earlier off-heap hash map for the from-genesis
+ * build — writes are buffered + flushed <b>sequentially</b> (no random page faults ≫ RAM, no
+ * rehashes), so the fold stays CPU-bound and the files sit on the big HDD.
  *
  * <p><b>Writes</b> match the policy: {@link #put} (unique-KV), {@link #add} (multimap), {@link
  * #merge} (accumulator). They go only to the memtable; a full memtable {@link #flush}es to a run.
@@ -98,7 +98,7 @@ public final class LsmSortedStore implements AutoCloseable {
 
   // ------------------------------------------------------------------ writes
 
-  // Writes are drop-in for OffHeapHashMap (no checked exception): they only touch the in-RAM
+  // Writes are drop-in (no checked exception): they only touch the in-RAM
   // memtable; the occasional flush's IOException surfaces as an UncheckedIOException (a disk error
   // mid-fold is fatal anyway).
 
