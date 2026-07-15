@@ -68,6 +68,13 @@ public final class WalletVault {
   private static final SecureRandom RNG = new SecureRandom();
   private static final HexFormat HEX = HexFormat.of();
 
+  /**
+   * Hard cap on a vault file we will read/decrypt (finding D5 / KEY-02). A vault holds at most 10k
+   * {@link StoredWallet} records (see {@link #deserialize}) of small secrets, so a few MiB is
+   * ample; 8 MiB rejects a corrupt/hostile oversized file before any unbounded read or decrypt.
+   */
+  private static final long MAX_VAULT_BYTES = 8L << 20; // 8 MiB
+
   /** How a wallet was imported — determines how its secret reconstructs an {@link HdWallet}. */
   public enum Kind {
     MNEMONIC,
@@ -134,7 +141,18 @@ public final class WalletVault {
    */
   public static List<StoredWallet> load(Path file, char[] passphrase)
       throws IOException, GeneralSecurityException {
-    byte[] blob = Files.readAllBytes(file);
+    return load(file, passphrase, MAX_VAULT_BYTES);
+  }
+
+  /**
+   * As {@link #load(Path, char[])} but with an explicit byte bound (finding D5 / KEY-02): the file
+   * is size-checked and read under {@code maxBytes} <em>before</em> any allocation or decrypt, so a
+   * corrupt/hostile oversized vault cannot force an unbounded read. Package-private so tests can
+   * exercise the bound with a small limit.
+   */
+  static List<StoredWallet> load(Path file, char[] passphrase, long maxBytes)
+      throws IOException, GeneralSecurityException {
+    byte[] blob = AtomicFiles.readBounded(file, maxBytes);
     int header = MAGIC.length + 1 + SALT_LEN + IV_LEN;
     if (blob.length < header || !Arrays.equals(Arrays.copyOf(blob, MAGIC.length), MAGIC)) {
       throw new IOException("not a cardano-bean wallet vault: " + file);

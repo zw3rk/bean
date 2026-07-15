@@ -24,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.wallet.core.HdWallet;
 import com.zw3rk.bean.wallet.vault.WalletVault.Kind;
 import com.zw3rk.bean.wallet.vault.WalletVault.StoredWallet;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.GeneralSecurityException;
@@ -74,6 +75,31 @@ final class WalletVaultTest {
 
     assertThrows(
         GeneralSecurityException.class, () -> WalletVault.load(vault, "pass".toCharArray()));
+  }
+
+  @Test
+  void oversizedVaultIsRejectedBeforeDecrypt(@TempDir Path dir) throws Exception {
+    Path vault = dir.resolve("wallet.bnv");
+    WalletVault.save(
+        vault, List.of(new StoredWallet("W", Kind.MNEMONIC, MNEMONIC)), "pass".toCharArray());
+
+    // Grow the vault well beyond a tiny bound; load with that bound must refuse before reading it
+    // all in / attempting to decrypt.
+    Files.write(vault, new byte[8192]);
+    IOException ex =
+        assertThrows(IOException.class, () -> WalletVault.load(vault, "pass".toCharArray(), 1024));
+    assertTrue(
+        ex.getMessage().toLowerCase().contains("too large"),
+        "must fail with a size-bound error, not a decrypt error: " + ex.getMessage());
+  }
+
+  @Test
+  void withinBoundVaultStillLoads(@TempDir Path dir) throws Exception {
+    Path vault = dir.resolve("wallet.bnv");
+    List<StoredWallet> wallets = List.of(new StoredWallet("W", Kind.MNEMONIC, MNEMONIC));
+    WalletVault.save(vault, wallets, "pass".toCharArray());
+
+    assertEquals(wallets, WalletVault.load(vault, "pass".toCharArray(), 1 << 20));
   }
 
   @Test
