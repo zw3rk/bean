@@ -5,13 +5,15 @@
 #
 # Assemble the JVM tuning (JAVA_OPTS) + one --net spec PER NETWORK from 12-factor env vars (fly.toml
 # [env]) and exec the crypto-free MULTI-NETWORK light fan-out relay. ONE process serves every network
-# in RELAY_NETWORKS (preview + preprod …) on its own ports — mirroring how the bean-sentry runs
+# in RELAY_NETWORKS (preview + preprod + leios) on its own ports — mirroring how the bean-sentry runs
 # preview+preprod+mainnet on a single 256 MB box. NO native crypto is loaded — Main routes --relay-mode
 # to RelayMain before any libsodium downcall — so a plain headless JRE suffices.
 #
-# This is the `relays` fly process group (fly.toml [processes]). leios is NOT here: it runs in the
-# SEPARATE `leios` process group via entrypoint-leios-relay.sh as a producer-dial-in light relay
-# (magic 164, fan-out :3003, upstream-listen :4003). Keep RELAY_NETWORKS to preview+preprod here.
+# This is the sole `relays` fly process group (fly.toml [processes]). leios (magic 164, fan-out :3003,
+# upstream-listen :4003) is now the THIRD RELAY_NETWORKS entry served by this same JVM (#101) — the
+# separate `leios` group + entrypoint-leios-relay.sh were retired. Per-network FAULT ISOLATION (#101
+# A1-A6) means one net stalling/failing never takes the others down: start-what-you-can startup,
+# per-net watchdog/accept hardening, escalating reconnect backoff, and a 4-MiB catch-up byte bound.
 #
 # Per network we emit one repeatable --net spec:
 #   --net <net>:listen=<fan-out>,upstream-listen=<port>,pool-cold-vkey=<hex>,swarm,body-store=disk,body-dir=/data/<net>,tx-buffer-max-bytes=<n>

@@ -5,13 +5,15 @@
 #
 # Deterministic fleet spread: ensure ONE machine PER PROCESS GROUP per region.
 #
-# ⚠ The bean-relays app runs TWO process groups (see fly.toml [processes]):
-#     • relays — the preview+preprod fan-out (:3001/:3002, RelayMain)
-#     • leios  — the producer-dial-in Leios light relay (:3003 fan-out, :4003 upstream-listen)
-#   A region needs BOTH to serve all three networks together, so this script spreads
-#   EVERY group — never just one. (The old version blindly cloned the first machine
-#   `.[0]`, which happened to be a `leios` one, so it spread leios into every region
-#   and left preview/preprod stuck in the primary region. Don't reintroduce that.)
+# ⚠ The bean-relays app runs ONE process group (see fly.toml [processes], #101):
+#     • relays — the preview+preprod+leios fan-out in ONE JVM (:3001/:3002/:3003,
+#                producers dial in on :4001/:4002/:4003; RelayMain). leios was folded
+#                in — there is no separate `leios` group any more.
+#   This script spreads the `relays` group across the regions. The old `leios` group is
+#   explicitly EXCLUDED below: while its decommissioned machines still linger during the
+#   unify deploy, they must be destroyed (see the #101 runbook), NEVER re-cloned here.
+#   (The pre-#101 version blindly cloned the first machine `.[0]`, which could be a leios
+#   one, spreading leios everywhere and stranding preview/preprod. Don't reintroduce that.)
 #
 # ⚠ `fly deploy` (make relay-fly-deploy) only ever touches the primary_region — it does
 #   NOT spread. Spreading is THIS script's job (make relay-fly-scale), and it MUST be
@@ -32,8 +34,10 @@ machines="$(fly machines list --json | sed -n '/^\[/,$p')"
   exit 1
 }
 
-# EVERY process group present in the fleet — we spread each of them.
-groups="$(echo "$machines" | jq -r '.[].config.metadata.fly_process_group' | sort -u)"
+# The process groups we spread — EXCLUDING the retired `leios` group (#101): leftover leios machines
+# from before the unify deploy must be decommissioned by hand, never re-cloned here. Only `relays`
+# (which now serves all three networks) is spread. `|| true` so an all-filtered result never trips -e.
+groups="$(echo "$machines" | jq -r '.[].config.metadata.fly_process_group' | sort -u | grep -vx leios || true)"
 
 for g in $groups; do
   template="$(echo "$machines" | jq -r --arg g "$g" \

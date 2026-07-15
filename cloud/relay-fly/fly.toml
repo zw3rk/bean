@@ -1,5 +1,5 @@
 # cardano-bean MULTI-NETWORK "light relay" on fly.io. ONE process per machine serves preview + preprod
-# (and later mainnet) — each network on its own ports — from this datacenter host, fanning their chains
+# + leios (#101) — each network on its own ports — from this datacenter host, fanning their chains
 # out to public peers. NO ledger, NO validation, NO block production, so NO native crypto (a plain JRE
 # image). It is bean's datacenter amplifier, the successor to the per-port socat/SSH forwarder, and it
 # mirrors how the bean-sentry runs multi-network on a single 256 MB box. See cloud/relay-fly/README.md +
@@ -13,19 +13,17 @@ primary_region = "fra" # fly compute price is uniform across regions — pick on
 [build]
 dockerfile = "Dockerfile"
 
-# TWO process groups, ONE image, each on its OWN 256 MB machine (so no two JVMs share a box):
-#   relays — the light multi-network fan-out relay (entrypoint.sh → --relay-mode → RelayMain): serves
-#            preview + preprod RANKING chains on 3001/3002 (producers dial in on 4001/4002). Crypto-free.
-#   leios  — the PRODUCER-DIAL-IN Leios relay (entrypoint-leios-relay.sh → --relay-mode → RelayMain):
-#            magic-164, RB-only, crypto-free. The darwin-2 leios producer DIALS IN on :4003 (auth-gated by
-#            LEIOS_POOL_COLD_VKEY); the relay follows it into the window, fans the RB chain out on :3003,
-#            and uses PeerSharing (LEIOS_BOOTSTRAP + advertise) to discover magic-164 peers. This mirrors
-#            the preview/preprod :400x dial-in topology. (The old EB-capable LeiosFollowMain public-hub
-#            follower, entrypoint-leios.sh, is superseded here — kept in the image for §7 EB observability.)
-# Each [[services]] below binds to its group via `processes`; the [[vm]] (no `processes`) applies to both.
+# ONE process group, ONE image (#101 — leios folded in): the `relays` light multi-network fan-out relay
+# (entrypoint.sh → --relay-mode → RelayMain) serves preview + preprod + leios in ONE JVM per machine —
+# preview/preprod RANKING chains on 3001/3002 and the magic-164 leios RB chain on 3003 (producers dial
+# in on 4001/4002/4003, auth-gated by <NET>_POOL_COLD_VKEY). Crypto-free. Per-network FAULT ISOLATION
+# (#101 A1-A6): one net stalling/failing never takes down the others in the shared JVM — start-what-you-
+# can startup, per-net watchdog/accept-loop hardening, and a 4-MiB in-flight catch-up byte bound.
+# (The old separate `leios` process group + entrypoint-leios-relay.sh — a 2nd JVM on its own box — is
+# retired; RELAY_NETWORKS now carries leios and its :3003/:4003 services join the `relays` group below.)
+# Each [[services]] below binds to the group via `processes`; the [[vm]] (no `processes`) applies to it.
 [processes]
 relays = "/entrypoint.sh"
-leios = "/entrypoint-leios-relay.sh"
 
 # Non-secret config (12-factor; consumed by entrypoint.sh). The relay holds only PUBLIC material — pool
 # cold VKEYS that auth-gate the producer dial-in — so NO `fly secrets` are needed.
@@ -44,12 +42,12 @@ leios = "/entrypoint-leios-relay.sh"
 # OFF-HEAP on the ephemeral /data (re-synced on restart, NO paid volume), and public tx relay buffers
 # are byte-capped so the 256 MB heap stays bounded under TxSubmission2 bursts.
 [env]
-# Multi-network: both producers (darwin-2 preview + preprod) dial in. The auth pool is BEAN1
-# (pool1f888) for BOTH networks — preprod reuses the same cold keys (keys/README.md), so the same
-# --pool-cold-vkey + the same relay-auth credential (keys/BEAN1/relay-auth.{skey,cert}) covers both.
-# The LIGHT relay (relays process group) serves preview + preprod only. leios is served by the SEPARATE
-# `leios` process group via entrypoint-leios-relay.sh (RelayMain, magic 164, producer dial-in).
-RELAY_NETWORKS = "preview,preprod"
+# Multi-network: all three producers (darwin-2 preview + preprod + leios) dial in. The auth pool is
+# BEAN1 (pool1f888) for ALL networks — preprod + leios reuse the same cold keys (keys/README.md), so the
+# same --pool-cold-vkey + the same relay-auth credential (keys/BEAN1/relay-auth.{skey,cert}) covers all
+# three. The one LIGHT relay (the sole `relays` process group) serves preview + preprod + leios in ONE
+# JVM (#101); leios is no longer a separate process group.
+RELAY_NETWORKS = "preview,preprod,leios"
 
 # preview — BEAN1/pool1f888; the darwin-2 preview producer dials :4001.
 PREVIEW_LISTEN = "3001"            # public fan-out (peers fetch)
@@ -75,8 +73,9 @@ PREPROD_PROXY_PROTO = "1"
 # book.play.dev.cardano.org/environments/preprod/topology.json).
 PREPROD_BOOTSTRAP = "preprod-node.play.dev.cardano.org:3001"
 
-# leios (magic 164) — consumed by entrypoint-leios-relay.sh / the `leios` process group. This is a
-# PRODUCER-DIAL-IN relay on the light --relay-mode (crypto-free, RB-only), mirroring preview/preprod:
+# leios (magic 164) — the third RELAY_NETWORKS entry, consumed by entrypoint.sh in the ONE `relays`
+# JVM (#101). This is a PRODUCER-DIAL-IN net on the light --relay-mode (crypto-free, RB-only), like
+# preview/preprod:
 # the NAT'd darwin-2 leios producer DIALS IN on :4003 (auth-gated against LEIOS_POOL_COLD_VKEY), the
 # relay follows it into the window and fans the RB chain out on :3003, and it uses PeerSharing
 # (LEIOS_BOOTSTRAP + advertise=PUBLIC_IP:3003) to discover magic-164 peers. There is NO EB/vote wire
@@ -120,10 +119,9 @@ JVM_XMX = "48m"
 RELAY_TX_BUFFER_MAX_BYTES = "8388608"
 LEIOS_TX_BUFFER_MAX_BYTES = "8388608"
 
-# === SIX raw-TCP services — bound to their process group via `processes` ============================
-# relays group: preview+preprod fan-out (3001/3002) + upstream-listen (4001/4002).  leios group: the
-# fan-out (3003) + the producer dial-in upstream-listen (4003) — the darwin-2 leios producer dials in
-# there, auth-gated, just like preview/preprod on 4001/4002.
+# === SIX raw-TCP services — ALL bound to the ONE `relays` process group (#101) ======================
+# preview+preprod+leios fan-out (3001/3002/3003) + upstream-listen (4001/4002/4003) — the darwin-2
+# leios producer dials in on :4003, auth-gated, exactly like preview/preprod on 4001/4002.
 # No handlers ⇒ passthrough. The dedicated IP is anycast, so a producer/peer reaches the NEAREST machine
 # and the long-lived chain-sync/block-fetch (or producer dial-in) connection pins there.
 # Allocate IPs for this app: `fly ips allocate-v6` (free) and/or `fly ips allocate-v4` ($2/mo, the
@@ -191,20 +189,19 @@ port = 4002
 [[services]]
 protocol = "tcp"
 internal_port = 4003
-processes = ["leios"]
+processes = ["relays"]
 auto_stop_machines = "off"
 auto_start_machines = false
 min_machines_running = 1
 [[services.ports]]
 port = 4003
 
-# leios fan-out (peers fetch the magic-164 RB chain) — served by the `leios` process group
-# (entrypoint-leios-relay.sh → RelayMain). PROXY protocol is deliberately NOT enabled here; enable it
-# only together with an accept-side parse in the light relay path.
+# leios fan-out (peers fetch the magic-164 RB chain) — served by the ONE `relays` process group
+# (entrypoint.sh → RelayMain, #101). PROXY protocol IS enabled here (RELAY-9, below).
 [[services]]
 protocol = "tcp"
 internal_port = 3003
-processes = ["leios"]
+processes = ["relays"]
 auto_stop_machines = "off"
 auto_start_machines = false
 min_machines_running = 1
@@ -217,18 +214,19 @@ port = 3003
 # peers; proxy-proto w/o handler rejects them) — same lockstep already used for 3001/3002.
 handlers = ["proxy_proto"]
 
-# 256 MB VM — applies to BOTH process groups (no `processes` key ⇒ all groups). Each group runs on its
-# OWN machine, so the relays JVM (preview+preprod) and the leios relay JVM never share a box: each
-# gets a full 256 MB. Bodies spill to /data via `body-store=disk` (relays and leios) — the container's
-# EPHEMERAL fs (fine to lose on restart — re-synced), so no
-# volume/mount is needed. STAY ON 256 MB (owner directive 2026-07-13 — do NOT upgrade to 512mb).
+# 256 MB VM — one `relays` machine per region (#101). Since leios folded into the one `relays` JVM, a
+# machine now runs preview + preprod + leios in a single process (three lightweight nets: ~16 MiB heap
+# live + ~90 MiB native; the 4-MiB catch-up byte bound + per-net fault isolation keep the burst
+# bounded). Bodies spill to /data via `body-store=disk` — the container's EPHEMERAL fs (fine to lose on
+# restart — re-synced), so no volume/mount is needed. STAY ON 256 MB (owner directive 2026-07-13 — do
+# NOT upgrade to 512mb).
 #
-# NOTE (2026-07-13): the relays group restart-loops on a native/RSS OOM (`exit 137, oom_killed=false`)
-# every ~45-90 min — a KERNEL SIGKILL, NOT a heap OOM (the JVM is capped at -Xmx160m with
-# +ExitOnOutOfMemoryError, which would exit cleanly). Every restart drops the group's peering and
-# stalls the preview fan-out (the diffusion half of the preview adoption gap). The fix stays ON 256 MB:
-# shrink the relay's native footprint / fix the growth in code, never bump the tier. See
-# lode/handoff/2026-07-13-preview-adoption-diffusion-reach.md.
+# OOM ROOT CAUSE (fixed 2026-07-15): the fly `[env] JVM_XMX` OVERRODE every entrypoint -Xmx edit; the
+# relay ran -Xmx160m + ~90 MiB native ≈ crossing the ~150 MiB kernel kill line → SIGKILL (exit 137)
+# every ~15-25 min. Fix = `[env] JVM_XMX = "48m"` (48 + ~90 ≈ 138 < 150), which HELD a 45-min live
+# watch. If a CLEAN heap OOM (+ExitOnOutOfMemoryError, non-137 exit) ever appears post-merge, bump the
+# `[env] JVM_XMX` to 56m — that [env] value IS the effective -Xmx; ALWAYS verify the live
+# /proc/<pid>/cmdline, never the intended config.
 [[vm]]
 size = "shared-cpu-1x"
 memory = "256mb"
