@@ -35,11 +35,11 @@ import java.util.Arrays;
  * <p><b>Forward-secure erasure:</b> {@link #update} and {@link #genKey} <em>do</em> zeroize spent
  * secret material in place — the consumed left subtree and the seeds used to derive it — so an
  * evolved key cannot reconstruct an earlier period (see {@code zeroize}). The residual gap versus
- * cardano-base is that keys live on the <em>GC-managed Java heap</em> rather than mlocked memory, so
- * a garbage-collector relocation may leave a copy the in-place {@code Arrays.fill} cannot reach;
- * off-heap (MemorySegment) zeroizable storage for KES secrets is a hardening tracked for the storage
- * milestone (CRY-7). On-disk {@code kes.skey} is loaded at period 0 and not rewritten as the
- * in-memory key evolves, so operators must rotate KES keys per the SPO runbook.
+ * cardano-base is that keys live on the <em>GC-managed Java heap</em> rather than mlocked memory,
+ * so a garbage-collector relocation may leave a copy the in-place {@code Arrays.fill} cannot reach;
+ * off-heap (MemorySegment) zeroizable storage for KES secrets is a hardening tracked for the
+ * storage milestone (CRY-7). On-disk {@code kes.skey} is loaded at period 0 and not rewritten as
+ * the in-memory key evolves, so operators must rotate KES keys per the SPO runbook.
  */
 public final class Sum6Kes {
 
@@ -71,24 +71,23 @@ public final class Sum6Kes {
   /**
    * An opaque KES signing key, positioned at some period.
    *
-   * <p><b>Important:</b> Byte arrays returned by record accessors ({@code secretKey()},
-   * {@code rightSeed()}, {@code vk0()}, {@code vk1()}) are <em>internal references</em> and
-   * <b>MUST NOT be modified by callers</b>. Forward security depends on in-place zeroization
-   * of spent material — any external mutation corrupts this guarantee and may let a spent
-   * key produce valid signatures. Callers that need to inspect these arrays should
-   * {@code .clone()} them first.
+   * <p><b>Important:</b> Byte arrays returned by record accessors ({@code secretKey()}, {@code
+   * rightSeed()}, {@code vk0()}, {@code vk1()}) are <em>internal references</em> and <b>MUST NOT be
+   * modified by callers</b>. Forward security depends on in-place zeroization of spent material —
+   * any external mutation corrupts this guarantee and may let a spent key produce valid signatures.
+   * Callers that need to inspect these arrays should {@code .clone()} them first.
    */
   public sealed interface SignKey permits Leaf, Node {}
 
   /**
-   * A single-period leaf: the Ed25519 secret key (the period's key). The returned
-   * {@code secretKey()} array is an internal reference — do not modify it.
+   * A single-period leaf: the Ed25519 secret key (the period's key). The returned {@code
+   * secretKey()} array is an internal reference — do not modify it.
    */
   private record Leaf(byte[] secretKey) implements SignKey {}
 
   /**
-   * A sum node: the active subtree key, the right subtree's seed, and both child vkeys.
-   * The returned arrays are internal references — do not modify them.
+   * A sum node: the active subtree key, the right subtree's seed, and both child vkeys. The
+   * returned arrays are internal references — do not modify them.
    */
   private record Node(SignKey sub, byte[] rightSeed, byte[] vk0, byte[] vk1) implements SignKey {}
 
@@ -267,13 +266,15 @@ public final class Sum6Kes {
       return new Node(right, new byte[SEED_SIZE], node.vk0(), node.vk1());
     }
     SignKey sub = update(level - 1, node.sub(), t < half ? t : t - half);
-    return sub == null
-        ? null
-        : new Node(
-            sub,
-            node.rightSeed().clone(),
-            node.vk0().clone(),
-            node.vk1().clone());
+    // Carry the still-unspent right seed and the (public) child vkeys forward BY REFERENCE, not by
+    // cloning. This call consumes the passed key (its structure is discarded per the contract), so
+    // there is no aliasing hazard, and cloning the right seed on every evolution only multiplied
+    // un-wipeable heap copies of live secret seed material (LOWLVL-10). The right seed stays shared
+    // by the current key until this level's crossing regenerates from it and wipes it in place (the
+    // crossing branch above), so exactly one copy exists at any time. The crossing branch already
+    // reuses node.vk0()/node.vk1() by reference — match it. Signatures are byte-identical: the seed
+    // value and the vkeys are unchanged; only their sharing is.
+    return sub == null ? null : new Node(sub, node.rightSeed(), node.vk0(), node.vk1());
   }
 
   /**
