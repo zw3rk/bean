@@ -1207,6 +1207,18 @@ final class ProducerWiring {
               // announce source, from the tick's mempool overflow) — the old post-forge
               // onForgeTick EB forge would double-forge, so it is gone; votes ride the dedicated
               // slot pulse (WP5).
+              //
+              // WP14 (B): a SELF-forged announcing RB bypasses the follow sinks (WP11) and reaches
+              // the announcement observer only via the reorg heal at the NEXT adoption — routinely
+              // past the [announce+3, announce+7] vote window, so bean's own seats never voted on
+              // bean's OWN EBs (live: rb 66a45931…/EB 7d70cc05…, zero self-votes). Upstream counts
+              // the forger as tip-holder of its own block instantly: observe the announcement AT
+              // FORGE TIME so the vote pulse can cast bean's seats within the window (tip == our
+              // fresh block, closure held locally). Idempotent with the heal's later delivery.
+              if (leios != null) {
+                LeiosAnnouncementBlockSink.observeForged(
+                    leios, forged.slot(), forged.hash(), forged.block());
+              }
             };
         // #104 consolidated driver with the T1.5 (#51) from-genesis-aware consensus seed: on the
         // snapshot path forgeEpochs/seedNonces/seedEpoch/forgeStabilityWindow/forgeActiveSlotCoeff

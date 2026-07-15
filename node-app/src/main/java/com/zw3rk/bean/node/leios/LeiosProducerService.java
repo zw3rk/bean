@@ -180,6 +180,15 @@ public final class LeiosProducerService {
   /** WP8: windows where every earlier gate passed but bean held NO local committee seat. */
   private final AtomicLong skipNoLocalSeat = new AtomicLong();
 
+  /**
+   * WP14: announcing RBs whose vote window was ALREADY long past when classified — catch-up /
+   * backlog re-observations that were never actionable. Counted separately so the per-gate
+   * counters above stay truthful (live: a restart's catch-up put 1327 unactionable historical RBs
+   * into tip-not-announcer, drowning the fresh-miss signal and exhausting the first-3
+   * diagnostics on RBs whose windows had closed 70,000 slots earlier).
+   */
+  private final AtomicLong skipExpiredBacklog = new AtomicLong();
+
   /** WP8: received votes naming an announcing RB bean never observed (the receipt blind spot). */
   private final AtomicLong votesForUnknownRb = new AtomicLong();
 
@@ -202,6 +211,18 @@ public final class LeiosProducerService {
 
   /** Vote-pulse poll period — well under the 1-second live slot length. */
   private static final long VOTE_PULSE_MILLIS = 250;
+
+  /**
+   * WP14: a missed window classified more than this many slots after its deadline is catch-up
+   * backlog (never actionable), not a fresh gate miss. ~12× the 5-slot vote window.
+   */
+  static final long FRESH_SKIP_HORIZON_SLOTS = 60;
+
+  /** WP14: the periodic 🌿 status cadence — the line used to print only on committee refresh. */
+  static final long STATUS_LOG_EVERY_MILLIS = 60_000;
+
+  /** Wall-clock millis of the last periodic status line (0 = not yet armed). Pulse-thread only. */
+  private long lastStatusLogMillis;
 
   /** This bean's own pool: its id and its derived BLS voting secret key. */
   private record LocalPool(byte[] poolId, BigInteger votingSecretKey) {}
@@ -650,6 +671,12 @@ public final class LeiosProducerService {
                   if (slot >= 0) {
                     onVoteTick(slot);
                   }
+                  // WP14: the 🌿 status used to print ONLY on a committee refresh (once per
+                  // epoch), so the per-gate skip counters were invisible between refreshes —
+                  // repeatedly costing live debugging time. Print it periodically off the pulse.
+                  if (statusLogDue(lastPulseTickMillis)) {
+                    System.out.println("🌿 leios status (periodic) — " + status());
+                  }
                 } catch (Throwable t) {
                   // WP8: NOTHING may kill the pulse silently — a dead pulse froze all voting on
                   // the live node while every other counter kept moving. Log and keep pulsing
@@ -679,17 +706,23 @@ public final class LeiosProducerService {
         .values()
         .forEach(
             ctx -> {
-              if (now > params.voteDeadlineSlot(ctx.announceSlot)
+              long deadline = params.voteDeadlineSlot(ctx.announceSlot);
+              if (now > deadline
                   && !ctx.votedLocally
                   && ctx.classified.compareAndSet(false, true)) {
-                if (ctx.noLocalSeatObserved) {
+                if (now - deadline > FRESH_SKIP_HORIZON_SLOTS) {
+                  // WP14: the window was long past when this context was first classifiable —
+                  // a catch-up/backlog re-observation, never actionable. Kept OUT of the per-gate
+                  // counters (which they drowned live) and off the first-3 diagnostics budget.
+                  skipExpiredBacklog.incrementAndGet();
+                } else if (ctx.noLocalSeatObserved) {
                   // WP8: every earlier gate passed — name the REAL gate, never mislabel it as a
                   // tip miss.
                   skipNoLocalSeat.incrementAndGet();
                 } else if (!ctx.sawTipMatchInWindow) {
                   long n = skipTipNotAnnouncer.incrementAndGet();
                   if (n <= 3) {
-                    // WP8 diagnostics: the first few misses carry enough to pinpoint a live
+                    // WP8 diagnostics: the first few FRESH misses carry enough to pinpoint a live
                     // freeze (which RB, when, and what the tip was at classification).
                     System.err.printf(
                         "🗳 skip[tip-not-announcer #%d]: rb=%s announceSlot=%d now=%d tip=%s%n",
@@ -737,6 +770,11 @@ public final class LeiosProducerService {
   /** Windows where every earlier gate passed but bean held no seat on the current committee. */
   public long voteSkipNoLocalSeat() {
     return skipNoLocalSeat.get();
+  }
+
+  /** WP14: unactionable catch-up/backlog windows (already long past when first classifiable). */
+  public long voteSkipExpiredBacklog() {
+    return skipExpiredBacklog.get();
   }
 
   /** Received votes naming an announcing RB bean never observed. */
@@ -949,6 +987,23 @@ public final class LeiosProducerService {
     return new DemoLeiosFetch.Block(refs);
   }
 
+  /**
+   * WP14: whether the periodic status line is due at {@code nowMillis} — true once per {@link
+   * #STATUS_LOG_EVERY_MILLIS}, never on the first tick (the build/refresh lines cover startup).
+   * Called from the single pulse thread only.
+   */
+  boolean statusLogDue(long nowMillis) {
+    if (lastStatusLogMillis == 0) {
+      lastStatusLogMillis = nowMillis; // arm on the first tick; the next period prints
+      return false;
+    }
+    if (nowMillis - lastStatusLogMillis >= STATUS_LOG_EVERY_MILLIS) {
+      lastStatusLogMillis = nowMillis;
+      return true;
+    }
+    return false;
+  }
+
   /** Live one-line status for the devnet log. */
   public String status() {
     long pulseAge =
@@ -956,7 +1011,7 @@ public final class LeiosProducerService {
     return String.format(
         "leios: EBs forged=%d received=%d | RBs announced=%d | votes cast=%d received=%d"
             + " (unknown-rb=%d) | certs ready=%d | vote-skips: tip-not-announcer=%d no-closure=%d"
-            + " window-missed=%d no-local-seat=%d | pulse-age=%dms",
+            + " window-missed=%d no-local-seat=%d expired-backlog=%d | pulse-age=%dms",
         ebsForged.get(),
         ebsReceived.get(),
         rbAnnounced.get(),
@@ -968,6 +1023,7 @@ public final class LeiosProducerService {
         skipNoClosure.get(),
         skipWindowMissed.get(),
         skipNoLocalSeat.get(),
+        skipExpiredBacklog.get(),
         pulseAge);
   }
 

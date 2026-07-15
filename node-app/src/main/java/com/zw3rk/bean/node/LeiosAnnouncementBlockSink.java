@@ -89,6 +89,30 @@ public final class LeiosAnnouncementBlockSink implements BlockSink {
     if (svc == null) {
       return; // not producing Leios — inert
     }
+    observe(svc, point.slot(), point.hash(), rawBlock);
+  }
+
+  /**
+   * WP14 — observe a <b>self-forged</b> block's announcement AT FORGE TIME. A block bean forges
+   * bypasses the follow sinks (the ForgeLoop appends to the ChainDb only — WP11) and reaches this
+   * decorator only via the reorg heal at the NEXT adoption, which routinely lands after the
+   * {@code [announce+3, announce+7]} vote window — so bean's own committee seats could never vote
+   * on bean's OWN announced EBs (live: rb {@code 66a45931…} / EB {@code 7d70cc05…}, zero
+   * self-votes despite bean's tip being the announcer the whole time). Upstream counts the forger
+   * as the tip-holder of its own block instantly, so the announcement observation must too.
+   * Idempotent with the heal's later re-delivery ({@code onRbAnnouncement} is
+   * {@code computeIfAbsent} per RB hash). Best-effort like the adoption path.
+   */
+  public static void observeForged(
+      LeiosProducerService svc, long slot, byte[] headerHash, byte[] rawBlock) {
+    if (svc == null) {
+      return;
+    }
+    observe(svc, slot, headerHash, rawBlock);
+  }
+
+  /** The shared decode: register the header's field-11 announcement, if present. Never throws. */
+  private static void observe(LeiosProducerService svc, long slot, byte[] hash, byte[] rawBlock) {
     try {
       BlockView view = BlockView.decode(rawBlock);
       if (!view.isDijkstra()) {
@@ -103,9 +127,9 @@ public final class LeiosAnnouncementBlockSink implements BlockSink {
       CborReader ann = new CborReader(MemorySegment.ofArray(announcement.get()));
       ann.readArrayHeader();
       byte[] announcedEb = ann.readByteString().toArray(ValueLayout.JAVA_BYTE);
-      svc.onRbAnnouncement(point.hash(), point.slot(), announcedEb);
+      svc.onRbAnnouncement(hash, slot, announcedEb);
     } catch (RuntimeException ignored) {
-      // best-effort observation — never wedge the follow on a header we could not parse
+      // best-effort observation — never wedge the caller on a header we could not parse
     }
   }
 }
