@@ -1242,10 +1242,26 @@ public final class LedgerValidator {
     // poolDeposit on the produced side; a re-registration of an already-registered pool pays
     // nothing.
     if (certs.poolRegistration()) {
+      // LED-10: the pool deposit is charged only on the FIRST registration of a given pool id — not
+      // just across blocks (the pre-tx CertState) but also WITHIN this tx. Two pool_registration
+      // certs for the same new pool in one tx are a first-registration followed by an in-tx
+      // re-registration, so on-chain they cost a SINGLE deposit (cardano-ledger registerPool
+      // charges
+      // only when the id is absent from the registered-pool set, which the first cert already
+      // filled). Tracking the pool ids already registered in this tx keeps the second (and later)
+      // same-pool registration from being double-charged — which would be a false
+      // ValueNotConservedUTxO rejection of a chain-valid tx. Distinct new pools are still charged
+      // one
+      // deposit each (the set is keyed on the pool id).
+      Set<String> registeredInTx = new HashSet<>();
       for (Cert c : certs.certs()) {
-        if (c instanceof Cert.PoolRegister pr
-            && !certState.isPoolRegistered(HEX.formatHex(pr.poolId()))) {
-          produced = produced.add(u64(pparams.poolDeposit()));
+        if (c instanceof Cert.PoolRegister pr) {
+          String poolIdHex = HEX.formatHex(pr.poolId());
+          // add() is true only the first time this id is seen in the tx; combined with the pre-tx
+          // registered check, the deposit is charged at most once per distinct new pool.
+          if (!certState.isPoolRegistered(poolIdHex) && registeredInTx.add(poolIdHex)) {
+            produced = produced.add(u64(pparams.poolDeposit()));
+          }
         }
       }
     }
