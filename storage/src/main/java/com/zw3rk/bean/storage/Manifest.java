@@ -19,6 +19,7 @@ package com.zw3rk.bean.storage;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
+import java.io.EOFException;
 import java.io.IOException;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
@@ -44,6 +45,16 @@ record Manifest(long nextRunSeq, long highestFlushedSlot, List<Entry> runs) {
 
   private static final int MAGIC = 0x424D414E; // "BMAN"
   private static final int VERSION = 1;
+
+  // Fixed bytes read before the per-entry section: magic(4) ‖ version(4) ‖ nextRunSeq(8) ‖
+  // highestFlushedSlot(8) ‖ count(4). Used to bound the declared entry count against the file size.
+  private static final int FIXED_HEADER_BYTES = 28;
+
+  // Minimum on-disk bytes of one entry (a zero-length name): level(4) ‖ minSlot(8) ‖ maxSlot(8) ‖
+  // entryCount(8) ‖ nameLen(2). A declared count above (fileSize - header)/this cannot be honest,
+  // so
+  // rejecting it caps the ArrayList presize and stops a hostile count driving a startup OOM.
+  private static final int MIN_ENTRY_BYTES = 30;
 
   /** A run's persisted metadata (the open handle is held separately at runtime). */
   record Entry(String name, int level, long minSlot, long maxSlot, long entryCount) {}
@@ -84,12 +95,23 @@ record Manifest(long nextRunSeq, long highestFlushedSlot, List<Entry> runs) {
         StandardCopyOption.REPLACE_EXISTING);
   }
 
-  /** Read {@code dir/MANIFEST}, or empty if it does not exist (a fresh store). */
+  /**
+   * Read {@code dir/MANIFEST}, or empty if it does not exist (a fresh store).
+   *
+   * <p>The manifest is local on-disk metadata that drives which run files are opened and deleted,
+   * so a corrupt or hostile manifest must fail closed rather than escape or exhaust memory
+   * (STORE-01): the declared entry count is bounded against the file size (no giant {@link
+   * ArrayList} presize), every run name is validated to be a plain basename that resolves under the
+   * store directory (no {@code ../} traversal into {@link UtxoRun#open}/deletion), a truncated body
+   * is reported as a {@link StorageException} rather than a raw {@link EOFException}, and any
+   * trailing bytes after the last entry are rejected.
+   */
   static Manifest read(Path dir) throws IOException {
     Path file = dir.resolve(FILE);
     if (!Files.isRegularFile(file)) {
       return new Manifest(0, -1, List.of());
     }
+    long fileSize = Files.size(file);
     try (DataInputStream in = new DataInputStream(Files.newInputStream(file))) {
       int magic = in.readInt();
       int version = in.readInt();
@@ -99,6 +121,14 @@ record Manifest(long nextRunSeq, long highestFlushedSlot, List<Entry> runs) {
       long nextRunSeq = in.readLong();
       long highestFlushedSlot = in.readLong();
       int count = in.readInt();
+      // Every honest entry occupies at least MIN_ENTRY_BYTES, so a count above what the file can
+      // hold
+      // is corrupt — reject before presizing the list (a hostile 2^31 count would otherwise OOM).
+      long maxEntries = Math.max(0, (fileSize - FIXED_HEADER_BYTES) / MIN_ENTRY_BYTES);
+      if (count < 0 || count > maxEntries) {
+        throw new StorageException(
+            "manifest " + file + " bad entry count " + count + " (max " + maxEntries + ")");
+      }
       List<Entry> runs = new ArrayList<>(count);
       for (int i = 0; i < count; i++) {
         int level = in.readInt();
@@ -108,11 +138,41 @@ record Manifest(long nextRunSeq, long highestFlushedSlot, List<Entry> runs) {
         int nameLen = in.readUnsignedShort();
         byte[] name = new byte[nameLen];
         in.readFully(name);
-        runs.add(
-            new Entry(
-                new String(name, StandardCharsets.UTF_8), level, minSlot, maxSlot, entryCount));
+        String runName = new String(name, StandardCharsets.UTF_8);
+        validateRunName(dir, file, runName);
+        runs.add(new Entry(runName, level, minSlot, maxSlot, entryCount));
+      }
+      // A well-formed manifest ends exactly at the last entry; extra bytes mean corruption.
+      if (in.read() != -1) {
+        throw new StorageException(
+            "manifest " + file + " has trailing bytes after " + count + " entries");
       }
       return new Manifest(nextRunSeq, highestFlushedSlot, runs);
+    } catch (EOFException truncated) {
+      throw new StorageException("manifest " + file + " is truncated", truncated);
+    }
+  }
+
+  /**
+   * Reject any run name that is not a plain file-name element resolving directly under {@code dir}.
+   * The names come from on-disk metadata and are concatenated with a suffix and passed to {@link
+   * java.nio.file.Path#resolve} in {@link UtxoRun#open} and the run-file deletion paths; a name
+   * such as {@code ../evil} or an absolute path would otherwise open or delete files outside the
+   * store directory (STORE-01 path traversal).
+   */
+  private static void validateRunName(Path dir, Path file, String name) {
+    if (name.isEmpty()
+        || name.equals(".")
+        || name.equals("..")
+        || name.indexOf('/') >= 0
+        || name.indexOf('\\') >= 0
+        || name.indexOf('\0') >= 0) {
+      throw new StorageException("manifest " + file + " has an unsafe run name: " + name);
+    }
+    Path root = dir.toAbsolutePath().normalize();
+    Path resolved = root.resolve(name).normalize();
+    if (!root.equals(resolved.getParent())) {
+      throw new StorageException("manifest " + file + " run name escapes store dir: " + name);
     }
   }
 }
