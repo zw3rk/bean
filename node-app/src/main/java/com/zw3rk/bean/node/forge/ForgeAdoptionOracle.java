@@ -42,7 +42,8 @@ import java.util.Objects;
  *   <li><b>preprod / preview / mainnet → Koios.</b> {@code POST /block_info} with body {@code
  *       {"_block_hashes":["<hash>"]}}; a {@code block_height} in the JSON response ⇒ ADOPTED, a
  *       well-formed empty result ⇒ ORPHANED.
- *   <li><b>leios (magic-164) → KleioScan.</b> {@code GET /api/leios/blocks/<blockNo>}; if the
+ *   <li><b>leios (magic-164) → KleioScan.</b> {@code GET /api/musashi/blocks/<blockNo>} (the API
+ *       network id was renamed {@code leios} → {@code musashi} at the testnet respin); if the
  *       canonical block at that height has {@code hash == forgedHash} ⇒ ADOPTED (it landed), else ⇒
  *       ORPHANED.
  * </ul>
@@ -168,7 +169,11 @@ public interface ForgeAdoptionOracle {
       case "mainnet" ->
           new KoiosAdoptionOracle("https://api.koios.rest/api/v1", transport, attempts, backoff);
       case "leios", "musashi" ->
-          new KleioScanAdoptionOracle("https://kleioscan.com", transport, attempts, backoff);
+          // WP13: KleioScan renamed the API network id leios → musashi at the testnet respin (the
+          // old /api/leios/* path 404s as unknown_network). The path segment is a parameter so the
+          // next rename is a one-line mapping change here, not another hardcode hunt.
+          new KleioScanAdoptionOracle(
+              "https://kleioscan.com", "musashi", transport, attempts, backoff);
       default -> throw new IllegalArgumentException("no adoption oracle for network: " + network);
     };
   }

@@ -191,6 +191,34 @@ final class ForgeAdoptionOracleTest {
         koios("leios", new Response(404, "not found")).verdict(1, FORGED_HASH));
   }
 
+  @Test
+  void kleioScanUsesTheMusashiNetworkPath() {
+    // WP13: KleioScan renamed the network id leios → musashi at the testnet respin; the old
+    // /api/leios/* path 404s ({"error":"unknown_network"}), which left every leios forge verdict
+    // UNKNOWN since 2026-07-01 (forge-adoption-authoritative-leios.csv: 468/468 UNKNOWN).
+    CannedTransport t =
+        new CannedTransport(new Response(200, "{\"hash\":\"" + FORGED_HASH + "\"}"));
+    ForgeAdoptionOracle.forNetwork("leios", t).verdict(51234, FORGED_HASH);
+    assertTrue(
+        t.lastRequest.url().contains("/api/musashi/blocks/51234"), t.lastRequest.url());
+  }
+
+  @Test
+  void kleioScanErrorBodiesAreUnknownNeverOrphaned() {
+    // WP13: a well-formed JSON body WITHOUT a canonical "hash" is non-terminal — the API's error
+    // shapes ({"error":"unknown_network"} on a renamed network id, {"error":"not_found"} for a
+    // by-height miss) must resolve UNKNOWN. ORPHANED is only ever a canonical block whose hash
+    // differs; anything else folded into ORPHANED would be exactly the false-orphan class the
+    // oracle exists to prevent.
+    assertEquals(
+        AdoptionStatus.UNKNOWN,
+        koios("leios", new Response(200, "{\"error\":\"unknown_network\"}"))
+            .verdict(1, FORGED_HASH));
+    assertEquals(
+        AdoptionStatus.UNKNOWN,
+        koios("leios", new Response(200, "{\"error\":\"not_found\"}")).verdict(1, FORGED_HASH));
+  }
+
   // ---------------------------------------------------------------------------------------------
   // Cross-cutting: hash normalization, retries, dispatch
   // ---------------------------------------------------------------------------------------------
