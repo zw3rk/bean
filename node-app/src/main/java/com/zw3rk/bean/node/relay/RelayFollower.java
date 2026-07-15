@@ -78,7 +78,14 @@ public final class RelayFollower {
     FollowDial dial =
         new FollowDial(
             networkMagic, HANDSHAKE_TIMEOUT_MILLIS, KEEP_ALIVE_COOKIE, /* initialProbe= */ true);
+    // A5 (#101): count CONSECUTIVE follow failures so a persistently-throwing upstream (the leios
+    // per-block CDDL-shift class — every block decode throws → reconnect) escalates its backoff
+    // instead of churning connect→throw→backoff at the base rate forever, burning shared CPU + log
+    // on the 1-vCPU box that also carries the healthy nets. A clean session resets the count.
+    int consecutiveFailures = 0;
+    long lastLoggedBackoff = -1;
     while (running.getAsBoolean()) {
+      boolean failed = false;
       try {
         // Ingress producer-follow: fetch EVERY recent block's body (FollowPolicy.ingress() ⇒
         // hotWindow=MAX_VALUE + sole-upstream clear-and-re-anchor), forwarding inbound peer txs up.
@@ -94,9 +101,21 @@ public final class RelayFollower {
         if (!running.getAsBoolean()) {
           return; // graceful shutdown
         }
-        System.err.printf(
-            "relay upstream %s:%d ended; reconnecting in %d ms: %s%n",
-            host, port, reconnectBackoffMillis, disconnect);
+        failed = true;
+        consecutiveFailures++;
+        // Log once per escalation LEVEL (not per attempt): the first disconnect logs, repeats at the
+        // same backoff level are silent, each escalation step logs again.
+        long backoff = RelayBackoff.backoffMillis(reconnectBackoffMillis, consecutiveFailures);
+        if (backoff != lastLoggedBackoff) {
+          System.err.printf(
+              "relay upstream %s:%d ended; reconnecting in %d ms (%d consecutive failures): %s%n",
+              host, port, backoff, consecutiveFailures, disconnect);
+          lastLoggedBackoff = backoff;
+        }
+      }
+      if (!failed) {
+        consecutiveFailures = 0; // a clean session/return resets escalation to the base cadence
+        lastLoggedBackoff = -1;
       }
       // ALWAYS back off before reconnecting — including after a CLEAN return (the upstream said
       // Done, or had no chain yet), not only after an exception. Reconnecting with no delay against
@@ -104,7 +123,7 @@ public final class RelayFollower {
       if (!running.getAsBoolean()) {
         return;
       }
-      sleep(reconnectBackoffMillis);
+      sleep(RelayBackoff.backoffMillis(reconnectBackoffMillis, consecutiveFailures));
     }
   }
 

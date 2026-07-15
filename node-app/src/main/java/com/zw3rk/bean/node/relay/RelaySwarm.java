@@ -382,6 +382,11 @@ final class RelaySwarm implements AutoCloseable {
         .start(
             () -> {
               Thread self = Thread.currentThread();
+              // A5 (#101): count CONSECUTIVE failures so a persistently-failing peer follow (the
+              // leios per-block decode-throw class) escalates its reconnect backoff instead of
+              // churning at the base rate on the shared 1-vCPU box; a clean session resets it.
+              int consecutiveFailures = 0;
+              long lastLoggedBackoff = -1;
               while (running.getAsBoolean() && peers.peers().contains(host)) {
                 // SW-1L (#175): a per-connection chain-progress guard. It samples the tip THIS
                 // follow
@@ -402,6 +407,7 @@ final class RelaySwarm implements AutoCloseable {
                         running,
                         System::nanoTime);
                 Thread guardThread = guard.start();
+                boolean failed = false;
                 try {
                   // Hot-window follow (#32): the recent HOT_WINDOW_BLOCKS are BlockFetched in FULL
                   // (this non-ingress relay HOLDS and re-serves their bodies, not slow on-demand
@@ -427,11 +433,31 @@ final class RelaySwarm implements AutoCloseable {
                 } catch (RuntimeException dropped) {
                   // connection dropped / handshake refused / guard-interrupted stall — back off +
                   // retry
+                  failed = true;
                 } finally {
                   guardThread.interrupt(); // stop this attempt's guard
                   // Clear any guard-set interrupt so the backoff sleep + next attempt run cleanly
                   // (the guard interrupts THIS thread to break a wedged read; the flag is spent).
                   Thread.interrupted();
+                }
+                // A5 (#101): escalate a persistently-failing follow's backoff; a clean session
+                // resets it. Log once per escalation LEVEL and only when actually escalating, so a
+                // normal transient reconnect stays silent at the base cadence (as before).
+                if (failed) {
+                  consecutiveFailures++;
+                  long escalated =
+                      RelayBackoff.backoffMillis(RECONNECT_BACKOFF_MILLIS, consecutiveFailures);
+                  if (consecutiveFailures > RelayBackoff.ESCALATE_AFTER_CONSECUTIVE_FAILURES
+                      && escalated != lastLoggedBackoff) {
+                    System.err.printf(
+                        "relay: swarm follow %s escalating reconnect backoff to %d ms"
+                            + " (%d consecutive failures)%n",
+                        host, escalated, consecutiveFailures);
+                    lastLoggedBackoff = escalated;
+                  }
+                } else {
+                  consecutiveFailures = 0;
+                  lastLoggedBackoff = -1;
                 }
                 // ALWAYS back off before reconnecting — not only after an exception. A peer with no
                 // chain yet (a freshly-deployed swarm before any producer connects) makes the
@@ -442,7 +468,7 @@ final class RelaySwarm implements AutoCloseable {
                 if (!running.getAsBoolean()) {
                   return;
                 }
-                sleep(RECONNECT_BACKOFF_MILLIS);
+                sleep(RelayBackoff.backoffMillis(RECONNECT_BACKOFF_MILLIS, consecutiveFailures));
               }
             });
   }
