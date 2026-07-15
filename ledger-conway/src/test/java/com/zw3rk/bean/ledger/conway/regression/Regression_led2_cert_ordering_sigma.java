@@ -264,9 +264,12 @@ final class Regression_led2_cert_ordering_sigma {
         Optional.of(HEX.formatHex(pool)), s.delegatedPool(c), "on-chain: C stays delegated");
 
     freeze(s, 300L);
-    // σ(P) = C's UTxO stake (100). Grouped fold drops C → 0.
+    // The mark frozen at the boundary (leads currentEpoch()+1) carries C's 100 of UTxO stake;
+    // the grouped fold dropped C entirely → 0.
     assertEquals(
-        100L, sigmaAtEpoch(s, 301L, pool), "delegator stays in σ under in-order application");
+        100L,
+        sigmaAtEpoch(s, s.currentEpoch() + 1, pool),
+        "delegator stays in σ under in-order application");
   }
 
   /**
@@ -299,10 +302,10 @@ final class Regression_led2_cert_ordering_sigma {
 
     // Freeze at epoch 300 → tick to 301; POOLREAP at 301 would reap a still-pending P.
     freeze(s, 300L);
-    // The mark frozen at the 300→301 boundary (leads epoch 302) must still carry P's stake.
+    // The mark frozen at the 300→301 boundary (leads currentEpoch()+1) must still carry P's stake.
     assertEquals(
         500L,
-        sigmaAtEpoch(s, 302L, pool),
+        sigmaAtEpoch(s, s.currentEpoch() + 1, pool),
         "re-registered pool stays electable (grouped fold reaped it → 0)");
     assertTrue(s.isPoolRegistered(HEX.formatHex(pool)), "P remains registered after the boundary");
   }

@@ -65,8 +65,53 @@ public final class StakeDelegationCerts {
 
   private StakeDelegationCerts() {}
 
+  /**
+   * One stake-side certificate effect, in the position it occupied in the transaction (wire) order.
+   *
+   * <p>cardano-ledger applies {@code DELEG}/{@code POOL} certificates <b>strictly in transaction
+   * order</b> (LEDGER → CERTS folds the certs list left-to-right), so the fold in {@link
+   * LedgerState#applyStakeCerts} must honour it too. {@link TxStakeCerts#ordered()} carries the
+   * certificates in that order; the type-bucketed lists ({@link TxStakeCerts#stakeRegistrations()}
+   * etc.) remain for callers that only need presence, but must NOT be used to drive the fold — a
+   * grouped fold (all registrations, then delegations, …, de-registrations last) diverges from the
+   * chain on valid intra-tx patterns like {@code [dereg C, reg C]} or {@code [pool_retirement P,
+   * pool_registration P]} and under-counts leadership σ (deep review LED-2).
+   *
+   * <p>A combined register+delegate certificate (Conway tags 11/13) decomposes into a {@link
+   * StakeRegistration} immediately followed by a {@link PoolDelegation}, mirroring cardano-ledger's
+   * {@code registerStakeKey >> delegate} order within the one certificate.
+   */
+  public sealed interface StakeCert
+      permits StakeRegistration,
+          StakeDeregistration,
+          PoolDelegation,
+          PoolRegistration,
+          PoolRetirement,
+          MirMove {}
+
+  /**
+   * A stake-credential registration (Conway {@code reg_cert} 7 / deprecated {@code
+   * stake_registration} 0, and the registration half of the {@code *_reg_deleg} certs). {@code
+   * deposit} is the explicit {@code coin} the Conway certs carry — empty for the deposit-less tag-0
+   * form (the fold then falls back to the {@code keyDeposit} pparam).
+   */
+  public record StakeRegistration(Credential cred, java.util.OptionalLong deposit)
+      implements StakeCert {
+    public StakeRegistration {
+      java.util.Objects.requireNonNull(cred, "cred");
+      java.util.Objects.requireNonNull(deposit, "deposit");
+    }
+  }
+
+  /** A stake-credential de-registration (Conway {@code unreg_cert} 8 / deprecated tag 1). */
+  public record StakeDeregistration(Credential cred) implements StakeCert {
+    public StakeDeregistration {
+      java.util.Objects.requireNonNull(cred, "cred");
+    }
+  }
+
   /** A {@code stake_credential → pool_keyhash} delegation cast by a certificate. */
-  public record PoolDelegation(Credential staker, byte[] poolId) {
+  public record PoolDelegation(Credential staker, byte[] poolId) implements StakeCert {
     public PoolDelegation {
       poolId = poolId.clone();
     }
@@ -83,7 +128,8 @@ public final class StakeDelegationCerts {
    * {@link PoolParameters} (pledge, cost, margin, reward account, owners). The id + VRF feed the
    * leader-election distribution; the parameters feed the epoch reward calculation.
    */
-  public record PoolRegistration(byte[] poolId, byte[] vrfKeyHash, PoolParameters params) {
+  public record PoolRegistration(byte[] poolId, byte[] vrfKeyHash, PoolParameters params)
+      implements StakeCert {
     public PoolRegistration {
       poolId = poolId.clone();
       vrfKeyHash = vrfKeyHash.clone();
@@ -103,7 +149,7 @@ public final class StakeDelegationCerts {
   }
 
   /** A pool retirement: the pool id and the epoch at the end of which it retires. */
-  public record PoolRetirement(byte[] poolId, long epoch) {
+  public record PoolRetirement(byte[] poolId, long epoch) implements StakeCert {
     public PoolRetirement {
       poolId = poolId.clone();
     }
@@ -134,7 +180,8 @@ public final class StakeDelegationCerts {
   public record MirMove(
       boolean fromReserves,
       java.util.Map<Credential, Long> rewardDeltas,
-      java.util.OptionalLong crossPotCoin) {
+      java.util.OptionalLong crossPotCoin)
+      implements StakeCert {
 
     public MirMove {
       rewardDeltas = java.util.Map.copyOf(rewardDeltas);
@@ -181,11 +228,59 @@ public final class StakeDelegationCerts {
       List<PoolRegistration> poolRegistrations,
       List<PoolRetirement> poolRetirements,
       java.util.Map<Credential, Long> registrationDeposits,
-      List<MirMove> mirMoves) {
+      List<MirMove> mirMoves,
+      List<StakeCert> ordered) {
+
+    /**
+     * {@code ordered} is normalised to an immutable copy (never {@code null}); the type-bucketed
+     * lists keep their existing (uncopied) semantics.
+     */
+    public TxStakeCerts {
+      ordered = ordered == null ? List.of() : List.copyOf(ordered);
+    }
 
     public static final TxStakeCerts EMPTY =
         new TxStakeCerts(
-            List.of(), List.of(), List.of(), List.of(), List.of(), java.util.Map.of(), List.of());
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            java.util.Map.of(),
+            List.of());
+
+    /**
+     * Without an explicit ordered list (back-compat for callers that construct from the
+     * type-bucketed lists — e.g. synthetic tests): the ordered list is <b>derived</b> from the
+     * buckets in the historical grouped order (registrations, delegations, pool registrations, pool
+     * retirements, de-registrations, MIR) so those callers keep their exact previous fold behaviour.
+     * The wire decoder ({@link #decodeCertificates}) instead supplies the true transaction order.
+     */
+    public TxStakeCerts(
+        List<PoolDelegation> poolDelegations,
+        List<Credential> stakeRegistrations,
+        List<Credential> stakeDeregistrations,
+        List<PoolRegistration> poolRegistrations,
+        List<PoolRetirement> poolRetirements,
+        java.util.Map<Credential, Long> registrationDeposits,
+        List<MirMove> mirMoves) {
+      this(
+          poolDelegations,
+          stakeRegistrations,
+          stakeDeregistrations,
+          poolRegistrations,
+          poolRetirements,
+          registrationDeposits,
+          mirMoves,
+          deriveOrdered(
+              poolDelegations,
+              stakeRegistrations,
+              stakeDeregistrations,
+              poolRegistrations,
+              poolRetirements,
+              registrationDeposits,
+              mirMoves));
+    }
 
     /** Without MIR moves (back-compat for callers that do not track pre-Conway MIR). */
     public TxStakeCerts(
@@ -203,6 +298,36 @@ public final class StakeDelegationCerts {
           poolRetirements,
           registrationDeposits,
           List.of());
+    }
+
+    /**
+     * Rebuild the ordered stake-cert list from the type buckets in the <b>historical grouped
+     * order</b>. This preserves the exact pre-LED-2 fold for callers that build a {@link
+     * TxStakeCerts} directly from buckets (which never carried a wire order to begin with).
+     */
+    private static List<StakeCert> deriveOrdered(
+        List<PoolDelegation> poolDelegations,
+        List<Credential> stakeRegistrations,
+        List<Credential> stakeDeregistrations,
+        List<PoolRegistration> poolRegistrations,
+        List<PoolRetirement> poolRetirements,
+        java.util.Map<Credential, Long> registrationDeposits,
+        List<MirMove> mirMoves) {
+      List<StakeCert> out = new ArrayList<>();
+      for (Credential c : stakeRegistrations) {
+        Long d = registrationDeposits.get(c);
+        out.add(
+            new StakeRegistration(
+                c, d == null ? java.util.OptionalLong.empty() : java.util.OptionalLong.of(d)));
+      }
+      out.addAll(poolDelegations);
+      out.addAll(poolRegistrations);
+      out.addAll(poolRetirements);
+      for (Credential c : stakeDeregistrations) {
+        out.add(new StakeDeregistration(c));
+      }
+      out.addAll(mirMoves);
+      return out;
     }
 
     /** Without explicit deposits or MIR (back-compat for callers that track neither). */
@@ -271,6 +396,12 @@ public final class StakeDelegationCerts {
     // tag-0 registrations carry none and are absent — the fold falls back to
     // keyDeposit-at-the-time.
     java.util.Map<Credential, Long> registrationDeposits = new java.util.LinkedHashMap<>();
+    // The certificates in transaction (wire) order — the list LedgerState#applyStakeCerts folds, so
+    // valid intra-tx orderings (e.g. [dereg C, reg C]) match cardano-ledger's strict in-order CERTS
+    // fold and never under-count σ (deep review LED-2). The type-bucketed lists above are populated
+    // in lock-step for callers that only need presence. A combined register+delegate cert (11/13)
+    // appends a StakeRegistration then a PoolDelegation, mirroring registerStakeKey >> delegate.
+    List<StakeCert> ordered = new ArrayList<>();
     forEachItem(
         r,
         () -> {
@@ -279,53 +410,73 @@ public final class StakeDelegationCerts {
           int read = 1; // the discriminant
           switch (tag) {
             case 0 -> { // (0, stake_credential) — deprecated register, no deposit field
-              registrations.add(decodeCredential(r));
+              Credential c = decodeCredential(r);
+              registrations.add(c);
+              ordered.add(new StakeRegistration(c, java.util.OptionalLong.empty()));
               read += 1;
             }
             case 7 -> { // (7, stake_credential, coin) — register with explicit deposit
               Credential c = decodeCredential(r);
+              long deposit = r.readUInt(); // coin = the paid deposit
               registrations.add(c);
-              registrationDeposits.put(c, r.readUInt()); // coin = the paid deposit
+              registrationDeposits.put(c, deposit);
+              ordered.add(new StakeRegistration(c, java.util.OptionalLong.of(deposit)));
               read += 2;
             }
             case 1, 8 -> { // (1|8, stake_credential[, coin]) — deregister
-              deregistrations.add(decodeCredential(r));
+              Credential c = decodeCredential(r);
+              deregistrations.add(c);
+              ordered.add(new StakeDeregistration(c));
               read += 1;
             }
             case 2 -> { // (2, stake_credential, pool_keyhash) — delegate
               Credential staker = decodeCredential(r);
               byte[] pool = bytes(r.readByteString());
-              poolDelegations.add(new PoolDelegation(staker, pool));
+              PoolDelegation d = new PoolDelegation(staker, pool);
+              poolDelegations.add(d);
+              ordered.add(d);
               read += 2;
             }
             case 10 -> { // (10, stake_credential, pool_keyhash, drep) — delegate (+vote)
               Credential staker = decodeCredential(r);
               byte[] pool = bytes(r.readByteString());
-              poolDelegations.add(new PoolDelegation(staker, pool));
+              PoolDelegation d = new PoolDelegation(staker, pool);
+              poolDelegations.add(d);
+              ordered.add(d);
               read += 2; // drep consumed by the trailing skip
             }
             case 11 -> { // (11, stake_credential, pool_keyhash, coin) — register + delegate
               Credential staker = decodeCredential(r);
               byte[] pool = bytes(r.readByteString());
+              long deposit = r.readUInt(); // coin = field 3
+              PoolDelegation d = new PoolDelegation(staker, pool);
               registrations.add(staker);
-              poolDelegations.add(new PoolDelegation(staker, pool));
-              registrationDeposits.put(staker, r.readUInt()); // coin = field 3
+              poolDelegations.add(d);
+              registrationDeposits.put(staker, deposit);
+              ordered.add(new StakeRegistration(staker, java.util.OptionalLong.of(deposit)));
+              ordered.add(d); // register THEN delegate, within the one cert
               read += 3;
             }
             case 13 -> { // (13, stake_credential, pool_keyhash, drep, coin) — register + delegate
               Credential staker = decodeCredential(r);
               byte[] pool = bytes(r.readByteString());
+              PoolDelegation d = new PoolDelegation(staker, pool);
               registrations.add(staker);
-              poolDelegations.add(new PoolDelegation(staker, pool));
+              poolDelegations.add(d);
               r.skipValue(); // drep (field 3)
-              registrationDeposits.put(staker, r.readUInt()); // coin = field 4
+              long deposit = r.readUInt(); // coin = field 4
+              registrationDeposits.put(staker, deposit);
+              ordered.add(new StakeRegistration(staker, java.util.OptionalLong.of(deposit)));
+              ordered.add(d); // register THEN delegate, within the one cert
               read += 4;
             }
             case 12 -> { // (12, stake_credential, drep, coin) — register (no pool)
               Credential c = decodeCredential(r);
               registrations.add(c);
               r.skipValue(); // drep (field 2)
-              registrationDeposits.put(c, r.readUInt()); // coin = field 3
+              long deposit = r.readUInt(); // coin = field 3
+              registrationDeposits.put(c, deposit);
+              ordered.add(new StakeRegistration(c, java.util.OptionalLong.of(deposit)));
               read += 3;
             }
             case 3 -> { // (3, operator, vrf, pledge, cost, margin, reward_account, owners, …)
@@ -351,22 +502,28 @@ public final class StakeDelegationCerts {
               // it
               // is present iff the cert array has more than 9 elements.
               byte[] rawMetadata = (read + 8) < n ? bytes(r.readRawItem()) : null;
-              poolRegistrations.add(
+              PoolRegistration p =
                   new PoolRegistration(
                       poolId,
                       vrf,
                       new PoolParameters(pledge, cost, margin, rewardAccount, owners, relays)
-                          .withRawWire(Optional.of(rawRelays), Optional.ofNullable(rawMetadata))));
+                          .withRawWire(Optional.of(rawRelays), Optional.ofNullable(rawMetadata)));
+              poolRegistrations.add(p);
+              ordered.add(p);
               read += rawMetadata != null ? 9 : 8; // 7 params + relays (+ metadata) read here
             }
             case 4 -> { // (4, pool_keyhash, epoch_no) — pool retirement
               byte[] poolId = bytes(r.readByteString());
               long epoch = r.readUInt();
-              poolRetirements.add(new PoolRetirement(poolId, epoch));
+              PoolRetirement p = new PoolRetirement(poolId, epoch);
+              poolRetirements.add(p);
+              ordered.add(p);
               read += 2;
             }
             case 6 -> { // (6, move_instantaneous_reward) — pre-Conway MIR (removed in Conway)
-              mirMoves.add(decodeMir(r));
+              MirMove mir = decodeMir(r);
+              mirMoves.add(mir);
+              ordered.add(mir);
               read += 1; // the nested move_instantaneous_reward array (cert element index 1)
             }
             // tag 5 (genesis_key_delegation), 9 (vote-only), 14–18 (committee/DRep) carry no
@@ -385,7 +542,8 @@ public final class StakeDelegationCerts {
         poolRegistrations,
         poolRetirements,
         registrationDeposits,
-        mirMoves);
+        mirMoves,
+        ordered);
   }
 
   /**

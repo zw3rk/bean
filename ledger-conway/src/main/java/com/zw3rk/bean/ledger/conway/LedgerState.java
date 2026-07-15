@@ -238,46 +238,51 @@ public final class LedgerState {
   public LedgerState() {}
 
   /**
-   * Fold one transaction's stake-side certificates into the running state, in {@code register →
-   * delegate → pool-register} order. For a chain-valid transaction this yields the same end state
-   * as strict per-certificate ordering (you cannot delegate an unregistered credential), so the
-   * split is safe here; strict ordering only matters once we <em>validate</em> certificate
-   * preconditions (plan TX-5). Pool retirements are recorded by id but only take effect at the
-   * epoch boundary, applied by the snapshot rotation (not yet built), so they are ignored here.
+   * Fold one transaction's stake-side certificates into the running state in <b>transaction (wire)
+   * order</b> — the order {@link StakeDelegationCerts.TxStakeCerts#ordered()} preserves, matching
+   * cardano-ledger's strict left-to-right {@code CERTS} fold (LED-2). The earlier grouped-by-kind
+   * fold (all registrations, then delegations, …, de-registrations last) diverged on valid intra-tx
+   * orderings and under-counted leadership σ:
+   *
+   * <ul>
+   *   <li>{@code [dereg C, reg C]} — grouped ran the (no-op) registration first and the
+   *       de-registration last, leaving C unregistered; the chain ends with C registered.
+   *   <li>{@code [pool_retirement P, pool_registration P]} — grouped cancelled the (not-yet-present)
+   *       retirement first and scheduled it afterwards, so P was reaped; the chain keeps P.
+   * </ul>
+   *
+   * <p>Each per-certificate effect is unchanged from before — only the order is now honoured.
+   * Registrations record the explicit Conway deposit (a tag-0 registration carries none, so the
+   * query falls back to {@code keyDeposit}); a (re-)registration cancels any pending pool
+   * retirement; a de-registration drops the credential's delegation and refunded deposit. Pool
+   * retirements are recorded by id and take effect only at the epoch boundary ({@link
+   * #reapRetiredPools}). MIR is a pre-Conway effect (tag 6), always empty on the live Conway path.
    */
   public void applyStakeCerts(StakeDelegationCerts.TxStakeCerts certs) {
-    for (Credential c : certs.stakeRegistrations()) {
-      addRegistered(c);
-      // Record the actual deposit this registration paid (Conway reg certs carry it explicitly);
-      // a tag-0 registration carries none, so it is absent and the query falls back to keyDeposit.
-      Long deposit = certs.registrationDeposits().get(c);
-      if (deposit != null) {
-        putStakeDeposit(c, deposit);
+    for (StakeDelegationCerts.StakeCert cert : certs.ordered()) {
+      switch (cert) {
+        case StakeDelegationCerts.StakeRegistration reg -> {
+          addRegistered(reg.cred());
+          // The actual deposit this registration paid (Conway reg certs carry it explicitly); a
+          // tag-0 registration carries none, so the query falls back to keyDeposit.
+          reg.deposit().ifPresent(d -> putStakeDeposit(reg.cred(), d));
+        }
+        case StakeDelegationCerts.PoolDelegation d -> putDelegation(d.staker(), d.poolId());
+        case StakeDelegationCerts.PoolRegistration p -> {
+          String poolIdHex = HEX.formatHex(p.poolId());
+          putPool(poolIdHex, p.vrfKeyHash());
+          putPoolParams(poolIdHex, p.params());
+          cancelRetirement(poolIdHex); // a (re-)registration cancels any pending retirement
+        }
+        case StakeDelegationCerts.PoolRetirement p ->
+            scheduleRetirement(HEX.formatHex(p.poolId()), p.epoch());
+        case StakeDelegationCerts.StakeDeregistration dereg -> {
+          removeRegistered(dereg.cred());
+          removeDelegation(dereg.cred()); // a deregistered credential no longer delegates
+          removeStakeDeposit(dereg.cred()); // the deposit was refunded — no longer owed
+        }
+        case StakeDelegationCerts.MirMove mir -> applyMir(mir);
       }
-    }
-    for (StakeDelegationCerts.PoolDelegation d : certs.poolDelegations()) {
-      putDelegation(d.staker(), d.poolId());
-    }
-    for (StakeDelegationCerts.PoolRegistration p : certs.poolRegistrations()) {
-      String poolIdHex = HEX.formatHex(p.poolId());
-      putPool(poolIdHex, p.vrfKeyHash());
-      putPoolParams(poolIdHex, p.params());
-      cancelRetirement(poolIdHex); // a (re-)registration cancels any pending retirement
-    }
-    for (StakeDelegationCerts.PoolRetirement p : certs.poolRetirements()) {
-      scheduleRetirement(HEX.formatHex(p.poolId()), p.epoch());
-    }
-    for (Credential c : certs.stakeDeregistrations()) {
-      removeRegistered(c);
-      removeDelegation(c); // a deregistered credential no longer delegates
-      removeStakeDeposit(c); // the deposit was refunded — no longer owed to this credential
-    }
-    // Pre-Conway move-instantaneous-rewards (tag 6; removed in Conway, so always empty on the live
-    // Conway path). A MIR draws from a pot (reserves/treasury) and either credits reward accounts
-    // or
-    // moves to the other pot — see applyMir.
-    for (StakeDelegationCerts.MirMove mir : certs.mirMoves()) {
-      applyMir(mir);
     }
   }
 
