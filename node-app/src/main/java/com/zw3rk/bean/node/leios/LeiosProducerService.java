@@ -684,6 +684,48 @@ public final class LeiosProducerService {
   }
 
   /**
+   * The {@code ForgeLoop.LeiosAnnounceSource} — forge + publish the EB carrying the mempool
+   * <b>overflow</b> the RB-body packing left behind ({@code NodeKernel.hs:885-931}: {@code rbTxs =
+   * take rbCap; ebTxs = the disjoint remainder}, same snapshot, mempool order) and return the
+   * header field 11 announcement {@code [announced_eb(hash32), announced_eb_size(uint32)]}. No
+   * overflow ⇒ empty (nil announcement, no EB — the upstream {@code mkAndStoreEb} rule). The EB +
+   * its closure are persisted into the producer store AND the demo relay store BEFORE this returns
+   * (i.e. before the announcing header is finalised + diffused), so a peer that fetches the header
+   * can pull the closure in the same round-trip. The announced hash is the wire EB-body hash
+   * ({@code Blake2b256} over the fixed-width demo encoding) and the announced size is the
+   * upstream STRUCTURED {@code leiosEbBytesSize} formula — not the wire-body byte length.
+   */
+  public Optional<byte[]> announceOverflow(long slot, List<Mempool.Tx> overflow) {
+    if (overflow.isEmpty()) {
+      return Optional.empty(); // nothing beyond the RB body — no EB, nil announcement
+    }
+    Optional<EndorserBlock> forged = notifier.forgeFrom(slot, overflow);
+    if (forged.isEmpty()) {
+      return Optional.empty(); // relaxed mempool / every candidate over budget — no announcement
+    }
+    EndorserBlock eb = forged.get();
+    ebsForged.incrementAndGet();
+    // The DEMO wire hash IS the announced hash: Blake2b256 over the fixed-word32 EB-body bytes
+    // (hashLeiosEb upstream); mirror the EB + closure into the demo store so inbound peers can
+    // pull it the moment the announcing header lands.
+    DemoLeiosFetch.Block demoBlock = toDemoBlock(eb);
+    byte[] announcedHash = demoBlock.computeEbHash();
+    announceSlotByEbHash.put(hex(announcedHash), slot);
+    mirrorForgedEbToDemo(eb, slot);
+    long announcedSize = DemoLeiosFetch.announcedEbSize(demoBlock.references());
+    byte[] announcement =
+        new com.zw3rk.bean.cbor.CborWriter()
+            .writeArrayHeader(2)
+            .writeBytes(announcedHash)
+            .writeUInt(announcedSize)
+            .toByteArray();
+    System.out.printf(
+        "🌿 announcing Leios EB %s at slot %d: %d tx ref(s), announced size %d B%n",
+        shortHex(announcedHash), slot, eb.referenceCount(), announcedSize);
+    return Optional.of(announcement);
+  }
+
+  /**
    * The {@code ForgeLoop.LeiosCertifySource} — the respin <b>one-shot certify</b> decision for a
    * v2 Dijkstra forge extending {@code parentHash} at {@code slot}: the encoded {@code
    * [signers_bitfield, aggregate]} cert iff (a) the parent IS an announcing RB we observed, (b)

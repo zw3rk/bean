@@ -405,4 +405,37 @@ final class ProducerWiringTest {
     }
     return w.writeArrayHeader(2).writeUInt(major).writeUInt(0).toByteArray();
   }
+
+  @org.junit.jupiter.api.Test
+  void ebOverflowShareIsTheDisjointRemainderInMempoolOrder() {
+    // WP6 packing seam (NodeKernel.hs:885-931 at e013c2003): body = take rbCap, EB = the DISJOINT
+    // overflow of the SAME snapshot in mempool order.
+    java.util.Map<Transaction.Input, UtxoEntry> tip = new java.util.HashMap<>();
+    byte[][] inputs = new byte[4][];
+    java.util.List<Mempool.Tx> snapshot = new java.util.ArrayList<>();
+    for (int i = 0; i < 4; i++) {
+      inputs[i] = new byte[32];
+      java.util.Arrays.fill(inputs[i], (byte) (0x10 + i));
+      tip.put(new Transaction.Input(inputs[i], 0), UtxoEntry.ofCoin(5000));
+    }
+    Mempool mempool = new Mempool(tip, new ProtocolParams(0, 0), -1, 1 << 20);
+    for (int i = 0; i < 4; i++) {
+      org.junit.jupiter.api.Assertions.assertTrue(
+          mempool.add(Mempool.Tx.decode(standaloneTx(inputs[i], 5000))));
+    }
+    snapshot = mempool.snapshot();
+    // The body took the first two — the EB share is exactly txs 3 and 4, in order.
+    java.util.List<Mempool.Tx> overflow =
+        ProducerWiring.ebOverflowShare(snapshot, snapshot.subList(0, 2));
+    org.junit.jupiter.api.Assertions.assertEquals(2, overflow.size());
+    org.junit.jupiter.api.Assertions.assertArrayEquals(
+        snapshot.get(2).transaction().txId(), overflow.get(0).transaction().txId());
+    org.junit.jupiter.api.Assertions.assertArrayEquals(
+        snapshot.get(3).transaction().txId(), overflow.get(1).transaction().txId());
+    // Body took everything ⇒ no overflow; body took nothing ⇒ everything overflows.
+    org.junit.jupiter.api.Assertions.assertTrue(
+        ProducerWiring.ebOverflowShare(snapshot, snapshot).isEmpty());
+    org.junit.jupiter.api.Assertions.assertEquals(
+        4, ProducerWiring.ebOverflowShare(snapshot, java.util.List.of()).size());
+  }
 }

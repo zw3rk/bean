@@ -216,4 +216,31 @@ final class DemoLeiosFetchTest {
     assertArrayEquals(expected, body, "EB body must match the testnet encodeLeiosEb byte-for-byte");
     assertEquals(32, block.computeEbHash().length); // Blake2b-256 over exactly those bytes
   }
+
+  @Test
+  void announcedEbSizeMatchesTheUpstreamStructuredFormula() {
+    // leiosEbBytesSize = cborIntBytesSize(n) + Σ(34 + cborIntBytesSize(size)) — MINIMAL int widths
+    // (1/2/3/5), NOT the fixed-word32 wire-body length. Goldens across the width boundaries:
+    // one ref of size 23 (1-byte int): 1 + (34 + 1) = 36.
+    assertEquals(
+        36, DemoLeiosFetch.announcedEbSize(List.of(new DemoLeiosFetch.TxRef(h(1), 23))));
+    // one ref of size 255 (2-byte int): 1 + (34 + 2) = 37.
+    assertEquals(
+        37, DemoLeiosFetch.announcedEbSize(List.of(new DemoLeiosFetch.TxRef(h(1), 255))));
+    // one ref of size 65_535 (3-byte int): 1 + (34 + 3) = 38.
+    assertEquals(
+        38, DemoLeiosFetch.announcedEbSize(List.of(new DemoLeiosFetch.TxRef(h(1), 65_535))));
+    // one ref of size 65_536 (5-byte int): 1 + (34 + 5) = 40.
+    assertEquals(
+        40, DemoLeiosFetch.announcedEbSize(List.of(new DemoLeiosFetch.TxRef(h(1), 65_536))));
+    // 30 refs of size 100 each (map len 30 → 2-byte head): 2 + 30·(34 + 2) = 1082 — and it
+    // DIFFERS from the fixed-width wire body (2-byte map head + 30·(34 + 5) = 1172), pinning
+    // the distinction.
+    java.util.List<DemoLeiosFetch.TxRef> refs = new java.util.ArrayList<>();
+    for (int i = 0; i < 30; i++) {
+      refs.add(new DemoLeiosFetch.TxRef(h(i), 100));
+    }
+    assertEquals(1082, DemoLeiosFetch.announcedEbSize(refs));
+    assertEquals(1172, new DemoLeiosFetch.Block(refs).ebBytes().length);
+  }
 }

@@ -170,8 +170,9 @@ final class LeiosLiveProduceIT {
     LeiosParams params = devnetParams();
 
     List<LeiosProducerService> beans = new ArrayList<>();
+    Mempool svcAMempool = producerMempool(filled(32, 0x0A));
     for (int i = 0; i < 3; i++) {
-      Mempool mempool = i == 0 ? producerMempool(filled(32, 0x0A)) : producerMempool();
+      Mempool mempool = i == 0 ? svcAMempool : producerMempool();
       beans.add(
           LeiosProducerService.build(
                   dist, List.of(pid(i + 1)), params, mempool, new LeiosProducerStore())
@@ -179,25 +180,48 @@ final class LeiosLiveProduceIT {
     }
     LeiosProducerService svcA = beans.get(0);
 
-    // ---- the ANNOUNCING RB: a real v2 Dijkstra forge — its header hash is what votes bind. ----
+    // ---- the ANNOUNCING RB: a real v2 Dijkstra forge with the WP6 announce arm — bean A's
+    //      mempool overflow becomes the EB, persisted BEFORE the header diffuses, and header
+    //      field 11 carries [announced_eb, announced_eb_size]. Votes bind this RB's header hash.
     long announceSlot = 100;
     ForgeLoop forge = dijkstraLoop(dir);
+    Mempool mempoolA = svcAMempool;
+    // The demo wire is enabled at node start-up (FullNodeMain), BEFORE any forge — the announce
+    // arm mirrors the forged EB + closure into it.
+    var demoA = svcA.enableDemoWire();
+    forge.setLeiosAnnounceSource(slot -> svcA.announceOverflow(slot, mempoolA.snapshot()));
     ForgeLoop.Forged announcer =
         forge.forgeSlot(announceSlot, bytes(4, 32), Ratio.of(1, 1), Ratio.of(1, 1)).orElseThrow();
     byte[] rbHash = announcer.hash();
 
-    // Bean A forges + publishes the EB the RB (conceptually) announced.
-    EndorserBlock eb = svcA.onForgeTick(announceSlot).orElseThrow();
-    byte[] ebHash = eb.id();
-    LeiosProducerStore storeA = svcA.store();
-    EndorserBlock servedBody = storeA.block(ebHash).orElseThrow().eb();
+    // The announcing header genuinely announces: field 11 = [announced_eb, announced_eb_size].
+    com.zw3rk.bean.consensus.PraosHeader announcerHeader =
+        com.zw3rk.bean.consensus.PraosHeader.decode(announcer.header());
+    byte[] announcementCbor = announcerHeader.leiosAnnouncement().orElseThrow();
+    com.zw3rk.bean.cbor.CborReader annR =
+        new com.zw3rk.bean.cbor.CborReader(
+            java.lang.foreign.MemorySegment.ofArray(announcementCbor));
+    assertEquals(2, annR.readArrayHeader());
+    byte[] ebHash = annR.readByteString().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
+    long announcedSize = annR.readUInt();
+    assertTrue(announcedSize > 0, "the announced size rides the header");
+    // The EB + closure were persisted (demo store) BEFORE the header diffused — the serve side.
+    var pointA =
+        new com.zw3rk.bean.network.protocols.leios.demo.DemoPoint(announceSlot, ebHash);
+    var servedDemoEb = demoA.block(pointA).orElseThrow();
+    List<byte[]> closure = demoA.txsForSlot(announceSlot).orElseThrow();
+    assertTrue(demoA.hasTxs(pointA), "the closure is stored + offerable before diffusion");
 
-    // ---- adoption: every bean observes the announcement (the LeiosAnnouncementBlockSink seam),
-    //      fetches the EB closure (sink retention), and selects the announcing RB as its tip. ----
+    // ---- adoption: every bean observes the header announcement (the LeiosAnnouncementBlockSink
+    //      seam), pulls the closure into ITS demo store (the WP4 pull), and selects the announcing
+    //      RB as its tip. ----
     for (LeiosProducerService bean : beans) {
       bean.onRbAnnouncement(rbHash, announceSlot, ebHash);
-      bean.sink().announced(new LeiosAnnounce.BlockAnnouncement(announceSlot, ebHash, 0));
-      bean.sink().ebFetched(servedBody, storeA.txs(ebHash, allIndices(eb)));
+      if (bean != svcA) {
+        var ds = bean.enableDemoWire();
+        ds.putEb(pointA, servedDemoEb);
+        ds.putTxs(pointA, closure);
+      }
       bean.setSelectedTipSupplier(() -> Optional.of(rbHash));
     }
 
@@ -259,7 +283,7 @@ final class LeiosLiveProduceIT {
 
   /** The same respin Leios params the node's --leios-produce path uses (FullNodeMain). */
   private static LeiosParams devnetParams() {
-    return new LeiosParams(1, 4, 40, 90_000, 65_536, 10_000_000, 1, 1, 3, 4);
+    return new LeiosParams(1, 4, 40, 90_000, 65_536, 12_000_000, 1, 1, 3, 4);
   }
 
   private static List<Integer> allIndices(EndorserBlock eb) {
