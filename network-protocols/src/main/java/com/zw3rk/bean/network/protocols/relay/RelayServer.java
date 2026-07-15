@@ -363,7 +363,40 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
       boolean forwardedInbound,
       boolean expectProxyHeader)
       throws IOException {
-    this.serverSocket = new ServerSocket(port);
+    this(
+        new ServerSocket(port),
+        networkMagic,
+        reader,
+        txConsumer,
+        perPeerReader,
+        onPeerConnected,
+        onPeerDisconnected,
+        maxConnections,
+        forwardedInbound,
+        expectProxyHeader);
+  }
+
+  /**
+   * Canonical constructor — package-private {@link ServerSocket}-injecting overload. A test supplies
+   * a ServerSocket whose {@code accept()} (or the accepted socket) can be made to throw a
+   * {@link RuntimeException} in the per-iteration cap path
+   * ({@code Regression_101_server_accept_runtime_exception}) to prove {@link #acceptLoop} treats it
+   * as recoverable — log + brief back-off + keep listening — rather than letting it kill this net's
+   * public fan-out accept thread. In the unified preview+preprod+leios JVM one net's accept-path
+   * hiccup must never drop another net's peers (#101 A3).
+   */
+  RelayServer(
+      ServerSocket serverSocket,
+      long networkMagic,
+      ChainReader reader,
+      TxConsumer txConsumer,
+      BiFunction<ChainReader, String, ChainReader> perPeerReader,
+      Consumer<String> onPeerConnected,
+      Consumer<String> onPeerDisconnected,
+      int maxConnections,
+      boolean forwardedInbound,
+      boolean expectProxyHeader) {
+    this.serverSocket = serverSocket;
     this.networkMagic = networkMagic;
     this.reader = reader;
     this.txConsumer = txConsumer;
@@ -440,47 +473,56 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
 
   private void acceptLoop() {
     while (running) {
-      Socket socket;
       try {
-        socket = serverSocket.accept();
-      } catch (IOException e) {
+        Socket socket = serverSocket.accept();
+        // MUX-7: bound concurrent connections. Beyond the cap, refuse (close) the socket rather than
+        // spawning unbounded per-connection threads/buffers.
+        if (!connectionSlots.tryAcquire()) {
+          System.err.println("relay: at connection cap (" + maxConnections + "), refusing peer");
+          closeQuietly(socket);
+          continue;
+        }
+        // Memory-governor soft cap: even with a free hard slot, refuse if serving this peer would
+        // push
+        // us past the governor's current effective cap (lowered under RSS pressure to hold the
+        // fan-out
+        // under the kill line). activeConnections() already counts the slot just acquired.
+        if (activeConnections() > effectiveMaxConnections) {
+          connectionSlots.release();
+          closeQuietly(socket);
+          continue;
+        }
+        // Per-IP cap: one source must not monopolise the inbound surface (eclipse / flood).
+        if (!tryAcquireIp(socket.getInetAddress())) {
+          System.err.println(
+              "relay: per-IP cap ("
+                  + MAX_CONNECTIONS_PER_IP
+                  + ") for "
+                  + socket.getInetAddress()
+                  + ", refusing peer");
+          connectionSlots.release();
+          closeQuietly(socket);
+          continue;
+        }
+        Thread.ofVirtual().start(() -> serve(socket));
+      } catch (IOException | RuntimeException e) {
         if (!running || serverSocket.isClosed()) {
           return; // intentional shutdown (close() set running=false and closed the socket)
         }
-        // A transient accept() error must not silently kill the relay: log and keep listening.
+        // A3 (#101): a transient accept() error OR a RuntimeException in the per-iteration cap
+        // bookkeeping (per-IP map ops, an unexpected socket-address failure) must never silently
+        // kill this net's public fan-out accept thread — in the unified preview+preprod+leios JVM
+        // that would drop one net's peers entirely. Log, back off briefly (bound a hot-spin on a
+        // persistent accept error such as EMFILE from a sibling net's churn), and keep listening;
+        // only the close flag exits the loop.
         System.err.println("relay: accept failed, continuing to listen: " + e);
-        continue;
+        try {
+          Thread.sleep(100);
+        } catch (InterruptedException ie) {
+          Thread.currentThread().interrupt();
+          return; // interrupted while backing off — treat as shutdown
+        }
       }
-      // MUX-7: bound concurrent connections. Beyond the cap, refuse (close) the socket rather than
-      // spawning unbounded per-connection threads/buffers.
-      if (!connectionSlots.tryAcquire()) {
-        System.err.println("relay: at connection cap (" + maxConnections + "), refusing peer");
-        closeQuietly(socket);
-        continue;
-      }
-      // Memory-governor soft cap: even with a free hard slot, refuse if serving this peer would
-      // push
-      // us past the governor's current effective cap (lowered under RSS pressure to hold the
-      // fan-out
-      // under the kill line). activeConnections() already counts the slot just acquired.
-      if (activeConnections() > effectiveMaxConnections) {
-        connectionSlots.release();
-        closeQuietly(socket);
-        continue;
-      }
-      // Per-IP cap: one source must not monopolise the inbound surface (eclipse / flood).
-      if (!tryAcquireIp(socket.getInetAddress())) {
-        System.err.println(
-            "relay: per-IP cap ("
-                + MAX_CONNECTIONS_PER_IP
-                + ") for "
-                + socket.getInetAddress()
-                + ", refusing peer");
-        connectionSlots.release();
-        closeQuietly(socket);
-        continue;
-      }
-      Thread.ofVirtual().start(() -> serve(socket));
     }
   }
 
