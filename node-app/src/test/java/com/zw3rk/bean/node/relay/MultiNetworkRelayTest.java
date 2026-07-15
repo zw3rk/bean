@@ -53,9 +53,11 @@ final class MultiNetworkRelayTest {
 
     MultiNetworkRelay relay = new MultiNetworkRelay(configs);
     assertEquals(2, relay.networkCount());
-    assertEquals(2, relay.services().size());
 
+    // Two-phase start-what-you-can (#101 A4): services are constructed + started in start(), so both
+    // come up here and services() then lists exactly the two that started.
     relay.start();
+    assertEquals(2, relay.services().size());
 
     // Both networks' fan-out listeners are bound (ephemeral ⇒ a real, distinct, non-zero port
     // each).

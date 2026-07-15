@@ -18,11 +18,14 @@ package com.zw3rk.bean.node.relay;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * A single relay <b>process</b> running N independent single-network {@link RelayService} instances
- * (preview + preprod, and later mainnet) — one JVM, N networks. Each instance is a <i>complete</i>
+ * (preview + preprod + leios) — one JVM, N networks. Each instance is a <i>complete</i>
  * single-network relay: its own magic, header window, public fan-out {@code RelayServer},
  * upstream-listen port (the NAT'd producer dials in), pool cold vkey and swarm. There is <b>no
  * cross-network coupling</b> — separate chains / genesis / magic never share a window — only the
@@ -35,56 +38,71 @@ import java.util.List;
  * holding N instances — exactly this class. See {@code lode/plan/multi-network-relay.md} (the
  * 4-port model, the {@code --net} spec, and the memory budget).
  *
+ * <p><b>Start-what-you-can fault isolation (#101 A4).</b> The owner requirement is that one network
+ * stalling/failing must never take down the others in the same JVM. So construction + start is
+ * <b>per-network independent</b>: each net is built and started in its own try/catch, and a net that
+ * fails to bind or start is SKIPPED (its partial service closed) rather than aborting the process.
+ * The relay runs as long as at least one net is up, and throws only if <em>every</em> net fails
+ * (nothing to serve). A cross-net <b>port collision</b>, by contrast, is a config bug for the whole
+ * invocation (not an environmental transient), so it stays FATAL — detected up front. A silently
+ * degraded relay is worse than a dead one, so a partial start is LOUD: a startup summary plus a
+ * periodic reminder while any net is down (fleet-health greps the {@code ⚠ relay:} prefix).
+ *
  * <p>Built from a {@code List<RelayService.Config>} (one per network — produced by {@code
  * RelayMain}'s {@code --net} parsing) so it is constructible and testable without a process: build
- * it, {@link #start()} it, and assert every {@link RelayService} is listening.
+ * it, {@link #start()} it, and assert the started {@link RelayService}s are listening.
  */
 public final class MultiNetworkRelay implements AutoCloseable {
 
-  /** The per-network relay instances, in the order their configs were supplied (immutable). */
-  private final List<RelayService> services;
+  /** How often the degraded-state reminder re-prints while any net is down (a silent relay is bad). */
+  private static final long FAILED_NET_REMINDER_INTERVAL_MILLIS = 600_000L; // 10 min
+
+  private final List<RelayService.Config> configs; // one per network, in supplied order (immutable)
+  private final SwarmPeers sharedSwarmPeers; // the one discovery shared across nets, or null
+
+  /** The networks successfully started, in start order. Populated by {@link #start()}. */
+  private final List<RelayService> started = new ArrayList<>();
+
+  private boolean startAttempted = false;
+  private volatile boolean closed = false;
 
   /**
-   * Build one {@link RelayService} per config, in order. All the networks run on the SAME fly
-   * machines ({@code <app>.internal} is network-agnostic), so when any config opts into the swarm
-   * we build <b>one</b> {@link SwarmPeers#forFlyApp()} discovery and share it across every service
-   * — one AAAA poll for the whole process, not one per network (MN3). If any service fails to
-   * construct (e.g. a port is already bound), the already-built services are rolled back (closed)
-   * so a partial construction never leaks listeners.
+   * Build the multi-network relay from one resolved config per network. All the networks run on the
+   * SAME fly machines ({@code <app>.internal} is network-agnostic), so when any config opts into the
+   * swarm we build <b>one</b> {@link SwarmPeers#forFlyApp()} discovery shared across every service —
+   * one AAAA poll for the whole process, not one per network (MN3). Construction does not bind any
+   * port; that (and start) happens per-net in {@link #start()} so one net's bind/start failure never
+   * aborts the others.
    *
-   * @param configs one resolved config per network — must be non-empty
-   * @throws IOException if a {@link RelayService} fails to bind
+   * @param configs one resolved config per network — must be non-empty, with distinct ports
+   * @throws IOException declared for the {@link SwarmPeers#forFlyApp()} discovery bring-up
    */
   public MultiNetworkRelay(List<RelayService.Config> configs) throws IOException {
     this(configs, anySwarm(configs) ? SwarmPeers.forFlyApp() : null);
   }
 
   /**
-   * As {@link #MultiNetworkRelay(List)} but with the shared {@link SwarmPeers} supplied directly,
-   * so the discovery is injectable (no real DNS / fly environment) for tests. {@code
-   * sharedSwarmPeers} is threaded into every {@link RelayService}; a service whose config has
-   * {@code swarm=false} ignores it. Package-visible.
+   * As {@link #MultiNetworkRelay(List)} but with the shared {@link SwarmPeers} supplied directly, so
+   * the discovery is injectable (no real DNS / fly environment) for tests. {@code sharedSwarmPeers}
+   * is threaded into every {@link RelayService}; a service whose config has {@code swarm=false}
+   * ignores it. Package-visible.
    *
-   * @param configs one resolved config per network — must be non-empty
+   * @param configs one resolved config per network — must be non-empty, with distinct ports
    * @param sharedSwarmPeers the one discovery shared across the networks, or {@code null} for none
-   * @throws IOException if a {@link RelayService} fails to bind
+   * @throws IOException declared for parity with the public constructor
    */
   MultiNetworkRelay(List<RelayService.Config> configs, SwarmPeers sharedSwarmPeers)
       throws IOException {
     if (configs == null || configs.isEmpty()) {
       throw new IllegalArgumentException("a multi-network relay needs at least one network config");
     }
-    List<RelayService> built = new ArrayList<>(configs.size());
-    try {
-      for (RelayService.Config cfg : configs) {
-        built.add(new RelayService(cfg, sharedSwarmPeers));
-      }
-    } catch (IOException | RuntimeException e) {
-      // Roll back: close every service we did manage to construct, best-effort, before propagating.
-      closeAll(built);
-      throw e;
-    }
-    this.services = List.copyOf(built);
+    // FATAL up front: two nets sharing a listen/upstream port is a config bug for the whole
+    // invocation, not an environmental transient — fail loudly here rather than silently running
+    // one net degraded. (An externally pre-bound port is different: that is a per-net bind failure
+    // handled as a start-what-you-can skip in start().)
+    requireDistinctPorts(configs);
+    this.configs = List.copyOf(configs);
+    this.sharedSwarmPeers = sharedSwarmPeers;
   }
 
   /** True if any config opted into the fly diffusion swarm — then one shared discovery is built. */
@@ -92,31 +110,126 @@ public final class MultiNetworkRelay implements AutoCloseable {
     return configs != null && configs.stream().anyMatch(RelayService.Config::swarm);
   }
 
-  /** Start every network's relay (follow/listen its upstream + fan out to public peers). */
-  public void start() {
-    for (RelayService service : services) {
-      service.start();
+  /** Reject a cross-net port collision (config bug ⇒ FATAL for the whole invocation). */
+  private static void requireDistinctPorts(List<RelayService.Config> configs) {
+    Set<Integer> seen = new HashSet<>();
+    for (RelayService.Config cfg : configs) {
+      for (int port : new int[] {cfg.listenPort(), cfg.upstreamListenPort()}) {
+        if (port > 0 && !seen.add(port)) {
+          throw new IllegalArgumentException(
+              "cross-net relay port collision on :"
+                  + port
+                  + " — each network needs distinct listen/upstream ports");
+        }
+      }
     }
   }
 
-  /** The number of networks this process is relaying. */
-  public int networkCount() {
-    return services.size();
+  /**
+   * Start each network's relay independently (construct + start), returning the number that came up.
+   * A net that fails to bind or start is SKIPPED (its partially-built service closed) so a sibling
+   * net is never taken down with it (#101 A4). Throws only if EVERY net fails — then there is
+   * nothing to serve and the process should exit.
+   *
+   * @return the number of networks successfully started (≥ 1 on normal return)
+   */
+  public synchronized int start() {
+    if (startAttempted) {
+      throw new IllegalStateException("MultiNetworkRelay.start() is single-use");
+    }
+    startAttempted = true;
+    List<FailedNet> failures = new ArrayList<>();
+    for (RelayService.Config cfg : configs) {
+      String net = RelayHeartbeat.networkName(cfg.networkMagic());
+      RelayService svc = null;
+      try {
+        svc = new RelayService(cfg, sharedSwarmPeers);
+        svc.start();
+        started.add(svc);
+      } catch (IOException | RuntimeException e) {
+        // Skip this net; close whatever it did construct so its ports/threads do not leak.
+        if (svc != null) {
+          try {
+            svc.close();
+          } catch (RuntimeException ignored) {
+            // best-effort — the start failure is the reported cause
+          }
+        }
+        failures.add(new FailedNet(net, e));
+        System.err.printf("⚠ relay: net %s FAILED to start: %s%n", net, e);
+      }
+    }
+    if (started.isEmpty()) {
+      // Nothing to serve — surface every cause rather than swallowing them (the process exits).
+      IllegalStateException allFailed =
+          new IllegalStateException(
+              "relay: all " + configs.size() + " networks failed to start: " + summarize(failures));
+      failures.forEach(f -> allFailed.addSuppressed(f.cause()));
+      throw allFailed;
+    }
+    if (failures.isEmpty()) {
+      System.out.printf("✅ relay: started %d/%d nets%n", started.size(), configs.size());
+    } else {
+      // LOUD: a partially-degraded relay must never look healthy. Fleet-health greps `⚠ relay:`.
+      System.out.printf(
+          "⚠ relay: started %d/%d nets — %s%n",
+          started.size(), configs.size(), summarize(failures));
+      startFailedNetReminder(List.copyOf(failures));
+    }
+    return started.size();
   }
 
-  /** The per-network relay instances (immutable, in config order) — for logging + tests. */
-  public List<RelayService> services() {
-    return services;
+  /** Re-print the degraded-state line every 10 min while the process runs, so it is never silent. */
+  private void startFailedNetReminder(List<FailedNet> failures) {
+    Thread.ofVirtual()
+        .name("relay-net-failed-reminder")
+        .start(
+            () -> {
+              while (!closed) {
+                try {
+                  Thread.sleep(FAILED_NET_REMINDER_INTERVAL_MILLIS);
+                } catch (InterruptedException interrupted) {
+                  Thread.currentThread().interrupt();
+                  return;
+                }
+                if (closed) {
+                  return;
+                }
+                System.out.printf(
+                    "⚠ relay: STILL degraded — started %d/%d nets — %s%n",
+                    started.size(), configs.size(), summarize(failures));
+              }
+            });
+  }
+
+  private static String summarize(List<FailedNet> failures) {
+    return failures.stream()
+        .map(f -> f.net() + " FAILED: " + f.cause())
+        .collect(Collectors.joining("; "));
   }
 
   /**
-   * Close every network's relay, best-effort: a failure closing one must never skip the rest. The
-   * first failure (if any) is re-thrown once every instance has been closed, so an error is
-   * surfaced rather than swallowed.
+   * The number of networks this process is CONFIGURED to relay — the "N" in "started M/N". This is
+   * stable across {@link #start()}; {@link #services()} is the subset that actually came up.
+   */
+  public int networkCount() {
+    return configs.size();
+  }
+
+  /** The started per-network relay instances (immutable, in start order) — for logging + tests. */
+  public List<RelayService> services() {
+    return List.copyOf(started);
+  }
+
+  /**
+   * Close every started network's relay, best-effort: a failure closing one must never skip the
+   * rest. The first failure (if any) is re-thrown once every instance has been closed, so an error
+   * is surfaced rather than swallowed.
    */
   @Override
   public void close() {
-    closeAll(services);
+    closed = true; // stop the degraded-state reminder
+    closeAll(started);
   }
 
   /** Close all of {@code instances}, never letting one failure skip the rest; rethrow the first. */
@@ -135,4 +248,7 @@ public final class MultiNetworkRelay implements AutoCloseable {
       throw first;
     }
   }
+
+  /** A network that failed to bind/start, with the cause — for the loud degraded-state summary. */
+  private record FailedNet(String net, Throwable cause) {}
 }

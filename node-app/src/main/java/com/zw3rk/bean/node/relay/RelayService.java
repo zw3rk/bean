@@ -514,6 +514,11 @@ public final class RelayService implements AutoCloseable {
     }
   }
 
+  /** The config this relay was built from (for per-net startup logging + tests). */
+  public Config config() {
+    return config;
+  }
+
   /** The bound upstream-listen port in topology (i) (0 when dialing, topology (ii)). */
   public int upstreamListenPort() {
     return upstreamListener == null ? 0 : upstreamListener.port();

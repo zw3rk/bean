@@ -104,6 +104,9 @@ final class MultiNetworkRelayIsolationTest {
         List.of(swarmConfig(PREVIEW_MAGIC), swarmConfig(PREPROD_MAGIC));
     try (MultiNetworkRelay relay = new MultiNetworkRelay(cfgs, shared)) {
       assertEquals(2, relay.networkCount());
+      // Two-phase start-what-you-can (#101 A4): services are constructed + started in start(), so
+      // the shared-discovery wiring is asserted once the nets are up.
+      relay.start();
       assertSame(
           shared,
           relay.services().get(0).swarmPeers().orElseThrow(),

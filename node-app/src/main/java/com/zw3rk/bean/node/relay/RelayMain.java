@@ -83,12 +83,14 @@ public final class RelayMain {
                 },
                 "relay-shutdown"));
 
+    // Start-what-you-can (#101 A4): a net that fails to bind/start is skipped (LOUD), not fatal;
+    // start() throws only if EVERY net fails. So iterate ONLY the started services — each carries
+    // its own config, so no fragile index-pairing to the full configs list (which may be a superset
+    // when a net was skipped).
     relay.start();
-    // One startup line per network — services() are in config order, so pair each with its config.
     List<RelayService> services = relay.services();
-    for (int i = 0; i < services.size(); i++) {
-      RelayService.Config cfg = configs.get(i);
-      RelayService service = services.get(i);
+    for (RelayService service : services) {
+      RelayService.Config cfg = service.config();
       if (cfg.upstreamListenPort() > 0) {
         System.out.printf(
             "🛰  relay[magic %d]: awaiting the producer's dial-in on :%d; fanning out on :%d%s%n",
