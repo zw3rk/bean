@@ -238,7 +238,8 @@ public final class BeanIndexMain {
                   port(opts, "--rich-port", 1443),
                   port(opts, "--cardanoscan-port", 1444),
                   opts.getOrDefault("--bind-host", ""),
-                  opts.containsKey("--legacy-http")),
+                  opts.containsKey("--legacy-http"),
+                  opts.containsKey("--public-bind")),
               projections.handleIndex(),
               projections.ledgerProjection(),
               projections.dexApi(),
@@ -374,14 +375,21 @@ public final class BeanIndexMain {
                 System.getProperty("java.io.tmpdir") + "/bean-index-checkpoints"));
     RocksDbCheckpointAdmin admin = new RocksDbCheckpointAdmin(rocks, baseDir);
     JdkHttpTransport transport = new JdkHttpTransport();
+    // INDEX-4: the checkpoint admin creates on-disk snapshots and returns their FS path (a
+    // disk-fill primitive), so it must never land on the wildcard bind by default — resolve it to
+    // loopback unless the operator explicitly opts in with --public-bind.
+    String adminBind =
+        resolveBindHost(opts.getOrDefault("--bind-host", ""), opts.containsKey("--public-bind"));
     int bound =
         transport.start(
             adminPort,
-            opts.getOrDefault("--bind-host", ""),
+            adminBind,
             admin.route(),
             t -> HttpReply.json(500, "{\"error\":\"checkpoint admin failure\"}"));
     System.out.println(
-        "[bean-index] RocksDB checkpoint admin on :"
+        "[bean-index] RocksDB checkpoint admin on "
+            + adminBind
+            + ":"
             + bound
             + " (POST "
             + RocksDbCheckpointAdmin.PATH
@@ -3375,13 +3383,13 @@ public final class BeanIndexMain {
           utxorpc,
           rich,
           cardanoscan,
-          kupo.start(ports.kupo(), ports.bindHostOrNull(), ports.legacyHttp()),
-          ogmios.start(ports.ogmios(), ports.bindHostOrNull(), ports.legacyHttp()),
-          ogmiosWs.start(ports.ogmiosWs(), ports.bindHostOrDefault()),
-          utxorpc.start(ports.utxorpc(), ports.bindHostOrNull(), ports.legacyHttp()),
-          rich.start(ports.rich(), ports.bindHostOrNull(), ports.legacyHttp()),
-          cardanoscan.start(ports.cardanoscan(), ports.bindHostOrNull(), ports.legacyHttp()),
-          ports.bindHostOrDefault());
+          kupo.start(ports.kupo(), ports.resolvedBindHost(), ports.legacyHttp()),
+          ogmios.start(ports.ogmios(), ports.resolvedBindHost(), ports.legacyHttp()),
+          ogmiosWs.start(ports.ogmiosWs(), ports.resolvedBindHost()),
+          utxorpc.start(ports.utxorpc(), ports.resolvedBindHost(), ports.legacyHttp()),
+          rich.start(ports.rich(), ports.resolvedBindHost(), ports.legacyHttp()),
+          cardanoscan.start(ports.cardanoscan(), ports.resolvedBindHost(), ports.legacyHttp()),
+          ports.resolvedBindHost());
     }
 
     public String describe() {
@@ -3422,10 +3430,32 @@ public final class BeanIndexMain {
     }
   }
 
+  /** The loopback default bind host — INDEX-4: every index surface binds here unless opted out. */
+  static final String LOOPBACK_BIND = "127.0.0.1";
+
+  /** The wildcard bind host — reached only via the explicit {@code --public-bind} opt-in. */
+  static final String WILDCARD_BIND = "0.0.0.0";
+
   /**
-   * The five surface ports (0 = ephemeral), the bind host, and the transport selector. {@code
-   * legacyHttp} (set by {@code --legacy-http}) serves the migrated surfaces on the legacy JDK
-   * server instead of the default Helidon transport (Step 3, lode/plan/bean-index-100k-scaling.md).
+   * Resolve the effective bind host for an index surface (INDEX-4 / finding C5). An explicit
+   * non-blank {@code bindHost} always wins; otherwise the default is <b>loopback</b> so an
+   * unauthenticated index (incl. Ogmios {@code submitTransaction} and the RocksDB checkpoint admin)
+   * is never exposed on every interface by accident. The wildcard address is reached only through
+   * the explicit {@code --public-bind} opt-in.
+   */
+  static String resolveBindHost(String bindHost, boolean publicBind) {
+    if (bindHost != null && !bindHost.isBlank()) {
+      return bindHost;
+    }
+    return publicBind ? WILDCARD_BIND : LOOPBACK_BIND;
+  }
+
+  /**
+   * The five surface ports (0 = ephemeral), the bind host, the transport selector, and the
+   * public-bind opt-in. {@code legacyHttp} (set by {@code --legacy-http}) serves the migrated
+   * surfaces on the legacy JDK server instead of the default Helidon transport (Step 3,
+   * lode/plan/bean-index-100k-scaling.md). {@code publicBind} (set by {@code --public-bind}) opts
+   * every surface out of the loopback default onto the wildcard address (INDEX-4).
    */
   public record Ports(
       int kupo,
@@ -3435,7 +3465,20 @@ public final class BeanIndexMain {
       int rich,
       int cardanoscan,
       String bindHost,
-      boolean legacyHttp) {
+      boolean legacyHttp,
+      boolean publicBind) {
+    public Ports(
+        int kupo,
+        int ogmios,
+        int ogmiosWs,
+        int utxorpc,
+        int rich,
+        int cardanoscan,
+        String bindHost,
+        boolean legacyHttp) {
+      this(kupo, ogmios, ogmiosWs, utxorpc, rich, cardanoscan, bindHost, legacyHttp, false);
+    }
+
     public Ports(
         int kupo,
         int ogmios,
@@ -3456,12 +3499,12 @@ public final class BeanIndexMain {
       this(kupo, ogmios, ogmiosWs, utxorpc, rich, 0);
     }
 
-    String bindHostOrNull() {
-      return bindHost == null || bindHost.isBlank() ? null : bindHost;
-    }
-
-    String bindHostOrDefault() {
-      return bindHost == null || bindHost.isBlank() ? "127.0.0.1" : bindHost;
+    /**
+     * The effective bind host for every HTTP + WebSocket surface — loopback by default, the
+     * wildcard only under {@code --public-bind}, or an explicit {@code --bind-host} verbatim.
+     */
+    String resolvedBindHost() {
+      return resolveBindHost(bindHost, publicBind);
     }
   }
 
