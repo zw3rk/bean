@@ -158,16 +158,10 @@ done
 #      direct 64→32m, metaspace 96→72m. Keeps +ExitOnOutOfMemoryError so a genuine heap-full now exits
 #      CLEANLY + visibly instead of a mid-commit SIGKILL. NativeMemoryTracking=summary stays on for
 #      `jcmd … VM.native_memory` once fly-ssh access is restored (to confirm which region was climbing).
-# 2026-07-14: v32/v33/v35 all OOMed on -Xmx128m. The sentry fits THREE nets on this same 256mb tier at
-# -Xmx64m — the relay serves FEWER (2) yet ran at DOUBLE the heap. Match the sentry's proven aggressive
-# profile: heap 128→64m, metaspace 72→64m, code 32→20m, direct 32→24m. If the relay's 2-net fan-out
-# working set genuinely fits ≤64m (as the sentry's 3-net set does), committed RSS drops under the kill
-# line; if it needs more, +ExitOnOutOfMemoryError makes it exit CLEANLY (not a mid-commit SIGKILL),
-# which finally distinguishes "heap ceiling too high" from "true capacity wall" without NMT.
-: "${JVM_XMX:=64m}"
+: "${JVM_XMX:=128m}"
 JVM="-XX:+UseContainerSupport -Xmx${JVM_XMX} -XX:+UseSerialGC \
  -XX:MinHeapFreeRatio=5 -XX:MaxHeapFreeRatio=20 \
- -XX:MaxMetaspaceSize=64m -XX:ReservedCodeCacheSize=20m -XX:MaxDirectMemorySize=24m -Xss512k \
+ -XX:MaxMetaspaceSize=72m -XX:ReservedCodeCacheSize=32m -XX:MaxDirectMemorySize=32m -Xss512k \
  -Djdk.nio.maxCachedBufferSize=16384 \
  -XX:NativeMemoryTracking=summary -XX:+ExitOnOutOfMemoryError"
 
