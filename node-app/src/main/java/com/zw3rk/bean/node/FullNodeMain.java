@@ -958,9 +958,57 @@ public final class FullNodeMain {
         // sidecar (populated by the live persist-through below on prior runs). Empty on a cold boot
         // or a non-Leios net (ebTxStore == null) ⇒ behaviour-identical to the historical RB-only
         // 2-arg rebuild. This is the boot-path seam FromGenesisCertStateReplay documents.
+        // WP9: the boot replay's targeted closure fetch deposits into its own relay store (the
+        // live demo store is built later), persisting through to the sidecar (#193) so the fetch
+        // is durable; the resolver unions sidecar + fetch deposits.
+        final com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore bootFetchStore =
+            cfg.leiosWire() != NodeConfig.LeiosWire.NONE
+                ? new com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore()
+                : null;
+        if (bootFetchStore != null && ebTxStore != null) {
+          bootFetchStore.setEbTxObserver(
+              (slot, txs) -> {
+                try {
+                  if (!txs.isEmpty() && !ebTxStore.contains(slot)) {
+                    ebTxStore.put(slot, txs);
+                  }
+                } catch (RuntimeException persistFailed) {
+                  System.err.println(
+                      "⚠️ boot closure-fetch persist failed at slot "
+                          + slot
+                          + ": "
+                          + persistFailed);
+                }
+              });
+        }
         java.util.function.LongFunction<Optional<List<byte[]>>> bootEbTxs =
-            ebTxStore != null ? ebTxStore::get : slot -> Optional.empty();
-        FromGenesisCertStateReplay.rebuild(chainDb, ledgerStateTracker, bootEbTxs);
+            slot -> {
+              if (ebTxStore != null) {
+                Optional<List<byte[]>> sidecar = ebTxStore.get(slot);
+                if (sidecar.isPresent() && !sidecar.get().isEmpty()) {
+                  return sidecar;
+                }
+              }
+              return bootFetchStore != null ? bootFetchStore.txsForSlot(slot) : Optional.empty();
+            };
+        EbFoldingBlockSink.ClosureFetcher bootFetcher =
+            bootFetchStore == null
+                ? EbFoldingBlockSink.ClosureFetcher.NONE
+                : (announceSlot, ebHash) -> {
+                  try {
+                    return com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower
+                        .fetchClosure(
+                            target.host(),
+                            target.port(),
+                            target.magic(),
+                            new com.zw3rk.bean.network.protocols.leios.demo.DemoPoint(
+                                announceSlot, ebHash),
+                            bootFetchStore);
+                  } catch (RuntimeException never) {
+                    return false;
+                  }
+                };
+        FromGenesisCertStateReplay.rebuild(chainDb, ledgerStateTracker, bootEbTxs, bootFetcher);
       }
 
       // #119 from-genesis network epoch nonce η. Without a snapshot there is no HeaderMonitor, so a
@@ -1641,40 +1689,72 @@ public final class FullNodeMain {
       // (throws — the follow retries; never apply-as-empty, upstream bug #2114). The parent
       // announcement resolves from the sink's own registry, else the ChainDb header lookup (a
       // resume right at a cert block).
-      java.util.function.Function<byte[], java.util.Optional<Long>> parentAnnounceSlot =
-          hash ->
-              chainDb
-                  .get(hash)
-                  .filter(
-                      b -> {
-                        try {
-                          BlockHeader bh = BlockHeader.decode(b.header());
-                          return bh.isDijkstra()
-                              && com.zw3rk.bean.consensus.PraosHeader.decode(bh.rawHeader())
+      java.util.function.Function<byte[], java.util.Optional<EbFoldingBlockSink.Announced>>
+          parentAnnouncement =
+              hash ->
+                  chainDb
+                      .get(hash)
+                      .flatMap(
+                          b -> {
+                            try {
+                              BlockHeader bh = BlockHeader.decode(b.header());
+                              if (!bh.isDijkstra()) {
+                                return java.util.Optional.empty();
+                              }
+                              var praos =
+                                  com.zw3rk.bean.consensus.PraosHeader.decode(
+                                      bh.rawHeader());
+                              return praos
                                   .leiosAnnouncement()
-                                  .isPresent();
-                        } catch (RuntimeException undecodable) {
-                          return false;
-                        }
-                      })
-                  .map(ImmutableDb.StoredBlock::slotNo);
+                                  .map(
+                                      ann -> {
+                                        var r =
+                                            new com.zw3rk.bean.cbor.CborReader(
+                                                java.lang.foreign.MemorySegment.ofArray(ann));
+                                        r.readArrayHeader();
+                                        return new EbFoldingBlockSink.Announced(
+                                            b.slotNo(),
+                                            r.readByteString()
+                                                .toArray(
+                                                    java.lang.foreign.ValueLayout.JAVA_BYTE));
+                                      });
+                            } catch (RuntimeException undecodable) {
+                              return java.util.Optional.empty();
+                            }
+                          });
+      // WP9: the targeted on-demand closure fetch — a CertRB whose parent's announced closure is
+      // not held pulls the EB + txs from the target relay on a short-lived connection, depositing
+      // at the standard populate point (demo store → #193 persist → the ebTxsForSlot resolver).
+      // Never throws; a genuine miss falls back to the loud body-only continue (never a wedge).
+      final NetworkTarget fetchTarget = target;
+      EbFoldingBlockSink.ClosureFetcher closureFetcher =
+          (announceSlot, ebHash) -> {
+            var store = demoLeiosStoreRef.get();
+            if (store == null) {
+              return false;
+            }
+            try {
+              return com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower
+                  .fetchClosure(
+                      fetchTarget.host(),
+                      fetchTarget.port(),
+                      fetchTarget.magic(),
+                      new com.zw3rk.bean.network.protocols.leios.demo.DemoPoint(
+                          announceSlot, ebHash),
+                      store);
+            } catch (RuntimeException never) {
+              return false;
+            }
+          };
       BlockSink foldedLedgerStateSink = ledgerStateTracker;
       if (cfg.leiosWire() != NodeConfig.LeiosWire.NONE) {
         foldedUtxoSink =
             new EbFoldingBlockSink(
-                utxoSink,
-                ebTxsForSlot,
-                parentAnnounceSlot,
-                30_000,
-                EbFoldingBlockSink.MissingClosurePolicy.PARK_THROW);
+                utxoSink, ebTxsForSlot, parentAnnouncement, 10_000, closureFetcher);
         if (ledgerStateTracker != null) {
           foldedLedgerStateSink =
               new EbFoldingBlockSink(
-                  ledgerStateTracker,
-                  ebTxsForSlot,
-                  parentAnnounceSlot,
-                  30_000,
-                  EbFoldingBlockSink.MissingClosurePolicy.PARK_THROW);
+                  ledgerStateTracker, ebTxsForSlot, parentAnnouncement, 10_000, closureFetcher);
         }
       }
 

@@ -357,6 +357,58 @@ public final class MuxChannel {
     }
   }
 
+  /**
+   * As {@link #receiveItem()} with a deadline (WP9): if no complete item arrives within {@code
+   * timeoutNanos}, throw a {@link MuxException} instead of blocking forever — the bound a
+   * short-lived targeted fetch needs against a peer that legitimately never replies (e.g. the
+   * demo-fetch responder SKIPS the reply for an EB body it does not hold, #126). A non-positive
+   * timeout delegates to the blocking form. Mirrors the timed {@link #receive(CborDecoder, long)}:
+   * absolute monotonic deadline, interrupt remembered + restored on return.
+   */
+  public byte[] receiveItem(long timeoutNanos) {
+    if (timeoutNanos <= 0) {
+      return receiveItem();
+    }
+    boolean interrupted = false;
+    lock.lock();
+    try {
+      long deadline = System.nanoTime() + timeoutNanos;
+      while (true) {
+        if (writePos > readPos) {
+          int len = cborItemLength(buf, readPos, writePos);
+          if (len > 0) {
+            byte[] out = Arrays.copyOfRange(buf, readPos, readPos + len);
+            readPos += len;
+            compact();
+            return out;
+          }
+        }
+        if (closed) {
+          throw new MuxException("mux channel " + protocolId + " closed");
+        }
+        long remaining = deadline - System.nanoTime();
+        if (remaining <= 0) {
+          throw new MuxException(
+              "mux channel "
+                  + protocolId
+                  + " receiveItem timed out after "
+                  + (timeoutNanos / 1_000_000L)
+                  + "ms with no complete inbound item (unresponsive peer)");
+        }
+        try {
+          more.awaitNanos(remaining);
+        } catch (InterruptedException ignored) {
+          interrupted = true;
+        }
+      }
+    } finally {
+      lock.unlock();
+      if (interrupted) {
+        Thread.currentThread().interrupt();
+      }
+    }
+  }
+
   /** Byte length of the first complete CBOR item in {@code b[off,limit)}, or -1 if incomplete. */
   private static int cborItemLength(byte[] b, int off, int limit) {
     int end = scanItem(b, off, limit, 0);
