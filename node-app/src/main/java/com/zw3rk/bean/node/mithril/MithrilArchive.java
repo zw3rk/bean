@@ -16,8 +16,10 @@
  */
 package com.zw3rk.bean.node.mithril;
 
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -32,27 +34,116 @@ import org.apache.commons.compress.compressors.zstandard.ZstdCompressorInputStre
  * hundreds-of-MB ancillary is never buffered whole.
  *
  * <p>The archive content is untrusted plumbing — bean re-verifies the extracted files fail-closed
- * (the IOG-signed ancillary manifest + the stake-certified cardano-database Merkle root). This
- * class only guards against a hostile <i>archive structure</i>: path-traversal entry names (a
- * {@code ../}-escape that would write outside the target) are rejected.
+ * (the IOG-signed ancillary manifest + the stake-certified cardano-database Merkle root). But that
+ * verification runs <b>after</b> extraction, so this class must first bound the resources a hostile
+ * archive can consume <i>during</i> extraction (BOOT-01): it rejects
+ *
+ * <ul>
+ *   <li>path-traversal entry names (a {@code ../}-escape writing outside the target),
+ *   <li>a total decompressed size, per-entry size or entry count above {@link ExtractLimits},
+ *   <li>a decompression ratio (decompressed:compressed) above {@link ExtractLimits} — a
+ *       decompression-bomb guard that fires long before the absolute caps.
+ * </ul>
+ *
+ * The checks are streaming and fail fast: a bomb throws {@link IOException} after a bounded amount
+ * of work, never after exhausting disk or heap.
  */
 public final class MithrilArchive {
 
   private MithrilArchive() {}
 
   /**
+   * Resource budgets for extraction. Defaults ({@link #defaults()}) are generous enough for any
+   * legitimate Mithril ancillary yet bound a hostile archive; each is overridable with a {@code
+   * -Dcardano.bean.mithril.extract.*} system property so an operator can raise a cap without a code
+   * change.
+   *
+   * @param maxTotalBytes total decompressed bytes across all entries
+   * @param maxEntryBytes decompressed bytes for any single entry
+   * @param maxEntries number of tar entries (regular files + directories)
+   * @param maxRatio maximum decompressed:compressed ratio once past {@code ratioFloorBytes}
+   * @param ratioFloorBytes decompressed-byte floor below which the ratio guard is not applied (so a
+   *     small archive with a tiny header is not falsely flagged)
+   */
+  public record ExtractLimits(
+      long maxTotalBytes,
+      long maxEntryBytes,
+      long maxEntries,
+      long maxRatio,
+      long ratioFloorBytes) {
+
+    public ExtractLimits {
+      if (maxTotalBytes <= 0
+          || maxEntryBytes <= 0
+          || maxEntries <= 0
+          || maxRatio <= 0
+          || ratioFloorBytes < 0) {
+        throw new IllegalArgumentException("extract limits must be positive: " + this);
+      }
+    }
+
+    // Defaults: sized to clear the largest legitimate mainnet ancillary while still bounding a
+    // bomb. The ratio + per-entry guards do the heavy lifting; the absolute totals are a backstop.
+    private static final long DEFAULT_MAX_TOTAL_BYTES = 256L * 1024 * 1024 * 1024; // 256 GiB
+    private static final long DEFAULT_MAX_ENTRY_BYTES = 16L * 1024 * 1024 * 1024; //  16 GiB
+    private static final long DEFAULT_MAX_ENTRIES = 5_000_000L;
+    private static final long DEFAULT_MAX_RATIO = 100L; // real ledger data zstd-compresses ~2–5×
+    private static final long DEFAULT_RATIO_FLOOR_BYTES = 64L * 1024 * 1024; // 64 MiB
+
+    /** The default budgets, with per-field {@code -Dcardano.bean.mithril.extract.*} overrides. */
+    public static ExtractLimits defaults() {
+      return new ExtractLimits(
+          longProp("cardano.bean.mithril.extract.maxTotalBytes", DEFAULT_MAX_TOTAL_BYTES),
+          longProp("cardano.bean.mithril.extract.maxEntryBytes", DEFAULT_MAX_ENTRY_BYTES),
+          longProp("cardano.bean.mithril.extract.maxEntries", DEFAULT_MAX_ENTRIES),
+          longProp("cardano.bean.mithril.extract.maxRatio", DEFAULT_MAX_RATIO),
+          longProp("cardano.bean.mithril.extract.ratioFloorBytes", DEFAULT_RATIO_FLOOR_BYTES));
+    }
+
+    private static long longProp(String key, long fallback) {
+      String v = System.getProperty(key);
+      if (v == null || v.isBlank()) {
+        return fallback;
+      }
+      try {
+        return Long.parseLong(v.trim());
+      } catch (NumberFormatException e) {
+        return fallback;
+      }
+    }
+  }
+
+  /**
    * Extract a {@code .tar.zst} stream into {@code targetDir} (created if absent), returning the
    * archive-relative paths of the regular files written, in archive order. The stream is fully
-   * consumed; the caller owns closing {@code tarZst}.
+   * consumed; the caller owns closing {@code tarZst}. Uses {@link ExtractLimits#defaults()}.
    */
   public static List<String> extractTarZst(InputStream tarZst, Path targetDir) throws IOException {
+    return extractTarZst(tarZst, targetDir, ExtractLimits.defaults());
+  }
+
+  /**
+   * Extract a {@code .tar.zst} stream into {@code targetDir} under explicit {@code limits}, failing
+   * fast (before exhausting disk/heap) if the archive breaches any budget. See {@link
+   * ExtractLimits}.
+   */
+  public static List<String> extractTarZst(InputStream tarZst, Path targetDir, ExtractLimits limits)
+      throws IOException {
     Path base = targetDir.toAbsolutePath().normalize();
     Files.createDirectories(base);
     List<String> written = new ArrayList<>();
-    try (ZstdCompressorInputStream zstd = new ZstdCompressorInputStream(tarZst);
+    // Count the *compressed* bytes actually consumed from the wire so we can bound the ratio.
+    CountingInputStream counting = new CountingInputStream(tarZst);
+    long totalOut = 0;
+    long entryCount = 0;
+    try (ZstdCompressorInputStream zstd = new ZstdCompressorInputStream(counting);
         TarArchiveInputStream tar = new TarArchiveInputStream(zstd)) {
       TarArchiveEntry entry;
       while ((entry = tar.getNextEntry()) != null) {
+        if (++entryCount > limits.maxEntries()) {
+          throw new IOException(
+              "archive exceeds the entry-count budget (" + limits.maxEntries() + ")");
+        }
         Path out = resolveWithinBase(base, entry.getName());
         if (entry.isDirectory()) {
           Files.createDirectories(out);
@@ -63,7 +154,7 @@ public final class MithrilArchive {
           Files.createDirectories(parent);
         }
         try (var os = Files.newOutputStream(out)) {
-          tar.transferTo(os); // TarArchiveInputStream bounds reads to this entry's size
+          totalOut = boundedCopy(tar, os, entry.getName(), totalOut, counting, limits);
         }
         written.add(entry.getName());
       }
@@ -74,19 +165,86 @@ public final class MithrilArchive {
   /**
    * Extract the single regular file from a {@code .tar.zst} stream as bytes — for the digests
    * archive, whose tar wraps exactly one {@code <network>-e<epoch>-i<immutable>.digests.json}. The
-   * caller owns closing {@code tarZst}.
+   * caller owns closing {@code tarZst}. Uses {@link ExtractLimits#defaults()}.
    */
   public static byte[] extractSingleTarZst(InputStream tarZst) throws IOException {
-    try (ZstdCompressorInputStream zstd = new ZstdCompressorInputStream(tarZst);
+    return extractSingleTarZst(tarZst, ExtractLimits.defaults());
+  }
+
+  /**
+   * Extract the single regular file from a {@code .tar.zst} stream under explicit {@code limits} —
+   * bounding the entry size instead of an unbounded {@code readAllBytes} (BOOT-01).
+   */
+  public static byte[] extractSingleTarZst(InputStream tarZst, ExtractLimits limits)
+      throws IOException {
+    CountingInputStream counting = new CountingInputStream(tarZst);
+    long entryCount = 0;
+    try (ZstdCompressorInputStream zstd = new ZstdCompressorInputStream(counting);
         TarArchiveInputStream tar = new TarArchiveInputStream(zstd)) {
       TarArchiveEntry entry;
       while ((entry = tar.getNextEntry()) != null) {
+        if (++entryCount > limits.maxEntries()) {
+          throw new IOException(
+              "archive exceeds the entry-count budget (" + limits.maxEntries() + ")");
+        }
         if (!entry.isDirectory()) {
-          return tar.readAllBytes(); // bounded to this entry by TarArchiveInputStream
+          var os = new java.io.ByteArrayOutputStream();
+          boundedCopy(tar, os, entry.getName(), 0, counting, limits);
+          return os.toByteArray();
         }
       }
     }
     throw new IOException("archive contained no regular file");
+  }
+
+  /**
+   * Stream one entry from {@code tar} to {@code os}, enforcing the per-entry cap, the running total
+   * cap and the decompression-ratio guard on every chunk. Returns the new running total. Throws
+   * (before writing the offending bytes) on any breach.
+   */
+  private static long boundedCopy(
+      TarArchiveInputStream tar,
+      OutputStream os,
+      String name,
+      long totalSoFar,
+      CountingInputStream counting,
+      ExtractLimits limits)
+      throws IOException {
+    byte[] buf = new byte[64 * 1024];
+    long entryOut = 0;
+    long total = totalSoFar;
+    int n;
+    while ((n = tar.read(buf)) != -1) {
+      entryOut += n;
+      total += n;
+      if (entryOut > limits.maxEntryBytes()) {
+        throw new IOException(
+            "archive entry '"
+                + name
+                + "' exceeds the per-entry budget ("
+                + limits.maxEntryBytes()
+                + " bytes)");
+      }
+      if (total > limits.maxTotalBytes()) {
+        throw new IOException(
+            "archive exceeds the total decompressed budget (" + limits.maxTotalBytes() + " bytes)");
+      }
+      // Ratio guard: once we have produced a non-trivial amount, a decompressed:compressed ratio
+      // above the cap means a decompression bomb — reject before writing more.
+      long compressed = counting.count();
+      if (total >= limits.ratioFloorBytes()
+          && compressed > 0
+          && total > compressed * limits.maxRatio()) {
+        throw new IOException(
+            "archive decompression ratio "
+                + (total / Math.max(1, compressed))
+                + "x exceeds the budget ("
+                + limits.maxRatio()
+                + "x) — refusing a likely decompression bomb");
+      }
+      os.write(buf, 0, n);
+    }
+    return total;
   }
 
   /**
@@ -98,5 +256,45 @@ public final class MithrilArchive {
       throw new IOException("archive entry escapes the target directory (path traversal): " + name);
     }
     return resolved;
+  }
+
+  /** A {@link FilterInputStream} that counts the bytes consumed from the wrapped stream. */
+  private static final class CountingInputStream extends FilterInputStream {
+    private long count;
+
+    CountingInputStream(InputStream in) {
+      super(in);
+    }
+
+    long count() {
+      return count;
+    }
+
+    @Override
+    public int read() throws IOException {
+      int b = super.read();
+      if (b != -1) {
+        count++;
+      }
+      return b;
+    }
+
+    @Override
+    public int read(byte[] b, int off, int len) throws IOException {
+      int n = super.read(b, off, len);
+      if (n > 0) {
+        count += n;
+      }
+      return n;
+    }
+
+    @Override
+    public long skip(long n) throws IOException {
+      long s = super.skip(n);
+      if (s > 0) {
+        count += s;
+      }
+      return s;
+    }
   }
 }

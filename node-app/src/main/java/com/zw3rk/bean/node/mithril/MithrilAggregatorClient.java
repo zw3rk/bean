@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node.mithril;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
@@ -39,16 +40,45 @@ import java.util.Map;
  */
 public final class MithrilAggregatorClient {
 
+  // Deadlines + response caps (BOOT-01). All overridable with -Dcardano.bean.mithril.http.* so an
+  // operator can loosen a bound without a code change; the defaults suit the live Mithril network.
+  private static final Duration CONNECT_TIMEOUT =
+      Duration.ofSeconds(longProp("cardano.bean.mithril.http.connectTimeoutSeconds", 30));
+  private static final Duration META_REQUEST_TIMEOUT =
+      Duration.ofSeconds(longProp("cardano.bean.mithril.http.metaTimeoutSeconds", 120));
+  private static final Duration ARCHIVE_RESPONSE_TIMEOUT =
+      Duration.ofSeconds(longProp("cardano.bean.mithril.http.archiveResponseTimeoutSeconds", 300));
+  // Metadata/cert JSON bodies are small; cap the buffered read so a hostile aggregator cannot OOM
+  // us with an unbounded ofByteArray response.
+  private static final long META_MAX_BYTES =
+      longProp("cardano.bean.mithril.http.metaMaxBytes", 64L * 1024 * 1024);
+  private static final int MAX_REDIRECTS =
+      (int) longProp("cardano.bean.mithril.http.maxRedirects", 5);
+
   private final String aggregator;
   private final HttpClient http;
 
   public MithrilAggregatorClient(String aggregatorBaseUrl) {
     this.aggregator = aggregatorBaseUrl.replaceAll("/+$", "");
+    // Follow redirects MANUALLY (NEVER here) so the outbound-fetch policy validates every hop —
+    // an auto-followed redirect could land on an internal address (SSRF).
     this.http =
         HttpClient.newBuilder()
-            .followRedirects(HttpClient.Redirect.NORMAL)
-            .connectTimeout(Duration.ofSeconds(30))
+            .followRedirects(HttpClient.Redirect.NEVER)
+            .connectTimeout(CONNECT_TIMEOUT)
             .build();
+  }
+
+  private static long longProp(String key, long fallback) {
+    String v = System.getProperty(key);
+    if (v == null || v.isBlank()) {
+      return fallback;
+    }
+    try {
+      return Long.parseLong(v.trim());
+    } catch (NumberFormatException e) {
+      return fallback;
+    }
   }
 
   /** The newest cardano-database artifact, fully resolved (beacon, certificate_hash, locations). */
@@ -144,36 +174,75 @@ public final class MithrilAggregatorClient {
     return MithrilJson.parse(new String(getBytes(url), java.nio.charset.StandardCharsets.UTF_8));
   }
 
+  /** Fetch a small metadata/cert body, bounded to {@link #META_MAX_BYTES} (no unbounded buffer). */
   byte[] getBytes(String url) throws IOException {
-    try {
-      HttpResponse<byte[]> r =
-          http.send(
-              HttpRequest.newBuilder(URI.create(url)).GET().timeout(Duration.ofMinutes(2)).build(),
-              HttpResponse.BodyHandlers.ofByteArray());
-      if (r.statusCode() != 200) {
-        throw new IOException("GET " + url + " -> HTTP " + r.statusCode());
-      }
-      return r.body();
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
-      throw new IOException("interrupted fetching " + url, e);
+    try (InputStream body = getStream(url, META_REQUEST_TIMEOUT)) {
+      return readBounded(body, META_MAX_BYTES, url);
     }
   }
 
+  /** Open the (large, streamed) archive body — the extractor bounds it byte/entry/ratio-wise. */
   InputStream getStream(String url) throws IOException {
-    try {
-      HttpResponse<InputStream> r =
-          http.send(
-              HttpRequest.newBuilder(URI.create(url)).GET().build(),
-              HttpResponse.BodyHandlers.ofInputStream());
-      if (r.statusCode() != 200) {
-        r.body().close();
-        throw new IOException("GET " + url + " -> HTTP " + r.statusCode());
+    return getStream(url, ARCHIVE_RESPONSE_TIMEOUT);
+  }
+
+  /**
+   * GET {@code url}, following redirects manually and validating each hop against {@link
+   * MithrilFetchPolicy} (HTTPS-only + no loopback/private/link-local resolved address — SSRF). The
+   * {@code responseTimeout} bounds time-to-response-headers; the caller owns closing the stream.
+   */
+  private InputStream getStream(String url, Duration responseTimeout) throws IOException {
+    URI uri = URI.create(url);
+    int hops = 0;
+    while (true) {
+      MithrilFetchPolicy.checkUri(uri); // per-hop: the initial URL and every redirect target
+      HttpResponse<InputStream> r;
+      try {
+        HttpRequest.Builder req = HttpRequest.newBuilder(uri).GET();
+        if (responseTimeout != null) {
+          req.timeout(responseTimeout);
+        }
+        r = http.send(req.build(), HttpResponse.BodyHandlers.ofInputStream());
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        throw new IOException("interrupted fetching " + uri, e);
       }
-      return r.body();
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
-      throw new IOException("interrupted streaming " + url, e);
+      int sc = r.statusCode();
+      if (sc == 200) {
+        return r.body();
+      }
+      // Manual redirect handling (3xx with a Location): validate the next hop before dialing it.
+      if (sc == 301 || sc == 302 || sc == 303 || sc == 307 || sc == 308) {
+        r.body().close();
+        String location = r.headers().firstValue("location").orElse(null);
+        if (location == null || location.isBlank()) {
+          throw new IOException("redirect (HTTP " + sc + ") without a Location from " + uri);
+        }
+        if (++hops > MAX_REDIRECTS) {
+          throw new IOException("too many redirects (>" + MAX_REDIRECTS + ") fetching " + url);
+        }
+        uri = uri.resolve(location);
+        continue;
+      }
+      r.body().close();
+      throw new IOException("GET " + uri + " -> HTTP " + sc);
     }
+  }
+
+  /** Read {@code in} fully into a byte[], failing closed if it exceeds {@code max} bytes. */
+  private static byte[] readBounded(InputStream in, long max, String url) throws IOException {
+    var bos = new ByteArrayOutputStream();
+    byte[] buf = new byte[64 * 1024];
+    long total = 0;
+    int n;
+    while ((n = in.read(buf)) != -1) {
+      total += n;
+      if (total > max) {
+        throw new IOException(
+            "response from " + url + " exceeds the " + max + "-byte cap — refusing to buffer");
+      }
+      bos.write(buf, 0, n);
+    }
+    return bos.toByteArray();
   }
 }
