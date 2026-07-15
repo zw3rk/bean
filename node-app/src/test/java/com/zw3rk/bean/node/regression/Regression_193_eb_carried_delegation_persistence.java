@@ -228,13 +228,39 @@ final class Regression_193_eb_carried_delegation_persistence {
               filled(32, 0xC0),
               poolRegBody(poolId, filled(32, 0x01)), // register P (VRF-electable)
               bodyWithOutput(baseAddress(0x55), 100L))); // fund credential C with 100
-      addStored(db, 1, dijkstraBlock(200L, filled(32, 0xC0), plainBody())); // a later "tip" block
+      // WP7 (cert-gated): the delegation folds only via an ANNOUNCING RB (slot 200) whose direct
+      // child CERTIFIES (slot 300); the sidecar is keyed by the ANNOUNCER's slot.
+      long announceSlot = 200L;
+      var announcer =
+          com.zw3rk.bean.node.SyntheticLeiosBlocks.v2Block(
+              1,
+              announceSlot,
+              db.tip().orElseThrow().hash(),
+              com.zw3rk.bean.node.SyntheticLeiosBlocks.announcement(new byte[32], 1082),
+              false,
+              null,
+              List.of());
+      db.addBlock(
+          new ChainDb.Block(
+              1,
+              announceSlot,
+              announcer.headerHash(),
+              db.tip().orElseThrow().hash(),
+              new byte[] {1},
+              announcer.block()));
+      var certRb =
+          com.zw3rk.bean.node.SyntheticLeiosBlocks.v2Block(
+              2, 300L, announcer.headerHash(), null, true, new byte[50], List.of());
+      db.addBlock(
+          new ChainDb.Block(
+              2, 300L, certRb.headerHash(), announcer.headerHash(), new byte[] {2},
+              certRb.block()));
 
       Path sidecarDir = dir.resolve("eb-txs");
-      // Run 1: the live fold persists the anchored EB's tx bodies (the delegation) to the sidecar,
-      // keyed by the RB slot — exactly what the FullNodeMain write-through does at RB adoption.
+      // Run 1: the live fold persists the announced EB's tx bodies (the delegation) to the
+      // sidecar, keyed by the ANNOUNCE slot — what the FullNodeMain write-through does.
       try (EbTxStore live = new EbTxStore(sidecarDir)) {
-        live.put(rbSlot, List.of(delegationBody(cred, poolId)));
+        live.put(announceSlot, List.of(delegationBody(cred, poolId)));
       }
 
       // --- The bug: the 2-arg RB-only boot re-fold DROPS the EB-carried delegation ---------------

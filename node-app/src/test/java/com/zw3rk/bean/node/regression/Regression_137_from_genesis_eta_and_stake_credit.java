@@ -449,14 +449,36 @@ final class Regression_137_from_genesis_eta_and_stake_credit {
       byte[] rb = dijkstraBlock(slot, regBodies);
       byte[] hash = Blake2b.hash256(rb);
       db.addBlock(new ChainDb.Block(0, slot, hash, new byte[0], new byte[] {0}, rb));
+      // WP7 (cert-gated): the EB delegations enter the state only via an ANNOUNCING RB whose
+      // direct child CERTIFIES — append that pair, keyed by the announcer's slot.
+      long announceSlot = 200L;
+      var announcer =
+          com.zw3rk.bean.node.SyntheticLeiosBlocks.v2Block(
+              1,
+              announceSlot,
+              hash,
+              com.zw3rk.bean.node.SyntheticLeiosBlocks.announcement(new byte[32], 1082),
+              false,
+              null,
+              java.util.List.of());
+      db.addBlock(
+          new ChainDb.Block(
+              1, announceSlot, announcer.headerHash(), hash, new byte[] {1}, announcer.block()));
+      var certRb =
+          com.zw3rk.bean.node.SyntheticLeiosBlocks.v2Block(
+              2, 300L, announcer.headerHash(), null, true, new byte[50], java.util.List.of());
+      db.addBlock(
+          new ChainDb.Block(
+              2, 300L, certRb.headerHash(), announcer.headerHash(), new byte[] {2},
+              certRb.block()));
 
       LedgerStateTracker tracker = new LedgerStateTracker();
-      // EB-aware boot rebuild: the anchored EB tx bodies (keyed by the RB's slot) are resolved and
-      // folded, mirroring EbFoldingBlockSink on the live follow.
+      // EB-aware boot rebuild: the announced EB tx bodies (keyed by the ANNOUNCER's slot) fold at
+      // the CERT block, mirroring the cert-gated EbFoldingBlockSink on the live follow.
       long folded =
           FromGenesisCertStateReplay.rebuild(
-              db, tracker, s -> s == slot ? Optional.of(ebTxs) : Optional.empty());
-      assertEquals(1L, folded, "the single stored RB is folded");
+              db, tracker, s -> s == announceSlot ? Optional.of(ebTxs) : Optional.empty());
+      assertEquals(3L, folded, "reg RB + announcer + cert block are folded");
       assertAllNPoolsCredited(tracker);
     }
   }

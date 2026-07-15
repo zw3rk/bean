@@ -134,6 +134,21 @@ public final class FromGenesisCertStateReplay {
         "↻ from-genesis: rebuilding CertState from the local chain (%d block(s) → tracker)…%n",
         total);
     long folded = 0L;
+    // WP7: drive the replay through the SAME certification-gated fold decorator the live follow
+    // uses — an EB's txs apply ONLY at the direct-child CertRB (closure then the empty cert
+    // block); an announced-but-never-certified EB never touches the state. Historical cert blocks
+    // whose closure is missing from the sidecar cannot park at boot (there is no peer to pull
+    // from mid-replay), so the replay policy is LOUD_SKIP: a divergence banner + body-only apply —
+    // the operator must refold with a complete sidecar to converge (the pre-WP7 slot-keyed fold
+    // silently applied UNCERTIFIED EBs here, the actual divergence).
+    EbFoldingBlockSink certGated =
+        new EbFoldingBlockSink(
+            tracker,
+            ebTxsForSlot,
+            /* parentAnnounceSlotFallback= */ null, // the replay walks from the oldest block, so
+            // every announcer passes through the registry before its child
+            /* closureWaitMillis= */ 0,
+            EbFoldingBlockSink.MissingClosurePolicy.LOUD_SKIP);
     // next(null) yields the oldest block we hold (settled store first, else the volatile fragment);
     // then walk forward by contiguous block number.
     Optional<StoredBlock> cursor = chainDb.next(null);
@@ -142,14 +157,7 @@ public final class FromGenesisCertStateReplay {
       LedgerPoint point = new LedgerPoint(b.slotNo(), b.hash());
       // b.body() is the bare cardanoBlock arm — the same bytes the follow feeds applyBlock, which
       // decodes it, skips eras it does not parse (isParsed), and folds Conway + Dijkstra blocks.
-      // Fold the anchored EB tx bodies (if any) in the SAME undo frame via the 3-arg apply — the
-      // EB-aware twin of the live EbFoldingBlockSink; empty ⇒ the plain 2-arg RB-only fold.
-      List<byte[]> ebTxs = ebTxsForSlot.apply(b.slotNo()).orElse(List.of());
-      if (ebTxs.isEmpty()) {
-        tracker.applyBlock(point, b.body());
-      } else {
-        tracker.applyBlock(point, b.body(), ebTxs);
-      }
+      certGated.applyBlock(point, b.body());
       folded++;
       if (folded % PROGRESS_EVERY == 0) {
         System.out.printf(

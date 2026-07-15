@@ -260,18 +260,35 @@ final class Regression_193_eb_persist_on_live_fold_path {
           "the demo-wire putTxs must persist the EB tx bodies to the sidecar at observe-time"
               + " (#193)");
 
-      // THE LIVE FOLD SEAM: drive the real EbFoldingBlockSink over the RB slot — it resolves the EB
-      // txs from the demo store (as in production) and folds them into the delegate via the 3-arg
-      // apply, proving the fetched EB is on the fold path.
+      // THE LIVE FOLD SEAM (WP7 cert-gated): drive the real EbFoldingBlockSink through an
+      // ANNOUNCING RB at the EB's slot and its certifying child — the sink resolves the closure
+      // from the demo store (as in production) and folds it at the CERT block via the 3-arg apply.
       LongFunction<Optional<List<byte[]>>> resolver = slot -> demoStore.txsForSlot(slot);
       RecordingSink recorder = new RecordingSink();
       EbFoldingBlockSink fold = new EbFoldingBlockSink(recorder, resolver);
-      fold.applyBlock(new LedgerPoint(ebSlot, filled(32, 0x01)), new byte[] {0x00});
-      assertEquals(1, recorder.foldedEbTxs.size(), "one block folded");
+      var announcer =
+          com.zw3rk.bean.node.SyntheticLeiosBlocks.v2Block(
+              1,
+              ebSlot,
+              new byte[32],
+              com.zw3rk.bean.node.SyntheticLeiosBlocks.announcement(eb.computeEbHash(), 36),
+              false,
+              null,
+              List.of());
+      fold.applyBlock(new LedgerPoint(ebSlot, announcer.headerHash()), announcer.block());
+      assertEquals(
+          List.of(),
+          recorder.foldedEbTxs.get(0),
+          "the announcing RB applies BODY-ONLY — its EB folds nothing yet (WP7)");
+      var certRb =
+          com.zw3rk.bean.node.SyntheticLeiosBlocks.v2Block(
+              2, ebSlot + 11, announcer.headerHash(), null, true, new byte[50], List.of());
+      fold.applyBlock(new LedgerPoint(ebSlot + 11, certRb.headerHash()), certRb.block());
+      assertEquals(2, recorder.foldedEbTxs.size(), "announcer + cert block applied");
       assertEquals(
           1,
-          recorder.foldedEbTxs.get(0).size(),
-          "the real EbFoldingBlockSink resolved + folded the EB's tx body (fold path exercised)");
+          recorder.foldedEbTxs.get(1).size(),
+          "the CERT block resolved + folded the EB's tx body (the cert-gated fold path)");
     }
 
     // THE RESTART: build the adopted chain (RB registers the pool + funds the delegator; the
@@ -282,13 +299,38 @@ final class Regression_193_eb_persist_on_live_fold_path {
       addStored(
           db,
           0,
-          ebSlot,
+          90L,
           dijkstraBlock(
-              ebSlot,
+              90L,
               filled(32, 0xC0),
               poolRegBody(poolId, filled(32, 0x01)),
               bodyWithOutput(baseAddress(0x55), 100L)));
-      addStored(db, 1, 200L, dijkstraBlock(200L, filled(32, 0xC0)));
+      // WP7: the sidecar is keyed by the ANNOUNCER's slot (ebSlot) — append the announcing RB at
+      // that slot and its certifying child; the boot re-fold folds the closure at the CERT block.
+      var bootAnnouncer =
+          com.zw3rk.bean.node.SyntheticLeiosBlocks.v2Block(
+              1,
+              ebSlot,
+              db.tip().orElseThrow().hash(),
+              com.zw3rk.bean.node.SyntheticLeiosBlocks.announcement(new byte[32], 36),
+              false,
+              null,
+              List.of());
+      db.addBlock(
+          new ChainDb.Block(
+              1,
+              ebSlot,
+              bootAnnouncer.headerHash(),
+              db.tip().orElseThrow().hash(),
+              new byte[] {1},
+              bootAnnouncer.block()));
+      var bootCert =
+          com.zw3rk.bean.node.SyntheticLeiosBlocks.v2Block(
+              2, 200L, bootAnnouncer.headerHash(), null, true, new byte[50], List.of());
+      db.addBlock(
+          new ChainDb.Block(
+              2, 200L, bootCert.headerHash(), bootAnnouncer.headerHash(), new byte[] {2},
+              bootCert.block()));
 
       assertEquals(1L, reopened.size(), "the EB tx bodies survived the restart");
       LedgerStateTracker tracker = new LedgerStateTracker();
