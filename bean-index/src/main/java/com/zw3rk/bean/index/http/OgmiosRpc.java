@@ -204,9 +204,17 @@ final class OgmiosRpc {
     return index.read(() -> utxoUnderLock(params));
   }
 
+  /**
+   * The ceiling on a single {@code queryLedgerState/utxo} batch array (INDEX-5). Each element is a
+   * full index read (a per-address UTxO fold or an output-ref lookup), so an unbounded batch is an
+   * unauthenticated fan-out / heap-DoS primitive — an over-cap batch is rejected before any work.
+   */
+  static final int MAX_UTXO_QUERY_BATCH = 1000;
+
   private String utxoUnderLock(Map<String, Object> params) {
     Json.Arr arr = Json.arr();
     if (params.get("addresses") instanceof List<?> addresses) {
+      requireBatchWithinLimit("addresses", addresses.size());
       for (Object a : addresses) {
         byte[] address = Bech32.decode(String.valueOf(a)).data();
         for (Match m : index.matchesByAddress(address)) {
@@ -218,6 +226,7 @@ final class OgmiosRpc {
       return arr.build();
     }
     if (params.get("outputReferences") instanceof List<?> refs) {
+      requireBatchWithinLimit("outputReferences", refs.size());
       for (Object r : refs) {
         if (r instanceof Map<?, ?> rm
             && rm.get("transaction") instanceof Map<?, ?> txm
@@ -241,6 +250,20 @@ final class OgmiosRpc {
         -32601,
         "queryLedgerState/utxo: provide 'addresses' or 'outputReferences'; the whole-UTxO query is"
             + " not served by bean-index");
+  }
+
+  /** Reject an over-cap utxo-query batch array with a clear invalid-params error (INDEX-5). */
+  private static void requireBatchWithinLimit(String field, int size) {
+    if (size > MAX_UTXO_QUERY_BATCH) {
+      throw new JsonRpcError(
+          -32602,
+          "queryLedgerState/utxo: '"
+              + field
+              + "' batch of "
+              + size
+              + " exceeds the maximum of "
+              + MAX_UTXO_QUERY_BATCH);
+    }
   }
 
   private static String utxoEntry(Match m) {
