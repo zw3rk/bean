@@ -45,7 +45,7 @@ case "$NET" in
     FORGE_LATE_SPIN_MS="${BEAN_PREVIEW_FORGE_LATE_SPIN_MS:-2000}"
     cd "$BASE" || exit 1                                                # db → ~/bean/db/preview
     KEYS=$BASE/keys; NODELOG=$BASE/node.log
-    ARGS=(--network preview --snapshot "$BASE/preview-dlnew/ledger/116022269"
+    ARGS=(--network preview --snapshot "$BASE/preview-reseed-20260715/db/ledger/117430129"
       --producer --peers preview-node.play.dev.cardano.org:3001
       --ledger-peers 20 --follow-pipeline-depth 16 --peer-rank "$PEER_RANK" --listen 3001
       --relay 149.248.207.219:4001
@@ -65,7 +65,7 @@ case "$NET" in
     FORGE_MAX_SLOTS_BEHIND="${BEAN_PREPROD_FORGE_MAX_SLOTS_BEHIND:-45}"
     FORGE_LATE_SPIN_MS="${BEAN_PREPROD_FORGE_LATE_SPIN_MS:-2000}"
     KEYS=$BASE/keys-preprod; NODELOG=$BASE/preprod/node.log
-    ARGS=(--network preprod --snapshot "$BASE/preprod-fresh/db/ledger/128193229"
+    ARGS=(--network preprod --snapshot "$BASE/preprod-reseed-20260715/db/ledger/128368853"
       --producer --relay 149.248.207.219:4002
       --relay-auth-skey "$BASE/relay-creds/preprod/relay-auth.skey"
       --relay-auth-cert "$BASE/relay-creds/preprod/relay-auth.cert"
