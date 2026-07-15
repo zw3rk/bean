@@ -1604,6 +1604,24 @@ public final class Mempool {
     // remain unsupported (refused) as before. This is the mempool half of the M5 flip; the
     // block-follow path stays monitor-only until the zero-divergence soak (BlockValidator).
     if (tx.witnessSet().hasPlutus()) {
+      // LED-1 / C2 / POOL-02 (mempool DoS): enforce the cheap declared exec-units cap BEFORE
+      // phase-2 CEK evaluation. Phase2Validator.evaluateScripts evaluates each redeemer within its
+      // ATTACKER-declared ExBudget(exUnitsSteps, exUnitsMem) — unclamped — so a non-terminating
+      // script declaring exUnitsSteps=2^63 would otherwise spin in the CEK under this
+      // `synchronized` monitor, wedging all mempool traffic. The block path already orders
+      // requireExUnits before evaluatePhase2 (LedgerValidator#applyBlockTransaction); mirror it
+      // here so a tx whose declared Σ exUnits exceed maxTxExUnits is rejected (ExUnitsTooBigUTxO,
+      // what the node rejects) with no CEK run. Guarded on the validator being present: in
+      // relaxed/witness-only mode it is null and validatePhase2 returns "unsupported" with no CEK,
+      // so the cap is moot and skipped (as today); requireExUnits itself no-ops without pparams or
+      // for a tx with no redeemers.
+      if (validator != null) {
+        try {
+          validator.requireExUnits(tx.transaction(), tx.witnessSet());
+        } catch (ValidationException tooBig) {
+          return Optional.of(Reject.of(tooBig));
+        }
+      }
       Optional<String> phase2 = validatePhase2(tx);
       if (phase2.isPresent()) {
         return phase2.map(Reject::text);

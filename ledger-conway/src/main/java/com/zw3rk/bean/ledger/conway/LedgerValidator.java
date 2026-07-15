@@ -585,8 +585,17 @@ public final class LedgerValidator {
    * TX-8: the transaction's total declared execution units (summed over its redeemers) may not
    * exceed {@code maxTxExUnits} in either dimension (cardano-ledger {@code ExUnitsTooBigUTxO}). A
    * no-op without the parameter or for a tx with no redeemers (the common, non-Plutus case).
+   *
+   * <p>Public for the mempool admission path (LED-1 / C2 / POOL-02): the mempool must enforce this
+   * cheap cap <em>before</em> it runs phase-2 evaluation, because phase-2 evaluates each redeemer
+   * within its <em>attacker-declared</em> {@code ExBudget}, unclamped — so a tx declaring
+   * {@code exUnitsSteps=2^63} with a non-terminating script would spin in the CEK. The block path
+   * already orders {@link #requireExUnits} before {@code evaluatePhase2} (see {@link
+   * #applyBlockTransaction}); this method lets the mempool mirror that ordering. Side-effect-free
+   * (it only validates), like the sibling public {@link #requireFeeAndSize}/{@link
+   * #requireValidityInterval} admission checks.
    */
-  private void requireExUnits(Transaction tx, WitnessSet witnessSet) {
+  public void requireExUnits(Transaction tx, WitnessSet witnessSet) {
     if (pparams == null
         || (pparams.maxTxExUnitsMem() <= 0 && pparams.maxTxExUnitsSteps() <= 0)
         || witnessSet.redeemers().isEmpty()) {
