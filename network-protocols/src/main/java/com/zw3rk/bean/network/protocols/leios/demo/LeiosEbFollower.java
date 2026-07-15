@@ -188,9 +188,15 @@ public final class LeiosEbFollower {
    * does not hold (#126), so the reply wait is bounded.
    */
   private static DemoLeiosFetch.Block fetchBlockOrNull(MuxChannel fetch, DemoPoint point) {
+    return fetchBlockOrNull(fetch, point, TARGETED_REPLY_TIMEOUT_NANOS);
+  }
+
+  /** As above with an explicit reply deadline (WP15 — the standing follow loop is bounded too). */
+  private static DemoLeiosFetch.Block fetchBlockOrNull(
+      MuxChannel fetch, DemoPoint point, long replyTimeoutNanos) {
     try {
       fetch.send(new DemoLeiosFetch.BlockRequest(point).encode());
-      return DemoLeiosFetch.decode(fetch.receiveItem(TARGETED_REPLY_TIMEOUT_NANOS))
+      return DemoLeiosFetch.decode(fetch.receiveItem(replyTimeoutNanos))
               instanceof DemoLeiosFetch.Block block
           ? block
           : null;
@@ -206,6 +212,26 @@ public final class LeiosEbFollower {
    */
   public static Stats followInto(
       MuxChannel notify, MuxChannel fetch, LeiosRelayStore store, int maxNotifications) {
+    return followInto(notify, fetch, store, maxNotifications, TARGETED_REPLY_TIMEOUT_NANOS);
+  }
+
+  /**
+   * As above with an explicit fetch-reply deadline (test seam). <b>WP15 — the fetch replies on the
+   * STANDING connection are bounded too</b>: the w27+ responder legitimately sends NO reply for
+   * content it does not hold (#126 skip semantics — a body it never retained, a closure it never
+   * completed), and the previous unbounded {@code receiveItem()} wedged the whole follow loop in
+   * AWAIT until the peer reset the TCP (live: every post-reconnect session died after ONE fetch
+   * round — {@code p19 r1/s2 AWAIT} — so no peer closure landed and every fresh announcing RB
+   * classified no-closure; votes froze). A timed-out offer is SKIPPED (loudly) and the notify loop
+   * continues — never a wedge. Only the fetch replies are bounded; the notify receive stays the
+   * standing wait for the next offer.
+   */
+  public static Stats followInto(
+      MuxChannel notify,
+      MuxChannel fetch,
+      LeiosRelayStore store,
+      int maxNotifications,
+      long replyTimeoutNanos) {
     int ebs = 0;
     int txBatches = 0;
     int votes = 0;
@@ -214,13 +240,16 @@ public final class LeiosEbFollower {
       notify.send(new DemoLeiosNotify.RequestNext().encode());
       switch (DemoLeiosNotify.decode(notify.receiveItem())) {
         case DemoLeiosNotify.BlockOffer offer -> {
-          DemoLeiosFetch.Block eb = fetchBlock(fetch, offer.point());
-          if (Arrays.equals(eb.computeEbHash(), offer.point().ebHash())) {
+          DemoLeiosFetch.Block eb = fetchBlockOrNull(fetch, offer.point(), replyTimeoutNanos);
+          if (eb == null) {
+            System.err.println(
+                "🌿 LeiosFetch: no EB-body reply for offered " + offer.point() + " — skipping");
+          } else if (Arrays.equals(eb.computeEbHash(), offer.point().ebHash())) {
             store.putEb(offer.point(), eb);
             ebs++;
             // WP4: pull the FULL closure NOW — do not wait for a BlockTxsOffer that a w27+ peer
             // sends only once its own closure completed (never, on a degraded net).
-            int pulled = pullClosure(fetch, offer.point(), eb, store);
+            int pulled = pullClosure(fetch, offer.point(), eb, store, replyTimeoutNanos);
             verifiedTxs += pulled;
             if (pulled > 0 && store.hasTxs(offer.point())) {
               txBatches++;
@@ -228,7 +257,12 @@ public final class LeiosEbFollower {
           }
         }
         case DemoLeiosNotify.BlockTxsOffer txOffer -> {
-          DemoLeiosFetch.Block eb = fetchBlock(fetch, txOffer.point());
+          DemoLeiosFetch.Block eb = fetchBlockOrNull(fetch, txOffer.point(), replyTimeoutNanos);
+          if (eb == null) {
+            System.err.println(
+                "🌿 LeiosFetch: no EB-body reply for tx-offered " + txOffer.point() + " — skipping");
+            break;
+          }
           // #126 fetch-before-fold: we fetched the EB body here only to size its txs — RETAIN it so
           // the relay store is self-consistent. A BlockTxsOffer can arrive without a preceding
           // BlockOffer, which used to leave the store with txs but no body; a downstream fetch (or
@@ -244,7 +278,7 @@ public final class LeiosEbFollower {
             // WP4: the same complete-closure pull as the BlockOffer path (the old path fetched at
             // most the first 64 txs and stored a possibly-PARTIAL list — a silent truncation for
             // bigger EBs).
-            int pulled = pullClosure(fetch, txOffer.point(), eb, store);
+            int pulled = pullClosure(fetch, txOffer.point(), eb, store, replyTimeoutNanos);
             verifiedTxs += pulled;
             if (pulled > 0 && store.hasTxs(txOffer.point())) {
               txBatches++;
@@ -280,6 +314,16 @@ public final class LeiosEbFollower {
    */
   static int pullClosure(
       MuxChannel fetch, DemoPoint point, DemoLeiosFetch.Block eb, LeiosRelayStore store) {
+    return pullClosure(fetch, point, eb, store, TARGETED_REPLY_TIMEOUT_NANOS);
+  }
+
+  /** As above with an explicit reply deadline (WP15 — see {@code followInto}). */
+  static int pullClosure(
+      MuxChannel fetch,
+      DemoPoint point,
+      DemoLeiosFetch.Block eb,
+      LeiosRelayStore store,
+      long replyTimeoutNanos) {
     int n = eb.references().size();
     if (n == 0 || store.hasTxs(point)) {
       return 0; // nothing to pull, or the closure is already complete — never re-request
@@ -299,8 +343,22 @@ public final class LeiosEbFollower {
         fetch.send(
             new DemoLeiosFetch.BlockTxsRequest(point, DemoLeiosFetch.selectIndices(batch))
                 .encode());
-        if (!(DemoLeiosFetch.decode(fetch.receiveItem())
-            instanceof DemoLeiosFetch.BlockTxs reply)) {
+        byte[] replyItem;
+        try {
+          // WP15: BOUNDED — a w27+ responder sends NO reply for a closure it does not hold (#126
+          // skip semantics); an unbounded wait here wedged the whole standing follow loop (live:
+          // one fetch round per reconnect, then AWAIT until the peer reset — votes froze).
+          replyItem = fetch.receiveItem(replyTimeoutNanos);
+        } catch (com.zw3rk.bean.network.mux.MuxException timedOutOrClosed) {
+          System.err.println(
+              "🌿 LeiosFetch: no closure reply for "
+                  + point
+                  + " ("
+                  + timedOutOrClosed.getMessage()
+                  + ") — skipping this EB, follow continues");
+          return verified; // incomplete — nothing deposited; the loop moves on (never a wedge)
+        }
+        if (!(DemoLeiosFetch.decode(replyItem) instanceof DemoLeiosFetch.BlockTxs reply)) {
           return verified; // the peer broke the protocol shape — bail out, never wedge
         }
         // Pair the returned bodies with the indices the reply's bitmaps select, ascending — the
@@ -354,12 +412,4 @@ public final class LeiosEbFollower {
     return batches;
   }
 
-  private static DemoLeiosFetch.Block fetchBlock(MuxChannel fetch, DemoPoint point) {
-    fetch.send(new DemoLeiosFetch.BlockRequest(point).encode());
-    DemoLeiosFetch reply = DemoLeiosFetch.decode(fetch.receiveItem());
-    if (reply instanceof DemoLeiosFetch.Block block) {
-      return block;
-    }
-    throw new IllegalStateException("expected a Block for " + point + " but got " + reply);
-  }
 }

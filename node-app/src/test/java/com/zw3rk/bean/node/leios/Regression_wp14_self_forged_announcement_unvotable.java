@@ -158,6 +158,95 @@ final class Regression_wp14_self_forged_announcement_unvotable {
   }
 
   /**
+   * (WP15) The REAL closure check: bean forges its own EB through the PRODUCTION announce path
+   * ({@code announceOverflow} — packing from an armed mempool, publishing into the producer store,
+   * mirroring into the demo store), the forge-time observation registers the announcing RB, and
+   * the pulse inside the window must cast — through {@code closureHeld} as production evaluates
+   * it. Live (be06f3736): our own announcing block 52427 (rb {@code 41ec2710…}, EB
+   * {@code fd800ac8…}, 12 refs) classified <b>no-closure</b> despite the producer having forged
+   * and persisted the EB itself — a self-forged EB's closure is held BY CONSTRUCTION. (The WP14
+   * test above populated the closure via the FETCH sink, so it never exercised the self-forge
+   * deposit path.)
+   */
+  @Test
+  void selfForgedEbClosureIsHeldByConstructionThroughTheRealAnnouncePath() {
+    // An ARMED mempool holding one forgeable tx — announceOverflow must really forge the EB.
+    byte[] inputId = hash32(50);
+    java.util.Map<com.zw3rk.bean.ledger.conway.Transaction.Input,
+            com.zw3rk.bean.ledger.conway.UtxoEntry>
+        tipUtxo = new HashMap<>();
+    tipUtxo.put(
+        new com.zw3rk.bean.ledger.conway.Transaction.Input(inputId, 0),
+        com.zw3rk.bean.ledger.conway.UtxoEntry.ofCoin(10_000_000));
+    Mempool mempool =
+        new Mempool(tipUtxo, new com.zw3rk.bean.ledger.conway.ProtocolParams(0, 0), 0, 1 << 20);
+    byte[] rawBody =
+        new com.zw3rk.bean.cbor.CborWriter()
+            .writeMapHeader(3)
+            .writeUInt(0)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(inputId)
+            .writeUInt(0)
+            .writeUInt(1)
+            .writeArrayHeader(1)
+            .writeMapHeader(2)
+            .writeUInt(0)
+            .writeBytes(addr29())
+            .writeUInt(1)
+            .writeUInt(10_000_000)
+            .writeUInt(2)
+            .writeUInt(0)
+            .toByteArray();
+    byte[] txCbor =
+        new com.zw3rk.bean.cbor.CborWriter()
+            .writeArrayHeader(4)
+            .writeEncoded(rawBody)
+            .writeMapHeader(0)
+            .writeBool(true)
+            .writeNull()
+            .toByteArray();
+    assertTrue(
+        mempool.admit(txCbor) instanceof Mempool.Accepted, "the forgeable tx is admitted");
+
+    List<PoolStake> dist = List.of(new PoolStake(pool(0), 100), new PoolStake(pool(40), 300));
+    LeiosProducerService svc =
+        LeiosProducerService.build(dist, List.of(pool(0)), PARAMS, mempool, new LeiosProducerStore())
+            .orElseThrow();
+    List<DemoLeiosNotify.Vote> diffused = new CopyOnWriteArrayList<>();
+    svc.enableDemoWire().setVoteObserver(diffused::addAll);
+
+    // THE PRODUCTION ANNOUNCE PATH: forge the EB from the overflow, persist + mirror, build the
+    // header announcement — exactly what the ForgeLoop announce source invokes.
+    long announceSlot = 1_240_486L; // the live block 52427 announce slot
+    Optional<byte[]> announcement = svc.announceOverflow(announceSlot, mempool.snapshot());
+    assertTrue(announcement.isPresent(), "the armed overflow forges + announces an EB");
+
+    // The forge: a v2 block carrying THIS announcement in header field 11; bean's tip is its own
+    // fresh block; the forge-time observation (WP14) registers the context.
+    SyntheticLeiosBlocks.Built forged =
+        SyntheticLeiosBlocks.v2Block(
+            52_427L, announceSlot, hash32(4), announcement.get(), false, null, List.of());
+    svc.setSelectedTipSupplier(() -> Optional.of(forged.headerHash()));
+    LeiosAnnouncementBlockSink.observeForged(
+        svc, announceSlot, forged.headerHash(), forged.block());
+
+    // The pulse inside [announce+3, announce+7]: the closure is held BY CONSTRUCTION (we forged
+    // the EB), so the local seat MUST vote — the live no-closure skip on rb 41ec2710 is the bug.
+    svc.onVoteTick(announceSlot + 3);
+    assertEquals(
+        1, diffused.size(), "self-forged EB closure held by construction — the seat votes");
+    svc.onVoteTick(announceSlot + 8); // deadline passed — the sweep must NOT count no-closure
+    assertEquals(0, svc.voteSkipNoClosure(), "no no-closure skip for our own announced EB");
+  }
+
+  private static byte[] addr29() {
+    byte[] a = new byte[29];
+    java.util.Arrays.fill(a, (byte) 0x10);
+    return a;
+  }
+
+  /**
    * (A) Backlog classification: a window already long past at classification is counted
    * {@code expired-backlog}, NOT {@code tip-not-announcer}; a fresh miss keeps the real per-gate
    * classification. This is what un-drowns the live counters (1327/1327 catch-up pollution).
