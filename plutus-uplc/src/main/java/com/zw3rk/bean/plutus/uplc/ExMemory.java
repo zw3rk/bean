@@ -158,18 +158,45 @@ final class ExMemory {
     // value never disagree on a Data shape.
 
     /**
+     * Nesting backstop for the recursive {@code Data} measures, shared with the three structurally
+     * identical sibling walkers ({@link BuiltinCbor#skipCborValue}, {@code
+     * BuiltinCbor.canonicalizeData}, {@code BuiltinData.dataStructEquals}) — all use the same {@link
+     * BuiltinCbor#MAX_DATA_DEPTH}. These measures run on attacker-controlled {@code Data} as a
+     * cost-function <em>input</em>, computed <em>before</em> the budget is checked.
+     *
+     * <p>Defense-in-depth / parity (PLUTUS-4). In practice a pathological nesting already fails
+     * closed <em>in the decoder</em>: the per-node {@code decodeCborConstr}/{@code decodeCborList}/
+     * {@code decodeCborMap} calls slice elements via {@link BuiltinCbor#skipCborValue}, which caps at
+     * this same {@code MAX_DATA_DEPTH}, so the top-level decode throws before the measure recurses
+     * deep. This cap gives {@code dataSize}/{@code dataNodeCount} the SAME explicit self-bound their
+     * sibling walkers carry, so the measure stays bounded even if a decoder path ever stopped
+     * pre-capping — it does not change any within-cap measure.
+     */
+    private static final int MAX_DATA_DEPTH = BuiltinCbor.MAX_DATA_DEPTH;
+
+    /**
      * The default {@code Data} memory usage: 4 words per node, plus the integer
      * word-size of each {@code I} leaf and the byte-string word-size of each
      * {@code B} leaf. ({@code equalsData}, {@code serialiseData}.)
      */
     static long dataSize(byte[] cbor) {
+        return dataSize(cbor, 0);
+    }
+
+    // Depth-guarded recursion (PLUTUS-4): fail closed on pathological nesting rather than
+    // StackOverflow, mirroring the sibling Data walkers' MAX_DATA_DEPTH backstop. Within-cap Data
+    // measures identically to the prior unguarded code.
+    private static long dataSize(byte[] cbor, int depth) {
+        if (depth > MAX_DATA_DEPTH) {
+            throw new CekMachine.CekException("dataSize: Data nesting exceeds " + MAX_DATA_DEPTH);
+        }
         return switch (Builtins.classifyData(cbor)) {
             case 4 -> 4 + memInteger(Builtins.decodeCborInteger(cbor));            // I
             case 5 -> 4 + byteStringWords(Builtins.decodeCborByteString(cbor).length); // B
             case 3 -> { // List
                 long s = 4;
                 for (var e : Builtins.decodeCborList(cbor).elements()) {
-                    s += dataSize(dataBytes(e));
+                    s += dataSize(dataBytes(e), depth + 1);
                 }
                 yield s;
             }
@@ -177,7 +204,7 @@ final class ExMemory {
                 long s = 4;
                 for (var e : Builtins.decodeCborMap(cbor).elements()) {
                     var p = (UplcAst.Const.ProtoPair) e;
-                    s += dataSize(dataBytes(p.fst())) + dataSize(dataBytes(p.snd()));
+                    s += dataSize(dataBytes(p.fst()), depth + 1) + dataSize(dataBytes(p.snd()), depth + 1);
                 }
                 yield s;
             }
@@ -185,7 +212,7 @@ final class ExMemory {
                 long s = 4;
                 var fields = (UplcAst.Const.ProtoList) Builtins.decodeCborConstr(cbor).snd();
                 for (var e : fields.elements()) {
-                    s += dataSize(dataBytes(e));
+                    s += dataSize(dataBytes(e), depth + 1);
                 }
                 yield s;
             }
@@ -195,12 +222,20 @@ final class ExMemory {
 
     /** {@code DataNodeCount}: the number of {@code Data} nodes (1 per node). ({@code unValueData}.) */
     static long dataNodeCount(byte[] cbor) {
+        return dataNodeCount(cbor, 0);
+    }
+
+    // Depth-guarded recursion (PLUTUS-4): see {@link #dataSize(byte[], int)}.
+    private static long dataNodeCount(byte[] cbor, int depth) {
+        if (depth > MAX_DATA_DEPTH) {
+            throw new CekMachine.CekException("dataNodeCount: Data nesting exceeds " + MAX_DATA_DEPTH);
+        }
         return switch (Builtins.classifyData(cbor)) {
             case 4, 5 -> 1; // I / B leaf
             case 3 -> {
                 long n = 1;
                 for (var e : Builtins.decodeCborList(cbor).elements()) {
-                    n += dataNodeCount(dataBytes(e));
+                    n += dataNodeCount(dataBytes(e), depth + 1);
                 }
                 yield n;
             }
@@ -208,7 +243,7 @@ final class ExMemory {
                 long n = 1;
                 for (var e : Builtins.decodeCborMap(cbor).elements()) {
                     var p = (UplcAst.Const.ProtoPair) e;
-                    n += dataNodeCount(dataBytes(p.fst())) + dataNodeCount(dataBytes(p.snd()));
+                    n += dataNodeCount(dataBytes(p.fst()), depth + 1) + dataNodeCount(dataBytes(p.snd()), depth + 1);
                 }
                 yield n;
             }
@@ -216,7 +251,7 @@ final class ExMemory {
                 long n = 1;
                 var fields = (UplcAst.Const.ProtoList) Builtins.decodeCborConstr(cbor).snd();
                 for (var e : fields.elements()) {
-                    n += dataNodeCount(dataBytes(e));
+                    n += dataNodeCount(dataBytes(e), depth + 1);
                 }
                 yield n;
             }
