@@ -107,7 +107,15 @@ LEIOS_BOOTSTRAP = "leios-node.play.dev.cardano.org:3001|185.161.193.61:6001|152.
 PUBLIC_IP = "149.248.207.219"
 
 # 256-box tuned heap (the bean-sentry's 256 JVM tuning lives in entrypoint.sh; this just sets -Xmx).
-JVM_XMX = "160m"
+# 2026-07-15 OOM ROOT CAUSE: this [env] value is exported into the container, so it OVERRODE the
+# entrypoint's `: "${JVM_XMX:=…}"` default — every -Xmx edit to entrypoint.sh (128m, 64m) was inert;
+# the relay ran -Xmx160m the whole time. Live /proc audit (fra machine, jcmd absent): heap commits
+# only ~16 MiB (body-store=disk keeps the live set tiny) but the CAP lets a BlockFetch/catch-up burst
+# spike the heap toward 160m, and 160m + the ~74–90 MiB native base (metaspace+code+stacks+jemalloc,
+# grown by the 2026-07-13 deep-review's added classes) crosses the ~150 MiB kernel kill line → SIGKILL
+# (exit 137) every ~15–25 min. Bounding the heap so heap+native stays under the line is the actual fix
+# the entrypoint always intended: 48m is still >10× the few-MiB live set, and 48 + ~90 ≈ 138 < 150.
+JVM_XMX = "48m"
 # FAD-14: heap high-water for queued public tx bodies per relay JVM.
 RELAY_TX_BUFFER_MAX_BYTES = "8388608"
 LEIOS_TX_BUFFER_MAX_BYTES = "8388608"
