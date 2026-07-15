@@ -34,7 +34,35 @@ public final class CompositeBlockSink implements BlockSink {
 
   @Override
   public void applyBlock(LedgerPoint point, byte[] rawBlock) {
-    for (var s : sinks) s.applyBlock(point, rawBlock);
+    // A1/STATE-01: fan the block out ATOMICALLY. If a later sink throws after earlier ones already
+    // committed this block, rewind the sinks that applied it back to the parent, so the composite
+    // leaves NO partial state (a decode/sink throw must be all-or-nothing). The multi-peer
+    // ReorgCoordinator path already rolls both stores back; the single-peer composite did not.
+    //
+    // The parent is the point the sinks sit at before this block — they advance in lockstep, and at
+    // least the UTxO sink exposes it via appliedPoint(). Absent (all-stateless / unseeded sinks) ⇒
+    // there is no prior state to corrupt; NodeFollower's ledger.rollbackTo(parent) is the backstop.
+    LedgerPoint parent = appliedPoint().orElse(null);
+    int applied = 0;
+    try {
+      for (; applied < sinks.size(); applied++) {
+        sinks.get(applied).applyBlock(point, rawBlock);
+      }
+    } catch (RuntimeException | Error e) {
+      if (parent != null) {
+        // Reverse order, including the sink that threw (its own applyBlock may have partially
+        // mutated); rollbackTo(parent) is idempotent for a sink already at/behind the parent.
+        for (int i = applied; i >= 0; i--) {
+          try {
+            sinks.get(i).rollbackTo(parent);
+          } catch (RuntimeException | Error suppressed) {
+            // Never let a compensation failure mask the original fault.
+            e.addSuppressed(suppressed);
+          }
+        }
+      }
+      throw e;
+    }
   }
 
   @Override

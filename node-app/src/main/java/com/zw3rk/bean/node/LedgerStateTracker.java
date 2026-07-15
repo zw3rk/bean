@@ -182,42 +182,58 @@ public final class LedgerStateTracker implements BlockSink, PoolDistributionSour
     if (RESUME_DIAG && currentPoint == null) {
       System.err.printf("[tracker] FIRST APPLY at slot %d%n", point.slot());
     }
+    // A1/STATE-01: the point we roll the CertState back to if ANY step below throws after the frame
+    // is opened — the parent (the last committed block). Captured before beginBlock, so a
+    // decode/mutation failure leaves the state bit-for-bit at the parent and currentPoint untouched.
+    final LedgerPoint priorPoint = currentPoint;
     // Open this block's undo frame, then cross any epoch boundary it passes BEFORE folding it (the
     // new mark is frozen from the prior epoch's final state, matching the ledger's TICK), then fold
     // the transactions — all recorded into the frame so a reorg undoes the whole block precisely.
     ledgerState.beginBlock(point);
-    advanceEpochTo(point.slot());
-    // Count this block toward its producer's per-epoch tally (nesBcur), after any boundary tick so
-    // it lands in the epoch it belongs to. The producer's pool id is hash224(issuer cold vkey).
-    ledgerState.recordBlock(HexFormat.of().formatHex(BlockHeader.issuerPoolId(block.headerCbor())));
-    // Conway, a legacy segregated Dijkstra ranking block, or a CIP-176 non-segregated Dijkstra body
-    // (a single block_body element) — ConwayShapedBody dispatches on the shape. A raw bodySegments()
-    // decode indexed segment [1] on the one-element non-segregated body and threw AIOOBE, re-wedging
-    // catch-up at the Conway→Dijkstra fork (#184).
-    ConwayBlockBody body = ConwayShapedBody.of(block);
-    for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
-      if (bt.valid()) {
-        applyTxBody(bt.bodyBytes());
-      } else {
-        // #159: a phase-2-INVALID tx still mutates the UTxO via its collateral (the off-heap UTxO
-        // sink consumes the collateral inputs + produces the collateral-return output). The
-        // incremental stake (σ's UTxO half) must mirror that or it drifts from the UTxO — the
-        // valid-only fold dropped the stake-bearing collateral returns, under-counting σ.
-        applyInvalidCollateral(bt.bodyBytes());
+    try {
+      advanceEpochTo(point.slot());
+      // Count this block toward its producer's per-epoch tally (nesBcur), after any boundary tick so
+      // it lands in the epoch it belongs to. The producer's pool id is hash224(issuer cold vkey).
+      ledgerState.recordBlock(
+          HexFormat.of().formatHex(BlockHeader.issuerPoolId(block.headerCbor())));
+      // Conway, a legacy segregated Dijkstra ranking block, or a CIP-176 non-segregated Dijkstra
+      // body (a single block_body element) — ConwayShapedBody dispatches on the shape. A raw
+      // bodySegments() decode indexed segment [1] on the one-element non-segregated body and threw
+      // AIOOBE, re-wedging catch-up at the Conway→Dijkstra fork (#184).
+      ConwayBlockBody body = ConwayShapedBody.of(block);
+      for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
+        if (bt.valid()) {
+          applyTxBody(bt.bodyBytes());
+        } else {
+          // #159: a phase-2-INVALID tx still mutates the UTxO via its collateral (the off-heap UTxO
+          // sink consumes the collateral inputs + produces the collateral-return output). The
+          // incremental stake (σ's UTxO half) must mirror that or it drifts from the UTxO — the
+          // valid-only fold dropped the stake-bearing collateral returns, under-counting σ.
+          applyInvalidCollateral(bt.bodyBytes());
+        }
       }
-    }
-    // #167: fold the certs carried by this RB's anchored Endorser Block(s), AFTER the RB's own txs
-    // and INSIDE the same undo frame (so a reorg reverses them too). Each EB tx body is folded like
-    // a normal RB tx via applyTxBody — its stake certs into CertState/σ, its input/output flow into
-    // the incremental stake, its fee into the reward pot — mirroring the UTxO sink's EB fold. Empty
-    // off the Leios path (leios-wire NONE), so this loop is inert and RB-only there.
-    if (endorserBlockTxBodies != null) {
-      for (byte[] ebBody : endorserBlockTxBodies) {
-        applyTxBody(ebBody);
+      // #167: fold the certs carried by this RB's anchored Endorser Block(s), AFTER the RB's own txs
+      // and INSIDE the same undo frame (so a reorg reverses them too). Each EB tx body is folded
+      // like a normal RB tx via applyTxBody — its stake certs into CertState/σ, its input/output
+      // flow into the incremental stake, its fee into the reward pot — mirroring the UTxO sink's EB
+      // fold. Empty off the Leios path (leios-wire NONE), so this loop is inert and RB-only there.
+      if (endorserBlockTxBodies != null) {
+        for (byte[] ebBody : endorserBlockTxBodies) {
+          applyTxBody(ebBody);
+        }
       }
+      ledgerState.commitBlock();
+      currentPoint = point;
+    } catch (RuntimeException | Error e) {
+      // A1/STATE-01: a decode/mutation throw after beginBlock (e.g. a malformed body reaching
+      // ConwayShapedBody.of AFTER recordBlock mutated) must leave NO partial state. Undo this
+      // block's still-open frame — rollbackTo(priorPoint) reverses the open frame first, then any
+      // committed block newer than the parent (there is none — this is the newest), so the CertState
+      // lands exactly at the parent. currentPoint is left unchanged, so the follow loop's retry
+      // re-applies the block cleanly. Rethrow so NodeFollower also rewinds the composite + ChainDb.
+      ledgerState.rollbackTo(priorPoint);
+      throw e;
     }
-    ledgerState.commitBlock();
-    currentPoint = point;
   }
 
   /**

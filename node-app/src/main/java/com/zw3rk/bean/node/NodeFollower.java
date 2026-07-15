@@ -1319,9 +1319,41 @@ public final class NodeFollower {
         if (linked) {
           chainDb.rollbackTo(block.prevHash());
         }
+        // A1/STATE-01: the chain store and the ledger sink(s) must move together or not at all. A
+        // CompositeBlockSink can commit this block in an earlier sink before a later one throws
+        // (partial fan-out), or a single sink can mutate before throwing — so also rewind the ledger
+        // to the parent. Idempotent: a sink already at/behind the parent is unchanged.
+        rollbackLedgerToParent(chainDb, ledger, block);
         throw applyFailed;
       }
     }
+  }
+
+  /**
+   * Rewind the ledger sink to this block's parent after a failed apply, so it never leads the chain
+   * store (A1/STATE-01). The parent point is {@code (prevSlot, prevHash)}, resolved by hash from the
+   * chain store (after a {@code linked} rollback the parent is the tip; for the re-apply of an
+   * already-held block the chain store is untouched but still holds the parent). A parent that is
+   * origin / not stored ⇒ nothing to roll back to (matching the "rollback below the stored chain is
+   * declined" chain-store rule). A rollback only ever moves a sink <em>backward</em>: if the sink
+   * reports a point already behind the parent, leave it to re-apply forward rather than forward-jump
+   * it.
+   */
+  private static void rollbackLedgerToParent(
+      ChainDb chainDb, BlockSink ledger, ChainDb.Block block) {
+    if (ledger == null) {
+      return;
+    }
+    Optional<ImmutableDb.StoredBlock> parent = chainDb.get(block.prevHash());
+    if (parent.isEmpty()) {
+      return;
+    }
+    ImmutableDb.StoredBlock p = parent.get();
+    Optional<LedgerPoint> at = ledger.appliedPoint();
+    if (at.isPresent() && at.get().slot() < p.slotNo()) {
+      return; // the sink is still behind the parent — a rollback here would be a forward jump
+    }
+    ledger.rollbackTo(new LedgerPoint(p.slotNo(), p.hash()));
   }
 
   /**
