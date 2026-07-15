@@ -211,7 +211,14 @@ public final class UplcFlatDecoder {
     return switch (tag) {
       case 0 -> { // VAR
         long idx = r.readNaturalLong();
-        // De Bruijn index: 1-based in flat format, convert to 1-based for our AST
+        // De Bruijn index: 1-based in flat format, kept 1-based in our AST. readNaturalLong already
+        // fails closed above 63 bits; reject anything that does not fit a positive int rather than
+        // silently (int)-truncating a large index into an unrelated in-range one — a truncated,
+        // wrong index is a determinism hazard vs the reference (PLUTUS-2 / review C3). A single
+        // compare on an already-loaded long, so no material cost on the flat-decode hot path.
+        if (idx < 0 || idx > Integer.MAX_VALUE) {
+          throw new IllegalArgumentException("flat: de Bruijn variable index out of range: " + idx);
+        }
         yield new UplcAst.Term.Variable(UplcAst.Name.deBruijn((int) idx));
       }
       case 1 -> // DELAY
