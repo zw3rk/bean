@@ -19,6 +19,8 @@ package com.zw3rk.bean.node;
 import com.zw3rk.bean.consensus.PraosHeader;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -28,105 +30,118 @@ import java.util.function.Function;
 import java.util.function.LongFunction;
 
 /**
- * The <b>certification-gated EB fold</b> seam for Linear Leios (WP7 — supersedes the B3.4b
- * fold-at-announce rule). Upstream applies an announced Endorser Block's transactions to the ledger
- * <b>only when the direct-child CertRB is applied</b>: the closure is resolved from the local
- * store, applied WITHOUT validation onto the parent state, and only then the (empty-bodied) cert
- * block itself ({@code Forker.hs:707-718} / Dijkstra {@code Leios.hs:84-168} at the pins). An EB
- * that is never certified NEVER reaches the ledger — its txs may reappear in later RB bodies
- * instead. A cert block whose closure is locally missing must <b>park</b>, never apply-as-empty
- * (upstream bug #2114, fixed at the pin).
+ * The <b>certification-gated EB fold</b> seam for Linear Leios (WP7, wedge-proofed by WP9).
+ * Upstream applies an announced Endorser Block's transactions to the ledger <b>only when the
+ * direct-child CertRB is applied</b>: the closure is resolved from the local store, applied
+ * WITHOUT validation onto the parent state, and only then the (empty-bodied) cert block itself
+ * ({@code Forker.hs:707-718} / Dijkstra {@code Leios.hs:84-168} at the pins). An EB that is never
+ * certified NEVER reaches the ledger; a cert block must never be applied as if its closure were
+ * empty (upstream bug #2114).
  *
- * <p>This decorator therefore inspects every adopted Dijkstra block's 12-field header:
+ * <p>This decorator inspects every adopted Dijkstra block's 12-field header:
  *
  * <ul>
- *   <li><b>announcing</b> RB ({@code leios_announcement} present): its announce slot is registered
- *       (keyed by the RB's header hash), and the block applies <b>body-only</b> — the announced
- *       EB's txs are NOT folded. (The pre-WP7 rule folded them at this very block, certified or
- *       not — a UTxO/CertState divergence against every node applying the upstream rule.)
- *   <li><b>certifying</b> RB ({@code leios_certified = true}): the PARENT's announce slot is
+ *   <li><b>announcing</b> RB ({@code leios_announcement} present): its announcement (announce slot
+ *       + announced EB hash) is registered, keyed by the RB's header hash; the block applies
+ *       <b>body-only</b>.
+ *   <li><b>certifying</b> RB ({@code leios_certified = true}): the PARENT's announcement is
  *       resolved (the registry, else the pluggable parent-header fallback over the ChainDb), the
- *       closure is resolved via {@code ebTxsForSlot(parentAnnounceSlot)} — waiting up to the
- *       configured bound for the WP4 proactive pull to land it — and the delegate's 3-arg apply
- *       folds <b>closure THEN the (empty-bodied) cert block</b> in one undo frame. A closure that
- *       never arrives {@link MissingClosurePolicy#PARK_THROW parks} (throws — the adoption path
- *       retries, mirroring upstream's VolatileDB parking) or, on the settled-history replay path,
- *       {@link MissingClosurePolicy#LOUD_SKIP} logs a divergence banner and applies body-only
- *       (a boot replay cannot park; the operator must refold with a complete sidecar).
+ *       closure is resolved via {@code ebTxsForSlot(announceSlot)} — and when it is not held, a
+ *       <b>targeted on-demand fetch</b> ({@link ClosureFetcher}, WP9) pulls the announced EB +
+ *       closure from a serving peer (upstream's CertRB semantics guarantee the cert block's server
+ *       also serves that EB), retried a bounded number of times with a bounded wait each round.
+ *       Once held, the delegate's 3-arg apply folds <b>closure THEN the cert block</b>. When the
+ *       closure genuinely cannot be obtained, the fold <b>banners the divergence and CONTINUES
+ *       body-only</b> — a missing historical closure taints UTxO exactness (loudly) but must NEVER
+ *       wedge chain adoption. (WP9: the previous park-by-throw looped forever — throw → reorg →
+ *       peer reconnect → the same cert block → throw — permanently sticking a from-genesis fold at
+ *       the first historical CertRB, live at block ~28,358 / slot 571249.)
  *   <li>anything else (plain RB, Conway, undecodable): plain body-only apply.
  * </ul>
  *
  * <p>All other {@link BlockSink} operations pass straight through. The announcement registry is
- * concurrent + pruned by slot age so a long-running node stays bounded; a rollback needs no
- * registry surgery (entries are keyed by header hash — a rolled-back announcer is simply never
- * named as a parent again).
+ * concurrent + pruned by slot age; a rollback needs no registry surgery (entries are keyed by
+ * header hash).
  */
 public final class EbFoldingBlockSink implements BlockSink {
 
-  /** What to do when a cert block's closure cannot be resolved (see the class doc). */
-  public enum MissingClosurePolicy {
-    /** Throw (park): the adoption path retries once the closure lands — the LIVE follow rule. */
-    PARK_THROW,
-    /** Log a loud divergence banner and apply body-only — the settled-history REPLAY fallback. */
-    LOUD_SKIP
+  /**
+   * WP9 — the targeted on-demand closure fetch: pull the announced EB ({@code announceSlot} +
+   * {@code ebHash}, the parent header's field-11 announcement) and its tx closure from a serving
+   * peer, depositing at the standard populate point so {@code ebTxsForSlot} resolves it. Returns
+   * {@code true} iff the closure is held afterwards; must never throw. {@link #NONE} always fails
+   * (registry-only test composition).
+   */
+  @FunctionalInterface
+  public interface ClosureFetcher {
+    boolean fetch(long announceSlot, byte[] ebHash);
+
+    ClosureFetcher NONE = (announceSlot, ebHash) -> false;
   }
+
+  /** A registered announcement: the announcing RB's slot and the announced EB's hash. */
+  public record Announced(long announceSlot, byte[] ebHash) {}
 
   /** How long a registered announcer is retained (slots) before pruning. */
   private static final long ANNOUNCER_RETENTION_SLOTS = 4_320;
 
-  /** Poll interval while waiting for a cert block's closure to land (the WP4 pull). */
+  /** Poll interval while waiting for a cert block's closure to land. */
   private static final long CLOSURE_POLL_MILLIS = 200;
+
+  /** Bounded targeted-fetch attempts before the loud body-only fallback (never a wedge). */
+  private static final int CLOSURE_FETCH_ATTEMPTS = 3;
 
   private final BlockSink delegate;
   private final LongFunction<Optional<List<byte[]>>> ebTxsForSlot;
-  private final Function<byte[], Optional<Long>> parentAnnounceSlotFallback;
+  private final Function<byte[], Optional<Announced>> parentAnnouncementFallback;
   private final long closureWaitMillis;
-  private final MissingClosurePolicy missingClosurePolicy;
+  private final ClosureFetcher closureFetcher;
 
-  /** Announcing-RB header hash (hex) → its announce slot, from adopted 12-field headers. */
-  private final Map<String, Long> announcers = new ConcurrentHashMap<>();
+  /** Announcing-RB header hash (hex) → its announcement, from adopted 12-field headers. */
+  private final Map<String, Announced> announcers = new ConcurrentHashMap<>();
 
   /**
    * @param delegate the underlying sink (its 3-arg {@code applyBlock} folds closure + block)
    * @param ebTxsForSlot resolves an announce slot to the retained EB tx closure, if held
-   * @param parentAnnounceSlotFallback resolves a parent header hash to its announce slot when the
+   * @param parentAnnouncementFallback resolves a parent header hash to its announcement when the
    *     in-memory registry misses (e.g. a resume right at a cert block) — typically a ChainDb
    *     header lookup; {@code null} ⇒ registry-only
-   * @param closureWaitMillis how long a cert block waits for its closure before the policy applies
-   * @param missingClosurePolicy park (live) vs loud-skip (replay) on a missing closure
+   * @param closureWaitMillis how long a cert block waits for its closure per fetch round
+   * @param closureFetcher the targeted on-demand EB fetch (WP9); {@link ClosureFetcher#NONE} to
+   *     rely on the resolver alone
    */
   public EbFoldingBlockSink(
       BlockSink delegate,
       LongFunction<Optional<List<byte[]>>> ebTxsForSlot,
-      Function<byte[], Optional<Long>> parentAnnounceSlotFallback,
+      Function<byte[], Optional<Announced>> parentAnnouncementFallback,
       long closureWaitMillis,
-      MissingClosurePolicy missingClosurePolicy) {
+      ClosureFetcher closureFetcher) {
     this.delegate = delegate;
     this.ebTxsForSlot = ebTxsForSlot;
-    this.parentAnnounceSlotFallback = parentAnnounceSlotFallback;
+    this.parentAnnouncementFallback = parentAnnouncementFallback;
     this.closureWaitMillis = closureWaitMillis;
-    this.missingClosurePolicy = missingClosurePolicy;
+    this.closureFetcher = closureFetcher == null ? ClosureFetcher.NONE : closureFetcher;
   }
 
-  /** Registry-only, no-wait, parking decorator — the unit-test / simple-composition form. */
+  /** Registry-only, no-wait, no-fetch decorator — the unit-test / simple-composition form. */
   public EbFoldingBlockSink(
       BlockSink delegate, LongFunction<Optional<List<byte[]>>> ebTxsForSlot) {
-    this(delegate, ebTxsForSlot, null, 0, MissingClosurePolicy.PARK_THROW);
+    this(delegate, ebTxsForSlot, null, 0, ClosureFetcher.NONE);
   }
 
   @Override
   public void applyBlock(LedgerPoint point, byte[] rawBlock) {
     LeiosHeaderFacts facts = leiosHeaderFacts(rawBlock);
-    if (facts != null && facts.announcesEb()) {
+    if (facts != null && facts.announced() != null) {
       // Register the announcer — the ONLY thing an announcing RB contributes here. Its EB's txs
       // are applied later, iff a direct child certifies them (the upstream rule).
-      announcers.put(HexFormat.of().formatHex(point.hash()), point.slot());
+      announcers.put(HexFormat.of().formatHex(point.hash()), facts.announced());
       pruneAnnouncers(point.slot());
     }
     if (facts != null && facts.certified()) {
-      Long parentAnnounceSlot = resolveParentAnnounceSlot(facts.prevHash());
-      if (parentAnnounceSlot == null) {
-        onMissingClosure(
+      Announced parent = resolveParentAnnouncement(facts.prevHash());
+      if (parent == null) {
+        applyBodyOnlyWithBanner(
             point,
             rawBlock,
             "cert block "
@@ -137,18 +152,22 @@ public final class EbFoldingBlockSink implements BlockSink {
                 + shortHex(facts.prevHash()));
         return;
       }
-      List<byte[]> closure = awaitClosure(parentAnnounceSlot);
+      List<byte[]> closure = obtainClosure(parent);
       if (closure == null) {
-        onMissingClosure(
+        applyBodyOnlyWithBanner(
             point,
             rawBlock,
             "cert block "
                 + shortHex(point.hash())
                 + " (slot "
                 + point.slot()
-                + ") closure for announce slot "
-                + parentAnnounceSlot
-                + " not held");
+                + ") closure for EB "
+                + shortHex(parent.ebHash())
+                + " (announce slot "
+                + parent.announceSlot()
+                + ") could not be obtained after "
+                + CLOSURE_FETCH_ATTEMPTS
+                + " targeted fetch attempts");
         return;
       }
       // Closure THEN the (empty-bodied) cert block, one undo frame — the delegate's 3-arg apply.
@@ -178,28 +197,63 @@ public final class EbFoldingBlockSink implements BlockSink {
     return delegate.realignTo(resumePoint);
   }
 
-  /** The parent's announce slot: the in-memory registry, else the ChainDb-header fallback. */
-  private Long resolveParentAnnounceSlot(byte[] prevHash) {
+  /** The parent's announcement: the in-memory registry, else the ChainDb-header fallback. */
+  private Announced resolveParentAnnouncement(byte[] prevHash) {
     if (prevHash == null) {
       return null; // a genesis-successor cert block cannot certify anything
     }
-    Long fromRegistry = announcers.get(HexFormat.of().formatHex(prevHash));
+    Announced fromRegistry = announcers.get(HexFormat.of().formatHex(prevHash));
     if (fromRegistry != null) {
       return fromRegistry;
     }
-    if (parentAnnounceSlotFallback != null) {
-      return parentAnnounceSlotFallback.apply(prevHash).orElse(null);
+    if (parentAnnouncementFallback != null) {
+      return parentAnnouncementFallback.apply(prevHash).orElse(null);
     }
     return null;
   }
 
-  /** Wait (bounded) for the closure — the WP4 pull lands it on a dedicated connection. */
+  /**
+   * Obtain the closure: already held → done; else bounded rounds of (targeted fetch → bounded
+   * wait). Returns {@code null} only when every attempt failed — the caller banners and continues
+   * body-only, NEVER wedging the fold (WP9).
+   */
+  private List<byte[]> obtainClosure(Announced parent) {
+    List<byte[]> held = heldClosure(parent.announceSlot());
+    if (held != null) {
+      return held;
+    }
+    for (int attempt = 0; attempt < CLOSURE_FETCH_ATTEMPTS; attempt++) {
+      try {
+        if (closureFetcher.fetch(parent.announceSlot(), parent.ebHash())) {
+          held = heldClosure(parent.announceSlot());
+          if (held != null) {
+            return held;
+          }
+        }
+      } catch (RuntimeException fetcherBug) {
+        // The fetcher contract is never-throw; treat a violation as a failed attempt.
+        System.err.println("⚠️ Leios closure fetcher threw (treating as a miss): " + fetcherBug);
+      }
+      held = awaitClosure(parent.announceSlot());
+      if (held != null) {
+        return held;
+      }
+    }
+    return null;
+  }
+
+  private List<byte[]> heldClosure(long announceSlot) {
+    Optional<List<byte[]>> held = ebTxsForSlot.apply(announceSlot);
+    return held.isPresent() && !held.get().isEmpty() ? held.get() : null;
+  }
+
+  /** Wait (bounded) for the closure — e.g. the WP4 pull landing it on its own connection. */
   private List<byte[]> awaitClosure(long announceSlot) {
     long deadline = System.nanoTime() + closureWaitMillis * 1_000_000L;
     while (true) {
-      Optional<List<byte[]>> held = ebTxsForSlot.apply(announceSlot);
-      if (held.isPresent() && !held.get().isEmpty()) {
-        return held.get();
+      List<byte[]> held = heldClosure(announceSlot);
+      if (held != null) {
+        return held;
       }
       if (System.nanoTime() >= deadline) {
         return null;
@@ -213,23 +267,24 @@ public final class EbFoldingBlockSink implements BlockSink {
     }
   }
 
-  /** Apply the missing-closure policy: park (throw) live, loud body-only skip on replay. */
-  private void onMissingClosure(LedgerPoint point, byte[] rawBlock, String what) {
-    if (missingClosurePolicy == MissingClosurePolicy.PARK_THROW) {
-      // Never apply-as-empty (upstream bug #2114): park — the adoption path retries this block
-      // once the closure lands (the WP4 pull runs on its own connection).
-      throw new IllegalStateException("Leios cert-block PARKED: " + what);
-    }
+  /**
+   * WP9 — the loud, never-wedging fallback: banner the divergence and apply the cert block
+   * BODY-ONLY so chain adoption continues. The taint is UTxO/CertState exactness for exactly this
+   * EB's txs (bannered for the operator); wedging the whole fold on it (the previous park-by-throw
+   * → reorg → reconnect → the same block → throw loop) froze the node at the first historical
+   * CertRB it met during catch-up.
+   */
+  private void applyBodyOnlyWithBanner(LedgerPoint point, byte[] rawBlock, String what) {
     System.err.printf(
-        "⚠️ LEIOS DIVERGENCE (replay): %s — applying BODY-ONLY; the local state may not match the"
-            + " canonical ledger for this EB. A clean refold with a complete eb-txs sidecar is"
+        "⚠️ LEIOS DIVERGENCE: %s — applying BODY-ONLY and CONTINUING the fold; the local state may"
+            + " not match the canonical ledger for this EB. A refold with the closure available is"
             + " required to converge.%n",
         what);
     delegate.applyBlock(point, rawBlock);
   }
 
   /** The Leios-relevant header facts of an adopted block, or {@code null} when not applicable. */
-  private record LeiosHeaderFacts(boolean announcesEb, boolean certified, byte[] prevHash) {}
+  private record LeiosHeaderFacts(Announced announced, boolean certified, byte[] prevHash) {}
 
   private static LeiosHeaderFacts leiosHeaderFacts(byte[] rawBlock) {
     try {
@@ -238,17 +293,26 @@ public final class EbFoldingBlockSink implements BlockSink {
         return null; // only Dijkstra headers carry Leios fields
       }
       PraosHeader header = PraosHeader.decode(view.headerCbor());
+      Announced announced = null;
+      if (header.leiosAnnouncement().isPresent()) {
+        // leios_announcement = [announced_eb(hash32), announced_eb_size(uint32)] — the announce
+        // slot is the announcing header's own slot.
+        com.zw3rk.bean.cbor.CborReader ann =
+            new com.zw3rk.bean.cbor.CborReader(
+                MemorySegment.ofArray(header.leiosAnnouncement().get()));
+        ann.readArrayHeader();
+        announced =
+            new Announced(header.slot(), ann.readByteString().toArray(ValueLayout.JAVA_BYTE));
+      }
       return new LeiosHeaderFacts(
-          header.leiosAnnouncement().isPresent(),
-          header.leiosCertified(),
-          header.prevHash().orElse(null));
+          announced, header.leiosCertified(), header.prevHash().orElse(null));
     } catch (RuntimeException undecodable) {
       return null; // never wedge the fold on a header we cannot parse — body-only apply
     }
   }
 
   private void pruneAnnouncers(long nowSlot) {
-    announcers.values().removeIf(slot -> nowSlot - slot > ANNOUNCER_RETENTION_SLOTS);
+    announcers.values().removeIf(a -> nowSlot - a.announceSlot() > ANNOUNCER_RETENTION_SLOTS);
   }
 
   private static String shortHex(byte[] b) {

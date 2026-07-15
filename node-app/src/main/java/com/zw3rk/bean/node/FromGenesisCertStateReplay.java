@@ -126,6 +126,19 @@ public final class FromGenesisCertStateReplay {
       ChainDb chainDb,
       LedgerStateTracker tracker,
       LongFunction<Optional<List<byte[]>>> ebTxsForSlot) {
+    return rebuild(chainDb, tracker, ebTxsForSlot, EbFoldingBlockSink.ClosureFetcher.NONE);
+  }
+
+  /**
+   * As above with the WP9 targeted on-demand closure fetch: a historical CertRB whose closure is
+   * missing from the sidecar pulls it from the network mid-replay (depositing at the standard
+   * populate point) instead of going straight to the loud body-only skip.
+   */
+  public static long rebuild(
+      ChainDb chainDb,
+      LedgerStateTracker tracker,
+      LongFunction<Optional<List<byte[]>>> ebTxsForSlot,
+      EbFoldingBlockSink.ClosureFetcher closureFetcher) {
     long total = chainDb.size();
     if (total == 0) {
       return 0L; // cold from-genesis boot: nothing to replay; the live follow builds forward
@@ -137,18 +150,20 @@ public final class FromGenesisCertStateReplay {
     // WP7: drive the replay through the SAME certification-gated fold decorator the live follow
     // uses — an EB's txs apply ONLY at the direct-child CertRB (closure then the empty cert
     // block); an announced-but-never-certified EB never touches the state. Historical cert blocks
-    // whose closure is missing from the sidecar cannot park at boot (there is no peer to pull
-    // from mid-replay), so the replay policy is LOUD_SKIP: a divergence banner + body-only apply —
+    // whose closure is missing from the sidecar first try the WP9 targeted network fetch; a
+    // genuine miss banners the divergence and applies body-only —
     // the operator must refold with a complete sidecar to converge (the pre-WP7 slot-keyed fold
     // silently applied UNCERTIFIED EBs here, the actual divergence).
     EbFoldingBlockSink certGated =
         new EbFoldingBlockSink(
             tracker,
             ebTxsForSlot,
-            /* parentAnnounceSlotFallback= */ null, // the replay walks from the oldest block, so
+            /* parentAnnouncementFallback= */ null, // the replay walks from the oldest block, so
             // every announcer passes through the registry before its child
             /* closureWaitMillis= */ 0,
-            EbFoldingBlockSink.MissingClosurePolicy.LOUD_SKIP);
+            // WP9: a sidecar miss triggers the targeted network fetch mid-replay; a genuine miss
+            // banners + continues body-only (never wedges the boot).
+            closureFetcher);
     // next(null) yields the oldest block we hold (settled store first, else the volatile fragment);
     // then walk forward by contiguous block number.
     Optional<StoredBlock> cursor = chainDb.next(null);

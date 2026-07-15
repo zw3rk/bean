@@ -142,6 +142,64 @@ public final class LeiosEbFollower {
   }
 
   /**
+   * WP9 — a <b>targeted, on-demand closure fetch</b> for one EB: dial {@code host:port} on a
+   * short-lived connection, handshake, fetch the EB body at {@code point} (hash-verified) and pull
+   * its FULL tx closure ({@link #pullClosure}), depositing both at the standard populate point
+   * ({@code store.putEb}/{@code putTxs} → the #193 persist + {@code txsForSlot} fold resolver) —
+   * then close. Used by the certification-gated EB fold when a CertRB arrives whose parent's
+   * announced closure is not held locally (a deep catch-up passes historical CertRBs long before
+   * the offer-driven dedicated follow reaches them; upstream's CertRB server semantics guarantee a
+   * peer serving the cert block also serves that EB). Returns {@code true} iff the closure is held
+   * in {@code store} afterwards; {@code false} (never throws) on any connection/protocol/verify
+   * failure — the caller retries or falls back.
+   */
+  public static boolean fetchClosure(
+      String host, int port, long magic, DemoPoint point, LeiosRelayStore store) {
+    if (store.hasTxs(point)) {
+      return true; // already complete — never re-fetch
+    }
+    try (Mux mux = Mux.connectTcp(host, port, CONNECT_TIMEOUT_MILLIS)) {
+      HandshakeResult hs = HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), magic);
+      if (!(hs instanceof HandshakeResult.Accepted)) {
+        return false;
+      }
+      MuxChannel fetch = mux.channel(DemoLeiosFetch.MINI_PROTOCOL_ID);
+      DemoLeiosFetch.Block eb =
+          store.block(point).orElseGet(() -> fetchBlockOrNull(fetch, point));
+      if (eb == null || !Arrays.equals(eb.computeEbHash(), point.ebHash())) {
+        return false; // not served / corrupt — the caller decides what to do
+      }
+      if (store.block(point).isEmpty()) {
+        store.putEb(point, eb);
+      }
+      pullClosure(fetch, point, eb, store);
+      return store.hasTxs(point);
+    } catch (RuntimeException failed) {
+      return false; // connection/protocol failure — never wedge the caller
+    }
+  }
+
+  /** Reply deadline for the targeted fetch — a peer skipping a missing-EB reply must not hang it. */
+  private static final long TARGETED_REPLY_TIMEOUT_NANOS = 10_000_000_000L;
+
+  /**
+   * {@link #fetchBlock} that returns {@code null} instead of throwing OR hanging (the
+   * targeted-fetch arm): the demo-fetch responder legitimately sends NO reply for an EB body it
+   * does not hold (#126), so the reply wait is bounded.
+   */
+  private static DemoLeiosFetch.Block fetchBlockOrNull(MuxChannel fetch, DemoPoint point) {
+    try {
+      fetch.send(new DemoLeiosFetch.BlockRequest(point).encode());
+      return DemoLeiosFetch.decode(fetch.receiveItem(TARGETED_REPLY_TIMEOUT_NANOS))
+              instanceof DemoLeiosFetch.Block block
+          ? block
+          : null;
+    } catch (RuntimeException e) {
+      return null;
+    }
+  }
+
+  /**
    * Drain up to {@code maxNotifications} notifications, fetching + verifying + storing each offer.
    * Every EB whose closure the store does not yet hold is pulled to COMPLETION proactively (see
    * the class doc — offers for txs are not required and, on w27+, may never come).

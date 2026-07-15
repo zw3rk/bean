@@ -121,4 +121,45 @@ final class LeiosEbFetchDedicatedTcpTest {
       chainDb.close();
     }
   }
+
+  @Test
+  @Timeout(30)
+  void targetedFetchClosurePullsOneEbOnDemand(@TempDir Path dir) throws Exception {
+    // WP9: the certification-gated fold's on-demand fetch — one short-lived connection pulls ONE
+    // announced EB + its closure by point (announce slot + announced hash) and deposits at the
+    // standard populate point, without any LeiosNotify offer traffic.
+    List<byte[]> bodies = List.of(new byte[] {7, 7, 7}, new byte[] {8, 8});
+    DemoLeiosFetch.Block eb =
+        new DemoLeiosFetch.Block(
+            List.of(
+                new DemoLeiosFetch.TxRef(
+                    com.zw3rk.bean.crypto.Blake2b.hash256(bodies.get(0)), 3),
+                new DemoLeiosFetch.TxRef(
+                    com.zw3rk.bean.crypto.Blake2b.hash256(bodies.get(1)), 2)));
+    DemoPoint point = new DemoPoint(571_219, eb.computeEbHash());
+    LeiosRelayStore serverStore = new LeiosRelayStore();
+    serverStore.putEb(point, eb);
+    serverStore.putTxs(point, bodies);
+
+    ChainDb chainDb = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2);
+    LeiosRelayStore clientStore = new LeiosRelayStore();
+    try (RelayServer relay =
+        new RelayServer(0, MAGIC, new ChainDbChainReader(chainDb)).leiosRelay(serverStore)) {
+      relay.start();
+
+      assertTrue(
+          LeiosEbFollower.fetchClosure("localhost", relay.port(), MAGIC, point, clientStore),
+          "the targeted fetch pulls the EB + closure on demand");
+      assertTrue(clientStore.hasTxs(point), "deposited at the standard populate point");
+      assertArrayEquals(bodies.get(0), clientStore.txsForSlot(point.slot()).orElseThrow().get(0));
+
+      // A point the peer does not serve fails CLEANLY (false — the caller banners + continues).
+      DemoPoint unknown = new DemoPoint(999_999, h(9));
+      assertTrue(
+          !LeiosEbFollower.fetchClosure("localhost", relay.port(), MAGIC, unknown, clientStore),
+          "an unserved EB fails the fetch without throwing");
+    } finally {
+      chainDb.close();
+    }
+  }
 }

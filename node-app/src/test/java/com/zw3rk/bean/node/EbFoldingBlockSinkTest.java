@@ -129,46 +129,100 @@ final class EbFoldingBlockSinkTest {
   }
 
   @Test
-  void certBlockWithMissingClosureParksThenAppliesWhenItArrives() {
+  void missingClosureTriggersTheTargetedFetchAndApplies() {
+    // WP9: a cert block whose closure isn't held triggers the targeted on-demand fetch with the
+    // parent's EXACT announcement (announce slot + announced EB hash from header field 11); the
+    // fetch deposits at the populate point and the closure folds at the cert block.
     Recording rec = new Recording();
+    byte[] announcedEb = filled(32, 0x0E);
+    List<byte[]> closure = List.of(new byte[] {9});
     AtomicReference<List<byte[]>> held = new AtomicReference<>(null);
+    List<long[]> fetchSlots = new java.util.ArrayList<>();
+    List<byte[]> fetchHashes = new java.util.ArrayList<>();
     EbFoldingBlockSink sink =
-        new EbFoldingBlockSink(rec, slot -> Optional.ofNullable(held.get()));
+        new EbFoldingBlockSink(
+            rec,
+            slot -> Optional.ofNullable(held.get()),
+            null,
+            0,
+            (announceSlot, ebHash) -> {
+              fetchSlots.add(new long[] {announceSlot});
+              fetchHashes.add(ebHash);
+              held.set(closure); // the fetch deposits — the resolver now sees it
+              return true;
+            });
+
+    SyntheticLeiosBlocks.Built announcer =
+        SyntheticLeiosBlocks.v2Block(
+            1, 100, filled(32, 1), SyntheticLeiosBlocks.announcement(announcedEb, 1082),
+            false, null, List.of());
+    sink.applyBlock(at(100, announcer.headerHash()), announcer.block());
+    SyntheticLeiosBlocks.Built certRb =
+        SyntheticLeiosBlocks.v2Block(
+            2, 111, announcer.headerHash(), null, true, filled(50, 0x77), List.of());
+    sink.applyBlock(at(111, certRb.headerHash()), certRb.block());
+
+    assertEquals(1, fetchSlots.size(), "exactly one targeted fetch");
+    assertEquals(100L, fetchSlots.get(0)[0], "fetched at the parent's announce slot");
+    org.junit.jupiter.api.Assertions.assertArrayEquals(
+        announcedEb, fetchHashes.get(0), "fetched the parent's ANNOUNCED EB hash (field 11)");
+    assertEquals(1, rec.calls3, "the fetched closure folds at the cert block");
+    assertSame(closure, rec.ebSeen);
+  }
+
+  @Test
+  void fetchFailureFallsBackToLoudBodyOnlyAndTheFoldContinues() {
+    // WP9 (the live wedge): the closure genuinely cannot be obtained — the fold must banner,
+    // apply the cert block BODY-ONLY, and CONTINUE past it. The previous park-by-throw looped
+    // forever (throw → reorg → reconnect → same block → throw), sticking the fold at the first
+    // historical CertRB (live: block ~28,358 / slot 571249).
+    Recording rec = new Recording();
+    java.util.concurrent.atomic.AtomicInteger fetches =
+        new java.util.concurrent.atomic.AtomicInteger();
+    EbFoldingBlockSink sink =
+        new EbFoldingBlockSink(
+            rec,
+            slot -> Optional.empty(),
+            null,
+            0,
+            (announceSlot, ebHash) -> {
+              fetches.incrementAndGet();
+              return false; // the EB is not served anywhere any more
+            });
 
     SyntheticLeiosBlocks.Built announcer =
         SyntheticLeiosBlocks.v2Block(
             1, 100, filled(32, 1), SyntheticLeiosBlocks.announcement(filled(32, 0x0E), 1082),
             false, null, List.of());
-    sink.applyBlock(at(100, announcer.headerHash()), announcer.block());
-
     SyntheticLeiosBlocks.Built certRb =
         SyntheticLeiosBlocks.v2Block(
             2, 111, announcer.headerHash(), null, true, filled(50, 0x77), List.of());
-    // Closure missing ⇒ PARK (throw) — never apply-as-empty (upstream bug #2114).
-    assertThrows(
-        IllegalStateException.class,
-        () -> sink.applyBlock(at(111, certRb.headerHash()), certRb.block()),
-        "a cert block without its closure parks");
-    assertEquals(1, rec.calls2, "only the announcer was applied");
-    assertEquals(0, rec.calls3, "nothing was folded for the parked cert block");
+    SyntheticLeiosBlocks.Built next =
+        SyntheticLeiosBlocks.v2Block(3, 120, certRb.headerHash(), null, false, null, List.of());
 
-    // The WP4 pull lands the closure — the retried adoption now applies closure + cert block.
-    List<byte[]> closure = List.of(new byte[] {9});
-    held.set(closure);
-    sink.applyBlock(at(111, certRb.headerHash()), certRb.block());
-    assertEquals(1, rec.calls3, "the retried cert block folds the arrived closure");
-    assertSame(closure, rec.ebSeen);
+    sink.applyBlock(at(100, announcer.headerHash()), announcer.block());
+    org.junit.jupiter.api.Assertions.assertDoesNotThrow(
+        () -> sink.applyBlock(at(111, certRb.headerHash()), certRb.block()),
+        "a missing closure must NEVER throw out of the adoption path (the wedge)");
+    sink.applyBlock(at(120, next.headerHash()), next.block());
+
+    assertTrue(fetches.get() >= 1 && fetches.get() <= 3, "bounded fetch attempts: " + fetches);
+    assertEquals(0, rec.calls3, "nothing folded for the unobtainable closure");
+    assertEquals(3, rec.calls2, "announcer + BODY-ONLY cert block + the NEXT block all applied");
   }
 
   @Test
   void parentResolvesThroughTheFallbackWhenTheRegistryMisses() {
     // A resume right AT a cert block: the announcer was adopted before this process started, so
-    // the in-memory registry misses — the ChainDb-header fallback resolves the announce slot.
+    // the in-memory registry misses — the ChainDb-header fallback resolves the announcement.
     Recording rec = new Recording();
     List<byte[]> closure = List.of(new byte[] {5});
     byte[] announcerHash = filled(32, 0x0A);
-    ConcurrentHashMap<String, Long> chainDbAnnouncers = new ConcurrentHashMap<>();
-    chainDbAnnouncers.put(java.util.HexFormat.of().formatHex(announcerHash), 100L);
+    ConcurrentHashMap<String, EbFoldingBlockSink.Announced> chainDbAnnouncers =
+        new ConcurrentHashMap<>();
+    chainDbAnnouncers.put(
+        java.util.HexFormat.of().formatHex(announcerHash),
+        new EbFoldingBlockSink.Announced(100L, filled(32, 0x0E)));
     EbFoldingBlockSink sink =
         new EbFoldingBlockSink(
             rec,
@@ -177,39 +231,13 @@ final class EbFoldingBlockSinkTest {
                 Optional.ofNullable(
                     chainDbAnnouncers.get(java.util.HexFormat.of().formatHex(hash))),
             0,
-            EbFoldingBlockSink.MissingClosurePolicy.PARK_THROW);
+            EbFoldingBlockSink.ClosureFetcher.NONE);
 
     SyntheticLeiosBlocks.Built certRb =
         SyntheticLeiosBlocks.v2Block(2, 111, announcerHash, null, true, filled(50, 0x77),
             List.of());
     sink.applyBlock(at(111, certRb.headerHash()), certRb.block());
     assertEquals(1, rec.calls3, "the fallback-resolved closure folds at the cert block");
-  }
-
-  @Test
-  void loudSkipPolicyAppliesBodyOnlyOnTheReplayPath() {
-    // The boot replay cannot park (no peer to pull from mid-replay): LOUD_SKIP banners the
-    // divergence and applies body-only — never silently, never as a resolved-empty closure.
-    Recording rec = new Recording();
-    EbFoldingBlockSink sink =
-        new EbFoldingBlockSink(
-            rec,
-            slot -> Optional.empty(),
-            null,
-            0,
-            EbFoldingBlockSink.MissingClosurePolicy.LOUD_SKIP);
-
-    SyntheticLeiosBlocks.Built announcer =
-        SyntheticLeiosBlocks.v2Block(
-            1, 100, filled(32, 1), SyntheticLeiosBlocks.announcement(filled(32, 0x0E), 1082),
-            false, null, List.of());
-    SyntheticLeiosBlocks.Built certRb =
-        SyntheticLeiosBlocks.v2Block(
-            2, 111, announcer.headerHash(), null, true, filled(50, 0x77), List.of());
-    sink.applyBlock(at(100, announcer.headerHash()), announcer.block());
-    sink.applyBlock(at(111, certRb.headerHash()), certRb.block());
-    assertEquals(2, rec.calls2, "replay: announcer + cert block applied body-only (bannered)");
-    assertEquals(0, rec.calls3);
   }
 
   @Test
