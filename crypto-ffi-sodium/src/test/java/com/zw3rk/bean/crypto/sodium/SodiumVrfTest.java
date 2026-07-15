@@ -92,32 +92,26 @@ final class SodiumVrfTest {
 
   @Test
   void keypairFromSeedRejectsWrongSizeSeed() {
-    assertThrows(
-        IllegalArgumentException.class,
-        () -> SodiumVrf.keypairFromSeed(new byte[16]));
-    assertThrows(
-        IllegalArgumentException.class,
-        () -> SodiumVrf.keypairFromSeed(new byte[64]));
+    assertThrows(IllegalArgumentException.class, () -> SodiumVrf.keypairFromSeed(new byte[16]));
+    assertThrows(IllegalArgumentException.class, () -> SodiumVrf.keypairFromSeed(new byte[64]));
   }
 
   @Test
   void proveRejectsWrongSizeSecretKey() {
     byte[] msg = "test".getBytes();
-    assertThrows(
-        IllegalArgumentException.class,
-        () -> SodiumVrf.prove(new byte[32], msg));
-    assertThrows(
-        IllegalArgumentException.class,
-        () -> SodiumVrf.prove(new byte[128], msg));
+    assertThrows(IllegalArgumentException.class, () -> SodiumVrf.prove(new byte[32], msg));
+    assertThrows(IllegalArgumentException.class, () -> SodiumVrf.prove(new byte[128], msg));
   }
 
   @Test
   void verifyRejectsWrongSizeProof() {
     SodiumVrf.KeyPair keys = SodiumVrf.keypairFromSeed(seed(3));
     byte[] msg = "test".getBytes();
-    assertTrue(SodiumVrf.verify(keys.verificationKey(), msg, new byte[79]).isEmpty(),
+    assertTrue(
+        SodiumVrf.verify(keys.verificationKey(), msg, new byte[79]).isEmpty(),
         "wrong-size proof rejected");
-    assertTrue(SodiumVrf.verify(keys.verificationKey(), msg, new byte[81]).isEmpty(),
+    assertTrue(
+        SodiumVrf.verify(keys.verificationKey(), msg, new byte[81]).isEmpty(),
         "wrong-size proof rejected");
   }
 
@@ -125,7 +119,8 @@ final class SodiumVrfTest {
   void verifyRejectsWrongSizeVerificationKey() {
     byte[] proof = new byte[SodiumVrf.PROOF_SIZE];
     byte[] msg = "test".getBytes();
-    assertTrue(SodiumVrf.verify(new byte[31], msg, proof).isEmpty(),
+    assertTrue(
+        SodiumVrf.verify(new byte[31], msg, proof).isEmpty(),
         "wrong-size verification key rejected");
   }
 
@@ -136,6 +131,27 @@ final class SodiumVrfTest {
     Optional<byte[]> output = SodiumVrf.verify(keys.verificationKey(), new byte[0], proof);
     assertTrue(output.isPresent(), "empty message proof verifies");
     assertEquals(SodiumVrf.OUTPUT_SIZE, output.get().length);
+  }
+
+  @Test
+  void zeroizingSecretBuffersLeavesResultsByteIdentical() {
+    // LOWLVL-10 characterization: keypairFromSeed/prove now wipe their native secret buffers before
+    // the confined arena frees them. That must NOT change any result — the returned key/proof come
+    // from independent heap copies read out before the wipe. Hammer both across many iterations so
+    // the fill() runs every time, and assert byte-for-byte determinism + a still-valid proof.
+    byte[] message = "leader-value input".getBytes();
+    SodiumVrf.KeyPair first = SodiumVrf.keypairFromSeed(seed(21));
+    byte[] firstProof = SodiumVrf.prove(first.secretKey(), message);
+    for (int i = 0; i < 64; i++) {
+      SodiumVrf.KeyPair k = SodiumVrf.keypairFromSeed(seed(21));
+      assertArrayEquals(first.verificationKey(), k.verificationKey(), "vk deterministic at " + i);
+      assertArrayEquals(first.secretKey(), k.secretKey(), "sk deterministic at " + i);
+      byte[] proof = SodiumVrf.prove(k.secretKey(), message);
+      assertArrayEquals(firstProof, proof, "proof deterministic at " + i);
+      assertTrue(
+          SodiumVrf.verify(k.verificationKey(), message, proof).isPresent(),
+          "proof still verifies at " + i);
+    }
   }
 
   @Test

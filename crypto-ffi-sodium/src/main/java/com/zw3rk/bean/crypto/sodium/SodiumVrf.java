@@ -129,11 +129,20 @@ public final class SodiumVrf {
       MemorySegment pk = arena.allocate(PUBLIC_KEY_SIZE);
       MemorySegment sk = arena.allocate(SECRET_KEY_SIZE);
       MemorySegment seedSeg = copyIn(arena, seed);
-      int rc = (int) SEED_KEYPAIR.invoke(pk, sk, seedSeg);
-      if (rc != 0) {
-        throw new IllegalStateException("crypto_vrf_ietfdraft03_keypair_from_seed failed: " + rc);
+      try {
+        int rc = (int) SEED_KEYPAIR.invoke(pk, sk, seedSeg);
+        if (rc != 0) {
+          throw new IllegalStateException("crypto_vrf_ietfdraft03_keypair_from_seed failed: " + rc);
+        }
+        return new KeyPair(pk.toArray(ValueLayout.JAVA_BYTE), sk.toArray(ValueLayout.JAVA_BYTE));
+      } finally {
+        // Wipe the native secret buffers (the 64-byte secret key + the copied-in 32-byte seed)
+        // before the confined arena frees them, so freed native pages retain no live VRF key
+        // material (LOWLVL-10). Runs on every path — the returned KeyPair holds independent heap
+        // copies, so the result is byte-identical. pk is public and left as-is.
+        seedSeg.fill((byte) 0);
+        sk.fill((byte) 0);
       }
-      return new KeyPair(pk.toArray(ValueLayout.JAVA_BYTE), sk.toArray(ValueLayout.JAVA_BYTE));
     } catch (Throwable t) {
       throw asUnchecked(t);
     }
@@ -152,11 +161,18 @@ public final class SodiumVrf {
       MemorySegment proof = arena.allocate(PROOF_SIZE);
       MemorySegment sk = copyIn(arena, secretKey);
       MemorySegment msg = copyIn(arena, message);
-      int rc = (int) PROVE.invoke(proof, sk, msg, (long) message.length);
-      if (rc != 0) {
-        throw new IllegalStateException("VRF prove failed: " + rc);
+      try {
+        int rc = (int) PROVE.invoke(proof, sk, msg, (long) message.length);
+        if (rc != 0) {
+          throw new IllegalStateException("VRF prove failed: " + rc);
+        }
+        return proof.toArray(ValueLayout.JAVA_BYTE);
+      } finally {
+        // Wipe the copied-in secret-key buffer before the confined arena frees it (LOWLVL-10). The
+        // proof output and the (public) message are not secret; only the secret key is sensitive.
+        // The returned proof is read out above, so the result is byte-identical.
+        sk.fill((byte) 0);
       }
-      return proof.toArray(ValueLayout.JAVA_BYTE);
     } catch (Throwable t) {
       throw asUnchecked(t);
     }
