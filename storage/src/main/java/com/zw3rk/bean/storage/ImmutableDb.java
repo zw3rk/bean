@@ -328,8 +328,16 @@ public final class ImmutableDb implements AutoCloseable {
     return removed;
   }
 
+  /**
+   * Flush the tail, persist the sidecar and close every segment. {@code synchronized} so it cannot
+   * interleave with an in-flight {@link #append}/{@link #sync}/{@link #pruneBelow} (LOWLVL-7): those
+   * mutate the same segments + indices under this monitor, so a concurrent close could otherwise
+   * write a half-updated {@code index} sidecar or close a channel mid-{@code Segment.append}. Safe
+   * to hold the monitor here — {@code sync}/{@code writeIndex}/{@code Segment.close} never re-enter
+   * it — so there is no self-deadlock.
+   */
   @Override
-  public void close() {
+  public synchronized void close() {
     try {
       active.sync();
       writeIndex(); // persist the segment-aware index so the next open skips the scan
