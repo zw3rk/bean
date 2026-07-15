@@ -99,6 +99,15 @@ public final class ReorgCoordinator {
           newBranch.size());
     }
     if (sink != null) {
+      // WP11: the chain store may LEAD the sinks — the ForgeLoop appends a self-forged block to
+      // the ChainDb as part of the atomic forge step, but nothing feeds it through the sink chain.
+      // When the network builds on bean's block, this adoption's common ancestor sits AT (or
+      // above) that block, so its UTxO/ledger diff would be gap-skipped forever (live: canonical
+      // Musashi block 51922, bean-forged with 10 txs, invisible to bean's own query utxo/mempool
+      // admission). Heal the gap here — the one place every multi-peer adoption commits — by
+      // applying the missing local-chain blocks up to the ancestor, restoring the #35 invariant
+      // ("the chain store must never lead the derived sinks") mechanically.
+      healUnappliedLocalBlocks(commonAncestorPoint);
       if (commonAncestorPoint != null) {
         sink.rollbackTo(commonAncestorPoint); // null ⇒ bootstrap extend (sinks are at the snapshot)
       }
@@ -143,5 +152,59 @@ public final class ReorgCoordinator {
       }
     }
     return true;
+  }
+
+  /**
+   * Safety valve on the heal walk: the gap is normally a handful of blocks (the tip(s) bean just
+   * forged between two adoptions); anything approaching the security parameter indicates a
+   * different inconsistency and is bannered rather than silently ground through.
+   */
+  private static final int MAX_HEAL_BLOCKS = 4_320;
+
+  /**
+   * WP11 — apply the local-chain blocks the sinks never saw, in order, up to (and including) the
+   * common ancestor of the branch being adopted. These are blocks that reached the {@link ChainDb}
+   * without a sink apply — in practice bean's own forged blocks (the {@code ForgeLoop} appends;
+   * the forge path has no sink). Walks the current chain forward from the sink's {@code
+   * appliedPoint} via {@link ChainDb#next}; each applied block advances every stateful sink
+   * (idempotently — the per-sink slot guards make a re-delivery a no-op). A walk that cannot make
+   * progress (the applied point is not on this chain — e.g. a snapshot base point) banners the
+   * residual gap instead of wedging; the branch apply below still proceeds.
+   */
+  private void healUnappliedLocalBlocks(LedgerPoint commonAncestorPoint) {
+    if (commonAncestorPoint == null) {
+      return; // bootstrap extend — the sinks sit at the snapshot/seed, nothing local above them
+    }
+    LedgerPoint applied = sink.appliedPoint().orElse(null);
+    if (applied == null || applied.slot() >= commonAncestorPoint.slot()) {
+      return; // sinks at/above the ancestor — the normal lockstep case (or a genuine rollback)
+    }
+    byte[] at = applied.hash();
+    int healed = 0;
+    while (healed < MAX_HEAL_BLOCKS) {
+      var next = chainDb.next(at);
+      if (next.isEmpty()) {
+        break; // applied point not on this chain (seed/base) — leave the residue to realign
+      }
+      var b = next.get();
+      if (b.slotNo() > commonAncestorPoint.slot()) {
+        break; // past the ancestor — the branch apply covers everything above it
+      }
+      sink.applyBlock(new LedgerPoint(b.slotNo(), b.hash()), b.body());
+      healed++;
+      at = b.hash();
+    }
+    if (healed > 0) {
+      System.out.printf(
+          "[reorg] healed %d unapplied local block(s) (sink slot %d → ancestor slot %d) — a"
+              + " forged block reaches the sinks at the next adoption (WP11)%n",
+          healed, applied.slot(), commonAncestorPoint.slot());
+    } else {
+      System.err.printf(
+          "⚠️ [reorg] sink applied point (slot %d) trails the adoption ancestor (slot %d) but no"
+              + " local chain window could be applied — the derived views may lag until a resume"
+              + " realign (WP11)%n",
+          applied.slot(), commonAncestorPoint.slot());
+    }
   }
 }
