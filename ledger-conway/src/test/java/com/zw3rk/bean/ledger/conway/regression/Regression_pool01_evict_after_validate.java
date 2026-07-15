@@ -57,8 +57,8 @@ import org.junit.jupiter.api.Test;
  * equivalence + overlay-invariant acceptance test lives in {@code MempoolPool01ModelTest} (which
  * needs the package-private working-overlay seam). Tx universe: single-input / single-output,
  * ada-only, exact value conservation (fee 0), spending a no-credential (Byron/bootstrap header
- * {@code 0x80}) output so a child chains onto a parent's output with no witness. Every such standalone
- * tx has the same byte length, so a byte budget is an integer multiple of it.
+ * {@code 0x80}) output so a child chains onto a parent's output with no witness. Every such
+ * standalone tx has the same byte length, so a byte budget is an integer multiple of it.
  */
 final class Regression_pool01_evict_after_validate {
 
@@ -116,7 +116,8 @@ final class Regression_pool01_evict_after_validate {
     return base;
   }
 
-  // ---- (i) an invalid admission evicts NOTHING (the eviction-before-validate hazard) -------------
+  // ---- (i) an invalid admission evicts NOTHING (the eviction-before-validate hazard)
+  // -------------
 
   @Test
   void invalidAdmissionEvictsNothingFromAFullMempool() {
@@ -168,7 +169,8 @@ final class Regression_pool01_evict_after_validate {
     assertEquals(valid.length, mempool.byteSize());
   }
 
-  // ---- (ii) an evicted parent's output cannot be spent by a later child --------------------------
+  // ---- (ii) an evicted parent's output cannot be spent by a later child
+  // --------------------------
 
   @Test
   void evictedParentOutputIsNotSpendableByALaterChild() {
@@ -181,8 +183,10 @@ final class Regression_pool01_evict_after_validate {
 
     byte[] child = stx(new Transaction.Input(parentId, 0)); // spends the parent's output
     byte[] childId = txidOf(child);
-    // Making room can only be done by evicting the parent, on which the child depends — so the child
-    // must be hard-rejected, never displaced-then-admitted against a stale overlay. Pre-fix, admit()
+    // Making room can only be done by evicting the parent, on which the child depends — so the
+    // child
+    // must be hard-rejected, never displaced-then-admitted against a stale overlay. Pre-fix,
+    // admit()
     // evicted the parent, left its output in the overlay, and admitted the child spending it.
     assertInstanceOf(
         Mempool.Rejected.class,

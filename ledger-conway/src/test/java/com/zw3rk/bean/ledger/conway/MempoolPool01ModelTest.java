@@ -38,21 +38,21 @@ import org.junit.jupiter.api.Test;
 
 /**
  * POOL-01 (finding A2) acceptance test — the mempool as a pure decision. A deliberately slow,
- * obviously-correct reference model of the mempool is driven in lock-step with the production {@link
- * Mempool} through randomized admit / remove / revalidate sequences; after <em>every</em> step the
- * two are asserted to agree on the admit verdict, the held set (size, bytes, arrival order) and — the
- * heart of POOL-01 — the <b>working overlay</b>: {@code working == replay(held)} for every relevant
- * input. Two POOL-01 hazards are additionally pinned directly: (i) an invalid admission evicts
- * nothing; (ii) an evicted parent's output does not linger in the overlay.
+ * obviously-correct reference model of the mempool is driven in lock-step with the production
+ * {@link Mempool} through randomized admit / remove / revalidate sequences; after <em>every</em>
+ * step the two are asserted to agree on the admit verdict, the held set (size, bytes, arrival
+ * order) and — the heart of POOL-01 — the <b>working overlay</b>: {@code working == replay(held)}
+ * for every relevant input. Two POOL-01 hazards are additionally pinned directly: (i) an invalid
+ * admission evicts nothing; (ii) an evicted parent's output does not linger in the overlay.
  *
- * <p>This lives in the {@code com.zw3rk.bean.ledger.conway} package (not {@code regression}) so
- * it can use the package-private {@link Mempool#resolvesInWorking} seam that exposes the overlay for
- * the {@code working == replay(held)} invariant. The behavioural black-box regressions are in {@code
- * regression.Regression_pool01_evict_after_validate}.
+ * <p>This lives in the {@code com.zw3rk.bean.ledger.conway} package (not {@code regression})
+ * so it can use the package-private {@link Mempool#resolvesInWorking} seam that exposes the overlay
+ * for the {@code working == replay(held)} invariant. The behavioural black-box regressions are in
+ * {@code regression.Regression_pool01_evict_after_validate}.
  *
- * <p>Tx universe: single-input / single-output, ada-only, exact value conservation (fee 0), spending
- * a no-credential (Byron/bootstrap header {@code 0x80}) output so a child chains onto a parent with
- * no witness. Every standalone tx has the same byte length, so validity reduces to
+ * <p>Tx universe: single-input / single-output, ada-only, exact value conservation (fee 0),
+ * spending a no-credential (Byron/bootstrap header {@code 0x80}) output so a child chains onto a
+ * parent with no witness. Every standalone tx has the same byte length, so validity reduces to
  * input-resolvability and a byte budget is an integer multiple of that length. Full-validation mode
  * (a live base is present) drives the real {@code admit(byte[])} path.
  */
@@ -132,8 +132,10 @@ final class MempoolPool01ModelTest {
     assertFalse(
         mempool.resolvesInWorking(new Transaction.Input(parentId, 0)),
         "an evicted parent's output must not linger in the working overlay");
-    // ...and b0, which the evicted parent had spent, is available again once the overlay is rebuilt.
-    assertTrue(mempool.resolvesInWorking(b0), "the evicted parent's spent input is freed on rebuild");
+    // ...and b0, which the evicted parent had spent, is available again once the overlay is
+    // rebuilt.
+    assertTrue(
+        mempool.resolvesInWorking(b0), "the evicted parent's spent input is freed on rebuild");
   }
 
   // ---- (iii) reference-model equivalence + working == replay(held) after every sequence ---------
@@ -223,9 +225,11 @@ final class MempoolPool01ModelTest {
     for (Mempool.Tx tx : mempool.snapshot()) {
       implOrder.add(HEX.formatHex(tx.transaction().txId()));
     }
-    assertEquals(new ArrayList<>(model.held.keySet()), implOrder, "held ids + arrival order" + where);
+    assertEquals(
+        new ArrayList<>(model.held.keySet()), implOrder, "held ids + arrival order" + where);
 
-    // POOL-01 invariant (iii): the impl's working overlay is exactly a fresh replay of the held set.
+    // POOL-01 invariant (iii): the impl's working overlay is exactly a fresh replay of the held
+    // set.
     Set<Transaction.Input> expected = model.workingKeys();
     for (Transaction.Input in : probes) {
       assertEquals(
@@ -236,10 +240,10 @@ final class MempoolPool01ModelTest {
   }
 
   /**
-   * A deliberately simple, slow reference mempool over the same tx universe. Each held tx spends one
-   * input and produces one output {@code Input(txid, 0)}; validity reduces to input-resolvability
-   * (value conserves by construction). Mirrors the impl's admit decision (validate-then-evict, pure
-   * over a snapshot), remove, and revalidate.
+   * A deliberately simple, slow reference mempool over the same tx universe. Each held tx spends
+   * one input and produces one output {@code Input(txid, 0)}; validity reduces to
+   * input-resolvability (value conserves by construction). Mirrors the impl's admit decision
+   * (validate-then-evict, pure over a snapshot), remove, and revalidate.
    */
   private static final class MempoolModel {
     private final Set<Transaction.Input> base;

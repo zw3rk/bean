@@ -23,6 +23,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -689,32 +690,228 @@ public final class Mempool {
       }
       return observed(standaloneTxCbor, txId, new Accepted(txId), TxObserver.Verdict.ACCEPTED);
     }
-    if (!evictToFit(tx.size())) {
-      // Only reachable when the tx alone exceeds the whole budget (eviction cannot make room).
+    // POOL-01: admission is a PURE decision over the current state — the candidate is validated
+    // BEFORE any eviction, and a rejection leaves the mempool bit-for-bit unchanged (membership,
+    // the
+    // working overlay, the byte count, and origin/age metadata). Eviction (the #135 anti-wedge)
+    // runs
+    // only once the candidate has PASSED, and in full mode it rebuilds the working overlay so an
+    // evicted transaction's outputs cannot linger and be spent by a later child. This closes the
+    // two
+    // POOL-01 hazards: (i) an unauthenticated eviction primitive (evict valid txs, then reject an
+    // invalid one), and (ii) a stale overlay after eviction.
+    if (bytes + tx.size() <= maxBytes) {
+      // Fits without eviction. validate() runs every check before mutating the working overlay, so
+      // a
+      // rejection leaves the overlay — and all other state — untouched; on success it applies the
+      // candidate's UTxO delta, which store() then records. No eviction is ever attempted here.
+      Optional<Result> rejected = rejectionOf(tx, txId, standaloneTxCbor);
+      if (rejected.isPresent()) {
+        return rejected.get();
+      }
+      store(tx, txId, localOrigin);
+      return observed(standaloneTxCbor, txId, new Accepted(txId), TxObserver.Verdict.ACCEPTED);
+    }
+    // The byte budget requires making room (#135). Full-validation mode must rebuild the working
+    // overlay from the surviving set, so it decides on a scratch overlay and commits only once the
+    // candidate has passed (failure modes i and ii); the whole decision is in admitWithEviction.
+    if (fullValidation && validationBase != null) {
+      return admitWithEviction(tx, txId, localOrigin, standaloneTxCbor);
+    }
+    // Relaxed (witness-only) mode has no UTxO overlay, so a simple validate-then-evict is correct
+    // and
+    // state-preserving on reject: reject outright if the candidate alone can never fit (so eviction
+    // is never attempted for a doomed submission), then validate first (a reject evicts nothing),
+    // and
+    // only then evict the oldest to make room. tx.size() <= maxBytes here, so evictToFit succeeds.
+    if (tx.size() > maxBytes) {
       return observed(
           standaloneTxCbor,
           txId,
           new Rejected("mempool byte budget exceeded (" + maxBytes + ")"),
           TxObserver.Verdict.RESOURCE);
     }
+    Optional<Result> rejected = rejectionOf(tx, txId, standaloneTxCbor);
+    if (rejected.isPresent()) {
+      return rejected.get();
+    }
+    evictToFit(tx.size());
+    store(tx, txId, localOrigin);
+    return observed(standaloneTxCbor, txId, new Accepted(txId), TxObserver.Verdict.ACCEPTED);
+  }
+
+  /**
+   * POOL-01 helper: run {@link #validate} and, on a rejection, build the <em>observed</em> {@link
+   * Rejected} result; {@link Optional#empty()} means the candidate is admissible. Shared by the
+   * no-eviction and relaxed-eviction admit paths so both surface a rejection identically (observer
+   * verdict + structured error). validate() runs all checks before mutating, so a rejection leaves
+   * the working overlay and every other field untouched. Runs under the monitor.
+   */
+  private Optional<Result> rejectionOf(Tx tx, byte[] txId, byte[] rawTx) {
     try {
       Optional<Reject> reason = validate(tx);
       if (reason.isPresent()) {
-        return observed(
-            standaloneTxCbor,
-            txId,
-            new Rejected(reason.get().message(), reason.get().structured()),
-            TxObserver.Verdict.INVALID);
+        return Optional.of(
+            observed(
+                rawTx,
+                txId,
+                new Rejected(reason.get().message(), reason.get().structured()),
+                TxObserver.Verdict.INVALID));
       }
+      return Optional.empty();
     } catch (RuntimeException e) {
+      return Optional.of(
+          observed(
+              rawTx,
+              txId,
+              new Rejected("internal validation error: " + e.getMessage()),
+              TxObserver.Verdict.INVALID));
+    }
+  }
+
+  /**
+   * POOL-01 full-validation admission under capacity pressure (#135), computed as a pure decision
+   * and committed atomically. The candidate is validated against a SCRATCH overlay carrying only
+   * the survivors of an oldest-first eviction; instance state (the held set, working overlay, byte
+   * count, TTL/origin metadata) is not mutated until the candidate passes, so a rejection evicts
+   * nothing and preserves the mempool bit-for-bit (failure mode i). On success the scratch overlay
+   * — a fresh replay of the survivors plus the candidate over the live base — becomes the working
+   * overlay, so an evicted transaction's outputs cannot linger (failure mode ii). It prefers a
+   * hard-reject over displacing a transaction the candidate depends on: if room can only be freed
+   * by evicting an ancestor of the candidate, the candidate fails validation against the survivor
+   * overlay and is rejected, leaving the held set intact. Runs under the caller's monitor (invoked
+   * only from {@link #admit}).
+   */
+  private Result admitWithEviction(Tx tx, byte[] txId, boolean localOrigin, byte[] rawTx) {
+    // 1. Choose the survivor suffix: evict the oldest held txs (arrival order) until the rest plus
+    //    the candidate fit the byte budget. Computed over locals — nothing is mutated yet.
+    List<Tx> held = new ArrayList<>(accepted.values()); // oldest first
+    long survivorBytes = bytes;
+    int firstSurvivor = 0;
+    while (firstSurvivor < held.size() && survivorBytes + tx.size() > maxBytes) {
+      survivorBytes -= held.get(firstSurvivor).size();
+      firstSurvivor++;
+    }
+    if (survivorBytes + tx.size() > maxBytes) {
+      // Even evicting the whole mempool cannot fit the candidate (it alone exceeds the budget).
       return observed(
-          standaloneTxCbor,
+          rawTx,
+          txId,
+          new Rejected("mempool byte budget exceeded (" + maxBytes + ")"),
+          TxObserver.Verdict.RESOURCE);
+    }
+
+    // 2. Replay the survivor suffix over the live base into a scratch overlay, cascade-dropping any
+    //    survivor orphaned by an evicted ancestor (its inputs no longer resolve). These txs already
+    //    passed full validation, so only input-resolvability is re-checked here — no
+    // crypto/fee/etc.
+    OverlayUtxoMap scratch = new OverlayUtxoMap(validationBase);
+    List<Tx> kept = new ArrayList<>(held.size() - firstSurvivor);
+    for (Tx survivor : held.subList(firstSurvivor, held.size())) {
+      if (resolves(survivor.transaction(), scratch)) {
+        applyDeltaTo(scratch, survivor.transaction());
+        kept.add(survivor);
+      }
+      // else: orphaned by an evicted ancestor — cascade-drop (do not replay its delta).
+    }
+
+    // 3. Validate the candidate against the survivor overlay. Point the instance validator/working
+    // at
+    //    the scratch so validate() (including phase-2) runs against exactly the survivor set; keep
+    // it
+    //    on acceptance (it becomes the committed overlay), restore it on rejection — which must be
+    //    fully state-preserving, and nothing else has been touched.
+    Map<Transaction.Input, UtxoEntry> savedWorking = this.working;
+    LedgerValidator savedValidator = this.validator;
+    this.working = scratch;
+    this.validator =
+        pparams == null
+            ? new LedgerValidator(scratch)
+            : new LedgerValidator(scratch, pparams, networkId, slotTime);
+    Optional<Reject> reject;
+    try {
+      reject = validate(tx); // applies the candidate's delta to `scratch` on success
+    } catch (RuntimeException e) {
+      this.working = savedWorking;
+      this.validator = savedValidator;
+      return observed(
+          rawTx,
           txId,
           new Rejected("internal validation error: " + e.getMessage()),
           TxObserver.Verdict.INVALID);
     }
-    store(tx, txId, localOrigin);
-    return observed(standaloneTxCbor, txId, new Accepted(txId), TxObserver.Verdict.ACCEPTED);
+    if (reject.isPresent()) {
+      this.working = savedWorking; // reject: discard the scratch overlay, restore — nothing changed
+      this.validator = savedValidator;
+      return observed(
+          rawTx,
+          txId,
+          new Rejected(reject.get().message(), reject.get().structured()),
+          TxObserver.Verdict.INVALID);
+    }
+
+    // 4. Commit atomically: the survivors plus the candidate become the held set, the scratch
+    // overlay
+    //    (now carrying the candidate's delta) is the working overlay, and byte count + metadata are
+    //    republished together.
+    commitEvictionAdmit(kept, tx, txId, localOrigin);
+    return observed(rawTx, txId, new Accepted(txId), TxObserver.Verdict.ACCEPTED);
+  }
+
+  /**
+   * POOL-01 commit for {@link #admitWithEviction}: replace the held set with {@code kept} (the
+   * surviving transactions, arrival order) followed by the newly-admitted {@code tx}, prune the
+   * TTL/origin metadata of every evicted transaction, and recompute the byte count — together, so
+   * the published state (held set, the working overlay already set by the caller, bytes, metadata)
+   * is consistent. Survivors keep their original first-admission TTL slot and local-origin flag;
+   * each evicted transaction is traced. Runs under the monitor.
+   */
+  private void commitEvictionAdmit(List<Tx> kept, Tx tx, byte[] txId, boolean localOrigin) {
+    String cId = HEX.formatHex(txId);
+    Set<String> keptIds = new HashSet<>((kept.size() * 2) + 1);
+    for (Tx survivor : kept) {
+      keptIds.add(HEX.formatHex(survivor.transaction().txId()));
+    }
+    // Prune metadata for every evicted (held-but-not-kept) transaction and trace it.
+    for (String heldId : List.copyOf(accepted.keySet())) {
+      if (!keptIds.contains(heldId)) {
+        localOriginIds.remove(heldId);
+        admittedAtSlot.remove(heldId);
+        if (TRACE) {
+          trace("EVICT txid=" + shortId(heldId) + " (capacity pressure, post-validation)");
+        }
+      }
+    }
+    // Rebuild the held map in arrival order: survivors, then the new tx; recompute bytes from it.
+    clearAccepted();
+    long total = 0;
+    for (Tx survivor : kept) {
+      putAccepted(HEX.formatHex(survivor.transaction().txId()), survivor);
+      total += survivor.size();
+    }
+    putAccepted(cId, tx);
+    total += tx.size();
+    this.bytes = total;
+    // New-tx metadata (mirrors store()): TTL clock + optional local-origin, then wake diffusers.
+    admittedAtSlot.put(cId, effectiveSlot());
+    if (localOrigin) {
+      localOriginIds.add(cId);
+    }
+    changeVersion++;
+    notifyAll();
+    if (TRACE && !rebuilding) {
+      trace(
+          "INSERT(evict) txid="
+              + shortId(cId)
+              + " origin="
+              + (localOrigin ? "local" : "relayed")
+              + " kept="
+              + kept.size()
+              + " size→"
+              + accepted.size()
+              + " bytes="
+              + bytes);
+    }
   }
 
   /**
@@ -1094,12 +1291,58 @@ public final class Mempool {
    * the produced entries match the block path byte-for-byte.
    */
   private void applyDelta(Transaction tx) {
+    applyDeltaTo(working, tx);
+  }
+
+  /**
+   * Replay a transaction's UTxO state transition onto {@code overlay} — spend its inputs, produce
+   * its outputs — <b>without</b> re-running validation (POOL-1/POOL-01; the tx already passed).
+   * Reuses {@link LedgerValidator#entryOf} so the produced entries match the block path
+   * byte-for-byte. Used both for the live working overlay and for the POOL-01 scratch/rebuild
+   * overlays.
+   */
+  private static void applyDeltaTo(Map<Transaction.Input, UtxoEntry> overlay, Transaction tx) {
     for (Transaction.Input input : tx.inputs()) {
-      working.remove(input);
+      overlay.remove(input);
     }
     List<Transaction.Output> outputs = tx.outputs();
     for (int i = 0; i < outputs.size(); i++) {
-      working.put(new Transaction.Input(tx.txId(), i), LedgerValidator.entryOf(outputs.get(i)));
+      overlay.put(new Transaction.Input(tx.txId(), i), LedgerValidator.entryOf(outputs.get(i)));
+    }
+  }
+
+  /**
+   * POOL-01: whether every input of {@code tx} resolves in {@code overlay} — the cheap survivor
+   * replay check (a survivor whose ancestor was evicted no longer resolves and is cascade-dropped).
+   */
+  private static boolean resolves(Transaction tx, Map<Transaction.Input, UtxoEntry> overlay) {
+    for (Transaction.Input input : tx.inputs()) {
+      if (!overlay.containsKey(input)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * POOL-01: rebuild the working overlay (and its validator) as a fresh replay of the held set over
+   * the live base, restoring the invariant {@code working == replay(accepted over validationBase)}.
+   * Called after a structural change to the held set that does not itself replay deltas ({@link
+   * #remove}), so a removed/evicted transaction's outputs cannot linger in the overlay and be spent
+   * by a later child (failure mode ii). A no-op in relaxed mode (no overlay). Runs under the
+   * monitor.
+   */
+  private void rebuildWorkingOverlay() {
+    if (!fullValidation || validationBase == null) {
+      return; // relaxed mode: no UTxO overlay to maintain
+    }
+    this.working = new OverlayUtxoMap(validationBase);
+    this.validator =
+        pparams == null
+            ? new LedgerValidator(working)
+            : new LedgerValidator(working, pparams, networkId, slotTime);
+    for (Tx tx : accepted.values()) {
+      applyDeltaTo(working, tx.transaction());
     }
   }
 
@@ -1138,9 +1381,15 @@ public final class Mempool {
         drainedAtTip.put(idHex, new Drained(tx, confirmingSlot, local));
       }
     }
+    // drift (defect B): housekeep the drained-tx re-admit buffer (independent of `working`/`accepted`).
     evictSettledDrained();
-    if (TRACE && removed > 0) {
-      trace("REMOVE n=" + removed + " (drained/landed) size→" + accepted.size());
+    if (removed > 0) {
+      // POOL-01 (A2): keep working == replay(held), so a removed transaction's outputs cannot linger
+      // in the overlay and be spent by a later child (failure mode ii). A no-op in relaxed mode.
+      rebuildWorkingOverlay();
+      if (TRACE) {
+        trace("REMOVE n=" + removed + " (drained/landed) size→" + accepted.size());
+      }
     }
   }
 
@@ -1471,9 +1720,14 @@ public final class Mempool {
    * evicting the OLDEST held transactions (arrival order, the first {@code accepted} entry), so a
    * full mempool can never permanently reject new submits. Bounded by {@link #MAX_EVICTIONS} and by
    * the mempool emptying; returns true once there is room. A single tx larger than {@code maxBytes}
-   * can never fit and returns false (the caller then rejects it, unchanged). Runs under the
-   * caller's monitor (invoked only from the synchronized {@link #admit}). Like {@link #remove}, it
-   * does not rebuild the working overlay — the next {@link #revalidate} reconciles it.
+   * can never fit and returns false. Runs under the caller's monitor.
+   *
+   * <p>POOL-01: this is the <b>relaxed-mode</b> eviction path only (no UTxO overlay to maintain),
+   * and the {@link #admit} caller now runs it strictly <em>after</em> the candidate has validated
+   * and after checking the candidate is not larger than the whole budget — so it never evicts to
+   * fit a transaction that is then rejected. Full-validation eviction goes through {@link
+   * #admitWithEviction}, which decides on a scratch overlay and rebuilds the working overlay on
+   * commit (so an evicted parent's outputs cannot linger).
    *
    * <p>This deliberately deviates from cardano-node (which hard-rejects when full): it is a
    * defensive safety net, secondary to the follow-path drain ({@code MempoolPruneBlockSink}, #133)
