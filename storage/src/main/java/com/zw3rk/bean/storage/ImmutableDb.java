@@ -407,6 +407,13 @@ public final class ImmutableDb implements AutoCloseable {
     tip = entry;
   }
 
+  // Upper bound on the inflight-drain spin in dropSegment. A retired segment's reads are lock-free
+  // and finish in microseconds, so this is normally reached in a handful of iterations; the cap only
+  // engages when a read is wedged (e.g. a sick disk). Sized generously (~16.7M PAUSE hints, order
+  // 100 ms) so a merely-slow healthy read still drains before we give up, while a truly stuck one is
+  // bounded rather than pinning the store monitor forever (LOWLVL-12).
+  private static final int MAX_DRAIN_SPINS = 1 << 24;
+
   /** Drop one segment: remove its blocks, unhook it, then retire → drain reads → close → unlink. */
   private long dropSegment(Segment seg) {
     long count = 0;
@@ -419,12 +426,34 @@ public final class ImmutableDb implements AutoCloseable {
     }
     segments.remove(seg.id());
     seg.retire();
-    while (seg.inflight() > 0) {
-      Thread.onSpinWait(); // brief: reads are fast and no new ones can start once unhooked
+    if (awaitInflightDrained(seg)) {
+      seg.close(); // reads drained — release the fd, then unlink to free the segment's disk space
+      seg.delete();
     }
-    seg.close(); // release the fd, then unlink — frees the segment's disk space
-    seg.delete();
+    // else: a read is wedged past the drain bound (a sick disk). Leave the mapping — one leaked
+    // segment fd/file — rather than close the channel under an in-flight read, or, far worse, spin
+    // forever here under the store monitor and freeze every append (LOWLVL-12). The segment is
+    // already unhooked from `segments` and its blocks removed from the indices, so the store stays
+    // consistent and usable; only its file lingers until process exit.
     return count;
+  }
+
+  /**
+   * Wait, bounded, for a retired segment's in-flight reads to drain, returning whether they did.
+   * {@link #dropSegment} runs under the store monitor ({@link #pruneBelow} is {@code synchronized}),
+   * so an unbounded spin would let one read stalled on a sick disk pin the monitor forever and
+   * freeze every {@link #append} (LOWLVL-12). Bounded like {@link LsmUtxoStore}'s run-close drain
+   * ({@code closeQuietly}): past {@link #MAX_DRAIN_SPINS} the caller leaves the mapping rather than
+   * freeze the store.
+   */
+  private static boolean awaitInflightDrained(Segment seg) {
+    for (int spins = 0; spins < MAX_DRAIN_SPINS; spins++) {
+      if (seg.inflight() == 0) {
+        return true; // drained — safe to close and unlink
+      }
+      Thread.onSpinWait(); // brief: reads are fast and no new ones can start once retired
+    }
+    return false; // a read is wedged; leave the mapping rather than spin forever under the monitor
   }
 
   /**
