@@ -50,6 +50,12 @@ for net in $RELAY_NETWORKS; do
   upstream=$(printenv "${up}_UPSTREAM" 2>/dev/null || true)
   vkey=$(printenv "${up}_POOL_COLD_VKEY" 2>/dev/null || true)
   netmagic=$(printenv "${up}_MAGIC" 2>/dev/null || true)
+  # Per-net tx-buffer cap: prefer <NET>_TX_BUFFER_MAX_BYTES (so one net — e.g. leios, whose blocks
+  # differ — can be tuned independently), falling back to the global RELAY_TX_BUFFER_MAX_BYTES. This
+  # is the one item the leios entrypoint expressed that the generic loop did not (both 8388608 today,
+  # so the fallback is byte-identical to the prior behaviour).
+  txbuf=$(printenv "${up}_TX_BUFFER_MAX_BYTES" 2>/dev/null || true)
+  : "${txbuf:=$RELAY_TX_BUFFER_MAX_BYTES}"
 
   if [ -z "$listen" ]; then
     printf '✗ %s_LISTEN is unset — the public fan-out port peers fetch the %s chain on.\n' "$up" "$net" >&2
@@ -98,10 +104,10 @@ for net in $RELAY_NETWORKS; do
 
   # Upstream role: the producer dials IN (upstream-listen, topology i — default) OR we dial it (upstream).
   if [ -n "$ulisten" ]; then
-    spec="${net}:listen=${listen},upstream-listen=${ulisten},pool-cold-vkey=${vkey},swarm,body-store=disk,body-dir=/data/${net},tx-buffer-max-bytes=${RELAY_TX_BUFFER_MAX_BYTES}${adv}${mag}${boot}${pp}"
+    spec="${net}:listen=${listen},upstream-listen=${ulisten},pool-cold-vkey=${vkey},swarm,body-store=disk,body-dir=/data/${net},tx-buffer-max-bytes=${txbuf}${adv}${mag}${boot}${pp}"
     role="upstream-listen ${ulisten}"
   elif [ -n "$upstream" ]; then
-    spec="${net}:listen=${listen},upstream=${upstream},pool-cold-vkey=${vkey},swarm,body-store=disk,body-dir=/data/${net},tx-buffer-max-bytes=${RELAY_TX_BUFFER_MAX_BYTES}${adv}${mag}${boot}${pp}"
+    spec="${net}:listen=${listen},upstream=${upstream},pool-cold-vkey=${vkey},swarm,body-store=disk,body-dir=/data/${net},tx-buffer-max-bytes=${txbuf}${adv}${mag}${boot}${pp}"
     role="upstream ${upstream}"
   else
     printf '✗ neither %s_UPSTREAM_LISTEN nor %s_UPSTREAM is set for %s — the producer must either dial IN\n' "$up" "$up" "$net" >&2
