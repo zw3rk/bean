@@ -472,8 +472,13 @@ final class BuiltinCbor {
     long len = decodeCborLength(cbor, lenRef, additional);
     pos = lenRef[0];
 
-    if (pos + len > cbor.length) {
-      throw new IllegalArgumentException("CBOR bytestring truncated");
+    // The CBOR length is UNSIGNED-64. decodeCborLength returns it as a signed long, so a header with
+    // the high bit set (e.g. 0x5b 80 00 00 00 7f ff ff ff) yields a negative `len`; the old guard
+    // `pos + len > cbor.length` then underflowed and passed, and `new byte[(int) len]` allocated the
+    // low 32 bits (~2 GB) → OutOfMemoryError. Reject before allocating: a negative (i.e. ≥2^63) length
+    // and any length exceeding the remaining bytes. (C1 / DOS-01; mirrors CborReader's bounds check.)
+    if (len < 0 || Long.compareUnsigned(len, cbor.length - pos) > 0) {
+      throw new IllegalArgumentException("CBOR bytestring length out of bounds: " + len);
     }
 
     byte[] result = new byte[(int) len];

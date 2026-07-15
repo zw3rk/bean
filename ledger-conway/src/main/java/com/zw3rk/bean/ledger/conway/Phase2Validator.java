@@ -171,7 +171,12 @@ public final class Phase2Validator {
         CekMachine.EvalResult result = CekMachine.evaluateWithinBudget(applied, cost);
         totalCpu += result.budget().cpu();
         totalMem += result.budget().memory();
-      } catch (Exception e) {
+      } catch (Throwable e) {
+        // Fail CLOSED on ANY throwable, not just Exception (C1 / PLUTUS-3). The decode + eval run on
+        // the DeepStack, which rethrows Error, so a residual OutOfMemoryError / StackOverflowError
+        // from an adversarial script would otherwise ESCAPE a `catch (Exception)` and abort the whole
+        // block/mempool validation instead of failing just this redeemer. Marking the redeemer failed
+        // (allValid=false) treats the pathological script exactly as an invalid one.
         errors.add(
             "redeemer "
                 + i
@@ -407,7 +412,7 @@ public final class Phase2Validator {
       Map<Transaction.Input, UtxoEntry> utxo,
       SlotTime slotTime,
       int protocolMajor,
-      Exception err) {
+      Throwable err) {
     String dir = System.getProperty("cardano.bean.phase2.capture");
     WitnessSet.Redeemer.Tag tag = redeemer.tag();
     boolean wanted = tag == WitnessSet.Redeemer.Tag.MINT || tag == WitnessSet.Redeemer.Tag.SPEND;
