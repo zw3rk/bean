@@ -31,6 +31,7 @@ import com.zw3rk.bean.wallet.node.WalletSubmitter;
 import com.zw3rk.bean.wallet.state.MempoolUtxos;
 import com.zw3rk.bean.wallet.state.MempoolView;
 import com.zw3rk.bean.wallet.state.WalletFxStore;
+import java.math.BigDecimal;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HexFormat;
@@ -216,7 +217,7 @@ final class SendPanel {
   private void updateSummary() {
     long sendLovelace;
     try {
-      sendLovelace = (long) (Double.parseDouble(amountField.getText().trim()) * 1_000_000L);
+      sendLovelace = adaToLovelace(amountField.getText());
     } catch (NumberFormatException e) {
       feeLabel.setText("~" + ada(ESTIMATED_FEE_LOVELACE));
       newBalanceLabel.setText("—");
@@ -257,7 +258,7 @@ final class SendPanel {
     }
     long lovelace;
     try {
-      lovelace = (long) (Double.parseDouble(amountField.getText().trim()) * 1_000_000L);
+      lovelace = adaToLovelace(amountField.getText());
     } catch (NumberFormatException e) {
       return Optional.empty();
     }
@@ -306,7 +307,7 @@ final class SendPanel {
     }
     long lovelace;
     try {
-      lovelace = (long) (Double.parseDouble(amountField.getText().trim()) * 1_000_000L);
+      lovelace = adaToLovelace(amountField.getText());
     } catch (NumberFormatException e) {
       log("Invalid amount.");
       return;
@@ -564,6 +565,30 @@ final class SendPanel {
 
   private static String ada(long lovelace) {
     return com.zw3rk.bean.wallet.state.WalletState.formatAda(lovelace);
+  }
+
+  /**
+   * Convert an ADA amount (decimal text) to an exact lovelace count. Uses {@link BigDecimal} so no
+   * lovelace is lost to binary floating point — {@code (long)(Double.parseDouble("4.10")*1_000_000)}
+   * truncates to {@code 4_099_999} because {@code 4.10} has no exact {@code double} — whereas
+   * {@code "4.10"} here is exactly {@code 4_100_000}. Rejects an amount finer than one lovelace
+   * (more than 6 fractional digits) rather than silently truncating it.
+   *
+   * @throws NumberFormatException if the text is not a valid decimal, or is not a whole number of
+   *     lovelace / is out of {@code long} range (the {@link BigDecimal} {@link ArithmeticException}
+   *     is wrapped so callers keep a single {@code catch}).
+   */
+  static long adaToLovelace(String text) {
+    try {
+      // movePointRight(6): ADA has 6 decimal places, so shifting the point right by six yields the
+      // lovelace count exactly. longValueExact throws if any sub-lovelace remainder survives (>6
+      // fractional digits) or the value overflows a long — reject, never truncate.
+      return new BigDecimal(text.trim()).movePointRight(6).longValueExact();
+    } catch (ArithmeticException e) {
+      // Sub-lovelace precision or out-of-range: surface as the same NumberFormatException the
+      // callers already handle for malformed input, so there is a single failure path.
+      throw new NumberFormatException("amount is not a whole number of lovelace: " + text);
+    }
   }
 
   /**
