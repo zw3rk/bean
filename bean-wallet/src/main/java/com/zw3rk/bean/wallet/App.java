@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.wallet;
 
+import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.network.protocols.localtxsubmission.LocalTxSubmissionClient;
@@ -36,6 +37,7 @@ import com.zw3rk.bean.wallet.node.LocalStateQueryClient;
 import com.zw3rk.bean.wallet.state.WalletState;
 import com.zw3rk.bean.wallet.state.WalletStore;
 import com.zw3rk.bean.wallet.ui.WalletUiApp;
+import java.lang.foreign.MemorySegment;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.HexFormat;
@@ -134,9 +136,39 @@ public final class App {
    * match the node's network: a stock node / cardano-bean refuses an N2C handshake whose magic
    * differs (e.g. the magic-164 Leios testnet needs {@code --magic 164}).
    */
-  private static long argMagic(String[] args) {
+  static long argMagic(String[] args) {
     String v = argValue(args, "--magic");
     return v == null ? 2 : Long.parseLong(v);
+  }
+
+  /**
+   * Slots to add to the current tip for a transaction's time-to-live — ~2h at one slot/second
+   * (preview/preprod/mainnet Shelley+). A TTL is a slot, not a wall-clock time.
+   */
+  static final long TTL_SLOTS = 7200;
+
+  /**
+   * The tip slot from a GetChainPoint result: the point is {@code []} (origin) or {@code [slot,
+   * hash]}. Returns 0 at origin or when the bytes are not a 2-element point.
+   */
+  static long parseTipSlot(byte[] chainPointCbor) {
+    if (chainPointCbor == null || chainPointCbor.length == 0) {
+      return 0;
+    }
+    CborReader r = new CborReader(MemorySegment.ofArray(chainPointCbor));
+    if (r.peekMajorType() == 4 && r.readArrayHeader() == 2) {
+      return r.readUInt();
+    }
+    return 0;
+  }
+
+  /**
+   * A transaction's TTL as a real future slot: the current tip slot plus {@link #TTL_SLOTS}. The
+   * TTL field of a Cardano tx body is a slot number; passing wall-clock epoch-seconds (the old bug)
+   * put it ~1.78e9 slots ahead — effectively no TTL, so a stuck tx never expired.
+   */
+  static long ttlForTip(long tipSlot) {
+    return tipSlot + TTL_SLOTS;
   }
 
   private static String argMnemonic(String[] args, String flag) {
@@ -259,10 +291,15 @@ public final class App {
       return;
     }
 
-    try (BeanConnection conn = BeanConnection.connect(Path.of(socketPath), 2);
+    try (BeanConnection conn = BeanConnection.connect(Path.of(socketPath), argMagic(args));
         LocalStateQueryClient qClient = new LocalStateQueryClient(conn.queryChannel())) {
       System.out.printf("Connected to bean node at %s%n", socketPath);
       HdWallet wallet = HdWallet.fromMnemonic(mnemonic);
+
+      // The TTL is a SLOT: derive it from the node's current tip (tip + ~2h of slots). The old code
+      // passed System.currentTimeMillis()/1000 here — epoch-seconds ~1.78e9 — so the TTL sat ~1.7
+      // billion slots ahead of the tip and the 2h expiry was a no-op.
+      long ttlSlot = ttlForTip(parseTipSlot(qClient.query(LocalStateQueryClient.getChainPointQuery())));
 
       CborWriter addrSet = new CborWriter();
       addrSet.writeArrayHeader(20);
@@ -298,7 +335,7 @@ public final class App {
               changeAddrBytes,
               TransactionBuilder.DEFAULT_MIN_FEE_A,
               TransactionBuilder.DEFAULT_MIN_FEE_B,
-              System.currentTimeMillis() / 1000 + 7200);
+              ttlSlot);
       if (!(result instanceof BuildResult.Built ok)) {
         System.err.println(
             switch (result) {
