@@ -28,9 +28,11 @@ import java.util.OptionalInt;
 /**
  * The Leios voting committee for an epoch. Selection covers the coverage target {@code σ_c} by
  * cumulative stake (the Fait-Accompli truncation — with {@code σ_c = 1/1}, the live Musashi respin
- * setting, <b>every</b> staked pool is on the committee: the upstream "everyone votes" scheme,
- * {@code mkCommitteeEveryoneVotes} over {@code nesPd}). There is <b>no per-EB lottery</b> —
- * selection is deterministic from the epoch-boundary stake distribution.
+ * setting, <b>every</b> {@code nesPd} entry is on the committee, zero-stake entries included: the
+ * upstream "everyone votes" scheme, {@code mkCommitteeEveryoneVotes} over {@code nesPd}, applies no
+ * truncation and {@code calculatePoolDistr'} seats any snapshot pool with {@code spssNumDelegators
+ * > 0} even at stake 0 — WP12). There is <b>no per-EB lottery</b> — selection is deterministic
+ * from the epoch-boundary stake distribution.
  *
  * <p><b>voter_id order (Musashi respin, prototype-2026w27).</b> A member's {@code voter_id} is its
  * index in the committee sorted <b>ASCENDING by stake weight</b> (normalized weight orders exactly
@@ -89,15 +91,21 @@ public final class LeiosCommittee {
 
   /**
    * Select the committee covering at least the fraction {@code sigmaNum/sigmaDen} of total active
-   * stake — with {@code σ_c = 1/1} (the live respin setting) that is <em>every</em> staked pool
-   * ("everyone votes"). {@code distribution} need not be sorted; duplicate pool ids (⇒ duplicate
-   * derived voting vkeys) are dropped keeping the <b>first occurrence</b> (upstream {@code nubBy},
-   * first wins); pools with zero stake never enter the committee ({@code nesPd} carries none). The
-   * coverage fraction must lie in {@code (0, 1]}.
+   * stake. With {@code σ_c = 1/1} (the live respin setting) <b>every distribution entry is
+   * seated</b> — the upstream "everyone votes" scheme applies NO truncation over {@code nesPd}
+   * ({@code mkCommitteeEveryoneVotes}), and {@code nesPd} DOES carry zero-stake entries: {@code
+   * calculatePoolDistr'} seats every snapshot pool with {@code spssNumDelegators > 0} even at
+   * stake 0 (WP12 — the live Musashi committee's seat 0 is a pool with {@code active_stake = 0};
+   * dropping it shifted every positional {@code voter_id} above it and no vote verified in either
+   * direction). {@code distribution} need not be sorted; duplicate pool ids (⇒ duplicate derived
+   * voting vkeys) are dropped keeping the <b>first occurrence</b> (upstream {@code nubBy}, first
+   * wins). The coverage fraction must lie in {@code (0, 1]}.
    *
-   * <p>Coverage still selects the <em>largest</em>-stake pools first (the Fait-Accompli
-   * truncation), but the selected members' {@code voter_id}s are assigned in the respin order:
-   * stake <b>ascending</b>, ties in ascending unsigned pool-id byte order (see the class doc).
+   * <p>With {@code σ_c < 1} (a Fait-Accompli truncation — no upstream counterpart yet, the
+   * upstream stake-based scheme is TODO) coverage selects the <em>largest</em>-stake pools first;
+   * zero-stake pools contribute no coverage and are not seated there. Either way the selected
+   * members' {@code voter_id}s are assigned in the respin order: stake <b>ascending</b>, ties in
+   * ascending unsigned pool-id byte order (see the class doc).
    */
   public static LeiosCommittee select(
       Collection<PoolStake> distribution, long sigmaNum, long sigmaDen) {
@@ -116,24 +124,33 @@ public final class LeiosCommittee {
       total = Math.addExact(total, p.stake());
     }
 
-    // Coverage: take the LARGEST pools until cumulative stake first reaches σ_c·total (with
-    // σ_c = 1/1 this takes every staked pool). Deterministic: stake descending, pool id ascending.
-    List<PoolStake> byStakeDescending = new ArrayList<>(deduped);
-    byStakeDescending.sort(
-        Comparator.comparingLong(PoolStake::stake)
-            .reversed()
-            .thenComparing(PoolStake::poolId, Arrays::compareUnsigned));
-    List<PoolStake> selected = new ArrayList<>();
-    long cumulative = 0;
-    if (total > 0) {
-      for (PoolStake p : byStakeDescending) {
-        if (p.stake() == 0) {
-          break; // sorted descending: nothing past here contributes stake
-        }
-        selected.add(p);
-        cumulative += p.stake();
-        if (atLeastRatio(cumulative, total, sigmaNum, sigmaDen)) {
-          break;
+    List<PoolStake> selected;
+    long cumulative;
+    if (sigmaNum == sigmaDen) {
+      // σ_c = 1/1 — everyone votes: EVERY nesPd entry is a seat, zero-stake entries included
+      // (upstream mkCommitteeEveryoneVotes has no truncation; see the method doc / WP12).
+      selected = new ArrayList<>(deduped);
+      cumulative = total;
+    } else {
+      // Coverage: take the LARGEST pools until cumulative stake first reaches σ_c·total.
+      // Deterministic: stake descending, pool id ascending.
+      List<PoolStake> byStakeDescending = new ArrayList<>(deduped);
+      byStakeDescending.sort(
+          Comparator.comparingLong(PoolStake::stake)
+              .reversed()
+              .thenComparing(PoolStake::poolId, Arrays::compareUnsigned));
+      selected = new ArrayList<>();
+      cumulative = 0;
+      if (total > 0) {
+        for (PoolStake p : byStakeDescending) {
+          if (p.stake() == 0) {
+            break; // sorted descending: nothing past here contributes coverage
+          }
+          selected.add(p);
+          cumulative += p.stake();
+          if (atLeastRatio(cumulative, total, sigmaNum, sigmaDen)) {
+            break;
+          }
         }
       }
     }

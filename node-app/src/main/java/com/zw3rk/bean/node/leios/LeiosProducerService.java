@@ -467,6 +467,20 @@ public final class LeiosProducerService {
         params.tauDen(),
         state.localPools().size(),
         params.sizeEbTx());
+    // WP12: the FULL seat map, once per refresh — voter_ids are positional, so any divergence
+    // from the network's committee (an unseated pool shifts every seat above it and no vote
+    // verifies in either direction) must be directly diagnosable from the log, seat by seat.
+    StringBuilder seats = new StringBuilder("🌿 committee seats:");
+    for (LeiosCommittee.Member m : state.committee().members()) {
+      seats
+          .append(' ')
+          .append(m.voterId())
+          .append(':')
+          .append(java.util.HexFormat.of().formatHex(m.poolId()).substring(0, 12))
+          .append('/')
+          .append(m.stake());
+    }
+    System.out.println(seats);
   }
 
   /** The shared producer store — pass to the responder bundle so peers can pull our Leios layer. */

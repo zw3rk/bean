@@ -21,17 +21,31 @@ import java.util.HexFormat;
 import java.util.Map;
 
 /**
- * A stored ledger stake snapshot (one of {@code ssStakeMark/Set/Go}): each
- * staking credential's frozen active {@code stake} (UTxO coin + reward balance)
- * and the pool it delegates to. The pool-stake distribution is the per-pool sum
- * of the stake of the credentials delegated to it — exactly what the ledger
- * aggregates into the {@code PoolDistr} used for leader election and rewards.
+ * A stored ledger stake snapshot (one of {@code ssStakeMark/Set/Go}): each staking credential's
+ * frozen active {@code stake} (UTxO coin + reward balance) and the pool it delegates to. The
+ * pool-stake distribution is the per-pool sum of the stake of the credentials delegated to it —
+ * exactly what the ledger aggregates into the {@code PoolDistr} used for leader election and
+ * rewards.
  *
- * <p>Decoded from the Conway snapshot's {@code SnapShot}, whose stake and
- * delegation are combined into a single map {@code {credential => [coin,
- * poolId]}} (verified empirically against the Preview snapshot).
+ * <p>{@code poolVrfs} is the snapshot's own <b>frozen pool set</b> (pool id hex → VRF key hash) —
+ * cardano-ledger's per-snapshot {@code ssStakePoolsSnapShot}, captured at the same freeze instant
+ * as the stake (WP12). Upstream computes {@code nesPd} from THIS set ({@code calculatePoolDistr'}),
+ * never from the current registration state — so a pool that retires after the freeze keeps its
+ * {@code nesPd} entry (and Leios committee seat) for the epochs the snapshot governs. {@code null}
+ * for legacy sources (a bootstrap snapshot / old checkpoint that carries no pool set); consumers
+ * then fall back to the caller-supplied current registration map.
+ *
+ * <p>Decoded from the Conway snapshot's {@code SnapShot}, whose stake and delegation are combined
+ * into a single map {@code {credential => [coin, poolId]}} (verified empirically against the
+ * Preview snapshot).
  */
-public record StakeSnapshot(Map<Credential, Long> stake, Map<Credential, byte[]> delegations) {
+public record StakeSnapshot(
+    Map<Credential, Long> stake, Map<Credential, byte[]> delegations, Map<String, byte[]> poolVrfs) {
+
+  /** Legacy construction without a frozen pool set (bootstrap snapshots, old checkpoints). */
+  public StakeSnapshot(Map<Credential, Long> stake, Map<Credential, byte[]> delegations) {
+    this(stake, delegations, null);
+  }
 
   /**
    * Aggregate stake by pool: each delegated credential's stake is added to its
