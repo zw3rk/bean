@@ -22,6 +22,7 @@ import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * CIP-1852 hierarchical deterministic wallet for Cardano.
@@ -33,8 +34,14 @@ public final class HdWallet {
   private final ExtendedKey rootKey;
   private static final HexFormat HEX = HexFormat.of();
 
-  // Lazily populated: account → network → hex(address) → {role, index}
-  private final Map<Integer, Map<Integer, Map<String, DerivationPath>>> pathCache = new HashMap<>();
+  // Lazily populated and thread-safe: account → network → hex(address) → {role, index}.
+  // Signing runs on ad-hoc virtual threads spawned from both SendPanel and UtxoGraphView, so two
+  // concurrent sends (or a send racing a graph-view spend) can call findPaymentAddressPath at once.
+  // The two outer levels are ConcurrentHashMaps and each (account, network) leaf is built exactly
+  // once via computeIfAbsent and published as an immutable Map — so no thread ever observes a torn
+  // map or races a HashMap resize (was an unsynchronized nested HashMap; deep-review WALLET-10).
+  private final Map<Integer, Map<Integer, Map<String, DerivationPath>>> pathCache =
+      new ConcurrentHashMap<>();
 
   public static final long PURPOSE = 1852;
   public static final long COIN_TYPE = 1815;
@@ -118,10 +125,19 @@ public final class HdWallet {
 
   private Map<String, DerivationPath> ensureCache(int account, int network, int scanLimit) {
     Map<Integer, Map<String, DerivationPath>> netCache =
-        pathCache.computeIfAbsent(account, k -> new HashMap<>());
-    Map<String, DerivationPath> cache = netCache.get(network);
-    if (cache != null) return cache;
-    cache = new HashMap<>();
+        pathCache.computeIfAbsent(account, k -> new ConcurrentHashMap<>());
+    // computeIfAbsent runs buildCache at most once per (account, network) and safely publishes the
+    // fully-built immutable leaf to every reader — no torn map, first scanLimit wins (as before).
+    return netCache.computeIfAbsent(network, k -> buildCache(account, k, scanLimit));
+  }
+
+  /**
+   * Scan the wallet's first {@code scanLimit} enterprise addresses on both external and internal
+   * roles into an immutable hex(address) → {role, index} map. Pure (touches no shared state), so it
+   * is safe to run inside a {@link ConcurrentHashMap#computeIfAbsent} mapping function.
+   */
+  private Map<String, DerivationPath> buildCache(int account, int network, int scanLimit) {
+    Map<String, DerivationPath> cache = new HashMap<>();
     for (int role : new int[] {ROLE_EXTERNAL, ROLE_INTERNAL}) {
       for (int i = 0; i < scanLimit; i++) {
         byte[] pkHash = paymentKeyHash(account, role, i);
@@ -132,8 +148,7 @@ public final class HdWallet {
         }
       }
     }
-    netCache.put(network, cache);
-    return cache;
+    return Map.copyOf(cache);
   }
 
   private static ExtendedKey derive(ExtendedKey root, int account, int role, int index) {
