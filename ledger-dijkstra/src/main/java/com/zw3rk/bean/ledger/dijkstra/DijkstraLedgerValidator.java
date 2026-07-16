@@ -79,6 +79,22 @@ import java.util.Optional;
  * all levels with the <em>single</em> parent fee (a sub-transaction carries no fee — {@code
  * dijkstraSubTxProducedValue} has no fee term). See {@link #validateWithSubTransactions}.
  *
+ * <p><b>Ordering semantics — CONFIRMED at {@link PinnedCddl#COMMIT} (M9.2 P1, plan §5.2).</b> The
+ * reference {@code Rules/SubLedgers.hs} applies the sub-transactions as a sequential {@code foldM}
+ * (lines 128-135) over a working {@code LedgerState}, so it might <em>seem</em> a later sub-tx
+ * could spend an earlier sibling's freshly-produced output (intra-parent output chaining). It
+ * <b>cannot</b>: {@code Rules/SubUtxo.hs} {@code dijkstraSubUtxoTransition} checks every spending
+ * input (and reference input) against the <em>constant, pre-fold</em> {@code originalUtxo} carried
+ * in {@code SubUtxoEnv} — {@code validateBadInputsUTxO originalUtxo (inputs ∪ refInputs)}
+ * (SubUtxo.hs <b>:252</b>) — which never contains a sibling's newly-created output, so a chaining
+ * attempt is {@code SubBadInputsUTxO}. The additional {@code validateBadInputsUTxO (utxosUtxo
+ * utxoState) inputs} (SubUtxo.hs <b>:253</b>) enforces no-double-spend across sub-txs. bean's
+ * same-view aggregate therefore matches the reference <b>exactly</b>: resolving every level against
+ * the same read-only original view reproduces :252 (a chained input is not found → {@code
+ * BadInputsUTxO}), and {@link #requireNoCrossLevelDoubleSpend} reproduces :253. Intra-parent
+ * chaining is FORBIDDEN — a sequential working-view fold would be a divergent over-acceptance.
+ * Pinned by {@code DijkstraSubLedgerOrderingTest} + {@code Regression_dijkstra_subledger_ordering}.
+ *
  * <h2>direct_deposits (key 25) + account_balance_intervals (key 26) — validated (increment 4)</h2>
  *
  * Both keys (at the top level <em>and inside every sub-transaction body</em>) are now decoded and
@@ -242,13 +258,16 @@ public final class DijkstraLedgerValidator {
       subConways.add(subConway);
     }
 
-    // No input may be spent by more than one level (cardano-ledger SubUtxo.hs:253 + Utxo.hs:369-370
-    // `validateBadInputsUTxO (utxosUtxo utxos) inputs` — each level's spends are checked against
-    // the
-    // WORKING state after earlier levels were applied, which removes a doubly-spent input). bean
-    // resolves every level against the same original view (matching the inputs-exist check), so it
-    // must reject a cross-level double-spend explicitly here, else it would
-    // accept-what-node-rejects.
+    // Ordering semantics (CONFIRMED FORBIDDEN, M9.2 P1 — see the class Javadoc): the per-level
+    // inputs-exist checks above already resolve every level against the SAME constant original
+    // view,
+    // reproducing SubUtxo.hs:252 (`validateBadInputsUTxO ORIGINALutxo (inputs ∪ refInputs)`) — a
+    // sub-tx cannot spend a sibling's freshly-produced output (intra-parent chaining is rejected as
+    // BadInputsUTxO). This second check reproduces SubUtxo.hs:253 + Utxo.hs:369-370
+    // (`validateBadInputsUTxO (utxosUtxo utxos) inputs` — each spend checked against the WORKING
+    // state after earlier levels applied, which removes a doubly-spent input): no input may be
+    // spent
+    // by more than one level, else bean would accept-what-the-node-rejects.
     requireNoCrossLevelDoubleSpend(parentConway, subConways);
 
     // Aggregate value conservation across the parent and every sub-transaction.
@@ -263,6 +282,12 @@ public final class DijkstraLedgerValidator {
    * is gone before the next is checked. bean resolves every level against the same read-only view,
    * so it captures the same invariant directly: a spend input that appears in more than one level's
    * spend set is a double-spend. Reference inputs and collateral are not spends and do not count.
+   *
+   * <p>This is distinct from — and complements — the intra-parent chaining check: the per-level
+   * inputs-exist check (against the constant original view) already reproduces {@code
+   * SubUtxo.hs}:252 and forbids spending a sibling's newly-created output; this method reproduces
+   * {@code SubUtxo.hs}:253 and forbids spending the <em>same original</em> input twice. Together
+   * they pin the CONFIRMED ordering semantics (see the class Javadoc).
    */
   private static void requireNoCrossLevelDoubleSpend(Transaction parent, List<Transaction> subs) {
     java.util.Set<Transaction.Input> seen = new java.util.HashSet<>();
