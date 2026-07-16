@@ -28,6 +28,7 @@ import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import java.util.function.LongFunction;
+import java.util.function.LongSupplier;
 
 /**
  * The <b>certification-gated EB fold</b> seam for Linear Leios (WP7, wedge-proofed by WP9).
@@ -141,12 +142,30 @@ public final class EbFoldingBlockSink implements BlockSink {
   /** Bounded targeted-fetch attempts before the loud body-only fallback (never a wedge). */
   private static final int CLOSURE_FETCH_ATTEMPTS = 3;
 
+  /**
+   * A durable-settled-frontier supplier that never triggers the #131 skip (the pre-#131 / off-Leios
+   * / no-multi-fork / registry-only test composition): {@code Long.MIN_VALUE} is below every real
+   * slot, so {@code point.slot() <= frontier} is never true and Gate B always runs.
+   */
+  private static final LongSupplier NO_SETTLED_FRONTIER = () -> Long.MIN_VALUE;
+
   private final BlockSink delegate;
   private final LongFunction<Optional<List<byte[]>>> ebTxsForSlot;
   private final Function<byte[], Optional<Announced>> parentAnnouncementFallback;
   private final long closureWaitMillis;
   private final ClosureFetcher closureFetcher;
   private final ClosureValidator closureValidator; // Gate B (M9.2 P2) — ACCEPT_ALL ⇒ pre-M9.2 fold
+
+  /**
+   * #131 — the durable settled frontier: the highest slot durably folded into the UTxO sink's
+   * settled LSM runs ({@code SnapshotUtxoLsm.highestFlushedSlot}). A certified EB whose CertRB is
+   * at or below this frontier was ALREADY durably folded on THIS (same) chain — {@code
+   * GenesisOverlayResume.REALIGN_TO_TIP} is same-chain-only — so re-validating it against the ahead
+   * runs (which already contain its own spends) can only false-reject. Below the frontier Gate B is
+   * SKIPPED and the closure folds unvalidated; above it Gate B runs unchanged (M9.2 monitor /
+   * enforce preserved). {@link #NO_SETTLED_FRONTIER} disables the skip entirely.
+   */
+  private final LongSupplier durableSettledFrontier;
 
   /** Announcing-RB header hash (hex) → its announcement, from adopted 12-field headers. */
   private final Map<String, Announced> announcers = new ConcurrentHashMap<>();
@@ -179,7 +198,8 @@ public final class EbFoldingBlockSink implements BlockSink {
   /**
    * As above, additionally <b>Gate B</b>-validating an obtained certified-EB closure before folding
    * (M9.2 P2 §6.3): {@code closureValidator} decides FOLD / body-only / park. Pass {@link
-   * ClosureValidator#ACCEPT_ALL} for the pre-M9.2 (fold-every-closure) behaviour.
+   * ClosureValidator#ACCEPT_ALL} for the pre-M9.2 (fold-every-closure) behaviour. Gate B runs for
+   * every certified EB (no realign skip).
    */
   public EbFoldingBlockSink(
       BlockSink delegate,
@@ -188,6 +208,35 @@ public final class EbFoldingBlockSink implements BlockSink {
       long closureWaitMillis,
       ClosureFetcher closureFetcher,
       ClosureValidator closureValidator) {
+    this(
+        delegate,
+        ebTxsForSlot,
+        parentAnnouncementFallback,
+        closureWaitMillis,
+        closureFetcher,
+        closureValidator,
+        NO_SETTLED_FRONTIER);
+  }
+
+  /**
+   * As above, additionally <b>skipping Gate B for an already-settled certified EB</b> on a realign
+   * resume (#131): {@code durableSettledFrontier} supplies the highest slot durably folded into the
+   * UTxO sink's settled runs. A certified EB whose CertRB is at or below that frontier was already
+   * durably folded on this (same) chain — {@code REALIGN_TO_TIP} is same-chain-only — so it folds
+   * <b>unvalidated</b> (idempotent for the UTxO sink; first-time-correct-once for the σ sink via
+   * its per-point idempotency guard) rather than being re-validated against the ahead runs (which
+   * would read its own inputs as already-spent and false-reject). Above the frontier Gate B runs
+   * exactly as in the 6-arg form. Pass {@link #NO_SETTLED_FRONTIER} (or use the 6-arg form) to
+   * disable the skip.
+   */
+  public EbFoldingBlockSink(
+      BlockSink delegate,
+      LongFunction<Optional<List<byte[]>>> ebTxsForSlot,
+      Function<byte[], Optional<Announced>> parentAnnouncementFallback,
+      long closureWaitMillis,
+      ClosureFetcher closureFetcher,
+      ClosureValidator closureValidator,
+      LongSupplier durableSettledFrontier) {
     this.delegate = delegate;
     this.ebTxsForSlot = ebTxsForSlot;
     this.parentAnnouncementFallback = parentAnnouncementFallback;
@@ -195,6 +244,8 @@ public final class EbFoldingBlockSink implements BlockSink {
     this.closureFetcher = closureFetcher == null ? ClosureFetcher.NONE : closureFetcher;
     this.closureValidator =
         closureValidator == null ? ClosureValidator.ACCEPT_ALL : closureValidator;
+    this.durableSettledFrontier =
+        durableSettledFrontier == null ? NO_SETTLED_FRONTIER : durableSettledFrontier;
   }
 
   /** Registry-only, no-wait, no-fetch decorator — the unit-test / simple-composition form. */
@@ -241,6 +292,24 @@ public final class EbFoldingBlockSink implements BlockSink {
                 + ") could not be obtained after "
                 + CLOSURE_FETCH_ATTEMPTS
                 + " targeted fetch attempts");
+        return;
+      }
+      // #131 — the realign settled-frontier skip. On a non-clean restart the durable UTxO overlay's
+      // checkpoint can sit AHEAD of the chain-store tip (GenesisOverlayResume.REALIGN_TO_TIP); the
+      // realign rewinds the applied POINT but LEAVES the durable settled runs at their ahead net
+      // state (SnapshotUtxoLsm.realignTo is pointer-only — no value-undo). REALIGN_TO_TIP is
+      // SAME-CHAIN-ONLY, so a certified EB whose CertRB is at or below that durable settled
+      // frontier
+      // was ALREADY durably folded on THIS chain — Gate B would fork the ahead runs (which already
+      // contain this EB's own spends), read its inputs as already-spent, and false-reject ("input
+      // not
+      // found in UTxO" banner in monitor, a PARK in enforce). Fold it UNVALIDATED via the existing
+      // closure fold: idempotent for the UTxO sink (a no-op diff over the ahead base) and
+      // first-time-correct-once for the σ sink (LedgerStateTracker's per-point idempotency guard).
+      // Above the frontier Gate B runs UNCHANGED — the M9.2 monitor banner / enforce park is fully
+      // preserved there (it is the genuine-divergence detector for freshly-followed EBs).
+      if (point.slot() <= durableSettledFrontier.getAsLong()) {
+        delegate.applyBlock(point, rawBlock, closure);
         return;
       }
       // Gate B (M9.2 P2 §6.3): phase-1-validate the obtained closure before folding it into live
