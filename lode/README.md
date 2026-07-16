@@ -405,6 +405,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/consensus/leadership-settled-frontier.md](research/consensus/leadership-settled-frontier.md) — Multi-peer follow wedge: leadership false-reject + the σ-settled frontier (#149)
 - [research/consensus/restart-refold-fork.md](research/consensus/restart-refold-fork.md) — Restart "stuck on a fork": TWO distinct hazards (stale ChainDb vs #37 nonce-resumption)
 - [research/consensus/sigma-drift-saga.md](research/consensus/sigma-drift-saga.md) — The leadership-drift saga — one symptom, several distinct root causes
+- [research/crypto/bip32-ed25519-hd-derivation.md](research/crypto/bip32-ed25519-hd-derivation.md) — BIP32-Ed25519 / CIP-1852 (Icarus) HD key derivation
 - [research/crypto/ecdsa-verify-zero-sig-rca.md](research/crypto/ecdsa-verify-zero-sig-rca.md) — RCA — `verifyEcdsaSecp256k1Signature` false-rejects an in-range non-verifying signature
 - [research/crypto/hashing-signing.md](research/crypto/hashing-signing.md) — Hashing & signing (pure-JVM via BouncyCastle)
 - [research/crypto/praos-nonce.md](research/crypto/praos-nonce.md) — Praos nonce evolution + snapshot headerState (source-verified)
