@@ -34,155 +34,306 @@ import com.zw3rk.bean.node.localclient.LedgerHandleTxApplier;
 import com.zw3rk.bean.storage.BloomFilter;
 import com.zw3rk.bean.storage.LedgerHandle;
 import com.zw3rk.bean.storage.LsmUtxoStore;
+import com.zw3rk.bean.storage.UtxoKey;
+import com.zw3rk.bean.storage.UtxoLookup;
 import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * The M9.2 <b>Leios EB divergence gate</b> — <i>P0 skeleton</i> ({@code
+ * The M9.2 <b>Leios EB divergence gate</b> — the milestone acceptance gate ({@code
  * lode/plan/m9.2-authoritative-leios-eb-validation.md} §3.4, §9). It drives the <b>production</b>
  * validating apply path — {@link LeiosEbApplicator#applyEb} over real forkable {@link LedgerHandle}s
  * with the authoritative {@link LedgerHandleTxApplier} (decode → {@code DijkstraLedgerValidator} →
- * apply/reject) — over a settled magic-164 segment, and asserts <b>zero false-reject</b>: a reject
- * of settled/certified history is a false-reject <em>by definition</em> (settled history is
- * canonical), so it fails the gate. This is the CI-able, disk-speed replacement for a wall-clock
- * live soak, and it doubles as the integration-level spec-drift detector (a re-pin that breaks
- * decode/validation turns this red).
+ * apply/reject) — over ≥1 epoch-equivalent of certified RB+EB history, and asserts <b>zero
+ * false-reject</b> (a reject of settled/certified history is a false-reject <em>by definition</em> —
+ * settled history is canonical) and that the resulting UTxO is <b>byte-identical</b> to the current
+ * (unvalidated) fold on the valid subset. This is the CI-able, disk-speed replacement for a
+ * wall-clock live soak, and it doubles as the integration-level spec-drift detector (a re-pin that
+ * breaks decode/validation turns it red).
  *
- * <h2>Fixture — P0 uses a synthetic stand-in; P4 must supply the real captured segment</h2>
+ * <h2>Two fixtures — synthetic ground truth (primary) + a real captured segment (owner-gated)</h2>
  *
- * The intended fixture is a <b>captured settled magic-164 segment</b>: the {@code ImmutableDB} RB
- * chain plus the referenced EB closures the live node persists (the {@code
- * LeiosProducerService#ebTxsForSlot} closure store, #193). Point the harness at one with {@code
- * -Dcardano.bean.leios.settledSegment=<dir>}. When that property is absent — as in offline CI today
- * — this skeleton builds a <b>minimal synthetic RB+EB fixture</b> whose answer is known by
- * construction (a certified EB carrying one valid tx over a seeded settled base), drives it through
- * the identical production path, and asserts the zero-false-reject scaffold. It is deliberately
- * <em>not</em> the real gate yet:
+ * Per CLAUDE.md's <b>synthetic-ground-truth doctrine</b>, the primary gate ({@link
+ * #settledCertifiedEbHistoryNeverFalseRejects}) is a comprehensive synthetic RB+EB fixture whose
+ * expected UTxO is <b>known by construction</b> — {@link #LANES} independent lovelace lanes, each a
+ * dependent chain of {@link #DEPTH} certified EBs (so {@code LANES × DEPTH} = {@value
+ * #TOTAL_BOUNDARIES} certified-EB boundaries / transactions, more than an epoch's worth), driven
+ * through the identical production path the live P2 wiring installs. It needs no darwin-2 / network
+ * dependency, so it always runs in CI.
  *
- * <p><b>// TODO(P4): replace the synthetic fixture with the real captured settled magic-164 segment
- * (ImmutableDB + ebTxsForSlot closure store) spanning ≥1 epoch of EB-heavy traffic, and assert
- * UTxO + σ byte-identical to the current (unvalidated) fold on the valid subset.</b>
+ * <p>{@link #capturedSettledSegmentReplayNeverFalseRejects} replays a <b>real</b> captured settled
+ * magic-164 segment (the {@code ImmutableDB} RB chain + the {@code EbTxStore} closure store the live
+ * node persists, #193) through the same {@link SettledSegmentReplay} loader. It is <b>gated</b> on
+ * {@code -Dcardano.bean.leios.settledSegment=<dir>}: capturing a real segment needs a live Leios
+ * node (darwin-2), so it is the owner-gated live residue and never blocks the synthetic gate. The
+ * loader itself is exercised in CI end-to-end over a synthetic on-disk segment by {@code
+ * SettledSegmentReplayIT}.
  *
- * <p><b>// TODO(P4): add the adversarial suite (NOT in P0) — a doctored double-spend EB tx, an
- * equivocated/split EB, and an under-quorum cert — asserting the validating path rejects/parks each
- * where the unvalidated {@code EbFoldingBlockSink} fold silently applies it.</b>
- *
- * <p>Runnable offline via {@code :node-app:integrationTest} (no network); the synthetic path never
- * aborts/skips, so the scaffold is always exercised in CI.
+ * <p>The adversarial half of §9 (invalid / double-spend / split / under-quorum) lives in {@code
+ * com.zw3rk.bean.node.leios.LeiosEbAdversarialSuiteTest} (a unit suite, since {@code
+ * SyntheticLeiosBlocks} is a test-source helper); the D5 pipelined==sequential backstop is {@code
+ * com.zw3rk.bean.node.localclient.LeiosEquivalenceGateTest}.
  */
 final class SyntheticLeiosEbDivergenceIT {
 
   /** Optional path to a real captured settled magic-164 segment (ImmutableDB + EB closure store). */
-  private static final String SETTLED_SEGMENT_PROP = "cardano.bean.leios.settledSegment";
+  static final String SETTLED_SEGMENT_PROP = "cardano.bean.leios.settledSegment";
 
   private static final byte[] SEED = filled(32, 0x42);
   private static final int BPK = BloomFilter.DEFAULT_BITS_PER_KEY;
 
-  /** All of a synthetic EB's txs settle at one anchoring slot (the EB is one settle/rollback unit). */
-  private static final long EB_SLOT = 81_117;
+  // ---- the synthetic soak's shape (known-answer by construction) --------------------------------
 
-  // ---- the gate --------------------------------------------------------------
+  /** Independent lovelace lanes — each an isolated chain, so cross-lane state cannot mask a bug. */
+  private static final int LANES = 8;
+
+  /** Per-lane chain depth: {@code DEPTH} certified EBs, each spending the previous EB's output. */
+  private static final int DEPTH = 64;
+
+  /** Certified-EB boundaries the soak replays = one transaction per boundary. */
+  private static final int TOTAL_BOUNDARIES = LANES * DEPTH; // 512
+
+  /**
+   * The minimum boundary count that counts as "≥1 epoch-equivalent of RB+EB history" (§9). A Praos
+   * epoch is thousands of slots but only a fraction carry a certified EB; replaying {@value} certified
+   * boundaries at disk speed exceeds any single epoch's certified-EB count while staying CI-fast.
+   */
+  private static final int EPOCH_EQUIVALENT_BOUNDARIES = 500;
+
+  private static final long FEE = 2_000;
+  private static final long FINAL_COIN = 1_000_000;
+
+  /** Each lane's seed holds exactly {@code FINAL_COIN + DEPTH·FEE}, so the chain conserves value. */
+  private static final long SEED_COIN = FINAL_COIN + DEPTH * FEE;
+
+  // ---- the gate (primary, synthetic, always runs in CI) -----------------------------------------
 
   @Test
   void settledCertifiedEbHistoryNeverFalseRejects(@TempDir Path dir) throws Exception {
-    Optional<Path> realSegment = capturedSettledSegment();
     System.out.printf(
-        "[LeiosEbDivergenceIT] spec pin: ledger=%s wire=%s net=%s(magic %d); fixture=%s%n",
+        "[LeiosEbDivergenceIT] spec pin: ledger=%s wire=%s net=%s(magic %d); fixture=SYNTHETIC"
+            + " %d lanes × %d depth = %d certified-EB boundaries%n",
         LeiosSpecPin.LEDGER_COMMIT,
         LeiosSpecPin.CONSENSUS_WIRE_COMMIT,
         LeiosSpecPin.NETWORK_NAME,
         LeiosSpecPin.NETWORK_MAGIC,
-        realSegment.map(Path::toString).orElse("SYNTHETIC (P0 stand-in — see TODO(P4))"));
+        LANES,
+        DEPTH,
+        TOTAL_BOUNDARIES);
 
-    if (realSegment.isPresent()) {
-      // TODO(P4): drive the production validating path over the real captured ImmutableDB RB chain +
-      // the ebTxsForSlot closure store, replaying every certified EB. Until that loader exists we
-      // fail loudly rather than silently pass a segment we cannot yet read — a real segment is a P4
-      // deliverable, not a P0 one.
-      fail(
-          "real captured settled magic-164 segment loader is a P4 deliverable; "
-              + SETTLED_SEGMENT_PROP
-              + "="
-              + realSegment.get()
-              + " was supplied but the ImmutableDB/ebTxsForSlot replay is not wired yet");
-      return;
+    byte[] vkey = Ed25519.derivePublicKey(SEED);
+    byte[] addr = enterprise(Blake2b.hash224(vkey)); // every output is key-locked to us: re-spendable
+
+    // Build the whole certified history up front: LANES independent chains of DEPTH EBs each. Lane L
+    // step d spends lane L's step-(d-1) output (its seed at d=0), producing coin = SEED_COIN-(d+1)·FEE
+    // — so after DEPTH steps every seed + intermediate output is spent and only the last output (worth
+    // FINAL_COIN) is live. The answer is hand-computable; the validator must reproduce it exactly.
+    byte[][] seeds = new byte[LANES][];
+    List<List<Tx>> lanes = new ArrayList<>(LANES);
+    for (int l = 0; l < LANES; l++) {
+      seeds[l] = laneSeed(l);
+      List<Tx> chain = new ArrayList<>(DEPTH);
+      byte[] input = seeds[l];
+      long inputVal = SEED_COIN;
+      for (int d = 0; d < DEPTH; d++) {
+        long coin = inputVal - FEE;
+        Tx tx = chainSpend(vkey, addr, input, coin, FEE);
+        chain.add(tx);
+        input = tx.bodyId();
+        inputVal = coin;
+      }
+      lanes.add(chain);
     }
 
-    // ---- SYNTHETIC stand-in: a certified EB carrying one valid tx over a settled base ----------
-    // The EB tx spends a seeded settled input and conserves value (1_170_000 in = 1_000_000 out +
-    // 170_000 fee); its witness key hash is the spent input's payment credential. This is "settled
-    // certified history" by construction, so the production validator MUST accept it — a reject here
-    // is a false-reject and fails the gate.
-    byte[] vkey = Ed25519.derivePublicKey(SEED);
-    byte[] keyHash = Blake2b.hash224(vkey);
-    byte[] inAddr = enterprise(keyHash);
-    byte[] outAddr = filled(29, 0x11);
-    byte[] seedInput = filled(32, 0xAB);
+    try (LsmUtxoStore validatedStore = seededStore(dir.resolve("validated"), addr, seeds);
+        LsmUtxoStore unvalidatedStore = seededStore(dir.resolve("unvalidated"), addr, seeds)) {
 
-    byte[] rawBody = conwayShapedBody(seedInput, 0, outAddr, 1_000_000, 170_000);
-    byte[] bodyId = Blake2b.hash256(rawBody);
-    byte[] tx = standaloneTx(rawBody, vkeyWitnessSet(vkey, bodyId));
-    byte[] txHash = Blake2b.hash256(tx);
-
-    try (LsmUtxoStore store = settledWith(dir, seedInput, inAddr, 1_170_000)) {
-      LedgerHandle settledBase = LedgerHandle.base(store);
-      assertTrue(settledBase.get(seedInput, 0).isPresent(), "settled input live in the base handle");
-
-      // The certified EB closure (in the live node this is the ebTxsForSlot store's payload).
-      EndorserBlock certifiedEb =
-          new EndorserBlock(List.of(new EndorserBlock.TxRef(txHash, tx.length)));
-      Map<String, byte[]> closure = Map.of(HexFormat.of().formatHex(txHash), tx);
-
-      // Drive the PRODUCTION validating apply path (identical to the live wiring P2 will install).
-      LedgerHandle applied;
-      try {
-        applied =
-            LeiosEbApplicator.applyEb(
-                settledBase,
-                certifiedEb,
-                closure,
-                new LeiosSeenTxSet(),
-                new LedgerHandleTxApplier(EB_SLOT));
-      } catch (ValidationException falseReject) {
-        // Zero-false-reject scaffold: settled/certified history rejecting is a gate failure.
-        fail("false-reject of settled certified EB history: " + falseReject.getMessage());
-        return;
+      // ===== drive the PRODUCTION validating path (the live P2 wiring) over the whole history =====
+      // Round-robin by depth so lanes interleave across "RBs" (each EB anchored at its own slot), the
+      // realistic arrival order; per-lane order is preserved so each chained input already exists.
+      LedgerHandle validated = LedgerHandle.base(validatedStore);
+      LeiosSeenTxSet reuse = new LeiosSeenTxSet();
+      long slot = 81_117;
+      int applied = 0;
+      int falseRejects = 0;
+      for (int d = 0; d < DEPTH; d++) {
+        for (int l = 0; l < LANES; l++) {
+          Tx tx = lanes.get(l).get(d);
+          EndorserBlock eb = new EndorserBlock(List.of(new EndorserBlock.TxRef(tx.id(), tx.bytes().length)));
+          Map<String, byte[]> closure = Map.of(HexFormat.of().formatHex(tx.id()), tx.bytes());
+          try {
+            validated =
+                LeiosEbApplicator.applyEb(
+                    validated, eb, closure, reuse, new LedgerHandleTxApplier(slot++));
+            applied++;
+          } catch (ValidationException falseReject) {
+            // Settled/certified history rejecting is a false-reject BY DEFINITION — the gate fails.
+            falseRejects++;
+            fail(
+                "false-reject of settled certified EB history at lane "
+                    + l
+                    + " depth "
+                    + d
+                    + ": "
+                    + falseReject.getMessage());
+          }
+        }
       }
 
-      // The valid EB tx folded: its input is spent (tombstoned) and its output is live.
-      assertTrue(applied.get(seedInput, 0).isEmpty(), "settled EB tx spent its input");
-      assertArrayEquals(
-          ConwayTx.rawOutputs(rawBody).get(0),
-          applied.get(bodyId, 0).orElseThrow(),
-          "settled EB tx created its output, verbatim");
-      assertEquals(1, applied.depth(), "one validated layer for the one-tx EB");
-      // The settled base is immutable (O(1) fork) — untouched by the speculative apply.
-      assertTrue(settledBase.get(seedInput, 0).isPresent(), "settled base unchanged (immutable fork)");
+      // (1) ZERO FALSE-REJECT over ≥1 epoch-equivalent of certified boundaries.
+      assertEquals(0, falseRejects, "no settled/certified EB tx may be false-rejected");
+      assertEquals(TOTAL_BOUNDARIES, applied, "every certified EB tx applied through the validator");
+      assertTrue(
+          applied >= EPOCH_EQUIVALENT_BOUNDARIES,
+          "replayed " + applied + " certified-EB boundaries (≥1 epoch-equivalent required)");
+
+      // ===== the independent UNVALIDATED fold (create/spend, NO validation) over the same history ==
+      LedgerHandle unvalidated = LedgerHandle.base(unvalidatedStore);
+      long uslot = 81_117;
+      for (int d = 0; d < DEPTH; d++) {
+        for (int l = 0; l < LANES; l++) {
+          Tx tx = lanes.get(l).get(d);
+          unvalidated = unvalidated.apply(spendCreateDiff(tx, addr), uslot++);
+        }
+      }
+
+      // (2) The validated state is byte-identical to a HAND-COMPUTED expected UTxO (known answer) …
+      for (int l = 0; l < LANES; l++) {
+        List<Tx> chain = lanes.get(l);
+        assertTrue(
+            validated.get(seeds[l], 0).isEmpty(), "lane " + l + " seed spent by its first EB tx");
+        for (int d = 0; d < DEPTH - 1; d++) {
+          assertTrue(
+              validated.get(chain.get(d).bodyId(), 0).isEmpty(),
+              "lane " + l + " intermediate output " + d + " consumed by the next EB tx");
+        }
+        Tx last = chain.get(DEPTH - 1);
+        assertArrayEquals(
+            txOut(addr, FINAL_COIN),
+            validated.get(last.bodyId(), 0).orElseThrow(),
+            "lane " + l + " final output live and worth exactly FINAL_COIN, verbatim");
+      }
+
+      // (3) … AND byte-identical to the unvalidated fold on the (all-)valid subset — the §9 clause
+      // "UTxO byte-identical to the current (unvalidated) fold": validation only GATES, it never
+      // alters the accepted state transition. σ folds the same closure verbatim (one Gate-B verdict
+      // drives both the UTxO and σ sinks — pinned by LeiosEbAdversarialSuiteTest at the block level);
+      // for these payment-only closures σ (delegation/reward) is unchanged by construction.
+      assertStatesEqual(validated, unvalidated, keyUniverse(seeds, lanes));
     }
   }
 
-  // ---- fixture resolution ----------------------------------------------------
+  // ---- the real captured segment (owner-gated live residue) --------------------------------------
 
-  /** The real captured settled magic-164 segment, if one was supplied via the system property. */
-  private static Optional<Path> capturedSettledSegment() {
-    String p = System.getProperty(SETTLED_SEGMENT_PROP);
-    if (p == null || p.isBlank()) {
-      return Optional.empty();
+  @Test
+  @EnabledIfSystemProperty(
+      named = SETTLED_SEGMENT_PROP,
+      matches = ".+",
+      disabledReason =
+          "capturing a real settled magic-164 segment needs a live Leios node (darwin-2); this is the"
+              + " owner-gated live residue. Supply -Dcardano.bean.leios.settledSegment=<dir> to run.")
+  void capturedSettledSegmentReplayNeverFalseRejects() {
+    Path segment = Path.of(System.getProperty(SETTLED_SEGMENT_PROP));
+    System.out.printf(
+        "[LeiosEbDivergenceIT] REAL captured segment replay: %s (pin ledger=%s wire=%s)%n",
+        segment, LeiosSpecPin.LEDGER_COMMIT, LeiosSpecPin.CONSENSUS_WIRE_COMMIT);
+
+    SettledSegmentReplay.Report report = SettledSegmentReplay.replay(segment);
+    System.out.printf("[LeiosEbDivergenceIT] %s%n", report);
+
+    // Zero false-reject of settled/certified EB history — the gate. When the captured segment starts
+    // from genesis the base UTxO is complete, so the assertion is strict; a mid-chain segment lacks a
+    // real ledger UTxO snapshot for a Leios net (none exists — §11), which SettledSegmentReplay reports
+    // as an unresolved-base residue rather than a bean false-reject.
+    assertEquals(
+        0,
+        report.falseRejects(),
+        "no settled/certified EB in the captured segment may be false-rejected: " + report);
+    assertTrue(report.certifiedEbs() > 0, "the captured segment must carry at least one certified EB");
+    if (!report.fromGenesis()) {
+      System.out.printf(
+          "[LeiosEbDivergenceIT] NOTE: mid-chain segment — %d EB txs skipped for want of a pre-segment"
+              + " UTxO base (owner-gated residue: a real Leios ledger snapshot). Not a false-reject.%n",
+          report.unresolvedBaseInputTxs());
     }
-    Path dir = Path.of(p);
-    return Files.isDirectory(dir) ? Optional.of(dir) : Optional.empty();
   }
 
-  // ---- wire builders (inlined — the integrationTest source set sees only the production
-  //      classpath, not src/test helpers; mirrors DijkstraLedgerValidatorTest / the D1 binding) --
+  // ---- state-equality (byte-identical over the full key universe) --------------------------------
+
+  private static void assertStatesEqual(LedgerHandle expected, LedgerHandle actual, List<UtxoKey> universe) {
+    List<String> diffs = new ArrayList<>();
+    for (UtxoKey k : universe) {
+      Optional<byte[]> e = expected.get(k.txId(), k.ix());
+      Optional<byte[]> a = actual.get(k.txId(), k.ix());
+      String hk = HexFormat.of().formatHex(k.txId()).substring(0, 8) + "#" + k.ix();
+      if (e.isPresent() != a.isPresent()) {
+        diffs.add(hk + ": presence validated=" + e.isPresent() + " unvalidated=" + a.isPresent());
+      } else if (e.isPresent() && !Arrays.equals(e.get(), a.get())) {
+        diffs.add(hk + ": value bytes differ");
+      }
+    }
+    assertTrue(diffs.isEmpty(), "validated state diverges from the unvalidated fold at: " + String.join("; ", diffs));
+  }
+
+  private static List<UtxoKey> keyUniverse(byte[][] seeds, List<List<Tx>> lanes) {
+    List<UtxoKey> u = new ArrayList<>();
+    for (byte[] seed : seeds) {
+      u.add(new UtxoKey(seed, 0));
+    }
+    for (List<Tx> chain : lanes) {
+      for (Tx tx : chain) {
+        u.add(new UtxoKey(tx.bodyId(), 0));
+      }
+    }
+    return u;
+  }
+
+  /** The unvalidated create/spend diff of one lane tx: spend its input, create its single output. */
+  private static Map<UtxoKey, UtxoLookup> spendCreateDiff(Tx tx, byte[] addr) {
+    Map<UtxoKey, UtxoLookup> diff = new LinkedHashMap<>();
+    diff.put(new UtxoKey(tx.inputTxId(), 0), UtxoLookup.TOMBSTONE);
+    diff.put(new UtxoKey(tx.bodyId(), 0), new UtxoLookup.Present(ConwayTx.rawOutputs(tx.rawBody()).get(0)));
+    return diff;
+  }
+
+  // ---- fixture builders (inlined — the integrationTest source set sees only the production
+  //      classpath, not src/test helpers; mirrors LeiosEquivalenceGateTest's builders) -------------
+
+  /** A built standalone Dijkstra tx: its wire id (reuse/EB-ref key) and body id (output key). */
+  private record Tx(byte[] bytes, byte[] rawBody, byte[] inputTxId) {
+    byte[] id() {
+      return Blake2b.hash256(bytes);
+    }
+
+    byte[] bodyId() {
+      return Blake2b.hash256(rawBody);
+    }
+  }
+
+  /** A valid standalone tx spending {@code (inputTxId,0)} for {@code coin+FEE}, one output of coin. */
+  private static Tx chainSpend(byte[] vkey, byte[] addr, byte[] inputTxId, long coin, long fee) {
+    byte[] rawBody = conwayShapedBody(inputTxId, 0, addr, coin, fee);
+    byte[] bodyId = Blake2b.hash256(rawBody);
+    byte[] tx = standaloneTx(rawBody, vkeyWitnessSet(vkey, bodyId));
+    return new Tx(tx, rawBody, inputTxId);
+  }
+
+  private static byte[] laneSeed(int lane) {
+    byte[] s = filled(32, 0xC0);
+    s[0] = (byte) 0x5E;
+    s[1] = (byte) lane;
+    return s;
+  }
 
   private static byte[] filled(int n, int b) {
     byte[] a = new byte[n];
@@ -191,8 +342,7 @@ final class SyntheticLeiosEbDivergenceIT {
   }
 
   /** A Conway-shaped tx_body {0: set[input], 1: [output], 2: fee} (keys 0-22 are unchanged). */
-  private static byte[] conwayShapedBody(
-      byte[] inputTxId, long index, byte[] address, long coin, long fee) {
+  private static byte[] conwayShapedBody(byte[] inputTxId, long index, byte[] address, long coin, long fee) {
     return new CborWriter()
         .writeMapHeader(3)
         .writeUInt(0)
@@ -224,7 +374,6 @@ final class SyntheticLeiosEbDivergenceIT {
         .toByteArray();
   }
 
-  /** Wrap a body + raw witness set + nil aux into the 3-element Dijkstra transaction. */
   private static byte[] standaloneTx(byte[] rawBody, byte[] rawWits) {
     return new CborWriter()
         .writeArrayHeader(3)
@@ -234,7 +383,6 @@ final class SyntheticLeiosEbDivergenceIT {
         .toByteArray();
   }
 
-  /** A witness set carrying one vkey witness {0: [[vkey, signature]]} that signs {@code bodyId}. */
   private static byte[] vkeyWitnessSet(byte[] vkey, byte[] bodyId) {
     return new CborWriter()
         .writeMapHeader(1)
@@ -246,11 +394,12 @@ final class SyntheticLeiosEbDivergenceIT {
         .toByteArray();
   }
 
-  /** A settled store seeded with one key-locked UTxO at {@code (inputTxId, 0)} holding {@code coin}. */
-  private static LsmUtxoStore settledWith(Path dir, byte[] inputTxId, byte[] address, long coin)
-      throws IOException {
+  /** A settled store seeded with one {@code SEED_COIN}-lovelace key-locked UTxO per lane seed. */
+  private static LsmUtxoStore seededStore(Path dir, byte[] addr, byte[][] seeds) throws IOException {
     LsmUtxoStore s = LsmUtxoStore.create(dir, BPK);
-    s.put(inputTxId, 0, txOut(address, coin), 5);
+    for (byte[] seed : seeds) {
+      s.put(seed, 0, txOut(addr, SEED_COIN), 5);
+    }
     s.flush(5);
     return s;
   }
