@@ -47,8 +47,8 @@ import org.junit.jupiter.api.io.TempDir;
  * SnapshotUtxoLsm.liveView()} resolving each input through the certified-EB fork the multi-fork
  * follower publishes via {@code adoptHandle} — the same authoritative state P2's {@code
  * EbFoldingBlockSink} / {@code LeiosEbValidatingGate} produce. This regression pins the admission
- * contract against that view directly, reusing the P2 {@link LedgerHandleTxApplier} +
- * ledger-handle machinery so the test exercises the real seam, not a hand-rolled map:
+ * contract against that view directly, reusing the P2 {@link LedgerHandleTxApplier} + ledger-handle
+ * machinery so the test exercises the real seam, not a hand-rolled map:
  *
  * <ol>
  *   <li>seed a settled store with an RB-tip input, fork a base {@link LedgerHandle} (the RB tip),
@@ -101,7 +101,8 @@ final class Regression_leios_mempool_dual_state_admission {
 
     // A mempool tx spending the EB-PRODUCED output — valid iff the base sees the EB fold.
     byte[] spendEbBody = conwayShapedBody(ebBodyId, 0, addr, 400_000, 600_000);
-    byte[] spendEbTx = standaloneConwayTx(spendEbBody, vkeyWitnessSet(vkey, Blake2b.hash256(spendEbBody)));
+    byte[] spendEbTx =
+        standaloneConwayTx(spendEbBody, vkeyWitnessSet(vkey, Blake2b.hash256(spendEbBody)));
 
     // A mempool tx double-spending the input the EB ALREADY consumed — valid only against the RB
     // tip (where that input is still live); a double-spend against the dual state.
@@ -138,7 +139,8 @@ final class Regression_leios_mempool_dual_state_admission {
       assertInstanceOf(
           Mempool.Rejected.class,
           tipMempool.admit(spendEbTx),
-          "the EB-output spend is REJECTED against the bare RB tip (the output does not exist yet)");
+          "the EB-output spend is REJECTED against the bare RB tip (the output does not exist"
+              + " yet)");
       assertInstanceOf(
           Mempool.Accepted.class,
           tipMempool.admit(doubleSpendTx),
@@ -152,8 +154,8 @@ final class Regression_leios_mempool_dual_state_admission {
 
   /**
    * Adapt a {@link LedgerHandle} into the lookup-only {@code TxIn → UtxoEntry} map the mempool's
-   * full-validation base is — resolving each input through {@link LedgerHandle#get} and decoding the
-   * raw Conway TxOut on demand ({@link ConwayTx#decodeTxOutEntry}), exactly as {@code
+   * full-validation base is — resolving each input through {@link LedgerHandle#get} and decoding
+   * the raw Conway TxOut on demand ({@link ConwayTx#decodeTxOutEntry}), exactly as {@code
    * SnapshotUtxoLsm.liveView()} does over the selected fork. {@code get}/{@code containsKey} only;
    * the mempool's {@code OverlayUtxoMap} never enumerates it.
    */
@@ -191,7 +193,9 @@ final class Regression_leios_mempool_dual_state_admission {
     return a;
   }
 
-  /** A Conway-shaped tx_body {0: set[input], 1: [output], 2: fee} — keys 0-22 unchanged in Dijkstra. */
+  /**
+   * A Conway-shaped tx_body {0: set[input], 1: [output], 2: fee} — keys 0-22 unchanged in Dijkstra.
+   */
   private static byte[] conwayShapedBody(
       byte[] inputTxId, long index, byte[] address, long coin, long fee) {
     return new CborWriter()
@@ -214,7 +218,9 @@ final class Regression_leios_mempool_dual_state_admission {
         .toByteArray();
   }
 
-  /** The raw CBOR of one post-alonzo output {0: addr, 1: coin} — what a settled UTxO entry holds. */
+  /**
+   * The raw CBOR of one post-alonzo output {0: addr, 1: coin} — what a settled UTxO entry holds.
+   */
   private static byte[] txOut(byte[] address, long coin) {
     return new CborWriter()
         .writeMapHeader(2)

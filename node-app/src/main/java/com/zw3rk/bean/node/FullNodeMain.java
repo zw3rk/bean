@@ -301,7 +301,8 @@ public final class FullNodeMain {
             : null;
     // Relaxed mempool (witness-only) — admits a self-contained signed tx with no ledger loaded, so
     // a client can submit and have us diffuse it; full Conway phase-1 follows a loaded snapshot.
-    // M9.2 P3 (§7): on a Leios net size the mempool to the prototype's leiosMempoolSize (≈24 MiB) so
+    // M9.2 P3 (§7): on a Leios net size the mempool to the prototype's leiosMempoolSize (≈24 MiB)
+    // so
     // a producer can hold a Ranking Block's AND its Endorser Block's txs in flight (CIP-0164 §9);
     // off-Leios keeps the 4 MiB cardano-node default, unchanged. maxBytes is fixed at construction,
     // so this one selection governs the budget through the later setFullValidation upgrade too.
@@ -496,8 +497,10 @@ public final class FullNodeMain {
       // M9.2 P3 (§7) — dual-state full-validation admission. snapshotUtxo.liveView() resolves each
       // input through the CURRENT selected fork the multi-fork follower publishes via
       // SnapshotUtxoLsm.adoptHandle. On a Leios net that fork is the certified-EB fold P2's
-      // EbFoldingBlockSink applied (the RB txs THEN the certified EB's closure, gated by Gate B), so
-      // promoting the mempool to full validation over this view makes admission validate against the
+      // EbFoldingBlockSink applied (the RB txs THEN the certified EB's closure, gated by Gate B),
+      // so
+      // promoting the mempool to full validation over this view makes admission validate against
+      // the
       // DUAL STATE (RB + EB-tx) — the same authoritative state the fold produces, not the bare RB
       // tip. A mempool tx spending an EB-produced output is admitted; one double-spending an
       // EB-consumed input is rejected (pinned by Regression_leios_mempool_dual_state_admission).
