@@ -1,0 +1,207 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.leios;
+
+import com.zw3rk.bean.ledger.conway.ValidationException;
+import com.zw3rk.bean.node.EbFoldingBlockSink;
+import com.zw3rk.bean.node.localclient.LedgerHandleTxApplier;
+import com.zw3rk.bean.storage.LedgerHandle;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
+
+/**
+ * <b>Gate B — the authoritative Leios EB phase-1 validator</b> (M9.2 P2 §6.3, {@code
+ * lode/plan/m9.2-authoritative-leios-eb-validation.md}). This is the focused composition helper
+ * that turns bean's certified-EB fold from <em>best-effort</em> (fold the closure unvalidated) into
+ * <em>authoritative-for-Musashi</em> (fold only if every transaction phase-1-validates). It is the
+ * {@link EbFoldingBlockSink.ClosureValidator} the live follow loop installs on the Leios wire — the
+ * one place the built-but-previously-unwired validating path (D1 {@link LedgerHandleTxApplier} over
+ * O(1)-forkable {@link LedgerHandle}s → {@code DijkstraLedgerValidator}) meets the production loop.
+ *
+ * <h2>What it does</h2>
+ *
+ * When {@link EbFoldingBlockSink} has <b>obtained</b> a certified EB's transaction closure (the WP9
+ * availability fallback has already run, so a missing closure never reaches here), it asks this
+ * gate whether to fold. The gate forks the <b>current live UTxO handle</b> ({@code liveBase} — the
+ * selected fork of the multi-fork ledger, the state the EB builds on, captured <em>before</em> the
+ * CertRB folds) and applies the closure through the authoritative validating applier in EB order,
+ * so an intra-EB chained tx sees its predecessor's outputs (the same {@link
+ * com.zw3rk.bean.consensus.leios.LeiosEbApplicator#applyEb} sequential-apply the D5
+ * equivalence gate pins). Each transaction is decoded and phase-1-validated (UTXO inputs-exist →
+ * the double-spend check, UTXOW witnessing, value conservation); the fork is thrown away — the gate
+ * only <b>decides</b>, it never publishes state (the existing byte-exact fold does the folding on a
+ * FOLD verdict, so a valid EB folds byte-identically to the pre-M9.2 path).
+ *
+ * <h2>Verdict</h2>
+ *
+ * <ul>
+ *   <li>every tx validates (or is best-effort skipped) → {@link EbFoldingBlockSink.Verdict#FOLD} —
+ *       the existing fold runs, byte-identical to today;
+ *   <li>a tx <b>decoded but failed</b> phase-1 → {@link Mode#MONITOR} (default): {@link
+ *       EbFoldingBlockSink.Verdict#bodyOnly} (banner + body-only, never wedge); {@link
+ *       Mode#ENFORCE} (owner-gated): {@link EbFoldingBlockSink.Verdict#park} (park the CertRB).
+ * </ul>
+ *
+ * <p><b>Best-effort skip (zero false-reject).</b> A closure entry that does not <em>decode</em> as
+ * a standalone Dijkstra transaction (the Musashi prototype diffuses synthetic load that
+ * hash-verifies but is not a Conway/Dijkstra tx; our own EB forge hands bare bodies) is
+ * <b>skipped</b>, exactly as the live fold does ({@code UtxoBlockDiff.of} / {@code
+ * LedgerStateTracker.applyBlock}, #172-B) — it produces no UTxO change either way, so skipping it
+ * can never be a false-reject. Only a tx that decodes and then breaks a ledger rule is the M9.2
+ * threat, and only that yields a non-FOLD verdict. Bare validation (no fee/size/network rules)
+ * matches the D1 {@link LedgerHandleTxApplier} convention the P0/P4 harness drives, and avoids
+ * pparams-dependent false-rejects against a moving prototype.
+ *
+ * <h2>One verdict drives both UTxO and σ</h2>
+ *
+ * The live loop wraps <em>two</em> sinks with {@link EbFoldingBlockSink} — the UTxO fold and the
+ * σ/CertState fold — and shares <b>one</b> gate instance between them, so a certified EB is
+ * validated <b>once</b> and both sinks route on the same verdict. The verdict is memoized by EB
+ * hash: the UTxO wrapper validates first (against the pre-fold live base) and caches; the σ wrapper
+ * — which runs <em>after</em> the UTxO fold has already advanced the live state — reads the cache
+ * rather than re-validating against a state where the EB's inputs are already spent (which would
+ * false-reject). The memo is pruned by slot age. This is the "one validated result drives both UTxO
+ * and σ" of §6.3.3 realized as a shared gate over the existing (byte-exact) fold, rather than a
+ * second writer racing the multi-fork sink for the live UTxO fork.
+ *
+ * <h2>Threading</h2>
+ *
+ * The follow loop is the single writer through the composite sink (UTxO sink then, later, the σ
+ * sink, for the same block), so the two gate consultations per certified EB are serialized on that
+ * thread. The memo is a {@link ConcurrentHashMap} for defensive publication only; {@code
+ * liveBase.get()} returns an <em>immutable</em> {@link LedgerHandle} snapshot, so validation reads
+ * a consistent view.
+ */
+public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureValidator {
+
+  /** Fail-closed posture, staged like the header / phase-2 enforce flip (enforcement-flips.md). */
+  public enum Mode {
+    /** DEFAULT: banner a divergent EB and fold body-only — never wedge (WP9 no-wedge preserved). */
+    MONITOR,
+    /**
+     * Owner-gated (post-soak): park a CertRB carrying an invalid EB tx — do not fold divergent
+     * state.
+     */
+    ENFORCE
+  }
+
+  /**
+   * How long a memoized EB verdict is retained (slots) before pruning — matches the announcer
+   * window.
+   */
+  private static final long MEMO_RETENTION_SLOTS = 4_320;
+
+  private final Supplier<LedgerHandle> liveBase;
+  private final Mode mode;
+
+  /** EB hash (hex) → the verdict computed once for it, so both fold sinks route identically. */
+  private final Map<String, Memo> memo = new ConcurrentHashMap<>();
+
+  private record Memo(long announceSlot, EbFoldingBlockSink.Verdict verdict) {}
+
+  /**
+   * @param liveBase the current live UTxO handle the EB builds on — typically {@code
+   *     multiForkSink::selectedHandle}; must return the state <em>before</em> the CertRB folds (the
+   *     UTxO wrapper consults the gate before its delegate applies), or {@code null} when there is
+   *     no live handle (then the gate defers to FOLD — no gating, exactly the pre-M9.2 behaviour).
+   * @param mode MONITOR (shipped default) or ENFORCE (owner-gated).
+   */
+  public LeiosEbValidatingGate(Supplier<LedgerHandle> liveBase, Mode mode) {
+    this.liveBase = liveBase;
+    this.mode = mode;
+  }
+
+  public Mode mode() {
+    return mode;
+  }
+
+  @Override
+  public EbFoldingBlockSink.Verdict validate(
+      long announceSlot, byte[] ebHash, List<byte[]> closure) {
+    String key = HexFormat.of().formatHex(ebHash);
+    Memo cached = memo.get(key);
+    if (cached != null) {
+      return cached
+          .verdict(); // the sibling fold sink already validated this EB — route identically
+    }
+    EbFoldingBlockSink.Verdict verdict = computeVerdict(announceSlot, ebHash, closure);
+    memo.put(key, new Memo(announceSlot, verdict));
+    pruneMemo(announceSlot);
+    return verdict;
+  }
+
+  /**
+   * Fork the live base and phase-1-validate the closure in EB order (the {@code applyEb} sequential
+   * apply). A decodable tx that fails a ledger rule is the M9.2 threat → a non-FOLD verdict; an
+   * undecodable/synthetic entry is skipped (best-effort, never a false-reject); everything valid →
+   * FOLD. The forked handles are immutable and discarded — the gate decides, it does not publish.
+   */
+  private EbFoldingBlockSink.Verdict computeVerdict(
+      long announceSlot, byte[] ebHash, List<byte[]> closure) {
+    LedgerHandle base = liveBase == null ? null : liveBase.get();
+    if (base == null) {
+      return EbFoldingBlockSink.Verdict
+          .FOLD; // no live handle to validate against — defer to the fold
+    }
+    // Bare validation over an O(1) fork of the live handle (the D1/harness convention): UTXO
+    // inputs-exist (the double-spend check), UTXOW witnessing, value conservation. Layers are
+    // stamped at the EB's anchoring slot but the fork is thrown away — only the accept/reject
+    // matters.
+    LedgerHandleTxApplier applier = new LedgerHandleTxApplier(announceSlot);
+    LedgerHandle work = base;
+    for (byte[] txBytes : closure) {
+      try {
+        work =
+            applier.apply(work, txBytes); // decode → validate → extend (chained EB txs see prior)
+      } catch (ValidationException invalid) {
+        // The threat: a decodable tx that violates a phase-1 rule (double-spend / bad witness / …).
+        String reason =
+            "certified EB "
+                + shortHex(ebHash)
+                + " (announce slot "
+                + announceSlot
+                + ") carries a tx that fails phase-1: "
+                + invalid.getMessage();
+        return mode == Mode.ENFORCE
+            ? EbFoldingBlockSink.Verdict.park(reason)
+            : EbFoldingBlockSink.Verdict.bodyOnly(reason);
+      } catch (RuntimeException undecodable) {
+        // Not a standalone Dijkstra transaction (synthetic Musashi load / a bare-body forge
+        // payload):
+        // skip it, exactly as the live fold does (#172-B). It creates/spends nothing in the fold,
+        // so
+        // skipping it in validation is never a false-reject of settled/certified history.
+      }
+    }
+    return EbFoldingBlockSink.Verdict.FOLD;
+  }
+
+  private void pruneMemo(long nowSlot) {
+    memo.values().removeIf(m -> nowSlot - m.announceSlot() > MEMO_RETENTION_SLOTS);
+  }
+
+  private static String shortHex(byte[] b) {
+    if (b == null) {
+      return "null";
+    }
+    String h = HexFormat.of().formatHex(b);
+    return h.substring(0, Math.min(12, h.length()));
+  }
+}

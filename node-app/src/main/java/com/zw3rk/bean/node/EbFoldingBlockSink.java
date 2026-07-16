@@ -32,11 +32,11 @@ import java.util.function.LongFunction;
 /**
  * The <b>certification-gated EB fold</b> seam for Linear Leios (WP7, wedge-proofed by WP9).
  * Upstream applies an announced Endorser Block's transactions to the ledger <b>only when the
- * direct-child CertRB is applied</b>: the closure is resolved from the local store, applied
- * WITHOUT validation onto the parent state, and only then the (empty-bodied) cert block itself
- * ({@code Forker.hs:707-718} / Dijkstra {@code Leios.hs:84-168} at the pins). An EB that is never
- * certified NEVER reaches the ledger; a cert block must never be applied as if its closure were
- * empty (upstream bug #2114).
+ * direct-child CertRB is applied</b>: the closure is resolved from the local store, applied WITHOUT
+ * validation onto the parent state, and only then the (empty-bodied) cert block itself ({@code
+ * Forker.hs:707-718} / Dijkstra {@code Leios.hs:84-168} at the pins). An EB that is never certified
+ * NEVER reaches the ledger; a cert block must never be applied as if its closure were empty
+ * (upstream bug #2114).
  *
  * <p>This decorator inspects every adopted Dijkstra block's 12-field header:
  *
@@ -79,6 +79,56 @@ public final class EbFoldingBlockSink implements BlockSink {
     ClosureFetcher NONE = (announceSlot, ebHash) -> false;
   }
 
+  /**
+   * <b>Gate B (M9.2 P2 §6.3)</b> — the authoritative phase-1 validation of a certified EB's tx
+   * closure, consulted <b>after</b> the closure has been obtained (a missing/unobtainable closure
+   * never reaches here — that is the WP9 availability fallback above, always body-only, never a
+   * park). It turns the certified-EB fold from <em>best-effort</em> (fold the closure unvalidated)
+   * into <em>authoritative</em> (fold only if every EB tx phase-1-validates). The concrete
+   * validator is {@link com.zw3rk.bean.node.leios.LeiosEbValidatingGate} (dual-state apply
+   * over the live UTxO handle); {@link #ACCEPT_ALL} keeps the pre-M9.2 behaviour (fold every
+   * closure) for the off-Leios / no-multi-fork paths and every existing test.
+   */
+  @FunctionalInterface
+  public interface ClosureValidator {
+    /**
+     * The verdict for an obtained closure: fold it, drop to body-only, or park (see {@link
+     * Verdict}).
+     */
+    Verdict validate(long announceSlot, byte[] ebHash, List<byte[]> closure);
+
+    /** Accept every closure — folds byte-identically to the pre-M9.2 (unvalidated) path. */
+    ClosureValidator ACCEPT_ALL = (announceSlot, ebHash, closure) -> Verdict.FOLD;
+  }
+
+  /** How a validated certified-EB closure routes at the fold point. */
+  public record Verdict(Decision decision, String reason) {
+
+    public enum Decision {
+      /**
+       * Every EB tx validated (or was best-effort skipped) — fold the closure (pre-M9.2 behaviour).
+       */
+      FOLD,
+      /** An EB tx failed phase-1 in MONITOR mode — banner + body-only, never wedge (WP9). */
+      BODY_ONLY,
+      /** An EB tx failed phase-1 in ENFORCE mode — park the CertRB (owner-gated, do not fold). */
+      PARK
+    }
+
+    /** All txs valid — fold the closure. */
+    public static final Verdict FOLD = new Verdict(Decision.FOLD, "");
+
+    /** MONITOR: an EB tx failed phase-1 — banner and fold body-only. */
+    public static Verdict bodyOnly(String reason) {
+      return new Verdict(Decision.BODY_ONLY, reason);
+    }
+
+    /** ENFORCE: an EB tx failed phase-1 — park the CertRB (do not fold divergent state). */
+    public static Verdict park(String reason) {
+      return new Verdict(Decision.PARK, reason);
+    }
+  }
+
   /** A registered announcement: the announcing RB's slot and the announced EB's hash. */
   public record Announced(long announceSlot, byte[] ebHash) {}
 
@@ -96,6 +146,7 @@ public final class EbFoldingBlockSink implements BlockSink {
   private final Function<byte[], Optional<Announced>> parentAnnouncementFallback;
   private final long closureWaitMillis;
   private final ClosureFetcher closureFetcher;
+  private final ClosureValidator closureValidator; // Gate B (M9.2 P2) — ACCEPT_ALL ⇒ pre-M9.2 fold
 
   /** Announcing-RB header hash (hex) → its announcement, from adopted 12-field headers. */
   private final Map<String, Announced> announcers = new ConcurrentHashMap<>();
@@ -116,16 +167,38 @@ public final class EbFoldingBlockSink implements BlockSink {
       Function<byte[], Optional<Announced>> parentAnnouncementFallback,
       long closureWaitMillis,
       ClosureFetcher closureFetcher) {
+    this(
+        delegate,
+        ebTxsForSlot,
+        parentAnnouncementFallback,
+        closureWaitMillis,
+        closureFetcher,
+        ClosureValidator.ACCEPT_ALL);
+  }
+
+  /**
+   * As above, additionally <b>Gate B</b>-validating an obtained certified-EB closure before folding
+   * (M9.2 P2 §6.3): {@code closureValidator} decides FOLD / body-only / park. Pass {@link
+   * ClosureValidator#ACCEPT_ALL} for the pre-M9.2 (fold-every-closure) behaviour.
+   */
+  public EbFoldingBlockSink(
+      BlockSink delegate,
+      LongFunction<Optional<List<byte[]>>> ebTxsForSlot,
+      Function<byte[], Optional<Announced>> parentAnnouncementFallback,
+      long closureWaitMillis,
+      ClosureFetcher closureFetcher,
+      ClosureValidator closureValidator) {
     this.delegate = delegate;
     this.ebTxsForSlot = ebTxsForSlot;
     this.parentAnnouncementFallback = parentAnnouncementFallback;
     this.closureWaitMillis = closureWaitMillis;
     this.closureFetcher = closureFetcher == null ? ClosureFetcher.NONE : closureFetcher;
+    this.closureValidator =
+        closureValidator == null ? ClosureValidator.ACCEPT_ALL : closureValidator;
   }
 
   /** Registry-only, no-wait, no-fetch decorator — the unit-test / simple-composition form. */
-  public EbFoldingBlockSink(
-      BlockSink delegate, LongFunction<Optional<List<byte[]>>> ebTxsForSlot) {
+  public EbFoldingBlockSink(BlockSink delegate, LongFunction<Optional<List<byte[]>>> ebTxsForSlot) {
     this(delegate, ebTxsForSlot, null, 0, ClosureFetcher.NONE);
   }
 
@@ -170,8 +243,35 @@ public final class EbFoldingBlockSink implements BlockSink {
                 + " targeted fetch attempts");
         return;
       }
-      // Closure THEN the (empty-bodied) cert block, one undo frame — the delegate's 3-arg apply.
-      delegate.applyBlock(point, rawBlock, closure);
+      // Gate B (M9.2 P2 §6.3): phase-1-validate the obtained closure before folding it into live
+      // UTxO/σ. On FOLD (all txs valid, or ACCEPT_ALL) the fold is byte-identical to the pre-M9.2
+      // path — closure THEN the (empty-bodied) cert block, one undo frame via the 3-arg apply. On
+      // BODY_ONLY (monitor: a divergent EB) banner + body-only, never wedging. On PARK (enforce:
+      // owner-gated) refuse to fold the divergent state (halt on the CertRB).
+      Verdict verdict = closureValidator.validate(parent.announceSlot(), parent.ebHash(), closure);
+      switch (verdict.decision()) {
+        case FOLD -> delegate.applyBlock(point, rawBlock, closure);
+        case BODY_ONLY ->
+            applyBodyOnlyWithBanner(
+                point,
+                rawBlock,
+                "cert block "
+                    + shortHex(point.hash())
+                    + " (slot "
+                    + point.slot()
+                    + ") — Gate B rejected the certified EB closure ["
+                    + verdict.reason()
+                    + "]");
+        case PARK ->
+            throw new com.zw3rk.bean.node.leios.LeiosCertRbParkedException(
+                "LEIOS ENFORCE PARK: cert block "
+                    + shortHex(point.hash())
+                    + " (slot "
+                    + point.slot()
+                    + ") — Gate B rejected the certified EB closure and enforce is ON ["
+                    + verdict.reason()
+                    + "]");
+      }
       return;
     }
     delegate.applyBlock(point, rawBlock); // announcing/plain/non-Dijkstra: body-only, always
