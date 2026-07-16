@@ -66,6 +66,25 @@ public interface LiveUtxo extends BlockSink, SnapshotUtxoView {
   void persist();
 
   /**
+   * Bounded checkpoint (Option C): fold + flush + checkpoint the overlay only up to {@code
+   * durableSlot} — the chain store's <b>durable settled tip</b> ({@link
+   * com.zw3rk.bean.storage.ImmutableDb#tipSlot()}) — never up to the (in-memory, lost-on-kill)
+   * live tip. This keeps the on-disk overlay checkpoint at or below what the chain store can recover
+   * after a non-clean restart, so the startup reconciliation resumes ({@code RESUME}) instead of
+   * doing a deep {@code REALIGN_TO_TIP} over the whole {@code (tip, checkpoint]} k-block window on
+   * every restart. The periodic + shutdown checkpoints call this in place of {@link #persist()}.
+   *
+   * <p>The default falls back to {@link #persist()} (the prior live-tip checkpoint) for any
+   * implementation that does not bound its checkpoint; {@link SnapshotUtxoLsm} overrides it.
+   *
+   * @param durableSlot the chain store's durable (immutable) tip slot, or {@link Long#MIN_VALUE}
+   *     when the store has nothing durable yet (bounds the checkpoint to nothing — a no-op).
+   */
+  default void persistUpTo(long durableSlot) {
+    persist();
+  }
+
+  /**
    * Discard post-snapshot state and rebuild from {@code base} (a resume that cannot be aligned).
    */
   void reset(LedgerPoint base);

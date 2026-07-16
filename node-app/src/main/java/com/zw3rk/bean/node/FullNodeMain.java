@@ -719,11 +719,18 @@ public final class FullNodeMain {
                     return; // a shutdown raced in; the shutdown hook does the final persist
                   }
                   try {
+                    // Option C: bound the durable checkpoint to the chain store's DURABLE
+                    // (immutable) tip, never the live tip. The ChainDb volatile fragment (< k) is
+                    // in-memory only, so its durable tip is structurally live_tip − k; persisting
+                    // the overlay at the live tip left the checkpoint ~k blocks AHEAD of the
+                    // recoverable chain tip and forced a deep REALIGN_TO_TIP on every restart (#131).
+                    long durableSlot =
+                        chainDb.immutable().tipSlot().orElse(Long.MIN_VALUE);
                     MultiForkUtxoSink sink = multiForkSinkRef.get();
                     if (sink != null) {
-                      sink.persist();
+                      sink.persistUpTo(durableSlot);
                     } else {
-                      overlayForCheckpoint.persist();
+                      overlayForCheckpoint.persistUpTo(durableSlot);
                     }
                   } catch (RuntimeException e) {
                     // Defensive: a transient flush failure must never kill the follow — log + retry
@@ -818,11 +825,18 @@ public final class FullNodeMain {
                     if (liveMetrics != null) {
                       liveMetrics.close();
                     }
+                    // Option C: bound the shutdown checkpoint to the chain store's DURABLE
+                    // (immutable) tip too — even a clean close leaves the ChainDb's < k volatile
+                    // fragment unflushed (ChainDb.settleLoop close-drain settles only beyond k), so a
+                    // live-tip checkpoint here would also realign on the next start. Read the durable
+                    // tip before chainDb.close() below.
+                    long durableSlot = chainDb.immutable().tipSlot().orElse(Long.MIN_VALUE);
                     MultiForkUtxoSink finalSink = multiForkSinkRef.get();
                     if (finalSink != null) {
-                      finalSink.persist(); // ADR-0023 A1: fold + checkpoint via the multi-fork sink
+                      // ADR-0023 A1: fold + checkpoint via the multi-fork sink, bounded to the tip.
+                      finalSink.persistUpTo(durableSlot);
                     } else if (snapshotUtxo != null) {
-                      snapshotUtxo.persist(); // checkpoint the live UTxO so the next start resumes
+                      snapshotUtxo.persistUpTo(durableSlot); // checkpoint ≤ durable tip → RESUME
                     }
                     if (rawUtxo != null) {
                       rawUtxo.close(); // release the mmap'd off-heap UTxO segments

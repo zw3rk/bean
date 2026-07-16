@@ -556,6 +556,70 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     }
   }
 
+  /**
+   * <b>Bounded checkpoint (Option C).</b> Fold + flush + checkpoint the overlay only up to {@code
+   * durableSlot} — the chain store's DURABLE (immutable) tip — instead of the live tip {@link
+   * #persist} uses. The durable overlay checkpoint therefore never races ahead of what the chain
+   * store can recover after a non-clean restart, so the startup reconciliation {@code RESUME}s
+   * (benign lag) rather than doing a deep {@code REALIGN_TO_TIP} over the whole {@code (tip,
+   * checkpoint]} k-block window on every restart (the #131 realign trigger; RCA: the chain store's
+   * durable tip is structurally {@code live_tip − k} because the {@link
+   * com.zw3rk.bean.storage.ChainDb} volatile fragment is in-memory only, while {@link
+   * #persist} wrote the checkpoint at the live tip — a permanent ~k-block gap).
+   *
+   * <p>Only the settled prefix at or below a REAL on-chain volatile point ≤ {@code durableSlot} is
+   * folded, and only when it advances the overlay's flushed frontier — so the checkpoint slot always
+   * equals {@link LsmUtxoStore#highestFlushedSlot()} (the {@link #loadCheckpoint} consistency guard
+   * holds) and never exceeds {@code durableSlot}. This is strictly SAFER than {@link #persist}: it
+   * folds only ≥k-deep, never-rolled-back state into the durable runs, honouring the LSM
+   * insert-once/delete-once invariant (which {@link #persist}'s flush-to-live-tip could violate by
+   * durably flushing still-rollbackable &lt;k state). Folding nothing leaves the last consistent
+   * checkpoint in place — never a partial or ahead write.
+   *
+   * @param durableSlot the chain store's durable (immutable) tip slot, or {@link Long#MIN_VALUE} for
+   *     "no durable tip yet" (bounds the fold target below every point — a no-op).
+   */
+  @Override
+  public synchronized void persistUpTo(long durableSlot) {
+    LedgerPoint at = currentPoint;
+    if (at == null) {
+      return;
+    }
+    long bound = Math.min(at.slot(), durableSlot);
+    LedgerPoint target = highestVolatileAtOrBelow(bound);
+    if (target == null || target.slot() <= overlay.highestFlushedSlot()) {
+      return; // nothing new to durably settle at or below the chain store's durable tip
+    }
+    head = head.foldThrough(target.slot()); // fold the settled (≥k-deep) prefix into the runs
+    while (!volatilePoints.isEmpty() && volatilePoints.peekFirst().slot() <= target.slot()) {
+      volatilePoints.removeFirst();
+    }
+    settledPoint = target;
+    try {
+      overlay.compactOnce(); // foldThrough already flushed the prefix; just compact the runs
+    } catch (IOException e) {
+      throw new UncheckedIOException("compacting the UTxO overlay failed", e);
+    }
+    checkpoint(settledPoint); // slot == highestFlushedSlot (foldThrough advanced it to target)
+  }
+
+  /**
+   * The newest volatile point whose slot is at or below {@code slot}, or {@code null} if the volatile
+   * window has no point that low. {@link #volatilePoints} is ordered oldest→newest, so the last point
+   * we see at or below the bound is the highest one — the safe settle target for {@link #persistUpTo}.
+   */
+  private LedgerPoint highestVolatileAtOrBelow(long slot) {
+    LedgerPoint found = null;
+    for (LedgerPoint p : volatilePoints) { // oldest → newest
+      if (p.slot() <= slot) {
+        found = p;
+      } else {
+        break;
+      }
+    }
+    return found;
+  }
+
   // ---------------------------------------------------------- LiveUtxo contract
 
   /**

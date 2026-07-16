@@ -238,6 +238,65 @@ public final class MultiForkUtxoSink implements BlockSink {
     publish();
   }
 
+  /**
+   * <b>Bounded checkpoint (Option C).</b> Fold + checkpoint the selected fork only up to {@code
+   * durableSlot} — the chain store's DURABLE (immutable) tip — instead of the live tip {@link
+   * #persist} uses. Because the {@link com.zw3rk.bean.storage.ChainDb} keeps its most recent
+   * {@code k} blocks in an in-memory volatile fragment that a non-clean restart loses, its durable
+   * tip is structurally {@code live_tip − k}; checkpointing the overlay at the live tip (as {@link
+   * #persist} did on the 60s cadence, #83) left the durable checkpoint ~k blocks AHEAD of the chain
+   * store, forcing a deep {@code REALIGN_TO_TIP} over the {@code (tip, checkpoint]} window on every
+   * restart (the #131 realign trigger). Bounding the checkpoint to the durable tip keeps it at/below
+   * the recoverable chain tip, so the startup reconciliation {@code RESUME}s instead.
+   *
+   * <p>Folds only the settled (≥k-deep) common prefix at or below a REAL on-chain volatile point ≤
+   * {@code durableSlot}, and only when it advances the flushed frontier — so the checkpoint slot
+   * always equals {@link SnapshotUtxoLsm#highestFlushedSlot()} (the reload consistency guard holds)
+   * and never exceeds {@code durableSlot}. Mirrors the inline fold cadence in {@link #applyForward}
+   * ({@code foldThrough} at a real point, then {@code checkpointResume(point, false)}), differing
+   * only in the timer trigger and the durable-tip bound. Folding nothing leaves the last consistent
+   * checkpoint untouched.
+   *
+   * @param durableSlot the chain store's durable (immutable) tip slot, or {@link Long#MIN_VALUE} for
+   *     "no durable tip yet" (a no-op).
+   */
+  public synchronized void persistUpTo(long durableSlot) {
+    if (currentPoint == null || snapshotUtxo == null) {
+      return;
+    }
+    long bound = Math.min(currentPoint.slot(), durableSlot);
+    LedgerPoint target = highestVolatileAtOrBelow(bound);
+    if (target == null || target.slot() <= snapshotUtxo.highestFlushedSlot()) {
+      return; // nothing new to durably settle at or below the chain store's durable tip
+    }
+    forks.foldThrough(target.slot()); // settle the ≥k-deep prefix into the shared overlay runs
+    while (!volatilePoints.isEmpty() && volatilePoints.peekFirst().slot() <= target.slot()) {
+      volatilePoints.removeFirst();
+    }
+    settledPoint = target;
+    // The runs were just flushed by foldThrough to target.slot(); persist the durable resume point +
+    // compact (checkpoint slot == highestFlushedSlot, so the reload consistency guard holds).
+    snapshotUtxo.checkpointResume(target, false);
+    publish();
+  }
+
+  /**
+   * The newest volatile point on the selected fork whose slot is at or below {@code slot}, or {@code
+   * null} if none is that low. {@link #volatilePoints} is ordered oldest→newest, so the last point at
+   * or below the bound is the highest — the safe settle target for {@link #persistUpTo}.
+   */
+  private LedgerPoint highestVolatileAtOrBelow(long slot) {
+    LedgerPoint found = null;
+    for (LedgerPoint p : volatilePoints) { // oldest → newest
+      if (p.slot() <= slot) {
+        found = p;
+      } else {
+        break;
+      }
+    }
+    return found;
+  }
+
   /** The selected fork's current handle (the live view this sink publishes). */
   public LedgerHandle selectedHandle() {
     return forks.selected();
