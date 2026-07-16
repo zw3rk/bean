@@ -1,0 +1,201 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.conway;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.ledger.conway.RejectDifferentialHarness.Check;
+import com.zw3rk.bean.ledger.conway.RejectDifferentialHarness.Result;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.stream.Stream;
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
+/**
+ * Drives the {@link RejectDifferentialHarness} with the proof-of-concept {@link
+ * StrictMintQuantityCheck} over real settled Conway transaction bodies. Two proofs, mirroring the
+ * two the harness exists to give any future B-check:
+ *
+ * <ul>
+ *   <li><b>zero false-rejects over settled history</b> — the vendored real Preview Conway block
+ *       (always present) and, when supplied, a full real ImmutableDB replay, both yield zero
+ *       divergences; and
+ *   <li><b>the monitor actually fires</b> — an injected out-of-{@code Int64} mint (which the
+ *       lenient decoder accepts) is recorded as exactly one divergence, so a "zero" over settled
+ *       history is a real gate, not a monitor that silently passes everything.
+ * </ul>
+ */
+final class RejectDifferentialHarnessIT {
+
+  /** The proof-of-concept check registered into the harness. */
+  private static final List<Check> CHECKS =
+      List.of(Check.of(StrictMintQuantityCheck.ID, StrictMintQuantityCheck::inspect));
+
+  // ────────────────────────── proof (b): zero over the settled corpus ──────────────────────────
+
+  @Test
+  @Timeout(60)
+  void zeroDivergencesOverTheVendoredSettledBlock() throws IOException {
+    byte[] block = readResource("/corpus/preview-conway-block-txs.cbor");
+    Result result = RejectDifferentialHarness.runConwayBlocks(List.of(block), CHECKS);
+
+    System.out.printf(
+        "[reject-diff] vendored: conwayBlocks=%d bodies=%d lenientRejected=%d divergences=%d%n",
+        result.conwayBlocksSeen(),
+        result.bodiesSeen(),
+        result.lenientRejectedBodies(),
+        result.divergences().size());
+
+    assertTrue(result.conwayBlocksSeen() > 0, "the vendored fixture is a Conway block");
+    assertTrue(result.bodiesSeen() > 0, "the vendored block carries at least one transaction");
+    assertEquals(
+        List.of(),
+        result.divergences(),
+        "a strict check must not reject any transaction on settled history (0 false-rejects)");
+  }
+
+  // ────────────────────────── proof (a): the monitor detects a divergence ──────────────────────
+
+  @Test
+  @Timeout(60)
+  void theMonitorFlagsAnInjectedOutOfDomainMint() {
+    // A real-shape Conway body whose single mint amount is 2^63 — one past Int64.MAX. The node's
+    // decodeIntegerBounded64 rejects it; bean's lenient decodeBody accepts it (readBigInteger).
+    byte[] malformed =
+        HexFormat.of()
+            .parseHex(
+                ("a4"
+                        + "00 81 82 5820"
+                        + " 0000000000000000000000000000000000000000000000000000000000000000 00"
+                        + "01 81 82 4100 1a000dbba0"
+                        + "02 1a000186a0"
+                        + "09 a1 581c 11111111111111111111111111111111111111111111111111111111"
+                        + "      a1 4141 1b8000000000000000")
+                    .replace(" ", ""));
+
+    Result result = RejectDifferentialHarness.runBodies(List.of(malformed), CHECKS);
+
+    System.out.printf(
+        "[reject-diff] injected: bodies=%d lenientRejected=%d divergences=%d %s%n",
+        result.bodiesSeen(),
+        result.lenientRejectedBodies(),
+        result.divergences().size(),
+        result.divergences());
+
+    // The lenient path accepted it (so it entered the check set), and the monitor flagged it.
+    assertEquals(1, result.bodiesSeen(), "the lenient decoder accepts the injected body");
+    assertEquals(0, result.lenientRejectedBodies());
+    assertEquals(
+        1,
+        result.divergenceCount(StrictMintQuantityCheck.ID),
+        "the monitor must record the out-of-Int64 mint as a divergence");
+  }
+
+  @Test
+  @Timeout(60)
+  void aValidMintAlongsideTheInjectedOneStaysClean() {
+    // Confirms the harness distinguishes: a valid-mint body (node-accepted) yields no divergence,
+    // while the out-of-domain one does — so the gate is neither all-pass nor all-fail.
+    byte[] validMint = mintBody("1a000f4240"); // +1_000_000 — a valid nonZeroInt64
+    byte[] badMint = mintBody("1b8000000000000000"); // 2^63 — out of Int64
+
+    Result result = RejectDifferentialHarness.runBodies(List.of(validMint, badMint), CHECKS);
+
+    assertEquals(2, result.bodiesSeen());
+    assertEquals(1, result.divergences().size(), "only the out-of-domain mint diverges");
+    assertEquals(
+        1, result.divergences().get(0).txIndex(), "the second (bad) body is the divergent");
+  }
+
+  // ────────────────────────── the full settled soak (opt-in) ──────────────────────────
+
+  @Test
+  @Timeout(600)
+  void zeroDivergencesOverARealImmutableDb() throws IOException {
+    Path immutable =
+        Path.of(System.getProperty("cardano.bean.strictdiff.immutable", "/nonexistent"));
+    Assumptions.assumeTrue(
+        Files.isDirectory(immutable),
+        "settled ImmutableDB absent (set -Dcardano.bean.strictdiff.immutable=<dir> to run the"
+            + " soak)");
+
+    List<byte[]> blocks = new ArrayList<>();
+    try (Stream<Path> chunks = Files.list(immutable)) {
+      List<Path> chunkFiles =
+          chunks
+              .filter(p -> p.getFileName().toString().endsWith(".chunk"))
+              .sorted(Comparator.comparing(p -> p.getFileName().toString()))
+              .limit(Integer.getInteger("cardano.bean.strictdiff.chunks", 200))
+              .toList();
+      Assumptions.assumeTrue(!chunkFiles.isEmpty(), "no .chunk files under " + immutable);
+      for (Path chunk : chunkFiles) {
+        blocks.addAll(RejectDifferentialHarness.readChunkBlocks(Files.readAllBytes(chunk)));
+      }
+    }
+
+    Result result = RejectDifferentialHarness.runConwayBlocks(blocks, CHECKS);
+    System.out.printf(
+        "[reject-diff] immutable soak: conwayBlocks=%d bodies=%d lenientRejected=%d"
+            + " divergences=%d%n",
+        result.conwayBlocksSeen(),
+        result.bodiesSeen(),
+        result.lenientRejectedBodies(),
+        result.divergences().size());
+    result.divergences().stream().limit(20).forEach(d -> System.out.println("  DIVERGENCE " + d));
+
+    assertTrue(
+        result.bodiesSeen() > 0, "the soak replayed at least one settled Conway transaction");
+    assertEquals(
+        List.of(),
+        result.divergences(),
+        "no strict check may false-reject any transaction across settled history");
+  }
+
+  // ────────────────────────── fixtures ──────────────────────────
+
+  private static byte[] mintBody(String amountHex) {
+    return HexFormat.of()
+        .parseHex(
+            ("a4"
+                    + "00 81 82 5820"
+                    + " 0000000000000000000000000000000000000000000000000000000000000000 00"
+                    + "01 81 82 4100 1a000dbba0"
+                    + "02 1a000186a0"
+                    + "09 a1 581c 11111111111111111111111111111111111111111111111111111111"
+                    + "      a1 4141 "
+                    + amountHex)
+                .replace(" ", ""));
+  }
+
+  private static byte[] readResource(String path) throws IOException {
+    try (InputStream in = RejectDifferentialHarnessIT.class.getResourceAsStream(path)) {
+      if (in == null) {
+        throw new IOException("classpath resource not found: " + path);
+      }
+      return in.readAllBytes();
+    }
+  }
+}
