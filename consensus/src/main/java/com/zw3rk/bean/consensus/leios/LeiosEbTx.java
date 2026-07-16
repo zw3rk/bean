@@ -84,6 +84,16 @@ public final class LeiosEbTx {
    * coin}): decode the transaction, <b>consume</b> each input (which must be present — an unknown
    * input is a UTXO failure), then <b>produce</b> each output. The phase-1 UTXO state transition on
    * real Conway transactions; witness/fee/value-conservation validation is the gated ledger part.
+   *
+   * <p><b>DEMO / TEACHING ONLY — retired from live use (M9.2 P2, {@code
+   * lode/plan/m9.2-authoritative-leios-eb-validation.md} §6.3).</b> This coin-only applier does
+   * <em>not</em> validate witnesses, fees, value conservation, or the full multi-asset TxOut, so it
+   * must NEVER drive a live EB apply. The <b>authoritative</b> {@link LeiosEbApplicator.TxApplier}
+   * is {@code node-app}'s {@code LedgerHandleTxApplier} (decode → {@code DijkstraLedgerValidator} →
+   * O(1)-forkable {@code LedgerHandle}), wired into the follow loop behind {@code
+   * LeiosEbValidatingGate} (Gate B). This constant survives only to demonstrate the generic {@link
+   * LeiosEbApplicator#applyEb} + work-reuse against a synthetic coin UTxO ({@code LeiosEbTxTest});
+   * its sole caller is that test.
    */
   public static final LeiosEbApplicator.TxApplier<Map<Transaction.Input, Long>> COIN_UTXO_APPLIER =
       LeiosEbTx::applyCoinUtxo;
