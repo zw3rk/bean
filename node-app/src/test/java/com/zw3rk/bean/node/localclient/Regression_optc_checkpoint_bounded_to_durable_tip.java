@@ -221,6 +221,66 @@ final class Regression_optc_checkpoint_bounded_to_durable_tip {
   }
 
   /**
+   * The migration landmine: after an ahead-runs realign (the flushed frontier left AHEAD of the
+   * applied point), a subsequent {@code FOLD_EVERY} fold fires at a slot BELOW that frontier. The
+   * consistency guard must SKIP that below-frontier checkpoint so the on-disk pointFile stays
+   * consistent (its slot == highestFlushedSlot) and a reopen RESUMEs at the frontier — NOT
+   * self-heals to genesis (a full from-genesis rebuild). Without the guard the fold would write
+   * pointFile=40 while the runs are flushed to 50, and {@code loadCheckpoint} would reject it and
+   * reset the overlay to the base (genesis, slot 0).
+   */
+  @Test
+  void belowFrontierFoldAfterAheadRealignKeepsTheCheckpointConsistent(@TempDir Path dir)
+      throws Exception {
+    Path overlayDir = dir.resolve("overlay");
+    Path pointFile = dir.resolve("overlay-point");
+    int maxHistory = 3; // small window so FOLD_EVERY fires readily
+    int flushEvery = 1;
+
+    try (RawUtxoStore base =
+        RawUtxoStore.build(
+            dir.resolve("base"),
+            List.of(new RawUtxoStore.Entry(txId(0x01), 0, conwayTxOut(enterpriseAddr(1), 100)))
+                .iterator())) {
+
+      try (LsmUtxoStore overlay = LsmUtxoStore.create(overlayDir, BPK)) {
+        SnapshotUtxoLsm utxo =
+            new SnapshotUtxoLsm(null, 0, base, overlay, GENESIS, maxHistory, flushEvery, pointFile);
+        // Apply 10..50 then persist() to the live tip 50 → the flushed frontier is 50 (consistent).
+        applyChain(utxo);
+        utxo.persist();
+        assertEquals(50, overlay.highestFlushedSlot(), "the ahead frontier is at the live tip 50");
+
+        // Realign the applied point DOWN to the durable tip 30 — the frontier is LEFT ahead at 50
+        // (realign is pointer-only; no value-undo), so settledPoint(30) < highestFlushedSlot(50).
+        assertTrue(utxo.realignTo(at(30)), "the ahead overlay rewinds its applied point to 30");
+
+        // Re-follow blocks above 30 so a FOLD_EVERY fold fires at slot 40 — BELOW the frontier (50).
+        for (int i = 4; i <= 7; i++) {
+          long slot = i * 10L;
+          utxo.apply(
+              at(slot), spendAndCreate(txId(0x200 + i), conwayTxOut(enterpriseAddr(i), 2000 + i)));
+        }
+        assertEquals(
+            50,
+            overlay.highestFlushedSlot(),
+            "the below-frontier fold did NOT regress the durable frontier below 50");
+      }
+
+      // Reopen: the pointFile is still the consistent 50 (the guard skipped the inconsistent 40
+      // write), so the overlay RESUMEs at 50 — it is NOT reset to genesis.
+      try (LsmUtxoStore reopened = LsmUtxoStore.open(overlayDir, BPK)) {
+        SnapshotUtxoLsm resumed =
+            new SnapshotUtxoLsm(null, 0, base, reopened, GENESIS, maxHistory, flushEvery, pointFile);
+        assertEquals(
+            50,
+            resumed.currentPoint().slot(),
+            "the checkpoint stayed consistent — reopen RESUMEs at the frontier, NOT genesis (0)");
+      }
+    }
+  }
+
+  /**
    * Negative / no-op safety: with nothing durably settleable at or below the bound (a durable tip
    * below every applied block), {@code persistUpTo} leaves the overlay untouched — it never writes a
    * partial or ahead checkpoint.

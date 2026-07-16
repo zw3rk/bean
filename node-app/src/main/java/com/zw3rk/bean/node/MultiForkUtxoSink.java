@@ -162,8 +162,13 @@ public final class MultiForkUtxoSink implements BlockSink {
       }
       forks.foldThrough(settleUpTo.slot()); // settles the prefix into the shared overlay runs
       settledPoint = settleUpTo;
-      if (snapshotUtxo != null) {
-        // Persist the durable resume point + compact (the runs were just flushed by foldThrough).
+      // Persist the durable resume point + compact, but only when this fold actually advanced the
+      // flushed frontier to settleUpTo (its slot == highestFlushedSlot — the reload consistency
+      // condition). Option C's persistUpTo can leave the frontier AHEAD of settledPoint after an
+      // ahead-runs realign; a fold below it must not write a below-frontier (inconsistent)
+      // checkpoint that would self-heal to genesis on the next restart. In normal operation
+      // settleUpTo is always above the frontier, so this always checkpoints (behaviour-preserving).
+      if (snapshotUtxo != null && settleUpTo.slot() == snapshotUtxo.highestFlushedSlot()) {
         snapshotUtxo.checkpointResume(settleUpTo, false);
       }
       sinceFold = 0;

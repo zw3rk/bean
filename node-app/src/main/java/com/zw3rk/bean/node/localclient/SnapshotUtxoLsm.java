@@ -385,7 +385,17 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
       } catch (IOException e) {
         throw new UncheckedIOException("compacting the UTxO overlay failed", e);
       }
-      checkpoint(settledPoint);
+      // Only write the checkpoint when this fold actually advanced the durable frontier to this
+      // point — i.e. the checkpoint slot equals the overlay's highestFlushedSlot (the exact {@link
+      // #loadCheckpoint} consistency condition). Since Option C's persistUpTo can leave the flushed
+      // frontier AHEAD of settledPoint after an ahead-runs realign, a fold BELOW that frontier must
+      // not write a below-frontier (inconsistent) checkpoint — which would self-heal to genesis on
+      // the next restart. It re-anchors memory (foldThrough above) but leaves the last consistent
+      // checkpoint until the frontier converges. In normal operation settleUpTo is always above the
+      // frontier, so this always writes (behaviour-preserving).
+      if (settleUpTo.slot() == overlay.highestFlushedSlot()) {
+        checkpoint(settledPoint);
+      }
       sinceFlush = 0;
     }
   }
