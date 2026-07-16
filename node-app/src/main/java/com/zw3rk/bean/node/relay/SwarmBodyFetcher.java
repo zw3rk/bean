@@ -318,6 +318,18 @@ final class SwarmBodyFetcher implements WindowedChainReader.BodyFetcher, AutoClo
   }
 
   /**
+   * RELAY-14: evict a departed sibling's pooled body-fetch connection. Wired from {@link
+   * RelaySwarm#reconcileOnce}'s departure path (the {@code onPeerDepart} hook) so a sibling that
+   * leaves discovery no longer lingers in the pool until process close. A no-op for an injected
+   * (test) transport that is not the production {@link SwarmConnectionPool}.
+   */
+  void forgetHost(String host) {
+    if (peerFetch instanceof SwarmConnectionPool pool) {
+      pool.forget(host);
+    }
+  }
+
+  /**
    * Validate a single-block BlockFetch reply against the requested {@code point} and unwrap the
    * tag-24 wrapper so the window stores verbatim block bytes. Empty if the reply is not exactly the
    * requested block. Package-private so both the production dial and {@link SwarmConnectionPool}

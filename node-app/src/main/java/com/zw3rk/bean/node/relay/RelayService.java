@@ -341,8 +341,15 @@ public final class RelayService implements AutoCloseable {
     this.swarm =
         swarmPeers == null
             ? null
+            // RELAY-14: on a sibling departing discovery, evict its pooled body-fetch connection
+            // (swarmBodyFetcher is non-null here — both are gated on the same swarmPeers != null).
             : new RelaySwarm(
-                swarmPeers, config.listenPort(), config.networkMagic(), window, running::get);
+                swarmPeers,
+                config.listenPort(),
+                config.networkMagic(),
+                window,
+                running::get,
+                swarmBodyFetcher::forgetHost);
     this.txForwarder =
         config.txBuffer() > 0
             ? new RelayTxForwarder(config.txBuffer(), config.txBufferMaxBytes())
