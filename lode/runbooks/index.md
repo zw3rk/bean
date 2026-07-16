@@ -21,6 +21,7 @@ title: "runbooks/ index"
 - [Runbook — deploy the light fan-out relay to x (#58)](light-relay-deploy.md)
 - [Runbook — off-heap UTxO (`--lsm-utxo`) byte-exact + footprint soak](lsm-utxo-soak.md)
 - [Runbook — M6 zero-divergence soak (`make soak`)](m6-soak-crosscheck.md)
+- [M9.2 Leios EB validation — owner-gated live residue](m9.2-leios-eb-validation-live-residue.md)
 - [Observatory streaming deploy](observatory-streaming-deploy.md)
 - [Runbook — block-propagation parity (bean vs cardano-node + locli)](perf-diff-parity.md)
 - [Runbook — diagnosing a phase-2 (Plutus) divergence](phase2-divergence-forensics.md)

@@ -534,6 +534,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [runbooks/light-relay-deploy.md](runbooks/light-relay-deploy.md) — Runbook — deploy the light fan-out relay to x (#58)
 - [runbooks/lsm-utxo-soak.md](runbooks/lsm-utxo-soak.md) — Runbook — off-heap UTxO (`--lsm-utxo`) byte-exact + footprint soak
 - [runbooks/m6-soak-crosscheck.md](runbooks/m6-soak-crosscheck.md) — Runbook — M6 zero-divergence soak (`make soak`)
+- [runbooks/m9.2-leios-eb-validation-live-residue.md](runbooks/m9.2-leios-eb-validation-live-residue.md) — M9.2 Leios EB validation — owner-gated live residue
 - [runbooks/observatory-streaming-deploy.md](runbooks/observatory-streaming-deploy.md) — Observatory streaming deploy
 - [runbooks/perf-diff-parity.md](runbooks/perf-diff-parity.md) — Runbook — block-propagation parity (bean vs cardano-node + locli)
 - [runbooks/phase2-divergence-forensics.md](runbooks/phase2-divergence-forensics.md) — Runbook — diagnosing a phase-2 (Plutus) divergence
