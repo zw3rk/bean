@@ -207,6 +207,7 @@ lint: shellcheck-check ## 🔎 shellcheck + nix fmt --check + test-pairing (rule
 	$(NIX) bash scripts/test/public-dex-cnt-recheck-test.sh
 	$(NIX) bash scripts/test/public-mempool-recheck-test.sh
 	$(NIX) bash scripts/test/source-authority-recheck-test.sh
+	$(NIX) bash scripts/test/no-nul-bytes-test.sh
 	$(NIX) bash scripts/test/cnt-dex-gate-preflight-test.sh
 	$(NIX) bash scripts/test/cnt-label-audit-test.sh
 	$(NIX) bash scripts/test/cip26-cnt-reload-test.sh
@@ -662,6 +663,15 @@ dep-direction-check: ## 🔒 ADR-0009: module deps flow downward; ledger-conway 
 helidon-confined-check: ## 🔒 Helidon web dep stays confined to bean-index (Step 3 transport)
 	$(NIX) bash scripts/check-helidon-confined.sh
 
+nul-bytes-check: ## 🔒 RELAY-11: no raw NUL (0x00) byte in any tracked *.java source (grep/ripgrep skip a NUL-bearing file as binary)
+	$(NIX) bash scripts/check-no-nul-bytes.sh
+
+# NB: nul-bytes-check is NOT yet a verify-rules prerequisite. Running it today surfaces 4 PRE-EXISTING
+# tracked files that carry a raw NUL inside a Java string/char literal (a delimiter in
+# Cip26TokenRegistrySource / ProducerService, and NUL-handling tests in JsonTest /
+# IndexSegmentProperties) — the exact RELAY-11 grep-invisibility class TipWavefront had (3d6db51bc).
+# Escape those to `\0` / ` ` (byte-identical at runtime, keeps the file text/grep-visible), then
+# add `nul-bytes-check` to the verify-rules chain below to enforce it fleet-wide.
 verify-rules: license-check commit-check tech-debt-check docs-check native-access-check dep-direction-check helidon-confined-check shellcheck-check ## 🛡  Run all policy gates
 	@printf "$(C_B)✓ all governance gates passed$(C_RST)\n"
 
