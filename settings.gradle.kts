@@ -5,6 +5,11 @@ rootProject.name = "cardano-bean"
 include(
     "cbor",
     "crypto",
+    // Shared trust-boundary utility libraries (G2): outbound-HTTP SSRF policy, atomic file
+    // writes, versioned-artifact reads, and a constrained streaming JSON parser. A pure-JDK
+    // leaf — depends on NO other bean module — so any module may adopt it downward. See
+    // lode/handoff/2026-07-15-remediation-implementation-handoff.md §G2.
+    "bean-commons",
     "crypto-ffi-sodium",
     "network-mux",
     "network-protocols",
