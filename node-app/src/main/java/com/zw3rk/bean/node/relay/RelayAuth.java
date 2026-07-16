@@ -54,9 +54,22 @@ import java.util.Set;
  * proxy our challenge to the real producer, relay the producer's valid response, and then inject
  * its own bytes on the (plaintext) mux — a diffusion-DoS window, though peers still validate every
  * header/block so no unvalidated chain is ever adopted. Practical risk is low (it needs an on-path
- * position on the 6PN/anycast link), and this is consistent with the design note. A future
- * hardening binds the auth to the channel — a transcript hash over the negotiated bearer, or a MAC
- * key derived from the response — or runs the producer↔relay link over a private overlay.
+ * position on the 6PN/anycast link), and this is consistent with the design note.
+ *
+ * <p><b>Why there is no minimal fix (do not ship a placebo).</b> Folding the TCP 4-tuple (or any
+ * endpoint address) into {@code challengeSignable} does <em>not</em> close this: an on-path
+ * attacker controls those bytes and fly's anycast/NAT rewrites them, so it is spoofable — a false
+ * sense of security, not a binding. A real fix needs a cryptographic channel value, which the
+ * plaintext mux does not have. The only genuine closures are: (a) run the producer↔relay link over
+ * an authenticated channel (TLS/Noise) and fold its exporter / {@code tls-unique} value into {@code
+ * challengeSignable}; (b) derive a session MAC key from the exchange and authenticate every
+ * subsequent mux frame; or (c) a private overlay (WireGuard). All three are a <b>breaking wire
+ * change</b>: the producer's {@link #respond} and the relay's {@link #verify} must change the
+ * signable in lockstep (an un-upgraded producer signs the old payload and fails the new verify), so
+ * closing RELAY-8 requires a <b>coordinated producer+relay deploy gated behind a cert/version
+ * bump</b> — never a one-sided relay change. Deferred on that basis (P2 security note): low live
+ * risk, no minimal fix, and the real fix is a coordinated breaking change out of a backlog sweep's
+ * scope.
  */
 public final class RelayAuth {
 
