@@ -59,6 +59,89 @@ export class CborReader {
     this.pos += len;
     return new TextDecoder().decode(b);
   }
+
+  /**
+   * The raw bytes of the next CBOR item, verbatim (advancing past it). Used to extract a
+   * transaction's {@code body} element for a byte-exact txid recompute — the id is
+   * {@code Blake2b-256} of these exact bytes, so slicing (never re-encoding) is essential.
+   */
+  readRawItem(): Uint8Array {
+    const start = this.pos;
+    this.skipValue();
+    return this.buf.slice(start, this.pos);
+  }
+
+  /**
+   * Advance {@code pos} past exactly one CBOR item of ANY type — a general, structure-only skipper
+   * (no value semantics). Handles every major type, both definite and indefinite length, nested
+   * containers, tags, and simple/float payloads; a wrong byte boundary here would mis-hash the tx
+   * body, so it must be complete. Throws on malformed / unsupported input (fail-closed).
+   */
+  skipValue(): void {
+    const ib = this.buf[this.pos++];
+    const major = ib >> 5;
+    const ai = ib & 0x1f;
+
+    // Indefinite length (ai=31): valid for byte/text strings (2,3), arrays (4), maps (5) — a run of
+    // items (map = pairs) terminated by the break stop-code (0xff).
+    if (ai === 31) {
+      if (major < 2 || major > 5) throw new Error("cbor skip: bad indefinite major " + major);
+      while (this.buf[this.pos] !== 0xff) {
+        this.skipValue();
+        if (major === 5) this.skipValue(); // map: skip the value of each key→value pair too
+      }
+      this.pos++; // consume the 0xff break
+      return;
+    }
+
+    // Definite length argument (bytes consumed by the header itself).
+    let arg = 0;
+    if (ai < 24) arg = ai;
+    else if (ai === 24) arg = this.buf[this.pos++];
+    else if (ai === 25) {
+      arg = (this.buf[this.pos] << 8) | this.buf[this.pos + 1];
+      this.pos += 2;
+    } else if (ai === 26) {
+      arg =
+        ((this.buf[this.pos] << 24) |
+          (this.buf[this.pos + 1] << 16) |
+          (this.buf[this.pos + 2] << 8) |
+          this.buf[this.pos + 3]) >>>
+        0;
+      this.pos += 4;
+    } else if (ai === 27) {
+      let v = 0n;
+      for (let i = 0; i < 8; i++) v = (v << 8n) | BigInt(this.buf[this.pos++]);
+      arg = Number(v);
+    } else {
+      throw new Error("cbor skip: reserved additional-info " + ai);
+    }
+
+    switch (major) {
+      case 0: // unsigned int — value is the argument, no further bytes
+      case 1: // negative int — ditto
+      case 7: // simple / float — the argument already consumed any 1/2/4/8-byte payload
+        return;
+      case 2: // byte string — `arg` payload bytes follow
+      case 3: // text string
+        this.pos += arg;
+        return;
+      case 4: // array — `arg` items follow
+        for (let i = 0; i < arg; i++) this.skipValue();
+        return;
+      case 5: // map — `arg` key→value pairs follow
+        for (let i = 0; i < arg; i++) {
+          this.skipValue();
+          this.skipValue();
+        }
+        return;
+      case 6: // tag — one tagged item follows
+        this.skipValue();
+        return;
+      default:
+        throw new Error("cbor skip: bad major " + major);
+    }
+  }
 }
 
 export class CborWriter {

@@ -6,9 +6,18 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import worker from "../src/worker.ts";
 import type { Env } from "../src/worker.ts";
-import { CborWriter } from "../src/cbor.ts";
+import { CborWriter, CborReader } from "../src/cbor.ts";
+import { txIdOf } from "../src/verify.ts";
+import { blake2b } from "../src/blake2b.ts";
 
 const idHex = (byte: string) => byte.repeat(32);
+const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+
+// A minimal well-formed standalone Conway tx: [ body, witness_set, is_valid, aux ] where the body is
+// the CBOR map { 3: 100 } (a ttl-only body). Bytes: 84 (array-4) · a1 03 18 64 (body) · a0 (wits {})
+// · f5 (true) · f6 (null). The tx body is bytes [1,5); the txid is Blake2b-256 of exactly those.
+const TX_TTL100 = new Uint8Array([0x84, 0xa1, 0x03, 0x18, 0x64, 0xa0, 0xf5, 0xf6]);
+const TX_TTL100_BODY = TX_TTL100.slice(1, 5);
 
 function mockRuntime(initialObjects: Record<string, Uint8Array> = {}) {
   const objects = new Map<string, Uint8Array>(Object.entries(initialObjects));
@@ -175,4 +184,75 @@ test("PUT stores valid body keys and notifies the matching network bloom", async
   assert.equal(runtime.waits.length, 1);
   await Promise.all(runtime.waits);
   assert.deepEqual(runtime.bloomUpdates, [{ network: "preview", ids: [idHex("44")] }]);
+});
+
+// ── verify-and-flag at ingest (D-cloud) ──────────────────────────────────────
+
+test("txIdOf slices the body verbatim and hashes it (incl. nested/tagged/indefinite)", () => {
+  // Simple ttl-only body.
+  assert.deepEqual(txIdOf(TX_TTL100), blake2b(TX_TTL100_BODY, 32));
+
+  // A body exercising the skipper's harder cases: a definite map whose values are a nested array and
+  // a tagged byte string — body = a2 00 82 01 02 01 c2 41 ff. The body is bytes [1, 10).
+  const nested = new Uint8Array([
+    0x84, 0xa2, 0x00, 0x82, 0x01, 0x02, 0x01, 0xc2, 0x41, 0xff, 0xa0, 0xf5, 0xf6,
+  ]);
+  assert.deepEqual(txIdOf(nested), blake2b(nested.slice(1, 10), 32));
+
+  // Indefinite-length map body — body = bf 00 01 ff (map { 0: 1 }, break-terminated), bytes [1, 5).
+  const indef = new Uint8Array([0x84, 0xbf, 0x00, 0x01, 0xff, 0xa0, 0xf5, 0xf6]);
+  assert.deepEqual(txIdOf(indef), blake2b(indef.slice(1, 5), 32));
+});
+
+test("PUT of a tx whose body matches the claimed txid is stored canonically + bloomed", async () => {
+  const runtime = mockRuntime();
+  const id = hex(txIdOf(TX_TTL100)); // the honest txid
+  const key = `raw/preview/tx/${id}`;
+
+  const resp = await fetchWorker(
+    runtime,
+    `/v1/bodies/put?key=${encodeURIComponent(key)}&exp=0&sig=dev`,
+    { method: "PUT", body: TX_TTL100 },
+  );
+
+  assert.equal(resp.status, 200);
+  assert.equal(resp.headers.get("x-body-quarantined"), null);
+  assert.deepEqual(runtime.objects.get(key), TX_TTL100); // canonical raw/ key written
+  assert.equal(runtime.waits.length, 1);
+  await Promise.all(runtime.waits);
+  assert.deepEqual(runtime.bloomUpdates, [{ network: "preview", ids: [id] }]); // bloomed
+});
+
+test("PUT of a tx whose body does NOT match the claimed id is quarantined, not canonical", async () => {
+  const runtime = mockRuntime();
+  const wrongId = idHex("99"); // a poisoned claim: the body is TX_TTL100 but the key claims id 0x99…
+  const rawKey = `raw/preview/tx/${wrongId}`;
+
+  const resp = await fetchWorker(
+    runtime,
+    `/v1/bodies/put?key=${encodeURIComponent(rawKey)}&exp=0&sig=dev`,
+    { method: "PUT", body: TX_TTL100 },
+  );
+
+  // Captured-and-flagged: 200, but NOT under the canonical key and NOT bloomed.
+  assert.equal(resp.status, 200);
+  assert.equal(resp.headers.get("x-body-quarantined"), "1");
+  assert.equal(runtime.objects.has(rawKey), false, "the canonical raw/ key is NOT written");
+  assert.equal(runtime.waits.length, 0, "a quarantined body is not folded into the bloom");
+  const qkeys = [...runtime.objects.keys()].filter((k) => k.startsWith("quarantine/preview/tx/"));
+  assert.equal(qkeys.length, 1, "the poisoned body is retained under the quarantine namespace");
+  assert.deepEqual(runtime.objects.get(qkeys[0]), TX_TTL100);
+
+  // No shadow: a re-claim for the poisoned id still returns UPLOAD (raw/ stays absent), so the honest
+  // body can still be uploaded.
+  const claim = await fetchWorker(runtime, "/v1/bodies/claim", {
+    method: "POST",
+    body: claimRequest("preview", 0, new Uint8Array(32).fill(0x99)),
+  });
+  const dec = new CborReader(new Uint8Array(await claim.arrayBuffer()));
+  dec.readArrayHeader();
+  assert.equal(dec.readArrayHeader(), 1);
+  dec.readArrayHeader();
+  dec.readBytes(); // id
+  assert.equal(dec.readUInt(), 1, "decision is UPLOAD (1) — the poisoned body did not shadow the key");
 });

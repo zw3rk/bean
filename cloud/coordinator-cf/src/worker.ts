@@ -19,6 +19,7 @@
 import { BloomFilter } from "./bloom.ts";
 import { decodeClaimRequest, encodeClaimResponse, BLOCK, SKIP, TX, UPLOAD } from "./claim.ts";
 import type { ClaimResult } from "./claim.ts";
+import { txIdOf } from "./verify.ts";
 
 // The Durable Object class must be exported from the Worker entrypoint for its binding.
 export { BloomDO } from "./bloom-do.ts";
@@ -189,11 +190,40 @@ async function putBody(url: URL, req: Request, env: Env, ctx: ExecutionContext):
   if (oversizedContentLength(req, maxBytes)) return new Response("body too large", { status: 413 });
   const bytes = new Uint8Array(await req.arrayBuffer());
   if (bytes.byteLength > maxBytes) return new Response("body too large", { status: 413 });
+
+  // Verify-and-FLAG at ingest (D-cloud; lode/runbooks/sentry-mempool-feed.md). For a tx, recompute
+  // the txid (Blake2b-256 of the transaction_body) and require it to equal the claimed idhex. A
+  // MATCHING body is canonical: stored at raw/… (served by getBody, folded into the bloom). A
+  // MISMATCHING or undecodable body is CAPTURED under the quarantine/ namespace — retained for
+  // forensics but never written to the canonical key and never bloomed, so it cannot shadow the
+  // honest body (a re-claim still returns UPLOAD, since raw/… stays absent) nor be served as truth.
+  // Blocks stay enricher-authoritative: the header-hash verification needs the era-aware block
+  // decoder, so a block PUT is stored canonically here and verified downstream (CoordinatorEnricher).
+  if (parsed.kind === "tx" && !(await txMatchesClaim(bytes, parsed.idHex))) {
+    const qkey = `quarantine/${parsed.network}/${parsed.kind}/${parsed.idHex}/${await sha256Hex(bytes)}`;
+    await env.BUCKET.put(qkey, bytes); // captured-and-flagged; NOT canonical, NOT bloomed
+    return new Response(null, { status: 200, headers: { "x-body-quarantined": "1" } });
+  }
+
   // Content-addressed key ⇒ a racing double-PUT just overwrites identical bytes.
   await env.BUCKET.put(parsed.key, bytes);
   // Fold the id into the per-network bloom (incremental, O(1)) without delaying the PUT response.
   ctx.waitUntil(notifyBloom(env, parsed.key));
   return new Response(null, { status: 200 });
+}
+
+/** Whether a captured tx's recomputed txid equals the id its key claims (false if undecodable). */
+async function txMatchesClaim(txBytes: Uint8Array, claimedIdHex: string): Promise<boolean> {
+  try {
+    return hex(txIdOf(txBytes)) === claimedIdHex;
+  } catch {
+    return false; // undecodable ⇒ unverifiable ⇒ quarantine (fail-closed for trust)
+  }
+}
+
+/** SHA-256 hex of the bytes — the content-address suffix that keeps distinct quarantined bodies apart. */
+async function sha256Hex(bytes: Uint8Array): Promise<string> {
+  return hex(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)));
 }
 
 /**
