@@ -157,51 +157,72 @@ final class MempoolPruneBlockSinkTest {
   }
 
   @Test
-  void adoptingABlockDrainsItsEbConfirmedTxs() throws IOException {
-    // rb-81117 is a Dijkstra RB with an EMPTY body — so a mempool tx that drains on adopting it was
-    // confirmed inside the RB's referenced Endorser Block (via the ebTxsForSlot feeder, MW4/#131),
-    // not the ranking block itself. This isolates the EB-drain path from the RB-drain path.
-    byte[] rawBlock = fixture("/leios/rb-81117-dijkstra.cbor");
-    BlockView view = BlockView.decode(rawBlock);
-    Assumptions.assumeTrue(
-        ConwayBlockBody.decode(view.bodySegments().subList(0, 4)).transactions().isEmpty(),
-        "rb-81117 must have an empty RB body to isolate the EB-drain path");
-
-    // T — a real Conway tx: admitted to the mempool as a full tx, but carried in the EB as its BODY.
-    // An EB references tx bodies (ConwayTx.txId = Blake2b(body)), the same key the mempool +
-    // UtxoBlockDiff.applyEndorserTx use — so the drain matches what the fold applies.
+  void announcingRbLeavesItsEbTxsButTheCertRbDrainsThem() throws IOException {
+    // Q1 rework (approved): the former `adoptingABlockDrainsItsEbConfirmedTxs` fed an EB closure at
+    // the adopted block's OWN slot and asserted it drained — which encoded the BUGGY announce-time
+    // drain (MW4), because an EB's closure is keyed by its announce slot == its announcing RB's own
+    // slot. This test instead pins the CORRECT certification-gated semantics: an EB's txs stay in the
+    // mempool at the ANNOUNCING RB and drain only at the direct-child CERT RB (upstream Dijkstra
+    // Leios.hs applyLeiosClosure — the closure is confirmed exactly at the CertRB, never at
+    // announcement).
     ConwayBlockBody ebSource =
         ConwayBlockBody.decode(
             BlockView.decode(fixture("/block/preview-conway-block-txs.cbor"))
                 .bodySegments()
                 .subList(0, 4));
+    // T — a real Conway tx: admitted to the mempool as a full tx, but carried in the EB as its BODY
+    // (an EB references tx bodies; ConwayTx.txId = Blake2b(body), the same key the mempool + the
+    // drain use).
     ConwayBlockBody.BlockTransaction ebBt = ebSource.transactions().get(0);
     byte[] ebTxBody = ebBt.bodyBytes();
 
     Mempool mempool = Mempool.witnessesValid(10_000_000);
     mempool.admit(standalone(ebBt));
-    assertEquals(1, mempool.snapshot().size(), "the EB-confirmed tx is in the mempool");
+    assertEquals(1, mempool.snapshot().size(), "the EB-carried tx is in the mempool");
 
-    LedgerPoint point = new LedgerPoint(view.header().slot(), view.headerHash());
+    long announceSlot = 500;
+    long certSlot = 512;
+    // Bean forged the EB, so its closure IS held at the announce slot (the worst case for MW4).
+    java.util.function.LongFunction<Optional<List<byte[]>>> ebTxsForSlot =
+        slot -> slot == announceSlot ? Optional.of(List.of(ebTxBody)) : Optional.empty();
 
-    // Control — RB-only drain (no EB feeder): rb-81117's empty body drains nothing, so T remains.
-    // This is exactly the from-genesis EB-gap: the tx landed via an EB the follow never applied.
-    new MempoolPruneBlockSink(mempool).applyBlock(point, rawBlock);
-    assertEquals(1, mempool.snapshot().size(), "RB-only drain leaves the EB-confirmed tx (the gap)");
+    SyntheticLeiosBlocks.Built announcer =
+        SyntheticLeiosBlocks.v2Block(
+            1,
+            announceSlot,
+            new byte[32],
+            SyntheticLeiosBlocks.announcement(new byte[32], 4096),
+            false,
+            null,
+            List.of());
+    SyntheticLeiosBlocks.Built certRb =
+        SyntheticLeiosBlocks.v2Block(
+            2, certSlot, announcer.headerHash(), null, true, new byte[50], List.of());
+    java.util.function.Function<byte[], Optional<Long>> parentAnnounceSlot =
+        prevHash ->
+            java.util.Arrays.equals(prevHash, announcer.headerHash())
+                ? Optional.of(announceSlot)
+                : Optional.empty();
 
-    // MW4 — with the EB feeder returning T's body for the RB's slot: T drains.
-    new MempoolPruneBlockSink(mempool, s -> Optional.of(List.of(ebTxBody)))
-        .applyBlock(point, rawBlock);
-    assertEquals(0, mempool.snapshot().size(), "the EB-confirmed tx is drained via the feeder (MW4)");
+    MempoolPruneBlockSink sink =
+        new MempoolPruneBlockSink(mempool, ebTxsForSlot, parentAnnounceSlot);
+
+    // (a) The announcing RB must NOT drain the EB's txs — the EB is only announced, not yet certified.
+    sink.applyBlock(new LedgerPoint(announceSlot, announcer.headerHash()), announcer.block());
+    assertEquals(
+        1, mempool.snapshot().size(), "an announcing RB leaves its announced (uncertified) EB's txs");
+
+    // (b) The direct-child CertRB certifies the EB → its txs drain now (MW7, cert-gated).
+    sink.applyBlock(new LedgerPoint(certSlot, certRb.headerHash()), certRb.block());
+    assertEquals(0, mempool.snapshot().size(), "the certified EB's txs drain at the CertRB (MW7)");
   }
 
   @Test
   void syntheticEbPayloadsAreSkippedNotErrored() throws IOException {
     // The live prototype's EB payloads are synthetic sized blobs that do NOT decode as Conway txs
-    // (testnet-wire.md). Feeding them must be a harmless no-op — ConwayTx.txId throws, we skip — and
-    // must never drain a real mempool tx nor break the follow's prune.
-    byte[] rawBlock = fixture("/leios/rb-81117-dijkstra.cbor");
-    BlockView view = BlockView.decode(rawBlock);
+    // (testnet-wire.md). When such a payload is the closure of a CERTIFIED EB, the MW7 cert-time
+    // drain must skip it harmlessly — ConwayTx.txId throws, we skip — never draining a real mempool
+    // tx nor breaking the follow's prune.
     ConwayBlockBody src =
         ConwayBlockBody.decode(
             BlockView.decode(fixture("/block/preview-conway-block-txs.cbor"))
@@ -209,12 +230,38 @@ final class MempoolPruneBlockSinkTest {
                 .subList(0, 4));
     Mempool mempool = Mempool.witnessesValid(10_000_000);
     mempool.admit(standalone(src.transactions().get(0)));
-    LedgerPoint point = new LedgerPoint(view.header().slot(), view.headerHash());
+
+    long announceSlot = 600;
+    long certSlot = 612;
+    // The certified EB's "closure" is a synthetic, undecodable blob.
+    java.util.function.LongFunction<Optional<List<byte[]>>> ebTxsForSlot =
+        slot ->
+            slot == announceSlot
+                ? Optional.of(List.of(new byte[] {0x00, 0x01, 0x02, 0x03}))
+                : Optional.empty();
+
+    SyntheticLeiosBlocks.Built announcer =
+        SyntheticLeiosBlocks.v2Block(
+            1,
+            announceSlot,
+            new byte[32],
+            SyntheticLeiosBlocks.announcement(new byte[32], 4096),
+            false,
+            null,
+            List.of());
+    SyntheticLeiosBlocks.Built certRb =
+        SyntheticLeiosBlocks.v2Block(
+            2, certSlot, announcer.headerHash(), null, true, new byte[50], List.of());
+    java.util.function.Function<byte[], Optional<Long>> parentAnnounceSlot =
+        prevHash ->
+            java.util.Arrays.equals(prevHash, announcer.headerHash())
+                ? Optional.of(announceSlot)
+                : Optional.empty();
 
     MempoolPruneBlockSink sink =
-        new MempoolPruneBlockSink(
-            mempool, s -> Optional.of(List.of(new byte[] {0x00, 0x01, 0x02, 0x03})));
-    assertDoesNotThrow(() -> sink.applyBlock(point, rawBlock));
+        new MempoolPruneBlockSink(mempool, ebTxsForSlot, parentAnnounceSlot);
+    LedgerPoint certPoint = new LedgerPoint(certSlot, certRb.headerHash());
+    assertDoesNotThrow(() -> sink.applyBlock(certPoint, certRb.block()));
     assertEquals(
         1, mempool.snapshot().size(), "a synthetic/undecodable EB payload drains nothing (skipped)");
   }
