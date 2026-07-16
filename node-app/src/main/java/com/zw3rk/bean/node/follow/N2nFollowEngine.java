@@ -479,10 +479,10 @@ public final class N2nFollowEngine {
   }
 
   /**
-   * As {@link #flushHotBatchNow(int, int)}, additionally flushing when the buffered blocks' declared
-   * body bytes reach {@link #FETCH_BATCH_MAX_BYTES} — the A6 (#101) in-flight byte bound that caps a
-   * catch-up BlockFetch burst regardless of per-block size, so a large-block backlog cannot
-   * materialise an unbounded body set on the shared heap.
+   * As {@link #flushHotBatchNow(int, int)}, additionally flushing when the buffered blocks'
+   * declared body bytes reach {@link #FETCH_BATCH_MAX_BYTES} — the A6 (#101) in-flight byte bound
+   * that caps a catch-up BlockFetch burst regardless of per-block size, so a large-block backlog
+   * cannot materialise an unbounded body set on the shared heap.
    */
   public static boolean flushHotBatchNow(
       int bufferedBlocks, long bufferedBodyBytes, int pipelineTarget) {
@@ -491,7 +491,9 @@ public final class N2nFollowEngine {
         || pipelineTarget == 1;
   }
 
-  /** Sum of the declared block-body sizes buffered for the next ranged BlockFetch (the A6 budget). */
+  /**
+   * Sum of the declared block-body sizes buffered for the next ranged BlockFetch (the A6 budget).
+   */
   private static long bufferedBodyBytes(List<BufferedHeader> batch) {
     long sum = 0;
     for (BufferedHeader buffered : batch) {
@@ -591,8 +593,16 @@ public final class N2nFollowEngine {
    * the new anchor via {@link FollowSink#reanchorTo} (atomic clear+install WITH body — the served
    * window is never observably empty, so parked downstream peers are not stranded and siblings do
    * not collapse). Returns the re-intersect message to drive the loop. Falls back to a full {@code
-   * rollbackTo(ORIGIN)} only when the tip block cannot be fetched/verified or the producer no
-   * longer offers a concrete intersection — so a stale tail is never re-served as canonical.
+   * rollbackTo(ORIGIN)} only when the tip block cannot be fetched/verified — after {@link
+   * #BLOCK_FETCH_ATTEMPTS} tries — or the producer no longer offers a concrete intersection, so a
+   * stale tail is never re-served as canonical.
+   *
+   * <p>The tip fetch is <b>bound-retried</b> ({@link #fetchTipBlockRetrying}) before conceding the
+   * ORIGIN wipe: a single fetch/verify miss is most often a TRANSIENT blip (a short/empty
+   * BlockFetch reply, a momentarily-undecodable frame), and letting one blip trigger a full-window
+   * wipe is the exact class RELAY-1 exists to prevent — it re-strands the parked downstream peers
+   * the never-empty install was added to protect. Only a tip that stays unfetchable across every
+   * attempt falls through to the wipe (still recoverable on the next roll-forward).
    */
   static ChainSyncMessage installReanchorTip(
       ChainSyncClient chainSync, BlockFetchClient blockFetch, FollowSink sink, Point producerTip) {
@@ -601,16 +611,35 @@ public final class N2nFollowEngine {
         reanchored instanceof ChainSyncMessage.IntersectFound found && !found.point().isOrigin()
             ? found.point()
             : null;
-    ChainDb.Block tipBlock = anchor == null ? null : fetchTipBlock(blockFetch, anchor);
+    ChainDb.Block tipBlock = anchor == null ? null : fetchTipBlockRetrying(blockFetch, anchor);
     if (tipBlock != null) {
       sink.reanchorTo(tipBlock); // atomic, never-empty install of the leading tip
     } else {
-      // Could not materialise the tip (short/undecodable fetch, hash mismatch, or the producer
-      // moved off this point): fall back to the old wipe so we never serve a stale tail as
-      // canonical; the loop refills forward from the re-intersect.
+      // Could not materialise the tip across BLOCK_FETCH_ATTEMPTS tries (short/undecodable fetch,
+      // hash mismatch, or the producer moved off this point): fall back to the old wipe so we never
+      // serve a stale tail as canonical; the loop refills forward from the re-intersect.
       sink.rollbackTo(Point.ORIGIN);
     }
     return reanchored;
+  }
+
+  /**
+   * RELAY-1: {@link #fetchTipBlock} bounded by {@link #BLOCK_FETCH_ATTEMPTS}, so a single TRANSIENT
+   * tip-fetch failure (a short/empty BlockFetch reply, a momentarily-undecodable frame) does not
+   * trip {@link #installReanchorTip}'s ORIGIN-wipe fallback. Re-fetches back-to-back with no
+   * back-off — the same cheap "re-ask the same range" retry the batch path takes in {@link
+   * #flushBatch} — because the fault we are absorbing is a per-reply blip, not a dead link (a dead
+   * link is reaped by the caller's keepalive/read-timeout shell). Returns {@code null} only when
+   * every attempt fails, i.e. a genuinely-unfetchable tip.
+   */
+  private static ChainDb.Block fetchTipBlockRetrying(BlockFetchClient blockFetch, Point point) {
+    for (int attempt = 1; attempt <= BLOCK_FETCH_ATTEMPTS; attempt++) {
+      ChainDb.Block block = fetchTipBlock(blockFetch, point);
+      if (block != null) {
+        return block; // a clean tip on this attempt — install it, no wipe
+      }
+    }
+    return null; // unfetchable across every attempt — the caller concedes the ORIGIN fallback
   }
 
   /**
