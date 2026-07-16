@@ -118,6 +118,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [handoff/2026-07-06-projection-foundation-remaining.md](handoff/2026-07-06-projection-foundation-remaining.md) — Projection foundation remaining work handoff
 - [handoff/2026-07-09-sentry-api-performance-handoff.md](handoff/2026-07-09-sentry-api-performance-handoff.md) — Sentry API performance deployment handoff
 - [handoff/2026-07-13-preview-adoption-diffusion-reach.md](handoff/2026-07-13-preview-adoption-diffusion-reach.md) — Preview adoption RCA — diffusion-reach, not a code/nonce defect
+- [handoff/2026-07-16-deferred-workstreams.md](handoff/2026-07-16-deferred-workstreams.md) — Deferred remediation workstreams (post-landing)
 - [handoff/2026-07-16-remediation-landing.md](handoff/2026-07-16-remediation-landing.md) — Remediation landing handoff — `remediation/priority-2`
 - [plan/adoption-latency.md](plan/adoption-latency.md) — Producer adoption latency — keep the forge tip fresh
 - [plan/anchor-reresolution-reasons.md](plan/anchor-reresolution-reasons.md) — Anchor re-resolution + UNFETCHABLE reasons — plan

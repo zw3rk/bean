@@ -28,4 +28,5 @@ title: "handoff/ index"
 - [Projection foundation remaining work handoff](2026-07-06-projection-foundation-remaining.md)
 - [Sentry API performance deployment handoff](2026-07-09-sentry-api-performance-handoff.md)
 - [Preview adoption RCA — diffusion-reach, not a code/nonce defect](2026-07-13-preview-adoption-diffusion-reach.md)
+- [Deferred remediation workstreams (post-landing)](2026-07-16-deferred-workstreams.md)
 - [Remediation landing handoff — `remediation/priority-2`](2026-07-16-remediation-landing.md)
