@@ -5,6 +5,19 @@ title: "Runbook - feed the bean-sentry mempool"
 
 # Feed the bean-sentry mempool
 
+> **Design principle — capture ALL traffic; integrity is VERIFY-AND-FLAG, never reject (owner directive,
+> 2026-07-16).** The fleet's purpose is to capture **all** network traffic — including **invalid,
+> malformed, and malicious** bodies — for later **forensic analysis**. Never gate *capture* on validity or
+> on a content-hash match: dropping a mismatched/poisoned body would discard exactly the adversarial data
+> forensics needs. The 2026-07-15 review's CLOUD-01/D2/D3 "content-address integrity" fix is therefore
+> **reframed to separate _captured_ from _trusted_**: still capture everything, but compute each body's
+> Cardano identity (tx-id = `Blake2b256(body)` / block-header hash — *not* a raw SHA-256) and record a
+> `verified` bit (or a quarantine namespace); only the **trusted-serving paths** (`getBody`,
+> `/v1/block-contents`, `/v1/tx-detail`, `/v1/mempool`, the ClickHouse `populateScriptRegistry` cron)
+> consume `verified = true`, and first-writer-wins must not let an unverified body shadow the later
+> verified one. This closes the R2-poisoning gap without breaking the capture-all mission. Anchors:
+> `cloud/coordinator-cf/src/worker.ts` (`putBody`/`claim`), `RawObject`/`IngestServer`/`LocalFsObjectStore`.
+
 **Why.** N2N TxSubmission2 is directional: the dialer pushes its mempool and the acceptor receives
 (see [bean-sentry-componentize](../plan/bean-sentry-componentize.md)). The production goal is a
 distributed sentry fleet: multiple sentries in different regions accept inbound TxSubmission2 traffic,
