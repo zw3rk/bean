@@ -50,6 +50,7 @@ import com.zw3rk.bean.node.forge.ProducerService;
 import com.zw3rk.bean.node.genesis.GenesisStakeDistribution;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import com.zw3rk.bean.node.leios.LeiosEbValidatingGate;
+import com.zw3rk.bean.node.leios.LeiosParkFallbackTracker;
 import com.zw3rk.bean.node.leios.LeiosProducerService;
 import com.zw3rk.bean.node.localclient.LiveUtxo;
 import com.zw3rk.bean.node.localclient.LocalStateQueryDispatcher;
@@ -1815,6 +1816,12 @@ public final class FullNodeMain {
         // enforcement-flips.md). ACCEPT_ALL (no gating, exactly the pre-M9.2 fold) when there is no
         // MultiForkUtxo to validate against (the non-SnapshotUtxoLsm follow path).
         EbFoldingBlockSink.ClosureValidator ebGate = EbFoldingBlockSink.ClosureValidator.ACCEPT_ALL;
+        // M9.2 enforce-safety: the ONE park → MONITOR auto-fallback tracker, shared by BOTH fold
+        // sinks (UTxO + σ) and — crucially — reused across every reconnect, so a persistently-parking
+        // CertRB's window state survives the park → reconnect → re-fetch loop (else the counter would
+        // reset each reconnect and the guard would never fire). Inert in monitor (the gate never
+        // parks) and off the gated path (ACCEPT_ALL); null when there is no gate to validate against.
+        LeiosParkFallbackTracker parkFallback = null;
         if (multiForkSink != null) {
           LeiosEbValidatingGate.Mode ebMode =
               "true".equalsIgnoreCase(System.getProperty("cardano.bean.leios.eb.enforce"))
@@ -1822,11 +1829,18 @@ public final class FullNodeMain {
                   : LeiosEbValidatingGate.Mode.MONITOR;
           MultiForkUtxoSink liveForkSink = multiForkSink;
           ebGate = new LeiosEbValidatingGate(liveForkSink::selectedHandle, ebMode);
+          parkFallback = new LeiosParkFallbackTracker();
           System.out.printf(
               "🔐 Leios EB Gate B (phase-1 EB-tx validation, M9.2 P2): %s%n",
               ebMode == LeiosEbValidatingGate.Mode.ENFORCE
                   ? "ENFORCE — parks a CertRB carrying an invalid EB tx (owner-gated, post-soak)"
                   : "monitor — banners + body-only folds a divergent EB (default; never wedges)");
+          if (ebMode == LeiosEbValidatingGate.Mode.ENFORCE) {
+            System.out.printf(
+                "🛟 Leios EB park→monitor auto-fallback: a CertRB persistently parking past %d ms"
+                    + " degrades to a body-only fold (never a permanent wedge; survives reconnects)%n",
+                parkFallback.windowMillis());
+          }
         }
         // #131 — both fold sinks share ONE frontier (the UTxO sink's durable settled runs). Safe as
         // a
@@ -1845,7 +1859,8 @@ public final class FullNodeMain {
                 10_000,
                 closureFetcher,
                 ebGate,
-                durableSettledFrontier);
+                durableSettledFrontier,
+                parkFallback);
         if (ledgerStateTracker != null) {
           foldedLedgerStateSink =
               new EbFoldingBlockSink(
@@ -1855,7 +1870,8 @@ public final class FullNodeMain {
                   10_000,
                   closureFetcher,
                   ebGate,
-                  durableSettledFrontier);
+                  durableSettledFrontier,
+                  parkFallback); // SAME instance as the UTxO sink — shared, reconnect-surviving state
         }
       }
 
