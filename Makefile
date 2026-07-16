@@ -208,6 +208,7 @@ lint: shellcheck-check ## 🔎 shellcheck + nix fmt --check + test-pairing (rule
 	$(NIX) bash scripts/test/public-mempool-recheck-test.sh
 	$(NIX) bash scripts/test/source-authority-recheck-test.sh
 	$(NIX) bash scripts/test/no-nul-bytes-test.sh
+	$(NIX) bash scripts/test/relay-proxy-proto-test.sh
 	$(NIX) bash scripts/test/cnt-dex-gate-preflight-test.sh
 	$(NIX) bash scripts/test/cnt-label-audit-test.sh
 	$(NIX) bash scripts/test/cip26-cnt-reload-test.sh
@@ -672,7 +673,11 @@ nul-bytes-check: ## 🔒 RELAY-11: no raw NUL (0x00) byte in any tracked *.java 
 # IndexSegmentProperties) — the exact RELAY-11 grep-invisibility class TipWavefront had (3d6db51bc).
 # Escape those to `\0` / ` ` (byte-identical at runtime, keeps the file text/grep-visible), then
 # add `nul-bytes-check` to the verify-rules chain below to enforce it fleet-wide.
-verify-rules: license-check commit-check tech-debt-check docs-check native-access-check dep-direction-check helidon-confined-check shellcheck-check ## 🛡  Run all policy gates
+
+relay-proxy-proto-check: ## 🔒 RELAY-9: relay fly.toml proxy_proto handlers ⇄ <NET>_PROXY_PROTO env stay in lock-step
+	$(NIX) bash scripts/check-relay-proxy-proto.sh
+
+verify-rules: license-check commit-check tech-debt-check docs-check native-access-check dep-direction-check helidon-confined-check relay-proxy-proto-check shellcheck-check ## 🛡  Run all policy gates
 	@printf "$(C_B)✓ all governance gates passed$(C_RST)\n"
 
 verify-rejects: ## 🚫 Reject-side corpus — bean rejects what the network rejects (gates every enforce flip; HE-D, lode/plan/honest-enforcing-node.md)
