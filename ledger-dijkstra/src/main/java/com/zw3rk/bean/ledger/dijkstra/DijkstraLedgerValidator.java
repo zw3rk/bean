@@ -560,6 +560,14 @@ public final class DijkstraLedgerValidator {
     // bounds not both nil); the balance-bound check itself is state-dependent and deferred (see the
     // Javadoc). We decode here so a malformed interval is rejected as part of phase-1.
     body.accountBalanceIntervalsDecoded();
+    // CLAUDE: adapt on CDDL freeze — the DEFERRED (state-dependent) halves of 25/26 are
+    // assert-absent, NOT enforced, at PinnedCddl.COMMIT: (a) direct_deposits' account-state debit
+    // (bean tracks no account/reward state), and (b) account_balance_intervals' balance-bound
+    // `lower <= resultingBalance < upper` (which is not even wired in the reference UTXO/SubUtxo/
+    // Utxos rules at the pin — its only consumer is guardDijkstraFeaturesForPlutusV1toV3). A tx
+    // merely CARRYING 25/26 must therefore still validate (no false-reject) — pinned by
+    // DijkstraDeferredSetTest. When account/reward state lands, wire both deferred halves here and
+    // re-check this deferral on each re-pin (a new consumer of key 26 in a rule would change it).
   }
 
   /**
