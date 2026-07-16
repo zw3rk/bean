@@ -123,7 +123,9 @@ import java.util.Optional;
  * model 34-37), so the min-fee path treats them as their defaults. When a Dijkstra
  * protocol-parameter type lands, thread 34-37 into the ref-script min-fee tiering. (No
  * standalone-tx phase-1 vector at the pinned commit exercises non-default tiering, so this is not a
- * false-reject risk today.)
+ * false-reject risk today — pinned by {@code DijkstraRefScriptFeeTierTest}: the default tier adds no
+ * surcharge for a tx with no reference scripts, and a tx validated with protocol parameters is
+ * accepted.)
  *
  * <p>A Dijkstra witness-set novelty the reused Conway decoder cannot type — a {@code guarding}
  * redeemer (redeemer_tag 6) or, in a later CDDL, a Plutus V4 witness-set key — makes the typed
