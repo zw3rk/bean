@@ -209,6 +209,15 @@ public final class WindowedChainReader implements ChainReader, FollowSink, AutoC
       window.addLast(entry);
       byHash.put(key(entry.hash()), entry);
       byNumber.put(entry.blockNo(), entry);
+      // RELAY-12 note: the body write stays under the monitor and BEFORE bumpTip() on purpose —
+      // store-before-announce, so a downstream peer that pulls the body the instant it sees the new
+      // header (via nextHeader) finds it in the store rather than triggering a wasteful refetch of
+      // a
+      // block we just received. The write is an OS-buffered append (no fsync), i.e. a page-cache
+      // memcpy of µs order — negligible vs the cold serve-path pread that RELAY-12 moved off the
+      // monitor above. Moving it out would need a two-phase reserve/commit + an
+      // announce-before-store
+      // window that regresses diffusion latency — a strictly worse trade.
       bodies.put(
           entry.hash(), block.body()); // the store copies; bounds itself / is bounded by remove
       while (window.size() > maxHeaders) {
@@ -497,15 +506,39 @@ public final class WindowedChainReader implements ChainReader, FollowSink, AutoC
     }
     String key = key(point.hash());
     Entry entry;
+    BodyStore.PendingRead pending;
     synchronized (this) {
-      Optional<byte[]> cached = bodies.get(point.hash());
-      if (cached.isPresent()) {
-        return cached;
+      // RELAY-12/PERF-7: resolve the body's read plan (an index lookup only) under the monitor, but
+      // do the actual byte read OUTSIDE it (below). A cold, page-cache-missing disk read must never
+      // be held under `this` — it would serialize the serve path against tip()/nextHeader() for
+      // every parked ChainSync responder, against every other body read, and against ingest.
+      Optional<BodyStore.PendingRead> located = bodies.locate(point.hash());
+      if (located.isPresent()) {
+        pending = located.get();
+        entry = null;
+      } else {
+        // Only refetch a body whose header we actually hold (a point within our window).
+        entry = byHash.get(key);
+        if (refetch == null || entry == null) {
+          return Optional.empty();
+        }
+        pending = null;
       }
-      // Only refetch a body whose header we actually hold (a point within our window).
-      entry = byHash.get(key);
-      if (refetch == null || entry == null) {
-        return Optional.empty();
+    }
+    if (pending != null) {
+      Optional<byte[]> read = pending.read(); // outside the monitor (RELAY-12)
+      if (read.isPresent()) {
+        // Content-addressed bytes for this exact point — correct to serve even if a concurrent
+        // reorg evicted the entry between locate() and now (the peer asked while we still held it).
+        return read;
+      }
+      // The body's segment was unlinked mid-read (a concurrent reorg). Fall through to a refetch:
+      // re-resolve the header under the monitor; if it too is gone, it is an honest miss.
+      synchronized (this) {
+        entry = byHash.get(key);
+        if (refetch == null || entry == null) {
+          return Optional.empty();
+        }
       }
     }
     Optional<BlockHeader> expectedHeader = parsedHeader(entry);

@@ -65,6 +65,16 @@ final class InMemoryBodyStore implements BodyStore {
   }
 
   @Override
+  public Optional<PendingRead> locate(byte[] hash) {
+    // RAM-backed: the "read" is already resolved here (the bytes are in memory), so the returned
+    // PendingRead just hands back the captured, immutable array. There is no off-monitor I/O to
+    // defer (the RELAY-12 split matters only for the disk store) — but implementing locate() keeps
+    // the WindowedChainReader serve path uniform across both stores.
+    byte[] body = cache.get(HEX.formatHex(hash));
+    return body == null ? Optional.empty() : Optional.of(() -> Optional.of(body));
+  }
+
+  @Override
   public void remove(byte[] hash) {
     cache.remove(HEX.formatHex(hash));
   }

@@ -135,6 +135,16 @@ final class DiskBodyStore implements BodyStore {
 
   @Override
   public Optional<byte[]> get(byte[] hash) {
+    return locate(hash).flatMap(PendingRead::read);
+  }
+
+  @Override
+  public Optional<PendingRead> locate(byte[] hash) {
+    // Resolve the index under the caller's monitor (a cheap map lookup) and capture the segment
+    // channel + offset + length; the actual positional read is deferred to PendingRead.read(), run
+    // OUTSIDE that monitor (RELAY-12) so a cold (page-cache-missing) pread never serializes the
+    // serve path. Capturing the FileChannel directly (not re-resolving `segments` at read time) is
+    // what makes the deferred read lock-free.
     Loc loc = index.get(new HashKey(hash)); // transient lookup key — borrows (never stored)
     if (loc == null) {
       return Optional.empty();
@@ -143,13 +153,25 @@ final class DiskBodyStore implements BodyStore {
     if (seg == null) {
       return Optional.empty(); // should not happen (a live Loc implies a live segment)
     }
-    try {
-      byte[] body = new byte[loc.len()];
-      readFully(seg.channel, ByteBuffer.wrap(body), loc.offset());
-      return Optional.of(body);
-    } catch (IOException e) {
-      throw new UncheckedIOException("disk body store: get failed in " + dir, e);
-    }
+    FileChannel channel = seg.channel;
+    long offset = loc.offset();
+    int len = loc.len();
+    return Optional.of(
+        () -> {
+          try {
+            byte[] body = new byte[len];
+            // Positional FileChannel reads are thread-safe and don't touch the channel position.
+            // Segments are append-only and their ids are never reused, so (offset,len) always names
+            // the same bytes — until the whole segment is unlinked (reorg/eviction), which closes
+            // this channel. A close mid-read surfaces as a (Closed/Async)ChannelException; we treat
+            // it as a miss (empty) so the caller refetches rather than returning torn/partial
+            // bytes.
+            readFully(channel, ByteBuffer.wrap(body), offset);
+            return Optional.of(body);
+          } catch (IOException evictedMidRead) {
+            return Optional.empty();
+          }
+        });
   }
 
   @Override
