@@ -1,0 +1,603 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.cbor;
+
+import java.lang.foreign.MemorySegment;
+import java.math.BigInteger;
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * A strict-decode facade over a {@link CborReader}. It adds the trust-boundary checks a
+ * <em>consensus</em> decoder needs — validated integer domains, exact array arity, keyed-map
+ * grammar (duplicate/required/unknown keys), per-field non-empty validation and complete input
+ * consumption — on top of the lenient {@link CborReader} that every codec already uses.
+ *
+ * <p><b>Why a separate facade.</b> {@link CborReader} is deliberately <em>lenient</em>: it accepts
+ * the non-minimal integers, indefinite-length strings and other shapes the Cardano wire (Haskell
+ * {@code cborg}) emits, because a chain-following decoder must decode whatever the network
+ * produces. The strict checks here are the opposite discipline — they reject anything outside a
+ * declared domain — so they are <em>opt-in</em>: a decoder reaches for {@code StrictCborReader}
+ * exactly where the grammar is fixed and an out-of-domain value must be a decode failure, not a
+ * silently-narrowed or defaulted value. {@code CborReader}'s behaviour is unchanged; this class
+ * composes it, never subclasses it (it is {@code final}).
+ *
+ * <p><b>The over-narrowing class of bug this closes.</b> Several consensus-decode findings share
+ * one root: a value in a wide CBOR domain is narrowed (an unsigned 64-bit read cast to {@code int},
+ * a large uint whose low bits alias a small discriminant, an ExUnits field summed into a {@code
+ * long} that overflows) <em>before</em> its domain is established. Every reader here validates the
+ * <em>full</em> decoded argument against its declared range before returning, using {@link
+ * Long#compareUnsigned} / {@link BigInteger} so a value ≥ 2<sup>63</sup> can never masquerade as a
+ * small in-range number.
+ *
+ * <p>This is the {@code StrictCbor} library the ledger-conway strict decoders (review workstream
+ * B1–B6, keystone G2) consume in place of the hand-rolled definite/indefinite iterators and the
+ * unchecked {@code readUInt}-into-{@code long} casts. See {@code
+ * lode/handoff/2026-07-15-remediation-implementation-handoff.md}.
+ */
+public final class StrictCborReader {
+
+  private final CborReader reader;
+
+  /** Wrap an existing {@link CborReader}; strict reads advance the same shared cursor. */
+  public StrictCborReader(CborReader reader) {
+    this.reader = reader;
+  }
+
+  /** Strict reader over the whole segment. */
+  public StrictCborReader(MemorySegment src) {
+    this(new CborReader(src));
+  }
+
+  /** Strict reader over {@code [offset, limit)} of the segment. */
+  public StrictCborReader(MemorySegment src, long offset, long limit) {
+    this(new CborReader(src, offset, limit));
+  }
+
+  /** The underlying lenient reader, for value reads with no strict domain of their own. */
+  public CborReader reader() {
+    return reader;
+  }
+
+  // ────────────────────────── checked integer-domain readers ──────────────────────────
+
+  /**
+   * Read a {@code uint .size 2} (0 .. 65535), e.g. a transaction-input index. Rejects any major-0
+   * value whose <em>full</em> 64-bit argument exceeds 65535 — including a large uint whose low 16
+   * bits would alias an in-range index. Throws {@link CborException} on a wrong major type or an
+   * out-of-domain value.
+   */
+  public int readUInt16Exact() {
+    long v = reader.readUInt();
+    if (Long.compareUnsigned(v, 0xFFFFL) > 0) {
+      throw outOfDomain("uint16", v);
+    }
+    return (int) v;
+  }
+
+  /**
+   * Read a {@code uint .size 4} (0 .. 2<sup>32</sup>-1). Returned as a {@code long} (the value
+   * fits). Rejects a full argument above 2<sup>32</sup>-1, so a wider uint cannot alias a smaller
+   * one.
+   */
+  public long readUInt32Exact() {
+    long v = reader.readUInt();
+    if (Long.compareUnsigned(v, 0xFFFFFFFFL) > 0) {
+      throw outOfDomain("uint32", v);
+    }
+    return v;
+  }
+
+  /**
+   * Read an unsigned integer that must fit a signed 63-bit range (0 .. 2<sup>63</sup>-1) — the
+   * domain of a field consumed as a signed {@code long} where a value ≥ 2<sup>63</sup> would wrap
+   * to a negative number (e.g. a validity-interval slot, an ExUnits component before summing).
+   * Rejects exactly the values {@link CborReader#readUInt()} would return as negative longs.
+   */
+  public long readUInt63() {
+    long v = reader.readUInt();
+    if (v < 0) { // high bit set ⇒ value ≥ 2^63
+      throw outOfDomain("uint63", v);
+    }
+    return v;
+  }
+
+  /**
+   * Read the mint quantity domain {@code nonZeroInt64}: a signed integer in [-2<sup>63</sup>,
+   * 2<sup>63</sup>-1] that is <em>not</em> zero. A mint entry of zero is rejected (cardano-ledger's
+   * {@code nonZeroInt64}), as is any magnitude outside the signed 64-bit range (major-0 ≥
+   * 2<sup>63</sup>, or major-1 &lt; -2<sup>63</sup>). Throws {@link CborException} otherwise. This
+   * is the mint-domain reader for review finding DEEP LED-4.
+   */
+  public long readNonZeroInt64() {
+    long v = reader.readInt(); // rejects a magnitude outside the signed 64-bit range
+    if (v == 0) {
+      throw new CborException("expected nonZeroInt64 (mint quantity) but found 0");
+    }
+    return v;
+  }
+
+  /**
+   * Read the {@code positive_coin} domain (1 .. 2<sup>64</sup>-1) and return its raw unsigned
+   * 64-bit bits. A value of zero is rejected (the coin/donation fields are {@code positive_coin},
+   * not plain {@code coin}). The return is the full unsigned range, so a value ≥ 2<sup>63</sup>
+   * appears as a negative {@code long}; treat it as unsigned ({@link Long#toUnsignedString}, {@link
+   * Long#compareUnsigned}) or use {@link #readPositiveCoinBig()} where a non-wrapping
+   * representation is needed for value conservation.
+   */
+  public long readPositiveCoin() {
+    long v = reader.readUInt();
+    if (v == 0) {
+      throw new CborException("expected positive_coin (≥ 1) but found 0");
+    }
+    return v;
+  }
+
+  /**
+   * As {@link #readPositiveCoin()} but returns an exact {@link BigInteger} across the full unsigned
+   * 64-bit range (1 .. 2<sup>64</sup>-1). Prefer this on the value-conservation path, where summing
+   * coins as signed {@code long}s could wrap a value ≥ 2<sup>63</sup> and silently corrupt the
+   * total.
+   */
+  public BigInteger readPositiveCoinBig() {
+    BigInteger v = reader.readBigInteger();
+    if (v.signum() <= 0) {
+      throw new CborException("expected positive_coin (≥ 1) but found " + v);
+    }
+    if (v.bitLength() > 64) {
+      throw new CborException("positive_coin exceeds the unsigned 64-bit range: " + v);
+    }
+    return v;
+  }
+
+  /**
+   * Read a small unsigned discriminant (a type tag / enum) and require it in {@code [0, max]}. The
+   * full 64-bit argument is validated <em>before</em> narrowing to {@code int}, so a large uint
+   * whose low bits alias an in-range discriminant (the alias-a-tag-from-a-uint's-low-bits class) is
+   * rejected. {@code max} must be non-negative. Throws {@link CborException} on a wrong major type
+   * or an out-of-domain value.
+   */
+  public int readSmallTag(int max) {
+    if (max < 0) {
+      throw new IllegalArgumentException("max discriminant must be non-negative, got " + max);
+    }
+    long v = reader.readUInt();
+    if (Long.compareUnsigned(v, max) > 0) {
+      throw new CborException(
+          "discriminant " + Long.toUnsignedString(v) + " exceeds the allowed maximum " + max);
+    }
+    return (int) v;
+  }
+
+  // ────────────────────────── exact / bounded array arity ──────────────────────────
+
+  /**
+   * Require a definite-length array of exactly {@code expected} elements, leaving the cursor at the
+   * first element. Rejects an indefinite-length array (even one that happens to carry {@code
+   * expected} elements) and a wrong element count. Use for a fixed-shape record such as the
+   * standalone transaction envelope (CBOR-05).
+   */
+  public void readArrayHeaderExact(long expected) {
+    long n = reader.readArrayHeader();
+    if (n < 0) {
+      throw new CborException(
+          "expected a definite-length array of "
+              + expected
+              + " element(s) but found an indefinite-length array");
+    }
+    if (n != expected) {
+      throw new CborException("expected an array of " + expected + " element(s) but found " + n);
+    }
+  }
+
+  /**
+   * Require a definite-length array and return its element count. Rejects an indefinite-length
+   * array.
+   */
+  public long readDefiniteArrayHeader() {
+    long n = reader.readArrayHeader();
+    if (n < 0) {
+      throw new CborException(
+          "expected a definite-length array but found an indefinite-length array");
+    }
+    return n;
+  }
+
+  /**
+   * Require a definite-length array whose element count is in {@code [minInclusive, maxInclusive]},
+   * and return it. Rejects an indefinite-length array and an out-of-range count. Use for a variadic
+   * fixed-shape record such as the transaction envelope arity {@code n ∈ {3,4}} (CBOR-05).
+   */
+  public long readDefiniteArrayHeader(long minInclusive, long maxInclusive) {
+    long n = readDefiniteArrayHeader();
+    if (n < minInclusive || n > maxInclusive) {
+      throw new CborException(
+          "expected an array of "
+              + minInclusive
+              + ".."
+              + maxInclusive
+              + " element(s) but found "
+              + n);
+    }
+    return n;
+  }
+
+  /**
+   * Require a non-empty array (definite or indefinite) and return its header value: the element
+   * count for a definite array, or {@code -1} for an indefinite one. Rejects an empty array in
+   * either form — a definite count of 0, or an indefinite array whose first item is the break. Use
+   * for the Conway fields whose grammar is a non-empty set/list (certificates, withdrawals, mint,
+   * required signers, collateral, …), which must never be present-but-empty.
+   */
+  public long readNonEmptyArrayHeader() {
+    long n = reader.readArrayHeader();
+    if (n == 0) {
+      throw new CborException("expected a non-empty array but found an empty one");
+    }
+    if (n < 0 && reader.atBreak()) {
+      throw new CborException(
+          "expected a non-empty indefinite-length array but found an immediate break");
+    }
+    return n;
+  }
+
+  /**
+   * Read a definite-length array of exactly {@code expected} elements and invoke {@code element}
+   * once per element, positioned at each. Guarantees the number of consumed elements equals the
+   * declared header by construction. Rejects an indefinite-length array and a wrong count.
+   */
+  public void readArray(long expected, Runnable element) {
+    readArrayHeaderExact(expected);
+    for (long i = 0; i < expected; i++) {
+      element.run();
+    }
+  }
+
+  // ────────────────────────── strict keyed maps (int keys) ──────────────────────────
+
+  /** Handler invoked positioned at a map value; reads (and validates) that value. */
+  @FunctionalInterface
+  public interface FieldHandler {
+    void read(StrictCborReader r);
+  }
+
+  /** Handler for a byte-string-keyed map entry; receives a defensive copy of the key. */
+  @FunctionalInterface
+  public interface ByteKeyHandler {
+    void read(StrictCborReader r, byte[] key);
+  }
+
+  /** Policy for a repeated map key. */
+  public enum DuplicateKeyPolicy {
+    /** Reject a key seen more than once (the keyed-map / {@code SparseKeyed} grammar). */
+    REJECT,
+    /** Permit repeats (a plain value map the node folds, e.g. a multiasset asset map). */
+    ALLOW
+  }
+
+  /** Policy for a map key with no registered field handler. */
+  public enum UnknownKeyPolicy {
+    /** Reject any key not declared in the schema (a closed grammar). */
+    REJECT,
+    /** Skip the whole value of an unknown key and continue (a forward-compatible grammar). */
+    SKIP
+  }
+
+  /** Begin a strict decode of an integer-keyed map (e.g. a {@code transaction_body}). */
+  public IntKeyedMapDecoder intKeyedMap() {
+    return new IntKeyedMapDecoder(this);
+  }
+
+  /**
+   * A table-driven strict decoder for an integer-keyed CBOR map. Register optional/required field
+   * handlers per key, choose an unknown-key and duplicate-key policy, then {@link #decode()}:
+   *
+   * <ul>
+   *   <li>reads the map header (definite or indefinite; {@link #requireDefinite()} to reject
+   *       indefinite);
+   *   <li>rejects a duplicate key (default) unless {@link DuplicateKeyPolicy#ALLOW};
+   *   <li>routes each key to its handler, or applies the {@link UnknownKeyPolicy} for an
+   *       unregistered key (default {@link UnknownKeyPolicy#REJECT});
+   *   <li>after the map, asserts every {@code required} key was present.
+   * </ul>
+   *
+   * This is the one place the {@code transaction_body} / {@code witness_set} keyed-map grammar
+   * (seen-key tracking + required-field presence + unknown-key policy) is implemented, replacing
+   * the hand-rolled copies that diverged in security-relevant ways.
+   */
+  public static final class IntKeyedMapDecoder {
+    private final StrictCborReader owner;
+    // LinkedHashMap so a deterministic key order is used when reporting a missing required key.
+    private final Map<Integer, FieldHandler> handlers = new LinkedHashMap<>();
+    private final Set<Integer> required = new HashSet<>();
+    private UnknownKeyPolicy unknownKeys = UnknownKeyPolicy.REJECT;
+    private DuplicateKeyPolicy duplicateKeys = DuplicateKeyPolicy.REJECT;
+    private boolean requireDefinite = false;
+
+    private IntKeyedMapDecoder(StrictCborReader owner) {
+      this.owner = owner;
+    }
+
+    /** Register an optional field handler for {@code key}. */
+    public IntKeyedMapDecoder field(int key, FieldHandler handler) {
+      handlers.put(key, handler);
+      return this;
+    }
+
+    /**
+     * Register a required field handler for {@code key}; {@link #decode()} fails if it is absent.
+     */
+    public IntKeyedMapDecoder required(int key, FieldHandler handler) {
+      handlers.put(key, handler);
+      required.add(key);
+      return this;
+    }
+
+    /**
+     * Set the policy for a key with no registered handler (default {@link
+     * UnknownKeyPolicy#REJECT}).
+     */
+    public IntKeyedMapDecoder unknownKeys(UnknownKeyPolicy policy) {
+      this.unknownKeys = policy;
+      return this;
+    }
+
+    /** Set the policy for a repeated key (default {@link DuplicateKeyPolicy#REJECT}). */
+    public IntKeyedMapDecoder duplicateKeys(DuplicateKeyPolicy policy) {
+      this.duplicateKeys = policy;
+      return this;
+    }
+
+    /** Reject an indefinite-length map (by default both forms are accepted, matching the node). */
+    public IntKeyedMapDecoder requireDefinite() {
+      this.requireDefinite = true;
+      return this;
+    }
+
+    /** Decode the map per the registered schema and policies. */
+    public void decode() {
+      CborReader r = owner.reader;
+      long n = r.readMapHeader();
+      if (n < 0 && requireDefinite) {
+        throw new CborException(
+            "expected a definite-length map but found an indefinite-length map");
+      }
+      Set<Integer> seen = new HashSet<>();
+      long i = 0;
+      while (n < 0 ? !r.tryReadBreak() : i < n) {
+        i++;
+        // Keys are read strictly: a small unsigned discriminant, full-argument validated. A
+        // duplicate is caught regardless of whether a handler is registered for the key.
+        int key = owner.readSmallTag(Integer.MAX_VALUE);
+        if (!seen.add(key) && duplicateKeys == DuplicateKeyPolicy.REJECT) {
+          throw new CborException("duplicate key " + key + " in a keyed map");
+        }
+        FieldHandler handler = handlers.get(key);
+        if (handler != null) {
+          handler.read(owner);
+        } else if (unknownKeys == UnknownKeyPolicy.SKIP) {
+          r.skipValue(); // discard the whole value subtree of the unknown key
+        } else {
+          throw new CborException("unknown key " + key + " in a keyed map");
+        }
+      }
+      if (!seen.containsAll(required)) {
+        List<Integer> missing = new ArrayList<>(required);
+        missing.removeAll(seen);
+        throw new CborException("missing required key(s) " + missing + " in a keyed map");
+      }
+    }
+  }
+
+  // ────────────────────────── strict keyed maps (byte-string keys) ──────────────────────────
+
+  /**
+   * Iterate a byte-string-keyed map (definite or indefinite), invoking {@code handler} with a
+   * defensive copy of each key positioned at its value. With {@link DuplicateKeyPolicy#REJECT} a
+   * repeated key is rejected (content equality, not reference); with {@link
+   * DuplicateKeyPolicy#ALLOW} repeats are permitted (the node folds some value maps rather than
+   * rejecting — the choice is the caller's, validated against the oracle). Use for multiasset
+   * policy-id / asset-name maps.
+   */
+  public void forEachByteKey(DuplicateKeyPolicy policy, ByteKeyHandler handler) {
+    Set<ByteBuffer> seen = policy == DuplicateKeyPolicy.REJECT ? new HashSet<>() : null;
+    long n = reader.readMapHeader();
+    long i = 0;
+    while (n < 0 ? !reader.tryReadBreak() : i < n) {
+      i++;
+      byte[] key = reader.readByteString().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
+      if (seen != null && !seen.add(ByteBuffer.wrap(key))) {
+        throw new CborException(
+            "duplicate byte-string key 0x"
+                + java.util.HexFormat.of().formatHex(key)
+                + " in a keyed map");
+      }
+      handler.read(this, key);
+    }
+  }
+
+  // ────────────────────────── complete consumption ──────────────────────────
+
+  /** Whether the cursor has consumed the entire input (no trailing bytes remain). */
+  public boolean isFullyConsumed() {
+    return !reader.hasRemaining();
+  }
+
+  /**
+   * Assert the decode consumed exactly its input — no trailing bytes. Use after decoding a
+   * self-delimited envelope (a standalone transaction, a block) so extra bytes past the declared
+   * structure are a decode failure rather than silently ignored (CBOR-05). Throws {@link
+   * CborException} if any bytes remain.
+   */
+  public void requireFullyConsumed() {
+    if (reader.hasRemaining()) {
+      throw new CborException(
+          "trailing bytes after the decoded item at offset " + reader.position());
+    }
+  }
+
+  // ────────────────────────── lenient-read delegation (ergonomic facade)
+  // ──────────────────────────
+
+  /**
+   * @see CborReader#position()
+   */
+  public long position() {
+    return reader.position();
+  }
+
+  /**
+   * @see CborReader#hasRemaining()
+   */
+  public boolean hasRemaining() {
+    return reader.hasRemaining();
+  }
+
+  /**
+   * @see CborReader#peekMajorType()
+   */
+  public int peekMajorType() {
+    return reader.peekMajorType();
+  }
+
+  /**
+   * @see CborReader#readUInt()
+   */
+  public long readUInt() {
+    return reader.readUInt();
+  }
+
+  /**
+   * @see CborReader#readInt()
+   */
+  public long readInt() {
+    return reader.readInt();
+  }
+
+  /**
+   * @see CborReader#readBigInteger()
+   */
+  public BigInteger readBigInteger() {
+    return reader.readBigInteger();
+  }
+
+  /**
+   * @see CborReader#readByteString()
+   */
+  public MemorySegment readByteString() {
+    return reader.readByteString();
+  }
+
+  /** A defensive {@code byte[]} copy of the next byte string. @see CborReader#readByteString() */
+  public byte[] readByteStringBytes() {
+    return reader.readByteString().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
+  }
+
+  /**
+   * @see CborReader#readTextString()
+   */
+  public String readTextString() {
+    return reader.readTextString();
+  }
+
+  /**
+   * @see CborReader#readBool()
+   */
+  public boolean readBool() {
+    return reader.readBool();
+  }
+
+  /**
+   * @see CborReader#readNull()
+   */
+  public void readNull() {
+    reader.readNull();
+  }
+
+  /**
+   * @see CborReader#readTag()
+   */
+  public long readTag() {
+    return reader.readTag();
+  }
+
+  /**
+   * @see CborReader#readArrayHeader()
+   */
+  public long readArrayHeader() {
+    return reader.readArrayHeader();
+  }
+
+  /**
+   * @see CborReader#readMapHeader()
+   */
+  public long readMapHeader() {
+    return reader.readMapHeader();
+  }
+
+  /**
+   * @see CborReader#tryReadBreak()
+   */
+  public boolean tryReadBreak() {
+    return reader.tryReadBreak();
+  }
+
+  /**
+   * @see CborReader#atBreak()
+   */
+  public boolean atBreak() {
+    return reader.atBreak();
+  }
+
+  /**
+   * @see CborReader#skipValue()
+   */
+  public void skipValue() {
+    reader.skipValue();
+  }
+
+  /**
+   * @see CborReader#readRawItem()
+   */
+  public MemorySegment readRawItem() {
+    return reader.readRawItem();
+  }
+
+  /**
+   * @see CborReader#readCborInCbor()
+   */
+  public MemorySegment readCborInCbor() {
+    return reader.readCborInCbor();
+  }
+
+  /**
+   * @see CborReader#copyBytes(long, long)
+   */
+  public byte[] copyBytes(long start, long end) {
+    return reader.copyBytes(start, end);
+  }
+
+  private static CborException outOfDomain(String domain, long raw) {
+    return new CborException(
+        "unsigned integer " + Long.toUnsignedString(raw) + " is out of the " + domain + " domain");
+  }
+}
