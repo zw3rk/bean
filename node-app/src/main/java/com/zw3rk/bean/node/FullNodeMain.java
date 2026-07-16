@@ -49,6 +49,7 @@ import com.zw3rk.bean.node.forge.PoolKeys;
 import com.zw3rk.bean.node.forge.ProducerService;
 import com.zw3rk.bean.node.genesis.GenesisStakeDistribution;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
+import com.zw3rk.bean.node.leios.LeiosEbValidatingGate;
 import com.zw3rk.bean.node.leios.LeiosProducerService;
 import com.zw3rk.bean.node.localclient.LiveUtxo;
 import com.zw3rk.bean.node.localclient.LocalStateQueryDispatcher;
@@ -1702,8 +1703,7 @@ public final class FullNodeMain {
                                 return java.util.Optional.empty();
                               }
                               var praos =
-                                  com.zw3rk.bean.consensus.PraosHeader.decode(
-                                      bh.rawHeader());
+                                  com.zw3rk.bean.consensus.PraosHeader.decode(bh.rawHeader());
                               return praos
                                   .leiosAnnouncement()
                                   .map(
@@ -1715,8 +1715,7 @@ public final class FullNodeMain {
                                         return new EbFoldingBlockSink.Announced(
                                             b.slotNo(),
                                             r.readByteString()
-                                                .toArray(
-                                                    java.lang.foreign.ValueLayout.JAVA_BYTE));
+                                                .toArray(java.lang.foreign.ValueLayout.JAVA_BYTE));
                                       });
                             } catch (RuntimeException undecodable) {
                               return java.util.Optional.empty();
@@ -1734,27 +1733,56 @@ public final class FullNodeMain {
               return false;
             }
             try {
-              return com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower
-                  .fetchClosure(
-                      fetchTarget.host(),
-                      fetchTarget.port(),
-                      fetchTarget.magic(),
-                      new com.zw3rk.bean.network.protocols.leios.demo.DemoPoint(
-                          announceSlot, ebHash),
-                      store);
+              return com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower.fetchClosure(
+                  fetchTarget.host(),
+                  fetchTarget.port(),
+                  fetchTarget.magic(),
+                  new com.zw3rk.bean.network.protocols.leios.demo.DemoPoint(
+                      announceSlot, ebHash),
+                  store);
             } catch (RuntimeException never) {
               return false;
             }
           };
       BlockSink foldedLedgerStateSink = ledgerStateTracker;
       if (cfg.leiosWire() != NodeConfig.LeiosWire.NONE) {
+        // M9.2 P2 (§6.3): Gate B — phase-1-validate a certified EB's tx closure BEFORE it folds
+        // into
+        // live UTxO/σ, replacing the unvalidated best-effort fold. ONE shared gate (over the live
+        // multi-fork UTxO's selected handle — the state the EB builds on) validates each certified
+        // EB
+        // ONCE and drives BOTH the UTxO fold and the σ/CertState fold to the same verdict. Default
+        // MONITOR (banner + body-only on a divergent EB — never wedge, WP9); flip to ENFORCE (park
+        // the CertRB) only after the synthetic divergence soak, owner-gated via
+        // -Dcardano.bean.leios.eb.enforce=true (mirrors the header / phase-2 enforce flip,
+        // enforcement-flips.md). ACCEPT_ALL (no gating, exactly the pre-M9.2 fold) when there is no
+        // MultiForkUtxo to validate against (the non-SnapshotUtxoLsm follow path).
+        EbFoldingBlockSink.ClosureValidator ebGate = EbFoldingBlockSink.ClosureValidator.ACCEPT_ALL;
+        if (multiForkSink != null) {
+          LeiosEbValidatingGate.Mode ebMode =
+              "true".equalsIgnoreCase(System.getProperty("cardano.bean.leios.eb.enforce"))
+                  ? LeiosEbValidatingGate.Mode.ENFORCE
+                  : LeiosEbValidatingGate.Mode.MONITOR;
+          MultiForkUtxoSink liveForkSink = multiForkSink;
+          ebGate = new LeiosEbValidatingGate(liveForkSink::selectedHandle, ebMode);
+          System.out.printf(
+              "🔐 Leios EB Gate B (phase-1 EB-tx validation, M9.2 P2): %s%n",
+              ebMode == LeiosEbValidatingGate.Mode.ENFORCE
+                  ? "ENFORCE — parks a CertRB carrying an invalid EB tx (owner-gated, post-soak)"
+                  : "monitor — banners + body-only folds a divergent EB (default; never wedges)");
+        }
         foldedUtxoSink =
             new EbFoldingBlockSink(
-                utxoSink, ebTxsForSlot, parentAnnouncement, 10_000, closureFetcher);
+                utxoSink, ebTxsForSlot, parentAnnouncement, 10_000, closureFetcher, ebGate);
         if (ledgerStateTracker != null) {
           foldedLedgerStateSink =
               new EbFoldingBlockSink(
-                  ledgerStateTracker, ebTxsForSlot, parentAnnouncement, 10_000, closureFetcher);
+                  ledgerStateTracker,
+                  ebTxsForSlot,
+                  parentAnnouncement,
+                  10_000,
+                  closureFetcher,
+                  ebGate);
         }
       }
 
@@ -1770,12 +1798,14 @@ public final class FullNodeMain {
               mempool,
               ratifyMonitor,
               ebTxsForSlot,
-              // MW7: the certification-gated EB mempool drain resolves a CertRB's parent hash to the
+              // MW7: the certification-gated EB mempool drain resolves a CertRB's parent hash to
+              // the
               // parent's announce slot (the same announcement EbFoldingBlockSink folds by), so a
               // certified EB's txs are drained at the CertRB — not just, racily, at the announcing
               // RB. Reuses the parentAnnouncement resolver built above; inert on a non-Leios chain
               // (certifiedParentAnnounceSlot short-circuits on a non-Dijkstra header).
-              hash -> parentAnnouncement.apply(hash).map(EbFoldingBlockSink.Announced::announceSlot));
+              hash ->
+                  parentAnnouncement.apply(hash).map(EbFoldingBlockSink.Announced::announceSlot));
       // Musashi respin: observe every adopted Dijkstra RB whose 12-field header carries a
       // leios_announcement and register its announcing-RB voting context with the producer
       // (onRbAnnouncement) — announcements ride ChainSync headers on the respun net, so adoption
@@ -2932,29 +2962,29 @@ public final class FullNodeMain {
   /**
    * The Linear Leios parameters in force on the live magic-164 <b>Musashi respin</b> net
    * (prototype-2026w27; {@code lode/research/leios/respin-wire-2026-07.md}): {@code L_hdr=1} ⇒ a
-   * <b>3-slot</b> post-announcement wait ({@code lHdrWaitSlots=3} upstream — voting opens at
-   * {@code announce+3}) and {@code L_vote=4} ⇒ the vote window closes at {@code announce+7}
-   * (upstream {@code lVoteWindowSlots=4}); τ=3/4 quorum by weight; σ_c=1/1 — the whole staked set
-   * is the committee (the upstream "everyone votes" scheme, one seat per {@code nesPd} pool). The
+   * <b>3-slot</b> post-announcement wait ({@code lHdrWaitSlots=3} upstream — voting opens at {@code
+   * announce+3}) and {@code L_vote=4} ⇒ the vote window closes at {@code announce+7} (upstream
+   * {@code lVoteWindowSlots=4}); τ=3/4 quorum by weight; σ_c=1/1 — the whole staked set is the
+   * committee (the upstream "everyone votes" scheme, one seat per {@code nesPd} pool). The
    * forge-side {@code minCertificationGap=10} is the {@link LeiosParams#MIN_CERTIFICATION_GAP}
    * constant, not a field. {@code S_EB-tx = 12,000,000} is the upstream {@code
-   * leiosEBMaxClosureSize} (the EB-side overflow budget; the 13,888-ref structure cap rides the
-   * EB forge). {@code L_diff=40} keeps a wide legacy cert-inclusion window (only the
-   * pre-respin slot-keyed cert path reads it). PIN-AT-BUILD: the values follow the upstream
-   * prototype constants; the arithmetic is stable. Used only when {@code --leios-produce} is set.
+   * leiosEBMaxClosureSize} (the EB-side overflow budget; the 13,888-ref structure cap rides the EB
+   * forge). {@code L_diff=40} keeps a wide legacy cert-inclusion window (only the pre-respin
+   * slot-keyed cert path reads it). PIN-AT-BUILD: the values follow the upstream prototype
+   * constants; the arithmetic is stable. Used only when {@code --leios-produce} is set.
    */
   /**
    * WP6: arm a snapshot-less (from-genesis) node's mempool with full phase-1 validation — the
    * genesis-seeded {@link com.zw3rk.bean.ledger.conway.ProtocolParams} over the live folded
-   * UTxO view, with {@link SlotTime} anchored at the loaded genesis {@code systemStart} (1 s
-   * slots, no Byron prefix — the Leios-net shape). Public for the regression test (the regression package sits outside this one); a
-   * no-op returning {@code false} when any collaborator is missing.
+   * UTxO view, with {@link SlotTime} anchored at the loaded genesis {@code systemStart} (1 s slots,
+   * no Byron prefix — the Leios-net shape). Public for the regression test (the regression package
+   * sits outside this one); a no-op returning {@code false} when any collaborator is missing.
    */
   public static boolean armFromGenesisMempool(
       Mempool mempool,
       java.util.Map<
-          com.zw3rk.bean.ledger.conway.Transaction.Input,
-          com.zw3rk.bean.ledger.conway.UtxoEntry>
+              com.zw3rk.bean.ledger.conway.Transaction.Input,
+              com.zw3rk.bean.ledger.conway.UtxoEntry>
           liveUtxoView,
       ShelleyGenesis genesis,
       int networkId) {
