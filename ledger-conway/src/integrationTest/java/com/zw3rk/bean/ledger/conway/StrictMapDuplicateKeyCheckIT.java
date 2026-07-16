@@ -1,0 +1,223 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.conway;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.ledger.conway.RejectDifferentialHarness.Check;
+import com.zw3rk.bean.ledger.conway.RejectDifferentialHarness.Result;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.stream.Stream;
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
+/**
+ * Drives the {@link RejectDifferentialHarness} with <b>only</b> the {@link
+ * StrictMapDuplicateKeyCheck} (workstream B3 / CBOR-03) over real settled Conway transaction
+ * bodies. Two proofs, the pair every B-check must give before it could ever be flipped to enforce:
+ *
+ * <ul>
+ *   <li><b>the monitor actually fires</b> — an injected multiasset with a duplicate key (which the
+ *       lenient decoder <em>accepts</em> by merging) is recorded as exactly one divergence, so a
+ *       "zero" over settled history is a real gate, not a monitor that silently passes everything;
+ *       and
+ *   <li><b>zero false-rejects over settled history</b> — the vendored real Preview Conway block
+ *       (always present) and, when supplied, a full real ImmutableDB replay, both yield zero
+ *       divergences: no network-accepted body ever carried a duplicate multiasset key, so a strict
+ *       reject there would be a false-reject.
+ * </ul>
+ *
+ * <p>The check is registered exactly as any B-check is — {@code Check.of(ID, C::inspect)} — and the
+ * harness is used unmodified, so this class only <em>consumes</em> the shared engine.
+ */
+final class StrictMapDuplicateKeyCheckIT {
+
+  /** The B3 check registered into the harness — nothing else, so a divergence is attributable. */
+  private static final List<Check> CHECKS =
+      List.of(Check.of(StrictMapDuplicateKeyCheck.ID, StrictMapDuplicateKeyCheck::inspect));
+
+  private static final String P1 = "581c11111111111111111111111111111111111111111111111111111111";
+
+  // ────────────────────────── proof (a): the monitor detects a divergence ──────────────────────
+
+  @Test
+  @Timeout(60)
+  void theMonitorFlagsAnInjectedDuplicateMintAssetKey() {
+    // A real-shape Conway body whose mint carries one policy with a duplicated asset-name key
+    // (a2{ "A" => 1, "A" => 2 }). cardano-ledger's decodeMapEnforceNoDuplicates (v>=9) rejects it;
+    // bean's lenient decodeBody accepts it (ConwayOutputCodec merges 1+2=3). That split is the gap.
+    byte[] duplicated = mintBody("a1" + P1 + "a2 4141 01 4141 02");
+
+    Result result = RejectDifferentialHarness.runBodies(List.of(duplicated), CHECKS);
+
+    System.out.printf(
+        "[reject-diff] injected dup: bodies=%d lenientRejected=%d divergences=%d %s%n",
+        result.bodiesSeen(),
+        result.lenientRejectedBodies(),
+        result.divergences().size(),
+        result.divergences());
+
+    // The lenient path accepted it (so it entered the check set), and the monitor flagged it.
+    assertEquals(1, result.bodiesSeen(), "the lenient decoder accepts the injected body");
+    assertEquals(0, result.lenientRejectedBodies());
+    assertEquals(
+        1,
+        result.divergenceCount(StrictMapDuplicateKeyCheck.ID),
+        "the monitor must record the duplicate multiasset key as a divergence");
+  }
+
+  @Test
+  @Timeout(60)
+  void aDupFreeBodyAlongsideTheInjectedOneStaysClean() {
+    // Confirms the gate is neither all-pass nor all-fail: a dup-free mint (node-accepted) yields no
+    // divergence, while the duplicate one does.
+    byte[] dupFree = mintBody("a1" + P1 + "a2 4141 01 4142 02"); // distinct asset keys
+    byte[] duplicated = mintBody("a1" + P1 + "a2 4141 01 4141 02"); // duplicated asset key
+
+    Result result = RejectDifferentialHarness.runBodies(List.of(dupFree, duplicated), CHECKS);
+
+    assertEquals(2, result.bodiesSeen());
+    assertEquals(1, result.divergences().size(), "only the duplicate-key body diverges");
+    assertEquals(
+        1, result.divergences().get(0).txIndex(), "the second (duplicate) body is the divergent");
+  }
+
+  @Test
+  @Timeout(60)
+  void theMonitorFlagsADuplicateInsideAnOutputValue() {
+    // The duplicate lives in an output value's multiasset, not the mint — proving the output-
+    // navigation path reaches the same node-dup-rejecting decoder.
+    byte[] duplicated = outputBody("a2 00 4100 01 82 1a000f4240 a1" + P1 + "a2 4141 01 4141 02");
+
+    Result result = RejectDifferentialHarness.runBodies(List.of(duplicated), CHECKS);
+
+    assertEquals(1, result.bodiesSeen(), "the lenient decoder accepts the injected output body");
+    assertEquals(
+        1,
+        result.divergenceCount(StrictMapDuplicateKeyCheck.ID),
+        "the monitor must record the duplicate output-value multiasset key");
+  }
+
+  // ────────────────────────── proof (b): zero over the settled corpus ──────────────────────────
+
+  @Test
+  @Timeout(60)
+  void zeroDivergencesOverTheVendoredSettledBlock() throws IOException {
+    byte[] block = readResource("/corpus/preview-conway-block-txs.cbor");
+    Result result = RejectDifferentialHarness.runConwayBlocks(List.of(block), CHECKS);
+
+    System.out.printf(
+        "[reject-diff] vendored: conwayBlocks=%d bodies=%d lenientRejected=%d divergences=%d%n",
+        result.conwayBlocksSeen(),
+        result.bodiesSeen(),
+        result.lenientRejectedBodies(),
+        result.divergences().size());
+
+    assertTrue(result.conwayBlocksSeen() > 0, "the vendored fixture is a Conway block");
+    assertTrue(result.bodiesSeen() > 0, "the vendored block carries at least one transaction");
+    assertEquals(
+        List.of(),
+        result.divergences(),
+        "a strict dup-key check must not reject any transaction on settled history (0"
+            + " false-rejects)");
+  }
+
+  @Test
+  @Timeout(600)
+  void zeroDivergencesOverARealImmutableDb() throws IOException {
+    Path immutable =
+        Path.of(System.getProperty("cardano.bean.strictdiff.immutable", "/nonexistent"));
+    Assumptions.assumeTrue(
+        Files.isDirectory(immutable),
+        "settled ImmutableDB absent (set -Dcardano.bean.strictdiff.immutable=<dir> to run the"
+            + " soak)");
+
+    List<byte[]> blocks = new ArrayList<>();
+    try (Stream<Path> chunks = Files.list(immutable)) {
+      List<Path> chunkFiles =
+          chunks
+              .filter(p -> p.getFileName().toString().endsWith(".chunk"))
+              .sorted(Comparator.comparing(p -> p.getFileName().toString()))
+              .limit(Integer.getInteger("cardano.bean.strictdiff.chunks", 200))
+              .toList();
+      Assumptions.assumeTrue(!chunkFiles.isEmpty(), "no .chunk files under " + immutable);
+      for (Path chunk : chunkFiles) {
+        blocks.addAll(RejectDifferentialHarness.readChunkBlocks(Files.readAllBytes(chunk)));
+      }
+    }
+
+    Result result = RejectDifferentialHarness.runConwayBlocks(blocks, CHECKS);
+    System.out.printf(
+        "[reject-diff] immutable soak: conwayBlocks=%d bodies=%d lenientRejected=%d"
+            + " divergences=%d%n",
+        result.conwayBlocksSeen(),
+        result.bodiesSeen(),
+        result.lenientRejectedBodies(),
+        result.divergences().size());
+    result.divergences().stream().limit(20).forEach(d -> System.out.println("  DIVERGENCE " + d));
+
+    assertTrue(
+        result.bodiesSeen() > 0, "the soak replayed at least one settled Conway transaction");
+    assertEquals(
+        List.of(),
+        result.divergences(),
+        "no strict dup-key check may false-reject any transaction across settled history");
+  }
+
+  // ────────────────────────── fixtures ──────────────────────────
+
+  private static byte[] mintBody(String multiasset) {
+    return hex(
+        "a4"
+            + "00 81 82 5820 0000000000000000000000000000000000000000000000000000000000000000 00"
+            + "01 81 82 4100 1a000dbba0"
+            + "02 1a000186a0"
+            + "09"
+            + multiasset);
+  }
+
+  private static byte[] outputBody(String outputMap) {
+    return hex(
+        "a3"
+            + "00 81 82 5820 0000000000000000000000000000000000000000000000000000000000000000 00"
+            + "01 81"
+            + outputMap
+            + "02 1a000186a0");
+  }
+
+  private static byte[] hex(String h) {
+    return HexFormat.of().parseHex(h.replace(" ", ""));
+  }
+
+  private static byte[] readResource(String path) throws IOException {
+    try (InputStream in = StrictMapDuplicateKeyCheckIT.class.getResourceAsStream(path)) {
+      if (in == null) {
+        throw new IOException("classpath resource not found: " + path);
+      }
+      return in.readAllBytes();
+    }
+  }
+}
