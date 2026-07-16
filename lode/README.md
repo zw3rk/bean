@@ -354,6 +354,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-07-13-node-relay-sentry-deep-review.md](reports/2026-07-13-node-relay-sentry-deep-review.md) — Deep code review — node, relay, sentry
 - [reports/2026-07-15-deep-code-security-review.md](reports/2026-07-15-deep-code-security-review.md) — Deep code + security review
 - [reports/2026-07-15-unified-relay-intra-fleet-churn.md](reports/2026-07-15-unified-relay-intra-fleet-churn.md) — #101 unified relay (v39): intra-fleet BlockFetch churn → preview fan-out starvation
+- [reports/2026-07-16-b1b6-strict-decode-preprod-soak.md](reports/2026-07-16-b1b6-strict-decode-preprod-soak.md) — B1–B6 strict-decode soak vs a real preprod ImmutableDb
 - [reports/2026-07-16-relay-backlog-closure.md](reports/2026-07-16-relay-backlog-closure.md) — 2026-07-16-relay-backlog-closure.md
 - [reports/bean-index-query-profile/20260629T213932Z-query2/README.md](reports/bean-index-query-profile/20260629T213932Z-query2/README.md) — bean-index query profile 20260629T213932Z-query2
 - [reports/bean-index-query-profile/20260630Treadfix-final/README.md](reports/bean-index-query-profile/20260630Treadfix-final/README.md) — bean-index query profile 20260630Treadfix-final

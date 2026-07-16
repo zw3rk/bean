@@ -122,4 +122,5 @@ title: "reports/ index"
 - [Deep code review — node, relay, sentry](2026-07-13-node-relay-sentry-deep-review.md)
 - [Deep code + security review](2026-07-15-deep-code-security-review.md)
 - [#101 unified relay (v39): intra-fleet BlockFetch churn → preview fan-out starvation](2026-07-15-unified-relay-intra-fleet-churn.md)
+- [B1–B6 strict-decode soak vs a real preprod ImmutableDb](2026-07-16-b1b6-strict-decode-preprod-soak.md)
 - [2026-07-16-relay-backlog-closure.md](2026-07-16-relay-backlog-closure.md)
