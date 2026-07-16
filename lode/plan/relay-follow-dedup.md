@@ -94,10 +94,23 @@ The monotone-version + `wait`/`notifyAll` "await change" idiom is hand-written 4
 `VersionGate` utility absorbs all four. Touches `storage` + `ledger-conway`, so a small cross-module
 change — standalone.
 
-### 4. `TxProvider.entriesFrom` snapshot-paging  *(trivial)*
+### 4. `TxProvider.entriesFrom` snapshot-paging  *(OBSOLETE — the two impls diverged)*
 
-`RelayTxForwarder.entriesFrom` duplicates `MempoolTxProvider.entriesFrom` — same
-snapshot→iterate-from-index→cap loop. A shared default method on `TxProvider` would absorb both.
+**No longer extractable (RELAY-10 re-triage, 2026-07-16).** The two `entriesFrom` bodies are no
+longer the same loop, so a shared default method on `TxProvider` can no longer absorb both:
+
+- `MempoolTxProvider.entriesFrom` (`node-app/.../relay/MempoolTxProvider.java:~90`) is **txid-dedup
+  + validation-gated**: it *intentionally ignores* `fromIndex` (de-duplicating by txid via an
+  `announced` retain-set so a mempool drain cannot skip a freshly-submitted tx — DIFF-7/#127/#186),
+  and withholds relayed txs while the mempool is relaxed (relaxed-local-only). Stateful and
+  policy-bearing.
+- `RelayTxForwarder.entriesFrom` (`node-app/.../relay/RelayTxForwarder.java:~130`) is **plain
+  positional paging** — `for (int i = fromIndex; i < snapshot.size() && out.size() < max; i++)`,
+  honouring `fromIndex`, no dedup, no validation.
+
+One honours the cursor and the other deliberately discards it; one is validation/dedup-gated and the
+other is not. A shared default would have to smuggle both policies behind a flag — more coupling than
+the ~5 duplicated positional lines it would remove. Leave both as-is.
 
 ### 5. `periodicKeepAlive` copy-pasted  *(relay 3 copies DONE; node/sentry/from-genesis remain)*
 
@@ -105,6 +118,18 @@ The relay's three copies now share `KeepAliveRunner` (Phase 2). `NodeFollower`, 
 `CapturePeerConnection`, `FromGenesisSync` (+ inline in `MultiPeerFollower`) still hand-roll it; they
 adopt `KeepAliveRunner` as their respective phases land (it lives in `network-protocols`, so they
 already can).
+
+> **RELAY-10 note (2026-07-16): `FromGenesisSync` cannot swap onto `KeepAliveRunner` as a mechanical
+> dedup — DEFERRED.** `FromGenesisSync.keepAliveLoop` probes **immediately at t=0** (cookie 0 before
+> the first sleep), a behavior `KeepAliveRunner.runPeriodic` deliberately lacks (it sleeps *before*
+> the first probe, re-checking `running` after). The immediate first probe is not incidental: it is a
+> fix for a real RCA (2026-06-22 — a 20 s-late first probe leaves a fresh connection looking idle to
+> the peer during its opening window) and is **pinned by a test**
+> (`FromGenesisSyncTest.keepAliveProbesImmediatelyNotAfterTheInterval`). Swapping directly would
+> reintroduce that bug and fail the test. A faithful adoption needs an *immediate-first-probe* variant
+> added to `KeepAliveRunner` (so the sentry's `periodicKeepAlive`, which follows the same convention,
+> can share it too) — a change to `network-protocols`' shared prober, best done as part of the §5
+> node/sentry keepalive unification, not as a one-off from-genesis edit. See the Deferred section.
 
 ### 6. `WindowedChainReader` vs `ChainDb`'s volatile fragment  *(documented; mostly wontfix)*
 
@@ -114,6 +139,41 @@ header/body **split** genuinely differs (all headers in RAM at k+margin, bodies 
 `BodyStore` that can be off-heap/disk) from `ChainDb.recent` (headers+bodies in RAM for the volatile
 k). The defensible shared move is to factor the volatile-ring into `storage` and have both sit on it;
 the body store stays relay-specific. Lower priority than #1.
+
+## Deferred (with rationale) — RELAY-10 cheap-win sweep (2026-07-16)
+
+The RELAY-10 sweep landed the two genuinely mechanical, behavior-preserving wins — the shared `/64`
+per-source cap key (`RelayServer.ipCapKey`, now `public static`, delegated to by
+`RelayUpstreamListener.sourceCapKey`; only the key derivation is shared, each caller keeps its own cap
+count/limit and map) and re-triaging §4 as obsolete. The larger candidates were **explicitly
+deferred**, not forgotten; each needs more than a mechanical edit:
+
+- **#1 `NodeFollower` → `N2nFollowEngine` (OWNER-GATED, Phase 4).** Consensus-critical: it rewrites a
+  battle-tested forge/follow path, so per CLAUDE.md it must land behind a replay/soak gate (the
+  synthetic-soak discipline), not a casual refactor. It also needs a new `ChainDbFollowSink` adapter
+  (validate CONS-1/2/3 → `ChainDb.addBlock` → `BlockSink.applyBlock` → mempool; `rollbackTo` rolls
+  both stores) plus a ledger-aware resume strategy — real design work, not a swap. Folds in the node
+  copy of §5.
+  - **Item "(b)" reanchor / `startFollower` fork dedup** folds into #1 (same engine seam). There is
+    **no bug pressure** to force it: the RELAY-2 correctness issue it was once coupled to is
+    **already fixed** (`479d946ee`), so it stays a pure structural dedup gated on the same Phase-4
+    soak.
+- **#2 `SentryFollower` dead-code retirement (sentry-scoped).** `SentryFollower` is
+  dead-code-*in-waiting*: it is only safe to retire once `PeerSelectionOutbound` (its framework
+  replacement) is **proven** to fully cover the hand-rolled `PeerPool`+`SentryFollower` path.
+  Retiring it before that proof risks removing a still-live fallback. Sentry-module-scoped and
+  outside this relay-focused sweep.
+- **#3 `VersionGate` extraction (cross-module placement friction).** The 4 hand-rolled await-change
+  sites span **storage** (`ChainDb`, `WindowedChainReader`), **ledger-conway** (`Mempool`), and
+  **node-app** (`RelayTxForwarder`) — whose only common downstream module is `cbor`. A shared
+  `VersionGate` utility therefore has **no natural home** without introducing a new commons/util
+  module (or overloading `cbor` with an unrelated concurrency primitive). That module-placement
+  decision makes it a dedicated REUSE task, not a cheap win.
+- **§5 `FromGenesisSync` keepalive → `KeepAliveRunner`.** Deferred — the hand-rolled loop has an
+  *immediate-first-probe* semantic (RCA 2026-06-22, test-pinned) that `KeepAliveRunner` lacks; a
+  direct swap would reintroduce a fixed bug. Needs an immediate-first-probe variant added to the
+  shared prober (a `network-protocols` change), best folded into the node/sentry keepalive
+  unification. Full detail in §5 above.
 
 ## Body-store follow-ups (from the #58 cleanup)
 
