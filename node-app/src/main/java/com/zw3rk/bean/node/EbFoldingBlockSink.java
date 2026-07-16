@@ -19,6 +19,8 @@ package com.zw3rk.bean.node;
 import com.zw3rk.bean.consensus.PraosHeader;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import com.zw3rk.bean.node.leios.LeiosCertRbParkedException;
+import com.zw3rk.bean.node.leios.LeiosParkFallbackTracker;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.HexFormat;
@@ -167,6 +169,19 @@ public final class EbFoldingBlockSink implements BlockSink {
    */
   private final LongSupplier durableSettledFrontier;
 
+  /**
+   * The park → MONITOR auto-fallback guard (M9.2 enforce-safety): when a certified EB's closure
+   * PARKs under ENFORCE, this decides whether to keep parking (within the first window — the enforce
+   * benefit) or degrade to a body-only fold once the SAME CertRB has persistently blocked the follow
+   * beyond the window, so a genuinely-invalid certified EB can never wedge the node forever. {@code
+   * null} ⇒ no guard wired: a PARK throws unconditionally, exactly the pre-guard behaviour (every
+   * ACCEPT_ALL / monitor / registry-only / test composition). A single instance is shared across the
+   * two fold sinks (UTxO + σ) AND reused across every reconnect, so its per-CertRB window state
+   * survives the park → reconnect → re-fetch loop (the correctness crux — see {@link
+   * LeiosParkFallbackTracker}).
+   */
+  private final LeiosParkFallbackTracker parkFallback;
+
   /** Announcing-RB header hash (hex) → its announcement, from adopted 12-field headers. */
   private final Map<String, Announced> announcers = new ConcurrentHashMap<>();
 
@@ -237,6 +252,35 @@ public final class EbFoldingBlockSink implements BlockSink {
       ClosureFetcher closureFetcher,
       ClosureValidator closureValidator,
       LongSupplier durableSettledFrontier) {
+    this(
+        delegate,
+        ebTxsForSlot,
+        parentAnnouncementFallback,
+        closureWaitMillis,
+        closureFetcher,
+        closureValidator,
+        durableSettledFrontier,
+        null);
+  }
+
+  /**
+   * As above, additionally wiring the <b>park → MONITOR auto-fallback guard</b> (M9.2 enforce
+   * safety): a certified EB that PARKs under ENFORCE stays parked only for the guard's first window,
+   * then — if the SAME CertRB keeps blocking the follow past it — degrades to a body-only fold + a
+   * loud banner, so an invalid certified EB can never wedge the node forever. {@code parkFallback ==
+   * null} is exactly the 7-arg behaviour (a PARK throws unconditionally). The <b>same</b> tracker
+   * instance must be passed to both fold sinks (UTxO + σ) and reused across reconnects for its
+   * per-CertRB window state to survive the park → reconnect → re-fetch loop.
+   */
+  public EbFoldingBlockSink(
+      BlockSink delegate,
+      LongFunction<Optional<List<byte[]>>> ebTxsForSlot,
+      Function<byte[], Optional<Announced>> parentAnnouncementFallback,
+      long closureWaitMillis,
+      ClosureFetcher closureFetcher,
+      ClosureValidator closureValidator,
+      LongSupplier durableSettledFrontier,
+      LeiosParkFallbackTracker parkFallback) {
     this.delegate = delegate;
     this.ebTxsForSlot = ebTxsForSlot;
     this.parentAnnouncementFallback = parentAnnouncementFallback;
@@ -246,6 +290,7 @@ public final class EbFoldingBlockSink implements BlockSink {
         closureValidator == null ? ClosureValidator.ACCEPT_ALL : closureValidator;
     this.durableSettledFrontier =
         durableSettledFrontier == null ? NO_SETTLED_FRONTIER : durableSettledFrontier;
+    this.parkFallback = parkFallback;
   }
 
   /** Registry-only, no-wait, no-fetch decorator — the unit-test / simple-composition form. */
@@ -331,15 +376,7 @@ public final class EbFoldingBlockSink implements BlockSink {
                     + ") — Gate B rejected the certified EB closure ["
                     + verdict.reason()
                     + "]");
-        case PARK ->
-            throw new com.zw3rk.bean.node.leios.LeiosCertRbParkedException(
-                "LEIOS ENFORCE PARK: cert block "
-                    + shortHex(point.hash())
-                    + " (slot "
-                    + point.slot()
-                    + ") — Gate B rejected the certified EB closure and enforce is ON ["
-                    + verdict.reason()
-                    + "]");
+        case PARK -> parkOrFallback(point, rawBlock, parent, verdict.reason());
       }
       return;
     }
@@ -449,6 +486,55 @@ public final class EbFoldingBlockSink implements BlockSink {
             + " not match the canonical ledger for this EB. A refold with the closure available is"
             + " required to converge.%n",
         what);
+    delegate.applyBlock(point, rawBlock);
+  }
+
+  /**
+   * The <b>ENFORCE PARK</b> route with the M9.2 park → MONITOR auto-fallback guard. Within the
+   * guard's first window (or with no guard wired) a certified EB whose closure fails Gate B PARKs —
+   * we throw {@link LeiosCertRbParkedException}, refusing to fold the divergent state (the enforce
+   * benefit; the follow loop reconnects and re-anchors). But once the SAME CertRB has persistently
+   * blocked the follow past the window (tracked across reconnects by the long-lived {@link
+   * LeiosParkFallbackTracker}), we <b>degrade to MONITOR</b>: a body-only fold + a loud banner, and
+   * CONTINUE — so a genuinely-invalid certified EB on a {@code trustNoVerify} net can never wedge the
+   * node forever via the park → reconnect → re-fetch loop. The banner fires exactly once, on the
+   * transition, so a later re-present or the sibling σ sink does not re-log it.
+   */
+  private void parkOrFallback(LedgerPoint point, byte[] rawBlock, Announced parent, String reason) {
+    String parkMessage =
+        "LEIOS ENFORCE PARK: cert block "
+            + shortHex(point.hash())
+            + " (slot "
+            + point.slot()
+            + ") — Gate B rejected the certified EB closure and enforce is ON ["
+            + reason
+            + "]";
+    if (parkFallback == null) {
+      // No guard wired (ACCEPT_ALL / monitor / registry-only / test compositions): park exactly as
+      // before — throw unconditionally.
+      throw new LeiosCertRbParkedException(parkMessage);
+    }
+    LeiosParkFallbackTracker.Decision decision =
+        parkFallback.onPark(point, parent.ebHash(), reason);
+    if (!decision.fallback()) {
+      // Still within the first window — preserve the enforce benefit (refuse the divergent fold).
+      throw new LeiosCertRbParkedException(parkMessage);
+    }
+    if (decision.firstTransition()) {
+      System.err.printf(
+          "⚠️ LEIOS ENFORCE PARK → MONITOR FALLBACK after %d ms / %d park attempt(s) (window %d ms)"
+              + " — cert block %s (slot %d) / EB %s persistently fails phase-1 [%s]; folding"
+              + " body-only to avoid a permanent wedge (possible invalid certified EB on a"
+              + " trustNoVerify net).%n",
+          decision.elapsedMillis(),
+          decision.attempts(),
+          parkFallback.windowMillis(),
+          shortHex(point.hash()),
+          point.slot(),
+          shortHex(parent.ebHash()),
+          reason);
+    }
+    // Degrade to MONITOR for this CertRB: fold body-only (exactly the monitor path) and continue.
     delegate.applyBlock(point, rawBlock);
   }
 
