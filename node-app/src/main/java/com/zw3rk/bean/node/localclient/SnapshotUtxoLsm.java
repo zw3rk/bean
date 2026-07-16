@@ -340,7 +340,8 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
       // Fold the block's Conway-shaped transactions. A Dijkstra arm-8 block is either the legacy
       // segregated ranking block (four Conway segments + two cert segments that carry no UTxO) or
       // the CIP-176 non-segregated body — ConwayShapedBody handles both, so query utxo is served on
-      // a Dijkstra net (e.g. magic-164). The ranking block's OWN txs live here; the Endorser Block's
+      // a Dijkstra net (e.g. magic-164). The ranking block's OWN txs live here; the Endorser
+      // Block's
       // txs arrive via the parameter above.
       apply(point, ConwayShapedBody.of(block), endorserBlockTxBodies);
     }
@@ -464,6 +465,26 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
    */
   public SettledStore settledBacking() {
     return settled;
+  }
+
+  /**
+   * The slot of the highest block whose changes are durably flushed into the settled LSM runs — the
+   * frontier of the {@link #settledBacking()} a multi-fork gate validates certified EBs against
+   * (#131). Monotonic (advanced only via {@code Math.max} on each flush); {@code -1} before
+   * anything is flushed; reset to {@code -1} by {@link #reset}.
+   *
+   * <p><b>Deliberately distinct from {@link #resumePoint()} after a {@link #realignTo} rewind.</b>
+   * {@code realignTo} is pointer-only: it pulls {@link #settledPoint} (and {@link #currentPoint})
+   * back to the chain-store tip but LEAVES the durable runs at their ahead net state (no
+   * value-undo). So after a {@code REALIGN_TO_TIP} restart {@code resumePoint().slot()} is the
+   * (lower) tip while this reports the (higher) ahead flushed watermark — which is exactly the
+   * frontier a certified EB at or below it would read its own already-folded spend against (the
+   * #131 false-reject). The Leios EB fold ({@code EbFoldingBlockSink}) uses THIS value to skip Gate
+   * B for those already-settled EBs; {@code resumePoint()} would under-report the frontier and
+   * leave the bug unfixed across the realign window {@code (tip, checkpoint]}.
+   */
+  public long highestFlushedSlot() {
+    return settled.highestFlushedSlot();
   }
 
   /**

@@ -1653,6 +1653,11 @@ public final class FullNodeMain {
       // persist-only (no-UTxO) and non-SnapshotUtxoLsm paths fall back to the prior composition.
       MultiForkUtxoSink multiForkSink = null;
       BlockSink utxoSink = snapshotUtxo;
+      // #131 — the durable settled frontier the Leios EB fold uses (below) to skip Gate B for
+      // already-settled certified EBs on a realign resume. Defaults to a NO-skip sentinel
+      // (Long.MIN_VALUE): only the real off-heap SnapshotUtxoLsm has durable settled runs whose
+      // flushed watermark can sit AHEAD of the chain-store tip after a REALIGN_TO_TIP restart.
+      java.util.function.LongSupplier durableSettledFrontier = () -> Long.MIN_VALUE;
       if (snapshotUtxo instanceof SnapshotUtxoLsm lsm) {
         LedgerPoint forkBase = lsm.currentPoint() != null ? lsm.currentPoint() : basePoint;
         com.zw3rk.bean.storage.MultiForkUtxo forks =
@@ -1660,6 +1665,11 @@ public final class FullNodeMain {
         multiForkSink = new MultiForkUtxoSink(forks, "main", lsm, forkBase);
         utxoSink = multiForkSink;
         multiForkSinkRef.set(multiForkSink); // the periodic + shutdown checkpoint persist via it
+        // Gate B validates against MultiForkUtxo handles rooted on lsm.settledBacking(); its
+        // highestFlushedSlot() is exactly that backing's durable settled frontier — an EB at/below
+        // it re-reads its own already-folded spend as a double-spend, so skip Gate B there (#131).
+        // (Distinct from lsm.resumePoint(), which realignTo pulls back below the ahead runs.)
+        durableSettledFrontier = lsm::highestFlushedSlot;
       }
 
       // B3.4b (lode/plan/leios-block-adoption-milestone.md): fold each adopted RB's fetched
@@ -1804,9 +1814,24 @@ public final class FullNodeMain {
                   ? "ENFORCE — parks a CertRB carrying an invalid EB tx (owner-gated, post-soak)"
                   : "monitor — banners + body-only folds a divergent EB (default; never wedges)");
         }
+        // #131 — both fold sinks share ONE frontier (the UTxO sink's durable settled runs). Safe as
+        // a
+        // shared supplier because the σ sink (LedgerStateTracker) has NO independent durable
+        // frontier:
+        // it is re-folded from genesis to the chain-store tip on each boot
+        // (FromGenesisCertStateReplay
+        // .rebuild), and the chain-store tip is ≤ the UTxO runs' flushed watermark on a REALIGN
+        // restart — so σ never leads the UTxO runs, and its per-point idempotency guard makes any
+        // below-frontier re-fold a first-time-correct-once no-op.
         foldedUtxoSink =
             new EbFoldingBlockSink(
-                utxoSink, ebTxsForSlot, parentAnnouncement, 10_000, closureFetcher, ebGate);
+                utxoSink,
+                ebTxsForSlot,
+                parentAnnouncement,
+                10_000,
+                closureFetcher,
+                ebGate,
+                durableSettledFrontier);
         if (ledgerStateTracker != null) {
           foldedLedgerStateSink =
               new EbFoldingBlockSink(
@@ -1815,7 +1840,8 @@ public final class FullNodeMain {
                   parentAnnouncement,
                   10_000,
                   closureFetcher,
-                  ebGate);
+                  ebGate,
+                  durableSettledFrontier);
         }
       }
 
