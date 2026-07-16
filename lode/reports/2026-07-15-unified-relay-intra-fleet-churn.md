@@ -86,3 +86,41 @@ negative cache caps the fan-out RATE, which is what starved serving.
 > matter and NOT a relay bug — the relay's admission=1 + newest-wins correctly drops the producer's
 > *surplus* concurrent `:4001` dials while the one serve connection stays UP (egress advances). The
 > churn source is the producer opening excess dials (node `RelayClientWiring`).
+
+## Resolution part 2 (2026-07-16, R-FANOUT — the *successful-serving* churn, FIXED + deployed)
+
+The negative cache above caps the fan-out RATE for bodies **no peer holds**. A deeper, distinct
+churn remained on the **successful-serving** path — for bodies that ARE held. `SwarmBodyFetcher`'s
+#146 parallel fan-out interrupted **every losing branch the instant the winner answered**. A warm
+peer wins in ~1 ms while cold siblings are still mid-handshake (`openLocked` → `HandshakeClient.
+negotiate`, an unbounded receive on the `READ_TIMEOUT_MILLIS=0` pooled mux), so the interrupt tore
+down their half-open connections **before they could complete a handshake and pool a mux**
+(`SwarmConnectionPool` `catch (RuntimeException) → mux=null`). The next fetch re-dialed them, was cut
+off again, forever — a `terminated LOCAL` dial storm **proportional to serving throughput** that
+defeated the #146 pool even while ~98 % of fetches succeeded.
+
+**Fix** (`b5053bd14`, master): defer the straggler interrupt from "winner-found" to the fetch
+**deadline** (+100 ms grace) via a reaper. A losing branch now runs long enough to finish its
+handshake and pool its mux (future fetches reuse it — no re-dial), while a genuinely dead peer still
+blocked at the deadline is still interrupted so it cannot linger unbounded. The +100 ms grace fires
+the reaper *past* the pull deadline so the pull cleanly fails soft first (a boundary interrupt can
+never inject a late body into an already-decided pull). This **is** the relay-side answer to the
+WP15 "bounded-receive" follow-up flagged above: the reaper bounds the pooled-mux handshake/fetch
+receives *collectively* at the deadline+grace, **without** a socket-level `READ_TIMEOUT` that would
+tear down idle-but-healthy pooled muxes between on-demand pulls. Failing-first:
+`Regression_101_fanout_defers_interrupt_to_deadline` (loser runs to completion — RED under the old
+immediate interrupt; straggler still bounded near the deadline); `Regression_146` + the full
+relay suite green ×3 (fixed one pre-existing timing-flaky #146 latency assertion the deadline-grace
+resolves cleanly).
+
+**Deployed + verified live** (`deploy/relay-fly/20260716T010536Z`, image
+`deployment-01KXM6Z70Q7864ZBZGF3PBZ3HS`, 6 machines rolled to v42): the deploy also cleared a
+pre-existing **fra accept-path wedge** — `fra` proxy connect-timeouts **104 → 0 per 60 s**,
+heartbeats resumed. After a ~14 min warmup soak the fleet is fully settled: on both `fra` and `iad`,
+`terminated LOCAL` **0/60 s** (body-fetch pool **0**, header-follow **0**), proxy-timeouts **0**, and
+all three nets at Δ=0 with fra≡iad tips (fleet consensus). The transient warmup churn (~124/60 s of
+`cs.i r1/s1 bf.i r0/s0` header-follow re-anchor, `:3003`-heavy) was **leios re-anchoring across the
+freshly-rolled fleet** (leios `slot=-1` → `1300724`), a *separate* path from R-FANOUT, and settled
+to 0 once leios acquired a tip — not a persistent defect. Live body-fetch demand was light during
+verification (`ext=0–5` peers), so the deterministic proof of the fan-out fix is the unit test; the
+live "0 fan-out churn" corroborates.
