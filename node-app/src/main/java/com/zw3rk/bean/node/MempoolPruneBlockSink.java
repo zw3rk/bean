@@ -67,24 +67,23 @@ public final class MempoolPruneBlockSink implements BlockSink {
   }
 
   /**
-   * @param ebTxsForSlot MW4 (#131/#136): the raw tx bodies confirmed by the Endorser Block(s) an
-   *     adopted RB references, keyed by slot — the SAME source {@code EbFoldingBlockSink} folds into
-   *     the UTxO. On a Leios net most transactions are confirmed inside EBs, not the ranking block,
-   *     so without this the mempool keeps (and re-diffuses / re-forges) EB-confirmed txs forever.
-   *     {@code null} ⇒ RB-only drain (the pre-Leios / non-demo-wire behaviour).
-   */
-  public MempoolPruneBlockSink(
-      Mempool mempool, LongFunction<Optional<List<byte[]>>> ebTxsForSlot) {
-    this(mempool, ebTxsForSlot, null);
-  }
-
-  /**
+   * @param ebTxsForSlot the raw tx bodies of an Endorser Block's closure, keyed by the EB's
+   *     <em>announce</em> slot — the SAME source {@code EbFoldingBlockSink} folds into the UTxO. Used
+   *     ONLY by the MW7 certification-gated drain ({@link #addCertifiedEbTxIds}): at a Dijkstra
+   *     CertRB, the closure of the EB the block certifies (announced by its parent) is looked up here
+   *     and drained. On a Leios net most transactions are confirmed inside EBs, not the ranking
+   *     block, so without this the mempool keeps (and re-diffuses / re-forges) certified EB txs
+   *     forever. It is <b>not</b> consulted at an announcing RB: an announced-but-uncertified EB's
+   *     txs are not yet on chain (upstream confirms them only at the CertRB — Dijkstra {@code
+   *     Leios.hs} {@code applyLeiosClosure}), so draining them at announcement would strand them if
+   *     the EB is never certified (the announce-time-drain bug, Q1). Effective only together with a
+   *     non-null {@code parentAnnounceSlot}; {@code null} ⇒ RB-body drain only (pre-Leios / non-demo
+   *     wire).
    * @param parentAnnounceSlot MW7: resolves a CertRB's parent-header hash to the parent's announce
    *     slot, so a <em>certified</em> EB's txs are drained at the CertRB (keyed by the announce
-   *     slot), not just — via {@code ebTxsForSlot(point.slot())} — at the announcing RB. Closes the
-   *     gap where an EB fetched only AFTER its announcing RB was adopted was never drained at its
-   *     certification event, leaving certified txs to bloat a relaxed mempool (the magic-164 wedge).
-   *     {@code null} ⇒ MW4 behaviour only.
+   *     slot). Closes the gap where an EB fetched only AFTER its announcing RB was adopted was never
+   *     drained at its certification event, leaving certified txs to bloat a relaxed mempool (the
+   *     magic-164 wedge). {@code null} ⇒ RB-body drain only (no EB drain at all).
    */
   public MempoolPruneBlockSink(
       Mempool mempool,
@@ -122,32 +121,21 @@ public final class MempoolPruneBlockSink implements BlockSink {
   public void applyBlock(LedgerPoint point, byte[] rawBlock) {
     try {
       List<byte[]> ids = new ArrayList<>(blockTxIds(rawBlock));
-      // MW4 (#131): also drop the txs confirmed by this RB's referenced Endorser Block(s). On a
-      // Leios net the network's real txs are carried in EBs, not the ranking block — so an RB-only
-      // drain leaves every EB-confirmed tx in the mempool (re-diffused, re-forged). The EB bodies
-      // come from the same by-slot source EbFoldingBlockSink folds into the UTxO. The prototype's
-      // synthetic EB payloads do not decode as Conway txs → ConwayTx.txId throws → skipped (they are
-      // not real mempool txs, so there is nothing to drain); real EB txs decode + drain.
-      if (ebTxsForSlot != null) {
-        ebTxsForSlot
-            .apply(point.slot())
-            .ifPresent(
-                bodies -> {
-                  for (byte[] body : bodies) {
-                    try {
-                      ids.add(ConwayTx.txId(body));
-                    } catch (RuntimeException undecodable) {
-                      // synthetic / non-Conway EB payload — not a mempool tx; nothing to drain.
-                    }
-                  }
-                });
-      }
-      // MW7: also drop the txs of the EB this block CERTIFIES (a Dijkstra CertRB). The certified
-      // EB was announced by this block's PARENT, so its closure is keyed by the parent's announce
-      // slot — which the point.slot()-keyed MW4 drain above only matches at the announcing RB, and
-      // only if the EB was already fetched by then. The certification-gated drain below removes them
-      // at the CertRB (mirroring EbFoldingBlockSink's cert fold), so an EB fetched only after its
-      // announcing RB was adopted is still drained once certified. Inert without the resolver.
+      // NO announce-time EB drain (Q1 fix — the retired MW4/#131 heuristic). An EB's closure is keyed
+      // by its ANNOUNCE slot, which equals its announcing RB's own slot (Dijkstra Leios.hs
+      // headerLeiosAnnouncement: pointSlotNo = hbSlotNo). The old MW4 drained ebTxsForSlot(point.slot())
+      // at every adopted RB, so it fired exactly at the announcing RB — draining an EB's txs the
+      // instant it was ANNOUNCED, before any child CERTIFIES it. Upstream confirms an EB's txs only at
+      // its direct-child CertRB (applyLeiosClosure; Forker.hs resolveLeiosClosure returns the closure
+      // only for a CertRB), so an announced-but-uncertified EB is not yet on chain and its txs must
+      // stay in the mempool. Draining at announcement stranded bean's own mempool-overflow txs (a
+      // non-empty forged EB whose closure is held at the announce slot) whenever that EB was never
+      // certified. The cert-time drain below (MW7) is the correct, certification-gated replacement.
+      // MW7: drop the txs of the EB this block CERTIFIES (a Dijkstra CertRB). The certified EB was
+      // announced by this block's PARENT, so its closure is keyed by the parent's announce slot. The
+      // certification-gated drain removes them at the CertRB (mirroring EbFoldingBlockSink's cert
+      // fold), so an EB fetched only after its announcing RB was adopted is still drained once
+      // certified. Inert without the resolver (non-Leios / RB-body-only paths).
       addCertifiedEbTxIds(rawBlock, ids);
       // Advance the mempool's validity-interval clock, drop the txs this block confirmed, then
       // revalidate the remainder against the now-current live UTxO (dropping any whose inputs this
