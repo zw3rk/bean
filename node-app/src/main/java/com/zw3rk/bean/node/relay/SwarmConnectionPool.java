@@ -154,6 +154,37 @@ final class SwarmConnectionPool implements SwarmBodyFetcher.PeerBodyFetch, AutoC
     return connectionsOpened.get();
   }
 
+  /** Pooled hosts currently held — a test seam for the RELAY-14 per-host eviction. */
+  int pooledHostCount() {
+    return byHost.size();
+  }
+
+  /**
+   * RELAY-14: evict a departed peer's pooled connection. The hot path only {@code
+   * computeIfAbsent}s, and {@link #close()} is the only bulk removal, so a sibling that leaves the
+   * swarm's discovery set ({@link RelaySwarm#reconcileOnce}) would otherwise leave its pooled mux
+   * lingering in {@code byHost} until process close. Remove the mapping first (so no later pull
+   * reuses it), then close its mux under the lease when we can take it — so a concurrent pull is
+   * not torn mid-fetch — else best-effort close, exactly as {@link #close()} handles the contended
+   * case (a mid-flight pull then errors out and fails soft). Idempotent: forgetting an unknown host
+   * is a no-op.
+   */
+  void forget(String host) {
+    PooledConn conn = byHost.remove(host);
+    if (conn == null) {
+      return;
+    }
+    if (conn.lease.tryAcquire()) {
+      try {
+        invalidateLocked(conn);
+      } finally {
+        conn.lease.release();
+      }
+    } else {
+      invalidateLocked(conn);
+    }
+  }
+
   @Override
   public void close() {
     closed = true;

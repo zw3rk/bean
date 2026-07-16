@@ -133,12 +133,30 @@ final class RelaySwarm implements AutoCloseable {
   // the follow ends, so a later poll can retry if the machine is still stale.
   private final AtomicBoolean reanchorInFlight = new AtomicBoolean(false);
 
+  // RELAY-14: invoked with a sibling's host the moment it DEPARTS the discovery set (its follower
+  // died and it is no longer a current peer), alongside gossip.forget(host). The production owner
+  // wires this to the on-demand body pool's SwarmConnectionPool#forget so a departed sibling's
+  // pooled mux is evicted at once rather than lingering until process close; default no-op so the
+  // swarm still works standalone (the pool lives behind SwarmBodyFetcher, not reachable here).
+  private final Consumer<String> onPeerDepart;
+
   RelaySwarm(
       SwarmPeers peers,
       int peerPort,
       long networkMagic,
       WindowedChainReader window,
       BooleanSupplier running) {
+    this(peers, peerPort, networkMagic, window, running, host -> {});
+  }
+
+  RelaySwarm(
+      SwarmPeers peers,
+      int peerPort,
+      long networkMagic,
+      WindowedChainReader window,
+      BooleanSupplier running,
+      Consumer<String> onPeerDepart) {
+    this.onPeerDepart = onPeerDepart;
     this.peers = peers;
     this.peerPort = peerPort;
     this.networkMagic = networkMagic;
@@ -351,9 +369,12 @@ final class RelaySwarm implements AutoCloseable {
         }
       }
       // RELAY-14: reap dead followers. When a follower died because its peer DEPARTED the discovery
-      // set, forget that sibling's last-observed tip at once — otherwise its stale (possibly higher)
-      // reading lingers in the fleet-max gossip until GOSSIP_TTL and can pin a phantom leader. A
-      // follower that died transiently for a still-current peer is just restarted next tick.
+      // set, forget that sibling's last-observed tip at once — otherwise its stale (possibly
+      // higher)
+      // reading lingers in the fleet-max gossip until GOSSIP_TTL and can pin a phantom leader — AND
+      // evict its pooled body-fetch mux via onPeerDepart (the SwarmConnectionPool only grows on the
+      // hot path; without this a departed sibling's conn lingers until process close). A follower
+      // that died transiently for a still-current peer is just restarted next tick.
       followers
           .entrySet()
           .removeIf(
@@ -363,6 +384,7 @@ final class RelaySwarm implements AutoCloseable {
                 }
                 if (!current.contains(entry.getKey())) {
                   gossip.forget(entry.getKey());
+                  onPeerDepart.accept(entry.getKey());
                 }
                 return true;
               });
