@@ -1132,12 +1132,10 @@ final class ProducerWiring {
               return r != null ? r : Ratio.ZERO;
             };
         // Q2 non-empty blocks: draw the body from the shared mempool. The supplier snapshots the
-        // mempool for this forge tick (capturing exactly the txs it returns); onForged then drains
-        // that captured set after the block is appended, so a tx submitted over N2C/N2N is forged
-        // once and not re-forged. Per-pool capture ref ⇒ each pool drains only what it forged; the
-        // shared mempool is also pruned by the follower on adoption of others' blocks.
-        java.util.concurrent.atomic.AtomicReference<List<Mempool.Tx>> capturedBody =
-            new java.util.concurrent.atomic.AtomicReference<>(List.of());
+        // mempool for this forge tick; onForged then drains the txs the forged block actually
+        // carried (defect B2 — by the block's own tx ids), so a tx submitted over N2C/N2N is forged
+        // once and not re-forged. The shared mempool is also pruned by the follower on adoption of
+        // others' blocks.
         java.util.concurrent.atomic.AtomicBoolean warnedRelaxedMempoolForge =
             new java.util.concurrent.atomic.AtomicBoolean(false);
         java.util.concurrent.atomic.AtomicBoolean warnedBlockPackingUnavailable =
@@ -1152,11 +1150,25 @@ final class ProducerWiring {
             new java.util.concurrent.atomic.AtomicReference<>(List.of());
         java.util.function.LongFunction<List<RawTx>> pendingTxs =
             slot -> {
+              // Defect A observability: the forge-time decision made self-explaining. `armed` is the
+              // forge-safety gate (full validation over a live UTxO); `held` is what the mempool
+              // actually holds. A relaxed mempool that HOLDS txs and forges empty is the bug state
+              // (an empty body despite pending txs) — surfaced explicitly so it is never ambiguous
+              // on the 🌿/⚒️ log, rather than hidden behind a once-per-pool warning.
+              boolean armed = mempool != null && mempool.isFullValidationEnabled();
+              int held = mempool == null ? 0 : mempool.size();
               List<Mempool.Tx> snapshot =
                   forgeableMempoolSnapshot(mempool, warnedRelaxedMempoolForge);
               if (snapshot.isEmpty()) {
-                capturedBody.set(List.of());
                 capturedEbOverflow.set(List.of());
+                System.out.printf(
+                    "🌿 forge tick slot=%d armed=%b mempool=%d packed=0 body=0B%s%n",
+                    slot,
+                    armed,
+                    held,
+                    (!armed && held > 0)
+                        ? " — RELAXED-WITH-TXS: forging EMPTY despite held txs (arming missed)"
+                        : "");
                 return List.of();
               }
               BlockPacker.Limits limits = liveBlockPackingLimits.get();
@@ -1166,8 +1178,16 @@ final class ProducerWiring {
                       limits,
                       extraBodyBytesForForge(
                           protocolMajorForForge.getAsInt(), leiosCertSource, slot));
-              capturedBody.set(packed.selected());
               capturedEbOverflow.set(ebOverflowShare(snapshot, packed.selected()));
+              System.out.printf(
+                  "🌿 forge tick slot=%d armed=%b mempool=%d packed=%d/%d body=%dB ebOverflow=%d%n",
+                  slot,
+                  armed,
+                  held,
+                  packed.rawTxs().size(),
+                  snapshot.size(),
+                  packed.bodySize(),
+                  capturedEbOverflow.get().size());
               int dropped = packed.droppedForSize() + packed.droppedForExUnits();
               if (dropped > 0) {
                 System.out.printf(
@@ -1193,15 +1213,23 @@ final class ProducerWiring {
               if (forgeAdoption != null) {
                 forgeAdoption.onForged(forged.blockNo(), forged.slot(), forged.hash());
               }
-              List<Mempool.Tx> included = capturedBody.get();
-              // Respin: a CERTIFYING RB carries an EMPTY tx list on the wire — its body supplier
-              // was never consulted, so capturedBody still holds the PREVIOUS forge's snapshot.
-              // Guard on the forged tx count so those already-drained (or still-pending) txs are
-              // not spuriously removed from the mempool.
-              if (forged.txCount() > 0 && !included.isEmpty()) {
-                mempool.remove(included.stream().map(t -> t.transaction().txId()).toList());
-                System.out.printf(
-                    "⚒️  block %d carried %d tx(s)%n", forged.blockNo(), included.size());
+              // Defect B2: drain the txs that are ACTUALLY in the forged block — decoded from its
+              // bytes — never the per-tick `capturedBody` snapshot. On a CERTIFYING RB (empty body)
+              // or a v2 forge where the body supplier was not consulted this tick, capturedBody
+              // still holds a PREVIOUS tick's set; removing that would strand txs the block never
+              // carried. Draining by the block's own tx ids removes exactly what it confirmed, and
+              // no more. The drain is recorded (with the forge slot) in the mempool's re-admit
+              // buffer, so if this block later loses an equal-height fork (#171) the txs return
+              // (defect B — reAdmitDrainedAbove on rollback).
+              List<byte[]> confirmed = MempoolPruneBlockSink.blockTxIds(forged.block());
+              if (!confirmed.isEmpty()) {
+                int before = mempool.size();
+                mempool.remove(confirmed, forged.slot());
+                int drained = before - mempool.size();
+                if (drained > 0) {
+                  System.out.printf(
+                      "⚒️  block %d carried %d tx(s)%n", forged.blockNo(), drained);
+                }
               }
               // WP6: the EB is now forged + announced INSIDE the RB forge (the ForgeLoop's
               // announce source, from the tick's mempool overflow) — the old post-forge
