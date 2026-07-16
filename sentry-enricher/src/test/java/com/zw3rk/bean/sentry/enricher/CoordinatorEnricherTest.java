@@ -217,6 +217,44 @@ final class CoordinatorEnricherTest {
     assertEquals(1, enricher.mismatchCount());
   }
 
+  @Test
+  void quarantinesTamperedBodyForForensicsInsteadOfDroppingIt(@TempDir Path tmp) throws Exception {
+    // Verify-and-FLAG (owner forensic directive, sentry-mempool-feed.md): a mis-hashing body must
+    // NOT be silently dropped — it is exactly the adversarial sample forensics needs. It stays OUT
+    // of the trusted output (tx_identity.jsonl feeds have_body / serving) but is RECORDED in
+    // quarantine.jsonl (captured-and-flagged), retrievable with its key + claimed vs computed id;
+    // the raw bytes also remain in R2. This is the reframe of the CLOUD-01/D2/D3 fail-closed gate:
+    // still fail-closed for TRUST, but capture-all for FORENSICS.
+    Path data = Files.createDirectories(tmp.resolve("data"));
+    String claimed = realTxId(tx(100));
+    String rawKey = "raw/preview/tx/" + claimed;
+    appendTxBody(data, claimed, rawKey);
+
+    Map<String, byte[]> r2 =
+        Map.of("preview/tx/" + claimed, tx(101)); // tampered body (ttl 100→101)
+    Path out = tmp.resolve("out");
+    CoordinatorEnricher enricher =
+        new CoordinatorEnricher(data, out, s -> Optional.ofNullable(r2.get(s)));
+
+    assertEquals(0, enricher.enrichOnce(), "a mis-hashing body is never trusted (not enriched)");
+    assertFalse(Files.exists(out.resolve("tx_identity.jsonl")), "kept OUT of the trusted output");
+    assertEquals(1, enricher.mismatchCount(), "still counted as a content-address mismatch");
+
+    // Captured-and-flagged: one quarantine row, carrying the object key + claimed + computed id.
+    assertEquals(1, enricher.quarantineCount(), "the flagged body is recorded, not dropped");
+    List<String> q = Files.readAllLines(out.resolve("quarantine.jsonl"));
+    assertEquals(1, q.size(), "exactly one quarantine row");
+    assertTrue(q.get(0).contains("\"key\":\"" + rawKey + "\""), "quarantine row carries the key");
+    assertTrue(q.get(0).contains("\"kind\":\"tx\""), "carries the kind");
+    assertTrue(q.get(0).contains("\"claimed_id\":\"" + claimed + "\""), "carries the claimed id");
+    assertTrue(q.get(0).contains("\"computed_id\":\"" + realTxId(tx(101)) + "\""), "computed id");
+
+    // Terminal + idempotent: a known-bad object is not re-quarantined on replay.
+    assertEquals(0, enricher.enrichOnce(), "idempotent — not re-recorded");
+    assertEquals(1, enricher.quarantineCount());
+    assertEquals(1, Files.readAllLines(out.resolve("quarantine.jsonl")).size());
+  }
+
   // ── content-address gate: block ──────────────────────────────────────────────
 
   @Test

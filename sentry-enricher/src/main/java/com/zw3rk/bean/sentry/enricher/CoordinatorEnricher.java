@@ -67,9 +67,17 @@ import java.util.function.Function;
  * BlockView.headerHash()}). Before emitting {@code tx_identity} / {@code block_contents} we
  * recompute that identity from the fetched bytes (the decode we run anyway already produces it) and
  * require it to equal the claimed {@code idhex}. A tampered or mis-keyed object — or one we cannot
- * decode, so cannot verify — is <em>skipped, counted ({@link #mismatchCount()}), logged</em>
- * ({@code content_address_mismatch}), and marked terminal so a known-bad object is not re-fetched.
- * It is never enriched or served as truth.
+ * decode, so cannot verify — is <em>kept out of the trusted output, counted ({@link
+ * #mismatchCount()}), logged</em> ({@code content_address_mismatch}), and marked terminal so a
+ * known-bad object is not re-fetched. It is never enriched or served as truth.
+ *
+ * <p><b>Verify-and-FLAG, not drop (owner forensic directive — {@code
+ * lode/runbooks/sentry-mempool-feed.md}).</b> A flagged body is exactly the adversarial sample
+ * forensics needs, so it is not silently dropped: it is also <em>recorded</em> to {@code
+ * quarantine.jsonl} ({@link #quarantineCount()}) with its key + claimed/computed id, and its raw
+ * bytes remain in R2. The split is the point — the trusted output ({@code block_contents} / {@code
+ * tx_identity}, which feed {@code have_body} and every serving path) stays verified-only, while the
+ * quarantine record (never a serving path) preserves the captured evidence.
  *
  * <p><b>Incremental replay + bounded-concurrency fetch (#59).</b> The feed is append-only and now
  * multi-GB, so folding the <em>whole</em> log every 30&nbsp;s pass (and fetching each body
@@ -131,6 +139,10 @@ public final class CoordinatorEnricher implements Enricher {
   private final Path eventLog;
   private final Path blockOut;
   private final Path txOut;
+  // Verify-and-FLAG (owner forensic directive): a content-address-mismatched body is captured here
+  // (key + claimed/computed id + reason) instead of being silently dropped — the trusted output
+  // (blockOut/txOut) stays verified-only, but the adversarial sample is retained for forensics.
+  private final Path quarantineOut;
   private final Path processedFile;
   private final Path offsetFile;
   private final Path pendingFile;
@@ -145,6 +157,7 @@ public final class CoordinatorEnricher implements Enricher {
   // by rawObjectKey so a re-announced body is not queued twice. Persisted for restart durability.
   private final ConcurrentHashMap<String, BodyRef> pending = new ConcurrentHashMap<>();
   private final AtomicInteger mismatches = new AtomicInteger();
+  private final AtomicInteger quarantined = new AtomicInteger();
   private final AtomicInteger timeouts = new AtomicInteger();
   private final Object fileLock = new Object(); // serializes all output/ledger file appends
 
@@ -176,6 +189,7 @@ public final class CoordinatorEnricher implements Enricher {
     }
     this.blockOut = outDir.resolve("block_contents.jsonl");
     this.txOut = outDir.resolve("tx_identity.jsonl");
+    this.quarantineOut = outDir.resolve("quarantine.jsonl");
     this.processedFile = outDir.resolve("processed.txt");
     // Co-located with processed.txt (NOT dataDir): the offset is only valid alongside the dedup
     // ledger it advanced with. Wiping the out dir to re-enrich must reset the offset too, else a
@@ -374,6 +388,11 @@ public final class CoordinatorEnricher implements Enricher {
             m.ref().rawObjectKey(),
             m.claimed(),
             m.computed().isEmpty() ? "<undecodable>" : m.computed());
+        // Verify-and-FLAG (owner forensic directive): record the flagged body in quarantine —
+        // captured-and-retrievable with its key + claimed/computed id — instead of dropping it. It
+        // is kept OUT of the trusted output above; only quarantine (never a serving path) sees it.
+        appendLine(quarantineOut, quarantineJson(m));
+        quarantined.incrementAndGet();
         markProcessed(m.ref().rawObjectKey()); // terminal: never trusted, never re-fetched
         pending.remove(m.ref().rawObjectKey());
       }
@@ -415,6 +434,25 @@ public final class CoordinatorEnricher implements Enricher {
       boolean isBlock) {}
 
   /** The classified result of one fetch, applied to the enricher's ledgers by the caller. */
+  /**
+   * One JSON object for {@code quarantine.jsonl}: a captured-but-unverified (content-address
+   * flagged) body. All fields are hex ids / a validated {@code raw/…} key / the fixed kind+reason,
+   * so plain concatenation needs no JSON escaping (matching {@link TxIdentity#toJson()}).
+   */
+  private static String quarantineJson(Outcome.Mismatch m) {
+    return "{\"key\":\""
+        + m.ref().rawObjectKey()
+        + "\",\"kind\":\""
+        + m.kind()
+        + "\",\"claimed_id\":\""
+        + m.claimed()
+        + "\",\"computed_id\":\""
+        + m.computed()
+        + "\",\"content_sha\":\""
+        + m.ref().contentSha()
+        + "\",\"reason\":\"content_address_mismatch\"}";
+  }
+
   private sealed interface Outcome {
     /** Verified body → one enriched JSONL row. */
     record Enriched(BodyRef ref, boolean isBlock, String json) implements Outcome {}
@@ -587,6 +625,16 @@ public final class CoordinatorEnricher implements Enricher {
    */
   public int mismatchCount() {
     return mismatches.get();
+  }
+
+  /**
+   * Content-address-mismatched bodies recorded to {@code quarantine.jsonl} since boot (verify-and-
+   * flag): captured-and-flagged adversarial samples, retrievable for forensics but never trusted or
+   * served. Equals {@link #mismatchCount()} in steady state; an observability counter, never a
+   * gate.
+   */
+  public int quarantineCount() {
+    return quarantined.get();
   }
 
   /**
