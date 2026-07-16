@@ -173,6 +173,46 @@ ImmutableDB; a live run additionally needs a host with a Mithril snapshot (`make
     per-network vendored tables entirely — derive cost models from the chain's own `update` PPUs on
     any network, cross-checked to equal the vendored preprod table.
 
+### 2.4 Leios EB — Gate B (M9.2 P2, `-Dcardano.bean.leios.eb.enforce`) — **CONDITIONAL GO (2026-07-16)**
+
+The certified-EB fold gate (`EbFoldingBlockSink` + `LeiosEbValidatingGate`): monitor banners +
+folds body-only on a divergent certified EB; **enforce PARKs the CertRB**
+(`LeiosCertRbParkedException`). Default MONITOR; owner-gated flip via
+`-Dcardano.bean.leios.eb.enforce=true` (leios args in `ops/darwin-2/bean-node.sh`).
+
+- **Accept-side soak (synthetic, §0.1) — GREEN.** `SyntheticLeiosEbEnforceSoakIT`
+  (`node-app` integrationTest) drives the **production enforce seam** over 512 known-answer
+  certified-EB boundaries → **0 false-parks**, plus the two Gate-B park classes and the #131
+  Option-E below-frontier fold-not-park.
+- **Reject corpus — GREEN.** `LeiosEbAdversarialSuiteTest` (invalid tx / double-spend / bad witness
+  park in enforce; under-quorum = Gate A; split/uncertified = structural registry).
+- **Realign under Option E — CLEAN (proven live).** On a `REALIGN_TO_TIP` restart the durable
+  overlay checkpoint sits ahead of the chain-store tip and the node re-follows the `(tip,
+  checkpoint]` window. **`highestFlushedSlot` IS that checkpoint** — the top of the window
+  (`SnapshotUtxoLsm.highestFlushedSlot` javadoc: "leave the bug unfixed across the realign window
+  (tip, checkpoint]"; the realign only fires *because* `highestFlushedSlot` > tip). So Option E's
+  frontier (`durableSettledFrontier = lsm::highestFlushedSlot`) skips Gate B across the **whole**
+  window. Live evidence (bundle `f458bfa57`, 2026-07-16): the Option-E realign restart at slot
+  1259271→1322110 (a ~63k-slot window) produced **0 divergences**; the only divergence burst in the
+  log (30, at the 1250589→1314023 realign) was a **pre-Option-E** restart (its slots are all ≤ its
+  checkpoint, so Option E would have skipped every one). Steady-state and a full from-genesis rebuild
+  are both 0. **So enforce will NOT false-park canonical history** (realign or steady-state).
+- **The real residual — trustNoVerify + no park-recovery.** Musashi's `leios_certificate` is
+  `trustNoVerify` (a stake attestation, not a validity proof), so a **genuinely-invalid** certified
+  EB *could* appear on-chain. Enforce would correctly PARK it (don't fold invalid state) — but there
+  is **no park-recovery**: `LeiosCertRbParkedException` has no catcher / no fallback-to-monitor / no
+  timeout, so the follow loop rolls back, reconnects, re-fetches the same CertRB, and PARKs again →
+  **permanent wedge** if the network keeps building on it. Today's only recovery is a manual restart
+  with the flag off. (Not yet observed: 0 steady-state divergences ⇒ every certified EB bean has seen
+  is phase-1-valid — but it is a non-zero tail on a trustNoVerify net with a severe, no-auto-recovery
+  failure mode.)
+- **Condition for GO.** Add a **park→monitor auto-fallback after N slots** (or park-then-alert with an
+  operator kill-switch) in the follow loop, so a park degrades to the current safe monitor behaviour
+  (banner + body-only) instead of a permanent wedge — preserving enforce's benefit (refuse to fold
+  invalid state during the park window) without a fail-*dead*lock. With that guard, flip. An
+  unconditional flip is acceptable only if the owner accepts manual-restart as the recovery path and
+  watches for the first `LEIOS ENFORCE PARK`.
+
 ---
 
 ## 3. Reject-side differential pinning (HE-D6) — DONE (tx-level), verified live
