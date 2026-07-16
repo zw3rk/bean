@@ -42,7 +42,9 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Random;
+import java.util.function.Predicate;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -221,6 +223,77 @@ final class MultiForkUtxoSinkTest {
       assertTrue(
           decodeUtxoMap(liveView.byTxIn(txInSetOf(List.of(created)))).containsKey(created),
           "re-delivery of an already-applied slot does not corrupt the view");
+    }
+  }
+
+  /**
+   * Option C (follow-up to #131) on the leios producer path: {@link MultiForkUtxoSink#persistUpTo}
+   * bounds the durable checkpoint to the chain store's DURABLE (immutable) tip, never the live tip.
+   * The {@code ChainDb} volatile fragment (&lt; k) is in-memory only, so its durable tip is
+   * structurally {@code live_tip − k}; checkpointing the overlay at the live tip (the old {@code
+   * persist()}) left the checkpoint ~k blocks ahead and forced a deep {@code REALIGN_TO_TIP} on every
+   * restart. Here the live tip is 105 but the durable tip is 103: {@code persistUpTo(103)} must flush
+   * only to 103, and a reopen resumes at 103 → {@code RESUME}, not realign.
+   */
+  @Test
+  void persistUpToBoundsTheCheckpointToTheDurableTip(@TempDir Path dir) throws Exception {
+    Path tables = writeTables(dir);
+    byte[] tag0Conway = MemPackTxOut.toConwayTxOut(MemorySegment.ofArray(TAG0), NET);
+    byte[] tag2Conway = MemPackTxOut.toConwayTxOut(MemorySegment.ofArray(TAG2), NET);
+    Path overlayDir = dir.resolve("overlay");
+    Path pointFile = dir.resolve("overlay-point");
+    LedgerPoint basePoint = new LedgerPoint(100, hashFor(100));
+    long durableTipSlot = 103; // chain-store durable tip < the live tip (105) — the field gap
+    int k = 100; // large window + cadence so applyForward's inline fold never fires — we drive it
+    int foldEvery = 1000;
+
+    try (RawUtxoStore base = seedBase(dir.resolve("base"), tag0Conway, tag2Conway)) {
+      // --- Run: follow to live tip 105, then Option C persist bounded to the durable tip (103).
+      try (LsmUtxoStore overlay =
+          LsmUtxoStore.create(overlayDir, BloomFilter.DEFAULT_BITS_PER_KEY)) {
+        SnapshotUtxoLsm liveView =
+            new SnapshotUtxoLsm(tables, NET, base, overlay, basePoint, k, foldEvery, pointFile);
+        MultiForkUtxo forks = new MultiForkUtxo(liveView.settledBacking(), "main");
+        MultiForkUtxoSink sink = new MultiForkUtxoSink(forks, "main", liveView, basePoint, k, foldEvery);
+
+        Transaction.Input spend = new Transaction.Input(txid(0xAA), 0);
+        for (long slot = 101; slot <= 105; slot++) {
+          byte[] out = conwayTxOut(enterpriseAddr((int) slot), 1000 + slot);
+          byte[] body = txBody(List.of(spend), List.of(out));
+          spend = new Transaction.Input(com.zw3rk.bean.ledger.conway.ConwayTx.txId(body), 0);
+          sink.applyBlock(new LedgerPoint(slot, hashFor(slot)), conwayBlockWithTx(body));
+        }
+        assertEquals(105, sink.appliedPoint().orElseThrow().slot(), "the live tip is 105");
+
+        sink.persistUpTo(durableTipSlot);
+        assertEquals(
+            durableTipSlot,
+            liveView.highestFlushedSlot(),
+            "the durable checkpoint is bounded to the chain-store durable tip (103), not the live"
+                + " tip (105)");
+
+        // Idempotent: a second persist at the same durable tip changes nothing (no ahead/partial).
+        sink.persistUpTo(durableTipSlot);
+        assertEquals(durableTipSlot, liveView.highestFlushedSlot(), "re-persist is a no-op");
+      }
+
+      // --- Restart: reopen the durable runs; the checkpoint resumes at the durable tip → RESUME.
+      try (LsmUtxoStore reopened =
+          LsmUtxoStore.open(overlayDir, BloomFilter.DEFAULT_BITS_PER_KEY)) {
+        SnapshotUtxoLsm resumed =
+            new SnapshotUtxoLsm(tables, NET, base, reopened, basePoint, k, foldEvery, pointFile);
+        assertEquals(
+            durableTipSlot,
+            resumed.currentPoint().slot(),
+            "the reopened checkpoint is at the durable chain-store tip");
+        LedgerPoint chainStoreTip = new LedgerPoint(durableTipSlot, hashFor(durableTipSlot));
+        Predicate<LedgerPoint> onChain = p -> p.equals(chainStoreTip);
+        assertEquals(
+            GenesisOverlayResume.Action.RESUME,
+            GenesisOverlayResume.decide(
+                Optional.of(resumed.currentPoint()), Optional.of(chainStoreTip), onChain),
+            "the bounded checkpoint RESUMEs — no deep REALIGN_TO_TIP on the leios producer restart");
+      }
     }
   }
 
