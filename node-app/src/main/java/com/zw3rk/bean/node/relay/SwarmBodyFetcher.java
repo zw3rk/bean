@@ -59,14 +59,24 @@ final class SwarmBodyFetcher implements WindowedChainReader.BodyFetcher, AutoClo
   private static final long FETCH_DEADLINE_MILLIS = 900L;
 
   /**
-   * #101 intra-fleet churn: after a body pull returns EMPTY (no current peer holds it), remember the
-   * point as unavailable for this window and short-circuit repeat pulls for it — so a body no peer
-   * holds (a stale window whose producer is wedged, the #184b refetch-storm class) is fanned out at
-   * most ~once per window instead of on every consumer request/retry. Without this, a re-requested
-   * unavailable body re-dials every sibling per attempt, a self-sustaining 6PN dial storm that
-   * saturates the accept path and starves EXTERNAL serving (defect note
-   * {@code lode/reports/2026-07-15-unified-relay-intra-fleet-churn.md}). The BASE TTL is short so a
-   * body that becomes available (the window catches up) is re-probed within a slot or two.
+   * Grace the straggler reaper (#101 R-FANOUT) waits <b>past</b> the fetch deadline before
+   * interrupting a still-blocked branch. The reaper is a safety net for branches still stuck AFTER
+   * the pull has returned — not a hard deadline racing the poll. Firing it a short grace later lets
+   * the pull cleanly fail soft first (so a branch interrupted at the boundary can never inject a
+   * late body into an already-decided pull), and still bounds a genuinely dead peer's lingering to
+   * a negligible extra interval.
+   */
+  private static final long STRAGGLER_REAP_GRACE_MILLIS = 100L;
+
+  /**
+   * #101 intra-fleet churn: after a body pull returns EMPTY (no current peer holds it), remember
+   * the point as unavailable for this window and short-circuit repeat pulls for it — so a body no
+   * peer holds (a stale window whose producer is wedged, the #184b refetch-storm class) is fanned
+   * out at most ~once per window instead of on every consumer request/retry. Without this, a
+   * re-requested unavailable body re-dials every sibling per attempt, a self-sustaining 6PN dial
+   * storm that saturates the accept path and starves EXTERNAL serving (defect note {@code
+   * lode/reports/2026-07-15-unified-relay-intra-fleet-churn.md}). The BASE TTL is short so a body
+   * that becomes available (the window catches up) is re-probed within a slot or two.
    */
   private static final long DEFAULT_NEGATIVE_CACHE_TTL_MILLIS = 1_000L;
 
@@ -98,12 +108,17 @@ final class SwarmBodyFetcher implements WindowedChainReader.BodyFetcher, AutoClo
   private final long baseNegativeCacheTtlNanos;
   private final long maxNegativeCacheTtlNanos;
   private final LongSupplier nanoClock;
+  private final long
+      fetchDeadlineNanos; // overall per-pull deadline; also the straggler-interrupt bound
   // #101 negative cache: point -> (nanoClock expiry, consecutive-miss count). A pull that finds the
   // body clears the entry; one that finds none sets/refreshes it with an ESCALATING TTL.
   private final ConcurrentHashMap<Point, Miss> unavailable = new ConcurrentHashMap<>();
 
-  /** A negatively-cached point: re-probeable once {@code nanoClock >= expiryNanos}; {@code misses}
-   *  drives the escalating back-off so a persistently-unavailable point is re-probed ever more rarely. */
+  /**
+   * A negatively-cached point: re-probeable once {@code nanoClock >= expiryNanos}; {@code misses}
+   * drives the escalating back-off so a persistently-unavailable point is re-probed ever more
+   * rarely.
+   */
   private record Miss(long expiryNanos, int misses) {}
 
   /** Production wiring: pooled, pre-authenticated per-peer muxes over the peer's fan-out port. */
@@ -128,11 +143,31 @@ final class SwarmBodyFetcher implements WindowedChainReader.BodyFetcher, AutoClo
       long baseNegativeCacheTtlMillis,
       long maxNegativeCacheTtlMillis,
       LongSupplier nanoClock) {
+    this(
+        peerHosts,
+        peerFetch,
+        baseNegativeCacheTtlMillis,
+        maxNegativeCacheTtlMillis,
+        nanoClock,
+        FETCH_DEADLINE_MILLIS);
+  }
+
+  /**
+   * Test seam: also inject the per-pull fetch deadline (drives the deferred straggler interrupt).
+   */
+  SwarmBodyFetcher(
+      Supplier<List<String>> peerHosts,
+      PeerBodyFetch peerFetch,
+      long baseNegativeCacheTtlMillis,
+      long maxNegativeCacheTtlMillis,
+      LongSupplier nanoClock,
+      long fetchDeadlineMillis) {
     this.peerHosts = peerHosts;
     this.peerFetch = peerFetch;
     this.baseNegativeCacheTtlNanos = baseNegativeCacheTtlMillis * 1_000_000L;
     this.maxNegativeCacheTtlNanos = maxNegativeCacheTtlMillis * 1_000_000L;
     this.nanoClock = nanoClock;
+    this.fetchDeadlineNanos = fetchDeadlineMillis * 1_000_000L;
   }
 
   @Override
@@ -141,7 +176,8 @@ final class SwarmBodyFetcher implements WindowedChainReader.BodyFetcher, AutoClo
     Miss cached = unavailable.get(point);
     if (cached != null && now < cached.expiryNanos) {
       // #101 intra-fleet churn: this body was unavailable across the fleet very recently — do NOT
-      // re-fan-out (which re-dials every sibling). Short-circuit until the (escalating) TTL elapses;
+      // re-fan-out (which re-dials every sibling). Short-circuit until the (escalating) TTL
+      // elapses;
       // a later pull re-probes, so a body that becomes available (the window catches up) is not
       // lost, only deferred. This collapses the self-sustaining :3001 dial storm.
       return Optional.empty();
@@ -156,8 +192,10 @@ final class SwarmBodyFetcher implements WindowedChainReader.BodyFetcher, AutoClo
     return body;
   }
 
-  /** Record {@code point} unavailable with an ESCALATING TTL (base doubled per consecutive miss up
-   *  to the cap), bounding the cache. */
+  /**
+   * Record {@code point} unavailable with an ESCALATING TTL (base doubled per consecutive miss up
+   * to the cap), bounding the cache.
+   */
   private void rememberUnavailable(Point point, long now, int priorMisses) {
     if (unavailable.size() >= NEGATIVE_CACHE_MAX_ENTRIES) {
       // Opportunistically drop expired entries before growing past the cap; if the cap is still
@@ -206,7 +244,19 @@ final class SwarmBodyFetcher implements WindowedChainReader.BodyFetcher, AutoClo
                     results.add(body);
                   }));
     }
-    long deadlineNanos = System.nanoTime() + FETCH_DEADLINE_MILLIS * 1_000_000L;
+    long deadlineNanos = System.nanoTime() + fetchDeadlineNanos;
+    // Defer the straggler interrupt to the DEADLINE, not to "winner-found" (#101 R-FANOUT). A warm
+    // peer wins in ~1 ms while cold siblings are still mid-handshake; interrupting them the instant
+    // the winner answers tears down their half-open connections so they NEVER complete a handshake
+    // and never pool a mux — the next fetch re-dials, is cut off again, forever (a
+    // serving-throughput
+    // -proportional `terminated LOCAL` dial storm that defeats the #146 pool). Instead a reaper
+    // lets
+    // every branch run until the deadline: a cold sibling finishes its handshake and pools its mux
+    // (so future fetches reuse it — no re-dial), while a genuinely dead peer still blocked at the
+    // deadline is interrupted so it cannot linger unbounded (its interruptible socket read unwinds
+    // and the pool invalidates that connection).
+    startStragglerReaper(branches, deadlineNanos);
     try {
       for (int answered = 0; answered < hosts.size(); answered++) {
         long waitNanos = deadlineNanos - System.nanoTime();
@@ -218,22 +268,42 @@ final class SwarmBodyFetcher implements WindowedChainReader.BodyFetcher, AutoClo
           break; // deadline elapsed with no further answers
         }
         if (body.isPresent()) {
-          return body;
+          return body; // winner — losing branches keep running (the reaper bounds them)
         }
       }
       return Optional.empty();
     } catch (InterruptedException interrupted) {
       Thread.currentThread().interrupt();
       return Optional.empty();
-    } finally {
-      // Stop any straggler still waiting on a slow peer past the deadline; a virtual thread's
-      // blocking socket I/O is interruptible, so the pooled mux read unwinds and the pool
-      // invalidates
-      // that connection.
-      for (Thread branch : branches) {
-        branch.interrupt();
-      }
     }
+  }
+
+  /**
+   * Interrupt any still-running fan-out branch at the deadline (#101 R-FANOUT). Runs on its own
+   * virtual thread so branches keep making progress (completing a handshake, pooling a mux) after
+   * the winner has already been returned; only a branch still blocked at the deadline is torn down.
+   * A branch that finishes before the deadline is already gone, so its interrupt is a harmless
+   * no-op.
+   */
+  private void startStragglerReaper(List<Thread> branches, long deadlineNanos) {
+    Thread.ofVirtual()
+        .name("swarm-body-fetch-reaper")
+        .start(
+            () -> {
+              long reapAtNanos = deadlineNanos + STRAGGLER_REAP_GRACE_MILLIS * 1_000_000L;
+              long remainingNanos = reapAtNanos - System.nanoTime();
+              if (remainingNanos > 0) {
+                try {
+                  TimeUnit.NANOSECONDS.sleep(remainingNanos);
+                } catch (InterruptedException interrupted) {
+                  Thread.currentThread().interrupt();
+                  return; // reaper itself cancelled (close()) — leave branches to their own bounds
+                }
+              }
+              for (Thread branch : branches) {
+                branch.interrupt();
+              }
+            });
   }
 
   @Override
