@@ -35,7 +35,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.HexFormat;
 import java.util.stream.Stream;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -103,9 +102,6 @@ final class GoldenVectorTest {
 
   @ParameterizedTest
   @MethodSource("vectors")
-  @Disabled("Crypto mismatch: BouncyCastle treats BIP32-Ed25519 scalar as Ed25519 seed "
-      + "and re-hashes it, producing different keys than the Cardano reference. "
-      + "Enable after fixing Ed25519.derivePublicKey to use scalarMultBaseEncoded.")
   void addressMatchesCip1852Golden(Vector v) {
     HdWallet wallet = HdWallet.fromMnemonic(v.mnemonic);
     byte[] pkHash = wallet.paymentKeyHash(0, HdWallet.ROLE_EXTERNAL, 0);
