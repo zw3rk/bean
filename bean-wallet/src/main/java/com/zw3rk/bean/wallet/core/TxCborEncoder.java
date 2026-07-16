@@ -103,6 +103,64 @@ public final class TxCborEncoder {
     w.writeUInt(1).writeUInt(lovelace);
   }
 
+  /** A transaction output: a raw address (Bech32-decoded CIP-0019 payload) and its lovelace. */
+  public record Output(byte[] address, long lovelace) {}
+
+  /** CBOR map key for the certificates field of the transaction body. */
+  private static final int KEY_CERTIFICATES = 4;
+
+  /**
+   * Encode a certificate-carrying transaction body: {@code {0: inputs, 1: outputs, 2: fee, [3:
+   * ttl,] 4: certificates}}. Map keys are emitted in ascending order, as canonical CBOR requires.
+   * This is the body a stake-pool (re-)registration needs — the {@code pool_registration}
+   * certificate lives under key 4. No deposit field exists in the body: the ledger derives deposits
+   * from the certificates, so a re-registration (which charges none) simply balances {@code inputs
+   * = outputs + fee}.
+   *
+   * @param txIns the inputs to spend (already canonically ordered by the caller)
+   * @param outputs the outputs (e.g. a single change output back to the funding address)
+   * @param fee the fee in lovelace
+   * @param ttlSlot the time-to-live slot, or 0 to omit the field
+   * @param certs the CBOR-encoded certificates (at least one)
+   */
+  public static byte[] encodeCertTxBody(
+      List<TxInput> txIns, List<Output> outputs, long fee, long ttlSlot, List<byte[]> certs) {
+    if (certs == null || certs.isEmpty()) {
+      throw new IllegalArgumentException("encodeCertTxBody requires at least one certificate");
+    }
+    CborWriter w = new CborWriter();
+    int mapSize = 3 + (ttlSlot > 0 ? 1 : 0) + 1; // inputs, outputs, fee, [ttl], certs
+    w.writeMapHeader(mapSize);
+
+    // 0: inputs
+    w.writeUInt(KEY_INPUTS).writeArrayHeader(txIns.size());
+    for (TxInput in : txIns) {
+      w.writeArrayHeader(2).writeBytes(in.txId()).writeUInt(in.index());
+    }
+
+    // 1: outputs
+    w.writeUInt(KEY_OUTPUTS).writeArrayHeader(outputs.size());
+    for (Output o : outputs) {
+      encodeOutput(w, o.address(), o.lovelace());
+    }
+
+    // 2: fee
+    w.writeUInt(KEY_FEE).writeUInt(fee);
+
+    // 3: ttl (optional)
+    if (ttlSlot > 0) {
+      w.writeUInt(KEY_TTL).writeUInt(ttlSlot);
+    }
+
+    // 4: certificates
+    w.writeUInt(KEY_CERTIFICATES).writeArrayHeader(certs.size());
+    for (byte[] cert : certs) {
+      w.writeEncoded(cert);
+    }
+
+    return w.toByteArray();
+  }
+
   /**
    * Encode a witness set containing vkey witnesses.
    *

@@ -44,6 +44,22 @@ tasks.register<JavaExec>("walletCli") {
     }
 }
 
+// Stake-pool re-registration (Dijkstra-native, magic-164) — build/sign/submit a pool metadata
+// update over a bean N2C socket. Replaces the retired /tmp/leios-cli path. See
+// lode/runbooks/leios-pool-reregistration.md.
+//   gradle :bean-wallet:poolReregister -PregArgs="--socket ... --magic 164 ..."
+tasks.register<JavaExec>("poolReregister") {
+    group = "application"
+    description = "Build, sign and submit a stake-pool re-registration (metadata update)."
+    mainClass.set("com.zw3rk.bean.wallet.reg.PoolRegMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    workingDir = rootProject.projectDir
+    if (project.hasProperty("regArgs")) {
+        args((project.property("regArgs") as String).split(" "))
+    }
+}
+
 tasks.register<JavaExec>("walletGui") {
     group = "application"
     description = "Launch bean-wallet GUI."
