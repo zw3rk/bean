@@ -536,6 +536,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [runbooks/fork-choice-differential.md](runbooks/fork-choice-differential.md) — Fork-choice differential (Stage F2)
 - [runbooks/genesis-sync-fixtures.md](runbooks/genesis-sync-fixtures.md) — Genesis-sync fixtures (M8.0d) — how the gate artifacts are produced
 - [runbooks/kalxas-kill-switch.md](runbooks/kalxas-kill-switch.md) — Kalxas kill-switch incident runbook
+- [runbooks/leios-pool-reregistration.md](runbooks/leios-pool-reregistration.md) — Leios / Musashi pool re-registration (metadata & parameter updates)
 - [runbooks/light-relay-deploy.md](runbooks/light-relay-deploy.md) — Runbook — deploy the light fan-out relay to x (#58)
 - [runbooks/lsm-utxo-soak.md](runbooks/lsm-utxo-soak.md) — Runbook — off-heap UTxO (`--lsm-utxo`) byte-exact + footprint soak
 - [runbooks/m6-soak-crosscheck.md](runbooks/m6-soak-crosscheck.md) — Runbook — M6 zero-divergence soak (`make soak`)

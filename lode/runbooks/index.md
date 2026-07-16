@@ -18,6 +18,7 @@ title: "runbooks/ index"
 - [Fork-choice differential (Stage F2)](fork-choice-differential.md)
 - [Genesis-sync fixtures (M8.0d) — how the gate artifacts are produced](genesis-sync-fixtures.md)
 - [Kalxas kill-switch incident runbook](kalxas-kill-switch.md)
+- [Leios / Musashi pool re-registration (metadata & parameter updates)](leios-pool-reregistration.md)
 - [Runbook — deploy the light fan-out relay to x (#58)](light-relay-deploy.md)
 - [Runbook — off-heap UTxO (`--lsm-utxo`) byte-exact + footprint soak](lsm-utxo-soak.md)
 - [Runbook — M6 zero-divergence soak (`make soak`)](m6-soak-crosscheck.md)
