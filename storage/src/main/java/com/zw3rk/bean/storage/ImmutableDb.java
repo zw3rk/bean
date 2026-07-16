@@ -275,6 +275,21 @@ public final class ImmutableDb implements AutoCloseable {
     return t == null ? OptionalLong.empty() : OptionalLong.of(t.blockNo());
   }
 
+  /**
+   * The slot of the current tip, or empty when the store is empty — the same cheap, lock-free,
+   * allocation-/I-O-free read of the in-memory tip {@code Entry} as {@link #tipNumber()}, but the
+   * <em>slot</em> rather than the block number. This is the store's <b>durable settled frontier</b>:
+   * the highest slot that survives a non-clean (process-killed) restart, since the {@link ChainDb}
+   * volatile fragment (&lt; k, in-memory) is not persisted here. The periodic UTxO-overlay checkpoint
+   * bounds itself to this slot so the durable overlay checkpoint is never written ahead of what the
+   * chain store can recover — otherwise the checkpoint races ahead of the recovered tip and forces a
+   * deep {@code REALIGN_TO_TIP} on every restart (Option C).
+   */
+  public OptionalLong tipSlot() {
+    Entry t = tip; // volatile read — same contract as tipNumber(): no disk, no allocation
+    return t == null ? OptionalLong.empty() : OptionalLong.of(t.slotNo());
+  }
+
   /** Number of blocks stored. */
   public long size() {
     return blockCount;

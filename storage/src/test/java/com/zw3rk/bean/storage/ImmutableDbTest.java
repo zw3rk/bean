@@ -103,6 +103,18 @@ final class ImmutableDbTest {
   }
 
   @Test
+  void tipSlotIsACheapNoDiskAccessorForTheDurableFrontier(@TempDir Path dir) {
+    try (ImmutableDb db = new ImmutableDb(dir.resolve("immutable"))) {
+      assertTrue(db.tipSlot().isEmpty(), "an empty store has no durable tip slot");
+      db.append(0, 100, hash(0), header(0), body(0));
+      assertEquals(OptionalLong.of(100), db.tipSlot(), "tip slot is the last appended block's slot");
+      db.append(1, 200, hash(1), header(1), body(1));
+      assertEquals(
+          OptionalLong.of(200), db.tipSlot(), "tip slot tracks the durable settled frontier");
+    }
+  }
+
+  @Test
   void streamsForwardFromAPoint(@TempDir Path dir) {
     try (ImmutableDb db = new ImmutableDb(dir.resolve("immutable"))) {
       for (int i = 0; i < 4; i++) {
