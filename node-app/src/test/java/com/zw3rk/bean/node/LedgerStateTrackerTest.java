@@ -33,9 +33,9 @@ import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.RewardParams;
 import com.zw3rk.bean.ledger.conway.StakeSnapshot;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
-import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
@@ -120,10 +120,12 @@ final class LedgerStateTrackerTest {
     StakeSnapshot empty = new StakeSnapshot(Map.of(), Map.of());
     ls.seedSnapshots(empty, empty, empty, 0L); // currentEpoch 0
     // Register the return account (key 0x11): LED-6/B7 routes a deposit return for a DEREGISTERED
-    // account to the treasury (matching cardano-ledger's returnProposalDepositsUMap), so the account
-    // must be a registered staker for the return to credit its reward balance — the same registration
-    // the B7 change added to the ledger-conway deposit-return tests (Regression_158, LedgerStateTest).
-    ls.seedDelegations(new HashMap<>(Map.of(Credential.keyHash(filled(28, 0x11)), filled(28, 0x99))));
+    // account to the treasury (cardano-ledger returnProposalDepositsUMap), so it must be a
+    // registered staker for the return to credit its reward balance — the same registration B7
+    // added
+    // to the ledger-conway deposit-return tests (Regression_158, LedgerStateTest).
+    ls.seedDelegations(
+        new HashMap<>(Map.of(Credential.keyHash(filled(28, 0x11)), filled(28, 0x99))));
     // Tabled, expiring at epoch 50 — far past the boundary we cross, so the expiry return cannot
     // fire here; only the armed ENACT return can credit the deposit at this boundary.
     ls.seedProposalDeposits(
@@ -213,7 +215,10 @@ final class LedgerStateTrackerTest {
         "a Dijkstra block's delegation cert must fold into the live CertState, not be skipped");
   }
 
-  /** transaction_body { 0: inputs, 4: certs [ (3, op, vrf, pledge, cost, margin, reward, owners, []) ] }. */
+  /**
+   * transaction_body { 0: inputs, 4: certs [ (3, op, vrf, pledge, cost, margin, reward, owners, [])
+   * ] }.
+   */
   private static byte[] poolRegBody(byte[] poolId, byte[] vrf) {
     return new CborWriter()
         .writeMapHeader(2)
@@ -256,15 +261,17 @@ final class LedgerStateTrackerTest {
    * Build a Dijkstra ranking block in the CIP-176 <b>non-segregated</b> form (task #184) — arm 8
    * with a SINGLE {@code block_body} element {@code [invalid_transactions/nil, [*transaction],
    * leios_certificate/nil, peras_certificate/nil]}, {@code transaction = [body, witness_set,
-   * aux/nil]}. This is the shape the respun magic-164 net forges after the Conway→Dijkstra fork; its
-   * {@code block_body_hash} is a flat hash (verified upstream in block-fetch), not the merkle form.
+   * aux/nil]}. This is the shape the respun magic-164 net forges after the Conway→Dijkstra fork;
+   * its {@code block_body_hash} is a flat hash (verified upstream in block-fetch), not the merkle
+   * form.
    */
   private static byte[] dijkstraNonSegregatedBlock(
       long slot, byte[] issuerVkey, byte[]... txBodies) {
     byte[] header =
         new CborWriter()
             .writeArrayHeader(2) // header = [header_body, body_signature]
-            .writeArrayHeader(10) // 10-field Praos header_body (issuerPoolId/decodeDijkstra parse it)
+            .writeArrayHeader(
+                10) // 10-field Praos header_body (issuerPoolId/decodeDijkstra parse it)
             .writeUInt(1) // 0 block_number
             .writeUInt(slot) // 1 slot
             .writeNull() // 2 prev_hash
@@ -309,7 +316,8 @@ final class LedgerStateTrackerTest {
   @Test
   void foldsCertsFromNonSegregatedDijkstraBlock() {
     // Task #184 (LF-5 apply path): the respun magic-164 net's Dijkstra RBs use the CIP-176
-    // NON-SEGREGATED body — a single block_body element. ConwayBlockBody.decode(bodySegments()) then
+    // NON-SEGREGATED body — a single block_body element. ConwayBlockBody.decode(bodySegments())
+    // then
     // indexed segments.get(1) on the one-element body → ArrayIndexOutOfBoundsException, which the
     // rethrowing reorg sink turned back into a wedge at the fork boundary. The fold must route
     // through ConwayShapedBody (non-segregated aware) and still fold the certs.
@@ -336,7 +344,8 @@ final class LedgerStateTrackerTest {
 
   @Test
   void unregisteredPoolReadsFalse() {
-    // Negative: a pool whose registration never folded is not registered (the BEAN1/magic-164 case).
+    // Negative: a pool whose registration never folded is not registered (the BEAN1/magic-164
+    // case).
     assertFalse(
         new LedgerStateTracker().isPoolRegistered(HexFormat.of().formatHex(filled(28, 0xAA))),
         "an unregistered pool reads registered=false");
