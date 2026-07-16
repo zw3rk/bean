@@ -16,8 +16,8 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
-import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborException;
+import com.zw3rk.bean.cbor.CborReader;
 import java.lang.foreign.MemorySegment;
 import java.util.List;
 
@@ -96,6 +96,87 @@ public final class StrictBlockVectorCheck {
    *     (no {@code invalid_transactions}) is tolerated by only checking the segments present
    */
   public static void inspect(List<byte[]> bodySegments) {
-    // TODO(B1): implement the AlonzoTxSeq cardinality + index-range invariants.
+    // b == length transaction_bodies, w == length transaction_witness_sets (TxSeq.hs: `let b =
+    // length bodies ... w = length ws`). Both segments are their own self-delimited CBOR array.
+    long b = countArrayElements(bodySegments.get(0));
+    long w = countArrayElements(bodySegments.get(1));
+
+    // `unless (b == w) $ fail "different number of transaction bodies ... and witness sets ..."`.
+    // bean's lenient decoder instead pads the shorter witness vector with empty witness sets.
+    if (b != w) {
+      throw new CborException(
+          "different number of transaction bodies (" + b + ") and witness sets (" + w + ")");
+    }
+
+    // `unless (all inRange (Map.keysSet m)) $ fail "Some Auxiliarydata index is not in the range
+    // ..."` — every auxiliary_data_set key must be in [0, b). The pre-Alonzo three-segment body
+    // has no aux/invalid segments, so only check the segments that are present.
+    if (bodySegments.size() > 2) {
+      checkMapKeysInRange(bodySegments.get(2), b, "Auxiliarydata");
+    }
+
+    // `unless (all inRange isValIdxs) $ fail "Some IsValid index is not in the range ..."` — every
+    // invalid_transactions index must be in [0, b).
+    if (bodySegments.size() > 3) {
+      checkArrayIndicesInRange(bodySegments.get(3), b, "IsValid");
+    }
+  }
+
+  /**
+   * Count the elements of a self-delimited CBOR array segment. Accepts both the definite- and
+   * indefinite-length forms (as the node's {@code cborg} {@code Seq}/list decoder does) — the strict
+   * property observed here is the cardinality, never the length encoding — so a definite header is
+   * taken as the count directly and an indefinite array is walked to its break.
+   */
+  private static long countArrayElements(byte[] arraySegment) {
+    CborReader r = new CborReader(MemorySegment.ofArray(arraySegment));
+    long n = r.readArrayHeader();
+    if (n >= 0) {
+      return n; // definite-length: the header is the element count
+    }
+    long count = 0; // indefinite-length: walk to the break, counting each element
+    while (!r.tryReadBreak()) {
+      r.readRawItem();
+      count++;
+    }
+    return count;
+  }
+
+  /**
+   * Assert every key of the {@code auxiliary_data_set} map ({@code {index => auxiliary_data}}) is in
+   * {@code [0, bodyCount)}. The index is read at its <em>full</em> signed range (the node's {@code
+   * Map Int _} key type), so a large or negative index is caught rather than narrowed to an {@code
+   * int} that could alias a small in-range value.
+   */
+  private static void checkMapKeysInRange(byte[] mapSegment, long bodyCount, String what) {
+    CborReader r = new CborReader(MemorySegment.ofArray(mapSegment));
+    long n = r.readMapHeader();
+    boolean indefinite = n < 0;
+    for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
+      requireInRange(r.readInt(), bodyCount, what);
+      r.skipValue(); // the auxiliary_data value is navigated but not domain-checked here
+    }
+  }
+
+  /**
+   * Assert every element of the {@code invalid_transactions} array (a list of {@code
+   * transaction_index}) is in {@code [0, bodyCount)}, reading each index at its full signed range
+   * (the node's {@code [Int]}).
+   */
+  private static void checkArrayIndicesInRange(byte[] arraySegment, long bodyCount, String what) {
+    CborReader r = new CborReader(MemorySegment.ofArray(arraySegment));
+    long n = r.readArrayHeader();
+    boolean indefinite = n < 0;
+    for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
+      requireInRange(r.readInt(), bodyCount, what);
+    }
+  }
+
+  /** The node's {@code inRange x = (0 <= x) && (x <= (b - 1))}, i.e. {@code x ∈ [0, bodyCount)}. */
+  private static void requireInRange(long index, long bodyCount, String what) {
+    if (index < 0 || index >= bodyCount) {
+      throw new CborException(
+          "Some " + what + " index (" + index + ") is not in the range: 0 .. " + (bodyCount - 1));
+    }
   }
 }
