@@ -587,6 +587,27 @@ final class RelayUpstreamListener implements AutoCloseable {
       // the mux down unblocks the parked follow, frees the single admission slot for a re-dial, and
       // collapses the egress so the producer's own #92 backhaul prober re-dials, re-establishing a
       // fresh follow that resumes carry WITHOUT a manual restart.
+      //
+      // RELAY-3 residual — DEFERRED (do not add a per-session LANDED count here). The 2026-07-13
+      // triage flagged that this watchdog samples the SHARED window tip rather than THIS session's
+      // own landed count. On analysis a landed-count signal is either redundant or a
+      // live-carry-path
+      // regression, so it is deliberately not added:
+      //   * The attempted-appends-don't-land zombie is ALREADY ended by the RELAY-3 follow bail
+      //     (N2nFollowEngine.MAX_CONSECUTIVE_NON_LANDING): a session whose fetched appends never
+      //     link RETURNS, freeing this slot.
+      //   * A starved session (no RollForwards) with NO other writer already trips THIS tip-frozen
+      //     watchdog (the pull follow is then the sole writer, so the shared tip freezes).
+      //   * The only residual gap — a starved session while ANOTHER writer advances the shared
+      //     window (the SW-2 block-push on its own thread, or a swarm sibling; both write this same
+      //     `window`) — cannot be closed by a pull-follow landed-count WITHOUT falsely reaping a
+      //     healthy session that carries entirely via push (it legitimately lands 0 on the pull
+      //     follow). Reaping only the genuinely-idle case needs per-session write attribution the
+      //     shared WindowedChainReader does not expose — a non-trivial change to the live accept
+      //     path. And in that gap the relay is STILL carrying (the other writer advances the served
+      //     window); RELAY-7 newest-wins lets the next genuine producer re-dial preempt the stale
+      //     permit-holder. Disproportionate live risk for a low-severity, largely-covered edge.
+      // See lode/reports/2026-07-16-relay-backlog-closure.md (Deferred, with rationale).
       final CarryStallDetector carryStall =
           new CarryStallDetector(producerFollowStallDeadlineMillis * 1_000_000L, System.nanoTime());
       final long watchdogIntervalMillis = carryWatchdogIntervalMillis;

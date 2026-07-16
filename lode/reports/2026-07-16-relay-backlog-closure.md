@@ -33,6 +33,20 @@ rationale. Landed on `relay-backlog` (off `6bd51083a`); all module test suites +
 
 ## Deferred, with rationale (conscious, not dangling)
 
+- **RELAY-3 residual (carry-watchdog landed-count).** The primary RELAY-3 fix
+  (`N2nFollowEngine.MAX_CONSECUTIVE_NON_LANDING`) is in and sufficient — a non-landing follow session
+  RETURNS. The triage residual asked the #155 carry watchdog in `RelayUpstreamListener` to also track
+  the session's own LANDED count instead of sampling the SHARED window tip. **Deferred:** a
+  landed-count signal is either redundant or a live-carry-path regression. The attempted-appends
+  zombie is already ended by the follow bail; a starved session with no other writer already trips the
+  tip-frozen watchdog. The only residual gap — a starved session while ANOTHER writer advances the
+  shared `window` (the SW-2 block-push on its own thread, or a swarm sibling — both write the same
+  window) — cannot be closed by a pull-follow landed-count without **falsely reaping** a session that
+  carries entirely via push (it legitimately lands 0 on the pull follow); reaping only the genuinely
+  idle case needs per-session write attribution the shared `WindowedChainReader` does not expose (a
+  non-trivial change to the live accept path). In that gap the relay is **still carrying** (the other
+  writer advances the served window) and RELAY-7 newest-wins lets the next producer re-dial preempt
+  the stale permit-holder. Rationale documented at the watchdog in `RelayUpstreamListener`.
 - **RELAY-8 (channel binding).** The signed challenge is `DOMAIN‖magic‖nonce` — anti-replay but not
   anti-relay. There is **no minimal fix**: folding the TCP 4-tuple in is spoofable (attacker controls
   those bytes, anycast rewrites them) — a placebo. The only real closures (TLS/Noise exporter binding,
