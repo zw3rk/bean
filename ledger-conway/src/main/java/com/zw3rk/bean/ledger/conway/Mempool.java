@@ -24,6 +24,7 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HexFormat;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -355,6 +356,35 @@ public final class Mempool {
   // aligned with `accepted`; cleared wherever the mempool is rebuilt, pruned in
   // remove()/evictToFit().
   private final Map<String, Long> admittedAtSlot = new HashMap<>();
+
+  /**
+   * Defect B (leios empty-forge, 2026-07-16): a bounded buffer of transactions <b>drained at the
+   * volatile tip</b> — removed as "confirmed" by a block that is not yet settled (bean's own forge,
+   * or an adopted peer block). A drain is destructive ({@link #remove}), and a subsequent {@link
+   * #revalidate} only re-checks <em>surviving</em> entries, so a tx confirmed by a block that is
+   * later <b>rolled back / abandoned</b> (the #171 equal-height self-abandon, or any reorg) would be
+   * permanently stranded — neither on-chain nor held. This buffer lets {@link #reAdmitDrainedAbove}
+   * restore such a tx when its confirming block is reorged away. Insertion-ordered so a chained
+   * batch re-admits in arrival order; keyed by tx-id hex. Bounded by {@link #MAX_DRAINED} entries
+   * and by {@link #DRAINED_HORIZON_SLOTS} of age (past that a block is treated as settled — it
+   * cannot roll back — so the entry is evicted). Under the synchronized monitor, like all mutable
+   * state here.
+   */
+  private final LinkedHashMap<String, Drained> drainedAtTip = new LinkedHashMap<>();
+
+  /** A transaction drained at the volatile tip, with the slot of the block that confirmed it. */
+  private record Drained(Tx tx, long confirmingSlot, boolean localOrigin) {}
+
+  /** Cap on the re-admit buffer size — bounds worst-case memory; oldest entries evicted first. */
+  private static final int MAX_DRAINED = 4096;
+
+  /**
+   * How far back (in slots) a drained tx stays eligible for re-admit. A block older than this is
+   * treated as settled (beyond any realistic reorg depth), so its drained txs are evicted from the
+   * buffer permanently. Generous — the buffer is also count-bounded — but finite so a long-lived
+   * node does not accumulate settled drains.
+   */
+  private static final long DRAINED_HORIZON_SLOTS = 129_600;
 
   // Monotone version bumped (under the synchronized monitor) whenever a tx is accepted; lets
   // awaitChange() wake TxSubmission2 / N2C waiters the instant the mempool grows, with no poll
@@ -1062,22 +1092,134 @@ public final class Mempool {
     }
   }
 
-  /** Drop the given transactions (e.g. once they have landed in an adopted block). */
+  /**
+   * Drop the given transactions once a block confirmed them, recording each into the volatile-tip
+   * re-admit buffer under the current effective slot. Prefer {@link #remove(Collection, long)} on
+   * the block-adoption / forge paths, which pass the confirming block's exact slot so a later
+   * rollback can tell whether the confirming block was reorged away (defect B).
+   */
   public synchronized void remove(Collection<byte[]> ids) {
+    remove(ids, effectiveSlot());
+  }
+
+  /**
+   * Drop the given transactions, recording each into the {@link #drainedAtTip} re-admit buffer with
+   * {@code confirmingSlot} — the slot of the block that confirmed them. On a subsequent rollback
+   * {@link #reAdmitDrainedAbove} restores every drained tx whose confirming block sits above the
+   * rolled-back-to point, so a self-forged block that loses an equal-height fork (or any orphaned
+   * block) does not permanently strand its transactions (defect B, the cycling local pool txs).
+   */
+  public synchronized void remove(Collection<byte[]> ids, long confirmingSlot) {
     HexFormat hex = HEX;
     int removed = 0;
     for (byte[] id : ids) {
       String idHex = hex.formatHex(id);
+      boolean local = localOriginIds.contains(idHex);
       Tx tx = removeAccepted(idHex);
       if (tx != null) {
         localOriginIds.remove(idHex);
         admittedAtSlot.remove(idHex);
         bytes -= tx.size();
         removed++;
+        // Buffer the drained tx so a rollback of its confirming block can bring it back. Re-insert
+        // to keep it in most-recently-drained order (LinkedHashMap eviction is oldest-first).
+        drainedAtTip.remove(idHex);
+        drainedAtTip.put(idHex, new Drained(tx, confirmingSlot, local));
       }
     }
+    evictSettledDrained();
     if (TRACE && removed > 0) {
       trace("REMOVE n=" + removed + " (drained/landed) size→" + accepted.size());
+    }
+  }
+
+  /**
+   * Re-admit transactions drained as "confirmed" by blocks that a rollback has now abandoned —
+   * every {@link #drainedAtTip} entry whose confirming block sits <b>strictly above</b> {@code
+   * rolledBackToSlot}. Each is re-validated against the current (already rolled-back) live base; one
+   * whose input the winning fork spent (it genuinely landed there) fails and is dropped from the
+   * buffer, while a truly-abandoned tx returns to the mempool — re-diffusable and re-forgeable.
+   *
+   * <p>Called by the mempool-prune {@link com.zw3rk.bean.ledger.conway package}'s block sink
+   * on a rollback, <em>after</em> the UTxO sink has restored the live base (so the re-check sees the
+   * restored inputs). Returns the number re-admitted. Defect B fix — pairs with {@link
+   * #remove(Collection, long)}.
+   */
+  public synchronized int reAdmitDrainedAbove(long rolledBackToSlot) {
+    evictSettledDrained();
+    if (drainedAtTip.isEmpty()) {
+      return 0;
+    }
+    // Rebuild the working overlay over the current (rolled-back) live base and replay the still-held
+    // txs, so a re-admitted (possibly chained) tx validates against the restored UTxO plus held
+    // ancestors — the same overlay setup revalidateIncremental performs.
+    this.working =
+        new OverlayUtxoMap(fullValidation && validationBase != null ? validationBase : Map.of());
+    this.validator =
+        pparams == null
+            ? new LedgerValidator(working)
+            : new LedgerValidator(working, pparams, networkId, slotTime);
+    for (Tx held : accepted.values()) {
+      applyDelta(held.transaction());
+    }
+    int readmitted = 0;
+    // Snapshot the entries so removals during the pass do not disturb iteration; oldest-first so a
+    // chained batch re-admits in arrival order (validate() applies each delta to `working`).
+    for (Map.Entry<String, Drained> e : new ArrayList<>(drainedAtTip.entrySet())) {
+      Drained d = e.getValue();
+      if (d.confirmingSlot() <= rolledBackToSlot) {
+        continue; // its confirming block is still on the kept chain — leave it drained
+      }
+      String idHex = e.getKey();
+      if (accepted.containsKey(idHex)) {
+        drainedAtTip.remove(idHex); // already back (e.g. re-submitted) — clear the buffer entry
+        continue;
+      }
+      Tx tx = d.tx();
+      if (bytes + tx.size() > maxBytes) {
+        continue; // no room right now; leave buffered for a later attempt
+      }
+      if (validate(tx).isPresent()) {
+        // Its input was spent by the winning fork (it really landed) or it is otherwise no longer
+        // applicable — drop it from the buffer; it will not return.
+        drainedAtTip.remove(idHex);
+        continue;
+      }
+      // validate() already applied the tx delta onto `working` on success; just record it as held.
+      store(tx, tx.transaction().txId(), d.localOrigin());
+      drainedAtTip.remove(idHex);
+      readmitted++;
+    }
+    if (readmitted > 0 && TRACE) {
+      trace(
+          "RE-ADMIT n="
+              + readmitted
+              + " (confirming block rolled back above slot "
+              + rolledBackToSlot
+              + ") size→"
+              + accepted.size());
+    }
+    return readmitted;
+  }
+
+  /**
+   * Evict re-admit-buffer entries whose confirming block is settled (older than {@link
+   * #DRAINED_HORIZON_SLOTS} — beyond any realistic reorg, so it can no longer roll back) and cap the
+   * buffer to {@link #MAX_DRAINED} entries (oldest first). Keeps the buffer bounded on a long-lived
+   * node.
+   */
+  private void evictSettledDrained() {
+    if (drainedAtTip.isEmpty()) {
+      return;
+    }
+    long now = effectiveSlot();
+    drainedAtTip.entrySet().removeIf(e -> now - e.getValue().confirmingSlot() > DRAINED_HORIZON_SLOTS);
+    if (drainedAtTip.size() > MAX_DRAINED) {
+      Iterator<Map.Entry<String, Drained>> it = drainedAtTip.entrySet().iterator();
+      while (drainedAtTip.size() > MAX_DRAINED && it.hasNext()) {
+        it.next();
+        it.remove();
+      }
     }
   }
 
@@ -1394,6 +1536,7 @@ public final class Mempool {
     int before = accepted.size();
     String idHex = HEX.formatHex(txId);
     putAccepted(idHex, tx);
+    drainedAtTip.remove(idHex); // now held again — clear any stale re-admit-buffer entry
     admittedAtSlot.put(idHex, effectiveSlot()); // TTL clock: first-admission slot (#135)
     if (localOrigin) {
       localOriginIds.add(idHex); // LF-7 (#186): diffusible even while relaxed
