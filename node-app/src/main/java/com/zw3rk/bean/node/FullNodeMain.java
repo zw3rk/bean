@@ -493,6 +493,17 @@ public final class FullNodeMain {
       // at submit time, exactly like the snapshot path. SlotTime derives from the LOADED genesis
       // systemStart (never the name-keyed constant), so a respin/restart cannot skew phase-2
       // validRange conversion.
+      // M9.2 P3 (§7) — dual-state full-validation admission. snapshotUtxo.liveView() resolves each
+      // input through the CURRENT selected fork the multi-fork follower publishes via
+      // SnapshotUtxoLsm.adoptHandle. On a Leios net that fork is the certified-EB fold P2's
+      // EbFoldingBlockSink applied (the RB txs THEN the certified EB's closure, gated by Gate B), so
+      // promoting the mempool to full validation over this view makes admission validate against the
+      // DUAL STATE (RB + EB-tx) — the same authoritative state the fold produces, not the bare RB
+      // tip. A mempool tx spending an EB-produced output is admitted; one double-spending an
+      // EB-consumed input is rejected (pinned by Regression_leios_mempool_dual_state_admission).
+      // Off-Leios (leiosWire == NONE) this branch is not taken and the snapshot path arms the plain
+      // tip view — unchanged. The live dual-state realization is the multi-fork sink's published
+      // view (§6.3), not the D2 LeiosDualLedgerState unit, which stays the tested-only seam.
       armFromGenesisMempool(mempool, snapshotUtxo.liveView(), shelleyGenesis.get(), networkId);
     }
 
