@@ -194,6 +194,12 @@ final class LedgerAccountingProjectionHistoryTest {
             HEX.formatHex(poolA),
             new PoolParameters(0L, 340_000_000L, Ratio.of(0, 1), rewardAcct, List.of())));
     ls.seedBlocksPrevEpoch(Map.of(HEX.formatHex(poolA), 10L)); // nesBprev drives the reward pot
+    // Register both reward recipients so their boundary rewards credit the credential rather than
+    // routing to the treasury (LED-6/B7) — a delegator / pool reward-account is always a registered
+    // stake account. Mirrors LedgerStateTest.applyRewardUpdateMovesPotsAndCreditsRewards' B7 fix.
+    ls.applyStakeCerts(
+        new TxStakeCerts(
+            List.of(), List.of(delegator, rewardAcct), List.of(), List.of(), List.of()));
 
     LedgerAccountingHistory history = new LedgerAccountingHistory(8);
     LedgerAccountingProjection p =

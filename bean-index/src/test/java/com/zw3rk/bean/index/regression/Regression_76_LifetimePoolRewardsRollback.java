@@ -28,6 +28,7 @@ import com.zw3rk.bean.ledger.conway.PoolParameters;
 import com.zw3rk.bean.ledger.conway.Pots;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.RewardParams;
+import com.zw3rk.bean.ledger.conway.StakeDelegationCerts;
 import com.zw3rk.bean.ledger.conway.StakeSnapshot;
 import java.util.Arrays;
 import java.util.HexFormat;
@@ -93,6 +94,13 @@ final class Regression_76_LifetimePoolRewardsRollback {
             POOL_A_HEX,
             new PoolParameters(0L, 340_000_000L, Ratio.of(0, 1), REWARD_ACCT, List.of())));
     ls.seedBlocksPrevEpoch(Map.of(POOL_A_HEX, 10L)); // nesBprev drives the reward pot
+    // Both reward recipients must be REGISTERED stake accounts for their boundary rewards to be
+    // credited — LED-6/B7 routes a reward for a deregistered account to the treasury, and a
+    // delegator / pool reward-account is always registered in real ledger state. Mirrors the B7 fix
+    // in LedgerStateTest.applyRewardUpdateMovesPotsAndCreditsRewards.
+    ls.applyStakeCerts(
+        new StakeDelegationCerts.TxStakeCerts(
+            List.of(), List.of(DELEGATOR, REWARD_ACCT), List.of(), List.of(), List.of()));
     return ls;
   }
 
