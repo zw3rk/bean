@@ -36,6 +36,7 @@ import com.zw3rk.bean.storage.LsmUtxoStore;
 import com.zw3rk.bean.storage.UtxoKey;
 import com.zw3rk.bean.storage.UtxoLookup;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.lang.foreign.MemorySegment;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -79,10 +80,36 @@ import java.util.Set;
  *
  * <p>This is a pure, side-effect-free replay over an immutable on-disk segment (a fresh temp base
  * store, deleted on completion); it never writes the captured segment.
+ *
+ * <h2>Bounded heap — the periodic settle (mirrors {@link
+ * com.zw3rk.bean.node.localclient.SnapshotUtxoLsm}'s overlay bound)</h2>
+ *
+ * The fold accumulates one immutable {@link LedgerHandle} overlay layer <b>per applied transaction</b>
+ * ({@link LedgerHandleTxApplier} stamps a layer for every EB tx; {@link #foldRbBody} / {@link
+ * #foldClosureUnvalidated} one per RB body / closure). On a real from-genesis magic-164 segment
+ * (thousands of txs per certified EB over tens of thousands of ranking blocks) that on-heap chain
+ * grows to millions of layers and OOMs the JVM. The live node never hits this because its live UTxO
+ * ({@code SnapshotUtxoLsm}) periodically <b>settles</b> the volatile prefix into durable, off-heap /
+ * on-disk {@link LsmUtxoStore} runs via {@link LedgerHandle#foldThrough} — bounding the on-heap chain
+ * to the rollback window. This loader reuses that <em>identical</em> production machinery: every {@code
+ * settleEveryLayers} applied layers it calls {@link LedgerHandle#foldThrough} (through the current
+ * ranking block's slot, which is ≥ every applied layer's slot, so the whole volatile chain folds into
+ * the LSM backing with no survivors) and {@link LsmUtxoStore#compactOnce()} — exactly as {@code
+ * SnapshotUtxoLsm.apply} folds + compacts on its flush cadence. Settling only <b>relocates</b>
+ * already-applied state from the on-heap chain into the LSM runs a {@link LedgerHandle#lookup} falls
+ * through to, so reads — and thus the resolvability / validation / false-reject classification — are
+ * byte-for-byte identical to an unbounded fold; only the peak heap changes.
  */
 public final class SettledSegmentReplay {
 
   private SettledSegmentReplay() {}
+
+  /**
+   * Default volatile-layer budget between settles. Peak on-heap chain ≈ this + one EB's txs; each
+   * layer is a small immutable diff map, so 50k layers is tens of MB — well within a modest test
+   * heap while keeping the fold cadence coarse (dozens of settles over a millions-of-tx segment).
+   */
+  public static final long DEFAULT_SETTLE_EVERY_LAYERS = 50_000;
 
   /** The outcome of replaying a captured segment through the production validating path. */
   public record Report(
@@ -93,6 +120,7 @@ public final class SettledSegmentReplay {
       long unresolvedBaseInputTxs,
       long skippedUndecodableTxs,
       long certRbsWithoutClosure,
+      long settlePasses,
       boolean fromGenesis) {
 
     @Override
@@ -111,6 +139,8 @@ public final class SettledSegmentReplay {
           + skippedUndecodableTxs
           + ", certRbsWithoutClosure="
           + certRbsWithoutClosure
+          + ", settlePasses="
+          + settlePasses
           + ", fromGenesis="
           + fromGenesis
           + "]";
@@ -121,11 +151,21 @@ public final class SettledSegmentReplay {
   private record Announced(long announceSlot, byte[] ebHash) {}
 
   /**
-   * Replay the captured segment at {@code segmentDir}. Accepts either a node {@code --db-dir} (whose
-   * {@code immutable} / {@code eb-txs} subdirectories are used) or the {@code immutable} directory
-   * itself (then {@code eb-txs} is looked for as its sibling).
+   * Replay the captured segment at {@code segmentDir} at the default settle cadence ({@link
+   * #DEFAULT_SETTLE_EVERY_LAYERS}). Accepts either a node {@code --db-dir} (whose {@code immutable} /
+   * {@code eb-txs} subdirectories are used) or the {@code immutable} directory itself (then {@code
+   * eb-txs} is looked for as its sibling).
    */
   public static Report replay(Path segmentDir) {
+    return replay(segmentDir, DEFAULT_SETTLE_EVERY_LAYERS);
+  }
+
+  /**
+   * As {@link #replay(Path)}, but with an explicit volatile-layer budget between settles — the knob
+   * the multi-window settle test drives low to force several {@link LedgerHandle#foldThrough} passes
+   * over a small synthetic segment.
+   */
+  public static Report replay(Path segmentDir, long settleEveryLayers) {
     Path immutableDir = resolveSub(segmentDir, "immutable");
     Path ebTxDir = resolveSub(segmentDir, "eb-txs");
     Path baseDir;
@@ -138,7 +178,7 @@ public final class SettledSegmentReplay {
     try (ImmutableDb immutable = new ImmutableDb(immutableDir);
         EbTxStore ebTxs = new EbTxStore(ebTxDir);
         LsmUtxoStore baseStore = LsmUtxoStore.create(baseDir, BloomFilter.DEFAULT_BITS_PER_KEY)) {
-      return replay(immutable, ebTxs, baseStore);
+      return replay(immutable, ebTxs, baseStore, settleEveryLayers);
     } catch (IOException e) {
       throw new IllegalStateException("replaying captured segment " + segmentDir + " failed", e);
     } finally {
@@ -146,7 +186,8 @@ public final class SettledSegmentReplay {
     }
   }
 
-  private static Report replay(ImmutableDb immutable, EbTxStore ebTxs, LsmUtxoStore baseStore) {
+  private static Report replay(
+      ImmutableDb immutable, EbTxStore ebTxs, LsmUtxoStore baseStore, long settleEveryLayers) {
     boolean fromGenesis = immutable.holdsGenesis();
     Map<String, Announced> announcers = new HashMap<>();
     LedgerHandle base = LedgerHandle.base(baseStore);
@@ -158,6 +199,9 @@ public final class SettledSegmentReplay {
     long unresolvedBaseInputTxs = 0;
     long skippedUndecodableTxs = 0;
     long certRbsWithoutClosure = 0;
+    long settlePasses = 0;
+    // Volatile layers accumulated since the last settle — the heap the periodic fold bounds.
+    long pendingLayers = 0;
 
     byte[] afterHash = null; // origin
     for (Optional<ImmutableDb.StoredBlock> cur = immutable.next(null);
@@ -171,64 +215,44 @@ public final class SettledSegmentReplay {
       // Fold this ranking block's own body transactions (best-effort) so an EB that references an
       // RB-produced output can resolve it — a real segment's RBs carry txs; the CI self-test uses
       // empty-bodied RBs.
-      base = foldRbBody(base, sb, facts);
+      LedgerHandle afterRb = foldRbBody(base, sb, facts);
+      if (afterRb != base) {
+        pendingLayers++; // a non-empty RB body added one volatile layer
+      }
+      base = afterRb;
 
-      if (facts == null) {
-        continue; // not a Dijkstra header — no Leios fields to act on
-      }
-      if (facts.announced() != null) {
-        announcers.put(HexFormat.of().formatHex(sb.hash()), facts.announced());
-      }
-      if (!facts.certified()) {
-        continue;
-      }
-
-      // A certifying RB: resolve the parent announcement → the announce slot → the closure.
-      Announced parent =
-          facts.prevHash() == null
-              ? null
-              : announcers.get(HexFormat.of().formatHex(facts.prevHash()));
-      if (parent == null) {
-        continue; // an orphan cert with no known announcing parent — never fabricate an EB
-      }
-      Optional<List<byte[]>> closure = ebTxs.get(parent.announceSlot());
-      if (closure.isEmpty() || closure.get().isEmpty()) {
-        certRbsWithoutClosure++;
-        continue; // the closure was not persisted for this announce slot — cannot validate
-      }
-      certifiedEbs++;
-
-      List<byte[]> ebTxBytes = closure.get();
-      Resolvability r = resolvability(ebTxBytes, base);
-      skippedUndecodableTxs += r.undecodable();
-      if (r.strictlyValidatable()) {
-        // Drive the EXACT production path: applyEb over a fork of the folded base with the
-        // authoritative applier. All inputs resolve, so a throw here is a genuine false-reject.
-        try {
-          base =
-              LeiosEbApplicator.applyEb(
-                  base,
-                  reconstructEb(ebTxBytes),
-                  closureByHash(ebTxBytes),
-                  new LeiosSeenTxSet(),
-                  new LedgerHandleTxApplier(parent.announceSlot()));
-          validatedEbTxs += r.decodable();
-          continue; // applyEb already folded the validated state
-        } catch (ValidationException falseReject) {
-          falseRejects++;
-          System.err.println(
-              "⚠️ SETTLED-HISTORY FALSE-REJECT: certified EB at announce slot "
-                  + parent.announceSlot()
-                  + " rejected by the production validator: "
-                  + falseReject.getMessage());
-          // fall through: fold unvalidated so the replay continues
+      if (facts != null) {
+        if (facts.announced() != null) {
+          announcers.put(HexFormat.of().formatHex(sb.hash()), facts.announced());
         }
-      } else {
-        // A pre-segment input the from-segment base cannot supply — the owner-gated residue, NOT a
-        // bean false-reject (a real Leios ledger snapshot would resolve it; none exists yet, §11).
-        unresolvedBaseInputTxs += r.decodable();
+        if (facts.certified()) {
+          CertOutcome o = applyCertifiedEb(base, sb, facts, announcers, ebTxs);
+          base = o.base();
+          certifiedEbs += o.certifiedEbs();
+          validatedEbTxs += o.validatedEbTxs();
+          falseRejects += o.falseRejects();
+          unresolvedBaseInputTxs += o.unresolvedBaseInputTxs();
+          skippedUndecodableTxs += o.skippedUndecodableTxs();
+          certRbsWithoutClosure += o.certRbsWithoutClosure();
+          pendingLayers += o.layersAdded();
+        }
       }
-      base = foldClosureUnvalidated(base, ebTxBytes, parent.announceSlot());
+
+      // Periodic settle: once the on-heap volatile chain hits the budget, fold ALL of it into the
+      // durable LSM backing (the current RB's slot is ≥ every applied layer's slot, so nothing
+      // survives) and compact — the same fold+compact cadence SnapshotUtxoLsm.apply runs. This
+      // relocates already-applied state to off-heap runs; reads (hence the classification below) are
+      // unchanged, only the peak heap shrinks.
+      if (pendingLayers >= settleEveryLayers) {
+        base = base.foldThrough(sb.slotNo());
+        try {
+          baseStore.compactOnce();
+        } catch (IOException e) {
+          throw new UncheckedIOException("compacting the replay base store failed", e);
+        }
+        pendingLayers = 0;
+        settlePasses++;
+      }
     }
 
     return new Report(
@@ -239,7 +263,100 @@ public final class SettledSegmentReplay {
         unresolvedBaseInputTxs,
         skippedUndecodableTxs,
         certRbsWithoutClosure,
+        settlePasses,
         fromGenesis);
+  }
+
+  /** The per-certified-RB deltas: the advanced base, the counter increments, and layers added. */
+  private record CertOutcome(
+      LedgerHandle base,
+      long certifiedEbs,
+      long validatedEbTxs,
+      long falseRejects,
+      long unresolvedBaseInputTxs,
+      long skippedUndecodableTxs,
+      long certRbsWithoutClosure,
+      long layersAdded) {
+
+    /** No EB applied (orphan cert / no persisted closure), only the counter deltas differ. */
+    static CertOutcome none(LedgerHandle base, long certRbsWithoutClosure) {
+      return new CertOutcome(base, 0, 0, 0, 0, 0, certRbsWithoutClosure, 0);
+    }
+  }
+
+  /**
+   * Resolve a certifying RB's EB closure and drive it through the production validating path,
+   * returning the advanced base plus the report deltas. Factored out of the walk so the walk's
+   * per-block settle check runs uniformly (a {@code continue}-riddled loop would skip it); the logic
+   * itself is unchanged from the inline form.
+   */
+  private static CertOutcome applyCertifiedEb(
+      LedgerHandle base,
+      ImmutableDb.StoredBlock sb,
+      LeiosFacts facts,
+      Map<String, Announced> announcers,
+      EbTxStore ebTxs) {
+    // A certifying RB: resolve the parent announcement → the announce slot → the closure.
+    Announced parent =
+        facts.prevHash() == null
+            ? null
+            : announcers.get(HexFormat.of().formatHex(facts.prevHash()));
+    if (parent == null) {
+      return CertOutcome.none(base, 0); // an orphan cert with no announcing parent — never fabricate
+    }
+    Optional<List<byte[]>> closure = ebTxs.get(parent.announceSlot());
+    if (closure.isEmpty() || closure.get().isEmpty()) {
+      return CertOutcome.none(base, 1); // the closure was not persisted — cannot validate
+    }
+
+    List<byte[]> ebTxBytes = closure.get();
+    Resolvability r = resolvability(ebTxBytes, base);
+    if (r.strictlyValidatable()) {
+      // Drive the EXACT production path: applyEb over a fork of the folded base with the
+      // authoritative applier. All inputs resolve, so a throw here is a genuine false-reject.
+      try {
+        LedgerHandle applied =
+            LeiosEbApplicator.applyEb(
+                base,
+                reconstructEb(ebTxBytes),
+                closureByHash(ebTxBytes),
+                new LeiosSeenTxSet(),
+                new LedgerHandleTxApplier(parent.announceSlot()));
+        // applyEb stamps one layer per applied tx — the count the periodic settle bounds.
+        return new CertOutcome(applied, 1, r.decodable(), 0, 0, r.undecodable(), 0, r.decodable());
+      } catch (ValidationException falseReject) {
+        falseRejects(parent.announceSlot(), falseReject);
+        // fall through: fold unvalidated so the replay continues
+        return new CertOutcome(
+            foldClosureUnvalidated(base, ebTxBytes, parent.announceSlot()),
+            1,
+            0,
+            1,
+            0,
+            r.undecodable(),
+            0,
+            1);
+      }
+    }
+    // A pre-segment input the from-segment base cannot supply — the owner-gated residue, NOT a bean
+    // false-reject (a real Leios ledger snapshot would resolve it; none exists yet, §11).
+    return new CertOutcome(
+        foldClosureUnvalidated(base, ebTxBytes, parent.announceSlot()),
+        1,
+        0,
+        0,
+        r.decodable(),
+        r.undecodable(),
+        0,
+        1);
+  }
+
+  private static void falseRejects(long announceSlot, ValidationException falseReject) {
+    System.err.println(
+        "⚠️ SETTLED-HISTORY FALSE-REJECT: certified EB at announce slot "
+            + announceSlot
+            + " rejected by the production validator: "
+            + falseReject.getMessage());
   }
 
   // ---- header facts (mirrors EbFoldingBlockSink.leiosHeaderFacts) --------------------------------
