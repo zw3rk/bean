@@ -233,6 +233,16 @@ test("mempoolObservedSql is the bounded fallback for recent seen tx evidence", (
   assert.doesNotMatch(sql, /fork_branch/);
 });
 
+test("mempoolObservedSql adds have_verified_body from the verified tx_identity set (D-cloud)", () => {
+  const sql = mempoolObservedSql("mainnet");
+  // Additive verify-and-flag signal: have_verified_body gates on the enricher's VERIFIED tx set
+  // (sentry.tx_identity — mismatches are quarantined, never written there), distinct from have_body
+  // (the raw tx_body_seen observation). have_body must stay untouched so downstream consumers of it
+  // (CNT/DEX gate, public-mempool-recheck) are unaffected.
+  assert.match(sql, /toUInt8\(tx_id IN \(SELECT tx_id FROM sentry\.tx_identity\)\) AS have_verified_body/);
+  assert.match(sql, /max\(have_body\) AS have_body/, "have_body semantics are unchanged");
+});
+
 test("mempoolSql routes the network through the injection guard", () => {
   assert.throws(() => mempoolSql("x'; DROP TABLE sentry.events;--"));
   assert.throws(() => mempoolObservedSql("x'; DROP TABLE sentry.events;--"));

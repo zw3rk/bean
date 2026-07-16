@@ -576,6 +576,7 @@ export function mempoolObservedSql(net?: string): string {
                  toUInt32(max(size_bytes)) AS size_bytes,
                  toUInt16(uniqExact(sensor_id)) AS sensors,
                  max(have_body) AS have_body,
+                 toUInt8(tx_id IN (SELECT tx_id FROM sentry.tx_identity)) AS have_verified_body,
                  toUInt8(0) AS unconfirmed_filter_applied
           FROM observed
           GROUP BY tx_id
