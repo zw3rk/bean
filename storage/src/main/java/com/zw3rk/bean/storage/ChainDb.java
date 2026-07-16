@@ -184,6 +184,17 @@ public final class ChainDb implements AutoCloseable {
   // Guarded by `this`.
   private int deepRollbackWaiters;
 
+  // Count of trusted deep re-anchors currently PAUSING the settler (rollbackTo / switchToFork with
+  // allowDeepRollback, between beginDeepReanchor and endDeepReanchor). While > 0 the settler will
+  // not START a new settle — it parks in settleLoop. Waiting for the in-flight settle to clear
+  // (awaitSettleQuiescent) releases the monitor, and WITHOUT this pause the settler would keep
+  // draining the fragment to k, settling the very block the re-anchor is rolling back to out from
+  // under it (the re-anchor then finds its target neither in the fragment nor the settled tip and
+  // fails — Regression_183). The pause freezes the fragment/settled boundary for the whole
+  // re-anchor. A COUNTER, not a flag, so a switchToFork re-anchor's nested rollbackTo re-anchor (and
+  // its restore) keep the settler paused across the whole outer switch. Guarded by `this`.
+  private int deepReanchorPauses;
+
   public ChainDb(ImmutableDb immutable, int k) {
     this(immutable, k, null);
   }
@@ -355,7 +366,10 @@ public final class ChainDb implements AutoCloseable {
     long backoffMs = 0; // grows (bounded) on consecutive settle failures; reset on progress
     while (true) {
       synchronized (this) {
-        while (recent.size() <= k && !closed) {
+        // Park while there is nothing beyond k to settle OR a trusted deep re-anchor holds the
+        // settler paused (deepReanchorPauses > 0) — the latter keeps the settler from draining the
+        // re-anchor's target block out of the fragment while the re-anchor runs (LOWLVL-3 / E5).
+        while ((recent.size() <= k || deepReanchorPauses > 0) && !closed) {
           try {
             wait();
           } catch (InterruptedException interrupted) {
@@ -432,7 +446,10 @@ public final class ChainDb implements AutoCloseable {
   private boolean settleOldestBeyondK() {
     StoredBlock oldest;
     synchronized (this) {
-      if (recent.size() <= k) {
+      // Nothing beyond k to settle, or a trusted deep re-anchor has the settler paused (do not
+      // settle its target block out from under it — closes the race where the settler slips one more
+      // settle in between the settleLoop wait-check and here). Both re-checked under the monitor.
+      if (recent.size() <= k || deepReanchorPauses > 0) {
         return false;
       }
       oldest = recent.peekFirst();
@@ -489,6 +506,29 @@ public final class ChainDb implements AutoCloseable {
         return;
       }
       deepRollbackWaiters--;
+    }
+  }
+
+  /**
+   * Enter a trusted deep re-anchor ({@code allowDeepRollback}): pause the settler so it cannot
+   * settle the re-anchor's target block out of the volatile fragment, THEN wait for any already
+   * in-flight settle to finish. On return the caller (holding {@code this} continuously across its
+   * synchronized method) has no settle in flight and the settler parked, so the fragment / settled
+   * boundary stays frozen for the whole re-anchor. Balanced by {@link #endDeepReanchor} in a finally.
+   * Re-entrant via {@link #deepReanchorPauses} (a switchToFork re-anchor nests rollbackTo + restore
+   * re-anchors) — LOWLVL-3 (E5); the pause is what stops the settler draining PAST the target
+   * (Regression_183). Caller holds {@code this}.
+   */
+  private void beginDeepReanchor() {
+    deepReanchorPauses++; // stop the settler STARTING a new settle before we release `this` to wait
+    awaitSettleQuiescent(); // drain only the ONE in-flight settle (the settler then parks on the pause)
+  }
+
+  /** Leave a trusted deep re-anchor: un-pause the settler and wake it. Caller holds {@code this}. */
+  private void endDeepReanchor() {
+    deepReanchorPauses--;
+    if (deepReanchorPauses == 0) {
+      notifyAll(); // wake the settler parked in settleLoop's pause wait
     }
   }
 
@@ -580,12 +620,23 @@ public final class ChainDb implements AutoCloseable {
    * and keep the long-range-attack defense.
    */
   public synchronized boolean rollbackTo(byte[] hash, boolean allowDeepRollback) {
-    if (allowDeepRollback) {
-      // LOWLVL-3 (E5): a deep re-anchor may clear the fragment front; serialize it against an
-      // in-flight settle so the settler's peek→append→remove is never torn. No-op (returns at once)
-      // when no settle is running — which is always the case for the structural path below.
-      awaitSettleQuiescent();
+    if (!allowDeepRollback) {
+      return rollbackToLocked(hash, false); // structural path: fenced by the depth bound, never waits
     }
+    // LOWLVL-3 (E5): a deep re-anchor may clear the fragment front. Pause the settler and wait for
+    // any in-flight settle so its peek→append→remove is never torn AND it cannot drain our target
+    // block out of the fragment while we run (the pause is what makes the whole re-anchor see a
+    // frozen fragment/settled boundary — Regression_183). Un-paused in the finally.
+    beginDeepReanchor();
+    try {
+      return rollbackToLocked(hash, true);
+    } finally {
+      endDeepReanchor();
+    }
+  }
+
+  /** The rollback body proper; caller holds {@code this} (and, when deep, has the settler paused). */
+  private boolean rollbackToLocked(byte[] hash, boolean allowDeepRollback) {
     StoredBlock inFragment = recentByHash.get(key(hash));
     if (inFragment != null) {
       if (!allowDeepRollback && rollbackDepthExceedsK(inFragment.blockNo())) {
@@ -690,14 +741,29 @@ public final class ChainDb implements AutoCloseable {
    */
   public synchronized boolean switchToFork(
       byte[] commonAncestorHash, List<Block> newBlocks, boolean allowDeepRollback) {
-    if (allowDeepRollback) {
-      // LOWLVL-3 (E5): wait for any in-flight settle to complete BEFORE reading the ancestor /
-      // settled-tip state below — a deep re-anchor clears the fragment front, so both its decision
-      // inputs and its mutation must see a state the settler is not concurrently mutating. When this
-      // returns we again hold `this` with no settle in flight, and (holding it continuously) the
-      // settler cannot start a new one until this switch releases the monitor.
-      awaitSettleQuiescent();
+    if (!allowDeepRollback) {
+      return switchToForkLocked(commonAncestorHash, newBlocks, false);
     }
+    // LOWLVL-3 (E5): a deep re-anchor clears the fragment front and reads the ancestor / settled-tip
+    // state. Pause the settler and drain the in-flight settle so neither its decision inputs nor its
+    // mutation (nor the nested rollbackTo / restore) can be torn by, or drained past, a concurrent
+    // settle. The pause spans the WHOLE switch (including the nested rollbackTo below), un-paused in
+    // the finally — a counter, so those nested re-anchors keep it held.
+    beginDeepReanchor();
+    try {
+      return switchToForkLocked(commonAncestorHash, newBlocks, true);
+    } finally {
+      endDeepReanchor();
+    }
+  }
+
+  /**
+   * The fork-switch body proper; caller holds {@code this} (and, when deep, has the settler paused
+   * for the whole switch). Nested rollbacks call {@link #rollbackToLocked} directly rather than
+   * {@link #rollbackTo} so they run under the already-held pause instead of re-entering it.
+   */
+  private boolean switchToForkLocked(
+      byte[] commonAncestorHash, List<Block> newBlocks, boolean allowDeepRollback) {
     // Bootstrap: an empty chain store (a fresh start from a snapshot) has no stored block to anchor
     // to — the ancestor is the chain's anchor point (e.g. the snapshot point), and the branch is
     // the
@@ -743,7 +809,7 @@ public final class ChainDb implements AutoCloseable {
         empty ? List.of() : suffixAfter(commonAncestorHash, ancestorIsSettledTip);
 
     try {
-      if (!empty && !rollbackTo(commonAncestorHash, allowDeepRollback)) {
+      if (!empty && !rollbackToLocked(commonAncestorHash, allowDeepRollback)) {
         // The depth bound refused the roll (unreachable after the ancestor check above, but never
         // re-append onto a chain that was NOT rolled back). rollbackTo refusing means it mutated
         // nothing, so the chain is already intact — no restore needed.
@@ -789,7 +855,9 @@ public final class ChainDb implements AutoCloseable {
    */
   private void restoreVolatileSuffix(
       byte[] ancestorHash, List<StoredBlock> suffix, boolean allowDeepRollback) {
-    if (!rollbackTo(ancestorHash, allowDeepRollback)) {
+    // Runs inside switchToFork's deep-reanchor scope (caller holds `this`, settler paused when deep),
+    // so roll back through the locked body — never re-enter the pause via rollbackTo.
+    if (!rollbackToLocked(ancestorHash, allowDeepRollback)) {
       // The ancestor is not a stored block (a bootstrap switch into an empty store) — clear the
       // volatile fragment back to empty so a failed bootstrap leaves no partial chain.
       recent.clear();
