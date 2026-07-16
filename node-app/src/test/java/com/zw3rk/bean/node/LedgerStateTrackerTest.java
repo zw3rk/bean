@@ -35,6 +35,7 @@ import com.zw3rk.bean.ledger.conway.StakeSnapshot;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
@@ -118,6 +119,11 @@ final class LedgerStateTrackerTest {
     LedgerState ls = new LedgerState();
     StakeSnapshot empty = new StakeSnapshot(Map.of(), Map.of());
     ls.seedSnapshots(empty, empty, empty, 0L); // currentEpoch 0
+    // Register the return account (key 0x11): LED-6/B7 routes a deposit return for a DEREGISTERED
+    // account to the treasury (matching cardano-ledger's returnProposalDepositsUMap), so the account
+    // must be a registered staker for the return to credit its reward balance — the same registration
+    // the B7 change added to the ledger-conway deposit-return tests (Regression_158, LedgerStateTest).
+    ls.seedDelegations(new HashMap<>(Map.of(Credential.keyHash(filled(28, 0x11)), filled(28, 0x99))));
     // Tabled, expiring at epoch 50 — far past the boundary we cross, so the expiry return cannot
     // fire here; only the armed ENACT return can credit the deposit at this boundary.
     ls.seedProposalDeposits(
