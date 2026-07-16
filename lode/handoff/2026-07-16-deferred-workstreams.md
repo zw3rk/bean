@@ -61,21 +61,21 @@ tests unchanged.
   quarantine stream; the serving side needs to consume that split.
 - Anchors: `worker.ts` (`putBody`/`claim`), `CoordinatorEnricher` (landed), `cloud/sentry-api-cf/src/panels.ts`.
 
-## 2. Enforce-flip soak (B1–B6) — BLOCKED on a full-history ImmutableDb
+## 2. Enforce-flip soak (B1–B6) — DONE (evidence produced); the FLIP stays owner-gated
 
-The 7 source-verified strict decode checks are integrated **monitor-mode** and green over the
-vendored CI corpus. The enforce flip needs a zero-false-reject soak over a **real, full-history**
-settled ImmutableDb (`-Dcardano.bean.strictdiff.immutable=<dir>`, per enforcement-flips.md).
+The 7 source-verified strict decode checks are integrated **monitor-mode**. The zero-false-reject
+soak was **run** on `aarch64-darwin-1.lan` (the soak box — a real from-genesis preprod ImmutableDb at
+`/Users/angerman/bean-soak-data/preprod/immutable`, 5854 chunks / 16 G). Six 400-chunk windows across
+the full Conway range (chunks `03454`–`05861`; a single big pass OOMs — the harness accumulates all
+blocks in memory):
 
-- A preview Mithril snapshot was downloaded this session (`db/preview`, epoch 1360) but it is the
-  **ledger-state ancillary + tip chunk only** (one 7.7 KB `27201.chunk`) — the strict-check ITs run
-  green over it but it is **not** a multi-epoch corpus.
-- To run the real soak: obtain a full-history immutable dir — either the darwin-2 preprod DB
-  (`/Users/angerman/db/preprod` on the box), or a full `make node` sync, or a full (non-ancillary)
-  Mithril cardano-database. Then:
-  `nix develop -c gradle :ledger-conway:integrationTest --tests '*Strict*IT' -Dcardano.bean.strictdiff.immutable=<dir-with-.chunk-files>`.
-  The harness reads cardano-node `.chunk` files directly.
-- The flip itself stays owner-gated regardless.
+  **2,013,638 Conway blocks · 3,024,108 tx bodies · 0 divergences**, all 7 checks, negatives still fire.
+
+Evidence + repro: [../reports/2026-07-16-b1b6-strict-decode-preprod-soak.md](../reports/2026-07-16-b1b6-strict-decode-preprod-soak.md).
+This clears the enforcement-flips.md "zero false-rejects over settled history" predicate. **The flip
+itself (monitor → reject) stays owner-gated and is never done autonomously** — the review + this soak
+are the evidence, not the authorization. (B2 validity-slot / ExUnits numerics + input/redeemer index
+stay correctly un-narrowed — Word64 — so they are not in the flip set.)
 
 ## 3. B7 snapshot cross-check — BLOCKED locally (no cardano-node oracle)
 
