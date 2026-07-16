@@ -230,6 +230,15 @@ public final class CborReader {
   }
 
   /**
+   * Whether the cursor sits on the break marker (0xFF) <em>without</em> consuming it. The
+   * non-mutating companion to {@link #tryReadBreak()}: a strict decoder uses it to distinguish an
+   * empty indefinite-length container (an immediate break) from a non-empty one before iterating.
+   */
+  public boolean atBreak() {
+    return pos < limit && (src.get(ValueLayout.JAVA_BYTE, pos) & 0xFF) == 0xFF;
+  }
+
+  /**
    * If the next byte is the break marker (0xFF), consume it and return true; otherwise leave the
    * position unchanged and return false. Used to terminate indefinite-length arrays/maps.
    */
