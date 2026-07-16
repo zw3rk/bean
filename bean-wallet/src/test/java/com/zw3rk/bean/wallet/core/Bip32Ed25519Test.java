@@ -38,7 +38,7 @@ import org.junit.jupiter.api.Test;
  * non-hardened levels, {@code A = [kL]·B} public-key derivation, and the resulting enterprise/base
  * addresses — against the reference implementation used by Daedalus/Yoroi/Eternl.
  */
-final class Bip32Ed25519VectorTest {
+final class Bip32Ed25519Test {
 
   private static final HexFormat HEX = HexFormat.of();
 
