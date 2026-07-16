@@ -57,16 +57,28 @@ serving gate + no-skip-shadow** at once for tx: a poisoned body never takes the 
 bloom, so a re-claim still UPLOADs and getBody only ever serves the verified body. 27/27 coordinator
 tests green; health/getBody/auth smoke green.
 
-**Remaining:**
-- **Block verify-at-ingest** — deferred: the block header-hash recompute needs the era-aware decoder
-  (`BlockView.decode`) ported to TS, higher divergence risk than the 4-element tx array. Blocks stay
-  **enricher-authoritative** (`BlockEnricher` + the landed `CoordinatorEnricher` quarantine).
-- **`/v1/mempool` verified signal** — `have_body` is still `max(event_kind='tx_body_seen')` (raw
-  "seen"), not verified. Add an additive `have_verified_body` (don't change `have_body` — the CNT/DEX
-  gate + `public-mempool-recheck` key off it) once a verified-tx presence table is loaded (blocks
-  already have `sentry.block_contents`). Anchor: `cloud/sentry-api-cf/src/panels.ts` `mempoolObservedSql`.
-- **Enricher core deploy** — the quarantine core (landed) goes live when the **JVM enricher**
-  (`EnricherMain`, colmena/manual on the ingest box) is redeployed by the owner.
+**Coordinator BLOCK verify-at-ingest — LANDED + DEPLOYED** (`e05a59c0d`; `deploy/coordinator-cf/20260716T111241Z`,
+CF version `899e01ac`). Same routing for blocks: `verify.ts` `blockIdOf` = Blake2b-256 of the header
+CBOR (strip the optional `#6.24` wrapper, read the `[eraIdx, [header, …]]` era arm, hash element 0
+verbatim) — **byte-exact with bean's `BlockView.headerHash()`, golden-pinned** against the real
+Preview Conway block fixture (`8956fc8f…60e20f1f`, produced by the Java `BlockView.decode`). So both
+kinds now verify at ingest; getBody serves only verified canonical bodies and no-shadow holds for
+blocks too. 30/30 coordinator tests green; health smoke green. (Added `CborReader.peekMajor` +
+`readCborInCbor` for the tag-24 unwrap.)
+
+**`/v1/mempool` `have_verified_body` — IMPLEMENTED + TESTED, deploy GATED** (`637477cbc`). `panels.ts`
+`mempoolObservedSql` now exposes an additive `have_verified_body` gated on `tx_id IN (SELECT tx_id
+FROM sentry.tx_identity)` — the enricher's VERIFIED tx set (mismatches quarantined, never written) —
+leaving `have_body` byte-identical so the CNT/DEX gate + `public-mempool-recheck` are unaffected.
+65/65 panels tests green. **NOT deployed** (would break `/v1/mempool` on a missing table): the deploy
+needs, in order — (1) apply `cloud/sentry-api-cf/schema/tx-identity.sql` as the write user
+(`sentry_anchor` / `CLICKHOUSE_WRITE_PASSWORD`; I hold only `sentry_ro`); (2) add the
+`tx_identity.jsonl → sentry.tx_identity` load to `sentry-ch-load`; (3) redeploy the JVM enricher (for
+the quarantine-split output that keeps `tx_identity` verified-only); (4) `wrangler deploy` sentry-api-cf.
+
+**Enricher core deploy** — the quarantine core (landed) goes live when the **JVM enricher**
+(`EnricherMain`, colmena/manual on the ingest box) is redeployed by the owner; that same redeploy is
+step (3) above.
 
 ## 2. Enforce-flip soak (B1–B6) — DONE (evidence produced); the FLIP stays owner-gated
 
