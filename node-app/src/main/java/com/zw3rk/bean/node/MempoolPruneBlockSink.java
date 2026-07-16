@@ -120,7 +120,9 @@ public final class MempoolPruneBlockSink implements BlockSink {
       // block spent, so we stop re-diffusing — and re-forging — them).
       mempool.setCurrentSlot(point.slot());
       if (!ids.isEmpty()) {
-        mempool.remove(ids);
+        // Drain with this block's slot as the confirming slot, so a later rollback that reorgs this
+        // block away can re-admit its txs (defect B — reAdmitDrainedAbove).
+        mempool.remove(ids, point.slot());
       }
       mempool.revalidate();
     } catch (RuntimeException e) {
@@ -134,6 +136,12 @@ public final class MempoolPruneBlockSink implements BlockSink {
     // UTxO so now-valid transactions are kept. The UTxO sink rolls back first (it precedes this
     // sink in the composite), so revalidate sees the restored state.
     try {
+      // Defect B: a tx drained as "landed" by a block this rollback abandons must return to the
+      // mempool — otherwise a self-forged block that loses an equal-height fork (or any orphaned
+      // block) permanently strands its txs (the cycling local pool txs). Restore every drained tx
+      // whose confirming block sat above the rolled-back-to point, BEFORE revalidate re-checks the
+      // held set against the (already restored by the UTxO sink) live base.
+      mempool.reAdmitDrainedAbove(point.slot());
       mempool.revalidate();
     } catch (RuntimeException e) {
       System.err.println("mempool-prune: rollback revalidate skipped: " + e);
