@@ -22,7 +22,7 @@
 set -u
 BASE=/Users/angerman/bean
 LEIOS=$BASE/leios
-BUNDLE=$BASE/cardano-bean-f458bfa57-darwin-arm64        # master+handshake-arity5 (7dd711669 ⊆ this); keep in SYNC with bean-node.sh leios
+BUNDLE=$BASE/cardano-bean-0cc58a86f-darwin-arm64        # master+handshake-arity5 (7dd711669 ⊆ this); keep in SYNC with bean-node.sh leios
 JAVA=$BUNDLE/jdk/bin/java
 LIBN=$BUNDLE/lib-native
 KEYS=$BASE/keys-leios
@@ -101,6 +101,7 @@ while true; do
     -Dcardano.bean.libblst.path="$LIBN/libblst.dylib" \
     -Dcardano.bean.libsecp256k1.path="$LIBN/libsecp256k1.dylib" \
     -Dcardano.bean.peer.leadership.off=true \
+    -Dcardano.bean.leios.eb.enforce=true \
     -cp "$BUNDLE/lib/*" \
     com.zw3rk.bean.node.FullNodeMain \
     --network leios --target leios-node.play.dev.cardano.org:3001:164 \
