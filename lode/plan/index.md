@@ -81,6 +81,7 @@ title: "plan/ index"
 - [Light bean-relay — build + deploy handoff (#58)](light-relay-build-handoff.md)
 - [Light relay — remaining-work roadmap (#58)](light-relay-roadmap.md)
 - [Live performance & diffusion measurement framework (JFR-native)](live-performance-framework.md)
+- [M9.2 — authoritative Leios Endorser-Block validation](m9.2-authoritative-leios-eb-validation.md)
 - [Plan — in-node Mithril snapshot verification (ADR-0013 track 1)](mithril-in-node-verification.md)
 - [Module-boundaries refactor — restore native confinement + consensus separation](module-boundaries-refactor.md)
 - [Multi-bean Dijkstra devnet (M9 T1.4)](multi-bean-devnet-recipe.md)

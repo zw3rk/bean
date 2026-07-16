@@ -191,6 +191,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/light-relay-build-handoff.md](plan/light-relay-build-handoff.md) — Light bean-relay — build + deploy handoff (#58)
 - [plan/light-relay-roadmap.md](plan/light-relay-roadmap.md) — Light relay — remaining-work roadmap (#58)
 - [plan/live-performance-framework.md](plan/live-performance-framework.md) — Live performance & diffusion measurement framework (JFR-native)
+- [plan/m9.2-authoritative-leios-eb-validation.md](plan/m9.2-authoritative-leios-eb-validation.md) — M9.2 — authoritative Leios Endorser-Block validation
 - [plan/mithril-in-node-verification.md](plan/mithril-in-node-verification.md) — Plan — in-node Mithril snapshot verification (ADR-0013 track 1)
 - [plan/module-boundaries-refactor.md](plan/module-boundaries-refactor.md) — Module-boundaries refactor — restore native confinement + consensus separation
 - [plan/multi-bean-devnet-recipe.md](plan/multi-bean-devnet-recipe.md) — Multi-bean Dijkstra devnet (M9 T1.4)
