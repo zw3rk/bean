@@ -122,7 +122,111 @@ final class SettledSegmentReplayIT {
     assertEquals(0, report.falseRejects(), "a missing pre-segment base is NOT a bean false-reject");
   }
 
+  /**
+   * Exercises the <b>periodic-settle heap bound</b> (the OOM fix): a from-genesis segment of {@value
+   * #ROUNDS} announcer→cert rounds forming a <em>dependent</em> EB chain (round r's EB spends round
+   * r-1's EB output), replayed with a deliberately tiny settle budget so the walk folds its volatile
+   * {@link com.zw3rk.bean.storage.LedgerHandle} chain into the durable LSM backing several
+   * times mid-replay. Two things must hold:
+   *
+   * <ul>
+   *   <li>a later window's certified EB resolves an input a <b>prior settle relocated to the durable
+   *       runs</b> — so zero false-reject / zero residue proves the fold preserves resolvability
+   *       across windows (this is the exact failure a broken settle would cause), and the settle ran
+   *       more than once;
+   *   <li>the same segment replayed with settling <b>disabled</b> (an unbounded chain) validates
+   *       <b>identically</b> — the fold only bounds heap, it never alters the fold/validation outcome.
+   * </ul>
+   */
+  @Test
+  void settlesRepeatedlyOverAMultiWindowSegmentWithoutFalseReject(@TempDir Path dir) throws Exception {
+    byte[] vkey = Ed25519.derivePublicKey(SEED);
+    byte[] addr = enterprise(Blake2b.hash224(vkey));
+    writeMultiRoundSegment(dir, ROUNDS, vkey, addr);
+
+    // (1) Low settle budget → several folds; every chained EB still strictly validates.
+    SettledSegmentReplay.Report settled = SettledSegmentReplay.replay(dir, 2);
+    System.out.printf("[SettledSegmentReplayIT] multi-window (settled): %s%n", settled);
+    assertTrue(settled.fromGenesis(), "block 0 present");
+    assertEquals(ROUNDS, settled.certifiedEbs(), "one certified EB per round");
+    assertEquals(ROUNDS, settled.validatedEbTxs(), "every chained EB strictly validated across settles");
+    assertEquals(0, settled.falseRejects(), "no settled/certified EB false-rejected across a fold");
+    assertEquals(0, settled.unresolvedBaseInputTxs(), "from-genesis chain is complete — no residue");
+    assertTrue(settled.settlePasses() >= 2, "the periodic settle folded the volatile chain repeatedly: " + settled);
+
+    // (2) Settling disabled (unbounded chain) → byte-for-byte the same fold/validation outcome.
+    SettledSegmentReplay.Report unbounded = SettledSegmentReplay.replay(dir, Long.MAX_VALUE);
+    System.out.printf("[SettledSegmentReplayIT] multi-window (unbounded): %s%n", unbounded);
+    assertEquals(0, unbounded.settlePasses(), "no settle when the budget is never reached");
+    assertEquals(settled.certifiedEbs(), unbounded.certifiedEbs(), "certifiedEbs invariant to settling");
+    assertEquals(settled.validatedEbTxs(), unbounded.validatedEbTxs(), "validatedEbTxs invariant to settling");
+    assertEquals(settled.falseRejects(), unbounded.falseRejects(), "falseRejects invariant to settling");
+    assertEquals(
+        settled.unresolvedBaseInputTxs(),
+        unbounded.unresolvedBaseInputTxs(),
+        "residue invariant to settling");
+  }
+
   // ---- on-disk segment construction --------------------------------------------------------------
+
+  /** Rounds in the multi-window settle segment — each an announcer RB + a cert RB (see below). */
+  private static final int ROUNDS = 6;
+
+  /**
+   * Write a from-genesis segment of {@code rounds} announcer→cert pairs whose certified EBs form a
+   * dependent spend chain: round 0's EB spends the announcer's funding output; round r's EB spends
+   * round r-1's EB output. Each cert RB directly follows its announcer (so {@code prevHash} resolves
+   * the announcement), and its EB closure is keyed by the announce slot — the exact layout {@code
+   * EbFoldingBlockSink} persists. The chain forces a later EB to resolve an input an earlier settle
+   * may have folded into the durable runs.
+   */
+  private static void writeMultiRoundSegment(Path dir, int rounds, byte[] vkey, byte[] addr)
+      throws Exception {
+    // The funding tx lives in the announcer_0 body; folded (unvalidated) it creates the first output.
+    byte[] fundBody = conwayShapedBody(filled(32, 0xF0), 0, addr, FUND, 0);
+    byte[] fundingTx = standaloneTx(fundBody, vkeyWitnessSet(vkey, Blake2b.hash256(fundBody)));
+
+    try (ImmutableDb immutable = new ImmutableDb(dir.resolve("immutable"));
+        EbTxStore ebTxs = new EbTxStore(dir.resolve("eb-txs"))) {
+      byte[] prevHash = filled(32, 0x01); // announcer_0's parent (holdsGenesis keys on block 0, not prev)
+      byte[] prevOutput = ConwayTx.txId(fundBody); // round 0 spends the funding output
+      long coin = FUND;
+      long slot = ANNOUNCE_SLOT;
+      long blockNo = 0;
+      for (int r = 0; r < rounds; r++) {
+        long announceSlot = slot;
+        Built announcer =
+            v2Block(
+                blockNo,
+                announceSlot,
+                prevHash,
+                announcement(EB_HASH, 1082),
+                false,
+                null,
+                r == 0 ? List.of(fundingTx) : List.of());
+        immutable.append(
+            blockNo, announceSlot, announcer.headerHash(), announcer.header(), announcer.block());
+        blockNo++;
+        slot += 5;
+
+        // The EB tx spends the previous live output, paying it forward minus a fee — value conserved.
+        coin -= FEE;
+        byte[] ebBody = conwayShapedBody(prevOutput, 0, addr, coin, FEE);
+        byte[] ebTx = standaloneTx(ebBody, vkeyWitnessSet(vkey, Blake2b.hash256(ebBody)));
+
+        long certSlot = slot;
+        Built cert =
+            v2Block(blockNo, certSlot, announcer.headerHash(), null, true, filled(50, 0x77), List.of());
+        immutable.append(blockNo, certSlot, cert.headerHash(), cert.header(), cert.block());
+        ebTxs.put(announceSlot, List.of(ebTx));
+        blockNo++;
+        slot += 5;
+
+        prevHash = cert.headerHash();
+        prevOutput = ConwayTx.txId(ebBody);
+      }
+    }
+  }
 
   /**
    * Write a two-block segment (an announcer RB then a cert RB) to {@code dir/immutable} and the EB
