@@ -70,11 +70,15 @@ blocks too. 30/30 coordinator tests green; health smoke green. (Added `CborReade
 `mempoolObservedSql` now exposes an additive `have_verified_body` gated on `tx_id IN (SELECT tx_id
 FROM sentry.tx_identity)` — the enricher's VERIFIED tx set (mismatches quarantined, never written) —
 leaving `have_body` byte-identical so the CNT/DEX gate + `public-mempool-recheck` are unaffected.
-65/65 panels tests green. **NOT deployed** (would break `/v1/mempool` on a missing table): the deploy
-needs, in order — (1) apply `cloud/sentry-api-cf/schema/tx-identity.sql` as the write user
-(`sentry_anchor` / `CLICKHOUSE_WRITE_PASSWORD`; I hold only `sentry_ro`); (2) add the
-`tx_identity.jsonl → sentry.tx_identity` load to `sentry-ch-load`; (3) redeploy the JVM enricher (for
-the quarantine-split output that keeps `tx_identity` verified-only); (4) `wrangler deploy` sentry-api-cf.
+65/65 panels tests green. **NOT deployed** (would break `/v1/mempool` on a missing table). One-shot
+runner: **`scripts/sentry-deploy-verified-body.sh`** (shellcheck-clean) — applies the schema, optionally
+bootstrap-loads a `tx_identity.jsonl`, verifies the table, and (with `DEPLOY_API=1`) `wrangler deploy`s
+sentry-api-cf, in the right order. Run it with the CH write password:
+`CLICKHOUSE_HTTP_PASSWORD=… TX_IDENTITY_JSONL=… DEPLOY_API=1 scripts/sentry-deploy-verified-body.sh`.
+The one step it can't script: **redeploy the JVM enricher** (`EnricherMain`, colmena/manual) so its
+post-quarantine-split output keeps `tx_identity` verified-only and the ongoing loader ships those rows
+(this is also what makes the landed quarantine core live). I hold only `sentry_ro`, so the CH-write +
+enricher redeploy are the owner's to run.
 
 **Enricher core deploy** — the quarantine core (landed) goes live when the **JVM enricher**
 (`EnricherMain`, colmena/manual on the ingest box) is redeployed by the owner; that same redeploy is
