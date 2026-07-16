@@ -47,19 +47,26 @@ counted+logged it — discarding the sample. It now also **records** each flagge
 complete. Test: `quarantinesTamperedBodyForForensicsInsteadOfDroppingIt`. Additive — existing reject
 tests unchanged.
 
-**Remaining (owner-gated deploy; not locally testable — no CF/R2/ClickHouse):**
-- **Coordinator (`cloud/coordinator-cf/src/worker.ts`).** The CF worker cannot compute Blake2b
-  (`crypto.subtle` has no Blake2b), so it must stay capture-all — but two changes need design +
-  deploy: (a) a mis-hashing PUT must not let **first-writer-wins** `claim`-SKIP shadow a later
-  verified body under the same id (today `claim` returns SKIP once R2 `.head(key)` exists, so a
-  poisoned first-writer permanently blocks the honest body); (b) optionally land captured-unverified
-  PUTs under a `quarantine/<net>/<kind>/<idhex>` namespace so the canonical `raw/…` key is only ever
-  written by the verified path. The verification itself stays enricher-side (Java, has Blake2b).
-- **ClickHouse + serving.** Add a `verified` bit to the body/mempool rows; gate `getBody`,
-  `/v1/mempool`, `/v1/block-contents`, `/v1/tx-detail`, and the `populateScriptRegistry` cron on
-  `verified = true`. The enricher already emits verified-only rows to the trusted output + a separate
-  quarantine stream; the serving side needs to consume that split.
-- Anchors: `worker.ts` (`putBody`/`claim`), `CoordinatorEnricher` (landed), `cloud/sentry-api-cf/src/panels.ts`.
+**Coordinator TX verify-at-ingest — LANDED + DEPLOYED** (`e00923019`; `deploy/coordinator-cf/20260716T105654Z`,
+CF version `a2838f8b`, coordinator.kalxas.com). Pre-prod, so the clean design was taken: the worker
+recomputes a captured tx's txid at PUT time (`verify.ts` `txIdOf` = Blake2b-256 of the verbatim
+`transaction_body`, via a portable `blake2b.ts` + a complete `CborReader.skipValue`) and routes —
+MATCH → canonical `raw/<net>/tx/<id>` (served + bloomed), MISMATCH/undecodable → `quarantine/<net>/tx/<id>/<sha256>`
+(retained, NOT canonical, NOT bloomed, `x-body-quarantined`). This closes **capture-all + the getBody
+serving gate + no-skip-shadow** at once for tx: a poisoned body never takes the canonical key or the
+bloom, so a re-claim still UPLOADs and getBody only ever serves the verified body. 27/27 coordinator
+tests green; health/getBody/auth smoke green.
+
+**Remaining:**
+- **Block verify-at-ingest** — deferred: the block header-hash recompute needs the era-aware decoder
+  (`BlockView.decode`) ported to TS, higher divergence risk than the 4-element tx array. Blocks stay
+  **enricher-authoritative** (`BlockEnricher` + the landed `CoordinatorEnricher` quarantine).
+- **`/v1/mempool` verified signal** — `have_body` is still `max(event_kind='tx_body_seen')` (raw
+  "seen"), not verified. Add an additive `have_verified_body` (don't change `have_body` — the CNT/DEX
+  gate + `public-mempool-recheck` key off it) once a verified-tx presence table is loaded (blocks
+  already have `sentry.block_contents`). Anchor: `cloud/sentry-api-cf/src/panels.ts` `mempoolObservedSql`.
+- **Enricher core deploy** — the quarantine core (landed) goes live when the **JVM enricher**
+  (`EnricherMain`, colmena/manual on the ingest box) is redeployed by the owner.
 
 ## 2. Enforce-flip soak (B1–B6) — DONE (evidence produced); the FLIP stays owner-gated
 
