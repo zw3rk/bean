@@ -1769,7 +1769,13 @@ public final class FullNodeMain {
               foldedLedgerStateSink,
               mempool,
               ratifyMonitor,
-              ebTxsForSlot);
+              ebTxsForSlot,
+              // MW7: the certification-gated EB mempool drain resolves a CertRB's parent hash to the
+              // parent's announce slot (the same announcement EbFoldingBlockSink folds by), so a
+              // certified EB's txs are drained at the CertRB — not just, racily, at the announcing
+              // RB. Reuses the parentAnnouncement resolver built above; inert on a non-Leios chain
+              // (certifiedParentAnnounceSlot short-circuits on a non-Dijkstra header).
+              hash -> parentAnnouncement.apply(hash).map(EbFoldingBlockSink.Announced::announceSlot));
       // Musashi respin: observe every adopted Dijkstra RB whose 12-field header carries a
       // leios_announcement and register its announcing-RB voting context with the producer
       // (onRbAnnouncement) — announcements ride ChainSync headers on the respun net, so adoption

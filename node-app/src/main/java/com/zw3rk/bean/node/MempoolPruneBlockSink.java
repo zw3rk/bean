@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.consensus.PraosHeader;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
@@ -24,6 +25,7 @@ import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Function;
 import java.util.function.LongFunction;
 
 /**
@@ -51,8 +53,17 @@ public final class MempoolPruneBlockSink implements BlockSink {
   private final Mempool mempool;
   private final LongFunction<Optional<List<byte[]>>> ebTxsForSlot;
 
+  /**
+   * MW7 — resolves a Dijkstra CertRB's parent (announcing RB) header hash to that parent's
+   * <em>announce slot</em> (the slot the certified EB's closure is keyed under — see {@link
+   * #addCertifiedEbTxIds}). Mirrors the parent-announcement resolver {@code EbFoldingBlockSink} uses
+   * for the UTxO fold; typically a ChainDb header lookup. {@code null} ⇒ no certification-gated
+   * drain (non-Leios / tests), so behaviour is byte-identical to the MW4 baseline.
+   */
+  private final Function<byte[], Optional<Long>> parentAnnounceSlot;
+
   public MempoolPruneBlockSink(Mempool mempool) {
-    this(mempool, null);
+    this(mempool, null, null);
   }
 
   /**
@@ -64,8 +75,24 @@ public final class MempoolPruneBlockSink implements BlockSink {
    */
   public MempoolPruneBlockSink(
       Mempool mempool, LongFunction<Optional<List<byte[]>>> ebTxsForSlot) {
+    this(mempool, ebTxsForSlot, null);
+  }
+
+  /**
+   * @param parentAnnounceSlot MW7: resolves a CertRB's parent-header hash to the parent's announce
+   *     slot, so a <em>certified</em> EB's txs are drained at the CertRB (keyed by the announce
+   *     slot), not just — via {@code ebTxsForSlot(point.slot())} — at the announcing RB. Closes the
+   *     gap where an EB fetched only AFTER its announcing RB was adopted was never drained at its
+   *     certification event, leaving certified txs to bloat a relaxed mempool (the magic-164 wedge).
+   *     {@code null} ⇒ MW4 behaviour only.
+   */
+  public MempoolPruneBlockSink(
+      Mempool mempool,
+      LongFunction<Optional<List<byte[]>>> ebTxsForSlot,
+      Function<byte[], Optional<Long>> parentAnnounceSlot) {
     this.mempool = mempool;
     this.ebTxsForSlot = ebTxsForSlot;
+    this.parentAnnounceSlot = parentAnnounceSlot;
   }
 
   /**
@@ -115,6 +142,13 @@ public final class MempoolPruneBlockSink implements BlockSink {
                   }
                 });
       }
+      // MW7: also drop the txs of the EB this block CERTIFIES (a Dijkstra CertRB). The certified
+      // EB was announced by this block's PARENT, so its closure is keyed by the parent's announce
+      // slot — which the point.slot()-keyed MW4 drain above only matches at the announcing RB, and
+      // only if the EB was already fetched by then. The certification-gated drain below removes them
+      // at the CertRB (mirroring EbFoldingBlockSink's cert fold), so an EB fetched only after its
+      // announcing RB was adopted is still drained once certified. Inert without the resolver.
+      addCertifiedEbTxIds(rawBlock, ids);
       // Advance the mempool's validity-interval clock, drop the txs this block confirmed, then
       // revalidate the remainder against the now-current live UTxO (dropping any whose inputs this
       // block spent, so we stop re-diffusing — and re-forging — them).
@@ -127,6 +161,60 @@ public final class MempoolPruneBlockSink implements BlockSink {
       mempool.revalidate();
     } catch (RuntimeException e) {
       System.err.println("mempool-prune: skipping block whose body failed to decode: " + e);
+    }
+  }
+
+  /**
+   * MW7 — append the certified EB's tx ids to {@code ids} when {@code rawBlock} is a Dijkstra
+   * CertRB. The certified Endorser Block is the one ANNOUNCED BY THIS BLOCK'S PARENT, whose closure
+   * {@code ebTxsForSlot} keys under the parent's announce slot (not this cert block's own slot). The
+   * upstream rule is that an EB's txs are confirmed exactly when its direct-child CertRB is adopted
+   * (Dijkstra {@code Leios.hs:129} {@code applyLeiosClosure}); this drains them from the mempool at
+   * that same event, so a relaxed (witness-only) leios mempool — which cannot drop inputs-spent txs
+   * on {@code revalidate} — no longer keeps (and re-diffuses) already-certified txs. Best-effort and
+   * defensive: an unparseable header, a non-cert block, or a missing parent announcement is a no-op.
+   */
+  private void addCertifiedEbTxIds(byte[] rawBlock, List<byte[]> ids) {
+    if (parentAnnounceSlot == null || ebTxsForSlot == null) {
+      return;
+    }
+    Long announceSlot = certifiedParentAnnounceSlot(rawBlock);
+    if (announceSlot == null) {
+      return;
+    }
+    ebTxsForSlot
+        .apply(announceSlot)
+        .ifPresent(
+            bodies -> {
+              for (byte[] body : bodies) {
+                try {
+                  ids.add(ConwayTx.txId(body));
+                } catch (RuntimeException undecodable) {
+                  // synthetic / non-Conway EB payload — nothing to drain (mirrors the MW4 drain).
+                }
+              }
+            });
+  }
+
+  /**
+   * The announce slot of the Endorser Block a Dijkstra CertRB certifies (its parent's announcement),
+   * or {@code null} when {@code rawBlock} is not a CertRB, carries no parent hash, or cannot be
+   * decoded. A cert block sets the 12-field header's {@code certified_eb} bit; the EB it certifies
+   * was announced by its parent (resolved via {@link #parentAnnounceSlot}).
+   */
+  private Long certifiedParentAnnounceSlot(byte[] rawBlock) {
+    try {
+      BlockView block = BlockView.decode(rawBlock);
+      if (!block.isDijkstra()) {
+        return null; // only Dijkstra headers carry Leios cert/announce fields
+      }
+      PraosHeader header = PraosHeader.decode(block.headerCbor());
+      if (!header.leiosCertified() || header.prevHash().isEmpty()) {
+        return null;
+      }
+      return parentAnnounceSlot.apply(header.prevHash().get()).orElse(null);
+    } catch (RuntimeException undecodable) {
+      return null; // never stall the follow on a header we cannot parse
     }
   }
 
