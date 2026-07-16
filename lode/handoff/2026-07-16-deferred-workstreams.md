@@ -82,11 +82,15 @@ stay correctly un-narrowed — Word64 — so they are not in the flip set.)
 B7's unregistered-reward/deposit → treasury routing is source-verified against cardano-ledger
 (`applyRUpd` / `returnProposalDepositsUMap` / `PoolReap.hs`) and covered by synthetic regression
 tests (`Regression_led6_unregistered_reward_to_treasury`, `LedgerStateTest`, the node-app + bean-index
-reward tests). The requested cross-check against a **stock cardano-node oracle** can't run here — no
-`cardano-node` binary locally. To run: on a box with a stock node on the same Mithril db, cross an
-epoch boundary that returns a deposit/reward to an unregistered account and compare bean's treasury
-delta to the node's (`query ledger-state` / db-sync). Per the repo's synthetic-ground-truth
-philosophy this is confirmation on real data, not the primary gate.
+reward tests). The requested cross-check against a **stock cardano-node oracle** can't run on the soak
+box — no runnable stock node there. **Getting the oracle binary is now documented**:
+[../runbooks/cardano-node-oracle-prebuilds.md](../runbooks/cardano-node-oracle-prebuilds.md) — fetch a
+prebuilt native `cardano-node`+`cardano-cli` from **zw3rk Hydra** (the `input-output-hk/haskell-nix-example`
+`#cardano-tools` flake, or a `ci.zw3rk.com/build/<id>/download/1/<platform>-…zip` direct download), the
+same artifact `scripts/oracle.sh` uses. To run B7: put that oracle on the same preprod chain, cross an
+epoch boundary that returns a deposit/reward to an unregistered account, and compare its `query
+ledger-state` treasury delta to bean's. Per the repo's synthetic-ground-truth philosophy this is
+confirmation on real data, not the primary gate.
 
 ## Next safe moves
 

@@ -530,6 +530,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [runbooks/bean-sentry-central-deploy.md](runbooks/bean-sentry-central-deploy.md) — bean-sentry central box deployment
 - [runbooks/bean-sentry-indexer-box.md](runbooks/bean-sentry-indexer-box.md) — bean-sentry indexer box (Box B)
 - [runbooks/bean-sentry-rename-migration.md](runbooks/bean-sentry-rename-migration.md) — Runbook — rename `bean-sentry-preview` → `bean-sentry` (owner-gated)
+- [runbooks/cardano-node-oracle-prebuilds.md](runbooks/cardano-node-oracle-prebuilds.md) — Getting a stock cardano-node oracle (zw3rk Hydra prebuilds)
 - [runbooks/cardanoscan-surface-deploy.md](runbooks/cardanoscan-surface-deploy.md) — Runbook — cardanoscan-compat surface (kalxas.com / kalxas.rest)
 - [runbooks/connect-to-preview.md](runbooks/connect-to-preview.md) — Runbook — connect to Preview
 - [runbooks/enforcement-flips.md](runbooks/enforcement-flips.md) — Enforce-flip runbook
