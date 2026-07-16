@@ -388,6 +388,59 @@ public final class Bip39 {
   }
 
   /**
+   * Recover the raw BIP-39 <em>entropy</em> (16/20/24/28/32 bytes) that the mnemonic encodes.
+   *
+   * <p>This is the source material the Cardano Icarus master key is built from —
+   * {@code PBKDF2-HMAC-SHA512(passphrase, entropy, 4096, 96)} — <em>not</em> {@link #toSeed}'s
+   * BIP-39 seed (which stretches the mnemonic <em>string</em>). See {@link Bip32Ed25519#fromEntropy}.
+   *
+   * @throws IllegalArgumentException if the mnemonic has an invalid word count, an unknown word, or a
+   *     bad checksum
+   */
+  public static byte[] mnemonicToEntropy(String mnemonic) {
+    String[] words = mnemonic.trim().toLowerCase().split("\\s+");
+    int count = words.length;
+    int entropyBytes = -1;
+    for (int i = 0; i < VALID_COUNTS.length; i++) {
+      if (VALID_COUNTS[i] == count) {
+        entropyBytes = ENTROPY_BYTES[i];
+        break;
+      }
+    }
+    if (entropyBytes == -1) {
+      throw new IllegalArgumentException("invalid mnemonic word count: " + count);
+    }
+    int totalBits = count * 11;
+    int checksumBits = totalBits - entropyBytes * 8;
+    boolean[] bits = new boolean[totalBits];
+    int bi = 0;
+    for (String word : words) {
+      int idx = indexOf(word);
+      if (idx < 0) {
+        throw new IllegalArgumentException("mnemonic contains a word not in the BIP-39 wordlist");
+      }
+      for (int b = 10; b >= 0; b--) {
+        bits[bi++] = ((idx >> b) & 1) == 1;
+      }
+    }
+    byte[] entropy = new byte[entropyBytes];
+    for (int i = 0; i < entropyBytes; i++) {
+      int val = 0;
+      for (int b = 0; b < 8; b++) {
+        val = (val << 1) | (bits[i * 8 + b] ? 1 : 0);
+      }
+      entropy[i] = (byte) val;
+    }
+    boolean[] expectedChecksum = checksumBits(entropy, checksumBits);
+    for (int i = 0; i < checksumBits; i++) {
+      if (bits[entropyBytes * 8 + i] != expectedChecksum[i]) {
+        throw new IllegalArgumentException("mnemonic checksum mismatch");
+      }
+    }
+    return entropy;
+  }
+
+  /**
    * Derive a 64-byte seed from the mnemonic and an optional passphrase using PBKDF2-HMAC-SHA512.
    */
   public static byte[] toSeed(String mnemonic, String passphrase) {

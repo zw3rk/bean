@@ -82,11 +82,10 @@ final class WalletE2ETest {
     assertNotNull(body);
     assertTrue(body.length > 0);
 
-    // Sign
+    // Sign (BIP32-Ed25519 extended signing under the derived payment key)
     byte[] txId = Blake2b.hash256(body);
-    byte[] signingKey = wallet.paymentSigningKey(0, 0, 0);
-    byte[] vkey = Ed25519.derivePublicKey(signingKey);
-    byte[] sig = Ed25519.sign(signingKey, txId);
+    byte[] vkey = wallet.paymentPublicKey(0, 0, 0);
+    byte[] sig = wallet.signPayment(0, 0, 0, txId);
 
     assertEquals(64, sig.length);
     assertTrue(Ed25519.verify(vkey, txId, sig));

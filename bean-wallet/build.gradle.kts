@@ -12,8 +12,19 @@ javafx {
 dependencies {
     implementation(project(":cbor"))
     implementation(project(":crypto"))
+    // BIP32-Ed25519 (CIP-1852) HD derivation needs Ed25519 group ops that BouncyCastle does not
+    // expose (arbitrary-scalar [n]·B, extended-key signing); those come from libsodium via the
+    // sanctioned native leaf (rule 10 / ADR-0008). bean-wallet is on the native-access allow-list.
+    implementation(project(":crypto-ffi-sodium"))
     implementation(project(":network-protocols"))
     implementation(project(":ledger-conway"))
+}
+
+// The HD-derivation tests exercise SodiumBip32Ed25519 (FFM downcalls into libsodium); grant the
+// same native access the app JVM gets. SodiumLibrary resolves libsodium via DYLD_/LD_LIBRARY_PATH,
+// which the nix dev shell exports and the forked test JVM inherits.
+tasks.test {
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
 }
 
 application {

@@ -19,21 +19,49 @@ package com.zw3rk.bean.wallet.core;
 import java.util.Arrays;
 
 /**
- * An extended Ed25519 key: 32-byte private key scalar + 32-byte chain code.
- * The public key is derivable from the private key via Ed25519 derivation.
+ * A BIP32-Ed25519 extended key: a 64-byte extended private key {@code kL‖kR} plus a 32-byte chain
+ * code. This is the real scheme's key shape — <em>not</em> a 32-byte RFC-8032 seed:
+ *
+ * <ul>
+ *   <li>{@code kL} (bytes 0..32) is the clamped/derived Ed25519 scalar; the public key is
+ *       {@code A = [kL]·B} (see {@link Bip32Ed25519#derivePublicKey}).
+ *   <li>{@code kR} (bytes 32..64) is the nonce seed ("prefix") used when signing.
+ *   <li>{@code chainCode} feeds child derivation.
+ * </ul>
+ *
+ * The key material cannot be reconstructed as {@code SHA-512(seed)} of any 32-byte seed, which is
+ * exactly why standard Ed25519 (BouncyCastle) cannot sign with it — see {@link Bip32Ed25519}.
  */
 public record ExtendedKey(byte[] key, byte[] chainCode) {
 
+  /** Extended private-key length (kL‖kR). */
+  public static final int KEY_SIZE = 64;
+
+  /** Chain-code length. */
+  public static final int CHAIN_CODE_SIZE = 32;
+
   public ExtendedKey {
-    if (key.length != 32 || chainCode.length != 32) {
-      throw new IllegalArgumentException("key and chainCode must be 32 bytes each");
+    if (key.length != KEY_SIZE || chainCode.length != CHAIN_CODE_SIZE) {
+      throw new IllegalArgumentException(
+          "extended key must be " + KEY_SIZE + " bytes (kL‖kR) and chainCode " + CHAIN_CODE_SIZE);
     }
     key = key.clone();
     chainCode = chainCode.clone();
   }
 
+  /** The full 64-byte extended private key {@code kL‖kR} (a defensive copy). */
   public byte[] key() {
     return key.clone();
+  }
+
+  /** The 32-byte left half {@code kL} — the Ed25519 scalar (a defensive copy). */
+  public byte[] kL() {
+    return Arrays.copyOfRange(key, 0, 32);
+  }
+
+  /** The 32-byte right half {@code kR} — the signing nonce seed (a defensive copy). */
+  public byte[] kR() {
+    return Arrays.copyOfRange(key, 32, 64);
   }
 
   public byte[] chainCode() {

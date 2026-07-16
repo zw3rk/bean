@@ -17,7 +17,8 @@
 package com.zw3rk.bean.wallet.core;
 
 import com.zw3rk.bean.crypto.Blake2b;
-import com.zw3rk.bean.crypto.Ed25519;
+import java.lang.System.Logger;
+import java.lang.System.Logger.Level;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.Map;
@@ -27,11 +28,19 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * CIP-1852 hierarchical deterministic wallet for Cardano.
  *
- * <p>Derivation path: {@code m / 1852' / 1815' / account' / role / index}
+ * <p>Derivation path: {@code m / 1852' / 1815' / account' / role / index}. New wallets use the real
+ * {@link DerivationScheme#CIP1852} (BIP32-Ed25519 / Icarus) scheme, so their addresses match
+ * Daedalus / Yoroi / Eternl / hardware wallets and cardano-addresses. A wallet created by an older
+ * bean build is reconstructed under {@link DerivationScheme#LEGACY_BESPOKE} (see
+ * {@link LegacyBespokeDerivation}) so its existing funds are not orphaned; the two schemes derive
+ * <em>different</em> addresses from the same mnemonic.
  */
 public final class HdWallet {
 
+  private static final Logger LOG = System.getLogger(HdWallet.class.getName());
+
   private final ExtendedKey rootKey;
+  private final DerivationScheme scheme;
   private static final HexFormat HEX = HexFormat.of();
 
   // Lazily populated and thread-safe: account → network → hex(address) → {role, index}.
@@ -49,46 +58,75 @@ public final class HdWallet {
   public static final int ROLE_INTERNAL = 1;
   public static final int ROLE_STAKING = 2;
 
+  /** Restore a wallet from a mnemonic + passphrase using the correct CIP-1852 scheme. */
   public static HdWallet fromMnemonic(String mnemonic, String passphrase) {
-    byte[] seed = Bip39.toSeed(mnemonic, passphrase);
-    return new HdWallet(Bip32Ed25519.fromSeed(seed));
+    return fromMnemonic(mnemonic, passphrase, DerivationScheme.CIP1852);
   }
 
+  /** Restore a wallet from a mnemonic (empty passphrase) using the correct CIP-1852 scheme. */
   public static HdWallet fromMnemonic(String mnemonic) {
-    return fromMnemonic(mnemonic, "");
+    return fromMnemonic(mnemonic, "", DerivationScheme.CIP1852);
   }
 
-  public static HdWallet fromSeed(byte[] seed) {
-    return new HdWallet(Bip32Ed25519.fromSeed(seed));
+  /**
+   * Restore a wallet under an explicit derivation scheme. Use {@link DerivationScheme#LEGACY_BESPOKE}
+   * only to recover a wallet that an older bean build created; new wallets must use
+   * {@link DerivationScheme#CIP1852}.
+   */
+  public static HdWallet fromMnemonic(String mnemonic, String passphrase, DerivationScheme scheme) {
+    ExtendedKey root =
+        switch (scheme) {
+          // Icarus master is built from the BIP-39 ENTROPY, not the mnemonic-string seed.
+          case CIP1852 -> Bip32Ed25519.fromEntropy(Bip39.mnemonicToEntropy(mnemonic), passphrase);
+          case LEGACY_BESPOKE -> LegacyBespokeDerivation.fromSeed(Bip39.toSeed(mnemonic, passphrase));
+        };
+    return new HdWallet(root, scheme);
   }
 
+  /**
+   * Import a raw 32-byte Ed25519 private key. Kept on {@link DerivationScheme#LEGACY_BESPOKE} so a
+   * key already imported into an older bean build keeps its addresses (no orphaning); raw-key import
+   * was never CIP-1852 anyway.
+   */
   public static HdWallet fromPrivateKey(byte[] privateKey) {
     if (privateKey.length != 32) {
       throw new IllegalArgumentException("private key must be 32 bytes");
     }
-    byte[] zeroChain = new byte[32];
-    ExtendedKey root = new ExtendedKey(privateKey.clone(), zeroChain);
-    return new HdWallet(root);
+    return new HdWallet(
+        LegacyBespokeDerivation.fromRawKey(privateKey), DerivationScheme.LEGACY_BESPOKE);
   }
 
-  private HdWallet(ExtendedKey rootKey) {
+  private HdWallet(ExtendedKey rootKey, DerivationScheme scheme) {
     this.rootKey = rootKey;
+    this.scheme = scheme;
+    if (scheme == DerivationScheme.LEGACY_BESPOKE) {
+      LOG.log(
+          Level.WARNING,
+          "Loaded a wallet using the LEGACY_BESPOKE HD derivation. Its addresses are NOT compatible"
+              + " with standard Cardano wallets (Daedalus/Yoroi/Eternl/hardware). Move funds to a"
+              + " freshly created CIP-1852 wallet when convenient.");
+    }
+  }
+
+  /** The derivation scheme this wallet uses (persist this to reconstruct the wallet correctly). */
+  public DerivationScheme scheme() {
+    return scheme;
   }
 
   public ExtendedKey derivePaymentKey(int account, int role, int index) {
-    return derive(rootKey, account, role, index);
+    return derive(account, role, index);
   }
 
   public ExtendedKey deriveStakingKey(int account) {
-    return derive(rootKey, account, ROLE_STAKING, 0);
+    return derive(account, ROLE_STAKING, 0);
   }
 
   public byte[] paymentPublicKey(int account, int role, int index) {
-    return Ed25519.derivePublicKey(derivePaymentKey(account, role, index).key());
+    return publicKey(derivePaymentKey(account, role, index));
   }
 
   public byte[] stakingPublicKey(int account) {
-    return Ed25519.derivePublicKey(deriveStakingKey(account).key());
+    return publicKey(deriveStakingKey(account));
   }
 
   public byte[] paymentKeyHash(int account, int role, int index) {
@@ -99,12 +137,14 @@ public final class HdWallet {
     return Blake2b.hash224(stakingPublicKey(account));
   }
 
-  public byte[] paymentSigningKey(int account, int role, int index) {
-    return derivePaymentKey(account, role, index).key();
+  /** Sign {@code message} with the payment key at {@code account/role/index}. */
+  public byte[] signPayment(int account, int role, int index, byte[] message) {
+    return sign(derivePaymentKey(account, role, index), message);
   }
 
-  public byte[] stakingSigningKey(int account) {
-    return deriveStakingKey(account).key();
+  /** Sign {@code message} with the staking key of {@code account}. */
+  public byte[] signStaking(int account, byte[] message) {
+    return sign(deriveStakingKey(account), message);
   }
 
   /**
@@ -151,12 +191,36 @@ public final class HdWallet {
     return Map.copyOf(cache);
   }
 
-  private static ExtendedKey derive(ExtendedKey root, int account, int role, int index) {
-    ExtendedKey purpose = Bip32Ed25519.deriveHardened(root, PURPOSE);
-    ExtendedKey coinType = Bip32Ed25519.deriveHardened(purpose, COIN_TYPE);
-    ExtendedKey accountKey = Bip32Ed25519.deriveHardened(coinType, account);
-    ExtendedKey roleKey = Bip32Ed25519.deriveNonHardened(accountKey, role);
-    return Bip32Ed25519.deriveNonHardened(roleKey, index);
+  /** Derive {@code m / 1852' / 1815' / account' / role / index} under the wallet's scheme. */
+  private ExtendedKey derive(int account, int role, int index) {
+    return switch (scheme) {
+      case CIP1852 -> {
+        ExtendedKey k = Bip32Ed25519.deriveHardened(rootKey, PURPOSE);
+        k = Bip32Ed25519.deriveHardened(k, COIN_TYPE);
+        k = Bip32Ed25519.deriveHardened(k, account);
+        k = Bip32Ed25519.deriveNonHardened(k, role);
+        yield Bip32Ed25519.deriveNonHardened(k, index);
+      }
+      case LEGACY_BESPOKE -> {
+        ExtendedKey k = LegacyBespokeDerivation.deriveHardened(rootKey, PURPOSE);
+        k = LegacyBespokeDerivation.deriveHardened(k, COIN_TYPE);
+        k = LegacyBespokeDerivation.deriveHardened(k, account);
+        k = LegacyBespokeDerivation.deriveNonHardened(k, role);
+        yield LegacyBespokeDerivation.deriveNonHardened(k, index);
+      }
+    };
+  }
+
+  private byte[] publicKey(ExtendedKey key) {
+    return scheme == DerivationScheme.CIP1852
+        ? Bip32Ed25519.derivePublicKey(key)
+        : LegacyBespokeDerivation.derivePublicKey(key);
+  }
+
+  private byte[] sign(ExtendedKey key, byte[] message) {
+    return scheme == DerivationScheme.CIP1852
+        ? Bip32Ed25519.sign(key, message)
+        : LegacyBespokeDerivation.sign(key, message);
   }
 
   /**

@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.wallet.vault;
 
+import com.zw3rk.bean.wallet.core.DerivationScheme;
 import com.zw3rk.bean.wallet.core.HdWallet;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -56,7 +57,11 @@ public final class WalletVault {
   private WalletVault() {}
 
   private static final byte[] MAGIC = {'B', 'N', 'V', 'T'};
-  private static final byte VERSION = 1;
+  // v2 records each wallet's DerivationScheme (WALLET-2 / D4). A v1 vault predates the CIP-1852 fix,
+  // so every wallet in it was created with the bespoke scheme and MUST be reconstructed as
+  // LEGACY_BESPOKE — otherwise its funds would silently move to different (correct-but-new) addresses.
+  private static final byte VERSION = 2;
+  private static final byte VERSION_LEGACY_NO_SCHEME = 1;
   private static final int SALT_LEN = 16;
   private static final int IV_LEN = 12; // GCM standard nonce length
   private static final int KEY_LEN = 32; // AES-256
@@ -83,19 +88,28 @@ public final class WalletVault {
     PRIVATE_KEY
   }
 
-  /** A persisted wallet: its display name plus the secret needed to rebuild it. */
-  public record StoredWallet(String name, Kind kind, String secret) {
+  /**
+   * A persisted wallet: its display name, the secret needed to rebuild it, and the HD
+   * {@link DerivationScheme} it was created with (so it is reconstructed to the same addresses).
+   */
+  public record StoredWallet(String name, Kind kind, String secret, DerivationScheme scheme) {
     public StoredWallet {
-      if (name == null || kind == null || secret == null) {
-        throw new IllegalArgumentException("name, kind and secret are required");
+      if (name == null || kind == null || secret == null || scheme == null) {
+        throw new IllegalArgumentException("name, kind, secret and scheme are required");
       }
+    }
+
+    /** A newly created/imported wallet — the correct CIP-1852 scheme. */
+    public StoredWallet(String name, Kind kind, String secret) {
+      this(name, kind, secret, DerivationScheme.CIP1852);
     }
   }
 
-  /** Reconstruct the HD wallet from a stored secret. */
+  /** Reconstruct the HD wallet from a stored secret, honouring its recorded derivation scheme. */
   public static HdWallet toHdWallet(StoredWallet sw) {
     return switch (sw.kind()) {
-      case MNEMONIC -> HdWallet.fromMnemonic(sw.secret());
+      case MNEMONIC -> HdWallet.fromMnemonic(sw.secret(), "", sw.scheme());
+      // Raw-key import is inherently legacy; fromPrivateKey handles the scheme itself.
       case PRIVATE_KEY -> HdWallet.fromPrivateKey(HEX.parseHex(sw.secret()));
     };
   }
@@ -159,8 +173,9 @@ public final class WalletVault {
     if (blob.length < header || !Arrays.equals(Arrays.copyOf(blob, MAGIC.length), MAGIC)) {
       throw new IOException("not a cardano-bean wallet vault: " + file);
     }
-    if (blob[MAGIC.length] != VERSION) {
-      throw new IOException("unsupported vault version: " + blob[MAGIC.length]);
+    byte version = blob[MAGIC.length];
+    if (version != VERSION && version != VERSION_LEGACY_NO_SCHEME) {
+      throw new IOException("unsupported vault version: " + version);
     }
     int off = MAGIC.length + 1;
     byte[] salt = Arrays.copyOfRange(blob, off, off + SALT_LEN);
@@ -172,7 +187,7 @@ public final class WalletVault {
     byte[] plaintext = null;
     try {
       plaintext = cipher(Cipher.DECRYPT_MODE, key, iv, ciphertext); // AEADBadTagException if wrong
-      return deserialize(plaintext);
+      return deserialize(plaintext, version);
     } finally {
       Arrays.fill(key, (byte) 0);
       if (plaintext != null) {
@@ -237,6 +252,7 @@ public final class WalletVault {
         out.writeUTF(w.name());
         out.writeUTF(w.kind().name());
         out.writeUTF(w.secret());
+        out.writeUTF(w.scheme().name()); // v2 field
       }
       out.flush();
       return bos.toByteArray();
@@ -262,7 +278,7 @@ public final class WalletVault {
     }
   }
 
-  private static List<StoredWallet> deserialize(byte[] plaintext) throws IOException {
+  private static List<StoredWallet> deserialize(byte[] plaintext, byte version) throws IOException {
     try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(plaintext))) {
       int n = in.readInt();
       if (n < 0 || n > 10_000) {
@@ -273,7 +289,12 @@ public final class WalletVault {
         String name = in.readUTF();
         Kind kind = Kind.valueOf(in.readUTF());
         String secret = in.readUTF();
-        wallets.add(new StoredWallet(name, kind, secret));
+        // v1 predates the scheme field: those wallets were created with the bespoke derivation.
+        DerivationScheme scheme =
+            version >= VERSION
+                ? DerivationScheme.valueOf(in.readUTF())
+                : DerivationScheme.LEGACY_BESPOKE;
+        wallets.add(new StoredWallet(name, kind, secret, scheme));
       }
       return wallets;
     }

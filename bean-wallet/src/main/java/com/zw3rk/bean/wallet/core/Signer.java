@@ -17,7 +17,6 @@
 package com.zw3rk.bean.wallet.core;
 
 import com.zw3rk.bean.crypto.Blake2b;
-import com.zw3rk.bean.crypto.Ed25519;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.HexFormat;
@@ -51,9 +50,8 @@ public final class Signer {
       }
       int role = path.role();
       int index = path.index();
-      byte[] signingKey = wallet.paymentSigningKey(account, role, index);
-      byte[] vkey = Ed25519.derivePublicKey(signingKey);
-      byte[] signature = Ed25519.sign(signingKey, txId);
+      byte[] vkey = wallet.paymentPublicKey(account, role, index);
+      byte[] signature = wallet.signPayment(account, role, index, txId);
       witnesses.add(new TxCborEncoder.VkeyWitness(vkey, signature));
     }
 
@@ -90,12 +88,11 @@ public final class Signer {
       }
       int role = path.role();
       int index = path.index();
-      byte[] signingKey = wallet.paymentSigningKey(account, role, index);
-      byte[] vkey = Ed25519.derivePublicKey(signingKey);
+      byte[] vkey = wallet.paymentPublicKey(account, role, index);
       if (!seen.add(HEX.formatHex(vkey))) {
         continue;
       }
-      byte[] signature = Ed25519.sign(signingKey, txId);
+      byte[] signature = wallet.signPayment(account, role, index, txId);
       witnesses.add(new TxCborEncoder.VkeyWitness(vkey, signature));
     }
     return witnesses;

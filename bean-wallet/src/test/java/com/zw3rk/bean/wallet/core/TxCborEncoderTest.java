@@ -71,8 +71,7 @@ final class TxCborEncoderTest {
 
     byte[] txId = Blake2b.hash256(body);
     byte[] vkey = wallet.paymentPublicKey(0, 0, 0);
-    byte[] sig = com.zw3rk.bean.crypto.Ed25519.sign(
-        wallet.paymentSigningKey(0, 0, 0), txId);
+    byte[] sig = wallet.signPayment(0, 0, 0, txId);
 
     List<TxCborEncoder.VkeyWitness> witnesses = new ArrayList<>();
     witnesses.add(new TxCborEncoder.VkeyWitness(vkey, sig));
