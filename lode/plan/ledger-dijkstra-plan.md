@@ -11,10 +11,24 @@ The D1+ unblocker for the Leios speculative-handles handoff
 wait for the M7 freeze; re-sync periodically (§3c).** Supersedes the "gated on
 the M7 CDDL freeze" note here and in `dijkstra-hardfork.md`.
 
-**CDDL pinned:** `input-output-hk/cardano-ledger` master @
-`29c7e3040621f323f3af27fd4e89a223ba429021` (2026-06-20). Wire artifact:
-`eras/dijkstra/impl/cddl/data/dijkstra.cddl`; semantics:
+**CDDL pinned:** `input-output-hk/cardano-ledger` @
+`9edd1c664054803348e5f9edfa13529e4e844284` (2026-07-05 — the deployed Musashi
+`cabal.project` pin; reconciled from `29c7e30…` (2026-06-20) in M9.2 P0). Wire
+artifact: `eras/dijkstra/impl/cddl/data/dijkstra.cddl` (CDDL sha-256
+`0b74bfffc8f21cb317f82d0edb015f2ad6afcbf701a035f7ddabd31132676d47`); semantics:
 `eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/{Tx,TxBody,TxCert,TxOut,UTxO,PParams,Rules}.hs`.
+
+> **P0 re-sync verdict (2026-07-16):** the fragile *transaction-level* grammar is
+> **byte-stable** across `29c7e30…`→`9edd1c664…`. The `git diff` of `dijkstra.cddl`
+> touches **only** the consensus-level header/block-body/certificate region
+> (`header_body` gained `leios_certified` (l.63) + `leios_announcement` (l.64-65,99);
+> `block_body` 3-tuple→4-tuple with `leios_certificate` (l.102-106); a real
+> `leios_certificate` (l.897-903) landed) — all already decoded by the `consensus`
+> module. The `transaction_body` keys the validator decodes — 14 (l.127) / 23 (l.136) /
+> 25 (l.137) / 26 (l.138), and the sub-body's 24 (l.810) — are **identical** at both
+> pins, and the golden `tx.cbor` is byte-identical (same sha-256). So the bump is a
+> re-verification, not a decode change. Drift is now caught by `PinnedCddlDriftTest`
+> (unit-level sha detector) + `SyntheticLeiosEbDivergenceIT` (integration).
 
 ## 0. Status (2026-06-26) — increments 1–4 done; phase-1-enforceable subset complete
 

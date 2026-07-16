@@ -541,7 +541,8 @@ final class DijkstraTxTest {
   @Test
   void decodesUpstreamGoldenTransaction() {
     // Authoritative positive vector: the Dijkstra golden tx ported from
-    // input-output-hk/cardano-ledger @ 29c7e30 (eras/dijkstra/impl/golden/tx.cbor, Apache-2.0). It
+    // input-output-hk/cardano-ledger @ 9edd1c664 (eras/dijkstra/impl/golden/tx.cbor, Apache-2.0;
+    // byte-identical to the earlier 29c7e30 pin — same sha-256, the tx grammar is stable). It
     // is the 3-element standalone form whose body exercises EVERY Dijkstra body key (0-26, incl.
     // the
     // new 14 guards / 23 sub_transactions / 25 direct_deposits / 26 account_balance_intervals) and

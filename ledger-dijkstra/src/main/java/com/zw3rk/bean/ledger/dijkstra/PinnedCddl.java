@@ -27,9 +27,25 @@ public final class PinnedCddl {
   private PinnedCddl() {}
 
   /**
-   * {@code input-output-hk/cardano-ledger} master commit (2026-06-20). Wire artifact: {@code
+   * {@code input-output-hk/cardano-ledger} commit (2026-07-05) — the exact ledger revision the
+   * <b>deployed Musashi</b> (magic-164) network is pinned to (its {@code cabal.project} pin; see
+   * {@code lode/research/leios/respin-wire-2026-07.md}). Wire artifact: {@code
    * eras/dijkstra/impl/cddl/data/dijkstra.cddl}; semantics: {@code
    * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/}.
+   *
+   * <p><b>Reconciled from {@code 29c7e30…} (2026-06-20) — M9.2 P0.</b> The fragile
+   * <em>transaction-level</em> grammar is <b>byte-stable</b> across the bump: the {@code git diff}
+   * of {@code dijkstra.cddl} touches only the consensus-level header/block-body/certificate region
+   * ({@code header_body} gained {@code leios_certified}/{@code leios_announcement}; {@code
+   * block_body} went 3-tuple→4-tuple with {@code leios_certificate}; a real {@code leios_certificate}
+   * definition landed), all already decoded by the {@code consensus} module (the deployed prototype
+   * wire — {@code NonSegregatedBlockBody}, {@code Regression_167_dijkstra_header_body_12field},
+   * {@code Regression_125_dijkstra_leios_cert_definite_list}). The {@code transaction_body} keys this
+   * validator decodes — <b>14</b> guards, <b>23</b> sub_transactions, <b>25</b> direct_deposits,
+   * <b>26</b> account_balance_intervals, and the sub-body's <b>24</b> required_top_level_guards — are
+   * <b>identical</b> at both pins, and the golden {@code tx.cbor} is byte-identical too (same
+   * sha-256). The bump is therefore a re-verification, not a decode change (the payoff of the seam;
+   * {@code lode/plan/m9.2-authoritative-leios-eb-validation.md} §3.1).
    */
-  public static final String COMMIT = "29c7e3040621f323f3af27fd4e89a223ba429021";
+  public static final String COMMIT = "9edd1c664054803348e5f9edfa13529e4e844284";
 }

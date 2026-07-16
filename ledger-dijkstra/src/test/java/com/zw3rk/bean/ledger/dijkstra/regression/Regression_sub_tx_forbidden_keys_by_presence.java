@@ -31,10 +31,10 @@ import org.junit.jupiter.api.Test;
  * conway.fee() != 0}) and the decoded collateral ({@code != Collateral.NONE}). A sub-tx body with
  * an explicit {@code 2: 0} (fee key present, value 0) or an explicit-but-empty collateral therefore
  * slipped through — bean accepted it while the Dijkstra network rejects it. The Dijkstra body
- * decoder is level-aware ({@code Dijkstra/TxBody.hs} @ 29c7e30): a {@code sub_transaction_body}
+ * decoder is level-aware ({@code Dijkstra/TxBody.hs} @ 9edd1c664): a {@code sub_transaction_body}
  * ({@code SSubTx}) has <b>no</b> field picker for keys 2 (fee), 13/16/17 (collateral) or 23 (nested
  * sub-transactions), so any of them hits the sparse decoder's {@code invalidKey} path and is
- * rejected ({@code Coders.hs}). The CDDL @ 29c7e30 confirms it: {@code sub_transaction_body} omits
+ * rejected ({@code Coders.hs}). The CDDL @ 9edd1c664 confirms it: {@code sub_transaction_body} omits
  * keys 2, 13, 16, 17, 23. Rejection must be by key presence — an explicit {@code 2: 0} is still a
  * forbidden key.
  */

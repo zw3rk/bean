@@ -33,7 +33,7 @@ import org.junit.jupiter.api.Test;
  * fourth-from-front {@code is_valid} bool was {@code true}.
  *
  * <p>But the Dijkstra CDDL (cardano-ledger dijkstra @ {@code
- * 29c7e3040621f323f3af27fd4e89a223ba429021}, {@code eras/dijkstra/impl/cddl/data/dijkstra.cddl})
+ * 9edd1c664054803348e5f9edfa13529e4e844284}, {@code eras/dijkstra/impl/cddl/data/dijkstra.cddl})
  * defines the incoming mempool shape as
  *
  * <pre>{@code
