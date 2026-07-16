@@ -411,7 +411,7 @@ public final class ProducerService {
    * security-sensitive.
    */
   static String cmdlineHash(List<String> jvmArgs, String command) {
-    String joined = String.join(" ", jvmArgs) + " " + (command == null ? "" : command);
+    String joined = String.join(" ", jvmArgs) + "\0" + (command == null ? "" : command);
     try {
       byte[] digest =
           MessageDigest.getInstance("SHA-256").digest(joined.getBytes(StandardCharsets.UTF_8));

@@ -667,17 +667,17 @@ helidon-confined-check: ## 🔒 Helidon web dep stays confined to bean-index (St
 nul-bytes-check: ## 🔒 RELAY-11: no raw NUL (0x00) byte in any tracked *.java source (grep/ripgrep skip a NUL-bearing file as binary)
 	$(NIX) bash scripts/check-no-nul-bytes.sh
 
-# NB: nul-bytes-check is NOT yet a verify-rules prerequisite. Running it today surfaces 4 PRE-EXISTING
-# tracked files that carry a raw NUL inside a Java string/char literal (a delimiter in
+# RELAY-11: nul-bytes-check is a verify-rules prerequisite (below), now that the 4 pre-existing
+# tracked files that carried a raw NUL inside a Java string/char literal (a delimiter in
 # Cip26TokenRegistrySource / ProducerService, and NUL-handling tests in JsonTest /
 # IndexSegmentProperties) — the exact RELAY-11 grep-invisibility class TipWavefront had (3d6db51bc).
 # Escape those to `\0` / ` ` (byte-identical at runtime, keeps the file text/grep-visible), then
-# add `nul-bytes-check` to the verify-rules chain below to enforce it fleet-wide.
+# and `nul-bytes-check` is wired into the verify-rules chain below, enforcing it fleet-wide.
 
 relay-proxy-proto-check: ## 🔒 RELAY-9: relay fly.toml proxy_proto handlers ⇄ <NET>_PROXY_PROTO env stay in lock-step
 	$(NIX) bash scripts/check-relay-proxy-proto.sh
 
-verify-rules: license-check commit-check tech-debt-check docs-check native-access-check dep-direction-check helidon-confined-check relay-proxy-proto-check shellcheck-check ## 🛡  Run all policy gates
+verify-rules: license-check commit-check tech-debt-check docs-check native-access-check dep-direction-check helidon-confined-check relay-proxy-proto-check nul-bytes-check shellcheck-check ## 🛡  Run all policy gates
 	@printf "$(C_B)✓ all governance gates passed$(C_RST)\n"
 
 verify-rejects: ## 🚫 Reject-side corpus — bean rejects what the network rejects (gates every enforce flip; HE-D, lode/plan/honest-enforcing-node.md)
