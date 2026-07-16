@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.leios;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -37,7 +38,10 @@ import com.zw3rk.bean.storage.LedgerHandle;
 import com.zw3rk.bean.storage.LsmUtxoStore;
 import com.zw3rk.bean.storage.UtxoKey;
 import com.zw3rk.bean.storage.UtxoLookup;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -45,6 +49,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongSupplier;
 import org.junit.jupiter.api.Test;
@@ -347,6 +352,204 @@ final class SyntheticLeiosEbEnforceSoakIT {
   }
 
   // ================================================================================================
+  // (3b) PARK → MONITOR AUTO-FALLBACK — the guard that makes the enforce flip unconditionally safe.
+  //
+  // A certified EB that persistently fails Gate B in ENFORCE must PARK for a bounded first window
+  // (the enforce benefit — refuse to fold divergent state) and then, once the SAME CertRB has
+  // blocked the follow beyond the window, degrade to a body-only fold + a loud banner so the node
+  // stays live rather than wedging forever on the park → reconnect → re-fetch loop. The window state
+  // MUST survive reconnects (the correctness crux — a per-session counter would reset each reconnect
+  // and never reach the window). A fake clock drives the window deterministically (no sleeps).
+  // ================================================================================================
+
+  @Test
+  void persistentlyParkingCertRbFallsBackToMonitorAfterWindow(@TempDir Path dir) throws Exception {
+    try (LsmUtxoStore store = adversarialBase(dir)) {
+      // A value-conserving but WRONG-key-witnessed EB tx — UTXOW rejects it, so Gate B parks it in
+      // enforce on every attempt (a genuinely-invalid certified EB, the M9.2 threat class).
+      byte[] tx = adversarialTx(WRONG_SEED, 1_000_000, 170_000);
+      AtomicLong clockNanos = new AtomicLong(0);
+      long window = 60_000L;
+      LeiosParkFallbackTracker tracker = new LeiosParkFallbackTracker(window, 1_024, clockNanos::get);
+      FreshSession s = freshEnforceSession(store, tx, tracker);
+
+      // Attempt 1 @ t=0: within the first window ⇒ PARK (the enforce benefit is preserved).
+      assertThrows(
+          LeiosCertRbParkedException.class,
+          () -> s.sink().applyBlock(s.certPoint(), s.cert().block()),
+          "the first park within the window must still PARK (enforce refuses the divergent fold)");
+      // Attempt 2 @ t=+30s: still within the window ⇒ PARK, never a premature fallback.
+      clockNanos.set(ms(30_000));
+      assertThrows(
+          LeiosCertRbParkedException.class,
+          () -> s.sink().applyBlock(s.certPoint(), s.cert().block()),
+          "a park still within the window must PARK, not fall back");
+      assertEquals(0, s.delegate().folds, "no divergent closure is folded while parked");
+
+      // Attempt 3 @ t=+70s (> window): the SAME CertRB has persistently blocked the follow past the
+      // window ⇒ degrade to a body-only fold + the loud park→monitor banner, and CONTINUE (no wedge).
+      clockNanos.set(ms(70_000));
+      int bodyOnlyBefore = s.delegate().bodyOnlyApplies;
+      String err = captureStderr(() -> s.sink().applyBlock(s.certPoint(), s.cert().block()));
+      assertTrue(
+          err.contains("MONITOR FALLBACK"),
+          "the fallback must emit the loud park→monitor banner; got:\n" + err);
+      assertEquals(
+          0, s.delegate().folds, "the fallback folds BODY-ONLY — the invalid closure is NOT folded");
+      assertEquals(
+          bodyOnlyBefore + 1,
+          s.delegate().bodyOnlyApplies,
+          "the persistently-parked CertRB is body-only applied on fallback (the node stays live)");
+    }
+  }
+
+  @Test
+  void parkFallbackSurvivesReconnect(@TempDir Path dir) throws Exception {
+    try (LsmUtxoStore store1 = adversarialBase(dir.resolve("s1"));
+        LsmUtxoStore store2 = adversarialBase(dir.resolve("s2"));
+        LsmUtxoStore store3 = adversarialBase(dir.resolve("s3"))) {
+      byte[] tx = adversarialTx(WRONG_SEED, 1_000_000, 170_000);
+      AtomicLong clockNanos = new AtomicLong(0);
+      long window = 60_000L;
+
+      // The SHARED tracker — created ONCE, injected into every follow session, so its per-CertRB
+      // window state outlives the park → reconnect → re-fetch loop (the correctness crux).
+      LeiosParkFallbackTracker shared = new LeiosParkFallbackTracker(window, 1_024, clockNanos::get);
+
+      // Follow session #1 (a fresh sink): first park at t=0 ⇒ PARK; the tracker records first-park.
+      FreshSession s1 = freshEnforceSession(store1, tx, shared);
+      assertThrows(
+          LeiosCertRbParkedException.class,
+          () -> s1.sink().applyBlock(s1.certPoint(), s1.cert().block()),
+          "the first park within the window PARKs and records the first-park time in the tracker");
+
+      // RECONNECT: a brand-new follow session (fresh sink, fresh gate, fresh in-sink registry) —
+      // exactly what NodeFollower.follow rebuilds after the park-throw drops the connection — but the
+      // SAME shared tracker. The clock is now past the window; the SAME CertRB (identical header
+      // hash) is re-presented. Because the tracker persisted the first-park time, the guard fires.
+      clockNanos.set(ms(70_000));
+      FreshSession s2 = freshEnforceSession(store2, tx, shared);
+      int bodyOnlyBefore = s2.delegate().bodyOnlyApplies;
+      String err = captureStderr(() -> s2.sink().applyBlock(s2.certPoint(), s2.cert().block()));
+      assertTrue(
+          err.contains("MONITOR FALLBACK"),
+          "the fallback must fire ACROSS a reconnect — the shared tracker persisted the first-park"
+              + " time so the window is reached; got:\n" + err);
+      assertEquals(0, s2.delegate().folds, "the invalid closure is not folded on the reconnect fallback");
+      assertEquals(
+          bodyOnlyBefore + 1,
+          s2.delegate().bodyOnlyApplies,
+          "the CertRB is body-only applied on the reconnect fallback (no wedge across reconnects)");
+
+      // NEGATIVE CONTROL — the crux made explicit: a NON-shared (per-session) tracker resets the
+      // first-park time on this fresh session, so at the very same late clock the window is NOT
+      // reached and the CertRB PARKs again → a permanent wedge. This is precisely the failure a
+      // reconnect-surviving tracker averts.
+      LeiosParkFallbackTracker perSession =
+          new LeiosParkFallbackTracker(window, 1_024, clockNanos::get);
+      FreshSession s3 = freshEnforceSession(store3, tx, perSession);
+      assertThrows(
+          LeiosCertRbParkedException.class,
+          () -> s3.sink().applyBlock(s3.certPoint(), s3.cert().block()),
+          "a per-session tracker resets the window each reconnect ⇒ still a wedge (why the tracker"
+              + " MUST be long-lived / shared)");
+    }
+  }
+
+  @Test
+  void transientlyParkingCertRbNeverFallsBackBeforeWindow(@TempDir Path dir) throws Exception {
+    try (LsmUtxoStore store = adversarialBase(dir)) {
+      byte[] tx = adversarialTx(WRONG_SEED, 1_000_000, 170_000);
+      AtomicLong clockNanos = new AtomicLong(0);
+      long window = 120_000L;
+      LeiosParkFallbackTracker tracker = new LeiosParkFallbackTracker(window, 1_024, clockNanos::get);
+      FreshSession s = freshEnforceSession(store, tx, tracker);
+
+      // Repeated parks, all STRICTLY within the window (a transient divergence the network is still
+      // resolving): each must PARK and NONE may fall back — no premature degrade to monitor.
+      for (long tMs : new long[] {0, 30_000, 60_000, 119_000}) {
+        clockNanos.set(ms(tMs));
+        String err =
+            captureStderr(
+                () ->
+                    assertThrows(
+                        LeiosCertRbParkedException.class,
+                        () -> s.sink().applyBlock(s.certPoint(), s.cert().block()),
+                        "within the window a park must PARK (never a premature fallback), t=" + tMs
+                            + "ms"));
+        assertFalse(
+            err.contains("MONITOR FALLBACK"),
+            "no fallback banner may appear before the window elapses, t=" + tMs + "ms; got:\n" + err);
+      }
+      assertEquals(0, s.delegate().folds, "no divergent closure is folded while transiently parked");
+    }
+  }
+
+  // ---- park-fallback scaffolding
+  // -------------------------------------------------------------------
+
+  /** One enforce follow session over a fresh sink: its sink + delegate + the certified-EB CertRB. */
+  private record FreshSession(
+      EbFoldingBlockSink sink, LiveFoldSink delegate, Built cert, LedgerPoint certPoint) {}
+
+  /**
+   * Build a FRESH enforce follow session (a fresh sink + gate + in-sink announcer registry) over
+   * {@code store}, wiring the shared {@code tracker}, and register the announcer RB — mirroring what
+   * {@code NodeFollower.follow} rebuilds on each reconnect (a new connection, but the same long-lived
+   * fold sink/tracker). The CertRB is returned un-applied so the caller drives (and re-drives) the
+   * park.
+   */
+  private FreshSession freshEnforceSession(
+      LsmUtxoStore store, byte[] tx, LeiosParkFallbackTracker tracker) {
+    LiveFoldSink delegate = new LiveFoldSink(LedgerHandle.base(store));
+    LeiosEbValidatingGate gate =
+        new LeiosEbValidatingGate(delegate::live, LeiosEbValidatingGate.Mode.ENFORCE);
+    Map<Long, List<byte[]>> closures = new LinkedHashMap<>();
+    closures.put(ADV_ANN_SLOT, List.of(tx));
+    EbFoldingBlockSink sink =
+        new EbFoldingBlockSink(
+            delegate,
+            slot -> Optional.ofNullable(closures.get(slot)),
+            null, // registry-only parent resolution (the announcer RB registers in-sink)
+            0, // no closure wait — the map already holds it
+            EbFoldingBlockSink.ClosureFetcher.NONE,
+            gate,
+            noSettledFrontier(),
+            tracker);
+    Built announcer =
+        v2Block(
+            1,
+            ADV_ANN_SLOT,
+            filled(32, 0x01),
+            announcement(ADV_EB_HASH, tx.length),
+            false,
+            null,
+            List.of());
+    Built cert =
+        v2Block(2, ADV_CERT_SLOT, announcer.headerHash(), null, true, filled(50, 0x77), List.of());
+    sink.applyBlock(new LedgerPoint(ADV_ANN_SLOT, announcer.headerHash()), announcer.block());
+    return new FreshSession(sink, delegate, cert, new LedgerPoint(ADV_CERT_SLOT, cert.headerHash()));
+  }
+
+  /** Milliseconds as nanoseconds for the fake fallback clock. */
+  private static long ms(long millis) {
+    return millis * 1_000_000L;
+  }
+
+  /** Run {@code body} with {@code System.err} captured, returning everything it printed. */
+  private static String captureStderr(Runnable body) {
+    PrintStream original = System.err;
+    ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+    try (PrintStream capture = new PrintStream(buffer, true, StandardCharsets.UTF_8)) {
+      System.setErr(capture);
+      body.run();
+    } finally {
+      System.setErr(original);
+    }
+    return buffer.toString(StandardCharsets.UTF_8);
+  }
+
+  // ================================================================================================
   // (4) ACCEPT SIDE over a REAL captured segment (owner-gated live residue).
   // ================================================================================================
 
@@ -451,6 +654,7 @@ final class SyntheticLeiosEbEnforceSoakIT {
   private static final class LiveFoldSink implements BlockSink {
     private final AtomicReference<LedgerHandle> live;
     int folds; // 3-arg (closure fold) call count — the production "calls3"
+    int bodyOnlyApplies; // 2-arg (body-only) call count — announcer + a park→monitor fallback
 
     LiveFoldSink(LedgerHandle base) {
       this.live = new AtomicReference<>(base);
@@ -463,6 +667,7 @@ final class SyntheticLeiosEbEnforceSoakIT {
     @Override
     public void applyBlock(LedgerPoint point, byte[] rawBlock) {
       // Announcer / body-only cert — no closure to fold, so no UTxO change (empty-bodied RBs).
+      bodyOnlyApplies++;
     }
 
     @Override
