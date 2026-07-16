@@ -19,7 +19,7 @@
 import { BloomFilter } from "./bloom.ts";
 import { decodeClaimRequest, encodeClaimResponse, BLOCK, SKIP, TX, UPLOAD } from "./claim.ts";
 import type { ClaimResult } from "./claim.ts";
-import { txIdOf } from "./verify.ts";
+import { txIdOf, blockIdOf } from "./verify.ts";
 
 // The Durable Object class must be exported from the Worker entrypoint for its binding.
 export { BloomDO } from "./bloom-do.ts";
@@ -191,15 +191,14 @@ async function putBody(url: URL, req: Request, env: Env, ctx: ExecutionContext):
   const bytes = new Uint8Array(await req.arrayBuffer());
   if (bytes.byteLength > maxBytes) return new Response("body too large", { status: 413 });
 
-  // Verify-and-FLAG at ingest (D-cloud; lode/runbooks/sentry-mempool-feed.md). For a tx, recompute
-  // the txid (Blake2b-256 of the transaction_body) and require it to equal the claimed idhex. A
+  // Verify-and-FLAG at ingest (D-cloud; lode/runbooks/sentry-mempool-feed.md). Recompute the body's
+  // Cardano identity — for a tx its txid (Blake2b-256 of the transaction_body), for a block its
+  // header hash (Blake2b-256 of the header CBOR) — and require it to equal the claimed idhex. A
   // MATCHING body is canonical: stored at raw/… (served by getBody, folded into the bloom). A
   // MISMATCHING or undecodable body is CAPTURED under the quarantine/ namespace — retained for
   // forensics but never written to the canonical key and never bloomed, so it cannot shadow the
   // honest body (a re-claim still returns UPLOAD, since raw/… stays absent) nor be served as truth.
-  // Blocks stay enricher-authoritative: the header-hash verification needs the era-aware block
-  // decoder, so a block PUT is stored canonically here and verified downstream (CoordinatorEnricher).
-  if (parsed.kind === "tx" && !(await txMatchesClaim(bytes, parsed.idHex))) {
+  if (!(await bodyMatchesClaim(parsed.kind, bytes, parsed.idHex))) {
     const qkey = `quarantine/${parsed.network}/${parsed.kind}/${parsed.idHex}/${await sha256Hex(bytes)}`;
     await env.BUCKET.put(qkey, bytes); // captured-and-flagged; NOT canonical, NOT bloomed
     return new Response(null, { status: 200, headers: { "x-body-quarantined": "1" } });
@@ -212,10 +211,15 @@ async function putBody(url: URL, req: Request, env: Env, ctx: ExecutionContext):
   return new Response(null, { status: 200 });
 }
 
-/** Whether a captured tx's recomputed txid equals the id its key claims (false if undecodable). */
-async function txMatchesClaim(txBytes: Uint8Array, claimedIdHex: string): Promise<boolean> {
+/**
+ * Whether a captured body's recomputed Cardano identity equals the id its key claims (false if
+ * undecodable). tx → {@link txIdOf}; block → {@link blockIdOf}. Fail-closed: any decode error
+ * routes the body to quarantine rather than trusting it.
+ */
+async function bodyMatchesClaim(kind: string, bytes: Uint8Array, claimedIdHex: string): Promise<boolean> {
   try {
-    return hex(txIdOf(txBytes)) === claimedIdHex;
+    const id = kind === "block" ? blockIdOf(bytes) : txIdOf(bytes);
+    return hex(id) === claimedIdHex;
   } catch {
     return false; // undecodable ⇒ unverifiable ⇒ quarantine (fail-closed for trust)
   }

@@ -7,11 +7,21 @@ import assert from "node:assert/strict";
 import worker from "../src/worker.ts";
 import type { Env } from "../src/worker.ts";
 import { CborWriter, CborReader } from "../src/cbor.ts";
-import { txIdOf } from "../src/verify.ts";
+import { txIdOf, blockIdOf } from "../src/verify.ts";
 import { blake2b } from "../src/blake2b.ts";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 const idHex = (byte: string) => byte.repeat(32);
 const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+
+// A real Preview Conway block (the same fixture the ledger/enricher tests use). Its header hash — the
+// block id the sentry claims — is bean's authoritative BlockView.headerHash() value, pinned here as
+// the byte-exact golden for the coordinator's independent blockIdOf.
+const REAL_BLOCK = new Uint8Array(
+  readFileSync(fileURLToPath(new URL("./fixtures/preview-conway-block-txs.cbor", import.meta.url))),
+);
+const REAL_BLOCK_ID = "8956fc8f23e1f25ff775e8497f9e42d13fab58217cfc92c786dcd6bf60e20f1f";
 
 // A minimal well-formed standalone Conway tx: [ body, witness_set, is_valid, aux ] where the body is
 // the CBOR map { 3: 100 } (a ttl-only body). Bytes: 84 (array-4) · a1 03 18 64 (body) · a0 (wits {})
@@ -171,19 +181,22 @@ test("claim rejects generated body keys outside the shared contract", async () =
 
 test("PUT stores valid body keys and notifies the matching network bloom", async () => {
   const runtime = mockRuntime();
-  const key = `raw/preview/block/${idHex("44")}`;
+  // A real block under its TRUE header-hash key verifies at ingest → canonical raw/ + bloom. (The
+  // body must now be a genuine block: verify-at-ingest quarantines a placeholder that does not hash
+  // to the claimed id — see the block match/mismatch tests below.)
+  const key = `raw/preview/block/${REAL_BLOCK_ID}`;
 
   const resp = await fetchWorker(
     runtime,
     `/v1/bodies/put?key=${encodeURIComponent(key)}&exp=0&sig=dev`,
-    { method: "PUT", body: "hello" },
+    { method: "PUT", body: REAL_BLOCK },
   );
 
   assert.equal(resp.status, 200);
-  assert.deepEqual(runtime.objects.get(key), new TextEncoder().encode("hello"));
+  assert.deepEqual(runtime.objects.get(key), REAL_BLOCK);
   assert.equal(runtime.waits.length, 1);
   await Promise.all(runtime.waits);
-  assert.deepEqual(runtime.bloomUpdates, [{ network: "preview", ids: [idHex("44")] }]);
+  assert.deepEqual(runtime.bloomUpdates, [{ network: "preview", ids: [REAL_BLOCK_ID] }]);
 });
 
 // ── verify-and-flag at ingest (D-cloud) ──────────────────────────────────────
@@ -255,4 +268,45 @@ test("PUT of a tx whose body does NOT match the claimed id is quarantined, not c
   dec.readArrayHeader();
   dec.readBytes(); // id
   assert.equal(dec.readUInt(), 1, "decision is UPLOAD (1) — the poisoned body did not shadow the key");
+});
+
+test("blockIdOf equals bean's authoritative BlockView.headerHash() (byte-exact golden)", () => {
+  // Independently recomputed header hash of the real Preview Conway block must match the golden the
+  // Java ledger produced — the guard against a TS-vs-Java divergence in the era-aware extraction.
+  assert.equal(hex(blockIdOf(REAL_BLOCK)), REAL_BLOCK_ID);
+});
+
+test("PUT of a block whose header hash does NOT match the claimed id is quarantined", async () => {
+  const runtime = mockRuntime();
+  const wrongId = idHex("77"); // the real block served under a wrong block-id key
+  const rawKey = `raw/preview/block/${wrongId}`;
+
+  const resp = await fetchWorker(
+    runtime,
+    `/v1/bodies/put?key=${encodeURIComponent(rawKey)}&exp=0&sig=dev`,
+    { method: "PUT", body: REAL_BLOCK },
+  );
+
+  assert.equal(resp.status, 200);
+  assert.equal(resp.headers.get("x-body-quarantined"), "1");
+  assert.equal(runtime.objects.has(rawKey), false, "the canonical raw/ key is NOT written");
+  assert.equal(runtime.waits.length, 0, "a quarantined block is not folded into the bloom");
+  const qkeys = [...runtime.objects.keys()].filter((k) => k.startsWith("quarantine/preview/block/"));
+  assert.equal(qkeys.length, 1, "the mis-keyed block is retained under the quarantine namespace");
+});
+
+test("PUT of a non-block body under a block key is quarantined (undecodable → fail-closed)", async () => {
+  const runtime = mockRuntime();
+  const key = `raw/preview/block/${idHex("44")}`;
+
+  const resp = await fetchWorker(
+    runtime,
+    `/v1/bodies/put?key=${encodeURIComponent(key)}&exp=0&sig=dev`,
+    { method: "PUT", body: "hello" }, // not a decodable block
+  );
+
+  assert.equal(resp.status, 200);
+  assert.equal(resp.headers.get("x-body-quarantined"), "1");
+  assert.equal(runtime.objects.has(key), false);
+  assert.equal(runtime.waits.length, 0);
 });

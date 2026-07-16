@@ -60,6 +60,23 @@ export class CborReader {
     return new TextDecoder().decode(b);
   }
 
+  /** The major type of the next item WITHOUT consuming it (for optional-wrapper detection). */
+  peekMajor(): number {
+    return this.buf[this.pos] >> 5;
+  }
+
+  /**
+   * Unwrap one CBOR-in-CBOR value ({@code #6.24(bstr .cbor …)}) — read the tag header and return the
+   * tagged byte string's contents (the inner CBOR), matching bean's {@code CborReader.readCborInCbor}
+   * / {@code BlockView} tag-24 unwrap. Used to strip the BlockFetch/Serialised wrapper before reading
+   * the era-tagged block array.
+   */
+  readCborInCbor(): Uint8Array {
+    const [major] = this.head(); // the tag (major 6); its number (24) is not needed downstream
+    if (major !== 6) throw new Error("cbor: expected a tag for CBOR-in-CBOR");
+    return this.readBytes(); // the tagged byte string's contents = the inner CBOR item
+  }
+
   /**
    * The raw bytes of the next CBOR item, verbatim (advancing past it). Used to extract a
    * transaction's {@code body} element for a byte-exact txid recompute — the id is

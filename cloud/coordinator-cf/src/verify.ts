@@ -24,3 +24,24 @@ export function txIdOf(txBytes: Uint8Array): Uint8Array {
   const body = r.readRawItem(); // element 0 = transaction_body, verbatim
   return blake2b(body, 32);
 }
+
+/**
+ * The Cardano block id of a captured block: {@code Blake2b-256} of the block <em>header</em>'s
+ * verbatim CBOR — matching bean's {@code BlockView.headerHash()}. The header is element 0 of the
+ * era block array, after stripping the optional BlockFetch/Serialised {@code #6.24(…)} wrapper and
+ * the {@code [eraIdx, eraBlock]} era arm:
+ * {@code (#6.24)? → [eraIdx, [header, …segments]] → Blake2b-256(header)}. Byte-exact with the ledger
+ * (the header bytes are sliced, never re-encoded). Throws on undecodable / non-parsed-era input —
+ * the caller quarantines it.
+ */
+export function blockIdOf(blockBytes: Uint8Array): Uint8Array {
+  let r = new CborReader(blockBytes);
+  if (r.peekMajor() === 6) {
+    r = new CborReader(r.readCborInCbor()); // strip the optional tag-24 (Serialised) wrapper
+  }
+  if (r.readArrayHeader() !== 2) throw new Error("block: expected [eraIdx, eraBlock]");
+  r.readUInt(); // era index (the header position is the same across parsed eras)
+  if (r.readArrayHeader() < 1) throw new Error("block: empty era block");
+  const headerCbor = r.readRawItem(); // element 0 = header, verbatim
+  return blake2b(headerCbor, 32);
+}
