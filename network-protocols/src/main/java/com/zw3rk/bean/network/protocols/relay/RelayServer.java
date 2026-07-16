@@ -377,11 +377,11 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
   }
 
   /**
-   * Canonical constructor — package-private {@link ServerSocket}-injecting overload. A test supplies
-   * a ServerSocket whose {@code accept()} (or the accepted socket) can be made to throw a
-   * {@link RuntimeException} in the per-iteration cap path
-   * ({@code Regression_101_server_accept_runtime_exception}) to prove {@link #acceptLoop} treats it
-   * as recoverable — log + brief back-off + keep listening — rather than letting it kill this net's
+   * Canonical constructor — package-private {@link ServerSocket}-injecting overload. A test
+   * supplies a ServerSocket whose {@code accept()} (or the accepted socket) can be made to throw a
+   * {@link RuntimeException} in the per-iteration cap path ({@code
+   * Regression_101_server_accept_runtime_exception}) to prove {@link #acceptLoop} treats it as
+   * recoverable — log + brief back-off + keep listening — rather than letting it kill this net's
    * public fan-out accept thread. In the unified preview+preprod+leios JVM one net's accept-path
    * hiccup must never drop another net's peers (#101 A3).
    */
@@ -475,7 +475,8 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
     while (running) {
       try {
         Socket socket = serverSocket.accept();
-        // MUX-7: bound concurrent connections. Beyond the cap, refuse (close) the socket rather than
+        // MUX-7: bound concurrent connections. Beyond the cap, refuse (close) the socket rather
+        // than
         // spawning unbounded per-connection threads/buffers.
         if (!connectionSlots.tryAcquire()) {
           System.err.println("relay: at connection cap (" + maxConnections + "), refusing peer");
@@ -842,8 +843,13 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
    * routing prefix</b> (the interface-id bits zeroed), because a single allocation routinely hands
    * an attacker the whole 2⁶⁴-address /64 — keying by exact IPv6 address would let them open {@link
    * #MAX_CONNECTIONS_PER_IP} connections <em>per address</em> and defeat the cap.
+   *
+   * <p><b>Shared derivation (RELAY-10):</b> this is the single source of the /64-collapse key. The
+   * node-app upstream listener ({@code RelayUpstreamListener.sourceCapKey}) delegates here rather
+   * than keeping a byte-identical copy — the <em>key</em> is shared; each caller keeps its own cap
+   * count/limit and map, so the two accept surfaces stay independent.
    */
-  static InetAddress ipCapKey(InetAddress ip) {
+  public static InetAddress ipCapKey(InetAddress ip) {
     byte[] addr = ip.getAddress();
     if (addr.length != 16) {
       return ip; // IPv4 (or any non-16-byte address): key by the exact address

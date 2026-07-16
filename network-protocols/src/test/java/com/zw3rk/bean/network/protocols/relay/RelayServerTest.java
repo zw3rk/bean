@@ -175,4 +175,35 @@ final class RelayServerTest {
       assertEquals(640, relay.maxConnections(), "20 pools → a 640-connection global cap");
     }
   }
+
+  // --- RELAY-10: the shared /64-collapse key derivation (delegated to by RelayUpstreamListener)
+  // ---
+
+  @Test
+  @Timeout(10)
+  void ipCapKeyCollapsesA64PrefixButKeepsIpv4Distinct() throws Exception {
+    // Two IPv6 addresses in the same /64 (differing only in the 64-bit interface id) must derive
+    // the SAME cap key — a single /64 allocation cannot spread across its 2⁶⁴ addresses to defeat
+    // the per-source cap.
+    InetAddress a = InetAddress.getByName("2001:db8:abcd:1234::1");
+    InetAddress sameSixtyFour = InetAddress.getByName("2001:db8:abcd:1234:ffff:ffff:ffff:ffff");
+    assertEquals(
+        RelayServer.ipCapKey(a),
+        RelayServer.ipCapKey(sameSixtyFour),
+        "two IPv6 addresses in one /64 collapse to the same cap key");
+
+    // A different /64 must derive a different key (independent cap bucket).
+    InetAddress otherSixtyFour = InetAddress.getByName("2001:db8:abcd:5678::1");
+    assertFalse(
+        RelayServer.ipCapKey(a).equals(RelayServer.ipCapKey(otherSixtyFour)),
+        "a different /64 derives a distinct cap key");
+
+    // IPv4 is keyed by its exact address — two distinct IPv4s must NOT collapse together.
+    InetAddress v4a = InetAddress.getByName("203.0.113.7");
+    InetAddress v4b = InetAddress.getByName("203.0.113.8");
+    assertEquals(v4a, RelayServer.ipCapKey(v4a), "IPv4 is keyed by its exact address");
+    assertFalse(
+        RelayServer.ipCapKey(v4a).equals(RelayServer.ipCapKey(v4b)),
+        "two distinct IPv4 addresses stay distinct cap keys");
+  }
 }

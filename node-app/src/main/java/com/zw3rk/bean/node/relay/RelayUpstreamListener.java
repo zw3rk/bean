@@ -26,12 +26,12 @@ import com.zw3rk.bean.network.protocols.handshake.HandshakeServer;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveRunner;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveServer;
+import com.zw3rk.bean.network.protocols.relay.RelayServer;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Client;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
-import java.util.Arrays;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
@@ -249,12 +249,12 @@ final class RelayUpstreamListener implements AutoCloseable {
   }
 
   /**
-   * Canonical constructor — package-private {@link ServerSocket}-injecting overload. A test supplies
-   * a ServerSocket whose {@code accept()} can be made to throw a transient {@link IOException}
-   * ({@code Regression_101_upstream_accept_transient_ioe}) to prove {@link #acceptLoop} treats a
-   * transient accept error as recoverable — log + brief back-off + keep listening — rather than as
-   * shutdown. A sibling network's FD exhaustion (EMFILE) in the same multi-net JVM must never
-   * permanently kill this net's producer dial-in (#101 A1).
+   * Canonical constructor — package-private {@link ServerSocket}-injecting overload. A test
+   * supplies a ServerSocket whose {@code accept()} can be made to throw a transient {@link
+   * IOException} ({@code Regression_101_upstream_accept_transient_ioe}) to prove {@link
+   * #acceptLoop} treats a transient accept error as recoverable — log + brief back-off + keep
+   * listening — rather than as shutdown. A sibling network's FD exhaustion (EMFILE) in the same
+   * multi-net JVM must never permanently kill this net's producer dial-in (#101 A1).
    */
   RelayUpstreamListener(
       ServerSocket serverSocket,
@@ -695,17 +695,14 @@ final class RelayUpstreamListener implements AutoCloseable {
         sourceCapKey(source), (k, cur) -> cur <= 1 ? null : cur - 1);
   }
 
+  /**
+   * The per-source cap key: IPv4 by exact address, IPv6 collapsed to its /64 routing prefix, so one
+   * allocation cannot defeat the cap by spreading across its 2⁶⁴ addresses. Delegates to the shared
+   * {@link RelayServer#ipCapKey} derivation (RELAY-10) — the same key the inbound relay accept loop
+   * uses; only the cap <em>count/limit</em> (here {@code maxActiveUpstreamConnectionsPerSource})
+   * differs, and that stays this caller's concern.
+   */
   static InetAddress sourceCapKey(InetAddress source) {
-    byte[] addr = source.getAddress();
-    if (addr.length != 16) {
-      return source;
-    }
-    byte[] prefix = addr.clone();
-    Arrays.fill(prefix, 8, 16, (byte) 0);
-    try {
-      return InetAddress.getByAddress(prefix);
-    } catch (java.net.UnknownHostException impossible) {
-      return source;
-    }
+    return RelayServer.ipCapKey(source);
   }
 }
