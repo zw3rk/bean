@@ -113,6 +113,20 @@ public final class FullNodeMain {
   /** Default mempool byte budget (4 MiB), matching cardano-node's default. */
   private static final long DEFAULT_MEMPOOL_BYTES = 4L << 20;
 
+  /**
+   * Leios mempool byte budget (M9.2 P3, §7): 24,090,112 B, selected when the Leios wire is active.
+   * Linear Leios needs a mempool ≥ {@code 2·(S_RB + S_EB-tx)} so a producer can hold both a Ranking
+   * Block's and its Endorser Block's transactions in flight (CIP-0164 §9); the deployed Musashi
+   * prototype pins {@code leiosMempoolSize = 24,090,112 B} ({@code
+   * lode/research/leios/respin-wire-2026-07.md} §certify-rule 2). Off-Leios keeps {@link
+   * #DEFAULT_MEMPOOL_BYTES} (4 MiB) unchanged — the whole enlargement is gated on {@code leiosWire
+   * != NONE}.
+   *
+   * <p>// CLAUDE: adapt on freeze — this is a Musashi PROTOTYPE value, not yet a frozen protocol
+   * parameter; re-pin when the Leios mempool-size parameter freezes (M9.2 §7, §11).
+   */
+  private static final long LEIOS_MEMPOOL_BYTES = 24_090_112L;
+
   /** Origin point for a snapshot-less (from-genesis) net — the follow + UTxO start at slot 0. */
   private static final LedgerPoint GENESIS_POINT = new LedgerPoint(0, new byte[32]);
 
@@ -286,9 +300,14 @@ public final class FullNodeMain {
             ? new EbTxStore(dbDir.resolve("eb-txs"))
             : null;
     // Relaxed mempool (witness-only) — admits a self-contained signed tx with no ledger loaded, so
-    // a
-    // client can submit and have us diffuse it; full Conway phase-1 follows a loaded snapshot.
-    Mempool mempool = Mempool.witnessesValid(DEFAULT_MEMPOOL_BYTES);
+    // a client can submit and have us diffuse it; full Conway phase-1 follows a loaded snapshot.
+    // M9.2 P3 (§7): on a Leios net size the mempool to the prototype's leiosMempoolSize (≈24 MiB) so
+    // a producer can hold a Ranking Block's AND its Endorser Block's txs in flight (CIP-0164 §9);
+    // off-Leios keeps the 4 MiB cardano-node default, unchanged. maxBytes is fixed at construction,
+    // so this one selection governs the budget through the later setFullValidation upgrade too.
+    long mempoolBytes =
+        cfg.leiosWire() != NodeConfig.LeiosWire.NONE ? LEIOS_MEMPOOL_BYTES : DEFAULT_MEMPOOL_BYTES;
+    Mempool mempool = Mempool.witnessesValid(mempoolBytes);
     // bean-index #120: on a chain past the Conway→Dijkstra fork, normalize a submitted Conway
     // 4-element tx to the native Dijkstra 3-element shape at admission, so N2N diffusion, the N2C
     // tx-monitor and the forge all serve/embed the shape the network accepts. Track the live tip
