@@ -232,7 +232,9 @@ public final class HdWallet {
    */
   @Override
   public String toString() {
-    byte[] rootPublicKey = Ed25519.derivePublicKey(rootKey.key());
+    // A = [kL]·B via the CIP-1852 scheme (D4/WALLET-2 made ExtendedKey a 64-byte kL‖kR, so the old
+    // 32-byte-seed Ed25519.derivePublicKey no longer applies) — a non-secret, stable public key.
+    byte[] rootPublicKey = Bip32Ed25519.derivePublicKey(rootKey);
     byte[] id = Blake2b.hash224(rootPublicKey);
     // First 8 bytes (16 hex chars) of the public-key hash: enough to disambiguate wallets in logs.
     return "HdWallet[pkh=" + HEX.formatHex(id, 0, 8) + "]";
