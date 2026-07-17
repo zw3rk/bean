@@ -618,6 +618,20 @@ tasks.register<JavaExec>("relayProbe") {
     }
 }
 
+// Phase-0 relay-freshness canary spike (2026-07-17 RCA): follow a network node into a fresh window
+// and log the served tip, to prove a network follow keeps a relay window fresh.
+//   gradle :node-app:relayFreshnessSpike -PspikeArgs="<host> <port> <magic> [seconds]"
+tasks.register<JavaExec>("relayFreshnessSpike") {
+    group = "verification"
+    description = "Spike: follow a network node into a fresh window; log served-tip freshness."
+    mainClass.set("com.zw3rk.bean.node.relay.RelayFreshnessSpikeMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    if (project.hasProperty("spikeArgs")) {
+        args((project.property("spikeArgs") as String).split(" "))
+    }
+}
+
 // Unified relay-fleet health probe (relay-metrics plan §C): the reusable, aggregating replacement
 // for the ad-hoc `RelayProbeMain` over `fly ssh`. In probe mode it emits per-machine TSV rows; in
 // `--aggregate` mode it reads those rows from stdin and renders the one-screen fleet table — so

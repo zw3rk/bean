@@ -103,7 +103,8 @@ public final class RelayFollower {
         }
         failed = true;
         consecutiveFailures++;
-        // Log once per escalation LEVEL (not per attempt): the first disconnect logs, repeats at the
+        // Log once per escalation LEVEL (not per attempt): the first disconnect logs, repeats at
+        // the
         // same backoff level are silent, each escalation step logs again.
         long backoff = RelayBackoff.backoffMillis(reconnectBackoffMillis, consecutiveFailures);
         if (backoff != lastLoggedBackoff) {
@@ -120,6 +121,56 @@ public final class RelayFollower {
       // ALWAYS back off before reconnecting — including after a CLEAN return (the upstream said
       // Done, or had no chain yet), not only after an exception. Reconnecting with no delay against
       // an empty/Done peer busy-loops (CPU + log spam + connection churn).
+      if (!running.getAsBoolean()) {
+        return;
+      }
+      sleep(RelayBackoff.backoffMillis(reconnectBackoffMillis, consecutiveFailures));
+    }
+  }
+
+  /**
+   * As {@link #follow(String, int, long, WindowedChainReader, BooleanSupplier, long)} but with the
+   * <b>egress</b> policy ({@link FollowPolicy#egress}): re-anchor to the upstream's LEADING TIP on
+   * (re)connect and follow forward, rather than deep-backfilling history. This is the freshness
+   * path for a NETWORK follow (2026-07-17 RCA): a crypto-free relay cannot window pre-Conway era
+   * headers (deep backfill throws {@code cannot window an unparsed header … Alonzo}), so the
+   * network follow must stay on the current-era leading tip, not sync history. Blocks for the
+   * caller's lifetime.
+   */
+  public static void followEgress(
+      String host,
+      int port,
+      long networkMagic,
+      WindowedChainReader window,
+      BooleanSupplier running,
+      long reconnectBackoffMillis) {
+    FollowDial dial =
+        new FollowDial(
+            networkMagic, HANDSHAKE_TIMEOUT_MILLIS, KEEP_ALIVE_COOKIE, /* initialProbe= */ true);
+    int consecutiveFailures = 0;
+    long lastLoggedBackoff = -1;
+    while (running.getAsBoolean()) {
+      boolean failed = false;
+      try {
+        FollowSession.followOnce(host, port, dial, window, FollowPolicy.egress(), null, running);
+      } catch (RuntimeException disconnect) {
+        if (!running.getAsBoolean()) {
+          return;
+        }
+        failed = true;
+        consecutiveFailures++;
+        long backoff = RelayBackoff.backoffMillis(reconnectBackoffMillis, consecutiveFailures);
+        if (backoff != lastLoggedBackoff) {
+          System.err.printf(
+              "relay network-follow %s:%d ended; reconnecting in %d ms (%d consecutive): %s%n",
+              host, port, backoff, consecutiveFailures, disconnect);
+          lastLoggedBackoff = backoff;
+        }
+      }
+      if (!failed) {
+        consecutiveFailures = 0;
+        lastLoggedBackoff = -1;
+      }
       if (!running.getAsBoolean()) {
         return;
       }
