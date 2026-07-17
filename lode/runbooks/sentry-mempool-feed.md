@@ -18,6 +18,31 @@ title: "Runbook - feed the bean-sentry mempool"
 > verified one. This closes the R2-poisoning gap without breaking the capture-all mission. Anchors:
 > `cloud/coordinator-cf/src/worker.ts` (`putBody`/`claim`), `RawObject`/`IngestServer`/`LocalFsObjectStore`.
 
+> **Design principle — the sentry does NO incoming validation; it accepts ANY transaction (owner
+> directive, 2026-07-17).** The capture agent MUST accept and record *every* tx it is offered off the
+> wire — **valid, invalid, malformed, conflicting, double-spending, spoofed-txid, or outright
+> adversarial** — with **no acceptance gate of any kind**. This is deliberate and load-bearing:
+> adversary nodes try to diffuse malformed/invalid txs into the network, and capturing exactly those is
+> the *point* of the sentry (a full, honest picture of the mempool as it really is on the wire).
+> Validation is a **separate, downstream, FLAG-only** concern (`sentry-validator` /
+> `sentry-dryrun-validator` → `tx_validation_result`); it never gates capture. Enforced in code — do not
+> regress: `CapturingTxConsumer.hasTx` never rejects an announced txid and swallows every policy/sink
+> error ("never let a policy hiccup abort capture"); `enforceReturnedTxBinding()` returns **`false`** so
+> "adversarial / malformed / spoofed-txid bodies" reach `receive()`; `receive()` captures even an
+> **undecodable** tx (spool fallback, `decodeStatus="undecodable"`, `VerifyStatus.UNKNOWN` — no verdict
+> at capture). The coordinator's verify-at-ingest is **content-address integrity only** (does the body
+> hash to its claimed id), never a validity check, and it returns **200** for a mismatch (routing it to
+> `quarantine/`, still captured) — so it too never drops a tx. Never add an incoming validity/allow-list
+> filter to the sentry inbound path.
+>
+> **Verified vs captured is byte-exact, so nothing legitimate is mis-quarantined (evidence, 2026-07-17).**
+> The coordinator recomputes the tx-id / block-hash in TypeScript to route canonical-vs-quarantine; a
+> divergence from bean's Java would false-quarantine a real tx. It does not: over **540 real captured
+> bodies from live R2** — **500/500 txs** (`txIdOf` ≡ `ConwayTx.txId`) and **40/40 blocks** (`blockIdOf`
+> ≡ `BlockView.headerHash`), across preprod/preview/leios/mainnet — **zero divergence**. So an honest
+> body always lands in `raw/` (canonical); `quarantine/` holds only genuine mismatches; and the
+> worst-case for a future exotic CBOR shape is fail-closed-**to-quarantine (retained)**, never dropped.
+
 **Why.** N2N TxSubmission2 is directional: the dialer pushes its mempool and the acceptor receives
 (see [bean-sentry-componentize](../plan/bean-sentry-componentize.md)). The production goal is a
 distributed sentry fleet: multiple sentries in different regions accept inbound TxSubmission2 traffic,
