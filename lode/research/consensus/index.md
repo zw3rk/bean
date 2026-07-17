@@ -14,6 +14,7 @@ title: "research/consensus/ index"
 - [Praos chain selection — the exact, source-grounded order](chain-selection.md)
 - [The recurring 150s keepalive-masked ChainSync stall (#136)](chainsync-stall-rca.md)
 - [Event-driven forge — wall-clock veto + bounded late-spin](event-driven-forge-veto.md)
+- [Cause B RCA — the all-peers ChainSync follow wedge (1–6.5 min stalls → stale-tip orphans)](follow-stall-all-peers-wedge.md)
 - [Why bean keeps losing blocks (forge + peer fragility)](forge-fragility-rca.md)
 - [Silently missed leader slots — the #101 adopt-before-forge regression (#104)](forge-missed-slots.md)
 - [Forge-on-fork orphans + deep reorgs — the fetch-under-lock stall (#125)](forge-on-fork-stall.md)

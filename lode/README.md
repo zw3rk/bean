@@ -402,6 +402,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/consensus/chain-selection.md](research/consensus/chain-selection.md) — Praos chain selection — the exact, source-grounded order
 - [research/consensus/chainsync-stall-rca.md](research/consensus/chainsync-stall-rca.md) — The recurring 150s keepalive-masked ChainSync stall (#136)
 - [research/consensus/event-driven-forge-veto.md](research/consensus/event-driven-forge-veto.md) — Event-driven forge — wall-clock veto + bounded late-spin
+- [research/consensus/follow-stall-all-peers-wedge.md](research/consensus/follow-stall-all-peers-wedge.md) — Cause B RCA — the all-peers ChainSync follow wedge (1–6.5 min stalls → stale-tip orphans)
 - [research/consensus/forge-fragility-rca.md](research/consensus/forge-fragility-rca.md) — Why bean keeps losing blocks (forge + peer fragility)
 - [research/consensus/forge-missed-slots.md](research/consensus/forge-missed-slots.md) — Silently missed leader slots — the #101 adopt-before-forge regression (#104)
 - [research/consensus/forge-on-fork-stall.md](research/consensus/forge-on-fork-stall.md) — Forge-on-fork orphans + deep reorgs — the fetch-under-lock stall (#125)
