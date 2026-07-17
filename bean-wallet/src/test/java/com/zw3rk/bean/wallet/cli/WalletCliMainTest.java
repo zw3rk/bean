@@ -1,0 +1,394 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.wallet.cli;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.crypto.Ed25519;
+import com.zw3rk.bean.wallet.core.AddressBuilder;
+import com.zw3rk.bean.wallet.core.CoinSelector;
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HexFormat;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/**
+ * CLI dispatch tests: help output per subcommand, missing/invalid arguments exit non-zero with
+ * usage, {@code --dry-run} builds but never submits, a live run submits in order, and a node
+ * rejection surfaces as exit code 2. All through a fake {@link NodeSession} — no network.
+ */
+class WalletCliMainTest {
+
+  private static final HexFormat HEX = HexFormat.of();
+
+  private static final byte[] SKEY = filled(32, 0x2a);
+  private static final byte[] VKEY = Ed25519.derivePublicKey(SKEY);
+  private static final String SELF_ADDR =
+      AddressBuilder.buildEnterpriseAddress(Blake2b.hash224(VKEY), AddressBuilder.NETWORK_TESTNET);
+  private static final String OTHER_ADDR =
+      AddressBuilder.buildEnterpriseAddress(filled(28, 0x99), AddressBuilder.NETWORK_TESTNET);
+
+  private static byte[] filled(int len, int b) {
+    byte[] out = new byte[len];
+    Arrays.fill(out, (byte) b);
+    return out;
+  }
+
+  /** A cardano-cli-shaped text-envelope signing-key file for the fixed test seed. */
+  private static Path skeyFile(Path dir) throws Exception {
+    Path f = dir.resolve("payment.skey");
+    Files.writeString(
+        f,
+        "{ \"type\": \"PaymentSigningKeyShelley_ed25519\", \"description\": \"\","
+            + " \"cborHex\": \"5820"
+            + HEX.formatHex(SKEY)
+            + "\" }");
+    return f;
+  }
+
+  /** Fake node session: canned UTxOs, records every submitted tx, scripted accept/reject. */
+  private static final class FakeSession implements NodeSession {
+    final List<CoinSelector.Utxo> utxos;
+    final List<byte[]> submitted = new ArrayList<>();
+    boolean accept = true;
+    boolean closed;
+
+    FakeSession(List<CoinSelector.Utxo> utxos) {
+      this.utxos = utxos;
+    }
+
+    @Override
+    public List<CoinSelector.Utxo> utxosAt(byte[] addressBytes) {
+      return utxos;
+    }
+
+    @Override
+    public SubmitResult submit(byte[] fullTx) {
+      submitted.add(fullTx.clone());
+      return new SubmitResult(accept, accept ? new byte[0] : new byte[] {(byte) 0x82});
+    }
+
+    @Override
+    public void close() {
+      closed = true;
+    }
+  }
+
+  private record RunResult(int exit, String out, String err) {}
+
+  private static RunResult run(WalletCliMain.NodeSessionFactory factory, String... args) {
+    ByteArrayOutputStream outBuf = new ByteArrayOutputStream();
+    ByteArrayOutputStream errBuf = new ByteArrayOutputStream();
+    int exit =
+        WalletCliMain.run(
+            args,
+            factory,
+            new PrintStream(outBuf, true, StandardCharsets.UTF_8),
+            new PrintStream(errBuf, true, StandardCharsets.UTF_8));
+    return new RunResult(
+        exit, outBuf.toString(StandardCharsets.UTF_8), errBuf.toString(StandardCharsets.UTF_8));
+  }
+
+  private static WalletCliMain.NodeSessionFactory never() {
+    return (socket, magic) -> {
+      throw new AssertionError("must not connect to a node");
+    };
+  }
+
+  private static CoinSelector.Utxo selfUtxo(long lovelace) {
+    byte[] addr = new byte[29];
+    addr[0] = 0x60;
+    System.arraycopy(Blake2b.hash224(VKEY), 0, addr, 1, 28);
+    return new CoinSelector.Utxo(filled(32, 0x11), 0, lovelace, addr);
+  }
+
+  // --- usage / help ---
+
+  @Test
+  void no_args_prints_usage_and_fails() {
+    RunResult r = run(never());
+    assertNotEquals(0, r.exit());
+    assertTrue((r.out() + r.err()).contains("send"), "usage lists subcommands");
+  }
+
+  @Test
+  void help_flag_succeeds() {
+    RunResult r = run(never(), "--help");
+    assertEquals(0, r.exit());
+    assertTrue(r.out().contains("braid"));
+    assertTrue(r.out().contains("pool"));
+  }
+
+  @Test
+  void send_help_documents_flags() {
+    RunResult r = run(never(), "send", "--help");
+    assertEquals(0, r.exit());
+    for (String flag :
+        List.of("--socket", "--magic", "--skey", "--from", "--to", "--amount", "--dry-run")) {
+      assertTrue(r.out().contains(flag), "send --help must document " + flag);
+    }
+  }
+
+  @Test
+  void braid_help_documents_flags() {
+    RunResult r = run(never(), "braid", "--help");
+    assertEquals(0, r.exit());
+    for (String flag : List.of("--socket", "--magic", "--skey", "--addr", "--count", "--amount")) {
+      assertTrue(r.out().contains(flag), "braid --help must document " + flag);
+    }
+  }
+
+  @Test
+  void pool_help_documents_reregister() {
+    RunResult r = run(never(), "pool", "--help");
+    assertEquals(0, r.exit());
+    assertTrue(r.out().contains("reregister"));
+  }
+
+  @Test
+  void unknown_subcommand_fails_with_usage() {
+    RunResult r = run(never(), "frobnicate");
+    assertNotEquals(0, r.exit());
+    assertTrue(r.err().contains("frobnicate"));
+  }
+
+  @Test
+  void send_missing_required_flag_fails_with_flag_name() {
+    RunResult r = run(never(), "send", "--to", OTHER_ADDR);
+    assertNotEquals(0, r.exit());
+    assertTrue(r.err().contains("--"), "error names a missing flag: " + r.err());
+  }
+
+  @Test
+  void send_invalid_amount_fails(@TempDir Path dir) throws Exception {
+    RunResult r =
+        run(
+            never(),
+            "send",
+            "--socket", "/tmp/x.sock",
+            "--magic", "164",
+            "--skey", skeyFile(dir).toString(),
+            "--from", SELF_ADDR,
+            "--to", OTHER_ADDR,
+            "--amount", "lots");
+    assertNotEquals(0, r.exit());
+    assertTrue(r.err().contains("--amount"));
+  }
+
+  @Test
+  void send_invalid_bech32_address_fails(@TempDir Path dir) throws Exception {
+    RunResult r =
+        run(
+            never(),
+            "send",
+            "--socket", "/tmp/x.sock",
+            "--magic", "164",
+            "--skey", skeyFile(dir).toString(),
+            "--from", SELF_ADDR,
+            "--to", "not-an-address",
+            "--amount", "2000000");
+    assertNotEquals(0, r.exit());
+    assertTrue(r.err().contains("address"), r.err());
+  }
+
+  // --- send through the fake node ---
+
+  @Test
+  void send_dry_run_builds_but_does_not_submit(@TempDir Path dir) throws Exception {
+    FakeSession session = new FakeSession(List.of(selfUtxo(10_000_000)));
+    RunResult r =
+        run(
+            (socket, magic) -> session,
+            "send",
+            "--socket", "/tmp/x.sock",
+            "--magic", "164",
+            "--skey", skeyFile(dir).toString(),
+            "--from", SELF_ADDR,
+            "--to", OTHER_ADDR,
+            "--amount", "2000000",
+            "--dry-run");
+    assertEquals(0, r.exit(), r.err());
+    assertEquals(0, session.submitted.size(), "dry-run must not submit");
+    assertTrue(r.out().contains("txid"), "dry-run still reports the txid");
+    assertTrue(r.out().contains("dry-run"));
+    assertTrue(session.closed, "session is closed");
+  }
+
+  @Test
+  void send_submits_and_reports_acceptance(@TempDir Path dir) throws Exception {
+    FakeSession session = new FakeSession(List.of(selfUtxo(10_000_000)));
+    RunResult r =
+        run(
+            (socket, magic) -> session,
+            "send",
+            "--socket", "/tmp/x.sock",
+            "--magic", "164",
+            "--skey", skeyFile(dir).toString(),
+            "--from", SELF_ADDR,
+            "--to", OTHER_ADDR,
+            "--amount", "2000000");
+    assertEquals(0, r.exit(), r.err());
+    assertEquals(1, session.submitted.size());
+    assertTrue(r.out().contains("accepted"), r.out());
+  }
+
+  @Test
+  void send_rejection_exits_2(@TempDir Path dir) throws Exception {
+    FakeSession session = new FakeSession(List.of(selfUtxo(10_000_000)));
+    session.accept = false;
+    RunResult r =
+        run(
+            (socket, magic) -> session,
+            "send",
+            "--socket", "/tmp/x.sock",
+            "--magic", "164",
+            "--skey", skeyFile(dir).toString(),
+            "--from", SELF_ADDR,
+            "--to", OTHER_ADDR,
+            "--amount", "2000000");
+    assertEquals(2, r.exit());
+    assertTrue(r.err().contains("REJECTED"), r.err());
+  }
+
+  @Test
+  void send_insufficient_funds_fails_before_submitting(@TempDir Path dir) throws Exception {
+    FakeSession session = new FakeSession(List.of(selfUtxo(1_000_000)));
+    RunResult r =
+        run(
+            (socket, magic) -> session,
+            "send",
+            "--socket", "/tmp/x.sock",
+            "--magic", "164",
+            "--skey", skeyFile(dir).toString(),
+            "--from", SELF_ADDR,
+            "--to", OTHER_ADDR,
+            "--amount", "2000000");
+    assertEquals(1, r.exit());
+    assertEquals(0, session.submitted.size());
+  }
+
+  // --- braid through the fake node ---
+
+  @Test
+  void braid_dry_run_prints_all_txids_without_submitting(@TempDir Path dir) throws Exception {
+    FakeSession session = new FakeSession(List.of(selfUtxo(100_000_000)));
+    RunResult r =
+        run(
+            (socket, magic) -> session,
+            "braid",
+            "--socket", "/tmp/x.sock",
+            "--magic", "164",
+            "--skey", skeyFile(dir).toString(),
+            "--addr", SELF_ADDR,
+            "--count", "4",
+            "--amount", "2000000",
+            "--dry-run");
+    assertEquals(0, r.exit(), r.err());
+    assertEquals(0, session.submitted.size(), "dry-run must not submit");
+    assertEquals(4, countMatches(r.out(), "txid"), "one txid line per chained tx");
+  }
+
+  @Test
+  void braid_submits_all_in_chain_order(@TempDir Path dir) throws Exception {
+    FakeSession session = new FakeSession(List.of(selfUtxo(100_000_000)));
+    RunResult r =
+        run(
+            (socket, magic) -> session,
+            "braid",
+            "--socket", "/tmp/x.sock",
+            "--magic", "164",
+            "--skey", skeyFile(dir).toString(),
+            "--addr", SELF_ADDR,
+            "--count", "4",
+            "--amount", "2000000");
+    assertEquals(0, r.exit(), r.err());
+    assertEquals(4, session.submitted.size(), "all four txs submitted");
+  }
+
+  @Test
+  void braid_stops_at_first_rejection_with_exit_2(@TempDir Path dir) throws Exception {
+    FakeSession session = new FakeSession(List.of(selfUtxo(100_000_000)));
+    session.accept = false;
+    RunResult r =
+        run(
+            (socket, magic) -> session,
+            "braid",
+            "--socket", "/tmp/x.sock",
+            "--magic", "164",
+            "--skey", skeyFile(dir).toString(),
+            "--addr", SELF_ADDR,
+            "--count", "4",
+            "--amount", "2000000");
+    assertEquals(2, r.exit());
+    assertEquals(1, session.submitted.size(), "stop at the first rejection — never hammer");
+  }
+
+  @Test
+  void braid_that_runs_dry_fails_without_submitting(@TempDir Path dir) throws Exception {
+    FakeSession session = new FakeSession(List.of(selfUtxo(5_000_000)));
+    RunResult r =
+        run(
+            (socket, magic) -> session,
+            "braid",
+            "--socket", "/tmp/x.sock",
+            "--magic", "164",
+            "--skey", skeyFile(dir).toString(),
+            "--addr", SELF_ADDR,
+            "--count", "4",
+            "--amount", "2000000");
+    assertEquals(1, r.exit());
+    assertEquals(0, session.submitted.size());
+  }
+
+  // --- pool namespace ---
+
+  @Test
+  void pool_without_subcommand_fails_with_usage() {
+    RunResult r = run(never(), "pool");
+    assertNotEquals(0, r.exit());
+    assertTrue((r.out() + r.err()).contains("reregister"));
+  }
+
+  @Test
+  void pool_reregister_help_documents_flags() {
+    RunResult r = run(never(), "pool", "reregister", "--help");
+    assertEquals(0, r.exit());
+    for (String flag : List.of("--operator", "--vrf", "--margin", "--funding-skey")) {
+      assertTrue(r.out().contains(flag), "pool reregister --help must document " + flag);
+    }
+  }
+
+  private static int countMatches(String haystack, String needle) {
+    int count = 0;
+    int idx = 0;
+    while ((idx = haystack.indexOf(needle, idx)) >= 0) {
+      count++;
+      idx += needle.length();
+    }
+    return count;
+  }
+}

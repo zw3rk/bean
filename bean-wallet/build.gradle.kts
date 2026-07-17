@@ -44,6 +44,22 @@ tasks.register<JavaExec>("walletCli") {
     }
 }
 
+// Unified headless CLI: send (single payment), braid (chained self-payments — load-gen for the
+// forge land-proof), pool reregister (wraps the proven PoolRegMain flow). Era-agnostic over N2C.
+// See lode/runbooks/bean-wallet-cli.md.
+//   gradle :bean-wallet:cli --args="send --help"        (or -PcliArgs="send --help")
+tasks.register<JavaExec>("cli") {
+    group = "application"
+    description = "bean-wallet headless CLI: send, braid, pool — pass --args=\"<subcommand> ...\""
+    mainClass.set("com.zw3rk.bean.wallet.cli.WalletCliMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    workingDir = rootProject.projectDir
+    if (project.hasProperty("cliArgs")) {
+        args((project.property("cliArgs") as String).split(" "))
+    }
+}
+
 // Stake-pool re-registration (Dijkstra-native, magic-164) — build/sign/submit a pool metadata
 // update over a bean N2C socket. Replaces the retired /tmp/leios-cli path. See
 // lode/runbooks/leios-pool-reregistration.md.

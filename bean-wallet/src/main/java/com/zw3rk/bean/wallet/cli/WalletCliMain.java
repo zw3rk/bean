@@ -1,0 +1,334 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.wallet.cli;
+
+import com.zw3rk.bean.wallet.core.Bech32;
+import com.zw3rk.bean.wallet.core.CoinSelector;
+import com.zw3rk.bean.wallet.reg.PoolRegMain;
+import com.zw3rk.bean.wallet.reg.TextEnvelope;
+import java.io.PrintStream;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.HexFormat;
+import java.util.List;
+
+/**
+ * The unified headless bean-wallet CLI: {@code bean-wallet <subcommand>} with {@code send} (single
+ * payment), {@code braid} (a pre-computed chain of self-payments — the load-gen shape for the
+ * forge land-proof), and the {@code pool} namespace wrapping the proven pool re-registration flow.
+ * Era-agnostic by construction: txs are built Conway-shaped and the node reshapes at mempool
+ * admission on a Dijkstra tip, so this works on magic-164 where a stock cardano-cli cannot.
+ *
+ * <p>Gradle entrypoint: {@code gradle :bean-wallet:cli --args="send --help"}. Exit codes: 0 =
+ * success (including {@code --dry-run}), 1 = usage/build error, 2 = the node rejected a submit.
+ */
+public final class WalletCliMain {
+
+  private static final HexFormat HEX = HexFormat.of();
+
+  /** Default flat fee (lovelace) — a testnet-sane fixed fee well above min-fee for these shapes. */
+  static final long DEFAULT_FEE = 200_000;
+
+  private WalletCliMain() {}
+
+  /** Opens {@link NodeSession}s; swapped for a fake in unit tests. */
+  @FunctionalInterface
+  public interface NodeSessionFactory {
+    NodeSession connect(Path socket, long magic) throws Exception;
+  }
+
+  public static void main(String[] args) {
+    System.exit(run(args, BeanNodeSession::connect, System.out, System.err));
+  }
+
+  /** Dispatch; returns the process exit code (testable — no {@code System.exit} in here). */
+  static int run(String[] args, NodeSessionFactory factory, PrintStream out, PrintStream err) {
+    if (args.length == 0) {
+      usage(err);
+      return 1;
+    }
+    String[] rest = Arrays.copyOfRange(args, 1, args.length);
+    return switch (args[0]) {
+      case "--help", "-h", "help" -> {
+        usage(out);
+        yield 0;
+      }
+      case "send" -> command(rest, factory, out, err, WalletCliMain::sendUsage, WalletCliMain::send);
+      case "braid" ->
+          command(rest, factory, out, err, WalletCliMain::braidUsage, WalletCliMain::braid);
+      case "pool" -> pool(rest, out, err);
+      default -> {
+        err.println("unknown subcommand: " + args[0]);
+        usage(err);
+        yield 1;
+      }
+    };
+  }
+
+  // --- shared command plumbing ---
+
+  @FunctionalInterface
+  private interface Command {
+    int run(CliArgs a, NodeSessionFactory factory, PrintStream out) throws Exception;
+  }
+
+  /** Help interception + uniform error handling: usage errors and build failures exit 1. */
+  private static int command(
+      String[] rest,
+      NodeSessionFactory factory,
+      PrintStream out,
+      PrintStream err,
+      java.util.function.Consumer<PrintStream> usage,
+      Command body) {
+    if (Arrays.asList(rest).contains("--help")) {
+      usage.accept(out);
+      return 0;
+    }
+    try {
+      return body.run(new CliArgs(rest), factory, out);
+    } catch (IllegalArgumentException e) {
+      err.println("error: " + e.getMessage());
+      usage.accept(err);
+      return 1;
+    } catch (RejectedException e) {
+      err.println(e.getMessage());
+      return 2;
+    } catch (Exception e) {
+      err.println("error: " + e.getMessage());
+      return 1;
+    }
+  }
+
+  /** A node-side submit rejection — mapped to exit code 2 (distinct from build/usage errors). */
+  private static final class RejectedException extends RuntimeException {
+    RejectedException(String message) {
+      super(message);
+    }
+  }
+
+  private static byte[] decodeAddr(String flag, String bech32) {
+    Bech32.Bech32Data decoded = Bech32.decode(bech32);
+    if (decoded == null) {
+      throw new IllegalArgumentException(flag + " is not a valid bech32 address: " + bech32);
+    }
+    return decoded.data();
+  }
+
+  private static String ada(long lovelace) {
+    return String.format("%.6f ADA", lovelace / 1_000_000.0);
+  }
+
+  // --- send ---
+
+  private static int send(CliArgs a, NodeSessionFactory factory, PrintStream out) throws Exception {
+    Path socket = Path.of(a.require("--socket"));
+    long magic = a.longValue("--magic");
+    byte[] skey = TextEnvelope.ed25519SecretKey(Path.of(a.require("--skey")));
+    String fromBech = a.require("--from");
+    byte[] from = decodeAddr("--from", fromBech);
+    byte[] to = decodeAddr("--to", a.require("--to"));
+    long amount = a.longValue("--amount");
+    long fee = a.longValue("--fee", DEFAULT_FEE);
+    boolean dryRun = a.has("--dry-run");
+
+    try (NodeSession session = factory.connect(socket, magic)) {
+      List<CoinSelector.Utxo> utxos = session.utxosAt(from);
+      long total = utxos.stream().mapToLong(CoinSelector.Utxo::lovelace).sum();
+      out.printf("from %s: %d UTxO(s), total %s%n", fromBech, utxos.size(), ada(total));
+
+      PaymentTxBuilder.BuiltTx tx = PaymentTxBuilder.buildSend(utxos, from, to, amount, fee, skey);
+      report(out, tx);
+
+      if (dryRun) {
+        out.println("dry-run: not submitting");
+        return 0;
+      }
+      submitOrThrow(session, tx, out, "");
+      return 0;
+    }
+  }
+
+  // --- braid ---
+
+  private static int braid(CliArgs a, NodeSessionFactory factory, PrintStream out)
+      throws Exception {
+    Path socket = Path.of(a.require("--socket"));
+    long magic = a.longValue("--magic");
+    byte[] skey = TextEnvelope.ed25519SecretKey(Path.of(a.require("--skey")));
+    String addrBech = a.require("--addr");
+    byte[] addr = decodeAddr("--addr", addrBech);
+    int count = a.intValue("--count");
+    long amount = a.longValue("--amount");
+    long fee = a.longValue("--fee", DEFAULT_FEE);
+    boolean dryRun = a.has("--dry-run");
+
+    try (NodeSession session = factory.connect(socket, magic)) {
+      List<CoinSelector.Utxo> utxos = session.utxosAt(addr);
+      long total = utxos.stream().mapToLong(CoinSelector.Utxo::lovelace).sum();
+      out.printf("addr %s: %d UTxO(s), total %s%n", addrBech, utxos.size(), ada(total));
+
+      // The whole chain is built (and every txid known) before anything is submitted.
+      List<PaymentTxBuilder.BuiltTx> chain =
+          PaymentTxBuilder.buildBraid(utxos, addr, count, amount, fee, skey);
+      for (int i = 0; i < chain.size(); i++) {
+        PaymentTxBuilder.BuiltTx tx = chain.get(i);
+        out.printf(
+            "tx %d/%d txid %s  spends %s#%d  chain->%s  pay %s  fee %s%n",
+            i + 1,
+            chain.size(),
+            HEX.formatHex(tx.txId()),
+            HEX.formatHex(tx.inputs().get(0).txId()),
+            tx.inputs().get(0).index(),
+            ada(tx.outputs().get(0).lovelace()),
+            ada(tx.outputs().get(1).lovelace()),
+            ada(tx.fee()));
+      }
+
+      if (dryRun) {
+        out.println("dry-run: not submitting");
+        return 0;
+      }
+      for (int i = 0; i < chain.size(); i++) {
+        submitOrThrow(session, chain.get(i), out, String.format(" %d/%d", i + 1, chain.size()));
+      }
+      return 0;
+    }
+  }
+
+  /** Submit one tx; print acceptance or throw {@link RejectedException} (exit 2, stop the chain). */
+  private static void submitOrThrow(
+      NodeSession session, PaymentTxBuilder.BuiltTx tx, PrintStream out, String tag) {
+    NodeSession.SubmitResult result = session.submit(tx.fullTx());
+    if (result.accepted()) {
+      out.printf("SUBMITTED%s (accepted): txid %s%n", tag, HEX.formatHex(tx.txId()));
+    } else {
+      throw new RejectedException(
+          String.format(
+              "REJECTED%s: txid %s reason %s",
+              tag, HEX.formatHex(tx.txId()), HEX.formatHex(result.reasonCbor())));
+    }
+  }
+
+  private static void report(PrintStream out, PaymentTxBuilder.BuiltTx tx) {
+    out.println("txid: " + HEX.formatHex(tx.txId()));
+    for (var in : tx.inputs()) {
+      out.printf("  in : %s#%d%n", HEX.formatHex(in.txId()), in.index());
+    }
+    for (var o : tx.outputs()) {
+      out.printf("  out: %s  %s%n", HEX.formatHex(o.address()), ada(o.lovelace()));
+    }
+    out.printf("  fee: %s%n", ada(tx.fee()));
+    out.printf("signed tx (%d bytes): %s%n", tx.fullTx().length, HEX.formatHex(tx.fullTx()));
+  }
+
+  // --- pool namespace ---
+
+  private static int pool(String[] rest, PrintStream out, PrintStream err) {
+    if (rest.length == 0) {
+      poolUsage(err);
+      return 1;
+    }
+    if (rest[0].equals("--help") || rest[0].equals("help")) {
+      poolUsage(out);
+      return 0;
+    }
+    if (!rest[0].equals("reregister")) {
+      err.println("unknown pool subcommand: " + rest[0]);
+      poolUsage(err);
+      return 1;
+    }
+    String[] regArgs = Arrays.copyOfRange(rest, 1, rest.length);
+    if (Arrays.asList(regArgs).contains("--help")) {
+      poolReregisterUsage(out);
+      return 0;
+    }
+    // Mechanical delegation to the proven flow — behavior (including its own exit codes on
+    // failure/rejection) is unchanged; :bean-wallet:poolReregister drives the same main.
+    PoolRegMain.main(regArgs);
+    return 0;
+  }
+
+  // --- usage texts ---
+
+  private static void usage(PrintStream s) {
+    s.println("bean-wallet — headless CLI for cardano-bean (era-agnostic, N2C over unix socket)");
+    s.println();
+    s.println("  bean-wallet send   --socket <p> --magic <n> --skey <payment.skey>");
+    s.println("                     --from <addr> --to <addr> --amount <lovelace>");
+    s.println("                     [--fee <lovelace>] [--dry-run]");
+    s.println("  bean-wallet braid  --socket <p> --magic <n> --skey <payment.skey>");
+    s.println("                     --addr <self> --count <n> --amount <lovelace>");
+    s.println("                     [--fee <lovelace>] [--dry-run]");
+    s.println("  bean-wallet pool reregister <flags>   (see: pool reregister --help)");
+    s.println();
+    s.println("  <subcommand> --help for details. Exit: 0 ok, 1 usage/build error, 2 rejected.");
+  }
+
+  private static void sendUsage(PrintStream s) {
+    s.println("bean-wallet send — build, sign and submit a single payment over N2C");
+    s.println();
+    s.println("  --socket <path>      node N2C unix socket");
+    s.println("  --magic <n>          network magic (preview 2, preprod 1, leios 164)");
+    s.println("  --skey <file>        cardano-cli payment signing key (text envelope)");
+    s.println("                       must own --from (vkey-hash check before signing)");
+    s.println("  --from <bech32>      source address (UTxOs queried, change returned here)");
+    s.println("  --to <bech32>        recipient address (output 0)");
+    s.println("  --amount <lovelace>  amount to send");
+    s.println("  --fee <lovelace>     flat fee (default " + DEFAULT_FEE + ")");
+    s.println("  --dry-run            build + print txid/tx, do not submit");
+  }
+
+  private static void braidUsage(PrintStream s) {
+    s.println("bean-wallet braid — a chain of self-payments, each spending the previous output 0");
+    s.println();
+    s.println("  tx_1 spends the largest UTxO at --addr; every tx_i pays --amount to --addr");
+    s.println("  (output 1) and rolls the remainder forward as output 0, which tx_{i+1} spends.");
+    s.println("  All txids are computed locally, so the chain is built before any submit.");
+    s.println();
+    s.println("  --socket <path>      node N2C unix socket");
+    s.println("  --magic <n>          network magic (preview 2, preprod 1, leios 164)");
+    s.println("  --skey <file>        cardano-cli payment signing key owning --addr");
+    s.println("  --addr <bech32>      the self address");
+    s.println("  --count <n>          number of chained txs");
+    s.println("  --amount <lovelace>  self-payment per tx");
+    s.println("  --fee <lovelace>     flat fee per tx (default " + DEFAULT_FEE + ")");
+    s.println("  --dry-run            build + print all txids, do not submit");
+  }
+
+  private static void poolUsage(PrintStream s) {
+    s.println("bean-wallet pool — stake-pool operations");
+    s.println();
+    s.println("  bean-wallet pool reregister <flags>   re-register (update) a stake pool");
+    s.println("  see: bean-wallet pool reregister --help");
+  }
+
+  private static void poolReregisterUsage(PrintStream s) {
+    s.println("bean-wallet pool reregister — build/sign/submit a pool_registration update");
+    s.println("(delegates to the proven PoolRegMain flow; also: gradle :bean-wallet:poolReregister)");
+    s.println();
+    s.println("  --socket <p> --magic <n>");
+    s.println("  --input <txidHex#ix> --input-value <lovelace>   (or --funding-addr <bech32>)");
+    s.println("  --change-addr <bech32> --fee <lovelace>");
+    s.println("  --operator <hex28> --vrf <hex32> --pledge <n> --cost <n> --margin <num>/<den>");
+    s.println("  --reward-account <hex29> --owner <hex28>[,...] --relay <port>:<dns>[,...]");
+    s.println("  --metadata-url <url> --metadata-hash <hex32>");
+    s.println("  --funding-skey <file> --sign-key <file>[,...]");
+    s.println("  [--ttl <slot> | --ttl-from-tip <slots>] [--dry-run]");
+    s.println();
+    s.println("  see lode/runbooks/leios-pool-reregistration.md for the full method");
+  }
+}
