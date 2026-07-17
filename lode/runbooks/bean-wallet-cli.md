@@ -100,5 +100,21 @@ Flags + the full method (metadata hash, relays, owner keys, verification):
 
 ## History
 
-- 2026-07-17: first live braid smoke on Musashi (magic 164) — see
-  leios-pool-reregistration.md §History for the funding-frontier context.
+- 2026-07-17: **first live braid smoke on Musashi (magic 164)** — a 4-tx braid
+  from the BEAN1 frontier (`addr_test1vq06amqepfyc70ulay23rj08dvfvqltafuj3sn2nvvzrj7g96tj2v`,
+  vkey→addr binding verified `1faeec19…3979` before signing), amount 2 ADA,
+  fee 0.2 ADA, tx_1 spending the 9239.32-ADA `2892ffa4…#0` frontier:
+  - txids (all 4 ACCEPTED over N2C, node reshaped `shape=3el` at admission):
+    `6661f69494f98c5da5fb37131dad7490695bef8494e2d08aea20328a0730fb49` →
+    `26b3523e459f173e8a3d024273d6c86334ea4ebd4e31bce5d425824f6cb56183` →
+    `308c5bb8c9e27e40121bbdedd35c5341ae099222f4beebf6bc12b6d156fa8348` →
+    `e68bfc7b2a43944c9935c5301ac7370a5eb9356618a052ab6d7c9238d73f63af`.
+  - all 4 landed in **bean's own forged block 58754** (slot 1435073, hash
+    `c42c0a70d13969ca003c1c0ffc820c2cd5740b5940ea763b30f3f23574d96041`):
+    node log `⚒️ block 58754 carried 4 tx(s)` + `[mempool] REMOVE n=4
+    (drained/landed) size→0`; kleioscan confirms `block_no=58754`,
+    `tx_count=4`, `fee=200000`, `deposit=0` per tx.
+  - post-state exact: final chain output `e68bfc7b…#0` = 9230.518824 ADA live,
+    the four 2-ADA payments live, every intermediate chain output spent —
+    total moved down by exactly the 4×0.2-ADA fees. Re-proves the forge
+    land-path end-to-end on bean's own tooling.
