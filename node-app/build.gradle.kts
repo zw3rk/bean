@@ -247,6 +247,22 @@ tasks.register<JavaExec>("downloadSnapshot") {
     }
 }
 
+// Cause-B follow-stall reproduction probe (fix/follow-stall-stale-forge RCA): drive the exact
+// production pipelined ChainSync consume path (tcpFactory + ChainSyncPipeline + pipelinedReceive)
+// against live peers with full message-level tracing, to pin the all-peers-frozen wedge the
+// producer logs cannot explain (thread-dump evidence 2026-07-17).
+//   gradle :node-app:followStallProbe \
+//     -PprobeArgs="--magic 2 --minutes 9 --out /tmp/probe.log --peers host:port,host:port"
+tasks.register<JavaExec>("followStallProbe") {
+    group = "application"
+    description = "Trace the live pipelined ChainSync window against real peers (Cause-B RCA)."
+    mainClass.set("com.zw3rk.bean.node.FollowStallProbeMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    if (project.hasProperty("probeArgs")) {
+        args((project.property("probeArgs") as String).split(" "))
+    }
+}
+
 // N2C staking-query cross-check capture tool (n2c-staking-queries I6): connect to a node's N2C
 // socket (a stock cardano-node oracle, or a running bean), run the nine staking LSQ queries, and
 // write each reply's raw MsgResult payload CBOR (binary + hex) to an output dir — the goldens the
