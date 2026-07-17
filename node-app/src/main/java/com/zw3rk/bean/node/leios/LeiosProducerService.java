@@ -159,7 +159,24 @@ public final class LeiosProducerService {
   /** Counters for the live log (visible in the devnet gate). */
   private final AtomicLong ebsForged = new AtomicLong();
 
+  /**
+   * Peer EBs whose tx closure bean acquired — the {@code EBs … received} status gauge. Incremented
+   * by the CIP-wire sink ({@link #sink()}'s {@code ebFetched}) AND by demo-wire closure deposits
+   * into the relay store ({@link #countingDemoObserver}; the path Musashi actually runs). Before
+   * the 2026-07-17 EB-fetch RCA only the CIP path counted, so the line read {@code received=0}
+   * forever on a demo-wire net while closures demonstrably flowed — a false "fetch is dead".
+   */
   private final AtomicLong ebsReceived = new AtomicLong();
+
+  /** Announce slots already counted into {@link #ebsReceived} via the demo wire (dedup). */
+  private final Set<Long> demoClosureCountedSlots = ConcurrentHashMap.newKeySet();
+
+  /**
+   * Announce slots of EBs bean forged itself and mirrored into the demo store ({@link
+   * #mirrorForgedEbToDemo}) — their {@code putTxs} must not count as "received". Bounded by the
+   * (rare, overflow-only) local EB forge rate.
+   */
+  private final Set<Long> selfForgedAnnounceSlots = ConcurrentHashMap.newKeySet();
 
   private final AtomicLong votesCast = new AtomicLong();
 
@@ -478,6 +495,9 @@ public final class LeiosProducerService {
   public synchronized LeiosRelayStore enableDemoWire() {
     if (demoStore == null) {
       demoStore = new LeiosRelayStore();
+      // Count demo-wire closure deposits into the `EBs received` gauge from the start (the store's
+      // observer may be re-set later by setEbTxObserver, which re-installs the counting wrapper).
+      demoStore.setEbTxObserver(countingDemoObserver(this.ebTxObserver));
     }
     return demoStore;
   }
@@ -491,8 +511,26 @@ public final class LeiosProducerService {
   public synchronized void setEbTxObserver(EbTxSlotObserver observer) {
     this.ebTxObserver = observer == null ? EbTxSlotObserver.NONE : observer;
     if (demoStore != null) {
-      demoStore.setEbTxObserver(this.ebTxObserver);
+      // Wrap with the received-EB counting observer (2026-07-17 RCA): a demo-wire closure deposit
+      // IS a received EB; forwarding the raw observer here silently un-wired the status gauge.
+      demoStore.setEbTxObserver(countingDemoObserver(this.ebTxObserver));
     }
+  }
+
+  /**
+   * Compose the demo store's EB-tx observer: count the closure into the {@code EBs … received}
+   * status gauge (once per announce slot; self-forged mirrors excluded), then forward to {@code
+   * next} (the #193 durable persist). The demo-wire relay-store deposit is the single choke point
+   * every peer-fetched closure passes — the standing {@code LeiosEbFollower} follow AND the WP9
+   * targeted cert-block fetch — so counting here keeps the gauge truthful on a demo-wire net.
+   */
+  private EbTxSlotObserver countingDemoObserver(EbTxSlotObserver next) {
+    return (slot, txs) -> {
+      if (!selfForgedAnnounceSlots.contains(slot) && demoClosureCountedSlots.add(slot)) {
+        ebsReceived.incrementAndGet();
+      }
+      next.onEbTxs(slot, txs);
+    };
   }
 
   /** Current committee size (members covering σ_c of stake). Reflects the latest refresh. */
@@ -1027,6 +1065,8 @@ public final class LeiosProducerService {
     if (ds == null) {
       return;
     }
+    // Record BEFORE putTxs so the counting observer never counts our own mirror as "received".
+    selfForgedAnnounceSlots.add(slot);
     DemoLeiosFetch.Block demoBlock = toDemoBlock(eb);
     DemoPoint point = new DemoPoint(slot, demoBlock.computeEbHash());
     ds.putEb(point, demoBlock);
