@@ -120,6 +120,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [handoff/2026-07-13-preview-adoption-diffusion-reach.md](handoff/2026-07-13-preview-adoption-diffusion-reach.md) — Preview adoption RCA — diffusion-reach, not a code/nonce defect
 - [handoff/2026-07-16-deferred-workstreams.md](handoff/2026-07-16-deferred-workstreams.md) — Deferred remediation workstreams (post-landing)
 - [handoff/2026-07-16-remediation-landing.md](handoff/2026-07-16-remediation-landing.md) — Remediation landing handoff — `remediation/priority-2`
+- [handoff/2026-07-17-relay-freshness-diffusion.md](handoff/2026-07-17-relay-freshness-diffusion.md) — Handoff to the relay agent — swarm freshness / diffusion (preview :3001 first)
 - [plan/adoption-latency.md](plan/adoption-latency.md) — Producer adoption latency — keep the forge tip fresh
 - [plan/anchor-reresolution-reasons.md](plan/anchor-reresolution-reasons.md) — Anchor re-resolution + UNFETCHABLE reasons — plan
 - [plan/bean-cnt-dex-analytics.md](plan/bean-cnt-dex-analytics.md) — bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mempool

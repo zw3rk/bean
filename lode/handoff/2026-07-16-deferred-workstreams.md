@@ -70,19 +70,23 @@ blocks too. 30/30 coordinator tests green; health smoke green. (Added `CborReade
 `mempoolObservedSql` now exposes an additive `have_verified_body` gated on `tx_id IN (SELECT tx_id
 FROM sentry.tx_identity)` — the enricher's VERIFIED tx set (mismatches quarantined, never written) —
 leaving `have_body` byte-identical so the CNT/DEX gate + `public-mempool-recheck` are unaffected.
-65/65 panels tests green. **NOT deployed** (would break `/v1/mempool` on a missing table). One-shot
-runner: **`scripts/sentry-deploy-verified-body.sh`** (shellcheck-clean) — applies the schema, optionally
-bootstrap-loads a `tx_identity.jsonl`, verifies the table, and (with `DEPLOY_API=1`) `wrangler deploy`s
-sentry-api-cf, in the right order. Run it with the CH write password:
-`CLICKHOUSE_HTTP_PASSWORD=… TX_IDENTITY_JSONL=… DEPLOY_API=1 scripts/sentry-deploy-verified-body.sh`.
-The one step it can't script: **redeploy the JVM enricher** (`EnricherMain`, colmena/manual) so its
-post-quarantine-split output keeps `tx_identity` verified-only and the ongoing loader ships those rows
-(this is also what makes the landed quarantine core live). I hold only `sentry_ro`, so the CH-write +
-enricher redeploy are the owner's to run.
+65/65 panels tests green. **DEPLOYED + LIVE** (`deploy/sentry-api-cf/20260717T054919Z`, CF version
+`239a4a6a`, sentry.kalxas.com). The gate turned out to be a non-issue: `sentry.tx_identity` **already
+exists** on the ingest box (`ingest.kalxas.com`), fed by the running `sentry-enricher.service` + loaded
+by `sentry-ch-load.service` — 20,610 rows, all `decoded=true`, i.e. **already verified-only** (the
+enricher only ever enriched content-address MATCHES; mismatches were never written, and undecodable
+rows carry an empty `tx_id` that can't false-match a real mempool txid). Validated against the live
+ClickHouse: recent preprod/preview mempool txs return `have_body=1, have_verified_body=1`.
+`scripts/sentry-deploy-verified-body.sh` remains for a from-scratch box (schema apply + bootstrap +
+gated deploy) but was not needed here — the table was already present.
 
-**Enricher core deploy** — the quarantine core (landed) goes live when the **JVM enricher**
-(`EnricherMain`, colmena/manual on the ingest box) is redeployed by the owner; that same redeploy is
-step (3) above.
+**Enricher core redeploy — now OPTIONAL / low-value.** The landed `CoordinatorEnricher` quarantine
+record is superseded by the deployed **coordinator verify-at-ingest**: raw/ R2 keys now only ever hold
+verified bodies, so the enricher (which fetches raw/) never hits its own Mismatch path going forward.
+The redeploy would only add a downstream forensics log for bodies that bypass the coordinator (or
+pre-deploy historical raw/ objects) — defense-in-depth, activatable later via colmena; not required for
+`have_verified_body` (correct off the already-verified `tx_identity`) nor for the ingest gate (the
+coordinator catches mismatches upstream).
 
 ## 2. Enforce-flip soak (B1–B6) — DONE (evidence produced); the FLIP stays owner-gated
 
