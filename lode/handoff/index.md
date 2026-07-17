@@ -31,3 +31,4 @@ title: "handoff/ index"
 - [Deferred remediation workstreams (post-landing)](2026-07-16-deferred-workstreams.md)
 - [Remediation landing handoff — `remediation/priority-2`](2026-07-16-remediation-landing.md)
 - [Handoff to the relay agent — swarm freshness / diffusion (preview :3001 first)](2026-07-17-relay-freshness-diffusion.md)
+- [Repository boundaries and lean architecture review — handoff](2026-07-17-repository-boundaries-and-lean-architecture.md)

@@ -121,6 +121,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [handoff/2026-07-16-deferred-workstreams.md](handoff/2026-07-16-deferred-workstreams.md) — Deferred remediation workstreams (post-landing)
 - [handoff/2026-07-16-remediation-landing.md](handoff/2026-07-16-remediation-landing.md) — Remediation landing handoff — `remediation/priority-2`
 - [handoff/2026-07-17-relay-freshness-diffusion.md](handoff/2026-07-17-relay-freshness-diffusion.md) — Handoff to the relay agent — swarm freshness / diffusion (preview :3001 first)
+- [handoff/2026-07-17-repository-boundaries-and-lean-architecture.md](handoff/2026-07-17-repository-boundaries-and-lean-architecture.md) — Repository boundaries and lean architecture review — handoff
 - [plan/adoption-latency.md](plan/adoption-latency.md) — Producer adoption latency — keep the forge tip fresh
 - [plan/anchor-reresolution-reasons.md](plan/anchor-reresolution-reasons.md) — Anchor re-resolution + UNFETCHABLE reasons — plan
 - [plan/bean-cnt-dex-analytics.md](plan/bean-cnt-dex-analytics.md) — bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mempool
@@ -357,6 +358,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-07-15-unified-relay-intra-fleet-churn.md](reports/2026-07-15-unified-relay-intra-fleet-churn.md) — #101 unified relay (v39): intra-fleet BlockFetch churn → preview fan-out starvation
 - [reports/2026-07-16-b1b6-strict-decode-preprod-soak.md](reports/2026-07-16-b1b6-strict-decode-preprod-soak.md) — B1–B6 strict-decode soak vs a real preprod ImmutableDb
 - [reports/2026-07-16-relay-backlog-closure.md](reports/2026-07-16-relay-backlog-closure.md) — 2026-07-16-relay-backlog-closure.md
+- [reports/2026-07-17-repository-boundaries-and-lean-architecture.md](reports/2026-07-17-repository-boundaries-and-lean-architecture.md) — Repository boundaries and lean architecture
 - [reports/bean-index-query-profile/20260629T213932Z-query2/README.md](reports/bean-index-query-profile/20260629T213932Z-query2/README.md) — bean-index query profile 20260629T213932Z-query2
 - [reports/bean-index-query-profile/20260630Treadfix-final/README.md](reports/bean-index-query-profile/20260630Treadfix-final/README.md) — bean-index query profile 20260630Treadfix-final
 - [reports/bean-index-query-profile/20260630Trocksdb-promotion-8a9743336-query-s50-w10/README.md](reports/bean-index-query-profile/20260630Trocksdb-promotion-8a9743336-query-s50-w10/README.md) — bean-index query profile 20260630Trocksdb-promotion-8a9743336-query-s50-w10
