@@ -11,7 +11,7 @@ date: 2026-07-17
 - Review branch: review/architecture-extraction-2026-07-17.
 - Review worktree: /Users/angerman/Projects/iohk/bean-architecture-extraction-review.
 - Evidence baseline: full review at c2c1b1ce2d024e026e8a33db5b5b84955aa1c376, reconciled through
-  current master c90c88ed3a00e4a1b7d32bb8c56f9e945b9518f1.
+  current master 27453aa06d557356c23259c5d205e54ca6e27a6d.
 - Scope was read-only analysis plus documentation. No production/test code, build configuration,
   deployment configuration, live service, or infrastructure state was changed.
 - The report and this handoff are not merged or pushed by this handoff.

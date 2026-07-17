@@ -7,9 +7,10 @@ date: 2026-07-17
 # Repository boundaries and lean architecture
 
 **Review basis:** the full review began at local master c2c1b1ce2d024e026e8a33db5b5b84955aa1c376
-and was reconciled through current master c90c88ed3a00e4a1b7d32bb8c56f9e945b9518f1. The intervening
-commits add a follow-stall probe, first-fire watchdog escalation, its regression, RCA, and producer
-deployment pins; they do not change the repository boundary or Gradle project graph. This was a static
+and was reconciled through current master 27453aa06d557356c23259c5d205e54ca6e27a6d. The intervening
+commits add a follow-stall probe, first-fire watchdog escalation, its regression, RCA, producer
+deployment pins, and a Leios demo-wire closure metric/test; they do not change the repository boundary
+or Gradle project graph. This was a static
 architecture, dependency, history, build, packaging, CI, and operations review. It did not change
 production or test code and did not exercise or alter live infrastructure.
 
@@ -84,9 +85,9 @@ co-change alone.
 | Measure | Current master |
 |---|---:|
 | Gradle subprojects | 29 |
-| Main Java files / lines | 1,148 / 246,710 |
-| src/test Java files / lines | 1,332 / 255,063 (excludes property/integration source sets) |
-| Main Java lines in node-app + bean-index | 134,143 (54.4% of main Java) |
+| Main Java files / lines | 1,148 / 246,750 |
+| src/test Java files / lines | 1,333 / 255,286 (excludes property/integration source sets) |
+| Main Java lines in node-app + bean-index | 134,183 (54.4% of main Java) |
 | Production Java files at least 1,000 lines | 24 |
 | Makefile | 707 lines, 136 documented targets |
 | Shell scripts under scripts/ | 141 files, about 32,955 lines |
@@ -155,8 +156,8 @@ c2c1b1ce2, the unique full-history commit set touching the proposed Kalxas paths
 which 82 also touched retained core paths (9.7%); since 2026-06-25 it was 519 and 13 (2.5%). For
 bean-index plus its bridge the corresponding full-history count was 582 and 70 (12.0%), while the most
 recent 1,000-commit category window was 73 and 3 (4.1%). Counts use unique hashes from git log
---format=%H -- <path-group>, sorted and intersected; merge hashes count once. The c90 delta did not
-touch Kalxas paths. These are cadence proxies, not stability proof. The remaining cross changes are the
+--format=%H -- <path-group>, sorted and intersected; merge hashes count once. The c90-to-27453aa06
+delta did not touch Kalxas paths. These are cadence proxies, not stability proof. The remaining cross changes are the
 important ones: Leios wire changes, TxSubmission2 capture behavior, network decode tolerance, and
 ledger/index correctness. A repository split must replace monorepo atomicity with compatibility CI.
 
