@@ -144,6 +144,56 @@ public final class RelayFollower {
       WindowedChainReader window,
       BooleanSupplier running,
       long reconnectBackoffMillis) {
+    followLoop(
+        host, port, networkMagic, window, running, reconnectBackoffMillis, FollowPolicy.egress());
+  }
+
+  /**
+   * Recent blocks a network follow keeps in FULL (hot window) so the relay can re-serve their
+   * bodies; older ones are header-only (bodies on demand) — mirrors {@link RelaySwarm}.
+   */
+  private static final int NETWORK_FOLLOW_HOT_WINDOW_BLOCKS = 600;
+
+  /**
+   * A relay-side <b>network</b> follow of a public node (the bootstrap), keeping the served window
+   * FRESH between the producer's block-pushes (2026-07-17 freshness RCA: the window was filled only
+   * by the forge-triggered push, so it froze between forges and a network leader could not
+   * intersect it to adopt bean's block). Uses the <b>shared-window swarm policy</b> ({@link
+   * FollowPolicy#swarm}) — exactly how {@link RelaySwarm} co-writes the window with the block-push:
+   * it re-anchors to the canonical LEADING TIP when the window falls behind and rolls forward, but
+   * NEVER wipes to origin and yields rollback authority to the producer feed. So it coexists with
+   * the egress block-push (bean's forged blocks extend the fresh canonical tip) rather than
+   * fighting it. deepBackfill=0 keeps it on the current era (no pre-Conway/Alonzo backfill). Blocks
+   * for the caller's lifetime.
+   */
+  public static void followNetwork(
+      String host,
+      int port,
+      long networkMagic,
+      WindowedChainReader window,
+      BooleanSupplier running,
+      long reconnectBackoffMillis) {
+    followLoop(
+        host,
+        port,
+        networkMagic,
+        window,
+        running,
+        reconnectBackoffMillis,
+        FollowPolicy.swarm(NETWORK_FOLLOW_HOT_WINDOW_BLOCKS));
+  }
+
+  /**
+   * Shared reconnect loop for the current-era follows (egress / network), parameterised by policy.
+   */
+  private static void followLoop(
+      String host,
+      int port,
+      long networkMagic,
+      WindowedChainReader window,
+      BooleanSupplier running,
+      long reconnectBackoffMillis,
+      FollowPolicy policy) {
     FollowDial dial =
         new FollowDial(
             networkMagic, HANDSHAKE_TIMEOUT_MILLIS, KEEP_ALIVE_COOKIE, /* initialProbe= */ true);
@@ -152,7 +202,7 @@ public final class RelayFollower {
     while (running.getAsBoolean()) {
       boolean failed = false;
       try {
-        FollowSession.followOnce(host, port, dial, window, FollowPolicy.egress(), null, running);
+        FollowSession.followOnce(host, port, dial, window, policy, null, running);
       } catch (RuntimeException disconnect) {
         if (!running.getAsBoolean()) {
           return;

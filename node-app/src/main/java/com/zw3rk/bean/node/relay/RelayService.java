@@ -251,6 +251,9 @@ public final class RelayService implements AutoCloseable {
   private volatile RelayBootstrapDialer bootstrapDialer;
   private final AtomicBoolean running = new AtomicBoolean(true);
   private volatile Thread follower;
+  // 2026-07-17 freshness: optional network-follow of the bootstrap (keeps the served window fresh
+  // between the producer's block-pushes). Gated (canary) via -Dbean.relay.networkFollow=true.
+  private volatile Thread networkFollower;
 
   /**
    * The per-served-connection {@link ChainReader} decorator the relay fan-out wraps around its
@@ -519,6 +522,32 @@ public final class RelayService implements AutoCloseable {
       System.err.println(
           "⚠️  bootstrap peers configured but no --advertise address — outbound peering skipped");
     }
+    // 2026-07-17 freshness (canary): ALSO network-follow the first bootstrap peer INTO the window,
+    // using the shared-window swarm policy (re-anchor forward, never wipe — coexists with the
+    // egress
+    // block-push exactly as RelaySwarm does). This keeps the served window on the canonical tip
+    // between the producer's forge-triggered pushes, so a network leader can intersect it and adopt
+    // bean's freshly-forged block (RCA: without it the window froze at bean's last forge →
+    // LATER-SLOT
+    // orphans). Gated on -Dbean.relay.networkFollow=true for a one-machine canary before the fleet.
+    if (Boolean.getBoolean("bean.relay.networkFollow") && !bootstrap.isEmpty()) {
+      RelayBootstrapDialer.Peer boot = bootstrap.get(0);
+      this.networkFollower =
+          Thread.ofVirtual()
+              .name("relay-network-follow")
+              .start(
+                  () ->
+                      RelayFollower.followNetwork(
+                          boot.host(),
+                          boot.port(),
+                          config.networkMagic(),
+                          window,
+                          running::get,
+                          config.reconnectBackoffMillis()));
+      System.out.printf(
+          "🌐 relay: network-follow %s:%d into the window (freshness canary)%n",
+          boot.host(), boot.port());
+    }
   }
 
   /** The config this relay was built from (for per-net startup logging + tests). */
@@ -687,6 +716,10 @@ public final class RelayService implements AutoCloseable {
       // upstream message / the socket read-timeout backstop (a virtual thread's blocking socket I/O
       // is interruptible). The follow loop then sees running=false and returns, closing its mux.
       current.interrupt();
+    }
+    Thread netFollow = networkFollower;
+    if (netFollow != null) {
+      netFollow.interrupt(); // stop the freshness network-follow the same way
     }
     relay.close(); // stop accepting + drop the public listener
     window.close(); // release any peer parked at the tip
