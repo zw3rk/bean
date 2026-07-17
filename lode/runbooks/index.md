@@ -11,6 +11,7 @@ title: "runbooks/ index"
 - [bean-sentry central box deployment](bean-sentry-central-deploy.md)
 - [bean-sentry indexer box (Box B)](bean-sentry-indexer-box.md)
 - [Runbook — rename `bean-sentry-preview` → `bean-sentry` (owner-gated)](bean-sentry-rename-migration.md)
+- [bean-wallet headless CLI (send / braid / pool)](bean-wallet-cli.md)
 - [Getting a stock cardano-node oracle (zw3rk Hydra prebuilds)](cardano-node-oracle-prebuilds.md)
 - [Runbook — cardanoscan-compat surface (kalxas.com / kalxas.rest)](cardanoscan-surface-deploy.md)
 - [Runbook — connect to Preview](connect-to-preview.md)

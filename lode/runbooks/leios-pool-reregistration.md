@@ -24,6 +24,12 @@ submits over the node's N2C socket on magic 164. The new
 `:bean-wallet:poolReregister` task builds/signs/submits a `pool_registration`
 certificate directly (source: `bean-wallet/.../reg/`).
 
+> The re-registration flow is now also namespaced under the unified headless
+> CLI — `gradle :bean-wallet:cli --args="pool reregister …"` — alongside
+> `send` and `braid` (payment + load-gen chains over the same N2C path). See
+> [bean-wallet-cli.md](bean-wallet-cli.md); `:bean-wallet:poolReregister`
+> keeps working and drives the same code.
+
 ## Key facts
 
 - A **re-registration** of an already-registered pool (metadata / parameter update)
