@@ -2915,6 +2915,14 @@ public final class FullNodeMain {
             // empty)
             // when not producing.
             .liveEpochNonce(liveEpochNonce)
+            // #197: the network's block density (f / slot-seconds; 0.05 across the nets bean
+            // follows — 1 s slots) lets the stall response tell a WEDGE (zero blocks over a
+            // window expected to carry ~7.5 — the Cause-B all-peers ChainSync freeze) from a
+            // genuinely quiet stretch, and take the proven blunt reconnect on the FIRST
+            // watchdog fire instead of preserving diffusion for a second 150 s window.
+            .activeSlotsPerSecond(
+                activeSlotCoeff.numerator().doubleValue()
+                    / activeSlotCoeff.denominator().doubleValue())
             .build();
     MultiPeerFollower follower =
         new MultiPeerFollower(

@@ -837,6 +837,17 @@ public final class MultiPeerFollower {
   // the coarse 3-block/30-s gates only); TIP_DELIVERY ranks + evicts by the tipDelivery EWMA so the
   // producer stays anchored to the fastest deliverers. Set once at wiring (MultiPeerConfig).
   private final NodeConfig.PeerRankMode peerRank;
+
+  /**
+   * #197: the network's expected block density (active-slot coefficient / slot seconds; 0.05 on
+   * preview/preprod/leios/mainnet), or 0.0 when unknown. Drives {@link #stallResponse}'s
+   * quiet-plausibility judgement: a stall window whose expected block count makes zero observed
+   * blocks statistically implausible escalates to the blunt reconnect on the FIRST watchdog fire
+   * (the Cause-B all-peers ChainSync wedge; see
+   * lode/research/consensus/follow-stall-all-peers-wedge.md), instead of preserving diffusion for
+   * a second 150 s window on a "quiet network" hypothesis the density already refutes.
+   */
+  private final double activeSlotsPerSecond;
   // The last wall-clock at which the periodic tip-delivery p50/p95 summary was logged (single
   // reconcile-loop thread only, like lastQuiescentShadowLogMillis — no cross-thread sharing).
   private long lastTipLagLogMillis;
@@ -1002,6 +1013,7 @@ public final class MultiPeerFollower {
     this.hotTarget = config.hotTarget();
     this.bigLedgerView = config.bigLedgerView();
     this.peerRank = config.peerRank();
+    this.activeSlotsPerSecond = config.activeSlotsPerSecond();
     // #183 side effect formerly in setSeedPeers: the operator's trust anchors can NEVER be banned,
     // so a >k deep-fork from a seed re-anchors onto its authoritative chain rather than stranding
     // bean on its wrong fork (TrustedPeerReanchorPolicy + selectAndMaybeSwitch's
@@ -1368,8 +1380,13 @@ public final class MultiPeerFollower {
         long ourTipBlockNo = chainDbTipView().map(SelectView::blockNo).orElse(Long.MIN_VALUE);
         List<Long> candidateTips =
             registry.candidateTips().values().stream().map(SelectView::blockNo).toList();
+        // #197: how many blocks the network is EXPECTED to have produced over the frozen window.
+        // When zero observed is statistically implausible (≈7.5 expected on an f=0.05/1s net),
+        // the "quiet network" hypothesis is refuted and the first fire already escalates.
+        double expectedBlocksInWindow = activeSlotsPerSecond * (STALL_RECOVERY_MILLIS / 1000.0);
         StallResponse response =
-            stallResponse(ourTipBlockNo, candidateTips, consecutiveQuietStalls);
+            stallResponse(
+                ourTipBlockNo, candidateTips, consecutiveQuietStalls, expectedBlocksInWindow);
         switch (response) {
           case RECONNECT_PEER_AHEAD ->
               System.err.printf(
@@ -1378,9 +1395,16 @@ public final class MultiPeerFollower {
                   STALL_RECOVERY_MILLIS / 1000, threads.size());
           case RECONNECT_ESCALATED ->
               System.err.printf(
-                  "[multipeer] STALL: tip frozen for %d quiet window(s) with %d peer(s), no fresh"
-                      + " peers — escalating to reconnect (never-wedge fallback)%n",
-                  consecutiveQuietStalls, threads.size());
+                  "[multipeer] STALL: tip frozen for %d quiet window(s) with %d peer(s)%s —"
+                      + " escalating to reconnect (never-wedge fallback)%n",
+                  consecutiveQuietStalls,
+                  threads.size(),
+                  consecutiveQuietStalls <= STALL_PRESERVE_QUIET_WINDOWS
+                      ? String.format(
+                          ", quiet implausible (~%.1f blocks expected, 0 seen — the Cause-B"
+                              + " all-peers ChainSync wedge, #197)",
+                          expectedBlocksInWindow)
+                      : ", no fresh peers");
           case PRESERVE_DIFFUSION ->
               System.err.printf(
                   "[multipeer] STALL: tip frozen >%ds but all %d peer(s) caught up to us —"
@@ -2068,10 +2092,54 @@ public final class MultiPeerFollower {
    */
   static StallResponse stallResponse(
       long ourTipBlockNo, Collection<Long> candidateTipBlockNos, int consecutiveQuietStalls) {
+    return stallResponse(ourTipBlockNo, candidateTipBlockNos, consecutiveQuietStalls, 0.0);
+  }
+
+  /**
+   * #197: how many expected-but-unseen blocks over the stall window refute the "quiet network"
+   * hypothesis. At 7 the zero-block probability is (1−f)^(window/slot) ≈ e^−7 ≈ 0.09% — on the
+   * live nets (f=0.05, 1 s slots, 150 s window ⇒ 7.5 expected) a genuinely quiet window occurs
+   * ~2×/day, each costing one cheap reconnect, while a real wedge is caught 150 s earlier. A net
+   * whose expectation is below the bar (or unknown, 0.0) keeps the #136 preserve-first response —
+   * the #177 anti-thrash lesson (never blunt-reconnect on a plausible ordinary gap).
+   */
+  static final double QUIET_IMPLAUSIBLE_EXPECTED_BLOCKS = 7.0;
+
+  /**
+   * #197: is a zero-block stall window statistically implausible on this network — i.e. the
+   * watchdog-detected freeze cannot be explained as a quiet network? Pure, so the response policy
+   * is unit-testable ({@code Regression_197_dense_net_quiet_stall_first_fire_reconnect}).
+   */
+  static boolean quietWindowImplausible(double expectedBlocksInWindow) {
+    return expectedBlocksInWindow >= QUIET_IMPLAUSIBLE_EXPECTED_BLOCKS;
+  }
+
+  /**
+   * As {@link #stallResponse(long, Collection, int)} but with the network-density evidence
+   * (#197): {@code expectedBlocksInWindow} is the block count the network was expected to produce
+   * over the frozen stall window ({@code activeSlotsPerSecond × window}). When that expectation
+   * makes a zero-block window implausible ({@link #quietWindowImplausible}), a no-peer-ahead
+   * stall is a WEDGE, not quiet — the live Cause-B shape: every followed peer's ChainSync silent
+   * from the same instant, keepalives alive, the candidate tips frozen WITH the stall so no peer
+   * can ever look "ahead" — and the response escalates to the (proven-effective) blunt reconnect
+   * on the FIRST fire instead of preserving diffusion for a second window. {@code 0.0} (unknown)
+   * keeps the pre-#197 preserve-first behaviour bit-for-bit.
+   */
+  static StallResponse stallResponse(
+      long ourTipBlockNo,
+      Collection<Long> candidateTipBlockNos,
+      int consecutiveQuietStalls,
+      double expectedBlocksInWindow) {
     for (long candidate : candidateTipBlockNos) {
       if (candidate > ourTipBlockNo) {
         return StallResponse.RECONNECT_PEER_AHEAD; // a peer has blocks beyond our tip — real stall
       }
+    }
+    // #197: zero blocks over the whole frozen window on a dense net is not "quiet" — it is the
+    // all-peers ChainSync wedge (or a total upstream outage; either way only a reconnect helps,
+    // and it is proven cheap + effective). Escalate on the first fire.
+    if (quietWindowImplausible(expectedBlocksInWindow)) {
+      return StallResponse.RECONNECT_ESCALATED;
     }
     // All caught up to us (quiet). Preserve the first window(s); escalate once it persists so a
     // no-fresh-peers freeze can never wedge the node (the d650e668 regression).

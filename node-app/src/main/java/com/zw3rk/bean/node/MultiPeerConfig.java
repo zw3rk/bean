@@ -83,6 +83,11 @@ import java.util.function.Supplier;
  *     {@code setBigLedgerView})
  * @param peerRank which per-peer signal drives retention/eviction (default {@link
  *     PeerRankMode#ADOPTION}, byte-identical to before). (retired {@code setPeerRank})
+ * @param activeSlotsPerSecond the network's expected block density — the active-slot coefficient
+ *     divided by the slot length in seconds (0.05 on preview/preprod/leios/mainnet) — which the
+ *     stall-response policy uses to judge whether a zero-block stall window is statistically
+ *     plausible quiet (#197). Default {@code 0.0} = unknown ⇒ the pre-#197 preserve-first response
+ *     is kept bit-for-bit; negative inputs normalise to 0.0.
  */
 public record MultiPeerConfig(
     Optional<LiveEpochNonce> liveEpochNonce,
@@ -97,7 +102,8 @@ public record MultiPeerConfig(
     boolean warmPool,
     int hotTarget,
     Supplier<Set<String>> bigLedgerView,
-    PeerRankMode peerRank) {
+    PeerRankMode peerRank,
+    double activeSlotsPerSecond) {
 
   /**
    * The Ouroboros common-prefix bound k default — mainnet's 2160. The follower's deep-rollback
@@ -128,6 +134,12 @@ public record MultiPeerConfig(
     hotTarget = Math.max(1, hotTarget); // matches setWarmPool's clamp
     bigLedgerView = bigLedgerView == null ? Set::of : bigLedgerView;
     peerRank = peerRank == null ? PeerRankMode.ADOPTION : peerRank;
+    // #197: a NaN/negative density is nonsense — normalise to "unknown" (0.0), which keeps the
+    // pre-#197 preserve-first stall response.
+    activeSlotsPerSecond =
+        Double.isFinite(activeSlotsPerSecond) && activeSlotsPerSecond > 0
+            ? activeSlotsPerSecond
+            : 0.0;
   }
 
   /**
@@ -164,6 +176,7 @@ public record MultiPeerConfig(
     private int hotTarget = DEFAULT_HOT_TARGET;
     private Supplier<Set<String>> bigLedgerView = Set::of;
     private PeerRankMode peerRank = PeerRankMode.ADOPTION;
+    private double activeSlotsPerSecond = 0.0;
 
     private Builder() {}
 
@@ -230,6 +243,15 @@ public record MultiPeerConfig(
       return this;
     }
 
+    /**
+     * #197: the network's expected block density (active-slot coefficient / slot seconds) for the
+     * stall-response plausibility judgement. 0.0 (default) = unknown ⇒ pre-#197 behaviour.
+     */
+    public Builder activeSlotsPerSecond(double activeSlotsPerSecond) {
+      this.activeSlotsPerSecond = activeSlotsPerSecond;
+      return this;
+    }
+
     /** Build the immutable, normalised {@link MultiPeerConfig}. */
     public MultiPeerConfig build() {
       return new MultiPeerConfig(
@@ -245,7 +267,8 @@ public record MultiPeerConfig(
           warmPool,
           hotTarget,
           bigLedgerView,
-          peerRank);
+          peerRank,
+          activeSlotsPerSecond);
     }
   }
 }

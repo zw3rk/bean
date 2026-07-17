@@ -114,7 +114,8 @@ final class MultiPeerConfigTest {
   void nullInputsFallBackToTheDocumentedDefaults() {
     // Mirrors each setter's null-guard; passing nulls to the canonical constructor normalises them.
     MultiPeerConfig c =
-        new MultiPeerConfig(null, null, null, 3, 7, null, null, null, null, false, 5, null, null);
+        new MultiPeerConfig(
+            null, null, null, 3, 7, null, null, null, null, false, 5, null, null, 0.0);
     assertTrue(c.liveEpochNonce().isEmpty());
     assertTrue(c.tipEvents().isEmpty());
     assertTrue(c.leiosHeaderDetector().isEmpty());
