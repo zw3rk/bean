@@ -124,3 +124,4 @@ title: "reports/ index"
 - [#101 unified relay (v39): intra-fleet BlockFetch churn → preview fan-out starvation](2026-07-15-unified-relay-intra-fleet-churn.md)
 - [B1–B6 strict-decode soak vs a real preprod ImmutableDb](2026-07-16-b1b6-strict-decode-preprod-soak.md)
 - [2026-07-16-relay-backlog-closure.md](2026-07-16-relay-backlog-closure.md)
+- [Landing-rate RCA evidence bundle (tracker validation, orphan classification, relay probes)](2026-07-17-landing-rate-rca/FINDINGS-summary.txt)

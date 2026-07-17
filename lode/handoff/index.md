@@ -30,3 +30,4 @@ title: "handoff/ index"
 - [Preview adoption RCA — diffusion-reach, not a code/nonce defect](2026-07-13-preview-adoption-diffusion-reach.md)
 - [Deferred remediation workstreams (post-landing)](2026-07-16-deferred-workstreams.md)
 - [Remediation landing handoff — `remediation/priority-2`](2026-07-16-remediation-landing.md)
+- [Relay-swarm freshness: preview fan-out staleness dominates block-landing loss](2026-07-17-relay-freshness-diffusion.md)

@@ -1,0 +1,33 @@
+LANDING-RATE RCA — key verified numbers (all UTC), 2026-07-17T05:00Z
+Stable window = 2026-07-16T11:23Z (last restart 10:51Z + 30min) .. 2026-07-17T04:23Z
+
+TRACKER VALIDATION (koios block_info by hash):
+ preview: 34 stable rows (11 adopted, 23 orphaned) -> 11/11 on-chain, 23/23 absent. 16 Jul-15 rows -> 1/1, 15/15. 0 mismatches.
+ preprod: 41 stable rows (17 adopted, 24 orphaned) -> 17/17 on-chain, 24/24 absent. 0 mismatches.
+ pending backlog artifact: unique-hash dedupe -> preview 0 unresolved pending, preprod 5.
+
+RATES (unique forges, decided):
+ preview all-time 126/453=27.8%; last-400 108/400 dec=27.0%; stable 11/34=32.4%; restart-windows: 0 forges.
+ preprod all-time 190/384=49.5%; stable 17/41=41.5%; restart-windows 2/5=40%.
+ per-day preview: 07-12 76.3%, 07-13 13.9%, 07-14 4.3%, 07-15 2.7%, 07-16 35.5%
+ per-day preprod: 07-09 60.5%, (07-10..12 no rows), 07-13 77.4%, 07-14 47.8%, 07-15 38.1%, 07-16 41.5%
+
+ORPHAN CLASSIFICATION (stable window; winner via koios blocks?block_height):
+ preview 23: LATER-SLOT 17 (gaps 4,5 | 14,17,20,21,21,22,27,28,30,31,35,36,36,70,126), EARLIER-SLOT 5 (-11,-23,-202,-222,-280), SAME-SLOT 1
+ preprod 24: LATER-SLOT 13 (gaps 1,1,1,2,3 | 10,13,22,26,34,39,42,71), EARLIER-SLOT 10 (-20..-390), SAME-SLOT 1
+ parent canonicality (tip-slot@forge vs koios H-1): preview 21/23 canonical (2 = built on own prior orphan), preprod 21/24 (3 = own prior orphan)
+
+RELAY PROBES (RelayHealthCheck, findIntersect(ourTip) on x/y.zw3rkpool.com:300x):
+ preview log: 69,680 probes = 6,349 carries-our-tip (9.1%) + 61,187 EMPTY(IntersectNotFound tip=ORIGIN) + 1,665 lag + 479 unreachable
+ preprod log: 69,960 = 6,208 (8.9%) + 60,777 EMPTY + 1,703 lag + 1,272 unreachable
+ x/y.zw3rkpool.com A-records: 137.66.56.242 (bean-sentry anycast, capture-only), 149.248.207.219 (bean-relays), 65.108.201.157 (Hetzner)
+ live RelayProbeMain 04:46Z: sentry:3001 EMPTY, relay:3001 tip 117607192 (~400 slots stale), hetzner:3001 tip 117607567 (current)
+                    04:53Z: sentry:3002 EMPTY, relay:3002 128580527 (=koios tip), hetzner:3002 128580527 (=tip)
+
+FOLLOW STALLS:
+ [reorg] rollback depth>45 slots: preview 156 (132@46-120 + 24@>120), preprod 97 (75+22) over the log window
+ veto-monitor 'would SKIP (forging anyway)' (tip>45 slots stale at leader slot): preview 127, preprod 105
+ stale forges recover seconds later: e.g. slot 117557009 gap 253 -> rollback +8 blocks; 117570267 gap 236 -> +21; 117603198 gap 291 -> +20
+
+DEPLOYS: darwin2-ops 07-16 02:43/04:59/07:15/10:51Z; relay-fly deploy 07-16 04:37Z; preview reseed 07-15 (snapshot preview-reseed-20260715).
+KOIOS ANOMALY: pool_blocks fine; BEAN1 has 0 blocks in epoch 1360 (last ep 1356, 28 lifetime) -> [] was correct.
