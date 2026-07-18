@@ -16,6 +16,10 @@
  */
 package com.zw3rk.bean.network.protocols.leios.demo;
 
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -89,12 +93,32 @@ public final class LeiosClosurePuller implements AutoCloseable {
   /** At most this many throwaway pulls in flight at once (a burst of announcements is bounded). */
   static final int MAX_CONCURRENT_PULLS = 3;
 
+  /** How long a ladder waits for a pull permit before skipping that rung (keeps timing honest). */
+  private static final long PERMIT_WAIT_MILLIS = 250;
+
   private final Dialer dialer;
   private final LeiosRelayStore store;
   private final BooleanSupplier running;
   private final long deferMillis;
   private final long[] rungOffsetsMillis;
-  private final int maxConcurrent;
+  private final Semaphore permits;
+
+  /**
+   * Points with a live defer/ladder — one virtual thread each (cheap; EBs arrive at ~RB rate).
+   * Keyed by {@link DemoPoint} (value-based equals over slot + hash). Mutable shared state,
+   * confined to this class: entries are inserted by {@code putIfAbsent} (single scheduler per
+   * point) and removed either by {@link #closureOffered} (stand-down) or by the ladder thread's
+   * {@code finally} — both race-safe ({@code remove(key, value)}).
+   */
+  private final ConcurrentHashMap<DemoPoint, Entry> pending = new ConcurrentHashMap<>();
+
+  private volatile boolean closed;
+
+  /** One scheduled defer/ladder: its stand-down latch + the virtual thread driving it. */
+  private static final class Entry {
+    final CountDownLatch standingTookOver = new CountDownLatch(1);
+    volatile Thread thread;
+  }
 
   /** Production configuration — see the schedule constants above. */
   public LeiosClosurePuller(Dialer dialer, LeiosRelayStore store, BooleanSupplier running) {
@@ -114,23 +138,29 @@ public final class LeiosClosurePuller implements AutoCloseable {
     this.running = running;
     this.deferMillis = deferMillis;
     this.rungOffsetsMillis = rungOffsetsMillis.clone();
-    this.maxConcurrent = maxConcurrent;
+    this.permits = new Semaphore(maxConcurrent);
   }
 
   /**
    * A hash-verified EB body just landed from a bare {@code BlockOffer} whose closure the store
-   * does not hold: start defer-then-pull for it (idempotent per point).
+   * does not hold: start defer-then-pull for it (idempotent per point — a re-offer while a
+   * defer/ladder is live does not double-schedule).
    */
   public void ebOffered(DemoPoint point) {
-    // not yet implemented — red
+    schedule(point, deferMillis);
   }
 
   /**
    * The peer sent {@code BlockTxsOffer} for {@code point}: the standing link pulls it (safe —
    * the offer implies the closure is held upstream), so a pending deferred ladder stands down.
+   * The entry is removed HERE (not by the ladder thread) so a subsequent {@link #escalate} can
+   * always re-schedule without racing the stand-down.
    */
   public void closureOffered(DemoPoint point) {
-    // not yet implemented — red
+    Entry e = pending.remove(point);
+    if (e != null) {
+      e.standingTookOver.countDown();
+    }
   }
 
   /**
@@ -138,16 +168,99 @@ public final class LeiosClosurePuller implements AutoCloseable {
    * ladder immediately (no defer — the offer signal was already consumed).
    */
   public void escalate(DemoPoint point) {
-    // not yet implemented — red
+    schedule(point, 0);
   }
 
   /** Points with a live defer/ladder (observability + tests). */
   public int pendingCount() {
-    return 0;
+    return pending.size();
   }
 
+  /** Stops every live defer/ladder (interrupt); no new ones are accepted. */
   @Override
   public void close() {
-    // not yet implemented — red
+    closed = true;
+    pending.values().forEach(
+        e -> {
+          Thread t = e.thread;
+          if (t != null) {
+            t.interrupt();
+          }
+        });
+  }
+
+  private void schedule(DemoPoint point, long deferMillisForThis) {
+    if (closed || !running.getAsBoolean() || store.hasTxs(point)) {
+      return; // already complete / shutting down — nothing to acquire
+    }
+    Entry e = new Entry();
+    if (pending.putIfAbsent(point, e) != null) {
+      return; // a defer/ladder is already live for this point
+    }
+    e.thread =
+        Thread.ofVirtual()
+            .name("leios-closure-pull-" + point.slot())
+            .start(
+                () -> {
+                  try {
+                    runDeferThenLadder(point, e, deferMillisForThis);
+                  } finally {
+                    pending.remove(point, e); // no-op if closureOffered already removed it
+                  }
+                });
+  }
+
+  /**
+   * The per-EB acquisition plan: (defer for the peer's completeness signal) → the front-loaded
+   * throwaway ladder. Rung offsets are measured from the LADDER start (defer expiry), and a slow
+   * dial simply eats into the next rung's wait (never re-anchors the schedule) — so the shape
+   * stays front-loaded in wall-clock terms.
+   */
+  private void runDeferThenLadder(DemoPoint point, Entry e, long deferMillisForThis) {
+    try {
+      if (deferMillisForThis > 0
+          && e.standingTookOver.await(deferMillisForThis, TimeUnit.MILLISECONDS)) {
+        // The peer offered the closure within the defer: the standing link pulls it (an on-offer
+        // pull cannot hit the error-kill). A failed standing pull re-enters via escalate().
+        return;
+      }
+      long t0 = System.nanoTime();
+      for (long offsetMillis : rungOffsetsMillis) {
+        if (closed || !running.getAsBoolean()) {
+          return;
+        }
+        long waitMillis = offsetMillis - (System.nanoTime() - t0) / 1_000_000;
+        if (waitMillis > 0) {
+          Thread.sleep(waitMillis);
+        }
+        if (closed || !running.getAsBoolean() || store.hasTxs(point)) {
+          return; // landed elsewhere (a late offer pull, another path) — stop dialing
+        }
+        // Bounded concurrency: a burst of announcements never floods the upstream with dials.
+        // A rung that cannot get a permit promptly is SKIPPED (the schedule stays honest).
+        if (!permits.tryAcquire(PERMIT_WAIT_MILLIS, TimeUnit.MILLISECONDS)) {
+          continue;
+        }
+        try {
+          long replyTimeoutNanos =
+              offsetMillis < IN_WINDOW_HORIZON_MILLIS
+                  ? IN_WINDOW_REPLY_TIMEOUT_NANOS
+                  : SALVAGE_REPLY_TIMEOUT_NANOS;
+          if (dialer.pull(point, replyTimeoutNanos)) {
+            return; // acquired on a throwaway connection — deposited at the standard populate point
+          }
+        } finally {
+          permits.release();
+        }
+      }
+      if (!store.hasTxs(point)) {
+        System.err.println(
+            "🌿 closure ladder exhausted for "
+                + point
+                + " — giving up (the targeted CertRB fetch remains as a backstop)");
+      }
+    } catch (InterruptedException stopped) {
+      Thread.currentThread().interrupt(); // close()/shutdown — exit quietly
+    }
   }
 }
