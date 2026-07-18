@@ -48,6 +48,14 @@ relays = "/entrypoint.sh"
 # three. The one LIGHT relay (the sole `relays` process group) serves preview + preprod + leios in ONE
 # JVM (#101); leios is no longer a separate process group.
 RELAY_NETWORKS = "preview,preprod,leios"
+# 2026-07-17 freshness (RCA lode/reports/2026-07-17-landing-rate-rca): the served window was filled
+# ONLY by the producer's forge-triggered block-push, so it froze between forges (~10-24 min stale) and
+# a network leader could not intersect it to adopt bean's freshly-forged block (LATER-SLOT orphans;
+# preview landed 32%). NETWORK_FOLLOW makes each net ALSO network-follow its bootstrap into the window
+# (FollowPolicy.networkFollow: re-anchor to the canonical tip + shared-window coexistence with the
+# block-push). Canary-validated on sin: served tip within ~1 min of wall-clock, advancing live, 0
+# thrash, +~3 MB heap. Unset to revert.
+NETWORK_FOLLOW = "1"
 
 # preview — BEAN1/pool1f888; the darwin-2 preview producer dials :4001.
 PREVIEW_LISTEN = "3001"            # public fan-out (peers fetch)
