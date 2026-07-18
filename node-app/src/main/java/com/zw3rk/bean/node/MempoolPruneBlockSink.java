@@ -101,7 +101,7 @@ public final class MempoolPruneBlockSink implements BlockSink {
    * pruned confirmed txs and the mempool grew unbounded to its byte budget and wedged admission
    * (#133).
    */
-  static List<byte[]> blockTxIds(byte[] rawBlock) {
+  public static List<byte[]> blockTxIds(byte[] rawBlock) {
     BlockView block = BlockView.decode(rawBlock);
     if (!block.isParsed()) { // parsed == Conway or Dijkstra; other eras carry no Conway body here
       return List.of();

@@ -1347,6 +1347,18 @@ public final class ProducerService {
     return outcomes;
   }
 
+  /**
+   * #199: run {@code perOutcome} (the per-pool slot bookkeeping — leadership telemetry, led-slot
+   * CSV, adoption ledger, forged metrics + the {@code onForged} hook) for every outcome of a slot
+   * pass.
+   */
+  public static void emitOutcomesIsolated(
+      long slot, List<PoolForge> outcomes, Consumer<PoolForge> perOutcome) {
+    for (PoolForge pf : outcomes) {
+      perOutcome.accept(pf);
+    }
+  }
+
   private static boolean[] scheduledLeaders(int poolCount, int[] leaderIndices) {
     boolean[] elected = new boolean[poolCount];
     for (int idx : leaderIndices) {
