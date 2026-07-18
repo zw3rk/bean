@@ -173,6 +173,14 @@ JVM="-XX:+UseContainerSupport -Xmx${JVM_XMX} -XX:+UseSerialGC \
  -Djdk.nio.maxCachedBufferSize=16384 \
  -XX:NativeMemoryTracking=summary -XX:+ExitOnOutOfMemoryError"
 
+# 2026-07-17 freshness canary: when NETWORK_FOLLOW is set, the relay ALSO network-follows the
+# bootstrap into each net's window (shared-window swarm policy) so the served window stays fresh
+# between the producer's forge-triggered block-pushes (else it freezes at bean's last forge and a
+# leader can't intersect it). Set as a PER-MACHINE env on the canary only; unset ⇒ prior behaviour.
+if [ -n "${NETWORK_FOLLOW:-}" ]; then
+  JVM="$JVM -Dbean.relay.networkFollow=true"
+fi
+
 # The Gradle application launcher (bin/node-app) layers JAVA_OPTS on top of its baked-in default args.
 export JAVA_OPTS="$JVM"
 
