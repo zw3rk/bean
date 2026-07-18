@@ -39,14 +39,24 @@ import java.util.function.BooleanSupplier;
  * MsgLeiosBlockTxsOffer} downstream ONLY once its own DB completed that EB's closure ({@code
  * AcquiredEbTxs}); consumers are expected to PULL missing txs via {@code MsgLeiosBlockTxsRequest}
  * (MSB-first tx bitmaps) and ingest the reply — on a degraded net where nobody completes closures
- * an offer-driven follower starves forever (eb-txs.dat stayed 0 bytes; votes cast=0). So after
- * fetching + hash-verifying an EB body this follower immediately pulls the EB's <em>entire</em>
- * closure (or the missing subset), in ≤{@link #MAX_REQUEST_BYTES} sub-requests, hash-verifying
- * every tx against its EB reference and re-requesting a partially-answered subset up to {@link
- * #MAX_CLOSURE_ATTEMPTS} rounds — then deposits the COMPLETE closure at the same populate point
- * ({@link LeiosRelayStore#putTxs} → the #193 persist + downstream {@code BlockTxsOffer}). An EB
- * whose closure the store already holds is skipped; an unresponsive peer costs a bounded number of
- * requests, never a wedge.
+ * an offer-driven follower starves forever (eb-txs.dat stayed 0 bytes; votes cast=0). The pull
+ * fetches the EB's <em>entire</em> closure (or the missing subset), in ≤{@link #MAX_REQUEST_BYTES}
+ * sub-requests, hash-verifying every tx against its EB reference and re-requesting a
+ * partially-answered subset up to {@link #MAX_CLOSURE_ATTEMPTS} rounds — then deposits the
+ * COMPLETE closure at the same populate point ({@link LeiosRelayStore#putTxs} → the #193 persist +
+ * downstream {@code BlockTxsOffer}). An EB whose closure the store already holds is skipped; an
+ * unresponsive peer costs a bounded number of requests, never a wedge.
+ *
+ * <p><b>Where that pull runs (2026-07-17 closure-loss RCA).</b> A bare {@code BlockOffer} does
+ * NOT imply the peer completed the closure — the w27+ upstream offers early ({@code
+ * missingEbTxs}) and a closure request naming a tx its DB lacks hits a connection-killing {@code
+ * error} ({@code LeiosDemoLogic.hs:182}), resetting the standing notify stream with it (the EB is
+ * then never re-offered: ~75% of announced closures were lost). The dedicated {@link #follow}
+ * therefore hands bare-offer closures to a {@link LeiosClosurePuller} — defer briefly for the
+ * peer's {@code BlockTxsOffer} (its completeness signal; then the standing-link pull is safe),
+ * else a front-loaded retry ladder on <em>throwaway connections</em>, so an upstream kill costs a
+ * throwaway socket, never the standing link. The inline WP4 pull remains for puller-less callers
+ * (loopback consumers / the chain-sync-bearer seam, where no dial-back target exists).
  */
 public final class LeiosEbFollower {
 
@@ -94,41 +104,54 @@ public final class LeiosEbFollower {
    */
   public static void follow(
       String host, int port, long magic, LeiosRelayStore store, BooleanSupplier running) {
-    while (running.getAsBoolean()) {
-      try (Mux mux = Mux.connectTcp(host, port, CONNECT_TIMEOUT_MILLIS)) {
-        HandshakeResult hs =
-            HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), magic);
-        if (!(hs instanceof HandshakeResult.Accepted)) {
-          // refused — back off and retry; the relay may not be up yet.
-          backoff(running);
-          continue;
-        }
-        KeepAliveClient keepAlive = new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE));
-        keepAlive.probe(KEEP_ALIVE_COOKIE);
-        Thread.ofVirtual()
-            .name("leios-eb-keepalive")
-            .start(
-                () ->
-                    KeepAliveRunner.runPeriodic(
-                        keepAlive,
-                        KEEP_ALIVE_COOKIE,
-                        KEEP_ALIVE_PERIOD_MILLIS,
-                        running,
-                        mux::close));
+    // 2026-07-17 RCA: closure pulls for bare BlockOffers are ISOLATED from this standing
+    // connection — the puller dials the SAME upstream on short-lived throwaway connections
+    // (defer-then-pull, then the front-loaded ladder; see LeiosClosurePuller). Constructed
+    // OUTSIDE the reconnect loop so a defer/ladder in flight survives a standing-link drop.
+    try (LeiosClosurePuller puller =
+        new LeiosClosurePuller(
+            (point, replyTimeoutNanos) ->
+                fetchClosure(host, port, magic, point, store, replyTimeoutNanos),
+            store,
+            running)) {
+      while (running.getAsBoolean()) {
+        try (Mux mux = Mux.connectTcp(host, port, CONNECT_TIMEOUT_MILLIS)) {
+          HandshakeResult hs =
+              HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), magic);
+          if (!(hs instanceof HandshakeResult.Accepted)) {
+            // refused — back off and retry; the relay may not be up yet.
+            backoff(running);
+            continue;
+          }
+          KeepAliveClient keepAlive = new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE));
+          keepAlive.probe(KEEP_ALIVE_COOKIE);
+          Thread.ofVirtual()
+              .name("leios-eb-keepalive")
+              .start(
+                  () ->
+                      KeepAliveRunner.runPeriodic(
+                          keepAlive,
+                          KEEP_ALIVE_COOKIE,
+                          KEEP_ALIVE_PERIOD_MILLIS,
+                          running,
+                          mux::close));
 
-        MuxChannel notify = mux.channel(DemoLeiosNotify.MINI_PROTOCOL_ID);
-        MuxChannel fetch = mux.channel(DemoLeiosFetch.MINI_PROTOCOL_ID);
-        // followInto returns after a Done or the batch cap; loop it so a long-lived follow keeps
-        // draining the EB layer into the store.
-        while (running.getAsBoolean()) {
-          followInto(notify, fetch, store, NOTIFICATIONS_PER_BATCH);
+          MuxChannel notify = mux.channel(DemoLeiosNotify.MINI_PROTOCOL_ID);
+          MuxChannel fetch = mux.channel(DemoLeiosFetch.MINI_PROTOCOL_ID);
+          // followInto returns after a Done or the batch cap; loop it so a long-lived follow
+          // keeps draining the EB layer into the store.
+          while (running.getAsBoolean()) {
+            followInto(
+                notify, fetch, store, NOTIFICATIONS_PER_BATCH, TARGETED_REPLY_TIMEOUT_NANOS,
+                puller);
+          }
+        } catch (RuntimeException disconnected) {
+          // connection ended (MuxException is a RuntimeException) — fall through to
+          // backoff+reconnect.
         }
-      } catch (RuntimeException disconnected) {
-        // connection ended (MuxException is a RuntimeException) — fall through to
-        // backoff+reconnect.
-      }
-      if (running.getAsBoolean()) {
-        backoff(running);
+        if (running.getAsBoolean()) {
+          backoff(running);
+        }
       }
     }
   }
@@ -155,6 +178,20 @@ public final class LeiosEbFollower {
    */
   public static boolean fetchClosure(
       String host, int port, long magic, DemoPoint point, LeiosRelayStore store) {
+    return fetchClosure(host, port, magic, point, store, TARGETED_REPLY_TIMEOUT_NANOS);
+  }
+
+  /**
+   * As above with an explicit per-reply deadline — the closure ladder's in-window rungs use a
+   * tight bound so a hung dial cannot eat the next rung's slot in the vote window.
+   */
+  public static boolean fetchClosure(
+      String host,
+      int port,
+      long magic,
+      DemoPoint point,
+      LeiosRelayStore store,
+      long replyTimeoutNanos) {
     if (store.hasTxs(point)) {
       return true; // already complete — never re-fetch
     }
@@ -165,14 +202,14 @@ public final class LeiosEbFollower {
       }
       MuxChannel fetch = mux.channel(DemoLeiosFetch.MINI_PROTOCOL_ID);
       DemoLeiosFetch.Block eb =
-          store.block(point).orElseGet(() -> fetchBlockOrNull(fetch, point));
+          store.block(point).orElseGet(() -> fetchBlockOrNull(fetch, point, replyTimeoutNanos));
       if (eb == null || !Arrays.equals(eb.computeEbHash(), point.ebHash())) {
         return false; // not served / corrupt — the caller decides what to do
       }
       if (store.block(point).isEmpty()) {
         store.putEb(point, eb);
       }
-      pullClosure(fetch, point, eb, store);
+      pullClosure(fetch, point, eb, store, replyTimeoutNanos);
       return store.hasTxs(point);
     } catch (RuntimeException failed) {
       return false; // connection/protocol failure — never wedge the caller
@@ -183,15 +220,10 @@ public final class LeiosEbFollower {
   private static final long TARGETED_REPLY_TIMEOUT_NANOS = 10_000_000_000L;
 
   /**
-   * {@link #fetchBlock} that returns {@code null} instead of throwing OR hanging (the
-   * targeted-fetch arm): the demo-fetch responder legitimately sends NO reply for an EB body it
-   * does not hold (#126), so the reply wait is bounded.
+   * A block fetch that returns {@code null} instead of throwing OR hanging: the demo-fetch
+   * responder legitimately sends NO reply for an EB body it does not hold (#126), so the reply
+   * wait is bounded (WP15 — the standing follow loop is bounded too).
    */
-  private static DemoLeiosFetch.Block fetchBlockOrNull(MuxChannel fetch, DemoPoint point) {
-    return fetchBlockOrNull(fetch, point, TARGETED_REPLY_TIMEOUT_NANOS);
-  }
-
-  /** As above with an explicit reply deadline (WP15 — the standing follow loop is bounded too). */
   private static DemoLeiosFetch.Block fetchBlockOrNull(
       MuxChannel fetch, DemoPoint point, long replyTimeoutNanos) {
     try {
