@@ -125,5 +125,6 @@ title: "reports/ index"
 - [B1–B6 strict-decode soak vs a real preprod ImmutableDb](2026-07-16-b1b6-strict-decode-preprod-soak.md)
 - [2026-07-16-relay-backlog-closure.md](2026-07-16-relay-backlog-closure.md)
 - [Repository boundaries and lean architecture](2026-07-17-repository-boundaries-and-lean-architecture.md)
+- [#197 all-peers ChainSync wedge — birth mechanism RCA](2026-07-18-197-wedge-birth-rca.md)
 - [RCA #198 — leios ep17 η divergence (0/212 forged blocks adopted since slot 1468800)](2026-07-18-leios-ep17-eta-divergence-rca.md)
 - [DRAFT — upstream bug report: `MsgLeiosBlockTxsRequest` on an incompletely-acquired EB hits a connection-killing `error`](2026-07-18-upstream-leios-closure-error-kill.md)
