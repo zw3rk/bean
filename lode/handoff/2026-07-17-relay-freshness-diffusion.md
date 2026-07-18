@@ -98,3 +98,28 @@ first-priority surface.
 Preview stable-window landing rate moves from ~32% toward the ~91% protocol ceiling with the
 LATER-SLOT class (currently 15/23 of orphans) collapsing; measured, not asserted — the
 `forge-adoption-ledger-*.csv` tracker is validated trustworthy for exactly this.
+
+## Resolution (relay agent, 2026-07-18) — network-follow deployed fleet-wide
+
+The relay-side ask is DONE. **Per-machine audit** confirmed the finding but sharpened it: the fly
+fleet was *internally synced* (not a per-machine/backhaul spread) and *collectively* ~10-24 min stale
+vs Hetzner — a **sawtooth** (frozen between bean's forges, jumping to fresh on each forge). **Root
+cause:** the served window was filled ONLY by the producer's forge-triggered block-push;
+`RelayBootstrapDialer` is serve-only (no follow). So the window lacked the canonical context and a
+leader couldn't intersect it. (Note: heartbeat Δ read 0 while the served tip was minutes stale — do
+not trust it; probe per-machine vs Hetzner, exclude the sentry anycast 137.66.56.242 as instructed.)
+
+**Fix (deployed `deploy/relay-fly/20260718T070716Z`, master `cd720287f`, image
+`…01KXT0D2TSHQC9WD9YFFC5NZ5M`):** `RelayFollower.followNetwork` — the relay now network-follows its
+bootstrap into the window, gated `NETWORK_FOLLOW=1`. `FollowPolicy.networkFollow` combines
+`boundedTipReanchor` (re-anchor to the canonical tip — a crypto-free relay can't window pre-Conway
+"Alonzo/Byron" headers, so deep-backfill/genesis is out) with `sharedWindow` (co-writes with the
+egress block-push, SKIP not wipe). Phased: Phase-0 spike, Phase-1 TDD, one-machine canary (validated
+~1 min fresh, 0 thrash, +~3 MB heap), then the fleet. **Verified:** all 6 machines serve preview
+~55 slots (~1 min) behind Hetzner, advancing live, 0 follow-thrash.
+
+**Yours next (not relay-side):** the producer-side `RelayHealthCheck` carries-our-tip rate and the
+LATER-SLOT orphan share in `forge-adoption-ledger-preview.csv` are the downstream confirmation — they
+need a forge window and are diluted by the sentry-in-DNS (the sentry A-record still serves an empty
+chain). The sentry-DNS decision stays yours (owner-gated); it can now be made with real numbers: the
+**fly relay serves a fresh chain**, the sentry serves empty, Hetzner is at tip.
