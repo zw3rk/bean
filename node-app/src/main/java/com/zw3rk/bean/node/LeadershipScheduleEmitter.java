@@ -125,6 +125,20 @@ public final class LeadershipScheduleEmitter {
   }
 
   /**
+   * The unstarted thread the node's periodic ical-emitter loop must run on: a dedicated
+   * <b>platform</b> daemon thread, never a virtual one. {@link #emit}'s full-epoch VRF sweep
+   * (epochLength × pools leader checks — 432,000 × 20 ≈ 8.6M native VRF evaluations, ~690 s
+   * measured on preprod) is CPU-bound with no yield point, so on a virtual thread it pins its
+   * carrier for the entire sweep — the same rule {@link
+   * com.zw3rk.bean.node.forge.LeadershipScheduleProvider} documents for its own sweep ("never
+   * a virtual one — a multi-second CPU sweep would pin a carrier"). Daemon, so an in-flight sweep
+   * never blocks node shutdown. The caller starts it.
+   */
+  public static Thread emitterLoopThread(Runnable loop) {
+    return Thread.ofPlatform().name("leadership-ical").daemon().unstarted(loop);
+  }
+
+  /**
    * Compute the leadership schedule for {@code targetEpoch} (η = {@code epochNonce}, σ from {@code
    * sigmaSource}) over each pool in {@code keyDirs} and write it to {@code icalOut}. The slot
    * wall-clock uses {@code systemStart} + 1 s/slot.

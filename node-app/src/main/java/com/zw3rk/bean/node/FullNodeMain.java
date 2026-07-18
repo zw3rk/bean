@@ -724,9 +724,9 @@ public final class FullNodeMain {
                     // (immutable) tip, never the live tip. The ChainDb volatile fragment (< k) is
                     // in-memory only, so its durable tip is structurally live_tip − k; persisting
                     // the overlay at the live tip left the checkpoint ~k blocks AHEAD of the
-                    // recoverable chain tip and forced a deep REALIGN_TO_TIP on every restart (#131).
-                    long durableSlot =
-                        chainDb.immutable().tipSlot().orElse(Long.MIN_VALUE);
+                    // recoverable chain tip and forced a deep REALIGN_TO_TIP on every restart
+                    // (#131).
+                    long durableSlot = chainDb.immutable().tipSlot().orElse(Long.MIN_VALUE);
                     MultiForkUtxoSink sink = multiForkSinkRef.get();
                     if (sink != null) {
                       sink.persistUpTo(durableSlot);
@@ -828,8 +828,10 @@ public final class FullNodeMain {
                     }
                     // Option C: bound the shutdown checkpoint to the chain store's DURABLE
                     // (immutable) tip too — even a clean close leaves the ChainDb's < k volatile
-                    // fragment unflushed (ChainDb.settleLoop close-drain settles only beyond k), so a
-                    // live-tip checkpoint here would also realign on the next start. Read the durable
+                    // fragment unflushed (ChainDb.settleLoop close-drain settles only beyond k), so
+                    // a
+                    // live-tip checkpoint here would also realign on the next start. Read the
+                    // durable
                     // tip before chainDb.close() below.
                     long durableSlot = chainDb.immutable().tipSlot().orElse(Long.MIN_VALUE);
                     MultiForkUtxoSink finalSink = multiForkSinkRef.get();
@@ -1817,10 +1819,13 @@ public final class FullNodeMain {
         // MultiForkUtxo to validate against (the non-SnapshotUtxoLsm follow path).
         EbFoldingBlockSink.ClosureValidator ebGate = EbFoldingBlockSink.ClosureValidator.ACCEPT_ALL;
         // M9.2 enforce-safety: the ONE park → MONITOR auto-fallback tracker, shared by BOTH fold
-        // sinks (UTxO + σ) and — crucially — reused across every reconnect, so a persistently-parking
-        // CertRB's window state survives the park → reconnect → re-fetch loop (else the counter would
+        // sinks (UTxO + σ) and — crucially — reused across every reconnect, so a
+        // persistently-parking
+        // CertRB's window state survives the park → reconnect → re-fetch loop (else the counter
+        // would
         // reset each reconnect and the guard would never fire). Inert in monitor (the gate never
-        // parks) and off the gated path (ACCEPT_ALL); null when there is no gate to validate against.
+        // parks) and off the gated path (ACCEPT_ALL); null when there is no gate to validate
+        // against.
         LeiosParkFallbackTracker parkFallback = null;
         if (multiForkSink != null) {
           LeiosEbValidatingGate.Mode ebMode =
@@ -1838,7 +1843,8 @@ public final class FullNodeMain {
           if (ebMode == LeiosEbValidatingGate.Mode.ENFORCE) {
             System.out.printf(
                 "🛟 Leios EB park→monitor auto-fallback: a CertRB persistently parking past %d ms"
-                    + " degrades to a body-only fold (never a permanent wedge; survives reconnects)%n",
+                    + " degrades to a body-only fold (never a permanent wedge; survives"
+                    + " reconnects)%n",
                 parkFallback.windowMillis());
           }
         }
@@ -1871,7 +1877,8 @@ public final class FullNodeMain {
                   closureFetcher,
                   ebGate,
                   durableSettledFrontier,
-                  parkFallback); // SAME instance as the UTxO sink — shared, reconnect-surviving state
+                  parkFallback); // SAME instance as the UTxO sink — shared, reconnect-surviving
+                                 // state
         }
       }
 
@@ -2120,7 +2127,10 @@ public final class FullNodeMain {
                   voteLedger.onClosureLanded(slot);
                 } catch (RuntimeException accountingFailed) {
                   System.err.println(
-                      "🗳 vote-ledger closure tap failed at slot " + slot + ": " + accountingFailed);
+                      "🗳 vote-ledger closure tap failed at slot "
+                          + slot
+                          + ": "
+                          + accountingFailed);
                 }
               };
       final com.zw3rk.bean.network.protocols.leios.EbTxSlotObserver persistTap = ebPersist;
@@ -2350,9 +2360,11 @@ public final class FullNodeMain {
                       * shelleyGenesis.get().slotCoeffInverse()
                   : HeaderMonitor.randomnessStabilisationWindow(
                       HeaderMonitor.securityParam(target.magic()));
-          Thread.ofVirtual()
-              .name("leadership-ical")
-              .start(
+          // The emit() calls below run the full-epoch VRF sweep (~690 s on preprod for 20 pools) —
+          // a CPU-bound loop with no yield point, so it must live on a platform thread; on the old
+          // virtual thread it pinned a carrier for the whole sweep (measured freezing block
+          // adoption 693 s during the epoch-302 emission, preprod 2026-07-18).
+          LeadershipScheduleEmitter.emitterLoopThread(
                   () -> {
                     long emittedCur =
                         Long.MIN_VALUE; // last epoch whose CURRENT schedule was written
@@ -2441,7 +2453,8 @@ public final class FullNodeMain {
                         return;
                       }
                     }
-                  });
+                  })
+              .start();
           System.out.printf(
               "📅 --leadership-ical: emitting one schedule per epoch to %s/leadership-<epoch>.ics"
                   + " (current + next, once caught up)%n",

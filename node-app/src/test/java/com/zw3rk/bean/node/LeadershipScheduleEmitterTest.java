@@ -152,6 +152,24 @@ final class LeadershipScheduleEmitterTest {
     assertTrue(Files.exists(out), "the schedule file is written once stable");
   }
 
+  /**
+   * Regression (#197-adjacent, preprod 2026-07-18): the emitter's full-epoch VRF sweep (432,000
+   * slots × N pools ≈ 690 s on preprod) must run on a dedicated <b>platform</b> daemon thread,
+   * never a virtual one — a multi-second CPU sweep never yields, so on a virtual thread it pins a
+   * carrier for the whole sweep. This is the exact rule {@link
+   * com.zw3rk.bean.node.forge.LeadershipScheduleProvider} documents for its own sweep; the
+   * epoch-302 ics emission was measured freezing block adoption for 693 s (11:34→11:45:38Z) while
+   * running on the old virtual "leadership-ical" thread.
+   */
+  @Test
+  void emitterLoopThreadIsPlatformDaemon() {
+    Thread t = LeadershipScheduleEmitter.emitterLoopThread(() -> {});
+    assertFalse(t.isVirtual(), "the ~690s VRF sweep must not pin a virtual-thread carrier");
+    assertTrue(t.isDaemon(), "the emitter loop must not block JVM shutdown");
+    assertEquals("leadership-ical", t.getName());
+    assertFalse(t.isAlive(), "factory returns an unstarted thread — the caller starts it");
+  }
+
   private static String utc(Instant t) {
     return java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'")
         .withZone(java.time.ZoneOffset.UTC)
