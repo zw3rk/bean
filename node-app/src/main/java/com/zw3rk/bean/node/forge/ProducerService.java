@@ -1183,43 +1183,50 @@ public final class ProducerService {
                     // metrics-emit point after emitLeadership + the led-slot write +
                     // adoptionLedger.
                     Instant producedAt = Instant.now();
-                    for (PoolForge pf : outcomes) {
-                      // bean.forge.* (live-perf D9): a per-slot, per-pool leadership outcome (the
-                      // same
-                      // one event each pool's own thread used to emit), and the forge metrics when
-                      // led.
-                      emitLeadership(slot, pf);
-                      String tsIso = now.toString();
-                      // #165 (FT2): off the forge thread — the synchronized led-slot disk write no
-                      // longer runs before total_ms is sampled (routed through the shared drain).
-                      submitLedSlotRow(telemetry, ledSlotCsv, network, slot, pf, tsIso);
-                      if (adoptionLedger != null) {
-                        adoptionLedger.onLedSlot(
-                            network,
-                            slot,
-                            pf.pool().poolId(),
-                            pf.reason(),
-                            pf.eligibleLed(),
-                            pf.forged(),
-                            tsIso);
-                      }
-                      pf.forged()
-                          .ifPresent(
-                              b ->
-                                  emitForgedMetrics(
-                                      pf.pool(),
-                                      b,
-                                      pf.produceNanos(),
-                                      now,
-                                      producedAt,
-                                      slotClock,
-                                      latency,
-                                      forgeCsv,
-                                      stageDetailCsv,
-                                      scheduleProvider,
-                                      maxBlockBodySize,
-                                      telemetry));
-                    }
+                    // #199: per-outcome bookkeeping is ISOLATED — one pool's failure (e.g. the
+                    // onForged drain throwing on a decode) must cost that pool's bookkeeping only,
+                    // never the remaining pools' rows or the pass's boundary sleep. The forge
+                    // itself is already safe: the block was appended + announced inside produce().
+                    emitOutcomesIsolated(
+                        slot,
+                        outcomes,
+                        pf -> {
+                          // bean.forge.* (live-perf D9): a per-slot, per-pool leadership outcome
+                          // (the same one event each pool's own thread used to emit), and the forge
+                          // metrics when led.
+                          emitLeadership(slot, pf);
+                          String tsIso = now.toString();
+                          // #165 (FT2): off the forge thread — the synchronized led-slot disk write
+                          // no longer runs before total_ms is sampled (routed through the shared
+                          // drain).
+                          submitLedSlotRow(telemetry, ledSlotCsv, network, slot, pf, tsIso);
+                          if (adoptionLedger != null) {
+                            adoptionLedger.onLedSlot(
+                                network,
+                                slot,
+                                pf.pool().poolId(),
+                                pf.reason(),
+                                pf.eligibleLed(),
+                                pf.forged(),
+                                tsIso);
+                          }
+                          pf.forged()
+                              .ifPresent(
+                                  b ->
+                                      emitForgedMetrics(
+                                          pf.pool(),
+                                          b,
+                                          pf.produceNanos(),
+                                          now,
+                                          producedAt,
+                                          slotClock,
+                                          latency,
+                                          forgeCsv,
+                                          stageDetailCsv,
+                                          scheduleProvider,
+                                          maxBlockBodySize,
+                                          telemetry));
+                        });
                     // ONE shared sleep/spin to the next slot boundary for all pools.
                     Instant nextBoundary = slotClock.startOf(slot + 1);
                     if (spinToBoundary) {
@@ -1350,12 +1357,23 @@ public final class ProducerService {
   /**
    * #199: run {@code perOutcome} (the per-pool slot bookkeeping — leadership telemetry, led-slot
    * CSV, adoption ledger, forged metrics + the {@code onForged} hook) for every outcome of a slot
-   * pass.
+   * pass, <b>quarantining each pool's failure to that pool</b>. Before this, the only guard was the
+   * loop-level "slot skipped on error" catch, so a single outcome's bookkeeping throw (the Conway
+   * {@code onForged} drain decode, live on every forged preview/preprod slot since 2026-07-16)
+   * aborted the remaining pools' bookkeeping and the pass's boundary sleep. A bookkeeping failure
+   * is telemetry-tier: log it loudly, keep the pass.
    */
   public static void emitOutcomesIsolated(
       long slot, List<PoolForge> outcomes, Consumer<PoolForge> perOutcome) {
     for (PoolForge pf : outcomes) {
-      perOutcome.accept(pf);
+      try {
+        perOutcome.accept(pf);
+      } catch (RuntimeException e) {
+        String poolId = pf.pool() != null ? String.valueOf(pf.pool().poolId()) : "?";
+        System.err.printf(
+            "block producer: pool %s bookkeeping skipped at slot %d (pass continues): %s%n",
+            poolId, slot, e);
+      }
     }
   }
 
