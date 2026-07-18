@@ -232,6 +232,37 @@ public final class LeiosEbFollower {
       LeiosRelayStore store,
       int maxNotifications,
       long replyTimeoutNanos) {
+    return followIntoImpl(notify, fetch, store, maxNotifications, replyTimeoutNanos, null);
+  }
+
+  /**
+   * As above with a {@link LeiosClosurePuller} — the closure-loss RCA strategy (see the puller's
+   * class doc): a bare {@code BlockOffer}'s closure is NEVER pulled on this standing link (an
+   * un-offered pull can hit the upstream connection-killing {@code error}); it is handed to the
+   * puller (defer-then-pull, then a throwaway-connection retry ladder). A {@code BlockTxsOffer}
+   * still pulls on the standing link — the offer implies the peer holds the closure, so that pull
+   * cannot hit the error — and a standing pull that still leaves the closure incomplete escalates
+   * to the puller's ladder.
+   */
+  public static Stats followInto(
+      MuxChannel notify,
+      MuxChannel fetch,
+      LeiosRelayStore store,
+      int maxNotifications,
+      long replyTimeoutNanos,
+      LeiosClosurePuller puller) {
+    java.util.Objects.requireNonNull(puller, "puller");
+    return followIntoImpl(notify, fetch, store, maxNotifications, replyTimeoutNanos, puller);
+  }
+
+  /** Shared drain loop; {@code puller} is nullable — null ⇒ the legacy inline WP4 pull. */
+  private static Stats followIntoImpl(
+      MuxChannel notify,
+      MuxChannel fetch,
+      LeiosRelayStore store,
+      int maxNotifications,
+      long replyTimeoutNanos,
+      LeiosClosurePuller puller) {
     int ebs = 0;
     int txBatches = 0;
     int votes = 0;
@@ -247,12 +278,23 @@ public final class LeiosEbFollower {
           } else if (Arrays.equals(eb.computeEbHash(), offer.point().ebHash())) {
             store.putEb(offer.point(), eb);
             ebs++;
-            // WP4: pull the FULL closure NOW — do not wait for a BlockTxsOffer that a w27+ peer
-            // sends only once its own closure completed (never, on a degraded net).
-            int pulled = pullClosure(fetch, offer.point(), eb, store, replyTimeoutNanos);
-            verifiedTxs += pulled;
-            if (pulled > 0 && store.hasTxs(offer.point())) {
-              txBatches++;
+            if (puller != null) {
+              // 2026-07-17 RCA: a bare BlockOffer does NOT imply the peer completed the closure
+              // (missingEbTxs offers early); pulling it here can hit the upstream error-kill and
+              // reset THIS standing link. Hand it to the puller: defer for the BlockTxsOffer,
+              // then ladder on throwaway connections.
+              if (!store.hasTxs(offer.point())) {
+                puller.ebOffered(offer.point());
+              }
+            } else {
+              // WP4 (legacy inline path — deep catch-up / loopback consumers without a dial
+              // target): pull the FULL closure NOW — do not wait for a BlockTxsOffer that a w27+
+              // peer sends only once its own closure completed (never, on a degraded net).
+              int pulled = pullClosure(fetch, offer.point(), eb, store, replyTimeoutNanos);
+              verifiedTxs += pulled;
+              if (pulled > 0 && store.hasTxs(offer.point())) {
+                txBatches++;
+              }
             }
           }
         }
@@ -275,6 +317,11 @@ public final class LeiosEbFollower {
             store.putEb(txOffer.point(), eb);
           }
           if (Arrays.equals(eb.computeEbHash(), txOffer.point().ebHash())) {
+            if (puller != null) {
+              // The offer is the peer's completeness signal — a deferred ladder stands down and
+              // the pull happens HERE on the standing link (it cannot hit the error-kill).
+              puller.closureOffered(txOffer.point());
+            }
             // WP4: the same complete-closure pull as the BlockOffer path (the old path fetched at
             // most the first 64 txs and stored a possibly-PARTIAL list — a silent truncation for
             // bigger EBs).
@@ -282,6 +329,11 @@ public final class LeiosEbFollower {
             verifiedTxs += pulled;
             if (pulled > 0 && store.hasTxs(txOffer.point())) {
               txBatches++;
+            }
+            if (puller != null && !store.hasTxs(txOffer.point())) {
+              // The peer offered but the standing pull still came up short (partial replies /
+              // WP15 timeout) — salvage on throwaway connections, no defer.
+              puller.escalate(txOffer.point());
             }
           }
         }

@@ -1,0 +1,334 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.network.protocols.leios.demo;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.crypto.Blake2b;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
+/**
+ * Unit contract of {@link LeiosClosurePuller} — the 2026-07-17 closure-loss RCA strategy:
+ * defer-then-pull (wait briefly for the peer's {@code BlockTxsOffer} before dialing), a
+ * front-loaded throwaway-connection retry ladder shaped by the vote window, bounded concurrency,
+ * and a clean bounded give-up. No sockets here (the dialer is a lambda); the wire-level behaviour
+ * is pinned by {@code Regression_closure_error_kill_reset_isolation}.
+ */
+final class LeiosClosurePullerTest {
+
+  private static DemoPoint point(int seed) {
+    byte[] h = new byte[32];
+    for (int i = 0; i < 32; i++) {
+      h[i] = (byte) (seed + i);
+    }
+    return new DemoPoint(1000 + seed, h);
+  }
+
+  /** A store holding one EB body (no txs) at {@code point} — the bare-BlockOffer state. */
+  private static LeiosRelayStore storeWithBody(DemoPoint p, List<byte[]> bodies) {
+    LeiosRelayStore store = new LeiosRelayStore();
+    store.putEb(p, ebOver(bodies));
+    return store;
+  }
+
+  private static DemoLeiosFetch.Block ebOver(List<byte[]> bodies) {
+    return new DemoLeiosFetch.Block(
+        bodies.stream().map(b -> new DemoLeiosFetch.TxRef(Blake2b.hash256(b), b.length)).toList());
+  }
+
+  private static void poll(java.util.function.BooleanSupplier done) throws InterruptedException {
+    for (int i = 0; i < 400 && !done.getAsBoolean(); i++) {
+      Thread.sleep(25);
+    }
+    assertTrue(done.getAsBoolean(), "condition not reached within the poll budget");
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Schedule shape — the production constants must be front-loaded for the vote window.
+  // ---------------------------------------------------------------------------------------------
+
+  @Test
+  void productionLadderIsFrontLoadedForTheVoteWindow() {
+    // Upstream LeiosVoting.hs:84-91: lHdrWaitSlots = 3, lVoteWindowSlots = 4; :170,175: a vote is
+    // TooLate iff currentSlot > announce+lHdrWait+lVoteWindow — i.e. votable through the END of
+    // slot announce+7. Musashi slots are 1 s and the BlockOffer arrives ≈ the announce slot (the
+    // upstream persists + offers the EB before the announcing header diffuses).
+    long lHdrWaitSlots = 3;
+    long lVoteWindowSlots = 4;
+    long slotMillis = 1_000;
+    long windowCloseMillis = (lHdrWaitSlots + lVoteWindowSlots + 1) * slotMillis; // end of aw+7
+
+    assertEquals(2_000, LeiosClosurePuller.DEFER_MILLIS, "defer leaves room for in-window rungs");
+    assertArrayEquals(
+        new long[] {0, 1_000, 2_000, 5_000, 15_000, 30_000},
+        LeiosClosurePuller.RUNG_OFFSETS_MILLIS,
+        "front-loaded then salvage");
+
+    // At least THREE rungs must complete (dial + bounded reply) before the vote window closes,
+    // assuming the offer at ≈ announce: defer + offset + in-window reply bound ≤ window close.
+    long inWindowReplyMillis = LeiosClosurePuller.IN_WINDOW_REPLY_TIMEOUT_NANOS / 1_000_000;
+    long inWindow = 0;
+    for (long off : LeiosClosurePuller.RUNG_OFFSETS_MILLIS) {
+      if (LeiosClosurePuller.DEFER_MILLIS + off + inWindowReplyMillis <= windowCloseMillis) {
+        inWindow++;
+      }
+    }
+    assertTrue(inWindow >= 3, "at least 3 rungs can still make the vote window, got " + inWindow);
+    // The ladder is bounded — a final rung exists (give-up, never unbounded retries).
+    assertEquals(6, LeiosClosurePuller.RUNG_OFFSETS_MILLIS.length);
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Defer-then-pull
+  // ---------------------------------------------------------------------------------------------
+
+  @Test
+  @Timeout(30)
+  void offerWithinDeferSuppressesTheDial() throws Exception {
+    DemoPoint p = point(1);
+    LeiosRelayStore store = storeWithBody(p, List.of(new byte[] {1}));
+    AtomicInteger dials = new AtomicInteger();
+    try (LeiosClosurePuller puller =
+        new LeiosClosurePuller(
+            (pt, t) -> {
+              dials.incrementAndGet();
+              return true;
+            },
+            store,
+            () -> true,
+            300,
+            new long[] {0},
+            2)) {
+      puller.ebOffered(p);
+      Thread.sleep(50);
+      puller.closureOffered(p); // the standing link takes over — the ladder must stand down
+      Thread.sleep(600); // well past defer + rung 0
+      assertEquals(0, dials.get(), "no throwaway connection when the offer arrives in the defer");
+      assertEquals(0, puller.pendingCount(), "the deferred entry is released");
+    }
+  }
+
+  @Test
+  @Timeout(30)
+  void withoutTheOfferTheLadderDials() throws Exception {
+    DemoPoint p = point(2);
+    LeiosRelayStore store = storeWithBody(p, List.of(new byte[] {2}));
+    AtomicInteger dials = new AtomicInteger();
+    try (LeiosClosurePuller puller =
+        new LeiosClosurePuller(
+            (pt, t) -> {
+              dials.incrementAndGet();
+              return true;
+            },
+            store,
+            () -> true,
+            100,
+            new long[] {0, 200},
+            2)) {
+      puller.ebOffered(p);
+      poll(() -> dials.get() == 1);
+      poll(() -> puller.pendingCount() == 0);
+      Thread.sleep(300);
+      assertEquals(1, dials.get(), "an acquired closure stops the ladder");
+    }
+  }
+
+  @Test
+  @Timeout(30)
+  void escalateSkipsTheDeferEntirely() throws Exception {
+    DemoPoint p = point(3);
+    LeiosRelayStore store = storeWithBody(p, List.of(new byte[] {3}));
+    AtomicInteger dials = new AtomicInteger();
+    try (LeiosClosurePuller puller =
+        new LeiosClosurePuller(
+            (pt, t) -> {
+              dials.incrementAndGet();
+              return true;
+            },
+            store,
+            () -> true,
+            60_000, // a defer that would out-wait the test — escalate must not use it
+            new long[] {0},
+            2)) {
+      puller.escalate(p);
+      poll(() -> dials.get() == 1);
+    }
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Ladder bounds
+  // ---------------------------------------------------------------------------------------------
+
+  @Test
+  @Timeout(30)
+  void givesUpAfterTheLadderIsExhausted() throws Exception {
+    DemoPoint p = point(4);
+    LeiosRelayStore store = storeWithBody(p, List.of(new byte[] {4}));
+    AtomicInteger dials = new AtomicInteger();
+    try (LeiosClosurePuller puller =
+        new LeiosClosurePuller(
+            (pt, t) -> {
+              dials.incrementAndGet();
+              return false; // upstream kills every attempt
+            },
+            store,
+            () -> true,
+            50,
+            new long[] {0, 80, 160},
+            2)) {
+      puller.ebOffered(p);
+      poll(() -> puller.pendingCount() == 0);
+      assertEquals(3, dials.get(), "exactly one dial per rung");
+      Thread.sleep(300);
+      assertEquals(3, dials.get(), "no dials after give-up — never unbounded");
+      assertFalse(store.hasTxs(p));
+    }
+  }
+
+  @Test
+  @Timeout(30)
+  void ladderStopsWhenTheClosureLandsElsewhere() throws Exception {
+    DemoPoint p = point(5);
+    List<byte[]> bodies = List.of(new byte[] {5});
+    LeiosRelayStore store = storeWithBody(p, bodies);
+    AtomicInteger dials = new AtomicInteger();
+    try (LeiosClosurePuller puller =
+        new LeiosClosurePuller(
+            (pt, t) -> {
+              dials.incrementAndGet();
+              return false;
+            },
+            store,
+            () -> true,
+            50,
+            new long[] {0, 400, 800},
+            2)) {
+      puller.ebOffered(p);
+      poll(() -> dials.get() == 1);
+      store.putTxs(p, bodies); // e.g. a late standing-link offer pull completed concurrently
+      poll(() -> puller.pendingCount() == 0);
+      assertEquals(1, dials.get(), "later rungs observe the held closure and stop");
+    }
+  }
+
+  @Test
+  @Timeout(30)
+  void duplicateOffersScheduleOneLadder() throws Exception {
+    DemoPoint p = point(6);
+    LeiosRelayStore store = storeWithBody(p, List.of(new byte[] {6}));
+    AtomicInteger dials = new AtomicInteger();
+    try (LeiosClosurePuller puller =
+        new LeiosClosurePuller(
+            (pt, t) -> {
+              dials.incrementAndGet();
+              return true;
+            },
+            store,
+            () -> true,
+            100,
+            new long[] {0},
+            2)) {
+      puller.ebOffered(p);
+      puller.ebOffered(p); // a re-offer while pending must not double-schedule
+      poll(() -> puller.pendingCount() == 0);
+      Thread.sleep(200);
+      assertEquals(1, dials.get());
+    }
+  }
+
+  @Test
+  @Timeout(30)
+  void alreadyHeldClosureIsNotScheduled() throws Exception {
+    DemoPoint p = point(7);
+    List<byte[]> bodies = List.of(new byte[] {7});
+    LeiosRelayStore store = storeWithBody(p, bodies);
+    store.putTxs(p, bodies);
+    AtomicInteger dials = new AtomicInteger();
+    try (LeiosClosurePuller puller =
+        new LeiosClosurePuller(
+            (pt, t) -> {
+              dials.incrementAndGet();
+              return true;
+            },
+            store,
+            () -> true,
+            10,
+            new long[] {0},
+            2)) {
+      puller.ebOffered(p);
+      Thread.sleep(150);
+      assertEquals(0, puller.pendingCount());
+      assertEquals(0, dials.get(), "a held closure is never re-pulled");
+    }
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Concurrency bound
+  // ---------------------------------------------------------------------------------------------
+
+  @Test
+  @Timeout(30)
+  void burstRespectsTheConcurrencyBound() throws Exception {
+    // Six EBs at once; every dial blocks until released. In-flight dials must never exceed the
+    // configured bound, and the burst must drain (complete or bounded give-up) — no wedge.
+    LeiosRelayStore store = new LeiosRelayStore();
+    DemoPoint[] points = new DemoPoint[6];
+    for (int i = 0; i < points.length; i++) {
+      points[i] = point(10 + i);
+      store.putEb(points[i], ebOver(List.of(new byte[] {(byte) (10 + i)})));
+    }
+    CountDownLatch release = new CountDownLatch(1);
+    AtomicInteger inFlight = new AtomicInteger();
+    AtomicInteger highWater = new AtomicInteger();
+    try (LeiosClosurePuller puller =
+        new LeiosClosurePuller(
+            (pt, t) -> {
+              int now = inFlight.incrementAndGet();
+              highWater.accumulateAndGet(now, Math::max);
+              try {
+                release.await(5, TimeUnit.SECONDS);
+              } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+              } finally {
+                inFlight.decrementAndGet();
+              }
+              return true;
+            },
+            store,
+            () -> true,
+            0,
+            new long[] {0},
+            2)) {
+      for (DemoPoint p : points) {
+        puller.escalate(p);
+      }
+      poll(() -> highWater.get() >= 2);
+      Thread.sleep(200); // give over-bound dials a chance to (wrongly) start
+      assertTrue(highWater.get() <= 2, "in-flight pulls exceeded the bound: " + highWater.get());
+      release.countDown();
+      poll(() -> puller.pendingCount() == 0); // the burst drains — no wedge
+    }
+  }
+}
