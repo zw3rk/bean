@@ -462,6 +462,22 @@ nix develop -c gradle :node-app:leiosFollow \
 # watch for: 🔎 ✓ live vote voterId=N verified — scheme matches; pool=3da8d5ba…
 ```
 
+### Per-EB vote accounting — the vote ledger + miss RCA
+
+A `--leios-produce` node writes one final row per announced EB to
+`vote-ledger-<network>.csv` (cwd; override `-Dbean.leios.vote.ledger.csv=…`):
+voted (closure path + seats signed) or a classified miss
+(`CATCHUP_EXPIRED` / `NO_CLOSURE_LADDER_EXHAUSTED` / `NO_CLOSURE_TIMEOUT` /
+`TOO_LATE_CLOSURE` / `OTHER` / `UNKNOWN_RB` / `SHUTDOWN`). Headline metric
+(also on the periodic 🗳 log line): **votable EBs voted / votable EBs → 100%**
+(catch-up rows with an already-expired window are excluded from the denominator).
+
+```sh
+# Print every NON-catch-up miss with its full RCA context + the headline metric.
+nix develop -c gradle :node-app:voteMisses                       # vote-ledger-leios.csv (repo root)
+nix develop -c gradle :node-app:voteMisses -Pcsv=path/to/vote-ledger-leios.csv
+```
+
 ### Run bean as the magic-164 node.socket (query utxo + submit) — from-genesis
 
 For the snapshot-less Leios devnet, seed the UTxO from its shelley-genesis and let
