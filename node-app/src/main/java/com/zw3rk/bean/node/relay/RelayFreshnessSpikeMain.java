@@ -56,7 +56,7 @@ public final class RelayFreshnessSpikeMain {
         Thread.ofVirtual()
             .name("spike-follow")
             .start(
-                () -> RelayFollower.followEgress(host, port, magic, window, running::get, 5_000L));
+                () -> RelayFollower.followNetwork(host, port, magic, window, running::get, 5_000L));
 
     long end = System.currentTimeMillis() + seconds * 1000L;
     while (System.currentTimeMillis() < end && running.get()) {

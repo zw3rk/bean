@@ -129,26 +129,6 @@ public final class RelayFollower {
   }
 
   /**
-   * As {@link #follow(String, int, long, WindowedChainReader, BooleanSupplier, long)} but with the
-   * <b>egress</b> policy ({@link FollowPolicy#egress}): re-anchor to the upstream's LEADING TIP on
-   * (re)connect and follow forward, rather than deep-backfilling history. This is the freshness
-   * path for a NETWORK follow (2026-07-17 RCA): a crypto-free relay cannot window pre-Conway era
-   * headers (deep backfill throws {@code cannot window an unparsed header … Alonzo}), so the
-   * network follow must stay on the current-era leading tip, not sync history. Blocks for the
-   * caller's lifetime.
-   */
-  public static void followEgress(
-      String host,
-      int port,
-      long networkMagic,
-      WindowedChainReader window,
-      BooleanSupplier running,
-      long reconnectBackoffMillis) {
-    followLoop(
-        host, port, networkMagic, window, running, reconnectBackoffMillis, FollowPolicy.egress());
-  }
-
-  /**
    * Recent blocks a network follow keeps in FULL (hot window) so the relay can re-serve their
    * bodies; older ones are header-only (bodies on demand) — mirrors {@link RelaySwarm}.
    */
