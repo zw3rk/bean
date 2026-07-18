@@ -221,6 +221,13 @@ public final class LeiosProducerService {
   /** WP8: pulse liveness — the wall-clock millis of the last vote-pulse tick (0 = never). */
   private volatile long lastPulseTickMillis;
 
+  /**
+   * The per-EB vote-ledger accounting seam ({@link LeiosVoteAccounting}) — observability only,
+   * never a voting input. Volatile: set once at wiring, read by the follow/pulse/forge threads;
+   * defaults to the no-op so an unwired producer is unaffected.
+   */
+  private volatile LeiosVoteAccounting voteAccounting = LeiosVoteAccounting.NONE;
+
   /** The vote-pulse sweep's last swept slot (sweep once per slot, not per poll). */
   private final AtomicLong lastSweptSlot = new AtomicLong(Long.MIN_VALUE);
 
@@ -680,6 +687,14 @@ public final class LeiosProducerService {
   }
 
   /**
+   * Attach the per-EB vote-ledger accounting observer ({@code null} restores the no-op). Call
+   * once at wiring, BEFORE the follow starts, so every announcement intake is ledgered.
+   */
+  public void setVoteAccounting(LeiosVoteAccounting accounting) {
+    this.voteAccounting = accounting == null ? LeiosVoteAccounting.NONE : accounting;
+  }
+
+  /**
    * An adopted 12-field Dijkstra header carried an EB announcement: register the announcing RB's
    * respin voting context (at most once per RB hash) under the committee currently in force, and
    * remember the EB's announce slot for the closure-retention path. Called from the adoption path
@@ -692,6 +707,9 @@ public final class LeiosProducerService {
         hex(rbHash),
         k -> {
           rbAnnounced.incrementAndGet();
+          // Vote-ledger intake: exactly once per announcing RB (this lambda runs only on the
+          // first observation), so every announced EB opens its accounting row.
+          voteAccounting.onAnnouncement(rbHash, announcedEbHash, rbSlot);
           return new RbContext(
               rbSlot,
               rbHash.clone(),
@@ -715,6 +733,9 @@ public final class LeiosProducerService {
     if (now > previous) {
       sweepMissedWindows(now);
     }
+    // Vote-ledger: the slot tick AFTER the sweep, so a same-tick miss classification (the sweep
+    // fires at window close, exactly when the ledger finalizes) reaches the row before its write.
+    voteAccounting.onSlot(now);
   }
 
   /**
@@ -736,36 +757,47 @@ public final class LeiosProducerService {
         .name("leios-vote-pulse")
         .start(
             () -> {
-              while (running.getAsBoolean()) {
-                try {
-                  lastPulseTickMillis = System.currentTimeMillis(); // WP8: liveness gauge
-                  long slot = currentSlot.getAsLong();
-                  if (slot >= 0) {
-                    onVoteTick(slot);
+              try {
+                while (running.getAsBoolean()) {
+                  try {
+                    lastPulseTickMillis = System.currentTimeMillis(); // WP8: liveness gauge
+                    long slot = currentSlot.getAsLong();
+                    if (slot >= 0) {
+                      onVoteTick(slot);
+                    }
+                    // WP14: the 🌿 status used to print ONLY on a committee refresh (once per
+                    // epoch), so the per-gate skip counters were invisible between refreshes —
+                    // repeatedly costing live debugging time. Print it periodically off the pulse.
+                    if (statusLogDue(lastPulseTickMillis)) {
+                      System.out.println("🌿 leios status (periodic) — " + status());
+                      // WP16-instr: the per-RB tally dump — so an operator can grep an on-chain
+                      // cert's announcer hash and see whether bean tallies it, and at what %.
+                      System.out.println(tallyDump());
+                      // The vote-ledger's headline metric + miss breakdown ride the same cadence.
+                      String voteSummary = voteAccounting.summaryLine();
+                      if (!voteSummary.isEmpty()) {
+                        System.out.println(voteSummary);
+                      }
+                    }
+                  } catch (Throwable t) {
+                    // WP8: NOTHING may kill the pulse silently — a dead pulse froze all voting on
+                    // the live node while every other counter kept moving. Log and keep pulsing
+                    // (a VM-level Error will take down more than this thread anyway).
+                    System.err.println("🗳 vote pulse tick failed (continuing): " + t);
                   }
-                  // WP14: the 🌿 status used to print ONLY on a committee refresh (once per
-                  // epoch), so the per-gate skip counters were invisible between refreshes —
-                  // repeatedly costing live debugging time. Print it periodically off the pulse.
-                  if (statusLogDue(lastPulseTickMillis)) {
-                    System.out.println("🌿 leios status (periodic) — " + status());
-                    // WP16-instr: the per-RB tally dump — so an operator can grep an on-chain
-                    // cert's announcer hash and see whether bean tallies it, and at what %.
-                    System.out.println(tallyDump());
+                  try {
+                    Thread.sleep(VOTE_PULSE_MILLIS);
+                  } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    return;
                   }
-                } catch (Throwable t) {
-                  // WP8: NOTHING may kill the pulse silently — a dead pulse froze all voting on
-                  // the live node while every other counter kept moving. Log and keep pulsing
-                  // (a VM-level Error will take down more than this thread anyway).
-                  System.err.println("🗳 vote pulse tick failed (continuing): " + t);
                 }
-                try {
-                  Thread.sleep(VOTE_PULSE_MILLIS);
-                } catch (InterruptedException interrupted) {
-                  Thread.currentThread().interrupt();
-                  return;
-                }
+                System.err.println("🗳 vote pulse STOPPED (producer no longer running)");
+              } finally {
+                // The pulse is the last voting driver — once it exits (stop OR interrupt), no
+                // further vote is possible, so flush the vote ledger's open windows as SHUTDOWN.
+                voteAccounting.onShutdown();
               }
-              System.err.println("🗳 vote pulse STOPPED (producer no longer running)");
             });
   }
 
@@ -790,12 +822,15 @@ public final class LeiosProducerService {
                   // a catch-up/backlog re-observation, never actionable. Kept OUT of the per-gate
                   // counters (which they drowned live) and off the first-3 diagnostics budget.
                   skipExpiredBacklog.incrementAndGet();
+                  voteAccounting.onMissClassified(ctx.rbHash, "expired-backlog");
                 } else if (ctx.noLocalSeatObserved) {
                   // WP8: every earlier gate passed — name the REAL gate, never mislabel it as a
                   // tip miss.
                   skipNoLocalSeat.incrementAndGet();
+                  voteAccounting.onMissClassified(ctx.rbHash, "no-local-seat");
                 } else if (!ctx.sawTipMatchInWindow) {
                   long n = skipTipNotAnnouncer.incrementAndGet();
+                  voteAccounting.onMissClassified(ctx.rbHash, "tip-not-announcer");
                   if (n <= 3) {
                     // WP8 diagnostics: the first few FRESH misses carry enough to pinpoint a live
                     // freeze (which RB, when, and what the tip was at classification).
@@ -812,8 +847,10 @@ public final class LeiosProducerService {
                   }
                 } else if (!ctx.sawClosureInWindow && !closureHeld(ctx)) {
                   skipNoClosure.incrementAndGet();
+                  voteAccounting.onMissClassified(ctx.rbHash, "no-closure");
                 } else {
                   skipWindowMissed.incrementAndGet();
+                  voteAccounting.onMissClassified(ctx.rbHash, "window-missed");
                 }
               }
             });
@@ -870,6 +907,8 @@ public final class LeiosProducerService {
       RbContext ctx = byRbHash.get(hex(vote.rbHash()));
       if (ctx == null) {
         votesForUnknownRb.incrementAndGet();
+        // Vote-ledger: a follow gap worth an RCA row — peers vote on an RB bean never saw.
+        voteAccounting.onUnknownRbVote(vote.rbHash());
         continue;
       }
       if (ctx.offer(vote, current)) {
@@ -1021,6 +1060,8 @@ public final class LeiosProducerService {
           new DemoLeiosNotify.Vote(ctx.rbHash, voterId.getAsInt(), signature);
       votesCast.incrementAndGet();
       ctx.votedLocally = true;
+      // Vote-ledger: one cast event per (pool seat, RB) — the row's seats_signed counter.
+      voteAccounting.onVoteCast(ctx.rbHash, voterId.getAsInt());
       boolean ready = ctx.offer(vote, current); // feed our own vote; finalizes on quorum
       LeiosRelayStore ds = this.demoStore;
       if (ds != null) {
