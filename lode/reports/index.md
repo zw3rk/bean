@@ -125,3 +125,4 @@ title: "reports/ index"
 - [B1–B6 strict-decode soak vs a real preprod ImmutableDb](2026-07-16-b1b6-strict-decode-preprod-soak.md)
 - [2026-07-16-relay-backlog-closure.md](2026-07-16-relay-backlog-closure.md)
 - [Repository boundaries and lean architecture](2026-07-17-repository-boundaries-and-lean-architecture.md)
+- [RCA #198 — leios ep17 η divergence (0/212 forged blocks adopted since slot 1468800)](2026-07-18-leios-ep17-eta-divergence-rca.md)

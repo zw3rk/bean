@@ -359,6 +359,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-07-16-b1b6-strict-decode-preprod-soak.md](reports/2026-07-16-b1b6-strict-decode-preprod-soak.md) — B1–B6 strict-decode soak vs a real preprod ImmutableDb
 - [reports/2026-07-16-relay-backlog-closure.md](reports/2026-07-16-relay-backlog-closure.md) — 2026-07-16-relay-backlog-closure.md
 - [reports/2026-07-17-repository-boundaries-and-lean-architecture.md](reports/2026-07-17-repository-boundaries-and-lean-architecture.md) — Repository boundaries and lean architecture
+- [reports/2026-07-18-leios-ep17-eta-divergence-rca.md](reports/2026-07-18-leios-ep17-eta-divergence-rca.md) — RCA #198 — leios ep17 η divergence (0/212 forged blocks adopted since slot 1468800)
 - [reports/bean-index-query-profile/20260629T213932Z-query2/README.md](reports/bean-index-query-profile/20260629T213932Z-query2/README.md) — bean-index query profile 20260629T213932Z-query2
 - [reports/bean-index-query-profile/20260630Treadfix-final/README.md](reports/bean-index-query-profile/20260630Treadfix-final/README.md) — bean-index query profile 20260630Treadfix-final
 - [reports/bean-index-query-profile/20260630Trocksdb-promotion-8a9743336-query-s50-w10/README.md](reports/bean-index-query-profile/20260630Trocksdb-promotion-8a9743336-query-s50-w10/README.md) — bean-index query profile 20260630Trocksdb-promotion-8a9743336-query-s50-w10
@@ -534,6 +535,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [runbooks/bean-sentry-central-deploy.md](runbooks/bean-sentry-central-deploy.md) — bean-sentry central box deployment
 - [runbooks/bean-sentry-indexer-box.md](runbooks/bean-sentry-indexer-box.md) — bean-sentry indexer box (Box B)
 - [runbooks/bean-sentry-rename-migration.md](runbooks/bean-sentry-rename-migration.md) — Runbook — rename `bean-sentry-preview` → `bean-sentry` (owner-gated)
+- [runbooks/bean-wallet-cli.md](runbooks/bean-wallet-cli.md) — bean-wallet headless CLI — send, braid, pool
 - [runbooks/cardano-node-oracle-prebuilds.md](runbooks/cardano-node-oracle-prebuilds.md) — Getting a stock cardano-node oracle (zw3rk Hydra prebuilds)
 - [runbooks/cardanoscan-surface-deploy.md](runbooks/cardanoscan-surface-deploy.md) — Runbook — cardanoscan-compat surface (kalxas.com / kalxas.rest)
 - [runbooks/connect-to-preview.md](runbooks/connect-to-preview.md) — Runbook — connect to Preview
