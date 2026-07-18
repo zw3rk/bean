@@ -104,6 +104,23 @@ public final class LeiosEbFollower {
    */
   public static void follow(
       String host, int port, long magic, LeiosRelayStore store, BooleanSupplier running) {
+    follow(host, port, magic, store, running, LeiosClosurePuller.AcquisitionListener.NONE);
+  }
+
+  /**
+   * As {@link #follow(String, int, long, LeiosRelayStore, BooleanSupplier)} with an acquisition
+   * accounting listener (the per-EB vote ledger): every closure acquisition is attributed to its
+   * path — {@code OFFER} (standing on-offer pull, reported below), {@code LADDER_n} / exhausted
+   * (reported by the {@link LeiosClosurePuller} the listener is attached to). Accounting only —
+   * the acquisition strategy is unchanged.
+   */
+  public static void follow(
+      String host,
+      int port,
+      long magic,
+      LeiosRelayStore store,
+      BooleanSupplier running,
+      LeiosClosurePuller.AcquisitionListener listener) {
     // 2026-07-17 RCA: closure pulls for bare BlockOffers are ISOLATED from this standing
     // connection — the puller dials the SAME upstream on short-lived throwaway connections
     // (defer-then-pull, then the front-loaded ladder; see LeiosClosurePuller). Constructed
@@ -114,6 +131,7 @@ public final class LeiosEbFollower {
                 fetchClosure(host, port, magic, point, store, replyTimeoutNanos),
             store,
             running)) {
+      puller.setListener(listener);
       while (running.getAsBoolean()) {
         try (Mux mux = Mux.connectTcp(host, port, CONNECT_TIMEOUT_MILLIS)) {
           HandshakeResult hs =
@@ -361,6 +379,13 @@ public final class LeiosEbFollower {
             verifiedTxs += pulled;
             if (pulled > 0 && store.hasTxs(txOffer.point())) {
               txBatches++;
+              if (puller != null) {
+                // Vote-ledger accounting: THIS standing on-offer pull completed the closure —
+                // the OFFER acquisition path (routed through the puller's single listener).
+                puller
+                    .listener()
+                    .closureAcquired(txOffer.point(), LeiosClosurePuller.PATH_OFFER);
+              }
             }
             if (puller != null && !store.hasTxs(txOffer.point())) {
               // The peer offered but the standing pull still came up short (partial replies /

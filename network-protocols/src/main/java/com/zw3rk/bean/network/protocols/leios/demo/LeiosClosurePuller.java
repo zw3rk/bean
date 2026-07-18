@@ -65,6 +65,35 @@ public final class LeiosClosurePuller implements AutoCloseable {
   }
 
   /**
+   * Observability seam for per-EB vote accounting: <b>which path acquired each closure, and which
+   * ladders gave up</b>. Purely accounting — a listener must be cheap and never throw; it cannot
+   * change the acquisition schedule. Paths reported here: {@code LADDER_<rung>} (a throwaway rung
+   * succeeded, reported by this puller) and {@link #PATH_OFFER} (a standing-link on-offer pull
+   * completed the closure — reported by {@code LeiosEbFollower}, which routes it through this
+   * puller's listener so wiring attaches ONE listener). The defer stand-down itself is not an
+   * acquisition and is never reported.
+   */
+  public interface AcquisitionListener {
+    /** The closure of {@code point} is now held; {@code path} names the acquiring path. */
+    default void closureAcquired(DemoPoint point, String path) {}
+
+    /** Every ladder rung was tried and the closure is still absent (the give-up). */
+    default void ladderExhausted(DemoPoint point) {}
+
+    /** The no-op default. */
+    AcquisitionListener NONE = new AcquisitionListener() {};
+  }
+
+  /** Path label: the standing link pulled the closure after the peer's {@code BlockTxsOffer}. */
+  public static final String PATH_OFFER = "OFFER";
+
+  /** Path label: the legacy inline standing-link pull (puller-less callers) completed it. */
+  public static final String PATH_STANDING = "STANDING";
+
+  /** Path label prefix: throwaway-ladder rung {@code n} succeeded ({@code LADDER_<n>}). */
+  public static final String PATH_LADDER_PREFIX = "LADDER_";
+
+  /**
    * How long a bare BlockOffer waits for the peer's BlockTxsOffer before the throwaway ladder
    * engages. The budget: the offer arrives ≈ the announce slot {@code aw}; the vote window is
    * {@code [aw+3, aw+7]} (1 s slots), so a 2 s defer still leaves the first three ladder rungs
@@ -111,6 +140,12 @@ public final class LeiosClosurePuller implements AutoCloseable {
    * {@code finally} — both race-safe ({@code remove(key, value)}).
    */
   private final ConcurrentHashMap<DemoPoint, Entry> pending = new ConcurrentHashMap<>();
+
+  /**
+   * The acquisition-accounting listener (vote ledger). Volatile — set once at wiring, read by the
+   * ladder threads; defaults to the no-op so the puller is inert without accounting.
+   */
+  private volatile AcquisitionListener listener = AcquisitionListener.NONE;
 
   private volatile boolean closed;
 
@@ -171,6 +206,16 @@ public final class LeiosClosurePuller implements AutoCloseable {
     schedule(point, 0);
   }
 
+  /** Attach the acquisition-accounting listener ({@code null} restores the no-op). */
+  public void setListener(AcquisitionListener listener) {
+    this.listener = listener == null ? AcquisitionListener.NONE : listener;
+  }
+
+  /** The attached listener — {@code LeiosEbFollower} reports its standing OFFER pulls here. */
+  public AcquisitionListener listener() {
+    return listener;
+  }
+
   /** Points with a live defer/ladder (observability + tests). */
   public int pendingCount() {
     return pending.size();
@@ -225,7 +270,8 @@ public final class LeiosClosurePuller implements AutoCloseable {
         return;
       }
       long t0 = System.nanoTime();
-      for (long offsetMillis : rungOffsetsMillis) {
+      for (int rung = 0; rung < rungOffsetsMillis.length; rung++) {
+        long offsetMillis = rungOffsetsMillis[rung];
         if (closed || !running.getAsBoolean()) {
           return;
         }
@@ -247,7 +293,10 @@ public final class LeiosClosurePuller implements AutoCloseable {
                   ? IN_WINDOW_REPLY_TIMEOUT_NANOS
                   : SALVAGE_REPLY_TIMEOUT_NANOS;
           if (dialer.pull(point, replyTimeoutNanos)) {
-            return; // acquired on a throwaway connection — deposited at the standard populate point
+            // Acquired on a throwaway connection — deposited at the standard populate point.
+            // Report WHICH rung landed it, so a vote-ledger row can pinpoint acquisition timing.
+            listener.closureAcquired(point, PATH_LADDER_PREFIX + rung);
+            return;
           }
         } finally {
           permits.release();
@@ -258,6 +307,7 @@ public final class LeiosClosurePuller implements AutoCloseable {
             "🌿 closure ladder exhausted for "
                 + point
                 + " — giving up (the targeted CertRB fetch remains as a backstop)");
+        listener.ladderExhausted(point); // the NO_CLOSURE_LADDER_EXHAUSTED accounting event
       }
     } catch (InterruptedException stopped) {
       Thread.currentThread().interrupt(); // close()/shutdown — exit quietly
