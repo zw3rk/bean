@@ -332,6 +332,23 @@ tasks.register<JavaExec>("leiosKeyGen") {
     }
 }
 
+// Per-EB vote-miss RCA (the LeiosVoteLedger consumer): print each NON-catch-up miss row from
+// vote-ledger-<net>.csv with its full context (announce/seen slots, EB hash, closure acquisition
+// path + arrival slot, service gate detail) plus the headline votable-voted/votable metric.
+//   gradle :node-app:voteMisses [-Pcsv=path/to/vote-ledger-leios.csv]
+tasks.register<JavaExec>("voteMisses") {
+    group = "application"
+    description = "Print each non-catch-up Leios vote miss with full RCA context from the vote ledger."
+    mainClass.set("com.zw3rk.bean.node.leios.VoteMissReport")
+    classpath = sourceSets["main"].runtimeClasspath
+    // Resolve the default vote-ledger-leios.csv (and relative -Pcsv paths) against the repo root,
+    // where the node writes its telemetry CSVs.
+    workingDir = rootProject.projectDir
+    if (project.hasProperty("csv")) {
+        args(project.property("csv") as String)
+    }
+}
+
 // Measurement harness (lode/plan/sync-measurement-harness.md): export a fixed block corpus from a
 // local ImmutableDb (the blocks a prior `make node` run settled).
 //   gradle :node-app:corpusExport -PcorpusArgs="--immutable <file> --out <dir> --from-block N --count M"
