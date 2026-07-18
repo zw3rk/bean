@@ -472,6 +472,23 @@ tasks.register<JavaExec>("etaRefold") {
     }
 }
 
+// Offline leadership-schedule probe — the η insurance tie-in: sweep an epoch's slots through the
+// production leadership predicate with an independently computed η + σ and print the leader slots
+// (compare vs the slots the live node logged at schedule emission).
+//   gradle :node-app:etaScheduleProbe -PetaProbeArgs="--eta <hex> --from <slot> --to <slot>
+//     --f 1/20 --vrf-skey <path> --sigma <num>/<den>"
+tasks.register<JavaExec>("etaScheduleProbe") {
+    group = "verification"
+    description = "Probe one pool's leader slots for a given η/σ (η insurance tie-in)."
+    mainClass.set("com.zw3rk.bean.node.replay.EtaScheduleProbeMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    workingDir = rootProject.projectDir
+    maxHeapSize = "2g"
+    if (project.hasProperty("etaProbeArgs")) {
+        args((project.property("etaProbeArgs") as String).trim().split(Regex("\\s+")).filter { it.isNotEmpty() })
+    }
+}
+
 // Oracle-compare harness for the from-genesis recurring-RATIFY cert (#47): diff bean's logged
 // per-boundary candidates against a cardano-node's captured pparams.
 //   gradle :node-app:genesisRatifyCompare -PcompareArgs="--log <out> --oracle-dir <dir>"
