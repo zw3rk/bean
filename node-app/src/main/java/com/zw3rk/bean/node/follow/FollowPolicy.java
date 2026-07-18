@@ -78,4 +78,18 @@ public record FollowPolicy(
   public static FollowPolicy egress() {
     return new FollowPolicy(Integer.MAX_VALUE, false, 0, true);
   }
+
+  /**
+   * Relay-side NETWORK follow (2026-07-17 freshness): follow a public node (the bootstrap) to keep
+   * the served window fresh between the producer's forge-triggered block-pushes. It combines both
+   * needs: {@code sharedWindow=true} so it co-writes the window with the egress block-push (SKIPs
+   * on IntersectNotFound, yields rollback authority to the producer feed — never a second sole
+   * authority fighting it), AND {@code boundedTipReanchor=true} so it RE-ANCHORS to the canonical
+   * leading tip instead of following deep history from genesis (a crypto-free relay cannot window
+   * pre-Conway era headers — the "Alonzo/Byron" failure the swarm policy hit on an empty window).
+   * Deep backfill is OFF for the same reason. Hot-window body split like {@link #swarm}.
+   */
+  public static FollowPolicy networkFollow(int hotWindowBlocks) {
+    return new FollowPolicy(hotWindowBlocks, true, 0, true);
+  }
 }

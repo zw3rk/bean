@@ -158,13 +158,15 @@ public final class RelayFollower {
    * A relay-side <b>network</b> follow of a public node (the bootstrap), keeping the served window
    * FRESH between the producer's block-pushes (2026-07-17 freshness RCA: the window was filled only
    * by the forge-triggered push, so it froze between forges and a network leader could not
-   * intersect it to adopt bean's block). Uses the <b>shared-window swarm policy</b> ({@link
-   * FollowPolicy#swarm}) — exactly how {@link RelaySwarm} co-writes the window with the block-push:
-   * it re-anchors to the canonical LEADING TIP when the window falls behind and rolls forward, but
-   * NEVER wipes to origin and yields rollback authority to the producer feed. So it coexists with
-   * the egress block-push (bean's forged blocks extend the fresh canonical tip) rather than
-   * fighting it. deepBackfill=0 keeps it on the current era (no pre-Conway/Alonzo backfill). Blocks
-   * for the caller's lifetime.
+   * intersect it to adopt bean's block). Uses the {@link FollowPolicy#networkFollow} policy —
+   * shared-window (co-writes the window with the egress block-push, SKIP not wipe, yields rollback
+   * authority) PLUS boundedTipReanchor (re-anchors to the canonical LEADING TIP rather than syncing
+   * deep history from genesis, which a crypto-free relay can't window — the pre-Conway Alonzo/Byron
+   * failure). So it keeps the window on the canonical tip and rolls forward, but NEVER wipes to
+   * origin and yields rollback authority to the producer feed. So it coexists with the egress
+   * block-push (bean's forged blocks extend the fresh canonical tip) rather than fighting it.
+   * deepBackfill=0 keeps it on the current era (no pre-Conway/Alonzo backfill). Blocks for the
+   * caller's lifetime.
    */
   public static void followNetwork(
       String host,
@@ -180,7 +182,7 @@ public final class RelayFollower {
         window,
         running,
         reconnectBackoffMillis,
-        FollowPolicy.swarm(NETWORK_FOLLOW_HOT_WINDOW_BLOCKS));
+        FollowPolicy.networkFollow(NETWORK_FOLLOW_HOT_WINDOW_BLOCKS));
   }
 
   /**
