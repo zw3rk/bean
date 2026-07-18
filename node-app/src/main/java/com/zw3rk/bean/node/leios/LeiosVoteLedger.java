@@ -1,0 +1,592 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.leios;
+
+import com.zw3rk.bean.consensus.leios.LeiosParams;
+import com.zw3rk.bean.network.protocols.leios.demo.DemoPoint;
+import com.zw3rk.bean.network.protocols.leios.demo.LeiosClosurePuller;
+import com.zw3rk.bean.node.MetricsCsvPath;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.EnumMap;
+import java.util.HashMap;
+import java.util.HexFormat;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Consumer;
+
+/**
+ * Per-announced-EB <b>vote accounting</b> — the {@code ForgeAdoptionLedger} pattern applied to
+ * committee votes (owner standard: our pools vote on EVERY announced EB; every miss must be
+ * RCA-able individually). Each announcing RB observed gets exactly one final CSV row in {@code
+ * vote-ledger-<network>.csv} that either records the cast vote (closure acquisition path + seats
+ * signed) or a precisely classified miss:
+ *
+ * <ul>
+ *   <li>{@code CATCHUP_EXPIRED} — the announcement was first observed with its vote window already
+ *       past (catch-up/replay). Correctly not voted; <b>not votable</b>, so it never dilutes the
+ *       headline metric {@code votable EBs voted / votable EBs} (goal: 100%).
+ *   <li>{@code NO_CLOSURE_LADDER_EXHAUSTED} — every throwaway-connection rung failed (the puller
+ *       gave up).
+ *   <li>{@code NO_CLOSURE_TIMEOUT} — the closure never arrived by window close + the salvage
+ *       grace (acquisition still pending or never offered).
+ *   <li>{@code TOO_LATE_CLOSURE} — the closure DID arrive, but after the vote deadline (its
+ *       acquisition path + slot pinpoint the latency).
+ *   <li>{@code OTHER} — the closure was held in-window yet no vote was cast; the service sweep's
+ *       per-gate label (tip-not-announcer / no-local-seat / window-missed) rides the detail
+ *       column.
+ *   <li>{@code UNKNOWN_RB} — peers voted for an RB bean never saw announce (a follow gap).
+ *   <li>{@code SHUTDOWN} — the producer stopped mid-window (not votable: the window was
+ *       truncated).
+ *   <li>{@code EQUIVOCATION} — reserved: bean has no equivocation-detection event yet, so this is
+ *       never emitted today; same-announce-slot collisions are surfaced via the detail column.
+ * </ul>
+ *
+ * <p><b>Finalization.</b> A row is finalized when its vote window closes ({@code announce+8} on
+ * the respin net) — never earlier, because a late closure still inside the window flips it to
+ * voted. A row whose closure has not arrived is additionally held for {@link
+ * #LATE_CLOSURE_GRACE_SLOTS} (the throwaway ladder's salvage rungs land ~30–40 s after the
+ * announce) so a late closure is attributed as {@code TOO_LATE_CLOSURE} with its path instead of
+ * an ambiguous timeout. Finalization is driven by {@link #onSlot} off the vote pulse.
+ *
+ * <p><b>Bounded state.</b> Pending rows are capped at {@link #MAX_PENDING}; an evicted row is
+ * still <em>written</em> (self-labelled {@code evicted-pending-overflow}) so every announced EB
+ * keeps its row. Unknown-RB dedup is likewise bounded. Mutable state is confined behind one
+ * monitor ({@code lock}) — event rates are the RB announcement rate (~seconds apart), so a single
+ * lock is simpler and safely cheap.
+ *
+ * <p>Wiring: {@link LeiosProducerService#setVoteAccounting} (announcements, casts, unknown-RB,
+ * pulse, sweep labels), the {@link LeiosClosurePuller.AcquisitionListener} seam (closure paths;
+ * this class implements it), and the {@code EbTxSlotObserver} chain ({@link #onClosureLanded} —
+ * path-less landings from the CIP wire / targeted CertRB fetch / self-forged mirrors).
+ */
+public final class LeiosVoteLedger
+    implements LeiosVoteAccounting, LeiosClosurePuller.AcquisitionListener {
+
+  static final String VOTE_LEDGER_CSV_PROPERTY = "bean.leios.vote.ledger.csv";
+  static final String VOTE_LEDGER_CSV_BASE = "vote-ledger.csv";
+
+  static final String CSV_HEADER =
+      "ts_iso,announce_slot,rb_hash,eb_hash,seen_slot,in_window,closure_path,closure_at_slot,"
+          + "votable,voted,seats_signed,miss_reason,detail\n";
+
+  /** Pending-row cap — the backstop bound; windows close in seconds, so this is generous. */
+  static final int MAX_PENDING = 1024;
+
+  /**
+   * How long past window close an unresolved no-closure row is held before it finalizes as {@code
+   * NO_CLOSURE_TIMEOUT}: long enough for the puller's last salvage rung (defer 2 s + rung +30 s +
+   * bounded pull ≈ announce+42 s at 1 s slots) to land and be attributed {@code
+   * TOO_LATE_CLOSURE}/{@code LADDER_n} instead.
+   */
+  static final long LATE_CLOSURE_GRACE_SLOTS = 40;
+
+  /** Bound on the unknown-RB dedup set (evict-oldest; a re-seen RB may write a second row). */
+  static final int MAX_UNKNOWN_RB = 1024;
+
+  /** Slot-valued "not known" sentinel (slots are non-negative on every live net). */
+  private static final long UNSET = Long.MIN_VALUE;
+
+  private static final HexFormat HEX = HexFormat.of();
+
+  /** The per-row miss classification (empty on a voted row). See the class doc for semantics. */
+  enum MissReason {
+    CATCHUP_EXPIRED,
+    NO_CLOSURE_LADDER_EXHAUSTED,
+    NO_CLOSURE_TIMEOUT,
+    TOO_LATE_CLOSURE,
+    EQUIVOCATION, // reserved — never emitted (no equivocation-detection event exists yet)
+    UNKNOWN_RB,
+    SHUTDOWN,
+    OTHER
+  }
+
+  /** One announced EB's accumulating state until its window closes. Guarded by {@code lock}. */
+  private static final class Row {
+    final String tsIso;
+    final long announceSlot;
+    final String rbHex;
+    final String ebHex;
+    long seenSlot; // UNSET until the first pulse when observed pre-first-slot
+    boolean seenApprox; // seenSlot was stamped at the first pulse, not at observation
+    boolean closureHeld;
+    long closureAtSlot = UNSET; // best-effort acquisition slot (the pulse's last known slot)
+    String closurePath; // OFFER / STANDING / LADDER_n; null until attributed
+    boolean ladderExhausted;
+    boolean voted;
+    int seats;
+    String svcReason; // the service sweep's per-gate label (detail context)
+    String collisionNote; // another RB announced at the same slot (fork/equivocation signal)
+
+    Row(String tsIso, long announceSlot, String rbHex, String ebHex, long seenSlot) {
+      this.tsIso = tsIso;
+      this.announceSlot = announceSlot;
+      this.rbHex = rbHex;
+      this.ebHex = ebHex;
+      this.seenSlot = seenSlot;
+    }
+  }
+
+  private final LeiosParams params;
+  private final Path csvPath;
+  private final Consumer<String> rowSink;
+  private final Clock clock;
+
+  /** The single monitor guarding every mutable field below (see the class doc). */
+  private final Object lock = new Object();
+
+  /** rbHex → pending row; insertion-ordered so eviction drops the oldest announcement. */
+  private final LinkedHashMap<String, Row> pendingByRb = new LinkedHashMap<>();
+
+  /** announceSlot → rbHex — closure events arrive keyed by the announce slot (DemoPoint). */
+  private final Map<Long, String> rbBySlot = new HashMap<>();
+
+  /** Unknown-RB rows already written (bounded dedup). */
+  private final LinkedHashSet<String> unknownRbSeen = new LinkedHashSet<>();
+
+  private long lastKnownSlot = UNSET;
+
+  // Finalized-row counters — the summary line + the headline metric.
+  private long votableCount;
+  private long votedCount;
+  private final EnumMap<MissReason, Long> missCounts = new EnumMap<>(MissReason.class);
+
+  /** Events that could not be attributed to a pending row (visible on the summary line). */
+  private long unattributedVotes;
+
+  private long unattributedClosures;
+
+  /** Production: append to the network-scoped {@code vote-ledger-<network>.csv}. */
+  public LeiosVoteLedger(String network, LeiosParams params) {
+    this(params, null, Clock.systemUTC(), network);
+  }
+
+  /** Test/DI seam: rows go straight to {@code rowSink} (no header/file I/O), fixed clock. */
+  public LeiosVoteLedger(LeiosParams params, Consumer<String> rowSink, Clock clock) {
+    this(params, rowSink, clock, null);
+  }
+
+  private LeiosVoteLedger(
+      LeiosParams params, Consumer<String> rowSink, Clock clock, String network) {
+    this.params = params;
+    this.csvPath =
+        MetricsCsvPath.fromProperty(VOTE_LEDGER_CSV_PROPERTY, network, VOTE_LEDGER_CSV_BASE);
+    this.rowSink = rowSink != null ? rowSink : this::appendToFile;
+    this.clock = clock;
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // LeiosVoteAccounting — the producer-service events
+  // -------------------------------------------------------------------------------------------
+
+  @Override
+  public void onAnnouncement(byte[] rbHash, byte[] ebHash, long announceSlot) {
+    synchronized (lock) {
+      String rbHex = HEX.formatHex(rbHash);
+      if (pendingByRb.containsKey(rbHex)) {
+        return; // idempotent re-delivery of the same announcing RB
+      }
+      Row row = new Row(nowIso(), announceSlot, rbHex, HEX.formatHex(ebHash), lastKnownSlot);
+      String prior = rbBySlot.putIfAbsent(announceSlot, rbHex);
+      if (prior != null) {
+        // Two RBs announcing at the same slot — a fork/equivocation signal worth surfacing.
+        // Closure events (slot-keyed) stay attributed to the FIRST; this row says why its
+        // closure columns may be blind.
+        row.collisionNote = "same-announce-slot-as=" + prior.substring(0, 12);
+      }
+      pendingByRb.put(rbHex, row);
+      while (pendingByRb.size() > MAX_PENDING) {
+        evictEldest();
+      }
+    }
+  }
+
+  @Override
+  public void onVoteCast(byte[] rbHash, int seat) {
+    synchronized (lock) {
+      Row row = pendingByRb.get(HEX.formatHex(rbHash));
+      if (row == null) {
+        unattributedVotes++; // cast for an RB the ledger never saw announced — surfaced in summary
+        return;
+      }
+      row.voted = true;
+      row.seats++;
+    }
+  }
+
+  @Override
+  public void onUnknownRbVote(byte[] rbHash) {
+    synchronized (lock) {
+      String rbHex = HEX.formatHex(rbHash);
+      if (!unknownRbSeen.add(rbHex)) {
+        return; // already ledgered this follow gap
+      }
+      while (unknownRbSeen.size() > MAX_UNKNOWN_RB) {
+        Iterator<String> it = unknownRbSeen.iterator();
+        it.next();
+        it.remove();
+      }
+      bump(MissReason.UNKNOWN_RB);
+      writeRow(
+          csvRow(
+              nowIso(),
+              "",
+              rbHex,
+              "",
+              slotText(lastKnownSlot),
+              "false",
+              "NONE",
+              "",
+              false,
+              false,
+              0,
+              MissReason.UNKNOWN_RB.name(),
+              "peer vote for RB never seen announced (follow gap)"));
+    }
+  }
+
+  @Override
+  public void onMissClassified(byte[] rbHash, String serviceReason) {
+    synchronized (lock) {
+      Row row = pendingByRb.get(HEX.formatHex(rbHash));
+      if (row != null && row.svcReason == null) {
+        row.svcReason = serviceReason;
+      }
+    }
+  }
+
+  @Override
+  public void onSlot(long now) {
+    synchronized (lock) {
+      if (lastKnownSlot == UNSET || now > lastKnownSlot) {
+        lastKnownSlot = now;
+      }
+      long slot = lastKnownSlot;
+      Iterator<Map.Entry<String, Row>> it = pendingByRb.entrySet().iterator();
+      while (it.hasNext()) {
+        Row row = it.next().getValue();
+        if (row.seenSlot == UNSET) {
+          // Observed before the first pulse tick — stamp the first known slot (an upper bound).
+          row.seenSlot = slot;
+          row.seenApprox = true;
+        }
+        long deadline = params.voteDeadlineSlot(row.announceSlot);
+        long closeSlot = deadline + 1;
+        if (slot < closeSlot) {
+          continue; // window still open — NEVER finalize early (a late closure can flip it)
+        }
+        // Resolved = nothing more to learn: a vote landed, the closure's fate is known, or the
+        // window was already expired at observation. An unresolved no-closure row waits out the
+        // salvage grace so a late ladder rung is attributed instead of an ambiguous timeout.
+        boolean resolved =
+            row.voted || row.closureHeld || row.ladderExhausted || row.seenSlot > deadline;
+        if (resolved || slot >= closeSlot + LATE_CLOSURE_GRACE_SLOTS) {
+          it.remove();
+          rbBySlot.remove(row.announceSlot, row.rbHex);
+          finalizeRow(row, deadline, null);
+        }
+      }
+    }
+  }
+
+  @Override
+  public void onShutdown() {
+    synchronized (lock) {
+      Iterator<Map.Entry<String, Row>> it = pendingByRb.entrySet().iterator();
+      while (it.hasNext()) {
+        Row row = it.next().getValue();
+        it.remove();
+        rbBySlot.remove(row.announceSlot, row.rbHex);
+        long deadline = params.voteDeadlineSlot(row.announceSlot);
+        boolean windowClosed = lastKnownSlot != UNSET && lastKnownSlot > deadline;
+        if (row.voted || windowClosed) {
+          finalizeRow(row, deadline, "shutdown-flush");
+        } else {
+          // Stopped mid-window: the row never had its full chance — accounted, but NOT votable
+          // (a truncated window must not count against the 100% goal as a vote-path failure).
+          bump(MissReason.SHUTDOWN);
+          writeRow(rowCsv(row, deadline, false, MissReason.SHUTDOWN, "shutdown-mid-window"));
+        }
+      }
+    }
+  }
+
+  @Override
+  public String summaryLine() {
+    synchronized (lock) {
+      String rate =
+          votableCount == 0
+              ? "n/a"
+              : String.format("%.1f%%", 100.0 * votedCount / votableCount);
+      StringBuilder sb =
+          new StringBuilder(
+              String.format(
+                  "🗳 vote-ledger: votable=%d voted=%d (%s) | misses: catchup=%d"
+                      + " no-closure-exhausted=%d no-closure-timeout=%d too-late-closure=%d"
+                      + " other=%d unknown-rb=%d shutdown=%d | pending=%d",
+                  votableCount,
+                  votedCount,
+                  rate,
+                  count(MissReason.CATCHUP_EXPIRED),
+                  count(MissReason.NO_CLOSURE_LADDER_EXHAUSTED),
+                  count(MissReason.NO_CLOSURE_TIMEOUT),
+                  count(MissReason.TOO_LATE_CLOSURE),
+                  count(MissReason.OTHER),
+                  count(MissReason.UNKNOWN_RB),
+                  count(MissReason.SHUTDOWN),
+                  pendingByRb.size()));
+      if (unattributedVotes > 0 || unattributedClosures > 0) {
+        sb.append(" | unattributed: votes=")
+            .append(unattributedVotes)
+            .append(" closures=")
+            .append(unattributedClosures);
+      }
+      return sb.toString();
+    }
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Closure acquisition events (LeiosClosurePuller.AcquisitionListener + the store observer)
+  // -------------------------------------------------------------------------------------------
+
+  @Override
+  public void closureAcquired(DemoPoint point, String path) {
+    closureEvent(point.slot(), path);
+  }
+
+  @Override
+  public void ladderExhausted(DemoPoint point) {
+    synchronized (lock) {
+      Row row = rowForSlot(point.slot());
+      if (row != null) {
+        row.ladderExhausted = true;
+      }
+    }
+  }
+
+  /**
+   * A closure landed at the store's populate point without a path attribution (the CIP-wire fetch
+   * sink, the WP9 targeted CertRB fetch, or a self-forged mirror) — wire this into the {@code
+   * EbTxSlotObserver} chain so closure timing is recorded for every path.
+   */
+  public void onClosureLanded(long announceSlot) {
+    closureEvent(announceSlot, null);
+  }
+
+  private void closureEvent(long announceSlot, String path) {
+    synchronized (lock) {
+      Row row = rowForSlot(announceSlot);
+      if (row == null) {
+        // No pending row: a follower-only slot, a self-forged mirror landing before its RB
+        // announcement is observed, or a row already finalized. Counted for the summary.
+        unattributedClosures++;
+        return;
+      }
+      if (!row.closureHeld) {
+        row.closureHeld = true;
+        row.closureAtSlot = lastKnownSlot;
+      }
+      if (row.closurePath == null && path != null) {
+        row.closurePath = path;
+      }
+    }
+  }
+
+  /** Pending rows (observability + the bounded-memory test). */
+  public int pendingCount() {
+    synchronized (lock) {
+      return pendingByRb.size();
+    }
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Finalization
+  // -------------------------------------------------------------------------------------------
+
+  /** Classify + write one row; callers hold {@code lock} and have already unlinked the row. */
+  private void finalizeRow(Row row, long deadline, String extraDetail) {
+    boolean inWindow = row.seenSlot != UNSET && row.seenSlot <= deadline;
+    MissReason reason;
+    boolean votable;
+    if (row.voted) {
+      reason = null;
+      votable = true;
+    } else if (!inWindow) {
+      reason = MissReason.CATCHUP_EXPIRED;
+      votable = false;
+    } else if (row.closureHeld && row.closureAtSlot != UNSET && row.closureAtSlot > deadline) {
+      reason = MissReason.TOO_LATE_CLOSURE;
+      votable = true;
+    } else if (!row.closureHeld && row.ladderExhausted) {
+      reason = MissReason.NO_CLOSURE_LADDER_EXHAUSTED;
+      votable = true;
+    } else if (!row.closureHeld) {
+      reason = MissReason.NO_CLOSURE_TIMEOUT;
+      votable = true;
+    } else {
+      // Closure held in-window, window passed, no vote — the blocker was a NON-closure gate;
+      // the service sweep's label (svcReason, in detail) names it for the RCA.
+      reason = MissReason.OTHER;
+      votable = true;
+    }
+    if (votable) {
+      votableCount++;
+      if (row.voted) {
+        votedCount++;
+      }
+    }
+    if (reason != null) {
+      bump(reason);
+    }
+    writeRow(rowCsv(row, deadline, votable, reason, extraDetail));
+  }
+
+  /** Evict the oldest pending row (cap overflow) — written immediately, self-labelled. */
+  private void evictEldest() {
+    Iterator<Map.Entry<String, Row>> it = pendingByRb.entrySet().iterator();
+    Row row = it.next().getValue();
+    it.remove();
+    rbBySlot.remove(row.announceSlot, row.rbHex);
+    long deadline = params.voteDeadlineSlot(row.announceSlot);
+    boolean windowClosed = lastKnownSlot != UNSET && lastKnownSlot > deadline;
+    if (row.voted || windowClosed) {
+      finalizeRow(row, deadline, "evicted-pending-overflow");
+    } else {
+      // Window still open at eviction: accounted (every EB keeps its row) but not votable —
+      // the ledger, not the vote path, gave up on it.
+      bump(MissReason.OTHER);
+      writeRow(rowCsv(row, deadline, false, MissReason.OTHER, "evicted-pending-overflow"));
+    }
+  }
+
+  /** Render one row to CSV; commas are excluded from every free-text part by construction. */
+  private static String rowCsv(
+      Row row, long deadline, boolean votable, MissReason reason, String extraDetail) {
+    boolean inWindow = row.seenSlot != UNSET && row.seenSlot <= deadline;
+    List<String> detail = new ArrayList<>(4);
+    if (row.svcReason != null) {
+      detail.add("svc=" + row.svcReason);
+    }
+    if (row.collisionNote != null) {
+      detail.add(row.collisionNote);
+    }
+    if (row.seenApprox) {
+      detail.add("seen-slot~first-pulse");
+    }
+    if (row.voted && !row.closureHeld) {
+      detail.add("closure-unobserved-by-ledger"); // e.g. a self-forged EB mirrored pre-announce
+    }
+    if (extraDetail != null) {
+      detail.add(extraDetail);
+    }
+    return csvRow(
+        row.tsIso,
+        Long.toString(row.announceSlot),
+        row.rbHex,
+        row.ebHex,
+        slotText(row.seenSlot),
+        Boolean.toString(inWindow),
+        row.closurePath != null ? row.closurePath : "NONE",
+        slotText(row.closureAtSlot),
+        votable,
+        row.voted,
+        row.seats,
+        reason == null ? "" : reason.name(),
+        String.join(";", detail));
+  }
+
+  static String csvRow(
+      String tsIso,
+      String announceSlot,
+      String rbHex,
+      String ebHex,
+      String seenSlot,
+      String inWindow,
+      String closurePath,
+      String closureAtSlot,
+      boolean votable,
+      boolean voted,
+      int seats,
+      String missReason,
+      String detail) {
+    return String.join(
+            ",",
+            tsIso,
+            announceSlot,
+            rbHex,
+            ebHex,
+            seenSlot,
+            inWindow,
+            closurePath,
+            closureAtSlot,
+            Boolean.toString(votable),
+            Boolean.toString(voted),
+            Integer.toString(seats),
+            missReason,
+            detail)
+        + "\n";
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Small helpers
+  // -------------------------------------------------------------------------------------------
+
+  private Row rowForSlot(long announceSlot) {
+    String rbHex = rbBySlot.get(announceSlot);
+    return rbHex == null ? null : pendingByRb.get(rbHex);
+  }
+
+  private void bump(MissReason reason) {
+    missCounts.merge(reason, 1L, Long::sum);
+  }
+
+  private long count(MissReason reason) {
+    return missCounts.getOrDefault(reason, 0L);
+  }
+
+  private static String slotText(long slot) {
+    return slot == UNSET ? "" : Long.toString(slot);
+  }
+
+  private String nowIso() {
+    return Instant.now(clock).truncatedTo(ChronoUnit.SECONDS).toString();
+  }
+
+  private void writeRow(String row) {
+    rowSink.accept(row);
+  }
+
+  private void appendToFile(String row) {
+    try {
+      if (!Files.exists(csvPath) || Files.size(csvPath) == 0) {
+        Files.writeString(csvPath, CSV_HEADER, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+      }
+      Files.writeString(csvPath, row, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+    } catch (IOException e) {
+      System.err.println("vote-ledger csv: append failed: " + e);
+    }
+  }
+}

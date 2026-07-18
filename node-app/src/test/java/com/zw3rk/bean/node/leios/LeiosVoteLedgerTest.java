@@ -1,0 +1,311 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.leios;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.consensus.leios.LeiosParams;
+import com.zw3rk.bean.network.protocols.leios.demo.DemoPoint;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import org.junit.jupiter.api.Test;
+
+/**
+ * The per-announced-EB <b>vote ledger</b> (the ForgeAdoptionLedger pattern for committee votes):
+ * every announced EB observed gets exactly one final CSV row that either records the cast vote
+ * (path + seats) or a precisely classified miss reason with enough context for a per-EB RCA. The
+ * headline metric is {@code votable EBs voted / votable EBs} — announcements first observed with
+ * an already-expired window (catch-up/replay) are {@code CATCHUP_EXPIRED}, <em>not</em> votable,
+ * so they never dilute the 100% goal.
+ *
+ * <p>Rows are finalized when the vote window closes ({@code announce+8} on the respin net) —
+ * never earlier, because a late closure still inside the window flips the row to voted. A row
+ * whose closure never arrived is additionally held for a bounded grace (the throwaway ladder's
+ * salvage rungs land ~30–40 s after the announce) so a late closure is attributed as {@code
+ * TOO_LATE_CLOSURE} (with its acquisition path + slot) instead of an ambiguous timeout.
+ */
+final class LeiosVoteLedgerTest {
+
+  /** The respin params the live magic-164 path uses: window [announce+3, announce+7]. */
+  private static final LeiosParams PARAMS =
+      new LeiosParams(1, 4, 40, 90_000, 65_536, 10_000_000, 1, 1, 3, 4);
+
+  private static final HexFormat HEX = HexFormat.of();
+
+  /** A distinct 32-byte hash per seed (4-byte seed — collision-free across wide seed ranges). */
+  private static byte[] hash32(int seed, byte tag) {
+    byte[] b = new byte[32];
+    b[0] = (byte) seed;
+    b[1] = (byte) (seed >>> 8);
+    b[2] = (byte) (seed >>> 16);
+    b[3] = tag;
+    return b;
+  }
+
+  private static byte[] rb(int seed) {
+    return hash32(seed, (byte) 1);
+  }
+
+  private static byte[] eb(int seed) {
+    return hash32(seed, (byte) 2);
+  }
+
+  /** A ledger writing rows to an in-memory list (the ForgeAdoptionLedger test-sink seam). */
+  private static final class Harness {
+    final List<String> rows = new CopyOnWriteArrayList<>();
+    final LeiosVoteLedger ledger =
+        new LeiosVoteLedger(
+            PARAMS, rows::add, Clock.fixed(Instant.parse("2026-07-18T00:00:00Z"), ZoneOffset.UTC));
+
+    /** The parsed fields of the single row written for {@code rbHash} (asserts exactly one). */
+    String[] onlyRowFor(byte[] rbHash) {
+      String hex = HEX.formatHex(rbHash);
+      List<String> matching = rows.stream().filter(r -> r.contains(hex)).toList();
+      assertEquals(1, matching.size(), "exactly one ledger row for rb " + hex + ": " + rows);
+      return matching.get(0).trim().split(",", -1);
+    }
+  }
+
+  // Column indices of the CSV schema (see LeiosVoteLedger.CSV_HEADER).
+  private static final int ANNOUNCE_SLOT = 1;
+  private static final int RB_HASH = 2;
+  private static final int EB_HASH = 3;
+  private static final int SEEN_SLOT = 4;
+  private static final int IN_WINDOW = 5;
+  private static final int CLOSURE_PATH = 6;
+  private static final int CLOSURE_AT_SLOT = 7;
+  private static final int VOTABLE = 8;
+  private static final int VOTED = 9;
+  private static final int SEATS_SIGNED = 10;
+  private static final int MISS_REASON = 11;
+  private static final int DETAIL = 12;
+
+  @Test
+  void votableEbVotedRecordsPathSeatsAndNoMissReason() {
+    Harness h = new Harness();
+    byte[] rbHash = rb(1);
+    byte[] ebHash = eb(1);
+    h.ledger.onSlot(100);
+    h.ledger.onAnnouncement(rbHash, ebHash, 100);
+    h.ledger.onSlot(103);
+    h.ledger.closureAcquired(new DemoPoint(100, ebHash), "OFFER"); // the standing on-offer pull
+    h.ledger.onSlot(104);
+    h.ledger.onVoteCast(rbHash, 4);
+    h.ledger.onVoteCast(rbHash, 7); // two of bean's committee seats signed
+    h.ledger.onSlot(108); // the window [103,107] closed — the row finalizes now
+
+    String[] row = h.onlyRowFor(rbHash);
+    assertEquals("100", row[ANNOUNCE_SLOT]);
+    assertEquals(HEX.formatHex(rbHash), row[RB_HASH]);
+    assertEquals(HEX.formatHex(ebHash), row[EB_HASH]);
+    assertEquals("100", row[SEEN_SLOT]);
+    assertEquals("true", row[IN_WINDOW]);
+    assertEquals("OFFER", row[CLOSURE_PATH]);
+    assertEquals("103", row[CLOSURE_AT_SLOT]);
+    assertEquals("true", row[VOTABLE]);
+    assertEquals("true", row[VOTED]);
+    assertEquals("2", row[SEATS_SIGNED]);
+    assertEquals("", row[MISS_REASON], "a voted row carries no miss reason");
+  }
+
+  @Test
+  void rowsFinalizeOnlyAtWindowCloseNeverEarlier() {
+    Harness h = new Harness();
+    byte[] rbHash = rb(2);
+    h.ledger.onSlot(100);
+    h.ledger.onAnnouncement(rbHash, eb(2), 100);
+    h.ledger.onSlot(107);
+    h.ledger.closureAcquired(new DemoPoint(100, eb(2)), "LADDER_3"); // late but IN-window
+    h.ledger.onVoteCast(rbHash, 0); // the deadline-slot vote the late closure enabled
+    h.ledger.onSlot(107);
+    assertEquals(List.of(), h.rows, "the window is still open at announce+7 — no row yet");
+    h.ledger.onSlot(108);
+    String[] row = h.onlyRowFor(rbHash);
+    assertEquals("true", row[VOTED], "the late in-window closure flipped the row to voted");
+    assertEquals("LADDER_3", row[CLOSURE_PATH]);
+  }
+
+  @Test
+  void catchUpExpiredWindowIsNotVotableAndNotAMiss() {
+    Harness h = new Harness();
+    byte[] rbHash = rb(3);
+    h.ledger.onSlot(500); // wall clock far past the announce
+    h.ledger.onAnnouncement(rbHash, eb(3), 100); // catch-up/replay observation
+    h.ledger.onSlot(500);
+
+    String[] row = h.onlyRowFor(rbHash);
+    assertEquals("500", row[SEEN_SLOT]);
+    assertEquals("false", row[IN_WINDOW]);
+    assertEquals("false", row[VOTABLE], "an expired window was never actionable");
+    assertEquals("CATCHUP_EXPIRED", row[MISS_REASON]);
+    assertTrue(
+        h.ledger.summaryLine().contains("votable=0 voted=0"),
+        "catch-up rows stay out of the votable denominator: " + h.ledger.summaryLine());
+  }
+
+  @Test
+  void ladderExhaustedClassifiesNoClosureLadderExhausted() {
+    Harness h = new Harness();
+    byte[] rbHash = rb(4);
+    h.ledger.onSlot(100);
+    h.ledger.onAnnouncement(rbHash, eb(4), 100);
+    h.ledger.onSlot(105);
+    h.ledger.ladderExhausted(new DemoPoint(100, eb(4))); // every throwaway rung failed
+    h.ledger.onSlot(108);
+
+    String[] row = h.onlyRowFor(rbHash);
+    assertEquals("NO_CLOSURE_LADDER_EXHAUSTED", row[MISS_REASON]);
+    assertEquals("NONE", row[CLOSURE_PATH]);
+    assertEquals("", row[CLOSURE_AT_SLOT]);
+    assertEquals("true", row[VOTABLE], "a real miss — it counts against the 100% goal");
+    assertEquals("false", row[VOTED]);
+  }
+
+  @Test
+  void closureLandingAfterTheDeadlineClassifiesTooLateClosure() {
+    Harness h = new Harness();
+    byte[] rbHash = rb(5);
+    h.ledger.onSlot(100);
+    h.ledger.onAnnouncement(rbHash, eb(5), 100);
+    h.ledger.onSlot(108); // window closed, closure still absent — held for the salvage grace
+    assertEquals(List.of(), h.rows, "an unresolved no-closure row waits for the salvage rungs");
+    h.ledger.closureAcquired(new DemoPoint(100, eb(5)), "LADDER_4"); // lands at window+1
+    h.ledger.onSlot(109);
+
+    String[] row = h.onlyRowFor(rbHash);
+    assertEquals("TOO_LATE_CLOSURE", row[MISS_REASON]);
+    assertEquals("LADDER_4", row[CLOSURE_PATH]);
+    assertEquals("108", row[CLOSURE_AT_SLOT]);
+    assertEquals("true", row[VOTABLE]);
+  }
+
+  @Test
+  void noClosureByGraceExpiryClassifiesNoClosureTimeout() {
+    Harness h = new Harness();
+    byte[] rbHash = rb(6);
+    h.ledger.onSlot(100);
+    h.ledger.onAnnouncement(rbHash, eb(6), 100);
+    long lastHeld = 100 + 8 + LeiosVoteLedger.LATE_CLOSURE_GRACE_SLOTS - 1;
+    h.ledger.onSlot(lastHeld);
+    assertEquals(List.of(), h.rows, "still inside the salvage grace — held");
+    h.ledger.onSlot(lastHeld + 1);
+
+    String[] row = h.onlyRowFor(rbHash);
+    assertEquals("NO_CLOSURE_TIMEOUT", row[MISS_REASON]);
+    assertEquals("NONE", row[CLOSURE_PATH]);
+    assertEquals("true", row[VOTABLE]);
+  }
+
+  @Test
+  void inWindowClosureButNoVoteClassifiesOtherWithTheServiceGateDetail() {
+    Harness h = new Harness();
+    byte[] rbHash = rb(7);
+    h.ledger.onSlot(100);
+    h.ledger.onAnnouncement(rbHash, eb(7), 100);
+    h.ledger.onSlot(103);
+    h.ledger.closureAcquired(new DemoPoint(100, eb(7)), "OFFER");
+    // The service sweep classifies the missed window at announce+8, BEFORE the same tick's
+    // onSlot finalize (the onVoteTick ordering) — its gate label rides the detail column.
+    h.ledger.onMissClassified(rbHash, "tip-not-announcer");
+    h.ledger.onSlot(108);
+
+    String[] row = h.onlyRowFor(rbHash);
+    assertEquals("OTHER", row[MISS_REASON]);
+    assertTrue(
+        row[DETAIL].contains("tip-not-announcer"),
+        "the service gate classification is the RCA detail: " + row[DETAIL]);
+    assertEquals("true", row[VOTABLE]);
+  }
+
+  @Test
+  void unknownRbVoteWritesOneImmediateRowPerRb() {
+    Harness h = new Harness();
+    byte[] rbHash = rb(8);
+    h.ledger.onSlot(200);
+    h.ledger.onUnknownRbVote(rbHash);
+    h.ledger.onUnknownRbVote(rbHash); // a second peer vote for the same unknown RB — deduped
+
+    String[] row = h.onlyRowFor(rbHash);
+    assertEquals("", row[ANNOUNCE_SLOT], "the announce slot is unknown — that IS the follow gap");
+    assertEquals("UNKNOWN_RB", row[MISS_REASON]);
+    assertEquals("false", row[VOTABLE]);
+    assertEquals("200", row[SEEN_SLOT]);
+  }
+
+  @Test
+  void shutdownFlushesAnOpenWindowAsShutdownAndAVotedRowAsVoted() {
+    Harness h = new Harness();
+    byte[] open = rb(9);
+    byte[] votedRb = rb(10);
+    h.ledger.onSlot(100);
+    h.ledger.onAnnouncement(open, eb(9), 100);
+    h.ledger.onAnnouncement(votedRb, eb(10), 100);
+    h.ledger.onSlot(104);
+    h.ledger.onVoteCast(votedRb, 2);
+    h.ledger.onShutdown(); // mid-window stop: no more votes possible
+
+    String[] openRow = h.onlyRowFor(open);
+    assertEquals("SHUTDOWN", openRow[MISS_REASON]);
+    assertEquals("false", openRow[VOTABLE], "a truncated window never had its full chance");
+    String[] votedRow = h.onlyRowFor(votedRb);
+    assertEquals("true", votedRow[VOTED]);
+    assertEquals("1", votedRow[SEATS_SIGNED]);
+  }
+
+  @Test
+  void pendingStateIsBoundedEvictedRowsAreStillWritten() {
+    Harness h = new Harness();
+    h.ledger.onSlot(100);
+    int overflow = LeiosVoteLedger.MAX_PENDING + 10;
+    for (int i = 0; i < overflow; i++) {
+      h.ledger.onAnnouncement(rb(100 + i), eb(100 + i), 100 + i);
+    }
+    assertTrue(
+        h.ledger.pendingCount() <= LeiosVoteLedger.MAX_PENDING,
+        "pending state stays bounded, got " + h.ledger.pendingCount());
+    assertEquals(
+        overflow,
+        h.rows.size() + h.ledger.pendingCount(),
+        "every announced EB is accounted: still pending or written (evicted)");
+    assertTrue(h.rows.stream().allMatch(r -> r.contains("evicted")), "evictions are self-labelled");
+  }
+
+  @Test
+  void summaryLineCarriesTheHeadlineMetricAndMissBreakdown() {
+    Harness h = new Harness();
+    byte[] votedRb = rb(20);
+    h.ledger.onSlot(100);
+    h.ledger.onAnnouncement(votedRb, eb(20), 100);
+    h.ledger.onSlot(104);
+    h.ledger.closureAcquired(new DemoPoint(100, eb(20)), "OFFER");
+    h.ledger.onVoteCast(votedRb, 1);
+    byte[] missedRb = rb(21);
+    h.ledger.onAnnouncement(missedRb, eb(21), 101);
+    h.ledger.onSlot(105);
+    h.ledger.ladderExhausted(new DemoPoint(101, eb(21)));
+    h.ledger.onSlot(110); // both windows closed (100→108, 101→109)
+
+    String summary = h.ledger.summaryLine();
+    assertTrue(summary.contains("votable=2 voted=1"), summary);
+    assertTrue(summary.contains("no-closure-exhausted=1"), summary);
+  }
+}
