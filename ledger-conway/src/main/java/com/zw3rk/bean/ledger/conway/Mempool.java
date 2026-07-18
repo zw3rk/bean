@@ -363,13 +363,13 @@ public final class Mempool {
    * volatile tip</b> — removed as "confirmed" by a block that is not yet settled (bean's own forge,
    * or an adopted peer block). A drain is destructive ({@link #remove}), and a subsequent {@link
    * #revalidate} only re-checks <em>surviving</em> entries, so a tx confirmed by a block that is
-   * later <b>rolled back / abandoned</b> (the #171 equal-height self-abandon, or any reorg) would be
-   * permanently stranded — neither on-chain nor held. This buffer lets {@link #reAdmitDrainedAbove}
-   * restore such a tx when its confirming block is reorged away. Insertion-ordered so a chained
-   * batch re-admits in arrival order; keyed by tx-id hex. Bounded by {@link #MAX_DRAINED} entries
-   * and by {@link #DRAINED_HORIZON_SLOTS} of age (past that a block is treated as settled — it
-   * cannot roll back — so the entry is evicted). Under the synchronized monitor, like all mutable
-   * state here.
+   * later <b>rolled back / abandoned</b> (the #171 equal-height self-abandon, or any reorg) would
+   * be permanently stranded — neither on-chain nor held. This buffer lets {@link
+   * #reAdmitDrainedAbove} restore such a tx when its confirming block is reorged away.
+   * Insertion-ordered so a chained batch re-admits in arrival order; keyed by tx-id hex. Bounded by
+   * {@link #MAX_DRAINED} entries and by {@link #DRAINED_HORIZON_SLOTS} of age (past that a block is
+   * treated as settled — it cannot roll back — so the entry is evicted). Under the synchronized
+   * monitor, like all mutable state here.
    */
   private final LinkedHashMap<String, Drained> drainedAtTip = new LinkedHashMap<>();
 
@@ -387,10 +387,28 @@ public final class Mempool {
    */
   private static final long DRAINED_HORIZON_SLOTS = 129_600;
 
-  // Monotone version bumped (under the synchronized monitor) whenever a tx is accepted; lets
-  // awaitChange() wake TxSubmission2 / N2C waiters the instant the mempool grows, with no poll
-  // latency (mirrors storage ChainDb.tipVersion/awaitTipChange for chain growth).
-  private long changeVersion;
+  // Monotone version bumped (via bumpChangeVersion(), from inside the synchronized monitor)
+  // whenever a tx is accepted; lets awaitChange() wake TxSubmission2 / N2C waiters the instant the
+  // mempool grows, with no poll latency (mirrors storage ChainDb.tipVersion/awaitTipChange for
+  // chain growth). Volatile so changeVersion() is a lock-free capture read.
+  //
+  // #197 (wedge-birth RCA): the change signal deliberately does NOT use the Mempool monitor's
+  // Object.wait/notifyAll. Every peer's tx-diffuse virtual thread blocks here in a 200 ms
+  // re-check loop while holding a blocking RequestTxIds reply open (the steady state on a quiet
+  // network), and a virtual thread's Object.wait unmounts only if the JEP 491 preempt-freeze
+  // succeeds — when it fails, the fallback parks the CARRIER inside the VM with no ForkJoinPool
+  // compensation. On the preprod producer (~21 waiters vs 8 carriers) that captured ALL carriers:
+  // thread dumps show 8 workers "Carrying virtual thread" pinned in Mempool.awaitChange while 30
+  // mux-ingress readers sat ready-but-unmounted, freezing every peer's ChainSync at once. A
+  // ReentrantLock Condition parks via LockSupport — the designed virtual-thread yield point,
+  // proven non-pinning at scale in the same dumps. Lock order: Mempool monitor -> changeLock
+  // (bumpChangeVersion); awaitChange takes changeLock ONLY, so there is no inversion.
+  // RCA: lode/reports/2026-07-18-197-wedge-birth-rca.md
+  private volatile long changeVersion;
+
+  private final java.util.concurrent.locks.ReentrantLock changeLock =
+      new java.util.concurrent.locks.ReentrantLock();
+  private final java.util.concurrent.locks.Condition changed = changeLock.newCondition();
 
   /**
    * PERF-8: the cached immutable snapshot and the {@link #contentVersion} it reflects. {@link
@@ -685,8 +703,7 @@ public final class Mempool {
       // already held — accept idempotently. A local re-submission upgrades a previously-relayed tx
       // to local-origin so it starts diffusing in relaxed mode (LF-7 / #186).
       if (localOrigin && localOriginIds.add(HEX.formatHex(txId))) {
-        changeVersion++; // its diffusion eligibility changed — wake TxSubmission2 waiters
-        notifyAll();
+        bumpChangeVersion(); // its diffusion eligibility changed — wake TxSubmission2 waiters
       }
       return observed(standaloneTxCbor, txId, new Accepted(txId), TxObserver.Verdict.ACCEPTED);
     }
@@ -897,8 +914,7 @@ public final class Mempool {
     if (localOrigin) {
       localOriginIds.add(cId);
     }
-    changeVersion++;
-    notifyAll();
+    bumpChangeVersion();
     if (TRACE && !rebuilding) {
       trace(
           "INSERT(evict) txid="
@@ -1381,10 +1397,12 @@ public final class Mempool {
         drainedAtTip.put(idHex, new Drained(tx, confirmingSlot, local));
       }
     }
-    // drift (defect B): housekeep the drained-tx re-admit buffer (independent of `working`/`accepted`).
+    // drift (defect B): housekeep the drained-tx re-admit buffer (independent of
+    // `working`/`accepted`).
     evictSettledDrained();
     if (removed > 0) {
-      // POOL-01 (A2): keep working == replay(held), so a removed transaction's outputs cannot linger
+      // POOL-01 (A2): keep working == replay(held), so a removed transaction's outputs cannot
+      // linger
       // in the overlay and be spent by a later child (failure mode ii). A no-op in relaxed mode.
       rebuildWorkingOverlay();
       if (TRACE) {
@@ -1396,13 +1414,13 @@ public final class Mempool {
   /**
    * Re-admit transactions drained as "confirmed" by blocks that a rollback has now abandoned —
    * every {@link #drainedAtTip} entry whose confirming block sits <b>strictly above</b> {@code
-   * rolledBackToSlot}. Each is re-validated against the current (already rolled-back) live base; one
-   * whose input the winning fork spent (it genuinely landed there) fails and is dropped from the
-   * buffer, while a truly-abandoned tx returns to the mempool — re-diffusable and re-forgeable.
+   * rolledBackToSlot}. Each is re-validated against the current (already rolled-back) live base;
+   * one whose input the winning fork spent (it genuinely landed there) fails and is dropped from
+   * the buffer, while a truly-abandoned tx returns to the mempool — re-diffusable and re-forgeable.
    *
    * <p>Called by the mempool-prune {@link com.zw3rk.bean.ledger.conway package}'s block sink
-   * on a rollback, <em>after</em> the UTxO sink has restored the live base (so the re-check sees the
-   * restored inputs). Returns the number re-admitted. Defect B fix — pairs with {@link
+   * on a rollback, <em>after</em> the UTxO sink has restored the live base (so the re-check sees
+   * the restored inputs). Returns the number re-admitted. Defect B fix — pairs with {@link
    * #remove(Collection, long)}.
    */
   public synchronized int reAdmitDrainedAbove(long rolledBackToSlot) {
@@ -1410,7 +1428,8 @@ public final class Mempool {
     if (drainedAtTip.isEmpty()) {
       return 0;
     }
-    // Rebuild the working overlay over the current (rolled-back) live base and replay the still-held
+    // Rebuild the working overlay over the current (rolled-back) live base and replay the
+    // still-held
     // txs, so a re-admitted (possibly chained) tx validates against the restored UTxO plus held
     // ancestors — the same overlay setup revalidateIncremental performs.
     this.working =
@@ -1464,16 +1483,18 @@ public final class Mempool {
 
   /**
    * Evict re-admit-buffer entries whose confirming block is settled (older than {@link
-   * #DRAINED_HORIZON_SLOTS} — beyond any realistic reorg, so it can no longer roll back) and cap the
-   * buffer to {@link #MAX_DRAINED} entries (oldest first). Keeps the buffer bounded on a long-lived
-   * node.
+   * #DRAINED_HORIZON_SLOTS} — beyond any realistic reorg, so it can no longer roll back) and cap
+   * the buffer to {@link #MAX_DRAINED} entries (oldest first). Keeps the buffer bounded on a
+   * long-lived node.
    */
   private void evictSettledDrained() {
     if (drainedAtTip.isEmpty()) {
       return;
     }
     long now = effectiveSlot();
-    drainedAtTip.entrySet().removeIf(e -> now - e.getValue().confirmingSlot() > DRAINED_HORIZON_SLOTS);
+    drainedAtTip
+        .entrySet()
+        .removeIf(e -> now - e.getValue().confirmingSlot() > DRAINED_HORIZON_SLOTS);
     if (drainedAtTip.size() > MAX_DRAINED) {
       Iterator<Map.Entry<String, Drained>> it = drainedAtTip.entrySet().iterator();
       while (drainedAtTip.size() > MAX_DRAINED && it.hasNext()) {
@@ -1705,31 +1726,60 @@ public final class Mempool {
   /**
    * A monotone version bumped each time a transaction is accepted. Capture it <em>before</em> a
    * {@link #snapshot}/{@link #txIds} read, then pass it to {@link #awaitChange} so a tx accepted in
-   * the meantime wakes the waiter immediately rather than being missed.
+   * the meantime wakes the waiter immediately rather than being missed. A lock-free volatile read:
+   * a bump between this capture and the subsequent state read makes {@link #awaitChange} return at
+   * once, which is exactly the no-missed-wakeup contract.
    */
-  public synchronized long changeVersion() {
+  public long changeVersion() {
     return changeVersion;
+  }
+
+  /**
+   * Bump {@link #changeVersion} and release every {@link #awaitChange} waiter. Called from the
+   * accept paths while the caller holds the Mempool monitor (lock order: monitor → {@code
+   * changeLock}, never reversed — {@link #awaitChange} takes {@code changeLock} only).
+   */
+  private void bumpChangeVersion() {
+    changeLock.lock();
+    try {
+      changeVersion++; // volatile write under changeLock: waiters re-check under the same lock
+      changed.signalAll();
+    } finally {
+      changeLock.unlock();
+    }
   }
 
   /**
    * Block until {@link #changeVersion()} differs from {@code lastSeenVersion} (a transaction was
    * accepted) or {@code timeout} elapses — the event-driven replacement for a mempool poll. The
-   * {@code notifyAll} in {@link #store} releases waiters the instant the mempool grows, so a
-   * locally-submitted tx is announced for N2N diffusion with no poll latency.
+   * {@link #bumpChangeVersion} in the accept paths releases waiters the instant the mempool grows,
+   * so a locally-submitted tx is announced for N2N diffusion with no poll latency. On interrupt the
+   * flag is restored and the method returns (the caller's teardown path observes it).
+   *
+   * <p>#197: this wait runs on every peer's tx-diffuse <em>virtual</em> thread, essentially
+   * permanently (TxSubmission2Client.announce holds a blocking RequestTxIds reply open, re-checking
+   * every 200 ms). It must therefore park via {@code Condition.awaitNanos} (LockSupport — the
+   * designed virtual-thread yield point) and must never wait on a monitor: a virtual thread's
+   * {@code Object.wait} pins its carrier whenever the JEP 491 preempt-freeze fails, without
+   * ForkJoinPool compensation, and ~21 such waiters captured all 8 carriers on the preprod
+   * producer, freezing ChainSync on all 20 peers at once. Deliberately NOT {@code synchronized} —
+   * it must not touch the Mempool monitor at all.
    */
-  public synchronized void awaitChange(long lastSeenVersion, java.time.Duration timeout) {
+  public void awaitChange(long lastSeenVersion, java.time.Duration timeout) {
     long deadlineNanos = System.nanoTime() + timeout.toNanos();
-    while (changeVersion == lastSeenVersion) {
-      long remainingMillis = (deadlineNanos - System.nanoTime()) / 1_000_000L;
-      if (remainingMillis <= 0) {
-        return;
+    changeLock.lock();
+    try {
+      while (changeVersion == lastSeenVersion) {
+        long remainingNanos = deadlineNanos - System.nanoTime();
+        if (remainingNanos <= 0) {
+          return;
+        }
+        changed.awaitNanos(remainingNanos); // spurious wakeups re-checked by the loop
       }
-      try {
-        wait(remainingMillis);
-      } catch (InterruptedException e) {
-        Thread.currentThread().interrupt();
-        return;
-      }
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+    } finally {
+      changeLock.unlock();
     }
   }
 
@@ -1825,8 +1875,7 @@ public final class Mempool {
       localOriginIds.add(idHex); // LF-7 (#186): diffusible even while relaxed
     }
     bytes += tx.size();
-    changeVersion++;
-    notifyAll(); // release awaitChange() waiters — a new tx is available to announce/diffuse
+    bumpChangeVersion(); // release awaitChange() waiters — a new tx is available to diffuse
     if (TRACE && !rebuilding) { // during a rebuild a single summary line replaces per-survivor spam
       trace(
           "INSERT txid="
