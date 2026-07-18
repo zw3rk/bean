@@ -2041,6 +2041,20 @@ public final class FullNodeMain {
             "🌿 --leios-produce: live Leios EB/vote/cert production ENABLED — "
                 + leiosProducer.status());
       }
+      // Per-EB vote accounting (owner standard: vote on EVERY announced EB; every miss must be
+      // RCA-able individually): one final row per announced EB in vote-ledger-<network>.csv —
+      // voted (closure path + seats) or a classified miss. Attached BEFORE the follow starts so
+      // every announcement intake is ledgered; the same params as the producer so the ledger's
+      // window arithmetic matches the vote gate. See LeiosVoteLedger + `make`'s
+      // :node-app:voteMisses for the per-miss RCA report.
+      final com.zw3rk.bean.node.leios.LeiosVoteLedger voteLedger =
+          leiosProducer != null
+              ? new com.zw3rk.bean.node.leios.LeiosVoteLedger(network, devnetLeiosParams())
+              : null;
+      if (voteLedger != null) {
+        leiosProducer.setVoteAccounting(voteLedger);
+        System.out.println("🗳 vote-ledger: per-announced-EB vote accounting ENABLED");
+      }
       // #116 committee freeze fix: refresh the Leios committee from the LIVE tracker as the follow
       // catches up across epochs. A from-genesis node boots at epoch 0 (committee = the bootstrap
       // pool only); without this the committee never reflects the live tip stake ("size 1, 0 local
@@ -2080,23 +2094,52 @@ public final class FullNodeMain {
       // captures every fetched EB. First-writer-wins per slot; a persist error is swallowed so it
       // can
       // never wedge the fetch loop. Inert when the sidecar is off (ebTxStore == null / non-Leios).
-      if (ebTxStore != null) {
-        com.zw3rk.bean.network.protocols.leios.EbTxSlotObserver ebPersist =
-            (slot, txs) -> {
-              try {
-                if (!txs.isEmpty() && !ebTxStore.contains(slot)) {
-                  ebTxStore.put(slot, txs);
+      com.zw3rk.bean.network.protocols.leios.EbTxSlotObserver ebPersist =
+          ebTxStore == null
+              ? null
+              : (slot, txs) -> {
+                try {
+                  if (!txs.isEmpty() && !ebTxStore.contains(slot)) {
+                    ebTxStore.put(slot, txs);
+                  }
+                } catch (RuntimeException persistFailed) {
+                  System.err.println(
+                      "⚠️ #193 EB tx-body persist failed at slot " + slot + ": " + persistFailed);
                 }
-              } catch (RuntimeException persistFailed) {
-                System.err.println(
-                    "⚠️ #193 EB tx-body persist failed at slot " + slot + ": " + persistFailed);
-              }
-            };
+              };
+      // Vote-ledger closure-arrival tap: putTxs is the single populate point EVERY acquired
+      // closure passes (standing pulls, ladder rungs, the targeted CertRB fetch, self-forged
+      // mirrors — and the CIP sink via the producer's observer), so stamping the row's
+      // closure_at_slot here covers all paths; the WHICH-path attribution rides the puller's
+      // AcquisitionListener separately. Defensive: accounting must never wedge the fetch loop.
+      com.zw3rk.bean.network.protocols.leios.EbTxSlotObserver ledgerTap =
+          voteLedger == null
+              ? null
+              : (slot, txs) -> {
+                try {
+                  voteLedger.onClosureLanded(slot);
+                } catch (RuntimeException accountingFailed) {
+                  System.err.println(
+                      "🗳 vote-ledger closure tap failed at slot " + slot + ": " + accountingFailed);
+                }
+              };
+      final com.zw3rk.bean.network.protocols.leios.EbTxSlotObserver persistTap = ebPersist;
+      final com.zw3rk.bean.network.protocols.leios.EbTxSlotObserver closureTap = ledgerTap;
+      com.zw3rk.bean.network.protocols.leios.EbTxSlotObserver ebObserver =
+          closureTap == null
+              ? persistTap
+              : persistTap == null
+                  ? closureTap
+                  : (slot, txs) -> {
+                    closureTap.onEbTxs(slot, txs);
+                    persistTap.onEbTxs(slot, txs);
+                  };
+      if (ebObserver != null) {
         if (demoLeiosStore != null) {
-          demoLeiosStore.setEbTxObserver(ebPersist);
+          demoLeiosStore.setEbTxObserver(ebObserver);
         }
         if (leiosProducer != null) {
-          leiosProducer.setEbTxObserver(ebPersist);
+          leiosProducer.setEbTxObserver(ebObserver);
         }
       }
       if (demoLeiosStore != null) {
@@ -2116,7 +2159,13 @@ public final class FullNodeMain {
                         target.port(),
                         target.magic(),
                         demoLeiosStore,
-                        running::get));
+                        running::get,
+                        // Vote-ledger path attribution: OFFER / LADDER_n / ladder give-up per EB
+                        // (the ledger implements the puller's AcquisitionListener; NONE when off).
+                        voteLedger != null
+                            ? voteLedger
+                            : com.zw3rk.bean.network.protocols.leios.demo.LeiosClosurePuller
+                                .AcquisitionListener.NONE));
         System.out.println(
             "🌿 --leios-wire demo: fetching the EB layer on a dedicated connection to "
                 + target.host()
