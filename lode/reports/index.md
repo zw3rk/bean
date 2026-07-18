@@ -126,3 +126,4 @@ title: "reports/ index"
 - [2026-07-16-relay-backlog-closure.md](2026-07-16-relay-backlog-closure.md)
 - [Repository boundaries and lean architecture](2026-07-17-repository-boundaries-and-lean-architecture.md)
 - [RCA #198 — leios ep17 η divergence (0/212 forged blocks adopted since slot 1468800)](2026-07-18-leios-ep17-eta-divergence-rca.md)
+- [DRAFT — upstream bug report: `MsgLeiosBlockTxsRequest` on an incompletely-acquired EB hits a connection-killing `error`](2026-07-18-upstream-leios-closure-error-kill.md)
