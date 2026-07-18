@@ -59,9 +59,10 @@ public final class MempoolPruneBlockSink implements BlockSink {
   /**
    * MW7 — resolves a Dijkstra CertRB's parent (announcing RB) header hash to that parent's
    * <em>announce slot</em> (the slot the certified EB's closure is keyed under — see {@link
-   * #addCertifiedEbTxIds}). Mirrors the parent-announcement resolver {@code EbFoldingBlockSink} uses
-   * for the UTxO fold; typically a ChainDb header lookup. {@code null} ⇒ no certification-gated
-   * drain (non-Leios / tests), so behaviour is byte-identical to the MW4 baseline.
+   * #addCertifiedEbTxIds}). Mirrors the parent-announcement resolver {@code EbFoldingBlockSink}
+   * uses for the UTxO fold; typically a ChainDb header lookup. {@code null} ⇒ no
+   * certification-gated drain (non-Leios / tests), so behaviour is byte-identical to the MW4
+   * baseline.
    */
   private final Function<byte[], Optional<Long>> parentAnnounceSlot;
 
@@ -71,22 +72,22 @@ public final class MempoolPruneBlockSink implements BlockSink {
 
   /**
    * @param ebTxsForSlot the raw tx bodies of an Endorser Block's closure, keyed by the EB's
-   *     <em>announce</em> slot — the SAME source {@code EbFoldingBlockSink} folds into the UTxO. Used
-   *     ONLY by the MW7 certification-gated drain ({@link #addCertifiedEbTxIds}): at a Dijkstra
-   *     CertRB, the closure of the EB the block certifies (announced by its parent) is looked up here
-   *     and drained. On a Leios net most transactions are confirmed inside EBs, not the ranking
-   *     block, so without this the mempool keeps (and re-diffuses / re-forges) certified EB txs
-   *     forever. It is <b>not</b> consulted at an announcing RB: an announced-but-uncertified EB's
-   *     txs are not yet on chain (upstream confirms them only at the CertRB — Dijkstra {@code
-   *     Leios.hs} {@code applyLeiosClosure}), so draining them at announcement would strand them if
-   *     the EB is never certified (the announce-time-drain bug, Q1). Effective only together with a
-   *     non-null {@code parentAnnounceSlot}; {@code null} ⇒ RB-body drain only (pre-Leios / non-demo
-   *     wire).
+   *     <em>announce</em> slot — the SAME source {@code EbFoldingBlockSink} folds into the UTxO.
+   *     Used ONLY by the MW7 certification-gated drain ({@link #addCertifiedEbTxIds}): at a
+   *     Dijkstra CertRB, the closure of the EB the block certifies (announced by its parent) is
+   *     looked up here and drained. On a Leios net most transactions are confirmed inside EBs, not
+   *     the ranking block, so without this the mempool keeps (and re-diffuses / re-forges)
+   *     certified EB txs forever. It is <b>not</b> consulted at an announcing RB: an
+   *     announced-but-uncertified EB's txs are not yet on chain (upstream confirms them only at the
+   *     CertRB — Dijkstra {@code Leios.hs} {@code applyLeiosClosure}), so draining them at
+   *     announcement would strand them if the EB is never certified (the announce-time-drain bug,
+   *     Q1). Effective only together with a non-null {@code parentAnnounceSlot}; {@code null} ⇒
+   *     RB-body drain only (pre-Leios / non-demo wire).
    * @param parentAnnounceSlot MW7: resolves a CertRB's parent-header hash to the parent's announce
    *     slot, so a <em>certified</em> EB's txs are drained at the CertRB (keyed by the announce
-   *     slot). Closes the gap where an EB fetched only AFTER its announcing RB was adopted was never
-   *     drained at its certification event, leaving certified txs to bloat a relaxed mempool (the
-   *     magic-164 wedge). {@code null} ⇒ RB-body drain only (no EB drain at all).
+   *     slot). Closes the gap where an EB fetched only AFTER its announcing RB was adopted was
+   *     never drained at its certification event, leaving certified txs to bloat a relaxed mempool
+   *     (the magic-164 wedge). {@code null} ⇒ RB-body drain only (no EB drain at all).
    */
   public MempoolPruneBlockSink(
       Mempool mempool,
@@ -163,18 +164,23 @@ public final class MempoolPruneBlockSink implements BlockSink {
   public void applyBlock(LedgerPoint point, byte[] rawBlock) {
     try {
       List<byte[]> ids = new ArrayList<>(blockTxIds(rawBlock));
-      // NO announce-time EB drain (Q1 fix — the retired MW4/#131 heuristic). An EB's closure is keyed
+      // NO announce-time EB drain (Q1 fix — the retired MW4/#131 heuristic). An EB's closure is
+      // keyed
       // by its ANNOUNCE slot, which equals its announcing RB's own slot (Dijkstra Leios.hs
-      // headerLeiosAnnouncement: pointSlotNo = hbSlotNo). The old MW4 drained ebTxsForSlot(point.slot())
+      // headerLeiosAnnouncement: pointSlotNo = hbSlotNo). The old MW4 drained
+      // ebTxsForSlot(point.slot())
       // at every adopted RB, so it fired exactly at the announcing RB — draining an EB's txs the
-      // instant it was ANNOUNCED, before any child CERTIFIES it. Upstream confirms an EB's txs only at
-      // its direct-child CertRB (applyLeiosClosure; Forker.hs resolveLeiosClosure returns the closure
+      // instant it was ANNOUNCED, before any child CERTIFIES it. Upstream confirms an EB's txs only
+      // at
+      // its direct-child CertRB (applyLeiosClosure; Forker.hs resolveLeiosClosure returns the
+      // closure
       // only for a CertRB), so an announced-but-uncertified EB is not yet on chain and its txs must
       // stay in the mempool. Draining at announcement stranded bean's own mempool-overflow txs (a
       // non-empty forged EB whose closure is held at the announce slot) whenever that EB was never
       // certified. The cert-time drain below (MW7) is the correct, certification-gated replacement.
       // MW7: drop the txs of the EB this block CERTIFIES (a Dijkstra CertRB). The certified EB was
-      // announced by this block's PARENT, so its closure is keyed by the parent's announce slot. The
+      // announced by this block's PARENT, so its closure is keyed by the parent's announce slot.
+      // The
       // certification-gated drain removes them at the CertRB (mirroring EbFoldingBlockSink's cert
       // fold), so an EB fetched only after its announcing RB was adopted is still drained once
       // certified. Inert without the resolver (non-Leios / RB-body-only paths).
@@ -197,12 +203,13 @@ public final class MempoolPruneBlockSink implements BlockSink {
   /**
    * MW7 — append the certified EB's tx ids to {@code ids} when {@code rawBlock} is a Dijkstra
    * CertRB. The certified Endorser Block is the one ANNOUNCED BY THIS BLOCK'S PARENT, whose closure
-   * {@code ebTxsForSlot} keys under the parent's announce slot (not this cert block's own slot). The
-   * upstream rule is that an EB's txs are confirmed exactly when its direct-child CertRB is adopted
-   * (Dijkstra {@code Leios.hs:129} {@code applyLeiosClosure}); this drains them from the mempool at
-   * that same event, so a relaxed (witness-only) leios mempool — which cannot drop inputs-spent txs
-   * on {@code revalidate} — no longer keeps (and re-diffuses) already-certified txs. Best-effort and
-   * defensive: an unparseable header, a non-cert block, or a missing parent announcement is a no-op.
+   * {@code ebTxsForSlot} keys under the parent's announce slot (not this cert block's own slot).
+   * The upstream rule is that an EB's txs are confirmed exactly when its direct-child CertRB is
+   * adopted (Dijkstra {@code Leios.hs:129} {@code applyLeiosClosure}); this drains them from the
+   * mempool at that same event, so a relaxed (witness-only) leios mempool — which cannot drop
+   * inputs-spent txs on {@code revalidate} — no longer keeps (and re-diffuses) already-certified
+   * txs. Best-effort and defensive: an unparseable header, a non-cert block, or a missing parent
+   * announcement is a no-op.
    */
   private void addCertifiedEbTxIds(byte[] rawBlock, List<byte[]> ids) {
     if (parentAnnounceSlot == null || ebTxsForSlot == null) {
@@ -227,10 +234,10 @@ public final class MempoolPruneBlockSink implements BlockSink {
   }
 
   /**
-   * The announce slot of the Endorser Block a Dijkstra CertRB certifies (its parent's announcement),
-   * or {@code null} when {@code rawBlock} is not a CertRB, carries no parent hash, or cannot be
-   * decoded. A cert block sets the 12-field header's {@code certified_eb} bit; the EB it certifies
-   * was announced by its parent (resolved via {@link #parentAnnounceSlot}).
+   * The announce slot of the Endorser Block a Dijkstra CertRB certifies (its parent's
+   * announcement), or {@code null} when {@code rawBlock} is not a CertRB, carries no parent hash,
+   * or cannot be decoded. A cert block sets the 12-field header's {@code certified_eb} bit; the EB
+   * it certifies was announced by its parent (resolved via {@link #parentAnnounceSlot}).
    */
   private Long certifiedParentAnnounceSlot(byte[] rawBlock) {
     try {

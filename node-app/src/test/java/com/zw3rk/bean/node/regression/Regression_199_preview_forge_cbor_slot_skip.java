@@ -24,10 +24,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.node.MempoolPruneBlockSink;
 import com.zw3rk.bean.node.forge.BlockProducer;
 import com.zw3rk.bean.node.forge.ProducerService;
-import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.foreign.MemorySegment;
@@ -46,14 +46,13 @@ import org.junit.jupiter.api.Test;
  * <p><b>Root cause.</b> Commit {@code 0ce31f46b} (rebased twin {@code f4059500e}, first shipped in
  * bundle {@code afe89bfdb} on 2026-07-16 01:09Z) added the post-forge mempool drain {@code
  * MempoolPruneBlockSink.blockTxIds(forged.block())} to {@code ProducerWiring}'s {@code onForged}
- * hook. On the <b>Conway</b> arm, {@link
- * com.zw3rk.bean.consensus.ForgeLoop.Forged#block()} carries the <b>bare</b> {@code
- * conway_block} ({@code [header, tx_bodies, …]} — the era envelope is added separately for the
- * ChainDb/wire copy), while {@link BlockView#decode(byte[])} expects the era-wrapped {@code
- * cardanoBlock} union arm ({@code [eraIdx, eraBlock]}). Decoding the bare block reads the header
- * (an array, major type 4) where the era index (a uint, major type 0) belongs → {@link
- * CborException}. The Dijkstra arms forge the union-arm form into {@code Forged.block()}, which is
- * why leios never threw.
+ * hook. On the <b>Conway</b> arm, {@link com.zw3rk.bean.consensus.ForgeLoop.Forged#block()}
+ * carries the <b>bare</b> {@code conway_block} ({@code [header, tx_bodies, …]} — the era envelope
+ * is added separately for the ChainDb/wire copy), while {@link BlockView#decode(byte[])} expects
+ * the era-wrapped {@code cardanoBlock} union arm ({@code [eraIdx, eraBlock]}). Decoding the bare
+ * block reads the header (an array, major type 4) where the era index (a uint, major type 0)
+ * belongs → {@link CborException}. The Dijkstra arms forge the union-arm form into {@code
+ * Forged.block()}, which is why leios never threw.
  *
  * <p><b>Blast radius.</b> The hook runs inside the consolidated producer's per-slot bookkeeping
  * loop whose only guard was the loop-level catch ({@code ProducerService} "slot skipped on error"),
