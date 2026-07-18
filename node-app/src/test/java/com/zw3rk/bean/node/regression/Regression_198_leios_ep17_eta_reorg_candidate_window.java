@@ -43,7 +43,8 @@ import org.junit.jupiter.api.Test;
  * correctly via the rollback-correct {@code PeerHeaderValidator}s). On 2026-07-17 the live node had
  * 14 such reorgs (and 63 forged-then-orphaned own blocks) inside epoch 17's candidate window
  * [1382400, 1434240); its η₁₇ {@code f3615e0d…} diverged from the canonical refold
- * {@code 72ea4c8e…} and the network orphaned all 187 post-boundary forges.
+ * {@code 48432345…} (etaRefold harness; η₁₄–η₁₆ reproduced byte-exact) and the network orphaned
+ * all 187+ post-boundary forges.
  *
  * <p><b>The contract under test.</b> {@code rollbackTo} must restore the fold to the state at the
  * rollback point (the {@code ReorgCoordinator} then re-applies the winning branch), exactly like
