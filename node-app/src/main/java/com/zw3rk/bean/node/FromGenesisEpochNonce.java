@@ -54,14 +54,20 @@ import java.util.function.LongSupplier;
  *       #117's {@link FromGenesisCertStateReplay}).
  * </ul>
  *
- * <p><b>Reorg handling — forward-only, by design.</b> The fold does not unwind on a rollback
- * (mirroring {@link HeaderMonitor}, the snapshot-path analogue). This is sound for block production
- * because the η a producer forges with — the <em>current</em> epoch's nonce, and the next epoch's
- * once frozen — was fixed a randomness-stabilisation window (≥ {@code 4k/f} slots, i.e. far deeper
- * than any &lt; k-block reorg) before the boundary, so it is immune to tip reorgs. Only the
- * still-evolving candidate of the live (unfrozen) window could be perturbed by a reorg, and that
- * value is never forged with nor published. A re-delivered block at or before the last folded slot
- * is skipped (idempotency), so catch-up→live overlap never double-folds.
+ * <p><b>Reorg handling — rollback-correct (#198).</b> The fold keeps a bounded undo-log (one step
+ * per applied block) and {@link #rollbackTo} restores the state as of the rollback point — exactly
+ * the {@link PeerHeaderValidator} contract — so the {@code ReorgCoordinator}'s rollback + winning
+ * branch re-apply reproduces the canonical chain's η. An earlier revision made {@code rollbackTo} a
+ * forward-only no-op, reasoning that the η forged with was frozen deeper than any reorg — but the
+ * <em>still-evolving candidate</em> a reorg perturbs <b>becomes the next epoch's η when it
+ * freezes</b>: a reorg inside the candidate window (before the ⌈4k/f⌉ freeze slot) left the losing
+ * branch's VRF contributions folded forever while the idempotency guard dropped the winning
+ * branch's blocks at slots ≤ the losing tip. That corrupted the live Musashi producer's η₁₇ (14
+ * in-window reorgs, 63 forged-then-orphaned own blocks) — every epoch-17 VRF proof was invalid
+ * against the network's η and all 187 post-boundary forges were orphaned. A rollback deeper than
+ * the undo-log (only the operator-trusted deep re-anchor, LF-2) falls back to a full refold of the
+ * already-switched local chain. A re-delivered block at or before the last folded slot with no
+ * intervening rollback is still skipped (idempotency), so catch-up→live overlap never double-folds.
  *
  * <p>Thread-safe by a single monitor: the follow thread folds ({@link #applyBlock}); the producer
  * and schedule-emitter threads read η. Low contention (one fold per block, one read per slot).
@@ -72,6 +78,25 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
   private final LongSupplier tipSlot; // the live chain-tip absolute slot (< 0 ⇒ no block yet)
   private long lastFoldedSlot = Long.MIN_VALUE; // idempotency guard (re-delivery)
   private long foldedBlocks = 0L;
+
+  /**
+   * One undo step per applied block (#198): the fold state <em>before</em> the block, so {@link
+   * #rollbackTo} can restore exactly the state at a reorg's common ancestor. Bounded by {@link
+   * #maxHistory} — reorgs are ≤ k <b>blocks</b> deep (the {@code ChainDb.switchToFork} bound), so
+   * 2k+16 steps is ample; each step is a handful of references (PraosNonces is immutable/shared).
+   */
+  private record Step(long slot, GenesisVrfReplay.State prev, long prevLastFoldedSlot) {}
+
+  private final java.util.ArrayDeque<Step> steps = new java.util.ArrayDeque<>();
+  private final int maxHistory;
+
+  /**
+   * The local chain store, captured by {@link #rebuild} — the deep-rollback fallback (#198): a
+   * rollback below the undo-log's floor (only the operator-trusted LF-2 re-anchor exceeds k) refolds
+   * the whole (already-switched) chain from here. Null until rebuild; then a too-deep rollback goes
+   * loud and the η is served unchanged (never silently corrupted).
+   */
+  private ChainDb chainDbForRefold;
 
   /**
    * @param initialNonce η₀ — the chain's initial nonce, {@code Blake2b256(shelley-genesis bytes)}
@@ -91,7 +116,14 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
       LongSupplier tipSlot) {
     this.replay = new GenesisVrfReplay(initialNonce, epochs, securityParam, activeSlotCoeff);
     this.tipSlot = tipSlot;
+    // Undo depth: reorgs are bounded by k BLOCKS (ChainDb.switchToFork); 2k+16 steps is ample and
+    // tiny (each step shares the immutable PraosNonces). #198.
+    this.maxHistory = (int) Math.min(Integer.MAX_VALUE, 2 * securityParam + 16);
+    this.initialState = replay.state(); // the η₀ seed — the deep-rollback refold's reset point
   }
+
+  /** The η₀-seeded fold state captured at construction (the refold fallback's reset point). */
+  private final GenesisVrfReplay.State initialState;
 
   /** The producer's η source view of this engine — {@code forEpoch} with the same contract. */
   public BlockProducer.FollowEpochNonce followSource() {
@@ -131,7 +163,15 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
         return;
       }
       BlockHeader h = block.header();
+      // #198: capture the pre-apply state so a reorg's rollbackTo can restore it exactly (the
+      // PeerHeaderValidator undo-log pattern), then fold.
+      GenesisVrfReplay.State prev = replay.state();
+      long prevLastFolded = lastFoldedSlot;
       replay.advanceTrustedPraos(block.eraIndex(), h.slot(), h.prevHash(), h.vrfOutput());
+      steps.addLast(new Step(point.slot(), prev, prevLastFolded));
+      while (steps.size() > maxHistory) {
+        steps.removeFirst(); // drop the oldest; reorgs never roll back past k blocks
+      }
       lastFoldedSlot = point.slot();
       foldedBlocks++;
     } catch (RuntimeException e) {
@@ -145,9 +185,53 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
 
   @Override
   public synchronized void rollbackTo(LedgerPoint point) {
-    // Forward-only by design (see the class doc): the η used for forging is frozen far deeper than
-    // any reorg, so we do not unwind. Keeping lastFoldedSlot makes the re-delivered window
-    // idempotent — exactly the HeaderMonitor (snapshot-path) behaviour.
+    // #198 rollback-correct: restore the fold to the state as of the rollback point (the reorg's
+    // common ancestor) by unwinding the undo-log, exactly like PeerHeaderValidator.rollbackTo — the
+    // ReorgCoordinator then re-applies the winning branch, whose blocks (including any at slots ≤
+    // the losing tip) fold because lastFoldedSlot rewinds with the state. Without this, a reorg
+    // inside the candidate window corrupted the NEXT epoch's η (the live leios ep17 0/187-adopted
+    // incident): losing contributions stayed folded, overlapping-slot winners were guard-skipped.
+    long target = point.slot();
+    if (lastFoldedSlot <= target) {
+      return; // at/behind the rollback point already — nothing folded above it
+    }
+    while (!steps.isEmpty() && steps.peekLast().slot() > target) {
+      Step s = steps.removeLast();
+      replay.restore(s.prev());
+      lastFoldedSlot = s.prevLastFoldedSlot();
+    }
+    if (lastFoldedSlot > target) {
+      // Rollback deeper than the undo-log (only the operator-trusted LF-2 deep re-anchor exceeds
+      // k). The ChainDb has already switched to the winning chain, so a full refold of the local
+      // store reproduces the canonical state; without a store reference (pre-rebuild), go loud —
+      // never serve a silently-corrupt η.
+      if (chainDbForRefold != null) {
+        System.err.printf(
+            "⚠ from-genesis η: rollback to slot %d exceeds the undo-log floor (last folded %d) —"
+                + " refolding the full local chain (#198)%n",
+            target, lastFoldedSlot);
+        refoldFromStore();
+      } else {
+        System.err.printf(
+            "⚠ from-genesis η: rollback to slot %d exceeds the undo-log floor (last folded %d) and"
+                + " no chain store is wired — η may be stale until the next rebuild (#198)%n",
+            target, lastFoldedSlot);
+      }
+    }
+  }
+
+  /** Reset to the η₀ seed and refold the whole (already-switched) local chain (#198). */
+  private void refoldFromStore() {
+    replay.restore(initialState);
+    lastFoldedSlot = Long.MIN_VALUE;
+    foldedBlocks = 0L;
+    steps.clear();
+    Optional<StoredBlock> cursor = chainDbForRefold.next(null);
+    while (cursor.isPresent()) {
+      StoredBlock b = cursor.get();
+      applyBlock(new LedgerPoint(b.slotNo(), b.hash()), b.body());
+      cursor = chainDbForRefold.atNumber(b.blockNo() + 1);
+    }
   }
 
   /** A passive observer imposes no resume constraint — the UTxO overlay owns the follow point. */
@@ -168,6 +252,7 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
    * @return the number of blocks folded
    */
   public synchronized long rebuild(ChainDb chainDb) {
+    this.chainDbForRefold = chainDb; // #198: the deep-rollback refold fallback's store
     long total = chainDb.size();
     if (total == 0) {
       return 0L;

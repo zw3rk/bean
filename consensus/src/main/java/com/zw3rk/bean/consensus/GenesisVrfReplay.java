@@ -285,6 +285,26 @@ public final class GenesisVrfReplay {
   }
 
   /**
+   * An immutable snapshot of the fold's complete mutable state — for a caller that must make the
+   * fold <b>reorg-correct</b> (#198): capture before applying a block, {@link #restore} on a
+   * rollback to the state as of the rollback point, then re-apply the winning branch. {@link
+   * PraosNonces} is immutable, so the record shares it safely.
+   */
+  public record State(PraosNonces nonces, long currentEpoch, boolean candidateFrozen) {}
+
+  /** Capture the fold's current state (see {@link State}). */
+  public State state() {
+    return new State(nonces, currentEpoch, candidateFrozen);
+  }
+
+  /** Restore a previously captured {@link State} — the rollback half of a reorg (#198). */
+  public void restore(State state) {
+    this.nonces = state.nonces();
+    this.currentEpoch = state.currentEpoch();
+    this.candidateFrozen = state.candidateFrozen();
+  }
+
+  /**
    * Advance the maintained nonce across any epoch boundaries before {@code slot} — the new epoch
    * nonce is the previous epoch's frozen {@code candidate ⭒ lastEpochBlock} ({@link
    * PraosNonces#tickEpoch}).

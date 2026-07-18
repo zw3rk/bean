@@ -35,10 +35,18 @@ import org.junit.jupiter.api.Test;
  *
  * <p>This is the {@code SyntheticEnforceSoakIT} adversary applied offline to the η engine, and it
  * complements {@code FromGenesisEpochNonceTest} (#119, which pins the boundary folds + duplicate
- * re-delivery + rebuild): the new coverage here is the {@link FromGenesisEpochNonce#rollbackTo}
- * reorg path combined with forward progress across a <em>second</em> boundary — proving a reorg
- * neither unwinds a settled η nor corrupts the ongoing fold. Synthetic ground truth: the VRF
- * outputs are hand-chosen so the expected epoch-1 η is the documented {@code ⭒}-fold by construction.
+ * re-delivery + rebuild): the coverage here is the {@link FromGenesisEpochNonce#rollbackTo} reorg
+ * path combined with forward progress across a <em>second</em> boundary. Synthetic ground truth:
+ * the VRF outputs are hand-chosen so the expected epoch-1 η is the documented {@code ⭒}-fold by
+ * construction.
+ *
+ * <p><b>#198 semantics change.</b> An earlier revision of this test pinned {@code rollbackTo} as a
+ * forward-only no-op ("a reorg cannot perturb a value that is never forged with") — but the
+ * still-evolving candidate a reorg perturbs <em>becomes the next epoch's η at the freeze</em>, and
+ * the live Musashi producer's η₁₇ corrupted exactly that way (0/187 post-boundary forges adopted;
+ * see {@code Regression_198_leios_ep17_eta_reorg_candidate_window}). The contract now under test is
+ * the {@code ReorgCoordinator}'s: {@code rollbackTo} restores the state at the rollback point and
+ * the winning branch is re-applied — matching {@code PeerHeaderValidator#rollbackTo}.
  */
 final class SyntheticLeiosEtaReorgFoldTest {
 
@@ -126,50 +134,54 @@ final class SyntheticLeiosEtaReorgFoldTest {
   }
 
   @Test
-  void outOfOrderRedeliveryAndRollbackPreserveEtaAndForwardProgress() {
+  void outOfOrderRedeliveryAndReorgYieldTheWinningChainsEtaWithForwardProgress() {
     FromGenesisEpochNonce e = engine();
-    // Canonical fold across the epoch-0→1 boundary. cA,cB are epoch-0 pre-freeze contributions.
+    // Canonical fold in epoch 0. cA,cB are epoch-0 pre-freeze contributions.
     fold(e, 10, outA);
     fold(e, 50, outB);
-    fold(e, 110, outD); // first epoch-1 block ⇒ tickEpoch
-    assertEquals(1, e.currentEpoch());
-    byte[] eta1 = combine(combine(new Nonce(ETA0), outA), outB).value(); // η₁ by construction
-    assertArrayEquals(eta1, e.forEpoch(1), "η₁ = η₀ ⭒ cA ⭒ cB");
 
     // --- the live-follow adversary, offline ---
     fold(e, 50, outB); // duplicate re-delivery (≤ lastFoldedSlot) ⇒ skipped
     fold(e, 10, outA); // OUT-OF-ORDER re-delivery of an even earlier block ⇒ skipped
-    fold(e, 110, outD); // duplicate of the boundary block ⇒ skipped
-    e.rollbackTo(new LedgerPoint(50, Blake2b.hash256(dijkstraBlock(50, null, outB)))); // reorg
-    e.rollbackTo(new LedgerPoint(0, new byte[32])); // rollback toward origin
+    // A reorg (the ReorgCoordinator contract): roll back to the ancestor (block A at slot 10), then
+    // re-apply the winning branch — a block at slot 45, BELOW the losing tip 50, must fold (#198).
+    e.rollbackTo(new LedgerPoint(10, Blake2b.hash256(dijkstraBlock(10, null, outA))));
+    fold(e, 45, outC); // the winning branch's overlapping-slot block
+    fold(e, 110, outD); // first epoch-1 block ⇒ tickEpoch
 
-    assertEquals(1, e.currentEpoch(), "the adversary did not move the epoch");
-    assertArrayEquals(eta1, e.forEpoch(1), "η₁ is unperturbed by duplicate/out-of-order/rollback");
+    assertEquals(1, e.currentEpoch());
+    // η₁ = η₀ ⭒ cA ⭒ cC by construction: the losing cB is unwound, the winning cC is folded.
+    byte[] eta1 = combine(combine(new Nonce(ETA0), outA), outC).value();
+    assertArrayEquals(eta1, e.forEpoch(1), "η₁ = η₀ ⭒ cA ⭒ cC (the winning chain's fold)");
 
     // --- forward progress survives the reorg: keep folding into a SECOND boundary ---
     fold(e, 150, outE); // epoch-1 pre-freeze contribution
-    fold(e, 210, outC); // first epoch-2 block ⇒ tickEpoch again
+    fold(e, 210, outB); // first epoch-2 block ⇒ tickEpoch again
     assertEquals(2, e.currentEpoch(), "the engine advances past a second boundary after the reorg");
-    // The engine serves a rolling window (the current epoch's η), so forEpoch(2) is now live and
-    // has evolved past the settled epoch-1 value — forward progress survived the reorg storm.
     assertFalse(e.forEpoch(2) == null, "epoch-2 η is available at epoch 2");
     assertFalse(Arrays.equals(eta1, e.forEpoch(2)), "epoch-2 η has evolved past epoch-1");
   }
 
   @Test
-  void rollbackToIsAForwardOnlyNoOp() {
+  void rollbackRestoresTheStateAtTheRollbackPointAndReplayIsLossless() {
     FromGenesisEpochNonce e = engine();
     fold(e, 10, outA);
     fold(e, 50, outB);
-    fold(e, 110, outD);
+    fold(e, 110, outD); // ticks to epoch 1
     byte[] eta1 = e.forEpoch(1).clone();
-    long epoch = e.currentEpoch();
 
-    // A rollback to an earlier point must NOT unwind η (it is frozen deeper than any reorg).
-    e.rollbackTo(new LedgerPoint(10, Blake2b.hash256(dijkstraBlock(10, null, outA))));
-    e.rollbackTo(new LedgerPoint(0, new byte[32]));
+    // Roll back BELOW the boundary block: the tick unwinds — the state is as of slot 50 (#198).
+    e.rollbackTo(new LedgerPoint(50, Blake2b.hash256(dijkstraBlock(50, null, outB))));
+    assertEquals(0, e.currentEpoch(), "unwinding the boundary block restores epoch 0");
 
-    assertEquals(epoch, e.currentEpoch(), "rollback does not change the epoch");
-    assertArrayEquals(eta1, e.forEpoch(1), "rollback does not unwind the epoch nonce");
+    // Re-applying the SAME boundary block reproduces the SAME η — rollback + replay is lossless.
+    fold(e, 110, outD);
+    assertEquals(1, e.currentEpoch());
+    assertArrayEquals(eta1, e.forEpoch(1), "rollback + same-branch replay reproduces η₁ exactly");
+
+    // A rollback at/above the tip is a no-op (nothing folded above it).
+    e.rollbackTo(new LedgerPoint(200, new byte[32]));
+    assertEquals(1, e.currentEpoch());
+    assertArrayEquals(eta1, e.forEpoch(1), "a rollback at/above the tip changes nothing");
   }
 }
