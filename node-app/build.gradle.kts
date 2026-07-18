@@ -439,6 +439,22 @@ tasks.register<JavaExec>("genesisRatify") {
     }
 }
 
+// Offline epoch-nonce (η) refold over a COPY of a from-genesis ChainDb — the RCA harness for the
+// leios ep17 η divergence: drives the production FromGenesisEpochNonce fold over the settled
+// canonical chain and prints η at every epoch transition (compare vs the live node's logged η).
+//   gradle :node-app:etaRefold -PetaRefoldArgs="--immutable <dirCopy> --shelley-genesis <file>"
+tasks.register<JavaExec>("etaRefold") {
+    group = "verification"
+    description = "RCA: refold the Praos epoch nonce η from a ChainDb copy (per-epoch η prints)."
+    mainClass.set("com.zw3rk.bean.node.replay.EtaRefoldMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    workingDir = rootProject.projectDir
+    maxHeapSize = "4g"
+    if (project.hasProperty("etaRefoldArgs")) {
+        args((project.property("etaRefoldArgs") as String).trim().split(Regex("\\s+")).filter { it.isNotEmpty() })
+    }
+}
+
 // Oracle-compare harness for the from-genesis recurring-RATIFY cert (#47): diff bean's logged
 // per-boundary candidates against a cardano-node's captured pparams.
 //   gradle :node-app:genesisRatifyCompare -PcompareArgs="--log <out> --oracle-dir <dir>"
