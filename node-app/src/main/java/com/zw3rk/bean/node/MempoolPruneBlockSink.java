@@ -16,12 +16,15 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.consensus.PraosHeader;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -100,9 +103,14 @@ public final class MempoolPruneBlockSink implements BlockSink {
    * on {@code isConway()} alone returned no ids for every Dijkstra block, so the follow path never
    * pruned confirmed txs and the mempool grew unbounded to its byte budget and wedged admission
    * (#133).
+   *
+   * <p>Accepts <b>both</b> block byte shapes that reach a drain: the era-wrapped {@code
+   * cardanoBlock} union arm the follow path delivers (optionally still tag-24 wrapped), and the
+   * <b>bare</b> {@code conway_block} the Conway forge path's {@code Forged.block()} carries (#199 —
+   * see {@link #eraWrapped(byte[])}).
    */
   public static List<byte[]> blockTxIds(byte[] rawBlock) {
-    BlockView block = BlockView.decode(rawBlock);
+    BlockView block = BlockView.decode(eraWrapped(rawBlock));
     if (!block.isParsed()) { // parsed == Conway or Dijkstra; other eras carry no Conway body here
       return List.of();
     }
@@ -115,6 +123,40 @@ public final class MempoolPruneBlockSink implements BlockSink {
       ids.add(bt.tx().txId());
     }
     return ids;
+  }
+
+  /**
+   * #199: normalize block bytes to the era-wrapped {@code cardanoBlock} union arm ({@code [eraIdx,
+   * eraBlock]}) that {@link BlockView#decode(byte[])} expects. The follow path always delivers that
+   * form (optionally tag-24 wrapped), and both Dijkstra forge arms put it in {@code Forged.block()}
+   * — but the <b>Conway</b> forge arm's {@code Forged.block()} is the <b>bare</b> {@code
+   * conway_block} ({@code [header, tx_bodies, …]}; {@code ForgeLoop} adds the envelope only to the
+   * ChainDb/wire copy). Feeding that bare form to {@code BlockView.decode} read the header (an
+   * array, major type 4) where the era index (a uint, major type 0) belongs, so <em>every</em>
+   * forged Conway slot threw {@code CborException} out of the {@code onForged} drain and aborted
+   * the producer's slot pass (the 2026-07-16 preview/preprod "slot skipped on error" regression).
+   *
+   * <p>Disambiguation is exact, not a guess: after the optional tag-24 strip, a {@code
+   * cardanoBlock}'s first array element is the era index (uint), a bare block's is its header
+   * (array). Bare bytes can only originate from the Conway forge arm — both Dijkstra arms forge the
+   * union-arm form — so wrapping with the Conway index reconstructs the exact envelope {@code
+   * ForgeLoop} builds for the same bytes.
+   */
+  private static byte[] eraWrapped(byte[] rawBlock) {
+    CborReader r = new CborReader(MemorySegment.ofArray(rawBlock));
+    if (r.peekMajorType() == 6) {
+      return rawBlock; // tag-24 (Serialised) wrapper — BlockView.decode strips it itself
+    }
+    r.readArrayHeader();
+    if (r.peekMajorType() == 0) {
+      return rawBlock; // already the cardanoBlock union arm: [eraIdx (uint), eraBlock]
+    }
+    // Bare Conway forge block ([header, ...segments]) — re-add the era envelope it lacks.
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeUInt(BlockView.CONWAY_BLOCK)
+        .writeEncoded(rawBlock)
+        .toByteArray();
   }
 
   @Override
