@@ -10,6 +10,7 @@ title: "plan/ index"
 
 - [#157 — LedgerCheckpoint: resume σ+η+gov+UTxO from a recent on-disk point](157-ledger-checkpoint-resume.md)
 - [Plan — relay served-window freshness (preview diffusion) — FOR REVIEW](2026-07-17-relay-network-follow-freshness.md)
+- [Repository boundaries and lean architecture — multi-agent execution plan](2026-07-18-repository-boundaries-and-lean-execution.md)
 - [Producer adoption latency — keep the forge tip fresh](adoption-latency.md)
 - [Anchor re-resolution + UNFETCHABLE reasons — plan](anchor-reresolution-reasons.md)
 - [bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mempool](bean-cnt-dex-analytics.md)

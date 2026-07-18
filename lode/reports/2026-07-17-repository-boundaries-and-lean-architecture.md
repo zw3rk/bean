@@ -6,13 +6,20 @@ date: 2026-07-17
 
 # Repository boundaries and lean architecture
 
-**Review basis:** the full review began at local master c2c1b1ce2d024e026e8a33db5b5b84955aa1c376
-and was reconciled through current master 27453aa06d557356c23259c5d205e54ca6e27a6d. The intervening
-commits add a follow-stall probe, first-fire watchdog escalation, its regression, RCA, producer
-deployment pins, and a Leios demo-wire closure metric/test; they do not change the repository boundary
-or Gradle project graph. This was a static
-architecture, dependency, history, build, packaging, CI, and operations review. It did not change
-production or test code and did not exercise or alter live infrastructure.
+**Review basis:** the full review began at local master c2c1b1ce2d024e026e8a33db5b5b84955aa1c376,
+was first reconciled through 27453aa06d557356c23259c5d205e54ca6e27a6d, and was updated on
+2026-07-18 through current local master 5125dc37b1b1904009671eeb511501b117078354. The 37-commit
+27453aa06..5125dc37b delta changes 54 files (+7,188/-210), but changes no proposed Kalxas path,
+Gradle project edge, root Gradle/settings file, dependency-direction checker, or main CI workflow.
+It adds the unified headless wallet CLI, deployed relay network-follow, reorg-correct epoch-nonce
+folding and diagnostics, Leios closure/vote-accounting work, and the deployed #199 Conway-forge drain/
+per-pool bookkeeping fix. Those changes sharpen several lean recommendations but do not change the
+repository-boundary verdict or hard source-cut gates. This was a static architecture, dependency,
+history, build, packaging, CI, and operations review. It did not change production or test code and
+did not exercise or alter live infrastructure.
+
+The execution-grade, multi-agent implementation sequence for this report is
+[Repository boundaries and lean execution plan](../plan/2026-07-18-repository-boundaries-and-lean-execution.md).
 
 ## 1. Executive decision
 
@@ -20,18 +27,17 @@ production or test code and did not exercise or alter live infrastructure.
 
 1. **Yes, Kalxas is a sensible separate repository — as a target architecture.** It is already a
    separately defined, deployed, operated, and roadmapped intelligence product whose public purpose is
-   read-only. The sound
-   boundary is broad: bean-index, the complete sentry data plane, the coordinator and API Workers,
+   read-only. The sound boundary is broad: bean-index, the complete sentry data plane, the coordinator
+   and API Workers,
    ClickHouse contracts, Kalxas deployment definitions, and their product documentation. The block
    producer and relay swarm remain Cardano Bean.
 
    **It is not safe to perform a direct directory move today.** Cardano Bean publishes no supported
    core artifacts, all modules share version 0.0.1-SNAPSHOT, the candidate surface imports roughly 145
-   distinct core classes, several application modules are used as
-   libraries, and Java/TypeScript/SQL/HTTP compatibility depends on monorepo colocation. First make
+   distinct core classes, several application modules are used as libraries, and
+   Java/TypeScript/SQL/HTTP compatibility depends on monorepo colocation. First make
    the cross-repository core/wallet contracts real. Then make one history-preserving source-ownership
-   cut, followed by a staged
-   deployment-authority cutover.
+   cut, followed by a staged deployment-authority cutover.
 
 2. **Do not create another repository in the same migration.** In particular, do not immediately
    split bean-index and bean-sentry into separate repositories: both are coherent parts of the
@@ -74,7 +80,8 @@ master. The passes inspected:
 - current architecture reports, ADRs, runbooks, and handoffs;
 - current code, not only earlier reports. This matters because recent remediation has already replaced
   MultiPeerFollower's nine mutable post-construction setters with immutable MultiPeerConfig
-  (node-app/.../MultiPeerConfig.java:27-100; FullNodeMain.java:2867-2875).
+  (node-app/.../MultiPeerConfig.java:27-100; FullNodeMain.java:2916-2924 and its following builder
+  calls).
 
 Path co-change is evidence, not a proof of independence. The project deliberately uses small commits,
 and a logically atomic change may be represented by several commits. No recommendation below relies on
@@ -85,14 +92,14 @@ co-change alone.
 | Measure | Current master |
 |---|---:|
 | Gradle subprojects | 29 |
-| Main Java files / lines | 1,148 / 246,750 |
-| src/test Java files / lines | 1,333 / 255,286 (excludes property/integration source sets) |
-| Main Java lines in node-app + bean-index | 134,183 (54.4% of main Java) |
+| Main Java files / lines | 1,159 / 249,473 |
+| src/test Java files / lines | 1,345 / 258,187 (excludes property/integration source sets) |
+| Main Java lines in node-app + bean-index | 135,682 (54.4% of main Java) |
 | Production Java files at least 1,000 lines | 24 |
 | Makefile | 707 lines, 136 documented targets |
 | Shell scripts under scripts/ | 141 files, about 32,955 lines |
-| node-app / bean-index production main classes | 28 / 15 |
-| lode/ working-tree size | about 48 MiB, of which reports are about 42 MiB |
+| node-app / bean-index production main classes | 31 / 15 |
+| lode/ working-tree size | about 49 MiB, of which reports are about 42 MiB |
 | presentation_expose/ working-tree size | about 4.1 MiB |
 
 The size is not inherently a defect; the concentration is. node-app and bean-index hold over half of
@@ -110,6 +117,41 @@ The architecture controls have fallen behind the tree:
 - CI runs the whole Gradle governance and test suite on Ubuntu and macOS for every change
   (.github/workflows/ci.yml:16-34), while the product-specific TypeScript Worker tests are not part of
   that main lane.
+
+### 2.2 2026-07-18 master-delta review
+
+The report itself landed on master in f5f93b980. From that landing commit to 5125dc37b, master added
+35 commits across 51 files (+6,427/-210). A fresh code, dependency, packaging, and operational review
+found five material developments:
+
+- **Wallet:** `WalletCliMain`, `PaymentTxBuilder`, `NodeSession`, and `BeanNodeSession` add unified
+  headless send, braid, and pool flows. This makes wallet more product-like, but does not create a
+  signed CLI distribution, updater, release workflow, security lifecycle, or supported external N2C
+  SDK. It strengthens the later wallet-product case and the shared N2C-facade recommendation; it does
+  not make wallet part of Kalxas or make a wallet repository ready.
+- **Relay:** `FollowPolicy.networkFollow`, `RelayFollower.followNetwork`, `RelayService` wiring, and
+  the deployed `NETWORK_FOLLOW` Fly setting couple relay freshness to the same follow engine,
+  reanchor, rollback, and shared-window behavior as the node. This is direct new evidence for keeping
+  relay source with core. The future lean relay distribution must preserve this deployed path.
+- **Consensus/operations:** `FromGenesisEpochNonce` gained a rollback-correct undo/refold path and
+  `EtaRefoldMain` gained diagnostic coverage. The production fold belongs to the correctness core;
+  the new diagnostic belongs in the proposed node-tools distribution. This work is unrelated to the
+  still-unassigned `from-genesis-indexer` bridge.
+- **Leios:** closure pulling in `network-protocols` and vote accounting/wiring in `node-app` evolved
+  together. That reinforces core atomicity and the need to exclude unrelated Leios implementation
+  types from the eventual public core artifact allowlist merely because sentry consumes
+  `network-protocols`.
+- **Producer correctness and deployment:** #199 teaches `MempoolPruneBlockSink` to normalize the bare
+  Conway forge-block shape before decoding and makes `ProducerService` isolate per-pool bookkeeping
+  failures within a slot pass. The exact bundle was then pinned across preview, preprod, and Leios on
+  darwin-2. This is correctness-core plus retained producer-operations work, not a Kalxas dependency;
+  it further justifies keeping the core lane frozen during structural Spark work and keeping
+  `ops/darwin-2/**` in Cardano Bean.
+
+No proposed Kalxas source path changed in the full 27453aa06..5125dc37b interval. Neither unresolved
+ownership exception (`from-genesis-indexer` or the index-specific Leios benchmark/profile) changed.
+The review therefore updates measurements, urgency, and acceptance criteria, but not the candidate
+move list, topology decision, or hard source-cut gates.
 
 ## 3. Current architectural boundary
 
@@ -156,9 +198,11 @@ c2c1b1ce2, the unique full-history commit set touching the proposed Kalxas paths
 which 82 also touched retained core paths (9.7%); since 2026-06-25 it was 519 and 13 (2.5%). For
 bean-index plus its bridge the corresponding full-history count was 582 and 70 (12.0%), while the most
 recent 1,000-commit category window was 73 and 3 (4.1%). Counts use unique hashes from git log
---format=%H -- <path-group>, sorted and intersected; merge hashes count once. The c90-to-27453aa06
-delta did not touch Kalxas paths. These are cadence proxies, not stability proof. The remaining cross changes are the
-important ones: Leios wire changes, TxSubmission2 capture behavior, network decode tolerance, and
+--format=%H -- <path-group>, sorted and intersected; merge hashes count once. Neither
+c90c88ed3a00e4a1b7d32bb8c56f9e945b9518f1..27453aa06 nor 27453aa06..5125dc37b touched Kalxas paths.
+These are cadence proxies, not
+stability proof. The remaining cross changes are the important ones: Leios wire changes,
+TxSubmission2 capture behavior, network decode tolerance, and
 ledger/index correctness. A repository split must replace monorepo atomicity with compatibility CI.
 
 ### 3.2 The desired dependency after extraction
@@ -168,7 +212,7 @@ ledger/index correctness. A repository split must replace monorepo atomicity wit
 | Cardano Bean | aligned core BOM and supported Java artifacts | Kalxas JVM modules |
 | Cardano Bean | N2N/N2C and ledger-wire compatibility suites | Kalxas sentry/index builds |
 | Kalxas bean-index | GET /matches/{address} and GET /handle/{name} compatibility | Cardano Bean wallet |
-| Sentry JVM codecs | generated CBOR/body-key/bloom/claim goldens | TypeScript coordinator/API Workers |
+| Sentry JVM shared contracts | generated Claim/Bloom/BodyKeys/body-identity goldens | TypeScript coordinator/API Workers |
 | Kalxas writers | versioned ClickHouse migrations and writer contract | API Worker/readers |
 | Kalxas public edge | executable HTTP/API schema | clients and downstream integrations |
 | Cardano Bean release candidate | downstream compatibility workflow | declared supported Kalxas window |
@@ -186,11 +230,18 @@ dependency, distinct operational credentials and deployments, significant size, 
 roadmap. It is not yet mechanically safe.
 
 The hard source-cut gates are narrower than the full cleanup program: an accepted ownership/path
-manifest; no retained compile dependency on moved source; an explicit supported core API and immutable
-artifacts; repository-local reproducible package/launch builds on supported platforms; cross-repository
+manifest; no moved project dependency on retained source in compile, runtime, test, processor, service,
+native, or distribution closure; an explicit supported core API and immutable
+artifacts durably retrievable from the approved repository; repository-local reproducible package/
+launch builds on supported platforms; cross-repository
 compatibility CI including wallet HTTP; and coherent artifact/release provenance. Internal Kalxas
 cleanup and Java/TypeScript/SQL/API hardening are high-value independent deployment-readiness work, but
 should not turn a source-ownership move into an indefinite rewrite.
+
+For this source gate, “artifact/release provenance” means the Cardano Bean core artifacts consumed by
+Kalxas plus the old-tree/new-tree extraction mapping. Normalizing sentry tarball/Nix/image/Fly identity
+is R1.13 and remains a prerequisite for transferring sentry deployment authority, not for relocating
+source alone.
 
 #### Hard gate 1: define, narrow, and publish a supported Cardano Bean core
 
@@ -252,10 +303,12 @@ The coordinator Worker already has a useful baseline: wire.test.ts checks hard-c
 Bloom and Claim fixtures byte-for-byte. Extend rather than reinvent it. Add automatic fixture
 generation and mandatory CI, explicit unknown-version behavior and metrics, mixed-version agent/ingest
 and agent/coordinator process tests in both directions, persisted spool replay across upgrade/rollback,
-and reads of existing R2 keys. Define the support window from maximum spool/data-retention age rather
-than an arbitrary two releases. Add ClickHouse migrations/read-write windows and an executable public
-API schema before transferring deployment authority. The two identical 92-line TypeScript BLAKE2b files
-are a minor symptom; conformance is more valuable than deduplicating them prematurely.
+and reads of existing R2 keys. Define process/wire compatibility from maximum offline spool age plus
+rollout and rollback duration, not an arbitrary two releases. Define existing R2-key readability
+separately from object-retention and migration policy; it may need to remain indefinite. Add ClickHouse
+migrations/read-write windows and an executable public API schema before transferring deployment
+authority. The two identical 92-line TypeScript BLAKE2b files are a minor symptom; conformance is more
+valuable than deduplicating them prematurely.
 
 #### Hard gate 4: remove reverse compile consumers and pin retained wire consumers
 
@@ -322,9 +375,11 @@ The following stay in Cardano Bean:
 - testkit, tx-fuzzer, general protocol/ledger benchmarks, and authoritative conformance fixtures;
 - cloud/relay-fly and node deployment sources.
 
-bean-commons and ledger-api remain in Cardano Bean during preparation. Before the cut, bean-commons must
-either become a load-bearing shared core artifact or leave the default graph; ledger-api must either
-become a real core API or be removed. Neither placeholder moves to Kalxas merely because it is small.
+bean-commons and ledger-api remain in Cardano Bean during preparation. Neither placeholder moves to
+Kalxas merely because it is small, and neither may be exported or consumed across the new repository
+boundary unless it first becomes load-bearing and supported. They do not block the source cut while
+they remain retained and unexported; independently, each should gain real consumers or leave the
+default graph.
 
 R0.1 must turn this candidate list into a machine-checked manifest. Broad labels such as “relevant
 scripts” are not sufficient: enumerate config/sentry*.properties.example, release workflows, deploy and
@@ -375,15 +430,18 @@ caused by the architecture or the simultaneous release migration.
 
 ### 5.2 bean-wallet: conditional later split
 
-bean-wallet is a plausible independent product: about 12,013 main Java lines, GUI and CLI entrypoints,
-JavaFX, native HD-key operations, vault/key-management security, and a user-facing release cadence. It
-also appears mostly as a leaf; core code does not depend on it.
+bean-wallet is a plausible independent product: about 12,792 main Java lines, GUI and CLI entrypoints,
+JavaFX, native HD-key operations, vault/key-management security, and a potential user-facing release
+cadence. It also appears mostly as a leaf; core code does not depend on it. The new unified headless
+CLI makes send, braid, and pool flows concrete product surfaces, and its `NodeSession` seam improves
+testability.
 
 It is not ready to split. It consumes raw CBOR, crypto/FFI, network-protocol, and Conway ledger types
 (bean-wallet/build.gradle.kts:7-21), independently assembles N2C client flows, and has no dedicated
 signed distribution, updater, release workflow, or compatibility policy. Some tasks are core
-verification/operations rather than wallet product features, such as reject differential and pool
-re-registration (lines 47-89).
+verification/operations rather than wallet product features, such as reject differential, load/smoke
+flows, and pool re-registration. `BeanNodeSession` also still assembles the repository's raw N2C
+connection/query/submission types; the internal seam is not yet a supported external client SDK.
 
 Decision gate: split only if the team commits to bean-wallet as a supported, separately shipped
 product. Before that, create a supported N2C client/transaction-building API, separate GUI/core/tooling
@@ -395,6 +453,11 @@ reference client and integration surface.
 make dist-relay currently runs :node-app:installDist and copies the entire node application
 (Makefile:129-133). The distribution therefore carries full-node dependencies such as snapshot codecs,
 ledger/Plutus/consensus code, and native-facing modules even when relay mode does not execute them.
+
+Current master has also deployed relay network-follow. A lean distribution must preserve
+`FollowPolicy.networkFollow`, its bootstrap-peer follow session, shared-window freshness, bounded tip
+reanchor, rollback authority, producer block-push coexistence, and the `NETWORK_FOLLOW` Fly property.
+These are acceptance criteria, not optional packaging details.
 
 Create an in-repo relay-app/relay-runtime distribution with an explicit dependency and binary-size
 budget. First make a class-level ownership map: the node.relay package mixes public-relay runtime with
@@ -471,7 +534,7 @@ assets, accounts/protocols). BackendCapabilities currently describes storage/his
 
 #### Create a supported client/network seam
 
-network-protocols is about 17,027 main lines and combines N2N, N2C, peer selection, Leios, and relay
+network-protocols is about 17,452 main lines and combines N2N, N2C, peer selection, Leios, and relay
 support. Sentry mainly needs N2N capture; wallet and index need N2C clients. First publish supported
 facades and a shared N2C client that replaces duplicated socket/mux/handshake/LSQ/submission assembly in
 wallet and index. Consider separate N2N, N2C, peer-selection and Leios artifacts only when package-edge
@@ -488,9 +551,10 @@ relay/sentry client without importing full ledger implementations.
 
 #### Make sentry contracts small and explicit
 
-Most sentry modules are already small; do not fragment them further. Repair the few application-to-
-application edges: a sentry domain/contract layer should own BodyFetcher, BlockDag-facing contracts,
-event/batch codecs, body keys, claims and bloom formats. sentry-ingest and bean-index analytics should
+Most sentry modules are already small; do not fragment them further. Retain `sentry-event` as the
+existing wire-contract module for event/batch codecs, body keys, claims, and bloom formats. Repair only
+the application-to-application leaks: move `BodyFetcher` and the fork-analysis domain needed by
+multiple applications below their application roots. sentry-ingest and bean-index analytics should
 share a narrow DEX event/domain contract rather than a server module.
 
 ### 6.3 P1: decompose orchestration and state mixtures
@@ -502,7 +566,7 @@ that combine orchestration, lifecycle, state transitions, persistence, queries, 
 | File | Lines | Recommended seam |
 |---|---:|---|
 | BeanIndexMain | 3,538 | Typed config; IndexRuntime; projection, server and operational-job assemblies |
-| FullNodeMain | 3,404 | Bootstrap/storage, validation, diffusion, follow/governor, producer/Leios lifecycle assemblies; a small declarative main |
+| FullNodeMain | 3,453 | Bootstrap/storage, validation, diffusion, follow/governor, producer/Leios lifecycle assemblies; a small declarative main |
 | MultiPeerFollower | 3,442 | Peer session/factory, governor/stall state, reconciliation, candidate adoption/reanchor; characterize concurrency first |
 | RocksDbIndex | 2,367 | Schema/metadata, read DAO, write/undo journal, analytics/cache, checkpoint/lifecycle |
 | LedgerState | 1,966 | Bootstrap/seeding, live state/undo, epoch/reward/governance transitions, snapshot/checkpoint codec |
@@ -518,10 +582,15 @@ seams are clearer.
 
 ### 6.4 P1: remove production/tooling and test-contract sprawl
 
-node-app contains 28 production main classes and bean-index 15. Excluding the actual application roots,
+node-app contains 31 production main classes and bean-index 15. Excluding the actual application roots,
 many are probes, replays, soaks, audits, repair jobs, exports, and benchmarks. Put them in a small number
 of tools source sets/distributions and move microbenchmarks to JMH. Operators should still get supported
 tools, but production images and application APIs should not carry every diagnostic.
+
+The new `EtaRefoldMain`, `VoteMissReport`, and `RelayFreshnessSpikeMain` make this recommendation more
+urgent. They are valuable operational/RCA capabilities; that value is precisely why each should have a
+declared execution contract and supported tools home instead of silently enlarging the main runtime
+artifact.
 
 Separate unit, integration, diagnostic, soak, and benchmark execution contracts. Tests that depend on a
 live service/local database and silently skip do not make the default unit lane stronger. Default tests
@@ -556,7 +625,7 @@ not publish an empty architectural promise as the cross-repository API.
 
 ## 7. Concrete TODO plan
 
-The priorities below are ordered by dependency, not just value. Hard source-cut gates are R0.1, R0.2,
+The priorities below are ordered by dependency, not just value. Hard source-cut gates are R0.1-R0.3,
 R0.6, R1.1, R1.2, R1.6, R1.11, R1.12, and R2.1. R1.8-R1.10 and R1.13 are required before transferring
 deployment authority. The other items are governance or lean/readiness work with independent value; they should
 not make source ownership wait for an indefinite internal rewrite.
@@ -581,9 +650,9 @@ not make source ownership wait for an indefinite internal rewrite.
 | R1.3 | Split bean-index into coherent internal artifacts | Sentry/benchmark consumers can select domain contracts without Helidon, RocksDB, server or app wiring |
 | R1.4 | Remove sentry-ingest -> whole bean-index | Both depend on a small DEX/pending-order/JSON boundary or a versioned event contract |
 | R1.5 | Create a supported N2C client facade | Wallet and index no longer duplicate socket/mux/handshake/LSQ/submission assembly |
-| R1.6 | Remove reverse compile consumers and pin runtime consumers | from-genesis-indexer and Leios profiling have an assigned home or narrow SPI; retained code has no compile edge to Kalxas; wallet/index old-new combinations pass for matches and handles |
+| R1.6 | Remove reverse/source-checkout consumers and pin runtime consumers | from-genesis-indexer and Leios profiling have an assigned home or narrow SPI; retained code has no compile edge to Kalxas; moved projects have no retained source dependency in any build/runtime/test/distribution configuration; wallet/index old-new combinations pass for matches and handles |
 | R1.7 | Remove ledger/network wire-model leakage | Mempool exposes a neutral tx reference and the Leios adapter constructs wire values |
-| R1.8 | Harden sentry/coordinator contracts | Existing Java-generated fixture tests become automatic/mandatory; unknown versions emit defined behavior/metrics; agent-ingest/coordinator mixed-version processes, persisted spool upgrade/rollback and existing R2-key reads pass for a retention-derived support window |
+| R1.8 | Harden sentry/coordinator contracts | Existing Java-generated fixture tests become automatic/mandatory; unknown versions emit defined behavior/metrics; agent-ingest/coordinator mixed-version processes and persisted spool upgrade/rollback pass for the offline-spool/rollout window; existing R2-key reads pass for their separately defined retention/migration policy |
 | R1.9 | Version ClickHouse schema | Ordered migrations, writer/reader compatibility tests, rollback/backfill policy, and minimum supported schema are documented and executable |
 | R1.10 | Publish executable service API contracts | REST/stream/MCP plus wallet matches/handle route shape, limits and compatibility policy are tested against the Worker/index and mixed versions |
 | R1.11 | Make Kalxas builds repository-local | Dry-run tree contains all root/convention/Nix/config/script inputs; creates distributions and launch-smokes supported platforms/native deps; deploy scripts accept only reproducible provenance-bearing artifacts |
@@ -624,8 +693,11 @@ not make source ownership wait for an indefinite internal rewrite.
 ### Monorepo atomicity is genuinely valuable
 
 Network and ledger changes have required simultaneous sentry/index changes. A split without current and
-previous version compatibility testing would be less safe than the monorepo. If R1.8-R1.12 cannot be
-made reliable, stop the extraction and retain the monorepo with component CI/ownership instead.
+previous version compatibility testing would be less safe than the monorepo. If the source-cut
+compatibility gate R1.12 cannot be made reliable, stop the source extraction and retain the monorepo
+with component CI/ownership instead. Failures in R1.8-R1.10 stop transfer of the affected deployment
+authority; they do not by themselves block a source-only ownership cut when the hard source-cut gates
+remain green.
 
 ### A small team may not be able to afford another release train
 
@@ -636,7 +708,11 @@ cannot be staffed, repository separation will not create ownership and should wa
 ### A repository split will not make bean-index lean
 
 BeanIndexMain, RocksDbIndex, query capabilities, server transports, and operational tools remain broad
-regardless of Git location. Internal modularization is a prerequisite and an independent payoff.
+regardless of Git location. Internal modularization and the DEX/domain contract extraction are
+high-value lean/readiness work and reduce migration risk. They are not a blanket hard source-cut gate:
+only the parts needed to eliminate retained compile edges, publish the supported boundary, and prove
+repository-local builds must precede the source cut. The remaining decomposition may continue in the
+Kalxas repository after ownership moves.
 
 ### Do not optimize only for line counts or binary megabytes
 
