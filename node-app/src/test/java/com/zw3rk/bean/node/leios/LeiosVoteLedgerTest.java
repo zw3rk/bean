@@ -338,6 +338,45 @@ final class LeiosVoteLedgerTest {
   }
 
   @Test
+  void noClosureRowCarriesTheNetworkTallyAtDeadline() {
+    // Fix 3: a NO_CLOSURE row self-documents whether the closure failure was bean-local or
+    // network-wide — the sweep's tally snapshot at deadline passage (best-tally % + signers)
+    // rides the detail column (everyone near 0% ⇒ a network diffusion failure).
+    Harness h = new Harness();
+    byte[] rbHash = rb(50);
+    h.ledger.onSlot(100);
+    h.ledger.onAnnouncement(rbHash, eb(50), 100);
+    h.ledger.onSlot(105);
+    h.ledger.ladderExhausted(new DemoPoint(100, eb(50)));
+    h.ledger.onTallyAtDeadline(rbHash, 0.412, 7); // the sweep fires this at deadline passage
+    h.ledger.onSlot(108);
+
+    String[] row = h.onlyRowFor(rbHash);
+    assertEquals("NO_CLOSURE_LADDER_EXHAUSTED", row[MISS_REASON]);
+    assertTrue(
+        row[DETAIL].contains("tally@deadline=41.2%/7-signers"),
+        "the network tally at deadline is the RCA context: " + row[DETAIL]);
+  }
+
+  @Test
+  void votedRowDoesNotCarryTheTallyDetail() {
+    // Negative: the tally stamp is NO_CLOSURE-scoped — a voted row's detail stays clean.
+    Harness h = new Harness();
+    byte[] rbHash = rb(51);
+    h.ledger.onSlot(100);
+    h.ledger.onAnnouncement(rbHash, eb(51), 100);
+    h.ledger.onSlot(103);
+    h.ledger.closureAcquired(new DemoPoint(100, eb(51)), "OFFER");
+    h.ledger.onVoteCast(rbHash, 1);
+    h.ledger.onTallyAtDeadline(rbHash, 0.9, 12);
+    h.ledger.onSlot(108);
+
+    String[] row = h.onlyRowFor(rbHash);
+    assertEquals("true", row[VOTED]);
+    assertTrue(!row[DETAIL].contains("tally@deadline"), row[DETAIL]);
+  }
+
+  @Test
   void shutdownFlushesAnOpenWindowAsShutdownAndAVotedRowAsVoted() {
     Harness h = new Harness();
     byte[] open = rb(9);

@@ -164,6 +164,7 @@ public final class LeiosVoteLedger
     String svcReason; // the service sweep's per-gate label (detail context)
     String collisionNote; // another RB announced at the same slot (fork/equivocation signal)
     boolean votePrecededAnnounce; // a peer vote was sighted BEFORE this announcement (the race)
+    String tallyNote; // the sweep's network tally at deadline passage (NO_CLOSURE detail)
 
     Row(String tsIso, long announceSlot, String rbHex, String ebHex, long seenSlot) {
       this.tsIso = tsIso;
@@ -338,6 +339,20 @@ public final class LeiosVoteLedger
       Row row = pendingByRb.get(HEX.formatHex(rbHash));
       if (row != null && row.svcReason == null) {
         row.svcReason = serviceReason;
+      }
+    }
+  }
+
+  @Override
+  public void onTallyAtDeadline(byte[] rbHash, double fraction, int signers) {
+    synchronized (lock) {
+      Row row = pendingByRb.get(HEX.formatHex(rbHash));
+      if (row != null && row.tallyNote == null) {
+        // Locale.ROOT: the note lands in a CSV column — a locale decimal comma would corrupt it.
+        row.tallyNote =
+            String.format(
+                java.util.Locale.ROOT, "tally@deadline=%.1f%%/%d-signers", fraction * 100.0,
+                signers);
       }
     }
   }
@@ -601,6 +616,13 @@ public final class LeiosVoteLedger
     }
     if (row.voted && !row.closureHeld) {
       detail.add("closure-unobserved-by-ledger"); // e.g. a self-forged EB mirrored pre-announce
+    }
+    if (row.tallyNote != null
+        && (reason == MissReason.NO_CLOSURE_LADDER_EXHAUSTED
+            || reason == MissReason.NO_CLOSURE_TIMEOUT)) {
+      // A NO_CLOSURE row self-documents the network's state: everyone near 0% at the deadline
+      // ⇒ a network-wide diffusion failure, not a bean-local fetch failure.
+      detail.add(row.tallyNote);
     }
     if (extraDetail != null) {
       detail.add(extraDetail);

@@ -859,6 +859,11 @@ public final class LeiosProducerService {
                   skipWindowMissed.incrementAndGet();
                   voteAccounting.onMissClassified(ctx.rbHash, "window-missed");
                 }
+                // Vote-ledger: this rb's network tally at deadline passage — rides NO_CLOSURE
+                // rows so a network-wide diffusion failure self-documents (observability only).
+                TallyStat tallyAtDeadline = ctx.tallyStat();
+                voteAccounting.onTallyAtDeadline(
+                    ctx.rbHash, tallyAtDeadline.fraction(), tallyAtDeadline.signers());
               }
             });
     byRbHash

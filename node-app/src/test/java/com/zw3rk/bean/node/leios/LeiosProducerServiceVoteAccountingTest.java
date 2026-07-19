@@ -91,6 +91,11 @@ final class LeiosProducerServiceVoteAccountingTest {
     }
 
     @Override
+    public void onTallyAtDeadline(byte[] rbHash, double fraction, int signers) {
+      events.add("tally:" + HEX.formatHex(rbHash).substring(0, 8) + ":" + signers);
+    }
+
+    @Override
     public void onSlot(long now) {
       events.add("slot:" + now);
     }
@@ -187,6 +192,19 @@ final class LeiosProducerServiceVoteAccountingTest {
     int slotIdx = h.accounting.events.indexOf("slot:1008");
     assertTrue(missIdx >= 0, "the sweep's gate label is forwarded: " + h.accounting.events);
     assertTrue(slotIdx > missIdx, "classification precedes finalization: " + h.accounting.events);
+  }
+
+  @Test
+  void sweepFiresTheTallySnapshotAtDeadlinePassage() {
+    // Fix 3: every classified miss carries the rb's network tally at deadline passage, so a
+    // NO_CLOSURE ledger row can self-document a network-wide diffusion failure.
+    Harness h = new Harness();
+    byte[] rbHash = rb(7);
+    String rbShort = HEX.formatHex(rbHash).substring(0, 8);
+    h.announceWithClosure(rbHash, 3000);
+    // Tip never the announcer → the sweep classifies at window close and snapshots the tally.
+    h.svc.onVoteTick(3008);
+    assertTrue(h.accounting.has("tally:" + rbShort + ":"), "" + h.accounting.events);
   }
 
   @Test

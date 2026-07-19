@@ -42,6 +42,15 @@ public interface LeiosVoteAccounting {
    */
   default void onMissClassified(byte[] rbHash, String serviceReason) {}
 
+  /**
+   * The sweep's tally snapshot for {@code rbHash}, taken once at vote-deadline passage (fired
+   * right after {@link #onMissClassified}, before the same tick's {@link #onSlot}): the network's
+   * tally weight fraction (0.0–1.0) and distinct signer count from the producer's tally state —
+   * so a NO_CLOSURE ledger row can self-document a network-wide diffusion failure (everyone near
+   * 0%) vs a bean-local fetch failure (the network tallied fine without us).
+   */
+  default void onTallyAtDeadline(byte[] rbHash, double fraction, int signers) {}
+
   /** The vote pulse ticked at wall-clock slot {@code now} (drives window-close finalization). */
   default void onSlot(long now) {}
 
