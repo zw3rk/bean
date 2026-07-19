@@ -71,8 +71,8 @@ import org.junit.jupiter.api.io.TempDir;
  * peer-fetched blocks; self-forged appends never stamp it) and escalates {@code
  * forceReconnectAll()} when the delivery drought is statistically implausible under the configured
  * #197 density — expected network blocks ≈ activeSlotsPerSecond × drought − ourOwnForgesInDrought
- * (the self-calibrating share estimate), judged by the existing {@code quietWindowImplausible}
- * e⁻⁷ bar. Density unconfigured (0.0, the default) keeps the watch off, mirroring #197's gating.
+ * (the self-calibrating share estimate), judged by the existing {@code quietWindowImplausible} e⁻⁷
+ * bar. Density unconfigured (0.0, the default) keeps the watch off, mirroring #197's gating.
  */
 final class Regression_partition_self_forge_watchdog_blindness {
 
@@ -299,6 +299,215 @@ final class Regression_partition_self_forge_watchdog_blindness {
     }
   }
 
+  // ── the masking mechanism, pinned against the tipVersion-keyed machinery ──────────────────────
+
+  /**
+   * Documents THE MASK (unchanged by design — the fix adds a delivery-keyed watchdog instead of
+   * touching the proven tipVersion-keyed ones): a self-forge cadence inside the stall window resets
+   * {@link FollowStallWatchdog} forever, and the #177 peer-ahead signal is false because the frozen
+   * candidates sit BEHIND the growing solo fork — so nothing tipVersion-keyed can ever see a
+   * partition while the producer forges.
+   */
+  @Test
+  void theMask_selfForgedTipAdvancesResetTheTipVersionWatchdogs() {
+    long window = MultiPeerFollower.STALL_RECOVERY_MILLIS; // 150 s
+    FollowStallWatchdog generic = new FollowStallWatchdog(window, 0L, 0L);
+    // Partition at t=0: a self-forge every 60 s (leios f=0.05, ~30% election share) bumps
+    // tipVersion; drive 40 minutes of partition — the generic watchdog NEVER fires.
+    long tipVersion = 0;
+    for (long t = 4_000; t <= 2_400_000; t += 4_000) {
+      if (t % 60_000 == 0) {
+        tipVersion++; // ⚒️ forged — our own block advances the tip
+      }
+      assertFalse(
+          generic.stalled(tipVersion, true, t),
+          "self-forges inside the window reset the tipVersion watchdog forever (the mask)");
+    }
+    // And the peer-ahead fast path: candidates froze at the partition-time network height while
+    // the solo fork grew past them — no peer ever looks ahead.
+    long soloTip = 3_260_000L; // bean's solo fork, 2,400 blocks past the frozen candidates
+    long frozenCandidate = soloTip - 2_400;
+    assertFalse(
+        MultiPeerFollower.peerAheadByHeight(soloTip, frozenCandidate),
+        "the frozen candidates are BEHIND the solo fork — #177 can never fire in a partition");
+  }
+
+  // ── the pure delivery-drought predicate (the fix) ─────────────────────────────────────────────
+
+  /** The live leios shape: f=0.05, ~30% election share ⇒ escalation at ~200 s of zero delivery. */
+  @Test
+  void predicate_firesAtTheLiveLeiosPartitionShape() {
+    // 200 s drought, 3 own forges (the ~30% share): expected network = 0.05×200 − 3 = 7 ⇒ e⁻⁷.
+    assertTrue(
+        MultiPeerFollower.networkPartitionSuspected(200_000, 3, 0.05),
+        "zero network blocks over a window expected to carry ~7 (net of our own forges) is a"
+            + " partition, not quiet — escalate");
+    // Today's multi-hour episode (~2,400 blocks behind): overwhelmingly implausible.
+    assertTrue(MultiPeerFollower.networkPartitionSuspected(3_600_000, 54, 0.05));
+  }
+
+  /** Below the e⁻⁷ bar the drought is plausible quiet — never blunt-reconnect on it. */
+  @Test
+  void predicate_neverFiresBelowTheImplausibleWindow() {
+    assertFalse(
+        MultiPeerFollower.networkPartitionSuspected(60_000, 1, 0.05),
+        "a 60 s gap is ordinary at f=0.05 — the #177 anti-thrash lesson");
+    assertFalse(
+        MultiPeerFollower.networkPartitionSuspected(199_000, 3, 0.05),
+        "just under the bar (6.95 expected) still holds off");
+  }
+
+  /** Density unconfigured (the 0.0 default) keeps the watch OFF — mirrors #197's gating. */
+  @Test
+  void predicate_unknownDensityKeepsTheWatchOff() {
+    assertFalse(
+        MultiPeerFollower.networkPartitionSuspected(86_400_000, 100, 0.0),
+        "a sparse/unknown net can never false-fire: the watch is opt-in via the #197 density");
+  }
+
+  /**
+   * The legitimate majority-producer devnet: bean's own forges ARE (most of) the density, so the
+   * self-calibrating share estimate (expected network ≈ f×W − ownForges) keeps the expectation
+   * under the bar — no false fire on a tiny devnet where the peers are legitimately quiet.
+   */
+  @Test
+  void predicate_soleOrMajorityProducerDevnetNeverFiresOnLegitimateQuiet() {
+    // Sole producer: S ≈ f×W exactly ⇒ expected network ≈ 0, at ANY window length.
+    assertFalse(
+        MultiPeerFollower.networkPartitionSuspected(10_000_000, 500, 0.05),
+        "a sole producer supplies the whole density itself — its quiet peers are legitimate");
+    // 90% share over ~17 min: expected network = 50 − 45 = 5 < 7 ⇒ still plausible quiet.
+    assertFalse(
+        MultiPeerFollower.networkPartitionSuspected(1_000_000, 45, 0.05),
+        "a 90% producer's 10%-share network can plausibly be quiet this long");
+    // …but even a 90% producer IS partitioned once the minority's silence turns implausible
+    // (~23 min at f=0.05: 70 expected − 63 own = 7 ⇒ e⁻⁷) — correct to escalate then.
+    assertTrue(MultiPeerFollower.networkPartitionSuspected(1_400_000, 63, 0.05));
+  }
+
+  /**
+   * No self-forge in the drought ⇒ the tip is genuinely frozen, which the proven tipVersion-keyed
+   * #69/#136/#177/#197 machinery already owns — the partition watch covers ONLY the masked regime.
+   */
+  @Test
+  void predicate_noSelfForgesLeavesRecoveryToTheProvenWatchdogs() {
+    assertFalse(
+        MultiPeerFollower.networkPartitionSuspected(600_000, 0, 0.05),
+        "a frozen tip with zero own forges is #197's regime, not the blind spot's");
+  }
+
+  /** The external window restart: a blunt recovery elsewhere defers this watchdog a full window. */
+  @Test
+  void restartWindow_defersTheNextFireByAFullWindow() {
+    FollowStallWatchdog wd = new FollowStallWatchdog(150_000, 1L, 0L);
+    assertFalse(wd.stalled(1L, true, 140_000), "frozen 140 s — not yet");
+    wd.restartWindow(140_000); // another watchdog on the loop just took the blunt recovery
+    assertFalse(
+        wd.stalled(1L, true, 290_000),
+        "the restart granted a fresh full window (150 s from the recovery) — no stacked fire");
+    assertTrue(wd.stalled(1L, true, 290_001), "…after which a still-frozen tip fires normally");
+  }
+
+  // ── the delivery stamp: network adoptions stamp it, self-forges never do ──────────────────────
+
+  /**
+   * Stamp placement: an adopted peer-fetched run (SWITCHED) stamps the network-delivery clock with
+   * the adopted height; a direct {@code ChainDb.addBlock} — exactly the forge loop's append — must
+   * NOT move it. This separation is the entire fix.
+   */
+  @Test
+  @Timeout(10)
+  void networkDeliveryStampIgnoresSelfForgedAppends(@TempDir java.nio.file.Path dir) {
+    ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2160);
+    byte[] prev = new byte[0];
+    for (int n = 0; n <= 3; n++) {
+      byte[] h = hdr(n, 100L * n, prev, 0x40);
+      db.addBlock(toBlock(h));
+      prev = BlockHeader.decode(h).headerHash();
+    }
+    byte[] tip = db.tip().orElseThrow().hash();
+    byte[] h4 = hdr(4, 400, tip, 0x40);
+    byte[] h5 = hdr(5, 500, BlockHeader.decode(h4).headerHash(), 0x40);
+
+    final java.util.Deque<ChainSyncMessage> script =
+        new java.util.ArrayDeque<>(
+            List.of(
+                new ChainSyncMessage.RollBackward(Point.at(300, tip), ANY_TIP),
+                new ChainSyncMessage.RollForward(h4, ANY_TIP),
+                new ChainSyncMessage.RollForward(h5, ANY_TIP),
+                new ChainSyncMessage.AwaitReply()));
+    List<byte[]> streamed = new ArrayList<>();
+    MultiPeerFollower.PeerSession peer =
+        new MultiPeerFollower.PeerSession() {
+          @Override
+          public ChainSyncMessage findIntersect(List<Point> points) {
+            return new ChainSyncMessage.IntersectFound(Point.at(300, tip), ANY_TIP);
+          }
+
+          @Override
+          public ChainSyncMessage requestNext() {
+            ChainSyncMessage msg =
+                script.isEmpty() ? new ChainSyncMessage.Done() : script.removeFirst();
+            if (msg instanceof ChainSyncMessage.RollForward rf) {
+              streamed.add(rf.header());
+            }
+            return msg;
+          }
+
+          @Override
+          public List<byte[]> fetchRange(Point from, Point to) {
+            List<byte[]> out = new ArrayList<>();
+            for (byte[] ns8 : streamed) {
+              BlockHeader h = BlockHeader.decode(ns8);
+              if (h.slot() >= from.slotNo() && h.slot() <= to.slotNo()) {
+                out.add(
+                    new CborWriter()
+                        .writeArrayHeader(2)
+                        .writeUInt(
+                            com.zw3rk.bean.network.protocols.blockfetch.BlockView
+                                .CONWAY_BLOCK)
+                        .writeArrayHeader(5)
+                        .writeEncoded(h.rawHeader())
+                        .writeArrayHeader(0)
+                        .writeArrayHeader(0)
+                        .writeMapHeader(0)
+                        .writeArrayHeader(0)
+                        .toByteArray());
+              }
+            }
+            return out;
+          }
+
+          @Override
+          public void close() {}
+        };
+    MultiPeerFollower follower =
+        new MultiPeerFollower(
+            db,
+            new ReorgCoordinator(db, new NoopSink()),
+            new MultiPeerSelection(ChainOrder.conway()),
+            validatorFactory(),
+            8,
+            address -> peer,
+            Point.ORIGIN,
+            0L,
+            MultiPeerConfig.builder().activeSlotsPerSecond(0.05).build());
+
+    assertTrue(follower.lastNetworkDeliveryStamp() == null, "no delivery observed yet");
+    follower.runPeer("peerA", () -> !script.isEmpty());
+    MultiPeerFollower.NetworkDeliveryStamp afterAdopt = follower.lastNetworkDeliveryStamp();
+    assertTrue(afterAdopt != null, "the SWITCHED adoption stamped the network-delivery clock");
+    assertTrue(afterAdopt.tipBlockNo() == 5, "stamped at the adopted tip height");
+
+    // A self-forged append — exactly ForgeLoop.addBlock's path — must NOT move the stamp.
+    byte[] h6 = hdr(6, 600, db.tip().orElseThrow().hash(), 0x40);
+    db.addBlock(toBlock(h6));
+    assertTrue(
+        follower.lastNetworkDeliveryStamp() == afterAdopt,
+        "a self-forged tip advance never counts as a network delivery");
+    db.close();
+  }
+
   /**
    * NEGATIVE (the healthy case must stay quiet): the same loop, density configured, but the peer
    * DELIVERS a chain we adopt — network deliveries flow, so the partition watch must never fire.
@@ -364,8 +573,8 @@ final class Regression_partition_self_forge_watchdog_blindness {
             out.add(
                 new CborWriter()
                     .writeArrayHeader(2)
-                    .writeUInt(com.zw3rk.bean.network.protocols.blockfetch.BlockView
-                        .CONWAY_BLOCK)
+                    .writeUInt(
+                        com.zw3rk.bean.network.protocols.blockfetch.BlockView.CONWAY_BLOCK)
                     .writeArrayHeader(5)
                     .writeEncoded(h.rawHeader())
                     .writeArrayHeader(0)

@@ -844,10 +844,39 @@ public final class MultiPeerFollower {
    * quiet-plausibility judgement: a stall window whose expected block count makes zero observed
    * blocks statistically implausible escalates to the blunt reconnect on the FIRST watchdog fire
    * (the Cause-B all-peers ChainSync wedge; see
-   * lode/research/consensus/follow-stall-all-peers-wedge.md), instead of preserving diffusion for
-   * a second 150 s window on a "quiet network" hypothesis the density already refutes.
+   * lode/research/consensus/follow-stall-all-peers-wedge.md), instead of preserving diffusion for a
+   * second 150 s window on a "quiet network" hypothesis the density already refutes. Also gates the
+   * partition watch ({@link #networkPartitionSuspected}) — the self-forge-masked delivery-drought
+   * escalation — with the same default-off semantics (0.0 = unknown ⇒ off).
    */
   private final double activeSlotsPerSecond;
+
+  /**
+   * Partition watch: the last <b>network-delivered</b> adoption — wall-clock millis plus the
+   * adopted tip block number at that instant, published together as one immutable pair (never
+   * torn). Stamped ONLY when {@link #selectAndMaybeSwitch} commits a SWITCHED outcome (a
+   * peer-fetched branch — the sole path by which network blocks reach our chain); a self-forged
+   * {@code ChainDb.addBlock} append never stamps it. That separation is the whole fix for the
+   * self-forge blind spot: every stall watchdog keys on {@code tipVersion}, which our own forges
+   * bump, so a partitioned producer (peers connected, zero deliveries) reset the stall clock with
+   * its own solo forges forever. The follow loop reads this stamp to judge the network-delivery
+   * DROUGHT independently of tip movement (see the partition-watch block in {@link #follow}).
+   */
+  record NetworkDeliveryStamp(long atMillis, long tipBlockNo) {}
+
+  /**
+   * Null until the follow loop bases the drought observation (or the first SWITCHED stamps it).
+   * Written by selectAndMaybeSwitch (selection ticker / peer threads, under {@code
+   * selectionMonitor}) and by the follow loop (re-base / fire); races are benign — every write
+   * restarts the drought window, and a volatile single reference keeps the pair torn-free.
+   */
+  private volatile NetworkDeliveryStamp lastNetworkDelivery;
+
+  /** Test seam: the current network-delivery stamp (null ⇒ not yet based/stamped). */
+  NetworkDeliveryStamp lastNetworkDeliveryStamp() {
+    return lastNetworkDelivery;
+  }
+
   // The last wall-clock at which the periodic tip-delivery p50/p95 summary was logged (single
   // reconcile-loop thread only, like lastQuiescentShadowLogMillis — no cross-thread sharing).
   private long lastTipLagLogMillis;
@@ -1413,6 +1442,10 @@ public final class MultiPeerFollower {
         }
         if (response != StallResponse.PRESERVE_DIFFUSION) {
           forceReconnectAll(); // both RECONNECT_* responses take the blunt recovery
+          // Partition watch: a blunt recovery just ran — restart the drought observation next tick
+          // so the delivery watchdog measures the RECOVERED follow, not the pre-recovery drought
+          // (never two blunt recoveries within a few ticks of each other).
+          lastNetworkDelivery = null;
         }
       }
       // #177 (recalibrated) the FAST peer-ahead stall path — a peer is provably ahead BY HEIGHT: a
@@ -1444,6 +1477,48 @@ public final class MultiPeerFollower {
                 + " re-anchor a blind ChainSync%n",
             beanTipBlockNoNow, STALL_PEER_AHEAD_RECOVERY_MILLIS / 1000, bestPeerBlockNoNow);
         forceReconnectAll();
+        lastNetworkDelivery = null; // partition watch: fresh drought window after the recovery
+      }
+      // PARTITION WATCH (the self-forge blind spot; the third, delivery-keyed watchdog). Both
+      // watchdogs above key on tipVersion, which OUR OWN forges bump — so a partitioned producer
+      // (peers connected, keepalives flowing, ZERO network blocks delivered) reset their windows
+      // with its own solo forges forever and soloed a doomed fork indefinitely (observed live
+      // twice on leios/Musashi: ~2,400 blocks behind; earlier 61 orphans in ~12 min). The #177
+      // peer-ahead path could not fire either: the candidate fragments froze at the partition-time
+      // network height while the solo fork grew PAST them. So judge the NETWORK-DELIVERY drought
+      // independently of tip movement: only a SWITCHED commit (peer-fetched blocks) stamps
+      // lastNetworkDelivery; when the drought is implausible under the #197 density — expected
+      // network blocks ≈ activeSlots×drought − our own forges in it (see networkPartitionSuspected)
+      // — escalate the proven blunt reconnect. Density unconfigured (0.0 default) keeps this OFF.
+      NetworkDeliveryStamp delivered = lastNetworkDelivery;
+      if (delivered == null
+          || threads.isEmpty()
+          || beanTipBlockNoNow == Long.MIN_VALUE
+          || delivered.tipBlockNo() == Long.MIN_VALUE
+          || beanTipBlockNoNow < delivered.tipBlockNo()) {
+        // (Re)base the drought observation: nothing observed yet, no peers to deliver, no tip to
+        // measure self-forges against, or the tip moved below the baseline (a reorg landed — a
+        // SWITCHED stamp races this benignly; either write restarts the window).
+        lastNetworkDelivery = new NetworkDeliveryStamp(now, beanTipBlockNoNow);
+      } else {
+        long droughtMillis = now - delivered.atMillis();
+        long selfForgedInDrought = beanTipBlockNoNow - delivered.tipBlockNo();
+        if (networkPartitionSuspected(droughtMillis, selfForgedInDrought, activeSlotsPerSecond)) {
+          System.err.printf(
+              "[multipeer] PARTITION: no network-delivered block for %ds while our own forges"
+                  + " advanced the tip by %d block(s) (~%.1f network blocks expected over the"
+                  + " window, 0 seen — self-forges were masking the stall watchdogs' tip-advance"
+                  + " reset); forcing reconnect to re-anchor before the solo fork deepens%n",
+              droughtMillis / 1000,
+              selfForgedInDrought,
+              activeSlotsPerSecond * (droughtMillis / 1000.0) - selfForgedInDrought);
+          forceReconnectAll();
+          // One recovery per drought window: restart this window, and give the tipVersion-keyed
+          // watchdogs a fresh window too so the blunt recoveries never stack within a few ticks.
+          lastNetworkDelivery = new NetworkDeliveryStamp(now, beanTipBlockNoNow);
+          watchdog.restartWindow(now);
+          fastPeerAheadWatchdog.restartWindow(now);
+        }
       }
       try {
         Thread.sleep(HEALTH_TICK_MILLIS);
@@ -2097,11 +2172,11 @@ public final class MultiPeerFollower {
 
   /**
    * #197: how many expected-but-unseen blocks over the stall window refute the "quiet network"
-   * hypothesis. At 7 the zero-block probability is (1−f)^(window/slot) ≈ e^−7 ≈ 0.09% — on the
-   * live nets (f=0.05, 1 s slots, 150 s window ⇒ 7.5 expected) a genuinely quiet window occurs
-   * ~2×/day, each costing one cheap reconnect, while a real wedge is caught 150 s earlier. A net
-   * whose expectation is below the bar (or unknown, 0.0) keeps the #136 preserve-first response —
-   * the #177 anti-thrash lesson (never blunt-reconnect on a plausible ordinary gap).
+   * hypothesis. At 7 the zero-block probability is (1−f)^(window/slot) ≈ e^−7 ≈ 0.09% — on the live
+   * nets (f=0.05, 1 s slots, 150 s window ⇒ 7.5 expected) a genuinely quiet window occurs ~2×/day,
+   * each costing one cheap reconnect, while a real wedge is caught 150 s earlier. A net whose
+   * expectation is below the bar (or unknown, 0.0) keeps the #136 preserve-first response — the
+   * #177 anti-thrash lesson (never blunt-reconnect on a plausible ordinary gap).
    */
   static final double QUIET_IMPLAUSIBLE_EXPECTED_BLOCKS = 7.0;
 
@@ -2115,15 +2190,49 @@ public final class MultiPeerFollower {
   }
 
   /**
-   * As {@link #stallResponse(long, Collection, int)} but with the network-density evidence
-   * (#197): {@code expectedBlocksInWindow} is the block count the network was expected to produce
-   * over the frozen stall window ({@code activeSlotsPerSecond × window}). When that expectation
-   * makes a zero-block window implausible ({@link #quietWindowImplausible}), a no-peer-ahead
-   * stall is a WEDGE, not quiet — the live Cause-B shape: every followed peer's ChainSync silent
-   * from the same instant, keepalives alive, the candidate tips frozen WITH the stall so no peer
-   * can ever look "ahead" — and the response escalates to the (proven-effective) blunt reconnect
-   * on the FIRST fire instead of preserving diffusion for a second window. {@code 0.0} (unknown)
-   * keeps the pre-#197 preserve-first behaviour bit-for-bit.
+   * Partition watch (the self-forge blind spot): is a <b>network-delivery drought</b> of {@code
+   * droughtMillis} — zero peer-fetched blocks adopted — statistically implausible on this network,
+   * given that bean itself forged {@code selfForgedInDrought} blocks over the same window?
+   *
+   * <p><b>Chosen approach.</b> The #197 math judges zero observed blocks against the expected count
+   * {@code activeSlotsPerSecond × window}; a partitioned <em>producer</em> needs that expectation
+   * computed over NETWORK blocks only, i.e. scaled by {@code (1 − ourElectionShare)} — but bean's
+   * share is not statically known. Instead it is estimated live from the window itself: on a
+   * healthy net bean's own forges are its share of the total, so <b>expected network blocks ≈
+   * expected total − our own forges in the window</b> ({@code E[S] = share × f × W} makes {@code
+   * f×W − S} an unbiased estimate of {@code (1−share)×f×W}). This is self-calibrating across the
+   * whole share range with no new config: a ~30% leios producer crosses the e⁻⁷ bar at ~200 s of
+   * zero deliveries; a sole/majority producer on a tiny devnet forges ≈ the full density itself, so
+   * the network expectation stays ≈ 0 and the watch never fires on its legitimately-quiet peers.
+   *
+   * <p><b>Gating.</b> Density unknown ({@code activeSlotsPerSecond ≤ 0}, the default) ⇒ never —
+   * mirroring #197's opt-in, so a sparse/unknown net can never false-fire. {@code
+   * selfForgedInDrought < 1} ⇒ never: with no self-forge the tip is genuinely frozen and the proven
+   * #69/#136/#177/#197 machinery owns recovery — this predicate covers ONLY the masked regime those
+   * watchdogs cannot see (their tip-advance reset is exactly the blind spot). Judged by the same
+   * {@link #quietWindowImplausible} e⁻⁷ bar as #197. Pure, so the decision is unit-testable ({@code
+   * Regression_partition_self_forge_watchdog_blindness}).
+   */
+  static boolean networkPartitionSuspected(
+      long droughtMillis, long selfForgedInDrought, double activeSlotsPerSecond) {
+    if (activeSlotsPerSecond <= 0.0 || selfForgedInDrought < 1) {
+      return false;
+    }
+    double expectedNetworkBlocks =
+        activeSlotsPerSecond * (droughtMillis / 1000.0) - selfForgedInDrought;
+    return quietWindowImplausible(expectedNetworkBlocks);
+  }
+
+  /**
+   * As {@link #stallResponse(long, Collection, int)} but with the network-density evidence (#197):
+   * {@code expectedBlocksInWindow} is the block count the network was expected to produce over the
+   * frozen stall window ({@code activeSlotsPerSecond × window}). When that expectation makes a
+   * zero-block window implausible ({@link #quietWindowImplausible}), a no-peer-ahead stall is a
+   * WEDGE, not quiet — the live Cause-B shape: every followed peer's ChainSync silent from the same
+   * instant, keepalives alive, the candidate tips frozen WITH the stall so no peer can ever look
+   * "ahead" — and the response escalates to the (proven-effective) blunt reconnect on the FIRST
+   * fire instead of preserving diffusion for a second window. {@code 0.0} (unknown) keeps the
+   * pre-#197 preserve-first behaviour bit-for-bit.
    */
   static StallResponse stallResponse(
       long ourTipBlockNo,
@@ -2934,6 +3043,12 @@ public final class MultiPeerFollower {
             .tip()
             .ifPresent(
                 t -> {
+                  // Partition watch: a peer-fetched branch just advanced our chain — a genuine
+                  // NETWORK delivery. Stamp wall-clock + adopted height so the follow loop's
+                  // delivery-drought clock restarts; self-forged appends (ForgeLoop.addBlock)
+                  // never stamp this, which is the whole point of the blind-spot fix.
+                  lastNetworkDelivery =
+                      new NetworkDeliveryStamp(System.currentTimeMillis(), t.blockNo());
                   System.out.printf(
                       "[multipeer] adopted run via %s → tip block %d at slot %d (run #%d)%n",
                       peer, t.blockNo(), t.slotNo(), adoptedRun);

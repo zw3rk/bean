@@ -20,16 +20,18 @@ package com.zw3rk.bean.node;
  * Detects a <b>keepalive-masked ChainSync stall</b> (#69): the follow's chain tip stops advancing
  * while peers are still "connected", because a peer keeps the mux alive (the KeepAlive
  * mini-protocol, id 8) yet stops serving RollForwards — so the mux-level read timeout never fires.
- * The BEAN6 4400466 wedge sat ~6 min frozen this way: one peer's hung BlockFetch held the cross-peer
- * selection monitor (the mux died at 266 s, far past the 60 s read timeout), starving adoption.
+ * The BEAN6 4400466 wedge sat ~6 min frozen this way: one peer's hung BlockFetch held the
+ * cross-peer selection monitor (the mux died at 266 s, far past the 60 s read timeout), starving
+ * adoption.
  *
  * <p>The watchdog is a small, pure state machine — no clock, no I/O — so the follow loop drives it
  * with the {@link com.zw3rk.bean.storage.ChainDb#tipVersion() tip version}, a "have peers"
- * flag, and a wall-clock millis on each reconcile tick. It fires once the tip has been frozen longer
- * than the stall window <em>with peers present</em>; the caller then force-closes the live peer
- * sessions, which throws in each {@code runPeer}'s blocking read and makes it reconnect — breaking
- * the hung read and re-anchoring via the multi-point intersect (#67). After firing it restarts the
- * window, so a sustained freeze triggers at most one reconnect per window (no churn storm).
+ * flag, and a wall-clock millis on each reconcile tick. It fires once the tip has been frozen
+ * longer than the stall window <em>with peers present</em>; the caller then force-closes the live
+ * peer sessions, which throws in each {@code runPeer}'s blocking read and makes it reconnect —
+ * breaking the hung read and re-anchoring via the multi-point intersect (#67). After firing it
+ * restarts the window, so a sustained freeze triggers at most one reconnect per window (no churn
+ * storm).
  *
  * <p>A genuine network-wide quiet stretch longer than the window also fires (no blocks ⇒ frozen
  * tip), costing one cheap reconnect — acceptable, since the producer's caught-up gate (#68) is what
@@ -69,5 +71,16 @@ final class FollowStallWatchdog {
       return true;
     }
     return false;
+  }
+
+  /**
+   * Partition watch (the self-forge blind spot): restart the frozen-window baseline because an
+   * <em>external</em> blunt recovery ({@code forceReconnectAll} taken by another watchdog on the
+   * same loop) just ran — give the reconnect a full fresh window to show progress before this
+   * watchdog may fire, so two blunt recoveries never stack within a few ticks of each other. Same
+   * effect as the self-restart on a fire above, just triggered from outside.
+   */
+  void restartWindow(long nowMillis) {
+    lastProgressMillis = nowMillis;
   }
 }
