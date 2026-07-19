@@ -66,11 +66,23 @@ import java.util.function.Consumer;
  * from an archival/full node.
  *
  * <p><b>Thread-safety:</b> every method is {@code synchronized} on the instance; tip growth and
- * rollback bump a monotone {@code tipVersion} and {@code notifyAll()} so {@link #awaitNextHeader}
- * is event-driven (a freshly followed block is rolled forward to a parked peer with ~zero added
- * latency — the diffusion-critical path). The one exception is the upstream refetch in {@link
- * #block}, which runs <b>outside</b> the lock (it may do network I/O) so it never stalls the
- * follow-loop's {@link #addBlock}.
+ * rollback bump a monotone {@code tipVersion} and signal a <b>dedicated tip-change condition</b>
+ * so {@link #awaitNextHeader} is event-driven (a freshly followed block is rolled forward to a
+ * parked peer with ~zero added latency — the diffusion-critical path). The one exception is the
+ * upstream refetch in {@link #block}, which runs <b>outside</b> the lock (it may do network I/O)
+ * so it never stalls the follow-loop's {@link #addBlock}.
+ *
+ * <p><b>#197 (wedge-birth RCA, lode/reports/2026-07-18-197-wedge-birth-rca.md):</b> the tip wait
+ * is parked in by every downstream peer's {@code serve-chainsync} <em>virtual</em> thread — the
+ * highest-population wait in the fan-out relay JVM — and a virtual thread's {@code Object.wait}
+ * pins its carrier whenever the JEP 491 preempt-freeze fails (an uncompensated VM-level park;
+ * enough simultaneous failures capture the whole scheduler). {@code awaitTipChange} therefore
+ * parks on a {@code ReentrantLock}/{@code Condition} (LockSupport — the designed virtual-thread
+ * yield point) and never touches the instance monitor; {@code tipVersion}/{@code closed} are
+ * volatile so it re-checks them off the monitor. Mirrors {@code storage.ChainDb}'s PERF-15
+ * tip-change condition and {@code Mempool.awaitChange} ({@code 6ca149ab4}). Lock order: instance
+ * monitor → {@code tipLock} (the signalers hold the monitor); the waiter takes {@code tipLock}
+ * only, so there is no inversion.
  */
 public final class WindowedChainReader implements ChainReader, FollowSink, AutoCloseable {
 
@@ -123,9 +135,17 @@ public final class WindowedChainReader implements ChainReader, FollowSink, AutoC
   // Where block bodies live (RAM or off-heap on disk) — see BodyStore. Accessed only under `this`.
   private final BodyStore bodies;
 
-  private long tipVersion;
-  private boolean closed;
+  // Volatile so the #197 off-monitor tip wait (awaitTipChange) re-checks them without the
+  // instance monitor; written only while holding it (single-writer read-modify-write for the ++).
+  private volatile long tipVersion;
+  private volatile boolean closed;
   private boolean deepBackfillClaimed;
+
+  // #197: the dedicated tip-change condition every serve-chainsync virtual thread parks on
+  // (never the instance monitor — see the class javadoc). Signalled by bumpTip() and close().
+  private final java.util.concurrent.locks.ReentrantLock tipLock =
+      new java.util.concurrent.locks.ReentrantLock();
+  private final java.util.concurrent.locks.Condition tipChanged = tipLock.newCondition();
 
   /** A RAM-backed window with no upstream refetch — a body-cache miss is served as missing. */
   public WindowedChainReader(int maxHeaders, int maxBodies) {
@@ -388,8 +408,13 @@ public final class WindowedChainReader implements ChainReader, FollowSink, AutoC
    */
   @Override
   public synchronized void close() {
-    closed = true;
-    notifyAll();
+    tipLock.lock();
+    try {
+      closed = true; // volatile write under tipLock: waiters re-check under the same lock (#197)
+      tipChanged.signalAll();
+    } finally {
+      tipLock.unlock();
+    }
     try {
       bodies.close();
     } catch (Exception ignored) {
@@ -445,8 +470,8 @@ public final class WindowedChainReader implements ChainReader, FollowSink, AutoC
   }
 
   /** Monotone tip version; bumped on every forward append and every rollback. */
-  public synchronized long tipVersion() {
-    return tipVersion;
+  public long tipVersion() {
+    return tipVersion; // volatile read — no monitor needed (#197)
   }
 
   // ---- ChainReader -----------------------------------------------------------------------------
@@ -653,34 +678,49 @@ public final class WindowedChainReader implements ChainReader, FollowSink, AutoC
     }
   }
 
-  private synchronized boolean isClosed() {
-    return closed;
+  private boolean isClosed() {
+    return closed; // volatile read — no monitor needed (#197)
   }
 
   // ---- internals -------------------------------------------------------------------------------
 
   /**
    * Block until {@code tipVersion} differs from {@code lastVersion}, we close, or time runs out.
+   *
+   * <p>#197: parks on the dedicated {@link #tipChanged} condition, never the instance monitor —
+   * the caller is a downstream peer's serve-chainsync <em>virtual</em> thread, and a monitor wait
+   * there is the carrier-pinning primitive of the all-peers wedge. Missed-wakeup-free: {@code
+   * tipVersion}/{@code closed} are volatile, published before the signal, and re-checked under
+   * {@code tipLock} before parking.
    */
-  private synchronized void awaitTipChange(long lastVersion, long remainingNanos) {
+  private void awaitTipChange(long lastVersion, long remainingNanos) {
     long deadline = System.nanoTime() + remainingNanos;
-    while (tipVersion == lastVersion && !closed) {
-      long left = deadline - System.nanoTime();
-      if (left <= 0) {
-        return;
+    tipLock.lock();
+    try {
+      while (tipVersion == lastVersion && !closed) {
+        long left = deadline - System.nanoTime();
+        if (left <= 0) {
+          return;
+        }
+        tipChanged.awaitNanos(left); // spurious wakeups re-checked by the loop
       }
-      try {
-        wait(Math.max(1, left / 1_000_000L), (int) (left % 1_000_000L));
-      } catch (InterruptedException interrupted) {
-        Thread.currentThread().interrupt();
-        return;
-      }
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+    } finally {
+      tipLock.unlock();
     }
   }
 
+  /** Bump the tip version and wake every parked {@link #awaitTipChange}. Caller holds {@code
+   * this} (lock order: instance monitor → {@code tipLock}, never reversed). */
   private void bumpTip() {
-    tipVersion++;
-    notifyAll();
+    tipLock.lock();
+    try {
+      tipVersion++; // volatile write under tipLock: waiters re-check under the same lock
+      tipChanged.signalAll();
+    } finally {
+      tipLock.unlock();
+    }
   }
 
   /**

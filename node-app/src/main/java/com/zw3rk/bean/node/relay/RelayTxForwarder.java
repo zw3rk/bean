@@ -31,6 +31,8 @@ import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * The light relay's inbound-tx conduit (the M58 light-relay tx half): a bounded, <b>non-validating
@@ -46,9 +48,18 @@ import java.util.Set;
  * is into a current snapshot, so a drain can skip an entry — acceptable for diffusion (bean
  * de-duplicates), exactly as {@link MempoolTxProvider} documents.
  *
- * <p><b>Thread-safety:</b> every method is {@code synchronized}; an add bumps a monotone version
- * and {@code notifyAll()} so {@link #awaitChange} is event-driven (a submitted tx is offered
- * upstream with no poll latency).
+ * <p><b>Thread-safety:</b> the buffer state is guarded by {@code synchronized}; an add bumps a
+ * monotone version and signals a <b>dedicated</b> {@link Condition} so {@link #awaitChange} is
+ * event-driven (a submitted tx is offered upstream with no poll latency). #197 (wedge-birth RCA,
+ * lode/reports/2026-07-18-197-wedge-birth-rca.md): the change wait deliberately does NOT use the
+ * instance monitor's {@code Object.wait} — it is held open by the upstream TxSubmission2
+ * initiator's {@code tx-diffuse} <em>virtual</em> thread in a 200 ms re-check loop (the exact
+ * shape of the Mempool wedge birth), and a virtual thread's {@code Object.wait} pins its carrier
+ * whenever the JEP 491 preempt-freeze fails, with no ForkJoinPool compensation. The wait parks on
+ * a {@code ReentrantLock} {@link Condition} (LockSupport — the designed virtual-thread yield
+ * point) instead; mirrors {@code Mempool.awaitChange} (commit {@code 6ca149ab4}). Lock order:
+ * instance monitor → {@code changeLock} ({@link #bumpChangeVersion}); {@link #awaitChange} takes
+ * {@code changeLock} only, so there is no inversion.
  */
 public final class RelayTxForwarder implements TxConsumer, TxProvider {
 
@@ -62,8 +73,14 @@ public final class RelayTxForwarder implements TxConsumer, TxProvider {
   private final Deque<Entry> queue = new ArrayDeque<>();
   private final Set<String> ids = new HashSet<>();
   private long bufferedBytes;
-  private long version;
-  private boolean closed;
+
+  // Volatile so changeVersion() is a lock-free capture read and awaitChange re-checks it off the
+  // instance monitor; bumped only via bumpChangeVersion() (under changeLock). `closed` likewise.
+  private volatile long version;
+  private volatile boolean closed;
+
+  private final ReentrantLock changeLock = new ReentrantLock();
+  private final Condition changed = changeLock.newCondition();
 
   public RelayTxForwarder(int maxBuffered) {
     this(maxBuffered, DEFAULT_MAX_BUFFERED_BYTES);
@@ -113,8 +130,21 @@ public final class RelayTxForwarder implements TxConsumer, TxProvider {
       queue.addLast(new Entry(txId, TxSubmission2.txWireSize(tx.length), tx));
       ids.add(key);
       bufferedBytes += tx.length;
-      version++;
-      notifyAll();
+      bumpChangeVersion(); // wake the upstream announce loop parked in awaitChange (#197)
+    }
+  }
+
+  /**
+   * Bump {@link #version} and release every {@link #awaitChange} waiter. Called while the caller
+   * holds the instance monitor (lock order: monitor → {@code changeLock}, never reversed).
+   */
+  private void bumpChangeVersion() {
+    changeLock.lock();
+    try {
+      version++; // volatile write under changeLock: waiters re-check under the same lock
+      changed.signalAll();
+    } finally {
+      changeLock.unlock();
     }
   }
 
@@ -137,33 +167,46 @@ public final class RelayTxForwarder implements TxConsumer, TxProvider {
   }
 
   @Override
-  public synchronized long changeVersion() {
-    return version;
+  public long changeVersion() {
+    return version; // lock-free volatile capture read (#197)
   }
 
+  /**
+   * Block until {@link #changeVersion()} differs from {@code lastSeenVersion}, the forwarder
+   * closes, or {@code timeout} elapses. #197: parks on the dedicated {@link #changed} condition —
+   * never the instance monitor — because the caller is the upstream announce loop's virtual
+   * thread; on interrupt the flag is restored and the method returns promptly.
+   */
   @Override
-  public synchronized void awaitChange(long lastSeenVersion, Duration timeout) {
+  public void awaitChange(long lastSeenVersion, Duration timeout) {
     long deadline = System.nanoTime() + timeout.toNanos();
-    while (version == lastSeenVersion && !closed) {
-      long left = deadline - System.nanoTime();
-      if (left <= 0) {
-        return;
+    changeLock.lock();
+    try {
+      while (version == lastSeenVersion && !closed) {
+        long left = deadline - System.nanoTime();
+        if (left <= 0) {
+          return;
+        }
+        changed.awaitNanos(left); // spurious wakeups re-checked by the loop
       }
-      try {
-        wait(Math.max(1, left / 1_000_000L), (int) (left % 1_000_000L));
-      } catch (InterruptedException interrupted) {
-        Thread.currentThread().interrupt();
-        return;
-      }
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+    } finally {
+      changeLock.unlock();
     }
   }
 
   /**
    * Wake a provider parked in {@link #awaitChange} so it doesn't sleep out its timeout on shutdown.
    */
-  public synchronized void close() {
-    closed = true;
-    notifyAll();
+  public void close() {
+    changeLock.lock();
+    try {
+      closed = true; // volatile write under changeLock: waiters re-check under the same lock
+      changed.signalAll();
+    } finally {
+      changeLock.unlock();
+    }
   }
 
   /** The number of transactions currently buffered (for observability/tests). */

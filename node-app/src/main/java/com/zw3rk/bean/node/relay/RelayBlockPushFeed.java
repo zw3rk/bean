@@ -19,6 +19,8 @@ package com.zw3rk.bean.node.relay;
 import com.zw3rk.bean.consensus.ForgeLoop;
 import java.time.Duration;
 import java.util.Optional;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * The producer-side bridge from the forge to the block-push initiators (SW-2 / #172): a
@@ -39,15 +41,30 @@ import java.util.Optional;
  *
  * <p><b>Thread-safety:</b> a small mutable slot guarded by {@code this}; the block-producer thread
  * {@code offer}s, many relay-client virtual threads {@code awaitNext}. Confined here, documented
- * per CLAUDE.md (mutable state kept minimal behind a clear synchronization contract).
+ * per CLAUDE.md (mutable state kept minimal behind a clear synchronization contract). #197
+ * (wedge-birth RCA, lode/reports/2026-07-18-197-wedge-birth-rca.md): those relay-client waiters
+ * are <em>virtual</em> threads, and a virtual thread's {@code Object.wait} pins its carrier
+ * whenever the JEP 491 preempt-freeze fails (no ForkJoinPool compensation) — so the wait parks on
+ * a dedicated {@code ReentrantLock} {@link Condition} (LockSupport, the designed virtual-thread
+ * yield point), never on the instance monitor; mirrors {@code Mempool.awaitChange} ({@code
+ * 6ca149ab4}). Lock order: instance monitor → {@code changeLock} ({@link #offer}); {@link
+ * #awaitNext}'s wait takes {@code changeLock} only, and its final slot read takes the monitor
+ * <em>after</em> releasing {@code changeLock} — no inversion.
  */
 public final class RelayBlockPushFeed
     implements ForgeLoop.BlockPushSink, RelayBlockPushClient.BlockSource {
 
-  private long version;
+  // Volatile so the awaitNext wait loop re-checks them off the instance monitor (#197); written
+  // only under changeLock (version via offer's bump, closed via close).
+  private volatile long version;
+  private volatile boolean closed;
+
+  // The single latest-wins slot; guarded by `this`.
   private byte[] header;
   private byte[] block;
-  private boolean closed;
+
+  private final ReentrantLock changeLock = new ReentrantLock();
+  private final Condition changed = changeLock.newCondition();
 
   // ---- ForgeLoop.BlockPushSink (the block-producer thread publishes) ----------------------------
 
@@ -60,43 +77,63 @@ public final class RelayBlockPushFeed
   public synchronized void offer(byte[] ns8Header, byte[] cardanoBlock) {
     this.header = ns8Header.clone();
     this.block = cardanoBlock.clone();
-    this.version++;
-    notifyAll();
+    changeLock.lock();
+    try {
+      version++; // volatile write under changeLock: waiters re-check under the same lock
+      changed.signalAll();
+    } finally {
+      changeLock.unlock();
+    }
   }
 
   // ---- RelayBlockPushClient.BlockSource (relay-client threads drain) ----------------------------
 
   @Override
-  public synchronized long currentVersion() {
-    return version;
+  public long currentVersion() {
+    return version; // lock-free volatile capture read (#197)
   }
 
   @Override
-  public synchronized Optional<Next> awaitNext(long lastVersion, Duration timeout) {
+  public Optional<Next> awaitNext(long lastVersion, Duration timeout) {
     long deadline = System.nanoTime() + timeout.toNanos();
-    while (version <= lastVersion && !closed) {
-      long left = deadline - System.nanoTime();
-      if (left <= 0) {
-        return Optional.empty();
+    // #197: park on the dedicated condition, never the instance monitor — the caller is a relay
+    // push-client virtual thread. Timeout/interrupt semantics unchanged (empty on both).
+    changeLock.lock();
+    try {
+      while (version <= lastVersion && !closed) {
+        long left = deadline - System.nanoTime();
+        if (left <= 0) {
+          return Optional.empty();
+        }
+        changed.awaitNanos(left); // spurious wakeups re-checked by the loop
       }
-      try {
-        wait(Math.max(1, left / 1_000_000L), (int) (left % 1_000_000L));
-      } catch (InterruptedException interrupted) {
-        Thread.currentThread().interrupt();
-        return Optional.empty();
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      return Optional.empty();
+    } finally {
+      changeLock.unlock();
+    }
+    // Read the latest-wins slot under the monitor (a concurrent offer can only make it newer —
+    // exactly the latest-wins contract). Both reads are of the SAME offer because offer() swaps
+    // header+block and bumps version while holding the monitor.
+    synchronized (this) {
+      if (version <= lastVersion || header == null) {
+        return Optional.empty(); // closed with nothing newer
       }
+      return Optional.of(new Next(version, header, block));
     }
-    if (version <= lastVersion || header == null) {
-      return Optional.empty(); // closed with nothing newer
-    }
-    return Optional.of(new Next(version, header, block));
   }
 
   /**
    * Wake any client parked in {@link #awaitNext} so it does not sleep out its timeout on shutdown.
    */
-  public synchronized void close() {
-    closed = true;
-    notifyAll();
+  public void close() {
+    changeLock.lock();
+    try {
+      closed = true; // volatile write under changeLock: waiters re-check under the same lock
+      changed.signalAll();
+    } finally {
+      changeLock.unlock();
+    }
   }
 }
