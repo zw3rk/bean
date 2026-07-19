@@ -25,12 +25,24 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.TreeMap;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * A bounded in-memory {@link BlockStore} retaining a recent window of whole blocks for a standalone
  * deployment (ADR-0011) — fed by the ingest driver as blocks roll forward, evicting the oldest past
  * {@code maxBlocks} so heap stays bounded. {@link #rollbackToHeight} drops blocks newer than a
  * rolled-back tip (reorg). Thread-safe (ingest writes, the servers read).
+ *
+ * <p><b>#197 (wedge-birth RCA, lode/reports/2026-07-18-197-wedge-birth-rca.md):</b> {@link
+ * #awaitBlockByHeight} is parked in by every Ogmios WebSocket firehose connection — one
+ * <em>virtual</em> thread per connection — and a virtual thread's {@code Object.wait} pins its
+ * carrier whenever the JEP 491 preempt-freeze fails (an uncompensated VM-level park; enough
+ * simultaneous waiters capture the whole scheduler). The wait therefore parks on a dedicated
+ * {@code ReentrantLock}/{@link Condition} (LockSupport — the designed virtual-thread yield point),
+ * never on the store monitor; mirrors {@code Mempool.awaitChange} ({@code 6ca149ab4}). Lock order:
+ * store monitor → {@code changeLock} ({@link #put}); the waiter takes {@code changeLock} only,
+ * never while holding the monitor, so there is no inversion.
  */
 public final class InMemoryBlockStore implements BlockStore {
 
@@ -39,6 +51,13 @@ public final class InMemoryBlockStore implements BlockStore {
   private final int maxBlocks;
   private final Map<String, byte[]> byHash = new HashMap<>();
   private final NavigableMap<Long, String> byHeight = new TreeMap<>();
+
+  // #197: monotone put counter — volatile so a waiter captures it lock-free BEFORE re-checking
+  // block presence under the monitor, then re-checks it under changeLock before parking (the
+  // missed-wakeup-free pairing); bumped and signalled under changeLock by put().
+  private volatile long putVersion;
+  private final ReentrantLock changeLock = new ReentrantLock();
+  private final Condition changed = changeLock.newCondition();
 
   public InMemoryBlockStore(int maxBlocks) {
     if (maxBlocks < 1) {
@@ -55,7 +74,15 @@ public final class InMemoryBlockStore implements BlockStore {
     while (byHeight.size() > maxBlocks) {
       byHash.remove(byHeight.pollFirstEntry().getValue());
     }
-    notifyAll(); // wake any chain-sync firehose awaiting a new block (awaitBlockByHeight)
+    // Wake any chain-sync firehose awaiting a new block (awaitBlockByHeight) — on the dedicated
+    // condition, never the store monitor (#197).
+    changeLock.lock();
+    try {
+      putVersion++; // volatile write under changeLock: waiters re-check under the same lock
+      changed.signalAll();
+    } finally {
+      changeLock.unlock();
+    }
   }
 
   @Override
@@ -75,22 +102,34 @@ public final class InMemoryBlockStore implements BlockStore {
   }
 
   @Override
-  public synchronized Optional<byte[]> awaitBlockByHeight(long blockNo, long timeoutMillis) {
-    long deadline = System.currentTimeMillis() + timeoutMillis;
+  public Optional<byte[]> awaitBlockByHeight(long blockNo, long timeoutMillis) {
+    // #197: the presence check runs under the store monitor, but the PARK runs on the dedicated
+    // condition with the monitor released — a firehose virtual thread must never enter a timed
+    // Object.wait. The put-version capture BEFORE the check + re-check under changeLock closes the
+    // missed-wakeup race exactly like Mempool.awaitChange.
+    long deadlineNanos = System.nanoTime() + timeoutMillis * 1_000_000L;
     while (true) {
-      String hex = byHeight.get(blockNo);
-      if (hex != null) {
-        return copy(byHash.get(hex));
+      long versionSeen = putVersion; // capture BEFORE the presence check
+      synchronized (this) {
+        String hex = byHeight.get(blockNo);
+        if (hex != null) {
+          return copy(byHash.get(hex));
+        }
       }
-      long remaining = deadline - System.currentTimeMillis();
-      if (remaining <= 0) {
+      long remainingNanos = deadlineNanos - System.nanoTime();
+      if (remainingNanos <= 0) {
         return Optional.empty(); // timed out — the firehose loops and asks again
       }
+      changeLock.lock();
       try {
-        wait(remaining);
+        if (putVersion == versionSeen) {
+          changed.awaitNanos(remainingNanos); // spurious wakeups re-checked by the loop
+        }
       } catch (InterruptedException e) {
         Thread.currentThread().interrupt();
         return Optional.empty();
+      } finally {
+        changeLock.unlock();
       }
     }
   }
