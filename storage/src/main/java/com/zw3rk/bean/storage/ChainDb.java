@@ -159,13 +159,26 @@ public final class ChainDb implements AutoCloseable {
   private final ReentrantLock tipLock = new ReentrantLock();
   private final Condition tipChanged = tipLock.newCondition();
 
-  // Count of producers parked in addBlock on the backlog high-watermark; the settler only fires its
-  // post-settle notifyAll when this is > 0, so heavy settling does not needlessly wake the settler
-  // /
-  // awaitSettled waiters. ChainSync responders are, since PERF-15, parked on the dedicated
-  // tip-change condition rather than `this`, so a settle notifyAll can never reach them at all
-  // (the settler does not change the tip). Guarded by `this`.
-  private int backpressureWaiters;
+  // #197 (same-class sweep; RCA lode/reports/2026-07-18-197-wedge-birth-rca.md): the settle-
+  // progress signal for the two vthread-reachable waits that used to Object.wait on `this` — the
+  // addBlock backlog valve (awaitBacklogRoom, on the follow/adoption virtual threads) and the
+  // trusted deep re-anchor's settle fence (awaitSettleQuiescent, #183). A virtual thread's
+  // Object.wait unmounts only if the JEP 491 preempt-freeze succeeds; the failure fallback parks
+  // the CARRIER inside the VM with no ForkJoinPool compensation, so enough simultaneous waiters
+  // can capture the whole scheduler (proven live via Mempool.awaitChange). Both waits therefore
+  // park on this dedicated lock/condition (LockSupport — the designed virtual-thread yield point),
+  // NEVER on the `this` monitor. `settleProgressVersion` is bumped (and the condition signalled)
+  // under `settleLock` whenever settle progress could satisfy a waiter's predicate: a settle
+  // removal, a rollback that shrinks the fragment, and close(). Waiters capture the version BEFORE
+  // re-checking their predicate under `this`, then re-check the version under `settleLock` before
+  // parking — the standard missed-wakeup-free pairing (mirrors Mempool.bumpChangeVersion).
+  // Lock order: `this` → settleLock (signalers hold `this`); waiters take settleLock only, never
+  // while holding `this`, so there is no inversion. The settler's OWN park in settleLoop stays a
+  // monitor wait by design: it runs exclusively on the dedicated `chaindb-settler` PLATFORM
+  // thread, which JEP 491 pinning cannot affect.
+  private final ReentrantLock settleLock = new ReentrantLock();
+  private final Condition settleProgressed = settleLock.newCondition();
+  private volatile long settleProgressVersion;
 
   // LOWLVL-3 (E5): true while the settler is mid-settle of the fragment front — set under the
   // monitor at the peek BEFORE the off-monitor append, cleared under the monitor after the
@@ -178,14 +191,9 @@ public final class ChainDb implements AutoCloseable {
   // out of the settler, killing it (a silent node wedge). So a deep re-anchor first waits for this
   // to clear (awaitSettleQuiescent), making the whole peek→append→remove atomic against it. The
   // STRUCTURAL (allowDeepRollback=false) path is unaffected — it is already fenced by the depth
-  // bound (rollbackDepthExceedsK) and never waits here. Guarded by `this`.
-  private boolean settleInFlight;
-
-  // Count of deep re-anchors parked in awaitSettleQuiescent; like backpressureWaiters, it keeps the
-  // settler's post-settle notifyAll off the hot path — a deep re-anchor is rare (only the #183
-  // operator-trusted seed re-anchor), so this is almost always 0 and the settler never notifies.
-  // Guarded by `this`.
-  private int deepRollbackWaiters;
+  // bound (rollbackDepthExceedsK) and never waits here. Written under `this`; volatile so the
+  // off-monitor settle fence (#197) reads it without the monitor.
+  private volatile boolean settleInFlight;
 
   // Count of trusted deep re-anchors currently PAUSING the settler (rollbackTo / switchToFork with
   // allowDeepRollback, between beginDeepReanchor and endDeepReanchor). While > 0 the settler will
@@ -238,8 +246,28 @@ public final class ChainDb implements AutoCloseable {
    * k} is done asynchronously by the settler thread (announce ⊥ settle), so this never blocks on
    * disk.
    */
-  public synchronized boolean addBlock(Block block) {
-    awaitBacklogRoom(); // safety valve only; a no-op in normal operation (see MAX_SETTLE_BACKLOG)
+  public boolean addBlock(Block block) {
+    // Safety valve only; a no-op in normal operation (see MAX_SETTLE_BACKLOG). #197: the park
+    // happens OFF the `this` monitor (so it is a plain LockSupport park on a virtual thread and
+    // the settler is free to drain meanwhile); the check-then-insert is therefore no longer atomic
+    // with the add, which is fine — the cap has always been soft (an interrupted waiter proceeds
+    // regardless), and a rare concurrent-adder overshoot of a few blocks is noise against a
+    // 4096-block watermark.
+    awaitBacklogRoom();
+    synchronized (this) {
+      return addBlockLocked(block);
+    }
+  }
+
+  /**
+   * The append body proper; caller holds {@code this}. Split from {@link #addBlock} so the
+   * fork-switch re-append ({@link #switchToForkLocked}) can bypass the backlog valve: the valve is
+   * a producer-ingress guard, and parking mid-switch (while the settler is deliberately paused and
+   * {@code this} is held) could never make progress — the re-append is bounded by the reorg suffix
+   * (&lt; {@code k}), far below the watermark, exactly as documented on {@link
+   * #MAX_SETTLE_BACKLOG}.
+   */
+  private boolean addBlockLocked(Block block) {
     StoredBlock currentTip = volatileTip();
     byte[] tipHash =
         currentTip != null
@@ -274,22 +302,54 @@ public final class ChainDb implements AutoCloseable {
   }
 
   /**
-   * Park the producer while the volatile backlog sits above the high-watermark, releasing the
-   * monitor so the settler can drain. Caller holds {@code this}. A pure safety valve: it never
-   * engages in normal operation (the settler outpaces arrival), and the watermark is far above any
-   * reorg suffix, so {@code switchToFork}'s nested {@code addBlock} calls never trip it.
+   * Park the producer while the volatile backlog sits above the high-watermark, so the settler can
+   * drain. A pure safety valve: it never engages in normal operation (the settler outpaces
+   * arrival). Caller must <b>not</b> hold {@code this}.
+   *
+   * <p>#197: parks on the dedicated {@link #settleProgressed} condition, never in a monitor wait —
+   * the producer add runs on the follow/adoption <em>virtual</em> threads, and a virtual thread's
+   * {@code Object.wait} pins its carrier whenever the JEP 491 preempt-freeze fails (the birth
+   * mechanism of the all-peers ChainSync wedge). Missed-wakeup-free: the progress version is
+   * captured before the size check under {@code this}, and re-checked under {@code settleLock}
+   * before parking; every settle removal / rollback / close bumps the version under the same lock.
    */
   private void awaitBacklogRoom() {
-    while (recent.size() > k + MAX_SETTLE_BACKLOG && !closed) {
-      backpressureWaiters++;
-      try {
-        wait();
-      } catch (InterruptedException interrupted) {
-        Thread.currentThread().interrupt();
-        backpressureWaiters--;
-        return; // proceed; the cap is soft
+    while (!closed) {
+      long progressSeen = settleProgressVersion; // capture BEFORE the predicate check
+      synchronized (this) {
+        if (recent.size() <= k + MAX_SETTLE_BACKLOG) {
+          return;
+        }
       }
-      backpressureWaiters--;
+      settleLock.lock();
+      try {
+        if (settleProgressVersion == progressSeen && !closed) {
+          try {
+            settleProgressed.await(); // untimed, like the original monitor wait
+          } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return; // proceed; the cap is soft
+          }
+        }
+      } finally {
+        settleLock.unlock();
+      }
+    }
+  }
+
+  /**
+   * Record settle progress (a settle removal, a fragment-shrinking rollback, or close) and release
+   * every waiter parked on {@link #settleProgressed} — the backlog valve and the deep re-anchor's
+   * settle fence, which each re-check their own predicate. Callers hold {@code this} (lock order
+   * {@code this} → {@code settleLock}, never reversed — the waiters take {@code settleLock} only).
+   */
+  private void bumpSettleProgress() {
+    settleLock.lock();
+    try {
+      settleProgressVersion++; // volatile write under settleLock: waiters re-check under it
+      settleProgressed.signalAll();
+    } finally {
+      settleLock.unlock();
     }
   }
 
@@ -484,52 +544,58 @@ public final class ChainDb implements AutoCloseable {
           }
         }
         // Clear the fence whether or not the append succeeded, then wake a deep re-anchor parked in
-        // awaitSettleQuiescent and any backpressure producer. Gated so the settler stays off the
-        // hot
-        // path when neither waits (the common case).
+        // awaitSettleQuiescent and any backpressure producer — both on the dedicated
+        // settle-progress
+        // condition (#197), so this can never wake the `this`-monitor herd. A signal on an empty
+        // condition is near-free, so no waiter-count gating is needed.
         settleInFlight = false;
-        if (backpressureWaiters > 0 || deepRollbackWaiters > 0) {
-          notifyAll();
-        }
+        bumpSettleProgress();
       }
     }
     return true;
   }
 
   /**
-   * Wait, under {@code this}, until no settle is in flight — the fence a <em>trusted deep</em>
-   * re-anchor ({@code allowDeepRollback}) takes so it cannot clear the volatile fragment while the
-   * settler is mid-append of the front (LOWLVL-3 / E5). Caller holds {@code this}; {@link #wait}
-   * releases it so the in-flight settle can complete, then re-acquires it — so on return the caller
-   * again holds the monitor with {@code settleInFlight == false}. Bails on {@code close} so a
-   * shutdown never hangs here.
+   * Wait until no settle is in flight — the fence a <em>trusted deep</em> re-anchor ({@code
+   * allowDeepRollback}) takes so it cannot clear the volatile fragment while the settler is
+   * mid-append of the front (LOWLVL-3 / E5). Caller must <b>not</b> hold {@code this} and must
+   * have the settler paused ({@code deepReanchorPauses > 0}) first, so no NEW settle can start
+   * once this returns. Bails on {@code close} (and on interrupt, flag restored) so a shutdown
+   * never hangs here.
+   *
+   * <p>#197: parks on the dedicated {@link #settleProgressed} condition — the deep re-anchor runs
+   * on the follow engine's <em>virtual</em> thread (ReorgCoordinator), so it must never enter a
+   * monitor wait. No missed wakeup: {@code settleInFlight} is volatile and re-checked under {@code
+   * settleLock}, and the settler clears it before signalling under the same lock.
    */
   private void awaitSettleQuiescent() {
-    while (settleInFlight && !closed) {
-      deepRollbackWaiters++;
-      try {
-        wait();
-      } catch (InterruptedException interrupted) {
-        Thread.currentThread().interrupt();
-        deepRollbackWaiters--;
-        return;
+    settleLock.lock();
+    try {
+      while (settleInFlight && !closed) {
+        settleProgressed.await();
       }
-      deepRollbackWaiters--;
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+    } finally {
+      settleLock.unlock();
     }
   }
 
   /**
    * Enter a trusted deep re-anchor ({@code allowDeepRollback}): pause the settler so it cannot
    * settle the re-anchor's target block out of the volatile fragment, THEN wait for any already
-   * in-flight settle to finish. On return the caller (holding {@code this} continuously across its
-   * synchronized method) has no settle in flight and the settler parked, so the fragment / settled
-   * boundary stays frozen for the whole re-anchor. Balanced by {@link #endDeepReanchor} in a
-   * finally. Re-entrant via {@link #deepReanchorPauses} (a switchToFork re-anchor nests rollbackTo
-   * + restore re-anchors) — LOWLVL-3 (E5); the pause is what stops the settler draining PAST the
-   * target (Regression_183). Caller holds {@code this}.
+   * in-flight settle to finish. On return no settle is in flight and none can start (the pause is
+   * visible to the settler's under-{@code this} re-checks before it would set {@code
+   * settleInFlight}), so the fragment / settled boundary stays frozen for the whole re-anchor.
+   * Balanced by {@link #endDeepReanchor} in a finally. Re-entrant via {@link #deepReanchorPauses}
+   * (a switchToFork re-anchor nests rollbackTo + restore re-anchors) — LOWLVL-3 (E5); the pause is
+   * what stops the settler draining PAST the target (Regression_183). Caller must <b>not</b> hold
+   * {@code this} (#197: the quiescence park below runs off the monitor).
    */
   private void beginDeepReanchor() {
-    deepReanchorPauses++; // stop the settler STARTING a new settle before we release `this` to wait
+    synchronized (this) {
+      deepReanchorPauses++; // stop the settler STARTING a new settle before we wait
+    }
     // Drain only the ONE in-flight settle; the settler then parks on the pause
     // (deepReanchorPauses).
     awaitSettleQuiescent();
@@ -552,13 +618,20 @@ public final class ChainDb implements AutoCloseable {
    * observe the settled store; it is <em>not</em> on any hot path. Returns promptly once quiescent
    * or the db is closed.
    */
-  public synchronized void awaitSettled() {
+  public void awaitSettled() {
     // recent.size() > k is the quiescence predicate: the settler appends then removes the over-k
     // block under the monitor (size drops to k) in one step, so size == k ⇒ everything past k
-    // durable.
-    while (recent.size() > k && !closed) {
+    // durable. #197: re-poll via Thread.sleep OFF the monitor (same 1 ms cadence as the previous
+    // wait(1)) rather than a timed Object.wait — sleep parks through LockSupport, the designed
+    // virtual-thread yield point, so a vthread caller can never pin its carrier here.
+    while (!closed) {
+      synchronized (this) {
+        if (recent.size() <= k) {
+          return;
+        }
+      }
       try {
-        wait(1); // re-poll: the settler does not signal quiescence (it is not a hot-path event)
+        Thread.sleep(1); // re-poll: the settler does not signal quiescence (not a hot-path event)
       } catch (InterruptedException interrupted) {
         Thread.currentThread().interrupt();
         return;
@@ -617,7 +690,7 @@ public final class ChainDb implements AutoCloseable {
    * backlog never widens the accepted-target set beyond the synchronous (always-exactly-{@code k})
    * behaviour.
    */
-  public synchronized boolean rollbackTo(byte[] hash) {
+  public boolean rollbackTo(byte[] hash) {
     return rollbackTo(hash, false);
   }
 
@@ -632,20 +705,30 @@ public final class ChainDb implements AutoCloseable {
    * unreachable — that needs a full re-sync, not a rollback). Untrusted peers pass {@code false}
    * and keep the long-range-attack defense.
    */
-  public synchronized boolean rollbackTo(byte[] hash, boolean allowDeepRollback) {
+  public boolean rollbackTo(byte[] hash, boolean allowDeepRollback) {
     if (!allowDeepRollback) {
-      return rollbackToLocked(
-          hash, false); // structural path: fenced by the depth bound, never waits
+      synchronized (this) {
+        return rollbackToLocked(
+            hash, false); // structural path: fenced by the depth bound, never waits
+      }
     }
     // LOWLVL-3 (E5): a deep re-anchor may clear the fragment front. Pause the settler and wait for
     // any in-flight settle so its peek→append→remove is never torn AND it cannot drain our target
     // block out of the fragment while we run (the pause is what makes the whole re-anchor see a
-    // frozen fragment/settled boundary — Regression_183). Un-paused in the finally.
+    // frozen fragment/settled boundary — Regression_183). Un-paused in the finally. #197: the
+    // quiescence wait inside beginDeepReanchor parks OFF the monitor (this runs on the follow
+    // engine's virtual thread); the pause taken under `this` first keeps the settler from starting
+    // a new settle in the gap before the locked body below, so the fence is exactly as strong as
+    // the old monitor-wait version.
     beginDeepReanchor();
     try {
-      return rollbackToLocked(hash, true);
+      synchronized (this) {
+        return rollbackToLocked(hash, true);
+      }
     } finally {
-      endDeepReanchor();
+      synchronized (this) {
+        endDeepReanchor();
+      }
     }
   }
 
@@ -700,7 +783,8 @@ public final class ChainDb implements AutoCloseable {
    */
   private void signalTipRolledBack() {
     tipVersion++;
-    notifyAll(); // wake `this`-monitor waiters (settler/backpressure), preserving prior behaviour
+    notifyAll(); // wake the settler parked in settleLoop, preserving prior behaviour
+    bumpSettleProgress(); // #197: a rollback shrinks the fragment — re-check the backlog valve
     signalTipChanged(); // and the dedicated condition, so responders emit the RollBackward at once
   }
 
@@ -740,7 +824,7 @@ public final class ChainDb implements AutoCloseable {
    * shared-prefix block), the displaced suffix is snapshotted and restored on any exception, so a
    * failed switch never leaves a truncated chain.
    */
-  public synchronized boolean switchToFork(byte[] commonAncestorHash, List<Block> newBlocks) {
+  public boolean switchToFork(byte[] commonAncestorHash, List<Block> newBlocks) {
     return switchToFork(commonAncestorHash, newBlocks, false);
   }
 
@@ -755,10 +839,12 @@ public final class ChainDb implements AutoCloseable {
    * branch must still link. Untrusted callers use the 2-arg form ({@code allowDeepRollback=false})
    * and keep the long-range-attack defense.
    */
-  public synchronized boolean switchToFork(
+  public boolean switchToFork(
       byte[] commonAncestorHash, List<Block> newBlocks, boolean allowDeepRollback) {
     if (!allowDeepRollback) {
-      return switchToForkLocked(commonAncestorHash, newBlocks, false);
+      synchronized (this) {
+        return switchToForkLocked(commonAncestorHash, newBlocks, false);
+      }
     }
     // LOWLVL-3 (E5): a deep re-anchor clears the fragment front and reads the ancestor /
     // settled-tip
@@ -767,12 +853,18 @@ public final class ChainDb implements AutoCloseable {
     // mutation (nor the nested rollbackTo / restore) can be torn by, or drained past, a concurrent
     // settle. The pause spans the WHOLE switch (including the nested rollbackTo below), un-paused
     // in
-    // the finally — a counter, so those nested re-anchors keep it held.
+    // the finally — a counter, so those nested re-anchors keep it held. #197: the quiescence wait
+    // parks off the monitor (see rollbackTo); the settler pause is taken under `this` first, so no
+    // new settle can slip in before the locked switch body.
     beginDeepReanchor();
     try {
-      return switchToForkLocked(commonAncestorHash, newBlocks, true);
+      synchronized (this) {
+        return switchToForkLocked(commonAncestorHash, newBlocks, true);
+      }
     } finally {
-      endDeepReanchor();
+      synchronized (this) {
+        endDeepReanchor();
+      }
     }
   }
 
@@ -835,7 +927,10 @@ public final class ChainDb implements AutoCloseable {
         return false;
       }
       for (Block b : newBlocks) {
-        if (!addBlock(b)) {
+        // addBlockLocked, not addBlock: the re-append must never park on the backlog valve — the
+        // suffix is < k (far below the watermark) and, on the deep path, the settler is paused, so
+        // a valve park here could never drain (see addBlockLocked's javadoc).
+        if (!addBlockLocked(b)) {
           // Unreachable after the linkage pre-check, but guard rather than corrupt the chain.
           throw new IllegalStateException("validated fork block unexpectedly failed to link");
         }
@@ -1098,7 +1193,8 @@ public final class ChainDb implements AutoCloseable {
   public void close() {
     synchronized (this) {
       closed = true;
-      notifyAll(); // release the settler / backpressure waiters parked on `this`
+      notifyAll(); // release the settler parked on `this`
+      bumpSettleProgress(); // #197: and the backlog / deep re-anchor waiters on their condition
     }
     signalTipChanged(); // and any ChainSync responder parked on the dedicated tip-change condition
     try {
