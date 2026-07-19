@@ -124,6 +124,35 @@ Monitor-waits on paths that run on many virtual threads — same disease, differ
 Recommendation: migrate these to the same Condition pattern (or a small shared change-signal
 utility), highest-population first.
 
+### Sweep outcome (2026-07-19, branch `fix/197-same-class-sweep`)
+
+A whole-tree grep + per-site caller trace resolved every flagged site (and one the list missed).
+Each conversion follows the proven Mempool pattern (volatile state + dedicated
+`ReentrantLock`/`Condition` + `awaitNanos`; wake/timeout/interrupt semantics preserved) and is
+pinned by a `Regression_197_*_carrier_pinning` test asserting no `Object.wait` frame on the parked
+vthread:
+
+| site | vthread-reachable? | outcome |
+|---|---|---|
+| `ChainDb.awaitTipChange` | yes (serve-chainsync) | already converted pre-sweep (PERF-15 tip condition) |
+| `ChainDb.awaitBacklogRoom` (addBlock valve) | yes (follow/adoption vthreads) | **converted** — parks off-monitor on `settleLock`/`settleProgressed`, version-paired |
+| `ChainDb.awaitSettleQuiescent` (#183 deep re-anchor fence) | yes (ReorgCoordinator on follow vthreads) | **converted** — settler pause taken under the monitor first, wait off-monitor |
+| `ChainDb.awaitSettled` | public API (test barrier today) | **converted** — off-monitor `Thread.sleep(1)` re-poll, same cadence |
+| `ChainDb.settleLoop` wait | no — dedicated `chaindb-settler` PLATFORM thread | skipped (documented in code) |
+| `RelayTxForwarder.awaitChange` | yes (upstream tx-diffuse vthread, exact Mempool shape) | **converted** |
+| `RelayBlockPushFeed.awaitNext` | yes (relay push-client vthreads) | **converted** |
+| `WindowedChainReader.awaitTipChange` | yes (every downstream serve-chainsync vthread — highest population in the fan-out JVM) | **converted** (PERF-15-style tip condition) |
+| `LeiosFollow.OfferQueue.takeFreshest` | yes (`leios-fetch` vthread, 200 ms poll) | **converted** |
+| `FromGenesisSync` store-stage `lock.wait(1000)` | no — `FromGenesisSyncMain` main / `fg-sync-writer` platform thread; vthread workers only `notifyAll` | skipped, platform-only constraint documented at the wait site |
+| `TurboChunkSync` `lock.wait(1000)` | no — `TurboChunkSyncMain` main (platform) | skipped, documented |
+| `InMemoryBlockStore.awaitBlockByHeight` (bean-index; **not on the original list**) | yes (one vthread per Ogmios WS firehose connection) | **converted** |
+
+After the sweep, `grep -rn 'wait(' */src/main` shows the only remaining `Object.wait` sites are the
+three platform-thread-only ones above. Suites green: `:storage:check`, `:ledger-conway:check`,
+`:network-protocols:check`, `:node-app:check` (bean-index's `ConcurrentReadBenchmark` scaling
+assert fails on the darwin dev box both with and without the sweep — pre-existing environmental,
+unrelated).
+
 ## Expected effect
 
 The wedge froze the producer 16–25 % of wall time (~3.6/h × minutes-long until watchdog reconnect)
