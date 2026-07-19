@@ -136,3 +136,55 @@ stall) are prevented; sub-150-slot stale forges are not. Bounded estimate: preve
 third to a half of the classified Cause-B orphans (preprod 10/41, preview 5/34) ⇒ roughly
 +8–12 pp preprod, +5–7 pp preview landing rate, to be re-measured after deploy. The remaining
 headroom lives in the recovery gap (fresh-peer eviction race) and the terminal wedge itself.
+
+## The partition self-forge blind spot (follow-up fix, branch fix/partition-self-forge-blindness)
+
+Observed live TWICE on leios/Musashi (2026-07): a **partitioned producer** — peers connected,
+keepalives flowing, **zero network blocks delivered** — keeps forging, and its own solo forges
+advance the tip. Live signature: `⛓ followed` lines stop entirely, `⚒️ forged` continues, no STALL
+escalation; the node soloed a doomed fork ~2,400 blocks behind the real network before a manual
+restart (an earlier ~12 min episode cost 61 orphans).
+
+**The masking mechanism (file:line at the pre-fix tree):** every stall watchdog keys on
+`ChainDb.tipVersion()` — `MultiPeerFollower.follow` feeds it to both `FollowStallWatchdog`s
+(`MultiPeerFollower.java:1367-1368` and `:1439`), and `ChainDb.addBlockLocked`
+(`storage/.../ChainDb.java:293`) bumps `tipVersion` for **every** appended block, including the
+forge loop's own `addBlock`. `FollowStallWatchdog.stalled` treats any tip change as progress
+(`FollowStallWatchdog.java:62-66`), so on a dense net (leios f=0.05, ~30 % election share ⇒ a
+self-forge every ~60–70 s, inside the 150 s window) the quiet/stall window resets forever. The
+#177 fast path can't fire either: candidates froze at the partition-time network height and the
+solo fork grows PAST them (`peerAheadByHeight` false). #197's density escalation is never
+consulted — it runs only after the (never-firing) watchdog fires.
+
+**The fix:** quiet/density detection keyed on **network-delivered blocks only**. A volatile
+`NetworkDeliveryStamp` (wall-clock millis + adopted tip height, one torn-free reference) is
+stamped solely at `selectAndMaybeSwitch`'s SWITCHED commit — the only path that adopts
+peer-fetched blocks; self-forged appends never stamp it. Each follow-loop tick judges the
+delivery drought with `networkPartitionSuspected(droughtMillis, selfForgedInDrought,
+activeSlotsPerSecond)`: expected **network** blocks ≈ `f×W − S` where `S` is bean's own forges in
+the window — the **self-calibrating share estimate** (`E[S] = share·f·W` makes `f×W − S` unbiased
+for `(1−share)·f·W`), judged by the same `quietWindowImplausible` e⁻⁷ bar as #197. On fire:
+`forceReconnectAll()`, once per drought window, plus `restartWindow` on both tipVersion-keyed
+watchdogs so blunt recoveries never stack within a few ticks (and conversely, an existing
+watchdog's blunt recovery resets the drought baseline).
+
+**Guardrails:** density unconfigured (`0.0` default) keeps the watch OFF (mirrors #197's opt-in —
+no sparse/unknown-net false-fire). `S = 0` (no self-forge in the drought) defers to the proven
+#69/#136/#177/#197 machinery — this watchdog covers ONLY the masked regime they cannot see. A
+sole/majority devnet producer supplies ≈ the whole density itself, so the network expectation
+stays ≈ 0 and legitimately-quiet peers are never thrashed.
+
+**Bounds (honest):** on leios (f=0.05, ~30 % share) escalation lands at ~200 s of zero deliveries
+(`0.05×200 − 3 = 7`) instead of never — a partition shorter than ~200 s still solos ~3 blocks'
+worth of forges plus reconnect-recovery seconds; the 12 min/61-orphan episode would have been cut
+at ~1/4 of its length, the ~2,400-block episode at ~200 s. If reconnecting the same peers cannot
+restore delivery (an upstream-side wedge), the watch re-fires once per subsequent ~200 s window —
+bounded churn, with reconcile/ledger-peer churn bringing fresh addresses between fires. Share
+noise at the bar is Poisson (±√S ⇒ true exponent ~5.3–8.7 at fire), i.e. a genuinely-quiet
+false-fire costs one cheap reconnect at roughly the #197-accepted rate. The single-peer
+`NodeFollower` path is NOT covered by this fix (multi-peer follow only).
+
+Tests: `Regression_partition_self_forge_watchdog_blindness` — the red loop-level reproduction
+(silent peers + self-forge appends ⇒ escalation fires; pre-fix it never did), the delivering-peer
+and stamp-placement negatives, the pure-predicate positives/negatives (live leios shape,
+below-bar, unknown density, sole/majority devnet, S=0), and `restartWindow` deferral.
