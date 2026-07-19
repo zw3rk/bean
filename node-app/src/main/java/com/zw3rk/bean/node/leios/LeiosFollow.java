@@ -129,10 +129,10 @@ public final class LeiosFollow {
   /**
    * Outstanding fetch offers, de-duplicated by EB hash, with freshest-first selection. An offer can
    * arrive from both LeiosAnnounce and LeiosBlockNotify; the one with the known (larger) size wins.
-   * Guarded by an intrinsic lock; the fetch worker blocks on {@link #takeFreshest} until work or
-   * shutdown.
+   * The fetch worker blocks on {@link #takeFreshest} until work or shutdown. Package-private as a
+   * test seam (Regression_197_leios_offerqueue_carrier_pinning).
    */
-  private static final class OfferQueue {
+  static final class OfferQueue {
     private final Object lock = new Object();
     private final Map<String, Offer> byHash = new HashMap<>();
     private final BooleanSupplier running;
