@@ -3062,8 +3062,12 @@ public final class FullNodeMain {
    * com.zw3rk.bean.ledger.conway.SlotTime#forNetwork} (preprod shelleyFirstSlot=86,400) and
    * {@code EpochSchedule}. (A virtual pre-Shelley anchor, NOT preprod's real genesis 2022-06-01;
    * valid only for slots ≥ 86,400, which is all the forge/mempool/leadership loops ever evaluate.)
-   * Empty for mainnet (208 Byron epochs — too large to fold into a 1s anchor) and unknown networks,
-   * which keep the tip-slot fallback. See {@code Regression_preprod_byron_slot_offset}.
+   * Mainnet folds its 208-epoch Byron prefix (208 × 21,600 = 4,492,800 slots at 20s) the same way:
+   * the Shelley transition 2020-07-29T21:44:51Z (posix 1,596,059,091) is absolute slot 4,492,800,
+   * so the virtual anchor is 1,596,059,091 − 4,492,800 = 1,591,566,291 (2020-06-07T21:44:51Z).
+   * Unknown networks stay empty and keep the tip-slot fallback. See {@code
+   * Regression_preprod_byron_slot_offset} and {@code Regression_mainnet_byron_slot_offset} (the
+   * latter pins the anchor to a real cncli leadership schedule).
    */
   public static Optional<Instant> networkSystemStart(long magic) {
     return switch ((int) magic) {
@@ -3074,20 +3078,29 @@ public final class FullNodeMain {
       case 2 ->
           Optional.of(
               LocalDate.of(2022, 10, 25).atStartOfDay(ZoneOffset.UTC).toInstant()); // Preview
-      default -> Optional.empty(); // mainnet (Byron offset) / unknown: tip-slot fallback
+      case 764_824_073 ->
+          // Mainnet: Shelley transition (2020-07-29T21:44:51Z = abs slot 4,492,800) back-dated by
+          // the 4,492,800 Byron-prefix slots (× 1s) so the linear 1s clock reports the absolute
+          // slot. Valid for all Shelley-era slots — all the forge/mempool/leadership loops ever
+          // evaluate — matching SlotTime.forNetwork("mainnet") and EpochSchedule.
+          Optional.of(Instant.ofEpochSecond(1_591_566_291L));
+      default -> Optional.empty(); // unknown networks: tip-slot fallback
     };
   }
 
   /**
-   * As {@link #networkSystemStart(long)} but preferring a loaded {@code shelley-genesis.json}'s
-   * {@code systemStart} when present — so a snapshot-less {@code create-testnet-data} net (e.g. the
-   * magic-164 Leios devnet) gets its slot-0 wall-clock from the genesis rather than the magic
-   * table, which knows only Preprod/Preview (T1.5 #51 — blocker 1). Such a net runs 1-second slots
-   * from genesis (no Byron prefix), so the linear {@link SlotClock} mapping is exact. Falls back to
-   * the magic table when no genesis is loaded, so the existing named-network paths are unchanged.
+   * As {@link #networkSystemStart(long)} but consulting a loaded {@code shelley-genesis.json}'s
+   * {@code systemStart} for networks the magic table does NOT know — so a snapshot-less {@code
+   * create-testnet-data} net (e.g. the magic-164 Leios devnet) gets its slot-0 wall-clock from the
+   * genesis (T1.5 #51 — blocker 1); such nets run 1-second slots from genesis (no Byron prefix),
+   * so the linear {@link SlotClock} mapping is exact. For the named public networks the table is
+   * authoritative and the genesis must NOT override it: a <em>real</em> mainnet/preprod genesis
+   * carries the Byron-era {@code systemStart} (mainnet: 2017-09-23), which fed into a 1s clock
+   * would mis-map every Shelley slot by the 19s-per-Byron-slot difference. See {@code
+   * MainnetSystemStartGuardTest}.
    */
   static Optional<Instant> networkSystemStart(long magic, Optional<ShelleyGenesis> genesis) {
-    return genesis.map(ShelleyGenesis::systemStartInstant).or(() -> networkSystemStart(magic));
+    return networkSystemStart(magic).or(() -> genesis.map(ShelleyGenesis::systemStartInstant));
   }
 
   /**
