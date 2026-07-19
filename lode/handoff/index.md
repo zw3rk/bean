@@ -32,3 +32,4 @@ title: "handoff/ index"
 - [Remediation landing handoff — `remediation/priority-2`](2026-07-16-remediation-landing.md)
 - [Handoff to the relay agent — swarm freshness / diffusion (preview :3001 first)](2026-07-17-relay-freshness-diffusion.md)
 - [Repository boundaries and lean architecture review — handoff](2026-07-17-repository-boundaries-and-lean-architecture.md)
+- [ZW3RK mainnet cutover — bean is the live mainnet block producer](2026-07-19-zw3rk-mainnet-bean-cutover.md)
