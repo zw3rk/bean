@@ -225,15 +225,60 @@ final class LeiosVoteLedgerTest {
     h.ledger.closureAcquired(new DemoPoint(100, eb(7)), "OFFER");
     // The service sweep classifies the missed window at announce+8, BEFORE the same tick's
     // onSlot finalize (the onVoteTick ordering) — its gate label rides the detail column.
-    h.ledger.onMissClassified(rbHash, "tip-not-announcer");
+    // "window-missed" (tip still the announcer, gates just never aligned) is a genuine
+    // actionable OTHER; the moved-past labels are spec non-votes (tests below).
+    h.ledger.onMissClassified(rbHash, "window-missed");
     h.ledger.onSlot(108);
 
     String[] row = h.onlyRowFor(rbHash);
     assertEquals("OTHER", row[MISS_REASON]);
     assertTrue(
-        row[DETAIL].contains("tip-not-announcer"),
+        row[DETAIL].contains("window-missed"),
         "the service gate classification is the RCA detail: " + row[DETAIL]);
     assertEquals("true", row[VOTABLE]);
+  }
+
+  @Test
+  void chainMovedPastTipNotAnnouncerIsASpecNonVoteNotAMiss() {
+    // Upstream LeiosVoting.hs: tip-equality is the deliberate current voting rule, and
+    // ChainTipDoesNotAnnounce ("the chain has moved past the announcer") is a LEGITIMATE
+    // enumerated non-vote — so a tip-not-announcer window is protocol-prescribed, NOT a miss,
+    // and must stay out of the votable denominator exactly like CATCHUP_EXPIRED.
+    Harness h = new Harness();
+    byte[] rbHash = rb(30);
+    h.ledger.onSlot(100);
+    h.ledger.onAnnouncement(rbHash, eb(30), 100);
+    h.ledger.onSlot(103);
+    h.ledger.closureAcquired(new DemoPoint(100, eb(30)), "OFFER");
+    h.ledger.onMissClassified(rbHash, "tip-not-announcer");
+    h.ledger.onSlot(108);
+
+    String[] row = h.onlyRowFor(rbHash);
+    assertEquals("CHAIN_MOVED_PAST", row[MISS_REASON]);
+    assertEquals("false", row[VOTABLE], "a spec-prescribed non-vote never dilutes the metric");
+    assertTrue(row[DETAIL].contains("tip-not-announcer"), row[DETAIL]);
+    String summary = h.ledger.summaryLine();
+    assertTrue(summary.contains("votable=0 voted=0"), summary);
+    assertTrue(summary.contains("moved-past=1"), summary);
+  }
+
+  @Test
+  void chainMovedPastWindowMissedTipMovedVariantIsASpecNonVote() {
+    // The window-missed variant where the tip moved past the announcer BEFORE closure+tip ever
+    // aligned (the sweep's refined "window-missed-tip-moved" label) — same spec non-vote.
+    Harness h = new Harness();
+    byte[] rbHash = rb(31);
+    h.ledger.onSlot(100);
+    h.ledger.onAnnouncement(rbHash, eb(31), 100);
+    h.ledger.onSlot(105);
+    h.ledger.closureAcquired(new DemoPoint(100, eb(31)), "LADDER_2");
+    h.ledger.onMissClassified(rbHash, "window-missed-tip-moved");
+    h.ledger.onSlot(108);
+
+    String[] row = h.onlyRowFor(rbHash);
+    assertEquals("CHAIN_MOVED_PAST", row[MISS_REASON]);
+    assertEquals("false", row[VOTABLE]);
+    assertTrue(row[DETAIL].contains("window-missed-tip-moved"), row[DETAIL]);
   }
 
   @Test

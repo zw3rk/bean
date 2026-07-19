@@ -848,6 +848,13 @@ public final class LeiosProducerService {
                 } else if (!ctx.sawClosureInWindow && !closureHeld(ctx)) {
                   skipNoClosure.incrementAndGet();
                   voteAccounting.onMissClassified(ctx.rbHash, "no-closure");
+                } else if (!ctx.sawClosureInWindow && tipMovedOffAnnouncer(ctx)) {
+                  // Observability-only label refinement (the 🌿 counter is IDENTICAL): the tip
+                  // matched in-window but the chain moved past the announcer before closure+tip
+                  // ever aligned — the upstream LeiosVoting.hs ChainTipDoesNotAnnounce shape, a
+                  // legitimate enumerated non-vote the ledger accounts as CHAIN_MOVED_PAST.
+                  skipWindowMissed.incrementAndGet();
+                  voteAccounting.onMissClassified(ctx.rbHash, "window-missed-tip-moved");
                 } else {
                   skipWindowMissed.incrementAndGet();
                   voteAccounting.onMissClassified(ctx.rbHash, "window-missed");
@@ -857,6 +864,19 @@ public final class LeiosProducerService {
     byRbHash
         .entrySet()
         .removeIf(e -> now > e.getValue().announceSlot + CONTEXT_RETENTION_SLOTS);
+  }
+
+  /**
+   * Whether bean's selected tip is no longer this announcer at classification time — the sweep's
+   * moved-past discriminator for the accounting label ONLY (never a voting decision). An unknown
+   * tip conservatively counts as "not moved", so ambiguity never excludes a window from the
+   * votable denominator.
+   */
+  private boolean tipMovedOffAnnouncer(RbContext ctx) {
+    return selectedTipHash
+        .get()
+        .map(t -> !java.util.Arrays.equals(t, ctx.rbHash))
+        .orElse(false);
   }
 
   /** WP5 gauges (also on the 🌿 status line): announcing RBs whose context was created. */

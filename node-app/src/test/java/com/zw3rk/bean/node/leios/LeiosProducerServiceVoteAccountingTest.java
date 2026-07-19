@@ -190,6 +190,29 @@ final class LeiosProducerServiceVoteAccountingTest {
   }
 
   @Test
+  void sweepLabelsTipMovedWindowMissAsWindowMissedTipMoved() {
+    // Observability-only label refinement: the tip matched in-window (gate passed) but the chain
+    // moved past the announcer BEFORE closure+tip ever aligned — the upstream LeiosVoting.hs
+    // ChainTipDoesNotAnnounce shape. The sweep's 🌿 window-missed COUNTER is unchanged; only the
+    // accounting label distinguishes the spec non-vote from a genuine window miss.
+    Harness h = new Harness();
+    byte[] rbHash = rb(5);
+    String rbShort = HEX.formatHex(rbHash).substring(0, 8);
+    EndorserBlock eb = new EndorserBlock(List.of(new EndorserBlock.TxRef(rb(92), 48)));
+    h.svc.onRbAnnouncement(rbHash, 2000, eb.id());
+    h.tip = Optional.of(rbHash);
+    h.svc.onVoteTick(2003); // in-window, tip IS the announcer, closure still missing
+    h.svc.sink().announced(new LeiosAnnounce.BlockAnnouncement(2000, eb.id(), 0));
+    h.svc.sink().ebFetched(eb, List.of(new byte[48])); // the closure lands ...
+    h.tip = Optional.of(rb(6)); // ... but the chain has already moved past the announcer
+    h.svc.onVoteTick(2008); // window closed → the sweep classifies
+    assertTrue(
+        h.accounting.has("miss:" + rbShort + ":window-missed-tip-moved"),
+        "" + h.accounting.events);
+    assertEquals(1, h.svc.voteSkipWindowMissed(), "the 🌿 counter itself is unchanged");
+  }
+
+  @Test
   @Timeout(30)
   void pulseStopFiresTheShutdownEvent() throws Exception {
     Harness h = new Harness();

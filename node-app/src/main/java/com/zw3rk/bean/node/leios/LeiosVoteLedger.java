@@ -49,15 +49,21 @@ import java.util.function.Consumer;
  *   <li>{@code CATCHUP_EXPIRED} — the announcement was first observed with its vote window already
  *       past (catch-up/replay). Correctly not voted; <b>not votable</b>, so it never dilutes the
  *       headline metric {@code votable EBs voted / votable EBs} (goal: 100%).
+ *   <li>{@code CHAIN_MOVED_PAST} — the chain tip moved past the announcer before the vote gates
+ *       aligned (the service labels {@code tip-not-announcer} / {@code window-missed-tip-moved}).
+ *       Upstream {@code LeiosVoting.hs} makes tip-equality the deliberate current voting rule and
+ *       enumerates {@code ChainTipDoesNotAnnounce} ("chain has moved past") as a LEGITIMATE
+ *       non-vote — so this is protocol-prescribed, <b>not votable</b> (excluded from the
+ *       denominator exactly like {@code CATCHUP_EXPIRED}), never an actionable miss.
  *   <li>{@code NO_CLOSURE_LADDER_EXHAUSTED} — every throwaway-connection rung failed (the puller
  *       gave up).
  *   <li>{@code NO_CLOSURE_TIMEOUT} — the closure never arrived by window close + the salvage
  *       grace (acquisition still pending or never offered).
  *   <li>{@code TOO_LATE_CLOSURE} — the closure DID arrive, but after the vote deadline (its
  *       acquisition path + slot pinpoint the latency).
- *   <li>{@code OTHER} — the closure was held in-window yet no vote was cast; the service sweep's
- *       per-gate label (tip-not-announcer / no-local-seat / window-missed) rides the detail
- *       column.
+ *   <li>{@code OTHER} — the closure was held in-window yet no vote was cast, and the service
+ *       sweep's per-gate label (no-local-seat / window-missed, in the detail column) names a
+ *       gate that is NOT the spec's moved-past rule — a genuinely actionable miss.
  *   <li>{@code UNKNOWN_RB} — peers voted for an RB bean never saw announce (a follow gap).
  *   <li>{@code SHUTDOWN} — the producer stopped mid-window (not votable: the window was
  *       truncated).
@@ -115,6 +121,7 @@ public final class LeiosVoteLedger
   /** The per-row miss classification (empty on a voted row). See the class doc for semantics. */
   enum MissReason {
     CATCHUP_EXPIRED,
+    CHAIN_MOVED_PAST,
     NO_CLOSURE_LADDER_EXHAUSTED,
     NO_CLOSURE_TIMEOUT,
     TOO_LATE_CLOSURE,
@@ -341,22 +348,27 @@ public final class LeiosVoteLedger
           votableCount == 0
               ? "n/a"
               : String.format("%.1f%%", 100.0 * votedCount / votableCount);
+      // voted / SPEC-votable: the spec-excluded block (catchup / moved-past / shutdown) is the
+      // set of protocol-prescribed or truncated non-votes OUTSIDE the denominator; the misses
+      // block is the actionable set that counts against the 100% goal.
       StringBuilder sb =
           new StringBuilder(
               String.format(
-                  "🗳 vote-ledger: votable=%d voted=%d (%s) | misses: catchup=%d"
-                      + " no-closure-exhausted=%d no-closure-timeout=%d too-late-closure=%d"
-                      + " other=%d unknown-rb=%d shutdown=%d | pending=%d",
+                  "🗳 vote-ledger: votable=%d voted=%d (%s) | spec-excluded: catchup=%d"
+                      + " moved-past=%d shutdown=%d | misses: no-closure-exhausted=%d"
+                      + " no-closure-timeout=%d too-late-closure=%d other=%d unknown-rb=%d"
+                      + " | pending=%d",
                   votableCount,
                   votedCount,
                   rate,
                   count(MissReason.CATCHUP_EXPIRED),
+                  count(MissReason.CHAIN_MOVED_PAST),
+                  count(MissReason.SHUTDOWN),
                   count(MissReason.NO_CLOSURE_LADDER_EXHAUSTED),
                   count(MissReason.NO_CLOSURE_TIMEOUT),
                   count(MissReason.TOO_LATE_CLOSURE),
                   count(MissReason.OTHER),
                   count(MissReason.UNKNOWN_RB),
-                  count(MissReason.SHUTDOWN),
                   pendingByRb.size()));
       if (unattributedVotes > 0 || unattributedClosures > 0) {
         sb.append(" | unattributed: votes=")
@@ -446,6 +458,14 @@ public final class LeiosVoteLedger
     } else if (!row.closureHeld) {
       reason = MissReason.NO_CLOSURE_TIMEOUT;
       votable = true;
+    } else if (isChainMovedPast(row.svcReason)) {
+      // Closure held in-window, no vote, and the service's gate label says the chain tip moved
+      // past the announcer before the gates aligned. Tip-equality is the DELIBERATE upstream
+      // voting rule (LeiosVoting.hs), and "chain has moved past" (ChainTipDoesNotAnnounce) is a
+      // legitimate enumerated non-vote — a spec-prescribed outcome, excluded from the votable
+      // denominator exactly like CATCHUP_EXPIRED.
+      reason = MissReason.CHAIN_MOVED_PAST;
+      votable = false;
     } else {
       // Closure held in-window, window passed, no vote — the blocker was a NON-closure gate;
       // the service sweep's label (svcReason, in detail) names it for the RCA.
@@ -553,6 +573,15 @@ public final class LeiosVoteLedger
   // -------------------------------------------------------------------------------------------
   // Small helpers
   // -------------------------------------------------------------------------------------------
+
+  /**
+   * Whether the service's gate label names the spec's moved-past rule: the tip was never the
+   * announcer in-window, or it moved on before closure+tip aligned ({@code
+   * window-missed-tip-moved}). Any other/absent label stays an actionable {@code OTHER}.
+   */
+  private static boolean isChainMovedPast(String svcReason) {
+    return "tip-not-announcer".equals(svcReason) || "window-missed-tip-moved".equals(svcReason);
+  }
 
   private Row rowForSlot(long announceSlot) {
     String rbHex = rbBySlot.get(announceSlot);
