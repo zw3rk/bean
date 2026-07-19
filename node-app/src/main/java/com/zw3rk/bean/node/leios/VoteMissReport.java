@@ -20,8 +20,10 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * The per-miss <b>RCA helper</b> over the {@link LeiosVoteLedger} CSV ({@code gradle
@@ -29,9 +31,13 @@ import java.util.Map;
  * context — announce/seen slots, the announced EB, the closure acquisition path + arrival slot,
  * and the service gate detail — so each individual miss has its RCA starting point (the owner
  * standard: our pools vote on EVERY announced EB; every miss must be RCA-able individually).
- * Voted rows and {@code CATCHUP_EXPIRED} rows (correctly unvoted catch-up replays) are excluded
- * from the miss blocks; the headline metric {@code votable EBs voted / votable EBs} closes the
- * report. Pure string-in/string-out core ({@link #report}) so the formatting is unit-tested.
+ * Excluded from the actionable miss blocks: voted rows, {@code CATCHUP_EXPIRED} rows (correctly
+ * unvoted catch-up replays), {@code CHAIN_MOVED_PAST} rows (the spec's {@code
+ * ChainTipDoesNotAnnounce} non-vote — surfaced as a structural count instead), and {@code
+ * UNKNOWN_RB} rows reconciled against a same-rb announcement row elsewhere in the ledger (the
+ * phantom vote/announce race a pre-grace-fix ledger recorded permanently). The headline metric
+ * {@code votable EBs voted / votable EBs} closes the report. Pure string-in/string-out core
+ * ({@link #report}) so the formatting is unit-tested.
  */
 public final class VoteMissReport {
 
@@ -64,10 +70,22 @@ public final class VoteMissReport {
       return "vote-miss report: empty ledger\n";
     }
     Map<String, Integer> col = columnIndex(csvLines.get(0));
+    // Pass 1: every rb that HAS an announcement row — an UNKNOWN_RB row for such an rb is the
+    // phantom vote/announce race (the announce landed moments later; the real row is the truth),
+    // not a follow gap. Ledger rows append chronologically, so the announce row is the later one.
+    Set<String> announcedRbs = new HashSet<>();
+    for (String line : csvLines.subList(1, csvLines.size())) {
+      String[] f = line.split(",", -1);
+      if (f.length >= col.size() && !get(f, col, "announce_slot").isEmpty()) {
+        announcedRbs.add(get(f, col, "rb_hash"));
+      }
+    }
     StringBuilder out = new StringBuilder();
     long votable = 0;
     long voted = 0;
     long catchup = 0;
+    long movedPast = 0;
+    long unknownReconciled = 0;
     int misses = 0;
     Map<String, Long> byReason = new HashMap<>();
     for (String line : csvLines.subList(1, csvLines.size())) {
@@ -88,6 +106,14 @@ public final class VoteMissReport {
       }
       if ("CATCHUP_EXPIRED".equals(reason)) {
         catchup++; // correctly unvoted (window already past at observation) — not a miss
+        continue;
+      }
+      if ("CHAIN_MOVED_PAST".equals(reason)) {
+        movedPast++; // the spec's ChainTipDoesNotAnnounce non-vote — structural, not actionable
+        continue;
+      }
+      if ("UNKNOWN_RB".equals(reason) && announcedRbs.contains(get(f, col, "rb_hash"))) {
+        unknownReconciled++; // the announce row exists — a phantom race, not a follow gap
         continue;
       }
       misses++;
@@ -119,11 +145,20 @@ public final class VoteMissReport {
           .forEach(e -> out.append(e.getKey()).append('=').append(e.getValue()).append(' '));
       out.append('\n');
     }
+    if (movedPast > 0 || unknownReconciled > 0) {
+      // Structural, not actionable: spec-prescribed non-votes + reconciled phantom sightings.
+      out.append(
+          String.format(
+              "structural: moved-past=%d (spec ChainTipDoesNotAnnounce non-votes)"
+                  + " · unknown-rb-reconciled=%d (vote/announce races with a later same-rb row)%n",
+              movedPast, unknownReconciled));
+    }
     String rate = votable == 0 ? "n/a" : String.format("%.1f%%", 100.0 * voted / votable);
     out.append(
         String.format(
-            "headline: votable=%d voted=%d (%s) · catch-up-excluded=%d · goal 100%%%n",
-            votable, voted, rate, catchup));
+            "headline: votable=%d voted=%d (%s) · catch-up-excluded=%d · moved-past-excluded=%d"
+                + " · goal 100%%%n",
+            votable, voted, rate, catchup, movedPast));
     return out.toString();
   }
 

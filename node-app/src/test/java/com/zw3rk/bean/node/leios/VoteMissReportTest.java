@@ -81,4 +81,57 @@ final class VoteMissReportTest {
     String report = VoteMissReport.report(List.of(HEADER));
     assertTrue(report.contains("no misses"), report);
   }
+
+  private static final String RB_MOVED = "11".repeat(32);
+  private static final String RB_PHANTOM = "22".repeat(32);
+  private static final String RB_GAP = "33".repeat(32);
+
+  @Test
+  void chainMovedPastRowsAreStructuralNotActionable() {
+    // CHAIN_MOVED_PAST is the spec's ChainTipDoesNotAnnounce non-vote (LeiosVoting.hs) —
+    // excluded from the actionable miss blocks, surfaced only as a structural count.
+    String report =
+        VoteMissReport.report(
+            List.of(
+                HEADER,
+                "2026-07-20T00:00:00Z,100," + RB_MOVED + "," + "44".repeat(32)
+                    + ",100,true,OFFER,103,false,false,0,CHAIN_MOVED_PAST,svc=tip-not-announcer"));
+    assertFalse(report.contains(RB_MOVED), "a spec non-vote is not an actionable miss: " + report);
+    assertTrue(report.contains("no misses"), report);
+    assertTrue(report.contains("moved-past=1"), "structural section counts it: " + report);
+  }
+
+  @Test
+  void unknownRbRowReconciledByALaterSameRbRowIsNotActionable() {
+    // A pre-grace-fix ledger can hold phantom UNKNOWN_RB rows (the peer vote raced our
+    // announcement observation); a LATER row for the SAME rb proves the announce was seen —
+    // reconcile it out of the actionable list.
+    String report =
+        VoteMissReport.report(
+            List.of(
+                HEADER,
+                "2026-07-20T00:00:00Z,," + RB_PHANTOM
+                    + ",,200,false,NONE,,false,false,0,UNKNOWN_RB,peer vote for RB never seen"
+                    + " announced (follow gap)",
+                "2026-07-20T00:00:30Z,199," + RB_PHANTOM + "," + "55".repeat(32)
+                    + ",201,true,OFFER,203,true,true,1,,vote-preceded-announce"));
+    assertFalse(
+        report.contains("UNKNOWN_RB"),
+        "the phantom is reconciled against the later same-rb row: " + report);
+    assertTrue(report.contains("unknown-rb-reconciled=1"), report);
+    assertTrue(report.contains("no misses"), report);
+  }
+
+  @Test
+  void genuineUnknownRbRowStaysActionable() {
+    String report =
+        VoteMissReport.report(
+            List.of(
+                HEADER,
+                "2026-07-20T00:00:00Z,," + RB_GAP
+                    + ",,300,false,NONE,,false,false,0,UNKNOWN_RB,peer vote for RB never seen"
+                    + " announced (follow gap)"));
+    assertTrue(report.contains(RB_GAP), "a real follow gap keeps its RCA block: " + report);
+    assertTrue(report.contains("UNKNOWN_RB"), report);
+  }
 }
