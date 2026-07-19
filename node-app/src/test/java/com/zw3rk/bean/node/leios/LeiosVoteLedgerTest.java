@@ -282,18 +282,59 @@ final class LeiosVoteLedgerTest {
   }
 
   @Test
-  void unknownRbVoteWritesOneImmediateRowPerRb() {
+  void unknownRbSightingSurvivingTheGraceWritesOneRowPerRb() {
+    // A peer vote can RACE bean's own announcement observation by seconds (5/11 audited
+    // UNKNOWN_RB rows were such phantoms) — a sighting is buffered for a short grace and only a
+    // survivor (still unannounced) becomes the permanent follow-gap row.
     Harness h = new Harness();
     byte[] rbHash = rb(8);
     h.ledger.onSlot(200);
     h.ledger.onUnknownRbVote(rbHash);
     h.ledger.onUnknownRbVote(rbHash); // a second peer vote for the same unknown RB — deduped
+    h.ledger.onSlot(200 + LeiosVoteLedger.UNKNOWN_RB_GRACE_SLOTS - 1);
+    assertEquals(List.of(), h.rows, "inside the grace — no row yet (the announce may still land)");
+    h.ledger.onSlot(200 + LeiosVoteLedger.UNKNOWN_RB_GRACE_SLOTS); // grace over, still unannounced
 
     String[] row = h.onlyRowFor(rbHash);
     assertEquals("", row[ANNOUNCE_SLOT], "the announce slot is unknown — that IS the follow gap");
     assertEquals("UNKNOWN_RB", row[MISS_REASON]);
     assertEquals("false", row[VOTABLE]);
-    assertEquals("200", row[SEEN_SLOT]);
+    assertEquals("200", row[SEEN_SLOT], "the sighting slot, not the grace-expiry slot");
+  }
+
+  @Test
+  void unknownRbSightingReconciledByAnnouncementInGraceWritesNoPhantomRow() {
+    Harness h = new Harness();
+    byte[] rbHash = rb(35);
+    h.ledger.onSlot(200);
+    h.ledger.onUnknownRbVote(rbHash); // the peer vote raced our announcement observation ...
+    h.ledger.onSlot(201);
+    h.ledger.onAnnouncement(rbHash, eb(35), 199); // ... which lands seconds later, inside grace
+    h.ledger.onSlot(203);
+    h.ledger.closureAcquired(new DemoPoint(199, eb(35)), "OFFER");
+    h.ledger.onVoteCast(rbHash, 2); // bean voted the SAME rb — the sighting was a phantom
+    h.ledger.onSlot(260); // window + grace long past
+
+    String[] row = h.onlyRowFor(rbHash); // exactly ONE row: the real one, no phantom UNKNOWN_RB
+    assertEquals("true", row[VOTED]);
+    assertEquals("", row[MISS_REASON]);
+    assertTrue(
+        row[DETAIL].contains("vote-preceded-announce"),
+        "the race is annotated on the real row: " + row[DETAIL]);
+  }
+
+  @Test
+  void unknownRbGraceBufferIsBoundedOverflowFinalizesTheEldestSighting() {
+    Harness h = new Harness();
+    h.ledger.onSlot(300);
+    int overflow = LeiosVoteLedger.MAX_UNKNOWN_PENDING + 5;
+    for (int i = 0; i < overflow; i++) {
+      h.ledger.onUnknownRbVote(rb(5000 + i));
+    }
+    assertEquals(5, h.rows.size(), "overflowed sightings finalize immediately (bounded buffer)");
+    assertTrue(
+        h.rows.stream().allMatch(r -> r.contains("UNKNOWN_RB")),
+        "an evicted sighting is still accounted as a follow-gap row: " + h.rows);
   }
 
   @Test

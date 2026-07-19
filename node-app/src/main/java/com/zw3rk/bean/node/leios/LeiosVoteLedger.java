@@ -64,7 +64,12 @@ import java.util.function.Consumer;
  *   <li>{@code OTHER} — the closure was held in-window yet no vote was cast, and the service
  *       sweep's per-gate label (no-local-seat / window-missed, in the detail column) names a
  *       gate that is NOT the spec's moved-past rule — a genuinely actionable miss.
- *   <li>{@code UNKNOWN_RB} — peers voted for an RB bean never saw announce (a follow gap).
+ *   <li>{@code UNKNOWN_RB} — peers voted for an RB bean never saw announce (a follow gap). A
+ *       sighting is first held in a short grace buffer ({@link #UNKNOWN_RB_GRACE_SLOTS}) because
+ *       a peer vote can RACE bean's own announcement observation by seconds (5/11 audited rows
+ *       were such phantoms — bean voted the same RB moments later): an announcement (or our own
+ *       cast) arriving inside the grace cancels the sighting and annotates the real row {@code
+ *       vote-preceded-announce}; only survivors become permanent {@code UNKNOWN_RB} rows.
  *   <li>{@code SHUTDOWN} — the producer stopped mid-window (not votable: the window was
  *       truncated).
  *   <li>{@code EQUIVOCATION} — reserved: bean has no equivocation-detection event yet, so this is
@@ -80,7 +85,8 @@ import java.util.function.Consumer;
  *
  * <p><b>Bounded state.</b> Pending rows are capped at {@link #MAX_PENDING}; an evicted row is
  * still <em>written</em> (self-labelled {@code evicted-pending-overflow}) so every announced EB
- * keeps its row. Unknown-RB dedup is likewise bounded. Mutable state is confined behind one
+ * keeps its row. The unknown-RB grace buffer ({@link #MAX_UNKNOWN_PENDING}) and dedup set are
+ * likewise bounded (an evicted sighting finalizes immediately, self-labelled). Mutable state is confined behind one
  * monitor ({@code lock}) — event rates are the RB announcement rate (~seconds apart), so a single
  * lock is simpler and safely cheap.
  *
@@ -112,6 +118,16 @@ public final class LeiosVoteLedger
 
   /** Bound on the unknown-RB dedup set (evict-oldest; a re-seen RB may write a second row). */
   static final int MAX_UNKNOWN_RB = 1024;
+
+  /**
+   * How long an unknown-RB sighting is buffered awaiting the announcement it may have raced
+   * ahead of (votes propagate over a different wire than headers, so a peer vote arriving 1–2
+   * slots before our announcement observation is NORMAL, not a follow gap). Survivors only.
+   */
+  static final long UNKNOWN_RB_GRACE_SLOTS = 3;
+
+  /** Bound on the unknown-RB grace buffer; overflow finalizes the eldest sighting immediately. */
+  static final int MAX_UNKNOWN_PENDING = 256;
 
   /** Slot-valued "not known" sentinel (slots are non-negative on every live net). */
   private static final long UNSET = Long.MIN_VALUE;
@@ -147,6 +163,7 @@ public final class LeiosVoteLedger
     int seats;
     String svcReason; // the service sweep's per-gate label (detail context)
     String collisionNote; // another RB announced at the same slot (fork/equivocation signal)
+    boolean votePrecededAnnounce; // a peer vote was sighted BEFORE this announcement (the race)
 
     Row(String tsIso, long announceSlot, String rbHex, String ebHex, long seenSlot) {
       this.tsIso = tsIso;
@@ -173,6 +190,13 @@ public final class LeiosVoteLedger
 
   /** Unknown-RB rows already written (bounded dedup). */
   private final LinkedHashSet<String> unknownRbSeen = new LinkedHashSet<>();
+
+  /**
+   * rbHex → sighting slot ({@code UNSET} until a pulse stamps it) of a peer vote for an RB not
+   * yet seen announced, held for {@link #UNKNOWN_RB_GRACE_SLOTS} before it becomes a row —
+   * cancelled if the announcement (or our own cast) lands inside the grace (the phantom race).
+   */
+  private final LinkedHashMap<String, Long> pendingUnknownRb = new LinkedHashMap<>();
 
   private long lastKnownSlot = UNSET;
 
@@ -217,6 +241,11 @@ public final class LeiosVoteLedger
         return; // idempotent re-delivery of the same announcing RB
       }
       Row row = new Row(nowIso(), announceSlot, rbHex, HEX.formatHex(ebHash), lastKnownSlot);
+      if (pendingUnknownRb.remove(rbHex) != null) {
+        // A peer vote for this RB raced our announcement observation — reconcile: cancel the
+        // buffered sighting (no phantom UNKNOWN_RB row) and annotate the REAL row instead.
+        row.votePrecededAnnounce = true;
+      }
       String prior = rbBySlot.putIfAbsent(announceSlot, rbHex);
       if (prior != null) {
         // Two RBs announcing at the same slot — a fork/equivocation signal worth surfacing.
@@ -234,7 +263,11 @@ public final class LeiosVoteLedger
   @Override
   public void onVoteCast(byte[] rbHash, int seat) {
     synchronized (lock) {
-      Row row = pendingByRb.get(HEX.formatHex(rbHash));
+      String rbHex = HEX.formatHex(rbHash);
+      // Our own cast proves the RB is no follow gap — cancel a matching buffered sighting
+      // (defensive: the announcement intake normally reconciles first).
+      pendingUnknownRb.remove(rbHex);
+      Row row = pendingByRb.get(rbHex);
       if (row == null) {
         unattributedVotes++; // cast for an RB the ledger never saw announced — surfaced in summary
         return;
@@ -248,31 +281,55 @@ public final class LeiosVoteLedger
   public void onUnknownRbVote(byte[] rbHash) {
     synchronized (lock) {
       String rbHex = HEX.formatHex(rbHash);
-      if (!unknownRbSeen.add(rbHex)) {
-        return; // already ledgered this follow gap
+      if (unknownRbSeen.contains(rbHex) || pendingByRb.containsKey(rbHex)) {
+        return; // already ledgered, or the announcement IS known here — not a follow gap
       }
-      while (unknownRbSeen.size() > MAX_UNKNOWN_RB) {
-        Iterator<String> it = unknownRbSeen.iterator();
-        it.next();
+      // Buffer, don't write: the announcement this vote raced may land within the grace (the
+      // phantom-race fix — 5/11 audited UNKNOWN_RB rows had bean voting the same RB seconds
+      // later). onSlot finalizes the survivors.
+      pendingUnknownRb.putIfAbsent(rbHex, lastKnownSlot);
+      while (pendingUnknownRb.size() > MAX_UNKNOWN_PENDING) {
+        Iterator<Map.Entry<String, Long>> it = pendingUnknownRb.entrySet().iterator();
+        Map.Entry<String, Long> eldest = it.next();
         it.remove();
+        writeUnknownRbRow(eldest.getKey(), eldest.getValue(), "grace-evicted-overflow");
       }
-      bump(MissReason.UNKNOWN_RB);
-      writeRow(
-          csvRow(
-              nowIso(),
-              "",
-              rbHex,
-              "",
-              slotText(lastKnownSlot),
-              "false",
-              "NONE",
-              "",
-              false,
-              false,
-              0,
-              MissReason.UNKNOWN_RB.name(),
-              "peer vote for RB never seen announced (follow gap)"));
     }
+  }
+
+  /**
+   * Write the permanent follow-gap row for a grace-surviving (or evicted/flushed) unknown-RB
+   * sighting; deduped via {@code unknownRbSeen}. Callers hold {@code lock}.
+   */
+  private void writeUnknownRbRow(String rbHex, long seenSlot, String extraDetail) {
+    if (!unknownRbSeen.add(rbHex)) {
+      return; // already ledgered this follow gap
+    }
+    while (unknownRbSeen.size() > MAX_UNKNOWN_RB) {
+      Iterator<String> it = unknownRbSeen.iterator();
+      it.next();
+      it.remove();
+    }
+    bump(MissReason.UNKNOWN_RB);
+    String detail = "peer vote for RB never seen announced (follow gap)";
+    if (extraDetail != null) {
+      detail = detail + ";" + extraDetail;
+    }
+    writeRow(
+        csvRow(
+            nowIso(),
+            "",
+            rbHex,
+            "",
+            slotText(seenSlot),
+            "false",
+            "NONE",
+            "",
+            false,
+            false,
+            0,
+            MissReason.UNKNOWN_RB.name(),
+            detail));
   }
 
   @Override
@@ -316,6 +373,21 @@ public final class LeiosVoteLedger
           finalizeRow(row, deadline, null);
         }
       }
+      // Unknown-RB grace: stamp pre-pulse sightings, finalize the survivors (still unannounced
+      // after the grace — a genuine follow gap, not a vote/announce race).
+      Iterator<Map.Entry<String, Long>> uit = pendingUnknownRb.entrySet().iterator();
+      while (uit.hasNext()) {
+        Map.Entry<String, Long> sighting = uit.next();
+        long seen = sighting.getValue();
+        if (seen == UNSET) {
+          sighting.setValue(slot); // sighted before the first pulse — stamp now (upper bound)
+          continue;
+        }
+        if (slot >= seen + UNKNOWN_RB_GRACE_SLOTS) {
+          uit.remove();
+          writeUnknownRbRow(sighting.getKey(), seen, null);
+        }
+      }
     }
   }
 
@@ -337,6 +409,14 @@ public final class LeiosVoteLedger
           bump(MissReason.SHUTDOWN);
           writeRow(rowCsv(row, deadline, false, MissReason.SHUTDOWN, "shutdown-mid-window"));
         }
+      }
+      // Flush in-grace unknown-RB sightings: no announcement can reconcile them now, so account
+      // each (marked — a phantom is possible when the grace was truncated).
+      Iterator<Map.Entry<String, Long>> uit = pendingUnknownRb.entrySet().iterator();
+      while (uit.hasNext()) {
+        Map.Entry<String, Long> sighting = uit.next();
+        uit.remove();
+        writeUnknownRbRow(sighting.getKey(), sighting.getValue(), "shutdown-flush-in-grace");
       }
     }
   }
@@ -515,6 +595,9 @@ public final class LeiosVoteLedger
     }
     if (row.seenApprox) {
       detail.add("seen-slot~first-pulse");
+    }
+    if (row.votePrecededAnnounce) {
+      detail.add("vote-preceded-announce"); // a peer vote was sighted before this announcement
     }
     if (row.voted && !row.closureHeld) {
       detail.add("closure-unobserved-by-ledger"); // e.g. a self-forged EB mirrored pre-announce
