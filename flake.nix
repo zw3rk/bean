@@ -59,63 +59,78 @@
             ];
           };
 
-          # --- Cross-build a Raspberry-Pi / RockPi (linux/aarch64) node bundle from
-          # ANY host whose nix-daemon can build aarch64-linux (e.g. an Apple-Silicon
-          # Mac with the nix-darwin linux-builder). The application jars are
-          # architecture-NEUTRAL (gradle builds them on the host); only the JDK and the
-          # native crypto libs are arch-specific, and those come from nixpkgs for
-          # aarch64-linux. See lode/runbooks/sbc-deployment.md.
-          linuxPkgs = import nixpkgs {
-            system = "aarch64-linux";
-            overlays = [ iohkNix.overlays.crypto ];
-          };
+          # --- Cross-build Linux node bundles (Raspberry-Pi / RockPi aarch64-linux,
+          # and x86_64-linux fleet boxes such as the ZW3RK colmena hosts) from ANY
+          # host whose nix-daemon can build the target (e.g. an Apple-Silicon Mac
+          # with the nix-darwin linux-builder). The application jars are
+          # architecture-NEUTRAL (gradle builds them on the host); only the JDK and
+          # the native crypto libs are arch-specific, and those come from nixpkgs.
+          # See lode/runbooks/sbc-deployment.md.
+          #
+          # Factored as a function over the target `linuxSystem` ("aarch64-linux" /
+          # "x86_64-linux") so both bundles share one recipe instead of two
+          # copy-pasted derivations.
+          mkBeanRuntimeLinux = linuxSystem:
+            let
+              linuxPkgs = import nixpkgs {
+                system = linuxSystem;
+                overlays = [ iohkNix.overlays.crypto ];
+              };
 
-          # Unzip-and-run launcher (Linux). Loads the bundled JDK + native libs by
-          # absolute path; BEAN_JAVA_OPTS forwards JVM opts (e.g. heap on a small
-          # board). `#!/usr/bin/env bash` keeps it relocatable (no /nix/store shebang).
-          beanLinuxLauncher = linuxPkgs.writeText "cardano-bean" ''
-            #!/usr/bin/env bash
-            set -euo pipefail
-            HERE="$(cd "$(dirname "$0")/.." && pwd)"
-            # The JDK's own libs are resolved here (make-dist-cross.sh repoints the ELF
-            # loader to the system ld-linux and strips the /nix/store rpaths, so the JVM
-            # finds libjli/libjvm via this path; system glibc satisfies GLIBC<=2.33).
-            export LD_LIBRARY_PATH="$HERE/jdk/lib:$HERE/jdk/lib/server''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-            MAIN="''${BEAN_MAIN:-com.zw3rk.bean.node.FullNodeMain}"
-            exec "$HERE/jdk/bin/java" --enable-native-access=ALL-UNNAMED \
-              ''${BEAN_JAVA_OPTS:-} \
-              -Dcardano.bean.libsodium.path="$HERE/lib-native/libsodium.so" \
-              -Dcardano.bean.libblst.path="$HERE/lib-native/libblst.so" \
-              -Dcardano.bean.libsecp256k1.path="$HERE/lib-native/libsecp256k1.so" \
-              -cp "$HERE/lib/*" "$MAIN" "$@"
-          '';
+              # Unzip-and-run launcher (Linux). Loads the bundled JDK + native libs by
+              # absolute path; BEAN_JAVA_OPTS forwards JVM opts (e.g. heap on a small
+              # board). `#!/usr/bin/env bash` keeps it relocatable (no /nix/store shebang).
+              beanLinuxLauncher = linuxPkgs.writeText "cardano-bean" ''
+                #!/usr/bin/env bash
+                set -euo pipefail
+                HERE="$(cd "$(dirname "$0")/.." && pwd)"
+                # The JDK's own libs are resolved here (make-dist-cross.sh repoints the ELF
+                # loader to the system ld-linux and strips the /nix/store rpaths, so the JVM
+                # finds libjli/libjvm via this path; system glibc satisfies GLIBC<=2.33).
+                export LD_LIBRARY_PATH="$HERE/jdk/lib:$HERE/jdk/lib/server''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+                MAIN="''${BEAN_MAIN:-com.zw3rk.bean.node.FullNodeMain}"
+                exec "$HERE/jdk/bin/java" --enable-native-access=ALL-UNNAMED \
+                  ''${BEAN_JAVA_OPTS:-} \
+                  -Dcardano.bean.libsodium.path="$HERE/lib-native/libsodium.so" \
+                  -Dcardano.bean.libblst.path="$HERE/lib-native/libblst.so" \
+                  -Dcardano.bean.libsecp256k1.path="$HERE/lib-native/libsecp256k1.so" \
+                  -cp "$HERE/lib/*" "$MAIN" "$@"
+              '';
 
-          # libsodium-vrf WITHOUT the -debug output for the bundle. Two reasons: a
-          # deployment bundle never needs debug symbols, AND the -debug source overlay's
-          # read-only install-sh (0444) trips `patch-shebangs` on the nix-linux-builder's
-          # virtiofs `/nix/store` — Apple virtiofs does not honor DAC_OVERRIDE, so the
-          # uid-0 build cannot rewrite a read-only file in $out (root-caused 2026-06-19;
-          # see lode/research/deployment/single-board-computer.md). The compiled VRF code
-          # is unchanged; blst/secp256k1 have no -debug output, so they need no override.
-          libsodiumVrfBundle = linuxPkgs.libsodium-vrf.overrideAttrs (_: { separateDebugInfo = false; });
+              # libsodium-vrf WITHOUT the -debug output for the bundle. Two reasons: a
+              # deployment bundle never needs debug symbols, AND the -debug source overlay's
+              # read-only install-sh (0444) trips `patch-shebangs` on the nix-linux-builder's
+              # virtiofs `/nix/store` — Apple virtiofs does not honor DAC_OVERRIDE, so the
+              # uid-0 build cannot rewrite a read-only file in $out (root-caused 2026-06-19;
+              # see lode/research/deployment/single-board-computer.md). The compiled VRF code
+              # is unchanged; blst/secp256k1 have no -debug output, so they need no override.
+              libsodiumVrfBundle = linuxPkgs.libsodium-vrf.overrideAttrs (_: { separateDebugInfo = false; });
+            in
+            # The architecture-specific runtime layer: the target linux JDK + the three
+            # native crypto libs (deref'd to canonical names) + the launcher. The
+            # arch-neutral jars are layered on top by `make dist-linux-<arch>`.
+            linuxPkgs.runCommand "bean-runtime-linux-${linuxPkgs.stdenv.hostPlatform.parsed.cpu.name}" { } ''
+              mkdir -p $out/jdk $out/lib-native $out/bin
+              # Relocatable JDK: copy (not a /nix/store symlink) so it runs off this host.
+              cp -RL ${linuxPkgs.temurin-bin-25}/. $out/jdk/
+              # Real (deref'd) shared objects under the names the launcher points at —
+              # sidesteps soname/version suffixes and dev-output split.
+              install -m444 "$(find -L ${libsodiumVrfBundle}/lib -name 'libsodium.so*'   -type f | head -1)" $out/lib-native/libsodium.so
+              install -m444 "$(find -L ${linuxPkgs.blst}/lib          -name 'libblst.so*'      -type f | head -1)" $out/lib-native/libblst.so
+              install -m444 "$(find -L ${linuxPkgs.secp256k1}/lib     -name 'libsecp256k1.so*' -type f | head -1)" $out/lib-native/libsecp256k1.so
+              install -m555 ${beanLinuxLauncher} $out/bin/cardano-bean
+            '';
 
-          # The architecture-specific runtime layer: the aarch64-linux JDK + the three
-          # native crypto libs (deref'd to canonical names) + the launcher. The
-          # arch-neutral jars are layered on top by `make dist-linux-aarch64`.
-          beanRuntimeLinuxAarch64 = linuxPkgs.runCommand "bean-runtime-linux-aarch64" { } ''
-            mkdir -p $out/jdk $out/lib-native $out/bin
-            # Relocatable JDK: copy (not a /nix/store symlink) so it runs off this host.
-            cp -RL ${linuxPkgs.temurin-bin-25}/. $out/jdk/
-            # Real (deref'd) shared objects under the names the launcher points at —
-            # sidesteps soname/version suffixes and dev-output split.
-            install -m444 "$(find -L ${libsodiumVrfBundle}/lib -name 'libsodium.so*'   -type f | head -1)" $out/lib-native/libsodium.so
-            install -m444 "$(find -L ${linuxPkgs.blst}/lib          -name 'libblst.so*'      -type f | head -1)" $out/lib-native/libblst.so
-            install -m444 "$(find -L ${linuxPkgs.secp256k1}/lib     -name 'libsecp256k1.so*' -type f | head -1)" $out/lib-native/libsecp256k1.so
-            install -m555 ${beanLinuxLauncher} $out/bin/cardano-bean
-          '';
+          beanRuntimeLinuxAarch64 = mkBeanRuntimeLinux "aarch64-linux";
+          # x86_64-linux twin: the ZW3RK fleet's colmena hosts (e.g. node-1) are plain
+          # x86_64-linux, so `colmena build` can consume this directly instead of the
+          # ad-hoc `/root/bean-rt` runtime hand-built on node-1 during the 2026-07-19
+          # cutover (see lode/handoff/2026-07-19-zw3rk-mainnet-bean-cutover.md).
+          beanRuntimeLinuxX86_64 = mkBeanRuntimeLinux "x86_64-linux";
         in
         {
           packages.bean-runtime-linux-aarch64 = beanRuntimeLinuxAarch64;
+          packages.bean-runtime-linux-x86_64 = beanRuntimeLinuxX86_64;
 
           devShells.default = pkgs.mkShell {
             name = "cardano-bean";
