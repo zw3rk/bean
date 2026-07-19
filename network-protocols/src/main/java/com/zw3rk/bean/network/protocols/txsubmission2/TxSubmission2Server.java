@@ -164,14 +164,27 @@ public final class TxSubmission2Server {
     }
   }
 
+  /**
+   * The HardFork era arm {@code [eraIndex, …]} around a tx on the wire: 1-byte array header + the
+   * 1-byte small-int era index. Stock cardano-nodes (observed 10.7/11.0, all three ZW3RK mainnet
+   * relays, 2026-07-19) advertise the tx {@code SizeInBytes} <em>including</em> this arm — exactly
+   * {@link TxSubmission2#txWireSize} + 2 — while bean's model excludes it (the #127 ledger
+   * accounting). Both are accepted as exact.
+   */
+  private static final long ERA_ARM_OVERHEAD = 2L;
+
   private static void verifyReturnedTx(TxSubmission2Message.TxIdAndSize requested, byte[] tx) {
     if (!Arrays.equals(txIdOf(tx), requested.txId())) {
       throw new ProtocolException("provider returned a tx body with the wrong txid");
     }
     long size = TxSubmission2.txWireSize(tx.length);
-    if (size != requested.size()) {
+    long advertised = requested.size();
+    // Strict equality against the TWO known-correct accountings only (owner call, 2026-07-19):
+    // bean's ledger model, or the stock node's era-arm-inclusive form. Any other delta is a
+    // violation exactly as before.
+    if (advertised != size && advertised != size + ERA_ARM_OVERHEAD) {
       throw new ProtocolException(
-          "provider returned tx size " + size + ", advertised " + requested.size());
+          "provider returned tx size " + size + ", advertised " + advertised);
     }
   }
 
