@@ -30,6 +30,8 @@ import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -131,9 +133,18 @@ public final class LeiosFollow {
    * arrive from both LeiosAnnounce and LeiosBlockNotify; the one with the known (larger) size wins.
    * The fetch worker blocks on {@link #takeFreshest} until work or shutdown. Package-private as a
    * test seam (Regression_197_leios_offerqueue_carrier_pinning).
+   *
+   * <p>#197 (wedge-birth RCA, lode/reports/2026-07-18-197-wedge-birth-rca.md): the fetch worker is
+   * the {@code leios-fetch} <em>virtual</em> thread and idles here in a 200 ms re-check loop — the
+   * exact shape of the Mempool wedge birth, where a vthread's {@code Object.wait} pins its carrier
+   * whenever the JEP 491 preempt-freeze fails (an uncompensated VM-level park). The queue is
+   * therefore guarded by a {@code ReentrantLock} whose {@code Condition} parks via LockSupport —
+   * the designed virtual-thread yield point — never by a monitor wait. Mirrors {@code
+   * Mempool.awaitChange} ({@code 6ca149ab4}).
    */
   static final class OfferQueue {
-    private final Object lock = new Object();
+    private final ReentrantLock lock = new ReentrantLock();
+    private final Condition offered = lock.newCondition();
     private final Map<String, Offer> byHash = new HashMap<>();
     private final BooleanSupplier running;
 
@@ -142,24 +153,30 @@ public final class LeiosFollow {
     }
 
     void add(Offer offer) {
-      synchronized (lock) {
+      lock.lock();
+      try {
         byHash.merge(
             HexFormat.of().formatHex(offer.ebHash()),
             offer,
             (existing, incoming) -> incoming.ebSize() > existing.ebSize() ? incoming : existing);
-        lock.notifyAll();
+        offered.signalAll();
+      } finally {
+        lock.unlock();
       }
     }
 
     /** Block until an offer is available (return the freshest, removing it) or shutdown (null). */
     Offer takeFreshest() {
-      synchronized (lock) {
+      lock.lock();
+      try {
         while (byHash.isEmpty()) {
           if (!running.getAsBoolean()) {
             return null;
           }
           try {
-            lock.wait(200);
+            // Same 200 ms shutdown re-poll cadence as the previous lock.wait(200); an add()
+            // signal still wakes the worker immediately (spurious wakeups re-checked by the loop).
+            offered.awaitNanos(200_000_000L);
           } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return null;
@@ -168,6 +185,8 @@ public final class LeiosFollow {
         Offer best = FreshestFirstFetchPolicy.pickFreshest(byHash.values()).orElseThrow();
         byHash.remove(HexFormat.of().formatHex(best.ebHash()));
         return best;
+      } finally {
+        lock.unlock();
       }
     }
   }
