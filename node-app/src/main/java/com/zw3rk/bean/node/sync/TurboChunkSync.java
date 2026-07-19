@@ -103,6 +103,12 @@ public final class TurboChunkSync {
         byte[] chunk;
         synchronized (lock) {
           while (!ready.containsKey(idx) && failure.get() == null) {
+            // #197 NOTE (audited, deliberately NOT converted): this timed Object.wait is safe ONLY
+            // because run() executes on a PLATFORM thread (TurboChunkSyncMain's main thread) — the
+            // vthread fetchers above never wait here, they only notifyAll. A platform thread's
+            // monitor wait cannot pin an FJP carrier. If run() is ever moved onto a virtual
+            // thread, convert this to the ReentrantLock/Condition pattern first (see
+            // Mempool.awaitChange, 6ca149ab4; RCA lode/reports/2026-07-18-197-wedge-birth-rca.md).
             lock.wait(1000);
           }
           if (failure.get() != null) {

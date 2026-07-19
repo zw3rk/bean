@@ -521,6 +521,13 @@ public final class FromGenesisSync {
                     ak.subList(0, Math.min(15, ak.size())),
                     totalUnits[0]);
               }
+              // #197 NOTE (audited, deliberately NOT converted): this timed Object.wait is safe
+              // ONLY because the store stage runs on a PLATFORM thread (FromGenesisSyncMain's main
+              // thread / FromGenesisLiveMain's dedicated "fg-sync-writer" platform thread) — the
+              // vthread header/fetch workers never wait on `lock`, they only notifyAll. A platform
+              // thread's monitor wait cannot pin an FJP carrier. If run() is ever moved onto a
+              // virtual thread, convert this to the ReentrantLock/Condition pattern first (see
+              // Mempool.awaitChange, 6ca149ab4; RCA lode/reports/2026-07-18-197-wedge-birth-rca.md).
               lock.wait(1000);
             }
             if (failure.get() != null) {
