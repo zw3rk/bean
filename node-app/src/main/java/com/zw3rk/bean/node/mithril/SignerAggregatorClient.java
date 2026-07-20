@@ -59,6 +59,21 @@ interface SignerAggregatorClient {
    */
   SignatureOutcome registerSignatures(String jsonBody) throws IOException;
 
+  /**
+   * The {@link ProtocolMessage} of the newest certificate the aggregator holds for {@code epoch}, if
+   * any. This is the byte-exact source of the epoch's <b>seed parts</b> ({@code
+   * next_aggregate_verification_key} + {@code next_protocol_parameters}): every certificate for an
+   * epoch carries the same seed parts (the seed builder injects them into every message), so a signer
+   * reuses them verbatim rather than recomputing — a recomputation mismatch would sign the wrong
+   * {@code ProtocolMessage} and be rejected (plan §6.4 "ProtocolMessage seed parts" pre-check). The
+   * default is empty (the offline mock has no certificate history); {@link HttpSignerAggregatorClient}
+   * reads {@code GET /certificates}.
+   */
+  default java.util.Optional<ProtocolMessage> latestCertificateMessage(long epoch)
+      throws IOException {
+    return java.util.Optional.empty();
+  }
+
   /** The two success dispositions of a signature registration (HTTP 201 vs 202). */
   enum SignatureOutcome {
     /** 201 — accepted into an open message immediately. */

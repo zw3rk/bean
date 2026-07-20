@@ -84,6 +84,30 @@ final class HttpSignerAggregatorClient implements SignerAggregatorClient {
     };
   }
 
+  @Override
+  public java.util.Optional<ProtocolMessage> latestCertificateMessage(long epoch)
+      throws IOException {
+    // GET /certificates returns full certificates, newest first, each carrying its protocol_message
+    // (verified live against release-preprod: every list item includes message_parts with the seed
+    // parts). Take the newest whose epoch matches — its seed parts are the ones this epoch's message
+    // must carry. A parse failure on a single entry is skipped (never fatal to signing).
+    Object json = getJson("/certificates");
+    if (!(json instanceof java.util.List<?> list)) {
+      return java.util.Optional.empty();
+    }
+    for (Object item : list) {
+      try {
+        MithrilCertificate cert = MithrilCertificate.fromJson(item);
+        if (cert.epoch() == epoch) {
+          return java.util.Optional.of(cert.protocolMessage());
+        }
+      } catch (RuntimeException skip) {
+        // a malformed/other-shaped list entry — keep scanning for a usable one
+      }
+    }
+    return java.util.Optional.empty();
+  }
+
   // --- HTTP -----------------------------------------------------------------------------------
 
   private Object getJson(String path) throws IOException {
