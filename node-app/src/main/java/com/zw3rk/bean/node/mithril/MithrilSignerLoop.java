@@ -74,6 +74,33 @@ public final class MithrilSignerLoop {
 
     /** The open {@code CardanoDatabase} message's seed parts, or empty if none is open to sign. */
     Optional<SeedParts> openCardanoDatabaseMessage(long epoch);
+
+    /**
+     * The <b>σ-equivalence startup gate</b> (OQ-8, {@code lode/plan/bean-native-mithril.md} §3): a
+     * reason to <b>refuse</b> registration for {@code epoch}, or empty to proceed. The live context
+     * returns non-empty (fail-closed, loudly logged) when bean's own stake distribution does not
+     * credit this pool with any stake for the signing epoch — registering then would be futile (the
+     * aggregator's PoolID/stake check rejects it) and, worse, could submit a wrong-stake key whose
+     * AVK diverges from every other signer's. The default proceeds (the offline gate models a
+     * self-consistent σ), so this seam adds no behaviour to the offline path.
+     */
+    default Optional<String> registrationRejectionReason(long epoch) {
+      return Optional.empty();
+    }
+
+    /**
+     * Map bean's <em>observed</em> beacon (the chunk containing bean's settled tip, {@link
+     * BeanMithrilChainObserver}) to the beacon this signer will actually sign + digest. The default
+     * is identity (the offline gate signs the observed beacon against a mock root); the live context
+     * returns the last <b>fully-sealed</b> chunk below the settled tip, because bean's own {@link
+     * MithrilImmutableDigester} can only reproduce a complete chunk's bytes (the open tip chunk is
+     * not yet digestible), so the signed {@code immutable_file_number} and the merkle root stay
+     * coherent. Which sealed beacon the aggregator's open message actually wants (aggregator-
+     * advertised vs signer-observed, OQ-6) is the documented live residual pinned on release-preprod.
+     */
+    default MithrilBeacon signableBeacon(MithrilBeacon observed) {
+      return observed;
+    }
   }
 
   /**
@@ -107,6 +134,8 @@ public final class MithrilSignerLoop {
     REGISTERED,
     /** Registered but the aggregator advertises no CardanoDatabase signing — nothing to do. */
     ENTITY_NOT_ADVERTISED,
+    /** The σ-gate refused registration (bean's stake distribution does not credit this pool). */
+    REGISTRATION_BLOCKED,
     /** Registered; no CardanoDatabase message is open to sign this cycle. */
     NO_OPEN_MESSAGE,
     /** Already signed this beacon this epoch — nothing more to submit. */
@@ -193,6 +222,19 @@ public final class MithrilSignerLoop {
         if (config.requireEntityAdvertised() && !aggregator.features().signs(CARDANO_DATABASE)) {
           return TickOutcome.ENTITY_NOT_ADVERTISED;
         }
+        // σ-equivalence startup gate (OQ-8): never register a key the network's stake distribution
+        // would not back — fail closed and loudly, retry next cycle (the σ may fold into view).
+        Optional<String> reject = context.registrationRejectionReason(epoch);
+        if (reject.isPresent()) {
+          LOG.log(
+              Level.WARNING,
+              () ->
+                  "mithril: NOT registering signer for epoch "
+                      + epoch
+                      + " — σ gate refused: "
+                      + reject.get());
+          return TickOutcome.REGISTRATION_BLOCKED;
+        }
         aggregator.registerSigner(custody.registerSignerBody(epoch, context.currentKesPeriod()));
         registeredEpoch = epoch;
         lastSignedImmutableFile = -1;
@@ -205,7 +247,8 @@ public final class MithrilSignerLoop {
       if (open.isEmpty()) {
         return TickOutcome.NO_OPEN_MESSAGE;
       }
-      MithrilBeacon beacon = observer.beacon();
+      // Sign the beacon bean can coherently digest (the last sealed chunk), not the open tip chunk.
+      MithrilBeacon beacon = context.signableBeacon(observer.beacon());
       if (beacon.immutableFileNumber() == lastSignedImmutableFile) {
         return TickOutcome.ALREADY_SIGNED;
       }
