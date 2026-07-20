@@ -109,9 +109,13 @@ public final class ResidueLedgerStore implements SyncStore {
   private final HeaderNonceFold nonceFold;
   private final Point snapshotPoint;
 
-  // The header hash of the last block advanced, seeded to the snapshot's hash so the FIRST settled
-  // block's prev_hash is checked to link onto S (a real continuity anchor, not just "empty ChainDb
-  // accepts anything").
+  // The header hash of the last block advanced — the continuity anchor the #200 chain-link halt
+  // checks each block's prev_hash against. Seeded from the live ChainDb tip when RESUMING (a prior
+  // turbo pass, or a process restart, already stored some residue), else the snapshot's hash on a
+  // fresh boot (so the FIRST settled block's prev_hash is checked to link onto S — a real anchor,
+  // not just "empty ChainDb accepts anything"). Seeding from the tip on a resume keeps lastHash ==
+  // ChainDb.tip, so the first fetched block (which links onto the tip, not S) is not mis-flagged as
+  // a break.
   private byte[] lastHash;
   private long storedBlocks;
   private long chainLinkViolations;
@@ -128,7 +132,9 @@ public final class ResidueLedgerStore implements SyncStore {
     this.verifier = verifier;
     this.nonceFold = nonceFold;
     this.snapshotPoint = snapshotPoint;
-    this.lastHash = snapshotPoint == null || snapshotPoint.isOrigin() ? null : snapshotPoint.hash();
+    byte[] snapshotAnchor =
+        snapshotPoint == null || snapshotPoint.isOrigin() ? null : snapshotPoint.hash();
+    this.lastHash = chainDb.tip().map(b -> b.hash()).orElse(snapshotAnchor);
   }
 
   @Override
@@ -156,20 +162,41 @@ public final class ResidueLedgerStore implements SyncStore {
               + batchViolations
               + ") — halting turbo before advancing live state; the follower re-validates");
     }
-    // Phase 2 — advance the live nonce, ChainDb, and LSM UTxO in strict chain order.
+    // Phase 2 — advance the live nonce, ChainDb, and LSM UTxO in strict chain order. A chain-link
+    // break HALTS the catch-up BEFORE folding the non-linking block into the nonce/UTxO/store —
+    // symmetric with the witness halt above, and load-bearing: turbo folds these settled headers
+    // into the Praos η the producer forges with, so a gap folded into η (a short/partial/misaligned
+    // fetch that slipped past the fetch guard, or a batch delivered out of continuity) would freeze
+    // or corrupt the epoch nonce = an orphaned epoch (#200; the 2026-07-20 mainnet shadow's
+    // chainLinkViol=80). Settled history NEVER has a real break, so this is a defence, not an
+    // expected path: the follower then re-validates from the last linking tip, exactly as it does
+    // after a witness halt. The linking prefix already folded is consistent (each block linked when
+    // folded), so lastHash / ChainDb.tip stay in lock-step and the resume is clean.
     for (byte[] block : eraTaggedBlocks) {
       Meta m = decodeMeta(block);
       if (lastHash != null && m.prevHash.length > 0 && !Arrays.equals(m.prevHash, lastHash)) {
-        chainLinkViolations++; // a break in continuity from S — diagnostic (never expected settled)
+        chainLinkViolations++;
+        throw new ProtocolException(
+            "settled-residue chain-link break at block "
+                + m.blockNo
+                + " — its prev_hash does not link onto the stored tip; halting turbo before folding"
+                + " the nonce over a gap (the follower re-validates from the tip)");
       }
       // Nonce first (mirrors the follower: header monitor folds before adopt), then store, then
-      // UTxO.
+      // UTxO. Reaching here means m links onto lastHash, so all three advance in lock-step.
       nonceFold.fold(block);
       boolean linked =
           chainDb.addBlock(
               new ChainDb.Block(m.blockNo, m.slot, m.hash, m.prevHash, m.ns8Header, block));
       if (!linked) {
-        chainLinkViolations++; // did not extend the live chain (a gap the follower would re-fetch)
+        // Unreachable given the prev_hash check above (the ChainDb tip == lastHash on the turbo
+        // path), but a defensive halt: never fold the UTxO / advance past a block the ChainDb
+        // refused to link. The nonce was folded just above, so we must stop the whole run here — a
+        // partially-folded block is exactly the corruption we refuse; the follower re-derives η.
+        chainLinkViolations++;
+        throw new ProtocolException(
+            "settled-residue block " + m.blockNo + " did not extend the live ChainDb — halting"
+                + " turbo (the follower re-validates from the tip)");
       }
       utxo.applyBlock(new LedgerPoint(m.slot, m.hash), block);
       lastHash = m.hash;
