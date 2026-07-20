@@ -1,0 +1,302 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.sync;
+
+import com.zw3rk.bean.network.mux.MiniProtocolId;
+import com.zw3rk.bean.network.mux.Mux;
+import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.network.protocols.Tip;
+import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
+import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
+import com.zw3rk.bean.network.protocols.chainsync.EraHeaderPoint;
+import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
+import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.OptionalLong;
+import java.util.function.LongUnaryOperator;
+import java.util.function.Supplier;
+
+/**
+ * TURBO catch-up over the settled residue of a Mithril-snapshot boot
+ * (lode/plan/turbo-snapshot-residue.md).
+ *
+ * <p>A node that boots from a {@code --snapshot} at point <b>S</b> when the network is at tip
+ * <b>T</b> otherwise hands the whole {@code (S, T]} gap to the serial live follower (one core,
+ * per-block libsodium verify). This runs the from-genesis bulk pipeline over the <b>settled</b>
+ * span {@code [S, T−k]} instead — parallel range fetch from the configured peers, reorder buffer,
+ * sharded in-order fold, and cofactored ed25519-dalek <b>batch</b> witness verification (sound:
+ * settled history is torsion-free) — then hands the volatile tail {@code (T−k, T]} back to the
+ * follower, which fetches it serially with full per-header VRF/KES + libsodium verify (turbo
+ * <b>never</b> bulk-fetches the tail).
+ *
+ * <p>Because T advances while turbo runs, the catch-up {@linkplain #catchUpLoop iterates}: after a
+ * pass it re-probes and, if a further unit of blocks has settled, runs again; once the
+ * newly-settled residue is below a unit it hands off. Degrades gracefully to the producer's few
+ * (≥3) relays: it reuses {@link FromGenesisSync}'s per-peer connection cap (2, the turbo A/B
+ * optimum) and its hedge/reconnect machinery, so a peer that dies or does not serve the span
+ * mid-turbo is retried and a short pass hands off what it fetched rather than spinning.
+ */
+public final class TurboResidueCatchUp {
+
+  /** Configuration for one snapshot-residue catch-up. */
+  public record Config(
+      List<FromGenesisSync.Peer> peers,
+      long networkMagic,
+      long byronSlotsPerEpoch,
+      int unitSize,
+      int fetchConnections,
+      long securityParam,
+      int maxPasses) {
+
+    /** Sensible defaults keyed off the network's security parameter and the caller's peer set. */
+    public static Config forNetwork(
+        List<FromGenesisSync.Peer> peers, long networkMagic, long byronSlotsPerEpoch, long k) {
+      // Few-peer degradation: never open more than 2 connections per peer (FromGenesisSync's
+      // MAX_CONNS_PER_PEER, the A/B optimum), so a 3-relay producer runs ~6 parallel fetches —
+      // still
+      // a large win over the serial follower via batch verify + pipelined ranges, without abusing a
+      // thin peer set. A wider pool caps at 32 fetch slots (plenty for the settled residue).
+      int fetchConns = Math.max(1, Math.min(32, peers.size() * 2));
+      return new Config(peers, networkMagic, byronSlotsPerEpoch, 1000, fetchConns, k, 8);
+    }
+  }
+
+  /** The outcome of a catch-up: whether turbo ran, and the block height it handed off at. */
+  public record Result(boolean ran, long snapshotBlockNo, long handoffBlockNo, long blocksStored) {}
+
+  private final Config config;
+
+  public TurboResidueCatchUp(Config config) {
+    this.config = config;
+  }
+
+  /**
+   * Run the settled-residue catch-up, advancing {@code store} from the snapshot point {@code S} to
+   * {@code T−k} (the highest settled boundary the peers confirm while turbo runs). Returns a {@link
+   * Result} whose {@code handoffBlockNo} is where the live follower should pick up. A missing peer
+   * set, an un-discoverable snapshot height, or a sub-unit settled residue is a clean no-op (the
+   * follower does the whole gap) — never a failure.
+   */
+  public Result run(SyncStore store, Point snapshotPoint) {
+    if (config.peers().isEmpty() || snapshotPoint == null || snapshotPoint.isOrigin()) {
+      return new Result(false, 0, 0, 0);
+    }
+    OptionalLong sHeight = discoverSnapshotHeight(snapshotPoint);
+    if (sHeight.isEmpty()) {
+      System.out.println(
+          "[turbo-residue] could not discover the snapshot height from any peer — the follower will"
+              + " catch up the whole residue serially");
+      return new Result(false, 0, 0, 0);
+    }
+    long snapshotBlockNo = sHeight.getAsLong();
+    long handoff =
+        catchUpLoop(
+            snapshotBlockNo,
+            config.securityParam(),
+            config.unitSize(),
+            config.maxPasses(),
+            () -> probeTips(config.peers(), config.networkMagic()),
+            target -> runPass(store, snapshotBlockNo, target));
+    long stored = handoff - snapshotBlockNo;
+    if (stored <= 0) {
+      return new Result(false, snapshotBlockNo, snapshotBlockNo, 0);
+    }
+    System.out.printf(
+        "[turbo-residue] settled catch-up done: snapshot block %d → handoff block %d (%d blocks,"
+            + " chainLinkViol=%d witnessViol=%d) — the follower takes the volatile tail%n",
+        snapshotBlockNo, handoff, stored, store.chainLinkViolations(), store.witnessViolations());
+    return new Result(true, snapshotBlockNo, handoff, stored);
+  }
+
+  /**
+   * The catch-up control flow (pure over its seams — unit-tested with scripted probe/run fakes):
+   * plan the settled span from the peers' tips, run a bulk pass to its boundary, then iterate —
+   * re-probe and re-extend while a further unit of blocks has settled, hand off otherwise. Never
+   * runs a backward pass (the boundary is monotone) and hands off what a short pass fetched rather
+   * than spinning. Bounded by {@code maxPasses} so a fast-racing tip cannot loop forever.
+   *
+   * @param snapshotBlockNo the block height the store resumes from (S's height)
+   * @param k the security parameter (settled/volatile boundary depth, in blocks)
+   * @param unitSize the BlockFetch range unit (a residue below this is not worth a parallel pass)
+   * @param maxPasses the hard cap on turbo passes
+   * @param probeTips fetches the peers' current tips (re-invoked each pass to observe T advancing)
+   * @param runToBoundary runs one bulk pass up to the target boundary height, returning the height
+   *     it actually reached (== target on success, less if peers fell short)
+   * @return the block height to hand off to the serial follower at
+   */
+  static long catchUpLoop(
+      long snapshotBlockNo,
+      long k,
+      int unitSize,
+      int maxPasses,
+      Supplier<List<Tip>> probeTips,
+      LongUnaryOperator runToBoundary) {
+    long boundary = snapshotBlockNo;
+    long lastReached = snapshotBlockNo;
+    boolean first = true;
+    for (int pass = 0; pass < maxPasses; pass++) {
+      SettledResidueSpan.Plan plan =
+          SettledResidueSpan.plan(snapshotBlockNo, probeTips.get(), k, unitSize, boundary);
+      if (first) {
+        if (!plan.turbo()) {
+          return boundary; // degenerate: no full settled unit at all — the follower does it
+        }
+        first = false;
+      } else if (!SettledResidueSpan.shouldReExtend(
+          lastReached, plan.boundaryBlockNo(), unitSize)) {
+        return boundary; // within a unit of live — hand off the volatile tail to the follower
+      }
+      long reached = runToBoundary.applyAsLong(plan.boundaryBlockNo());
+      boundary = SettledResidueSpan.monotoneBoundary(boundary, reached);
+      lastReached = reached;
+      if (reached < plan.boundaryBlockNo()) {
+        return boundary; // a pass fell short (peers did not serve the span) — hand off what we have
+      }
+    }
+    return boundary;
+  }
+
+  /**
+   * Run one bulk pass, advancing {@code store} up to {@code targetBlockNo}. Reuses the full {@link
+   * FromGenesisSync} pipeline bounded to the settled block count (its header stream stops after
+   * that many points, so the volatile tail is never enumerated). Returns the block height reached.
+   */
+  private long runPass(SyncStore store, long snapshotBlockNo, long targetBlockNo) {
+    long current = snapshotBlockNo + store.storedBlocks();
+    long maxBlocks = targetBlockNo - current;
+    if (maxBlocks <= 0) {
+      return current;
+    }
+    FromGenesisSync sync =
+        new FromGenesisSync(
+            config.peers(),
+            config.networkMagic(),
+            config.byronSlotsPerEpoch(),
+            store,
+            config.unitSize(),
+            config.fetchConnections());
+    try {
+      sync.run(maxBlocks);
+    } catch (RuntimeException ended) {
+      // A pass that halts (peers stopped serving, or a batch failed witness verify and the store
+      // halted before advancing live state) hands off what it validated — the follower does the
+      // rest serially. Never propagate: turbo is an optimisation, not a boot dependency.
+      System.out.println(
+          "[turbo-residue] bulk pass ended early: "
+              + ended.getMessage()
+              + " — handing off the "
+              + store.storedBlocks()
+              + " blocks validated so far");
+    }
+    return snapshotBlockNo + store.storedBlocks();
+  }
+
+  /**
+   * Probe the peers' current tips (T). Opens a short-lived ChainSync connection to each configured
+   * peer, intersects at origin (which the peer answers with its tip), and collects the tips that
+   * responded. Peers that fail to connect/handshake are skipped — a thin or partly-dead peer set
+   * still yields a conservative tip from whoever answered.
+   */
+  static List<Tip> probeTips(List<FromGenesisSync.Peer> peers, long networkMagic) {
+    List<Tip> tips = new ArrayList<>();
+    for (FromGenesisSync.Peer peer : peers) {
+      Mux mux = null;
+      try {
+        mux = connect(peer, networkMagic, 8_000);
+        ChainSyncClient cs = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
+        // Intersecting at origin is always found; the reply carries the peer's tip either way.
+        ChainSyncMessage m = cs.findIntersect(List.of(Point.ORIGIN));
+        if (m instanceof ChainSyncMessage.IntersectFound f) {
+          tips.add(f.tip());
+        } else if (m instanceof ChainSyncMessage.IntersectNotFound nf) {
+          tips.add(nf.tip());
+        }
+      } catch (RuntimeException skip) {
+        // a peer that won't answer a tip probe is simply omitted from the conservative tip
+      } finally {
+        closeQuietly(mux);
+      }
+    }
+    return tips;
+  }
+
+  /**
+   * Discover the network block height of the snapshot point S — needed to bound the bulk pass to
+   * the settled block count. Intersects at S on a peer (S is a settled point, so any peer holds
+   * it), consumes the cursor's RollBackward, and reads the first following header: its {@code
+   * block_no} minus one is S's height. If S is already the peer's tip (no following block), S's
+   * height is the tip's block number. Tries each peer until one answers; empty if none does.
+   */
+  OptionalLong discoverSnapshotHeight(Point snapshotPoint) {
+    for (FromGenesisSync.Peer peer : config.peers()) {
+      Mux mux = null;
+      try {
+        mux = connect(peer, config.networkMagic(), 12_000);
+        ChainSyncClient cs = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
+        if (!(cs.findIntersect(List.of(snapshotPoint))
+            instanceof ChainSyncMessage.IntersectFound found)) {
+          continue; // this peer does not hold S — try another
+        }
+        Tip tip = found.tip();
+        if (tip.point().equals(snapshotPoint)) {
+          return OptionalLong.of(tip.blockNo()); // S is the tip — nothing settled to catch up
+        }
+        cs.requestNext(); // the cursor's initial RollBackward to S
+        if (cs.requestNext() instanceof ChainSyncMessage.RollForward rf) {
+          long nextHeight =
+              EraHeaderPoint.fromNs8Header(rf.header(), config.byronSlotsPerEpoch()).blockNo();
+          return OptionalLong.of(nextHeight - 1);
+        }
+        // No following block was streamed (S at tip / peer went quiet) — fall back to the tip.
+        return OptionalLong.of(tip.blockNo());
+      } catch (RuntimeException skip) {
+        // try the next peer
+      } finally {
+        closeQuietly(mux);
+      }
+    }
+    return OptionalLong.empty();
+  }
+
+  private static Mux connect(FromGenesisSync.Peer peer, long networkMagic, int timeoutMs) {
+    Mux mux = Mux.connectTcp(peer.host(), peer.port(), timeoutMs);
+    HandshakeResult hs =
+        HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), networkMagic);
+    if (!(hs instanceof HandshakeResult.Accepted)) {
+      mux.close();
+      throw new IllegalStateException("handshake refused by " + peer + ": " + hs);
+    }
+    return mux;
+  }
+
+  private static void closeQuietly(Mux mux) {
+    if (mux != null) {
+      try {
+        mux.close();
+      } catch (RuntimeException ignored) {
+        // closing on the way out
+      }
+    }
+  }
+
+  /** The peer set this catch-up will use (for logging / callers). */
+  public Optional<List<FromGenesisSync.Peer>> peers() {
+    return config.peers().isEmpty() ? Optional.empty() : Optional.of(config.peers());
+  }
+}

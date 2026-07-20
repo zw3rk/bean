@@ -108,7 +108,7 @@ public final class FromGenesisSync {
   private final AdaptivePeerPool<Peer> pool;
   private final long networkMagic;
   private final long byronSlotsPerEpoch;
-  private final ChainStore store;
+  private final SyncStore store;
   private final int unitSize;
   private final int fetchConnections;
 
@@ -122,7 +122,7 @@ public final class FromGenesisSync {
       List<Peer> peers,
       long networkMagic,
       long byronSlotsPerEpoch,
-      ChainStore store,
+      SyncStore store,
       int unitSize,
       int fetchConnections) {
     if (peers.isEmpty()) {
@@ -142,23 +142,21 @@ public final class FromGenesisSync {
     // and the throughput scoreboard keeps the fast ones; pool.add dedups (only new relays count).
     java.util.concurrent.atomic.AtomicInteger ledgerPeers =
         new java.util.concurrent.atomic.AtomicInteger();
-    store
-        .replay()
-        .onPoolRelays(
-            relays -> {
-              int added = pool.add(LedgerPeerHarvest.dialable(relays));
-              if (added > 0) {
-                int total = ledgerPeers.addAndGet(added);
-                // log the first harvested peer, then every ~100, so it is visible the source is
-                // live
-                if (total - added == 0 || total / 100 > (total - added) / 100) {
-                  System.out.printf(
-                      "[from-genesis] ledger peers: %d on-chain pool relays added to the fetch"
-                          + " pool%n",
-                      total);
-                }
-              }
-            });
+    store.onPoolRelays(
+        relays -> {
+          int added = pool.add(LedgerPeerHarvest.dialable(relays));
+          if (added > 0) {
+            int total = ledgerPeers.addAndGet(added);
+            // log the first harvested peer, then every ~100, so it is visible the source is
+            // live
+            if (total - added == 0 || total / 100 > (total - added) / 100) {
+              System.out.printf(
+                  "[from-genesis] ledger peers: %d on-chain pool relays added to the fetch"
+                      + " pool%n",
+                  total);
+            }
+          }
+        });
   }
 
   /** What one sync run accomplished. */
@@ -527,7 +525,8 @@ public final class FromGenesisSync {
               // vthread header/fetch workers never wait on `lock`, they only notifyAll. A platform
               // thread's monitor wait cannot pin an FJP carrier. If run() is ever moved onto a
               // virtual thread, convert this to the ReentrantLock/Condition pattern first (see
-              // Mempool.awaitChange, 6ca149ab4; RCA lode/reports/2026-07-18-197-wedge-birth-rca.md).
+              // Mempool.awaitChange, 6ca149ab4; RCA
+              // lode/reports/2026-07-18-197-wedge-birth-rca.md).
               lock.wait(1000);
             }
             if (failure.get() != null) {
@@ -570,7 +569,7 @@ public final class FromGenesisSync {
         throw new ProtocolException("from-genesis sync failed: " + t, t);
       }
       return new Result(
-          store.storedBlocks(), store.chainLinkViolations(), store.replay().witnessViolations());
+          store.storedBlocks(), store.chainLinkViolations(), store.witnessViolations());
     } finally {
       for (Mux m : muxes) {
         try {

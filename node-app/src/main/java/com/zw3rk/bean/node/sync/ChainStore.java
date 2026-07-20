@@ -54,7 +54,7 @@ import java.util.Optional;
  *
  * <p>Not thread-safe: drive from one sync thread (the {@link MultiEraReplay} fold is sequential).
  */
-public final class ChainStore {
+public final class ChainStore implements SyncStore {
 
   /** Byron slots per epoch on mainnet/Preprod (the {@code ProtocolConstants.k * 10} schedule). */
   public static final long MAINNET_BYRON_SLOTS_PER_EPOCH = 21600;
@@ -183,5 +183,17 @@ public final class ChainStore {
   /** The underlying validating replay — for its witness/conservation counters. */
   public MultiEraReplay replay() {
     return replay;
+  }
+
+  /** Blocks that carried an invalid vkey witness — the validating replay's counter (SyncStore). */
+  @Override
+  public long witnessViolations() {
+    return replay.witnessViolations();
+  }
+
+  /** Register the ledger-peer relay sink on the validating replay (SyncStore). */
+  @Override
+  public void onPoolRelays(java.util.function.Consumer<List<String>> sink) {
+    replay.onPoolRelays(sink);
   }
 }

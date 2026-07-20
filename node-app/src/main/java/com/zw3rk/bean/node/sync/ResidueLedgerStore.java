@@ -1,0 +1,234 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.sync;
+
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.network.protocols.ProtocolException;
+import com.zw3rk.bean.network.protocols.chainsync.EraHeaderPoint;
+import com.zw3rk.bean.network.protocols.era.Era;
+import com.zw3rk.bean.node.localclient.SnapshotUtxoLsm;
+import com.zw3rk.bean.node.replay.MultiEraReplay;
+import com.zw3rk.bean.storage.ChainDb;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.util.Arrays;
+import java.util.List;
+
+/**
+ * The {@link SyncStore} that TURBO catch-up (lode/plan/turbo-snapshot-residue.md) advances over the
+ * settled residue {@code [S, T−k]} of a snapshot-boot node — the <b>live</b> node's three durable
+ * components, driven from the reused {@link FromGenesisSync} parallel-fetch pipeline:
+ *
+ * <ol>
+ *   <li><b>witnesses</b> — each in-order settled batch is verified with the cofactored
+ *       ed25519-dalek <b>batch</b> verifier ({@link MultiEraReplay} with a batch verifier
+ *       installed). This is the serial follower's dominant cost (per-block libsodium, one core)
+ *       done once, across cores, ~2–3× faster — the whole point of turbo. <b>Sound only for settled
+ *       history</b> (torsion-free): the batch accepts exactly what strict per-verify does. A batch
+ *       that fails verification <b>halts</b> the catch-up <em>before</em> any live state is touched
+ *       (the follower then takes over and re-validates conventionally).
+ *   <li><b>UTxO</b> — each block folds into the live {@link SnapshotUtxoLsm} in chain order (the
+ *       full Conway TxOut fold, idempotent per point). Settled history is linear (no reorg), so
+ *       this reuses the plain forward apply — none of the multi-fork/rollback machinery the
+ *       volatile follower needs.
+ *   <li><b>store</b> — each block appends to the live {@link ChainDb} (raw bytes, keyed by header
+ *       hash, network block number), so the follower resumes from a populated chain and the relay
+ *       can backhaul.
+ * </ol>
+ *
+ * <p><b>Praos nonce — the load-bearing handoff.</b> The follower's leader election needs the epoch
+ * nonce folded through <em>every</em> header S→T−k; advancing the UTxO/store without it would
+ * freeze the nonce at the snapshot epoch and false-reject (or mis-forge on) the live chain. The
+ * <b>single-peer</b> path folds it here per block through the injected {@link HeaderNonceFold} —
+ * the {@code HeaderMonitor}'s per-header fold — so at handoff the nonce sits at T−k where the
+ * follower continues. The <b>multi-peer</b> path, whose nonce lives in per-peer validators, instead
+ * supplies a no-op {@code HeaderNonceFold} here and writes a {@code PraosNonceCheckpoint} at T−k
+ * <em>after</em> the run ({@code TurboResidueNonceCheckpoint}, folding the on-disk chain — so the
+ * handoff is crash-robust rather than coupled to the store apply).
+ *
+ * <p>Not thread-safe — driven from the single {@link FromGenesisSync} store thread.
+ */
+public final class ResidueLedgerStore implements SyncStore {
+
+  /**
+   * Advance the Praos epoch nonce by one settled header (the era-tagged block carries it).
+   * Production wires the single-peer {@code HeaderMonitor}'s per-header fold (decode + fold +
+   * VRF/KES monitor); a no-op is only ever valid in a test that asserts the store/UTxO advance in
+   * isolation.
+   */
+  @FunctionalInterface
+  public interface HeaderNonceFold {
+    void fold(byte[] eraTaggedBlock);
+  }
+
+  /**
+   * Verify a whole settled batch's vkey witnesses, returning the number that failed (0 = all
+   * valid). Production wraps a {@link MultiEraReplay} with the ed25519-dalek batch verifier
+   * installed (sound for settled history) via {@link #batchVerifier(MultiEraReplay)}; a test
+   * supplies a lambda.
+   */
+  @FunctionalInterface
+  public interface WitnessBatchVerifier {
+    long verify(List<byte[]> eraTaggedBlocks);
+  }
+
+  /**
+   * A {@link WitnessBatchVerifier} over a {@link MultiEraReplay} (with a dalek batch verifier
+   * installed for the settled-history fast path). Reuses the proven whole-batch witness pass; its
+   * coin-only fold over an unseeded map is harmless (every input dangles, so no conservation check
+   * runs) and drives the same verified path.
+   */
+  public static WitnessBatchVerifier batchVerifier(MultiEraReplay replay) {
+    return blocks -> {
+      long before = replay.witnessViolations();
+      replay.applyBlocks(blocks);
+      return replay.witnessViolations() - before;
+    };
+  }
+
+  private final ChainDb chainDb;
+  private final SnapshotUtxoLsm utxo;
+  private final WitnessBatchVerifier verifier;
+  private final HeaderNonceFold nonceFold;
+  private final Point snapshotPoint;
+
+  // The header hash of the last block advanced, seeded to the snapshot's hash so the FIRST settled
+  // block's prev_hash is checked to link onto S (a real continuity anchor, not just "empty ChainDb
+  // accepts anything").
+  private byte[] lastHash;
+  private long storedBlocks;
+  private long chainLinkViolations;
+  private long witnessViolations;
+
+  public ResidueLedgerStore(
+      ChainDb chainDb,
+      SnapshotUtxoLsm utxo,
+      WitnessBatchVerifier verifier,
+      HeaderNonceFold nonceFold,
+      Point snapshotPoint) {
+    this.chainDb = chainDb;
+    this.utxo = utxo;
+    this.verifier = verifier;
+    this.nonceFold = nonceFold;
+    this.snapshotPoint = snapshotPoint;
+    this.lastHash = snapshotPoint == null || snapshotPoint.isOrigin() ? null : snapshotPoint.hash();
+  }
+
+  @Override
+  public java.util.Optional<Point> resumePoint() {
+    // Resume the header stream at the live chain tip if we have already stored some residue, else
+    // at
+    // the snapshot point S (a fresh boot ChainDb has no blocks past S yet).
+    return chainDb
+        .tip()
+        .map(b -> Point.at(b.slotNo(), b.hash()))
+        .or(() -> java.util.Optional.ofNullable(snapshotPoint));
+  }
+
+  @Override
+  public void applyAndStore(List<byte[]> eraTaggedBlocks) {
+    // Phase 1 — dalek BATCH witness verification over the whole settled batch (the CPU win). If any
+    // witness is invalid, HALT before touching live state: the follower will re-validate the
+    // residue
+    // conventionally.
+    long batchViolations = verifier.verify(eraTaggedBlocks);
+    if (batchViolations > 0) {
+      witnessViolations += batchViolations;
+      throw new ProtocolException(
+          "settled-residue batch failed witness verification ("
+              + batchViolations
+              + ") — halting turbo before advancing live state; the follower re-validates");
+    }
+    // Phase 2 — advance the live nonce, ChainDb, and LSM UTxO in strict chain order.
+    for (byte[] block : eraTaggedBlocks) {
+      Meta m = decodeMeta(block);
+      if (lastHash != null && m.prevHash.length > 0 && !Arrays.equals(m.prevHash, lastHash)) {
+        chainLinkViolations++; // a break in continuity from S — diagnostic (never expected settled)
+      }
+      // Nonce first (mirrors the follower: header monitor folds before adopt), then store, then
+      // UTxO.
+      nonceFold.fold(block);
+      boolean linked =
+          chainDb.addBlock(
+              new ChainDb.Block(m.blockNo, m.slot, m.hash, m.prevHash, m.ns8Header, block));
+      if (!linked) {
+        chainLinkViolations++; // did not extend the live chain (a gap the follower would re-fetch)
+      }
+      utxo.applyBlock(new LedgerPoint(m.slot, m.hash), block);
+      lastHash = m.hash;
+      storedBlocks++;
+    }
+  }
+
+  @Override
+  public long storedBlocks() {
+    return storedBlocks;
+  }
+
+  @Override
+  public long chainLinkViolations() {
+    return chainLinkViolations;
+  }
+
+  @Override
+  public long witnessViolations() {
+    return witnessViolations;
+  }
+
+  /**
+   * One settled block's chain metadata: network block number, slot, hashes, and the <b>ns8
+   * era-tagged</b> header ({@code [telescopeIndex, #6.24(header)]}) stored in the {@link ChainDb}.
+   */
+  private record Meta(long blockNo, long slot, byte[] hash, byte[] prevHash, byte[] ns8Header) {}
+
+  /**
+   * Extract (blockNo, slot, hash, prevHash, ns8Header) from an era-tagged <b>segwit</b> block. The
+   * snapshot-residue is post-Conway (arm ≥ 2) by construction — a Byron block cannot appear after a
+   * Conway snapshot — so a pre-segwit arm is a hard error rather than a silent skip.
+   *
+   * <p>The header is re-wrapped into the ns8 form the live follower stores ({@code
+   * MultiPeerFollower.ns8Wrap}) rather than the bare {@code eraBlock[0]} Praos header, so every
+   * ChainDb reader — the ChainSync re-serve, {@code chainDbTipView}, and the settled-nonce /
+   * multi-peer #78 checkpoint folds — can {@link
+   * com.zw3rk.bean.network.protocols.chainsync.BlockHeader#decode} it uniformly (a bare
+   * header throws on the era {@code readUInt}). The {@code cardanoBlock} arm (Conway 7) is one
+   * above the ns8 telescope index (Conway 6), so it is converted via {@link Era#forBlockArm}.
+   */
+  private static Meta decodeMeta(byte[] eraTaggedBlock) {
+    CborReader r = new CborReader(MemorySegment.ofArray(eraTaggedBlock));
+    r.readArrayHeader(); // [arm, eraBlock]
+    int arm = (int) r.readUInt();
+    if (arm < 2) {
+      throw new ProtocolException(
+          "unexpected pre-segwit (Byron) block arm " + arm + " in a Conway-snapshot residue");
+    }
+    r.readArrayHeader(); // eraBlock = [header, bodies, witnessSets, aux, invalid?]
+    byte[] bareHeader = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+    EraHeaderPoint p = EraHeaderPoint.fromSegwitHeader(arm, bareHeader);
+    int telescopeIndex = Era.forBlockArm(arm).map(Era::telescopeIndex).orElse(arm);
+    byte[] ns8Header =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(telescopeIndex)
+            .writeCborInCbor(bareHeader)
+            .toByteArray();
+    return new Meta(p.blockNo(), p.slot(), p.headerHash(), p.prevHash(), ns8Header);
+  }
+}
