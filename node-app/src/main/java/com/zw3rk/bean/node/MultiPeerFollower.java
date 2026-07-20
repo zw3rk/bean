@@ -1114,6 +1114,41 @@ public final class MultiPeerFollower {
   private long livenessShedTipVersion = Long.MIN_VALUE;
 
   /**
+   * Partition forge-veto — the <b>delivery-anchored</b> drought clock (distinct from {@link
+   * #lastNetworkDelivery}, which the reconnect cadence <em>rebases on every fire</em>). This anchor
+   * is reset <b>only</b> on a genuine network delivery (a {@code networkDeliveryEpoch} bump) or
+   * when a delivery baseline is first established — <b>never</b> by a partition-watch fire or the
+   * other stall watchdogs. That separation is the whole PROBLEM-2 fix: the reconnect window is
+   * rebased on each fire (so on a self-curing net a single episode yields at most one bar-crossing
+   * and, at the default confirm bar, {@code confirmed} was never set — see {@link
+   * #resolvePartitionConfirmFires} and the follow loop's veto-publish), whereas this clock keeps
+   * growing across fires so the veto's "is the drought still past the bar?" signal is re-evaluated
+   * every tick and stays armed for the <em>whole ongoing partition</em> (first-suspicion → the
+   * curing delivery), not just the fire tick. Null until the first genuine delivery establishes the
+   * baseline.
+   */
+  private volatile NetworkDeliveryStamp vetoDeliveryAnchor;
+
+  /** Test seam: the delivery-anchored veto drought clock (null ⇒ no baseline delivery yet). */
+  NetworkDeliveryStamp vetoDeliveryAnchorStamp() {
+    return vetoDeliveryAnchor;
+  }
+
+  /**
+   * Partition forge-veto baseline (PROBLEM-1 fix): has at least ONE genuine network delivery been
+   * observed since process start? Before any delivery — cold-boot initial catch-up — {@code
+   * lastNetworkDelivery} is unset so the drought would look infinite and spuriously "confirm" a
+   * partition while the node is merely catching up (the live cold-boot false fire). A confirmed
+   * partition means "we WERE delivering, then it stopped"; with no baseline there is nothing to
+   * have stopped, so the veto must never arm. {@code networkDeliveryEpoch} starts at 0 and
+   * increments only on a SWITCHED (peer-fetched) adoption, so {@code > 0} is exactly "≥1 delivery
+   * seen".
+   */
+  boolean networkDeliveryBaselineSeen() {
+    return networkDeliveryEpoch.get() > 0;
+  }
+
+  /**
    * Partition forge-veto: a monotonic counter bumped on every <b>genuine network delivery</b> — a
    * {@code selectAndMaybeSwitch} SWITCHED adoption of peer-fetched blocks (the ONE site at ~L3051,
    * next to the {@link #lastNetworkDelivery} stamp; a self-forged {@code ChainDb.addBlock} append
@@ -1186,17 +1221,56 @@ public final class MultiPeerFollower {
   }
 
   /**
+   * Partition forge-veto <b>arming</b> predicate (the pure PROBLEM-1/PROBLEM-2 decision, extracted
+   * so it is unit-testable without the follow loop). The veto is armed for a leader slot iff ALL
+   * of:
+   *
+   * <ul>
+   *   <li><b>a baseline delivery was seen</b> ({@code baselineSeen}) — never arm during cold-boot
+   *       catch-up before the first genuine network delivery (PROBLEM 1: no baseline ⇒ HEALTHY);
+   *   <li><b>the drought is CURRENTLY past the e⁻⁷ bar</b> ({@code droughtPastBar}, from the
+   *       <em>delivery-anchored</em> clock that keeps growing across reconnect fires) — so the arm
+   *       tracks the ongoing partition every tick and lifts the instant a delivery lands; and
+   *   <li><b>the drought has persisted through ≥ {@code confirmFires} partition-watch fires</b>
+   *       ({@link #networkPartitionConfirmed}) — {@code confirmFires=1} arms on the FIRST
+   *       bar-crossing (during the drought, without waiting for a reconnect to fail); higher values
+   *       are more conservative.
+   * </ul>
+   *
+   * <p>This is the moment the reconnect watchdog first escalates: with {@code confirmFires=1} the
+   * reconnect and the veto arm together, and the arm holds for the whole first-suspicion→delivery
+   * window (the doomed solo forges that outlive a self-curing episode are exactly this window).
+   */
+  static boolean partitionVetoArmed(
+      boolean baselineSeen, boolean droughtPastBar, int consecutiveFires, int confirmFires) {
+    return baselineSeen
+        && droughtPastBar
+        && networkPartitionConfirmed(consecutiveFires, confirmFires);
+  }
+
+  /**
    * Partition forge-veto predicate (the producer's queryable gate input): is a network partition
-   * CONFIRMED — a persistent delivery drought that already survived at least one failed
-   * force-reconnect? Read off the forge thread. False on every non-partition path by construction:
-   * density unconfigured ({@code activeSlotsPerSecond ≤ 0}), no self-forge in the drought, a
-   * sole/majority-producer devnet (the self-calibrating share estimate keeps the network
-   * expectation ≈ 0), a healthy delivering net (the epoch clears the streak), the single-peer
-   * follow path (no MultiPeerFollower), and before the confirmation bar (first-suspicion) — see
-   * {@link #networkPartitionSuspected} and {@link #networkPartitionConfirmed}.
+   * CONFIRMED — a baseline-established delivery drought still past the e⁻⁷ bar that has persisted
+   * through ≥ {@code confirmFires} partition-watch fires? Read off the forge thread. False on every
+   * non-partition path by construction: <b>no delivery baseline yet (cold-boot catch-up — PROBLEM
+   * 1)</b>, density unconfigured ({@code activeSlotsPerSecond ≤ 0}), no self-forge in the drought,
+   * a sole/majority-producer devnet (the self-calibrating share estimate keeps the network
+   * expectation ≈ 0), a healthy delivering net (a genuine delivery lifts it the same tick), the
+   * single-peer follow path (no MultiPeerFollower), and before the confirm bar (first-suspicion at
+   * {@code confirmFires > 1}) — see {@link #partitionVetoArmed}, {@link #networkPartitionSuspected}
+   * and {@link #networkPartitionConfirmed}.
    */
   public boolean isNetworkPartitionConfirmed() {
     return partitionState.confirmed();
+  }
+
+  /**
+   * The network block density ({@code activeSlotsPerSecond}) this follower's partition watch + veto
+   * are gated on (0.0 ⇒ unconfigured ⇒ the veto can never arm). Exposed so the producer's boot-time
+   * partition forge-veto config echo (PROBLEM 3) reports the value the veto actually uses.
+   */
+  public double vetoActiveSlotsPerSecond() {
+    return activeSlotsPerSecond;
   }
 
   /** Torn-free partition evidence (confirmed flag + drought seconds + solo-forge count). */
@@ -1705,10 +1779,12 @@ public final class MultiPeerFollower {
     // height race. Loop-thread-only (like quietStallTipVersion), so a plain local is safe.
     boolean prevFastPeerAhead = false;
     // Partition forge-veto: consecutive partition-watch fires since the last genuine delivery. Each
-    // fire ran a forceReconnectAll that failed to restore delivery; the count crossing
-    // PARTITION_CONFIRM_FIRES confirms a persistent partition (published to partitionState). Kept
-    // follow-loop-local (this loop is single-threaded) so the increment is race-free; the only
-    // cross-thread input is the monotonic networkDeliveryEpoch, remembered here to detect recovery.
+    // fire ran a forceReconnectAll; the count crossing PARTITION_CONFIRM_FIRES arms the veto (a
+    // per-tick partitionState publish, gated on the delivery baseline + the delivery-anchored
+    // drought still being past the bar). Kept follow-loop-local (this loop is single-threaded) so
+    // the increment is race-free; the only cross-thread input is the monotonic
+    // networkDeliveryEpoch,
+    // remembered here to detect recovery (a delivery resets the streak and the veto anchor).
     int consecutivePartitionFires = 0;
     long lastSeenDeliveryEpoch = networkDeliveryEpoch.get();
     while (running.getAsBoolean()) {
@@ -1886,12 +1962,23 @@ public final class MultiPeerFollower {
       // Watched here (not written from the peer thread) so the streak counter stays follow-loop-
       // local and race-free; only the epoch crosses threads.
       long deliveryEpochNow = networkDeliveryEpoch.get();
+      // PROBLEM 1 (cold-boot false fire): the veto may arm ONLY after a genuine network delivery
+      // has
+      // been observed since process start. Before that (initial catch-up) there is no "we WERE
+      // delivering, then it stopped" baseline, so the drought is meaningless for the veto and must
+      // never confirm. networkDeliveryEpoch starts at 0 and bumps only on a SWITCHED (peer-fetched)
+      // adoption, so > 0 is exactly "≥1 delivery seen". (The RECONNECT below is NOT baseline-gated
+      // —
+      // the #197 blind-spot escalation must still break a from-boot all-silent wedge.)
+      boolean deliveryBaseline = deliveryEpochNow > 0;
       if (deliveryEpochNow != lastSeenDeliveryEpoch) {
+        // A genuine NETWORK delivery landed (SWITCHED, peer-fetched — never a self-forge). Restart
+        // BOTH the reconnect streak and the delivery-anchored veto clock; the per-tick publish
+        // below
+        // then lifts the veto at once (the anchor's drought resets to ~0 ⇒ not past the bar).
         lastSeenDeliveryEpoch = deliveryEpochNow;
-        if (consecutivePartitionFires != 0) {
-          consecutivePartitionFires = 0;
-          partitionState = PartitionState.HEALTHY; // delivery back ⇒ lift any forge veto now
-        }
+        consecutivePartitionFires = 0;
+        vetoDeliveryAnchor = new NetworkDeliveryStamp(now, beanTipBlockNoNow);
       }
       NetworkDeliveryStamp delivered = lastNetworkDelivery;
       if (delivered == null
@@ -1907,17 +1994,17 @@ public final class MultiPeerFollower {
         long droughtMillis = now - delivered.atMillis();
         long selfForgedInDrought = beanTipBlockNoNow - delivered.tipBlockNo();
         if (networkPartitionSuspected(droughtMillis, selfForgedInDrought, activeSlotsPerSecond)) {
-          // Each fire's forceReconnectAll below FAILED to restore delivery (the epoch did not bump
-          // between fires — a delivery would have cleared the streak above). Fire 1 is first-
-          // suspicion; fire partitionConfirmFires onward is a CONFIRMED persistent partition. The
-          // producer's forge gate reads this (isNetworkPartitionConfirmed) to skip a solo forge —
-          // deliberately stricter than the reconnect this fire also takes (a false forge-veto
-          // misses
-          // a legitimate block; a false reconnect is cheap).
+          // The reconnect cadence (unchanged): the fire rebases lastNetworkDelivery below, so on a
+          // low-density net a single self-curing episode yields at most ONE bar-crossing here — the
+          // whole reason the OLD confirm bar (which needed ≥confirmFires SEPARATE rebased-drought
+          // fires) never armed the veto. The veto arming is now published from the SEPARATE
+          // delivery-anchored clock (which is NOT rebased here), so confirmFires=1 arms on this
+          // first
+          // bar-crossing and stays armed for the whole ongoing drought.
           consecutivePartitionFires++;
-          boolean confirmed =
-              networkPartitionConfirmed(consecutivePartitionFires, partitionConfirmFires);
-          partitionState = new PartitionState(confirmed, droughtMillis / 1000, selfForgedInDrought);
+          boolean armedNow =
+              partitionVetoArmed(
+                  deliveryBaseline, true, consecutivePartitionFires, partitionConfirmFires);
           System.err.printf(
               "[multipeer] PARTITION: no network-delivered block for %ds while our own forges"
                   + " advanced the tip by %d block(s) (~%.1f network blocks expected over the"
@@ -1929,9 +2016,11 @@ public final class MultiPeerFollower {
               activeSlotsPerSecond * (droughtMillis / 1000.0) - selfForgedInDrought,
               consecutivePartitionFires,
               partitionConfirmFires,
-              confirmed
+              armedNow
                   ? " (partition CONFIRMED — forge veto armed)"
-                  : " (first-suspicion — reconnecting, forge veto not yet armed)");
+                  : !deliveryBaseline
+                      ? " (first-suspicion, no delivery baseline yet — forge veto not armed)"
+                      : " (first-suspicion — reconnecting, forge veto not yet armed)");
           forceReconnectAll();
           // One recovery per drought window: restart this window, and give the tipVersion-keyed
           // watchdogs a fresh window too so the blunt recoveries never stack within a few ticks.
@@ -2002,6 +2091,40 @@ public final class MultiPeerFollower {
         // followed; it never tears down a live bearer.
         lastReconcileAtMillis = 0;
       }
+      // PARTITION FORGE-VETO PUBLISH (PROBLEM 1 + PROBLEM 2) — re-evaluated EVERY tick, and the
+      // SOLE
+      // writer of partitionState. Judge the veto from the delivery-anchored clock (reset only on a
+      // genuine delivery, above — never by a fire), so once the drought crosses the e⁻⁷ bar the
+      // veto
+      // stays armed for the WHOLE ongoing partition (first-suspicion → the curing delivery), not
+      // just
+      // the single fire tick the old set-and-hold caught. Baseline-gated (never arms in cold-boot
+      // catch-up) and lifts the instant a delivery resets the anchor. See partitionVetoArmed.
+      NetworkDeliveryStamp vetoAnchor = vetoDeliveryAnchor;
+      boolean vetoDroughtPastBar = false;
+      long vetoDroughtSeconds = 0L;
+      long vetoSelfForged = 0L;
+      if (deliveryBaseline
+          && vetoAnchor != null
+          && beanTipBlockNoNow != Long.MIN_VALUE
+          && vetoAnchor.tipBlockNo() != Long.MIN_VALUE
+          && beanTipBlockNoNow >= vetoAnchor.tipBlockNo()) {
+        long vetoDroughtMillis = now - vetoAnchor.atMillis();
+        vetoSelfForged = beanTipBlockNoNow - vetoAnchor.tipBlockNo();
+        vetoDroughtSeconds = vetoDroughtMillis / 1000;
+        vetoDroughtPastBar =
+            networkPartitionSuspected(vetoDroughtMillis, vetoSelfForged, activeSlotsPerSecond);
+      }
+      boolean vetoArmed =
+          partitionVetoArmed(
+              deliveryBaseline,
+              vetoDroughtPastBar,
+              consecutivePartitionFires,
+              partitionConfirmFires);
+      partitionState =
+          vetoArmed
+              ? new PartitionState(true, vetoDroughtSeconds, vetoSelfForged)
+              : PartitionState.HEALTHY;
       try {
         Thread.sleep(HEALTH_TICK_MILLIS);
       } catch (InterruptedException e) {
