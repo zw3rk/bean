@@ -1,6 +1,6 @@
 ---
 type: Report
-title: "Fast-restart RCA — the ~28-min producer re-fold is a local-replay gap, not a persistence gap"
+title: "Fast-restart RCA — eliminating the producer restart re-fold (settled residue [part 1] + volatile window [part 2])"
 date: 2026-07-20
 ---
 
@@ -178,3 +178,141 @@ no-ops via the same idempotency guard. This fix does not modify any
 | Rate | ~23 slots/s (network + phase-1) | disk-speed fold (fold-only) |
 | ~28-min residue re-follow | every restart | eliminated; only the `k`-block volatile tail is fetched |
 | σ/η correctness | correct (fresh fold) | correct (same fold, local source) — #157 invariant preserved |
+
+---
+
+# Part 2 — the last-`k` VOLATILE window resume (the residual ~36-min cost)
+
+*Follow-up to #18 (Part 1). Live evidence: ZW3RK mainnet producer node-1,
+2026-07-20, master `587366549` with #18.*
+
+## Symptom — Part 1 fixed the settled residue; the volatile window remained on the network
+
+With #18 live, the boot log shows `SettledSinkReplay` engaging correctly:
+
+```
+↻ fast-restart: replaying the local settled chain [slot 192838212 → tip] into the live UTxO/σ (4385 blocks on disk) — no network re-follow of the settled residue
+```
+
+Yet the restart still took **~36 min**. Measured: after the settled replay the
+CHAIN-STORE tip was `192936446` (the immutable/settled tip = `live − k`), while the
+LIVE tip was `~192983582` — a **~47 k-slot gap** = the last **`k = 2160` blocks**
+(~12 h of mainnet chain). That window was **network-re-followed** at ~20 slots/s
+(`[multipeer] adopted run via relay-3 → tip block … at slot …`) — the dominant
+residual restart cost. #18 stops the sink at the immutable tip and hands the whole
+volatile window to the network follow.
+
+## Proven root cause — the volatile fragment is IN-MEMORY only, discarded on close
+
+Cited to code (not speculation):
+
+1. **The chain store's volatile fragment is not persisted.**
+   `ChainDb.recent` is an in-memory `ArrayDeque<StoredBlock>`. The async settler
+   drains only blocks **> `k`** deep into the `ImmutableDb`; the close-drain
+   (`ChainDb.settleLoop`, "keep draining until `recent.size() <= k`") deliberately
+   leaves the ≤`k` fragment volatile and the javadoc said it is "re-folded from the
+   snapshot on restart". So on shutdown the last `k` blocks are **dropped**, never
+   written to disk.
+
+2. **⇒ the chain-store tip on restart = the immutable (settled) tip.** On reopen
+   `recent` is empty, so `ChainDb.tip()` falls through to `immutable.tip()`
+   (= `live − k`). `recentCheckpoints` (the ChainSync `findIntersect` offer) then
+   only reach the settled tip, so a peer's intersection lands at `live − k` and it
+   serves the entire `(live − k, live]` window as **new** blocks — full re-fetch +
+   phase-1 validation. And `SettledSinkReplay`, walking the unified `ChainDb` read
+   API (`next(null)` → `atNumber(n+1)`), reaches only the settled tip because that
+   is all that is on disk — so `NodeFollower.resumeStart` (= earlier of chain-store
+   tip and sink applied point) resolves to `live − k`.
+
+3. **The volatile blocks are NOT on disk — a persistence gap** (this is the fix
+   point). They were valid, already-adopted local blocks; only the discard-on-close
+   made the follow re-fetch them.
+
+## Fix — persist + reload the volatile fragment (everything else is existing machinery)
+
+The fix is a **storage-layer** change; the consensus/follow path is untouched
+because it already extends automatically once the volatile blocks are on disk:
+
+- **`VolatileFragmentStore`** (new, `storage`): an atomic (temp→`ATOMIC_MOVE`),
+  self-describing sidecar codec for the ≤`k` fragment — `MAGIC/VERSION`, the
+  `anchorHash` (the settled tip it links onto), then the blocks. A corrupt/truncated
+  file decodes to `Optional.empty()` (never throws).
+- **`ChainDb`** gains a nullable `volatileFragmentFile`. `close()` persists the
+  settled-down ≤`k` fragment (after the settler join — `recent` is then quiescent);
+  the constructor **reloads** it (before the settler starts) **iff** it is
+  self-consistent AND `anchorHash == immutable.tip().hash()` AND block-number
+  contiguous with `settledTip + 1` AND ≤`k`. Any failure ⇒ `recent` stays empty
+  (degrade to the network re-follow — a slower restart, never a wrong chain).
+  `FullNodeMain` wires `db/<net>/volatile-fragment` (honors `--db-dir`).
+
+Once `recent` is reloaded, the rest is **unchanged, existing** behaviour:
+
+- `ChainDb.tip()`/`recentCheckpoints` span the **volatile tip**, so `findIntersect`
+  anchors there and the peer serves only blocks minted during downtime.
+- `SettledSinkReplay` (Part 1) walks the whole store, so it now folds the settled
+  residue **and** the reloaded volatile window into the core UTxO/σ sink — advancing
+  it to the volatile tip at disk speed. **This is the extension of #18's replay
+  window from `immutable-tip` to `volatile-tip`.** No `SettledSinkReplay` code
+  change — only its javadoc, which previously assumed an empty fragment.
+- `resumeFor` = `min(chainDbTip, overlayApplied)` = **volatile tip** for both, so
+  the follow fetches only `(volatile-tip, network-tip]`.
+
+## σ / η safety — the seed floor stays at the settled tip
+
+The multi-peer per-peer validators (`PeerHeaderValidator`) are seeded at
+`seedPoint` and fast-forward their η through **local** on-chain headers up to each
+peer's intersection (`MultiPeerFollower.fastForwardToAnchor` →
+`trustedHeaderStream(chainDb::next, seedHash, anchorHash)`). On the snapshot path
+`seedPoint` is the **#78 nonce checkpoint at the settled tip** — a durable,
+never-rolled-back point. This fix **does not move the seed**: with the volatile
+window reloaded, the validator fast-forwards its η from the settled-tip seed through
+the reloaded volatile headers (from **local disk**, no network) up to the volatile
+tip, exactly the fold a continuously-running node performed — **byte-identical η**.
+Because the seed floor stays at the settled tip, the seed remains a valid reorg
+floor: any legitimate reorg is < `k` deep (Ouroboros common prefix), hence **above**
+the settled tip, so it is fast-forwardable and reconcilable exactly as before.
+
+## Reorg-during-downtime safety
+
+The reloaded volatile chain is the chain bean **held** at shutdown; it is a resume
+point, not a claim of canonicity. If the network reorged into the last-`k` window
+while bean was down, the follow heals it with the **existing** path:
+`findIntersect` (over `recentCheckpoints`, which span the volatile fragment) returns
+the deepest **common** ancestor — in `[settled-tip, volatile-tip]`, above the seed
+floor — the per-peer validator fast-forwards to it from the settled-tip seed, and
+`ReorgCoordinator` rolls the chain **and** the sink back to it and switches to the
+peer's branch (rolling η back via `PeerHeaderValidator.rollbackTo`'s bounded
+undo-log). A roll deeper than `k` (below the settled tip) is still refused — the
+reload never widens the accepted-rollback set (verified:
+`ChainDbVolatileResumeTest.aReloadedFragmentReorgsFromTheDiskResumedTip`).
+
+## Test evidence
+
+- `ChainDbVolatileResumeTest` (`storage`): the ≤`k` fragment survives close/reopen
+  byte-exactly and the tip resumes at the **volatile** tip; a stale (non-anchoring)
+  sidecar, a corrupt sidecar, and the no-sidecar case all fall back safely to the
+  settled tip; a reorg into the reloaded window rolls back correctly with the settled
+  tip as the floor.
+- `Regression_fast_restart_volatile_window_resumed_from_disk` (`node-app`): after a
+  real close/reopen with the sidecar, `SettledSinkReplay` folds **all four** local
+  blocks (settled + volatile) and the sink reaches the volatile tip **byte-identical**
+  to a continuously-folding control node; `resumeFor` flips from the snapshot to the
+  **volatile tip**. The paired control (no sidecar) folds only the settled 2 and stops
+  at the settled tip — pinning the sidecar as the load-bearing difference.
+- `nix develop -c gradle :storage:check :node-app:check` — green.
+
+## Operational impact (Part 2)
+
+| | #18 alone (Part 1) | + Part 2 (this) |
+|---|---|---|
+| Restart catch-up of the last `k` | network re-fetch `(tip−k, tip]` (~20 slots/s ⇒ ~36 min) | local disk replay + fold; only downtime blocks fetched |
+| Chain-store tip on restart | settled tip (`live − k`) | **volatile (pre-restart) tip** (`~live`) |
+| Sink applied tip after boot replay | settled tip | **volatile tip** (SettledSinkReplay window extended) |
+| σ/η | correct to settled tip; volatile window re-derived over network | correct to volatile tip, byte-identical, from local disk |
+| Expected restart time | ~36 min | **minutes** (only genuinely-new blocks from the network) |
+
+**Crash-safety scope.** Persistence is on clean `close()` (the `node-shutdown`
+hook, SIGTERM). A `SIGKILL`/OOM-kill skips it ⇒ the reload finds no/stale sidecar
+and degrades to the network re-follow (the pre-fix behaviour — no regression).
+Incremental crash-safe persistence of the fragment is a possible future robustness
+enhancement.
