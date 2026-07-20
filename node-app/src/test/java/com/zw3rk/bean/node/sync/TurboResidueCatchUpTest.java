@@ -90,9 +90,37 @@ final class TurboResidueCatchUpTest {
   }
 
   @Test
-  void doesNotReExtendForASubUnitAdvance() {
-    // T advances only 500 blocks during turbo (< unit) — hand off; the follower does the sub-unit
-    // tail plus the volatile window.
+  void extendsToTheLatestTipNotTheInitialOneWhenTAdvancesMidCatchUp() {
+    // Defect 2 (#200): the network tip advances WHILE turbo runs. The re-extend loop must re-probe
+    // and keep extending the settled span to the CURRENT T−k, so the handoff lands within k of the
+    // LATEST tip — not stranded at the FIRST T−k, which would leave the follower up to unit+k blocks
+    // behind (the "~44k slots short of the live tip" the 2026-07-20 mainnet shadow observed). Tip
+    // 100_000 → 100_600 → 101_000 → static.
+    long latest = 101_000;
+    AtomicInteger passes = new AtomicInteger();
+    long handoff =
+        TurboResidueCatchUp.catchUpLoop(
+            90_000,
+            K,
+            UNIT,
+            8,
+            scriptedTips(
+                List.of(
+                    List.of(tip(100_000)), List.of(tip(100_600)), List.of(tip(101_000)))),
+            target -> {
+              passes.incrementAndGet();
+              return target;
+            });
+    assertEquals(latest - K, handoff, "the handoff tracks the LATEST T−k, not the initial one");
+    assertTrue(latest - handoff <= K, "the handoff is within k of the latest live tip");
+  }
+
+  @Test
+  void reExtendsForASubUnitAdvanceToTrackTheAdvancingTip() {
+    // Defect 2 (#200): even a sub-unit advance (< one fetch unit) is now tracked — turbo re-extends
+    // to the current T−k so the handoff stays within k of the live tip. Pre-fix a sub-unit advance
+    // was left to the serial follower, stranding the handoff up to unit+k behind. T advances 500
+    // (< unit), then is static.
     AtomicInteger passes = new AtomicInteger();
     long handoff =
         TurboResidueCatchUp.catchUpLoop(
@@ -105,8 +133,8 @@ final class TurboResidueCatchUpTest {
               passes.incrementAndGet();
               return target;
             });
-    assertEquals(100_000 - K, handoff);
-    assertEquals(1, passes.get(), "no second pass for a sub-unit advance");
+    assertEquals(100_500 - K, handoff, "hand off at the advanced T−k — the sub-unit tail is tracked");
+    assertEquals(2, passes.get(), "a second pass fetches the sub-unit settled tail");
   }
 
   @Test

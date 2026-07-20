@@ -45,8 +45,8 @@ import java.util.Optional;
  *       fetched.
  *   <li>{@link #worthTurbo} — a residue below one BlockFetch range unit is skipped (the follower
  *       handles the trivial tail; spinning up the parallel pipeline for &lt; a unit is pointless).
- *   <li>{@link #shouldReExtend} — if T advanced by ≥ a unit while TURBO ran, run another pass; when
- *       the new settled blocks fall below a unit, hand off to the serial follower.
+ *   <li>{@link #shouldReExtend} — if T advanced while TURBO ran (any new settled blocks), run
+ *       another pass so the handoff tracks the current {@code T−k}; a static tip hands off.
  * </ul>
  *
  * <p>All static and pure over its inputs — no I/O, trivially unit-testable. The block-exact
@@ -133,12 +133,17 @@ public final class SettledResidueSpan {
   }
 
   /**
-   * Whether to run another TURBO pass after one reached {@code reachedBoundary}: only if a fresh
-   * probe's boundary is at least a full unit beyond it (T advanced mid-turbo by enough to be worth
-   * a parallel pass). A smaller advance is left to the serial follower — the volatile tail is its
-   * job anyway.
+   * Whether to run another TURBO pass after one reached {@code reachedBoundary}: whenever a fresh
+   * probe's settled boundary is <b>any</b> amount beyond it (T advanced mid-turbo, so more history
+   * has settled). Tracking every forward advance — not only a full unit — keeps the handoff at the
+   * <b>current</b> {@code T−k}, i.e. within k of the LATEST live tip. Handing off after only a
+   * {@code ≥ unit} advance left the boundary at a stale early {@code T−k}, up to a whole unit + k
+   * behind the tip that kept advancing (Defect 2, #200 — the "~44k slots short of tip" the
+   * 2026-07-20 mainnet shadow saw). The boundary is monotone ({@link #monotoneBoundary}) so a
+   * regressed probe never re-extends, and the caller's {@code maxPasses} bounds a fast-racing tip;
+   * a static tip (no new settled blocks) stops the loop.
    */
-  public static boolean shouldReExtend(long reachedBoundary, long freshBoundary, int unitSize) {
-    return freshBoundary - reachedBoundary >= unitSize;
+  public static boolean shouldReExtend(long reachedBoundary, long freshBoundary) {
+    return freshBoundary > reachedBoundary;
   }
 }

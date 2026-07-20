@@ -147,17 +147,22 @@ final class SettledResidueSpanTest {
   // --- iterate / re-extend when T advanced mid-turbo --------------------------------------------
 
   @Test
-  void reExtendsWhenTheTipAdvancedByAtLeastAUnit() {
-    // Turbo reached boundary 97_840; the network advanced so a fresh boundary is 99_000 — a full
-    // unit more is now settled ⇒ run another pass.
-    assertTrue(SettledResidueSpan.shouldReExtend(97_840, 99_000, 1000));
+  void reExtendsForAnyForwardAdvanceToTrackTheTip() {
+    // Defect 2 (#200): track the advancing tip — re-extend on ANY forward advance of the settled
+    // boundary (a full unit, OR a sub-unit tail), so the handoff reaches the CURRENT T−k (within k
+    // of the live tip). Handing off after only a ≥unit advance stranded the boundary at a stale
+    // early T−k, up to unit+k behind the tip that kept advancing.
+    assertTrue(SettledResidueSpan.shouldReExtend(97_840, 99_000), "a full-unit advance re-extends");
+    assertTrue(
+        SettledResidueSpan.shouldReExtend(97_840, 98_340), "and a sub-unit advance re-extends too");
   }
 
   @Test
-  void doesNotReExtendForLessThanAUnitOfNewSettledBlocks() {
-    // Only 500 new settled blocks (< unit) — hand off to the serial follower rather than spin up
-    // another turbo pass for a sub-unit tail.
-    assertFalse(SettledResidueSpan.shouldReExtend(97_840, 98_340, 1000));
-    assertFalse(SettledResidueSpan.shouldReExtend(97_840, 97_840, 1000), "no advance ⇒ hand off");
+  void doesNotReExtendWhenTheBoundaryIsStaticOrRegressed() {
+    // Only a static boundary (no new settled blocks) — or a regressed probe — hands off; turbo has
+    // caught the settled frontier up to the current tip.
+    assertFalse(SettledResidueSpan.shouldReExtend(97_840, 97_840), "no advance ⇒ hand off");
+    assertFalse(
+        SettledResidueSpan.shouldReExtend(97_840, 96_000), "a lower fresh boundary never re-extends");
   }
 }
