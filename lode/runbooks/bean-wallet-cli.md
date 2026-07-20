@@ -1,19 +1,21 @@
 ---
 type: Runbook
-title: bean-wallet headless CLI (send / braid / pool)
-date: 2026-07-17
+title: bean-wallet headless CLI (send / braid / balance / pool)
+date: 2026-07-20
 ---
 
-# bean-wallet headless CLI — send, braid, pool
+# bean-wallet headless CLI — send, braid, balance, pool
 
 The unified ops CLI over bean's own N2C stack: `send` (single payment), `braid`
 (a pre-computed chain of self-payments — the load-gen shape for the forge
-land-proof), and `pool reregister` (the proven pool-update flow, namespaced).
-Closes the tooling gap that bit twice (the Dijkstra-capable `/tmp/leios-cli`
-evaporated on reboot; pool registrations were blocked on it): bean-wallet is
-**era-agnostic** — txs are built Conway-shaped and a Dijkstra tip reshapes them
-at mempool admission, so this works on magic-164 where a stock cardano-cli
-cannot.
+land-proof), `balance` (a read-only UTxO/lovelace query over one or more
+addresses in a single node connection), and `pool reregister` (the proven
+pool-update flow, namespaced). Closes the tooling gap that bit twice (the
+Dijkstra-capable `/tmp/leios-cli` evaporated on reboot; pool registrations were
+blocked on it): bean-wallet is **era-agnostic** — txs are built Conway-shaped
+and a Dijkstra tip reshapes them at mempool admission, so this works on
+magic-164 where a stock cardano-cli cannot (a stock `cardano-cli` errors
+`"Dijkstra is not yet supported"`).
 
 Source: `bean-wallet/src/main/java/com/zw3rk/bean/wallet/cli/`
 (`WalletCliMain` dispatch, `PaymentTxBuilder` pure build+sign, `BeanNodeSession`
@@ -85,6 +87,52 @@ Verify landing on the node: watch for `⚒️ block N carried M tx(s)` in the no
 log, and re-run a UTxO query — the final chain output (and the per-hop
 `--amount` payments) live at `--addr`, the intermediate chain outputs spent.
 
+## balance — read-only UTxO/lovelace query (single or many addresses)
+
+```sh
+# one address
+nix develop -c gradle :bean-wallet:cli --console=plain --offline --args="balance \
+  --socket /tmp/leios.sock --magic 164 \
+  --addr addr_test1..."
+
+# several addresses in one call (repeat --addr), plus the per-UTxO breakdown
+nix develop -c gradle :bean-wallet:cli --console=plain --offline --args="balance \
+  --socket /tmp/leios.sock --magic 164 \
+  --addr addr_test1vq06amqepfyc70ulay23rj08dvfvqltafuj3sn2nvvzrj7g96tj2v \
+  --addr addr_test1vzyz3... \
+  --utxos"
+
+# all N leios pool addresses in one call, from a file (one bech32 per line,
+# blank lines and '#' comments ignored) — the reason this verb exists
+nix develop -c gradle :bean-wallet:cli --console=plain --offline --args="balance \
+  --socket /tmp/leios.sock --magic 164 --addr-file /tmp/keys/leios-pool-addrs.txt"
+```
+
+Usage:
+
+```
+balance --socket <path> --magic <n>
+        ( --addr <bech32> [--addr <bech32> ...] | --addr-file <path> )
+        [--utxos]
+```
+
+Opens **one** node connection and queries each address's UTxOs over N2C
+(`session.utxosAt`, same query `send`/`braid` use). Prints one line per
+address (`addr <bech32>: <N> UTxO(s), total <ADA>`), optionally the UTxOs
+themselves under `--utxos` (`  <txidHex>#<ix>  <ADA>`), then a grand total
+(`TOTAL <M> address(es), <K> UTxO(s), <ADA>`). An address with no UTxOs is
+**not** an error — it reports `0 UTxO(s), total 0.000000 ADA`. `--addr` is
+repeatable and combines with `--addr-file`; at least one address (from either
+source) is required, else a usage error (exit 1). A malformed bech32 anywhere
+in the list also fails before any query is issued (exit 1) — addresses are
+decoded up front, matching `send`/`braid`.
+
+Read-only: `balance` never builds, signs, or submits a transaction, and (like
+`UtxoParser`) reports **lovelace only** — native assets in a UTxO's multiasset
+map are not summed. Exit codes: 0 ok, 1 usage/decode error (no node connection
+is ever opened when an argument is bad — see `never()` in
+`WalletCliMainTest`).
+
 ## pool — stake-pool operations
 
 `pool reregister` delegates mechanically to the proven `PoolRegMain` flow (the
@@ -100,6 +148,12 @@ Flags + the full method (metadata hash, relays, owner keys, verification):
 
 ## History
 
+- 2026-07-20: added the `balance` verb — closes the gap where the only way to
+  read a balance was to abuse `braid --dry-run` for its side-effect balance
+  print, and `send`/`braid` only ever look at one `--from`/`--addr`. `balance`
+  accepts many addresses (`--addr` repeated and/or `--addr-file`) over a
+  single node connection, so all N leios pool addresses can be queried in one
+  call instead of N separate `braid --dry-run` invocations.
 - 2026-07-17: **first live braid smoke on Musashi (magic 164)** — a 4-tx braid
   from the BEAN1 frontier (`addr_test1vq06amqepfyc70ulay23rj08dvfvqltafuj3sn2nvvzrj7g96tj2v`,
   vkey→addr binding verified `1faeec19…3979` before signing), amount 2 ADA,
