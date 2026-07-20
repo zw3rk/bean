@@ -468,17 +468,16 @@ forge_prepare <- function(csv, dcsv = NULL, ocsv = NULL, rcsv = NULL, rdcsv = NU
     # denominator (the exact defect that let the follow-back report ~0%). We also surface the source
     # and, when present, the superseded follow-back number LABELLED unreliable. Absent authoritative
     # CSV ⇒ the decided-basis "N/M decided landed · win%…" subtitle (pending never in the denominator).
+    # COMPACT PDF subtitle (fits the panel width): rate · counts · recent-N · ewma. The source
+    # attribution and the superseded follow-back number stay in the width-free verbose CONSOLE line
+    # below (they overflowed the subtitle and got truncated).
+    subtitle_fmt <- "rate %.0f%% (landed %d, pending %d, decided %d)  ·  recent-%d %.0f%%  ·  ewma %.0f%%"
     if (!is.null(authoritative)) {
-      land_rate <- sprintf(paste0(
-        "on-chain win rate: %.0f%% (landed %d / decided %d)  ·  pending %d  ·  recent-%d %.0f%%  ·  ",
-        "ewma %.0f%%  ·  source: authoritative oracle (#150/#152)"),
-        win_decided, nl, decided, nfo - decided, RECENT_DISP_N, recent_rate, ewma_rate)
-      if (!is.null(followback_rate)) land_rate <- paste0(
-        land_rate, "  ·  follow-back ", followback_rate, " (unreliable — superseded)")
+      land_rate <- sprintf(subtitle_fmt,
+        win_decided, nl, nfo - decided, decided, RECENT_DISP_N, recent_rate, ewma_rate)
     } else {
-      land_rate <- sprintf(
-        "on-chain: %d/%d decided landed  ·  win %.0f%%  ·  recent-%d %.0f%%  ·  ewma %.0f%%",
-        nl, decided, win_decided, RECENT_DISP_N, recent_rate, ewma_rate)
+      land_rate <- sprintf(subtitle_fmt,
+        win_decided, nl, nfo - decided, decided, RECENT_DISP_N, recent_rate, ewma_rate)
     }
     if (verbose && !is.null(authoritative)) cat(sprintf(paste0(
       "\nforge win rate (authoritative): %.0f%% (landed %d / decided %d)  ·  pending %d",
