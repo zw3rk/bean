@@ -23,6 +23,8 @@ import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.node.localclient.LocalStateQueryDispatcher;
 import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.math.BigInteger;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
@@ -31,51 +33,50 @@ import org.junit.jupiter.api.Test;
 
 /**
  * Regression: {@code cardano-cli query tip}'s client-computed {@code syncProgress} must read
- * ~100.00 for a mainnet/preprod node genuinely at tip, not ~67-69% or some other Byron-skewed
- * fraction.
+ * ~100.00 for a mainnet/preprod node genuinely at tip — not the ~67.72% the live ZW3RK mainnet
+ * producer reported at tip on 2026-07-20.
  *
- * <p>{@code syncProgress} is <b>entirely client-side</b> (bean serves no such field itself — {@code
- * grep syncProgress} over the Java sources returns nothing): cardano-cli's {@code query tip} fires
- * {@code GetSystemStart} + {@code GetInterpreter} (era history) + {@code GetChainPoint}, then
- * computes (verified against the local {@code cardano-cli} checkout, {@code
- * Cardano.CLI.EraBased.Query.Run}):
+ * <p><b>Root cause — {@code Bound.time} is PICOSECONDS, not seconds.</b> {@code syncProgress} is
+ * <b>entirely client-side</b> (bean serves no such field — {@code grep syncProgress} over the Java
+ * sources is empty): {@code query tip} fires {@code GetSystemStart} + {@code GetInterpreter} (era
+ * history) + {@code GetChainPoint}, then computes (verified against the local checkouts, {@code
+ * Cardano.CLI.EraBased.Query.Run.percentage} + {@code Cardano.Api.Query.getProgress} + {@code
+ * Ouroboros.Consensus.HardFork.History.Qry.slotToWallclock}):
  *
  * <pre>{@code
- * tipTime  = getProgress(tipSlot, eraHistory)          -- Qry.slotToWallclock, RelativeTime seconds
- * nowTime  = now - systemStart                          -- RelativeTime seconds
+ * tipTime  = eraStart.time + (tipSlot - eraStart.slot) * eraSlotLength   -- first era whose guards hold
+ * nowTime  = now - systemStart
  * percentage = min(tipTime + tolerance(600s), nowTime) / nowTime * 100
  * }</pre>
  *
- * <p>This test reproduces that exact formula (era-list walk = {@code
- * Ouroboros.Consensus.HardFork.History.Qry}'s {@code evalExprInEra}/{@code runQuery}: try each
- * served {@code EraSummary} in order, linear-interpolate {@code time = eraStart.time + (slot -
- * eraStart.slot) * slotLength}, and only accept it if it is within a bounded era's end) driven by
- * bean's <em>actually served</em> {@code GetSystemStart}/{@code GetInterpreter} bytes — not a
- * hand-approximation — so a regression in either query is caught here even though neither carries a
- * {@code syncProgress} field of its own.
+ * <p>A {@code Bound}'s {@code time} is a {@code RelativeTime}, whose CBOR instance is {@code toCBOR .
+ * nominalDiffTimeToSeconds} — a {@code Pico} ({@code Data.Fixed E12}) whose {@code ToCBOR (Fixed a)}
+ * emits the <b>raw mantissa integer, i.e. picoseconds</b> (cardano-slotting {@code Time.hs}:79-87 +
+ * cardano-binary {@code ToCBOR.hs}:499). bean wrote {@code Bound.time} as a plain integer of
+ * <em>seconds</em>, so cardano-cli's {@code fromCBOR :: Pico} divides it by {@code 1e12} — mainnet's
+ * Byron→Shelley boundary {@code 89,856,000 s} reads as {@code 0.00009 s}, collapsing the whole
+ * 208-epoch Byron era to zero wall-clock. The tip's wall-clock then omits Byron's {@code 89,856,000
+ * s} and equals only the Shelley-relative slots {@code 188,464,691 s}, giving {@code 188.46M /
+ * 278.32M ≈ 67.72%}. (Contrast {@code EraParams.slotLength}, a {@code SlotLength} encoded as a plain
+ * integer of <em>milliseconds</em> — bean got that one right.)
  *
- * <p><b>Root cause of the live ~67.69% mainnet reading (2026-07-19):</b> reproducing the exact
- * figure requires the <i>pre</i>-fix {@code interpreter()} (a single Preview-shaped, uniformly-1s-
- * per-slot era history for every network — fixed on master by commit 160876a6a, 2026-06-13,
- * "node-app: per-network N2C era-history so query tip reports the right epoch"); driving that shape
- * with the real ZW3RK mainnet golden slot below (192,908,848 @ 2026-07-19T15:32:19Z, the same
- * golden pair {@link Regression_mainnet_byron_slot_offset} pins) reproduces ~69.3% — so the live
- * number reflects a deployed binary that predates that fix. <b>This regression instead targets the
- * smaller defect still live on master at the time of writing:</b> {@code
- * LocalStateQueryDispatcher.systemStart()} hand-rolled its own per-network genesis-instant table
- * instead of reusing {@link SlotTime#forNetwork} — wrong for Mainnet (missing the
- * 2017-09-23T21:44:51Z time-of-day, ~78,291s short, so `syncProgress` at tip asymptotes to ~99.97%
- * and never reads a clean 100.00) and wrong for PreProd (used the Byron→Shelley *transition*
- * instant 2022-06-21T00:00:00Z — absolute slot 86,400 — as if it were genesis, 20 days late vs the
- * real 2022-06-01T00:00:00Z). The fix reuses {@link SlotTime#forNetwork} for {@code
- * GetSystemStart}, the same Byron-aware genesis source {@code interpreter()} already derives its
- * era boundaries from (via {@code EpochSchedule}) — one genesis-time source, not two.
+ * <p><b>Why the prior regression missed it:</b> its {@code decodeEraSummaries} read {@code
+ * Bound.time} with {@code readUInt} as <em>seconds</em> — the same wrong unit bean encoded it with —
+ * so the {@code 1e12} error cancelled on both sides and it read a false {@code 100.00}. The prior
+ * "fix" ({@code a5a93574c}, ms→s) is cosmetic to this symptom: {@code 89,856,000} and {@code
+ * 89,856,000,000} <em>both</em> read as {@code ~0} after the {@code 1e12} divide. This regression
+ * therefore decodes {@code Bound.time} the way cardano-cli actually does — as PICOSECONDS (a bare
+ * uint, or a tag-2 bignum once it exceeds {@code 2^64}: mainnet's {@code 8.9856e19 ps}) — so it
+ * fails on the seconds encoding (reproduces ~67.72%) and passes only on the picosecond fix.
  */
 final class Regression_n2c_syncprogress_byron_prefix {
 
   private static final long MAINNET_MAGIC = 764_824_073L;
   private static final long PREPROD_MAGIC = 1L;
   private static final long PREVIEW_MAGIC = 2L;
+
+  /** Picoseconds per second — the {@code Pico}/{@code Fixed E12} resolution {@code Bound.time} uses. */
+  private static final BigInteger PICOS_PER_SEC = BigInteger.valueOf(1_000_000_000_000L);
 
   private static byte[] hex(String s) {
     s = s.replace(" ", "");
@@ -108,6 +109,28 @@ final class Regression_n2c_syncprogress_byron_prefix {
     return dayStartEpochSec + picosOfDay / 1_000_000_000_000L;
   }
 
+  /**
+   * Decode a {@code Bound.time} exactly as cardano-cli does: {@code RelativeTime}'s CBOR is an
+   * integer of PICOSECONDS (a {@code Pico}/{@code Fixed E12} mantissa) — a bare uint for small
+   * values, a tag-2 bignum once it exceeds {@code 2^64} (mainnet's Shelley boundary, {@code
+   * 89,856,000 s = 8.9856e19 ps}). Returns whole seconds (bean's boundaries are integer seconds, so
+   * the picosecond value is always an exact multiple of {@code 1e12}).
+   */
+  private static long decodeBoundTimeSeconds(CborReader r) {
+    BigInteger picos;
+    if (r.peekMajorType() == 6) { // tag → positive bignum
+      long tag = r.readTag();
+      if (tag != 2) {
+        throw new IllegalStateException("Bound.time: expected positive-bignum tag 2, got " + tag);
+      }
+      byte[] be = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      picos = new BigInteger(1, be); // unsigned big-endian magnitude
+    } else {
+      picos = BigInteger.valueOf(r.readUInt());
+    }
+    return picos.divide(PICOS_PER_SEC).longValueExact();
+  }
+
   /** Decode the {@code Summary} (list of {@code EraSummary}) GetInterpreter returns. */
   private static List<EraSummary> decodeEraSummaries(byte[] cbor) {
     CborReader r = new CborReader(MemorySegment.ofArray(cbor));
@@ -116,7 +139,7 @@ final class Regression_n2c_syncprogress_byron_prefix {
     for (long i = 0; i < n; i++) {
       r.readArrayHeader(); // EraSummary [start, end, params]
       r.readArrayHeader(); // start Bound [time, slot, epoch]
-      long startTime = r.readUInt();
+      long startTime = decodeBoundTimeSeconds(r); // PICOSECONDS on the wire — cardano-cli's decode
       long startSlot = r.readUInt();
       r.readUInt(); // startEpoch — unused by slotToWallclock
       Long endTime = null;
@@ -125,7 +148,7 @@ final class Regression_n2c_syncprogress_byron_prefix {
         r.readNull(); // EraUnbounded
       } else {
         r.readArrayHeader(); // end Bound
-        endTime = r.readUInt();
+        endTime = decodeBoundTimeSeconds(r);
         endSlot = r.readUInt();
         r.readUInt(); // endEpoch
       }
@@ -181,14 +204,25 @@ final class Regression_n2c_syncprogress_byron_prefix {
   }
 
   @Test
+  void mainnetShelleyBoundaryTimeIsEncodedInPicoseconds() {
+    // The sharpest lock: bean's served mainnet Byron→Shelley boundary Bound.time must equal
+    // 89,856,000 s × 1e12 = 89,856,000,000,000,000,000 ps (a tag-2 bignum, > 2^64) — NOT the plain
+    // integer 89,856,000 (seconds) the pre-fix writeEraSummary emitted. This is exactly the wire
+    // value cardano-slotting's `toCBOR . nominalDiffTimeToSeconds` produces for RelativeTime.
+    List<EraSummary> eras =
+        decodeEraSummaries(new LocalStateQueryDispatcher(MAINNET_MAGIC).answer(GET_INTERPRETER));
+    assertEquals(2, eras.size(), "mainnet era history is Byron + Shelley");
+    long boundarySec = 4_492_800L * 20L; // 89,856,000
+    assertEquals(boundarySec, eras.get(0).endTimeSec(), "Byron end Bound.time (seconds)");
+    assertEquals(boundarySec, eras.get(1).startTimeSec(), "Shelley start Bound.time (seconds)");
+  }
+
+  @Test
   void mainnetAtTipReadsOneHundredPercent() {
     // The real ZW3RK mainnet cncli leadership golden (also pinned by
     // Regression_mainnet_byron_slot_offset): slot 192,908,848 begins at 2026-07-19T15:32:19Z. A
-    // node
-    // genuinely at that tip, queried at that exact instant, must read 100.00 — not ~67-69% (the
-    // pre-160876a6a Byron-unaware interpreter shape) and not ~99.97% (the pre-fix
-    // midnight-truncated
-    // GetSystemStart this regression targets).
+    // node genuinely at that tip, queried at that instant, must read 100.00 — not the ~67.72% the
+    // seconds-encoded Bound.time yields once cardano-cli reads it as picoseconds (Byron collapses).
     double pct = syncProgress(MAINNET_MAGIC, 192_908_848L, Instant.parse("2026-07-19T15:32:19Z"));
     assertEquals(100.00, pct, 1e-9, "mainnet syncProgress at tip");
   }
@@ -198,7 +232,8 @@ final class Regression_n2c_syncprogress_byron_prefix {
     // A Shelley-era slot 100,000,000 past the boundary, queried well before "now" (no clamp
     // interference — the gap vastly exceeds cardano-cli's 600s tolerance): the fraction must match
     // the Byron-aware elapsed-time ratio, hand-cross-checked against SlotTime (the same source
-    // interpreter() derives its era boundaries from).
+    // interpreter() derives its era boundaries from). Byron's 89,856,000 s must be counted in
+    // tipTime — the whole point of the picosecond fix.
     long tipSlot = 4_492_800L + 100_000_000L;
     long tipTimeMs = SlotTime.forNetwork("mainnet").posixMillis(tipSlot);
     Instant tip = Instant.ofEpochMilli(tipTimeMs);
@@ -218,7 +253,8 @@ final class Regression_n2c_syncprogress_byron_prefix {
   @Test
   void preprodAtTipReadsOneHundredPercent() {
     // PreProd golden slot from Regression_preprod_byron_slot_offset, cross-checked against
-    // SlotTime.
+    // SlotTime. PreProd's Byron prefix is only 4 epochs (1,728,000 s) so the pre-fix error was
+    // smaller (~98.7%), but still non-100 — the picosecond fix restores it.
     long tipSlot = 127_108_466L;
     long tipTimeMs = SlotTime.forNetwork("preprod").posixMillis(tipSlot);
     Instant tip = Instant.ofEpochMilli(tipTimeMs);
@@ -228,10 +264,9 @@ final class Regression_n2c_syncprogress_byron_prefix {
 
   @Test
   void previewAtTipIsUnaffectedByTheByronFix() {
-    // Preview has no Byron prefix (shelleyFirstSlot=0); its GetSystemStart/GetInterpreter were
-    // already correct before this fix (systemStartIsPreviewGenesisDate pins the unchanged bytes) —
-    // this just confirms syncProgress itself still reads 100.00 at tip through the same client-side
-    // formula.
+    // Preview has no Byron prefix (shelleyFirstSlot=0); its single era starts at Bound.time 0
+    // (0 ps == 0 s either way), so its GetInterpreter bytes are unchanged and syncProgress reads
+    // 100.00 at tip before and after the fix.
     long tipSlot = 50_000_000L;
     long tipTimeMs = SlotTime.forNetwork("preview").posixMillis(tipSlot);
     Instant tip = Instant.ofEpochMilli(tipTimeMs);
