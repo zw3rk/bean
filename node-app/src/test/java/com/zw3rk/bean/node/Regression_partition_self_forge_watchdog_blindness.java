@@ -283,6 +283,16 @@ final class Regression_partition_self_forge_watchdog_blindness {
               + " (density configured) while self-forges advanced the tip — the follow loop must"
               + " escalate forceReconnectAll, but no session was ever force-closed: the self-forged"
               + " tipVersion bumps masked every stall watchdog");
+      // PROBLEM 1 (cold-boot false fire): the RECONNECT is NOT baseline-gated (it must break a
+      // from-boot all-silent wedge), but the forge VETO is — with ZERO network deliveries ever, no
+      // delivery baseline exists, so the veto must stay DISARMED however long the drought runs.
+      assertFalse(
+          follower.networkDeliveryBaselineSeen(),
+          "no network delivery ever ⇒ no baseline established");
+      assertFalse(
+          follower.isNetworkPartitionConfirmed(),
+          "PROBLEM 1: with no delivery baseline (cold-boot catch-up), the partition must NEVER"
+              + " confirm — the veto stays disarmed even as the reconnect escalates");
     } finally {
       running.set(false);
       // Unpark every parked requestNext so the peer threads can observe running=false and exit.
@@ -301,16 +311,96 @@ final class Regression_partition_self_forge_watchdog_blindness {
   }
 
   /**
-   * feat/partition-forge-veto (end-to-end signal): the SAME silent-partition shape, but the
-   * producer keeps self-forging PAST the first forced reconnect. The follow loop must not confirm
-   * on the first fire (first-suspicion — the reconnect might have cured it) but MUST confirm once
-   * the drought persists through a second fire (the reconnect failed to restore delivery). The
-   * producer reads {@code isNetworkPartitionConfirmed()} at its forge gate to skip solo blocks.
+   * A peer that delivers ONE run (h4,h5 — a genuine network delivery that establishes the veto
+   * baseline, PROBLEM 1) then parks silent forever, exactly the live "delivered, then the ChainSync
+   * went quiet" shape. Reconnected peers in the confirm test are plain {@link SilentPeer}s (no
+   * re-delivery), so the drought persists and the streak accumulates.
+   */
+  private static final class BaselineThenSilentPeer implements MultiPeerFollower.PeerSession {
+    private final AtomicInteger closes;
+    private final CountDownLatch parked = new CountDownLatch(1);
+    private final java.util.Deque<ChainSyncMessage> script;
+    private final List<byte[]> streamed = new ArrayList<>();
+    private final byte[] tip3;
+
+    BaselineThenSilentPeer(AtomicInteger closes, byte[] tip3, byte[] h4, byte[] h5) {
+      this.closes = closes;
+      this.tip3 = tip3;
+      this.script =
+          new java.util.ArrayDeque<>(
+              List.of(
+                  new ChainSyncMessage.RollBackward(Point.at(300, tip3), ANY_TIP),
+                  new ChainSyncMessage.RollForward(h4, ANY_TIP),
+                  new ChainSyncMessage.RollForward(h5, ANY_TIP),
+                  new ChainSyncMessage.AwaitReply()));
+    }
+
+    void release() {
+      parked.countDown();
+    }
+
+    @Override
+    public ChainSyncMessage findIntersect(List<Point> points) {
+      return new ChainSyncMessage.IntersectFound(Point.at(300, tip3), ANY_TIP);
+    }
+
+    @Override
+    public ChainSyncMessage requestNext() {
+      ChainSyncMessage msg = script.pollFirst();
+      if (msg == null) {
+        try {
+          parked.await(); // delivered its run, then the ChainSync goes silent (the partition)
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+        }
+        throw new ProtocolException("session closed (baseline peer went silent)");
+      }
+      if (msg instanceof ChainSyncMessage.RollForward rf) {
+        streamed.add(rf.header());
+      }
+      return msg;
+    }
+
+    @Override
+    public List<byte[]> fetchRange(Point from, Point to) {
+      List<byte[]> out = new ArrayList<>();
+      for (byte[] ns8 : streamed) {
+        BlockHeader h = BlockHeader.decode(ns8);
+        if (h.slot() >= from.slotNo() && h.slot() <= to.slotNo()) {
+          out.add(
+              new CborWriter()
+                  .writeArrayHeader(2)
+                  .writeUInt(
+                      com.zw3rk.bean.network.protocols.blockfetch.BlockView.CONWAY_BLOCK)
+                  .writeArrayHeader(5)
+                  .writeEncoded(h.rawHeader())
+                  .writeArrayHeader(0)
+                  .writeArrayHeader(0)
+                  .writeMapHeader(0)
+                  .writeArrayHeader(0)
+                  .toByteArray());
+        }
+      }
+      return out;
+    }
+
+    @Override
+    public void close() {
+      closes.incrementAndGet();
+      parked.countDown();
+    }
+  }
+
+  /**
+   * feat/partition-forge-veto (end-to-end signal): a producer that FIRST syncs (a genuine network
+   * delivery ⇒ the veto baseline, PROBLEM 1) and then partitions — the peer goes silent and the
+   * producer keeps self-forging PAST the forced reconnects. With the baseline established, the
+   * follow loop must CONFIRM once the drought (delivery-anchored, so it keeps growing across fires)
+   * is past the bar and the streak reaches {@code PARTITION_CONFIRM_FIRES_DEFAULT}. The producer
+   * reads {@code isNetworkPartitionConfirmed()} at its forge gate to skip solo blocks.
    *
-   * <p>Density is set to 1000 blocks/s so each 4 s watchdog tick crosses the ~7-expected-block bar
-   * — the decision math is identical to the live f=0.05 case, just at test speed. First-suspicion
-   * is verified along the way: the signal is false until the streak reaches the default {@code
-   * PARTITION_CONFIRM_FIRES_DEFAULT} (2).
+   * <p>Density is set to 1000 blocks/s so each 4 s tick crosses the ~7-expected-block bar — the
+   * decision math is identical to the live f=0.05 case, just at test speed.
    */
   @Test
   @Timeout(90)
@@ -323,13 +413,24 @@ final class Regression_partition_self_forge_watchdog_blindness {
       db.addBlock(toBlock(h));
       prev = BlockHeader.decode(h).headerHash();
     }
+    byte[] tip3 = db.tip().orElseThrow().hash();
+    byte[] h4 = hdr(4, 400, tip3, 0x40);
+    byte[] h5 = hdr(5, 500, BlockHeader.decode(h4).headerHash(), 0x40);
 
     AtomicInteger closes = new AtomicInteger();
-    List<SilentPeer> peers = java.util.Collections.synchronizedList(new ArrayList<>());
+    AtomicInteger created = new AtomicInteger();
+    // Unpark callbacks for a clean shutdown (the baseline peer + the silent reconnects).
+    List<Runnable> releases = java.util.Collections.synchronizedList(new ArrayList<>());
     MultiPeerFollower.PeerSessionFactory factory =
         address -> {
+          // The FIRST peer delivers a run (baseline); every reconnected peer is silent.
+          if (created.getAndIncrement() == 0) {
+            BaselineThenSilentPeer p = new BaselineThenSilentPeer(closes, tip3, h4, h5);
+            releases.add(p::release);
+            return p;
+          }
           SilentPeer p = new SilentPeer(closes);
-          peers.add(p);
+          releases.add(() -> p.released.countDown());
           return p;
         };
     MultiPeerFollower follower =
@@ -351,19 +452,30 @@ final class Regression_partition_self_forge_watchdog_blindness {
     Thread follow =
         Thread.ofVirtual()
             .name("partition-confirm-follow")
-            .start(() -> follower.follow(List.of("silent-peer"), running::get));
+            .start(() -> follower.follow(List.of("baseline-peer"), running::get));
 
     try {
-      // Keep self-forging every second through the forced reconnects (unlike the sibling test,
-      // which
-      // stops at the first close) so the drought persists past ≥1 failed reconnect and CONFIRMS.
+      // 1) Wait for the baseline delivery to land (epoch bump) BEFORE self-forging past it, so the
+      //    delivered run wins the fork choice and establishes the veto baseline (PROBLEM 1).
+      long baseDeadline = System.currentTimeMillis() + 30_000;
+      while (System.currentTimeMillis() < baseDeadline && !follower.networkDeliveryBaselineSeen()) {
+        Thread.sleep(100);
+      }
+      assertTrue(
+          follower.networkDeliveryBaselineSeen(),
+          "the first peer's delivered run must establish the network-delivery baseline");
+
+      // 2) Now partition: keep self-forging every second through the silent reconnects so the
+      //    delivery-anchored drought persists and — WITH the baseline established — the partition
+      //    CONFIRMS.
+      long blockNo = db.tip().orElseThrow().blockNo() + 1;
+      long slot = db.tip().orElseThrow().slotNo() + 100;
+      byte[] selfPrev = db.tip().orElseThrow().hash();
       long deadline = System.currentTimeMillis() + 60_000;
-      long blockNo = 4;
-      long slot = 400;
       while (System.currentTimeMillis() < deadline && !follower.isNetworkPartitionConfirmed()) {
-        byte[] h = hdr(blockNo, slot, prev, 0x40);
+        byte[] h = hdr(blockNo, slot, selfPrev, 0x40);
         db.addBlock(toBlock(h));
-        prev = BlockHeader.decode(h).headerHash();
+        selfPrev = BlockHeader.decode(h).headerHash();
         blockNo++;
         slot += 100;
         Thread.sleep(1_000);
@@ -371,13 +483,13 @@ final class Regression_partition_self_forge_watchdog_blindness {
 
       assertTrue(
           follower.isNetworkPartitionConfirmed(),
-          "the drought persisted through ≥1 failed forceReconnectAll while self-forges advanced the"
-              + " tip — the partition must CONFIRM so the producer's forge gate can veto solo"
-              + " blocks");
+          "baseline established + the drought persisted through ≥confirmFires fires while"
+              + " self-forges advanced the tip ⇒ the partition must CONFIRM so the forge gate can"
+              + " veto solo blocks");
       MultiPeerFollower.PartitionState ps = follower.partitionState();
       assertTrue(ps.confirmed(), "the published partition state must be confirmed");
       assertTrue(
-          ps.soloBlocks() >= 1, "the confirming fire recorded the solo-forge count for the log");
+          ps.soloBlocks() >= 1, "the confirmed state carries the solo-forge count for the log");
       assertTrue(
           closes.get() >= MultiPeerFollower.PARTITION_CONFIRM_FIRES_DEFAULT,
           "each confirming fire force-closed the silent session (≥ the default confirmation bar)");
@@ -385,9 +497,9 @@ final class Regression_partition_self_forge_watchdog_blindness {
       running.set(false);
       long joinDeadline = System.currentTimeMillis() + 20_000;
       while (follow.isAlive() && System.currentTimeMillis() < joinDeadline) {
-        synchronized (peers) {
-          for (SilentPeer p : peers) {
-            p.released.countDown();
+        synchronized (releases) {
+          for (Runnable r : releases) {
+            r.run();
           }
         }
         follow.join(250);
@@ -531,6 +643,60 @@ final class Regression_partition_self_forge_watchdog_blindness {
         MultiPeerFollower.networkPartitionConfirmed(1, 1),
         "confirm-fires=1 ⇒ the FIRST failed-reconnect fire confirms (leios short-episode profile)");
     assertTrue(MultiPeerFollower.networkPartitionConfirmed(2, 1), "and stays confirmed after");
+  }
+
+  // ── the partition forge-veto ARMING predicate (PROBLEM 1 baseline + PROBLEM 2 first-suspicion)
+  // ──
+
+  /**
+   * PROBLEM 1 (cold-boot false fire): with NO delivery baseline, the veto can never arm — even when
+   * the drought is past the bar and the confirm-fires bar is met. Before the first genuine network
+   * delivery (initial catch-up) there is no "we WERE delivering, then it stopped", so a drought is
+   * meaningless and must never confirm. This is the fix for the live cold-boot would-veto that
+   * fired inside the startup banner before any delivery context existed.
+   */
+  @Test
+  void vetoArm_noDeliveryBaseline_neverArms() {
+    assertFalse(
+        MultiPeerFollower.partitionVetoArmed(
+            /* baselineSeen= */ false, /* droughtPastBar= */ true, /* fires= */ 5, /* bar= */ 1),
+        "no baseline ⇒ never arm, even past the bar with fires ≥ confirmFires (cold-boot guard)");
+    assertFalse(
+        MultiPeerFollower.partitionVetoArmed(false, true, 99, 2),
+        "no baseline ⇒ never arm regardless of how deep the (spurious) drought looks");
+  }
+
+  /**
+   * PROBLEM 2 (under-fires): once a baseline exists and the delivery-anchored drought is past the
+   * e⁻⁷ bar, {@code confirmFires=1} arms on the FIRST bar-crossing — during the drought, without
+   * waiting for a reconnect to fail. Higher bars are more conservative.
+   */
+  @Test
+  void vetoArm_baselineAndPastBar_confirmFires1_armsAtFirstBarCrossing() {
+    assertTrue(
+        MultiPeerFollower.partitionVetoArmed(
+            /* baselineSeen= */ true, /* droughtPastBar= */ true, /* fires= */ 1, /* bar= */ 1),
+        "baseline + past-bar + confirmFires=1 ⇒ arm on the first bar-crossing (the leios profile)");
+    // More conservative bars need the drought to persist through more fires.
+    assertFalse(
+        MultiPeerFollower.partitionVetoArmed(true, true, 1, 2),
+        "confirmFires=2 is NOT armed after a single fire (more conservative)");
+    assertTrue(
+        MultiPeerFollower.partitionVetoArmed(true, true, 2, 2),
+        "confirmFires=2 arms once the drought survives a second fire");
+  }
+
+  /**
+   * The drought must be CURRENTLY past the bar to arm: a baseline + a met fire-bar but a drought
+   * that is NOT (yet / any longer) past the e⁻⁷ bar does not arm — so a delivery that shrinks the
+   * delivery-anchored drought lifts the veto the same tick, and a plausible-quiet gap never arms.
+   */
+  @Test
+  void vetoArm_droughtNotPastBar_neverArms() {
+    assertFalse(
+        MultiPeerFollower.partitionVetoArmed(
+            /* baselineSeen= */ true, /* droughtPastBar= */ false, /* fires= */ 9, /* bar= */ 1),
+        "past the fire bar but the drought is not implausible ⇒ do not arm (plausible quiet)");
   }
 
   /**

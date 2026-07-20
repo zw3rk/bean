@@ -341,6 +341,37 @@ final class ProducerWiringTest {
         "MONITOR + CONFIRMED + null inner ⇒ forge on the tip (soak, not skip)");
   }
 
+  // ---------------------------------------- PROBLEM 3: the resolved partition-veto boot config
+  // echo
+
+  /**
+   * The boot config echo reports mode + confirmFires + density + the armed state, so an operator
+   * can VERIFY on the box that the flags took effect (the live soak had no such echo). OFF ⇒ a
+   * "disabled" line; MONITOR/ENFORCE ⇒ the resolved confirmFires + density +
+   * "armed"/"skips"/"logs".
+   */
+  @Test
+  void partitionVetoConfigEcho_reportsResolvedModeConfirmFiresDensityAndArmedState() {
+    String off = ProducerWiring.partitionVetoConfigEcho(OFF, 2, 0.05);
+    assertTrue(off.contains("mode=off"), "OFF ⇒ mode=off");
+    assertTrue(off.contains("disabled"), "OFF ⇒ disabled");
+
+    String monitor = ProducerWiring.partitionVetoConfigEcho(MONITOR, 1, 0.05);
+    assertTrue(monitor.contains("mode=monitor"), "mode echoed");
+    assertTrue(monitor.contains("confirmFires=1"), "confirmFires echoed (the un-verifiable value)");
+    assertTrue(monitor.contains("activeSlotsPerSecond=0.050"), "density echoed");
+    assertTrue(monitor.contains("armed"), "density>0 ⇒ armed");
+    assertTrue(monitor.contains("logs a would-veto"), "MONITOR logs, never skips");
+
+    String enforce = ProducerWiring.partitionVetoConfigEcho(ENFORCE, 3, 0.05);
+    assertTrue(enforce.contains("confirmFires=3"), "a higher bar is echoed verbatim");
+    assertTrue(enforce.contains("skips"), "ENFORCE skips elected slots");
+
+    // Density unset (no multi-peer follower configured) ⇒ the echo says the veto can never arm.
+    String noDensity = ProducerWiring.partitionVetoConfigEcho(MONITOR, 1, 0.0);
+    assertTrue(noDensity.contains("density-unset"), "density=0 ⇒ off (can never arm)");
+  }
+
   @Test
   void packMempoolSnapshotForForgeDrainsOnlyIncludedTransactions() {
     Mempool.Tx first = mempoolTx(1, uintItem(1), emptyWitness());
