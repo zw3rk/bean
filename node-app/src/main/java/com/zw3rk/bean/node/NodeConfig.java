@@ -119,7 +119,17 @@ public record NodeConfig(
     // this only takes effect together with --producer.
     String pooltoolApiKey,
     String pooltoolNodeId,
-    String pooltoolPlatform) {
+    String pooltoolPlatform,
+    // Bean-native Mithril signer (lode/plan/bean-native-mithril.md). --mithril-sign turns the in-JVM
+    // signer ON (default OFF, owner-gated like the forge-enforce flip): when set the node also runs a
+    // Mithril signer that registers the pool's per-epoch BLS key and signs CardanoDatabase beacons,
+    // reusing the forge KES key (never a separate key) — retiring the external mithril-signer binary.
+    // --mithril-aggregator is the aggregator base URL (e.g. release-preprod/release-mainnet);
+    // --mithril-party-id is the pool's registered bech32 pool1… id. A signer error never disturbs
+    // forging/follow (fail-safe). Requires --pool-keys (the forge KES/opcert the signer reuses).
+    boolean mithrilSign,
+    String mithrilAggregator,
+    String mithrilPartyId) {
 
   /**
    * The Leios wire bean opens on a follow link. {@code NONE} = open no Leios mini-protocols (forge
@@ -452,6 +462,10 @@ public record NodeConfig(
     String pooltoolNodeId = trimToNull(System.getenv("BEAN_POOLTOOL_NODE_ID"));
     String pooltoolPlatform =
         trimToNullOr(System.getenv("BEAN_POOLTOOL_PLATFORM"), "bean");
+    // Bean-native Mithril signer — OFF by default (BEAN_MITHRIL_SIGN kill-switch to preset on).
+    boolean mithrilSign = isEnvTrue(System.getenv("BEAN_MITHRIL_SIGN"));
+    String mithrilAggregator = System.getenv("BEAN_MITHRIL_AGGREGATOR");
+    String mithrilPartyId = System.getenv("BEAN_MITHRIL_PARTY_ID");
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--network" -> network = args[++i];
@@ -520,6 +534,9 @@ public record NodeConfig(
         case "--pooltool-api-key" -> pooltoolApiKey = args[++i];
         case "--pooltool-node-id" -> pooltoolNodeId = args[++i];
         case "--pooltool-platform" -> pooltoolPlatform = args[++i];
+        case "--mithril-sign" -> mithrilSign = true;
+        case "--mithril-aggregator" -> mithrilAggregator = args[++i];
+        case "--mithril-party-id" -> mithrilPartyId = args[++i];
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
@@ -569,6 +586,9 @@ public record NodeConfig(
         pooltoolApiKey,
         pooltoolNodeId,
         pooltoolPlatform);
+        mithrilSign,
+        mithrilAggregator,
+        mithrilPartyId);
   }
 
   /** Whether an env-var value is set to a truthy token (1 / true / yes, case-insensitive). */

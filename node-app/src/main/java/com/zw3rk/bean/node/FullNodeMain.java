@@ -46,6 +46,8 @@ import com.zw3rk.bean.network.protocols.leios.LeiosProducerStore;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
 import com.zw3rk.bean.node.forge.PoolKeys;
+import com.zw3rk.bean.node.mithril.MithrilSignerLoop;
+import com.zw3rk.bean.node.mithril.MithrilSignerService;
 import com.zw3rk.bean.node.forge.ProducerService;
 import com.zw3rk.bean.node.genesis.GenesisStakeDistribution;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
@@ -1097,6 +1099,41 @@ public final class FullNodeMain {
             sg.securityParam(),
             sg.activeSlotsCoeff());
         fromGenesisEpochNonce.rebuild(chainDb);
+      }
+
+      // ── Bean-native Mithril signer (--mithril-sign, default OFF; lode/plan/bean-native-mithril.md)
+      // ─ Retires the external mithril-signer binary: reuses the forge KES/opcert (never a separate
+      // key), bean's own σ, and the settled ImmutableDb to register the pool's per-epoch BLS key and
+      // sign CardanoDatabase beacons. The durable per-epoch keystore lives under <db-dir>/mithril-
+      // signer so the two-epoch warm-up survives restarts. A σ-equivalence gate refuses registration
+      // when bean's stake distribution does not credit the pool. Fail-safe by construction: any
+      // startup/config problem logs and skips (the node runs normally), and the loop runs on its own
+      // virtual thread so a signer error never disturbs forging/follow. Started here, once the σ
+      // source (LedgerStateTracker) and the settled store are ready.
+      {
+        java.util.function.LongSupplier mithrilCurrentSlot;
+        Optional<Instant> mithrilStart = networkSystemStart(target.magic(), shelleyGenesis);
+        if (mithrilStart.isPresent()) {
+          SlotClock mithrilClock = new SlotClock(mithrilStart.get(), Duration.ofSeconds(1));
+          mithrilCurrentSlot = () -> mithrilClock.currentSlot(Clock.systemUTC());
+        } else {
+          mithrilCurrentSlot = () -> chainDb.immutable().tipSlot().orElse(-1L);
+        }
+        Optional<MithrilSignerLoop> mithrilSigner =
+            MithrilSignerService.startIfEnabled(
+                cfg.mithrilSign(),
+                cfg.mithrilAggregator(),
+                cfg.mithrilPartyId(),
+                ledgerStateTracker,
+                chainDb.immutable(),
+                target.magic(),
+                poolKeysDirs,
+                mithrilCurrentSlot,
+                dbDir);
+        mithrilSigner.ifPresent(
+            loop ->
+                Runtime.getRuntime()
+                    .addShutdownHook(new Thread(loop::stop, "mithril-signer-shutdown")));
       }
 
       // Wire the live staking ledger into the N2C query state so GetStakePools /
