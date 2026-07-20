@@ -287,7 +287,12 @@ public final class FullNodeMain {
             new ImmutableDb(
                 dbDir.resolve("immutable"),
                 HistoryRetention.sealPolicy(cfg.immutableChunk(), target)),
-            SECURITY_PARAM_K);
+            SECURITY_PARAM_K,
+            // Fast-restart RCA part 2: persist the ≤k volatile window on close and reload it on open,
+            // so a restarted producer resumes at the VOLATILE (pre-restart) tip and the follow
+            // re-fetches only blocks minted during downtime — not the whole last-k window over the
+            // network (~36 min on mainnet). Honors --db-dir; lives at db/<net>/volatile-fragment.
+            dbDir.resolve("volatile-fragment"));
     // #193 (RCA #189): the durable Endorser-Block tx-body sidecar. On a Linear-Leios net an
     // EB-carried stake / pool / delegation cert lives only in an Endorser Block, whose tx bodies
     // are

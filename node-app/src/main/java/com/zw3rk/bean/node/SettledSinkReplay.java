@@ -57,17 +57,31 @@ import java.util.Optional;
  *       tracker journal is capped at {@code k}, so an ~10^3–10^5-block replay stays flat.
  * </ul>
  *
- * <p>After the replay the sink's applied point is the settled tip, so {@code NodeFollower}'s resume
- * returns the settled tip and the follow fetches only the small {@code (tip−k, tip]} volatile tail
- * (the stepwise, reorg-safe half of the architecture) — never the settled residue again.
+ * <p>After the replay the sink's applied point is the chain-store tip, so {@code NodeFollower}'s
+ * resume returns that tip and the follow fetches only blocks above it — never re-fetching what is
+ * already on local disk.
  *
- * <p><b>Scope.</b> It runs at boot, before the follow, when the chain store's volatile fragment is
- * empty (re-folded from the snapshot on restart), so the chain store IS the settled {@code
- * [snapshot, tip−k]} residue. It walks that chain (never the last {@code k} — those are not on disk
- * yet). A fresh snapshot boot with no prior settled chain folds nothing; the network follow (or the
- * opt-in {@code TurboResidueBoot} bulk-fetch, for a genuinely non-local residue) then fetches the
- * residue over the wire as before. This never edits or depends on the {@code
- * node/sync/} turbo path.
+ * <p><b>Scope — and the volatile window (fast-restart RCA part 2).</b> It runs at boot, before the
+ * follow, and walks the WHOLE local chain store ({@code next(null)} → {@code atNumber(n+1)}, which
+ * spans the settled {@link com.zw3rk.bean.storage.ImmutableDb} <em>and</em> the volatile
+ * fragment). So how far it advances the sink depends on what the chain store holds:
+ *
+ * <ul>
+ *   <li>With the {@code ChainDb} volatile-fragment sidecar (production — {@code
+ *       db/<net>/volatile-fragment}), the ≤{@code k} volatile window is reloaded from disk on open,
+ *       so the store is the full {@code [snapshot, tip]} chain and this replay advances the sink to
+ *       the <b>volatile (pre-restart) tip</b>. The follow then re-fetches only blocks minted during
+ *       downtime — the last-{@code k} window is no longer network-re-followed (RCA part 2 eliminates
+ *       the ~36-min mainnet restart cost that {@code #18} left in the volatile window).
+ *   <li>Without a sidecar (or when the reload discarded a stale one) the volatile fragment is empty,
+ *       so the store is the settled {@code [snapshot, tip−k]} residue and this advances the sink to
+ *       the settled tip; the follow re-fetches the last-{@code k} volatile tail from the network
+ *       (the {@code #18} behaviour — still no re-follow of the settled residue).
+ * </ul>
+ *
+ * A fresh snapshot boot with no prior chain folds nothing; the network follow (or the opt-in {@code
+ * TurboResidueBoot} bulk-fetch, for a genuinely non-local residue) then fetches the residue over the
+ * wire as before. This never edits or depends on the {@code node/sync/} turbo path.
  */
 public final class SettledSinkReplay {
 
@@ -106,10 +120,12 @@ public final class SettledSinkReplay {
     long folded = 0L;
     boolean announced = false;
     // next(null) yields the oldest block we hold (the settled store first), then we walk forward by
-    // contiguous block number to the chain-store tip. This is called at BOOT, before the follow, when
-    // the volatile fragment is empty (re-folded from the snapshot on restart) — so the chain store IS
-    // the settled [snapshot+1, tip−k] residue (the settled tip the #78 nonce checkpoint keys off).
-    // The last k blocks are not on disk yet and are left to the stepwise network follow.
+    // contiguous block number to the chain-store tip. This is called at BOOT, before the follow. With
+    // the volatile-fragment sidecar reloaded (RCA part 2) the store is the full [snapshot+1, tip]
+    // chain, so this advances the sink to the VOLATILE tip and the follow re-fetches only downtime
+    // blocks; without it the store is the settled [snapshot+1, tip−k] residue (the settled tip the
+    // #78 nonce checkpoint keys off) and the follow re-follows the last-k tail. Either way we fold
+    // exactly what is on local disk — never re-fetching it from the network.
     Optional<StoredBlock> cursor = chainDb.next(null);
     while (cursor.isPresent()) {
       StoredBlock b = cursor.get();
