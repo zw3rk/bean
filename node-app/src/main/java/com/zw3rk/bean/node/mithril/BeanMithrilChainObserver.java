@@ -25,8 +25,8 @@ import com.zw3rk.bean.storage.ImmutableDb;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.OptionalLong;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.function.Supplier;
 
 /**
@@ -60,30 +60,27 @@ import java.util.function.Supplier;
  *   <li><b>{@link #beacon}'s {@code immutableFileNumber}</b> — see below.
  * </ul>
  *
- * <h2>The beacon's {@code immutableFileNumber} — S3-OQ-1 (open, flagged for review)</h2>
+ * <h2>The beacon's {@code immutableFileNumber} — the 10·k chunk size (#12 fix)</h2>
  *
  * Mithril's {@code CardanoDbBeacon.immutable_file_number} identifies a cardano-node {@code
- * ImmutableDB} chunk file. bean does not (yet) store settled blocks in that on-disk chunk format —
- * the byte-exact chunk framer is design-phase S2 (plan §2, OQ-1), not built. This class computes a
- * <b>numeric proxy</b> only: {@code immutableDb.tipSlot() / schedule.byronSlotsPerEpoch()}.
+ * ImmutableDB} chunk file. This class derives it from bean's settled-tip slot via the ImmutableDB
+ * chunk geometry {@link ImmutableChunkInfo}: {@code
+ * chunkInfo.chunkNoOfSlot(immutableDb.tipSlot())}.
  *
- * <p>That specific divisor is not arbitrary: ouroboros-consensus's hard-fork combinator sets the
- * <em>whole chain's</em> {@code ImmutableDB} chunk size from the <b>first</b> era's {@code
- * ChunkInfo} — {@code "We use the chunk info from the first era"},
- * {@code Ouroboros/Consensus/HardFork/Combinator/Node/InitStorage.hs} — so a single chunk size
- * (Byron's, where a Byron prefix exists) applies network-wide, <em>not</em> each era's own epoch
- * length. {@link EpochSchedule#byronSlotsPerEpoch} already stores exactly that per-network constant
- * (21600 for mainnet/preprod's real Byron prefix; the network's own single epoch length — 86400 —
- * for the Byron-less nets, preview/leios, where it plays the same "first era" role). So {@code
- * slot / byronSlotsPerEpoch} is the chunk number containing {@code slot}, matching consensus's
- * {@code unsafeChunkNoToEpochNo}-style arithmetic (module {@code
- * Ouroboros.Consensus.Storage.ImmutableDB.Chunks.Internal}) for a {@code simpleChunkInfo} chain —
- * <b>not</b> an invented mapping. The residual precision gap S2 must close: whether the file
- * containing bean's exact settled-tip slot is itself already "closed" on a real node at that same
- * slot (an off-by-one at the chunk boundary), and the {@code .primary}/{@code .secondary} index
- * files' own numbering. Do not treat this field as byte-exact until S2 lands; it is directionally
- * correct and moves in lock-step with the real chunk number, which is sufficient for S3's
- * query-plumbing scope but <b>not</b> for producing a real signable digest.
+ * <p>The divisor is the <b>chunk size</b>, not the epoch length: ouroboros-consensus's hard-fork
+ * combinator sets the <em>whole chain's</em> {@code ImmutableDB} chunk size from the <b>first</b>
+ * era's {@code ChunkInfo} — {@code "We use the chunk info from the first era"}, {@code
+ * Ouroboros/Consensus/HardFork/Combinator/Node/InitStorage.hs} — i.e. the Byron genesis {@code
+ * 10*k}: <b>21600</b> for mainnet/preprod, <b>4320</b> for preview ({@link
+ * ImmutableChunkInfo#forNetwork}), <em>even for a network with no real Byron blocks</em>. This
+ * corrects an earlier proxy (#12) that divided by {@link EpochSchedule#byronSlotsPerEpoch} — which
+ * is the chunk size only where a Byron prefix exists (mainnet/preprod, 21600) but is the
+ * <em>epoch</em> length (86400) for the Byron-less nets (preview/leios), giving the wrong chunk
+ * number there. S2 verified the fix empirically: a real preview trio {@code 27201.chunk} holds slot
+ * {@code 117508327}, and {@code 117508327 / 4320 = 27201}. The residual precision gap S2 fully
+ * closes (byte-exact chunk identity, {@code .primary}/{@code .secondary} numbering, the
+ * closed-vs-open boundary) is {@link MithrilImmutableDigester}'s job; this field is now the correct
+ * chunk number containing the settled tip, which is what a {@code CardanoDbBeacon} names.
  *
  * <p>The slot fed into that division is deliberately {@link ImmutableDb#tipSlot()} — bean's own
  * settled (deeper-than-{@code k}, never-rolled-back) frontier — rather than the live/volatile chain
@@ -95,7 +92,7 @@ public final class BeanMithrilChainObserver implements MithrilChainObserver {
   private final PoolDistributionSource stakeSource;
   private final ImmutableDb immutableDb;
   private final long networkMagic;
-  private final EpochSchedule schedule;
+  private final ImmutableChunkInfo chunkInfo;
   private final Supplier<Era> eraSupplier;
   private final Supplier<Optional<Tip>> tipSupplier;
 
@@ -106,8 +103,8 @@ public final class BeanMithrilChainObserver implements MithrilChainObserver {
    * @param immutableDb bean's settled-block store, whose {@link ImmutableDb#tipSlot()} anchors the
    *     beacon's {@code immutableFileNumber} proxy (see class Javadoc).
    * @param networkMagic the Cardano network magic — drives both the beacon's {@code network} name
-   *     ({@link EpochSchedule#networkName}) and its chunking schedule ({@link
-   *     EpochSchedule#forMagic}), so the two can never disagree.
+   *     ({@link EpochSchedule#networkName}) and its ImmutableDB chunk geometry ({@link
+   *     ImmutableChunkInfo#forNetwork}), so the two can never disagree.
    * @param eraSupplier the node's current era (e.g. {@code () -> currentEra} off the follower).
    * @param tipSupplier the node's current chain tip, empty at genesis.
    */
@@ -120,7 +117,11 @@ public final class BeanMithrilChainObserver implements MithrilChainObserver {
     this.stakeSource = stakeSource;
     this.immutableDb = immutableDb;
     this.networkMagic = networkMagic;
-    this.schedule = EpochSchedule.forMagic(networkMagic);
+    // The ImmutableDB chunk geometry (S2) — the divisor for immutableFileNumber. networkName maps
+    // every magic to preprod/mainnet/preview, all three of which ImmutableChunkInfo.forNetwork
+    // knows,
+    // so this never throws for a live magic (leios/magic-164 falls back to preview like forMagic).
+    this.chunkInfo = ImmutableChunkInfo.forNetwork(EpochSchedule.networkName(networkMagic));
     this.eraSupplier = eraSupplier;
     this.tipSupplier = tipSupplier;
   }
@@ -137,8 +138,7 @@ public final class BeanMithrilChainObserver implements MithrilChainObserver {
       throw new MithrilChainObserverException(
           "no epoch known yet — the ledger has not been seeded (pre-genesis)");
     }
-    return new MithrilBeacon(
-        EpochSchedule.networkName(networkMagic), epoch, immutableFileNumber());
+    return new MithrilBeacon(EpochSchedule.networkName(networkMagic), epoch, immutableFileNumber());
   }
 
   @Override
@@ -174,8 +174,8 @@ public final class BeanMithrilChainObserver implements MithrilChainObserver {
   }
 
   /**
-   * The chunk number containing bean's settled-immutable tip slot — see the class Javadoc's
-   * S3-OQ-1 for exactly what this does and does not prove.
+   * The chunk number containing bean's settled-immutable tip slot — see the class Javadoc's S3-OQ-1
+   * for exactly what this does and does not prove.
    */
   private long immutableFileNumber() {
     OptionalLong tipSlot = immutableDb.tipSlot();
@@ -183,6 +183,6 @@ public final class BeanMithrilChainObserver implements MithrilChainObserver {
       throw new MithrilChainObserverException(
           "no immutable-settled frontier yet — the store holds no blocks (pre-genesis)");
     }
-    return tipSlot.getAsLong() / schedule.byronSlotsPerEpoch();
+    return chunkInfo.chunkNoOfSlot(tipSlot.getAsLong());
   }
 }

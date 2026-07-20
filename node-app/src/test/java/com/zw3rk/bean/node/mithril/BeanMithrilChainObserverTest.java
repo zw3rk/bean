@@ -112,6 +112,26 @@ final class BeanMithrilChainObserverTest {
     }
   }
 
+  @Test
+  void beaconForPreviewMagicUsesTheChunkSizeNotTheEpochLength() {
+    // #12: preview is Byron-less, so its ImmutableDB chunk size (4320) differs from its epoch
+    // length
+    // (86400). The beacon must divide by the chunk size — 117508327 / 4320 = 27201 (a real preview
+    // file number, S2's vendored trio), NOT 117508327 / 86400 = 1360.
+    LedgerStateTracker tracker = trackerAtEpoch(340L);
+    try (ImmutableDb db = emptyStore()) {
+      appendOneBlock(db, 117_508_327L);
+      BeanMithrilChainObserver observer =
+          new BeanMithrilChainObserver(
+              tracker, db, 2L /* preview */, () -> Era.CONWAY, Optional::empty);
+      assertEquals("preview", observer.beacon().network());
+      assertEquals(
+          27_201L,
+          observer.beacon().immutableFileNumber(),
+          "117508327 / 4320 (chunk size) = 27201");
+    }
+  }
+
   // ---- (+) epoch-boundary snapshot selection (set vs mark) -----------------------------------
 
   /** A pool registration with a known VRF key, so the pool appears in the distribution. */
@@ -120,7 +140,11 @@ final class BeanMithrilChainObserverTest {
         poolId,
         filled(32, vrfByte),
         new PoolParameters(
-            1_000L, 340L, Ratio.of(1, 50), Credential.keyHash(filled(28, rewardAcctByte)), List.of()));
+            1_000L,
+            340L,
+            Ratio.of(1, 50),
+            Credential.keyHash(filled(28, rewardAcctByte)),
+            List.of()));
   }
 
   private static byte[] baseAddress(int stakeByte) {
@@ -141,12 +165,25 @@ final class BeanMithrilChainObserverTest {
     byte[] pool = filled(28, 0xEE);
     Credential delegator = Credential.keyHash(filled(28, 0x10));
     ledger.applyStakeCerts(
-        new TxStakeCerts(List.of(), List.of(delegator), List.of(), List.of(poolReg(pool, 0xEF, 0x99)), List.of()));
+        new TxStakeCerts(
+            List.of(),
+            List.of(delegator),
+            List.of(),
+            List.of(poolReg(pool, 0xEF, 0x99)),
+            List.of()));
     ledger.applyStakeCerts(
-        new TxStakeCerts(List.of(new PoolDelegation(delegator, pool)), List.of(), List.of(), List.of(), List.of()));
+        new TxStakeCerts(
+            List.of(new PoolDelegation(delegator, pool)),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of()));
     ledger.applyTransaction(
         new Transaction(
-            filled(32, 0xF1), List.of(), List.of(new Transaction.Output(baseAddress(0x10), Transaction.Value.ada(700L))), 0L));
+            filled(32, 0xF1),
+            List.of(),
+            List.of(new Transaction.Output(baseAddress(0x10), Transaction.Value.ada(700L))),
+            0L));
     StakeSnapshot empty = new StakeSnapshot(Map.of(), Map.of());
     ledger.seedSnapshots(empty, empty, empty, 900L);
     ledger.tickEpoch(); // 900 -> 901; live state freezes into the mark, which answers epoch 902
@@ -176,12 +213,16 @@ final class BeanMithrilChainObserverTest {
     LedgerStateTracker tracker = new LedgerStateTracker(new LedgerState()); // never seeded
     try (ImmutableDb db = emptyStore()) {
       BeanMithrilChainObserver observer =
-          new BeanMithrilChainObserver(tracker, db, 764_824_073L, () -> Era.CONWAY, Optional::empty);
+          new BeanMithrilChainObserver(
+              tracker, db, 764_824_073L, () -> Era.CONWAY, Optional::empty);
       assertEquals(
-          -1L, observer.currentEpoch(), "unseeded LedgerState reports -1 (LedgerState's own contract)");
+          -1L,
+          observer.currentEpoch(),
+          "unseeded LedgerState reports -1 (LedgerState's own contract)");
       MithrilChainObserverException ex =
           assertThrows(MithrilChainObserverException.class, observer::beacon);
-      assertTrue(ex.getMessage().toLowerCase().contains("epoch"), "message names the missing epoch");
+      assertTrue(
+          ex.getMessage().toLowerCase().contains("epoch"), "message names the missing epoch");
     }
   }
 
@@ -190,7 +231,8 @@ final class BeanMithrilChainObserverTest {
     LedgerStateTracker tracker = trackerAtEpoch(10L); // epoch known...
     try (ImmutableDb db = emptyStore()) { // ...but store is empty
       BeanMithrilChainObserver observer =
-          new BeanMithrilChainObserver(tracker, db, 764_824_073L, () -> Era.CONWAY, Optional::empty);
+          new BeanMithrilChainObserver(
+              tracker, db, 764_824_073L, () -> Era.CONWAY, Optional::empty);
       MithrilChainObserverException ex =
           assertThrows(MithrilChainObserverException.class, observer::beacon);
       assertTrue(
@@ -205,7 +247,8 @@ final class BeanMithrilChainObserverTest {
     try (ImmutableDb db = emptyStore()) {
       appendOneBlock(db, 1L);
       BeanMithrilChainObserver observer =
-          new BeanMithrilChainObserver(tracker, db, 764_824_073L, () -> Era.CONWAY, Optional::empty);
+          new BeanMithrilChainObserver(
+              tracker, db, 764_824_073L, () -> Era.CONWAY, Optional::empty);
       MithrilChainObserverException ex =
           assertThrows(MithrilChainObserverException.class, () -> observer.stakeDistribution(999L));
       assertTrue(ex.getMessage().contains("999"), "message names the offending epoch");
