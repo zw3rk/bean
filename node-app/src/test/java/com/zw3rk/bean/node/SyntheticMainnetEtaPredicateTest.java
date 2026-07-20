@@ -31,27 +31,29 @@ import org.junit.jupiter.api.Test;
 
 /**
  * <b>Offline synthesis of the HE-E5 mainnet header-enforce accept predicate</b> — the "synthesize
- * the soak first" companion (CLAUDE.md §"Synthesize soaks") to {@link SyntheticMainnetEnforceSoakIT}.
+ * the soak first" companion (CLAUDE.md §"Synthesize soaks") to {@link
+ * SyntheticMainnetEnforceSoakIT}.
  *
  * <p>The full production {@link HeaderMonitor} in enforce mode cannot be driven with synthetic
  * headers: {@code check} verifies real KES/VRF/opcert crypto, so a fabricated header simply throws.
  * That crypto is the <em>non-synthesizable</em> residue that {@link SyntheticMainnetEnforceSoakIT}
- * covers over a real mainnet ImmutableDB (operator-gated). What <em>is</em> synthesizable — and what
- * actually flips headers 100 % at a boundary (the G1 class) — is the <b>epoch-nonce evolution</b>:
- * the {@link PraosNonces} fold, the idempotency guard, and the epoch-boundary tick. This test drives
- * the <b>real production {@code PraosNonces} math</b> at <b>mainnet parameters</b> (f = 1/20,
- * 432000-slot Shelley epochs, k = 2160, the 208-Byron-epoch prefix) over chains whose resulting η is
- * <b>known by construction</b>, and asserts the accept predicate the enforce soak rests on.
+ * covers over a real mainnet ImmutableDB (operator-gated). What <em>is</em> synthesizable — and
+ * what actually flips headers 100 % at a boundary (the G1 class) — is the <b>epoch-nonce
+ * evolution</b>: the {@link PraosNonces} fold, the idempotency guard, and the epoch-boundary tick.
+ * This test drives the <b>real production {@code PraosNonces} math</b> at <b>mainnet parameters</b>
+ * (f = 1/20, 432000-slot Shelley epochs, k = 2160, the 208-Byron-epoch prefix) over chains whose
+ * resulting η is <b>known by construction</b>, and asserts the accept predicate the enforce soak
+ * rests on.
  *
- * <p>The two engines below fold through the identical production {@code PraosNonces} primitive; they
- * differ only in the one variable HE-E5 must pin — <b>rollback handling</b>:
+ * <p>The two engines below fold through the identical production {@code PraosNonces} primitive;
+ * they differ only in the one variable HE-E5 must pin — <b>rollback handling</b>:
  *
  * <ul>
  *   <li>{@link ForwardOnlyEta} mirrors {@link HeaderMonitor} exactly: a forward-only {@code
  *       lastFoldedSlot} guard ({@code HeaderMonitor.java:290}) and <b>no rollback</b> (the monitor
  *       has no {@code rollbackTo}). This is the #198 same-class exposure the RCA flags for the
- *       single-peer/snapshot header path
- *       ({@code lode/reports/2026-07-18-leios-ep17-eta-divergence-rca.md} §"Same-class exposure").
+ *       single-peer/snapshot header path ({@code
+ *       lode/reports/2026-07-18-leios-ep17-eta-divergence-rca.md} §"Same-class exposure").
  *   <li>{@link RollbackCorrectEta} keeps the bounded undo-log that fixed #198 for the producer's
  *       {@code FromGenesisEpochNonce} / {@code GenesisVrfReplay.State} — capture-before-apply,
  *       restore-on-rollback — so a branch switch unwinds the losing fold.
@@ -60,8 +62,8 @@ import org.junit.jupiter.api.Test;
  * <p><b>Findings (asserted below):</b>
  *
  * <ol>
- *   <li>Duplicate and out-of-order re-delivery of canonical headers is <b>η-idempotent</b> under the
- *       forward-only guard — the accept side. A live follower re-feeds blocks (catch-up↔live
+ *   <li>Duplicate and out-of-order re-delivery of canonical headers is <b>η-idempotent</b> under
+ *       the forward-only guard — the accept side. A live follower re-feeds blocks (catch-up↔live
  *       overlap, batch re-fetch); the guard must neutralise it so η stays byte-identical to the
  *       straight-line fold, and every later VRF-cert check therefore uses the same η the network
  *       does ⇒ 0 false-rejects. Holds at mainnet k = 2160.
@@ -89,7 +91,8 @@ final class SyntheticMainnetEtaPredicateTest {
   @Test
   void mainnetScheduleAndStabilisationWindowByConstruction() {
     // k, the stabilisation window (⌈4k/f⌉ = 80k with f = 1/20), and the active-slot coefficient are
-    // the mainnet constants HeaderMonitor is seeded with; wrong values would mis-place the candidate
+    // the mainnet constants HeaderMonitor is seeded with; wrong values would mis-place the
+    // candidate
     // freeze and diverge η a boundary later.
     assertEquals(2160, K, "mainnet security parameter k");
     assertEquals(172_800, RSW, "mainnet randomness-stabilisation window ⌈4k/f⌉ = 80k");
@@ -164,7 +167,8 @@ final class SyntheticMainnetEtaPredicateTest {
     prefix.add(hdr(a, 3)); // A — the fork point
 
     // Overlapping slots, distinct content, ALL before the freeze. The losing tip is the highest L
-    // slot; the winning suffix diverges over the same slots and then folds one block past the freeze
+    // slot; the winning suffix diverges over the same slots and then folds one block past the
+    // freeze
     // so the candidate freezes with W's evolved value (nextEpochNonce() then final).
     long[] forkSlots = {a + 40_000, a + 80_000, a + 110_000}; // 5540000,5580000,5610000 (< freeze)
     List<Hdr> losing = new ArrayList<>();
@@ -211,9 +215,9 @@ final class SyntheticMainnetEtaPredicateTest {
     // mainnet this false-rejects every enforce-mode header from the next boundary.
     assertFalse(
         Arrays.equals(etaNextTruth, etaNextForwardOnly),
-        "FINDING: HeaderMonitor's forward-only guard corrupts η(next) under a candidate-window reorg "
-            + "(the #198 class) — this WOULD false-reject the canonical chain a boundary later in "
-            + "enforce mode; the undo-log must be ported before HE-E6");
+        "FINDING: HeaderMonitor's forward-only guard corrupts η(next) under a candidate-window"
+            + " reorg (the #198 class) — this WOULD false-reject the canonical chain a boundary"
+            + " later in enforce mode; the undo-log must be ported before HE-E6");
     // THE FIX: the #198 undo-log (GenesisVrfReplay.State pattern) keeps η(next) correct.
     assertTrue(
         Arrays.equals(etaNextTruth, etaNextUndoLog),
@@ -291,14 +295,16 @@ final class SyntheticMainnetEtaPredicateTest {
         msg + " [lastEpochBlock]");
   }
 
-  /** A synthetic header: absolute slot + a VRF output + a prev-hash (all that the nonce fold reads). */
+  /**
+   * A synthetic header: absolute slot + a VRF output + a prev-hash (all that the nonce fold reads).
+   */
   private record Hdr(long slot, byte[] vrfOutput, byte[] prevHash) {}
 
   /**
    * The nonce fold as {@link HeaderMonitor} does it: tick across boundaries, fold each header's VRF
-   * into the evolving/candidate nonce, guarded by a <b>forward-only</b> {@code lastFoldedSlot} — and
-   * with a {@code rollbackTo} that is a <b>no-op</b>, exactly as HeaderMonitor has none. Uses the
-   * real production {@link PraosNonces} primitive.
+   * into the evolving/candidate nonce, guarded by a <b>forward-only</b> {@code lastFoldedSlot} —
+   * and with a {@code rollbackTo} that is a <b>no-op</b>, exactly as HeaderMonitor has none. Uses
+   * the real production {@link PraosNonces} primitive.
    */
   private static final class ForwardOnlyEta {
     PraosNonces nonces;
