@@ -353,6 +353,61 @@ final class ProducerWiring {
     };
   }
 
+  /** The partition forge-veto flag ({@code -Dcardano.bean.forge.partitionVeto}). Default OFF. */
+  static final String PARTITION_VETO_PROP = "cardano.bean.forge.partitionVeto";
+
+  /**
+   * Partition forge-veto flag: {@code -Dcardano.bean.forge.partitionVeto}. DEFAULT OFF — unset ⇒ no
+   * partition veto ever (byte-identical to today). Set at deploy via the leios launch flag once the
+   * signal is trusted (consistent with the default-OFF {@code event-driven-forge-veto}).
+   */
+  static boolean partitionVetoEnabled() {
+    return Boolean.getBoolean(PARTITION_VETO_PROP);
+  }
+
+  /**
+   * feat/partition-forge-veto: wrap the composed forgeable gate with the partition veto — the
+   * leader-only skip that fires when a network partition is CONFIRMED. Consulted <b>first</b> (a
+   * confirmed partition skips before any inner gate runs), so during a persistent partition bean
+   * emits no solo block to be orphaned.
+   *
+   * <ul>
+   *   <li><b>{@code enabled=false}</b> (the default) ⇒ returns {@code inner} verbatim — byte-
+   *       identical to today, no partition veto ever (guardrail 1).
+   *   <li><b>enabled, not confirmed</b> ⇒ delegates to {@code inner} (or {@code forgeOn(tip)} when
+   *       {@code inner} is null — the leios path where no other gate is installed): a healthy /
+   *       sole-producer / single-peer / first-suspicion slot forges exactly as before (guardrails
+   *       2–5, all upheld by {@code partitionState} being HEALTHY on those paths).
+   *   <li><b>enabled, confirmed</b> ⇒ {@link ForgeLoop.Verdict#skip()} + the veto log.
+   * </ul>
+   *
+   * <p>The log runs on the SKIP path (we are not forging), so an inline write costs the forge path
+   * nothing; a confirmed partition is a rare degraded state, not a per-forge event. Pure aside from
+   * that log; safe on the forge thread (it only reads the follower's volatile {@link
+   * MultiPeerFollower.PartitionState} snapshot).
+   */
+  static ForgeLoop.ForgeableGate composePartitionVeto(
+      ForgeLoop.ForgeableGate inner,
+      boolean enabled,
+      java.util.function.Supplier<MultiPeerFollower.PartitionState> partitionState) {
+    if (!enabled) {
+      return inner; // guardrail 1: default OFF ⇒ byte-identical (inner may itself be null)
+    }
+    return (leaderSlot, tip) -> {
+      MultiPeerFollower.PartitionState ps = partitionState.get();
+      if (ForgeSyncGate.partitionVeto(true, ps.confirmed())) {
+        System.err.printf(
+            "⛔ forge veto: network partition (no delivery %ds, %d solo blocks would orphan) —"
+                + " skipping slot %d%n",
+            ps.droughtSeconds(), ps.soloBlocks(), leaderSlot);
+        return ForgeLoop.Verdict.skip();
+      }
+      // Not confirmed ⇒ the remaining gates decide; a null inner is the leios/relay path where no
+      // other gate is installed, so forge on the tip forgeSlot read (byte-identical to ALWAYS).
+      return inner == null ? ForgeLoop.Verdict.forgeOn(tip) : inner.decide(leaderSlot, tip);
+    };
+  }
+
   /**
    * #178 (FG-1): the MONITOR-mode forge-veto verdict for a led slot, with its per-forge diagnostic
    * log routed through {@code telemetry} (the shared async drain) instead of an inline synchronized
@@ -563,6 +618,10 @@ final class ProducerWiring {
       // own tip against it at equal height, so it does not forge a same-height sibling the selector
       // would reject on the VRF. Null on the single-peer path ⇒ the gate fails open.
       java.util.function.Supplier<ForgeSyncGate.BestCandidateTip> bestCandidateView,
+      // feat/partition-forge-veto: the follower's torn-free partition signal (confirmed flag +
+      // drought/solo evidence for the log). Wired to followerRef.get().partitionState(); returns
+      // PartitionState.HEALTHY on the single-peer path / before the follower exists ⇒ never veto.
+      java.util.function.Supplier<MultiPeerFollower.PartitionState> partitionState,
       // P1.1 (#143): the NodeConfig.abandonOwnForkAtEqualHeight() policy — only under it does the
       // gate's equal-height VRF tiebreak arm (the no-relay multi-peer producer, e.g. leios). A
       // relayed producer (preview/preprod) keeps the strict height-only equal-height forge it wins.
@@ -1034,7 +1093,19 @@ final class ProducerWiring {
             };
     // Compose the single-peer skip gate (first) with the event-driven veto gate. Either may be null
     // (unused); the combined gate is null only when BOTH are — exactly the pre-#171 behaviour.
-    ForgeLoop.ForgeableGate forgeableGate = composeForgeableGate(singlePeerForgeGate, vetoGate);
+    ForgeLoop.ForgeableGate composedGate = composeForgeableGate(singlePeerForgeGate, vetoGate);
+    // feat/partition-forge-veto: wrap with the partition veto (leader-only skip on a CONFIRMED
+    // persistent partition), governed by its own -Dcardano.bean.forge.partitionVeto flag. OFF (the
+    // default) returns composedGate verbatim ⇒ byte-identical to today. Consulted first, so a
+    // confirmed partition skips before any inner gate — no solo block is forged to be orphaned.
+    final boolean partitionVetoEnabled = partitionVetoEnabled();
+    if (partitionVetoEnabled) {
+      System.out.println(
+          "⛔ partition forge-veto ENABLED (-Dcardano.bean.forge.partitionVeto): a CONFIRMED network"
+              + " partition (drought past ≥1 failed reconnect) skips elected slots");
+    }
+    ForgeLoop.ForgeableGate forgeableGate =
+        composePartitionVeto(composedGate, partitionVetoEnabled, partitionState);
     // #104 forge-thread consolidation: build each pool's forge state in the loop, then drive ALL of
     // them from ONE shared platform thread (ProducerService.runConsolidated) — instead of one
     // busy-spinning platform thread per pool. With 20 pools × 2 producers = 40 threads contending

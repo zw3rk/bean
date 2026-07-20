@@ -521,6 +521,30 @@ public final class ForgeSyncGate {
   }
 
   /**
+   * Partition forge-veto (feat/partition-forge-veto): skip an elected slot when a network partition
+   * is <b>CONFIRMED</b> and the veto is enabled. During a confirmed partition (peers connected but
+   * delivering nothing) every solo block bean forges lands on a stale private tip that the
+   * reconnect-cure reorgs away — a guaranteed orphan — so the safest move is to not forge at all.
+   *
+   * <p>A separate axis from the legacy caught-up / fork-choice / late-spin gates and from {@code
+   * ForgeVetoMode}: it is governed by its own flag ({@code -Dcardano.bean.forge.partitionVeto}) and
+   * a single conservative predicate. The predicate — {@code MultiPeerFollower.isNetworkPartition
+   * Confirmed()} — is <b>stricter than the watchdog's reconnect bar</b> (it requires the drought to
+   * have survived ≥1 failed force-reconnect), because a false reconnect is cheap but a false forge
+   * veto misses a legitimate block. Pure, so the decision is unit-testable.
+   *
+   * @param enabled the {@code -Dcardano.bean.forge.partitionVeto} flag (default false ⇒ never veto,
+   *     byte-identical to today)
+   * @param partitionConfirmed whether a network partition is CONFIRMED (persistent past a failed
+   *     reconnect); false on every healthy / sole-producer / single-peer / unconfigured-density
+   *     path by construction (see {@code MultiPeerFollower.isNetworkPartitionConfirmed})
+   * @return true to VETO (skip the elected slot); false to let the remaining gates decide/forge
+   */
+  public static boolean partitionVeto(boolean enabled, boolean partitionConfirmed) {
+    return enabled && partitionConfirmed;
+  }
+
+  /**
    * #137: the late-spin decision for one leader slot — forge now, wait for a fresh tip, or skip.
    */
   public enum ForgeAction {

@@ -2534,6 +2534,13 @@ public final class FullNodeMain {
               MultiPeerFollower f = followerRef.get();
               return f != null ? f.bestCandidateView() : null;
             },
+            // feat/partition-forge-veto: the follower's partition signal for the leader-only forge
+            // veto (behind -Dcardano.bean.forge.partitionVeto). HEALTHY when no follower exists yet
+            // or on the single-peer path (no MultiPeerFollower) ⇒ never vetoes there (guardrail 5).
+            () -> {
+              MultiPeerFollower f = followerRef.get();
+              return f != null ? f.partitionState() : MultiPeerFollower.PartitionState.HEALTHY;
+            },
             // P1.1 (#143): the equal-height self-abandon policy
             // (NodeConfig#abandonOwnForkAtEqualHeight
             // — the no-relay multi-peer producer, e.g. leios). Only under it does the gate's
