@@ -54,6 +54,7 @@ import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import com.zw3rk.bean.node.leios.LeiosEbValidatingGate;
 import com.zw3rk.bean.node.leios.LeiosParkFallbackTracker;
 import com.zw3rk.bean.node.leios.LeiosProducerService;
+import com.zw3rk.bean.node.localclient.ChainNodeQueryState;
 import com.zw3rk.bean.node.localclient.LiveUtxo;
 import com.zw3rk.bean.node.localclient.LocalStateQueryDispatcher;
 import com.zw3rk.bean.node.localclient.NodeToClientServer;
@@ -668,6 +669,7 @@ public final class FullNodeMain {
         N2cWiring.buildQueryDispatch(
             snapshotStateBytes, snapshotUtxo, reader, target.magic(), chainDb);
     SnapshotNodeQueryState snapshotQueryState = n2c.snapshotQueryState();
+    ChainNodeQueryState chainQueryState = n2c.chainQueryState();
     LocalStateQueryDispatcher queries = n2c.queries();
 
     AtomicBoolean running = new AtomicBoolean(true);
@@ -1153,6 +1155,17 @@ public final class FullNodeMain {
         // maxLovelaceSupply is the basis of the GetStakeDistribution2 circulation denominator
         // (maxLovelaceSupply − reserves); 45e15 across Cardano networks.
         snapshotQueryState.setMaxLovelaceSupply(MAX_LOVELACE_SUPPLY);
+      } else if (chainQueryState != null && ledgerStateTracker != null) {
+        // P1-a: the snapshot-less (from-genesis / magic-164) path. The SAME tracker folds
+        // the reward / delegation / pool state here too (FullNodeMain.buildLedgerStateTracker seeds
+        // it from shelley-genesis and ticks each boundary), but ChainNodeQueryState was never wired
+        // to read it — so `query stake-address-info` (tag 10) read unregistered/0 on Musashi even
+        // though the tracker held the true balance. Bind the same synchronized read handle the
+        // snapshot path uses, enabling tags 10/16/17. (Deposit/distribution/pool-state queries need
+        // served pparams/maxLovelaceSupply not available snapshot-less, so they stay empty here.)
+        final LedgerStateTracker lstForQueries = ledgerStateTracker;
+        chainQueryState.bindLedgerState(lstForQueries::ledgerState);
+        chainQueryState.setNetworkId(networkId);
       }
       // Wire the live vote-delegation state (the GovernanceTracker's VoteDelegationState) into
       // GetFilteredVoteDelegatees (28) — the 3rd query `cardano-cli query stake-address-info`

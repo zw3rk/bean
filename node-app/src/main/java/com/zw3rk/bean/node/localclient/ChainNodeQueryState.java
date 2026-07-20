@@ -16,15 +16,17 @@
  */
 package com.zw3rk.bean.node.localclient;
 
+import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Tip;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 /**
  * A {@link NodeQueryState} backed by the node's followed chain: {@code query tip} reports the real
  * {@link ChainReader#tip() ChainDb tip} (slot / hash / blockNo), not genesis. Protocol parameters
- * still fall back to the dispatcher's deployed-Conway default (a snapshot-less node has no ledger
- * state to re-serve real pparams from — build txs with {@code build-raw}).
+ * still fall back to the dispatcher's deployed-Conway default (a snapshot-less node has no snapshot
+ * pparams blob to re-serve — build txs with {@code build-raw}).
  *
  * <p>The UTxO, however, <em>is</em> served when an overlay is supplied: the from-genesis follow
  * path keeps a live off-heap {@link SnapshotUtxoView} overlay ({@link SnapshotUtxoLsm}) current as
@@ -33,11 +35,36 @@ import java.util.Optional;
  * {@code {}} regardless of overlay correctness. Pass the <em>same</em> live overlay instance the
  * follow loop writes to (no second instance) and {@code query utxo} stays current; pass {@code
  * null} (or use the 1-arg ctor) to serve the empty default, as a fresh unsynced node does.
+ *
+ * <p><b>Staking queries (P1-a, lode/plan/bean-wallet-gaps.md §P1-a).</b> The same live {@link
+ * LedgerState} the {@code LedgerStateTracker} maintains on the from-genesis path holds the real
+ * reward / delegation / pool state; bind it via {@link #bindLedgerState} and {@code query
+ * stake-address-info} (tag 10 — {@code [delegations, rewardAccounts]}), {@code query stake-pools}
+ * (tag 16), and {@code query pool-params} (tag 17) serve the true value via {@link
+ * LedgerStakeQueries} — the byte-identical encoding the snapshot path uses. Until a ledger is bound
+ * (early boot, or a node not tracking the ledger) they answer {@code null} → the dispatcher emits
+ * the empty form, exactly as an unsynced node did (the UTxO / tip path is unaffected). The
+ * deposit-sizing (tag 22), stake-distribution (tag 37) and pool-state (GetCBOR 19/20) queries stay
+ * empty here — they additionally need served pparams / maxLovelaceSupply, not available snapshot-
+ * less; the snapshot path serves those.
  */
 public final class ChainNodeQueryState implements NodeQueryState {
 
   private final ChainReader reader;
   private final SnapshotUtxoView utxo; // null when no UTxO overlay was supplied (fresh node)
+
+  // A read handle onto the live staking ledger (the LedgerStateTracker's LedgerState), the source
+  // for tags 10/16/17. Late-bound + volatile because the tracker is built after this query-state is
+  // constructed in FullNodeMain; null until bound (or on a node that does not track the ledger),
+  // when the staking queries answer empty. The supplier returns the tracker's synchronized current
+  // LedgerState — the same read path the producer uses for leader-election σ — so a query thread
+  // reads a consistent snapshot while the follow thread folds blocks.
+  private volatile Supplier<LedgerState> ledgerStateSource;
+
+  // The network id (0 testnet / 1 mainnet) that fixes the reward-account address header in the
+  // GetStakePoolParams reply. Defaults to testnet (magic-164 is a testnet); FullNodeMain sets it
+  // from the followed network. Effectively final after construction-time setup.
+  private int networkId;
 
   /** Tip from the chain, no UTxO overlay — {@code query utxo} serves the empty default. */
   public ChainNodeQueryState(ChainReader reader) {
@@ -54,6 +81,32 @@ public final class ChainNodeQueryState implements NodeQueryState {
     this.utxo = utxo;
   }
 
+  /**
+   * Bind the read handle onto the live staking ledger (the {@link
+   * com.zw3rk.bean.node.LedgerStateTracker}'s {@code ledgerState}), enabling the {@code
+   * LedgerState}-backed staking queries (tags 10/16/17) on the snapshot-less path. Called once from
+   * {@code FullNodeMain} after the tracker is built; a {@code null} source leaves them answering
+   * empty. Mirrors {@link SnapshotNodeQueryState#bindLedgerState}.
+   */
+  public void bindLedgerState(Supplier<LedgerState> source) {
+    this.ledgerStateSource = source;
+  }
+
+  /**
+   * Set the network id (0 testnet / 1 mainnet) used to build the reward-account address header in
+   * the pool-params reply. Called once from {@code FullNodeMain} alongside {@link
+   * #bindLedgerState}; the default (0) suits the testnets (magic-164 included).
+   */
+  public void setNetworkId(int networkId) {
+    this.networkId = networkId;
+  }
+
+  /** The current live ledger state, or {@code null} when no source is bound (unsynced). */
+  private LedgerState ledger() {
+    Supplier<LedgerState> src = ledgerStateSource;
+    return src == null ? null : src.get();
+  }
+
   @Override
   public Optional<Tip> tip() {
     Tip tip = reader.tip();
@@ -68,5 +121,20 @@ public final class ChainNodeQueryState implements NodeQueryState {
   @Override
   public byte[] utxoByAddressCbor(byte[] addressSetCbor) {
     return utxo != null ? utxo.byAddress(addressSetCbor) : null;
+  }
+
+  @Override
+  public byte[] stakePoolsCbor() {
+    return LedgerStakeQueries.stakePools(ledger());
+  }
+
+  @Override
+  public byte[] delegationsAndRewardsCbor(byte[] stakeCredSetCbor) {
+    return LedgerStakeQueries.delegationsAndRewards(ledger(), stakeCredSetCbor);
+  }
+
+  @Override
+  public byte[] poolParamsCbor(byte[] poolIdSetCbor) {
+    return LedgerStakeQueries.poolParams(ledger(), poolIdSetCbor, networkId);
   }
 }

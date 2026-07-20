@@ -39,12 +39,17 @@ final class N2cWiring {
   private N2cWiring() {}
 
   /**
-   * The N2C query surface. {@code snapshotQueryState} is non-null only with a loaded snapshot (it
-   * also feeds the governance enactor + protocol-version enactor in {@code main()}, hence its
-   * concrete type); {@code queries} is the dispatcher handed to the NodeToClientServer.
+   * The N2C query surface. Exactly one of {@code snapshotQueryState} / {@code chainQueryState} is
+   * non-null: the former with a loaded snapshot (it also feeds the governance + protocol-version
+   * enactors in {@code main()}, hence its concrete type); the latter on the snapshot-less
+   * (from-genesis / magic-164) path. Both are exposed as their concrete types so {@code main()} can
+   * late-bind the live {@code LedgerStateTracker} into their staking queries (P1-a) once the
+   * tracker is built. {@code queries} is the dispatcher handed to the NodeToClientServer.
    */
   record QueryDispatch(
-      SnapshotNodeQueryState snapshotQueryState, LocalStateQueryDispatcher queries) {}
+      SnapshotNodeQueryState snapshotQueryState,
+      ChainNodeQueryState chainQueryState,
+      LocalStateQueryDispatcher queries) {}
 
   /**
    * Build the N2C query dispatcher. With a snapshot: serve tip/era/pparams/UTxO from the snapshot
@@ -66,11 +71,12 @@ final class N2cWiring {
     // From-genesis (snapshot-less, magic-164) path: there is no snapshot state to re-serve real
     // protocol parameters from, but the off-heap UTxO overlay IS populated by the follow loop — so
     // serve `query utxo` from that same live `snapshotUtxo` instance (not a second one), instead of
-    // the empty default a bare ChainNodeQueryState used to return. tip/era stay chain-derived.
-    NodeQueryState queryState =
-        snapshotQueryState != null
-            ? snapshotQueryState
-            : new ChainNodeQueryState(reader, snapshotUtxo);
+    // the empty default a bare ChainNodeQueryState used to return. tip/era stay chain-derived. Its
+    // staking queries (tags 10/16/17) stay empty until `main()` binds the LedgerStateTracker
+    // (P1-a).
+    ChainNodeQueryState chainQueryState =
+        snapshotQueryState != null ? null : new ChainNodeQueryState(reader, snapshotUtxo);
+    NodeQueryState queryState = snapshotQueryState != null ? snapshotQueryState : chainQueryState;
     LocalStateQueryDispatcher queries =
         new LocalStateQueryDispatcher(
             magic,
@@ -84,6 +90,6 @@ final class N2cWiring {
                     .tip()
                     .flatMap(b -> BlockHeader.decode(b.header()).era())
                     .orElse(Era.CONWAY));
-    return new QueryDispatch(snapshotQueryState, queries);
+    return new QueryDispatch(snapshotQueryState, chainQueryState, queries);
   }
 }
