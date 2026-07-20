@@ -558,6 +558,60 @@ run, gated on the σ value-for-value cross-check (§6.5.2). The `SIGNER_RETRIEVA
 `SIGNER_SIGNING_OFFSET = 2` cadence is the same for both entities; retiring the external
 `mithril-signer` is the S5 flip once a preprod MSD signature is accepted.
 
+### 6.6.1 Registration-epoch = aggregator-advertised + recording offset (first-mainnet-register fix)
+
+The **first live mainnet register** (2026-07-20, ZW3RK producer vs release-mainnet) was rejected
+**`HTTP 500: unexpected signer registration round epoch: current_round_epoch: 645, received_epoch: 643`**.
+Root cause: `MithrilSignerLoop.register` used bean's **local** ledger epoch (`observer.currentEpoch()`,
+which lagged the network by a epoch — 643 while the network was at 644) as the registration epoch. The
+registration epoch is **not** a local value — it is **authoritative from the aggregator**.
+
+**Verified model (mithril @ `e5f3c86b`, cross-checked against the live release-mainnet aggregator on
+2026-07-20 when Koios tip = epoch 644):**
+
+- `GET /epoch-settings` `.epoch` = the aggregator's **current** epoch (`epoch_of_current_data()`,
+  mithril-aggregator `services/message.rs`). Live value: **644** (== the network's current epoch).
+- The signer registers for the **recording** epoch = `.epoch.offset_to_recording_epoch()` =
+  `.epoch + SIGNER_RECORDING_OFFSET` where `SIGNER_RECORDING_OFFSET = 1` (mithril-common
+  `entities/epoch.rs`). The **stock signer** applies this: `mithril-signer`
+  `runtime/runner.rs::register_signer_to_aggregator` POSTs
+  `epoch_of_current_data().offset_to_recording_epoch()` and keys its per-epoch protocol initializer
+  (BLS key) by that same recording epoch. The **aggregator** opens the round at
+  `new_time_point.epoch.offset_to_recording_epoch()` (`runtime/runner.rs`) and rejects any other epoch
+  in `services/signer_registration/leader.rs::register_signer` (the exact error above). So the round
+  epoch = 644 + 1 = **645**.
+
+> **Note:** the registration epoch is `/epoch-settings.epoch` **+ 1**, not `/epoch-settings.epoch`
+> directly. `/epoch-settings.epoch` advertises the aggregator's *current* epoch (644), and the fixed
+> `SIGNER_RECORDING_OFFSET (+1)` is applied on top — confirmed live (endpoint returned 644 while Koios
+> tip was 644 and the round wanted 645). Sourcing the *current epoch* from the aggregator (not bean's
+> lagging ledger) is the key correction; the +1 is a fixed protocol constant, not a per-network value.
+
+**Fix (landed):** `MithrilSignerLoop` reads `/epoch-settings` once per tick and registers for
+`epochSettings.epoch() + SIGNER_RECORDING_OFFSET`. The per-epoch BLS key + durable keystore
+(`MithrilSignerKeyStore`) are keyed by that **registration epoch**, so a restart within the round
+reuses the identical registered key; the KES period stays the current-slot evolution (it authorizes
+the registration-epoch BLS vk under the forge opcert). The σ-equivalence gate stays on bean's own
+**signing-side** epoch (the one bean's ledger can answer σ for via its `set`/`mark` snapshots) — an
+advisory "do we have any stake" pre-check; the authoritative stake check is aggregator-side against
+the recording epoch's stakes. Reproducing regression:
+`MithrilSignerLiveWiringTest.registerUsesAggregatorAdvertisedEpochNotLocalLedgerEpoch` (aggregator
+advertises 644, bean's ledger at 643 ⇒ bean registers for **645**, not 643).
+
+**Signing-side offset — the 2-epoch warm-up residual (confirm on a live preprod cert BEFORE relying
+on the signature step).** The loop still signs for bean's own **current** epoch **without** the
+`SIGNER_RETRIEVAL_OFFSET = −1` on the key/σ/signer-set lookup. Per the same mithril source, when a
+signer signs at current epoch `C` it must use the key + stake it recorded for
+`C.offset_to_signer_retrieval_epoch() = C − 1` (the round registered two epochs earlier,
+`SIGNER_SIGNING_OFFSET = 2`), so its vk matches the aggregator's `current_signers` set for `C`.
+bean's current single-epoch model is correct only when register-epoch and sign-epoch coincide (the
+offline gate's single coherent epoch). **Before the signature step (2 epochs after a successful
+register), confirm against a real release-preprod `CardanoDatabase`/`MithrilStakeDistribution`
+certificate whether bean's `party_id` + vk appear in the aggregator's current-signer set for the
+signing epoch; if not, apply the −1 retrieval offset to the signing-side key/σ/signer-set lookup.**
+Registration succeeding (this fix) is the prerequisite and is independently verifiable via
+`/epoch-settings` next-signers.
+
 ---
 
 ## 7. Recommendation (summary)
