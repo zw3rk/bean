@@ -285,6 +285,21 @@ tasks.register<JavaExec>("captureStakingQueries") {
 // (Level 1); with --vote-key DIR --voter-id N it also casts committee votes (Level 2).
 //   gradle :node-app:leiosFollow \
 //     -PleiosArgs="[--host H] [--port P] [--magic N] [--db DIR] [--listen PORT] [--vote-key DIR --voter-id N]"
+// One-shot fixture capture: pipelined ChainSync from origin to a target slot on a live magic-164
+// peer, then BlockFetch that block and dump its bytes + body-hash diagnostics.
+//   gradle :node-app:blockCapture -PcaptureArgs="--peer 52.58.138.208:3001 --magic 164 --slot 1657673 --out <file>"
+tasks.register<JavaExec>("blockCapture") {
+    group = "application"
+    description = "Capture a single block from a live peer to a file (Dijkstra body-hash RCA)."
+    mainClass.set("com.zw3rk.bean.node.leios.BlockCaptureMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    workingDir = rootProject.projectDir
+    if (project.hasProperty("captureArgs")) {
+        args((project.property("captureArgs") as String).split(" ").filter { it.isNotBlank() })
+    }
+}
+
 tasks.register<JavaExec>("leiosFollow") {
     group = "application"
     description = "Follow the live Leios testnet: RB chain (chain-sync/block-fetch) + EB layer."
