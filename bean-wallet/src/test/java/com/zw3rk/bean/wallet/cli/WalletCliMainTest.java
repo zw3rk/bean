@@ -189,12 +189,18 @@ class WalletCliMainTest {
         run(
             never(),
             "send",
-            "--socket", "/tmp/x.sock",
-            "--magic", "164",
-            "--skey", skeyFile(dir).toString(),
-            "--from", SELF_ADDR,
-            "--to", OTHER_ADDR,
-            "--amount", "lots");
+            "--socket",
+            "/tmp/x.sock",
+            "--magic",
+            "164",
+            "--skey",
+            skeyFile(dir).toString(),
+            "--from",
+            SELF_ADDR,
+            "--to",
+            OTHER_ADDR,
+            "--amount",
+            "lots");
     assertNotEquals(0, r.exit());
     assertTrue(r.err().contains("--amount"));
   }
@@ -205,12 +211,18 @@ class WalletCliMainTest {
         run(
             never(),
             "send",
-            "--socket", "/tmp/x.sock",
-            "--magic", "164",
-            "--skey", skeyFile(dir).toString(),
-            "--from", SELF_ADDR,
-            "--to", "not-an-address",
-            "--amount", "2000000");
+            "--socket",
+            "/tmp/x.sock",
+            "--magic",
+            "164",
+            "--skey",
+            skeyFile(dir).toString(),
+            "--from",
+            SELF_ADDR,
+            "--to",
+            "not-an-address",
+            "--amount",
+            "2000000");
     assertNotEquals(0, r.exit());
     assertTrue(r.err().contains("address"), r.err());
   }
@@ -224,12 +236,18 @@ class WalletCliMainTest {
         run(
             (socket, magic) -> session,
             "send",
-            "--socket", "/tmp/x.sock",
-            "--magic", "164",
-            "--skey", skeyFile(dir).toString(),
-            "--from", SELF_ADDR,
-            "--to", OTHER_ADDR,
-            "--amount", "2000000",
+            "--socket",
+            "/tmp/x.sock",
+            "--magic",
+            "164",
+            "--skey",
+            skeyFile(dir).toString(),
+            "--from",
+            SELF_ADDR,
+            "--to",
+            OTHER_ADDR,
+            "--amount",
+            "2000000",
             "--dry-run");
     assertEquals(0, r.exit(), r.err());
     assertEquals(0, session.submitted.size(), "dry-run must not submit");
@@ -245,12 +263,18 @@ class WalletCliMainTest {
         run(
             (socket, magic) -> session,
             "send",
-            "--socket", "/tmp/x.sock",
-            "--magic", "164",
-            "--skey", skeyFile(dir).toString(),
-            "--from", SELF_ADDR,
-            "--to", OTHER_ADDR,
-            "--amount", "2000000");
+            "--socket",
+            "/tmp/x.sock",
+            "--magic",
+            "164",
+            "--skey",
+            skeyFile(dir).toString(),
+            "--from",
+            SELF_ADDR,
+            "--to",
+            OTHER_ADDR,
+            "--amount",
+            "2000000");
     assertEquals(0, r.exit(), r.err());
     assertEquals(1, session.submitted.size());
     assertTrue(r.out().contains("accepted"), r.out());
@@ -264,12 +288,18 @@ class WalletCliMainTest {
         run(
             (socket, magic) -> session,
             "send",
-            "--socket", "/tmp/x.sock",
-            "--magic", "164",
-            "--skey", skeyFile(dir).toString(),
-            "--from", SELF_ADDR,
-            "--to", OTHER_ADDR,
-            "--amount", "2000000");
+            "--socket",
+            "/tmp/x.sock",
+            "--magic",
+            "164",
+            "--skey",
+            skeyFile(dir).toString(),
+            "--from",
+            SELF_ADDR,
+            "--to",
+            OTHER_ADDR,
+            "--amount",
+            "2000000");
     assertEquals(2, r.exit());
     assertTrue(r.err().contains("REJECTED"), r.err());
   }
@@ -281,12 +311,18 @@ class WalletCliMainTest {
         run(
             (socket, magic) -> session,
             "send",
-            "--socket", "/tmp/x.sock",
-            "--magic", "164",
-            "--skey", skeyFile(dir).toString(),
-            "--from", SELF_ADDR,
-            "--to", OTHER_ADDR,
-            "--amount", "2000000");
+            "--socket",
+            "/tmp/x.sock",
+            "--magic",
+            "164",
+            "--skey",
+            skeyFile(dir).toString(),
+            "--from",
+            SELF_ADDR,
+            "--to",
+            OTHER_ADDR,
+            "--amount",
+            "2000000");
     assertEquals(1, r.exit());
     assertEquals(0, session.submitted.size());
   }
@@ -300,12 +336,18 @@ class WalletCliMainTest {
         run(
             (socket, magic) -> session,
             "braid",
-            "--socket", "/tmp/x.sock",
-            "--magic", "164",
-            "--skey", skeyFile(dir).toString(),
-            "--addr", SELF_ADDR,
-            "--count", "4",
-            "--amount", "2000000",
+            "--socket",
+            "/tmp/x.sock",
+            "--magic",
+            "164",
+            "--skey",
+            skeyFile(dir).toString(),
+            "--addr",
+            SELF_ADDR,
+            "--count",
+            "4",
+            "--amount",
+            "2000000",
             "--dry-run");
     assertEquals(0, r.exit(), r.err());
     assertEquals(0, session.submitted.size(), "dry-run must not submit");
@@ -319,12 +361,18 @@ class WalletCliMainTest {
         run(
             (socket, magic) -> session,
             "braid",
-            "--socket", "/tmp/x.sock",
-            "--magic", "164",
-            "--skey", skeyFile(dir).toString(),
-            "--addr", SELF_ADDR,
-            "--count", "4",
-            "--amount", "2000000");
+            "--socket",
+            "/tmp/x.sock",
+            "--magic",
+            "164",
+            "--skey",
+            skeyFile(dir).toString(),
+            "--addr",
+            SELF_ADDR,
+            "--count",
+            "4",
+            "--amount",
+            "2000000");
     assertEquals(0, r.exit(), r.err());
     assertEquals(4, session.submitted.size(), "all four txs submitted");
   }
@@ -337,12 +385,18 @@ class WalletCliMainTest {
         run(
             (socket, magic) -> session,
             "braid",
-            "--socket", "/tmp/x.sock",
-            "--magic", "164",
-            "--skey", skeyFile(dir).toString(),
-            "--addr", SELF_ADDR,
-            "--count", "4",
-            "--amount", "2000000");
+            "--socket",
+            "/tmp/x.sock",
+            "--magic",
+            "164",
+            "--skey",
+            skeyFile(dir).toString(),
+            "--addr",
+            SELF_ADDR,
+            "--count",
+            "4",
+            "--amount",
+            "2000000");
     assertEquals(2, r.exit());
     assertEquals(1, session.submitted.size(), "stop at the first rejection — never hammer");
   }
@@ -354,14 +408,212 @@ class WalletCliMainTest {
         run(
             (socket, magic) -> session,
             "braid",
-            "--socket", "/tmp/x.sock",
-            "--magic", "164",
-            "--skey", skeyFile(dir).toString(),
-            "--addr", SELF_ADDR,
-            "--count", "4",
-            "--amount", "2000000");
+            "--socket",
+            "/tmp/x.sock",
+            "--magic",
+            "164",
+            "--skey",
+            skeyFile(dir).toString(),
+            "--addr",
+            SELF_ADDR,
+            "--count",
+            "4",
+            "--amount",
+            "2000000");
     assertEquals(1, r.exit());
     assertEquals(0, session.submitted.size());
+  }
+
+  // --- balance ---
+
+  private static CoinSelector.Utxo otherUtxo(long lovelace) {
+    byte[] addr = new byte[29];
+    addr[0] = 0x60;
+    System.arraycopy(filled(28, 0x99), 0, addr, 1, 28);
+    return new CoinSelector.Utxo(filled(32, 0x22), 1, lovelace, addr);
+  }
+
+  @Test
+  void balance_help_documents_flags() {
+    RunResult r = run(never(), "balance", "--help");
+    assertEquals(0, r.exit());
+    for (String flag : List.of("--socket", "--magic", "--addr", "--addr-file", "--utxos")) {
+      assertTrue(r.out().contains(flag), "balance --help must document " + flag);
+    }
+  }
+
+  @Test
+  void balance_single_address_reports_total(@TempDir Path dir) throws Exception {
+    FakeSession session = new FakeSession(List.of(selfUtxo(3_000_000), selfUtxo(7_000_000)));
+    RunResult r =
+        run(
+            (socket, magic) -> session,
+            "balance",
+            "--socket",
+            "/tmp/x.sock",
+            "--magic",
+            "164",
+            "--addr",
+            SELF_ADDR);
+    assertEquals(0, r.exit(), r.err());
+    assertTrue(
+        r.out().contains("addr " + SELF_ADDR + ": 2 UTxO(s), total 10.000000 ADA"),
+        "per-address line: " + r.out());
+    assertTrue(
+        r.out().contains("TOTAL 1 address(es), 2 UTxO(s), 10.000000 ADA"),
+        "grand total line: " + r.out());
+    assertTrue(session.closed, "session is closed");
+  }
+
+  @Test
+  void balance_multiple_addr_flags_reports_per_address_and_grand_total(@TempDir Path dir)
+      throws Exception {
+    // Two distinct fakes for two distinct addresses — dispatch each connect() to its address's
+    // canned UTxOs, exactly like a real node would answer per-address queries.
+    FakeSession selfSession = new FakeSession(List.of(selfUtxo(5_000_000)));
+    FakeSession otherSession = new FakeSession(List.of(otherUtxo(2_000_000)));
+    WalletCliMain.NodeSessionFactory factory =
+        new WalletCliMain.NodeSessionFactory() {
+          int calls = 0;
+
+          @Override
+          public NodeSession connect(Path socket, long magic) {
+            calls++;
+            // A single connection is opened once and reused for every --addr; return the same
+            // session object every call so the test can also assert "one connect() only" below.
+            assertEquals(1, calls, "balance must open exactly one node connection");
+            return new NodeSession() {
+              @Override
+              public List<CoinSelector.Utxo> utxosAt(byte[] addressBytes) {
+                return Arrays.equals(addressBytes, decode(SELF_ADDR))
+                    ? selfSession.utxos
+                    : otherSession.utxos;
+              }
+
+              @Override
+              public NodeSession.SubmitResult submit(byte[] fullTx) {
+                throw new AssertionError("balance must never submit");
+              }
+
+              @Override
+              public void close() {
+                selfSession.closed = true;
+              }
+            };
+          }
+        };
+
+    RunResult r =
+        run(
+            factory,
+            "balance",
+            "--socket",
+            "/tmp/x.sock",
+            "--magic",
+            "164",
+            "--addr",
+            SELF_ADDR,
+            "--addr",
+            OTHER_ADDR);
+    assertEquals(0, r.exit(), r.err());
+    assertTrue(r.out().contains("addr " + SELF_ADDR + ": 1 UTxO(s), total 5.000000 ADA"), r.out());
+    assertTrue(r.out().contains("addr " + OTHER_ADDR + ": 1 UTxO(s), total 2.000000 ADA"), r.out());
+    assertTrue(
+        r.out().contains("TOTAL 2 address(es), 2 UTxO(s), 7.000000 ADA"),
+        "grand total sums both addresses: " + r.out());
+    assertTrue(selfSession.closed, "session is closed");
+  }
+
+  private static byte[] decode(String bech32) {
+    return com.zw3rk.bean.wallet.core.Bech32.decode(bech32).data();
+  }
+
+  @Test
+  void balance_addr_file_reads_bech32_lines_ignoring_blanks_and_comments(@TempDir Path dir)
+      throws Exception {
+    Path addrFile = dir.resolve("addrs.txt");
+    Files.writeString(
+        addrFile, "# pool addresses\n" + SELF_ADDR + "\n\n" + OTHER_ADDR + "\n# trailing\n");
+    FakeSession session = new FakeSession(List.of(selfUtxo(1_000_000)));
+    RunResult r =
+        run(
+            (socket, magic) -> session,
+            "balance",
+            "--socket",
+            "/tmp/x.sock",
+            "--magic",
+            "164",
+            "--addr-file",
+            addrFile.toString());
+    assertEquals(0, r.exit(), r.err());
+    assertTrue(r.out().contains("addr " + SELF_ADDR + ":"), r.out());
+    assertTrue(r.out().contains("addr " + OTHER_ADDR + ":"), r.out());
+    assertTrue(r.out().contains("TOTAL 2 address(es)"), r.out());
+  }
+
+  @Test
+  void balance_utxos_flag_lists_each_utxo(@TempDir Path dir) throws Exception {
+    CoinSelector.Utxo u1 = selfUtxo(1_000_000);
+    CoinSelector.Utxo u2 = otherUtxo(2_500_000);
+    FakeSession session = new FakeSession(List.of(u1, u2));
+    RunResult r =
+        run(
+            (socket, magic) -> session,
+            "balance",
+            "--socket",
+            "/tmp/x.sock",
+            "--magic",
+            "164",
+            "--addr",
+            SELF_ADDR,
+            "--utxos");
+    assertEquals(0, r.exit(), r.err());
+    assertTrue(r.out().contains(HEX.formatHex(u1.txId()) + "#" + u1.index()), r.out());
+    assertTrue(r.out().contains(HEX.formatHex(u2.txId()) + "#" + u2.index()), r.out());
+    assertTrue(r.out().contains("1.000000 ADA"), r.out());
+    assertTrue(r.out().contains("2.500000 ADA"), r.out());
+  }
+
+  @Test
+  void balance_empty_address_reports_zero_not_an_error(@TempDir Path dir) throws Exception {
+    FakeSession session = new FakeSession(List.of());
+    RunResult r =
+        run(
+            (socket, magic) -> session,
+            "balance",
+            "--socket",
+            "/tmp/x.sock",
+            "--magic",
+            "164",
+            "--addr",
+            SELF_ADDR);
+    assertEquals(0, r.exit(), r.err());
+    assertTrue(
+        r.out().contains("addr " + SELF_ADDR + ": 0 UTxO(s), total 0.000000"),
+        "empty address is not an error: " + r.out());
+  }
+
+  @Test
+  void balance_no_address_fails_with_usage() {
+    RunResult r = run(never(), "balance", "--socket", "/tmp/x.sock", "--magic", "164");
+    assertEquals(1, r.exit());
+    assertTrue(r.err().contains("--addr"), r.err());
+  }
+
+  @Test
+  void balance_invalid_bech32_address_fails() {
+    RunResult r =
+        run(
+            never(),
+            "balance",
+            "--socket",
+            "/tmp/x.sock",
+            "--magic",
+            "164",
+            "--addr",
+            "not-an-address");
+    assertEquals(1, r.exit());
+    assertTrue(r.err().contains("address"), r.err());
   }
 
   // --- pool namespace ---

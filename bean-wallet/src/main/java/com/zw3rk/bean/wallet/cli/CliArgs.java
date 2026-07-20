@@ -16,6 +16,9 @@
  */
 package com.zw3rk.bean.wallet.cli;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /**
  * Minimal {@code --flag value} argument parser for the bean-wallet CLI — the same shape the proven
  * {@code PoolRegMain} parser uses, made reusable across subcommands. Immutable over the argument
@@ -48,6 +51,21 @@ public final class CliArgs {
       }
     }
     return dflt;
+  }
+
+  /**
+   * All values of a repeatable flag, in the order given (e.g. {@code --addr a --addr b} yields
+   * {@code [a, b]}). Empty when the flag never appears — repeatable flags have no "required" form,
+   * callers check emptiness themselves.
+   */
+  public List<String> values(String flag) {
+    List<String> result = new ArrayList<>();
+    for (int i = 0; i < args.length - 1; i++) {
+      if (args[i].equals(flag)) {
+        result.add(args[i + 1]);
+      }
+    }
+    return result;
   }
 
   /** The value following {@code flag}; throws naming the flag when missing. */

@@ -20,16 +20,19 @@ import com.zw3rk.bean.wallet.core.Bech32;
 import com.zw3rk.bean.wallet.core.CoinSelector;
 import com.zw3rk.bean.wallet.reg.PoolRegMain;
 import com.zw3rk.bean.wallet.reg.TextEnvelope;
+import java.io.IOException;
 import java.io.PrintStream;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 
 /**
  * The unified headless bean-wallet CLI: {@code bean-wallet <subcommand>} with {@code send} (single
- * payment), {@code braid} (a pre-computed chain of self-payments — the load-gen shape for the
- * forge land-proof), and the {@code pool} namespace wrapping the proven pool re-registration flow.
+ * payment), {@code braid} (a pre-computed chain of self-payments — the load-gen shape for the forge
+ * land-proof), and the {@code pool} namespace wrapping the proven pool re-registration flow.
  * Era-agnostic by construction: txs are built Conway-shaped and the node reshapes at mempool
  * admission on a Dijkstra tip, so this works on magic-164 where a stock cardano-cli cannot.
  *
@@ -67,9 +70,12 @@ public final class WalletCliMain {
         usage(out);
         yield 0;
       }
-      case "send" -> command(rest, factory, out, err, WalletCliMain::sendUsage, WalletCliMain::send);
+      case "send" ->
+          command(rest, factory, out, err, WalletCliMain::sendUsage, WalletCliMain::send);
       case "braid" ->
           command(rest, factory, out, err, WalletCliMain::braidUsage, WalletCliMain::braid);
+      case "balance" ->
+          command(rest, factory, out, err, WalletCliMain::balanceUsage, WalletCliMain::balance);
       case "pool" -> pool(rest, out, err);
       default -> {
         err.println("unknown subcommand: " + args[0]);
@@ -209,7 +215,67 @@ public final class WalletCliMain {
     }
   }
 
-  /** Submit one tx; print acceptance or throw {@link RejectedException} (exit 2, stop the chain). */
+  // --- balance ---
+
+  private static int balance(CliArgs a, NodeSessionFactory factory, PrintStream out)
+      throws Exception {
+    Path socket = Path.of(a.require("--socket"));
+    long magic = a.longValue("--magic");
+    boolean showUtxos = a.has("--utxos");
+
+    List<String> addrBechs = new ArrayList<>(a.values("--addr"));
+    String addrFile = a.value("--addr-file", null);
+    if (addrFile != null) {
+      addrBechs.addAll(readAddrFile(Path.of(addrFile)));
+    }
+    if (addrBechs.isEmpty()) {
+      throw new IllegalArgumentException(
+          "at least one --addr <bech32> or --addr-file <path> is required");
+    }
+    // Decode (and so validate) every address up front — before opening the node connection — so
+    // a bad bech32 anywhere in the list fails fast, matching send/braid's decode-before-connect.
+    record Addr(String bech32, byte[] bytes) {}
+    List<Addr> addrs = addrBechs.stream().map(b -> new Addr(b, decodeAddr("--addr", b))).toList();
+
+    try (NodeSession session = factory.connect(socket, magic)) {
+      long grandTotal = 0;
+      long grandUtxoCount = 0;
+      for (Addr addr : addrs) {
+        List<CoinSelector.Utxo> utxos = session.utxosAt(addr.bytes());
+        long total = utxos.stream().mapToLong(CoinSelector.Utxo::lovelace).sum();
+        out.printf("addr %s: %d UTxO(s), total %s%n", addr.bech32(), utxos.size(), ada(total));
+        if (showUtxos) {
+          for (CoinSelector.Utxo u : utxos) {
+            out.printf("  %s#%d  %s%n", HEX.formatHex(u.txId()), u.index(), ada(u.lovelace()));
+          }
+        }
+        grandTotal += total;
+        grandUtxoCount += utxos.size();
+      }
+      out.printf(
+          "TOTAL %d address(es), %d UTxO(s), %s%n", addrs.size(), grandUtxoCount, ada(grandTotal));
+      return 0;
+    }
+  }
+
+  /**
+   * Read bech32 addresses from a file, one per line; blank lines and {@code #}-comments skipped.
+   */
+  private static List<String> readAddrFile(Path file) throws IOException {
+    List<String> result = new ArrayList<>();
+    for (String line : Files.readAllLines(file)) {
+      String trimmed = line.strip();
+      if (trimmed.isEmpty() || trimmed.startsWith("#")) {
+        continue;
+      }
+      result.add(trimmed);
+    }
+    return result;
+  }
+
+  /**
+   * Submit one tx; print acceptance or throw {@link RejectedException} (exit 2, stop the chain).
+   */
   private static void submitOrThrow(
       NodeSession session, PaymentTxBuilder.BuiltTx tx, PrintStream out, String tag) {
     NodeSession.SubmitResult result = session.submit(tx.fullTx());
@@ -273,6 +339,9 @@ public final class WalletCliMain {
     s.println("  bean-wallet braid  --socket <p> --magic <n> --skey <payment.skey>");
     s.println("                     --addr <self> --count <n> --amount <lovelace>");
     s.println("                     [--fee <lovelace>] [--dry-run]");
+    s.println("  bean-wallet balance --socket <p> --magic <n>");
+    s.println("                     ( --addr <bech32> [--addr <bech32> ...] | --addr-file <p> )");
+    s.println("                     [--utxos]");
     s.println("  bean-wallet pool reregister <flags>   (see: pool reregister --help)");
     s.println();
     s.println("  <subcommand> --help for details. Exit: 0 ok, 1 usage/build error, 2 rejected.");
@@ -309,6 +378,26 @@ public final class WalletCliMain {
     s.println("  --dry-run            build + print all txids, do not submit");
   }
 
+  private static void balanceUsage(PrintStream s) {
+    s.println("bean-wallet balance — query live UTxO balance for one or more addresses over N2C");
+    s.println();
+    s.println("Usage: balance --socket <path> --magic <n>");
+    s.println("               ( --addr <bech32> [--addr <bech32> ...] | --addr-file <path> )");
+    s.println("               [--utxos]");
+    s.println();
+    s.println("  --socket <path>      node N2C unix socket");
+    s.println("  --magic <n>          network magic (preview 2, preprod 1, leios 164)");
+    s.println("  --addr <bech32>      address to query (repeatable — pass more than once)");
+    s.println("  --addr-file <path>   file of bech32 addresses, one per line");
+    s.println("                       (blank lines and '#' comments ignored)");
+    s.println("  --utxos              also list each UTxO: '  <txidHex>#<ix>  <ADA>'");
+    s.println();
+    s.println("  At least one --addr or --addr-file is required; both may be combined.");
+    s.println("  One node connection is opened for all addresses. Prints a per-address line");
+    s.println("  ('addr <bech32>: <N> UTxO(s), total <ADA>') followed by a grand");
+    s.println("  'TOTAL <M> address(es), <K> UTxO(s), <ADA>' line.");
+  }
+
   private static void poolUsage(PrintStream s) {
     s.println("bean-wallet pool — stake-pool operations");
     s.println();
@@ -318,7 +407,8 @@ public final class WalletCliMain {
 
   private static void poolReregisterUsage(PrintStream s) {
     s.println("bean-wallet pool reregister — build/sign/submit a pool_registration update");
-    s.println("(delegates to the proven PoolRegMain flow; also: gradle :bean-wallet:poolReregister)");
+    s.println(
+        "(delegates to the proven PoolRegMain flow; also: gradle :bean-wallet:poolReregister)");
     s.println();
     s.println("  --socket <p> --magic <n>");
     s.println("  --input <txidHex#ix> --input-value <lovelace>   (or --funding-addr <bech32>)");
