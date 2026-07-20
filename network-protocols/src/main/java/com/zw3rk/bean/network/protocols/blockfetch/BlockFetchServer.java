@@ -148,7 +148,12 @@ public final class BlockFetchServer {
                       () ->
                           new IllegalStateException(
                               "block-fetch range body disappeared after preflight at " + point));
-          channel.send(BlockFetch.block(block));
+          // Egress guard: re-frame a non-segregated Dijkstra body's tx array to the canonical
+          // framing so bean never forwards an indefinite-corrupted body (one byte short of its
+          // header's committed hash) downstream. A no-op for Conway / segregated /
+          // already-canonical
+          // blocks (bean's own forges). See DijkstraNonSegregatedBody.
+          channel.send(BlockFetch.block(BlockView.canonicalBareBlock(block)));
         }
         channel.send(BlockFetch.batchDone());
       }

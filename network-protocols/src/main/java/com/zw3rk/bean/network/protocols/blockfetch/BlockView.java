@@ -17,12 +17,14 @@
 package com.zw3rk.bean.network.protocols.blockfetch;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.era.Era;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
@@ -63,15 +65,17 @@ public record BlockView(
 
   /**
    * A Dijkstra block whose body is the <b>CIP-176 non-segregated</b> {@code block_body} — a
-   * <em>single</em> element after the header ({@code [header, block_body]}), where {@code block_body
-   * = [invalid_transactions/nil, [*transaction], leios_certificate/nil, peras_certificate/nil]}.
-   * This is the shape the respun magic-164 (Musashi) net forges after the Conway→Dijkstra fork.
+   * <em>single</em> element after the header ({@code [header, block_body]}), where {@code
+   * block_body = [invalid_transactions/nil, [*transaction], leios_certificate/nil,
+   * peras_certificate/nil]}. This is the shape the respun magic-164 (Musashi) net forges after the
+   * Conway→Dijkstra fork.
    *
    * <p>Distinguished from the legacy segregated Leios ranking block ({@code [header, seg₀ … seg₅]},
    * six segwit segments) purely by the element count: a segregated block always has ≥3 parallel
    * segments, a non-segregated body is exactly one. The two commit their {@code block_body_hash}
-   * differently — a flat {@code Blake2b256(block_body)} vs the merkle {@code Blake2b256(‖
-   * Blake2b256(segᵢ))} — so {@link #computedBodyHash()} must branch on this (task #184, LF-5).
+   * differently — {@code Blake2b256(block_body with a definite-length transactions array)} (see
+   * {@link DijkstraNonSegregatedBody}) vs the merkle {@code Blake2b256(‖ Blake2b256(segᵢ))} — so
+   * {@link #computedBodyHash()} must branch on this (task #184, LF-5).
    */
   public boolean isNonSegregatedDijkstra() {
     return isDijkstra() && bodySegments.size() == 1;
@@ -114,17 +118,17 @@ public record BlockView(
 
   /**
    * Strip the single CBOR-in-CBOR (tag 24) wrapper that the BlockFetch {@code MsgBlock} carries
-   * around the block bytes, returning the <b>bare</b> {@code cardanoBlock} union arm ({@code
-   * [7, conway_block]} / {@code [8, dijkstra_block]}).
+   * around the block bytes, returning the <b>bare</b> {@code cardanoBlock} union arm ({@code [7,
+   * conway_block]} / {@code [8, dijkstra_block]}).
    *
-   * <p>This is the form the chain store must keep as a block's body so re-serving it adds exactly one
-   * tag-24 again — matching what the forge path stores. Storing the fetched bytes verbatim (which
-   * still carry BlockFetch's tag-24) instead double-wraps the block on re-serve, and a downstream
-   * fetcher that unwraps once is left looking at the inner {@code #6.24(...)} (a CBOR tag, major
-   * type 6) where it expects the {@code cardanoBlock} array (major type 4) — the asymmetric
-   * "expected major type 4 but found major type 6" desync on a relay's re-served (followed) block
-   * (task #89). Idempotent: bytes that are already a bare {@code cardanoBlock} array (major type 4)
-   * are returned unchanged, so it is safe on either form.
+   * <p>This is the form the chain store must keep as a block's body so re-serving it adds exactly
+   * one tag-24 again — matching what the forge path stores. Storing the fetched bytes verbatim
+   * (which still carry BlockFetch's tag-24) instead double-wraps the block on re-serve, and a
+   * downstream fetcher that unwraps once is left looking at the inner {@code #6.24(...)} (a CBOR
+   * tag, major type 6) where it expects the {@code cardanoBlock} array (major type 4) — the
+   * asymmetric "expected major type 4 but found major type 6" desync on a relay's re-served
+   * (followed) block (task #89). Idempotent: bytes that are already a bare {@code cardanoBlock}
+   * array (major type 4) are returned unchanged, so it is safe on either form.
    */
   public static byte[] unwrapFetchedBlock(byte[] fetchedBlockBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(fetchedBlockBytes));
@@ -132,6 +136,45 @@ public record BlockView(
       return r.readCborInCbor().toArray(ValueLayout.JAVA_BYTE);
     }
     return fetchedBlockBytes; // already bare (forge path / already-unwrapped) — leave as is
+  }
+
+  /**
+   * Re-frame a bare block's non-segregated Dijkstra body's {@code transactions} array to the
+   * canonical {@link DijkstraNonSegregatedBody#FRAMING} — so bean never <b>forwards</b> a body that
+   * a still-buggy producer/relay corrupted to an indefinite tx array (one byte short, whose hash no
+   * longer matches the header the block commits). Apply on the BlockFetch-serve egress: a
+   * downstream peer then receives a body that hashes to the header, whether it verifies by
+   * re-canonicalising (bean, the Haskell node) or — under the eventual coordinated convention — by
+   * hashing verbatim.
+   *
+   * <p>The header (and thus the block's identity / {@code headerHash}) is unchanged; only the
+   * body's tx-array framing is normalised. A <b>no-op</b> (returns the input array unchanged,
+   * allocating nothing) for Conway, a segregated Dijkstra ranking block, an unparsed era, an
+   * undecodable input, or a non-segregated body already in the canonical framing (bean's own
+   * forges, ≤23-tx bodies).
+   */
+  public static byte[] canonicalBareBlock(byte[] bareBlock) {
+    BlockView view;
+    try {
+      view = decode(bareBlock);
+    } catch (RuntimeException notABlock) {
+      return bareBlock; // undecodable — leave untouched (fail closed)
+    }
+    if (!view.isNonSegregatedDijkstra()) {
+      return bareBlock; // Conway / segregated / unparsed — the tx-array reshaping does not apply
+    }
+    byte[] body = view.bodySegments().get(0);
+    byte[] canonicalBody = DijkstraNonSegregatedBody.canonicalize(body);
+    if (Arrays.equals(body, canonicalBody)) {
+      return bareBlock; // already canonical — no re-encode, no allocation
+    }
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeUInt(view.eraIndex())
+        .writeArrayHeader(2)
+        .writeEncoded(view.headerCbor())
+        .writeEncoded(canonicalBody)
+        .toByteArray();
   }
 
   /** Decode the era, header, and raw body segments from era-tagged block bytes. */
@@ -179,9 +222,15 @@ public record BlockView(
    * Recompute the {@code block_body_hash} the header commits to.
    *
    * <ul>
-   *   <li><b>Non-segregated Dijkstra (CIP-176):</b> {@code Blake2b256(block_body_bytes)} — a single
-   *       Blake2b-256 over the whole {@code block_body} array's original CBOR bytes (the {@code
-   *       MemoBytes} hash upstream {@code Dijkstra/BlockBody/Internal.hs} computes). See {@link
+   *   <li><b>Non-segregated Dijkstra (CIP-176):</b> the {@code block_body}'s {@code transactions}
+   *       array is re-framed to {@link DijkstraNonSegregatedBody#FRAMING} (default definite) and
+   *       hashed — the same {@link DijkstraNonSegregatedBody} routine the forge commits through, so
+   *       produce and verify cannot diverge. This <b>tolerates</b> a wire body whose tx array a
+   *       still-buggy producer/relay emitted indefinite (one byte short): re-framing to the
+   *       committed convention lets bean accept the live block-67555 / 330-tx block instead of
+   *       stranding. The convention is a documented switch, not a silent canonicalisation — see
+   *       {@link DijkstraNonSegregatedBody} and {@code
+   *       lode/research/dijkstra/nonsegregated-bodyhash.md}. See {@link
    *       #isNonSegregatedDijkstra()}.
    *   <li><b>Alonzo→Conway and the legacy segregated Leios ranking block:</b> {@code Blake2b256(‖
    *       Blake2b256(segmentᵢ))} — each parallel segwit segment (tx_bodies, tx_witness_sets,
@@ -194,10 +243,13 @@ public record BlockView(
   public byte[] computedBodyHash() {
     requireParsed(); // an un-parsed era has no body segments — refuse to fabricate a body hash
     if (isNonSegregatedDijkstra()) {
-      // The header commits to a flat Blake2b256 of the single block_body element — hashing it once,
-      // not the merkle-of-segments below (which would double-hash a one-element body and mismatch
-      // every post-fork Musashi block, wedging the follower — task #184, LF-5).
-      return Blake2b.hash256(bodySegments.get(0));
+      // Route through the ONE shared serializer the forge commits through
+      // (DijkstraNonSegregatedBody,
+      // FRAMING switch, default definite) so produce and verify can never diverge, and so bean
+      // tolerates an indefinite-framed wire body from a still-buggy producer/relay — NOT the
+      // merkle-of-segments below (which would double-hash a one-element body). Task #184/#199,
+      // LF-5.
+      return DijkstraNonSegregatedBody.bodyHash(bodySegments.get(0));
     }
     byte[] concat = new byte[bodySegments.size() * 32];
     int offset = 0;
@@ -242,10 +294,15 @@ public record BlockView(
       sb.append(" (size ").append(header.bodySize()).append(')');
     }
     if (!bodySegments.isEmpty()) {
-      sb.append("\n  candidate flat  Blake2b256(seg[0])        = ")
+      sb.append("\n  candidate flat     Blake2b256(seg[0] verbatim)          = ")
           .append(hex.formatHex(Blake2b.hash256(bodySegments.get(0))));
+      // The corrected non-segregated rule: the body with its transactions array normalised to
+      // definite length (the forge's committed preimage). Matches the header when seg[0] is the
+      // non-segregated CIP-176 body.
+      sb.append("\n  candidate canonical Blake2b256(definite tx-array body) = ")
+          .append(hex.formatHex(DijkstraNonSegregatedBody.bodyHash(bodySegments.get(0))));
     }
-    sb.append("\n  candidate merkle Blake2b256(‖ Blake2b256(segᵢ)) = ")
+    sb.append("\n  candidate merkle   Blake2b256(‖ Blake2b256(segᵢ))        = ")
         .append(hex.formatHex(Blake2b.hash256(concat)));
     return sb.toString();
   }

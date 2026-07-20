@@ -19,6 +19,7 @@ package com.zw3rk.bean.consensus;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.network.protocols.blockfetch.DijkstraNonSegregatedBody;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
@@ -160,35 +161,31 @@ public record NonSegregatedBlockBody(
 
   /**
    * Assemble a non-segregated {@code block_body} from its parts — the inverse of {@link #decode}
-   * and the forge-path direction. Each part is spliced in verbatim (no re-encode), so the resulting
-   * bytes round-trip to the same {@link #bodyHash()} a verifier computes. An empty {@code Optional}
-   * encodes the field as CBOR {@code null}.
+   * and the forge-path direction. Delegates to the ONE canonical serializer {@link
+   * DijkstraNonSegregatedBody#serialize} that the block-fetch <b>verify</b> path also uses, so the
+   * forge's committed {@code block_body_hash} and a verifier's recomputed hash can never diverge.
+   * Each part is spliced in verbatim (no re-encode) and the {@code transactions} field is a
+   * definite-length array — the exact framing the header commits (see {@link
+   * DijkstraNonSegregatedBody}). An empty {@code Optional} encodes the field as CBOR {@code null}.
    */
   public static byte[] assemble(
       Optional<byte[]> invalidTransactions,
       List<byte[]> transactions,
       Optional<byte[]> leiosCertificate,
       Optional<byte[]> perasCertificate) {
-    CborWriter w = new CborWriter().writeArrayHeader(BODY_FIELDS);
-    writeStrictMaybe(w, invalidTransactions);
-    w.writeArrayHeader(transactions.size());
-    for (byte[] tx : transactions) {
-      w.writeEncoded(tx);
-    }
-    writeStrictMaybe(w, leiosCertificate);
-    writeStrictMaybe(w, perasCertificate);
-    return w.toByteArray();
+    return DijkstraNonSegregatedBody.serialize(
+        invalidTransactions, transactions, leiosCertificate, perasCertificate);
   }
 
   /**
    * Encode one non-segregated {@code transaction = [transaction_body, transaction_witness_set,
-   * auxiliary_data / nil]} from its Conway-shaped raw parts — the respin (prototype-2026w27) whole-tx
-   * form the {@code transactions} field carries. The parts are spliced in <b>verbatim</b> (never
-   * re-serialized), so a mempool tx's body/witness/aux bytes are preserved exactly; only the framing
-   * changes: the Conway 4-element {@code [body, wits, is_valid, aux]} drops its {@code is_valid}
-   * element (Dijkstra txs cannot carry {@code is_valid=false} on the wire — invalid txs are indexed
-   * by the body's {@code invalid_transactions} field instead). {@code auxiliaryData} may be {@code
-   * null} (⇒ the {@code / nil} arm), matching {@code RawTx.auxiliaryData()}.
+   * auxiliary_data / nil]} from its Conway-shaped raw parts — the respin (prototype-2026w27)
+   * whole-tx form the {@code transactions} field carries. The parts are spliced in <b>verbatim</b>
+   * (never re-serialized), so a mempool tx's body/witness/aux bytes are preserved exactly; only the
+   * framing changes: the Conway 4-element {@code [body, wits, is_valid, aux]} drops its {@code
+   * is_valid} element (Dijkstra txs cannot carry {@code is_valid=false} on the wire — invalid txs
+   * are indexed by the body's {@code invalid_transactions} field instead). {@code auxiliaryData}
+   * may be {@code null} (⇒ the {@code / nil} arm), matching {@code RawTx.auxiliaryData()}.
    */
   public static byte[] transaction(byte[] body, byte[] witnessSet, byte[] auxiliaryData) {
     CborWriter w = new CborWriter().writeArrayHeader(3).writeEncoded(body).writeEncoded(witnessSet);
@@ -201,11 +198,11 @@ public record NonSegregatedBlockBody(
   }
 
   /**
-   * Encode the {@code invalid_transactions} field for the given phase-2-invalid transaction indices:
-   * empty ⇒ {@link Optional#empty()} (the {@code / nil} arm — the normal all-valid forge), else the
-   * CDDL {@code nonempty_set<transaction_index>} in its preferred tagged form {@code #6.258([+ uint
-   * .size 2])} (the cardano-ledger set encoding). Indices must be ascending {@code word16}s (the
-   * caller supplies them in block order).
+   * Encode the {@code invalid_transactions} field for the given phase-2-invalid transaction
+   * indices: empty ⇒ {@link Optional#empty()} (the {@code / nil} arm — the normal all-valid forge),
+   * else the CDDL {@code nonempty_set<transaction_index>} in its preferred tagged form {@code
+   * #6.258([+ uint .size 2])} (the cardano-ledger set encoding). Indices must be ascending {@code
+   * word16}s (the caller supplies them in block order).
    */
   public static Optional<byte[]> invalidTransactionsSet(List<Integer> invalidIndices) {
     if (invalidIndices.isEmpty()) {
@@ -232,14 +229,5 @@ public record NonSegregatedBlockBody(
       return Optional.empty();
     }
     return Optional.of(item);
-  }
-
-  /** Write a {@code StrictMaybe}: empty → CBOR {@code null}; present → its raw bytes verbatim. */
-  private static void writeStrictMaybe(CborWriter w, Optional<byte[]> field) {
-    if (field.isEmpty()) {
-      w.writeNull();
-    } else {
-      w.writeEncoded(field.get());
-    }
   }
 }
