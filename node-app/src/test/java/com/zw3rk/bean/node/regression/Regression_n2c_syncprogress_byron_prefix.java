@@ -49,20 +49,20 @@ import org.junit.jupiter.api.Test;
  * percentage = min(tipTime + tolerance(600s), nowTime) / nowTime * 100
  * }</pre>
  *
- * <p>A {@code Bound}'s {@code time} is a {@code RelativeTime}, whose CBOR instance is {@code toCBOR .
- * nominalDiffTimeToSeconds} — a {@code Pico} ({@code Data.Fixed E12}) whose {@code ToCBOR (Fixed a)}
- * emits the <b>raw mantissa integer, i.e. picoseconds</b> (cardano-slotting {@code Time.hs}:79-87 +
- * cardano-binary {@code ToCBOR.hs}:499). bean wrote {@code Bound.time} as a plain integer of
- * <em>seconds</em>, so cardano-cli's {@code fromCBOR :: Pico} divides it by {@code 1e12} — mainnet's
- * Byron→Shelley boundary {@code 89,856,000 s} reads as {@code 0.00009 s}, collapsing the whole
- * 208-epoch Byron era to zero wall-clock. The tip's wall-clock then omits Byron's {@code 89,856,000
- * s} and equals only the Shelley-relative slots {@code 188,464,691 s}, giving {@code 188.46M /
- * 278.32M ≈ 67.72%}. (Contrast {@code EraParams.slotLength}, a {@code SlotLength} encoded as a plain
- * integer of <em>milliseconds</em> — bean got that one right.)
+ * <p>A {@code Bound}'s {@code time} is a {@code RelativeTime}, whose CBOR instance is {@code toCBOR
+ * . nominalDiffTimeToSeconds} — a {@code Pico} ({@code Data.Fixed E12}) whose {@code ToCBOR (Fixed
+ * a)} emits the <b>raw mantissa integer, i.e. picoseconds</b> (cardano-slotting {@code
+ * Time.hs}:79-87 + cardano-binary {@code ToCBOR.hs}:499). bean wrote {@code Bound.time} as a plain
+ * integer of <em>seconds</em>, so cardano-cli's {@code fromCBOR :: Pico} divides it by {@code 1e12}
+ * — mainnet's Byron→Shelley boundary {@code 89,856,000 s} reads as {@code 0.00009 s}, collapsing
+ * the whole 208-epoch Byron era to zero wall-clock. The tip's wall-clock then omits Byron's {@code
+ * 89,856,000 s} and equals only the Shelley-relative slots {@code 188,464,691 s}, giving {@code
+ * 188.46M / 278.32M ≈ 67.72%}. (Contrast {@code EraParams.slotLength}, a {@code SlotLength} encoded
+ * as a plain integer of <em>milliseconds</em> — bean got that one right.)
  *
  * <p><b>Why the prior regression missed it:</b> its {@code decodeEraSummaries} read {@code
- * Bound.time} with {@code readUInt} as <em>seconds</em> — the same wrong unit bean encoded it with —
- * so the {@code 1e12} error cancelled on both sides and it read a false {@code 100.00}. The prior
+ * Bound.time} with {@code readUInt} as <em>seconds</em> — the same wrong unit bean encoded it with
+ * — so the {@code 1e12} error cancelled on both sides and it read a false {@code 100.00}. The prior
  * "fix" ({@code a5a93574c}, ms→s) is cosmetic to this symptom: {@code 89,856,000} and {@code
  * 89,856,000,000} <em>both</em> read as {@code ~0} after the {@code 1e12} divide. This regression
  * therefore decodes {@code Bound.time} the way cardano-cli actually does — as PICOSECONDS (a bare
@@ -75,7 +75,9 @@ final class Regression_n2c_syncprogress_byron_prefix {
   private static final long PREPROD_MAGIC = 1L;
   private static final long PREVIEW_MAGIC = 2L;
 
-  /** Picoseconds per second — the {@code Pico}/{@code Fixed E12} resolution {@code Bound.time} uses. */
+  /**
+   * Picoseconds per second — the {@code Pico}/{@code Fixed E12} resolution {@code Bound.time} uses.
+   */
   private static final BigInteger PICOS_PER_SEC = BigInteger.valueOf(1_000_000_000_000L);
 
   private static byte[] hex(String s) {

@@ -389,8 +389,7 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
   private byte[] systemStart() {
     ZonedDateTime start =
         Instant.ofEpochMilli(
-                SlotTime.forNetwork(EpochSchedule.networkName(networkMagic))
-                    .systemStartMs())
+                SlotTime.forNetwork(EpochSchedule.networkName(networkMagic)).systemStartMs())
             .atZone(ZoneOffset.UTC);
     // picosecondsOfDay: exact for a millisecond-precision instant (ns are a multiple of 1e6, so the
     // ns→ps multiply below never loses precision).
@@ -454,15 +453,15 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * a)} instance ({@code cardano-binary}) emits the <b>raw mantissa integer, i.e. picoseconds</b>
    * (cardano-slotting {@code Time.hs}:79-87). This is <em>unlike</em> {@code EraParams.slotLength}
    * (a {@code SlotLength}, encoded as a plain integer of <b>milliseconds</b> via {@code
-   * slotLengthToMillisec}). So one {@code EraSummary} mixes units: {@code Bound.time} = picoseconds,
-   * {@code EraParams.slotLength} = milliseconds. We therefore emit {@code Bound.time} as {@code
-   * seconds × 1e12} — a CBOR bignum (tag 2) once it exceeds {@code 2^64} (mainnet's Shelley boundary
-   * is {@code 89,856,000 s = 8.9856e19 ps}), a bare uint otherwise. Writing it as a plain integer of
-   * seconds (as this used to) understates every boundary by {@code 1e12}, so cardano-cli reads the
-   * Byron→Shelley boundary as {@code ~0 s} — collapsing the entire Byron era's wall-clock and making
-   * {@code query tip}'s client-computed {@code syncProgress} read {@code ~67.72%} on mainnet even at
-   * tip (Byron's {@code 89,856,000 s} vanish from the tip time). See {@code
-   * Regression_n2c_syncprogress_byron_prefix} and {@code
+   * slotLengthToMillisec}). So one {@code EraSummary} mixes units: {@code Bound.time} =
+   * picoseconds, {@code EraParams.slotLength} = milliseconds. We therefore emit {@code Bound.time}
+   * as {@code seconds × 1e12} — a CBOR bignum (tag 2) once it exceeds {@code 2^64} (mainnet's
+   * Shelley boundary is {@code 89,856,000 s = 8.9856e19 ps}), a bare uint otherwise. Writing it as
+   * a plain integer of seconds (as this used to) understates every boundary by {@code 1e12}, so
+   * cardano-cli reads the Byron→Shelley boundary as {@code ~0 s} — collapsing the entire Byron
+   * era's wall-clock and making {@code query tip}'s client-computed {@code syncProgress} read
+   * {@code ~67.72%} on mainnet even at tip (Byron's {@code 89,856,000 s} vanish from the tip time).
+   * See {@code Regression_n2c_syncprogress_byron_prefix} and {@code
    * lode/research/ledger/n2c-syncprogress-rca.md}.
    */
   private byte[] interpreter() {
@@ -491,14 +490,17 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     return w.toByteArray();
   }
 
-  /** Picoseconds per second — the {@code Pico}/{@code Fixed E12} resolution {@code Bound.time} uses. */
+  /**
+   * Picoseconds per second — the {@code Pico}/{@code Fixed E12} resolution {@code Bound.time} uses.
+   */
   private static final BigInteger PICOSECONDS_PER_SECOND = BigInteger.valueOf(1_000_000_000_000L);
 
   /**
    * Write a {@code Bound.time} ({@code RelativeTime}) given the time in <b>seconds</b>, emitting it
-   * as PICOSECONDS ({@code seconds × 1e12}) — see the unit note on {@link #interpreter}. Uses {@link
-   * CborWriter#writeInteger} so mainnet's Shelley boundary ({@code 89,856,000 s = 8.9856e19 ps >
-   * 2^64}) goes out as the canonical CBOR bignum (tag 2), while a value that fits stays a bare uint.
+   * as PICOSECONDS ({@code seconds × 1e12}) — see the unit note on {@link #interpreter}. Uses
+   * {@link CborWriter#writeInteger} so mainnet's Shelley boundary ({@code 89,856,000 s = 8.9856e19
+   * ps > 2^64}) goes out as the canonical CBOR bignum (tag 2), while a value that fits stays a bare
+   * uint.
    */
   private static void writeBoundTimeSeconds(CborWriter w, long seconds) {
     w.writeInteger(PICOSECONDS_PER_SECOND.multiply(BigInteger.valueOf(seconds)));
