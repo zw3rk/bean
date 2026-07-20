@@ -12,6 +12,14 @@ title: "Dijkstra block-body: two wire formats, two body hashes"
 > ([dijkstra-hardfork.md](../../plan/dijkstra-hardfork.md) §6). This note pins both,
 > grounded in upstream, so the distinction is explicit and auditable.
 
+> **Update (2026-07-20).** The non-segregated "flat" hash below has a further, **empirically
+> verified** subtlety the CDDL does not pin: the preimage's `transactions` array must be
+> **definite-length**, though the wire embeds it **indefinite-length** — a one-byte split that
+> partially forked the live magic-164 net. See
+> [nonsegregated-bodyhash.md](nonsegregated-bodyhash.md) (the block-67555 evidence + the shared
+> produce/verify serializer). It also confirms the live body is **4-field** (`[invalid, txs,
+> leios_cert, peras]`), not the 3-field shape sketched below.
+
 ## The two formats
 
 | | **Leios-prototype ranking block** | **Frozen-CDDL Dijkstra (CIP-176)** |
