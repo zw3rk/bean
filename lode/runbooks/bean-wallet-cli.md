@@ -1,21 +1,23 @@
 ---
 type: Runbook
-title: bean-wallet headless CLI (send / braid / balance / pool)
+title: bean-wallet headless CLI (send / braid / balance / rewards / pool)
 date: 2026-07-20
 ---
 
-# bean-wallet headless CLI — send, braid, balance, pool
+# bean-wallet headless CLI — send, braid, balance, rewards, pool
 
 The unified ops CLI over bean's own N2C stack: `send` (single payment), `braid`
 (a pre-computed chain of self-payments — the load-gen shape for the forge
 land-proof), `balance` (a read-only UTxO/lovelace query over one or more
-addresses in a single node connection), and `pool reregister` (the proven
-pool-update flow, namespaced). Closes the tooling gap that bit twice (the
-Dijkstra-capable `/tmp/leios-cli` evaporated on reboot; pool registrations were
-blocked on it): bean-wallet is **era-agnostic** — txs are built Conway-shaped
-and a Dijkstra tip reshapes them at mempool admission, so this works on
-magic-164 where a stock cardano-cli cannot (a stock `cardano-cli` errors
-`"Dijkstra is not yet supported"`).
+addresses in a single node connection), `rewards` (a read-only reward-balance
++ delegation query over one or more stake credentials, single node
+connection), and `pool reregister` (the proven pool-update flow, namespaced).
+Closes the tooling gap that bit twice (the Dijkstra-capable `/tmp/leios-cli`
+evaporated on reboot; pool registrations were blocked on it): bean-wallet is
+**era-agnostic** — txs are built Conway-shaped and a Dijkstra tip reshapes
+them at mempool admission, so this works on magic-164 where a stock
+cardano-cli cannot (a stock `cardano-cli` errors `"Dijkstra is not yet
+supported"`).
 
 Source: `bean-wallet/src/main/java/com/zw3rk/bean/wallet/cli/`
 (`WalletCliMain` dispatch, `PaymentTxBuilder` pure build+sign, `BeanNodeSession`
@@ -163,6 +165,72 @@ map are not summed. Exit codes: 0 ok, 1 usage/decode error (no node connection
 is ever opened when an argument is bad — see `never()` in
 `WalletCliMainTest`).
 
+## rewards — reward balance + delegation query (P1-c)
+
+```sh
+# one stake address
+nix develop -c gradle :bean-wallet:cli --console=plain --offline --args="rewards \
+  --socket /tmp/leios.sock --magic 164 \
+  --stake-addr stake_test1..."
+
+# several credentials in one call (repeat --stake-addr, or a file, or vkeys)
+nix develop -c gradle :bean-wallet:cli --console=plain --offline --args="rewards \
+  --socket /tmp/leios.sock --magic 164 \
+  --stake-addr stake_test1uq06amqepfyc70ulay23rj08dvfvqltafuj3sn2nvvzrjg9htgs2 \
+  --stake-addr stake_test1uzyz3... \
+  --stake-vkey /tmp/keys/BEAN1.stake.vkey"
+
+# all N leios pool reward accounts from a file (one bech32 per line)
+nix develop -c gradle :bean-wallet:cli --console=plain --offline --args="rewards \
+  --socket /tmp/leios.sock --magic 164 --stake-addr-file /tmp/keys/leios-pool-stake-addrs.txt"
+```
+
+Usage:
+
+```
+rewards --socket <path> --magic <n>
+        ( --stake-addr <bech32> [--stake-addr <bech32> ...]
+          | --stake-addr-file <path>
+          | --stake-vkey <file> [--stake-vkey <file> ...] )
+```
+
+This is the read-side completion of **P1-a** (node plumbing — binding the live
+`LedgerStateTracker`'s `LedgerState` into the snapshot-less magic-164 query
+path, so `GetFilteredDelegationsAndRewardAccounts`/tag 10 answers truthfully
+there too, not just on the snapshot path). Every credential is resolved and
+validated **before** the node connection opens (a bad bech32/vkey anywhere
+fails fast, matching `send`/`braid`/`balance`), then queried together in
+**one** LocalStateQuery round trip (`NodeSession.stakeInfo`,
+`BeanNodeSession` → `LocalStateQueryClient.getDelegationsAndRewardsQuery` →
+`StakeInfoParser`) — not one query per credential.
+
+A `--stake-vkey` (a cardano-cli stake verification-key text envelope) is
+turned into its credential by hashing: `Blake2b.hash224(vkey)`, the same
+28-byte key hash CIP-19 puts in a `stake`/`stake_test` bech32 address
+(`AddressBuilder.decodeStakeKeyHash` does the inverse for `--stake-addr`).
+
+Output: one line per credential, then a grand total —
+
+```
+stake stake_test1uq06amqepfyc70ulay23rj08dvfvqltafuj3sn2nvvzrjg9htgs2: reward 12.345678 ADA  ·  delegated 8f9b2b6a…  ·  registered yes
+TOTAL 3 account(s), rewards 12.345678 ADA
+```
+
+An unregistered/undelegated credential is **not** an error — it reports
+`reward 0.000000 ADA  ·  delegated —  ·  registered no`. Exit codes: 0 ok
+(including every credential unregistered), 1 usage/decode error (no node
+connection opens on a bad input), `rewards` never submits so exit 2 does not
+apply.
+
+**Accuracy caveat (magic-164).** Delegation and `registered` status are
+**authoritative** — they come from the tracked delegation state, the same
+state `send`/`braid`/`pool` rely on. The reward **balance** on the
+snapshot-less (magic-164) path reflects bean's own from-genesis Dijkstra
+reward accounting, **unverified against an external oracle on Dijkstra** — no
+stock `cardano-cli` can query magic-164 at all, so there is no live oracle to
+cross-check against (the same caveat P1-a's node plumbing documents:
+`lode/plan/bean-wallet-gaps.md` §Gap 1 risk). `rewards --help` surfaces this.
+
 ## pool — stake-pool operations
 
 `pool reregister` delegates mechanically to the proven `PoolRegMain` flow (the
@@ -178,6 +246,16 @@ Flags + the full method (metadata hash, relays, owner keys, verification):
 
 ## History
 
+- 2026-07-20: **P1-c `rewards` verb** — the read-side completion of P1-a (the node now serves
+  `GetFilteredDelegationsAndRewardAccounts`/tag 10 truthfully on the snapshot-less magic-164
+  path). Accepts multiple stake credentials (`--stake-addr` repeated, `--stake-addr-file`,
+  `--stake-vkey`), queries them all in one node connection, and prints reward balance +
+  delegated pool + registered status per credential plus a grand total. New:
+  `core/StakeInfo`/`StakeInfoParser` (tag-10 result decode), `AddressBuilder.decodeStakeKeyHash`
+  (bech32 stake address → credential), `TextEnvelope.ed25519VerificationKey` (vkey file → hash
+  via `Blake2b.hash224`), `NodeSession.stakeInfo`/`BeanNodeSession` (tag-10 query builder +
+  round trip). See `lode/plan/bean-wallet-gaps.md` §Gap 1 / P1-c for the design + the
+  magic-164 reward-accuracy caveat this verb surfaces in `--help`.
 - 2026-07-20: **P1-b auto-fee** — `send`/`braid` no longer require a hand-passed `--fee`. The
   exact-fee fixpoint builder (`TransactionBuilder.build`/`buildExplicit` — already tested,
   `TransactionBuilderExplicitTest`, `Regression_tx_fee_covers_full_signed_size`) is now wired
