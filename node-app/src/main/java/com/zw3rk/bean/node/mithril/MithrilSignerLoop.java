@@ -66,13 +66,29 @@ import java.util.Optional;
  *       sign.
  * </ul>
  *
- * <p><b>Warm-up / key continuity (live residual).</b> Mithril has a two-epoch warm-up (register in
- * {@code e} ⇒ sign from {@code e+2}, {@code SIGNER_SIGNING_OFFSET}); a signer must reuse the
- * <em>same</em> per-epoch BLS key it registered, so the stock signer persists it. This loop
- * registers every epoch (idempotent) and reuses {@link MithrilSignerKeyCustody}'s in-memory
- * per-epoch cache, which is sufficient within a process; a restart-durable per-epoch key store is
- * the documented live residual (research §2 / plan §4 {@code MithrilKeyStore}). The offline gate
- * drives a single coherent epoch, proving the crypto pipeline end-to-end.
+ * <h2>Epoch model — registration vs signing (source: mithril {@code entities/epoch.rs} @ {@code
+ * e5f3c86b})</h2>
+ *
+ * The epoch a signer <b>registers</b> its key for is <b>authoritative from the aggregator</b>, never
+ * bean's local ledger: it is the aggregator's advertised {@code /epoch-settings.epoch} plus the
+ * fixed {@link #SIGNER_RECORDING_OFFSET recording offset} (+1). Both sides apply it — the aggregator
+ * opens the registration round at {@code new_time_point.epoch.offset_to_recording_epoch()}
+ * (mithril-aggregator {@code runtime/runner.rs}), and the stock signer POSTs {@code
+ * epoch_of_current_data().offset_to_recording_epoch()}, keying its per-epoch protocol initializer by
+ * that same recording epoch (mithril-signer {@code runtime/runner.rs::register_signer_to_aggregator}).
+ * Deriving the registration epoch locally is the first-mainnet-register bug this class was corrected
+ * for. The per-epoch BLS key is keyed by the registration epoch, so a restart within the round reuses
+ * the identical registered key ({@link MithrilSignerKeyStore}).
+ *
+ * <p><b>Signing (live residual).</b> Mithril's two-epoch warm-up ({@code SIGNER_SIGNING_OFFSET = 2}:
+ * register in {@code e} ⇒ sign from {@code e+2}) means that when the signer signs at current epoch
+ * {@code C} it uses the key + stake retrieved from {@code C.offset_to_signer_retrieval_epoch()} =
+ * {@code C−1} ({@code SIGNER_RETRIEVAL_OFFSET = −1}) — the round it recorded two epochs earlier. This
+ * loop signs for bean's own current (signing) epoch <em>without</em> that −1 retrieval offset on the
+ * key/σ/signer-set lookup; that is correct only when the register-epoch and sign-epoch coincide (the
+ * offline gate's single coherent epoch). Applying the retrieval offset so bean matches the
+ * aggregator's current-signer set is the documented live residual, to confirm against a real preprod
+ * certificate before the signature step ({@code lode/plan/bean-native-mithril.md} §6.6).
  */
 public final class MithrilSignerLoop {
 
@@ -83,6 +99,18 @@ public final class MithrilSignerLoop {
 
   /** The Mithril {@code MithrilStakeDistribution} entity type (snapshot-friendly; wire name). */
   private static final String MITHRIL_STAKE_DISTRIBUTION = "MithrilStakeDistribution";
+
+  /**
+   * Mithril's fixed <b>signer-registration recording offset</b> ({@code SIGNER_RECORDING_OFFSET = 1},
+   * mithril-common {@code entities/epoch.rs} @ {@code e5f3c86b}). A signer registers its verification
+   * key for the aggregator's advertised <em>current</em> epoch <b>plus one</b> (the "recording"
+   * epoch, {@code Epoch::offset_to_recording_epoch}) — never for its own local ledger epoch. The
+   * aggregator opens the registration round at that epoch and rejects any other with {@code HTTP 500
+   * "unexpected signer registration round epoch"} — the first live mainnet register hit exactly this
+   * ({@code current_round_epoch: 645, received_epoch: 643}; network epoch 644, {@code
+   * /epoch-settings.epoch} = 644, round = 644 + 1 = 645).
+   */
+  private static final long SIGNER_RECORDING_OFFSET = 1;
 
   /** The remaining live inputs, behind a seam so the loop is mock-drivable offline. */
   public interface SignerContext {
@@ -203,10 +231,11 @@ public final class MithrilSignerLoop {
   private final Config config;
 
   // Mutable loop state, confined to the single signer thread (never shared). registeredEpoch tracks
-  // the last epoch we registered for; the two lastSigned* markers dedupe re-signing an entity's
-  // beacon within an epoch (CardanoDatabase keys on the immutable file number;
-  // MithrilStakeDistribution,
-  // whose beacon is only the epoch, keys on the epoch itself).
+  // the last REGISTRATION (recording) epoch we posted for — the aggregator-advertised current epoch
+  // + SIGNER_RECORDING_OFFSET — so re-registration fires when the aggregator's round advances, not
+  // on bean's local ledger epoch. The two lastSigned* markers dedupe re-signing an entity's beacon
+  // within a round (CardanoDatabase keys on the immutable file number; MithrilStakeDistribution,
+  // whose beacon is only the epoch, keys on the signing epoch itself).
   private long registeredEpoch = -1;
   private long lastSignedImmutableFile = -1;
   private long lastSignedMsdEpoch = -1;
@@ -262,25 +291,32 @@ public final class MithrilSignerLoop {
    */
   public TickOutcome tick() {
     try {
-      long epoch = observer.currentEpoch();
-      if (epoch < 0) {
+      long signingEpoch = observer.currentEpoch();
+      if (signingEpoch < 0) {
         return TickOutcome.INIT;
       }
 
-      // 1. Register (or re-register) on an epoch change.
-      if (epoch != registeredEpoch) {
-        return register(epoch);
+      // The REGISTRATION epoch is authoritative from the aggregator, never bean's local ledger:
+      // read /epoch-settings once (it also carries the STM params) and apply Mithril's fixed
+      // recording offset (+1). Deriving it locally — bean's own current epoch, or a current−1 — is
+      // exactly the first-mainnet-register bug (bean sent 643; the aggregator's round was 645).
+      SignerAggregatorClient.EpochSettings epochSettings = aggregator.epochSettings();
+      long registrationEpoch = epochSettings.epoch() + SIGNER_RECORDING_OFFSET;
+
+      // 1. Register (or re-register) when the aggregator's registration round advances.
+      if (registrationEpoch != registeredEpoch) {
+        return register(registrationEpoch, signingEpoch);
       }
 
-      // 2. Sign each supported entity type that is advertised, open, and eligible. The two attempts
-      //    are independent: MithrilStakeDistribution is snapshot-safe (no immutable digest), while
-      //    CardanoDatabase self-fail-safes on a snapshot store — so a snapshot node still signs
-      // MSD.
-      //    The aggregator params are read once and shared (same k/m/phi_f for every entity).
+      // 2. Sign each supported entity type that is advertised, open, and eligible, for bean's own
+      //    (signing-side) epoch. The two attempts are independent: MithrilStakeDistribution is
+      //    snapshot-safe (no immutable digest), while CardanoDatabase self-fail-safes on a snapshot
+      //    store — so a snapshot node still signs MSD. The params come from the epoch-settings read
+      //    above (same k/m/phi_f for every entity), so /epoch-settings is fetched once per tick.
       SignerAggregatorClient.AggregatorFeatures features = aggregator.features();
-      SignerAggregatorClient.ProtocolParams params = aggregator.epochSettings().params();
-      TickOutcome msd = signMithrilStakeDistribution(epoch, features, params);
-      TickOutcome cdb = signCardanoDatabase(epoch, features, params);
+      SignerAggregatorClient.ProtocolParams params = epochSettings.params();
+      TickOutcome msd = signMithrilStakeDistribution(signingEpoch, features, params);
+      TickOutcome cdb = signCardanoDatabase(signingEpoch, features, params);
       return moreSignificant(msd, cdb);
     } catch (Exception e) {
       // Fail-safe: a signer error is never fatal to the node — log and retry next cycle.
@@ -290,11 +326,15 @@ public final class MithrilSignerLoop {
   }
 
   /**
-   * Register (or re-register) this epoch's key. Gated by the aggregator advertising at least one
-   * entity type bean can sign and by the σ-equivalence startup gate (OQ-8) — never register a key
-   * the network's stake distribution would not back.
+   * Register (or re-register) the aggregator's registration round. {@code registrationEpoch} is the
+   * aggregator-advertised {@code /epoch-settings.epoch} plus the recording offset (see {@link
+   * #SIGNER_RECORDING_OFFSET}); {@code signingEpoch} is bean's own current ledger epoch (the one it
+   * can answer σ for). Gated by the aggregator advertising at least one entity type bean can sign
+   * and by the σ-equivalence startup gate (OQ-8) — never register a key the network's stake
+   * distribution would not back.
    */
-  private TickOutcome register(long epoch) throws java.io.IOException {
+  private TickOutcome register(long registrationEpoch, long signingEpoch)
+      throws java.io.IOException {
     if (config.requireEntityAdvertised()) {
       SignerAggregatorClient.AggregatorFeatures features = aggregator.features();
       if (!features.signs(MITHRIL_STAKE_DISTRIBUTION) && !features.signs(CARDANO_DATABASE)) {
@@ -302,23 +342,32 @@ public final class MithrilSignerLoop {
       }
     }
     // σ-equivalence startup gate (OQ-8): never register a key the network's stake distribution
-    // would not back — fail closed and loudly, retry next cycle (the σ may fold into view).
-    Optional<String> reject = context.registrationRejectionReason(epoch);
+    // would not back — fail closed and loudly, retry next cycle (the σ may fold into view). It is
+    // checked on bean's own signing-side epoch (the one bean's ledger can answer σ for via its
+    // set/mark snapshots), not the future registration epoch; it is an advisory "do we have any
+    // stake at all" pre-check — the authoritative stake check is aggregator-side against the
+    // recording epoch's stakes.
+    Optional<String> reject = context.registrationRejectionReason(signingEpoch);
     if (reject.isPresent()) {
       LOG.log(
           Level.WARNING,
           () ->
               "mithril: NOT registering signer for epoch "
-                  + epoch
+                  + registrationEpoch
                   + " — σ gate refused: "
                   + reject.get());
       return TickOutcome.REGISTRATION_BLOCKED;
     }
-    aggregator.registerSigner(custody.registerSignerBody(epoch, context.currentKesPeriod()));
-    registeredEpoch = epoch;
+    // Register the per-epoch BLS key + KES-signed vk‖pop for the REGISTRATION (recording) epoch, and
+    // key the durable keystore by it, so a restart within the round reuses the identical registered
+    // key. The KES period is the current-slot evolution (independent of the Mithril epoch); it
+    // authorizes the registration-epoch BLS vk under the forge opcert.
+    aggregator.registerSigner(
+        custody.registerSignerBody(registrationEpoch, context.currentKesPeriod()));
+    registeredEpoch = registrationEpoch;
     lastSignedImmutableFile = -1;
     lastSignedMsdEpoch = -1;
-    LOG.log(Level.INFO, () -> "mithril: registered signer for epoch " + epoch);
+    LOG.log(Level.INFO, () -> "mithril: registered signer for epoch " + registrationEpoch);
     return TickOutcome.REGISTERED;
   }
 
