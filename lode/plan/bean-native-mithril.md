@@ -5,7 +5,9 @@ title: "Plan — bean-native Mithril signer (in-JVM, no stock signer, no cardano
 
 # Plan — bean-native Mithril signer (in-JVM)
 
-- **Status:** plan (2026-07-20) — design only, no code yet.
+- **Status:** in progress (2026-07-20). S1/S2/S3 landed; **S4 offline-complete** — the in-JVM
+  register+sign loop is built and proven by an offline closed-loop gate (§6.4); the live
+  release-preprod register→sign→accept run is the residual operator step. S5 (mainnet) still pending.
 - **Goal:** make **bean itself** a first-class Mithril **signer** on mainnet (and preprod/preview),
   so the ZW3RK producer that moved from cardano-node to bean (2026-07-19) resumes Mithril signer
   participation — **without** running a stock `mithril-signer`, **without** a cardano-node-format
@@ -212,7 +214,7 @@ front-loaded with the cheap, high-confidence crypto phase.
 | **S1 — Produce-side crypto** | `blst_keygen`+G1 gen in `Bls12381`; `MithrilBls.sign`/`vk`/`PoP`; single-signature builder | Byte-exact vs mithril-stm goldens; **sign→bean-verify** round-trips green (`propertyTest`); rule-10 native-access check passes | ~1 wk |
 | **S2 — Immutable digest framer** | Byte-exact cardano-node chunk framer; native per-file SHA-256 → `MithrilMmr` root from bean's store | bean's root == a stock cardano-node `ImmutableDB` root over the **same** mainnet immutable range (live diff); optional: a stock `mithril-signer` digests bean-emitted files without error (Option (i) harness) | ~2–3 wk |
 | **S3 — ChainObserver-over-bean + σ gate** | In-JVM query adapters; σ source | bean σ == cardano-cli `query stake-distribution` value-for-value on preprod for ≥1 epoch boundary (differential) | ~1 wk (overlaps S2) |
-| **S4 — Registration + loop (preview/preprod)** | `MithrilSignerLoop`, `SignerRegistration`, key store, aggregator POSTs, HTTP publisher | On **release-preprod**: bean **registers** (aggregator `/epoch-settings` lists bean's PoolID as a `next_signer`), then in `e+2` **signs** a `CardanoDatabase` beacon and the aggregator **accepts** the single signature (appears in an open message / a certificate includes bean's `party_id`) | ~2 wk |
+| **S4 — Registration + loop (preview/preprod)** | `MithrilSignerLoop`, `MithrilSignerKeyCustody`, `MithrilSingleSignature`, `MithrilAvk`, `MithrilSignerWire`, `SignerAggregatorClient`/`HttpSignerAggregatorClient` | **Offline gate MET** (`MithrilSignerOfflineLoopTest`, §6.4): the whole register+sign pipeline verifies self-consistently vs bean's own crypto, wire byte-exact vs mithril goldens. **Live residual:** on **release-preprod** bean **registers** (`/epoch-settings` lists bean's PoolID as a `next_signer`), then in `e+2` **signs** a `CardanoDatabase` beacon and the aggregator **accepts** the single signature | ~2 wk (offline done; live run pending) |
 | **S5 — Mainnet enablement** | Flip on for the ZW3RK mainnet producer; MithrilStakeDistribution too | bean's `party_id` appears in a **release-mainnet** certificate's signer set; forge metrics unaffected; tagged deploy | ~0.5 wk + soak |
 | **S6 — Later (optional)** | DMQ publish path; `CardanoTransactions`/`CardanoStakeDistribution` signing | as scoped when needed | TBD |
 
@@ -298,6 +300,80 @@ relative slot 0 a real EBB). Drop it into `src/test/resources/mithril/immutable/
 byte-exact gate to retire OQ-1a. Until then, `MithrilImmutableDigester` treats every block as a
 regular block (correct for bean's Conway-and-later snapshot-bootstrapped store; a from-genesis Byron
 range needs the EBB adapter).
+
+### 6.4 S4 status (2026-07-20) — offline closed loop complete; live release-preprod run is the residual
+
+The in-JVM signer register+sign loop is **built and offline-proven**, tying the S1/S2/S3 foundations
+into an end-to-end signer. New code (all in `node-app/.../mithril/`, package-flat so it reuses the
+package-private `MithrilBls`/`MithrilMerkle`/`Lottery`/`ProtocolMessage`/`MithrilImmutableDigester`):
+
+- **`MithrilSignerWire`** — the byte-exact wire codec. The three fiddly hex-of-JSON registration
+  fields (`verification_key` = `{"vk":[..],"pop":[..]}`, the 6-level-nested `Sum6Kes`
+  `verification_key_signature`, the `operational_certificate` array) and the STM single-signature
+  `{"sigma":[..],"indexes":[..],"signer_index":N}` — each **round-tripped byte-for-byte against the
+  real mithril golden vectors** (`register_signer.rs` / `register_signature.rs` @ `e5f3c86b`),
+  closing OQ-4 offline. Plus the two outer request-body builders.
+- **`MithrilAvk`** — the produce-side AVK Merkle root over the epoch signer set, reproducing
+  mithril-stm `MerkleTree::new` (leaves ordered by `(stake, vk)` per `ClosedRegistrationEntry::cmp`,
+  leaf `Blake2b256(vk96‖stake_be64)`, absent sibling `Blake2b256([0])`), cross-checked against the
+  **live-validated** verify-side `MithrilMerkle` (every single-leaf path it emits is accepted).
+- **`SignerAggregatorClient`** (interface) + **`HttpSignerAggregatorClient`** — endpoints pinned to
+  `openapi.yaml`: `GET /epoch-settings`, `GET /`, `POST /register-signer` (201), `POST
+  /register-signatures` (201/202). JDK `HttpClient`, no new dependency, fail-closed on non-2xx.
+- **`MithrilSignerKeyCustody`** — per-epoch fresh BLS keygen (cached by epoch) + the `/register-signer`
+  body; KES-signs the 192-byte `vk‖pop` on an **ephemeral evolved copy** of the forge KES key
+  (deserialize the period-0 base, evolve `currentKesPeriod − opcert.start`, sign, discard) so the
+  forge's key state is never advanced/persisted.
+- **`MithrilSingleSignature`** — the pure produce pipeline: `CardanoDatabase` `ProtocolMessage` →
+  AVK → STM lottery (`MithrilBls.createSingleSignature` over `signed_message ‖ avk_root`) → the
+  `/register-signatures` body with the correct `signer_index`.
+- **`MithrilSignerLoop`** — the fail-safe virtual-thread state machine mirroring the stock signer
+  (`state_machine.rs`): `Init → register-on-epoch-change → sign-when-a-CardanoDatabase-message-is-open`.
+  A tick error is logged and retried, **never fatal to forging**. Live-only inputs (KES period, S2 db
+  root, S3 signer set + σ, open message) sit behind a `SignerContext` seam.
+
+**Offline acceptance gate — MET** (`MithrilSignerOfflineLoopTest`, per §6.1 "synthesize the gate
+offline first"). It drives the whole pipeline — real `BeanMithrilChainObserver` beacon + σ stake (S3),
+the S2 `CardanoDatabaseMerkleRoot` fold, `ProtocolMessage`, register payload, single signature —
+through `MithrilSignerLoop` against a **recorded/mock aggregator**, and asserts with **no network and
+no oracle**: (1) the registration payload verifies (`Sum6Kes` over `vk‖pop` at the right evolution;
+PoP `k1` a valid BLS sig of `b"PoP"`; the opcert's cold sig authorizes the KES key); (2) the single
+signature verifies via bean's **own** `MithrilBls.verify` at the exact `signed_message ‖ avk_root`
+preimage and `signer_index`; (3) every won index matches bean's **own** S1 `Lottery` eligibility.
+Plus `LOTTERY_LOST` and `NOT_ELIGIBLE` (pre-warm-up) cases.
+
+**Residual = the LIVE `release-preprod` register→warm-up→sign→accept run** (needs network + a funded
+preprod pool — out of an offline agent's scope). To run it:
+
+1. Point the loop at `https://aggregator.release-preprod.api.mithril.network/aggregator` (per
+   `networks.json`) via `HttpSignerAggregatorClient`; wire `SignerContext` to the running node
+   (`currentKesPeriod` from tip slot / `slotsPerKESPeriod`; `cardanoDatabaseMerkleRoot` from
+   `MithrilImmutableDigester` over the settled `ImmutableDb`; `registeredSignerSet` from
+   `/epoch-settings` current-signers joined with `BeanMithrilChainObserver.stakeDistribution`; the
+   open message + seed parts from the aggregator's pending certificate).
+2. Construct `MithrilSignerKeyCustody.forForgeKeys(...)` from the preprod pool's **forge** KES key +
+   opcert + cold vkey (`PoolKeys.loadFrom`) and its registered `--mithril-party-id pool1…`.
+3. Start the loop; confirm the aggregator's `/epoch-settings` next-signers lists bean's `party_id`
+   (registration accepted), then after the 2-epoch warm-up confirm a `CardanoDatabase` certificate's
+   signer set includes bean's `party_id` (signature accepted).
+
+**Live-run pre-checks (verify against a live signer before the flip):**
+- **σ-equivalence (OQ-8, S3 gate):** bean's `stakeDistribution(epoch)` must equal cardano-cli
+  `query stake-distribution` value-for-value for the target epoch (mark/set/go, `SIGNER_RETRIEVAL_OFFSET
+  = −1`), or the aggregator rejects the PoolID/stake at registration / the AVK `total_stake` diverges.
+- **AVK leaf ordering + `signer_index`:** the `(stake, vk)` order + blst vk `Ord` assumption should be
+  confirmed against a real preprod certificate's signer set (the offline gate is self-consistent
+  regardless; a live cert pins the aggregator-side order).
+- **ProtocolMessage seed parts:** the `next_aggregate_verification_key` / `next_protocol_parameters` /
+  `current_epoch` seed values must match the aggregator's open message exactly (bean signs whatever it
+  computes; a mismatch → the single-sig is over the wrong `signed_message` and is rejected).
+- **Per-epoch key durability (warm-up continuity):** a signer must reuse the *same* BLS key it
+  registered 2 epochs earlier; `MithrilSignerKeyCustody`'s cache is in-memory only, so a restart-durable
+  per-epoch key store (the stock signer's SQLite `protocol_initializer`) is needed before a real
+  multi-epoch live run.
+
+The corrected `immutableFileNumber` (#12, the 10·k chunk size — S2 finding above) landed first as its
+own commit.
 
 ---
 
