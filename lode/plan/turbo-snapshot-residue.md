@@ -272,6 +272,67 @@ and coverage was still short. RCA of each, cited to code, with a reproducing mul
 block within **k** of the **freshest** relay's tip (not dragged to a laggard's `tip − k`). Still
 owner-gated + default-OFF until that live re-run + sign-off.
 
+## Third hardening pass (2026-07-20, #19) — the single header stream still paced coverage
+
+A **third LIVE shadow** on ZW3RK mainnet node-1 (master + the #200 2nd-pass quorum-tip fix,
+`BEAN_TURBO_RESIDUE=1`, follow-only from a stale snapshot) still handed off short:
+`settled catch-up done: snapshot 192842902 → handoff 192933035 (chainLinkViol=0 witnessViol=0)`
+while the live tip was ~192977976 — **~45k slots short**. `chainLinkViol` was fixed (0), so this was
+a pure **coverage** residue: the quorum-tip / fresh-peer fix moved the boundary and the pass's *peer
+set*, but the actual live limiter is the **HEADER ENUMERATION**, not the tip probe.
+
+- **Root cause — the single header stream stops at ONE peer's served tip.** A pass runs the reused
+  `FromGenesisSync` pipeline, whose **one** ChainSync header connection streams the settled points
+  the fetch workers then pull. In `FromGenesisSync.run`'s header thread, `collectUnit(hc, ask)`
+  returns fewer points than asked the moment the connected peer answers with `MsgAwaitReply` — i.e.
+  reaches **that peer's** served tip. The old loop treated a short/empty unit as "the chain tip":
+  `if (pts.isEmpty()) break` / `if (pts.size() < unitSize) break`, ending the pass **regardless of
+  `maxBlocks`**. Because a residue pass bounds the header to `maxBlocks = quorumTip − k − stored`, a
+  header that lands on a **lagging / anycast-stale / partial** peer whose served header tip sits
+  below `quorumTip − k` capped the pass at that peer's tip; `TurboResidueCatchUp.catchUpLoop` then
+  saw `reached < boundary` and handed off short (the "a pass fell short → hand off what we have"
+  path). `freshPeersFor` filters the pass *pool* by the **probe** tip, but a fly-anycast endpoint (or
+  a peer that regressed after the probe) can serve a **header stream** from a machine below the
+  probed tip — so the single stream still stalls below the target. The `discoverSnapshotHeight` and
+  `probeTipsByPeer` connections are separate and unaffected; the limiter is purely the header
+  enumeration's termination.
+
+- **Fix — migrate the header stream and continue, don't end the pass at one peer's tip.** On a
+  tap-out below `maxBlocks` (`headerReachedPeerTipBelowTarget(got, asked, collected, maxBlocks)` —
+  `got < asked && collected < maxBlocks`) the header thread now **migrates to another pool peer and
+  continues from its last point** — `openHeader(List.of(lastPoint))` re-intersects there (rolls
+  forward from `lastPoint + 1`, **zero-gap**, re-serving nothing — exactly the existing
+  drop/upgrade mechanism), rather than breaking. The **true network tip** is concluded — and the
+  stream stops — only after `MAX_HEADER_TIP_CONFIRMATIONS` (8) **consecutive empty rounds** prove no
+  reachable peer serves anything past `lastPoint`. The loop now tracks **actual points collected**
+  (a tapped-out peer can yield a partial unit) rather than `seq*unitSize`, so the room/target maths
+  stay exact across migrations. So a pass enumerates the **full** settled span to `quorumTip − k`
+  from whichever peers/anycast-machines hold it, instead of the first stalling peer's tip.
+
+  This also hardens **from-genesis** (`maxBlocks = Long.MAX_VALUE`): a laggard header peer that used
+  to **truncate the whole sync** at its mid-chain tip now migrates past it; the empty-round bound IS
+  the tip (a handful of extra probes once at the very end, before the follower takes over).
+
+- **Preserved.** `chainLinkViol=0` (the re-intersect is contiguous, re-serving nothing; the store
+  halt stays as belt-and-braces); the quorum-tip safety (`boundary = quorumTip − k`, ≥ k deep on a
+  majority); η correctness (the nonce checkpoint folds the on-disk contiguous chain). Feature stays
+  opt-in default-OFF.
+
+- **Tests (TDD).** `Regression_19_turbo_residue_header_stream_coverage` (a sibling of the #200
+  multi-peer regression) drives the real `TurboResidueCatchUp` against three in-process relays that
+  advertise the full tip but serve a **bounded run of header forwards per connection** before
+  `MsgAwaitReply` — so no single header connection covers `[S, T−k]`; RED, the header broke at the
+  first capped connection (~25 of the 52-block frontier); GREEN, the stream migrates across the
+  relays and the handoff reaches the frontier (52), `chainLinkViol=0`, nonce folded once per header.
+  Plus the pure `FromGenesisSync.headerReachedPeerTipBelowTarget` cases in `FromGenesisSyncTest`.
+
+**What the 3rd-pass re-shadow should now show:** the handoff block within **k** of the **freshest**
+relay's tip (the header enumerates the whole settled span to `quorumTip − k`, migrating past any
+stalling peer), `chainLinkViol=0`, `witnessViol=0`. Turbo's use case is the **non-local** residue
+(from-genesis / stale snapshot); a producer *restart* uses local-disk replay (#18/#20), not turbo,
+so this coverage fix matters for the bootstrap case. Still owner-gated + default-OFF until that live
+re-run + sign-off.
+
 ## Open items / risks (owner-gated)
 
 1. **Multi-peer nonce checkpoint — CLOSED.** The `PraosNonceCheckpoint` write at T−k is wired for

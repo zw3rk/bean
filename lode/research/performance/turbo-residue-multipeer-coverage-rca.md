@@ -87,10 +87,59 @@ corrupt η); it is not the accept path — a clean settled catch-up never trips 
   (reconnects + laggard → `chainLinkViol=0`, handoff at the fresh `T−k`).
 - `node-app/.../sync/SettledResidueSpanTest.java` — `quorumTip*` pure cases.
 
+## 3rd pass (#19) — the single header stream still capped coverage. RESOLVED.
+
+- **Status:** **RESOLVED on `turbo-header-coverage`** (2026-07-20). Root-caused to the header
+  enumeration (cited), reproduced RED with a multi-peer network test, fixed + `:node-app:check` green
+  (ParitySoak 2/2).
+- **Subject:** a 3rd LIVE shadow (master + the 2nd-pass quorum-tip fix, `BEAN_TURBO_RESIDUE=1`,
+  follow-only from a stale snapshot) still handed off ~45k slots short with `chainLinkViol=0`.
+
+### Evidence line (live, 2026-07-20)
+
+```
+settled catch-up done: snapshot 192842902 → handoff 192933035 (chainLinkViol=0 witnessViol=0)
+live tip ~192977976   (~45k slots short)
+```
+
+### Root cause — the header enumeration, not the tip probe
+
+The 2nd-pass fix (`quorumTip` + `freshPeersFor`) moved the boundary and the pass's *peer set*, but a
+pass still runs the reused `FromGenesisSync` pipeline with **one** ChainSync header connection. In
+`FromGenesisSync.run`'s header thread, `collectUnit(hc, ask)` returns fewer points than asked the
+moment the connected peer answers `MsgAwaitReply` — that peer's served tip. The old loop treated a
+short/empty unit as the **chain** tip (`if (pts.isEmpty()) break` / `if (pts.size() < unitSize)
+break`), ending the pass regardless of `maxBlocks`. A residue pass bounds the header to `maxBlocks =
+quorumTip − k − stored`; a header that lands on a **lagging / anycast-stale / partial** peer whose
+served header tip is below `quorumTip − k` capped the pass there, and `catchUpLoop` handed off short
+(`reached < boundary`). `freshPeersFor` filters the pool by the **probe** tip, but a fly-anycast
+endpoint (or a peer that regressed after the probe) can serve a **header stream** from a machine
+below the probed tip — so the single stream still stalled below the target.
+
+### Fix — migrate the header stream and continue
+
+On a tap-out below `maxBlocks` (`FromGenesisSync.headerReachedPeerTipBelowTarget` = `got < asked &&
+collected < maxBlocks`) the header thread migrates to another pool peer and continues from its last
+point (`openHeader(List.of(lastPoint))` re-intersects there, rolling forward from `lastPoint + 1`,
+zero-gap, re-serving nothing — the existing drop/upgrade mechanism), instead of breaking. The true
+network tip is concluded — and the stream stops — only after `MAX_HEADER_TIP_CONFIRMATIONS` (8)
+consecutive empty rounds prove no reachable peer serves past `lastPoint`. The loop tracks actual
+points collected (a tapped-out peer yields a partial unit), not `seq*unitSize`. Also hardens
+from-genesis: a laggard header peer that used to truncate the whole sync now migrates past it.
+
+### Code + test anchors
+
+- `node-app/.../sync/FromGenesisSync.java` — the header thread migrate-on-tap-out loop;
+  `headerReachedPeerTipBelowTarget`; `MAX_HEADER_TIP_CONFIRMATIONS`.
+- `node-app/.../sync/Regression_19_turbo_residue_header_stream_coverage.java` — 3 relays advertising
+  the full tip but serving a bounded run of header forwards per connection (RED at ~25, GREEN at the
+  52-block frontier via migration; `chainLinkViol=0`).
+- `node-app/.../sync/FromGenesisSyncTest.java` — the pure `headerReachedPeerTipBelowTarget` cases.
+
 ## Interaction with the fast-restart work
 
 The owner directive is that turbo become reliable enough to **be** the restart mechanism (handle all
 of `[S, tip−k]` with `chainLinkViol=0`, hand off at the current `tip−k`). These fixes make coverage
 reach the freshest `tip−k`; a fast-restart agent wiring turbo into the resume path should re-probe
-per boot and rely on `freshPeersFor` to avoid a laggard cap. The resume/ledger-tracker files were
-**not** touched here (owned in parallel).
+per boot and rely on `freshPeersFor` + the header migration to avoid a laggard cap. The
+resume/ledger-tracker files were **not** touched here (owned in parallel).
