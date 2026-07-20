@@ -31,8 +31,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Optional;
 import java.util.OptionalLong;
 
 /**
@@ -57,12 +59,55 @@ public final class WalletCliMain {
     NodeSession connect(Path socket, long magic) throws Exception;
   }
 
+  /**
+   * Wall-clock time + pacing seam for {@code flood} — the only command that paces itself against a
+   * duration rather than reacting to a fixed count. Production always uses {@link #SYSTEM}; tests
+   * inject a virtual clock whose {@link #sleep} advances the reading instantly instead of blocking
+   * a test thread, so a multi-second paced run's pacing math is asserted in milliseconds of real
+   * test time (see {@code WalletCliMainFloodTest}).
+   */
+  interface Clock {
+    /** Milliseconds on some monotonic-enough timeline; only differences are meaningful. */
+    long nowMillis();
+
+    /** Sleep ~{@code millis} ms; a no-op for {@code millis <= 0}. */
+    void sleep(long millis);
+
+    Clock SYSTEM =
+        new Clock() {
+          @Override
+          public long nowMillis() {
+            return System.currentTimeMillis();
+          }
+
+          @Override
+          public void sleep(long millis) {
+            if (millis <= 0) {
+              return;
+            }
+            try {
+              Thread.sleep(millis);
+            } catch (InterruptedException e) {
+              Thread.currentThread().interrupt();
+            }
+          }
+        };
+  }
+
   public static void main(String[] args) {
     System.exit(run(args, BeanNodeSession::connect, System.out, System.err));
   }
 
   /** Dispatch; returns the process exit code (testable — no {@code System.exit} in here). */
   static int run(String[] args, NodeSessionFactory factory, PrintStream out, PrintStream err) {
+    return run(args, factory, out, err, Clock.SYSTEM);
+  }
+
+  /**
+   * Overload taking the {@code flood} pacing seam; production always calls the 4-arg form above.
+   */
+  static int run(
+      String[] args, NodeSessionFactory factory, PrintStream out, PrintStream err, Clock clock) {
     if (args.length == 0) {
       usage(err);
       return 1;
@@ -77,6 +122,14 @@ public final class WalletCliMain {
           command(rest, factory, out, err, WalletCliMain::sendUsage, WalletCliMain::send);
       case "braid" ->
           command(rest, factory, out, err, WalletCliMain::braidUsage, WalletCliMain::braid);
+      case "flood" ->
+          command(
+              rest,
+              factory,
+              out,
+              err,
+              WalletCliMain::floodUsage,
+              (a, f, o) -> flood(a, f, o, clock));
       case "balance" ->
           command(rest, factory, out, err, WalletCliMain::balanceUsage, WalletCliMain::balance);
       case "rewards" ->
@@ -264,6 +317,140 @@ public final class WalletCliMain {
     }
   }
 
+  // --- flood ---
+
+  /**
+   * Progress line + final-summary cadence: print a progress line roughly this often (ms), never
+   * more than once per hop.
+   */
+  private static final long FLOOD_PROGRESS_INTERVAL_MS = 5_000;
+
+  /** Default self-payment amount when {@code --amount} is omitted (~2 ADA — braid's convention). */
+  private static final long FLOOD_DEFAULT_AMOUNT = 2_000_000;
+
+  private static int flood(CliArgs a, NodeSessionFactory factory, PrintStream out, Clock clock)
+      throws Exception {
+    Path socket = Path.of(a.require("--socket"));
+    long magic = a.longValue("--magic");
+    byte[] skey = TextEnvelope.ed25519SecretKey(Path.of(a.require("--skey")));
+    String addrBech = a.require("--addr");
+    byte[] addr = decodeAddr("--addr", addrBech);
+    double rate = a.doubleValue("--rate");
+    if (!(rate > 0)) {
+      throw new IllegalArgumentException("--rate must be positive, got " + rate);
+    }
+    long durationSeconds = a.longValue("--duration");
+    if (durationSeconds <= 0) {
+      throw new IllegalArgumentException("--duration must be positive, got " + durationSeconds);
+    }
+    long amount = a.longValue("--amount", FLOOD_DEFAULT_AMOUNT);
+    OptionalLong feeOverride = a.longValueOptional("--fee");
+
+    // Checked ONCE up front, like buildBraid — buildFloodHop/buildFloodHopAuto skip this per hop.
+    PaymentTxBuilder.requireKeyOwnsAddress(skey, addr, "--addr");
+    long intervalMs = Math.max(0, Math.round(1000.0 / rate));
+    long durationMs = durationSeconds * 1000;
+
+    try (NodeSession session = factory.connect(socket, magic)) {
+      // ONE query at start; every subsequent hop forward-chains off the prior tx's own remainder
+      // output — never re-queried — so the pace isn't bottlenecked on node round trips.
+      List<CoinSelector.Utxo> utxos = session.utxosAt(addr);
+      long total = utxos.stream().mapToLong(CoinSelector.Utxo::lovelace).sum();
+      out.printf("addr %s: %d UTxO(s), total %s%n", addrBech, utxos.size(), ada(total));
+      CoinSelector.Utxo working =
+          utxos.stream()
+              .max(Comparator.comparingLong(CoinSelector.Utxo::lovelace))
+              .orElseThrow(() -> new IllegalStateException("no UTxO at the flood address"));
+
+      ProtocolParams params = feeOverride.isPresent() ? null : resolveProtocolParams(session);
+      String feeMode = feeOverride.isPresent() ? "manual" : "auto";
+      out.printf(
+          "flood: rate %.3f tx/s, duration %ds, amount %s, fee %s%n",
+          rate, durationSeconds, ada(amount), feeMode);
+
+      long startMs = clock.nowMillis();
+      long lastProgressMs = startMs;
+      long submitted = 0;
+      long accepted = 0;
+      long rejected = 0;
+      long totalFee = 0;
+      String stopReason = null;
+
+      while (clock.nowMillis() - startMs < durationMs) {
+        long hopStartMs = clock.nowMillis();
+
+        Optional<PaymentTxBuilder.BuiltTx> maybeTx =
+            feeOverride.isPresent()
+                ? PaymentTxBuilder.buildFloodHop(
+                    working, addr, amount, feeOverride.getAsLong(), skey)
+                : PaymentTxBuilder.buildFloodHopAuto(
+                    working, addr, amount, params.minFeeA(), params.minFeeB(), skey);
+        if (maybeTx.isEmpty()) {
+          stopReason = "UTxO exhausted after " + submitted + " txs";
+          break;
+        }
+        PaymentTxBuilder.BuiltTx tx = maybeTx.get();
+        NodeSession.SubmitResult result = session.submit(tx.fullTx());
+        submitted++;
+        if (!result.accepted()) {
+          rejected++;
+          stopReason =
+              String.format(
+                  "REJECTED: txid %s reason %s — the chain broke, stopping",
+                  HEX.formatHex(tx.txId()), HEX.formatHex(result.reasonCbor()));
+          break;
+        }
+        accepted++;
+        totalFee += tx.fee();
+        // Forward-chain: the next hop spends THIS tx's own remainder output — no re-query.
+        working = new CoinSelector.Utxo(tx.txId(), 1, tx.outputs().get(1).lovelace(), addr);
+
+        // Pace: sleep out the rest of this hop's 1/rate window. If building+submitting already took
+        // longer than the window, sleepMs is <= 0 — run flat out and let the achieved rate (printed
+        // below) show the shortfall, rather than trying to bank/burst to catch up later.
+        long now = clock.nowMillis();
+        long sleepMs = intervalMs - (now - hopStartMs);
+        if (sleepMs > 0) {
+          clock.sleep(sleepMs);
+        }
+
+        now = clock.nowMillis();
+        if (now - lastProgressMs >= FLOOD_PROGRESS_INTERVAL_MS) {
+          out.printf(
+              "flood: t=%.1fs submitted=%d accepted=%d rejected=%d rate=%.2f tx/s%n",
+              (now - startMs) / 1000.0,
+              submitted,
+              accepted,
+              rejected,
+              achievedRate(submitted, now - startMs));
+          lastProgressMs = now;
+        }
+      }
+
+      long endMs = clock.nowMillis();
+      double elapsedS = (endMs - startMs) / 1000.0;
+      if (stopReason != null) {
+        out.println("flood: " + stopReason);
+      }
+      out.printf(
+          "flood done: %d submitted (%d accepted, %d rejected) over %.1fs = %.2f tx/s (target"
+              + " %.2f) · fees ~%s · remaining UTxO %s%n",
+          submitted,
+          accepted,
+          rejected,
+          elapsedS,
+          achievedRate(submitted, endMs - startMs),
+          rate,
+          ada(totalFee),
+          ada(working.lovelace()));
+      return rejected > 0 ? 2 : 0;
+    }
+  }
+
+  private static double achievedRate(long submitted, long elapsedMs) {
+    return elapsedMs > 0 ? submitted * 1000.0 / elapsedMs : 0.0;
+  }
+
   // --- balance ---
 
   private static int balance(CliArgs a, NodeSessionFactory factory, PrintStream out)
@@ -445,6 +632,9 @@ public final class WalletCliMain {
     s.println("  bean-wallet braid  --socket <p> --magic <n> --skey <payment.skey>");
     s.println("                     --addr <self> --count <n> --amount <lovelace>");
     s.println("                     [--fee <lovelace>] [--dry-run]");
+    s.println("  bean-wallet flood  --socket <p> --magic <n> --skey <payment.skey>");
+    s.println("                     --addr <self> --rate <txPerSec> --duration <seconds>");
+    s.println("                     [--amount <lovelace>] [--fee <lovelace>]");
     s.println("  bean-wallet balance --socket <p> --magic <n>");
     s.println("                     ( --addr <bech32> [--addr <bech32> ...] | --addr-file <p> )");
     s.println("                     [--utxos]");
@@ -488,6 +678,39 @@ public final class WalletCliMain {
     s.println("                       each hop's exact fee from the node's live protocol");
     s.println("                       parameters (minFeeA/minFeeB)");
     s.println("  --dry-run            build + print all txids, do not submit");
+  }
+
+  private static void floodUsage(PrintStream s) {
+    s.println("bean-wallet flood — a rate-paced self-payment tx generator for Leios load-testing");
+    s.println();
+    s.println("  Unlike braid (a fixed-count chain submitted as fast as possible), flood runs for");
+    s.println("  --duration seconds, pacing submits to sustain --rate tx/s: tx_1 spends the");
+    s.println("  largest live UTxO at --addr; every tx_i pays --amount to self and forward-chains");
+    s.println(
+        "  to tx_{i+1} off its own remainder output — the UTxO is queried ONCE at start, not");
+    s.println("  re-queried per tx, so pacing isn't bottlenecked on node round trips.");
+    s.println();
+    s.println("  --socket <path>      node N2C unix socket");
+    s.println("  --magic <n>          network magic (preview 2, preprod 1, leios 164)");
+    s.println("  --skey <file>        cardano-cli payment signing key owning --addr");
+    s.println("  --addr <bech32>      the self address");
+    s.println("  --rate <txPerSec>    target sustained submit rate (may be fractional, e.g. 0.5)");
+    s.println("  --duration <seconds> how long to run");
+    s.println("  --amount <lovelace>  self-payment per tx (default 2000000 = 2 ADA)");
+    s.println("  --fee <lovelace>     manual override, applied to every hop; omit to auto-compute");
+    s.println("                       each hop's exact fee from the node's live protocol");
+    s.println("                       parameters (minFeeA/minFeeB)");
+    s.println();
+    s.println("  If a submit is slower than the target window, flood runs flat out for that hop");
+    s.println("  rather than bursting later to catch up — the achieved rate (printed every ~5-10s");
+    s.println("  and in the final summary) reports any shortfall against the target honestly. A");
+    s.println("  node REJECT stops the run cleanly (exit 2) — a rejection means the forward chain");
+    s.println("  broke (e.g. a prior tx didn't actually land). Running out of UTxO funds stops");
+    s.println("  cleanly too (exit 0) — that's an expected end state for a bounded wallet, not an");
+    s.println("  error.");
+    s.println();
+    s.println("  WARNING: this is a load generator. Point it only at a testnet (preview, preprod,");
+    s.println("  leios/Musashi) — never mainnet.");
   }
 
   private static void balanceUsage(PrintStream s) {

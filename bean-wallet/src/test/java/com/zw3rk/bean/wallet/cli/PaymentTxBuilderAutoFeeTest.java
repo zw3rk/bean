@@ -319,4 +319,73 @@ class PaymentTxBuilderAutoFeeTest {
     assertTrue(e.getMessage().contains("hop 1/3"), e.getMessage());
     assertTrue(e.getMessage().toLowerCase().contains("insufficient"), e.getMessage());
   }
+
+  // --- flood (auto fee) ---
+
+  @Test
+  void floodHopAuto_matches_TransactionBuilder_buildExplicit() {
+    CoinSelector.Utxo start = utxo(UTXO_TXID, 3, 100_000_000);
+    var maybeTx =
+        PaymentTxBuilder.buildFloodHopAuto(start, FROM_ADDR, 2_000_000, MIN_FEE_A, MIN_FEE_B, SKEY);
+    assertTrue(maybeTx.isPresent());
+
+    BuiltTransaction oracle =
+        assertInstanceOf(
+                BuildResult.Built.class,
+                TransactionBuilder.buildExplicit(
+                    List.of(start),
+                    FROM_ADDR,
+                    2_000_000,
+                    FROM_ADDR,
+                    false,
+                    MIN_FEE_A,
+                    MIN_FEE_B,
+                    0))
+            .transaction();
+
+    assertArrayEquals(oracle.bodyCbor(), maybeTx.get().body());
+    assertEquals(oracle.fee(), maybeTx.get().fee());
+    assertNotEquals(200_000, maybeTx.get().fee(), "auto fee must not be the old flat default");
+  }
+
+  @Test
+  void floodHopAuto_output_shape_is_fixed_amount_then_change() {
+    var maybeTx =
+        PaymentTxBuilder.buildFloodHopAuto(
+            utxo(UTXO_TXID, 0, 100_000_000), FROM_ADDR, 2_000_000, MIN_FEE_A, MIN_FEE_B, SKEY);
+    PaymentTxBuilder.BuiltTx tx = maybeTx.orElseThrow();
+    assertEquals(2, tx.outputs().size());
+    assertEquals(2_000_000, tx.outputs().get(0).lovelace(), "output 0 is the self-payment");
+    assertTrue(tx.outputs().get(1).lovelace() > 0, "output 1 is the chain-forward change");
+  }
+
+  @Test
+  void floodHopAuto_chains_across_repeated_calls_without_requery() {
+    CoinSelector.Utxo working = utxo(UTXO_TXID, 3, 100_000_000);
+    Set<String> txids = new HashSet<>();
+    for (int i = 0; i < 5; i++) {
+      var maybeTx =
+          PaymentTxBuilder.buildFloodHopAuto(
+              working, FROM_ADDR, 2_000_000, MIN_FEE_A, MIN_FEE_B, SKEY);
+      assertTrue(maybeTx.isPresent(), "hop " + i + " must still be funded");
+      PaymentTxBuilder.BuiltTx tx = maybeTx.get();
+      assertTrue(txids.add(HEX.formatHex(tx.txId())), "txids must be distinct");
+      if (i > 0) {
+        assertArrayEquals(
+            working.txId(),
+            tx.inputs().get(0).txId(),
+            "hop " + i + " must spend the prior remainder");
+        assertEquals(1, tx.inputs().get(0).index(), "…at output index 1");
+      }
+      working = new CoinSelector.Utxo(tx.txId(), 1, tx.outputs().get(1).lovelace(), FROM_ADDR);
+    }
+  }
+
+  @Test
+  void floodHopAuto_exhaustion_returns_empty_not_an_exception() {
+    var maybeTx =
+        PaymentTxBuilder.buildFloodHopAuto(
+            utxo(UTXO_TXID, 0, 1_000_000), FROM_ADDR, 2_000_000, MIN_FEE_A, MIN_FEE_B, SKEY);
+    assertTrue(maybeTx.isEmpty(), "an exhausted UTxO must report Optional.empty(), not throw");
+  }
 }

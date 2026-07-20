@@ -96,6 +96,30 @@ class CliArgsTest {
   }
 
   @Test
+  void doubleValue_parses_fractional_and_integral() {
+    CliArgs a = new CliArgs(new String[] {"--rate", "0.5"});
+    assertEquals(0.5, a.doubleValue("--rate"));
+    CliArgs whole = new CliArgs(new String[] {"--rate", "10"});
+    assertEquals(10.0, whole.doubleValue("--rate"));
+  }
+
+  @Test
+  void doubleValue_throws_with_flag_name_when_missing() {
+    CliArgs a = new CliArgs(new String[] {"--socket", "s"});
+    IllegalArgumentException e =
+        assertThrows(IllegalArgumentException.class, () -> a.doubleValue("--rate"));
+    assertTrue(e.getMessage().contains("--rate"), "message names the missing flag");
+  }
+
+  @Test
+  void doubleValue_rejects_non_numeric_with_flag_name() {
+    CliArgs a = new CliArgs(new String[] {"--rate", "fast"});
+    IllegalArgumentException e =
+        assertThrows(IllegalArgumentException.class, () -> a.doubleValue("--rate"));
+    assertTrue(e.getMessage().contains("--rate"), "message names the malformed flag");
+  }
+
+  @Test
   void trailing_flag_without_value_is_not_a_value() {
     // "--to" is the last token: there is no value for it, so require must throw
     // rather than silently consuming nothing or another flag.

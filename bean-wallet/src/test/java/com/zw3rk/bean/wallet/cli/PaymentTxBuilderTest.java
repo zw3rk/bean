@@ -28,8 +28,8 @@ import com.zw3rk.bean.wallet.core.CoinSelector;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.Arrays;
-import java.util.HexFormat;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
@@ -89,12 +89,25 @@ class PaymentTxBuilderTest {
         "a3" // map(3)
             + "00" // key 0: inputs
             + "8182" // [[
-            + "5820" + HEX.formatHex(UTXO_TXID) + "00" // txid, index 0
+            + "5820"
+            + HEX.formatHex(UTXO_TXID)
+            + "00" // txid, index 0
             + "01" // key 1: outputs
             + "82" // array(2)
-            + "a2" + "00" + "581d" + HEX.formatHex(TO_ADDR) + "01" + "1a001e8480" // 2 ADA
-            + "a2" + "00" + "581d" + HEX.formatHex(FROM_ADDR) + "01" + "1a007704c0" // 7.8 ADA
-            + "02" + "1a00030d40"; // key 2: fee 0.2 ADA
+            + "a2"
+            + "00"
+            + "581d"
+            + HEX.formatHex(TO_ADDR)
+            + "01"
+            + "1a001e8480" // 2 ADA
+            + "a2"
+            + "00"
+            + "581d"
+            + HEX.formatHex(FROM_ADDR)
+            + "01"
+            + "1a007704c0" // 7.8 ADA
+            + "02"
+            + "1a00030d40"; // key 2: fee 0.2 ADA
     assertEquals(expectedBody, HEX.formatHex(tx.body()));
     assertArrayEquals(Blake2b.hash256(HEX.parseHex(expectedBody)), tx.txId());
   }
@@ -279,5 +292,65 @@ class PaymentTxBuilderTest {
     assertThrows(
         IllegalStateException.class,
         () -> PaymentTxBuilder.buildBraid(List.of(), FROM_ADDR, 2, 2_000_000, 200_000, SKEY));
+  }
+
+  // --- flood (manual fee) ---
+
+  @Test
+  void floodHop_output_shape_is_fixed_amount_then_remainder() {
+    var maybeTx =
+        PaymentTxBuilder.buildFloodHop(
+            utxo(UTXO_TXID, 0, 10_000_000), FROM_ADDR, 2_000_000, 200_000, SKEY);
+    assertTrue(maybeTx.isPresent());
+    PaymentTxBuilder.BuiltTx tx = maybeTx.get();
+    assertEquals(2, tx.outputs().size());
+    assertEquals(2_000_000, tx.outputs().get(0).lovelace(), "output 0 is the self-payment");
+    assertArrayEquals(FROM_ADDR, tx.outputs().get(0).address());
+    assertEquals(7_800_000, tx.outputs().get(1).lovelace(), "output 1 is the chain remainder");
+    assertArrayEquals(FROM_ADDR, tx.outputs().get(1).address());
+    assertEquals(200_000, tx.fee());
+  }
+
+  @Test
+  void floodHop_chains_across_repeated_calls_without_requery() {
+    // Simulate flood's own loop: each hop spends the PREVIOUS hop's output 1 (the remainder), never
+    // re-querying a node — exactly the forward-chaining WalletCliMain.flood relies on.
+    CoinSelector.Utxo working = utxo(UTXO_TXID, 3, 100_000_000);
+    Set<String> txids = new HashSet<>();
+    for (int i = 0; i < 5; i++) {
+      var maybeTx = PaymentTxBuilder.buildFloodHop(working, FROM_ADDR, 2_000_000, 200_000, SKEY);
+      assertTrue(maybeTx.isPresent(), "hop " + i + " must still be funded");
+      PaymentTxBuilder.BuiltTx tx = maybeTx.get();
+      assertTrue(txids.add(HEX.formatHex(tx.txId())), "txids must be distinct");
+      if (i == 0) {
+        assertArrayEquals(UTXO_TXID, tx.inputs().get(0).txId());
+        assertEquals(3, tx.inputs().get(0).index());
+      } else {
+        assertArrayEquals(
+            working.txId(),
+            tx.inputs().get(0).txId(),
+            "hop " + i + " must spend the prior remainder");
+        assertEquals(1, tx.inputs().get(0).index(), "…at output index 1");
+      }
+      working = new CoinSelector.Utxo(tx.txId(), 1, tx.outputs().get(1).lovelace(), FROM_ADDR);
+    }
+    assertEquals(100_000_000 - 5 * (2_000_000 + 200_000), working.lovelace());
+  }
+
+  @Test
+  void floodHop_exhaustion_returns_empty_not_an_exception() {
+    // Only 1 ADA available; amount + fee + the 1-ADA chain floor cannot be covered.
+    var maybeTx =
+        PaymentTxBuilder.buildFloodHop(
+            utxo(UTXO_TXID, 0, 1_000_000), FROM_ADDR, 2_000_000, 200_000, SKEY);
+    assertTrue(maybeTx.isEmpty(), "an exhausted UTxO must report Optional.empty(), not throw");
+  }
+
+  @Test
+  void floodHop_manual_fee_is_applied_verbatim() {
+    var maybeTx =
+        PaymentTxBuilder.buildFloodHop(
+            utxo(UTXO_TXID, 0, 10_000_000), FROM_ADDR, 2_000_000, 555_000, SKEY);
+    assertEquals(555_000, maybeTx.orElseThrow().fee());
   }
 }

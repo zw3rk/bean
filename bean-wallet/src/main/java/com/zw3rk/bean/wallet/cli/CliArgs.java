@@ -108,9 +108,26 @@ public final class CliArgs {
     return (int) v;
   }
 
+  /**
+   * Required decimal flag; throws naming the flag when missing or malformed. For values that may
+   * genuinely be fractional (e.g. {@code flood --rate}: a sub-1 tx/s pace is a legitimate load-test
+   * target) — {@link #longValue} truncates, which would silently misparse "0.5" as unusable.
+   */
+  public double doubleValue(String flag) {
+    return parseDouble(flag, require(flag));
+  }
+
   private static long parseLong(String flag, String v) {
     try {
       return Long.parseLong(v);
+    } catch (NumberFormatException e) {
+      throw new IllegalArgumentException(flag + " must be a number, got '" + v + "'");
+    }
+  }
+
+  private static double parseDouble(String flag, String v) {
+    try {
+      return Double.parseDouble(v);
     } catch (NumberFormatException e) {
       throw new IllegalArgumentException(flag + " must be a number, got '" + v + "'");
     }

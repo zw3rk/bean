@@ -302,6 +302,89 @@ public final class PaymentTxBuilder {
     return chain;
   }
 
+  /**
+   * One <b>flood</b> hop, manual fee: spend {@code prev} (a self-owned UTxO — ownership is checked
+   * once, up-front, by the caller, exactly like {@link #buildBraid}), pay {@code amount} to {@code
+   * addr}, and roll the remainder forward as a second self-output. Same forward-chaining shape as
+   * {@link #buildBraid}, but for a caller that does not know its hop count ahead of time (the
+   * {@code flood} command paces to a duration, not a fixed count) and so cannot pre-check
+   * feasibility for the whole run the way {@code buildBraid}'s up-front {@code count * (amount +
+   * fee)} check does — {@link Optional#empty()} (rather than a thrown exception) is the per-hop
+   * exhaustion signal, since running out of funds mid-flood is an expected, cleanly-reportable
+   * stop, not a caller bug.
+   *
+   * <p><b>Fixed output shape</b> (unlike {@link #buildBraid}, which varies by fee mode — see its
+   * javadoc): output 0 is always the {@code amount} self-payment, output 1 (present whenever this
+   * returns non-empty) is always the chain-forward remainder — {@code flood} always advances to
+   * {@code (txId, index=1)} without re-querying the node.
+   */
+  static Optional<BuiltTx> buildFloodHop(
+      CoinSelector.Utxo prev, byte[] addr, long amount, long fee, byte[] skey) {
+    requirePositive(amount, "amount");
+    requirePositive(fee, "fee");
+    long remainder = prev.lovelace() - amount - fee;
+    if (remainder < MIN_CHAIN_LOVELACE) {
+      return Optional.empty();
+    }
+    List<TxCborEncoder.TxInput> inputs =
+        List.of(new TxCborEncoder.TxInput(prev.txId(), prev.index()));
+    byte[] body =
+        TxCborEncoder.encodeTxBody(inputs, addr, amount, addr, remainder, fee, /* ttl= */ 0);
+    List<TxCborEncoder.Output> outputs =
+        List.of(new TxCborEncoder.Output(addr, amount), new TxCborEncoder.Output(addr, remainder));
+    return Optional.of(sign(body, inputs, outputs, fee, skey));
+  }
+
+  /**
+   * Auto-fee variant of {@link #buildFloodHop}: {@code minFeeA}/{@code minFeeB} replace the flat
+   * {@code fee}, sized exactly by {@link TransactionBuilder#buildExplicit} over the single known
+   * input (the same fixpoint {@link #buildBraidAuto} uses per hop). {@link Optional#empty()} covers
+   * both {@link BuildResult.InsufficientFunds} and {@link BuildResult.DustChange} — either way
+   * {@code prev} cannot fund one more hop and keep a spendable (≥{@link #MIN_CHAIN_LOVELACE}) chain
+   * output alive, which {@code flood} reports as exhaustion. A zero-lovelace change (exactly enough
+   * for this hop, nothing left) is folded into the same exhaustion signal — there would be no
+   * output to chain forward to. {@link BuildResult.FeeDidNotConverge} is a genuine bug, not
+   * exhaustion, and still throws.
+   *
+   * <p>Output shape matches {@link #buildFloodHop}: output 0 is the {@code amount} self-payment
+   * ({@code buildExplicit}'s fixed {@code recipientAmount} position), output 1 the change — always
+   * present and ≥{@link #MIN_CHAIN_LOVELACE} whenever this returns non-empty.
+   */
+  static Optional<BuiltTx> buildFloodHopAuto(
+      CoinSelector.Utxo prev, byte[] addr, long amount, long minFeeA, long minFeeB, byte[] skey) {
+    requirePositive(amount, "amount");
+    BuildResult result =
+        TransactionBuilder.buildExplicit(
+            List.of(prev),
+            addr,
+            amount,
+            addr,
+            /* sendAll= */ false,
+            minFeeA,
+            minFeeB,
+            /* ttlSlot= */ 0);
+    return switch (result) {
+      case BuildResult.Built ok -> {
+        BuiltTransaction built = ok.transaction();
+        if (built.change() < MIN_CHAIN_LOVELACE) {
+          // Built never returns 0 < change < MIN_UTXO_LOVELACE (that's DustChange below) — the only
+          // way to land here is change == 0 exactly: this hop is fully funded but leaves nothing to
+          // chain forward to, which is exhaustion from flood's point of view.
+          yield Optional.empty();
+        }
+        List<TxCborEncoder.Output> outputs =
+            List.of(
+                new TxCborEncoder.Output(addr, amount),
+                new TxCborEncoder.Output(addr, built.change()));
+        yield Optional.of(sign(built.bodyCbor(), built.inputs(), outputs, built.fee(), skey));
+      }
+      case BuildResult.InsufficientFunds ignored -> Optional.empty();
+      case BuildResult.DustChange ignored -> Optional.empty();
+      case BuildResult.FeeDidNotConverge ignored ->
+          throw new IllegalStateException("auto-fee flood hop: fee did not converge");
+    };
+  }
+
   /** Sign {@code body} with the single payment key and assemble the wire tx (RegSigner path). */
   private static BuiltTx sign(
       byte[] body,
