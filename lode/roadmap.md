@@ -440,8 +440,23 @@ runs (Preprod e293→tip incl. the PV10→PV11 hard fork; Preview boundaries; 0 
 - **Residual (belt-and-suspenders, not a gate):** a live multi-epoch enforce follow on both
   networks — the real-time-network residue per runbook §0.1; owner/infra-gated. Mainnet stays
   gated on off-heap UTxO (HE-E5/E6).
-- **Refs:** `lode/runbooks/enforcement-flips.md` §2.1; `lode/research/crypto/praos-nonce.md`;
-  `lode/reports/2026-06-16-oracle-match-validation.md`.
+- **Mainnet header soak (HE-E5, 2026-07-20).** The synthesize-first form is built:
+  `SyntheticMainnetEnforceSoakIT` drives the production `HeaderMonitor` in enforce mode over a real
+  mainnet ImmutableDB (mainnet magic/k=2160/Byron-prefix schedule/21600-slot chunks) — **opt-in,
+  operator-gated** (real KES/VRF/opcert crypto is the non-synthesizable residue; no mainnet DB on the
+  dev box, so **not yet run** on real mainnet history). The **offline** half is **green**:
+  `SyntheticMainnetEtaPredicateTest` proves the mainnet epoch schedule + ⌈4k/f⌉ window and **η
+  idempotency across ≥3 mainnet boundaries** under duplicate/out-of-order re-delivery (0 false-reject
+  predicate holds by construction). **FINDING:** the same test reproduces the **#198** class at
+  mainnet params — `HeaderMonitor`'s forward-only guard (`HeaderMonitor.java:290`, no `rollbackTo`)
+  **corrupts η(next) under a candidate-window reorg with a divergent sibling**, which on mainnet
+  would false-reject every enforce-mode header from the next boundary; the `GenesisVrfReplay.State`
+  undo-log fixes it. **Before HE-E6 header enforce, port the undo-log to `HeaderMonitor`** (or run
+  mainnet header enforce only on the rollback-correct multi-peer `PeerHeaderValidator` path). See
+  `lode/runbooks/enforcement-flips.md` §5.1 + the #198 RCA §"Same-class exposure".
+- **Refs:** `lode/runbooks/enforcement-flips.md` §2.1, §5.1; `lode/research/crypto/praos-nonce.md`;
+  `lode/reports/2026-06-16-oracle-match-validation.md`;
+  `lode/reports/2026-07-18-leios-ep17-eta-divergence-rca.md`.
 
 ### 9.2 M5 phase-2 live divergence — now an eval (ScriptContext) gap, not flat decode
 

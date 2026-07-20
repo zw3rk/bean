@@ -46,6 +46,12 @@ operational result.
   **validated: 40 622 Preview headers across 12 boundaries, 1 082 duplicates, 0 false-rejects**.
   Complemented by the from-genesis VRF + nonce chain (`GenesisVrfReplay`, all ~296 preprod + preview
   boundaries) and the G1 idempotency regression (`Regression_nonce_duplicate_block_double_fold`).
+  - **Mainnet (HE-E5):** `SyntheticMainnetEnforceSoakIT` is the mainnet-parameterized generalization
+    (magic 764824073, k=2160 ⇒ ⌈4k/f⌉=172800, Byron-prefix schedule, 10·k=21600-slot chunks); it
+    drives the same production `HeaderMonitor` enforce path over a real mainnet ImmutableDB + mainnet
+    snapshot (operator-gated). The *synthesizable* half runs offline in CI: `SyntheticMainnetEtaPredicateTest`
+    drives the production `PraosNonces` fold at mainnet params over known-answer chains — η-idempotency
+    across ≥3 boundaries is green, and it surfaces the **open #198 HeaderMonitor gap** (see §5.1).
 - **Phase-1 (HE-B6):** the from-genesis cert (`make genesis-ratify`) replays phase-1 + governance from
   genesis; plus the prior live `--enforce-validation` runs (Preprod e293→tip incl. the PV10→PV11 hard
   fork, Preview e1325→tip; oracle-match report, 0 real rejects).
@@ -261,6 +267,48 @@ Nothing is enforced on mainnet until:
 3. **Mainnet enforce (HE-E6):** flip enforce **one layer at a time** (header → phase-1 → phase-2),
    each only after its testnet default-on *and* a clean mainnet monitor for that layer. Keep the
    kill-switch; alert on any production reject (HE-E1).
+
+### 5.1 The synthetic mainnet header soak (HE-E5) — artifacts, result, and the open finding
+
+**Synthesize-first (§0.1) applied to mainnet header enforce.** Two artifacts landed
+(branch `mainnet-enforce-soak`):
+
+- **`SyntheticMainnetEnforceSoakIT`** (`node-app` integrationTest) — the real-history soak.
+  Drives the **production `HeaderMonitor` in enforce mode** over a **real settled mainnet
+  ImmutableDB** (seeded from a mainnet Mithril snapshot's `PraosState`), injecting duplicate +
+  out-of-order + rollback-window re-delivery, asserting **0 false-rejects across mainnet epoch
+  boundaries** and η-idempotency on `HeaderMonitor.nonces()`. Mainnet-parameterized (magic
+  764824073, k=2160, ⌈4k/f⌉=172800, the 208-Byron-epoch schedule, 10·k=21600-slot chunks).
+  **Opt-in / Assumptions-gated** on `-Dcardano.bean.soak.mainnet.snapshot=<dir-or-state>` +
+  `-Dcardano.bean.soak.mainnet.immutable=<dir>` — the **operator resource** (real KES/VRF/opcert
+  crypto is the non-synthesizable HE-E5 residue). It is skipped-green in CI; the operator runs it
+  against a synced mainnet DB. **Not yet run against real mainnet history** (no mainnet DB on the
+  dev box; owner/infra-gated).
+- **`SyntheticMainnetEtaPredicateTest`** (`node-app` unit test, **runs offline in CI, GREEN**) —
+  the synthesizable half. Drives the production `PraosNonces` fold at **mainnet parameters** over
+  chains whose η is **known by construction**: (1) the mainnet epoch schedule + ⌈4k/f⌉ window by
+  construction; (2) **duplicate + out-of-order re-delivery is η-idempotent across ≥3 mainnet
+  boundaries** (the G1 accept predicate) — **PASS**.
+
+**FINDING (the soak doing its job) — HeaderMonitor's forward-only guard is NOT rollback-safe.**
+The predicate test's third case reproduces the **#198** mechanism at mainnet parameters: a
+**candidate-window reorg with a divergent sibling branch corrupts the next epoch's η** under
+`HeaderMonitor`'s forward-only `lastFoldedSlot` guard (`HeaderMonitor.java:290`, and it has **no
+`rollbackTo`**) — on mainnet the corrupted η would **false-reject every enforce-mode header from
+the next boundary** (a boundary-exact wipeout, exactly the leios ep17 signature). The bounded
+undo-log that fixed #198 for the producer (`GenesisVrfReplay.State` /
+`FromGenesisEpochNonce`) keeps η correct folding the same reorg. This is **not** exercisable
+from settled canonical history (an ImmutableDB has no sibling branches), so the real-history IT
+cannot catch it — hence the by-construction demonstration.
+
+**Gate consequence:** before **HE-E6 mainnet header enforce**, either (a) **port the
+`GenesisVrfReplay.State` undo-log to `HeaderMonitor`** (add `state()`/`restore()`/`rollbackTo`,
+wire it into the follow loop's `ReorgCoordinator.reorg` path), **or** (b) run mainnet header
+enforce **only on the rollback-correct multi-peer `PeerHeaderValidator` path** (already
+undo-log-correct, `PeerHeaderValidator.java:349-377`) and keep the single-peer/snapshot
+`HeaderMonitor` in monitor mode. Tracks the #198 RCA's "Same-class exposure elsewhere (not
+fixed here)" follow-up
+([../reports/2026-07-18-leios-ep17-eta-divergence-rca.md](../reports/2026-07-18-leios-ep17-eta-divergence-rca.md)).
 
 ---
 
