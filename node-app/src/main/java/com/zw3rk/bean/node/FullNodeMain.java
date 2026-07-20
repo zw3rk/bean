@@ -1878,7 +1878,7 @@ public final class FullNodeMain {
                   ebGate,
                   durableSettledFrontier,
                   parkFallback); // SAME instance as the UTxO sink — shared, reconnect-surviving
-                                 // state
+          // state
         }
       }
 
@@ -2546,7 +2546,26 @@ public final class FullNodeMain {
       // The follow loop blocks the main thread until shutdown; the N2C server + tx-diffusion run on
       // virtual threads. The shared mempool links a client submit to N2N diffusion. With a snapshot
       // we catch up from its chain point rather than re-syncing the whole chain from genesis.
+      //
+      // TURBO snapshot-residue catch-up (opt-in, BEAN_TURBO_RESIDUE=1; default-OFF ⇒ this is a
+      // no-op and the boot below is unchanged): before the follower starts, bulk-fetch +
+      // batch-verify the SETTLED residue [S, T−k] and advance the ChainDb + LSM UTxO + Praos nonce,
+      // so the follower resumes at T−k with only the volatile tail to do serially. Each follow path
+      // takes its own nonce handoff — single-peer folds the HeaderMonitor; multi-peer writes a
+      // PraosNonceCheckpoint at T−k the followMultiPeer boot reads (#78) — experimental +
+      // owner-gated (lode/plan/turbo-snapshot-residue.md).
       if (!peers.isEmpty()) {
+        com.zw3rk.bean.node.sync.TurboResidueBoot.maybeRunMultiPeer(
+            peers,
+            target.magic(),
+            network,
+            snapshotStateBytes,
+            snapshotPoint,
+            HeaderMonitor.securityParam(target.magic()),
+            chainDb,
+            dbDir, // FX4: the praos-nonce checkpoint honors --db-dir (the path followMultiPeer
+            // reads)
+            snapshotUtxo);
         followMultiPeer(
             peers,
             target,
@@ -2592,6 +2611,19 @@ public final class FullNodeMain {
             // #169 (Lat-1): the shared opportunistic-announce buffer for the outbound-duplex serve.
             announceBuffer);
       } else {
+        // Single-peer (--target) turbo residue: the HeaderMonitor folds the nonce as turbo stores,
+        // so the follower's leader election resumes at T−k with the correct epoch nonce.
+        com.zw3rk.bean.node.sync.TurboResidueBoot.maybeRunSinglePeer(
+            true,
+            target.host(),
+            target.port(),
+            target.magic(),
+            snapshotStateBytes,
+            snapshotPoint,
+            HeaderMonitor.securityParam(target.magic()),
+            chainDb,
+            snapshotUtxo,
+            headerMonitor);
         NodeFollower.follow(
             FollowParams.builder(
                     target.host(), target.port(), target.magic(), chainDb, running::get, 5_000)
@@ -3092,8 +3124,8 @@ public final class FullNodeMain {
    * As {@link #networkSystemStart(long)} but consulting a loaded {@code shelley-genesis.json}'s
    * {@code systemStart} for networks the magic table does NOT know — so a snapshot-less {@code
    * create-testnet-data} net (e.g. the magic-164 Leios devnet) gets its slot-0 wall-clock from the
-   * genesis (T1.5 #51 — blocker 1); such nets run 1-second slots from genesis (no Byron prefix),
-   * so the linear {@link SlotClock} mapping is exact. For the named public networks the table is
+   * genesis (T1.5 #51 — blocker 1); such nets run 1-second slots from genesis (no Byron prefix), so
+   * the linear {@link SlotClock} mapping is exact. For the named public networks the table is
    * authoritative and the genesis must NOT override it: a <em>real</em> mainnet/preprod genesis
    * carries the Byron-era {@code systemStart} (mainnet: 2017-09-23), which fed into a 1s clock
    * would mis-map every Shelley slot by the 19s-per-Byron-slot difference. See {@code
