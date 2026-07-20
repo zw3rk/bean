@@ -432,19 +432,32 @@ forge_prepare <- function(csv, dcsv = NULL, ocsv = NULL, rcsv = NULL, rdcsv = NU
     fate_all <- fate_all_vec
     nl <- sum(fate_all == "landed")
     nfo <- length(forge_order_all)
-    landed_ind <- as.integer(fate_all == "landed")   # oldest→newest (ord_all is arrange(slot))
     RECENT_N <- min(20L, nfo)
     LANDED_HALF_LIFE <- RECENCY_HALF_LIFE            # shared exponential half-life (one knob)
-    recent_rate <- 100 * mean(tail(landed_ind, RECENT_N))
-    wj <- 0.5 ^ ((nfo - seq_len(nfo)) / LANDED_HALF_LIFE)
-    ewma_rate <- 100 * sum(wj * landed_ind) / sum(wj)
-    # Rolling landed-% over a sliding window, sampled to ≤28 cells → the sparkline series.
+    # PENDING-SKEW FIX: an "unknown"/pending forge is NOT yet decided, so it must never sit in a rate
+    # DENOMINATOR — a run of recent still-pending forges would otherwise drag every landed-% toward 0.
+    # EVERY landed-rate view (win rate, recent-N, EWMA, rolling sparkline) is computed over DECIDED
+    # forges only (landed + orphaned); pending is reported separately as a count. (win_decided already
+    # excluded pending for the primary headline; this extends the same rule to the other percentages.)
+    n_orph <- sum(fate_all %in% c("orphaned", "vrf_lost", "prop_lost"))
+    decided <- nl + n_orph
+    win_decided <- if (decided > 0) 100 * nl / decided else 0
+    landed_dec <- as.integer(                        # oldest→newest, DECIDED forges only
+      fate_all[fate_all %in% c("landed", "orphaned", "vrf_lost", "prop_lost")] == "landed")
+    ndec <- length(landed_dec)
+    RECENT_DISP_N <- min(40L, ndec)                  # headline recent-window: last-40 DECIDED forges
+    recent_rate <- if (ndec > 0) 100 * mean(tail(landed_dec, RECENT_DISP_N)) else 0
+    if (ndec > 0) {
+      wj <- 0.5 ^ ((ndec - seq_len(ndec)) / LANDED_HALF_LIFE)
+      ewma_rate <- 100 * sum(wj * landed_dec) / sum(wj)
+    } else ewma_rate <- 0
+    # Rolling landed-% over a sliding window of DECIDED forges, sampled to ≤28 cells → the sparkline.
     roll_w <- max(5L, RECENT_N)
-    if (nfo >= roll_w) {
-      ends <- unique(round(seq(roll_w, nfo, length.out = min(28L, nfo - roll_w + 1L))))
-      roll_frac <- vapply(ends, function(e) mean(landed_ind[(e - roll_w + 1L):e]), numeric(1))
-    } else {
-      roll_frac <- cumsum(landed_ind) / seq_len(nfo)
+    if (ndec >= roll_w) {
+      ends <- unique(round(seq(roll_w, ndec, length.out = min(28L, ndec - roll_w + 1L))))
+      roll_frac <- vapply(ends, function(e) mean(landed_dec[(e - roll_w + 1L):e]), numeric(1))
+    } else if (ndec > 0) {
+      roll_frac <- cumsum(landed_dec) / seq_len(ndec)
     }
     # unicode sparkline — CONSOLE ONLY (a terminal has no ggplot); the PDF uses forge_sparkline_plot().
     spark_lvls <- c("▁", "▂", "▃", "▄", "▅", "▆", "▇", "█")
@@ -454,21 +467,18 @@ forge_prepare <- function(csv, dcsv = NULL, ocsv = NULL, rcsv = NULL, rdcsv = NU
     # DECIDED blocks (landed / (landed + orphaned)) — pending is a separate bucket, NOT folded into the
     # denominator (the exact defect that let the follow-back report ~0%). We also surface the source
     # and, when present, the superseded follow-back number LABELLED unreliable. Absent authoritative
-    # CSV ⇒ the original "N/M landed · all-time%…" subtitle, byte-identical (old PDFs unchanged).
-    n_orph <- sum(fate_all %in% c("orphaned", "vrf_lost", "prop_lost"))
-    decided <- nl + n_orph
-    win_decided <- if (decided > 0) 100 * nl / decided else 0
+    # CSV ⇒ the decided-basis "N/M decided landed · win%…" subtitle (pending never in the denominator).
     if (!is.null(authoritative)) {
       land_rate <- sprintf(paste0(
-        "on-chain win rate: %.0f%% (landed %d / decided %d)  ·  pending %d  ·  all-time %.0f%%  ·  ",
+        "on-chain win rate: %.0f%% (landed %d / decided %d)  ·  pending %d  ·  recent-%d %.0f%%  ·  ",
         "ewma %.0f%%  ·  source: authoritative oracle (#150/#152)"),
-        win_decided, nl, decided, nfo - decided, 100 * nl / nfo, ewma_rate)
+        win_decided, nl, decided, nfo - decided, RECENT_DISP_N, recent_rate, ewma_rate)
       if (!is.null(followback_rate)) land_rate <- paste0(
         land_rate, "  ·  follow-back ", followback_rate, " (unreliable — superseded)")
     } else {
       land_rate <- sprintf(
-        "on-chain: %d/%d landed  ·  all-time %.0f%%  ·  recent-%d %.0f%%  ·  ewma %.0f%%",
-        nl, nfo, 100 * nl / nfo, RECENT_N, recent_rate, ewma_rate)
+        "on-chain: %d/%d decided landed  ·  win %.0f%%  ·  recent-%d %.0f%%  ·  ewma %.0f%%",
+        nl, decided, win_decided, RECENT_DISP_N, recent_rate, ewma_rate)
     }
     if (verbose && !is.null(authoritative)) cat(sprintf(paste0(
       "\nforge win rate (authoritative): %.0f%% (landed %d / decided %d)  ·  pending %d",
@@ -476,9 +486,9 @@ forge_prepare <- function(csv, dcsv = NULL, ocsv = NULL, rcsv = NULL, rdcsv = NU
       win_decided, nl, decided, nfo - decided,
       if (!is.null(followback_rate)) sprintf("  ·  follow-back %s (unreliable — superseded)", followback_rate) else ""))
     if (verbose) cat(sprintf(
-      paste0("\nforge landed-rate: all-time %.0f%% (%d/%d)  ·  recent-%d %.0f%%  ·  ",
+      paste0("\nforge landed-rate: decided %.0f%% (%d/%d)  ·  recent-%d %.0f%%  ·  ",
              "ewma(hl=%d) %.0f%%\n  trend %s\n"),
-      100 * nl / nfo, nl, nfo, RECENT_N, recent_rate, LANDED_HALF_LIFE, ewma_rate, spark))
+      win_decided, nl, decided, RECENT_DISP_N, recent_rate, LANDED_HALF_LIFE, ewma_rate, spark))
   }
   # The windowed timeline shows the last nrow(ord) forges = the tail of ord_all (fate_all_vec order).
   outc <- data.frame(row = ord$row, outcome = tail(fate_all_vec, nrow(ord)))

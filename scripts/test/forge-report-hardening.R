@@ -338,7 +338,10 @@ check("leios: decided → 2 landed / 3 orphaned", has(le_dec$text, "→ 2 landed
 check("leios: verdicts cite KleioScan", has(le_dec$text, "(KleioScan)"))
 # The landed-rate block only prints when outcomes are non-NULL ⇒ leios now HAS an outcome source.
 check("leios: landed-rate now computed (outcomes present)", has(le_dec$text, "forge landed-rate:"))
-check("leios: 2/8 landed from the decided verdicts", has(le_dec$text, "2/8"))
+# PENDING-SKEW FIX: the landed-rate denominator is DECIDED forges only (2 landed + 3 orphaned = 5),
+# NOT all 8 forges — the 3 still-undecided forges must never drag the rate down (was the skewed 2/8=25%).
+check("leios: 2/5 landed over DECIDED — 3 pending EXCLUDED from the denominator (40%, not 2/8=25%)",
+      has(le_dec$text, "decided 40% (2/5)"))
 check("leios: outcome source no longer absent", !has(le_dec$text, "no outcome source for 'leios'"))
 # FIX 3(ii): the 3 UNDECIDED forges (not in the decided CSV) still roll to the unified label.
 check("leios: undecided forges still 'outcome pending'",
