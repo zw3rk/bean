@@ -18,6 +18,7 @@ package com.zw3rk.bean.wallet.cli;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.OptionalLong;
 
 /**
  * Minimal {@code --flag value} argument parser for the bean-wallet CLI — the same shape the proven
@@ -86,6 +87,16 @@ public final class CliArgs {
   public long longValue(String flag, long dflt) {
     String v = value(flag, null);
     return v == null ? dflt : parseLong(flag, v);
+  }
+
+  /**
+   * Optional numeric flag with no default — empty when absent, so a caller can distinguish "not
+   * given" from any particular value (e.g. auto-fee: {@code --fee} present means a manual override,
+   * absent means compute it).
+   */
+  public OptionalLong longValueOptional(String flag) {
+    String v = value(flag, null);
+    return v == null ? OptionalLong.empty() : OptionalLong.of(parseLong(flag, v));
   }
 
   /** Required int flag; throws naming the flag when missing or non-numeric. */

@@ -70,6 +70,26 @@ class CliArgsTest {
   }
 
   @Test
+  void longValueOptional_is_empty_when_absent() {
+    CliArgs a = new CliArgs(new String[] {"--amount", "2000000"});
+    assertTrue(a.longValueOptional("--fee").isEmpty(), "no --fee given -> empty, not a default");
+  }
+
+  @Test
+  void longValueOptional_carries_the_value_when_present() {
+    CliArgs a = new CliArgs(new String[] {"--fee", "250000"});
+    assertEquals(250_000L, a.longValueOptional("--fee").getAsLong());
+  }
+
+  @Test
+  void longValueOptional_rejects_non_numeric_with_flag_name() {
+    CliArgs a = new CliArgs(new String[] {"--fee", "cheap"});
+    IllegalArgumentException e =
+        assertThrows(IllegalArgumentException.class, () -> a.longValueOptional("--fee"));
+    assertTrue(e.getMessage().contains("--fee"), "message names the malformed flag");
+  }
+
+  @Test
   void intValue_parses() {
     CliArgs a = new CliArgs(new String[] {"--count", "4"});
     assertEquals(4, a.intValue("--count"));

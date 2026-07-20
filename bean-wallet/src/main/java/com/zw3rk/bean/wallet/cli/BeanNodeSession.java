@@ -22,12 +22,17 @@ import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.network.protocols.localtxsubmission.LocalTxSubmissionClient;
 import com.zw3rk.bean.network.protocols.localtxsubmission.LocalTxSubmissionMessage;
 import com.zw3rk.bean.wallet.core.CoinSelector;
+import com.zw3rk.bean.wallet.core.ProtocolParams;
+import com.zw3rk.bean.wallet.core.ProtocolParamsParser;
 import com.zw3rk.bean.wallet.core.UtxoParser;
 import com.zw3rk.bean.wallet.node.BeanConnection;
 import com.zw3rk.bean.wallet.node.LocalStateQueryClient;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Optional;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 /**
  * The production {@link NodeSession}: a {@link BeanConnection} over the node's N2C Unix socket,
@@ -35,6 +40,8 @@ import java.util.List;
  * proven {@code PoolRegMain} uses (Conway-shaped genTx; a Dijkstra tip reshapes at admission).
  */
 public final class BeanNodeSession implements NodeSession {
+
+  private static final Logger LOG = Logger.getLogger(BeanNodeSession.class.getName());
 
   private final BeanConnection conn;
   private final LocalStateQueryClient query;
@@ -56,6 +63,21 @@ public final class BeanNodeSession implements NodeSession {
     set.writeBytes(addressBytes);
     return UtxoParser.parseUtxos(
         query.query(LocalStateQueryClient.getUtxoByAddressQuery(set.toByteArray())));
+  }
+
+  @Override
+  public Optional<ProtocolParams> protocolParams() {
+    // Any failure — a protocol-level error (an older node with no GetCurrentPParams support) or a
+    // malformed/unparseable reply — degrades to "unavailable" rather than propagating a raw
+    // exception, so the CLI's auto-fee path can give one clear message ("pass --fee explicitly")
+    // instead of a confusing stack trace for what is, from the wallet's perspective, one condition.
+    try {
+      byte[] result = query.query(LocalStateQueryClient.getCurrentPParamsQuery());
+      return Optional.of(ProtocolParamsParser.parse(result));
+    } catch (RuntimeException e) {
+      LOG.log(Level.FINE, "protocol-parameters query unavailable", e);
+      return Optional.empty();
+    }
   }
 
   @Override

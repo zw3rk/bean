@@ -24,6 +24,8 @@ import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.wallet.core.AddressBuilder;
 import com.zw3rk.bean.wallet.core.CoinSelector;
+import com.zw3rk.bean.wallet.core.ProtocolParams;
+import com.zw3rk.bean.wallet.core.TransactionBuilder;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
@@ -33,6 +35,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -77,6 +80,16 @@ class WalletCliMainTest {
     boolean accept = true;
     boolean closed;
 
+    /**
+     * Mocked {@code minFeeA}/{@code minFeeB} — present by default (deployed-Conway-ish values), so
+     * every existing test that never passes {@code --fee} still auto-fees successfully. Tests of
+     * the "pparams unavailable" negative path overwrite this to {@link Optional#empty()}.
+     */
+    Optional<ProtocolParams> pparams =
+        Optional.of(
+            new ProtocolParams(
+                TransactionBuilder.DEFAULT_MIN_FEE_A, TransactionBuilder.DEFAULT_MIN_FEE_B));
+
     FakeSession(List<CoinSelector.Utxo> utxos) {
       this.utxos = utxos;
     }
@@ -84,6 +97,11 @@ class WalletCliMainTest {
     @Override
     public List<CoinSelector.Utxo> utxosAt(byte[] addressBytes) {
       return utxos;
+    }
+
+    @Override
+    public Optional<ProtocolParams> protocolParams() {
+      return pparams;
     }
 
     @Override
@@ -327,6 +345,102 @@ class WalletCliMainTest {
     assertEquals(0, session.submitted.size());
   }
 
+  // --- auto-fee (P1-b: send/braid no longer require a hand-passed --fee) ---
+
+  @Test
+  void send_no_fee_auto_computes_the_exact_size_based_fee(@TempDir Path dir) throws Exception {
+    FakeSession session = new FakeSession(List.of(selfUtxo(10_000_000)));
+    RunResult r =
+        run(
+            (socket, magic) -> session,
+            "send",
+            "--socket",
+            "/tmp/x.sock",
+            "--magic",
+            "164",
+            "--skey",
+            skeyFile(dir).toString(),
+            "--from",
+            SELF_ADDR,
+            "--to",
+            OTHER_ADDR,
+            "--amount",
+            "2000000",
+            "--dry-run");
+    assertEquals(0, r.exit(), r.err());
+
+    // Oracle: the same production builder, called directly with the mocked pparams — proves the
+    // CLI wires --fee-omitted through to it, not that the fee math itself is right (that is
+    // PaymentTxBuilderAutoFeeTest's job).
+    PaymentTxBuilder.BuiltTx expected =
+        PaymentTxBuilder.buildSendAuto(
+            session.utxos,
+            decode(SELF_ADDR),
+            decode(OTHER_ADDR),
+            2_000_000,
+            TransactionBuilder.DEFAULT_MIN_FEE_A,
+            TransactionBuilder.DEFAULT_MIN_FEE_B,
+            SKEY);
+    assertNotEquals(
+        200_000,
+        expected.fee(),
+        "sanity: the scenario must not coincide with the old flat default");
+    assertTrue(
+        r.out().contains(String.format("fee: %.6f ADA (auto)", expected.fee() / 1_000_000.0)),
+        "expected the auto-resolved fee tagged (auto): " + r.out());
+  }
+
+  @Test
+  void send_explicit_fee_is_used_verbatim_and_tagged_manual(@TempDir Path dir) throws Exception {
+    FakeSession session = new FakeSession(List.of(selfUtxo(10_000_000)));
+    RunResult r =
+        run(
+            (socket, magic) -> session,
+            "send",
+            "--socket",
+            "/tmp/x.sock",
+            "--magic",
+            "164",
+            "--skey",
+            skeyFile(dir).toString(),
+            "--from",
+            SELF_ADDR,
+            "--to",
+            OTHER_ADDR,
+            "--amount",
+            "2000000",
+            "--fee",
+            "250000",
+            "--dry-run");
+    assertEquals(0, r.exit(), r.err());
+    assertTrue(r.out().contains("fee: 0.250000 ADA (manual)"), r.out());
+  }
+
+  @Test
+  void send_without_fee_fails_clearly_when_pparams_unavailable(@TempDir Path dir) throws Exception {
+    FakeSession session = new FakeSession(List.of(selfUtxo(10_000_000)));
+    session.pparams = Optional.empty(); // simulate an older node with no GetCurrentPParams support
+    RunResult r =
+        run(
+            (socket, magic) -> session,
+            "send",
+            "--socket",
+            "/tmp/x.sock",
+            "--magic",
+            "164",
+            "--skey",
+            skeyFile(dir).toString(),
+            "--from",
+            SELF_ADDR,
+            "--to",
+            OTHER_ADDR,
+            "--amount",
+            "2000000");
+    assertEquals(1, r.exit());
+    assertTrue(r.err().contains("--fee"), "error must tell the user to pass --fee: " + r.err());
+    assertEquals(0, session.submitted.size(), "must not silently fall back to a guessed fee");
+  }
+
   // --- braid through the fake node ---
 
   @Test
@@ -424,6 +538,85 @@ class WalletCliMainTest {
     assertEquals(0, session.submitted.size());
   }
 
+  // --- braid auto-fee ---
+
+  @Test
+  void braid_no_fee_auto_fees_every_hop(@TempDir Path dir) throws Exception {
+    FakeSession session = new FakeSession(List.of(selfUtxo(100_000_000)));
+    RunResult r =
+        run(
+            (socket, magic) -> session,
+            "braid",
+            "--socket",
+            "/tmp/x.sock",
+            "--magic",
+            "164",
+            "--skey",
+            skeyFile(dir).toString(),
+            "--addr",
+            SELF_ADDR,
+            "--count",
+            "4",
+            "--amount",
+            "2000000",
+            "--dry-run");
+    assertEquals(0, r.exit(), r.err());
+    assertEquals(4, countMatches(r.out(), "(auto)"), "every hop's fee line is tagged auto");
+    assertEquals(0, countMatches(r.out(), "(manual)"));
+  }
+
+  @Test
+  void braid_explicit_fee_is_used_verbatim_on_every_hop(@TempDir Path dir) throws Exception {
+    FakeSession session = new FakeSession(List.of(selfUtxo(100_000_000)));
+    RunResult r =
+        run(
+            (socket, magic) -> session,
+            "braid",
+            "--socket",
+            "/tmp/x.sock",
+            "--magic",
+            "164",
+            "--skey",
+            skeyFile(dir).toString(),
+            "--addr",
+            SELF_ADDR,
+            "--count",
+            "4",
+            "--amount",
+            "2000000",
+            "--fee",
+            "250000",
+            "--dry-run");
+    assertEquals(0, r.exit(), r.err());
+    assertEquals(4, countMatches(r.out(), "fee 0.250000 ADA (manual)"));
+  }
+
+  @Test
+  void braid_without_fee_fails_clearly_when_pparams_unavailable(@TempDir Path dir)
+      throws Exception {
+    FakeSession session = new FakeSession(List.of(selfUtxo(100_000_000)));
+    session.pparams = Optional.empty();
+    RunResult r =
+        run(
+            (socket, magic) -> session,
+            "braid",
+            "--socket",
+            "/tmp/x.sock",
+            "--magic",
+            "164",
+            "--skey",
+            skeyFile(dir).toString(),
+            "--addr",
+            SELF_ADDR,
+            "--count",
+            "4",
+            "--amount",
+            "2000000");
+    assertEquals(1, r.exit());
+    assertTrue(r.err().contains("--fee"), r.err());
+    assertEquals(0, session.submitted.size());
+  }
+
   // --- balance ---
 
   private static CoinSelector.Utxo otherUtxo(long lovelace) {
@@ -488,6 +681,11 @@ class WalletCliMainTest {
                 return Arrays.equals(addressBytes, decode(SELF_ADDR))
                     ? selfSession.utxos
                     : otherSession.utxos;
+              }
+
+              @Override
+              public Optional<ProtocolParams> protocolParams() {
+                throw new AssertionError("balance must never query protocol parameters");
               }
 
               @Override

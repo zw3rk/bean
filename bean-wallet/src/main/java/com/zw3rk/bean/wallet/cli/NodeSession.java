@@ -17,17 +17,28 @@
 package com.zw3rk.bean.wallet.cli;
 
 import com.zw3rk.bean.wallet.core.CoinSelector;
+import com.zw3rk.bean.wallet.core.ProtocolParams;
 import java.util.List;
+import java.util.Optional;
 
 /**
- * The node surface the CLI commands need — a UTxO query and a tx submit over N2C. The production
- * implementation is {@link BeanNodeSession}; unit tests substitute a fake so command flows (dry-run
- * never submits, braid submits in order, rejection exits 2) are provable without a node.
+ * The node surface the CLI commands need — a UTxO query, a protocol-parameters query (for
+ * auto-fee), and a tx submit over N2C. The production implementation is {@link BeanNodeSession};
+ * unit tests substitute a fake so command flows (dry-run never submits, braid submits in order,
+ * rejection exits 2) are provable without a node.
  */
 public interface NodeSession extends AutoCloseable {
 
   /** The live UTxOs at a raw (Bech32-decoded CIP-0019) address. */
   List<CoinSelector.Utxo> utxosAt(byte[] addressBytes);
+
+  /**
+   * The node's current fee parameters ({@code minFeeA}/{@code minFeeB}), for auto-fee. Empty when
+   * unavailable — a query failure (e.g. an older node that doesn't serve {@code GetCurrentPParams})
+   * or a malformed reply; callers must not guess a fallback value (a stale/wrong fee is silently
+   * rejected on-chain, not caught at build time) and instead require an explicit {@code --fee}.
+   */
+  Optional<ProtocolParams> protocolParams();
 
   /** Submit a full signed transaction (Conway 4-element wire form); never throws on reject. */
   SubmitResult submit(byte[] fullTx);

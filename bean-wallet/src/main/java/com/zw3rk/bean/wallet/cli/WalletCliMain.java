@@ -18,6 +18,8 @@ package com.zw3rk.bean.wallet.cli;
 
 import com.zw3rk.bean.wallet.core.Bech32;
 import com.zw3rk.bean.wallet.core.CoinSelector;
+import com.zw3rk.bean.wallet.core.ProtocolParams;
+import com.zw3rk.bean.wallet.core.TxCborEncoder;
 import com.zw3rk.bean.wallet.reg.PoolRegMain;
 import com.zw3rk.bean.wallet.reg.TextEnvelope;
 import java.io.IOException;
@@ -28,6 +30,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.OptionalLong;
 
 /**
  * The unified headless bean-wallet CLI: {@code bean-wallet <subcommand>} with {@code send} (single
@@ -42,9 +45,6 @@ import java.util.List;
 public final class WalletCliMain {
 
   private static final HexFormat HEX = HexFormat.of();
-
-  /** Default flat fee (lovelace) — a testnet-sane fixed fee well above min-fee for these shapes. */
-  static final long DEFAULT_FEE = 200_000;
 
   private WalletCliMain() {}
 
@@ -148,7 +148,7 @@ public final class WalletCliMain {
     byte[] from = decodeAddr("--from", fromBech);
     byte[] to = decodeAddr("--to", a.require("--to"));
     long amount = a.longValue("--amount");
-    long fee = a.longValue("--fee", DEFAULT_FEE);
+    OptionalLong feeOverride = a.longValueOptional("--fee");
     boolean dryRun = a.has("--dry-run");
 
     try (NodeSession session = factory.connect(socket, magic)) {
@@ -156,8 +156,19 @@ public final class WalletCliMain {
       long total = utxos.stream().mapToLong(CoinSelector.Utxo::lovelace).sum();
       out.printf("from %s: %d UTxO(s), total %s%n", fromBech, utxos.size(), ada(total));
 
-      PaymentTxBuilder.BuiltTx tx = PaymentTxBuilder.buildSend(utxos, from, to, amount, fee, skey);
-      report(out, tx);
+      PaymentTxBuilder.BuiltTx tx;
+      String feeMode;
+      if (feeOverride.isPresent()) {
+        tx = PaymentTxBuilder.buildSend(utxos, from, to, amount, feeOverride.getAsLong(), skey);
+        feeMode = "manual";
+      } else {
+        ProtocolParams params = resolveProtocolParams(session);
+        tx =
+            PaymentTxBuilder.buildSendAuto(
+                utxos, from, to, amount, params.minFeeA(), params.minFeeB(), skey);
+        feeMode = "auto";
+      }
+      report(out, tx, feeMode);
 
       if (dryRun) {
         out.println("dry-run: not submitting");
@@ -166,6 +177,21 @@ public final class WalletCliMain {
       submitOrThrow(session, tx, out, "");
       return 0;
     }
+  }
+
+  /**
+   * Resolve the node's live fee parameters for auto-fee, or fail loudly — never silently fall back
+   * to a guessed constant: a wrong fee is not caught here, it is rejected on-chain later, invisibly
+   * to this process.
+   */
+  private static ProtocolParams resolveProtocolParams(NodeSession session) {
+    return session
+        .protocolParams()
+        .orElseThrow(
+            () ->
+                new IllegalStateException(
+                    "cannot auto-compute the fee: the node did not return protocol parameters "
+                        + "(older node?) — pass --fee <lovelace> explicitly"));
   }
 
   // --- braid ---
@@ -179,7 +205,7 @@ public final class WalletCliMain {
     byte[] addr = decodeAddr("--addr", addrBech);
     int count = a.intValue("--count");
     long amount = a.longValue("--amount");
-    long fee = a.longValue("--fee", DEFAULT_FEE);
+    OptionalLong feeOverride = a.longValueOptional("--fee");
     boolean dryRun = a.has("--dry-run");
 
     try (NodeSession session = factory.connect(socket, magic)) {
@@ -188,20 +214,38 @@ public final class WalletCliMain {
       out.printf("addr %s: %d UTxO(s), total %s%n", addrBech, utxos.size(), ada(total));
 
       // The whole chain is built (and every txid known) before anything is submitted.
-      List<PaymentTxBuilder.BuiltTx> chain =
-          PaymentTxBuilder.buildBraid(utxos, addr, count, amount, fee, skey);
+      List<PaymentTxBuilder.BuiltTx> chain;
+      String feeMode;
+      if (feeOverride.isPresent()) {
+        chain =
+            PaymentTxBuilder.buildBraid(utxos, addr, count, amount, feeOverride.getAsLong(), skey);
+        feeMode = "manual";
+      } else {
+        ProtocolParams params = resolveProtocolParams(session);
+        chain =
+            PaymentTxBuilder.buildBraidAuto(
+                utxos, addr, count, amount, params.minFeeA(), params.minFeeB(), skey);
+        feeMode = "auto";
+      }
       for (int i = 0; i < chain.size(); i++) {
         PaymentTxBuilder.BuiltTx tx = chain.get(i);
+        // The chain-forward (rolling remainder) output, derived by VALUE (total outputs - the
+        // fixed self-payment), not position: the manual and auto builders place it at different
+        // output indices (see PaymentTxBuilder.buildBraidAuto's javadoc) — indexing by position
+        // here would silently mislabel one of the two paths.
+        long totalOut = tx.outputs().stream().mapToLong(TxCborEncoder.Output::lovelace).sum();
+        long chainForward = totalOut - amount;
         out.printf(
-            "tx %d/%d txid %s  spends %s#%d  chain->%s  pay %s  fee %s%n",
+            "tx %d/%d txid %s  spends %s#%d  chain->%s  pay %s  fee %s (%s)%n",
             i + 1,
             chain.size(),
             HEX.formatHex(tx.txId()),
             HEX.formatHex(tx.inputs().get(0).txId()),
             tx.inputs().get(0).index(),
-            ada(tx.outputs().get(0).lovelace()),
-            ada(tx.outputs().get(1).lovelace()),
-            ada(tx.fee()));
+            ada(chainForward),
+            ada(amount),
+            ada(tx.fee()),
+            feeMode);
       }
 
       if (dryRun) {
@@ -289,7 +333,7 @@ public final class WalletCliMain {
     }
   }
 
-  private static void report(PrintStream out, PaymentTxBuilder.BuiltTx tx) {
+  private static void report(PrintStream out, PaymentTxBuilder.BuiltTx tx, String feeMode) {
     out.println("txid: " + HEX.formatHex(tx.txId()));
     for (var in : tx.inputs()) {
       out.printf("  in : %s#%d%n", HEX.formatHex(in.txId()), in.index());
@@ -297,7 +341,7 @@ public final class WalletCliMain {
     for (var o : tx.outputs()) {
       out.printf("  out: %s  %s%n", HEX.formatHex(o.address()), ada(o.lovelace()));
     }
-    out.printf("  fee: %s%n", ada(tx.fee()));
+    out.printf("  fee: %s (%s)%n", ada(tx.fee()), feeMode);
     out.printf("signed tx (%d bytes): %s%n", tx.fullTx().length, HEX.formatHex(tx.fullTx()));
   }
 
@@ -357,16 +401,17 @@ public final class WalletCliMain {
     s.println("  --from <bech32>      source address (UTxOs queried, change returned here)");
     s.println("  --to <bech32>        recipient address (output 0)");
     s.println("  --amount <lovelace>  amount to send");
-    s.println("  --fee <lovelace>     flat fee (default " + DEFAULT_FEE + ")");
+    s.println("  --fee <lovelace>     manual override; omit to auto-compute the exact fee from");
+    s.println("                       the node's live protocol parameters (minFeeA/minFeeB)");
     s.println("  --dry-run            build + print txid/tx, do not submit");
   }
 
   private static void braidUsage(PrintStream s) {
-    s.println("bean-wallet braid — a chain of self-payments, each spending the previous output 0");
+    s.println("bean-wallet braid — a chain of self-payments, each spending the previous remainder");
     s.println();
-    s.println("  tx_1 spends the largest UTxO at --addr; every tx_i pays --amount to --addr");
-    s.println("  (output 1) and rolls the remainder forward as output 0, which tx_{i+1} spends.");
-    s.println("  All txids are computed locally, so the chain is built before any submit.");
+    s.println("  tx_1 spends the largest UTxO at --addr; every tx_i pays --amount to --addr and");
+    s.println("  rolls the remainder forward, which tx_{i+1} spends. All txids are computed");
+    s.println("  locally, so the whole chain is built before any submit.");
     s.println();
     s.println("  --socket <path>      node N2C unix socket");
     s.println("  --magic <n>          network magic (preview 2, preprod 1, leios 164)");
@@ -374,7 +419,9 @@ public final class WalletCliMain {
     s.println("  --addr <bech32>      the self address");
     s.println("  --count <n>          number of chained txs");
     s.println("  --amount <lovelace>  self-payment per tx");
-    s.println("  --fee <lovelace>     flat fee per tx (default " + DEFAULT_FEE + ")");
+    s.println("  --fee <lovelace>     manual override, applied to every hop; omit to auto-compute");
+    s.println("                       each hop's exact fee from the node's live protocol");
+    s.println("                       parameters (minFeeA/minFeeB)");
     s.println("  --dry-run            build + print all txids, do not submit");
   }
 
