@@ -5,9 +5,11 @@ title: "Plan — bean-native Mithril signer (in-JVM, no stock signer, no cardano
 
 # Plan — bean-native Mithril signer (in-JVM)
 
-- **Status:** in progress (2026-07-20). S1/S2/S3 landed; **S4 offline-complete** — the in-JVM
-  register+sign loop is built and proven by an offline closed-loop gate (§6.4); the live
-  release-preprod register→sign→accept run is the residual operator step. S5 (mainnet) still pending.
+- **Status:** in progress (2026-07-20). S1/S2/S3 landed; **S4 offline-complete + live-wired** — the in-JVM
+  register+sign loop is built and proven by an offline closed-loop gate (§6.4), and the running-node wiring
+  (live `SignerContext`, restart-durable per-epoch keystore, `--mithril-sign` flags, `FullNodeMain` hook,
+  σ-equivalence startup gate) is implemented + offline-tested (§6.5). The live release-preprod
+  register→sign→accept trial (then the mainnet flip, S5) is the residual **operator** step — steps in §6.5.
 - **Goal:** make **bean itself** a first-class Mithril **signer** on mainnet (and preprod/preview),
   so the ZW3RK producer that moved from cardano-node to bean (2026-07-19) resumes Mithril signer
   participation — **without** running a stock `mithril-signer`, **without** a cardano-node-format
@@ -374,6 +376,127 @@ preprod pool — out of an offline agent's scope). To run it:
 
 The corrected `immutableFileNumber` (#12, the 10·k chunk size — S2 finding above) landed first as its
 own commit.
+
+---
+
+## 6.5 S4 live wiring (2026-07-20) — the running-node signer + release-preprod→mainnet enablement
+
+The four S4 residuals (§6.4) are now **implemented and offline-proven** — bean can run the signer against
+a live aggregator with real forge keys. New code, all in `node-app/.../mithril/`:
+
+- **`LiveSignerContext`** — the `MithrilSignerLoop.SignerContext` over the running node. `currentKesPeriod`
+  = `currentSlot / HeaderMonitor.SLOTS_PER_KES_PERIOD` (the forge's own derivation); `cardanoDatabaseMerkleRoot`
+  folds bean's settled `ImmutableDb` via the S2 `MithrilImmutableDigester`; `registeredSignerSet` joins the
+  aggregator's `/epoch-settings` `current_signers` (party_id + vk) with bean's σ by pool id (via `PoolIdBech32`,
+  a minimal in-package bech32 decoder — non-crypto plumbing); `openCardanoDatabaseMessage` reads the epoch's
+  **seed parts** (`next_aggregate_verification_key`, `next_protocol_parameters`) **verbatim** from the
+  aggregator's newest certificate for the epoch (`GET /certificates`), so bean signs the identical
+  `ProtocolMessage` every other signer does (no recomputation drift).
+- **`MithrilSignerKeyStore`** — the restart-durable per-epoch BLS keystore under `<db-dir>/mithril-signer`
+  (`bls-epoch-<N>.key`, raw 32-byte scalar, **atomic write-tmp + fsync + `ATOMIC_MOVE`**, `0600`,
+  length-checked on load, pruned to a trailing window). `MithrilSignerKeyCustody.forForgeKeys(…, keyStore)`
+  consults it, so a **restart mid-warm-up reuses the identical registered key** (the two-epoch warm-up needs
+  the key registered in `e` to still exist when signing in `e+2`).
+- **`MithrilSignerService.startIfEnabled(…)`** — the factory `FullNodeMain` calls: loads the forge pool keys
+  (strict cold-key↔party-id match — never signs as a mismatched identity), builds the observer + HTTP
+  aggregator client + custody + context, and starts the loop on a virtual thread. **Fail-safe:** any
+  misconfiguration logs and returns empty (the node runs normally); the loop itself catches every tick error.
+- **CLI flags** (`NodeConfig`): `--mithril-sign` (default **OFF**, `BEAN_MITHRIL_SIGN`), `--mithril-aggregator
+  <url>` (`BEAN_MITHRIL_AGGREGATOR`), `--mithril-party-id pool1…` (`BEAN_MITHRIL_PARTY_ID`). Wired into
+  `FullNodeMain` after the σ source (`LedgerStateTracker`) + settled store are ready; a shutdown hook stops it.
+- **σ-equivalence startup gate (OQ-8):** before **every** registration the loop consults
+  `LiveSignerContext.registrationRejectionReason(epoch)`, which **logs bean's per-pool σ** for the signing
+  epoch and returns `TickOutcome.REGISTRATION_BLOCKED` (fail-closed, loudly logged, **never registers**) if
+  bean's own σ does not credit the pool with positive stake. The join key is `hex(Blake2b-224(coldVk))` — the
+  authoritative opcert-derived pool id, not the (spoofable) `--mithril-party-id` string.
+
+**Tests** (offline, no network): `MithrilSignerLiveWiringTest` drives the fully-wired loop through the real
+`LiveSignerContext` over a real `ImmutableDb` + `LedgerStateTracker` σ + durable keystore — register→sign,
+with the single signature verified via bean's **own** `MithrilBls` at the exact `signed_message ‖ avk_root`
+preimage over a root folded from the real settled store (the **last sealed** chunk, not the open tip chunk);
+plus a **keystore-restart** case (a fresh keystore + custody re-registers the **identical** BLS key), a
+**fail-safe** case (aggregator down ⇒ every tick `ERROR`, nothing submitted, no throw), and the **σ-gate**
+case (no stake ⇒ `REGISTRATION_BLOCKED`, never registered). `MithrilSignerKeyStoreTest`, `PoolIdBech32Test`
+(pinned against a **real** release-preprod pool id), `MithrilSignerServiceTest` (every fail-safe config guard),
+and `NodeConfigMithrilSignerTest` (the flags) round it out.
+
+### 6.5.1 Trial on release-preprod FIRST (do this before mainnet)
+
+Aggregator `https://aggregator.release-preprod.api.mithril.network/aggregator`. Use a **preprod** pool's
+**forge** KES/opcert (the signer reuses them — no separate key) and its registered `pool1…` party id.
+
+```
+nix develop -c gradle :node-app:run --args="\
+  --network preprod --producer \
+  --pool-keys <preprod-forge-keys-dir> \
+  --db-dir <preprod-db-dir> \
+  --mithril-sign \
+  --mithril-aggregator https://aggregator.release-preprod.api.mithril.network/aggregator \
+  --mithril-party-id pool1<preprod-pool-id> "
+```
+(Or set `BEAN_MITHRIL_SIGN=1 BEAN_MITHRIL_AGGREGATOR=… BEAN_MITHRIL_PARTY_ID=…` on the existing producer
+command; the darwin-2 producer scripts add the three flags to the preprod JVM.)
+
+Acceptance, in order:
+1. **σ gate green** — the node logs `mithril: σ gate for epoch <e> — pool <id> stake=<n> of total=<T>` with
+   `stake > 0`. If it logs `NOT registering … σ gate refused`, the node is still catching up (or σ diverges) —
+   wait for the fold to reach the epoch; do **not** proceed until green.
+2. **Registration accepted** — after `mithril: registered signer for epoch <e>`, confirm the pool appears in
+   the aggregator's next-signers within an epoch:
+   `curl -s …/aggregator/epoch-settings | jq '.current_signers[].party_id, .next_signers[]?.party_id'`
+   contains the party id (registration is recorded for `e+1`, `SIGNER_RECORDING_OFFSET`).
+3. **Signature accepted (after the 2-epoch warm-up)** — from `e+2`, confirm a `CardanoDatabase` certificate's
+   signer set includes the party id:
+   `curl -s …/aggregator/certificates | jq '.[] | select(.signed_entity_type.CardanoDatabase) | .metadata.signers[].party_id'`
+   contains it. The node logs `mithril: submitted single signature for CardanoDatabase beacon …`.
+
+### 6.5.2 The full value-for-value σ cross-check (OQ-8, do once on release-preprod)
+
+The code gate only checks `stake > 0`. Before mainnet, prove bean's σ equals the network's **value-for-value**
+for the signing epoch (a wrong `total_stake` diverges the AVK and rejects the signature):
+
+```
+# bean's σ (logged at registration, or add a one-shot dump); the network's, from a stock node on preprod:
+cardano-cli query stake-distribution --testnet-magic 1   # (or query stake-snapshot per pool)
+```
+Compare bean's per-pool stake for the signing epoch (`SIGNER_RETRIEVAL_OFFSET = −1`, mark/set/go) against the
+cardano-cli output. `BeanMithrilChainObserverSigmaEquivalenceTest` already proves the observer == bean's own
+`PoolDistributionSource` by construction; this live diff closes the remaining aggregator-side equivalence.
+A single successful **accepted signature** on preprod is itself the end-to-end σ proof (the aggregator rebuilds
+the AVK from its stakes and would reject a mismatch).
+
+### 6.5.3 Enable on the MAINNET producer (only after preprod is green)
+
+Aggregator `https://aggregator.release-mainnet.api.mithril.network/aggregator`, the ZW3RK party id, the
+**existing forge** KES/opcert (reused — **never a separate key**, KES custody unchanged). Pre-conditions,
+all hard gates:
+- **σ gate must be green** on mainnet (the node caught up, pool credited) — the registration is fail-closed
+  otherwise, so a not-yet-synced node simply will not register (safe).
+- **preprod trial passed** §6.5.1 + the σ cross-check §6.5.2.
+- Add the three flags to the mainnet producer (`ops/darwin-2/` or the node command), tag the deploy
+  (`deploy/darwin2-mainnet/<UTC>`), and restart the mainnet producer JVM (owner-gated).
+- Confirm bean's `party_id` appears in a **release-mainnet** `CardanoDatabase` certificate's signer set after
+  the warm-up (§6.5.1 step 3 against the mainnet aggregator). Forge metrics must be unaffected (the signer is
+  an isolated virtual thread; a signer error is logged, never fatal).
+
+### 6.5.4 Remaining residuals / risks before a live mainnet register
+
+- **OQ-6 — beacon selection.** bean signs its **signer-observed** last-sealed chunk
+  (`SignerContext.signableBeacon`), not an aggregator-advertised beacon (the `/certificate-pending` endpoint
+  404s on the current API; there is no pull). If the aggregator's open `CardanoDatabase` message is for a
+  different `immutable_file_number`, the signature is queued/rejected (fail-safe, retried). Confirm on preprod
+  that a signer-observed sealed beacon is accepted; if not, the residual is to source the beacon from the
+  aggregator's open message. **CardanoDatabase signing also needs a from-genesis store** (the digest is over
+  chunks `[0, N]`) — a Mithril-snapshot-bootstrapped store cannot fold chunk 0 and will fail-safe; `MithrilStakeDistribution`
+  (empty entity part, seed-parts-only) is the snapshot-friendly follow-up entity, not yet wired.
+- **OQ-8 — σ exactness.** Covered by the code gate (`stake > 0`) + the §6.5.2 cross-check; the first accepted
+  preprod signature is the real proof.
+- **Open-message seed parts** are sourced from `GET /certificates` (full list, newest-first, `MAX_BODY` 8 MB).
+  If a network's certificate list grows past that cap the fetch fails-safe (no signing, node unaffected);
+  revisit with a bounded/paged query if it ever trips.
+- **Warm-up continuity across a key-store loss.** The keystore lives under `--db-dir`; wiping the db dir mid-
+  warm-up loses the registered key (a fresh key would be registered, re-starting the 2-epoch clock). Back it up
+  with the forge hot keys (it is gitignored runtime state, per-network by db dir).
 
 ---
 
