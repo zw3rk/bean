@@ -229,6 +229,36 @@ front-loaded with the cheap, high-confidence crypto phase.
 
 Only **S5** is genuinely mainnet-only, and it is a config flip on a path already proven on preprod.
 
+### 6.2 S3 status (2026-07-20) — query adapters landed, live differential still open
+
+The in-JVM `ChainObserver` query layer is implemented: `node-app/.../mithril/{MithrilChainObserver,
+MithrilBeacon, MithrilChainObserverException, BeanMithrilChainObserver}.java`. `epoch`/`stakeDistribution`
+reuse `PoolDistributionSource`/`LedgerStateTracker` (the exact σ Praos leader election consumes) verbatim —
+no second stake pipeline. Per the project's "synthesize the gate offline first" discipline (§6.1 above),
+the σ-equivalence proof landed as a **synthetic** ground-truth test
+(`BeanMithrilChainObserverSigmaEquivalenceTest`: a known-by-construction ledger scenario, driven through
+`applyStakeCerts`/`applyTransaction`/`tickEpoch`, asserting the observer's output equals both the
+hand-computed truth and `PoolDistributionSource#poolDistributionForEpoch`'s own numbers) — this is
+**necessary but not sufficient** for this row's stated gate. The table's gate is a **live** differential
+(bean σ == cardano-cli `query stake-distribution` on preprod); that residual live cross-check is
+**still open** and should run before S4 registers against a real aggregator.
+
+Two items flagged for the concurrent review rather than resolved here:
+
+- **`immutableFileNumber` is a numeric proxy, not byte-exact.** `BeanMithrilChainObserver` derives it as
+  `immutableDb.tipSlot() / EpochSchedule.byronSlotsPerEpoch()`, citing
+  `Ouroboros.Consensus.HardFork.Combinator.Node.InitStorage` ("we use the chunk info from the first era" —
+  a single chunk size applies network-wide, so `byronSlotsPerEpoch` — which already models each network's
+  first-era epoch length, Byron or otherwise — is the right divisor). This gives the **correct chunk
+  number containing the settled tip slot**, but not byte-exact cardano-node chunk-file identity (closed-vs-
+  open boundary, `.primary`/`.secondary` numbering) — that is S2's job (OQ-1), not yet built. Do not feed
+  this field into a real signable digest before S2 lands.
+- **Which epoch a signer would pass `stakeDistribution`** (Mithril's `SIGNER_RETRIEVAL_OFFSET = -1`
+  bookkeeping — *when* the signer calls the observer relative to the epoch it registers/signs for) is
+  deliberately **not** baked into this query layer; `stakeDistribution(epoch)` answers "what governs
+  Praos leadership in `epoch`" for an explicit `epoch` the caller supplies, and S4's orchestration owns
+  translating the retrieval offset into which `epoch` to ask for.
+
 ---
 
 ## 7. Recommendation (summary)
