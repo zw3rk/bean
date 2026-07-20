@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -308,8 +309,8 @@ final class Regression_partition_self_forge_watchdog_blindness {
    *
    * <p>Density is set to 1000 blocks/s so each 4 s watchdog tick crosses the ~7-expected-block bar
    * — the decision math is identical to the live f=0.05 case, just at test speed. First-suspicion
-   * is verified along the way: the signal is false until the streak reaches {@code
-   * PARTITION_CONFIRM_FIRES}.
+   * is verified along the way: the signal is false until the streak reaches the default {@code
+   * PARTITION_CONFIRM_FIRES_DEFAULT} (2).
    */
   @Test
   @Timeout(90)
@@ -378,8 +379,8 @@ final class Regression_partition_self_forge_watchdog_blindness {
       assertTrue(
           ps.soloBlocks() >= 1, "the confirming fire recorded the solo-forge count for the log");
       assertTrue(
-          closes.get() >= MultiPeerFollower.PARTITION_CONFIRM_FIRES,
-          "each confirming fire force-closed the silent session (≥ the confirmation bar)");
+          closes.get() >= MultiPeerFollower.PARTITION_CONFIRM_FIRES_DEFAULT,
+          "each confirming fire force-closed the silent session (≥ the default confirmation bar)");
     } finally {
       running.set(false);
       long joinDeadline = System.currentTimeMillis() + 20_000;
@@ -496,25 +497,57 @@ final class Regression_partition_self_forge_watchdog_blindness {
   // ── the partition forge-veto CONFIRMATION bar (feat/partition-forge-veto) ──────────────────────
 
   /**
-   * The confirmation bar is STRICTER than the watchdog's reconnect bar: the reconnect fires on the
-   * FIRST partition-watch fire, but the forge veto waits for {@code PARTITION_CONFIRM_FIRES} (2) —
-   * the drought must have persisted through ≥1 forceReconnectAll that failed to restore delivery. A
-   * false reconnect is cheap; a false forge veto misses a legitimate block, so the veto bar is
-   * higher. Pinned as a pure predicate so the bar is unit-tested independent of the follow loop.
+   * The DEFAULT confirmation bar (2) is STRICTER than the watchdog's reconnect bar: the reconnect
+   * fires on the FIRST partition-watch fire, but the forge veto waits for {@code
+   * PARTITION_CONFIRM_FIRES_DEFAULT} (2) — the drought must have persisted through ≥1
+   * forceReconnectAll that failed to restore delivery. A false reconnect is cheap; a false forge
+   * veto misses a legitimate block, so the veto bar is higher. Pinned as a pure predicate so the
+   * bar is unit-tested independent of the follow loop.
    */
   @Test
-  void confirmationBar_requiresPersistingPastAFailedReconnect() {
-    assertFalse(MultiPeerFollower.networkPartitionConfirmed(0), "no fire ⇒ not confirmed");
+  void confirmationBar_default2_requiresPersistingPastAFailedReconnect() {
+    int bar = MultiPeerFollower.PARTITION_CONFIRM_FIRES_DEFAULT;
+    assertFalse(MultiPeerFollower.networkPartitionConfirmed(0, bar), "no fire ⇒ not confirmed");
     assertFalse(
-        MultiPeerFollower.networkPartitionConfirmed(1),
+        MultiPeerFollower.networkPartitionConfirmed(1, bar),
         "fire #1 is FIRST-SUSPICION (one reconnect attempted) — NOT yet confirmed; the veto must"
             + " not fire before the bar (a false forge veto misses a legitimate block)");
     assertTrue(
-        MultiPeerFollower.networkPartitionConfirmed(2),
+        MultiPeerFollower.networkPartitionConfirmed(2, bar),
         "fire #2 = the first reconnect FAILED to restore delivery ⇒ CONFIRMED persistent"
             + " partition");
     assertTrue(
-        MultiPeerFollower.networkPartitionConfirmed(3), "a deeper partition stays confirmed");
+        MultiPeerFollower.networkPartitionConfirmed(3, bar), "a deeper partition stays confirmed");
+  }
+
+  /**
+   * The tunable bar (leios sets 1 to match its short episodes): confirm-fires=1 confirms after ONE
+   * fire — the reconnect and the veto arm together. Still never confirms with zero fires.
+   */
+  @Test
+  void confirmationBar_configurable1_confirmsAfterOneFire() {
+    assertFalse(MultiPeerFollower.networkPartitionConfirmed(0, 1), "no fire ⇒ still not confirmed");
+    assertTrue(
+        MultiPeerFollower.networkPartitionConfirmed(1, 1),
+        "confirm-fires=1 ⇒ the FIRST failed-reconnect fire confirms (leios short-episode profile)");
+    assertTrue(MultiPeerFollower.networkPartitionConfirmed(2, 1), "and stays confirmed after");
+  }
+
+  /**
+   * The confirm-fires flag grammar ({@code -Dcardano.bean.forge.partitionVetoConfirmFires}): a
+   * valid int ≥1 is used; anything else (unset / blank / non-numeric / &lt;1) falls back to the
+   * safe default 2 (validate ≥1).
+   */
+  @Test
+  void confirmFiresProp_parseGrammar() {
+    int def = MultiPeerFollower.PARTITION_CONFIRM_FIRES_DEFAULT;
+    assertEquals(def, MultiPeerFollower.resolvePartitionConfirmFires(null), "unset ⇒ default");
+    assertEquals(def, MultiPeerFollower.resolvePartitionConfirmFires("  "), "blank ⇒ default");
+    assertEquals(1, MultiPeerFollower.resolvePartitionConfirmFires("1"), "leios: 1");
+    assertEquals(3, MultiPeerFollower.resolvePartitionConfirmFires(" 3 "), "trimmed int");
+    assertEquals(def, MultiPeerFollower.resolvePartitionConfirmFires("0"), "0 (<1) ⇒ default");
+    assertEquals(def, MultiPeerFollower.resolvePartitionConfirmFires("-2"), "negative ⇒ default");
+    assertEquals(def, MultiPeerFollower.resolvePartitionConfirmFires("x"), "non-numeric ⇒ default");
   }
 
   /** The external window restart: a blunt recovery elsewhere defers this watchdog a full window. */

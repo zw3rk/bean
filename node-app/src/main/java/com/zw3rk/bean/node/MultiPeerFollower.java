@@ -1137,23 +1137,52 @@ public final class MultiPeerFollower {
   }
 
   /**
-   * The partition-veto confirmation bar (in consecutive partition-watch fires). Each fire ran a
-   * {@link #forceReconnectAll()} that FAILED to restore delivery (the delivery epoch did not bump);
-   * fire 1 is first-suspicion (a reconnect was merely attempted), so the veto waits for fire {@code
-   * 2} — a persistent partition that already survived one failed reconnect. This is deliberately
-   * <b>stricter than the watchdog's reconnect bar</b> (which acts on the first fire): a false
-   * reconnect is cheap, but a false FORGE veto misses a legitimate block, so the veto bar is
-   * higher.
+   * The <b>default</b> partition-veto confirmation bar (in consecutive partition-watch fires). Each
+   * fire ran a {@link #forceReconnectAll()} that FAILED to restore delivery (the delivery epoch did
+   * not bump); fire 1 is first-suspicion (a reconnect was merely attempted), so the default veto
+   * waits for fire {@code 2} — a persistent partition that already survived one failed reconnect.
+   * This is deliberately <b>stricter than the watchdog's reconnect bar</b> (which acts on the first
+   * fire): a false reconnect is cheap, but a false FORGE veto misses a legitimate block, so the
+   * veto bar is higher. Tunable per net via {@link #PARTITION_CONFIRM_FIRES_PROP} (leios sets 1 to
+   * match its short ~280–380 s episodes, where every episode ends in a rollback reorg anyway and a
+   * false first-fire self-clears on the next delivery).
    */
-  static final int PARTITION_CONFIRM_FIRES = 2;
+  static final int PARTITION_CONFIRM_FIRES_DEFAULT = 2;
+
+  /** {@code -Dcardano.bean.forge.partitionVetoConfirmFires} — the confirm-fires bar (default 2). */
+  static final String PARTITION_CONFIRM_FIRES_PROP = "cardano.bean.forge.partitionVetoConfirmFires";
+
+  /**
+   * Resolve the confirm-fires bar from raw property text: a valid int {@code ≥1} is used; anything
+   * else (unset / blank / non-numeric / {@code <1}) falls back to the safe {@link
+   * #PARTITION_CONFIRM_FIRES_DEFAULT}. Pure, so the validation is unit-testable.
+   */
+  static int resolvePartitionConfirmFires(String raw) {
+    if (raw == null || raw.isBlank()) {
+      return PARTITION_CONFIRM_FIRES_DEFAULT;
+    }
+    try {
+      int v = Integer.parseInt(raw.trim());
+      return v >= 1 ? v : PARTITION_CONFIRM_FIRES_DEFAULT; // validate ≥1; else the safe default
+    } catch (NumberFormatException e) {
+      return PARTITION_CONFIRM_FIRES_DEFAULT;
+    }
+  }
+
+  /**
+   * The effective confirm-fires bar for this follower, resolved once from {@link
+   * #PARTITION_CONFIRM_FIRES_PROP} at construction (immutable thereafter).
+   */
+  private final int partitionConfirmFires =
+      resolvePartitionConfirmFires(System.getProperty(PARTITION_CONFIRM_FIRES_PROP));
 
   /**
    * Pure confirmation predicate — a partition is CONFIRMED once the drought has persisted through
-   * {@link #PARTITION_CONFIRM_FIRES} or more partition-watch fires (i.e. ≥1 failed reconnect-all).
-   * Extracted so the bar is unit-testable without the follow loop.
+   * {@code confirmFires} or more partition-watch fires (i.e. ≥{@code confirmFires−1} failed
+   * reconnect-alls). Extracted so the bar is unit-testable without the follow loop.
    */
-  static boolean networkPartitionConfirmed(int consecutiveFires) {
-    return consecutiveFires >= PARTITION_CONFIRM_FIRES;
+  static boolean networkPartitionConfirmed(int consecutiveFires, int confirmFires) {
+    return consecutiveFires >= confirmFires;
   }
 
   /**
@@ -1880,28 +1909,27 @@ public final class MultiPeerFollower {
         if (networkPartitionSuspected(droughtMillis, selfForgedInDrought, activeSlotsPerSecond)) {
           // Each fire's forceReconnectAll below FAILED to restore delivery (the epoch did not bump
           // between fires — a delivery would have cleared the streak above). Fire 1 is first-
-          // suspicion; fire PARTITION_CONFIRM_FIRES onward is a CONFIRMED persistent partition. The
+          // suspicion; fire partitionConfirmFires onward is a CONFIRMED persistent partition. The
           // producer's forge gate reads this (isNetworkPartitionConfirmed) to skip a solo forge —
           // deliberately stricter than the reconnect this fire also takes (a false forge-veto
           // misses
           // a legitimate block; a false reconnect is cheap).
           consecutivePartitionFires++;
-          partitionState =
-              new PartitionState(
-                  networkPartitionConfirmed(consecutivePartitionFires),
-                  droughtMillis / 1000,
-                  selfForgedInDrought);
+          boolean confirmed =
+              networkPartitionConfirmed(consecutivePartitionFires, partitionConfirmFires);
+          partitionState = new PartitionState(confirmed, droughtMillis / 1000, selfForgedInDrought);
           System.err.printf(
               "[multipeer] PARTITION: no network-delivered block for %ds while our own forges"
                   + " advanced the tip by %d block(s) (~%.1f network blocks expected over the"
                   + " window, 0 seen — self-forges were masking the stall watchdogs' tip-advance"
-                  + " reset); fire #%d%s, forcing reconnect to re-anchor before the solo fork"
+                  + " reset); fire #%d/%d%s, forcing reconnect to re-anchor before the solo fork"
                   + " deepens%n",
               droughtMillis / 1000,
               selfForgedInDrought,
               activeSlotsPerSecond * (droughtMillis / 1000.0) - selfForgedInDrought,
               consecutivePartitionFires,
-              networkPartitionConfirmed(consecutivePartitionFires)
+              partitionConfirmFires,
+              confirmed
                   ? " (partition CONFIRMED — forge veto armed)"
                   : " (first-suspicion — reconnecting, forge veto not yet armed)");
           forceReconnectAll();
