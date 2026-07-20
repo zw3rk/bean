@@ -1940,6 +1940,12 @@ public final class FullNodeMain {
               // (certifiedParentAnnounceSlot short-circuits on a non-Dijkstra header).
               hash ->
                   parentAnnouncement.apply(hash).map(EbFoldingBlockSink.Announced::announceSlot));
+      // Fast-restart (lode/research/consensus/fast-restart-rca.md): capture the CORE state sink —
+      // the composed UTxO/governance/σ fan-out BEFORE the observer wrappers below (forge-adoption,
+      // Leios announcement) are layered on. The boot-time SettledSinkReplay folds the local settled
+      // chain through THIS sink (not the wrapped one), so replaying historical blocks advances the
+      // UTxO + σ without emitting spurious forge-adoption verdicts / announcement voting contexts.
+      final BlockSink settledReplayCoreSink = followSink;
       // Musashi respin: observe every adopted Dijkstra RB whose 12-field header carries a
       // leios_announcement and register its announcing-RB voting context with the producer
       // (onRbAnnouncement) — announcements ride ChainSync headers on the respun net, so adoption
@@ -2617,6 +2623,24 @@ public final class FullNodeMain {
               enforceValidation, System.getProperty("cardano.bean.phase2.enforce")));
       // HE-B5: and the honest list of rules bean decodes but does not yet enforce.
       DeferredRules.print();
+
+      // Fast-restart local replay (lode/research/consensus/fast-restart-rca.md): on the snapshot
+      // path a live ledger tracker forces a UTxO fresh-fold from the snapshot (#157 — σ is not
+      // persisted, so resuming the overlay ahead of it desyncs σ). Without this, the follow then
+      // re-fetched EVERY block in [snapshot, tip] over the NETWORK (~23 slots/s, ~28 min every
+      // restart) even though that settled residue is already on local disk (ChainDb's settler drains
+      // it to the ImmutableDb). Replay that local settled chain through the CORE state sink now —
+      // fold-only, idempotent per point, UTxO + σ in lockstep — so the sink advances to the settled
+      // tip at disk speed and the follow below resumes at the tip, fetching only the volatile tail.
+      // No-op for a pure relay (its overlay resumed near the tip) and for a fresh snapshot boot (an
+      // empty store — the follow / opt-in turbo then fetches the residue). The from-genesis path has
+      // its own analog (FromGenesisCertStateReplay, #117); this is the snapshot-path counterpart.
+      if (snapshotStateBytes != null
+          && settledReplayCoreSink != null
+          && snapshotUtxo != null
+          && snapshotUtxo.currentPoint() != null) {
+        SettledSinkReplay.rebuild(chainDb, settledReplayCoreSink, snapshotUtxo.currentPoint());
+      }
 
       // The follow loop blocks the main thread until shutdown; the N2C server + tx-diffusion run on
       // virtual threads. The shared mempool links a client submit to N2N diffusion. With a snapshot

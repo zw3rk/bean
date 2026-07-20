@@ -1,0 +1,159 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node;
+
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.storage.ChainDb;
+import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
+import java.util.Optional;
+
+/**
+ * Boot-time <b>fast restart</b> for the snapshot path: replay the LOCAL settled chain into the live
+ * follow sink at disk speed, so a restarted producer advances its UTxO + σ from the on-disk {@link
+ * ChainDb} rather than network-re-following the whole post-snapshot residue
+ * (lode/research/consensus/fast-restart-rca.md).
+ *
+ * <p><b>Why this exists.</b> On a snapshot-bootstrapped node with a live ledger tracker, {@link
+ * OverlayResumePolicy} <em>fresh-folds</em> the UTxO from the snapshot (#157: the σ / delegation /
+ * reward state is snapshot-seeded and NOT persisted, so resuming the UTxO overlay ahead of it would
+ * desync σ and false-reject canonical blocks — the #149 wedge). The fresh fold is correct, but
+ * {@code FullNodeMain} then let the network follow re-fetch every block in {@code [snapshot, tip]}:
+ * {@code NodeFollower}'s resume never starts ahead of the sink, so with the sink reset to the
+ * snapshot it {@code findIntersect}s at the snapshot and pulls the whole residue over the wire at
+ * ~23 slots/s — ~28 minutes every restart (live: ZW3RK mainnet producer, 2026-07-20). Yet that
+ * residue is <b>already on local disk</b>: {@code ChainDb}'s settler drains every block {@code > k}
+ * deep into the {@link com.zw3rk.bean.storage.ImmutableDb}, so {@code [snapshot+1, tip−k]} is
+ * a contiguous, durable, reorg-immune chain (the settled tip the {@code #78} nonce checkpoint keys
+ * off).
+ *
+ * <p><b>What it does.</b> Before the follow starts, fold that local chain through the composed
+ * follow sink — the snapshot-path analog of {@link FromGenesisCertStateReplay} (#117, which does
+ * the same for the from-genesis {@code LedgerStateTracker}). It is:
+ *
+ * <ul>
+ *   <li><b>fold-only</b> — the local blocks are already settled / validated, so no re-validation
+ *       (no witness / phase-1 / header checks): just the state fold the follow would perform;
+ *   <li><b>idempotent per point</b> — each stateful sink skips a block at or before its current
+ *       point ({@code SnapshotUtxoLsm}, {@code LedgerStateTracker}), so blocks at or below the
+ *       snapshot are no-ops and the follow re-applying the volatile tail does no double-fold;
+ *   <li><b>UTxO + σ in lockstep</b> — feeding the ONE composed core state sink advances the UTxO
+ *       overlay and the σ tracker together, in chain order, byte-identically to the network fold —
+ *       so the #157 invariant (the UTxO is never ahead of σ) holds by construction;
+ *   <li><b>memory-bounded</b> — the UTxO sink auto-flushes settled layers into its runs and the
+ *       tracker journal is capped at {@code k}, so an ~10^3–10^5-block replay stays flat.
+ * </ul>
+ *
+ * <p>After the replay the sink's applied point is the settled tip, so {@code NodeFollower}'s resume
+ * returns the settled tip and the follow fetches only the small {@code (tip−k, tip]} volatile tail
+ * (the stepwise, reorg-safe half of the architecture) — never the settled residue again.
+ *
+ * <p><b>Scope.</b> It runs at boot, before the follow, when the chain store's volatile fragment is
+ * empty (re-folded from the snapshot on restart), so the chain store IS the settled {@code
+ * [snapshot, tip−k]} residue. It walks that chain (never the last {@code k} — those are not on disk
+ * yet). A fresh snapshot boot with no prior settled chain folds nothing; the network follow (or the
+ * opt-in {@code TurboResidueBoot} bulk-fetch, for a genuinely non-local residue) then fetches the
+ * residue over the wire as before. This never edits or depends on the {@code
+ * node/sync/} turbo path.
+ */
+public final class SettledSinkReplay {
+
+  /** Emit a progress line every this many folded blocks (a mainnet residue is ~10^3–10^4 blocks). */
+  private static final long PROGRESS_EVERY = 20_000L;
+
+  private SettledSinkReplay() {}
+
+  /**
+   * Fold every locally-stored block strictly above {@code resumeFrom} (in chain order) through
+   * {@code sink}, advancing the live UTxO + σ from the local {@link ChainDb} to the chain-store tip.
+   * Returns the number of blocks folded (0 when there is nothing above {@code resumeFrom} to replay
+   * — a fresh snapshot boot, or an already-caught-up / pure-relay sink).
+   *
+   * <p>Iterates by contiguous block number across the settled + volatile stores ({@link
+   * ChainDb#next} then {@link ChainDb#atNumber}), one read per block — a pure read of the trusted
+   * local store; the live follow has not started, so no concurrent writer touches the sink. Blocks
+   * at or below {@code resumeFrom}'s slot are skipped without decoding them (an older snapshot's
+   * residue below the current base is not re-folded).
+   *
+   * @param chainDb the durable chain store (settled {@link com.zw3rk.bean.storage.ImmutableDb}
+   *     + the — at boot, empty — volatile fragment)
+   * @param sink the composed core follow sink (UTxO → governance → enactors → σ tracker); MUST be
+   *     the pre-observer sink so a historical-block replay emits no forge-adoption / announcement
+   *     side effects
+   * @param resumeFrom the sink's current applied point — the snapshot the #157 fresh-fold reset to
+   */
+  public static long rebuild(ChainDb chainDb, BlockSink sink, LedgerPoint resumeFrom) {
+    if (chainDb == null || sink == null || resumeFrom == null) {
+      return 0L;
+    }
+    long total = chainDb.size();
+    if (total == 0) {
+      return 0L; // a fresh snapshot boot with no prior settled chain; the follow fetches the residue
+    }
+    long folded = 0L;
+    boolean announced = false;
+    // next(null) yields the oldest block we hold (the settled store first), then we walk forward by
+    // contiguous block number to the chain-store tip. This is called at BOOT, before the follow, when
+    // the volatile fragment is empty (re-folded from the snapshot on restart) — so the chain store IS
+    // the settled [snapshot+1, tip−k] residue (the settled tip the #78 nonce checkpoint keys off).
+    // The last k blocks are not on disk yet and are left to the stepwise network follow.
+    Optional<StoredBlock> cursor = chainDb.next(null);
+    while (cursor.isPresent()) {
+      StoredBlock b = cursor.get();
+      if (b.slotNo() > resumeFrom.slot()) {
+        if (!announced) {
+          System.out.printf(
+              "↻ fast-restart: replaying the local settled chain [slot %d → tip] into the live"
+                  + " UTxO/σ (up to %d block(s) on disk) — no network re-follow of the settled"
+                  + " residue (#157 fresh-fold, from disk)%n",
+              resumeFrom.slot(), total);
+          announced = true;
+        }
+        try {
+          // b.body() is the bare cardanoBlock arm — the exact bytes the follow feeds applyBlock,
+          // which decodes it and folds Conway (+ Dijkstra) txs; the sink's per-point idempotency
+          // guard makes an at-or-below-current block a no-op.
+          sink.applyBlock(new LedgerPoint(b.slotNo(), b.hash()), b.body());
+          folded++;
+          if (folded % PROGRESS_EVERY == 0) {
+            System.out.printf(
+                "↻ fast-restart: replayed %d local settled block(s) (at slot %d)…%n",
+                folded, b.slotNo());
+          }
+        } catch (RuntimeException applyFailed) {
+          // A settled block failed to re-fold — never wedge the boot. Stop here; the sink is left at
+          // the last good point (the composite sink rolls the failed block back), and the network
+          // follow resumes FORWARD from there — still far ahead of the snapshot, degrading to the
+          // prior network re-follow only for the residual tail.
+          System.err.printf(
+              "⚠ fast-restart: local replay stopped at slot %d after %d block(s) — the follow"
+                  + " resumes forward from here: %s%n",
+              b.slotNo(), folded, applyFailed);
+          break;
+        }
+      }
+      cursor = chainDb.atNumber(b.blockNo() + 1);
+    }
+    if (folded > 0) {
+      System.out.printf(
+          "✓ fast-restart: advanced the live UTxO/σ by %d local settled block(s) to slot %s — the"
+              + " follow resumes at the tip, fetching only the volatile tail%n",
+          folded,
+          sink.appliedPoint().map(p -> Long.toString(p.slot())).orElse("<tip>"));
+    }
+    return folded;
+  }
+}
