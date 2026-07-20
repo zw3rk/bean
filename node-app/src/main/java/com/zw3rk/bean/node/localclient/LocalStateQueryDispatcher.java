@@ -25,6 +25,7 @@ import com.zw3rk.bean.network.protocols.localstatequery.LocalStateQueryHandler;
 import com.zw3rk.bean.node.EpochSchedule;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.math.BigInteger;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
@@ -447,15 +448,22 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    *   EraParams  [ epochSize, slotLengthMs, safeZone, genesisWindow ]
    * </pre>
    *
-   * <p><b>Unit note (Bound.time is SECONDS, not ms):</b> a {@code Bound}'s {@code time} field is a
-   * {@code RelativeTime}, whose {@code cardano-slotting} CBOR instance encodes {@code
-   * nominalDiffTimeToSeconds} — i.e. <b>seconds</b> — unlike {@code EraParams.slotLength} (a {@code
-   * SlotLength}, encoded in <b>milliseconds</b>). Writing the Byron boundary's Bound.time in
-   * milliseconds (as this used to) inflates it 1000×, which makes {@code slotToWallclock}'s
-   * per-era-in-order search wrongly accept the <em>Byron</em> era (20 s/slot) for slots deep into
-   * Shelley — silently overstating a not-yet-synced node's elapsed time and making {@code
-   * syncProgress} misreport 100% while still catching up. See {@code
-   * Regression_n2c_syncprogress_byron_prefix}.
+   * <p><b>Unit note (Bound.time is PICOSECONDS):</b> a {@code Bound}'s {@code time} field is a
+   * {@code RelativeTime}, whose {@code cardano-slotting} CBOR instance is {@code toCBOR .
+   * nominalDiffTimeToSeconds} — a {@code Pico} ({@code Data.Fixed E12}) whose {@code ToCBOR (Fixed
+   * a)} instance ({@code cardano-binary}) emits the <b>raw mantissa integer, i.e. picoseconds</b>
+   * (cardano-slotting {@code Time.hs}:79-87). This is <em>unlike</em> {@code EraParams.slotLength}
+   * (a {@code SlotLength}, encoded as a plain integer of <b>milliseconds</b> via {@code
+   * slotLengthToMillisec}). So one {@code EraSummary} mixes units: {@code Bound.time} = picoseconds,
+   * {@code EraParams.slotLength} = milliseconds. We therefore emit {@code Bound.time} as {@code
+   * seconds × 1e12} — a CBOR bignum (tag 2) once it exceeds {@code 2^64} (mainnet's Shelley boundary
+   * is {@code 89,856,000 s = 8.9856e19 ps}), a bare uint otherwise. Writing it as a plain integer of
+   * seconds (as this used to) understates every boundary by {@code 1e12}, so cardano-cli reads the
+   * Byron→Shelley boundary as {@code ~0 s} — collapsing the entire Byron era's wall-clock and making
+   * {@code query tip}'s client-computed {@code syncProgress} read {@code ~67.72%} on mainnet even at
+   * tip (Byron's {@code 89,856,000 s} vanish from the tip time). See {@code
+   * Regression_n2c_syncprogress_byron_prefix} and {@code
+   * lode/research/ledger/n2c-syncprogress-rca.md}.
    */
   private byte[] interpreter() {
     EpochSchedule s = EpochSchedule.forMagic(networkMagic);
@@ -483,10 +491,23 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     return w.toByteArray();
   }
 
+  /** Picoseconds per second — the {@code Pico}/{@code Fixed E12} resolution {@code Bound.time} uses. */
+  private static final BigInteger PICOSECONDS_PER_SECOND = BigInteger.valueOf(1_000_000_000_000L);
+
+  /**
+   * Write a {@code Bound.time} ({@code RelativeTime}) given the time in <b>seconds</b>, emitting it
+   * as PICOSECONDS ({@code seconds × 1e12}) — see the unit note on {@link #interpreter}. Uses {@link
+   * CborWriter#writeInteger} so mainnet's Shelley boundary ({@code 89,856,000 s = 8.9856e19 ps >
+   * 2^64}) goes out as the canonical CBOR bignum (tag 2), while a value that fits stays a bare uint.
+   */
+  private static void writeBoundTimeSeconds(CborWriter w, long seconds) {
+    w.writeInteger(PICOSECONDS_PER_SECOND.multiply(BigInteger.valueOf(seconds)));
+  }
+
   /**
    * Append one {@code EraSummary}; {@code end == null} means {@code EraUnbounded}. {@code
-   * startTime}/{@code end[0]} are Bound.time in <b>seconds</b> (see the unit note on {@link
-   * #interpreter}); {@code slotLengthMs} is milliseconds.
+   * startTime}/{@code end[0]} are Bound.time in <b>seconds</b> (emitted as picoseconds — see the
+   * unit note on {@link #interpreter}); {@code slotLengthMs} is milliseconds.
    */
   private static void writeEraSummary(
       CborWriter w,
@@ -497,17 +518,15 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
       long epochSize,
       long slotLengthMs) {
     w.writeArrayHeader(3) // EraSummary [start, end, params]
-        .writeArrayHeader(3) // start Bound [time, slot, epoch]
-        .writeUInt(startTime)
-        .writeUInt(startSlot)
-        .writeUInt(startEpoch);
+        .writeArrayHeader(3); // start Bound [time, slot, epoch]
+    writeBoundTimeSeconds(w, startTime); // RelativeTime — picoseconds on the wire
+    w.writeUInt(startSlot).writeUInt(startEpoch);
     if (end == null) {
       w.writeNull(); // EraEnd = EraUnbounded
     } else {
-      w.writeArrayHeader(3) // EraEnd = Bound [time, slot, epoch]
-          .writeUInt(end[0])
-          .writeUInt(end[1])
-          .writeUInt(end[2]);
+      w.writeArrayHeader(3); // EraEnd = Bound [time, slot, epoch]
+      writeBoundTimeSeconds(w, end[0]); // RelativeTime — picoseconds on the wire
+      w.writeUInt(end[1]).writeUInt(end[2]);
     }
     w.writeArrayHeader(4) // EraParams [epochSize, slotLength, safeZone, genesisWindow]
         .writeUInt(epochSize)
