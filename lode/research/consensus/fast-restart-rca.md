@@ -1,6 +1,6 @@
 ---
 type: Report
-title: "Fast-restart RCA — eliminating the producer restart re-fold (settled residue [part 1] + volatile window [part 2])"
+title: "Fast-restart RCA — eliminating the producer restart re-fold (settled residue [part 1] + volatile window [part 2] + parallel fold [part 3])"
 date: 2026-07-20
 ---
 
@@ -316,3 +316,152 @@ hook, SIGTERM). A `SIGKILL`/OOM-kill skips it ⇒ the reload finds no/stale side
 and degrades to the network re-follow (the pre-fix behaviour — no regression).
 Incremental crash-safe persistence of the fragment is a possible future robustness
 enhancement.
+
+---
+
+# Part 3 — make the local re-fold CPU-bound (parallel decode-ahead)
+
+*Follow-up to #18 (part 1) + #20 (part 2). Owner directive: "always as CPU-bound /
+as fast as possible." Parts 1/2 stopped the restart from **network-re-fetching** the
+residue — the fold now runs from local disk. This part makes that local fold itself
+**use all cores** instead of one.*
+
+## Symptom — the local re-fold is single-threaded (~1–3 cores, not CPU-bound)
+
+`SettledSinkReplay.rebuild` (parts 1/2) walks the local `ChainDb` in chain order and
+calls `sink.applyBlock(point, rawBlock)` on the composed core sink — a
+`CompositeBlockSink` that fans each **raw** block to (in order) the UTxO sink
+(`MultiForkUtxoSink`/`SnapshotUtxoLsm`), `MempoolPruneBlockSink`, `GovernanceTracker`,
+the enactors, and the σ tracker (`LedgerStateTracker`). Every fan-out is
+single-threaded, on the boot thread — observed ~1–3 cores (the fold + incidental GC/JIT),
+never CPU-bound.
+
+## RCA — what is serial, and what the CPU cost actually is (cited to code)
+
+**Each composite sink re-decodes the same raw block independently.** `SnapshotUtxoLsm`
+(`SnapshotUtxoLsm.applyBlock` → `ConwayShapedBody.of(BlockView.decode(raw))`),
+`MultiForkUtxoSink` (`diffOf` → same), `LedgerStateTracker`
+(`applyBlock` → `ConwayShapedBody.of(BlockView.decode(raw))`) and `GovernanceTracker`
+(`ConwayBlockBody.decode`) each decode the block from scratch — a **~3–4× redundant**
+CBOR decode per block. And the UTxO fold hashes every tx id (`ConwayTx.txId` =
+`Blake2b256(bodyBytes)`) inside `UtxoBlockDiff.applyTx`, while the σ tracker re-decodes
+each tx body a second time (`ConwayTx.decodeBody` + `StakeDelegationCerts.fromTxBody` in
+`LedgerStateTracker.applyTxBody`).
+
+For a **fold-only** replay (no witness/phase-1/header validation — the local blocks are
+already settled) the CPU cost is therefore:
+
+- **Pure, independent-per-block decode + `Blake2b-256` hashing** — the dominant slice
+  and **embarrassingly parallel** across blocks (each block's decode is independent;
+  `BlockView.decode`/`ConwayShapedBody.of`/`UtxoBlockDiff.of`/`ConwayTx.txId` are pure,
+  allocate fresh objects, and share no mutable state — the same property that makes
+  `MultiEraReplay`'s from-genesis parallel decode sound, and `Blake2b.hash256` allocates a
+  fresh digest per call).
+- **The ordered state apply** — chain-order dependent, kept serial: the UTxO diff-layer
+  prepend (`LedgerHandle.apply`, O(diff)), the LSM `foldThrough`/flush/compact settle
+  (**disk I/O**, on the flush cadence), and the σ incremental-stake + cert fold + epoch
+  rotation.
+
+## What is safely parallelizable vs must stay ordered
+
+| Work | Parallelizable? | Why |
+|---|---|---|
+| Block + tx-body CBOR decode | **Yes** (per block) | pure, independent, no shared state |
+| Tx-id `Blake2b-256` hashing (in the UTxO diff) | **Yes** (per block) | pure; fresh digest per call |
+| UTxO forward-diff build (`UtxoBlockDiff.of`) | **Yes** (per block) | pure function of one block |
+| UTxO diff-layer apply (`LedgerHandle.apply`) | **No — must stay ordered** | block N+1 may spend block N's output; but it is O(diff), cheap |
+| LSM `foldThrough`/flush/compact settle | **No — serial floor** | a disk-I/O merge of the settled prefix (not CPU) |
+| σ incremental-stake / cert fold | **No — must stay ordered** | an input references outputs of earlier blocks; the `byCredential` aggregate + delegation/reward maps cross blocks |
+| σ mark/set/go epoch rotation | **No — must stay ordered** | freezes from the prior epoch's *final* state (rare — 1/epoch) |
+
+**Why not shard the live state like the from-genesis `ShardedCoinUtxoMap`?** The
+from-genesis fold shards a `(txId,ix)->coin` map because *its* per-block cost **is** the
+map probe (remove input / put output), which shards cleanly by tx-id. The **live** UTxO
+sink's per-block apply does **no map probe** — it records an immutable `LedgerHandle` diff
+layer (`O(diff)`); the probes happen lazily at query time. So there is nothing to shard on
+the live apply path. The reusable lever from the from-genesis machinery is its *other*
+half — **decode in parallel, fold in order** (`MultiEraReplay.applyBlocks`: parallel decode
+pass, then a serial in-order fold) — which is exactly what part 3 does. (The σ
+incremental-stake *index* is tx-id-shardable, but its cross-block `byCredential` aggregate,
+delegation/reward maps, and epoch rotation are not, so σ stays a serial in-order fold.)
+
+## Fix — `ParallelSettledReplay`: parallel decode-ahead, serial in-order apply
+
+A drop-in, byte-identical counterpart of `SettledSinkReplay`:
+
+- **Read** the local `ChainDb` in contiguous block-number order into bounded batches
+  (`BATCH_BLOCKS = 256` — the in-flight memory bound).
+- **Decode** each batch **in parallel** on a dedicated `ForkJoinPool` sized to
+  `cores − 2` (the workflow cap — saturate the cores with pure decode while reserving a
+  thread for the serial apply and one for the JVM/GC). Each block precomputes a
+  `PreDecodedBlock` = { `BlockView`, `ConwayShapedBody` body, `UtxoBlockDiff` map } — the
+  exact pure artifacts the sinks would build. A worker-side decode failure degrades that one
+  block to a serial re-decode (`PreDecodedBlock.reDecode`), reproducing the serial driver's
+  per-block stop-on-failure.
+- **Apply** each batch **serially, in chain order**, through a new `BlockSink.applyDecoded`
+  seam. The default re-decodes via `applyBlock` (any sink is correct unchanged); the heavy
+  folds override it to consume the precomputed decode, funnelling into the **same** internal
+  apply as `applyBlock`:
+  - `SnapshotUtxoLsm.applyDiff` / `MultiForkUtxoSink.applyForwardDiff` apply the precomputed
+    `utxoDiff` (skipping the redundant decode + tx-id hashing);
+  - `LedgerStateTracker.applyDecodedBlock` reuses the shared `body` (skipping the block-level
+    re-decode);
+  - `CompositeBlockSink.applyDecoded` fans out with the identical all-or-nothing rollback.
+
+Because the **apply sequence is untouched** — same idempotency guards, same fold cadence,
+same epoch rotation — the folded UTxO/σ/η is **byte-identical** to the serial fold. Wired
+default-on in `FullNodeMain` (`-Dcardano.bean.replay.parallel=false` restores the serial
+driver).
+
+## Byte-identity + determinism proof (`ParallelSettledReplayTest`)
+
+The oracle is the proven serial `SettledSinkReplay`: the same on-disk chain, folded both
+ways, must land identical state. Gates:
+
+1. **UTxO + σ parity** — real `SnapshotUtxoLsm` + `LedgerStateTracker` composite: per-input
+   UTxO liveness, pool registration, delegated σ, and applied point all match the serial
+   fold.
+2. **Determinism** — two parallel replays of the same 41-block chain are bit-identical to
+   each other (parallel scheduling never leaks into the result; the ordered stream preserves
+   chain order).
+3. **Intra-batch spend dependency** (the "shard-boundary" case) — a block spending an output
+   created by the *previous* block in the **same** parallel-decoded batch nets to spent,
+   identical to serial (decode is parallel; apply is ordered).
+4. **Epoch boundary in the replay** — crossing a preview epoch boundary mid-replay lands the
+   same `currentEpoch`, the same delegated σ, and structurally-identical frozen mark/set/go
+   `PoolDistribution`s as the serial fold.
+5. **Production path** — the `MultiForkUtxoSink` (the live producer's UTxO slot) `applyDecoded`
+   override matches the serial fold.
+
+`nix develop -c gradle :node-app:check :storage:check` — green (incl. the #18/#20 parity +
+`SettledSinkReplayTest` + all sink tests still byte-exact).
+
+## Measured core utilization / speedup
+
+Synthetic residue (4000 blocks × 30 small txs, 10-core box, 8 decode threads): the parallel
+decode phase busies all 8 decode threads; wall-clock **~1.4–1.9×** over the serial fold
+(UTxO-only ~1.44×, UTxO+σ ~1.6–1.9×). The ceiling here is **Amdahl, not the parallelism**:
+with tiny synthetic txs the decode is only ~35 % of the fold, so the serial remainder —
+dominated by the LSM `foldThrough`/flush/compact **settle I/O** (a disk merge, *correctly*
+serial, not CPU) plus the σ in-order fold — bounds the wall-clock gain. **Real Conway blocks
+are decode-heavier** (more txs, larger bodies, Plutus scripts), so the decode fraction — and
+thus the parallel speedup — is higher in production than on this decode-light synthetic; the
+synthetic number is a **lower bound**. The change makes the fold as CPU-bound as its
+structure allows: every parallelizable joule (decode + hashing) is spread across the cores,
+and the serial remainder is either genuine I/O or genuinely order-dependent state.
+
+**Benefits both restart paths and from-genesis.** `ParallelSettledReplay` accelerates the #18
+settled-residue replay **and** the #20 reloaded-volatile-window replay (it walks the same
+unified `ChainDb`). The from-genesis path already had the complementary half of this pattern
+(`MultiEraReplay`'s parallel decode + `ShardedCoinUtxoMap`); part 3 brings "decode in
+parallel, fold in order" to the **live** snapshot-path sink it did not previously reach.
+
+## Identified next lever (not taken here — correctness-over-speed)
+
+The σ tracker still re-decodes each tx body serially (`LedgerStateTracker.applyTxBody` →
+`ConwayTx.decodeBody` + `StakeDelegationCerts.fromTxBody`) — a pure-CPU redundancy (the
+`body` already holds `bt.tx()`). Moving that decode into the parallel phase would raise the
+parallel fraction further, but it touches the intricate σ fold (the `TxStakeCerts`
+projection, the EB standalone-tx wire sniffing) on the path the producer forges with — where
+a divergence orphans blocks. Deferred as a separately-tested optimization; the disk-I/O
+settle floor is the larger serial cost regardless.
