@@ -2657,7 +2657,15 @@ public final class FullNodeMain {
           && settledReplayCoreSink != null
           && snapshotUtxo != null
           && snapshotUtxo.currentPoint() != null) {
-        SettledSinkReplay.rebuild(chainDb, settledReplayCoreSink, snapshotUtxo.currentPoint());
+        // Part 3 (owner directive: as CPU-bound / as fast as possible): decode the local settled chain
+        // in parallel across the cores while applying it in chain order — byte-identical to the serial
+        // fold (ParallelSettledReplayTest pins UTxO + σ + η parity), just no longer single-threaded.
+        // Escape hatch -Dcardano.bean.replay.parallel=false restores the serial driver.
+        if (Boolean.parseBoolean(System.getProperty("cardano.bean.replay.parallel", "true"))) {
+          ParallelSettledReplay.rebuild(chainDb, settledReplayCoreSink, snapshotUtxo.currentPoint());
+        } else {
+          SettledSinkReplay.rebuild(chainDb, settledReplayCoreSink, snapshotUtxo.currentPoint());
+        }
       }
 
       // The follow loop blocks the main thread until shutdown; the N2C server + tx-diffusion run on

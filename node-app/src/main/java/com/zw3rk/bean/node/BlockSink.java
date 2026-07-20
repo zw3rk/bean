@@ -42,6 +42,26 @@ public interface BlockSink {
     applyBlock(point, rawBlock);
   }
 
+  /**
+   * Apply a block whose <b>pure per-block decode was precomputed off the fold thread</b> — the
+   * fast-restart parallel-replay seam ({@link ParallelSettledReplay}, fast-restart RCA part 3). The
+   * default re-decodes from {@link PreDecodedBlock#rawBlock()} via {@link #applyBlock}, so a sink
+   * that does not override this is <b>correct with no change</b> (it just pays the decode on the fold
+   * thread, unaccelerated). The heavy folds — the UTxO sinks ({@code SnapshotUtxoLsm},
+   * {@code MultiForkUtxoSink}) and the σ tracker ({@code LedgerStateTracker}) — override it to consume
+   * the precomputed {@code view} / {@code body} / {@code utxoDiff} instead of re-decoding, funnelling
+   * into the <em>same</em> internal apply as {@link #applyBlock} so the folded state is byte-identical.
+   * A {@code !decoded} carrier falls straight back to {@link #applyBlock} (reproducing the serial
+   * error handling); a {@code decoded} carrier with a {@code null} body/diff is a genuine era no-op.
+   *
+   * <p>Called only on the boot-time replay thread, before the network follow starts — no concurrent
+   * writer touches the sink — and always in chain order, so overriding sinks keep their existing
+   * per-point idempotency + fold cadence exactly as {@link #applyBlock} does.
+   */
+  default void applyDecoded(PreDecodedBlock pre) {
+    applyBlock(pre.point(), pre.rawBlock(), pre.endorserBlockTxBodies());
+  }
+
   /** Undo blocks above {@code point} on a chain rollback (reorg). */
   void rollbackTo(LedgerPoint point);
 

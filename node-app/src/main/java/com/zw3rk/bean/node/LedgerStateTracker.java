@@ -160,7 +160,41 @@ public final class LedgerStateTracker implements BlockSink, PoolDistributionSour
   @Override
   public synchronized void applyBlock(
       LedgerPoint point, byte[] rawBlock, List<byte[]> endorserBlockTxBodies) {
-    BlockView block = BlockView.decode(rawBlock);
+    // Decode the block, then fold it through the shared core below — passing no precomputed body so
+    // it derives ConwayShapedBody.of inside the undo frame, exactly as before.
+    applyDecodedBlock(point, BlockView.decode(rawBlock), null, endorserBlockTxBodies);
+  }
+
+  /**
+   * Fast-restart parallel-replay seam (part 3): fold a block whose decode was precomputed off the fold
+   * thread. A {@code decoded} carrier reuses its shared {@link BlockView} + {@link ConwayBlockBody}
+   * (byte-identical to {@link #applyBlock} — the same {@code ConwayShapedBody.of(view)} object the
+   * serial fold would build); a {@code !decoded} carrier (or one with no view) re-decodes via {@link
+   * #applyBlock}, reproducing the serial path exactly. Only ever driven on the boot-replay thread.
+   */
+  @Override
+  public synchronized void applyDecoded(PreDecodedBlock pre) {
+    if (!pre.decoded() || pre.view() == null) {
+      applyBlock(pre.point(), pre.rawBlock(), pre.endorserBlockTxBodies());
+      return;
+    }
+    applyDecodedBlock(pre.point(), pre.view(), pre.body(), pre.endorserBlockTxBodies());
+  }
+
+  /**
+   * The shared fold core of {@link #applyBlock} — folds one decoded block's stake-side state into the
+   * running {@link LedgerState}. {@code providedBody}, when non-null, is the block's already-decoded
+   * {@link ConwayShapedBody} body (the parallel-replay fast path); when {@code null} the body is
+   * derived here via {@code ConwayShapedBody.of(block)} <em>inside</em> the undo frame, byte-for-byte
+   * as the pre-part-3 code did (so a malformed body still rolls the frame back precisely). Every step
+   * — the parse guard, per-point idempotency, epoch-boundary tick, per-tx fold, EB fold, commit — is
+   * identical whichever way the body arrives.
+   */
+  private synchronized void applyDecodedBlock(
+      LedgerPoint point,
+      BlockView block,
+      ConwayBlockBody providedBody,
+      List<byte[]> endorserBlockTxBodies) {
     // Conway and Dijkstra share the Praos header + the first four Conway body segments (Dijkstra
     // appends two Leios StrictMaybe cert segments, which ConwayBlockBody.decode ignores by reading
     // by index). On a from-genesis Dijkstra net (magic-164) the staking-ledger tracker MUST fold
@@ -199,8 +233,9 @@ public final class LedgerStateTracker implements BlockSink, PoolDistributionSour
       // Conway, a legacy segregated Dijkstra ranking block, or a CIP-176 non-segregated Dijkstra
       // body (a single block_body element) — ConwayShapedBody dispatches on the shape. A raw
       // bodySegments() decode indexed segment [1] on the one-element non-segregated body and threw
-      // AIOOBE, re-wedging catch-up at the Conway→Dijkstra fork (#184).
-      ConwayBlockBody body = ConwayShapedBody.of(block);
+      // AIOOBE, re-wedging catch-up at the Conway→Dijkstra fork (#184). Part 3: reuse the body the
+      // parallel replay already decoded off the fold thread, else derive it here (byte-identical).
+      ConwayBlockBody body = providedBody != null ? providedBody : ConwayShapedBody.of(block);
       for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
         if (bt.valid()) {
           applyTxBody(bt.bodyBytes());

@@ -349,6 +349,24 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
   }
 
   /**
+   * Fast-restart parallel-replay seam (part 3): apply a block whose UTxO forward diff was precomputed
+   * off the fold thread. When the precompute succeeded the diff is applied directly (byte-identical to
+   * {@link #applyBlock} — the diff is the same {@link UtxoBlockDiff#of} map); a {@code null} diff on a
+   * decoded carrier is a genuine pre-Conway / unknown-era no-op (matching {@link #applyBlock}); a
+   * {@code !decoded} carrier re-decodes via {@link #applyBlock}, reproducing the serial path exactly.
+   */
+  @Override
+  public void applyDecoded(com.zw3rk.bean.node.PreDecodedBlock pre) {
+    if (!pre.decoded()) {
+      applyBlock(pre.point(), pre.rawBlock(), pre.endorserBlockTxBodies());
+      return;
+    }
+    if (pre.utxoDiff() != null) {
+      applyDiff(pre.point(), pre.utxoDiff());
+    }
+  }
+
+  /**
    * Apply a decoded block as a new volatile layer; settle the prefix that has fallen ≥k deep into
    * the overlay runs on the flush cadence (which keeps {@link #head}/{@link #volatilePoints}
    * bounded to the rollback window).
@@ -365,12 +383,23 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
    */
   synchronized void apply(
       LedgerPoint point, ConwayBlockBody body, List<byte[]> endorserBlockTxBodies) {
+    applyDiff(point, UtxoBlockDiff.of(body, endorserBlockTxBodies));
+  }
+
+  /**
+   * Apply a <b>precomputed</b> forward diff (the fast-restart parallel-replay seam, part 3): the exact
+   * {@link UtxoBlockDiff#of(ConwayBlockBody, List)} map the serial {@link #apply} would build, decoded
+   * off the fold thread. Byte-identical to {@link #apply} — same idempotency guard, same {@code
+   * head.apply}, same settle cadence — only the pure decode+hash of the diff was lifted off this
+   * thread. Package-visible; {@link SnapshotUtxoLsm} publishes this via {@link #applyDecoded}.
+   */
+  synchronized void applyDiff(LedgerPoint point, Map<UtxoKey, UtxoLookup> diff) {
     // Idempotent per point: ignore a block at or before the point we've already applied.
     LedgerPoint at = currentPoint;
     if (at != null && point.slot() <= at.slot()) {
       return;
     }
-    head = head.apply(UtxoBlockDiff.of(body, endorserBlockTxBodies), point.slot());
+    head = head.apply(diff, point.slot());
     volatilePoints.addLast(point);
     currentPoint = point;
     if (++sinceFlush >= flushEvery && volatilePoints.size() > maxHistory) {

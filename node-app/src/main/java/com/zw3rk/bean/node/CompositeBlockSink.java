@@ -65,6 +65,35 @@ public final class CompositeBlockSink implements BlockSink {
     }
   }
 
+  /**
+   * Fan a <b>precomputed</b> block out to every sink (fast-restart parallel replay, part 3) with the
+   * same all-or-nothing atomicity as {@link #applyBlock}: if a later sink throws after earlier ones
+   * committed, rewind the applied sinks to the parent so the composite leaves no partial state. Each
+   * child consumes the shared decode via its own {@link BlockSink#applyDecoded} (the heavy folds) or
+   * re-decodes via the default — either way the per-sink result is identical to {@link #applyBlock}.
+   */
+  @Override
+  public void applyDecoded(PreDecodedBlock pre) {
+    LedgerPoint parent = appliedPoint().orElse(null);
+    int applied = 0;
+    try {
+      for (; applied < sinks.size(); applied++) {
+        sinks.get(applied).applyDecoded(pre);
+      }
+    } catch (RuntimeException | Error e) {
+      if (parent != null) {
+        for (int i = applied; i >= 0; i--) {
+          try {
+            sinks.get(i).rollbackTo(parent);
+          } catch (RuntimeException | Error suppressed) {
+            e.addSuppressed(suppressed);
+          }
+        }
+      }
+      throw e;
+    }
+  }
+
   @Override
   public void rollbackTo(LedgerPoint point) {
     for (var s : sinks) s.rollbackTo(point);

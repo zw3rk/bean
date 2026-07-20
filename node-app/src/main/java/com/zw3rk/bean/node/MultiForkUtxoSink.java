@@ -135,6 +135,16 @@ public final class MultiForkUtxoSink implements BlockSink {
   }
 
   private void applyForward(LedgerPoint point, byte[] rawBlock, java.util.List<byte[]> ebTxBodies) {
+    applyForwardDiff(point, diffOf(rawBlock, ebTxBodies));
+  }
+
+  /**
+   * Fast-restart parallel-replay seam (part 3): apply a block whose UTxO forward diff was precomputed
+   * off the fold thread. Byte-identical to {@link #applyForward} — same idempotency guard, same {@code
+   * forks.apply}, same fold cadence + publish — only the pure decode+hash of the diff was lifted off
+   * this thread. Package-visible; {@link #applyDecoded} drives it.
+   */
+  synchronized void applyForwardDiff(LedgerPoint point, Map<UtxoKey, UtxoLookup> diff) {
     // Idempotent per point: ignore a block at or before the point we've already applied. Mirrors
     // SnapshotUtxoLsm#apply so the follow path's catch-up↔live overlap / batch re-fetch (which
     // re-delivers blocks) never double-applies a diff to the selected fork.
@@ -142,7 +152,6 @@ public final class MultiForkUtxoSink implements BlockSink {
     if (at != null && point.slot() <= at.slot()) {
       return;
     }
-    Map<UtxoKey, UtxoLookup> diff = diffOf(rawBlock, ebTxBodies);
     if (diff == null) {
       return; // pre-Conway / unknown era — nothing to apply (matches SnapshotUtxoLsm)
     }
@@ -174,6 +183,21 @@ public final class MultiForkUtxoSink implements BlockSink {
       sinceFold = 0;
     }
     publish();
+  }
+
+  /**
+   * Fast-restart parallel-replay seam (part 3): apply a block whose UTxO forward diff was precomputed
+   * off the fold thread. A {@code decoded} carrier applies its precomputed diff directly (byte-identical
+   * to {@link #applyForward}); a {@code !decoded} carrier re-decodes via {@link #applyBlock}, exactly as
+   * the serial path would. Only ever driven on the single boot-replay thread, before the follow starts.
+   */
+  @Override
+  public synchronized void applyDecoded(PreDecodedBlock pre) {
+    if (!pre.decoded()) {
+      applyBlock(pre.point(), pre.rawBlock(), pre.endorserBlockTxBodies());
+      return;
+    }
+    applyForwardDiff(pre.point(), pre.utxoDiff());
   }
 
   @Override
