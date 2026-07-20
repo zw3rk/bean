@@ -9,6 +9,7 @@ title: "research/ledger/ index"
      Human prose for this directory belongs in README.md, not here. -->
 
 - [Genesis replay vs cardano-node ledger snapshot (UTxO domain cross-check)](genesis-replay-snapshot-crosscheck.md)
+- [N2C `query tip` syncProgress RCA](n2c-syncprogress-rca.md)
 - [The POOLREAP deposit refund — another σ reward-half credit bean missed](poolreap-deposit-refund.md)
 - [`poolRelays` stale: not updated from followed pool re-registration certs (#38)](poolrelays-followed-certs.md)
 - [The decentralization parameter in the epoch reward η](reward-decentralization.md)

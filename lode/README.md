@@ -454,6 +454,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/indexer/ogmios-conformance.md](research/indexer/ogmios-conformance.md) — Ogmios endpoint conformance review
 - [research/indexer/scan-golden-vectors.md](research/indexer/scan-golden-vectors.md) — cardanoscan golden vectors — value-level validation of the compat surface
 - [research/ledger/genesis-replay-snapshot-crosscheck.md](research/ledger/genesis-replay-snapshot-crosscheck.md) — Genesis replay vs cardano-node ledger snapshot (UTxO domain cross-check)
+- [research/ledger/n2c-syncprogress-rca.md](research/ledger/n2c-syncprogress-rca.md) — N2C `query tip` syncProgress RCA
 - [research/ledger/poolreap-deposit-refund.md](research/ledger/poolreap-deposit-refund.md) — The POOLREAP deposit refund — another σ reward-half credit bean missed
 - [research/ledger/poolrelays-followed-certs.md](research/ledger/poolrelays-followed-certs.md) — `poolRelays` stale: not updated from followed pool re-registration certs (#38)
 - [research/ledger/reward-decentralization.md](research/ledger/reward-decentralization.md) — The decentralization parameter in the epoch reward η
