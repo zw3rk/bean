@@ -57,10 +57,13 @@ splits at the security parameter **k** (blocks; mainnet/preprod 2160, preview 43
 ## The iterate / re-extend loop
 
 T advances while TURBO runs, so `TurboResidueCatchUp.catchUpLoop` (pure, scripted-seam tests):
-plan the span → run a bulk pass to the boundary → **re-probe**; while a further **unit** of
-blocks has settled, run again; once the newly-settled residue is below a unit (or a pass fell
-short because peers did not serve the span), **hand off** the boundary to the follower. Bounded
-by `maxPasses` so a fast-racing tip cannot loop forever; never runs a backward pass.
+plan the span → run a bulk pass to the boundary → **re-probe**; while the tip **keeps advancing**
+(the fresh conservative boundary is above what the last pass reached — **any** newly-settled blocks,
+not only a full unit — `SettledResidueSpan.shouldReExtend`), run again; once the tip is **static**
+(the boundary caught up) or a pass fell short (peers did not serve the span), **hand off** the
+boundary to the follower. So the handoff tracks the **current** `T−k` — within k of the latest live
+tip — instead of a stale early `T−k` (**Defect 2**, below). Bounded by `maxPasses` so a fast-racing
+tip cannot loop forever; never runs a backward pass (the boundary is monotone).
 
 ## The handoff — three live components at T−k
 
@@ -179,6 +182,41 @@ follower, so before enabling on a producer it must clear a soak proving **handof
 post-TURBO ChainDb tip / LSM `query utxo` / nonce match a conventional serial catch-up to the same
 T−k. Synthesize this offline first (CLAUDE.md §Synthesize soaks): replay a settled span through
 `ResidueLedgerStore` and assert byte-equality vs the serial follower's state at T−k.
+
+## Live-shadow hardening (2026-07-20, #200) — two defects fixed
+
+A **LIVE shadow run** on the ZW3RK mainnet node (flag on, follower still authoritative) exposed two
+defects the synthetic soak missed. Both are fixed, TDD, on the `turbo-residue-harden` line
+(`Regression_200_turbo_residue_short_fetch_gap`, plus `TurboResidueCatchUpTest` /
+`SettledResidueSpanTest` updates).
+
+- **Defect 1 (correctness) — a chain-link gap folded into η.** The shadow's summary line read
+  `[turbo-residue] settled catch-up done: … chainLinkViol=80 witnessViol=20` over 2721 blocks.
+  `ResidueLedgerStore.applyAndStore` **counted** a chain-link break but still folded the non-linking
+  block into the live Praos **nonce** / UTxO / ChainDb (an asymmetry — the *witness* path already
+  halted before touching live state). Turbo folds these settled headers into the epoch η a
+  **producer forges with**, so a gap folded into η = a wrong handoff nonce = an **orphaned epoch**.
+  **Fix:** a chain-link break is now a **hard halt** (throw *before* folding the nonce), symmetric
+  with the witness halt; the follower re-validates from the last linking tip. `lastHash` is seeded
+  from the ChainDb tip on a **resume** so the first fetched block (which links onto the tip, not S)
+  is not mis-flagged. The shared `FromGenesisSync.fetchedAllBlocks` guard already retries a
+  short/partial/`NoBlocks` fetch on another peer (never deposits it) — **empirically re-confirmed for
+  the residue path** by an end-to-end regression that drives the catch-up against an in-process peer
+  serving partial + empty ranges: the retry reaches `T−k` with **chainLinkViol=0 / witnessViol=0**
+  and a contiguous ChainDb tip. So a gap normally never reaches the store; the halt is the watertight
+  belt-and-braces (a gap that ever *did* slip through can no longer corrupt η).
+- **Defect 2 (coverage) — handoff ~44k slots short of the live tip.** Turbo handed off at a stale
+  early `T−k` because the re-extend gate only ran another pass when the tip advanced by **≥ a full
+  unit**; a slower advance (the mainnet norm — a multi-minute pass sees the tip move < a unit) left
+  the settled tail to the serial follower, up to `unit+k` behind the tip that kept advancing.
+  **Fix:** `shouldReExtend` re-extends on **any** forward advance of the (conservative, monotone)
+  settled boundary, so the handoff lands at the **current** `T−k` — within k of the latest live tip;
+  a static tip (or a regressed probe) hands off. The conservative min-across-peers + monotone
+  non-regression invariants and the `maxPasses` bound are unchanged.
+
+**What a re-shadow should now show:** `chainLinkViol=0` and `witnessViol=0` at the summary line, and
+a handoff block within **k** of the network tip at completion (not `~k+unit` / `~44k slots` short).
+Still owner-gated + default-OFF until that live re-run + sign-off.
 
 ## Open items / risks (owner-gated)
 

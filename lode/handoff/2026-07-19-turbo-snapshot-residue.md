@@ -20,6 +20,26 @@ from-genesis TURBO pipeline over the **settled span `[S, T−k]`**.
   [../plan/turbo-snapshot-residue.md](../plan/turbo-snapshot-residue.md) (linked from
   [../plan/turbo-p2p-sync.md](../plan/turbo-p2p-sync.md)).
 
+## Update 2026-07-20 (later) — live-shadow hardening (#200), two defects fixed
+
+A LIVE shadow on the ZW3RK mainnet node (flag on, follower authoritative) exposed two defects the
+synthetic soak missed; both fixed TDD on branch `turbo-residue-harden`. See the plan doc §"Live-shadow
+hardening (2026-07-20, #200)" for the full record.
+
+- **Defect 1 (correctness).** `ResidueLedgerStore` folded a chain-link **gap** into the live Praos η
+  (it counted the break but did not halt) — a wrong handoff η = an orphaned epoch. Now a chain-link
+  break is a **hard halt** before folding, symmetric with the witness halt; `lastHash` seeded from the
+  ChainDb tip on resume. The fetch guard (`fetchedAllBlocks`) already retries short/empty ranges — an
+  end-to-end mock-peer regression confirms the residue reaches `T−k` with `chainLinkViol=0`.
+- **Defect 2 (coverage).** The re-extend loop stopped at a stale early `T−k` (only re-extended on a
+  `≥unit` advance), handing off ~44k slots short. `shouldReExtend` now re-extends on **any** forward
+  advance, so the handoff tracks the **current** `T−k` (within k of the live tip).
+
+Regression: `Regression_200_turbo_residue_short_fetch_gap` (store halt + end-to-end fetch retry) +
+`TurboResidueCatchUpTest` / `SettledResidueSpanTest` re-extend updates. `nix develop -c gradle
+:node-app:check` — green; `TurboResidueHandoffParitySoakTest` still 2/2. Still default-OFF + owner-gated
+on the live re-run.
+
 ## Update 2026-07-20 — multi-peer nonce handoff (risk 2) CLOSED
 
 The gap keeping turbo off the live multi-peer (`--peers`) mainnet producer is closed:
