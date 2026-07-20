@@ -9,3 +9,4 @@ title: "research/dijkstra/ index"
      Human prose for this directory belongs in README.md, not here. -->
 
 - [Dijkstra block-body — two wire formats, two body hashes](block-body-formats.md)
+- [Dijkstra non-segregated `block_body_hash`: the definite-vs-indefinite transactions-array split](nonsegregated-bodyhash.md)

@@ -443,6 +443,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/dex/vyfinance.md](research/dex/vyfinance.md) — VyFinance - decoder research checklist
 - [research/dex/wingriders.md](research/dex/wingriders.md) — WingRiders - decoder research checklist
 - [research/dijkstra/block-body-formats.md](research/dijkstra/block-body-formats.md) — Dijkstra block-body — two wire formats, two body hashes
+- [research/dijkstra/nonsegregated-bodyhash.md](research/dijkstra/nonsegregated-bodyhash.md) — Dijkstra non-segregated `block_body_hash`: the definite-vs-indefinite transactions-array split
 - [research/fuzzing/README.md](research/fuzzing/README.md) — Transaction fuzzing — hardening N2C/N2N tx admission
 - [research/fuzzing/conway-tx-surface.md](research/fuzzing/conway-tx-surface.md) — Conway transaction construction surface — the fuzzer mutation catalog
 - [research/fuzzing/uplc-attack-surface.md](research/fuzzing/uplc-attack-surface.md) — UPLC engine attack surface — DoS / robustness hardening + fuzzer
