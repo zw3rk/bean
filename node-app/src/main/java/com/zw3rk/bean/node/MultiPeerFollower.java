@@ -1113,6 +1113,74 @@ public final class MultiPeerFollower {
    */
   private long livenessShedTipVersion = Long.MIN_VALUE;
 
+  /**
+   * Partition forge-veto: a monotonic counter bumped on every <b>genuine network delivery</b> — a
+   * {@code selectAndMaybeSwitch} SWITCHED adoption of peer-fetched blocks (the ONE site at ~L3051,
+   * next to the {@link #lastNetworkDelivery} stamp; a self-forged {@code ChainDb.addBlock} append
+   * never touches it). The follow loop watches it so the partition-confirmation streak clears the
+   * instant delivery resumes, keeping that streak counter follow-loop-local (race-free) while the
+   * only cross-thread input is this epoch.
+   */
+  private final AtomicLong networkDeliveryEpoch = new AtomicLong(0);
+
+  /**
+   * Partition forge-veto signal (torn-free snapshot in one volatile reference): whether a network
+   * partition is CONFIRMED, plus the drought seconds + solo-forge count at the confirming fire (for
+   * the veto log). Written by the follow loop (single writer), read off the forge thread by the
+   * producer's forge gate via {@link #isNetworkPartitionConfirmed()} / {@link #partitionState()}.
+   */
+  public record PartitionState(boolean confirmed, long droughtSeconds, long soloBlocks) {
+    /**
+     * No partition: the default before the follow loop observes any drought, and after recovery.
+     */
+    public static final PartitionState HEALTHY = new PartitionState(false, 0L, 0L);
+  }
+
+  /**
+   * The partition-veto confirmation bar (in consecutive partition-watch fires). Each fire ran a
+   * {@link #forceReconnectAll()} that FAILED to restore delivery (the delivery epoch did not bump);
+   * fire 1 is first-suspicion (a reconnect was merely attempted), so the veto waits for fire {@code
+   * 2} — a persistent partition that already survived one failed reconnect. This is deliberately
+   * <b>stricter than the watchdog's reconnect bar</b> (which acts on the first fire): a false
+   * reconnect is cheap, but a false FORGE veto misses a legitimate block, so the veto bar is
+   * higher.
+   */
+  static final int PARTITION_CONFIRM_FIRES = 2;
+
+  /**
+   * Pure confirmation predicate — a partition is CONFIRMED once the drought has persisted through
+   * {@link #PARTITION_CONFIRM_FIRES} or more partition-watch fires (i.e. ≥1 failed reconnect-all).
+   * Extracted so the bar is unit-testable without the follow loop.
+   */
+  static boolean networkPartitionConfirmed(int consecutiveFires) {
+    return consecutiveFires >= PARTITION_CONFIRM_FIRES;
+  }
+
+  /**
+   * Partition forge-veto predicate (the producer's queryable gate input): is a network partition
+   * CONFIRMED — a persistent delivery drought that already survived at least one failed
+   * force-reconnect? Read off the forge thread. False on every non-partition path by construction:
+   * density unconfigured ({@code activeSlotsPerSecond ≤ 0}), no self-forge in the drought, a
+   * sole/majority-producer devnet (the self-calibrating share estimate keeps the network
+   * expectation ≈ 0), a healthy delivering net (the epoch clears the streak), the single-peer
+   * follow path (no MultiPeerFollower), and before the confirmation bar (first-suspicion) — see
+   * {@link #networkPartitionSuspected} and {@link #networkPartitionConfirmed}.
+   */
+  public boolean isNetworkPartitionConfirmed() {
+    return partitionState.confirmed();
+  }
+
+  /** Torn-free partition evidence (confirmed flag + drought seconds + solo-forge count). */
+  public PartitionState partitionState() {
+    return partitionState;
+  }
+
+  /**
+   * The current partition signal, published by the follow loop. Volatile single reference keeps the
+   * {@link PartitionState} torn-free; the follow loop is the only writer.
+   */
+  private volatile PartitionState partitionState = PartitionState.HEALTHY;
+
   // The last wall-clock at which the periodic tip-delivery p50/p95 summary was logged (single
   // reconcile-loop thread only, like lastQuiescentShadowLogMillis — no cross-thread sharing).
   private long lastTipLagLogMillis;
@@ -1607,6 +1675,13 @@ public final class MultiPeerFollower {
     // arrived but is not yet adopted — can never trigger the blunt forceReconnectAll during the
     // height race. Loop-thread-only (like quietStallTipVersion), so a plain local is safe.
     boolean prevFastPeerAhead = false;
+    // Partition forge-veto: consecutive partition-watch fires since the last genuine delivery. Each
+    // fire ran a forceReconnectAll that failed to restore delivery; the count crossing
+    // PARTITION_CONFIRM_FIRES confirms a persistent partition (published to partitionState). Kept
+    // follow-loop-local (this loop is single-threaded) so the increment is race-free; the only
+    // cross-thread input is the monotonic networkDeliveryEpoch, remembered here to detect recovery.
+    int consecutivePartitionFires = 0;
+    long lastSeenDeliveryEpoch = networkDeliveryEpoch.get();
     while (running.getAsBoolean()) {
       reconcileTicks.incrementAndGet(); // FOLLOW-9: recovery-loop liveness heartbeat
       long now = System.currentTimeMillis();
@@ -1776,6 +1851,19 @@ public final class MultiPeerFollower {
       // lastNetworkDelivery; when the drought is implausible under the #197 density — expected
       // network blocks ≈ activeSlots×drought − our own forges in it (see networkPartitionSuspected)
       // — escalate the proven blunt reconnect. Density unconfigured (0.0 default) keeps this OFF.
+      // Partition forge-veto: clear the confirmation streak the instant a genuine NETWORK delivery
+      // lands. networkDeliveryEpoch bumps ONLY on a SWITCHED (peer-fetched) adoption — never on a
+      // self-forge — so a monotonic change proves delivery resumed and the veto must lift at once.
+      // Watched here (not written from the peer thread) so the streak counter stays follow-loop-
+      // local and race-free; only the epoch crosses threads.
+      long deliveryEpochNow = networkDeliveryEpoch.get();
+      if (deliveryEpochNow != lastSeenDeliveryEpoch) {
+        lastSeenDeliveryEpoch = deliveryEpochNow;
+        if (consecutivePartitionFires != 0) {
+          consecutivePartitionFires = 0;
+          partitionState = PartitionState.HEALTHY; // delivery back ⇒ lift any forge veto now
+        }
+      }
       NetworkDeliveryStamp delivered = lastNetworkDelivery;
       if (delivered == null
           || threads.isEmpty()
@@ -1790,14 +1878,32 @@ public final class MultiPeerFollower {
         long droughtMillis = now - delivered.atMillis();
         long selfForgedInDrought = beanTipBlockNoNow - delivered.tipBlockNo();
         if (networkPartitionSuspected(droughtMillis, selfForgedInDrought, activeSlotsPerSecond)) {
+          // Each fire's forceReconnectAll below FAILED to restore delivery (the epoch did not bump
+          // between fires — a delivery would have cleared the streak above). Fire 1 is first-
+          // suspicion; fire PARTITION_CONFIRM_FIRES onward is a CONFIRMED persistent partition. The
+          // producer's forge gate reads this (isNetworkPartitionConfirmed) to skip a solo forge —
+          // deliberately stricter than the reconnect this fire also takes (a false forge-veto
+          // misses
+          // a legitimate block; a false reconnect is cheap).
+          consecutivePartitionFires++;
+          partitionState =
+              new PartitionState(
+                  networkPartitionConfirmed(consecutivePartitionFires),
+                  droughtMillis / 1000,
+                  selfForgedInDrought);
           System.err.printf(
               "[multipeer] PARTITION: no network-delivered block for %ds while our own forges"
                   + " advanced the tip by %d block(s) (~%.1f network blocks expected over the"
                   + " window, 0 seen — self-forges were masking the stall watchdogs' tip-advance"
-                  + " reset); forcing reconnect to re-anchor before the solo fork deepens%n",
+                  + " reset); fire #%d%s, forcing reconnect to re-anchor before the solo fork"
+                  + " deepens%n",
               droughtMillis / 1000,
               selfForgedInDrought,
-              activeSlotsPerSecond * (droughtMillis / 1000.0) - selfForgedInDrought);
+              activeSlotsPerSecond * (droughtMillis / 1000.0) - selfForgedInDrought,
+              consecutivePartitionFires,
+              networkPartitionConfirmed(consecutivePartitionFires)
+                  ? " (partition CONFIRMED — forge veto armed)"
+                  : " (first-suspicion — reconnecting, forge veto not yet armed)");
           forceReconnectAll();
           // One recovery per drought window: restart this window, and give the tipVersion-keyed
           // watchdogs a fresh window too so the blunt recoveries never stack within a few ticks.
@@ -3710,6 +3816,9 @@ public final class MultiPeerFollower {
                   // never stamp this, which is the whole point of the blind-spot fix.
                   lastNetworkDelivery =
                       new NetworkDeliveryStamp(System.currentTimeMillis(), t.blockNo());
+                  // Partition forge-veto: bump the monotonic delivery epoch so the follow loop
+                  // clears any partition-confirmation streak and lifts the forge veto at once.
+                  networkDeliveryEpoch.incrementAndGet();
                   System.out.printf(
                       "[multipeer] adopted run via %s → tip block %d at slot %d (run #%d)%n",
                       peer, t.blockNo(), t.slotNo(), adoptedRun);
