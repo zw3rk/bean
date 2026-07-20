@@ -51,14 +51,32 @@ nix develop -c gradle :bean-wallet:cli --console=plain --offline --args="send \
   --socket /tmp/leios.sock --magic 164 \
   --skey /tmp/keys/BEAN1.payment.skey \
   --from addr_test1... --to addr_test1... \
-  --amount 2000000 --fee 200000 --dry-run"
+  --amount 2000000 --dry-run"
 ```
 
 Queries the `--from` UTxOs over N2C, selects largest-first to cover
 `amount + fee`, pays `--to` at output 0 with change back to `--from` at
 output 1 (omitted when exact), signs with the payment skey, prints the txid +
-full tx. Drop `--dry-run` to submit. The fee is a **flat** testnet-sane
-200000 lovelace by default (well above min-fee for these 1-in/2-out shapes).
+full tx. Drop `--dry-run` to submit.
+
+**Fee (P1-b, auto by default).** Omit `--fee` and the CLI queries the node's
+live protocol parameters (`GetCurrentPParams`, `minFeeA`/`minFeeB`) and
+computes the **exact** fee for the built+signed transaction's real byte size
+— the same fixpoint builder `TransactionBuilder.build` already used
+elsewhere (select → size the real signed CBOR → `fee = minFeeB + minFeeA *
+size` → reselect if under-covered), now wired through `PaymentTxBuilder`.
+The resolved fee is always printed, tagged `(auto)` or `(manual)`:
+
+```
+  fee: 0.170489 ADA (auto)
+```
+
+Pass `--fee <lovelace>` to override with a flat fee instead (unchanged
+behavior — useful for the load-gen `braid` shape, or when the node can't be
+reached to source the live parameters). If `--fee` is omitted and the node
+does not answer `GetCurrentPParams` (an older node), the CLI fails loudly
+with a clear message rather than silently falling back to a guessed value —
+pass `--fee` explicitly in that case.
 
 Safety: the CLI refuses to sign unless the skey's vkey blake2b-224 hash equals
 the `--from` address's payment credential — a wrong-key invocation fails loudly
@@ -70,18 +88,30 @@ before any bytes are signed.
 nix develop -c gradle :bean-wallet:cli --console=plain --offline --args="braid \
   --socket /tmp/leios.sock --magic 164 \
   --skey /tmp/keys/BEAN1.payment.skey \
-  --addr addr_test1... --count 4 --amount 2000000 --fee 200000"
+  --addr addr_test1... --count 4 --amount 2000000"
 ```
 
 Builds a chain of `--count` txs **before any submit**: tx_1 spends the largest
-live UTxO at `--addr`; every tx_i pays `--amount` to self (output 1) and rolls
-the remainder forward as **output 0**, which tx_{i+1} spends — each txid is
-computed locally (blake2b-256 of the body), so the chain needs no confirmations
-between hops. Feasibility is checked up-front
-(`count * (amount + fee) + 1 ADA` chain floor); a chain that would run dry is
-refused before anything is built. Submission is in chain order and **stops at
-the first rejection** (exit 2) — never re-submit a braid blindly; re-query the
-frontier UTxO first, since a partial chain moves it.
+live UTxO at `--addr`; every tx_i pays `--amount` to self and rolls the
+remainder forward, which tx_{i+1} spends — each txid is computed locally
+(blake2b-256 of the body), so the chain needs no confirmations between hops.
+Submission is in chain order and **stops at the first rejection** (exit 2) —
+never re-submit a braid blindly; re-query the frontier UTxO first, since a
+partial chain moves it.
+
+**Fee (P1-b, auto by default)** — same as `send`: omit `--fee` and each hop's
+fee is computed exactly from the node's live `minFeeA`/`minFeeB` (per-hop,
+since each hop's real signed size can differ slightly); pass `--fee
+<lovelace>` for the old flat-fee-per-hop behavior. Feasibility is no longer a
+single up-front `count * (amount + fee) + 1 ADA` estimate (the auto fee isn't
+known until each hop is actually sized) — a hop that can't cover `amount +
+fee`, or would leave dust change, fails loudly **naming the hop**
+(`auto-fee braid hop 3/4: ...`) before anything from that hop is submitted.
+Each printed line is tagged `(auto)`/`(manual)`:
+
+```
+tx 1/4 txid 6661f694…  spends 2892ffa4…#0  chain->9228.952824 ADA  pay 2.000000 ADA  fee 0.170489 ADA (auto)
+```
 
 Verify landing on the node: watch for `⚒️ block N carried M tx(s)` in the node
 log, and re-run a UTxO query — the final chain output (and the per-hop
@@ -148,6 +178,15 @@ Flags + the full method (metadata hash, relays, owner keys, verification):
 
 ## History
 
+- 2026-07-20: **P1-b auto-fee** — `send`/`braid` no longer require a hand-passed `--fee`. The
+  exact-fee fixpoint builder (`TransactionBuilder.build`/`buildExplicit` — already tested,
+  `TransactionBuilderExplicitTest`, `Regression_tx_fee_covers_full_signed_size`) is now wired
+  through `PaymentTxBuilder.buildSendAuto`/`buildBraidAuto`, driven by a new N2C
+  `GetCurrentPParams` query + parser (`NodeSession.protocolParams`,
+  `ProtocolParamsParser`). `--fee <lovelace>` remains as a manual override (unchanged
+  behavior); every resolved fee is printed tagged `(auto)`/`(manual)`. An older node that
+  doesn't answer `GetCurrentPParams` fails the auto path loudly (`pass --fee explicitly`) —
+  never a silent guessed fee. See `lode/plan/bean-wallet-gaps.md` §Gap 5 / P1-b.
 - 2026-07-20: added the `balance` verb — closes the gap where the only way to
   read a balance was to abuse `braid --dry-run` for its side-effect balance
   print, and `send`/`braid` only ever look at one `--from`/`--addr`. `balance`
