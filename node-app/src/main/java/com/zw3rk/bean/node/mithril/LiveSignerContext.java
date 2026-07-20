@@ -29,8 +29,8 @@ import java.util.function.LongSupplier;
 
 /**
  * The live {@link MithrilSignerLoop.SignerContext} — the S4 residual the offline gate deferred
- * ({@code lode/plan/bean-native-mithril.md} §6.4 item 1). It feeds the loop the four inputs that only
- * a <b>running node</b> can supply, each sourced from state bean already maintains for its own
+ * ({@code lode/plan/bean-native-mithril.md} §6.4 item 1). It feeds the loop the four inputs that
+ * only a <b>running node</b> can supply, each sourced from state bean already maintains for its own
  * consensus/forge duties (no cardano-node socket, no external oracle):
  *
  * <ul>
@@ -46,20 +46,24 @@ import java.util.function.LongSupplier;
  *       BeanMithrilChainObserver#stakeDistribution}) by pool id. Same σ the Praos leader election
  *       consumes — never a second stake pipeline. (Exact value-for-value agreement with the
  *       aggregator's stakes is OQ-8, the documented live cross-check.)
- *   <li><b>{@link #openCardanoDatabaseMessage(long)}</b> — the epoch's seed parts ({@code
+ *   <li><b>{@link #openCardanoDatabaseMessage(long)} / {@link
+ *       #openMithrilStakeDistributionMessage(long)}</b> — the epoch's seed parts ({@code
  *       next_aggregate_verification_key}, {@code next_protocol_parameters}) read verbatim from the
  *       aggregator's newest certificate for the epoch, so bean signs the identical {@code
- *       ProtocolMessage} every other signer does (no recomputation drift).
+ *       ProtocolMessage} every other signer does (no recomputation drift). Both entities share the
+ *       seed-parts source; MithrilStakeDistribution's message is the seed parts <b>alone</b> (no
+ *       immutable digest), which is why a snapshot-bootstrapped node can sign it.
  * </ul>
  *
  * <h2>σ-equivalence startup gate (OQ-8)</h2>
  *
- * {@link #registrationRejectionReason(long)} is the fail-closed gate the loop consults <b>before</b>
- * every registration: it logs bean's per-pool σ for the signing epoch and <b>refuses to register</b>
- * (loudly) if bean's stake distribution does not credit this pool with positive stake — so a
- * wrong-σ node never submits a registration the aggregator would reject or, worse, a key whose AVK
- * {@code total_stake} diverges from the rest of the signer set. The full value-for-value cross-check
- * against {@code cardano-cli query stake-distribution} is documented in the plan §6.5.
+ * {@link #registrationRejectionReason(long)} is the fail-closed gate the loop consults
+ * <b>before</b> every registration: it logs bean's per-pool σ for the signing epoch and <b>refuses
+ * to register</b> (loudly) if bean's stake distribution does not credit this pool with positive
+ * stake — so a wrong-σ node never submits a registration the aggregator would reject or, worse, a
+ * key whose AVK {@code total_stake} diverges from the rest of the signer set. The full
+ * value-for-value cross-check against {@code cardano-cli query stake-distribution} is documented in
+ * the plan §6.5.
  *
  * <h2>Signable beacon (OQ-6)</h2>
  *
@@ -69,8 +73,8 @@ import java.util.function.LongSupplier;
  * that sealed beacon (aggregator-advertised vs signer-observed) is the live residual pinned on
  * release-preprod.
  *
- * <p>All methods are read-only and fail-safe by construction: a network/observer error surfaces as an
- * unchecked exception the loop catches and retries (never fatal to forging).
+ * <p>All methods are read-only and fail-safe by construction: a network/observer error surfaces as
+ * an unchecked exception the loop catches and retries (never fatal to forging).
  */
 final class LiveSignerContext implements MithrilSignerLoop.SignerContext {
 
@@ -120,7 +124,8 @@ final class LiveSignerContext implements MithrilSignerLoop.SignerContext {
   public String cardanoDatabaseMerkleRoot(MithrilBeacon beacon) {
     // The signed root is the MMR fold over per-immutable-file SHA-256 digests of chunks
     // [0, immutable_file_number], reconstructed byte-exactly from bean's settled store (S2). Throws
-    // (⇒ fail-safe ERROR, retried) if the store cannot cover the range — e.g. a snapshot-bootstrapped
+    // (⇒ fail-safe ERROR, retried) if the store cannot cover the range — e.g. a
+    // snapshot-bootstrapped
     // store that does not hold genesis: CardanoDatabase signing needs a from-genesis store (M8).
     return new MithrilImmutableDigester(chunkInfo)
         .digest(immutableDb, 0, beacon.immutableFileNumber())
@@ -153,9 +158,27 @@ final class LiveSignerContext implements MithrilSignerLoop.SignerContext {
 
   @Override
   public Optional<MithrilSignerLoop.SeedParts> openCardanoDatabaseMessage(long epoch) {
-    // The seed parts are read verbatim from the aggregator's newest certificate for this epoch — the
-    // one source guaranteed to carry the exact next_aggregate_verification_key + next_protocol_
-    // parameters every signer's message must include. Absent ⇒ nothing to sign this cycle.
+    return openSeedParts(epoch);
+  }
+
+  @Override
+  public Optional<MithrilSignerLoop.SeedParts> openMithrilStakeDistributionMessage(long epoch) {
+    // MithrilStakeDistribution's message is only the seed parts (empty entity part upstream), so
+    // the
+    // same certificate seed parts are all a signer needs — and, crucially, no immutable digest, so
+    // a
+    // snapshot-bootstrapped store signs this entity while CardanoDatabase fail-safes. Source is
+    // identical to openCardanoDatabaseMessage; both certify the epoch's next-AVK link.
+    return openSeedParts(epoch);
+  }
+
+  /**
+   * The epoch's seed parts, read verbatim from the aggregator's newest certificate for {@code
+   * epoch} — the one source guaranteed to carry the exact {@code next_aggregate_verification_key} +
+   * {@code next_protocol_parameters} every signer's message must include (recomputing them risks a
+   * mismatch that signs the wrong {@link ProtocolMessage}). Absent ⇒ nothing to sign this cycle.
+   */
+  private Optional<MithrilSignerLoop.SeedParts> openSeedParts(long epoch) {
     Optional<ProtocolMessage> message;
     try {
       message = aggregator.latestCertificateMessage(epoch);
@@ -182,11 +205,13 @@ final class LiveSignerContext implements MithrilSignerLoop.SignerContext {
     } catch (RuntimeException notReady) {
       // The σ snapshot for the signing epoch is not available yet (pre-genesis / rolled back / too
       // far ahead) — refuse for now, retry next cycle once the ledger folds it into view.
-      return Optional.of("σ for epoch " + epoch + " is not available yet: " + notReady.getMessage());
+      return Optional.of(
+          "σ for epoch " + epoch + " is not available yet: " + notReady.getMessage());
     }
     long ownStake = sigma.getOrDefault(signingPoolIdHex, 0L);
     long totalStake = sigma.values().stream().mapToLong(Long::longValue).sum();
-    // Deliverable: log bean's per-pool σ for the signing epoch (the value the aggregator will check).
+    // Deliverable: log bean's per-pool σ for the signing epoch (the value the aggregator will
+    // check).
     LOG.log(
         Level.INFO,
         () ->

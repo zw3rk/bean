@@ -18,7 +18,9 @@ package com.zw3rk.bean.node.mithril;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.crypto.Blake2b;
@@ -47,16 +49,16 @@ import org.junit.jupiter.api.io.TempDir;
 
 /**
  * The <b>fully-wired live path</b> for the Mithril signer — the S4 live residual ({@code
- * lode/plan/bean-native-mithril.md} §6.4/§6.5). Where {@code MithrilSignerOfflineLoopTest} drove the
- * loop with hand-shaped mocks, this drives the loop through the <b>real</b> {@link LiveSignerContext}
- * over a real {@link ImmutableDb} + {@link LedgerStateTracker} σ + the restart-durable {@link
- * MithrilSignerKeyStore}, against a recording aggregator, and asserts:
+ * lode/plan/bean-native-mithril.md} §6.4/§6.5). Where {@code MithrilSignerOfflineLoopTest} drove
+ * the loop with hand-shaped mocks, this drives the loop through the <b>real</b> {@link
+ * LiveSignerContext} over a real {@link ImmutableDb} + {@link LedgerStateTracker} σ + the
+ * restart-durable {@link MithrilSignerKeyStore}, against a recording aggregator, and asserts:
  *
  * <ol>
  *   <li>the loop registers then signs, and the single signature verifies via bean's own {@link
  *       MithrilBls} at the exact {@code signed_message ‖ avk_root} preimage — over a {@code
- *       CardanoDatabaseMerkleRoot} the {@link LiveSignerContext} folds from bean's real settled store
- *       (S2), for the last <b>sealed</b> chunk (not the open tip chunk);
+ *       CardanoDatabaseMerkleRoot} the {@link LiveSignerContext} folds from bean's real settled
+ *       store (S2), for the last <b>sealed</b> chunk (not the open tip chunk);
  *   <li>the two-epoch warm-up survives a restart — a fresh keystore + custody over the same db dir
  *       re-registers the identical BLS key;
  *   <li>an aggregator outage is fail-safe — every tick returns {@link
@@ -72,8 +74,7 @@ final class MithrilSignerLiveWiringTest {
   private static final long MAINNET = 764_824_073L;
   // A synthetic-but-parseable regular block body [6, [h(3), bytes(0)]] (same shape the S2
   // reconstructor test uses), so MithrilImmutableDigester can frame + digest it byte-for-byte.
-  private static final byte[] REG_BODY =
-      HexFormat.of().parseHex("8206824301020340");
+  private static final byte[] REG_BODY = HexFormat.of().parseHex("8206824301020340");
   private static final String NEXT_AVK_HEX = "0102030405060708090a0b0c0d0e0f101112131415161718";
   private static final String NEXT_PARAMS_JSON = "{\"k\":1,\"m\":8,\"phi_f\":0.9}";
 
@@ -91,6 +92,11 @@ final class MithrilSignerLiveWiringTest {
     boolean fail;
     String registerBody;
     String signaturesBody;
+    // The last submitted body per entity type (so a test can assert MSD signed while
+    // CardanoDatabase
+    // did not, in the same run) — keyed by the entity_type tag in the /register-signatures body.
+    String cardanoDatabaseSignatureBody;
+    String mithrilStakeDistributionSignatureBody;
 
     @Override
     public EpochSettings epochSettings() throws IOException {
@@ -122,6 +128,13 @@ final class MithrilSignerLiveWiringTest {
         throw new IOException("aggregator down");
       }
       this.signaturesBody = jsonBody;
+      Map<?, ?> entity = (Map<?, ?>) ((Map<?, ?>) MithrilJson.parse(jsonBody)).get("entity_type");
+      if (entity.containsKey("CardanoDatabase")) {
+        this.cardanoDatabaseSignatureBody = jsonBody;
+      }
+      if (entity.containsKey("MithrilStakeDistribution")) {
+        this.mithrilStakeDistributionSignatureBody = jsonBody;
+      }
       return SignatureOutcome.ACCEPTED;
     }
 
@@ -135,8 +148,13 @@ final class MithrilSignerLiveWiringTest {
   }
 
   /** A pool's forge material (the same block-production keys the signer reuses). */
-  private record Pool(byte[] kesSeed, byte[] coldSk, byte[] coldVk, OperationalCert opcert,
-      byte[] poolId, String partyId) {}
+  private record Pool(
+      byte[] kesSeed,
+      byte[] coldSk,
+      byte[] coldVk,
+      OperationalCert opcert,
+      byte[] poolId,
+      String partyId) {}
 
   private static Pool pool(int kesSeedByte, int coldSeedByte) {
     byte[] kesSeed = filled(32, kesSeedByte);
@@ -161,6 +179,18 @@ final class MithrilSignerLiveWiringTest {
     db.append(2L, 43_300L, filled(32, 0x03), filled(20, 0x0c), REG_BODY.clone()); // chunk 2 (tip)
   }
 
+  /**
+   * A <b>snapshot-bootstrapped</b> store: its first block number is nonzero (block 1000), so {@link
+   * ImmutableDb#holdsGenesis()} is false and a {@code CardanoDatabase} digest from chunk 0 fails —
+   * exactly the ZW3RK mainnet producer's situation (bootstrapped from a Conway Mithril snapshot, it
+   * holds no chunk 0). Blocks land in chunks 5, 6, 7 (mainnet 21600), tip in chunk 7.
+   */
+  private static void seedSnapshotChunks(ImmutableDb db) {
+    db.append(1000L, 5L * 21_600L + 10, filled(32, 0x51), filled(20, 0x5a), REG_BODY.clone());
+    db.append(1001L, 6L * 21_600L + 10, filled(32, 0x52), filled(20, 0x5b), REG_BODY.clone());
+    db.append(1002L, 7L * 21_600L + 10, filled(32, 0x53), filled(20, 0x5c), REG_BODY.clone());
+  }
+
   private static LedgerStateTracker trackerCrediting(byte[] poolId, long stake, long epoch) {
     Credential delegator = Credential.keyHash(filled(28, 0x11));
     StakeSnapshot set =
@@ -174,8 +204,8 @@ final class MithrilSignerLiveWiringTest {
     return new LedgerStateTracker(ledger);
   }
 
-  private static RecordingAggregator aggregatorFor(Pool pool, MithrilSignerKeyCustody custody,
-      long epoch) {
+  private static RecordingAggregator aggregatorFor(
+      Pool pool, MithrilSignerKeyCustody custody, long epoch) {
     byte[] vk = custody.verificationKey(epoch);
     byte[] pop = MithrilBls.proofOfPossession(custody.blsSecretKey(epoch));
     RecordingAggregator agg = new RecordingAggregator();
@@ -196,6 +226,15 @@ final class MithrilSignerLiveWiringTest {
               {ProtocolMessage.PartKey.NEXT_AGGREGATE_VERIFICATION_KEY, NEXT_AVK_HEX},
               {ProtocolMessage.PartKey.NEXT_PROTOCOL_PARAMETERS, NEXT_PARAMS_JSON}
             });
+    return agg;
+  }
+
+  /** As {@link #aggregatorFor} but advertising an explicit set of signed-entity types. */
+  private static RecordingAggregator aggregatorAdvertising(
+      Pool pool, MithrilSignerKeyCustody custody, long epoch, List<String> entityTypes) {
+    RecordingAggregator agg = aggregatorFor(pool, custody, epoch);
+    agg.features =
+        new SignerAggregatorClient.AggregatorFeatures("0.1.61", entityTypes, "Concatenation");
     return agg;
   }
 
@@ -232,7 +271,11 @@ final class MithrilSignerLiveWiringTest {
 
       MithrilSignerLoop loop =
           new MithrilSignerLoop(
-              observer, agg, custody, context, new MithrilSignerLoop.Config(Duration.ofSeconds(1), true));
+              observer,
+              agg,
+              custody,
+              context,
+              new MithrilSignerLoop.Config(Duration.ofSeconds(1), true));
 
       assertEquals(MithrilSignerLoop.TickOutcome.REGISTERED, loop.tick(), "first tick registers");
       assertEquals(
@@ -248,14 +291,17 @@ final class MithrilSignerLiveWiringTest {
       MithrilBeacon signed = context.signableBeacon(observed);
       assertEquals(1L, signed.immutableFileNumber(), "bean signs the last fully-sealed chunk");
 
-      // ---- The merkle root came from bean's real store via the LiveSignerContext (S2 wiring). ----
+      // ---- The merkle root came from bean's real store via the LiveSignerContext (S2 wiring).
+      // ----
       String rootFromContext = context.cardanoDatabaseMerkleRoot(signed);
       String rootFromDigester =
           new MithrilImmutableDigester(ImmutableChunkInfo.forNetwork("mainnet"))
               .digest(db, 0, 1)
               .rootHex();
       assertEquals(
-          rootFromDigester, rootFromContext, "the context folds the real settled store (byte-exact)");
+          rootFromDigester,
+          rootFromContext,
+          "the context folds the real settled store (byte-exact)");
 
       // ---- Registration payload verifies (KES over vk‖pop, PoP, opcert). ----
       Map<?, ?> reg = (Map<?, ?>) MithrilJson.parse(agg.registerBody);
@@ -267,8 +313,7 @@ final class MithrilSignerLiveWiringTest {
           MithrilSignerWire.kesSignatureFromHex((String) reg.get("verification_key_signature"));
       byte[] hotKesVkey = Sum6Kes.verificationKey(Sum6Kes.genKey(pool.kesSeed()));
       assertTrue(
-          Sum6Kes.verify(
-              hotKesVkey, 3, MithrilSignerWire.vkPopBytes(vkPop[0], vkPop[1]), kesSig),
+          Sum6Kes.verify(hotKesVkey, 3, MithrilSignerWire.vkPopBytes(vkPop[0], vkPop[1]), kesSig),
           "the KES signature over the 192-byte vk‖pop verifies at evolution 3");
       byte[] k1 = Arrays.copyOfRange(vkPop[1], 0, 48);
       assertTrue(
@@ -278,7 +323,8 @@ final class MithrilSignerLiveWiringTest {
       // ---- The single signature verifies via bean's own crypto at the exact preimage. ----
       Map<?, ?> sigMsg = (Map<?, ?>) MithrilJson.parse(agg.signaturesBody);
       Map<?, ?> cdb = (Map<?, ?>) ((Map<?, ?>) sigMsg.get("entity_type")).get("CardanoDatabase");
-      assertEquals(1L, ((Long) cdb.get("immutable_file_number")).longValue(), "signed the sealed chunk");
+      assertEquals(
+          1L, ((Long) cdb.get("immutable_file_number")).longValue(), "signed the sealed chunk");
 
       byte[] beanVk = custody.verificationKey(epoch);
       ProtocolMessage message =
@@ -287,10 +333,8 @@ final class MithrilSignerLiveWiringTest {
       assertEquals(
           message.computeHash(), sigMsg.get("signed_message"), "wire signed_message is bean's");
 
-      MithrilAvk.Avk avk =
-          MithrilAvk.build(List.of(new MithrilAvk.Party(beanVk, 700L)));
-      byte[] msgp =
-          concat(message.computeHash().getBytes(StandardCharsets.US_ASCII), avk.root());
+      MithrilAvk.Avk avk = MithrilAvk.build(List.of(new MithrilAvk.Party(beanVk, 700L)));
+      byte[] msgp = concat(message.computeHash().getBytes(StandardCharsets.US_ASCII), avk.root());
       Map<?, ?> single =
           (Map<?, ?>) MithrilSignerWire.parseHexJson((String) sigMsg.get("signature"));
       byte[] sigma = toBytes(single.get("sigma"));
@@ -318,7 +362,10 @@ final class MithrilSignerLiveWiringTest {
           new BeanMithrilChainObserver(tracker, db, MAINNET, () -> Era.CONWAY, Optional::empty);
       MithrilSignerLoop loop1 =
           new MithrilSignerLoop(
-              observer1, agg1, custody1, liveContext(observer1, agg1, db, pool, kesSlot),
+              observer1,
+              agg1,
+              custody1,
+              liveContext(observer1, agg1, db, pool, kesSlot),
               new MithrilSignerLoop.Config(Duration.ofSeconds(1), true));
       assertEquals(MithrilSignerLoop.TickOutcome.REGISTERED, loop1.tick());
       String vkHex1 =
@@ -331,7 +378,10 @@ final class MithrilSignerLiveWiringTest {
           new BeanMithrilChainObserver(tracker, db, MAINNET, () -> Era.CONWAY, Optional::empty);
       MithrilSignerLoop loop2 =
           new MithrilSignerLoop(
-              observer2, agg2, custody2, liveContext(observer2, agg2, db, pool, kesSlot),
+              observer2,
+              agg2,
+              custody2,
+              liveContext(observer2, agg2, db, pool, kesSlot),
               new MithrilSignerLoop.Config(Duration.ofSeconds(1), true));
       assertEquals(MithrilSignerLoop.TickOutcome.REGISTERED, loop2.tick());
       String vkHex2 =
@@ -355,20 +405,24 @@ final class MithrilSignerLiveWiringTest {
     try (ImmutableDb db = new ImmutableDb(tempDir.resolve("imm"))) {
       seedThreeChunks(db);
       LedgerStateTracker tracker = trackerCrediting(pool.poolId(), 500L, epoch);
-      MithrilSignerKeyCustody custody = custody(pool, new MithrilSignerKeyStore(tempDir.resolve("k")));
+      MithrilSignerKeyCustody custody =
+          custody(pool, new MithrilSignerKeyStore(tempDir.resolve("k")));
       RecordingAggregator agg = aggregatorFor(pool, custody, epoch);
       agg.fail = true; // the aggregator is unreachable
       BeanMithrilChainObserver observer =
           new BeanMithrilChainObserver(tracker, db, MAINNET, () -> Era.CONWAY, Optional::empty);
       MithrilSignerLoop loop =
           new MithrilSignerLoop(
-              observer, agg, custody,
+              observer,
+              agg,
+              custody,
               liveContext(observer, agg, db, pool, 3L * HeaderMonitor.SLOTS_PER_KES_PERIOD),
               new MithrilSignerLoop.Config(Duration.ofSeconds(1), true));
 
       // Every tick is caught inside the loop — a throw would escape here and fail the test.
       assertEquals(MithrilSignerLoop.TickOutcome.ERROR, loop.tick(), "a down aggregator ⇒ ERROR");
-      assertEquals(MithrilSignerLoop.TickOutcome.ERROR, loop.tick(), "…and it retries, never fatal");
+      assertEquals(
+          MithrilSignerLoop.TickOutcome.ERROR, loop.tick(), "…and it retries, never fatal");
       assertNull(agg.registerBody, "nothing was registered");
       assertNull(agg.signaturesBody, "nothing was signed");
     }
@@ -382,7 +436,8 @@ final class MithrilSignerLiveWiringTest {
       seedThreeChunks(db);
       // σ credits a DIFFERENT pool, not ours — the gate must refuse.
       LedgerStateTracker tracker = trackerCrediting(filled(28, 0xEE), 1_000L, epoch);
-      MithrilSignerKeyCustody custody = custody(pool, new MithrilSignerKeyStore(tempDir.resolve("k")));
+      MithrilSignerKeyCustody custody =
+          custody(pool, new MithrilSignerKeyStore(tempDir.resolve("k")));
       RecordingAggregator agg = aggregatorFor(pool, custody, epoch);
       BeanMithrilChainObserver observer =
           new BeanMithrilChainObserver(tracker, db, MAINNET, () -> Era.CONWAY, Optional::empty);
@@ -395,13 +450,188 @@ final class MithrilSignerLiveWiringTest {
 
       MithrilSignerLoop loop =
           new MithrilSignerLoop(
-              observer, agg, custody, context,
+              observer,
+              agg,
+              custody,
+              context,
               new MithrilSignerLoop.Config(Duration.ofSeconds(1), true));
       assertEquals(
           MithrilSignerLoop.TickOutcome.REGISTRATION_BLOCKED,
           loop.tick(),
           "a pool with no σ is fail-closed — never registered");
       assertNull(agg.registerBody, "the wrong-σ key was never submitted");
+    }
+  }
+
+  @Test
+  void mithrilStakeDistributionRegisterThenSignsAndTheCryptoVerifies() {
+    long epoch = 550L;
+    long kesSlot = 3L * HeaderMonitor.SLOTS_PER_KES_PERIOD;
+    Pool pool = pool(0x17, 0x19);
+
+    try (ImmutableDb db = new ImmutableDb(tempDir.resolve("imm"))) {
+      seedThreeChunks(db);
+      LedgerStateTracker tracker = trackerCrediting(pool.poolId(), 700L, epoch);
+      MithrilSignerKeyCustody custody =
+          custody(pool, new MithrilSignerKeyStore(tempDir.resolve("k")));
+      // Advertise ONLY MithrilStakeDistribution — the snapshot-friendly entity in isolation.
+      RecordingAggregator agg =
+          aggregatorAdvertising(pool, custody, epoch, List.of("MithrilStakeDistribution"));
+      BeanMithrilChainObserver observer =
+          new BeanMithrilChainObserver(tracker, db, MAINNET, () -> Era.CONWAY, Optional::empty);
+      LiveSignerContext context = liveContext(observer, agg, db, pool, kesSlot);
+      MithrilSignerLoop loop =
+          new MithrilSignerLoop(
+              observer,
+              agg,
+              custody,
+              context,
+              new MithrilSignerLoop.Config(Duration.ofSeconds(1), true));
+
+      assertEquals(MithrilSignerLoop.TickOutcome.REGISTERED, loop.tick(), "first tick registers");
+      assertEquals(
+          MithrilSignerLoop.TickOutcome.SIGNED,
+          loop.tick(),
+          "MithrilStakeDistribution signs — σ gives the AVK; no immutable digest is touched");
+      assertEquals(
+          MithrilSignerLoop.TickOutcome.ALREADY_SIGNED,
+          loop.tick(),
+          "the epoch's MSD isn't re-signed");
+
+      assertNull(
+          agg.cardanoDatabaseSignatureBody, "CardanoDatabase was not advertised, so not signed");
+      assertNotNull(agg.mithrilStakeDistributionSignatureBody, "the MSD signature was submitted");
+
+      // ---- The MSD register-signatures body is byte-correct + verifies via bean's own crypto.
+      // ----
+      Map<?, ?> sigMsg = (Map<?, ?>) MithrilJson.parse(agg.mithrilStakeDistributionSignatureBody);
+      assertEquals(
+          epoch,
+          ((Long) ((Map<?, ?>) sigMsg.get("entity_type")).get("MithrilStakeDistribution"))
+              .longValue(),
+          "the MSD entity_type carries the epoch as a bare integer");
+
+      byte[] beanVk = custody.verificationKey(epoch);
+      ProtocolMessage message =
+          MithrilSingleSignature.mithrilStakeDistributionMessage(
+              epoch, NEXT_AVK_HEX, NEXT_PARAMS_JSON);
+      assertEquals(
+          message.computeHash(),
+          sigMsg.get("signed_message"),
+          "wire signed_message is the MSD ProtocolMessage hash (seed parts only, no merkle root)");
+
+      MithrilAvk.Avk avk = MithrilAvk.build(List.of(new MithrilAvk.Party(beanVk, 700L)));
+      byte[] msgp = concat(message.computeHash().getBytes(StandardCharsets.US_ASCII), avk.root());
+      Map<?, ?> single =
+          (Map<?, ?>) MithrilSignerWire.parseHexJson((String) sigMsg.get("signature"));
+      byte[] sigma = toBytes(single.get("sigma"));
+      assertTrue(
+          MithrilBls.verify(sigma, beanVk, msgp),
+          "bean's own verify accepts the MSD single signature at signed_message ‖ avk_root");
+    }
+  }
+
+  @Test
+  void snapshotBootstrappedNodeSignsMithrilStakeDistributionWhileCardanoDatabaseFailsSafe() {
+    long epoch = 640L;
+    long kesSlot = 3L * HeaderMonitor.SLOTS_PER_KES_PERIOD;
+    Pool pool = pool(0x2b, 0x2d);
+
+    try (ImmutableDb db = new ImmutableDb(tempDir.resolve("imm"))) {
+      seedSnapshotChunks(db); // NO genesis — a CardanoDatabase root cannot be folded from chunk 0
+      LedgerStateTracker tracker = trackerCrediting(pool.poolId(), 700L, epoch);
+      MithrilSignerKeyCustody custody =
+          custody(pool, new MithrilSignerKeyStore(tempDir.resolve("k")));
+      // The aggregator advertises BOTH entities — the node itself decides what it can sign.
+      RecordingAggregator agg =
+          aggregatorAdvertising(
+              pool, custody, epoch, List.of("MithrilStakeDistribution", "CardanoDatabase"));
+      BeanMithrilChainObserver observer =
+          new BeanMithrilChainObserver(tracker, db, MAINNET, () -> Era.CONWAY, Optional::empty);
+      LiveSignerContext context = liveContext(observer, agg, db, pool, kesSlot);
+      MithrilSignerLoop loop =
+          new MithrilSignerLoop(
+              observer,
+              agg,
+              custody,
+              context,
+              new MithrilSignerLoop.Config(Duration.ofSeconds(1), true));
+
+      // The CardanoDatabase digest genuinely fails on this snapshot store (the real fail-safe
+      // cause).
+      MithrilBeacon sealed = context.signableBeacon(observer.beacon());
+      assertThrows(
+          RuntimeException.class,
+          () -> context.cardanoDatabaseMerkleRoot(sealed),
+          "a snapshot-bootstrapped store cannot fold a CardanoDatabase root from genesis");
+
+      assertEquals(MithrilSignerLoop.TickOutcome.REGISTERED, loop.tick());
+      // tick 2: MSD signs (no digest); CardanoDatabase is attempted but its digest throws →
+      // isolated.
+      assertEquals(
+          MithrilSignerLoop.TickOutcome.SIGNED,
+          loop.tick(),
+          "the snapshot node signs MithrilStakeDistribution (it has σ, needs no from-genesis db)");
+      assertNotNull(agg.mithrilStakeDistributionSignatureBody, "MSD signature submitted");
+      assertNull(
+          agg.cardanoDatabaseSignatureBody, "CardanoDatabase never submitted — it fails safe");
+
+      // tick 3: MSD already signed; CardanoDatabase still unavailable → a graceful skip, NOT an
+      // ERROR.
+      assertEquals(
+          MithrilSignerLoop.TickOutcome.CARDANO_DATABASE_UNAVAILABLE,
+          loop.tick(),
+          "CardanoDatabase degrades to a distinct skip on a snapshot node, never a hard error");
+      assertNull(agg.cardanoDatabaseSignatureBody);
+
+      // The snapshot node's MSD signature still verifies at the exact preimage.
+      Map<?, ?> sigMsg = (Map<?, ?>) MithrilJson.parse(agg.mithrilStakeDistributionSignatureBody);
+      byte[] beanVk = custody.verificationKey(epoch);
+      ProtocolMessage message =
+          MithrilSingleSignature.mithrilStakeDistributionMessage(
+              epoch, NEXT_AVK_HEX, NEXT_PARAMS_JSON);
+      MithrilAvk.Avk avk = MithrilAvk.build(List.of(new MithrilAvk.Party(beanVk, 700L)));
+      byte[] msgp = concat(message.computeHash().getBytes(StandardCharsets.US_ASCII), avk.root());
+      byte[] sigma =
+          toBytes(
+              ((Map<?, ?>) MithrilSignerWire.parseHexJson((String) sigMsg.get("signature")))
+                  .get("sigma"));
+      assertTrue(
+          MithrilBls.verify(sigma, beanVk, msgp),
+          "the snapshot node's MSD single signature verifies");
+    }
+  }
+
+  @Test
+  void sigmaGateBlocksMithrilStakeDistributionRegistrationWhenThePoolHasNoStake() {
+    long epoch = 900L;
+    Pool pool = pool(0x61, 0x62);
+    try (ImmutableDb db = new ImmutableDb(tempDir.resolve("imm"))) {
+      seedSnapshotChunks(db);
+      // σ credits a DIFFERENT pool — the shared σ gate must refuse even the snapshot-only MSD path.
+      LedgerStateTracker tracker = trackerCrediting(filled(28, 0xEE), 1_000L, epoch);
+      MithrilSignerKeyCustody custody =
+          custody(pool, new MithrilSignerKeyStore(tempDir.resolve("k")));
+      RecordingAggregator agg =
+          aggregatorAdvertising(pool, custody, epoch, List.of("MithrilStakeDistribution"));
+      BeanMithrilChainObserver observer =
+          new BeanMithrilChainObserver(tracker, db, MAINNET, () -> Era.CONWAY, Optional::empty);
+      LiveSignerContext context =
+          liveContext(observer, agg, db, pool, 3L * HeaderMonitor.SLOTS_PER_KES_PERIOD);
+      MithrilSignerLoop loop =
+          new MithrilSignerLoop(
+              observer,
+              agg,
+              custody,
+              context,
+              new MithrilSignerLoop.Config(Duration.ofSeconds(1), true));
+
+      assertEquals(
+          MithrilSignerLoop.TickOutcome.REGISTRATION_BLOCKED,
+          loop.tick(),
+          "the σ gate refuses registration even when only MithrilStakeDistribution is targeted");
+      assertNull(agg.registerBody, "nothing was registered");
+      assertNull(agg.mithrilStakeDistributionSignatureBody, "and nothing was signed");
     }
   }
 

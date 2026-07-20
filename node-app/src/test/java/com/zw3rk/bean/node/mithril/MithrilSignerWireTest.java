@@ -131,6 +131,63 @@ final class MithrilSignerWireTest {
         "the round-tripped signature verifies at the same evolution against the key's vkey");
   }
 
+  // ---- MithrilStakeDistribution entity beacon + body shape ------------------
+
+  @Test
+  void mithrilStakeDistributionEntityTypeIsABareEpochInteger() {
+    // Upstream serde emits the MithrilStakeDistribution(Epoch) arm with the epoch as a BARE integer
+    // (Epoch is a transparent u64), not an object — openapi.yaml example
+    // {"MithrilStakeDistribution":
+    // 246} @ e5f3c86b. Contrast CardanoDatabase, whose beacon is a {epoch,immutable_file_number}
+    // object.
+    assertEquals(
+        "{\"MithrilStakeDistribution\":246}",
+        MithrilSignerWire.entityTypeMithrilStakeDistributionJson(246L),
+        "MSD entity_type beacon is a bare epoch integer (byte-exact vs the openapi example)");
+    assertEquals(
+        "{\"CardanoDatabase\":{\"epoch\":10,\"immutable_file_number\":1728}}",
+        MithrilSignerWire.entityTypeCardanoDatabaseJson(10L, 1728L),
+        "CardanoDatabase entity_type beacon is the {epoch,immutable_file_number} object");
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  void mithrilStakeDistributionSignatureBodyMatchesTheWireShape() {
+    // Decode the deployed single-sig golden and rebuild a MithrilStakeDistribution
+    // register-signatures
+    // body; assert the exact serde-declaration-order JSON and that entity_type is the bare epoch.
+    Map<String, Object> single =
+        (Map<String, Object>) MithrilSignerWire.parseHexJson(SINGLESIG_GOLDEN);
+    byte[] sigma = toBytes(single.get("sigma"));
+    long[] indexes = ((List<?>) single.get("indexes")).stream().mapToLong(o -> (Long) o).toArray();
+    long signerIndex = (Long) single.get("signer_index");
+    String signedMessage = "6a7e737c312972d2346b65ac3075696e04286d046dddaf8004121e3d5e27cc0d";
+
+    String body =
+        MithrilSignerWire.registerMithrilStakeDistributionSignatureBody(
+            246L, "party_id", sigma, indexes, signerIndex, signedMessage);
+
+    String expected =
+        "{\"entity_type\":{\"MithrilStakeDistribution\":246},\"party_id\":\"party_id\","
+            + "\"signature\":\""
+            + MithrilSignerWire.singleSignatureHex(sigma, indexes, signerIndex)
+            + "\",\"indexes\":"
+            + MithrilSignerWire.longArrayJson(indexes)
+            + ",\"signed_message\":\""
+            + signedMessage
+            + "\"}";
+    assertEquals(expected, body, "the MSD /register-signatures body is byte-exact (serde order)");
+
+    // And it parses to the RegisterSignatureMessageHttp shape with a bare-integer entity beacon.
+    Map<String, Object> parsed = (Map<String, Object>) MithrilJson.parse(body);
+    assertEquals(
+        246L,
+        ((Map<String, Object>) parsed.get("entity_type")).get("MithrilStakeDistribution"),
+        "the entity_type carries the epoch as a bare integer, not an object");
+    assertEquals("party_id", parsed.get("party_id"));
+    assertEquals(signedMessage, parsed.get("signed_message"));
+  }
+
   // ---- compact-JSON emitter edge cases --------------------------------------
 
   @Test

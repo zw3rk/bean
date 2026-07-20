@@ -282,27 +282,49 @@ final class MithrilSignerWire {
   }
 
   /**
-   * The {@code POST /register-signatures} body ({@code RegisterSignatureMessageHttp}) for a {@code
-   * CardanoDatabase} beacon, fields in serde declaration order: {@code entity_type}, {@code
-   * party_id}, {@code signature} (hex-of-JSON single-sig), {@code indexes} (won lottery indexes),
-   * {@code signed_message} (the {@link ProtocolMessage#computeHash()} hex).
+   * The {@code entity_type} beacon of a {@code CardanoDatabase} signed entity: {@code
+   * {"CardanoDatabase":{"epoch":E,"immutable_file_number":N}}} (serde externally-tagged enum arm
+   * with the {@code CardanoDbBeacon} struct as its payload — {@code register_signature.rs} golden @
+   * {@code e5f3c86b}).
    */
-  static String registerCardanoDatabaseSignatureBody(
-      long epoch,
-      long immutableFileNumber,
+  static String entityTypeCardanoDatabaseJson(long epoch, long immutableFileNumber) {
+    return "{\"CardanoDatabase\":{\"epoch\":"
+        + epoch
+        + ",\"immutable_file_number\":"
+        + immutableFileNumber
+        + "}}";
+  }
+
+  /**
+   * The {@code entity_type} beacon of a {@code MithrilStakeDistribution} signed entity: {@code
+   * {"MithrilStakeDistribution":E}} — the beacon is just the epoch (a <b>bare integer</b>, not an
+   * object), because the entity's only coordinate is the epoch ({@code SignedEntityType::
+   * MithrilStakeDistribution(Epoch)}; {@code Epoch} is a transparent {@code u64}, so serde emits
+   * the number directly — {@code openapi.yaml} example {@code {"MithrilStakeDistribution": 246}} @
+   * {@code e5f3c86b}). No {@code immutable_file_number}, so no S2 immutable digest is needed — this
+   * is the snapshot-friendly path.
+   */
+  static String entityTypeMithrilStakeDistributionJson(long epoch) {
+    return "{\"MithrilStakeDistribution\":" + epoch + "}";
+  }
+
+  /**
+   * The {@code POST /register-signatures} body ({@code RegisterSignatureMessageHttp}) for an
+   * arbitrary {@code entityTypeJson} beacon, fields in serde declaration order: {@code
+   * entity_type}, {@code party_id}, {@code signature} (hex-of-JSON single-sig), {@code indexes}
+   * (won lottery indexes), {@code signed_message} (the {@link ProtocolMessage#computeHash()} hex).
+   * Shared by every signable entity — only the {@code entity_type} beacon differs (see {@link
+   * #entityTypeCardanoDatabaseJson}/{@link #entityTypeMithrilStakeDistributionJson}).
+   */
+  static String registerSignatureBody(
+      String entityTypeJson,
       String partyId,
       byte[] sigma48,
       long[] wonIndexes,
       long signerIndex,
       String signedMessageHex) {
-    String entityType =
-        "{\"CardanoDatabase\":{\"epoch\":"
-            + epoch
-            + ",\"immutable_file_number\":"
-            + immutableFileNumber
-            + "}}";
     return "{\"entity_type\":"
-        + entityType
+        + entityTypeJson
         + ",\"party_id\":"
         + jsonString(partyId)
         + ",\"signature\":"
@@ -312,6 +334,43 @@ final class MithrilSignerWire {
         + ",\"signed_message\":"
         + jsonString(signedMessageHex)
         + "}";
+  }
+
+  /** The {@code /register-signatures} body for a {@code CardanoDatabase} beacon. */
+  static String registerCardanoDatabaseSignatureBody(
+      long epoch,
+      long immutableFileNumber,
+      String partyId,
+      byte[] sigma48,
+      long[] wonIndexes,
+      long signerIndex,
+      String signedMessageHex) {
+    return registerSignatureBody(
+        entityTypeCardanoDatabaseJson(epoch, immutableFileNumber),
+        partyId,
+        sigma48,
+        wonIndexes,
+        signerIndex,
+        signedMessageHex);
+  }
+
+  /**
+   * The {@code /register-signatures} body for a {@code MithrilStakeDistribution} beacon (epoch).
+   */
+  static String registerMithrilStakeDistributionSignatureBody(
+      long epoch,
+      String partyId,
+      byte[] sigma48,
+      long[] wonIndexes,
+      long signerIndex,
+      String signedMessageHex) {
+    return registerSignatureBody(
+        entityTypeMithrilStakeDistributionJson(epoch),
+        partyId,
+        sigma48,
+        wonIndexes,
+        signerIndex,
+        signedMessageHex);
   }
 
   // ===========================================================================

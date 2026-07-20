@@ -22,12 +22,19 @@ import java.util.List;
 import java.util.Optional;
 
 /**
- * The Mithril STM <b>single-signature</b> produce pipeline for a {@code CardanoDatabase} beacon
- * (design phase S4, {@code lode/plan/bean-native-mithril.md} §4). Pure and side-effect-free — it
- * takes the beacon, the protocol message, the epoch's registered signer set and this signer's key,
- * and returns the {@code /register-signatures} body if the lottery is won (or empty if lost). This
- * is the offline closed loop's core: everything it produces is verifiable by bean's own {@link
+ * The Mithril STM <b>single-signature</b> produce pipeline (design phase S4, {@code
+ * lode/plan/bean-native-mithril.md} §4). Pure and side-effect-free — it takes the entity's {@code
+ * entity_type} beacon, the protocol message, the epoch's registered signer set and this signer's
+ * key, and returns the {@code /register-signatures} body if the lottery is won (or empty if lost).
+ * This is the offline closed loop's core: everything it produces is verifiable by bean's own {@link
  * MithrilBls#verify} + {@link Lottery} at the exact preimage the aggregator would use.
+ *
+ * <p><b>Entity-agnostic.</b> The lottery, AVK, single signature and {@code signer_index} are
+ * identical for every signed entity; entities differ only in (a) their {@link ProtocolMessage}
+ * content and (b) their {@code entity_type} beacon. Two message builders cover bean's targets:
+ * {@link #cardanoDatabaseMessage} (seed parts + the {@code cardano_database_merkle_root} — needs a
+ * from-genesis immutable digest, S2) and {@link #mithrilStakeDistributionMessage} (the seed parts
+ * <b>only</b> — no digest, so it works on a snapshot-bootstrapped store).
  *
  * <p>The signed preimage is {@code protocolMessage.computeHash()} (an ASCII hex string, the
  * certificate's {@code signed_message}) concatenated with the AVK Merkle {@code root} — exactly the
@@ -51,27 +58,57 @@ final class MithrilSingleSignature {
       String cardanoDatabaseMerkleRoot,
       String nextAggregateVerificationKey,
       String nextProtocolParametersJson) {
-    EnumMap<ProtocolMessage.PartKey, String> parts = new EnumMap<>(ProtocolMessage.PartKey.class);
-    parts.put(
-        ProtocolMessage.PartKey.NEXT_AGGREGATE_VERIFICATION_KEY, nextAggregateVerificationKey);
-    parts.put(ProtocolMessage.PartKey.NEXT_PROTOCOL_PARAMETERS, nextProtocolParametersJson);
-    parts.put(ProtocolMessage.PartKey.CURRENT_EPOCH, Long.toString(currentEpoch));
+    EnumMap<ProtocolMessage.PartKey, String> parts =
+        seedParts(currentEpoch, nextAggregateVerificationKey, nextProtocolParametersJson);
     parts.put(ProtocolMessage.PartKey.CARDANO_DATABASE_MERKLE_ROOT, cardanoDatabaseMerkleRoot);
     return new ProtocolMessage(parts);
   }
 
   /**
-   * Run the STM lottery for {@code beacon}'s {@code protocolMessage} and, if won, produce the
-   * {@code /register-signatures} body. Returns empty on {@code LotteryLost} (this signer won no
-   * index this round — the normal case for a minority-stake signer on a given beacon).
+   * Build the {@code MithrilStakeDistribution} protocol message. Upstream {@code
+   * MithrilStakeDistributionSignableBuilder::compute_protocol_message} returns {@code
+   * ProtocolMessage::new()} — an <b>empty</b> entity part ({@code
+   * signable_builder/mithril_stake_distribution.rs} @ {@code e5f3c86b}) — so the whole message is
+   * exactly the seed parts the seed builder injects into every message ({@code
+   * signable_seed_builder.rs}): {@code next_aggregate_verification_key}, {@code
+   * next_protocol_parameters}, {@code current_epoch}. There is <b>no immutable-file digest</b>,
+   * which is precisely why a Mithril-snapshot-bootstrapped node can sign this entity (it has σ —
+   * hence the AVK — but not a from-genesis {@code ImmutableDb} to fold into a {@code
+   * CardanoDatabase} root).
+   */
+  static ProtocolMessage mithrilStakeDistributionMessage(
+      long currentEpoch, String nextAggregateVerificationKey, String nextProtocolParametersJson) {
+    return new ProtocolMessage(
+        seedParts(currentEpoch, nextAggregateVerificationKey, nextProtocolParametersJson));
+  }
+
+  /** The three common seed parts every message carries (the seed builder's output). */
+  private static EnumMap<ProtocolMessage.PartKey, String> seedParts(
+      long currentEpoch, String nextAggregateVerificationKey, String nextProtocolParametersJson) {
+    EnumMap<ProtocolMessage.PartKey, String> parts = new EnumMap<>(ProtocolMessage.PartKey.class);
+    parts.put(
+        ProtocolMessage.PartKey.NEXT_AGGREGATE_VERIFICATION_KEY, nextAggregateVerificationKey);
+    parts.put(ProtocolMessage.PartKey.NEXT_PROTOCOL_PARAMETERS, nextProtocolParametersJson);
+    parts.put(ProtocolMessage.PartKey.CURRENT_EPOCH, Long.toString(currentEpoch));
+    return parts;
+  }
+
+  /**
+   * Run the STM lottery for {@code protocolMessage} and, if won, produce the {@code
+   * /register-signatures} body for the given {@code entityTypeJson} beacon (see {@link
+   * MithrilSignerWire#entityTypeCardanoDatabaseJson}/{@link
+   * MithrilSignerWire#entityTypeMithrilStakeDistributionJson}). Returns empty on {@code
+   * LotteryLost} (this signer won no index this round — the normal case for a minority-stake signer
+   * on a given beacon).
    *
+   * @param entityTypeJson the {@code entity_type} beacon JSON this signature is for
    * @param signerSet the epoch's full registered signer set (each party's {@code vk96} + stake),
    *     including this signer — the AVK is built over it and the signer's index/stake read from it.
    * @param ownVk96 this signer's 96-byte concatenation verification key (locates it in the set)
    * @param blsSecretKey this signer's 32-byte Mithril BLS secret key for the epoch
    */
   static Optional<String> build(
-      MithrilBeacon beacon,
+      String entityTypeJson,
       ProtocolMessage protocolMessage,
       List<MithrilAvk.Party> signerSet,
       byte[] ownVk96,
@@ -93,9 +130,8 @@ final class MithrilSingleSignature {
     }
     MithrilBls.SingleSignature signature = maybe.get();
     String body =
-        MithrilSignerWire.registerCardanoDatabaseSignatureBody(
-            beacon.epoch(),
-            beacon.immutableFileNumber(),
+        MithrilSignerWire.registerSignatureBody(
+            entityTypeJson,
             partyId,
             signature.sigma(),
             signature.wonIndexes(),
