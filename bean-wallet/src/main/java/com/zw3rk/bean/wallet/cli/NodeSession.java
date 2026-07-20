@@ -18,6 +18,7 @@ package com.zw3rk.bean.wallet.cli;
 
 import com.zw3rk.bean.wallet.core.CoinSelector;
 import com.zw3rk.bean.wallet.core.ProtocolParams;
+import com.zw3rk.bean.wallet.core.StakeInfo;
 import java.util.List;
 import java.util.Optional;
 
@@ -39,6 +40,15 @@ public interface NodeSession extends AutoCloseable {
    * rejected on-chain, not caught at build time) and instead require an explicit {@code --fee}.
    */
   Optional<ProtocolParams> protocolParams();
+
+  /**
+   * Reward balance + delegation for a set of stake-credential key hashes (28 bytes each), queried
+   * in <b>one</b> {@code GetFilteredDelegationsAndRewardAccounts} (LSQ tag 10) round trip. Returns
+   * one {@link StakeInfo} per input hash, in the same order; a credential absent from the node's
+   * reply (unregistered, undelegated) maps to {@link StakeInfo#UNREGISTERED} rather than an error —
+   * callers must not treat that as a query failure.
+   */
+  List<StakeInfo> stakeInfo(List<byte[]> stakeKeyHashes);
 
   /** Submit a full signed transaction (Conway 4-element wire form); never throws on reject. */
   SubmitResult submit(byte[] fullTx);

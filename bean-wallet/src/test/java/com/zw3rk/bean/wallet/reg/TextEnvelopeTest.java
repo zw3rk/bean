@@ -54,6 +54,31 @@ class TextEnvelopeTest {
   }
 
   @Test
+  void reads_ed25519_verification_key_from_text_envelope(@TempDir Path dir) throws IOException {
+    Path vkey = dir.resolve("stake.vkey");
+    Files.writeString(
+        vkey,
+        "{\n  \"type\": \"StakeVerificationKeyShelley_ed25519\",\n"
+            + "  \"description\": \"Stake Verification Key\",\n"
+            + "  \"cborHex\": \"5820"
+            + SEED_HEX
+            + "\"\n}\n");
+
+    byte[] key = TextEnvelope.ed25519VerificationKey(vkey);
+    assertArrayEquals(HEX.parseHex(SEED_HEX), key);
+  }
+
+  @Test
+  void rejects_a_wrong_length_verification_key(@TempDir Path dir) throws IOException {
+    Path vkey = dir.resolve("bad.vkey");
+    Files.writeString(
+        vkey,
+        "{\"type\":\"StakeVerificationKeyShelley_ed25519\",\"description\":\"\","
+            + "\"cborHex\":\"4400112233\"}"); // a 4-byte string, not 32
+    assertThrows(IOException.class, () -> TextEnvelope.ed25519VerificationKey(vkey));
+  }
+
+  @Test
   void reads_raw_certificate_cbor(@TempDir Path dir) throws IOException {
     Path cert = dir.resolve("pool-reg.cert");
     String certHex = "83028200581c" + "aa".repeat(28) + "581c" + "bb".repeat(28);

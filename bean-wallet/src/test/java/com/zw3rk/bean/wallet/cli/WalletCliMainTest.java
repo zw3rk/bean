@@ -25,6 +25,7 @@ import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.wallet.core.AddressBuilder;
 import com.zw3rk.bean.wallet.core.CoinSelector;
 import com.zw3rk.bean.wallet.core.ProtocolParams;
+import com.zw3rk.bean.wallet.core.StakeInfo;
 import com.zw3rk.bean.wallet.core.TransactionBuilder;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
@@ -34,7 +35,9 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -90,6 +93,15 @@ class WalletCliMainTest {
             new ProtocolParams(
                 TransactionBuilder.DEFAULT_MIN_FEE_A, TransactionBuilder.DEFAULT_MIN_FEE_B));
 
+    /**
+     * Canned stake info, keyed by hex-encoded 28-byte credential hash; a hash absent here answers
+     * {@link StakeInfo#UNREGISTERED}, mirroring the real node's "absent = unregistered" contract.
+     */
+    Map<String, StakeInfo> staked = new LinkedHashMap<>();
+
+    /** Every {@code stakeInfo} call's argument, recorded so tests can assert "one call only". */
+    final List<List<byte[]>> stakeInfoCalls = new ArrayList<>();
+
     FakeSession(List<CoinSelector.Utxo> utxos) {
       this.utxos = utxos;
     }
@@ -102,6 +114,16 @@ class WalletCliMainTest {
     @Override
     public Optional<ProtocolParams> protocolParams() {
       return pparams;
+    }
+
+    @Override
+    public List<StakeInfo> stakeInfo(List<byte[]> stakeKeyHashes) {
+      stakeInfoCalls.add(stakeKeyHashes);
+      List<StakeInfo> out = new ArrayList<>(stakeKeyHashes.size());
+      for (byte[] hash : stakeKeyHashes) {
+        out.add(staked.getOrDefault(HEX.formatHex(hash), StakeInfo.UNREGISTERED));
+      }
+      return out;
     }
 
     @Override
@@ -689,6 +711,11 @@ class WalletCliMainTest {
               }
 
               @Override
+              public List<StakeInfo> stakeInfo(List<byte[]> stakeKeyHashes) {
+                throw new AssertionError("balance must never query stake info");
+              }
+
+              @Override
               public NodeSession.SubmitResult submit(byte[] fullTx) {
                 throw new AssertionError("balance must never submit");
               }
@@ -813,6 +840,10 @@ class WalletCliMainTest {
     assertEquals(1, r.exit());
     assertTrue(r.err().contains("address"), r.err());
   }
+
+  // --- rewards --- see WalletCliMainRewardsTest (split out to keep this file's size in check;
+  // rewards shares no fixtures — FakeSession's stakeInfo() above exists only for interface
+  // compliance, unused by the tests here).
 
   // --- pool namespace ---
 

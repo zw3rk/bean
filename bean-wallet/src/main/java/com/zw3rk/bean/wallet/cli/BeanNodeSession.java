@@ -24,12 +24,17 @@ import com.zw3rk.bean.network.protocols.localtxsubmission.LocalTxSubmissionMessa
 import com.zw3rk.bean.wallet.core.CoinSelector;
 import com.zw3rk.bean.wallet.core.ProtocolParams;
 import com.zw3rk.bean.wallet.core.ProtocolParamsParser;
+import com.zw3rk.bean.wallet.core.StakeInfo;
+import com.zw3rk.bean.wallet.core.StakeInfoParser;
 import com.zw3rk.bean.wallet.core.UtxoParser;
 import com.zw3rk.bean.wallet.node.BeanConnection;
 import com.zw3rk.bean.wallet.node.LocalStateQueryClient;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -42,6 +47,7 @@ import java.util.logging.Logger;
 public final class BeanNodeSession implements NodeSession {
 
   private static final Logger LOG = Logger.getLogger(BeanNodeSession.class.getName());
+  private static final HexFormat HEX = HexFormat.of();
 
   private final BeanConnection conn;
   private final LocalStateQueryClient query;
@@ -78,6 +84,35 @@ public final class BeanNodeSession implements NodeSession {
       LOG.log(Level.FINE, "protocol-parameters query unavailable", e);
       return Optional.empty();
     }
+  }
+
+  @Override
+  public List<StakeInfo> stakeInfo(List<byte[]> stakeKeyHashes) {
+    byte[] result =
+        query.query(
+            LocalStateQueryClient.getDelegationsAndRewardsQuery(credentialSetCbor(stakeKeyHashes)));
+    Map<String, StakeInfo> byHash = StakeInfoParser.parse(result);
+    List<StakeInfo> out = new ArrayList<>(stakeKeyHashes.size());
+    for (byte[] hash : stakeKeyHashes) {
+      out.add(byHash.getOrDefault(HEX.formatHex(hash), StakeInfo.UNREGISTERED));
+    }
+    return out;
+  }
+
+  /**
+   * The {@code Set (Credential Staking)} query argument: a bare (untagged) array of {@code [0,
+   * hash28]} key-hash credentials, in input order. No {@code 258} set tag and no canonical sort —
+   * {@code GetFilteredDelegationsAndRewardAccounts} goes through the era-versioned decode path,
+   * which tolerates both (see {@link LocalStateQueryClient#getDelegationsAndRewardsQuery}); this
+   * mirrors {@link #utxosAt}'s bare address-set argument rather than reimplementing the stricter
+   * cbor-sets-spec encoder node-app's server side uses for other staking queries.
+   */
+  private static byte[] credentialSetCbor(List<byte[]> stakeKeyHashes) {
+    CborWriter w = new CborWriter().writeArrayHeader(stakeKeyHashes.size());
+    for (byte[] hash : stakeKeyHashes) {
+      w.writeArrayHeader(2).writeUInt(0).writeBytes(hash); // credType 0 = key hash
+    }
+    return w.toByteArray();
   }
 
   @Override

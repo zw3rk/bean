@@ -16,20 +16,24 @@
  */
 package com.zw3rk.bean.wallet.core;
 
+import java.util.Arrays;
+
 /**
  * Constructs Cardano Shelley addresses from key hashes per CIP-0019.
  *
  * <p>Address structure:
+ *
  * <pre>
  *   1 byte header: type (4 bits) | network tag (4 bits)
  *   variable-length payload depending on type
  * </pre>
  *
  * Supported address types:
+ *
  * <ul>
- *   <li>0 — base: payment key hash + stake key hash delegation</li>
- *   <li>6 — enterprise: payment key hash only (no delegation)</li>
- *   <li>14 — stake/reward: stake key hash (no payment)</li>
+ *   <li>0 — base: payment key hash + stake key hash delegation
+ *   <li>6 — enterprise: payment key hash only (no delegation)
+ *   <li>14 — stake/reward: stake key hash (no payment)
  * </ul>
  */
 public final class AddressBuilder {
@@ -38,15 +42,18 @@ public final class AddressBuilder {
 
   /** Address type constants. */
   private static final int TYPE_BASE = 0;
+
   private static final int TYPE_ENTERPRISE = 6;
   private static final int TYPE_STAKE = 14;
 
   /** Network tags. */
   public static final int NETWORK_MAINNET = 0x1;
+
   public static final int NETWORK_TESTNET = 0x0;
 
   /** Bech32 human-readable prefixes. */
   private static final String PREFIX_ADDR_MAINNET = "addr";
+
   private static final String PREFIX_ADDR_TESTNET = "addr_test";
   private static final String PREFIX_STAKE_MAINNET = "stake";
   private static final String PREFIX_STAKE_TESTNET = "stake_test";
@@ -72,13 +79,10 @@ public final class AddressBuilder {
     System.arraycopy(paymentKeyHash, 0, payload, 1, 28);
     System.arraycopy(stakeKeyHash, 0, payload, 29, 28);
     return Bech32.encode(
-        networkTag == NETWORK_MAINNET ? PREFIX_ADDR_MAINNET : PREFIX_ADDR_TESTNET,
-        payload);
+        networkTag == NETWORK_MAINNET ? PREFIX_ADDR_MAINNET : PREFIX_ADDR_TESTNET, payload);
   }
 
-  /**
-   * Build an enterprise address (type 6) — payment key hash only, no delegation.
-   */
+  /** Build an enterprise address (type 6) — payment key hash only, no delegation. */
   public static String buildEnterpriseAddress(byte[] paymentKeyHash, int networkTag) {
     if (paymentKeyHash.length != 28) {
       throw new IllegalArgumentException("payment key hash must be 28 bytes (Blake2b-224)");
@@ -88,13 +92,10 @@ public final class AddressBuilder {
     payload[0] = header;
     System.arraycopy(paymentKeyHash, 0, payload, 1, 28);
     return Bech32.encode(
-        networkTag == NETWORK_MAINNET ? PREFIX_ADDR_MAINNET : PREFIX_ADDR_TESTNET,
-        payload);
+        networkTag == NETWORK_MAINNET ? PREFIX_ADDR_MAINNET : PREFIX_ADDR_TESTNET, payload);
   }
 
-  /**
-   * Build a stake/reward address (type 14).
-   */
+  /** Build a stake/reward address (type 14). */
   public static String buildStakeAddress(byte[] stakeKeyHash, int networkTag) {
     if (stakeKeyHash.length != 28) {
       throw new IllegalArgumentException("stake key hash must be 28 bytes (Blake2b-224)");
@@ -104,7 +105,34 @@ public final class AddressBuilder {
     payload[0] = header;
     System.arraycopy(stakeKeyHash, 0, payload, 1, 28);
     return Bech32.encode(
-        networkTag == NETWORK_MAINNET ? PREFIX_STAKE_MAINNET : PREFIX_STAKE_TESTNET,
-        payload);
+        networkTag == NETWORK_MAINNET ? PREFIX_STAKE_MAINNET : PREFIX_STAKE_TESTNET, payload);
+  }
+
+  /**
+   * Extract the 28-byte stake key hash (the credential) from a decoded stake/reward address payload
+   * (CIP-0019 type 14 — {@code stake}/{@code stake_test} bech32; the inverse of {@link
+   * #buildStakeAddress}). Used by the {@code rewards} CLI verb to turn a {@code --stake-addr} into
+   * the credential the {@code GetFilteredDelegationsAndRewardAccounts} query needs.
+   *
+   * <p>Only the key-hash form (type 14) is supported — a script-hash reward address (type 15) or
+   * any non-stake address throws, naming the type found, rather than silently truncating garbage.
+   *
+   * @param addressPayload the raw (Bech32-decoded) address bytes, header byte included
+   */
+  public static byte[] decodeStakeKeyHash(byte[] addressPayload) {
+    if (addressPayload == null || addressPayload.length != 29) {
+      throw new IllegalArgumentException(
+          "not a stake/reward address: expected a 29-byte payload, got "
+              + (addressPayload == null ? "null" : addressPayload.length + " bytes"));
+    }
+    int type = (addressPayload[0] >> 4) & 0xF;
+    if (type != TYPE_STAKE) {
+      throw new IllegalArgumentException(
+          "not a stake/reward address (CIP-19 type "
+              + type
+              + ", expected 14 — a key-hash stake"
+              + " credential)");
+    }
+    return Arrays.copyOfRange(addressPayload, 1, 29);
   }
 }

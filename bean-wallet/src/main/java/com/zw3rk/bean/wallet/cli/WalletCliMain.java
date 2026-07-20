@@ -16,9 +16,12 @@
  */
 package com.zw3rk.bean.wallet.cli;
 
+import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.wallet.core.AddressBuilder;
 import com.zw3rk.bean.wallet.core.Bech32;
 import com.zw3rk.bean.wallet.core.CoinSelector;
 import com.zw3rk.bean.wallet.core.ProtocolParams;
+import com.zw3rk.bean.wallet.core.StakeInfo;
 import com.zw3rk.bean.wallet.core.TxCborEncoder;
 import com.zw3rk.bean.wallet.reg.PoolRegMain;
 import com.zw3rk.bean.wallet.reg.TextEnvelope;
@@ -76,6 +79,8 @@ public final class WalletCliMain {
           command(rest, factory, out, err, WalletCliMain::braidUsage, WalletCliMain::braid);
       case "balance" ->
           command(rest, factory, out, err, WalletCliMain::balanceUsage, WalletCliMain::balance);
+      case "rewards" ->
+          command(rest, factory, out, err, WalletCliMain::rewardsUsage, WalletCliMain::rewards);
       case "pool" -> pool(rest, out, err);
       default -> {
         err.println("unknown subcommand: " + args[0]);
@@ -302,6 +307,63 @@ public final class WalletCliMain {
     }
   }
 
+  // --- rewards (P1-c: read-only stake-address-info over N2C tag 10) ---
+
+  /** One resolved stake credential: how the user named it, plus the 28-byte key hash queried. */
+  private record StakeCred(String label, byte[] keyHash) {}
+
+  private static int rewards(CliArgs a, NodeSessionFactory factory, PrintStream out)
+      throws Exception {
+    Path socket = Path.of(a.require("--socket"));
+    long magic = a.longValue("--magic");
+
+    // Decode (and so validate) every credential up front — before opening the node connection —
+    // matching send/braid/balance's decode-before-connect discipline: a bad input anywhere in the
+    // list fails fast, with no partial query issued.
+    List<StakeCred> creds = new ArrayList<>();
+    for (String bech32 : a.values("--stake-addr")) {
+      creds.add(new StakeCred(bech32, stakeKeyHashFromBech32("--stake-addr", bech32)));
+    }
+    String stakeAddrFile = a.value("--stake-addr-file", null);
+    if (stakeAddrFile != null) {
+      for (String bech32 : readAddrFile(Path.of(stakeAddrFile))) {
+        creds.add(new StakeCred(bech32, stakeKeyHashFromBech32("--stake-addr-file", bech32)));
+      }
+    }
+    for (String vkeyPath : a.values("--stake-vkey")) {
+      byte[] vkey = TextEnvelope.ed25519VerificationKey(Path.of(vkeyPath));
+      creds.add(new StakeCred(vkeyPath, Blake2b.hash224(vkey)));
+    }
+    if (creds.isEmpty()) {
+      throw new IllegalArgumentException(
+          "at least one --stake-addr <bech32>, --stake-addr-file <path>, or --stake-vkey <file> is"
+              + " required");
+    }
+
+    try (NodeSession session = factory.connect(socket, magic)) {
+      // ONE query for every credential (tag 10 takes a whole set), not one round trip per cred.
+      List<StakeInfo> infos = session.stakeInfo(creds.stream().map(StakeCred::keyHash).toList());
+      long totalRewards = 0;
+      for (int i = 0; i < creds.size(); i++) {
+        StakeInfo info = infos.get(i);
+        out.printf(
+            "stake %s: reward %s  ·  delegated %s  ·  registered %s%n",
+            creds.get(i).label(),
+            ada(info.rewardLovelace()),
+            info.delegatedPoolHex().orElse("—"),
+            info.registered() ? "yes" : "no");
+        totalRewards += info.rewardLovelace();
+      }
+      out.printf("TOTAL %d account(s), rewards %s%n", creds.size(), ada(totalRewards));
+      return 0;
+    }
+  }
+
+  /** Decode a bech32 stake/reward address and extract its 28-byte key-hash credential. */
+  private static byte[] stakeKeyHashFromBech32(String flag, String bech32) {
+    return AddressBuilder.decodeStakeKeyHash(decodeAddr(flag, bech32));
+  }
+
   /**
    * Read bech32 addresses from a file, one per line; blank lines and {@code #}-comments skipped.
    */
@@ -386,6 +448,9 @@ public final class WalletCliMain {
     s.println("  bean-wallet balance --socket <p> --magic <n>");
     s.println("                     ( --addr <bech32> [--addr <bech32> ...] | --addr-file <p> )");
     s.println("                     [--utxos]");
+    s.println("  bean-wallet rewards --socket <p> --magic <n>");
+    s.println("                     ( --stake-addr <bech32> [...] | --stake-addr-file <p>");
+    s.println("                       | --stake-vkey <file> [...] )");
     s.println("  bean-wallet pool reregister <flags>   (see: pool reregister --help)");
     s.println();
     s.println("  <subcommand> --help for details. Exit: 0 ok, 1 usage/build error, 2 rejected.");
@@ -443,6 +508,39 @@ public final class WalletCliMain {
     s.println("  One node connection is opened for all addresses. Prints a per-address line");
     s.println("  ('addr <bech32>: <N> UTxO(s), total <ADA>') followed by a grand");
     s.println("  'TOTAL <M> address(es), <K> UTxO(s), <ADA>' line.");
+  }
+
+  private static void rewardsUsage(PrintStream s) {
+    s.println(
+        "bean-wallet rewards — query reward balance + delegation for one or more stake credentials"
+            + " over N2C");
+    s.println();
+    s.println("Usage: rewards --socket <path> --magic <n>");
+    s.println("               ( --stake-addr <bech32> [--stake-addr <bech32> ...]");
+    s.println("                 | --stake-addr-file <path>");
+    s.println("                 | --stake-vkey <file> [--stake-vkey <file> ...] )");
+    s.println();
+    s.println("  --socket <path>          node N2C unix socket");
+    s.println("  --magic <n>              network magic (preview 2, preprod 1, leios 164)");
+    s.println("  --stake-addr <bech32>    stake/reward address (repeatable — pass more than once)");
+    s.println("  --stake-addr-file <path> file of bech32 stake addresses, one per line");
+    s.println("                           (blank lines and '#' comments ignored)");
+    s.println("  --stake-vkey <file>      cardano-cli stake verification key (text envelope);");
+    s.println("                           the credential is its blake2b-224 hash (repeatable)");
+    s.println();
+    s.println("  At least one of --stake-addr / --stake-addr-file / --stake-vkey is required;");
+    s.println("  they may be combined. One node connection queries every credential together");
+    s.println("  (LocalStateQuery tag 10, GetFilteredDelegationsAndRewardAccounts). Prints a");
+    s.println("  per-credential line ('stake <label>: reward <ADA>  ·  delegated <poolIdHex|—>");
+    s.println("  ·  registered <yes|no>') followed by a grand 'TOTAL <M> account(s), rewards");
+    s.println("  <ADA>' line. An unregistered/undelegated credential is not an error — it reports");
+    s.println("  reward 0, delegated —, registered no.");
+    s.println();
+    s.println("  CAVEAT: on the snapshot-less (magic-164) path, the reward BALANCE reflects");
+    s.println("  bean's own from-genesis Dijkstra reward accounting, unverified against an");
+    s.println("  external oracle on Dijkstra (no stock cardano-cli can query magic-164 at all).");
+    s.println("  Delegation and registered status are authoritative — they come from the tracked");
+    s.println("  delegation state, not the reward-accrual computation.");
   }
 
   private static void poolUsage(PrintStream s) {

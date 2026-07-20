@@ -16,19 +16,17 @@
  */
 package com.zw3rk.bean.wallet.node;
 
-import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.network.protocols.localstatequery.LocalStateQuery;
 import com.zw3rk.bean.network.protocols.localstatequery.LocalStateQueryMessage;
-import java.lang.foreign.MemorySegment;
 import java.util.logging.Logger;
 
 /**
- * Stateful client for the LocalStateQuery mini-protocol (N2C protocol 7).
- * Supports multiple queries per Acquire cycle without sending Done prematurely.
+ * Stateful client for the LocalStateQuery mini-protocol (N2C protocol 7). Supports multiple queries
+ * per Acquire cycle without sending Done prematurely.
  *
  * <p>Flow: acquire → (query → result → release → re-acquire)* → done
  */
@@ -54,8 +52,7 @@ public final class LocalStateQueryClient implements AutoCloseable {
   }
 
   /**
-   * Send a query and return the raw result bytes.
-   * Re-acquires automatically if we were released.
+   * Send a query and return the raw result bytes. Re-acquires automatically if we were released.
    */
   public byte[] query(byte[] queryCbor) {
     LOG.fine(() -> String.format("sending query (%d bytes)...", queryCbor.length));
@@ -96,20 +93,50 @@ public final class LocalStateQueryClient implements AutoCloseable {
 
   public static byte[] getCurrentPParamsQuery() {
     return new CborWriter()
-        .writeArrayHeader(2).writeUInt(0)
-        .writeArrayHeader(2).writeUInt(0)
-        .writeArrayHeader(2).writeUInt(Era.CONWAY.telescopeIndex()) // QueryIfCurrent era index
-        .writeArrayHeader(1).writeUInt(3)
+        .writeArrayHeader(2)
+        .writeUInt(0)
+        .writeArrayHeader(2)
+        .writeUInt(0)
+        .writeArrayHeader(2)
+        .writeUInt(Era.CONWAY.telescopeIndex()) // QueryIfCurrent era index
+        .writeArrayHeader(1)
+        .writeUInt(3)
         .toByteArray();
   }
 
   public static byte[] getUtxoByAddressQuery(byte[] addrSetCbor) {
     return new CborWriter()
-        .writeArrayHeader(2).writeUInt(0)
-        .writeArrayHeader(2).writeUInt(0)
-        .writeArrayHeader(2).writeUInt(Era.CONWAY.telescopeIndex()) // QueryIfCurrent era index
-        .writeArrayHeader(2).writeUInt(6) // GetUTxOByAddress query tag (not an era index)
+        .writeArrayHeader(2)
+        .writeUInt(0)
+        .writeArrayHeader(2)
+        .writeUInt(0)
+        .writeArrayHeader(2)
+        .writeUInt(Era.CONWAY.telescopeIndex()) // QueryIfCurrent era index
+        .writeArrayHeader(2)
+        .writeUInt(6) // GetUTxOByAddress query tag (not an era index)
         .writeEncoded(addrSetCbor)
+        .toByteArray();
+  }
+
+  /**
+   * {@code GetFilteredDelegationsAndRewardAccounts} (LSQ tag 10 — {@code query
+   * stake-address-info}): reward balance + delegated pool for a set of stake credentials. {@code
+   * stakeCredSetCbor} is the pre-encoded {@code Set (Credential Staking)} argument (see {@code
+   * BeanNodeSession.credentialSetCbor}); the era-versioned decode path this query goes through
+   * tolerates a bare (untagged) array, unlike the strict cbor-sets-spec queries (GetStakePoolParams
+   * etc.) — {@code node-app}'s {@code StakingLsqQueries.credentialSet} javadoc.
+   */
+  public static byte[] getDelegationsAndRewardsQuery(byte[] stakeCredSetCbor) {
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeUInt(0)
+        .writeArrayHeader(2)
+        .writeUInt(0)
+        .writeArrayHeader(2)
+        .writeUInt(Era.CONWAY.telescopeIndex()) // QueryIfCurrent era index
+        .writeArrayHeader(2)
+        .writeUInt(10) // GetFilteredDelegationsAndRewardAccounts query tag
+        .writeEncoded(stakeCredSetCbor)
         .toByteArray();
   }
 }

@@ -65,13 +65,30 @@ public final class TextEnvelope {
    * 32 bytes so a malformed / extended-key file fails loudly rather than signing with garbage.
    */
   public static byte[] ed25519SecretKey(Path skeyFile) throws IOException {
-    byte[] cbor = cborBytes(skeyFile);
+    return raw32(skeyFile, "secret key");
+  }
+
+  /**
+   * The 32-byte ed25519 public key from a cardano-cli verification-key file (e.g. a {@code
+   * stake.vkey}). Same text-envelope / CBOR-byte-string shape as {@link #ed25519SecretKey} —
+   * cardano-cli wraps signing and verification keys identically, only the JSON {@code type} field
+   * differs (unchecked here, matching {@link #ed25519SecretKey}'s existing behaviour). Used by the
+   * {@code rewards} CLI verb's {@code --stake-vkey}: hash the returned key with {@code
+   * Blake2b.hash224} to get the stake credential.
+   */
+  public static byte[] ed25519VerificationKey(Path vkeyFile) throws IOException {
+    return raw32(vkeyFile, "verification key");
+  }
+
+  /** Shared body for {@link #ed25519SecretKey} / {@link #ed25519VerificationKey}. */
+  private static byte[] raw32(Path file, String what) throws IOException {
+    byte[] cbor = cborBytes(file);
     CborReader r = new CborReader(MemorySegment.ofArray(cbor));
-    byte[] seed = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
-    if (seed.length != 32) {
+    byte[] key = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    if (key.length != 32) {
       throw new IOException(
-          "expected a 32-byte ed25519 secret key in " + skeyFile + ", got " + seed.length);
+          "expected a 32-byte ed25519 " + what + " in " + file + ", got " + key.length);
     }
-    return seed;
+    return key;
   }
 }
