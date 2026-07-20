@@ -18,13 +18,14 @@ package com.zw3rk.bean.node.localclient;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.network.protocols.localstatequery.LocalStateQueryHandler;
 import com.zw3rk.bean.node.EpochSchedule;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
-import java.time.LocalDate;
+import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.util.Optional;
@@ -54,9 +55,9 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
   private static final int CONWAY_ERA_INDEX = Era.CONWAY.telescopeIndex();
 
   /**
-   * Dijkstra's index in the era telescope (7). Dijkstra reuses the Conway ledger-query surface — the
-   * inner Shelley queries are identical — so the only wire difference for a staking query is the era
-   * index in the {@code QueryIfCurrent} envelope. We serve era 7 alongside Conway (#99).
+   * Dijkstra's index in the era telescope (7). Dijkstra reuses the Conway ledger-query surface —
+   * the inner Shelley queries are identical — so the only wire difference for a staking query is
+   * the era index in the {@code QueryIfCurrent} envelope. We serve era 7 alongside Conway (#99).
    */
   private static final int DIJKSTRA_ERA_INDEX = Era.DIJKSTRA.telescopeIndex();
 
@@ -370,27 +371,35 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
 
   /**
    * {@code SystemStart} = {@code toCBOR UTCTime} = {@code [year, dayOfYear, picosecondsOfDay]}
-   * (cardano-binary). Network system starts are midnight UTC (picoseconds 0).
+   * (cardano-binary) — the network's genesis instant.
+   *
+   * <p>Reuses {@link SlotTime#forNetwork} (via {@link EpochSchedule#networkName}, the same
+   * magic→network mapping {@link #interpreter} uses for the era history) instead of a second,
+   * independently hand-rolled genesis-date table. That second table used to be wrong two ways: (1)
+   * it dropped every network's time-of-day, understating Mainnet's real Byron genesis (per
+   * cardano-node's {@code mainnet-byron-genesis.json}, {@code 2017-09-23T21:44:51Z}) by 21h44m51s,
+   * which keeps {@code cardano-cli query tip}'s client-computed {@code syncProgress} (a wall-clock
+   * ratio built from this reply + {@link #interpreter}) from ever reading a clean 100.00 at tip;
+   * (2) on PreProd it used {@code 2022-06-21T00:00:00Z} — the Byron→Shelley <em>transition</em>
+   * instant (absolute slot 86,400) — as if it were genesis, 20 days / 1,728,000s after the real
+   * PreProd genesis {@code 2022-06-01T00:00:00Z}. Preview genuinely starts at midnight UTC with no
+   * Byron prefix, so it is unaffected. See {@code Regression_n2c_syncprogress_byron_prefix}.
    */
   private byte[] systemStart() {
-    LocalDate start = systemStartDate();
+    ZonedDateTime start =
+        Instant.ofEpochMilli(
+                SlotTime.forNetwork(EpochSchedule.networkName(networkMagic))
+                    .systemStartMs())
+            .atZone(ZoneOffset.UTC);
+    // picosecondsOfDay: exact for a millisecond-precision instant (ns are a multiple of 1e6, so the
+    // ns→ps multiply below never loses precision).
+    long picosecondsOfDay = start.toLocalTime().toNanoOfDay() * 1_000L;
     return new CborWriter()
         .writeArrayHeader(3)
         .writeUInt(start.getYear())
         .writeUInt(start.getDayOfYear())
-        .writeUInt(0)
+        .writeUInt(picosecondsOfDay)
         .toByteArray();
-  }
-
-  private LocalDate systemStartDate() {
-    // The genesis system start per network (midnight UTC); Preview is the default.
-    ZonedDateTime z =
-        switch ((int) networkMagic) {
-          case 1 -> ZonedDateTime.of(2022, 6, 21, 0, 0, 0, 0, ZoneOffset.UTC); // Preprod
-          case 764824073 -> ZonedDateTime.of(2017, 9, 23, 0, 0, 0, 0, ZoneOffset.UTC); // Mainnet
-          default -> ZonedDateTime.of(2022, 10, 25, 0, 0, 0, 0, ZoneOffset.UTC); // Preview
-        };
-    return z.toLocalDate();
   }
 
   /**
@@ -422,10 +431,9 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
 
   /**
    * {@code Interpreter} = {@code Summary} = a list of {@code EraSummary}, per-network, so {@code
-   * cardano-cli} maps the tip slot to the <b>correct epoch</b>. {@code cardano-cli} finds the era
-   * whose slot range contains the tip and computes {@code epoch = eraStartEpoch + (slot −
-   * eraStartSlot) / eraEpochSize} — so the epoch is fixed by the eras' slot/epoch bounds + epoch
-   * sizes (the {@code time} field only feeds wall-clock sync %).
+   * cardano-cli} maps the tip slot to the <b>correct epoch</b> (via slot/epoch bounds) and computes
+   * {@code syncProgress} (via the {@code time} field, {@code getProgress}/{@code slotToWallclock}
+   * in {@code Ouroboros.Consensus.HardFork.History.Qry}).
    *
    * <p>Networks with a Byron prefix (PreProd, Mainnet) need <b>two</b> eras: Byron (21600-slot
    * epochs of 20 s, from genesis) up to the Shelley boundary, then a Shelley-onward era (the
@@ -438,6 +446,16 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    *   EraSummary [ start Bound[time,slot,epoch], EraEnd (Bound | null), EraParams ]
    *   EraParams  [ epochSize, slotLengthMs, safeZone, genesisWindow ]
    * </pre>
+   *
+   * <p><b>Unit note (Bound.time is SECONDS, not ms):</b> a {@code Bound}'s {@code time} field is a
+   * {@code RelativeTime}, whose {@code cardano-slotting} CBOR instance encodes {@code
+   * nominalDiffTimeToSeconds} — i.e. <b>seconds</b> — unlike {@code EraParams.slotLength} (a {@code
+   * SlotLength}, encoded in <b>milliseconds</b>). Writing the Byron boundary's Bound.time in
+   * milliseconds (as this used to) inflates it 1000×, which makes {@code slotToWallclock}'s
+   * per-era-in-order search wrongly accept the <em>Byron</em> era (20 s/slot) for slots deep into
+   * Shelley — silently overstating a not-yet-synced node's elapsed time and making {@code
+   * syncProgress} misreport 100% while still catching up. See {@code
+   * Regression_n2c_syncprogress_byron_prefix}.
    */
   private byte[] interpreter() {
     EpochSchedule s = EpochSchedule.forMagic(networkMagic);
@@ -449,14 +467,14 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
       return w.toByteArray();
     }
     // PreProd / Mainnet: Byron prefix, then the Shelley-onward era. Byron slots are 20 s, so the
-    // boundary's relative time is shelleyFirstSlot × 20000 ms (kept consistent with slotLength).
-    long boundaryTimeMs = s.shelleyFirstSlot() * 20_000L;
-    long[] boundary = {boundaryTimeMs, s.shelleyFirstSlot(), s.shelleyFirstEpoch()};
+    // boundary's Bound.time — in SECONDS (see the unit note above) — is shelleyFirstSlot × 20.
+    long boundaryTimeSec = s.shelleyFirstSlot() * 20L;
+    long[] boundary = {boundaryTimeSec, s.shelleyFirstSlot(), s.shelleyFirstEpoch()};
     w.writeArrayHeader(2);
     writeEraSummary(w, 0, 0, 0, boundary, s.byronSlotsPerEpoch(), 20_000); // Byron
     writeEraSummary(
         w,
-        boundaryTimeMs,
+        boundaryTimeSec,
         s.shelleyFirstSlot(),
         s.shelleyFirstEpoch(),
         null,
@@ -465,7 +483,11 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     return w.toByteArray();
   }
 
-  /** Append one {@code EraSummary}; {@code end == null} means {@code EraUnbounded}. */
+  /**
+   * Append one {@code EraSummary}; {@code end == null} means {@code EraUnbounded}. {@code
+   * startTime}/{@code end[0]} are Bound.time in <b>seconds</b> (see the unit note on {@link
+   * #interpreter}); {@code slotLengthMs} is milliseconds.
+   */
   private static void writeEraSummary(
       CborWriter w,
       long startTime,

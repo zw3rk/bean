@@ -53,9 +53,11 @@ public record EpochSchedule(
       case "preview" -> new EpochSchedule(86_400, 0, 0, 86_400);
       // magic-164 "Musashi Dojo" Leios testnet: a from-genesis Praos net (no Byron prefix,
       // 86400-slot epochs from slot 0 — its shelley-genesis epochLength is 86400), so this equals
-      // fromGenesis(86400). A named case keeps the UNCONDITIONAL forNetwork(network) sites (e.g. the
+      // fromGenesis(86400). A named case keeps the UNCONDITIONAL forNetwork(network) sites (e.g.
+      // the
       // producer's LeadershipScheduleProvider, ProducerWiring:677) crash-free on --network leios;
-      // the B3 refactor dropping it is what wedged the from-genesis producer with "unknown network".
+      // the B3 refactor dropping it is what wedged the from-genesis producer with "unknown
+      // network".
       case "leios" -> new EpochSchedule(86_400, 0, 0, 86_400);
       default -> throw new IllegalArgumentException("unknown network: " + network);
     };
@@ -80,11 +82,13 @@ public record EpochSchedule(
 
   /**
    * The canonical network name for a network magic (Preprod=1, Mainnet=764824073, else Preview) —
-   * the single mapping {@link #forMagic} uses, also reused by the Mithril chain-observer beacon
-   * (the {@code network} field mithril's {@code CertificateMetadata}/beacon messages carry;
-   * {@code lode/research/mithril/bean-native-signer.md} §7.1) so the two call sites can never
-   * diverge. Does not distinguish leios (magic 164) from preview — matching {@link #forMagic}'s
-   * existing fallback (an established simplification, not new to this method).
+   * the single mapping {@link #forMagic} uses, also reused by the Mithril chain-observer beacon and
+   * by the N2C {@code GetSystemStart} reply (via {@link
+   * com.zw3rk.bean.ledger.conway.SlotTime#forNetwork}), so a magic always resolves to the
+   * same per-network epoch/time anchors and no call site hand-rolls a second, drifting magic switch
+   * (the drift class that put the wrong Byron genesis date in {@code
+   * LocalStateQueryDispatcher#systemStart}). Does not distinguish leios (magic 164) from preview —
+   * matching {@link #forMagic}'s existing fallback.
    */
   public static String networkName(long networkMagic) {
     return networkMagic == 1 ? "preprod" : networkMagic == 764824073L ? "mainnet" : "preview";
