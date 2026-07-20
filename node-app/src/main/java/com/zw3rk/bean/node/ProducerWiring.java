@@ -357,52 +357,67 @@ final class ProducerWiring {
   static final String PARTITION_VETO_PROP = "cardano.bean.forge.partitionVeto";
 
   /**
-   * Partition forge-veto flag: {@code -Dcardano.bean.forge.partitionVeto}. DEFAULT OFF — unset ⇒ no
-   * partition veto ever (byte-identical to today). Set at deploy via the leios launch flag once the
-   * signal is trusted (consistent with the default-OFF {@code event-driven-forge-veto}).
+   * Partition forge-veto mode from {@code -Dcardano.bean.forge.partitionVeto} — {@code
+   * off|monitor|enforce} (plus the legacy {@code true→enforce} / {@code false→off}). DEFAULT OFF —
+   * unset ⇒ no partition veto ever (byte-identical to today). Set at deploy via the leios launch
+   * flag: {@code monitor} first (soak the would-veto lines), then {@code enforce}.
    */
-  static boolean partitionVetoEnabled() {
-    return Boolean.getBoolean(PARTITION_VETO_PROP);
+  static ForgeSyncGate.PartitionVetoMode partitionVetoMode() {
+    return ForgeSyncGate.PartitionVetoMode.parse(System.getProperty(PARTITION_VETO_PROP));
   }
 
   /**
    * feat/partition-forge-veto: wrap the composed forgeable gate with the partition veto — the
-   * leader-only skip that fires when a network partition is CONFIRMED. Consulted <b>first</b> (a
+   * leader-only decision on a CONFIRMED network partition. Consulted <b>first</b> (in ENFORCE a
    * confirmed partition skips before any inner gate runs), so during a persistent partition bean
    * emits no solo block to be orphaned.
    *
    * <ul>
-   *   <li><b>{@code enabled=false}</b> (the default) ⇒ returns {@code inner} verbatim — byte-
-   *       identical to today, no partition veto ever (guardrail 1).
-   *   <li><b>enabled, not confirmed</b> ⇒ delegates to {@code inner} (or {@code forgeOn(tip)} when
-   *       {@code inner} is null — the leios path where no other gate is installed): a healthy /
-   *       sole-producer / single-peer / first-suspicion slot forges exactly as before (guardrails
+   *   <li><b>OFF</b> (the default) ⇒ returns {@code inner} verbatim — byte-identical to today, no
+   *       partition veto ever (guardrail 1).
+   *   <li><b>not confirmed</b> (any mode) ⇒ delegates to {@code inner} (or {@code forgeOn(tip)}
+   *       when {@code inner} is null — the leios path where no other gate is installed): a healthy
+   *       / sole-producer / single-peer / first-suspicion slot forges exactly as before (guardrails
    *       2–5, all upheld by {@code partitionState} being HEALTHY on those paths).
-   *   <li><b>enabled, confirmed</b> ⇒ {@link ForgeLoop.Verdict#skip()} + the veto log.
+   *   <li><b>MONITOR + confirmed</b> ⇒ log a would-veto line, then still delegate to {@code inner}
+   *       (the block is emitted — soak-then-enforce).
+   *   <li><b>ENFORCE + confirmed</b> ⇒ {@link ForgeLoop.Verdict#skip()} + the veto log.
    * </ul>
    *
-   * <p>The log runs on the SKIP path (we are not forging), so an inline write costs the forge path
-   * nothing; a confirmed partition is a rare degraded state, not a per-forge event. Pure aside from
-   * that log; safe on the forge thread (it only reads the follower's volatile {@link
-   * MultiPeerFollower.PartitionState} snapshot).
+   * <p>Both logs run on a degraded confirmed-partition slot (in ENFORCE we are skipping, not
+   * forging; in MONITOR the log is off the hot path for a leios producer whose forges are minutes
+   * apart), so an inline write costs nothing material. Pure aside from that log; safe on the forge
+   * thread (it only reads the follower's volatile {@link MultiPeerFollower.PartitionState}
+   * snapshot).
    */
   static ForgeLoop.ForgeableGate composePartitionVeto(
       ForgeLoop.ForgeableGate inner,
-      boolean enabled,
+      ForgeSyncGate.PartitionVetoMode mode,
       java.util.function.Supplier<MultiPeerFollower.PartitionState> partitionState) {
-    if (!enabled) {
+    if (mode == ForgeSyncGate.PartitionVetoMode.OFF) {
       return inner; // guardrail 1: default OFF ⇒ byte-identical (inner may itself be null)
     }
     return (leaderSlot, tip) -> {
       MultiPeerFollower.PartitionState ps = partitionState.get();
-      if (ForgeSyncGate.partitionVeto(true, ps.confirmed())) {
-        System.err.printf(
-            "⛔ forge veto: network partition (no delivery %ds, %d solo blocks would orphan) —"
-                + " skipping slot %d%n",
-            ps.droughtSeconds(), ps.soloBlocks(), leaderSlot);
-        return ForgeLoop.Verdict.skip();
+      switch (ForgeSyncGate.partitionVetoDecision(mode, ps.confirmed())) {
+        case VETO -> {
+          System.err.printf(
+              "⛔ forge veto: network partition (no delivery %ds, %d solo blocks would orphan) —"
+                  + " skipping slot %d%n",
+              ps.droughtSeconds(), ps.soloBlocks(), leaderSlot);
+          return ForgeLoop.Verdict.skip();
+        }
+        case MONITOR_LOG ->
+            // Soak: log what ENFORCE would have skipped, then fall through and forge anyway.
+            System.err.printf(
+                "⛔ would-veto (monitor): network partition (no delivery %ds, %d solo blocks would"
+                    + " orphan) — slot %d%n",
+                ps.droughtSeconds(), ps.soloBlocks(), leaderSlot);
+        case FORGE -> {
+          /* not confirmed (or OFF, unreachable here) — the inner gate decides below */
+        }
       }
-      // Not confirmed ⇒ the remaining gates decide; a null inner is the leios/relay path where no
+      // Not vetoed ⇒ the remaining gates decide; a null inner is the leios/relay path where no
       // other gate is installed, so forge on the tip forgeSlot read (byte-identical to ALWAYS).
       return inner == null ? ForgeLoop.Verdict.forgeOn(tip) : inner.decide(leaderSlot, tip);
     };
@@ -1094,18 +1109,23 @@ final class ProducerWiring {
     // Compose the single-peer skip gate (first) with the event-driven veto gate. Either may be null
     // (unused); the combined gate is null only when BOTH are — exactly the pre-#171 behaviour.
     ForgeLoop.ForgeableGate composedGate = composeForgeableGate(singlePeerForgeGate, vetoGate);
-    // feat/partition-forge-veto: wrap with the partition veto (leader-only skip on a CONFIRMED
-    // persistent partition), governed by its own -Dcardano.bean.forge.partitionVeto flag. OFF (the
-    // default) returns composedGate verbatim ⇒ byte-identical to today. Consulted first, so a
-    // confirmed partition skips before any inner gate — no solo block is forged to be orphaned.
-    final boolean partitionVetoEnabled = partitionVetoEnabled();
-    if (partitionVetoEnabled) {
-      System.out.println(
-          "⛔ partition forge-veto ENABLED (-Dcardano.bean.forge.partitionVeto): a CONFIRMED network"
-              + " partition (drought past ≥1 failed reconnect) skips elected slots");
+    // feat/partition-forge-veto: wrap with the partition veto (leader-only action on a CONFIRMED
+    // persistent partition), governed by its own -Dcardano.bean.forge.partitionVeto=off|monitor|
+    // enforce flag. OFF (the default) returns composedGate verbatim ⇒ byte-identical to today.
+    // MONITOR logs a would-veto line then forges (soak); ENFORCE skips before any inner gate — no
+    // solo block is forged to be orphaned.
+    final ForgeSyncGate.PartitionVetoMode partitionVetoMode = partitionVetoMode();
+    if (partitionVetoMode != ForgeSyncGate.PartitionVetoMode.OFF) {
+      System.out.printf(
+          "⛔ partition forge-veto %s (-Dcardano.bean.forge.partitionVeto): a CONFIRMED network"
+              + " partition (drought past the configured confirm-fires bar) %s elected slots%n",
+          partitionVetoMode,
+          partitionVetoMode == ForgeSyncGate.PartitionVetoMode.ENFORCE
+              ? "skips"
+              : "logs a would-veto for");
     }
     ForgeLoop.ForgeableGate forgeableGate =
-        composePartitionVeto(composedGate, partitionVetoEnabled, partitionState);
+        composePartitionVeto(composedGate, partitionVetoMode, partitionState);
     // #104 forge-thread consolidation: build each pool's forge state in the loop, then drive ALL of
     // them from ONE shared platform thread (ProducerService.runConsolidated) — instead of one
     // busy-spinning platform thread per pool. With 20 pools × 2 producers = 40 threads contending

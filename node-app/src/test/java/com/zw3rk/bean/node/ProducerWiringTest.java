@@ -227,13 +227,18 @@ final class ProducerWiringTest {
     return () -> MultiPeerFollower.PartitionState.HEALTHY;
   }
 
+  private static final ForgeSyncGate.PartitionVetoMode OFF = ForgeSyncGate.PartitionVetoMode.OFF;
+  private static final ForgeSyncGate.PartitionVetoMode MONITOR =
+      ForgeSyncGate.PartitionVetoMode.MONITOR;
+  private static final ForgeSyncGate.PartitionVetoMode ENFORCE =
+      ForgeSyncGate.PartitionVetoMode.ENFORCE;
+
   /**
    * RED→GREEN, guardrail 1. RED (today, on the leios path): the forgeable gate is {@code
    * composeForgeableGate(null,null) == null}, which ForgeLoop treats as {@link
    * ForgeLoop.ForgeableGate#ALWAYS} — so a CONFIRMED partition still forges a solo block that will
-   * orphan. GREEN: wrapping with the partition veto (flag ON, confirmed) SKIPs the slot — no solo
-   * block. Flag OFF returns the inner gate verbatim (byte-identical), so nothing changes by
-   * default.
+   * orphan. GREEN: wrapping with the partition veto (ENFORCE, confirmed) SKIPs the slot — no solo
+   * block. OFF returns the inner gate verbatim (byte-identical), so nothing changes by default.
    */
   @Test
   void composePartitionVeto_redToGreen_confirmedPartitionSkipsInsteadOfForgingSoloBlock() {
@@ -243,59 +248,60 @@ final class ProducerWiringTest {
         ForgeLoop.ForgeableGate.ALWAYS.decide(S, TIP).forge(),
         "today (no partition veto): the elected slot forges a solo block onto the stale tip");
 
-    // GREEN — flag ON + confirmed ⇒ the veto skips, so no solo block is emitted to be orphaned.
-    ForgeLoop.ForgeableGate green =
-        ProducerWiring.composePartitionVeto(null, /* enabled= */ true, confirmed());
+    // GREEN — ENFORCE + confirmed ⇒ the veto skips, so no solo block is emitted to be orphaned.
+    ForgeLoop.ForgeableGate green = ProducerWiring.composePartitionVeto(null, ENFORCE, confirmed());
     assertFalse(
         green.decide(S, TIP).forge(),
-        "flag ON + CONFIRMED partition ⇒ VETO ⇒ the elected slot is skipped (no solo block)");
+        "ENFORCE + CONFIRMED partition ⇒ VETO ⇒ the elected slot is skipped (no solo block)");
 
-    // Guardrail 1 — flag OFF returns the inner gate verbatim (null stays null ⇒ ALWAYS-forge).
+    // Guardrail 1 — OFF returns the inner gate verbatim (null stays null ⇒ ALWAYS-forge).
     assertNull(
-        ProducerWiring.composePartitionVeto(null, /* enabled= */ false, confirmed()),
-        "flag OFF ⇒ inner verbatim (null) ⇒ byte-identical, no veto even when confirmed");
+        ProducerWiring.composePartitionVeto(null, OFF, confirmed()),
+        "OFF ⇒ inner verbatim (null) ⇒ byte-identical, no veto even when confirmed");
   }
 
-  /** Guardrail 1: flag OFF returns a non-null inner gate verbatim (same reference, unchanged). */
+  /** Guardrail 1: mode OFF returns a non-null inner gate verbatim (same reference, unchanged). */
   @Test
-  void composePartitionVeto_disabled_isInnerVerbatim() {
+  void composePartitionVeto_off_isInnerVerbatim() {
     ForgeLoop.ForgeableGate inner =
         (s, tip) -> s != 7 ? ForgeLoop.Verdict.forgeOn(tip) : ForgeLoop.Verdict.skip();
     assertSame(
         inner,
-        ProducerWiring.composePartitionVeto(inner, /* enabled= */ false, confirmed()),
-        "flag OFF ⇒ the wrapper is a no-op (inner returned by identity)");
+        ProducerWiring.composePartitionVeto(inner, OFF, confirmed()),
+        "OFF ⇒ the wrapper is a no-op (inner returned by identity)");
   }
 
   /**
-   * Guardrails 2–5: enabled but NOT confirmed (healthy delivering net / sole-producer devnet /
-   * unconfigured density / single-peer / first-suspicion — all publish HEALTHY) ⇒ the veto never
-   * fires and the inner gate decides. A null inner (leios/relay path) ⇒ forge on the read tip.
+   * Guardrails 2–5: NOT confirmed (healthy delivering net / sole-producer devnet / unconfigured
+   * density / single-peer / first-suspicion — all publish HEALTHY) ⇒ the veto never fires and the
+   * inner gate decides, in EVERY armed mode. A null inner (leios/relay path) ⇒ forge on the read
+   * tip.
    */
   @Test
-  void composePartitionVeto_enabledNotConfirmed_delegatesToInner() {
-    // Null inner (leios path): not confirmed ⇒ forge on the tip (byte-identical to ALWAYS).
-    ForgeLoop.ForgeableGate nullInner =
-        ProducerWiring.composePartitionVeto(null, /* enabled= */ true, healthy());
-    assertTrue(
-        nullInner.decide(S, TIP).forge(),
-        "enabled + HEALTHY + null inner ⇒ forge (no veto on a healthy/sole/single-peer path)");
-
-    // Non-null inner: not confirmed ⇒ the inner gate's verdict passes through unchanged.
-    ForgeLoop.ForgeableGate inner =
-        (s, tip) -> s == 9 ? ForgeLoop.Verdict.skip() : ForgeLoop.Verdict.forgeOn(tip);
-    ForgeLoop.ForgeableGate gate =
-        ProducerWiring.composePartitionVeto(inner, /* enabled= */ true, healthy());
-    assertTrue(gate.decide(S, TIP).forge(), "not confirmed ⇒ inner decides (forge)");
-    assertFalse(gate.decide(9, TIP).forge(), "not confirmed ⇒ inner decides (its own skip)");
+  void composePartitionVeto_notConfirmed_delegatesToInner() {
+    for (ForgeSyncGate.PartitionVetoMode mode :
+        new ForgeSyncGate.PartitionVetoMode[] {MONITOR, ENFORCE}) {
+      // Null inner (leios path): not confirmed ⇒ forge on the tip (byte-identical to ALWAYS).
+      assertTrue(
+          ProducerWiring.composePartitionVeto(null, mode, healthy()).decide(S, TIP).forge(),
+          "armed + HEALTHY + null inner ⇒ forge (" + mode + ")");
+      // Non-null inner: not confirmed ⇒ the inner gate's verdict passes through unchanged.
+      ForgeLoop.ForgeableGate inner =
+          (s, tip) -> s == 9 ? ForgeLoop.Verdict.skip() : ForgeLoop.Verdict.forgeOn(tip);
+      ForgeLoop.ForgeableGate gate = ProducerWiring.composePartitionVeto(inner, mode, healthy());
+      assertTrue(
+          gate.decide(S, TIP).forge(), "not confirmed ⇒ inner decides — forge (" + mode + ")");
+      assertFalse(
+          gate.decide(9, TIP).forge(), "not confirmed ⇒ inner decides — its skip (" + mode + ")");
+    }
   }
 
   /**
-   * Enabled + confirmed ⇒ VETO short-circuits BEFORE the inner gate — the inner is never consulted
+   * ENFORCE + confirmed ⇒ VETO short-circuits BEFORE the inner gate — the inner is never consulted
    * (there is nothing to forge during a confirmed partition).
    */
   @Test
-  void composePartitionVeto_enabledAndConfirmed_skipsWithoutConsultingInner() {
+  void composePartitionVeto_enforceConfirmed_skipsWithoutConsultingInner() {
     java.util.concurrent.atomic.AtomicBoolean innerConsulted =
         new java.util.concurrent.atomic.AtomicBoolean(false);
     ForgeLoop.ForgeableGate inner =
@@ -303,11 +309,36 @@ final class ProducerWiringTest {
           innerConsulted.set(true);
           return ForgeLoop.Verdict.forgeOn(tip);
         };
-    ForgeLoop.ForgeableGate gate =
-        ProducerWiring.composePartitionVeto(inner, /* enabled= */ true, confirmed());
+    ForgeLoop.ForgeableGate gate = ProducerWiring.composePartitionVeto(inner, ENFORCE, confirmed());
     assertFalse(gate.decide(S, TIP).forge(), "confirmed ⇒ skip");
     assertFalse(
         innerConsulted.get(), "the confirmed-partition veto short-circuits before the inner");
+  }
+
+  /**
+   * MONITOR + confirmed ⇒ log-but-FORGE: the block is still emitted (the inner gate decides), so a
+   * soak run can align the would-veto lines with the actual orphan/rollback episodes before
+   * flipping to ENFORCE. Contrast with ENFORCE above (which skips the same slot).
+   */
+  @Test
+  void composePartitionVeto_monitorConfirmed_forgesAndConsultsInner() {
+    java.util.concurrent.atomic.AtomicBoolean innerConsulted =
+        new java.util.concurrent.atomic.AtomicBoolean(false);
+    ForgeLoop.ForgeableGate inner =
+        (s, tip) -> {
+          innerConsulted.set(true);
+          return ForgeLoop.Verdict.forgeOn(tip);
+        };
+    ForgeLoop.ForgeableGate gate = ProducerWiring.composePartitionVeto(inner, MONITOR, confirmed());
+    assertTrue(
+        gate.decide(S, TIP).forge(),
+        "MONITOR + CONFIRMED ⇒ log a would-veto but STILL FORGE (the block is emitted)");
+    assertTrue(innerConsulted.get(), "MONITOR forges through the inner gate (not short-circuited)");
+
+    // Null inner (leios path): MONITOR + confirmed still forges on the read tip.
+    assertTrue(
+        ProducerWiring.composePartitionVeto(null, MONITOR, confirmed()).decide(S, TIP).forge(),
+        "MONITOR + CONFIRMED + null inner ⇒ forge on the tip (soak, not skip)");
   }
 
   @Test

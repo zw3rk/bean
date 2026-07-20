@@ -117,34 +117,85 @@ final class ForgeVetoTest {
         "sole producer: veto disabled + no candidate ⇒ FORGE");
   }
 
-  // ---- partitionVeto (feat/partition-forge-veto) --------------------------
+  // ---- partitionVetoDecision + mode grammar (feat/partition-forge-veto) ---
 
-  /** Guardrail 1: the flag OFF (default) never vetoes — even when a partition is CONFIRMED. */
+  private static final boolean CONFIRMED = true;
+  private static final boolean NOT_CONFIRMED = false;
+
+  /** Guardrail 1: mode OFF (default) never vetoes — even when a partition is CONFIRMED. */
   @Test
-  void partitionVeto_disabledNeverVetoes() {
-    assertFalse(
-        ForgeSyncGate.partitionVeto(/* enabled= */ false, /* partitionConfirmed= */ true),
-        "flag OFF ⇒ never veto (byte-identical to today), even under a confirmed partition");
-    assertFalse(ForgeSyncGate.partitionVeto(false, false), "flag OFF + not confirmed ⇒ never veto");
+  void partitionVeto_offNeverVetoes() {
+    assertEquals(
+        ForgeSyncGate.PartitionVetoDecision.FORGE,
+        ForgeSyncGate.partitionVetoDecision(ForgeSyncGate.PartitionVetoMode.OFF, CONFIRMED),
+        "OFF ⇒ FORGE (byte-identical to today), even under a confirmed partition");
+    assertEquals(
+        ForgeSyncGate.PartitionVetoDecision.FORGE,
+        ForgeSyncGate.partitionVetoDecision(ForgeSyncGate.PartitionVetoMode.OFF, NOT_CONFIRMED));
   }
 
-  /** GREEN: enabled AND a CONFIRMED partition ⇒ VETO (skip the elected slot). */
+  /** ENFORCE + confirmed ⇒ VETO (skip the elected slot). */
   @Test
-  void partitionVeto_enabledAndConfirmedVetoes() {
-    assertTrue(
-        ForgeSyncGate.partitionVeto(/* enabled= */ true, /* partitionConfirmed= */ true),
-        "flag ON + CONFIRMED partition ⇒ veto the elected slot");
+  void partitionVeto_enforceConfirmedVetoes() {
+    assertEquals(
+        ForgeSyncGate.PartitionVetoDecision.VETO,
+        ForgeSyncGate.partitionVetoDecision(ForgeSyncGate.PartitionVetoMode.ENFORCE, CONFIRMED),
+        "ENFORCE + CONFIRMED ⇒ veto the elected slot");
+  }
+
+  /** MONITOR + confirmed ⇒ MONITOR_LOG (log a would-veto line, but the block is still forged). */
+  @Test
+  void partitionVeto_monitorConfirmedLogsButForges() {
+    assertEquals(
+        ForgeSyncGate.PartitionVetoDecision.MONITOR_LOG,
+        ForgeSyncGate.partitionVetoDecision(ForgeSyncGate.PartitionVetoMode.MONITOR, CONFIRMED),
+        "MONITOR + CONFIRMED ⇒ would-veto log, then forge (soak-then-enforce)");
   }
 
   /**
-   * Guardrails 2–5: enabled but NOT confirmed (healthy delivering net / sole-producer devnet /
-   * unconfigured density / single-peer / first-suspicion) ⇒ never veto — the predicate is false on
-   * all those paths, so the producer keeps forging.
+   * Guardrails 2–5: NOT confirmed (healthy delivering net / sole-producer devnet / unconfigured
+   * density / single-peer / first-suspicion) ⇒ FORGE in EVERY mode — the predicate is false on all
+   * those paths, so the producer keeps forging.
    */
   @Test
-  void partitionVeto_enabledButNotConfirmedForges() {
-    assertFalse(
-        ForgeSyncGate.partitionVeto(/* enabled= */ true, /* partitionConfirmed= */ false),
-        "flag ON but partition NOT confirmed ⇒ never veto (keep forging)");
+  void partitionVeto_notConfirmedForgesInEveryMode() {
+    for (ForgeSyncGate.PartitionVetoMode mode : ForgeSyncGate.PartitionVetoMode.values()) {
+      assertEquals(
+          ForgeSyncGate.PartitionVetoDecision.FORGE,
+          ForgeSyncGate.partitionVetoDecision(mode, NOT_CONFIRMED),
+          "not confirmed ⇒ FORGE regardless of mode (" + mode + ")");
+    }
+  }
+
+  /**
+   * The exact flag grammar: {@code off|monitor|enforce} plus the legacy boolean ({@code
+   * true→ENFORCE}, {@code false→OFF}); unset / blank / unknown ⇒ OFF (the safe default).
+   */
+  @Test
+  void partitionVetoMode_parseGrammar() {
+    assertEquals(ForgeSyncGate.PartitionVetoMode.OFF, ForgeSyncGate.PartitionVetoMode.parse(null));
+    assertEquals(ForgeSyncGate.PartitionVetoMode.OFF, ForgeSyncGate.PartitionVetoMode.parse(""));
+    assertEquals(ForgeSyncGate.PartitionVetoMode.OFF, ForgeSyncGate.PartitionVetoMode.parse("off"));
+    assertEquals(
+        ForgeSyncGate.PartitionVetoMode.MONITOR, ForgeSyncGate.PartitionVetoMode.parse("monitor"));
+    assertEquals(
+        ForgeSyncGate.PartitionVetoMode.MONITOR,
+        ForgeSyncGate.PartitionVetoMode.parse("  MONITOR  "),
+        "case-insensitive + trimmed");
+    assertEquals(
+        ForgeSyncGate.PartitionVetoMode.ENFORCE, ForgeSyncGate.PartitionVetoMode.parse("enforce"));
+    // Legacy boolean grammar (back-compat with the first boolean flag).
+    assertEquals(
+        ForgeSyncGate.PartitionVetoMode.ENFORCE,
+        ForgeSyncGate.PartitionVetoMode.parse("true"),
+        "legacy true ⇒ ENFORCE");
+    assertEquals(
+        ForgeSyncGate.PartitionVetoMode.OFF,
+        ForgeSyncGate.PartitionVetoMode.parse("false"),
+        "legacy false ⇒ OFF");
+    assertEquals(
+        ForgeSyncGate.PartitionVetoMode.OFF,
+        ForgeSyncGate.PartitionVetoMode.parse("bogus"),
+        "unknown ⇒ OFF (a mis-configured flag never changes forging)");
   }
 }

@@ -18,6 +18,7 @@ package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.consensus.ChainOrder;
 import com.zw3rk.bean.consensus.SelectView;
+import java.util.Locale;
 
 /**
  * The producer's <b>caught-up gate</b>: a pool may lead a slot only when bean's adopted ChainDb tip
@@ -521,27 +522,79 @@ public final class ForgeSyncGate {
   }
 
   /**
-   * Partition forge-veto (feat/partition-forge-veto): skip an elected slot when a network partition
-   * is <b>CONFIRMED</b> and the veto is enabled. During a confirmed partition (peers connected but
-   * delivering nothing) every solo block bean forges lands on a stale private tip that the
-   * reconnect-cure reorgs away — a guaranteed orphan — so the safest move is to not forge at all.
+   * Partition forge-veto (feat/partition-forge-veto) rollout mode, from {@code
+   * -Dcardano.bean.forge.partitionVeto}. A separate axis from {@code ForgeVetoMode}: it governs the
+   * leader-only skip on a <b>CONFIRMED</b> network partition (peers connected but delivering
+   * nothing — every solo block then lands on a stale private tip the reconnect-cure reorgs away, a
+   * guaranteed orphan).
    *
-   * <p>A separate axis from the legacy caught-up / fork-choice / late-spin gates and from {@code
-   * ForgeVetoMode}: it is governed by its own flag ({@code -Dcardano.bean.forge.partitionVeto}) and
-   * a single conservative predicate. The predicate — {@code MultiPeerFollower.isNetworkPartition
-   * Confirmed()} — is <b>stricter than the watchdog's reconnect bar</b> (it requires the drought to
-   * have survived ≥1 failed force-reconnect), because a false reconnect is cheap but a false forge
-   * veto misses a legitimate block. Pure, so the decision is unit-testable.
-   *
-   * @param enabled the {@code -Dcardano.bean.forge.partitionVeto} flag (default false ⇒ never veto,
-   *     byte-identical to today)
-   * @param partitionConfirmed whether a network partition is CONFIRMED (persistent past a failed
-   *     reconnect); false on every healthy / sole-producer / single-peer / unconfigured-density
-   *     path by construction (see {@code MultiPeerFollower.isNetworkPartitionConfirmed})
-   * @return true to VETO (skip the elected slot); false to let the remaining gates decide/forge
+   * <ul>
+   *   <li><b>OFF</b> (default) — never veto; byte-identical to today.
+   *   <li><b>MONITOR</b> — compute the confirm decision identically and LOG a would-veto line, but
+   *       still forge (soak-then-enforce: verify the would-veto lines align 1:1 with the actual
+   *       orphan/rollback episodes before enforcing a forge-path change).
+   *   <li><b>ENFORCE</b> — skip the elected slot on a confirmed partition.
+   * </ul>
    */
-  public static boolean partitionVeto(boolean enabled, boolean partitionConfirmed) {
-    return enabled && partitionConfirmed;
+  public enum PartitionVetoMode {
+    OFF,
+    MONITOR,
+    ENFORCE;
+
+    /**
+     * Parse {@code -Dcardano.bean.forge.partitionVeto}: {@code off|monitor|enforce}, plus the
+     * legacy boolean grammar ({@code true→ENFORCE}, {@code false→OFF}) for back-compat. Unset /
+     * blank / unknown ⇒ {@link #OFF} (the safe default — an un/mis-configured flag never changes
+     * forging).
+     */
+    public static PartitionVetoMode parse(String raw) {
+      if (raw == null || raw.isBlank()) {
+        return OFF;
+      }
+      return switch (raw.trim().toLowerCase(Locale.ROOT)) {
+        case "off", "false" -> OFF;
+        case "monitor" -> MONITOR;
+        case "enforce", "true" -> ENFORCE;
+        default -> OFF;
+      };
+    }
+  }
+
+  /**
+   * Partition forge-veto decision for one elected slot — the pure, mode-aware outcome (so the
+   * rollout logic is unit-testable independent of the follower + the gate plumbing).
+   */
+  public enum PartitionVetoDecision {
+    /** Forge normally — OFF, or the partition is not confirmed. */
+    FORGE,
+    /**
+     * MONITOR + confirmed — log a would-veto line, then forge anyway (the block is still emitted).
+     */
+    MONITOR_LOG,
+    /** ENFORCE + confirmed — skip the elected slot (no solo block to be orphaned). */
+    VETO
+  }
+
+  /**
+   * The mode-aware partition forge-veto decision. The confirm predicate — {@code
+   * MultiPeerFollower.isNetworkPartitionConfirmed()} — is <b>stricter than the watchdog's reconnect
+   * bar</b> (it requires the drought to have survived ≥1 failed force-reconnect, and the exact bar
+   * is tunable via {@code -Dcardano.bean.forge.partitionVetoConfirmFires}), because a false
+   * reconnect is cheap but a false forge veto misses a legitimate block. Not confirmed ⇒ always
+   * {@link PartitionVetoDecision#FORGE} on every healthy / sole-producer / single-peer /
+   * unconfigured-density / first-suspicion path (by construction of the predicate).
+   *
+   * @param mode the {@code -Dcardano.bean.forge.partitionVeto} rollout mode
+   * @param partitionConfirmed whether a network partition is CONFIRMED
+   */
+  public static PartitionVetoDecision partitionVetoDecision(
+      PartitionVetoMode mode, boolean partitionConfirmed) {
+    if (mode == PartitionVetoMode.OFF || !partitionConfirmed) {
+      return PartitionVetoDecision.FORGE;
+    }
+    return mode == PartitionVetoMode.ENFORCE
+        ? PartitionVetoDecision.VETO
+        : PartitionVetoDecision.MONITOR_LOG;
   }
 
   /**
