@@ -1998,11 +1998,13 @@ public final class FullNodeMain {
       // load failure disables reporting, never the node. Off by default (no flag ⇒ no traffic).
       if (cfg.pooltoolApiKey() != null && !cfg.pooltoolApiKey().isBlank()) {
         if (!producerMode) {
-          System.err.println("--pooltool-api-key ignored: requires --producer (no pool id to report)");
+          System.err.println(
+              "--pooltool-api-key ignored: requires --producer (no pool id to report)");
         } else {
           java.util.Set<String> poolIds = NodeBootstrap.ownPoolIds(poolKeysDirs, network);
           if (poolIds.isEmpty()) {
-            System.err.println("--pooltool-api-key: no loadable pool id found — reporting disabled");
+            System.err.println(
+                "--pooltool-api-key: no loadable pool id found — reporting disabled");
           } else {
             List<PoolToolReporter> pooltoolReporters =
                 poolIds.stream()
