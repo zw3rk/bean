@@ -585,7 +585,7 @@ public record NodeConfig(
         leiosHeaderMode,
         pooltoolApiKey,
         pooltoolNodeId,
-        pooltoolPlatform);
+        pooltoolPlatform,
         mithrilSign,
         mithrilAggregator,
         mithrilPartyId);
