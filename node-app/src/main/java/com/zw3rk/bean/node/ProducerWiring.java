@@ -367,6 +367,37 @@ final class ProducerWiring {
   }
 
   /**
+   * PROBLEM 3: the resolved partition forge-veto config as a one-line boot echo, so an operator can
+   * VERIFY on the box that {@code mode} + {@code confirmFires} actually took effect (the live soak
+   * had no such echo, so it could not confirm whether {@code -DpartitionVetoConfirmFires=1} was
+   * honoured). Pure, so the exact format is unit-tested.
+   *
+   * @param mode the resolved {@code -Dcardano.bean.forge.partitionVeto} rollout mode
+   * @param confirmFires the resolved {@code -Dcardano.bean.forge.partitionVetoConfirmFires} bar
+   * @param activeSlotsPerSecond the density the multi-peer follower's watch/veto are gated on (0.0
+   *     ⇒ unconfigured ⇒ the veto can never arm)
+   */
+  static String partitionVetoConfigEcho(
+      ForgeSyncGate.PartitionVetoMode mode, int confirmFires, double activeSlotsPerSecond) {
+    if (mode == ForgeSyncGate.PartitionVetoMode.OFF) {
+      return "🛡 partition forge-veto: mode=off (-Dcardano.bean.forge.partitionVeto unset) —"
+          + " disabled, byte-identical to today";
+    }
+    String armed =
+        activeSlotsPerSecond > 0 ? "armed on the multi-peer follow path" : "density-unset ⇒ off";
+    return String.format(
+        java.util.Locale.ROOT,
+        "🛡 partition forge-veto: mode=%s confirmFires=%d activeSlotsPerSecond=%.3f (%s) —"
+            + " a CONFIRMED network partition (delivery drought past the e⁻⁷ bar, ≥confirmFires"
+            + " fires, after a delivery baseline) %s elected slots",
+        mode.name().toLowerCase(java.util.Locale.ROOT),
+        confirmFires,
+        activeSlotsPerSecond,
+        armed,
+        mode == ForgeSyncGate.PartitionVetoMode.ENFORCE ? "skips" : "logs a would-veto for");
+  }
+
+  /**
    * feat/partition-forge-veto: wrap the composed forgeable gate with the partition veto — the
    * leader-only decision on a CONFIRMED network partition. Consulted <b>first</b> (in ENFORCE a
    * confirmed partition skips before any inner gate runs), so during a persistent partition bean
@@ -397,22 +428,33 @@ final class ProducerWiring {
     if (mode == ForgeSyncGate.PartitionVetoMode.OFF) {
       return inner; // guardrail 1: default OFF ⇒ byte-identical (inner may itself be null)
     }
+    // PROBLEM 3: a monotonic counter of elected forge slots that hit a CONFIRMED partition (VETO in
+    // enforce, would-veto in monitor). Closure-captured (no mutable static state), so the soak can
+    // read the running firing rate from the log tail (…#N) and verify the veto engages next time.
+    java.util.concurrent.atomic.AtomicLong confirmedForgeSlotHits =
+        new java.util.concurrent.atomic.AtomicLong();
     return (leaderSlot, tip) -> {
       MultiPeerFollower.PartitionState ps = partitionState.get();
       switch (ForgeSyncGate.partitionVetoDecision(mode, ps.confirmed())) {
         case VETO -> {
           System.err.printf(
-              "⛔ forge veto: network partition (no delivery %ds, %d solo blocks would orphan) —"
+              "⛔ forge veto #%d: network partition (no delivery %ds, %d solo blocks would orphan) —"
                   + " skipping slot %d%n",
-              ps.droughtSeconds(), ps.soloBlocks(), leaderSlot);
+              confirmedForgeSlotHits.incrementAndGet(),
+              ps.droughtSeconds(),
+              ps.soloBlocks(),
+              leaderSlot);
           return ForgeLoop.Verdict.skip();
         }
         case MONITOR_LOG ->
             // Soak: log what ENFORCE would have skipped, then fall through and forge anyway.
             System.err.printf(
-                "⛔ would-veto (monitor): network partition (no delivery %ds, %d solo blocks would"
-                    + " orphan) — slot %d%n",
-                ps.droughtSeconds(), ps.soloBlocks(), leaderSlot);
+                "⛔ would-veto (monitor) #%d: network partition (no delivery %ds, %d solo blocks"
+                    + " would orphan) — slot %d%n",
+                confirmedForgeSlotHits.incrementAndGet(),
+                ps.droughtSeconds(),
+                ps.soloBlocks(),
+                leaderSlot);
         case FORGE -> {
           /* not confirmed (or OFF, unreachable here) — the inner gate decides below */
         }
@@ -1115,15 +1157,21 @@ final class ProducerWiring {
     // MONITOR logs a would-veto line then forges (soak); ENFORCE skips before any inner gate — no
     // solo block is forged to be orphaned.
     final ForgeSyncGate.PartitionVetoMode partitionVetoMode = partitionVetoMode();
-    if (partitionVetoMode != ForgeSyncGate.PartitionVetoMode.OFF) {
-      System.out.printf(
-          "⛔ partition forge-veto %s (-Dcardano.bean.forge.partitionVeto): a CONFIRMED network"
-              + " partition (drought past the configured confirm-fires bar) %s elected slots%n",
-          partitionVetoMode,
-          partitionVetoMode == ForgeSyncGate.PartitionVetoMode.ENFORCE
-              ? "skips"
-              : "logs a would-veto for");
-    }
+    // PROBLEM 3: echo the RESOLVED partition forge-veto config at boot so an operator can VERIFY on
+    // the box that mode + confirmFires actually took effect (the live soak could not confirm
+    // whether
+    // -DpartitionVetoConfirmFires=1 was honoured — there was no echo). The density is the value the
+    // multi-peer follower's watch/veto are gated on (0.0 ⇒ unconfigured ⇒ never arms); the veto
+    // only
+    // arms on the multi-peer follow path (a MultiPeerFollower exists), never a single --target.
+    int resolvedConfirmFires =
+        MultiPeerFollower.resolvePartitionConfirmFires(
+            System.getProperty(MultiPeerFollower.PARTITION_CONFIRM_FIRES_PROP));
+    double vetoDensity =
+        HeaderMonitor.MAINNET_ACTIVE_SLOT_COEFF.numerator().doubleValue()
+            / HeaderMonitor.MAINNET_ACTIVE_SLOT_COEFF.denominator().doubleValue();
+    System.out.println(
+        partitionVetoConfigEcho(partitionVetoMode, resolvedConfirmFires, vetoDensity));
     ForgeLoop.ForgeableGate forgeableGate =
         composePartitionVeto(composedGate, partitionVetoMode, partitionState);
     // #104 forge-thread consolidation: build each pool's forge state in the loop, then drive ALL of
