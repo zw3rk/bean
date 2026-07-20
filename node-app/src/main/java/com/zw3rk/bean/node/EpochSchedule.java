@@ -75,8 +75,19 @@ public record EpochSchedule(
 
   /** The schedule for a network magic (Preprod=1, Mainnet=764824073, else Preview). */
   public static EpochSchedule forMagic(long networkMagic) {
-    return forNetwork(
-        networkMagic == 1 ? "preprod" : networkMagic == 764824073L ? "mainnet" : "preview");
+    return forNetwork(networkName(networkMagic));
+  }
+
+  /**
+   * The canonical network name for a network magic (Preprod=1, Mainnet=764824073, else Preview) —
+   * the single mapping {@link #forMagic} uses, also reused by the Mithril chain-observer beacon
+   * (the {@code network} field mithril's {@code CertificateMetadata}/beacon messages carry;
+   * {@code lode/research/mithril/bean-native-signer.md} §7.1) so the two call sites can never
+   * diverge. Does not distinguish leios (magic 164) from preview — matching {@link #forMagic}'s
+   * existing fallback (an established simplification, not new to this method).
+   */
+  public static String networkName(long networkMagic) {
+    return networkMagic == 1 ? "preprod" : networkMagic == 764824073L ? "mainnet" : "preview";
   }
 
   /**
