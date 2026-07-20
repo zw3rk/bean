@@ -1,0 +1,112 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.storage;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Optional;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/**
+ * The {@link VolatileFragmentStore} on-disk codec — the ≤{@code k} volatile-fragment sidecar for the
+ * fast-restart resume (RCA part 2). Positive: a write→read round-trip preserves the anchor and every
+ * block byte-exactly. Negative: an absent, wrong-magic, or truncated/corrupt file decodes to {@link
+ * Optional#empty()} rather than throwing — a damaged sidecar is ignored, never a hard failure.
+ */
+final class VolatileFragmentStoreTest {
+
+  private static StoredBlock sb(int n) {
+    byte[] hash = new byte[32];
+    hash[31] = (byte) n;
+    return new StoredBlock(
+        n, 100L * n, hash, new byte[] {(byte) (n + 10)}, new byte[] {(byte) n, (byte) (n + 1)});
+  }
+
+  @Test
+  void roundTripsAnchorAndBlocksByteExact(@TempDir Path dir) throws Exception {
+    Path file = dir.resolve("vf");
+    byte[] anchor = new byte[] {9, 8, 7};
+    List<StoredBlock> blocks = List.of(sb(3), sb(4), sb(5));
+    VolatileFragmentStore.write(file, anchor, blocks);
+
+    Optional<VolatileFragmentStore.Loaded> loaded = VolatileFragmentStore.read(file);
+    assertTrue(loaded.isPresent());
+    assertArrayEquals(anchor, loaded.get().anchorHash());
+    assertEquals(3, loaded.get().blocks().size());
+    for (int i = 0; i < blocks.size(); i++) {
+      StoredBlock in = blocks.get(i);
+      StoredBlock out = loaded.get().blocks().get(i);
+      assertEquals(in.blockNo(), out.blockNo());
+      assertEquals(in.slotNo(), out.slotNo());
+      assertArrayEquals(in.hash(), out.hash());
+      assertArrayEquals(in.header(), out.header());
+      assertArrayEquals(in.body(), out.body());
+    }
+  }
+
+  @Test
+  void anEmptyFragmentRoundTripsAsAValidEmptyFile(@TempDir Path dir) throws Exception {
+    Path file = dir.resolve("vf");
+    VolatileFragmentStore.write(file, new byte[0], List.of());
+    Optional<VolatileFragmentStore.Loaded> loaded = VolatileFragmentStore.read(file);
+    assertTrue(loaded.isPresent(), "an empty fragment is a valid (count 0) file, not an error");
+    assertEquals(0, loaded.get().anchorHash().length);
+    assertTrue(loaded.get().blocks().isEmpty());
+  }
+
+  @Test
+  void reWriteReplacesInPlace(@TempDir Path dir) throws Exception {
+    Path file = dir.resolve("vf");
+    VolatileFragmentStore.write(file, new byte[] {1}, List.of(sb(1), sb(2)));
+    VolatileFragmentStore.write(file, new byte[] {2}, List.of(sb(7))); // atomic replace
+    Optional<VolatileFragmentStore.Loaded> loaded = VolatileFragmentStore.read(file);
+    assertTrue(loaded.isPresent());
+    assertArrayEquals(new byte[] {2}, loaded.get().anchorHash());
+    assertEquals(1, loaded.get().blocks().size());
+    assertEquals(7, loaded.get().blocks().get(0).blockNo());
+  }
+
+  @Test
+  void anAbsentFileDecodesToEmpty(@TempDir Path dir) {
+    assertTrue(VolatileFragmentStore.read(dir.resolve("nope")).isEmpty());
+  }
+
+  @Test
+  void aWrongMagicFileDecodesToEmpty(@TempDir Path dir) throws Exception {
+    Path file = dir.resolve("vf");
+    Files.write(file, new byte[] {0, 0, 0, 0, 1, 2, 3, 4}); // not the BVF1 magic
+    assertTrue(VolatileFragmentStore.read(file).isEmpty(), "a foreign/garbage file is ignored");
+  }
+
+  @Test
+  void aTruncatedFileDecodesToEmpty(@TempDir Path dir) throws Exception {
+    Path file = dir.resolve("vf");
+    VolatileFragmentStore.write(file, new byte[] {5}, List.of(sb(1), sb(2), sb(3)));
+    byte[] full = Files.readAllBytes(file);
+    Files.write(file, java.util.Arrays.copyOf(full, full.length / 2)); // crash-truncated tail
+    assertTrue(
+        VolatileFragmentStore.read(file).isEmpty(),
+        "a truncated tail is ignored (the whole sidecar), never a partial/throwing read");
+  }
+}

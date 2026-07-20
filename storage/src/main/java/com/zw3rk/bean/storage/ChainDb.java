@@ -17,6 +17,7 @@
 package com.zw3rk.bean.storage;
 
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
+import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -117,6 +118,16 @@ public final class ChainDb implements AutoCloseable {
 
   private final ImmutableDb immutable;
   private final int k;
+
+  // The on-disk sidecar for the ≤k volatile fragment (fast-restart RCA part 2). Null ⇒ no
+  // persistence: the fragment lives in memory only and is discarded on close (the legacy behaviour;
+  // a restart then network-re-follows the last-k window). When set, close() persists the fragment
+  // and the constructor reloads it, so a restarted producer resumes at the VOLATILE tip and the
+  // follow re-fetches only blocks minted during downtime. Reload is fail-safe: a stale/corrupt/
+  // non-anchoring sidecar is discarded (degrading to the network re-follow), never grafted onto a
+  // different chain. See VolatileFragmentStore + lode/research/consensus/fast-restart-rca.md.
+  private final Path volatileFragmentFile;
+
   private final Deque<StoredBlock> recent = new ArrayDeque<>();
   // Keyed by HashKey (content-addressed over the raw hash bytes), not a hex String, so a
   // volatile-fragment lookup allocates only a tiny wrapper per probe instead of a 64-char String
@@ -208,18 +219,41 @@ public final class ChainDb implements AutoCloseable {
   private int deepReanchorPauses;
 
   public ChainDb(ImmutableDb immutable, int k) {
-    this(immutable, k, null);
+    this(immutable, k, (SettleAppender) null, (Path) null);
+  }
+
+  /**
+   * As {@link #ChainDb(ImmutableDb, int)} but with an on-disk sidecar for the ≤{@code k} volatile
+   * fragment ({@code volatileFragmentFile}), so the last-{@code k} window survives a restart:
+   * {@link #close()} persists it and this constructor reloads it, resuming the chain store at the
+   * VOLATILE (pre-restart) tip rather than the settled tip (fast-restart RCA part 2). Reload is
+   * fail-safe — a stale/corrupt/non-anchoring sidecar is discarded.
+   */
+  public ChainDb(ImmutableDb immutable, int k, Path volatileFragmentFile) {
+    this(immutable, k, (SettleAppender) null, volatileFragmentFile);
   }
 
   /**
    * Package-private constructor with an injectable {@link SettleAppender} (test seam). A {@code
-   * null} appender selects the production {@code immutable::append}. Starts the daemon settler
-   * thread as the final construction step, after every field is initialised (so {@code this} is
-   * fully built before it is published to the settler).
+   * null} appender selects the production {@code immutable::append}. No volatile-fragment sidecar.
    */
   ChainDb(ImmutableDb immutable, int k, SettleAppender settleAppender) {
+    this(immutable, k, settleAppender, (Path) null);
+  }
+
+  /**
+   * Master constructor. A {@code null} {@code settleAppender} selects the production {@code
+   * immutable::append}; a {@code null} {@code volatileFragmentFile} disables volatile-fragment
+   * persistence (legacy in-memory-only behaviour). The persisted fragment is reloaded FIRST — before
+   * the settler/syncer threads start — so the ≤{@code k} fragment is in place, single-threaded, with
+   * no concurrent settler or reader; the settler (which only drains blocks beyond {@code k}) then
+   * idles over a freshly-reloaded ≤{@code k} fragment. Starting the daemons is the final construction
+   * step, after every field is set (so {@code this} is fully built before it is published to them).
+   */
+  ChainDb(ImmutableDb immutable, int k, SettleAppender settleAppender, Path volatileFragmentFile) {
     this.immutable = immutable;
     this.k = k;
+    this.volatileFragmentFile = volatileFragmentFile;
     // Production: append the settling (k-deep, already-on-network) block WITHOUT fsync; the
     // coalescing syncer issues the durability force off this thread (ADR-0034). A test may inject a
     // latched appender to widen the settle window.
@@ -227,6 +261,8 @@ public final class ChainDb implements AutoCloseable {
         settleAppender != null
             ? settleAppender
             : (bn, sn, h, hd, b) -> immutable.append(bn, sn, h, hd, b, false);
+    // Restore the persisted ≤k volatile window (if any) before any thread can touch `recent`.
+    reloadVolatileFragment();
     this.settler =
         Thread.ofPlatform().name("chaindb-settler").daemon(true).unstarted(this::settleLoop);
     this.settler.start();
@@ -1183,8 +1219,14 @@ public final class ChainDb implements AutoCloseable {
    * notifyAll} release any ChainSync server parked in {@link #awaitTipChange}, any producer parked
    * on the backlog valve, and the settler. The settler then settles the whole beyond-{@code k}
    * backlog (so it is durable) and exits; we {@code join} it BEFORE closing the {@link ImmutableDb}
-   * — it may be mid-append off the monitor, and closing the store under it would crash. The ≤{@code
-   * k} volatile fragment stays volatile (re-folded from the snapshot on restart).
+   * — it may be mid-append off the monitor, and closing the store under it would crash.
+   *
+   * <p>The remaining ≤{@code k} volatile fragment is then <b>persisted to the sidecar</b> (when one
+   * was configured — fast-restart RCA part 2), so the next open resumes the chain store at the
+   * VOLATILE (pre-restart) tip instead of re-following the last-{@code k} window from the network.
+   * With no sidecar it stays in memory only and is discarded (the legacy behaviour). The persist runs
+   * after the settler join — {@code recent} is then stable at ≤{@code k} and no thread mutates it —
+   * and before {@code immutable.close()} (it reads the settled tip as the fragment's anchor).
    *
    * <p>Not {@code synchronized}: it sets the flag under the monitor, then joins the settler OUTSIDE
    * it — the settler needs the monitor to drain, so holding it across the join would deadlock.
@@ -1202,6 +1244,10 @@ public final class ChainDb implements AutoCloseable {
     } catch (InterruptedException interrupted) {
       Thread.currentThread().interrupt();
     }
+    // Persist the settled-down ≤k volatile window for the next restart (no-op without a sidecar).
+    // The settler is dead and the follow stopped, so `recent` is quiescent; the immutable store is
+    // still open, so its tip (the fragment's anchor) is readable.
+    persistVolatileFragment();
     // Stop the coalescing syncer before closing the store — it must not force a closing channel.
     // immutable.close() force-syncs, persisting any settle-appends not yet synced (the backstop).
     syncerStop = true;
@@ -1240,6 +1286,118 @@ public final class ChainDb implements AutoCloseable {
 
   private StoredBlock volatileTip() {
     return recent.peekLast();
+  }
+
+  // ---- volatile-fragment persistence (fast-restart RCA part 2) -----------------------------------
+
+  /**
+   * Reload the persisted ≤{@code k} volatile fragment into {@code recent} on open, so a restart
+   * resumes at the VOLATILE (pre-restart) tip and the follow re-fetches only blocks minted during
+   * downtime. Called once, single-threaded, from the constructor before the settler/syncer start.
+   *
+   * <p><b>Fail-safe.</b> The fragment is grafted onto the settled chain <em>only</em> when it is
+   * self-consistent AND anchors exactly onto the current settled tip:
+   *
+   * <ul>
+   *   <li>the sidecar's {@code anchorHash} must equal the live settled tip's hash (empty when the
+   *       settled store is empty) — a mismatch means a wiped / swapped / advanced settled store, so
+   *       the fragment belongs to a different chain and is discarded;
+   *   <li>the fragment's first block number must be {@code settledTip + 1}, and each subsequent block
+   *       must be contiguous — a gap means a truncated/misordered file;
+   *   <li>the fragment must be ≤{@code k} (the settler never leaves more than {@code k} volatile).
+   * </ul>
+   *
+   * On any failure {@code recent} is left empty — the node degrades to the prior network re-follow of
+   * the last-{@code k} window (a slower restart, never a wrong chain). A reorg that happened during
+   * downtime is NOT reconciled here; the follow's findIntersect + reorg reconciliation heals it from
+   * the reloaded tip exactly as it would from any resumed tip (the settled tip stays the reorg
+   * floor). The sidecar is intentionally left on disk: a bad read is idempotently ignored, and the
+   * next clean close rewrites it.
+   */
+  private void reloadVolatileFragment() {
+    if (volatileFragmentFile == null) {
+      return;
+    }
+    Optional<VolatileFragmentStore.Loaded> loaded = VolatileFragmentStore.read(volatileFragmentFile);
+    if (loaded.isEmpty()) {
+      return; // absent, wrong-format, or corrupt sidecar — nothing to resume (network re-follow)
+    }
+    List<StoredBlock> blocks = loaded.get().blocks();
+    if (blocks.isEmpty()) {
+      return; // the fragment was empty at close (nothing volatile to resume)
+    }
+    byte[] settledTipHash = immutable.tip().map(StoredBlock::hash).orElse(new byte[0]);
+    if (!java.util.Arrays.equals(loaded.get().anchorHash(), settledTipHash)) {
+      System.err.printf(
+          "↻ fast-restart: volatile-fragment sidecar does not anchor onto the settled tip"
+              + " (stale/swapped store) — discarding it; the last-k window will be re-followed from"
+              + " the network%n");
+      return;
+    }
+    long expectedNo = immutable.tipNumber().orElse(-1L) + 1; // first volatile block = settledTip + 1
+    for (StoredBlock b : blocks) {
+      if (b.blockNo() != expectedNo) {
+        System.err.printf(
+            "↻ fast-restart: volatile-fragment sidecar is non-contiguous at block %d (expected %d)"
+                + " — discarding it; the last-k window will be re-followed from the network%n",
+            b.blockNo(), expectedNo);
+        recent.clear();
+        recentByHash.clear();
+        recentByNumber.clear();
+        return;
+      }
+      recent.addLast(b);
+      recentByHash.put(key(b.hash()), b);
+      recentByNumber.put(b.blockNo(), b);
+      expectedNo++;
+    }
+    if (recent.size() > k) {
+      // The settler always drains beyond-k before close, so a >k sidecar is malformed — refuse it
+      // rather than seed an over-deep, wrongly-rollback-able fragment.
+      System.err.printf(
+          "↻ fast-restart: volatile-fragment sidecar holds %d blocks (> k=%d) — discarding it as"
+              + " malformed%n",
+          recent.size(), k);
+      recent.clear();
+      recentByHash.clear();
+      recentByNumber.clear();
+      return;
+    }
+    System.out.printf(
+        "↻ fast-restart: reloaded %d volatile block(s) from disk [block %d → %d, slot %d → %d] — the"
+            + " chain store resumes at the volatile tip; only blocks minted during downtime are"
+            + " re-followed from the network%n",
+        recent.size(),
+        recent.peekFirst().blockNo(),
+        recent.peekLast().blockNo(),
+        recent.peekFirst().slotNo(),
+        recent.peekLast().slotNo());
+  }
+
+  /**
+   * Persist the settled-down ≤{@code k} volatile fragment to the sidecar on close (no-op without
+   * one). Snapshots {@code recent} and the settled-tip anchor under the monitor for a consistent
+   * pair, then writes atomically off the monitor. Best-effort: an I/O failure only costs the next
+   * fast-restart (the follow re-follows the window), never correctness — it is logged and swallowed.
+   */
+  private void persistVolatileFragment() {
+    if (volatileFragmentFile == null) {
+      return;
+    }
+    List<StoredBlock> snapshot;
+    byte[] anchorHash;
+    synchronized (this) {
+      snapshot = new ArrayList<>(recent);
+      anchorHash = immutable.tip().map(StoredBlock::hash).orElse(new byte[0]);
+    }
+    try {
+      VolatileFragmentStore.write(volatileFragmentFile, anchorHash, snapshot);
+    } catch (java.io.IOException | RuntimeException writeFailed) {
+      System.err.println(
+          "↻ fast-restart: persisting the volatile fragment failed (next restart re-follows the"
+              + " last-k window): "
+              + writeFailed);
+    }
   }
 
   /**
