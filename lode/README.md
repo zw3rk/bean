@@ -151,6 +151,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/bean-sentry-intelligence-platform.md](plan/bean-sentry-intelligence-platform.md) — bean-sentry — intelligence platform
 - [plan/bean-sentry-live-chain-view.md](plan/bean-sentry-live-chain-view.md) — bean-sentry — live chain view
 - [plan/bean-sentry-multi-network.md](plan/bean-sentry-multi-network.md) — bean-sentry — multi-network awareness (one process, many networks)
+- [plan/bean-wallet-gaps.md](plan/bean-wallet-gaps.md) — bean-wallet P1/P2 feature-gap plan
 - [plan/bean-wallet.md](plan/bean-wallet.md) — bean-wallet — Implementation Plan
 - [plan/block-producer-readiness.md](plan/block-producer-readiness.md) — Block-producer readiness — what's missing, and the plan to get there
 - [plan/certstate.md](plan/certstate.md) — Authoritative live CertState (HE-B2)

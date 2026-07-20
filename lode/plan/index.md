@@ -35,6 +35,7 @@ title: "plan/ index"
 - [bean-sentry — intelligence platform](bean-sentry-intelligence-platform.md)
 - [bean-sentry — live chain view](bean-sentry-live-chain-view.md)
 - [bean-sentry — multi-network awareness (one process, many networks)](bean-sentry-multi-network.md)
+- [bean-wallet P1/P2 feature-gap plan](bean-wallet-gaps.md)
 - [bean-wallet — Implementation Plan](bean-wallet.md)
 - [Block-producer readiness — what's missing, and the plan to get there](block-producer-readiness.md)
 - [Authoritative live CertState (HE-B2)](certstate.md)
