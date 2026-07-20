@@ -1,0 +1,249 @@
+---
+type: Plan
+title: "Plan — bean-native Mithril signer (in-JVM, no stock signer, no cardano-node socket)"
+---
+
+# Plan — bean-native Mithril signer (in-JVM)
+
+- **Status:** plan (2026-07-20) — design only, no code yet.
+- **Goal:** make **bean itself** a first-class Mithril **signer** on mainnet (and preprod/preview),
+  so the ZW3RK producer that moved from cardano-node to bean (2026-07-19) resumes Mithril signer
+  participation — **without** running a stock `mithril-signer`, **without** a cardano-node-format
+  immutable DB, and **without** a cardano-node socket for LocalStateQuery. bean supplies both gaps the
+  stock signer hit: (a) the immutable-file digests, from its own store; (b) the chain queries
+  (stake distribution, epoch, era, KES period, tip), from its own ledger.
+- **Ground truth:** [../research/mithril/bean-native-signer.md](../research/mithril/bean-native-signer.md)
+  (source-cited digest; read it first). Reuses the already-shipped verify side
+  ([mithril-in-node-verification.md](mithril-in-node-verification.md), `node-app/.../mithril/`).
+- **Non-goals:** aggregation / certificate production (aggregator's job — bean never does it); a public
+  Mithril aggregator; the SNARK/halo2 proof systems (feature-gated upstream, not deployed);
+  `CardanoTransactions`/`CardanoStakeDistribution`/`CardanoImmutableFilesFull` signing (later, if ever).
+
+---
+
+## 0. Strategy in one paragraph
+
+The signer role decomposes into **crypto** (already ~90% present), **data** (immutable digests — bean
+already reproduces the *root* on the verify side; now needs the *files/per-file digests* from its own
+store), **queries** (stake distribution + epoch/era/tip/KES — all internal to bean), and
+**orchestration** (a per-epoch register→sign→publish loop + the aggregator POSTs + a per-epoch BLS key
+store). Because bean already ported the STM concatenation **verify** math and already custodies the KES
+hot key for forging, the net-new work is small and almost entirely pure-Java. **Recommended architecture:
+implement the signer in-JVM as a `mithril-signer` package in `node-app`, reusing `node-app/.../mithril/`,
+`Bls12381`, `crypto/Sum6Kes`, and bean's σ — not as a sidecar and not as an FFM binding to the Rust
+`mithril-stm` crate.**
+
+---
+
+## 1. Crypto — rule 10 compliant, reuse the blst FFM leaf (do NOT bind mithril-stm)
+
+**Decision: NO FFM binding to the Rust `mithril-stm` crate, and NO new `crypto-ffi-*` module.** The
+2026-06-09 survey's "Option B (bind the Rust crate)" is unnecessary: bean already has the blst primitive
+(`Bls12381` in `crypto-ffi-sodium`, the sole native leaf) and the STM concatenation math ported to Java
+(`MithrilBls`, `Lottery`, `MithrilMerkle`, `ProtocolMessage`). Binding the async, Tokio-based Rust crate
+would add a perpetual Rust/cross-compile maintenance burden and a fragile FFI boundary for zero crypto
+gain — the crypto is one primitive (blst) bean already bridges. Rule 10 is satisfied because **every
+cryptographic operation is a blst call; the Java code is protocol math**, exactly as on the verify side.
+
+The **only** genuinely new native op is **BLS key generation**. Everything else reuses existing ops.
+
+### 1.1 Binding surface (what must be added)
+
+Add to the existing `Bls12381` FFM leaf (`crypto-ffi-sodium/src/main/java/.../sodium/Bls12381.java`), the
+same file/pattern as the current blst downcalls — **no new module, no new build target**:
+
+- **`blst_keygen(byte[] ikm) -> byte[] sk32`** — the one new downcall. `BlsSigningKey::generate` fills 32
+  random IKM bytes and calls blst `key_gen(ikm, &[])` (HKDF-based; salt/expand internal to blst — bind it,
+  do not re-derive). Maps to `blst_keygen` + `blst_sk_serialize`/`blst_bendian_from_scalar` (32-byte scalar).
+- **`g1Generator()`** (const) — for `k2 = g1_generator · sk` in the PoP. (`g2Generator()` already exists;
+  add the G1 generator, or expose `blst_sk_to_pk_in_g1`.)
+
+That is the whole native delta. **No new Rust crate.** (If a G1-generator const is awkward, the precedent
+`crypto-ffi-sodium/native/ed25519-batch` shows how a tiny Rust cdylib is added + built — but keep it in
+reserve; a blst const is simpler.)
+
+### 1.2 Pure-Java produce-side (promote verify → sign), in `node-app/.../mithril/`
+
+Extend `MithrilBls` with the **sign** direction (each line reuses an existing `Bls12381` op):
+
+- **`sign(sk, msg) = Bls12381.g1ScalarMul(Bls12381.g1HashToGroup(msg, EMPTY_DST), skScalar)`** — the BLS
+  min_sig individual signature. `MithrilBls` already hashes to G1 with the empty DST for verify.
+- **`verificationKey(sk) = Bls12381.g2ScalarMul(Bls12381.g2Generator(), skScalar)`** — 96-byte G2 vk.
+- **`proofOfPossession(sk)`**: `k1 = sign(sk, POP_CONST)` (a G1 sig of the fixed `POP` tag — confirm bytes,
+  OQ-3), `k2 = Bls12381.g1ScalarMul(g1Generator(), skScalar)`, `pop = k1(48) ‖ g1Compress(k2)(48)`.
+- **`Initializer`/single-signature builder**: `messageWithCommitment = msgHash ‖ avkRoot`,
+  `sigma = sign(sk, messageWithCommitment)`, then reuse `Lottery.isWon` + `MithrilBls.evaluateDenseMapping`
+  over `i ∈ [0,m)` to collect winning indices (identical to the verify-side lottery, just with our own sk).
+  These are **the same functions the verifier already exercises** — a strong differential test hook.
+
+**Effort: ~1 week** (0.5 wk FFM keygen + generator; 0.5 wk the sign/PoP/single-sig Java + tests). Validate
+byte-for-byte against the mithril-stm golden vectors embedded in the Rust source
+(`initializer.rs` `GOLDEN_CBOR_BYTES`/`GOLDEN_JSON`, `signing_key.rs`, `proof_of_possession.rs`), and
+round-trip **sign → bean's own `MithrilBls.verify`/`verifyAggregate`** (closed loop, no oracle).
+
+---
+
+## 2. Data — how bean serves the immutable digests
+
+The `CardanoDatabase` message is a **Merkle root over per-immutable-file SHA-256 digests** (research §0.1,
+§5). bean's store is not the cardano-node chunk layout, so bean must produce those per-file digests. Two
+options; **recommend (ii) with (i) as an optional interop milestone.**
+
+### Option (i) — bean emits cardano-node-format immutable chunk files (enables the STOCK signer)
+
+Write `NNNNN.chunk/.primary/.secondary` trios alongside bean's own `ImmutableDb`, byte-identical to
+ouroboros-consensus `ImmutableDB` framing. **Value:** a stock `mithril-signer` binary could run against
+bean's emitted directory — a fast, low-risk **intermediate milestone** that de-risks everything else
+(proves bean's data is digest-correct against the real signer) even before bean signs natively. **Cost:**
+must be **byte-exact** — the `.chunk` block framing *and* the `.primary`/`.secondary` secondary-index files
+are all SHA-256'd (research OQ-1); getting the index files bit-exact is the hard part; plus ~disk for a
+second copy of settled bytes (or emit lazily/on-demand up to the beacon). **Still requires a stock signer +
+its KES/socket** for the actual signing — so it does **not** fully solve the owner's problem; it is a
+**correctness harness / fallback**, not the destination.
+
+### Option (ii) — bean computes the digests natively (RECOMMENDED destination)
+
+bean computes `hex(SHA-256(file_i))` for each immutable file `≤ beacon.immutable_file_number` and builds
+the Merkle root **from its own settled block store**, reusing the verify-side `CardanoDatabaseDigests` +
+`MithrilMmr` that already **live-reproduced a real preview root** (`1c06470d…` at beacon 26582). The only
+new requirement vs verify: on verify bean consumed a *fetched digests list*; to **produce**, bean must
+generate the *per-file digests itself* — i.e. reconstruct each chunk file's exact bytes (or hash them
+streaming) from its store. **This still needs byte-exact chunk reconstruction** (OQ-1), so Option (i)'s
+framing work is a **shared prerequisite** — do (i)'s byte-exact framer first as a library, then (ii) hashes
+its output without persisting whole files.
+
+**Recommended sequence:** build the byte-exact **chunk framer** as a reusable component; validate it via
+Option (i) (emit files, digest with a stock signer, or diff SHA-256 vs a cardano-node ImmutableDB on the
+same chain range) → then wire Option (ii) (native per-file digest → `MithrilMmr` root → protocol message).
+The framer + a live root match against a stock cardano-node ImmutableDB **is the phase gate** for data.
+
+**Effort: ~2–3 weeks** (dominated by byte-exact `.chunk`/`.primary`/`.secondary` framing + its validation;
+the Merkle root itself is done).
+
+---
+
+## 3. Queries — bean feeds its OWN chain state; no LSQ, no sidecar
+
+The stock signer's `ChainObserver` (research §7.1) pulls `stake distribution / epoch / era / chain point /
+KES period / era-datums` from a cardano-node via cardano-cli or pallas N2C. **bean has every one of these
+internally** — so bean implements the `ChainObserver` role **against itself**, not against an external node:
+
+| ChainObserver query | Bean source |
+|---|---|
+| `get_current_stake_distribution` (PoolId→Stake) | `ledger-conway/StakeSnapshots` + `PoolDistributionSource` + `consensus/LeaderElection` σ (the "set" snapshot; mind `SIGNER_RETRIEVAL_OFFSET = −1`) |
+| `get_current_epoch` / `get_current_chain_point` | SlotClock + chain tip |
+| `get_current_era` | era tracker (Conway/Dijkstra) |
+| `get_current_kes_period` | `tip_slot / slotsPerKESPeriod` (genesis params) |
+| `get_current_datums(address)` (era-reader) | follow-chain UTxO/datum read at the Mithril `era.addr` (OQ-5) |
+
+**Recommendation: implement the signer IN-JVM (not a sidecar).** A sidecar would re-introduce the very
+socket-query dependency we are removing (the sidecar would need to ask *bean* for σ over some IPC anyway) and
+would need the KES hot key shipped to a second process. In-JVM, the signer reads bean's ledger objects
+directly, reuses `MithrilAggregatorClient` + the `node-app/.../mithril/` verify code, and shares the KES
+custody the forge already has. The signer runs on a **virtual thread** (bean's mini-protocol idiom): a tick
+loop mirroring the Rust state machine (`Init → Unregistered → ReadyToSign/RegisteredNotAbleToSign`,
+research §2).
+
+**Critical correctness gate (OQ-8):** bean's internal σ must equal cardano-cli `query stake-distribution`
+value-for-value for the epoch, or the aggregator's PoolID/stake check rejects registration (or the AVK's
+`total_stake` diverges from every other signer's). Gate this with a differential vs a stock node on preprod
+before mainnet.
+
+**Effort (queries adapter): ~1 week** (thin adapters over existing bean state) + the σ-equivalence gate.
+
+---
+
+## 4. Orchestration — the in-JVM signer loop
+
+New package `node-app/src/main/java/com/zw3rk/bean/node/mithril/signer/` (proposed):
+
+- **`MithrilSignerLoop`** (virtual thread) — the state machine (research §2). Tick → read time point →
+  on epoch change re-register; in `ReadyToSign`, poll the beacon-to-sign, build+sign+publish.
+- **`SignerRegistration`** — per epoch: `blst_keygen` → `Initializer` (§1) → KES-sign the 192-byte vkPoP with
+  bean's KES hot key at `kes_evolutions = currentKesPeriod − opcert.startPeriod` (reuse `Sum6Kes` evolve on
+  an **ephemeral copy** — never mutate the forge's on-disk base key) → `POST /register-signer`.
+- **`MithrilKeyStore`** — persist the per-epoch `Initializer` (Mithril `sk` + params) keyed by epoch (the
+  Rust signer uses SQLite `protocol_initializer`; bean can use a small on-disk store — gitignored, like the
+  forge keys). Retain a few epochs (warm-up = 2, research §2).
+- **`SingleSignatureBuilder`** — build the epoch `Signer` from the aggregator's `current_signers_with_stake`
+  (AVK over the whole set, our `signer_index`, `total_stake`), compute the `ProtocolMessage` for the beacon
+  (`CardanoDatabaseMerkleRoot` from §2; seed parts `next_aggregate_verification_key` etc.), sign, collect
+  won indices.
+- **`SignaturePublisher`** — `POST /register-signatures` (HTTP `RegisterSignatureMessageHttp`) first; **DMQ**
+  binary path later (research §6.1, OQ-7).
+- **Aggregator client extension** — add the POSTs + `GET /epoch-settings` (+ beacon-to-sign) to the existing
+  `MithrilAggregatorClient`.
+- **CLI flags** — `--mithril-sign`, `--mithril-aggregator <url>`, `--mithril-kes-key`/`--mithril-opcert`
+  (default to the forge's), `--mithril-signer-store <dir>`; off by default (owner-gated, like forge enforce).
+
+**Effort: ~2 weeks** (loop + registration + key store + publisher + wire serialization). The wire
+serialization (hex-of-JSON vkPoP, single-sig JSON, opcert/KES JSON — OQ-4) is the fiddly part; goldens are in
+the Rust `messages/*.rs`.
+
+---
+
+## 5. Security / custody
+
+- **The KES hot key is the only sensitive secret, and bean already custodies it** for forging. Mithril adds
+  **one extra signature per epoch** over a 192-byte Mithril vkey — not a new secret, just a new use. Reuse
+  the forge's KES key + opcert; sign on an **ephemeral evolved copy** so the signer never advances/persists
+  the forge's key state (research §4). Confine KES access behind the existing forge key-custody contract.
+- **The Mithril BLS `sk` is low-value**: it certifies snapshots, not blocks; compromise is bounded to ≤ the
+  epoch and capped by the party's stake share; it is rotated every epoch by construction. Store it like the
+  forge hot keys (local, gitignored, never `git add`), scoped per network.
+- **In-JVM ≠ new attack surface**: the signer only *reads* bean's ledger σ and *writes* to the aggregator; it
+  opens no new inbound port. A sidecar would be *worse* (ship the KES key + an IPC for σ).
+- **Fail-safe**: the signer must never block or destabilise forging. Run it on an isolated virtual thread;
+  a signer error is logged and retried next tick (`KeepState`), never fatal to the node (mirror the Rust
+  `RuntimeError::is_critical` discipline).
+- **Registration honesty**: bean must present the **true** opcert-derived PoolID and its **true** stake; the
+  aggregator verifies both. No spoofing is possible or attempted.
+
+---
+
+## 6. Phased plan, gates, and effort
+
+Each phase is independently valuable and independently gated. Total ≈ **7–10 weeks** to mainnet signing,
+front-loaded with the cheap, high-confidence crypto phase.
+
+| Phase | Scope | Gate (how we know it's done) | Effort |
+|---|---|---|---|
+| **S0 — Ground-truth lock** | Resolve OQ-1..8 against pinned mithril source + a live preprod node; vendor golden vectors (initializer, single-sig, register messages, a real chunk trio + its SHA-256s) | Every OQ answered with a source cite + a vendored fixture in `src/test/resources/mithril/`; σ-equivalence method fixed | 0.5–1 wk |
+| **S1 — Produce-side crypto** | `blst_keygen`+G1 gen in `Bls12381`; `MithrilBls.sign`/`vk`/`PoP`; single-signature builder | Byte-exact vs mithril-stm goldens; **sign→bean-verify** round-trips green (`propertyTest`); rule-10 native-access check passes | ~1 wk |
+| **S2 — Immutable digest framer** | Byte-exact cardano-node chunk framer; native per-file SHA-256 → `MithrilMmr` root from bean's store | bean's root == a stock cardano-node `ImmutableDB` root over the **same** mainnet immutable range (live diff); optional: a stock `mithril-signer` digests bean-emitted files without error (Option (i) harness) | ~2–3 wk |
+| **S3 — ChainObserver-over-bean + σ gate** | In-JVM query adapters; σ source | bean σ == cardano-cli `query stake-distribution` value-for-value on preprod for ≥1 epoch boundary (differential) | ~1 wk (overlaps S2) |
+| **S4 — Registration + loop (preview/preprod)** | `MithrilSignerLoop`, `SignerRegistration`, key store, aggregator POSTs, HTTP publisher | On **release-preprod**: bean **registers** (aggregator `/epoch-settings` lists bean's PoolID as a `next_signer`), then in `e+2` **signs** a `CardanoDatabase` beacon and the aggregator **accepts** the single signature (appears in an open message / a certificate includes bean's `party_id`) | ~2 wk |
+| **S5 — Mainnet enablement** | Flip on for the ZW3RK mainnet producer; MithrilStakeDistribution too | bean's `party_id` appears in a **release-mainnet** certificate's signer set; forge metrics unaffected; tagged deploy | ~0.5 wk + soak |
+| **S6 — Later (optional)** | DMQ publish path; `CardanoTransactions`/`CardanoStakeDistribution` signing | as scoped when needed | TBD |
+
+### 6.1 What can be validated before mainnet (the testnets)
+
+- **Offline / CI (no network):** all of S1 (goldens + closed-loop sign→verify); S2's root match can run against
+  a vendored real immutable range; the σ gate can replay a settled preprod epoch. This follows bean's
+  "synthesize the gate offline first" discipline — most of the risk is retired with **zero** live infra.
+- **`release-preprod` aggregator** (`https://aggregator.release-preprod.api.mithril.network/aggregator`,
+  pinned in `networks.json`): the **full live loop** — register, wait the 2-epoch warm-up, sign a
+  `CardanoDatabase` beacon, and confirm acceptance — **before** touching mainnet. preprod has real
+  multi-signer certificates, so a wrong AVK/lottery/serialization fails visibly there.
+- **`release-preview`**: fastest epochs — quickest iteration on the register→sign→accept loop.
+
+Only **S5** is genuinely mainnet-only, and it is a config flip on a path already proven on preprod.
+
+---
+
+## 7. Recommendation (summary)
+
+1. **In-JVM signer**, reusing `node-app/.../mithril/` + `Bls12381` + `crypto/Sum6Kes` + bean's σ — **not** a
+   sidecar, **not** an FFM binding to the Rust `mithril-stm` crate.
+2. **Crypto delta is tiny** — one blst downcall (`blst_keygen`) + promote the verify math to sign; rule-10 clean.
+3. **Digests computed natively** (Option ii) on top of a **byte-exact chunk framer**; keep Option (i)
+   (emit cardano-node chunk files) as an **interop/correctness harness** and a stock-signer fallback, not the
+   destination.
+4. **Queries served from bean's own ledger** (σ, epoch, era, tip, KES period) — this is what removes the
+   cardano-node socket dependency entirely.
+5. **KES key reused (ephemeral evolved copy), Mithril BLS key new + per-epoch**; no new sensitive secret.
+6. **Prove it on release-preprod** (register→warm-up→sign→accept) before the mainnet flip; front-load the
+   offline gates.
+
+See [../research/mithril/bean-native-signer.md](../research/mithril/bean-native-signer.md) for the source
+citations behind every claim here, and its §9 for the open questions S0 must close.

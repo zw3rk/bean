@@ -139,6 +139,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/bean-index-r-interface-prd.md](plan/bean-index-r-interface-prd.md) — bean-index R interface - tidy analytics client for indexer and sentry data
 - [plan/bean-index-roadmap.md](plan/bean-index-roadmap.md) — bean-index — remaining-work roadmap
 - [plan/bean-index-zero-downtime-restart.md](plan/bean-index-zero-downtime-restart.md) — Zero-downtime bean-index restart — serve-during-bootstrap
+- [plan/bean-native-mithril.md](plan/bean-native-mithril.md) — Plan — bean-native Mithril signer (in-JVM)
 - [plan/bean-sentry-componentize.md](plan/bean-sentry-componentize.md) — bean-sentry — componentize onto master
 - [plan/bean-sentry-coordinator.md](plan/bean-sentry-coordinator.md) — bean-sentry-coordinator — body-dedup + R2 write broker
 - [plan/bean-sentry-deploy-handoff.md](plan/bean-sentry-deploy-handoff.md) — bean-sentry — deploy-agent handoff
@@ -467,6 +468,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/leios/respin-wire-2026-07.md](research/leios/respin-wire-2026-07.md) — Musashi respin wire (prototype-2026w27/w28) — what changed and what bean must emit
 - [research/leios/sigma-undercount-header-false-reject.md](research/leios/sigma-undercount-header-false-reject.md) — Leios σ under-count → HEADER_CRYPTO leadership false-reject (#114/#158)
 - [research/leios/testnet-wire.md](research/leios/testnet-wire.md) — Leios testnet wire — the live prototype (vs the CIP / bean)
+- [research/mithril/bean-native-signer.md](research/mithril/bean-native-signer.md) — Bean-native Mithril signer — source-cited digest of the signer role
 - [research/mithril/native-mithril-support.md](research/mithril/native-mithril-support.md) — Native Mithril support for cardano-bean — research
 - [research/mithril/stm-verification.md](research/mithril/stm-verification.md) — Mithril STM certificate verification — spec for Tier 2
 - [research/networking/diffusion-reach-and-peer-selection.md](research/networking/diffusion-reach-and-peer-selection.md) — Diffusion reach — what peer-selection favours, and where bean stands
