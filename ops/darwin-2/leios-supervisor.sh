@@ -22,7 +22,7 @@
 set -u
 BASE=/Users/angerman/bean
 LEIOS=$BASE/leios
-BUNDLE=$BASE/cardano-bean-26f199557-darwin-arm64        # b2f3930e1 + partition forge-veto (monitor mode); keep in SYNC with bean-node.sh leios
+BUNDLE=$BASE/cardano-bean-4e2f06bc8-darwin-arm64        # b2f3930e1 + partition forge-veto (monitor mode); keep in SYNC with bean-node.sh leios
 JAVA=$BUNDLE/jdk/bin/java
 LIBN=$BUNDLE/lib-native
 KEYS=$BASE/keys-leios
