@@ -22,7 +22,7 @@
 set -u
 BASE=/Users/angerman/bean
 LEIOS=$BASE/leios
-BUNDLE=$BASE/cardano-bean-d69480183-darwin-arm64        # d69480183: 57c9fd735 anti-wedge (#20-#25) + #26 relay Leios 18/19 serve + #27 egress-HOL cap + #28 delivery-drought follow watchdog (peer re-diversify under load); #29 verdict peer-caused so no diffusion rate-limit; keep in SYNC with bean-node.sh leios
+BUNDLE=$BASE/cardano-bean-26f199557-darwin-arm64        # b2f3930e1 + partition forge-veto (monitor mode); keep in SYNC with bean-node.sh leios
 JAVA=$BUNDLE/jdk/bin/java
 LIBN=$BUNDLE/lib-native
 KEYS=$BASE/keys-leios
