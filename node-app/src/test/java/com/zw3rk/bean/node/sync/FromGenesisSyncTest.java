@@ -140,6 +140,36 @@ final class FromGenesisSyncTest {
     assertFalse(FromGenesisSync.shouldUpgradeHeader(0.0, 0.0, 1.5), "no known peer to move to");
   }
 
+  // Turbo coverage (#19): the single header stream must MIGRATE to a fresher peer when it reaches
+  // its connected peer's served tip BELOW the requested maxBlocks (a laggard / anycast-stale /
+  // partial source), rather than ending the pass at that peer's tip and stranding the settled tail.
+
+  @Test
+  void migratesWhenAPeerTapsOutBelowTheTarget() {
+    // Served 400 of the 1000 asked, only 900 of the 5000-block target collected: the peer is at ITS
+    // tip below the boundary — migrate to another peer and continue.
+    assertTrue(FromGenesisSync.headerReachedPeerTipBelowTarget(400, 1000, 900, 5000));
+  }
+
+  @Test
+  void migratesWhenAPeerImmediatelyAwaitRepliesBelowTheTarget() {
+    // An empty unit (0 of 1000) below the target is still a tap-out to migrate past.
+    assertTrue(FromGenesisSync.headerReachedPeerTipBelowTarget(0, 1000, 3200, 5000));
+  }
+
+  @Test
+  void doesNotMigrateOnAFullUnit() {
+    // Got the whole ask (1000/1000), target not yet reached — keep enumerating on this peer.
+    assertFalse(FromGenesisSync.headerReachedPeerTipBelowTarget(1000, 1000, 4000, 5000));
+  }
+
+  @Test
+  void doesNotMigrateOnTheFinalPartialUnitThatReachesTheTarget() {
+    // The last unit legitimately asks for fewer than a full unit (room 300 < unitSize) and the peer
+    // serves it all: got == asked and the target is now reached — a natural stop, not a tap-out.
+    assertFalse(FromGenesisSync.headerReachedPeerTipBelowTarget(300, 300, 5000, 5000));
+  }
+
   // Keep-alive (RCA, 2026-06-22): a fresh connection must be probed IMMEDIATELY, not only after the
   // first interval — a 20s-late first probe leaves the opening window looking idle to the peer.
 

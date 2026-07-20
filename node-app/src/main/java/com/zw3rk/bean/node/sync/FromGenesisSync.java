@@ -95,6 +95,17 @@ public final class FromGenesisSync {
   // not hostage to a random slow peer, without churny reconnects to a marginally-faster one.
   private static final long HEADER_UPGRADE_INTERVAL_UNITS = 50;
   private static final double HEADER_UPGRADE_RATIO = 1.5;
+  // Turbo coverage (#19): the SINGLE header stream paces how much of a pass's requested span it
+  // enumerates — it stops as soon as its connected peer reaches THAT peer's served tip (a
+  // collectUnit that returns fewer points than asked, driven by MsgAwaitReply). When that tip is
+  // still below the requested maxBlocks (a lagging / anycast-stale / partial header source, NOT the
+  // real chain tip) the stream MIGRATES to another pool peer and continues from its last point,
+  // rather than ending the pass short. The true network tip is concluded — and the stream stops —
+  // only after this many CONSECUTIVE empty rounds (no reachable peer serves anything past the last
+  // point). Generous enough to sample past a few stale peers / anycast machines for a turbo residue
+  // pass (maxBlocks = quorumTip − k); for a to-tip from-genesis run (maxBlocks = Long.MAX_VALUE) it
+  // is just a handful of extra probes at the very end, once, before the follower takes over.
+  private static final int MAX_HEADER_TIP_CONFIRMATIONS = 8;
   // Max connect attempts a single openBestPeer pass makes before backing off. Bounds one
   // reconnect's
   // cost now that the ledger-peer harvest can grow the candidate pool to thousands (many stale/dead
@@ -225,13 +236,21 @@ public final class FromGenesisSync {
               .start(
                   () -> {
                     long seq = 0;
+                    // Points enumerated so far. Tracks ACTUAL points (a tapped-out peer can yield a
+                    // partial unit), not seq*unitSize, so the room/target maths stay exact across
+                    // header migrations. `seq` still counts UNITS (the reorder-buffer key).
+                    long collected = 0;
+                    // Consecutive EMPTY rounds (no peer served anything past lastPoint) — bounds tip
+                    // detection so a migrating header terminates at the true network tip (#19).
+                    int emptyTipProbes = 0;
                     try {
-                      while (seq * unitSize < maxBlocks && !stop.get()) {
+                      while (collected < maxBlocks && !stop.get()) {
                         inFlight.acquire();
-                        long room = maxBlocks - seq * (long) unitSize;
+                        long room = maxBlocks - collected;
+                        int ask = (int) Math.min(unitSize, room);
                         List<Point> pts;
                         try {
-                          pts = collectUnit(hc[0].client(), (int) Math.min(unitSize, room));
+                          pts = collectUnit(hc[0].client(), ask);
                         } catch (RuntimeException headerDropped) {
                           // The header peer reset — reconnect to another pool peer, re-intersecting
                           // at the last point we produced so the stream continues with no gap.
@@ -247,47 +266,78 @@ public final class FromGenesisSync {
                           threads.add(keepAlive(re.mux(), stop));
                           continue;
                         }
-                        if (pts.isEmpty()) {
-                          inFlight.release();
-                          break; // tip
-                        }
-                        lastPoint[0] = pts.get(pts.size() - 1); // re-intersect here on a reconnect
-                        Unit unit = new Unit(seq++, pts);
-                        while (!stop.get() && !unitQueue.offer(unit, 200, TimeUnit.MILLISECONDS)) {
-                          // retry — stop-aware so a full queue can't wedge shutdown
-                        }
-                        // Header-peer upgrade (M8-net #31): every HEADER_UPGRADE_INTERVAL_UNITS,
-                        // migrate the header to a decisively-faster known peer (the single header
-                        // connection paces the sync — a slow peer measured 21 vs 38 MB/s). Re-
-                        // intersect at lastPoint (zero-gap, the drop-reconnect mechanism), swapping
-                        // only once the new connection is open so a failed open leaves the header
-                        // on
-                        // its current peer.
-                        if (seq % HEADER_UPGRADE_INTERVAL_UNITS == 0) {
-                          List<Peer> top = scoreboard.fastest(1);
-                          if (!top.isEmpty()
-                              && !top.get(0).equals(hc[0].peer())
-                              && shouldUpgradeHeader(
-                                  scoreboard.score(hc[0].peer()),
-                                  scoreboard.score(top.get(0)),
-                                  HEADER_UPGRADE_RATIO)) {
-                            HeaderConn up = openHeaderOn(top.get(0), List.of(lastPoint[0]));
-                            if (up != null) {
-                              closeQuietly(hc[0].mux());
-                              System.out.printf(
-                                  "[sync-header] migrated %s:%d -> %s:%d (%.0f MB/s)%n",
-                                  hc[0].peer().host(),
-                                  hc[0].peer().port(),
-                                  up.peer().host(),
-                                  up.peer().port(),
-                                  scoreboard.score(up.peer()) / 1e6);
-                              hc[0] = up;
-                              threads.add(keepAlive(up.mux(), stop));
+                        if (!pts.isEmpty()) {
+                          // re-intersect here on a reconnect
+                          lastPoint[0] = pts.get(pts.size() - 1);
+                          Unit unit = new Unit(seq++, pts);
+                          while (!stop.get()
+                              && !unitQueue.offer(unit, 200, TimeUnit.MILLISECONDS)) {
+                            // retry — stop-aware so a full queue can't wedge shutdown
+                          }
+                          collected += pts.size();
+                          // forward progress resets the tip-confirmation counter
+                          emptyTipProbes = 0;
+                          // Header-peer upgrade (M8-net #31): every HEADER_UPGRADE_INTERVAL_UNITS,
+                          // migrate the header to a decisively-faster known peer (the single header
+                          // connection paces the sync — a slow peer measured 21 vs 38 MB/s). Re-
+                          // intersect at lastPoint (zero-gap, the drop-reconnect mechanism), swapping
+                          // only once the new connection is open so a failed open leaves the header
+                          // on its current peer.
+                          if (seq % HEADER_UPGRADE_INTERVAL_UNITS == 0) {
+                            List<Peer> top = scoreboard.fastest(1);
+                            if (!top.isEmpty()
+                                && !top.get(0).equals(hc[0].peer())
+                                && shouldUpgradeHeader(
+                                    scoreboard.score(hc[0].peer()),
+                                    scoreboard.score(top.get(0)),
+                                    HEADER_UPGRADE_RATIO)) {
+                              HeaderConn up = openHeaderOn(top.get(0), List.of(lastPoint[0]));
+                              if (up != null) {
+                                closeQuietly(hc[0].mux());
+                                System.out.printf(
+                                    "[sync-header] migrated %s:%d -> %s:%d (%.0f MB/s)%n",
+                                    hc[0].peer().host(),
+                                    hc[0].peer().port(),
+                                    up.peer().host(),
+                                    up.peer().port(),
+                                    scoreboard.score(up.peer()) / 1e6);
+                                hc[0] = up;
+                                threads.add(keepAlive(up.mux(), stop));
+                              }
                             }
                           }
+                        } else {
+                          inFlight.release(); // acquired a permit but produced no unit this round
+                          emptyTipProbes++; // this peer served nothing past lastPoint
                         }
-                        if (pts.size() < unitSize) {
-                          break; // tip reached mid-unit
+                        // The connected peer served fewer points than asked (an MsgAwaitReply) — it
+                        // is at ITS served tip. If that tip is still BELOW maxBlocks (a lagging /
+                        // anycast-stale / partial header source, NOT the real chain tip), MIGRATE the
+                        // single header stream to another pool peer and CONTINUE from lastPoint —
+                        // re-intersecting there, zero-gap, exactly the drop/upgrade mechanism — so
+                        // the pass reaches the requested boundary instead of ending at this peer's
+                        // tip and stranding the settled tail for the serial follower (#19: the single
+                        // header stream paced how much of [S, T−k] each pass enumerated; a laggard or
+                        // anycast-stale relay capped it ~45k slots short of the freshest T−k). The
+                        // true network tip is concluded — and the stream stops — only after
+                        // MAX_HEADER_TIP_CONFIRMATIONS consecutive EMPTY rounds prove no reachable
+                        // peer serves past lastPoint. For a to-tip from-genesis run (maxBlocks=MAX)
+                        // that bound IS the tip; for a turbo pass (maxBlocks=quorumTip−k) a fresher
+                        // peer past lastPoint lets it reach the frontier.
+                        if (headerReachedPeerTipBelowTarget(
+                            pts.size(), ask, collected, maxBlocks)) {
+                          if (emptyTipProbes > MAX_HEADER_TIP_CONFIRMATIONS) {
+                            break; // the network tip — no reachable peer serves past lastPoint
+                          }
+                          HeaderConn re =
+                              openHeader(List.of(lastPoint[0]), headerCursor, scoreboard);
+                          if (re != null) {
+                            closeQuietly(hc[0].mux());
+                            hc[0] = re;
+                            threads.add(keepAlive(re.mux(), stop));
+                          } else {
+                            Thread.sleep(500); // no peer right now — retry the pool next round
+                          }
                         }
                       }
                     } catch (InterruptedException e) {
@@ -1104,6 +1154,22 @@ public final class FromGenesisSync {
    */
   static boolean shouldUpgradeHeader(double currentScore, double bestScore, double minRatio) {
     return bestScore > 0.0 && bestScore >= minRatio * currentScore;
+  }
+
+  /**
+   * Whether the header stream, having collected {@code got} of the {@code asked} points for a unit
+   * from its current peer, has reached that peer's served tip while still BELOW the requested {@code
+   * maxBlocks} — so the stream must MIGRATE to another pool peer and continue from its last point,
+   * rather than end the pass here (turbo coverage, #19). {@code got < asked} is the tap-out signal
+   * ({@link #collectUnit} returns early on the peer's {@code MsgAwaitReply}); {@code collected <
+   * maxBlocks} confirms the requested settled boundary — the quorum {@code T−k} for a turbo residue
+   * pass, {@code Long.MAX_VALUE} for a to-tip from-genesis run — is not yet reached. When true but no
+   * reachable peer serves anything past the last point (a bounded run of empty rounds), that IS the
+   * network tip and the stream stops; otherwise it migrates and continues. Pure for unit testing.
+   */
+  static boolean headerReachedPeerTipBelowTarget(
+      int got, int asked, long collected, long maxBlocks) {
+    return got < asked && collected < maxBlocks;
   }
 
   private static void fail(AtomicReference<Throwable> failure, AtomicBoolean stop, Throwable t) {
