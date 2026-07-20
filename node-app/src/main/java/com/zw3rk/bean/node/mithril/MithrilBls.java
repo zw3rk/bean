@@ -63,6 +63,113 @@ final class MithrilBls {
     return Bls12381.finalVerify(eHpk, eSigGen);
   }
 
+  // ===========================================================================
+  // Produce side (Mithril STM signer) — promote the verify ops to sign.
+  //
+  // Every op below reuses an existing Bls12381 primitive with the SAME min_sig
+  // group choice (sig ∈ G1, vk ∈ G2) and the SAME empty DST + null augmentation
+  // as #verify above, so a signature produced here is accepted by #verify /
+  // #verifyAggregate by construction — the closed-loop the S1 tests assert.
+  // Ground truth: mithril-stm signature_scheme/bls_multi_signature/{signing_key,
+  // proof_of_possession}.rs, proof_system/concatenation/signer.rs.
+  // ===========================================================================
+
+  /**
+   * mithril-stm's fixed proof-of-possession domain tag ({@code POP} in {@code
+   * bls_multi_signature/mod.rs}, {@code b"PoP"}); the PoP golden vector confirms these exact bytes.
+   */
+  private static final byte[] POP = "PoP".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+
+  /**
+   * Interpret a 32-byte big-endian blst secret key ({@code sk.to_bytes()}, as produced by {@link
+   * Bls12381#blstKeygen}) as its non-negative scalar for {@link Bls12381} scalar-mul.
+   */
+  private static java.math.BigInteger skScalar(byte[] sk32) {
+    if (sk32 == null || sk32.length != 32) {
+      throw new IllegalArgumentException("mithril BLS sk must be 32 bytes");
+    }
+    return new java.math.BigInteger(1, sk32);
+  }
+
+  /**
+   * The min_sig BLS individual signature (mithril-stm {@code BlsSigningKey::sign}): {@code sigma =
+   * sk · H_G1(msg)} in G1, 48-byte compressed. Hash-to-G1 uses the SAME empty DST + null aug as
+   * {@link #verify}, so {@code verify(sign(sk, msg), verificationKey(sk), msg)} holds by
+   * construction.
+   */
+  static byte[] sign(byte[] sk32, byte[] msg) {
+    return Bls12381.g1ScalarMul(Bls12381.g1HashToGroup(msg, EMPTY_DST), skScalar(sk32));
+  }
+
+  /**
+   * The min_sig BLS verification key (mithril-stm {@code BlsVerificationKey::from(&sk)}): {@code vk
+   * = sk · g2_generator} in G2, 96-byte compressed — exactly the key {@link #verify} consumes.
+   */
+  static byte[] verificationKey(byte[] sk32) {
+    return Bls12381.g2ScalarMul(Bls12381.g2Generator(), skScalar(sk32));
+  }
+
+  /**
+   * The proof of possession (mithril-stm {@code BlsProofOfPossession::from(&sk)}), 96 bytes: {@code
+   * k1 = sk·H_G1("PoP")} (a min_sig signature of the fixed POP tag) followed by {@code k2 =
+   * compress(sk · g1_generator)} — both 48-byte compressed G1 points. The registration key material
+   * on the wire is {@code verificationKey(96) ‖ proofOfPossession(96)} = 192 bytes.
+   */
+  static byte[] proofOfPossession(byte[] sk32) {
+    byte[] k1 = sign(sk32, POP); // sk · H_G1("PoP")
+    byte[] k2 = Bls12381.g1ScalarMul(Bls12381.g1Generator(), skScalar(sk32)); // sk · g1_generator
+    byte[] pop = new byte[96];
+    System.arraycopy(k1, 0, pop, 0, 48);
+    System.arraycopy(k2, 0, pop, 48, 48);
+    return pop;
+  }
+
+  /**
+   * The STM concatenation single-signature builder (mithril-stm {@code
+   * ConcatenationProofSigner::create_single_signature}). Signs {@code msg ‖ avkRoot} — the exact
+   * {@code concatenate_with_message} preimage {@link MithrilStmVerifier} rebuilds on verify ({@code
+   * msgp = signed_message ‖ avk_root}) — then runs the per-index lottery over {@code i ∈ [0, m)}
+   * with the SAME {@link #evaluateDenseMapping} + {@link Lottery#isWon} the verifier applies, and
+   * returns the sigma with its winning indices, or empty when the lottery is lost (mithril's {@code
+   * SignatureError::LotteryLost}).
+   */
+  static java.util.Optional<SingleSignature> createSingleSignature(
+      byte[] sk32, byte[] msg, byte[] avkRoot, long m, double phiF, long stake, long totalStake) {
+    byte[] msgp = concat(msg, avkRoot);
+    byte[] sigma = sign(sk32, msgp);
+    java.util.List<Long> won = new java.util.ArrayList<>();
+    for (long i = 0; i < m; i++) {
+      if (Lottery.isWon(phiF, evaluateDenseMapping(sigma, msgp, i), stake, totalStake)) {
+        won.add(i);
+      }
+    }
+    if (won.isEmpty()) {
+      return java.util.Optional.empty();
+    }
+    return java.util.Optional.of(
+        new SingleSignature(sigma, won.stream().mapToLong(Long::longValue).toArray()));
+  }
+
+  private static byte[] concat(byte[] a, byte[] b) {
+    byte[] out = new byte[a.length + b.length];
+    System.arraycopy(a, 0, out, 0, a.length);
+    System.arraycopy(b, 0, out, a.length, b.length);
+    return out;
+  }
+
+  /**
+   * A produced STM single signature (mithril-stm {@code SingleSignatureForConcatenation}): the
+   * 48-byte compressed BLS {@code sigma} and the sorted lottery indices it won. Both arrays are
+   * defensively copied on construction; the accessors return the internal references, so callers
+   * must NOT mutate them.
+   */
+  record SingleSignature(byte[] sigma, long[] wonIndexes) {
+    SingleSignature {
+      sigma = sigma.clone();
+      wonIndexes = wonIndexes.clone();
+    }
+  }
+
   /**
    * The dense-mapping eval for a lottery index (upstream {@code evaluate_dense_mapping}): {@code ev
    * = Blake2b-512("map" ‖ msg ‖ index_le64 ‖ sig)}, a 64-byte value fed to {@link Lottery#isWon}.
