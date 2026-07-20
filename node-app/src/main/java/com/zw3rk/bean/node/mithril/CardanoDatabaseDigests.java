@@ -56,6 +56,27 @@ public final class CardanoDatabaseDigests {
     return HexFormat.of().formatHex(MithrilMmr.computeRoot(orderedLeaves(digestsJson)));
   }
 
+  /**
+   * The <b>produce-side</b> root: compute the MMR root over an already-computed {@code
+   * immutable_file_name -> lowercase-hex SHA-256(file)} map — the same tree/leaf/ordering the verify
+   * side ({@link #rootHex}) uses, so the two can never diverge. Ordering is upstream's {@code
+   * ImmutableFile} order (by file number, then {@code .chunk < .primary < .secondary}); the leaf is
+   * the ASCII of the 64-char hex digest string (not the raw 32 bytes). Used by {@link
+   * MithrilImmutableDigester} after it reconstructs and hashes each chunk trio from bean's store.
+   */
+  public static String rootHexFromDigests(Map<String, String> fileNameToDigestHex) {
+    List<Entry> entries = new ArrayList<>(fileNameToDigestHex.size());
+    for (Map.Entry<String, String> e : fileNameToDigestHex.entrySet()) {
+      entries.add(new Entry(immutableNumber(e.getKey()), e.getKey(), e.getValue()));
+    }
+    entries.sort(Comparator.comparingLong(Entry::number).thenComparing(Entry::fileName));
+    List<byte[]> leaves = new ArrayList<>(entries.size());
+    for (Entry e : entries) {
+      leaves.add(e.digestHex().getBytes(StandardCharsets.US_ASCII));
+    }
+    return HexFormat.of().formatHex(MithrilMmr.computeRoot(leaves));
+  }
+
   /** The leaf node bytes (ASCII of each digest hex string), in upstream's canonical order. */
   static List<byte[]> orderedLeaves(byte[] digestsJson) {
     List<Entry> entries = parse(digestsJson);
