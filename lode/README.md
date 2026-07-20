@@ -468,6 +468,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/leios/respin-wire-2026-07.md](research/leios/respin-wire-2026-07.md) — Musashi respin wire (prototype-2026w27/w28) — what changed and what bean must emit
 - [research/leios/sigma-undercount-header-false-reject.md](research/leios/sigma-undercount-header-false-reject.md) — Leios σ under-count → HEADER_CRYPTO leadership false-reject (#114/#158)
 - [research/leios/testnet-wire.md](research/leios/testnet-wire.md) — Leios testnet wire — the live prototype (vs the CIP / bean)
+- [research/mithril/REVIEW.md](research/mithril/REVIEW.md) — REVIEW — bean-native Mithril signer (independent second pass)
 - [research/mithril/bean-native-signer.md](research/mithril/bean-native-signer.md) — Bean-native Mithril signer — source-cited digest of the signer role
 - [research/mithril/native-mithril-support.md](research/mithril/native-mithril-support.md) — Native Mithril support for cardano-bean — research
 - [research/mithril/stm-verification.md](research/mithril/stm-verification.md) — Mithril STM certificate verification — spec for Tier 2
