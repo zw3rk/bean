@@ -55,6 +55,10 @@ final class MithrilSignerKeyCustody {
   private final String partyId;
   private final LongFunction<byte[]> ikmForEpoch;
   private final Map<Long, byte[]> blsByEpoch = new ConcurrentHashMap<>();
+  // Restart-durable backing (null ⇒ in-memory-only, the offline gate's mode). When present, the
+  // per-epoch BLS key is loaded from / persisted to disk so a mid-warm-up restart reuses the SAME
+  // registered key (research §2, plan §6.4). See MithrilSignerKeyStore.
+  private final MithrilSignerKeyStore keyStore;
 
   MithrilSignerKeyCustody(
       byte[] kesBaseKeyBytes,
@@ -62,6 +66,16 @@ final class MithrilSignerKeyCustody {
       byte[] coldVerificationKey,
       String partyId,
       LongFunction<byte[]> ikmForEpoch) {
+    this(kesBaseKeyBytes, opcert, coldVerificationKey, partyId, ikmForEpoch, null);
+  }
+
+  MithrilSignerKeyCustody(
+      byte[] kesBaseKeyBytes,
+      OperationalCert opcert,
+      byte[] coldVerificationKey,
+      String partyId,
+      LongFunction<byte[]> ikmForEpoch,
+      MithrilSignerKeyStore keyStore) {
     if (kesBaseKeyBytes.length != Sum6Kes.SIGNING_KEY_SIZE) {
       throw new IllegalArgumentException(
           "KES base key must be " + Sum6Kes.SIGNING_KEY_SIZE + " bytes (period 0)");
@@ -74,17 +88,35 @@ final class MithrilSignerKeyCustody {
     this.coldVerificationKey = coldVerificationKey.clone();
     this.partyId = partyId;
     this.ikmForEpoch = ikmForEpoch;
+    this.keyStore = keyStore;
   }
 
   /**
    * Production custody: reuse the forge's loaded KES key (serialized to its period-0 bytes) +
-   * opcert, with a fresh random 32-byte IKM per epoch.
+   * opcert, with a fresh random 32-byte IKM per epoch. In-memory only (no restart durability) — for
+   * a real multi-epoch live run use {@link #forForgeKeys(Sum6Kes.SignKey, OperationalCert, byte[],
+   * String, MithrilSignerKeyStore)}.
    */
   static MithrilSignerKeyCustody forForgeKeys(
       Sum6Kes.SignKey kesBaseKey,
       OperationalCert opcert,
       byte[] coldVerificationKey,
       String partyId) {
+    return forForgeKeys(kesBaseKey, opcert, coldVerificationKey, partyId, null);
+  }
+
+  /**
+   * Production custody backed by a <b>restart-durable</b> per-epoch key store: reuse the forge's KES
+   * key + opcert, generate a fresh random-IKM BLS key the first time an epoch is seen, and persist it
+   * so a restart reuses the identical registered key across the two-epoch warm-up. Pass {@code
+   * keyStore == null} for the in-memory-only behaviour.
+   */
+  static MithrilSignerKeyCustody forForgeKeys(
+      Sum6Kes.SignKey kesBaseKey,
+      OperationalCert opcert,
+      byte[] coldVerificationKey,
+      String partyId,
+      MithrilSignerKeyStore keyStore) {
     SecureRandom rng = new SecureRandom();
     return new MithrilSignerKeyCustody(
         Sum6Kes.serialize(kesBaseKey),
@@ -95,7 +127,8 @@ final class MithrilSignerKeyCustody {
           byte[] ikm = new byte[32];
           rng.nextBytes(ikm);
           return ikm;
-        });
+        },
+        keyStore);
   }
 
   /** The pool bech32 party id presented at registration (the operator's registered PoolID). */
@@ -103,16 +136,35 @@ final class MithrilSignerKeyCustody {
     return partyId;
   }
 
-  /** The per-epoch Mithril BLS secret key (32-byte scalar), generated once and cached by epoch. */
+  /**
+   * The per-epoch Mithril BLS secret key (32-byte scalar). Resolution order, so a restart during the
+   * two-epoch warm-up reuses the identical registered key: (1) the in-process cache; (2) the durable
+   * {@link MithrilSignerKeyStore} if one is configured; (3) freshly generated from this epoch's IKM
+   * and — when durable — persisted before returning. Idempotent and thread-safe (single {@code
+   * computeIfAbsent}).
+   */
   byte[] blsSecretKey(long epoch) {
     return blsByEpoch.computeIfAbsent(
         epoch,
         e -> {
+          if (keyStore != null) {
+            java.util.Optional<byte[]> persisted = keyStore.load(e);
+            if (persisted.isPresent()) {
+              return persisted.get();
+            }
+          }
           byte[] ikm = ikmForEpoch.apply(e);
           if (ikm == null || ikm.length < 32) {
             throw new IllegalStateException("epoch IKM source must yield ≥32 bytes");
           }
-          return Bls12381.blstKeygen(ikm);
+          byte[] sk = Bls12381.blstKeygen(ikm);
+          if (keyStore != null) {
+            keyStore.store(e, sk); // atomic write-tmp+rename, so the warm-up survives a restart
+            // Retain a small trailing window: the current epoch plus the two it warms up for
+            // (SIGNER_SIGNING_OFFSET = 2), with one epoch of margin. Older keys can never be needed.
+            keyStore.pruneBelow(e - 3);
+          }
+          return sk;
         });
   }
 
