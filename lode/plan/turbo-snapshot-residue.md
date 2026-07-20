@@ -39,9 +39,13 @@ splits at the security parameter **k** (blocks; mainnet/preprod 2160, preview 43
 
 `SettledResidueSpan` (pure, unit-tested):
 
-- **Conservative tip T.** The peer tip with the **smallest `blockNo`** across the responding
-  peers (`Tip = (Point, blockNo)`, carried on every ChainSync reply). The least-advanced peer,
-  so we never treat as settled a block a peer has not confirmed. Origin/empty tips ignored.
+- **Quorum tip T.** The tip a **strict majority** of the responding peers confirm — sort the
+  concrete `blockNo`s descending and take index `n/2` (for 3 peers, the **median**). A single
+  **lagging** relay cannot drag the settled span down (a low outlier is ignored), yet no single
+  peer can inflate it either (a high outlier needs a majority to move the boundary). Safe: the
+  boundary `T − k` is ≥ k deep on a majority, so a reorg (bounded by k) cannot un-settle it. This
+  **replaced** the earlier min-across-peers choice — the #200 2nd-pass Defect-2 fix (below). Origin/
+  empty tips ignored.
 - **Boundary = `T.blockNo − k`** (never below 0). k is in **blocks**; `Tip.blockNo` gives
   absolute height, so the boundary is exact — no slot-vs-block guessing.
 - **Snapshot height `S.blockNo`.** Not carried by the snapshot point (slot+hash only), so it is
@@ -211,12 +215,62 @@ defects the synthetic soak missed. Both are fixed, TDD, on the `turbo-residue-ha
   the settled tail to the serial follower, up to `unit+k` behind the tip that kept advancing.
   **Fix:** `shouldReExtend` re-extends on **any** forward advance of the (conservative, monotone)
   settled boundary, so the handoff lands at the **current** `T−k` — within k of the latest live tip;
-  a static tip (or a regressed probe) hands off. The conservative min-across-peers + monotone
-  non-regression invariants and the `maxPasses` bound are unchanged.
+  a static tip (or a regressed probe) hands off. The min-across-peers + monotone non-regression
+  invariants and the `maxPasses` bound were unchanged *by the first pass* (min was replaced in the
+  2nd pass, below).
 
 **What a re-shadow should now show:** `chainLinkViol=0` and `witnessViol=0` at the summary line, and
 a handoff block within **k** of the network tip at completion (not `~k+unit` / `~44k slots` short).
 Still owner-gated + default-OFF until that live re-run + sign-off.
+
+## Second hardening pass (2026-07-20, #200 2nd pass) — the first fix did not eliminate either defect
+
+A **second LIVE shadow** on ZW3RK mainnet node-1 (hardened jars, `BEAN_TURBO_RESIDUE=1`, follow-only
+from a ~40 h-stale snapshot) still reported the summary
+`settled catch-up done: snapshot block 13695668 → handoff block 13698921, chainLinkViol=20
+witnessViol=0`, and a handoff at slot 192912707 while the live tip was ~192957887 — **~45k slots
+short** of the settled frontier. `witnessViol` was fixed (20→0), but `chainLinkViol` only fell 80→20
+and coverage was still short. RCA of each, cited to code, with a reproducing multi-peer test:
+
+- **Defect 2 (coverage) — the first pass fixed the wrong knob. ROOT CAUSE + FIXED.** The boundary is
+  `tip − k` where `tip` was the **min across peers** (`SettledResidueSpan.conservativeTip`). One
+  lagging relay in the producer's own swarm (the shadow's ~45k-slot laggard) is a **hard ceiling**:
+  `min = laggard`, so `boundary = laggard − k` **no matter how aggressively `shouldReExtend`
+  re-extends** — re-extend can only push toward the boundary the tip computation yields, and that was
+  capped at the laggard. So the 1st pass's `shouldReExtend` change was on a knob that could not lift
+  the ceiling. A **second** sub-cause: even with the boundary raised, the *single* header stream can
+  connect to the laggard and stop at **its** tip (`collectUnit` hits `AwaitReply` → the header loop
+  `break`s), capping a pass at `laggard`. **Two-part fix:** (a) `SettledResidueSpan.quorumTip` —
+  the **majority-confirmed** (median-of-3) tip, so a single laggard is ignored while a lone high peer
+  cannot inflate the span (safe: `boundary = quorumTip − k` is ≥ k deep on a majority); (b)
+  `TurboResidueCatchUp.freshPeersFor(target)` — each pass runs over **only** the peers whose probed
+  tip ≥ the target boundary (`probeTipsByPeer` keys the probe by peer), so the laggard is excluded
+  from the pass and the header + fetch reach the quorum `T−k` from the fresh relays. Reproduced RED
+  end-to-end: `Regression_200_turbo_residue_multipeer_coverage` (3 relays, one lagging ~half the
+  residue) handed off at the **laggard's** `T−k` (block 22) before the fix and the **fresh** `T−k`
+  (block 52) after — plus the pure `SettledResidueSpanTest.quorumTip*` cases.
+
+- **Defect 1 (chain-link gaps) — NOT a fetch-path gap; empirically REFUTED. chainLinkViol=0.** The
+  live 3-relay fetch/reorder/header path does **not** deposit chain-link gaps on a settled chain, and
+  the residual "20" were **not** produced by it. A faithful multi-peer regression — one relay
+  **resetting its ChainSync connection mid-stream** (forcing the header to reconnect and re-intersect
+  at its last produced point) while fetches interleave across relays, plus a laggard — reaches
+  `chainLinkViol=0` (`Regression_200_turbo_residue_multipeer_coverage`). Why the path is gap-free, by
+  construction: the header re-intersect emits a `RollBackward` to `lastPoint` then rolls forward from
+  `lastPoint+1` (`ChainSyncResponder.handleIntersect`/`handleNext` — verified continuous, no
+  off-by-one, no overlap); `FromGenesisSync.fetchedAllBlocks` retries any short/partial/`NoBlocks`
+  range on another peer (never deposits it); and the reorder buffer drains only **contiguous** seqs
+  in order — so no gap ever reaches the store on a *linking* chain (even a fork-switch links: a fork
+  block still carries a valid `prev_hash`). The "20" on the operator's jar were **resume-seam
+  artifacts** predating the full `lastHash`-from-ChainDb-tip resume seeding (a per-pass/restart
+  first-block mis-flag), not fetch gaps; with current master they are structurally bounded (the store
+  **halts** on a link break, so a run can record at most `maxPasses`) and empirically 0. The #200
+  chain-link **halt stays** as the belt-and-braces (a gap that ever *did* slip through cannot corrupt
+  η), but it is not the accept path — a clean settled catch-up simply never trips it.
+
+**What the 2nd-pass re-shadow should now show:** `chainLinkViol=0`, `witnessViol=0`, and a handoff
+block within **k** of the **freshest** relay's tip (not dragged to a laggard's `tip − k`). Still
+owner-gated + default-OFF until that live re-run + sign-off.
 
 ## Open items / risks (owner-gated)
 

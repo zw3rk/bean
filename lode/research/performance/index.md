@@ -24,3 +24,4 @@ title: "research/performance/ index"
 - [From-genesis validating sync — full-mainnet result, profile, and speed levers](genesis-sync-profile.md)
 - [IOG node performance & diffusion testing frameworks — inventory](iog-perf-frameworks.md)
 - [Peer-scaling sweep — does adding BlockFetch peers raise from-genesis download speed?](peer-scaling-sweep.md)
+- [RCA — TURBO snapshot-residue 2nd pass (#13/#200)](turbo-residue-multipeer-coverage-rca.md)

@@ -508,6 +508,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/performance/genesis-sync-profile.md](research/performance/genesis-sync-profile.md) — From-genesis validating sync — full-mainnet result, profile, and speed levers
 - [research/performance/iog-perf-frameworks.md](research/performance/iog-perf-frameworks.md) — IOG node performance & diffusion testing frameworks — inventory
 - [research/performance/peer-scaling-sweep.md](research/performance/peer-scaling-sweep.md) — Peer-scaling sweep — does adding BlockFetch peers raise from-genesis download speed?
+- [research/performance/turbo-residue-multipeer-coverage-rca.md](research/performance/turbo-residue-multipeer-coverage-rca.md) — RCA — TURBO snapshot-residue 2nd pass (#13/#200)
 - [research/plutus/builtin-flat-tags.md](research/plutus/builtin-flat-tags.md) — Builtin flat tags — the bug that real on-chain scripts caught (2026-06-12)
 - [research/plutus/choosedata-bignum-misclassify.md](research/plutus/choosedata-bignum-misclassify.md) — RCA — V3 SPEND `unConstrData (tag 2)` is a `chooseData` bignum misclassification (NOT a ScriptContext bug)
 - [research/plutus/cost-model-param-order.md](research/plutus/cost-model-param-order.md) — On-chain `cost_models` flat list ↔ named cost-model params
