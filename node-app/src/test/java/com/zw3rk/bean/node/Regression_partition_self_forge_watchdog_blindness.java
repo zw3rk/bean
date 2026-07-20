@@ -299,6 +299,103 @@ final class Regression_partition_self_forge_watchdog_blindness {
     }
   }
 
+  /**
+   * feat/partition-forge-veto (end-to-end signal): the SAME silent-partition shape, but the
+   * producer keeps self-forging PAST the first forced reconnect. The follow loop must not confirm
+   * on the first fire (first-suspicion — the reconnect might have cured it) but MUST confirm once
+   * the drought persists through a second fire (the reconnect failed to restore delivery). The
+   * producer reads {@code isNetworkPartitionConfirmed()} at its forge gate to skip solo blocks.
+   *
+   * <p>Density is set to 1000 blocks/s so each 4 s watchdog tick crosses the ~7-expected-block bar
+   * — the decision math is identical to the live f=0.05 case, just at test speed. First-suspicion
+   * is verified along the way: the signal is false until the streak reaches {@code
+   * PARTITION_CONFIRM_FIRES}.
+   */
+  @Test
+  @Timeout(90)
+  void partitionConfirmedOnlyAfterPersistingPastAFailedReconnect(@TempDir java.nio.file.Path dir)
+      throws Exception {
+    ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2160);
+    byte[] prev = new byte[0];
+    for (int n = 0; n <= 3; n++) {
+      byte[] h = hdr(n, 100L * n, prev, 0x40);
+      db.addBlock(toBlock(h));
+      prev = BlockHeader.decode(h).headerHash();
+    }
+
+    AtomicInteger closes = new AtomicInteger();
+    List<SilentPeer> peers = java.util.Collections.synchronizedList(new ArrayList<>());
+    MultiPeerFollower.PeerSessionFactory factory =
+        address -> {
+          SilentPeer p = new SilentPeer(closes);
+          peers.add(p);
+          return p;
+        };
+    MultiPeerFollower follower =
+        new MultiPeerFollower(
+            db,
+            new ReorgCoordinator(db, new NoopSink()),
+            new MultiPeerSelection(ChainOrder.conway()),
+            validatorFactory(),
+            8,
+            factory,
+            Point.ORIGIN,
+            0L,
+            MultiPeerConfig.builder().activeSlotsPerSecond(1000.0).build());
+
+    assertFalse(
+        follower.isNetworkPartitionConfirmed(), "no drought observed yet ⇒ not confirmed at start");
+
+    AtomicBoolean running = new AtomicBoolean(true);
+    Thread follow =
+        Thread.ofVirtual()
+            .name("partition-confirm-follow")
+            .start(() -> follower.follow(List.of("silent-peer"), running::get));
+
+    try {
+      // Keep self-forging every second through the forced reconnects (unlike the sibling test,
+      // which
+      // stops at the first close) so the drought persists past ≥1 failed reconnect and CONFIRMS.
+      long deadline = System.currentTimeMillis() + 60_000;
+      long blockNo = 4;
+      long slot = 400;
+      while (System.currentTimeMillis() < deadline && !follower.isNetworkPartitionConfirmed()) {
+        byte[] h = hdr(blockNo, slot, prev, 0x40);
+        db.addBlock(toBlock(h));
+        prev = BlockHeader.decode(h).headerHash();
+        blockNo++;
+        slot += 100;
+        Thread.sleep(1_000);
+      }
+
+      assertTrue(
+          follower.isNetworkPartitionConfirmed(),
+          "the drought persisted through ≥1 failed forceReconnectAll while self-forges advanced the"
+              + " tip — the partition must CONFIRM so the producer's forge gate can veto solo"
+              + " blocks");
+      MultiPeerFollower.PartitionState ps = follower.partitionState();
+      assertTrue(ps.confirmed(), "the published partition state must be confirmed");
+      assertTrue(
+          ps.soloBlocks() >= 1, "the confirming fire recorded the solo-forge count for the log");
+      assertTrue(
+          closes.get() >= MultiPeerFollower.PARTITION_CONFIRM_FIRES,
+          "each confirming fire force-closed the silent session (≥ the confirmation bar)");
+    } finally {
+      running.set(false);
+      long joinDeadline = System.currentTimeMillis() + 20_000;
+      while (follow.isAlive() && System.currentTimeMillis() < joinDeadline) {
+        synchronized (peers) {
+          for (SilentPeer p : peers) {
+            p.released.countDown();
+          }
+        }
+        follow.join(250);
+      }
+      assertFalse(follow.isAlive(), "the follow loop must shut down cleanly");
+      db.close();
+    }
+  }
+
   // ── the masking mechanism, pinned against the tipVersion-keyed machinery ──────────────────────
 
   /**
@@ -394,6 +491,30 @@ final class Regression_partition_self_forge_watchdog_blindness {
     assertFalse(
         MultiPeerFollower.networkPartitionSuspected(600_000, 0, 0.05),
         "a frozen tip with zero own forges is #197's regime, not the blind spot's");
+  }
+
+  // ── the partition forge-veto CONFIRMATION bar (feat/partition-forge-veto) ──────────────────────
+
+  /**
+   * The confirmation bar is STRICTER than the watchdog's reconnect bar: the reconnect fires on the
+   * FIRST partition-watch fire, but the forge veto waits for {@code PARTITION_CONFIRM_FIRES} (2) —
+   * the drought must have persisted through ≥1 forceReconnectAll that failed to restore delivery. A
+   * false reconnect is cheap; a false forge veto misses a legitimate block, so the veto bar is
+   * higher. Pinned as a pure predicate so the bar is unit-tested independent of the follow loop.
+   */
+  @Test
+  void confirmationBar_requiresPersistingPastAFailedReconnect() {
+    assertFalse(MultiPeerFollower.networkPartitionConfirmed(0), "no fire ⇒ not confirmed");
+    assertFalse(
+        MultiPeerFollower.networkPartitionConfirmed(1),
+        "fire #1 is FIRST-SUSPICION (one reconnect attempted) — NOT yet confirmed; the veto must"
+            + " not fire before the bar (a false forge veto misses a legitimate block)");
+    assertTrue(
+        MultiPeerFollower.networkPartitionConfirmed(2),
+        "fire #2 = the first reconnect FAILED to restore delivery ⇒ CONFIRMED persistent"
+            + " partition");
+    assertTrue(
+        MultiPeerFollower.networkPartitionConfirmed(3), "a deeper partition stays confirmed");
   }
 
   /** The external window restart: a blunt recovery elsewhere defers this watchdog a full window. */
@@ -628,6 +749,11 @@ final class Regression_partition_self_forge_watchdog_blindness {
           closes.get() == 0,
           "network deliveries flowed (the drought clock was refreshed by the adoption) — the"
               + " partition watch must NOT force-reconnect a healthy peer");
+      // Guardrail 2 (feat/partition-forge-veto): a healthy delivering net must NEVER confirm a
+      // partition — the forge veto predicate stays false, so the producer keeps forging.
+      assertFalse(
+          follower.isNetworkPartitionConfirmed(),
+          "a delivering net must never confirm a partition (the forge veto must stay disarmed)");
     } finally {
       running.set(false);
       long joinDeadline = System.currentTimeMillis() + 20_000;

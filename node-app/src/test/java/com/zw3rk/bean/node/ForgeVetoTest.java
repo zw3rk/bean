@@ -116,4 +116,35 @@ final class ForgeVetoTest {
         ForgeSyncGate.forgeAction(S - 100_000, 500, S, S, now, deadline, K, Long.MIN_VALUE, SOLE),
         "sole producer: veto disabled + no candidate ⇒ FORGE");
   }
+
+  // ---- partitionVeto (feat/partition-forge-veto) --------------------------
+
+  /** Guardrail 1: the flag OFF (default) never vetoes — even when a partition is CONFIRMED. */
+  @Test
+  void partitionVeto_disabledNeverVetoes() {
+    assertFalse(
+        ForgeSyncGate.partitionVeto(/* enabled= */ false, /* partitionConfirmed= */ true),
+        "flag OFF ⇒ never veto (byte-identical to today), even under a confirmed partition");
+    assertFalse(ForgeSyncGate.partitionVeto(false, false), "flag OFF + not confirmed ⇒ never veto");
+  }
+
+  /** GREEN: enabled AND a CONFIRMED partition ⇒ VETO (skip the elected slot). */
+  @Test
+  void partitionVeto_enabledAndConfirmedVetoes() {
+    assertTrue(
+        ForgeSyncGate.partitionVeto(/* enabled= */ true, /* partitionConfirmed= */ true),
+        "flag ON + CONFIRMED partition ⇒ veto the elected slot");
+  }
+
+  /**
+   * Guardrails 2–5: enabled but NOT confirmed (healthy delivering net / sole-producer devnet /
+   * unconfigured density / single-peer / first-suspicion) ⇒ never veto — the predicate is false on
+   * all those paths, so the producer keeps forging.
+   */
+  @Test
+  void partitionVeto_enabledButNotConfirmedForges() {
+    assertFalse(
+        ForgeSyncGate.partitionVeto(/* enabled= */ true, /* partitionConfirmed= */ false),
+        "flag ON but partition NOT confirmed ⇒ never veto (keep forging)");
+  }
 }
