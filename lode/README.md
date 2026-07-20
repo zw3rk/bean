@@ -122,6 +122,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [handoff/2026-07-16-remediation-landing.md](handoff/2026-07-16-remediation-landing.md) — Remediation landing handoff — `remediation/priority-2`
 - [handoff/2026-07-17-relay-freshness-diffusion.md](handoff/2026-07-17-relay-freshness-diffusion.md) — Handoff to the relay agent — swarm freshness / diffusion (preview :3001 first)
 - [handoff/2026-07-17-repository-boundaries-and-lean-architecture.md](handoff/2026-07-17-repository-boundaries-and-lean-architecture.md) — Repository boundaries and lean architecture review — handoff
+- [handoff/2026-07-19-turbo-snapshot-residue.md](handoff/2026-07-19-turbo-snapshot-residue.md) — Handoff — TURBO snapshot-residue catch-up
 - [handoff/2026-07-19-zw3rk-mainnet-bean-cutover.md](handoff/2026-07-19-zw3rk-mainnet-bean-cutover.md) — ZW3RK mainnet cutover — bean is the live mainnet block producer
 - [plan/2026-07-17-relay-network-follow-freshness.md](plan/2026-07-17-relay-network-follow-freshness.md) — Plan — relay served-window freshness (preview diffusion) — FOR REVIEW
 - [plan/adoption-latency.md](plan/adoption-latency.md) — Producer adoption latency — keep the forge tip fresh
@@ -231,6 +232,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/sync-from-genesis.md](plan/sync-from-genesis.md) — Sync from genesis — full historical validation (M8)
 - [plan/sync-measurement-harness.md](plan/sync-measurement-harness.md) — Sync measurement harness — reliable, precise, comparable numbers for chain validation & block adoption
 - [plan/turbo-p2p-sync.md](plan/turbo-p2p-sync.md) — Turbo sync over P2P — design
+- [plan/turbo-snapshot-residue.md](plan/turbo-snapshot-residue.md) — TURBO catch-up over the settled residue of a snapshot boot
 - [plan/utxo-lsm-engine.md](plan/utxo-lsm-engine.md) — UTxO LSM storage engine — implementation plan
 - [plan/vanrossum-uplc-support.md](plan/vanrossum-uplc-support.md) — VanRossum (PV11) UPLC support — implementation plan
 - [plan/wallet-next.md](plan/wallet-next.md) — bean-wallet — checkpoint & next design

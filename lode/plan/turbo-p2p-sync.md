@@ -127,6 +127,15 @@ turbo path — link-bound, fastest, but needs a mirror. **This** design is the
 parallel-bulk-on-settled-history idea to N2N BlockFetch. They share the validate+
 store core ([sync-from-genesis.md](sync-from-genesis.md)).
 
+## Applied to a snapshot boot — the settled residue
+
+These same levers, applied to the **settled residue `[S, T−k]` after a Mithril-snapshot
+boot** (rather than from genesis), are
+[turbo-snapshot-residue.md](turbo-snapshot-residue.md): reuse this pipeline via a `SyncStore`
+seam to advance the live node's ChainDb + LSM UTxO + Praos nonce over the settled span, then
+hand the volatile tail to the serial live follower — closing the ~2 h serial catch-up a stale
+snapshot otherwise costs a producer at boot / restart. Opt-in, default-OFF, owner-gated.
+
 ## Implementation status
 
 - ✅ **`PeerScoreboard` (#1 grading)** — EWMA per-peer fetch throughput + failures,
