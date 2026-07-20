@@ -128,10 +128,10 @@ public final class TurboResidueCatchUp {
    * The catch-up control flow (pure over its seams — unit-tested with scripted probe/run fakes):
    * plan the settled span from the peers' tips, run a bulk pass to its boundary, then iterate —
    * re-probe and re-extend while the tip keeps advancing (any newly-settled blocks), so the handoff
-   * tracks the CURRENT {@code T−k} (within k of the live tip, #200); hand off when the tip is static
-   * (the boundary caught up). Never runs a backward pass (the boundary is monotone) and hands off
-   * what a short pass fetched rather than spinning. Bounded by {@code maxPasses} so a fast-racing tip
-   * cannot loop forever.
+   * tracks the CURRENT {@code T−k} (within k of the live tip, #200); hand off when the tip is
+   * static (the boundary caught up). Never runs a backward pass (the boundary is monotone) and
+   * hands off what a short pass fetched rather than spinning. Bounded by {@code maxPasses} so a
+   * fast-racing tip cannot loop forever.
    *
    * @param snapshotBlockNo the block height the store resumes from (S's height)
    * @param k the security parameter (settled/volatile boundary depth, in blocks)

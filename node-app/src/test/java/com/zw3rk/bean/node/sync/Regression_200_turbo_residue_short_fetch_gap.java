@@ -60,8 +60,8 @@ import org.junit.jupiter.api.io.TempDir;
  * <em>wrong</em> η fold at the handoff = an orphaned epoch (lode/plan/turbo-snapshot-residue.md,
  * Defect 1). The live shadow (2026-07-20, ZW3RK mainnet) reported {@code chainLinkViol=80
  * witnessViol=20} over 2721 blocks: a batch carrying a gap (a peer served a partial range / {@code
- * NoBlocks} — lacks the range or on a fork — so the blocks did not chain-link) was still folded into
- * the live nonce/UTxO instead of halting.
+ * NoBlocks} — lacks the range or on a fork — so the blocks did not chain-link) was still folded
+ * into the live nonce/UTxO instead of halting.
  *
  * <p>The store already halts on a <b>witness</b> violation before touching live state; the
  * <b>chain-link</b> path did not — it counted the violation and folded η/UTxO over the gap anyway
@@ -71,8 +71,8 @@ import org.junit.jupiter.api.io.TempDir;
  * guard (a short/partial/NoBlocks fetch is retried on another peer, never deposited), a normal
  * settled catch-up reaches the handoff with {@code chainLinkViol=0} and never mis-folds.
  *
- * <p>Synthetic ground truth (CLAUDE.md): a linked Conway chain with one block omitted is a gap whose
- * corruption is known by construction — no snapshot, no live node.
+ * <p>Synthetic ground truth (CLAUDE.md): a linked Conway chain with one block omitted is a gap
+ * whose corruption is known by construction — no snapshot, no live node.
  */
 final class Regression_200_turbo_residue_short_fetch_gap {
 
@@ -97,9 +97,12 @@ final class Regression_200_turbo_residue_short_fetch_gap {
     // Four linked Conway blocks 0..3 off the snapshot; then feed [b0, b1, b3] — b2 is MISSING (the
     // short-fetch gap). b3.prevHash = hash(b2) != hash(b1), so b3 does not link onto the stored b1.
     byte[] b0 = SyntheticConwayChain.block(0, 500, snapshotHash, 0x30, issuer, 3);
-    byte[] b1 = SyntheticConwayChain.block(1, 505, SyntheticConwayChain.hashOf(b0), 0x31, issuer, 3);
-    byte[] b2 = SyntheticConwayChain.block(2, 510, SyntheticConwayChain.hashOf(b1), 0x32, issuer, 3);
-    byte[] b3 = SyntheticConwayChain.block(3, 515, SyntheticConwayChain.hashOf(b2), 0x33, issuer, 3);
+    byte[] b1 =
+        SyntheticConwayChain.block(1, 505, SyntheticConwayChain.hashOf(b0), 0x31, issuer, 3);
+    byte[] b2 =
+        SyntheticConwayChain.block(2, 510, SyntheticConwayChain.hashOf(b1), 0x32, issuer, 3);
+    byte[] b3 =
+        SyntheticConwayChain.block(3, 515, SyntheticConwayChain.hashOf(b2), 0x33, issuer, 3);
     Point snapshotPoint = Point.at(0, snapshotHash);
 
     AtomicInteger noncesFolded = new AtomicInteger();
@@ -117,7 +120,8 @@ final class Regression_200_turbo_residue_short_fetch_gap {
       assertThrows(
           RuntimeException.class,
           () -> store.applyAndStore(List.of(b0, b1, b3)),
-          "a gapped settled batch must halt before advancing live state (like a witness violation)");
+          "a gapped settled batch must halt before advancing live state (like a witness"
+              + " violation)");
 
       assertEquals(
           2,
@@ -139,8 +143,10 @@ final class Regression_200_turbo_residue_short_fetch_gap {
     byte[] issuer = SyntheticConwayChain.filled(32, 0xA0);
     byte[] snapshotHash = SyntheticConwayChain.filled(32, 0xB0);
     byte[] b0 = SyntheticConwayChain.block(0, 500, snapshotHash, 0x30, issuer, 3);
-    byte[] b1 = SyntheticConwayChain.block(1, 505, SyntheticConwayChain.hashOf(b0), 0x31, issuer, 3);
-    byte[] b2 = SyntheticConwayChain.block(2, 510, SyntheticConwayChain.hashOf(b1), 0x32, issuer, 3);
+    byte[] b1 =
+        SyntheticConwayChain.block(1, 505, SyntheticConwayChain.hashOf(b0), 0x31, issuer, 3);
+    byte[] b2 =
+        SyntheticConwayChain.block(2, 510, SyntheticConwayChain.hashOf(b1), 0x32, issuer, 3);
     Point snapshotPoint = Point.at(0, snapshotHash);
 
     AtomicInteger noncesFolded = new AtomicInteger();
@@ -185,7 +191,8 @@ final class Regression_200_turbo_residue_short_fetch_gap {
     int tipHeight = 30; // blocks 0..30; block 0 is the snapshot base S
     long boundary = tipHeight - k; // 22 — the settled boundary the residue must reach
 
-    // The peer's chain: linked Conway blocks 0..30. Block 0 is S (the snapshot base); the residue is
+    // The peer's chain: linked Conway blocks 0..30. Block 0 is S (the snapshot base); the residue
+    // is
     // (S, T−k] = blocks 1..22. Its BlockFetch responder short-serves the first few ranges.
     Point snapshotPoint;
     try (ChainDb peerChain = new ChainDb(new ImmutableDb(dir.resolve("peer.db")), 2160)) {
@@ -205,7 +212,8 @@ final class Regression_200_turbo_residue_short_fetch_gap {
       }
       snapshotPoint = orderedPoints.get(0); // S = block 0
 
-      try (MockResidueUpstream peer = new MockResidueUpstream(peerChain, orderedPoints, eraBlockByPoint);
+      try (MockResidueUpstream peer =
+              new MockResidueUpstream(peerChain, orderedPoints, eraBlockByPoint);
           ChainDb residueChain = new ChainDb(new ImmutableDb(dir.resolve("residue.db")), 2160);
           RawUtxoStore base = RawUtxoStore.build(dir.resolve("base"), Collections.emptyIterator());
           LsmUtxoStore overlay =
@@ -260,9 +268,9 @@ final class Regression_200_turbo_residue_short_fetch_gap {
   /**
    * An in-process N2N peer that serves a settled Conway chain (handshake + keep-alive + ChainSync
    * via the proven {@link ChainDbChainReader}) but whose <b>BlockFetch</b> responder deliberately
-   * serves the first {@code shortServeBudget} ranges <em>short</em> (a partial batch) or <em>empty</em>
-   * ({@code MsgNoBlocks} — the "lacks the range / on a fork" case) before serving full — so the
-   * client's fetch guard must retry. Modelled on the loopback upstream in {@code
+   * serves the first {@code shortServeBudget} ranges <em>short</em> (a partial batch) or
+   * <em>empty</em> ({@code MsgNoBlocks} — the "lacks the range / on a fork" case) before serving
+   * full — so the client's fetch guard must retry. Modelled on the loopback upstream in {@code
    * Regression_single_peer_follow_stall_forces_reconnect}.
    */
   private static final class MockResidueUpstream implements AutoCloseable {
@@ -317,7 +325,8 @@ final class Regression_200_turbo_residue_short_fetch_gap {
         Thread.ofVirtual()
             .start(new KeepAliveServer(mux.responderChannel(MiniProtocolId.KEEP_ALIVE))::run);
         Thread.ofVirtual()
-            .start(new ChainSyncServer(mux.responderChannel(MiniProtocolId.CHAIN_SYNC), reader)::run);
+            .start(
+                new ChainSyncServer(mux.responderChannel(MiniProtocolId.CHAIN_SYNC), reader)::run);
         Thread.ofVirtual()
             .start(() -> serveBlockFetch(mux.responderChannel(MiniProtocolId.BLOCK_FETCH)));
         while (running.get() && !mux.isClosed()) {

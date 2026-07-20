@@ -163,6 +163,7 @@ final class SettledResidueSpanTest {
     // caught the settled frontier up to the current tip.
     assertFalse(SettledResidueSpan.shouldReExtend(97_840, 97_840), "no advance ⇒ hand off");
     assertFalse(
-        SettledResidueSpan.shouldReExtend(97_840, 96_000), "a lower fresh boundary never re-extends");
+        SettledResidueSpan.shouldReExtend(97_840, 96_000),
+        "a lower fresh boundary never re-extends");
   }
 }

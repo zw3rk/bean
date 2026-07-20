@@ -93,7 +93,8 @@ final class TurboResidueCatchUpTest {
   void extendsToTheLatestTipNotTheInitialOneWhenTAdvancesMidCatchUp() {
     // Defect 2 (#200): the network tip advances WHILE turbo runs. The re-extend loop must re-probe
     // and keep extending the settled span to the CURRENT T−k, so the handoff lands within k of the
-    // LATEST tip — not stranded at the FIRST T−k, which would leave the follower up to unit+k blocks
+    // LATEST tip — not stranded at the FIRST T−k, which would leave the follower up to unit+k
+    // blocks
     // behind (the "~44k slots short of the live tip" the 2026-07-20 mainnet shadow observed). Tip
     // 100_000 → 100_600 → 101_000 → static.
     long latest = 101_000;
@@ -105,8 +106,7 @@ final class TurboResidueCatchUpTest {
             UNIT,
             8,
             scriptedTips(
-                List.of(
-                    List.of(tip(100_000)), List.of(tip(100_600)), List.of(tip(101_000)))),
+                List.of(List.of(tip(100_000)), List.of(tip(100_600)), List.of(tip(101_000)))),
             target -> {
               passes.incrementAndGet();
               return target;
@@ -133,7 +133,8 @@ final class TurboResidueCatchUpTest {
               passes.incrementAndGet();
               return target;
             });
-    assertEquals(100_500 - K, handoff, "hand off at the advanced T−k — the sub-unit tail is tracked");
+    assertEquals(
+        100_500 - K, handoff, "hand off at the advanced T−k — the sub-unit tail is tracked");
     assertEquals(2, passes.get(), "a second pass fetches the sub-unit settled tail");
   }
 

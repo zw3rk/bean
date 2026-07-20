@@ -195,7 +195,9 @@ public final class ResidueLedgerStore implements SyncStore {
         // partially-folded block is exactly the corruption we refuse; the follower re-derives η.
         chainLinkViolations++;
         throw new ProtocolException(
-            "settled-residue block " + m.blockNo + " did not extend the live ChainDb — halting"
+            "settled-residue block "
+                + m.blockNo
+                + " did not extend the live ChainDb — halting"
                 + " turbo (the follower re-validates from the tip)");
       }
       utxo.applyBlock(new LedgerPoint(m.slot, m.hash), block);
