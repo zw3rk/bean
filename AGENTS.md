@@ -3,6 +3,17 @@
 Read [CLAUDE.md](CLAUDE.md) first; it is the full project guidance. This file exists so agents that
 look for `AGENTS.md` do not miss the same operational facts.
 
+## Formatting: never run `make format` from a feature worktree
+
+`make format` reformats **every** tracked `*.java` (repo-wide by design) and the shell's
+`google-java-format` has drifted from the repo baseline, so it rewrites **~730 files you never
+touched** — which has swept a feature commit into 740-file pollution that could not be rebased.
+**Format only the files you edited** (`google-java-format --replace <your files>`); after building,
+`git status` must show no reformatted file you didn't edit — revert any that appear. The one-time
+repo-wide re-baseline `make format` on `master` is **deferred until all open worktrees are merged**
+(doing it now blows up every in-flight rebase). Full detail: the "Formatting landmine" section in
+[CLAUDE.md](CLAUDE.md).
+
 ## Handoff documents
 
 For high-context, cross-session, blocked, or operator-evidence work, create or update
