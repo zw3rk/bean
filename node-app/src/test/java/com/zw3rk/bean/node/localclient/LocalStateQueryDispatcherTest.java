@@ -56,6 +56,31 @@ final class LocalStateQueryDispatcherTest {
   }
 
   @Test
+  void systemStartIsMainnetByronGenesisWithTimeOfDay() {
+    // Mainnet's real Byron genesis is 2017-09-23T21:44:51Z (cardano-node
+    // mainnet-byron-genesis.json startTime=1506203091) — matching SlotTime.forNetwork("mainnet"),
+    // NOT midnight. [year, dayOfYear, picosOfDay] = [2017, 266, 78291 s in picoseconds]. Before the
+    // fix this hand-rolled a *second*, wrong (midnight-truncated) genesis instant — the exact class
+    // of drift #197's "reuse SlotTime, don't hand-roll a second Byron anchor" guards against; a
+    // dropped 21h44m51s keeps `query tip` syncProgress from ever reading a clean 100.00 at tip
+    // (see Regression_n2c_syncprogress_byron_prefix).
+    LocalStateQueryDispatcher mainnet = new LocalStateQueryDispatcher(764_824_073L);
+    assertArrayEquals(
+        hex("83 19 07 e1 19 01 0a 1b 01 16 25 3f ec 1c 30 00"), mainnet.answer(hex("81 01")));
+  }
+
+  @Test
+  void systemStartIsPreprodByronGenesisNotTheShelleyTransition() {
+    // PreProd's real Byron genesis is 2022-06-01T00:00:00Z, matching SlotTime.forNetwork
+    // ("preprod"). The old hard-coded literal used 2022-06-21T00:00:00Z instead — that is the
+    // Byron→Shelley *transition* instant (absolute slot 86,400; see
+    // Regression_preprod_byron_slot_offset), not genesis — 20 days / 1,728,000s too late.
+    // [year, dayOfYear, picos] = [2022, 152, 0] (2022-06-01 UTC, midnight exactly).
+    LocalStateQueryDispatcher preprod = new LocalStateQueryDispatcher(1L);
+    assertArrayEquals(hex("83 19 07 e6 18 98 00"), preprod.answer(hex("81 01")));
+  }
+
+  @Test
   void chainPointAndBlockNoAreOrigin() {
     assertArrayEquals(hex("80"), preview.answer(hex("81 03"))); // GetChainPoint = GenesisPoint []
     assertArrayEquals(hex("81 00"), preview.answer(hex("81 02"))); // GetChainBlockNo = Origin [0]
@@ -284,8 +309,7 @@ final class LocalStateQueryDispatcherTest {
     // (the server turns this thrown exception into MsgFailure), never a wrong answer for a
     // not-yet-served era. era 5 → GetStakePools [1,16].
     assertThrows(
-        UnsupportedOperationException.class,
-        () -> preview.answer(hex("82 00 82 00 82 05 81 10")));
+        UnsupportedOperationException.class, () -> preview.answer(hex("82 00 82 00 82 05 81 10")));
   }
 
   // ----- I2: Delegations+Rewards (tag 10, real) + StakeDelegDeposits (tag 22) -----
