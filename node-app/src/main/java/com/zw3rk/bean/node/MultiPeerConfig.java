@@ -103,7 +103,8 @@ public record MultiPeerConfig(
     int hotTarget,
     Supplier<Set<String>> bigLedgerView,
     PeerRankMode peerRank,
-    double activeSlotsPerSecond) {
+    double activeSlotsPerSecond,
+    boolean adoptStuckReconnect) {
 
   /**
    * The Ouroboros common-prefix bound k default — mainnet's 2160. The follower's deep-rollback
@@ -177,6 +178,7 @@ public record MultiPeerConfig(
     private Supplier<Set<String>> bigLedgerView = Set::of;
     private PeerRankMode peerRank = PeerRankMode.ADOPTION;
     private double activeSlotsPerSecond = 0.0;
+    private boolean adoptStuckReconnect = false;
 
     private Builder() {}
 
@@ -252,6 +254,17 @@ public record MultiPeerConfig(
       return this;
     }
 
+    /**
+     * Adopt-stuck watch: opt-in one-shot {@code forceReconnectAll} when the adopt-stuck alarm fires
+     * (default OFF). Leave OFF unless the deployment has evidence the stuck class is a single
+     * bad-serving peer rather than a deterministic validation/codec reject — an auto-reconnect on a
+     * reject cannot help and only churns sessions. The alarm + published gauge fire regardless.
+     */
+    public Builder adoptStuckReconnect(boolean enabled) {
+      this.adoptStuckReconnect = enabled;
+      return this;
+    }
+
     /** Build the immutable, normalised {@link MultiPeerConfig}. */
     public MultiPeerConfig build() {
       return new MultiPeerConfig(
@@ -268,7 +281,8 @@ public record MultiPeerConfig(
           hotTarget,
           bigLedgerView,
           peerRank,
-          activeSlotsPerSecond);
+          activeSlotsPerSecond,
+          adoptStuckReconnect);
     }
   }
 }

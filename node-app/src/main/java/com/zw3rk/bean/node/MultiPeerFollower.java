@@ -484,6 +484,36 @@ public final class MultiPeerFollower {
   private static final long HEALTH_TICK_MILLIS = 4_000;
 
   /**
+   * The <b>adopt-stuck</b> watchdog window (see {@link AdoptStuckWatchdog}). Once a peer has been
+   * meaningfully ahead AND our adopts have kept failing (a body-hash VERIFY-FAIL / CANNOT_FETCH),
+   * continuously for this long without our adopted tip advancing, the follow loop raises the loud,
+   * observable adopt-stuck alarm. Deliberately ABOVE the #177 fast peer-ahead reconnect window
+   * ({@link #STALL_PEER_AHEAD_RECOVERY_MILLIS}, 45 s) so a genuinely blind ChainSync / single
+   * bad-serving peer gets its cheap reconnect first; this fires only on the SUSTAINED residue a
+   * reconnect could not clear — the validation/codec-reject class that stranded a leios producer
+   * ~223 blocks behind with zero partition-watchdog fires. It NEVER auto-reconnects (a
+   * deterministic reject fails identically after any restart); its value is the alarm + published
+   * state.
+   */
+  static final long ADOPT_STUCK_WINDOW_MILLIS = 120_000;
+
+  /**
+   * The adopt-stuck lead bar: a peer must advertise a validated chain at least this many blocks
+   * beyond our adopted tip to count as "meaningfully ahead". Small and conservative — a single
+   * header racing adoption (lead 1-2) is a normal height race, not a stuck adoption.
+   */
+  static final long ADOPT_STUCK_LEAD_THRESHOLD = 3;
+
+  /**
+   * How recent the last fetch/verify failure ({@code CANNOT_FETCH}) must be to still count the
+   * adopt as "failing" for the adopt-stuck watchdog. Comfortably above the health tick (4 s) and
+   * the selection tick (200 ms, which re-records the failure on every stuck adopt attempt), so a
+   * genuine ongoing stuck stays flagged, while a stale failure from a since-recovered follow ages
+   * out.
+   */
+  static final long ADOPT_STUCK_OUTCOME_STALENESS_MILLIS = 30_000;
+
+  /**
    * #104: a fast background re-select cadence. A dedicated ticker runs {@link
    * #selectAndMaybeSwitch} every {@code SELECTION_TICK_MILLIS} so bean's adopted tip tracks the
    * best validated cross-peer chain CONTINUOUSLY — closing the 1-2 block flush lag (#100) <em>off
@@ -852,6 +882,16 @@ public final class MultiPeerFollower {
   private final double activeSlotsPerSecond;
 
   /**
+   * Adopt-stuck watch (opt-in, default OFF): when the adopt-stuck alarm fires, ALSO take a one-shot
+   * {@link #forceReconnectAll()} — for the case it is a single genuinely-bad-serving peer rather
+   * than a deterministic validation/codec reject. Bounded to at most one reconnect per {@link
+   * #ADOPT_STUCK_WINDOW_MILLIS} by the watchdog's re-arm, so it can never crash-loop. Default OFF
+   * because the real cause here is a reject that fails identically after any reconnect — the alarm,
+   * not a reconnect, is the primary value (§adopt-stuck fire). Wired once at construction.
+   */
+  private final boolean adoptStuckReconnect;
+
+  /**
    * Partition watch: the last <b>network-delivered</b> adoption — wall-clock millis plus the
    * adopted tip block number at that instant, published together as one immutable pair (never
    * torn). Stamped ONLY when {@link #selectAndMaybeSwitch} commits a SWITCHED outcome (a
@@ -875,6 +915,49 @@ public final class MultiPeerFollower {
   /** Test seam: the current network-delivery stamp (null ⇒ not yet based/stamped). */
   NetworkDeliveryStamp lastNetworkDeliveryStamp() {
     return lastNetworkDelivery;
+  }
+
+  /**
+   * Adopt-stuck watch: the result of the last adopt ATTEMPT that did not switch — a fetch/verify
+   * failure ({@code CANNOT_FETCH}) or a correctly-rejected {@code >k} deep fork ({@code
+   * REJECTED_TOO_DEEP}). Written by {@link #selectAndMaybeSwitch} under {@code selectionMonitor};
+   * cleared to {@code null} on any SWITCHED adoption (so a success immediately marks "not
+   * failing"). A benign {@code KEPT} (the candidate did not out-score us) is deliberately NOT
+   * recorded, so it can never clobber a recent real failure. Read by the follow loop's adopt-stuck
+   * tick. Volatile single reference ⇒ never torn.
+   */
+  record AdoptOutcomeStamp(
+      long atMillis, ChainSelection.Outcome outcome, long ourTipBlockNo, String peer) {}
+
+  private volatile AdoptOutcomeStamp lastAdoptStuckOutcome;
+
+  /** Test seam: the last non-adopting adopt outcome (null ⇒ none since the last SWITCHED). */
+  AdoptOutcomeStamp lastAdoptStuckOutcome() {
+    return lastAdoptStuckOutcome;
+  }
+
+  /**
+   * Adopt-stuck watch: the published adopt-stuck state — the queryable gauge external monitoring
+   * reads (mirrors {@link #lastNetworkDeliveryStamp()} for the partition class). Tri-state via
+   * {@code stuck}: {@code null} = never evaluated as stuck; {@code stuck=true} = the adopt-stuck
+   * alarm is currently firing (peers ahead, we cannot adopt); {@code stuck=false} = a prior stuck
+   * cleared (recovered / caught up). Includes the frozen tip, the best peer height, how long we
+   * have been stuck, and the last adopt outcome so an operator sees WHAT is wrong at a glance.
+   */
+  record AdoptStuckState(
+      boolean stuck,
+      long atMillis,
+      long ourTipBlockNo,
+      long bestPeerBlockNo,
+      long stuckMillis,
+      ChainSelection.Outcome lastOutcome,
+      String peer) {}
+
+  private volatile AdoptStuckState adoptStuckState;
+
+  /** The current published adopt-stuck gauge (null ⇒ never evaluated as stuck). */
+  AdoptStuckState adoptStuckState() {
+    return adoptStuckState;
   }
 
   // The last wall-clock at which the periodic tip-delivery p50/p95 summary was logged (single
@@ -1043,6 +1126,7 @@ public final class MultiPeerFollower {
     this.bigLedgerView = config.bigLedgerView();
     this.peerRank = config.peerRank();
     this.activeSlotsPerSecond = config.activeSlotsPerSecond();
+    this.adoptStuckReconnect = config.adoptStuckReconnect();
     // #183 side effect formerly in setSeedPeers: the operator's trust anchors can NEVER be banned,
     // so a >k deep-fork from a seed re-anchors onto its authoritative chain rather than stranding
     // bean on its wrong fork (TrustedPeerReanchorPolicy + selectAndMaybeSwitch's
@@ -1293,6 +1377,16 @@ public final class MultiPeerFollower {
     FollowStallWatchdog fastPeerAheadWatchdog =
         new FollowStallWatchdog(
             STALL_PEER_AHEAD_RECOVERY_MILLIS, chainDb.tipVersion(), System.currentTimeMillis());
+    // The adopt-stuck watchdog — DISTINCT from the reconnect watchdogs above (which key on delivery
+    // droughts). This one fires when peers ARE ahead but we cannot ADOPT their chain (a body-hash
+    // VERIFY-FAIL / CANNOT_FETCH), the class that stranded a leios producer ~223 blocks behind with
+    // the partition watchdog silent. Its job is the loud alarm + published gauge, NOT a reconnect.
+    AdoptStuckWatchdog adoptStuckWatchdog =
+        new AdoptStuckWatchdog(
+            ADOPT_STUCK_WINDOW_MILLIS,
+            ADOPT_STUCK_LEAD_THRESHOLD,
+            chainDb.tipVersion(),
+            System.currentTimeMillis());
     // #88: tick on the fast HEALTH cadence (seconds), not the slow reconcile cadence. Each tick
     // evicts peers that fell behind the field / went silent and tops up at once; the full
     // re-select still runs every reconcileMillis; the 150 s watchdog is now only a global backstop.
@@ -1520,6 +1614,23 @@ public final class MultiPeerFollower {
           fastPeerAheadWatchdog.restartWindow(now);
         }
       }
+      // ADOPT-STUCK WATCH (the peers-advance-while-we-cannot-adopt class; the fourth, adopt-keyed
+      // watchdog). The three watchdogs above recover DELIVERY droughts — no peer offering, or zero
+      // network deliveries while our own forges advance. This one covers the opposite: peers ARE
+      // offering a strictly longer VALIDATED chain, but bean cannot ADOPT it (a body-hash
+      // VERIFY-FAIL / CANNOT_FETCH), so the adopted tip freezes while the peers advance. A
+      // reconnect
+      // does NOT help (the same block fails from every peer), so this NEVER escalates a reconnect
+      // by
+      // default — it raises a loud, distinct alarm and publishes a queryable gauge
+      // (§adoptStuckTick).
+      adoptStuckTick(
+          adoptStuckWatchdog,
+          stallTipVersion,
+          beanTipBlockNoNow,
+          bestPeerBlockNoNow,
+          !threads.isEmpty(),
+          now);
       try {
         Thread.sleep(HEALTH_TICK_MILLIS);
       } catch (InterruptedException e) {
@@ -1566,6 +1677,124 @@ public final class MultiPeerFollower {
    */
   void putSessionForTest(String peer, PeerSession session) {
     sessions.put(peer, session);
+  }
+
+  /**
+   * Evaluate the adopt-stuck watchdog once against the live follow state, publish the gauge, and —
+   * on a fresh fire — raise the loud, distinct alarm (and, opt-in only, take the one-shot
+   * reconnect).
+   *
+   * <p><b>The failure class.</b> Peers advertise + validate a strictly longer chain, but bean
+   * cannot ADOPT it (a body-hash VERIFY-FAIL / short fetch surfaced as {@code CANNOT_FETCH}), so
+   * the adopted tip freezes while the peers advance past us — the class that stranded a leios
+   * producer ~223 blocks behind while the partition (delivery-drought) watchdog reported ZERO
+   * fires. It is DISTINCT from every reconnect watchdog: those key on delivery droughts (no peer
+   * offering / zero network deliveries), whereas here a longer chain WAS on offer and a reconnect
+   * achieves nothing (a validation/codec reject fails identically from every peer, after any
+   * restart). So this watchdog <b>does not auto-reconnect</b> by default — an auto-restart on a
+   * deterministic reject would only crash-loop; its value is making the state LOUD + observable so
+   * it gets investigated.
+   *
+   * <p>Package-visible so a test can drive it with a synthetic clock after a {@code runPeer}
+   * scenario has produced the real inputs (a frozen tip, a peer-ahead validated candidate, a
+   * recorded {@code CANNOT_FETCH}).
+   *
+   * @param ourTipBlockNo our adopted tip block number, or {@link Long#MIN_VALUE} if unknown
+   * @param bestPeerBlockNo the best VALIDATED cross-peer candidate block number, or {@code
+   *     MIN_VALUE}
+   * @param hasPeers whether any follow peer is connected (a frozen tip with none is not
+   *     adopt-stuck)
+   * @return whether the alarm fired on this tick
+   */
+  boolean adoptStuckTick(
+      AdoptStuckWatchdog wd,
+      long tipVersion,
+      long ourTipBlockNo,
+      long bestPeerBlockNo,
+      boolean hasPeers,
+      long now) {
+    long peerLead =
+        (ourTipBlockNo == Long.MIN_VALUE || bestPeerBlockNo == Long.MIN_VALUE)
+            ? Long.MIN_VALUE
+            : bestPeerBlockNo - ourTipBlockNo;
+    // "Adopt is failing" ⇔ the last non-adopting outcome was a recent fetch/verify failure. A
+    // correctly-rejected >k deep fork (REJECTED_TOO_DEEP) and a benign KEPT are NOT failures, so
+    // the
+    // watchdog never fires on a fork we are right to reject — only on a chain we are stuck unable
+    // to
+    // adopt.
+    AdoptOutcomeStamp last = lastAdoptStuckOutcome;
+    boolean adoptFailing =
+        hasPeers
+            && last != null
+            && last.outcome() == ChainSelection.Outcome.CANNOT_FETCH
+            && now - last.atMillis() <= ADOPT_STUCK_OUTCOME_STALENESS_MILLIS;
+    boolean fired = wd.stuck(tipVersion, peerLead, adoptFailing, now);
+    boolean peerMeaningfullyAhead =
+        peerLead != Long.MIN_VALUE && peerLead >= ADOPT_STUCK_LEAD_THRESHOLD;
+    if (fired) {
+      publishAndAlarmAdoptStuck(wd, ourTipBlockNo, bestPeerBlockNo, peerLead, last, now);
+      if (adoptStuckReconnect) {
+        // Opt-in one-shot (default OFF): in case it is a single bad-serving peer rather than a
+        // deterministic reject. Bounded to once per window by the watchdog's re-arm — never a loop.
+        System.err.println(
+            "[multipeer] ADOPT-STUCK: taking the opt-in one-shot reconnect"
+                + " (adopt-stuck-reconnect enabled) — investigate regardless");
+        forceReconnectAll();
+      }
+    } else if (!peerMeaningfullyAhead || !adoptFailing) {
+      // Healthy / recovered / quiet / caught-up — clear any prior stuck flag so the gauge reflects
+      // current health (mirrors the delivery-stamp re-base). While the condition is still building
+      // (peer ahead + failing, window not yet elapsed) leave the prior state untouched.
+      AdoptStuckState prev = adoptStuckState;
+      if (prev != null && prev.stuck()) {
+        adoptStuckState =
+            new AdoptStuckState(
+                false,
+                now,
+                ourTipBlockNo,
+                bestPeerBlockNo,
+                0L,
+                last == null ? null : last.outcome(),
+                last == null ? "" : last.peer());
+      }
+    }
+    return fired;
+  }
+
+  /**
+   * Publish the stuck gauge and print the loud, distinct adopt-stuck alarm (never partition
+   * wording).
+   */
+  private void publishAndAlarmAdoptStuck(
+      AdoptStuckWatchdog wd,
+      long ourTipBlockNo,
+      long bestPeerBlockNo,
+      long peerLead,
+      AdoptOutcomeStamp last,
+      long now) {
+    long stuckMillis = wd.stuckForMillis(now);
+    long ourSlot = chainDbTipView().map(SelectView::slot).orElse(-1L);
+    long peersAhead =
+        registry.candidateTips().values().stream().filter(v -> v.blockNo() > ourTipBlockNo).count();
+    ChainSelection.Outcome lastOutcome = last == null ? null : last.outcome();
+    String lastPeer = last == null ? "?" : last.peer();
+    adoptStuckState =
+        new AdoptStuckState(
+            true, now, ourTipBlockNo, bestPeerBlockNo, stuckMillis, lastOutcome, lastPeer);
+    System.err.printf(
+        "🚨 [multipeer] ADOPT-STUCK: tip FROZEN at block %d (slot %d) for %ds while %d peer(s)"
+            + " advertise a validated chain up to block %d (+%d ahead) that we CANNOT ADOPT (last"
+            + " outcome=%s via %s) — this needs INVESTIGATION (likely a validation/codec reject a"
+            + " reconnect cannot fix), NOT a reconnect%n",
+        ourTipBlockNo,
+        ourSlot,
+        stuckMillis / 1000,
+        peersAhead,
+        bestPeerBlockNo,
+        peerLead,
+        lastOutcome,
+        lastPeer);
   }
 
   /**
@@ -3004,9 +3233,23 @@ public final class MultiPeerFollower {
       // guessing. This is the instrumentation the prior LF passes lacked.
       if (outcome != ChainSelection.Outcome.SWITCHED) {
         logStuckAdopt(peer, report, outcome);
+        // Adopt-stuck watch: remember the last ATTEMPTED-but-not-adopted outcome so the follow
+        // loop's adopt-stuck watchdog can tell "peers ahead + we cannot fetch/verify their bodies"
+        // (CANNOT_FETCH — the alarming class) from a correctly-rejected >k deep fork
+        // (REJECTED_TOO_DEEP) or a benign KEPT (the candidate did not out-score us — NOT recorded,
+        // so a KEPT tick can never clobber a recent real failure).
+        if (outcome == ChainSelection.Outcome.CANNOT_FETCH
+            || outcome == ChainSelection.Outcome.REJECTED_TOO_DEEP) {
+          lastAdoptStuckOutcome =
+              new AdoptOutcomeStamp(System.currentTimeMillis(), outcome, report.tipBlockNo(), peer);
+        }
       }
       if (outcome == ChainSelection.Outcome.SWITCHED) {
         adopted++;
+        // Adopt-stuck watch: a successful adoption clears the failing state at once, so the
+        // watchdog
+        // (and the published gauge) recover the instant we make progress.
+        lastAdoptStuckOutcome = null;
         // #168 (LX2): the fragment's last header is now bean's canonical tip. Feed its Dijkstra
         // Leios header format (10- vs 12-field) to the detector so a producer in AUTO mode
         // auto-switches its forge once the network definitively moves. Only canonical adopts are
