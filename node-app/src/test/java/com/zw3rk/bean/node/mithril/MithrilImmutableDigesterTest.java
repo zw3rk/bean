@@ -132,6 +132,23 @@ final class MithrilImmutableDigesterTest {
   }
 
   @Test
+  void reconstructsASingleChunkStraightFromTheStore(@TempDir Path dir) {
+    ImmutableDb db = store(dir, 0, 5, 12, 15, 22);
+    // The store-driven single-chunk path equals reconstructing from the explicitly-collected blocks.
+    ImmutableFileReconstructor.Trio fromStore = DIGESTER.reconstructChunk(db, 1, true);
+    ImmutableFileReconstructor.Trio fromBlocks = DIGESTER.reconstructChunk(1, blocksOf(db, 1), true);
+    assertEquals(sha256(fromBlocks.chunk()), sha256(fromStore.chunk()));
+    assertEquals(sha256(fromBlocks.primary()), sha256(fromStore.primary()));
+    assertEquals(sha256(fromBlocks.secondary()), sha256(fromStore.secondary()));
+  }
+
+  @Test
+  void reconstructChunkFromStoreRejectsAbsentChunk(@TempDir Path dir) {
+    ImmutableDb db = store(dir, 0, 5, 22); // nothing in chunk 1
+    assertThrows(IllegalArgumentException.class, () -> DIGESTER.reconstructChunk(db, 1, true));
+  }
+
+  @Test
   void reconstructChunkRejectsForeignBlock(@TempDir Path dir) {
     ImmutableDb db = store(dir, 0, 12, 22); // block at slot 12 is chunk 1, not chunk 0
     List<ImmutableBlock> mixed =

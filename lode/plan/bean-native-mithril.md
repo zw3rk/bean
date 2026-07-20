@@ -259,6 +259,46 @@ Two items flagged for the concurrent review rather than resolved here:
   Praos leadership in `epoch`" for an explicit `epoch` the caller supplies, and S4's orchestration owns
   translating the retrieval offset into which `epoch` to ask for.
 
+### 6.3 S2 status (2026-07-20) — byte-exact framer landed; digest wired; Byron/EBB residual flagged
+
+The byte-exact chunk-trio framer + native digester are implemented in
+`node-app/.../mithril/{ImmutableChunkInfo,ImmutableBlock,ImmutableFileReconstructor,
+MithrilImmutableDigester}.java`, and every layout constant is re-derived from the local
+`ouroboros-consensus` source (rule 3) and pinned by tests. The **acceptance gate** (offline, per
+[../research/mithril/REVIEW.md](../research/mithril/REVIEW.md) §3.3) is met with a **vendored real
+trio**: `MithrilImmutableTrioByteExactTest` reconstructs a real preview **Conway** chunk
+(`27201.chunk/.primary/.secondary`, vendored to `src/test/resources/mithril/immutable/`)
+**byte-for-byte** from block bytes alone (slot + identity hash decoded via `BlockView`, independent
+of the index files it reproduces), and the per-file SHA-256s match. `MithrilImmutableDigester.digest`
+folds the reconstructed per-file digests into the `CardanoDatabaseMerkleRoot` via the same
+verify-side `MithrilMmr`/ordering (`CardanoDatabaseDigests.rootHexFromDigests`).
+
+Verified layout (source-cited): `.chunk` = `body`s concatenated (`Impl.hs::appendBlockImpl`, no
+framing); `.secondary` = fixed **56-byte** big-endian entries `blockOffset(u64) ‖ headerOffset(u16)
+‖ headerSize(u16) ‖ CRC-32(u32) ‖ headerHash(32) ‖ blockOrEBB(u64)` (`Index/Secondary.hs::putEntry`;
+CRC = IEEE `java.util.zip.CRC32` = `Data.Digest.CRC32`); `.primary` = version byte `1` + backfilled
+`u32be` secondary-offsets, `backfillChunk`-padded to the chunk size when **sealed**
+(`Index/Primary.hs`); `headerOffset = 3` for a Conway block = consensus's `shelleyBinaryBlockInfo`
+`headerOffset (=1) + 2` (the two-byte `CardanoBlock` envelope, `Cardano/Node.hs`).
+
+**Key finding — the ImmutableDB chunk size is the Byron genesis `10*k`, NOT the epoch length.** The
+whole chain uses one chunk size from the first era (Byron): mainnet/preprod **21600**, **preview
+4320** (k=432) — confirmed empirically (real slot `117508327 / 4320 = 27201`, the file number). This
+**corrects the S3 `immutableFileNumber` proxy** in `BeanMithrilChainObserver`, which divides by
+`EpochSchedule.byronSlotsPerEpoch` (= 86400 for preview, the *epoch* length) and so computes the
+wrong chunk number for a Byron-less net. When S4 feeds a real signable beacon it must derive
+`immutable_file_number` from `ImmutableChunkInfo` (the 4320/21600 chunk size), not the epoch length.
+
+**Residual (OQ-1a, marked — not faked):** the vendored trio is Conway (no EBB). The Byron/EBB
+relative-slot-0 + `blockOrEBB = epoch` framing is pinned by a hand-computed known-answer
+(`ImmutableFileReconstructorTest`), but **real** Byron byte-exactness (Byron block header nesting;
+EBB classification of a deep Byron block, which needs the Byron codec) still needs a **vendored real
+Byron+EBB trio** — a mainnet/preprod `00000.chunk/.primary/.secondary` (chunk 0 = Byron epoch 0,
+relative slot 0 a real EBB). Drop it into `src/test/resources/mithril/immutable/` and add it to the
+byte-exact gate to retire OQ-1a. Until then, `MithrilImmutableDigester` treats every block as a
+regular block (correct for bean's Conway-and-later snapshot-bootstrapped store; a from-genesis Byron
+range needs the EBB adapter).
+
 ---
 
 ## 7. Recommendation (summary)

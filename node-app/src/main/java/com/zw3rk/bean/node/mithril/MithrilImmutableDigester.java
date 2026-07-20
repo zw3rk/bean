@@ -96,6 +96,40 @@ public final class MithrilImmutableDigester {
   }
 
   /**
+   * Reconstruct one chunk's trio directly from bean's settled store: collect every block whose slot
+   * lands in {@code chunkNo} (in chain order) and frame the three files. Completeness of a single
+   * chunk is the caller's concern (an open tip chunk must pass {@code sealed = false}; a front-pruned
+   * partial chunk would hash wrong) — {@link #digest} is the guarded, range-oriented entry point.
+   *
+   * @throws IllegalArgumentException if the store holds no block for {@code chunkNo}
+   */
+  public ImmutableFileReconstructor.Trio reconstructChunk(
+      ImmutableDb db, long chunkNo, boolean sealed) {
+    List<ImmutableBlock> blocks = new ArrayList<>();
+    byte[] cursor = null;
+    while (true) {
+      Optional<ImmutableDb.StoredBlock> next = db.next(cursor);
+      if (next.isEmpty()) {
+        break;
+      }
+      ImmutableDb.StoredBlock block = next.get();
+      cursor = block.hash();
+      long owner = info.chunkNoOfSlot(block.slotNo());
+      if (owner < chunkNo) {
+        continue;
+      }
+      if (owner > chunkNo) {
+        break; // slots are ascending — past the chunk
+      }
+      blocks.add(ImmutableBlock.regular(block));
+    }
+    if (blocks.isEmpty()) {
+      throw new IllegalArgumentException("no blocks for chunk " + chunkNo + " in the store");
+    }
+    return reconstructChunk(chunkNo, blocks, sealed);
+  }
+
+  /**
    * The three {@code {fileName -> lowercase-hex SHA-256}} entries for one reconstructed chunk trio,
    * inserted into {@code into} in {@code chunk, primary, secondary} order.
    */
