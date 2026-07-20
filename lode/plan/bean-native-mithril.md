@@ -8,7 +8,10 @@ title: "Plan — bean-native Mithril signer (in-JVM, no stock signer, no cardano
 - **Status:** in progress (2026-07-20). S1/S2/S3 landed; **S4 offline-complete + live-wired** — the in-JVM
   register+sign loop is built and proven by an offline closed-loop gate (§6.4), and the running-node wiring
   (live `SignerContext`, restart-durable per-epoch keystore, `--mithril-sign` flags, `FullNodeMain` hook,
-  σ-equivalence startup gate) is implemented + offline-tested (§6.5). The live release-preprod
+  σ-equivalence startup gate) is implemented + offline-tested (§6.5). **`MithrilStakeDistribution` is now
+  wired (§6.6)** — the snapshot-friendly entity (seed-parts-only, no immutable digest), so the
+  Mithril-snapshot-bootstrapped ZW3RK **mainnet** producer can sign Mithril natively even though
+  `CardanoDatabase` needs a from-genesis store it lacks. The live release-preprod
   register→sign→accept trial (then the mainnet flip, S5) is the residual **operator** step — steps in §6.5.
 - **Goal:** make **bean itself** a first-class Mithril **signer** on mainnet (and preprod/preview),
   so the ZW3RK producer that moved from cardano-node to bean (2026-07-19) resumes Mithril signer
@@ -487,8 +490,9 @@ all hard gates:
   different `immutable_file_number`, the signature is queued/rejected (fail-safe, retried). Confirm on preprod
   that a signer-observed sealed beacon is accepted; if not, the residual is to source the beacon from the
   aggregator's open message. **CardanoDatabase signing also needs a from-genesis store** (the digest is over
-  chunks `[0, N]`) — a Mithril-snapshot-bootstrapped store cannot fold chunk 0 and will fail-safe; `MithrilStakeDistribution`
-  (empty entity part, seed-parts-only) is the snapshot-friendly follow-up entity, not yet wired.
+  chunks `[0, N]`) — a Mithril-snapshot-bootstrapped store cannot fold chunk 0 and will fail-safe;
+  **`MithrilStakeDistribution` (empty entity part, seed-parts-only) is now wired** (§6.6) and is the
+  snapshot-friendly path for exactly this producer.
 - **OQ-8 — σ exactness.** Covered by the code gate (`stake > 0`) + the §6.5.2 cross-check; the first accepted
   preprod signature is the real proof.
 - **Open-message seed parts** are sourced from `GET /certificates` (full list, newest-first, `MAX_BODY` 8 MB).
@@ -497,6 +501,62 @@ all hard gates:
 - **Warm-up continuity across a key-store loss.** The keystore lives under `--db-dir`; wiping the db dir mid-
   warm-up loses the registered key (a fresh key would be registered, re-starting the 2-epoch clock). Back it up
   with the forge hot keys (it is gitignored runtime state, per-network by db dir).
+
+---
+
+## 6.6 MithrilStakeDistribution wired (2026-07-20) — the snapshot-friendly entity + entity-type selection
+
+The **`MithrilStakeDistribution`** signed-entity-type is now wired into the in-JVM signer, so a
+Mithril-**snapshot**-bootstrapped node — precisely the ZW3RK mainnet producer, which moved off
+cardano-node and holds no `ImmutableDb` chunk 0 — can **sign Mithril natively**. `CardanoDatabase`
+cannot serve this node (its digest is over immutable chunks `[0, N]`, so the from-genesis fold
+fail-safes, §6.5.4); `MithrilStakeDistribution` needs **no digest at all**.
+
+**Ground truth (mithril @ `e5f3c86b`).** The MSD signable is `ProtocolMessage::new()` — an **empty
+entity part** (`internal/.../signable_builder/mithril_stake_distribution.rs`); so the whole signed
+message is exactly the **seed parts** the seed builder injects into *every* message
+(`mithril-signer/src/services/signable_builder/signable_seed_builder.rs`):
+`next_aggregate_verification_key`, `next_protocol_parameters`, `current_epoch`. Its beacon is the
+**epoch alone**, and the `/register-signatures` `entity_type` is **`{"MithrilStakeDistribution": E}`**
+— a *bare integer* (externally-tagged serde arm; `Epoch` is a transparent `u64`), vs
+`CardanoDatabase`'s `{"CardanoDatabase":{epoch,immutable_file_number}}` object
+(`mithril-common/src/entities/signed_entity_type.rs`; `openapi.yaml` example
+`{"MithrilStakeDistribution": 246}`). Everything else — the AVK over the epoch's registered
+signer-set + σ (`MithrilAvk`), the STM lottery, the single signature over `signed_message ‖ avk_root`,
+the `signer_index` — is **identical** to `CardanoDatabase`; MSD is strictly the *simpler* entity (drop
+the merkle-root part + swap the beacon).
+
+**What landed** (all in `node-app/.../mithril/`, package-flat reuse):
+- **`MithrilSignerWire`** — `entityType{CardanoDatabase,MithrilStakeDistribution}Json` + a generic
+  `registerSignatureBody` the two entities share (only the beacon differs). The MSD entity beacon is
+  byte-pinned against the `openapi.yaml` example.
+- **`MithrilSingleSignature`** — `mithrilStakeDistributionMessage` (seed parts only); `build` now takes
+  the `entity_type` JSON, so the AVK/lottery/single-sig pipeline is reused verbatim across entities.
+- **`MithrilSignerLoop`** — **entity-type selection**: each tick attempts *every* supported entity that
+  is advertised + open + eligible, **isolating** each so one's failure never blocks another.
+  `MithrilStakeDistribution` is **always attempted** (needs only σ, which bean always has);
+  `CardanoDatabase` is attempted but **self-fail-safes** — when its from-genesis digest throws on a
+  snapshot store the loop reports `CARDANO_DATABASE_UNAVAILABLE` (a graceful skip, never a hard error,
+  never blocking the MSD signature). The register gate now fires when the aggregator advertises **any**
+  entity bean supports, and the **σ-equivalence startup gate (OQ-8) is shared**, so it still applies to
+  MSD.
+- **`LiveSignerContext.openMithrilStakeDistributionMessage`** — sources the same certificate seed parts
+  as `CardanoDatabase` (both certify the epoch's next-AVK link).
+
+**Offline-proven** (no network, no oracle): the MSD register→sign path over the real
+`BeanMithrilChainObserver` σ, with the single signature verifying via bean's **own** `MithrilBls` at the
+exact `signed_message ‖ avk_root` preimage; a **snapshot-bootstrapped store (no genesis) signs MSD while
+`CardanoDatabase` fails safe** (the key test — `MithrilSignerLiveWiringTest`); the MSD
+`/register-signatures` body byte-exact vs the wire format (`MithrilSignerWireTest`); and the σ gate still
+refuses a pool with no stake. `nix develop -c gradle :node-app:check` green.
+
+**So the mainnet producer can now register + sign `MithrilStakeDistribution` natively** (offline-proven,
+end-to-end). `CardanoDatabase` remains a from-genesis-only entity for this node until an M8 from-genesis
+store is available. **Remaining live-only residual** (unchanged from §6.5.1–§6.5.3, now applied to MSD):
+the release-preprod → release-mainnet **register → 2-epoch warm-up → sign → accepted-in-a-certificate**
+run, gated on the σ value-for-value cross-check (§6.5.2). The `SIGNER_RETRIEVAL_OFFSET = −1` /
+`SIGNER_SIGNING_OFFSET = 2` cadence is the same for both entities; retiring the external
+`mithril-signer` is the S5 flip once a preprod MSD signature is accepted.
 
 ---
 
