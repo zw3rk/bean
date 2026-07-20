@@ -250,8 +250,97 @@ final class MithrilSignerWire {
   }
 
   // ===========================================================================
+  // Request bodies (the JSON POSTed to the aggregator)
+  // ===========================================================================
+
+  /**
+   * The {@code POST /register-signer} body ({@code RegisterSignerMessage}), fields in serde
+   * declaration order: {@code epoch}, {@code party_id}, {@code verification_key}, {@code
+   * verification_key_signature}, {@code operational_certificate}, {@code kes_period} (= {@code
+   * kes_evolutions}).
+   */
+  static String registerSignerBody(
+      long epoch,
+      String partyId,
+      String verificationKeyHex,
+      String verificationKeySignatureHex,
+      String operationalCertificateHex,
+      long kesEvolutions) {
+    return "{\"epoch\":"
+        + epoch
+        + ",\"party_id\":"
+        + jsonString(partyId)
+        + ",\"verification_key\":"
+        + jsonString(verificationKeyHex)
+        + ",\"verification_key_signature\":"
+        + jsonString(verificationKeySignatureHex)
+        + ",\"operational_certificate\":"
+        + jsonString(operationalCertificateHex)
+        + ",\"kes_period\":"
+        + kesEvolutions
+        + "}";
+  }
+
+  /**
+   * The {@code POST /register-signatures} body ({@code RegisterSignatureMessageHttp}) for a {@code
+   * CardanoDatabase} beacon, fields in serde declaration order: {@code entity_type}, {@code
+   * party_id}, {@code signature} (hex-of-JSON single-sig), {@code indexes} (won lottery indexes),
+   * {@code signed_message} (the {@link ProtocolMessage#computeHash()} hex).
+   */
+  static String registerCardanoDatabaseSignatureBody(
+      long epoch,
+      long immutableFileNumber,
+      String partyId,
+      byte[] sigma48,
+      long[] wonIndexes,
+      long signerIndex,
+      String signedMessageHex) {
+    String entityType =
+        "{\"CardanoDatabase\":{\"epoch\":"
+            + epoch
+            + ",\"immutable_file_number\":"
+            + immutableFileNumber
+            + "}}";
+    return "{\"entity_type\":"
+        + entityType
+        + ",\"party_id\":"
+        + jsonString(partyId)
+        + ",\"signature\":"
+        + jsonString(singleSignatureHex(sigma48, wonIndexes, signerIndex))
+        + ",\"indexes\":"
+        + longArrayJson(wonIndexes)
+        + ",\"signed_message\":"
+        + jsonString(signedMessageHex)
+        + "}";
+  }
+
+  // ===========================================================================
   // Helpers
   // ===========================================================================
+
+  /** Minimal JSON string literal: quote + escape the JSON-significant characters. */
+  static String jsonString(String s) {
+    StringBuilder sb = new StringBuilder(s.length() + 2);
+    sb.append('"');
+    for (int i = 0; i < s.length(); i++) {
+      char c = s.charAt(i);
+      switch (c) {
+        case '"' -> sb.append("\\\"");
+        case '\\' -> sb.append("\\\\");
+        case '\n' -> sb.append("\\n");
+        case '\r' -> sb.append("\\r");
+        case '\t' -> sb.append("\\t");
+        default -> {
+          if (c < 0x20) {
+            sb.append(String.format("\\u%04x", (int) c));
+          } else {
+            sb.append(c);
+          }
+        }
+      }
+    }
+    return sb.append('"').toString();
+  }
 
   private static byte[] slice(byte[] a, int off, int len) {
     byte[] out = new byte[len];

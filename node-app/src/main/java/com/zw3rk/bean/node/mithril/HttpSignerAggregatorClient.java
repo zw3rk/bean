@@ -1,0 +1,133 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.mithril;
+
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+
+/**
+ * The live HTTP {@link SignerAggregatorClient}, over the JDK {@code java.net.http.HttpClient} — no
+ * new dependency (the same choice as {@link MithrilAggregatorClient}). Reads {@code
+ * /epoch-settings} and {@code /} and POSTs the two registration bodies as {@code application/json}.
+ * Every non-success status is a fail-closed {@link IOException} carrying the aggregator's error
+ * body, so the signer loop can log-and-retry without ever treating a rejection as success.
+ *
+ * <p>This client is intentionally thin: it does not follow cross-host redirects (an aggregator base
+ * URL is a fixed, operator-configured endpoint), and it caps response bodies so a hostile
+ * aggregator cannot OOM the node with an unbounded reply.
+ */
+final class HttpSignerAggregatorClient implements SignerAggregatorClient {
+
+  private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(30);
+  private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(60);
+  private static final int MAX_BODY = 8 * 1024 * 1024;
+
+  private final String base;
+  private final HttpClient http;
+
+  HttpSignerAggregatorClient(String aggregatorBaseUrl) {
+    this.base = aggregatorBaseUrl.replaceAll("/+$", "");
+    this.http =
+        HttpClient.newBuilder()
+            .followRedirects(HttpClient.Redirect.NORMAL)
+            .connectTimeout(CONNECT_TIMEOUT)
+            .build();
+  }
+
+  @Override
+  public EpochSettings epochSettings() throws IOException {
+    return EpochSettings.parse(getJson("/epoch-settings"));
+  }
+
+  @Override
+  public AggregatorFeatures features() throws IOException {
+    return AggregatorFeatures.parse(getJson("/"));
+  }
+
+  @Override
+  public void registerSigner(String jsonBody) throws IOException {
+    HttpResponse<String> r = post("/register-signer", jsonBody);
+    if (r.statusCode() != 201) {
+      throw new IOException(
+          "register-signer -> HTTP " + r.statusCode() + " : " + snippet(r.body()));
+    }
+  }
+
+  @Override
+  public SignatureOutcome registerSignatures(String jsonBody) throws IOException {
+    HttpResponse<String> r = post("/register-signatures", jsonBody);
+    return switch (r.statusCode()) {
+      case 201 -> SignatureOutcome.ACCEPTED;
+      case 202 -> SignatureOutcome.QUEUED;
+      default ->
+          throw new IOException(
+              "register-signatures -> HTTP " + r.statusCode() + " : " + snippet(r.body()));
+    };
+  }
+
+  // --- HTTP -----------------------------------------------------------------------------------
+
+  private Object getJson(String path) throws IOException {
+    HttpRequest req =
+        HttpRequest.newBuilder(URI.create(base + path))
+            .timeout(REQUEST_TIMEOUT)
+            .header("Accept", "application/json")
+            .GET()
+            .build();
+    HttpResponse<String> r = send(req);
+    if (r.statusCode() != 200) {
+      throw new IOException(
+          "GET " + path + " -> HTTP " + r.statusCode() + " : " + snippet(r.body()));
+    }
+    if (r.body().length() > MAX_BODY) {
+      throw new IOException("GET " + path + " response exceeds " + MAX_BODY + " bytes");
+    }
+    return MithrilJson.parse(r.body());
+  }
+
+  private HttpResponse<String> post(String path, String jsonBody) throws IOException {
+    HttpRequest req =
+        HttpRequest.newBuilder(URI.create(base + path))
+            .timeout(REQUEST_TIMEOUT)
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json")
+            .POST(HttpRequest.BodyPublishers.ofString(jsonBody, StandardCharsets.UTF_8))
+            .build();
+    return send(req);
+  }
+
+  private HttpResponse<String> send(HttpRequest req) throws IOException {
+    try {
+      return http.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new IOException("interrupted calling " + req.uri(), e);
+    }
+  }
+
+  private static String snippet(String body) {
+    if (body == null) {
+      return "(no body)";
+    }
+    return body.length() <= 512 ? body : body.substring(0, 512) + "…";
+  }
+}
