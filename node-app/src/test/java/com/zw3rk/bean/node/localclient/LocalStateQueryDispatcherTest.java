@@ -60,10 +60,9 @@ final class LocalStateQueryDispatcherTest {
     // Mainnet's real Byron genesis is 2017-09-23T21:44:51Z (cardano-node
     // mainnet-byron-genesis.json startTime=1506203091) — matching SlotTime.forNetwork("mainnet"),
     // NOT midnight. [year, dayOfYear, picosOfDay] = [2017, 266, 78291 s in picoseconds]. Before the
-    // fix this hand-rolled a *second*, wrong (midnight-truncated) genesis instant — the exact class
-    // of drift #197's "reuse SlotTime, don't hand-roll a second Byron anchor" guards against; a
-    // dropped 21h44m51s keeps `query tip` syncProgress from ever reading a clean 100.00 at tip
-    // (see Regression_n2c_syncprogress_byron_prefix).
+    // fix this hand-rolled a *second*, wrong (midnight-truncated) genesis instant instead of
+    // reusing SlotTime; a dropped 21h44m51s keeps `query tip` syncProgress from ever reading a
+    // clean 100.00 at tip (see Regression_n2c_syncprogress_byron_prefix).
     LocalStateQueryDispatcher mainnet = new LocalStateQueryDispatcher(764_824_073L);
     assertArrayEquals(
         hex("83 19 07 e1 19 01 0a 1b 01 16 25 3f ec 1c 30 00"), mainnet.answer(hex("81 01")));
