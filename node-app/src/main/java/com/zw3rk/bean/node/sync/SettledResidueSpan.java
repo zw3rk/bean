@@ -19,6 +19,7 @@ package com.zw3rk.bean.node.sync;
 import com.zw3rk.bean.network.protocols.Tip;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.List;
 import java.util.Optional;
 
 /**
@@ -37,8 +38,9 @@ import java.util.Optional;
  * <p>These are the pure decisions that place the settled boundary and drive the catch-up loop:
  *
  * <ul>
- *   <li>{@link #conservativeTip} — the boundary is measured from the <b>least-advanced</b> peer, so
- *       we never treat as settled a block a peer has not confirmed (min blockNo across peers).
+ *   <li>{@link #quorumTip} — the boundary is measured from the tip a <b>majority</b> of the
+ *       responding peers confirm (the median-ish quorum height), so a single <b>lagging</b> relay
+ *       cannot drag the settled span down — yet no single peer can inflate it either (#200 Defect 2).
  *   <li>{@link #settledBoundaryHeight} — {@code T.blockNo − k}, the highest block TURBO may fetch.
  *   <li>{@link #monotoneBoundary} — the boundary never regresses across re-probes, so a laggier
  *       peer answering later, or a shallow rollback, can never un-settle blocks TURBO already
@@ -60,10 +62,10 @@ public final class SettledResidueSpan {
 
   /**
    * One TURBO pass's plan over the settled residue: whether to run at all, the snapshot height it
-   * starts from, the settled boundary height it stops at, and the conservative tip it was computed
-   * against (null when no peer reported a concrete tip).
+   * starts from, the settled boundary height it stops at, and the quorum tip it was computed against
+   * (null when no peer reported a concrete tip).
    */
-  public record Plan(boolean turbo, long fromBlockNo, long boundaryBlockNo, Tip conservativeTip) {
+  public record Plan(boolean turbo, long fromBlockNo, long boundaryBlockNo, Tip quorumTip) {
 
     /** How many settled blocks this pass would fetch ({@code boundary − from}, never negative). */
     public long settledBlocks() {
@@ -71,20 +73,40 @@ public final class SettledResidueSpan {
     }
 
     /** A no-op plan: nothing to turbo (no concrete tip, or the residue is below a unit). */
-    public static Plan skip(long fromBlockNo, long boundaryBlockNo, Tip conservativeTip) {
-      return new Plan(false, fromBlockNo, boundaryBlockNo, conservativeTip);
+    public static Plan skip(long fromBlockNo, long boundaryBlockNo, Tip quorumTip) {
+      return new Plan(false, fromBlockNo, boundaryBlockNo, quorumTip);
     }
   }
 
   /**
-   * The conservative network tip: the peer tip with the SMALLEST block number (the least-advanced
-   * peer), ignoring origin/empty tips, so the settled boundary never over-reaches past what every
-   * peer has confirmed. Empty when no peer reports a concrete (non-origin) tip.
+   * The <b>quorum</b> network tip: the highest tip that at least a strict <b>majority</b> of the
+   * responding (non-origin) peers confirm — i.e. sort the concrete tips by block number descending
+   * and take the one at index {@code n/2} (for 3 peers, the median). Empty when no peer reports a
+   * concrete (non-origin) tip.
+   *
+   * <p>This replaces the earlier <b>min-across-peers</b> choice (#200 Defect 2): with min, a single
+   * lagging relay in the producer's swarm dragged the settled boundary down to {@code laggard − k},
+   * stranding tens of thousands of genuinely-settled slots for the serial follower (the 2026-07-20
+   * mainnet shadow handed off ~45k slots short of the live tip because one relay lagged). A majority
+   * quorum is still <b>safe</b> — the boundary it yields is {@code quorumTip − k}, which is ≥ k deep
+   * on a MAJORITY of peers, so a reorg (bounded by k) cannot un-settle it — while being robust to a
+   * single laggard (a low outlier is ignored) AND to a single mis-reporting peer (a high outlier
+   * needs a majority to move the boundary, so one peer cannot inflate the span into volatile
+   * territory).
    */
-  public static Optional<Tip> conservativeTip(Collection<Tip> peerTips) {
-    return peerTips.stream()
-        .filter(t -> t != null && !t.point().isOrigin())
-        .min(Comparator.comparingLong(Tip::blockNo));
+  public static Optional<Tip> quorumTip(Collection<Tip> peerTips) {
+    List<Tip> concrete =
+        peerTips.stream()
+            .filter(t -> t != null && !t.point().isOrigin())
+            .sorted(Comparator.comparingLong(Tip::blockNo).reversed())
+            .toList();
+    if (concrete.isEmpty()) {
+      return Optional.empty();
+    }
+    // Strict majority of responders: for n peers, floor(n/2)+1 must confirm the boundary. The tip at
+    // index floor(n/2) in the descending order is exactly the highest block ≥ that many peers hold
+    // (index 1 of 3 ⇒ the median; index 0 of 1 ⇒ the only tip; index 1 of 2 ⇒ the lower of two).
+    return Optional.of(concrete.get(concrete.size() / 2));
   }
 
   /** The settled boundary height — {@code tipBlockNo − k}, never below 0. */
@@ -108,7 +130,7 @@ public final class SettledResidueSpan {
 
   /**
    * Plan one TURBO pass. Starts at {@code snapshotBlockNo} (the height the local store/snapshot is
-   * already at) and stops at the monotone settled boundary computed from the conservative peer tip.
+   * already at) and stops at the monotone settled boundary computed from the quorum peer tip.
    * A residue below one {@code unitSize} — including a boundary at or below the snapshot (the whole
    * gap is within k of the tip) — plans a skip.
    *
@@ -121,7 +143,7 @@ public final class SettledResidueSpan {
    */
   public static Plan plan(
       long snapshotBlockNo, Collection<Tip> peerTips, long k, int unitSize, long previousBoundary) {
-    Optional<Tip> t = conservativeTip(peerTips);
+    Optional<Tip> t = quorumTip(peerTips);
     if (t.isEmpty()) {
       return Plan.skip(snapshotBlockNo, previousBoundary, null);
     }

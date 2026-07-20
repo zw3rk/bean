@@ -31,6 +31,7 @@ import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.function.LongUnaryOperator;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 /**
  * TURBO catch-up over the settled residue of a Mithril-snapshot boot
@@ -80,7 +81,15 @@ public final class TurboResidueCatchUp {
   /** The outcome of a catch-up: whether turbo ran, and the block height it handed off at. */
   public record Result(boolean ran, long snapshotBlockNo, long handoffBlockNo, long blocksStored) {}
 
+  /** A peer paired with the tip it reported on the last probe (for the fresh-peer filter). */
+  private record PeerTip(FromGenesisSync.Peer peer, Tip tip) {}
+
   private final Config config;
+
+  // The most recent per-peer tip probe. Written by the probe seam and read by the fresh-peer filter
+  // in the SAME catchUpLoop iteration — confined to run()'s single (platform) orchestration thread,
+  // never shared across threads, so a plain field is safe (no turbo pass runs concurrently).
+  private List<PeerTip> lastProbe = List.of();
 
   public TurboResidueCatchUp(Config config) {
     this.config = config;
@@ -111,8 +120,17 @@ public final class TurboResidueCatchUp {
             config.securityParam(),
             config.unitSize(),
             config.maxPasses(),
-            () -> probeTips(config.peers(), config.networkMagic()),
-            target -> runPass(store, snapshotBlockNo, target));
+            () -> {
+              // Probe each peer's tip, remember it per-peer (for the fresh-peer filter below), and
+              // hand the loop the tip list it plans the quorum boundary from.
+              lastProbe = probeTipsByPeer(config.peers(), config.networkMagic());
+              return lastProbe.stream().map(PeerTip::tip).collect(Collectors.toList());
+            },
+            // Run each pass over ONLY the peers that actually hold the target boundary (#200 Defect
+            // 2): a laggard that passed the quorum vote but sits below the boundary would otherwise
+            // cap the single header stream at ITS tip, stranding the settled tail. Filtering it out
+            // of the pass lets the header + fetch reach the quorum boundary from the fresh peers.
+            target -> runPass(store, snapshotBlockNo, target, freshPeersFor(target)));
     long stored = handoff - snapshotBlockNo;
     if (stored <= 0) {
       return new Result(false, snapshotBlockNo, snapshotBlockNo, 0);
@@ -174,19 +192,43 @@ public final class TurboResidueCatchUp {
   }
 
   /**
-   * Run one bulk pass, advancing {@code store} up to {@code targetBlockNo}. Reuses the full {@link
-   * FromGenesisSync} pipeline bounded to the settled block count (its header stream stops after
-   * that many points, so the volatile tail is never enumerated). Returns the block height reached.
+   * The peers that hold the target boundary — those whose last-probed tip is at or above {@code
+   * targetBlockNo}. A pass runs over ONLY these, so a lagging relay (below the boundary) cannot cap
+   * the single header stream at its tip and strand the settled tail (#200 Defect 2). Falls back to
+   * the whole configured set if the probe is empty or, defensively, if no peer clears the bar (the
+   * quorum guarantees a majority do, so the fallback should never be needed).
    */
-  private long runPass(SyncStore store, long snapshotBlockNo, long targetBlockNo) {
+  List<FromGenesisSync.Peer> freshPeersFor(long targetBlockNo) {
+    if (lastProbe.isEmpty()) {
+      return config.peers();
+    }
+    List<FromGenesisSync.Peer> fresh =
+        lastProbe.stream()
+            .filter(pt -> pt.tip().blockNo() >= targetBlockNo)
+            .map(PeerTip::peer)
+            .collect(Collectors.toList());
+    return fresh.isEmpty() ? config.peers() : fresh;
+  }
+
+  /**
+   * Run one bulk pass, advancing {@code store} up to {@code targetBlockNo} over {@code passPeers}
+   * (the peers that hold the boundary). Reuses the full {@link FromGenesisSync} pipeline bounded to
+   * the settled block count (its header stream stops after that many points, so the volatile tail is
+   * never enumerated). Returns the block height reached.
+   */
+  private long runPass(
+      SyncStore store,
+      long snapshotBlockNo,
+      long targetBlockNo,
+      List<FromGenesisSync.Peer> passPeers) {
     long current = snapshotBlockNo + store.storedBlocks();
     long maxBlocks = targetBlockNo - current;
-    if (maxBlocks <= 0) {
+    if (maxBlocks <= 0 || passPeers.isEmpty()) {
       return current;
     }
     FromGenesisSync sync =
         new FromGenesisSync(
-            config.peers(),
+            passPeers,
             config.networkMagic(),
             config.byronSlotsPerEpoch(),
             store,
@@ -209,13 +251,15 @@ public final class TurboResidueCatchUp {
   }
 
   /**
-   * Probe the peers' current tips (T). Opens a short-lived ChainSync connection to each configured
-   * peer, intersects at origin (which the peer answers with its tip), and collects the tips that
-   * responded. Peers that fail to connect/handshake are skipped — a thin or partly-dead peer set
-   * still yields a conservative tip from whoever answered.
+   * Probe the peers' current tips (T), <b>keyed by peer</b>. Opens a short-lived ChainSync
+   * connection to each configured peer, intersects at origin (which the peer answers with its tip),
+   * and collects the (peer, tip) pairs that responded. Peers that fail to connect/handshake are
+   * skipped — a thin or partly-dead peer set still yields a quorum tip from whoever answered. The
+   * per-peer keying lets the caller both plan the quorum boundary and filter each pass to the peers
+   * that hold it (the fresh-peer filter, #200 Defect 2).
    */
-  static List<Tip> probeTips(List<FromGenesisSync.Peer> peers, long networkMagic) {
-    List<Tip> tips = new ArrayList<>();
+  static List<PeerTip> probeTipsByPeer(List<FromGenesisSync.Peer> peers, long networkMagic) {
+    List<PeerTip> tips = new ArrayList<>();
     for (FromGenesisSync.Peer peer : peers) {
       Mux mux = null;
       try {
@@ -224,12 +268,12 @@ public final class TurboResidueCatchUp {
         // Intersecting at origin is always found; the reply carries the peer's tip either way.
         ChainSyncMessage m = cs.findIntersect(List.of(Point.ORIGIN));
         if (m instanceof ChainSyncMessage.IntersectFound f) {
-          tips.add(f.tip());
+          tips.add(new PeerTip(peer, f.tip()));
         } else if (m instanceof ChainSyncMessage.IntersectNotFound nf) {
-          tips.add(nf.tip());
+          tips.add(new PeerTip(peer, nf.tip()));
         }
       } catch (RuntimeException skip) {
-        // a peer that won't answer a tip probe is simply omitted from the conservative tip
+        // a peer that won't answer a tip probe is simply omitted from the quorum
       } finally {
         closeQuietly(mux);
       }

@@ -30,9 +30,9 @@ import org.junit.jupiter.api.Test;
  * The TURBO snapshot-residue span computation (lode/plan/turbo-snapshot-residue.md): after a
  * Mithril snapshot boot at point S with the network at tip T, turbo bulk-fetches the SETTLED span
  * {@code [S, T−k]} (k = security parameter) and hands the volatile tail {@code (T−k, T]} to the
- * serial live follower. These are the pure decisions that compute that boundary — conservatively
- * (min-across-peers, never regressing), skip a residue below a range unit, and re-extend when T
- * advances mid-turbo.
+ * serial live follower. These are the pure decisions that compute that boundary — from a
+ * majority-<b>quorum</b> tip (so a single lagging relay can't cap the span — #200 Defect 2), never
+ * regressing, skip a residue below a range unit, and re-extend when T advances mid-turbo.
  */
 final class SettledResidueSpanTest {
 
@@ -42,33 +42,59 @@ final class SettledResidueSpanTest {
     return new Tip(Point.at(slot, new byte[] {(byte) blockNo}), blockNo);
   }
 
-  // --- conservative tip: the LEAST-advanced peer, ignoring origin -------------------------------
+  // --- quorum tip: the majority-confirmed tip, ignoring origin ----------------------------------
 
   @Test
-  void conservativeTipIsTheMinBlockNoPeer() {
-    // A peer that has raced ahead must not make us treat as settled a block the laggier peers have
-    // not confirmed — take the smallest blockNo across peers.
+  void quorumTipIsTheMajorityConfirmedTipNotTheMin() {
+    // Three peers at 490 / 500 / 510: the majority-confirmed tip is the MEDIAN (500), not the min
+    // (490). The single laggard at 490 must NOT cap the settled span (#200 Defect 2).
     Optional<Tip> t =
-        SettledResidueSpan.conservativeTip(List.of(tip(1000, 500), tip(980, 490), tip(1010, 510)));
+        SettledResidueSpan.quorumTip(List.of(tip(1000, 500), tip(980, 490), tip(1010, 510)));
     assertTrue(t.isPresent());
-    assertEquals(490, t.get().blockNo(), "the conservative tip is the least-advanced peer");
+    assertEquals(500, t.get().blockNo(), "the quorum tip is the median (majority-confirmed) peer");
   }
 
   @Test
-  void conservativeTipIgnoresOriginTips() {
-    // A peer at origin (blockNo 0 / origin point) reports no concrete tip — it must not drag the
-    // conservative tip to origin.
+  void quorumTipIsNotDraggedDownByOneLaggingRelay() {
+    // The exact live shape (#200 Defect 2): two fresh relays at 100_000 and one lagging ~45k behind.
+    // min-across-peers would cap the span at 55_000 (the shadow's ~45k-slots-short handoff); the
+    // quorum ignores the single laggard and confirms the fresh height a majority holds.
+    Optional<Tip> t =
+        SettledResidueSpan.quorumTip(
+            List.of(tip(2_000_000, 100_000), tip(2_000_000, 100_000), tip(1_100_000, 55_000)));
+    assertTrue(t.isPresent());
+    assertEquals(
+        100_000,
+        t.get().blockNo(),
+        "a single lagging relay does not drag the quorum tip down (was min ⇒ 55_000)");
+  }
+
+  @Test
+  void quorumTipStaysConservativeWhenOnlyAMinorityIsFresh() {
+    // Two laggards and one fresh peer: the fresh peer alone is NOT a majority, so the quorum stays
+    // at the laggards' height — we never treat a height only ONE peer confirms as settled.
+    Optional<Tip> t =
+        SettledResidueSpan.quorumTip(
+            List.of(tip(2_000_000, 100_000), tip(1_100_000, 55_000), tip(1_100_000, 55_000)));
+    assertTrue(t.isPresent());
+    assertEquals(55_000, t.get().blockNo(), "a lone fresh peer cannot inflate the settled span");
+  }
+
+  @Test
+  void quorumTipIgnoresOriginTips() {
+    // A peer at origin (blockNo 0 / origin point) reports no concrete tip — it must not count toward
+    // the quorum.
     Tip origin = new Tip(Point.ORIGIN, 0);
-    Optional<Tip> t = SettledResidueSpan.conservativeTip(List.of(origin, tip(1000, 500)));
+    Optional<Tip> t = SettledResidueSpan.quorumTip(List.of(origin, tip(1000, 500)));
     assertTrue(t.isPresent());
     assertEquals(500, t.get().blockNo(), "origin tips are ignored");
   }
 
   @Test
-  void conservativeTipEmptyWhenNoPeerReportsAConcreteTip() {
-    assertTrue(SettledResidueSpan.conservativeTip(List.of()).isEmpty());
+  void quorumTipEmptyWhenNoPeerReportsAConcreteTip() {
+    assertTrue(SettledResidueSpan.quorumTip(List.of()).isEmpty());
     assertTrue(
-        SettledResidueSpan.conservativeTip(List.of(new Tip(Point.ORIGIN, 0))).isEmpty(),
+        SettledResidueSpan.quorumTip(List.of(new Tip(Point.ORIGIN, 0))).isEmpty(),
         "all-origin ⇒ no concrete tip");
   }
 
