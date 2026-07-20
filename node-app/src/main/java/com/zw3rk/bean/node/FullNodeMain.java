@@ -59,6 +59,7 @@ import com.zw3rk.bean.node.localclient.SnapshotNodeQueryState;
 import com.zw3rk.bean.node.localclient.SnapshotUtxoLsm;
 import com.zw3rk.bean.node.perf.LiveMetrics;
 import com.zw3rk.bean.node.perf.MetricsServer;
+import com.zw3rk.bean.node.pooltool.PoolToolReporter;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
 import com.zw3rk.bean.node.relay.LoggingChainReader;
 import com.zw3rk.bean.node.relay.MempoolTxConsumer;
@@ -1986,6 +1987,41 @@ public final class FullNodeMain {
       // main so it reaches both the producer wiring below and followMultiPeer; harmless on the
       // pure-relay path (it publishes with no awaiter).
       TipEvents tipEvents = new TipEvents();
+      // --pooltool-api-key: report this node's live tip to PoolTool's public tip/health dashboard
+      // for each configured pool, retiring the external cardano-cli+curl "sendmytip" systemd unit
+      // (zw3rk-bean-sendmytip) — bean already learns its own tip on every adopted block via
+      // tipEvents above, so it POSTs directly instead of an external process shelling cardano-cli
+      // against our own socket. One PoolToolReporter per pool id (NodeBootstrap.ownPoolIds — the
+      // same cold-vkey-hash derivation the self-exclusion / --leadership-ical paths already use),
+      // all fed by the SAME bus so every configured pool's dashboard reflects the SAME adopted
+      // tip. Producer-only (there is no pool id to report without --pool-keys); best-effort — a
+      // load failure disables reporting, never the node. Off by default (no flag ⇒ no traffic).
+      if (cfg.pooltoolApiKey() != null && !cfg.pooltoolApiKey().isBlank()) {
+        if (!producerMode) {
+          System.err.println("--pooltool-api-key ignored: requires --producer (no pool id to report)");
+        } else {
+          java.util.Set<String> poolIds = NodeBootstrap.ownPoolIds(poolKeysDirs, network);
+          if (poolIds.isEmpty()) {
+            System.err.println("--pooltool-api-key: no loadable pool id found — reporting disabled");
+          } else {
+            List<PoolToolReporter> pooltoolReporters =
+                poolIds.stream()
+                    .map(
+                        id ->
+                            PoolToolReporter.create(
+                                cfg.pooltoolApiKey(),
+                                id,
+                                cfg.pooltoolNodeId(),
+                                cfg.pooltoolPlatform(),
+                                BuildVersion.gitShort()))
+                    .toList();
+            PoolToolWiring.start(tipEvents, pooltoolReporters, running::get);
+            System.out.printf(
+                "📡 pooltool: reporting tip health for %d pool(s) to api.pooltool.io%n",
+                poolIds.size());
+          }
+        }
+      }
       LatencyStats latency =
           new LatencyStats(); // realtime-path telemetry (forge/adopt/serve + lag)
       // #61: self-annotate this (re)start + build version into forge-restarts-<network>.csv (the

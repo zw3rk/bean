@@ -108,7 +108,18 @@ public record NodeConfig(
     // force the 10-/12-field forge (test/override). The legacy --leios-header-v2 maps to v2. Only
     // affects a Dijkstra/Leios producer. See ForgeLoop.setLeiosHeaderMode +
     // LeiosHeaderFormatDetector.
-    com.zw3rk.bean.consensus.LeiosHeaderMode leiosHeaderMode) {
+    com.zw3rk.bean.consensus.LeiosHeaderMode leiosHeaderMode,
+    // --pooltool-api-key/--pooltool-node-id/--pooltool-platform: the native replacement for the
+    // external cardano-cli+curl "sendmytip" systemd unit — bean POSTs its own adopted tip straight
+    // to PoolTool's public dashboard (PoolToolReporter) instead of an external process shelling
+    // cardano-cli against our own socket. apiKey null/blank ⇒ reporting stays fully off (no
+    // traffic, no reporter constructed); nodeId is optional (PoolTool documents it as reserved);
+    // platform defaults to "bean". The poolId itself is NOT a flag — it is derived from the loaded
+    // --pool-keys (the same cold-vkey-hash identity NodeBootstrap.ownPoolIds already computes), so
+    // this only takes effect together with --producer.
+    String pooltoolApiKey,
+    String pooltoolNodeId,
+    String pooltoolPlatform) {
 
   /**
    * The Leios wire bean opens on a follow link. {@code NONE} = open no Leios mini-protocols (forge
@@ -433,6 +444,14 @@ public record NodeConfig(
     if (isEnvTrue(System.getenv("BEAN_LEIOS_HEADER_V2"))) {
       leiosHeaderMode = com.zw3rk.bean.consensus.LeiosHeaderMode.V2; // legacy env → v2
     }
+    // --pooltool-api-key (env BEAN_POOLTOOL_API_KEY, preferred): read the secret from the
+    // environment by default, NOT argv — a CLI arg is visible to any local user via `ps`/
+    // `/proc/<pid>/cmdline`, exactly the secrets-off-argv discipline the sentry fleet already
+    // follows. --pooltool-api-key remains available as an explicit override (e.g. local testing).
+    String pooltoolApiKey = trimToNull(System.getenv("BEAN_POOLTOOL_API_KEY"));
+    String pooltoolNodeId = trimToNull(System.getenv("BEAN_POOLTOOL_NODE_ID"));
+    String pooltoolPlatform =
+        trimToNullOr(System.getenv("BEAN_POOLTOOL_PLATFORM"), "bean");
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--network" -> network = args[++i];
@@ -498,6 +517,9 @@ public record NodeConfig(
         // #167 legacy alias: --leios-header-v2 == --leios-header-mode v2.
         case "--leios-header-v2" ->
             leiosHeaderMode = com.zw3rk.bean.consensus.LeiosHeaderMode.V2;
+        case "--pooltool-api-key" -> pooltoolApiKey = args[++i];
+        case "--pooltool-node-id" -> pooltoolNodeId = args[++i];
+        case "--pooltool-platform" -> pooltoolPlatform = args[++i];
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
@@ -543,7 +565,10 @@ public record NodeConfig(
         abandonEqualHeightFork,
         churnIntervalSeconds,
         ledgerPeerMinDistinct,
-        leiosHeaderMode);
+        leiosHeaderMode,
+        pooltoolApiKey,
+        pooltoolNodeId,
+        pooltoolPlatform);
   }
 
   /** Whether an env-var value is set to a truthy token (1 / true / yes, case-insensitive). */
@@ -568,5 +593,16 @@ public record NodeConfig(
     } catch (NumberFormatException e) {
       return dflt;
     }
+  }
+
+  /** Trim an env value; {@code null}/blank becomes {@code null} (the "unset" sentinel). */
+  static String trimToNull(String value) {
+    return value == null || value.isBlank() ? null : value.trim();
+  }
+
+  /** As {@link #trimToNull}, but {@code null}/blank falls back to {@code dflt} instead of null. */
+  static String trimToNullOr(String value, String dflt) {
+    String v = trimToNull(value);
+    return v == null ? dflt : v;
   }
 }

@@ -500,4 +500,33 @@ final class NodeConfigTest {
             .abandonOwnForkAtEqualHeight(),
         "a follower never abandons even with the flag");
   }
+
+  // --- --pooltool-api-key / --pooltool-node-id / --pooltool-platform (native sendmytip) --------
+
+  @Test
+  void pooltoolFlagsDefaultToOffWithABeanPlatform() {
+    // (−) no flag ⇒ no api key ⇒ FullNodeMain's gate never constructs a PoolToolReporter (no
+    // pooltool traffic). Assumes the operator env is unset, as in CI.
+    Assumptions.assumeTrue(
+        System.getenv("BEAN_POOLTOOL_API_KEY") == null,
+        "BEAN_POOLTOOL_API_KEY is set in this environment; skipping the default-off assertion");
+    NodeConfig c = NodeConfig.parse(new String[] {"--network", "preview"});
+    assertNull(c.pooltoolApiKey(), "omitted ⇒ reporting stays off");
+    assertNull(c.pooltoolNodeId(), "omitted ⇒ nodeId is unset (PoolTool treats it as reserved)");
+    assertEquals("bean", c.pooltoolPlatform(), "default platform label");
+  }
+
+  @Test
+  void parsesThePooltoolFlags() {
+    NodeConfig c =
+        NodeConfig.parse(
+            new String[] {
+              "--pooltool-api-key", "POOLTOOL_API_KEY_REMOVED",
+              "--pooltool-node-id", "darwin-2-preview",
+              "--pooltool-platform", "cardano-bean"
+            });
+    assertEquals("POOLTOOL_API_KEY_REMOVED", c.pooltoolApiKey());
+    assertEquals("darwin-2-preview", c.pooltoolNodeId());
+    assertEquals("cardano-bean", c.pooltoolPlatform());
+  }
 }
