@@ -73,6 +73,7 @@ public final class Bls12381 {
   private static final int UNCOMP_G1 = 96; // blst_p1_affine_serialize output
   private static final int UNCOMP_G2 = 192; // blst_p2_affine_serialize output
   private static final int ML_RESULT = (int) FP12;
+  private static final long SCALAR = 32; // blst_scalar (256-bit secret key)
 
   // ---- blst BLST_ERROR codes ------------------------------------------------
 
@@ -93,6 +94,7 @@ public final class Bls12381 {
       P1_CNEG,
       P1_AFFINE_IS_EQUAL,
       P1_IN_G1,
+      P1_GENERATOR,
       HASH_TO_G1;
   private static final MethodHandle P2_UNCOMPRESS,
       P2_COMPRESS,
@@ -107,6 +109,11 @@ public final class Bls12381 {
       HASH_TO_G2,
       P2_GENERATOR;
   private static final MethodHandle MILLER_LOOP, FP12_MUL, FP12_FINALVERIFY;
+
+  // ---- min_sig key generation (Mithril STM signer side) ---------------------
+  // blst_keygen (draft-irtf-cfrg-bls-signature KeyGen) + the big-endian scalar serializer that
+  // yields the canonical 32-byte secret key. This is the sole net-new native op for the signer.
+  private static final MethodHandle KEYGEN, BENDIAN_FROM_SCALAR;
 
   static {
     String lib = System.getProperty("cardano.bean.libblst.path", System.mapLibraryName("blst"));
@@ -157,6 +164,8 @@ public final class Bls12381 {
               ValueLayout.JAVA_LONG,
               ValueLayout.ADDRESS,
               ValueLayout.JAVA_LONG);
+      // const blst_p1 *blst_p1_generator(void) — the G1 base point (min_sig PoP k2 = g1·sk).
+      P1_GENERATOR = bind("blst_p1_generator", FunctionDescriptor.of(ValueLayout.ADDRESS));
       // G2
       P2_UNCOMPRESS =
           bind(
@@ -214,6 +223,19 @@ public final class Bls12381 {
               "blst_fp12_finalverify",
               FunctionDescriptor.of(
                   ValueLayout.JAVA_BOOLEAN, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+      // Key generation:
+      //   void blst_keygen(blst_scalar *out, const byte *IKM, size_t, const byte *info, size_t)
+      //   void blst_bendian_from_scalar(byte out[32], const blst_scalar *)
+      KEYGEN =
+          bindVoid(
+              "blst_keygen",
+              ValueLayout.ADDRESS,
+              ValueLayout.ADDRESS,
+              ValueLayout.JAVA_LONG,
+              ValueLayout.ADDRESS,
+              ValueLayout.JAVA_LONG);
+      BENDIAN_FROM_SCALAR =
+          bindVoid("blst_bendian_from_scalar", ValueLayout.ADDRESS, ValueLayout.ADDRESS);
     } catch (Throwable e) {
       throw new ExceptionInInitializerError("failed to bind libblst: " + e.getMessage());
     }
@@ -362,6 +384,22 @@ public final class Bls12381 {
 
   public static byte[] g1HashToGroup(byte[] msg) {
     return g1HashToGroup(msg, new byte[0]);
+  }
+
+  /**
+   * Compressed (48-byte) G1 generator. Mithril's min_sig proof-of-possession needs {@code k2 =
+   * g1_generator · sk} ({@code scalar_to_pk_in_g1}); this exposes the base point the same way {@link
+   * #g2Generator()} exposes the G2 generator.
+   */
+  public static byte[] g1Generator() {
+    try (Arena arena = Arena.ofConfined()) {
+      MemorySegment gen = (MemorySegment) P1_GENERATOR.invokeExact();
+      MemorySegment out = arena.allocate(COMP_G1);
+      P1_COMPRESS.invokeExact(out, gen);
+      return out.toArray(ValueLayout.JAVA_BYTE);
+    } catch (Throwable t) {
+      throw rethrow("bls12_381_G1_generator", t);
+    }
   }
 
   // ===========================================================================
@@ -537,6 +575,47 @@ public final class Bls12381 {
       return (boolean) FP12_FINALVERIFY.invokeExact(fp12(arena, a), fp12(arena, b));
     } catch (Throwable t) {
       throw rethrow("bls12_381_finalVerify", t);
+    }
+  }
+
+  // ===========================================================================
+  // Key generation (Mithril STM signer side)
+  // ===========================================================================
+
+  /**
+   * BLS12-381 <b>min_sig</b> key generation — blst {@code blst_keygen} (the
+   * draft-irtf-cfrg-bls-signature {@code KeyGen}, HKDF-SHA256 with salt {@code
+   * "BLS-SIG-KEYGEN-SALT-"}, then reduce mod {@code r}). Derives a 32-byte big-endian secret scalar
+   * from {@code >= 32} bytes of input keying material with an <b>empty</b> {@code key_info}, exactly
+   * as mithril-stm's {@code BlsSigningKey::generate} (blst-rust {@code SecretKey::key_gen(&ikm,
+   * &[])}). The result is the canonical {@code sk.to_bytes()}: a 32-byte big-endian scalar in {@code
+   * [0, r)}, suitable as the scalar for {@link #g1ScalarMul}/{@link #g2ScalarMul} via {@code new
+   * BigInteger(1, sk)}.
+   *
+   * <p>Rule 10: this is a single blst downcall — no re-derivation of the HKDF/salt/expand, which is
+   * blst-internal — so the derived key is byte-identical to what the stock mithril-signer produces
+   * from the same IKM.
+   *
+   * @param ikm input keying material; blst requires at least 32 bytes (mithril feeds 32 random
+   *     bytes). blst zero-fills the key for shorter IKM, so we reject it loudly instead.
+   * @return the 32-byte big-endian secret key scalar
+   */
+  public static byte[] blstKeygen(byte[] ikm) {
+    if (ikm == null || ikm.length < 32) {
+      throw new IllegalArgumentException(
+          "blst_keygen requires IKM of at least 32 bytes, got "
+              + (ikm == null ? "null" : ikm.length));
+    }
+    try (Arena arena = Arena.ofConfined()) {
+      MemorySegment ikmSeg = arena.allocate(ikm.length);
+      MemorySegment.copy(ikm, 0, ikmSeg, ValueLayout.JAVA_BYTE, 0, ikm.length);
+      MemorySegment scalar = arena.allocate(SCALAR); // blst_scalar out_SK
+      KEYGEN.invokeExact(scalar, ikmSeg, (long) ikm.length, MemorySegment.NULL, 0L);
+      MemorySegment out = arena.allocate(SCALAR);
+      BENDIAN_FROM_SCALAR.invokeExact(out, scalar); // canonical sk.to_bytes() (big-endian)
+      return out.toArray(ValueLayout.JAVA_BYTE);
+    } catch (Throwable t) {
+      throw rethrow("bls12_381_keygen", t);
     }
   }
 
