@@ -1,23 +1,25 @@
 ---
 type: Runbook
-title: bean-wallet headless CLI (send / braid / balance / rewards / pool)
+title: bean-wallet headless CLI (send / braid / flood / balance / rewards / pool)
 date: 2026-07-20
 ---
 
-# bean-wallet headless CLI — send, braid, balance, rewards, pool
+# bean-wallet headless CLI — send, braid, flood, balance, rewards, pool
 
 The unified ops CLI over bean's own N2C stack: `send` (single payment), `braid`
-(a pre-computed chain of self-payments — the load-gen shape for the forge
-land-proof), `balance` (a read-only UTxO/lovelace query over one or more
-addresses in a single node connection), `rewards` (a read-only reward-balance
-+ delegation query over one or more stake credentials, single node
-connection), and `pool reregister` (the proven pool-update flow, namespaced).
-Closes the tooling gap that bit twice (the Dijkstra-capable `/tmp/leios-cli`
-evaporated on reboot; pool registrations were blocked on it): bean-wallet is
-**era-agnostic** — txs are built Conway-shaped and a Dijkstra tip reshapes
-them at mempool admission, so this works on magic-164 where a stock
-cardano-cli cannot (a stock `cardano-cli` errors `"Dijkstra is not yet
-supported"`).
+(a pre-computed chain of self-payments, submitted as fast as possible — the
+load-gen shape for the forge land-proof), `flood` (a **rate-paced** chain of
+self-payments that sustains a target tx/s for a duration — the load-gen shape
+for Leios throughput/soak testing), `balance` (a read-only UTxO/lovelace query
+over one or more addresses in a single node connection), `rewards` (a
+read-only reward-balance + delegation query over one or more stake
+credentials, single node connection), and `pool reregister` (the proven
+pool-update flow, namespaced). Closes the tooling gap that bit twice (the
+Dijkstra-capable `/tmp/leios-cli` evaporated on reboot; pool registrations
+were blocked on it): bean-wallet is **era-agnostic** — txs are built
+Conway-shaped and a Dijkstra tip reshapes them at mempool admission, so this
+works on magic-164 where a stock cardano-cli cannot (a stock `cardano-cli`
+errors `"Dijkstra is not yet supported"`).
 
 Source: `bean-wallet/src/main/java/com/zw3rk/bean/wallet/cli/`
 (`WalletCliMain` dispatch, `PaymentTxBuilder` pure build+sign, `BeanNodeSession`
@@ -118,6 +120,100 @@ tx 1/4 txid 6661f694…  spends 2892ffa4…#0  chain->9228.952824 ADA  pay 2.000
 Verify landing on the node: watch for `⚒️ block N carried M tx(s)` in the node
 log, and re-run a UTxO query — the final chain output (and the per-hop
 `--amount` payments) live at `--addr`, the intermediate chain outputs spent.
+
+## flood — rate-paced load generator (Leios throughput/soak testing)
+
+**WARNING: this is a load generator.** Point it only at a testnet (preview,
+preprod, leios/Musashi) — never mainnet.
+
+```sh
+nix develop -c gradle :bean-wallet:cli --console=plain --offline --args="flood \
+  --socket /tmp/leios.sock --magic 164 \
+  --skey /tmp/keys/BEAN1.payment.skey \
+  --addr addr_test1... --rate 5 --duration 120"
+```
+
+Where `braid` bursts a **fixed count** of chained txs as fast as possible,
+`flood` runs for a **wall-clock duration** and paces submits to sustain a
+target `--rate` tx/s — the shape for "hold N tx/s against a Leios relay for M
+minutes" throughput/soak testing, not a one-shot land-proof. Same
+forward-chaining discipline as `braid`: the `--addr` UTxOs are queried
+**once** at start (the largest is the starting point); every hop then pays
+`--amount` to self and forward-chains to the next hop off **its own**
+remainder output — no UTxO re-query per tx, so pacing is never bottlenecked on
+a node round trip.
+
+Usage:
+
+```
+flood --socket <p> --magic <n> --skey <payment.skey>
+      --addr <self> --rate <txPerSec> --duration <seconds>
+      [--amount <lovelace>] [--fee <lovelace>]
+```
+
+- `--rate <txPerSec>` — target sustained submit rate; may be fractional (e.g.
+  `--rate 0.5` for one tx every two seconds).
+- `--duration <seconds>` — how long to run.
+- `--amount <lovelace>` — self-payment per tx (default 2000000 = 2 ADA).
+- `--fee <lovelace>` — manual override, applied to every hop; omit for
+  **auto-fee** (P1-b, same fixpoint `send`/`braid` use — the exact fee from
+  the node's live `minFeeA`/`minFeeB`, computed per hop since each hop's real
+  signed size can differ slightly). A manual `--fee` never touches the node's
+  protocol-parameters query — it works even when the node doesn't answer
+  `GetCurrentPParams`.
+
+**Pacing.** Each hop's window is `1000 / rate` ms; after a successful submit,
+`flood` sleeps out the remainder of that window. If building + submitting a
+hop is itself slower than the window (a slow node, a large `--rate`), `flood`
+does **not** try to catch up by bursting later — it just runs flat out for
+that hop, and the printed achieved rate honestly reports the shortfall
+against the target:
+
+```
+flood: t=30.0s submitted=148 accepted=148 rejected=0 rate=4.93 tx/s
+```
+
+A progress line like the above prints roughly every 5-10s; the final line
+summarises the whole run:
+
+```
+flood done: 600 submitted (600 accepted, 0 rejected) over 120.0s = 5.00 tx/s (target 5.00) · fees ~102.293400 ADA · remaining UTxO 8930.412600 ADA
+```
+
+**Stop conditions.**
+
+- **Duration elapses** — the normal case; exit 0.
+- **A node REJECT** — the forward chain broke (e.g. the prior tx didn't
+  actually land), so continuing would build on a UTxO that doesn't exist.
+  `flood` counts it, prints `REJECTED: txid … reason …`, stops immediately
+  (never hammers past a reject), and exits **2** — same convention as
+  `send`/`braid`.
+- **UTxO exhaustion** — the working UTxO can no longer cover `--amount +
+  fee` (plus the 1-ADA chain floor). This is an expected end state for a
+  bounded wallet, not an error: `flood` prints `UTxO exhausted after N txs`
+  and exits **0**.
+
+Re-query the frontier UTxO (`balance`) before starting another `flood`/`braid`
+run against the same `--addr` — a run that stopped mid-chain (reject or
+exhaustion) moves it.
+
+### Leios load-test example
+
+Hold 5 tx/s against the Musashi relay for 10 minutes, from a BEAN pool
+address with a well-funded UTxO:
+
+```sh
+nix develop -c gradle :bean-wallet:cli --console=plain --offline --args="flood \
+  --socket /tmp/leios.sock --magic 164 \
+  --skey /tmp/keys/BEAN1.payment.skey \
+  --addr addr_test1vq06amqepfyc70ulay23rj08dvfvqltafuj3sn2nvvzrj7g96tj2v \
+  --rate 5 --duration 600"
+```
+
+Watch the node log for `⚒️ block N carried M tx(s)` climbing steadily across
+the run, and cross-check the achieved rate in the final summary against the
+target — a sustained shortfall points at node/relay backpressure, not
+`flood` itself (it never banks/bursts to compensate).
 
 ## balance — read-only UTxO/lovelace query (single or many addresses)
 
@@ -246,6 +342,20 @@ Flags + the full method (metadata hash, relays, owner keys, verification):
 
 ## History
 
+- 2026-07-20: **`flood` verb** — a rate-paced self-payment generator for Leios load-testing,
+  alongside `braid`'s fixed-count burst. Runs for `--duration` seconds pacing submits to sustain
+  `--rate` tx/s (may be fractional); the `--addr` UTxOs are queried once at start and every hop
+  forward-chains off its own remainder output (`PaymentTxBuilder.buildFloodHop`/
+  `buildFloodHopAuto`, an `Optional`-returning per-hop primitive — `flood` doesn't know its hop
+  count ahead of time the way `braid`'s up-front feasibility check does, so exhaustion is a
+  per-hop signal, not a thrown exception). A node REJECT stops the run cleanly (exit 2, matching
+  `send`/`braid`); running out of UTxO funds stops cleanly too (exit 0 — an expected end state,
+  not an error). If a hop is slower than its `1/rate` window, `flood` runs flat out rather than
+  bursting later to catch up, and reports the achieved rate honestly. Pacing (`WalletCliMain`'s
+  new `Clock` seam) is real system time/sleep in production; unit tests inject a virtual clock
+  whose `sleep` advances the reading instantly, so a "10 tx/s for 1s" pacing test runs in
+  milliseconds of real test time. See `WalletCliMainFloodTest`,
+  `PaymentTxBuilderTest`/`PaymentTxBuilderAutoFeeTest`'s flood-hop cases.
 - 2026-07-20: **P1-c `rewards` verb** — the read-side completion of P1-a (the node now serves
   `GetFilteredDelegationsAndRewardAccounts`/tag 10 truthfully on the snapshot-less magic-164
   path). Accepts multiple stake credentials (`--stake-addr` repeated, `--stake-addr-file`,
