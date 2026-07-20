@@ -1,0 +1,126 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.localclient;
+
+import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.LedgerState;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * The {@link LedgerState}-backed staking-LSQ answer logic, factored out of {@link
+ * SnapshotNodeQueryState} so <b>both</b> query-state paths reuse the byte-identical encoding: the
+ * snapshot path ({@link SnapshotNodeQueryState}) and the snapshot-less from-genesis / magic-164
+ * path ({@link ChainNodeQueryState}). P1-a (lode/plan/bean-wallet-gaps.md §P1-a): the reward /
+ * delegation / pool state already lives in the live {@code LedgerStateTracker}'s {@link
+ * LedgerState} on both paths — this helper is the shared seam that serves it, so a {@code query
+ * stake-address-info} / {@code query stake-pools} / {@code query pool-params} on Musashi reads the
+ * true value instead of the empty default.
+ *
+ * <p>Every method takes the current {@link LedgerState} (the tracker's synchronized snapshot) and
+ * returns the <em>inner</em> result item CBOR the {@link LocalStateQueryDispatcher} wraps, or
+ * {@code null} when no ledger is bound (an unsynced node) — the dispatcher then emits the
+ * era-correct empty form. The byte shapes are pinned by {@code StakingQueryCodecTest}.
+ */
+final class LedgerStakeQueries {
+
+  private static final HexFormat HEX = HexFormat.of();
+
+  private LedgerStakeQueries() {}
+
+  /**
+   * {@code GetStakePools} (16) — the registered pool key hashes as {@code set<bytes28>}. {@code
+   * registeredPoolIds()} yields hex strings; the wire wants the raw 28-byte hashes (sorted by
+   * {@link StakingQueryCodec}). {@code null} when no ledger is bound → the dispatcher emits the
+   * empty set.
+   */
+  static byte[] stakePools(LedgerState ls) {
+    if (ls == null) {
+      return null; // unsynced → empty set
+    }
+    Set<byte[]> poolKeyHashes = new LinkedHashSet<>();
+    for (String poolIdHex : ls.registeredPoolIds()) {
+      poolKeyHashes.add(HEX.parseHex(poolIdHex));
+    }
+    return StakingQueryCodec.encodePoolKeyHashSet(poolKeyHashes);
+  }
+
+  /**
+   * {@code GetFilteredDelegationsAndRewardAccounts} (10) — {@code [delegations, rewardAccounts]}
+   * for the queried stake credentials. Mirrors cardano-ledger {@code
+   * filterStakePoolDelegsAndRewards}: a cred is in the delegations map iff it delegates to a pool,
+   * and in the rewards map iff it is a registered staking credential (its real reward balance). An
+   * unregistered queried cred is in neither. {@code null} when no ledger is bound.
+   */
+  static byte[] delegationsAndRewards(LedgerState ls, byte[] stakeCredSetCbor) {
+    if (ls == null) {
+      return null; // unsynced → [{}, {}]
+    }
+    Set<Credential> queried = StakingQueryCodec.decodeCredentialSet(stakeCredSetCbor);
+    Map<Credential, byte[]> delegations = new LinkedHashMap<>();
+    Map<Credential, Long> rewards = new LinkedHashMap<>();
+    for (Credential c : queried) {
+      ls.delegatedPool(c).ifPresent(poolHex -> delegations.put(c, HEX.parseHex(poolHex)));
+      if (ls.isRegistered(c)) {
+        rewards.put(c, ls.rewardBalanceOf(c));
+      }
+    }
+    return StakingQueryCodec.encodeDelegationsAndRewards(delegations, rewards);
+  }
+
+  /**
+   * {@code GetStakePoolParams} (17) — {@code map<poolId, StakePoolParams>} for the queried,
+   * registered pools (the current registration params: owners/pledge/cost/margin/relays/metadata +
+   * the VRF key). {@code networkId} (0 testnet / 1 mainnet) fixes the reward-account address
+   * header. {@code null} when no ledger is bound.
+   */
+  static byte[] poolParams(LedgerState ls, byte[] poolIdSetCbor, int networkId) {
+    if (ls == null) {
+      return null; // unsynced → {}
+    }
+    Set<String> queried = StakingQueryCodec.decodePoolIdSet(poolIdSetCbor);
+    return StakingQueryCodec.encodePoolParamsMap(collectPoolParams(ls, queried, networkId));
+  }
+
+  /**
+   * Build the {@link StakingQueryCodec.StakePoolParam} list for the given pool ids that are
+   * registered (have both reward-relevant params and a VRF key). A queried id that is not
+   * registered is skipped — cardano-ledger domain-restricts the reply to the known pools. Shared by
+   * {@link #poolParams} (tag 17) and {@link SnapshotNodeQueryState#poolStateCbor} (GetPoolState).
+   */
+  static List<StakingQueryCodec.StakePoolParam> collectPoolParams(
+      LedgerState ls, Set<String> ids, int networkId) {
+    List<StakingQueryCodec.StakePoolParam> out = new ArrayList<>();
+    for (String hex : ids) {
+      // GetStakePoolParams/GetPoolState serve the CURRENT registration (psStakePoolParams), not the
+      // frozen go-snapshot reward-state params — current owners/pledge/cost/margin/relays/metadata.
+      var paramsOpt = ls.currentPoolParametersOf(hex);
+      var vrfOpt = ls.poolVrfKeyHash(hex);
+      if (paramsOpt.isPresent() && vrfOpt.isPresent()) {
+        out.add(
+            new StakingQueryCodec.StakePoolParam(
+                HEX.parseHex(hex), vrfOpt.get(), paramsOpt.get(), networkId));
+      }
+    }
+    return out;
+  }
+}

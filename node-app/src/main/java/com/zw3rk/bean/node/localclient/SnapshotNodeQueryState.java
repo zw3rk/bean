@@ -251,38 +251,13 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
 
   @Override
   public byte[] stakePoolsCbor() {
-    LedgerState ls = ledger();
-    if (ls == null) {
-      return null; // unsynced → empty set
-    }
-    // registeredPoolIds() returns the pool ids as hex strings; the wire wants the raw 28-byte key
-    // hashes (sorted by StakingQueryCodec). A defensive copy of each is taken by the parse below.
-    Set<byte[]> poolKeyHashes = new LinkedHashSet<>();
-    for (String poolIdHex : ls.registeredPoolIds()) {
-      poolKeyHashes.add(HEX.parseHex(poolIdHex));
-    }
-    return StakingQueryCodec.encodePoolKeyHashSet(poolKeyHashes);
+    // Shared with the snapshot-less path via LedgerStakeQueries (P1-a) — byte-identical encoding.
+    return LedgerStakeQueries.stakePools(ledger());
   }
 
   @Override
   public byte[] delegationsAndRewardsCbor(byte[] stakeCredSetCbor) {
-    LedgerState ls = ledger();
-    if (ls == null) {
-      return null; // unsynced → [{}, {}]
-    }
-    Set<Credential> queried = StakingQueryCodec.decodeCredentialSet(stakeCredSetCbor);
-    // Match cardano-ledger filterStakePoolDelegsAndRewards: a cred is in the delegations map iff it
-    // delegates to a pool, and in the rewards map iff it is a registered staking credential. An
-    // unregistered queried cred is in neither (so `transaction build` learns it is unregistered).
-    Map<Credential, byte[]> delegations = new LinkedHashMap<>();
-    Map<Credential, Long> rewards = new LinkedHashMap<>();
-    for (Credential c : queried) {
-      ls.delegatedPool(c).ifPresent(poolHex -> delegations.put(c, HEX.parseHex(poolHex)));
-      if (ls.isRegistered(c)) {
-        rewards.put(c, ls.rewardBalanceOf(c));
-      }
-    }
-    return StakingQueryCodec.encodeDelegationsAndRewards(delegations, rewards);
+    return LedgerStakeQueries.delegationsAndRewards(ledger(), stakeCredSetCbor);
   }
 
   @Override
@@ -317,12 +292,8 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
 
   @Override
   public byte[] poolParamsCbor(byte[] poolIdSetCbor) {
-    LedgerState ls = ledger();
-    if (ls == null) {
-      return null; // unsynced → {}
-    }
-    Set<String> queried = StakingQueryCodec.decodePoolIdSet(poolIdSetCbor);
-    return StakingQueryCodec.encodePoolParamsMap(collectPoolParams(ls, queried));
+    // Shared with the snapshot-less path via LedgerStakeQueries (P1-a) — byte-identical encoding.
+    return LedgerStakeQueries.poolParams(ledger(), poolIdSetCbor, networkId);
   }
 
   @Override
@@ -334,7 +305,8 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
     // Maybe(set<poolId>): null filter ⇒ all registered pools, else the queried subset.
     Set<String> filter = StakingQueryCodec.decodeMaybePoolIdSet(maybePoolIdSetCbor);
     Set<String> ids = filter == null ? ls.registeredPoolIds() : filter;
-    List<StakingQueryCodec.StakePoolParam> registered = collectPoolParams(ls, ids);
+    List<StakingQueryCodec.StakePoolParam> registered =
+        LedgerStakeQueries.collectPoolParams(ls, ids, networkId);
 
     // retiring: poolId → the epoch the pending retirement takes effect (filtered to the queried
     // set).
@@ -355,28 +327,6 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
     }
     byte[] inner = StakingQueryCodec.encodePoolState(registered, retiring, deposits);
     return StakingQueryCodec.wrapCbor(inner);
-  }
-
-  /**
-   * Build the {@link StakingQueryCodec.StakePoolParam} list for the given pool ids that are
-   * registered (have both reward-relevant params and a VRF key). A queried id that is not
-   * registered is skipped — cardano-ledger domain-restricts the reply to the known pools.
-   */
-  private List<StakingQueryCodec.StakePoolParam> collectPoolParams(
-      LedgerState ls, Set<String> ids) {
-    List<StakingQueryCodec.StakePoolParam> out = new java.util.ArrayList<>();
-    for (String hex : ids) {
-      // GetStakePoolParams/GetPoolState serve the CURRENT registration (psStakePoolParams), not the
-      // frozen go-snapshot reward-state params — current owners/pledge/cost/margin/relays/metadata.
-      var paramsOpt = ls.currentPoolParametersOf(hex);
-      var vrfOpt = ls.poolVrfKeyHash(hex);
-      if (paramsOpt.isPresent() && vrfOpt.isPresent()) {
-        out.add(
-            new StakingQueryCodec.StakePoolParam(
-                HEX.parseHex(hex), vrfOpt.get(), paramsOpt.get(), networkId));
-      }
-    }
-    return out;
   }
 
   // ---- I4: GetStakeSnapshots (20, GetCBOR) + GetStakeDistribution2 (37) ------------------------
