@@ -22,6 +22,8 @@ import com.zw3rk.bean.network.protocols.relay.RelayServer;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -251,9 +253,11 @@ public final class RelayService implements AutoCloseable {
   private volatile RelayBootstrapDialer bootstrapDialer;
   private final AtomicBoolean running = new AtomicBoolean(true);
   private volatile Thread follower;
-  // 2026-07-17 freshness: optional network-follow of the bootstrap (keeps the served window fresh
-  // between the producer's block-pushes). Gated (canary) via -Dbean.relay.networkFollow=true.
-  private volatile Thread networkFollower;
+  // 2026-07-17 freshness: optional network-follow of the bootstrap(s) into the served window (keeps
+  // it fresh between the producer's block-pushes). A FANOUT of follows (one per resolved upstream IP)
+  // co-write the shared window so it tracks the FRESHEST peer's tip — a tighter tip than a single
+  // follow. Gated via -Dbean.relay.networkFollow=true.
+  private volatile List<Thread> networkFollowers = List.of();
 
   /**
    * The per-served-connection {@link ChainReader} decorator the relay fan-out wraps around its
@@ -531,22 +535,34 @@ public final class RelayService implements AutoCloseable {
     // LATER-SLOT
     // orphans). Gated on -Dbean.relay.networkFollow=true for a one-machine canary before the fleet.
     if (Boolean.getBoolean("bean.relay.networkFollow") && !bootstrap.isEmpty()) {
-      RelayBootstrapDialer.Peer boot = bootstrap.get(0);
-      this.networkFollower =
-          Thread.ofVirtual()
-              .name("relay-network-follow")
-              .start(
-                  () ->
-                      RelayFollower.followNetwork(
-                          boot.host(),
-                          boot.port(),
-                          config.networkMagic(),
-                          window,
-                          running::get,
-                          config.reconnectBackoffMillis()));
+      // FANOUT: the configured bootstrap is a TRUSTED, official operator whose hostname load-balances
+      // over several relay IPs (play.dev.cardano.org → 8 IPs across regions). Follow up to `fanout`
+      // of them CONCURRENTLY — each co-writes the shared window (networkFollow policy: re-anchor to
+      // the leading tip, SKIP not wipe), so the window tracks whichever peer delivers each block
+      // FIRST → a tighter tip than one follow. We fan out only over the TRUSTED bootstrap set (not
+      // the PeerSharing-discovered peers) so a hostile peer can't re-anchor the served window onto a
+      // fake-ahead chain (#52: the relay validates nothing).
+      int fanout = Integer.getInteger("bean.relay.networkFollow.fanout", 3);
+      List<RelayBootstrapDialer.Peer> upstreams = resolveUpstreams(bootstrap, fanout);
+      List<Thread> followers = new ArrayList<>(upstreams.size());
+      for (RelayBootstrapDialer.Peer up : upstreams) {
+        followers.add(
+            Thread.ofVirtual()
+                .name("relay-network-follow-" + up.host())
+                .start(
+                    () ->
+                        RelayFollower.followNetwork(
+                            up.host(),
+                            up.port(),
+                            config.networkMagic(),
+                            window,
+                            running::get,
+                            config.reconnectBackoffMillis())));
+      }
+      this.networkFollowers = followers;
       System.out.printf(
-          "🌐 relay: network-follow %s:%d into the window (freshness canary)%n",
-          boot.host(), boot.port());
+          "🌐 relay: network-follow %d upstream(s) of %s into the window%n",
+          followers.size(), bootstrap.get(0).host());
     }
   }
 
@@ -666,6 +682,41 @@ public final class RelayService implements AutoCloseable {
     }
   }
 
+  /**
+   * Resolve the TRUSTED bootstrap peers to up to {@code fanout} distinct upstream endpoints for the
+   * multi-follow. The official bootstrap hostname load-balances over several relay IPs (e.g.
+   * {@code preview-node.play.dev.cardano.org} → 8 regional relays), so following a bounded, diverse
+   * subset of the resolved IPs concurrently lets the window track whichever peer delivers each block
+   * first — a tighter tip than one follow. We resolve only the operator-configured bootstrap set
+   * (not PeerSharing-discovered peers) so a hostile peer can't re-anchor the served window onto a
+   * fake-ahead chain (#52: the crypto-free relay validates nothing it serves).
+   *
+   * <p>Falls back to the configured host verbatim when it is already an IP literal or DNS resolution
+   * fails (the follow's own per-reconnect dial re-resolves it). De-dups by {@code ip:port} and
+   * preserves discovery order, so the cap keeps the first (typically nearest) resolved addresses.
+   */
+  static List<RelayBootstrapDialer.Peer> resolveUpstreams(
+      List<RelayBootstrapDialer.Peer> bootstrap, int fanout) {
+    int cap = Math.max(1, fanout);
+    List<RelayBootstrapDialer.Peer> out = new ArrayList<>();
+    LinkedHashSet<String> seen = new LinkedHashSet<>();
+    for (RelayBootstrapDialer.Peer peer : bootstrap) {
+      try {
+        for (InetAddress ip : InetAddress.getAllByName(peer.host())) {
+          if (seen.add(ip.getHostAddress() + ":" + peer.port())) {
+            out.add(new RelayBootstrapDialer.Peer(ip.getHostAddress(), peer.port()));
+          }
+        }
+      } catch (UnknownHostException unresolvable) {
+        // Unresolvable now — follow the host verbatim; its per-reconnect dial resolves it later.
+        if (seen.add(peer.host() + ":" + peer.port())) {
+          out.add(peer);
+        }
+      }
+    }
+    return out.size() > cap ? List.copyOf(out.subList(0, cap)) : List.copyOf(out);
+  }
+
   /** A parsed {@code host:port} advertise target. */
   private record HostPort(String host, int port) {}
 
@@ -717,9 +768,8 @@ public final class RelayService implements AutoCloseable {
       // is interruptible). The follow loop then sees running=false and returns, closing its mux.
       current.interrupt();
     }
-    Thread netFollow = networkFollower;
-    if (netFollow != null) {
-      netFollow.interrupt(); // stop the freshness network-follow the same way
+    for (Thread netFollow : networkFollowers) {
+      netFollow.interrupt(); // stop each freshness network-follow the same way
     }
     relay.close(); // stop accepting + drop the public listener
     window.close(); // release any peer parked at the tip

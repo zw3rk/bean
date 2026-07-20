@@ -39,9 +39,11 @@ import org.junit.jupiter.api.io.TempDir;
  * deterministic.
  *
  * <p>{@code followNetwork} uses the shared-window {@link
- * com.zw3rk.bean.node.follow.FollowPolicy#swarm swarm policy}, so it co-writes the window
- * with the egress block-push exactly as {@link RelaySwarm} does (re-anchor forward, never wipe) —
- * the coexistence itself is the existing swarm behaviour, exercised live on the canary.
+ * com.zw3rk.bean.node.follow.FollowPolicy#networkFollow networkFollow policy} (re-anchor to
+ * the leading tip, so a crypto-free relay never grinds pre-Conway history from an ORIGIN intersect),
+ * so it co-writes the window with the egress block-push exactly as {@link RelaySwarm} does (re-anchor
+ * forward, never wipe). The second test drives TWO concurrent follows into one window (the fanout:
+ * "follow multiple upstreams for a tighter tip") and asserts the co-write is safe.
  */
 final class RelayNetworkFollowTest {
 
@@ -83,6 +85,64 @@ final class RelayNetworkFollowTest {
       running.set(false);
       follower.interrupt();
       follower.join(5_000);
+    }
+  }
+
+  /**
+   * Fanout ("follow multiple upstreams for a tighter tip"): TWO concurrent network-follows co-write
+   * ONE shared window. The official bootstrap hostname load-balances over several regional relay
+   * IPs, so the relay follows a bounded subset of them at once — whichever peer delivers a block
+   * first advances the window. This asserts the co-write is SAFE — two writers carry the shared
+   * window to the served tip and never empty or corrupt it — the multi-writer property the
+   * production swarm already relies on (each machine follows every sibling into one window), here
+   * made deterministic for the network-follow fanout.
+   */
+  @Test
+  @Timeout(30)
+  void twoConcurrentFollowsCoWriteTheWindowToTheServedTip(@TempDir Path dir) throws Exception {
+    List<RelayChainFixtures.Blk> chain = RelayChainFixtures.chain(8);
+    ChainDb chainDb = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2);
+    RelayChainFixtures.seed(chainDb, chain);
+    long servedTipBlockNo = chain.get(chain.size() - 1).blockNo();
+
+    AtomicBoolean running = new AtomicBoolean(true);
+    // Two independent upstreams serving the same canonical chain (as the play.dev relays do).
+    try (RelayServer upstreamA = new RelayServer(0, MAGIC, new ChainDbChainReader(chainDb));
+        RelayServer upstreamB = new RelayServer(0, MAGIC, new ChainDbChainReader(chainDb))) {
+      upstreamA.start();
+      upstreamB.start();
+      WindowedChainReader window = new WindowedChainReader(2500, 2500);
+
+      Thread followA =
+          Thread.ofVirtual()
+              .name("network-follow-A")
+              .start(
+                  () ->
+                      RelayFollower.followNetwork(
+                          "localhost", upstreamA.port(), MAGIC, window, running::get, 200L));
+      Thread followB =
+          Thread.ofVirtual()
+              .name("network-follow-B")
+              .start(
+                  () ->
+                      RelayFollower.followNetwork(
+                          "localhost", upstreamB.port(), MAGIC, window, running::get, 200L));
+
+      awaitTrue(
+          () -> !window.tip().point().isOrigin() && window.tip().blockNo() == servedTipBlockNo,
+          20_000L);
+
+      assertTrue(window.headerCount() > 0, "two co-writing follows filled the window (not empty)");
+      assertEquals(
+          servedTipBlockNo,
+          window.tip().blockNo(),
+          "two concurrent follows carried the shared window to the served tip — never emptied it");
+
+      running.set(false);
+      followA.interrupt();
+      followB.interrupt();
+      followA.join(5_000);
+      followB.join(5_000);
     }
   }
 
