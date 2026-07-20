@@ -345,6 +345,62 @@ final class MithrilSignerLiveWiringTest {
   }
 
   @Test
+  void registerUsesAggregatorAdvertisedEpochNotLocalLedgerEpoch() {
+    // Reproduces the first live mainnet register failure (2026-07-20). The network was at epoch 644,
+    // so the aggregator's /epoch-settings advertised 644 and opened its registration round for 645
+    // (the recording offset, +1). bean's own ledger fold lagged a epoch behind (643). The OLD loop
+    // registered for bean's LOCAL epoch (643); the aggregator rejected it with HTTP 500
+    // "unexpected signer registration round epoch: current_round_epoch: 645, received_epoch: 643".
+    // The loop must register for the aggregator-advertised epoch + recording offset = 645, sourced
+    // from /epoch-settings — never bean's local ledger. (mithril entities/epoch.rs @ e5f3c86b:
+    // SIGNER_RECORDING_OFFSET = 1; mithril-signer runtime/runner.rs register_signer_to_aggregator
+    // POSTs epoch_of_current_data().offset_to_recording_epoch().)
+    long localLedgerEpoch = 643L; // bean's lagging ledger fold — what the OLD loop wrongly sent
+    long aggregatorEpoch = 644L; // /epoch-settings.epoch (the network's current epoch)
+    long expectedRegistrationEpoch = 645L; // aggregatorEpoch + SIGNER_RECORDING_OFFSET
+    Pool pool = pool(0x41, 0x43);
+
+    try (ImmutableDb db = new ImmutableDb(tempDir.resolve("imm"))) {
+      seedThreeChunks(db);
+      // σ credits our pool for bean's local epoch (643) — the σ gate answers the local epoch.
+      LedgerStateTracker tracker = trackerCrediting(pool.poolId(), 700L, localLedgerEpoch);
+      MithrilSignerKeyCustody custody =
+          custody(pool, new MithrilSignerKeyStore(tempDir.resolve("k")));
+      // The aggregator advertises its CURRENT epoch (644); bean's observer is a epoch behind (643).
+      RecordingAggregator agg = aggregatorFor(pool, custody, aggregatorEpoch);
+      BeanMithrilChainObserver observer =
+          new BeanMithrilChainObserver(tracker, db, MAINNET, () -> Era.CONWAY, Optional::empty);
+      LiveSignerContext context =
+          liveContext(observer, agg, db, pool, 3L * HeaderMonitor.SLOTS_PER_KES_PERIOD);
+      MithrilSignerLoop loop =
+          new MithrilSignerLoop(
+              observer,
+              agg,
+              custody,
+              context,
+              new MithrilSignerLoop.Config(Duration.ofSeconds(1), true));
+
+      assertEquals(
+          MithrilSignerLoop.TickOutcome.REGISTERED, loop.tick(), "the σ gate lets it register");
+
+      Map<?, ?> reg = (Map<?, ?>) MithrilJson.parse(agg.registerBody);
+      assertEquals(
+          expectedRegistrationEpoch,
+          ((Long) reg.get("epoch")).longValue(),
+          "registers for /epoch-settings.epoch(644) + recording offset = 645, NOT bean's local 643");
+
+      // The registered BLS key is keyed by the registration epoch, so the wire vk is vk[645] — the
+      // key a restart within the round (and the signature 2 epochs later) must reuse.
+      byte[][] vkPop =
+          MithrilSignerWire.verificationKeyFromHex((String) reg.get("verification_key"));
+      assertArrayEquals(
+          custody.verificationKey(expectedRegistrationEpoch),
+          vkPop[0],
+          "the registered key is keyed on the registration epoch (645)");
+    }
+  }
+
+  @Test
   void warmupKeySurvivesARestart() {
     long epoch = 620L;
     long kesSlot = 2L * HeaderMonitor.SLOTS_PER_KES_PERIOD;
@@ -391,9 +447,12 @@ final class MithrilSignerLiveWiringTest {
           vkHex1,
           vkHex2,
           "after a restart the signer re-registers the IDENTICAL BLS key (warm-up continuity)");
+      // The durable key is keyed on the REGISTRATION epoch (advertised epoch + recording offset),
+      // so the restarted custody must reproduce the same key for THAT epoch, not a fresh random one.
+      long registrationEpoch = epoch + 1;
       assertArrayEquals(
-          custody1.verificationKey(epoch),
-          custody2.verificationKey(epoch),
+          custody1.verificationKey(registrationEpoch),
+          custody2.verificationKey(registrationEpoch),
           "the durable keystore, not a fresh random key, drives the restarted custody");
     }
   }

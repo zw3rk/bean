@@ -256,8 +256,14 @@ final class MithrilSignerOfflineLoopTest {
       MithrilBeacon beacon = observer.beacon();
 
       // ================= GATE 1: the registration payload verifies =================
+      // The registration epoch is the aggregator-advertised /epoch-settings.epoch PLUS the recording
+      // offset (+1), never bean's local ledger epoch — mithril entities/epoch.rs SIGNER_RECORDING_OFFSET.
+      long registrationEpoch = epoch + 1;
       Map<?, ?> reg = (Map<?, ?>) MithrilJson.parse(aggregator.registerBody);
-      assertEquals(epoch, ((Long) reg.get("epoch")).longValue(), "registration epoch");
+      assertEquals(
+          registrationEpoch,
+          ((Long) reg.get("epoch")).longValue(),
+          "registration epoch = /epoch-settings.epoch + recording offset");
       assertEquals(partyId, reg.get("party_id"));
       assertEquals(
           expectedEvolutions,
@@ -268,7 +274,12 @@ final class MithrilSignerOfflineLoopTest {
           MithrilSignerWire.verificationKeyFromHex((String) reg.get("verification_key"));
       byte[] vk96 = vkPop[0];
       byte[] pop96 = vkPop[1];
-      assertArrayEquals(beanVk, vk96, "registered vk is the epoch's Mithril BLS vk");
+      // The registered key is keyed by the REGISTRATION epoch (so a restart within the round reuses
+      // it), which differs from the signing-side key (`beanVk`, keyed by the current epoch).
+      assertArrayEquals(
+          custody.verificationKey(registrationEpoch),
+          vk96,
+          "registered vk is the REGISTRATION epoch's Mithril BLS vk");
 
       byte[] kesSig =
           MithrilSignerWire.kesSignatureFromHex((String) reg.get("verification_key_signature"));
