@@ -1547,6 +1547,17 @@ public final class MultiPeerFollower {
     LivenessWatchdog livenessWatchdog =
         new LivenessWatchdog(
             LIVENESS_STALL_WINDOW_MILLIS, chainDb.tipVersion(), System.currentTimeMillis());
+    // #28 (Track B) the delivery-drought-while-busy watchdog — the SIXTH stall class, DISTINCT from
+    // the five above. It reuses the FollowStallWatchdog state machine (like #177's fast watchdog),
+    // but its gate is "busy + no-peer-ahead + fresh spares reachable" and its action is an ADDITIVE
+    // re-diversifying top-up (reach for the spares), never a blunt reconnect — so it complements
+    // #23
+    // (which sheds OUR outbound load) by refreshing the PEERS, and is thrash-safe on a low-density
+    // net (it can only ADD available spares, never tear down a working bearer, and fires ONLY while
+    // spares exist to reach for).
+    FollowStallWatchdog deliveryDroughtWatchdog =
+        new FollowStallWatchdog(
+            STALL_DELIVERY_DROUGHT_MILLIS, chainDb.tipVersion(), System.currentTimeMillis());
     // #88: tick on the fast HEALTH cadence (seconds), not the slow reconcile cadence. Each tick
     // evicts peers that fell behind the field / went silent and tops up at once; the full
     // re-select still runs every reconcileMillis; the 150 s watchdog is now only a global backstop.
@@ -1800,6 +1811,42 @@ public final class MultiPeerFollower {
       // resumes. On a quiet net (empty mempool) it can never fire — that case is the drought
       // watchdogs' (§livenessTick).
       livenessTick(livenessWatchdog, stallTipVersion, mempoolDepth.getAsInt(), now);
+      // #28 (Track B) DELIVERY-DROUGHT WATCH (re-diversify rather than park on silent bearers; the
+      // sixth, delivery-keyed watchdog and the ingress-side complement of #23). When the adopted
+      // tip is frozen WHILE the node is busy (a non-empty mempool) and NO peer is ahead by height,
+      // yet fresh spare peers are reachable, the follow has collapsed toward a thin set of silent
+      // bearers while diversity still exists (the ~57 tx/s flood that took a live follow 6-8→2). A
+      // spare = a supplied peer we are not already following, not banned, and not in its
+      // post-eviction cool-down. On a fire we force the reconcile top-up NOW (reach for the spares
+      // within one health tick) — additive only, never a blunt forceReconnectAll, so it can never
+      // reconnect-thrash on an ordinary low-density inter-block gap (#177) and does nothing when
+      // there are no spares (the genuinely-thin-supply case). Complements #23, which sheds OUR
+      // load.
+      int connectedNow = threads.size();
+      int spareNow = 0;
+      for (String candidate : peerSupplier.get()) {
+        if (!wanted.containsKey(candidate)
+            && !registry.isBanned(candidate)
+            && !health.coolingDown(candidate, now)) {
+          spareNow++;
+        }
+      }
+      if (deliveryDroughtTick(
+          deliveryDroughtWatchdog,
+          stallTipVersion,
+          mempoolDepth.getAsInt() > 0,
+          peerAhead,
+          connectedNow > 0,
+          connectedNow,
+          spareNow,
+          now)) {
+        // Force the next reconcile cycle (≤ one health tick away) to top up NOW — reaching for the
+        // reachable spares — instead of waiting out the reconcile cadence, so a collapsed follow
+        // re-diversifies promptly. Purely additive: reconcile only STARTS threads for spares not
+        // yet
+        // followed; it never tears down a live bearer.
+        lastReconcileAtMillis = 0;
+      }
       try {
         Thread.sleep(HEALTH_TICK_MILLIS);
       } catch (InterruptedException e) {
@@ -2116,8 +2163,34 @@ public final class MultiPeerFollower {
       int connectedCount,
       int spareCount,
       long now) {
-    // STUB (RED): the watchdog is not yet wired — the follow neither surfaces the drought nor
-    // re-diversifies. The GREEN commit replaces this with the composed gate + published gauge.
+    boolean gate = deliveryDroughtWhileBusy(hasPeers, busy, peerAhead, spareCount);
+    // Reuse the FollowStallWatchdog state machine (like #177's fast watchdog): it fires once the
+    // gate has held continuously past the window, then re-arms — so a sustained drought forces a
+    // re-diversify at most once per window (no top-up storm), and any gate change (tip advanced,
+    // spares connected, a peer went ahead) resets the window.
+    boolean fired = wd.stalled(tipVersion, gate, now);
+    if (fired) {
+      deliveryDroughtState =
+          new DeliveryDroughtState(true, now, tipVersion, connectedCount, spareCount);
+      System.err.printf(
+          "🚨 [multipeer] DELIVERY-DROUGHT: tip frozen while busy with %d peer(s) connected, no"
+              + " peer ahead, and %d fresh spare(s) reachable — re-diversifying the follow set"
+              + " (reaching for the spares) rather than parking on silent bearers (the ingress-side"
+              + " complement of #23's shed of OUR outbound load)%n",
+          connectedCount, spareCount);
+      return true;
+    }
+    // Not firing this tick. If a prior drought was published, clear it the moment the gate no
+    // longer
+    // holds — the tip advanced, the spares were connected (re-diversified), or a peer surfaced
+    // ahead
+    // — so the gauge reflects current health (mirrors the liveness / adopt-stuck gauge-clear). This
+    // is the reversibility guardrail: the drought signal can never stick after diversity recovers.
+    DeliveryDroughtState prev = deliveryDroughtState;
+    if (prev != null && prev.droughty() && !gate) {
+      deliveryDroughtState =
+          new DeliveryDroughtState(false, now, tipVersion, connectedCount, spareCount);
+    }
     return false;
   }
 
