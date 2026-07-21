@@ -23,8 +23,10 @@ cat >"$stub/scp" <<EOF
 echo "scp \$*" >>"$log"
 exit 0
 EOF
-# nix: the ONLY caller in the regen is an oracle step (nix develop -c forge-outcomes.sh / gradle
-# forgeAdoptionAuthoritative). Seeing "nix" in the log therefore means the oracle sweep ran.
+# nix: the oracle steps call it (nix develop -c forge-outcomes.sh / gradle forgeAdoptionAuthoritative),
+# AND (#4/#99) the relay-diffusion overlay fetch calls it to reach flyctl. So a bare "nix" in the log
+# no longer means "the oracle ran" — the ORACLE is detected by its OWN command (forge-outcomes /
+# forgeAdoptionAuthoritative), which the relay-overlay fetch never invokes.
 cat >"$stub/nix" <<EOF
 #!/usr/bin/env bash
 echo "nix \$*" >>"$log"
@@ -71,7 +73,7 @@ fail() { echo "regen-forge-pdfs-skip-oracle-test: FAIL — $1" >&2; exit 1; }
 : >"$log"
 rm -f "$outdir"/*.pdf
 run_regen SKIP_ORACLE=1 FORCE=1 >"$tmp/run1.out" 2>&1 || fail "SKIP_ORACLE run exited non-zero"
-grep -q '^nix ' "$log" && fail "SKIP_ORACLE=1 still invoked the nix/oracle sweep"
+grep -qE '^nix .*(forge-outcomes|forgeAdoptionAuthoritative)' "$log" && fail "SKIP_ORACLE=1 still invoked the oracle sweep"
 grep -q 'make forge-graph ' "$log" || fail "SKIP_ORACLE=1 did not render the per-net PDFs"
 grep -q 'forge-graph-aggregate' "$log" || fail "SKIP_ORACLE=1 did not render the aggregate PDF"
 # The stub `make` writes empty placeholder PDFs, so assert existence (-f), not non-empty (-s).
@@ -84,14 +86,14 @@ done
 : >"$log"
 rm -f "$outdir"/*.pdf
 run_regen WINRATE=0 FORCE=1 >"$tmp/run2.out" 2>&1 || fail "WINRATE=0 run exited non-zero"
-grep -q '^nix ' "$log" && fail "WINRATE=0 still invoked the nix/oracle sweep"
+grep -qE '^nix .*(forge-outcomes|forgeAdoptionAuthoritative)' "$log" && fail "WINRATE=0 still invoked the oracle sweep"
 grep -q 'make forge-graph ' "$log" || fail "WINRATE=0 did not render the per-net PDFs"
 
 # ── Case 3: default path DOES run the oracle win-rate generator ───────────────
 : >"$log"
 rm -f "$outdir"/*.pdf
 run_regen FORCE=1 >"$tmp/run3.out" 2>&1 || fail "default run exited non-zero"
-grep -q '^nix ' "$log" || fail "default path did not invoke the oracle sweep"
+grep -qE '^nix .*(forge-outcomes|forgeAdoptionAuthoritative)' "$log" || fail "default path did not invoke the oracle sweep"
 grep -q 'forgeAdoptionAuthoritative' "$log" || fail "default path did not run the authoritative win-rate generator"
 grep -q 'make forge-graph ' "$log" || fail "default path did not render the PDFs"
 
