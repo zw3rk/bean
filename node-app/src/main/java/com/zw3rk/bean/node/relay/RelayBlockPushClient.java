@@ -19,6 +19,7 @@ package com.zw3rk.bean.node.relay;
 import com.zw3rk.bean.consensus.ForgeLoop;
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.MuxException;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import java.time.Duration;
 import java.util.Optional;
 import java.util.function.BooleanSupplier;
@@ -81,7 +82,14 @@ public final class RelayBlockPushClient {
         }
         BlockSource.Next n = next.get();
         cursor = n.version();
-        channel.send(RelayBlockPush.pushBlock(n.header(), n.block()));
+        // Egress guard (#199): re-frame a non-segregated Dijkstra body's tx array to the framing
+        // its header committed before pushing it to the fly relay — the same healer
+        // BlockFetch-serve and LocalChainSync-serve apply, so the trusted push never forwards an
+        // indefinite-corrupted body downstream. A no-op for Conway / segregated /
+        // already-consistent
+        // blocks (bean's own forge is always definite-framed today). See
+        // BlockView#canonicalBareBlock.
+        channel.send(RelayBlockPush.pushBlock(n.header(), BlockView.canonicalBareBlock(n.block())));
         // Await the relay's verdict, bounded — a relay that accepts the push but never acks (a
         // black-holed backhaul) must not pin this thread. A miss throws MuxException → we return
         // and
