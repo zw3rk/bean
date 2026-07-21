@@ -76,15 +76,17 @@ public final class RelayDiffusionRecorder implements DiffusionObserver, AutoClos
   // (relay-diffusion-<network>.csv), overridable verbatim with -Dbean.relay.diffusion.csv.
   static final String CSV_PROPERTY = "bean.relay.diffusion.csv";
   static final String CSV_BASE = "relay-diffusion.csv";
-  // 14 columns. All *_ms are milliseconds from first_seen (the entry-open instant, ≈ first
+  // 16 columns. All *_ms are milliseconds from first_seen (the entry-open instant, ≈ first
   // announce);
   // an absent value is blank (R reads it as NA). first_seen_iso + hash join a relay row onto the
   // producer's forge-diffusion-<net>.csv (which carries forged_iso + hash) for the same-timeline
-  // overlay.
+  // overlay. ext_announce_ms/int_announce_ms are APPENDED at the end (never inserted mid-header) —
+  // scripts/relay-reach-sample.sh reads this CSV POSITIONALLY, so every existing column index must
+  // never move.
   static final String CSV_HEADER =
       "first_seen_iso,slot,hash,announce_ms,ext_announces,int_announces,"
           + "n_pulls,ext_pulls,int_pulls,first_pull_ms,first_pull_class,first_pull_peer,"
-          + "ext_first_pull_ms,int_first_pull_ms\n";
+          + "ext_first_pull_ms,int_first_pull_ms,ext_announce_ms,int_announce_ms\n";
 
   private final Map<String, Entry> entries = new ConcurrentHashMap<>();
   private final LongSupplier nowNanos;
@@ -155,10 +157,12 @@ public final class RelayDiffusionRecorder implements DiffusionObserver, AutoClos
     Entry e = open(HexFormat.of().formatHex(blockHash), slot, t);
     if (RelayPeerRegistry.isInternal(peer)) {
       e.intAnnounces.incrementAndGet();
+      e.intAnnounceNanos.compareAndSet(Long.MIN_VALUE, t); // first INTERNAL announce wins
     } else {
       e.extAnnounces.incrementAndGet();
+      e.extAnnounceNanos.compareAndSet(Long.MIN_VALUE, t); // first EXTERNAL announce wins
     }
-    e.announceNanos.compareAndSet(Long.MIN_VALUE, t); // first announce wins
+    e.announceNanos.compareAndSet(Long.MIN_VALUE, t); // first announce overall wins
   }
 
   private void recordPull(byte[] blockHash, long slot, String peer) {
@@ -222,7 +226,9 @@ public final class RelayDiffusionRecorder implements DiffusionObserver, AutoClos
             e.firstPullClass,
             e.firstPullPeer,
             rel(e.extFirstPullNanos.get(), e.openNanos),
-            rel(e.intFirstPullNanos.get(), e.openNanos)));
+            rel(e.intFirstPullNanos.get(), e.openNanos),
+            rel(e.extAnnounceNanos.get(), e.openNanos),
+            rel(e.intAnnounceNanos.get(), e.openNanos)));
   }
 
   /**
@@ -235,7 +241,8 @@ public final class RelayDiffusionRecorder implements DiffusionObserver, AutoClos
   /**
    * Build one CSV row. Pure + package-private so the R-loadable format is unit-testable. A {@code
    * NaN} time or a null class/peer is written as an empty field (R reads it as NA); the three
-   * announce/pull counts are always numbers.
+   * announce/pull counts are always numbers. {@code extAnnounceMs}/{@code intAnnounceMs} are
+   * APPENDED last — see the {@link #CSV_HEADER} column-order note.
    */
   static String csvRow(
       String firstSeenIso,
@@ -251,8 +258,10 @@ public final class RelayDiffusionRecorder implements DiffusionObserver, AutoClos
       String firstPullClass,
       String firstPullPeer,
       double extFirstPullMs,
-      double intFirstPullMs) {
-    return new StringBuilder(160)
+      double intFirstPullMs,
+      double extAnnounceMs,
+      double intAnnounceMs) {
+    return new StringBuilder(192)
         .append(firstSeenIso)
         .append(',')
         .append(slot)
@@ -280,6 +289,10 @@ public final class RelayDiffusionRecorder implements DiffusionObserver, AutoClos
         .append(num(extFirstPullMs))
         .append(',')
         .append(num(intFirstPullMs))
+        .append(',')
+        .append(num(extAnnounceMs))
+        .append(',')
+        .append(num(intAnnounceMs))
         .append('\n')
         .toString();
   }
@@ -345,6 +358,8 @@ public final class RelayDiffusionRecorder implements DiffusionObserver, AutoClos
     final AtomicLong firstPullNanos = new AtomicLong(Long.MIN_VALUE); // first pull overall
     final AtomicLong extFirstPullNanos = new AtomicLong(Long.MIN_VALUE);
     final AtomicLong intFirstPullNanos = new AtomicLong(Long.MIN_VALUE);
+    final AtomicLong extAnnounceNanos = new AtomicLong(Long.MIN_VALUE); // first EXTERNAL announce
+    final AtomicLong intAnnounceNanos = new AtomicLong(Long.MIN_VALUE); // first INTERNAL announce
     volatile String firstPullClass; // set once by the first-pull CAS winner
     volatile String firstPullPeer; // the real IP of the block's first fetcher
 

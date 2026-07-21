@@ -73,7 +73,7 @@ final class RelayDiffusionRecorderTest {
 
     assertEquals(1, f.rows.size());
     String[] c = cols(f.rows.get(0));
-    assertEquals(14, c.length, f.rows.get(0));
+    assertEquals(16, c.length, f.rows.get(0));
     assertEquals("100", c[1]); // slot
     assertEquals("4bb31f", c[2]); // hash
     assertEquals("0.000", c[3]); // announce_ms — the announce opened the entry (first-seen)
@@ -87,6 +87,8 @@ final class RelayDiffusionRecorderTest {
     assertEquals("203.0.113.9", c[11]); // first_pull_peer — the real IP (port stripped)
     assertEquals("40.000", c[12]); // ext_first_pull_ms
     assertEquals("", c[13]); // int_first_pull_ms — no internal pull ⇒ blank
+    assertEquals("0.000", c[14]); // ext_announce_ms — the external announce opened the entry
+    assertEquals("", c[15]); // int_announce_ms — no internal announce ⇒ blank
   }
 
   @Test
@@ -108,6 +110,8 @@ final class RelayDiffusionRecorderTest {
     assertEquals("int", c[10]); // first_pull_class
     assertEquals("", c[12]); // ext_first_pull_ms — no external pull ⇒ blank
     assertEquals("5.000", c[13]); // int_first_pull_ms
+    assertEquals("", c[14]); // ext_announce_ms — no external announce ⇒ blank
+    assertEquals("0.000", c[15]); // int_announce_ms — the internal announce opened the entry
   }
 
   @Test
@@ -136,6 +140,37 @@ final class RelayDiffusionRecorderTest {
     assertEquals("int", c[10]); // first_pull_class
     assertEquals("25.000", c[12]); // ext_first_pull_ms — first EXTERNAL pull
     assertEquals("10.000", c[13]); // int_first_pull_ms — first INTERNAL pull
+    // all three announces landed at t=0 in this fixture, so both per-class first-announce
+    // columns settle at 0.000 — the staggered-timestamp case is covered by
+    // splitsFirstAnnounceExternalVsInternalWithFirstWinsSemantics below.
+    assertEquals("0.000", c[14]); // ext_announce_ms
+    assertEquals("0.000", c[15]); // int_announce_ms
+  }
+
+  @Test
+  void splitsFirstAnnounceExternalVsInternalWithFirstWinsSemantics() {
+    // Mirrors ext_first_pull_ms/int_first_pull_ms: each class's FIRST announce wins and a later
+    // announce of the SAME class must not overwrite it. The very first event of any kind (the
+    // internal announce at t=5ms) opens the entry and anchors the t0 all *_ms columns are relative
+    // to — so int_announce_ms lands at 0.000 (it opened the entry) and ext_announce_ms is relative
+    // to that same t0, not to absolute zero.
+    Fixture f = new Fixture();
+    f.now.set(5_000_000); // +5ms — the internal swarm sibling is announced to first (opens entry)
+    f.recorder.onAnnounce(HASH, 100L, INT_PEER, DiffusionPath.SOCAT_INBOUND);
+    f.now.set(12_000_000); // +12ms — a second internal announce must NOT overwrite the first
+    f.recorder.onAnnounce(HASH, 100L, INT_PEER, DiffusionPath.SOCAT_INBOUND);
+    f.now.set(20_000_000); // +20ms — first external announce
+    f.recorder.onAnnounce(HASH, 100L, EXT_PEER, DiffusionPath.SOCAT_INBOUND);
+    f.now.set(33_000_000); // +33ms — a second external announce must NOT overwrite the first
+    f.recorder.onAnnounce(HASH, 100L, EXT_PEER2, DiffusionPath.SOCAT_INBOUND);
+
+    f.recorder.flush(HASH_HEX);
+
+    String[] c = cols(f.rows.get(0));
+    assertEquals("2", c[4]); // ext_announces
+    assertEquals("2", c[5]); // int_announces
+    assertEquals("15.000", c[14]); // ext_announce_ms — first EXTERNAL announce (20ms - 5ms t0)
+    assertEquals("0.000", c[15]); // int_announce_ms — first INTERNAL announce opened the entry
   }
 
   @Test
@@ -154,6 +189,8 @@ final class RelayDiffusionRecorderTest {
     assertEquals("0", c[4]); // ext_announces
     assertEquals("1", c[6]); // n_pulls — the pull was still recorded
     assertEquals("0.000", c[9]); // first_pull_ms — the pull opened the entry (relative 0)
+    assertEquals("", c[14]); // ext_announce_ms — never announced ⇒ blank
+    assertEquals("", c[15]); // int_announce_ms — never announced ⇒ blank
   }
 
   @Test
@@ -171,18 +208,23 @@ final class RelayDiffusionRecorderTest {
     String[] c = cols(f.rows.get(0));
     assertEquals("1", c[4]); // ext_announces
     assertEquals("1", c[7]); // ext_pulls
+    assertEquals("0.000", c[14]); // ext_announce_ms
   }
 
   @Test
-  void headerHasFourteenColumnsMatchingTheRow() {
+  void headerHasSixteenColumnsMatchingTheRowWithTheNewColumnsAppendedAtTheEnd() {
     String[] h = RelayDiffusionRecorder.CSV_HEADER.trim().split(",", -1);
-    assertEquals(14, h.length, RelayDiffusionRecorder.CSV_HEADER);
+    assertEquals(16, h.length, RelayDiffusionRecorder.CSV_HEADER);
     assertEquals("first_seen_iso", h[0]);
     assertEquals("slot", h[1]);
     assertEquals("hash", h[2]);
     assertEquals("announce_ms", h[3]);
     assertEquals("first_pull_peer", h[11]);
     assertEquals("int_first_pull_ms", h[13]);
+    // the two new columns MUST be appended at the very end, in this order — a positional CSV
+    // consumer (scripts/relay-reach-sample.sh) depends on every EXISTING column index staying put.
+    assertEquals("ext_announce_ms", h[14]);
+    assertEquals("int_announce_ms", h[15]);
   }
 
   // ── the composed per-peer reader RelayService wires: feeds BOTH the recorder AND the park gauge
