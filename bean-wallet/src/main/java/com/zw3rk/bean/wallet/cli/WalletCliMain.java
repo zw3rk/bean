@@ -328,6 +328,22 @@ public final class WalletCliMain {
   /** Default self-payment amount when {@code --amount} is omitted (~2 ADA — braid's convention). */
   private static final long FLOOD_DEFAULT_AMOUNT = 2_000_000;
 
+  /**
+   * Bound on consecutive recoveries (reject → re-anchor → retry) with no intervening accepted
+   * submit before {@code flood} gives up. Guards against a genuinely rejecting node (bad key, wrong
+   * network, a real double-spend) spinning forever — as opposed to the transient mempool/forge
+   * visibility race this whole mechanism exists to ride out, which self-heals within a handful of
+   * attempts.
+   */
+  private static final int FLOOD_MAX_CONSECUTIVE_RECOVERIES = 5;
+
+  /**
+   * Wait after a reject, before re-querying the on-ledger UTxO set, to let the node's mempool/forge
+   * settle — so the re-query has a fair chance of seeing the tx that raced it (see the flood
+   * javadoc). Applied via {@link Clock#sleep}, so tests inject a virtual clock and stay instant.
+   */
+  private static final long FLOOD_RECOVER_SETTLE_MS = 1_000;
+
   private static int flood(CliArgs a, NodeSessionFactory factory, PrintStream out, Clock clock)
       throws Exception {
     Path socket = Path.of(a.require("--socket"));
@@ -353,7 +369,9 @@ public final class WalletCliMain {
 
     try (NodeSession session = factory.connect(socket, magic)) {
       // ONE query at start; every subsequent hop forward-chains off the prior tx's own remainder
-      // output — never re-queried — so the pace isn't bottlenecked on node round trips.
+      // output — never re-queried — UNLESS a submit is REJECTED, in which case the in-flight chain
+      // is abandoned and we fall back to a re-query to re-anchor on a confirmed UTxO (see the
+      // reject branch below). So the happy path still isn't bottlenecked on node round trips.
       List<CoinSelector.Utxo> utxos = session.utxosAt(addr);
       long total = utxos.stream().mapToLong(CoinSelector.Utxo::lovelace).sum();
       out.printf("addr %s: %d UTxO(s), total %s%n", addrBech, utxos.size(), ada(total));
@@ -373,8 +391,16 @@ public final class WalletCliMain {
       long submitted = 0;
       long accepted = 0;
       long rejected = 0;
+      long recoveries = 0;
       long totalFee = 0;
+      // Consecutive rejects since the last accepted submit — reset to 0 by any accept, bounded by
+      // FLOOD_MAX_CONSECUTIVE_RECOVERIES (see its javadoc).
+      int consecutiveRecoveries = 0;
       String stopReason = null;
+      // Distinguishes "gave up on a persistently rejecting node" (exit 2, like the old
+      // stop-on-first-reject behavior) from every other stop (duration elapsed, funds exhausted —
+      // both exit 0, expected end states rather than failures).
+      boolean gaveUp = false;
 
       while (clock.nowMillis() - startMs < durationMs) {
         long hopStartMs = clock.nowMillis();
@@ -392,15 +418,49 @@ public final class WalletCliMain {
         PaymentTxBuilder.BuiltTx tx = maybeTx.get();
         NodeSession.SubmitResult result = session.submit(tx.fullTx());
         submitted++;
+
         if (!result.accepted()) {
           rejected++;
-          stopReason =
-              String.format(
-                  "REJECTED: txid %s reason %s — the chain broke, stopping",
-                  HEX.formatHex(tx.txId()), HEX.formatHex(result.reasonCbor()));
-          break;
+          consecutiveRecoveries++;
+          if (consecutiveRecoveries > FLOOD_MAX_CONSECUTIVE_RECOVERIES) {
+            stopReason =
+                String.format(
+                    "gave up after %d recoveries — reject persisted (last: txid %s reason %s)",
+                    FLOOD_MAX_CONSECUTIVE_RECOVERIES,
+                    HEX.formatHex(tx.txId()),
+                    HEX.formatHex(result.reasonCbor()));
+            gaveUp = true;
+            break;
+          }
+          // A transient mempool/forge race (e.g. the just-submitted output isn't momentarily
+          // visible) is recoverable: abandon the in-flight forward chain — it assumed the rejected
+          // tx's own output existed — and re-anchor on the address's current CONFIRMED on-ledger
+          // UTxO instead of stopping. A brief settle wait first gives the node a chance to catch up
+          // so the re-query has a fair shot at seeing what raced it.
+          clock.sleep(FLOOD_RECOVER_SETTLE_MS);
+          List<CoinSelector.Utxo> freshUtxos = session.utxosAt(addr);
+          Optional<CoinSelector.Utxo> fresh =
+              freshUtxos.stream().max(Comparator.comparingLong(CoinSelector.Utxo::lovelace));
+          if (fresh.isEmpty()) {
+            stopReason = "UTxO exhausted after " + submitted + " txs (recovery found none)";
+            break;
+          }
+          recoveries++;
+          working = fresh.get();
+          out.printf(
+              "flood: RECOVER txid %s reason %s — re-anchored to %s#%d (%s), attempt %d/%d%n",
+              HEX.formatHex(tx.txId()),
+              HEX.formatHex(result.reasonCbor()),
+              HEX.formatHex(working.txId()),
+              working.index(),
+              ada(working.lovelace()),
+              consecutiveRecoveries,
+              FLOOD_MAX_CONSECUTIVE_RECOVERIES);
+          continue; // retry now (still bounded by the duration check at the top of the loop)
         }
+
         accepted++;
+        consecutiveRecoveries = 0; // an accepted submit is progress — reset the bound
         totalFee += tx.fee();
         // Forward-chain: the next hop spends THIS tx's own remainder output — no re-query.
         working = new CoinSelector.Utxo(tx.txId(), 1, tx.outputs().get(1).lovelace(), addr);
@@ -433,17 +493,18 @@ public final class WalletCliMain {
         out.println("flood: " + stopReason);
       }
       out.printf(
-          "flood done: %d submitted (%d accepted, %d rejected) over %.1fs = %.2f tx/s (target"
-              + " %.2f) · fees ~%s · remaining UTxO %s%n",
+          "flood done: %d submitted (%d accepted, %d rejected, %d recoveries) over %.1fs = %.2f"
+              + " tx/s (target %.2f) · fees ~%s · remaining UTxO %s%n",
           submitted,
           accepted,
           rejected,
+          recoveries,
           elapsedS,
           achievedRate(submitted, endMs - startMs),
           rate,
           ada(totalFee),
           ada(working.lovelace()));
-      return rejected > 0 ? 2 : 0;
+      return gaveUp ? 2 : 0;
     }
   }
 
@@ -703,11 +764,18 @@ public final class WalletCliMain {
     s.println();
     s.println("  If a submit is slower than the target window, flood runs flat out for that hop");
     s.println("  rather than bursting later to catch up — the achieved rate (printed every ~5-10s");
-    s.println("  and in the final summary) reports any shortfall against the target honestly. A");
-    s.println("  node REJECT stops the run cleanly (exit 2) — a rejection means the forward chain");
-    s.println("  broke (e.g. a prior tx didn't actually land). Running out of UTxO funds stops");
-    s.println("  cleanly too (exit 0) — that's an expected end state for a bounded wallet, not an");
-    s.println("  error.");
+    s.println("  and in the final summary) reports any shortfall against the target honestly.");
+    s.println();
+    s.println("  A node REJECT is treated as RECOVERABLE, not fatal: a rejection commonly means a");
+    s.println("  transient mempool/forge race (the prior tx's own output isn't momentarily");
+    s.println("  visible), not a broken chain. flood abandons the in-flight forward chain, waits");
+    s.println(
+        "  briefly, re-queries the address's confirmed on-ledger UTxO set, re-anchors on its");
+    s.println("  largest UTxO, and keeps going — printing 'RECOVER ...' and counting the attempt.");
+    s.println("  It only gives up (exit 2) after 5 consecutive recoveries with no accepted submit");
+    s.println("  in between, or if a recovery re-query finds no UTxO at all. Running out of UTxO");
+    s.println("  funds (either mid-chain or on a recovery re-query) stops cleanly too (exit 0) —");
+    s.println("  that's an expected end state for a bounded wallet, not an error.");
     s.println();
     s.println("  WARNING: this is a load generator. Point it only at a testnet (preview, preprod,");
     s.println("  leios/Musashi) — never mainnet.");

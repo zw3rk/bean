@@ -42,9 +42,13 @@ import org.junit.jupiter.api.io.TempDir;
 /**
  * {@code flood} verb tests: a rate-paced self-payment generator for Leios load-testing (sustain a
  * target tx/s for a duration — unlike {@code braid}, which bursts a fixed count as fast as
- * possible). Split out of {@link WalletCliMainTest} to keep both files under the project's
- * ~1000-line guideline, following the same split {@link WalletCliMainRewardsTest} already
- * established; shares no fixtures with either — its own minimal {@link FloodFakeSession}.
+ * possible). Also covers {@code flood}'s reject-resilience: a transient node reject (e.g. a
+ * mempool/forge visibility race on the just-submitted output) no longer halts the run — it
+ * re-anchors on a fresh on-ledger UTxO and keeps going, bounded so a persistently rejecting node
+ * still gives up (see the "resilience" tests below). Split out of {@link WalletCliMainTest} to keep
+ * both files under the project's ~1000-line guideline, following the same split {@link
+ * WalletCliMainRewardsTest} already established; shares no fixtures with either — its own minimal
+ * {@link FloodFakeSession}.
  *
  * <p>Pacing is asserted through {@link WalletCliMain.Clock} — a virtual clock whose {@code sleep}
  * advances the reading instantly instead of blocking, so a "run for 1 simulated second at 10 tx/s"
@@ -78,10 +82,19 @@ class WalletCliMainFloodTest {
   }
 
   private static CoinSelector.Utxo selfUtxo(long lovelace) {
+    return selfUtxo(lovelace, 0x11);
+  }
+
+  /**
+   * Like {@link #selfUtxo(long)} but with a caller-chosen txid-fill byte, so a test can hand back a
+   * UTxO on a recovery re-query that is distinguishable (by txid) from the one the run started with
+   * — proving flood actually re-anchored rather than reusing stale state.
+   */
+  private static CoinSelector.Utxo selfUtxo(long lovelace, int txIdFillByte) {
     byte[] addr = new byte[29];
     addr[0] = 0x60;
     System.arraycopy(Blake2b.hash224(VKEY), 0, addr, 1, 28);
-    return new CoinSelector.Utxo(filled(32, 0x11), 0, lovelace, addr);
+    return new CoinSelector.Utxo(filled(32, txIdFillByte), 0, lovelace, addr);
   }
 
   /**
@@ -110,9 +123,9 @@ class WalletCliMainFloodTest {
 
   /**
    * Minimal fake node session for {@code flood}: canned UTxOs, records every submitted tx (and how
-   * many times {@code utxosAt} was called — {@code flood} must query it exactly ONCE and
-   * forward-chain every subsequent hop off the prior tx's own output, never re-querying), scripted
-   * per-submit-number rejection. {@code stakeInfo} throws — {@code flood} never calls it.
+   * many times {@code utxosAt} was called — {@code flood} queries it once at start, and again on
+   * each reject-triggered recovery — see {@code reQueryUtxos}), scripted per-submit-number and
+   * open-ended rejection. {@code stakeInfo} throws — {@code flood} never calls it.
    */
   private static final class FloodFakeSession implements NodeSession {
     final List<CoinSelector.Utxo> utxos;
@@ -120,8 +133,23 @@ class WalletCliMainFloodTest {
     int utxosAtCalls;
     boolean closed;
 
-    /** 1-based submit number to reject; 0 (default) means never reject. */
+    /** 1-based submit number to reject exactly once; 0 (default) means never reject. */
     int rejectAtSubmitNumber;
+
+    /**
+     * When set (&gt; 0), every submit numbered at or past this one is rejected — unlike {@link
+     * #rejectAtSubmitNumber}'s single one-off reject, this simulates a persistently rejecting node
+     * (used to prove the give-up-after-N-recoveries bound). 0 (default) disables it.
+     */
+    int rejectFromSubmitNumber;
+
+    /**
+     * What {@code utxosAt} returns on the SECOND and later calls — i.e. every reject-triggered
+     * recovery re-query. Defaults to the same UTxO(s) the constructor was given; tests that need to
+     * observe a distinct re-anchor point (a fresh UTxO, or exhaustion via an empty list) overwrite
+     * this field before running.
+     */
+    List<CoinSelector.Utxo> reQueryUtxos;
 
     Optional<ProtocolParams> pparams =
         Optional.of(
@@ -130,12 +158,13 @@ class WalletCliMainFloodTest {
 
     FloodFakeSession(List<CoinSelector.Utxo> utxos) {
       this.utxos = utxos;
+      this.reQueryUtxos = utxos;
     }
 
     @Override
     public List<CoinSelector.Utxo> utxosAt(byte[] addressBytes) {
       utxosAtCalls++;
-      return utxos;
+      return utxosAtCalls == 1 ? utxos : reQueryUtxos;
     }
 
     @Override
@@ -151,7 +180,10 @@ class WalletCliMainFloodTest {
     @Override
     public SubmitResult submit(byte[] fullTx) {
       submitted.add(fullTx.clone());
-      boolean accept = rejectAtSubmitNumber == 0 || submitted.size() != rejectAtSubmitNumber;
+      int n = submitted.size();
+      boolean reject =
+          n == rejectAtSubmitNumber || (rejectFromSubmitNumber > 0 && n >= rejectFromSubmitNumber);
+      boolean accept = !reject;
       return new SubmitResult(accept, accept ? new byte[0] : new byte[] {(byte) 0x82});
     }
 
@@ -235,7 +267,7 @@ class WalletCliMainFloodTest {
             + " remainder output");
     assertTrue(clock.sleeps > 0, "pacing must actually sleep");
     assertTrue(
-        r.out().contains("flood done: 10 submitted (10 accepted, 0 rejected)"),
+        r.out().contains("flood done: 10 submitted (10 accepted, 0 rejected, 0 recoveries)"),
         "final summary: " + r.out());
     assertTrue(session.closed, "session is closed");
   }
@@ -271,12 +303,17 @@ class WalletCliMainFloodTest {
     assertEquals(5, session.submitted.size(), "rate=5 for duration=1s -> ~5 submitted");
   }
 
-  // --- reject stops cleanly ---
+  // --- resilience: a transient reject recovers and the run continues ---
 
   @Test
-  void flood_stops_cleanly_on_reject(@TempDir Path dir) throws Exception {
+  void flood_recovers_from_a_transient_reject_and_continues(@TempDir Path dir) throws Exception {
+    // Submit #5 is rejected exactly once (a stand-in for the live-observed "input not found in
+    // UTxO" mempool/forge visibility race) — everything before and after it is accepted. On the
+    // reject, flood must re-query the address (utxosAtCalls: 1 -> 2), re-anchor on the fresh UTxO
+    // the re-query returns, and keep running to the full --duration rather than stopping at #5.
     FloodFakeSession session = new FloodFakeSession(List.of(selfUtxo(1_000_000_000)));
-    session.rejectAtSubmitNumber = 3;
+    session.rejectAtSubmitNumber = 5;
+    session.reQueryUtxos = List.of(selfUtxo(500_000_000, 0x22));
     FakeClock clock = new FakeClock();
     RunResult r =
         run(
@@ -294,14 +331,93 @@ class WalletCliMainFloodTest {
             "--rate",
             "10",
             "--duration",
-            "1");
-    assertEquals(2, r.exit(), "a node reject exits 2, like send/braid");
-    assertEquals(3, session.submitted.size(), "stop at the rejection — never hammer past it");
-    assertTrue(r.out().contains("REJECTED"), r.out());
+            "3",
+            "--fee",
+            "200000");
+    assertEquals(0, r.exit(), "a recovered run reaching its duration exits 0: " + r.err());
+    assertEquals(
+        21, session.submitted.size(), "4 accepted + 1 rejected + 16 accepted after recovery");
+    assertEquals(2, session.utxosAtCalls, "one query at start, one re-query on the reject");
+    assertTrue(r.out().contains("RECOVER"), "must report the recovery: " + r.out());
     assertTrue(
-        r.out().contains("flood done: 3 submitted (2 accepted, 1 rejected)"),
-        "final summary still prints on a mid-run stop: " + r.out());
-    assertTrue(session.closed, "session is closed even after a rejection stops the run");
+        r.out().contains("flood done: 21 submitted (20 accepted, 1 rejected, 1 recoveries)"),
+        "final summary counts the recovery and the continued run: " + r.out());
+    assertTrue(session.closed, "session is closed");
+  }
+
+  @Test
+  void flood_gives_up_after_max_consecutive_recoveries(@TempDir Path dir) throws Exception {
+    // Every submit is rejected, and the re-query always returns a (differently-anchored, but still
+    // rejecting) UTxO — i.e. no progress is ever made. flood must bound its patience: after 5
+    // consecutive recoveries with no accepted submit in between, it gives up rather than spinning
+    // for the rest of --duration.
+    FloodFakeSession session = new FloodFakeSession(List.of(selfUtxo(1_000_000_000)));
+    session.rejectFromSubmitNumber = 1;
+    session.reQueryUtxos = List.of(selfUtxo(1_000_000_000, 0x33));
+    FakeClock clock = new FakeClock();
+    RunResult r =
+        run(
+            clock,
+            (socket, magic) -> session,
+            "flood",
+            "--socket",
+            "/tmp/x.sock",
+            "--magic",
+            "164",
+            "--skey",
+            skeyFile(dir).toString(),
+            "--addr",
+            SELF_ADDR,
+            "--rate",
+            "10",
+            "--duration",
+            "10",
+            "--fee",
+            "200000");
+    assertEquals(2, r.exit(), "giving up on a persistently rejecting node still exits 2");
+    assertEquals(6, session.submitted.size(), "5 recoveries attempted, the 6th reject gives up");
+    assertTrue(r.out().contains("gave up after 5 recoveries"), r.out());
+    assertTrue(
+        r.out().contains("flood done: 6 submitted (0 accepted, 6 rejected, 5 recoveries)"),
+        "final summary: " + r.out());
+    assertTrue(session.closed, "session is closed even after giving up");
+  }
+
+  @Test
+  void flood_recovery_requery_finds_no_utxo_stops_cleanly(@TempDir Path dir) throws Exception {
+    // Submit #2 is rejected, and this time the recovery re-query comes back empty — the address's
+    // on-ledger funds are genuinely gone, not just momentarily invisible. That's the same "expected
+    // end state" as the up-front UTxO-exhaustion guard: a clean exit 0, not exit 2.
+    FloodFakeSession session = new FloodFakeSession(List.of(selfUtxo(1_000_000_000)));
+    session.rejectAtSubmitNumber = 2;
+    session.reQueryUtxos = List.of();
+    FakeClock clock = new FakeClock();
+    RunResult r =
+        run(
+            clock,
+            (socket, magic) -> session,
+            "flood",
+            "--socket",
+            "/tmp/x.sock",
+            "--magic",
+            "164",
+            "--skey",
+            skeyFile(dir).toString(),
+            "--addr",
+            SELF_ADDR,
+            "--rate",
+            "10",
+            "--duration",
+            "5",
+            "--fee",
+            "200000");
+    assertEquals(0, r.exit(), "exhaustion discovered via recovery is a clean stop, not exit 2");
+    assertEquals(2, session.submitted.size(), "1 accepted + the 1 rejected hop that triggers it");
+    assertTrue(r.out().contains("UTxO exhausted"), r.out());
+    assertTrue(
+        r.out().contains("flood done: 2 submitted (1 accepted, 1 rejected, 0 recoveries)"),
+        "final summary: " + r.out());
+    assertTrue(session.closed, "session is closed");
   }
 
   // --- UTxO exhaustion guard ---
@@ -335,7 +451,9 @@ class WalletCliMainFloodTest {
     assertEquals(0, r.exit(), r.err());
     assertEquals(1, session.submitted.size(), "only the one fundable hop submits");
     assertTrue(r.out().contains("UTxO exhausted after 1 txs"), r.out());
-    assertTrue(r.out().contains("flood done: 1 submitted (1 accepted, 0 rejected)"), r.out());
+    assertTrue(
+        r.out().contains("flood done: 1 submitted (1 accepted, 0 rejected, 0 recoveries)"),
+        r.out());
   }
 
   // --- usage errors ---
