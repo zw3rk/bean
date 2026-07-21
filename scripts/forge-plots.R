@@ -755,10 +755,17 @@ forge_prepare <- function(csv, dcsv = NULL, ocsv = NULL, rcsv = NULL, rdcsv = NU
               if (!any(ok)) return(NULL)
               data.frame(row = rj$row[ok], x = pmax(FLOOR, x[ok]), event = ev, stringsAsFactors = FALSE)
             }
-            relay_pts <- bind_rows(
-              mk(rnum("announce_ms"),       "relay_announce"),
+            # Announce split (#2): prefer the per-class int=swarm / ext=external announce when the
+            # relay build wrote those columns; fall back to the single first-overall announce_ms on an
+            # older relay CSV that predates them. Pulls keep their existing ext/int split.
+            has_split_announce <- any(c("int_announce_ms", "ext_announce_ms") %in% names(rj))
+            announce_ev <- if (has_split_announce)
+              list(mk(rnum("int_announce_ms"), "relay_announce_int"),
+                   mk(rnum("ext_announce_ms"), "relay_announce_ext"))
+            else list(mk(rnum("announce_ms"), "relay_announce"))
+            relay_pts <- bind_rows(c(announce_ev, list(
               mk(rnum("ext_first_pull_ms"), "relay_pull_ext"),
-              mk(rnum("int_first_pull_ms"), "relay_pull_int"))
+              mk(rnum("int_first_pull_ms"), "relay_pull_int"))))
             if (!is.null(relay_pts) && nrow(relay_pts) > 0) {
               xmax_data <- max(xmax_data, max(relay_pts$x))
               if (verbose) {
@@ -1093,19 +1100,28 @@ forge_timeline_plot <- function(P, title, subtitle = P$land_rate, legends = TRUE
   allpp <- P$prop_pts
   if (!is.null(P$relay_pts)) allpp <- bind_rows(allpp, P$relay_pts)
   if (!is.null(allpp) && nrow(allpp) > 0) {
-    all_vals <- c(announce = 18, pull = 8, relay_announce = 5, relay_pull_ext = 4, relay_pull_int = 3)
+    all_vals <- c(announce = 18, pull = 8,
+                  relay_announce = 5, relay_announce_int = 2, relay_announce_ext = 6,
+                  relay_pull_int = 3, relay_pull_ext = 4)
     all_labs <- c(announce = "announce (header out)", pull = "pull (peer fetched)",
-                  relay_announce = "relay announce", relay_pull_ext = "relay → external pull",
-                  relay_pull_int = "relay → swarm pull")
+                  relay_announce = "relay announce",
+                  relay_announce_int = "relay → swarm announce",
+                  relay_announce_ext = "relay → external announce",
+                  relay_pull_int = "relay → swarm pull",
+                  relay_pull_ext = "relay → external pull")
     # Only carry the relay levels in the legend when there IS relay data — so a relay-free figure's
     # "propagation" legend stays exactly the two producer shapes it always was.
     # Colour by ORIGIN: producer-direct (announce, pull) black; relay/swarm-mediated (the relay_*
     # events) orange. See DIRECT_MARKER_COLOUR / SWARM_MARKER_COLOUR — two fixed-colour layers, so we
     # never add a second scale_colour (already claimed by the on-chain fate legend).
     event_cols <- c(announce = DIRECT_MARKER_COLOUR, pull = DIRECT_MARKER_COLOUR,
-                    relay_announce = SWARM_MARKER_COLOUR, relay_pull_ext = SWARM_MARKER_COLOUR,
-                    relay_pull_int = SWARM_MARKER_COLOUR)
-    lvls <- if (is.null(P$relay_pts)) c("announce", "pull") else names(all_vals)
+                    relay_announce = SWARM_MARKER_COLOUR,
+                    relay_announce_int = SWARM_MARKER_COLOUR, relay_announce_ext = SWARM_MARKER_COLOUR,
+                    relay_pull_int = SWARM_MARKER_COLOUR, relay_pull_ext = SWARM_MARKER_COLOUR)
+    # Only the event types that actually occur — so the legend never lists an empty key (a new relay
+    # CSV carries the int/ext announce split but not the legacy relay_announce, and vice-versa).
+    present <- unique(as.character(allpp$event))
+    lvls <- names(all_vals)[names(all_vals) %in% present]
     allpp$event <- factor(as.character(allpp$event), levels = lvls)
     direct_pp <- allpp[as.character(allpp$event) %in% c("announce", "pull"), , drop = FALSE]
     swarm_pp <- allpp[!as.character(allpp$event) %in% c("announce", "pull"), , drop = FALSE]
