@@ -302,6 +302,17 @@ public final class Mempool {
   private boolean fullValidation; // false => relaxed (witnesses only, no tip UTxO)
 
   /**
+   * T22: a lock-free mirror of {@code (fullValidation && pparams != null)} — the forge-safety
+   * predicate {@link #isFullValidationEnabled()} returns. The forge's build-read gates on it
+   * ({@code ProducerWiring.forgeableMempoolSnapshot}) right before taking the lock-free {@link
+   * #forgeSnapshot()}, so it must not be a {@code synchronized} read that could block behind a
+   * validating writer. Published under the monitor (via {@link #updateForgeSafe()}) wherever {@code
+   * fullValidation} or {@code pparams} changes; a stale read is harmless (at worst the forge forges
+   * one empty tick, or one diffuse round is gated as relaxed).
+   */
+  private volatile boolean forgeSafe;
+
+  /**
    * The held transactions, keyed by tx-id hex (PERF-8). A {@link LinkedHashMap} gives O(1)
    * membership/removal — a confirmed tx is dropped by key when its block is adopted, without the
    * O(n) list scan+shift the former {@code List<Tx>} paid per id — while iterating in <b>arrival
@@ -421,11 +432,41 @@ public final class Mempool {
    * bumps only on accept to wake {@link #awaitChange} on growth) — so the cache also invalidates on
    * removes/drops/evictions.
    */
+  // Monotone counter bumped on every structural mutation of `accepted` (via the putAccepted/
+  // removeAccepted/clearAccepted funnels). It keys the snapshot cache below (both the synchronized
+  // snapshot() readers and the lock-free forge publish); always accessed under the monitor.
   private long contentVersion;
 
-  private List<Tx>
-      cachedSnapshot; // immutable view for cachedSnapshotVersion; null until first read
-  private long cachedSnapshotVersion = -1; // contentVersion the cache reflects (-1 => none yet)
+  /**
+   * T22 (lock-free forge snapshot): the published immutable snapshot the block forge reads
+   * <em>without taking the monitor</em>, and the {@link #contentVersion} it reflects.
+   *
+   * <p>The forge's build-read ({@code ProducerWiring.forgeableMempoolSnapshot} → {@link
+   * #forgeSnapshot()}) must never block on a writer — under a tx flood the ingest (N2C {@code
+   * LocalTxSubmission}) and diffusion ({@code TxSubmission2}) writers hold this monitor while doing
+   * per-tx Ed25519 / phase-2 validation, and a {@code synchronized} forge read would starve behind
+   * them and fail to build blocks. So the writers <em>publish</em> a fresh {@code
+   * List.copyOf(accepted.values())} into {@code cachedSnapshot} (copy-on-write, under the monitor)
+   * at the end of every mutating operation ({@link #refreshForgeSnapshot()}), and the forge reads
+   * the {@code volatile} reference lock-free. {@code List.copyOf} is immutable, so a lock-free
+   * reader always observes a consistent point-in-time view (never a torn / half-mutated map); at
+   * worst it is one committed operation behind, which is exactly the intended snapshot semantics.
+   * This extends the #197 pattern (a {@code volatile} version signal off the object monitor) to the
+   * forge's read path.
+   *
+   * <p>PERF-8 (unchanged): {@link #snapshot()} (the {@code synchronized} readers — TxSubmission2
+   * {@code RequestTxIds}, N2C, relay) shares the same cache, so repeated rounds on an idle mempool
+   * collapse into one copy. Keyed on {@code contentVersion} — a dedicated counter bumped on
+   * <em>every</em> structural mutation (add, remove, drop, evict, clear), NOT on {@link
+   * #changeVersion} (which bumps only on accept to wake {@link #awaitChange} on growth) — so the
+   * cache also invalidates on removes/drops/evictions. {@code volatile} because the forge reads it
+   * off-monitor; every <em>write</em> is under the monitor (only monitor-holders publish), so the
+   * immutable reference is safely published to the lock-free reader.
+   */
+  private volatile List<Tx> cachedSnapshot = List.of(); // never null (empty until first publish)
+
+  private volatile long cachedSnapshotVersion =
+      -1; // contentVersion the cache reflects (-1 => none)
 
   // LF-7 (#186): true only while a rebuild (revalidate/setFullValidation) re-adds survivors, so
   // store() suppresses its per-tx INSERT trace (a single summary line is emitted instead). Under
@@ -494,6 +535,7 @@ public final class Mempool {
     this.maxBytes = maxBytes;
     this.fullValidation = true;
     setTip(tipUtxo);
+    updateForgeSafe(); // T22: publish the lock-free forge-safety gate
   }
 
   private Mempool(long maxBytes) {
@@ -501,6 +543,7 @@ public final class Mempool {
     this.networkId = -1;
     this.maxBytes = maxBytes;
     this.fullValidation = false;
+    updateForgeSafe(); // T22: relaxed => not forge-safe
   }
 
   /**
@@ -515,9 +558,26 @@ public final class Mempool {
 
   /**
    * Whether admission is backed by a live UTxO and protocol parameters, making contents forge-safe.
+   *
+   * <p>T22: a lock-free {@code volatile} read of {@link #forgeSafe}, not a {@code synchronized} one
+   * — the forge's build-read consults this immediately before the lock-free {@link
+   * #forgeSnapshot()} and must not block behind a validating writer holding the monitor. The value
+   * is the same {@code (fullValidation && pparams != null)} predicate, republished under the
+   * monitor on every change (see {@link #updateForgeSafe()}); a lock-free read is at worst one
+   * committed transition stale, which only ever costs the forge a single empty tick.
    */
-  public synchronized boolean isFullValidationEnabled() {
-    return fullValidation && pparams != null;
+  public boolean isFullValidationEnabled() {
+    return forgeSafe;
+  }
+
+  /**
+   * T22: republish the lock-free {@link #forgeSafe} gate from the current {@code fullValidation} /
+   * {@code pparams} state. Called under the monitor wherever either changes (construction, {@link
+   * #setFullValidation}, {@link #setProtocolParams}), so the {@code volatile} the forge reads
+   * always reflects the last committed validation posture.
+   */
+  private void updateForgeSafe() {
+    this.forgeSafe = fullValidation && pparams != null;
   }
 
   /**
@@ -557,6 +617,7 @@ public final class Mempool {
     // Block-level diff recording is not needed — individual transactions are each
     // validated via applyTransaction (which doesn't use beginBlock/endBlock).
     this.fullValidation = true;
+    updateForgeSafe(); // T22: republish the lock-free forge-safety gate under the new posture
     List<Tx> previous = List.copyOf(accepted.values());
     Set<String> priorLocal = Set.copyOf(localOriginIds); // LF-7 (#186): survive the upgrade
     clearAccepted();
@@ -574,6 +635,7 @@ public final class Mempool {
     } finally {
       rebuilding = false;
     }
+    refreshForgeSnapshot(); // T22: publish the rebuilt held set to the lock-free forge reader
     if (TRACE && !previous.isEmpty()) {
       trace(
           "setFullValidation: re-validated "
@@ -599,6 +661,7 @@ public final class Mempool {
       return;
     }
     this.pparams = updated;
+    updateForgeSafe(); // T22: pparams -> null would drop forge-safety; keep the gate in step
     this.validator =
         updated == null
             ? new LedgerValidator(working)
@@ -659,6 +722,18 @@ public final class Mempool {
    * local-origin.
    */
   public synchronized Result admit(byte[] standaloneTxCbor, boolean localOrigin) {
+    // T22: run the admission decision, then republish the lock-free forge snapshot exactly once
+    // (guarded so a rejection, which does not mutate `accepted`, is a no-op). The single choke
+    // point
+    // avoids an O(n) republish per eviction/rebuild step inside the decision.
+    try {
+      return admitInternal(standaloneTxCbor, localOrigin);
+    } finally {
+      refreshForgeSnapshot();
+    }
+  }
+
+  private Result admitInternal(byte[] standaloneTxCbor, boolean localOrigin) {
     // POOL-6: reject an oversized blob before spending decode/validation effort on it. The mux caps
     // a single message at 16 MiB; a valid Conway tx is at most maxTxSize (tens of KB), so a 1 MiB
     // ceiling is far above any real tx yet bounds wasted work on a hostile submission.
@@ -982,6 +1057,7 @@ public final class Mempool {
       return false;
     }
     store(tx, txId);
+    refreshForgeSnapshot(); // T22: publish the grown held set to the lock-free forge reader
     return true;
   }
 
@@ -1117,6 +1193,7 @@ public final class Mempool {
         admittedAtSlot.put(idHex, orig);
       }
     }
+    refreshForgeSnapshot(); // T22: publish the rebuilt held set to the lock-free forge reader
     if (TRACE && (kept > 0 || previous.size() + aged > 0)) {
       trace(
           "REVALIDATE kept="
@@ -1189,6 +1266,9 @@ public final class Mempool {
       // Relaxed mode (witness re-check), no base yet, or pparams changed: full rebuild.
       revalidate(fullValidation && validationBase != null ? validationBase : Map.of());
     }
+    // T22: publish to the lock-free forge reader. The incremental branch drops in place (no
+    // refresh of its own); the rebuild branch already refreshed, so the guard makes this a no-op.
+    refreshForgeSnapshot();
   }
 
   /**
@@ -1409,6 +1489,7 @@ public final class Mempool {
         trace("REMOVE n=" + removed + " (drained/landed) size→" + accepted.size());
       }
     }
+    refreshForgeSnapshot(); // T22: publish the shrunk held set to the lock-free forge reader
   }
 
   /**
@@ -1478,6 +1559,7 @@ public final class Mempool {
               + ") size→"
               + accepted.size());
     }
+    refreshForgeSnapshot(); // T22: publish any re-admitted txs to the lock-free forge reader
     return readmitted;
   }
 
@@ -1512,11 +1594,40 @@ public final class Mempool {
    * on getting a distinct instance.
    */
   public synchronized List<Tx> snapshot() {
-    if (cachedSnapshot == null || cachedSnapshotVersion != contentVersion) {
-      cachedSnapshot = List.copyOf(accepted.values());
-      cachedSnapshotVersion = contentVersion;
-    }
+    refreshForgeSnapshot();
     return cachedSnapshot;
+  }
+
+  /**
+   * T22: the accepted transactions, in arrival order, read <b>lock-free</b> — the block forge's
+   * build-read ({@code ProducerWiring.forgeableMempoolSnapshot}). It returns the {@code volatile}
+   * {@link #cachedSnapshot} the writers publish copy-on-write (see {@link #refreshForgeSnapshot()}
+   * and the {@link #cachedSnapshot} field doc), so it <b>never takes the monitor</b> and can never
+   * starve behind an ingest/diffusion writer doing per-tx Ed25519 / phase-2 validation under the
+   * lock — the wedge this fixes (a ~50 tx/s flood froze the forge). The returned list is an
+   * immutable {@code List.copyOf}, so it is a consistent point-in-time view (never torn); it is at
+   * most one committed mutation behind {@link #snapshot()}, which is exactly the snapshot the forge
+   * wants. Callers must not rely on getting a distinct instance and must not mutate it.
+   */
+  public List<Tx> forgeSnapshot() {
+    return cachedSnapshot; // single volatile read; immutable; no lock
+  }
+
+  /**
+   * T22: republish {@link #cachedSnapshot} for the lock-free {@link #forgeSnapshot()} reader, as a
+   * fresh immutable copy of the held set. Called under the monitor at the end of every mutating
+   * operation. Guarded on {@link #contentVersion}: a call after a no-op (a rejected admit, an empty
+   * remove) does nothing, and — since it runs once per top-level operation rather than per
+   * eviction/rebuild step — the amortized cost is one {@code List.copyOf} per committed mutation,
+   * the same copy {@link #snapshot()} already paid lazily. Only monitor-holders write {@code
+   * cachedSnapshot}, so the immutable reference is safely published to the off-monitor reader.
+   */
+  private void refreshForgeSnapshot() {
+    if (cachedSnapshotVersion == contentVersion) {
+      return; // held set unchanged since the last publish — nothing to copy
+    }
+    cachedSnapshot = List.copyOf(accepted.values());
+    cachedSnapshotVersion = contentVersion;
   }
 
   /**
