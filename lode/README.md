@@ -124,6 +124,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [handoff/2026-07-17-repository-boundaries-and-lean-architecture.md](handoff/2026-07-17-repository-boundaries-and-lean-architecture.md) — Repository boundaries and lean architecture review — handoff
 - [handoff/2026-07-19-turbo-snapshot-residue.md](handoff/2026-07-19-turbo-snapshot-residue.md) — Handoff — TURBO snapshot-residue catch-up
 - [handoff/2026-07-19-zw3rk-mainnet-bean-cutover.md](handoff/2026-07-19-zw3rk-mainnet-bean-cutover.md) — ZW3RK mainnet cutover — bean is the live mainnet block producer
+- [handoff/2026-07-21-leios-private-fork-rca.md](handoff/2026-07-21-leios-private-fork-rca.md) — Handoff: leios producer private fork (owner pickup note)
 - [plan/157-ledger-checkpoint-resume.md](plan/157-ledger-checkpoint-resume.md) — #157 — LedgerCheckpoint: resume σ+η+gov+UTxO from a recent on-disk point
 - [plan/2026-07-17-relay-network-follow-freshness.md](plan/2026-07-17-relay-network-follow-freshness.md) — Plan — relay served-window freshness (preview diffusion) — FOR REVIEW
 - [plan/adoption-latency.md](plan/adoption-latency.md) — Producer adoption latency — keep the forge tip fresh
@@ -409,6 +410,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/cbor-cddl/cbor-notes.md](research/cbor-cddl/cbor-notes.md) — CBOR — the subset we implement
 - [research/cbor-cddl/cddl-sources.md](research/cbor-cddl/cddl-sources.md) — Where the CDDL lives (our conformance oracle)
 - [research/cbor/non-canonical-integer-leniency.md](research/cbor/non-canonical-integer-leniency.md) — CBOR integer decode leniency — bean accepts non-canonical integers (the chain does)
+- [research/consensus/2026-07-21-leios-512-block-fork-rca.md](research/consensus/2026-07-21-leios-512-block-fork-rca.md) — leios ~512-block private fork (2026-07-20)
 - [research/consensus/REVIEW.md](research/consensus/REVIEW.md) — REVIEW — Praos chain selection (rule 11 reconciliation)
 - [research/consensus/block-producer-identity.md](research/consensus/block-producer-identity.md) — Block-producer identity — how a forged block reveals (or hides) its implementation
 - [research/consensus/chain-order-tiebreak.md](research/consensus/chain-order-tiebreak.md) — Praos chain-order tiebreak — slot vs height battle

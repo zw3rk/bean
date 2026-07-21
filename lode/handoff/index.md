@@ -34,3 +34,4 @@ title: "handoff/ index"
 - [Repository boundaries and lean architecture review — handoff](2026-07-17-repository-boundaries-and-lean-architecture.md)
 - [Handoff — TURBO snapshot-residue catch-up](2026-07-19-turbo-snapshot-residue.md)
 - [ZW3RK mainnet cutover — bean is the live mainnet block producer](2026-07-19-zw3rk-mainnet-bean-cutover.md)
+- [Handoff: leios producer private fork (owner pickup note)](2026-07-21-leios-private-fork-rca.md)
