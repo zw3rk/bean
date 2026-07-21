@@ -591,38 +591,90 @@ public final class Mux implements AutoCloseable {
   }
 
   /**
-   * Write one message as one or more SDUs. The egress gate serializes writes across protocols (SDUs
-   * from different messages never interleave on the wire, the pre-existing invariant) AND admits a
-   * ready consensus (HIGH) writer ahead of any waiting best-effort (LOW) one — so no volume of tx
-   * diffusion can starve block fetch of egress. Priority is applied per <em>message</em>: an
-   * in-flight message runs to completion, then the next holder is chosen by class.
+   * Write one message as one or more SDUs, framing and writing one SDU chunk at a time. A large
+   * BlockFetch reply can be thousands of SDUs; buffering the fully-framed message here would
+   * duplicate that block in heap and turn fan-out into a memory amplifier, so per-SDU framing caps
+   * transient egress heap at one mux chunk.
+   *
+   * <p><b>HIGH</b> (consensus-critical) holds the egress slot for the <em>whole</em> message, so
+   * its SDUs stay contiguous — the original message-granular priority scope.
+   *
+   * <p><b>LOW</b> (best-effort) re-acquires the egress slot for <em>every</em> chunk instead (Track
+   * A.2, lode/research/performance/follow-stall-under-diffusion-load.md §5): between any two chunks
+   * the scheduler re-evaluates its gate ({@link EgressScheduler#begin}), so a HIGH writer that
+   * becomes ready mid-message is admitted after at most one chunk's write — bounding how long an
+   * oversized LOW message (e.g. a large TxSubmission2 {@code ReplyTxs}) can delay a ready HIGH
+   * write (ChainSync {@code RequestNext}/{@code RequestRange}) to a small, ~constant amount instead
+   * of the whole message's write duration. This closes {@link EgressScheduler}'s documented "single
+   * oversized LOW message" residual (its class doc). Chunk boundaries are unchanged (still {@link
+   * #MAX_SDU_PAYLOAD}-sized SDUs), so the wire format and per-channel reassembly are unaffected:
+   * another writer's SDUs may now land between this message's chunks on the shared bearer, which is
+   * wire-safe — each SDU is self-tagged with its protocol id + direction, and a receiver's
+   * per-channel buffer only requires ITS OWN SDUs to arrive in order, which is preserved because a
+   * channel's own chunks are still written strictly in sequence by the one thread that owns that
+   * channel's send-side (the Ouroboros mini-protocol agency model — never two concurrent writers on
+   * the same channel).
    */
   void writeSdu(int protocolId, boolean responder, byte[] payload, int off, int len) {
-    egress.begin(EgressPriority.of(protocolId));
+    EgressPriority priority = EgressPriority.of(protocolId);
+    if (priority == EgressPriority.LOW) {
+      writeChunksYielding(protocolId, responder, payload, off, len);
+    } else {
+      writeChunksAtomic(protocolId, responder, payload, off, len);
+    }
+  }
+
+  /**
+   * HIGH path: one egress hold for every chunk of the message (unchanged from before Track A.2).
+   */
+  private void writeChunksAtomic(
+      int protocolId, boolean responder, byte[] payload, int off, int len) {
+    egress.begin(EgressPriority.HIGH);
     try {
-      // Hold the egress slot for the whole message so protocols never interleave SDUs, but frame
-      // and
-      // write one SDU at a time. A large BlockFetch reply can be thousands of SDUs; buffering the
-      // fully-framed message here duplicates that block in heap and turns fan-out into a memory
-      // amplifier. Per-SDU framing caps transient egress heap at one mux chunk.
       int pos = off;
       int remaining = len;
       do {
         int chunk = Math.min(remaining, MAX_SDU_PAYLOAD);
-        int timestamp = (int) ((System.nanoTime() / 1000L) & 0xFFFF_FFFFL);
-        byte[] frame = new byte[SduHeader.SIZE + chunk];
-        byte[] header = new SduHeader(timestamp, protocolId, responder, chunk).encode();
-        System.arraycopy(header, 0, frame, 0, SduHeader.SIZE);
-        if (chunk > 0) {
-          System.arraycopy(payload, pos, frame, SduHeader.SIZE, chunk);
-        }
-        writeWithDeadline(frame);
+        writeFramedChunk(protocolId, responder, payload, pos, chunk);
         pos += chunk;
         remaining -= chunk;
       } while (remaining > 0);
     } finally {
       egress.end();
     }
+  }
+
+  /** LOW path (Track A.2): a fresh egress hold per chunk, so a waiting HIGH can jump in between. */
+  private void writeChunksYielding(
+      int protocolId, boolean responder, byte[] payload, int off, int len) {
+    int pos = off;
+    int remaining = len;
+    do {
+      int chunk = Math.min(remaining, MAX_SDU_PAYLOAD);
+      egress.begin(EgressPriority.LOW);
+      try {
+        writeFramedChunk(protocolId, responder, payload, pos, chunk);
+      } finally {
+        egress.end();
+      }
+      pos += chunk;
+      remaining -= chunk;
+    } while (remaining > 0);
+  }
+
+  /**
+   * Frame one SDU chunk (header + payload slice) and write it under the write-deadline watchdog.
+   */
+  private void writeFramedChunk(
+      int protocolId, boolean responder, byte[] payload, int pos, int chunk) {
+    int timestamp = (int) ((System.nanoTime() / 1000L) & 0xFFFF_FFFFL);
+    byte[] frame = new byte[SduHeader.SIZE + chunk];
+    byte[] header = new SduHeader(timestamp, protocolId, responder, chunk).encode();
+    System.arraycopy(header, 0, frame, 0, SduHeader.SIZE);
+    if (chunk > 0) {
+      System.arraycopy(payload, pos, frame, SduHeader.SIZE, chunk);
+    }
+    writeWithDeadline(frame);
   }
 
   /**

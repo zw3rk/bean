@@ -29,13 +29,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 /**
- * Test A (Track A.2 — lode/research/performance/follow-stall-under-diffusion-load.md §5/§6):
- * egress head-of-line fairness. {@link EgressScheduler} (#21) already admits a ready HIGH writer
- * ahead of any <em>waiting</em> LOW writer ({@link MuxEgressPriorityTest}), but its documented
- * residual is <b>message-granular</b> preemption: an already-in-flight LOW message runs to
- * completion before the next holder is chosen (see the {@code EgressScheduler} class doc), so one
- * oversized LOW write — a large TxSubmission2 {@code ReplyTxs} — can still delay a ready HIGH write
- * (ChainSync {@code RequestNext}/{@code RequestRange}) by that whole message's write duration.
+ * Test A (Track A.2 — lode/research/performance/follow-stall-under-diffusion-load.md §5/§6): egress
+ * head-of-line fairness. {@link EgressScheduler} (#21) already admits a ready HIGH writer ahead of
+ * any <em>waiting</em> LOW writer ({@link MuxEgressPriorityTest}), but its documented residual is
+ * <b>message-granular</b> preemption: an already-in-flight LOW message runs to completion before
+ * the next holder is chosen (see the {@code EgressScheduler} class doc), so one oversized LOW write
+ * — a large TxSubmission2 {@code ReplyTxs} — can still delay a ready HIGH write (ChainSync {@code
+ * RequestNext}/{@code RequestRange}) by that whole message's write duration.
  *
  * <p>This drives the real {@link Mux#writeSdu}/{@link EgressScheduler} path over a throttled {@link
  * MuxBearer} test double (a real socket write takes real wall-clock time proportional to bytes

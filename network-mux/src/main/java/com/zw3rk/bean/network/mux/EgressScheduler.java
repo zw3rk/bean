@@ -43,19 +43,24 @@ import java.util.concurrent.locks.ReentrantLock;
  * </ul>
  *
  * <p><b>Scope of the change (deliberately conservative — this is consensus-critical transport).</b>
- * Priority is applied only at message-acquisition granularity: an <em>already in-flight</em>
- * message runs to completion before the next holder is chosen, so a message's SDUs stay contiguous
- * exactly as before and nothing about the wire format, framing, or interleaving changes — only the
- * order in which two <em>waiting</em> writers are admitted. This fully addresses the reported
- * failure (a high <em>volume</em> of small TxSubmission2 messages: each is a separate {@code
- * begin}/{@code end}, so a ready HIGH writer is admitted between any two of them). It intentionally
- * does <em>not</em> preempt mid-message, which would require interleaving SDUs of different
- * messages on the bearer — spec-legal on the mux wire, but a larger, riskier change not warranted
- * by the volume incident. A single oversized LOW message can thus still delay HIGH by that one
- * message's write duration; see the class-level note in lode/ if that residual ever needs closing.
+ * Priority is applied at message-acquisition granularity for a <em>HIGH</em> writer: an
+ * already-in-flight HIGH message runs to completion before the next holder is chosen, so its SDUs
+ * stay contiguous and nothing about the wire format, framing, or interleaving changes for it — only
+ * the order in which two <em>waiting</em> writers are admitted. This fully addresses the originally
+ * reported failure (a high <em>volume</em> of small TxSubmission2 messages: each is a separate
+ * {@code begin}/{@code end}, so a ready HIGH writer is admitted between any two of them).
+ *
+ * <p><b>Track A.2 closed the oversized-single-LOW-message residual</b>
+ * (lode/research/performance/follow-stall-under-diffusion-load.md §5): a <em>LOW</em> writer
+ * ({@code Mux#writeChunksYielding}) re-acquires this gate for every SDU chunk of its message
+ * instead of holding it for the whole thing, so a HIGH writer that becomes ready mid-message is
+ * admitted after at most one chunk's write — not the whole oversized message's. This is spec-legal
+ * on the mux wire (each SDU is self-tagged with protocol id + direction; a receiver's per-channel
+ * buffer only needs its OWN SDUs in order, which yielding preserves) and does not change SDU
+ * framing, only which writer's SDU is chosen next between chunks.
  *
  * <p>Not reentrant: a writer must not {@code begin} twice without an intervening {@code end}. The
- * mux's {@code writeSdu} honours this (one begin/end per message).
+ * mux's {@code writeSdu} honours this (one begin/end per HIGH message, or per LOW chunk).
  */
 final class EgressScheduler {
 
