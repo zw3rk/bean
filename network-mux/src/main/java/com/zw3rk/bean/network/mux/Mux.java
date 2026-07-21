@@ -86,7 +86,10 @@ public final class Mux implements AutoCloseable {
 
   private final MuxBearer bearer;
   private final ConcurrentHashMap<Integer, MuxChannel> channels = new ConcurrentHashMap<>();
-  private final Object egressLock = new Object();
+  // Priority-aware egress gate (replaces the plain egress-lock monitor): serializes bearer writes
+  // AND admits a ready consensus (HIGH) writer ahead of any waiting best-effort (LOW) one, so a
+  // TxSubmission2 flood cannot starve BlockFetch/ChainSync of egress. See EgressScheduler.
+  private final EgressScheduler egress = new EgressScheduler();
   private final int writeTimeoutMillis;
   // The mini-protocol ids valid on this bearer (MUX-A2); null = all assigned ids (≤ the max),
   // the prior behaviour, kept for tests and the trusted-outbound path.
@@ -521,6 +524,10 @@ public final class Mux implements AutoCloseable {
     } finally {
       running = false;
       closed = true;
+      // Wake any egress writer parked on the priority gate so it fails fast — the bearer is dead,
+      // so
+      // a LOW writer waiting behind HIGH (or any writer waiting for the slot) must not hang.
+      egress.shutdown();
       channels.values().forEach(MuxChannel::closeChannel);
       bearer.close();
     }
@@ -575,10 +582,26 @@ public final class Mux implements AutoCloseable {
     return sb.toString();
   }
 
-  /** Write one message as one or more SDUs (serialized across protocols). */
+  /**
+   * Test seam (package-private): the egress priority gate, so an integration test can observe its
+   * parked-writer counts and arrange a deterministic backlog before asserting admission order.
+   */
+  EgressScheduler egressSchedulerForTest() {
+    return egress;
+  }
+
+  /**
+   * Write one message as one or more SDUs. The egress gate serializes writes across protocols (SDUs
+   * from different messages never interleave on the wire, the pre-existing invariant) AND admits a
+   * ready consensus (HIGH) writer ahead of any waiting best-effort (LOW) one — so no volume of tx
+   * diffusion can starve block fetch of egress. Priority is applied per <em>message</em>: an
+   * in-flight message runs to completion, then the next holder is chosen by class.
+   */
   void writeSdu(int protocolId, boolean responder, byte[] payload, int off, int len) {
-    synchronized (egressLock) {
-      // Hold egressLock for the whole message so protocols never interleave SDUs, but frame and
+    egress.begin(EgressPriority.of(protocolId));
+    try {
+      // Hold the egress slot for the whole message so protocols never interleave SDUs, but frame
+      // and
       // write one SDU at a time. A large BlockFetch reply can be thousands of SDUs; buffering the
       // fully-framed message here duplicates that block in heap and turns fan-out into a memory
       // amplifier. Per-SDU framing caps transient egress heap at one mux chunk.
@@ -597,6 +620,8 @@ public final class Mux implements AutoCloseable {
         pos += chunk;
         remaining -= chunk;
       } while (remaining > 0);
+    } finally {
+      egress.end();
     }
   }
 
@@ -641,6 +666,9 @@ public final class Mux implements AutoCloseable {
     closed = true;
     closedLocally =
         true; // we initiated this — distinguishes our churn from a peer reset in the log
+    // Wake any egress writer parked on the priority gate so it fails fast rather than hanging on a
+    // bearer we are tearing down.
+    egress.shutdown();
     try {
       bearer.close();
     } catch (RuntimeException ignored) {
