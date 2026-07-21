@@ -194,6 +194,104 @@ final class DijkstraNonSegregatedBodyTest {
         "present invalid-set + leios cert round-trip identically");
   }
 
+  // ---- accept-either verify (the DEFAULT): verbatim OR definite-rewrite (#199) ----
+
+  /**
+   * (1) An INDEFINITE-committed body — the header commits {@code Blake2b256(verbatim indefinite
+   * body)} (block 66035's class) — verifies via the verbatim framing. This is the case the
+   * definite-only fix REJECTED.
+   */
+  @Test
+  void acceptEitherMatchesIndefiniteCommitted() {
+    List<byte[]> txs = fakeTxs(330); // > 23 so definite/indefinite differ
+    byte[] wire = indefiniteBody(txs);
+    byte[] committed = Blake2b.hash256(wire); // committed == verbatim (indefinite) hash
+    assertTrue(
+        DijkstraNonSegregatedBody.bodyHashMatches(wire, committed), "verbatim framing matches");
+    // The definite-only recomputation would NOT match — proving accept-either is required.
+    assertFalse(
+        java.util.Arrays.equals(DijkstraNonSegregatedBody.bodyHash(wire), committed),
+        "definite canonicalisation cannot reproduce an indefinite-committed hash");
+  }
+
+  /** (2) A DEFINITE-committed body received definite verifies via the verbatim framing. */
+  @Test
+  void acceptEitherMatchesDefiniteCommittedReceivedDefinite() {
+    List<byte[]> txs = fakeTxs(330);
+    byte[] wire = definiteBody(txs);
+    byte[] committed = Blake2b.hash256(wire);
+    assertTrue(DijkstraNonSegregatedBody.bodyHashMatches(wire, committed), "verbatim matches");
+  }
+
+  /**
+   * (3) A DEFINITE-committed body whose wire tx-seq was corrupted to indefinite (block 67555's
+   * class) verifies via the definite-rewrite fallback.
+   */
+  @Test
+  void acceptEitherMatchesDefiniteCommittedReceivedIndefinite() {
+    List<byte[]> txs = fakeTxs(330);
+    byte[] committed = Blake2b.hash256(definiteBody(txs)); // header committed the definite hash
+    byte[] wire = indefiniteBody(txs); // but the wire reframed it indefinite
+    assertTrue(
+        DijkstraNonSegregatedBody.bodyHashMatches(wire, committed),
+        "definite-rewrite fallback matches the definite-committed hash");
+  }
+
+  /**
+   * (4) A body that hashes under NEITHER framing to the committed hash is REJECTED (no
+   * over-accept).
+   */
+  @Test
+  void acceptEitherRejectsGenuinelyInvalidBody() {
+    byte[] wire = indefiniteBody(fakeTxs(330));
+    byte[] wrong = new byte[32];
+    java.util.Arrays.fill(wrong, (byte) 0x11);
+    assertFalse(
+        DijkstraNonSegregatedBody.bodyHashMatches(wire, wrong),
+        "neither verbatim nor definite framing matches — reject");
+  }
+
+  // ---- serve/store: bodyMatchingCommitment returns the framing the header committed ----
+
+  /**
+   * An indefinite-committed body is preserved VERBATIM (rewriting it would break 66035's class).
+   */
+  @Test
+  void bodyMatchingCommitmentPreservesIndefiniteCommittedVerbatim() {
+    byte[] wire = indefiniteBody(fakeTxs(330));
+    byte[] committed = Blake2b.hash256(wire);
+    assertArrayEquals(
+        wire,
+        DijkstraNonSegregatedBody.bodyMatchingCommitment(wire, committed),
+        "verbatim already matches — serve/store unchanged");
+  }
+
+  /**
+   * A definite-committed body reframed indefinite on the wire is healed to definite (67555's
+   * class).
+   */
+  @Test
+  void bodyMatchingCommitmentHealsDefiniteCommittedToDefinite() {
+    List<byte[]> txs = fakeTxs(330);
+    byte[] committed = Blake2b.hash256(definiteBody(txs));
+    byte[] wire = indefiniteBody(txs);
+    assertArrayEquals(
+        definiteBody(txs),
+        DijkstraNonSegregatedBody.bodyMatchingCommitment(wire, committed),
+        "healed to the definite framing the header committed");
+  }
+
+  /** An unreconcilable body (neither framing matches) is left verbatim — fail closed. */
+  @Test
+  void bodyMatchingCommitmentLeavesUnreconcilableVerbatim() {
+    byte[] wire = indefiniteBody(fakeTxs(330));
+    byte[] wrong = new byte[32];
+    assertArrayEquals(
+        wire,
+        DijkstraNonSegregatedBody.bodyMatchingCommitment(wire, wrong),
+        "neither framing reconciles — leave untouched (a downstream verifier rejects it)");
+  }
+
   // ---- negative ----
 
   /** A body that is not the 4-field non-segregated shape is hashed VERBATIM (fail closed). */

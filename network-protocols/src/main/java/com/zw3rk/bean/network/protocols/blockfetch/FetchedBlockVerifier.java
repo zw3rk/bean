@@ -153,7 +153,13 @@ public final class FetchedBlockVerifier {
   }
 
   private static void verifyBodyHash(Point point, BlockHeader expectedHeader, BlockView view) {
-    if (!Arrays.equals(view.computedBodyHash(), expectedHeader.bodyHash())) {
+    // ACCEPT-EITHER (#199): a non-segregated Dijkstra body verifies if it hashes to the header
+    // under
+    // EITHER the verbatim (indefinite-committed, block 66035's class) or the definite-rewritten
+    // (definite-committed, block 67555's class) framing — the live magic-164 chain carries both. A
+    // definite-only check rejected the indefinite-committed half and re-stranded the leios
+    // producer.
+    if (!view.bodyHashMatches(expectedHeader.bodyHash())) {
       // Instrumentation (#184): dump the declared vs computed hash and the full body structure so a
       // live divergence pins WHICH construction/segment differs (e.g. a codec that missed the
       // Conway→Dijkstra non-segregated body reshaping) instead of just "mismatch".

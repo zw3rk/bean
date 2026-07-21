@@ -140,18 +140,25 @@ public record BlockView(
 
   /**
    * Re-frame a bare block's non-segregated Dijkstra body's {@code transactions} array to the
-   * canonical {@link DijkstraNonSegregatedBody#FRAMING} — so bean never <b>forwards</b> a body that
-   * a still-buggy producer/relay corrupted to an indefinite tx array (one byte short, whose hash no
-   * longer matches the header the block commits). Apply on the BlockFetch-serve egress: a
-   * downstream peer then receives a body that hashes to the header, whether it verifies by
-   * re-canonicalising (bean, the Haskell node) or — under the eventual coordinated convention — by
-   * hashing verbatim.
+   * framing its header <em>committed</em>, so a forwarded/stored body always hashes to its header —
+   * ACCEPT-EITHER aware (the live magic-164 chain is mixed-convention):
    *
-   * <p>The header (and thus the block's identity / {@code headerHash}) is unchanged; only the
-   * body's tx-array framing is normalised. A <b>no-op</b> (returns the input array unchanged,
-   * allocating nothing) for Conway, a segregated Dijkstra ranking block, an unparsed era, an
-   * undecodable input, or a non-segregated body already in the canonical framing (bean's own
-   * forges, ≤23-tx bodies).
+   * <ul>
+   *   <li>an <b>indefinite-committed</b> body whose verbatim bytes already match (block 66035's
+   *       class) is preserved <b>verbatim</b> — bean must NOT rewrite it to definite, which would
+   *       break the very block it just accepted;
+   *   <li>a <b>definite-committed</b> body a still-buggy producer/relay reframed indefinite on the
+   *       wire (block 67555's class) is healed back to <b>definite</b>, so bean stops propagating a
+   *       one-byte-short body that no longer hashes to the header.
+   * </ul>
+   *
+   * <p>Apply on the BlockFetch-serve egress. The header (and thus the block's identity / {@code
+   * headerHash}) is unchanged; only the body's tx-array framing is normalised, and only when the
+   * received framing does not already match the committed hash. A <b>no-op</b> (returns the input
+   * array unchanged, allocating nothing) for Conway, a segregated Dijkstra ranking block, an
+   * unparsed era, an undecodable input, or a body already in the committed framing (bean's own
+   * forges, indefinite-committed blocks, ≤23-tx bodies). See {@link
+   * DijkstraNonSegregatedBody#bodyMatchingCommitment} (mirrors nfrisby's {@code LeiosWibble}).
    */
   public static byte[] canonicalBareBlock(byte[] bareBlock) {
     BlockView view;
@@ -164,16 +171,18 @@ public record BlockView(
       return bareBlock; // Conway / segregated / unparsed — the tx-array reshaping does not apply
     }
     byte[] body = view.bodySegments().get(0);
-    byte[] canonicalBody = DijkstraNonSegregatedBody.canonicalize(body);
-    if (Arrays.equals(body, canonicalBody)) {
-      return bareBlock; // already canonical — no re-encode, no allocation
+    byte[] matchingBody =
+        DijkstraNonSegregatedBody.bodyMatchingCommitment(body, view.header().bodyHash());
+    if (Arrays.equals(body, matchingBody)) {
+      return bareBlock; // already the committed framing (or unreconcilable) — no re-encode, no
+                        // alloc
     }
     return new CborWriter()
         .writeArrayHeader(2)
         .writeUInt(view.eraIndex())
         .writeArrayHeader(2)
         .writeEncoded(view.headerCbor())
-        .writeEncoded(canonicalBody)
+        .writeEncoded(matchingBody)
         .toByteArray();
   }
 
@@ -240,6 +249,29 @@ public record BlockView(
    * Must equal the header's declared body hash; the block-fetch verifier rejects a block whose body
    * does not hash to what its header committed.
    */
+  /**
+   * ACCEPT-EITHER body-hash verify against a header's committed {@code block_body_hash} — the
+   * DEFAULT verify for a fetched block. For a CIP-176 <b>non-segregated</b> Dijkstra body this
+   * routes through {@link DijkstraNonSegregatedBody#bodyHashMatches}: the committed hash is valid
+   * iff it equals {@code Blake2b256} of EITHER the verbatim received body OR the definite-rewritten
+   * body (the live magic-164 chain is mixed-convention — bean forges definite-committed blocks, the
+   * Haskell node indefinite-committed ones). For Conway / legacy segregated Leios ranking blocks it
+   * is the exact merkle-of-segments equality ({@link #computedBodyHash()}), unchanged.
+   *
+   * <p>The block-fetch verifier, the follow path, the sentry capture flag, and the indexer all
+   * route their body-hash check through this one method, so bean accepts a block iff its body
+   * hashes to the header under either framing — and never over-accepts a body carrying different
+   * transactions (that matches neither framing). Mirrors ouroboros-consensus {@code 93a137b61}
+   * (nfrisby's {@code LeiosWibble}).
+   */
+  public boolean bodyHashMatches(byte[] committedHash) {
+    requireParsed(); // an un-parsed era has no body segments — refuse to fabricate a verdict
+    if (isNonSegregatedDijkstra()) {
+      return DijkstraNonSegregatedBody.bodyHashMatches(bodySegments.get(0), committedHash);
+    }
+    return Arrays.equals(computedBodyHash(), committedHash);
+  }
+
   public byte[] computedBodyHash() {
     requireParsed(); // an un-parsed era has no body segments — refuse to fabricate a body hash
     if (isNonSegregatedDijkstra()) {

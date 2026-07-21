@@ -22,6 +22,7 @@ import com.zw3rk.bean.crypto.Blake2b;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 
@@ -57,25 +58,38 @@ import java.util.Optional;
  * <p>The two differ by exactly <b>one byte</b>: definite {@code 0x99 01 4a} (3 bytes) vs indefinite
  * {@code 0x9f} + break {@code 0xff} (2 bytes), for a &gt;23-tx block.
  *
- * <p><b>The convention is unsettled across implementations.</b> The current Haskell reference
- * (cardano-ledger {@code leios-prototype}: {@code Dijkstra/BlockBody/Internal.hs} hashes the
- * <em>verbatim</em> {@code MemoBytes}, whose {@code encCBOR txs} uses {@code encodeSeq}) computes
- * the {@code ENCODE_SEQ} value ({@code 510373}) and thus disagrees with block 67555's {@code
- * 18246303} header — this is an active <b>cross-implementation</b> discrepancy that cardano-ledger
- * / ouroboros-consensus / cardano-node are reportedly being patched for. We therefore do <b>not</b>
- * bake one convention in: {@link #FRAMING} is a single switch, routed through by <em>both</em>
- * produce and verify, so a one-line change aligns bean when the coordinated resolution lands.
+ * <p><b>The convention is genuinely MIXED on the live chain — so VERIFY is ACCEPT-EITHER.</b> The
+ * magic-164 (Musashi) chain carries <em>both</em> conventions at once: bean forges
+ * <b>definite</b>-committed blocks, while the Haskell node forges <b>indefinite</b>-committed ones
+ * (its {@code encodeSeq}/verbatim {@code MemoBytes} rule — {@code Dijkstra/BlockBody/Internal.hs}).
+ * A single fixed framing therefore <em>cannot</em> verify the whole chain: canonicalising every
+ * wire body to definite accepts bean's blocks (and definite-committed blocks reframed indefinite on
+ * the wire, e.g. block 67555 → {@code 18246303…}) but rejects an indefinite-committed block whose
+ * header commits the verbatim hash (e.g. block 66035 → {@code 510373…}), which definite
+ * canonicalisation can never reproduce.
  *
- * <p><b>Default: {@link Framing#DEFINITE}</b> — <em>current-network-empirical</em>, not
- * "spec-correct": it matches bean's forge and is the framing the live magic-164 chain accepts, so a
- * bean producer following that chain adopts block 67555 and rejoins instead of stranding. When the
- * cross-impl patch pins the convention, flip {@link #FRAMING} (and re-baseline the goldens).
+ * <p>{@link #bodyHashMatches} is the DEFAULT verify: the committed header hash is valid iff it
+ * equals {@code Blake2b256} of EITHER the <b>verbatim</b> received body OR the
+ * <b>definite-rewritten</b> body — mirroring ouroboros-consensus {@code 93a137b61} (nfrisby's
+ * {@code LeiosWibble}: hash verbatim first; only on a mismatch apply {@code makeTxSeqDefinite} and
+ * retry; accept if either matches). {@link Framing#DEFINITE}/{@link Framing#ENCODE_SEQ} remain as
+ * single-mode <em>tighteners</em> for after the cross-implementation convention converges; until
+ * then verify stays accept-either so bean follows a mixed chain.
+ *
+ * <p><b>Security:</b> the two framings encode the <em>identical</em> transactions — accept-either
+ * tolerates only the CBOR array-length convention, never differing tx content. The committed hash
+ * still pins the tx content under exactly one framing; a body carrying different transactions
+ * matches neither and is rejected (see {@code genuinelyInvalidBodyIsStillRejected}).
+ *
+ * <p><b>Default {@link #FRAMING}: {@link Framing#DEFINITE}</b> — the <em>produce</em>/serve framing
+ * (bean's forge). It is not a verify decision (verify is accept-either); it only fixes how bean
+ * emits and heals a body: {@link #bodyMatchingCommitment} preserves an indefinite-committed body
+ * verbatim (never breaks 66035's class) and heals a definite-committed body reframed indefinite
+ * back to definite (67555's class), so a forwarded body always hashes to its header.
  *
  * <p>{@link #canonicalize(byte[])} re-serialises an on-wire body's {@code transactions} array to
  * {@link #FRAMING}, splicing every other field and each transaction in <b>verbatim</b> (a phase-2
- * transaction may carry non-canonical interior CBOR that must hash exactly). Because produce
- * ({@link #serialize}) and verify ({@link #bodyHash}) both emit the {@link #FRAMING} framing, they
- * cannot diverge regardless of how a peer framed the wire body.
+ * transaction may carry non-canonical interior CBOR that must hash exactly).
  *
  * <p>Contrast the Alonzo→Conway and segregated Leios ranking block, which commit {@code Blake2b256(
  * ‖ Blake2b256(segmentᵢ) )} over separate witness segments — a different construction ({@link
@@ -120,11 +134,6 @@ public final class DijkstraNonSegregatedBody {
    */
   public static final Framing FRAMING = Framing.DEFINITE;
 
-  /** Whether the {@code transactions} array of {@code txCount} elements is encoded indefinite. */
-  private static boolean useIndefiniteTxArray(int txCount) {
-    return usesIndefiniteTxArray(FRAMING, txCount);
-  }
-
   /**
    * The pure framing decision (package-visible for testing both switch positions without mutating
    * the global {@link #FRAMING}): {@link Framing#DEFINITE} is never indefinite; {@link
@@ -139,28 +148,43 @@ public final class DijkstraNonSegregatedBody {
   }
 
   /**
-   * Serialise the canonical (hash-committed) {@code block_body} from its parts — a 4-field array
-   * whose {@code transactions} field is framed per {@link #FRAMING}. Each part is spliced in
-   * verbatim (no re-encode). An empty {@link Optional} encodes the field as CBOR {@code null}. This
-   * is THE produce path's body serializer and the byte layout the {@code block_body_hash} is
-   * committed over.
+   * Serialise the canonical (hash-committed) {@code block_body} from its parts using the default
+   * {@link #FRAMING} (definite) — THE produce path's body serializer and the byte layout bean's
+   * forge commits the {@code block_body_hash} over.
    */
   public static byte[] serialize(
       Optional<byte[]> invalidTransactions,
       List<byte[]> transactions,
       Optional<byte[]> leiosCertificate,
       Optional<byte[]> perasCertificate) {
+    return serialize(
+        FRAMING, invalidTransactions, transactions, leiosCertificate, perasCertificate);
+  }
+
+  /**
+   * Serialise the {@code block_body} from its parts with an <b>explicit</b> {@code framing} — a
+   * 4-field array whose {@code transactions} field is framed per {@code framing}. Each part is
+   * spliced in verbatim (no re-encode). An empty {@link Optional} encodes the field as CBOR {@code
+   * null}. The explicit framing lets the accept-either verify compute the {@link Framing#DEFINITE}
+   * candidate independently of the global {@link #FRAMING} switch.
+   */
+  public static byte[] serialize(
+      Framing framing,
+      Optional<byte[]> invalidTransactions,
+      List<byte[]> transactions,
+      Optional<byte[]> leiosCertificate,
+      Optional<byte[]> perasCertificate) {
     CborWriter w = new CborWriter().writeArrayHeader(BODY_FIELDS);
     writeStrictMaybe(w, invalidTransactions);
-    writeTransactions(w, transactions);
+    writeTransactions(framing, w, transactions);
     writeStrictMaybe(w, leiosCertificate);
     writeStrictMaybe(w, perasCertificate);
     return w.toByteArray();
   }
 
-  /** Write the {@code transactions} array with the {@link #FRAMING}-selected length framing. */
-  private static void writeTransactions(CborWriter w, List<byte[]> transactions) {
-    if (useIndefiniteTxArray(transactions.size())) {
+  /** Write the {@code transactions} array with the {@code framing}-selected length framing. */
+  private static void writeTransactions(Framing framing, CborWriter w, List<byte[]> transactions) {
+    if (usesIndefiniteTxArray(framing, transactions.size())) {
       w.beginIndefiniteArray();
       for (byte[] tx : transactions) {
         w.writeEncoded(tx);
@@ -175,14 +199,22 @@ public final class DijkstraNonSegregatedBody {
   }
 
   /**
-   * Re-serialise an on-wire {@code block_body} into the canonical hash preimage: the {@code
-   * transactions} array is re-framed to {@link #FRAMING} (whatever framing the wire used), all
-   * other fields and every transaction preserved verbatim. Returns the input unchanged
-   * (fail-closed) if the bytes are not the 4-field non-segregated shape, so an unrecognised body is
-   * never silently normalised into a plausible-but-wrong preimage — it will simply fail the hash
-   * check.
+   * Re-serialise an on-wire {@code block_body}'s {@code transactions} array to the default {@link
+   * #FRAMING} (definite), preserving every other field and each transaction verbatim. See {@link
+   * #canonicalize(Framing, byte[])}.
    */
   public static byte[] canonicalize(byte[] wireBody) {
+    return canonicalize(FRAMING, wireBody);
+  }
+
+  /**
+   * Re-serialise an on-wire {@code block_body} into a hash preimage with the {@code transactions}
+   * array re-framed to {@code framing} (whatever framing the wire used), all other fields and every
+   * transaction preserved verbatim. Returns the input unchanged (fail-closed) if the bytes are not
+   * the 4-field non-segregated shape, so an unrecognised body is never silently normalised into a
+   * plausible-but-wrong preimage — it will simply fail the hash check.
+   */
+  public static byte[] canonicalize(Framing framing, byte[] wireBody) {
     CborReader r = new CborReader(MemorySegment.ofArray(wireBody));
     long fields = r.readArrayHeader();
     boolean indefiniteOuter = fields == -1;
@@ -196,16 +228,80 @@ public final class DijkstraNonSegregatedBody {
     if (indefiniteOuter) {
       r.tryReadBreak(); // close the (rare) indefinite outer array
     }
-    return serialize(invalid, txs, leios, peras);
+    return serialize(framing, invalid, txs, leios, peras);
   }
 
   /**
-   * The committed {@code block_body_hash} for a non-segregated Dijkstra body: {@code
-   * Blake2b256(canonicalize(wireBody))}. Equal to the value the forge computes over the same parts
-   * (both go through {@link #FRAMING}), independent of how a peer framed the wire body.
+   * The default-{@link #FRAMING} (definite) {@code block_body_hash} for a non-segregated Dijkstra
+   * body: {@code Blake2b256(canonicalize(wireBody))}. This is the produce/serve framing's hash and
+   * the {@link Framing#DEFINITE} candidate of {@link #bodyHashMatches}; it is NOT a verify verdict
+   * on its own (verify is accept-either — see {@link #bodyHashMatches}).
    */
   public static byte[] bodyHash(byte[] wireBody) {
     return Blake2b.hash256(canonicalize(wireBody));
+  }
+
+  /**
+   * ACCEPT-EITHER body-hash verify (the DEFAULT for an incoming non-segregated Dijkstra body) — the
+   * committed header {@code block_body_hash} is valid iff it equals {@code Blake2b256} of EITHER
+   *
+   * <ul>
+   *   <li>(a) the <b>verbatim</b> received body — the as-received framing; an indefinite tx array
+   *       is the Haskell node's {@code encodeSeq} form (block 66035's class), OR
+   *   <li>(b) the <b>definite-rewritten</b> body — the tx array re-framed definite; bean's forge
+   *       framing, and the healing target for a definite-committed body whose wire tx-seq was
+   *       reframed indefinite (block 67555's class).
+   * </ul>
+   *
+   * <p>Verbatim is tried FIRST — mirroring ouroboros-consensus {@code 93a137b61} (nfrisby): the
+   * normal decode accepts a verbatim-matching body; only a verbatim MISMATCH triggers {@code
+   * makeTxSeqDefinite}'s rewrite-and-retry. The definite candidate is computed with an explicit
+   * {@link Framing#DEFINITE} so accept-either is stable even if {@link #FRAMING} is later flipped
+   * to a single-mode tightener.
+   *
+   * <p><b>Security:</b> (a) and (b) encode the identical transactions, so accept-either tolerates
+   * only the CBOR array-length convention, never differing tx content — a body with different
+   * transactions matches neither and is rejected.
+   */
+  public static boolean bodyHashMatches(byte[] wireBody, byte[] committedHash) {
+    if (Arrays.equals(Blake2b.hash256(wireBody), committedHash)) {
+      return true; // (a) verbatim — as received (possibly indefinite)
+    }
+    byte[] definite = canonicalize(Framing.DEFINITE, wireBody);
+    // Only meaningful if canonicalisation actually changed the framing; a byte-identical result is
+    // already covered by the verbatim check above (and an unrecognised shape returns the input).
+    return !Arrays.equals(definite, wireBody)
+        && Arrays.equals(Blake2b.hash256(definite), committedHash); // (b) definite-rewrite
+  }
+
+  /**
+   * SERVE/STORE counterpart to {@link #bodyHashMatches}: return the {@code block_body} framing that
+   * hashes to the committed header hash so a forwarded/stored body always matches its header —
+   *
+   * <ul>
+   *   <li><b>verbatim</b> if the received bytes already match — do NOT rewrite (that would break an
+   *       indefinite-committed block like 66035, the very block we just accepted);
+   *   <li>the <b>definite-rewrite</b> if THAT matches — heal a definite-committed body whose wire
+   *       tx-seq was reframed indefinite (like 67555) back to the framing its header committed;
+   *   <li>the <b>verbatim</b> bytes unchanged otherwise — fail-closed: neither framing reconciles,
+   *       so a downstream verifier rejects it and bean never fabricates a plausible-but-wrong body.
+   * </ul>
+   *
+   * <p>Exactly nfrisby's {@code LeiosWibble} shape: only the genuine mishapen candidate is
+   * rewritten to definite; every already-matching block (and every unreconcilable one) is left
+   * untouched, and the header — the block's identity — is never modified.
+   */
+  public static byte[] bodyMatchingCommitment(byte[] wireBody, byte[] committedHash) {
+    if (Arrays.equals(Blake2b.hash256(wireBody), committedHash)) {
+      return wireBody; // verbatim already matches — preserve it (round-trip fidelity, 66035's
+                       // class)
+    }
+    byte[] definite = canonicalize(Framing.DEFINITE, wireBody);
+    if (!Arrays.equals(definite, wireBody)
+        && Arrays.equals(Blake2b.hash256(definite), committedHash)) {
+      return definite; // healed: the definite framing is what the header committed (67555's class)
+    }
+    return wireBody; // neither reconciles — leave untouched, fail closed
   }
 
   /**
