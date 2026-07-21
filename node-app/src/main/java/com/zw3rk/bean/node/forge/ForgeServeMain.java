@@ -22,6 +22,7 @@ import com.zw3rk.bean.consensus.SlotClock;
 import com.zw3rk.bean.crypto.sodium.SodiumVrf;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
 import com.zw3rk.bean.node.localclient.NodeToClientServer;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
@@ -185,7 +186,12 @@ public final class ForgeServeMain {
     Files.createDirectories(n2cSocket.toAbsolutePath().getParent());
     try (RelayServer relay =
             new RelayServer(
-                port, magic, new ChainDbChainReader(chainDb, false, announceBuffer), txConsumer);
+                    port, magic, new ChainDbChainReader(chainDb, false, announceBuffer), txConsumer)
+                // Task #26: same empty-store Leios wiring as the light relay / sentry — a v16 leios
+                // peer dialing this dev-forge relay must get a protocol-legal held-open
+                // Notify(18)/Fetch(19) instead of an un-serviced protocol.
+                // lode/plan/relay-leios-notify-fetch-serving.md
+                .leiosRelay(new LeiosRelayStore());
         NodeToClientServer localClient = new NodeToClientServer(n2cSocket, magic, mempool)) {
       relay.start();
       localClient.start();

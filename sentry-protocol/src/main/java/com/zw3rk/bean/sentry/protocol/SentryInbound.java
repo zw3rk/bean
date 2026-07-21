@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.sentry.protocol;
 
+import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
 import java.io.IOException;
 
@@ -39,10 +40,11 @@ import java.io.IOException;
 public final class SentryInbound implements AutoCloseable {
 
   /**
-   * The default inbound connection cap (SENTRY-3): far below the {@link RelayServer} node-sized 256.
-   * The sentry runs on a memory-shed microVM (a 256 MB tier ≈ 207 MiB real, {@code -Xmx64m}); 256
-   * inbound peers each with mux/CBOR buffers is an OOM-precursor on the uncovered inbound half. The
-   * outbound half is already shed by the MemoryGovernor; this bounds the inbound half statically.
+   * The default inbound connection cap (SENTRY-3): far below the {@link RelayServer} node-sized
+   * 256. The sentry runs on a memory-shed microVM (a 256 MB tier ≈ 207 MiB real, {@code -Xmx64m});
+   * 256 inbound peers each with mux/CBOR buffers is an OOM-precursor on the uncovered inbound half.
+   * The outbound half is already shed by the MemoryGovernor; this bounds the inbound half
+   * statically.
    */
   public static final int DEFAULT_MAX_INBOUND_CONNECTIONS = 64;
 
@@ -117,15 +119,28 @@ public final class SentryInbound implements AutoCloseable {
             bodyCoordinator);
     this.relay =
         new RelayServer(
-            port,
-            network.magic(),
-            new EmptyChainReader(),
-            consumer,
-            (base, peer) -> base, // no per-peer reader decoration (we serve an empty chain)
-            peer -> {}, // no connection-lifecycle hooks
-            peer -> {},
-            maxConnections,
-            false); // not behind a forwarder — the socket address is the peer identity
+                port,
+                network.magic(),
+                new EmptyChainReader(),
+                consumer,
+                (base, peer) -> base, // no per-peer reader decoration (we serve an empty chain)
+                peer -> {}, // no connection-lifecycle hooks
+                peer -> {},
+                maxConnections,
+                false) // not behind a forwarder — the socket address is the peer identity
+            // Task #26: capture-ALL-traffic-and-stay-alive (the owner directive) extends to a v16
+            // leios peer that opens LeiosNotify(18)/LeiosFetch(19) against us — an EMPTY store
+            // holds them open (protocol-legal; waitForever) instead of leaving them un-serviced.
+            // lode/plan/relay-leios-notify-fetch-serving.md
+            .leiosRelay(new LeiosRelayStore());
+  }
+
+  /**
+   * Whether this listener's {@link RelayServer} is wired to serve the Leios layer (task #26) —
+   * delegates to {@link RelayServer#leiosRelayConfigured()}.
+   */
+  public boolean leiosRelayConfigured() {
+    return relay.leiosRelayConfigured();
   }
 
   /** Begin accepting inbound peers (on a virtual thread). Returns immediately. */
