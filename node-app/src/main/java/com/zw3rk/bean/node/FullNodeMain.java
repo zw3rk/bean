@@ -3269,6 +3269,11 @@ public final class FullNodeMain {
     // to
     // their no-op default inside the config, so the former "if (x != null) setX(x)" guards are
     // gone.
+    // #23 liveness watch: ONE shared shed switch, handed to BOTH the follow loop (which engages it
+    // on a self-inflicted stall — see MultiPeerFollower.livenessTick) and the diffusion factory
+    // below (whose per-peer MempoolTxProviders read it and pause serving while it is engaged). It
+    // starts released, so it can only ever throttle after the watchdog fires on a sustained stall.
+    LivenessShedController livenessShed = new LivenessShedController();
     MultiPeerConfig followConfig =
         MultiPeerConfig.builder()
             // Peer-selection-governor SHADOW rollout: reads the shared RTT tracker; the configured
@@ -3321,6 +3326,12 @@ public final class FullNodeMain {
             .activeSlotsPerSecond(
                 activeSlotCoeff.numerator().doubleValue()
                     / activeSlotCoeff.denominator().doubleValue())
+            // #23 liveness watch: feed the read-only mempool depth (the "is the node busy?" signal)
+            // and the shared shed switch. If a ~50 tx/s flood freezes the tip while the mempool
+            // stays non-empty, the follow loop sheds tx-diffusion (via livenessShed, read by the
+            // factory below) until the tip advances — so a full mempool can never wedge the node.
+            .mempoolDepth(mempool == null ? null : mempool::size)
+            .livenessShed(livenessShed)
             .build();
     MultiPeerFollower follower =
         new MultiPeerFollower(
@@ -3349,7 +3360,11 @@ public final class FullNodeMain {
                 // the Dijkstra arm — else the peer routes the 3-element body to its Conway GenTx
                 // decoder, DeserialiseFailure-s, and the pool-reg tx never lands. Mirrors the
                 // single-peer NodeFollower path's () -> currentEraIndex(chainDb).
-                () -> NodeFollower.currentEraIndex(chainDb)),
+                () -> NodeFollower.currentEraIndex(chainDb),
+                // #23: the SAME shed switch the follow loop engages — while it is engaged every
+                // outbound duplex pauses TxSubmission2 serving, shedding the load starving
+                // consensus.
+                livenessShed::shedding),
             seedPoint, // #78: the fold's seed point — the nonce checkpoint's settled tip, or the
             // snapshot base — so a resume never re-derives η across a stale-db gap
             5_000,

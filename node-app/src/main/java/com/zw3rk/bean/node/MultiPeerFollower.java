@@ -234,6 +234,36 @@ public final class MultiPeerFollower {
       ConsumerRegistry consumers,
       RttTracker rttTracker,
       IntSupplier diffuseEraIndex) {
+    // #23: no liveness shed wired ⇒ tx-diffusion is never paused (byte-identical to the pre-#23
+    // factory). The multi-peer producer path passes a real shed via the overload below.
+    return tcpFactory(
+        networkMagic,
+        reader,
+        mempool,
+        diffusion,
+        consumers,
+        rttTracker,
+        diffuseEraIndex,
+        () -> false);
+  }
+
+  /**
+   * As above, plus the #23 liveness {@code shedding} gate: the shared {@link
+   * LivenessShedController} the follow loop engages when it detects a self-inflicted consensus
+   * stall (tip frozen while the node is busy diffusing). While it returns true, every outbound
+   * duplex's {@code MempoolTxProvider} announces nothing to its peer, so the diffusion load
+   * starving consensus is paused; the follow loop releases it (and diffusion resumes) the instant
+   * the tip advances. {@code () -> false} is byte-identical to the un-gated factory.
+   */
+  public static PeerSessionFactory tcpFactory(
+      long networkMagic,
+      com.zw3rk.bean.network.protocols.ChainReader reader,
+      com.zw3rk.bean.ledger.conway.Mempool mempool,
+      DiffusionObserver diffusion,
+      ConsumerRegistry consumers,
+      RttTracker rttTracker,
+      IntSupplier diffuseEraIndex,
+      BooleanSupplier shedding) {
     return address -> {
       int colon = address.lastIndexOf(':');
       String host = address.substring(0, colon);
@@ -279,7 +309,8 @@ public final class MultiPeerFollower {
                 ? new com.zw3rk.bean.node.relay.LoggingChainReader(
                     reader, peerId, diffusion, consumers)
                 : new com.zw3rk.bean.node.relay.LoggingChainReader(reader, peerId, diffusion);
-        com.zw3rk.bean.node.relay.N2nDuplex.start(mux, served, mempool, diffuseEraIndex);
+        com.zw3rk.bean.node.relay.N2nDuplex.start(
+            mux, served, mempool, diffuseEraIndex, shedding);
       }
       ChainSyncClient chainSync = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
       BlockFetchClient blockFetch = new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH));
@@ -512,6 +543,19 @@ public final class MultiPeerFollower {
    * out.
    */
   static final long ADOPT_STUCK_OUTCOME_STALENESS_MILLIS = 30_000;
+
+  /**
+   * #23 the <b>liveness</b> watchdog window (see {@link LivenessWatchdog}): how long the adopted
+   * tip may stay frozen WHILE the node is busy (a non-empty mempool driving tx-diffusion) before
+   * the follow loop declares a self-inflicted consensus stall — raises the loud liveness alarm and
+   * sheds best-effort tx-diffusion. A ~50 tx/s flood wedged a live leios producer with tip +
+   * mempool frozen ~90 s; this window sits well below that yet comfortably above a normal
+   * inter-block gap (an f=0.05 / 1 s-slot net averages ~20 s between blocks, and rides out a run of
+   * empty slots), so it never fires on a healthy producer that keeps adopting. Overridable with
+   * {@code -Dcardano.bean.liveness.window.millis} for a deployment with an unusual block cadence.
+   */
+  static final long LIVENESS_STALL_WINDOW_MILLIS =
+      Long.getLong("cardano.bean.liveness.window.millis", 75_000L);
 
   /**
    * #104: a fast background re-select cadence. A dedicated ticker runs {@link
@@ -892,6 +936,24 @@ public final class MultiPeerFollower {
   private final boolean adoptStuckReconnect;
 
   /**
+   * #23 liveness watch: a read-only view of the current mempool depth (tx count) — the "is the node
+   * busy?" signal the liveness watchdog keys on. Reads the mempool's existing {@code size()} getter
+   * (never mutates it). Defaults to {@code () -> 0} (never busy ⇒ the liveness watchdog can never
+   * fire) for a follow that wires no mempool — so the watchdog is inert unless deliberately wired,
+   * the conservative default.
+   */
+  private final IntSupplier mempoolDepth;
+
+  /**
+   * #23 liveness watch: the shared, reversible tx-diffusion shed switch — engaged by {@link
+   * #livenessTick} when a self-inflicted stall fires, read by every per-peer {@code
+   * MempoolTxProvider}. Null ⇒ this follow never sheds (the liveness watchdog still alarms +
+   * gauges, but takes no shed action). The same instance is wired into the diffusion factory so the
+   * follow loop's engage/release is what the providers observe.
+   */
+  private final LivenessShedController livenessShed;
+
+  /**
    * Partition watch: the last <b>network-delivered</b> adoption — wall-clock millis plus the
    * adopted tip block number at that instant, published together as one immutable pair (never
    * torn). Stamped ONLY when {@link #selectAndMaybeSwitch} commits a SWITCHED outcome (a
@@ -959,6 +1021,38 @@ public final class MultiPeerFollower {
   AdoptStuckState adoptStuckState() {
     return adoptStuckState;
   }
+
+  /**
+   * #23 the published <b>liveness</b> state — the queryable gauge external monitoring reads
+   * (mirrors {@link #adoptStuckState()} for the adopt-stuck class). {@code null} = never evaluated
+   * as stalled; {@code stalled=true} = the liveness alarm is currently firing (tip frozen while the
+   * node is busy diffusing) and tx-diffusion is being shed; {@code stalled=false} = a prior stall
+   * cleared (the tip advanced or the mempool drained) and diffusion resumed. Carries the frozen tip
+   * version, the mempool depth, how long we have been stalled, and whether the shed is engaged, so
+   * an operator sees WHAT is wrong at a glance.
+   */
+  record LivenessState(
+      boolean stalled,
+      boolean shedding,
+      long atMillis,
+      long tipVersion,
+      int mempoolDepth,
+      long stalledMillis) {}
+
+  private volatile LivenessState livenessState;
+
+  /** The current published liveness gauge (null ⇒ never evaluated as stalled). */
+  LivenessState livenessState() {
+    return livenessState;
+  }
+
+  /**
+   * #23 liveness watch: the adopted tip version the shed was engaged against — the FROZEN tip at
+   * fire time. The follow loop releases the shed once the live tip version differs from this (the
+   * tip advanced ⇒ consensus recovered). Loop-thread-only (written/read only in {@link
+   * #livenessTick}), so a plain field is safe.
+   */
+  private long livenessShedTipVersion = Long.MIN_VALUE;
 
   // The last wall-clock at which the periodic tip-delivery p50/p95 summary was logged (single
   // reconcile-loop thread only, like lastQuiescentShadowLogMillis — no cross-thread sharing).
@@ -1127,6 +1221,10 @@ public final class MultiPeerFollower {
     this.peerRank = config.peerRank();
     this.activeSlotsPerSecond = config.activeSlotsPerSecond();
     this.adoptStuckReconnect = config.adoptStuckReconnect();
+    // #23 liveness watch: the mempool-depth view (never busy by default ⇒ the watchdog is inert
+    // unless wired) and the shared shed switch (null ⇒ alarm-and-gauge only, no shed action).
+    this.mempoolDepth = config.mempoolDepth().orElse(() -> 0);
+    this.livenessShed = config.livenessShed().orElse(null);
     // #183 side effect formerly in setSeedPeers: the operator's trust anchors can NEVER be banned,
     // so a >k deep-fork from a seed re-anchors onto its authoritative chain rather than stranding
     // bean on its wrong fork (TrustedPeerReanchorPolicy + selectAndMaybeSwitch's
@@ -1387,6 +1485,14 @@ public final class MultiPeerFollower {
             ADOPT_STUCK_LEAD_THRESHOLD,
             chainDb.tipVersion(),
             System.currentTimeMillis());
+    // #23 the liveness watchdog — the THIRD stall class, DISTINCT from the reconnect/adopt-stuck
+    // watchdogs above. It fires when the adopted tip is frozen WHILE the node is busy diffusing (a
+    // non-empty mempool), i.e. consensus starved by our own best-effort tx-serving load, and its
+    // action is to SHED that load (pause TxSubmission2 serving) — not a reconnect. Keyed on the
+    // mempool depth, a signal none of the other watchdogs look at, so the classes never mask.
+    LivenessWatchdog livenessWatchdog =
+        new LivenessWatchdog(
+            LIVENESS_STALL_WINDOW_MILLIS, chainDb.tipVersion(), System.currentTimeMillis());
     // #88: tick on the fast HEALTH cadence (seconds), not the slow reconcile cadence. Each tick
     // evicts peers that fell behind the field / went silent and tops up at once; the full
     // re-select still runs every reconcileMillis; the 150 s watchdog is now only a global backstop.
@@ -1631,6 +1737,15 @@ public final class MultiPeerFollower {
           bestPeerBlockNoNow,
           !threads.isEmpty(),
           now);
+      // #23 LIVENESS WATCH (self-inflicted starvation; the fifth, mempool-keyed watchdog). All the
+      // watchdogs above key on tipVersion / peer deliveries / adopt outcomes; NONE looks at whether
+      // the node is BUSY. This one does: when the adopted tip is frozen WHILE the mempool is
+      // non-empty (wall-to-wall tx-diffusion), consensus is being starved by our own best-effort
+      // serving — the ~50 tx/s flood that wedged leios with tip + mempool frozen ~90 s. It sheds
+      // that load (pauses TxSubmission2 serving via livenessShed) until the tip advances, then
+      // resumes. On a quiet net (empty mempool) it can never fire — that case is the drought
+      // watchdogs' (§livenessTick).
+      livenessTick(livenessWatchdog, stallTipVersion, mempoolDepth.getAsInt(), now);
       try {
         Thread.sleep(HEALTH_TICK_MILLIS);
       } catch (InterruptedException e) {
@@ -1795,6 +1910,91 @@ public final class MultiPeerFollower {
         peerLead,
         lastOutcome,
         lastPeer);
+  }
+
+  /**
+   * #23 Evaluate the <b>liveness</b> watchdog once against the live follow state, publish the
+   * gauge, and — on a fresh fire — raise the loud, distinct liveness alarm and SHED best-effort
+   * tx-diffusion; on recovery, release the shed and resume diffusion.
+   *
+   * <p><b>The failure class.</b> The adopted tip stops advancing WHILE the node is busy diffusing
+   * (a non-empty mempool driving wall-to-wall TxSubmission2 serving) — consensus starved by
+   * best-effort work, not by any network-delivery problem. A ~50 tx/s flood wedged a live leios
+   * producer this way (tip + mempool frozen ~90 s, a restart was needed) while NEITHER the
+   * delivery-drought watchdogs ({@link FollowStallWatchdog} / partition) nor {@link
+   * AdoptStuckWatchdog} (peers-ahead-but-cannot-adopt) fired. This is the missing THIRD class, and
+   * its action is unique: pause the load rather than reconnect or merely alarm.
+   *
+   * <p><b>Guardrails (each a test).</b> It fires only when {@code busy} (mempool non-empty) has
+   * held with the adopted tip frozen past the window: a tip advancing under load never fires (the
+   * watchdog resets on a tipVersion change), and an idle / quiet net (empty mempool) never fires
+   * (that quiet-frozen case belongs to the delivery-drought watchdogs — the three never mask each
+   * other). The shed is reversible: the instant the tip advances (or the mempool drains) it is
+   * released and diffusion resumes. And it is conservative by default — a follow wiring no shed
+   * controller alarms + gauges but throttles nothing.
+   *
+   * <p>Package-visible so a test can drive it directly with a synthetic clock (the exact pattern
+   * the adopt-stuck / partition regressions use — the timing math is identical at test speed).
+   *
+   * @param wd the (per-follow) liveness watchdog state machine
+   * @param tipVersion the current adopted-tip version ({@code ChainDb.tipVersion()})
+   * @param mempoolDepthNow the current mempool tx count (the "busy" signal; {@code > 0} ⇒ busy)
+   * @param now current wall-clock millis
+   * @return whether the alarm fired on this tick
+   */
+  boolean livenessTick(LivenessWatchdog wd, long tipVersion, int mempoolDepthNow, long now) {
+    boolean busy = mempoolDepthNow > 0;
+    boolean fired = wd.stalled(tipVersion, busy, now);
+    if (fired) {
+      // A self-inflicted stall: tip frozen while busy, past the window. Engage the shed
+      // (idempotent)
+      // and publish + alarm. The shed is what breaks the starvation loop — with new tx-serving
+      // paused, the node stops spending on diffusion and can make consensus progress again.
+      livenessShedTipVersion = tipVersion; // the frozen tip we are engaging against
+      boolean newlyShedding = livenessShed != null && livenessShed.engage(now);
+      publishAndAlarmLiveness(wd, tipVersion, mempoolDepthNow, newlyShedding, now);
+      return true;
+    }
+    // Not firing this tick. If the shed is currently engaged, RELEASE it the moment consensus
+    // recovers — the tip advanced past the frozen version we engaged on, or the mempool drained so
+    // there is no load left to shed. This is the reversibility guardrail: diffusion resumes as soon
+    // as the node is healthy again, so the shed can never become a permanent throttle.
+    if (livenessShed != null && livenessShed.shedding()) {
+      boolean tipAdvanced = tipVersion != livenessShedTipVersion;
+      if ((tipAdvanced || !busy) && livenessShed.release()) {
+        System.err.printf(
+            "✅ [liveness] consensus recovered (tip advanced=%b, mempool depth=%d) — RESUMING"
+                + " tx-diffusion after %d shed engagement(s)%n",
+            tipAdvanced, mempoolDepthNow, livenessShed.engagements());
+        livenessState = new LivenessState(false, false, now, tipVersion, mempoolDepthNow, 0L);
+      }
+    }
+    return false;
+  }
+
+  /**
+   * #23 Publish the liveness gauge and print the loud, distinct liveness alarm (never adopt-stuck /
+   * partition wording — the three classes must stay unambiguous in the logs).
+   */
+  private void publishAndAlarmLiveness(
+      LivenessWatchdog wd, long tipVersion, int mempoolDepthNow, boolean newlyShedding, long now) {
+    long stalledMillis = wd.stalledForMillis(now);
+    boolean shedding = livenessShed != null && livenessShed.shedding();
+    livenessState =
+        new LivenessState(true, shedding, now, tipVersion, mempoolDepthNow, stalledMillis);
+    System.err.printf(
+        "🚨 [liveness] consensus stalled %ds with a non-empty mempool (%d tx) — %s tx-diffusion"
+            + " (tip frozen, node busy diffusing; distinct from a delivery-drought or an"
+            + " adopt-stuck)%n",
+        stalledMillis / 1000,
+        mempoolDepthNow,
+        livenessShed == null ? "would SHED (no shed controller wired)" : "SHEDDING");
+    if (newlyShedding) {
+      // One-time detail on the transition into shedding (subsequent re-fires keep the alarm above).
+      System.err.printf(
+          "🚨 [liveness] tx-diffusion SHED engaged — pausing outbound TxSubmission2 serving until"
+              + " the tip advances%n");
+    }
   }
 
   /**

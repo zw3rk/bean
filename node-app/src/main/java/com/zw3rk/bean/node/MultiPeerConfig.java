@@ -22,6 +22,7 @@ import com.zw3rk.bean.node.NodeConfig.PeerGovernorMode;
 import com.zw3rk.bean.node.NodeConfig.PeerRankMode;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.IntSupplier;
 import java.util.function.Supplier;
 
 /**
@@ -88,6 +89,14 @@ import java.util.function.Supplier;
  *     stall-response policy uses to judge whether a zero-block stall window is statistically
  *     plausible quiet (#197). Default {@code 0.0} = unknown ⇒ the pre-#197 preserve-first response
  *     is kept bit-for-bit; negative inputs normalise to 0.0.
+ * @param adoptStuckReconnect the adopt-stuck watch opt-in one-shot reconnect (default OFF).
+ * @param mempoolDepth #23: a read-only mempool-depth (tx count) source for the liveness watchdog's
+ *     "is the node busy?" signal — read via the mempool's existing {@code size()} getter. Empty ⇒
+ *     {@code () -> 0} (never busy ⇒ the liveness watchdog is inert), the conservative default for a
+ *     follow that wires no mempool.
+ * @param livenessShed #23: the shared, reversible tx-diffusion shed switch the liveness watchdog
+ *     engages/releases (and the diffusion factory reads). Empty ⇒ the watchdog alarms + gauges but
+ *     takes no shed action. The same instance must be wired into the diffusion factory.
  */
 public record MultiPeerConfig(
     Optional<LiveEpochNonce> liveEpochNonce,
@@ -104,7 +113,9 @@ public record MultiPeerConfig(
     Supplier<Set<String>> bigLedgerView,
     PeerRankMode peerRank,
     double activeSlotsPerSecond,
-    boolean adoptStuckReconnect) {
+    boolean adoptStuckReconnect,
+    Optional<IntSupplier> mempoolDepth,
+    Optional<LivenessShedController> livenessShed) {
 
   /**
    * The Ouroboros common-prefix bound k default — mainnet's 2160. The follower's deep-rollback
@@ -141,6 +152,11 @@ public record MultiPeerConfig(
         Double.isFinite(activeSlotsPerSecond) && activeSlotsPerSecond > 0
             ? activeSlotsPerSecond
             : 0.0;
+    // #23: the optional liveness feeds normalise to empty (the follower keeps its own
+    // nullable/no-op
+    // defaults — () -> 0 depth and no shed controller).
+    mempoolDepth = mempoolDepth == null ? Optional.empty() : mempoolDepth;
+    livenessShed = livenessShed == null ? Optional.empty() : livenessShed;
   }
 
   /**
@@ -179,6 +195,8 @@ public record MultiPeerConfig(
     private PeerRankMode peerRank = PeerRankMode.ADOPTION;
     private double activeSlotsPerSecond = 0.0;
     private boolean adoptStuckReconnect = false;
+    private Optional<IntSupplier> mempoolDepth = Optional.empty();
+    private Optional<LivenessShedController> livenessShed = Optional.empty();
 
     private Builder() {}
 
@@ -265,6 +283,26 @@ public record MultiPeerConfig(
       return this;
     }
 
+    /**
+     * #23: the read-only mempool-depth source for the liveness watchdog's "busy" signal (typically
+     * {@code mempool::size}). A {@code null} source means "no mempool wired" ⇒ never busy ⇒ the
+     * liveness watchdog is inert (the conservative default).
+     */
+    public Builder mempoolDepth(IntSupplier depth) {
+      this.mempoolDepth = Optional.ofNullable(depth);
+      return this;
+    }
+
+    /**
+     * #23: the shared tx-diffusion shed switch the liveness watchdog engages/releases. A {@code
+     * null} controller means the watchdog alarms + gauges but sheds nothing. Wire the SAME instance
+     * into the diffusion factory ({@code MultiPeerFollower.tcpFactory(..., shed::shedding)}).
+     */
+    public Builder livenessShed(LivenessShedController shed) {
+      this.livenessShed = Optional.ofNullable(shed);
+      return this;
+    }
+
     /** Build the immutable, normalised {@link MultiPeerConfig}. */
     public MultiPeerConfig build() {
       return new MultiPeerConfig(
@@ -282,7 +320,9 @@ public record MultiPeerConfig(
           bigLedgerView,
           peerRank,
           activeSlotsPerSecond,
-          adoptStuckReconnect);
+          adoptStuckReconnect,
+          mempoolDepth,
+          livenessShed);
     }
   }
 }

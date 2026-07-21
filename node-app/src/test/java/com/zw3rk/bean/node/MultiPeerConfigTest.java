@@ -115,7 +115,8 @@ final class MultiPeerConfigTest {
     // Mirrors each setter's null-guard; passing nulls to the canonical constructor normalises them.
     MultiPeerConfig c =
         new MultiPeerConfig(
-            null, null, null, 3, 7, null, null, null, null, false, 5, null, null, 0.0, false);
+            null, null, null, 3, 7, null, null, null, null, false, 5, null, null, 0.0, false, null,
+            null);
     assertTrue(c.liveEpochNonce().isEmpty());
     assertTrue(c.tipEvents().isEmpty());
     assertTrue(c.leiosHeaderDetector().isEmpty());
@@ -128,6 +129,9 @@ final class MultiPeerConfigTest {
     assertEquals(5, c.hotTarget());
     assertEquals(Set.of(), c.bigLedgerView().get());
     assertEquals(PeerRankMode.ADOPTION, c.peerRank());
+    // #23: the two new liveness feeds normalise null → empty (inert watchdog, no shed).
+    assertTrue(c.mempoolDepth().isEmpty());
+    assertTrue(c.livenessShed().isEmpty());
   }
 
   @Test
