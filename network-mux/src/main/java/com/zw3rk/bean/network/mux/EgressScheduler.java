@@ -1,0 +1,193 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.network.mux;
+
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
+
+/**
+ * The priority-aware egress gate that serializes bearer writes across the mux's mini-protocol
+ * threads, giving consensus-critical ({@link EgressPriority#HIGH}) writers strict preference over
+ * best-effort ({@link EgressPriority#LOW}) ones. It replaces the plain {@code synchronized}
+ * egress-lock monitor, which granted the bearer in whatever arbitrary order the JVM chose — letting
+ * a TxSubmission2 flood monopolize the shared bearer and starve a follow's BlockFetch/ChainSync
+ * (the observed tip-freeze).
+ *
+ * <h2>Contract</h2>
+ *
+ * A writer wraps one whole message in {@link #begin(EgressPriority)} … {@link #end()}. Exactly one
+ * writer holds the bearer at a time (the pre-existing serialization invariant — SDUs from different
+ * messages never interleave on the wire), and when the bearer frees up the <em>next</em> holder is
+ * chosen by class:
+ *
+ * <ul>
+ *   <li>a waiting HIGH writer is admitted before any waiting LOW writer;
+ *   <li>a LOW writer waits while the bearer is busy <b>or</b> any HIGH writer is waiting — so a
+ *       steady arrival of HIGH messages keeps jumping ahead of the LOW backlog. HIGH egress latency
+ *       is therefore bounded by at most one in-flight message's write time, independent of how many
+ *       LOW messages are queued (the anti-starvation property).
+ * </ul>
+ *
+ * <p><b>Scope of the change (deliberately conservative — this is consensus-critical transport).</b>
+ * Priority is applied only at message-acquisition granularity: an <em>already in-flight</em>
+ * message runs to completion before the next holder is chosen, so a message's SDUs stay contiguous
+ * exactly as before and nothing about the wire format, framing, or interleaving changes — only the
+ * order in which two <em>waiting</em> writers are admitted. This fully addresses the reported
+ * failure (a high <em>volume</em> of small TxSubmission2 messages: each is a separate {@code
+ * begin}/{@code end}, so a ready HIGH writer is admitted between any two of them). It intentionally
+ * does <em>not</em> preempt mid-message, which would require interleaving SDUs of different
+ * messages on the bearer — spec-legal on the mux wire, but a larger, riskier change not warranted
+ * by the volume incident. A single oversized LOW message can thus still delay HIGH by that one
+ * message's write duration; see the class-level note in lode/ if that residual ever needs closing.
+ *
+ * <p>Not reentrant: a writer must not {@code begin} twice without an intervening {@code end}. The
+ * mux's {@code writeSdu} honours this (one begin/end per message).
+ */
+final class EgressScheduler {
+
+  private final ReentrantLock lock = new ReentrantLock();
+  // Signalled whenever the bearer frees up (end / shutdown) so waiters re-evaluate their gate.
+  private final Condition available = lock.newCondition();
+
+  // True while a writer holds the bearer. The core mutual-exclusion flag.
+  private boolean busy;
+  // HIGH writers currently blocked in begin(). A non-zero count holds every LOW writer back, which
+  // is what gives HIGH strict preference (and, under sustained HIGH arrivals, the accepted LOW
+  // starvation). Incremented before the wait, decremented once the writer is admitted.
+  private int waitingHigh;
+  // LOW writers currently blocked in begin(). Not needed for the algorithm — purely a test seam so
+  // a
+  // deterministic test can spin until a known number of LOW writers are parked before releasing the
+  // bearer, then assert the admission order.
+  private int waitingLow;
+  // Set once the owning mux tears down. Parked writers are woken and fail fast (the bearer is dead)
+  // rather than blocking forever — a HIGH flood could otherwise pin a LOW writer's virtual thread
+  // past connection close.
+  private boolean closed;
+
+  /**
+   * Acquire the bearer to write one whole message of the given priority, blocking until it is this
+   * writer's turn. HIGH is admitted ahead of any waiting LOW. Must be paired with {@link #end()} in
+   * a {@code try/finally}.
+   *
+   * @throws MuxException if the scheduler has been {@link #shutdown()} (the bearer is gone)
+   */
+  void begin(EgressPriority priority) {
+    lock.lock();
+    try {
+      boolean high = priority == EgressPriority.HIGH;
+      if (high) {
+        waitingHigh++;
+      } else {
+        waitingLow++;
+      }
+      try {
+        // HIGH waits only for the bearer to free up. LOW additionally yields to any waiting HIGH,
+        // so
+        // HIGH never queues behind LOW. The while-loop re-checks after every wakeup, so a wakeup
+        // race can never let a LOW writer slip past a still-waiting HIGH one.
+        if (high) {
+          while (busy && !closed) {
+            available.awaitUninterruptibly();
+          }
+        } else {
+          while ((busy || waitingHigh > 0) && !closed) {
+            available.awaitUninterruptibly();
+          }
+        }
+        if (closed) {
+          // Never grant a slot on a torn-down bearer: fail fast without marking busy, so we cannot
+          // start two concurrent writes into a half-closed bearer during teardown.
+          throw new MuxException("mux egress scheduler closed");
+        }
+        busy = true;
+      } finally {
+        if (high) {
+          waitingHigh--;
+        } else {
+          waitingLow--;
+        }
+      }
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  /**
+   * Release the bearer after a message and wake the waiters so the next holder — a HIGH writer if
+   * any is waiting — is admitted. Safe to call after {@link #shutdown()}.
+   */
+  void end() {
+    lock.lock();
+    try {
+      busy = false;
+      // Wake everyone; each re-checks its own class gate, so a waiting HIGH writer wins the race
+      // against any LOW writer for the freed bearer.
+      available.signalAll();
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  /**
+   * Mark the scheduler closed and wake every parked writer so it fails fast instead of waiting for
+   * a bearer that will never free up (or, for a LOW writer, a HIGH backlog that will never drain).
+   * Idempotent.
+   */
+  void shutdown() {
+    lock.lock();
+    try {
+      closed = true;
+      available.signalAll();
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  // --- Test seams (package-private): observe the internal wait state so a deterministic test can
+  // arrange a known backlog before asserting admission order, without reflection or sleeps.
+
+  /** Whether a writer currently holds the bearer. */
+  boolean busyForTest() {
+    lock.lock();
+    try {
+      return busy;
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  /** Number of HIGH writers currently blocked in {@link #begin}. */
+  int waitingHighForTest() {
+    lock.lock();
+    try {
+      return waitingHigh;
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  /** Number of LOW writers currently blocked in {@link #begin}. */
+  int waitingLowForTest() {
+    lock.lock();
+    try {
+      return waitingLow;
+    } finally {
+      lock.unlock();
+    }
+  }
+}
