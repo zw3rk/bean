@@ -22,7 +22,7 @@
 set -u
 BASE=/Users/angerman/bean
 LEIOS=$BASE/leios
-BUNDLE=$BASE/cardano-bean-160124615-darwin-arm64        # 160124615: dijkstra body-hash canonicalize + adopt-stuck watchdog + veto monitor; keep in SYNC with bean-node.sh leios
+BUNDLE=$BASE/cardano-bean-d10ee5e6d-darwin-arm64        # d10ee5e6d: body-hash ACCEPT-EITHER (verbatim OR definite-rewrite) + watchdog + veto monitor; keep in SYNC with bean-node.sh leios
 JAVA=$BUNDLE/jdk/bin/java
 LIBN=$BUNDLE/lib-native
 KEYS=$BASE/keys-leios
