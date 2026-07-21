@@ -132,6 +132,26 @@ fetch_relay_diffusion_overlay() {  # $1 = net (preview|preprod|leios)
   rm -rf "$mtmp"
 }
 
+# ── #4 intra-swarm diffusion wavefront overlay ────────────────────────────────────────────────────
+# The per-region diffusion wavefront (TipWavefront) is collected SEPARATELY and far less often than a
+# forge — `make relay-tip-wavefront` streams the sparse `📥 [tip-arrival]` log lines off the fleet and
+# writes reports/relay-wavefront/bean-relay-wavefront.csv (ALL nets, one row per block×region). Here
+# we ONLY split that already-collected file per-net into reports/forge-csv/relay-wavefront-<net>.csv
+# (a sibling of forge-metrics-<net>.csv that forge_prepare overlays as the swarm-arrival band, #4).
+# Bare awk — no nix/fly, so the fast render path pays nothing and we never re-run the slow collector
+# inline; RELAY_OVERLAY=0 disables it. Fail-open: an absent/empty source or a net not in the
+# collection simply leaves no per-net file, and forge_prepare omits the band exactly as before.
+WAVEFRONT_SRC="${RELAY_WAVEFRONT_CSV:-$REPO/reports/relay-wavefront/bean-relay-wavefront.csv}"
+split_wavefront_overlay() {  # $1 = net (preview|preprod|leios)
+  local net="$1" out="$CSVD/relay-wavefront-$1.csv"
+  [ "$RELAY_OVERLAY" = 0 ] && return 0
+  [ -s "$WAVEFRONT_SRC" ] || return 0
+  awk -F, -v net="$net" 'NR==1 {print; next} $1==net' "$WAVEFRONT_SRC" >"$out.tmp" 2>/dev/null || {
+    rm -f "$out.tmp"; return 0; }
+  # Keep it only if the split has ≥1 data row (a header-only result ⇒ this net was not in the collection).
+  if [ "$(wc -l <"$out.tmp")" -gt 1 ]; then mv "$out.tmp" "$out"; else rm -f "$out.tmp"; fi
+}
+
 # The LARGE oracle-input CSVs — forge-adoption-ledger-<net>.csv (the SUPERSEDED follow-back tracker,
 # #152 shows it LABELLED unreliable so the old ~0% number is visible but never trusted) and, for leios,
 # forge-adoption-decided-leios.csv (the KleioScan DECIDED verdicts forge_prepare reads so leios blocks
@@ -213,6 +233,7 @@ for NET in preview preprod leios; do
   # render it (gated on $changed, same as the oracle steps below) — a no-op net between forges costs
   # zero extra SSH round-trips. Best-effort; see fetch_relay_diffusion_overlay()'s fail-open contract.
   fetch_relay_diffusion_overlay "$NET"
+  split_wavefront_overlay "$NET"   # #4: per-net intra-swarm wavefront band (cheap local split)
   # FT3 (#166): the on-chain fate + authoritative win-rate steps below are the ONLY slow parts of a
   # regen — each is a per-net oracle sweep (Koios/KleioScan) over the forged blocks, and A4's win-rate
   # generator additionally spins gradle. SKIP_ORACLE bypasses BOTH so the render (make forge-graph,
