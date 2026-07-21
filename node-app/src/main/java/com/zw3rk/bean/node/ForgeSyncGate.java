@@ -348,6 +348,54 @@ public final class ForgeSyncGate {
   }
 
   /**
+   * leios-512 fix #1 (see {@code lode/plan/forge-veto-ahead-on-private-fork.md}): is bean
+   * <b>strictly AHEAD of the network on a private fork</b>? This is the one case every other
+   * forge/fork-choice gate fails open on — {@link #behindNetworkByHeight}, {@link
+   * #onBestValidatedChain} and {@link #caughtUp} all pass when bean is ahead — so once bean pulls
+   * ahead it forges its own chain deeper without limit (the ~512-block leios fork → genesis
+   * resync). It fires only when bean is ahead AND a <em>sustained delivery-drought</em> proves the
+   * network is producing a competing chain bean cannot adopt (those blocks fork below bean's tip
+   * and are dropped, {@code NodeFollower} {@code inOurChain=false}), i.e. bean is deepening a
+   * private fork that will orphan.
+   *
+   * <p>Reuses {@link MultiPeerFollower#networkPartitionSuspected} — the self-forge-excluding #28
+   * delivery-drought detector: {@code delivered} is stamped ONLY by a genuine peer-fetched
+   * adoption, never by a self-forged append. So the legitimate "ahead right after forging a block
+   * the network will adopt" case restamps every block interval and can never accumulate the
+   * ≥7-expected-block deficit; only a real partition (0 peer deliveries across many block intervals
+   * while bean's own forges advance the tip) crosses the bar.
+   *
+   * <p><b>Fail-open:</b> a {@code null} baseline (no delivery yet — fresh boot / devnet), bean not
+   * ahead ({@code ourBlockNo < bestCandidateBlockNo}, which the existing behind/worse gates own),
+   * or zero self-forges since the last delivery (bean is frozen, not deepening a fork) all return
+   * false.
+   *
+   * @param delivered the last genuine peer-delivery stamp ({@link
+   *     MultiPeerFollower#lastNetworkDeliveryStamp()}); {@code null} ⇒ fail open
+   * @param nowMillis wall-clock now (ms)
+   * @param activeSlotsPerSecond the net's active-slot density (0.05 on all live nets)
+   * @return true iff bean is ahead-on-a-private-fork and should stop forging, so the network
+   *     out-grows bean's frozen tip and the existing longest-chain reorg reclaims it
+   */
+  public static boolean aheadOnPrivateFork(
+      long ourBlockNo,
+      long bestCandidateBlockNo,
+      MultiPeerFollower.NetworkDeliveryStamp delivered,
+      long nowMillis,
+      double activeSlotsPerSecond) {
+    if (delivered == null) {
+      return false; // no delivery baseline yet ⇒ fail open
+    }
+    if (ourBlockNo < bestCandidateBlockNo) {
+      return false; // not ahead — the existing BEHIND_NETWORK / ON_WORSE_FORK gates own this
+    }
+    long droughtMillis = nowMillis - delivered.atMillis();
+    long selfForgedInDrought = ourBlockNo - delivered.tipBlockNo();
+    return MultiPeerFollower.networkPartitionSuspected(
+        droughtMillis, selfForgedInDrought, activeSlotsPerSecond);
+  }
+
+  /**
    * #142: whether the producer's <em>legacy chain-level skips</em> (the {@link #caughtUp} caught-up
    * gate and the {@link #onBestValidatedChain} #101 fork-choice gate) govern this slot for the
    * given veto mode.

@@ -983,7 +983,7 @@ public final class MultiPeerFollower {
    * its own solo forges forever. The follow loop reads this stamp to judge the network-delivery
    * DROUGHT independently of tip movement (see the partition-watch block in {@link #follow}).
    */
-  record NetworkDeliveryStamp(long atMillis, long tipBlockNo) {}
+  public record NetworkDeliveryStamp(long atMillis, long tipBlockNo) {}
 
   /**
    * Null until the follow loop bases the drought observation (or the first SWITCHED stamps it).
