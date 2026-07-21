@@ -558,6 +558,25 @@ public final class MultiPeerFollower {
       Long.getLong("cardano.bean.liveness.window.millis", 75_000L);
 
   /**
+   * #28 (Track B) the <b>delivery-drought-while-busy</b> re-diversification window: how long the
+   * adopted tip may stay frozen WHILE the node is busy (a non-empty mempool driving diffusion), NO
+   * peer is ahead by height, AND fresh spare peers are reachable, before the follow forces a
+   * re-diversifying top-up — reaching for the available spares rather than parking idle on the
+   * current (possibly collapsed) set of silent bearers. This is the ingress-side complement of #23:
+   * #23 sheds OUR outbound tx-diffusion load, this refreshes the PEERS. Kept below the #23 shed
+   * window ({@link #LIVENESS_STALL_WINDOW_MILLIS}, 75 s) so the follow reaches for fresh deliverers
+   * before it must shed, and above the health/reconcile cadence so a single quiet tick cannot trip
+   * it. Crucially it is <b>additive only</b> — a top-up that ADDS available spares, never a blunt
+   * {@link #forceReconnectAll()} — and it fires ONLY while spares exist, so it is thrash-safe on a
+   * low-density net where a frozen tip with no peer ahead is a normal inter-block gap (the #177
+   * anti-thrash lesson): it can never tear down a working bearer, and does nothing when there is
+   * nothing to re-diversify to (the genuinely-thin-supply case). Overridable with {@code
+   * -Dcardano.bean.delivery.drought.window.millis}.
+   */
+  static final long STALL_DELIVERY_DROUGHT_MILLIS =
+      Long.getLong("cardano.bean.delivery.drought.window.millis", 45_000L);
+
+  /**
    * #104: a fast background re-select cadence. A dedicated ticker runs {@link
    * #selectAndMaybeSwitch} every {@code SELECTION_TICK_MILLIS} so bean's adopted tip tracks the
    * best validated cross-peer chain CONTINUOUSLY — closing the 1-2 block flush lag (#100) <em>off
@@ -1044,6 +1063,26 @@ public final class MultiPeerFollower {
   /** The current published liveness gauge (null ⇒ never evaluated as stalled). */
   LivenessState livenessState() {
     return livenessState;
+  }
+
+  /**
+   * #28 (Track B) the published <b>delivery-drought</b> state — the queryable gauge external
+   * monitoring reads (mirrors {@link #livenessState()} for the liveness class). {@code null} =
+   * never evaluated; {@code droughty=true} = the follow is in a delivery-drought-while-busy state
+   * (adopted tip frozen, node busy, no peer ahead by height) with fresh spare peers reachable, and
+   * a re-diversifying top-up has been requested; {@code droughty=false} = a prior drought cleared
+   * (recovered / connected to the spares / caught up). Carries the frozen tip version, how many
+   * peers were connected, and how many fresh spares were reachable, so an operator sees whether the
+   * follow collapsed toward a thin bearer set while diversity still existed to reach for.
+   */
+  record DeliveryDroughtState(
+      boolean droughty, long atMillis, long tipVersion, int connectedPeers, int sparePeers) {}
+
+  private volatile DeliveryDroughtState deliveryDroughtState;
+
+  /** The current published delivery-drought gauge (null ⇒ never evaluated). */
+  DeliveryDroughtState deliveryDroughtState() {
+    return deliveryDroughtState;
   }
 
   /**
@@ -2010,6 +2049,76 @@ public final class MultiPeerFollower {
           "🚨 [liveness] tx-diffusion SHED engaged — pausing outbound TxSubmission2 serving until"
               + " the tip advances%n");
     }
+  }
+
+  /**
+   * #28 (Track B) the pure delivery-drought-while-busy gate: bean is following peers ({@code
+   * hasPeers}) and is BUSY (a non-empty mempool driving diffusion) yet NO peer is ahead of us by
+   * height ({@code !peerAhead} — so #177's fast peer-ahead reconnect does not apply) while fresh
+   * spare peers are reachable to connect ({@code spareCount > 0}). This is exactly the follow-stall
+   * dump's state: parked on a thin set of silent bearers with demand present and fresh deliverers
+   * reachable, having collapsed below the health {@code minKeep}. Requiring {@code spareCount > 0}
+   * makes every fire ACTIONABLE — there is somewhere to re-diversify to — and keeps it silent on a
+   * healthy steady state already connected to every available peer, where a frozen tip is a normal
+   * low-density inter-block gap, not a stall (the #177 anti-thrash invariant). Pure, so the
+   * decision is unit-testable.
+   */
+  static boolean deliveryDroughtWhileBusy(
+      boolean hasPeers, boolean busy, boolean peerAhead, int spareCount) {
+    return hasPeers && busy && !peerAhead && spareCount > 0;
+  }
+
+  /**
+   * #28 (Track B) evaluate the delivery-drought-while-busy watchdog once against the live follow
+   * state, publish the gauge, and — on a fresh fire — raise the loud, distinct alarm and signal the
+   * follow loop to force a re-diversifying top-up (reach for the available spares).
+   *
+   * <p><b>The failure class.</b> The adopted tip stops advancing while the node is busy diffusing
+   * (a non-empty mempool) and NO peer is ahead by height, yet fresh spares are reachable — the
+   * follow has collapsed toward a thin set of silent bearers with diversity still available. A live
+   * ~57 tx/s flood left a leios producer following only 2 (of 6–8) peers, both parked on the wire
+   * waiting for deliveries that stopped, while the network advanced ~8 blocks it never saw. NONE of
+   * the existing watchdogs re-diversifies here: #177 keys on a peer being AHEAD (there is none —
+   * the silent bearers' candidate tips are frozen too), and #23 sheds OUR load without touching the
+   * peer set. This is the missing sixth class — the ingress-side complement of #23.
+   *
+   * <p><b>Action: additive top-up only, never a blunt reconnect.</b> On a fire the loop forces the
+   * reconcile top-up NOW so the follow reaches for the available spares within a health tick,
+   * rather than waiting out the reconcile cadence — but it never {@link #forceReconnectAll()}.
+   * Adding a spare can only IMPROVE diversity; it can never tear down a working (or merely quiet)
+   * bearer, so unlike a blunt reconnect it cannot reconnect-thrash on an ordinary low-density
+   * inter-block gap (the #177 lesson). The {@code spareCount > 0} gate in {@link
+   * #deliveryDroughtWhileBusy} makes it fire ONLY when there is something to re-diversify to; on
+   * the genuinely-thin testnet (no spares) it stays silent and takes no action — bean cannot
+   * diversify to peers that do not exist.
+   *
+   * <p>Package-visible so a test can drive it directly with a synthetic clock (the exact pattern
+   * the liveness / adopt-stuck regressions use).
+   *
+   * @param wd the (per-follow) delivery-drought watchdog state machine (a {@link
+   *     FollowStallWatchdog}, reused like #177's fast watchdog)
+   * @param tipVersion the current adopted-tip version ({@code ChainDb.tipVersion()})
+   * @param busy whether the node is under diffusion load (a non-empty mempool)
+   * @param peerAhead whether a peer is ahead of us by height ({@link #peerAheadByHeight})
+   * @param hasPeers whether any follow peer is connected
+   * @param connectedCount the connected follow-peer count (for the gauge/alarm)
+   * @param spareCount the number of reachable fresh spares not currently followed (banned/cooling
+   *     excluded)
+   * @param now current wall-clock millis
+   * @return whether a re-diversifying top-up should be forced this tick
+   */
+  boolean deliveryDroughtTick(
+      FollowStallWatchdog wd,
+      long tipVersion,
+      boolean busy,
+      boolean peerAhead,
+      boolean hasPeers,
+      int connectedCount,
+      int spareCount,
+      long now) {
+    // STUB (RED): the watchdog is not yet wired — the follow neither surfaces the drought nor
+    // re-diversifies. The GREEN commit replaces this with the composed gate + published gauge.
+    return false;
   }
 
   /**
