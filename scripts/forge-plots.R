@@ -264,13 +264,15 @@ forge_provenance_plot <- function(provs, labels) {
 # the same console summaries the single-network script (and its golden test) expect;
 # the aggregator passes verbose=FALSE to keep multi-network runs quiet.
 forge_prepare <- function(csv, dcsv = NULL, ocsv = NULL, rcsv = NULL, rdcsv = NULL,
-                          pcsv = NULL, sdcsv = NULL, timeline_n = NULL, verbose = TRUE) {
+                          wcsv = NULL, pcsv = NULL, sdcsv = NULL, timeline_n = NULL,
+                          verbose = TRUE) {
   if (is.null(dcsv)) dcsv <- sub("forge-metrics", "forge-diffusion", csv)
   if (is.null(ocsv)) ocsv <- sub("forge-metrics", "forge-outcomes", csv)
   if (is.null(rcsv)) rcsv <- sub("forge-metrics", "forge-restarts", csv)
   # #99: the RELAY fan-out diffusion CSV (relay-diffusion-<net>.csv), written by the fly relay's
   # RelayDiffusionRecorder. Optional + data-driven — absent ⇒ the timeline is exactly as before.
   if (is.null(rdcsv)) rdcsv <- sub("forge-metrics", "relay-diffusion", csv)
+  if (is.null(wcsv)) wcsv <- sub("forge-metrics", "relay-wavefront", csv)  # #4 intra-swarm wavefront
   # #170 (Lat-2): the per-PULL detail sibling (forge-pull-detail-<net>.csv) — who pulled each forged
   # block, the RTT to them (from the shared KeepAlive tracker), and the path (relay|ext|swarm).
   # Optional + data-driven: absent ⇒ the timeline is exactly as before (we simply don't annotate the
@@ -645,6 +647,7 @@ forge_prepare <- function(csv, dcsv = NULL, ocsv = NULL, rcsv = NULL, rdcsv = NU
   prop_pts <- NULL
   prop_line <- NULL
   relay_pts <- NULL     # #99: the relay fan-out announce + external/swarm pulls, on the SAME axis
+  wave_pts <- NULL      # #4: per-region intra-swarm diffusion arrivals (the wavefront), same axis
   pull_first <- NULL    # #170: per-block FIRST-pull identity annotation (who + RTT + path)
   xmax_data <- max(stage_dur$end)
   if (file.exists(dcsv)) {
@@ -775,6 +778,37 @@ forge_prepare <- function(csv, dcsv = NULL, ocsv = NULL, rcsv = NULL, rdcsv = NU
                                    "%d with a swarm pull (median forge→relay-follow %.0f ms)\n"),
                             nrow(rj), basename(rdcsv), ne, ni, median(skew_ms, na.rm = TRUE)))
               }
+            }
+          }
+        }
+      }
+
+      # ── intra-swarm diffusion wavefront overlay (#4) ────────────────────────────────────────────
+      # relay-wavefront-<net>.csv (TipWavefront): one row per (block, relay region) with the ABSOLUTE
+      # epoch-ms that region ADOPTED the block — the block spreading across the swarm. Joined to this
+      # network's forge blocks by the 8-hex hash PREFIX the wavefront carries (hash8), each arrival
+      # normalized to its block's forge instant. Draws the per-region diffusion band to the right of
+      # the relay first-seen. Optional-safe: absent file / no prefix match ⇒ no change.
+      if (file.exists(wcsv) && "hash" %in% names(d)) {
+        wf <- tryCatch(read.csv(wcsv, stringsAsFactors = FALSE, fill = TRUE), error = function(e) NULL)
+        if (!is.null(wf) && nrow(wf) > 0 && all(c("hash", "arrival_ms_abs") %in% names(wf))) {
+          fb <- d %>% select(hash, row, total_ms, forged_iso) %>% distinct(hash, .keep_all = TRUE)
+          fb$hash8 <- substr(as.character(fb$hash), 1, 8)
+          wf$hash8 <- substr(as.character(wf$hash), 1, 8)
+          wj <- merge(wf, fb, by = "hash8")
+          if (nrow(wj) > 0) {
+            fe <- as.POSIXct(wj$forged_iso, format = "%Y-%m-%dT%H:%M:%OS", tz = "UTC")
+            forged_ms <- as.numeric(fe) * 1000                      # forge instant, epoch ms
+            arr <- suppressWarnings(as.numeric(wj$arrival_ms_abs))  # region adoption, epoch ms
+            relx <- wj$total_ms + (arr - forged_ms)                 # region arrival on the ms axis
+            ok <- is.finite(relx)
+            if (any(ok)) {
+              wave_pts <- data.frame(row = wj$row[ok], x = pmax(FLOOR, relx[ok]),
+                                     event = "swarm_arrival", stringsAsFactors = FALSE)
+              xmax_data <- max(xmax_data, max(wave_pts$x))
+              if (verbose) cat(sprintf(
+                "\nswarm wavefront: %d region-arrival(s) across %d forged block(s) from %s\n",
+                nrow(wave_pts), length(unique(wj$row)), basename(wcsv)))
             }
           }
         }
@@ -941,7 +975,7 @@ forge_prepare <- function(csv, dcsv = NULL, ocsv = NULL, rcsv = NULL, rdcsv = NU
     land_rate = land_rate, roll_frac = roll_frac,
     restarts = restarts, running_version = running_version,
     outc = outc, stage_dur = stage_dur, prop_pts = prop_pts, prop_line = prop_line,
-    relay_pts = relay_pts, pull_first = pull_first,
+    relay_pts = relay_pts, wave_pts = wave_pts, pull_first = pull_first,
     pool_lab = pool_lab, row_ylab = row_ylab, fullness_headline = fullness_headline,
     fill_lab = fill_lab,
     xmax_data = xmax_data, x_breaks = x_breaks, x_labels = x_labels,
@@ -1099,16 +1133,18 @@ forge_timeline_plot <- function(P, title, subtitle = P$land_rate, legends = TRUE
   # left→right the eye follows forge → direct-diffusion → relay-fanout → external pull.
   allpp <- P$prop_pts
   if (!is.null(P$relay_pts)) allpp <- bind_rows(allpp, P$relay_pts)
+  if (!is.null(P$wave_pts)) allpp <- bind_rows(allpp, P$wave_pts)
   if (!is.null(allpp) && nrow(allpp) > 0) {
     all_vals <- c(announce = 18, pull = 8,
                   relay_announce = 5, relay_announce_int = 2, relay_announce_ext = 6,
-                  relay_pull_int = 3, relay_pull_ext = 4)
+                  relay_pull_int = 3, relay_pull_ext = 4, swarm_arrival = 20)
     all_labs <- c(announce = "announce (header out)", pull = "pull (peer fetched)",
                   relay_announce = "relay announce",
                   relay_announce_int = "relay → swarm announce",
                   relay_announce_ext = "relay → external announce",
                   relay_pull_int = "relay → swarm pull",
-                  relay_pull_ext = "relay → external pull")
+                  relay_pull_ext = "relay → external pull",
+                  swarm_arrival = "swarm arrival (per region)")
     # Only carry the relay levels in the legend when there IS relay data — so a relay-free figure's
     # "propagation" legend stays exactly the two producer shapes it always was.
     # Colour by ORIGIN: producer-direct (announce, pull) black; relay/swarm-mediated (the relay_*
@@ -1117,14 +1153,17 @@ forge_timeline_plot <- function(P, title, subtitle = P$land_rate, legends = TRUE
     event_cols <- c(announce = DIRECT_MARKER_COLOUR, pull = DIRECT_MARKER_COLOUR,
                     relay_announce = SWARM_MARKER_COLOUR,
                     relay_announce_int = SWARM_MARKER_COLOUR, relay_announce_ext = SWARM_MARKER_COLOUR,
-                    relay_pull_int = SWARM_MARKER_COLOUR, relay_pull_ext = SWARM_MARKER_COLOUR)
+                    relay_pull_int = SWARM_MARKER_COLOUR, relay_pull_ext = SWARM_MARKER_COLOUR,
+                    swarm_arrival = SWARM_MARKER_COLOUR)
     # Only the event types that actually occur — so the legend never lists an empty key (a new relay
     # CSV carries the int/ext announce split but not the legacy relay_announce, and vice-versa).
     present <- unique(as.character(allpp$event))
     lvls <- names(all_vals)[names(all_vals) %in% present]
     allpp$event <- factor(as.character(allpp$event), levels = lvls)
     direct_pp <- allpp[as.character(allpp$event) %in% c("announce", "pull"), , drop = FALSE]
-    swarm_pp <- allpp[!as.character(allpp$event) %in% c("announce", "pull"), , drop = FALSE]
+    wave_pp <- allpp[as.character(allpp$event) == "swarm_arrival", , drop = FALSE]
+    swarm_pp <- allpp[!as.character(allpp$event) %in% c("announce", "pull", "swarm_arrival"),
+                      , drop = FALSE]
     if (nrow(direct_pp) > 0)
       pA <- pA + geom_point(
         data = direct_pp, aes(x = x, y = row, shape = event),
@@ -1133,6 +1172,13 @@ forge_timeline_plot <- function(P, title, subtitle = P$land_rate, legends = TRUE
       pA <- pA + geom_point(
         data = swarm_pp, aes(x = x, y = row, shape = event),
         inherit.aes = FALSE, colour = SWARM_MARKER_COLOUR, size = 1.9, stroke = 0.55)
+    # The wavefront is up to one dot PER RELAY REGION per block — draw it smaller + semi-transparent so
+    # the per-block cluster reads as a diffusion "band" (how far the block spread across the swarm)
+    # without swamping the first-event markers above.
+    if (nrow(wave_pp) > 0)
+      pA <- pA + geom_point(
+        data = wave_pp, aes(x = x, y = row, shape = event),
+        inherit.aes = FALSE, colour = SWARM_MARKER_COLOUR, size = 1.05, stroke = 0, alpha = 0.55)
     pA <- pA +
       scale_shape_manual(
         values = all_vals[lvls], breaks = lvls, drop = FALSE, name = "propagation",
