@@ -114,6 +114,18 @@ path_colors <- c(relay = "#009E73", both = "#CC79A7", direct = "#0072B2",
 path_labels <- c(relay = "relay-egress", both = "relay + direct", direct = "direct-peer",
                  none = "no recorded path", unknown = "unknown (pre-A1 CSV)")
 
+# ── direct-vs-swarm propagation marker colours (relay overlay #99, colour split) ──
+# The Panel-A propagation markers split by the ORIGIN of each diffusion event: the producer's OWN
+# direct announce/pull to its peers (BLACK) vs anything the fly RELAY SWARM carried — the relay's
+# announce and the external/swarm pulls off it (ORANGE). So the eye separates "we reached the network
+# directly" from "the swarm carried it," left→right along the same slot-relative axis. These are two
+# FIXED colours, not a colour SCALE: the sole scale_colour_manual is the on-chain fate legend (one
+# colour scale per ggplot), so the markers are drawn as two fixed-colour layers and the shared shape
+# legend keys are tinted to match via override.aes.
+DIRECT_MARKER_COLOUR <- "#000000"  # producer-direct announce/pull
+SWARM_MARKER_COLOUR  <- "#E8600C"  # relay/swarm-mediated announce + pulls (a deep orange, distinct
+                                   # from the pale "orange" 100 ms guide vline)
+
 # ── pool → ticker map ─────────────────────────────────────────────────────────
 # The forge-metrics `pool` column is the first 16 hex of the pool's COLD verification key (what
 # ProducerService writes). scripts/pool-tickers.csv is a small DERIVED, PUBLIC lookup — pool_id_hex
@@ -1087,15 +1099,29 @@ forge_timeline_plot <- function(P, title, subtitle = P$land_rate, legends = TRUE
                   relay_pull_int = "relay → swarm pull")
     # Only carry the relay levels in the legend when there IS relay data — so a relay-free figure's
     # "propagation" legend stays exactly the two producer shapes it always was.
+    # Colour by ORIGIN: producer-direct (announce, pull) black; relay/swarm-mediated (the relay_*
+    # events) orange. See DIRECT_MARKER_COLOUR / SWARM_MARKER_COLOUR — two fixed-colour layers, so we
+    # never add a second scale_colour (already claimed by the on-chain fate legend).
+    event_cols <- c(announce = DIRECT_MARKER_COLOUR, pull = DIRECT_MARKER_COLOUR,
+                    relay_announce = SWARM_MARKER_COLOUR, relay_pull_ext = SWARM_MARKER_COLOUR,
+                    relay_pull_int = SWARM_MARKER_COLOUR)
     lvls <- if (is.null(P$relay_pts)) c("announce", "pull") else names(all_vals)
     allpp$event <- factor(as.character(allpp$event), levels = lvls)
+    direct_pp <- allpp[as.character(allpp$event) %in% c("announce", "pull"), , drop = FALSE]
+    swarm_pp <- allpp[!as.character(allpp$event) %in% c("announce", "pull"), , drop = FALSE]
+    if (nrow(direct_pp) > 0)
+      pA <- pA + geom_point(
+        data = direct_pp, aes(x = x, y = row, shape = event),
+        inherit.aes = FALSE, colour = DIRECT_MARKER_COLOUR, size = 1.9, stroke = 0.55)
+    if (nrow(swarm_pp) > 0)
+      pA <- pA + geom_point(
+        data = swarm_pp, aes(x = x, y = row, shape = event),
+        inherit.aes = FALSE, colour = SWARM_MARKER_COLOUR, size = 1.9, stroke = 0.55)
     pA <- pA +
-      geom_point(
-        data = allpp, aes(x = x, y = row, shape = event),
-        inherit.aes = FALSE, colour = "#000000", size = 1.9, stroke = 0.55) +
       scale_shape_manual(
         values = all_vals[lvls], breaks = lvls, drop = FALSE, name = "propagation",
-        labels = all_labs[lvls])
+        labels = all_labs[lvls],
+        guide = guide_legend(override.aes = list(colour = unname(event_cols[lvls]))))
   }
   # #170: annotate the first pull of each forged block with WHO pulled it + the RTT + the path
   # ("<path> <peer> @ <rtt>ms"), sitting just above the first pull dot. Optional-safe: present only
