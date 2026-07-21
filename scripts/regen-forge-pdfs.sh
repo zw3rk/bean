@@ -42,6 +42,13 @@ FORCE="${FORCE:-}"
 # authoritative verdicts (refresh them deliberately with `make forge-winrate`). WINRATE=0 is an alias.
 SKIP_ORACLE="${SKIP_ORACLE:-}"
 [ "${WINRATE:-}" = 0 ] && SKIP_ORACLE=1
+# #99/#174-style relay fan-out diffusion overlay: pull each `bean-relays` machine's OWN
+# /data/relay-diffusion-<net>.csv and fold them (scripts/relay-diffusion-merge.py) into ONE
+# fleet-normalized reports/forge-csv/relay-diffusion-<net>.csv, which forge-plots.R already reads as
+# an optional sibling of forge-metrics-<net>.csv (no R-side change needed). RELAY_OVERLAY=0 disables
+# it entirely (e.g. if the SSH round-trips prove too chatty for the launchd cadence). See
+# fetch_relay_diffusion_overlay() below for the fail-open contract.
+RELAY_OVERLAY="${RELAY_OVERLAY:-1}"
 mkdir -p "$STG" "$OUT"
 # launchd runs with a bare PATH — make nix + ssh reachable. id_rsa (no 1Password prompt) so it runs
 # unattended. FORGE_PATH_PREPEND (empty by default) lets an offline test inject stub tools ahead of the
@@ -63,6 +70,67 @@ SCP=(scp -q -o IdentityAgent=none -o ConnectTimeout=8)
 "${SCP[@]}" "$HOST:forge-metrics-preprod.csv"      "$HOST:forge-diffusion-preprod.csv"      "$HOST:forge-restarts-preprod.csv"      "$HOST:forge-run-preprod.csv"      "$HOST:forge-stage-detail-preprod.csv"      "$STG/" 2>/dev/null || true
 # leios CSVs live in ~/bean/leios/ (the 3rd producer, magic-164).
 "${SCP[@]}" "$HOST:bean/leios/forge-metrics-leios.csv" "$HOST:bean/leios/forge-diffusion-leios.csv" "$HOST:bean/leios/forge-restarts-leios.csv" "$HOST:bean/leios/forge-run-leios.csv" "$HOST:bean/leios/forge-stage-detail-leios.csv" "$STG/" 2>/dev/null || true
+
+# ── #99/#174: OPTIONAL relay fan-out diffusion overlay (fly `bean-relays`, unlike the darwin-2 scp
+# above which is a plain file copy) ──────────────────────────────────────────────────────────────
+# Each fly `bean-relays` machine in the `relays` process group writes its OWN
+# /data/relay-diffusion-<net>.csv (RelayDiffusionRecorder). scripts/relay-diffusion-merge.py folds
+# every machine's file into ONE fleet-normalized CSV per net, dropped at
+# $CSVD/relay-diffusion-<net>.csv — forge-plots.R (forge_prepare's `rdcsv`) already derives that exact
+# path as a sibling of forge-metrics-<net>.csv and overlays it when present (#99), so no R-side wiring
+# is needed here, only the file. Machine discovery mirrors scripts/relay-reach-sample.sh: `fly machines
+# list --json`, filtered to the `relays` process group. The fly app is `bean-relays`; the nix shell
+# providing flyctl is `nix develop --accept-flake-config .#sentry-fly -c` (cloud/relay-fly/README.md).
+#
+# FAIL-OPEN CONTRACT (this is decoration, never a render dependency): fly/nix unreachable, zero started
+# machines, a hung/unreachable machine, or an empty per-machine CSV are ALL swallowed with a stderr
+# warning — the render below proceeds regardless, exactly as it always has when relay-diffusion-<net>.csv
+# is simply absent. A partial fetch (some machines answered, some didn't) still merges and writes
+# whatever was collected; a total fetch failure leaves any prior cached overlay file untouched rather
+# than deleting it (a stale overlay is preferred over a missing one — forge_prepare shows what's there).
+RELAY_MACHINES=""  # discovered lazily (once per run, not once per net) by relay_overlay_machines
+relay_overlay_machines() {
+  [ -n "$RELAY_MACHINES" ] && return 0
+  RELAY_MACHINES="$(nix develop --accept-flake-config .#sentry-fly -c \
+      fly machines list --json -a "${RELAY_OVERLAY_APP:-bean-relays}" 2>/dev/null |
+    sed -n '/^\[/,$p' |
+    jq -r '.[] | select(.config.metadata.fly_process_group=="relays" and .state=="started") | .id' 2>/dev/null |
+    tr '\n' ' ')"
+}
+fetch_relay_diffusion_overlay() {  # $1 = net (preview|preprod|leios)
+  local net="$1" mtmp merged got_any=""
+  [ "$RELAY_OVERLAY" = 0 ] && return 0
+  relay_overlay_machines
+  if [ -z "$RELAY_MACHINES" ]; then
+    echo "  ($net relay-diffusion overlay: no bean-relays machines discovered — fly unavailable, or 0 started; skipping)" >&2
+    return 0
+  fi
+  mtmp="$(mktemp -d)"
+  for m in $RELAY_MACHINES; do
+    if nix develop --accept-flake-config .#sentry-fly -c \
+         fly ssh console -a "${RELAY_OVERLAY_APP:-bean-relays}" --machine "$m" \
+         -C "cat /data/relay-diffusion-$net.csv" 2>/dev/null >"$mtmp/$m.csv" \
+       && [ -s "$mtmp/$m.csv" ]; then
+      got_any=1
+    else
+      rm -f "$mtmp/$m.csv"  # machine down / no such net / empty file — just not a contributor
+    fi
+  done
+  if [ -z "$got_any" ]; then
+    echo "  ($net relay-diffusion overlay: no machine served a non-empty CSV — skipping)" >&2
+    rm -rf "$mtmp"; return 0
+  fi
+  merged="$CSVD/relay-diffusion-$net.csv"
+  # python3 runs BARE (no nix): it's pure stdlib and macOS/darwin-2's system python3 is always on the
+  # bare PATH exported above, so the merge needs no nix shell of its own.
+  if python3 "$REPO/scripts/relay-diffusion-merge.py" "$mtmp"/*.csv --out "$merged.tmp" 2>/dev/null; then
+    mv "$merged.tmp" "$merged"
+  else
+    echo "  ($net relay-diffusion overlay: merge step failed — leaving any prior overlay in place)" >&2
+    rm -f "$merged.tmp"
+  fi
+  rm -rf "$mtmp"
+}
 
 # The LARGE oracle-input CSVs — forge-adoption-ledger-<net>.csv (the SUPERSEDED follow-back tracker,
 # #152 shows it LABELLED unreliable so the old ~0% number is visible but never trusted) and, for leios,
@@ -141,6 +209,10 @@ for NET in preview preprod leios; do
   # #152: the superseded follow-back ledger (shown, labelled unreliable). A change is a real change.
   [ -s "$sLED" ] && { cmp -s "$sLED" "$LED" 2>/dev/null || { changed=1; csv_changed=1; }; cp "$sLED" "$LED"; }
   [ -n "$changed" ] || continue
+  # #99/#174: refresh this net's relay fan-out diffusion overlay only when we're actually about to
+  # render it (gated on $changed, same as the oracle steps below) — a no-op net between forges costs
+  # zero extra SSH round-trips. Best-effort; see fetch_relay_diffusion_overlay()'s fail-open contract.
+  fetch_relay_diffusion_overlay "$NET"
   # FT3 (#166): the on-chain fate + authoritative win-rate steps below are the ONLY slow parts of a
   # regen — each is a per-net oracle sweep (Koios/KleioScan) over the forged blocks, and A4's win-rate
   # generator additionally spins gradle. SKIP_ORACLE bypasses BOTH so the render (make forge-graph,
