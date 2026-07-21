@@ -107,9 +107,14 @@ fetch_relay_diffusion_overlay() {  # $1 = net (preview|preprod|leios)
   fi
   mtmp="$(mktemp -d)"
   for m in $RELAY_MACHINES; do
+    # The `.#sentry-fly -c …` nix shell prints its banner to STDOUT before the command output, so a
+    # header-anchored sed keeps only the CSV (from its `first_seen_iso,` header onward) — else the
+    # banner is captured as the first line and the merge misparses every column into a header-only
+    # result (the overlay silently shows nothing). Discovery already strips it the same way (sed '^[').
     if nix develop --accept-flake-config .#sentry-fly -c \
          fly ssh console -a "${RELAY_OVERLAY_APP:-bean-relays}" --machine "$m" \
-         -C "cat /data/relay-diffusion-$net.csv" 2>/dev/null >"$mtmp/$m.csv" \
+         -C "cat /data/relay-diffusion-$net.csv" 2>/dev/null \
+         | sed -n '/^first_seen_iso,/,$p' >"$mtmp/$m.csv" \
        && [ -s "$mtmp/$m.csv" ]; then
       got_any=1
     else

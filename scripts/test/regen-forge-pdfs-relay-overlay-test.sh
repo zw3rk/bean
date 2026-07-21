@@ -71,7 +71,10 @@ case "\$*" in
     cstr="\${argv[last]}"                                    # the -C "cat /data/relay-diffusion-<net>.csv" string
     net="\$(printf '%s' "\$cstr" | sed -n 's#.*relay-diffusion-\([a-zA-Z0-9]*\)\.csv.*#\1#p')"
     f="$fix/machine-\${m}-\${net}.csv"
-    [ -f "\$f" ] && cat "\$f"
+    # Emit the sentry-fly nix-shell banner FIRST on stdout (as the real \`.#sentry-fly -c\` wrapper
+    # does), so this test exercises the header-anchored banner strip the fetch must apply — without it
+    # the banner lands as the CSV's first line and the merge misparses every column (header-only out).
+    [ -f "\$f" ] && { echo "sentry-fly  ·  flyctl fly vX.Y (stub banner)"; cat "\$f"; }
     ;;
 esac
 exit 0
