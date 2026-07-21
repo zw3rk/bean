@@ -18,11 +18,11 @@
 # multi-peer follow now ADVANCES on Dijkstra + keeps the tip CURRENT (watchdog + fast-evict + pipeline +
 # #171 self-abandon + #110 k-guard). Plus --relay (below): pushes RBs to the 6-region fly relay for
 # PeerSharing + diffusion. --target kept (magic-164 + process marker). Resume-safe (0 storage change).
-# ROLLBACK: BUNDLE→cardano-bean-00e17ec4b + drop --peers (single-peer watchdog; multi-peer froze on Dijkstra).
+# ROLLBACK: BUNDLE→cardano-bean-d10ee5e6d (last known-good, pre-anti-wedge — body-hash accept-either + following live).
 set -u
 BASE=/Users/angerman/bean
 LEIOS=$BASE/leios
-BUNDLE=$BASE/cardano-bean-d10ee5e6d-darwin-arm64        # d10ee5e6d: body-hash ACCEPT-EITHER (verbatim OR definite-rewrite) + watchdog + veto monitor; keep in SYNC with bean-node.sh leios
+BUNDLE=$BASE/cardano-bean-57c9fd735-darwin-arm64        # 57c9fd735: anti-wedge stack (#20 consensus-carrier isolation + #21 mux priority + #22 lock-free mempool snapshot + #23 liveness watchdog/shed + #24 v16 handshake + #25 serve-fidelity) on top of d10ee5e6d body-hash accept-either; keep in SYNC with bean-node.sh leios
 JAVA=$BUNDLE/jdk/bin/java
 LIBN=$BUNDLE/lib-native
 KEYS=$BASE/keys-leios

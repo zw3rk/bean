@@ -82,7 +82,7 @@ case "$NET" in
   leios)
     # leios-supervisor.sh is the LIVE launcher (it owns the Musashi genesis-refresh); keep this case in
     # SYNC with it (bundle + --protocol-major) so a bean-node.sh-launched leios never reverts the config.
-    BUNDLE=$BASE/cardano-bean-b2f3930e1-darwin-arm64                    # lockstep (master+handshake-arity5): 7dd711669 + arity-5 tolerance (was 0f407fc5d): all LF-1..9 + σ-4 EbTxStore + EB-aware boot re-fold + Dijkstra codecs (0f407fc5d ⊆ this) PLUS the 2026-07-13 deep-review RV0 (FORGE-2/7/10, DIFF-2, RELAY-9) + RV1 (FOLLOW-1..5, DIFF-1, RELAY-1..4). All 3 producers now lockstep on ONE bundle.
+    BUNDLE=$BASE/cardano-bean-57c9fd735-darwin-arm64                    # leios anti-wedge (#20-#25) — SYNC w/ leios-supervisor.sh (the live leios launcher). preview/preprod stay on b2f3930e1 until this validates on leios.
     cd "$BASE/leios" || exit 1                                          # db → ~/bean/leios/db/leios
     NET_JVM=(-Dcardano.bean.leios.eb.enforce=true)                      # M9.2 Gate-B enforce (leios only; park→monitor fallback guards the wedge) — SYNC w/ leios-supervisor.sh
     rm -f "$BASE/leios/db/leios/node.socket" 2>/dev/null || true
