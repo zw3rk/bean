@@ -253,6 +253,12 @@ final class ProducerWiring {
     if (mempool == null) {
       return List.of();
     }
+    // T22: read the mempool LOCK-FREE for block/EB building. Both the forge-safety gate
+    // (isFullValidationEnabled) and the tx-set read (forgeSnapshot) are lock-free volatile reads,
+    // so this build-read never takes the mempool monitor and can never starve behind an
+    // ingest/diffusion writer holding it for per-tx Ed25519/phase-2 validation — the ~50 tx/s
+    // flood that previously wedged the forge. The returned list is an immutable point-in-time
+    // snapshot; see Mempool#forgeSnapshot.
     if (!mempool.isFullValidationEnabled()) {
       if (warnedRelaxed == null || warnedRelaxed.compareAndSet(false, true)) {
         System.err.println(
@@ -261,7 +267,7 @@ final class ProducerWiring {
       }
       return List.of();
     }
-    return mempool.snapshot();
+    return mempool.forgeSnapshot();
   }
 
   static long extraBodyBytesForForge(
