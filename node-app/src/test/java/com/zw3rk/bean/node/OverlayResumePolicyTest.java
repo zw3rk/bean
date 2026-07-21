@@ -61,6 +61,27 @@ class OverlayResumePolicyTest {
   }
 
   @Test
+  void resumesTheOverlayForAProducerWhenAValidatedLedgerCheckpointIsPresent() {
+    // #157 WP-C: with a validated LedgerCheckpoint at the overlay's resumed point, σ+gov+η resume
+    // in
+    // lockstep with the overlay — so a producer (ledger tracker active) may resume rather than
+    // fresh-fold. Without it (4th arg false) the same inputs still fresh-fold (the desync guard).
+    assertEquals(
+        RESUME_FROM_CHECKPOINT,
+        OverlayResumePolicy.decide(true, p(115_600_000), p(115_149_360), true),
+        "a validated #157 checkpoint lets a producer resume the overlay in lockstep with σ");
+    assertEquals(
+        FRESH_FOLD_FROM_SNAPSHOT,
+        OverlayResumePolicy.decide(true, p(115_600_000), p(115_149_360), false),
+        "no validated checkpoint: a producer still fresh-folds (the #157 desync guard)");
+    // The checkpoint flag cannot conjure a resume when the overlay is not even ahead of the base.
+    assertEquals(
+        FRESH_FOLD_FROM_SNAPSHOT,
+        OverlayResumePolicy.decide(true, p(115_149_360), p(115_149_360), true),
+        "overlay == base: still a fresh fold even with a checkpoint present");
+  }
+
+  @Test
   void freshFoldsWhenOverlayNotAheadOfSnapshot() {
     // Overlay at the snapshot (fresh start) — nothing to resume, fold forward from the base.
     assertEquals(

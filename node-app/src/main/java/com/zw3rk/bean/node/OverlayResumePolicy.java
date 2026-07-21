@@ -31,10 +31,12 @@ import com.zw3rk.bean.ledger.conway.LedgerPoint;
  * large mid-history de-delegation) is missing from σ, so the per-pool stake threshold is wrong and
  * leadership false-rejects canonical blocks — the multi-peer follow wedge (#149).
  *
- * <p>Therefore: resume the overlay <b>only</b> when no ledger tracker is active (a pure relay, with
- * no σ to desync); otherwise fresh-fold the UTxO and the ledger state together from the snapshot so
- * they stay at the same point. (A future refinement persists the ledger state alongside the overlay
- * to restore the fast resume for producers too — tracked separately.)
+ * <p>Therefore: resume the overlay when no ledger tracker is active (a pure relay, with no σ to
+ * desync) <b>or</b> a #157 {@code LedgerCheckpoint} lets σ + governance + η resume in lockstep with
+ * the overlay at the same point ({@code validatedLedgerCheckpoint}); otherwise fresh-fold the UTxO
+ * and the ledger state together from the snapshot so they stay at the same point. The checkpoint
+ * path is the "persist the ledger state alongside the overlay" refinement — implemented in WP-C
+ * ({@code LedgerCheckpointResume} validates the four-way consistency before this flag is set true).
  */
 public final class OverlayResumePolicy {
 
@@ -51,16 +53,31 @@ public final class OverlayResumePolicy {
     FRESH_FOLD_FROM_SNAPSHOT
   }
 
+  /** Back-compat 3-arg form: no #157 ledger checkpoint present (the pre-#157 behaviour). */
+  public static Start decide(
+      boolean ledgerTrackerActive, LedgerPoint overlayPoint, LedgerPoint basePoint) {
+    return decide(ledgerTrackerActive, overlayPoint, basePoint, false);
+  }
+
   /**
    * @param ledgerTrackerActive whether a live ledger state tracker (σ / leadership / epoch state)
    *     will be built — i.e. the snapshot carries ledger state and we run the producer/validating
-   *     path. Its delegation/reward state is snapshot-seeded and fold-advanced, and not persisted.
+   *     path. Its delegation/reward state is snapshot-seeded and fold-advanced.
    * @param overlayPoint the overlay's resumed checkpoint point, or {@code null} if none.
    * @param basePoint the snapshot's point, or {@code null} without a snapshot.
+   * @param validatedLedgerCheckpoint whether a #157 {@link
+   *     com.zw3rk.bean.node.checkpoint.LedgerCheckpointResume#validate validated} ledger
+   *     checkpoint is present <b>at the overlay's resumed point</b> — i.e. σ + governance + η are
+   *     ALL resumable at exactly that point too. When true, resuming the overlay no longer desyncs
+   *     σ (it is resumed in lockstep), so a producer may resume the overlay instead of
+   *     fresh-folding.
    * @return whether to resume the overlay or fresh-fold from the snapshot.
    */
   public static Start decide(
-      boolean ledgerTrackerActive, LedgerPoint overlayPoint, LedgerPoint basePoint) {
+      boolean ledgerTrackerActive,
+      LedgerPoint overlayPoint,
+      LedgerPoint basePoint,
+      boolean validatedLedgerCheckpoint) {
     boolean ahead =
         overlayPoint != null
             && basePoint != null
@@ -69,8 +86,13 @@ public final class OverlayResumePolicy {
     if (!ahead) {
       return Start.FRESH_FOLD_FROM_SNAPSHOT; // nothing ahead to resume — fold forward from the base
     }
-    // Overlay is ahead: resuming it is safe only without a ledger tracker (pure relay). With a
-    // tracker, the un-persisted σ state would stay at the snapshot epoch → desync → false-rejects.
-    return ledgerTrackerActive ? Start.FRESH_FOLD_FROM_SNAPSHOT : Start.RESUME_FROM_CHECKPOINT;
+    // Overlay is ahead. Resuming it is safe when EITHER no ledger tracker runs (a pure relay, no σ
+    // to desync) OR a validated #157 checkpoint lets σ+gov+η resume in lockstep with the overlay at
+    // the same point. Without one, the un-persisted σ would stay at the snapshot epoch → desync →
+    // false-rejects (the #149 wedge) — so a producer must fresh-fold.
+    if (!ledgerTrackerActive || validatedLedgerCheckpoint) {
+      return Start.RESUME_FROM_CHECKPOINT;
+    }
+    return Start.FRESH_FOLD_FROM_SNAPSHOT;
   }
 }
