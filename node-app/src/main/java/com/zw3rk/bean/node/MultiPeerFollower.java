@@ -1351,22 +1351,37 @@ public final class MultiPeerFollower {
    * slot boundary by a chain switch. Cheap no-op when already on the best chain. Exits when {@code
    * running} goes false. Best-effort: a transient selection error never kills the ticker — but
    * FOLLOW-11 makes such an error visible (counted + a throttled stderr line) instead of swallowed.
+   *
+   * <p>#20 carrier isolation: this ticker is the continuous driver of block ADOPTION + ledger
+   * VALIDATION ({@link #selectAndMaybeSwitch} → the reorg's {@code sink.applyBlock}) — CPU-bound
+   * consensus work the whole node's liveness depends on. It therefore runs on a DEDICATED PLATFORM
+   * thread (via {@link ConsensusScheduler}), not a virtual one, so a tx-diffusion flood that
+   * saturates the virtual-thread carrier pool can never starve it of carrier time and freeze the
+   * adopted tip. This mirrors the block-producer loop, which is on a dedicated platform thread for
+   * the same reason (#65/#104). The ticker does no direct blocking socket I/O — its reorg body
+   * fetch is offloaded to a virtual-thread pool under a hard time budget ({@link #withinBudget} /
+   * #REORG_FETCH_POOL), so the dedicated carrier is never tied up on a hung read (it only ever
+   * parks on that bounded {@code Future.get}). See {@link ConsensusScheduler} for the full
+   * rationale.
+   *
+   * <p>Package-visible so the wiring test can assert the ticker really is a platform thread (the
+   * carrier-isolation guarantee), the same "expose the seam for a unit test" convention {@link
+   * #runSelectionTick} uses.
    */
-  private Thread startSelectionTicker(BooleanSupplier running) {
-    return Thread.ofVirtual()
-        .name("chain-select")
-        .start(
-            () -> {
-              while (running.getAsBoolean()) {
-                runSelectionTick(this::selectAndMaybeSwitch);
-                try {
-                  Thread.sleep(SELECTION_TICK_MILLIS);
-                } catch (InterruptedException ie) {
-                  Thread.currentThread().interrupt();
-                  return;
-                }
-              }
-            });
+  Thread startSelectionTicker(BooleanSupplier running) {
+    return ConsensusScheduler.startDedicatedLoop(
+        "chain-select",
+        () -> {
+          while (running.getAsBoolean()) {
+            runSelectionTick(this::selectAndMaybeSwitch);
+            try {
+              Thread.sleep(SELECTION_TICK_MILLIS);
+            } catch (InterruptedException ie) {
+              Thread.currentThread().interrupt();
+              return;
+            }
+          }
+        });
   }
 
   /**
