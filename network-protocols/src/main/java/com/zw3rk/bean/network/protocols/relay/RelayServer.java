@@ -759,9 +759,16 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
           peerSharing.join();
         }
         if (leiosFetch != null) {
-          leiosFetch.join();
+          leiosFetch.join(); // parked in channel.receiveItem() — mux.close() already released it
         }
         if (leiosNotify != null) {
+          // Task #26: the notify responder can be parked in Source.next() (LeiosRelayStore's
+          // queue.take()) — OFF the mux channel entirely — so mux.close() does NOT unblock it.
+          // Interrupt before joining: DemoLeiosNotifyServer.serve() catches InterruptedException
+          // and closes its subscription in a finally, so this is a clean exit. Without this, an
+          // empty-store relay (every peer parks here) would leak a connection slot on EVERY
+          // disconnect-mid-await and exhaust MAX_CONNECTIONS under ordinary churn.
+          leiosNotify.interrupt();
           leiosNotify.join();
         }
         System.out.printf("📥 %s disconnected (was syncing our chain)%n", peer);

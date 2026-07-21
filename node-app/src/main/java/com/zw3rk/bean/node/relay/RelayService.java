@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.relay;
 
 import com.zw3rk.bean.network.protocols.ChainReader;
+import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
 import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
 import java.io.IOException;
@@ -373,30 +374,48 @@ public final class RelayService implements AutoCloseable {
     // observability the socat forwarder could not give.
     this.relay =
         new RelayServer(
-            config.listenPort(),
-            config.networkMagic(),
-            window,
-            txForwarder,
-            // #99 + #96: per-connection decorator chain — diffusion timing (announce/pull, split
-            // external vs swarm) wrapped by the park-at-tip gauge (onAwaitTip/onTipAvailable). The
-            // window's event-driven tip-follow + reorg handling are forwarded verbatim through
-            // both.
-            (base, peer) -> perPeerDiffusionReader(base, peer, peerRegistry, relayDiffusion),
-            // On connect/disconnect, feed the peer registry (external-vs-fdaa classification, #89)
-            // AND keep the existing per-peer log line — the observability the socat forwarder could
-            // not give.
-            peer -> {
-              peerRegistry.onConnect(peer);
-              System.out.printf("📡 relay peer connected: %s%n", peer);
-            },
-            peer -> {
-              peerRegistry.onDisconnect(peer);
-              System.out.printf("📴 relay peer disconnected: %s%n", peer);
-            },
-            // #96: when the fan-out is fly-proxied, expect the PROXY header so a forwarded external
-            // peer's real IP becomes its identity (this overload also waives the per-IP eclipse cap
-            // for the shared fly-proxy socket source, as a WG/SSH forwarder does). Off ⇒ unchanged.
-            config.expectProxyHeader());
+                config.listenPort(),
+                config.networkMagic(),
+                window,
+                txForwarder,
+                // #99 + #96: per-connection decorator chain — diffusion timing (announce/pull,
+                // split
+                // external vs swarm) wrapped by the park-at-tip gauge (onAwaitTip/onTipAvailable).
+                // The
+                // window's event-driven tip-follow + reorg handling are forwarded verbatim through
+                // both.
+                (base, peer) -> perPeerDiffusionReader(base, peer, peerRegistry, relayDiffusion),
+                // On connect/disconnect, feed the peer registry (external-vs-fdaa classification,
+                // #89)
+                // AND keep the existing per-peer log line — the observability the socat forwarder
+                // could
+                // not give.
+                peer -> {
+                  peerRegistry.onConnect(peer);
+                  System.out.printf("📡 relay peer connected: %s%n", peer);
+                },
+                peer -> {
+                  peerRegistry.onDisconnect(peer);
+                  System.out.printf("📴 relay peer disconnected: %s%n", peer);
+                },
+                // #96: when the fan-out is fly-proxied, expect the PROXY header so a forwarded
+                // external
+                // peer's real IP becomes its identity (this overload also waives the per-IP eclipse
+                // cap
+                // for the shared fly-proxy socket source, as a WG/SSH forwarder does). Off ⇒
+                // unchanged.
+                config.expectProxyHeader())
+            // Task #26: serve LeiosNotify(18)/LeiosFetch(19) with a protocol-legal no-data blocking
+            // responder (an EMPTY store — the light relay follows no EB layer, so it has nothing to
+            // offer). Upstream's LeiosDemoOnlyTestNotify holds ServerAgency in StBusy with
+            // timeLimitsLeiosNotify = waitForever: "reply when ready, never otherwise" IS the legal
+            // steady state, so a relay that never replies is not a hang. Without this a v16 peer
+            // that opens 18/19 (unconditionally, not version-gated) reaches an un-serviced protocol
+            // and gets demoted instead of syncing. Applied unconditionally to every net: harmless
+            // on
+            // preview/preprod (no peer opens 18/19 there) and future-proof.
+            // lode/plan/relay-leios-notify-fetch-serving.md
+            .leiosRelay(new LeiosRelayStore());
     // The relay-fleet heartbeat reads the peer registry + the served window tip (no new upstream
     // plumbing) and emits one scrapable line per interval; started/stopped with the service. When
     // the swarm is joined, it also reads the swarm's fleet-max leading-tip gossip so the stall
