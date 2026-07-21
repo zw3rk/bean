@@ -21,6 +21,7 @@ import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.MuxException;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncResponder;
 
 /**
@@ -58,6 +59,11 @@ public final class LocalChainSyncServer {
         reader
             .block(point)
             .orElseThrow(() -> new MuxException("LocalChainSync: no block at " + point));
-    return new CborWriter().writeCborInCbor(block).toByteArray();
+    // Egress guard (#199): re-frame a non-segregated Dijkstra body's tx array to the framing its
+    // header committed, so an N2C client (cardano-cli / cardano-db-sync / bean-wallet) never
+    // receives an indefinite-corrupted body over LocalChainSync — the same healer BlockFetch-serve
+    // applies (BlockFetchServer#serveRange). A no-op for Conway / segregated / already-consistent
+    // blocks. See BlockView#canonicalBareBlock.
+    return new CborWriter().writeCborInCbor(BlockView.canonicalBareBlock(block)).toByteArray();
   }
 }
