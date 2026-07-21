@@ -501,6 +501,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/performance/chain-sync-and-block-adoption.md](research/performance/chain-sync-and-block-adoption.md) — Chain sync & block adoption — where the time goes, and how to get it back
 - [research/performance/ed25519-batch-experiment/README.md](research/performance/ed25519-batch-experiment/README.md) — Ed25519 batch-verify experiment (curve25519-dalek)
 - [research/performance/ed25519-batch.md](research/performance/ed25519-batch.md) — Ed25519 batch verification — settled-history replay only
+- [research/performance/follow-stall-under-diffusion-load.md](research/performance/follow-stall-under-diffusion-load.md) — Follow-path stall under diffusion load (RCA + fix proposal)
 - [research/performance/forge-adopt-latency.md](research/performance/forge-adopt-latency.md) — Forge → adopt latency — cutting a stake pool's block from ~123 ms to ~7 ms, and killing the orphan→wedge cascade
 - [research/performance/forge-cross-network-behavior.md](research/performance/forge-cross-network-behavior.md) — Cross-network forge behavior — the win-rate gap is tip currency, not stake
 - [research/performance/forge-latency-levers.md](research/performance/forge-latency-levers.md) — Forge latency — where the time goes, and the ranked levers to cut it
