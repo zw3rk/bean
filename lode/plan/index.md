@@ -105,6 +105,7 @@ title: "plan/ index"
 - [Projection foundation and token metadata implementation plan](projection-foundation-and-token-metadata.md)
 - [Relay backhaul stability and sentry health follow-ups](relay-backhaul-and-sentry-health-followups.md)
 - [Relay/sentry/node follow-path dedup — tech-debt backlog (#58)](relay-follow-dedup.md)
+- [Relay must service LeiosNotify(18)/LeiosFetch(19) — implementation-ready spec (task #26)](relay-leios-notify-fetch-serving.md)
 - [Relay metrics tracking — discrete work packages](relay-metrics-tracking-todos.md)
 - [Relay metrics tracking — plan](relay-metrics-tracking.md)
 - [Relay outbound peering (#89) — design + build plan](relay-outbound-peering.md)

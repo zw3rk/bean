@@ -221,6 +221,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/projection-foundation-and-token-metadata.md](plan/projection-foundation-and-token-metadata.md) — Projection foundation and token metadata implementation plan
 - [plan/relay-backhaul-and-sentry-health-followups.md](plan/relay-backhaul-and-sentry-health-followups.md) — Relay backhaul stability and sentry health follow-ups
 - [plan/relay-follow-dedup.md](plan/relay-follow-dedup.md) — Relay/sentry/node follow-path dedup — tech-debt backlog (#58)
+- [plan/relay-leios-notify-fetch-serving.md](plan/relay-leios-notify-fetch-serving.md) — Relay must service LeiosNotify(18)/LeiosFetch(19) — implementation-ready spec (task #26)
 - [plan/relay-metrics-tracking-todos.md](plan/relay-metrics-tracking-todos.md) — Relay metrics tracking — discrete work packages
 - [plan/relay-metrics-tracking.md](plan/relay-metrics-tracking.md) — Relay metrics tracking — plan
 - [plan/relay-outbound-peering.md](plan/relay-outbound-peering.md) — Relay outbound peering (#89) — design + build plan
