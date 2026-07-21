@@ -226,6 +226,18 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
     return this;
   }
 
+  /**
+   * Whether {@link #leiosRelay} has wired a store — observability for a heartbeat/status line, and
+   * a test seam. A blocking, no-data LeiosNotify/LeiosFetch hold (an <b>empty</b> store; task #26,
+   * {@code lode/plan/relay-leios-notify-fetch-serving.md}) is deliberately wire-indistinguishable
+   * from an unserviced protocol — {@code waitForever} sanctions "reply when ready, never otherwise"
+   * as the legal steady state — so a caller that needs to confirm the wiring itself (rather than
+   * infer it from peer behavior) reads this instead.
+   */
+  public boolean leiosRelayConfigured() {
+    return this.leiosStore != null;
+  }
+
   public RelayServer(int port, long networkMagic, ChainReader reader) throws IOException {
     this(port, networkMagic, reader, null);
   }
