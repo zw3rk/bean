@@ -1,7 +1,7 @@
 ---
 type: Runbook
 title: bean-wallet headless CLI (send / braid / flood / balance / rewards / pool)
-date: 2026-07-20
+date: 2026-07-21
 ---
 
 # bean-wallet headless CLI — send, braid, flood, balance, rewards, pool
@@ -141,7 +141,8 @@ forward-chaining discipline as `braid`: the `--addr` UTxOs are queried
 **once** at start (the largest is the starting point); every hop then pays
 `--amount` to self and forward-chains to the next hop off **its own**
 remainder output — no UTxO re-query per tx, so pacing is never bottlenecked on
-a node round trip.
+a node round trip, **unless a submit is rejected** (see **Reject resilience**
+below), which falls back to a re-query to recover.
 
 Usage:
 
@@ -177,24 +178,43 @@ A progress line like the above prints roughly every 5-10s; the final line
 summarises the whole run:
 
 ```
-flood done: 600 submitted (600 accepted, 0 rejected) over 120.0s = 5.00 tx/s (target 5.00) · fees ~102.293400 ADA · remaining UTxO 8930.412600 ADA
+flood done: 600 submitted (600 accepted, 0 rejected, 0 recoveries) over 120.0s = 5.00 tx/s (target 5.00) · fees ~102.293400 ADA · remaining UTxO 8930.412600 ADA
 ```
+
+**Reject resilience.** A live sustained run can hit a *transient* node
+REJECT — observed on Musashi: after ~243 clean submits at ~40 tx/s, one
+submit was rejected with `input <txid>#1 not found in UTxO`, a momentary
+mempool/forge visibility race on the just-submitted output (not a real
+double-spend or a broken chain). `flood` no longer treats every reject as
+fatal:
+
+1. On a reject, it abandons the in-flight forward chain (which assumed the
+   rejected tx's own output existed), waits ~1s for the mempool/forge to
+   settle, and **re-queries** `--addr`'s current on-ledger UTxO set.
+2. If the re-query finds a UTxO, `flood` **re-anchors** on the largest one and
+   keeps going — printing `RECOVER txid … reason … — re-anchored to …`,
+   counting the attempt, and resuming the normal pace.
+3. This is bounded: after **5 consecutive recoveries with no accepted submit
+   in between**, `flood` concludes the node is genuinely (not transiently)
+   rejecting and gives up — `gave up after 5 recoveries …`. Any accepted
+   submit resets the consecutive-recovery count, so an occasional isolated
+   reject never accumulates toward the bound.
 
 **Stop conditions.**
 
 - **Duration elapses** — the normal case; exit 0.
-- **A node REJECT** — the forward chain broke (e.g. the prior tx didn't
-  actually land), so continuing would build on a UTxO that doesn't exist.
-  `flood` counts it, prints `REJECTED: txid … reason …`, stops immediately
-  (never hammers past a reject), and exits **2** — same convention as
-  `send`/`braid`.
-- **UTxO exhaustion** — the working UTxO can no longer cover `--amount +
-  fee` (plus the 1-ADA chain floor). This is an expected end state for a
-  bounded wallet, not an error: `flood` prints `UTxO exhausted after N txs`
-  and exits **0**.
+- **Gave up after 5 consecutive recoveries** — the node kept rejecting even
+  after re-anchoring on a confirmed UTxO, so this isn't the transient race
+  the recovery path exists for. `flood` stops and exits **2** — same
+  convention as `send`/`braid`'s single-reject stop used to be.
+- **UTxO exhaustion** — either the working UTxO can no longer cover
+  `--amount + fee` (plus the 1-ADA chain floor), or a recovery re-query finds
+  no UTxO at all (funds are genuinely gone, not just momentarily invisible).
+  Both are an expected end state for a bounded wallet, not an error: `flood`
+  prints `UTxO exhausted …` and exits **0**.
 
 Re-query the frontier UTxO (`balance`) before starting another `flood`/`braid`
-run against the same `--addr` — a run that stopped mid-chain (reject or
+run against the same `--addr` — a run that stopped mid-chain (give-up or
 exhaustion) moves it.
 
 ### Leios load-test example
