@@ -24,6 +24,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 
 /**
  * The TxSubmission2 provider (initiator) source backed by the node's {@link Mempool}: announces and
@@ -66,6 +67,13 @@ public final class MempoolTxProvider implements TxProvider {
 
   private final Mempool mempool;
   private final boolean requireFullValidation;
+  // #23 liveness shed: while this returns true the follow loop has detected a self-inflicted
+  // consensus stall (tip frozen while the node is busy diffusing) and is SHEDDING best-effort
+  // tx-diffusion — so entriesFrom announces NOTHING until it clears. Never mutates the mempool; the
+  // shed is reversible (diffusion resumes the instant this returns false again). Default () ->
+  // false
+  // (a follow that wires no LivenessShedController never sheds — byte-identical to before).
+  private final BooleanSupplier shedding;
   // Txids already announced to this peer (by this provider instance) — never re-announced, and
   // immune to snapshot re-indexing when the mempool drains. Iteration order = announce order.
   private final Set<String> announced = new LinkedHashSet<>();
@@ -74,21 +82,43 @@ public final class MempoolTxProvider implements TxProvider {
   private boolean warnedWithheld;
 
   public MempoolTxProvider(Mempool mempool) {
-    this(mempool, true);
+    this(mempool, true, () -> false);
+  }
+
+  /**
+   * #23: full-validation diffusion gated by a {@link LivenessShedController}-backed {@code
+   * shedding} check — while the follow loop is shedding, this provider announces nothing to its
+   * peer.
+   */
+  public MempoolTxProvider(Mempool mempool, BooleanSupplier shedding) {
+    this(mempool, true, shedding);
   }
 
   /** Test/dev-only opt-in for relaxed mempools; production diffusion must use the default. */
   public static MempoolTxProvider unsafeAllowRelaxed(Mempool mempool) {
-    return new MempoolTxProvider(mempool, false);
+    return new MempoolTxProvider(mempool, false, () -> false);
   }
 
   MempoolTxProvider(Mempool mempool, boolean requireFullValidation) {
+    this(mempool, requireFullValidation, () -> false);
+  }
+
+  MempoolTxProvider(Mempool mempool, boolean requireFullValidation, BooleanSupplier shedding) {
     this.mempool = mempool;
     this.requireFullValidation = requireFullValidation;
+    this.shedding = shedding == null ? () -> false : shedding;
   }
 
   @Override
   public List<Entry> entriesFrom(int fromIndex, int max) {
+    // #23 liveness shed: while the follow loop is shedding best-effort load (a self-inflicted
+    // consensus stall — tip frozen while the node is busy), announce NOTHING to this peer. The
+    // TxSubmission2Client treats an empty result exactly like an empty mempool (it holds the reply
+    // open and re-checks), so the pause is protocol-clean and fully reversible: the instant the
+    // shed releases, the next round announces the mempool again. The mempool itself is untouched.
+    if (shedding.getAsBoolean()) {
+      return List.of();
+    }
     // LF-7 (#186): once full validation is on, diffuse everything (a snapshot-backed producer).
     // While
     // relaxed, diffuse only local-origin (N2C-submitted) txs; relayed txs stay gated on full

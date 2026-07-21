@@ -22,6 +22,7 @@ import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Client;
+import java.util.function.BooleanSupplier;
 import java.util.function.IntSupplier;
 
 /**
@@ -69,12 +70,29 @@ public final class N2nDuplex {
    * ledger as an era mismatch).
    */
   public static void start(Mux mux, ChainReader reader, Mempool mempool, IntSupplier eraIndex) {
+    start(mux, reader, mempool, eraIndex, () -> false);
+  }
+
+  /**
+   * As above, plus the #23 liveness {@code shedding} gate: while it returns true the follow loop
+   * has detected a self-inflicted consensus stall and is shedding best-effort load, so the mempool
+   * provider announces nothing to this peer until it clears (reversible — diffusion resumes when
+   * the shed releases). {@code () -> false} keeps the provider byte-identical to the un-gated path.
+   */
+  public static void start(
+      Mux mux,
+      ChainReader reader,
+      Mempool mempool,
+      IntSupplier eraIndex,
+      BooleanSupplier shedding) {
     // Provider (initiator): push our mempool to the peer so an N2C-submitted tx reaches the
     // network.
     if (mempool != null) {
       TxSubmission2Client client =
           new TxSubmission2Client(
-              mux.channel(MiniProtocolId.TX_SUBMISSION2), new MempoolTxProvider(mempool), eraIndex);
+              mux.channel(MiniProtocolId.TX_SUBMISSION2),
+              new MempoolTxProvider(mempool, shedding),
+              eraIndex);
       Thread.ofVirtual()
           .name("tx-diffuse")
           .start(
