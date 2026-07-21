@@ -217,11 +217,11 @@ final class ProducerWiring {
   }
 
   /**
-   * WP6 — <b>THE tx-packing split seam</b> for an announcing ({@code --leios-produce}) forge:
-   * given one mempool snapshot and the body txs the packer selected, the EB share is the DISJOINT
+   * WP6 — <b>THE tx-packing split seam</b> for an announcing ({@code --leios-produce}) forge: given
+   * one mempool snapshot and the body txs the packer selected, the EB share is the DISJOINT
    * OVERFLOW — every snapshot tx the body did NOT take, in mempool order (research pin,
-   * NodeKernel.hs:885-931 at e013c2003: {@code rbTxs = take rbCap; ebTxs = drop (len rbTxs)
-   * (take (rbCap⊕ebCap))} — the announcing RB carries a full normal body; the EB carries only the
+   * NodeKernel.hs:885-931 at e013c2003: {@code rbTxs = take rbCap; ebTxs = drop (len rbTxs) (take
+   * (rbCap⊕ebCap))} — the announcing RB carries a full normal body; the EB carries only the
    * overflow; the EB-side caps (12 MB closure / 13,888 refs) are applied by the EB forge itself).
    * The single decision point: change THIS method if the upstream split ever moves again.
    */
@@ -583,6 +583,13 @@ final class ProducerWiring {
       NodeConfig.ForgeVetoMode forgeVetoMode,
       long forgeMaxSlotsBehind,
       long forgeLateSpinMillis,
+      // leios-512 fix #1: the INDEPENDENT AHEAD-on-a-private-fork veto — its own rollout mode plus
+      // the
+      // self-forge-excluding delivery-drought signal it reads at forge-time (the last genuine
+      // peer-delivery stamp + the net's active-slot density). See ForgeSyncGate#aheadOnPrivateFork.
+      NodeConfig.ForgeVetoMode aheadForkVetoMode,
+      java.util.function.Supplier<MultiPeerFollower.NetworkDeliveryStamp> lastNetworkDelivery,
+      java.util.function.DoubleSupplier activeSlotsPerSecond,
       // FAD-11: when the producer relies on an owned public relay, skip leader slots until the
       // startup health gate proves the relay fan-out carries this producer's current tip.
       java.util.function.BooleanSupplier relayHealthReady,
@@ -828,6 +835,46 @@ final class ProducerWiring {
                     why);
               }
               return false;
+            }
+          }
+          // leios-512 fix #1: the AHEAD-on-a-private-fork veto (INDEPENDENT of --forge-veto: gated
+          // by
+          // its own --forge-veto-ahead-fork, default OFF). Every gate above fails open when bean is
+          // AHEAD — this is the missing floor. Fire when ahead AND a sustained delivery-drought
+          // proves
+          // the network is extending a competing chain bean can't adopt; stopping here freezes
+          // bean's
+          // tip so the network out-grows it and the longest-chain reorg reclaims bean (bounding the
+          // fork far inside k — no genesis resync). Computes its own tip/slot (those above are
+          // scoped
+          // to the legacy block) so it runs regardless of the --forge-veto mode.
+          if (aheadForkVetoMode != NodeConfig.ForgeVetoMode.OFF) {
+            long aheadOurBlockNo = chainDb.tip().map(b -> b.blockNo()).orElse(Long.MIN_VALUE);
+            long aheadWallClockSlot = forgeSlotClock.currentSlot(Clock.systemUTC());
+            if (ForgeSyncGate.aheadOnPrivateFork(
+                aheadOurBlockNo,
+                bestCandidateBlockNo.getAsLong(),
+                lastNetworkDelivery.get(),
+                System.currentTimeMillis(),
+                activeSlotsPerSecond.getAsDouble())) {
+              boolean aheadEnforce = aheadForkVetoMode == NodeConfig.ForgeVetoMode.ENFORCE;
+              long w = lastSyncWarnSlot.get();
+              if (dueForSyncWarn(w, aheadWallClockSlot)
+                  && lastSyncWarnSlot.compareAndSet(w, aheadWallClockSlot)) {
+                System.err.printf(
+                    "⚒️  %sslot %d: bean tip block %d is AHEAD of the network on a PRIVATE FORK"
+                        + " (sustained delivery-drought) — %s%n",
+                    aheadEnforce ? "not leading " : "[ahead-fork-veto MONITOR] would skip ",
+                    aheadWallClockSlot,
+                    aheadOurBlockNo,
+                    aheadEnforce
+                        ? "skipping so the network out-grows our frozen tip and the reorg reclaims"
+                              + " us"
+                        : "forging anyway (monitor)");
+              }
+              if (aheadEnforce) {
+                return false;
+              }
             }
           }
           // Hard-fork safety (new-era refuse): stop forging once the ENACTED protocol major moves
@@ -1097,7 +1144,8 @@ final class ProducerWiring {
     // WP6: the from-genesis producer's packing limits come from the shelley-genesis scalars when
     // no served-pparams CBOR exists (the respin announcing RB carries a FULL normal body).
     com.zw3rk.bean.ledger.conway.ProtocolParams genesisPParams =
-        shelleyGenesis.map(com.zw3rk.bean.node.genesis.ShelleyGenesis::protocolParams)
+        shelleyGenesis
+            .map(com.zw3rk.bean.node.genesis.ShelleyGenesis::protocolParams)
             .orElse(null);
     int started = 0;
     java.util.List<String> watchedPools = new java.util.ArrayList<>(); // σ-drift monitor (#35)
@@ -1156,7 +1204,8 @@ final class ProducerWiring {
             new java.util.concurrent.atomic.AtomicReference<>(List.of());
         java.util.function.LongFunction<List<RawTx>> pendingTxs =
             slot -> {
-              // Defect A observability: the forge-time decision made self-explaining. `armed` is the
+              // Defect A observability: the forge-time decision made self-explaining. `armed` is
+              // the
               // forge-safety gate (full validation over a live UTxO); `held` is what the mempool
               // actually holds. A relaxed mempool that HOLDS txs and forges empty is the bug state
               // (an empty body despite pending txs) — surfaced explicitly so it is never ambiguous
@@ -1233,8 +1282,7 @@ final class ProducerWiring {
                 mempool.remove(confirmed, forged.slot());
                 int drained = before - mempool.size();
                 if (drained > 0) {
-                  System.out.printf(
-                      "⚒️  block %d carried %d tx(s)%n", forged.blockNo(), drained);
+                  System.out.printf("⚒️  block %d carried %d tx(s)%n", forged.blockNo(), drained);
                 }
               }
               // WP6: the EB is now forged + announced INSIDE the RB forge (the ForgeLoop's
@@ -1301,8 +1349,7 @@ final class ProducerWiring {
               .loop()
               .setLeiosAnnounceSource(
                   slot ->
-                      leiosService.announceOverflow(
-                          slot, capturedEbOverflow.getAndSet(List.of())));
+                      leiosService.announceOverflow(slot, capturedEbOverflow.getAndSet(List.of())));
         }
         poolProducers.add(poolProducer);
         // #75: capture this pool's leadership-schedule inputs (same VRF key + the raw null-on-miss

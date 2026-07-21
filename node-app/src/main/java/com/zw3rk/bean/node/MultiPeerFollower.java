@@ -999,6 +999,16 @@ public final class MultiPeerFollower {
   }
 
   /**
+   * The net's active-slot density (blocks/second, {@code f × 1/slotLen}), the same value the
+   * partition watch uses — surfaced so the producer's AHEAD-on-a-private-fork veto ({@link
+   * ForgeSyncGate#aheadOnPrivateFork}) reads one source of truth. {@code 0.0} ⇒ density unknown ⇒
+   * the veto (like the watch) fails open.
+   */
+  double activeSlotsPerSecond() {
+    return activeSlotsPerSecond;
+  }
+
+  /**
    * Adopt-stuck watch: the result of the last adopt ATTEMPT that did not switch — a fetch/verify
    * failure ({@code CANNOT_FETCH}) or a correctly-rejected {@code >k} deep fork ({@code
    * REJECTED_TOO_DEEP}). Written by {@link #selectAndMaybeSwitch} under {@code selectionMonitor};

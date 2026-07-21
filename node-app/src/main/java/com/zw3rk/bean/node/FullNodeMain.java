@@ -2548,6 +2548,20 @@ public final class FullNodeMain {
             cfg.forgeVetoMode(),
             cfg.forgeMaxSlotsBehind(),
             cfg.forgeLateSpinMillis(),
+            // leios-512 fix #1: the independent ahead-fork veto mode + the follower-sourced,
+            // self-forge-excluding delivery-drought signal (stamp + net density). Null / 0.0 when
+            // the
+            // multi-peer follow isn't up yet ⇒ the veto fails open, exactly like the partition
+            // watch.
+            cfg.aheadForkVetoMode(),
+            () -> {
+              MultiPeerFollower f = followerRef.get();
+              return f != null ? f.lastNetworkDeliveryStamp() : null;
+            },
+            () -> {
+              MultiPeerFollower f = followerRef.get();
+              return f != null ? f.activeSlotsPerSecond() : 0.0;
+            },
             relayHealthReady::get,
             leiosProducer, // M9 T2: EB forge on each RB + the on-chain cert source (null ⇒ off)
             // #168 (LX2): --leios-header-mode (auto|v1|v2) + the shared network-format detector.

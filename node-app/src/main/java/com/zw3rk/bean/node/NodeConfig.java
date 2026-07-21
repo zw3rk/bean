@@ -52,6 +52,7 @@ public record NodeConfig(
     ForgeVetoMode forgeVetoMode,
     long forgeMaxSlotsBehind,
     long forgeLateSpinMillis,
+    ForgeVetoMode aheadForkVetoMode,
     int followPipelineDepth,
     PeerGovernorMode peerGovernorMode,
     boolean peerSharingDiscovery,
@@ -120,10 +121,13 @@ public record NodeConfig(
     String pooltoolApiKey,
     String pooltoolNodeId,
     String pooltoolPlatform,
-    // Bean-native Mithril signer (lode/plan/bean-native-mithril.md). --mithril-sign turns the in-JVM
-    // signer ON (default OFF, owner-gated like the forge-enforce flip): when set the node also runs a
+    // Bean-native Mithril signer (lode/plan/bean-native-mithril.md). --mithril-sign turns the
+    // in-JVM
+    // signer ON (default OFF, owner-gated like the forge-enforce flip): when set the node also runs
+    // a
     // Mithril signer that registers the pool's per-epoch BLS key and signs CardanoDatabase beacons,
-    // reusing the forge KES key (never a separate key) — retiring the external mithril-signer binary.
+    // reusing the forge KES key (never a separate key) — retiring the external mithril-signer
+    // binary.
     // --mithril-aggregator is the aggregator base URL (e.g. release-preprod/release-mainnet);
     // --mithril-party-id is the pool's registered bech32 pool1… id. A signer error never disturbs
     // forging/follow (fail-safe). Requires --pool-keys (the forge KES/opcert the signer reuses).
@@ -370,6 +374,11 @@ public record NodeConfig(
     ForgeVetoMode forgeVetoMode = ForgeVetoMode.parse(System.getenv("BEAN_FORGE_VETO"));
     long forgeMaxSlotsBehind = parseIntEnv(System.getenv("BEAN_FORGE_MAX_SLOTS_BEHIND"), 45);
     long forgeLateSpinMillis = parseIntEnv(System.getenv("BEAN_FORGE_LATE_SPIN_MS"), 2_000);
+    // leios-512 fix #1 (lode/plan/forge-veto-ahead-on-private-fork.md): an INDEPENDENT
+    // AHEAD-on-a-private-fork forge veto, default OFF (owner-gated MONITOR→ENFORCE). Kept separate
+    // from --forge-veto because that flag's legacy skips are active in OFF; this must ship OFF.
+    ForgeVetoMode aheadForkVetoMode =
+        ForgeVetoMode.parse(System.getenv("BEAN_FORGE_VETO_AHEAD_FORK"));
     // --follow-pipeline-depth <N> (env BEAN_FOLLOW_PIPELINE_DEPTH): the multi-peer follow's
     // pipelined-ChainSync window depth per peer (adoption-latency.md). 1 (default) ⇒ the legacy
     // synchronous consume loop — byte-identical, no behaviour change; >1 ⇒ keep up to N
@@ -460,8 +469,7 @@ public record NodeConfig(
     // follows. --pooltool-api-key remains available as an explicit override (e.g. local testing).
     String pooltoolApiKey = trimToNull(System.getenv("BEAN_POOLTOOL_API_KEY"));
     String pooltoolNodeId = trimToNull(System.getenv("BEAN_POOLTOOL_NODE_ID"));
-    String pooltoolPlatform =
-        trimToNullOr(System.getenv("BEAN_POOLTOOL_PLATFORM"), "bean");
+    String pooltoolPlatform = trimToNullOr(System.getenv("BEAN_POOLTOOL_PLATFORM"), "bean");
     // Bean-native Mithril signer — OFF by default (BEAN_MITHRIL_SIGN kill-switch to preset on).
     boolean mithrilSign = isEnvTrue(System.getenv("BEAN_MITHRIL_SIGN"));
     String mithrilAggregator = System.getenv("BEAN_MITHRIL_AGGREGATOR");
@@ -505,6 +513,7 @@ public record NodeConfig(
         case "--history-retention" -> historyRetention = args[++i];
         case "--immutable-chunk" -> immutableChunk = args[++i];
         case "--forge-veto" -> forgeVetoMode = ForgeVetoMode.parse(args[++i]);
+        case "--forge-veto-ahead-fork" -> aheadForkVetoMode = ForgeVetoMode.parse(args[++i]);
         case "--forge-max-slots-behind" -> forgeMaxSlotsBehind = Long.parseLong(args[++i]);
         case "--forge-late-spin-ms" -> forgeLateSpinMillis = Long.parseLong(args[++i]);
         case "--follow-pipeline-depth" -> followPipelineDepth = Integer.parseInt(args[++i]);
@@ -565,6 +574,7 @@ public record NodeConfig(
         forgeVetoMode,
         forgeMaxSlotsBehind,
         forgeLateSpinMillis,
+        aheadForkVetoMode,
         followPipelineDepth,
         peerGovernorMode,
         peerSharingDiscovery,
