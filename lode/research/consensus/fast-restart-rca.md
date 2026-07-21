@@ -465,3 +465,22 @@ parallel fraction further, but it touches the intricate σ fold (the `TxStakeCer
 projection, the EB standalone-tx wire sniffing) on the path the producer forges with — where
 a divergence orphans blocks. Deferred as a separately-tested optimization; the disk-I/O
 settle floor is the larger serial cost regardless.
+
+---
+
+# Part 4 — persisting σ too (#157 WP-C/D/F): the (a) option, landed behind a flag
+
+Parts 1–3 chose option **(b)** (re-fold σ+UTxO from local disk at restart), leaving RC1's
+option **(a)** — *persist σ so restart skips even the local re-fold* — as the drift-prone path
+not taken. #157 WP-C/D/F now lands (a) too, **behind the default-OFF `-Dcardano.bean.ledger.checkpoint`
+flag**, so both coexist: with the flag OFF (default) the restart is exactly Parts 1–3 (local
+re-fold); with it ON, a validated `LedgerCheckpoint` lets the fold cover only `(settledPoint, tip]`
+(near-instant), falling back to the Part 1–3 re-fold on any validation miss.
+
+The drift risk RC1 warned about (keeping the σ serializer byte-exact with the code that computes σ)
+is contained by: (1) reusing the already-round-trip-tested `LedgerStateCheckpointCodec` (σ) +
+`PraosNonceCheckpoint` (η), with only the governance codec new (WP-A); (2) an offline **byte-exact
+parity gate** (`LedgerCheckpointParityTest`) proving restore-then-fold ≡ fresh-fold across an epoch
+boundary + a rollback; (3) a runtime **verify-and-flag** mode that cross-checks the resume against the
+fresh fold at the settled point before TRUST is ever enabled. Design + landing notes:
+[lode/plan/157-ledger-checkpoint-resume.md](../../plan/157-ledger-checkpoint-resume.md) §Landed.

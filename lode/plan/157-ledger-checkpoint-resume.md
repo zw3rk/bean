@@ -141,6 +141,67 @@ Execution: **WP-A ∥ WP-E-scaffold** → **WP-B** → **WP-C+D+F (single branch
 **WP-E finalized as gate**. Each agent in its own worktree off master; TDD (rule 0),
 format only edited files.
 
+## Landed — WP-C/D/F implementation (2026-07-21, branch `r157-wire`)
+
+Wired on ONE branch behind the **default-OFF** flag; default-OFF boot is byte-for-byte
+unchanged (every seam is flag-gated). New files in `node-app/.../checkpoint/`:
+`LedgerCheckpointResume` (boot gate), `SettledLedgerCheckpointer` (settled-frontier
+writer), `CheckpointVerifyingBlockSink` (verify decorator).
+
+**Flag (WP-F).** `-Dcardano.bean.ledger.checkpoint=true` turns the feature on in **VERIFY**
+mode (the safe first step); adding `-Dcardano.bean.ledger.checkpoint.trust=true` promotes
+to **TRUST**. Absent/false ⇒ **OFF** (inert). Read once via `LedgerCheckpointResume.mode()`,
+mirroring `phase2.enforce`.
+
+**Boot resume + validate (WP-C).** `LedgerCheckpointStore.load(dbDir)` → `LedgerCheckpointResume.validate`
+checks ALL four predicates fail-closed (settledPoint == overlay `currentPoint`; on the settled
+chain and ≤ settledTip; == the #78 `PraosNonceCheckpoint` point; ImmutableDb contiguity — a
+decode-free block-number check) → `Optional<Validated>`; any miss/corruption ⇒ empty ⇒ today's
+fresh-fold. In **TRUST**: keep the overlay at settledPoint (a dedicated pre-switch branch — NOT
+the relay `RESUME_FROM_CHECKPOINT` path, which would `rollbackTo` the settled tip and drop the
+#20 volatile window); restore σ via `LedgerState.restore` in `buildLedgerStateTracker` (7-arg
+overload) + re-derive incremental stake from the resumed overlay (`forEachLiveOutput`); restore
+gov into `GovernanceTracker`; η resumes via the existing #78 path (validated to key to the same
+point). **Replay floor:** the kept overlay's `currentPoint()` == settledPoint, so the existing
+`ParallelSettledReplay.rebuild(chainDb, sink, snapshotUtxo.currentPoint())` folds only
+`(settledPoint, tip]` — no extra plumbing. `OverlayResumePolicy.decide` gained a 4th
+`validatedLedgerCheckpoint` arg (3-arg delegates with `false`).
+
+**Incremental stake: RE-DERIVED, not carried** — `LedgerStateCheckpointCodec` deliberately omits
+it (`§W2b`); the restore re-runs the proven `forEachLiveOutput → seedUtxo` scan over the resumed
+overlay, so it is consistent at settledPoint by construction (pinned by the parity gate across an
+epoch boundary — a wrong re-derivation would drift the frozen mark).
+
+**Periodic + shutdown write (WP-D).** `SettledLedgerCheckpointer` — an **independent settled-frontier
+σ+gov fold** (mirroring #78's `SettledNonceCheckpointer` for η; the live tracker runs at the
+volatile tip and its journal is destructive, so it cannot cheaply snapshot a past settled point).
+It owns its OWN σ+gov trackers, folds only the settled chain, and on `advance()` writes the bundle
+at the settled tip **only when** σ+gov reached it AND the #78 η checkpoint keys to the same point
+(else skip — never a torn set). Driven from the 60s `overlay-checkpoint` thread (after the Option-C
+UTxO persist) and the `node-shutdown` hook, via `ledgerCheckpointerRef`.
+
+**Verify-and-flag (WP-F).** In VERIFY the leadership path stays the fresh fold; a
+`CheckpointVerifyingBlockSink` wraps the fresh-fold replay sink and, when the fold crosses
+settledPoint **exactly**, asserts the live σ+gov encode **byte-exact** vs the checkpoint and logs
+MATCH / 🚨 DIVERGENCE. Forging never touches the resume. **Judgment call:** the plan framed verify
+as "resume + fresh-fold in parallel, compare at the tip"; comparing at the *settled point* is
+provably equivalent (decode∘encode round-trips + the fold is deterministic — the offline parity
+gate proves both) and far cheaper/safer (no second overlay+fold at boot), so that is what shipped.
+
+**Tests.** `LedgerCheckpointParityTest` (WP-E gate — byte-exact fresh-fold ≡ restore-then-fold
+across an epoch boundary + a rollback, both replay drivers); `LedgerCheckpointResumeTest`
+(fail-safe matrix + restore round-trip + the default-OFF mode gate); `SettledLedgerCheckpointerTest`
+(write⇄resume round-trip + the no-aligned-η fail-safe); `CheckpointVerifyingBlockSinkTest`
+(MATCH/DIVERGED + transparency); `OverlayResumePolicyTest` (the new 4-arg case).
+
+**Before the live flip (reviewer / owner):** (1) the single-peer/leios `--target` η path folds the
+`HeaderMonitor`, not a `PraosNonceCheckpoint` — TRUST resume is validated for the **multi-peer**
+producer (mainnet); on single-peer, predicate 3 (`readFrom` empty) fails ⇒ fresh-fold (safe, no
+speedup) — noted, not yet exercised for single-peer TRUST. (2) `SettledLedgerCheckpointer` is a
+**second σ+gov fold** (≈ a second copy of the settled accounting: tens of MB preview/preprod, a few
+hundred MB mainnet) — opt-in, owner-gated per network. (3) Run a VERIFY soak first and require 0
+🚨 DIVERGENCE across ≥1 epoch boundary before enabling TRUST.
+
 ## Primary source anchors
 
 `OverlayResumePolicy.java`, `FullNodeMain.java:535-566/994-995/2656-2668/2900-2982/3514-3630`,

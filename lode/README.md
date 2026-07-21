@@ -124,6 +124,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [handoff/2026-07-17-repository-boundaries-and-lean-architecture.md](handoff/2026-07-17-repository-boundaries-and-lean-architecture.md) — Repository boundaries and lean architecture review — handoff
 - [handoff/2026-07-19-turbo-snapshot-residue.md](handoff/2026-07-19-turbo-snapshot-residue.md) — Handoff — TURBO snapshot-residue catch-up
 - [handoff/2026-07-19-zw3rk-mainnet-bean-cutover.md](handoff/2026-07-19-zw3rk-mainnet-bean-cutover.md) — ZW3RK mainnet cutover — bean is the live mainnet block producer
+- [plan/157-ledger-checkpoint-resume.md](plan/157-ledger-checkpoint-resume.md) — #157 — LedgerCheckpoint: resume σ+η+gov+UTxO from a recent on-disk point
 - [plan/2026-07-17-relay-network-follow-freshness.md](plan/2026-07-17-relay-network-follow-freshness.md) — Plan — relay served-window freshness (preview diffusion) — FOR REVIEW
 - [plan/adoption-latency.md](plan/adoption-latency.md) — Producer adoption latency — keep the forge tip fresh
 - [plan/anchor-reresolution-reasons.md](plan/anchor-reresolution-reasons.md) — Anchor re-resolution + UNFETCHABLE reasons — plan
