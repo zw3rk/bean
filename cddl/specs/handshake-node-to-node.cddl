@@ -6,9 +6,11 @@
 ; (byte-identical to cardano-scaling/cardano-blueprint @ 57f0a7f4
 ;   src/network/node-to-node/handshake/messages.cddl).
 ; Self-contained (no ;# import directives) so a plain RFC-8610 cddl tool can use it.
-; Covers the live N2N handshake versions bean negotiates (13/14): the 4-field
-; nodeToNodeVersionData [magic, diffusionMode, peerSharing(0..1), query] and the
-; query-reply message (tag 3). See lode/research/ouroboros-network/REVIEW.md.
+; Covers the live N2N handshake versions bean negotiates (13..16): the
+; nodeToNodeVersionData [magic, diffusionMode, peerSharing(0..1), query] plus the
+; v16 trailing perasSupport bool (optional here so one rule covers v13..15 arity-4 and
+; v16 arity-5) and the query-reply message (tag 3). Tracks IntersectMBO/ouroboros-network
+; @ 4b3ab7664 node-to-node-version-data-v14/v16.cddl. See lode/research/ouroboros-network/REVIEW.md.
 ;
 handshakeMessage
     = msgProposeVersions
@@ -23,9 +25,9 @@ msgQueryReply      = [3, versionTable]
 
 versionTable = { * versionNumber => nodeToNodeVersionData }
 
-versionNumber = 13 / 14
+versionNumber = 13 / 14 / 15 / 16
 
-nodeToNodeVersionData = [ networkMagic, initiatorOnlyDiffusionMode, peerSharing, query ]
+nodeToNodeVersionData = [ networkMagic, initiatorOnlyDiffusionMode, peerSharing, query, ? perasSupport ]
 
 ; range between 0 and 0xffffffff
 networkMagic = 0..4294967295
@@ -33,6 +35,8 @@ initiatorOnlyDiffusionMode = bool
 ; range between 0 and 1
 peerSharing = 0..1
 query = bool
+; perasSupport is present only for versionNumber 16 (experimental Peras)
+perasSupport = bool
 
 refuseReason
     = refuseReasonVersionMismatch

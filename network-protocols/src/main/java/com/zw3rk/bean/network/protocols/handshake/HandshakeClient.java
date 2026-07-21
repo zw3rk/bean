@@ -24,8 +24,17 @@ import com.zw3rk.bean.network.mux.MuxChannel;
  */
 public final class HandshakeClient {
 
-  /** Highest N2N version we currently know how to encode. */
-  public static final int MAX_VERSION = 14;
+  /**
+   * Highest N2N version we currently know how to encode. Advanced 14 → 16 (T24) to match the
+   * current network: the leios-prototype (Musashi, magic 164) node and Conway mainnet offer {@code
+   * NodeToNodeV_14 / V_15 / V_16}. All three map to the same {@code CardanoNodeToNodeVersion2}
+   * (identical block/era codec), so this only changes which version is <em>named</em> at handshake,
+   * never the block wire — but it stops a v16 peer negotiating <em>down</em> to v14. V_15 adds SRV
+   * support; V_16 adds an (experimental) {@code perasSupport} versionData field that bean encodes
+   * {@code false} (no Peras), so no Peras mini-protocol is ever negotiated on. Both the initiator
+   * ({@link #negotiate}) and responder ({@link HandshakeServer#respond}) default to this ceiling.
+   */
+  public static final int MAX_VERSION = 16;
 
   private HandshakeClient() {}
 

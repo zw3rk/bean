@@ -30,11 +30,14 @@ import java.util.TreeMap;
  *   msgProposeVersions = [0, { versionNumber =&gt; versionData }]
  *   msgAcceptVersion   = [1, versionNumber, versionData]
  *   msgRefuse          = [2, refuseReason]
- *   versionData (v≤10) = [networkMagic, initiatorOnly]
- *   versionData (v≥11) = [networkMagic, initiatorOnly, peerSharing, query]
+ *   versionData (v≤10)    = [networkMagic, initiatorOnly]
+ *   versionData (v11..15) = [networkMagic, initiatorOnly, peerSharing, query]
+ *   versionData (v≥16)    = [networkMagic, initiatorOnly, peerSharing, query, perasSupport]
  * </pre>
  *
- * Map keys (version numbers) are written in ascending order, as canonical CBOR requires.
+ * Map keys (version numbers) are written in ascending order, as canonical CBOR requires. The
+ * arities track IntersectMBO/ouroboros-network {@code Cardano/Network/NodeToNode/Version.hs} (pin
+ * {@code 4b3ab7664}) + the {@code node-to-node-version-data-v14/v16.cddl} specs.
  */
 public final class Handshake {
 
@@ -43,6 +46,14 @@ public final class Handshake {
 
   /** The version at and above which version data gains peerSharing + query. */
   private static final int PEER_SHARING_FROM = 11;
+
+  /**
+   * The version at and above which version data gains a trailing {@code perasSupport} bool
+   * (NodeToNodeV_16, "experimental" Peras). bean does not implement Peras, so it always encodes
+   * {@code false}; the negotiated support is {@code min(false, peer)} = unsupported, so no Peras
+   * mini-protocol ever runs against bean. See {@code node-to-node-version-data-v16.cddl}.
+   */
+  private static final int PERAS_SUPPORT_FROM = 16;
 
   /**
    * Sentinel values for the handshake message tags, per handshake-node-to-node.cddl: 0 =
@@ -81,7 +92,9 @@ public final class Handshake {
         networkMagic, minVersion, maxVersion, initiatorOnly, PEER_SHARING_DISABLED);
   }
 
-  /** {@code peerSharing} wire values: 0 = disabled, 1 = enabled (we will share/accept addresses). */
+  /**
+   * {@code peerSharing} wire values: 0 = disabled, 1 = enabled (we will share/accept addresses).
+   */
   public static final int PEER_SHARING_DISABLED = 0;
 
   public static final int PEER_SHARING_ENABLED = 1;
@@ -110,7 +123,15 @@ public final class Handshake {
 
   /** Encode one version's data, choosing the arity that matches the version. */
   public static void writeVersionData(CborWriter w, int version, VersionData data) {
-    if (version >= PEER_SHARING_FROM) {
+    if (version >= PERAS_SUPPORT_FROM) {
+      // v16+: append the trailing perasSupport bool. bean never supports Peras ⇒ always false.
+      w.writeArrayHeader(5)
+          .writeUInt(data.networkMagic())
+          .writeBool(data.initiatorOnly())
+          .writeUInt(data.peerSharing())
+          .writeBool(data.query())
+          .writeBool(false);
+    } else if (version >= PEER_SHARING_FROM) {
       w.writeArrayHeader(4)
           .writeUInt(data.networkMagic())
           .writeBool(data.initiatorOnly())
@@ -207,10 +228,12 @@ public final class Handshake {
 
   private static VersionData decodeVersionData(CborReader r) {
     long arity = r.readArrayHeader();
-    // Postel: arity 2 (pre-v11) and 4 (v11+) are the known shapes; newer leios-era nodes append
-    // extension fields (live Musashi peers send arity 5). Read the four fields we understand and
-    // skip the rest — rejecting the whole handshake over a trailing field locks every modern node
-    // out of fetching our chain. Arity 3 (and <2) stays a loud malformed-shape error.
+    // Postel: arity 2 (pre-v11) and 4 (v11..15) are the known shapes; v16 appends a fifth field,
+    // perasSupport (arity 5) — and a still-newer node may append more. Read the four fields we
+    // understand and skip the rest — rejecting the whole handshake over a trailing field locks
+    // every modern node out of fetching our chain. bean never negotiates Peras on (it encodes
+    // perasSupport=false), so dropping the decoded value is harmless. Arity 3 (and <2) stays a
+    // loud malformed-shape error.
     if (arity != 2 && arity < 4) {
       throw new HandshakeException("versionData: expected arity 2 or 4+, got " + arity);
     }
