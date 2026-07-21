@@ -94,6 +94,25 @@ public final class GovState {
   }
 
   /**
+   * Restore a governance state from its fully-decomposed checkpoint fields — the inverse of {@link
+   * #tabledProposals()} / {@link #votes()} / {@link #proposalMeta(GovActionId)} — used by {@code
+   * GovStateCheckpointCodec} (#157 WP-A, {@code lode/plan/157-ledger-checkpoint-resume.md}) to
+   * reconstruct an exact {@code GovState} on node restart. Unlike {@link #seeded}, this also
+   * restores the per-proposal {@link ProposalMeta} a followed-block-tabled proposal carries — the
+   * gap {@link #seeded} deliberately leaves empty (a snapshot-tabled proposal has no meta by
+   * construction). Defensive copies are taken of every input collection.
+   */
+  public static GovState restore(
+      Map<GovActionId, ProposalProcedure> tabled,
+      Map<GovActionId, Map<Voter, Vote>> votes,
+      Map<GovActionId, ProposalMeta> proposalMeta) {
+    Map<GovActionId, VoteTable> copiedVotes = new LinkedHashMap<>();
+    votes.forEach((id, perVoter) -> copiedVotes.put(id, VoteTable.flat(perVoter)));
+    return new GovState(
+        new LinkedHashMap<>(tabled), copiedVotes, new LinkedHashMap<>(proposalMeta));
+  }
+
+  /**
    * Fold one transaction's governance in: table each proposal under {@code (txId, index)}, and
    * record each vote (a voter's later vote on the same action overwrites the earlier one). Returns
    * a new {@code GovState}; an empty {@link TxGovernance} returns {@code this} unchanged. This

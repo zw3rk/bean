@@ -68,6 +68,19 @@ public final class VoteDelegationState {
   }
 
   /**
+   * Restore a vote-delegation state from its fully-decomposed checkpoint fields (the current staker
+   * → DRep delegations and the registered-DRep set) — used by {@code GovStateCheckpointCodec} (#157
+   * WP-A, {@code lode/plan/157-ledger-checkpoint-resume.md}) to reconstruct an exact state on node
+   * restart. Unlike {@link #ofDelegations}, this also restores the registered-DRep set (which a
+   * snapshot-seeded state deliberately leaves empty). Defensive copies are taken of every input
+   * collection.
+   */
+  public static VoteDelegationState restore(
+      Map<Credential, DRep> delegations, Set<Credential> registeredDReps) {
+    return new VoteDelegationState(Map.copyOf(delegations), Set.copyOf(registeredDReps));
+  }
+
+  /**
    * Fold one transaction's delegations in: register/unregister DRep credentials and record each
    * vote-delegation (a staker's later delegation overwrites the earlier one). Returns a new state;
    * an empty {@link TxDelegations} returns {@code this} unchanged.
