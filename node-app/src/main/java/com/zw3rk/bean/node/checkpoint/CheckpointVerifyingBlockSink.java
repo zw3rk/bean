@@ -50,11 +50,29 @@ import java.util.Optional;
  */
 public final class CheckpointVerifyingBlockSink implements BlockSink {
 
+  /** The one-shot cross-check outcome (also exposed for tests / an operator probe). */
+  public enum Verdict {
+    /** The fold has not yet reached the settled point. */
+    PENDING,
+    /** σ + governance were byte-exact vs the checkpoint at the settled point — a resume is safe. */
+    MATCH,
+    /** σ and/or governance diverged — the resume would be wrong; TRUST must stay off. */
+    DIVERGED
+  }
+
   private final BlockSink delegate;
   private final LedgerCheckpointResume.Validated validated;
   private final LedgerStateTracker liveSigma;
   private final GovernanceTracker liveGov;
   private boolean fired;
+  private volatile Verdict verdict = Verdict.PENDING;
+
+  /**
+   * The cross-check outcome so far ({@link Verdict#PENDING} until the fold crosses settledPoint).
+   */
+  public Verdict verdict() {
+    return verdict;
+  }
 
   public CheckpointVerifyingBlockSink(
       BlockSink delegate,
@@ -123,6 +141,7 @@ public final class CheckpointVerifyingBlockSink implements BlockSink {
           GovStateCheckpointCodec.encode(liveGov.govState(), liveGov.delegationState());
       boolean sigmaOk = Arrays.equals(freshSigma, validated.checkpoint().sigma());
       boolean govOk = Arrays.equals(freshGov, validated.checkpoint().governance());
+      verdict = (sigmaOk && govOk) ? Verdict.MATCH : Verdict.DIVERGED;
       if (sigmaOk && govOk) {
         System.out.printf(
             "✅ #157 VERIFY: at settled slot %d the checkpoint σ + governance are BYTE-EXACT vs the"
