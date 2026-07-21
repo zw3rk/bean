@@ -49,7 +49,10 @@ final class CardanoBlockDecode {
       if (!view.isParsed() || view.header() == null) {
         return Optional.empty();
       }
-      if (!Arrays.equals(view.header().bodyHash(), view.computedBodyHash())) {
+      // ACCEPT-EITHER (#199): a non-segregated Dijkstra body verifies under verbatim OR
+      // definite-rewrite framing, so the indexer does not silently drop the indefinite-committed
+      // half of the mixed magic-164 chain. Conway/segregated fall back to the merkle equality.
+      if (!view.bodyHashMatches(view.header().bodyHash())) {
         return Optional.empty();
       }
       if (view.isConway()) {
@@ -73,7 +76,7 @@ final class CardanoBlockDecode {
       if (!view.isDijkstra()
           || view.header() == null
           || view.bodySegments().size() != 6
-          || !Arrays.equals(view.header().bodyHash(), view.computedBodyHash())) {
+          || !view.bodyHashMatches(view.header().bodyHash())) {
         return Optional.empty();
       }
       return Optional.of(ConwayBlockBody.decode(view.bodySegments().subList(0, 4)).transactions());

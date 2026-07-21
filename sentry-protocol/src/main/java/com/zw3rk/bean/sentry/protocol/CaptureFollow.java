@@ -30,7 +30,6 @@ import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.sentry.event.RawObject;
 import com.zw3rk.bean.sentry.event.SentryPayload;
 import com.zw3rk.bean.sentry.event.SentryPayload.VerifyStatus;
-import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
@@ -39,31 +38,33 @@ import java.util.function.BooleanSupplier;
 /**
  * The shared per-connection capture core: follow a peer's chain from its live tip, emitting {@code
  * block_header_seen} per roll-forward and {@code peer_chain_rollback} per reorg, and fetching
- * selected block bodies by {@link BlockPolicy} (emitting {@code block_body_seen}); plus the periodic
- * KeepAlive prober that tears the link down on probe failure. We follow from the <em>tip</em> (not
- * origin) — a sentry measures live propagation, not history, and holds no chain to replay.
+ * selected block bodies by {@link BlockPolicy} (emitting {@code block_body_seen}); plus the
+ * periodic KeepAlive prober that tears the link down on probe failure. We follow from the
+ * <em>tip</em> (not origin) — a sentry measures live propagation, not history, and holds no chain
+ * to replay.
  *
  * <p>Both capture stacks delegate here so the capture semantics live <b>exactly once</b> (REUSE-2 /
  * SENTRY-6 in {@code lode/reports/2026-07-13-node-relay-sentry-deep-review.md}; previously ~120-180
- * lines were verbatim-duplicated across {@link SentryFollower} and {@link CapturePeerConnection}, so
- * every capture-semantics change — e.g. the #173 Dijkstra header fields, the SENTRY-9 tolerant
+ * lines were verbatim-duplicated across {@link SentryFollower} and {@link CapturePeerConnection},
+ * so every capture-semantics change — e.g. the #173 Dijkstra header fields, the SENTRY-9 tolerant
  * decode — had to land twice or the fleet forked on the {@code peerselection} toggle):
  *
  * <ul>
- *   <li>the legacy {@link SentryFollower} owns its own connect/reconnect loop and calls
- *       {@link #followChain} on its foreground thread;
- *   <li>the peer-selection {@link CapturePeerConnection} is driven by the {@code
- *       PeerSelectionLoop} + governor and calls {@link #followChain} from an activate() thread.
+ *   <li>the legacy {@link SentryFollower} owns its own connect/reconnect loop and calls {@link
+ *       #followChain} on its foreground thread;
+ *   <li>the peer-selection {@link CapturePeerConnection} is driven by the {@code PeerSelectionLoop}
+ *       + governor and calls {@link #followChain} from an activate() thread.
  * </ul>
  *
- * <p>This holds only the capture dependencies shared by both stacks (network tag for keys, the event
- * sink, the bounded seen-state, the policy config, and the optional GLOBAL_DEDUP body coordinator).
- * The genuinely per-stack differences are passed in per call, not baked in: the per-connection
- * {@link Mux}, {@link PeerContext} and {@code running} predicate; the {@code onRollForward} hook
- * (the peer-selection stack marks upstream delivery on its {@code MutablePeerMetrics}, the legacy
- * stack passes a no-op); and the KeepAlive {@code probeImmediately}/{@code onClose} wiring (the
- * legacy stack probes once eagerly then loops with {@code mux::close}; the peer-selection stack
- * probes immediately in-loop and closes via its lifecycle {@code close()}).
+ * <p>This holds only the capture dependencies shared by both stacks (network tag for keys, the
+ * event sink, the bounded seen-state, the policy config, and the optional GLOBAL_DEDUP body
+ * coordinator). The genuinely per-stack differences are passed in per call, not baked in: the
+ * per-connection {@link Mux}, {@link PeerContext} and {@code running} predicate; the {@code
+ * onRollForward} hook (the peer-selection stack marks upstream delivery on its {@code
+ * MutablePeerMetrics}, the legacy stack passes a no-op); and the KeepAlive {@code
+ * probeImmediately}/{@code onClose} wiring (the legacy stack probes once eagerly then loops with
+ * {@code mux::close}; the peer-selection stack probes immediately in-loop and closes via its
+ * lifecycle {@code close()}).
  */
 final class CaptureFollow {
 
@@ -98,10 +99,10 @@ final class CaptureFollow {
    * Follow {@code mux}'s peer forward from its current tip, emitting {@code block_header_seen} per
    * roll-forward and {@code peer_chain_rollback} per reorg, and fetching selected block bodies per
    * the {@link BlockPolicy}. {@code onRollForward} fires once per ChainSync RollForward message —
-   * before the header is decoded — so the caller can mark upstream delivery (peer-selection metrics)
-   * or do nothing (the legacy follower passes a no-op). Runs on the caller's thread; a disconnect
-   * throws out of here into the caller's reconnect/close path, and {@code running} going false ends
-   * the loop cleanly.
+   * before the header is decoded — so the caller can mark upstream delivery (peer-selection
+   * metrics) or do nothing (the legacy follower passes a no-op). Runs on the caller's thread; a
+   * disconnect throws out of here into the caller's reconnect/close path, and {@code running} going
+   * false ends the loop cleanly.
    */
   void followChain(Mux mux, PeerContext ctx, BooleanSupplier running, Runnable onRollForward) {
     ChainSyncClient chainSync = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
@@ -157,7 +158,8 @@ final class CaptureFollow {
   }
 
   private void emitHeaderSeen(BlockHeader header, PeerContext ctx) {
-    // Task #69: surface protocol_major and protocol_minor from the Praos header_body[9]=[major,minor].
+    // Task #69: surface protocol_major and protocol_minor from the Praos
+    // header_body[9]=[major,minor].
     // The minor is a node-implementation fingerprint: 0=cardano-node, 67=bean, 69=dingo (see
     // consensus/BlockForge.java BEAN_PROTOCOL_MINOR). Both values come directly from the decoded
     // header, so no extra I/O or network call is required.
@@ -195,8 +197,10 @@ final class CaptureFollow {
       VerifyStatus bodyHashOk = VerifyStatus.UNKNOWN;
       try {
         BlockView view = BlockView.decode(raw);
+        // ACCEPT-EITHER (#199): verify-and-FLAG under verbatim OR definite-rewrite framing so the
+        // sentry does not false-flag the indefinite-committed half of the mixed magic-164 chain.
         bodyHashOk =
-            Arrays.equals(view.computedBodyHash(), view.header().bodyHash())
+            view.bodyHashMatches(view.header().bodyHash())
                 ? VerifyStatus.OK
                 : VerifyStatus.MISMATCH;
       } catch (RuntimeException undecodable) {
@@ -224,12 +228,12 @@ final class CaptureFollow {
   }
 
   /**
-   * Periodically probe the peer over KeepAlive so the relay keeps us hot, tearing the link down on a
-   * probe failure. {@code probeImmediately} sends a first probe before looping (the peer-selection
-   * stack, which starts this on its own thread) or defers to the loop (the legacy stack, which
-   * already probed once eagerly in {@code runConnection}); {@code onClose} is how this caller tears
-   * the connection down ({@code mux::close} for the legacy follower, the lifecycle {@code close()}
-   * for the peer-selection connection).
+   * Periodically probe the peer over KeepAlive so the relay keeps us hot, tearing the link down on
+   * a probe failure. {@code probeImmediately} sends a first probe before looping (the
+   * peer-selection stack, which starts this on its own thread) or defers to the loop (the legacy
+   * stack, which already probed once eagerly in {@code runConnection}); {@code onClose} is how this
+   * caller tears the connection down ({@code mux::close} for the legacy follower, the lifecycle
+   * {@code close()} for the peer-selection connection).
    */
   void periodicKeepAlive(
       KeepAliveClient keepAlive,

@@ -113,18 +113,18 @@ public final class NodeFollower {
    *
    * <p><b>FOLLOW-8 (2026-07-13 deep review §A) — gate on peer-ahead, not wall-clock.</b> A bare
    * 12&nbsp;s window fires on <em>ordinary</em> low-density inter-block gaps: on an f=0.05 net the
-   * mean gap is ~20&nbsp;s, so most gaps overrun the window (essentially every block on the 1&nbsp;s-slot
-   * leios net), and each fire needlessly closes the mux — tearing down that connection's diffusion
-   * bundle — then re-anchors, exactly the wall-clock miscalibration the reverted #177 multi-peer
-   * watchdog had. The fix mirrors the multi-peer path: the watchdog fires only when the frozen tip
-   * is <em>also behind the peer</em> — the peer advertised (via the intersect / a {@link
-   * ChainSyncMessage.RollForward#tip() RollForward} tip) a block number strictly greater than our
-   * adopted tip, so a block exists we are not fetching (a genuine keepalive-masked fetch-stall).
-   * When the peer is level with us (a normal quiet gap, nothing to fetch) a reconnect would get
-   * nothing new, so it does NOT fire — the tip stays fresh at disk cost, not a reconnect storm.
-   * Until the first peer tip is learned the gate is open (assume-ahead), so a peer that anchors then
-   * goes silent from the start is still recovered. Overridable per-process via {@code
-   * -Dcardano.bean.follow.stall.millis} (window) and {@code
+   * mean gap is ~20&nbsp;s, so most gaps overrun the window (essentially every block on the
+   * 1&nbsp;s-slot leios net), and each fire needlessly closes the mux — tearing down that
+   * connection's diffusion bundle — then re-anchors, exactly the wall-clock miscalibration the
+   * reverted #177 multi-peer watchdog had. The fix mirrors the multi-peer path: the watchdog fires
+   * only when the frozen tip is <em>also behind the peer</em> — the peer advertised (via the
+   * intersect / a {@link ChainSyncMessage.RollForward#tip() RollForward} tip) a block number
+   * strictly greater than our adopted tip, so a block exists we are not fetching (a genuine
+   * keepalive-masked fetch-stall). When the peer is level with us (a normal quiet gap, nothing to
+   * fetch) a reconnect would get nothing new, so it does NOT fire — the tip stays fresh at disk
+   * cost, not a reconnect storm. Until the first peer tip is learned the gate is open
+   * (assume-ahead), so a peer that anchors then goes silent from the start is still recovered.
+   * Overridable per-process via {@code -Dcardano.bean.follow.stall.millis} (window) and {@code
    * -Dcardano.bean.follow.stall.sample.millis} (sample cadence).
    */
   private static final long DEFAULT_FOLLOW_STALL_MILLIS = 12_000L;
@@ -283,340 +283,361 @@ public final class NodeFollower {
     // PERF-14: one bounded, single-consumer FIFO drain (a virtual thread) carries the
     // per-adopted-block follow log for this follow's whole lifetime, so the follow thread never
     // blocks on a synchronized System.out.printf per block — the forge path moved the identical
-    // pattern off-thread in #141. Closed in the finally below: a deterministic final flush + join on
+    // pattern off-thread in #141. Closed in the finally below: a deterministic final flush + join
+    // on
     // every exit path, including the graceful-shutdown return inside the loop.
     AsyncForgeTelemetry followLog = new AsyncForgeTelemetry();
     try {
-    while (running.getAsBoolean()) {
-      forkReorg.reset();
-      // Per-connection progress, logged on disconnect: how long this connection lived and how many
-      // blocks it followed. Post-fix, each reconnect should make FORWARD progress (a positive count
-      // that does not reset to the same range) rather than re-following the same blocks every time.
-      long connStartNanos = System.nanoTime();
-      long blocksThisConnection = 0;
-      // #124: per-connection liveness flag + stall-watchdog handle (started once the mux is up,
-      // below). The flag + interrupt in the finally end the watchdog with the connection so it can
-      // never force-close the NEXT connection's mux.
-      AtomicBoolean connectionAlive = new AtomicBoolean(true);
-      // FOLLOW-8: the peer's best-known tip block number, mirrored out of the follow loop's `tip`
-      // local so the stall watchdog (a side thread) can gate on peer-ahead. Initialised to MAX_VALUE
-      // ("assume ahead") so a peer that anchors then goes silent before advertising any tip is still
-      // recovered; overwritten with the peer's real advertised tip on the intersect + every
-      // RollForward. peerAhead ≡ peerBestBlockNo > our adopted tip blockNo.
-      AtomicLong peerBestBlockNo = new AtomicLong(Long.MAX_VALUE);
-      Thread followWatchdog = null;
-      try (Mux mux = Mux.connectTcp(host, port, 10_000)) {
-        HandshakeResult handshake =
-            HandshakeClient.negotiate(
-                mux.channel(MiniProtocolId.HANDSHAKE),
-                networkMagic,
-                // DIFF-1: this connection ALSO serves our chain (N2nDuplex below), so declare
-                // InitiatorAndResponder so the upstream may ChainSync our forged blocks back.
-                false);
-        if (!(handshake instanceof HandshakeResult.Accepted)) {
-          throw new ProtocolException("handshake refused: " + handshake);
-        }
-        KeepAliveClient keepAlive = new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE));
-        keepAlive.probe(KEEP_ALIVE_COOKIE); // initial liveness handshake
-        // Keep this connection alive across a long catch-up: probe periodically on its own virtual
-        // thread (the relay resets us when its KeepAlive timer expires even though we are actively
-        // fetching — KeepAlive is a separate mini-protocol). Each probe also measures + records the
-        // RTT (#49). Ends when the connection drops (the channel close makes probe() throw), same
-        // lifecycle as the tx-diffuse thread below.
-        Thread.ofVirtual()
-            .name("keepalive")
-            .start(() -> periodicKeepAlive(keepAlive, running, rttTracker, peerId, mux::close));
-        // #124: producer-grade single-peer stall watchdog. The follow loop below BLOCKS in
-        // chainSync.receiveNext(); a keepalive-masked ChainSync freeze (this peer keeps the mux
-        // alive but stops rolling forward) would otherwise wedge it until the 135 s mux read
-        // backstop, so the producer's tip goes chronically stale and every forge orphans (#124).
-        // Sample the chain tip on a side virtual thread; if it stays frozen past the producer
-        // window while this connection is up, force-close the bearer — which throws in the blocked
-        // receiveNext, so the catch below reconnects and re-anchors via findIntersect. Mirrors the
-        // multi-peer FollowStallWatchdog wiring (MultiPeerFollower, #69), ported to the --target
-        // path.
-        followWatchdog =
+      while (running.getAsBoolean()) {
+        forkReorg.reset();
+        // Per-connection progress, logged on disconnect: how long this connection lived and how
+        // many
+        // blocks it followed. Post-fix, each reconnect should make FORWARD progress (a positive
+        // count
+        // that does not reset to the same range) rather than re-following the same blocks every
+        // time.
+        long connStartNanos = System.nanoTime();
+        long blocksThisConnection = 0;
+        // #124: per-connection liveness flag + stall-watchdog handle (started once the mux is up,
+        // below). The flag + interrupt in the finally end the watchdog with the connection so it
+        // can
+        // never force-close the NEXT connection's mux.
+        AtomicBoolean connectionAlive = new AtomicBoolean(true);
+        // FOLLOW-8: the peer's best-known tip block number, mirrored out of the follow loop's `tip`
+        // local so the stall watchdog (a side thread) can gate on peer-ahead. Initialised to
+        // MAX_VALUE
+        // ("assume ahead") so a peer that anchors then goes silent before advertising any tip is
+        // still
+        // recovered; overwritten with the peer's real advertised tip on the intersect + every
+        // RollForward. peerAhead ≡ peerBestBlockNo > our adopted tip blockNo.
+        AtomicLong peerBestBlockNo = new AtomicLong(Long.MAX_VALUE);
+        Thread followWatchdog = null;
+        try (Mux mux = Mux.connectTcp(host, port, 10_000)) {
+          HandshakeResult handshake =
+              HandshakeClient.negotiate(
+                  mux.channel(MiniProtocolId.HANDSHAKE),
+                  networkMagic,
+                  // DIFF-1: this connection ALSO serves our chain (N2nDuplex below), so declare
+                  // InitiatorAndResponder so the upstream may ChainSync our forged blocks back.
+                  false);
+          if (!(handshake instanceof HandshakeResult.Accepted)) {
+            throw new ProtocolException("handshake refused: " + handshake);
+          }
+          KeepAliveClient keepAlive = new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE));
+          keepAlive.probe(KEEP_ALIVE_COOKIE); // initial liveness handshake
+          // Keep this connection alive across a long catch-up: probe periodically on its own
+          // virtual
+          // thread (the relay resets us when its KeepAlive timer expires even though we are
+          // actively
+          // fetching — KeepAlive is a separate mini-protocol). Each probe also measures + records
+          // the
+          // RTT (#49). Ends when the connection drops (the channel close makes probe() throw), same
+          // lifecycle as the tx-diffuse thread below.
+          Thread.ofVirtual()
+              .name("keepalive")
+              .start(() -> periodicKeepAlive(keepAlive, running, rttTracker, peerId, mux::close));
+          // #124: producer-grade single-peer stall watchdog. The follow loop below BLOCKS in
+          // chainSync.receiveNext(); a keepalive-masked ChainSync freeze (this peer keeps the mux
+          // alive but stops rolling forward) would otherwise wedge it until the 135 s mux read
+          // backstop, so the producer's tip goes chronically stale and every forge orphans (#124).
+          // Sample the chain tip on a side virtual thread; if it stays frozen past the producer
+          // window while this connection is up, force-close the bearer — which throws in the
+          // blocked
+          // receiveNext, so the catch below reconnects and re-anchors via findIntersect. Mirrors
+          // the
+          // multi-peer FollowStallWatchdog wiring (MultiPeerFollower, #69), ported to the --target
+          // path.
+          followWatchdog =
+              Thread.ofVirtual()
+                  .name("follow-stall-watchdog")
+                  .start(
+                      () ->
+                          runFollowStallWatchdog(
+                              chainDb::tipVersion,
+                              () ->
+                                  connectionAlive.get()
+                                      && running.getAsBoolean()
+                                      && !mux.isClosed(),
+                              // FOLLOW-8: peer-ahead gate — only a frozen tip that is ALSO behind
+                              // the
+                              // peer's advertised tip is a real fetch-stall worth a reconnect; a
+                              // quiet
+                              // gap where we are level with the peer is not (a reconnect gets
+                              // nothing).
+                              () ->
+                                  peerBestBlockNo.get()
+                                      > chainDb.tip().map(b -> b.blockNo()).orElse(-1L),
+                              followStallMillis(),
+                              followStallSampleMillis(),
+                              mux::close));
+          // Stage 0/1 — full duplex (lode/plan/n2n-multipeer-diffusion.md): run the diffusion
+          // bundle
+          // on this OUTBOUND connection, so the upstream relay can sync OUR chain — forged blocks
+          // diffuse, pulled over the same TCP connection we dialed (no inbound listener,
+          // NAT-friendly)
+          // — and pull OUR mempool txs, while the provider pushes our submitted txs to the peer.
+          // The
+          // peer runs its initiators against these once the link is hot. One shared composition
+          // with
+          // the multi-peer follow (N2nDuplex); it ends when this connection drops.
+          N2nDuplex.start(
+              mux,
+              new LoggingChainReader(
+                  new ChainDbChainReader(chainDb), "outbound:" + host + ":" + port),
+              mempool,
+              // Diffuse txs tagged with the live tip era (Dijkstra after the Conway→Dijkstra fork)
+              // so
+              // the upstream relay accepts an N2C-submitted tx instead of rejecting it as
+              // Conway-era.
+              () -> currentEraIndex(chainDb));
+
+          // Ouroboros Leios (CIP-0164; M8.1): when a sink is supplied (a Leios peer), layer the
+          // four
+          // Leios consumer mini-protocols onto this connection — learn/fetch EBs + their txs,
+          // receive
+          // votes. Off (null) against non-Leios relays, which would otherwise drop us for naming
+          // the
+          // Leios ids. Ends with the connection, like the diffusion bundle above.
+          if (leiosSink != null) {
+            LeiosFollow.start(mux, leiosSink, running);
+          }
+          // M9 T2 (--leios-produce): serve OUR Leios layer to the peer over this same mux —
+          // announce
+          // our forged EBs (LeiosBlockNotify), serve their bodies (LeiosFetch), and diffuse our
+          // votes
+          // (LeiosVotes), all from the producer store. Each server runs on its own virtual thread
+          // and
+          // ends when the connection drops. Null ⇒ not producing Leios (no extra protocols opened).
+          if (leiosStore != null) {
             Thread.ofVirtual()
-                .name("follow-stall-watchdog")
+                .name("serve-leios-notify")
+                .start(
+                    new LeiosBlockNotifyServer(
+                            mux.responderChannel(MiniProtocolId.LEIOS_BLOCK_NOTIFY), leiosStore)
+                        ::run);
+            Thread.ofVirtual()
+                .name("serve-leios-fetch")
+                .start(
+                    new LeiosFetchServer(
+                            mux.responderChannel(MiniProtocolId.LEIOS_FETCH), leiosStore)
+                        ::run);
+            Thread.ofVirtual()
+                .name("serve-leios-votes")
+                .start(
+                    new LeiosVotesServer(
+                            mux.responderChannel(MiniProtocolId.LEIOS_VOTES),
+                            leiosStore.votesSource())
+                        ::run);
+          }
+          // #116 (--leios-wire demo): the demo Leios EB wire — DemoLeiosNotify (mux 18) offers +
+          // DemoLeiosFetch (mux 19) bodies/txs, both the servers and the consume-demo-leios-eb
+          // initiator. #165: this is GATED OFF on the OUTBOUND chain-sync/diffusion bearer
+          // (followBearerOpensDemoLeios == false) — the live relay resets a chain-syncing
+          // connection
+          // that also runs LeiosNotify, which froze the follow. The demo EB layer rides its own
+          // dedicated connection (leios-eb-fetch / LeiosEbFollower.follow) + the inbound --listen
+          // serve (relay.leiosRelay) instead. Retained behind the seam so a future re-enable of the
+          // wire on a NON-chain-syncing link stays a one-line, tested change.
+          if (followBearerOpensDemoLeios(demoLeiosStore)) {
+            Thread.ofVirtual()
+                .name("serve-demo-leios-notify")
                 .start(
                     () ->
-                        runFollowStallWatchdog(
-                            chainDb::tipVersion,
-                            () ->
-                                connectionAlive.get() && running.getAsBoolean() && !mux.isClosed(),
-                            // FOLLOW-8: peer-ahead gate — only a frozen tip that is ALSO behind the
-                            // peer's advertised tip is a real fetch-stall worth a reconnect; a quiet
-                            // gap where we are level with the peer is not (a reconnect gets nothing).
-                            () ->
-                                peerBestBlockNo.get()
-                                    > chainDb.tip().map(b -> b.blockNo()).orElse(-1L),
-                            followStallMillis(),
-                            followStallSampleMillis(),
-                            mux::close));
-        // Stage 0/1 — full duplex (lode/plan/n2n-multipeer-diffusion.md): run the diffusion bundle
-        // on this OUTBOUND connection, so the upstream relay can sync OUR chain — forged blocks
-        // diffuse, pulled over the same TCP connection we dialed (no inbound listener,
-        // NAT-friendly)
-        // — and pull OUR mempool txs, while the provider pushes our submitted txs to the peer. The
-        // peer runs its initiators against these once the link is hot. One shared composition with
-        // the multi-peer follow (N2nDuplex); it ends when this connection drops.
-        N2nDuplex.start(
-            mux,
-            new LoggingChainReader(
-                new ChainDbChainReader(chainDb), "outbound:" + host + ":" + port),
-            mempool,
-            // Diffuse txs tagged with the live tip era (Dijkstra after the Conway→Dijkstra fork) so
-            // the upstream relay accepts an N2C-submitted tx instead of rejecting it as Conway-era.
-            () -> currentEraIndex(chainDb));
-
-        // Ouroboros Leios (CIP-0164; M8.1): when a sink is supplied (a Leios peer), layer the four
-        // Leios consumer mini-protocols onto this connection — learn/fetch EBs + their txs, receive
-        // votes. Off (null) against non-Leios relays, which would otherwise drop us for naming the
-        // Leios ids. Ends with the connection, like the diffusion bundle above.
-        if (leiosSink != null) {
-          LeiosFollow.start(mux, leiosSink, running);
-        }
-        // M9 T2 (--leios-produce): serve OUR Leios layer to the peer over this same mux — announce
-        // our forged EBs (LeiosBlockNotify), serve their bodies (LeiosFetch), and diffuse our votes
-        // (LeiosVotes), all from the producer store. Each server runs on its own virtual thread and
-        // ends when the connection drops. Null ⇒ not producing Leios (no extra protocols opened).
-        if (leiosStore != null) {
-          Thread.ofVirtual()
-              .name("serve-leios-notify")
-              .start(
-                  new LeiosBlockNotifyServer(
-                          mux.responderChannel(MiniProtocolId.LEIOS_BLOCK_NOTIFY), leiosStore)
-                      ::run);
-          Thread.ofVirtual()
-              .name("serve-leios-fetch")
-              .start(
-                  new LeiosFetchServer(mux.responderChannel(MiniProtocolId.LEIOS_FETCH), leiosStore)
-                      ::run);
-          Thread.ofVirtual()
-              .name("serve-leios-votes")
-              .start(
-                  new LeiosVotesServer(
-                          mux.responderChannel(MiniProtocolId.LEIOS_VOTES),
-                          leiosStore.votesSource())
-                      ::run);
-        }
-        // #116 (--leios-wire demo): the demo Leios EB wire — DemoLeiosNotify (mux 18) offers +
-        // DemoLeiosFetch (mux 19) bodies/txs, both the servers and the consume-demo-leios-eb
-        // initiator. #165: this is GATED OFF on the OUTBOUND chain-sync/diffusion bearer
-        // (followBearerOpensDemoLeios == false) — the live relay resets a chain-syncing connection
-        // that also runs LeiosNotify, which froze the follow. The demo EB layer rides its own
-        // dedicated connection (leios-eb-fetch / LeiosEbFollower.follow) + the inbound --listen
-        // serve (relay.leiosRelay) instead. Retained behind the seam so a future re-enable of the
-        // wire on a NON-chain-syncing link stays a one-line, tested change.
-        if (followBearerOpensDemoLeios(demoLeiosStore)) {
-          Thread.ofVirtual()
-              .name("serve-demo-leios-notify")
-              .start(
-                  () ->
-                      new DemoLeiosNotifyServer(
-                              mux.responderChannel(DemoLeiosNotify.MINI_PROTOCOL_ID),
-                              demoLeiosStore.notificationSource())
-                          .serve(running));
-          Thread.ofVirtual()
-              .name("serve-demo-leios-fetch")
-              .start(
-                  () ->
-                      new DemoLeiosFetchServer(
-                              mux.responderChannel(DemoLeiosFetch.MINI_PROTOCOL_ID), demoLeiosStore)
-                          .serve(running));
-          // B3.4b (lode/plan/leios-block-adoption-milestone.md): also CONSUME the peer's EBs on the
-          // demo wire (initiator on mux 18/19) into the SAME relay store — follow → store → {serve,
-          // fold}. This is the demo-wire counterpart of the CIP consumer (LeiosFollow.start above);
-          // it populates demoLeiosStore.txsForSlot, which an EbFoldingBlockSink uses to fold an
-          // EB-carried spend into the UTxO at RB adoption (else a demo-wire producer's UTxO misses
-          // EB-only spends and forges double-spends). Ends with the connection (a closed mux makes
-          // receiveItem throw).
-          Thread.ofVirtual()
-              .name("consume-demo-leios-eb")
-              .start(
-                  () -> {
-                    try {
-                      LeiosEbFollower.followInto(
-                          mux.channel(DemoLeiosNotify.MINI_PROTOCOL_ID),
-                          mux.channel(DemoLeiosFetch.MINI_PROTOCOL_ID),
-                          demoLeiosStore,
-                          Integer.MAX_VALUE);
-                    } catch (RuntimeException ignored) {
-                      // connection dropped — end the consumer with it, like the servers above.
-                    }
-                  });
-        }
-
-        ChainSyncClient chainSync = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
-        BlockFetchClient blockFetch = new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH));
-
-        // Resume so the follow NEVER starts ahead of the UTxO overlay (the ledger sink): the
-        // earlier (by slot) of the chain store's tip and the overlay's resume point. The overlay is
-        // what `query utxo` serves; were the follow to start past it, the blocks in between would
-        // never be applied to it — a silent gap in the UTxO view (postmortem
-        // 2026-06-12-node-restart-overlay-gap). When the overlay is behind, re-following from its
-        // point re-applies the in-between blocks (idempotent on the overlay; chainDb.addBlock
-        // rejects blocks it already stores). If the peer no longer has our start point (a deep
-        // reorg below our settled blocks), the findIntersect below resyncs from origin.
-        Point chainDbTip = chainDb.tip().map(b -> Point.at(b.slotNo(), b.hash())).orElse(null);
-        // Resume from the overlay's LIVE applied point (advances per block), falling back to the
-        // static startup snapshot point only when nothing has been applied yet (a cold start). So a
-        // reconnect mid-catch-up resumes FORWARD from where the overlay actually is, rather than
-        // rewinding to the snapshot — the latter made bean loop forever when a relay dropped the
-        // connection every ~261 blocks before any block settled (memory
-        // catchup-relay-drop-overlay-loop). The no-gap invariant still holds: resumeStart never
-        // starts ahead of the (now live) overlay point.
-        Optional<LedgerPoint> overlayApplied =
-            ledger != null ? ledger.appliedPoint() : Optional.empty();
-        Point overlayPoint =
-            overlayApplied.map(lp -> Point.at(lp.slot(), lp.hash())).orElse(fallbackStart);
-        Point start = resumeFor(firstConnection, chainDbTip, overlayApplied, fallbackStart);
-        if (chainDbTip != null
-            && overlayPoint != null
-            && !overlayPoint.isOrigin()
-            && overlayPoint.slotNo() < chainDbTip.slotNo()) {
-          // The overlay is genuinely behind the chain store — e.g. a divergent restart (snapshot
-          // re-fetched but the chain store not wiped). Re-follow from it to rebuild the UTxO view.
-          // With the live point this no longer fires on every catch-up reconnect — only on a real
-          // gap.
-          System.err.printf(
-              "⚠ resume: UTxO overlay (slot %d) is behind the chain store (slot %d); re-following"
-                  + " from the overlay point to rebuild the UTxO view — no gap"
-                  + " (see lode/postmortem/2026-06-12-node-restart-overlay-gap.md).%n",
-              overlayPoint.slotNo(), chainDbTip.slotNo());
-        }
-        // #74 — the OTHER divergence: the overlay raced AHEAD of the durable chain-store tip. On a
-        // restart the overlay checkpoint can persist further than the chain store, whose volatile
-        // (<k) blocks above its durable tip were lost. resumeStart already returns the EARLIER
-        // point
-        // (the chain store), so the follow re-fetches the window (chainStoreTip, overlayPoint] —
-        // but
-        // SnapshotUtxoLsm.apply's idempotency guard would SILENTLY SKIP re-applying every block in
-        // that window (its slot ≤ the overlay's ahead currentPoint), so the UTxOs created there are
-        // never re-added — a permanent gap in `query utxo` (a real 10,000-ADA funding UTxO vanished
-        // this way, root-caused live on magic-164, 2026-06-25). LOUDLY surface the invariant
-        // violation, then HEAL it: rewind the overlay's applied point to the resume point so the
-        // re-followed window is genuinely re-applied (LSM puts/tombstones are idempotent).
-        //
-        // ONLY on the first connection of the process: this reconciles a cross-RESTART
-        // inconsistency
-        // (the overlay checkpoint of a PRIOR run persisted past blocks this run's chain store
-        // lost).
-        // Within one process the overlay's live currentPoint advances per applied block and is
-        // always
-        // ≤ the chain we have followed, so a reconnect must NOT re-run this heal — re-running it
-        // rewound the LIVE, correctly-rebuilt overlay backward whenever the chain-store tip dipped
-        // below it mid-rebuild (e.g. a relay rollback the overlay's post-flush window declined),
-        // making a from-genesis rebuild "resume from slot 0" on every relay drop and never finish
-        // (magic-164, 2026-06-25). After the first connection the overlay's currentPoint is the
-        // authority and a reconnect resumes FORWARD from it (resumeFor above).
-        if (ledger != null && shouldRealignOverlay(firstConnection, chainDbTip, overlayPoint)) {
-          // #75 — the same loud, operator-facing warning the startup banner emits (one wording).
-          System.err.println(
-              UtxoOverlayHealth.check(
-                      java.util.OptionalLong.of(overlayPoint.slotNo()),
-                      java.util.OptionalLong.of(chainDbTip.slotNo()))
-                  .message());
-          boolean healed =
-              ledger.realignTo(new LedgerPoint(chainDbTip.slotNo(), chainDbTip.hash()));
-          System.err.printf(
-              healed
-                  ? "↻ UTxO overlay realigned to slot %d — the (%d, %d] window will be re-applied"
-                      + " (gapped view healed in place; no wipe/re-sync needed).%n"
-                  : "  UTxO overlay already at/behind slot %d — nothing to realign.%n",
-              chainDbTip.slotNo(),
-              chainDbTip.slotNo(),
-              overlayPoint.slotNo());
-          // Recompute the resume after the realign: the overlay is now at the chain-store tip, so
-          // resumeStart yields that tip and the window is re-followed forward (no gap).
-          overlayApplied = ledger.appliedPoint();
-          start = resumeStart(chainDbTip, overlayApplied, fallbackStart);
-          overlayPoint = overlayApplied.map(lp -> Point.at(lp.slot(), lp.hash())).orElse(start);
-        }
-        // Resume diagnostic: where this connection picks up, and why. "live@" means the overlay's
-        // live applied point drove it (forward resume); "cold@" means the startup snapshot point
-        // (a cold start). Lets an operator see that a reconnect resumes forward, not rewinds.
-        System.err.printf(
-            "▶ follow: resuming from %s (overlay %s%d, chain store %s)%n",
-            start.isOrigin() ? "origin" : "slot " + start.slotNo(),
-            overlayApplied.isPresent() ? "live@" : "cold@",
-            overlayPoint == null ? -1 : overlayPoint.slotNo(),
-            chainDbTip == null ? "empty" : "slot " + chainDbTip.slotNo());
-        // The cross-restart overlay reconciliation above has now had its one chance; every later
-        // (in-process) reconnect resumes purely from the live overlay point and never rewinds it.
-        firstConnection = false;
-        ChainSyncMessage intersect = chainSync.findIntersect(List.of(start));
-        if (!(intersect instanceof ChainSyncMessage.IntersectFound) && !start.isOrigin()) {
-          intersect = chainSync.findIntersect(List.of(Point.ORIGIN));
-        }
-        // Pipelined chain-sync (perf plan T1.2): keep up to PIPELINE_DEPTH MsgRequestNext in flight
-        // so a window of headers costs ~one RTT instead of one round-trip per header — the catch-up
-        // bottleneck (~263 ms RTT/header). `received` = the highest block we have a header for
-        // (init:
-        // our resume tip); `tip` = the peer's best-known tip block number (init: from the
-        // intersect,
-        // refreshed by every RollForward). We never request past `tip`, so no request blocks on a
-        // mid-window AwaitReply; at the tip we keep exactly one request in flight to await the next
-        // block. Headers are still batch-fetched in runs (flushBatch). The first reply is the
-        // cursor
-        // RollBackward to the intersection (not a reorg).
-        long received = chainDb.tip().map(b -> b.blockNo()).orElse(-1L);
-        long tip =
-            intersect instanceof ChainSyncMessage.IntersectFound f ? f.tip().blockNo() : received;
-        // FOLLOW-8: record the peer's advertised tip for the stall watchdog's peer-ahead gate — but
-        // ONLY from a genuine peer tip (IntersectFound). An IntersectNotFound carries no peer tip we
-        // can trust here, so leave the "assume ahead" sentinel intact rather than pinning to
-        // `received` (our own tip) — a peer that can't anchor us is exactly one to reconnect from.
-        if (intersect instanceof ChainSyncMessage.IntersectFound found) {
-          peerBestBlockNo.set(found.tip().blockNo());
-        }
-        int inFlight = 0;
-        boolean cursorPositioned = false;
-        List<BufferedHeader> batch = new ArrayList<>();
-        while (running.getAsBoolean()) {
-          // Top up the window: one request per available pre-tip block, capped at PIPELINE_DEPTH
-          // and
-          // always ≥1 in flight (to make progress, and to await the next block at the tip).
-          int target = (int) Math.max(1, Math.min(PIPELINE_DEPTH, tip - received));
-          while (inFlight < target) {
-            chainSync.sendRequestNext();
-            inFlight++;
+                        new DemoLeiosNotifyServer(
+                                mux.responderChannel(DemoLeiosNotify.MINI_PROTOCOL_ID),
+                                demoLeiosStore.notificationSource())
+                            .serve(running));
+            Thread.ofVirtual()
+                .name("serve-demo-leios-fetch")
+                .start(
+                    () ->
+                        new DemoLeiosFetchServer(
+                                mux.responderChannel(DemoLeiosFetch.MINI_PROTOCOL_ID),
+                                demoLeiosStore)
+                            .serve(running));
+            // B3.4b (lode/plan/leios-block-adoption-milestone.md): also CONSUME the peer's EBs on
+            // the
+            // demo wire (initiator on mux 18/19) into the SAME relay store — follow → store →
+            // {serve,
+            // fold}. This is the demo-wire counterpart of the CIP consumer (LeiosFollow.start
+            // above);
+            // it populates demoLeiosStore.txsForSlot, which an EbFoldingBlockSink uses to fold an
+            // EB-carried spend into the UTxO at RB adoption (else a demo-wire producer's UTxO
+            // misses
+            // EB-only spends and forges double-spends). Ends with the connection (a closed mux
+            // makes
+            // receiveItem throw).
+            Thread.ofVirtual()
+                .name("consume-demo-leios-eb")
+                .start(
+                    () -> {
+                      try {
+                        LeiosEbFollower.followInto(
+                            mux.channel(DemoLeiosNotify.MINI_PROTOCOL_ID),
+                            mux.channel(DemoLeiosFetch.MINI_PROTOCOL_ID),
+                            demoLeiosStore,
+                            Integer.MAX_VALUE);
+                      } catch (RuntimeException ignored) {
+                        // connection dropped — end the consumer with it, like the servers above.
+                      }
+                    });
           }
-          ChainSyncMessage update = chainSync.receiveNext();
-          if (update instanceof ChainSyncMessage.AwaitReply) {
-            // A request reached the tip; its final Roll* still follows. Flush the buffered run and
-            // wait — do NOT count this as a reply (the request stays in flight).
-            blocksThisConnection +=
-                flushBatch(
-                    chainDb,
-                    blockFetch,
-                    batch,
-                    ledger,
-                    mempool,
-                    blockValidator,
-                    headerMonitor,
-                    forgeAdoption,
-                    forkReorg,
-                    leiosHeaderDetector,
-                    followLog);
-            batch.clear();
-            continue;
+
+          ChainSyncClient chainSync = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
+          BlockFetchClient blockFetch =
+              new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH));
+
+          // Resume so the follow NEVER starts ahead of the UTxO overlay (the ledger sink): the
+          // earlier (by slot) of the chain store's tip and the overlay's resume point. The overlay
+          // is
+          // what `query utxo` serves; were the follow to start past it, the blocks in between would
+          // never be applied to it — a silent gap in the UTxO view (postmortem
+          // 2026-06-12-node-restart-overlay-gap). When the overlay is behind, re-following from its
+          // point re-applies the in-between blocks (idempotent on the overlay; chainDb.addBlock
+          // rejects blocks it already stores). If the peer no longer has our start point (a deep
+          // reorg below our settled blocks), the findIntersect below resyncs from origin.
+          Point chainDbTip = chainDb.tip().map(b -> Point.at(b.slotNo(), b.hash())).orElse(null);
+          // Resume from the overlay's LIVE applied point (advances per block), falling back to the
+          // static startup snapshot point only when nothing has been applied yet (a cold start). So
+          // a
+          // reconnect mid-catch-up resumes FORWARD from where the overlay actually is, rather than
+          // rewinding to the snapshot — the latter made bean loop forever when a relay dropped the
+          // connection every ~261 blocks before any block settled (memory
+          // catchup-relay-drop-overlay-loop). The no-gap invariant still holds: resumeStart never
+          // starts ahead of the (now live) overlay point.
+          Optional<LedgerPoint> overlayApplied =
+              ledger != null ? ledger.appliedPoint() : Optional.empty();
+          Point overlayPoint =
+              overlayApplied.map(lp -> Point.at(lp.slot(), lp.hash())).orElse(fallbackStart);
+          Point start = resumeFor(firstConnection, chainDbTip, overlayApplied, fallbackStart);
+          if (chainDbTip != null
+              && overlayPoint != null
+              && !overlayPoint.isOrigin()
+              && overlayPoint.slotNo() < chainDbTip.slotNo()) {
+            // The overlay is genuinely behind the chain store — e.g. a divergent restart (snapshot
+            // re-fetched but the chain store not wiped). Re-follow from it to rebuild the UTxO
+            // view.
+            // With the live point this no longer fires on every catch-up reconnect — only on a real
+            // gap.
+            System.err.printf(
+                "⚠ resume: UTxO overlay (slot %d) is behind the chain store (slot %d); re-following"
+                    + " from the overlay point to rebuild the UTxO view — no gap"
+                    + " (see lode/postmortem/2026-06-12-node-restart-overlay-gap.md).%n",
+                overlayPoint.slotNo(), chainDbTip.slotNo());
           }
-          inFlight--; // a final reply (Roll* / Done) for one in-flight request
-          if (update instanceof ChainSyncMessage.RollForward rollForward) {
-            cursorPositioned = true;
-            BlockHeader header = BlockHeader.decode(rollForward.header());
-            tip = Math.max(tip, rollForward.tip().blockNo());
-            // FOLLOW-8: keep the watchdog's peer-ahead gate current with the peer's advertised tip.
-            peerBestBlockNo.set(tip);
-            if (!header.isParsed()) {
-              // An era bean does not parse (a legacy header near origin; never on a Conway-snapshot
-              // follow). Flush the parsed run we have and skip it. Conway AND Dijkstra (Leios
-              // ranking blocks) are parsed and adopted — skipping Dijkstra here would silently
-              // wedge
-              // the follower at the Conway→Dijkstra hard fork (the magic-164 testnet forks at epoch
-              // 4). A batch may now mix Conway and Dijkstra; flushBatch validates each block by its
-              // own era, so a mixed run fetches and adopts correctly.
+          // #74 — the OTHER divergence: the overlay raced AHEAD of the durable chain-store tip. On
+          // a
+          // restart the overlay checkpoint can persist further than the chain store, whose volatile
+          // (<k) blocks above its durable tip were lost. resumeStart already returns the EARLIER
+          // point
+          // (the chain store), so the follow re-fetches the window (chainStoreTip, overlayPoint] —
+          // but
+          // SnapshotUtxoLsm.apply's idempotency guard would SILENTLY SKIP re-applying every block
+          // in
+          // that window (its slot ≤ the overlay's ahead currentPoint), so the UTxOs created there
+          // are
+          // never re-added — a permanent gap in `query utxo` (a real 10,000-ADA funding UTxO
+          // vanished
+          // this way, root-caused live on magic-164, 2026-06-25). LOUDLY surface the invariant
+          // violation, then HEAL it: rewind the overlay's applied point to the resume point so the
+          // re-followed window is genuinely re-applied (LSM puts/tombstones are idempotent).
+          //
+          // ONLY on the first connection of the process: this reconciles a cross-RESTART
+          // inconsistency
+          // (the overlay checkpoint of a PRIOR run persisted past blocks this run's chain store
+          // lost).
+          // Within one process the overlay's live currentPoint advances per applied block and is
+          // always
+          // ≤ the chain we have followed, so a reconnect must NOT re-run this heal — re-running it
+          // rewound the LIVE, correctly-rebuilt overlay backward whenever the chain-store tip
+          // dipped
+          // below it mid-rebuild (e.g. a relay rollback the overlay's post-flush window declined),
+          // making a from-genesis rebuild "resume from slot 0" on every relay drop and never finish
+          // (magic-164, 2026-06-25). After the first connection the overlay's currentPoint is the
+          // authority and a reconnect resumes FORWARD from it (resumeFor above).
+          if (ledger != null && shouldRealignOverlay(firstConnection, chainDbTip, overlayPoint)) {
+            // #75 — the same loud, operator-facing warning the startup banner emits (one wording).
+            System.err.println(
+                UtxoOverlayHealth.check(
+                        java.util.OptionalLong.of(overlayPoint.slotNo()),
+                        java.util.OptionalLong.of(chainDbTip.slotNo()))
+                    .message());
+            boolean healed =
+                ledger.realignTo(new LedgerPoint(chainDbTip.slotNo(), chainDbTip.hash()));
+            System.err.printf(
+                healed
+                    ? "↻ UTxO overlay realigned to slot %d — the (%d, %d] window will be re-applied"
+                        + " (gapped view healed in place; no wipe/re-sync needed).%n"
+                    : "  UTxO overlay already at/behind slot %d — nothing to realign.%n",
+                chainDbTip.slotNo(),
+                chainDbTip.slotNo(),
+                overlayPoint.slotNo());
+            // Recompute the resume after the realign: the overlay is now at the chain-store tip, so
+            // resumeStart yields that tip and the window is re-followed forward (no gap).
+            overlayApplied = ledger.appliedPoint();
+            start = resumeStart(chainDbTip, overlayApplied, fallbackStart);
+            overlayPoint = overlayApplied.map(lp -> Point.at(lp.slot(), lp.hash())).orElse(start);
+          }
+          // Resume diagnostic: where this connection picks up, and why. "live@" means the overlay's
+          // live applied point drove it (forward resume); "cold@" means the startup snapshot point
+          // (a cold start). Lets an operator see that a reconnect resumes forward, not rewinds.
+          System.err.printf(
+              "▶ follow: resuming from %s (overlay %s%d, chain store %s)%n",
+              start.isOrigin() ? "origin" : "slot " + start.slotNo(),
+              overlayApplied.isPresent() ? "live@" : "cold@",
+              overlayPoint == null ? -1 : overlayPoint.slotNo(),
+              chainDbTip == null ? "empty" : "slot " + chainDbTip.slotNo());
+          // The cross-restart overlay reconciliation above has now had its one chance; every later
+          // (in-process) reconnect resumes purely from the live overlay point and never rewinds it.
+          firstConnection = false;
+          ChainSyncMessage intersect = chainSync.findIntersect(List.of(start));
+          if (!(intersect instanceof ChainSyncMessage.IntersectFound) && !start.isOrigin()) {
+            intersect = chainSync.findIntersect(List.of(Point.ORIGIN));
+          }
+          // Pipelined chain-sync (perf plan T1.2): keep up to PIPELINE_DEPTH MsgRequestNext in
+          // flight
+          // so a window of headers costs ~one RTT instead of one round-trip per header — the
+          // catch-up
+          // bottleneck (~263 ms RTT/header). `received` = the highest block we have a header for
+          // (init:
+          // our resume tip); `tip` = the peer's best-known tip block number (init: from the
+          // intersect,
+          // refreshed by every RollForward). We never request past `tip`, so no request blocks on a
+          // mid-window AwaitReply; at the tip we keep exactly one request in flight to await the
+          // next
+          // block. Headers are still batch-fetched in runs (flushBatch). The first reply is the
+          // cursor
+          // RollBackward to the intersection (not a reorg).
+          long received = chainDb.tip().map(b -> b.blockNo()).orElse(-1L);
+          long tip =
+              intersect instanceof ChainSyncMessage.IntersectFound f ? f.tip().blockNo() : received;
+          // FOLLOW-8: record the peer's advertised tip for the stall watchdog's peer-ahead gate —
+          // but
+          // ONLY from a genuine peer tip (IntersectFound). An IntersectNotFound carries no peer tip
+          // we
+          // can trust here, so leave the "assume ahead" sentinel intact rather than pinning to
+          // `received` (our own tip) — a peer that can't anchor us is exactly one to reconnect
+          // from.
+          if (intersect instanceof ChainSyncMessage.IntersectFound found) {
+            peerBestBlockNo.set(found.tip().blockNo());
+          }
+          int inFlight = 0;
+          boolean cursorPositioned = false;
+          List<BufferedHeader> batch = new ArrayList<>();
+          while (running.getAsBoolean()) {
+            // Top up the window: one request per available pre-tip block, capped at PIPELINE_DEPTH
+            // and
+            // always ≥1 in flight (to make progress, and to await the next block at the tip).
+            int target = (int) Math.max(1, Math.min(PIPELINE_DEPTH, tip - received));
+            while (inFlight < target) {
+              chainSync.sendRequestNext();
+              inFlight++;
+            }
+            ChainSyncMessage update = chainSync.receiveNext();
+            if (update instanceof ChainSyncMessage.AwaitReply) {
+              // A request reached the tip; its final Roll* still follows. Flush the buffered run
+              // and
+              // wait — do NOT count this as a reply (the request stays in flight).
               blocksThisConnection +=
                   flushBatch(
                       chainDb,
@@ -633,17 +654,104 @@ public final class NodeFollower {
               batch.clear();
               continue;
             }
-            received = header.blockNo();
-            batch.add(new BufferedHeader(rollForward, header));
-            emitNoticed(header, rollForward.header().length); // bean.block.Noticed (live timeline)
-            // PERF-1: flush the moment this header reaches the peer's advertised tip, not on the
-            // NEXT reply. At the live edge there is no batching benefit, and deferring the fetch to
-            // the following AwaitReply costs a full extra RTT (50-250 ms to a fly anycast) before
-            // the tip block is even fetched — so every block adopted at tip would pay it. This
-            // mirrors MultiPeerFollower's reachedPeerTip flush (requestNext absorbs AwaitReply, so
-            // the RollForward's advertised tip is the only "caught up" signal this loop gets).
-            long peerTipSlot = rollForward.tip().point().slotNo();
-            if (shouldFlushAfterRollForward(batch.size(), header.slot(), peerTipSlot)) {
+            inFlight--; // a final reply (Roll* / Done) for one in-flight request
+            if (update instanceof ChainSyncMessage.RollForward rollForward) {
+              cursorPositioned = true;
+              BlockHeader header = BlockHeader.decode(rollForward.header());
+              tip = Math.max(tip, rollForward.tip().blockNo());
+              // FOLLOW-8: keep the watchdog's peer-ahead gate current with the peer's advertised
+              // tip.
+              peerBestBlockNo.set(tip);
+              if (!header.isParsed()) {
+                // An era bean does not parse (a legacy header near origin; never on a
+                // Conway-snapshot
+                // follow). Flush the parsed run we have and skip it. Conway AND Dijkstra (Leios
+                // ranking blocks) are parsed and adopted — skipping Dijkstra here would silently
+                // wedge
+                // the follower at the Conway→Dijkstra hard fork (the magic-164 testnet forks at
+                // epoch
+                // 4). A batch may now mix Conway and Dijkstra; flushBatch validates each block by
+                // its
+                // own era, so a mixed run fetches and adopts correctly.
+                blocksThisConnection +=
+                    flushBatch(
+                        chainDb,
+                        blockFetch,
+                        batch,
+                        ledger,
+                        mempool,
+                        blockValidator,
+                        headerMonitor,
+                        forgeAdoption,
+                        forkReorg,
+                        leiosHeaderDetector,
+                        followLog);
+                batch.clear();
+                continue;
+              }
+              received = header.blockNo();
+              batch.add(new BufferedHeader(rollForward, header));
+              emitNoticed(
+                  header, rollForward.header().length); // bean.block.Noticed (live timeline)
+              // PERF-1: flush the moment this header reaches the peer's advertised tip, not on the
+              // NEXT reply. At the live edge there is no batching benefit, and deferring the fetch
+              // to
+              // the following AwaitReply costs a full extra RTT (50-250 ms to a fly anycast) before
+              // the tip block is even fetched — so every block adopted at tip would pay it. This
+              // mirrors MultiPeerFollower's reachedPeerTip flush (requestNext absorbs AwaitReply,
+              // so
+              // the RollForward's advertised tip is the only "caught up" signal this loop gets).
+              long peerTipSlot = rollForward.tip().point().slotNo();
+              if (shouldFlushAfterRollForward(batch.size(), header.slot(), peerTipSlot)) {
+                blocksThisConnection +=
+                    flushBatch(
+                        chainDb,
+                        blockFetch,
+                        batch,
+                        ledger,
+                        mempool,
+                        blockValidator,
+                        headerMonitor,
+                        forgeAdoption,
+                        forkReorg,
+                        leiosHeaderDetector,
+                        followLog);
+                batch.clear();
+              }
+            } else if (update instanceof ChainSyncMessage.RollBackward rollBackward) {
+              // A reorg abandons the buffered (not-yet-adopted) blocks — they were on the old fork,
+              // so
+              // discard them WITHOUT adopting; the remaining in-flight requests deliver the new
+              // fork.
+              // Only the already-stored chain is rolled back.
+              batch.clear();
+              forkReorg.reset(); // the peer re-anchored us — any buffered competing branch is stale
+              if (cursorPositioned) {
+                // N2N-10: roll the ledger back ONLY if the ChainDb rollback succeeded. Otherwise
+                // (a point the ChainDb refuses — unknown, or below the settled chain) the two
+                // stores
+                // would desync: ChainDb stays put while the UTxO rewinds. A refused rollback is a
+                // reorg deeper than we can serve, so reconnect and resync from a known point rather
+                // than leave the stores inconsistent.
+                boolean rolled = rollBackTo(chainDb, rollBackward.point());
+                if (!rolled && !rollBackward.point().isOrigin()) {
+                  throw new ProtocolException(
+                      "peer rolled back to a point the chain DB cannot reach ("
+                          + rollBackward.point()
+                          + ") — resyncing");
+                }
+                if (rolled && ledger != null && !rollBackward.point().isOrigin()) {
+                  ledger.rollbackTo(
+                      new LedgerPoint(rollBackward.point().slotNo(), rollBackward.point().hash()));
+                }
+                // Re-sync the window to the rolled-back tip so it does not request past it.
+                received = chainDb.tip().map(b -> b.blockNo()).orElse(received);
+              } else {
+                cursorPositioned =
+                    true; // initial cursor positioning at our resume point (not a reorg)
+              }
+            } else if (update instanceof ChainSyncMessage.Done) {
+              // Clean termination: adopt any buffered run (validly rolled forward), then reconnect.
               blocksThisConnection +=
                   flushBatch(
                       chainDb,
@@ -658,84 +766,39 @@ public final class NodeFollower {
                       leiosHeaderDetector,
                       followLog);
               batch.clear();
+              break; // server terminated ChainSync cleanly — leave the loop and reconnect
             }
-          } else if (update instanceof ChainSyncMessage.RollBackward rollBackward) {
-            // A reorg abandons the buffered (not-yet-adopted) blocks — they were on the old fork,
-            // so
-            // discard them WITHOUT adopting; the remaining in-flight requests deliver the new fork.
-            // Only the already-stored chain is rolled back.
-            batch.clear();
-            forkReorg.reset(); // the peer re-anchored us — any buffered competing branch is stale
-            if (cursorPositioned) {
-              // N2N-10: roll the ledger back ONLY if the ChainDb rollback succeeded. Otherwise
-              // (a point the ChainDb refuses — unknown, or below the settled chain) the two stores
-              // would desync: ChainDb stays put while the UTxO rewinds. A refused rollback is a
-              // reorg deeper than we can serve, so reconnect and resync from a known point rather
-              // than leave the stores inconsistent.
-              boolean rolled = rollBackTo(chainDb, rollBackward.point());
-              if (!rolled && !rollBackward.point().isOrigin()) {
-                throw new ProtocolException(
-                    "peer rolled back to a point the chain DB cannot reach ("
-                        + rollBackward.point()
-                        + ") — resyncing");
-              }
-              if (rolled && ledger != null && !rollBackward.point().isOrigin()) {
-                ledger.rollbackTo(
-                    new LedgerPoint(rollBackward.point().slotNo(), rollBackward.point().hash()));
-              }
-              // Re-sync the window to the rolled-back tip so it does not request past it.
-              received = chainDb.tip().map(b -> b.blockNo()).orElse(received);
-            } else {
-              cursorPositioned =
-                  true; // initial cursor positioning at our resume point (not a reorg)
-            }
-          } else if (update instanceof ChainSyncMessage.Done) {
-            // Clean termination: adopt any buffered run (validly rolled forward), then reconnect.
-            blocksThisConnection +=
-                flushBatch(
-                    chainDb,
-                    blockFetch,
-                    batch,
-                    ledger,
-                    mempool,
-                    blockValidator,
-                    headerMonitor,
-                    forgeAdoption,
-                    forkReorg,
-                    leiosHeaderDetector,
-                    followLog);
-            batch.clear();
-            break; // server terminated ChainSync cleanly — leave the loop and reconnect
+          }
+        } catch (RuntimeException disconnect) {
+          if (!running.getAsBoolean()) {
+            return; // graceful shutdown
+          }
+          // Per-connection summary + the drop cause. The block count + uptime show whether the
+          // connection made forward progress before dropping (it should, post
+          // resume-from-live-point
+          // fix) and how long the peer kept us — a short-lived connection that carried many blocks
+          // points at a relay rate-limit / connection cap; the mux ingress log above carries the
+          // concrete socket cause (reset / broken pipe / EOF).
+          System.err.printf(
+              "node follower connection ended after %d ms / %d block(s) this connection;"
+                  + " reconnecting in %d ms: %s%n",
+              (System.nanoTime() - connStartNanos) / 1_000_000L,
+              blocksThisConnection,
+              reconnectBackoffMillis,
+              disconnect);
+          disconnect.printStackTrace(System.err); // full trace for an unexpected (non-drop) failure
+          sleep(reconnectBackoffMillis); // transient failure: reconnect after a backoff
+        } finally {
+          // #124: end the stall watchdog with the connection (the mux is now closed) so it never
+          // force-closes the NEXT connection's mux. The watchdog also self-exits on
+          // !mux.isClosed(),
+          // but the interrupt makes it prompt (it may be parked in its sample sleep).
+          connectionAlive.set(false);
+          if (followWatchdog != null) {
+            followWatchdog.interrupt();
           }
         }
-      } catch (RuntimeException disconnect) {
-        if (!running.getAsBoolean()) {
-          return; // graceful shutdown
-        }
-        // Per-connection summary + the drop cause. The block count + uptime show whether the
-        // connection made forward progress before dropping (it should, post resume-from-live-point
-        // fix) and how long the peer kept us — a short-lived connection that carried many blocks
-        // points at a relay rate-limit / connection cap; the mux ingress log above carries the
-        // concrete socket cause (reset / broken pipe / EOF).
-        System.err.printf(
-            "node follower connection ended after %d ms / %d block(s) this connection;"
-                + " reconnecting in %d ms: %s%n",
-            (System.nanoTime() - connStartNanos) / 1_000_000L,
-            blocksThisConnection,
-            reconnectBackoffMillis,
-            disconnect);
-        disconnect.printStackTrace(System.err); // full trace for an unexpected (non-drop) failure
-        sleep(reconnectBackoffMillis); // transient failure: reconnect after a backoff
-      } finally {
-        // #124: end the stall watchdog with the connection (the mux is now closed) so it never
-        // force-closes the NEXT connection's mux. The watchdog also self-exits on !mux.isClosed(),
-        // but the interrupt makes it prompt (it may be parked in its sample sleep).
-        connectionAlive.set(false);
-        if (followWatchdog != null) {
-          followWatchdog.interrupt();
-        }
       }
-    }
     } finally {
       // PERF-14: deterministic final flush + join of the follow-log drain on any exit path.
       followLog.close();
@@ -767,9 +830,9 @@ public final class NodeFollower {
   }
 
   /**
-   * PERF-14: emit the per-adopted-block "followed block" line through {@code followLog} instead of a
-   * synchronous {@code System.out.printf} on the follow thread. The primitives are captured on the
-   * follow thread (cheap); only the format + flush I/O runs in the submitted task — the same
+   * PERF-14: emit the per-adopted-block "followed block" line through {@code followLog} instead of
+   * a synchronous {@code System.out.printf} on the follow thread. The primitives are captured on
+   * the follow thread (cheap); only the format + flush I/O runs in the submitted task — the same
    * off-thread routing the forge path uses for its ⚒️/🎲 logs (#141/#165/#178). The drain is FIFO
    * single-consumer, so lines land in adoption order; {@link ForgeTelemetrySink#DIRECT} keeps the
    * exact synchronous behaviour for un-wired / test callers.
@@ -778,7 +841,8 @@ public final class NodeFollower {
       ForgeTelemetrySink followLog, long blockNo, long slot, int bytes) {
     followLog.submit(
         () ->
-            System.out.printf("⛓  followed block %d at slot %d (%d bytes)%n", blockNo, slot, bytes));
+            System.out.printf(
+                "⛓  followed block %d at slot %d (%d bytes)%n", blockNo, slot, bytes));
   }
 
   /** PERF-14: as {@link #emitFollowedBlockLog}, for the #170 single-peer reorg-adopt line. */
@@ -1189,8 +1253,12 @@ public final class NodeFollower {
     // The body must match the header's committed block_body_hash, so a peer cannot substitute a
     // different body under the announced header. Conway/legacy Leios RBs commit the merkle-of-
     // segments hash; a CIP-176 non-segregated Dijkstra body commits a flat Blake2b256 of the whole
-    // block_body — BlockView.computedBodyHash() branches on the shape (task #184).
-    if (!Arrays.equals(view.computedBodyHash(), view.header().bodyHash())) {
+    // block_body — and is verified ACCEPT-EITHER (verbatim OR definite-rewrite), so bean follows
+    // the
+    // mixed magic-164 chain (bean forges definite-committed blocks, the Haskell node
+    // indefinite-committed ones). BlockView.bodyHashMatches branches on the shape (tasks
+    // #184/#199).
+    if (!view.bodyHashMatches(view.header().bodyHash())) {
       // Instrumentation (#184): dump computed vs declared + the body structure so a live divergence
       // pins WHICH construction/segment differs instead of just reporting "mismatch".
       throw new ProtocolException(
@@ -1321,7 +1389,8 @@ public final class NodeFollower {
         }
         // A1/STATE-01: the chain store and the ledger sink(s) must move together or not at all. A
         // CompositeBlockSink can commit this block in an earlier sink before a later one throws
-        // (partial fan-out), or a single sink can mutate before throwing — so also rewind the ledger
+        // (partial fan-out), or a single sink can mutate before throwing — so also rewind the
+        // ledger
         // to the parent. Idempotent: a sink already at/behind the parent is unchanged.
         rollbackLedgerToParent(chainDb, ledger, block);
         throw applyFailed;
@@ -1331,13 +1400,13 @@ public final class NodeFollower {
 
   /**
    * Rewind the ledger sink to this block's parent after a failed apply, so it never leads the chain
-   * store (A1/STATE-01). The parent point is {@code (prevSlot, prevHash)}, resolved by hash from the
-   * chain store (after a {@code linked} rollback the parent is the tip; for the re-apply of an
+   * store (A1/STATE-01). The parent point is {@code (prevSlot, prevHash)}, resolved by hash from
+   * the chain store (after a {@code linked} rollback the parent is the tip; for the re-apply of an
    * already-held block the chain store is untouched but still holds the parent). A parent that is
    * origin / not stored ⇒ nothing to roll back to (matching the "rollback below the stored chain is
    * declined" chain-store rule). A rollback only ever moves a sink <em>backward</em>: if the sink
-   * reports a point already behind the parent, leave it to re-apply forward rather than forward-jump
-   * it.
+   * reports a point already behind the parent, leave it to re-apply forward rather than
+   * forward-jump it.
    */
   private static void rollbackLedgerToParent(
       ChainDb chainDb, BlockSink ledger, ChainDb.Block block) {
