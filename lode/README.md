@@ -176,6 +176,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/dijkstra-hardfork.md](plan/dijkstra-hardfork.md) — Conway → Dijkstra hard-fork readiness — implementation plan
 - [plan/dns-resolver-isolation.md](plan/dns-resolver-isolation.md) — DNS resolver isolation, tightening & instrumentation
 - [plan/forge-adoption-diffusion-improvement-plan.md](plan/forge-adoption-diffusion-improvement-plan.md) — Forge adoption & diffusion improvement plan
+- [plan/forge-veto-ahead-on-private-fork.md](plan/forge-veto-ahead-on-private-fork.md) — Forge-veto when AHEAD on a private fork
 - [plan/from-genesis-accounting-and-checkpoint.md](plan/from-genesis-accounting-and-checkpoint.md) — From-genesis ledger accounting for bean-index + a settled checkpoint — scoping
 - [plan/from-genesis-phase2-soak.md](plan/from-genesis-phase2-soak.md) — From-genesis phase-2 validation soak — increment plan
 - [plan/from-genesis-sync-future-work.md](plan/from-genesis-sync-future-work.md) — From-genesis sync — deferred optimizations & future work
