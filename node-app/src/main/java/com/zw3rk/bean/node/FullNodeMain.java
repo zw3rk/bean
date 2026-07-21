@@ -45,9 +45,11 @@ import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.network.protocols.leios.LeiosProducerStore;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
+import com.zw3rk.bean.node.checkpoint.CheckpointVerifyingBlockSink;
+import com.zw3rk.bean.node.checkpoint.LedgerCheckpointResume;
+import com.zw3rk.bean.node.checkpoint.LedgerCheckpointStore;
+import com.zw3rk.bean.node.checkpoint.SettledLedgerCheckpointer;
 import com.zw3rk.bean.node.forge.PoolKeys;
-import com.zw3rk.bean.node.mithril.MithrilSignerLoop;
-import com.zw3rk.bean.node.mithril.MithrilSignerService;
 import com.zw3rk.bean.node.forge.ProducerService;
 import com.zw3rk.bean.node.genesis.GenesisStakeDistribution;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
@@ -60,6 +62,8 @@ import com.zw3rk.bean.node.localclient.LocalStateQueryDispatcher;
 import com.zw3rk.bean.node.localclient.NodeToClientServer;
 import com.zw3rk.bean.node.localclient.SnapshotNodeQueryState;
 import com.zw3rk.bean.node.localclient.SnapshotUtxoLsm;
+import com.zw3rk.bean.node.mithril.MithrilSignerLoop;
+import com.zw3rk.bean.node.mithril.MithrilSignerService;
 import com.zw3rk.bean.node.perf.LiveMetrics;
 import com.zw3rk.bean.node.perf.MetricsServer;
 import com.zw3rk.bean.node.pooltool.PoolToolReporter;
@@ -288,7 +292,8 @@ public final class FullNodeMain {
                 dbDir.resolve("immutable"),
                 HistoryRetention.sealPolicy(cfg.immutableChunk(), target)),
             SECURITY_PARAM_K,
-            // Fast-restart RCA part 2: persist the ≤k volatile window on close and reload it on open,
+            // Fast-restart RCA part 2: persist the ≤k volatile window on close and reload it on
+            // open,
             // so a restarted producer resumes at the VOLATILE (pre-restart) tip and the follow
             // re-fetches only blocks minted during downtime — not the whole last-k window over the
             // network (~36 min on mainnet). Honors --db-dir; lives at db/<net>/volatile-fragment.
@@ -524,46 +529,93 @@ public final class FullNodeMain {
     // it was lossy, and RawUtxoStore is the clean off-heap successor; storage is a ledger-free
     // leaf.)
 
+    // #157 WP-C/D/F — consistent ledger-state checkpoint resume (default-OFF, fail-closed). Read
+    // the
+    // rollout mode once; when ON, load + validate any on-disk LedgerCheckpoint against the
+    // overlay's
+    // resumed frontier + the #78 η checkpoint + the settled chain (LedgerCheckpointResume.validate
+    // —
+    // fails CLOSED to empty on any mismatch/corruption). ledgerResume is present only when ALL four
+    // predicates hold. TRUST mode resumes σ+gov+η in lockstep with the overlay; VERIFY mode still
+    // fresh-folds for leadership and only cross-checks the resume (below), so a latent resume bug
+    // can
+    // NEVER reach forging (a wrong resumed σ is the #149 wedge on live mainnet).
+    final LedgerCheckpointResume.Mode ledgerCheckpointMode = LedgerCheckpointResume.mode();
+    Optional<LedgerCheckpointResume.Validated> ledgerResume = Optional.empty();
+    if (ledgerCheckpointMode.enabled() && snapshotStateBytes != null && snapshotUtxo != null) {
+      ledgerResume =
+          LedgerCheckpointResume.validate(
+              LedgerCheckpointStore.load(dbDir),
+              chainDb,
+              snapshotUtxo.currentPoint(),
+              PraosNonceCheckpoint.readFrom(PraosNonceCheckpoint.defaultPath(dbDir)));
+    }
+    final boolean trustResume =
+        ledgerCheckpointMode == LedgerCheckpointResume.Mode.TRUST && ledgerResume.isPresent();
+
     // A reloaded overlay may put us past the snapshot. Resuming from its checkpoint is safe ONLY
-    // for
-    // a pure relay; a live ledger state tracker (producer/leadership/σ) must fresh-fold so the σ
-    // state and the UTxO stay at the same point — its delegation/reward state is snapshot-seeded
-    // and
-    // fold-advanced and NOT persisted, so resuming the UTxO ahead of it freezes σ at the snapshot
-    // epoch and false-rejects canonical blocks on leadership (#157, the #149 wedge). See
+    // for a pure relay — OR a producer with a validated #157 checkpoint (σ+gov+η resume in
+    // lockstep,
+    // trustResume). Otherwise a live ledger state tracker (producer/leadership/σ) must fresh-fold
+    // so
+    // the σ state and the UTxO stay at the same point — its delegation/reward state is snapshot-
+    // seeded and fold-advanced, so resuming the UTxO ahead of an un-persisted σ freezes σ at the
+    // snapshot epoch and false-rejects canonical blocks on leadership (#157, the #149 wedge). See
     // OverlayResumePolicy.
+    boolean sigmaResumeEngaged = false;
     if (snapshotUtxo != null && basePoint != null && snapshotUtxo.currentPoint() != null) {
       LedgerPoint resume = snapshotUtxo.currentPoint();
-      switch (OverlayResumePolicy.decide(snapshotStateBytes != null, resume, basePoint)) {
-        case RESUME_FROM_CHECKPOINT -> {
-          var tip = chainDb.tip();
-          boolean aligned =
-              tip.isEmpty()
-                  || Arrays.equals(tip.get().hash(), resume.hash())
-                  || chainDb.rollbackTo(resume.hash());
-          if (aligned) {
-            snapshotPoint = Point.at(resume.slot(), resume.hash());
-            System.out.printf(
-                "↻ resuming the live UTxO from slot %d (checkpoint)%n", resume.slot());
-          } else {
-            snapshotUtxo.reset(
-                basePoint); // ChainDb lacks the checkpoint's block → rebuild from snapshot
+      OverlayResumePolicy.Start start =
+          OverlayResumePolicy.decide(snapshotStateBytes != null, resume, basePoint, trustResume);
+      if (start == OverlayResumePolicy.Start.RESUME_FROM_CHECKPOINT && trustResume) {
+        // #157 producer TRUST resume: keep the overlay at the validated settled point and let the
+        // boot replay fold only (settledPoint, tip] from local disk (the settled residue + the #20
+        // volatile fragment). Unlike the relay resume below we do NOT roll the chain back — the
+        // whole
+        // local chain beyond the settled point is folded forward, so σ + UTxO advance in lockstep.
+        snapshotPoint = Point.at(resume.slot(), resume.hash());
+        sigmaResumeEngaged = true;
+        System.out.printf(
+            "↻ #157 TRUST resume: keeping the live UTxO overlay at the validated checkpoint slot %d"
+                + " — σ+gov+η resume here; folding only (checkpoint, tip] locally%n",
+            resume.slot());
+      } else {
+        switch (start) {
+          case RESUME_FROM_CHECKPOINT -> {
+            var tip = chainDb.tip();
+            boolean aligned =
+                tip.isEmpty()
+                    || Arrays.equals(tip.get().hash(), resume.hash())
+                    || chainDb.rollbackTo(resume.hash());
+            if (aligned) {
+              snapshotPoint = Point.at(resume.slot(), resume.hash());
+              System.out.printf(
+                  "↻ resuming the live UTxO from slot %d (checkpoint)%n", resume.slot());
+            } else {
+              snapshotUtxo.reset(
+                  basePoint); // ChainDb lacks the checkpoint's block → rebuild from snapshot
+            }
           }
-        }
-        case FRESH_FOLD_FROM_SNAPSHOT -> {
-          // Only act if the overlay is actually ahead — else it is already at the base, nothing to
-          // do. Ahead + a ledger tracker ⇒ discard the resumed overlay and rebuild from the
-          // snapshot.
-          if (resume.slot() > basePoint.slot() && !resume.equals(basePoint)) {
-            snapshotUtxo.reset(basePoint);
-            System.out.printf(
-                "↻ ledger tracker active — fresh-folding the live UTxO from snapshot slot %d"
-                    + " (overlay resume would desync σ, #157)%n",
-                basePoint.slot());
+          case FRESH_FOLD_FROM_SNAPSHOT -> {
+            // Only act if the overlay is actually ahead — else it is already at the base, nothing
+            // to
+            // do. Ahead + a ledger tracker ⇒ discard the resumed overlay and rebuild from the
+            // snapshot.
+            if (resume.slot() > basePoint.slot() && !resume.equals(basePoint)) {
+              snapshotUtxo.reset(basePoint);
+              System.out.printf(
+                  "↻ ledger tracker active — fresh-folding the live UTxO from snapshot slot %d"
+                      + " (overlay resume would desync σ, #157)%n",
+                  basePoint.slot());
+            }
           }
         }
       }
     }
+    // Whether σ/gov are resumed from the #157 checkpoint (the overlay was kept at settledPoint
+    // above)
+    // vs snapshot-seeded. Only true in TRUST mode with a validated checkpoint AND the overlay kept.
+    final boolean sigmaResume = sigmaResumeEngaged;
 
     // Snapshot-less (from-genesis) net (e.g. magic-164): there is no snapshot base to rebuild over,
     // so the analogous reset returns the overlay to GENESIS and the follow re-advances it from slot
@@ -714,6 +766,14 @@ public final class FullNodeMain {
     // (else the legacy SnapshotUtxoLsm.persist for the non-SnapshotUtxoLsm / persist-only paths).
     final java.util.concurrent.atomic.AtomicReference<MultiForkUtxoSink> multiForkSinkRef =
         new java.util.concurrent.atomic.AtomicReference<>();
+    // #157 WP-D: the settled σ+gov checkpointer, set below once the trackers are built. Read on the
+    // 60s overlay-checkpoint cadence + the node-shutdown hook to (re)write the LedgerCheckpoint at
+    // the
+    // settled tip, alongside the UTxO Option-C + #78 η checkpoints. Null (no writes) when the
+    // feature
+    // is OFF or no snapshot/tracker is active.
+    final java.util.concurrent.atomic.AtomicReference<SettledLedgerCheckpointer>
+        ledgerCheckpointerRef = new java.util.concurrent.atomic.AtomicReference<>();
     final LiveUtxo overlayForCheckpoint = snapshotUtxo;
     if (overlayForCheckpoint != null) {
       Thread.ofVirtual()
@@ -742,6 +802,14 @@ public final class FullNodeMain {
                       sink.persistUpTo(durableSlot);
                     } else {
                       overlayForCheckpoint.persistUpTo(durableSlot);
+                    }
+                    // #157 WP-D: the UTxO overlay is now flushed to the settled tip — advance the
+                    // settled σ+gov checkpointer and (re)write the LedgerCheckpoint at that same
+                    // settled tip (it self-gates on the #78 η checkpoint keying to the same point,
+                    // so the set is always consistent, never torn). Best-effort inside the sink.
+                    SettledLedgerCheckpointer ledgerCk = ledgerCheckpointerRef.get();
+                    if (ledgerCk != null) {
+                      ledgerCk.advance(chainDb);
                     }
                   } catch (RuntimeException e) {
                     // Defensive: a transient flush failure must never kill the follow — log + retry
@@ -851,6 +919,15 @@ public final class FullNodeMain {
                     } else if (snapshotUtxo != null) {
                       snapshotUtxo.persistUpTo(durableSlot); // checkpoint ≤ durable tip → RESUME
                     }
+                    // #157 WP-D: final settled σ+gov checkpoint at the same durable tip
+                    // (best-effort;
+                    // self-gated on the #78 η checkpoint, so never a torn set). A SIGKILL/OOM that
+                    // skips this hook just leaves a stale/absent bundle ⇒ the next boot
+                    // fresh-folds.
+                    SettledLedgerCheckpointer finalLedgerCk = ledgerCheckpointerRef.get();
+                    if (finalLedgerCk != null) {
+                      finalLedgerCk.advance(chainDb);
+                    }
                     if (rawUtxo != null) {
                       rawUtxo.close(); // release the mmap'd off-heap UTxO segments
                     }
@@ -918,16 +995,34 @@ public final class FullNodeMain {
                   + e);
         }
       }
-      GovernanceTracker governanceTracker =
-          snapshotUtxo != null
-              ? (govSeed != null
-                  ? new GovernanceTracker(
-                      govSeed.seed().govState(),
-                      seedVoteDelegation,
-                      govEpochs::epochOf,
-                      liveGovActionLifetime)
-                  : new GovernanceTracker())
-              : null;
+      // #157 WP-C: on a TRUST resume seed the live governance tracker from the checkpoint's decoded
+      // GovState + VoteDelegationState (at settledPoint) instead of the snapshot seed, so gov
+      // resumes
+      // in lockstep with σ/UTxO/η and the follow folds only (settledPoint, tip] on top. Same slot→
+      // epoch + live-lifetime meta-capture wiring as the snapshot path. Otherwise: the snapshot
+      // seed.
+      GovernanceTracker governanceTracker;
+      if (sigmaResume && snapshotUtxo != null) {
+        var gc = LedgerCheckpointResume.restoreGovernance(ledgerResume.get());
+        governanceTracker =
+            new GovernanceTracker(
+                gc.gov(), gc.voteDelegation(), govEpochs::epochOf, liveGovActionLifetime);
+        System.out.printf(
+            "↻ #157 TRUST resume: governance state restored from the checkpoint (%d tabled"
+                + " proposals, %d vote-delegations)%n",
+            gc.gov().tabledProposals().size(), gc.voteDelegation().delegations().size());
+      } else {
+        governanceTracker =
+            snapshotUtxo != null
+                ? (govSeed != null
+                    ? new GovernanceTracker(
+                        govSeed.seed().govState(),
+                        seedVoteDelegation,
+                        govEpochs::epochOf,
+                        liveGovActionLifetime)
+                    : new GovernanceTracker())
+                : null;
+      }
 
       // Keep the served pparams' protocol version current with the followed chain (increment 6
       // step 3): when a followed Conway header's protocol version differs from the served one,
@@ -998,7 +1093,66 @@ public final class FullNodeMain {
               network,
               target.magic(),
               shelleyGenesis,
-              shelleyGenesisJson);
+              shelleyGenesisJson,
+              // #157 WP-C: on a TRUST resume, restore σ from the checkpoint at settledPoint (+ re-
+              // derive incremental stake from the resumed overlay) instead of snapshot-seeding; the
+              // boot replay then folds only (settledPoint, tip]. Empty ⇒ the unchanged snapshot
+              // seed.
+              sigmaResume ? ledgerResume : Optional.empty());
+
+      // #157 WP-D: arm the INDEPENDENT settled-frontier σ+gov checkpointer (mirrors #78's
+      // SettledNonceCheckpointer for η). It owns its OWN σ+gov trackers — seeded identically to the
+      // live ones (restore-on-TRUST / snapshot-seed) but NOT shared (the live pair runs at the
+      // volatile tip; these lag at the settled tip, the point the LedgerCheckpoint must key to).
+      // The
+      // 60s cadence + shutdown hook drive its advance() (set above via ledgerCheckpointerRef).
+      // Cost:
+      // a second σ+gov seed + fold — opt-in behind the default-OFF flag, owner-gated per network.
+      if (ledgerCheckpointMode.enabled()
+          && snapshotStateBytes != null
+          && snapshotUtxo != null
+          && ledgerStateTracker != null
+          && governanceTracker != null) {
+        try {
+          LedgerStateTracker settledSigma =
+              buildLedgerStateTracker(
+                  snapshotStateBytes,
+                  snapshotUtxo,
+                  network,
+                  target.magic(),
+                  shelleyGenesis,
+                  shelleyGenesisJson,
+                  sigmaResume ? ledgerResume : Optional.empty());
+          GovernanceTracker settledGov;
+          if (sigmaResume) {
+            var gc = LedgerCheckpointResume.restoreGovernance(ledgerResume.get());
+            settledGov =
+                new GovernanceTracker(
+                    gc.gov(), gc.voteDelegation(), govEpochs::epochOf, liveGovActionLifetime);
+          } else if (govSeed != null) {
+            settledGov =
+                new GovernanceTracker(
+                    govSeed.seed().govState(),
+                    seedVoteDelegation,
+                    govEpochs::epochOf,
+                    liveGovActionLifetime);
+          } else {
+            settledGov = new GovernanceTracker();
+          }
+          LedgerPoint settledSeedPoint =
+              sigmaResume ? ledgerResume.get().settledPoint() : basePoint;
+          if (settledSigma != null && settledSeedPoint != null) {
+            ledgerCheckpointerRef.set(
+                new SettledLedgerCheckpointer(settledSigma, settledGov, dbDir, settledSeedPoint));
+            System.out.printf(
+                "↻ #157 %s: settled σ+gov checkpointer armed (seeded at slot %d) — writes the"
+                    + " LedgerCheckpoint at the settled tip on the 60s cadence + shutdown%n",
+                ledgerCheckpointMode, settledSeedPoint.slot());
+          }
+        } catch (RuntimeException e) {
+          System.err.println("↻ #157 settled checkpointer disabled (writes off this run): " + e);
+        }
+      }
 
       // #117 from-genesis CertState rebuild. The from-genesis tracker (above) is seeded at GENESIS
       // —
@@ -1108,13 +1262,17 @@ public final class FullNodeMain {
         fromGenesisEpochNonce.rebuild(chainDb);
       }
 
-      // ── Bean-native Mithril signer (--mithril-sign, default OFF; lode/plan/bean-native-mithril.md)
+      // ── Bean-native Mithril signer (--mithril-sign, default OFF;
+      // lode/plan/bean-native-mithril.md)
       // ─ Retires the external mithril-signer binary: reuses the forge KES/opcert (never a separate
-      // key), bean's own σ, and the settled ImmutableDb to register the pool's per-epoch BLS key and
+      // key), bean's own σ, and the settled ImmutableDb to register the pool's per-epoch BLS key
+      // and
       // sign CardanoDatabase beacons. The durable per-epoch keystore lives under <db-dir>/mithril-
-      // signer so the two-epoch warm-up survives restarts. A σ-equivalence gate refuses registration
+      // signer so the two-epoch warm-up survives restarts. A σ-equivalence gate refuses
+      // registration
       // when bean's stake distribution does not credit the pool. Fail-safe by construction: any
-      // startup/config problem logs and skips (the node runs normally), and the loop runs on its own
+      // startup/config problem logs and skips (the node runs normally), and the loop runs on its
+      // own
       // virtual thread so a signer error never disturbs forging/follow. Started here, once the σ
       // source (LedgerStateTracker) and the settled store are ready.
       {
@@ -1964,6 +2122,22 @@ public final class FullNodeMain {
       // chain through THIS sink (not the wrapped one), so replaying historical blocks advances the
       // UTxO + σ without emitting spurious forge-adoption verdicts / announcement voting contexts.
       final BlockSink settledReplayCoreSink = followSink;
+      // #157 WP-F: in VERIFY mode wrap the core replay sink so the FRESH boot fold cross-checks the
+      // live σ + governance against the validated checkpoint at its settled point, byte-for-byte,
+      // and
+      // logs any divergence — without touching the fold or leadership (a latent resume bug can
+      // never
+      // reach forging). Identity when not verifying. TRUST mode resumes the state instead (no fresh
+      // fold to compare); the offline LedgerCheckpointParityTest is TRUST's byte-exact gate.
+      final BlockSink replaySink =
+          (ledgerCheckpointMode == LedgerCheckpointResume.Mode.VERIFY
+                  && ledgerResume.isPresent()
+                  && settledReplayCoreSink != null
+                  && ledgerStateTracker != null
+                  && governanceTracker != null)
+              ? new CheckpointVerifyingBlockSink(
+                  settledReplayCoreSink, ledgerResume.get(), ledgerStateTracker, governanceTracker)
+              : settledReplayCoreSink;
       // Musashi respin: observe every adopted Dijkstra RB whose 12-field header carries a
       // leios_announcement and register its announcing-RB voting context with the producer
       // (onRbAnnouncement) — announcements ride ChainSync headers on the respun net, so adoption
@@ -2646,25 +2820,30 @@ public final class FullNodeMain {
       // path a live ledger tracker forces a UTxO fresh-fold from the snapshot (#157 — σ is not
       // persisted, so resuming the overlay ahead of it desyncs σ). Without this, the follow then
       // re-fetched EVERY block in [snapshot, tip] over the NETWORK (~23 slots/s, ~28 min every
-      // restart) even though that settled residue is already on local disk (ChainDb's settler drains
+      // restart) even though that settled residue is already on local disk (ChainDb's settler
+      // drains
       // it to the ImmutableDb). Replay that local settled chain through the CORE state sink now —
       // fold-only, idempotent per point, UTxO + σ in lockstep — so the sink advances to the settled
       // tip at disk speed and the follow below resumes at the tip, fetching only the volatile tail.
       // No-op for a pure relay (its overlay resumed near the tip) and for a fresh snapshot boot (an
-      // empty store — the follow / opt-in turbo then fetches the residue). The from-genesis path has
+      // empty store — the follow / opt-in turbo then fetches the residue). The from-genesis path
+      // has
       // its own analog (FromGenesisCertStateReplay, #117); this is the snapshot-path counterpart.
       if (snapshotStateBytes != null
           && settledReplayCoreSink != null
           && snapshotUtxo != null
           && snapshotUtxo.currentPoint() != null) {
-        // Part 3 (owner directive: as CPU-bound / as fast as possible): decode the local settled chain
-        // in parallel across the cores while applying it in chain order — byte-identical to the serial
-        // fold (ParallelSettledReplayTest pins UTxO + σ + η parity), just no longer single-threaded.
+        // Part 3 (owner directive: as CPU-bound / as fast as possible): decode the local settled
+        // chain
+        // in parallel across the cores while applying it in chain order — byte-identical to the
+        // serial
+        // fold (ParallelSettledReplayTest pins UTxO + σ + η parity), just no longer
+        // single-threaded.
         // Escape hatch -Dcardano.bean.replay.parallel=false restores the serial driver.
         if (Boolean.parseBoolean(System.getProperty("cardano.bean.replay.parallel", "true"))) {
-          ParallelSettledReplay.rebuild(chainDb, settledReplayCoreSink, snapshotUtxo.currentPoint());
+          ParallelSettledReplay.rebuild(chainDb, replaySink, snapshotUtxo.currentPoint());
         } else {
-          SettledSinkReplay.rebuild(chainDb, settledReplayCoreSink, snapshotUtxo.currentPoint());
+          SettledSinkReplay.rebuild(chainDb, replaySink, snapshotUtxo.currentPoint());
         }
       }
 
@@ -3475,6 +3654,57 @@ public final class FullNodeMain {
       long magic,
       Optional<ShelleyGenesis> shelleyGenesis,
       String shelleyGenesisJson) {
+    return buildLedgerStateTracker(
+        snapshotStateBytes,
+        snapshotUtxo,
+        network,
+        magic,
+        shelleyGenesis,
+        shelleyGenesisJson,
+        Optional.empty());
+  }
+
+  /**
+   * As above, but on a #157 TRUST resume ({@code resume} present) restore the ledger state from the
+   * checkpoint at its settled point instead of snapshot-seeding — {@link
+   * LedgerState#restore(LedgerState.Snapshot)} + re-derive the incremental UTxO stake from the
+   * resumed overlay ({@code snapshotUtxo::forEachLiveOutput}, the codec omits it) — then wrap it in
+   * a tracker with the SAME epoch schedule + reward constants the snapshot path uses, so the boot
+   * replay folds only {@code (settledPoint, tip]} on top. Any restore failure falls through to the
+   * snapshot seed (fail-safe), never a null tracker on a producer.
+   */
+  static LedgerStateTracker buildLedgerStateTracker(
+      byte[] snapshotStateBytes,
+      LiveUtxo snapshotUtxo,
+      String network,
+      long magic,
+      Optional<ShelleyGenesis> shelleyGenesis,
+      String shelleyGenesisJson,
+      Optional<LedgerCheckpointResume.Validated> resume) {
+    if (resume.isPresent()
+        && snapshotStateBytes != null
+        && snapshotUtxo != null
+        && networkSystemStart(magic).isPresent()) {
+      try {
+        EpochSchedule epochs = EpochSchedule.forNetwork(network);
+        // Restore σ at settledPoint; re-derive incremental stake from the resumed overlay-at-tip.
+        LedgerState ls =
+            LedgerCheckpointResume.restoreLedgerState(
+                resume.get(), state -> snapshotUtxo.forEachLiveOutput(state::seedUtxo));
+        System.out.printf(
+            "↻ #157 TRUST resume: ledger-state tracker restored from the checkpoint at slot %d"
+                + " (epoch %d) — incremental stake re-derived from the resumed overlay%n",
+            resume.get().settledPoint().slot(), ls.currentEpoch());
+        return new LedgerStateTracker(
+            ls, epochs, SLOT_COEFF_INVERSE, epochs.shelleyEpochLength(), MAX_LOVELACE_SUPPLY);
+      } catch (RuntimeException e) {
+        // Fail-safe: a restore hiccup must never leave a producer without σ — fall through to the
+        // snapshot seed (a slower boot, never a wrong / absent σ).
+        System.err.println(
+            "↻ #157 TRUST resume: ledger-state restore failed — falling back to the snapshot seed: "
+                + e);
+      }
+    }
     // T1.5 (#51) blocker 3: with NO snapshot but a shelley-genesis, build the initial per-pool
     // stake distribution (σ) from staking.pools/staking.stake/initialFunds, so a snapshot-less
     // producer leads its registered pools' slots (was: null tracker ⇒ σ=0 ⇒ leads nothing). The

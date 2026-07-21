@@ -1,0 +1,151 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.checkpoint;
+
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.LedgerStateCheckpointCodec;
+import com.zw3rk.bean.ledger.conway.governance.GovStateCheckpointCodec;
+import com.zw3rk.bean.node.BlockSink;
+import com.zw3rk.bean.node.GovernanceTracker;
+import com.zw3rk.bean.node.LedgerStateTracker;
+import com.zw3rk.bean.node.PreDecodedBlock;
+import java.util.Arrays;
+import java.util.Optional;
+
+/**
+ * The #157 <b>verify-and-flag</b> harness (WP-F): a transparent {@link BlockSink} decorator that,
+ * as the <em>fresh</em> boot fold crosses the checkpoint's settled point, cross-checks the live σ +
+ * governance against the on-disk {@link LedgerCheckpoint} <b>byte-for-byte</b> and logs any delta
+ * loudly — without ever altering the fold. This is the safe first live step: in VERIFY mode the
+ * leadership path stays the fresh fold, and this proves the resume <em>would</em> have been
+ * correct, so a latent resume bug surfaces as a logged divergence and can NEVER reach forging.
+ *
+ * <p><b>Why compare at the settled point (not at the tip).</b> The checkpoint carries σ+gov
+ * captured at {@code settledPoint} by a prior run's settled fold. The fresh fold naturally passes
+ * through {@code settledPoint} on its way to the tip; at exactly that point its {@link
+ * LedgerStateCheckpointCodec#encode(com.zw3rk.bean.ledger.conway.LedgerState.Snapshot) σ
+ * encoding} must equal the checkpoint's σ, and likewise gov. If they are equal there, then folding
+ * the identical {@code (settledPoint, tip]} residue from either the restored checkpoint or the
+ * fresh state lands identically at the tip (the fold is deterministic — the offline {@code
+ * LedgerCheckpointParityTest} proves this). So a settled-point match is a sufficient, and far
+ * cheaper + less fragile, proof than re-folding the checkpoint forward to compare at the tip.
+ *
+ * <p>Fires <b>exactly once</b>, when the live σ tracker's applied point first equals {@code
+ * settledPoint} (a real settled block the fresh fold always applies). Wholly best-effort: any error
+ * comparing is logged and swallowed — a verify harness must never perturb the boot fold.
+ */
+public final class CheckpointVerifyingBlockSink implements BlockSink {
+
+  private final BlockSink delegate;
+  private final LedgerCheckpointResume.Validated validated;
+  private final LedgerStateTracker liveSigma;
+  private final GovernanceTracker liveGov;
+  private boolean fired;
+
+  public CheckpointVerifyingBlockSink(
+      BlockSink delegate,
+      LedgerCheckpointResume.Validated validated,
+      LedgerStateTracker liveSigma,
+      GovernanceTracker liveGov) {
+    this.delegate = delegate;
+    this.validated = validated;
+    this.liveSigma = liveSigma;
+    this.liveGov = liveGov;
+  }
+
+  @Override
+  public void applyBlock(LedgerPoint point, byte[] rawBlock) {
+    delegate.applyBlock(point, rawBlock);
+    maybeVerify();
+  }
+
+  @Override
+  public void applyBlock(
+      LedgerPoint point, byte[] rawBlock, java.util.List<byte[]> endorserBlockTxBodies) {
+    delegate.applyBlock(point, rawBlock, endorserBlockTxBodies);
+    maybeVerify();
+  }
+
+  @Override
+  public void applyDecoded(PreDecodedBlock pre) {
+    delegate.applyDecoded(pre);
+    maybeVerify();
+  }
+
+  @Override
+  public void rollbackTo(LedgerPoint point) {
+    delegate.rollbackTo(point);
+  }
+
+  @Override
+  public Optional<LedgerPoint> appliedPoint() {
+    return delegate.appliedPoint();
+  }
+
+  @Override
+  public boolean realignTo(LedgerPoint resumePoint) {
+    return delegate.realignTo(resumePoint);
+  }
+
+  /**
+   * When the live σ tracker's applied point first reaches the checkpoint's settled point exactly,
+   * compare the fresh-fold σ + gov against the checkpoint byte-for-byte and log the verdict once.
+   */
+  private void maybeVerify() {
+    if (fired) {
+      return;
+    }
+    try {
+      LedgerPoint sp = validated.settledPoint();
+      Optional<LedgerPoint> at = liveSigma.trackerPoint();
+      if (at.isEmpty()
+          || at.get().slot() != sp.slot()
+          || !Arrays.equals(at.get().hash(), sp.hash())) {
+        return; // not yet exactly at the settled point
+      }
+      fired = true;
+      byte[] freshSigma = LedgerStateCheckpointCodec.encode(liveSigma.ledgerState().snapshot());
+      byte[] freshGov =
+          GovStateCheckpointCodec.encode(liveGov.govState(), liveGov.delegationState());
+      boolean sigmaOk = Arrays.equals(freshSigma, validated.checkpoint().sigma());
+      boolean govOk = Arrays.equals(freshGov, validated.checkpoint().governance());
+      if (sigmaOk && govOk) {
+        System.out.printf(
+            "✅ #157 VERIFY: at settled slot %d the checkpoint σ + governance are BYTE-EXACT vs the"
+                + " fresh fold — a TRUST resume here would be correct (still forging on the fresh"
+                + " fold)%n",
+            sp.slot());
+      } else {
+        System.err.printf(
+            "🚨 #157 VERIFY DIVERGENCE at settled slot %d — σ match=%b (%d vs %d bytes), gov"
+                + " match=%b (%d vs %d bytes). DO NOT enable TRUST mode; the checkpoint resume"
+                + " would desync leadership (the #149 wedge). Forging continues on the fresh"
+                + " fold.%n",
+            sp.slot(),
+            sigmaOk,
+            freshSigma.length,
+            validated.checkpoint().sigma().length,
+            govOk,
+            freshGov.length,
+            validated.checkpoint().governance().length);
+      }
+    } catch (RuntimeException best) {
+      fired = true; // do not retry a throwing comparison every block
+      System.err.println("#157 VERIFY: cross-check skipped (best-effort): " + best);
+    }
+  }
+}
