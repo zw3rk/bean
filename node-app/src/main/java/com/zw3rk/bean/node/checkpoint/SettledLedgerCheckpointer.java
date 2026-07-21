@@ -1,0 +1,194 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.checkpoint;
+
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.LedgerStateCheckpointCodec;
+import com.zw3rk.bean.ledger.conway.governance.GovStateCheckpointCodec;
+import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.node.GovernanceTracker;
+import com.zw3rk.bean.node.LedgerStateTracker;
+import com.zw3rk.bean.node.PraosNonceCheckpoint;
+import com.zw3rk.bean.storage.ChainDb;
+import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.Optional;
+
+/**
+ * The <b>write side</b> of the #157 consistent-checkpoint resume (WP-D): maintains a {@link
+ * LedgerCheckpoint} at the chain store's <b>settled</b> tip, so a later restart can resume σ +
+ * governance near the tip instead of re-folding the whole {@code [snapshot, tip]} residue.
+ *
+ * <p><b>Why an independent settled fold (mirroring {@code SettledNonceCheckpointer}, #78).</b> The
+ * live {@link LedgerStateTracker} runs at the <em>volatile</em> tip and its undo journal is
+ * destructive, so it cannot cheaply produce a non-destructive snapshot at the settled tip (the
+ * point the UTxO overlay's Option-C checkpoint and the #78 η checkpoint both key to). So — exactly
+ * as #78 does for η — this keeps its <em>own</em> σ + gov trackers that fold only the settled
+ * (immutable, never-rolled-back) chain forward from disk, lagging at the settled tip. On each
+ * {@link #advance} it writes the bundle at that settled tip, consistent by construction with the
+ * UTxO + η frontiers. The trackers are the caller's to seed (the same snapshot seed / restored
+ * checkpoint the live path uses); this class only folds them forward and serialises them.
+ *
+ * <p><b>Cost.</b> A second σ+gov fold ≈ a second copy of the settled accounting state (tens of MB
+ * on preview/preprod; a few hundred MB on mainnet — the σ triple dominates, see {@code
+ * LedgerStateCheckpointCodec}). It is behind the default-OFF {@code
+ * -Dcardano.bean.ledger.checkpoint} flag and the live flip is owner-gated per network, so the
+ * mainnet cost is opt-in and deliberate.
+ *
+ * <p><b>Fail-safe, never a torn/partial write.</b> {@link #advance} writes the bundle <em>only</em>
+ * when σ+gov have folded exactly to the settled tip <em>and</em> the on-disk #78 η checkpoint keys
+ * to the same point (so the resume's four-way validation, {@link LedgerCheckpointResume#validate},
+ * can succeed). If they do not align on a given pass it writes nothing and retries next cadence — a
+ * missing/stale bundle only costs the fast-resume, never correctness (the resume falls back to the
+ * fresh fold). Every failure is swallowed and logged; boot/shutdown must never be wedged by it.
+ *
+ * <p>Not thread-safe: {@link #advance} is driven from the single periodic {@code
+ * overlay-checkpoint} task + the {@code node-shutdown} hook. It only ever reads the settled store
+ * and folds forward, so it never contends with the volatile fork choice.
+ */
+public final class SettledLedgerCheckpointer {
+
+  private final LedgerStateTracker settledTracker;
+  private final GovernanceTracker settledGov;
+  private final Path
+      dbDir; // holds both the ledger-checkpoint bundle and the #78 praos-nonce sidecar
+
+  // The fold cursor: the last settled point folded into the trackers. Initially the seed point
+  // (which may be the unstored snapshot base); after the first advance it is a stored settled
+  // block.
+  private byte[] cursorHash;
+  private long cursorSlot;
+  private long cursorBlockNo; // Long.MIN_VALUE until the first stored block is folded
+  private long lastWrittenSlot = Long.MIN_VALUE;
+
+  /**
+   * @param settledTracker the σ tracker to fold the settled chain into — seeded by the caller at
+   *     {@code seedPoint} (the snapshot seed, or a restored prior checkpoint), and NOT shared with
+   *     the live leadership tracker
+   * @param settledGov the governance tracker to fold the settled chain into — likewise seeded and
+   *     not shared with the live one
+   * @param dbDir the node's {@code --db-dir}: where the {@link LedgerCheckpoint} bundle and the #78
+   *     {@link PraosNonceCheckpoint} both live
+   * @param seedPoint the point the two trackers are currently seeded at (the fold starts at its
+   *     successor); {@code Long.MIN_VALUE} block number if it is the unstored snapshot base
+   */
+  public SettledLedgerCheckpointer(
+      LedgerStateTracker settledTracker,
+      GovernanceTracker settledGov,
+      Path dbDir,
+      LedgerPoint seedPoint) {
+    this.settledTracker = settledTracker;
+    this.settledGov = settledGov;
+    this.dbDir = dbDir;
+    this.cursorHash = seedPoint == null ? new byte[0] : seedPoint.hash().clone();
+    this.cursorSlot = seedPoint == null ? Long.MIN_VALUE : seedPoint.slot();
+    this.cursorBlockNo = Long.MIN_VALUE; // the seed is (usually) the unstored snapshot base
+  }
+
+  /**
+   * Fold any newly-settled blocks (cursor → the store's settled tip) into the σ + gov trackers and,
+   * if they reached the settled tip AND the #78 η checkpoint keys to the same point, (re)write the
+   * {@link LedgerCheckpoint} there. Cheap + idempotent: a no-op when nothing settled (or nothing
+   * new settled) since the last call. Best-effort — every failure is swallowed (a stale bundle only
+   * costs the fast-resume, never correctness).
+   *
+   * @return the settled slot the bundle now covers, or empty if nothing was written this pass
+   */
+  public Optional<Long> advance(ChainDb chainDb) {
+    try {
+      Optional<StoredBlock> settled = chainDb.settledTip();
+      if (settled.isEmpty()) {
+        return Optional.empty(); // nothing settled yet
+      }
+      long settledNo = settled.get().blockNo();
+      if (cursorBlockNo != Long.MIN_VALUE
+          && settledNo <= cursorBlockNo
+          && cursorSlot == lastWrittenSlot) {
+        return Optional.empty(); // already checkpointed at the settled tip
+      }
+      foldTo(chainDb, settledNo);
+
+      // Only write when σ+gov folded EXACTLY to the settled tip (a fold gap/failure left it short ⇒
+      // skip — never a partial). cursorBlockNo == settledNo means we reached it.
+      if (cursorBlockNo != settledNo) {
+        return Optional.empty();
+      }
+      Point settledPoint = Point.at(cursorSlot, cursorHash);
+
+      // Consistency gate: the #78 η checkpoint must key to the SAME settled point (else a resume
+      // fails validate() predicate 3). Skip + retry next cadence when η has not yet caught up — no
+      // torn write. The UTxO overlay is flushed to this settled tip by the caller's Option-C
+      // persist
+      // on the same cadence, so the resume's overlay predicate holds by construction.
+      Optional<PraosNonceCheckpoint> eta =
+          PraosNonceCheckpoint.readFrom(PraosNonceCheckpoint.defaultPath(dbDir));
+      if (eta.isEmpty()
+          || eta.get().slot() != cursorSlot
+          || !Arrays.equals(eta.get().hash(), cursorHash)) {
+        return Optional.empty();
+      }
+
+      byte[] sigma = LedgerStateCheckpointCodec.encode(settledTracker.ledgerState().snapshot());
+      byte[] gov =
+          GovStateCheckpointCodec.encode(settledGov.govState(), settledGov.delegationState());
+      LedgerCheckpointStore.write(dbDir, new LedgerCheckpoint(settledPoint, sigma, gov));
+      lastWrittenSlot = cursorSlot;
+      return Optional.of(cursorSlot);
+    } catch (RuntimeException | java.io.IOException best) {
+      // Best-effort: a checkpoint is an optimisation, never a correctness dependency. Never wedge
+      // the periodic task / shutdown hook.
+      System.err.println("[ledger-checkpoint] #157 settled write skipped: " + best);
+      return Optional.empty();
+    }
+  }
+
+  /**
+   * Fold the settled chain from the cursor up to (and including) block number {@code settledNo}.
+   */
+  private void foldTo(ChainDb chainDb, long settledNo) {
+    // Where the walk starts: the cursor's successor. When the cursor is the unstored snapshot base
+    // (get(cursorHash) empty) start at the store's earliest retained block — the same walk the boot
+    // SettledSinkReplay uses (the store is contiguous with the snapshot on a normal boot).
+    boolean cursorStored = cursorHash.length > 0 && chainDb.get(cursorHash).isPresent();
+    Optional<StoredBlock> cur = cursorStored ? chainDb.next(cursorHash) : chainDb.next(null);
+    while (cur.isPresent() && cur.get().blockNo() <= settledNo) {
+      StoredBlock b = cur.get();
+      // Skip anything at/below the seed the trackers already carry (idempotent; the trackers' own
+      // per-point guard also skips, but this avoids re-decoding).
+      if (cursorBlockNo != Long.MIN_VALUE && b.blockNo() <= cursorBlockNo) {
+        cur = chainDb.next(b.hash());
+        continue;
+      }
+      LedgerPoint p = new LedgerPoint(b.slotNo(), b.hash());
+      // b.body() is the bare cardanoBlock arm — the exact bytes the follow / boot replay feed the
+      // sinks. Fold σ then gov; each is fold-only (settled blocks are trusted) + idempotent per
+      // point.
+      settledTracker.applyBlock(p, b.body());
+      settledGov.applyBlock(p, b.body());
+      cursorHash = b.hash();
+      cursorSlot = b.slotNo();
+      cursorBlockNo = b.blockNo();
+      cur = chainDb.next(b.hash());
+    }
+  }
+
+  /** The settled slot the on-disk bundle currently covers, or empty before the first write. */
+  public Optional<Long> checkpointedSlot() {
+    return lastWrittenSlot == Long.MIN_VALUE ? Optional.empty() : Optional.of(lastWrittenSlot);
+  }
+}
