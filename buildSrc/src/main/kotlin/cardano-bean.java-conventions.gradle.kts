@@ -24,7 +24,10 @@ val FORWARDED_PROPERTY_PREFIXES =
         "cardano.bean.", "bean.", "devnet.", "pluc.", "onchain.", "preview.", "sentry.",
         // staking.crosscheck.{state,goldens,networkId} — the N2C staking-query byte-exact gate
         // (StakingQueryGoldenCrossCheckIT, #98 I6). Without forwarding, the IT silently skips.
-        "staking.")
+        "staking.",
+        // soak.immutabledb/snapshot/network/… — the #157 offline real-db VERIFY soak opt-in
+        // (Regression_157_realdb_verify_soak). Without forwarding, the gated IT silently skips.
+        "soak.")
 
 java {
     toolchain {

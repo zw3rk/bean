@@ -161,6 +161,34 @@ tasks.register<JavaExec>("utxoHealth") {
     }
 }
 
+// #157 — OFFLINE real-ImmutableDb VERIFY soak: replay a real settled ImmutableDb through the
+// production σ+gov fold, writing/validating a LedgerCheckpoint at each settled epoch boundary and
+// asserting byte-exact σ+gov (fresh-fold ≡ restore-then-fold, incl. the incremental-UTxO-stake
+// re-derivation the live VERIFY path skips). No network — reads only the on-disk db + Mithril
+// snapshot. Exits non-zero on any DIVERGENCE. See LedgerCheckpointRealDbSoak.
+//   nix develop -c gradle :node-app:ledgerCheckpointRealDbSoak \
+//     -Dsoak.immutabledb=/path/to/db/preprod/immutable \
+//     -Dsoak.snapshot=/path/to/mithril/snapshot-dir -Dsoak.network=preprod
+tasks.register<JavaExec>("ledgerCheckpointRealDbSoak") {
+    group = "verification"
+    description = "#157 offline real-ImmutableDb VERIFY soak: byte-exact σ+gov fresh-fold ≡ resume-fold."
+    mainClass.set("com.zw3rk.bean.node.LedgerCheckpointRealDbSoak")
+    classpath = sourceSets["main"].runtimeClasspath
+    // The off-heap overlay (SnapshotUtxoLsm) uses the Foreign Function & Memory API.
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    // Forward the -Dsoak.* knobs to the forked JVM (Gradle runs this in a child process).
+    for (p in listOf(
+        "soak.immutabledb", "soak.snapshot", "soak.network", "soak.workdir", "soak.k",
+        "soak.boundary.stride", "soak.shadow.max", "soak.settled-checkpointer",
+    )) {
+        System.getProperty(p)?.let { systemProperty(p, it) }
+    }
+    // Also accept the space-separated -PsoakArgs="--immutable-db … --snapshot …" style.
+    if (project.hasProperty("soakArgs")) {
+        args((project.property("soakArgs") as String).split(" "))
+    }
+}
+
 // Full node: follow the network, diffuse the mempool over N2N, and serve N2C — so cardano-cli can
 // submit through us and the tx reaches the network.
 //   nix develop -c gradle :node-app:fullNode -PnodeArgs="--network preview --socket <path>"
