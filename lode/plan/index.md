@@ -94,6 +94,7 @@ title: "plan/ index"
 - [Multi-network light relay — scope, design, plan (#58)](multi-network-relay.md)
 - [Expose the staking / pool / delegation / reward ledger state over N2C LSQ](n2c-staking-queries.md)
 - [N2N multi-peer + block/mempool diffusion — scope, design, plan](n2n-multipeer-diffusion.md)
+- [Network fork visibility & sentry-oracle adoption](network-fork-visibility-and-adoption.md)
 - [Ogmios conformance remediation](ogmios-conformance.md)
 - [Opportunistic announce (#169 / Lat-1)](opportunistic-announce-169.md)
 - [P2P go-live handoff — ledger-peer source + node wiring](p2p-node-wiring-handoff.md)

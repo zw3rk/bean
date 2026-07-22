@@ -211,6 +211,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/multi-network-relay.md](plan/multi-network-relay.md) — Multi-network light relay — scope, design, plan (#58)
 - [plan/n2c-staking-queries.md](plan/n2c-staking-queries.md) — Expose the staking / pool / delegation / reward ledger state over N2C LSQ
 - [plan/n2n-multipeer-diffusion.md](plan/n2n-multipeer-diffusion.md) — N2N multi-peer + block/mempool diffusion — scope, design, plan
+- [plan/network-fork-visibility-and-adoption.md](plan/network-fork-visibility-and-adoption.md) — Network fork visibility & sentry-oracle adoption
 - [plan/ogmios-conformance.md](plan/ogmios-conformance.md) — Ogmios conformance remediation
 - [plan/opportunistic-announce-169.md](plan/opportunistic-announce-169.md) — Opportunistic announce (#169 / Lat-1)
 - [plan/p2p-node-wiring-handoff.md](plan/p2p-node-wiring-handoff.md) — P2P go-live handoff — ledger-peer source + node wiring
