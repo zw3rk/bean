@@ -22,7 +22,7 @@
 set -u
 BASE=/Users/angerman/bean
 LEIOS=$BASE/leios
-BUNDLE=$BASE/cardano-bean-fa712f766-darwin-arm64        # c556bbaa8: anti-wedge #20-#28 + relay-serve #26 + UTxO-view reorg-corruption fixes (fold-bound-to-durable-tip + deep-re-anchor self-heal + single-peer rollbackTo) + RESUME-volatile-window fix + ahead-fork vetoes (monitor); keep in SYNC with bean-node.sh leios
+BUNDLE=$BASE/cardano-bean-ef28df782-darwin-arm64        # c556bbaa8: anti-wedge #20-#28 + relay-serve #26 + UTxO-view reorg-corruption fixes (fold-bound-to-durable-tip + deep-re-anchor self-heal + single-peer rollbackTo) + RESUME-volatile fix + adopt-throughput batch-prune (#A/#B) + ahead-fork veto (enforce); keep in SYNC with bean-node.sh leios
 JAVA=$BUNDLE/jdk/bin/java
 LIBN=$BUNDLE/lib-native
 KEYS=$BASE/keys-leios
