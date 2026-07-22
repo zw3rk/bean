@@ -171,12 +171,44 @@ forge_load_tickers <- function(path = NULL) {
 # inherent/fixable split. Returns data.frame(block, hash, outcome) or NULL (absent/malformed).
 forge_load_authoritative <- function(path) {
   if (is.null(path) || !file.exists(path)) return(NULL)
-  a <- tryCatch(read.csv(path, stringsAsFactors = FALSE, strip.white = TRUE), error = function(e) NULL)
+  # FORCE the hash column to character: read.csv type-infers an all-numeric-hex hash (no a–f) as a
+  # NUMBER, silently dropping its leading zeros so it no longer matches a character-typed hash from
+  # another CSV — which would break the per-hash merge/join below. colClasses pins it defensively.
+  a <- tryCatch(
+    read.csv(path, stringsAsFactors = FALSE, strip.white = TRUE,
+             colClasses = c(hash = "character")),
+    error = function(e) NULL)
   if (is.null(a) || nrow(a) == 0 || !all(c("block_no", "hash", "status") %in% names(a))) return(NULL)
   st <- toupper(trimws(as.character(a$status)))
   outcome <- ifelse(st == "ADOPTED", "landed", ifelse(st == "ORPHANED", "orphaned", "unknown"))
   data.frame(block = a$block_no, hash = as.character(a$hash), outcome = outcome,
              stringsAsFactors = FALSE)
+}
+
+# The HEADLINE adoption fate, N2N-wire PRIMARY with Koios/KleioScan FALLBACK. The wire-native
+# N2NAdoptionOracle (forge-adoption-n2n-<net>.csv) asks live consensus nodes over ChainSync
+# findIntersect "is this forged block on your chain?" — real-time, no indexer lag, works on leios.
+# It is authoritative WHERE CONFIDENT (landed/orphaned); wherever it is UNKNOWN (e.g. an unreachable
+# upstream, or a block deeper than the orphan-depth guard) the per-block Koios/KleioScan authoritative
+# verdict fills in, so coverage can only MATCH or IMPROVE, never regress. A live 60-block preprod
+# validation showed ZERO N2N-vs-Koios contradictions and 2 blocks N2N resolved that Koios still had
+# pending (the wire beat the indexer). Absent the N2N CSV ⇒ exactly the old authoritative-only
+# behaviour (older PDFs unchanged), and both share forge_load_authoritative's schema/parse.
+forge_load_adoption <- function(n2ncsv, authcsv) {
+  auth <- forge_load_authoritative(authcsv)
+  n2n  <- forge_load_authoritative(n2ncsv)
+  if (is.null(n2n))  return(auth)   # no wire verdicts yet → pure Koios/KleioScan (backward compatible)
+  if (is.null(auth)) return(n2n)    # no indexer verdicts → wire only
+  # N2N wins per-hash wherever it is CONFIDENT; the rest keep the authoritative (fallback) outcome.
+  conf    <- n2n[n2n$outcome != "unknown", , drop = FALSE]
+  by_hash <- setNames(conf$outcome, as.character(conf$hash))
+  base    <- auth
+  hit     <- as.character(base$hash) %in% names(by_hash)
+  base$outcome[hit] <- unname(by_hash[as.character(base$hash)[hit]])
+  # A block N2N confidently decided but the authoritative CSV never listed → append it.
+  extra <- conf[!(as.character(conf$hash) %in% as.character(auth$hash)), , drop = FALSE]
+  if (nrow(extra) > 0) base <- rbind(base, extra)
+  base
 }
 
 # The SUPERSEDED follow-back adoption rate from the producer's forge-adoption-ledger-<net>.csv (the
@@ -290,6 +322,8 @@ forge_prepare <- function(csv, dcsv = NULL, ocsv = NULL, rcsv = NULL, rdcsv = NU
   adcsv <- sub("forge-metrics", "forge-adoption-decided", csv)
   # #152: the AUTHORITATIVE on-chain verdicts (headline win-rate truth) + the SUPERSEDED follow-back.
   authcsv <- sub("forge-metrics", "forge-adoption-authoritative", csv)
+  # N2N wire-native verdicts — now the PRIMARY headline source, with authcsv as the per-block fallback.
+  n2ncsv  <- sub("forge-metrics", "forge-adoption-n2n", csv)
   flcsv   <- sub("forge-metrics", "forge-adoption-ledger", csv)
   net_label <- sub("^forge-metrics-", "", sub("\\.csv$", "", basename(csv)))
   # Prefer the Koios outcomes CSV (richer — it carries loss_kind for the VRF-vs-propagation split).
@@ -317,7 +351,7 @@ forge_prepare <- function(csv, dcsv = NULL, ocsv = NULL, rcsv = NULL, rdcsv = NU
   # authoritative status, but each orphan's loss_kind (vrf/propagation) is JOINED from the
   # forge-outcomes we just read, so the inherent/fixable split is preserved. Absent authoritative
   # CSV ⇒ exactly the old behaviour (forge-outcomes → KleioScan-decided), so old PDFs are unchanged.
-  authoritative <- forge_load_authoritative(authcsv)
+  authoritative <- forge_load_adoption(n2ncsv, authcsv)
   if (!is.null(authoritative)) {
     lk <- NULL
     if (!is.null(outcomes) && all(c("loss_kind", "hash") %in% names(outcomes))) {
@@ -332,9 +366,10 @@ forge_prepare <- function(csv, dcsv = NULL, ocsv = NULL, rcsv = NULL, rdcsv = NU
     outcomes <- authoritative
     if (verbose) cat(sprintf(paste0(
       "authoritative on-chain verdicts: %d from %s → %d landed, %d orphaned, %d pending ",
-      "(Koios/KleioScan via #150/#152 — HEADLINE source of truth)\n"),
+      "(N2N wire PRIMARY [%s] + Koios/KleioScan fallback — HEADLINE source of truth)\n"),
       nrow(authoritative), basename(authcsv), sum(authoritative$outcome == "landed"),
-      sum(authoritative$outcome == "orphaned"), sum(authoritative$outcome == "unknown")))
+      sum(authoritative$outcome == "orphaned"), sum(authoritative$outcome == "unknown"),
+      basename(n2ncsv)))
   }
   # #152: the superseded follow-back adoption rate — shown but labelled unreliable so it is never
   # trusted (it is the proven-broken tracker that reported ~0%). NULL when the ledger CSV is absent.

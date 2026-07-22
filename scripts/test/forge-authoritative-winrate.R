@@ -141,6 +141,36 @@ check("compat: NO authoritative verdicts line (no CSV)", !has(bc$text, "authorit
 check("compat: NO 'win rate (authoritative)' headline", !has(bc$text, "win rate (authoritative)"))
 check("compat: the old 'landed-rate' subtitle path is used", has(bc$text, "forge landed-rate:"))
 
+# ══════════════════════════════════════════════════════════════════════════════
+# (e) N2N wire is PRIMARY where confident; Koios/KleioScan is the per-block FALLBACK.
+#     Authoritative(Koios) says the 2 tail blocks are ORPHANED; the N2N wire CSV
+#     confidently says one of them is ADOPTED (wire beat the indexer) and leaves the
+#     other UNKNOWN (→ keeps Koios's ORPHANED). So 8+1 = 9 landed / 1 orphaned = 90%.
+# ══════════════════════════════════════════════════════════════════════════════
+cat("(e) N2N wire PRIMARY + Koios fallback — wire flips one Koios-orphan to landed → 90%:\n")
+e_hash <- vapply(5000L + seq_len(10L), h64, character(1))
+write_metrics("preprodN", 10L, e_hash)
+# Koios authoritative: 8 ADOPTED, 2 ORPHANED (the pre-N2N headline would be 80%).
+write.csv(data.frame(
+  block_no = 5000L + 0:9, hash = e_hash,
+  status = c(rep("ADOPTED", 8), "ORPHANED", "ORPHANED"),
+  checked_at = "2026-07-06T10:00:00Z", stringsAsFactors = FALSE),
+  p("forge-adoption-authoritative-preprodN.csv"), row.names = FALSE)
+# N2N wire: confidently ADOPTED for block 9 (Koios lag), UNKNOWN for block 10 (falls back to Koios).
+write.csv(data.frame(
+  block_no = c(5008L, 5009L), hash = e_hash[9:10],
+  status = c("ADOPTED", "UNKNOWN"),
+  checked_at = c("2026-07-06T10:05:00Z", ""), stringsAsFactors = FALSE),
+  p("forge-adoption-n2n-preprodN.csv"), row.names = FALSE)
+en <- run(forge_metrics_R, c(p("forge-metrics-preprodN.csv"), p("out-preprodN.pdf")))
+check("N2N-merge renders, exit 0", en$status == 0L)
+check("N2N-merge: log notes N2N wire PRIMARY + Koios fallback",
+      has(en$text, "N2N wire PRIMARY [forge-adoption-n2n-preprodN.csv] + Koios/KleioScan fallback"))
+check("N2N-merge: wire flips one Koios-orphan → 9 landed / 1 orphaned",
+      has(en$text, "9 landed, 1 orphaned"))
+check("N2N-merge: HEADLINE win rate 90% (landed 9 / decided 10) — wire beat the indexer",
+      has(en$text, "win rate (authoritative): 90% (landed 9 / decided 10)"))
+
 # ── summary ─────────────────────────────────────────────────────────────────────
 if (fails == 0L) {
   cat("\nforge-authoritative-winrate: ALL CHECKS PASSED\n"); quit(status = 0)
