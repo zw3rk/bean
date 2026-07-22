@@ -191,6 +191,33 @@ nix develop -c gradle :node-app:fullNode -PfullNodeArgs="--network preview \
 
 See `lode/plan/light-relay-roadmap.md` W1.
 
+## Network-fork CLI (`fork-scan` / `am-i-forked`, `NetworkForkMain`)
+
+An ACTIVE, self-contained fork check — no external oracle. Reuses `RelayFleetHealthMain`'s probe
+(handshake + one ChainSync `findIntersect`) + fork detection; `<target>` is always
+`<net>:<host>:<port>:<magic>` (e.g. `preview:relay1.example:3001:2`).
+
+```sh
+# fork-scan: probe N nodes, print a compact table, flag same-blockNo/different-hash forks.
+# Exit codes: 0 = no fork, 2 = usage error (no targets), 3 = fork detected.
+nix develop -c make net-fork-scan NET_ARGS="preview:host1:3001:2 preview:host2:3001:2"
+# … or directly via gradle:
+nix develop -c gradle :node-app:networkFork \
+  -PnetArgs="fork-scan --timeout 4000 --region scan preview:host1:3001:2 preview:host2:3001:2"
+
+# am-i-forked: is OUR producer's tip on the branch the network holds, or forging ahead on a
+# private fork (the leios-512 signature)? Exit codes: 0 = AGREED/BEHIND, 1 = UNKNOWN, 3 = FORKED/AHEAD.
+nix develop -c make am-i-forked NET_ARGS="--producer leios:darwin-2:3003:164 leios:ref1:3003:164 leios:ref2:3003:164"
+# … or directly via gradle:
+nix develop -c gradle :node-app:networkFork \
+  -PnetArgs="am-i-forked --producer leios:darwin-2:3003:164 leios:ref1:3003:164"
+```
+
+`--timeout <ms>` (default 4000) and `--region <label>` (default `scan`) are optional on both
+subcommands. `classifyProducer` (the pure verdict function behind `am-i-forked`) is unit-tested in
+`NetworkForkMainTest` — AGREED / FORKED / AHEAD / BEHIND / UNKNOWN, plus FORKED-takes-precedence
+cases.
+
 ## N2C staking-query byte-exact cross-check (#98 / I6)
 
 Prove bean's nine N2C LocalStateQuery staking encoders are byte-identical to a stock cardano-node.

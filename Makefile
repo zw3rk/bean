@@ -32,6 +32,7 @@ WALLET_ARGS   ?=                     # Additional args for `make wallet-cli` (e.
 WALLET_SOCKET ?= db/node.socket      # N2C socket path for `make wallet` — match with `make n2c-serve`
 RELAY_UPSTREAM ?=                    # `make relay` upstream bean host:port (e.g. 10.2.0.4:3001) — required
 RELAY_LISTEN  ?= 3001                # `make relay` public fan-out listen port
+NET_ARGS      ?=                     # `make net-fork-scan`/`am-i-forked` args after the subcommand (see NetworkForkMain)
 SENTRY_CONF   ?= config/sentry.properties  # bean-sentry config file (see config/sentry.properties.example)
 SENTRY_PEERS  ?=                     # `make sentry` peers override (host:port,host:port); else from SENTRY_CONF
 COLLECTOR_URL ?=                     # `make sentry` central-ingest URL; else local events.jsonl (or SENTRY_CONF)
@@ -96,7 +97,8 @@ C_CY  := \033[36m
         sentry-api-cf-test sentry-api-cf-dev observatory-dev observatory-dev-test sentry-api-cf-deploy sentry-api-cf-smoke sentry-api-cf-live-smoke \
         koios-parity koios-parity-live koios-parity-bean-index-live \
         sentry-fly-deploy sentry-fly-logs sentry-fly-mem sentry-fly-events sentry-fly-scale sentry-fly-status \
-        dist-relay relay-fly-deploy relay-fly-logs relay-fly-mem relay-fly-scale relay-fly-status relay-fly-health relay-fork-check relay-fly-telemetry relay-tip-wavefront
+        dist-relay relay-fly-deploy relay-fly-logs relay-fly-mem relay-fly-scale relay-fly-status relay-fly-health relay-fork-check relay-fly-telemetry relay-tip-wavefront \
+        net-fork-scan am-i-forked
 
 help: ## ✦ Show this help (default target)
 	@printf "$(C_B)🫘 cardano-bean$(C_RST) — a Cardano node in Java 25\n\n"
@@ -375,6 +377,12 @@ relay-fly-health: ## ✈  Fleet-wide relay health: per-machine localhost probe �
 relay-fork-check: ## ⑂  Fork check: same fleet probe + a ⑂ FORK section (same blockNo, different hash); exits 3 on a detected fork (#2)
 	@$(NIX_FLY) sh -c 'cd cloud/relay-fly && bash "$(CURDIR)/scripts/relay-fly-health.sh"' \
 	  | $(GRADLE) -q --console=plain :node-app:relayFleetHealth -PfleetArgs="--aggregate"
+
+net-fork-scan: ## ⑂  Scan arbitrary nodes for forks: NET_ARGS="preview:host1:3001:2 preview:host2:3001:2"
+	$(GRADLE) -q --console=plain :node-app:networkFork -PnetArgs="fork-scan $(NET_ARGS)"
+
+am-i-forked: ## ⑂  Is our producer on the network's branch? NET_ARGS="--producer leios:h:3003:164 leios:ref:3003:164"
+	$(GRADLE) -q --console=plain :node-app:networkFork -PnetArgs="am-i-forked $(NET_ARGS)"
 
 relay-fly-telemetry: ## ✈  Per-net, per-machine relay telemetry from the log heartbeat + fly status (#157)
 	@$(NIX_FLY) sh -c 'cd cloud/relay-fly && bash "$(CURDIR)/scripts/relay-fly-telemetry.sh"'
