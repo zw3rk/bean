@@ -352,6 +352,18 @@ public final class WalletCliMain {
     if (chains < 1) {
       throw new IllegalArgumentException("--chains must be >= 1, got " + chains);
     }
+    // P3 (see lode/research/consensus/2026-07-22-leios-sustained-load-tip-wedge.md §5, H4): each
+    // hop spends a DISTINCT, pre-existing UTxO at --addr instead of the previous hop's own output
+    // — mutually-independent txs a producer can forge in any order, unlike the forward chains
+    // above. Always uses the roll-forward single-output self-send shape (--amount ignored, same
+    // reason as --roll-forward), so combining the two flags is redundant-to-the-point-of-confusing
+    // and rejected outright rather than silently picking one.
+    boolean independent = a.has("--independent");
+    if (independent && rollForward) {
+      throw new IllegalArgumentException(
+          "--independent cannot be combined with --roll-forward — independent mode already uses"
+              + " --roll-forward's single-output self-send shape for every hop");
+    }
 
     return FloodRunner.run(
         new FloodRunner.Request(
@@ -368,7 +380,8 @@ public final class WalletCliMain {
             amount,
             feeOverride,
             rollForward,
-            chains));
+            chains,
+            independent));
   }
 
   // --- balance ---
@@ -557,6 +570,7 @@ public final class WalletCliMain {
     s.println(
         "                     [--amount <lovelace>] [--fee <lovelace>] [--roll-forward]"
             + " [--chains <n>]");
+    s.println("                     [--independent]");
     s.println("  bean-wallet balance --socket <p> --magic <n>");
     s.println("                     ( --addr <bech32> [--addr <bech32> ...] | --addr-file <p> )");
     s.println("                     [--utxos]");
@@ -640,7 +654,39 @@ public final class WalletCliMain {
     s.println("                       accepted/rejected/fee counters are aggregated across all");
     s.println(
         "                       chains into one combined progress + final summary. Default 1");
-    s.println("                       (the pre-existing single-chain behaviour).");
+    s.println(
+        "                       (the pre-existing single-chain behaviour). With --independent,");
+    s.println(
+        "                       --chains instead PARTITIONS the UTxO set round-robin across N");
+    s.println("                       workers — see --independent below.");
+    s.println("  --independent        each hop spends a DISTINCT, pre-existing UTxO at --addr —");
+    s.println(
+        "                       NEVER the previous hop's own output. Submitted txs are mutually");
+    s.println(
+        "                       independent (no forward-chain dependency), so a producer can");
+    s.println("                       forge them in ANY order — unlike the default/--roll-forward");
+    s.println(
+        "                       chains, where tx_i must wait for tx_{i-1} to land first. Uses");
+    s.println(
+        "                       --roll-forward's single-input, single-output self-send shape");
+    s.println(
+        "                       (output = input - fee) for every hop; --amount is IGNORED, and");
+    s.println(
+        "                       combining --independent with --roll-forward is a usage error");
+    s.println(
+        "                       (independent mode already implies that shape). The sustainable");
+    s.println(
+        "                       tx count is bounded by the number of spendable UTxOs at --addr,");
+    s.println(
+        "                       not by balance/fee — logged up front ('independent: N spendable");
+    s.println(
+        "                       UTxO(s) at <addr> -> up to N tx(s)'). With --chains N, the UTxO");
+    s.println("                       set is round-robin partitioned across N workers so no two");
+    s.println(
+        "                       workers ever spend the same UTxO (no cross-chain double-spend).");
+    s.println("                       Exhausting the pool (initially, or via a reject-triggered");
+    s.println("                       recovery re-query) stops that worker cleanly — the same");
+    s.println("                       'UTxO exhausted' end state as the chained modes.");
     s.println();
     s.println("  If a submit is slower than the target window, flood runs flat out for that hop");
     s.println("  rather than bursting later to catch up — the achieved rate (printed every ~5-10s");
