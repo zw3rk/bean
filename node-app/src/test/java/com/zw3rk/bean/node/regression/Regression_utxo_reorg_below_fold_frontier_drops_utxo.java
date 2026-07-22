@@ -40,56 +40,58 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * RED repro of the live-UTxO view corruption root-caused in {@code
+ * Regression gate for the live-UTxO view corruption root-caused in {@code
  * lode/research/storage/utxo-reorg-view-corruption.md} (leios producer, 2026-07-21/22): the settled
  * LSM overlay runs are <b>never rolled back</b>. {@link MultiForkUtxoSink#rollbackTo} (the
  * production leios follow-path UTxO sink) only truncates the volatile {@link
  * com.zw3rk.bean.storage.LedgerHandle} layers — it never undoes the {@code put}/{@code
- * delete}(tombstone) writes that {@link MultiForkUtxoSink}'s fold cadence ({@code foldThrough})
- * settled into the {@link LsmUtxoStore} overlay. That is safe ONLY under the fold invariant "we
- * fold a block only once it is ≥ maxHistory(=k) deep in the SELECTED fork, and honest Praos never
- * rolls back &gt; k." The trusted-seed deep re-anchor ({@code
- * ChainDbReorgExecutor(allowDeepRollback=true)} → {@code ReorgCoordinator.reorg(...,true)} → {@code
- * sink.rollbackTo(ancestor &gt; k below the tip)}) DELIBERATELY rolls back below the folded
- * frontier — because the fold used the (orphaned) private fork's <em>depth</em>, not the canonical
- * settled frontier. The orphaned fork's folded creates/spends then remain permanently in the runs,
- * and the live view reads them (a funded UTxO drops to 0), until a genesis resync wipes the runs.
+ * delete}(tombstone) writes settled into the {@link LsmUtxoStore} overlay by a fold. The old
+ * <em>depth-triggered</em> inline fold ("settle the prefix ≥ maxHistory(=k) deep in the SELECTED
+ * fork") folded on this fork's VOLATILE depth, which decouples from the canonical committed
+ * frontier under churn: a private/orphaned fork's blocks settled once the sink's volatile window
+ * crossed maxHistory even though they were &lt; k deep on the committed chain. The trusted-seed
+ * deep re-anchor ({@code ChainDbReorgExecutor(allowDeepRollback=true)} → {@code
+ * ReorgCoordinator.reorg(...,true)} → {@code sink.rollbackTo(ancestor below the folded frontier)})
+ * then rolled back below that folded frontier and the orphaned creates/spends stayed permanently in
+ * the runs — a funded UTxO silently read 0 until a genesis resync wiped the runs.
  *
- * <p><b>Scale-invariant synthetic scaling (CLAUDE.md synthetic-ground-truth).</b> {@code
- * maxHistory} is the {@code k}=2160 fold/rollback boundary; here it is set to a small value (3) so
- * a handful of blocks reproduce "fold a block ≥ maxHistory deep, then roll back below the folded
- * frontier" — the exact production shape (private fork &gt; 2160 blocks, deep re-anchor to
- * canonical) at disk speed. The oracle is hand-computed: the true canonical UTxO set at the
- * rollback point is known by construction. Contrast the existing {@code MultiForkUtxoSinkTest}
- * equivalence gate, which pins its rollbacks to stay "above the flushed boundary (out of the
- * rollback contract below it)" — i.e. it deliberately avoids exactly this region, which is why the
- * gate never caught the bug.
+ * <p><b>The fix (option 1 in the RCA).</b> The depth-triggered inline fold is removed; folding is
+ * delegated entirely to {@link MultiForkUtxoSink#persistUpTo(long)}, bounded by the ChainDb's
+ * DURABLE (immutable) tip. An un-committed fork's blocks are therefore never folded, so a deep
+ * re-anchor's {@code truncateTo} fully reverts them.
  *
- * <p><b>RED:</b> asserts the CORRECT invariant (the funded UTxO must survive a rollback to before
- * it was spent). It FAILS on the current code (the folded orphan tombstone is not undone → the UTxO
- * is absent). {@link Disabled} keeps {@code :node-app:check} green until the settled-store
- * rollback-awareness fix lands (proposal in the RCA doc); remove the annotation to drive the fix
- * red→green.
+ * <p><b>Scale-invariant synthetic scaling (CLAUDE.md synthetic-ground-truth).</b> The {@code
+ * k}=2160 boundary is scaled to a durable tip of slot 101: the funded output {@code X} is created
+ * on the committed common ancestor (101) and spent only on the private suffix (102), above the
+ * durable tip. {@code persistUpTo(101)} folds {@code X}'s creation into the runs but NOT the
+ * orphaned spend (102 is above the durable tip); the deep re-anchor to 101 then truncates the
+ * volatile suffix, and {@code X} — settled at the committed tip — survives. The oracle is
+ * hand-computed: the true canonical UTxO set at the rollback point is known by construction.
+ * Contrast the existing {@code MultiForkUtxoSinkTest} equivalence gate, which pins its rollbacks to
+ * stay "above the flushed boundary (out of the rollback contract below it)" — i.e. it deliberately
+ * avoids exactly this region, which is why the gate never caught the bug.
+ *
+ * <p>Asserts the CORRECT invariant (the funded UTxO must survive a re-anchor to before it was spent
+ * on the orphaned suffix). It FAILED on the pre-fix code (the depth-triggered fold settled the
+ * orphaned spend at 102 and {@code rollbackTo} could not undo it → the UTxO read absent); with the
+ * fix it passes, because the orphaned spend is never folded.
  */
-@Disabled(
-    "RED repro of utxo-reorg-view-corruption: the settled overlay runs are not rolled back on a"
-        + " deep re-anchor below the folded frontier. Remove @Disabled to drive the fix red→green;"
-        + " see lode/research/storage/utxo-reorg-view-corruption.md")
 final class Regression_utxo_reorg_below_fold_frontier_drops_utxo {
 
   private static final HexFormat HEX = HexFormat.of();
   private static final int NET = 0; // testnet
 
   /**
-   * Fold a block ≥ maxHistory deep on a private/orphaned fork, then roll back (a trusted deep
-   * re-anchor) to a point BELOW the folded frontier; the funded output created at the rollback
-   * point — spent only on the now-orphaned suffix, whose spend was folded — must stay live, but
-   * reads absent because the settled run tombstone is never undone.
+   * Fold only up to the DURABLE tip (the committed common ancestor), leaving a private/orphaned
+   * suffix in the volatile layers, then roll back (a trusted deep re-anchor) to that committed
+   * ancestor; the funded output created at the ancestor — spent only on the now-orphaned suffix —
+   * must stay live. Pre-fix it read absent (the depth-triggered fold settled the orphaned spend and
+   * the run tombstone was never undone); with the durable-tip-bounded fold the orphaned spend is
+   * never settled, so the re-anchor's {@code truncateTo} reverts it.
    */
   @Test
   void fundedUtxoSpentOnlyOnAnOrphanedSuffixSurvivesADeepReAnchor(@TempDir Path dir)
@@ -100,10 +102,14 @@ final class Regression_utxo_reorg_below_fold_frontier_drops_utxo {
     Transaction.Input aa = new Transaction.Input(txid(0xAA), 0);
     Transaction.Input bb = new Transaction.Input(txid(0xBB), 1);
 
-    // Small synthetic k: fold a block once it is > 3 deep on the selected fork (foldEvery=1 checks
-    // every apply) — the faithful scaling of the k=2160 fold/rollback boundary.
+    // Small synthetic k (retained for call-site parity with SnapshotUtxoLsm's cadence — the sink
+    // itself no longer folds autonomously). The faithful scaling of the k=2160 boundary here is the
+    // DURABLE tip: the committed common ancestor is slot 101; the private suffix (102+) sits above
+    // it (< k deep on the committed chain) and is therefore never durable — the exact production
+    // shape (private fork < 2160 blocks below the committed frontier), at disk speed.
     int maxHistory = 3;
     int foldEvery = 1;
+    long durableTip = 101; // the ChainDb DURABLE (immutable) tip: X's committed funding block
     LedgerPoint basePoint = new LedgerPoint(100, hashFor(100));
 
     try (RawUtxoStore base =
@@ -141,9 +147,9 @@ final class Regression_utxo_reorg_below_fold_frontier_drops_utxo {
       Transaction.Input y = new Transaction.Input(ConwayTx.txId(body102), 0);
       sink.applyBlock(new LedgerPoint(102, hashFor(102)), conwayBlockWithTx(body102));
 
-      // 103,104,105: filler blocks pushing 101 and 102 past the maxHistory(=3)-deep fold boundary,
-      //      so BOTH the create-X (101) and the orphaned spend-X (102) settle into the overlay
-      // runs.
+      // 103,104,105: the private/orphaned suffix above the durable tip (101). These extend the
+      //      volatile window; none of them (nor the orphaned spend at 102) is durable, so the
+      //      durable-tip fold below must leave them entirely in the volatile layers.
       byte[] zOut = conwayTxOut(enterpriseAddr(0x33), 9_300_000L);
       byte[] body103 = txBody(List.of(y), List.of(zOut));
       Transaction.Input z = new Transaction.Input(ConwayTx.txId(body103), 0);
@@ -158,21 +164,28 @@ final class Regression_utxo_reorg_below_fold_frontier_drops_utxo {
       byte[] body105 = txBody(List.of(bb), List.of(vOut));
       sink.applyBlock(new LedgerPoint(105, hashFor(105)), conwayBlockWithTx(body105));
 
-      // Sanity: the fold happened — the orphaned spend of X (slot 102) is now settled into the
-      // runs.
+      // Fold bounded by the DURABLE tip (101) — the only fold path after the fix (the 60s
+      // FullNodeMain checkpoint thread drives this live with chainDb.immutable().tipSlot()). It
+      // settles X's creation (101) into the runs but NOT the orphaned spend at 102, which is above
+      // the durable tip. On the PRE-FIX code the depth-triggered inline fold would instead have
+      // already settled the orphaned spend at 102 (this assertion caught that: 102 != 101).
+      sink.persistUpTo(durableTip);
       assertEquals(
-          102,
+          durableTip,
           liveView.highestFlushedSlot(),
-          "the fold cadence settled blocks 101 and 102 (incl. the orphaned spend of X) into the"
-              + " runs");
-      // Pre-condition: on the orphaned fork X is spent, so the view shows X absent, Y spent, W
-      // live.
+          "the fold is bounded to the durable/committed tip (101); the orphaned spend of X (102) is"
+              + " NOT settled into the runs");
+      // Pre-condition: X is spent on the orphaned suffix (a volatile layer at 102), so the live
+      // view
+      // shows X absent before the re-anchor.
       assertFalse(has(liveView, x), "on the orphaned fork X is spent");
 
-      // --- Trusted deep re-anchor onto the canonical chain: roll back to slot 101 (the common
-      // ------
-      // ancestor) — BELOW the folded frontier (102). This is what
-      // ReorgCoordinator.reorg(...,allowDeepRollback=true) → sink.rollbackTo(ancestor) does live.
+      // --- Trusted deep re-anchor onto the canonical chain: roll back to slot 101 (the committed
+      // common ancestor). This is what ReorgCoordinator.reorg(...,allowDeepRollback=true) →
+      // sink.rollbackTo(ancestor) does live. Pre-fix the fold frontier was AHEAD of this (at the
+      // orphaned 102), so the rollback landed below it and could not undo the folded orphan spend;
+      // with the fix the fold frontier is bounded to the durable tip (101), so the re-anchor lands
+      // AT the frontier and the volatile orphan suffix (102+) is fully truncated away.
       sink.rollbackTo(p101);
 
       // The canonical chain re-applied above the ancestor does NOT spend X (the flood was
@@ -194,16 +207,24 @@ final class Regression_utxo_reorg_below_fold_frontier_drops_utxo {
       assertFalse(view.containsKey(aa), "AA is correctly spent at slot 101");
       assertTrue(view.containsKey(wc), "the canonical block's output is live");
 
-      // THE BUG: X was funded at slot 101 (the rollback point) and spent ONLY on the now-orphaned
-      // suffix (slot 102) — but that orphaned spend was folded into the settled runs, and
-      // rollbackTo cannot undo a settled run. So the funded UTxO reads absent (a wallet balance of
-      // 0) even though the node is on the correct chain. A genesis resync (wiping the runs) is the
-      // only recovery — exactly the observed live signature.
+      // THE CORRECTED INVARIANT: X was funded at slot 101 (the rollback point) and spent ONLY on
+      // the
+      // now-orphaned suffix (slot 102). Pre-fix, the depth-triggered fold settled that orphaned
+      // spend
+      // into the runs and rollbackTo could not undo a settled run, so the funded UTxO read absent
+      // (a
+      // wallet balance of 0) even though the node was on the correct chain — recoverable only by a
+      // genesis resync (the observed live signature). With the fold bounded to the durable tip
+      // (101),
+      // the orphaned spend is never folded (it stays a volatile layer at 102), so the deep
+      // re-anchor
+      // truncates it away and X — settled at the committed tip — survives.
       assertEquals(
           HEX.formatHex(xOut),
           view.containsKey(x) ? HEX.formatHex(view.get(x)) : "<ABSENT>",
           "X (funded at slot 101, spent only on the orphaned suffix) must be live after the deep"
-              + " re-anchor to slot 101 — but the folded orphan spend is never rolled back");
+              + " re-anchor to slot 101 — the orphan spend is above the durable tip so it is never"
+              + " folded, and the re-anchor's truncateTo reverts it");
     }
   }
 
