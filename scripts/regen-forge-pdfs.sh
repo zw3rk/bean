@@ -91,7 +91,12 @@ SCP=(scp -q -o IdentityAgent=none -o ConnectTimeout=8)
 RELAY_MACHINES=""  # discovered lazily (once per run, not once per net) by relay_overlay_machines
 relay_overlay_machines() {
   [ -n "$RELAY_MACHINES" ] && return 0
+  # `timeout` (coreutils, present in this shell) bounds the fly call: a WireGuard/proxy stall must
+  # never hang the whole regen — a 14h-wedged `fly machines list`/`fly ssh` once froze the launchd
+  # 120s-cadence monitor for a full day. TERM at the deadline, KILL 5s later so the process GROUP
+  # (fly + its ssh child) actually dies — killing only the pipeline head does not reach the ssh.
   RELAY_MACHINES="$(nix develop --accept-flake-config .#sentry-fly -c \
+      timeout -k 5 "${RELAY_OVERLAY_LIST_TIMEOUT:-25}" \
       fly machines list --json -a "${RELAY_OVERLAY_APP:-bean-relays}" 2>/dev/null |
     sed -n '/^\[/,$p' |
     jq -r '.[] | select(.config.metadata.fly_process_group=="relays" and .state=="started") | .id' 2>/dev/null |
@@ -111,7 +116,10 @@ fetch_relay_diffusion_overlay() {  # $1 = net (preview|preprod|leios)
     # header-anchored sed keeps only the CSV (from its `first_seen_iso,` header onward) — else the
     # banner is captured as the first line and the merge misparses every column into a header-only
     # result (the overlay silently shows nothing). Discovery already strips it the same way (sed '^[').
+    # timeout (see relay_overlay_machines) bounds each per-machine ssh: one unreachable relay must
+    # skip (fail-open), never hang the regen. exit 124 on timeout ⇒ empty CSV ⇒ non-contributor.
     if nix develop --accept-flake-config .#sentry-fly -c \
+         timeout -k 5 "${RELAY_OVERLAY_SSH_TIMEOUT:-25}" \
          fly ssh console -a "${RELAY_OVERLAY_APP:-bean-relays}" --machine "$m" \
          -C "cat /data/relay-diffusion-$net.csv" 2>/dev/null \
          | sed -n '/^first_seen_iso,/,$p' >"$mtmp/$m.csv" \
