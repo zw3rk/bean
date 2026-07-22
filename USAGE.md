@@ -191,11 +191,11 @@ nix develop -c gradle :node-app:fullNode -PfullNodeArgs="--network preview \
 
 See `lode/plan/light-relay-roadmap.md` W1.
 
-## Network-fork CLI (`fork-scan` / `am-i-forked`, `NetworkForkMain`)
+## Network-fork CLI (`fork-scan` / `am-i-forked` / `diverge`, `NetworkForkMain`)
 
-An ACTIVE, self-contained fork check — no external oracle. Reuses `RelayFleetHealthMain`'s probe
-(handshake + one ChainSync `findIntersect`) + fork detection; `<target>` is always
-`<net>:<host>:<port>:<magic>` (e.g. `preview:relay1.example:3001:2`).
+`fork-scan`/`am-i-forked` are ACTIVE, self-contained fork checks — no external oracle. Reuses
+`RelayFleetHealthMain`'s probe (handshake + one ChainSync `findIntersect`) + fork detection;
+`<target>` is always `<net>:<host>:<port>:<magic>` (e.g. `preview:relay1.example:3001:2`).
 
 ```sh
 # fork-scan: probe N nodes, print a compact table, flag same-blockNo/different-hash forks.
@@ -217,6 +217,31 @@ nix develop -c gradle :node-app:networkFork \
 subcommands. `classifyProducer` (the pure verdict function behind `am-i-forked`) is unit-tested in
 `NetworkForkMainTest` — AGREED / FORKED / AHEAD / BEHIND / UNKNOWN, plus FORKED-takes-precedence
 cases.
+
+`diverge` is PASSIVE — it fetches the sentry fleet's `/v1/chain` fork-oracle window
+(`SentryChainClient`) and answers WHERE two competing tips split from a common ancestor and WHY (a
+same-slot VRF collision vs a propagation/height race). No gradle make target yet — invoke directly:
+
+```sh
+# explicit mode: analyse a specific pair of competing hashes (e.g. from fork-scan's output).
+nix develop -c gradle :node-app:networkFork \
+  -PnetArgs="diverge --net preview --minutes 30 --a <hashA> --b <hashB>"
+
+# auto mode: scan the whole window for off-spine competitors, report one divergence per branch.
+nix develop -c gradle :node-app:networkFork -PnetArgs="diverge --net preview --minutes 30"
+
+# override the oracle endpoint/auth (defaults: https://sentry-api.kalxas.com, env
+# SENTRY_API_BASIC_AUTH else the kalxas:beta beta-gate literal):
+nix develop -c gradle :node-app:networkFork \
+  -PnetArgs="diverge --net preview --api-base https://sentry-api.kalxas.com --auth 'Basic …'"
+```
+
+`--minutes <1..360>` (default 30) sets the oracle window. Exit codes: 0 always on a successful fetch
+(a report, not a gate — prints "no forks" / "no common ancestor" rather than failing), 2 on a usage
+error, 1 if the `/v1/chain` fetch itself fails (`SentryChainException`, printed to stderr, no stack
+trace). The pure core — `DivergenceAnalyzer.analyze`/`analyzeAll`/`offSpineTips` plus the
+`BranchInfo`/`Divergence`/`BattleKind` types (`com.zw3rk.bean.node.forkoracle`) — is
+unit-tested in `DivergenceAnalyzerTest` on hand-crafted `ChainDag` fixtures, no network I/O.
 
 ## N2C staking-query byte-exact cross-check (#98 / I6)
 
