@@ -78,6 +78,7 @@ title: "plan/ index"
 - [Koios parity — the 6 out-of-substrate endpoint increments](koios-parity-out-of-substrate-increments.md)
 - [Koios parity roadmap — bring Kalxas to full Koios API coverage](koios-parity-roadmap.md)
 - [ledger-dijkstra — Dijkstra phase-1 validator](ledger-dijkstra-plan.md)
+- [Leios adopt-throughput under sustained tx-flood load](leios-adopt-throughput-under-load.md)
 - [Leios block-adoption milestone (B3)](leios-block-adoption-milestone.md)
 - [Leios full-node roadmap (#115)](leios-full-node-roadmap.md)
 - [Ouroboros Leios (Linear, CIP-0164) — implementation plan](leios-implementation.md)

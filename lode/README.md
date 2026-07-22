@@ -196,6 +196,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/koios-parity-out-of-substrate-increments.md](plan/koios-parity-out-of-substrate-increments.md) — Koios parity — the 6 out-of-substrate endpoint increments
 - [plan/koios-parity-roadmap.md](plan/koios-parity-roadmap.md) — Koios parity roadmap — bring Kalxas to full Koios API coverage
 - [plan/ledger-dijkstra-plan.md](plan/ledger-dijkstra-plan.md) — ledger-dijkstra — Dijkstra phase-1 validator
+- [plan/leios-adopt-throughput-under-load.md](plan/leios-adopt-throughput-under-load.md) — Leios adopt-throughput under sustained tx-flood load
 - [plan/leios-block-adoption-milestone.md](plan/leios-block-adoption-milestone.md) — Leios block-adoption milestone (B3)
 - [plan/leios-full-node-roadmap.md](plan/leios-full-node-roadmap.md) — Leios full-node roadmap (#115)
 - [plan/leios-implementation.md](plan/leios-implementation.md) — Ouroboros Leios (Linear, CIP-0164) — implementation plan
