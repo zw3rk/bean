@@ -259,8 +259,41 @@ public final class MultiPeerSelection {
       long maxSlotsBehindWallClock,
       long droughtMillis,
       long droughtWindowMillis) {
-    // STUB (RED): the real conjunctive (a)-(d) decision lands in the GREEN step.
-    return Optional.empty();
+    // The strict-best fetchable candidate among peers (the same fold ForgeSyncGate's ahead-fork
+    // veto compares bean's tip against). No candidate ⇒ nothing to re-anchor onto ⇒ KEEP.
+    Optional<String> best = strictBestCandidate(candidateTips);
+    if (best.isEmpty()) {
+      return Optional.empty();
+    }
+    SelectView cand = candidateTips.get(best.get());
+    // (a) bean's tip must be a STRICTLY-higher private fork than the network's best chain. A
+    // ≤-height candidate is either the longest chain (bestPeer clause-1 already adopts it) or an
+    // equal-height sibling (#171/#175 in bestPeer own it) — neither is this escape's job.
+    if (ourTip.blockNo() <= cand.blockNo()) {
+      return Optional.empty();
+    }
+    // (b) bean must be PROVABLY far behind wall-clock — never abandon a near-tip higher fork
+    // (#175).
+    // An unknown clock (< 0) is not evidence ⇒ KEEP.
+    if (wallClockSlot < 0) {
+      return Optional.empty();
+    }
+    long wallClockGap = wallClockSlot - ourTip.slot();
+    if (wallClockGap < maxSlotsBehindWallClock) {
+      return Optional.empty();
+    }
+    // (c) a SUSTAINED delivery-drought — the network-delivery clock (never a self-forge) has aged
+    // past the window, proving bean is deepening a private fork the network is not adopting.
+    if (droughtMillis < droughtWindowMillis) {
+      return Optional.empty();
+    }
+    // (d) the candidate must be FRESHER by final slot than bean's stale tip — real recent network
+    // activity to re-anchor onto, not another stale sibling.
+    if (cand.slot() <= ourTip.slot()) {
+      return Optional.empty();
+    }
+    return Optional.of(
+        new StaleForkReanchorDecision(best.get(), cand, wallClockGap, droughtMillis));
   }
 
   /**
