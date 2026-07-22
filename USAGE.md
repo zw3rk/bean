@@ -255,30 +255,37 @@ wire-native replacement for the HTTP `ForgeAdoptionOracle`s; it asks live consen
 fork-prone `ChainDb`).
 
 Trust = **honest-majority-of-the-peer-set**: the verdict is a quorum over independent peers. Quorum
-= the IOG upstream (`NetworkTarget.resolve`, always) + any repeatable `--peer net:host:port:magic`
-(bean's follow peers / relays). The producer's own address is deliberately never a default (a
-stranded producer calls its own private fork canonical). It is a **SHADOW** — writes
-`forge-adoption-n2n-<net>.csv` alongside, never overwriting, the authoritative CSV; the
+= the IOG upstream (`NetworkTarget.resolve`, always) + any repeatable `--peer net:host:port:magic`.
+**Use full-history peers** for `--peer` (real SPO relays / cardano-nodes): a live probe showed
+bean's own relay is **windowed / non-archival** — it cannot see settled blocks below its window, so
+it only drags deep-block verdicts to `UNKNOWN` and is never a default. The producer's own address is
+also never a default (a stranded producer calls its own private fork canonical). It is a **SHADOW** —
+writes `forge-adoption-n2n-<net>.csv` alongside, never overwriting, the authoritative CSV; the
 shadow→primary flip in `forge-plots.R` stays owner-gated.
 
 ```bash
-# leios: quorum of the IOG upstream + bean's canonical relay; writes forge-adoption-n2n-leios.csv.
+# leios, default quorum = the full-history IOG upstream; writes forge-adoption-n2n-leios.csv.
 nix develop -c gradle :node-app:forgeAdoptionN2n \
-  -Pn2nArgs="--network leios --metrics forge-metrics-leios.csv --peer leios:149.248.207.219:3003:164 --verbose"
+  -Pn2nArgs="--network leios --metrics forge-metrics-leios.csv --verbose"
 
-# preprod, default quorum (IOG upstream only), just print the summary:
-nix develop -c gradle :node-app:forgeAdoptionN2n -Pn2nArgs="--network preprod --dry-run"
+# widen the quorum with a real full-history SPO relay, and just print the summary:
+nix develop -c gradle :node-app:forgeAdoptionN2n \
+  -Pn2nArgs="--network preprod --peer preprod:<spo-relay>:3001:1 --dry-run"
 ```
 
 Verdict rules (asymmetric fail-soft — **never a false ORPHANED**, per `AdoptionStatus`): `ADOPTED`
 when a majority of reachable peers hold the block ≥ `--min-confirmations` deep (default 3);
 `ORPHANED` when a majority moved ≥ `--orphan-gap` blocks past its height *without* it **and not one
-peer still holds it** (a lone holder vetoes the orphan); else `UNKNOWN` (split votes, not-seen-yet,
-found-but-shallow, or fewer than `--min-peers` witnesses). Driven through the SAME
-`ForgeAdoptionAuthoritative.refresh` merge (idempotent terminal verdicts, slot-settle window,
-two-strike ORPHANED) as every other oracle, so only the recent non-terminal tail is probed each run.
-Hooked fail-soft into `scripts/regen-forge-pdfs.sh` (never breaks the authoritative regen). Pure
-`N2NAdoptionOracle.classify` + `resolvePeers` are unit-tested (`N2NAdoptionOracleTest` 14,
+peer still holds it** (a lone holder vetoes the orphan) **and** the block is within
+`--orphan-max-depth` of the peer's tip (default 2160 = k — beyond that a possibly-windowed peer's
+miss is uninformative, and nothing past k can be orphaned, so it is never read as one); else
+`UNKNOWN` (split votes, not-seen-yet, found-but-shallow, not-found-but-too-deep, or fewer than
+`--min-peers` witnesses). Driven through the SAME `ForgeAdoptionAuthoritative.refresh` merge
+(idempotent terminal verdicts, slot-settle window, two-strike ORPHANED) as every other oracle, so
+only the recent non-terminal tail is probed each run. Hooked fail-soft into
+`scripts/regen-forge-pdfs.sh` (never breaks the authoritative regen). **Live-proven** on leios: 3
+settled blocks → `ADOPTED`, a bogus hash → provisional orphan, against the IOG upstream. Pure
+`N2NAdoptionOracle.classify` + `resolvePeers` are unit-tested (`N2NAdoptionOracleTest` 15,
 `N2NAdoptionMainTest` 3), no network I/O.
 
 ## N2C staking-query byte-exact cross-check (#98 / I6)

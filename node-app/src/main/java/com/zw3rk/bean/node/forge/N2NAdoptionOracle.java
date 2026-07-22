@@ -63,11 +63,22 @@ import java.util.concurrent.Future;
  *       {@code minConfirmations} deep (tipBlockNo − blockNo ≥ minConfirmations).
  *   <li>{@code ORPHANED} — a majority of reachable peers have moved at least {@code orphanGap}
  *       blocks <em>past</em> the block's height <em>without</em> it, <b>and not a single reachable
- *       peer still holds it</b> (one holder vetoes the orphan verdict).
+ *       peer still holds it</b> (one holder vetoes the orphan verdict). A not-found only counts as
+ *       orphan-evidence when the block is within {@code orphanMaxDepth} of that peer's tip — beyond
+ *       that a not-found is uninformative (a <b>windowed / non-archival</b> peer such as bean's own
+ *       relay simply does not retain blocks that deep, and a block deeper than {@code k} cannot be
+ *       orphaned anyway — it is immutable), so it must never be read as an orphan.
  *   <li>{@code UNKNOWN} — everything else: split votes, found-but-shallow (settle window not yet
- *       passed), not-found-but-not-yet-past (the block simply has not propagated to that peer), or
- *       fewer than {@code minReachable} witnesses answered.
+ *       passed), not-found-but-not-yet-past (the block simply has not propagated to that peer),
+ *       not-found-but-too-deep (a possibly-windowed peer's uninformative miss), or fewer than
+ *       {@code minReachable} witnesses answered.
  * </ul>
+ *
+ * <p><b>Use full-history peers.</b> A windowed peer can confirm {@code ADOPTED} for a recent block
+ * (its found is positive evidence) but cannot testify to an orphan for a block below its window;
+ * the {@code orphanMaxDepth} guard keeps such a peer from ever manufacturing a false orphan. The
+ * default quorum is therefore the full-history IOG upstream, and operator-supplied {@code --peer}s
+ * should be full-history nodes (real SPO relays), not bean's own windowed relay.
  *
  * <p><b>Driven by the same {@link ForgeAdoptionAuthoritative#refresh} join</b> as every other
  * oracle: it is only asked about blocks already past the slot-settle window and not yet terminal,
@@ -87,6 +98,16 @@ public final class N2NAdoptionOracle implements ForgeAdoptionOracle {
 
   /** Default minimum number of reachable peers that must answer for any non-UNKNOWN verdict. */
   public static final int DEFAULT_MIN_REACHABLE = 1;
+
+  /**
+   * Default max depth (peerTip − blockNo) at which a peer's not-found still counts as orphan
+   * evidence — the Cardano security parameter {@code k}. Nothing deeper than {@code k} can be
+   * orphaned (it is immutable), and a windowed peer may simply not retain it, so a deeper not-found
+   * is uninformative and never an orphan vote. Full-history peers still testify to ADOPTED at any
+   * depth (found is unbounded); only the ORPHANED side is bounded, and real orphans are always
+   * shallow, so this rejects no genuine orphan.
+   */
+  public static final long DEFAULT_ORPHAN_MAX_DEPTH = 2160;
 
   /** Default per-peer probe timeout. */
   public static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(6);
@@ -112,6 +133,7 @@ public final class N2NAdoptionOracle implements ForgeAdoptionOracle {
   private final Prober prober;
   private final int minConfirmations;
   private final long orphanGap;
+  private final long orphanMaxDepth;
   private final int minReachable;
 
   public N2NAdoptionOracle(
@@ -120,12 +142,14 @@ public final class N2NAdoptionOracle implements ForgeAdoptionOracle {
       Prober prober,
       int minConfirmations,
       long orphanGap,
+      long orphanMaxDepth,
       int minReachable) {
     this.peers = List.copyOf(Objects.requireNonNull(peers, "peers"));
     this.blockNoToSlot = Map.copyOf(Objects.requireNonNull(blockNoToSlot, "blockNoToSlot"));
     this.prober = Objects.requireNonNull(prober, "prober");
     this.minConfirmations = minConfirmations;
     this.orphanGap = orphanGap;
+    this.orphanMaxDepth = orphanMaxDepth;
     this.minReachable = minReachable;
   }
 
@@ -153,7 +177,8 @@ public final class N2NAdoptionOracle implements ForgeAdoptionOracle {
     }
     Point point = Point.at(slot, hash);
     List<PeerObservation> observations = probeAll(point);
-    return classify(blockNo, observations, minConfirmations, orphanGap, minReachable);
+    return classify(
+        blockNo, observations, minConfirmations, orphanGap, orphanMaxDepth, minReachable);
   }
 
   /** An observation for a peer we could not reach (probe threw, timed out, or was interrupted). */
@@ -198,6 +223,8 @@ public final class N2NAdoptionOracle implements ForgeAdoptionOracle {
    * @param minConfirmations depth a peer must have on top of the block to count it ADOPTED
    * @param orphanGap blocks a peer must be past the block's height (without it) to count it
    *     orphaned
+   * @param orphanMaxDepth max depth (peerTip − blockNo) at which a not-found still counts as orphan
+   *     evidence — beyond it a possibly-windowed peer's miss is uninformative (never an orphan)
    * @param minReachable minimum reachable witnesses required for any non-UNKNOWN verdict
    */
   public static AdoptionStatus classify(
@@ -205,6 +232,7 @@ public final class N2NAdoptionOracle implements ForgeAdoptionOracle {
       List<PeerObservation> observations,
       int minConfirmations,
       long orphanGap,
+      long orphanMaxDepth,
       int minReachable) {
     List<PeerObservation> reachable =
         observations.stream().filter(PeerObservation::reachable).toList();
@@ -218,9 +246,16 @@ public final class N2NAdoptionOracle implements ForgeAdoptionOracle {
         reachable.stream()
             .filter(o -> o.carriesBlock() && o.peerTipBlockNo() - blockNo >= minConfirmations)
             .count();
+    // A not-found is orphan evidence only when the peer is past the height AND the block is within
+    // orphanMaxDepth of its tip — deeper, a windowed peer simply may not retain it (and nothing
+    // past k can be orphaned anyway), so the miss is uninformative, never a vote.
     long orphanVotes =
         reachable.stream()
-            .filter(o -> !o.carriesBlock() && o.peerTipBlockNo() >= blockNo + orphanGap)
+            .filter(
+                o ->
+                    !o.carriesBlock()
+                        && o.peerTipBlockNo() >= blockNo + orphanGap
+                        && o.peerTipBlockNo() - blockNo <= orphanMaxDepth)
             .count();
 
     if (adoptedVotes >= majority) {

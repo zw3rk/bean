@@ -61,6 +61,8 @@ import java.util.TreeMap;
  *   --peer net:host:port:magic   extra quorum peer (repeatable; IOG upstream is always included)
  *   --min-confirmations N  depth a peer must bury the block to vote ADOPTED (default 3)
  *   --orphan-gap        N  blocks a peer must be past the height without it to vote ORPHANED (def 3)
+ *   --orphan-max-depth  N  max depth at which a not-found still counts as orphan evidence (def 2160,
+ *                          = k; beyond it a possibly-windowed peer's miss is uninformative)
  *   --min-peers         N  min reachable witnesses for any non-UNKNOWN verdict (default 1)
  *   --timeout-ms        N  per-peer probe timeout (default 6000)
  *   --settle-slots      N  settle window in slots, gates whether refresh() probes at all (def 120)
@@ -97,6 +99,10 @@ public final class N2NAdoptionMain {
     long orphanGap =
         Long.parseLong(
             p.opt.getOrDefault("orphan-gap", Long.toString(N2NAdoptionOracle.DEFAULT_ORPHAN_GAP)));
+    long orphanMaxDepth =
+        Long.parseLong(
+            p.opt.getOrDefault(
+                "orphan-max-depth", Long.toString(N2NAdoptionOracle.DEFAULT_ORPHAN_MAX_DEPTH)));
     int minPeers =
         Integer.parseInt(
             p.opt.getOrDefault(
@@ -141,6 +147,7 @@ public final class N2NAdoptionMain {
             N2NAdoptionOracle.wireProber(timeout),
             minConfirmations,
             orphanGap,
+            orphanMaxDepth,
             minPeers);
 
     System.err.printf(

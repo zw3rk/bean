@@ -289,13 +289,14 @@ for NET in preview preprod leios; do
     # network peers over ChainSync findIntersect (N2NAdoptionOracle) — a point-membership query, so
     # a quorum reply of IntersectFound-at-depth = ADOPTED — via the identical refresh merge logic,
     # written to a SEPARATE CSV ($N) for diffing against $A over an epoch before anyone wires it into
-    # forge-plots.R. Quorum = IOG upstream (always) + (leios) bean's canonical relay. Fail-soft: an
-    # unreachable peer / build gap NEVER breaks the authoritative regen above — logged and swallowed.
-    N2N_PEERS=""
-    [ "$NET" = leios ] && N2N_PEERS="--peer leios:149.248.207.219:3003:164"
+    # forge-plots.R. Quorum = the FULL-HISTORY IOG upstream (NetworkTarget default). We deliberately
+    # do NOT add bean's own relay: a live probe showed it is WINDOWED (non-archival) so it cannot see
+    # settled blocks below its window and would only drag verdicts to UNKNOWN; add real full-history
+    # SPO relays here with `--peer net:host:port:magic` to widen the quorum. Fail-soft: an unreachable
+    # peer / build gap NEVER breaks the authoritative regen above — logged and swallowed.
     nix develop --accept-flake-config -c \
       gradle -q :node-app:forgeAdoptionN2n \
-        -Pn2nArgs="--network $NET --metrics $M --out $N $N2N_PEERS" \
+        -Pn2nArgs="--network $NET --metrics $M --out $N" \
         >/dev/null 2>&1 \
       || echo "  ($NET n2n-shadow adoption step skipped — build/peers unavailable)" >&2
   fi
