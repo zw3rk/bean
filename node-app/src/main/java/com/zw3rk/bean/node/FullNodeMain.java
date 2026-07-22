@@ -136,6 +136,31 @@ public final class FullNodeMain {
    */
   private static final long LEIOS_MEMPOOL_BYTES = 24_090_112L;
 
+  /** System property (ops/stress-test knob) that overrides the mempool byte budget. */
+  static final String MEMPOOL_BYTES_PROP = "cardano.bean.mempool.bytes";
+
+  /**
+   * Resolve the mempool byte budget, honoring the {@link #MEMPOOL_BYTES_PROP} override. Returns
+   * {@code pinned} when the property is unset/blank (the normal path); otherwise parses it as a
+   * positive long. A load-testing knob only — production runs leave it unset and keep the
+   * CIP-0164-pinned {@link #LEIOS_MEMPOOL_BYTES}.
+   */
+  static long overriddenMempoolBytes(long pinned) {
+    String override = System.getProperty(MEMPOOL_BYTES_PROP);
+    if (override == null || override.isBlank()) {
+      return pinned;
+    }
+    long v = Long.parseLong(override.trim());
+    if (v <= 0) {
+      throw new IllegalArgumentException(MEMPOOL_BYTES_PROP + " must be positive, got " + v);
+    }
+    if (v != pinned) {
+      System.out.printf(
+          "🧪 mempool byte budget overridden %d → %d via -D%s%n", pinned, v, MEMPOOL_BYTES_PROP);
+    }
+    return v;
+  }
+
   /** Origin point for a snapshot-less (from-genesis) net — the follow + UTxO start at slot 0. */
   private static final LedgerPoint GENESIS_POINT = new LedgerPoint(0, new byte[32]);
 
@@ -323,6 +348,10 @@ public final class FullNodeMain {
     // so this one selection governs the budget through the later setFullValidation upgrade too.
     long mempoolBytes =
         cfg.leiosWire() != NodeConfig.LeiosWire.NONE ? LEIOS_MEMPOOL_BYTES : DEFAULT_MEMPOOL_BYTES;
+    // Ops/stress-test override — default is the pinned value above. Set
+    // -Dcardano.bean.mempool.bytes=<bytes> to raise the mempool byte budget for load testing;
+    // unset keeps the CIP-0164-pinned leios size (24_090_112) / the 4 MiB off-Leios default.
+    mempoolBytes = FullNodeMain.overriddenMempoolBytes(mempoolBytes);
     Mempool mempool = Mempool.witnessesValid(mempoolBytes);
     // bean-index #120: on a chain past the Conway→Dijkstra fork, normalize a submitted Conway
     // 4-element tx to the native Dijkstra 3-element shape at admission, so N2N diffusion, the N2C
