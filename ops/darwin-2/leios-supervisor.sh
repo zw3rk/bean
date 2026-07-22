@@ -22,7 +22,7 @@
 set -u
 BASE=/Users/angerman/bean
 LEIOS=$BASE/leios
-BUNDLE=$BASE/cardano-bean-ef28df782-darwin-arm64        # c556bbaa8: anti-wedge #20-#28 + relay-serve #26 + UTxO-view reorg-corruption fixes (fold-bound-to-durable-tip + deep-re-anchor self-heal + single-peer rollbackTo) + RESUME-volatile fix + adopt-throughput batch-prune (#A/#B) + ahead-fork veto (enforce); keep in SYNC with bean-node.sh leios
+BUNDLE=$BASE/cardano-bean-2ab253341-darwin-arm64        # c556bbaa8: anti-wedge #20-#28 + relay-serve #26 + UTxO-view reorg-corruption fixes (fold-bound-to-durable-tip + deep-re-anchor self-heal + single-peer rollbackTo) + RESUME-volatile fix + adopt-throughput batch-prune (#A/#B) + ahead-fork veto (enforce); keep in SYNC with bean-node.sh leios
 JAVA=$BUNDLE/jdk/bin/java
 LIBN=$BUNDLE/lib-native
 KEYS=$BASE/keys-leios
@@ -104,6 +104,7 @@ while true; do
     -Dcardano.bean.leios.eb.enforce=true \
     -Dcardano.bean.forge.partitionVeto=monitor \
     -Dcardano.bean.forge.partitionVetoConfirmFires=1 \
+    -Dcardano.bean.mempool.bytes=134217728 \
     -cp "$BUNDLE/lib/*" \
     com.zw3rk.bean.node.FullNodeMain \
     --network leios --target leios-node.play.dev.cardano.org:3001:164 \
