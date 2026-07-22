@@ -20,12 +20,14 @@ import com.zw3rk.bean.ledger.conway.Relay;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import java.net.InetAddress;
 import java.time.Duration;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
 
@@ -51,7 +53,14 @@ public final class RelayHealthCheck {
 
   private RelayHealthCheck() {}
 
-  /** Outcome of probing one registered relay endpoint of one of our pools. */
+  /**
+   * Outcome of probing one registered relay endpoint of one of our pools. {@code tipHashHex} is the
+   * relay-reported tip's block hash (lower-case hex; {@code ""} when unreachable or the reported
+   * tip is the origin) and {@code tipBlockNo} its block number ({@code -1} when unknown) — together
+   * with {@code relayTipSlot} these are the {@code [slot, hash]} + blockNo that let a fleet-wide
+   * caller detect a <b>fork</b> (same blockNo, different hash) rather than just a lag (different
+   * slot).
+   */
   public record Result(
       String pool,
       String poolId,
@@ -60,6 +69,8 @@ public final class RelayHealthCheck {
       int version,
       boolean carriesOurChain,
       long relayTipSlot,
+      String tipHashHex,
+      long tipBlockNo,
       long latencyMillis,
       String detail) {
 
@@ -89,7 +100,17 @@ public final class RelayHealthCheck {
     Optional<String[]> endpoint = hostPort(relay);
     if (endpoint.isEmpty()) {
       return new Result(
-          pool, poolId, describeRelay(relay), false, 0, false, -1, 0, "SRV relay — not probed");
+          pool,
+          poolId,
+          describeRelay(relay),
+          false,
+          0,
+          false,
+          -1,
+          "",
+          -1,
+          0,
+          "SRV relay — not probed");
     }
     String host = endpoint.get()[0];
     int port = Integer.parseInt(endpoint.get()[1]);
@@ -100,7 +121,17 @@ public final class RelayHealthCheck {
           HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), networkMagic);
       if (!(hs instanceof HandshakeResult.Accepted accepted)) {
         return new Result(
-            pool, poolId, label, false, 0, false, -1, millis(start), "handshake refused: " + hs);
+            pool,
+            poolId,
+            label,
+            false,
+            0,
+            false,
+            -1,
+            "",
+            -1,
+            millis(start),
+            "handshake refused: " + hs);
       }
       // One ChainSync intersect on our tip: IntersectFound at our point ⇒ the relay carries our
       // chain (when probing our own registered address, the loop reached this node).
@@ -109,12 +140,18 @@ public final class RelayHealthCheck {
               .findIntersect(List.of(ourTip));
       boolean carries =
           reply instanceof ChainSyncMessage.IntersectFound found && found.point().equals(ourTip);
-      long relayTipSlot =
+      // The reply always carries the relay's own tip (whether or not it intersects ours) — keep
+      // the full [slot, hash] + blockNo so a fleet-wide caller can tell a FORK (same blockNo,
+      // different hash) apart from a mere lag (different slot, same branch).
+      Optional<Tip> replyTip =
           switch (reply) {
-            case ChainSyncMessage.IntersectFound f -> f.tip().point().slotNo();
-            case ChainSyncMessage.IntersectNotFound nf -> nf.tip().point().slotNo();
-            default -> -1L;
+            case ChainSyncMessage.IntersectFound f -> Optional.of(f.tip());
+            case ChainSyncMessage.IntersectNotFound nf -> Optional.of(nf.tip());
+            default -> Optional.empty();
           };
+      long relayTipSlot = replyTip.map(t -> t.point().slotNo()).orElse(-1L);
+      String tipHashHex = replyTip.map(t -> HexFormat.of().formatHex(t.point().hash())).orElse("");
+      long tipBlockNo = replyTip.map(Tip::blockNo).orElse(-1L);
       String detail =
           carries
               ? "carries our tip (inbound path reaches this node)"
@@ -127,11 +164,13 @@ public final class RelayHealthCheck {
           accepted.version(),
           carries,
           relayTipSlot,
+          tipHashHex,
+          tipBlockNo,
           millis(start),
           detail);
     } catch (Exception e) {
       String msg = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
-      return new Result(pool, poolId, label, false, 0, false, -1, millis(start), msg);
+      return new Result(pool, poolId, label, false, 0, false, -1, "", -1, millis(start), msg);
     }
   }
 

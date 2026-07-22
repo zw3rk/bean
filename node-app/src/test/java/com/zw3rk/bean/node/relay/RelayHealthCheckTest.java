@@ -26,6 +26,7 @@ import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
 import java.time.Duration;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
@@ -87,6 +88,8 @@ final class RelayHealthCheckTest {
       assertTrue(r.version() > 0, "a version was negotiated");
       assertTrue(r.carriesOurChain(), "IntersectFound at our tip ⇒ the relay carries our chain");
       assertEquals(1234, r.relayTipSlot(), "reports the relay's tip slot");
+      assertEquals(HexFormat.of().formatHex(hash), r.tipHashHex(), "reports the relay's tip hash");
+      assertEquals(42L, r.tipBlockNo(), "reports the relay's tip block number");
       assertEquals("127.0.0.1:" + relay.port(), r.endpoint());
     }
   }
@@ -116,6 +119,11 @@ final class RelayHealthCheckTest {
       assertTrue(r.reachable(), "still reachable (handshake ok)");
       assertFalse(r.carriesOurChain(), "the relay does not carry our tip");
       assertEquals(40, r.relayTipSlot(), "still learns the relay's own tip from IntersectNotFound");
+      assertEquals(
+          HexFormat.of().formatHex(otherHash),
+          r.tipHashHex(),
+          "still learns the relay's own tip hash from IntersectNotFound");
+      assertEquals(3L, r.tipBlockNo(), "still learns the relay's own tip block number");
     }
   }
 
@@ -134,6 +142,8 @@ final class RelayHealthCheckTest {
 
     assertFalse(r.reachable(), "a closed port is unreachable");
     assertFalse(r.carriesOurChain());
+    assertEquals("", r.tipHashHex(), "no tip hash on an unreachable endpoint");
+    assertEquals(-1L, r.tipBlockNo(), "no tip block number on an unreachable endpoint");
     assertEquals("127.0.0.1:1", r.endpoint());
   }
 

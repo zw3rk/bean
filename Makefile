@@ -96,7 +96,7 @@ C_CY  := \033[36m
         sentry-api-cf-test sentry-api-cf-dev observatory-dev observatory-dev-test sentry-api-cf-deploy sentry-api-cf-smoke sentry-api-cf-live-smoke \
         koios-parity koios-parity-live koios-parity-bean-index-live \
         sentry-fly-deploy sentry-fly-logs sentry-fly-mem sentry-fly-events sentry-fly-scale sentry-fly-status \
-        dist-relay relay-fly-deploy relay-fly-logs relay-fly-mem relay-fly-scale relay-fly-status relay-fly-health relay-fly-telemetry relay-tip-wavefront
+        dist-relay relay-fly-deploy relay-fly-logs relay-fly-mem relay-fly-scale relay-fly-status relay-fly-health relay-fork-check relay-fly-telemetry relay-tip-wavefront
 
 help: ## ✦ Show this help (default target)
 	@printf "$(C_B)🫘 cardano-bean$(C_RST) — a Cardano node in Java 25\n\n"
@@ -369,6 +369,10 @@ relay-fly-status: ## ✈  Show the relay fleet's machines + regions
 	$(NIX_FLY) sh -c 'cd cloud/relay-fly && fly status'
 
 relay-fly-health: ## ✈  Fleet-wide relay health: per-machine localhost probe → one-screen table (region|net|tip|lag)
+	@$(NIX_FLY) sh -c 'cd cloud/relay-fly && bash "$(CURDIR)/scripts/relay-fly-health.sh"' \
+	  | $(GRADLE) -q --console=plain :node-app:relayFleetHealth -PfleetArgs="--aggregate"
+
+relay-fork-check: ## ⑂  Fork check: same fleet probe + a ⑂ FORK section (same blockNo, different hash); exits 3 on a detected fork (#2)
 	@$(NIX_FLY) sh -c 'cd cloud/relay-fly && bash "$(CURDIR)/scripts/relay-fly-health.sh"' \
 	  | $(GRADLE) -q --console=plain :node-app:relayFleetHealth -PfleetArgs="--aggregate"
 

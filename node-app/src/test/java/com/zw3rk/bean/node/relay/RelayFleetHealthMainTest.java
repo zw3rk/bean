@@ -28,6 +28,7 @@ import com.zw3rk.bean.network.protocols.relay.RelayServer;
 import com.zw3rk.bean.node.relay.RelayFleetHealthMain.HealthRow;
 import com.zw3rk.bean.node.relay.RelayFleetHealthMain.Target;
 import java.time.Duration;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
@@ -68,7 +69,19 @@ final class RelayFleetHealthMainTest {
   @Test
   void tsvRoundTripsARow() {
     HealthRow r =
-        new HealthRow("fra", "preview", true, 14, 1234L, -1L, false, 7, 42L, "reachable, ok tip");
+        new HealthRow(
+            "fra",
+            "preview",
+            true,
+            14,
+            1234L,
+            "aabbccdd11223344aabbccdd11223344aabbccdd11223344aabbccdd112233",
+            99L,
+            -1L,
+            false,
+            7,
+            42L,
+            "reachable, ok tip");
     Optional<HealthRow> back = RelayFleetHealthMain.parseTsv(RelayFleetHealthMain.toTsv(r));
     assertTrue(back.isPresent(), "a ROW line parses back");
     HealthRow p = back.get();
@@ -77,9 +90,25 @@ final class RelayFleetHealthMainTest {
     assertTrue(p.reachable());
     assertEquals(14, p.version());
     assertEquals(1234L, p.tipSlot());
+    assertEquals(
+        "aabbccdd11223344aabbccdd11223344aabbccdd11223344aabbccdd112233",
+        p.tipHash(),
+        "tip hash round-trips over the appended TSV column");
+    assertEquals(99L, p.tipBlockNo(), "tip block number round-trips over the appended TSV column");
     assertEquals(7, p.externalPeers());
     assertEquals(42L, p.latencyMillis());
     assertEquals("reachable, ok tip", p.detail());
+  }
+
+  @Test
+  void tsvRoundTripsAnUnknownTipHashAndBlockNo() {
+    // The SRV / handshake-refused / exception paths report "" / -1 for the tip hash + block no;
+    // that must round-trip cleanly too (not become a parse failure or a bogus non-empty hash).
+    HealthRow r = new HealthRow("fra", "preview", false, 0, -1L, "", -1L, -1L, false, -1, 5L, "");
+    Optional<HealthRow> back = RelayFleetHealthMain.parseTsv(RelayFleetHealthMain.toTsv(r));
+    assertTrue(back.isPresent());
+    assertEquals("", back.get().tipHash());
+    assertEquals(-1L, back.get().tipBlockNo());
   }
 
   @Test
@@ -117,20 +146,38 @@ final class RelayFleetHealthMainTest {
         RelayFleetHealthMain.aggregate(
             List.of(
                 RelayFleetHealthMain.toTsv(
-                    new HealthRow("fra", "preview", true, 14, 100L, -1L, false, 5, 12L, "ok")),
-                RelayFleetHealthMain.toTsv(
-                    new HealthRow("iad", "preview", true, 14, 90L, -1L, false, 0, 30L, "ok")),
+                    new HealthRow(
+                        "fra", "preview", true, 14, 100L, "aa11", 7L, -1L, false, 5, 12L, "ok")),
                 RelayFleetHealthMain.toTsv(
                     new HealthRow(
-                        "nrt", "preview", false, 0, -1L, -1L, false, -1, 0L, "unreachable")),
+                        "iad", "preview", true, 14, 90L, "aa11", 6L, -1L, false, 0, 30L, "ok")),
+                RelayFleetHealthMain.toTsv(
+                    new HealthRow(
+                        "nrt",
+                        "preview",
+                        false,
+                        0,
+                        -1L,
+                        "",
+                        -1L,
+                        -1L,
+                        false,
+                        -1,
+                        0L,
+                        "unreachable")),
                 "a noisy banner line that must be dropped"));
 
     assertTrue(table.contains("REGION"), "has a header");
+    assertTrue(table.contains("TIPHASH"), "has the tip-hash column");
     assertTrue(table.contains("preview"), "lists the network");
     assertTrue(table.contains("fra"), "lists the leader region");
     assertTrue(table.contains("BEHIND"), "flags the machine that trails the leader (iad, +10)");
     assertTrue(table.contains("UNREACHABLE"), "flags the down machine (nrt)");
     assertFalse(table.contains("noisy banner"), "banner noise never leaks into the table");
+    assertTrue(table.contains("⑂ FORK"), "aggregate mode always prints the fork section");
+    assertTrue(
+        table.contains("no forks: all reachable relays agree at each block height"),
+        "fra/iad agree on the same hash at their (different) heights -> no fork flagged");
   }
 
   // --- transport end-to-end (reuses RelayHealthCheck against a real RelayServer)
@@ -154,6 +201,8 @@ final class RelayFleetHealthMainTest {
       assertTrue(r.reachable(), "the local relay handshakes: " + r.detail());
       assertTrue(r.version() > 0, "a version was negotiated");
       assertEquals(1234L, r.tipSlot(), "learns the relay's served tip slot over ChainSync");
+      assertEquals(HexFormat.of().formatHex(hash), r.tipHash(), "learns the relay's tip hash");
+      assertEquals(42L, r.tipBlockNo(), "learns the relay's tip block number");
       assertEquals("preview", r.net());
       assertEquals("local", r.region());
     }
@@ -170,12 +219,15 @@ final class RelayFleetHealthMainTest {
             Duration.ofSeconds(2));
     assertFalse(r.reachable(), "a closed port is unreachable");
     assertEquals(-1L, r.tipSlot(), "no served tip on an unreachable machine");
+    assertEquals("", r.tipHash(), "no served tip hash on an unreachable machine");
+    assertEquals(-1L, r.tipBlockNo(), "no served block number on an unreachable machine");
   }
 
   // --- helpers ---------------------------------------------------------------
 
   private static HealthRow row(String region, String net, boolean reachable, long tip) {
-    return new HealthRow(region, net, reachable, reachable ? 14 : 0, tip, -1L, false, -1, 1L, "");
+    return new HealthRow(
+        region, net, reachable, reachable ? 14 : 0, tip, "", -1L, -1L, false, -1, 1L, "");
   }
 
   private static HealthRow find(List<HealthRow> rows, String region, String net) {

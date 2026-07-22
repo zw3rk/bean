@@ -23,8 +23,10 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -51,14 +53,17 @@ import java.util.stream.Collectors;
  *       view).
  *   <li><b>aggregate mode</b> (run on the dev box): {@code RelayFleetHealthMain --aggregate} reads
  *       the collected {@code ROW} lines from stdin, computes each machine's lag against the per-net
- *       leading tip, and prints the fleet table. Non-{@code ROW} noise (fly ssh banners, blanks) is
- *       ignored.
+ *       leading tip, prints the fleet table, then a {@code ⑂ FORK} section ({@link #detectForks} —
+ *       two or more relays on the same net reporting the <em>same</em> block number with
+ *       <em>different</em> tip hashes). Non-{@code ROW} noise (fly ssh banners, blanks) is ignored.
+ *       Exits {@value #FORK_EXIT_CODE} when a fork is detected, so {@code make relay-fork-check} /
+ *       CI can gate on it.
  * </ul>
  *
  * <p>The transport is {@link RelayHealthCheck#probe} verbatim (the same handshake + one ChainSync
  * {@code findIntersect} a real peer / {@link RelayProbeMain} does) — this class only adds the
- * per-network fan-out, the TSV wire, the fleet-lag computation, and the table rendering. It never
- * throws on a bad endpoint: every failure becomes an {@code UNREACHABLE} row.
+ * per-network fan-out, the TSV wire, the fleet-lag computation, fork detection, and the table
+ * rendering. It never throws on a bad endpoint: every failure becomes an {@code UNREACHABLE} row.
  */
 public final class RelayFleetHealthMain {
 
@@ -73,6 +78,11 @@ public final class RelayFleetHealthMain {
    * One probed endpoint's health — a row of the fleet table. {@code tipSlot}/{@code externalPeers}
    * use {@code -1} for "unknown" (unreachable, or a metric not available to the transport probe);
    * {@code lagSlots} is {@code -1} until {@link #withFleetLag} fills it in from the fleet view.
+   * {@code tipHash} is the served tip's block hash (lower-case hex; {@code ""} when unreachable or
+   * origin) and {@code tipBlockNo} its block number ({@code -1} when unknown) — together with
+   * {@code tipSlot} these are the full {@code [slot, hash]} + blockNo the tip carries, so {@link
+   * #detectForks} can tell a <b>fork</b> (same blockNo, different hash across the fleet) apart from
+   * a mere lag (a lower slot/blockNo on the same branch).
    */
   public record HealthRow(
       String region,
@@ -80,6 +90,8 @@ public final class RelayFleetHealthMain {
       boolean reachable,
       int version,
       long tipSlot,
+      String tipHash,
+      long tipBlockNo,
       long lagSlots,
       boolean carriesOurChain,
       int externalPeers,
@@ -94,6 +106,8 @@ public final class RelayFleetHealthMain {
           reachable,
           version,
           tipSlot,
+          tipHash,
+          tipBlockNo,
           lag,
           carriesOurChain,
           externalPeers,
@@ -102,8 +116,27 @@ public final class RelayFleetHealthMain {
     }
   }
 
+  /**
+   * A detected fleet fork: two or more relays reporting the <b>same</b> {@code blockNo} on {@code
+   * net} but <b>different</b> tip hashes. {@code regionsByHash} maps each distinct hash to the
+   * regions serving it — one entry per branch. Never constructed for an ambiguous "one relay is
+   * behind" case (that's a lag, not a fork — see {@link #detectForks}).
+   */
+  public record Fork(String net, long blockNo, Map<String, List<String>> regionsByHash) {
+
+    /** Defensive copy: an immutable map of immutable region lists. */
+    public Fork {
+      Map<String, List<String>> copy = new LinkedHashMap<>();
+      regionsByHash.forEach((hash, regions) -> copy.put(hash, List.copyOf(regions)));
+      regionsByHash = Collections.unmodifiableMap(copy);
+    }
+  }
+
   private static final String ROW_TAG = "ROW";
-  private static final int TSV_FIELDS = 10; // ROW + 9 payload fields (lag is recomputed, not sent)
+  // ROW + 9 original payload fields + 2 appended fields (tipHash, tipBlockNo; lag is recomputed,
+  // never sent). New columns are always APPENDED, never inserted, so any positional reader that
+  // predates a wire addition still parses the fields it knows about.
+  private static final int TSV_FIELDS = 12;
 
   // --- target-spec parsing ----------------------------------------------------
 
@@ -144,6 +177,8 @@ public final class RelayFleetHealthMain {
         r.reachable(),
         r.version(),
         r.relayTipSlot(),
+        r.tipHashHex(),
+        r.tipBlockNo(),
         -1L,
         r.carriesOurChain(),
         -1,
@@ -153,7 +188,11 @@ public final class RelayFleetHealthMain {
 
   // --- TSV wire (per-machine probe -> dev-box aggregate) ----------------------
 
-  /** Serialize a row to a single {@code ROW}-tagged TSV line ({@code lagSlots} is not carried). */
+  /**
+   * Serialize a row to a single {@code ROW}-tagged TSV line ({@code lagSlots} is not carried, it is
+   * recomputed fleet-side). {@code tipHash}/{@code tipBlockNo} are APPENDED after the original 9
+   * payload fields, so the column order every existing positional reader relies on is unchanged.
+   */
   public static String toTsv(HealthRow r) {
     return String.join(
         "\t",
@@ -166,7 +205,9 @@ public final class RelayFleetHealthMain {
         Boolean.toString(r.carriesOurChain()),
         Integer.toString(r.externalPeers()),
         Long.toString(r.latencyMillis()),
-        clean(r.detail()));
+        clean(r.detail()),
+        r.tipHash() == null ? "" : r.tipHash(),
+        Long.toString(r.tipBlockNo()));
   }
 
   /**
@@ -189,6 +230,8 @@ public final class RelayFleetHealthMain {
               Boolean.parseBoolean(f[3]),
               Integer.parseInt(f[4]),
               Long.parseLong(f[5]),
+              f[10],
+              Long.parseLong(f[11]),
               -1L,
               Boolean.parseBoolean(f[6]),
               Integer.parseInt(f[7]),
@@ -223,8 +266,8 @@ public final class RelayFleetHealthMain {
 
   /**
    * Render the fleet as an aligned one-screen table, sorted by {@code (net, region)}. Columns:
-   * region, network, reachability, served tip, lag behind the leader, external peers, latency, and
-   * a one-word status ({@code OK} / {@code BEHIND} / {@code UNREACHABLE}).
+   * region, network, reachability, served tip, tip hash (short), lag behind the leader, external
+   * peers, latency, and a one-word status ({@code OK} / {@code BEHIND} / {@code UNREACHABLE}).
    */
   public static String renderTable(List<HealthRow> rows) {
     if (rows.isEmpty()) {
@@ -233,7 +276,9 @@ public final class RelayFleetHealthMain {
     List<HealthRow> sorted = new ArrayList<>(rows);
     sorted.sort(Comparator.comparing(HealthRow::net).thenComparing(HealthRow::region));
 
-    String[] headers = {"REGION", "NET", "REACH", "TIP", "LAG", "PEERS", "LAT(ms)", "STATUS"};
+    String[] headers = {
+      "REGION", "NET", "REACH", "TIP", "TIPHASH", "LAG", "PEERS", "LAT(ms)", "STATUS"
+    };
     List<String[]> cells = new ArrayList<>();
     cells.add(headers);
     for (HealthRow r : sorted) {
@@ -243,6 +288,7 @@ public final class RelayFleetHealthMain {
             r.net(),
             r.reachable() ? "yes" : "no",
             r.tipSlot() >= 0 ? Long.toString(r.tipSlot()) : "-",
+            shortHash(r.tipHash()),
             r.lagSlots() >= 0 ? Long.toString(r.lagSlots()) : "-",
             r.externalPeers() >= 0 ? Integer.toString(r.externalPeers()) : "?",
             Long.toString(r.latencyMillis()),
@@ -273,14 +319,93 @@ public final class RelayFleetHealthMain {
     return sb.toString();
   }
 
+  // --- fork detection ----------------------------------------------------------
+
+  /**
+   * Detect same-height forks across the fleet: group {@code rows} by {@code (net, tipBlockNo)}
+   * (rows that are unreachable or have an unknown {@code tipBlockNo < 0} are ignored — a fork needs
+   * a concrete height to compare at), and flag any group where two or more <em>distinct,
+   * non-empty</em> tip hashes appear. A group with a single hash (the fleet agrees) or with rows at
+   * different heights (one relay is merely behind — that's {@code lagSlots}, not a fork) never
+   * produces a {@link Fork}. Pure and side-effect-free: no network I/O, unit-testable on plain
+   * {@link HealthRow} fixtures.
+   *
+   * <p>This is deliberately narrow: it does <b>not</b> walk previous hashes to find a common
+   * ancestor (that divergence walk is a later, separate CLI tool) — only "two relays report the
+   * same block number with different hashes right now."
+   */
+  public static List<Fork> detectForks(List<HealthRow> rows) {
+    // net -> blockNo -> rows reporting that height, in encounter order (stable, deterministic).
+    Map<String, Map<Long, List<HealthRow>>> byNetAndHeight = new LinkedHashMap<>();
+    for (HealthRow r : rows) {
+      if (!r.reachable() || r.tipBlockNo() < 0) {
+        continue;
+      }
+      byNetAndHeight
+          .computeIfAbsent(r.net(), n -> new LinkedHashMap<>())
+          .computeIfAbsent(r.tipBlockNo(), b -> new ArrayList<>())
+          .add(r);
+    }
+
+    List<Fork> forks = new ArrayList<>();
+    for (Map.Entry<String, Map<Long, List<HealthRow>>> netEntry : byNetAndHeight.entrySet()) {
+      for (Map.Entry<Long, List<HealthRow>> heightEntry : netEntry.getValue().entrySet()) {
+        Map<String, List<String>> regionsByHash = new LinkedHashMap<>();
+        for (HealthRow r : heightEntry.getValue()) {
+          if (r.tipHash() == null || r.tipHash().isEmpty()) {
+            continue; // no hash to compare — can't place this row on a branch
+          }
+          regionsByHash.computeIfAbsent(r.tipHash(), h -> new ArrayList<>()).add(r.region());
+        }
+        if (regionsByHash.size() >= 2) {
+          forks.add(new Fork(netEntry.getKey(), heightEntry.getKey(), regionsByHash));
+        }
+      }
+    }
+    return forks;
+  }
+
+  /**
+   * Render the {@code ⑂ FORK} section: one block per detected fork naming the net, height, and
+   * which regions sit on which (short) hash; or a single reassuring line when the fleet agrees
+   * everywhere it was compared.
+   */
+  static String renderForkSection(List<Fork> forks) {
+    StringBuilder sb = new StringBuilder("\n⑂ FORK\n");
+    if (forks.isEmpty()) {
+      sb.append("no forks: all reachable relays agree at each block height\n");
+      return sb.toString();
+    }
+    for (Fork f : forks) {
+      sb.append(f.net()).append(" @ block ").append(f.blockNo()).append(":\n");
+      for (Map.Entry<String, List<String>> e : f.regionsByHash().entrySet()) {
+        sb.append("  ")
+            .append(shortHash(e.getKey()))
+            .append(" -> ")
+            .append(String.join(", ", e.getValue()))
+            .append('\n');
+      }
+    }
+    return sb.toString();
+  }
+
   /**
    * The full pipeline for aggregate mode: parse the collected {@code ROW} lines (dropping noise),
-   * fill in the fleet lag, and render the table.
+   * fill in the fleet lag, render the table, then append the {@code ⑂ FORK} section.
    */
   public static String aggregate(List<String> lines) {
+    return computeAggregation(lines).rendered();
+  }
+
+  /** Table text + the fleet-wide fork list, computed once so {@code main} needn't re-parse. */
+  private record Aggregation(String rendered, List<Fork> forks) {}
+
+  private static Aggregation computeAggregation(List<String> lines) {
     List<HealthRow> rows =
         lines.stream().map(RelayFleetHealthMain::parseTsv).flatMap(Optional::stream).toList();
-    return renderTable(withFleetLag(rows));
+    List<HealthRow> withLag = withFleetLag(rows);
+    List<Fork> forks = detectForks(withLag);
+    return new Aggregation(renderTable(withLag) + renderForkSection(forks), forks);
   }
 
   private static String status(HealthRow r) {
@@ -291,6 +416,14 @@ public final class RelayFleetHealthMain {
       return "BEHIND +" + r.lagSlots();
     }
     return "OK";
+  }
+
+  /** The first 8 hex chars of a tip hash for a compact table column, or {@code "-"} if unknown. */
+  private static String shortHash(String hex) {
+    if (hex == null || hex.isEmpty()) {
+      return "-";
+    }
+    return hex.length() <= 8 ? hex : hex.substring(0, 8);
   }
 
   private static void appendRow(StringBuilder sb, String[] cells, int[] width) {
@@ -314,6 +447,11 @@ public final class RelayFleetHealthMain {
 
   // --- CLI --------------------------------------------------------------------
 
+  /**
+   * Aggregate mode exits with this code when {@link #detectForks} flags ≥1 fork — a CI/make gate.
+   */
+  static final int FORK_EXIT_CODE = 3;
+
   public static void main(String[] args) throws Exception {
     if (contains(args, "--aggregate")) {
       List<String> lines = new ArrayList<>();
@@ -323,7 +461,11 @@ public final class RelayFleetHealthMain {
           lines.add(line);
         }
       }
-      System.out.print(aggregate(lines));
+      Aggregation agg = computeAggregation(lines);
+      System.out.print(agg.rendered());
+      if (!agg.forks().isEmpty()) {
+        System.exit(FORK_EXIT_CODE);
+      }
       return;
     }
 
