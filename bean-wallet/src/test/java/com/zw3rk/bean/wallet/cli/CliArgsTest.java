@@ -96,6 +96,13 @@ class CliArgsTest {
   }
 
   @Test
+  void intValue_with_default_parses_and_defaults() {
+    CliArgs a = new CliArgs(new String[] {"--chains", "3"});
+    assertEquals(3, a.intValue("--chains", 1));
+    assertEquals(1, a.intValue("--missing", 1), "absent flag falls back to the default");
+  }
+
+  @Test
   void doubleValue_parses_fractional_and_integral() {
     CliArgs a = new CliArgs(new String[] {"--rate", "0.5"});
     assertEquals(0.5, a.doubleValue("--rate"));

@@ -31,10 +31,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
-import java.util.Optional;
 import java.util.OptionalLong;
 
 /**
@@ -192,7 +190,8 @@ public final class WalletCliMain {
     return decoded.data();
   }
 
-  private static String ada(long lovelace) {
+  /** Package-visible: {@link FloodRunner} reuses this exact formatting for its own reporting. */
+  static String ada(long lovelace) {
     return String.format("%.6f ADA", lovelace / 1_000_000.0);
   }
 
@@ -240,9 +239,9 @@ public final class WalletCliMain {
   /**
    * Resolve the node's live fee parameters for auto-fee, or fail loudly — never silently fall back
    * to a guessed constant: a wrong fee is not caught here, it is rejected on-chain later, invisibly
-   * to this process.
+   * to this process. Package-visible: {@link FloodRunner} calls this too.
    */
-  private static ProtocolParams resolveProtocolParams(NodeSession session) {
+  static ProtocolParams resolveProtocolParams(NodeSession session) {
     return session
         .protocolParams()
         .orElseThrow(
@@ -318,31 +317,13 @@ public final class WalletCliMain {
   }
 
   // --- flood ---
-
-  /**
-   * Progress line + final-summary cadence: print a progress line roughly this often (ms), never
-   * more than once per hop.
-   */
-  private static final long FLOOD_PROGRESS_INTERVAL_MS = 5_000;
+  //
+  // Argument parsing + validation only — the actual run (single sequential chain, or P2's N
+  // concurrent chains) lives in FloodRunner, split out once --chains pushed the combined logic
+  // past this file's ~1000-line guideline. See FloodRunner's class javadoc for the full design.
 
   /** Default self-payment amount when {@code --amount} is omitted (~2 ADA — braid's convention). */
   private static final long FLOOD_DEFAULT_AMOUNT = 2_000_000;
-
-  /**
-   * Bound on consecutive recoveries (reject → re-anchor → retry) with no intervening accepted
-   * submit before {@code flood} gives up. Guards against a genuinely rejecting node (bad key, wrong
-   * network, a real double-spend) spinning forever — as opposed to the transient mempool/forge
-   * visibility race this whole mechanism exists to ride out, which self-heals within a handful of
-   * attempts.
-   */
-  private static final int FLOOD_MAX_CONSECUTIVE_RECOVERIES = 5;
-
-  /**
-   * Wait after a reject, before re-querying the on-ledger UTxO set, to let the node's mempool/forge
-   * settle — so the re-query has a fair chance of seeing the tx that raced it (see the flood
-   * javadoc). Applied via {@link Clock#sleep}, so tests inject a virtual clock and stay instant.
-   */
-  private static final long FLOOD_RECOVER_SETTLE_MS = 1_000;
 
   private static int flood(CliArgs a, NodeSessionFactory factory, PrintStream out, Clock clock)
       throws Exception {
@@ -365,183 +346,29 @@ public final class WalletCliMain {
     // `working` -> ONE output = working - fee), so the fuel cost per hop is the fee ONLY, not
     // amount+fee. --amount has no effect in this mode (documented in floodUsage).
     boolean rollForward = a.has("--roll-forward");
-
-    // Checked ONCE up front, like buildBraid — buildFloodHop/buildFloodHopAuto skip this per hop.
-    PaymentTxBuilder.requireKeyOwnsAddress(skey, addr, "--addr");
-    long intervalMs = Math.max(0, Math.round(1000.0 / rate));
-    long durationMs = durationSeconds * 1000;
-
-    try (NodeSession session = factory.connect(socket, magic)) {
-      // ONE query at start; every subsequent hop forward-chains off the prior tx's own remainder
-      // output — never re-queried — UNLESS a submit is REJECTED, in which case the in-flight chain
-      // is abandoned and we fall back to a re-query to re-anchor on a confirmed UTxO (see the
-      // reject branch below). So the happy path still isn't bottlenecked on node round trips.
-      List<CoinSelector.Utxo> utxos = session.utxosAt(addr);
-      long total = utxos.stream().mapToLong(CoinSelector.Utxo::lovelace).sum();
-      out.printf("addr %s: %d UTxO(s), total %s%n", addrBech, utxos.size(), ada(total));
-      CoinSelector.Utxo working =
-          utxos.stream()
-              .max(Comparator.comparingLong(CoinSelector.Utxo::lovelace))
-              .orElseThrow(() -> new IllegalStateException("no UTxO at the flood address"));
-
-      ProtocolParams params = feeOverride.isPresent() ? null : resolveProtocolParams(session);
-      String feeMode = feeOverride.isPresent() ? "manual" : "auto";
-      out.printf(
-          "flood: rate %.3f tx/s, duration %ds, amount %s, fee %s%n",
-          rate, durationSeconds, ada(amount), feeMode);
-
-      long startMs = clock.nowMillis();
-      long lastProgressMs = startMs;
-      long submitted = 0;
-      long accepted = 0;
-      long rejected = 0;
-      long recoveries = 0;
-      long totalFee = 0;
-      // Consecutive rejects since the last accepted submit — reset to 0 by any accept, bounded by
-      // FLOOD_MAX_CONSECUTIVE_RECOVERIES (see its javadoc).
-      int consecutiveRecoveries = 0;
-      String stopReason = null;
-      // Distinguishes "gave up on a persistently rejecting node" (exit 2, like the old
-      // stop-on-first-reject behavior) from every other stop (duration elapsed, funds exhausted —
-      // both exit 0, expected end states rather than failures).
-      boolean gaveUp = false;
-
-      while (clock.nowMillis() - startMs < durationMs) {
-        long hopStartMs = clock.nowMillis();
-
-        Optional<PaymentTxBuilder.BuiltTx> maybeTx =
-            buildFloodHop(rollForward, working, addr, amount, feeOverride, params, skey);
-        if (maybeTx.isEmpty()) {
-          stopReason = "UTxO exhausted after " + submitted + " txs";
-          break;
-        }
-        PaymentTxBuilder.BuiltTx tx = maybeTx.get();
-        NodeSession.SubmitResult result = session.submit(tx.fullTx());
-        submitted++;
-
-        if (!result.accepted()) {
-          rejected++;
-          consecutiveRecoveries++;
-          if (consecutiveRecoveries > FLOOD_MAX_CONSECUTIVE_RECOVERIES) {
-            stopReason =
-                String.format(
-                    "gave up after %d recoveries — reject persisted (last: txid %s reason %s)",
-                    FLOOD_MAX_CONSECUTIVE_RECOVERIES,
-                    HEX.formatHex(tx.txId()),
-                    HEX.formatHex(result.reasonCbor()));
-            gaveUp = true;
-            break;
-          }
-          // A transient mempool/forge race (e.g. the just-submitted output isn't momentarily
-          // visible) is recoverable: abandon the in-flight forward chain — it assumed the rejected
-          // tx's own output existed — and re-anchor on the address's current CONFIRMED on-ledger
-          // UTxO instead of stopping. A brief settle wait first gives the node a chance to catch up
-          // so the re-query has a fair shot at seeing what raced it.
-          clock.sleep(FLOOD_RECOVER_SETTLE_MS);
-          List<CoinSelector.Utxo> freshUtxos = session.utxosAt(addr);
-          Optional<CoinSelector.Utxo> fresh =
-              freshUtxos.stream().max(Comparator.comparingLong(CoinSelector.Utxo::lovelace));
-          if (fresh.isEmpty()) {
-            stopReason = "UTxO exhausted after " + submitted + " txs (recovery found none)";
-            break;
-          }
-          recoveries++;
-          working = fresh.get();
-          out.printf(
-              "flood: RECOVER txid %s reason %s — re-anchored to %s#%d (%s), attempt %d/%d%n",
-              HEX.formatHex(tx.txId()),
-              HEX.formatHex(result.reasonCbor()),
-              HEX.formatHex(working.txId()),
-              working.index(),
-              ada(working.lovelace()),
-              consecutiveRecoveries,
-              FLOOD_MAX_CONSECUTIVE_RECOVERIES);
-          continue; // retry now (still bounded by the duration check at the top of the loop)
-        }
-
-        accepted++;
-        consecutiveRecoveries = 0; // an accepted submit is progress — reset the bound
-        totalFee += tx.fee();
-        // Forward-chain: the next hop spends THIS tx's own remainder output — no re-query. Index
-        // differs by mode: roll-forward's sole output lives at 0, the siphoning shape's remainder
-        // at 1 (see buildFloodHop above).
-        int rollingOutputIx = rollForward ? 0 : 1;
-        working =
-            new CoinSelector.Utxo(
-                tx.txId(), rollingOutputIx, tx.outputs().get(rollingOutputIx).lovelace(), addr);
-
-        // Pace: sleep out the rest of this hop's 1/rate window. If building+submitting already took
-        // longer than the window, sleepMs is <= 0 — run flat out and let the achieved rate (printed
-        // below) show the shortfall, rather than trying to bank/burst to catch up later.
-        long now = clock.nowMillis();
-        long sleepMs = intervalMs - (now - hopStartMs);
-        if (sleepMs > 0) {
-          clock.sleep(sleepMs);
-        }
-
-        now = clock.nowMillis();
-        if (now - lastProgressMs >= FLOOD_PROGRESS_INTERVAL_MS) {
-          out.printf(
-              "flood: t=%.1fs submitted=%d accepted=%d rejected=%d rate=%.2f tx/s%n",
-              (now - startMs) / 1000.0,
-              submitted,
-              accepted,
-              rejected,
-              achievedRate(submitted, now - startMs));
-          lastProgressMs = now;
-        }
-      }
-
-      long endMs = clock.nowMillis();
-      double elapsedS = (endMs - startMs) / 1000.0;
-      if (stopReason != null) {
-        out.println("flood: " + stopReason);
-      }
-      out.printf(
-          "flood done: %d submitted (%d accepted, %d rejected, %d recoveries) over %.1fs = %.2f"
-              + " tx/s (target %.2f) · fees ~%s · remaining UTxO %s%n",
-          submitted,
-          accepted,
-          rejected,
-          recoveries,
-          elapsedS,
-          achievedRate(submitted, endMs - startMs),
-          rate,
-          ada(totalFee),
-          ada(working.lovelace()));
-      return gaveUp ? 2 : 0;
+    // P2: N concurrent roll-forward chains, one per (up to) the N largest UTxOs at --addr, each on
+    // its own N2C connection — see FloodRunner. Default 1 preserves the pre-P2 single-chain shape.
+    int chains = a.intValue("--chains", 1);
+    if (chains < 1) {
+      throw new IllegalArgumentException("--chains must be >= 1, got " + chains);
     }
-  }
 
-  private static double achievedRate(long submitted, long elapsedMs) {
-    return elapsedMs > 0 ? submitted * 1000.0 / elapsedMs : 0.0;
-  }
-
-  /**
-   * Dispatch to the manual- or auto-fee flood hop builder, in either fuel mode: the default
-   * siphoning [amount, remainder] shape ({@link PaymentTxBuilder#buildFloodHop}/{@code
-   * buildFloodHopAuto}) or, when {@code --roll-forward} is set, the P1 non-siphoning single-output
-   * shape ({@link PaymentTxBuilder#buildFloodRollHop}/{@code buildFloodRollHopAuto} — {@code
-   * amount} is ignored in this mode).
-   */
-  private static Optional<PaymentTxBuilder.BuiltTx> buildFloodHop(
-      boolean rollForward,
-      CoinSelector.Utxo working,
-      byte[] addr,
-      long amount,
-      OptionalLong feeOverride,
-      ProtocolParams params,
-      byte[] skey) {
-    if (rollForward) {
-      return feeOverride.isPresent()
-          ? PaymentTxBuilder.buildFloodRollHop(working, addr, feeOverride.getAsLong(), skey)
-          : PaymentTxBuilder.buildFloodRollHopAuto(
-              working, addr, params.minFeeA(), params.minFeeB(), skey);
-    }
-    return feeOverride.isPresent()
-        ? PaymentTxBuilder.buildFloodHop(working, addr, amount, feeOverride.getAsLong(), skey)
-        : PaymentTxBuilder.buildFloodHopAuto(
-            working, addr, amount, params.minFeeA(), params.minFeeB(), skey);
+    return FloodRunner.run(
+        new FloodRunner.Request(
+            factory,
+            out,
+            clock,
+            socket,
+            magic,
+            skey,
+            addr,
+            addrBech,
+            rate,
+            durationSeconds,
+            amount,
+            feeOverride,
+            rollForward,
+            chains));
   }
 
   // --- balance ---
@@ -727,7 +554,9 @@ public final class WalletCliMain {
     s.println("                     [--fee <lovelace>] [--dry-run]");
     s.println("  bean-wallet flood  --socket <p> --magic <n> --skey <payment.skey>");
     s.println("                     --addr <self> --rate <txPerSec> --duration <seconds>");
-    s.println("                     [--amount <lovelace>] [--fee <lovelace>] [--roll-forward]");
+    s.println(
+        "                     [--amount <lovelace>] [--fee <lovelace>] [--roll-forward]"
+            + " [--chains <n>]");
     s.println("  bean-wallet balance --socket <p> --magic <n>");
     s.println("                     ( --addr <bech32> [--addr <bech32> ...] | --addr-file <p> )");
     s.println("                     [--utxos]");
@@ -802,6 +631,16 @@ public final class WalletCliMain {
         "                       from balance/(amount+fee) to balance/fee. --amount is IGNORED");
     s.println(
         "                       in this mode. Default off (preserves the pre-existing shape).");
+    s.println("  --chains <n>         run N concurrent chains, seeded from the N largest UTxOs at");
+    s.println("                       --addr (fewer are used, and it's logged, if --addr doesn't");
+    s.println(
+        "                       have N). Each chain is independent (its own N2C connection +");
+    s.println("                       virtual thread, its own forward chain — no cross-chain");
+    s.println("                       coordination). --rate is the PER-CHAIN target; submitted/");
+    s.println("                       accepted/rejected/fee counters are aggregated across all");
+    s.println(
+        "                       chains into one combined progress + final summary. Default 1");
+    s.println("                       (the pre-existing single-chain behaviour).");
     s.println();
     s.println("  If a submit is slower than the target window, flood runs flat out for that hop");
     s.println("  rather than bursting later to catch up — the achieved rate (printed every ~5-10s");

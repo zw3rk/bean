@@ -108,6 +108,15 @@ public final class CliArgs {
     return (int) v;
   }
 
+  /** Optional int flag with a default (e.g. {@code flood --chains}: 1 when omitted). */
+  public int intValue(String flag, int dflt) {
+    long v = longValue(flag, dflt);
+    if (v < Integer.MIN_VALUE || v > Integer.MAX_VALUE) {
+      throw new IllegalArgumentException(flag + " out of range: " + v);
+    }
+    return (int) v;
+  }
+
   /**
    * Required decimal flag; throws naming the flag when missing or malformed. For values that may
    * genuinely be fractional (e.g. {@code flood --rate}: a sub-1 tx/s pace is a legitimate load-test
