@@ -210,6 +210,7 @@ for NET in preview preprod leios; do
   sLED="$STG/forge-adoption-ledger-$NET.csv";   LED="$CSVD/forge-adoption-ledger-$NET.csv"    # #152 superseded follow-back
   A="$CSVD/forge-adoption-authoritative-$NET.csv"                                             # #152 headline win-rate truth
   S="$CSVD/forge-adoption-sentry-$NET.csv"                     # Phase 3 consumer C — SHADOW ONLY, never read by forge-plots.R
+  N="$CSVD/forge-adoption-n2n-$NET.csv"                        # N2N wire shadow (no indexer) — SHADOW ONLY, never read by forge-plots.R
   PDF="$OUT/bean-$NET-forges.pdf"
   [ -s "$sM" ] || { echo "  (no $NET metrics CSV — skipping)" >&2; continue; }
   # Re-render only when the fetched inputs changed (a new forge) — else FORCE or a missing PDF. A
@@ -284,6 +285,19 @@ for NET in preview preprod leios; do
         -PadoptionArgs="--network $NET --metrics $M --out $S" \
         >/dev/null 2>&1 \
       || echo "  ($NET sentry-shadow adoption step skipped — build/oracle unavailable)" >&2
+    # N2N WIRE SHADOW (no external indexer at all): the SAME forged blocks asked DIRECTLY of live
+    # network peers over ChainSync findIntersect (N2NAdoptionOracle) — a point-membership query, so
+    # a quorum reply of IntersectFound-at-depth = ADOPTED — via the identical refresh merge logic,
+    # written to a SEPARATE CSV ($N) for diffing against $A over an epoch before anyone wires it into
+    # forge-plots.R. Quorum = IOG upstream (always) + (leios) bean's canonical relay. Fail-soft: an
+    # unreachable peer / build gap NEVER breaks the authoritative regen above — logged and swallowed.
+    N2N_PEERS=""
+    [ "$NET" = leios ] && N2N_PEERS="--peer leios:149.248.207.219:3003:164"
+    nix develop --accept-flake-config -c \
+      gradle -q :node-app:forgeAdoptionN2n \
+        -Pn2nArgs="--network $NET --metrics $M --out $N $N2N_PEERS" \
+        >/dev/null 2>&1 \
+      || echo "  ($NET n2n-shadow adoption step skipped — build/peers unavailable)" >&2
   fi
   # Generation is LOCAL and the PDFs STAY local — never pushed back to the producer (darwin-2 owns only
   # the raw CSV data; render + artifacts live here on the dev box with R). OUTCOMES=0 so `make` does

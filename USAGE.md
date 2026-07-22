@@ -243,6 +243,44 @@ trace). The pure core — `DivergenceAnalyzer.analyze`/`analyzeAll`/`offSpineTip
 `BranchInfo`/`Divergence`/`BattleKind` types (`com.zw3rk.bean.node.forkoracle`) — is
 unit-tested in `DivergenceAnalyzerTest` on hand-crafted `ChainDag` fixtures, no network I/O.
 
+## N2N wire-native forge-adoption oracle (`forgeAdoptionN2n`, `N2NAdoptionMain`)
+
+Answers "did the network adopt the block we forged?" **purely over N2N ChainSync — no external
+indexer** (Koios/KleioScan/sentry). The primitive is `findIntersect`: offering a peer the forged
+block's own point `[slot, hash]` is a **membership query** — it replies `IntersectFound` iff that
+block is on its selected chain, and the reply's tip gives the burial depth. Reuses
+`RelayFleetHealthMain.probe` unchanged (offer the block's point instead of our tip). This is the
+wire-native replacement for the HTTP `ForgeAdoptionOracle`s; it asks live consensus nodes their
+*current selected chain* in real time (works on leios where KleioScan is flaky, and is not our own
+fork-prone `ChainDb`).
+
+Trust = **honest-majority-of-the-peer-set**: the verdict is a quorum over independent peers. Quorum
+= the IOG upstream (`NetworkTarget.resolve`, always) + any repeatable `--peer net:host:port:magic`
+(bean's follow peers / relays). The producer's own address is deliberately never a default (a
+stranded producer calls its own private fork canonical). It is a **SHADOW** — writes
+`forge-adoption-n2n-<net>.csv` alongside, never overwriting, the authoritative CSV; the
+shadow→primary flip in `forge-plots.R` stays owner-gated.
+
+```bash
+# leios: quorum of the IOG upstream + bean's canonical relay; writes forge-adoption-n2n-leios.csv.
+nix develop -c gradle :node-app:forgeAdoptionN2n \
+  -Pn2nArgs="--network leios --metrics forge-metrics-leios.csv --peer leios:149.248.207.219:3003:164 --verbose"
+
+# preprod, default quorum (IOG upstream only), just print the summary:
+nix develop -c gradle :node-app:forgeAdoptionN2n -Pn2nArgs="--network preprod --dry-run"
+```
+
+Verdict rules (asymmetric fail-soft — **never a false ORPHANED**, per `AdoptionStatus`): `ADOPTED`
+when a majority of reachable peers hold the block ≥ `--min-confirmations` deep (default 3);
+`ORPHANED` when a majority moved ≥ `--orphan-gap` blocks past its height *without* it **and not one
+peer still holds it** (a lone holder vetoes the orphan); else `UNKNOWN` (split votes, not-seen-yet,
+found-but-shallow, or fewer than `--min-peers` witnesses). Driven through the SAME
+`ForgeAdoptionAuthoritative.refresh` merge (idempotent terminal verdicts, slot-settle window,
+two-strike ORPHANED) as every other oracle, so only the recent non-terminal tail is probed each run.
+Hooked fail-soft into `scripts/regen-forge-pdfs.sh` (never breaks the authoritative regen). Pure
+`N2NAdoptionOracle.classify` + `resolvePeers` are unit-tested (`N2NAdoptionOracleTest` 14,
+`N2NAdoptionMainTest` 3), no network I/O.
+
 ## N2C staking-query byte-exact cross-check (#98 / I6)
 
 Prove bean's nine N2C LocalStateQuery staking encoders are byte-identical to a stock cardano-node.
