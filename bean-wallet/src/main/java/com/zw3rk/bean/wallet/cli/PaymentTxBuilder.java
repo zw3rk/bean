@@ -385,6 +385,75 @@ public final class PaymentTxBuilder {
     };
   }
 
+  /**
+   * One <b>roll-forward flood</b> hop, manual fee: spend {@code prev} into a SINGLE self-output of
+   * {@code prev.lovelace() - fee} — value conservation is exact ({@code input == output + fee}), so
+   * (unlike {@link #buildFloodHop}, whose fixed {@code amount} self-payment is a dead-end output
+   * the chain never re-spends) the <em>only</em> fuel this hop burns is the fee. Turns a wallet's
+   * buildable backlog from {@code balance / (amount + fee)} into {@code balance / fee} — the P1 fix
+   * for flood's fuel ceiling. {@link Optional#empty()} when the remainder would fall below {@link
+   * #MIN_CHAIN_LOVELACE} — the same exhaustion signal as {@link #buildFloodHop}.
+   *
+   * <p>Fixed output shape: output 0 is always the sole rolling remainder — {@code flood}'s {@code
+   * --roll-forward} mode always advances to {@code (txId, index=0)}, never index 1.
+   */
+  static Optional<BuiltTx> buildFloodRollHop(
+      CoinSelector.Utxo prev, byte[] addr, long fee, byte[] skey) {
+    requirePositive(fee, "fee");
+    long remainder = prev.lovelace() - fee;
+    if (remainder < MIN_CHAIN_LOVELACE) {
+      return Optional.empty();
+    }
+    List<TxCborEncoder.TxInput> inputs =
+        List.of(new TxCborEncoder.TxInput(prev.txId(), prev.index()));
+    byte[] body = TxCborEncoder.encodeTxBody(inputs, addr, remainder, addr, 0, fee, /* ttl= */ 0);
+    List<TxCborEncoder.Output> outputs = List.of(new TxCborEncoder.Output(addr, remainder));
+    return Optional.of(sign(body, inputs, outputs, fee, skey));
+  }
+
+  /**
+   * Auto-fee variant of {@link #buildFloodRollHop}: {@code minFeeA}/{@code minFeeB} replace the
+   * flat {@code fee}. Reuses {@link TransactionBuilder#buildExplicit} in its {@code sendAll=true}
+   * mode — that mode already computes exactly {@code amount = totalInput - fee}, {@code change =
+   * 0}, i.e. the single rolling-remainder output this hop needs, so no new fee-fixpoint logic is
+   * required here (unlike {@link #buildFloodHopAuto}, which needs {@code sendAll=false} plus a
+   * fixed recipient amount). {@link Optional#empty()} covers both {@link
+   * BuildResult.InsufficientFunds} (the hop can't even cover its own fee) and a remainder that
+   * would fall below {@link #MIN_CHAIN_LOVELACE} (checked here, since {@code sendAll=true} only
+   * guards {@code amount <= 0}, not the chain's dust floor). {@link BuildResult.DustChange} cannot
+   * occur in {@code sendAll} mode (no change output is ever emitted) but is matched for
+   * exhaustiveness. {@link BuildResult.FeeDidNotConverge} is a genuine bug, not exhaustion, and
+   * still throws.
+   */
+  static Optional<BuiltTx> buildFloodRollHopAuto(
+      CoinSelector.Utxo prev, byte[] addr, long minFeeA, long minFeeB, byte[] skey) {
+    BuildResult result =
+        TransactionBuilder.buildExplicit(
+            List.of(prev),
+            addr,
+            /* recipientAmount= */ 0, // unused: sendAll computes amount = totalInput - fee
+            addr,
+            /* sendAll= */ true,
+            minFeeA,
+            minFeeB,
+            /* ttlSlot= */ 0);
+    return switch (result) {
+      case BuildResult.Built ok -> {
+        BuiltTransaction built = ok.transaction();
+        long remainder = built.totalInput() - built.fee();
+        if (remainder < MIN_CHAIN_LOVELACE) {
+          yield Optional.empty();
+        }
+        List<TxCborEncoder.Output> outputs = List.of(new TxCborEncoder.Output(addr, remainder));
+        yield Optional.of(sign(built.bodyCbor(), built.inputs(), outputs, built.fee(), skey));
+      }
+      case BuildResult.InsufficientFunds ignored -> Optional.empty();
+      case BuildResult.DustChange ignored -> Optional.empty(); // unreachable for sendAll=true
+      case BuildResult.FeeDidNotConverge ignored ->
+          throw new IllegalStateException("auto-fee roll-forward flood hop: fee did not converge");
+    };
+  }
+
   /** Sign {@code body} with the single payment key and assemble the wire tx (RegSigner path). */
   private static BuiltTx sign(
       byte[] body,

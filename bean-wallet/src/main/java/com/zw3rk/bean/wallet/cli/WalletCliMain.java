@@ -361,6 +361,10 @@ public final class WalletCliMain {
     }
     long amount = a.longValue("--amount", FLOOD_DEFAULT_AMOUNT);
     OptionalLong feeOverride = a.longValueOptional("--fee");
+    // P1: a non-siphoning chain shape — each hop is a single-input, single-output self-send (spend
+    // `working` -> ONE output = working - fee), so the fuel cost per hop is the fee ONLY, not
+    // amount+fee. --amount has no effect in this mode (documented in floodUsage).
+    boolean rollForward = a.has("--roll-forward");
 
     // Checked ONCE up front, like buildBraid — buildFloodHop/buildFloodHopAuto skip this per hop.
     PaymentTxBuilder.requireKeyOwnsAddress(skey, addr, "--addr");
@@ -406,11 +410,7 @@ public final class WalletCliMain {
         long hopStartMs = clock.nowMillis();
 
         Optional<PaymentTxBuilder.BuiltTx> maybeTx =
-            feeOverride.isPresent()
-                ? PaymentTxBuilder.buildFloodHop(
-                    working, addr, amount, feeOverride.getAsLong(), skey)
-                : PaymentTxBuilder.buildFloodHopAuto(
-                    working, addr, amount, params.minFeeA(), params.minFeeB(), skey);
+            buildFloodHop(rollForward, working, addr, amount, feeOverride, params, skey);
         if (maybeTx.isEmpty()) {
           stopReason = "UTxO exhausted after " + submitted + " txs";
           break;
@@ -462,8 +462,13 @@ public final class WalletCliMain {
         accepted++;
         consecutiveRecoveries = 0; // an accepted submit is progress — reset the bound
         totalFee += tx.fee();
-        // Forward-chain: the next hop spends THIS tx's own remainder output — no re-query.
-        working = new CoinSelector.Utxo(tx.txId(), 1, tx.outputs().get(1).lovelace(), addr);
+        // Forward-chain: the next hop spends THIS tx's own remainder output — no re-query. Index
+        // differs by mode: roll-forward's sole output lives at 0, the siphoning shape's remainder
+        // at 1 (see buildFloodHop above).
+        int rollingOutputIx = rollForward ? 0 : 1;
+        working =
+            new CoinSelector.Utxo(
+                tx.txId(), rollingOutputIx, tx.outputs().get(rollingOutputIx).lovelace(), addr);
 
         // Pace: sleep out the rest of this hop's 1/rate window. If building+submitting already took
         // longer than the window, sleepMs is <= 0 — run flat out and let the achieved rate (printed
@@ -510,6 +515,33 @@ public final class WalletCliMain {
 
   private static double achievedRate(long submitted, long elapsedMs) {
     return elapsedMs > 0 ? submitted * 1000.0 / elapsedMs : 0.0;
+  }
+
+  /**
+   * Dispatch to the manual- or auto-fee flood hop builder, in either fuel mode: the default
+   * siphoning [amount, remainder] shape ({@link PaymentTxBuilder#buildFloodHop}/{@code
+   * buildFloodHopAuto}) or, when {@code --roll-forward} is set, the P1 non-siphoning single-output
+   * shape ({@link PaymentTxBuilder#buildFloodRollHop}/{@code buildFloodRollHopAuto} — {@code
+   * amount} is ignored in this mode).
+   */
+  private static Optional<PaymentTxBuilder.BuiltTx> buildFloodHop(
+      boolean rollForward,
+      CoinSelector.Utxo working,
+      byte[] addr,
+      long amount,
+      OptionalLong feeOverride,
+      ProtocolParams params,
+      byte[] skey) {
+    if (rollForward) {
+      return feeOverride.isPresent()
+          ? PaymentTxBuilder.buildFloodRollHop(working, addr, feeOverride.getAsLong(), skey)
+          : PaymentTxBuilder.buildFloodRollHopAuto(
+              working, addr, params.minFeeA(), params.minFeeB(), skey);
+    }
+    return feeOverride.isPresent()
+        ? PaymentTxBuilder.buildFloodHop(working, addr, amount, feeOverride.getAsLong(), skey)
+        : PaymentTxBuilder.buildFloodHopAuto(
+            working, addr, amount, params.minFeeA(), params.minFeeB(), skey);
   }
 
   // --- balance ---
@@ -695,7 +727,7 @@ public final class WalletCliMain {
     s.println("                     [--fee <lovelace>] [--dry-run]");
     s.println("  bean-wallet flood  --socket <p> --magic <n> --skey <payment.skey>");
     s.println("                     --addr <self> --rate <txPerSec> --duration <seconds>");
-    s.println("                     [--amount <lovelace>] [--fee <lovelace>]");
+    s.println("                     [--amount <lovelace>] [--fee <lovelace>] [--roll-forward]");
     s.println("  bean-wallet balance --socket <p> --magic <n>");
     s.println("                     ( --addr <bech32> [--addr <bech32> ...] | --addr-file <p> )");
     s.println("                     [--utxos]");
@@ -761,6 +793,15 @@ public final class WalletCliMain {
     s.println("  --fee <lovelace>     manual override, applied to every hop; omit to auto-compute");
     s.println("                       each hop's exact fee from the node's live protocol");
     s.println("                       parameters (minFeeA/minFeeB)");
+    s.println("  --roll-forward       non-siphoning fuel mode: each hop is a single-input,");
+    s.println("                       single-output self-send (spend the working UTxO -> ONE");
+    s.println("                       output = working - fee), so the fuel burned per hop is the");
+    s.println(
+        "                       fee ONLY, not amount+fee — a wallet's buildable backlog goes");
+    s.println(
+        "                       from balance/(amount+fee) to balance/fee. --amount is IGNORED");
+    s.println(
+        "                       in this mode. Default off (preserves the pre-existing shape).");
     s.println();
     s.println("  If a submit is slower than the target window, flood runs flat out for that hop");
     s.println("  rather than bursting later to catch up — the achieved rate (printed every ~5-10s");

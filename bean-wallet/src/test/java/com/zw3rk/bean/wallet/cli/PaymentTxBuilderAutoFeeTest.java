@@ -388,4 +388,69 @@ class PaymentTxBuilderAutoFeeTest {
             utxo(UTXO_TXID, 0, 1_000_000), FROM_ADDR, 2_000_000, MIN_FEE_A, MIN_FEE_B, SKEY);
     assertTrue(maybeTx.isEmpty(), "an exhausted UTxO must report Optional.empty(), not throw");
   }
+
+  // --- flood roll-forward (auto fee, P1: non-siphoning fuel) ---
+
+  @Test
+  void floodRollHopAuto_matches_TransactionBuilder_buildExplicit_sendAll() {
+    // buildFloodRollHopAuto is a thin wrapper over buildExplicit(sendAll=true) — that mode already
+    // computes exactly amount = totalInput - fee, change = 0 (the single rolling output), so this
+    // proves the wiring is byte-identical to calling the oracle directly.
+    CoinSelector.Utxo start = utxo(UTXO_TXID, 3, 100_000_000);
+    var maybeTx =
+        PaymentTxBuilder.buildFloodRollHopAuto(start, FROM_ADDR, MIN_FEE_A, MIN_FEE_B, SKEY);
+    assertTrue(maybeTx.isPresent());
+
+    BuiltTransaction oracle =
+        assertInstanceOf(
+                BuildResult.Built.class,
+                TransactionBuilder.buildExplicit(
+                    List.of(start), FROM_ADDR, 0, FROM_ADDR, true, MIN_FEE_A, MIN_FEE_B, 0))
+            .transaction();
+
+    assertArrayEquals(oracle.bodyCbor(), maybeTx.get().body());
+    assertEquals(oracle.fee(), maybeTx.get().fee());
+  }
+
+  @Test
+  void floodRollHopAuto_single_output_conserves_value() {
+    CoinSelector.Utxo start = utxo(UTXO_TXID, 0, 100_000_000);
+    PaymentTxBuilder.BuiltTx tx =
+        PaymentTxBuilder.buildFloodRollHopAuto(start, FROM_ADDR, MIN_FEE_A, MIN_FEE_B, SKEY)
+            .orElseThrow();
+    assertEquals(1, tx.outputs().size(), "roll-forward auto hop has exactly one output");
+    assertArrayEquals(FROM_ADDR, tx.outputs().get(0).address());
+    assertEquals(
+        100_000_000,
+        tx.outputs().get(0).lovelace() + tx.fee(),
+        "value conservation: input == output + fee");
+    assertNotEquals(200_000, tx.fee(), "auto fee must not be a flat default");
+  }
+
+  @Test
+  void floodRollHopAuto_chains_off_output_zero_without_requery() {
+    CoinSelector.Utxo working = utxo(UTXO_TXID, 3, 100_000_000);
+    Set<String> txids = new HashSet<>();
+    for (int i = 0; i < 5; i++) {
+      var maybeTx =
+          PaymentTxBuilder.buildFloodRollHopAuto(working, FROM_ADDR, MIN_FEE_A, MIN_FEE_B, SKEY);
+      assertTrue(maybeTx.isPresent(), "hop " + i + " must still be funded");
+      PaymentTxBuilder.BuiltTx tx = maybeTx.get();
+      assertTrue(txids.add(HEX.formatHex(tx.txId())), "txids must be distinct");
+      if (i > 0) {
+        assertArrayEquals(
+            working.txId(), tx.inputs().get(0).txId(), "hop " + i + " must spend the prior output");
+        assertEquals(0, tx.inputs().get(0).index(), "roll-forward always chains off output 0");
+      }
+      working = new CoinSelector.Utxo(tx.txId(), 0, tx.outputs().get(0).lovelace(), FROM_ADDR);
+    }
+  }
+
+  @Test
+  void floodRollHopAuto_exhaustion_returns_empty_not_an_exception() {
+    var maybeTx =
+        PaymentTxBuilder.buildFloodRollHopAuto(
+            utxo(UTXO_TXID, 0, 900_000), FROM_ADDR, MIN_FEE_A, MIN_FEE_B, SKEY);
+    assertTrue(maybeTx.isEmpty(), "an exhausted UTxO must report Optional.empty(), not throw");
+  }
 }

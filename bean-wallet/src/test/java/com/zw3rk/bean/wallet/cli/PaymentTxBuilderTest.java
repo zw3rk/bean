@@ -353,4 +353,97 @@ class PaymentTxBuilderTest {
             utxo(UTXO_TXID, 0, 10_000_000), FROM_ADDR, 2_000_000, 555_000, SKEY);
     assertEquals(555_000, maybeTx.orElseThrow().fee());
   }
+
+  // --- flood roll-forward (manual fee, P1: non-siphoning fuel) ---
+
+  @Test
+  void floodRollHop_single_output_conserves_value() {
+    // Unlike buildFloodHop's [amount, remainder] pair, a roll-forward hop has exactly ONE output:
+    // the whole input minus the fee. input == output + fee must hold exactly.
+    var maybeTx =
+        PaymentTxBuilder.buildFloodRollHop(
+            utxo(UTXO_TXID, 0, 10_000_000), FROM_ADDR, 200_000, SKEY);
+    assertTrue(maybeTx.isPresent());
+    PaymentTxBuilder.BuiltTx tx = maybeTx.get();
+    assertEquals(1, tx.outputs().size(), "roll-forward hop has exactly one output");
+    assertEquals(9_800_000, tx.outputs().get(0).lovelace());
+    assertArrayEquals(FROM_ADDR, tx.outputs().get(0).address());
+    assertEquals(200_000, tx.fee());
+    assertEquals(
+        10_000_000,
+        tx.outputs().get(0).lovelace() + tx.fee(),
+        "value conservation: input == output + fee");
+  }
+
+  @Test
+  void floodRollHop_chains_off_output_zero_and_burns_only_the_fee() {
+    // Simulate flood --roll-forward's own loop: each hop spends the PREVIOUS hop's output 0 (the
+    // sole rolling remainder — never index 1, unlike buildFloodHop).
+    CoinSelector.Utxo working = utxo(UTXO_TXID, 3, 100_000_000);
+    Set<String> txids = new HashSet<>();
+    for (int i = 0; i < 5; i++) {
+      var maybeTx = PaymentTxBuilder.buildFloodRollHop(working, FROM_ADDR, 200_000, SKEY);
+      assertTrue(maybeTx.isPresent(), "hop " + i + " must still be funded");
+      PaymentTxBuilder.BuiltTx tx = maybeTx.get();
+      assertTrue(txids.add(HEX.formatHex(tx.txId())), "txids must be distinct");
+      if (i == 0) {
+        assertArrayEquals(UTXO_TXID, tx.inputs().get(0).txId());
+        assertEquals(3, tx.inputs().get(0).index());
+      } else {
+        assertArrayEquals(
+            working.txId(), tx.inputs().get(0).txId(), "hop " + i + " must spend the prior output");
+        assertEquals(0, tx.inputs().get(0).index(), "roll-forward always chains off output 0");
+      }
+      working = new CoinSelector.Utxo(tx.txId(), 0, tx.outputs().get(0).lovelace(), FROM_ADDR);
+    }
+    // Fuel math: 5 hops burn 5*fee only — NOT 5*(amount+fee) as buildFloodHop would.
+    assertEquals(100_000_000 - 5 * 200_000, working.lovelace());
+  }
+
+  @Test
+  void floodRollHop_exhaustion_returns_empty_not_an_exception() {
+    // 900k lovelace minus the 200k fee leaves 700k, below the 1-ADA MIN_CHAIN_LOVELACE floor.
+    var maybeTx =
+        PaymentTxBuilder.buildFloodRollHop(utxo(UTXO_TXID, 0, 900_000), FROM_ADDR, 200_000, SKEY);
+    assertTrue(maybeTx.isEmpty(), "a remainder below the chain floor must report empty, not throw");
+  }
+
+  @Test
+  void floodRollHop_manual_fee_is_applied_verbatim() {
+    var maybeTx =
+        PaymentTxBuilder.buildFloodRollHop(
+            utxo(UTXO_TXID, 0, 10_000_000), FROM_ADDR, 555_000, SKEY);
+    assertEquals(555_000, maybeTx.orElseThrow().fee());
+  }
+
+  @Test
+  void floodRollHop_burns_far_less_fuel_per_hop_than_the_siphoning_buildFloodHop() {
+    // The root-cause regression proof: for the SAME starting UTxO, fee, and (would-be) amount, the
+    // roll-forward hop's remainder is amount-lovelace larger than buildFloodHop's — i.e. the old
+    // shape siphons `amount` into a dead output the chain never re-spends, this one doesn't.
+    long fee = 200_000;
+    long amount = 2_000_000;
+    CoinSelector.Utxo start = utxo(UTXO_TXID, 0, 10_000_000);
+
+    long rollRemainder =
+        PaymentTxBuilder.buildFloodRollHop(start, FROM_ADDR, fee, SKEY)
+            .orElseThrow()
+            .outputs()
+            .get(0)
+            .lovelace();
+    long siphonRemainder =
+        PaymentTxBuilder.buildFloodHop(start, FROM_ADDR, amount, fee, SKEY)
+            .orElseThrow()
+            .outputs()
+            .get(1)
+            .lovelace();
+
+    assertEquals(start.lovelace() - fee, rollRemainder, "roll-forward burns only the fee");
+    assertEquals(
+        start.lovelace() - amount - fee, siphonRemainder, "the old shape also burns `amount`");
+    assertEquals(
+        amount,
+        rollRemainder - siphonRemainder,
+        "roll-forward preserves exactly `amount` more value per hop");
+  }
 }

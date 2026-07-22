@@ -227,7 +227,15 @@ class WalletCliMainFloodTest {
     RunResult r = run(never(), "flood", "--help");
     assertEquals(0, r.exit());
     for (String flag :
-        List.of("--socket", "--magic", "--skey", "--addr", "--rate", "--duration", "--amount")) {
+        List.of(
+            "--socket",
+            "--magic",
+            "--skey",
+            "--addr",
+            "--rate",
+            "--duration",
+            "--amount",
+            "--roll-forward")) {
       assertTrue(r.out().contains(flag), "flood --help must document " + flag);
     }
     assertTrue(r.out().contains("WARNING"), "flood --help must warn about load-testing use");
@@ -454,6 +462,146 @@ class WalletCliMainFloodTest {
     assertTrue(
         r.out().contains("flood done: 1 submitted (1 accepted, 0 rejected, 0 recoveries)"),
         r.out());
+  }
+
+  // --- roll-forward (P1: non-siphoning fuel — fee-only cost per hop) ---
+
+  @Test
+  void flood_roll_forward_burns_only_the_fee_per_hop(@TempDir Path dir) throws Exception {
+    // Without --roll-forward, 10 hops at rate=10/duration=1 burn amount+fee each (see the
+    // regression-guard test below). With it, the SAME run must burn only the fee — proven by an
+    // exact remaining-balance check via the final summary line.
+    FloodFakeSession session = new FloodFakeSession(List.of(selfUtxo(1_000_000_000)));
+    FakeClock clock = new FakeClock();
+    RunResult r =
+        run(
+            clock,
+            (socket, magic) -> session,
+            "flood",
+            "--socket",
+            "/tmp/x.sock",
+            "--magic",
+            "164",
+            "--skey",
+            skeyFile(dir).toString(),
+            "--addr",
+            SELF_ADDR,
+            "--rate",
+            "10",
+            "--duration",
+            "1",
+            "--roll-forward",
+            "--fee",
+            "200000");
+    assertEquals(0, r.exit(), r.err());
+    assertEquals(10, session.submitted.size(), "rate=10 for duration=1s -> ~10 submitted");
+    long expectedRemaining = 1_000_000_000L - 10L * 200_000L;
+    assertTrue(
+        r.out().contains("remaining UTxO " + adaText(expectedRemaining)),
+        "roll-forward must burn ONLY the fee per hop: " + r.out());
+    assertTrue(
+        r.out().contains("flood done: 10 submitted (10 accepted, 0 rejected, 0 recoveries)"),
+        "roll-forward keeps the same summary shape: " + r.out());
+  }
+
+  @Test
+  void flood_roll_forward_auto_fee_builds_and_paces(@TempDir Path dir) throws Exception {
+    FloodFakeSession session = new FloodFakeSession(List.of(selfUtxo(1_000_000_000)));
+    FakeClock clock = new FakeClock();
+    RunResult r =
+        run(
+            clock,
+            (socket, magic) -> session,
+            "flood",
+            "--socket",
+            "/tmp/x.sock",
+            "--magic",
+            "164",
+            "--skey",
+            skeyFile(dir).toString(),
+            "--addr",
+            SELF_ADDR,
+            "--rate",
+            "5",
+            "--duration",
+            "1",
+            "--roll-forward");
+    assertEquals(0, r.exit(), r.err());
+    assertEquals(5, session.submitted.size(), "rate=5 for duration=1s -> ~5 submitted (auto fee)");
+  }
+
+  @Test
+  void flood_roll_forward_ignores_amount(@TempDir Path dir) throws Exception {
+    // --amount is documented as a no-op in --roll-forward mode: a value that would blow the budget
+    // under the old (siphoning) shape must have zero effect here.
+    FloodFakeSession session = new FloodFakeSession(List.of(selfUtxo(1_000_000_000)));
+    FakeClock clock = new FakeClock();
+    RunResult r =
+        run(
+            clock,
+            (socket, magic) -> session,
+            "flood",
+            "--socket",
+            "/tmp/x.sock",
+            "--magic",
+            "164",
+            "--skey",
+            skeyFile(dir).toString(),
+            "--addr",
+            SELF_ADDR,
+            "--rate",
+            "10",
+            "--duration",
+            "1",
+            "--roll-forward",
+            "--amount",
+            "999999999",
+            "--fee",
+            "200000");
+    assertEquals(0, r.exit(), r.err());
+    assertEquals(10, session.submitted.size(), "--amount must be ignored in roll-forward mode");
+  }
+
+  @Test
+  void flood_default_still_siphons_amount_plus_fee_per_hop(@TempDir Path dir) throws Exception {
+    // Negative/regression guard: WITHOUT --roll-forward, the pre-P1 siphoning behaviour must be
+    // completely unchanged — each hop still burns amount+fee.
+    FloodFakeSession session = new FloodFakeSession(List.of(selfUtxo(1_000_000_000)));
+    FakeClock clock = new FakeClock();
+    RunResult r =
+        run(
+            clock,
+            (socket, magic) -> session,
+            "flood",
+            "--socket",
+            "/tmp/x.sock",
+            "--magic",
+            "164",
+            "--skey",
+            skeyFile(dir).toString(),
+            "--addr",
+            SELF_ADDR,
+            "--rate",
+            "10",
+            "--duration",
+            "1",
+            "--amount",
+            "2000000",
+            "--fee",
+            "200000");
+    assertEquals(0, r.exit(), r.err());
+    assertEquals(10, session.submitted.size());
+    long expectedRemaining = 1_000_000_000L - 10L * (2_000_000L + 200_000L);
+    assertTrue(
+        r.out().contains("remaining UTxO " + adaText(expectedRemaining)),
+        "default mode must still siphon amount+fee per hop: " + r.out());
+  }
+
+  /**
+   * Same formatting {@code WalletCliMain.ada} uses — duplicated here since that helper is private.
+   */
+  private static String adaText(long lovelace) {
+    return String.format("%.6f ADA", lovelace / 1_000_000.0);
   }
 
   // --- usage errors ---
