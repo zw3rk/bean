@@ -138,6 +138,23 @@ tasks.register<JavaExec>("forgeAdoptionAuthoritative") {
     }
 }
 
+// Phase 3 consumer C — SHADOW ONLY: the sentry fleet's passive fork oracle (GET /v1/chain via
+// SentryAdoptionOracle) run into its OWN forge-adoption-sentry-<net>.csv, kept separate from the
+// authoritative forge-adoption-authoritative-<net>.csv above so its verdicts can be diffed against
+// Koios/KleioScan over an epoch before anyone trusts it. Does not touch forgeAdoptionAuthoritative
+// or its output. Run:
+//   nix develop -c gradle :node-app:forgeAdoptionSentry \
+//     -PadoptionArgs="--network preprod --metrics forge-metrics-preprod.csv"
+tasks.register<JavaExec>("forgeAdoptionSentry") {
+    group = "verification"
+    description = "Generate the SHADOW sentry-fork-oracle win-rate CSV from forge-metrics (Phase 3 consumer C)."
+    mainClass.set("com.zw3rk.bean.node.forge.SentryAdoptionMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    if (project.hasProperty("adoptionArgs")) {
+        args((project.property("adoptionArgs") as String).split(" "))
+    }
+}
+
 // M4.5 cross-check: serve the Node-to-Client socket so a stock cardano-cli can submit through us.
 //   nix develop -c gradle :node-app:localNode -PlocalNodeArgs="--socket <path> --magic <n>"
 tasks.register<JavaExec>("localNode") {

@@ -209,6 +209,7 @@ for NET in preview preprod leios; do
   sADEC="$STG/forge-adoption-decided-$NET.csv"; ADEC="$CSVD/forge-adoption-decided-$NET.csv"  # FIX 3: leios only
   sLED="$STG/forge-adoption-ledger-$NET.csv";   LED="$CSVD/forge-adoption-ledger-$NET.csv"    # #152 superseded follow-back
   A="$CSVD/forge-adoption-authoritative-$NET.csv"                                             # #152 headline win-rate truth
+  S="$CSVD/forge-adoption-sentry-$NET.csv"                     # Phase 3 consumer C — SHADOW ONLY, never read by forge-plots.R
   PDF="$OUT/bean-$NET-forges.pdf"
   [ -s "$sM" ] || { echo "  (no $NET metrics CSV — skipping)" >&2; continue; }
   # Re-render only when the fetched inputs changed (a new forge) — else FORCE or a missing PDF. A
@@ -272,6 +273,17 @@ for NET in preview preprod leios; do
         -PadoptionArgs="--network $NET --metrics $M --out $A --outcomes $O --settle-slots 120" \
         >/dev/null 2>&1 \
       || echo "  ($NET authoritative win-rate step skipped — build/oracle unavailable)" >&2
+    # Phase 3 consumer C — SENTRY-BACKED SHADOW, run in parallel alongside the authoritative step
+    # above: the SAME forged blocks through SentryAdoptionOracle (the sentry fleet's passive
+    # /v1/chain fork oracle) via the identical ForgeAdoptionAuthoritative merge logic, written to a
+    # SEPARATE CSV ($S) so its verdicts can be diffed against $A over an epoch before anyone wires
+    # it into forge-plots.R. A sentry-oracle failure (beta gate closed, sentry-api down) must NEVER
+    # break the authoritative regen above — logged and swallowed, never fatal (fail-soft spirit).
+    nix develop --accept-flake-config -c \
+      gradle -q :node-app:forgeAdoptionSentry \
+        -PadoptionArgs="--network $NET --metrics $M --out $S" \
+        >/dev/null 2>&1 \
+      || echo "  ($NET sentry-shadow adoption step skipped — build/oracle unavailable)" >&2
   fi
   # Generation is LOCAL and the PDFs STAY local — never pushed back to the producer (darwin-2 owns only
   # the raw CSV data; render + artifacts live here on the dev box with R). OUTCOMES=0 so `make` does
