@@ -111,12 +111,25 @@ final class MultiPeerConfigTest {
   }
 
   @Test
+  void defaultsDisableTheStaleForkReanchor() {
+    // Fix 1: the all-default config leaves the adopt-side fork-lock escape OFF, with no wall-clock
+    // source (Long.MIN_VALUE ⇒ it can never arm) — byte-identical to pre-Fix-1 adoption.
+    MultiPeerConfig c = MultiPeerConfig.defaults();
+    assertEquals(
+        com.zw3rk.bean.consensus.MultiPeerSelection.StaleForkReanchorMode.OFF,
+        c.staleForkReanchorMode(),
+        "the stale-fork re-anchor is OFF by default");
+    assertEquals(
+        Long.MIN_VALUE, c.wallClockSlot().getAsLong(), "no wall-clock source by default (unknown)");
+  }
+
+  @Test
   void nullInputsFallBackToTheDocumentedDefaults() {
     // Mirrors each setter's null-guard; passing nulls to the canonical constructor normalises them.
     MultiPeerConfig c =
         new MultiPeerConfig(
             null, null, null, 3, 7, null, null, null, null, false, 5, null, null, 0.0, false, null,
-            null, null);
+            null, null, null, null);
     assertTrue(c.liveEpochNonce().isEmpty());
     assertTrue(c.tipEvents().isEmpty());
     assertTrue(c.leiosHeaderDetector().isEmpty());
@@ -134,6 +147,12 @@ final class MultiPeerConfigTest {
     assertTrue(c.livenessShed().isEmpty());
     // RCA option 3: the deep-re-anchor UTxO self-heal hook normalises null → empty (no self-heal).
     assertTrue(c.deepReanchorGuard().isEmpty());
+    // Fix 1: a null wall-clock source normalises to "unknown" (Long.MIN_VALUE ⇒ escape never arms),
+    // and a null mode normalises to OFF (byte-identical to today).
+    assertEquals(Long.MIN_VALUE, c.wallClockSlot().getAsLong());
+    assertEquals(
+        com.zw3rk.bean.consensus.MultiPeerSelection.StaleForkReanchorMode.OFF,
+        c.staleForkReanchorMode());
   }
 
   @Test

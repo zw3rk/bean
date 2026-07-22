@@ -3403,6 +3403,34 @@ public final class FullNodeMain {
     // below (whose per-peer MempoolTxProviders read it and pause serving while it is engaged). It
     // starts released, so it can only ever throttle after the watchdog fires on a sustained stall.
     LivenessShedController livenessShed = new LivenessShedController();
+    // Fix 1 (adopt-side stale-own-fork re-anchor; RCA
+    // lode/research/consensus/2026-07-22-leios-sustained-load-tip-wedge.md §6): the wall-clock slot
+    // the follower's fork-lock escape needs to prove bean is far behind (a 1s SlotClock anchored at
+    // the net's systemStart — magic-164/leios runs 1s slots from genesis; an unknown start ⇒
+    // Long.MIN_VALUE ⇒ the escape never arms). The rollout mode comes from
+    // -Dcardano.bean.follow.staleForkReanchor (default OFF), staged monitor→enforce like the
+    // forge-side ahead-fork veto.
+    java.util.function.LongSupplier followWallClockSlot =
+        networkSystemStart(target.magic(), shelleyGenesis)
+            .map(
+                start -> {
+                  SlotClock c = new SlotClock(start, Duration.ofSeconds(1));
+                  return (java.util.function.LongSupplier) () -> c.currentSlot(Clock.systemUTC());
+                })
+            .orElse(() -> Long.MIN_VALUE);
+    MultiPeerSelection.StaleForkReanchorMode staleForkReanchorMode =
+        MultiPeerSelection.StaleForkReanchorMode.parse(
+            System.getProperty("cardano.bean.follow.staleForkReanchor"));
+    if (staleForkReanchorMode != MultiPeerSelection.StaleForkReanchorMode.OFF) {
+      System.out.printf(
+          "🛡 stale-fork-reanchor (adopt-side fork-lock escape): mode=%s — a strictly-higher stale"
+              + " own-fork (far behind wall-clock + sustained drought + a fresher network"
+              + " candidate) %s%n",
+          staleForkReanchorMode.name().toLowerCase(java.util.Locale.ROOT),
+          staleForkReanchorMode == MultiPeerSelection.StaleForkReanchorMode.ENFORCE
+              ? "is actively re-anchored onto the fresher network candidate"
+              : "logs a would-re-anchor line (monitor)");
+    }
     MultiPeerConfig followConfig =
         MultiPeerConfig.builder()
             // Peer-selection-governor SHADOW rollout: reads the shared RTT tracker; the configured
@@ -3464,6 +3492,9 @@ public final class FullNodeMain {
             // RCA option 3: the deep-re-anchor UTxO self-heal hook (null ⇒ no self-heal, off the
             // off-heap LSM path). The follower passes it to the trusted deep-re-anchor executor.
             .deepReanchorGuard(deepReanchorGuard)
+            // Fix 1 (adopt-side stale-own-fork re-anchor): the wall-clock source + rollout mode.
+            .wallClockSlot(followWallClockSlot)
+            .staleForkReanchor(staleForkReanchorMode)
             .build();
     MultiPeerFollower follower =
         new MultiPeerFollower(

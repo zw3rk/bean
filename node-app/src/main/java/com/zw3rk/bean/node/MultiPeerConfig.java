@@ -17,12 +17,14 @@
 package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.consensus.LeiosHeaderFormatDetector;
+import com.zw3rk.bean.consensus.MultiPeerSelection;
 import com.zw3rk.bean.node.MultiPeerFollower.RttView;
 import com.zw3rk.bean.node.NodeConfig.PeerGovernorMode;
 import com.zw3rk.bean.node.NodeConfig.PeerRankMode;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.IntSupplier;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
 /**
@@ -103,6 +105,14 @@ import java.util.function.Supplier;
  *     volatile truncate cannot value-undo — the guard re-derives the live UTxO from the local chain
  *     store. Empty ⇒ no self-heal (a persist-only / non-LSM follow, where the corruption class
  *     cannot arise). See {@link DeepReanchorRederive}.
+ * @param wallClockSlot Fix 1 (adopt-side stale-own-fork re-anchor): the current wall-clock slot
+ *     source, so the fork-lock escape can prove bean's tip is far behind wall-clock (a stale
+ *     private fork). Default {@code () -> Long.MIN_VALUE} = unknown ⇒ the escape never arms (the
+ *     safe default for a follow with no slot clock wired). See {@link
+ *     MultiPeerSelection#staleForkReanchor}.
+ * @param staleForkReanchorMode Fix 1 rollout mode from {@code
+ *     -Dcardano.bean.follow.staleForkReanchor} — OFF (default) / MONITOR / ENFORCE. OFF is
+ *     byte-identical to today (no adopt-side re-anchor).
  */
 public record MultiPeerConfig(
     Optional<LiveEpochNonce> liveEpochNonce,
@@ -122,7 +132,9 @@ public record MultiPeerConfig(
     boolean adoptStuckReconnect,
     Optional<IntSupplier> mempoolDepth,
     Optional<LivenessShedController> livenessShed,
-    Optional<ChainDbReorgExecutor.DeepReanchorGuard> deepReanchorGuard) {
+    Optional<ChainDbReorgExecutor.DeepReanchorGuard> deepReanchorGuard,
+    LongSupplier wallClockSlot,
+    MultiPeerSelection.StaleForkReanchorMode staleForkReanchorMode) {
 
   /**
    * The Ouroboros common-prefix bound k default — mainnet's 2160. The follower's deep-rollback
@@ -166,6 +178,13 @@ public record MultiPeerConfig(
     livenessShed = livenessShed == null ? Optional.empty() : livenessShed;
     // Option-3 deep-re-anchor UTxO self-heal: empty ⇒ no self-heal (persist-only / non-LSM follow).
     deepReanchorGuard = deepReanchorGuard == null ? Optional.empty() : deepReanchorGuard;
+    // Fix 1 (adopt-side stale-own-fork re-anchor): a null clock ⇒ "unknown" (Long.MIN_VALUE ⇒ the
+    // escape never arms), a null mode ⇒ OFF (byte-identical to today).
+    wallClockSlot = wallClockSlot == null ? () -> Long.MIN_VALUE : wallClockSlot;
+    staleForkReanchorMode =
+        staleForkReanchorMode == null
+            ? MultiPeerSelection.StaleForkReanchorMode.OFF
+            : staleForkReanchorMode;
   }
 
   /**
@@ -207,6 +226,9 @@ public record MultiPeerConfig(
     private Optional<IntSupplier> mempoolDepth = Optional.empty();
     private Optional<LivenessShedController> livenessShed = Optional.empty();
     private Optional<ChainDbReorgExecutor.DeepReanchorGuard> deepReanchorGuard = Optional.empty();
+    private LongSupplier wallClockSlot = () -> Long.MIN_VALUE;
+    private MultiPeerSelection.StaleForkReanchorMode staleForkReanchorMode =
+        MultiPeerSelection.StaleForkReanchorMode.OFF;
 
     private Builder() {}
 
@@ -323,6 +345,26 @@ public record MultiPeerConfig(
       return this;
     }
 
+    /**
+     * Fix 1 (adopt-side stale-own-fork re-anchor): the wall-clock slot source. A {@code null}
+     * source (or the default) means "unknown" ⇒ the fork-lock escape never arms (safe default for a
+     * follow with no slot clock).
+     */
+    public Builder wallClockSlot(LongSupplier wallClockSlot) {
+      this.wallClockSlot = wallClockSlot == null ? () -> Long.MIN_VALUE : wallClockSlot;
+      return this;
+    }
+
+    /**
+     * Fix 1 rollout mode ({@code -Dcardano.bean.follow.staleForkReanchor}). A {@code null} mode ⇒
+     * OFF (byte-identical to today).
+     */
+    public Builder staleForkReanchor(MultiPeerSelection.StaleForkReanchorMode mode) {
+      this.staleForkReanchorMode =
+          mode == null ? MultiPeerSelection.StaleForkReanchorMode.OFF : mode;
+      return this;
+    }
+
     /** Build the immutable, normalised {@link MultiPeerConfig}. */
     public MultiPeerConfig build() {
       return new MultiPeerConfig(
@@ -343,7 +385,9 @@ public record MultiPeerConfig(
           adoptStuckReconnect,
           mempoolDepth,
           livenessShed,
-          deepReanchorGuard);
+          deepReanchorGuard,
+          wallClockSlot,
+          staleForkReanchorMode);
     }
   }
 }

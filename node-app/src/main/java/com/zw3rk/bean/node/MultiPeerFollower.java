@@ -965,6 +965,47 @@ public final class MultiPeerFollower {
   private final double activeSlotsPerSecond;
 
   /**
+   * Fix 1 (adopt-side stale-own-fork re-anchor; RCA
+   * lode/research/consensus/2026-07-22-leios-sustained-load-tip-wedge.md §6): the current
+   * wall-clock slot source, used only to prove bean's tip is far behind wall-clock (a stale private
+   * fork). {@code () -> Long.MIN_VALUE} (default) = unknown ⇒ the escape never arms.
+   */
+  private final java.util.function.LongSupplier wallClockSlot;
+
+  /**
+   * Fix 1 rollout mode ({@code -Dcardano.bean.follow.staleForkReanchor}). OFF (default) = never
+   * re-anchor (byte-identical to today); MONITOR logs a would-re-anchor line; ENFORCE acts. Also
+   * gated on {@link MultiPeerSelection#abandonsOwnForkAtEqualHeight} — armed only on the no-relay
+   * multi-peer producer path (#171/#175), never a pure follower / relayed producer.
+   */
+  private final MultiPeerSelection.StaleForkReanchorMode staleForkReanchorMode;
+
+  /**
+   * Fix 1: how far behind wall-clock (in slots) bean's tip must be to prove a stale private fork. A
+   * documented multiple ({@code 3×}) of the forge-side {@link
+   * ForgeSyncGate#MAX_SLOTS_BEHIND_WALLCLOCK} (=90 ⇒ 270), chosen well ABOVE the worst-case healthy
+   * inter-block gap on a low-density net (leios/Musashi: f=0.05, 1 s slots ⇒ up to ~180 s between
+   * blocks, so a current head is legitimately ~180 slots behind wall-clock) yet far below a genuine
+   * multi-minute freeze (the RCA wedge sat 997 slots behind). Larger than the forge-side value
+   * because an adopt-side abandon discards bean's own higher chain — a strictly more consequential
+   * action than a skipped forge — so it demands stronger evidence bean is genuinely stuck, not
+   * merely mid-gap. This is the (b) gate of {@link MultiPeerSelection#staleForkReanchor}; (a)
+   * strictly-higher-fork + (c) 45 s drought + (d) fresher-final-slot candidate are the conjunctive
+   * companions that make it #175-safe.
+   */
+  static final long STALE_FORK_MAX_SLOTS_BEHIND_WALLCLOCK =
+      3 * ForgeSyncGate.MAX_SLOTS_BEHIND_WALLCLOCK;
+
+  /**
+   * Fix 1: the last wall-clock at which the stale-fork re-anchor fired (logged in MONITOR, acted in
+   * ENFORCE). Throttles the greppable line + the enforce attempt to once per drought window, so a
+   * MONITOR firing (which never resets the drought) cannot spam every 200 ms selection tick, and a
+   * failing ENFORCE fetch cannot thrash. Guarded by {@code selectionMonitor} (touched only inside
+   * {@code selectAndMaybeSwitch}).
+   */
+  private long lastStaleForkReanchorFireMillis;
+
+  /**
    * Adopt-stuck watch (opt-in, default OFF): when the adopt-stuck alarm fires, ALSO take a one-shot
    * {@link #forceReconnectAll()} — for the case it is a single genuinely-bad-serving peer rather
    * than a deterministic validation/codec reject. Bounded to at most one reconnect per {@link
@@ -1461,6 +1502,9 @@ public final class MultiPeerFollower {
     this.bigLedgerView = config.bigLedgerView();
     this.peerRank = config.peerRank();
     this.activeSlotsPerSecond = config.activeSlotsPerSecond();
+    // Fix 1 (adopt-side stale-own-fork re-anchor): the wall-clock source + rollout mode.
+    this.wallClockSlot = config.wallClockSlot();
+    this.staleForkReanchorMode = config.staleForkReanchorMode();
     this.adoptStuckReconnect = config.adoptStuckReconnect();
     // #23 liveness watch: the mempool-depth view (never busy by default ⇒ the watchdog is inert
     // unless wired) and the shared shed switch (null ⇒ alarm-and-gauge only, no shed action).
@@ -3871,7 +3915,13 @@ public final class MultiPeerFollower {
       bestCandidateViewCache = bestCandidateSnapshot(tips);
       Optional<String> winner = selection.bestPeer(ourTip, tips);
       if (winner.isEmpty()) {
-        return; // our chain is preferred
+        // Fix 1 (adopt-side fork-lock escape): bestPeer kept bean's own chain. On the leios
+        // producer
+        // path a strictly-HIGHER stale own-fork has no other escape (clause-1 needs the network to
+        // out-grow us by block-number — unbounded), so actively re-anchor to a fresher network
+        // candidate when the far-behind + drought + fresher-slot gate holds. Default OFF (no-op).
+        maybeReanchorStaleOwnFork(ourTip, tips);
+        return; // our chain is preferred (or the stale-fork re-anchor handled it)
       }
       // #184 (LF-3): prefer the operator-trusted seed's chain at an equal-height DIVERGENCE. When
       // the
@@ -4017,6 +4067,140 @@ public final class MultiPeerFollower {
                 });
       }
     }
+  }
+
+  /**
+   * Fix 1 (adopt-side fork-lock escape; RCA
+   * lode/research/consensus/2026-07-22-leios-sustained-load-tip-wedge.md §6). Called from {@link
+   * #selectAndMaybeSwitch} under {@code selectionMonitor} exactly when {@link
+   * MultiPeerSelection#bestPeer} kept bean's own chain. On the leios producer path bean can freeze
+   * on a strictly-HIGHER stale own-fork the network takes minutes-per-block to out-grow (the 17-min
+   * freeze the RCA root-caused); this converts that passive, unbounded reclaim into an active bound
+   * (~drought window) by re-anchoring to a fresher network candidate.
+   *
+   * <p>Delegates the decision to the pure {@link MultiPeerSelection#staleForkReanchor} (the
+   * conjunctive (a)-(d) gate). Gated OFF by default, and additionally only ever armed on the
+   * no-relay multi-peer PRODUCER path ({@link MultiPeerSelection#abandonsOwnForkAtEqualHeight}) —
+   * never a pure follower / relayed producer. In MONITOR it logs a would-re-anchor line but does
+   * NOT act; in ENFORCE it re-anchors. Any uncertain input (no delivery baseline / unknown clock) ⇒
+   * KEEP.
+   */
+  private void maybeReanchorStaleOwnFork(SelectView ourTip, Map<String, SelectView> tips) {
+    if (staleForkReanchorMode == MultiPeerSelection.StaleForkReanchorMode.OFF) {
+      return; // default: never — byte-identical to today
+    }
+    if (!selection.abandonsOwnForkAtEqualHeight()) {
+      return; // defense in depth: only the no-relay multi-peer producer path (#171/#175)
+    }
+    NetworkDeliveryStamp delivered = lastNetworkDelivery;
+    if (delivered == null) {
+      return; // no delivery baseline yet ⇒ drought uncertain ⇒ KEEP
+    }
+    long now = System.currentTimeMillis();
+    long droughtMillis = now - delivered.atMillis();
+    long wcSlot = wallClockSlot.getAsLong();
+    Optional<MultiPeerSelection.StaleForkReanchorDecision> decision =
+        selection.staleForkReanchor(
+            ourTip,
+            tips,
+            wcSlot,
+            STALE_FORK_MAX_SLOTS_BEHIND_WALLCLOCK,
+            droughtMillis,
+            STALL_DELIVERY_DROUGHT_MILLIS);
+    if (decision.isEmpty()) {
+      return; // not a stale higher own-fork (or a condition unmet/uncertain) ⇒ KEEP
+    }
+    MultiPeerSelection.StaleForkReanchorDecision d = decision.get();
+    // Throttle the greppable line + the enforce attempt to once per drought window: a MONITOR
+    // firing
+    // never resets the drought (so without this it would log every 200 ms tick), and a failing
+    // ENFORCE fetch must not thrash. The first fire is never throttled (field default 0).
+    if (now - lastStaleForkReanchorFireMillis < STALL_DELIVERY_DROUGHT_MILLIS) {
+      return;
+    }
+    lastStaleForkReanchorFireMillis = now;
+    boolean enforce = staleForkReanchorMode == MultiPeerSelection.StaleForkReanchorMode.ENFORCE;
+    System.err.printf(
+        "🚨 [multipeer] stale-fork-reanchor %s %s bean tip block %d slot %d (private fork) → peer"
+            + " %s candidate block %d slot %d — behind wall-clock %d slots, drought %ds%n",
+        enforce ? "ENFORCE" : "MONITOR",
+        enforce ? "re-anchoring" : "would re-anchor",
+        ourTip.blockNo(),
+        ourTip.slot(),
+        d.peer(),
+        d.candidate().blockNo(),
+        d.candidate().slot(),
+        d.wallClockGap(),
+        d.droughtMillis() / 1000);
+    if (enforce) {
+      reanchorStaleOwnForkTo(d.peer());
+    }
+  }
+
+  /**
+   * Fix 1 (ENFORCE action): re-anchor bean off its stale higher own-fork onto {@code peer}'s
+   * fresher network chain. A NORMAL reorg — the stale fork is far inside {@code k}, so the
+   * candidate's common ancestor is a stored block and {@code allowDeepRollback} stays false. The
+   * 2-arg {@link ChainDbReorgExecutor#executeReport(byte[], java.util.List)} uses a {@code () ->
+   * true} commit guard ON PURPOSE: the candidate is strictly SHORTER by block-number, so the
+   * FOLLOW-5 preferCandidate guard (correct for the normal longest-chain path) would refuse it —
+   * but here the conjunctive far-behind + drought + fresher-slot decision has already established
+   * bean's higher fork is a stale private fork to abandon. On SWITCHED it resets the
+   * delivery-drought clock (so the escape does not re-fire) and bumps the delivery epoch (so the
+   * forge veto's partition streak clears) and wakes the producer's late-spin. Called under {@code
+   * selectionMonitor}.
+   */
+  private void reanchorStaleOwnForkTo(String peer) {
+    CandidateFragment fragment = registry.fragment(peer).orElse(null);
+    PeerSession session = sessions.get(peer);
+    if (fragment == null || session == null) {
+      return; // the peer vanished between the decision and here — keep, retry next tick
+    }
+    CandidateFragment.Snapshot fragSnap = fragment.snapshot();
+    ChainDbReorgExecutor executor =
+        new ChainDbReorgExecutor(chainDb, coordinator, branchBuilderFor(session));
+    ChainDbReorgExecutor.ExecReport report =
+        executor.executeReport(fragSnap.anchorHash(), fragSnap.headers());
+    if (report.outcome() != ChainSelection.Outcome.SWITCHED) {
+      System.err.printf(
+          "[multipeer] stale-fork-reanchor ENFORCE could not adopt %s this tick (outcome=%s) —"
+              + " retrying next window%n",
+          peer, report.outcome());
+      return;
+    }
+    adopted++;
+    lastAdoptStuckOutcome = null;
+    observeAdoptedHeaderFormat(fragSnap.headers());
+    long adoptedRun = adopted;
+    chainDb
+        .tip()
+        .ifPresent(
+            t -> {
+              // This re-anchor IS a network delivery — restart the delivery-drought clock so the
+              // escape does not re-fire every tick, and bump the delivery epoch so the forge veto's
+              // partition-confirmation streak clears at once.
+              lastNetworkDelivery =
+                  new NetworkDeliveryStamp(System.currentTimeMillis(), t.blockNo());
+              networkDeliveryEpoch.incrementAndGet();
+              System.out.printf(
+                  "[multipeer] stale-fork-reanchor ENFORCE re-anchored via %s → tip block %d at"
+                      + " slot %d (run #%d)%n",
+                  peer, t.blockNo(), t.slotNo(), adoptedRun);
+              if (tipEvents != null) {
+                tipEvents.publish(
+                    new TipEvent(t.slotNo(), t.blockNo(), t.hash(), System.currentTimeMillis()));
+              }
+            });
+  }
+
+  /**
+   * Test seam (Fix 1): prime the network-delivery drought clock as if a peer-fetched adoption
+   * landed at {@code atMillis} on {@code tipBlockNo}, so a unit test can drive {@link
+   * #selectAndMaybeSwitch} with a deterministic drought age. Package-visible, test-only — the live
+   * path stamps this only on a genuine SWITCHED network delivery.
+   */
+  void primeDeliveryDroughtForTest(long atMillis, long tipBlockNo) {
+    lastNetworkDelivery = new NetworkDeliveryStamp(atMillis, tipBlockNo);
   }
 
   /**

@@ -17,6 +17,7 @@
 package com.zw3rk.bean.consensus;
 
 import java.util.Arrays;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.TreeMap;
@@ -84,6 +85,17 @@ public final class MultiPeerSelection {
   }
 
   /**
+   * #171/#175: whether this selection runs the no-relay multi-peer PRODUCER equal-height
+   * self-abandon (see the class doc). Exposed so the adopt-side stale-own-fork re-anchor (Fix 1,
+   * {@link #staleForkReanchor}) can be gated on the SAME producing path — it must never arm on a
+   * pure follower / a relayed producer (preview/preprod), which keep the strict VRF tiebreak they
+   * legitimately win.
+   */
+  public boolean abandonsOwnForkAtEqualHeight() {
+    return abandonOwnForkAtEqualHeight;
+  }
+
+  /**
    * The peer whose candidate tip is preferred over our chain and every other peer's, or empty when
    * our chain remains preferred. {@code candidateTips} maps a peer id to that peer's candidate tip.
    *
@@ -143,6 +155,111 @@ public final class MultiPeerSelection {
         && order.withinVrfWindow(ourTip, bestView)) {
       return Optional.of(bestCand);
     }
+    return Optional.empty();
+  }
+
+  // ============================================================ Fix 1: stale-own-fork adopt-side
+  //                                                              re-anchor (fork-lock escape)
+
+  /**
+   * Fix 1 (adopt-side fork-lock escape) rollout mode, from {@code
+   * -Dcardano.bean.follow.staleForkReanchor}. Mirrors the forge-side ahead-fork veto's
+   * OFF→MONITOR→ENFORCE staging (cf. {@code ForgeSyncGate.PartitionVetoMode} / {@code
+   * NodeConfig.ForgeVetoMode}):
+   *
+   * <ul>
+   *   <li><b>OFF</b> (default) — never re-anchor; byte-identical to today (a strictly-higher stale
+   *       own-fork is reclaimed only passively, when the network out-grows it by block-number — the
+   *       unbounded 17-min freeze the RCA root-caused).
+   *   <li><b>MONITOR</b> — evaluate the decision identically and LOG what it WOULD re-anchor to,
+   *       but do NOT act (soak-then-enforce: an operator verifies the would-re-anchor lines align
+   *       with real fork episodes before enforcing an adopt-path change).
+   *   <li><b>ENFORCE</b> — actively re-anchor bean off its stale higher own-fork onto the fresher
+   *       network candidate.
+   * </ul>
+   */
+  public enum StaleForkReanchorMode {
+    OFF,
+    MONITOR,
+    ENFORCE;
+
+    /**
+     * Parse {@code -Dcardano.bean.follow.staleForkReanchor}: {@code off|monitor|enforce}, plus the
+     * legacy boolean grammar ({@code true→ENFORCE}, {@code false→OFF}) for symmetry with the other
+     * rollout flags. Unset / blank / unknown ⇒ {@link #OFF} (the safe default — an
+     * un/mis-configured flag never changes adoption).
+     */
+    public static StaleForkReanchorMode parse(String raw) {
+      if (raw == null || raw.isBlank()) {
+        return OFF;
+      }
+      return switch (raw.trim().toLowerCase(Locale.ROOT)) {
+        case "off", "false" -> OFF;
+        case "monitor" -> MONITOR;
+        case "enforce", "true" -> ENFORCE;
+        default -> OFF;
+      };
+    }
+  }
+
+  /**
+   * Fix 1: the decided re-anchor — the peer whose fresher network chain bean should adopt off its
+   * stale higher own-fork, the candidate's {@link SelectView}, and the evidence (wall-clock gap in
+   * slots, drought age in millis) for the greppable monitor/enforce log line.
+   */
+  public record StaleForkReanchorDecision(
+      String peer, SelectView candidate, long wallClockGap, long droughtMillis) {}
+
+  /**
+   * Fix 1 (adopt-side escape from a strictly-higher stale own-fork; RCA
+   * lode/research/consensus/2026-07-22-leios-sustained-load-tip-wedge.md §6). The pure decision the
+   * follower consults when {@link #bestPeer} has declined every candidate (kept bean's own chain):
+   * is bean frozen on a private fork it must ACTIVELY abandon to a fresher network candidate,
+   * rather than wait — unbounded — for the sparse network to out-grow it by block-number?
+   *
+   * <p>This mirrors the forge-side {@code ForgeSyncGate.aheadOnPrivateFork} condition on the ADOPT
+   * path (the forge veto only stops bean <em>extending</em> the fork; it never triggers an
+   * adopt-side abandon). It fires only when <b>all</b> hold — the conjunction is what makes it
+   * strictly narrower than the {@code #171} equal-height abandon and #175-safe (never a stale
+   * sibling, never first-seen churn, never near the tip):
+   *
+   * <ul>
+   *   <li><b>(a)</b> bean's tip is a strictly-higher private fork — its block number strictly
+   *       exceeds the strict-best fetchable candidate's, so {@link #bestPeer} clause-1 (longest
+   *       chain) and clause-2 (equal-height abandon) both already declined. An equal-height sibling
+   *       is handled there, not here.
+   *   <li><b>(b)</b> bean is provably far behind wall-clock — its tip slot trails {@code
+   *       wallClockSlot} by ≥ {@code maxSlotsBehindWallClock}. An unknown clock ({@code < 0}) ⇒
+   *       keep.
+   *   <li><b>(c)</b> a sustained delivery-drought — no network-delivered block for ≥ {@code
+   *       droughtWindowMillis} ({@code droughtMillis} measured from the last peer-fetched adoption,
+   *       never a self-forge).
+   *   <li><b>(d)</b> the strict-best candidate has a FRESHER final slot than bean's tip — real
+   *       recent network activity to re-anchor onto, not another stale sibling.
+   * </ul>
+   *
+   * <p>Any unmet / uncertain condition ⇒ {@link Optional#empty()} (KEEP — the safe current
+   * behaviour). The candidate's common ancestor is stored (the fork is far inside {@code k}), so
+   * the follower re-anchors with a normal reorg — exactly the passive {@code depth=394} recovery
+   * the RCA observed, triggered actively instead of waited on. Pure over its inputs, so the exact
+   * predicate is unit-testable with no live net.
+   *
+   * @param ourTip bean's adopted tip view
+   * @param candidateTips the per-peer candidate tips (peer id → tip view)
+   * @param wallClockSlot the current wall-clock slot, or {@code < 0} if unknown (⇒ never re-anchor)
+   * @param maxSlotsBehindWallClock the (b) threshold — how far behind wall-clock proves a stale
+   *     fork
+   * @param droughtMillis the network-delivery drought age (now − last peer-fetched adoption)
+   * @param droughtWindowMillis the (c) threshold — the sustained-drought window
+   */
+  public Optional<StaleForkReanchorDecision> staleForkReanchor(
+      SelectView ourTip,
+      Map<String, SelectView> candidateTips,
+      long wallClockSlot,
+      long maxSlotsBehindWallClock,
+      long droughtMillis,
+      long droughtWindowMillis) {
+    // STUB (RED): the real conjunctive (a)-(d) decision lands in the GREEN step.
     return Optional.empty();
   }
 
