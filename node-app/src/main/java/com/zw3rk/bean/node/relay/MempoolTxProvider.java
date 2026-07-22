@@ -126,7 +126,14 @@ public final class MempoolTxProvider implements TxProvider {
     boolean relaxedLocalOnly = requireFullValidation && !mempool.isFullValidationEnabled();
     // fromIndex (the consumer's positional cursor) is intentionally ignored — see the class doc: we
     // de-duplicate by txid so a drain cannot make us skip a freshly-submitted tx.
-    List<Mempool.Tx> snapshot = mempool.snapshot();
+    //
+    // Piece C (lode/plan/leios-adopt-throughput-under-load.md §"serve N2N TxSubmission2 from the
+    // lock-free snapshot"): read the lock-free serveSnapshot() (Mempool's T22 copy-on-write view),
+    // NOT the synchronized snapshot() — under a large mempool the adopt-path revalidate holds the
+    // mempool monitor for an O(mempool) rescan (RCA §1.1/§1.2), and every serve round used to queue
+    // behind it. serveSnapshot() is at most one committed mutation behind snapshot() — the same
+    // harmless staleness contract forgeSnapshot() already documents for the block forge.
+    List<Mempool.Tx> snapshot = mempool.serveSnapshot();
     List<Entry> out = new ArrayList<>();
     // DIFF-7 (#PERF-10): the txids LIVE in this snapshot. We retain `announced` to exactly this set
     // at the end of the round, so the dedup memory stays O(mempool size) instead of accumulating
@@ -145,7 +152,8 @@ public final class MempoolTxProvider implements TxProvider {
       if (out.size() >= max || announced.contains(key)) {
         continue;
       }
-      if (relaxedLocalOnly && !mempool.isLocalOrigin(txId)) {
+      // Piece C: the lock-free counterpart of isLocalOrigin(byte[]) — never blocks on the monitor.
+      if (relaxedLocalOnly && !mempool.isLocalOriginLockFree(txId)) {
         withheld++; // relayed tx in a relaxed mempool — not safe to re-diffuse
         continue;
       }

@@ -480,6 +480,20 @@ public final class Mempool {
   private volatile long cachedSnapshotVersion =
       -1; // contentVersion the cache reflects (-1 => none)
 
+  /**
+   * Piece C (lode/plan/leios-adopt-throughput-under-load.md §"serve N2N TxSubmission2 from the
+   * lock-free snapshot"): a lock-free mirror of {@link #localOriginIds}, published copy-on-write in
+   * lockstep with {@link #cachedSnapshot} by {@link #refreshForgeSnapshot()} — same guard, same
+   * writers, so the two are always mutually consistent (both reflect the exact same committed
+   * mutation). Read by {@link #isLocalOriginLockFree(byte[])}, the N2N serve path's anti-spam
+   * origin check ({@code MempoolTxProvider.entriesFrom}'s {@code relaxedLocalOnly} gate), so
+   * serving never blocks behind — and never contends with — the adopt-path revalidate ({@code
+   * MempoolPruneBlockSink.endReorgBatch} → {@link #pruneConfirmed}) holding the monitor for an
+   * {@code O(mempool)} rescan under a large mempool (RCA §1.2). At most one committed mutation
+   * behind {@link #isLocalOrigin(byte[])}, exactly the {@link #forgeSnapshot()} staleness contract.
+   */
+  private volatile Set<String> cachedLocalOriginIds = Set.of();
+
   // LF-7 (#186): true only while a rebuild (revalidate/setFullValidation) re-adds survivors, so
   // store() suppresses its per-tx INSERT trace (a single summary line is emitted instead). Under
   // the
@@ -1679,6 +1693,19 @@ public final class Mempool {
   }
 
   /**
+   * Piece C (lode/plan/leios-adopt-throughput-under-load.md): the N2N {@code TxSubmission2} serve
+   * path's <b>lock-free</b> counterpart of {@link #snapshot()} ({@code
+   * MempoolTxProvider.entriesFrom}). Identical contract to {@link #forgeSnapshot()} — same {@code
+   * volatile} field, same "at most one committed mutation behind" staleness, same never-blocks-on-
+   * a-writer guarantee — named distinctly for call-site clarity (serve vs. forge are different
+   * readers of the same published view). Serving a one-mutation-stale tx list is harmless: a peer
+   * simply re-pulls the freshly-admitted/dropped tx on its next round.
+   */
+  public List<Tx> serveSnapshot() {
+    return cachedSnapshot; // single volatile read; immutable; no lock — see forgeSnapshot()
+  }
+
+  /**
    * T22: republish {@link #cachedSnapshot} for the lock-free {@link #forgeSnapshot()} reader, as a
    * fresh immutable copy of the held set. Called under the monitor at the end of every mutating
    * operation. Guarded on {@link #contentVersion}: a call after a no-op (a rejected admit, an empty
@@ -1692,6 +1719,9 @@ public final class Mempool {
       return; // held set unchanged since the last publish — nothing to copy
     }
     cachedSnapshot = List.copyOf(accepted.values());
+    // Piece C: republish the local-origin mirror in the SAME guarded call, so a lock-free reader
+    // can never observe cachedSnapshot and cachedLocalOriginIds from two different mutations.
+    cachedLocalOriginIds = Set.copyOf(localOriginIds);
     cachedSnapshotVersion = contentVersion;
   }
 
@@ -2086,6 +2116,17 @@ public final class Mempool {
    */
   public synchronized boolean isLocalOrigin(byte[] txId) {
     return localOriginIds.contains(HEX.formatHex(txId));
+  }
+
+  /**
+   * Piece C: the N2N serve path's <b>lock-free</b> counterpart of {@link #isLocalOrigin(byte[])},
+   * reading the {@link #cachedLocalOriginIds} mirror published alongside {@link #cachedSnapshot} —
+   * see {@link #serveSnapshot()}. Never takes the monitor, so the anti-spam {@code
+   * relaxedLocalOnly} gate ({@code MempoolTxProvider.entriesFrom}) can never queue behind the
+   * adopt-path revalidate.
+   */
+  public boolean isLocalOriginLockFree(byte[] txId) {
+    return cachedLocalOriginIds.contains(HEX.formatHex(txId));
   }
 
   private void trace(String message) {
