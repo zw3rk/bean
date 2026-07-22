@@ -676,14 +676,14 @@ dep-direction-check: ## 🔒 ADR-0009: module deps flow downward; ledger-conway 
 helidon-confined-check: ## 🔒 Helidon web dep stays confined to bean-index (Step 3 transport)
 	$(NIX) bash scripts/check-helidon-confined.sh
 
-nul-bytes-check: ## 🔒 RELAY-11: no raw NUL (0x00) byte in any tracked *.java source (grep/ripgrep skip a NUL-bearing file as binary)
+nul-bytes-check: ## 🔒 RELAY-11: no raw NUL (0x00) byte in tracked text sources (*.java, Makefile, *.mk, *.kts, *.sh — grep/ripgrep skip a NUL-bearing file as binary)
 	$(NIX) bash scripts/check-no-nul-bytes.sh
 
 # RELAY-11: nul-bytes-check is a verify-rules prerequisite (below), now that the 4 pre-existing
 # tracked files that carried a raw NUL inside a Java string/char literal (a delimiter in
 # Cip26TokenRegistrySource / ProducerService, and NUL-handling tests in JsonTest /
 # IndexSegmentProperties) — the exact RELAY-11 grep-invisibility class TipWavefront had (3d6db51bc).
-# Escape those to `\0` / ` ` (byte-identical at runtime, keeps the file text/grep-visible), then
+# Escape those to `\0` / `\u0000` (byte-identical at runtime, keeps the file text/grep-visible), then
 # and `nul-bytes-check` is wired into the verify-rules chain below, enforcing it fleet-wide.
 
 relay-proxy-proto-check: ## 🔒 RELAY-9: relay fly.toml proxy_proto handlers ⇄ <NET>_PROXY_PROTO env stay in lock-step

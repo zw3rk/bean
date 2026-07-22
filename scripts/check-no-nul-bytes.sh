@@ -26,11 +26,15 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-# File list: explicit args (test seam) or every tracked Java source.
+# File list: explicit args (test seam) or every tracked text-source file where a 0x00 byte is never
+# legitimate — Java sources PLUS the build/workflow text files (Makefile, *.mk, *.kts, *.sh). The
+# Makefile earned its place: a stray NUL in a comment made grep/ripgrep treat the whole file as
+# binary, silently blanking `make help`'s self-documenting listing for *every* target until it was
+# found and stripped. Same grep-invisibility class as the original TipWavefront.java NUL.
 if [ "$#" -gt 0 ]; then
   files=("$@")
 else
-  mapfile -t files < <(git ls-files '*.java')
+  mapfile -t files < <(git ls-files '*.java' 'Makefile' '*.mk' '*.kts' '*.sh')
 fi
 
 fail=0
@@ -48,8 +52,9 @@ for f in "${files[@]}"; do
 done
 
 if [ "$fail" -ne 0 ]; then
-  printf '\033[31m✗ raw NUL byte(s) in tracked Java source (RELAY-11)\033[0m\n'
-  printf '   Java source is text — a 0x00 byte means a corrupt merge/editor write. Strip it and re-commit.\n'
+  printf '\033[31m✗ raw NUL byte(s) in a tracked text source (RELAY-11)\033[0m\n'
+  printf '   These files are text — a 0x00 byte means a corrupt merge/editor write (and hides the\n'
+  printf '   file from grep/make help). Strip it and re-commit.\n'
   exit 1
 fi
-printf '\033[32m✓\033[0m no raw NUL bytes in %d tracked *.java file(s)\n' "${#files[@]}"
+printf '\033[32m✓\033[0m no raw NUL bytes in %d tracked text-source file(s)\n' "${#files[@]}"
