@@ -17,6 +17,13 @@
 package com.zw3rk.bean.node.relay;
 
 import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.node.forkoracle.BranchInfo;
+import com.zw3rk.bean.node.forkoracle.ChainDag;
+import com.zw3rk.bean.node.forkoracle.ChainSnapshot;
+import com.zw3rk.bean.node.forkoracle.Divergence;
+import com.zw3rk.bean.node.forkoracle.DivergenceAnalyzer;
+import com.zw3rk.bean.node.forkoracle.SentryChainClient;
+import com.zw3rk.bean.node.forkoracle.SentryChainException;
 import com.zw3rk.bean.node.relay.RelayFleetHealthMain.Fork;
 import com.zw3rk.bean.node.relay.RelayFleetHealthMain.HealthRow;
 import com.zw3rk.bean.node.relay.RelayFleetHealthMain.Target;
@@ -24,22 +31,34 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Optional;
+import java.util.stream.Collectors;
 
 /**
- * An ACTIVE, self-contained network-fork CLI: {@code fork-scan} polls an arbitrary set of nodes and
- * reports same-height/different-hash forks across them; {@code am-i-forked} answers the sharper
- * question a block producer's operator actually needs — is <em>our</em> producer's tip on the
- * branch the wider network holds, or is it forging ahead on a private fork (the leios-512 signature
- * — {@code lode/handoff/} / the AHEAD-on-a-private-fork RCA)?
+ * A network-fork CLI with three subcommands. Two are ACTIVE (poll live nodes over N2N, no external
+ * dependency): {@code fork-scan} polls an arbitrary set of nodes and reports same-height/
+ * different-hash forks across them; {@code am-i-forked} answers the sharper question a block
+ * producer's operator actually needs — is <em>our</em> producer's tip on the branch the wider
+ * network holds, or is it forging ahead on a private fork (the leios-512 signature — {@code
+ * lode/handoff/} / the AHEAD-on-a-private-fork RCA)? The third, {@code diverge}, is PASSIVE — it
+ * fetches the sentry fleet's {@code /v1/chain} fork-oracle window ({@link SentryChainClient}) and
+ * answers the question {@code am-i-forked}'s BEHIND verdict explicitly defers: WHERE two competing
+ * tips split from a common ancestor, and WHY (a same-slot VRF collision vs a propagation/height
+ * race) — see {@link DivergenceAnalyzer#analyze}. A wire-only ancestor walk isn't possible ({@code
+ * lode/plan/network-fork-visibility-and-adoption.md}'s Phase 2 scoping finding: {@code Point} has
+ * no hash-only fetch), which is exactly why {@code diverge} needs the passive oracle instead.
  *
- * <p>Both subcommands are a thin CLI shell around code that already exists and is already tested:
- * the transport + TSV-free probe is {@link RelayFleetHealthMain#probe} (handshake + one ChainSync
- * {@code findIntersect}, called with {@link Point#ORIGIN} so only the peer's own served tip is
- * learned — no intersect-based lag computation is needed here), and the same-height/different-hash
- * grouping is {@link RelayFleetHealthMain#detectForks} + {@link
+ * <p>{@code fork-scan}/{@code am-i-forked} are a thin CLI shell around code that already exists and
+ * is already tested: the transport + TSV-free probe is {@link RelayFleetHealthMain#probe}
+ * (handshake + one ChainSync {@code findIntersect}, called with {@link Point#ORIGIN} so only the
+ * peer's own served tip is learned — no intersect-based lag computation is needed here), and the
+ * same-height/different-hash grouping is {@link RelayFleetHealthMain#detectForks} + {@link
  * RelayFleetHealthMain#renderForkSection}. This class adds only: CLI parsing, a compact per-target
  * table, and the {@link #classifyProducer} verdict that turns a producer probe + a set of reference
- * probes into one of five plain-English answers.
+ * probes into one of five plain-English answers. {@code diverge} is likewise a thin CLI shell
+ * around {@link DivergenceAnalyzer#analyze}/{@link DivergenceAnalyzer#analyzeAll} (both pure,
+ * unit-tested in {@code DivergenceAnalyzerTest} without touching the network) — this class adds
+ * only: CLI parsing, the {@link SentryChainClient} fetch, and human-readable rendering.
  *
  * <p>Each probed target is given its own {@code region} label ({@code <tag>:<host>:<port>}, where
  * {@code <tag>} is {@code --region} or the literal role for the producer) rather than the uniform
@@ -54,8 +73,18 @@ public final class NetworkForkMain {
   /** The default per-probe timeout ({@code --timeout <ms>}), matching a quick interactive scan. */
   private static final long DEFAULT_TIMEOUT_MILLIS = 4000L;
 
+  /** {@code diverge}'s default {@code /v1/chain} window, matching {@code fork-scan}'s quickness. */
+  private static final int DEFAULT_DIVERGE_MINUTES = 30;
+
   private static final int UNKNOWN_EXIT_CODE = 1;
   private static final int USAGE_EXIT_CODE = 2;
+
+  /**
+   * {@code diverge} exits 1 on a fetch/parse failure ({@link SentryChainException}) — same code as
+   * {@link #UNKNOWN_EXIT_CODE} (an unusable answer either way), named separately since the two
+   * subcommands' failure conditions are unrelated.
+   */
+  private static final int FETCH_ERROR_EXIT_CODE = 1;
 
   // --- am-i-forked verdict ------------------------------------------------------
 
@@ -205,6 +234,7 @@ public final class NetworkForkMain {
         switch (args[0]) {
           case "fork-scan" -> runForkScan(rest);
           case "am-i-forked" -> runAmIForked(rest);
+          case "diverge" -> runDiverge(rest);
           default -> {
             printUsage();
             yield USAGE_EXIT_CODE;
@@ -220,6 +250,9 @@ public final class NetworkForkMain {
     System.err.println(
         "       NetworkForkMain am-i-forked --producer <net:host:port:magic> [--timeout <ms>]"
             + " [--region <label>] <ref-target> …");
+    System.err.println(
+        "       NetworkForkMain diverge --net <net> [--minutes <1..360>] [--a <hashA> --b <hashB>]"
+            + " [--api-base <url>] [--auth <basic>]");
   }
 
   /** {@code fork-scan <target>...} — probe every target, print the table, then the fork section. */
@@ -294,6 +327,160 @@ public final class NetworkForkMain {
       case AGREED, BEHIND -> 0;
       case FORKED, AHEAD -> RelayFleetHealthMain.FORK_EXIT_CODE;
       case UNKNOWN -> UNKNOWN_EXIT_CODE;
+    };
+  }
+
+  /**
+   * {@code diverge --net <net> [--minutes <1..360>] [--a <hashA> --b <hashB>] [--api-base <url>]
+   * [--auth <basic>]} — fetch the passive fork oracle's window and report WHERE two branches split
+   * and WHY. Explicit mode ({@code --a}/{@code --b} both given) analyses that one pair; auto mode
+   * (neither given) scans the whole window via {@link DivergenceAnalyzer#analyzeAll}. {@code
+   * diverge} is a report, not a gate — it always exits 0 on a successful fetch, whether or not a
+   * divergence was found, so it composes with a script that just wants the printed evidence.
+   */
+  private static int runDiverge(String[] args) {
+    String net = null;
+    int minutes = DEFAULT_DIVERGE_MINUTES;
+    String hashA = null;
+    String hashB = null;
+    String apiBase = null;
+    String auth = null;
+
+    for (int i = 0; i < args.length; i++) {
+      switch (args[i]) {
+        case "--net" -> net = args[++i];
+        case "--minutes" -> minutes = Integer.parseInt(args[++i]);
+        case "--a" -> hashA = args[++i];
+        case "--b" -> hashB = args[++i];
+        case "--api-base" -> apiBase = args[++i];
+        case "--auth" -> auth = args[++i];
+        default -> {
+          System.err.println("diverge: unrecognized argument '" + args[i] + "'");
+          return USAGE_EXIT_CODE;
+        }
+      }
+    }
+    if (net == null || (hashA == null) != (hashB == null)) {
+      System.err.println(
+          "usage: diverge --net <net> [--minutes <1..360>] [--a <hashA> --b <hashB>]"
+              + " [--api-base <url>] [--auth <basic>]");
+      return USAGE_EXIT_CODE;
+    }
+
+    SentryChainClient client = buildChainClient(apiBase, auth);
+    ChainSnapshot snapshot;
+    try {
+      snapshot = client.fetch(net, minutes);
+    } catch (SentryChainException e) {
+      System.err.println(
+          "diverge: failed to fetch /v1/chain for network=" + net + ": " + e.getMessage());
+      return FETCH_ERROR_EXIT_CODE;
+    }
+    ChainDag dag = ChainDag.of(snapshot.blocks());
+
+    if (hashA != null) {
+      Optional<Divergence> divergence = DivergenceAnalyzer.analyze(dag, hashA, hashB);
+      if (divergence.isEmpty()) {
+        System.out.println(
+            "no common ancestor within the last "
+                + minutes
+                + " minutes for "
+                + shortHash(hashA)
+                + " vs "
+                + shortHash(hashB));
+        return 0;
+      }
+      System.out.print(renderDivergence(divergence.orElseThrow()));
+      return 0;
+    }
+
+    List<Divergence> divergences = DivergenceAnalyzer.analyzeAll(dag, snapshot.blocks());
+    if (divergences.isEmpty()) {
+      System.out.println(
+          "no forks in the last " + minutes + " minutes (all observed blocks on one spine)");
+      return 0;
+    }
+    for (Divergence d : divergences) {
+      System.out.print(renderDivergence(d));
+    }
+    return 0;
+  }
+
+  /**
+   * Builds a {@link SentryChainClient} for {@code diverge}: {@code apiBase}/{@code auth} override
+   * {@link SentryChainClient#DEFAULT_BASE_URL}/the env-or-default auth header when non-null,
+   * mirroring {@link SentryChainClient#defaults()}'s own env fallback so an operator can override
+   * just one of the two without losing the other's default.
+   */
+  private static SentryChainClient buildChainClient(String apiBase, String auth) {
+    String baseUrl = apiBase != null ? apiBase : SentryChainClient.DEFAULT_BASE_URL;
+    String authHeader = auth;
+    if (authHeader == null) {
+      String env = System.getenv(SentryChainClient.AUTH_ENV_VAR);
+      authHeader = (env == null || env.isBlank()) ? SentryChainClient.DEFAULT_AUTH_HEADER : env;
+    }
+    return new SentryChainClient(baseUrl, authHeader, SentryChainClient.jdkTransport());
+  }
+
+  /**
+   * Renders one {@link Divergence}: the fork point, then each branch (tip, length, issuing pools,
+   * total body size, first post-anchor slot), then the {@link BattleKind} verdict line.
+   */
+  private static String renderDivergence(Divergence d) {
+    StringBuilder sb = new StringBuilder();
+    sb.append("⑂ fork point: block ")
+        .append(d.anchorBlockNo())
+        .append(" slot ")
+        .append(d.anchorSlot())
+        .append(" (")
+        .append(shortHash(d.anchorHash()))
+        .append(")\n");
+    sb.append(renderBranch("A", d.branchA()));
+    sb.append(renderBranch("B", d.branchB()));
+    sb.append(renderBattleLine(d)).append('\n');
+    return sb.toString();
+  }
+
+  private static String renderBranch(String label, BranchInfo b) {
+    String pools =
+        b.poolIds().stream().map(NetworkForkMain::shortHash).collect(Collectors.joining(", "));
+    return "  branch "
+        + label
+        + ": tip "
+        + shortHash(b.tipHash())
+        + " (block "
+        + b.tipBlockNo()
+        + ") · len "
+        + b.lengthFromAnchor()
+        + " · pools ["
+        + pools
+        + "] · size "
+        + b.totalBodySize()
+        + "B · first slot "
+        + (b.firstSlotAfterAnchor() < 0 ? "-" : Long.toString(b.firstSlotAfterAnchor()))
+        + "\n";
+  }
+
+  private static String renderBattleLine(Divergence d) {
+    return switch (d.battle()) {
+      case SLOT_BATTLE ->
+          "  ⚔ SLOT_BATTLE at slot "
+              + d.branchA().firstSlotAfterAnchor()
+              + ": pool "
+              + shortHash(d.branchA().poolIds().get(0))
+              + " vs "
+              + shortHash(d.branchB().poolIds().get(0));
+      case HEIGHT_RACE -> {
+        int diff = d.branchA().lengthFromAnchor() - d.branchB().lengthFromAnchor();
+        yield diff == 0
+            ? "  → HEIGHT_RACE: branches are equal length ("
+                + d.branchA().lengthFromAnchor()
+                + " blocks each)"
+            : diff > 0
+                ? "  → HEIGHT_RACE: branch A leads by " + diff + " blocks"
+                : "  → HEIGHT_RACE: branch B leads by " + (-diff) + " blocks";
+      }
+      case UNKNOWN -> "  ? UNKNOWN — one branch has no block after the fork point";
     };
   }
 
