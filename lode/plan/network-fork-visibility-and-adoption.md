@@ -168,6 +168,61 @@ PDF then draws **both** its timing (diffusion/wavefront — already sentry-sourc
 
 ---
 
+## Phase 3 — implementation architecture (verified against the live API + existing code)
+
+**Data path (decided).** CF worker `GET https://sentry-api.kalxas.com/v1/chain?network=<net>&minutes=<1..360>`,
+HTTP Basic `kalxas:beta` (a beta-gate literal, overridable via env `SENTRY_API_BASIC_AUTH`). ClickHouse-direct
+is *design-blocked* from a laptop (CF-egress allow-list + an undistributed `sentry_ro` secret,
+[ADR-0036]; `lode/plan/kalxas-infra-hardening-blueprint.md` A1) — reserved as a Box-A escape hatch only.
+Verified live response: `{network, settle_depth:int, blocks:[{block_hash, prev_hash, slot_no, block_no,
+pool_id, first_seen_ns, sensors, body_size, ticker, pool_name}], forks:[{fork_anchor, branch_tip,
+role}]}`. **`slot_no`/`block_no`/`first_seen_ns` are JSON strings** (u64 past JS safe-int). The 200
+micro-forks/20min in preview `forks[]` are normal Praos short-fork churn — the canonical signal is the
+`blocks[]` prev-hash DAG, not `forks[]`.
+
+**Foundation (`com.zw3rk.bean.node.forkoracle`) — shared by both consumers.**
+- `SentryChainClient.fetch(net, minutes) → ChainSnapshot` — `java.net.http` behind a `Transport` seam
+  (test-injectable, mirroring `ForgeAdoptionOracle.jdkTransport`); parse with `bean-commons`
+  `BoundedJson` (purpose-built for untrusted network JSON; adds a rank-0 dep edge node-app→bean-commons).
+- `ChainDag.of(blocks)` — pure: `bestTip()` (max blockNo), `canonicalSpine()` (walk back via `prev_hash`),
+  `onSpine(hash)`, `commonAncestor(a,b)`. Bounded to the fetched window.
+
+**Consumer 1 — `diverge` (the "where + why"), a `NetworkForkMain` subcommand.** Fetch `/v1/chain`, take
+two competing tips (from `fork-scan`/`am-i-forked` output, or auto-detected from `forks[]`/off-spine
+blocks), `commonAncestor` → the fork point (slot/height), then annotate **each branch** from the DAG:
+length, tip, **issuing pools** (`pool_id` → `scripts/pool-tickers.csv` 16-hex-prefix join, already done
+by `forge-plots.R:211-222`), **body sizes**, and **slot-battle vs height-battle** (compare the two blocks
+right after the ancestor: equal slot = slot battle; adjacent = propagation/height race). Header-level
+"why" for free — full tx content would need a `BlockFetch`, out of scope.
+
+**Consumer 2 — `SentryAdoptionOracle` (the payoff).** Implements the EXISTING
+`ForgeAdoptionOracle.verdict(long blockNo, String forgedHashHex) → AdoptionStatus`
+(`node-app/.../forge/ForgeAdoptionOracle.java:64-71`), a peer of `KoiosAdoptionOracle`/`KleioScanAdoptionOracle`.
+It does NOT fit the per-block-HTTP `HttpAdoptionOracle` shape (one request per block) — instead it fetches
+`/v1/chain` ONCE per network (short cache), builds a `ChainDag`, and answers many blocks locally. **Verdict
+rule — respecting `AdoptionStatus`'s asymmetric fail-soft contract (`AdoptionStatus.java:19-45`: ORPHANED
+only on an authoritative "not on chain"; every ambiguity → UNKNOWN, never a false orphan):**
+- H on `canonicalSpine()` AND `bestBlockNo − blockNo ≥ settle_depth` → **ADOPTED**.
+- H present in the window, NOT on the spine, a sibling at its height IS on the spine, AND settled →
+  **ORPHANED** (+ attribute the winning sibling's `pool_id` → the "why").
+- H present but `bestBlockNo − blockNo < settle_depth` (not yet settled) → **UNKNOWN** (pending).
+- H **absent** from the window → **UNKNOWN** — a passive sentry "never seen" is NOT Koios's authoritative
+  global "not on chain", so mapping it to ORPHANED would violate the contract. (Window is 6h; that covers
+  the forge→verdict latency. A 14-day reach would need a new `/v1/block-verdict` CF endpoint — deferred.)
+
+**Shadow-run wiring (non-disruptive).** A `SentryAdoptionMain` mirroring `ForgeAdoptionAuthoritativeMain`:
+same `forge-metrics-<net>.csv` input (our forged `slot,block_no,hash`), same `ForgeAdoptionAuthoritative.refresh`
+merge + two-strike-ORPHANED guard, same `AuthoritativeVerdictCsv` schema (`block_no,hash,status,checked_at`),
+but writes a SEPARATE `forge-adoption-sentry-<net>.csv` next to (never overwriting)
+`forge-adoption-authoritative-<net>.csv`. New gradle task `:node-app:forgeAdoptionSentry`; hook into
+`scripts/regen-forge-pdfs.sh` alongside the existing `:262-274` call. Diff the two CSVs offline over ≥1
+forged-block epoch before `forge-plots.R forge_load_authoritative()` is ever pointed at the sentry file.
+
+**Build order:** foundation first (Impl-A), then `diverge` (Impl-B) + `SentryAdoptionOracle` (Impl-C) in
+parallel — B edits `NetworkForkMain`, C adds `forge/*` + the gradle task + the regen hook (disjoint files).
+
+---
+
 ## Sequencing & gates
 
 1. **Phase 1 (#1, #2)** — DONE, on master (`df23b4bdb`, `36ec9e009`). No rollout risk (observability
