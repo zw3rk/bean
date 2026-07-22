@@ -150,18 +150,32 @@ Usage:
 flood --socket <p> --magic <n> --skey <payment.skey>
       --addr <self> --rate <txPerSec> --duration <seconds>
       [--amount <lovelace>] [--fee <lovelace>]
+      [--roll-forward] [--chains <n>] [--independent]
 ```
 
 - `--rate <txPerSec>` — target sustained submit rate; may be fractional (e.g.
   `--rate 0.5` for one tx every two seconds).
 - `--duration <seconds>` — how long to run.
-- `--amount <lovelace>` — self-payment per tx (default 2000000 = 2 ADA).
+- `--amount <lovelace>` — self-payment per tx (default 2000000 = 2 ADA);
+  ignored by `--roll-forward` and `--independent` (both below).
 - `--fee <lovelace>` — manual override, applied to every hop; omit for
   **auto-fee** (P1-b, same fixpoint `send`/`braid` use — the exact fee from
   the node's live `minFeeA`/`minFeeB`, computed per hop since each hop's real
   signed size can differ slightly). A manual `--fee` never touches the node's
   protocol-parameters query — it works even when the node doesn't answer
   `GetCurrentPParams`.
+- `--roll-forward` — non-siphoning fuel mode: each hop is a single-input,
+  single-output self-send (`prev -> prev - fee`), so the fuel burned per hop
+  is the fee ONLY, turning the buildable backlog from `balance/(amount+fee)`
+  into `balance/fee`.
+- `--chains <n>` — run N concurrent **forward chains**, seeded from the N
+  largest UTxOs at `--addr`, each on its own N2C connection + virtual thread
+  (fewer are used, and it's logged, if `--addr` doesn't have N UTxOs).
+  `--rate` is the PER-CHAIN target; counters aggregate into one combined
+  progress + final summary. Default 1 (the original single-chain shape). With
+  `--independent` (below), `--chains` means something different — see there.
+- `--independent` — each hop spends a **distinct, pre-existing** UTxO at
+  `--addr` instead of the previous hop's own output (see below).
 
 **Pacing.** Each hop's window is `1000 / rate` ms; after a successful submit,
 `flood` sleeps out the remainder of that window. If building + submitting a
@@ -234,6 +248,70 @@ Watch the node log for `⚒️ block N carried M tx(s)` climbing steadily across
 the run, and cross-check the achieved rate in the final summary against the
 target — a sustained shortfall points at node/relay backpressure, not
 `flood` itself (it never banks/bursts to compensate).
+
+### --independent — mutually-independent txs (P3, no forward-chain)
+
+See `lode/research/consensus/2026-07-22-leios-sustained-load-tip-wedge.md` §5
+(hypothesis H4) for why this mode exists: the deep self-chain `--chains`
+builds (`tx_n` spends `tx_{n-1}`'s own output) drains slowly once forging
+resumes, because each tx must wait for its parent to land first — an
+adversarial drain-throttle that the tip-wedge RCA suspected was hiding a
+genuine fork-lock bug. `--independent` builds the opposite shape: every hop
+spends a **distinct, pre-existing** UTxO at `--addr`, never a prior hop's own
+output, so submitted txs have **no producer-order dependency on each other** —
+a producer can forge them in any order the instant they're all in the
+mempool.
+
+Mechanically: `--independent` always uses `--roll-forward`'s single-input,
+single-output self-send shape (`--amount` ignored) — combining the two flags
+outright is a **usage error** (exit 1), since independent mode already
+implies that shape and there is no sensible way to also chain. The
+sustainable tx count is bounded by the number of spendable UTxOs at `--addr`,
+**not** balance/fee — logged up front:
+
+```
+independent: 1500 spendable UTxO(s) at addr_test1... -> up to 1500 tx(s)
+```
+
+`--chains N` composes with `--independent`, but means something different
+than in chained mode: instead of seeding N chains from the N largest UTxOs,
+the **whole** UTxO set is round-robin **partitioned** across N workers (one
+N2C connection + virtual thread each, same concurrency model as chained
+`--chains`), so no two workers are ever handed the same UTxO — no
+cross-worker double-spend is possible **by construction**, not just by
+self-healing recovery (contrast the chained multi-chain path, whose recovery
+re-query can in principle race another chain's frontier — see the code
+comment in `FloodRunner`). Exhausting a worker's slice (initially, or via a
+reject-triggered recovery re-query that comes back empty) stops that worker
+cleanly — the same `UTxO exhausted` end state as the chained modes.
+
+A prerequisite most addresses won't already meet: `--independent` needs the
+UTxO set to actually **be** fragmented into many small UTxOs (a wallet with
+one large UTxO gives you exactly one independent tx). Either point it at an
+address the fragmented-wallet tooling already split, or pre-split with a
+`--chains`-chained `flood --roll-forward` run first (its N forward chains
+each leave one UTxO per hop — run it to completion, then re-run with
+`--independent` against the same `--addr`).
+
+Example — partition ~1500 UTxOs across 8 independent workers, 2 tx/s each
+(≈16 tx/s aggregate), against Musashi:
+
+```sh
+nix develop -c gradle :bean-wallet:cli --console=plain --offline --args="flood \
+  --socket /tmp/leios.sock --magic 164 \
+  --skey /tmp/keys/BEAN1.payment.skey \
+  --addr addr_test1vq06amqepfyc70ulay23rj08dvfvqltafuj3sn2nvvzrj7g96tj2v \
+  --rate 2 --duration 600 --fee 200000 \
+  --independent --chains 8"
+```
+
+Final summary shape matches chained `--chains` (aggregate counters), except
+`remaining UTxO (sum)` now reports what's left **unspent in the worklists**
+(there is no single rolling frontier to report, since nothing chains):
+
+```
+flood done: 1500 submitted (1500 accepted, 0 rejected, 0 recoveries) over 187.5s = 8.00 tx/s aggregate (target 2.00 tx/s/chain × 8 chains) · fees ~300.000000 ADA · remaining UTxO (sum) 0.000000 ADA
+```
 
 ## balance — read-only UTxO/lovelace query (single or many addresses)
 
@@ -362,6 +440,22 @@ Flags + the full method (metadata hash, relays, owner keys, verification):
 
 ## History
 
+- 2026-07-23: **`flood --independent`** (P3) — every hop spends a distinct, pre-existing UTxO at
+  `--addr` instead of the previous hop's own output, so submitted txs have no producer-order
+  dependency on each other (contrast the deep self-chains `--roll-forward`/`--chains` build).
+  Motivated by `lode/research/consensus/2026-07-22-leios-sustained-load-tip-wedge.md` §5
+  (hypothesis H4): the RCA predicted the fork-lock reproduces with independent traffic too, and
+  that independent txs drain faster once forging resumes — `--independent` exists to test both.
+  Always uses `--roll-forward`'s single-input, single-output self-send shape (`--amount`
+  ignored); combining `--independent` with `--roll-forward` is a usage error (exit 1) rather than
+  picking one silently. `--chains N` composes but means "partition the UTxO set round-robin
+  across N workers" instead of "seed N chains from the N largest UTxOs" — no two workers can ever
+  be handed the same UTxO (no cross-worker double-spend by construction). Exhausting the pool
+  (initially, or via a reject-triggered recovery re-query) is the same `UTxO exhausted` clean stop
+  (exit 0) the chained modes use; the sustainable tx count is the UTxO count, not balance/fee, and
+  is logged up front. New: `FloodRunner.runIndependentChain`/`runSingleIndependent`/
+  `runMultiIndependent`/`partitionRoundRobin`; reuses `PaymentTxBuilder.buildFloodRollHop`/
+  `buildFloodRollHopAuto` unchanged. See `WalletCliMainFloodIndependentTest`.
 - 2026-07-20: **`flood` verb** — a rate-paced self-payment generator for Leios load-testing,
   alongside `braid`'s fixed-count burst. Runs for `--duration` seconds pacing submits to sustain
   `--rate` tx/s (may be fractional); the `--addr` UTxOs are queried once at start and every hop
