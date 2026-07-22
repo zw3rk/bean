@@ -99,6 +99,23 @@ public final class ReorgCoordinator {
           newBranch.size());
     }
     if (sink != null) {
+      // WP11: the chain store may LEAD the sinks — the ForgeLoop appends a self-forged block to
+      // the ChainDb as part of the atomic forge step, but nothing feeds it through the sink chain.
+      // When the network builds on bean's block, this adoption's common ancestor sits AT (or
+      // above) that block, so its UTxO/ledger diff would be gap-skipped forever (live: canonical
+      // Musashi block 51922, bean-forged with 10 txs, invisible to bean's own query utxo/mempool
+      // admission). Heal the gap here — the one place every multi-peer adoption commits — by
+      // applying the missing local-chain blocks up to the ancestor, restoring the #35 invariant
+      // ("the chain store must never lead the derived sinks") mechanically.
+      //
+      // Heal + rollback run OUTSIDE the Fix A batch bracket (below), i.e. per-block: a healed
+      // self-forged block's txs must drain immediately (they are on-chain), and the rollback's
+      // re-admit/revalidate must complete before the new branch applies — the batch covers ONLY the
+      // new-branch apply loop, whose per-block prune is what O(chunks) batches.
+      healUnappliedLocalBlocks(commonAncestorPoint);
+      if (commonAncestorPoint != null) {
+        sink.rollbackTo(commonAncestorPoint); // null ⇒ bootstrap extend (sinks at the snapshot)
+      }
       // Fix A (lode/plan/leios-adopt-throughput-under-load.md): bracket the per-block apply loop so
       // the mempool prune batches to ONE pass at chunk-end instead of once per adopted block —
       // O(blocks × mempool) → O(chunks × mempool). beginReorgBatch opens the batch (only
@@ -108,19 +125,6 @@ public final class ReorgCoordinator {
       // the accumulation — so a partially-applied chunk never flushes a stale drain).
       sink.beginReorgBatch();
       try {
-        // WP11: the chain store may LEAD the sinks — the ForgeLoop appends a self-forged block to
-        // the ChainDb as part of the atomic forge step, but nothing feeds it through the sink
-        // chain.
-        // When the network builds on bean's block, this adoption's common ancestor sits AT (or
-        // above) that block, so its UTxO/ledger diff would be gap-skipped forever (live: canonical
-        // Musashi block 51922, bean-forged with 10 txs, invisible to bean's own query utxo/mempool
-        // admission). Heal the gap here — the one place every multi-peer adoption commits — by
-        // applying the missing local-chain blocks up to the ancestor, restoring the #35 invariant
-        // ("the chain store must never lead the derived sinks") mechanically.
-        healUnappliedLocalBlocks(commonAncestorPoint);
-        if (commonAncestorPoint != null) {
-          sink.rollbackTo(commonAncestorPoint); // null ⇒ bootstrap extend (sinks at the snapshot)
-        }
         for (int i = 0; i < newBranch.size(); i++) {
           ReorgCoordinator.ForkBlock fb = newBranch.get(i);
           try {

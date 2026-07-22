@@ -66,6 +66,24 @@ public final class MempoolPruneBlockSink implements BlockSink {
    */
   private final Function<byte[], Optional<Long>> parentAnnounceSlot;
 
+  /**
+   * Adopt-throughput Fix A (lode/plan/leios-adopt-throughput-under-load.md): the deferred-prune
+   * state, live only <em>inside</em> a {@link #beginReorgBatch()} … {@link #endReorgBatch()}
+   * bracket (which {@link ReorgCoordinator#reorg} wraps around its per-block apply loop). While
+   * {@code batching}, {@link #applyBlock} accumulates each block's confirmed ids into {@code
+   * pendingIds} and tracks {@code pendingMaxSlot} instead of pruning per block; {@code
+   * endReorgBatch} then does the single {@link Mempool#pruneConfirmed} against the fully-folded
+   * live UTxO — {@code O(blocks × mempool)} → {@code O(chunks × mempool)}. Applying a block
+   * <em>outside</em> a bracket (settled replay, a lone direct {@code applyBlock}) prunes per-block
+   * immediately, so an unflushed accumulation can never leak. Confined to the single follow/replay
+   * thread (the sink's existing single-writer contract), so the plain buffer needs no
+   * synchronization.
+   */
+  private boolean batching;
+
+  private final List<byte[]> pendingIds = new ArrayList<>();
+  private long pendingMaxSlot = Long.MIN_VALUE;
+
   public MempoolPruneBlockSink(Mempool mempool) {
     this(mempool, null, null);
   }
@@ -185,13 +203,28 @@ public final class MempoolPruneBlockSink implements BlockSink {
       // fold), so an EB fetched only after its announcing RB was adopted is still drained once
       // certified. Inert without the resolver (non-Leios / RB-body-only paths).
       addCertifiedEbTxIds(rawBlock, ids);
-      // Advance the mempool's validity-interval clock, drop the txs this block confirmed, then
-      // revalidate the remainder against the now-current live UTxO (dropping any whose inputs this
-      // block spent, so we stop re-diffusing — and re-forging — them). Fix B
-      // (lode/plan/leios-adopt-throughput-under-load.md): pruneConfirmed does the drain-with-slot
-      // (defect B re-admit bookkeeping) AND the revalidate in a SINGLE overlay rebuild, instead of
-      // remove()'s rebuild followed by revalidate()'s second rebuild.
-      mempool.pruneConfirmed(ids, point.slot());
+      if (batching) {
+        // Fix A: inside a reorg batch, defer the prune to endReorgBatch. Still advance the
+        // mempool's
+        // validity-interval clock per block so a tx admitted mid-chunk (N2C/N2N ingest interleaves
+        // between blocks) sees the same slot it would per-block; accumulate this block's confirmed
+        // ids and track the chunk's max slot. The single flush at chunk-end is byte-equivalent — a
+        // survivor's drop reason depends only on the final UTxO + slot.
+        mempool.setCurrentSlot(point.slot());
+        pendingIds.addAll(ids);
+        pendingMaxSlot = Math.max(pendingMaxSlot, point.slot());
+      } else {
+        // Immediate (per-block) prune — settled replay, single-peer forward apply, or any direct
+        // apply outside a batch. Advance the clock, drop the txs this block confirmed, then
+        // revalidate the remainder against the now-current live UTxO (dropping any whose inputs
+        // this
+        // block spent, so we stop re-diffusing — and re-forging — them). Fix B
+        // (lode/plan/leios-adopt-throughput-under-load.md): pruneConfirmed does the drain-with-slot
+        // (defect B re-admit bookkeeping) AND the revalidate in a SINGLE overlay rebuild, instead
+        // of
+        // remove()'s rebuild followed by revalidate()'s second rebuild.
+        mempool.pruneConfirmed(ids, point.slot());
+      }
     } catch (RuntimeException e) {
       System.err.println("mempool-prune: skipping block whose body failed to decode: " + e);
     }
@@ -252,8 +285,57 @@ public final class MempoolPruneBlockSink implements BlockSink {
     }
   }
 
+  /**
+   * Fix A: open a reorg-apply batch — subsequent {@link #applyBlock} calls accumulate confirmed ids
+   * instead of pruning per block, until {@link #endReorgBatch()}. Clears any prior accumulation so
+   * a batch always starts clean (a preceding batch that failed and was rolled back leaves nothing
+   * to leak). {@link ReorgCoordinator#reorg} brackets its per-block loop with this + endReorgBatch.
+   */
+  @Override
+  public void beginReorgBatch() {
+    batching = true;
+    pendingIds.clear();
+    pendingMaxSlot = Long.MIN_VALUE;
+  }
+
+  /**
+   * Fix A: close the batch and flush the deferred prune in a single {@link Mempool#pruneConfirmed}
+   * against the fully-folded live UTxO — the union of the chunk's confirmed ids, at the chunk's
+   * last slot. Idempotent: a no-op when no batch is open. On the reorg failure path the sink was
+   * already rolled back (which cleared the accumulation via {@link #rollbackTo}), so this flushes
+   * nothing — a partially-applied chunk never drains. A batch with no applied block (a
+   * pure-rollback reorg) flushes nothing (the rollback's revalidate already ran).
+   */
+  @Override
+  public void endReorgBatch() {
+    if (!batching) {
+      return;
+    }
+    batching = false;
+    List<byte[]> ids = List.copyOf(pendingIds);
+    long slot = pendingMaxSlot;
+    pendingIds.clear();
+    pendingMaxSlot = Long.MIN_VALUE;
+    if (slot == Long.MIN_VALUE) {
+      return; // no block applied in this batch — nothing to prune
+    }
+    try {
+      mempool.pruneConfirmed(ids, slot);
+    } catch (RuntimeException e) {
+      System.err.println("mempool-prune: batched flush skipped: " + e);
+    }
+  }
+
   @Override
   public void rollbackTo(LedgerPoint point) {
+    // Fix A guard #1: discard any accumulation from a mid-batch chunk that a rollback abandons, so
+    // a
+    // stale confirmed id can never leak into a later endReorgBatch flush. Does NOT close the batch
+    // —
+    // ReorgCoordinator's pre-loop rollbackTo(commonAncestor) runs inside the open bracket, and the
+    // per-block failure path's rollbackTo must leave the finally's endReorgBatch to reset the flag.
+    pendingIds.clear();
+    pendingMaxSlot = Long.MIN_VALUE;
     // Inputs the rolled-back blocks spent are live again; re-check the mempool against the restored
     // UTxO so now-valid transactions are kept. The UTxO sink rolls back first (it precedes this
     // sink in the composite), so revalidate sees the restored state.
