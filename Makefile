@@ -98,7 +98,7 @@ C_CY  := \033[36m
         koios-parity koios-parity-live koios-parity-bean-index-live \
         sentry-fly-deploy sentry-fly-logs sentry-fly-mem sentry-fly-events sentry-fly-scale sentry-fly-status \
         dist-relay relay-fly-deploy relay-fly-logs relay-fly-mem relay-fly-scale relay-fly-status relay-fly-health relay-fork-check relay-fly-telemetry relay-tip-wavefront \
-        net-fork-scan am-i-forked
+        net-fork-scan am-i-forked diverge
 
 help: ## ✦ Show this help (default target)
 	@printf "$(C_B)🫘 cardano-bean$(C_RST) — a Cardano node in Java 25\n\n"
@@ -383,6 +383,9 @@ net-fork-scan: ## ⑂  Scan arbitrary nodes for forks: NET_ARGS="preview:host1:3
 
 am-i-forked: ## ⑂  Is our producer on the network's branch? NET_ARGS="--producer leios:h:3003:164 leios:ref:3003:164"
 	$(GRADLE) -q --console=plain :node-app:networkFork -PnetArgs="am-i-forked $(NET_ARGS)"
+
+diverge: ## ⑂  Where + why two branches split (sentry /v1/chain DAG): NET_ARGS="--net leios [--a <hash> --b <hash>]"
+	$(GRADLE) -q --console=plain :node-app:networkFork -PnetArgs="diverge $(NET_ARGS)"
 
 relay-fly-telemetry: ## ✈  Per-net, per-machine relay telemetry from the log heartbeat + fly status (#157)
 	@$(NIX_FLY) sh -c 'cd cloud/relay-fly && bash "$(CURDIR)/scripts/relay-fly-telemetry.sh"'
