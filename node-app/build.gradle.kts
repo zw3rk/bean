@@ -6,6 +6,10 @@ plugins {
 dependencies {
     implementation(project(":network-protocols")) // api-exposes network-mux + cbor
     implementation(project(":storage"))
+    // Shared trust-boundary utility libraries (G2): BoundedJson parses the fork-oracle's
+    // /v1/chain response (SentryChainClient, com.zw3rk.bean.node.forkoracle) — untrusted
+    // network JSON with hard size/depth/string caps, rather than a hand-rolled parser.
+    implementation(project(":bean-commons"))
     implementation(project(":ledger-conway"))
     // Dijkstra phase-1 validator + standalone-tx decoder for the Leios D1 TxApplier<LedgerHandle>
     // binding (LedgerHandleTxApplier). Reuses ledger-conway byte-exact; node-app is the only module

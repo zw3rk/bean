@@ -12,7 +12,7 @@ cd "$(dirname "$0")/.."
 # (so the graph is a DAG that flows downward). testkit is test-only infrastructure and is
 # excluded by the implementation/api-only parse below.
 declare -A RANK=(
-  [cbor]=0 [crypto]=0
+  [cbor]=0 [crypto]=0 [bean-commons]=0
   [testkit]=1 [crypto-ffi-sodium]=1 [network-mux]=1 [ledger-api]=1
   [network-protocols]=2 [plutus-uplc]=2
   [ledger-byron]=3 [ledger-conway]=3
