@@ -39,22 +39,23 @@ import org.junit.jupiter.api.io.TempDir;
  * sink; NOT the leios {@code MultiForkUtxoSink}) corrupts the live UTxO view on an in-window reorg
  * that reaches <b>below the folded frontier</b>.
  *
- * <p><b>The bug (RCA candidate (a), {@code lode/research/storage/utxo-reorg-view-corruption.md}).</b>
- * {@link SnapshotUtxoLsm#rollbackTo} used to be a <em>no-op</em> whenever the target was not a
- * volatile point / the settled point / the base point — i.e. a real block that had already been
- * folded into the settled overlay runs. The volatile layers support value-undo-free rollback (drop
- * layers), but a folded spend/create is never undone, and the no-op also left {@link
- * SnapshotUtxoLsm#currentPoint()} at the (higher) pre-rollback tip, so {@code applyDiff}'s slot-based
- * idempotency guard then SILENTLY SKIPPED every re-applied block of the winning branch — the view
- * froze on the orphaned fork's state (the ep17-class "view frozen" failure, but for the UTxO).
+ * <p><b>The bug (RCA candidate (a), {@code
+ * lode/research/storage/utxo-reorg-view-corruption.md}).</b> {@link SnapshotUtxoLsm#rollbackTo}
+ * used to be a <em>no-op</em> whenever the target was not a volatile point / the settled point /
+ * the base point — i.e. a real block that had already been folded into the settled overlay runs.
+ * The volatile layers support value-undo-free rollback (drop layers), but a folded spend/create is
+ * never undone, and the no-op also left {@link SnapshotUtxoLsm#currentPoint()} at the (higher)
+ * pre-rollback tip, so {@code applyDiff}'s slot-based idempotency guard then SILENTLY SKIPPED every
+ * re-applied block of the winning branch — the view froze on the orphaned fork's state (the
+ * ep17-class "view frozen" failure, but for the UTxO).
  *
  * <p><b>The scenario (mirrors the primary RCA repro, but on the real single-peer engine).</b> A
  * genesis-funded UTxO {@code X} is created at slot 101 (on both forks) and spent at slot 102 (a
  * spend that exists <em>only</em> on the orphaned suffix); filler blocks 103–105 push 101 and 102
  * {@code > maxHistory} deep so they FOLD into the overlay runs — the orphaned spend of {@code X} is
  * now settled. A deep re-anchor {@code rollbackTo(101)} then rolls back <em>below</em> the folded
- * frontier (102). The hand-computed canonical state at slot 101 is: base {@code AA} spent, {@code X}
- * <b>live</b> (its 102 spend was orphaned), the 102 output gone. The engine must restore exactly
+ * frontier (102). The hand-computed canonical state at slot 101 is: base {@code AA} spent, {@code
+ * X} <b>live</b> (its 102 spend was orphaned), the 102 output gone. The engine must restore exactly
  * that, and must not skip the re-applied canonical branch.
  *
  * <p>RED before the fix ({@code X} reads {@code <ABSENT>} — the folded orphan spend is never rolled
@@ -76,12 +77,15 @@ final class Regression_single_peer_reorg_utxo_rollback {
             RawUtxoStore.build(
                 dir.resolve("base"),
                 List.of(
-                        new RawUtxoStore.Entry(txidA, 0, conwayTxOut(enterpriseAddr(0xAA), 5_000_000)),
-                        new RawUtxoStore.Entry(txidB, 0, conwayTxOut(enterpriseAddr(0xBB), 3_000_000)))
+                        new RawUtxoStore.Entry(
+                            txidA, 0, conwayTxOut(enterpriseAddr(0xAA), 5_000_000)),
+                        new RawUtxoStore.Entry(
+                            txidB, 0, conwayTxOut(enterpriseAddr(0xBB), 3_000_000)))
                     .iterator());
         LsmUtxoStore overlay = LsmUtxoStore.create(dir.resolve("overlay"), BPK)) {
       LedgerPoint basePoint = new LedgerPoint(100, hashFor(100));
-      // A small rollback window (maxHistory=3) + eager flush (flushEvery=1): the faithful scaling of
+      // A small rollback window (maxHistory=3) + eager flush (flushEvery=1): the faithful scaling
+      // of
       // the k=2160 fold boundary — the bug is scale-invariant.
       SnapshotUtxoLsm impl = new SnapshotUtxoLsm(null, 0, base, overlay, basePoint, 3, 1, null);
 
@@ -97,7 +101,8 @@ final class Regression_single_peer_reorg_utxo_rollback {
 
       // 3) filler 103–105 so 101 and 102 fall > maxHistory deep and FOLD into the overlay runs.
       byte[] txid102out = txid102; // each filler spends the previous block's created output
-      ConwayBlockBody b103 = spendAndCreate(txid102out, conwayTxOut(enterpriseAddr(0x33), 9_300_000));
+      ConwayBlockBody b103 =
+          spendAndCreate(txid102out, conwayTxOut(enterpriseAddr(0x33), 9_300_000));
       byte[] txid103 = bodyTxId(b103);
       impl.apply(new LedgerPoint(103, hashFor(103)), b103);
       ConwayBlockBody b104 = spendAndCreate(txid103, conwayTxOut(enterpriseAddr(0x44), 9_200_000));
@@ -127,21 +132,22 @@ final class Regression_single_peer_reorg_utxo_rollback {
           "X (funded at 101, spent only on the orphaned suffix) must be LIVE after the deep"
               + " re-anchor — the folded orphan spend must be rolled back");
       assertArrayEquals(
-          xOut,
-          firstTxOut(impl.byTxIn(txInQuery(txidX, 0))),
-          "the restored X TxOut is byte-exact");
+          xOut, firstTxOut(impl.byTxIn(txInQuery(txidX, 0))), "the restored X TxOut is byte-exact");
       assertEquals(
-          1, mapSize(impl.byAddress(addrQuery(addrX))), "X is live over the by-address surface too");
+          1,
+          mapSize(impl.byAddress(addrQuery(addrX))),
+          "X is live over the by-address surface too");
       assertEquals(
-          0,
-          mapSize(impl.byTxIn(txInQuery(txid102, 0))),
-          "the orphaned block-102 output is gone");
-      assertEquals(new LedgerPoint(101, hashFor(101)), impl.currentPoint(), "applied point rewound to 101");
+          0, mapSize(impl.byTxIn(txInQuery(txid102, 0))), "the orphaned block-102 output is gone");
+      assertEquals(
+          new LedgerPoint(101, hashFor(101)), impl.currentPoint(), "applied point rewound to 101");
 
       // 5) re-apply a canonical block that does NOT touch X, at a slot ≤ the old tip (105): the
       //    idempotency guard must NOT skip it (currentPoint must have been rewound to 101, not left
-      //    at 105) — otherwise the winning branch would be silently dropped (the "view frozen" facet).
-      ConwayBlockBody canonical = spendAndCreate(txidB, conwayTxOut(enterpriseAddr(0x66), 2_900_000));
+      //    at 105) — otherwise the winning branch would be silently dropped (the "view frozen"
+      // facet).
+      ConwayBlockBody canonical =
+          spendAndCreate(txidB, conwayTxOut(enterpriseAddr(0x66), 2_900_000));
       byte[] txidCanonical = bodyTxId(canonical);
       impl.apply(new LedgerPoint(103, hashFor(0x103b)), canonical);
 
@@ -212,7 +218,9 @@ final class Regression_single_peer_reorg_utxo_rollback {
     return (int) new CborReader(MemorySegment.ofArray(utxoMapCbor)).readMapHeader();
   }
 
-  /** The first TxOut value in a {@code { [txid, ix] => txOut }} map, verbatim (or null if empty). */
+  /**
+   * The first TxOut value in a {@code { [txid, ix] => txOut }} map, verbatim (or null if empty).
+   */
   private static byte[] firstTxOut(byte[] utxoMapCbor) {
     CborReader r = new CborReader(MemorySegment.ofArray(utxoMapCbor));
     if (r.readMapHeader() <= 0) {

@@ -45,8 +45,10 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.AbstractMap;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -108,6 +110,41 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
 
   private int sinceFlush;
 
+  /**
+   * <b>Below-frontier rollback support (single-peer path only; RCA candidate (a)).</b> The volatile
+   * {@link #head} layers give value-undo-free rollback for the &lt;k window (drop layers), but a
+   * block that has already FOLDED into the settled overlay runs cannot be reverted that way. Honest
+   * Praos never rolls back past the fold frontier (it is ≥ {@link #maxHistory} = k deep), but the
+   * single-peer {@link com.zw3rk.bean.node.NodeFollower} used to silently NO-OP such a
+   * rollback and freeze the live view: {@link #currentPoint} stayed at the pre-rollback tip, so the
+   * {@link #applyDiff} idempotency guard dropped every re-applied block of the winning branch
+   * (`lode/research/storage/utxo-reorg-view-corruption.md`). We fix it with a bounded, in-memory
+   * undo-log — the ep17 {@link com.zw3rk.bean.node.FromGenesisEpochNonce} pattern adapted to
+   * the two-tier UTxO. It is <b>not</b> the production leios path (that drives {@code
+   * MultiForkUtxoSink}, whose rollback is separate); here it hardens the direct-{@code
+   * SnapshotUtxoLsm} sink against a rollback below its own fold frontier.
+   *
+   * <p>{@link #volatileUndo} holds, per still-volatile block, the value each key it touches had
+   * <em>before</em> that block ({@link LedgerHandle#lookup} at apply time = the value at the parent
+   * point, which equals the settled value just before the block folds, since every earlier block
+   * folds first). When a block folds it moves to {@link #undoLog}; a below-frontier rollback
+   * replays those newest→oldest to restore the settled backing to its state at the target.
+   * In-memory only (a restart resumes from the durable checkpoint with a fresh log, exactly like
+   * the η engine) and bounded to {@link #undoBound} folds. All access is under this instance's
+   * monitor (single writer), so plain collections suffice.
+   */
+  private record FoldUndo(LedgerPoint point, Map<UtxoKey, UtxoLookup> prior) {}
+
+  private final Deque<FoldUndo> undoLog = new ArrayDeque<>();
+
+  /**
+   * Pre-images of still-volatile blocks, keyed by slot; moved to {@link #undoLog} as each folds.
+   */
+  private final Map<Long, Map<UtxoKey, UtxoLookup>> volatileUndo = new HashMap<>();
+
+  /** Folds retained in {@link #undoLog} — the deepest below-frontier rollback we can value-undo. */
+  private final int undoBound;
+
   /** Full construction: an off-heap base + overlay, resuming from {@code pointFile} if present. */
   public SnapshotUtxoLsm(
       Path tables,
@@ -126,6 +163,9 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     this.maxHistory = maxHistory;
     this.flushEvery = flushEvery;
     this.pointFile = pointFile;
+    // Retain undo for up to a full extra k of folds below the frontier — far beyond any reorg the
+    // ChainDb (which gates the single-peer rollback) accepts; bounded, so heap stays predictable.
+    this.undoBound = maxHistory;
     // Overlay-over-base: keep tombstones that shadow a base value during compaction — else a spent
     // base UTxO is resurrected when its tombstone reaches the overlay's oldest level (the base, not
     // that level, is the true bottom). See LsmUtxoStore.BaseFloor.
@@ -349,11 +389,12 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
   }
 
   /**
-   * Fast-restart parallel-replay seam (part 3): apply a block whose UTxO forward diff was precomputed
-   * off the fold thread. When the precompute succeeded the diff is applied directly (byte-identical to
-   * {@link #applyBlock} — the diff is the same {@link UtxoBlockDiff#of} map); a {@code null} diff on a
-   * decoded carrier is a genuine pre-Conway / unknown-era no-op (matching {@link #applyBlock}); a
-   * {@code !decoded} carrier re-decodes via {@link #applyBlock}, reproducing the serial path exactly.
+   * Fast-restart parallel-replay seam (part 3): apply a block whose UTxO forward diff was
+   * precomputed off the fold thread. When the precompute succeeded the diff is applied directly
+   * (byte-identical to {@link #applyBlock} — the diff is the same {@link UtxoBlockDiff#of} map); a
+   * {@code null} diff on a decoded carrier is a genuine pre-Conway / unknown-era no-op (matching
+   * {@link #applyBlock}); a {@code !decoded} carrier re-decodes via {@link #applyBlock},
+   * reproducing the serial path exactly.
    */
   @Override
   public void applyDecoded(com.zw3rk.bean.node.PreDecodedBlock pre) {
@@ -387,11 +428,12 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
   }
 
   /**
-   * Apply a <b>precomputed</b> forward diff (the fast-restart parallel-replay seam, part 3): the exact
-   * {@link UtxoBlockDiff#of(ConwayBlockBody, List)} map the serial {@link #apply} would build, decoded
-   * off the fold thread. Byte-identical to {@link #apply} — same idempotency guard, same {@code
-   * head.apply}, same settle cadence — only the pure decode+hash of the diff was lifted off this
-   * thread. Package-visible; {@link SnapshotUtxoLsm} publishes this via {@link #applyDecoded}.
+   * Apply a <b>precomputed</b> forward diff (the fast-restart parallel-replay seam, part 3): the
+   * exact {@link UtxoBlockDiff#of(ConwayBlockBody, List)} map the serial {@link #apply} would
+   * build, decoded off the fold thread. Byte-identical to {@link #apply} — same idempotency guard,
+   * same {@code head.apply}, same settle cadence — only the pure decode+hash of the diff was lifted
+   * off this thread. Package-visible; {@link SnapshotUtxoLsm} publishes this via {@link
+   * #applyDecoded}.
    */
   synchronized void applyDiff(LedgerPoint point, Map<UtxoKey, UtxoLookup> diff) {
     // Idempotent per point: ignore a block at or before the point we've already applied.
@@ -399,14 +441,28 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     if (at != null && point.slot() <= at.slot()) {
       return;
     }
+    // Pre-image capture for below-frontier rollback (see #undoLog): the value each touched key had
+    // BEFORE this block. head.lookup here is the value at the parent point, which equals the
+    // settled
+    // value just before this block folds (every earlier block folds first), so replaying it
+    // restores
+    // the settled backing exactly. Cheap (a handful of lookups per block) and off the query path.
+    Map<UtxoKey, UtxoLookup> preImage = new HashMap<>(Math.max(4, diff.size() * 2));
+    for (UtxoKey k : diff.keySet()) {
+      preImage.put(k, head.lookup(k.txId(), k.ix()));
+    }
     head = head.apply(diff, point.slot());
     volatilePoints.addLast(point);
+    volatileUndo.put(point.slot(), preImage);
     currentPoint = point;
     if (++sinceFlush >= flushEvery && volatilePoints.size() > maxHistory) {
       LedgerPoint settleUpTo = null;
+      List<LedgerPoint> foldedNow = new ArrayList<>();
       for (int i = volatilePoints.size() - maxHistory; i > 0; i--) {
         settleUpTo = volatilePoints.removeFirst(); // now ≥ k deep — settled, fold it into the runs
+        foldedNow.add(settleUpTo); // oldest → newest
       }
+      recordFoldedUndo(foldedNow); // move the folded blocks' pre-images into the undo-log
       head = head.foldThrough(settleUpTo.slot());
       settledPoint = settleUpTo;
       try {
@@ -431,18 +487,93 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
 
   @Override
   public synchronized void rollbackTo(LedgerPoint point) {
-    boolean known =
-        (settledPoint != null && point.equals(settledPoint))
-            || (basePoint != null && point.equals(basePoint))
-            || volatilePoints.stream().anyMatch(p -> p.equals(point));
-    if (!known) {
-      return; // a reorg deeper than our window (never in honest Praos) — the ChainDb is authority
+    boolean volatileTarget = volatilePoints.stream().anyMatch(p -> p.equals(point));
+    boolean settledTarget = settledPoint != null && point.equals(settledPoint);
+    boolean baseTarget = basePoint != null && point.equals(basePoint);
+    // A folded block is still restorable while its pre-image sits in the (contiguous, newest-first)
+    // undo-log — so if the target is there, every fold above it is too and the value-undo is
+    // complete.
+    boolean foldedTarget = undoLog.stream().anyMatch(u -> u.point().equals(point));
+    if (!volatileTarget && !settledTarget && !baseTarget && !foldedTarget) {
+      return; // not a real point in our reach — a non-block slot, or a reorg deeper than the
+      // undo-log (never honest Praos); the ChainDb is the authority there.
     }
-    head = head.truncateTo(point.slot()); // drop the layers above the target — no value-undo
-    while (!volatilePoints.isEmpty() && !volatilePoints.peekLast().equals(point)) {
+    boolean belowFrontier = settledPoint != null && point.slot() < settledPoint.slot();
+    // Rolling all the way back to the snapshot base BELOW the fold frontier is a whole-chain
+    // re-anchor (massively > k): the correct state at the base IS the pristine snapshot, so
+    // hard-reset
+    // the overlay rather than value-undo every fold (which the undo-log may not reach that deep).
+    if (baseTarget && !foldedTarget && !settledTarget && belowFrontier) {
+      reset(point);
+      return;
+    }
+    // Volatile window: drop every layer above the target (a chain walk) — this restores
+    // spent-then-orphaned base/settled UTxOs and removes created-then-orphaned ones for the &lt;k
+    // part.
+    head = head.truncateTo(point.slot());
+    while (!volatilePoints.isEmpty() && volatilePoints.peekLast().slot() > point.slot()) {
       volatilePoints.removeLast();
     }
+    volatileUndo.keySet().removeIf(slot -> slot > point.slot()); // shed orphaned pre-images
+    if (belowFrontier) {
+      restoreSettledBelowFrontier(point); // undo the settled folds down to the target
+    }
     currentPoint = point;
+  }
+
+  /**
+   * Move the pre-images of the just-folded blocks into {@link #undoLog}, bounding it to {@link
+   * #undoBound}. Called at every fold site ({@link #applyDiff}, {@link #persistUpTo}) so the log is
+   * a faithful, contiguous record of the settled folds within the deepest restorable rollback.
+   */
+  private void recordFoldedUndo(List<LedgerPoint> foldedNow) {
+    for (LedgerPoint bp : foldedNow) { // oldest → newest
+      Map<UtxoKey, UtxoLookup> pre = volatileUndo.remove(bp.slot());
+      if (pre != null) {
+        undoLog.addLast(new FoldUndo(bp, pre));
+      }
+    }
+    while (undoLog.size() > undoBound) {
+      undoLog.removeFirst(); // drop folds older than the deepest rollback we promise to value-undo
+    }
+  }
+
+  /**
+   * Undo the settled folds above {@code target} (newest→oldest), restoring each folded key to its
+   * pre-fold value so the settled backing reads exactly its state at {@code target}, then re-anchor
+   * {@link #settledPoint} there. The caller has guaranteed {@code target} is still in {@link
+   * #undoLog} (or is the settled/volatile boundary), so the log covers every fold above it.
+   */
+  private void restoreSettledBelowFrontier(LedgerPoint target) {
+    while (!undoLog.isEmpty() && undoLog.peekLast().point().slot() > target.slot()) {
+      FoldUndo u = undoLog.removeLast();
+      for (Map.Entry<UtxoKey, UtxoLookup> e : u.prior().entrySet()) {
+        restoreSettled(e.getKey(), e.getValue(), target.slot());
+      }
+    }
+    settledPoint = target;
+  }
+
+  /**
+   * Restore the settled backing so a lookup of {@code k} yields {@code prior} again — the inverse
+   * of a fold. A prior {@link UtxoLookup.Present} re-{@code put}s the value (shadowing the folded
+   * run entry via the memtable, which always wins a lookup); a {@link UtxoLookup.Tombstone}
+   * re-{@code delete}s (restores the earlier spend); a {@link UtxoLookup.Absent} (a folded create
+   * being reverted) drops the entry if still unflushed, else tombstones it — a non-base tombstone
+   * reads as absent everywhere and is dropped at oldest-level compaction by the base floor.
+   */
+  private void restoreSettled(UtxoKey k, UtxoLookup prior, long slot) {
+    switch (prior) {
+      case UtxoLookup.Present p -> overlay.put(k.txId(), k.ix(), p.value(), slot);
+      case UtxoLookup.Tombstone t -> overlay.delete(k.txId(), k.ix(), slot);
+      case UtxoLookup.Absent a -> {
+        if (overlay.memtableGet(k.txId(), k.ix()) instanceof UtxoLookup.Present) {
+          overlay.removeUnflushed(k.txId(), k.ix());
+        } else {
+          overlay.delete(k.txId(), k.ix(), slot);
+        }
+      }
+    }
   }
 
   /** The chain point the live overlay is current at. */
@@ -482,6 +613,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     while (!volatilePoints.isEmpty() && volatilePoints.peekLast().slot() > resumePoint.slot()) {
       volatilePoints.removeLast();
     }
+    volatileUndo.keySet().removeIf(slot -> slot > resumePoint.slot()); // shed dropped pre-images
     currentPoint = resumePoint;
     // The settled point cannot exceed the live point any more than it did; if it raced ahead of the
     // resume point too (it was folded+flushed past the chain store's durable tip), pull it back so
@@ -584,6 +716,8 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     if (currentPoint != null) {
       head = head.foldThrough(currentPoint.slot()); // fold the whole volatile window into the runs
       volatilePoints.clear();
+      volatileUndo.clear();
+      undoLog.clear(); // settled to the live tip on shutdown; a restart starts a fresh log
       try {
         overlay.flush(currentPoint.slot()); // flush all — resume from the live tip next start
         overlay.compactOnce();
@@ -607,16 +741,16 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
    * #persist} wrote the checkpoint at the live tip — a permanent ~k-block gap).
    *
    * <p>Only the settled prefix at or below a REAL on-chain volatile point ≤ {@code durableSlot} is
-   * folded, and only when it advances the overlay's flushed frontier — so the checkpoint slot always
-   * equals {@link LsmUtxoStore#highestFlushedSlot()} (the {@link #loadCheckpoint} consistency guard
-   * holds) and never exceeds {@code durableSlot}. This is strictly SAFER than {@link #persist}: it
-   * folds only ≥k-deep, never-rolled-back state into the durable runs, honouring the LSM
-   * insert-once/delete-once invariant (which {@link #persist}'s flush-to-live-tip could violate by
-   * durably flushing still-rollbackable &lt;k state). Folding nothing leaves the last consistent
-   * checkpoint in place — never a partial or ahead write.
+   * folded, and only when it advances the overlay's flushed frontier — so the checkpoint slot
+   * always equals {@link LsmUtxoStore#highestFlushedSlot()} (the {@link #loadCheckpoint}
+   * consistency guard holds) and never exceeds {@code durableSlot}. This is strictly SAFER than
+   * {@link #persist}: it folds only ≥k-deep, never-rolled-back state into the durable runs,
+   * honouring the LSM insert-once/delete-once invariant (which {@link #persist}'s flush-to-live-tip
+   * could violate by durably flushing still-rollbackable &lt;k state). Folding nothing leaves the
+   * last consistent checkpoint in place — never a partial or ahead write.
    *
-   * @param durableSlot the chain store's durable (immutable) tip slot, or {@link Long#MIN_VALUE} for
-   *     "no durable tip yet" (bounds the fold target below every point — a no-op).
+   * @param durableSlot the chain store's durable (immutable) tip slot, or {@link Long#MIN_VALUE}
+   *     for "no durable tip yet" (bounds the fold target below every point — a no-op).
    */
   @Override
   public synchronized void persistUpTo(long durableSlot) {
@@ -629,10 +763,12 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     if (target == null || target.slot() <= overlay.highestFlushedSlot()) {
       return; // nothing new to durably settle at or below the chain store's durable tip
     }
-    head = head.foldThrough(target.slot()); // fold the settled (≥k-deep) prefix into the runs
+    List<LedgerPoint> foldedNow = new ArrayList<>();
     while (!volatilePoints.isEmpty() && volatilePoints.peekFirst().slot() <= target.slot()) {
-      volatilePoints.removeFirst();
+      foldedNow.add(volatilePoints.removeFirst()); // oldest → newest
     }
+    recordFoldedUndo(foldedNow); // move the folded blocks' pre-images into the undo-log
+    head = head.foldThrough(target.slot()); // fold the settled (≥k-deep) prefix into the runs
     settledPoint = target;
     try {
       overlay.compactOnce(); // foldThrough already flushed the prefix; just compact the runs
@@ -643,9 +779,10 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
   }
 
   /**
-   * The newest volatile point whose slot is at or below {@code slot}, or {@code null} if the volatile
-   * window has no point that low. {@link #volatilePoints} is ordered oldest→newest, so the last point
-   * we see at or below the bound is the highest one — the safe settle target for {@link #persistUpTo}.
+   * The newest volatile point whose slot is at or below {@code slot}, or {@code null} if the
+   * volatile window has no point that low. {@link #volatilePoints} is ordered oldest→newest, so the
+   * last point we see at or below the bound is the highest one — the safe settle target for {@link
+   * #persistUpTo}.
    */
   private LedgerPoint highestVolatileAtOrBelow(long slot) {
     LedgerPoint found = null;
@@ -790,6 +927,8 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     }
     head = LedgerHandle.base(settled);
     volatilePoints.clear();
+    volatileUndo.clear();
+    undoLog.clear();
     sinceFlush = 0;
     this.settledPoint = base;
     this.currentPoint = base;
