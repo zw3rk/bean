@@ -2868,6 +2868,28 @@ public final class FullNodeMain {
         }
       }
 
+      // From-genesis (snapshot-LESS) resume: re-apply the local UTxO volatile window (RCA:
+      // lode/research/storage/utxo-resume-loses-volatile-window.md). The block above re-applies the
+      // local chain into the whole core sink ONLY on the snapshot path; the from-genesis boot
+      // re-folds σ (FromGenesisCertStateReplay) and η (FromGenesisEpochNonce) from the whole local
+      // chain but leaves the off-heap UTxO overlay at its durable checkpoint, and the follow then
+      // seeds at the LOCAL chain tip and validates forward — so nothing ever re-applies the window
+      // (checkpoint, local-tip] into the UTxO. Since fix (1) bounded the fold to the durable tip
+      // (the window is no longer settled into the runs), every recent (< k deep) UTxO — that day's
+      // wallet funding — was dropped on every from-db resume until a genesis resync. Re-apply that
+      // window here into the UTxO sub-sink ONLY (foldedUtxoSink — NOT the composed followSink,
+      // whose
+      // σ/η/gov are already at the tip and must not be re-fed), reusing SettledSinkReplay. Bounded
+      // (< k blocks), idempotent per point, and fail-graceful (a per-block throw stops at the last
+      // good point). Off the SnapshotUtxoLsm path the corruption class cannot arise (no durable
+      // runs), so this is confined to it — the same guard as the DeepReanchorRederive wiring.
+      if (snapshotStateBytes == null
+          && snapshotUtxo instanceof SnapshotUtxoLsm lsmResume
+          && foldedUtxoSink != null
+          && lsmResume.currentPoint() != null) {
+        ResumeUtxoReplay.rebuild(chainDb, foldedUtxoSink, lsmResume.currentPoint());
+      }
+
       // The follow loop blocks the main thread until shutdown; the N2C server + tx-diffusion run on
       // virtual threads. The shared mempool links a client submit to N2N diffusion. With a snapshot
       // we catch up from its chain point rather than re-syncing the whole chain from genesis.

@@ -60,10 +60,6 @@ public final class ResumeUtxoReplay {
    * overlay to the local chain tip before the follow starts. Idempotent per point (the sink skips a
    * block at or below its applied point) and bounded to what is on local disk.
    *
-   * <p><b>NOTE (repro commit — reproduces the bug):</b> this body is intentionally a no-op so the
-   * {@code Regression_utxo_resume_loses_volatile_window} regression is RED against the current gap.
-   * The fix commit replaces it with the {@link SettledSinkReplay} re-apply.
-   *
    * @param chainDb the local chain store (settled + volatile fragment) — never mutated here
    * @param utxoSink the UTxO sub-sink to advance (the {@link MultiForkUtxoSink}, EB-fold-wrapped on
    *     Leios); MUST NOT be the composed follow sink, whose σ/η/gov are already at the tip
@@ -71,7 +67,17 @@ public final class ResumeUtxoReplay {
    * @return the number of blocks re-applied (0 when there is nothing above {@code resumeFrom})
    */
   public static long rebuild(ChainDb chainDb, BlockSink utxoSink, LedgerPoint resumeFrom) {
-    // Reproduces the pre-fix from-genesis gap: the volatile window is NOT re-applied on resume.
-    return 0L;
+    if (chainDb == null || utxoSink == null || resumeFrom == null) {
+      return 0L;
+    }
+    // Reuse the boot local-chain replay verbatim: walk the ChainDb (settled ImmutableDb + reloaded
+    // volatile fragment) from resumeFrom forward, folding each block into utxoSink. The sink's
+    // per-point idempotency guard makes a block at or below its applied point a no-op, so feeding
+    // the UTxO sub-sink (already at resumeFrom) re-applies exactly the window (resumeFrom, tip].
+    // The
+    // fold stays durable-tip-bounded (the re-applied blocks land in the volatile layers; the next
+    // persistUpTo folds only the ≥k-deep prefix), and a per-block apply throw stops the replay at
+    // the last good point rather than wedging the boot.
+    return SettledSinkReplay.rebuild(chainDb, utxoSink, resumeFrom);
   }
 }
