@@ -362,6 +362,23 @@ public final class Mempool {
    */
   private static final int MAX_EVICTIONS = 4096;
 
+  /**
+   * Fix 2 (tx-count shed-cap; RCA {@code
+   * lode/research/consensus/2026-07-22-leios-sustained-load-tip-wedge.md} §6 Fix 2): a hard cap on
+   * the number of held transactions, independent of {@link #maxBytes}. Under a sustained flood the
+   * mempool reached 90,325 tx / ~20 MiB <em>without ever tripping the 128 MiB byte cap</em>, so
+   * every {@code O(mempool)} admit/prune/revalidate pass grew unbounded with tx <b>count</b>, not
+   * bytes, saturating the single mempool monitor. When positive, {@link #admit} sheds the oldest
+   * <b>non-local</b> (relayed) transactions — arrival order, the {@link #accepted} map's own
+   * ordering, so no new ordering structure is introduced — to stay within this cap before storing a
+   * new one. A <b>local-origin</b> transaction (the operator's own N2C {@code cardano-cli}
+   * submission, {@link #localOriginIds}) is <b>never</b> shed to make room: if only local
+   * transactions remain at the cap, a new non-local admit is rejected rather than evicting one. 0
+   * (the default, set via {@link #setMaxTxCount}) disables the cap — unbounded by count, the
+   * unchanged legacy behaviour, bounded only by {@link #maxBytes}.
+   */
+  private long maxTxCount = 0;
+
   // TTL/age backstop (0 => disabled, the default). Age is measured in slots from FIRST admission.
   private long maxAgeSlots = 0;
   // tx-id hex -> the effective slot at which the tx was first admitted (the TTL clock). Kept
@@ -818,7 +835,14 @@ public final class Mempool {
     // two
     // POOL-01 hazards: (i) an unauthenticated eviction primitive (evict valid txs, then reject an
     // invalid one), and (ii) a stale overlay after eviction.
-    if (bytes + tx.size() <= maxBytes) {
+    //
+    // Fix 2 (tx-count shed-cap): an O(1) check (accepted.size() is a LinkedHashMap size read) —
+    // the common non-eviction path below stays O(1), no scan happens unless the cap is actually
+    // exceeded. When it IS exceeded, the fast fits-without-eviction path is skipped so both
+    // eviction
+    // branches below (full-validation and relaxed) get a chance to shed a non-local tx for room.
+    boolean overCountCap = maxTxCount > 0 && accepted.size() >= maxTxCount;
+    if (bytes + tx.size() <= maxBytes && !overCountCap) {
       // Fits without eviction. validate() runs every check before mutating the working overlay, so
       // a
       // rejection leaves the overlay — and all other state — untouched; on success it applies the
@@ -830,9 +854,10 @@ public final class Mempool {
       store(tx, txId, localOrigin);
       return observed(standaloneTxCbor, txId, new Accepted(txId), TxObserver.Verdict.ACCEPTED);
     }
-    // The byte budget requires making room (#135). Full-validation mode must rebuild the working
-    // overlay from the surviving set, so it decides on a scratch overlay and commits only once the
-    // candidate has passed (failure modes i and ii); the whole decision is in admitWithEviction.
+    // Either the byte budget or the tx-count cap (or both) requires making room. Full-validation
+    // mode must rebuild the working overlay from the surviving set, so it decides on a scratch
+    // overlay and commits only once the candidate has passed (failure modes i and ii); the whole
+    // decision — including the count-cap shed — is in admitWithEviction.
     if (fullValidation && validationBase != null) {
       return admitWithEviction(tx, txId, localOrigin, standaloneTxCbor);
     }
@@ -841,7 +866,8 @@ public final class Mempool {
     // state-preserving on reject: reject outright if the candidate alone can never fit (so eviction
     // is never attempted for a doomed submission), then validate first (a reject evicts nothing),
     // and
-    // only then evict the oldest to make room. tx.size() <= maxBytes here, so evictToFit succeeds.
+    // only then evict to make room. tx.size() <= maxBytes here, so the byte evictToFit below
+    // succeeds.
     if (tx.size() > maxBytes) {
       return observed(
           standaloneTxCbor,
@@ -852,6 +878,34 @@ public final class Mempool {
     Optional<Result> rejected = rejectionOf(tx, txId, standaloneTxCbor);
     if (rejected.isPresent()) {
       return rejected.get();
+    }
+    // Fix 2: shed for the tx-count cap FIRST — a pure decide-then-commit step
+    // (selectNonLocalVictims
+    // only reads; the removal loop runs only once feasibility is confirmed), so an infeasible shed
+    // (only local-origin txs held) rejects the candidate with nothing evicted yet. Runs before the
+    // byte-cap evictToFit below so a partial count-shed never happens for a doomed candidate.
+    if (overCountCap) {
+      int needed = (int) Math.max(0, accepted.size() - (maxTxCount - 1));
+      List<Tx> ordered = new ArrayList<>(accepted.values()); // oldest-first; O(mempool), shed-only
+      List<String> victims = selectNonLocalVictims(ordered, needed);
+      if (victims.size() < needed) {
+        return observed(
+            standaloneTxCbor,
+            txId,
+            new Rejected(
+                "mempool tx-count budget exceeded ("
+                    + maxTxCount
+                    + "); no non-local transaction available to shed"),
+            TxObserver.Verdict.RESOURCE);
+      }
+      for (String victimId : victims) {
+        Tx evicted = removeAccepted(victimId);
+        admittedAtSlot.remove(victimId);
+        bytes -= evicted.size();
+        if (TRACE) {
+          trace("EVICT txid=" + shortId(victimId) + " (tx-count cap) size→" + accepted.size());
+        }
+      }
     }
     evictToFit(tx.size());
     store(tx, txId, localOrigin);
@@ -918,14 +972,45 @@ public final class Mempool {
           new Rejected("mempool byte budget exceeded (" + maxBytes + ")"),
           TxObserver.Verdict.RESOURCE);
     }
+    List<Tx> byteSurvivors = held.subList(firstSurvivor, held.size()); // oldest-first, byte-fit
 
-    // 2. Replay the survivor suffix over the live base into a scratch overlay, cascade-dropping any
-    //    survivor orphaned by an evicted ancestor (its inputs no longer resolve). These txs already
-    //    passed full validation, so only input-resolvability is re-checked here — no
-    // crypto/fee/etc.
+    // 1b. Fix 2 (tx-count shed-cap): if the byte-fit survivor count (plus the candidate) still
+    //     exceeds maxTxCount, shed further — but ONLY non-local (relayed) transactions; a
+    //     local-origin tx is NEVER evicted to make room (RCA §6 Fix 2 shed policy). Computed over
+    //     locals — nothing is mutated yet; the actual removal happens implicitly in step 2 below by
+    //     excluding these ids from the replay, and commitEvictionAdmit (step 4) prunes their
+    //     metadata alongside any byte-evicted / cascade-dropped survivor.
+    Set<String> countVictimIds = Set.of();
+    if (maxTxCount > 0 && byteSurvivors.size() + 1 > maxTxCount) {
+      int needed = (int) (byteSurvivors.size() + 1L - maxTxCount);
+      List<String> victims = selectNonLocalVictims(byteSurvivors, needed);
+      if (victims.size() < needed) {
+        // Not enough non-local survivors to shed — evicting a local tx is never allowed, so the
+        // candidate is rejected outright. Nothing has been mutated: `held`/`byteSurvivors` are
+        // local copies, so the mempool is left bit-for-bit unchanged (POOL-01 hazard i).
+        return observed(
+            rawTx,
+            txId,
+            new Rejected(
+                "mempool tx-count budget exceeded ("
+                    + maxTxCount
+                    + "); no non-local transaction available to shed"),
+            TxObserver.Verdict.RESOURCE);
+      }
+      countVictimIds = Set.copyOf(victims);
+    }
+
+    // 2. Replay the byte+count survivors over the live base into a scratch overlay,
+    // cascade-dropping
+    //    any survivor orphaned by an evicted ancestor (its inputs no longer resolve). These txs
+    //    already passed full validation, so only input-resolvability is re-checked here — no
+    //    crypto/fee/etc.
     OverlayUtxoMap scratch = new OverlayUtxoMap(validationBase);
-    List<Tx> kept = new ArrayList<>(held.size() - firstSurvivor);
-    for (Tx survivor : held.subList(firstSurvivor, held.size())) {
+    List<Tx> kept = new ArrayList<>(byteSurvivors.size());
+    for (Tx survivor : byteSurvivors) {
+      if (countVictimIds.contains(HEX.formatHex(survivor.transaction().txId()))) {
+        continue; // shed for the tx-count cap (never a local-origin tx — see step 1b)
+      }
       if (resolves(survivor.transaction(), scratch)) {
         applyDeltaTo(scratch, survivor.transaction());
         kept.add(survivor);
@@ -1119,6 +1204,16 @@ public final class Mempool {
    */
   public synchronized void setMaxAgeSlots(long slots) {
     this.maxAgeSlots = Math.max(0, slots);
+  }
+
+  /**
+   * Set the hard tx-count shed-cap (0 or negative disables it, the default — see {@link
+   * #maxTxCount}). Takes effect on the next {@link #admit}; does not retroactively shed an
+   * already-held set that exceeds a newly-lowered cap (mirrors {@link #setMaxAgeSlots}, which only
+   * takes effect on the next {@link #revalidate()}).
+   */
+  public synchronized void setMaxTxCount(long count) {
+    this.maxTxCount = Math.max(0, count);
   }
 
   /**
@@ -1997,6 +2092,33 @@ public final class Mempool {
     } finally {
       changeLock.unlock();
     }
+  }
+
+  /**
+   * Fix 2 (tx-count shed-cap) helper: from {@code candidates} (oldest-first — the {@link #accepted}
+   * arrival order, so no new ordering structure is introduced), select up to {@code needed}
+   * <b>non-local</b> victim tx-id hexes — a local-origin transaction ({@link #localOriginIds}) is
+   * never selected, per the shed policy ("never evict a local tx to make room"). Returns fewer than
+   * {@code needed} ids when there are not enough non-local candidates; the caller must then reject
+   * the admit rather than fall back to evicting a local one. Purely a read over {@code candidates}
+   * and {@link #localOriginIds} — no mutation, so the caller can decide feasibility before removing
+   * anything (mirrors {@link #admitWithEviction}'s decide-then-commit shape).
+   */
+  private List<String> selectNonLocalVictims(List<Tx> candidates, int needed) {
+    if (needed <= 0) {
+      return List.of();
+    }
+    List<String> victims = new ArrayList<>(needed);
+    for (Tx candidate : candidates) {
+      if (victims.size() >= needed) {
+        break;
+      }
+      String idHex = HEX.formatHex(candidate.transaction().txId());
+      if (!localOriginIds.contains(idHex)) {
+        victims.add(idHex);
+      }
+    }
+    return victims;
   }
 
   /**

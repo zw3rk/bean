@@ -161,6 +161,36 @@ public final class FullNodeMain {
     return v;
   }
 
+  /**
+   * System property (ops/stress-test knob) that sets a hard tx-COUNT shed-cap on the mempool —
+   * independent of, and additional to, {@link #MEMPOOL_BYTES_PROP}. Fix 2 (RCA {@code
+   * lode/research/consensus/2026-07-22-leios-sustained-load-tip-wedge.md} §6): under a sustained
+   * flood the mempool reached 90,325 tx / ~20 MiB without ever tripping a 128 MiB byte cap, so
+   * every {@code O(mempool)} admit/prune/revalidate pass grew unbounded with tx count, not bytes.
+   */
+  static final String MEMPOOL_TXCOUNT_PROP = "cardano.bean.mempool.txcount";
+
+  /**
+   * Resolve the mempool tx-count shed-cap, honoring {@link #MEMPOOL_TXCOUNT_PROP}. Returns {@code
+   * 0} (disabled — unbounded by count, the unchanged pre-Fix-2 behaviour, bounded only by the byte
+   * cap) when the property is unset/blank; otherwise parses it as a positive long. See {@link
+   * com.zw3rk.bean.ledger.conway.Mempool#setMaxTxCount} for the shed policy (oldest non-local
+   * first; a local-origin transaction is never shed to make room).
+   */
+  static long overriddenMempoolTxCount() {
+    String override = System.getProperty(MEMPOOL_TXCOUNT_PROP);
+    if (override == null || override.isBlank()) {
+      return 0;
+    }
+    long v = Long.parseLong(override.trim());
+    if (v <= 0) {
+      throw new IllegalArgumentException(MEMPOOL_TXCOUNT_PROP + " must be positive, got " + v);
+    }
+    System.out.printf(
+        "🧪 mempool tx-count shed-cap enabled: %d via -D%s%n", v, MEMPOOL_TXCOUNT_PROP);
+    return v;
+  }
+
   /** Origin point for a snapshot-less (from-genesis) net — the follow + UTxO start at slot 0. */
   private static final LedgerPoint GENESIS_POINT = new LedgerPoint(0, new byte[32]);
 
@@ -353,6 +383,9 @@ public final class FullNodeMain {
     // unset keeps the CIP-0164-pinned leios size (24_090_112) / the 4 MiB off-Leios default.
     mempoolBytes = FullNodeMain.overriddenMempoolBytes(mempoolBytes);
     Mempool mempool = Mempool.witnessesValid(mempoolBytes);
+    // Fix 2 (tx-count shed-cap, ops/stress-test knob) — disabled (0, unbounded by count) unless an
+    // operator sets -Dcardano.bean.mempool.txcount=<N>; a zero-behaviour-change default.
+    mempool.setMaxTxCount(FullNodeMain.overriddenMempoolTxCount());
     // bean-index #120: on a chain past the Conway→Dijkstra fork, normalize a submitted Conway
     // 4-element tx to the native Dijkstra 3-element shape at admission, so N2N diffusion, the N2C
     // tx-monitor and the forge all serve/embed the shape the network accepts. Track the live tip
