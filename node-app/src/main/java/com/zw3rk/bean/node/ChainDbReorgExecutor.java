@@ -46,6 +46,35 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
   }
 
   /**
+   * Deep-re-anchor UTxO self-heal hook (RCA {@code
+   * lode/research/storage/utxo-reorg-view-corruption.md}, option 3). Wired ONLY on the trusted
+   * deep-re-anchor executor ({@code allowDeepRollback}); {@code null} on every other path. A
+   * trusted deep re-anchor can roll the chain back to an ancestor <b>below the settled UTxO
+   * overlay's flushed frontier</b> — the case {@code sink.rollbackTo} cannot value-undo, so the
+   * orphaned folded creates/spends stay baked into the overlay runs and a funded UTxO silently
+   * reads {@code 0}. The guard detects exactly that seam and re-derives the live UTxO from the
+   * (now-canonical) local chain store. See {@link DeepReanchorRederive}.
+   */
+  public interface DeepReanchorGuard {
+    /**
+     * The settled UTxO overlay's flushed-frontier slot ({@code highestFlushedSlot}), read
+     * <b>before</b> the deep rollback so a below-frontier rollback target can be detected
+     * afterwards (the reorg's re-apply can only advance the frontier, so a snapshot taken before is
+     * the honest baseline). {@code Long.MIN_VALUE} when there is no settled overlay.
+     */
+    long settledFrontierSlot();
+
+    /**
+     * If {@code ancestor}'s slot is strictly below {@code frontierBefore} — the deep rollback fell
+     * below the settled frontier the volatile truncate cannot value-undo — truncate the overlay
+     * runs and re-derive the live UTxO from the local chain store (the in-node equivalent of a
+     * genesis resync). Idempotent; a no-op when the rollback stayed at or above the frontier.
+     * Returns {@code true} iff a re-derive ran.
+     */
+    boolean rederiveIfBelowFrontier(LedgerPoint ancestor, long frontierBefore);
+  }
+
+  /**
    * #184 (LF-3): the largest forward CATCH-UP suffix adopted in a single {@link #execute} <em>by
    * block count</em> — the coarse cap that keeps the small-block fast path from adopting an
    * unbounded run. The byte cap ({@link #DEFAULT_MAX_ADOPT_BYTES}) is the one that actually bounds
@@ -121,6 +150,13 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
   private final long unknownBodyNominalBytes;
 
   /**
+   * The deep-re-anchor UTxO self-heal hook (RCA option 3), or {@code null}. Consulted only around a
+   * {@code allowDeepRollback} switch — see {@link DeepReanchorGuard} and the invocation in {@link
+   * #executeReport(byte[], List, java.util.function.BooleanSupplier)}.
+   */
+  private final DeepReanchorGuard deepReanchorGuard;
+
+  /**
    * #184b (LF-4): the classification of the common ancestor relative to our tip — enough for the
    * follow to log <em>exactly</em> where a stuck adopt dies (a forward catch-up whose chunk fetch
    * times out vs a genuine deep fork whose deep rollback the coordinator refuses) instead of the
@@ -159,6 +195,32 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
       BranchBuilder branchBuilder,
       boolean allowDeepRollback) {
     this(chainDb, coordinator, branchBuilder, allowDeepRollback, DEFAULT_MAX_ADOPT_CHUNK);
+  }
+
+  /**
+   * The trusted deep-re-anchor constructor <b>with</b> the UTxO self-heal hook (RCA option 3). Used
+   * only for {@code allowDeepRollback} re-anchors (see {@link
+   * MultiPeerFollower#reAnchorToTrustedPeer}); a {@code null} {@code deepReanchorGuard} is
+   * byte-identical to the {@link #ChainDbReorgExecutor(ChainDb, ReorgCoordinator, BranchBuilder,
+   * boolean)} form.
+   *
+   * @param deepReanchorGuard consulted around the switch — see {@link DeepReanchorGuard}.
+   */
+  public ChainDbReorgExecutor(
+      ChainDb chainDb,
+      ReorgCoordinator coordinator,
+      BranchBuilder branchBuilder,
+      boolean allowDeepRollback,
+      DeepReanchorGuard deepReanchorGuard) {
+    this(
+        chainDb,
+        coordinator,
+        branchBuilder,
+        allowDeepRollback,
+        DEFAULT_MAX_ADOPT_CHUNK,
+        DEFAULT_MAX_ADOPT_BYTES,
+        DEFAULT_UNKNOWN_BODY_NOMINAL_BYTES,
+        deepReanchorGuard);
   }
 
   /**
@@ -217,6 +279,31 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
       int maxAdoptChunk,
       long maxAdoptBytes,
       long unknownBodyNominalBytes) {
+    this(
+        chainDb,
+        coordinator,
+        branchBuilder,
+        allowDeepRollback,
+        maxAdoptChunk,
+        maxAdoptBytes,
+        unknownBodyNominalBytes,
+        /* deepReanchorGuard= */ null);
+  }
+
+  /**
+   * The fullest constructor — every catch-up bound plus the deep-re-anchor UTxO self-heal hook (RCA
+   * option 3). {@code deepReanchorGuard} may be {@code null} (every non-deep path passes {@code
+   * null}, so behaviour there is byte-identical).
+   */
+  public ChainDbReorgExecutor(
+      ChainDb chainDb,
+      ReorgCoordinator coordinator,
+      BranchBuilder branchBuilder,
+      boolean allowDeepRollback,
+      int maxAdoptChunk,
+      long maxAdoptBytes,
+      long unknownBodyNominalBytes,
+      DeepReanchorGuard deepReanchorGuard) {
     if (maxAdoptChunk < 1) {
       throw new IllegalArgumentException("maxAdoptChunk must be positive: " + maxAdoptChunk);
     }
@@ -234,6 +321,7 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
     this.maxAdoptChunk = maxAdoptChunk;
     this.maxAdoptBytes = maxAdoptBytes;
     this.unknownBodyNominalBytes = unknownBodyNominalBytes;
+    this.deepReanchorGuard = deepReanchorGuard;
   }
 
   @Override
@@ -252,12 +340,12 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
   /**
    * FOLLOW-5 (2026-07-13 review §A): as {@link #executeReport(byte[], List)} but re-checks {@code
    * commitGuard} immediately before the reorg COMMIT — after the (up to 4 s) body fetch. The follow
-   * decides a switch against a SNAPSHOT of our tip, but the forge (not under {@code selectionMonitor})
-   * can land a competing block on our tip while the bodies fetch; committing then rolls that fresh
-   * forge off <b>without</b> the equal-height VRF tie-break. The caller passes a guard that re-reads
-   * the live tip and asserts the candidate is still Praos-preferred; a false guard aborts to a benign
-   * {@link ChainSelection.Outcome#KEPT} (no switch, no ban, retried next tick). Empty/short/timeout
-   * fetches short-circuit before the guard, exactly as before.
+   * decides a switch against a SNAPSHOT of our tip, but the forge (not under {@code
+   * selectionMonitor}) can land a competing block on our tip while the bodies fetch; committing
+   * then rolls that fresh forge off <b>without</b> the equal-height VRF tie-break. The caller
+   * passes a guard that re-reads the live tip and asserts the candidate is still Praos-preferred; a
+   * false guard aborts to a benign {@link ChainSelection.Outcome#KEPT} (no switch, no ban, retried
+   * next tick). Empty/short/timeout fetches short-circuit before the guard, exactly as before.
    */
   public ExecReport executeReport(
       byte[] anchorFallbackHash,
@@ -325,14 +413,17 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
           true);
     }
 
-    // FOLLOW-3 (2026-07-13 review §A): the suffix head must LINK to the common ancestor. On a normal
+    // FOLLOW-3 (2026-07-13 review §A): the suffix head must LINK to the common ancestor. On a
+    // normal
     // reorg it does by construction (ancestorHash is a branch header, or the fragment's anchor its
     // headers descend from). But a TORN (anchorHash, headers) read — the anchor slid ahead of the
     // headers between two un-atomic reads — yields a fallback anchor the suffix does not descend
-    // from. Left to switchToFork this fails its linkage pre-check → reorg false → REJECTED_TOO_DEEP →
+    // from. Left to switchToFork this fails its linkage pre-check → reorg false → REJECTED_TOO_DEEP
+    // →
     // an honest catch-up peer PERMANENTLY banned for a race. A non-linking anchor is never a real
     // >k long-range fork (the offered-points/provenance gate already rejects a foreign chain at
-    // openFragment), so treat it as RETRYABLE: no bodies fetched, no ban, retried next tick once the
+    // openFragment), so treat it as RETRYABLE: no bodies fetched, no ban, retried next tick once
+    // the
     // atomic snapshot re-reads a consistent pair.
     if (!bootstrap && !java.util.Arrays.equals(suffix.get(0).prevHash(), ancestorHash)) {
       return new ExecReport(

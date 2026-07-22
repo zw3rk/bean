@@ -1,0 +1,155 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node;
+
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.node.localclient.SnapshotUtxoLsm;
+import com.zw3rk.bean.storage.ChainDb;
+
+/**
+ * Belt-and-braces self-heal on the trusted deep-re-anchor seam (RCA option 3 in {@code
+ * lode/research/storage/utxo-reorg-view-corruption.md}). A {@link
+ * ChainDbReorgExecutor.DeepReanchorGuard} that, when a {@code allowDeepRollback} re-anchor rolls
+ * the chain back to an ancestor <b>below the settled UTxO overlay's flushed frontier</b>,
+ * re-derives the live UTxO from the local chain store — the automatic, in-node equivalent of the
+ * genesis resync that is the only recovery today.
+ *
+ * <p><b>Why the plain rollback is not enough.</b> The production leios UTxO sink ({@link
+ * MultiForkUtxoSink}) settles the volatile window's prefix into the {@link SnapshotUtxoLsm}
+ * overlay's on-disk runs at its fold cadence; a rollback ({@code sink.rollbackTo}) only truncates
+ * the volatile {@code LedgerHandle} layers — it can never <em>value-undo</em> a write already
+ * folded into the settled runs (ADR-0023: "a rollback drops layers, never a value-undo"). That is
+ * safe only while a block is folded no earlier than it is {@code ≥ maxHistory} deep in the
+ * <em>committed</em> chain. The trusted-seed deep re-anchor ({@link
+ * MultiPeerFollower#reAnchorToTrustedPeer}) deliberately rolls back below {@code k} to converge
+ * onto the seed's authoritative chain — and, because the overlay's fold frontier can race
+ * <em>ahead</em> of the chain store's durable tip on an orphaned/un-committed fork, that rollback
+ * target can sit below the overlay's flushed frontier. The orphaned fork's folded creates/spends
+ * then remain permanently baked into the settled runs and a funded UTxO silently reads {@code 0} —
+ * until a genesis resync wipes the runs (the observed live signature, 2026-07-21/22).
+ *
+ * <p><b>Why re-deriving from the local store is sound.</b> {@link
+ * com.zw3rk.bean.storage.ChainDb}'s rollback never rolls the durable {@link
+ * com.zw3rk.bean.storage.ImmutableDb} below its settled tip (a re-anchor can at most clear
+ * the whole volatile fragment back to the settled tip — {@code ChainDb.rollbackToLocked}). So after
+ * a <em>SWITCHED</em> deep re-anchor the local chain store holds the canonical chain up to the new
+ * tip, and re-folding it into the UTxO reproduces exactly the state a genesis resync would — at
+ * disk speed, with no network re-follow.
+ *
+ * <p><b>Reuse, not reinvention.</b> The two steps are the startup re-derive primitives, unchanged:
+ * {@link SnapshotUtxoLsm#reset} (truncate the overlay runs + return the query view to the base —
+ * the same call the {@code FullNodeMain} resume reconciliation makes on a divergent checkpoint)
+ * then {@link SettledSinkReplay#rebuild} (fold the local chain from the base forward through the
+ * same core follow sink the boot fast-restart uses). Feeding the core sink re-derives <em>only</em>
+ * the UTxO: every other stateful sink (the σ {@code LedgerStateTracker}, governance) skips a block
+ * at or before its current point, and it stays at the re-anchor's new tip, so the deep-rollback's
+ * own σ/gov handling is untouched. The UTxO sink is reset to the base first so its per-point
+ * idempotency guard lets the re-fold advance it forward again.
+ *
+ * <p><b>Idempotent + narrowly triggered.</b> {@link #rederiveIfBelowFrontier} is a no-op unless the
+ * rollback target is strictly below the flushed frontier captured before the rollback — a normal
+ * in-window reorg (whose ancestor is at or above the frontier) is fully repaired by the volatile
+ * truncate and never pays the re-fold. The re-fold cost is bounded (base → tip on local disk) and
+ * the event is rare (a {@code >k} re-anchor onto a trusted seed).
+ *
+ * <p><b>Threading.</b> Invoked from {@link ChainDbReorgExecutor} immediately after the {@code
+ * synchronized} {@link ReorgCoordinator#reorg} on the same follow thread (under the follower's
+ * selection monitor), so no concurrent selection/reorg races it; each step it calls ({@code
+ * sink.rollbackTo}, {@code overlay.reset}, and each {@code sink.applyBlock} inside {@link
+ * SettledSinkReplay}) is individually {@code synchronized} on its own sink, exactly as the follow
+ * path's own apply/rollback are. Lock-free N2C query readers may observe the transiently-rebuilding
+ * view during the (bounded) re-fold — an availability blip, strictly better than the permanent
+ * corruption it repairs.
+ */
+public final class DeepReanchorRederive implements ChainDbReorgExecutor.DeepReanchorGuard {
+
+  /** The live query view + settled overlay whose runs carry the (corruptible) folded state. */
+  private final SnapshotUtxoLsm overlay;
+
+  /**
+   * The UTxO sink to reset to {@code base} before the re-fold, so its per-point idempotency guard
+   * lets {@link SettledSinkReplay} advance it forward again (the production {@link
+   * MultiForkUtxoSink}; typed as {@link BlockSink} — only {@link BlockSink#rollbackTo} is needed).
+   */
+  private final BlockSink utxoSink;
+
+  /**
+   * The core follow sink to re-fold the local chain through (the pre-observer composed sink the
+   * boot {@link SettledSinkReplay} uses). Includes {@link #utxoSink}; the other stateful sinks skip
+   * their already-applied blocks, so only the reset UTxO re-derives.
+   */
+  private final BlockSink coreSink;
+
+  private final ChainDb chainDb;
+
+  /**
+   * The snapshot/genesis anchor the overlay extends — where the re-derive resets to and folds from.
+   */
+  private final LedgerPoint base;
+
+  public DeepReanchorRederive(
+      SnapshotUtxoLsm overlay,
+      BlockSink utxoSink,
+      BlockSink coreSink,
+      ChainDb chainDb,
+      LedgerPoint base) {
+    this.overlay = overlay;
+    this.utxoSink = utxoSink;
+    this.coreSink = coreSink;
+    this.chainDb = chainDb;
+    this.base = base;
+  }
+
+  @Override
+  public long settledFrontierSlot() {
+    return overlay == null ? Long.MIN_VALUE : overlay.highestFlushedSlot();
+  }
+
+  @Override
+  public synchronized boolean rederiveIfBelowFrontier(LedgerPoint ancestor, long frontierBefore) {
+    if (overlay == null
+        || utxoSink == null
+        || coreSink == null
+        || chainDb == null
+        || base == null) {
+      return false; // not the off-heap LSM path — the corruption class cannot arise
+    }
+    if (ancestor == null || ancestor.slot() >= frontierBefore) {
+      // The rollback stayed at or above the settled frontier — the volatile truncate already
+      // repaired the live view; nothing was baked into the settled runs that needs undoing.
+      return false;
+    }
+    System.err.printf(
+        "↻ [deep-reanchor] rollback target slot %d is BELOW the settled UTxO frontier slot %d — the"
+            + " volatile truncate cannot value-undo the folded runs; re-deriving the live UTxO from"
+            + " the local chain store (base slot %d → tip), the in-node equivalent of a genesis"
+            + " resync (RCA utxo-reorg-view-corruption option 3)%n",
+        ancestor.slot(), frontierBefore, base.slot());
+    // Reset the UTxO to the base (both the sink's volatile window and the overlay's settled runs),
+    // then re-fold the canonical local chain forward. Reuses the startup re-derive primitives
+    // verbatim; feeding the core sink advances only the reset UTxO (the σ/gov trackers, left at the
+    // re-anchor's new tip, skip every re-delivered block by their own per-point idempotency guard).
+    utxoSink.rollbackTo(base); // drop the multi-fork UTxO sink's volatile window back to the base
+    overlay.reset(base); // truncate the settled overlay runs + return the query view to the base
+    long folded = SettledSinkReplay.rebuild(chainDb, coreSink, base);
+    System.err.printf(
+        "✓ [deep-reanchor] re-derived the live UTxO from %d local block(s) — the funded outputs the"
+            + " orphaned fold had dropped are restored on the canonical chain%n",
+        folded);
+    return true;
+  }
+}
