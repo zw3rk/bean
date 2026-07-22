@@ -118,6 +118,7 @@ while true; do
     --producer --pool-keys "$PK" \
     --leios-wire demo --leios-produce --protocol-major 12 --listen 3003 --inbound-forwarded \
     --forge-spin-to-boundary --forge-spin-pre-boundary-ms 25 \
+    --forge-veto-ahead-fork monitor \
     --leadership-ical db/leios/leadership \
     --socket db/leios/node.socket >> "$LOG" 2>&1
   echo "[supervisor $(ts)] node exited ($?); restarting in 20s" >> "$LOG"
