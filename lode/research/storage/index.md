@@ -12,3 +12,4 @@ title: "research/storage/ index"
 - [Off-heap LSM UTxO — live verification (2026-06-23)](lsm-utxo-live-verification.md)
 - [UTxO offloading across Cardano nodes — why LSM, and what it means for bean](utxo-offloading.md)
 - [Live UTxO view corruption on a deep re-anchor (RCA)](utxo-reorg-view-corruption.md)
+- [From-db resume drops the live UTxO volatile window (RCA)](utxo-resume-loses-volatile-window.md)

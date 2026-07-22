@@ -125,6 +125,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [handoff/2026-07-19-turbo-snapshot-residue.md](handoff/2026-07-19-turbo-snapshot-residue.md) — Handoff — TURBO snapshot-residue catch-up
 - [handoff/2026-07-19-zw3rk-mainnet-bean-cutover.md](handoff/2026-07-19-zw3rk-mainnet-bean-cutover.md) — ZW3RK mainnet cutover — bean is the live mainnet block producer
 - [handoff/2026-07-21-leios-private-fork-rca.md](handoff/2026-07-21-leios-private-fork-rca.md) — Handoff: leios producer private fork (owner pickup note)
+- [handoff/2026-07-22-leios-producer-fork-lock-operator.md](handoff/2026-07-22-leios-producer-fork-lock-operator.md) — Leios producer is fork-locked — operator recovery handoff
 - [plan/157-ledger-checkpoint-resume.md](plan/157-ledger-checkpoint-resume.md) — #157 — LedgerCheckpoint: resume σ+η+gov+UTxO from a recent on-disk point
 - [plan/2026-07-17-relay-network-follow-freshness.md](plan/2026-07-17-relay-network-follow-freshness.md) — Plan — relay served-window freshness (preview diffusion) — FOR REVIEW
 - [plan/adoption-latency.md](plan/adoption-latency.md) — Producer adoption latency — keep the forge tip fresh
@@ -544,6 +545,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/storage/lsm-utxo-live-verification.md](research/storage/lsm-utxo-live-verification.md) — Off-heap LSM UTxO — live verification (2026-06-23)
 - [research/storage/utxo-offloading.md](research/storage/utxo-offloading.md) — UTxO offloading across Cardano nodes — why LSM, and what it means for bean
 - [research/storage/utxo-reorg-view-corruption.md](research/storage/utxo-reorg-view-corruption.md) — Live UTxO view corruption on a deep re-anchor (RCA)
+- [research/storage/utxo-resume-loses-volatile-window.md](research/storage/utxo-resume-loses-volatile-window.md) — From-db resume drops the live UTxO volatile window (RCA)
 - [research/test-fixtures/SOURCES.md](research/test-fixtures/SOURCES.md) — SOURCES.md — Test Fixture Provenance
 - [research/test-fixtures/adversarial-contracts.md](research/test-fixtures/adversarial-contracts.md) — Adversarial smart-contract corpus (phase-2)
 - [research/test-fixtures/cross-client-test-inventory.md](research/test-fixtures/cross-client-test-inventory.md) — Cross-client test/golden/conformance inventory — what bean can port
