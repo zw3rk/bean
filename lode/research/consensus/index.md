@@ -9,6 +9,7 @@ title: "research/consensus/ index"
      Human prose for this directory belongs in README.md, not here. -->
 
 - [leios ~512-block private fork (2026-07-20)](2026-07-21-leios-512-block-fork-rca.md)
+- [Leios sustained-load tip-freeze wedge — RCA](2026-07-22-leios-sustained-load-tip-wedge.md)
 - [REVIEW — Praos chain selection (rule 11 reconciliation)](REVIEW.md)
 - [Block-producer identity — how a forged block reveals (or hides) its implementation](block-producer-identity.md)
 - [Praos chain-order tiebreak — slot vs height battle](chain-order-tiebreak.md)

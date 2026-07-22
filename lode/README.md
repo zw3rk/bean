@@ -415,6 +415,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/cbor-cddl/cddl-sources.md](research/cbor-cddl/cddl-sources.md) — Where the CDDL lives (our conformance oracle)
 - [research/cbor/non-canonical-integer-leniency.md](research/cbor/non-canonical-integer-leniency.md) — CBOR integer decode leniency — bean accepts non-canonical integers (the chain does)
 - [research/consensus/2026-07-21-leios-512-block-fork-rca.md](research/consensus/2026-07-21-leios-512-block-fork-rca.md) — leios ~512-block private fork (2026-07-20)
+- [research/consensus/2026-07-22-leios-sustained-load-tip-wedge.md](research/consensus/2026-07-22-leios-sustained-load-tip-wedge.md) — Leios sustained-load tip-freeze wedge — RCA
 - [research/consensus/REVIEW.md](research/consensus/REVIEW.md) — REVIEW — Praos chain selection (rule 11 reconciliation)
 - [research/consensus/block-producer-identity.md](research/consensus/block-producer-identity.md) — Block-producer identity — how a forged block reveals (or hides) its implementation
 - [research/consensus/chain-order-tiebreak.md](research/consensus/chain-order-tiebreak.md) — Praos chain-order tiebreak — slot vs height battle
