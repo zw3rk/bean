@@ -543,6 +543,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/storage/chaindb-and-relay.md](research/storage/chaindb-and-relay.md) — ChainDB + relay (M2.7)
 - [research/storage/lsm-utxo-live-verification.md](research/storage/lsm-utxo-live-verification.md) — Off-heap LSM UTxO — live verification (2026-06-23)
 - [research/storage/utxo-offloading.md](research/storage/utxo-offloading.md) — UTxO offloading across Cardano nodes — why LSM, and what it means for bean
+- [research/storage/utxo-reorg-view-corruption.md](research/storage/utxo-reorg-view-corruption.md) — Live UTxO view corruption on a deep re-anchor (RCA)
 - [research/test-fixtures/SOURCES.md](research/test-fixtures/SOURCES.md) — SOURCES.md — Test Fixture Provenance
 - [research/test-fixtures/adversarial-contracts.md](research/test-fixtures/adversarial-contracts.md) — Adversarial smart-contract corpus (phase-2)
 - [research/test-fixtures/cross-client-test-inventory.md](research/test-fixtures/cross-client-test-inventory.md) — Cross-client test/golden/conformance inventory — what bean can port
