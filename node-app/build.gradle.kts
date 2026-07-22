@@ -155,6 +155,23 @@ tasks.register<JavaExec>("forgeAdoptionSentry") {
     }
 }
 
+// SHADOW win-rate CSV sourced over N2N ChainSync (findIntersect membership) instead of any external
+// indexer — asks live network peers "is this forged block on your chain?". Writes a SEPARATE
+// forge-adoption-n2n-<net>.csv for diffing against Koios/KleioScan before anyone trusts it. Does not
+// touch forgeAdoptionAuthoritative or its output. Needs --enable-native-access (mux/crypto). Run:
+//   nix develop -c gradle :node-app:forgeAdoptionN2n \
+//     -Pn2nArgs="--network leios --peer leios:149.248.207.219:3003:164"
+tasks.register<JavaExec>("forgeAdoptionN2n") {
+    group = "verification"
+    description = "Generate the SHADOW N2N-wire win-rate CSV from forge-metrics (no external indexer)."
+    mainClass.set("com.zw3rk.bean.node.forge.N2NAdoptionMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    if (project.hasProperty("n2nArgs")) {
+        args((project.property("n2nArgs") as String).trim().split(Regex("\\s+")).filter { it.isNotEmpty() })
+    }
+}
+
 // M4.5 cross-check: serve the Node-to-Client socket so a stock cardano-cli can submit through us.
 //   nix develop -c gradle :node-app:localNode -PlocalNodeArgs="--socket <path> --magic <n>"
 tasks.register<JavaExec>("localNode") {
