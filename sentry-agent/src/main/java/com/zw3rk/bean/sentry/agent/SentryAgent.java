@@ -197,7 +197,7 @@ public final class SentryAgent implements AutoCloseable {
                   config.hmacSecret(),
                   config.hmacKeyId(),
                   config.captureConfig(),
-                  state.seenTx(),
+                  state, // shares seenTx with outbound AND feeds this listener's advertised tip
                   knownSet,
                   bodyCoordinator,
                   config.inboundMaxConnections()); // SENTRY-3: tier-appropriate inbound cap
@@ -276,7 +276,8 @@ public final class SentryAgent implements AutoCloseable {
    * The pool dedups, so already-known IPs are ignored and only a rotated / new backbone IP is
    * queued — letting a long-running sentry recover a DNS rotation without a restart. Does blocking
    * DNS, so it is called only from the governor's coarse re-resolve tick, never a hot path. (The
-   * PeerSelectionOutbound path manages its own roots; this covers the deployed legacy PeerPool path.)
+   * PeerSelectionOutbound path manages its own roots; this covers the deployed legacy PeerPool
+   * path.)
    */
   static void reResolveInto(PeerPool pool, List<PeerAddress> seeds, HostResolver resolver) {
     pool.discovered(expandSeeds(seeds, resolver));

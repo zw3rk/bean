@@ -28,14 +28,18 @@ import java.io.IOException;
  * sentry is the acceptor (lode/plan/bean-sentry-componentize.md).
  *
  * <p>It reuses the shared {@link RelayServer} (the hardened N2N inbound server) with a {@link
- * CapturingTxConsumer} in place of a mempool and an {@link EmptyChainReader} (we have no chain to
+ * CapturingTxConsumer} in place of a mempool and a {@link BestSeenTipReader} (we have no chain to
  * serve — the empty ChainSync/BlockFetch responders just keep the dialing peer from tearing us
- * down). A dialing peer's tx-submission <em>provider</em> drives the supply into our consumer.
+ * down; unlike its predecessor {@link EmptyChainReader}, {@code tip()} advertises the sentry's
+ * best-seen-across-all-peers tip from the shared {@link CaptureState} — see that reader's javadoc
+ * for the "network-liveness proxy, not an adopted chain" semantics). A dialing peer's tx-submission
+ * <em>provider</em> drives the supply into our consumer.
  *
- * <p>One consumer serves this network's inbound connections: the {@link SeenCache} is shared with
- * the network's outbound followers (network-wide body-fetch dedup), and — unlike the per-connection
- * outbound {@link PeerContext} — a single network-level inbound context suffices, since through a
- * proxy/NAT we do not see the dialing peer's real address anyway.
+ * <p>One consumer serves this network's inbound connections: the {@link CaptureState}'s {@link
+ * SeenCache} is shared with the network's outbound followers (network-wide body-fetch dedup, and
+ * the same followers' headers are what feed the best-seen tip this listener advertises), and —
+ * unlike the per-connection outbound {@link PeerContext} — a single network-level inbound context
+ * suffices, since through a proxy/NAT we do not see the dialing peer's real address anyway.
  */
 public final class SentryInbound implements AutoCloseable {
 
@@ -62,7 +66,7 @@ public final class SentryInbound implements AutoCloseable {
       byte[] hmacSecret,
       String hmacKeyId,
       CaptureConfig captureConfig,
-      SeenCache seenTx,
+      CaptureState state,
       KnownSet knownSet,
       BodyCaptureCoordinator bodyCoordinator)
       throws IOException {
@@ -73,7 +77,7 @@ public final class SentryInbound implements AutoCloseable {
         hmacSecret,
         hmacKeyId,
         captureConfig,
-        seenTx,
+        state,
         knownSet,
         bodyCoordinator,
         DEFAULT_MAX_INBOUND_CONNECTIONS);
@@ -86,7 +90,9 @@ public final class SentryInbound implements AutoCloseable {
    * @param hmacSecret daily secret for the (network-level) inbound peer-id HMAC
    * @param hmacKeyId identifier of the current HMAC key
    * @param captureConfig the capture policy + txid-compute flag
-   * @param seenTx the network's recent-txid cache (shared with its outbound followers)
+   * @param state the network's shared {@link CaptureState} — its {@code seenTx} cache is shared
+   *     with the network's outbound followers, and its best-seen-tip holder (fed by those same
+   *     followers) is what {@link BestSeenTipReader} advertises over this listener's ChainSync
    * @param knownSet the fleet bloom for global-dedup, or {@code null}
    * @param bodyCoordinator the body coordinator for global-dedup, or {@code null}
    * @param maxConnections the global inbound connection cap (SENTRY-3 — tier-appropriate, {@code <}
@@ -99,7 +105,7 @@ public final class SentryInbound implements AutoCloseable {
       byte[] hmacSecret,
       String hmacKeyId,
       CaptureConfig captureConfig,
-      SeenCache seenTx,
+      CaptureState state,
       KnownSet knownSet,
       BodyCaptureCoordinator bodyCoordinator,
       int maxConnections)
@@ -112,7 +118,7 @@ public final class SentryInbound implements AutoCloseable {
             sink,
             ctx,
             captureConfig.capturePolicy(),
-            seenTx,
+            state.seenTx(),
             captureConfig.computeTxId(),
             network.tag(),
             knownSet,
@@ -121,7 +127,7 @@ public final class SentryInbound implements AutoCloseable {
         new RelayServer(
                 port,
                 network.magic(),
-                new EmptyChainReader(),
+                new BestSeenTipReader(state),
                 consumer,
                 (base, peer) -> base, // no per-peer reader decoration (we serve an empty chain)
                 peer -> {}, // no connection-lifecycle hooks

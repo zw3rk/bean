@@ -76,7 +76,7 @@ final class SentryInboundLoopbackTest {
             new byte[] {7},
             "k",
             CaptureConfig.lightBody(),
-            new SeenCache(1000),
+            CaptureState.create(1000, 1000),
             /* knownSet= */ null,
             /* bodyCoordinator= */ null)) {
       inbound.start();

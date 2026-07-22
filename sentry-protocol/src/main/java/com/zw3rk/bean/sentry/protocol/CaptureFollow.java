@@ -158,6 +158,13 @@ final class CaptureFollow {
   }
 
   private void emitHeaderSeen(BlockHeader header, PeerContext ctx) {
+    // Goal #1: feed every followed header into the shared best-seen-tip holder, so
+    // BestSeenTipReader can advertise a real network-liveness tip over ChainSync instead of the
+    // hardcoded Tip(ORIGIN, 0) an EmptyChainReader answers with. Monotone by blockNo (see
+    // CaptureState#observeTip) — a peer rollback or a shorter fork from a different peer never
+    // regresses it.
+    state.observeTip(new Tip(Point.at(header.slot(), header.headerHash()), header.blockNo()));
+
     // Task #69: surface protocol_major and protocol_minor from the Praos
     // header_body[9]=[major,minor].
     // The minor is a node-implementation fingerprint: 0=cardano-node, 67=bean, 69=dingo (see

@@ -41,7 +41,7 @@ final class SentryInboundLeiosWiringTest {
             new byte[] {7},
             "k",
             CaptureConfig.lightBody(),
-            new SeenCache(1000),
+            CaptureState.create(1000, 1000),
             /* knownSet= */ null,
             /* bodyCoordinator= */ null)) {
       assertTrue(

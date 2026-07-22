@@ -36,14 +36,14 @@ import org.junit.jupiter.api.Timeout;
 
 /**
  * Characterization pin for the shared {@link CaptureFollow} collaborator (REUSE-2 / SENTRY-6): the
- * capture core the legacy {@link SentryFollower} and the peer-selection {@link CapturePeerConnection}
- * now both delegate to. It drives {@link CaptureFollow#followChain} <em>directly</em> over a real
- * loopback socket — bypassing both stacks' connect/lifecycle wiring — so the capture round-trip is
- * pinned to the collaborator itself: a real Conway block rolled forward in ⇒ a {@code
- * block_header_seen} and a body-hash-verified {@code block_body_seen} out, with the {@code
- * onRollForward} delivery hook fired. If a future capture-semantics change (a new header field, a
- * body-verify tweak) alters this, it now surfaces once here rather than diverging between the two
- * stacks.
+ * capture core the legacy {@link SentryFollower} and the peer-selection {@link
+ * CapturePeerConnection} now both delegate to. It drives {@link CaptureFollow#followChain}
+ * <em>directly</em> over a real loopback socket — bypassing both stacks' connect/lifecycle wiring —
+ * so the capture round-trip is pinned to the collaborator itself: a real Conway block rolled
+ * forward in ⇒ a {@code block_header_seen} and a body-hash-verified {@code block_body_seen} out,
+ * with the {@code onRollForward} delivery hook fired. If a future capture-semantics change (a new
+ * header field, a body-verify tweak) alters this, it now surfaces once here rather than diverging
+ * between the two stacks.
  */
 final class CaptureFollowCharacterizationTest {
 
@@ -86,15 +86,14 @@ final class CaptureFollowCharacterizationTest {
             })) {
 
       CollectingSentryEventSink sink = new CollectingSentryEventSink();
+      // Goal #1: kept in a local so the test can assert the shared best-seen-tip holder — the
+      // same CaptureState a co-located SentryInbound's BestSeenTipReader would advertise.
+      CaptureState state = CaptureState.create(1000, 1000);
       // The shared capture core, constructed exactly as both stacks construct it (default
       // spool-to-ingest path: no GLOBAL_DEDUP coordinator).
       CaptureFollow capture =
           new CaptureFollow(
-              Network.PREVIEW,
-              sink,
-              CaptureState.create(1000, 1000),
-              CaptureConfig.lightBody(),
-              /* bodyCoordinator= */ null);
+              Network.PREVIEW, sink, state, CaptureConfig.lightBody(), /* bodyCoordinator= */ null);
 
       Mux mux = SentryConnector.tcp(5_000).connect(peer.address());
       // Negotiate the N2N handshake as the real capture path does before following.
@@ -148,9 +147,17 @@ final class CaptureFollowCharacterizationTest {
             SentryPayload.VerifyStatus.OK,
             body.bodyHashVerified(),
             "the body hashes to the header's committed body hash (edge verify)");
-        assertEquals(view.header().slot(), body.slotNo(), "the emitted body carries the block slot");
+        assertEquals(
+            view.header().slot(), body.slotNo(), "the emitted body carries the block slot");
         assertTrue(
             rollForwards.get() >= 1, "the onRollForward delivery hook fires on each roll-forward");
+        // Goal #1: the shared CaptureState's best-seen tip must track the rolled-forward header —
+        // this is what BestSeenTipReader advertises over a co-located SentryInbound's ChainSync
+        // instead of the old hardcoded Tip(ORIGIN, 0).
+        assertEquals(
+            view.header().blockNo(),
+            state.bestSeenTip().blockNo(),
+            "followChain feeds every rolled-forward header into CaptureState.observeTip");
       } finally {
         running.set(false);
         mux.close();
