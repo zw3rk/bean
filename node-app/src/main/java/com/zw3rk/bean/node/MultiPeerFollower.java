@@ -818,6 +818,16 @@ public final class MultiPeerFollower {
   // failure — the fork choice silently dead while the node looks alive — must be diagnosable, not
   // swallowed. This counter + a throttled stderr line surface it. 0 ⇒ no selection tick has failed.
   private final AtomicLong selectionTickErrors = new AtomicLong();
+
+  /**
+   * Piece D (lode/plan/leios-adopt-throughput-under-load.md): a monotone count of every selection
+   * tick {@link #runSelectionTick} has run (success or failure alike) — the test-visible witness
+   * that the ticker is respecting its cadence (the {@link #SELECTION_TICK_MILLIS} sleep, or {@link
+   * CatchupCadence}'s bounded fast path) rather than busy-spinning. Package-visible via {@link
+   * #selectionTickCount()}.
+   */
+  private final AtomicLong selectionTickCount = new AtomicLong();
+
   private final Map<String, PeerSession> sessions = new ConcurrentHashMap<>();
   // FOLLOW-1 (2026-07-13 review §A): the sessions with a reorg body fetch currently in flight — a
   // live BlockFetch reader on the channel, possibly one a budget expiry abandoned but could NOT
@@ -1603,8 +1613,24 @@ public final class MultiPeerFollower {
     return ConsensusScheduler.startDedicatedLoop(
         "chain-select",
         () -> {
+          // Piece D (lode/plan/leios-adopt-throughput-under-load.md §"no inter-tick idle sleep
+          // while actively catching up"): while genuinely catching up (the tick's outcome
+          // advanced our tip AND more backlog remains behind the best known peer candidate), skip
+          // the unconditional 200 ms idle gap and re-tick immediately — bounded by
+          // CatchupCadence.BURST_CAP so the dedicated platform thread cannot monopolise it. A
+          // benign KEPT or a fetch/verify failure (CANNOT_FETCH) never moves the tip, so this
+          // never busy-spins on a failing tick (see CatchupCadence for the full rule + tests).
+          int burst = 0;
           while (running.getAsBoolean()) {
+            long tipBefore = chainDbTipView().map(SelectView::blockNo).orElse(Long.MIN_VALUE);
             runSelectionTick(this::selectAndMaybeSwitch);
+            long tipAfter = chainDbTipView().map(SelectView::blockNo).orElse(Long.MIN_VALUE);
+            if (CatchupCadence.shouldSkipSleep(
+                tipBefore, tipAfter, bestCandidateBlockNoCache, burst)) {
+              burst++;
+              continue; // more backlog, genuine progress — re-tick now, no idle sleep
+            }
+            burst = 0;
             try {
               Thread.sleep(SELECTION_TICK_MILLIS);
             } catch (InterruptedException ie) {
@@ -1628,6 +1654,7 @@ public final class MultiPeerFollower {
    * @return {@code true} iff the tick threw (for tests/diagnostics); the loop continues either way
    */
   boolean runSelectionTick(Runnable tick) {
+    selectionTickCount.incrementAndGet();
     try {
       tick.run();
       return false;
@@ -1642,6 +1669,15 @@ public final class MultiPeerFollower {
       }
       return true;
     }
+  }
+
+  /**
+   * Piece D test seam: how many selection ticks {@link #runSelectionTick} has run in total — lets a
+   * test assert the ticker's cadence (bounded ticks per wall-clock window) instead of busy-spinning
+   * when {@link CatchupCadence} correctly withholds the fast path (no progress).
+   */
+  long selectionTickCount() {
+    return selectionTickCount.get();
   }
 
   /** FOLLOW-11: how many selection ticks have thrown (0 ⇒ the fork choice has never failed). */
