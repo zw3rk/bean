@@ -187,14 +187,11 @@ public final class MempoolPruneBlockSink implements BlockSink {
       addCertifiedEbTxIds(rawBlock, ids);
       // Advance the mempool's validity-interval clock, drop the txs this block confirmed, then
       // revalidate the remainder against the now-current live UTxO (dropping any whose inputs this
-      // block spent, so we stop re-diffusing — and re-forging — them).
-      mempool.setCurrentSlot(point.slot());
-      if (!ids.isEmpty()) {
-        // Drain with this block's slot as the confirming slot, so a later rollback that reorgs this
-        // block away can re-admit its txs (defect B — reAdmitDrainedAbove).
-        mempool.remove(ids, point.slot());
-      }
-      mempool.revalidate();
+      // block spent, so we stop re-diffusing — and re-forging — them). Fix B
+      // (lode/plan/leios-adopt-throughput-under-load.md): pruneConfirmed does the drain-with-slot
+      // (defect B re-admit bookkeeping) AND the revalidate in a SINGLE overlay rebuild, instead of
+      // remove()'s rebuild followed by revalidate()'s second rebuild.
+      mempool.pruneConfirmed(ids, point.slot());
     } catch (RuntimeException e) {
       System.err.println("mempool-prune: skipping block whose body failed to decode: " + e);
     }

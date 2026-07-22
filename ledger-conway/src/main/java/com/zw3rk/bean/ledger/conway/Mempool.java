@@ -1508,6 +1508,56 @@ public final class Mempool {
   }
 
   /**
+   * Adopt-throughput Fix B (lode/plan/leios-adopt-throughput-under-load.md): the block-adoption
+   * prune done in a <b>single</b> overlay rebuild instead of the redundant {@code remove}+{@code
+   * revalidate} double. It advances the validity-interval clock to {@code confirmingSlot}, drops
+   * the confirmed ids <em>and</em> their TTL/origin/drained bookkeeping — the body of {@link
+   * #remove(Collection, long)} <em>minus</em> its {@link #rebuildWorkingOverlay} — then runs the
+   * incremental {@link #revalidate()} <b>once</b> (which rebuilds the working overlay and re-scans
+   * the survivors against the now block-updated live base). {@code remove}'s discarded overlay
+   * rebuild (immediately replaced by {@code revalidateIncremental}'s fresh overlay at {@link
+   * #revalidateIncremental}) is pure waste on the adopt path; skipping it halves the {@code
+   * O(mempool)} passes.
+   *
+   * <p>Produces the <b>identical</b> held set as {@code setCurrentSlot}+{@code remove}+{@code
+   * revalidate} — only the number of overlay rebuilds differs (proven by the adopt-throughput
+   * regression's equivalence predicate). The drained-tx re-admit buffer ({@link #drainedAtTip}) is
+   * recorded exactly as {@code remove} does, so a later rollback re-admits abandoned confirmations
+   * (defect B).
+   *
+   * <p>This is also the single flush point Fix A's batched adopt calls once per adopted chunk, with
+   * {@code ids} the union of the chunk's confirmed ids and {@code confirmingSlot} the chunk's last
+   * slot — sound because a survivor's drop reason depends only on the final UTxO + slot, both
+   * reflected here.
+   */
+  public synchronized void pruneConfirmed(Collection<byte[]> ids, long confirmingSlot) {
+    this.currentSlot =
+        confirmingSlot; // advance the validity-interval clock (setCurrentSlot inlined)
+    if (!ids.isEmpty()) {
+      HexFormat hex = HEX;
+      for (byte[] id : ids) {
+        String idHex = hex.formatHex(id);
+        boolean local = localOriginIds.contains(idHex);
+        Tx tx = removeAccepted(idHex);
+        if (tx != null) {
+          localOriginIds.remove(idHex);
+          admittedAtSlot.remove(idHex);
+          bytes -= tx.size();
+          // Buffer the drained tx so a rollback of its confirming block can bring it back; keep
+          // most-recently-drained order (LinkedHashMap eviction is oldest-first). Mirrors remove().
+          drainedAtTip.remove(idHex);
+          drainedAtTip.put(idHex, new Drained(tx, confirmingSlot, local));
+        }
+      }
+      evictSettledDrained();
+    }
+    // Single overlay rebuild for BOTH the removal and the survivor re-check: revalidate() →
+    // revalidateIncremental() builds ONE fresh overlay over the block-updated base and drops any
+    // survivor whose input the block spent — and refreshes the lock-free forge snapshot.
+    revalidate();
+  }
+
+  /**
    * Re-admit transactions drained as "confirmed" by blocks that a rollback has now abandoned —
    * every {@link #drainedAtTip} entry whose confirming block sits <b>strictly above</b> {@code
    * rolledBackToSlot}. Each is re-validated against the current (already rolled-back) live base;
