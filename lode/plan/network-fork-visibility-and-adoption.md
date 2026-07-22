@@ -85,31 +85,45 @@ fleet internally consistent?"*.
 
 ---
 
-## Phase 2 — the network-analysis CLI (planned; implement after review)
+## Phase 2 — the ACTIVE network-fork CLI (`NetworkForkMain`; self-contained)
 
-A single operator CLI (a `:node-app` gradle task / make targets, reusing L1 + L2), commands:
+**Scoping finding (verified):** `diverge` (walk two branches back by `prev_hash` to a common ancestor)
+is **NOT feasible over the wire**. A `Point` is `[slot, hash]` (`Point.java:27`) and there is **no
+hash-only fetch** — `BlockFetchClient.fetchRange(from,to)` needs full Points at both ends, and ChainSync
+`RollBackward` is server-driven only (no client-requestable backward step). So a bare `prev_hash` cannot
+be resolved to its parent's slot. The only wire path is *forward* reconstruction from a known low point
+(heavy, and impossible for two arbitrary relays with no shared reference), so **`diverge` needs the
+passive `/v1/chain` oracle** (which returns `prev_hash` per block → a client-side ancestor walk). That
+oracle client is **also** what Phase 3's adoption check needs — so `diverge` moves to Phase 3, sharing
+the client. Phase 2 stays **active-only and dependency-free**:
 
-- **`fork-check`** — poll all known relays (our fleet + external SPO relays) for `(slot, hash, blockNo)`;
-  print the branch set per net (who is on which hash). This is #2's `detectForks` with an external
-  target list. *Reuses:* `RelayHealthCheck`, `RelayFleetHealthMain`, `TipWavefront` (already aligns
-  observations by hash).
-- **`diverge <net> <blockNo|hashA> <hashB>`** — walk both branches back via `prev_hash` (BlockFetch a
-  block-at-point → `BlockHeader.prevHash` at `chainsync/BlockHeader.java:279`) until a common ancestor;
-  print the divergence slot/height and each branch's length + issuing pools. This is the piece #2
-  deliberately omits.
-- **`am-i-forked [--producer <host:port>]`** — the operational question: is our producer's tip on the
-  branch the *fleet/network majority* holds? Cross-checks the producer's ChainSync tip against the
-  relay/sentry branch set + the passive oracle. Directly serviceable for the leios fork recurrence
-  signature.
-- **`adoption <net> <blockHash>`** — Phase 3's verdict as a one-shot query (ADOPTED / ORPHANED /
-  PENDING), so the same logic backs both the CLI and the forge PDF.
+- **`fork-scan <net:host:port:magic>...`** — probe arbitrary nodes (our fleet **or** external SPO
+  relays or the producer), print each `(reachable, blockNo, hash, slot)`, then run `detectForks` →
+  branch set; exit 3 on a detected fork. This is #2's `detectForks` over an **arbitrary** target list
+  in ONE process (vs `make relay-fork-check`, which is our fly fleet only). *Reuses:*
+  `RelayFleetHealthMain.probe`/`parseTarget`/`detectForks`.
+- **`am-i-forked --producer <target> <ref-target>...`** — the operational question: is our producer's
+  tip on the branch the network holds? Pure `classifyProducer(producer, network)` →
+  **AGREED** (same height, same hash) · **FORKED** (same height, different hash) · **AHEAD** (producer
+  strictly above the network — the ⚠ private-fork signature of the leios-512 RCA) · **BEHIND** (lagging;
+  same-branch unconfirmable without the ancestor → that's `diverge`) · **UNKNOWN**. Exit 3 on
+  FORKED/AHEAD so a watchdog can alarm. Directly serviceable for the leios fork recurrence.
 
-Data sources it fuses: **active** (L1 relay/sentry tips) for *right-now*, **passive** (L2
-`/v1/chain` + `/v1/forks` or ClickHouse `block_header_seen`) for *history + who-saw-first*.
+Both are **active** (L1 relay/sentry tips), *right-now*, no ClickHouse/HTTP dependency. `diverge` +
+`adoption` (passive, historical) land in Phase 3 with the shared `/v1/chain` client.
 
 ---
 
-## Phase 3 — sentry-oracle adoption (the payoff; planned)
+## Phase 3 — the passive `/v1/chain` client: `diverge` + sentry-oracle adoption (the payoff; planned)
+
+Phase 3 opens with the one shared building block both remaining features need — a small Java client
+for the passive `/v1/chain` oracle (returns every recent block with `prev_hash`, `slot_no`, `block_no`,
+issuer, `first_seen`; `cloud/sentry-api-cf/src/chain-sql.ts:57-81`, route `rest.ts:138`). On top of it:
+
+- **`diverge <net> <hashA> <hashB>`** — build a `hash → prev_hash` map from the returned blocks and
+  walk both tips back to their common ancestor; print the divergence slot/height, each branch's length,
+  and issuing pools. (The wire can't do this — see the Phase 2 scoping finding.)
+- **`adoption <net> <blockHash>`** and the `SentryAdoptionOracle` below — the same client, the same DAG.
 
 **Problem with today's adoption check.** The forge tracker/PDF derives each forged block's fate
 (landed/orphaned) from **Koios** (preview/preprod) + **KleioScan** (leios). Both are **external**
@@ -156,13 +170,16 @@ PDF then draws **both** its timing (diffusion/wavefront — already sentry-sourc
 
 ## Sequencing & gates
 
-1. **Phase 1 (#1, #2)** — now, two subagents, TDD, integrate to master. No rollout risk (observability
+1. **Phase 1 (#1, #2)** — DONE, on master (`df23b4bdb`, `36ec9e009`). No rollout risk (observability
    only; touches no forging/chain-selection path).
-2. **Phase 2 (CLI)** — implement after this plan is reviewed; reuses Phase 1 + L2, adds the prev-hash
-   walk. Ship `am-i-forked` first (operationally useful for the leios fork recurrence).
-3. **Phase 3 (adoption)** — implement the `SentryAdoptionOracle` as **shadow/secondary** first, run it
-   **alongside** Koios/KleioScan over ≥1 forged-block epoch, diff the verdicts, and only then promote it
-   to primary. Never flip the forge-PDF's fate source to a heuristic without that cross-check epoch.
+2. **Phase 2 (`NetworkForkMain`: `fork-scan` + `am-i-forked`)** — active, self-contained, no external
+   deps; `am-i-forked` is the operational lever for the leios fork recurrence. `diverge` is **NOT**
+   here — it can't run over the wire (scoping finding above), so it moves to Phase 3.
+3. **Phase 3 (`/v1/chain` client → `diverge` + `SentryAdoptionOracle`)** — build the shared oracle
+   client once; `diverge` is the easy consumer, adoption the payoff. Ship `SentryAdoptionOracle` as
+   **shadow/secondary** first, run it **alongside** Koios/KleioScan over ≥1 forged-block epoch, diff the
+   verdicts, and only then promote it to primary. Never flip the forge-PDF's fate source to a heuristic
+   without that cross-check epoch.
 
 ## Reusable building blocks (verified)
 
